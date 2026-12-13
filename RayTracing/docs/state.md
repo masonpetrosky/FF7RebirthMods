@@ -4,8 +4,8 @@ Milestone snapshot: update it when the installed build or the next goal changes.
 full accounts of the milestones below (and of builds 43-71) are in `docs/archive/state-history.md`, their numbers in
 `docs/plan.md` and `docs/recon.md`.
 
-**Installed in the game:** the combined add-on `FF7RebirthMods.addon64` (`..\Combined\`), built 2026-12-13 10:52
-from `79040f7`'s code (install tag `s115-decode-guard`). Its ini is the user's own with `PathTraced=1`, NPC Motion's
+**Installed in the game:** the combined add-on `FF7RebirthMods.addon64` (`..\Combined\`), built from `22acce7`
+and installed 2026-12-13 12:05 (tag `s116-late-size`). Its ini is the user's own with `PathTraced=1`, NPC Motion's
 `RayReconstruction=-1`, `SunShadowsKey=0`, `RtAoKey=0`, `GpuCrashReport=1`, and the keys sessions 110-112 set
 (`[StreamingFix]`, the streaming keys, `SurveyEvery=5`). Every install with its backup, and the builds the user
 played: `..\..\Backups\FF7Rebirth\install-log.txt`.
@@ -49,19 +49,25 @@ played: `..\..\Backups\FF7Rebirth\install-log.txt`.
 - **Places beyond the boat** (session 115): Chapter 12's first cutscene hung the GPU in our base pass decode; an
   entry sized past one meshlet now writes nothing and counts apart (`decode_test` case 6). On the canyon river our
   scene fit every frame, no frame spikes, our GPU work 7.1 ms a present (`docs/recon.md`, "Beyond the boat").
+- **Delayed lists** (session 116): Kalm's inn and the Chapter 12 opening through river travel each ran once without
+  a GPU fault. Neither run saw a delayed record or an oversized entry (`docs/recon.md`, "When two lists"). Repeat
+  with `../tools/check_place.py` on the saved starts.
 
 ## Open before the launch
 - **The user's play beyond the boat** (2026-12-13: "We're not ready for launch"): what looks wrong comes as a ReShade
   screenshot, M6 (Page Down), its time matched to the log.
-- **GPU faults:** which writer leaves a decode sizes not its own (the guard's counter is in the log's "Stale decodes"
-  line); the MMU fault in Kalm's inn (Chapter 2), its step unknown until a crash report names it. The evidence:
-  `../captures/2026-12-13-beyond-the-boat/`.
+- **Chapter 12 still hangs** in `DecodeFromGame`, including with the game's lighting (F2). Both reports name the
+  same new decode in a full batch. Isolate its dispatch next (`docs/recon.md`, "When two lists", and
+  `../captures/2026-12-13-late-size/control/ReShade.log`). The delayed-list fix stands independently. Kalm's
+  original MMU fault remains unexplained.
+- **Tiny Bronco cabin** (Chapter 12 opening). Path tracing washes out faces, gloves and seat backs. The game's
+  lighting retains the shadows inside the plane. See the matched shots in `docs/recon.md` under "Cabin lighting".
 - **The river's waterline** (`../build/test_saves/ch12_bronco_river.sav`): our reflections show a band near white
   along each cliff's foot (99 nits against the game's 20): rays from the water there meet nothing of ours and take
   the sky; the open water is twice the game's.
 - **Places not yet seen:** the Grasslands (fast travel is closed at the two chapter starts tried), riding, caves and
-  night, neon, cutscenes. Reached from the tests' save, slot 27, through Chapter Selection (`../CLAUDE.md`, "Saves").
+  night, neon, most cutscenes. Reached from the tests' save, slot 27, through Chapter Selection (`../CLAUDE.md`, "Saves").
 - **Stage 8 items 3-6** (`docs/plan.md`): other PCs, the log, what a player reads (README, Nexus page), the zip.
   Each public step waits on the user's OK.
 
-The gate's baseline (36/36 under GPU-based validation) was saved from `c645df8` on 2026-12-13.
+The gate's baseline (36/36 under GPU-based validation) was saved from `22acce7` on 2026-12-13.

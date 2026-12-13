@@ -1188,10 +1188,10 @@ The first places played past the ship (the tests' save, slot 27, through Chapter
   off). Chapter 12's first cutscene (the Tiny Bronco, the world streaming under a flight), 2.5 min in, with
   `GpuCrashReport=1`: `DXGI_ERROR_DEVICE_HUNG`, no page fault, the one list under way stopped in our work at a list's
   close, the sixth dispatch after "the kept base pass and shadow mesh surveys and decodes": clear, mark, describe,
-  size, place, then **decode** (`DecodeFromGame`). Its trail: one survey with 28 size requests 700-1,279 frames old
+  size, place, then **decode** (`DecodeFromGame`). Its trail: one survey with 31 size requests (up to 1,279 frames old)
   and one decode, of a group the game had dropped and brought back three times in 40 s (8,294 to 27,084 meshlets
   cut).
-- **What in the decode can run that long:** only the stale branch. An entry is one meshlet, so Size gives it at most
+- **One source of excessive work in the decode:** the stale branch. An entry is one meshlet, so Size gives it at most
   128 triangles, but the branch wrote `sized` of them (the entry's offset to the next placed one, or to the mesh's
   total), bounded only by the request's whole soup: with sizes that are not this cut's (an older generation's, or a
   region given to another since), up to a million triangles an entry, for each of 8,294 entries, over other meshes'
@@ -1230,3 +1230,30 @@ the Chapter 12 trail measures that wait. It cannot tell us how long a particular
 - **In game.** `Capture` counts records still pending at 32 presents once each. `../tools/check_place.py` checks this
   count and both decode counters through loading and play. Ordinary stale meshlets from streaming still get recut.
   An old request alone is no evidence of a delayed list.
+- **First replays** (`22acce7`, `../captures/2026-12-13-late-size/`). One start each, no input after Continue.
+  Kalm's inn (`kalm_ch2_start`, 8 windows) fit 2,944/3,008 times, all 64 misses in the first window. Chapter 12
+  (`ch12_bronco_start`, 17 windows) played through to the river, 8,376/8,443 fits. Group `356869a438b3cbf8` cut
+  at 24,412, 27,084 and 16,697 meshlets. The run did not duplicate the old 8,294 cut. Across both logs, 373,396
+  records read including startup, none pending at 32 presents, no oversized entries, no unchecked decode, no GPU
+  loss. Ordinary stale decodes dropped 22 and 75 respectively. Neither original fault is explained by these runs.
+- **The Chapter 12 hang recurred** (`control/ReShade.log`, 12:14:25). F2 at 12:13:07 confirmed the game's lighting.
+  The capture manager still builds geometry with F2 off. The same device hang without a page fault at dispatch
+  #37 on the one list under way, again `DecodeFromGame`. Match the list address to its last trail row: present
+  10,605, base with UVs, slot 774. It has 28 sizes, three decodes waiting over 2,000 presents and one new decode,
+  `356869a438b3cbf8`. Session 115's list (present 13,560, slot 35) had 31 sizes and only that same new decode.
+  Both lists were full (32 requests). The group had cut 8,294 meshlets this run, then reappeared and cut 16,505.
+  No completed log window reported a late slot, oversized entry or unchecked decode. The stopped dispatch has no
+  readback. Neither the entry bound nor the recycling fix resolves this hang.
+- **Next diagnostic:** separate the decodes in a full batch and record each request's actual entry count and
+  dispatch dimensions. Today every request, even a Size, gets the largest decode's grid (`survey.cpp`). A trail
+  row says which requests were offered. Only the GPU knows which matched the pass and actually ran.
+
+### Cabin lighting (2026-12-13)
+
+Both control runs with geometry capture disabled (`Capture=0`, Ray Reconstruction still on) passed the hang point.
+Under `../captures/2026-12-13-late-size/`, compare `bronco/flight.png` (path tracing) with `cabin/game-1.png`
+(game lighting). Both are near the end of the same moving shot, a few frames apart. Path tracing flattens the
+shadows on faces and turns much of the pilot's dark gloves almost white. Even the empty seat back on the left
+has a median grayscale value of 103 against the game's 36 (x 311-437, y 210-277, 8-bit tone-mapped 1280x720
+previews). This records the visible difference. It does not measure scene luminance or isolate the lighting pass
+responsible.
