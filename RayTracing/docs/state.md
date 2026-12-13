@@ -5,7 +5,7 @@ full accounts of the milestones below (and of builds 43-71) are in `docs/archive
 `docs/plan.md` and `docs/recon.md`.
 
 **Installed in the game:** the combined add-on `FF7RebirthMods.addon64` (`..\Combined\`), built from the code
-committed as `ac3791c` and installed 2026-12-13 13:38 (tag `s118-split-decode`). Its ini is the user's own with `PathTraced=1`, NPC Motion's
+committed as `74c8a71` and installed 2026-12-13 14:16 (tag `s119-moving-walls`). Its ini is the user's own with `PathTraced=1`, NPC Motion's
 `RayReconstruction=-1`, `SunShadowsKey=0`, `RtAoKey=0`, `GpuCrashReport=1`, and the keys sessions 110-112 set
 (`[StreamingFix]`, the streaming keys, `SurveyEvery=5`). Every install with its backup, and the builds the user
 played: `..\..\Backups\FF7Rebirth\install-log.txt`.
@@ -56,6 +56,10 @@ played: `..\..\Backups\FF7Rebirth\install-log.txt`.
   resident mips changed is recut before it reads the game's vertices. Kalm's delayed return now goes straight to
   the current meshes. The default Chapter 12 opening reached the river on both builds tried in path tracing.
   See `docs/recon.md`, "Isolating the Chapter 12 decode", for the full-batch replay check and the controls.
+- **Tiny Bronco cabin** (session 119). Character rays now check for moving surfaces across the cabin
+  before taking light from the static probes. Barret's face in cut 24 measured 2.52 nits, down from
+  23.14 (game 3.31). See "Cabin reflection test" in `docs/recon.md`, `../tools/check_cabin.py` and
+  `../captures/2026-12-13-cabin-light/`.
 
 ## Open before the launch
 - **The user's play beyond the boat** (2026-12-13: "We're not ready for launch"): what looks wrong comes as a ReShade
@@ -64,11 +68,6 @@ played: `..\..\Backups\FF7Rebirth\install-log.txt`.
   build separates index, position and UV reads for GPU reports. The split passed Kalm offline and the
   Chapter 12 path-traced flight. Use `stopped_decodes` in `../tools/check_place.py` on any new report.
   See `docs/recon.md`, "Separating the geometry reads", for the tests and controls.
-- **Tiny Bronco cabin** (Chapter 12 opening). Barret's face was seven times as bright as in the game,
-  even where the visible geometry and caster depth agreed. With hybrid indirect fixed, our reflections
-  brought the washout back twice. Next separate the cabin's reflection hits from sky and far-field light.
-  See cut 24 of `ch12_bronco_start.sav` in
-  `../captures/2026-12-13-split-decode/`.
 - **Cliffs above the river** lose much of their shadow contrast in two views. Switching reflections alone
   explains little in the view after the flight. Measure incoming light in the deep gaps before adjusting
   the sun or sky.
