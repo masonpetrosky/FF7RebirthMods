@@ -532,6 +532,8 @@ float3 RoughRay(SurfaceRays s, uint2 pixel, uint frame, float roughness, float f
   const bool old = (short_reach & (1u << GlowSquare(id, rect_size))) != 0;
   const float dynamic_reach = !old && (trace_mask & kDynamic) != 0 ? kMovingReach : 0.0;
   const bool omit_moving = (samples_pitch & 0x2000000u) != 0 && GlowSquare(id, rect_size) == 0;
+  float4 known = 0;
+  float3 unlearned = 0;
   const bool glow_here = GlowLightsAt(id, rect_size) &&
                          (char_off == 0u || (char_off != 3u && GlowSquare(id, rect_size) != char_off - 1u));
   [loop] for (uint r = 0u; r < d_rays; ++r) {
@@ -542,10 +544,26 @@ float3 RoughRay(SurfaceRays s, uint2 pixel, uint frame, float roughness, float f
                                           false, 100.0, dynamic_reach);
     if (!omit_moving || !g_first_dynamic)
       diff_rad += rad - (glow_here ? g_first_glow : 0);  // the glow lights' light below in its place
+    if (!omit_moving && g_first_dynamic) {
+      if (g_first_learned)
+        known += float4(g_first_material, 1);
+      else
+        unlearned += g_first_material;
+    }
     open_sum += (first_t < 0.0 || first_t > kFloorOcclusion) ? 1.0 : 0.0;
     if (r == 0u) diff_first_t = first_t;
   }
   const float inv_d = 1.0 / float(d_rays);
+  // New sections have no colour until the next frame's finalize. Estimate their reflectance
+  // from the other moving surfaces seen by this pixel's rays, keeping their own incident light.
+  // A pixel can miss every learned section. Only share samples within a small screen tile:
+  // after compaction two lanes in the same wave can be on opposite sides of the screen.
+  const uint tile = (id.x >> 4) | ((id.y >> 4) << 16);
+  if (WaveActiveAnyTrue(known.w == 0 && any(unlearned > 0)) && WaveActiveAllEqual(tile)) {
+    const float4 nearby = WaveActiveSum(known);
+    if (known.w == 0) known = nearby;
+  }
+  if (known.w > 0) diff_rad = max(0, diff_rad + (known.rgb / known.w - kNeutralAlbedo) * unlearned);
   diff_rad *= inv_d;
   // One glow sample beside the 2-4 diffuse rays: a sample for each ray (session 112) gave 6 +- 3% fewer specks on
   // Cloud's sprint once the samples took the box's way too, no less grain, for 0.07-0.13 ms (docs/plan.md).

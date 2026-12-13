@@ -1556,3 +1556,87 @@ squares at 4K for the split measurements to limit mixing through Ray Reconstruct
   1.578 in the market. No pixels over the 5x firefly threshold in either run.
   Glossy tile pulsing at p90 moved by at most 0.02 percentage points. These check
   for new regressions only. The existing gaps against the game remain.
+
+## Cabin skin and transient light (session 122)
+
+Separate the tint on skin in cut 20 from the transient light on Barret. Compare forehead,
+cheek and upper arm against the game at three poses outside the flashes. Check Tifa and
+the wall separately. For a correction require a smaller error in skin colour and light,
+preserved shadow detail and no global white balance change. For a flash fix require a
+reduction on repeated flights, with no broad darkening. Check other scenes before keeping it.
+
+Same Chapter 12 flight as above. `../tools/cabin_motion.py` measures each pose from the
+three closest frames in a 4K HDR10 crop. Use linear BT.709 blue/red for the direction
+of the cast and PQ-decoded luminance separately. `../captures/2026-12-13-cabin-skin/`
+holds the diagnostic flights. Controls are session 120's `game2` and 121's `soft`.
+
+- At +1.15 s the game gave 0.60 and 4.25 nits on Barret's forehead. Session 121 gave
+  1.42 and 2.71. The same shift on cheek and arm at +0.56, +1.15 and +1.80 s, but the
+  wall behind him went the other way. On Tifa's upper arm at +1.80 s, 0.78 and 27.41
+  nits in the game vs 1.02 and 6.43. The sky estimate held steady at 3672/5791/11624.
+- `bake` substituted the game's indirect light on characters and props, keeping our
+  direct light and reflections. The forehead went bluer still (2.06 at +1.14 s).
+  `stage` kept our indirect light but let the local spots shine through every blocker.
+  The highlights returned and the forehead went to 0.87, but also to 7.90 nits.
+  The game's three spots at the cut have no shadow attenuation (0x83100). One is
+  11 m away below the cabin. A fourth arrives with attenuation (0xb3100).
+  The flag alone cannot distinguish fill from fixtures. The unshadowed spots at
+  the cut have source radii 40–60 cm. The largest in the four offline captures
+  is 25 cm. This is an empirical distinction, not a cinematic marker. For broad
+  unshadowed spots only, direct light now checks static geometry for visibility.
+  Moving objects can no longer shadow one another under these lights. Keep the
+  original shadow test on the sun, point lights, small or shadowed spots and the
+  indirect paths. Check new cutscenes for spill. The user's clearance setting only
+  changes the shadow ray's endpoint.
+- `components2` showed four versions of a moving hit in 64-pixel squares. In the
+  normal squares at +1.471 s 1,786 sites rose. With fixed albedo (0.055), 24.
+  With fixed irradiance (5500), 1,708. Replacing only the default grey (0.35)
+  with 0.055, five. At +1.537 s the counts were 1,386 / 0 / 1,100 / 60. These
+  diagnostic counts exclude square edges and use a 40% rise, 0.4 nit minimum
+  and 8-pixel search. The first run (`components`) missed the large flash.
+  The diagnostic shaders were removed.
+- New sections can wait a frame or longer for the first average from the G-buffer.
+  During that wait, estimate reflectance from the other measured moving hits at
+  the same pixel. Keep the unknown hit's incident light, and leave emission alone.
+  In `fill` and `fill2` the standard one-frame pulse count on the torso peaked at
+  1,509 and 2,188 sites, down from 7,468 (`soft`) and 7,367 (session 120's `pt`).
+  A smaller flash remains on the lower jacket in `fill2`, frame 34.
+  `flight-check` passed cuts 14, 20, 24 and 27. Face 4.82 nits in the first
+  pose of cut 24 (game 3.31), cliff p10 between 19.29 and 19.35 across the reach
+  switches. This cliff check measures stability across switches only.
+- In the final pair (`local`, `local2`) the source test uses the original radius
+  above 25 cm independently of clearance. If a pixel found no measured moving
+  surface, use the wave's mean over measured hits only when all active lanes lie in
+  one 16×16 screen tile. Compaction can put distant pixels in a wave. If neither
+  estimate is available, keep the neutral grey. In the +0.75 to +1.90 s window
+  the torso peaks were 1,654 (frame 42, +1.492) and 400 (frame 29, +1.216).
+  The game gave 12. Check frequency as well as peak. The torso box had over
+  100 sites on 2 of 38 frames in `soft`, 1/39 and 1/36 in the `fill` pair,
+  4/38 and 6/39 in the `local` pair. Totals in the last pair were 4,676 and
+  1,610 against 14,948 in `soft`. The lining flashes on frames 42, 46 and
+  52 of `local`. It can extend past the box at the start of the pullback
+  (`local2`, frame 18). These runs show a reduction against `soft` but do
+  not establish an advantage over `fill`. Check the first-hit section IDs
+  and availability of measured reflectance on those frames next.
+- In nine samples on Barret (three patches at three poses) mean absolute error
+  against the game fell from 0.65 to 0.19 and 0.18 in blue/red and from 1.90 to
+  1.04 and 1.17 nits. At +1.15 s the forehead gave 0.91 and 0.89 at 4.58 and
+  4.85 nits, the cheek 0.97 both times at 4.55 and 4.88 (game 0.77 and 4.72).
+  His face is still cooler than the game's and the early forehead highlight is
+  brighter (6.64–6.72 vs 4.28 nits). Tifa's arm at +1.80 gave 0.75 both times
+  at 25.33 and 24.98 nits.
+- The wrist region regained highlights. Its median count above 100 nits rose from
+  344 to 1,991 and 1,748 (game 366, before session 121 10,964). The 99th percentile
+  reached 102.5 and 101.2 nits. Both medians stayed zero for the belt over 100 nits
+  and the patch beside the wrist below 1 nit. These are moving regions including
+  cloth and skin. Check the bracelet separately before changing the light again.
+  In the same patches as session 120, at +3.519 and +3.561 s, the lower band
+  measured 22.87 and 18.02 nits, the buckle 53.43 and 59.47, the dress 45.78
+  and 45.63. The cloth is close to the game's 47.55. Both metals are still much
+  brighter than the game's 4.81 and 3.79. The engraving shows in both frames.
+- 4K Ray Reconstruction in `out/s122` vs `out/s121-soft`, same hybrid frames.
+  The character metal medians relative to the game stayed at 0.681, 0.686,
+  0.242, 0.883 and 1.578 to three places. No pixels above the 5× firefly
+  threshold. Glossy tile pulsing at p90 moved up to 0.05 percentage points,
+  skin jitter at p90 up to 0.26 points. The replay uses the game's direct light.
+  It checks the indirect change. The cabin flights exercise the fill light rule.

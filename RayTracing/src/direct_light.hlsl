@@ -45,6 +45,7 @@ cbuffer Constants : register(b0, space99) {
 };
 
 static const uint kCasters = 0x01;
+static const uint kStatic = 0x02;
 
 #include "alpha.hlsli"
 #include "scene_rays.hlsli"
@@ -210,7 +211,7 @@ void LampToRows(uint i, out float4 rows[7]) {
   const float4 b = asfloat(LampsIn.Load4(at + 16));
   const float4 c = asfloat(LampsIn.Load4(at + 32));
   const float4 d = asfloat(LampsIn.Load4(at + 48));
-  rows[0] = 0;
+  rows[0] = float4(0, 0, 0, d.w);  // lamps::FromUniforms marks fill in the spare component
   rows[1] = a;
   rows[2] = float4(b.xyz, 0);
   rows[3] = float4(c.xyz, 0);
@@ -434,7 +435,10 @@ bool LampVisible(float4 rows[7], float3 surface, float cam_dist, GameSurface s, 
   ray.TMin = 0;
   ray.TMax = tmax;
   RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
-  TraceScene(query, ray, kCasters);
+  // The game's wide unshadowed spots can be placed outside a moving set to light the actors.
+  // Keep the static scene between them and the light.
+  const bool fill = rows[0].w > 0;
+  TraceScene(query, ray, fill ? kStatic : kCasters);
   return query.CommittedStatus() != COMMITTED_TRIANGLE_HIT;
 }
 

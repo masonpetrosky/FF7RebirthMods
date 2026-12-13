@@ -66,7 +66,8 @@ float3 HitAlbedo(uint instance_id, uint geometry, uint primitive, float2 bary) {
 // Fast 1-tap nearest material fetch returning diffuse albedo, linear base_color, and metallic (zero extra loads
 // over HitAlbedoFast) so glossy reflection hits on metals can launch a 2nd specular bounce with true F0.
 float3 HitMaterialFast(uint instance_id, uint geometry, uint primitive, float2 bary, out float3 base_color,
-                       out float metallic) {
+                       out float metallic, out bool learned_section) {
+  learned_section = false;
   base_color = kNeutralAlbedo;
   metallic = 0.0;
   const uint record = HitAlbedoRecord(instance_id, geometry);
@@ -74,6 +75,7 @@ float3 HitMaterialFast(uint instance_id, uint geometry, uint primitive, float2 b
   if (kind == kAlbedoKindSection) {
     if (index >= section_slots) return kNeutralAlbedo;
     const float4 average = asfloat(SectionAlbedo.Load4(index * 64));
+    learned_section = average.w > 0;
     base_color = average.w > 0 ? average.rgb : kNeutralAlbedo;
     return base_color;
   }
@@ -91,6 +93,12 @@ float3 HitMaterialFast(uint instance_id, uint geometry, uint primitive, float2 b
   base_color = q.rgb * (q.rgb * (0.305306011 * q.rgb + 0.682171111) + 0.012522878);
   metallic = q.a;
   return base_color * (1.0 - metallic);
+}
+
+float3 HitMaterialFast(uint instance_id, uint geometry, uint primitive, float2 bary, out float3 base_color,
+                       out float metallic) {
+  bool learned_section;
+  return HitMaterialFast(instance_id, geometry, primitive, bary, base_color, metallic, learned_section);
 }
 
 // Fast 1-tap nearest albedo with cubic sRGB-to-linear fit (max error ~0.0005, zero pow() calls, 1 load instead of 4)

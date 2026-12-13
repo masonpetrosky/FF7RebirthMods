@@ -93,6 +93,11 @@ bool FromUniforms(const GameUniforms& u, Lamp* lamp) {
       std::sqrt(u.direction[0] * u.direction[0] + u.direction[1] * u.direction[1] + u.direction[2] * u.direction[2]);
   const bool spot = lamp->spot_cos > -2;
   if (spot && !(length > 0)) return false;
+  // The game's 0x20000 bit requests shadow attenuation. Among spots without it, the cabin's
+  // fill lights have sources of 40-60 cm, the ordinary fixtures in the four references at
+  // most 25 cm. Classify the source independently of the shadow ray's adjustable clearance.
+  constexpr float kFixtureRadius = 25.0f;
+  lamp->extra = spot && (u.context_bits & 0x20000) == 0 && lamp->source_radius > kFixtureRadius ? 1.0f : 0.0f;
   for (int i = 0; i < 3; ++i) lamp->direction[i] = length > 0 ? u.direction[i] / length : 0.0f;
   return true;
 }

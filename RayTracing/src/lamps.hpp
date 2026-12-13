@@ -61,7 +61,7 @@ struct Lamp {
   // Stage 7 item 6: 0 on a lamp of the game's; a glow light's identity (glow.hpp: its section's slot and cell): two
   // lights with a key are the same light where their keys and positions agree, whatever their reach (SameLight).
   uint32_t key;
-  float extra;  // a glow light's: what it shows against its axis (glow.hpp)
+  float extra;  // game lamps: 1 for a broad unshadowed spot, 0 otherwise. Glow: area against axis (glow.hpp).
 };
 static_assert(sizeof(Lamp) == 64, "lamps.hlsli's Lamp");
 

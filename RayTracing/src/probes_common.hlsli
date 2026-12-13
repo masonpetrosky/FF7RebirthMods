@@ -841,6 +841,10 @@ static bool g_far_elsewhere = false;
 static bool g_dynamic_ends = false;
 // Set by GatherRayAt: its first hop met a character or prop (the contact's; build 49, the floor's fit leaves it out).
 static bool g_first_dynamic = false;
+// PathIndirectChar takes a learned section's reflectance, or an unseen one's incident
+// light so it can substitute a local estimate for just the neutral reflectance.
+static bool g_first_learned = false;
+static float3 g_first_material = 0;
 // Stage 7 item 6: set by GatherRaySharcFast to the glow its first hop took off a prop that glows (FF7RT_GLOW_MIN_NITS
 // on; a character's never) while glow lights are given (glow_count): a pixel's diffuse light leaves it out, the glow
 // lights' light at the pixel (GlowsOverPi) in its place; what the ray serves besides (a rough reflection) keeps it.
@@ -981,9 +985,14 @@ float3 GatherRaySharcFast(float3 origin, float3 direction, float3 sky, inout uin
     const float3 normal = HitNormal(query, ray.Direction);
     float3 hit_base;
     float hit_metal;
+    bool learned;
     const float3 albedo = HitMaterialFast(query.CommittedInstanceID(), query.CommittedGeometryIndex(),
                                           query.CommittedPrimitiveIndex(), query.CommittedTriangleBarycentrics(),
-                                          hit_base, hit_metal);
+                                          hit_base, hit_metal, learned);
+    if (!env_hit && h == 0) {
+      g_first_learned = learned;
+      g_first_material = albedo;
+    }
     float3 irr = 0, em = 0;
     if (env_hit) {
       if (!BounceCacheOn() || !BounceLight(hit, normal, state, irr, em, !missed)) {
@@ -1022,6 +1031,7 @@ float3 GatherRaySharcFast(float3 origin, float3 direction, float3 sky, inout uin
       }
     } else {
       if ((probe_flags & kOneBounce) == 0) ProbesIrradianceFast(hit - pre, normal, -ray.Direction, state, irr);
+      if (h == 0 && !learned) g_first_material = irr;
       if (h == 0 && emissive_cap > 0.0) {
         em = HitEmissive(query.CommittedInstanceID(), query.CommittedGeometryIndex());
         if (glow_count != 0 && (query.CommittedInstanceContributionToHitGroupIndex() & 1u) == 0 &&

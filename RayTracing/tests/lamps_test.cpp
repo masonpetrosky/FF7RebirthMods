@@ -665,6 +665,25 @@ int main(int argc, char** argv) {
     return 2;
   }
   const std::filesystem::path captures = argv[2];
+  // The two spot types in the cabin use the same cone and differ in the game's shadow bit.
+  {
+    ff7rt::lamps::GameUniforms u{};
+    u.inv_radius = 1.0f / 600.0f;
+    u.direction[2] = u.color[0] = 1;
+    u.spot_angles[0] = 0.866f;
+    u.source_radius = 40;
+    ff7rt::lamps::Lamp lamp{};
+    u.context_bits = 0x83100;
+    Check(ff7rt::lamps::FromUniforms(u, &lamp) && lamp.extra == 1, "unshadowed spot lost its fill flag");
+    u.source_radius = 25;
+    Check(ff7rt::lamps::FromUniforms(u, &lamp) && lamp.extra == 0, "small fixture marked for fill");
+    u.source_radius = 40;
+    u.context_bits = 0xB3100;
+    Check(ff7rt::lamps::FromUniforms(u, &lamp) && lamp.extra == 0, "shadowed spot marked for fill");
+    u.context_bits = 0x82900;
+    u.spot_angles[0] = -2;
+    Check(ff7rt::lamps::FromUniforms(u, &lamp) && lamp.extra == 0, "point lamp marked for fill");
+  }
   const std::set<std::string> radial = {"shader3996", "shader3990", "shader80778"};
   std::vector<ff7rt::lamps::Lamp> kalm_lamps;
   for (const char* frame : {"lights_f8775", "lights_f7739"}) {

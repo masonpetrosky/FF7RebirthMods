@@ -16,7 +16,7 @@ import film
 import game
 import installed_ini
 import numpy as np
-from frame_capture import PQ10_TO_NITS
+from frame_capture import PQ10_TO_NITS, decode_frame_to_scrgb
 
 LEAD_IN = (3.82, 2.50, 2.50, 2.00, 3.67, 5.35)
 EARLY = (1536, 432, 2640, 1296)
@@ -102,6 +102,36 @@ def nits(v):
     )
 
 
+def cabin_skin(raw, times):
+    """Three poses outside the recurring flash. Coordinates in a half-size preview of EARLY."""
+    poses = (
+        (0.56, ((353, 111, 389, 136), (345, 154, 368, 175), (454, 275, 484, 298), (470, 157, 490, 209))),
+        (1.15, ((322, 104, 354, 122), (313, 136, 334, 151), (399, 274, 423, 308), (393, 142, 431, 200))),
+        (
+            1.80,
+            ((275, 77, 296, 92), (265, 105, 280, 114), (340, 224, 359, 246), (338, 115, 370, 148), (73, 291, 95, 320)),
+        ),
+    )
+    for target, patches in poses:
+        i = int(np.argmin(abs(times - target)))
+        if i == 0 or i + 1 >= len(times) or abs(times[i] - target) > 0.05:
+            print(f"Skipped skin at +{target:.2f}s (pose outside capture)")
+            continue
+        print(f"Cut +{times[i]:.3f}s   median of three frames, linear BT.709")
+        for label, (x, y, right, bottom) in zip(
+            ("forehead", "cheek", "arm", "wall", "Tifa's arm"), patches, strict=False
+        ):
+            levels = []
+            for frame in raw[i - 1 : i + 2]:
+                crop = np.ascontiguousarray(frame[2 * y : 2 * bottom, 2 * x : 2 * right])
+                h, w = crop.shape
+                rgb = decode_frame_to_scrgb(crop, w, h, 24, "hdr10_pq")
+                r, _, b = np.median(rgb, axis=(0, 1))
+                levels.append((np.median(nits(crop)), b / max(float(r), 1e-6)))
+            light, ratio = np.median(levels, axis=0)
+            print(f"  {label:12s} {light:6.2f} nits   blue/red {ratio:.2f}")
+
+
 def pulses(raw, times):
     # Let an edge move up to 12 display pixels per sample. Count a rise only if both
     # neighbours are dimmer throughout that search area. Inspect the winning frame by eye.
@@ -111,9 +141,20 @@ def pulses(raw, times):
         near = np.stack([cv2.dilate(v, kernel) for v in small])
         bracket = np.maximum(near[: -2 * gap], near[2 * gap :])
         rise = small[gap:-gap] - bracket
-        area = (rise > np.maximum(0.5, 0.5 * bracket)).sum(axis=(1, 2))
+        bright = rise > np.maximum(0.5, 0.5 * bracket)
+        area = bright.sum(axis=(1, 2))
         i = int(area.argmax()) + gap
         print(f"±{gap} samples  peak {area.max():5d} sites  frame {i:2d}  cut +{times[i]:.3f}s")
+        if gap == 1:
+            # Barret's torso during the pullback, excluding the initial cut and later camera motion.
+            keep = np.flatnonzero((times[1:-1] > 0.75) & (times[1:-1] < 1.90))
+            if len(keep):
+                torso = bright[keep, 132:400, 215:397].sum(axis=(1, 2))
+                j = keep[torso.argmax()] + 1
+                print(f"  torso peak {torso.max():5d} sites  frame {j:2d}  cut +{times[j]:.3f}s")
+                # A lower peak can still mean several smaller flashes. Check the individual frames too.
+                peaks = (keep[torso > 100] + 1).tolist()
+                print(f"  torso total {torso.sum()} over {len(keep)} frames, above 100 sites on {peaks}")
 
 
 def measure(folder):
@@ -130,7 +171,10 @@ def measure(folder):
         f"Frame capture step written: {name} (" not in shot for name in ["cabin", *names]
     ):
         raise ValueError("Capture missing, interrupted or crossed a camera cut")
-    pulses(*read(folder, "cabin", EARLY, 66, start))
+    early, early_times = read(folder, "cabin", EARLY, 66, start)
+    pulses(early, early_times)
+    if not tests:
+        cabin_skin(early, early_times)
     box = TEST if tests else LATE
     for name in names:
         raw, times = read(folder, name, box, 4 if tests else 46, start)
