@@ -955,6 +955,25 @@ threads; the reading's CPU time off them stated; our GPU time in the hall within
 nothing (another version of the game): the drawn lamps alone, as now, and one log line. (6) GBV clean, every other
 test as its baseline, `check_fast`.
 
+*Stage 7 item 7, step 1 measured (2026-12-13, session 114): the floor carries the lamps the game has not drawn; the
+engine's list not built.* The deck (9367) on `4aea2e9`: its 130 drawn lamps against 448 with the level's undrawn ones
+(`captures/lights_f9367_all`), each against the reference with all 448, 192 frames. Without the floor (the reference's
+view) the undrawn lamps are 8.1% of our indirect light (diffuse 8.3%, specular 4.6%), the median 64 px tile 8.5%
+darker and 40% of the tiles more than 10% darker; with them ours is 1.015 of the reference's whole view, without them
+0.933. As installed, the floor, fitted to the game's bake (which has every lamp), puts that back: the environment's
+diffuse light over the bake -0.322 / -0.028 / +0.179 with the drawn lamps, -0.317 / -0.030 / +0.165 with all (sums
+0.963 and 0.956). Through Ray Reconstruction (`tools/rr_offline.sh`, the whole picture at frame 32 of a still camera)
+the drawn lamps' picture over all lamps' is 1.000 for the whole view, 99% of the 456 tiles within 4%, 2 tiles more than
+5% darker (0.914 and 0.935, at the view's right edge), none 10%. What a player sees of the lamps the game has not drawn
+is a few percent at one edge: items 2-3 (reading the engine's memory off its threads, a search to keep working across
+the game's patches) are not built for a gain under the checks' resolution. Reopened if a view shows a tile 10% off
+through Ray Reconstruction with the level's lamps against the drawn ones (`../tools/augment_lamps.py`).
+Found on the way: the deck's environment diffuse light over the reference (no floor), at its 10th, 50th and 90th
+percentile tile, `fc9704a` (item 5) -0.125 / -0.022 / +0.109, `4a18451` -0.123 / -0.021 / +0.096, `195d185` (a miss
+lit as the update lights a cell) -0.084 / +0.022 / +0.177, `4aea2e9` -0.039 / +0.038 / +0.195: past item 5's marks
+since `195d185`, unseen because the suite's `pt_reference` is Kalm's (no lamps). The bar moved less (+0.013, +0.018,
++0.023 at the median; 90th +0.101, +0.103, +0.082).
+
 *Stage 8 (brief, 2026-12-09): the launch.* What a player gets from one zip: Ray Tracing loaded, the path-traced mode
 its default and NPC Motion's Ray Reconstruction its denoiser, in the combined add-on, on one Nexus page named for ray
 tracing and path tracing with the other parts' fixes in its description (the user, 2026-12-06); the launch deprecates
