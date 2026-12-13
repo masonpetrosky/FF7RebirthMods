@@ -11,7 +11,8 @@ Checks structural invariants that are cheap to verify statically before building
   4. Shipping shader hygiene: every concrete shader() in RayTracing/CMakeLists.txt is #included by RayTracing/src/.
   5. Cross-addon links: every Link<*Fn> in common/links.hpp has a static_assert signature check in a mod.
   6. DRED crash markers: every enum value in RayTracing/src/gpu_crash.hpp has a MarkerName() case in gpu_crash.cpp.
-  7. Context & map hygiene: CLAUDE.md files stay <= 60 lines, RayTracing/docs/state.md <= 40 lines, and every path
+  7. Context & map hygiene: CLAUDE.md files stay <= 60 lines and 9,000 bytes, RayTracing/docs/state.md <= 7,000
+     bytes, and every path
      listed in RayTracing/docs/map.md and tools/README.md exists on disk.
   8. Disk writes off the game's threads: no add-on source calls reshade::log::message or WritePrivateProfileString*
      itself. They go through Part::Log, Part::WriteIniString and Part::SaveIniString (common/part.hpp), so the
@@ -85,7 +86,10 @@ LINK_FN_RE = re.compile(r"using\s+([A-Za-z0-9_]+Fn)\s*=")
 MAP_PATH_RE = re.compile(r"`((?:src|tools|docs)/[A-Za-z0-9_./-]+)`")
 
 MAX_CLAUDE_LINES = 60
-MAX_STATE_LINES = 40
+# Bytes, not lines, are what an agent reads: under a line budget alone the state page grew to 15 KB in 40 lines of up
+# to 2,261 characters (trimmed at the 2026-12-13 handoff).
+MAX_CLAUDE_BYTES = 9000
+MAX_STATE_BYTES = 7000
 
 
 def _parse_vk(token: str) -> int | None:
@@ -383,15 +387,20 @@ def check_doc_and_map_hygiene() -> list[str]:
     for path in claude_files:
         if not path.exists():
             continue
-        n = len(path.read_text(encoding="utf-8", errors="ignore").splitlines())
+        text = path.read_text(encoding="utf-8", errors="ignore")
+        n = len(text.splitlines())
         if n > MAX_CLAUDE_LINES:
             errors.append(f"{path.relative_to(ROOT)}: {n} lines exceeds {MAX_CLAUDE_LINES}-line context budget")
+        size = len(text.replace("\r\n", "\n").encode("utf-8"))
+        if size > MAX_CLAUDE_BYTES:
+            errors.append(f"{path.relative_to(ROOT)}: {size} bytes exceeds {MAX_CLAUDE_BYTES}-byte context budget")
 
     state_path = ROOT / "RayTracing" / "docs" / "state.md"
     if state_path.exists():
-        n = len(state_path.read_text(encoding="utf-8", errors="ignore").splitlines())
-        if n > MAX_STATE_LINES:
-            errors.append(f"RayTracing/docs/state.md: {n} lines exceeds {MAX_STATE_LINES}-line budget")
+        size = len(state_path.read_text(encoding="utf-8", errors="ignore").replace("\r\n", "\n").encode("utf-8"))
+        if size > MAX_STATE_BYTES:
+            errors.append(f"RayTracing/docs/state.md: {size} bytes exceeds {MAX_STATE_BYTES}-byte budget (a snapshot: "
+                          "move finished work's accounts to docs/archive/state-history.md)")
 
     indexed_docs = [
         (ROOT / "RayTracing" / "docs" / "map.md", ROOT / "RayTracing"),

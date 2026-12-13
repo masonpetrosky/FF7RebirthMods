@@ -8,6 +8,20 @@
                           lines that report a run's times), else the lines that differ
 A run that was cut short (tools/run_tests.sh writes run.txt only at its end) is refused either way.
 Exit code 0 when saved, or when every test prints what its baseline printed.
+
+Lines that differ from run to run of one build (a difference within these is not a change):
+- probes: two bounce-cache lines, +-0.001 at a percentile, +-0.03% on tiles.
+- probes_rr: three lines, +-0.02 at a percentile, +-0.03 at the darkest tenth's median and +-0.3% in the stretch's
+  tiles with build 61's rule (three runs of one build on 2026-12-09, five of two on 2026-12-10). A build whose
+  path-traced base pass compiles anew can move the stretch's tiles beyond that: 4.1-4.5% over three runs of R4's
+  build against 3.7-3.75% over two of R0's, the percentiles within their spread (2026-12-10); 3.0-3.3% over two runs
+  of the learned colours' build against 3.9% (2026-12-12).
+- pt_reference: ours against the reference up to +-0.02 at a percentile (+-0.03 at the 90th of the third rough
+  dielectrics' specular line, three runs on 2026-12-10), +-0.04 on the characters' 49 tiles (two runs of one build
+  and the baseline, 2026-12-09).
+- pt_glow: +-0.02 at a percentile and +-0.8 points in its sparkle shares, the control's as much (eleven runs of R4's
+  shaders, 2026-12-10).
+- albedo: the learned colours against the G-buffer at the median 0.0230-0.0257 (four runs of one build, 2026-12-13).
 """
 import difflib
 import pathlib

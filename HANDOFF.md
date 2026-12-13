@@ -29,7 +29,7 @@ the user's OK, each one.
 ## Where the ray tracing stands
 
 The work of the last weeks is almost all `RayTracing/`. Read `RayTracing/CLAUDE.md`, then `RayTracing/docs/state.md`
-(a 40-line milestone page). `docs/plan.md` and `docs/recon.md` are over a thousand lines each: search them.
+(a short milestone page). `docs/plan.md` and `docs/recon.md` are over a thousand lines each: search them.
 
 - **What it does:** the path-traced mode is the default: direct light by ReSTIR DI, indirect light by a path tracer
   with a world-space bounce cache, light from glowing props, ray-traced reflections and water, all from a scene built
@@ -109,27 +109,15 @@ The root `CLAUDE.md` holds the rules; `tools/README.md` indexes the tools. In sh
 - Offline GPU tests (`RayTracing/tools/run_tests.sh`, `--gbv` for the full gate) need the game closed and run one at a
   time. New captures: `tools/launch_rdc.ps1`, `tools/rdc_trigger.py`, the extractors in `RayTracing/tools/rdc/`; the
   recipe of an existing scene is in `RayTracing/tools/archive/dump_f9367.sh`.
-- Papercuts met so far are in `docs/harness-issues.md`.
+- Papercuts still open are in `docs/harness-issues.md` (the closed ones in `docs/archive/`).
 
 ## How the user likes to work
 
-These came from the user over many sessions; the repository's `CLAUDE.md` files hold the project rulings.
-
-- Quality over speed: take the time to do it right, judge the work from several angles, and throw away a bad first
-  pass rather than patch it.
-- Do the work yourself, through to the end: build, test, install, commit, close the game. Hand back only what needs
-  the user (playing and watching). Don't end a report by telling the user to play or test.
-- Judge in game yourself, from recordings and logs; never ask the user to compare two versions by eye. Anything
-  switched on screen is labelled. Lighting shape is judged against the path-traced reference; its level follows the
-  game's bake.
-- Describe what is seen by brightness, contrast, shape or pattern, never by colour. Name keys by their labels; the
-  keyboard has no PrintScreen, Scroll Lock or Pause, and its macro keys M1-M6 are Insert, Home, Page Up, Delete, End,
-  Page Down. Check `docs/keys.md` before binding a key.
-- Fix small, reversible problems found on the way (back up first), and say so. Ask only for real choices and for
-  anything hard to undo. Recommend one option rather than offering a menu. Report what changed in the reply itself.
-- Pre-approved: pushing commits to this repository; installing new ray tracing (and NPC Motion) test builds, with the
-  game closed, a backup and a row in `..\README.md`; downloading and installing tools the work needs. Needs the
-  user's OK each time: anything public (Nexus, GitHub releases), and any other change to how the game looks or plays.
-- Keep personal details out of tracked files and commit messages; commits use the GitHub no-reply address (git sets
-  it for this folder).
-- A trap that bites twice gets a mechanical guard (a check, a wrapper), not another note.
+The user's every-project preferences are in their private `%USERPROFILE%\.codex\AGENTS.md` on this PC (Codex loads
+it; another agent should read it first). The ones this project leans on most: judge in game yourself, from recordings
+and logs, never by asking the user to compare; lighting shape against the path-traced reference, its level from the
+game's bake; describe what is seen by brightness, contrast, shape or pattern, never by colour; check `docs/keys.md`
+before binding a key. Pre-approved here: pushing commits to this repository; installing new ray tracing (and NPC
+Motion) test builds, with the game closed, a backup and a row in `..\README.md`; downloading and installing tools the
+work needs. Each time the user's OK: anything public (Nexus, GitHub releases), and any other change to how the game
+looks or plays.
