@@ -900,6 +900,7 @@ bool Manager::Impl::RecordKept(ID3D12GraphicsCommandList* list, ListWork* work, 
     s.texcoords = base.game.texcoords;
     uint8_t* requests = upload_bytes_ + size_t{slot} * kRequestRegion;
     survey::Outputs out;
+    out.split_decode = gpu_crash::MarkersOn();
     for (auto& [fp, g] : groups_) {
       Generation& n = g.next;
       const survey::DecodeRequest* r = n.stage == Stage::kSize && n.size.mode == 1       ? &n.size
@@ -968,6 +969,7 @@ bool Manager::Impl::RecordKept(ID3D12GraphicsCommandList* list, ListWork* work, 
                static_cast<unsigned long long>(base.game.tables[2].ptr),
                static_cast<unsigned long long>(base.game.globals), static_cast<unsigned long long>(base.game.groups));
       trail += item;
+      if (out.split_decode) trail += " split-decode";
     }
   }
   if (!trail.empty()) {

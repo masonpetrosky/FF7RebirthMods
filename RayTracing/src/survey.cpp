@@ -21,9 +21,12 @@
 #include "kSurveyBaseDecodeFinish.h"
 #include "kSurveyBaseDescribe.h"
 #include "kSurveyBaseFinish.h"
+#include "kSurveyBaseIndices.h"
 #include "kSurveyBaseMark.h"
 #include "kSurveyBasePlace.h"
+#include "kSurveyBasePositions.h"
 #include "kSurveyBaseSize.h"
+#include "kSurveyBaseUvs.h"
 #include "kSurveyCullingClear.h"
 #include "kSurveyCullingCopy.h"
 #include "kSurveyCullingDescribe.h"
@@ -53,9 +56,12 @@
 #include "kSurveyShadowMeshDecodeFinish.h"
 #include "kSurveyShadowMeshDescribe.h"
 #include "kSurveyShadowMeshFinish.h"
+#include "kSurveyShadowMeshIndices.h"
 #include "kSurveyShadowMeshMark.h"
 #include "kSurveyShadowMeshPlace.h"
+#include "kSurveyShadowMeshPositions.h"
 #include "kSurveyShadowMeshSize.h"
+#include "kSurveyShadowMeshUvs.h"
 
 namespace ff7rt::survey {
 namespace {
@@ -75,6 +81,7 @@ struct KindPasses {
   ID3D12PipelineState* size = nullptr;  // base pass: the decode through the game's tables
   ID3D12PipelineState* place = nullptr;
   ID3D12PipelineState* decode = nullptr;
+  ID3D12PipelineState* split[3] = {};
   ID3D12PipelineState* decode_finish = nullptr;
   ID3D12PipelineState* claim = nullptr;         // masked prepass: the masks; albedo: the materials
   ID3D12PipelineState* copy_masks = nullptr;    // (albedo: CopyAlbedo)
@@ -246,6 +253,18 @@ bool Initialize(ID3D12Device* device, std::string* error) {
   shadow.decode_finish =
       compute::MakePipeline(device, shadow.root, kSurveyShadowMeshDecodeFinish, sizeof(kSurveyShadowMeshDecodeFinish),
                             "shadow mesh decode finish", error);
+  const Code steps[2][3] = {
+      {CODE(kSurveyBaseIndices), CODE(kSurveyBasePositions), CODE(kSurveyBaseUvs)},
+      {CODE(kSurveyShadowMeshIndices), CODE(kSurveyShadowMeshPositions), CODE(kSurveyShadowMeshUvs)}};
+  const char* names[] = {"decode indices", "decode positions", "decode UVs"};
+  for (int variant = 0; variant < 2; ++variant) {
+    KindPasses& k = variant == 0 ? base : shadow;
+    for (int i = 0; i < 3; ++i) {
+      const Code& code = steps[variant][i];
+      k.split[i] = compute::MakePipeline(device, k.root, code.bytes, code.size, names[i], error);
+      if (k.split[i] == nullptr) return false;
+    }
+  }
   KindPasses& masked = g_kinds[Index(PassKind::kMasked)];
   masked.claim =
       compute::MakePipeline(device, masked.root, kSurveyMaskedClaim, sizeof(kSurveyMaskedClaim), "claim masks", error);
@@ -343,20 +362,21 @@ void Record(ID3D12GraphicsCommandList* list, const GameBindings& game, const Out
     }
     // A full Chapter 12 batch had 31 Sizes and one Decode. Only launch that Decode's grid. Place resolves
     // the element once per request. Separate decodes write disjoint soups, bases and counters.
-    bool placed = false;
-    for (uint32_t i = 0; i < request_count; ++i) {
-      if (out.decode_entries[i] == 0) continue;
-      if (!placed) {
-        list->SetPipelineState(k.place);
-        list->Dispatch(request_count, 1, 1);
+    if (std::any_of(out.decode_entries, out.decode_entries + request_count, [](uint32_t n) { return n != 0; })) {
+      list->SetPipelineState(k.place);
+      list->Dispatch(request_count, 1, 1);
+      // Keep each request at the same index in all three steps. check_place.py reads the sequence from DRED.
+      for (int step = 0; step < (out.split_decode ? 3 : 1); ++step) {
         compute::UavBarrier(list);
-        list->SetPipelineState(k.decode);
-        placed = true;
+        list->SetPipelineState(out.split_decode ? k.split[step] : k.decode);
+        for (uint32_t i = 0; i < request_count; ++i) {
+          if (out.decode_entries[i] == 0) continue;
+          const DecodeGrid grid = GridFor(out.decode_entries[i]);
+          const uint32_t dispatch[] = {i, grid.x};
+          list->SetComputeRoot32BitConstants(param, 2, dispatch, 7);
+          list->Dispatch(grid.x, grid.y, 1);
+        }
       }
-      const DecodeGrid grid = GridFor(out.decode_entries[i]);
-      const uint32_t dispatch[] = {i, grid.x};
-      list->SetComputeRoot32BitConstants(param, 2, dispatch, 7);
-      list->Dispatch(grid.x, grid.y, 1);
     }
     compute::UavBarrier(list);
     list->SetPipelineState(k.decode_finish);
@@ -500,6 +520,7 @@ uint64_t Fingerprint(const void* control_points, uint32_t count, uint32_t stride
 
 void Shutdown() {
   for (KindPasses& k : g_kinds) {
+    for (auto* p : k.split) compute::Release(p);
     for (IUnknown* p :
          {static_cast<IUnknown*>(k.clear), static_cast<IUnknown*>(k.mark), static_cast<IUnknown*>(k.describe),
           static_cast<IUnknown*>(k.copy), static_cast<IUnknown*>(k.finish), static_cast<IUnknown*>(k.size),

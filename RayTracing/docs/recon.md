@@ -1320,3 +1320,33 @@ follow the replacement and require travel past the hang with the game's lighting
   by list address. It reproduced all three dispatch identifications above. The first unfinished operation is
   a clue, not proof of the faulting memory access. Next isolate the index, position and UV reads within the
   decode using independent GPU steps, checked against the recorded Kalm tables first.
+
+## Separating the geometry reads (session 118)
+
+With GPU crash reporting enabled, give the meshlet and vertex indices, positions, and UVs separate dispatches
+with a barrier between stages. Keep the normal pass when reports are off. Require an independent check of
+the compiled shaders' bindings, matching triangle bytes, UVs and counters on a mixed batch, correct attribution
+of the report for multiple requests, and Kalm's exact scene through both base and shadow passes. Check stale
+and already completed requests. Run GPU validation offline before using this path in game.
+
+Lighting checks: compare the same cliff surfaces at the dark and bright ends against the game's lighting,
+separately from water. For the cabin, establish which geometry the lighting sees before changing brightness.
+The observed loss of shadows alone cannot distinguish a missing blocker from excessive ambient light.
+
+- The first step writes three indices into each triangle's 12 bytes reserved for UVs. The second reads
+  those indices, checks the positions against the bounds and marks any stale triangle with missing indices.
+  The last replaces each triple with the actual UVs. There is no extra allocation per triangle.
+  `tools/check_shaders.py` checks the compiled base and shadow shaders' game streams at each step.
+  The mixed batch in `survey_test` gave identical output with and without the split, including the stale
+  case. In GPU validation mode `manager_test` and `shadow_group_test` now use all three steps on Kalm.
+  `../tools/check_place.py` uses the trail's `split-decode` label to identify the step, counting each
+  intervening barrier once. Old reports still use the single grid per request.
+- **Cliffs, parked river save.** In `../captures/2026-12-13-beyond-the-boat/dumps`, convert the two-frame
+  linear RGB means to luminance in nits (BT.709 weights times 80). In [1300,1826) by [180,554) on the
+  right cliff, select the darkest tenth of the game's pixels, then read the same locations in each image.
+  Medians were 2.03 nits in the game, 10.72 in path tracing and 7.61 with our reflections disabled. For
+  the brightest tenth they were 77.72, 71.69 and 78.79. On the left [238,600) by [256,484), the dark
+  medians were 2.88, 9.61 and 7.20. Neither crop includes the water. Selecting the dark pixels afresh
+  in each image also shows the loss of contrast (right cliff's 10th percentile 3.35 vs 10.43).
+  `reflections=0` also selects the hybrid indirect light in `ActiveAmbientEngine`. Compare it with
+  `path_indirect=0` to hold the indirect method fixed.

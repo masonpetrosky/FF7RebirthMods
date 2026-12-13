@@ -545,12 +545,17 @@ void StoreTriangle(uint slot, uint3 a, uint3 b, uint3 c) {
   Soup.Store3(at + 24, c);
 }
 void StoreTriangleUvs(uint slot, uint3 uvs) { UvSoup.Store3((s_soup_first + slot) * 12, uvs); }
+uint3 LoadTriangleIndices(uint slot) { return UvSoup.Load3((s_soup_first + slot) * 12); }
 void AddCounter(uint which, uint value) {
   uint previous;
   Survey.InterlockedAdd(s_counters + which * 4, value, previous);
 }
 
 #include "decode_core.hlsli"
+
+#ifndef DECODE_STEP
+#define DECODE_STEP kTogether
+#endif
 
 // Whether `count` items of `size` bytes fit in the arena from `offset` (no overflow).
 bool Fits(uint offset, uint count, uint size) { return offset <= arena_bytes && count <= (arena_bytes - offset) / size; }
@@ -601,7 +606,7 @@ uint SetUpRequest(uint r, uint mode, out DecodeSizes s, bool placed = false) {
   s.mesh_count = rest.z;
   s.soup_triangles = rest.y;
   s.texcoord_count = 0;  // none bound: the decode stores zero UVs
-  if (placed && texcoords != 0) TexcoordsSRVs[NonUniformResourceIndex(element)].GetDimensions(s.texcoord_count);
+  if (placed && (DECODE_STEP == kTogether || DECODE_STEP == kUvs) && texcoords != 0) TexcoordsSRVs[NonUniformResourceIndex(element)].GetDimensions(s.texcoord_count);
   return 1;
 }
 
@@ -629,7 +634,7 @@ uint SetUpRequest(uint r, uint mode, out DecodeSizes s, bool placed = false) {
   DecodeSizes s;
   if (SetUpRequest(decode_request, 2, s, true) != 1) return;
   const uint e = group.y * groups_x + group.x;
-  if (e < s.entry_count) DecodeEntry(s, e, thread.x);
+  if (e < s.entry_count) DecodeEntry(s, e, thread.x, DECODE_STEP);
 }
 
 [numthreads(64, 1, 1)] void DecodeFinish(uint3 thread : SV_DispatchThreadID) {

@@ -49,6 +49,7 @@
 #include "fake_draws.hpp"
 #include "fake_frames.hpp"
 #include "fake_game.hpp"
+#include "gpu_crash.hpp"
 #include "group_reference.hpp"
 
 // Every allocation of the test's process, counted for --lists-bench (build 3 (5f)): the fake game's are the same from
@@ -111,6 +112,8 @@ int main(int argc, char** argv) {
     if (std::string(argv[i]) == "--image" && i + 1 < argc) image_path = argv[++i];
     if (std::string(argv[i]) == "--draws" && i + 1 < argc) draws_path = argv[++i];
   }
+  // Exercise the three-step geometry read on the same tables as the ordinary path.
+  ff7rt::gpu_crash::g_markers_on.store(gbv);
   ff7rt::test::Gpu gpu;
   if (!gpu.Init(gbv, !timing)) return 2;
   std::string error;

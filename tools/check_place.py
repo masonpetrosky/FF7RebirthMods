@@ -57,8 +57,15 @@ def stopped_decodes(text):
         # Clear, Mark and Describe with three barriers, optional Size, Place, barrier, then one grid per decode.
         grids = [q for q in requests if " decode " in q]
         index = int(preceding) - 8 - int(any(" size " in q for q in requests))
+        stage = ""
+        if " split-decode" in row:
+            # All the requests in order, one barrier, then the same requests at the next stage.
+            step, index = divmod(index, len(grids) + 1)
+            if not 0 <= step < 3:
+                continue
+            stage = (" (indices)", " (positions and bounds)", " (UVs)")[step]
         if 0 <= index < len(grids) and " grid " in grids[index]:
-            yield f"Dispatch #{operation} unfinished, latest trail at present {frame}, {len(requests)} requests, {grids[index]}"
+            yield f"Dispatch #{operation} unfinished{stage}, latest trail at present {frame}, {len(requests)} requests, {grids[index]}"
 
 
 def full_decode(text, fingerprint):

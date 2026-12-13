@@ -41,6 +41,7 @@ struct GameBindings {
 // each, in a buffer readable as a root SRV): copy requests at the culling-chain passes, decode requests at the base
 // pass (which also writes the soup).
 struct Outputs {
+  bool split_decode = false;  // GPU reports: dispatch indices, positions and UVs separately
   D3D12_GPU_VIRTUAL_ADDRESS survey = 0;
   uint32_t survey_offset = 0;
   D3D12_GPU_VIRTUAL_ADDRESS arena = 0;

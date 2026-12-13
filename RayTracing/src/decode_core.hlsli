@@ -102,7 +102,13 @@ bool WithinBounds(float4 bounds, uint3 p) {
   return dot(d, d) <= limit * limit;
 }
 
-void DecodeEntry(DecodeSizes s, uint e, uint thread) {
+// For GPU reports the same loop runs in three dispatches. Until the last, each triangle's UV slot holds
+// its three vertex indices. All-ones means no vertex. The barriers between steps make the indices visible.
+// Each step is a compile-time constant, so a later step never has to fetch the game's earlier streams again.
+static const uint kTogether = 0, kIndices = 1, kPositions = 2, kUvs = 3;
+
+void DecodeEntry(DecodeSizes s, uint e, uint thread, uint step = kTogether) {
+  const bool first = step == kTogether || step == kIndices;
   const uint2 entry = LoadEntry(e);
   uint2 run;
   // Only an entry Size placed: one inside its own mesh's run, so this capture wrote its offset.
@@ -120,52 +126,70 @@ void DecodeEntry(DecodeSizes s, uint e, uint thread) {
   // triangles. Such a stale loop could run to the end of the soup for each entry. Nothing is written here.
   // The entry counts stale (the CPU drops the decode) and apart (counter 5).
   if (sized > kMaxTriangles) {
-    if (thread == 0) {
+    if (first && thread == 0) {
       AddCounter(4, 1);
       AddCounter(5, 1);
     }
     return;
   }
-  uint4 m;
-  if (!ValidMeshlet(s, entry.y, m) || m.z != sized) {
-    // The meshlet changed since Size: its sized range inactive, every triangle of it stale.
+  uint4 m = 0;
+  if (first && (!ValidMeshlet(s, entry.y, m) || m.z != sized)) {
+    // The meshlet changed since Size. In the split path let the next steps write inactive positions and UVs
+    // from missing indices. Count the stale triangles only here.
     for (uint i = thread; i < sized && i < room; i += 64) {
-      StoreTriangle(base + i, uint3(kNaN, kNaN, kNaN), uint3(kNaN, kNaN, kNaN), uint3(kNaN, kNaN, kNaN));
-      StoreTriangleUvs(base + i, uint3(0, 0, 0));
+      if (step == kTogether)
+        StoreTriangle(base + i, uint3(kNaN, kNaN, kNaN), uint3(kNaN, kNaN, kNaN), uint3(kNaN, kNaN, kNaN));
+      StoreTriangleUvs(base + i, step == kTogether ? 0u : kSkippedEntry);
     }
     if (thread == 0 && sized != 0) AddCounter(4, sized);
     return;
   }
-  const float4 bounds = LoadMeshletBounds(entry.y);
   uint inactive = 0, stored = 0, stale = 0;
-  for (uint i = thread; i < m.z; i += 64) {
+  for (uint i = thread; i < sized; i += 64) {
     if (i >= room) {
-      ++inactive;  // dropped: past the end of the soup
+      if (first) ++inactive;
       continue;
     }
-    const uint packed = LoadPrim(m.w + i);
-    uint3 p[3];
-    uint uv[3];
-    bool ok = true;
-    [unroll] for (uint k = 0; k < 3; ++k) {
-      const uint local = (packed >> (10 * k)) & 1023u;
-      const uint v = local < m.x ? LoadUvi(m.y + local) : kSkippedEntry;
-      ok = ok && v < s.vertex_count;
-      p[k] = v < s.vertex_count ? LoadPosition(v) : uint3(kNaN, kNaN, kNaN);
-      uv[k] = v < s.texcoord_count ? LoadTexcoord(v) : 0u;
-    }
-    if (ok && !(WithinBounds(bounds, p[0]) && WithinBounds(bounds, p[1]) && WithinBounds(bounds, p[2]))) {
-      ++stale;  // not the meshlet the cut chose: the game's pool gave its slots to another mesh
-      p[0] = p[1] = p[2] = uint3(kNaN, kNaN, kNaN);
-      uv[0] = uv[1] = uv[2] = 0;
-    } else if (ok) {
-      ++stored;
+    const uint slot = base + i;
+    uint3 vertices;
+    if (first) {
+      const uint packed = LoadPrim(m.w + i);
+      [unroll] for (uint k = 0; k < 3; ++k) {
+        const uint local = (packed >> (10 * k)) & 1023u;
+        vertices[k] = local < m.x ? LoadUvi(m.y + local) : kSkippedEntry;
+      }
+      if (any(vertices >= s.vertex_count)) ++inactive;
+      if (step == kIndices) {
+        StoreTriangleUvs(slot, vertices);
+        continue;
+      }
     } else {
-      ++inactive;
-      p[0] = p[1] = p[2] = uint3(kNaN, kNaN, kNaN);
+      vertices = LoadTriangleIndices(slot);
     }
-    StoreTriangle(base + i, p[0], p[1], p[2]);
-    StoreTriangleUvs(base + i, uint3(uv[0], uv[1], uv[2]));
+    if (step != kUvs) {
+      uint3 p[3];
+      bool ok = all(vertices < s.vertex_count);
+      if (ok) {
+        [unroll] for (uint k = 0; k < 3; ++k) p[k] = LoadPosition(vertices[k]);
+        const float4 bounds = LoadMeshletBounds(entry.y);
+        if (!(WithinBounds(bounds, p[0]) && WithinBounds(bounds, p[1]) && WithinBounds(bounds, p[2]))) {
+          ++stale;
+          ok = false;
+          vertices = kSkippedEntry;
+          if (step == kPositions) StoreTriangleUvs(slot, vertices);
+        } else {
+          ++stored;
+        }
+      }
+      if (!ok) p[0] = p[1] = p[2] = uint3(kNaN, kNaN, kNaN);
+      StoreTriangle(slot, p[0], p[1], p[2]);
+    }
+    if (step != kPositions) {
+      uint3 uv;
+      [unroll] for (uint k = 0; k < 3; ++k)
+        uv[k] = vertices[k] < s.texcoord_count ? LoadTexcoord(vertices[k]) : 0u;
+      StoreTriangleUvs(slot, uv);
+    }
   }
   if (inactive != 0) AddCounter(1, inactive);
   if (stored != 0) AddCounter(2, stored);

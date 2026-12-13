@@ -89,14 +89,16 @@ bool LoadKind(const std::filesystem::path& folder, std::vector<View>* views, Exp
 // Two Kalm meshlets in a full mixed batch. The larger request puts its only run at the very last entry,
 // over the single-row limit. The smaller one selects another element and writes a different soup range.
 bool MixedDecodes(Gpu& gpu, ID3D12DescriptorHeap* heap, const ff7rt::survey::GameBindings& game, ID3D12Resource* survey,
-                  const Expected& expected) {
+                  const Expected& expected, bool split, bool stale, std::vector<uint8_t>& reference) {
   using namespace ff7rt::survey;
-  constexpr uint32_t large = 65536, triangles[] = {61, 62};  // meshlet 0 of elements 0 and 1
-  constexpr uint32_t total = triangles[0] + triangles[1];
+  constexpr uint32_t large = 65536;
+  const uint32_t triangles[] = {61, stale ? 63u : 62u};  // meshlet 0 of elements 0 and 1
+  const uint32_t total = triangles[0] + triangles[1];
   constexpr uint32_t entries = 256, offsets = entries + large * 8;
   std::vector<uint32_t> words((offsets + large * 4) / 4);
   std::vector<uint8_t> requests(kRequestBytes * kMaxRequests);
   Outputs out;
+  out.split_decode = split;
   for (uint32_t i = 0; i < kMaxRequests; ++i) {
     DecodeRequest r;
     r.status_word = i * 4;
@@ -139,6 +141,7 @@ bool MixedDecodes(Gpu& gpu, ID3D12DescriptorHeap* heap, const ff7rt::survey::Gam
   out.soup_triangles = total;
   out.copies = upload->GetGPUVirtualAddress();  // no cull data requested
   bool ok = out.request_count == kMaxRequests && out.max_meshes == 1 && GridFor(large).y == 2;
+  size_t compared = 0;
   for (int pass = 0; pass < 2; ++pass) {
     gpu.Run([&](ID3D12GraphicsCommandList* list) {
       list->SetDescriptorHeaps(1, &heap);
@@ -153,11 +156,20 @@ bool MixedDecodes(Gpu& gpu, ID3D12DescriptorHeap* heap, const ff7rt::survey::Gam
       const uint32_t element = i == 0 ? 0 : 1;
       const uint32_t status = ran ? kCopied : matched || i == 21 ? kAlreadyDone : kNotHere;
       ok &= result.request_status[i] == status && result.request_element[i] == (ran ? element : ~0u);
-      for (uint32_t c = 0; c < 6; ++c) ok &= result.request_counters[i][c] == (ran && c == 2 ? triangles[element] : 0u);
+      const uint32_t counter = stale && element == 1 ? 4 : 2;
+      for (uint32_t c = 0; c < 6; ++c)
+        ok &= result.request_counters[i][c] == (ran && c == counter ? triangles[element] : 0u);
     }
     for (ID3D12Resource* target : {soup, uv}) {
       const uint32_t stride = target == soup ? 36 : 12;
       const auto data = gpu.Read(target, total * stride);
+      if (!split) {
+        reference.insert(reference.end(), data.begin(), data.end());
+      } else {
+        ok &= compared + data.size() <= reference.size() &&
+              std::equal(data.begin(), data.end(), reference.begin() + compared);
+        compared += data.size();
+      }
       for (uint32_t t = 0; t < total; ++t) {
         const auto at = data.begin() + t * stride;
         ok &= std::any_of(at, at + stride, [](uint8_t b) { return b != 0xCD; }) == (pass == 0);
@@ -170,7 +182,7 @@ bool MixedDecodes(Gpu& gpu, ID3D12DescriptorHeap* heap, const ff7rt::survey::Gam
     }
   }
   for (ID3D12Resource* buffer : {upload, arena, soup, uv}) buffer->Release();
-  return ok;
+  return ok && (!split || compared == reference.size());
 }
 
 }  // namespace
@@ -453,9 +465,16 @@ int main(int argc, char** argv) {
     std::printf("%-8s work %u, scanned %u, groups referenced %zu, requests %u: %s\n", k.name, first.work_count,
                 first.scanned, expected.elements.size(), request_count, wrong == 0 ? "ok" : "WRONG");
     if (k.kind == PassKind::kBase) {
-      const bool mixed = MixedDecodes(gpu, heap, game, survey, expected);
+      bool mixed = true;
+      for (bool stale : {false, true}) {
+        std::vector<uint8_t> reference;
+        mixed &= MixedDecodes(gpu, heap, game, survey, expected, false, stale, reference);
+        mixed &= MixedDecodes(gpu, heap, game, survey, expected, true, stale, reference);
+      }
       check(mixed, "mixed decode requests");
-      std::printf("32 requests, two matches, one over 65535 entries, replay skipped: %s\n", mixed ? "ok" : "WRONG");
+      std::printf(
+          "32 requests, two matches, one over 65535 entries, replay skipped, split bytes match including stale: %s\n",
+          mixed ? "ok" : "WRONG");
     }
     if (timing) {
       // The survey without requests (as at the surveys of every dispatch): one in a list, then kTimedInARow in one

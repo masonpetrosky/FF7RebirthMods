@@ -97,6 +97,25 @@ def analyze_header(header: Path) -> dict[str, Any]:
     }
 
 
+def check_decode_steps(folder: Path) -> bool:
+    """A breadcrumb is useful only when the compiler kept the game's streams separate."""
+    expected = {
+        "Indices": {"MeshletsSRVs", "UniqueVertexIndicesSRVs", "PrimitiveIndicesSRVs"},
+        "Positions": {"PositionsSRVs"},
+        "Uvs": {"TexcoordsSRVs"},
+    }
+    ok = True
+    for kind in ("Base", "ShadowMesh"):
+        for step, names in expected.items():
+            header = folder / f"kSurvey{kind}{step}.h"
+            ir = header.read_text(encoding="utf-8", errors="ignore") if header.is_file() else ""
+            actual = set(re.findall(r"^;\s+(\w+SRVs)\s+texture\b", ir, re.MULTILINE))
+            if actual != names:
+                print(f"{header.name} should bind {sorted(names)}, found {sorted(actual)}", file=sys.stderr)
+                ok = False
+    return ok
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Static DXIL shader efficiency checker")
     parser.add_argument("--all", action="store_true", help="Check every compiled shader header")
@@ -137,6 +156,8 @@ def main() -> int:
         print("No matching shader headers found.", file=sys.stderr)
         return 2
 
+    if not args.patterns and (shader_dir / "kSurveyBaseDecode.h").is_file() and not check_decode_steps(shader_dir):
+        return 1
     results = [analyze_header(h) for h in headers]
     results.sort(key=lambda r: (-r["alloca_bytes"], -r["f64"], -r["insts"]))
     rows: list[tuple[dict[str, Any], list[str], bool]] = []

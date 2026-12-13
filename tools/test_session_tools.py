@@ -425,6 +425,15 @@ def test_place(root):
     assert not list(check_place.stopped_decodes(report.replace("10 operations", "12 operations")))
     assert not list(check_place.stopped_decodes(report.replace(" grid ", " old ")))
 
+    split = report + " split-decode"
+    for step, name in enumerate(("indices", "positions and bounds", "UVs")):
+        for index, group in enumerate(("f1", "f3")):
+            run = split.replace("10 operations", f"{9 + 3 * step + index} operations")
+            (line,) = check_place.stopped_decodes(run)
+            assert f"({name})" in line and f"{group} decode" in line
+    for offset in (8, 11, 14, 17, 18):  # Place, barriers and Finish
+        assert not list(check_place.stopped_decodes(split.replace("10 operations", f"{offset} operations")))
+
     # Even a failed launch can have staged the save. Only a new session's marker warrants a close.
     folder = os.path.join(root, "failed")
     ini = Path(root) / "settings.ini"

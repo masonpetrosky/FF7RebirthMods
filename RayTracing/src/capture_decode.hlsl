@@ -77,6 +77,7 @@ void StoreTriangle(uint slot, uint3 a, uint3 b, uint3 c) {
   Soup.Store3(at + 24, c);
 }
 void StoreTriangleUvs(uint slot, uint3 uvs) {}
+uint3 LoadTriangleIndices(uint slot) { return 0; }  // this pass always uses kTogether
 void AddCounter(uint which, uint value) {
   uint previous;
   Counters.InterlockedAdd(which * 4, value, previous);
