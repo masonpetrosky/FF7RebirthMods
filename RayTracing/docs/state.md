@@ -63,5 +63,5 @@ played: `..\..\Backups\FF7Rebirth\install-log.txt`.
   night, neon, cutscenes. Reached from the tests' save, slot 27, through Chapter Selection (`../CLAUDE.md`, "Saves").
 - **Stage 8 items 3-6** (`docs/plan.md`): other PCs, the log, what a player reads (README, Nexus page), the zip.
   Each public step waits on the user's OK.
-- **The baseline:** the last full gate passed (36/36 under GPU-based validation) but was not compared with the
-  baseline; compare the next full run, then save it as the baseline.
+
+The gate's baseline (36/36 under GPU-based validation) was saved from `c645df8` on 2026-12-13.

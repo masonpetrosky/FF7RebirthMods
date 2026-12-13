@@ -59,9 +59,9 @@ The work of the last weeks is almost all `RayTracing/`. Read `RayTracing/CLAUDE.
 - **Open before the launch, as the docs list it:** `RayTracing/docs/state.md` "Next" (with what each item stands on),
   the "Left" lines of its sections, and the launch brief, `RayTracing/docs/plan.md` "Stage 8 (brief, 2026-12-09)"
   (items 3-6: other PCs, the log, what a player reads, the zip).
-- **One loose end:** the last full gate (36/36 under GPU-based validation) passed, but its output was overwritten
-  before `RayTracing/tools/test_baseline.py diff` ran; the next full run should be compared with the baseline and the baseline
-  saved again (`decode_test` has a new case since).
+- **The tests:** the full gate (36/36 under GPU-based validation) passed on the final code and is saved as the
+  baseline, so `RayTracing/tools/test_baseline.py diff` starts clean. A filtered run (`run_tests.sh --only`)
+  overwrites the full run's output, so diff before running one.
 
 ## This PC
 

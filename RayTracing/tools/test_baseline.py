@@ -21,7 +21,8 @@ Lines that differ from run to run of one build (a difference within these is not
   and the baseline, 2026-12-09).
 - pt_glow: +-0.02 at a percentile and +-0.8 points in its sparkle shares, the control's as much (eleven runs of R4's
   shaders, 2026-12-10).
-- albedo: the learned colours against the G-buffer at the median 0.0230-0.0257 (four runs of one build, 2026-12-13).
+- albedo: the learned colours against the G-buffer at the median 0.0230-0.0257 (four runs of one build, 2026-12-13),
+  0.0241-0.0295 (four runs of 79040f7's, 2026-12-13; the 90th percentile 0.0604-0.0629).
 """
 import difflib
 import pathlib
