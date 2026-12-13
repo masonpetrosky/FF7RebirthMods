@@ -8,6 +8,14 @@ Python toolchain (`rebirthtex`) that AI-upscales FF7 Rebirth textures on the use
 - `tools/`: `audit_mod.py`, `batch_supervisor.py`, `verify_mod.py`, `make_test_mod.py`, `mod_switch.py`, `export_textures.py`, `texel_density.py`, `rd_texel.py`, `perf_capture.py`, `perf_compare.py`.
 - `docs/`: `batch.md`, `perf-testing.md`, `exclude-pbrify-v4.txt`.
 
+## Where it stands
+- Published (Nexus 2440) and installed. A need-based set for the blurry cliffs and moss (2048-4096 px textures below
+  the game's median texel density, measured at the cliff in `../captures/ff7r_frame10633.rdc`) is built but not run:
+  `tools/texel_density.py` wrote `work/texel/need.csv` (1,009 textures, 2x or 4x), and `python -m rebirthtex build
+  --list work/texel/need.csv ...` makes it (about 11 h, resumable from its cache; the GPU near its 16 GB, so the game
+  closed; a container of some 30 GB against the installed 18.6). The user deferred the run on 2026-10-24 ("I don't
+  want to spend 11 hours right now"): it runs only at their word.
+
 ## Verify & Invariants
 - Unit tests: `python -m unittest discover -s TextureUpscaler\tests` (also run by `..\tools\check_fast.ps1` and CI).
 - Lint & types: `..\lint.ps1 -Changed -PythonOnly` (`ruff` + `pyrefly`).

@@ -49,7 +49,11 @@ The work of the last weeks is almost all `RayTracing/`. Read `RayTracing/CLAUDE.
   report was off then; it is on now). On a canyon river in daylight (Chapter 12), our reflections show a near-white
   band along each cliff's foot (99 nits against the game's 20) and the open water twice the game's: reflection rays
   there meet nothing of ours and fall back to the sky. Otherwise the canyon ran clean (no spikes, our scene fit every
-  frame, our GPU work 7.1 ms a present). Details: `RayTracing/docs/recon.md`, "Beyond the boat" (2026-12-13).
+  frame, our GPU work 7.1 ms a present). Details: `RayTracing/docs/recon.md`, "Beyond the boat" (2026-12-13). The
+  evidence is in the git-ignored `captures/2026-12-13-beyond-the-boat/`: the hang's ReShade log with its crash report
+  and trail (`hang_ch12_reshade.log`), the river run's log, the labelled capture of the band (`dumps/`, three steps:
+  ours, our reflections off, the game's; `look_ours.png` / `look_game.png`), and the small scripts that drove the
+  game's menus (`menu_helpers/`).
 - **Not yet seen at all:** the Grasslands (fast travel is closed at the start of Chapter 2 and of Chapter 12, the only
   two chapter starts tried), riding, caves and night, neon (the Gold Saucer), most cutscenes, other PCs.
 - **Open before the launch, as the docs list it:** `RayTracing/docs/state.md` "Next" (with what each item stands on),
@@ -73,7 +77,19 @@ The work of the last weeks is almost all `RayTracing/`. Read `RayTracing/CLAUDE.
   314, added at the user's OK): a cleared game offers Chapter Selection only. `build/test_saves/` holds places worth
   returning to (`kalm_ch2_start`, `ch12_bronco_start`, `ch12_bronco_river`).
 - **Shared tools** live in `..\..\Tools\` (RenderDoc 1.47, PresentMon, Ghidra, a Python with numpy, scipy, OpenCV and
-  Pillow at `..\..\Tools\Python\analysis`).
+  Pillow at `..\..\Tools\Python\analysis`). ffmpeg is winget's `Gyan.FFmpeg.Essentials` (under
+  `%LOCALAPPDATA%\Microsoft\WinGet\Packages`, not on the PATH of older shells).
+- **Seeing the HDR screen:** the desktop is HDR at 150% scaling (a screenshot from a process that is not DPI-aware
+  comes out smaller than 3840x2160). ffmpeg's `ddagrab` with `output_fmt=10bit` gives the SDR picture, clipped at 80
+  nits; `16bit` gives scRGB floats (1.0 = 80 nits), which ffmpeg's converters clamp to 0..1, so write `-f rawvideo`
+  `rgbaf16le` and map it in numpy (as `tools/noise_session.py` and `tools/orbit_session.py` do). Raw frames run near
+  1 GB/s even cropped to 1080p at 60 fps: record short bursts, and check frames against their time stamps.
+- **Machine traps:** Windows Update's restarts while signed in are off by policy since 2026-12-12 (undo in
+  `..\..\Backups\Windows\2026-12-12-before-no-auto-restart`); if a night run dies, the System log's event 1074 says
+  what restarted the PC. An admin prompt raised while the game is in front never reaches the user: raise it with no
+  game running. RenderDoc's viewer leaves `adb.exe` running, which locks the RenderDoc folder until
+  `adb.exe kill-server`. Move folders with an atomic rename (`[IO.Directory]::Move`); PowerShell's `Move-Item` can
+  leave a folder split in two when it fails.
 
 ## How sessions with the game run
 

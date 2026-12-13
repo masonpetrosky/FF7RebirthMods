@@ -35,4 +35,7 @@ Ray-traced and path-traced lighting for FINAL FANTASY VII REBIRTH (`docs/commit-
 - **What the game blurs before Ray Reconstruction** (skin's subsurface pass) needs RR's guide and more rays, not a filter of ours; a feature of an older pipeline (the glossy hold) is carried to the one that replaces it.
 - **The game's buffers are single-frame memory:** Read what a later step needs while the game has it bound (the environment's origin), and run a kept mesh pass survey before the game's next compute dispatch (its shadow batches refill one work list).
 - **Render callbacks:** No log line, ini write or other disk write (post it: `../common/background.hpp`); what a shader's bytes decide is asked through `ff7r::Dxc` / `ff7r::ContainsName` (`../common/dxc.hpp`, remembered by the container's digest and kept from one game start to the next), under a `Dxc::Scope` in a creation callback.
+- **The user's rulings:** DLSS Ray Reconstruction is the one denoiser, no denoiser of our own (2026-11-20). A feedback
+  loop (reuse from frame to frame, as ReSTIR's) runs hundreds of frames offline before any in-game test, judged by its
+  frames, not its counters.
 - **GPU faults:** `GpuCrashReport=1` names the step (`src/gpu_crash.hpp`); the System log's `nvlddmkm` events 13 / 153 date them.

@@ -309,6 +309,15 @@ fixes the order, and gives the player one file, one ini, one overlay and one lis
    Anisotropic, Frame Limit and NPC Motion, and a crash or a break after a patch of the game before the launch is
    asked anew. What deprecating means on each of the four Nexus pages beside the note pointing to the new page (its
    files archived or left) is decided at the launch, each a public step.
+   *Nexus's forms, as the four pages met them (October-November 2026):* the pages' drafts (BBCode descriptions,
+   cards, summaries) are in the git-ignored `dist/nexus/`, on this PC only. The editor is at
+   `nexusmods.com/games/<game>/mods/<id>/edit/<step>`; its description fields are SCEditor instances (set them with
+   `sceditor.instance(textarea).val(text)`: typing into the source textarea is not registered), its checkboxes are
+   spans to click. A new version: Files tab, "Add file", upload type "Update existing file" with the old file, "Archive
+   existing file" ticked (the row's own "Update" button opens the system's file picker). A file reads "not yet
+   available" until Nexus's virus scan passes. Nexus's Cloudflare check refused automated saves of media,
+   requirements and changelogs ("Just a moment..." 403); the user made those in a normal tab (an off-site requirement
+   such as ReShade is under Requirements, "Mod requirements (legacy)"). Each page was checked logged out afterwards.
 
 ## Decisions for the user
 
