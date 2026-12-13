@@ -349,6 +349,10 @@ def test_saves(root):
         "ff7rebirth027.sav",
         "ff7rebirthcommon.sav",
     ], saves
+    place = os.path.join(root, "place.sav")
+    with open(place, "wb") as out:
+        out.write(b"a test place")
+    assert game.bring_save(place) == "ff7rebirth028.sav"  # start --save, after keep_saves
     game.write_marker({"asked": [1.0], "saves": saves})
     write("ff7rebirth000.sav", b"the session's autosave")
     write("ff7rebirth002.sav", b"a slot the session made")
@@ -360,6 +364,7 @@ def test_saves(root):
     assert read("ff7rebirth001.sav") == b"user's ff7rebirth001.sav"
     assert read("ff7rebirth027.sav") == b"the tests' cleared save"
     assert not os.path.exists(os.path.join(folder, "ff7rebirth002.sav")), printed.getvalue()
+    assert not os.path.exists(os.path.join(folder, "ff7rebirth028.sav")), printed.getvalue()
     aside = sorted(os.listdir(game.SAVES_KEPT))
     for name in ("000", "002", "027"):
         assert f"session-ff7rebirth{name}.sav" in aside, aside

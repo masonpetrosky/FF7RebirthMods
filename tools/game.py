@@ -1,6 +1,6 @@
-"""The game started and closed for a test session: game.py start [--title] [--plain] [--world-timeout S] [--settle S]
-                                                                  [--launch-timeout S]
-                                                   game.py close [--force]
+"""The game started and closed for a test session: game.py start [--title] [--plain] [--save FILE] [--world-timeout S]
+                                                                  [--settle S] [--launch-timeout S]
+                                                   game.py close [--force] [--put-back]
                                                    game.py status
 
 start   refuses when the game already runs (it may be the user's own play: left alone). Starts it through Steam,
@@ -27,7 +27,9 @@ start   refuses when the game already runs (it may be the user's own play: left 
         there to wait for, so the device is ReShade's own line (3 s before ours) and the world is taken on the clock,
         12 s after the third Enter (with the add-on it came 4 s after it on 2026-12-09).
 close   asks the game's window to close (no key is sent) and waits for the process to end; --force ends it after 60 s.
-        Then puts back any save file the session wrote or made (start keeps a copy: SAVE_FOLDERS below).
+        Then puts back any save file the session wrote or made (start keeps a copy: SAVE_FOLDERS below). When the game
+        has already ended it puts them back only with --put-back (the session's own game crashed; without it the
+        user may have played since).
         Refuses a game this script did not start. Says so when Windows recorded the exit as a crash (an Application
         Error event: crash_offset.py names its offset), and then exits with code 3: the game is closed, but something
         of ours or the game's failed on the way out (2026-12-09: our add-on had aborted at every exit for days,
@@ -273,6 +275,21 @@ def keep_saves():
     return saves
 
 
+def bring_save(path):
+    """start --save: a test place's save (build/test_saves) into the first free slot from 28, after keep_saves, so close
+    takes it out again; the title's Continue loads it while it is the newest save. Its slot's name, or None."""
+    saves = save_files()
+    if not saves:
+        return None
+    folder = os.path.dirname(next(iter(saves)))
+    for slot in range(28, 100):
+        target = os.path.join(folder, f"ff7rebirth{slot:03d}.sav")
+        if not os.path.exists(target):
+            shutil.copy2(path, target)
+            return os.path.basename(target)
+    return None
+
+
 def put_back_saves(kept):
     """close, the game closed: the save files as they were at start (what the session wrote kept aside)."""
     for path in sorted(set(kept) | set(save_files())):
@@ -387,6 +404,12 @@ def start(args):
     if read_marker().get("saves"):
         print(f"the last session's game was not closed by this script: its copy of the saves was left in {SAVES_KEPT}")
     saves = keep_saves()
+    if args.save:
+        slot = bring_save(args.save)
+        if slot is None:
+            print(f"{args.save}: no save folder or no free slot: nothing started")
+            return 1
+        print(f"{now()} {os.path.basename(args.save)} in as {slot} for the session", flush=True)
     # The request goes into the marker before Steam has it: whatever Steam makes of it, and whenever, is this
     # script's (a day's requests are kept: Steam's log ties a late game to the one it came from).
     asked = [t for t in read_marker().get("asked", []) if started - t < 86400.0] + [started]
@@ -458,7 +481,11 @@ def close(args):
         launch = under_way(read_marker())
         print("the game is not running" + (steam_note(launch) if launch else ""))
         if read_marker().get("saves"):
-            print(f"  (not put back, the user may have played since: the session's copy of the saves in {SAVES_KEPT})")
+            if args.put_back:  # the session's game ended by itself (a crash) and no one played since
+                settle_saves()
+            else:
+                print(f"  (not put back, the user may have played since: the session's copy of the saves in "
+                      f"{SAVES_KEPT}; --put-back when the session's own game crashed)")
         return 1 if launch else 0
     if not ours():
         print("the running game was not started by this script (the user's own?): left alone")
@@ -499,12 +526,14 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     start_parser = commands.add_parser("start")
     start_parser.add_argument("--title", action="store_true", help="stop at the title screen")
+    start_parser.add_argument("--save", help="a test place's save into a free slot for the session (Continue loads it)")
     start_parser.add_argument("--plain", action="store_true", help="the game without our add-on: no line of ours")
     start_parser.add_argument("--world-timeout", type=float, default=240.0)
     start_parser.add_argument("--settle", type=float, default=0.0, help="seconds in the world before returning")
     start_parser.add_argument("--launch-timeout", type=float, default=600.0, help="for Steam to start the game")
     close_parser = commands.add_parser("close")
     close_parser.add_argument("--force", action="store_true")
+    close_parser.add_argument("--put-back", action="store_true", help="the saves too when the game already ended")
     commands.add_parser("status")
     args = parser.parse_args()
     sys.exit({"start": start, "close": close, "status": status}[args.command](args))
