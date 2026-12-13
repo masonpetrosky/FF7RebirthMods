@@ -2,10 +2,10 @@
 // DXGI gives them (GeForce, laptop, workstation and Titan names of each generation).
 // SPDX-License-Identifier: MIT
 
+#include "rr_preset.hpp"
+
 #include <cstdio>
 #include <string>
-
-#include "rr_preset.hpp"
 
 int main() {
   using namespace npcmotion::rr;
@@ -36,11 +36,38 @@ int main() {
     const char* text;
     uint32_t preset;
   } texts[] = {{"Auto", kPresetAuto}, {"", kPresetAuto}, {"d", kPresetD}, {"D", kPresetD},
-               {"E", kPresetE},       {"F", kPresetF},    {"f", kPresetF}, {"G", kPresetAuto}};
+               {"E", kPresetE},       {"F", kPresetF},   {"f", kPresetF}, {"G", kPresetAuto}};
   for (const auto& t : texts) {
     const bool ok = PresetFromText(t.text) == t.preset;
     wrong += ok ? 0 : 1;
     std::printf("  %s the ini's \"%s\" -> %u\n", ok ? "ok  " : "FAIL", t.text, PresetFromText(t.text));
+  }
+  // The model a library has: never one it does not know (310.3.0 takes F as B, a black picture).
+  const struct {
+    uint32_t preset;
+    uint64_t version;
+    uint32_t asked;
+  } libraries[] = {
+      {kPresetF, PackVersion(310, 9, 16, 0), kPresetF},    // ours
+      {kPresetF, PackVersion(310, 9, 0, 0), kPresetF},     // the driver's own
+      {kPresetF, PackVersion(310, 3, 0, 0), kInsteadOfF},  // the game's own
+      {kPresetF, PackVersion(310, 8, 2, 0), kInsteadOfF},
+      {kPresetE, PackVersion(310, 3, 0, 0), kPresetE},
+      {kPresetE, PackVersion(310, 2, 1, 0), kPresetD},
+      {kPresetD, PackVersion(310, 3, 0, 0), kPresetD},
+      {kPresetF, PackVersion(3, 7, 20, 0), kPresetAuto},  // DLSS 3.7: its own default
+      {kPresetF, 0, kPresetF},                            // not loaded yet: asked, checked after the creation
+      {kPresetAuto, PackVersion(310, 3, 0, 0), kPresetAuto},
+  };
+  for (const auto& l : libraries) {
+    std::string why;
+    const uint32_t asked = PresetForLibrary(l.preset, l.version, &why);
+    const bool ok = asked == l.asked && why.empty() == (asked == l.preset);
+    wrong += ok ? 0 : 1;
+    std::printf("  %s preset %c, library %llu.%llu.%llu -> %c %s\n", ok ? "ok  " : "FAIL", PresetLetter(l.preset),
+                static_cast<unsigned long long>(l.version >> 48),
+                static_cast<unsigned long long>(l.version >> 32 & 0xFFFF),
+                static_cast<unsigned long long>(l.version >> 16 & 0xFFFF), PresetLetter(asked), why.c_str());
   }
   std::printf(wrong == 0 ? "PASS\n" : "FAIL\n");
   return wrong == 0 ? 0 : 1;

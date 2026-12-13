@@ -162,6 +162,13 @@ and `-ssr-x100000-rr`, A/B/A with the RR key, the calmer of two windows per stat
   310.9.1 in the game's StreamlineSubset folder, where the game's NGX loads it from; the driver also keeps its own
   copies (built in 310.9.0; fetched over the air 310.9.16, a 79.7 MB package). `tools/fetch_dlss_sdk.ps1` pins
   310.9.16 for the headers and the test's library.
+- The library a player has (2026-12-13, FF7RebirthMods' `RayTracing/docs/plan.md`, stage 8 item 2): the game's NGX
+  takes the Streamline folder's file alone (not one put beside the exe or in the DLSS plugin's folder, not the
+  driver's newer own), so without ours a player runs the game's 310.3.0. Asked for F, a model it does not have, it
+  takes B and the picture is black with specks; `PresetForLibrary` (`src/rr_preset.hpp`) asks a library only for
+  what it has (F from 310.9, E from 310.3), so 310.3.0 gets D, by the loaded library's version, or where NGX loads
+  it at the creation, by its version after it, the feature made again. Offline (`rr_frames --dlssd <folder>`) D
+  through 310.3.0 had 1.3-3.9x F's fireflies; E more than D.
 - Reflections in motion: we don't give RR its optional reflection inputs (`DLSSD.SpecularHitDistance` or
   `GBuffer.SpecularMvec`; the reflection is Shader Injector's, and its hit distances never leave its shaders), so a
   moving camera may make strong reflections (x100000) trail or lag.

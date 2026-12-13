@@ -18,6 +18,10 @@
 // usage: rr_frames.exe <the game's Win64 folder> <scratch folder> --view <View cbuffer> --depth <D32S8 texels>
 //          --gbuffer <A> <B> <C> (--frames-dir <folder> | --color <R16G16B16A16 texels>) [--frames N]
 //          [--no-hit-distance] [--save 1,8,32] [--out <prefix>] [--twice] [--reset-every K]
+//          [--dlssd <folder>] [--preset auto|D|E|F]
+// - The library: the game's own nvngx_dlssd.dll (its Streamline folder), as NGX finds it in the game (its log line
+//   "running from"); --dlssd <folder>: the nvngx_dlssd.dll in that folder instead (another version, e.g. the one the
+//   game ships). The model: NPC Motion's choice (Auto: by the card), or --preset's.
 // Exit code 0 when every evaluation ran (and, with --twice, the runs agree) without validation errors.
 // SPDX-License-Identifier: MIT
 
@@ -33,6 +37,7 @@
 
 #include "ray_reconstruction.hpp"
 #include "rr_harness.hpp"
+#include "rr_preset.hpp"
 
 using namespace rrtest;
 
@@ -75,7 +80,8 @@ bool ReadView(const fs::path& path, View* view) {
   for (int i = 0; i < 3; ++i) pre[i] = at(kPreViewTranslation + 4 * i);
   memcpy(view->matrices.world_to_view, tw2v, sizeof(tw2v));
   for (int c = 0; c < 3; ++c)
-    view->matrices.world_to_view[12 + c] = tw2v[12 + c] + pre[0] * tw2v[0 + c] + pre[1] * tw2v[4 + c] + pre[2] * tw2v[8 + c];
+    view->matrices.world_to_view[12 + c] =
+        tw2v[12 + c] + pre[0] * tw2v[0 + c] + pre[1] * tw2v[4 + c] + pre[2] * tw2v[8 + c];
   view->matrices.world_to_view[15] = 1.0f;
   for (int i = 0; i < 16; ++i) view->matrices.view_to_clip[i] = at(kViewToClipNoAA + 4 * i);
   // Unreal: TemporalAAJitter.xy = (2 x, -2 y) / the view's size for TemporalJitterPixels (x, y).
@@ -104,12 +110,13 @@ std::vector<uint32_t> PackColor(const std::vector<uint8_t>& half4) {
 
 int wmain(int argc, wchar_t** argv) {
   if (argc < 3) {
-    printf("usage: rr_frames.exe <the game's Win64 folder> <scratch folder> --view <file> --depth <file> --gbuffer <A> "
-           "<B> <C> (--frames-dir <folder> | --color <file>) [--frames N] [--no-hit-distance] [--save 1,8,32] "
-           "[--out <prefix>] [--twice] [--reset-every K]\n");
+    printf(
+        "usage: rr_frames.exe <the game's Win64 folder> <scratch folder> --view <file> --depth <file> --gbuffer <A> "
+        "<B> <C> (--frames-dir <folder> | --color <file>) [--frames N] [--no-hit-distance] [--save 1,8,32] "
+        "[--out <prefix>] [--twice] [--reset-every K] [--dlssd <folder>] [--preset auto|D|E|F]\n");
     return 2;
   }
-  const GameFolders folders(argv[1]);
+  GameFolders folders(argv[1]);
   const fs::path scratch = argv[2];
   fs::create_directories(scratch);
   fs::path view_path, depth_path, gbuffer_paths[3], frames_dir, color_path, out = scratch / "rr";
@@ -130,7 +137,11 @@ int wmain(int argc, wchar_t** argv) {
     else if (a == L"--twice") twice = true;
     else if (a == L"--reset-every" && more) reset_every = _wtoi(argv[++i]);
     else if (a == L"--out" && more) out = argv[++i];
-    else if (a == L"--save" && more) {
+    else if (a == L"--dlssd" && more) folders.streamline = fs::weakly_canonical(argv[++i]);
+    else if (a == L"--preset" && more) {
+      const std::wstring text = argv[++i];
+      npcmotion::rr::SetPreset(npcmotion::rr::PresetFromText(std::string(text.begin(), text.end())));
+    } else if (a == L"--save" && more) {
       std::wstring list = argv[++i];
       for (size_t s = 0; s < list.size();) {
         const size_t e = std::min(list.find(L',', s), list.size());
@@ -165,8 +176,7 @@ int wmain(int argc, wchar_t** argv) {
       snprintf(name, sizeof(name), "hit_%03d.bin", n);
       hits.push_back(frames_dir / name);
     }
-  else if (!color_path.empty())
-    colors.push_back(color_path);
+  else if (!color_path.empty()) colors.push_back(color_path);
   if (!inputs || colors.empty()) {
     printf("missing inputs: the depth (%zu bytes), the G-buffer or the colour (%zu frames)\n", depth_texels.size(),
            colors.size());
@@ -176,26 +186,28 @@ int wmain(int argc, wchar_t** argv) {
   if (save.empty()) save.insert(frames);
   const bool hit_files = hit_distance && !frames_dir.empty();
   printf("%d evaluations of %zu colour frame(s)%s; pre-exposure %g, jitter (%.4f, %.4f) px\n", frames, colors.size(),
-         hit_files ? " with our hit distance" : hit_distance ? "" : " without a hit distance", view.pre_exposure,
-         view.jitter[0], view.jitter[1]);
+         hit_files      ? " with our hit distance"
+         : hit_distance ? ""
+                        : " without a hit distance",
+         view.pre_exposure, view.jitter[0], view.jitter[1]);
 
   Gpu g;
   if (!g.Create()) {
     printf("no D3D12 device\n");
     return 2;
   }
-  // NGX as the game has it: only its DLSS folder on the search path (else its Streamline folder too, said).
-  NVSDK_NGX_Result result = InitNgx(g, folders, 1, scratch);
-  if (NVSDK_NGX_SUCCEED(result) && !RrAvailable()) {
-    NVSDK_NGX_D3D12_Shutdown1(g.device.Get());
-    printf("Ray Reconstruction not found with only the game's DLSS folder: the game's Streamline folder added\n");
-    result = InitNgx(g, folders, 2, scratch);
-  }
+  // NGX with the game's DLSS and Streamline folders: in the game Ray Reconstruction runs from the Streamline
+  // folder's file, also where the driver has a newer one of its own (2026-12-12: 310.3.0 there against the driver's
+  // 310.9.0). With the DLSS folder alone NGX took the driver's, a library the game does not run (rr_offline.sh's
+  // judgements before 2026-12-12 were through it).
+  if (!fs::exists(folders.streamline / "nvngx_dlssd.dll"))
+    printf("no nvngx_dlssd.dll in %ls: NGX finds Ray Reconstruction where it can\n", folders.streamline.c_str());
+  NVSDK_NGX_Result result = InitNgx(g, folders, 2, scratch);
   Check(NVSDK_NGX_SUCCEED(result) && RrAvailable(), "NGX initialised, Ray Reconstruction available");
   if (g_failures != 0) return 1;
 
-  ComPtr<ID3D12Resource> color = Texture(g.device.Get(), kW, kH, DXGI_FORMAT_R11G11B10_FLOAT, D3D12_RESOURCE_FLAG_NONE,
-                                         kRead, L"colour");
+  ComPtr<ID3D12Resource> color =
+      Texture(g.device.Get(), kW, kH, DXGI_FORMAT_R11G11B10_FLOAT, D3D12_RESOURCE_FLAG_NONE, kRead, L"colour");
   ComPtr<ID3D12Resource> output =
       Texture(g.device.Get(), kOutW, kOutH, DXGI_FORMAT_R11G11B10_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
               D3D12_RESOURCE_STATE_UNORDERED_ACCESS, L"output");
@@ -290,8 +302,8 @@ int wmain(int argc, wchar_t** argv) {
             sum += v;
           }
         }
-        printf("frame %d: output written to %ls (mean %.4g a channel, %zu not finite in the sample)\n", n,
-               file.c_str(), sum / (3.0 * double((texels.size() + 60) / 61)), bad);
+        printf("frame %d: output written to %ls (mean %.4g a channel, %zu not finite in the sample)\n", n, file.c_str(),
+               sum / (3.0 * double((texels.size() + 60) / 61)), bad);
       }
     }
     const std::vector<uint32_t> last = ReadBack(g, output.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -300,8 +312,8 @@ int wmain(int argc, wchar_t** argv) {
     } else {
       size_t differ = 0;
       for (size_t i = 0; i < last.size(); ++i) differ += last[i] != first_last[i];
-      Check(differ == 0, "the second run's last output the first's bit for bit (" + std::to_string(differ) +
-                             " texels differ)");
+      Check(differ == 0,
+            "the second run's last output the first's bit for bit (" + std::to_string(differ) + " texels differ)");
     }
   }
   Check(evaluated == frames * (twice ? 2 : 1), std::to_string(evaluated) + " evaluations ran");

@@ -7,6 +7,8 @@
 #   verifier's control). NAME: the run's name in DIR (default SCENE_pt or SCENE_hybrid, 8760_pt_move: the verifier's).
 #   Further arguments go to probes_test (--pt-test-bits N, --pt-since-cut N).
 #   PROBES_TEST=<exe> (the scenes' wrappers): another build's probes_test.exe, e.g. the build before a change.
+#   RR_ALSO="DIR2 ARGS..." (a line each): the same frames through Ray Reconstruction again with rr_frames' ARGS
+#   (--dlssd <folder>: another nvngx_dlssd.dll; --preset D), laid out in DIR2 as in DIR for the verifier.
 # Writes DIR/NAME/characters.bin (the frames themselves, some 4 GB, are deleted once Ray Reconstruction has run) and
 # DIR/rr_out/NAME_f016.r11, _f032.r11: Ray Reconstruction's 4K output at frames 16 and 32 of a still camera.
 # Example, a change against the build before it (a copy of its probes_test.exe kept as build/before.exe):
@@ -19,7 +21,7 @@ set -e
 cd "$(dirname "$0")/.."
 . tools/no_game.sh
 if [ $# -lt 2 ]; then
-  sed -n '2,17p' "$0"
+  sed -n '2,19p' "$0"
   exit 2
 fi
 dir="$1"
@@ -74,14 +76,33 @@ sh "tools/run_f$capture.sh" $lit --rr-frames "$frames" 32 $pt $moving "$@" > "$d
 }
 grep -i "glossy light\|FAIL" "$dir/$label.frames.txt" | cut -c1-300 || true
 game="C:/Program Files (x86)/Steam/steamapps/common/FINAL FANTASY VII REBIRTH/End/Binaries/Win64"
-../build/NpcMotion/rr_frames.exe "$game" "$dir/rr_out" --view "$first/cb_Compute_View.bin" \
-  --depth "$first/${depth}_s0_m0.bin" --gbuffer "$first/${a}_s0_m0.bin" "$first/${b}_s0_m0.bin" \
-  "$second/${c}_s0_m0.bin" --frames-dir "$frames" --frames 32 --save 16,32 --out "$dir/rr_out/$label" \
-  > "$dir/$label.rr.txt" 2>&1 || {
-  tail -5 "$dir/$label.rr.txt"
-  echo "rr_offline.sh: rr_frames failed ($dir/$label.rr.txt)"
-  exit 1
+# rr DIR [rr_frames arguments]: the frames through Ray Reconstruction, to DIR/rr_out/${label}_f016.r11 and _f032.
+rr() {
+  out="$1"
+  shift
+  mkdir -p "$out/rr_out"
+  ../build/NpcMotion/rr_frames.exe "$game" "$out/rr_out" --view "$first/cb_Compute_View.bin" \
+    --depth "$first/${depth}_s0_m0.bin" --gbuffer "$first/${a}_s0_m0.bin" "$first/${b}_s0_m0.bin" \
+    "$second/${c}_s0_m0.bin" --frames-dir "$frames" --frames 32 --save 16,32 --out "$out/rr_out/$label" "$@" \
+    > "$out/$label.rr.txt" 2>&1 || {
+    tail -5 "$out/$label.rr.txt"
+    echo "rr_offline.sh: rr_frames failed ($out/$label.rr.txt)"
+    exit 1
+  }
+  grep -h "running from" "$out/$label.rr.txt" | sed 's/.*running from/  Ray Reconstruction from/' | head -1
 }
+rr "$dir"
+# RR_ALSO: the same frames through Ray Reconstruction again, each line's DIR2 laid out as DIR for the verifier.
+if [ -n "$RR_ALSO" ]; then
+  printf '%s\n' "$RR_ALSO" | while read -r also args; do
+    [ -n "$also" ] || continue
+    mkdir -p "$also/$label"
+    cp "$frames/characters.bin" "$also/$label/"
+    # shellcheck disable=SC2086  # the line's arguments are a list
+    rr "$also" $args
+    echo "rr_offline.sh: $also/rr_out/${label}_f016.r11 and _f032.r11 ($args)"
+  done
+fi
 # The frames are Ray Reconstruction's input alone: only the characters' mask is read again (rr_verify).
 rm -f "$frames"/color_[0-9][0-9][0-9].bin "$frames"/hit_[0-9][0-9][0-9].bin
 ls "$dir/rr_out/${label}_f016.r11" "$dir/rr_out/${label}_f032.r11" > /dev/null

@@ -206,11 +206,18 @@ ID3D12Resource* ColorBeforeSoftEdges(ID3D12Resource* color, const char** why) {
 
 // The Ray Reconstruction library NGX loaded into the process, with its version: the game's StreamlineSubset copy,
 // the driver's built-in one or a model NGX fetched over the air (its own file name: a .bin under ...\NGX\models\dlssd),
-// told apart by path. Logged at the feature's creation so a session shows which one runs.
-std::string LoadedRayReconstruction() {
-  std::string found;
+// told apart by path. Logged at the feature's creation so a session shows which one runs; its version decides the
+// models it is asked for (rr_preset.hpp, PresetForLibrary: 0 while none is loaded or two of other versions are).
+struct LoadedLibrary {
+  std::string text;
+  uint64_t version = 0;
+};
+LoadedLibrary LoadedRayReconstruction() {
+  LoadedLibrary loaded;
+  std::string& found = loaded.text;
+  bool versions_differ = false;
   const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, GetCurrentProcessId());
-  if (snapshot == INVALID_HANDLE_VALUE) return "(the process's modules could not be listed)";
+  if (snapshot == INVALID_HANDLE_VALUE) return {"(the process's modules could not be listed)", 0};
   MODULEENTRY32W entry = {sizeof(entry)};
   for (BOOL more = Module32FirstW(snapshot, &entry); more; more = Module32NextW(snapshot, &entry)) {
     std::wstring path = entry.szExePath;
@@ -228,14 +235,21 @@ std::string LoadedRayReconstruction() {
     UINT fixed_size = 0;
     if (size != 0 && GetFileVersionInfoW(path.c_str(), 0, size, info.data()) &&
         VerQueryValueW(info.data(), L"\\", reinterpret_cast<void**>(&fixed), &fixed_size) && fixed != nullptr &&
-        fixed_size >= sizeof(VS_FIXEDFILEINFO))
+        fixed_size >= sizeof(VS_FIXEDFILEINFO)) {
       version = std::to_string(fixed->dwFileVersionMS >> 16) + "." + std::to_string(fixed->dwFileVersionMS & 0xFFFF) +
                 "." + std::to_string(fixed->dwFileVersionLS >> 16) + "." +
                 std::to_string(fixed->dwFileVersionLS & 0xFFFF);
+      const uint64_t packed = PackVersion(fixed->dwFileVersionMS >> 16, fixed->dwFileVersionMS & 0xFFFF,
+                                          fixed->dwFileVersionLS >> 16, fixed->dwFileVersionLS & 0xFFFF);
+      if (loaded.version != 0 && loaded.version != packed) versions_differ = true;
+      loaded.version = packed;
+    }
     found += (found.empty() ? "" : "; ") + narrow + " (" + version + ")";
   }
   CloseHandle(snapshot);
-  return found.empty() ? "(no Ray Reconstruction library among the process's modules)" : found;
+  if (versions_differ) loaded.version = 0;
+  if (found.empty()) found = "(no Ray Reconstruction library among the process's modules)";
+  return loaded;
 }
 
 // The model asked for: the ini's (kPresetAuto: by the card, resolved once) and the one in use, with why.
@@ -511,6 +525,17 @@ bool SameCamera(const Matrices& a, const Matrices& b, float* entries, float* tra
   return *entries <= 1e-4f && *translation <= 0.1f;  // NaN fails
 }
 
+// The preset hint for every quality mode.
+void SetPresetHints(uint32_t preset) {
+  for (const char* hint : {NVSDK_NGX_Parameter_RayReconstruction_Hint_Render_Preset_DLAA,
+                           NVSDK_NGX_Parameter_RayReconstruction_Hint_Render_Preset_Quality,
+                           NVSDK_NGX_Parameter_RayReconstruction_Hint_Render_Preset_Balanced,
+                           NVSDK_NGX_Parameter_RayReconstruction_Hint_Render_Preset_Performance,
+                           NVSDK_NGX_Parameter_RayReconstruction_Hint_Render_Preset_UltraPerformance,
+                           NVSDK_NGX_Parameter_RayReconstruction_Hint_Render_Preset_UltraQuality})
+    NVSDK_NGX_Parameter_SetUI(g_params, hint, preset);
+}
+
 bool EnsureFeature(ID3D12GraphicsCommandList* list, const FeatureKey& key) {
   const bool recreated = g_game_recreated.exchange(false);
   View& view = g_views[g_view];
@@ -521,17 +546,16 @@ bool EnsureFeature(ID3D12GraphicsCommandList* list, const FeatureKey& key) {
   const bool second = g_views[1 - g_view].feature != nullptr;
   // The model by name for every mode (rr_preset.hpp): F, "Default model RR2", the newest in NVIDIA's SDK 310.9.16
   // (2026-10-16), on RTX 40 and newer; D, DLSS 4's, on RTX 20 and 30, which run F's FP8 network slowly; or the ini's.
-  // By name, so a library whose default is an older model (the game's own 310.3.0 defaults to D) cannot choose.
+  // By name, so a library whose default is an older model (the game's own 310.3.0 defaults to D) cannot choose; never
+  // one the library lacks (PresetForLibrary: the game's 310.3.0 asked for F takes B and gives a black picture), by the
+  // loaded library's version, or where NGX loads it at this creation, by its version after it, made again.
   ComPtr<ID3D12Device> device;  // the list's (the guides pass may not be made yet)
   list->GetDevice(IID_PPV_ARGS(&device));
-  g_preset = ChoosePreset(device.Get());
-  for (const char* hint : {NVSDK_NGX_Parameter_RayReconstruction_Hint_Render_Preset_DLAA,
-                           NVSDK_NGX_Parameter_RayReconstruction_Hint_Render_Preset_Quality,
-                           NVSDK_NGX_Parameter_RayReconstruction_Hint_Render_Preset_Balanced,
-                           NVSDK_NGX_Parameter_RayReconstruction_Hint_Render_Preset_Performance,
-                           NVSDK_NGX_Parameter_RayReconstruction_Hint_Render_Preset_UltraPerformance,
-                           NVSDK_NGX_Parameter_RayReconstruction_Hint_Render_Preset_UltraQuality})
-    NVSDK_NGX_Parameter_SetUI(g_params, hint, g_preset);
+  const uint32_t chosen = ChoosePreset(device.Get());
+  std::string lacks;
+  LoadedLibrary library = LoadedRayReconstruction();
+  g_preset = PresetForLibrary(chosen, library.version, &lacks);
+  SetPresetHints(g_preset);
   NVSDK_NGX_DLSSD_Create_Params create = {};
   create.InDenoiseMode = NVSDK_NGX_DLSS_Denoise_Mode_DLUnified;
   create.InRoughnessMode = NVSDK_NGX_DLSS_Roughness_Mode_Packed;  // the roughness in the normals' .w
@@ -545,20 +569,35 @@ bool EnsureFeature(ID3D12GraphicsCommandList* list, const FeatureKey& key) {
   // takes the pre-exposure instead.
   create.InFeatureCreateFlags = key.flags & ~static_cast<int>(NVSDK_NGX_DLSS_Feature_Flags_AutoExposure);
   create.InEnableOutputSubrects = key.output_subrects != 0;
-  const NVSDK_NGX_Result result = NGX_D3D12_CREATE_DLSSD_EXT(list, 1, 1, &feature, g_params, &create);
-  const bool made = NVSDK_NGX_SUCCEED(result) && feature != nullptr;
+  NVSDK_NGX_Result result = NGX_D3D12_CREATE_DLSSD_EXT(list, 1, 1, &feature, g_params, &create);
+  bool made = NVSDK_NGX_SUCCEED(result) && feature != nullptr;
+  if (made && library.version == 0) {
+    library = LoadedRayReconstruction();
+    const uint32_t fits = PresetForLibrary(g_preset, library.version, &lacks);
+    if (fits != g_preset) {  // loaded at this creation, without the model asked for: made again with one it has
+      g_retired_features.push_back({feature, g_evaluations + kReleaseDelay});
+      feature = nullptr;
+      g_preset = fits;
+      SetPresetHints(g_preset);
+      result = NGX_D3D12_CREATE_DLSSD_EXT(list, 1, 1, &feature, g_params, &create);
+      made = NVSDK_NGX_SUCCEED(result) && feature != nullptr;
+    }
+  }
   const std::string outcome = made ? "created" : "creation failed " + Hex(result);
-  char line[512];
-  snprintf(line, sizeof(line),
-           "Ray Reconstruction: %sfeature for %ux%u -> %ux%u, quality mode %d, flags 0x%X, preset %c asked (%s)%s: %s",
-           second ? "a second " : "", key.width, key.height, key.out_width, key.out_height, key.quality,
-           create.InFeatureCreateFlags, PresetLetter(g_preset), g_preset_why.c_str(),
-           second      ? ", for the views a camera cut keeps"
-           : recreated ? " (the game recreated its DLSS)"
-                       : "",
-           outcome.c_str());
+  const std::string instead =
+      g_preset == chosen ? "" : std::string(", in the place of ") + PresetLetter(chosen) + ": " + lacks;
+  char line[640];
+  snprintf(
+      line, sizeof(line),
+      "Ray Reconstruction: %sfeature for %ux%u -> %ux%u, quality mode %d, flags 0x%X, preset %c asked (%s%s)%s: %s",
+      second ? "a second " : "", key.width, key.height, key.out_width, key.out_height, key.quality,
+      create.InFeatureCreateFlags, PresetLetter(g_preset), g_preset_why.c_str(), instead.c_str(),
+      second      ? ", for the views a camera cut keeps"
+      : recreated ? " (the game recreated its DLSS)"
+                  : "",
+      outcome.c_str());
   Log(made ? 0 : 2, line);
-  if (made && !second) Log(0, "Ray Reconstruction: running from " + LoadedRayReconstruction());
+  if (made && !second) Log(0, "Ray Reconstruction: running from " + library.text);
   if (!made) {
     feature = nullptr;
     g_key = {};

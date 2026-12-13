@@ -954,6 +954,24 @@ play it first"): what they note is fixed before anything here. Then, each found 
    through the game's own file (`..\..\Backups\FF7Rebirth\2026-11-08-before-dlssd-310.9.1`) offline
    (`tools/rr_offline.sh`, `tools/verify_pt_offline.py`), in game only if the two differ; where F is needed, the
    README says how to get it, and NVIDIA's file goes in the zip only as its licence allows.
+   Found (session 113, 2026-12-13): the game's NGX takes Ray Reconstruction from the Streamline folder's file alone
+   (310.9.16 put in the exe's folder or the DLSS plugin's is not taken; the driver's own newer 310.9.0 neither), so
+   a player runs the game's 310.3.0. It has no preset F: asked for F by name (NPC Motion on RTX 40 and newer) it took
+   B, the model before DLSS 4, and the picture was black with a band of specks (in game a median 0.003 against 0.09,
+   filmed; offline 1% of the level and NaNs). Fixed: NPC Motion asks only for a model the loaded library has
+   (`../NpcMotion/src/rr_preset.hpp`, `PresetForLibrary`: F from 310.9, E from 310.3; a library NGX loads at the
+   creation is checked after it and the feature made again), so 310.3.0 gets D, and the creation line says why.
+   Offline on five scenes (`tools/rr_offline.sh`'s `RR_ALSO`, the same frames through each library) 310.3.0's D
+   had 1.3-3.9x F's fireflies (Kalm 794 against 205), 1.5-1.7x its pulsing and up to 2x the metal's jitter, the
+   level within 3%; its E more fireflies and jitter than D in four scenes of five; ours again within 2-3% of
+   itself. F is needed: the zip carries NVIDIA's 310.9.16 (the SDK release's own file, its licence beside it: the
+   licence lets an application with functions of its own ship the SDK's files) as
+   `Engine\Plugins\StreamlineSubset\Binaries\ThirdParty\Win64\nvngx_dlssd.dll` in the place of the game's copy,
+   which only our add-on uses, the zip laid out from the game's folder (item 6); Steam's file check puts 310.3.0
+   back, then D and the log line; the README says so (item 5), and the overlay shows the model in use (item 4).
+   On the way: the offline harness had run the driver's 310.9.0 (NGX with the DLSS folder alone), not the game's
+   file; `rr_frames` now has the game's two folders, `--dlssd` and `--preset`; 310.9.0 and 310.9.16 agree within
+   the runs' spread, so the judgements before stand.
 3. **Other PCs.** Only this one has run it (RTX 5070 Ti, 16 GB, a GPU upload heap). Without the heap: the route in
    game with `LampsMemory=1` (build 65's test). Video memory: the capture's budgets come to 1.9 GB (`CopiesMB` 128,
    `WorkMB` 128, `SoupMB` 512, `BlasMB` 1024, `ScratchMB` 128) beside the game's own at 4K; what we hold and the
@@ -961,13 +979,18 @@ play it first"): what they note is fixed before anything here. Then, each found 
    below it the budgets smaller or the part left off with a log line.
 4. **The log.** `src/addon_passes_lights.cpp` writes a line for each lamp that comes (210 on a route in the play
    notes): the lamps' news in the `LogSeconds` summary instead; Ray Tracing's lines counted on the route and at rest.
+   NPC Motion's overlay shows Ray Reconstruction's model and library (D with the game's 310.3.0, and how to get F:
+   item 2).
 5. **What a player reads.** `README.md` (a player's part first: what it does, what it needs (an RTX card, DLSS in the
    game's settings, ReShade with add-on support, the video memory) and its cost here; installing, F2, the settings
-   that matter, the limits a player could meet from stage 7 item 5's Left, switching it off and removing it; the
+   that matter, the limits a player could meet from stage 7 item 5's Left, switching it off and removing it, the
+   DLSS file the zip puts in the game's Streamline folder and what Steam's file check does to it (item 2); the
    developers' part after), `../Combined/README.md`'s row, `../Combined/docs/release-notes.md` for the launch's
    version, and the Nexus page's text and pictures in `../Combined/docs/nexus.md` (the game's lighting against ours at
    the save's place, the bar and the deck, from `../tools/route_ab.py --film` frames mapped to SDR, each labelled).
-6. **The zip.** `../package.ps1 Combined` with Ray Tracing's `Load=1` (its `$off` entry gone at the launch); the
+6. **The zip.** `../package.ps1 Combined` with Ray Tracing's `Load=1` (its `$off` entry gone at the launch), laid out
+   from the game's folder with NVIDIA's `nvngx_dlssd.dll` 310.9.16 (`../tools/fetch_dlss_sdk.ps1` fetching it, its
+   SHA-256 b49435ae... checked) in the Streamline folder (item 2), NVIDIA's attribution as its licence asks; the
    notices complete for what is compiled in (the bounce cache follows AMD's GI-1.0 and NVIDIA's SHaRC, the lamps'
    reuse Wyman et al.: our own code, or its licence in the notices).
 7. **The public steps**, each on the user's OK: the version (0.2.0: the tag `Combined-v0.1.0` is public already),

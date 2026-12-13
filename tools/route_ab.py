@@ -20,6 +20,10 @@ whatever happens:
   addon=FILE             another build of our add-on (a copy of its FF7RebirthMods.addon64, e.g. the installed one
                          kept before an install) in the installed one's place for the run, which waits beside it as
                          .ab-off: two builds compared by turns
+  file=PATH@FILE         FILE in the place of the game's file PATH (under the game's folder) for the run, the game's
+                         waiting beside it as .ab-off: e.g. another DLSS file
+  put=PATH@FILE          FILE added as PATH (under the game's folder) for the run and deleted after it (a file there
+                         waits beside it as .ab-off): e.g. where else the game's NGX looks for a library
   toggles=T              with --film: the capture step's toggles held for the route (route_session.py --toggles), such
                          as enabled=0 for the game's own lighting: the control of a film
 A run is tools/game.py start --settle S, tools/route_session.py OUT_DIR/NAME-<i> --route R, tools/game.py close; the
@@ -103,12 +107,21 @@ def unmangled(path):
         if os.path.exists(given):
             print(f"(Git Bash's conversion undone: {path} is {given})", flush=True)
             return given
+    # A C:/... path after another ':' in the argument (file=PATH@C:/...): the list split at the drive's ':', its
+    # rest taken as under Git's own folder, joined with ';': ...@C;C:\Program Files\Git\Users\... (2026-12-12).
+    head, sep, tail = path.rpartition(";")
+    git = "\\Program Files\\Git\\"
+    if sep and head[-1:].isalpha() and git in tail and not os.path.exists(path):
+        given = os.path.normpath(head[-1] + ":\\" + tail.split(git, 1)[1])
+        if os.path.exists(given):
+            print(f"(Git Bash's conversion undone: {path} is {given})", flush=True)
+            return given
     return path
 
 
 def parse_arm(spec):
     """NAME[:CHANGE+CHANGE...] -> (name, changes), each change ("ini", section, key, value), ("off", path),
-    ("fresh", path), ("swap", path, file) or ("plain",)."""
+    ("fresh", path), ("put", path, file), ("swap", path, file) or ("plain",)."""
     name, _, rest = spec.partition(":")
     if not name.replace("_", "").isalnum():
         sys.exit(f"an arm's name is letters, digits and _: {name!r}")
@@ -121,6 +134,12 @@ def parse_arm(spec):
             changes.append(("off", change[4:]))
         elif change.startswith("fresh="):
             changes.append(("fresh", change[6:]))
+        elif change.startswith("put=") and "@" in change:
+            path, source = change[4:].split("@", 1)
+            changes.append(("put", path, unmangled(os.path.abspath(source))))
+        elif change.startswith("file=") and "@" in change:
+            path, source = change[5:].split("@", 1)
+            changes.append(("swap", path, unmangled(os.path.abspath(source))))
         elif change.startswith("addon="):
             changes.append(("swap", ADDON, unmangled(os.path.abspath(change[6:]))))
         elif change.startswith("toggles=") and change[8:]:
@@ -132,7 +151,7 @@ def parse_arm(spec):
         else:
             sys.exit(
                 f"arm {name}: not a change: {change!r} (ini=SECTION:KEY=VALUE, off=PATH, fresh=PATH, noscs, notex, "
-                "noanswers, plain, addon=FILE, toggles=T)"
+                "noanswers, plain, addon=FILE, file=PATH@FILE, put=PATH@FILE, toggles=T)"
             )
     return name, changes
 
@@ -207,6 +226,15 @@ class Changes:
                 self.save_record()
                 if os.path.exists(path):
                     self.rename_away(path)
+            elif change[0] == "put":
+                path, source = os.path.join(GAME_ROOT, change[1]), change[2]
+                if not os.path.isfile(source):
+                    raise RuntimeError(f"{source} is not there to put in")
+                self.fresh.append(path)
+                self.save_record()
+                if os.path.exists(path):
+                    self.rename_away(path)
+                shutil.copyfile(source, path)
             elif change[0] == "swap":
                 path, source = os.path.join(GAME_ROOT, change[1]), change[2]
                 if not (os.path.isfile(path) and os.path.isfile(source)):
