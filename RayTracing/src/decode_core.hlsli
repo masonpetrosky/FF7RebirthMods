@@ -117,8 +117,8 @@ void DecodeEntry(DecodeSizes s, uint e, uint thread) {
   const uint sized = SizedTriangles(entry.x, run, e, within);
   // An entry is one meshlet, so Size gave it at most kMaxTriangles. More: the arena's sizes are not this cut's (an
   // older generation's, or a region given to another since), and its range would run over other entries' and meshes'
-  // triangles. On 2026-12-13 a decode with such ranges hung the GPU (the stale loop below ran to the end of the soup
-  // for each entry). Nothing is written; the entry counts stale (the CPU drops the decode) and apart (counter 5).
+  // triangles. Such a stale loop could run to the end of the soup for each entry. Nothing is written here.
+  // The entry counts stale (the CPU drops the decode) and apart (counter 5).
   if (sized > kMaxTriangles) {
     if (thread == 0) {
       AddCounter(4, 1);

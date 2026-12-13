@@ -15,6 +15,7 @@
 #include "capture_internal.hpp"
 #include "capture_manager.hpp"
 #include "compute.hpp"
+#include "gpu_crash.hpp"
 
 namespace ff7rt::capture {
 using namespace internal;
@@ -959,8 +960,23 @@ void Manager::Impl::ProcessSurvey(Slot& s, const survey::SurveyRecord& record) {
     if (n.stage != Stage::kDecode || n.decode.mode != 2 || n.decode.ticket != s.requests[i].second ||
         (status != 1 && status != 3))
       continue;
-    if (status == 1) memcpy(n.decode_counters, record.request_counters[i], sizeof(n.decode_counters));
-    else ++stats_.decodes_unchecked;  // the record of the dispatch that ran it was not read before this one
+    if (status == 1) {
+      memcpy(n.decode_counters, record.request_counters[i], sizeof(n.decode_counters));
+      if (gpu_crash::MarkersOn() && (s.requests.size() == survey::kMaxRequests || n.decode.entry_count >= 8192)) {
+        const auto grid = survey::GridFor(n.decode.entry_count);
+        char line[256];
+        snprintf(line, sizeof(line),
+                 "Decode match %s at present %llu, %s element %u, request #%zu of %zu, entries %u grid %ux%u, "
+                 "stored %u stale %u.",
+                 Hex(g.fingerprint).c_str(), static_cast<unsigned long long>(s.frame), PassName(s.kind),
+                 record.request_element[i], i, s.requests.size(), n.decode.entry_count, grid.x, grid.y,
+                 n.decode_counters[2], n.decode_counters[4]);
+        if (decode_notes_.size() < 256) decode_notes_.emplace_back(line);
+        else ++decode_notes_dropped_;
+      }
+    } else {
+      ++stats_.decodes_unchecked;  // the record of the dispatch that ran it was not read before this one
+    }
     work_words_.Give(n.decode.status_word, frame_);
     n.decode.status_word = kNoWord;
     ++stats_.decodes_done;

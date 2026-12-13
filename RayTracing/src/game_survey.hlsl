@@ -173,9 +173,10 @@ cbuffer Ours : register(b0, space99) {
   uint arena_bytes;     // the arena's size: every write is checked against it
   uint list_capacity;   // most work entries scanned
   uint soup_total;      // base pass: the soup buffer's size in triangles: every write is checked against it
-  uint groups_x;        // base pass: groups per row of the decode dispatch
   uint copies_bytes;    // base pass decode: our copies' size (Copies): every read is checked against it
   uint texcoords;       // base pass and shadow mesh decode: 1 when the dispatch binds TexcoordsSRVs
+  uint decode_request;  // zero-based slot in the mixed batch
+  uint groups_x;        // groups per row of this request's decode dispatch
 };
 
 static const uint kElements = 64;
@@ -497,7 +498,7 @@ uint2 RequestState(uint r) {
 // its meshlet count (0: no bounds; build 3 (7c)). The counters go to the request's status block (+8).
 //   SizeFromGame   (meshes / 64, requests): Size for mode 1 requests.
 //   PlaceFromGame  (requests): mode 2: each mesh's first triangle within the group's soup (the sizes' prefix sum).
-//   DecodeFromGame (groups_x, rows, requests): mode 2: Decode, one group per entry.
+//   DecodeFromGame (groups_x, rows, 1): one mode 2 request, one group per entry.
 //   DecodeFinish   (1): per request its outcome, and the status word of every request done here.
 #if KIND == KIND_BASE || KIND == KIND_SHADOW_MESH
 RWByteAddressBuffer Soup : register(u2, space99);
@@ -557,15 +558,22 @@ bool Fits(uint offset, uint count, uint size) { return offset <= arena_bytes && 
 // The request's state: 1 when it runs here (its group is referenced by this dispatch, it is not done yet and every range
 // fits), else the status code (0 not here, 3 done before, 4 a range outside the arena or the soup). Sets the loads'
 // statics and `s` when it runs.
-uint SetUpRequest(uint r, uint mode, out DecodeSizes s) {
+uint SetUpRequest(uint r, uint mode, out DecodeSizes s, bool placed = false) {
   s = (DecodeSizes)0;
   const uint at = r * kRequestRecord;
-  if (r >= request_count || (mode != 0 && Requests.Load(at + 8) != mode)) return 0;
+  if (r >= request_count || Requests.Load(at + 8) != mode) return 0;
   const uint status_word = Requests.Load(at + 12);
   if (status_word > arena_bytes - 4) return 4;
   if (Arena.Load(status_word) == Requests.Load(at + 60)) return 3;
-  const uint element = FindElement(Requests.Load2(at));
-  if (element == kNotFound) return 0;
+  uint element;
+  if (placed) {
+    const uint2 match = Survey.Load2(RequestStatusAt(r));
+    if (match.y != 1) return match.y;
+    element = match.x;
+  } else {
+    element = FindElement(Requests.Load2(at));
+    if (element == kNotFound) return 0;
+  }
   const uint4 offsets = Requests.Load4(at + 16);  // runs, entries, mesh triangles, entry offsets
   const uint mesh_base = Requests.Load(at + 32);
   const uint4 rest = Requests.Load4(at + 36);  // soup first, soup triangles, mesh count, entry count
@@ -593,7 +601,7 @@ uint SetUpRequest(uint r, uint mode, out DecodeSizes s) {
   s.mesh_count = rest.z;
   s.soup_triangles = rest.y;
   s.texcoord_count = 0;  // none bound: the decode stores zero UVs
-  if (texcoords != 0) TexcoordsSRVs[NonUniformResourceIndex(element)].GetDimensions(s.texcoord_count);
+  if (placed && texcoords != 0) TexcoordsSRVs[NonUniformResourceIndex(element)].GetDimensions(s.texcoord_count);
   return 1;
 }
 
@@ -606,7 +614,10 @@ uint SetUpRequest(uint r, uint mode, out DecodeSizes s) {
 
 [numthreads(1, 1, 1)] void PlaceFromGame(uint3 group : SV_GroupID) {
   DecodeSizes s;
-  if (SetUpRequest(group.x, 2, s) != 1) return;
+  if (Requests.Load(group.x * kRequestRecord + 8) != 2) return;
+  const uint state = SetUpRequest(group.x, 2, s);
+  Survey.Store2(RequestStatusAt(group.x), uint2(state == 1 ? s_element : kNotFound, state));
+  if (state != 1) return;
   uint total = 0;
   for (uint m = 0; m < s.mesh_count; ++m) {
     Arena.Store(s_mesh_base + m * 4, total);
@@ -616,7 +627,7 @@ uint SetUpRequest(uint r, uint mode, out DecodeSizes s) {
 
 [numthreads(64, 1, 1)] void DecodeFromGame(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
   DecodeSizes s;
-  if (SetUpRequest(group.z, 2, s) != 1) return;
+  if (SetUpRequest(decode_request, 2, s, true) != 1) return;
   const uint e = group.y * groups_x + group.x;
   if (e < s.entry_count) DecodeEntry(s, e, thread.x);
 }
@@ -624,9 +635,15 @@ uint SetUpRequest(uint r, uint mode, out DecodeSizes s) {
 [numthreads(64, 1, 1)] void DecodeFinish(uint3 thread : SV_DispatchThreadID) {
   const uint r = thread.x;
   if (r >= request_count) return;
-  DecodeSizes s;
-  const uint state = SetUpRequest(r, 0, s);
-  Survey.Store2(RequestStatusAt(r), uint2(state == 1 ? s_element : kNotFound, state));
+  // Only Finish publishes the ticket. Place already wrote the result for each decode.
+  uint state;
+  if (Requests.Load(r * kRequestRecord + 8) == 2) {
+    state = Survey.Load(RequestStatusAt(r) + 4);
+  } else {
+    DecodeSizes s;
+    state = SetUpRequest(r, 1, s);
+    Survey.Store2(RequestStatusAt(r), uint2(state == 1 ? s_element : kNotFound, state));
+  }
   if (state == 1) Arena.Store(Requests.Load(r * kRequestRecord + 12), Requests.Load(r * kRequestRecord + 60));
 }
 #endif

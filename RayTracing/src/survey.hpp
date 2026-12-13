@@ -47,13 +47,14 @@ struct Outputs {
   uint32_t arena_bytes = 0;
   D3D12_GPU_VIRTUAL_ADDRESS requests = 0;
   uint32_t request_count = 0;
-  uint32_t list_capacity = 1u << 20;         // most work entries scanned
-  D3D12_GPU_VIRTUAL_ADDRESS soup = 0;        // base pass: 36 bytes a triangle
-  D3D12_GPU_VIRTUAL_ADDRESS soup_uv = 0;     // base pass: 12 bytes a triangle, the same slots (three half2 UVs)
-  D3D12_GPU_VIRTUAL_ADDRESS masks = 0;       // masked prepass: the mask pool (kMaskSlotBytes a slot)
-  D3D12_GPU_VIRTUAL_ADDRESS albedo = 0;      // albedo: the tile pool (kAlbedoTileBytes a tile)
-  uint32_t soup_triangles = 0;               // their size
-  uint32_t max_meshes = 0, max_entries = 0;  // base pass: the largest mesh and entry counts among the requests
+  uint32_t list_capacity = 1u << 20;           // most work entries scanned
+  D3D12_GPU_VIRTUAL_ADDRESS soup = 0;          // base pass: 36 bytes a triangle
+  D3D12_GPU_VIRTUAL_ADDRESS soup_uv = 0;       // base pass: 12 bytes a triangle, the same slots (three half2 UVs)
+  D3D12_GPU_VIRTUAL_ADDRESS masks = 0;         // masked prepass: the mask pool (kMaskSlotBytes a slot)
+  D3D12_GPU_VIRTUAL_ADDRESS albedo = 0;        // albedo: the tile pool (kAlbedoTileBytes a tile)
+  uint32_t soup_triangles = 0;                 // their size
+  uint32_t max_meshes = 0;                     // largest Size
+  uint32_t decode_entries[kMaxRequests] = {};  // per request, zero for Size
   // Base pass decode (build 3 (7c)): our copies, read for the requests' cull data (a root SRV: set with the soup).
   D3D12_GPU_VIRTUAL_ADDRESS copies = 0;
   uint32_t copies_bytes = 0;
@@ -85,7 +86,18 @@ struct DecodeRequest {
   uint32_t soup_first = 0, soup_triangles = 0, mesh_count = 0, entry_count = 0;
   uint32_t cull_data = 0, cull_count = 0;  // in our copies: offset, meshlets
 };
-void WriteDecodeRequest(void* destination, const DecodeRequest& request);
+// Append to the mapped request region and its dispatch plan together. The caller reserves one free slot.
+void AddDecodeRequest(void* requests, Outputs& out, const DecodeRequest& request);
+
+struct DecodeGrid {
+  uint32_t x, y;
+};
+constexpr DecodeGrid GridFor(uint32_t entries) {
+  // Balance rows so the final row wastes fewer than y groups even just over the 65535-group limit.
+  if (entries == 0) return {};
+  const uint32_t rows = 1 + (entries - 1) / 65535;
+  return {1 + (entries - 1) / rows, rows};
+}
 
 // Masks (game_survey.hlsl, "Masks"): one request per group a round, at the masked prepass. The group's table holds
 // kMaskMaterials records in the arena (zeroed when the group's masks begin); the round's list kMaskListBytes; the

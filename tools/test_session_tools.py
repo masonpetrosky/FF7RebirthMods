@@ -392,6 +392,21 @@ def test_place(root):
         assert not check_place.healthy(report.replace("counters 0", "counters 1"), 0)
         assert not check_place.healthy(report.replace("unwritten, 0", "unwritten, 1") + report, len(report))
         assert not check_place.healthy(check_place.CRASH + report, 0)
+        control = check_place.LIGHTING_OFF + "\nrecords read 300\n" + report.replace("fit 98", "fit 0")
+        assert check_place.healthy(control, 0, True)
+        assert not check_place.healthy(control.replace("read 300", "read 0"), 0, True)
+        assert not check_place.healthy(control + "Path tracing: ON", 0, True)
+        assert not check_place.healthy(report, 0, True)
+        group = "356869a438b3cbf8"
+        match = (
+            f"Decode match {group} at present 10605, base element 1, request #21 of 32, "
+            "entries 8294 grid 8294x1, stored 450837 stale 0."
+        )
+        assert check_place.full_decode(match, group)
+        assert not check_place.full_decode(match.replace("base", "shadow mesh"), group)
+        assert not check_place.full_decode(match.replace("of 32", "of 31"), group)
+        assert not check_place.full_decode(match.replace("450837", "0"), group)
+        assert not check_place.full_decode(f"{{{group} decode 0 #21 entries 8294 grid 8294x1}}", group)
 
     # Even a failed launch can have staged the save. Only a new session's marker warrants a close.
     folder = os.path.join(root, "failed")

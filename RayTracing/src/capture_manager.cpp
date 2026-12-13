@@ -899,7 +899,7 @@ bool Manager::Impl::RecordKept(ID3D12GraphicsCommandList* list, ListWork* work, 
     s.kind = base.game.kind;
     s.texcoords = base.game.texcoords;
     uint8_t* requests = upload_bytes_ + size_t{slot} * kRequestRegion;
-    uint32_t max_meshes = 0, max_entries = 0;
+    survey::Outputs out;
     for (auto& [fp, g] : groups_) {
       Generation& n = g.next;
       const survey::DecodeRequest* r = n.stage == Stage::kSize && n.size.mode == 1       ? &n.size
@@ -920,12 +920,17 @@ bool Manager::Impl::RecordKept(ID3D12GraphicsCommandList* list, ListWork* work, 
       if (r->mode == 1 &&
           !AddBulk(slot, Bulk::What::kTriangles, fp, n.serial, {n.mesh_triangles.offset, 4 * r->mesh_count}))
         continue;
-      survey::WriteDecodeRequest(requests + s.requests.size() * survey::kRequestBytes, *r);
+      survey::AddDecodeRequest(requests, out, *r);
       s.requests.push_back({fp, r->ticket});
-      if (gpu_crash::MarkersOn())
-        trail += " {" + Hex(fp) + (r->mode == 1 ? " size " : " decode ") + std::to_string(frame_ - n.since) + "}";
-      if (r->mode == 1) max_meshes = std::max(max_meshes, r->mesh_count);
-      else max_entries = std::max(max_entries, r->entry_count);
+      if (gpu_crash::MarkersOn()) {
+        trail += " {" + Hex(fp) + (r->mode == 1 ? " size " : " decode ") + std::to_string(frame_ - n.since);
+        if (r->mode == 2) {
+          const auto grid = survey::GridFor(r->entry_count);
+          trail += " #" + std::to_string(out.request_count - 1) + " entries " + std::to_string(r->entry_count) +
+                   " grid " + std::to_string(grid.x) + "x" + std::to_string(grid.y);
+        }
+        trail += "}";
+      }
     }
     if (!early && base.heap != bound) {
       ID3D12DescriptorHeap* own[] = {base.heap};
@@ -938,19 +943,15 @@ bool Manager::Impl::RecordKept(ID3D12GraphicsCommandList* list, ListWork* work, 
       Use(list, soup_, &work->soup, ListWork::State::kUav);
       Use(list, soup_uv_, &work->soup_uv, ListWork::State::kUav);
     }
-    survey::Outputs out;
     out.survey = survey_->GetGPUVirtualAddress();
     out.survey_offset = slot * survey::kRecordStride;
     out.arena = work_->GetGPUVirtualAddress();
     out.arena_bytes = work_bytes_;
     out.requests = upload_->GetGPUVirtualAddress() + uint64_t{slot} * kRequestRegion;
-    out.request_count = static_cast<uint32_t>(s.requests.size());
     if (!s.requests.empty()) {
       out.soup = soup_->GetGPUVirtualAddress();
       out.soup_uv = soup_uv_->GetGPUVirtualAddress();
       out.soup_triangles = soup_triangles_;
-      out.max_meshes = max_meshes;
-      out.max_entries = max_entries;
       Use(list, copies_, &work->copies, ListWork::State::kRead);  // the requests' cull data (build 3 (7c))
       out.copies = copies_->GetGPUVirtualAddress();
       out.copies_bytes = copies_bytes_;
@@ -2047,6 +2048,11 @@ std::vector<std::string> Manager::Impl::Report() {
              g.origin[0], g.origin[1], g.origin[2]);
     lines.push_back(line);
   }
+  for (std::string& note : decode_notes_) lines.push_back(std::move(note));
+  decode_notes_.clear();
+  if (decode_notes_dropped_ != 0)
+    lines.push_back("(" + std::to_string(decode_notes_dropped_) + " more decode matches this window.)");
+  decode_notes_dropped_ = 0;
   for (std::string& note : notes_) lines.push_back(std::move(note));
   notes_.clear();
   if (notes_dropped_ != 0) lines.push_back("(" + std::to_string(notes_dropped_) + " more group notes this window.)");

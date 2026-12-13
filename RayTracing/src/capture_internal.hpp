@@ -1084,6 +1084,9 @@ struct Manager::Impl {
   // ours, as PresentMon's frame time; CLAUDE.md, "judge a cost by the whole frame").
   std::chrono::steady_clock::time_point reported_time_{};
   std::vector<std::string> notes_;
+  // With crash reports on, keep the completed large and full-batch decodes apart from ordinary group notes.
+  std::vector<std::string> decode_notes_;
+  uint32_t decode_notes_dropped_ = 0;
   uint32_t notes_dropped_ = 0;
   std::vector<CheckResult> checks_;
 };

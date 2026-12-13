@@ -36,7 +36,31 @@ def picture(path):
             Image.fromarray(noise_session.to_sdr(rgb)).resize((1280, 720), Image.Resampling.LANCZOS).save(path)
 
 
-def watch(started, folder, windows, pictures):
+LIGHTING_OFF = "Path tracing: OFF (the game's lighting)."
+
+
+def full_decode(text, fingerprint):
+    """A finished base-pass decode in a full batch, excluding shadow passes and offers in the crash trail."""
+    pattern = (
+        rf"Decode match {re.escape(fingerprint)} at present (\d+), base element \d+, "
+        r"request #(\d+) of (\d+), entries (\d+) grid (\d+)x(\d+), stored (\d+) stale (\d+)"
+    )
+    covered = False
+    for frame, slot, batch, entries, x, y, stored, stale in re.findall(pattern, text):
+        print(f"{fingerprint} frame {frame} #{slot} of {batch}, {entries} entries {x}x{y}, stored {stored} stale {stale}")
+        covered |= batch == "32" and int(stored) + int(stale) > 0
+    if not covered:
+        print(f"No completed base decode of {fingerprint} in a full batch")
+    return covered
+
+
+def watch(started, folder, windows, pictures, game_lighting, fingerprint):
+    if game_lighting:
+        before = len(game.log_since(started))
+        if not game.tap(113, False, 0) or not game.wait_for(
+            started, lambda log: LIGHTING_OFF in log[before:], 15, "game lighting confirmed"
+        ):
+            return False
     initial = game.log_since(started)
     baseline = initial.count(WINDOW)
     deadline = time.monotonic() + 60
@@ -55,18 +79,28 @@ def watch(started, folder, windows, pictures):
                 picture(folder / f"window-{seen}.png")
             if seen >= windows:
                 # Include loading in the decode checks. Only judge fit once the world is up.
-                return healthy(text, len(initial))
+                ok = healthy(text, len(initial), game_lighting)
+                if fingerprint:
+                    ok &= full_decode(text[len(initial) :], fingerprint)
+                return ok
         time.sleep(1)
     print("No new renderer report in 60 seconds")
     return False
 
 
-def healthy(text, world):
+def healthy(text, world, game_lighting=False):
     fits = re.findall(r"judged to fit (\d+) times this window, not to (\d+)", text[world:])
     good = sum(int(a) for a, _ in fits)
     missed = sum(int(b) for _, b in fits)
     print(f"Scene fit {good} of {good + missed} judgements")
-    ok = good > 0 and CRASH not in text
+    ok = CRASH not in text
+    if game_lighting:
+        # F2 leaves geometry capture running, but lighting no longer judges scene fit.
+        records = re.findall(r"records read (\d+)", text[world:])
+        ok &= LIGHTING_OFF in text and "Path tracing: ON" not in text[text.index(LIGHTING_OFF) :]
+        ok &= any(map(int, records))
+    else:
+        ok &= good > 0
     for label, pattern in (
         ("Late records", r"pending after \d+ presents (\d+)"),
         ("Oversized entries", r"entries sized past one meshlet, left unwritten, (\d+)"),
@@ -101,7 +135,16 @@ def main():
     parser.add_argument("save", type=Path)
     parser.add_argument("--windows", type=int, default=8)
     parser.add_argument("--pictures", action="store_true")
+    parser.add_argument("--game-lighting", action="store_true", help="confirm F2 off and check geometry capture only")
+    parser.add_argument("--full-decode", type=str.lower, metavar="FINGERPRINT", help="require this group in a full batch")
     args = parser.parse_args()
+    section = installed_ini.RAY_TRACING
+    if args.game_lighting and installed_ini.value(section, "ToggleKey") not in ("", "113"):
+        parser.error("--game-lighting requires the default F2 binding")
+    if args.full_decode and (
+        not re.fullmatch(r"[0-9a-f]{16}", args.full_decode) or installed_ini.value(section, "GpuCrashReport") != "1"
+    ):
+        parser.error("--full-decode requires a 16-digit hex fingerprint and GpuCrashReport=1")
     if not args.save.is_file() or args.windows < 1:
         parser.error("Give a save file and a positive window count")
     if game.game_running() or game.read_marker().get("saves"):
@@ -117,7 +160,7 @@ def main():
     ok = False
     try:
         if game.start(launch) == 0 and not launch.plain:
-            ok = watch(started, args.folder, args.windows, args.pictures)
+            ok = watch(started, args.folder, args.windows, args.pictures, args.game_lighting, args.full_decode)
     finally:
         if game.read_marker().get("saves"):
             ok &= game.close(argparse.Namespace(force=True, put_back=True)) == 0

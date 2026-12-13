@@ -12,6 +12,8 @@
 // work before it).
 // SPDX-License-Identifier: MIT
 
+#include "survey.hpp"
+
 #include <cstdio>
 #include <map>
 #include <set>
@@ -20,7 +22,6 @@
 #include <vector>
 
 #include "gpu.hpp"
-#include "survey.hpp"
 
 namespace {
 
@@ -85,6 +86,93 @@ bool LoadKind(const std::filesystem::path& folder, std::vector<View>* views, Exp
   return !views->empty() && !expected->elements.empty();
 }
 
+// Two Kalm meshlets in a full mixed batch. The larger request puts its only run at the very last entry,
+// over the single-row limit. The smaller one selects another element and writes a different soup range.
+bool MixedDecodes(Gpu& gpu, ID3D12DescriptorHeap* heap, const ff7rt::survey::GameBindings& game, ID3D12Resource* survey,
+                  const Expected& expected) {
+  using namespace ff7rt::survey;
+  constexpr uint32_t large = 65536, triangles[] = {61, 62};  // meshlet 0 of elements 0 and 1
+  constexpr uint32_t total = triangles[0] + triangles[1];
+  constexpr uint32_t entries = 256, offsets = entries + large * 8;
+  std::vector<uint32_t> words((offsets + large * 4) / 4);
+  std::vector<uint8_t> requests(kRequestBytes * kMaxRequests);
+  Outputs out;
+  for (uint32_t i = 0; i < kMaxRequests; ++i) {
+    DecodeRequest r;
+    r.status_word = i * 4;
+    r.ticket = i + 1;
+    r.mesh_count = 1;
+    r.mode = 1;
+    r.fingerprint = 0;  // no such group
+    if (i == 0 || i == 31) {
+      const uint32_t e = i == 0 ? 0 : 1;
+      r.mode = 2;
+      r.fingerprint = expected.elements.at(e).fingerprint;
+      r.runs = 128 + e * 32;
+      r.mesh_triangles = r.runs + 16;
+      r.mesh_base = r.runs + 20;
+      r.entries = entries;
+      r.entry_offsets = offsets;
+      r.entry_count = e == 0 ? 1 : large;
+      r.soup_first = e == 0 ? 0 : triangles[0];
+      r.soup_triangles = triangles[e];
+      words[r.runs / 4] = 1;
+      words[r.runs / 4 + 1] = r.entry_count - 1;
+      words[r.mesh_triangles / 4] = triangles[e];
+    } else if (i == 9 || i == 21) {
+      r.mode = 2;
+      r.entry_count = 8294;
+      if (i == 21) words[i] = r.ticket;  // another list finished before us
+    }
+    AddDecodeRequest(requests.data(), out, r);
+  }
+  ID3D12Resource* upload = gpu.Upload(requests);
+  ID3D12Resource* arena = gpu.Default(words.data(), words.size() * 4, 0, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+  ID3D12Resource* soup = gpu.Uav(total * 36, 0xCD);
+  ID3D12Resource* uv = gpu.Uav(total * 12, 0xCD);
+  out.requests = upload->GetGPUVirtualAddress();
+  out.survey = survey->GetGPUVirtualAddress();
+  out.arena = arena->GetGPUVirtualAddress();
+  out.arena_bytes = static_cast<uint32_t>(words.size() * 4);
+  out.soup = soup->GetGPUVirtualAddress();
+  out.soup_uv = uv->GetGPUVirtualAddress();
+  out.soup_triangles = total;
+  out.copies = upload->GetGPUVirtualAddress();  // no cull data requested
+  bool ok = out.request_count == kMaxRequests && out.max_meshes == 1 && GridFor(large).y == 2;
+  for (int pass = 0; pass < 2; ++pass) {
+    gpu.Run([&](ID3D12GraphicsCommandList* list) {
+      list->SetDescriptorHeaps(1, &heap);
+      Record(list, game, out);
+    });
+    SurveyRecord result;
+    const auto bytes = gpu.Read(survey, kRecordStride);
+    ok &= Parse(bytes.data(), kMaxRequests, &result);
+    for (uint32_t i = 0; i < kMaxRequests; ++i) {
+      const bool matched = i == 0 || i == 31;
+      const bool ran = matched && pass == 0;
+      const uint32_t element = i == 0 ? 0 : 1;
+      const uint32_t status = ran ? kCopied : matched || i == 21 ? kAlreadyDone : kNotHere;
+      ok &= result.request_status[i] == status && result.request_element[i] == (ran ? element : ~0u);
+      for (uint32_t c = 0; c < 6; ++c) ok &= result.request_counters[i][c] == (ran && c == 2 ? triangles[element] : 0u);
+    }
+    for (ID3D12Resource* target : {soup, uv}) {
+      const uint32_t stride = target == soup ? 36 : 12;
+      const auto data = gpu.Read(target, total * stride);
+      for (uint32_t t = 0; t < total; ++t) {
+        const auto at = data.begin() + t * stride;
+        ok &= std::any_of(at, at + stride, [](uint8_t b) { return b != 0xCD; }) == (pass == 0);
+      }
+      if (pass == 0) {
+        ID3D12Resource* reset = gpu.Uav(total * stride, 0xCD);
+        gpu.Run([&](ID3D12GraphicsCommandList* list) { list->CopyResource(target, reset); });
+        reset->Release();
+      }
+    }
+  }
+  for (ID3D12Resource* buffer : {upload, arena, soup, uv}) buffer->Release();
+  return ok;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -138,7 +226,9 @@ int main(int argc, char** argv) {
   const struct {
     const char* name;
     PassKind kind;
-  } kinds[] = {{"culling", PassKind::kCulling}, {"lod", PassKind::kLod}, {"meshlet", PassKind::kMeshlet},
+  } kinds[] = {{"culling", PassKind::kCulling},
+               {"lod", PassKind::kLod},
+               {"meshlet", PassKind::kMeshlet},
                {"base", PassKind::kBase}};
   int slot = 0;
   for (const auto& k : kinds) {
@@ -171,11 +261,11 @@ int main(int argc, char** argv) {
       D3D12_SHADER_RESOURCE_VIEW_DESC srv = {};
       srv.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
       srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-      srv.Format = v.type == "u32" ? DXGI_FORMAT_R32_UINT
+      srv.Format = v.type == "u32"     ? DXGI_FORMAT_R32_UINT
                    : v.type == "u32x2" ? DXGI_FORMAT_R32G32_UINT
-                   : v.type == "f32" ? DXGI_FORMAT_R32_FLOAT
+                   : v.type == "f32"   ? DXGI_FORMAT_R32_FLOAT
                    : v.type == "f16x2" ? DXGI_FORMAT_R16G16_FLOAT
-                                     : DXGI_FORMAT_UNKNOWN;
+                                       : DXGI_FORMAT_UNKNOWN;
       srv.Buffer.FirstElement = v.first;
       srv.Buffer.NumElements = v.count;
       srv.Buffer.StructureByteStride = srv.Format == DXGI_FORMAT_UNKNOWN ? ElementSize(v.type) : 0;
@@ -189,7 +279,8 @@ int main(int argc, char** argv) {
     ID3D12Resource* globals_buffer = gpu.Upload(globals);
     keep.push_back(globals_buffer);
     game.globals = globals_buffer->GetGPUVirtualAddress();
-    if (k.kind == PassKind::kBase || k.kind == PassKind::kCulling) {  // their groups buffers (the culling pass: origins)
+    if (k.kind == PassKind::kBase ||
+        k.kind == PassKind::kCulling) {  // their groups buffers (the culling pass: origins)
       ID3D12Resource* groups = gpu.Upload(ff7rt::test::ReadFile(root / k.name / "groups.bin"));
       keep.push_back(groups);
       game.groups = groups->GetGPUVirtualAddress();
@@ -272,7 +363,8 @@ int main(int argc, char** argv) {
       });
       std::vector<uint8_t> bytes = gpu.Read(survey, size_t{ff7rt::survey::kRecordStride} * (record + 1));
       ff7rt::survey::SurveyRecord parsed;
-      ff7rt::survey::Parse(bytes.data() + static_cast<size_t>(record) * ff7rt::survey::kRecordStride, request_count, &parsed);
+      ff7rt::survey::Parse(bytes.data() + static_cast<size_t>(record) * ff7rt::survey::kRecordStride, request_count,
+                           &parsed);
       return parsed;
     };
     std::fprintf(stderr, "%s: running\n", k.name);
@@ -289,8 +381,8 @@ int main(int argc, char** argv) {
       const ff7rt::survey::ElementInfo& got = first.elements[e];
       const auto want = expected.elements.find(e);
       if (want == expected.elements.end()) {
-        check(!got.referenced && got.fingerprint == 0 && got.count[0] == 0, "element " + std::to_string(e) +
-                                                                                 " not referenced but described");
+        check(!got.referenced && got.fingerprint == 0 && got.count[0] == 0,
+              "element " + std::to_string(e) + " not referenced but described");
         continue;
       }
       check(got.referenced, "element " + std::to_string(e) + " not marked");
@@ -298,16 +390,16 @@ int main(int argc, char** argv) {
       for (uint32_t a = 0; a <= arrays; ++a)
         check(a < want->second.counts.size() && got.count[a] == want->second.counts[a] &&
                   got.stride[a] == want->second.strides[a],
-              "element " + std::to_string(e) + " array " + std::to_string(a) + " size " +
-                  std::to_string(got.count[a]) + "/" + std::to_string(got.stride[a]));
+              "element " + std::to_string(e) + " array " + std::to_string(a) + " size " + std::to_string(got.count[a]) +
+                  "/" + std::to_string(got.stride[a]));
       if (k.kind == PassKind::kBase || k.kind == PassKind::kCulling)
         check(memcmp(got.origin, want->second.origin, 12) == 0, "origin");
       if (fingerprints_seen.count(e) != 0) check(fingerprints_seen[e] == got.fingerprint, "fingerprint across kinds");
       fingerprints_seen[e] = got.fingerprint;
     }
     for (uint32_t r = 0; r < request_count; ++r)
-      check(first.request_status[r] == want_status[r], "request " + std::to_string(r) + " status " +
-                                                           std::to_string(first.request_status[r]));
+      check(first.request_status[r] == want_status[r],
+            "request " + std::to_string(r) + " status " + std::to_string(first.request_status[r]));
     const std::vector<uint8_t> arena_bytes = gpu.Read(arena, arena_used);
     for (const Copy& c : copies) {
       const View* v = by_slot[{first_array + c.array, c.element}];
@@ -330,8 +422,8 @@ int main(int argc, char** argv) {
     const ff7rt::survey::SurveyRecord second = run(slot * 2 + 1);
     for (uint32_t r = 0; r < request_count; ++r) {
       const uint32_t want = want_status[r] == ff7rt::survey::kCopied ? ff7rt::survey::kAlreadyDone : want_status[r];
-      check(second.request_status[r] == want, "second run request " + std::to_string(r) + " status " +
-                                                  std::to_string(second.request_status[r]));
+      check(second.request_status[r] == want,
+            "second run request " + std::to_string(r) + " status " + std::to_string(second.request_status[r]));
     }
     const std::vector<uint8_t> after = gpu.Read(arena, size_t{copies[0].destination} + 256);
     check(std::all_of(after.begin() + copies[0].destination, after.end(), [](uint8_t b) { return b == 0xEE; }),
@@ -343,8 +435,8 @@ int main(int argc, char** argv) {
     keep.push_back(request_buffer);
     const ff7rt::survey::SurveyRecord third = run(slot * 2 + 1);
     for (uint32_t r = 0; r < request_count; ++r)
-      check(third.request_status[r] == want_status[r], "recycled word, request " + std::to_string(r) + " status " +
-                                                           std::to_string(third.request_status[r]));
+      check(third.request_status[r] == want_status[r],
+            "recycled word, request " + std::to_string(r) + " status " + std::to_string(third.request_status[r]));
     const std::vector<uint8_t> again = gpu.Read(arena, arena_used);
     for (const Copy& c : copies) {
       const View* v = by_slot[{first_array + c.array, c.element}];
@@ -360,6 +452,11 @@ int main(int argc, char** argv) {
     }
     std::printf("%-8s work %u, scanned %u, groups referenced %zu, requests %u: %s\n", k.name, first.work_count,
                 first.scanned, expected.elements.size(), request_count, wrong == 0 ? "ok" : "WRONG");
+    if (k.kind == PassKind::kBase) {
+      const bool mixed = MixedDecodes(gpu, heap, game, survey, expected);
+      check(mixed, "mixed decode requests");
+      std::printf("32 requests, two matches, one over 65535 entries, replay skipped: %s\n", mixed ? "ok" : "WRONG");
+    }
     if (timing) {
       // The survey without requests (as at the surveys of every dispatch): one in a list, then kTimedInARow in one
       // list (each into its own record), averaged over the runs after a warm-up.

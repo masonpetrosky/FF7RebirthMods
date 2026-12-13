@@ -1257,3 +1257,14 @@ shadows on faces and turns much of the pilot's dark gloves almost white. Even th
 has a median grayscale value of 103 against the game's 36 (x 311-437, y 210-277, 8-bit tone-mapped 1280x720
 previews). This records the visible difference. It does not measure scene luminance or isolate the lighting pass
 responsible.
+
+## Isolating the Chapter 12 decode (session 117)
+
+Goal: one dispatch per decode, in request order, with a grid sized for its entries. No triangle dispatch for a
+Size. Look up the matching element once in Place and reuse it in Decode. Keep the existing ticket, counters and
+soup layout. Record the grids in the crash trail and check completed matches separately.
+
+Pass checks: exercise all 32 slots with mixed modes, missing and already-served groups, dissimilar entry counts
+and a second row. Check the last entry and its UVs, exact counters and no duplicate stores. Require the manager's
+Kalm reference, the GPU validation suite and fresh Chapter 12 runs past the flight. A clean replay without a
+matching full batch does not exercise the original case. The old reports show where execution stopped, not why.

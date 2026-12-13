@@ -143,7 +143,7 @@ ID3D12RootSignature* MakeRoot(ID3D12Device* device, PassKind kind, std::string* 
   root_buffer(D3D12_ROOT_PARAMETER_TYPE_SRV, 0, 99, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE);
   if (Decodes(kind))  // Copies: the decode requests' cull data (build 3 (7c))
     root_buffer(D3D12_ROOT_PARAMETER_TYPE_SRV, 1, 99, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE);
-  params.push_back(compute::RootConstants(0, 99, 8));
+  params.push_back(compute::RootConstants(0, 99, 9));
   return compute::MakeRootSignature(device, params, (std::string("survey, ") + PassName(kind)).c_str(), error);
 }
 
@@ -301,16 +301,16 @@ void Record(ID3D12GraphicsCommandList* list, const GameBindings& game, const Out
     ++param;
   }
   const uint32_t request_count = out.requests != 0 ? out.request_count : 0;
-  const uint32_t groups_x = std::max<uint32_t>(1, std::min<uint32_t>(out.max_entries, 65535));
-  const uint32_t constants[8] = {out.survey_offset,
+  const uint32_t constants[9] = {out.survey_offset,
                                  request_count,
                                  out.arena_bytes,
                                  out.list_capacity,
                                  out.soup != 0 ? out.soup_triangles : 0,
-                                 groups_x,
                                  copies ? out.copies_bytes : 0,
-                                 game.texcoords ? 1u : 0u};
-  list->SetComputeRoot32BitConstants(param, 8, constants, 0);
+                                 game.texcoords ? 1u : 0u,
+                                 0,
+                                 0};
+  list->SetComputeRoot32BitConstants(param, 9, constants, 0);
   list->SetPipelineState(k.clear);
   list->Dispatch((kRecordBytes / 4 + 63) / 64, 1, 1);
   compute::UavBarrier(list);
@@ -341,12 +341,22 @@ void Record(ID3D12GraphicsCommandList* list, const GameBindings& game, const Out
       list->SetPipelineState(k.size);
       list->Dispatch((out.max_meshes + 63) / 64, request_count, 1);
     }
-    if (out.max_entries != 0) {  // decode requests: their mesh bases, then the triangles
-      list->SetPipelineState(k.place);
-      list->Dispatch(request_count, 1, 1);
-      compute::UavBarrier(list);
-      list->SetPipelineState(k.decode);
-      list->Dispatch(groups_x, (out.max_entries + groups_x - 1) / groups_x, request_count);
+    // A full Chapter 12 batch had 31 Sizes and one Decode. Only launch that Decode's grid. Place resolves
+    // the element once per request. Separate decodes write disjoint soups, bases and counters.
+    bool placed = false;
+    for (uint32_t i = 0; i < request_count; ++i) {
+      if (out.decode_entries[i] == 0) continue;
+      if (!placed) {
+        list->SetPipelineState(k.place);
+        list->Dispatch(request_count, 1, 1);
+        compute::UavBarrier(list);
+        list->SetPipelineState(k.decode);
+        placed = true;
+      }
+      const DecodeGrid grid = GridFor(out.decode_entries[i]);
+      const uint32_t dispatch[] = {i, grid.x};
+      list->SetComputeRoot32BitConstants(param, 2, dispatch, 7);
+      list->Dispatch(grid.x, grid.y, 1);
     }
     compute::UavBarrier(list);
     list->SetPipelineState(k.decode_finish);
@@ -364,7 +374,11 @@ void Record(ID3D12GraphicsCommandList* list, const GameBindings& game, const Out
   }
 }
 
-void WriteDecodeRequest(void* destination, const DecodeRequest& r) {
+void AddDecodeRequest(void* requests, Outputs& out, const DecodeRequest& r) {
+  const uint32_t index = out.request_count++;
+  if (r.mode == 1) out.max_meshes = std::max(out.max_meshes, r.mesh_count);
+  else out.decode_entries[index] = r.entry_count;
+  auto* destination = static_cast<uint8_t*>(requests) + index * kRequestBytes;
   const uint32_t words[16] = {static_cast<uint32_t>(r.fingerprint),
                               static_cast<uint32_t>(r.fingerprint >> 32),
                               r.mode,
