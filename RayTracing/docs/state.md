@@ -4,8 +4,8 @@ Milestone snapshot: update it when the installed build or the next goal changes.
 full accounts of the milestones below (and of builds 43-71) are in `docs/archive/state-history.md`, their numbers in
 `docs/plan.md` and `docs/recon.md`.
 
-**Installed in the game:** the combined add-on `FF7RebirthMods.addon64` (`..\Combined\`), built from `22acce7`
-and installed 2026-12-13 12:05 (tag `s116-late-size`). Its ini is the user's own with `PathTraced=1`, NPC Motion's
+**Installed in the game:** the combined add-on `FF7RebirthMods.addon64` (`..\Combined\`), built from the code
+committed as `076d8b0` and installed 2026-12-13 12:57 (tag `s117-current-mips`, logged before commit as `3ed90ec+`). Its ini is the user's own with `PathTraced=1`, NPC Motion's
 `RayReconstruction=-1`, `SunShadowsKey=0`, `RtAoKey=0`, `GpuCrashReport=1`, and the keys sessions 110-112 set
 (`[StreamingFix]`, the streaming keys, `SurveyEvery=5`). Every install with its backup, and the builds the user
 played: `..\..\Backups\FF7Rebirth\install-log.txt`.
@@ -52,14 +52,19 @@ played: `..\..\Backups\FF7Rebirth\install-log.txt`.
 - **Delayed lists** (session 116): Kalm's inn and the Chapter 12 opening through river travel each ran once without
   a GPU fault. Neither run saw a delayed record or an oversized entry (`docs/recon.md`, "When two lists"). Repeat
   with `../tools/check_place.py` on the saved starts.
+- **Mesh selection during streaming** (session 117). Each decode has its own grid. A pending decode whose
+  resident mips changed is recut before it reads the game's vertices. Kalm's delayed return now goes straight to
+  the current meshes. The default Chapter 12 opening reached the river on both builds tried in path tracing.
+  See `docs/recon.md`, "Isolating the Chapter 12 decode", for the full-batch replay check and the controls.
 
 ## Open before the launch
 - **The user's play beyond the boat** (2026-12-13: "We're not ready for launch"): what looks wrong comes as a ReShade
   screenshot, M6 (Page Down), its time matched to the log.
-- **Chapter 12 still hangs** in `DecodeFromGame`, including with the game's lighting (F2). Both reports name the
-  same new decode in a full batch. Isolate its dispatch next (`docs/recon.md`, "When two lists", and
-  `../captures/2026-12-13-late-size/control/ReShade.log`). The delayed-list fix stands independently. Kalm's
-  original MMU fault remains unexplained.
+- **Chapter 12 still hangs** in `DecodeFromGame` with the game's lighting (F2). Separate dispatches isolated
+  two different groups. A full batch and a long wait are both unnecessary. Next separate index, position and
+  UV reads in the offline renderer before any further control runs. The graphics driver reported MMU faults
+  in each failure, including Kalm, without identifying a buffer. Evidence in
+  `../captures/2026-12-13-decode-grid/` and `docs/recon.md`, "Refreshing selections and what still fails".
 - **Tiny Bronco cabin** (Chapter 12 opening). Path tracing washes out faces, gloves and seat backs. The game's
   lighting retains the shadows inside the plane. See the matched shots in `docs/recon.md` under "Cabin lighting".
 - **The river's waterline** (`../build/test_saves/ch12_bronco_river.sav`): our reflections show a band near white
@@ -70,4 +75,4 @@ played: `..\..\Backups\FF7Rebirth\install-log.txt`.
 - **Stage 8 items 3-6** (`docs/plan.md`): other PCs, the log, what a player reads (README, Nexus page), the zip.
   Each public step waits on the user's OK.
 
-The gate's baseline (36/36 under GPU-based validation) was saved from `22acce7` on 2026-12-13.
+The gate's baseline (36/36 under GPU-based validation) was saved from `076d8b0` on 2026-12-13.
