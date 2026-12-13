@@ -52,9 +52,9 @@ played: `..\..\Backups\FF7Rebirth\install-log.txt`.
   Skin reflections use a partial visibility check at moving hits.
   In cut 16 the upper arm's blue/red went from 1.17 to 1.06 (game 1.07), cheek
   1.06 to 0.90 (game 0.67). The face still looks cool, the tattoo lacks contrast
-  and the later forehead is too dark. Compare all 12
-  angles with `../tools/cabin_sweep.py`, using session 125's `confirm` as the previous
-  PT sweep. See "Skin reflections inside moving sets" in `docs/recon.md`.
+  and the later forehead is too dark. These results predate the removal of RenoDX
+  and the upscaled textures. Refresh both controls. Follow "Release testing order"
+  in `docs/plan.md` (session 126).
 
 ## Open before the launch
 - **Cabin flashes** in cuts 16 and 18. Check moving geometry and the unshadowed

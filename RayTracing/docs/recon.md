@@ -1783,3 +1783,20 @@ contrast 1.99. Five-frame medians on the early forehead and cheek were
   Cut 20 still has the smaller torso flicker (1,804 sites at +1.587 s
   with `cabin_motion.py`'s test on its usual crop). Keep the material
   trial estimates consistent on both reflected and diffuse light.
+
+## Kalm after removing RenoDX and upscaled textures (session 126)
+
+Use `../captures/2026-12-13-nexus-base/`. Both Chapter 2 starts used 20692d4,
+the installed combined INI with temporary diagnostic settings, and the same
+display settings as before. Only the combined add-on registered with ReShade.
+The first run (`kalm`) recorded desktop pictures and missed the in-game capture.
+The second (`kalm2`) recorded four HDR10 PQ frames, DXGI format 24, at half
+4K, with Ray Reconstruction preset F requested. The game still outputs HDR.
+Refresh the controls before comparing lighting. This was a development install.
+
+At both starts scene fit fell to 2 of 2,304 points during the transition.
+The logs report recovery 1.55 and 1.17 seconds later. The first run recorded
+267/275 fit judgements in its reporting windows and the second 305/305.
+Both had zero late records, oversized entries and unchecked decodes. Test the
+transition against the Chapter 12 failures at the point where the lighting
+decision is made. These logs alone do not establish a shared cause.

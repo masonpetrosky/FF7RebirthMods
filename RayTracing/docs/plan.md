@@ -1002,6 +1002,43 @@ at 192 frames) fails. Cost: `PathIndirect` on the deck 6.31 ms against 6.23 at t
 build before 6.11-6.34 on its own; one ray in 8 made points at +0.2 ms). What stands: the deck's 90th percentile tile
 +0.12, 0.02 over item 5's mark (item 5's own deck 0.01 over).
 
+### Release testing order (2026-12-13, session 126)
+
+Use the launch brief below for the package and acceptance checks. Use this order for renderer work.
+The unit of work is a reproducible failure in a shared system. Keep each failing scene as a test.
+Before spending another flight on appearance, state what observation would distinguish two causes.
+
+1. **Establish the comparison.** Leave RenoDX and the separate Texture Upscaler out of both arms.
+   Keep the display, game HDR, DLSS and camera settings fixed. Record the actual capture colour space.
+   Re-record the game and PT controls once per setup, then reuse them. Sessions 119–125 retain diagnostic
+   value but their absolute measurements include the old setup. The development INI and additional local
+   software still differ from the final clean install in item 6 below.
+2. **Stability and missing geometry first.** Use the Kalm and Chapter 12 starts, loading and switching
+   lighting modes. Keep the unresolved decode fault open. Match a bright frame to its own geometry,
+   fit verdict, skipped light draws and fallback, allowing for delayed log lines. Test the same mechanism
+   on cuts 16 and 18 and an unrelated transition. Check the river for offscreen misses separately.
+   Require repeated clean loads, valid geometry, no GPU faults or full-frame bursts and correct fallback
+   when geometry really is absent. A clean run alone cannot clear an intermittent failure.
+3. **Prove lighting fixes transfer.** Compare direct, bounced, reflected and emissive light against the
+   reference and the game on the same surfaces. Check the cabin, river, Kalm and ship. Use the dark ink,
+   jacket, wrist, waterline and cliff gaps as measurements. The broad spotlight classification and 60%
+   reflection check are approximations. Revisit them with the new controls. Each fix must explain the
+   original failure and survive a second view with different lighting. Avoid scene-specific constants.
+4. **Sample what can break differently.** Add a saved start or repeatable route per missing condition.
+   Include fast outdoor travel and foliage, combat and effects, a cave or night scene, neon, and a
+   different moving set. Exercise PT, hybrid and the return to game lighting. Keep some routes out of
+   tuning and run them on the candidate. Track new causes separately from repeats. If a new route
+   exposes a new cause, expand coverage around that system. If failures repeat, fix the common path and
+   rerun its affected routes. Check every reported issue before launch. No claim of exhaustive coverage.
+5. **Qualify the actual zip.** Finish items 3–6 below including other hardware, memory pressure, long
+   sessions, clean install, upgrade, disable and removal. Review representative footage and frame times,
+   and require the known defects closed and the full validation suite passing. Public steps still wait
+   for approval. Estimate remaining work from the rate of new failures on previously unseen routes.
+
+For speed, check a hypothesis in the smallest relevant offline test, screen variants together where possible
+and run the full GPU suite on the selected renderer change before committing. Keep the broad playback checks
+separate from targeted every-frame checks. A sampled video can miss flashes.
+
 *Stage 8 (brief, 2026-12-09): the launch.* What a player gets from one zip: Ray Tracing loaded, the path-traced mode
 its default and NPC Motion's Ray Reconstruction its denoiser, in the combined add-on, on one Nexus page named for ray
 tracing and path tracing with the other parts' fixes in its description (the user, 2026-12-06); the launch deprecates
