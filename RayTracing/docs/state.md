@@ -5,7 +5,7 @@ full accounts of the milestones below (and of builds 43-71) are in `docs/archive
 `docs/plan.md` and `docs/recon.md`.
 
 **Installed in the game:** the combined add-on `FF7RebirthMods.addon64` (`..\Combined\`), built from the code
-committed as `20692d4` and installed 2026-12-13 17:51 (tag `s125-skin-contrast`). Its ini is the user's own with `PathTraced=1`, NPC Motion's
+committed as `469f15a` and installed 2026-12-13 19:10 (tag `s128-scene`). Its ini is the user's own with `PathTraced=1`, NPC Motion's
 `RayReconstruction=-1`, `SunShadowsKey=0`, `RtAoKey=0`, `GpuCrashReport=1`, and the keys sessions 110-112 set
 (`[StreamingFix]`, the streaming keys, `SurveyEvery=5`). Every install with its backup, and the builds the user
 played: `..\..\Backups\FF7Rebirth\install-log.txt`.
@@ -40,25 +40,23 @@ played: `..\..\Backups\FF7Rebirth\install-log.txt`.
 - **Places beyond the boat** (session 115): Chapter 12's first cutscene hung the GPU in our base pass decode; an
   entry sized past one meshlet now writes nothing and counts apart (`decode_test` case 6). On the canyon river our
   scene fit every frame, no frame spikes, our GPU work 7.1 ms a present (`docs/recon.md`, "Beyond the boat").
-- **Delayed lists** (session 116): Kalm's inn and the Chapter 12 opening through river travel each ran once without
-  a GPU fault. Neither run saw a delayed record or an oversized entry (`docs/recon.md`, "When two lists"). Repeat
-  with `../tools/check_place.py` on the saved starts.
+- **Delayed lists** (116). See "When two lists" in `docs/recon.md` for the Kalm and Chapter 12 checks.
 - **Mesh selection during streaming** (session 117). Each decode has its own grid. A pending decode whose
   resident mips changed is recut before it reads the game's vertices. Kalm's delayed return now goes straight to
   the current meshes. The default Chapter 12 opening reached the river on both builds tried in path tracing.
   See `docs/recon.md`, "Isolating the Chapter 12 decode", for the full-batch replay check and the controls.
 - **Tiny Bronco cabin** (sessions 119–125). Moving walls now block character rays and
   shadow reflections. Broad unshadowed spots light actors through moving sets.
-  Skin reflections use a partial visibility check at moving hits.
-  In cut 16 the upper arm's blue/red went from 1.17 to 1.06 (game 1.07), cheek
-  1.06 to 0.90 (game 0.67). The face still looks cool, the tattoo lacks contrast
-  and the later forehead is too dark. These results predate the removal of RenoDX
-  and the upscaled textures. Refresh both controls. Follow "Release testing order"
-  in `docs/plan.md` (session 126).
+  Partial visibility on moving hits helped the arm. The cheek still looks cool (blue/red
+  0.90 vs game 0.67), the tattoo lacks contrast and the forehead is too dark. Refresh
+  controls without the three extras. See "Release testing order" in `docs/plan.md`.
+- **Moving geometry** (128). Return build scratch on fence completion and group submitted sections
+  of a primitive across lists on the same queue. Three flights passed cuts 14–18. Kalm and cut 7
+  still miss geometry under loading screens. See "Which geometry" in `docs/recon.md`.
 
 ## Open before the launch
-- **Cabin flashes** in cuts 16 and 18. Check moving geometry and the unshadowed
-  fallback on fit loss (session 125). Separate torso flicker in cut 20.
+- **Cabin**. Watch for unshadowed transitions on new routes. Recheck with
+  `../tools/cabin_sweep.py FOLDER --replay flashes`. Separate torso flicker in cut 20.
   Torso peak down from 7,468 to 400–1,654 sites. Check section
   IDs on the jacket lining in `../captures/2026-12-13-cabin-skin/local`, frames 42,
   46 and 52. Aerith's wrist is back up to 1,748–1,991 pixels over 100 nits (344 in
