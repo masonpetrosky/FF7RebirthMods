@@ -24,6 +24,7 @@
 #include "kSurveyBaseIndices.h"
 #include "kSurveyBaseInspect.h"
 #include "kSurveyBaseMark.h"
+#include "kSurveyBaseOwned.h"
 #include "kSurveyBasePlace.h"
 #include "kSurveyBasePositions.h"
 #include "kSurveyBasePublish.h"
@@ -61,6 +62,7 @@
 #include "kSurveyShadowMeshIndices.h"
 #include "kSurveyShadowMeshInspect.h"
 #include "kSurveyShadowMeshMark.h"
+#include "kSurveyShadowMeshOwned.h"
 #include "kSurveyShadowMeshPlace.h"
 #include "kSurveyShadowMeshPositions.h"
 #include "kSurveyShadowMeshPublish.h"
@@ -86,6 +88,7 @@ struct KindPasses {
   ID3D12PipelineState* place = nullptr;
   ID3D12PipelineState* decode = nullptr;
   ID3D12PipelineState* split[5] = {};
+  ID3D12PipelineState* owned[3] = {};  // gather, publish, finish
   ID3D12PipelineState* decode_finish = nullptr;
   ID3D12PipelineState* claim = nullptr;         // masked prepass: the masks; albedo: the materials
   ID3D12PipelineState* copy_masks = nullptr;    // (albedo: CopyAlbedo)
@@ -94,6 +97,55 @@ struct KindPasses {
 };
 
 KindPasses g_kinds[kPassKinds];
+ID3D12RootSignature* g_owned_root = nullptr;
+ID3D12Resource* g_owned_buffer = nullptr;
+ID3D12DescriptorHeap* g_owned_heap = nullptr;
+bool g_video = false;
+
+// All descriptors are immutable aliases of one committed buffer. No copies from a game heap.
+// The target stream has fewer than 2^23 entries, so two normal halves can encode any index.
+bool MakeOwnedUvs(ID3D12Device* device, std::string* error) {
+  static_assert(kOwnedUvCount <= (1u << 23));
+  D3D12_FEATURE_DATA_D3D12_OPTIONS16 opts{};
+  g_video = SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS16, &opts, sizeof(opts))) &&
+            opts.GPUUploadHeapSupported;
+  g_owned_buffer = compute::MakeBuffer(device, g_video ? D3D12_HEAP_TYPE_GPU_UPLOAD : D3D12_HEAP_TYPE_UPLOAD,
+                                       kOwnedUvCount * 4, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
+  if (!g_owned_buffer) return false;
+  void* mapped = nullptr;
+  const D3D12_RANGE empty{};
+  if (FAILED(g_owned_buffer->Map(0, &empty, &mapped))) return false;
+  auto* halves = static_cast<uint16_t*>(mapped);
+  for (uint32_t i = 0; i < kOwnedUvCount; ++i) {
+    halves[2 * i] = static_cast<uint16_t>(0x2000 | (i % 4096));
+    halves[2 * i + 1] = static_cast<uint16_t>(0x3000 | (i / 4096));
+  }
+  g_owned_buffer->Unmap(0, nullptr);
+  const D3D12_DESCRIPTOR_HEAP_DESC desc{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kElements,
+                                        D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
+  if (FAILED(device->CreateDescriptorHeap(&desc, IID_PPV_ARGS(&g_owned_heap)))) return false;
+  auto handle = g_owned_heap->GetCPUDescriptorHandleForHeapStart();
+  const UINT increment = device->GetDescriptorHandleIncrementSize(desc.Type);
+  D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
+  srv.Format = DXGI_FORMAT_R16G16_FLOAT;
+  srv.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+  srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+  srv.Buffer.NumElements = kOwnedUvCount;
+  for (uint32_t i = 0; i < kElements; ++i) {
+    device->CreateShaderResourceView(g_owned_buffer, &srv, handle);
+    handle.ptr += increment;
+  }
+  // Do not carry any descriptor table from the previous heap into this dispatch.
+  D3D12_DESCRIPTOR_RANGE1 table{
+      D3D12_DESCRIPTOR_RANGE_TYPE_SRV, UINT_MAX, 0, 100, D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE, 0};
+  const auto uav = [](UINT i) { return compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, i, 99); };
+  g_owned_root = compute::MakeRootSignature(
+      device,
+      {compute::RootTable(&table), uav(0), uav(1), uav(3), compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 0, 99),
+       compute::RootConstants(0, 99, 12)},
+      "owned UV gather", error);
+  return g_owned_root != nullptr;
+}
 
 #define CODE(symbol)       \
   Code {                   \
@@ -205,7 +257,15 @@ uint32_t DwordsPerElement(PassKind kind, uint32_t array) {
   }
 }
 
-bool Initialize(ID3D12Device* device, std::string* error) {
+bool OwnedUvsInVideoMemory() {
+  return g_video;
+}
+
+bool Initialize(ID3D12Device* device, std::string* error, bool owned_uv) {
+  if (owned_uv && !MakeOwnedUvs(device, error)) {
+    if (error->empty()) *error = "Could not allocate the private UV control buffer or heap";
+    return false;
+  }
   struct Set {
     PassKind kind;
     Code clear, mark, describe, copy, finish;
@@ -257,18 +317,29 @@ bool Initialize(ID3D12Device* device, std::string* error) {
   shadow.decode_finish =
       compute::MakePipeline(device, shadow.root, kSurveyShadowMeshDecodeFinish, sizeof(kSurveyShadowMeshDecodeFinish),
                             "shadow mesh decode finish", error);
-  const Code steps[2][5] = {
+  const Code steps[2][7] = {
       {CODE(kSurveyBaseIndices), CODE(kSurveyBasePositions), CODE(kSurveyBaseUvs), CODE(kSurveyBasePublish),
-       CODE(kSurveyBaseInspect)},
+       CODE(kSurveyBaseInspect), CODE(kSurveyBaseOwned), CODE(kSurveyBaseDecodeFinish)},
       {CODE(kSurveyShadowMeshIndices), CODE(kSurveyShadowMeshPositions), CODE(kSurveyShadowMeshUvs),
-       CODE(kSurveyShadowMeshPublish), CODE(kSurveyShadowMeshInspect)}};
-  const char* names[] = {"decode indices", "decode positions", "decode UVs", "publish UVs", "inspect vertex ranges"};
+       CODE(kSurveyShadowMeshPublish), CODE(kSurveyShadowMeshInspect), CODE(kSurveyShadowMeshOwned),
+       CODE(kSurveyShadowMeshDecodeFinish)}};
+  const char* names[] = {"decode indices",        "decode positions", "decode UVs",     "publish UVs",
+                         "inspect vertex ranges", "owned UV control", "owned UV finish"};
   for (int variant = 0; variant < 2; ++variant) {
     KindPasses& k = variant == 0 ? base : shadow;
     for (int i = 0; i < 5; ++i) {
       const Code& code = steps[variant][i];
       k.split[i] = compute::MakePipeline(device, k.root, code.bytes, code.size, names[i], error);
       if (k.split[i] == nullptr) return false;
+    }
+    if (owned_uv) {
+      int pass = 0;
+      for (int i : {5, 3, 6}) {
+        const Code& code = steps[variant][i];
+        auto* pipeline = compute::MakePipeline(device, g_owned_root, code.bytes, code.size, names[i], error);
+        if (!pipeline) return false;
+        k.owned[pass++] = pipeline;
+      }
     }
   }
   KindPasses& masked = g_kinds[Index(PassKind::kMasked)];
@@ -298,7 +369,7 @@ bool ready() {
 
 void Record(ID3D12GraphicsCommandList* list, const GameBindings& game, const Outputs& out) {
   const KindPasses& k = g_kinds[Index(game.kind)];
-  if (k.root == nullptr) return;
+  if (k.root == nullptr || (out.owned_uv && !g_owned_heap)) return;
   list->SetComputeRootSignature(k.root);
   UINT param = 0;
   for (; param < k.resources; ++param) list->SetComputeRootDescriptorTable(param, game.tables[param]);
@@ -365,6 +436,7 @@ void Record(ID3D12GraphicsCommandList* list, const GameBindings& game, const Out
   }
   if (Decodes(game.kind) && out.soup != 0) {  // decode requests (without a soup: copy requests, below)
     if (request_count == 0) return;
+    auto* finish = k.decode_finish;
     if (out.max_meshes != 0) {  // size requests
       list->SetPipelineState(k.size);
       list->Dispatch((out.max_meshes + 63) / 64, request_count, 1);
@@ -375,7 +447,7 @@ void Record(ID3D12GraphicsCommandList* list, const GameBindings& game, const Out
       list->SetPipelineState(k.place);
       list->Dispatch(request_count, 1, 1);
       // check_place.py reads the order of these grids and barriers from DRED.
-      const bool split = out.split_decode || out.inspect_views;
+      const bool split = out.split_decode || out.inspect_views || out.owned_uv;
       for (int step = 0; step < (split ? 2 : 1); ++step) {
         compute::UavBarrier(list);
         list->SetPipelineState(split ? k.split[step] : k.decode);
@@ -397,6 +469,23 @@ void Record(ID3D12GraphicsCommandList* list, const GameBindings& game, const Out
           compute::Transition(list, out.checkpoint_source, D3D12_RESOURCE_STATE_COPY_SOURCE,
                               D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         }
+        auto* gather = k.split[out.inspect_views ? 4 : 2];
+        auto* publish = k.split[3];
+        if (out.owned_uv) {
+          // This signature has no game bindings. At close the next survey rebinds its heap.
+          list->SetDescriptorHeaps(1, &g_owned_heap);
+          list->SetComputeRootSignature(g_owned_root);
+          list->SetComputeRootDescriptorTable(0, g_owned_heap->GetGPUDescriptorHandleForHeapStart());
+          list->SetComputeRootUnorderedAccessView(1, out.survey);
+          list->SetComputeRootUnorderedAccessView(2, out.arena);
+          list->SetComputeRootUnorderedAccessView(3, out.soup_uv);
+          list->SetComputeRootShaderResourceView(4, out.requests);
+          param = 5;
+          list->SetComputeRoot32BitConstants(param, 12, constants, 0);
+          gather = k.owned[0];
+          publish = k.owned[1];
+          finish = k.owned[2];
+        }
         for (uint32_t i = 0; i < request_count; ++i) {
           if (!out.decode_entries[i]) continue;
           list->SetComputeRoot32BitConstant(param, out.uv_stage[i], 11);
@@ -404,9 +493,9 @@ void Record(ID3D12GraphicsCommandList* list, const GameBindings& game, const Out
             const uint32_t dispatch[] = {i, first};
             list->SetComputeRoot32BitConstants(param, 2, dispatch, 7);
             const uint32_t count = std::min(kUvTile, out.decode_triangles[i] - first);
-            for (int step : {out.inspect_views ? 4 : 2, 3}) {
+            for (auto* step : {gather, publish}) {
               compute::UavBarrier(list);
-              list->SetPipelineState(k.split[step]);
+              list->SetPipelineState(step);
               list->Dispatch((count + 63) / 64, 1, 1);
             }
           }
@@ -414,7 +503,7 @@ void Record(ID3D12GraphicsCommandList* list, const GameBindings& game, const Out
       }
     }
     compute::UavBarrier(list);
-    list->SetPipelineState(k.decode_finish);
+    list->SetPipelineState(finish);
     list->Dispatch(1, 1, 1);
     compute::UavBarrier(list);
     return;
@@ -539,7 +628,7 @@ bool Parse(const void* bytes, uint32_t request_count, SurveyRecord* record) {
     const uint32_t* r = w + (64 + kElements * 64 + i * 32) / 4;
     record->request_element[i] = r[0];
     record->request_status[i] = r[1];
-    memcpy(&record->vertices[i], w + kRangesAt / 4 + i * 4, sizeof(VertexRange));
+    memcpy(&record->vertices[i], w + kRangesAt / 4 + i * (sizeof(VertexRange) / 4), sizeof(VertexRange));
     memcpy(record->request_counters[i], r + 2, sizeof(record->request_counters[i]));
   }
   return true;
@@ -559,7 +648,15 @@ uint64_t Fingerprint(const void* control_points, uint32_t count, uint32_t stride
 }
 
 void Shutdown() {
+  compute::Release(g_owned_root);
+  g_owned_root = nullptr;
+  compute::Release(g_owned_heap);
+  compute::Release(g_owned_buffer);
+  g_owned_heap = nullptr;
+  g_owned_buffer = nullptr;
+  g_video = false;
   for (KindPasses& k : g_kinds) {
+    for (auto* p : k.owned) compute::Release(p);
     for (auto* p : k.split) compute::Release(p);
     for (IUnknown* p :
          {static_cast<IUnknown*>(k.clear), static_cast<IUnknown*>(k.mark), static_cast<IUnknown*>(k.describe),

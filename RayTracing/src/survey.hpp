@@ -19,7 +19,7 @@ constexpr uint32_t kElements = 64;
 constexpr uint32_t kMaxRequests = 32;
 constexpr uint32_t kUvTile = 131072;  // triangles per temporary UV buffer, at most 1.5 MiB per pending decode
 constexpr uint32_t kRangesAt = 64 + kElements * 64 + kMaxRequests * 32;
-constexpr uint32_t kRecordBytes = kRangesAt + kMaxRequests * 16;  // including optional vertex ranges
+constexpr uint32_t kRecordBytes = kRangesAt + kMaxRequests * 20;  // including optional vertex ranges
 constexpr uint32_t kRecordStride = 8192;                          // records sit this far apart
 constexpr uint32_t kRequestBytes = 64;
 
@@ -54,6 +54,7 @@ struct GameBindings {
 struct Outputs {
   uint32_t residency_offset = 0, residency_bytes = 0;  // rejection tickets after the survey records
   uint32_t watch_count = 0;                            // culling only, appended after kMaxRequests request records
+  bool owned_uv = false;       // close only: switches to a private descriptor heap, invalidate the caller's heap cache
   bool inspect_views = false;  // diagnostic: no game UV descriptor access, report the indices that would be read
   bool split_decode = false;   // GPU reports: separate index, position, UV read and publish steps
   ID3D12Resource* checkpoint_source = nullptr;
@@ -78,8 +79,10 @@ struct Outputs {
   uint32_t copies_bytes = 0;
 };
 
-bool Initialize(ID3D12Device* device, std::string* error);
+constexpr uint32_t kOwnedUvCount = 8175616;  // Chapter 12, group 356869a438b3cbf8
+bool Initialize(ID3D12Device* device, std::string* error, bool owned_uv = false);
 bool ready();
+bool OwnedUvsInVideoMemory();
 
 // Records Clear, Mark and Describe, then the requests with UAV barriers between, on the command list whose descriptor
 // heap holds the game's tables: copy requests (Copy, Finish), or at the base pass with a soup given, decode requests
@@ -194,9 +197,9 @@ struct ElementInfo {
 };
 
 struct VertexRange {
-  uint32_t inverted_first = 0, first_end = 0, end = 0, first_hash = 0;
+  uint32_t inverted_first = 0, first_end = 0, end = 0, first_hash = 0, verified_uvs = 0;
 };
-static_assert(sizeof(VertexRange) == 16);
+static_assert(kRecordBytes == kRangesAt + sizeof(VertexRange) * kMaxRequests && kRecordBytes <= kRecordStride);
 
 struct SurveyRecord {
   VertexRange vertices[kMaxRequests];

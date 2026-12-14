@@ -186,7 +186,8 @@ bool Manager::Impl::Initialize(ID3D12Device* device, const Settings& settings, s
     *error = "no ID3D12Device5 (ray tracing)";
     return false;
   }
-  if (!survey::Initialize(device, error) || !capture::Initialize(device, error) || !draws::Initialize(device, error))
+  if (!survey::Initialize(device, error, settings.owned_uv) || !capture::Initialize(device, error) ||
+      !draws::Initialize(device, error))
     return false;
   const auto mb = [](uint32_t m) { return static_cast<uint32_t>(std::min<uint64_t>(uint64_t{m} << 20, 4095u << 20)); };
   copies_bytes_ = mb(settings.copies_mb);
@@ -939,7 +940,9 @@ bool Manager::Impl::RecordKept(ID3D12GraphicsCommandList* list, ListWork* work, 
     s.texcoords = base.game.texcoords;
     uint8_t* requests = upload_bytes_ + size_t{slot} * kRequestRegion;
     survey::Outputs out;
-    out.inspect_views = settings_.inspect_views != nullptr;
+    // Only at close can we change heaps without invalidating live graphics tables.
+    s.owned_uv = out.owned_uv = settings_.owned_uv && !early && base.game.texcoords;
+    out.inspect_views = settings_.inspect_views != nullptr || settings_.owned_uv;
     out.split_decode = gpu_crash::MarkersOn() || out.inspect_views;
     if (out.inspect_views) s.views = base.views;
     out.checkpoint_source = survey_;
@@ -1005,6 +1008,7 @@ bool Manager::Impl::RecordKept(ID3D12GraphicsCommandList* list, ListWork* work, 
       out.copies_bytes = copies_bytes_;
     }
     survey::Record(list, base.game, out);
+    if (out.owned_uv) bound = nullptr;  // the next survey must rebind its heap
     work->records.push_back(slot);
     ++stats_.surveys[Index(base.game.kind)];
     if (gpu_crash::MarkersOn()) {
@@ -1021,7 +1025,7 @@ bool Manager::Impl::RecordKept(ID3D12GraphicsCommandList* list, ListWork* work, 
         PassResources(base.game.kind, &count);
         const size_t uv = count - 1;  // UVs follow the copyable arrays for both mesh passes
         trail += " tiled-decode uv-table " + Hex(base.game.tables[uv].ptr);
-        if (out.inspect_views) trail += " inspect-only";
+        if (out.inspect_views) trail += out.owned_uv ? " owned-uv" : " inspect-only";
       }
     }
   }

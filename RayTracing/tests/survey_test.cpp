@@ -97,7 +97,7 @@ enum class Probe { kNormal, kRejected, kMissingPositions, kTiles, kHole };
 // over the single-row limit. The smaller one selects another element and writes a different soup range.
 bool MixedDecodes(Gpu& gpu, ID3D12DescriptorHeap* heap, const ff7rt::survey::GameBindings& game, ID3D12Resource* survey,
                   const Expected& expected, bool split, bool stale, std::vector<uint8_t>& reference,
-                  Probe probe = Probe::kNormal, bool inspect = false) {
+                  Probe probe = Probe::kNormal, bool inspect = false, bool owned = false) {
   const bool reject = probe == Probe::kRejected;
   const bool hole = probe == Probe::kHole;
   const bool missing = probe == Probe::kMissingPositions;
@@ -114,6 +114,7 @@ bool MixedDecodes(Gpu& gpu, ID3D12DescriptorHeap* heap, const ff7rt::survey::Gam
   Outputs out;
   out.split_decode = split && !inspect;  // inspection alone must force the independent passes
   out.inspect_views = inspect;
+  out.owned_uv = owned;
   out.residency_offset = kRejections;
   out.residency_bytes = kRejectionBytes;
   for (uint32_t i = 0; i < kMaxRequests; ++i) {
@@ -168,9 +169,23 @@ bool MixedDecodes(Gpu& gpu, ID3D12DescriptorHeap* heap, const ff7rt::survey::Gam
     gpu.Run([&](ID3D12GraphicsCommandList* list) {
       list->SetDescriptorHeaps(1, &heap);
       Record(list, game, out);
+      if (owned) {
+        // Another survey can use the original heap immediately on the same command list.
+        list->SetDescriptorHeaps(1, &heap);
+        Outputs next = out;
+        next.owned_uv = false;
+        next.survey_offset = kRecordStride;
+        next.request_count = 0;
+        Record(list, game, next);
+      }
     });
     SurveyRecord result;
-    const auto bytes = gpu.Read(survey, kRecordStride);
+    const auto bytes = gpu.Read(survey, owned ? 2 * kRecordStride : kRecordStride);
+    if (owned) {
+      SurveyRecord next;
+      ok &= Parse(bytes.data() + kRecordStride, 0, &next);
+      ok &= next.elements[0].fingerprint == expected.elements.at(0).fingerprint;
+    }
     ok &= Parse(bytes.data(), kMaxRequests, &result);
     if (split) {
       void* snapshot = nullptr;
@@ -193,6 +208,8 @@ bool MixedDecodes(Gpu& gpu, ID3D12DescriptorHeap* heap, const ff7rt::survey::Gam
       const bool matched = i == 0 || i == 31;
       // Kalm base meshlet zero, read independently from the packed triangles and unique indices.
       const auto& v = result.vertices[i];
+      const bool verify = owned && pass == 0 && matched && (i == 0 || !(reject || missing || stale || hole));
+      ok &= v.verified_uvs == (verify ? 3 * triangles[i ? 1 : 0] : 0);
       if (inspect && pass == 0 && matched && (i == 0 || !(reject || missing || stale || hole))) {
         ok &= ~v.inverted_first == (i ? 37679u : 25757u);
         ok &= v.first_end == (i ? 37743u : 25829u) && v.end == v.first_end;
@@ -217,7 +234,22 @@ bool MixedDecodes(Gpu& gpu, ID3D12DescriptorHeap* heap, const ff7rt::survey::Gam
         reference.insert(reference.end(), data.begin(), data.end());
       } else if (inspect && target == uv && pass == 0) {
         const auto end = data.begin() + (reject || hole ? triangles[0] : total) * stride;
-        ok &= std::all_of(data.begin(), end, [](uint8_t x) { return x == 0; });
+        if (owned) {
+          // Decode the two normal half bit patterns independently from the survey counters.
+          for (auto p = data.begin(); p != end; p += 4) {
+            const bool first = p - data.begin() < triangles[0] * stride;
+            uint16_t x = 0, y = 0;
+            memcpy(&x, &*p, 2);
+            memcpy(&y, &*(p + 2), 2);
+            if (!first && (stale || missing)) {
+              ok &= !x && !y;
+              continue;
+            }
+            const uint32_t index = (x & 4095u) + ((y & 2047u) << 12);
+            ok &= (x >> 12) == 2 && (y >> 11) == 6;
+            ok &= first ? index >= 25757 && index < 25829 : index >= 37679 && index < 37743;
+          }
+        } else ok &= std::all_of(data.begin(), end, [](uint8_t x) { return x == 0; });
         compared += data.size();
       } else {
         ok &= compared + data.size() <= reference.size() &&
@@ -303,7 +335,7 @@ int main(int argc, char** argv) {
   }
   std::string error;
   setvbuf(stdout, nullptr, _IONBF, 0);
-  if (!ff7rt::survey::Initialize(gpu.device, &error)) {
+  if (!ff7rt::survey::Initialize(gpu.device, &error, true)) {
     std::printf("Initialize failed: %s\n", error.c_str());
     return 1;
   }
@@ -617,8 +649,8 @@ int main(int argc, char** argv) {
       const auto kalm = registry.Describe(trace, 0, {~0u, 700000, 700000, 42}, 2342912);
       check(kalm.find("vertices 780970 uv") != std::string::npos && kalm.ends_with("vertices 786432"),
             "typed descriptor counts calibrated by GPU");
-      const auto wrong = registry.Describe(trace, 0, {~0u, 1, 1, 42}, 12345);
-      check(wrong.find("GPU size mismatch") != std::string::npos, "unmatched position size");
+      const auto wrong_size = registry.Describe(trace, 0, {~0u, 1, 1, 42}, 12345);
+      check(wrong_size.find("GPU size mismatch") != std::string::npos, "unmatched position size");
       auto& uv_view = trace.replay[ff7rt::mesh_views::kCount];
       uv_view.raw_size++;
       check(!uv_view.Elements(DXGI_FORMAT_R16G16_FLOAT, true), "typed view exceeds allocation");
@@ -631,6 +663,7 @@ int main(int argc, char** argv) {
         mixed &= MixedDecodes(gpu, heap, game, survey, expected, false, stale, reference);
         mixed &= MixedDecodes(gpu, heap, game, survey, expected, true, stale, reference);
         mixed &= MixedDecodes(gpu, heap, game, survey, expected, true, stale, reference, Probe::kNormal, true);
+        mixed &= MixedDecodes(gpu, heap, game, survey, expected, true, stale, reference, Probe::kNormal, true, true);
         const View* uv = by_slot.at({first_array + arrays + 1, 1});
         check(uv->type == "f16x2" && ReplaceUvs(gpu, heap, game, survey, expected, *uv, buffers.at(uv->path),
                                                 buffer_bytes.at(uv->path), stale, reference),
@@ -647,6 +680,8 @@ int main(int argc, char** argv) {
           MixedDecodes(gpu, heap, game, survey, expected, false, false, missing, Probe::kMissingPositions);
       const bool split =
           MixedDecodes(gpu, heap, game, survey, expected, true, false, missing, Probe::kMissingPositions);
+      check(MixedDecodes(gpu, heap, game, survey, expected, true, false, missing, Probe::kMissingPositions, true, true),
+            "owned UVs skip missing positions");
       bind(positions);
       check(together, "combined decode read UVs without positions");
       check(split, "split decode read UVs without positions");
@@ -666,6 +701,10 @@ int main(int argc, char** argv) {
                 MixedDecodes(gpu, heap, game, survey, expected, true, false, rejected, Probe::kRejected, true) &&
                 MixedDecodes(gpu, heap, game, survey, expected, true, false, hole, Probe::kHole, true),
             "without UV reads, first tile ranges, tail, rejected and missing runs");
+      check(MixedDecodes(gpu, heap, game, survey, expected, true, false, tiles, Probe::kTiles, true, true) &&
+                MixedDecodes(gpu, heap, game, survey, expected, true, false, rejected, Probe::kRejected, true, true) &&
+                MixedDecodes(gpu, heap, game, survey, expected, true, false, hole, Probe::kHole, true, true),
+            "owned typed UVs, partial second tile, rejected and missing runs");
       check(mixed, "mixed decode requests");
       std::printf(
           "32 requests, two matches, one over 65535 entries, replay skipped, split bytes match including stale: %s\n",

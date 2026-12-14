@@ -22,6 +22,7 @@
 namespace ff7rt::capture {
 
 struct Settings {
+  bool owned_uv = false;                          // InspectMeshViews=2, close-time typed control
   mesh_views::Registry* inspect_views = nullptr;  // session-only, outlives this manager's use of the device
   uint32_t copies_mb = 256, work_mb = 256, soup_mb = 512, blas_mb = 1024, scratch_mb = 256;
   // Frames between surveys of every dispatch: they find the groups that come into view (to build, with their masks

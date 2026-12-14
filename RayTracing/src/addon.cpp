@@ -1867,7 +1867,9 @@ void Initialize() {
   g_settings.character_rebuild_frames =
       static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"CharacterRebuildFrames", 64), 1, 100000));
   g_gpu_crash_report = g_part.ReadIniInt(L"GpuCrashReport", 0) != 0;
-  g_inspect_views = g_part.ReadIniInt(L"InspectMeshViews", 0) != 0;
+  const auto inspect_mode = g_part.ReadIniInt(L"InspectMeshViews", 0);
+  g_inspect_views = inspect_mode != 0;
+  g_settings.owned_uv = inspect_mode == 2;
   g_settings.inspect_views = g_inspect_views ? &g_mesh_registry : nullptr;
   // The hybrid mode's switches: no key by default, as in the path-traced mode they change nothing seen (stage 8).
   g_sun_key = std::clamp(g_part.ReadIniInt(L"SunShadowsKey", 0), 0, 255);
@@ -2092,7 +2094,9 @@ void Load(HMODULE) {
     return;
   }
   if (g_inspect_views) {
-    g_part.Log(reshade::log::level::warning, "InspectMeshViews active. Environment UVs disabled for diagnostics.");
+    g_part.Log(reshade::log::level::warning,
+               g_settings.owned_uv ? "InspectMeshViews active. Owned UV control at close. Game UV reads disabled."
+                                   : "InspectMeshViews active. Environment UVs disabled for diagnostics.");
     reshade::register_event<reshade::addon_event::init_resource>(MeshBufferCreated);
     reshade::register_event<reshade::addon_event::destroy_resource>(MeshBufferDestroyed);
     reshade::register_event<reshade::addon_event::init_resource_view>(MeshViewCreated);

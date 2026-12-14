@@ -1037,10 +1037,14 @@ void Manager::Impl::ProcessSurvey(Slot& s, const survey::SurveyRecord& record) {
                                                                   record.elements[element].count[4])
                               : "no snapshot";
         if (decode_notes_.size() < 1024)
-          decode_notes_.push_back("Mesh views " + Hex(g.fingerprint) + " at present " + std::to_string(s.frame) + " " +
-                                  PassName(s.kind) + " element " + std::to_string(element) + " stored " +
-                                  std::to_string(n.decode_counters[2]) + " stale " +
-                                  std::to_string(n.decode_counters[4]) + " " + info);
+          decode_notes_.push_back(
+              "Mesh views " + Hex(g.fingerprint) + " at present " + std::to_string(s.frame) + " " + PassName(s.kind) +
+              " element " + std::to_string(element) + " stored " + std::to_string(n.decode_counters[2]) + " stale " +
+              std::to_string(n.decode_counters[4]) + " " + info +
+              (s.owned_uv ? std::string(survey::OwnedUvsInVideoMemory() ? " owned-video " : " owned-system ") +
+                                std::to_string(record.vertices[i].verified_uvs)
+               : settings_.owned_uv ? " inspect-only"
+                                    : ""));
         else ++decode_notes_dropped_;
       }
       if (gpu_crash::MarkersOn() && (s.requests.size() == survey::kMaxRequests || n.decode.entry_count >= 8192)) {

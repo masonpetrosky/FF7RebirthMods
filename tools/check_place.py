@@ -38,6 +38,7 @@ def picture(path):
 
 LIGHTING_OFF = "Path tracing: OFF (the game's lighting)."
 INSPECTING = "InspectMeshViews active. Environment UVs disabled for diagnostics."
+OWNED = "InspectMeshViews active. Owned UV control at close. Game UV reads disabled."
 
 
 def stopped_decodes(text):
@@ -94,6 +95,8 @@ def decode_row(text, operation, preceding, frame, row):
                 action = "UV publish" if publish else "UV gather"
                 if not publish and " inspect-only" in row:
                     action = "UV index inspection"
+                elif not publish and " owned-uv" in row:
+                    action = "owned UV gather"
                 stage = f" ({action} tile {tile + 1} of {count[1]})"
                 break
             tile -= int(count[1])
@@ -157,7 +160,7 @@ def full_decode(text, fingerprint):
     return covered
 
 
-def check_mesh_views(text, fingerprint):
+def check_mesh_views(text, fingerprint, owned_uv=False):
     """Check all non-stale base observations and require the named group's full batches."""
     group = re.escape(fingerprint)
     batches = set(
@@ -172,8 +175,18 @@ def check_mesh_views(text, fingerprint):
         text,
     )
     missing = batches.copy()
-    passed = 0
+    passed = exercised = verified = expected = owned_batches = 0
     for key, frame, element, stored, details in rows:
+        control = None
+        if owned_uv:
+            control = re.search(r" owned-(video|system) (\d+)$", details)
+            if control:
+                details = details[: control.start()]
+            elif details.endswith(" inspect-only"):
+                details = details.removesuffix(" inspect-only")
+            else:
+                print(f"{key} at {frame} missing control mode")
+                continue
         match = re.fullmatch(r"tile \[(\d+),(\d+)\) hash (\d+) end (\d+) GPU floats (\d+) pos (.+?) uv (.+)", details)
         if not match:
             print(f"{key} at {frame} missing range: {details}")
@@ -184,14 +197,29 @@ def check_mesh_views(text, fingerprint):
             capacity = re.search(r" live 1/1 vertices (\d+)$", desc)
             valid &= capacity is not None and int(capacity[1]) >= int(end)
             valid &= "changed from" not in desc
-        passed += int(valid)
         target = key == fingerprint and (frame, element, stored) in batches
+        if control:
+            exercised += 1
+            owned_batches += int(target)
+            expected += 3 * int(stored)
+            verified += int(control[2])
+            valid &= int(control[2]) == 3 * int(stored)
+            if target or not valid:
+                print(f"  owned UV {control[1]} {control[2]}/{3 * int(stored)} at {frame}")
+        passed += int(valid)
         if target:
             missing.discard((frame, element, stored))
         if target or not valid:
             print(f"{key} at {frame} element {element}, first tile [{low},{high}) hash {checksum}, end {end}")
             print(f"  position {pos}\n  UV {uv}")
     print(f"Live, in-range base observations {passed}/{len(rows)}")
+    if owned_uv:
+        print(
+            f"Owned UV values {verified}/{expected} across {exercised} base observations, "
+            f"{len(rows) - exercised} without reads, {owned_batches} full target batches with reads"
+        )
+        if not owned_batches:
+            return False
     if not batches:
         print("No complete 32-request base decode with stored triangles and no stale entries")
     if missing:
@@ -199,15 +227,15 @@ def check_mesh_views(text, fingerprint):
     return bool(batches) and not missing and passed == len(rows)
 
 
-def inspect_decodes(text, fingerprint, game_lighting):
+def inspect_decodes(text, fingerprint, game_lighting, owned_uv=False):
     # Kalm can finish the whole group before controls are available. A lighting
     # control must still have evidence from after the confirmed toggle.
     if game_lighting:
         text = text.partition(LIGHTING_OFF)[2]
-    return full_decode(text, fingerprint) and check_mesh_views(text, fingerprint)
+    return full_decode(text, fingerprint) and check_mesh_views(text, fingerprint, owned_uv)
 
 
-def watch(started, folder, windows, pictures, game_lighting, fingerprint, inspect_views=False):
+def watch(started, folder, windows, pictures, game_lighting, fingerprint, inspect_views=False, owned_uv=False):
     before = 0
     if game_lighting:
         before = len(game.log_since(started))
@@ -234,8 +262,8 @@ def watch(started, folder, windows, pictures, game_lighting, fingerprint, inspec
             if seen >= windows:
                 # Include loading in the decode checks. Only judge fit once the world is up.
                 ok = healthy(text, len(initial), game_lighting)
-                if inspect_views:
-                    ok &= inspect_decodes(text[before:], fingerprint, game_lighting)
+                if inspect_views or owned_uv:
+                    ok &= inspect_decodes(text[before:], fingerprint, game_lighting, owned_uv)
                 elif fingerprint:
                     ok &= full_decode(text[len(initial) :], fingerprint)
                 return ok
@@ -292,7 +320,9 @@ def main():
     parser.add_argument("--windows", type=int, default=8)
     parser.add_argument("--pictures", action="store_true")
     parser.add_argument("--game-lighting", action="store_true", help="confirm F2 off and check geometry capture only")
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--owned-uv", action="store_true", help="verify private typed UV reads at list close")
+    mode.add_argument(
         "--inspect-views",
         action="store_true",
         help="omit environment UV reads and compare mesh bindings for --full-decode",
@@ -308,23 +338,31 @@ def main():
         not re.fullmatch(r"[0-9a-f]{16}", args.full_decode) or installed_ini.value(section, "GpuCrashReport") != "1"
     ):
         parser.error("--full-decode requires a 16-digit hex fingerprint and GpuCrashReport=1")
-    if args.inspect_views and not args.full_decode:
-        parser.error("--inspect-views needs a --full-decode group")
+    inspection = args.inspect_views or args.owned_uv
+    if inspection and not args.full_decode:
+        parser.error("UV diagnostics need a --full-decode group")
     if not args.save.is_file() or args.windows < 1:
         parser.error("Give a save file and a positive window count")
 
     def run(started):
         initial = game.log_since(started)
-        if args.inspect_views and INSPECTING not in initial:
+        if inspection and (OWNED if args.owned_uv else INSPECTING) not in initial:
             print("Stopping before controls because UV inspection was not confirmed")
             return False
         return watch(
-            started, args.folder, args.windows, args.pictures, args.game_lighting, args.full_decode, args.inspect_views
+            started,
+            args.folder,
+            args.windows,
+            args.pictures,
+            args.game_lighting,
+            args.full_decode,
+            args.inspect_views,
+            args.owned_uv,
         )
 
     settings = (
-        {"InspectMeshViews": "1", "LogSeconds": "1", "DumpFolder": str(args.folder.resolve())}
-        if args.inspect_views
+        {"InspectMeshViews": "2" if args.owned_uv else "1", "LogSeconds": "1", "DumpFolder": str(args.folder.resolve())}
+        if inspection
         else None
     )
     ok = replay(args.folder, args.save, run, settings)

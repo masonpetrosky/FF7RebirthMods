@@ -105,7 +105,7 @@ bool WithinBounds(float4 bounds, uint3 p) {
 // For GPU reports run the loop twice, for indices then positions. Each triangle's UV slot holds
 // its three vertex indices. All-ones means no vertex. The barriers between steps make the indices visible.
 // Each step is a compile-time constant, so a later step never has to fetch the game's earlier streams again.
-static const uint kTogether = 0, kIndices = 1, kPositions = 2, kUvs = 3, kPublish = 4, kInspect = 5;
+static const uint kTogether = 0, kIndices = 1, kPositions = 2, kUvs = 3, kPublish = 4, kInspect = 5, kOwned = 6;
 
 void DecodeEntry(DecodeSizes s, uint e, uint thread, uint step = kTogether) {
   const bool first = step == kTogether || step == kIndices;

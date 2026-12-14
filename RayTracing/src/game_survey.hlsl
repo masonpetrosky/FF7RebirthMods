@@ -199,8 +199,8 @@ static const uint kNotFound = 0xFFFFFFFFu;
 //           and base passes' alone: a shadow view's may differ)
 //   request r at +64 + 64 * 64 + 32 r: element found (or ~0), status (0 not here, 1 copied or done, 2 sizes differ,
 //           3 already done, 4 destination out of the arena, 5 resident mips changed), then (base pass decode requests) +8 six counters
-//   inspection at kRangesAt + 16 r: inverted minimum, exclusive end of tile zero, exclusive
-//   end across all tiles and an order-sensitive checksum of the first tile's indices.
+//   inspection at kRangesAt + 20 r: inverted minimum, exclusive end of tile zero, exclusive
+//   end across all tiles and an order-sensitive checksum of the first tile's indices, then verified owned UVs.
 uint ElementAt(uint e) { return survey_offset + kHeader + e * kElementRecord; }
 uint RequestStatusAt(uint r) { return survey_offset + kHeader + kElements * kElementRecord + r * kRequestStatus; }
 
@@ -214,10 +214,10 @@ uint Hash(uint x) {  // lowbias32
 }
 
 static const uint kRangesAt = kHeader + kElements * kElementRecord + kRequestSlots * kRequestStatus;
-static const uint kSurveyBytes = kRangesAt + kRequestSlots * 16;
+static const uint kSurveyBytes = kRangesAt + kRequestSlots * 20;
 
 // ---------------------------------------------------------------------------------------------------------------
-// Clear (dispatched as (21, 1, 1)), then Mark (dispatched as (64, 1, 1)): every thread scans every 4096th entry.
+// Clear (one thread per dword), then Mark (dispatched as (64, 1, 1)): every thread scans every 4096th entry.
 
 [numthreads(64, 1, 1)] void Clear(uint3 thread : SV_DispatchThreadID) {
   if (thread.x * 4 < kSurveyBytes) Survey.Store(survey_offset + thread.x * 4, 0);
@@ -520,6 +520,7 @@ uint2 RequestState(uint r) {
 //   DecodeFromGame (groups_x, rows, 1): one mode 2 request, one group per entry.
 //   DecodeFinish   (1): per request its outcome, and the status word of every request done here.
 #if KIND == KIND_BASE || KIND == KIND_SHADOW_MESH
+Buffer<float2> OwnedUvSRVs[] : register(t0, space100);  // only kOwned, in a private heap
 RWByteAddressBuffer Soup : register(u2, space99);
 RWByteAddressBuffer UvSoup : register(u3, space99);  // 12 bytes per soup slot: three half2 UVs
 ByteAddressBuffer Copies : register(t1, space99);    // our copies: the requests' cull data (68 bytes a meshlet)
@@ -658,7 +659,7 @@ uint SetUpRequest(uint r, uint mode, out DecodeSizes s, bool placed = false) {
   DecodeSizes s;
   // After the position barrier, visit the exact soup interval linearly. No meshlet walk, no in-place
   // index/UV alias. Only the gather reads the game's UV view. The publish reads our tile alone.
-  if (DECODE_STEP == kUvs || DECODE_STEP == kPublish || DECODE_STEP == kInspect) {
+  if (DECODE_STEP == kUvs || DECODE_STEP == kPublish || DECODE_STEP == kInspect || DECODE_STEP == kOwned) {
     const uint at = decode_request * kRequestRecord;
     const uint status = RequestStatusAt(decode_request);
     const uint2 match = Survey.Load2(status);
@@ -677,13 +678,30 @@ uint SetUpRequest(uint r, uint mode, out DecodeSizes s, bool placed = false) {
       UvSoup.Store3(slot, Arena.Load3(scratch));
       return;
     }
-    // Inspect runs instead of the typed gather. Keep the same index read, tile write and
-    // publish. The compiled shader must have no game SRVs, even for a dimension query.
-    if (DECODE_STEP == kInspect) {
+    // Neither control may use a game SRV, even to query a dimension. Check the compiled DXIL.
+    if (DECODE_STEP == kInspect || DECODE_STEP == kOwned) {
+      uint3 sample_uv = 0;
       if (!stale && counts.y != 0) {
         const uint3 v = UvSoup.Load3(slot);
         if (all(v != kSkippedEntry)) {
-          const uint dst = survey_offset + kRangesAt + decode_request * 16;
+          const uint dst = survey_offset + kRangesAt + decode_request * 20;
+          if (DECODE_STEP == kOwned && texcoords != 0) {
+            const uint e = NonUniformResourceIndex(match.x);
+            uint size;
+            OwnedUvSRVs[e].GetDimensions(size);
+            uint verified = 0;
+            [unroll] for (uint k = 0; k < 3; ++k) {
+              const uint index = v[k];
+              [branch] if (index < size) {
+                const float2 value = OwnedUvSRVs[e][index];
+                sample_uv[k] = f32tof16(value.x) | (f32tof16(value.y) << 16);
+                // Reassemble the vertex number from two normal, exactly representable halves.
+                verified += uint(sample_uv[k] == (0x30002000u | (index & 4095u) | ((index >> 12) << 16)));
+              }
+            }
+            const uint correct = WaveActiveSum(verified);
+            if (WaveIsFirstLane()) Survey.InterlockedAdd(dst + 16, correct);
+          }
           const uint end = WaveActiveMax(max(v.x, max(v.y, v.z))) + 1;
           if (WaveIsFirstLane()) Survey.InterlockedMax(dst + 8, end);
           if (first == 0) {
@@ -697,7 +715,7 @@ uint SetUpRequest(uint r, uint mode, out DecodeSizes s, bool placed = false) {
           }
         }
       }
-      Arena.Store3(scratch, 0);
+      Arena.Store3(scratch, sample_uv);
       return;
     }
     uint3 uv = 0;

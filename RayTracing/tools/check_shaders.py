@@ -105,6 +105,7 @@ def check_decode_steps(folder: Path) -> bool:
         "Uvs": {"TexcoordsSRVs"},
         "Publish": set(),
         "Inspect": set(),
+        "Owned": {"OwnedUvSRVs"},
     }
     ok = True
     for kind in ("Base", "ShadowMesh"):
@@ -112,6 +113,16 @@ def check_decode_steps(folder: Path) -> bool:
             header = folder / f"kSurvey{kind}{step}.h"
             ir = header.read_text(encoding="utf-8", errors="ignore") if header.is_file() else ""
             actual = set(re.findall(r"^;\s+(\w+SRVs)\s+texture\b", ir, re.MULTILINE))
+            if step == "Owned":
+                # The private signature can only see the requests and its own typed table.
+                srvs = set(re.findall(r"^;\s+(\w+)\s+texture\b", ir, re.MULTILINE))
+                private = re.search(
+                    r"^;\s+OwnedUvSRVs\s+texture\s+f32\s+buf\s+T\d+\s+t0,space100\s*unbounded", ir, re.MULTILINE
+                )
+                load = re.search(r"call .*@dx\.op\.bufferLoad\.f32\(", ir)
+                if srvs != {"Requests", "OwnedUvSRVs"} or not private or not load:
+                    print(f"{header.name} must load a private typed table in space 100", file=sys.stderr)
+                    ok = False
             if not ir or actual != names:
                 print(f"{header.name} should bind {sorted(names)}, found {sorted(actual)}", file=sys.stderr)
                 ok = False

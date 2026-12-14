@@ -534,9 +534,16 @@ def test_place(root):
         )
         records = match + "\n" + snapshot
         assert check_place.inspect_decodes(records, group, False)
+        control = records + " owned-video 1352511"
+        assert check_place.inspect_decodes(control, group, False, True)
+        assert check_place.inspect_decodes(control.replace("video", "system"), group, False, True)
+        for suffix in ("", " inspect-only", " owned-video 1352510", " owned-system 1352512"):
+            assert not check_place.inspect_decodes(records + suffix, group, False, True)
         assert not check_place.inspect_decodes(records + "\n" + match.replace("10605", "10606"), group, False)
         other = snapshot.replace(group, "16c541420cc6f42e")
         assert check_place.inspect_decodes(records + "\n" + other, group, False)
+        assert check_place.inspect_decodes(control + "\n" + other + " inspect-only", group, False, True)
+        assert not check_place.inspect_decodes(control + "\n" + other + " owned-video 0", group, False, True)
         for bad in (other.replace("211", "209"), other.split("tile")[0] + "no snapshot"):
             assert not check_place.inspect_decodes(records + "\n" + bad, group, False)
         assert not check_place.inspect_decodes(records, group, True)
@@ -601,6 +608,8 @@ def test_place(root):
     reused += "\n" + reused.splitlines()[-1].replace("present 70", "present 71").replace("slot 77", "slot 78")
     (diagnostic,) = check_place.stopped_decodes(reused.replace("tiled-decode", "tiled-decode inspect-only") + snapshot)
     assert "UV index inspection tile" in diagnostic and "UV gather" not in diagnostic
+    (diagnostic,) = check_place.stopped_decodes(reused.replace("tiled-decode", "tiled-decode owned-uv") + snapshot)
+    assert "owned UV gather tile" in diagnostic
     (line,) = check_place.stopped_decodes(reused + snapshot)
     assert "checkpointed trail at present 70" in line and "GPU status 1 element 3" in line
     other = snapshot.replace("present 70", "present 71").replace("slot 77", "slot 78")
