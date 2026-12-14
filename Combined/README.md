@@ -1,7 +1,8 @@
 # FF7 Rebirth Mods
 
-A [ReShade](https://reshade.me) add-on for **FINAL FANTASY VII REBIRTH** (PC): our add-ons as one file,
-`FF7RebirthMods.addon64`. [Download the experimental build on Nexus Mods](https://www.nexusmods.com/finalfantasy7rebirth/mods/2627).
+**Developer reference only. Please don’t use this build for a playthrough.** Path tracing development has stopped.
+The [archived ZIP](https://www.nexusmods.com/finalfantasy7rebirth/mods/2627) combines six ReShade add-ons in `FF7RebirthMods.addon64`.
+For the [standalone fixes and my note on Catalyst’s work](../README.md), start at the repository home page.
 See [Path Tracing](../RayTracing) for the NVIDIA RTX and DLSS requirements and known limitations.
 
 | Part | What it does | Its README |
@@ -13,7 +14,7 @@ See [Path Tracing](../RayTracing) for the NVIDIA RTX and DLSS requirements and k
 | Streaming Fix | no long frames while the game streams: the engine keeps its upload memory, and ReShade's log lines no longer wait for the disk | [StreamingFix](../StreamingFix/README.md) |
 | Vegetation and Hair Fix | no dithered foliage, soft-edged hair and fur | [VegetationAndHairFix](../VegetationAndHairFix/README.md) |
 
-## Installation
+## Test setup for developers
 
 Install ReShade with add-on support for the game, then copy `FF7RebirthMods.addon64`, `FF7RebirthMods.ini` and the
 `FF7RebirthMods` folder (its `dxcompiler.dll` and licences) to
@@ -31,7 +32,7 @@ them again; deleting it costs only that.
 
 `FF7RebirthMods.ini` holds every part's settings, each in its own section, with the same names and keys as the
 separate add-on's ini (`[NpcMotion]`, `[FF7RebirthRayTracing]` and so on); the parts' READMEs describe them.
-`Load=0` in a part's section leaves the part out from the next start. The experimental Nexus build loads all six parts.
+`Load=0` in a part's section leaves the part out from the next start. The archived Nexus build loads all six parts.
 Keep NPC Motion and Ray Tracing enabled together. Press F2 to switch lighting.
 
 The default `package.ps1 Combined` still prepares the older draft preset. For the Nexus preset, set `Load=1`,

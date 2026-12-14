@@ -1,12 +1,14 @@
-# FF7 Rebirth Ray Tracing
+# FF7 Rebirth – Unfinished Path Tracing
 
-**[Download the experimental PC build on Nexus Mods](https://www.nexusmods.com/finalfantasy7rebirth/mods/2627)** · **0.1.0-exp1** · Development paused
+**Please don’t use this build for a playthrough.** I’ve stopped working on path tracing for Rebirth.
+The [archived build on Nexus](https://www.nexusmods.com/finalfantasy7rebirth/mods/2627) is for developers reproducing issues.
+See [my note on Catalyst’s work and the other modding resources](../README.md#a-note-on-the-path-tracing-build).
 
 The [combined ReShade add-on](../Combined) builds a scene from the meshes FINAL FANTASY VII REBIRTH streams in.
 It traces sunlight, local lights, indirect light and reflections on surfaces including water. [NPC Motion](../NpcMotion)
 provides DLSS Ray Reconstruction. Press **F2** during play to compare with the game's lighting.
 
-## Playing the experimental build
+## Reproducing issues with the archived build
 
 1. Use an NVIDIA RTX GPU with DXR 1.1 and [ReShade with full add-on support](https://reshade.me/).
 2. With the game closed, back up existing FF7RebirthMods files and move this project's standalone add-ons
@@ -24,7 +26,7 @@ Testing covers selected scenes on one PC.
 ## For developers
 
 Start with the [renderer map](docs/map.md), [current state](docs/state.md) and [investigation notes](docs/recon.md).
-The [source for the experimental binary](https://github.com/masonpetrosky/FF7RebirthMods/tree/a1c49f909d6a84cf3ac6eb08dd221428dc52d7e2)
+The [source for the archived binary](https://github.com/masonpetrosky/FF7RebirthMods/tree/a1c49f909d6a84cf3ac6eb08dd221428dc52d7e2)
 is available under the [MIT license](../LICENSE) with [third-party terms](../Combined/THIRD_PARTY_NOTICES.md).
 The Nexus ZIP uses the combined target and a [different preset from the default packaging script](../Combined).
 

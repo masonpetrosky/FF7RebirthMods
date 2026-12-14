@@ -1,7 +1,8 @@
 # Handoff (2026-12-13)
 
-**2026-12-14 update.** Path tracing development is paused. [Nexus 2627](https://www.nexusmods.com/finalfantasy7rebirth/mods/2627)
-hosts the experimental combined build 0.1.0-exp1 and links to GitHub. This supersedes the launch schedule below.
+**2026-12-14 update.** Path tracing development has stopped. [Nexus 2627](https://www.nexusmods.com/finalfantasy7rebirth/mods/2627)
+hosts the unfinished combined build 0.1.0-exp1 for developer reference only. Do not recommend it for playthroughs.
+The root README credits Catalyst and links reusable components. This supersedes the launch schedule below.
 Leave the 0.1.0 GitHub draft and standalone listings as they are. See `RayTracing/docs/state.md`.
 
 Claude (Opus 5.5) did the work here up to 2026-12-13 and is handing it to the next agent.

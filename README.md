@@ -1,14 +1,22 @@
-# FF7 Rebirth mods
+# FF7 Rebirth – Open Source Modding Resources and Unfinished Path Tracing
 
-Fixes and improvements for FINAL FANTASY VII REBIRTH (PC), one folder per mod.
+## A note on the path tracing build
 
-**[FF7 Rebirth Path Tracing – Experimental](https://www.nexusmods.com/finalfantasy7rebirth/mods/2627)** is a playable combined build for NVIDIA RTX.
-Development is paused. Read the [setup, limitations and source guide](RayTracing) before installing.
-The older standalone add-ons remain available separately. Move those copies out of Win64 before using the combined build.
+**Please don’t use this build for a playthrough.** I’ve stopped working on path tracing for Rebirth. I’m leaving the code and my development notes here as a resource for other modders.
 
-Until 2026-10-31 each mod had its
-own repository; their releases up to then stay there (FF7RebirthVegetationAndHairFix, FF7RebirthNpcMotion,
-FF7RebirthAnisotropic, FF7RebirthTextureUpscaler, all archived).
+I’ve spent the last few months modding FF7 Rebirth. My approach to path tracing was to work with the lighting the game already had. What impressed me about [Catalyst’s work](https://www.youtube.com/watch?v=roQR2Spj2j4) was seeing him go back into scenes, move lights and add new ones by hand. That’s the kind of care I’d want in a version I’d play myself. I think he’s going to do a better job than I could, and his is the mod I’ll be waiting for.
+
+**[Renderer source](RayTracing/src) · [Development notes](RayTracing/docs/recon.md) · [Renderer map](RayTracing/docs/map.md)**
+
+Some of the most useful work here may be outside the path tracer, including [Vegetation and Hair Fix](VegetationAndHairFix), [NPC Motion](NpcMotion), [DLSS Frame Generation Preset B](NpcMotion/src/dlss_fg.cpp) and [anisotropic filtering](Anisotropic).
+
+Catalyst, if anything here saves you some work, I’d be glad to see you use it. That goes for anyone else working on Rebirth, too.
+
+## Standalone fixes and developer resources
+
+The individual fixes below have their own pages. The [combined build on Nexus](https://www.nexusmods.com/finalfantasy7rebirth/mods/2627)
+is archived for developers who want to reproduce the [renderer’s issues](RayTracing).
+You can use the standalone fixes without installing it.
 
 | Mod | What it does | Version | Nexus Mods |
 |---|---|---|---|
@@ -16,9 +24,9 @@ FF7RebirthAnisotropic, FF7RebirthTextureUpscaler, all archived).
 | [NPC Motion](NpcMotion) | Fixes the stale motion vectors that smear crowds under DLSS, plus DLSS settings checked against NVIDIA's guide | 0.2.0 | [2441](https://www.nexusmods.com/finalfantasy7rebirth/mods/2441) |
 | [Anisotropic Filtering](Anisotropic) | 16x anisotropic filtering instead of the game's fixed 4x | 0.1.0 | [2442](https://www.nexusmods.com/finalfantasy7rebirth/mods/2442) |
 | [Frame Limit](FrameLimit) | Replaces the game's 30/60/90/120 limit on rendered frames with one limit on the frames the display shows, frame generation included (3 below the refresh rate by default), and NVIDIA Reflex without frame generation | 0.1.0 | [2498](https://www.nexusmods.com/finalfantasy7rebirth/mods/2498) |
-| [Streaming Fix](StreamingFix) | Ends two kinds of long frames while the game streams: the engine keeps its upload memory instead of creating it again at every burst (running into a new area), and ReShade's log lines no longer wait for the disk (a turn of the camera) | combined 0.1.0-exp1 | [2627](https://www.nexusmods.com/finalfantasy7rebirth/mods/2627) |
+| [Streaming Fix](StreamingFix) | Ends two kinds of long frames while the game streams: the engine keeps its upload memory instead of creating it again at every burst (running into a new area), and ReShade's log lines no longer wait for the disk (a turn of the camera) | developer reference only | [2627](https://www.nexusmods.com/finalfantasy7rebirth/mods/2627) |
 | [Texture Upscaler](TextureUpscaler) | AI texture upscaling that builds a `~mods` package from your own install | source only | [2440](https://www.nexusmods.com/finalfantasy7rebirth/mods/2440) |
-| [Path Tracing](RayTracing) | Path-traced lighting, shadows and reflections built from the game's own geometry, denoised by DLSS Ray Reconstruction through NPC Motion | combined 0.1.0-exp1 | [2627](https://www.nexusmods.com/finalfantasy7rebirth/mods/2627) |
+| [Unfinished Path Tracing](RayTracing) | Path-traced lighting, shadows and reflections built from the game's own geometry, denoised by DLSS Ray Reconstruction through NPC Motion | developer reference only | [2627](https://www.nexusmods.com/finalfantasy7rebirth/mods/2627) |
 
 All but the Texture Upscaler are ReShade add-ons: they need ReShade 6.x with add-on support, and each zip is extracted
 into `FINAL FANTASY VII REBIRTH\End\Binaries\Win64`. The add-ons work together and with RenoDX HDR and Shader

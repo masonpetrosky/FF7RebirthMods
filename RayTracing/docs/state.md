@@ -10,10 +10,10 @@ committed as `a1c49f9` and installed 2026-12-14 01:47 (tag `s139-learn-white`). 
 (`[StreamingFix]`, the streaming keys, `SurveyEvery=5`). Every install with its backup, and the builds the user
 played: `..\..\Backups\FF7Rebirth\install-log.txt`.
 
-**Paused 2026-12-14.** [Nexus 2627](https://www.nexusmods.com/finalfantasy7rebirth/mods/2627) has the playable
-experimental combined build 0.1.0-exp1 (a1c49f9) and links to the source. See `../Combined/README.md` for preset
-differences. The 0.1.0 GitHub release stays a draft. The existing standalone pages remain unchanged.
-The remaining work below applies only if development resumes.
+**Development stopped 2026-12-14.** [Nexus 2627](https://www.nexusmods.com/finalfantasy7rebirth/mods/2627) hosts
+the unfinished combined build 0.1.0-exp1 (a1c49f9) for developer reference only. Please don’t use it for a playthrough.
+See [the project note](../../README.md) for Catalyst’s work and reusable code, and [Combined](../../Combined/README.md)
+for the archive’s preset. The 0.1.0 GitHub release remains a draft. The standalone pages are unchanged.
 
 ## What it is
 - **Lighting and UI:** path tracing (`PathTraced=1`) is the default, with one master toggle (`ToggleKey=F2`) and a
