@@ -4,6 +4,7 @@
 #include <cmath>
 
 #include "addon_passes_internal.hpp"
+#include "common/links.hpp"
 #include "compute.hpp"
 #include "gpu_crash.hpp"
 #include "scene_fit.hpp"
@@ -67,6 +68,29 @@ void AtAlbedoDispatch(command_list* cmd_list, CommandListData& data) {
   g_manager.AtAlbedoDispatch(&data.work, game, heap);
 }
 
+// Compare the same heap slots when the mesh dispatch is seen and just before our replay.
+static void SnapshotViews(device* dev, capture::ListWork::Base& base, bool replay) {
+  if (!replay) base.views = std::make_shared<mesh_views::Trace>();
+  const auto lookup = ff7r::links::MeshViews().fn;
+  if (!lookup || !base.views) return;
+  size_t count = 0;
+  PassResources(base.game.kind, &count);
+  if (count < 2) return;
+  // Last two tables are the scalar position stream and UV0 for both kinds of mesh pass.
+  mesh_views::Handles views{};
+  lookup(dev, base.game.tables[count - 2].ptr, mesh_views::kCount, views.data());
+  if (base.game.texcoords)
+    lookup(dev, base.game.tables[count - 1].ptr, mesh_views::kCount, views.data() + mesh_views::kCount);
+  g_mesh_registry.Read(views, replay ? base.views->replay : base.views->draw);
+}
+
+static void KeepMesh(device* dev, capture::ListWork& work, const survey::GameBindings& game, ID3D12DescriptorHeap* heap,
+                     const capture::DepthInfo& depth) {
+  const size_t before = work.bases.size();
+  g_manager.AtBaseDispatch(&work, game, heap, depth);
+  if (g_inspect_views && work.bases.size() > before) SnapshotViews(dev, work.bases.back(), false);
+}
+
 // A base pass dispatch: its bindings, for the survey at the list's close.
 void AtBaseDispatch(command_list* cmd_list, CommandListData& data) {
   ++g_runs[static_cast<int>(ff7rt::PassKind::kBase)];
@@ -116,7 +140,7 @@ void AtBaseDispatch(command_list* cmd_list, CommandListData& data) {
       depth.view_frame = data.view_frame;
     }
   }
-  g_manager.AtBaseDispatch(&data.work, game, heap, depth);
+  KeepMesh(dev, data.work, game, heap, depth);
 }
 
 // An environment shadow depth mesh pass's dispatch: its bindings, for the survey at the list's close with the base
@@ -136,7 +160,7 @@ void AtShadowMeshDispatch(command_list* cmd_list, CommandListData& data) {
     return;
   }
   game.texcoords = game.texcoords && data.current.texcoords;
-  g_manager.AtBaseDispatch(&data.work, game, heap, ff7rt::capture::DepthInfo{});
+  KeepMesh(dev, data.work, game, heap, ff7rt::capture::DepthInfo{});
 }
 
 // A masked prepass dispatch: its bindings, for the masks at the list's close.
@@ -187,6 +211,8 @@ void ReplayKept(command_list* cmd_list, CommandListData& data) {
   }
   auto* list = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());
   Mark(list, Marker::kReplay);
+  if (g_inspect_views)
+    for (auto& base : work.bases) SnapshotViews(dev, base, true);
   if (g_manager.ReplayKept(list, &work, heaps, count)) {
     RestoreCompute(list, data.compute);
     list->SetPipelineState(reinterpret_cast<ID3D12PipelineState*>(data.current_pipeline));
@@ -559,6 +585,8 @@ void OnCloseCommandList(command_list* cmd_list) {
     return;
   const Timer timer(kCbClose);
   Mark(reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native()), Marker::kClose);
+  if (g_inspect_views)
+    for (auto& base : data->work.bases) SnapshotViews(cmd_list->get_device(), base, true);
   g_manager.AtClose(reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native()), &data->work);
 }
 

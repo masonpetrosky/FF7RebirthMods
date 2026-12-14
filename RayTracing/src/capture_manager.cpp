@@ -939,7 +939,9 @@ bool Manager::Impl::RecordKept(ID3D12GraphicsCommandList* list, ListWork* work, 
     s.texcoords = base.game.texcoords;
     uint8_t* requests = upload_bytes_ + size_t{slot} * kRequestRegion;
     survey::Outputs out;
-    out.split_decode = gpu_crash::MarkersOn();
+    out.inspect_views = settings_.inspect_views != nullptr;
+    out.split_decode = gpu_crash::MarkersOn() || out.inspect_views;
+    if (out.inspect_views) s.views = base.views;
     out.checkpoint_source = survey_;
     out.checkpoint_target = readback_;
     out.residency_offset = kSlots * survey::kRecordStride;
@@ -1019,6 +1021,7 @@ bool Manager::Impl::RecordKept(ID3D12GraphicsCommandList* list, ListWork* work, 
         PassResources(base.game.kind, &count);
         const size_t uv = count - 1;  // UVs follow the copyable arrays for both mesh passes
         trail += " tiled-decode uv-table " + Hex(base.game.tables[uv].ptr);
+        if (out.inspect_views) trail += " inspect-only";
       }
     }
   }
@@ -1289,6 +1292,7 @@ void Manager::Impl::AtExecute(ID3D12CommandQueue* queue, ListWork* work) {
       for (const uint32_t slot : work->records) slots_[slot].state = SlotState::kFree;
     } else {
       for (const uint32_t slot : work->records) {
+        if (slots_[slot].views && settings_.inspect_views) settings_.inspect_views->Submit(*slots_[slot].views);
         slots_[slot].state = SlotState::kSubmitted;
         slots_[slot].queue = queue;
         slots_[slot].submit_order = next_submit_order_++;

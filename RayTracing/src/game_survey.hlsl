@@ -199,6 +199,8 @@ static const uint kNotFound = 0xFFFFFFFFu;
 //           and base passes' alone: a shadow view's may differ)
 //   request r at +64 + 64 * 64 + 32 r: element found (or ~0), status (0 not here, 1 copied or done, 2 sizes differ,
 //           3 already done, 4 destination out of the arena, 5 resident mips changed), then (base pass decode requests) +8 six counters
+//   inspection at kRangesAt + 16 r: inverted minimum, exclusive end of tile zero, exclusive
+//   end across all tiles and an order-sensitive checksum of the first tile's indices.
 uint ElementAt(uint e) { return survey_offset + kHeader + e * kElementRecord; }
 uint RequestStatusAt(uint r) { return survey_offset + kHeader + kElements * kElementRecord + r * kRequestStatus; }
 
@@ -211,7 +213,8 @@ uint Hash(uint x) {  // lowbias32
   return x;
 }
 
-static const uint kSurveyBytes = kHeader + kElements * kElementRecord + kRequestSlots * kRequestStatus;
+static const uint kRangesAt = kHeader + kElements * kElementRecord + kRequestSlots * kRequestStatus;
+static const uint kSurveyBytes = kRangesAt + kRequestSlots * 16;
 
 // ---------------------------------------------------------------------------------------------------------------
 // Clear (dispatched as (21, 1, 1)), then Mark (dispatched as (64, 1, 1)): every thread scans every 4096th entry.
@@ -655,7 +658,7 @@ uint SetUpRequest(uint r, uint mode, out DecodeSizes s, bool placed = false) {
   DecodeSizes s;
   // After the position barrier, visit the exact soup interval linearly. No meshlet walk, no in-place
   // index/UV alias. Only the gather reads the game's UV view. The publish reads our tile alone.
-  if (DECODE_STEP == kUvs || DECODE_STEP == kPublish) {
+  if (DECODE_STEP == kUvs || DECODE_STEP == kPublish || DECODE_STEP == kInspect) {
     const uint at = decode_request * kRequestRecord;
     const uint status = RequestStatusAt(decode_request);
     const uint2 match = Survey.Load2(status);
@@ -672,6 +675,29 @@ uint SetUpRequest(uint r, uint mode, out DecodeSizes s, bool placed = false) {
     if (!stale && (counts.x > range.y || counts.y != range.y - counts.x)) return;
     if (DECODE_STEP == kPublish) {
       UvSoup.Store3(slot, Arena.Load3(scratch));
+      return;
+    }
+    // Inspect runs instead of the typed gather. Keep the same index read, tile write and
+    // publish. The compiled shader must have no game SRVs, even for a dimension query.
+    if (DECODE_STEP == kInspect) {
+      if (!stale && counts.y != 0) {
+        const uint3 v = UvSoup.Load3(slot);
+        if (all(v != kSkippedEntry)) {
+          const uint dst = survey_offset + kRangesAt + decode_request * 16;
+          const uint end = WaveActiveMax(max(v.x, max(v.y, v.z))) + 1;
+          if (WaveIsFirstLane()) Survey.InterlockedMax(dst + 8, end);
+          if (first == 0) {
+            const uint low = WaveActiveMin(min(v.x, min(v.y, v.z)));
+            const uint hash = WaveActiveSum((v.x * 73856093u ^ v.y * 19349663u ^ v.z * 83492791u) * (local * 2 + 1));
+            if (WaveIsFirstLane()) {
+              Survey.InterlockedMax(dst, ~low);
+              Survey.InterlockedMax(dst + 4, end);
+              Survey.InterlockedAdd(dst + 12, hash);
+            }
+          }
+        }
+      }
+      Arena.Store3(scratch, 0);
       return;
     }
     uint3 uv = 0;

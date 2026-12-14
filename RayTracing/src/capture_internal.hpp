@@ -444,6 +444,7 @@ struct Manager::Impl {
     // survey slots: the requests that went in, in order (group, ticket: an outcome counts only for the request it
     // was recorded for)
     std::vector<std::pair<uint64_t, uint32_t>> requests;
+    std::shared_ptr<mesh_views::Trace> views;
     uint32_t decode_mask = 0;  // which survey requests the crash checkpoint describes
     std::vector<Bulk> bulk;
     std::vector<BlasBuild> builds;     // BLAS slots

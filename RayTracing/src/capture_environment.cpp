@@ -237,7 +237,7 @@ void Manager::Impl::Advance(Group& g) {
       // Keep the UV tile private to this request until its readback, including delayed submissions.
       const auto tile = std::min(static_cast<uint32_t>(total), survey::kUvTile);
       if (!work_alloc_.Allocate(4 * meshes, &base) ||
-          (gpu_crash::MarkersOn() && !work_alloc_.Allocate(12 * tile, &stage))) {
+          ((gpu_crash::MarkersOn() || settings_.inspect_views) && !work_alloc_.Allocate(12 * tile, &stage))) {
         if (base.bytes != 0) work_alloc_.FreeNow(base);
         soup_alloc_.FreeNow(soup);
         NoRoom();
@@ -1030,6 +1030,19 @@ void Manager::Impl::ProcessSurvey(Slot& s, const survey::SurveyRecord& record) {
     if (status != survey::kCopied && status != survey::kAlreadyDone) continue;
     if (status == 1) {
       memcpy(n.decode_counters, record.request_counters[i], sizeof(n.decode_counters));
+      if (settings_.inspect_views) {
+        const uint32_t element = record.request_element[i];
+        const auto info = s.views && element < survey::kElements
+                              ? settings_.inspect_views->Describe(*s.views, element, record.vertices[i],
+                                                                  record.elements[element].count[4])
+                              : "no snapshot";
+        if (decode_notes_.size() < 1024)
+          decode_notes_.push_back("Mesh views " + Hex(g.fingerprint) + " at present " + std::to_string(s.frame) + " " +
+                                  PassName(s.kind) + " element " + std::to_string(element) + " stored " +
+                                  std::to_string(n.decode_counters[2]) + " stale " +
+                                  std::to_string(n.decode_counters[4]) + " " + info);
+        else ++decode_notes_dropped_;
+      }
       if (gpu_crash::MarkersOn() && (s.requests.size() == survey::kMaxRequests || n.decode.entry_count >= 8192)) {
         const auto grid = survey::GridFor(n.decode.entry_count);
         char line[256];

@@ -56,6 +56,8 @@ inline ff7r::Part g_part("RayTracing", "FF7RebirthRayTracing", "FF7 Rebirth Ray 
 
 inline UINT g_srv_increment = 0;
 
+inline ff7rt::mesh_views::Registry g_mesh_registry;
+inline bool g_inspect_views = false;
 inline ff7rt::capture::Manager g_manager;
 
 inline std::atomic<bool> g_manager_ready{false};

@@ -16,11 +16,13 @@
 #include <vector>
 
 #include "draws.hpp"
+#include "mesh_views.hpp"
 #include "survey.hpp"
 
 namespace ff7rt::capture {
 
 struct Settings {
+  mesh_views::Registry* inspect_views = nullptr;  // session-only, outlives this manager's use of the device
   uint32_t copies_mb = 256, work_mb = 256, soup_mb = 512, blas_mb = 1024, scratch_mb = 256;
   // Frames between surveys of every dispatch: they find the groups that come into view (to build, with their masks
   // and albedo) and those the shadow passes alone draw (off screen, casting into it). Every 60 frames until session
@@ -99,6 +101,7 @@ struct ListWork {
   struct Base {
     survey::GameBindings game;
     ID3D12DescriptorHeap* heap = nullptr;
+    std::shared_ptr<mesh_views::Trace> views;
   };
   struct StageMask {
     ID3D12DescriptorHeap* heap = nullptr;

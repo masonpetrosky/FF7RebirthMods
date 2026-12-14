@@ -23,6 +23,9 @@ using InCameraCutFn = bool (*)();
 // NPC Motion, for tests: Ray Reconstruction's next evaluation starts its history anew, as the first after a camera cut
 // of the game's does. Ray Tracing's capture step toggle `cut` calls it.
 using TestCutFn = void (*)();
+// Diagnostic only. Resolve shader-visible slots through NPC Motion's existing mirror. Handles
+// are observations of the source views and do not retain them or their resources.
+using MeshViewsFn = void (*)(void* device, unsigned long long table, unsigned count, unsigned long long* views);
 // NPC Motion: how many evaluations Ray Reconstruction has made; through `dlss` how many DLSS evaluations the game has
 // made in all (Ray Reconstruction's and its super resolution's), through `wanted` whether it is on. Ray Tracing reads
 // them each present: its lighting is noise without Ray Reconstruction, so it stays off while that does not run
@@ -70,6 +73,11 @@ inline Link<CameraCutsFn>& CameraCuts() {
 
 inline Link<InCameraCutFn>& InCameraCut() {
   static Link<InCameraCutFn> link{L"FF7RebirthNpcMotion.addon64", "FF7NM_InCameraCut"};
+  return link;
+}
+
+inline Link<MeshViewsFn>& MeshViews() {
+  static Link<MeshViewsFn> link{L"FF7RebirthNpcMotion.addon64", "FF7NM_MeshViews"};
   return link;
 }
 

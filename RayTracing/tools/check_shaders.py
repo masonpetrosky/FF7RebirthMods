@@ -104,6 +104,7 @@ def check_decode_steps(folder: Path) -> bool:
         "Positions": {"PositionsSRVs"},
         "Uvs": {"TexcoordsSRVs"},
         "Publish": set(),
+        "Inspect": set(),
     }
     ok = True
     for kind in ("Base", "ShadowMesh"):

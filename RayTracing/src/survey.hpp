@@ -18,8 +18,9 @@ namespace ff7rt::survey {
 constexpr uint32_t kElements = 64;
 constexpr uint32_t kMaxRequests = 32;
 constexpr uint32_t kUvTile = 131072;  // triangles per temporary UV buffer, at most 1.5 MiB per pending decode
-constexpr uint32_t kRecordBytes = 64 + kElements * 64 + kMaxRequests * 32;  // one dispatch's survey record
-constexpr uint32_t kRecordStride = 8192;                                    // records sit this far apart
+constexpr uint32_t kRangesAt = 64 + kElements * 64 + kMaxRequests * 32;
+constexpr uint32_t kRecordBytes = kRangesAt + kMaxRequests * 16;  // including optional vertex ranges
+constexpr uint32_t kRecordStride = 8192;                          // records sit this far apart
 constexpr uint32_t kRequestBytes = 64;
 
 // Culling checks these pending decodes after hashing resident mips. The ticket belongs to a single
@@ -53,7 +54,8 @@ struct GameBindings {
 struct Outputs {
   uint32_t residency_offset = 0, residency_bytes = 0;  // rejection tickets after the survey records
   uint32_t watch_count = 0;                            // culling only, appended after kMaxRequests request records
-  bool split_decode = false;  // GPU reports: separate index, position, UV read and publish steps
+  bool inspect_views = false;  // diagnostic: no game UV descriptor access, report the indices that would be read
+  bool split_decode = false;   // GPU reports: separate index, position, UV read and publish steps
   ID3D12Resource* checkpoint_source = nullptr;
   ID3D12Resource* checkpoint_target = nullptr;
   D3D12_GPU_VIRTUAL_ADDRESS survey = 0;
@@ -191,7 +193,13 @@ struct ElementInfo {
   uint32_t first_mask_slot = 0;            // masked prepass: RenderDataCounters.z
 };
 
+struct VertexRange {
+  uint32_t inverted_first = 0, first_end = 0, end = 0, first_hash = 0;
+};
+static_assert(sizeof(VertexRange) == 16);
+
 struct SurveyRecord {
+  VertexRange vertices[kMaxRequests];
   PassKind kind = PassKind::kNone;
   uint32_t work_count = 0, scanned = 0, past_elements = 0, group_base = 0, count_index = 0;
   ElementInfo elements[kElements];

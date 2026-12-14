@@ -37,6 +37,7 @@ def picture(path):
 
 
 LIGHTING_OFF = "Path tracing: OFF (the game's lighting)."
+INSPECTING = "InspectMeshViews active. Environment UVs disabled for diagnostics."
 
 
 def stopped_decodes(text):
@@ -91,6 +92,8 @@ def decode_row(text, operation, preceding, frame, row):
             if tile < int(count[1]):
                 index = position
                 action = "UV publish" if publish else "UV gather"
+                if not publish and " inspect-only" in row:
+                    action = "UV index inspection"
                 stage = f" ({action} tile {tile + 1} of {count[1]})"
                 break
             tile -= int(count[1])
@@ -152,6 +155,39 @@ def full_decode(text, fingerprint):
     if not covered:
         print(f"No completed base decode of {fingerprint} in a full batch")
     return covered
+
+
+def check_mesh_views(text, fingerprint):
+    """Verify a live, in-range observation from the same base batch as a completed decode."""
+    group = re.escape(fingerprint)
+    batches = set(
+        re.findall(
+            rf"Decode match {group} at present (\d+), base element (\d+), request #\d+ of 32, "
+            r"entries \d+ grid \d+x\d+, stored ([1-9]\d*) stale 0\.",
+            text,
+        )
+    )
+    rows = re.findall(
+        rf"Mesh views {group} at present (\d+) base element (\d+) stored (\d+) stale 0 "
+        r"tile \[(\d+),(\d+)\) hash (\d+) end (\d+) GPU floats (\d+) pos ([^\r\n]+?) uv ([^\r\n]+)",
+        text,
+    )
+    covered = False
+    ok = True
+    for frame, element, stored, low, high, checksum, end, floats, pos, uv in rows:
+        if (frame, element, stored) not in batches:
+            continue
+        covered = True
+        print(f"{fingerprint} at {frame} element {element}, first tile [{low},{high}) hash {checksum}, end {end}")
+        for label, desc in (("position", pos), ("UV", uv)):
+            print(f"  {label} {desc}")
+            capacity = re.search(r" live 1/1 vertices (\d+)$", desc)
+            ok &= capacity is not None and int(capacity[1]) >= int(end)
+            ok &= "changed from" not in desc
+        ok &= 0 <= int(low) < int(high) <= int(end) <= int(floats) // 3
+    if not covered:
+        print("No mesh view ranges matched a complete 32-request base decode")
+    return covered and ok
 
 
 def watch(started, folder, windows, pictures, game_lighting, fingerprint):
@@ -237,6 +273,11 @@ def main():
     parser.add_argument("--pictures", action="store_true")
     parser.add_argument("--game-lighting", action="store_true", help="confirm F2 off and check geometry capture only")
     parser.add_argument(
+        "--inspect-views",
+        action="store_true",
+        help="omit environment UV reads and compare mesh bindings for --full-decode",
+    )
+    parser.add_argument(
         "--full-decode", type=str.lower, metavar="FINGERPRINT", help="require this group in a full batch"
     )
     args = parser.parse_args()
@@ -247,13 +288,27 @@ def main():
         not re.fullmatch(r"[0-9a-f]{16}", args.full_decode) or installed_ini.value(section, "GpuCrashReport") != "1"
     ):
         parser.error("--full-decode requires a 16-digit hex fingerprint and GpuCrashReport=1")
+    if args.inspect_views and not args.full_decode:
+        parser.error("--inspect-views needs a --full-decode group")
     if not args.save.is_file() or args.windows < 1:
         parser.error("Give a save file and a positive window count")
 
     def run(started):
-        return watch(started, args.folder, args.windows, args.pictures, args.game_lighting, args.full_decode)
+        initial = game.log_since(started)
+        if args.inspect_views and INSPECTING not in initial:
+            print("Stopping before controls because UV inspection was not confirmed")
+            return False
+        ok = watch(started, args.folder, args.windows, args.pictures, args.game_lighting, args.full_decode)
+        if args.inspect_views:
+            ok &= check_mesh_views(game.log_since(started)[len(initial) :], args.full_decode)
+        return ok
 
-    ok = replay(args.folder, args.save, run)
+    settings = (
+        {"InspectMeshViews": "1", "LogSeconds": "1", "DumpFolder": str(args.folder.resolve())}
+        if args.inspect_views
+        else None
+    )
+    ok = replay(args.folder, args.save, run, settings)
     print("PASS" if ok else "FAIL")
     return 0 if ok else 1
 

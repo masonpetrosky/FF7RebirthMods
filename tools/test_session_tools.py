@@ -528,6 +528,22 @@ def test_place(root):
             "entries 8294 grid 8294x1, stored 450837 stale 0."
         )
         assert check_place.full_decode(match, group)
+        snapshot = (
+            f"Mesh views {group} at present 10605 base element 1 stored 450837 stale 0 "
+            "tile [12,170) hash 123 end 210 GPU floats 660 pos a/b@1 live 1/1 vertices 220 uv c/d@2 live 1/1 vertices 211"
+        )
+        assert check_place.check_mesh_views(match + "\n" + snapshot, group)
+        for before, after in (
+            ("10605", "10606"),
+            ("element 1", "element 3"),
+            ("450837", "450836"),
+            ("211", "209"),
+            ("live 1/1", "live 1/0"),
+            ("c/d@2", "c/d@2 changed from a/b@1"),
+            ("211", "211 unknown"),
+            ("12,170", "12,240"),
+        ):
+            assert not check_place.check_mesh_views(match + "\n" + snapshot.replace(before, after), group)
         assert not check_place.full_decode(match.replace("base", "shadow mesh"), group)
         assert not check_place.full_decode(match.replace("of 32", "of 31"), group)
         assert not check_place.full_decode(match.replace("450837", "0"), group)
@@ -574,6 +590,8 @@ def test_place(root):
     # Same command-list address recorded one present later while the GPU was still on the first.
     reused = tiled.replace("10 operations", "26 operations")
     reused += "\n" + reused.splitlines()[-1].replace("present 70", "present 71").replace("slot 77", "slot 78")
+    (diagnostic,) = check_place.stopped_decodes(reused.replace("tiled-decode", "tiled-decode inspect-only") + snapshot)
+    assert "UV index inspection tile" in diagnostic and "UV gather" not in diagnostic
     (line,) = check_place.stopped_decodes(reused + snapshot)
     assert "checkpointed trail at present 70" in line and "GPU status 1 element 3" in line
     other = snapshot.replace("present 70", "present 71").replace("slot 77", "slot 78")

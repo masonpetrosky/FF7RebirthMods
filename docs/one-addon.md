@@ -125,8 +125,9 @@ fixes the order, and gives the player one file, one ini, one overlay and one lis
      tracked them: where a register is bound at a draw or dispatch. One per device for each add-on file: its private
      data is keyed by the file (a tag and the file's image base), not by one uuid, which two standalone add-ons would
      share; the first part to register its events registers them and the last to let go unregisters them. NPC
-     Motion's mirror of the descriptor heaps' contents, which only it reads, stays NPC Motion's
-     (`descriptor_mirror.cpp`).
+     Motion owns the mirror of the descriptor heaps' contents (`descriptor_mirror.cpp`). In diagnostic
+     sessions Ray Tracing asks it for the source view handles at a mesh dispatch and replay through
+     `ff7r::links::MeshViews`. This uses the combined add-on's direct link and adds no second mirror.
      Ray Tracing's log lines and settings go through its `ff7r::Part`, its own section and prefix kept
      (`[FF7RebirthRayTracing]`, `FF7 Rebirth Ray Tracing: `) as its installed ini and `tools/session_summary.py`
      have them, and its keys through the shared `KeyPressed`; `Part` reads strings of up to 2047 characters (the

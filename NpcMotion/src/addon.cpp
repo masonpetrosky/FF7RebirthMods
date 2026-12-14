@@ -54,6 +54,19 @@
 
 using namespace reshade::api;
 
+extern "C" __declspec(dllexport) void FF7NM_MeshViews(void* api_device, unsigned long long table, unsigned count,
+                                                      unsigned long long* views) {
+  auto* dev = static_cast<device*>(api_device);
+  auto* mirror = dev->get_private_data<npcmotion::DescriptorMirror>();
+  if (!mirror || !table) return;
+  descriptor_heap heap{};
+  uint32_t offset = 0;
+  dev->get_descriptor_heap_offset(descriptor_table{table}, 0, 0, &heap, &offset);
+  if (!heap.handle) return;
+  for (unsigned i = 0; i < count && i <= UINT32_MAX - offset; ++i) views[i] = mirror->View(heap, offset + i).handle;
+}
+static_assert(std::is_same_v<decltype(&FF7NM_MeshViews), ff7r::links::MeshViewsFn>);
+
 // The camera cuts' calls for Ray Tracing (dlss_probe.cpp; common/links.hpp).
 extern "C" unsigned long long FF7NM_CameraCuts();
 extern "C" bool FF7NM_InCameraCut();
@@ -1385,6 +1398,7 @@ void Link() {
   ff7r::links::CameraCuts().fn = &FF7NM_CameraCuts;
   ff7r::links::InCameraCut().fn = &FF7NM_InCameraCut;
   ff7r::links::TestCut().fn = &FF7NM_TestCut;
+  ff7r::links::MeshViews().fn = &FF7NM_MeshViews;
   ff7r::links::RayReconstructionRuns().fn = &FF7NM_RayReconstructionRuns;
   ff7r::links::RayReconstructionWhyNot().fn = &FF7NM_RayReconstructionWhyNot;
 }

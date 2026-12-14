@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "gpu.hpp"
+#include "mesh_views.hpp"
 
 namespace {
 
@@ -96,7 +97,7 @@ enum class Probe { kNormal, kRejected, kMissingPositions, kTiles, kHole };
 // over the single-row limit. The smaller one selects another element and writes a different soup range.
 bool MixedDecodes(Gpu& gpu, ID3D12DescriptorHeap* heap, const ff7rt::survey::GameBindings& game, ID3D12Resource* survey,
                   const Expected& expected, bool split, bool stale, std::vector<uint8_t>& reference,
-                  Probe probe = Probe::kNormal) {
+                  Probe probe = Probe::kNormal, bool inspect = false) {
   const bool reject = probe == Probe::kRejected;
   const bool hole = probe == Probe::kHole;
   const bool missing = probe == Probe::kMissingPositions;
@@ -111,7 +112,8 @@ bool MixedDecodes(Gpu& gpu, ID3D12DescriptorHeap* heap, const ff7rt::survey::Gam
   std::vector<uint32_t> words(stage / 4 + 3 * (triangles[0] + std::min(triangles[1], kUvTile)));
   std::vector<uint8_t> requests(kRequestBytes * kMaxRequests);
   Outputs out;
-  out.split_decode = split;
+  out.split_decode = split && !inspect;  // inspection alone must force the independent passes
+  out.inspect_views = inspect;
   out.residency_offset = kRejections;
   out.residency_bytes = kRejectionBytes;
   for (uint32_t i = 0; i < kMaxRequests; ++i) {
@@ -189,6 +191,13 @@ bool MixedDecodes(Gpu& gpu, ID3D12DescriptorHeap* heap, const ff7rt::survey::Gam
     }
     for (uint32_t i = 0; i < kMaxRequests; ++i) {
       const bool matched = i == 0 || i == 31;
+      // Kalm base meshlet zero, read independently from the packed triangles and unique indices.
+      const auto& v = result.vertices[i];
+      if (inspect && pass == 0 && matched && (i == 0 || !(reject || missing || stale || hole))) {
+        ok &= ~v.inverted_first == (i ? 37679u : 25757u);
+        ok &= v.first_end == (i ? 37743u : 25829u) && v.end == v.first_end;
+        ok &= v.first_hash == (i ? (copies == 1 ? 4284134256u : 2118235196u) : 1465554381u);
+      } else ok &= !v.inverted_first && !v.first_end && !v.end && !v.first_hash;
       const bool refused = reject && i == 31;
       const bool ran = matched && !refused && pass == 0;
       const uint32_t element = i == 0 ? 0 : 1;
@@ -206,6 +215,10 @@ bool MixedDecodes(Gpu& gpu, ID3D12DescriptorHeap* heap, const ff7rt::survey::Gam
       const auto data = gpu.Read(target, total * stride);
       if (!split) {
         reference.insert(reference.end(), data.begin(), data.end());
+      } else if (inspect && target == uv && pass == 0) {
+        const auto end = data.begin() + (reject || hole ? triangles[0] : total) * stride;
+        ok &= std::all_of(data.begin(), end, [](uint8_t x) { return x == 0; });
+        compared += data.size();
       } else {
         ok &= compared + data.size() <= reference.size() &&
               std::equal(data.begin(), data.end(), reference.begin() + compared);
@@ -563,11 +576,42 @@ int main(int argc, char** argv) {
     std::printf("%-8s work %u, scanned %u, groups referenced %zu, requests %u: %s\n", k.name, first.work_count,
                 first.scanned, expected.elements.size(), request_count, wrong == 0 ? "ok" : "WRONG");
     if (k.kind == PassKind::kBase) {
+      // Track a descriptor replacement, buffer address reuse, expiration between submit and
+      // readback, a short view and byte offsets. A recycled handle must not revive the old view.
+      ff7rt::mesh_views::Registry registry;
+      ff7rt::mesh_views::Trace trace;
+      ff7rt::mesh_views::Handles handles{};
+      handles[0] = 10;
+      handles[ff7rt::mesh_views::kCount] = 20;
+      registry.Create(123, 4096);
+      registry.Create(456, 2048, 0x100000000ull, true);
+      registry.Bind(10, 123, DXGI_FORMAT_R32_FLOAT, 16, 1200);
+      registry.Bind(20, 456, DXGI_FORMAT_R16G16_FLOAT, 48, UINT64_MAX);
+      registry.Read(handles, trace.draw);
+      check(trace.draw[ff7rt::mesh_views::kCount].sparse &&
+                trace.draw[ff7rt::mesh_views::kCount].address == 0x100000000ull,
+            "sparse backing");
+      check(trace.draw[ff7rt::mesh_views::kCount].Elements(DXGI_FORMAT_R16G16_FLOAT) == 500, "remaining view bytes");
+      registry.Destroy(456);
+      registry.Create(456, 4096);
+      registry.Read(handles, trace.replay);
+      registry.Submit(trace);
+      check(!trace.live_at_submit[ff7rt::mesh_views::kCount], "buffer address reused without rebinding");
+      registry.Bind(20, 456, DXGI_FORMAT_R16G16_FLOAT, 0, 396);
+      registry.Read(handles, trace.replay);
+      registry.Submit(trace);
+      registry.Destroy(456);
+      const auto report = registry.Describe(trace, 0, {~0u, 100, 100, 42}, 300);
+      check(report.find("changed from") != std::string::npos &&
+                report.find("live 1/0 vertices 99 short") != std::string::npos &&
+                report.find("live 1/1 vertices 100") != std::string::npos,
+            "view lifetime and extent");
       bool mixed = true;
       for (bool stale : {false, true}) {
         std::vector<uint8_t> reference;
         mixed &= MixedDecodes(gpu, heap, game, survey, expected, false, stale, reference);
         mixed &= MixedDecodes(gpu, heap, game, survey, expected, true, stale, reference);
+        mixed &= MixedDecodes(gpu, heap, game, survey, expected, true, stale, reference, Probe::kNormal, true);
         const View* uv = by_slot.at({first_array + arrays + 1, 1});
         check(uv->type == "f16x2" && ReplaceUvs(gpu, heap, game, survey, expected, *uv, buffers.at(uv->path),
                                                 buffer_bytes.at(uv->path), stale, reference),
@@ -599,6 +643,10 @@ int main(int argc, char** argv) {
       check(MixedDecodes(gpu, heap, game, survey, expected, false, false, rejected, Probe::kRejected) &&
                 MixedDecodes(gpu, heap, game, survey, expected, true, false, rejected, Probe::kRejected),
             "residency rejection, untouched output and replay");
+      check(MixedDecodes(gpu, heap, game, survey, expected, true, false, tiles, Probe::kTiles, true) &&
+                MixedDecodes(gpu, heap, game, survey, expected, true, false, rejected, Probe::kRejected, true) &&
+                MixedDecodes(gpu, heap, game, survey, expected, true, false, hole, Probe::kHole, true),
+            "without UV reads, first tile ranges, tail, rejected and missing runs");
       check(mixed, "mixed decode requests");
       std::printf(
           "32 requests, two matches, one over 65535 entries, replay skipped, split bytes match including stale: %s\n",

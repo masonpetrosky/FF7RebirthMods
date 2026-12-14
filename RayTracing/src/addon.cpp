@@ -1867,6 +1867,8 @@ void Initialize() {
   g_settings.character_rebuild_frames =
       static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"CharacterRebuildFrames", 64), 1, 100000));
   g_gpu_crash_report = g_part.ReadIniInt(L"GpuCrashReport", 0) != 0;
+  g_inspect_views = g_part.ReadIniInt(L"InspectMeshViews", 0) != 0;
+  g_settings.inspect_views = g_inspect_views ? &g_mesh_registry : nullptr;
   // The hybrid mode's switches: no key by default, as in the path-traced mode they change nothing seen (stage 8).
   g_sun_key = std::clamp(g_part.ReadIniInt(L"SunShadowsKey", 0), 0, 255);
   g_ao_key = std::clamp(g_part.ReadIniInt(L"RtAoKey", 0), 0, 255);
@@ -2058,6 +2060,26 @@ std::string SessionOffWhy() {
   return {};
 }
 
+// Only query GPU addresses at creation. A descriptor can outlive its original resource.
+void MeshBufferCreated(device* dev, const resource_desc& desc, const subresource_data*, resource_usage, resource r) {
+  if (desc.type != resource_type::buffer || !r.handle || dev->get_api() != device_api::d3d12) return;
+  const uint64_t address = reinterpret_cast<ID3D12Resource*>(r.handle)->GetGPUVirtualAddress();
+  g_mesh_registry.Create(r.handle, desc.buffer.size, address,
+                         (desc.flags & resource_flags::sparse_binding) != resource_flags::none);
+}
+void MeshBufferDestroyed(device*, resource r) {
+  g_mesh_registry.Destroy(r.handle);
+}
+void MeshViewCreated(device*, resource r, resource_usage, const resource_view_desc& desc, resource_view view) {
+  if (desc.type == resource_view_type::buffer && view.handle)
+    g_mesh_registry.Bind(view.handle, r.handle, static_cast<uint32_t>(desc.format), desc.buffer.offset,
+                         desc.buffer.size);
+  else g_mesh_registry.Unbind(view.handle);
+}
+void MeshViewDestroyed(device*, resource_view view) {
+  g_mesh_registry.Unbind(view.handle);
+}
+
 void Load(HMODULE) {
   Initialize();
   if (const std::string why = SessionOffWhy(); !why.empty()) {
@@ -2068,6 +2090,13 @@ void Load(HMODULE) {
         "Path tracing stays off this session, the game's lighting in its place (nothing of it runs): " + why + ".");
     reshade::register_event<reshade::addon_event::reshade_overlay>(OnReshadeOverlay);  // (ShowState's label)
     return;
+  }
+  if (g_inspect_views) {
+    g_part.Log(reshade::log::level::warning, "InspectMeshViews active. Environment UVs disabled for diagnostics.");
+    reshade::register_event<reshade::addon_event::init_resource>(MeshBufferCreated);
+    reshade::register_event<reshade::addon_event::destroy_resource>(MeshBufferDestroyed);
+    reshade::register_event<reshade::addon_event::init_resource_view>(MeshViewCreated);
+    reshade::register_event<reshade::addon_event::destroy_resource_view>(MeshViewDestroyed);
   }
   ff7r::Layouts::RegisterEvents();
   reshade::register_event<reshade::addon_event::create_device>(OnCreateDevice);
@@ -2112,6 +2141,12 @@ void Unload() {
   reshade::unregister_event<reshade::addon_event::destroy_device>(OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::init_pipeline_layout>(OnInitPipelineLayout);
   reshade::unregister_event<reshade::addon_event::destroy_pipeline_layout>(OnDestroyPipelineLayout);
+  if (g_inspect_views) {
+    reshade::unregister_event<reshade::addon_event::init_resource>(MeshBufferCreated);
+    reshade::unregister_event<reshade::addon_event::destroy_resource>(MeshBufferDestroyed);
+    reshade::unregister_event<reshade::addon_event::init_resource_view>(MeshViewCreated);
+    reshade::unregister_event<reshade::addon_event::destroy_resource_view>(MeshViewDestroyed);
+  }
   ff7r::Layouts::UnregisterEvents();
 }
 
