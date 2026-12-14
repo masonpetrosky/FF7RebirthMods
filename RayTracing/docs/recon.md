@@ -2472,3 +2472,51 @@ in `src/game_survey.hlsl`. Test one and two sets with distinct UV pairs,
 the last complete vertex, a partial last vertex and invalid indices in
 private memory. Keep unknown layouts out of game UV reads. A normal
 flight still needs a changed mechanism and offline validation.
+
+### UV0 in the combined and split decoders (session 134)
+
+Pipeline classification matches the original mesh shader digest in
+`src/mesh_views.hpp` even when tracing is off. The three base shaders
+above cover all 34 groups in the two session 133 layout traces. The
+two shadow variants with UVs use the unique index directly. In
+`captures/envshaders_f8775`, 8631 takes _159 from _158 and loads _159
+(digest `3647f893c70872e68e8279f4c8f43b0d`). Event 8892 takes _198
+from _197 and loads _198 (`935e35d0c71bb53159635347b5ca48ca`).
+Unrecognized shaders and absent bindings give zero UVs without even
+querying the view. A later recognized pass can rebuild the group.
+Check a new shader's loads before extending the list and update the
+base layout table in `../tools/mesh_transfers.py` at the same time.
+
+GameBindings carries the number of half2 entries per vertex to replay.
+The shader counts complete records before computing the first entry.
+The combined and tiled paths use the same functions, including the
+address calculation used by the private read control. Vertex ranges
+remain in vertices. The private control encodes the **element** number
+so consecutive vertices of a two-set mesh must read consecutive even
+elements. A trace with the shader ID now checks upload coverage and
+write overlap at that shader's stride. Older traces without the ID
+retain the old four-byte assumption.
+
+Rechecked the 288 F2 (including startup) and 162 PT base observations
+in the saved session 133 layout runs. All fit with the corrected
+stride. Of these, 158 used two sets. For the matched 1,080,562-triangle
+batch the exclusive end was 4,074,286 against 4,087,808 complete
+vertices. Every recorded endpoint now has an earlier upload. The
+possible overlaps on other groups remain, including a UV write on
+20b224060c48a847 at 7254 that lay outside the old four-byte bound.
+
+`tests/survey_test.cpp` runs both production decoders on private views.
+Two Kalm meshlets supply the topology for the small tests. Check
+their 369 UVs against CPU-decoded indices with one and two sets,
+a nonzero first element, distinct UV1, short views, an incomplete
+vertex, an unknown shader with uninitialized descriptors and an
+invalid index that would wrap when doubled. The large case uses
+the Chapter 12 stream lengths, synthetic meshlets and six indices
+including 515932 and both final valid vertices. The 32-request batch
+puts 1,080,562 triangles in request 31. Check the 3,241,686 positions
+and UV0 values through the last partial tile against the CPU, and
+compare both paths byte for byte. This uses committed allocations.
+It does not reproduce streaming, sparse mapping or the original
+hang. Both paths passed. All 36 tests passed under GPU validation,
+then survey, decode and shadow_group passed again on their own.
+No installed changes or game sessions in this step.

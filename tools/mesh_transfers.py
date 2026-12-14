@@ -131,12 +131,16 @@ def paired(positions, uvs) -> tuple[int, int, int]:
     return counts[0], counts[1], counts[2]
 
 
+def mesh_shader(rest: str) -> str:
+    shader = re.search(r" shader ([a-f0-9]{32}) trace ", rest)
+    return shader[1] if shader else "unrecorded"
+
+
 def layouts(rows, streams, submissions, target, details):
     groups: dict[tuple[str, int, int, str], list[tuple[str, int, set[int]]]] = defaultdict(list)
     for key, frame, _, _, rest in rows:
         views, low, high, end, _, draw, _, _ = observation(rest, frame, submissions)
-        shader = re.search(r" shader ([a-f0-9]{32}) trace ", rest)
-        digest = shader[1] if shader else "unrecorded"
+        digest = mesh_shader(rest)
         groups[key, int(views[0][1]), int(views[1][1]), digest].append((frame, draw, {low, high - 1, end - 1}))
     for (key, pos, uv, digest), seen in sorted(groups.items()):
         pu, uu = uploads(streams[pos], submissions), uploads(streams[uv], submissions)
@@ -179,6 +183,10 @@ def inspect(folder: Path, text: str, fingerprint: str, after: str = "") -> bool:
     details = []
     for key, frame, element, stored, rest in rows:
         views, low, high, end, recording, draw, replay, submit = observation(rest, frame, submissions)
+        # Traces before shader recording measured only the original single-pair gather.
+        digest = mesh_shader(rest)
+        if digest != "unrecorded" and digest not in UV_BYTES:
+            raise ValueError(f"Unverified base mesh UV layout at {frame}: {digest}")
         for label, gen, capacity in views:
             generation = int(gen)
             history = streams.get(generation, [])
@@ -186,7 +194,7 @@ def inspect(folder: Path, text: str, fingerprint: str, after: str = "") -> bool:
                 raise ValueError(f"No matching allocation for {label} generation {gen} at {frame}")
             if key == fingerprint:
                 targets[label].add(generation)
-            stride = 12 if label == "pos" else 4
+            stride = 12 if label == "pos" else UV_BYTES.get(digest, 4)
             limit = end * stride
             # Only these vertices are known to have been read. Check prior submissions,
             # without assuming they finished or that every byte inside the bounds was needed.

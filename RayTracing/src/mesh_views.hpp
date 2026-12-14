@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -61,19 +62,35 @@ struct Window {
 };
 static_assert(sizeof(Window) == 48);
 
+inline std::string ShaderId(const std::array<uint64_t, 2>& mesh_digest) {
+  // Same byte order as the 16-byte digest after DXBC in a saved shader.
+  const auto* bytes = reinterpret_cast<const unsigned char*>(mesh_digest.data());
+  constexpr char digits[] = "0123456789abcdef";
+  std::string result;
+  for (size_t i = 0; i < 16; ++i) {
+    result += digits[bytes[i] >> 4];
+    result += digits[bytes[i] & 15];
+  }
+  return result;
+}
+
+// Reflected half2 views do not say how many pairs make a vertex. Only use layouts verified
+// from the mesh shader's loads (docs/recon.md, sessions 133-134). Zero disables UV access.
+constexpr uint32_t UvSets(PassKind pass, std::string_view shader) {
+  if (pass == PassKind::kBase) {
+    if (shader == "d90173eec359f8697a78aa9eda16aa4a") return 2;  // 11682
+    if (shader == "1ba4e94389b0a05a5cb63efe88262ba4" || shader == "02fee41a3fe1dd139a7688e274a1609b")
+      return 1;  // 11450, 11650
+  }
+  if (pass == PassKind::kShadowMesh &&
+      (shader == "3647f893c70872e68e8279f4c8f43b0d" || shader == "935e35d0c71bb53159635347b5ca48ca"))
+    return 1;  // 8631, 8892
+  return 0;
+}
+
 struct Trace {
   std::array<uint64_t, 2> mesh_digest{};
-  std::string Shader() const {
-    // Same byte order as the 16-byte digest after DXBC in a saved shader.
-    const auto* bytes = reinterpret_cast<const unsigned char*>(mesh_digest.data());
-    constexpr char digits[] = "0123456789abcdef";
-    std::string result;
-    for (size_t i = 0; i < 16; ++i) {
-      result += digits[bytes[i] >> 4];
-      result += digits[bytes[i] & 15];
-    }
-    return result;
-  }
+  uint32_t uv_sets = 0;
   uint64_t recording = 0, draw_stamp = 0, replay_stamp = 0;
   Snapshot draw{}, replay{};
   std::array<bool, 2 * kCount> live_at_submit{};
@@ -181,8 +198,8 @@ class Registry {
     return "tile [" + std::to_string(v.first_end ? ~v.inverted_first : 0) + "," + std::to_string(v.first_end) +
            ") hash " + std::to_string(v.first_hash) + " end " + std::to_string(v.end) + " GPU floats " +
            std::to_string(floats) + " pos " + describe(element, DXGI_FORMAT_R32_FLOAT, 3) + " uv " +
-           describe(element + kCount, DXGI_FORMAT_R16G16_FLOAT, 1) +
-           (t.recording ? " shader " + t.Shader() + " trace " + std::to_string(t.recording) + "/" +
+           (t.uv_sets ? describe(element + kCount, DXGI_FORMAT_R16G16_FLOAT, t.uv_sets) : "unknown layout or unbound") +
+           (t.recording ? " shader " + ShaderId(t.mesh_digest) + " trace " + std::to_string(t.recording) + "/" +
                               std::to_string(t.draw_stamp) + "/" + std::to_string(t.replay_stamp)
                         : "");
   }

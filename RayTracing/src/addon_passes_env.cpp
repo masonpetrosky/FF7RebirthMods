@@ -74,6 +74,7 @@ static void SnapshotViews(device* dev, CommandListData& data, capture::ListWork:
     base.views = std::make_shared<mesh_views::Trace>();
     // Replay can run under a different pipeline. The layout belongs to the original draw.
     base.views->mesh_digest = data.current.mesh_digest;
+    base.views->uv_sets = base.game.uv_sets;
   }
   const auto lookup = ff7r::links::MeshViews().fn;
   if (!lookup || !base.views) return;
@@ -83,7 +84,7 @@ static void SnapshotViews(device* dev, CommandListData& data, capture::ListWork:
   // Last two tables are the scalar position stream and UV0 for both kinds of mesh pass.
   mesh_views::Handles views{};
   lookup(dev, base.game.tables[count - 2].ptr, mesh_views::kCount, views.data());
-  if (base.game.texcoords)
+  if (base.game.uv_sets)
     lookup(dev, base.game.tables[count - 1].ptr, mesh_views::kCount, views.data() + mesh_views::kCount);
   g_mesh_registry.Read(views, replay ? base.views->replay : base.views->draw,
                        g_trace_transfers ? &data.transfers : nullptr, base.views.get());
@@ -146,6 +147,7 @@ void AtBaseDispatch(command_list* cmd_list, CommandListData& data) {
       depth.view_frame = data.view_frame;
     }
   }
+  game.uv_sets = data.current.uv_sets;
   KeepMesh(dev, data, game, heap, depth);
 }
 
@@ -160,12 +162,12 @@ void AtShadowMeshDispatch(command_list* cmd_list, CommandListData& data) {
   ff7rt::survey::GameBindings game;
   ID3D12DescriptorHeap* heap = nullptr;
   std::string why;
+  game.uv_sets = data.current.texcoords ? data.current.uv_sets : 0;
   if (!MakeBindings(dev, *layouts, data.graphics, ff7rt::PassKind::kShadowMesh, shader_stage::mesh, &game, &heap, &why,
                     data.current.groups_register)) {
     NoteSkip(g_skipped_bindings, why);
     return;
   }
-  game.texcoords = game.texcoords && data.current.texcoords;
   KeepMesh(dev, data, game, heap, ff7rt::capture::DepthInfo{});
 }
 

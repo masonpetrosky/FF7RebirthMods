@@ -19,6 +19,7 @@
 #include <map>
 #include <set>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -92,7 +93,10 @@ constexpr uint32_t kRejections = 8 * ff7rt::survey::kRecordStride;
 constexpr uint32_t kRejectionBytes = ff7rt::survey::kMaxRequests * 4;
 constexpr uint32_t kRejectedTicket = 1337;
 constexpr uint32_t kFirstTriangles = 61, kSecondTriangles = 62;
-enum class Probe { kNormal, kRejected, kMissingPositions, kTiles, kHole };
+// The matched Chapter 12 batch spans nine UV tiles. Factor it into equal synthetic meshlets.
+constexpr uint32_t kFlightTriangles = 1080562, kFlightMeshlet = 79;
+static_assert(kFlightTriangles % kFlightMeshlet == 0 && kFlightTriangles / kFlightMeshlet <= 65536);
+enum class Probe { kNormal, kRejected, kMissingPositions, kTiles, kHole, kFlight };
 // Two Kalm meshlets in a full mixed batch. The larger request puts its only run at the very last entry,
 // over the single-row limit. The smaller one selects another element and writes a different soup range.
 bool MixedDecodes(Gpu& gpu, ID3D12DescriptorHeap* heap, const ff7rt::survey::GameBindings& game, ID3D12Resource* survey,
@@ -103,9 +107,11 @@ bool MixedDecodes(Gpu& gpu, ID3D12DescriptorHeap* heap, const ff7rt::survey::Gam
   const bool missing = probe == Probe::kMissingPositions;
   using namespace ff7rt::survey;
   constexpr uint32_t large = 65536;
-  const uint32_t copies = probe == Probe::kTiles ? kUvTile / kSecondTriangles + 1 : 1;
-  const uint32_t triangles[] = {kFirstTriangles,
-                                copies * kSecondTriangles + (stale ? 1u : 0u)};  // meshlet 0 of elements 0 and 1
+  const uint32_t per_meshlet = probe == Probe::kFlight ? kFlightMeshlet : kSecondTriangles;
+  const uint32_t copies = probe == Probe::kFlight  ? kFlightTriangles / per_meshlet
+                          : probe == Probe::kTiles ? kUvTile / per_meshlet + 1
+                                                   : 1;
+  const uint32_t triangles[] = {kFirstTriangles, copies * per_meshlet + (stale ? 1u : 0u)};
   const uint32_t total = triangles[0] + triangles[1];
   constexpr uint32_t entries = 256, offsets = entries + large * 8;
   constexpr uint32_t stage = offsets + large * 4;
@@ -140,7 +146,7 @@ bool MixedDecodes(Gpu& gpu, ID3D12DescriptorHeap* heap, const ff7rt::survey::Gam
       const uint32_t count = e == 0 ? 1 : copies;
       words[r.runs / 4] = hole && e == 1 ? 0 : count;
       words[r.runs / 4 + 1] = r.entry_count - count;
-      for (uint32_t j = 0; j < count; ++j) words[offsets / 4 + r.entry_count - count + j] = j * kSecondTriangles;
+      for (uint32_t j = 0; j < count; ++j) words[offsets / 4 + r.entry_count - count + j] = j * per_meshlet;
       words[r.mesh_triangles / 4] = triangles[e];
     } else if (i == 9 || i == 21) {
       r.mode = 2;
@@ -247,7 +253,9 @@ bool MixedDecodes(Gpu& gpu, ID3D12DescriptorHeap* heap, const ff7rt::survey::Gam
             }
             const uint32_t index = (x & 4095u) + ((y & 2047u) << 12);
             ok &= (x >> 12) == 2 && (y >> 11) == 6;
-            ok &= first ? index >= 25757 && index < 25829 : index >= 37679 && index < 37743;
+            const uint32_t sets = game.uv_sets;
+            ok &= index % sets == 0;
+            ok &= first ? index / sets >= 25757 && index / sets < 25829 : index / sets >= 37679 && index / sets < 37743;
           }
         } else ok &= std::all_of(data.begin(), end, [](uint8_t x) { return x == 0; });
         compared += data.size();
@@ -274,6 +282,51 @@ bool MixedDecodes(Gpu& gpu, ID3D12DescriptorHeap* heap, const ff7rt::survey::Gam
   out.checkpoint_target->Release();
   for (ID3D12Resource* buffer : {upload, arena, soup, uv}) buffer->Release();
   return ok && (!split || compared == reference.size());
+}
+
+// Preserve the size of the Chapter 12 views and the number of triangles. Synthetic
+// primitives alternate across both parities near the observed endpoints and the view limit.
+// This checks the production reads on committed buffers, not sparse mapping or queue ordering.
+template <typename Bind>
+bool FlightUvs(Gpu& gpu, ID3D12DescriptorHeap* heap, const ff7rt::survey::GameBindings& game, ID3D12Resource* survey,
+               const Expected& expected, uint32_t first_array, Bind bind) {
+  constexpr uint32_t elements = ff7rt::survey::kOwnedUvCount;
+  constexpr uint32_t vertex[] = {173, 515932, 1003755, 4074285, elements / 2 - 2, elements / 2 - 1};
+  const auto uv = [](uint32_t v) { return 0x30002000u | (v & 4095u) | ((v >> 12) << 16); };
+  const auto x = [](uint32_t v) { return 0x3f800000u | v; };
+  std::vector<uint32_t> primitives(kFlightMeshlet);
+  for (uint32_t t = 0; t < kFlightMeshlet; ++t) {
+    const uint32_t a = (t % 2) * 3;
+    primitives[t] = a | ((a + 1) << 10) | ((a + 2) << 20);
+  }
+  bind(first_array + 1, {6, 0, kFlightMeshlet, 0});
+  bind(first_array + 2, std::vector<uint32_t>(std::begin(vertex), std::end(vertex)));
+  bind(first_array + 3, primitives);
+  {
+    std::vector<uint32_t> xyz(12271616), pairs(elements, 0x3c003800u);
+    for (auto v : vertex) {
+      xyz[v * 3] = x(v);
+      pairs[v * 2] = uv(v);
+    }
+    bind(first_array + 4, xyz);
+    bind(first_array + 5, pairs);
+  }
+  std::vector<uint8_t> bytes;
+  if (!MixedDecodes(gpu, heap, game, survey, expected, false, false, bytes, Probe::kFlight) ||
+      !MixedDecodes(gpu, heap, game, survey, expected, true, false, bytes, Probe::kFlight))
+    return false;
+  constexpr size_t total = kFirstTriangles + kFlightTriangles;
+  if (bytes.size() != total * 96) return false;
+  for (size_t t = 0; t < kFlightTriangles; ++t) {
+    for (uint32_t k = 0; k < 3; ++k) {
+      const uint32_t v = vertex[(t % kFlightMeshlet % 2) * 3 + k];
+      const size_t i = (t + kFirstTriangles) * 3 + k;
+      const uint32_t want = uv(v), pos[3] = {x(v), 0, 0};
+      if (memcmp(bytes.data() + i * 12, pos, sizeof(pos)) || memcmp(bytes.data() + total * 36 + 4 * i, &want, 4))
+        return false;
+    }
+  }
+  return true;
 }
 
 // Simulate a stream update after the recorded Size results. Only the second group's UV bytes change.
@@ -381,6 +434,7 @@ int main(int argc, char** argv) {
     // The tables: one region per resource, 64 descriptors for an array (only the dumped groups written).
     ff7rt::survey::GameBindings game;
     game.kind = k.kind;
+    if (k.kind == PassKind::kBase) game.uv_sets = ff7rt::mesh_views::UvSets(k.kind, "1ba4e94389b0a05a5cb63efe88262ba4");
     std::vector<uint32_t> table_start(resource_count);
     for (size_t r = 0; r < resource_count; ++r) {
       table_start[r] = next_descriptor;
@@ -612,6 +666,7 @@ int main(int argc, char** argv) {
       // readback, a short view and byte offsets. A recycled handle must not revive the old view.
       ff7rt::mesh_views::Registry registry;
       ff7rt::mesh_views::Trace trace;
+      trace.uv_sets = game.uv_sets;
       ff7rt::mesh_views::Handles handles{};
       handles[0] = 10;
       handles[ff7rt::mesh_views::kCount] = 20;
@@ -649,6 +704,9 @@ int main(int argc, char** argv) {
       const auto kalm = registry.Describe(trace, 0, {~0u, 700000, 700000, 42}, 2342912);
       check(kalm.find("vertices 780970 uv") != std::string::npos && kalm.ends_with("vertices 786432"),
             "typed descriptor counts calibrated by GPU");
+      trace.uv_sets = 2;
+      check(registry.Describe(trace, 0, {~0u, 700000, 700000, 42}, 2342912).ends_with("vertices 393216 short"),
+            "two pairs per vertex in the live view diagnostic");
       const auto wrong_size = registry.Describe(trace, 0, {~0u, 1, 1, 42}, 12345);
       check(wrong_size.find("GPU size mismatch") != std::string::npos, "unmatched position size");
       auto& uv_view = trace.replay[ff7rt::mesh_views::kCount];
@@ -664,7 +722,8 @@ int main(int argc, char** argv) {
         Recording graphics, copy;
         Trace observation;
         observation.mesh_digest = {0x0123456789abcdefull, 0xffeeddccbbaa9988ull};
-        check(observation.Shader() == "efcdab89674523018899aabbccddeeff", "original mesh shader byte order");
+        check(ShaderId(observation.mesh_digest) == "efcdab89674523018899aabbccddeeff",
+              "original mesh shader byte order");
         streams.Create(1, 2048, 0, true, true, 0x40);
         streams.Create(2, 4096, 0, true, true);
         streams.Create(3, 4096);
@@ -701,6 +760,116 @@ int main(int argc, char** argv) {
                   !next_window.transfers && !next_window.barriers,
               "transfer window boundary");
       }
+      // Recover the two fixture meshlets' indices from CPU bytes, independent of both
+      // production shaders. The last two vertices of each stream occur in these triangles.
+      std::vector<uint32_t> indices;
+      constexpr uint32_t vertices[] = {25829, 37743};
+      for (uint32_t e : {0u, 1u}) {
+        const auto word = [&](uint32_t array, uint32_t index) {
+          const auto& v = *by_slot.at({first_array + array, e});
+          const auto& bytes = buffer_bytes.at(v.path);
+          uint32_t value;
+          const size_t offset = size_t{v.first} * ElementSize(v.type) + 4ull * index;
+          if (offset + 4 > bytes.size()) throw std::out_of_range("fixture meshlet");
+          memcpy(&value, bytes.data() + offset, 4);
+          return value;
+        };
+        const uint32_t unique = word(1, 1), primitives = word(1, 3);
+        const uint32_t triangles = e ? kSecondTriangles : kFirstTriangles;
+        check(word(1, 2) == triangles, "meshlet triangle count");
+        for (uint32_t t = 0; t < triangles; ++t) {
+          const uint32_t packed = word(3, primitives + t);
+          for (uint32_t shift : {0u, 10u, 20u}) indices.push_back(word(2, unique + ((packed >> shift) & 1023u)));
+        }
+      }
+      // Each UV0 identifies its vertex. UV1 and the padding before the view are traps.
+      const auto uv0 = [](uint32_t v) { return 0x34002000u | (v & 4095u) | ((v >> 12) << 16); };
+      const uint32_t resource = first_array + arrays + 1;
+      using ff7rt::mesh_views::UvSets;
+      constexpr auto dual = UvSets(PassKind::kBase, "d90173eec359f8697a78aa9eda16aa4a");
+      static_assert(dual == 2 && UvSets(PassKind::kBase, "02fee41a3fe1dd139a7688e274a1609b") == 1);
+      static_assert(UvSets(PassKind::kShadowMesh, "3647f893c70872e68e8279f4c8f43b0d") == 1 &&
+                    UvSets(PassKind::kShadowMesh, "935e35d0c71bb53159635347b5ca48ca") == 1 &&
+                    UvSets(PassKind::kShadowMesh, "d90173eec359f8697a78aa9eda16aa4a") == 0);
+      check(game.uv_sets == 1, "fixture shader has one UV");
+      std::vector<uint8_t> reference_positions;
+      const auto test_layout = [&](uint32_t sets, uint32_t trim) {
+        auto draw = game;
+        draw.uv_sets = sets;
+        if (sets == 0) {
+          // No initialized UV descriptors. Even a dimension query here must fail GBV.
+          draw.tables[resource].ptr += 2ull * increment;
+        } else {
+          for (uint32_t e : {0u, 1u}) {
+            View view = *by_slot.at({resource, e});
+            view.first = 4;
+            view.count = vertices[e] * sets - trim;
+            view.path = "synthetic_uv_" + std::to_string(e) + "_" + std::to_string(sets);
+            if (!buffers.contains(view.path)) {
+              std::vector<uint32_t> pairs(view.first + vertices[e] * sets, 0x3c003800u);
+              for (uint32_t v = 0; v < vertices[e]; ++v) pairs[view.first + v * sets] = uv0(v);
+              buffers[view.path] = gpu.Upload(pairs);
+            }
+            bind(view);
+          }
+        }
+        std::vector<uint8_t> bytes;
+        if (!MixedDecodes(gpu, heap, draw, survey, expected, false, false, bytes) ||
+            !MixedDecodes(gpu, heap, draw, survey, expected, true, false, bytes))
+          return false;
+        const size_t pos_bytes = indices.size() * 12;
+        if (bytes.size() != indices.size() * 32) return false;
+        if (reference_positions.empty()) reference_positions.assign(bytes.begin(), bytes.begin() + pos_bytes);
+        if (!std::equal(reference_positions.begin(), reference_positions.end(), bytes.begin())) return false;
+        uint32_t boundary[2][2] = {};
+        for (size_t i = 0; i < indices.size(); ++i) {
+          const size_t e = i < 3 * kFirstTriangles ? 0 : 1;
+          const uint32_t v = indices[i];
+          if (v >= vertices[e]) return false;
+          if (v + 2 >= vertices[e]) ++boundary[e][vertices[e] - 1 - v];
+          // Each trim case cuts just the last vertex, including a final UV0 without UV1.
+          const uint32_t want = sets && (!trim || v + 1 < vertices[e]) ? uv0(v) : 0u;
+          if (memcmp(bytes.data() + pos_bytes + 4 * i, &want, 4)) return false;
+        }
+        if (sets == 2 && !trim &&
+            !MixedDecodes(gpu, heap, draw, survey, expected, true, false, bytes, Probe::kNormal, true, true))
+          return false;
+        return boundary[0][0] && boundary[0][1] && boundary[1][0] && boundary[1][1];
+      };
+      check(test_layout(1, 0), "single UV0");
+      check(test_layout(1, 1), "missing last UV0");
+      check(test_layout(dual, 0), "two UV sets, even elements only");
+      check(test_layout(dual, 1), "incomplete last pair of UV sets");
+      check(test_layout(dual, 2), "missing last pair of UV sets");
+      // A large index would wrap to element 2 if doubled before the bounds check.
+      // Give the second group valid positions and UV descriptors but no valid indices.
+      const View& unique = *by_slot.at({first_array + 2, 1});
+      View invalid = unique;
+      invalid.path = "synthetic_invalid_indices";
+      buffers[invalid.path] = gpu.Upload(std::vector<uint32_t>(invalid.first + invalid.count, 0x80000001u));
+      bind(invalid);
+      auto two = game;
+      two.uv_sets = dual;
+      std::vector<uint8_t> overflow;
+      check(MixedDecodes(gpu, heap, two, survey, expected, false, false, overflow, Probe::kMissingPositions) &&
+                MixedDecodes(gpu, heap, two, survey, expected, true, false, overflow, Probe::kMissingPositions),
+            "invalid vertex cannot wrap to valid UV0");
+      bind(unique);
+      const auto synthetic = [&](uint32_t table, const std::vector<uint32_t>& words) {
+        View v = *by_slot.at({table, 1});
+        v.first = 0;
+        v.count = static_cast<uint32_t>(words.size() * 4 / ElementSize(v.type));
+        v.path = "flight_" + std::to_string(table);
+        buffers[v.path] = gpu.Upload(words);
+        bind(v);
+      };
+      check(FlightUvs(gpu, heap, two, survey, expected, first_array, synthetic), "Chapter 12 synthetic dual UVs");
+      for (uint32_t table = first_array + 1; table <= resource; ++table) bind(*by_slot.at({table, 1}));
+      constexpr auto unknown = UvSets(PassKind::kBase, "d90173eec359f8697a78aa9eda16aa4b");
+      static_assert(unknown == 0);
+      check(test_layout(unknown, 0), "unknown shader skips UVs");
+      for (uint32_t e : {0u, 1u}) bind(*by_slot.at({resource, e}));
+
       bool mixed = true;
       for (bool stale : {false, true}) {
         std::vector<uint8_t> reference;

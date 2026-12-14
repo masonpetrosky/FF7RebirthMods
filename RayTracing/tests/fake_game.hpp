@@ -97,6 +97,7 @@ class FakeGame {
       const PassResource* resources = PassResources(k.kind, &count);
       survey::GameBindings& game = bindings[ki];
       game.kind = k.kind;
+      if (k.kind == PassKind::kBase || k.kind == PassKind::kShadowMesh) game.uv_sets = 1;  // single-set fixtures
       uint32_t texture_slots = survey::kElements;
       for (const FakeTexture& t : textures[ki]) texture_slots = std::max(texture_slots, t.slot + 1);
       std::vector<uint32_t> start(count);

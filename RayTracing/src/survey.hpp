@@ -44,7 +44,7 @@ struct GameBindings {
   D3D12_GPU_VIRTUAL_ADDRESS groups = 0;         // b2: base pass MassiveEnvironmentRenderingGroups, masked prepass
                                                 // and shadow mesh passes MassiveEnvironmentCullingGroups (the
                                                 // culling pass's too: the groups' origins)
-  bool texcoords = true;  // base pass and shadow mesh passes: the dispatch binds TexcoordsSRVs (the decode's UVs)
+  uint32_t uv_sets = 0;  // half2 entries per vertex at the original draw. Zero for unknown or unbound.
   D3D12_GPU_VIRTUAL_ADDRESS pixel_globals = 0;  // masked prepass and albedo: the pixel shader's own $Globals
 };
 

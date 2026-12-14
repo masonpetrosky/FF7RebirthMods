@@ -448,7 +448,7 @@ bool MakeBindings(device* dev, const ff7r::Layouts& layouts, const Bound& bound,
       // An optional one (the shadow mesh passes' texture coordinates): the previous table stands in, never read.
       if (resources[i].optional && i > 0) {
         game->tables[i] = game->tables[i - 1];
-        game->texcoords = false;
+        game->uv_sets = 0;
         continue;
       }
       *why = std::string(resources[i].name) + " is in no bound table (" + layouts.Describe(bound.layout) + ")";

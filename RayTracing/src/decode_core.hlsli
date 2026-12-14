@@ -190,9 +190,10 @@ void DecodeEntry(DecodeSizes s, uint e, uint thread, uint step = kTogether) {
       StoreTriangle(slot, p[0], p[1], p[2]);
     }
     if (step == kTogether) {
-      uint3 uv;
-      [unroll] for (uint k = 0; k < 3; ++k)
-        uv[k] = vertices[k] < s.texcoord_count ? LoadTexcoord(vertices[k]) : 0u;
+      uint3 uv = 0;
+      [unroll] for (uint k = 0; k < 3; ++k) {
+        [branch] if (vertices[k] < s.texcoord_count) uv[k] = LoadTexcoord(vertices[k]);
+      }
       StoreTriangleUvs(slot, uv);
     }
   }

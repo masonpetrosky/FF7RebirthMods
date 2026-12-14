@@ -158,7 +158,7 @@ int main(int argc, char** argv) {
   {
     Phase a;
     if (!Open(gpu, game, check, argv[2], argv[3], &a)) return 1;
-    game.bindings[kS].texcoords = true;
+    game.bindings[kS].uv_sets = 1;
     game.bindings[kS].groups = zero_groups->GetGPUVirtualAddress();
     if (a.frames->RunUntil([&]() { return a.manager.Ready(kGroup); }, 300, "A: the group built")) {
       std::printf("A: built after %d frames\n", a.frames->frame);
@@ -182,7 +182,7 @@ int main(int argc, char** argv) {
   {
     Phase b;
     if (!Open(gpu, game, check, argv[2], argv[3], &b)) return 1;
-    game.bindings[kS].texcoords = false;
+    game.bindings[kS].uv_sets = 0;
     const bool built = b.frames->RunUntil([&]() { return b.manager.Ready(kGroup); }, 400, "B: the group built UV-less");
     // Its decode waited StuckFrames (40) in its stage before the shadow pass without UVs was offered it.
     check(!built || b.frames->frame > 40, "B: built after " + std::to_string(b.frames->frame) +
@@ -222,7 +222,7 @@ int main(int argc, char** argv) {
       check(b.uv_less == 1, "B: the log counts " + std::to_string(b.uv_less) + " UV-less groups in use, not 1");
       ff7rt::capture::Manager::GroupView before;
       b.manager.GroupOf(kGroup, &before);
-      game.bindings[kS].texcoords = true;
+      game.bindings[kS].uv_sets = 1;
       const bool rebuilt = b.frames->RunUntil(
           [&]() {
             ff7rt::capture::Manager::GroupView now;
@@ -245,7 +245,7 @@ int main(int argc, char** argv) {
         check(b.uv_less == 0, "B: the log still counts " + std::to_string(b.uv_less) + " UV-less groups in use");
       }
     }
-    game.bindings[kS].texcoords = true;
+    game.bindings[kS].uv_sets = 1;
   }
 
   // D. The game fills a frame's shadow batches' work list and counts anew before each batch, all into the same
@@ -274,7 +274,7 @@ int main(int argc, char** argv) {
       for (const bool replay : {false, true}) {
         Phase d;
         if (!Open(gpu, game, check, argv[2], argv[3], &d)) return 1;
-        game.bindings[kS].texcoords = true;
+        game.bindings[kS].uv_sets = 1;
         d.frames->replay = replay;
         d.frames->fills = [&](ID3D12GraphicsCommandList* list) { fill(list, own, true); };
         d.frames->next_fills = [&](ID3D12GraphicsCommandList* list) { fill(list, zeros, false); };

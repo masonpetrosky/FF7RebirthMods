@@ -403,7 +403,7 @@ void Record(ID3D12GraphicsCommandList* list, const GameBindings& game, const Out
                                   out.list_capacity,
                                   out.soup != 0 ? out.soup_triangles : 0,
                                   copies ? out.copies_bytes : 0,
-                                  game.texcoords ? 1u : 0u,
+                                  game.uv_sets,
                                   0,
                                   0,
                                   out.residency_offset,

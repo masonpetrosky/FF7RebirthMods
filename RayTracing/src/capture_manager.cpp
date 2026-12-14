@@ -937,11 +937,11 @@ bool Manager::Impl::RecordKept(ID3D12GraphicsCommandList* list, ListWork* work, 
     if (timing == kNoWord) timing = BeginTiming(list);
     Slot& s = slots_[slot];
     s.kind = base.game.kind;
-    s.texcoords = base.game.texcoords;
+    s.texcoords = base.game.uv_sets != 0;
     uint8_t* requests = upload_bytes_ + size_t{slot} * kRequestRegion;
     survey::Outputs out;
     // Only at close can we change heaps without invalidating live graphics tables.
-    s.owned_uv = out.owned_uv = settings_.owned_uv && !early && base.game.texcoords;
+    s.owned_uv = out.owned_uv = settings_.owned_uv && !early && s.texcoords;
     out.inspect_views = settings_.inspect_views != nullptr || settings_.owned_uv;
     out.split_decode = gpu_crash::MarkersOn() || out.inspect_views;
     if (out.inspect_views) s.views = base.views;
@@ -960,11 +960,11 @@ bool Manager::Impl::RecordKept(ID3D12GraphicsCommandList* list, ListWork* work, 
       // UV-less (built again when a pass with them finds it in use).
       if (base.game.kind == PassKind::kShadowMesh) {
         if (frame_ - n.since < kShadowAfterFrames) continue;
-        if (r->mode == 2 && !base.game.texcoords) {
-          if (frame_ - n.since < settings_.stuck_frames) continue;
-          n.uv_less = true;
-        }
+        if (r->mode == 2 && !s.texcoords && frame_ - n.since < settings_.stuck_frames) continue;
       }
+      // An unchecked completion may have come from a UV-less dispatch. The winning record
+      // overrides this conservative fallback when it arrives first.
+      if (r->mode == 2 && !s.texcoords) n.uv_less = true;
       // A size goes in only with the read of its triangle counts (read in the same list, after it).
       if (r->mode == 1 &&
           !AddBulk(slot, Bulk::What::kTriangles, fp, n.serial, {n.mesh_triangles.offset, 4 * r->mesh_count}))
@@ -1014,7 +1014,7 @@ bool Manager::Impl::RecordKept(ID3D12GraphicsCommandList* list, ListWork* work, 
     if (gpu_crash::MarkersOn()) {
       char item[240];
       snprintf(item, sizeof(item), " [%zu %s%s slot %u heap %p tables %llx %llx %llx b0 %llx b2 %llx]", b,
-               base.game.kind == PassKind::kShadowMesh ? "shadow" : "base", base.game.texcoords ? " uv" : "", slot,
+               base.game.kind == PassKind::kShadowMesh ? "shadow" : "base", s.texcoords ? " uv" : "", slot,
                static_cast<void*>(base.heap), static_cast<unsigned long long>(base.game.tables[0].ptr),
                static_cast<unsigned long long>(base.game.tables[1].ptr),
                static_cast<unsigned long long>(base.game.tables[2].ptr),

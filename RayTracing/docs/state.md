@@ -65,10 +65,11 @@ played: `..\..\Backups\FF7Rebirth\install-log.txt`.
   With `--owned-uv`, F2 and PT verified all 3,241,686 reads for the same
   1,080,562 triangles in full batches. Normal play still reads game UVs.
   Session 133 found no intervening transfer or transition on that group.
-  Its shader reads UV0 at 2v. We read v. Correct the stride and vertex
-  bounds for both decode paths and test both layouts offline before
-  attempting a game UV read. See "Two UV sets" in `docs/recon.md`.
-  The cause of the hang remains open. No unchanged flight retries.
+  Session 134 corrected UV0 indexing (2v for this shader) and bounds
+  for both decoders in source. Installed build still reads v. Next
+  verify the new stride with `--owned-uv` in F2 and PT before testing
+  game UVs. See "UV0 in the combined and split decoders" in
+  `docs/recon.md`. The cause of the hang remains open.
 - **Cliffs above the river** lose much of their shadow contrast in two views. Switching reflections alone
   explains little in the view after the flight. Measure incoming light in the deep gaps before adjusting
   the sun or sky.

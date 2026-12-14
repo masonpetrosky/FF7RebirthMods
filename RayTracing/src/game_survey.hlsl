@@ -18,7 +18,7 @@
 // the end; stage 4). At the environment's shadow depth mesh passes (KIND_SHADOW_MESH) the base pass's survey and decode
 // run as they are, but for the batch (from entry 0; an entry's group its element as it is), the counts' place
 // ($Globals +432) and the groups' origins (MassiveEnvironmentCullingGroups +4096); the texture coordinates are read
-// only when `texcoords` says the dispatch binds them (else the UVs are zero).
+// only when the dispatch has a verified UV layout (else the UVs are zero).
 // A status word is done for a request when it holds that request's ticket (+60 in the request; never 0), so the CPU can
 // give a word to a new request, with a new ticket, without clearing it first.
 // Reads through the game's descriptors are bounds-checked by the views; our own buffers are root descriptors, so
@@ -131,7 +131,7 @@ StructuredBuffer<Meshlet> MeshletsSRVs[] : register(t0, space3);
 Buffer<uint> UniqueVertexIndicesSRVs[] : register(t0, space4);
 Buffer<uint> PrimitiveIndicesSRVs[] : register(t0, space5);
 Buffer<float> PositionsSRVs[] : register(t0, space6);
-Buffer<float2> TexcoordsSRVs[] : register(t0, space7);  // read only when `texcoords` (the variant binds them)
+Buffer<float2> TexcoordsSRVs[] : register(t0, space7);  // only in variants with a known UV layout
 cbuffer Globals : register(b0, space0) {
   float4 MassiveEnvironmentOrigin;  // +0
   uint4 GlobalsPadding[26];         // MeshShaderUtilsShadowParams at +16, ...
@@ -151,7 +151,7 @@ StructuredBuffer<Meshlet> MeshletsSRVs[] : register(t0, space3);
 Buffer<uint> UniqueVertexIndicesSRVs[] : register(t0, space4);
 Buffer<uint> PrimitiveIndicesSRVs[] : register(t0, space5);
 Buffer<float> PositionsSRVs[] : register(t0, space6);
-Buffer<float2> TexcoordsSRVs[] : register(t0, space7);  // R16G16_FLOAT, one per vertex: read by the decode alone
+Buffer<float2> TexcoordsSRVs[] : register(t0, space7);  // R16G16_FLOAT, one or two pairs per vertex
 cbuffer Globals : register(b0, space0) {
   float4 MassiveEnvironmentOrigin;  // +0
   uint4 GlobalsPadding[24];
@@ -174,7 +174,7 @@ cbuffer Ours : register(b0, space99) {
   uint list_capacity;   // most work entries scanned
   uint soup_total;      // base pass: the soup buffer's size in triangles: every write is checked against it
   uint copies_bytes;    // base pass decode: our copies' size (Copies): every read is checked against it
-  uint texcoords;       // base pass and shadow mesh decode: 1 when the dispatch binds TexcoordsSRVs
+  uint uv_sets;         // half2 entries per vertex in this draw, zero when unavailable
   uint decode_request;  // zero-based slot in the mixed batch
   uint groups_x;        // groups per row of this request's decode dispatch
   uint residency_offset, residency_bytes, watch_count;
@@ -543,9 +543,19 @@ uint3 LoadPosition(uint vertex) {
   return uint3(asuint(PositionsSRVs[e][vertex * 3]), asuint(PositionsSRVs[e][vertex * 3 + 1]),
                asuint(PositionsSRVs[e][vertex * 3 + 2]));
 }
+// The view counts half2 entries. Check the vertex against complete records before
+// forming the address of UV0, even when just the first pair of the last record fits.
+bool HasUvs() { return uv_sets == 1 || uv_sets == 2; }
+uint UvVertices(uint elements) { return uv_sets == 2 ? elements >> 1 : elements; }
+uint Uv0Index(uint vertex) { return vertex * uv_sets; }
+uint UvVertexCount(uint element) {
+  uint elements;
+  TexcoordsSRVs[NonUniformResourceIndex(element)].GetDimensions(elements);
+  return UvVertices(elements);
+}
 uint LoadTexcoord(uint vertex) {
   // The view converts the game's halves to floats; converting back gives the same bits (a NaN stays a NaN).
-  const float2 uv = TexcoordsSRVs[NonUniformResourceIndex(s_element)][vertex];
+  const float2 uv = TexcoordsSRVs[NonUniformResourceIndex(s_element)][Uv0Index(vertex)];
   return f32tof16(uv.x) | (f32tof16(uv.y) << 16);
 }
 uint2 LoadEntry(uint entry) { return Arena.Load2(s_entries + entry * 8); }
@@ -631,7 +641,7 @@ uint SetUpRequest(uint r, uint mode, out DecodeSizes s, bool placed = false) {
   s.mesh_count = rest.z;
   s.soup_triangles = rest.y;
   s.texcoord_count = 0;  // none bound: the decode stores zero UVs
-  if (placed && DECODE_STEP == kTogether && texcoords != 0) TexcoordsSRVs[NonUniformResourceIndex(element)].GetDimensions(s.texcoord_count);
+  [branch] if (placed && DECODE_STEP == kTogether && HasUvs()) s.texcoord_count = UvVertexCount(element);
   return 1;
 }
 
@@ -685,17 +695,17 @@ uint SetUpRequest(uint r, uint mode, out DecodeSizes s, bool placed = false) {
         const uint3 v = UvSoup.Load3(slot);
         if (all(v != kSkippedEntry)) {
           const uint dst = survey_offset + kRangesAt + decode_request * 20;
-          if (DECODE_STEP == kOwned && texcoords != 0) {
+          if (DECODE_STEP == kOwned && HasUvs()) {
             const uint e = NonUniformResourceIndex(match.x);
             uint size;
             OwnedUvSRVs[e].GetDimensions(size);
             uint verified = 0;
             [unroll] for (uint k = 0; k < 3; ++k) {
-              const uint index = v[k];
-              [branch] if (index < size) {
+              [branch] if (v[k] < UvVertices(size)) {
+                const uint index = Uv0Index(v[k]);
                 const float2 value = OwnedUvSRVs[e][index];
                 sample_uv[k] = f32tof16(value.x) | (f32tof16(value.y) << 16);
-                // Reassemble the vertex number from two normal, exactly representable halves.
+                // Reassemble the element number from two normal, exactly representable halves.
                 verified += uint(sample_uv[k] == (0x30002000u | (index & 4095u) | ((index >> 12) << 16)));
               }
             }
@@ -720,10 +730,9 @@ uint SetUpRequest(uint r, uint mode, out DecodeSizes s, bool placed = false) {
     }
     uint3 uv = 0;
     // A stale generation is discarded. Never dereference even its good indices.
-    [branch] if (texcoords != 0 && !stale && counts.y != 0) {
+    [branch] if (HasUvs() && !stale && counts.y != 0) {
       s_element = match.x;
-      uint count;
-      TexcoordsSRVs[NonUniformResourceIndex(s_element)].GetDimensions(count);
+      const uint count = UvVertexCount(s_element);
       const uint3 indices = UvSoup.Load3(slot);
       [unroll] for (uint k = 0; k < 3; ++k) {
         [branch] if (indices[k] < count) uv[k] = LoadTexcoord(indices[k]);

@@ -1029,6 +1029,7 @@ void Manager::Impl::ProcessSurvey(Slot& s, const survey::SurveyRecord& record) {
     }
     if (status != survey::kCopied && status != survey::kAlreadyDone) continue;
     if (status == 1) {
+      n.uv_less = !s.texcoords;
       memcpy(n.decode_counters, record.request_counters[i], sizeof(n.decode_counters));
       if (settings_.inspect_views) {
         const uint32_t element = record.request_element[i];
