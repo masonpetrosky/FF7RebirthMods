@@ -8,6 +8,7 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 #include "survey.hpp"
 
@@ -41,19 +42,76 @@ constexpr uint32_t kCount = survey::kElements;
 using Handles = std::array<uint64_t, 2 * kCount>;  // positions then UVs
 using Snapshot = std::array<View, 2 * kCount>;
 
+// A recording ID lasts only until Reset. Stamps order the observed callbacks, not GPU execution.
+// The offline reader joins events to the draw/replay pair and to actual queue submissions.
+struct Recording {
+  uint64_t id = 0;
+};
+enum class Action : uint32_t { kBarrier = 1, kSource, kDestination, kSubmit, kCreate, kDestroy };
+enum class Transfer : uint32_t { kRegion = 1, kWhole, kUpload, kTexture };
+struct Event {
+  uint64_t stamp, recording, generation, a, b;
+  Action action;
+  uint32_t detail;
+};
+static_assert(sizeof(Event) == 48);
+struct Window {
+  uint64_t watermark, number, count, barriers, transfers;
+  uint32_t magic, dropped;
+};
+static_assert(sizeof(Window) == 48);
+
 struct Trace {
+  uint64_t recording = 0, draw_stamp = 0, replay_stamp = 0;
   Snapshot draw{}, replay{};
   std::array<bool, 2 * kCount> live_at_submit{};
 };
 
 class Registry {
  public:
-  void Create(uint64_t resource, uint64_t bytes, uint64_t address = 0, bool sparse = false) {
+  void Barrier(Recording& recording, uint64_t resource, uint32_t before, uint32_t after) {
     std::lock_guard lock(mutex_);
-    buffers_[resource] = {++serial_, bytes, address, sparse};
+    ++barriers_;
+    if (const uint64_t gen = Sparse(resource)) Emit(&recording, gen, Action::kBarrier, before, after);
+  }
+  // Size zero on a texture transfer means its byte extent is unknown. Whole copies use the allocation size.
+  void Copy(Recording* recording, Transfer type, uint64_t source, uint64_t from, uint64_t dest, uint64_t to,
+            uint64_t bytes) {
+    std::lock_guard lock(mutex_);
+    ++transfers_;
+    const auto side = [&](uint64_t resource, uint64_t offset, Action action) {
+      if (const uint64_t gen = Sparse(resource)) {
+        const uint64_t length = bytes == UINT64_MAX ? buffers_.at(resource).bytes : bytes;
+        Emit(recording, gen, action, offset, length, static_cast<uint32_t>(type));
+      }
+    };
+    side(source, from, Action::kSource);
+    side(dest, to, Action::kDestination);
+  }
+  void Execute(Recording& recording, uint64_t queue, uint32_t kind) {
+    if (!recording.id) return;
+    std::lock_guard lock(mutex_);
+    Emit(&recording, 0, Action::kSubmit, queue, kind);
+  }
+  // Bound storage between reports, mark gaps explicitly, and leave disk I/O to the existing writer.
+  Window Drain(std::vector<Event>& events) {
+    std::lock_guard lock(mutex_);
+    events.clear();
+    events.swap(events_);
+    Window window{stamp_, ++window_, events.size(), barriers_, transfers_, 0x3156554d, dropped_};
+    barriers_ = transfers_ = dropped_ = 0;
+    return window;
+  }
+  void Create(uint64_t resource, uint64_t bytes, uint64_t address = 0, bool sparse = false, bool trace = false,
+              uint32_t initial_state = 0) {
+    std::lock_guard lock(mutex_);
+    buffers_[resource] = {++serial_, bytes, address, sparse, trace};
+    if (trace && sparse) Emit(nullptr, serial_, Action::kCreate, bytes, initial_state);
   }
   void Destroy(uint64_t resource) {
     std::lock_guard lock(mutex_);
+    if (const uint64_t gen = Sparse(resource); gen && buffers_.at(resource).trace)
+      Emit(nullptr, gen, Action::kDestroy, 0, 0);
     buffers_.erase(resource);
   }
   void Bind(uint64_t view, uint64_t resource, uint32_t format, uint64_t offset, uint64_t raw_size) {
@@ -67,8 +125,15 @@ class Registry {
     std::lock_guard lock(mutex_);
     views_.erase(view);
   }
-  void Read(const Handles& handles, Snapshot& out) const {
+  void Read(const Handles& handles, Snapshot& out, Recording* recording = nullptr, Trace* trace = nullptr) {
     std::lock_guard lock(mutex_);
+    if (recording && trace) {
+      const uint64_t now = Stamp(recording);
+      if (&out == &trace->draw) {
+        trace->recording = recording->id;
+        trace->draw_stamp = now;
+      } else if (trace->recording == recording->id) trace->replay_stamp = now;
+    }
     for (size_t i = 0; i < handles.size(); ++i) {
       const auto it = views_.find(handles[i]);
       out[i] = it == views_.end() ? View{handles[i]} : it->second;
@@ -104,14 +169,36 @@ class Registry {
     return "tile [" + std::to_string(v.first_end ? ~v.inverted_first : 0) + "," + std::to_string(v.first_end) +
            ") hash " + std::to_string(v.first_hash) + " end " + std::to_string(v.end) + " GPU floats " +
            std::to_string(floats) + " pos " + describe(element, DXGI_FORMAT_R32_FLOAT, 3) + " uv " +
-           describe(element + kCount, DXGI_FORMAT_R16G16_FLOAT, 1);
+           describe(element + kCount, DXGI_FORMAT_R16G16_FLOAT, 1) +
+           (t.recording ? " trace " + std::to_string(t.recording) + "/" + std::to_string(t.draw_stamp) + "/" +
+                              std::to_string(t.replay_stamp)
+                        : "");
   }
 
  private:
   struct Buffer {
     uint64_t generation = 0, bytes = 0, address = 0;
-    bool sparse = false;
+    bool sparse = false, trace = false;
   };
+  uint64_t Sparse(uint64_t resource) const {
+    const auto it = buffers_.find(resource);
+    return it != buffers_.end() && it->second.sparse ? it->second.generation : 0;
+  }
+  uint64_t Stamp(Recording* recording) {
+    ++stamp_;
+    if (recording && !recording->id) recording->id = stamp_;
+    return stamp_;
+  }
+  void Emit(Recording* recording, uint64_t generation, Action action, uint64_t a, uint64_t b, uint32_t detail = 0) {
+    const uint64_t stamp = Stamp(recording);
+    if (events_.size() < 262144)
+      events_.push_back({stamp, recording ? recording->id : 0, generation, a, b, action, detail});
+    else ++dropped_;
+  }
+  std::vector<Event> events_;
+  uint64_t stamp_ = 0, window_ = 0, barriers_ = 0, transfers_ = 0;
+  uint32_t dropped_ = 0;
+
   bool Live(const View& view) const {
     const auto it = buffers_.find(view.resource);
     return it != buffers_.end() && it->second.generation == view.generation;

@@ -58,6 +58,7 @@ inline UINT g_srv_increment = 0;
 
 inline ff7rt::mesh_views::Registry g_mesh_registry;
 inline bool g_inspect_views = false;
+inline bool g_trace_transfers = false;
 inline ff7rt::capture::Manager g_manager;
 
 inline std::atomic<bool> g_manager_ready{false};
@@ -754,6 +755,7 @@ struct Bound {
 };
 
 struct __declspec(uuid("3f8c2b6e-91d4-4a7e-b5c0-6e2d8a4f1c97")) CommandListData {
+  mesh_views::Recording transfers;
   bool usable = false;  // a direct or compute list (not a bundle or copy list)
   bool live = false;    // g_ours_live at the list's creation or reset: ours follow and record in it
   PipelineInfo current;

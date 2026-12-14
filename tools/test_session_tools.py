@@ -24,6 +24,7 @@ import check_cabin
 import check_place
 import frame_spikes
 import game
+import mesh_transfers as mt
 import route_ab
 
 GAME_EXE = r"C:\Program Files (x86)\Steam\steamapps\common\FINAL FANTASY VII REBIRTH\ff7rebirth.exe"
@@ -534,6 +535,45 @@ def test_place(root):
         )
         records = match + "\n" + snapshot
         assert check_place.inspect_decodes(records, group, False)
+        trace = snapshot.replace("a/b@1", "a/b@1 fmt 41 offset 0 raw 660 capacity 2640 base b sparse 1")
+        trace = trace.replace("c/d@2", "c/d@2 fmt 34 offset 0 raw 211 capacity 844 base d sparse 1") + " trace 3/4/9"
+        assert check_place.inspect_decodes(match + "\n" + trace, group, False)
+        with tempfile.TemporaryDirectory() as directory:
+            place = Path(directory)
+            log = "Mesh transfer window 1 events 8 dropped 0\n" + trace
+            (place / "ReShade.log").write_text(log, encoding="utf-8")
+            data = b"".join(
+                mt.ROW.pack(*event)
+                for event in [
+                    (12, 1, 8, 4, 2, mt.MAGIC, 0),
+                    (1, 0, 1, 2640, 64, mt.CREATE, 0),
+                    (2, 0, 2, 844, 64, mt.CREATE, 0),
+                    (3, 3, 1, 0, 64, mt.BARRIER, 0),
+                    (5, 3, 2, 64, 1024, mt.BARRIER, 0),
+                    (6, 6, 2, 128, 32, mt.WRITE, 1),
+                    (7, 6, 0, 301, 4, mt.SUBMIT, 0),
+                    (10, 3, 1, 1, 64, mt.READ, 1),
+                    (12, 3, 0, 202, 1, mt.SUBMIT, 0),
+                ]
+            )
+            file = place / "transfers-1.muv"
+            file.write_bytes(data)
+            assert mt.check(place, group)
+            report = (place / "mesh-events.txt").read_text(encoding="utf-8")
+            assert "between 5 barrier 0x40->0x400" in report and "after 10 read [1,65)" in report
+            assert "other queue submission 7 list 6 write [128,160)" in report
+            for bad in (
+                log.replace("3/4/9", "3/9/4"),
+                log.replace("3/4/9", "8/4/9"),
+                log.replace("dropped 0", "dropped 1"),
+                log.replace("d@2", "d@3"),
+                log.replace("window 1", "window 2"),
+            ):
+                (place / "ReShade.log").write_text(bad, encoding="utf-8")
+                assert not mt.check(place, group)
+            (place / "ReShade.log").write_text(log, encoding="utf-8")
+            file.write_bytes(data[:-1])
+            assert not mt.check(place, group)
         control = records + " owned-video 1352511"
         assert check_place.inspect_decodes(control, group, False, True)
         assert check_place.inspect_decodes(control.replace("video", "system"), group, False, True)

@@ -657,6 +657,48 @@ int main(int argc, char** argv) {
       uv_view.raw_size = 100;
       uv_view.offset = 4;
       check(!uv_view.Elements(DXGI_FORMAT_R16G16_FLOAT, true), "unverified typed offset");
+      // Copy-only lists, command list reset and resource handle reuse are different lifetimes.
+      {
+        using namespace ff7rt::mesh_views;
+        Registry streams;
+        Recording graphics, copy;
+        Trace observation;
+        streams.Create(1, 2048, 0, true, true, 0x40);
+        streams.Create(2, 4096, 0, true, true);
+        streams.Create(3, 4096);
+        streams.Bind(10, 1, DXGI_FORMAT_R32_FLOAT, 0, 512);
+        streams.Bind(20, 2, DXGI_FORMAT_R16G16_FLOAT, 0, 1024);
+        streams.Read(handles, observation.draw, &graphics, &observation);
+        streams.Barrier(graphics, 2, 0x40, 0x400);
+        streams.Copy(&copy, Transfer::kRegion, 3, 0, 2, 128, 512);
+        streams.Execute(copy, 55, 4);
+        streams.Copy(&graphics, Transfer::kWhole, 1, 0, 2, 0, UINT64_MAX);
+        streams.Barrier(graphics, 3, 0, 0x40);  // not sparse
+        streams.Read(handles, observation.replay, &graphics, &observation);
+        streams.Execute(graphics, 66, 1);
+        streams.Execute(graphics, 66, 1);
+        streams.Destroy(2);
+        streams.Create(2, 4096, 0, true, true);
+        copy = {};
+        streams.Copy(&copy, Transfer::kRegion, 3, 0, 2, 0, 512);
+        std::vector<Event> events;
+        const auto window = streams.Drain(events);
+        check(window.count == 12 && window.transfers == 3 && window.barriers == 2 && !window.dropped &&
+                  events[2].recording == observation.recording && events[2].action == Action::kBarrier &&
+                  events[2].stamp > observation.draw_stamp && events[2].a == 0x40 && events[2].b == 0x400 &&
+                  events[3].recording != observation.recording && events[3].recording == events[4].recording &&
+                  events[3].a == 128 && events[3].b == 512 && events[4].action == Action::kSubmit &&
+                  events[5].action == Action::kSource && events[5].b == 2048 &&
+                  events[6].action == Action::kDestination && events[6].b == 4096 &&
+                  events[6].stamp < observation.replay_stamp && observation.replay_stamp < events[7].stamp &&
+                  events[7].recording == events[8].recording && events[9].action == Action::kDestroy &&
+                  events[11].recording != events[3].recording && events[11].generation != events[3].generation,
+              "sparse stream chronology and generation");
+        const auto next_window = streams.Drain(events);
+        check(next_window.number == window.number + 1 && next_window.watermark == window.watermark && events.empty() &&
+                  !next_window.transfers && !next_window.barriers,
+              "transfer window boundary");
+      }
       bool mixed = true;
       for (bool stale : {false, true}) {
         std::vector<uint8_t> reference;

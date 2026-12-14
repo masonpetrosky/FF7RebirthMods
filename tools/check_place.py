@@ -15,6 +15,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import game
 import installed_ini
+import mesh_transfers
 
 WINDOW = "Ray Tracing: Stale decodes"
 CRASH = "Ray Tracing: GPU crash report"
@@ -38,6 +39,7 @@ def picture(path):
 
 LIGHTING_OFF = "Path tracing: OFF (the game's lighting)."
 INSPECTING = "InspectMeshViews active. Environment UVs disabled for diagnostics."
+TRACING = "Tracing sparse mesh transfers. Game UV reads disabled."
 OWNED = "InspectMeshViews active. Owned UV control at close. Game UV reads disabled."
 
 
@@ -178,6 +180,7 @@ def check_mesh_views(text, fingerprint, owned_uv=False):
     passed = exercised = verified = expected = owned_batches = 0
     for key, frame, element, stored, details in rows:
         control = None
+        details = re.sub(r" trace \d+/\d+/\d+$", "", details)
         if owned_uv:
             control = re.search(r" owned-(video|system) (\d+)$", details)
             if control:
@@ -321,6 +324,9 @@ def main():
     parser.add_argument("--pictures", action="store_true")
     parser.add_argument("--game-lighting", action="store_true", help="confirm F2 off and check geometry capture only")
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--trace-transfers", action="store_true", help="record sparse mesh barriers and copies with UV reads off"
+    )
     mode.add_argument("--owned-uv", action="store_true", help="verify private typed UV reads at list close")
     mode.add_argument(
         "--inspect-views",
@@ -338,7 +344,7 @@ def main():
         not re.fullmatch(r"[0-9a-f]{16}", args.full_decode) or installed_ini.value(section, "GpuCrashReport") != "1"
     ):
         parser.error("--full-decode requires a 16-digit hex fingerprint and GpuCrashReport=1")
-    inspection = args.inspect_views or args.owned_uv
+    inspection = args.inspect_views or args.owned_uv or args.trace_transfers
     if inspection and not args.full_decode:
         parser.error("UV diagnostics need a --full-decode group")
     if not args.save.is_file() or args.windows < 1:
@@ -346,7 +352,8 @@ def main():
 
     def run(started):
         initial = game.log_since(started)
-        if inspection and (OWNED if args.owned_uv else INSPECTING) not in initial:
+        expected = TRACING if args.trace_transfers else OWNED if args.owned_uv else INSPECTING
+        if inspection and expected not in initial:
             print("Stopping before controls because UV inspection was not confirmed")
             return False
         return watch(
@@ -356,16 +363,22 @@ def main():
             args.pictures,
             args.game_lighting,
             args.full_decode,
-            args.inspect_views,
+            args.inspect_views or args.trace_transfers,
             args.owned_uv,
         )
 
     settings = (
-        {"InspectMeshViews": "2" if args.owned_uv else "1", "LogSeconds": "1", "DumpFolder": str(args.folder.resolve())}
+        {
+            "InspectMeshViews": "3" if args.trace_transfers else "2" if args.owned_uv else "1",
+            "LogSeconds": "1",
+            "DumpFolder": str(args.folder.resolve()),
+        }
         if inspection
         else None
     )
     ok = replay(args.folder, args.save, run, settings)
+    if args.trace_transfers:
+        ok &= mesh_transfers.check(args.folder, args.full_decode, LIGHTING_OFF if args.game_lighting else "")
     print("PASS" if ok else "FAIL")
     return 0 if ok else 1
 

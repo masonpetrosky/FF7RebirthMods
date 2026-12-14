@@ -27,6 +27,7 @@ void OnDestroyCommandList(command_list* cmd_list) {
 void OnResetCommandList(command_list* cmd_list) {
   auto* data = cmd_list->get_private_data<CommandListData>();
   if (data == nullptr) return;
+  data->transfers = {};
   if (data->live) g_manager.AtReset(&data->work);  // (the capture's state, which lives with ours)
   data->live = g_ours_live.load(std::memory_order_acquire);
   data->current = {};
@@ -188,11 +189,19 @@ D3D12_RESOURCE_STATES StatesOf(resource_usage usage) {
 
 // Also: the light attenuation texture's, the AO texture's and the SSR texture's states after the game's barriers on
 // them.
-void OnBarrier(command_list* cmd_list, uint32_t count, const resource* resources, const resource_usage*,
+void OnBarrier(command_list* cmd_list, uint32_t count, const resource* resources, const resource_usage* old_states,
                const resource_usage* new_states) {
-  if (!OursLive()) return;
+  const bool live = OursLive();
+  if (!live && !g_trace_transfers) return;
   auto* data = cmd_list->get_private_data<CommandListData>();
-  if (data == nullptr || !data->live) return;
+  if (!data) return;
+  if (g_trace_transfers) {
+    for (uint32_t i = 0; i < count; ++i)
+      g_mesh_registry.Barrier(data->transfers, resources[i].handle,
+                              old_states ? static_cast<uint32_t>(old_states[i]) : UINT32_MAX,
+                              new_states ? static_cast<uint32_t>(new_states[i]) : UINT32_MAX);
+  }
+  if (!live || !data->live) return;
   for (uint32_t i = 0; i < count; ++i) {
     const auto* r = reinterpret_cast<ID3D12Resource*>(resources[i].handle);
     if (r == nullptr) continue;

@@ -69,7 +69,7 @@ void AtAlbedoDispatch(command_list* cmd_list, CommandListData& data) {
 }
 
 // Compare the same heap slots when the mesh dispatch is seen and just before our replay.
-static void SnapshotViews(device* dev, capture::ListWork::Base& base, bool replay) {
+static void SnapshotViews(device* dev, CommandListData& data, capture::ListWork::Base& base, bool replay) {
   if (!replay) base.views = std::make_shared<mesh_views::Trace>();
   const auto lookup = ff7r::links::MeshViews().fn;
   if (!lookup || !base.views) return;
@@ -81,14 +81,16 @@ static void SnapshotViews(device* dev, capture::ListWork::Base& base, bool repla
   lookup(dev, base.game.tables[count - 2].ptr, mesh_views::kCount, views.data());
   if (base.game.texcoords)
     lookup(dev, base.game.tables[count - 1].ptr, mesh_views::kCount, views.data() + mesh_views::kCount);
-  g_mesh_registry.Read(views, replay ? base.views->replay : base.views->draw);
+  g_mesh_registry.Read(views, replay ? base.views->replay : base.views->draw,
+                       g_trace_transfers ? &data.transfers : nullptr, base.views.get());
 }
 
-static void KeepMesh(device* dev, capture::ListWork& work, const survey::GameBindings& game, ID3D12DescriptorHeap* heap,
+static void KeepMesh(device* dev, CommandListData& data, const survey::GameBindings& game, ID3D12DescriptorHeap* heap,
                      const capture::DepthInfo& depth) {
+  auto& work = data.work;
   const size_t before = work.bases.size();
   g_manager.AtBaseDispatch(&work, game, heap, depth);
-  if (g_inspect_views && work.bases.size() > before) SnapshotViews(dev, work.bases.back(), false);
+  if (g_inspect_views && work.bases.size() > before) SnapshotViews(dev, data, work.bases.back(), false);
 }
 
 // A base pass dispatch: its bindings, for the survey at the list's close.
@@ -140,7 +142,7 @@ void AtBaseDispatch(command_list* cmd_list, CommandListData& data) {
       depth.view_frame = data.view_frame;
     }
   }
-  KeepMesh(dev, data.work, game, heap, depth);
+  KeepMesh(dev, data, game, heap, depth);
 }
 
 // An environment shadow depth mesh pass's dispatch: its bindings, for the survey at the list's close with the base
@@ -160,7 +162,7 @@ void AtShadowMeshDispatch(command_list* cmd_list, CommandListData& data) {
     return;
   }
   game.texcoords = game.texcoords && data.current.texcoords;
-  KeepMesh(dev, data.work, game, heap, ff7rt::capture::DepthInfo{});
+  KeepMesh(dev, data, game, heap, ff7rt::capture::DepthInfo{});
 }
 
 // A masked prepass dispatch: its bindings, for the masks at the list's close.
@@ -212,7 +214,7 @@ void ReplayKept(command_list* cmd_list, CommandListData& data) {
   auto* list = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());
   Mark(list, Marker::kReplay);
   if (g_inspect_views)
-    for (auto& base : work.bases) SnapshotViews(dev, base, true);
+    for (auto& base : work.bases) SnapshotViews(dev, data, base, true);
   if (g_manager.ReplayKept(list, &work, heaps, count)) {
     RestoreCompute(list, data.compute);
     list->SetPipelineState(reinterpret_cast<ID3D12PipelineState*>(data.current_pipeline));
@@ -586,14 +588,18 @@ void OnCloseCommandList(command_list* cmd_list) {
   const Timer timer(kCbClose);
   Mark(reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native()), Marker::kClose);
   if (g_inspect_views)
-    for (auto& base : data->work.bases) SnapshotViews(cmd_list->get_device(), base, true);
+    for (auto& base : data->work.bases) SnapshotViews(cmd_list->get_device(), *data, base, true);
   g_manager.AtClose(reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native()), &data->work);
 }
 
 void OnExecuteCommandList(command_queue* queue, command_list* cmd_list) {
-  if (!OursLive()) return;
+  const bool live = OursLive();
+  if (!live && !g_trace_transfers) return;
   auto* data = cmd_list->get_private_data<CommandListData>();
-  if (data == nullptr || !data->live || !data->work.HasWork()) return;
+  // Copy-only lists can populate a sparse buffer without any capture work of ours.
+  if (g_trace_transfers && data && data->transfers.id)
+    g_mesh_registry.Execute(data->transfers, queue->get_native(), static_cast<uint32_t>(queue->get_type()));
+  if (!live || data == nullptr || !data->live || !data->work.HasWork()) return;
   const Timer timer(kCbSubmit);
   g_manager.AtExecute(reinterpret_cast<ID3D12CommandQueue*>(queue->get_native()), &data->work);
 }

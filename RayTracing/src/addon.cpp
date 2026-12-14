@@ -122,9 +122,11 @@ class FileWriter {
       if (_wfopen_s(&f, job.file.c_str(), L"wb") == 0 && f != nullptr) {
         const size_t written = fwrite(job.bytes.data(), 1, job.bytes.size(), f);
         fclose(f);
-        g_part.Log(
-            written == job.bytes.size() ? reshade::log::level::info : reshade::log::level::warning,
-            (written == job.bytes.size() ? "Check image written: " : "Check image cut short: ") + job.file.string());
+        g_part.Log(written == job.bytes.size() ? reshade::log::level::info : reshade::log::level::warning,
+                   (job.file.extension() == L".muv"
+                        ? (written == job.bytes.size() ? "Transfer trace written: " : "Transfer trace cut short: ")
+                        : (written == job.bytes.size() ? "Check image written: " : "Check image cut short: ")) +
+                       job.file.string());
       }
     }
   }
@@ -1754,6 +1756,17 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
       }
     }
     for (const std::string& report : g_manager.Report()) g_part.Log(reshade::log::level::info, report);
+    if (g_trace_transfers && !g_dump_folder.empty()) {
+      std::vector<mesh_views::Event> events;
+      const auto window = g_mesh_registry.Drain(events);
+      std::vector<uint8_t> bytes(sizeof(window) + events.size() * sizeof(mesh_views::Event));
+      memcpy(bytes.data(), &window, sizeof(window));
+      if (!events.empty()) memcpy(bytes.data() + sizeof(window), events.data(), bytes.size() - sizeof(window));
+      g_part.Log(reshade::log::level::info, "Mesh transfer window " + std::to_string(window.number) + " events " +
+                                                std::to_string(window.count) + " dropped " +
+                                                std::to_string(window.dropped));
+      g_file_writer.Write(g_dump_folder / ("transfers-" + std::to_string(window.number) + ".muv"), std::move(bytes));
+    }
     // The check's distances, for an image (tools/check_image.py), when a dump folder is set: written by
     // g_file_writer's thread, not this one.
     static int dump_number = 0;
@@ -1870,6 +1883,7 @@ void Initialize() {
   const auto inspect_mode = g_part.ReadIniInt(L"InspectMeshViews", 0);
   g_inspect_views = inspect_mode != 0;
   g_settings.owned_uv = inspect_mode == 2;
+  g_trace_transfers = inspect_mode == 3;
   g_settings.inspect_views = g_inspect_views ? &g_mesh_registry : nullptr;
   // The hybrid mode's switches: no key by default, as in the path-traced mode they change nothing seen (stage 8).
   g_sun_key = std::clamp(g_part.ReadIniInt(L"SunShadowsKey", 0), 0, 255);
@@ -2062,12 +2076,47 @@ std::string SessionOffWhy() {
   return {};
 }
 
+// Observe the application's copies, including copy-only command lists. Never suppress a command.
+static void TraceCopy(command_list* list, mesh_views::Transfer kind, uint64_t src, uint64_t from, uint64_t dst,
+                      uint64_t to, uint64_t bytes) {
+  auto* data = list->get_private_data<CommandListData>();
+  if (data) g_mesh_registry.Copy(&data->transfers, kind, src, from, dst, to, bytes);
+}
+bool MeshCopyBuffer(command_list* list, resource src, uint64_t from, resource dst, uint64_t to, uint64_t bytes) {
+  TraceCopy(list, mesh_views::Transfer::kRegion, src.handle, from, dst.handle, to, bytes);
+  return false;
+}
+bool MeshCopyResource(command_list* list, resource src, resource dst) {
+  TraceCopy(list, mesh_views::Transfer::kWhole, src.handle, 0, dst.handle, 0, UINT64_MAX);
+  return false;
+}
+bool MeshCopyToTexture(command_list* list, resource src, uint64_t from, uint32_t, uint32_t, resource, uint32_t,
+                       const subresource_box*) {
+  TraceCopy(list, mesh_views::Transfer::kTexture, src.handle, from, 0, 0, 0);
+  return false;
+}
+bool MeshCopyFromTexture(command_list* list, resource, uint32_t, const subresource_box*, resource dst, uint64_t to,
+                         uint32_t, uint32_t) {
+  TraceCopy(list, mesh_views::Transfer::kTexture, 0, 0, dst.handle, to, 0);
+  return false;
+}
+bool MeshUpload(command_list* list, const void*, resource dst, uint64_t to, uint64_t bytes) {
+  TraceCopy(list, mesh_views::Transfer::kUpload, 0, 0, dst.handle, to, bytes);
+  return false;
+}
+bool MeshDeviceUpload(device*, const void*, resource dst, uint64_t to, uint64_t bytes) {
+  g_mesh_registry.Copy(nullptr, mesh_views::Transfer::kUpload, 0, 0, dst.handle, to, bytes);
+  return false;
+}
+
 // Only query GPU addresses at creation. A descriptor can outlive its original resource.
-void MeshBufferCreated(device* dev, const resource_desc& desc, const subresource_data*, resource_usage, resource r) {
+void MeshBufferCreated(device* dev, const resource_desc& desc, const subresource_data*, resource_usage initial,
+                       resource r) {
   if (desc.type != resource_type::buffer || !r.handle || dev->get_api() != device_api::d3d12) return;
   const uint64_t address = reinterpret_cast<ID3D12Resource*>(r.handle)->GetGPUVirtualAddress();
   g_mesh_registry.Create(r.handle, desc.buffer.size, address,
-                         (desc.flags & resource_flags::sparse_binding) != resource_flags::none);
+                         (desc.flags & resource_flags::sparse_binding) != resource_flags::none, g_trace_transfers,
+                         static_cast<uint32_t>(initial));
 }
 void MeshBufferDestroyed(device*, resource r) {
   g_mesh_registry.Destroy(r.handle);
@@ -2101,6 +2150,15 @@ void Load(HMODULE) {
     reshade::register_event<reshade::addon_event::destroy_resource>(MeshBufferDestroyed);
     reshade::register_event<reshade::addon_event::init_resource_view>(MeshViewCreated);
     reshade::register_event<reshade::addon_event::destroy_resource_view>(MeshViewDestroyed);
+  }
+  if (g_trace_transfers) {
+    g_part.Log(reshade::log::level::warning, "Tracing sparse mesh transfers. Game UV reads disabled.");
+    reshade::register_event<reshade::addon_event::copy_buffer_region>(MeshCopyBuffer);
+    reshade::register_event<reshade::addon_event::copy_resource>(MeshCopyResource);
+    reshade::register_event<reshade::addon_event::copy_buffer_to_texture>(MeshCopyToTexture);
+    reshade::register_event<reshade::addon_event::copy_texture_to_buffer>(MeshCopyFromTexture);
+    reshade::register_event<reshade::addon_event::update_buffer_region_command>(MeshUpload);
+    reshade::register_event<reshade::addon_event::update_buffer_region>(MeshDeviceUpload);
   }
   ff7r::Layouts::RegisterEvents();
   reshade::register_event<reshade::addon_event::create_device>(OnCreateDevice);
@@ -2150,6 +2208,14 @@ void Unload() {
     reshade::unregister_event<reshade::addon_event::destroy_resource>(MeshBufferDestroyed);
     reshade::unregister_event<reshade::addon_event::init_resource_view>(MeshViewCreated);
     reshade::unregister_event<reshade::addon_event::destroy_resource_view>(MeshViewDestroyed);
+  }
+  if (g_trace_transfers) {
+    reshade::unregister_event<reshade::addon_event::copy_buffer_region>(MeshCopyBuffer);
+    reshade::unregister_event<reshade::addon_event::copy_resource>(MeshCopyResource);
+    reshade::unregister_event<reshade::addon_event::copy_buffer_to_texture>(MeshCopyToTexture);
+    reshade::unregister_event<reshade::addon_event::copy_texture_to_buffer>(MeshCopyFromTexture);
+    reshade::unregister_event<reshade::addon_event::update_buffer_region_command>(MeshUpload);
+    reshade::unregister_event<reshade::addon_event::update_buffer_region>(MeshDeviceUpload);
   }
   ff7r::Layouts::UnregisterEvents();
 }
