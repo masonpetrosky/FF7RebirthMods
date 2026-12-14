@@ -1,11 +1,11 @@
 // Ray-traced water reflections (TranslucentBasePass pixel shaders with inline HZB SSR):
 // FF7 Rebirth renders water after the deferred composite, in TranslucentBasePass, with its own inline HZB SSR blended
 // in log space over the reflection capture cubemaps. We clone each matched water pipeline twice:
-//   1. PatchGbuf: replaces SV_Target0 with the water's world-space reflection vector R (from its first ReflectionCubemaps
+//   1. PatchGbuf: replaces SV_Target0 with the water's world-space reflection vector R (from its first
+//   ReflectionCubemaps
 //      SampleLevel) and SV_Target1.x with SV_Position.z (reversed-Z depth), keeping all wave normal maps and discard().
-//   2. PatchReflect: adds a ByteAddressBuffer SRV at t0, space99 (WaterReflect) and replaces the inline SSR (rgb, alpha)
-//      feeding the log-space cubemap blend with our ray-traced reflection (linear nits; alpha=1 on geometry hit, 0 on sky
-//      miss so the game's sunset sky / cubemap / sun glints blend seamlessly).
+//   2. PatchReflect: adds a ByteAddressBuffer SRV at t0, space99 (WaterReflect). Geometry hits supply
+//      the traced reflection at full confidence. Misses preserve the game's inline SSR and cubemap blend.
 // SPDX-License-Identifier: MIT
 
 #pragma once

@@ -12,7 +12,7 @@
 
 int main(int argc, char** argv) {
   if (argc < 2) {
-    std::fprintf(stderr, "Usage: water_patch_test <path-to-water-ps.bin>\n");
+    std::fprintf(stderr, "Usage: water_patch_test <path-to-water-ps.bin> [DXC directory]\n");
     return 1;
   }
   std::ifstream in(argv[1], std::ios::binary | std::ios::ate);
@@ -27,7 +27,7 @@ int main(int argc, char** argv) {
 
   ff7r::Dxc dxc;
   std::string why;
-  const std::filesystem::path dxc_dir = argc >= 3 ? argv[2] : "third_party/dxc/release/bin/x64";
+  const auto dxc_dir = std::filesystem::absolute(argc >= 3 ? argv[2] : "third_party/dxc/release/bin/x64");
   if (!dxc.Initialize(&dxc_dir, 1, &why)) {
     std::fprintf(stderr, "Dxc::Initialize failed: %s\n", why.c_str());
     return 1;
@@ -64,6 +64,15 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "FAIL: t0,space99 binding not found in patched reflect shader\n");
     return 1;
   }
-  std::printf("Verified t0,space99 in patched reflect shader. ALL PASS.\n");
+  // Check the assembled shader, including the original confidence on misses. Selecting only
+  // the RGB would still force cubemap lighting at every gap in the ray-traced geometry.
+  for (const char* hit : {"%ff7rt_wr_r", "%ff7rt_wr_g", "%ff7rt_wr_b", "1.000000e+00"}) {
+    const std::string choice = std::string("select i1 %ff7rt_wr_hit, float ") + hit + ", float %";
+    if (refl_disasm.find(choice) == std::string::npos) {
+      std::fprintf(stderr, "FAIL: missing screen-space fallback for %s\n", hit);
+      return 1;
+    }
+  }
+  std::printf("Verified t0,space99 and water reflection fallback. ALL PASS.\n");
   return 0;
 }

@@ -164,8 +164,8 @@ bool FindSvPositionSigId(const Ir& ir, int* sig_id) {
 
 // Find `@dx.op.loadInput.f32(i32 4, i32 <sig_id>, i32 0, i8 <col>, i32 undef)`.
 std::string FindLoadInput(const Ir& ir, int sig_id, int col, size_t* line_idx = nullptr) {
-  const std::string pat = "@dx.op.loadInput.f32(i32 4, i32 " + std::to_string(sig_id) + ", i32 0, i8 " +
-                          std::to_string(col) + ", ";
+  const std::string pat =
+      "@dx.op.loadInput.f32(i32 4, i32 " + std::to_string(sig_id) + ", i32 0, i8 " + std::to_string(col) + ", ";
   for (size_t i = 0; i < ir.lines.size(); ++i) {
     if (ir.lines[i].find(pat) != std::string::npos) {
       if (line_idx != nullptr) *line_idx = i;
@@ -175,7 +175,8 @@ std::string FindLoadInput(const Ir& ir, int sig_id, int col, size_t* line_idx = 
   return "";
 }
 
-// Parse the 3 coordinate float operands of `@dx.op.sampleLevel.f32(i32 62, %dx.types.Handle ..., %dx.types.Handle ..., float X, float Y, float Z, ...)`.
+// Parse the 3 coordinate float operands of `@dx.op.sampleLevel.f32(i32 62, %dx.types.Handle ..., %dx.types.Handle ...,
+// float X, float Y, float Z, ...)`.
 bool ParseSampleLevelCoords(const std::string& line, std::string coords[3]) {
   const size_t call = line.find("@dx.op.sampleLevel.f32(");
   if (call == std::string::npos) return false;
@@ -200,11 +201,10 @@ bool FindReflectionVector(const Ir& ir, std::string refl[3], std::string* why) {
   // Unbounded TextureCube array: `%dx.types.ResBind { i32 <reg>, i32 -1, i32 <space>, i8 0 }`
   const std::string bind_unbounded =
       "%dx.types.ResBind { i32 " + std::to_string(reg) + ", i32 -1, i32 " + std::to_string(space) + ", i8 0 }";
-  const std::string bind_single =
-      (reg == 0 && space == 0)
-          ? "%dx.types.ResBind zeroinitializer"
-          : "%dx.types.ResBind { i32 " + std::to_string(reg) + ", i32 " + std::to_string(reg) + ", i32 " +
-                std::to_string(space) + ", i8 0 }";
+  const std::string bind_single = (reg == 0 && space == 0)
+                                      ? "%dx.types.ResBind zeroinitializer"
+                                      : "%dx.types.ResBind { i32 " + std::to_string(reg) + ", i32 " +
+                                            std::to_string(reg) + ", i32 " + std::to_string(space) + ", i8 0 }";
   std::vector<std::string> annotated;
   for (const std::string& line : ir.lines) {
     if (line.find("@dx.op.createHandleFromBinding(") == std::string::npos) continue;
@@ -358,8 +358,7 @@ bool AddWaterReflectSrvMetadata(std::vector<std::string>& lines, std::string* wh
 
   const int attr_readonly = FindAttrGroup(lines, "{ nounwind readonly }");
   const int attr_readnone = FindAttrGroup(lines, "{ nounwind readnone }");
-  if (attr_readonly < 0 || attr_readnone < 0)
-    return Fail(why, "nounwind readonly/readnone attribute groups not found");
+  if (attr_readonly < 0 || attr_readnone < 0) return Fail(why, "nounwind readonly/readnone attribute groups not found");
 
   // 3. Patch `!dx.resources` -> SRV list.
   const int res_id = FindNamedMdId(lines, "dx.resources");
@@ -410,8 +409,9 @@ bool AddWaterReflectSrvMetadata(std::vector<std::string>& lines, std::string* wh
   // Insert declarations before attributes (do this before type_insert so indices stay valid).
   std::vector<std::string> decls;
   if (!has_raw_load_i32) {
-    decls.push_back("declare %dx.types.ResRet.i32 @dx.op.rawBufferLoad.i32(i32, %dx.types.Handle, i32, i32, i8, i32) #" +
-                    std::to_string(attr_readonly));
+    decls.push_back(
+        "declare %dx.types.ResRet.i32 @dx.op.rawBufferLoad.i32(i32, %dx.types.Handle, i32, i32, i8, i32) #" +
+        std::to_string(attr_readonly));
   }
   if (!has_f16_to_f32) {
     decls.push_back("declare float @dx.op.legacyF16ToF32(i32, i32) #" + std::to_string(attr_readnone));
@@ -480,8 +480,7 @@ bool PatchGbufText(std::string& text, std::string* why) {
   size_t insert_z_after = std::string::npos;
   if (sv_pos_z.empty()) {
     size_t pos_x_line = std::string::npos;
-    if (FindLoadInput(ir, sv_pos_id, 0, &pos_x_line).empty())
-      return Fail(why, "SV_Position.x loadInput not found");
+    if (FindLoadInput(ir, sv_pos_id, 0, &pos_x_line).empty()) return Fail(why, "SV_Position.x loadInput not found");
     sv_pos_z = "%ff7rt_wp_z";
     insert_z_after = pos_x_line;
   }
@@ -549,13 +548,22 @@ bool PatchReflectText(std::string& text, std::string* why) {
   if (!FindSsrBlend(ir, &blend, why)) return false;
 
   std::vector<std::string> lines = ir.lines;
+  // A miss can be a gap in the streamed scene. Keep the game's inline SSR colour AND confidence
+  // in that case. Zero confidence would force the cubemap even where SSR sees a cliff.
+  // Select at the original uses: the shader need not define all four values before the first FMax.
   const char* rt_rgb[3] = {"%ff7rt_wr_r", "%ff7rt_wr_g", "%ff7rt_wr_b"};
   for (int c = 0; c < 3; ++c) {
-    if (!ReplaceOperand(lines[blend.fmax_line[c]], blend.ssr_rgb[c], rt_rgb[c]))
+    std::string& colour = lines[blend.fmax_line[c]];
+    const std::string selected = std::string(rt_rgb[c]) + "_selected";
+    if (!ReplaceOperand(colour, blend.ssr_rgb[c], selected))
       return Fail(why, "failed to replace SSR color operand " + std::to_string(c));
-    if (!ReplaceOperand(lines[blend.fmul_line[c]], blend.ssr_a, "%ff7rt_wr_a"))
+    colour = "  " + selected + " = select i1 %ff7rt_wr_hit, float " + rt_rgb[c] + ", float " + blend.ssr_rgb[c] + "\n" +
+             colour;
+    if (!ReplaceOperand(lines[blend.fmul_line[c]], blend.ssr_a, "%ff7rt_wr_confidence"))
       return Fail(why, "failed to replace SSR alpha operand " + std::to_string(c));
   }
+  std::string& alpha = lines[std::min({blend.fmul_line[0], blend.fmul_line[1], blend.fmul_line[2]})];
+  alpha = "  %ff7rt_wr_confidence = select i1 %ff7rt_wr_hit, float 1.000000e+00, float " + blend.ssr_a + "\n" + alpha;
 
   // Insert the WaterReflect ByteAddressBuffer load right before the earliest FMax line (after any PHIs in that block).
   const size_t insert_at = std::min({blend.fmax_line[0], blend.fmax_line[1], blend.fmax_line[2]});
@@ -584,6 +592,7 @@ bool PatchReflectText(std::string& text, std::string* why) {
       "  %ff7rt_wr_b = call float @dx.op.legacyF16ToF32(i32 131, i32 %ff7rt_wr_hi)",
       "  %ff7rt_wr_a0 = lshr i32 %ff7rt_wr_hi, 16",
       "  %ff7rt_wr_a = call float @dx.op.legacyF16ToF32(i32 131, i32 %ff7rt_wr_a0)",
+      "  %ff7rt_wr_hit = fcmp ogt float %ff7rt_wr_a, 0.000000e+00",
   };
   lines.insert(lines.begin() + static_cast<ptrdiff_t>(insert_at), load_ir.begin(), load_ir.end());
 

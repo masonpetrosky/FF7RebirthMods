@@ -3,8 +3,7 @@
 // reflection vector R from WaterGbufPS), traces 1 coherent ray per water pixel against our TLAS (environment +
 // characters/props) lit by sun, lamps, cascades and emissives, and writes half4(radiance, alpha) into Out (u1,
 // ByteAddressBuffer: word 0 = pitch, pixel data from byte 16 at 8 bytes/pixel).
-// On geometry hit: alpha = 1.0 (linear nits). On sky miss: alpha = 0.0 so the water shader's log-space cubemap blend
-// seamlessly keeps the game's sunset sky, cubemap and sun glints.
+// Alpha is a hit flag. On a miss the water shader keeps its own screen-space reflection and confidence.
 // SPDX-License-Identifier: MIT
 
 #define BOUNCE_EMISSIVE_READ 1
