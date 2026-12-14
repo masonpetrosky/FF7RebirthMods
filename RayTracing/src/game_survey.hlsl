@@ -926,8 +926,8 @@ groupshared uint g_any;  // OR
 //                               into tile first + claim: per texel the base colour sRGB-encoded in 8 bits a channel
 //                               (as the game's texture) and metallic in the top 8 bits; its record into the table.
 //   AlbedoFinish (1):           as MasksFinish.
-// A record: 0 not captured, kRecordClaimed (in this list's round), kRecordNone (captured, no base colour: rays
-// take a neutral colour), or kRecordTile | tile.
+// A record: 0 not captured, kRecordClaimed (in this list's round), kRecordNone (no usable colour tile,
+// learn from the G-buffer), or kRecordTile | tile.
 #if KIND == KIND_ALBEDO
 RWByteAddressBuffer Albedo : register(u2, space99);  // the tile pool: kTileBytes a tile
 
@@ -938,7 +938,7 @@ static const uint kTileSide = 64;
 static const uint kTileBytes = kTileSide * kTileSide * 4;
 static const uint kRecordClaimed = 0x80000000u;
 static const uint kRecordTile = 0xC0000000u;
-static const uint kRecordNone = 0x40000000u;  // captured: the material has no base colour
+static const uint kRecordNone = 0x40000000u;  // captured: missing or uniformly white non-metal tile
 
 // Whether `count` items of `size` bytes fit in the arena from `offset` (no overflow).
 bool Fits(uint offset, uint count, uint size) { return offset <= arena_bytes && count <= (arena_bytes - offset) / size; }
@@ -997,6 +997,8 @@ float3 ToSrgb(float3 c) {
   return select(c <= 0.0031308, c * 12.92, 1.055 * pow(c, 1 / 2.4) - 0.055);
 }
 
+groupshared uint has_colour_data;
+
 [numthreads(256, 1, 1)] void CopyAlbedo(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
   const uint r = group.y, i = group.x;
   uint table, list, first_tile;
@@ -1009,9 +1011,14 @@ float3 ToSrgb(float3 c) {
   const uint group_index = min(claim.x, BatchedCounterLimits.x);
   const MeshInfo info = MaterialInfosSRVs[NonUniformResourceIndex(group_index)][claim.y];
   const uint first_texture = min(RenderDataOffsets[claim.x].x & 4095u, BatchedCounterLimits.z);
-  // A record without a base colour (-1, as its unused fields): captured, no tile (rays take a neutral colour); one
+  // A record without a base colour (-1, as its unused fields): learn without a tile. One
   // without metallic: metallic 0.
   const bool has_base = int(info.w[0]) >= 0, has_metallic = int(info.w[1]) >= 0;
+  // A uniform white, non-metal tile cannot tell us the material tint. Let the same mesh
+  // learn it from the G-buffer as when its base texture is absent. Keep every other tile.
+  if (thread.x == 0) has_colour_data = 0;
+  GroupMemoryBarrierWithGroupSync();
+  uint different = 0;
   if (has_base) {
     Texture2D<float4> base = MaterialTextures[NonUniformResourceIndex(info.w[0] + first_texture)];
     Texture2D<float4> metallic = MaterialTextures[NonUniformResourceIndex((has_metallic ? info.w[1] : info.w[0]) +
@@ -1022,11 +1029,15 @@ float3 ToSrgb(float3 c) {
       const float3 c = ToSrgb(base.Load(int3(min(uint2(uv * bl.yz), bl.yz - 1), bl.x)).rgb);
       const float m = has_metallic ? saturate(metallic.Load(int3(min(uint2(uv * ml.yz), ml.yz - 1), ml.x)).x) : 0;
       const uint4 q = uint4(round(float4(c, m) * 255));
-      Albedo.Store(tile * kTileBytes + t * 4, q.x | q.y << 8 | q.z << 16 | q.w << 24);
+      const uint packed = q.x | q.y << 8 | q.z << 16 | q.w << 24;
+      different |= packed ^ 0x00ffffffu;
+      Albedo.Store(tile * kTileBytes + t * 4, packed);
     }
   }
+  if (different != 0) InterlockedOr(has_colour_data, different);
+  GroupMemoryBarrierWithGroupSync();
   if (thread.x == 0) {
-    const uint record = has_base ? kRecordTile | tile : kRecordNone;
+    const uint record = has_colour_data != 0 ? kRecordTile | tile : kRecordNone;
     Arena.Store(table + claim.y * 4, record);
     Arena.Store(list + 16 + kClaims * 8 + i * 4, record);
   }

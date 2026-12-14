@@ -1,5 +1,5 @@
 // An environment mesh's albedo learned where the game shows it (docs/plan.md, "A place first seen"): while its material
-// has no tile (its record's kind 0, not captured yet, or 1, captured without a base colour: survey.hpp), the mesh's
+// has no tile (its record's kind 0, not captured yet, or 1, captured without a usable tile: survey.hpp), the mesh's
 // record carries the G-buffer's base colour x (1 - metallic) at its pixels, blended over the samplings
 // (section_albedo.hlsli, LearnEnvironmentAlbedo), and our rays take that in place of the neutral grey: a place first
 // seen stands in its own colours from its first frame on screen, not in a grey that is brighter than most of the

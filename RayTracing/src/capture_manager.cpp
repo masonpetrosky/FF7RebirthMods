@@ -2101,7 +2101,7 @@ std::vector<std::string> Manager::Impl::Report() {
   snprintf(line, sizeof(line),
            "Albedo this window (stage 4): base pass surveys of the materials %llu, groups they found lately %u; rounds "
            "%llu (in a list that drew their group %llu, claimed materials %llu), materials captured: with a tile %llu, "
-           "without a base colour %llu, not "
+           "without a colour tile %llu, not "
            "planned for want of room %llu; tiles in use %u of %u. Sections: slots taken %llu (without room %llu), "
            "cleared %llu, in use %u of %u; scenes that sampled %llu; sections without a mesh record %llu.",
            d(n.surveys[Index(PassKind::kAlbedo)], o.surveys[Index(PassKind::kAlbedo)]), albedo_groups,
