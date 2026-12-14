@@ -6,7 +6,8 @@
 // survey_test <folder> [--gbv | --time]: per pass kind, the survey must find the referenced groups, their fingerprints
 // (the same in every kind), array sizes and (base pass) origins exactly as computed in Python; copy requests must copy
 // every array bit for bit and report found / not here / sizes differ / out of the arena exactly; a second run must
-// skip the done requests. Exit code 0 when all of it holds and the debug layer reports no errors. --time (no debug
+// skip the done requests. Also replace one UV stream under unchanged mesh sizes and check which triangles consume it.
+// Exit code 0 when all of it holds and the debug layer reports no errors. --time (no debug
 // layer) also times each kind's survey without requests on the idle GPU, alone and ten in a row in one list: what a
 // survey costs by itself, against the GPU time the game's log gives a survey in game (its barriers wait for the game's
 // work before it).
@@ -86,13 +87,15 @@ bool LoadKind(const std::filesystem::path& folder, std::vector<View>* views, Exp
   return !views->empty() && !expected->elements.empty();
 }
 
+constexpr uint32_t kFirstTriangles = 61, kSecondTriangles = 62;
 // Two Kalm meshlets in a full mixed batch. The larger request puts its only run at the very last entry,
 // over the single-row limit. The smaller one selects another element and writes a different soup range.
 bool MixedDecodes(Gpu& gpu, ID3D12DescriptorHeap* heap, const ff7rt::survey::GameBindings& game, ID3D12Resource* survey,
                   const Expected& expected, bool split, bool stale, std::vector<uint8_t>& reference) {
   using namespace ff7rt::survey;
   constexpr uint32_t large = 65536;
-  const uint32_t triangles[] = {61, stale ? 63u : 62u};  // meshlet 0 of elements 0 and 1
+  const uint32_t triangles[] = {kFirstTriangles,
+                                kSecondTriangles + (stale ? 1u : 0u)};  // meshlet 0 of elements 0 and 1
   const uint32_t total = triangles[0] + triangles[1];
   constexpr uint32_t entries = 256, offsets = entries + large * 8;
   std::vector<uint32_t> words((offsets + large * 4) / 4);
@@ -183,6 +186,38 @@ bool MixedDecodes(Gpu& gpu, ID3D12DescriptorHeap* heap, const ff7rt::survey::Gam
   }
   for (ID3D12Resource* buffer : {upload, arena, soup, uv}) buffer->Release();
   return ok && (!split || compared == reference.size());
+}
+
+// Simulate a stream update after the recorded Size results. Only the second group's UV bytes change.
+// The heap, dimensions, control point fingerprint and request remain identical. All prior GPU work is complete.
+bool ReplaceUvs(Gpu& gpu, ID3D12DescriptorHeap* heap, const ff7rt::survey::GameBindings& game, ID3D12Resource* survey,
+                const Expected& expected, const View& view, ID3D12Resource* stream,
+                const std::vector<uint8_t>& original, bool stale, std::vector<uint8_t> reference) {
+  constexpr uint32_t marker = 0x38003400;  // (0.25, 0.5) in half precision
+  // MixedDecodes appends positions then UVs for pass 0 and again for the skipped replay.
+  // Preserve every position, group 0 and the replay. A stale meshlet must still give zero UVs.
+  const size_t total = kFirstTriangles + kSecondTriangles + (stale ? 1u : 0u);
+  const size_t end = total * (36 + 12);
+  if (reference.size() != 2 * end || size_t{view.first} + view.count > original.size() / sizeof(marker)) return false;
+  const size_t begin = total * 36 + kFirstTriangles * 12;
+  bool changed = false;
+  for (size_t i = begin; i + 4 <= end; i += 4) {
+    const uint32_t want = stale ? 0u : marker;
+    changed |= memcmp(reference.data() + i, &want, 4) != 0;
+    memcpy(reference.data() + i, &want, 4);
+  }
+  void* mapped = nullptr;
+  D3D12_RANGE no_read = {};
+  if (FAILED(stream->Map(0, &no_read, &mapped))) return false;
+  auto* start = static_cast<uint32_t*>(mapped) + view.first;
+  std::fill_n(start, view.count, marker);
+  stream->Unmap(0, nullptr);
+
+  const bool matched = MixedDecodes(gpu, heap, game, survey, expected, true, stale, reference);
+  if (FAILED(stream->Map(0, &no_read, &mapped))) return false;
+  memcpy(mapped, original.data(), original.size());
+  stream->Unmap(0, nullptr);
+  return matched && (changed == !stale);
 }
 
 }  // namespace
@@ -470,6 +505,10 @@ int main(int argc, char** argv) {
         std::vector<uint8_t> reference;
         mixed &= MixedDecodes(gpu, heap, game, survey, expected, false, stale, reference);
         mixed &= MixedDecodes(gpu, heap, game, survey, expected, true, stale, reference);
+        const View* uv = by_slot.at({first_array + arrays + 1, 1});
+        check(uv->type == "f16x2" && ReplaceUvs(gpu, heap, game, survey, expected, *uv, buffers.at(uv->path),
+                                                buffer_bytes.at(uv->path), stale, reference),
+              stale ? "replacement UVs leaked into stale triangles" : "replacement UVs on valid triangles");
       }
       check(mixed, "mixed decode requests");
       std::printf(

@@ -1908,9 +1908,17 @@ changed to that same second hash. A refresh alone is not proof of a fault.
 `stopped_decodes` now matches the group, entry count and cut lifetime to the
 refresh. The previous F2 failure on 15,631 entries predates this change.
 
-Next isolate streamed UV access against a deterministic offline change
-between Size and Decode. Compare a valid cut, a replacement with the same
-descriptor dimensions and a changed UV stream, and a stale cut with invalid
-triangles. Check the live generation before consuming the UV stream, keeping
-the last complete geometry through a rejected update. Do not keep retrying
-the unchanged flight or count a shorter video as a stability pass.
+Offline, survey_test now overwrites just group 1's UVs after the recorded
+Size result, with the GPU idle. Same descriptors, lengths, positions and
+control point fingerprint. The split decoder accepted the changed data
+for all 62 triangles (each vertex returned the marker UV). With a stale
+63-triangle range for that same meshlet it wrote zeros to all its UVs.
+The other group, positions and skipped replay matched the reference
+byte for byte. GPU validation passed. A same-size UV change alone can
+therefore go unnoticed. This does not recreate live residency changes or
+establish the cause of the hang. Zero output does not prove no loads ran.
+
+Next vary actual residency offline. Check the live generation before
+consuming the UV stream, keeping the last complete geometry through a
+rejected update. Do not retry the unchanged flight or count a shorter
+video as a stability pass.
