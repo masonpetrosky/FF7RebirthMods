@@ -663,6 +663,8 @@ int main(int argc, char** argv) {
         Registry streams;
         Recording graphics, copy;
         Trace observation;
+        observation.mesh_digest = {0x0123456789abcdefull, 0xffeeddccbbaa9988ull};
+        check(observation.Shader() == "efcdab89674523018899aabbccddeeff", "original mesh shader byte order");
         streams.Create(1, 2048, 0, true, true, 0x40);
         streams.Create(2, 4096, 0, true, true);
         streams.Create(3, 4096);

@@ -537,7 +537,13 @@ def test_place(root):
         assert check_place.inspect_decodes(records, group, False)
         trace = snapshot.replace("a/b@1", "a/b@1 fmt 41 offset 0 raw 660 capacity 2640 base b sparse 1")
         trace = trace.replace("c/d@2", "c/d@2 fmt 34 offset 0 raw 211 capacity 844 base d sparse 1") + " trace 3/4/9"
+        digest = "d90173eec359f8697a78aa9eda16aa4a"
+        assert mt.UV_BYTES[digest] == 8
+        trace = trace.replace(" trace ", f" shader {digest} trace ")
         assert check_place.inspect_decodes(match + "\n" + trace, group, False)
+        assert mt.merged([(8, 10), (20, 21), (0, 8), (4, 9)]) == [(0, 10), (20, 21)]
+        assert mt.paired({7: [(12, 36)]}, {7: [(8, 24)], 8: [(0, 40)]}) == (2, 1, 2)
+        assert mt.paired({7: [(12, 36)]}, {7: [(4, 12)]}) == (2, 2, 0)
         with tempfile.TemporaryDirectory() as directory:
             place = Path(directory)
             log = "Mesh transfer window 1 events 8 dropped 0\n" + trace
@@ -560,8 +566,10 @@ def test_place(root):
             file.write_bytes(data)
             assert mt.check(place, group)
             report = (place / "mesh-events.txt").read_text(encoding="utf-8")
+            assert "UV bytes per vertex 8" in report
             assert "between 5 barrier 0x40->0x400" in report and "after 10 read [1,65)" in report
-            assert "other queue submission 7 list 6 write [128,160)" in report
+            assert "other queue submission 7 list 6 write [128,160) possible overlap [0,840)" in report
+            assert mt.overlap(mt.Event(1, 1, 2, 840, 32, mt.WRITE, 1), 840) == " outside [0,840)"
             for bad in (
                 log.replace("3/4/9", "3/9/4"),
                 log.replace("3/4/9", "8/4/9"),

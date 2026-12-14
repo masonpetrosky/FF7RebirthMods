@@ -70,7 +70,11 @@ void AtAlbedoDispatch(command_list* cmd_list, CommandListData& data) {
 
 // Compare the same heap slots when the mesh dispatch is seen and just before our replay.
 static void SnapshotViews(device* dev, CommandListData& data, capture::ListWork::Base& base, bool replay) {
-  if (!replay) base.views = std::make_shared<mesh_views::Trace>();
+  if (!replay) {
+    base.views = std::make_shared<mesh_views::Trace>();
+    // Replay can run under a different pipeline. The layout belongs to the original draw.
+    base.views->mesh_digest = data.current.mesh_digest;
+  }
   const auto lookup = ff7r::links::MeshViews().fn;
   if (!lookup || !base.views) return;
   size_t count = 0;

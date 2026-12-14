@@ -35,6 +35,8 @@ PipelineInfo Classify(pipeline_subobject_type type, const shader_desc& s) {
   if (candidate) {
     std::string why;
     info.pass = ff7rt::ClassifyPass(g_reflection, s.code, s.code_size, &why);
+    if (g_trace_transfers && type == pipeline_subobject_type::mesh_shader)
+      ff7r::ContainerDigest(s.code, s.code_size, info.mesh_digest.data());
     if (info.pass == ff7rt::PassKind::kShadowMesh &&
         !ff7rt::ShadowMeshLayout(g_reflection, s.code, s.code_size, &info.groups_register, &info.texcoords)) {
       info.pass = ff7rt::PassKind::kNone;

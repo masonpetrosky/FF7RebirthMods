@@ -636,6 +636,7 @@ struct LightLayout {
 };
 
 struct PipelineInfo {
+  std::array<uint64_t, 2> mesh_digest{};  // only filled by the sparse transfer trace
   ff7rt::PassKind pass = ff7rt::PassKind::kNone;
   Draw draw = Draw::none;
   bool shadow_depth = false;   // a shadow depth pass's vertex shader (binds ShadowDepthPass)

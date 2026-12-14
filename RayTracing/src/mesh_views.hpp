@@ -62,6 +62,18 @@ struct Window {
 static_assert(sizeof(Window) == 48);
 
 struct Trace {
+  std::array<uint64_t, 2> mesh_digest{};
+  std::string Shader() const {
+    // Same byte order as the 16-byte digest after DXBC in a saved shader.
+    const auto* bytes = reinterpret_cast<const unsigned char*>(mesh_digest.data());
+    constexpr char digits[] = "0123456789abcdef";
+    std::string result;
+    for (size_t i = 0; i < 16; ++i) {
+      result += digits[bytes[i] >> 4];
+      result += digits[bytes[i] & 15];
+    }
+    return result;
+  }
   uint64_t recording = 0, draw_stamp = 0, replay_stamp = 0;
   Snapshot draw{}, replay{};
   std::array<bool, 2 * kCount> live_at_submit{};
@@ -170,8 +182,8 @@ class Registry {
            ") hash " + std::to_string(v.first_hash) + " end " + std::to_string(v.end) + " GPU floats " +
            std::to_string(floats) + " pos " + describe(element, DXGI_FORMAT_R32_FLOAT, 3) + " uv " +
            describe(element + kCount, DXGI_FORMAT_R16G16_FLOAT, 1) +
-           (t.recording ? " trace " + std::to_string(t.recording) + "/" + std::to_string(t.draw_stamp) + "/" +
-                              std::to_string(t.replay_stamp)
+           (t.recording ? " shader " + t.Shader() + " trace " + std::to_string(t.recording) + "/" +
+                              std::to_string(t.draw_stamp) + "/" + std::to_string(t.replay_stamp)
                         : "");
   }
 

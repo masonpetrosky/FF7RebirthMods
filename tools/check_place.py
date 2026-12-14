@@ -180,7 +180,7 @@ def check_mesh_views(text, fingerprint, owned_uv=False):
     passed = exercised = verified = expected = owned_batches = 0
     for key, frame, element, stored, details in rows:
         control = None
-        details = re.sub(r" trace \d+/\d+/\d+$", "", details)
+        details = re.sub(r"(?: shader [0-9a-f]{32})? trace \d+/\d+/\d+$", "", details)
         if owned_uv:
             control = re.search(r" owned-(video|system) (\d+)$", details)
             if control:
