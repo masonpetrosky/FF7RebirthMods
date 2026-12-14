@@ -9,8 +9,8 @@ Python toolchain (`rebirthtex`) that AI-upscales FF7 Rebirth textures on the use
 - `docs/`: `batch.md`, `perf-testing.md`, `exclude-pbrify-v4.txt`.
 
 ## Where it stands
-- Published (Nexus 2440). The pack is backed up outside the game for combined add-on testing. A need-based set for the blurry cliffs and moss (2048-4096 px textures below
-  the game's median texel density, measured at the cliff in `../captures/ff7r_frame10633.rdc`) is built but not run:
+- Published (Nexus 2440). The pack is backed up outside the game for combined add-on testing; that backup is its only copy since 2026-12-14 (the duplicate in `work/final` was deleted; the build command with `--cached-only --out work/final` makes it again from `work/cache` in a few minutes). A need-based set for the blurry cliffs and moss (2048-4096 px textures below
+  the game's median texel density, measured at the cliff in `../captures/ff7r_frame10633.rdc`, deleted 2026-12-14) is built but not run:
   `tools/texel_density.py` wrote `work/texel/need.csv` (1,009 textures, 2x or 4x), and `python -m rebirthtex build
   --list work/texel/need.csv ...` makes it (about 11 h, resumable from its cache; the GPU near its 16 GB, so the game
   closed; a container of some 30 GB against the previous 18.6). The user deferred the run on 2026-10-24 ("I don't
