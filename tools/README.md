@@ -16,7 +16,12 @@ take 9.5 GB each flight at half the 4K display dimensions. Use
 tattoo contrast on the original save. Inspect the sampled patches after changes in framing. Cuts
 are timed by the camera log. The two flights are sampled independently. See session 124 in
 `RayTracing/docs/recon.md`. The continuous recording samples every fifth present (every tenth
-on game lighting), so keep `cabin_motion.py` for single-frame flashes.
+on game lighting). For a short PT regression run use `tools/cabin_sweep.py FOLDER --replay flashes`.
+It starts one cut before the cabin and records 790 consecutive presents at 768×432 (about 1 GB).
+It requires coverage of cuts 14–18 and fails on short, broad brightness spikes within a shot.
+Use `--check-flashes` on that same folder to repeat the check without launching the game.
+Check the log for loss of scene fit too. The brightness test needs frames on both sides of a
+spike and cannot catch the very first frame of a cut. Keep `cabin_motion.py` for local flicker.
 
 For the next build, record only the new PT flight. Run
 `tools/cabin_sweep.py NEW_PT --compare GAME_FOLDER --previous OLD_PT --video review.mp4`

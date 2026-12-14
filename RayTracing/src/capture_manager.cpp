@@ -1308,12 +1308,12 @@ void Manager::Impl::ResetLocked(ListWork* work) {
     Slot& s = slots_[slot];
     if (s.state != SlotState::kRecorded) continue;
     // Work that will not run: record it again later.
+    for (const Range& r : s.scratch) scratch_alloc_.FreeNow(r);
     if (s.purpose == Purpose::kCut) {
       const auto it = groups_.find(s.fingerprint);
       if (it != groups_.end() && it->second.next.serial == s.serial && it->second.next.stage == Stage::kCut)
         Enter(it->second.next, Stage::kCopying);
     } else if (s.purpose == Purpose::kBlas) {
-      for (const Range& r : s.scratch) scratch_alloc_.FreeNow(r);
       for (const BlasBuild& b : s.builds) {
         const auto it = groups_.find(b.fingerprint);
         if (it == groups_.end()) continue;
@@ -1391,6 +1391,9 @@ void Manager::Impl::ResetLocked(ListWork* work) {
 
 void Manager::Impl::Process(uint32_t slot) {
   Slot& s = slots_[slot];
+  // The queue fence covers every build and refit recorded in this slot.
+  for (const Range& r : s.scratch) scratch_alloc_.FreeNow(r);
+  s.scratch.clear();
   const uint8_t* bytes = readback_bytes_ + size_t{slot} * survey::kRecordStride;
   ++stats_.processed;
   survey::SurveyRecord record;

@@ -1123,8 +1123,6 @@ void Manager::Impl::ProcessCut(uint32_t slot, Slot& s, const uint8_t* bytes) {
 }
 
 void Manager::Impl::ProcessBlas(Slot& s) {
-  for (const Range& r : s.scratch) scratch_alloc_.FreeNow(r);  // the builds are done
-  s.scratch.clear();
   std::vector<uint64_t> touched;
   for (const BlasBuild& b : s.builds) {
     const auto it = groups_.find(b.fingerprint);
@@ -1335,7 +1333,10 @@ void Manager::Impl::NoteFit(const FitJudgement& j) {
         std::sort(met.begin(), met.end(), [](const Met& a, const Met& b) { return a.rows > b.rows; });
         std::string line = "The view of frame " + std::to_string(judged) + " stopped fitting. Of its " +
                            std::to_string(j.count) + " rows " + std::to_string(unnamed) +
-                           " name nothing of the environment's";
+                           " name nothing of the environment's. Scene " + std::to_string(j.serial) + " had " +
+                           std::to_string(l.environment) + " environment and " + std::to_string(l.draws) +
+                           " character and prop instances. At the light draw " + std::to_string(l.waiting) +
+                           " sections waited for builds and " + std::to_string(l.no_room) + " draws had no room";
         for (size_t k = 0; k < met.size() && k < 3; ++k) {
           const Met& m = met[k];
           line += "; " + std::to_string(m.rows) + " name instance " + std::to_string(m.instance);

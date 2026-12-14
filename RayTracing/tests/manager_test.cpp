@@ -234,8 +234,8 @@ int main(int argc, char** argv) {
 
   // The frames (tests/fake_frames.hpp): the base pass's dispatch while frames.base. The characters and props are
   // drawn in every frame the manager wants them, except while the memory settles (frames.draws off): their sections
-  // are kept (they are dropped only after 120 frames unseen) and the scratch of their per-frame refits leaves its
-  // quarantine. After each one: the manager's CPU time, its log lines (but the window's summaries) and its BLAS builds.
+  // are kept (they are dropped only after 120 frames unseen). After each one: the manager's CPU time, its log
+  // lines (but the window's summaries) and its BLAS builds.
   uint64_t last_built = 0;
   uint32_t most_builds = 0;
   double cpu_total = 0, cpu_most = 0;
@@ -495,6 +495,19 @@ int main(int argc, char** argv) {
     frames.sun_scene = true;
     for (int i = 0; i < 3; ++i) frames.Run();
     const uint32_t apart = frames.scene_instances;
+    // A worker boundary through a skinned mesh must not turn the sections after it into separate instances.
+    // Use the same view and draws, all workers submitted before lighting.
+    const uint32_t saved_lists = frames.draw_lists;
+    const Stats whole = manager.stats();
+    for (uint32_t lists : {1u, 8u, 17u, 1u}) {
+      frames.draw_lists = lists;
+      frames.Run();
+      check(frames.scene_instances == apart, "A in " + std::to_string(lists) +
+                                                 " lists: " + std::to_string(frames.scene_instances) +
+                                                 " instances, expected " + std::to_string(apart));
+    }
+    check(manager.stats().sections_waiting == whole.sections_waiting, "A: changing worker lists delayed builds");
+    frames.draw_lists = saved_lists;
     const Stats before = manager.stats();
     frames.one_list = true;
     for (int i = 0; i < 4; ++i) frames.Run();
@@ -1225,6 +1238,13 @@ int main(int argc, char** argv) {
   // Chapter 12: the base pass disappears while the game replaces the mips of a pending cut. On its return
   // A must remain in use until D is ready. Check the long wait and a shorter delay after Size.
   frames.draws = false;
+  // The last animated batch has finished. Its build scratch must be available to the very next view, even
+  // while the actual geometry is kept. Holding 32 frames of scratch lost whole batches in the Chapter 12 cabin.
+  gpu.WaitIdle();
+  manager.AtPresent();
+  uint64_t drained[5];
+  manager.InUse(drained);
+  check(drained[4] == 0, "scratch still in use after the refits finished: " + std::to_string(drained[4]));
   // Let unused character geometry expire before measuring the environment's allocations.
   for (int i = 0; i < 196; ++i) frames.Run();
   for (const bool sized : {false, true}) {

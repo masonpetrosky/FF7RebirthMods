@@ -1812,3 +1812,72 @@ loading had 497/497 fit, no late records, oversized entries or unchecked
 decodes. The transition is reproducible without the recorder. Its timing
 relative to visible frames still needs checking. No frame-time comparison
 was made in this run.
+
+## Which geometry the lighting actually traced (session 128, 2026-12-13)
+
+Two mid-shot failures shared the dynamic geometry path. Reproduce with the
+Chapter 12 start, game HDR, PT and RR on, no RenoDX, texture pack or SCSKiller.
+Evidence in `../captures/2026-12-13-scene-fit/`. The numbers below use the
+swap chain's HDR10 PQ frames at one pixel in five on each axis, every
+present, and the 75th percentile in nits over a regular grid across each
+frame. Keep a cut out of its neighbours' brightness comparisons.
+
+A temporary build joined a CPU record of each submitted scene to the GPU fit
+by scene serial. It stamped the serial and present against the frame writer's
+local clock. The readback was seven presents behind. In f1 the clock alignment
+was within 1 ms across the film. A row naming no environment instance only
+says the row did not name a nearer blocker. It cannot diagnose a missing set.
+
+* f1 frames 93–95 in cut 14: 237 staged draws and 1,872,255 triangles selected
+  in each. The scene had 65, then zero, then zero dynamic instances. On 94
+  only 30 of 2,274 depths matched, 2,244 too far. The sun and four local
+  draws were under the last verdict's predicate. The GPU fit changed from
+  pass to fail and DirectLightPT's unshadowed fallback ran. The brightness went
+  from 11.7 to 287.2 nits, then to 6.9 with game lighting. The next loss
+  on 99 reached 297.8. No build budget wait on either.
+* A whole batch could fail its allocation of contiguous BLAS scratch.
+  Finished refits held this short-lived memory for at least 32 presents.
+  Force pressure with ScratchMB=64 for a replay only. low0 lost 203 batches
+  to scratch allocation. low1 changed the scratch lifetime alone and lost
+  none. In the recorded interval the fit failed 115 times against one.
+  Scratch now follows the build slot to its queue fence, or back to the pool
+  on list cancellation, like the environment's. The geometry still follows
+  its own lifetime. The offline refit test found 4,022,016 bytes still held
+  after GPU idle before the fix, zero after.
+* A character was grouped only within whichever command list supplied its
+  first section. Sections on other lists got individual instances. The
+  worker lists can close in different orders for identical geometry. This
+  changed character identities, caused unnecessary builds and could remove
+  sections when the build budget ran out. In f3 cut 14 at +2.633 s, five
+  sections waited, only 1,074 of 2,262 depths matched and brightness hit
+  270.9 nits. In cut 18, even with good fit, brightness could triple as
+  geometry regrouped. Raising both build limits for f2 still left eight
+  flagged frames there. That experiment was reverted.
+* Group by primitive across lists already submitted to the same queue.
+  Keep pending and different-queue sources separate so the scene can still
+  exclude their blocks. In the manager test, splitting identical draws over
+  eight and seventeen lists added four and 21 instances and delayed builds
+  before the change. Afterwards all partitions matched the single list.
+  group1 and group2 at normal settings had zero fit losses and zero broad
+  pulses in cuts 14–18 (545 and 546 consecutive frames). No change to the
+  fit thresholds, build limits, lighting, materials or exposure.
+
+On the clean build, without the temporary trace, the 2,730-frame recording
+in `clean` passed the same pulse check across the complete shots 7–20.
+The 549 frames in cuts 14–18 start at 1,665. The only loss of fit after
+loading (3,787/3,788 fit) was at the start of cut 7. There were 986 draws
+in the corresponding diagnostic replay. On the clean run 326 sections
+waited for builds and no draws lacked memory. The loss at frame 162 was
+hidden by a fade. All sampled RGB values were zero through 167 and the
+fit had already recovered before the picture returned. The first world
+frame in Kalm (`k1`) still had the 30 environment instances seen at the
+title. It matched 2/2,304 depths. The mismatch was during the loading
+screen. Only the spinner was visible. All 299 post-load checks passed.
+
+The log now includes instance counts and the light batch's budget and
+capacity losses on the scene that failed. For new flights use
+`../tools/cabin_sweep.py FOLDER --replay flashes`. Inspect the start of
+each shot as well. The detector needs frames on both sides, and a small
+patch may still flicker without affecting the upper quartile. A genuine
+loss during visible play can still take the unshadowed transition path.
+Keep the decode fault, offscreen misses, torso flicker and colour tests open.

@@ -210,6 +210,8 @@ uint32_t Manager::Impl::RecordScene(ID3D12GraphicsCommandList* list, ListWork* w
   sc.serial = scene_serial_;
   Layout& layout = layouts_[sc.serial % kLayouts];
   layout.serial = sc.serial;
+  layout.draws = 0;
+  layout.waiting = layout.no_room = 0;
   layout.environment = environment;
   layout.groups_at = sc.groups_at;
   ++stats_.scene_tlases;
@@ -293,6 +295,8 @@ void Manager::Impl::FillScene(uint32_t region) {
   memcpy(table, head, 16);
   stats_.scene_draws_over += over;
   sc.draws = instances;
+  Layout& layout = layouts_[sc.serial % kLayouts];
+  if (layout.serial == sc.serial) layout.draws = instances;
   sc.total = sc.environment + instances;
   sc.filled = true;
 }
@@ -334,6 +338,8 @@ bool Manager::Impl::AtLightDraw(ID3D12GraphicsCommandList* list, ListWork* work,
   }
   const bool built = region == kSceneRegions;
   if (built) {
+    const auto waiting = stats_.sections_waiting;
+    const auto no_room = stats_.draws_no_room;
     gpu_crash::Mark(list, gpu_crash::Marker::kLightOwnStage);
     {
       const CpuTimer part(&stats_.cpu_ns[kCpuLightOwn]);
@@ -362,6 +368,9 @@ bool Manager::Impl::AtLightDraw(ID3D12GraphicsCommandList* list, ListWork* work,
     region = RecordScene(list, work, view, drawn && !env_origin_read_ ? env_globals_ : 0,
                          drawn && env_origin_read_ ? env_origin_ : nullptr, view_key, kScene, why);
     if (region == kSceneRegions) return false;
+    Layout& layout = layouts_[scenes_[region].serial % kLayouts];
+    layout.waiting = stats_.sections_waiting - waiting;
+    layout.no_room = stats_.draws_no_room - no_room;
   }
   Use(list, records_, &work->mesh_records, ListWork::State::kReadPixel);
   Use(list, soup_uv_, &work->soup_uv, ListWork::State::kReadPixel);

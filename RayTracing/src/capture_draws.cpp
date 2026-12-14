@@ -382,6 +382,14 @@ bool Manager::Impl::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work,
   const auto serial_of = [&](const DrawRecord& d) {
     return serials.empty() ? uint64_t{0} : serials[static_cast<size_t>(&d - records.data())];
   };
+  // Sections sharing a Primitive can share its one instance once both lists have been submitted to the same
+  // queue. Before submission keep their ownership separate: FillScene may still exclude either list.
+  const auto together = [&](uint64_t a, uint64_t b) {
+    if (a == b) return true;
+    const auto x = kept_lists_.find(a), y = kept_lists_.find(b);
+    return x != kept_lists_.end() && y != kept_lists_.end() && x->second.queue != nullptr &&
+           x->second.queue == y->second.queue;
+  };
   uint32_t list_instances = 0;
   ID3D12GraphicsCommandList4* list4 = nullptr;
   if (FAILED(list->QueryInterface(IID_PPV_ARGS(&list4)))) return false;
@@ -409,9 +417,9 @@ bool Manager::Impl::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work,
   draw_character_items_.Clear();
   const D3D12_GPU_VIRTUAL_ADDRESS soup_va = soup_->GetGPUVirtualAddress(), blas_va = blas_->GetGPUVirtualAddress();
   // 1. Each record. A character's section drawn with its Primitive buffer, as a caster, goes to its character's item
-  // (build 3 (5d): one BLAS for the sections a batch takes from one list with that buffer, decided in 2). Every other
+  // (build 3 (5d): one BLAS per primitive for compatible lists, decided in 2). Every other
   // record is a section of its own, decided here: a prop's, a non-caster's (taken for a check), a character's with no
-  // Primitive buffer, or one drawn in another list than its character's first section (that list may run later).
+  // Primitive buffer, or a section whose list may run separately from its character's first section.
   for (const DrawRecord& d : records) {
     const uint32_t triangles = d.geometry.index_count / 3;
     const uint32_t instances = d.skinned ? 1 : d.instance_count;
@@ -455,7 +463,7 @@ bool Manager::Impl::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work,
         ++stats_.draws_no_room;
         continue;
       }
-      if (items[index - 1].serial == serial_of(d)) {
+      if (together(items[index - 1].serial, serial_of(d))) {
         Member m;  // its key and section: in 2, with its character's identity
         m.d = &d;
         m.item = index - 1;
@@ -1030,7 +1038,9 @@ bool Manager::Impl::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work,
                          any_record ? albedo_records_->GetGPUVirtualAddress() : 0, work_va,
                          counters.offset + draws::kCounterBytes * geometry_items);
   EndTiming(list, work, timing, kDraws);
-  scratch_alloc_.Free(batch_scratch, frame_);
+  // Only this batch uses its scratch. Retire it with the list, like the environment builds. Holding it for
+  // the geometry's full quarantine can exhaust the pool and discard a whole view's characters and props.
+  if (batch_scratch.bytes != 0) slots_[slot].scratch.push_back(batch_scratch);
   // Exactly the counters and the guard list: the allocation is rounded up to 256 bytes, and what lies past is stale.
   AddBulk(slot, Bulk::What::kDrawCounters, 0, 0, {counters.offset, counter_bytes});
   work_alloc_.Free(counters, frame_);

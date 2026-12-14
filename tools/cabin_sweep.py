@@ -14,13 +14,15 @@ import installed_ini
 import numpy as np
 
 
-def replay(folder, control):
+def replay(folder, control, flashes=False):
     save = cabin.ROOT / "build/test_saves/ch12_bronco_start.sav"
     if not save.is_file() or installed_ini.value(installed_ini.RAY_TRACING, "CaptureKey") != "220":
         raise ValueError("Expected the Chapter 12 test save and CaptureKey=220")
     enabled = "0" if control else "1"
     settings = {
-        "CaptureSequence": f"sweep:1140:1:scale=2,every={10 if control else 5}",
+        "CaptureSequence": "sweep:790:1:scale=5,every=1"
+        if flashes
+        else f"sweep:1140:1:scale=2,every={10 if control else 5}",
         "DumpFolder": str(folder),
         "Capture": enabled,
         "Enabled": enabled,
@@ -30,7 +32,16 @@ def replay(folder, control):
 
     def record(started):
         initial = game.log_since(started)
-        if ("; capture off," if control else "; capture on,") not in initial or not game.tap(220, False, 0):
+        if ("; capture off," if control else "; capture on,") not in initial:
+            return False
+        if flashes and not game.wait_for(
+            started,
+            lambda s: check_place.CRASH in s or cabin.find_shot(s, cabin.FIRST_SHOT[:-1]) is not None,
+            130,
+            "one cut before the cabin",
+        ):
+            return False
+        if check_place.CRASH in game.log_since(started) or not game.tap(220, False, 0):
             return False
         done = "Frame capture step written: sweep ("
         if not game.wait_for(
@@ -45,6 +56,8 @@ def replay(folder, control):
 
     if not check_place.replay(folder, save, record, settings):
         return False
+    if flashes:
+        return check_flashes(folder)
     load(folder, control)
     return True
 
@@ -110,7 +123,7 @@ def elapsed(clock, zero):
     return (clock - zero + 43200) % 86400 - 43200
 
 
-def load(folder, control):
+def load(folder, control, flashes=False):
     log = (folder / "ReShade.log").read_text(encoding="utf-8")
     anchor = cabin.find_shot(log, cabin.FIRST_SHOT)
     expected = "; capture off," if control else "; capture on,"
@@ -125,20 +138,28 @@ def load(folder, control):
     starts = [elapsed(film.seconds_of(line[:12]), zero) for line in log.splitlines() if cabin.CUT in line]
     cuts = dict(enumerate(starts, 15 - number))
     meta, raw, size, times = film.load(folder, "sweep")
+    scale = 5 if flashes else 2
+    w, h = 3840 // scale, 2160 // scale
     if (
         meta["crop"] != [0, 0, 3840, 2160]
-        or meta["scale"] != 2
+        or meta["scale"] != scale
+        or (flashes and meta["every"] != 1)
         or meta["dxgi_format"] != 24
         or meta["color_space"] != "hdr10_pq"
         or meta["frames"] != len(times)
-        or size != 1920 * 1080 * 4
+        or size != w * h * 4
         or Path(raw).stat().st_size != len(times) * size
     ):
-        raise ValueError(f"Expected complete half-size 4K HDR sweep in {folder}")
+        raise ValueError(f"Expected a complete 4K HDR sweep at 1/{scale} in {folder}")
     t = np.array([elapsed(film.seconds_of(clock), zero) for _, clock in times])
-    if 27 not in cuts or t[0] > cuts[6] + 11.8 or t[-1] < cuts[26] + 1.1 or np.any(np.diff(t) <= 0):
+    if not len(t) or np.any(np.diff(t) <= 0):
+        raise ValueError("Invalid capture clock")
+    if flashes:
+        if 19 not in cuts or t[0] >= cuts[14] or t[-1] < cuts[19]:
+            raise ValueError("Need every present from before cut 14 through the start of cut 19")
+    elif 27 not in cuts or t[0] > cuts[6] + 11.8 or t[-1] < cuts[26] + 1.1:
         raise ValueError("Missing cabin shots or invalid capture clock")
-    return np.memmap(raw, np.uint32, "r", shape=(len(t), 1080, 1920)), t, cuts
+    return np.memmap(raw, np.uint32, "r", shape=(len(t), h, w)), t, cuts
 
 
 def at_pose(shot, cut, offset):
@@ -184,11 +205,11 @@ def turn(shot):
     return len(values), np.percentile(values, [10, 50, 90]), np.median(contrast)
 
 
-def bright_pulses(raw, times):
+def bright_pulses(raw, times, step=48):
     """Flag wide, short rises in the upper quartile. Supply only frames of a single shot."""
     # Sparse grid, including walls and seats outside the face crops. Compare with both
     # sides over a short interval so several consecutive bright frames count too.
-    samples = np.ascontiguousarray(raw[:, 24::48, 24::48])
+    samples = np.ascontiguousarray(raw[:, step // 2 :: step, step // 2 :: step])
     count, rows, columns = samples.shape
     rgb = frame_capture.decode_frame_to_scrgb(samples, columns, count * rows, 24, "hdr10_pq")
     level = np.percentile(luminance(rgb).reshape(count, -1), 75, axis=1)
@@ -200,16 +221,29 @@ def bright_pulses(raw, times):
                 yield i, base, level[i]
 
 
-def check_pulses(name, shot):
+def check_pulses(name, shot, shots=range(14, 27), step=48):
     raw, times, cuts = shot
-    for cut in range(14, 27):
+    ok = True
+    for cut in shots:
         start, end = np.searchsorted(times, (cuts[cut], cuts[cut + 1]))
         if end - start < 3:
+            ok = False
             print(f"{name} cut {cut} has too few frames to check for flashes")
             continue
         relative = times[start:end] - cuts[cut]
-        for i, base, peak in bright_pulses(raw[start:end], relative):
+        for i, base, peak in bright_pulses(raw[start:end], relative, step):
+            ok = False
             print(f"{name} cut {cut} +{relative[i]:.3f}s possible flash, p75 {base:.1f} to {peak:.1f} nits")
+    return ok
+
+
+def check_flashes(folder):
+    shot = load(folder, False, flashes=True)
+    _, times, cuts = shot
+    start, end = np.searchsorted(times, (cuts[14], cuts[19]))
+    ok = check_pulses("PT", shot, range(14, 19), step=9)
+    print(f"Cabin cuts 14–18, {end - start} consecutive frames, broad flashes: {'PASS' if ok else 'FAIL'}")
+    return ok
 
 
 def preview(path, captures):
@@ -306,13 +340,16 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path)
     action = parser.add_mutually_exclusive_group(required=True)
-    action.add_argument("--replay", choices=["game", "pt"])
+    action.add_argument("--replay", choices=["game", "pt", "flashes"])
+    action.add_argument("--check-flashes", action="store_true", help="recheck an every-frame flash replay")
     action.add_argument("--compare", type=Path, metavar="GAME_FOLDER")
     parser.add_argument("--previous", type=Path, help="add an earlier PT sweep to the comparison")
     parser.add_argument("--video", type=Path, help="write a labelled SDR comparison to a new MP4 file")
     args = parser.parse_args()
-    if args.replay and (args.previous or args.video):
+    if not args.compare and (args.previous or args.video):
         parser.error("--previous and --video require --compare")
+    if args.check_flashes:
+        sys.exit(0 if check_flashes(args.folder) else 1)
     if args.replay:
-        sys.exit(0 if replay(args.folder.resolve(), args.replay == "game") else 1)
+        sys.exit(0 if replay(args.folder.resolve(), args.replay == "game", args.replay == "flashes") else 1)
     compare(args.folder, args.compare, args.previous, args.video)

@@ -118,6 +118,13 @@ def test_cabin_pulses():
     raw[4:] = raw[2]
     assert not list(sweep.bright_pulses(raw, times))
 
+    # A legitimate change at a cut must not hide a one-present flash inside the next shot.
+    raw[2] = 0
+    shot = (raw, times, {14: 0, 15: 0.3, 16: 0.6})
+    assert sweep.check_pulses("test", shot, range(14, 16), step=9)
+    raw[4] = 960 * (1 + 1024 + 1024**2)
+    assert not sweep.check_pulses("test", shot, range(14, 16), step=9)
+
 
 def test_cabin_trial():
     import cabin_trial as trial

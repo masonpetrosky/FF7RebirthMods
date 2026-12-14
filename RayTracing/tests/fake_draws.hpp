@@ -26,8 +26,8 @@ namespace ff7rt::test {
 struct FakeDraw {
   uint32_t eid = 0, kind = 0, index_count = 0, instance_count = 0, index_offset = 0;
   int32_t base_vertex = 0;
-  uint32_t vertices = 0, pos_offset = 0, index_stride = 2, ib_offset = 0, skin_stride = 0, index_at = 0,
-           weight_at = 0, extra_index_at = 255, extra_weight_at = 255, id_stride = 0;
+  uint32_t vertices = 0, pos_offset = 0, index_stride = 2, ib_offset = 0, skin_stride = 0, index_at = 0, weight_at = 0,
+           extra_index_at = 255, extra_weight_at = 255, id_stride = 0;
   std::vector<uint8_t> pos, skin, ids, idx, prim, clip;
   std::vector<float> bones;
   bool casts = true;  // casters.txt (tools/export_casters.py): the game draws this section into its shadow maps
@@ -45,8 +45,8 @@ struct FakeDraw {
   // character share. 0: none in the reference.
   uint64_t primitive_id = 0, section_id = 0;
   // On the GPU.
-  ID3D12Resource *pos_buf = nullptr, *idx_buf = nullptr, *skin_buf = nullptr, *bones_buf = nullptr,
-                 *prim_buf = nullptr, *ids_buf = nullptr;
+  ID3D12Resource *pos_buf = nullptr, *idx_buf = nullptr, *skin_buf = nullptr, *bones_buf = nullptr, *prim_buf = nullptr,
+                 *ids_buf = nullptr;
   bool prim_shared = false;  // prim_buf belongs to the SharedPrimitives it came from
   uint32_t idx_at = 0, pos_at = 0;
   D3D12_GPU_DESCRIPTOR_HANDLE bones_srv = {};
@@ -84,8 +84,8 @@ class FakeDraws {
     std::ifstream manifest(root / "manifest.txt");
     FakeDraw d;
     while (manifest >> d.eid >> d.kind >> d.index_count >> d.instance_count >> d.index_offset >> d.base_vertex >>
-           d.vertices >> d.pos_offset >> d.index_stride >> d.ib_offset >> d.skin_stride >> d.index_at >>
-           d.weight_at >> d.extra_index_at >> d.extra_weight_at >> d.id_stride)
+           d.vertices >> d.pos_offset >> d.index_stride >> d.ib_offset >> d.skin_stride >> d.index_at >> d.weight_at >>
+           d.extra_index_at >> d.extra_weight_at >> d.id_stride)
       draws.push_back(d);
     // Each draw's Primitive buffer and section as the capture had them, when the reference has the list.
     std::ifstream identity(root / "identity.txt");
@@ -164,7 +164,8 @@ class FakeDraws {
       if (f.skinned()) {
         f.skin_buf = gpu.Default(f.skin.data(), f.skin.size());
         f.bones_buf = gpu.Upload(f.bones);
-        f.bones_srv = Srv(gpu, f.bones_buf, DXGI_FORMAT_R32G32B32A32_FLOAT, static_cast<uint32_t>(f.bones.size() / 4), 0);
+        f.bones_srv =
+            Srv(gpu, f.bones_buf, DXGI_FORMAT_R32G32B32A32_FLOAT, static_cast<uint32_t>(f.bones.size() / 4), 0);
         if (shared != nullptr && f.primitive_id != 0) {  // one buffer per Primitive buffer of the capture
           ID3D12Resource*& buffer = shared->buffers[f.primitive_id];
           if (buffer == nullptr) buffer = gpu.Upload(f.prim);
@@ -293,12 +294,11 @@ class FakeDraws {
 
   // The character and prop instances a batch makes of these draws in lists (first draw and count, in the batch's
   // order), with the non-casters (a check's frame), with the skinned ones alone (build 42: wanted every frame), or
-  // with none. Build 3 (5d): a character's sections drawn with its Primitive buffer as casters make one instance with
-  // the others in the list its first is in, and one each in another list; a section drawn again in its frame (its
-  // Primitive buffer and section) counts once; a prop's draw its instances.
+  // with none. All source lists here have submitted to the same queue. A character's casting sections
+  // share one instance per Primitive even when the worker split or descriptor heap changes.
   uint32_t BatchInstances(const std::vector<std::pair<size_t, size_t>>& lists, bool noncasters,
                           bool skinned_noncasters = false) const {
-    std::map<uint64_t, size_t> character_list;
+    std::set<uint64_t> characters;
     std::set<std::pair<uint64_t, uint64_t>> taken;
     uint32_t n = 0;
     for (size_t l = 0; l < lists.size(); ++l)
@@ -310,10 +310,7 @@ class FakeDraws {
           continue;
         }
         if (d.primitive != 0 && !taken.insert({d.primitive, d.section}).second) continue;
-        if (d.primitive != 0 && d.casts) {
-          const auto [at, first] = character_list.try_emplace(d.primitive, l);
-          if (!first && at->second == l) continue;  // in its character's instance
-        }
+        if (d.primitive != 0 && d.casts && !characters.insert(d.primitive).second) continue;
         ++n;
       }
     return n;

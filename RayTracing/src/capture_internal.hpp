@@ -1050,6 +1050,8 @@ struct Manager::Impl {
   static constexpr uint64_t kDrawnWindow = 64, kDrawnMargin = 16, kWatchFrames = 64, kAbsentFrames = 24;
   static constexpr uint64_t kDropQuiet = 30;  // a drop: the first judgement not to fit after so many frames
   struct Layout {
+    uint32_t draws = 0;
+    uint64_t waiting = 0, no_room = 0;
     uint32_t serial = 0, environment = 0;                  // serial 0: none
     std::vector<std::pair<uint32_t, uint64_t>> groups_at;  // each group's first instance (rising), its fingerprint
   };
