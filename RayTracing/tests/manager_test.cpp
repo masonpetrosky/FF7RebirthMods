@@ -26,7 +26,8 @@
 //      coarser cut is taken once it has stood coarsen_frames, the finer one (A's mips again) as soon as rebuild_frames
 //      allows; with memory short a coarser cut is taken without that wait. Everything as after A at the end.
 // manager_test <survey reference> <cut reference> <chain reference file> <depth dump folder> <View cbuffer file>
-//              [--gbv | --timing] [--verbose] [--image <file>] [--draws <draws reference folder>]
+//              [--gbv | --timing] [--verbose] [--image <file>] [--immediate-residency] [--draws <draws reference
+//              folder>]
 // With --draws, Kalm's base pass characters and props (tools/export_draws_reference.py, tests/fake_draws.hpp) are drawn
 // in every frame the manager wants them (a check's frame): the check then holds them too, and must agree with the
 // game's depth on many more samples (the characters and props) with none nearer.
@@ -96,15 +97,17 @@ int main(int argc, char** argv) {
   if (argc < 6) {
     std::printf(
         "usage: manager_test <survey reference> <cut reference> <chain reference> <depth folder> "
-        "<View cbuffer> [--gbv] [--verbose] [--image <file>]\n");
+        "<View cbuffer> [--gbv] [--verbose] [--image <file>] [--immediate-residency]\n");
     return 2;
   }
   setvbuf(stdout, nullptr, _IONBF, 0);
   const std::filesystem::path cut_root = argv[2];
   bool gbv = false, timing = false, verbose = false;  // --timing: no debug layer; --verbose: print per-frame Report()
-  bool lists_bench = false;                           // --lists-bench (with --draws): build 3's (5a), then exit
+  bool immediate_residency = false;
+  bool lists_bench = false;  // --lists-bench (with --draws): build 3's (5a), then exit
   std::string image_path, draws_path;
   for (int i = 6; i < argc; ++i) {
+    if (std::string(argv[i]) == "--immediate-residency") immediate_residency = true;
     if (std::string(argv[i]) == "--gbv") gbv = true;
     if (std::string(argv[i]) == "--timing") timing = true;
     if (std::string(argv[i]) == "--verbose") verbose = true;
@@ -1263,7 +1266,10 @@ int main(int argc, char** argv) {
     }
     set_mips(g12, mips_d);
     const auto cut_d = CpuCut(g12);
-    for (int i = 0; i < (sized ? 15 : 196); ++i) frames.Run();
+    // Resume the base pass before the CPU sees the changed culling table in the immediate case.
+    const int wait = sized ? (immediate_residency ? 0 : 15) : 196;
+    if (wait == 0) std::printf("Immediate residency change after Size, before Decode\n");
+    for (int i = 0; i < wait; ++i) frames.Run();
     check(serial(g12) == prior && manager.stats().sizes_done == start.sizes_done + sized, "return: A left early");
     frames.base = true;
     run_until([&]() { return serial(g12) != prior; }, 200, true, "return: D ready");

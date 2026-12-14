@@ -1,7 +1,7 @@
 // The CPU's own reading of a fake game's environment group, for the tests that build groups through the capture manager
 // (tests/manager_test.cpp on Kalm's groups, tests/flat_group_test.cpp on the cruise ship's group without the LOD
-// hierarchy): the group's arrays from the fake game's views (GroupData), its cut and decode as the Python tools make them
-// (CpuCut, CpuDecode, CpuDecodeUv), and the manager's built generation checked against them (VerifyGroup).
+// hierarchy): the group's arrays from the fake game's views (GroupData), its cut and decode as the Python tools make
+// them (CpuCut, CpuDecode, CpuDecodeUv), and the manager's built generation checked against them (VerifyGroup).
 // SPDX-License-Identifier: MIT
 
 #pragma once
@@ -94,14 +94,14 @@ inline uint32_t ElementOf(const FakeGame& game, PassKind kind, uint64_t fingerpr
 
 // One group's arrays as the fake game holds them.
 struct GroupData {
-  uint32_t element = 0;               // the culling pass's
+  uint32_t element = 0;                // the culling pass's
   uint32_t elements[kPassKinds] = {};  // per pass kind
   uint64_t fingerprint = 0;
   std::vector<uint8_t> mesh_infos, nodes, positions, texcoords;  // texcoords: R16G16_FLOAT, 4 bytes a vertex
-  std::vector<int32_t> lod_groups;  // 16 a group: first entry, count, ...
+  std::vector<int32_t> lod_groups;                               // 16 a group: first entry, count, ...
   std::vector<uint32_t> group_indices, meshlets, uvi, prims;
-  std::vector<float> own_error;     // CullData +32 per meshlet
-  std::vector<uint32_t> mips;       // as the fake game has them now
+  std::vector<float> own_error;  // CullData +32 per meshlet
+  std::vector<uint32_t> mips;    // as the fake game has them now
   std::vector<std::pair<uint32_t, uint32_t>> prefabs;
   // Per mesh: its prefab (the first whose range holds it) has no LOD hierarchy (PrimitiveInfo +12 bit 1 clear).
   std::vector<uint8_t> flat;
@@ -109,7 +109,8 @@ struct GroupData {
   uint32_t meshes() const { return static_cast<uint32_t>(mesh_infos.size() / 112); }
 };
 
-// `decode`: the pass whose arrays the decode reads (the base pass, or a shadow mesh pass for a group no base pass draws).
+// `decode`: the pass whose arrays the decode reads (the base pass, or a shadow mesh pass for a group no base pass
+// draws).
 inline GroupData LoadGroup(const FakeGame& game, uint32_t element, uint64_t fingerprint,
                            PassKind decode = PassKind::kBase) {
   GroupData d;
@@ -255,8 +256,8 @@ inline bool OriginIsTheCullingPasss(capture::Manager& manager, const FakeGame& g
                                     std::string* got) {
   capture::Manager::GroupView view;
   const auto& culled = game.expected[static_cast<int>(PassKind::kCulling)].elements;
-  const auto it = std::find_if(culled.begin(), culled.end(),
-                               [&](const auto& kv) { return kv.second.fingerprint == fingerprint; });
+  const auto it =
+      std::find_if(culled.begin(), culled.end(), [&](const auto& kv) { return kv.second.fingerprint == fingerprint; });
   if (!manager.GroupOf(fingerprint, &view) || it == culled.end()) return false;
   char text[96];
   std::snprintf(text, sizeof(text), "%.1f %.1f %.1f", view.origin[0], view.origin[1], view.origin[2]);
@@ -269,6 +270,7 @@ inline bool OriginIsTheCullingPasss(capture::Manager& manager, const FakeGame& g
 // stored triangles (as stored, unsorted) into `stored`. `phase` names it in the failures and the summary line.
 inline void VerifyGroup(Gpu& gpu, capture::Manager& manager, const FakeGame& game, Checks& check, const GroupData& d,
                         const std::vector<CpuMesh>& cut, std::vector<uint64_t>* stored, const std::string& phase) {
+  const int wrong_before = check.wrong;
   const std::string name = phase + " group " + std::to_string(d.element);
   // Every copied array, bit for bit (the mips as they are now).
   const struct {
@@ -347,9 +349,11 @@ inline void VerifyGroup(Gpu& gpu, capture::Manager& manager, const FakeGame& gam
   check(uv_wrong == 0, name + ": " + std::to_string(uv_wrong) + " meshes with UVs not the game's");
   check(triangles.size() == cut.size() && decode_wrong == 0,
         name + ": " + std::to_string(decode_wrong) + " meshes decoded wrong");
-  std::printf("%s: copies identical, %u meshes cut as the reference (%u meshlets), %llu triangles decoded as the "
-              "reference, their UVs the game's\n",
-              name.c_str(), cv.mesh_count, cv.counters[0], static_cast<unsigned long long>(total));
+  if (check.wrong != wrong_before) return;
+  std::printf(
+      "%s: copies identical, %u meshes cut as the reference (%u meshlets), %llu triangles decoded as the "
+      "reference, their UVs the game's\n",
+      name.c_str(), cv.mesh_count, cv.counters[0], static_cast<unsigned long long>(total));
 }
 
 }  // namespace ff7rt::test

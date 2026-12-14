@@ -1918,7 +1918,28 @@ byte for byte. GPU validation passed. A same-size UV change alone can
 therefore go unnoticed. This does not recreate live residency changes or
 establish the cause of the hang. Zero output does not prove no loads ran.
 
-Next vary actual residency offline. Check the live generation before
-consuming the UV stream, keeping the last complete geometry through a
-rejected update. Do not retry the unchanged flight or count a shorter
-video as a stability pass.
+### Immediate residency change after Size (session 128)
+
+Reproduce offline in RayTracing with
+`bash tools/run_tests.sh --only manager --gbv --immediate-residency`.
+This is an open failure. Save the output before running the control,
+`bash tools/run_tests.sh --only manager --gbv`, which writes the same
+file. The failing log is in the scene-fit folder as immediate-residency.txt.
+
+Change Kalm group 0's resident mesh detail from B to D after Size and
+let the base pass return immediately. The earlier test let 15 frames pass
+first. Only this interval differs. With the delay, all 278 meshes and UVs
+match D. Without it, the first replacement has B's old culling table.
+26 meshes have the wrong selection, geometry and UVs. The manager also
+decodes twice. Reproduced twice with zero GPU validation errors.
+
+This demonstrates a window for wrong geometry even with the CPU refresh
+in Advance. The earlier delayed test must stay. Neither this test nor
+the UV replacement above reproduces a GPU hang.
+
+Next check the current culling data on the GPU before reading a pending
+selection's vertex streams. Keep A in use on a mismatch until D is ready.
+Require the immediate test and the delayed control both to go directly
+to D (88,635 triangles, one decode, matching UVs, storage recovered).
+Make the immediate case part of the default suite once fixed. Do not
+retry the unchanged flight or count a shorter video as a stability pass.

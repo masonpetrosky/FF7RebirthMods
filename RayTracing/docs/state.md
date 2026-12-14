@@ -66,7 +66,8 @@ played: `..\..\Backups\FF7Rebirth\install-log.txt`.
 - **Chapter 12 GPU hang, release blocker** with both PT and F2. On 469f15a the first unfinished
   dispatch was UV decode of group `356869a438b3cbf8` as its streamed mips changed. See
   "Chapter 12 UV dispatch" in `docs/recon.md` and `stopped_decodes` in `../tools/check_place.py`.
-  A same-size UV swap passed through offline. Test a residency change before another flight.
+  Offline, `--only manager --gbv --immediate-residency` reproduces a stale selection on 26 of 278
+  meshes. Fix this before another flight. Its role in the hang is unproved.
 - **Cliffs above the river** lose much of their shadow contrast in two views. Switching reflections alone
   explains little in the view after the flight. Measure incoming light in the deep gaps before adjusting
   the sun or sky.
