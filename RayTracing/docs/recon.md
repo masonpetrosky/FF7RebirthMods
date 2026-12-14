@@ -1881,3 +1881,36 @@ each shot as well. The detector needs frames on both sides, and a small
 patch may still flicker without affecting the upper quartile. A genuine
 loss during visible play can still take the unshadowed transition path.
 Keep the decode fault, offscreen misses, torso flicker and colour tests open.
+
+### Chapter 12 UV dispatch (session 128, release blocker)
+
+The final PT replay of installed 469f15a hung the GPU on the way out of
+the cabin, after the first three successful films. See
+`../captures/2026-12-13-scene-fit/final/gpu_crash_20261213_191221.txt`.
+This run is a failure. Its partial raw file has no timing sidecar. No
+further loss of fit was logged after the short fade at cut 7. The renderer
+has the same environment decode as before this session. The fault is now
+known to occur in PT as well as with the game's lighting selected.
+
+One list in progress. First unfinished dispatch #41, base UV slot 542,
+request #28 of 32, group `356869a438b3cbf8`, 15,631 entries, grid 15631×1.
+Present 7092 was the last trail row for that list. Positions and indices
+had finished. No page fault address was reported. The compiled base UV
+pass branches around each texture coordinate load on an out-of-range
+index. That checks the declared view size. It does not establish that the
+streaming data still matches the earlier cut.
+
+At 7093 the CPU saw a change in the same cut's resident mip hash from
+8b7cb45caf108b7d to 8544f7f1ab4fab11 (cut age 5, cull age 0). This is a
+delayed readback. It does not put the change after the actual UV fetch.
+The successful clean run rejected a 15,967-entry cut at age 6 as it
+changed to that same second hash. A refresh alone is not proof of a fault.
+`stopped_decodes` now matches the group, entry count and cut lifetime to the
+refresh. The previous F2 failure on 15,631 entries predates this change.
+
+Next isolate streamed UV access against a deterministic offline change
+between Size and Decode. Compare a valid cut, a replacement with the same
+descriptor dimensions and a changed UV stream, and a stale cut with invalid
+triangles. Check the live generation before consuming the UV stream, keeping
+the last complete geometry through a rejected update. Do not keep retrying
+the unchanged flight or count a shorter video as a stability pass.

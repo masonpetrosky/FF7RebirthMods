@@ -65,7 +65,22 @@ def stopped_decodes(text):
                 continue
             stage = (" (indices)", " (positions and bounds)", " (UVs)")[step]
         if 0 <= index < len(grids) and " grid " in grids[index]:
-            yield f"Dispatch #{operation} unfinished{stage}, latest trail at present {frame}, {len(requests)} requests, {grids[index]}"
+            request = grids[index]
+            message = f"Dispatch #{operation} unfinished{stage}, latest trail at present {frame}, {len(requests)} requests, {request}"
+            # A later readback can invalidate this cut while its dispatch is already on the GPU.
+            # Never attribute a different cut of the same size, or treat the CPU readback as the time of the change.
+            key = re.match(r"([0-9a-fA-F]+) decode .*? entries (\d+) grid ", request)
+            if key:
+                group, entries = key.groups()
+                refresh = (
+                    rf"^- Refresh before decode {group} at present (\d+), entries {entries}, cut age (\d+), "
+                    r"cull age \d+, mips ([0-9a-f]+) to ([0-9a-f]+)\."
+                )
+                for at, age, old, new in re.findall(refresh, text, re.I | re.M):
+                    if int(at) - int(age) <= int(frame) < int(at) and old != new:
+                        message += f". Resident mips changed in readback at present {at} (cut age {age})"
+                        break
+            yield message
 
 
 def full_decode(text, fingerprint):

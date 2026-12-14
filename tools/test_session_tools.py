@@ -521,6 +521,19 @@ def test_place(root):
             run = split.replace("10 operations", f"{9 + 3 * step + index} operations")
             (line,) = check_place.stopped_decodes(run)
             assert f"({name})" in line and f"{group} decode" in line
+    uv = split.replace("10 operations", "16 operations")
+    refresh = "\n- Refresh before decode f3 at present 71, entries 12, cut age 5, cull age 0, mips a1 to b2."
+    (line,) = check_place.stopped_decodes(uv + refresh)
+    assert "(UVs)" in line and "readback at present 71" in line
+    for source, other in (
+        ("f3", "f2"),
+        ("entries 12", "entries 123"),
+        ("present 71", "present 76"),
+        ("present 71", "present 69"),
+        ("to b2", "to a1"),
+    ):
+        (different,) = check_place.stopped_decodes(uv + refresh.replace(source, other))
+        assert "readback" not in different
     for offset in (8, 11, 14, 17, 18):  # Place, barriers and Finish
         assert not list(check_place.stopped_decodes(split.replace("10 operations", f"{offset} operations")))
 

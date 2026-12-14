@@ -63,10 +63,10 @@ played: `..\..\Backups\FF7Rebirth\install-log.txt`.
   session 121, originally 10,964, game 366). Belt still zero. See `../tools/cabin_motion.py`.
 - **The user's play beyond the boat** (2026-12-13: "We're not ready for launch"): what looks wrong comes as a ReShade
   screenshot, M6 (Page Down), its time matched to the log.
-- **Chapter 12 GPU fault** in `DecodeFromGame` with the game's lighting (F2), unresolved. The installed
-  build separates index, position and UV reads for GPU reports. The split passed Kalm offline and the
-  Chapter 12 path-traced flight. Use `stopped_decodes` in `../tools/check_place.py` on any new report.
-  See `docs/recon.md`, "Separating the geometry reads", for the tests and controls.
+- **Chapter 12 GPU hang, release blocker** with both PT and F2. On 469f15a the first unfinished
+  dispatch was UV decode of group `356869a438b3cbf8` as its streamed mips changed. See
+  "Chapter 12 UV dispatch" in `docs/recon.md` and `stopped_decodes` in `../tools/check_place.py`.
+  Test changing residency offline before any further flight. Do not repeat the unchanged control.
 - **Cliffs above the river** lose much of their shadow contrast in two views. Switching reflections alone
   explains little in the view after the flight. Measure incoming light in the deep gaps before adjusting
   the sun or sky.
