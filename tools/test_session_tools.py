@@ -106,6 +106,8 @@ def test_cabin_cut():
 
 
 def test_cabin_pulses():
+    from unittest.mock import patch
+
     import cabin_sweep as sweep
     import numpy as np
 
@@ -147,6 +149,16 @@ def test_cabin_pulses():
     assert sweep.check_pulses("test", shot, range(14, 16), step=9)
     raw[4] = 960 * (1 + 1024 + 1024**2)
     assert not sweep.check_pulses("test", shot, range(14, 16), step=9)
+
+    # A log can reach the river after the actual recording ended. The long check needs footage
+    # past the late cabin cut, while the short recording intentionally finishes earlier.
+    for stop in (19, 26, 27):
+        seconds = np.arange(0, stop - 14 + 0.1, 0.2)
+        frames = np.zeros((len(seconds), 18, 18), np.uint32)
+        marks = {n: n - 14 for n in range(14, 28)}
+        with patch.object(sweep, "load", return_value=(frames, seconds, marks)):
+            assert sweep.check_flashes(Path("test"))
+            assert sweep.check_flashes(Path("test"), require_river=True) == (stop == 27)
 
 
 def test_cabin_trial():
@@ -559,6 +571,14 @@ def test_place(root):
         for wrong in ("slot 78", "present 72", "#1 f3"):
             (line,) = check_place.stopped_decodes(sample + snapshot.replace("slot 77", wrong))
             assert "GPU status" not in line
+    # Same command-list address recorded one present later while the GPU was still on the first.
+    reused = tiled.replace("10 operations", "26 operations")
+    reused += "\n" + reused.splitlines()[-1].replace("present 70", "present 71").replace("slot 77", "slot 78")
+    (line,) = check_place.stopped_decodes(reused + snapshot)
+    assert "checkpointed trail at present 70" in line and "GPU status 1 element 3" in line
+    other = snapshot.replace("present 70", "present 71").replace("slot 77", "slot 78")
+    (line,) = check_place.stopped_decodes(reused + snapshot + other)
+    assert "multiple checkpointed" in line
     for op in (14, 15, 16, 17, 19, 29, 30):
         assert not list(check_place.stopped_decodes(tiled.replace("10 operations", f"{op} operations")))
     uv = split.replace("10 operations", "16 operations")

@@ -5,7 +5,7 @@ full accounts of the milestones below (and of builds 43-71) are in `docs/archive
 `docs/plan.md` and `docs/recon.md`.
 
 **Installed in the game:** the combined add-on `FF7RebirthMods.addon64` (`..\Combined\`), built from the code
-committed as `84f06ed` and installed 2026-12-13 20:12 (tag `s129-uv`). Its ini is the user's own with `PathTraced=1`, NPC Motion's
+committed as `4abef96` and installed 2026-12-13 20:55 (tag `s130-stream-reads`). Its ini is the user's own with `PathTraced=1`, NPC Motion's
 `RayReconstruction=-1`, `SunShadowsKey=0`, `RtAoKey=0`, `GpuCrashReport=1`, and the keys sessions 110-112 set
 (`[StreamingFix]`, the streaming keys, `SurveyEvery=5`). Every install with its backup, and the builds the user
 played: `..\..\Backups\FF7Rebirth\install-log.txt`.
@@ -45,25 +45,26 @@ played: `..\..\Backups\FF7Rebirth\install-log.txt`.
   Partial visibility on moving hits helped the arm. The cheek still looks cool (blue/red
   0.90 vs game 0.67), the tattoo lacks contrast and the forehead is too dark. Refresh
   controls without the three extras. See "Release testing order" in `docs/plan.md`.
-- **Moving geometry** (128). Return build scratch on fence completion and group submitted sections
+- **Moving geometry** (128, 130). Return build scratch on fence completion and group submitted sections
   of a primitive across lists on the same queue. Three flights passed cuts 14–18. Kalm and cut 7
-  still miss geometry under loading screens. See "Which geometry" in `docs/recon.md`.
+  still miss geometry under loading screens. Changed characters now get first use of the build
+  budget. Cut 25 held on one complete flight. See "Which build gets the first slot" in `docs/recon.md`.
 
 ## Open before the launch
 - **Cabin**. Watch for unshadowed transitions on new routes. Recheck with
-  `../tools/cabin_sweep.py FOLDER --replay flashes` for cuts 14–18. A first-frame flash on
-  Aerith at cut 25 needs the longer `--replay streaming` test. 81 sections waited for builds.
-  Reproduce that delay offline at the character draw. Separate torso flicker in cut 20.
+  `../tools/cabin_sweep.py FOLDER --replay flashes` for cuts 14–18. Use `--replay streaming`
+  for cuts 14–26 and the river. Separate torso flicker in cut 20.
   Torso peak down from 7,468 to 400–1,654 sites. Check section
   IDs on the jacket lining in `../captures/2026-12-13-cabin-skin/local`, frames 42,
   46 and 52. Aerith's wrist is back up to 1,748–1,991 pixels over 100 nits (344 in
   session 121, originally 10,964, game 366). Belt still zero. See `../tools/cabin_motion.py`.
 - **The user's play beyond the boat** (2026-12-13: "We're not ready for launch"): what looks wrong comes as a ReShade
   screenshot, M6 (Page Down), its time matched to the log.
-- **Chapter 12 GPU hang, release blocker.** F2 still captures geometry. The UV dispatch
-  for `356869a438b3cbf8` hung on F2 (d5f1a7e) and PT (469f15a). The later inactive
-  triangle fix passed Kalm only. See `docs/recon.md`, "Flight after the residency check"
-  and "Inactive triangles and the UV stream". No unchanged flight retries.
+- **Chapter 12 GPU hang, release blocker.** F2 still captures geometry. Group
+  `356869a438b3cbf8` completed on PT but the first UV gather tile hung on F2 (4abef96).
+  The GPU checkpoint confirms 939,792 stored triangles, none stale. Check backing views
+  and first-tile indices with typed UV reads off. See "Separating UV reads" in
+  `docs/recon.md`. No unchanged flight retries.
 - **Cliffs above the river** lose much of their shadow contrast in two views. Switching reflections alone
   explains little in the view after the flight. Measure incoming light in the deep gaps before adjusting
   the sun or sky.

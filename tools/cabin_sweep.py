@@ -40,7 +40,7 @@ def replay(folder, control, flashes=False, streaming=False):
         raise ValueError("Expected the Chapter 12 test save and CaptureKey=220")
     enabled = "0" if control else "1"
     settings = {
-        "CaptureSequence": f"sweep:{2400 if streaming else 790}:1:scale=5,every=1"
+        "CaptureSequence": f"sweep:{2400 if streaming else 790}:1:scale={8 if streaming else 5},every=1"
         if flashes
         else f"sweep:1140:1:scale=2,every={10 if control else 5}",
         "DumpFolder": str(folder),
@@ -71,6 +71,9 @@ def replay(folder, control, flashes=False, streaming=False):
             "opening sweep",
         ):
             return False
+        if done not in game.log_since(started):
+            print("No complete recording. Check the session log for cancellation or a GPU report.")
+            return False
         if streaming:
             if not game.wait_for(
                 started,
@@ -88,7 +91,7 @@ def replay(folder, control, flashes=False, streaming=False):
     if not check_place.replay(folder, save, record, settings):
         return False
     if flashes:
-        return check_flashes(folder)
+        return check_flashes(folder, require_river=streaming)
     load(folder, control)
     return True
 
@@ -169,7 +172,8 @@ def load(folder, control, flashes=False):
     starts = [elapsed(film.seconds_of(line[:12]), zero) for line in log.splitlines() if cabin.CUT in line]
     cuts = dict(enumerate(starts, 15 - number))
     meta, raw, size, times = film.load(folder, "sweep")
-    scale = 5 if flashes else 2
+    # Keep every present. The longer flight can exhaust the disk writer's queue at 768x432.
+    scale = 8 if flashes and meta["scale"] == 8 else 5 if flashes else 2
     w, h = 3840 // scale, 2160 // scale
     if (
         meta["crop"] != [0, 0, 3840, 2160]
@@ -276,13 +280,16 @@ def check_pulses(name, shot, shots=range(14, 27), step=48):
     return ok
 
 
-def check_flashes(folder):
+def check_flashes(folder, require_river=False):
     shot = load(folder, False, flashes=True)
     _, times, cuts = shot
     # A longer streaming replay also covers the close-ups and transitions after the short check.
     stop = 19
     while stop < 27 and stop + 1 in cuts and cuts[stop + 1] <= times[-1]:
         stop += 1
+    if require_river and stop < 27:
+        print(f"Streaming replay ended at cut {stop}, need cut 27 to judge the late transitions")
+        return False
     start, end = np.searchsorted(times, (cuts[14], cuts[stop]))
     ok = check_pulses("PT", shot, range(14, stop), step=9)
     print(f"Cabin cuts 14–{stop - 1}, {end - start} consecutive frames, broad flashes: {'PASS' if ok else 'FAIL'}")

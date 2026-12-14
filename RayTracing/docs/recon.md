@@ -2065,3 +2065,128 @@ completed twice in full batches (16,827 and 146,178 triangles,
 zero stale). This verifies normal capture of the group in the town
 and the transition to the inn. It does not show that the inactive
 slots were selected. The Chapter 12 runs above used d5f1a7e.
+
+### Separating UV reads from publishing the triangles (session 130)
+
+The two earlier flight stops point to one dispatch type. The CPU's
+trail alone cannot tell which base pass actually won the ticket. For
+example five lists at present 11147 of the F2 failure offered the same
+decode. MakeBindings resolves space 7 on the same heap as the other
+streams. RecordKept reuses that heap and those table handles in the
+same command list, before a compute dispatch or at its close. The
+ranges are volatile. We have no capture of the descriptor contents at
+the fault, and no proof of a rebinding or an invalid address.
+
+With GPU reports on, keep the index and position steps. Before any
+UV loads, copy the GPU survey into the slot's mapped readback. The
+usual final copy replaces it. If the device stops, DecodeCheckpoints
+tries to read still-owned slots without waiting on the manager.
+`../tools/check_place.py` joins by present, slot, request index and
+fingerprint. Status 1 means Place matched, 0 absent, 3 already done,
+4 range failure, 5 residency changed. A missing checkpoint proves
+nothing. Neither a match nor an unfinished dispatch proves an actual
+texture access.
+
+Read the UVs in linear tiles of up to 131,072 triangles. Use a private
+range of the work arena (at most 1.5 MiB per pending decode, retired at
+readback). The gather reads the indices, checks the verdict and counts
+and touches only the UV stream of the game's arrays. A different
+dispatch writes the final UVs from our tile. No new traversal of the
+meshlets. Both paths flag a gap in the accounted triangle count as
+stale. Only the split path can skip all UV loads for an entire stale
+group after position validation. The normal one-pass shader still
+has separate per-triangle checks. Do not infer its stability from a
+flight recorded with GPU reports on.
+
+The mixed Kalm batch in survey_test covers a tile plus a short tail,
+an empty run with space assigned, a completed ticket and a rejected
+one, missing positions, stale meshlets, and replay. Check the
+pre-UV verdict against the counters at Finish. The compiled publish
+shader has no game SRV arrays. The parser tests keep the old crash
+formats and skip barriers, the checkpoint and Finish.
+
+### Which build gets the first slot at a cut (session 130)
+
+Both environment prefabs at list close and individual props in
+RecordDraws could consume the first build before a new character.
+Only that first build may exceed the triangle cap. Reproduced in
+manager_test by changing the largest Kalm caster's section keys
+and those of the casting props at the same time. The caster has
+148,844 triangles against the test's 131,072. Before, zero characters
+built on the cut and ten sections waited. Now the character builds
+on the cut, five sections wait and none wait on the next frame.
+
+Determine identities in draw order and prioritize changed characters
+by triangle count before routine rebuilds and single sections. Keep
+the instance and submission order. If there was a light batch last
+present, wait for this one's batch before recording environment
+builds. When queued prefabs got no budget, give them first use next
+present. No new budget, lighting adjustment or shot identification.
+The offline case proves the scheduling failure can happen. It does
+not identify all 81 sections in the earlier flight.
+
+Local evidence in `../captures/2026-12-13-stream-reads`, including
+`priority-before.txt`, `priority-after.txt` and `before.txt`.
+
+Installed code 4abef96 after 36/36 with GPU validation. The compiled
+capture metadata says 93ba358+ (built from the working tree before
+committing). Kalm passed 658/658 judgements after loading, including
+four full-batch decodes of 16c541420cc6f42e up to 206,012 triangles.
+
+The first PT flight (`pt`) stopped filming after 1,175 frames because
+the disk writer missed its 500 ms deadline. The close timed out and
+game.py ended the process. No GPU report. The streaming check now
+records 480x270 from 4K every present, 61% less data than 768x432.
+It requires actual frames through cut 27 as well as the later log
+windows. Keep the old short flight at 768x432. Session tests reject
+a truncated long recording even when the log kept going.
+
+The completed PT flight (`flight`) reached the river with 2,400 frames.
+Group 356869a438b3cbf8 ran after cut 19 at present 8273, request 25
+of 32 (zero-based), 19,189 entries, 1,080,562 triangles, zero stale.
+1,865/1,865 fit judgements from cut 19 onward. Across the replay's
+measurement window 5,180/5,181 fit. The miss was early, at the
+transition with 12,952 environment instances. 460 sections waited
+(646 in the cancelled run, 380 in session 129), fit back 31 ms
+later. The scheduler still cannot place every new object at once.
+
+All 1,530 consecutive frames of cuts 14–26 passed the broad flash
+test. At cut 25, compare the first frame's spatial 75th percentile
+in nits with the median of that statistic over the next quarter
+second. Before (session 129, 768x432) 102.8 against 15.3. Now
+(480x270) 12.9 against 14.6. Different grids, same full field of
+view. No fit loss there. The video (`flight.mp4`, 38.5 s, frame 1406
+of the raw capture) agrees. Still visible in other shots are dark,
+cool skin, noisy hair, bright jewellery and white bands on the water.
+
+The game-lighting control (F2, capture stays on) still hung at
+21:05:04. The NVIDIA driver reported a graphics MMU fault. DRED
+reported no fault address and one list underway. The checkpoint
+copy is operation 41, the first unfinished dispatch 44, UV gather
+tile 1 of 8. The separate publish dispatch at 46 had not run.
+
+The game recorded list 0x2a8b7b63470 at presents 9740 and 9741
+with different heaps. Choosing the latest CPU row would attribute
+the job to slot 368. Only the earlier row has a matching GPU survey.
+At 9740 slots 356 and 358 reported absent. Slot 360 on that list
+reported a match at element 0, request #31 of 32, 16,600 entries,
+939,792 stored, zero inactive and zero stale. No checkpoint for
+9741. The slot, present, request index and fingerprint all matter.
+The parser prefers a unique checkpoint and reports ambiguity if two
+recordings have one. Run `stopped_decodes` on `f2/ReShade.log`.
+
+The same fingerprint, element, entry count and stored triangle
+count completed in `pt` at present 6700 and in the earlier
+`../captures/2026-12-13-moving-reflections/soft-split` at present
+6686 (even request #31 of 32 there). Equal counts do not prove
+equal bytes. This isolates the failure to the gather, including its
+own index reads and tile stores. Neither a specific load nor an
+invalid game view is proven. No unchanged flight retries.
+
+Next, establish the actual view and backing resource for positions
+and UVs at dispatch and at replay, and compare with the first tile's
+vertex range before any typed UV load. The existing descriptor mirror
+in NPC Motion tracks buffer SRV handles for the combined add-on. A
+handle alone does not establish a resource's lifetime. Use an offline
+replay with the typed read disabled to validate the comparison before
+risking another device loss. Keep this a release blocker.

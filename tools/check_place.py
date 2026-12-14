@@ -40,7 +40,7 @@ LIGHTING_OFF = "Path tracing: OFF (the game's lighting)."
 
 
 def stopped_decodes(text):
-    """Match the first unfinished Dispatch to the latest trail row for a single-survey close."""
+    """Prefer a unique GPU checkpoint when the game has recorded the same list address again."""
     marker = "the kept base pass and shadow mesh surveys and decodes"
     pattern = (
         r"- list 0x([0-9a-fA-F]+) on queue .*?first not finished #(\d+) Dispatch; .*?"
@@ -48,68 +48,93 @@ def stopped_decodes(text):
     )
     for address, operation, preceding in re.findall(pattern, text):
         rows = re.findall(rf"^- list 0*{address} at present (\d+), (.*)$", text, re.I | re.M)
-        if not rows:
-            continue
-        frame, row = rows[-1]
-        if not row.startswith("its close:") or row.count(" slot ") != 1:
-            continue
-        requests = re.findall(r"\{([^{}]+)\}", row)
-        # Clear, Mark and Describe with three barriers, optional Size, Place, barrier, then one grid per decode.
-        grids = [q for q in requests if " decode " in q]
-        index = int(preceding) - 8 - int(any(" size " in q for q in requests))
-        stage = ""
-        if " tiled-decode" in row and index >= 2 * len(grids) + 1:
-            # After indices, one barrier and positions, the status checkpoint is transition/copy/transition.
-            # Each tile then has a barrier + gather and a barrier + publish.
-            offset = index - (2 * len(grids) + 5)
-            if offset < 0 or offset % 2:
+        # Older rows describe different recordings of this list. Only consider them for a
+        # tiled UV dispatch after the copy, with matching GPU data. Missing data is inconclusive.
+        candidates = []
+        latest = None
+        for age, (frame, row) in enumerate(reversed(rows)):
+            if age and " tiled-decode" not in row:
                 continue
-            tile, publish = divmod(offset // 2, 2)
-            for position, request in enumerate(grids):
-                count = re.search(r" tiles (\d+)$", request)
-                if count is None:
+            message, confirmed = decode_row(text, operation, int(preceding), frame, row)
+            if not age:
+                latest = message
+            if confirmed and message is not None:
+                candidates.append(message)
+        if len(candidates) == 1:
+            yield candidates[0]
+        elif len(candidates) > 1:
+            yield f"Dispatch #{operation} unfinished, multiple checkpointed recordings of the same list"
+        elif latest:
+            yield latest
+
+
+def decode_row(text, operation, preceding, frame, row):
+    """Decode a single-survey close, accounting for barriers and copies between dispatches."""
+    if not row.startswith("its close:") or row.count(" slot ") != 1:
+        return None, False
+    requests = re.findall(r"\{([^{}]+)\}", row)
+    # Clear, Mark and Describe with three barriers, optional Size, Place, barrier, then one grid per decode.
+    grids = [q for q in requests if " decode " in q]
+    index = preceding - 8 - int(any(" size " in q for q in requests))
+    stage = ""
+    if " tiled-decode" in row and index >= 2 * len(grids) + 1:
+        # After indices, one barrier and positions, the status checkpoint is transition/copy/transition.
+        # Each tile then has a barrier + gather and a barrier + publish.
+        offset = index - (2 * len(grids) + 5)
+        if offset < 0 or offset % 2:
+            return None, False
+        tile, publish = divmod(offset // 2, 2)
+        for position, request in enumerate(grids):
+            count = re.search(r" tiles (\d+)$", request)
+            if count is None:
+                break
+            if tile < int(count[1]):
+                index = position
+                action = "UV publish" if publish else "UV gather"
+                stage = f" ({action} tile {tile + 1} of {count[1]})"
+                break
+            tile -= int(count[1])
+        if not stage:
+            return None, False
+    elif " split-decode" in row or " tiled-decode" in row:
+        # All the requests in order, one barrier, then the same requests at the next stage.
+        step, index = divmod(index, len(grids) + 1)
+        if not 0 <= step < 3:
+            return None, False
+        stage = (" (indices)", " (positions and bounds)", " (UVs)")[step]
+    if 0 <= index < len(grids) and " grid " in grids[index]:
+        request = grids[index]
+        source = "latest trail"
+        verdict = ""
+        if " tiled-decode" in row and stage.startswith(" (UV "):
+            source = "unconfirmed trail"
+        slot = re.search(r" slot (\d+) ", row)
+        job = re.match(r"([0-9a-fA-F]+) decode \d+ #(\d+) ", request)
+        if slot and job:
+            checkpoint = re.findall(
+                rf"^- GPU survey at present {frame} slot {slot[1]} #{job[2]} {job[1]} (status [^\r\n]+)",
+                text,
+                re.I | re.M,
+            )
+            if len(checkpoint) == 1 and source == "unconfirmed trail":
+                source = "checkpointed trail"
+                verdict = f". GPU {checkpoint[0]}"
+        message = f"Dispatch #{operation} unfinished{stage}, {source} at present {frame}, {len(requests)} requests, {request}{verdict}"
+        # A later readback can invalidate this cut while its dispatch is already on the GPU.
+        # Never attribute a different cut of the same size, or treat the CPU readback as the time of the change.
+        key = re.match(r"([0-9a-fA-F]+) decode .*? entries (\d+) grid ", request)
+        if key:
+            group, entries = key.groups()
+            refresh = (
+                rf"^- Refresh before decode {group} at present (\d+), entries {entries}, cut age (\d+), "
+                r"cull age \d+, mips ([0-9a-f]+) to ([0-9a-f]+)\."
+            )
+            for at, age, old, new in re.findall(refresh, text, re.I | re.M):
+                if int(at) - int(age) <= int(frame) < int(at) and old != new:
+                    message += f". Resident mips changed in readback at present {at} (cut age {age})"
                     break
-                if tile < int(count[1]):
-                    index = position
-                    action = "UV publish" if publish else "UV gather"
-                    stage = f" ({action} tile {tile + 1} of {count[1]})"
-                    break
-                tile -= int(count[1])
-            if not stage:
-                continue
-        elif " split-decode" in row or " tiled-decode" in row:
-            # All the requests in order, one barrier, then the same requests at the next stage.
-            step, index = divmod(index, len(grids) + 1)
-            if not 0 <= step < 3:
-                continue
-            stage = (" (indices)", " (positions and bounds)", " (UVs)")[step]
-        if 0 <= index < len(grids) and " grid " in grids[index]:
-            request = grids[index]
-            message = f"Dispatch #{operation} unfinished{stage}, latest trail at present {frame}, {len(requests)} requests, {request}"
-            slot = re.search(r" slot (\d+) ", row)
-            job = re.match(r"([0-9a-fA-F]+) decode \d+ #(\d+) ", request)
-            if slot and job:
-                checkpoint = re.findall(
-                    rf"^- GPU survey at present {frame} slot {slot[1]} #{job[2]} {job[1]} (status [^\r\n]+)",
-                    text,
-                    re.I | re.M,
-                )
-                if len(checkpoint) == 1:
-                    message += f". GPU {checkpoint[0]}"
-            # A later readback can invalidate this cut while its dispatch is already on the GPU.
-            # Never attribute a different cut of the same size, or treat the CPU readback as the time of the change.
-            key = re.match(r"([0-9a-fA-F]+) decode .*? entries (\d+) grid ", request)
-            if key:
-                group, entries = key.groups()
-                refresh = (
-                    rf"^- Refresh before decode {group} at present (\d+), entries {entries}, cut age (\d+), "
-                    r"cull age \d+, mips ([0-9a-f]+) to ([0-9a-f]+)\."
-                )
-                for at, age, old, new in re.findall(refresh, text, re.I | re.M):
-                    if int(at) - int(age) <= int(frame) < int(at) and old != new:
-                        message += f". Resident mips changed in readback at present {at} (cut age {age})"
-                        break
-            yield message
+        return message, bool(verdict)
+    return None, False
 
 
 def full_decode(text, fingerprint):
