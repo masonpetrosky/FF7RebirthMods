@@ -177,12 +177,14 @@ cbuffer Ours : register(b0, space99) {
   uint texcoords;       // base pass and shadow mesh decode: 1 when the dispatch binds TexcoordsSRVs
   uint decode_request;  // zero-based slot in the mixed batch
   uint groups_x;        // groups per row of this request's decode dispatch
+  uint residency_offset, residency_bytes, watch_count;
 };
 
 static const uint kElements = 64;
 static const uint kHeader = 64;              // bytes: see the layout below
 static const uint kElementRecord = 64;       // bytes per element
 static const uint kRequestStatus = 32;       // bytes per request
+static const uint kRequestSlots = 32;
 static const uint kRequestRecord = 64;       // bytes per request in Requests
 static const uint kNotFound = 0xFFFFFFFFu;
 
@@ -196,7 +198,7 @@ static const uint kNotFound = 0xFFFFFFFFu;
 //           culling, base and shadow mesh passes: +48 the group's origin (three floats; the CPU takes the culling
 //           and base passes' alone: a shadow view's may differ)
 //   request r at +64 + 64 * 64 + 32 r: element found (or ~0), status (0 not here, 1 copied or done, 2 sizes differ,
-//           3 already done, 4 destination out of the arena), then (base pass decode requests) +8 six counters
+//           3 already done, 4 destination out of the arena, 5 resident mips changed), then (base pass decode requests) +8 six counters
 uint ElementAt(uint e) { return survey_offset + kHeader + e * kElementRecord; }
 uint RequestStatusAt(uint r) { return survey_offset + kHeader + kElements * kElementRecord + r * kRequestStatus; }
 
@@ -209,7 +211,7 @@ uint Hash(uint x) {  // lowbias32
   return x;
 }
 
-static const uint kSurveyBytes = kHeader + kElements * kElementRecord + 32 * kRequestStatus;
+static const uint kSurveyBytes = kHeader + kElements * kElementRecord + kRequestSlots * kRequestStatus;
 
 // ---------------------------------------------------------------------------------------------------------------
 // Clear (dispatched as (21, 1, 1)), then Mark (dispatched as (64, 1, 1)): every thread scans every 4096th entry.
@@ -375,9 +377,23 @@ uint2 StructuredSize(uint which, uint element) {
   }
 #endif
   GroupMemoryBarrierWithGroupSync();
+  const uint2 fingerprint = uint2(Hash(g_sum ^ Hash(count)), Hash(g_xor ^ Hash(stride + 0x85EBCA6Bu)));
+#if KIND == KIND_CULLING
+  // A CPU refresh can be a frame too late. Invalidate only the matching pending ticket on the GPU.
+  // Repeated observations can only reject it, never re-enable a changed selection.
+  for (uint w = thread.x; w < watch_count; w += 64) {
+    const uint watch = kRequestSlots * kRequestRecord + w * 24;
+    const uint4 expected = Requests.Load4(watch);
+    if (all(expected.xy == fingerprint) && any(expected.zw != uint2(g_mips_sum, g_mips_xor))) {
+      const uint2 target = Requests.Load2(watch + 16);
+      uint previous;
+      if (target.x < residency_bytes) Survey.InterlockedExchange(residency_offset + target.x, target.y, previous);
+    }
+  }
+#endif
   if (thread.x == 0) {
     const uint at = ElementAt(element);
-    Survey.Store4(at, uint4(Hash(g_sum ^ Hash(count)), Hash(g_xor ^ Hash(stride + 0x85EBCA6Bu)), count, stride));
+    Survey.Store4(at, uint4(fingerprint, count, stride));
     [unroll] for (uint a = 0; a < ARRAYS; ++a) Survey.Store2(at + 16 + a * 8, StructuredSize(a, element));
 #if KIND == KIND_CULLING
     Survey.Store2(at + 40, uint2(g_mips_sum, g_mips_xor));
@@ -561,7 +577,7 @@ void AddCounter(uint which, uint value) {
 bool Fits(uint offset, uint count, uint size) { return offset <= arena_bytes && count <= (arena_bytes - offset) / size; }
 
 // The request's state: 1 when it runs here (its group is referenced by this dispatch, it is not done yet and every range
-// fits), else the status code (0 not here, 3 done before, 4 a range outside the arena or the soup). Sets the loads'
+// fits), else the status code (0 not here, 3 done before, 4 a range outside the arena or the soup, 5 changed residency). Sets the loads'
 // statics and `s` when it runs.
 uint SetUpRequest(uint r, uint mode, out DecodeSizes s, bool placed = false) {
   s = (DecodeSizes)0;
@@ -578,6 +594,11 @@ uint SetUpRequest(uint r, uint mode, out DecodeSizes s, bool placed = false) {
   } else {
     element = FindElement(Requests.Load2(at));
     if (element == kNotFound) return 0;
+    // Place publishes this verdict to every dispatch (including the separate indices, positions and UVs).
+    // Never touch a rejected mesh's streams or mark its ticket complete.
+    if (mode == 2 && status_word < residency_bytes) {
+      if (Survey.Load(residency_offset + status_word) == Requests.Load(at + 60)) return 5;
+    }
   }
   const uint4 offsets = Requests.Load4(at + 16);  // runs, entries, mesh triangles, entry offsets
   const uint mesh_base = Requests.Load(at + 32);

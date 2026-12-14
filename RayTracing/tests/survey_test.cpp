@@ -87,11 +87,15 @@ bool LoadKind(const std::filesystem::path& folder, std::vector<View>* views, Exp
   return !views->empty() && !expected->elements.empty();
 }
 
+constexpr uint32_t kRejections = 8 * ff7rt::survey::kRecordStride;
+constexpr uint32_t kRejectionBytes = ff7rt::survey::kMaxRequests * 4;
+constexpr uint32_t kRejectedTicket = 1337;
 constexpr uint32_t kFirstTriangles = 61, kSecondTriangles = 62;
 // Two Kalm meshlets in a full mixed batch. The larger request puts its only run at the very last entry,
 // over the single-row limit. The smaller one selects another element and writes a different soup range.
 bool MixedDecodes(Gpu& gpu, ID3D12DescriptorHeap* heap, const ff7rt::survey::GameBindings& game, ID3D12Resource* survey,
-                  const Expected& expected, bool split, bool stale, std::vector<uint8_t>& reference) {
+                  const Expected& expected, bool split, bool stale, std::vector<uint8_t>& reference,
+                  bool reject = false) {
   using namespace ff7rt::survey;
   constexpr uint32_t large = 65536;
   const uint32_t triangles[] = {kFirstTriangles,
@@ -102,10 +106,12 @@ bool MixedDecodes(Gpu& gpu, ID3D12DescriptorHeap* heap, const ff7rt::survey::Gam
   std::vector<uint8_t> requests(kRequestBytes * kMaxRequests);
   Outputs out;
   out.split_decode = split;
+  out.residency_offset = kRejections;
+  out.residency_bytes = kRejectionBytes;
   for (uint32_t i = 0; i < kMaxRequests; ++i) {
     DecodeRequest r;
     r.status_word = i * 4;
-    r.ticket = i + 1;
+    r.ticket = reject && i == 31 ? kRejectedTicket : i + 1;
     r.mesh_count = 1;
     r.mode = 1;
     r.fingerprint = 0;  // no such group
@@ -155,9 +161,13 @@ bool MixedDecodes(Gpu& gpu, ID3D12DescriptorHeap* heap, const ff7rt::survey::Gam
     ok &= Parse(bytes.data(), kMaxRequests, &result);
     for (uint32_t i = 0; i < kMaxRequests; ++i) {
       const bool matched = i == 0 || i == 31;
-      const bool ran = matched && pass == 0;
+      const bool refused = reject && i == 31;
+      const bool ran = matched && !refused && pass == 0;
       const uint32_t element = i == 0 ? 0 : 1;
-      const uint32_t status = ran ? kCopied : matched || i == 21 ? kAlreadyDone : kNotHere;
+      const uint32_t status = refused              ? kResidencyChanged
+                              : ran                ? kCopied
+                              : matched || i == 21 ? kAlreadyDone
+                                                   : kNotHere;
       ok &= result.request_status[i] == status && result.request_element[i] == (ran ? element : ~0u);
       const uint32_t counter = stale && element == 1 ? 4 : 2;
       for (uint32_t c = 0; c < 6; ++c)
@@ -175,7 +185,9 @@ bool MixedDecodes(Gpu& gpu, ID3D12DescriptorHeap* heap, const ff7rt::survey::Gam
       }
       for (uint32_t t = 0; t < total; ++t) {
         const auto at = data.begin() + t * stride;
-        ok &= std::any_of(at, at + stride, [](uint8_t b) { return b != 0xCD; }) == (pass == 0);
+        // No positions or UVs, even inactive ones, may have been written for the refused request.
+        const bool written = pass == 0 && (!reject || t < triangles[0]);
+        ok &= std::any_of(at, at + stride, [](uint8_t b) { return b != 0xCD; }) == written;
       }
       if (pass == 0) {
         ID3D12Resource* reset = gpu.Uav(total * stride, 0xCD);
@@ -261,7 +273,7 @@ int main(int argc, char** argv) {
 
   std::map<std::string, ID3D12Resource*> buffers;
   std::map<std::string, std::vector<uint8_t>> buffer_bytes;
-  ID3D12Resource* survey = gpu.Uav(size_t{ff7rt::survey::kRecordStride} * 8);
+  ID3D12Resource* survey = gpu.Uav(kRejections + kRejectionBytes);
   constexpr uint32_t kArenaBytes = 256u << 20;  // the base pass's arrays are 62 MB for these two groups
   ID3D12Resource* arena = gpu.Uav(kArenaBytes);
   std::vector<ID3D12Resource*> keep;
@@ -396,7 +408,7 @@ int main(int argc, char** argv) {
     keep.push_back(request_buffer);
 
     // Run 1: survey and copies. Run 2 after scribbling over the first copy: done requests must be skipped.
-    const auto run = [&](int record) {
+    const auto run = [&](int record, uint32_t watches = 0) {
       ff7rt::survey::Outputs out;
       out.survey = survey->GetGPUVirtualAddress();
       out.survey_offset = record * ff7rt::survey::kRecordStride;
@@ -404,6 +416,9 @@ int main(int argc, char** argv) {
       out.arena_bytes = kArenaBytes;
       out.requests = request_buffer->GetGPUVirtualAddress();
       out.request_count = request_count;
+      out.watch_count = watches;
+      out.residency_offset = kRejections;
+      out.residency_bytes = kRejectionBytes;
       gpu.Run([&](ID3D12GraphicsCommandList* list) {
         list->SetDescriptorHeaps(1, &heap);
         ff7rt::survey::Record(list, game, out);
@@ -478,9 +493,23 @@ int main(int argc, char** argv) {
     // Run 3: the same status words for new requests (new tickets), as when the capture recycles them: every request
     // must run again as in run 1, the scribbled copy copied again, and the words hold the new tickets.
     write_requests(kTickets + 1000);
+    // Arm the last watch across the 64-thread boundary. An unchanged group and absent groups must
+    // leave their words alone. The base test below reuses the rejected slot with both new and old tickets.
+    uint32_t watch_count = 0;
+    if (k.kind == PassKind::kCulling) {
+      ff7rt::survey::ResidencyWatch watches[96] = {};
+      const auto& a = first.elements[0];
+      const auto& b = first.elements[1];
+      watches[0] = {a.fingerprint, a.mips_hash, 0, 1};
+      watches[1] = {0, b.mips_hash ^ 1, 0, 1};
+      watches[95] = {b.fingerprint, b.mips_hash ^ 1, 31 * 4, kRejectedTicket};
+      watch_count = 96;
+      requests.resize(ff7rt::survey::kWatchOffset + sizeof(watches));
+      memcpy(requests.data() + ff7rt::survey::kWatchOffset, watches, sizeof(watches));
+    }
     request_buffer = gpu.Upload(requests);
     keep.push_back(request_buffer);
-    const ff7rt::survey::SurveyRecord third = run(slot * 2 + 1);
+    const ff7rt::survey::SurveyRecord third = run(slot * 2 + 1, watch_count);
     for (uint32_t r = 0; r < request_count; ++r)
       check(third.request_status[r] == want_status[r],
             "recycled word, request " + std::to_string(r) + " status " + std::to_string(third.request_status[r]));
@@ -510,6 +539,10 @@ int main(int argc, char** argv) {
                                                 buffer_bytes.at(uv->path), stale, reference),
               stale ? "replacement UVs leaked into stale triangles" : "replacement UVs on valid triangles");
       }
+      std::vector<uint8_t> rejected;
+      check(MixedDecodes(gpu, heap, game, survey, expected, false, false, rejected, true) &&
+                MixedDecodes(gpu, heap, game, survey, expected, true, false, rejected, true),
+            "residency rejection, untouched output and replay");
       check(mixed, "mixed decode requests");
       std::printf(
           "32 requests, two matches, one over 65535 entries, replay skipped, split bytes match including stale: %s\n",
@@ -527,6 +560,7 @@ int main(int argc, char** argv) {
           out.survey = survey->GetGPUVirtualAddress();
           out.arena = arena->GetGPUVirtualAddress();
           out.arena_bytes = kArenaBytes;
+          out.requests = request_buffer->GetGPUVirtualAddress();
           list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0);
           out.survey_offset = 0;
           ff7rt::survey::Record(list, game, out);

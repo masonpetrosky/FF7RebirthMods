@@ -21,6 +21,15 @@ constexpr uint32_t kRecordBytes = 64 + kElements * 64 + kMaxRequests * 32;  // o
 constexpr uint32_t kRecordStride = 8192;                                    // records sit this far apart
 constexpr uint32_t kRequestBytes = 64;
 
+// Culling checks these pending decodes after hashing resident mips. The ticket belongs to a single
+// work status word. Reusing the word for another request cannot inherit its rejection.
+struct ResidencyWatch {
+  uint64_t fingerprint, mips_hash;
+  uint32_t status_word, ticket;
+};
+static_assert(sizeof(ResidencyWatch) == 24);
+constexpr uint32_t kWatchOffset = kMaxRequests * kRequestBytes;
+
 // Arrays after the control points, per kind (game_survey.hlsl ARRAYS), and their dwords per element.
 uint32_t ArrayCount(PassKind kind);
 uint32_t DwordsPerElement(PassKind kind, uint32_t array);  // array 0 = the control points
@@ -41,7 +50,9 @@ struct GameBindings {
 // each, in a buffer readable as a root SRV): copy requests at the culling-chain passes, decode requests at the base
 // pass (which also writes the soup).
 struct Outputs {
-  bool split_decode = false;  // GPU reports: dispatch indices, positions and UVs separately
+  uint32_t residency_offset = 0, residency_bytes = 0;  // rejection tickets after the survey records
+  uint32_t watch_count = 0;                            // culling only, appended after kMaxRequests request records
+  bool split_decode = false;                           // GPU reports: dispatch indices, positions and UVs separately
   D3D12_GPU_VIRTUAL_ADDRESS survey = 0;
   uint32_t survey_offset = 0;
   D3D12_GPU_VIRTUAL_ADDRESS arena = 0;
@@ -184,7 +195,14 @@ struct SurveyRecord {
 };
 
 // Request status codes.
-enum : uint32_t { kNotHere = 0, kCopied = 1, kSizesDiffer = 2, kAlreadyDone = 3, kOutOfArena = 4 };
+enum : uint32_t {
+  kNotHere = 0,
+  kCopied = 1,
+  kSizesDiffer = 2,
+  kAlreadyDone = 3,
+  kOutOfArena = 4,
+  kResidencyChanged = 5
+};
 
 bool Parse(const void* bytes, uint32_t request_count, SurveyRecord* record);
 

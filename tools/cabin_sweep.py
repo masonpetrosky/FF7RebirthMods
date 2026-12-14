@@ -1,6 +1,7 @@
 """Capture the Chapter 12 opening continuously for cross-shot comparisons (shared analysis Python)."""
 
 import argparse
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -13,14 +14,33 @@ import game
 import installed_ini
 import numpy as np
 
+STREAM_GROUP = "356869a438b3cbf8"
 
-def replay(folder, control, flashes=False):
+
+def river_log(log):
+    """Return reports from cut 19 onward, only once we have ten windows past cut 27."""
+    anchor = cabin.find_shot(log, cabin.FIRST_SHOT)
+    if not anchor:
+        return ""
+    # The matched cut is 14, one-based. The title can contribute an extra cut.
+    number = anchor[0]
+    cuts = [m.start() for m in re.finditer(re.escape(cabin.CUT), log)]
+    last = number - 1 + (27 - 14)
+    if len(cuts) <= last or log.count(check_place.WINDOW, cuts[last]) < 10:
+        return ""
+    return log[cuts[number - 1 + (19 - 14)] :]
+
+
+def replay(folder, control, flashes=False, streaming=False):
+    if streaming and (control or installed_ini.value(installed_ini.RAY_TRACING, "GpuCrashReport") != "1"):
+        raise ValueError("Streaming replay needs path tracing and GpuCrashReport=1")
+    flashes = flashes or streaming
     save = cabin.ROOT / "build/test_saves/ch12_bronco_start.sav"
     if not save.is_file() or installed_ini.value(installed_ini.RAY_TRACING, "CaptureKey") != "220":
         raise ValueError("Expected the Chapter 12 test save and CaptureKey=220")
     enabled = "0" if control else "1"
     settings = {
-        "CaptureSequence": "sweep:790:1:scale=5,every=1"
+        "CaptureSequence": f"sweep:{2400 if streaming else 790}:1:scale=5,every=1"
         if flashes
         else f"sweep:1140:1:scale=2,every={10 if control else 5}",
         "DumpFolder": str(folder),
@@ -51,6 +71,17 @@ def replay(folder, control, flashes=False):
             "opening sweep",
         ):
             return False
+        if streaming:
+            if not game.wait_for(
+                started,
+                lambda s: check_place.CRASH in s or "Frame capture cancelled" in s or bool(river_log(s)),
+                100,
+                "river after the cabin",
+            ):
+                return False
+            river = river_log(game.log_since(started))
+            if not river or not check_place.full_decode(river, STREAM_GROUP):
+                return False
         log = game.log_since(started)
         return done in log and check_place.CRASH not in log and (control or check_place.healthy(log, len(initial)))
 
@@ -340,7 +371,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path)
     action = parser.add_mutually_exclusive_group(required=True)
-    action.add_argument("--replay", choices=["game", "pt", "flashes"])
+    action.add_argument("--replay", choices=["game", "pt", "flashes", "streaming"])
     action.add_argument("--check-flashes", action="store_true", help="recheck an every-frame flash replay")
     action.add_argument("--compare", type=Path, metavar="GAME_FOLDER")
     parser.add_argument("--previous", type=Path, help="add an earlier PT sweep to the comparison")
@@ -351,5 +382,11 @@ if __name__ == "__main__":
     if args.check_flashes:
         sys.exit(0 if check_flashes(args.folder) else 1)
     if args.replay:
-        sys.exit(0 if replay(args.folder.resolve(), args.replay == "game", args.replay == "flashes") else 1)
+        ok = replay(
+            args.folder.resolve(),
+            args.replay == "game",
+            flashes=args.replay == "flashes",
+            streaming=args.replay == "streaming",
+        )
+        sys.exit(0 if ok else 1)
     compare(args.folder, args.compare, args.previous, args.video)

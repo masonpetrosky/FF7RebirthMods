@@ -23,6 +23,12 @@ Use `--check-flashes` on that same folder to repeat the check without launching 
 Check the log for loss of scene fit too. The brightness test needs frames on both sides of a
 spike and cannot catch the very first frame of a cut. Keep `cabin_motion.py` for local flicker.
 
+For a streaming change, use `tools/cabin_sweep.py FOLDER --replay streaming` (about 3.2 GB).
+This extends the same flash check to a 2,400-frame recording and waits for ten renderer reports
+after cut 27. It requires the affected group to finish a base decode in a full batch from cut 19
+onward. Missing that coverage fails the check even if the game stayed up. Check the changed
+residency counts in the log and the recovered group's entries and stale triangles.
+
 For the next build, record only the new PT flight. Run
 `tools/cabin_sweep.py NEW_PT --compare GAME_FOLDER --previous OLD_PT --video review.mp4`
 to measure all three and review the 12 angles side by side. Use a new filename.

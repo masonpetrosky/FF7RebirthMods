@@ -109,6 +109,19 @@ def test_cabin_pulses():
     import cabin_sweep as sweep
     import numpy as np
 
+    # The title can add a cut. Neither a decode before the suspect shot nor a truncated run counts.
+    for lead in (0, 1):
+        times = [0, 4, 8, 9.67, 11.64, 13.82]
+        stamps = ([0] * lead) + times + list(range(15, 28))
+        cuts = [
+            f"00:00:{int(t):02}:{round(1000 * (t % 1)):03} {sweep.cabin.CUT} mark{i - lead + 9}\n"
+            for i, t in enumerate(stamps)
+        ]
+        log = "".join(cuts) + (check_place.WINDOW + "\n") * 9
+        assert not sweep.river_log(log)
+        tail = sweep.river_log(log + check_place.WINDOW)
+        assert "mark18" not in tail and "mark19" in tail and "mark27" in tail
+
     # Neutral PQ samples. A flash may span two frames, unlike a sustained lighting change.
     raw = np.zeros((6, 96, 144), np.uint32)
     times = np.arange(6) / 10

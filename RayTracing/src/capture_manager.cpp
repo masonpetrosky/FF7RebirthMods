@@ -224,8 +224,9 @@ bool Manager::Impl::Initialize(ID3D12Device* device, const Settings& settings, s
   blas_ = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, blas_bytes_, uav,
                               D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
   scratch_ = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, scratch_bytes_, uav, D3D12_RESOURCE_STATE_COMMON);
-  survey_ = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{kSlots} * survey::kRecordStride, uav,
-                                D3D12_RESOURCE_STATE_COMMON);
+  survey_ =
+      compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{kSlots} * survey::kRecordStride + kStatusBytes, uav,
+                          D3D12_RESOURCE_STATE_COMMON);
   readback_ = compute::MakeBuffer(device, D3D12_HEAP_TYPE_READBACK, uint64_t{kSlots} * survey::kRecordStride,
                                   D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
   bulk_ = compute::MakeBuffer(device, D3D12_HEAP_TYPE_READBACK, kBulkBytes, D3D12_RESOURCE_FLAG_NONE,
@@ -380,6 +381,7 @@ bool Manager::Impl::Initialize(ID3D12Device* device, const Settings& settings, s
   copy_words_.Reset(kStatusBytes / 4);
   work_words_.Reset(kStatusBytes / 4);
   slots_.assign(kSlots, Slot{});
+  watch_count_ = 0;
   for (auto& w : wants_) w = true;  // survey everything in the first frame
   wants_[0] = false;
   return true;
@@ -901,6 +903,8 @@ bool Manager::Impl::RecordKept(ID3D12GraphicsCommandList* list, ListWork* work, 
     uint8_t* requests = upload_bytes_ + size_t{slot} * kRequestRegion;
     survey::Outputs out;
     out.split_decode = gpu_crash::MarkersOn();
+    out.residency_offset = kSlots * survey::kRecordStride;
+    out.residency_bytes = kStatusBytes;
     for (auto& [fp, g] : groups_) {
       Generation& n = g.next;
       const survey::DecodeRequest* r = n.stage == Stage::kSize && n.size.mode == 1       ? &n.size
@@ -1596,12 +1600,22 @@ void Manager::Impl::UpdateWants() {
   const bool everything = settings_.survey_every != 0 && frame_ % settings_.survey_every == 0;
   const auto fresh = [&](uint64_t since) { return frame_ - since < settings_.stuck_frames; };
   bool chains[kPassKinds] = {}, decodes = false, close = false, shadow_now = false;
+  watch_count_ = 0;
+  uint32_t watched[3] = {};
   for (auto& [fp, g] : groups_) {
     for (int k = 1; k < kB; ++k) chains[k] |= g.copy[k].active && !g.copy[k].done && fresh(g.copy[k].planned);
     const Generation& n = g.next;
     const bool pending =
         (n.stage == Stage::kSize && n.size.mode == 1) || (n.stage == Stage::kDecode && n.decode.mode == 2);
     decodes |= pending && fresh(n.since);
+    // RecordKept walks the same groups. Each of its passes takes a whole eligibility class or skips it.
+    // Its batch can never reach past the first kMaxRequests decodes in a class, even if no Sizes fit.
+    if (n.stage == Stage::kDecode && n.decode.mode == 2) {
+      const uint64_t age = frame_ - n.since;
+      const int source = age < kShadowAfterFrames ? 0 : fresh(n.since) ? 1 : 2;
+      if (watched[source]++ < survey::kMaxRequests)
+        watches_[watch_count_++] = {fp, g.copied_mips_hash, n.decode.status_word, n.decode.ticket};
+    }
     // The shadow mesh passes: for requests the base pass has not served lately (kShadowAfterFrames) whose group a
     // shadow pass drew lately (kShadowSeenFrames); the others only at the surveys of every dispatch.
     shadow_now |= pending && frame_ - n.since >= kShadowAfterFrames &&
@@ -1638,6 +1652,8 @@ void Manager::Impl::UpdateWants() {
   else if (check_first_frame_ == kNoWord && view_frame_known_) check_first_frame_ = newest_view_frame_ + 2;
   wants_[kB] = scene || base_surveys_ || close || (check_wanted_ && !check_recorded_);
   wants_[kS] = everything || shadow_now;
+  // Survey the game's culling passes whenever a pending Decode can run, even between periodic surveys.
+  if (watch_count_ && (base_surveys_ || shadow_now)) wants_[kC] = true;
 }
 
 void Manager::Impl::AtPresent() {
@@ -1997,9 +2013,10 @@ std::vector<std::string> Manager::Impl::Report() {
     snprintf(line, sizeof(line),
              "Stale decodes (build 3 (7c)): dropped %llu (%llu triangles of meshlets not what their cut and sizes "
              "saw; entries sized past one meshlet, left unwritten, %llu); decodes taken as done without their "
-             "counters %llu.",
+             "counters %llu. Rejected before decode on GPU for changed residency %llu.",
              d(n.stale_decodes, o.stale_decodes), d(n.stale_triangles, o.stale_triangles),
-             d(n.sized_past_meshlet, o.sized_past_meshlet), d(n.decodes_unchecked, o.decodes_unchecked));
+             d(n.sized_past_meshlet, o.sized_past_meshlet), d(n.decodes_unchecked, o.decodes_unchecked),
+             d(n.residency_rejections, o.residency_rejections));
     lines.push_back(line);
   }
   {

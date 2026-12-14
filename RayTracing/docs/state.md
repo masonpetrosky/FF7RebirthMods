@@ -41,10 +41,10 @@ played: `..\..\Backups\FF7Rebirth\install-log.txt`.
   entry sized past one meshlet now writes nothing and counts apart (`decode_test` case 6). On the canyon river our
   scene fit every frame, no frame spikes, our GPU work 7.1 ms a present (`docs/recon.md`, "Beyond the boat").
 - **Delayed lists** (116). See "When two lists" in `docs/recon.md` for the Kalm and Chapter 12 checks.
-- **Mesh selection during streaming** (session 117). Each decode has its own grid. A pending decode whose
-  resident mips changed is recut before it reads the game's vertices. Kalm's delayed return now goes straight to
-  the current meshes. The default Chapter 12 opening reached the river on both builds tried in path tracing.
-  See `docs/recon.md`, "Isolating the Chapter 12 decode", for the full-batch replay check and the controls.
+- **Mesh selection during streaming** (117, 129). Each decode has its own grid. When the GPU
+  observes a change in resident mips it can reject a pending selection before the CPU sees the
+  change. Kalm goes directly to the current meshes on immediate and delayed returns. See
+  "Rejecting an obsolete selection on the GPU" in `docs/recon.md` for the scope and tests.
 - **Tiny Bronco cabin** (sessions 119–125). Moving walls now block character rays and
   shadow reflections. Broad unshadowed spots light actors through moving sets.
   Partial visibility on moving hits helped the arm. The cheek still looks cool (blue/red
@@ -66,8 +66,8 @@ played: `..\..\Backups\FF7Rebirth\install-log.txt`.
 - **Chapter 12 GPU hang, release blocker** with both PT and F2. On 469f15a the first unfinished
   dispatch was UV decode of group `356869a438b3cbf8` as its streamed mips changed. See
   "Chapter 12 UV dispatch" in `docs/recon.md` and `stopped_decodes` in `../tools/check_place.py`.
-  Offline, `--only manager --gbv --immediate-residency` reproduces a stale selection on 26 of 278
-  meshes. Fix this before another flight. Its role in the hang is unproved.
+  The immediate selection error on 26 of 278 meshes is now covered in the default manager test.
+  Its role in the hang is unproved. For PT use `../tools/cabin_sweep.py FOLDER --replay streaming`.
 - **Cliffs above the river** lose much of their shadow contrast in two views. Switching reflections alone
   explains little in the view after the flight. Measure incoming light in the deep gaps before adjusting
   the sun or sky.

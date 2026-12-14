@@ -388,6 +388,12 @@ bool Manager::Impl::AtChainDispatch(ID3D12GraphicsCommandList* list, ListWork* w
   out.arena_bytes = copies_bytes_;
   out.requests = upload_->GetGPUVirtualAddress() + uint64_t{slot} * kRequestRegion;
   out.request_count = static_cast<uint32_t>(s.requests.size());
+  if (game.kind == PassKind::kCulling && watch_count_) {
+    memcpy(requests + survey::kWatchOffset, watches_, watch_count_ * sizeof(watches_[0]));
+    out.watch_count = watch_count_;
+    out.residency_offset = kSlots * survey::kRecordStride;
+    out.residency_bytes = kStatusBytes;
+  }
   survey::Record(list, game, out);
   EndTiming(list, work, timing, kChainSurveys);
   work->records.push_back(slot);
@@ -990,9 +996,17 @@ void Manager::Impl::ProcessSurvey(Slot& s, const survey::SurveyRecord& record) {
     // Sizes are taken with their triangle counts (ProcessBulk).
     if (status == 4) ++stats_.out_of_range;
     Generation& n = g.next;
-    if (n.stage != Stage::kDecode || n.decode.mode != 2 || n.decode.ticket != s.requests[i].second ||
-        (status != 1 && status != 3))
+    if (n.stage != Stage::kDecode || n.decode.mode != 2 || n.decode.ticket != s.requests[i].second) continue;
+    if (status == survey::kResidencyChanged) {
+      ++stats_.residency_rejections;
+      if (gpu_crash::MarkersOn() && decode_notes_.size() < 256)
+        decode_notes_.push_back("GPU rejected changed residency " + Hex(g.fingerprint) + " at present " +
+                                std::to_string(s.frame) + ", entries " + std::to_string(n.decode.entry_count) + ".");
+      FreeGeneration(n);
+      g.redo_copy = true;
       continue;
+    }
+    if (status != survey::kCopied && status != survey::kAlreadyDone) continue;
     if (status == 1) {
       memcpy(n.decode_counters, record.request_counters[i], sizeof(n.decode_counters));
       if (gpu_crash::MarkersOn() && (s.requests.size() == survey::kMaxRequests || n.decode.entry_count >= 8192)) {

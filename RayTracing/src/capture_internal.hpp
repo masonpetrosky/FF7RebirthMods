@@ -81,7 +81,8 @@ inline float Float(uint32_t u) {
   return f;
 }
 
-inline constexpr uint32_t kRequestRegion = survey::kMaxRequests * survey::kRequestBytes;
+inline constexpr uint32_t kMaxWatches = 3 * survey::kMaxRequests;
+inline constexpr uint32_t kRequestRegion = survey::kWatchOffset + kMaxWatches * sizeof(survey::ResidencyWatch);
 inline constexpr uint32_t kTableHalf = 1u << 20;  // a scene's BLAS address tables: one region of scene_tables_
 inline constexpr uint32_t kHeapSlots = 64;
 
@@ -1066,6 +1067,8 @@ struct Manager::Impl {
   uint64_t frame_ = 0;
   uint32_t builds_this_frame_ = 0, most_builds_ = 0;  // most_builds_: in a frame of this log window
   uint64_t triangles_this_frame_ = 0;
+  survey::ResidencyWatch watches_[internal::kMaxWatches] = {};
+  uint32_t watch_count_ = 0;
   std::atomic<bool> wants_[kPassKinds] = {};
   std::atomic<bool> check_wanted_{false};
   std::atomic<bool> draws_wanted_{false};

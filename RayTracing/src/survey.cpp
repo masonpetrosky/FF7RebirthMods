@@ -150,7 +150,7 @@ ID3D12RootSignature* MakeRoot(ID3D12Device* device, PassKind kind, std::string* 
   root_buffer(D3D12_ROOT_PARAMETER_TYPE_SRV, 0, 99, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE);
   if (Decodes(kind))  // Copies: the decode requests' cull data (build 3 (7c))
     root_buffer(D3D12_ROOT_PARAMETER_TYPE_SRV, 1, 99, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE);
-  params.push_back(compute::RootConstants(0, 99, 9));
+  params.push_back(compute::RootConstants(0, 99, 12));
   return compute::MakeRootSignature(device, params, (std::string("survey, ") + PassName(kind)).c_str(), error);
 }
 
@@ -320,16 +320,19 @@ void Record(ID3D12GraphicsCommandList* list, const GameBindings& game, const Out
     ++param;
   }
   const uint32_t request_count = out.requests != 0 ? out.request_count : 0;
-  const uint32_t constants[9] = {out.survey_offset,
-                                 request_count,
-                                 out.arena_bytes,
-                                 out.list_capacity,
-                                 out.soup != 0 ? out.soup_triangles : 0,
-                                 copies ? out.copies_bytes : 0,
-                                 game.texcoords ? 1u : 0u,
-                                 0,
-                                 0};
-  list->SetComputeRoot32BitConstants(param, 9, constants, 0);
+  const uint32_t constants[12] = {out.survey_offset,
+                                  request_count,
+                                  out.arena_bytes,
+                                  out.list_capacity,
+                                  out.soup != 0 ? out.soup_triangles : 0,
+                                  copies ? out.copies_bytes : 0,
+                                  game.texcoords ? 1u : 0u,
+                                  0,
+                                  0,
+                                  out.residency_offset,
+                                  out.residency_bytes,
+                                  out.requests ? out.watch_count : 0};
+  list->SetComputeRoot32BitConstants(param, 12, constants, 0);
   list->SetPipelineState(k.clear);
   list->Dispatch((kRecordBytes / 4 + 63) / 64, 1, 1);
   compute::UavBarrier(list);

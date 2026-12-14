@@ -1920,11 +1920,10 @@ establish the cause of the hang. Zero output does not prove no loads ran.
 
 ### Immediate residency change after Size (session 128)
 
-Reproduce offline in RayTracing with
-`bash tools/run_tests.sh --only manager --gbv --immediate-residency`.
-This is an open failure. Save the output before running the control,
-`bash tools/run_tests.sh --only manager --gbv`, which writes the same
-file. The failing log is in the scene-fit folder as immediate-residency.txt.
+On 245cd8d the extra `--immediate-residency` option exposed this failure.
+The original log is in the scene-fit folder as immediate-residency.txt.
+Session 129 includes the immediate and delayed returns in the default test.
+Run `bash tools/run_tests.sh --only manager,survey --gbv` in RayTracing.
 
 Change Kalm group 0's resident mesh detail from B to D after Size and
 let the base pass return immediately. The earlier test let 15 frames pass
@@ -1937,9 +1936,42 @@ This demonstrates a window for wrong geometry even with the CPU refresh
 in Advance. The earlier delayed test must stay. Neither this test nor
 the UV replacement above reproduces a GPU hang.
 
-Next check the current culling data on the GPU before reading a pending
-selection's vertex streams. Keep A in use on a mismatch until D is ready.
-Require the immediate test and the delayed control both to go directly
-to D (88,635 triangles, one decode, matching UVs, storage recovered).
-Make the immediate case part of the default suite once fixed. Do not
-retry the unchanged flight or count a shorter video as a stability pass.
+### Rejecting an obsolete selection on the GPU (session 129)
+
+The CPU check in Advance still handles changes it has already seen.
+When a decode can run, survey the culling passes even between periodic
+surveys. UpdateWants supplies watches for the pending decodes reachable
+by RecordKept. Base, shadow with UVs and shadow without UVs have different
+waits. Each class needs at most the first 32 decodes in group order.
+A culling dispatch only checks groups the game references in that pass.
+
+Describe already hashes the resident mips. When a watched group's hash
+differs from the one copied for the cut, write the decode's ticket in a
+64 KiB extension of Survey, indexed by the request's work status word.
+No CPU wait or extra dispatch. The existing UAV barriers order this
+write before Place in a later pass. A matching observation cannot undo
+an earlier rejection. A reused word with a new ticket is independent.
+An already completed request still takes precedence over a later change.
+
+Place returns status 5 before the prefix sum. All decode steps see that
+verdict and skip the request. Finish leaves the completion word alone.
+ProcessSurvey retains the active geometry, discards the pending generation
+and requests a fresh copy. The report counts this separately from stale
+triangles caught inside decode.
+
+* In manager, after waits of 196 frames before Size, 15 frames after Size
+  and no wait after Size, all three go from A directly to D. Each matches
+  the reference on 278 meshes, 88,635 triangles and UVs. One completed
+  decode each. Only the immediate case needs a GPU rejection. Storage
+  and status words return to baseline.
+* In survey, the last of 96 watches rejects the last of 32 requests.
+  Both the combined and split dispatches leave positions and UVs untouched,
+  including on replay. Unchanged groups and a reused slot with a new
+  ticket still work.
+
+This catches a change observed by culling before decode. It cannot
+detect arbitrary edits that leave residency unchanged, or a change for
+which no culling pass observed the group. It does not prove the cause of
+a device hang. Use `../tools/cabin_sweep.py FOLDER --replay streaming`
+to test the flight past the earlier hang. The shorter flash test can
+finish before the affected group is decoded.
