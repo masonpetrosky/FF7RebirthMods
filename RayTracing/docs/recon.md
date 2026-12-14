@@ -2539,3 +2539,40 @@ debug layer on for seven tests without GPU validation. See
 zero errors on all seven. Their output otherwise matched the saved
 baseline, including the full-size UV test. The runner and test device
 now check for a lost validation flag.
+
+### Corrected UV0 on the flight (session 136)
+
+Installed combined 4004ea6. Two `ch12_bronco_start` replays with
+`--owned-uv --full-decode 356869a438b3cbf8 --windows 128` reached
+cut 27 (align on the cabin shot, raw cut 14 on F2 and 15 on PT).
+See `../captures/2026-12-14-uv-flight` and its `audit.py both`
+from the repository root. Private GPU upload memory at list close,
+index inspection for earlier replays. The startup log confirmed game
+UV reads disabled. Each run had one shadow observation in index
+inspection mode. Counts below cover the non-stale base passes only.
+
+- Game lighting after F2 verified 494,909,115/494,909,115 values
+  in 285 observations. Of these, 98 two-set observations accounted
+  for 357,619,701 values. Three full target batches.
+- PT verified 265,029,519/265,029,519 values in 161 observations,
+  including 198,579,003 on 55 two-set observations. Three full
+  target batches. After loading, scene fit passed 5,795/5,796.
+  The one miss was in the report just after the cut at 00:26:25.
+- Both had zero late records, oversized entries and unchecked
+  decodes. All five original save files and the ini matched by
+  SHA-256 after each session. Normal settings are restored.
+
+All five target workloads shared between modes matched on the
+first tile's range and hash and the whole request's exclusive end.
+At F2 present 13403 (#24 of 32) and PT present 8191 (#27 of 32)
+the same 19,189 entries and 1,080,562 triangles verified 3,241,686
+values each. Tile [173,1003756), hash 709419874, end 4074286.
+Both reported 4,087,808 complete vertices for 8,175,616 half pairs.
+PT present 6618 (#3 of 32) also verified 2,819,376 values for
+16,600 entries and 939,792 triangles, tile [0,591132), hash
+1135790466, end 3895811. This matches the session 133 PT inspection.
+The original F2 hang was #31 of 32 and had no tile hash.
+
+The corrected private gather works with live indices. Game UV
+descriptors, sparse mapping and timing still differ. Neither run
+tests normal texture appearance or proves the hang resolved.
