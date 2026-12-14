@@ -2576,3 +2576,33 @@ The original F2 hang was #31 of 32 and had no tile hash.
 The corrected private gather works with live indices. Game UV
 descriptors, sparse mapping and timing still differ. Neither run
 tests normal texture appearance or proves the hang resolved.
+
+### Corrected UV0 with game buffers (session 137)
+
+Installed 4004ea6 unchanged. Replayed `ch12_bronco_start` with
+`InspectMeshViews=0`, one-second reports and GPU markers on.
+That uses the split decoder with the game's UV buffers. No owned
+substitute, view inspection or transfer tracking. The combined
+decoder has only been tested offline with the correction.
+See `../captures/2026-12-14-live-uv` for the logs and `audit.py`.
+Counts below refer to base group 356869a438b3cbf8, element 0.
+
+- PT reached cut 27 in 128 windows. Ten logged matches, one in
+  a full batch at present 8254 (#23 of 32), 19,189 entries and
+  1,080,562 triangles. After loading, 5,824/5,825 scene judgements
+  passed. The one miss was in the report after cut 7 at 00:35:00.
+- Game lighting reached aligned cut 27 (raw 28) in 128 windows after
+  F2. Eleven logged matches, one in a full batch at present 13620
+  (#20 of 32), also 19,189 entries and 1,080,562 triangles.
+  Geometry capture stayed active. F2 stops ongoing scene judgements.
+
+Both completed without a GPU fault, stale target triangles, late
+records, oversized entries or unchecked decodes. After each close
+all five saves and the ini matched the originals by SHA-256.
+
+Six pairs of entry and triangle counts overlapped between modes.
+Five also appeared in both private controls, including the full
+batch above. Counts do not identify indices or verify UV values.
+Neither live log shows the original 16,600 entries and 939,792
+triangles (#31 of 32 on F2). The stride error was real. Its role
+in the hang is still unknown. No visual comparison in this test.

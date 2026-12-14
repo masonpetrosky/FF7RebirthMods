@@ -60,14 +60,14 @@ played: `..\..\Backups\FF7Rebirth\install-log.txt`.
   session 121, originally 10,964, game 366). Belt still zero. See `../tools/cabin_motion.py`.
 - **The user's play beyond the boat** (2026-12-13: "We're not ready for launch"): what looks wrong comes as a ReShade
   screenshot, M6 (Page Down), its time matched to the log.
-- **Chapter 12 GPU hang, release blocker.** F2 still captures geometry. Group
-  `356869a438b3cbf8` completed on PT but the first UV gather tile hung on F2 (4abef96).
-  Session 136 verified the installed UV0 correction (2v on this shader)
-  on private memory in both modes through cut 27. No private read failed.
-  Normal play uses game UVs, untested with the correction. Next test
-  the corrected game reads in a monitored Chapter 12 run, keeping
-  GPU markers and requiring a full batch. The cause of the hang
-  remains open. See "Corrected UV0 on the flight" in `docs/recon.md`.
+- **Chapter 12 GPU hang, release blocker.** F2 still captures geometry.
+  Group `356869a438b3cbf8` hung on the first UV tile on F2 (4abef96).
+  Corrected UV0 (2v here) passed to cut 27 in both modes with private
+  and game buffers, including one shared full batch (sessions 136–137).
+  Neither live run logged the original 16,600 entries. Next target
+  that workload on F2 with markers on and stop at the first GPU fault.
+  The cause remains open. See "Corrected UV0 with game buffers"
+  in `docs/recon.md`.
 - **Cliffs above the river** lose much of their shadow contrast in two views. Switching reflections alone
   explains little in the view after the flight. Measure incoming light in the deep gaps before adjusting
   the sun or sky.
