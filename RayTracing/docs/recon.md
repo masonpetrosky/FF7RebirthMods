@@ -2296,3 +2296,81 @@ and tile stores. First prove offline that the game UV table cannot be
 accessed in that control. Keep the live game UV route blocked for
 flight tests until its failure mechanism changes. Normal play still
 uses it. This is a diagnostic build and the release blocker remains.
+
+### Reading a private UV buffer (session 132)
+
+The command list that hung at present 9740 in session 130 was replayed at
+close. Test that path with `../tools/check_place.py OUT_DIR SAVE --owned-uv
+--full-decode 356869a438b3cbf8 --windows 128` and repeat with
+`--game-lighting` in a fresh folder. The harness stages InspectMeshViews=2
+for the session only. Mode 1 remains the no-read comparison. Neither mode
+reads the game's environment UVs. Synthetic or zero UVs distort materials.
+These are geometry diagnostics, unsuitable for image or performance tests.
+
+The control allocates 32,702,464 committed bytes, matching the target view's
+8,175,616 half pairs. A private heap has 64 identical R16G16_FLOAT views.
+Each pair encodes its index in two normal halves. The shader reads with
+the original triangle indices and array element, converts back to halves
+and counts exact matches. Require three matches per stored triangle on
+each non-stale base control and a full 32-request target batch using this
+path. `owned-video` means GPU upload memory, `owned-system` regular upload
+memory. Earlier replays during game recording keep the index-only path,
+since switching heaps there would invalidate the game's live graphics
+tables. They do not count as evidence for the typed control.
+
+The first offline run produced expected values but the D3D12 debug
+layer caught tables from the previous heap in the shared signature.
+Use a separate root signature for the gather, publish and finish.
+It has no game tables. Invalidate the bound heap cache so the next
+survey rebinds its heap. The offline test switches back on the same
+list and checks the next fingerprint, the published halves, a second
+partial tile, stale, rejected, missing position and missing run cases.
+The compiled base and shadow controls must contain a float buffer load
+from space 100 and no other SRVs except the request buffer. Six negative
+checks on temporary header copies rejected a wrong space, missing float
+load and extra game UV binding for both shaders.
+
+Use `../captures/2026-12-13-owned-uv/audit.py kalm f2 pt` from the repository
+root to compare each run to its session 131 counterpart. Compare only
+matching element, entry count and stored triangle count. The signature
+is the first tile's index range and hash and the entire request's end.
+It cannot establish identity with the original fault, which had no hash.
+
+Installed code 3cd816d after 36/36 with GPU validation. Manager and sun
+differences from the baseline matched the previous run. All three
+replays used GPU upload memory on the test GPU.
+
+- Kalm passed 442/442 scene fits. All 28,564,071 base UV values verified
+  over 80 observations, including five full target batches. Both workloads
+  shared with `kalm-unit` matched on the signature.
+- F2 reached cut 27. All 456,404,904 values verified over 286 base
+  observations after F2, 468,586,032 over 296 including loading. All
+  12 workloads shared with `f2-unit` matched on the signature. Present
+  13511 completed #25 of 32, 19,189 entries, 1,080,562 stored, all
+  3,241,686 UV values verified. First tile [173,1003756), hash 709419874,
+  end 4,074,286. Did not see 939,792 triangles with F2.
+- PT reached the river (28 cuts logged, cabin anchor at 15). All
+  303,006,792 values verified over 168 base observations. All nine
+  workloads shared with `pt-unit` matched. Present 8233 completed #27
+  of 32 with the same 1,080,562 triangles and signature as F2. Scene
+  fit 5,783/5,784 after loading, with one miss at 22:26:44.
+- `pt-repeat` reached cut 27 with 5,808/5,809 fit after loading. All
+  305,797,431 values verified over 164 base observations. Nine matching
+  workloads with `pt-unit`, including the same signature for 1,080,562
+  triangles at present 8144 (#28 of 32). Neither PT replay saw 939,792.
+  All four runs had zero late records, oversized entries or unchecked
+  decodes. Saves and settings restored. Across the harness windows,
+  1,093,773,198 of 1,093,773,198 base values verified.
+
+No verified read failed in these controls. The load, half conversion,
+tile write and publish can work with live indices at this scale. The
+control also changes the heap, signature, shader instrumentation and
+timing. A pass cannot identify which difference matters, prove a bad
+game buffer or certify the shipping path.
+
+Next use the existing barrier callback in addon_lists.cpp to check
+the game's UV stream between mesh draw and replay while keeping game
+UV reads off. Track transitions and copies by resource generation and
+list position. Absence of an observed transition is not proof of a
+readable state. Preserve the full-batch evidence requirement. Keep
+normal-UV flight retries blocked pending a mechanism change.
