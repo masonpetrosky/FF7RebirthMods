@@ -244,6 +244,14 @@ def bright_pulses(raw, times, step=48):
     count, rows, columns = samples.shape
     rgb = frame_capture.decode_frame_to_scrgb(samples, columns, count * rows, 24, "hdr10_pq")
     level = np.percentile(luminance(rgb).reshape(count, -1), 75, axis=1)
+    # The previous shot is no reference for a cut. Compare its first frame to the next
+    # samples in this shot alone, using a higher threshold for a one-sided comparison.
+    if count >= 4 and 0 <= times[0] <= 0.06:
+        hi = np.searchsorted(times, times[0] + 0.25, side="right")
+        if hi >= 4:
+            base = float(np.median(level[1:hi]))
+            if level[0] > max(base * 3, base + 4):
+                yield 0, base, level[0]
     for i in range(1, count - 1):
         lo, hi = np.searchsorted(times, (times[i] - 0.35, times[i] + 0.35))
         if lo < i and hi > i + 1:
@@ -271,9 +279,13 @@ def check_pulses(name, shot, shots=range(14, 27), step=48):
 def check_flashes(folder):
     shot = load(folder, False, flashes=True)
     _, times, cuts = shot
-    start, end = np.searchsorted(times, (cuts[14], cuts[19]))
-    ok = check_pulses("PT", shot, range(14, 19), step=9)
-    print(f"Cabin cuts 14–18, {end - start} consecutive frames, broad flashes: {'PASS' if ok else 'FAIL'}")
+    # A longer streaming replay also covers the close-ups and transitions after the short check.
+    stop = 19
+    while stop < 27 and stop + 1 in cuts and cuts[stop + 1] <= times[-1]:
+        stop += 1
+    start, end = np.searchsorted(times, (cuts[14], cuts[stop]))
+    ok = check_pulses("PT", shot, range(14, stop), step=9)
+    print(f"Cabin cuts 14–{stop - 1}, {end - start} consecutive frames, broad flashes: {'PASS' if ok else 'FAIL'}")
     return ok
 
 

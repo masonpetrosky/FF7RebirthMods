@@ -20,11 +20,11 @@ on game lighting). For a short PT regression run use `tools/cabin_sweep.py FOLDE
 It starts one cut before the cabin and records 790 consecutive presents at 768×432 (about 1 GB).
 It requires coverage of cuts 14–18 and fails on short, broad brightness spikes within a shot.
 Use `--check-flashes` on that same folder to repeat the check without launching the game.
-Check the log for loss of scene fit too. The brightness test needs frames on both sides of a
-spike and cannot catch the very first frame of a cut. Keep `cabin_motion.py` for local flicker.
+Check the log for loss of scene fit too. At the first frame, the brightness check compares
+only with the next quarter second in the new shot. Keep `cabin_motion.py` for local flicker.
 
 For a streaming change, use `tools/cabin_sweep.py FOLDER --replay streaming` (about 3.2 GB).
-This extends the same flash check to a 2,400-frame recording and waits for ten renderer reports
+This checks complete shots through cut 26 in a 2,400-frame recording and waits for ten renderer reports
 after cut 27. It requires the affected group to finish a base decode in a full batch from cut 19
 onward. Missing that coverage fails the check even if the game stayed up. Check the changed
 residency counts in the log and the recovered group's entries and stale triangles.

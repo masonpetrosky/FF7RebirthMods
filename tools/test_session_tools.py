@@ -131,6 +131,16 @@ def test_cabin_pulses():
     raw[4:] = raw[2]
     assert not list(sweep.bright_pulses(raw, times))
 
+    # At a cut, compare the first frame only with the new shot. Reject sparse and partial evidence.
+    bright = 960 * (1 + 1024 + 1024**2)
+    burst = np.full_like(raw, raw[-1])
+    burst[0] = bright
+    assert [i for i, _, _ in sweep.bright_pulses(burst, times / 3)] == [0]
+    assert not list(sweep.bright_pulses(burst, times))
+    assert not list(sweep.bright_pulses(burst, times / 3 + 0.2))
+    burst[:] = bright
+    assert not list(sweep.bright_pulses(burst, times / 3))
+
     # A legitimate change at a cut must not hide a one-present flash inside the next shot.
     raw[2] = 0
     shot = (raw, times, {14: 0, 15: 0.3, 16: 0.6})

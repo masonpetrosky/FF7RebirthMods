@@ -5,7 +5,7 @@ full accounts of the milestones below (and of builds 43-71) are in `docs/archive
 `docs/plan.md` and `docs/recon.md`.
 
 **Installed in the game:** the combined add-on `FF7RebirthMods.addon64` (`..\Combined\`), built from the code
-committed as `469f15a` and installed 2026-12-13 19:10 (tag `s128-scene`). Its ini is the user's own with `PathTraced=1`, NPC Motion's
+committed as `d5f1a7e` and installed 2026-12-13 19:50 (tag `s129-residency`). Its ini is the user's own with `PathTraced=1`, NPC Motion's
 `RayReconstruction=-1`, `SunShadowsKey=0`, `RtAoKey=0`, `GpuCrashReport=1`, and the keys sessions 110-112 set
 (`[StreamingFix]`, the streaming keys, `SurveyEvery=5`). Every install with its backup, and the builds the user
 played: `..\..\Backups\FF7Rebirth\install-log.txt`.
@@ -56,18 +56,19 @@ played: `..\..\Backups\FF7Rebirth\install-log.txt`.
 
 ## Open before the launch
 - **Cabin**. Watch for unshadowed transitions on new routes. Recheck with
-  `../tools/cabin_sweep.py FOLDER --replay flashes`. Separate torso flicker in cut 20.
+  `../tools/cabin_sweep.py FOLDER --replay flashes` for cuts 14–18. A first-frame flash on
+  Aerith at cut 25 needs the longer `--replay streaming` test. 81 sections waited for builds.
+  Reproduce that delay offline at the character draw. Separate torso flicker in cut 20.
   Torso peak down from 7,468 to 400–1,654 sites. Check section
   IDs on the jacket lining in `../captures/2026-12-13-cabin-skin/local`, frames 42,
   46 and 52. Aerith's wrist is back up to 1,748–1,991 pixels over 100 nits (344 in
   session 121, originally 10,964, game 366). Belt still zero. See `../tools/cabin_motion.py`.
 - **The user's play beyond the boat** (2026-12-13: "We're not ready for launch"): what looks wrong comes as a ReShade
   screenshot, M6 (Page Down), its time matched to the log.
-- **Chapter 12 GPU hang, release blocker** with both PT and F2. On 469f15a the first unfinished
-  dispatch was UV decode of group `356869a438b3cbf8` as its streamed mips changed. See
-  "Chapter 12 UV dispatch" in `docs/recon.md` and `stopped_decodes` in `../tools/check_place.py`.
-  The immediate selection error on 26 of 278 meshes is now covered in the default manager test.
-  Its role in the hang is unproved. For PT use `../tools/cabin_sweep.py FOLDER --replay streaming`.
+- **Chapter 12 GPU hang, release blocker.** On d5f1a7e PT reached the river. F2 failed
+  on a UV dispatch again (18,578 entries, group `356869a438b3cbf8`). On 469f15a PT failed
+  in this same group. F2 still runs geometry capture. No unchanged flight retries. See
+  "Flight after the residency check" in `docs/recon.md` for evidence and the next offline test.
 - **Cliffs above the river** lose much of their shadow contrast in two views. Switching reflections alone
   explains little in the view after the flight. Measure incoming light in the deep gaps before adjusting
   the sun or sky.

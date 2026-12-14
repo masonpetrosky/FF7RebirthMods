@@ -1975,3 +1975,48 @@ which no culling pass observed the group. It does not prove the cause of
 a device hang. Use `../tools/cabin_sweep.py FOLDER --replay streaming`
 to test the flight past the earlier hang. The shorter flash test can
 finish before the affected group is decoded.
+
+### Flight after the residency check (session 129)
+
+Installed d5f1a7e, 36/36 offline tests passed with GPU validation. Files
+in `../captures/2026-12-13-residency`. The shader change fixes the offline
+selection error. It did not resolve the Chapter 12 hang.
+
+* PT reached the river. 18 GPU rejections across the run, including
+  group 356869a438b3cbf8. After cut 19 that group completed on present
+  7759, request 24 of 32, 19,189 entries, 1,080,562 triangles stored,
+  none stale. No late records, unchecked decodes or oversized entries.
+  Fit 5,213/5,217 after loading. The two losses of fit began at cuts
+  7 and 25, two judgements each. This run did not exercise the exact
+  15,631-entry dispatch of the previous PT fault.
+* With game lighting (F2), 8 of 17 requested windows finished before
+  DXGI_ERROR_DEVICE_HUNG. The saved report is in `f2/ReShade.log`.
+  One list in progress, first unfinished operation 41, base UV slot
+  669, present 11147, same group, request 29 of 32, 18,578 entries.
+  No reported page fault or matching refresh in the saved trail.
+  No proof that the mip hash changed for that selection, or that a
+  particular load caused the hang. Do not retry the same control.
+* Next separate the UV step's index read, actual typed UV fetch and
+  output write offline. In particular check the case where an index
+  exceeds the position count but still fits a larger UV view. Verify
+  the base pass's binding lifetime and the element's actual UV range
+  before another live test. Keep the last complete group on rejection.
+
+The 2,400-frame PT recording passed the original check on cuts 14–18
+(548 frames). On cut 25, frame 1399 at +3 ms flashed brightly.
+The sparse upper quartile was 102.8 nits against 15.3 over the next
+quarter second. See `transition.mp4` at 0.75 s. A normal-speed resample
+can miss that single frame. The original detector needed samples on
+both sides within a shot. The new check compares the first frame to the
+same shot only. It flags just this frame over cuts 14–26 (1,526 frames).
+Count the extended visual test as failed.
+
+Scene 6465 had 29,052 environment instances and 185 dynamic ones. 81
+sections waited for builds at the light draw and zero ran out of room.
+Only 1,363 of 2,304 depth samples matched, 941 were farther. All ten
+saved capture-on sessions with completed film steps and this shot in
+the Dec 13 capture folders showed a fit loss within 0.15–0.28 s of
+this cut in the readback log (1,363–1,373 matched). Only this run has
+the per-scene wait count. This is separate from the texture coordinate
+fault. Test competition for the build budget between newly visible
+characters and environment work at a camera cut before changing limits.
