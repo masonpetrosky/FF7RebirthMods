@@ -233,7 +233,8 @@ pass at `[b]`):
   View_TemporalSamplerBias.w).x > noise * 255/256 + 1/512`, the noise from `View_SpatiotemporalBlueNoiseVolumeTexture`
   at (x & 127, y & 127, `View_StateFrameIndex & 7`). The masked shadow pass keeps a texel when the same channel
   (bias 0) is at least 0.5: a plain test, no noise. Stage 2's shadows replace these, so 0.5 is our threshold.
-- `uv` is the vertex's `TexcoordsSRVs[group]` entry (`R16G16_FLOAT`, one per vertex, indexed like the positions).
+- `uv` is UV0 from `TexcoordsSRVs[group]` (`R16G16_FLOAT`). In events 11450 and 11650 use the vertex index.
+  Event 11682 uses twice that index for UV0 and the next entry for UV1. See session 133.
   The base pass's mesh shader binds the same arrays (space 7, and `TangentsSRVs` in space 8), so the decode we run
   through its tables can write the UVs beside the positions.
 - `t` = `MassiveEnvironmentCullingGroups[group].z` + the material index: the masked passes bind a table of their own
@@ -2374,3 +2375,100 @@ UV reads off. Track transitions and copies by resource generation and
 list position. Absence of an observed transition is not proof of a
 readable state. Preserve the full-batch evidence requirement. Keep
 normal-UV flight retries blocked pending a mechanism change.
+
+### Which transfers reach the mesh before replay (session 133)
+
+In `../tools/check_place.py`, `--trace-transfers --full-decode FINGERPRINT`
+temporarily sets InspectMeshViews=3. The same shaders as mode 1 measure
+the would-be UV indices without loading game UV data. Exclude such
+sessions from visual comparisons. The monitor tracks sparse buffer
+generations from creation through destruction, ReShade barriers, copy
+sources and destinations, uploads and submissions, including lists
+with no work of ours. A reset starts a new recording ID. The draw and
+replay stamps bracket the game commands observed on that recording.
+The report thread hands off numbered windows to the existing file
+writer. The reader checks continuity, event counts, buffer generations
+and submission uniqueness. Re-run `../tools/mesh_transfers.py` on a run
+folder and fingerprint to include startup. See also `review.py` and
+`coverage.py` in `../captures/2026-12-13-uv-transfers`.
+
+Callback order across queues says nothing by itself about GPU completion
+or fence waits. All the target buffers were created in copy destination
+usage (0x400) and written by a separate copy queue. We saw no explicit
+barrier on them. D3D12 permits [implicit state changes for buffers](https://learn.microsoft.com/windows/win32/direct3d12/using-resource-barriers-to-synchronize-resource-states-in-direct3d-12).
+This trace cannot establish mapping, current residency or GPU ordering.
+
+Code 5835e04 passed 36/36 under GPU validation. No dropped trace events.
+All three replays closed with settings and saves restored.
+
+- Kalm passed 396/396 fit and 72 base observations. Another queue
+  submitted position and UV writes between replay and submission at
+  present 3426 on 3df1eb41977ed786. The UV write started at 327,680
+  bytes, above all candidate UV addresses even with two UVs per vertex.
+- F2 and PT both reached cut 27. Of 296 base observations after F2
+  (305 including startup) and 163 on PT, none showed a same-list
+  transfer or transition between draw and replay, or another queue
+  submitting writes to those buffers in the draw-to-submit interval.
+  PT passed 5,793/5,794 fit after loading. F2 observed 312 position
+  and 305 UV uploads for 356869a438b3cbf8, PT 301 and 296 respectively.
+- PT present 6705 matched the failing F2 batch's element 0, request
+  #31 of 32, 16,600 entries and 939,792 triangles. First tile [0,591132),
+  hash 1135790466, end 3,895,811. Stamps 94958/94960/94964 for draw,
+  replay and submit. No write in that interval. The original hang had
+  no first-tile hash. The two lighting modes are different.
+
+### Two UV sets in the base pass (session 133)
+
+The transfer evidence turned up a separate address calculation error.
+At F2 present 4683 the first tile of 356869a438b3cbf8 reached vertex
+515932. No prior observed upload at byte 2,063,728 (4v). Byte 4,127,456
+(8v) was written in submission 23473, which also wrote the position.
+Measured over complete position triples within each copy submission,
+counting each upload again on subsequent submissions, 8v matched 97.3%
+on both F2 and PT, 4v only 20.3% and 21.5%. This is a clue, never a
+layout selector. The recorded endpoints alone cannot identify every
+touched page.
+
+The saved shader in `captures/basepass_f8775/eid_11682` loads the
+unique vertex index into _171, then reads TexcoordsSRVs at _171 << 1
+and that value OR 1. The two half pairs go to COLOR.xy and COLOR.zw
+respectively (output 3). In events 11450 and 11650 the load takes the
+vertex index directly. Both layouts use the same typed format and
+declare the same TEXCOORD and COLOR outputs. Event 11682 had no visible
+work in that frame. Compare the DXIL container digest of the actual
+draw to the saved shader, independent of the upload calculation.
+
+Code 11c5ca6 passed 36/36 under GPU validation. With game UV reads
+still off, the second F2 and PT flights matched the shader at the
+original draw. The digest for 11682 is
+`d90173eec359f8697a78aa9eda16aa4a`. The single-set shaders are
+`1ba4e94389b0a05a5cb63efe88262ba4` (11450) and
+`02fee41a3fe1dd139a7688e274a1609b` (11650).
+
+- Across 450 base observations including startup, seven of 34 groups
+  used two sets. No group changed shader. All 12 F2 and 10 PT samples
+  of 356869a438b3cbf8 used the two-set shader. F2 present 13651 and PT
+  present 8276 matched on request #24 of 32, 19,189 entries, 1,080,562
+  triangles, first tile [173,1003756), hash 709419874 and end 4074286.
+- All 278 observations after F2 and all 162 on PT passed the view
+  checks. Neither flight showed an intervening copy or barrier for
+  356869a438b3cbf8. Again at vertex 515932 (F2 present 4668) we saw a
+  prior upload at 8v only. PT had 5,802/5,803 scene fits. Another queue
+  submitted writes inside the coarse bounds of two other groups
+  (20b224060c48a847 at 7254, cd6de6d5524d0b2d at 7856). These ranges
+  include gaps. Whether a referenced vertex was written is unknown.
+
+In `src/game_survey.hlsl`, LoadTexcoord uses v for all shaders. On the
+two-set shader this reads UV0 of v/2 for even indices and UV1 of
+floor(v/2) for odd ones. The position can be correct while the texture
+sample is wrong. The trace alone cannot show whether a misaddressed
+read caused the hang or any particular visible artifact.
+
+Next pass the verified layout from the draw to both decode paths.
+Count complete vertices (view elements divided by the number of sets)
+before multiplying v to address UV0. Cover both the combined
+`s.texcoord_count` in `src/decode_core.hlsli` and the split `kUvs` bound
+in `src/game_survey.hlsl`. Test one and two sets with distinct UV pairs,
+the last complete vertex, a partial last vertex and invalid indices in
+private memory. Keep unknown layouts out of game UV reads. A normal
+flight still needs a changed mechanism and offline validation.

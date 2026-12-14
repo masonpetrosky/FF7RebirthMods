@@ -5,7 +5,7 @@ full accounts of the milestones below (and of builds 43-71) are in `docs/archive
 `docs/plan.md` and `docs/recon.md`.
 
 **Installed in the game:** the combined add-on `FF7RebirthMods.addon64` (`..\Combined\`), built from the code
-committed as `3cd816d` and installed 2026-12-13 22:21 (tag `s132-owned-uv`). Its ini is the user's own with `PathTraced=1`, NPC Motion's
+committed as `11c5ca6` and installed 2026-12-13 23:12 (tag `s133-uv-layouts`). Its ini is the user's own with `PathTraced=1`, NPC Motion's
 `RayReconstruction=-1`, `SunShadowsKey=0`, `RtAoKey=0`, `GpuCrashReport=1`, and the keys sessions 110-112 set
 (`[StreamingFix]`, the streaming keys, `SurveyEvery=5`). Every install with its backup, and the builds the user
 played: `..\..\Backups\FF7Rebirth\install-log.txt`.
@@ -64,9 +64,11 @@ played: `..\..\Backups\FF7Rebirth\install-log.txt`.
   `356869a438b3cbf8` completed on PT but the first UV gather tile hung on F2 (4abef96).
   With `--owned-uv`, F2 and PT verified all 3,241,686 reads for the same
   1,080,562 triangles in full batches. Normal play still reads game UVs.
-  Next trace the stream's transitions and copies between draw and replay
-  with game UV reads off. See "Reading a private UV buffer" in
-  `docs/recon.md`. No unchanged flight retries.
+  Session 133 found no intervening transfer or transition on that group.
+  Its shader reads UV0 at 2v. We read v. Correct the stride and vertex
+  bounds for both decode paths and test both layouts offline before
+  attempting a game UV read. See "Two UV sets" in `docs/recon.md`.
+  The cause of the hang remains open. No unchanged flight retries.
 - **Cliffs above the river** lose much of their shadow contrast in two views. Switching reflections alone
   explains little in the view after the flight. Measure incoming light in the deep gaps before adjusting
   the sun or sky.
