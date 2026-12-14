@@ -37,14 +37,9 @@ played: `..\..\Backups\FF7Rebirth\install-log.txt`.
 - **The play notes** (flicker, skin noise, the sword's sparkle, pop-in, frame spikes): fixed.
 - **Sessions 110–114**. Reference lighting, glowing props, noise after turns, DLSS presets and
   offscreen lamps are covered in `docs/archive/state-history.md` and `docs/plan.md` (stages 7–8).
-- **Places beyond the boat** (session 115): Chapter 12's first cutscene hung the GPU in our base pass decode; an
-  entry sized past one meshlet now writes nothing and counts apart (`decode_test` case 6). On the canyon river our
-  scene fit every frame, no frame spikes, our GPU work 7.1 ms a present (`docs/recon.md`, "Beyond the boat").
-- **Delayed lists** (116). See "When two lists" in `docs/recon.md` for the Kalm and Chapter 12 checks.
-- **Mesh selection during streaming** (117, 129). Each decode has its own grid. When the GPU
-  observes a change in resident mips it can reject a pending selection before the CPU sees the
-  change. Kalm goes directly to the current meshes on immediate and delayed returns. See
-  "Rejecting an obsolete selection on the GPU" in `docs/recon.md` for the scope and tests.
+- **Streaming** (115–117, 129). The GPU rejects pending selections when culling observes
+  different resident mips. See `docs/recon.md`, "Beyond the boat", "When two lists" and
+  "Rejecting an obsolete selection on the GPU".
 - **Tiny Bronco cabin** (sessions 119–125). Moving walls now block character rays and
   shadow reflections. Broad unshadowed spots light actors through moving sets.
   Partial visibility on moving hits helped the arm. The cheek still looks cool (blue/red
@@ -65,12 +60,10 @@ played: `..\..\Backups\FF7Rebirth\install-log.txt`.
   session 121, originally 10,964, game 366). Belt still zero. See `../tools/cabin_motion.py`.
 - **The user's play beyond the boat** (2026-12-13: "We're not ready for launch"): what looks wrong comes as a ReShade
   screenshot, M6 (Page Down), its time matched to the log.
-- **Chapter 12 GPU hang, release blocker.** On d5f1a7e PT reached the river. F2 failed
-  on a UV dispatch again (18,578 entries, group `356869a438b3cbf8`). On 469f15a PT failed
-  in this same group. F2 still runs geometry capture. No unchanged flight retries. See
-  "Flight after the residency check" and "Inactive triangles and the UV stream" in
-  `docs/recon.md`. A real UV read on an inactive triangle was fixed offline. Its connection
-  to this hang is unproved. The flight results above predate this second change.
+- **Chapter 12 GPU hang, release blocker.** F2 still captures geometry. The UV dispatch
+  for `356869a438b3cbf8` hung on F2 (d5f1a7e) and PT (469f15a). The later inactive
+  triangle fix passed Kalm only. See `docs/recon.md`, "Flight after the residency check"
+  and "Inactive triangles and the UV stream". No unchanged flight retries.
 - **Cliffs above the river** lose much of their shadow contrast in two views. Switching reflections alone
   explains little in the view after the flight. Measure incoming light in the deep gaps before adjusting
   the sun or sky.

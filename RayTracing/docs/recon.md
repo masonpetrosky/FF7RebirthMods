@@ -2057,3 +2057,11 @@ This fix prevents an unnecessary read. It does not establish that
 the hang used an invalid vertex. Inspect descriptor lifetime and
 distinguish a typed read from an output write before repeating the
 Chapter 12 control.
+
+Installed 84f06ed after 36/36 passed with GPU validation. Kalm's
+16-window check gave 661/661 fit after loading, no late records,
+oversized entries or unchecked decodes. Group 16c541420cc6f42e
+completed twice in full batches (16,827 and 146,178 triangles,
+zero stale). This verifies normal capture of the group in the town
+and the transition to the inn. It does not show that the inactive
+slots were selected. The Chapter 12 runs above used d5f1a7e.
