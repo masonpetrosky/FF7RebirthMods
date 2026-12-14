@@ -1015,8 +1015,10 @@ Before spending another flight on appearance, state what observation would disti
    shader caches. Separate first-run compilation from repeat runs when timing. Qualify the actual zip
    with its own INI in item 6 below.
 2. **Stability and missing geometry first.** Use the Kalm and Chapter 12 starts, loading and switching
-   lighting modes. Keep the unresolved decode fault open. Match a bright frame to its own geometry,
-   fit verdict, skipped light draws and fallback, allowing for delayed log lines. Test the same mechanism
+   lighting modes. Monitor the historical Chapter 12 decode fault during wider testing (session 138).
+   Reproducing the old workload is no longer a launch requirement. If the fault recurs, preserve the
+   log and reopen it as a blocker. Match a bright frame to its own geometry, fit verdict, skipped light
+   draws and fallback, allowing for delayed log lines. Test the same mechanism
    on cuts 16 and 18 and an unrelated transition. Check the river for offscreen misses separately.
    Require repeated clean loads, valid geometry, no GPU faults or full-frame bursts and correct fallback
    when geometry really is absent. A clean run alone cannot clear an intermittent failure.

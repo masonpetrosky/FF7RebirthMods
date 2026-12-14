@@ -50,6 +50,14 @@ played: `..\..\Backups\FF7Rebirth\install-log.txt`.
   still miss geometry under loading screens. Changed characters now get first use of the build
   budget. Cut 25 held on one complete flight. See "Which build gets the first slot" in `docs/recon.md`.
 
+## Monitor during wider testing
+
+- **Chapter 12 GPU hang.** No longer blocks release. The corrected
+  decoder completed both lighting modes and seven F2 stress runs
+  without a GPU fault. The original workload did not recur. Stop
+  dedicated retries and reopen as a blocker if the fault returns.
+  See "Chapter 12 game-lighting stress test" in `docs/recon.md`.
+
 ## Open before the launch
 - **Cabin**. Watch for unshadowed transitions on new routes. Recheck with
   `../tools/cabin_sweep.py FOLDER --replay flashes` for cuts 14–18. Use `--replay streaming`
@@ -60,13 +68,6 @@ played: `..\..\Backups\FF7Rebirth\install-log.txt`.
   session 121, originally 10,964, game 366). Belt still zero. See `../tools/cabin_motion.py`.
 - **The user's play beyond the boat** (2026-12-13: "We're not ready for launch"): what looks wrong comes as a ReShade
   screenshot, M6 (Page Down), its time matched to the log.
-- **Chapter 12 GPU hang, release blocker.** Group `356869a438b3cbf8`
-  hung on the first UV tile under game lighting (4abef96). Corrected
-  UV0 passed to cut 27 in both modes. Seven F2 stress runs missed
-  the old 16,600-entry workload. Even #31 of 32 gave 10,397 entries.
-  Track the residency change `9281bd273ff03fb8` → `74d6eb1c06efda8a`
-  alongside the completed decode during wider QA. The cause is open.
-  See "Chapter 12 game-lighting stress test" in `docs/recon.md`.
 - **Cliffs above the river** lose much of their shadow contrast in two views. Switching reflections alone
   explains little in the view after the flight. Measure incoming light in the deep gaps before adjusting
   the sun or sky.

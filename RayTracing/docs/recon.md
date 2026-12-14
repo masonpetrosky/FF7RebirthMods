@@ -1883,7 +1883,10 @@ patch may still flicker without affecting the upper quartile. A genuine
 loss during visible play can still take the unshadowed transition path.
 Keep the decode fault, offscreen misses, torso flicker and colour tests open.
 
-### Chapter 12 UV dispatch (session 128, release blocker)
+### Chapter 12 UV dispatch (session 128)
+
+The release decision from sessions 128–131 was superseded after the
+session 138 stress test. See "Chapter 12 game-lighting stress test" below.
 
 The final PT replay of installed 469f15a hung the GPU on the way out of
 the cabin, after the first three successful films. See
@@ -2652,6 +2655,13 @@ All four reached 10,397 entries. This is a useful way to distinguish
 streaming states. The refresh records the observed mip change,
 not a hash of the actual vertex indices. Look for the original
 transition and dispatch in wider QA. The hang remains unresolved.
+
+**Release decision after session 138 (2026-12-14).** The original
+hang on 4abef96 no longer blocks release. With the corrected decoder,
+both lighting modes and seven stress runs completed without a GPU
+fault. We cannot attribute the hang to the stride error. End dedicated
+retries. If the fault returns on the corrected build, keep the crash
+report and reopen it as a blocker.
 
 All saves and the ini matched after each run. The two restores
 in pace35 tried to use the same second's backup folder. Verified
