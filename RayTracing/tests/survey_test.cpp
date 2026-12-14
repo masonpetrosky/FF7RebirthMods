@@ -91,21 +91,24 @@ constexpr uint32_t kRejections = 8 * ff7rt::survey::kRecordStride;
 constexpr uint32_t kRejectionBytes = ff7rt::survey::kMaxRequests * 4;
 constexpr uint32_t kRejectedTicket = 1337;
 constexpr uint32_t kFirstTriangles = 61, kSecondTriangles = 62;
-enum class Probe { kNormal, kRejected, kMissingPositions };
+enum class Probe { kNormal, kRejected, kMissingPositions, kTiles, kHole };
 // Two Kalm meshlets in a full mixed batch. The larger request puts its only run at the very last entry,
 // over the single-row limit. The smaller one selects another element and writes a different soup range.
 bool MixedDecodes(Gpu& gpu, ID3D12DescriptorHeap* heap, const ff7rt::survey::GameBindings& game, ID3D12Resource* survey,
                   const Expected& expected, bool split, bool stale, std::vector<uint8_t>& reference,
                   Probe probe = Probe::kNormal) {
   const bool reject = probe == Probe::kRejected;
+  const bool hole = probe == Probe::kHole;
   const bool missing = probe == Probe::kMissingPositions;
   using namespace ff7rt::survey;
   constexpr uint32_t large = 65536;
+  const uint32_t copies = probe == Probe::kTiles ? kUvTile / kSecondTriangles + 1 : 1;
   const uint32_t triangles[] = {kFirstTriangles,
-                                kSecondTriangles + (stale ? 1u : 0u)};  // meshlet 0 of elements 0 and 1
+                                copies * kSecondTriangles + (stale ? 1u : 0u)};  // meshlet 0 of elements 0 and 1
   const uint32_t total = triangles[0] + triangles[1];
   constexpr uint32_t entries = 256, offsets = entries + large * 8;
-  std::vector<uint32_t> words((offsets + large * 4) / 4);
+  constexpr uint32_t stage = offsets + large * 4;
+  std::vector<uint32_t> words(stage / 4 + 3 * (triangles[0] + std::min(triangles[1], kUvTile)));
   std::vector<uint8_t> requests(kRequestBytes * kMaxRequests);
   Outputs out;
   out.split_decode = split;
@@ -130,8 +133,11 @@ bool MixedDecodes(Gpu& gpu, ID3D12DescriptorHeap* heap, const ff7rt::survey::Gam
       r.entry_count = e == 0 ? 1 : large;
       r.soup_first = e == 0 ? 0 : triangles[0];
       r.soup_triangles = triangles[e];
-      words[r.runs / 4] = 1;
-      words[r.runs / 4 + 1] = r.entry_count - 1;
+      r.uv_stage = stage + 12 * r.soup_first;
+      const uint32_t count = e == 0 ? 1 : copies;
+      words[r.runs / 4] = hole && e == 1 ? 0 : count;
+      words[r.runs / 4 + 1] = r.entry_count - count;
+      for (uint32_t j = 0; j < count; ++j) words[offsets / 4 + r.entry_count - count + j] = j * kSecondTriangles;
       words[r.mesh_triangles / 4] = triangles[e];
     } else if (i == 9 || i == 21) {
       r.mode = 2;
@@ -152,6 +158,8 @@ bool MixedDecodes(Gpu& gpu, ID3D12DescriptorHeap* heap, const ff7rt::survey::Gam
   out.soup_uv = uv->GetGPUVirtualAddress();
   out.soup_triangles = total;
   out.copies = upload->GetGPUVirtualAddress();  // no cull data requested
+  out.checkpoint_source = survey;
+  out.checkpoint_target = gpu.Buffer(D3D12_HEAP_TYPE_READBACK, kRecordBytes, D3D12_RESOURCE_FLAG_NONE);
   bool ok = out.request_count == kMaxRequests && out.max_meshes == 1 && GridFor(large).y == 2;
   size_t compared = 0;
   for (int pass = 0; pass < 2; ++pass) {
@@ -162,6 +170,23 @@ bool MixedDecodes(Gpu& gpu, ID3D12DescriptorHeap* heap, const ff7rt::survey::Gam
     SurveyRecord result;
     const auto bytes = gpu.Read(survey, kRecordStride);
     ok &= Parse(bytes.data(), kMaxRequests, &result);
+    if (split) {
+      void* snapshot = nullptr;
+      if (SUCCEEDED(out.checkpoint_target->Map(0, nullptr, &snapshot))) {
+        SurveyRecord before;
+        ok &= Parse(snapshot, kMaxRequests, &before);
+        for (uint32_t i : {0u, 9u, 21u, 31u}) {
+          ok &= before.request_status[i] == result.request_status[i];
+          ok &= before.request_element[i] == result.request_element[i];
+          if (hole && i == 31 && pass == 0) {
+            ok &= before.request_counters[i][2] == 0 && before.request_counters[i][4] == 0;
+            continue;  // Finish detects the hole after this checkpoint.
+          }
+          ok &= memcmp(before.request_counters[i], result.request_counters[i], sizeof(before.request_counters[i])) == 0;
+        }
+        out.checkpoint_target->Unmap(0, nullptr);
+      } else ok = false;
+    }
     for (uint32_t i = 0; i < kMaxRequests; ++i) {
       const bool matched = i == 0 || i == 31;
       const bool refused = reject && i == 31;
@@ -172,7 +197,7 @@ bool MixedDecodes(Gpu& gpu, ID3D12DescriptorHeap* heap, const ff7rt::survey::Gam
                               : matched || i == 21 ? kAlreadyDone
                                                    : kNotHere;
       ok &= result.request_status[i] == status && result.request_element[i] == (ran ? element : ~0u);
-      const uint32_t counter = element == 0 ? 2 : missing ? 1 : stale ? 4 : 2;
+      const uint32_t counter = element == 0 ? 2 : missing ? 1 : (stale || hole) ? 4 : 2;
       for (uint32_t c = 0; c < 6; ++c)
         ok &= result.request_counters[i][c] == (ran && c == counter ? triangles[element] : 0u);
     }
@@ -191,7 +216,7 @@ bool MixedDecodes(Gpu& gpu, ID3D12DescriptorHeap* heap, const ff7rt::survey::Gam
         // No positions or UVs, even inactive ones, may have been written for the refused request.
         if (missing && pass == 0 && target == uv && t >= triangles[0])
           ok &= std::all_of(at, at + stride, [](uint8_t b) { return b == 0; });
-        const bool written = pass == 0 && (!reject || t < triangles[0]);
+        const bool written = pass == 0 && (!(reject || hole) || t < triangles[0]);
         ok &= std::any_of(at, at + stride, [](uint8_t b) { return b != 0xCD; }) == written;
       }
       if (pass == 0) {
@@ -201,6 +226,7 @@ bool MixedDecodes(Gpu& gpu, ID3D12DescriptorHeap* heap, const ff7rt::survey::Gam
       }
     }
   }
+  out.checkpoint_target->Release();
   for (ID3D12Resource* buffer : {upload, arena, soup, uv}) buffer->Release();
   return ok && (!split || compared == reference.size());
 }
@@ -561,6 +587,14 @@ int main(int argc, char** argv) {
       bind(positions);
       check(together, "combined decode read UVs without positions");
       check(split, "split decode read UVs without positions");
+      std::vector<uint8_t> hole;
+      check(MixedDecodes(gpu, heap, game, survey, expected, false, false, hole, Probe::kHole) &&
+                MixedDecodes(gpu, heap, game, survey, expected, true, false, hole, Probe::kHole),
+            "missing run rejected as stale without reading uninitialized indices");
+      std::vector<uint8_t> tiles;
+      check(MixedDecodes(gpu, heap, game, survey, expected, false, false, tiles, Probe::kTiles) &&
+                MixedDecodes(gpu, heap, game, survey, expected, true, false, tiles, Probe::kTiles),
+            "UV tile reuse and partial final tile, checkpoint matches decode");
       std::vector<uint8_t> rejected;
       check(MixedDecodes(gpu, heap, game, survey, expected, false, false, rejected, Probe::kRejected) &&
                 MixedDecodes(gpu, heap, game, survey, expected, true, false, rejected, Probe::kRejected),

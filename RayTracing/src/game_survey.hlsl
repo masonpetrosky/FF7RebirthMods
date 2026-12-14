@@ -627,7 +627,7 @@ uint SetUpRequest(uint r, uint mode, out DecodeSizes s, bool placed = false) {
   s.mesh_count = rest.z;
   s.soup_triangles = rest.y;
   s.texcoord_count = 0;  // none bound: the decode stores zero UVs
-  if (placed && (DECODE_STEP == kTogether || DECODE_STEP == kUvs) && texcoords != 0) TexcoordsSRVs[NonUniformResourceIndex(element)].GetDimensions(s.texcoord_count);
+  if (placed && DECODE_STEP == kTogether && texcoords != 0) TexcoordsSRVs[NonUniformResourceIndex(element)].GetDimensions(s.texcoord_count);
   return 1;
 }
 
@@ -653,6 +653,41 @@ uint SetUpRequest(uint r, uint mode, out DecodeSizes s, bool placed = false) {
 
 [numthreads(64, 1, 1)] void DecodeFromGame(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
   DecodeSizes s;
+  // After the position barrier, visit the exact soup interval linearly. No meshlet walk, no in-place
+  // index/UV alias. Only the gather reads the game's UV view. The publish reads our tile alone.
+  if (DECODE_STEP == kUvs || DECODE_STEP == kPublish) {
+    const uint at = decode_request * kRequestRecord;
+    const uint status = RequestStatusAt(decode_request);
+    const uint2 match = Survey.Load2(status);
+    if (match.y != 1 || match.x >= kElements) return;
+    const uint2 range = Requests.Load2(at + 36);
+    const uint local = group.x * 64 + thread.x;
+    const uint first = groups_x, stage = watch_count;  // step-specific root constants 8 and 11
+    if (range.x > soup_total || range.y > soup_total - range.x || first >= range.y ||
+        local >= range.y - first || !Fits(stage, local + 1, 12)) return;
+    const uint slot = (range.x + first + local) * 12;
+    const uint scratch = stage + local * 12;
+    const uint2 counts = Survey.Load2(status + 12);  // inactive and stored
+    const bool stale = Survey.Load(status + 24) != 0;
+    if (!stale && (counts.x > range.y || counts.y != range.y - counts.x)) return;
+    if (DECODE_STEP == kPublish) {
+      UvSoup.Store3(slot, Arena.Load3(scratch));
+      return;
+    }
+    uint3 uv = 0;
+    // A stale generation is discarded. Never dereference even its good indices.
+    [branch] if (texcoords != 0 && !stale && counts.y != 0) {
+      s_element = match.x;
+      uint count;
+      TexcoordsSRVs[NonUniformResourceIndex(s_element)].GetDimensions(count);
+      const uint3 indices = UvSoup.Load3(slot);
+      [unroll] for (uint k = 0; k < 3; ++k) {
+        [branch] if (indices[k] < count) uv[k] = LoadTexcoord(indices[k]);
+      }
+    }
+    Arena.Store3(scratch, uv);
+    return;
+  }
   if (SetUpRequest(decode_request, 2, s, true) != 1) return;
   const uint e = group.y * groups_x + group.x;
   if (e < s.entry_count) DecodeEntry(s, e, thread.x, DECODE_STEP);
@@ -664,7 +699,15 @@ uint SetUpRequest(uint r, uint mode, out DecodeSizes s, bool placed = false) {
   // Only Finish publishes the ticket. Place already wrote the result for each decode.
   uint state;
   if (Requests.Load(r * kRequestRecord + 8) == 2) {
-    state = Survey.Load(RequestStatusAt(r) + 4);
+    const uint status = RequestStatusAt(r);
+    state = Survey.Load(status + 4);
+    if (state == 1 && Survey.Load(status + 24) == 0) {
+      const uint2 counts = Survey.Load2(status + 12);
+      const uint total = Requests.Load(r * kRequestRecord + 40);
+      // Never publish a hole in the soup as usable geometry, on either path.
+      if (counts.x > total || counts.y != total - counts.x)
+        Survey.Store(status + 24, counts.x <= total && counts.y < total - counts.x ? total - counts.x - counts.y : 1);
+    }
   } else {
     DecodeSizes s;
     state = SetUpRequest(r, 1, s);

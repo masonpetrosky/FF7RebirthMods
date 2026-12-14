@@ -103,6 +103,7 @@ def check_decode_steps(folder: Path) -> bool:
         "Indices": {"MeshletsSRVs", "UniqueVertexIndicesSRVs", "PrimitiveIndicesSRVs"},
         "Positions": {"PositionsSRVs"},
         "Uvs": {"TexcoordsSRVs"},
+        "Publish": set(),
     }
     ok = True
     for kind in ("Base", "ShadowMesh"):
@@ -110,7 +111,7 @@ def check_decode_steps(folder: Path) -> bool:
             header = folder / f"kSurvey{kind}{step}.h"
             ir = header.read_text(encoding="utf-8", errors="ignore") if header.is_file() else ""
             actual = set(re.findall(r"^;\s+(\w+SRVs)\s+texture\b", ir, re.MULTILINE))
-            if actual != names:
+            if not ir or actual != names:
                 print(f"{header.name} should bind {sorted(names)}, found {sorted(actual)}", file=sys.stderr)
                 ok = False
     return ok

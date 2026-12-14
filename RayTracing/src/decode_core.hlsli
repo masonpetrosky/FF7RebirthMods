@@ -102,10 +102,10 @@ bool WithinBounds(float4 bounds, uint3 p) {
   return dot(d, d) <= limit * limit;
 }
 
-// For GPU reports the same loop runs in three dispatches. Until the last, each triangle's UV slot holds
+// For GPU reports run the loop twice, for indices then positions. Each triangle's UV slot holds
 // its three vertex indices. All-ones means no vertex. The barriers between steps make the indices visible.
 // Each step is a compile-time constant, so a later step never has to fetch the game's earlier streams again.
-static const uint kTogether = 0, kIndices = 1, kPositions = 2, kUvs = 3;
+static const uint kTogether = 0, kIndices = 1, kPositions = 2, kUvs = 3, kPublish = 4;
 
 void DecodeEntry(DecodeSizes s, uint e, uint thread, uint step = kTogether) {
   const bool first = step == kTogether || step == kIndices;
@@ -171,7 +171,7 @@ void DecodeEntry(DecodeSizes s, uint e, uint thread, uint step = kTogether) {
     } else {
       vertices = LoadTriangleIndices(slot);
     }
-    if (step != kUvs) {
+    {
       uint3 p[3];
       bool ok = all(vertices < s.vertex_count);
       if (ok) {
@@ -189,7 +189,7 @@ void DecodeEntry(DecodeSizes s, uint e, uint thread, uint step = kTogether) {
       if (!ok) p[0] = p[1] = p[2] = uint3(kNaN, kNaN, kNaN);
       StoreTriangle(slot, p[0], p[1], p[2]);
     }
-    if (step != kPositions) {
+    if (step == kTogether) {
       uint3 uv;
       [unroll] for (uint k = 0; k < 3; ++k)
         uv[k] = vertices[k] < s.texcoord_count ? LoadTexcoord(vertices[k]) : 0u;

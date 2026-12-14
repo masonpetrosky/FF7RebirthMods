@@ -25,6 +25,7 @@
 #include "kSurveyBaseMark.h"
 #include "kSurveyBasePlace.h"
 #include "kSurveyBasePositions.h"
+#include "kSurveyBasePublish.h"
 #include "kSurveyBaseSize.h"
 #include "kSurveyBaseUvs.h"
 #include "kSurveyCullingClear.h"
@@ -60,6 +61,7 @@
 #include "kSurveyShadowMeshMark.h"
 #include "kSurveyShadowMeshPlace.h"
 #include "kSurveyShadowMeshPositions.h"
+#include "kSurveyShadowMeshPublish.h"
 #include "kSurveyShadowMeshSize.h"
 #include "kSurveyShadowMeshUvs.h"
 
@@ -81,7 +83,7 @@ struct KindPasses {
   ID3D12PipelineState* size = nullptr;  // base pass: the decode through the game's tables
   ID3D12PipelineState* place = nullptr;
   ID3D12PipelineState* decode = nullptr;
-  ID3D12PipelineState* split[3] = {};
+  ID3D12PipelineState* split[4] = {};
   ID3D12PipelineState* decode_finish = nullptr;
   ID3D12PipelineState* claim = nullptr;         // masked prepass: the masks; albedo: the materials
   ID3D12PipelineState* copy_masks = nullptr;    // (albedo: CopyAlbedo)
@@ -253,13 +255,14 @@ bool Initialize(ID3D12Device* device, std::string* error) {
   shadow.decode_finish =
       compute::MakePipeline(device, shadow.root, kSurveyShadowMeshDecodeFinish, sizeof(kSurveyShadowMeshDecodeFinish),
                             "shadow mesh decode finish", error);
-  const Code steps[2][3] = {
-      {CODE(kSurveyBaseIndices), CODE(kSurveyBasePositions), CODE(kSurveyBaseUvs)},
-      {CODE(kSurveyShadowMeshIndices), CODE(kSurveyShadowMeshPositions), CODE(kSurveyShadowMeshUvs)}};
-  const char* names[] = {"decode indices", "decode positions", "decode UVs"};
+  const Code steps[2][4] = {
+      {CODE(kSurveyBaseIndices), CODE(kSurveyBasePositions), CODE(kSurveyBaseUvs), CODE(kSurveyBasePublish)},
+      {CODE(kSurveyShadowMeshIndices), CODE(kSurveyShadowMeshPositions), CODE(kSurveyShadowMeshUvs),
+       CODE(kSurveyShadowMeshPublish)}};
+  const char* names[] = {"decode indices", "decode positions", "decode UVs", "publish UVs"};
   for (int variant = 0; variant < 2; ++variant) {
     KindPasses& k = variant == 0 ? base : shadow;
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < 4; ++i) {
       const Code& code = steps[variant][i];
       k.split[i] = compute::MakePipeline(device, k.root, code.bytes, code.size, names[i], error);
       if (k.split[i] == nullptr) return false;
@@ -368,8 +371,8 @@ void Record(ID3D12GraphicsCommandList* list, const GameBindings& game, const Out
     if (std::any_of(out.decode_entries, out.decode_entries + request_count, [](uint32_t n) { return n != 0; })) {
       list->SetPipelineState(k.place);
       list->Dispatch(request_count, 1, 1);
-      // Keep each request at the same index in all three steps. check_place.py reads the sequence from DRED.
-      for (int step = 0; step < (out.split_decode ? 3 : 1); ++step) {
+      // check_place.py reads the order of these grids and barriers from DRED.
+      for (int step = 0; step < (out.split_decode ? 2 : 1); ++step) {
         compute::UavBarrier(list);
         list->SetPipelineState(out.split_decode ? k.split[step] : k.decode);
         for (uint32_t i = 0; i < request_count; ++i) {
@@ -378,6 +381,31 @@ void Record(ID3D12GraphicsCommandList* list, const GameBindings& game, const Out
           const uint32_t dispatch[] = {i, grid.x};
           list->SetComputeRoot32BitConstants(param, 2, dispatch, 7);
           list->Dispatch(grid.x, grid.y, 1);
+        }
+      }
+      if (out.split_decode) {
+        // Preserve the GPU verdict before any texture load. The normal final readback supersedes it.
+        if (out.checkpoint_source && out.checkpoint_target) {
+          compute::Transition(list, out.checkpoint_source, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                              D3D12_RESOURCE_STATE_COPY_SOURCE);
+          list->CopyBufferRegion(out.checkpoint_target, out.survey_offset, out.checkpoint_source, out.survey_offset,
+                                 kRecordBytes);
+          compute::Transition(list, out.checkpoint_source, D3D12_RESOURCE_STATE_COPY_SOURCE,
+                              D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        }
+        for (uint32_t i = 0; i < request_count; ++i) {
+          if (!out.decode_entries[i]) continue;
+          list->SetComputeRoot32BitConstant(param, out.uv_stage[i], 11);
+          for (uint32_t first = 0; first < out.decode_triangles[i]; first += kUvTile) {
+            const uint32_t dispatch[] = {i, first};
+            list->SetComputeRoot32BitConstants(param, 2, dispatch, 7);
+            const uint32_t count = std::min(kUvTile, out.decode_triangles[i] - first);
+            for (int step : {2, 3}) {
+              compute::UavBarrier(list);
+              list->SetPipelineState(k.split[step]);
+              list->Dispatch((count + 63) / 64, 1, 1);
+            }
+          }
         }
       }
     }
@@ -400,7 +428,11 @@ void Record(ID3D12GraphicsCommandList* list, const GameBindings& game, const Out
 void AddDecodeRequest(void* requests, Outputs& out, const DecodeRequest& r) {
   const uint32_t index = out.request_count++;
   if (r.mode == 1) out.max_meshes = std::max(out.max_meshes, r.mesh_count);
-  else out.decode_entries[index] = r.entry_count;
+  else {
+    out.decode_entries[index] = r.entry_count;
+    out.decode_triangles[index] = r.soup_triangles;
+    out.uv_stage[index] = r.uv_stage;
+  }
   auto* destination = static_cast<uint8_t*>(requests) + index * kRequestBytes;
   const uint32_t words[16] = {static_cast<uint32_t>(r.fingerprint),
                               static_cast<uint32_t>(r.fingerprint >> 32),

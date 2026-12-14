@@ -429,6 +429,7 @@ class Manager {
   };
   std::vector<NamedBuffer> NamedBuffers() const;
   std::string DescribeAddress(D3D12_GPU_VIRTUAL_ADDRESS va);
+  std::string DecodeCheckpoints() const;
 
  private:
   struct Impl;

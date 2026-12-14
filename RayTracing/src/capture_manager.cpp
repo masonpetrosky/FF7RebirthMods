@@ -444,6 +444,7 @@ void Manager::Impl::Shutdown() {
   env_globals_ = 0;
   env_origin_read_ = false;
   env_base_frame_ = kNoFrame;
+  light_batch_frame_ = environment_first_ = environment_built_ = kNoFrame;
   env_drawn_ = true;
   draw_blocks_.clear();
   kept_.clear();
@@ -677,6 +678,42 @@ std::vector<Manager::NamedBuffer> Manager::Impl::NamedBuffers() const {
   return named;
 }
 
+// After device removal even a persistent mapping may be unreadable. Never lose the DRED report for it.
+static bool ReadCheckpoint(const void* bytes, uint32_t count, survey::SurveyRecord* record) {
+  __try {
+    return survey::Parse(bytes, count, record);
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return false;
+  }
+}
+
+std::string Manager::Impl::DecodeCheckpoints() const {
+  std::unique_lock lock(mutex_, std::try_to_lock);
+  if (!lock || !readback_bytes_) return {};
+  std::string text;
+  for (uint32_t i = 0; i < kSlots; ++i) {
+    const Slot& s = slots_[i];
+    if (s.state == SlotState::kFree || !s.decode_mask) continue;
+    survey::SurveyRecord record;
+    if (!ReadCheckpoint(readback_bytes_ + size_t{i} * survey::kRecordStride, static_cast<uint32_t>(s.requests.size()),
+                        &record) ||
+        record.kind != s.kind)
+      continue;
+    for (size_t r = 0; r < s.requests.size(); ++r) {
+      if ((s.decode_mask & (1u << r)) == 0) continue;
+      const uint32_t* c = record.request_counters[r];
+      const uint32_t element = record.request_element[r];
+      char line[224];
+      snprintf(line, sizeof(line),
+               "\n- GPU survey at present %llu slot %u #%zu %s status %u element %u stored %u inactive %u stale %u.",
+               static_cast<unsigned long long>(s.frame), i, r, Hex(s.requests[r].first).c_str(),
+               record.request_status[r], element, c[2], c[1], c[4]);
+      text += line;
+    }
+  }
+  return text;
+}
+
 std::string Manager::Impl::DescribeAddress(D3D12_GPU_VIRTUAL_ADDRESS va) {
   const auto narrow = [](const wchar_t* w) {
     std::string s;
@@ -903,6 +940,8 @@ bool Manager::Impl::RecordKept(ID3D12GraphicsCommandList* list, ListWork* work, 
     uint8_t* requests = upload_bytes_ + size_t{slot} * kRequestRegion;
     survey::Outputs out;
     out.split_decode = gpu_crash::MarkersOn();
+    out.checkpoint_source = survey_;
+    out.checkpoint_target = readback_;
     out.residency_offset = kSlots * survey::kRecordStride;
     out.residency_bytes = kStatusBytes;
     for (auto& [fp, g] : groups_) {
@@ -930,9 +969,11 @@ bool Manager::Impl::RecordKept(ID3D12GraphicsCommandList* list, ListWork* work, 
       if (gpu_crash::MarkersOn()) {
         trail += " {" + Hex(fp) + (r->mode == 1 ? " size " : " decode ") + std::to_string(frame_ - n.since);
         if (r->mode == 2) {
+          s.decode_mask |= 1u << (out.request_count - 1);
           const auto grid = survey::GridFor(r->entry_count);
           trail += " #" + std::to_string(out.request_count - 1) + " entries " + std::to_string(r->entry_count) +
-                   " grid " + std::to_string(grid.x) + "x" + std::to_string(grid.y);
+                   " grid " + std::to_string(grid.x) + "x" + std::to_string(grid.y) + " tiles " +
+                   std::to_string((r->soup_triangles + survey::kUvTile - 1) / survey::kUvTile);
         }
         trail += "}";
       }
@@ -973,7 +1014,12 @@ bool Manager::Impl::RecordKept(ID3D12GraphicsCommandList* list, ListWork* work, 
                static_cast<unsigned long long>(base.game.tables[2].ptr),
                static_cast<unsigned long long>(base.game.globals), static_cast<unsigned long long>(base.game.groups));
       trail += item;
-      if (out.split_decode) trail += " split-decode";
+      if (out.split_decode) {
+        size_t count = 0;
+        PassResources(base.game.kind, &count);
+        const size_t uv = count - 1;  // UVs follow the copyable arrays for both mesh passes
+        trail += " tiled-decode uv-table " + Hex(base.game.tables[uv].ptr);
+      }
     }
   }
   if (!trail.empty()) {
@@ -2372,6 +2418,9 @@ uint32_t Manager::capture_rounds_in_flight() {
 }
 std::vector<Manager::NamedBuffer> Manager::NamedBuffers() const {
   return impl_->NamedBuffers();
+}
+std::string Manager::DecodeCheckpoints() const {
+  return impl_->DecodeCheckpoints();
 }
 std::string Manager::DescribeAddress(D3D12_GPU_VIRTUAL_ADDRESS va) {
   return impl_->DescribeAddress(va);

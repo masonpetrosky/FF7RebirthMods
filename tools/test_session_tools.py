@@ -544,6 +544,23 @@ def test_place(root):
             run = split.replace("10 operations", f"{9 + 3 * step + index} operations")
             (line,) = check_place.stopped_decodes(run)
             assert f"({name})" in line and f"{group} decode" in line
+    tiled = report.replace("13x1}", "13x1 tiles 2}").replace("12x1}", "12x1 tiles 1}") + " tiled-decode"
+    snapshot = "\n- GPU survey at present 70 slot 77 #2 f3 status 1 element 3 stored 714 inactive 0 stale 0."
+    for op, action, group in (
+        (12, "positions and bounds", "f1"),
+        (18, "UV gather tile 1 of 2", "f1"),
+        (24, "UV publish tile 2 of 2", "f1"),
+        (26, "UV gather tile 1 of 1", "f3"),
+    ):
+        sample = tiled.replace("10 operations", f"{op} operations")
+        (line,) = check_place.stopped_decodes(sample + snapshot)
+        assert f"({action})" in line and f"{group} decode" in line
+        assert ("GPU status 1 element 3" in line) == (group == "f3")
+        for wrong in ("slot 78", "present 72", "#1 f3"):
+            (line,) = check_place.stopped_decodes(sample + snapshot.replace("slot 77", wrong))
+            assert "GPU status" not in line
+    for op in (14, 15, 16, 17, 19, 29, 30):
+        assert not list(check_place.stopped_decodes(tiled.replace("10 operations", f"{op} operations")))
     uv = split.replace("10 operations", "16 operations")
     refresh = "\n- Refresh before decode f3 at present 71, entries 12, cut age 5, cull age 0, mips a1 to b2."
     (line,) = check_place.stopped_decodes(uv + refresh)

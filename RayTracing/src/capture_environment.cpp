@@ -71,7 +71,7 @@ void Manager::Impl::StartGeneration(Group& g) {
 }
 
 void Manager::Impl::FreeGeneration(Generation& n) {
-  for (Range* r : {&n.runs, &n.entries, &n.mesh_triangles, &n.entry_offsets, &n.mesh_base})
+  for (Range* r : {&n.runs, &n.entries, &n.mesh_triangles, &n.entry_offsets, &n.mesh_base, &n.uv_stage})
     work_alloc_.Free(*r, frame_);
   records_alloc_.Free(n.records, frame_);
   soup_alloc_.Free(n.soup, frame_);
@@ -228,13 +228,17 @@ void Manager::Impl::Advance(Group& g) {
       Enter(n, Stage::kBuild);  // nothing to decode or build
     } else {
       const uint32_t meshes = static_cast<uint32_t>(n.triangles.size());
-      Range soup, base;
+      Range soup, base, stage;
       uint32_t word = kNoWord;
       if (total > soup_triangles_ || !soup_alloc_.Allocate(static_cast<uint32_t>(total), &soup)) {
         NoRoom();
         return;
       }
-      if (!work_alloc_.Allocate(4 * meshes, &base)) {
+      // Keep the UV tile private to this request until its readback, including delayed submissions.
+      const auto tile = std::min(static_cast<uint32_t>(total), survey::kUvTile);
+      if (!work_alloc_.Allocate(4 * meshes, &base) ||
+          (gpu_crash::MarkersOn() && !work_alloc_.Allocate(12 * tile, &stage))) {
+        if (base.bytes != 0) work_alloc_.FreeNow(base);
         soup_alloc_.FreeNow(soup);
         NoRoom();
         return;
@@ -242,16 +246,19 @@ void Manager::Impl::Advance(Group& g) {
       if (!work_words_.Take(&word)) {
         soup_alloc_.FreeNow(soup);
         work_alloc_.FreeNow(base);
+        if (stage.bytes != 0) work_alloc_.FreeNow(stage);
         ++stats_.no_status;
         return;
       }
       n.soup = soup;
       n.mesh_base = base;
+      n.uv_stage = stage;
       n.decode = n.size;
       n.decode.mode = 2;
       n.decode.status_word = word;
       n.decode.ticket = Ticket();
       n.decode.mesh_base = base.offset;
+      n.decode.uv_stage = stage.offset;
       n.decode.soup_first = soup.offset;
       n.decode.soup_triangles = static_cast<uint32_t>(total);
     }
@@ -763,11 +770,22 @@ void Manager::Impl::RecordBlas(ID3D12GraphicsCommandList* list, ListWork* work) 
     return builds_this_frame_ != 0 && (builds_this_frame_ >= settings_.blas_builds_per_frame ||
                                        triangles_this_frame_ + triangles > settings_.blas_triangles_per_frame);
   };
-  if (over_budget(0)) return;
+  // While the game lights a view every frame, reserve the first build for the light's draw
+  // batch. Its own close can spend the rest. A missed light costs at most one present.
+  if (light_batch_frame_ != kNoFrame && light_batch_frame_ + 1 == frame_ && environment_first_ != frame_ &&
+      settings_.frame_scene && scene_on_)
+    return;
+  if (over_budget(0) &&
+      (light_batch_frame_ != frame_ || environment_built_ == frame_ || environment_first_ == frame_ + 1))
+    return;
   std::vector<Group*> due;
   for (auto& [fp, g] : groups_)
     if (g.next.stage == Stage::kBuild && g.next.planned && g.next.unrecorded != 0) due.push_back(&g);
   if (due.empty()) return;
+  if (over_budget(0)) {
+    environment_first_ = frame_ + 1;
+    return;
+  }
   std::sort(due.begin(), due.end(), [](const Group* x, const Group* y) {
     const bool x_rebuild = x->active.stage == Stage::kComplete, y_rebuild = y->active.stage == Stage::kComplete;
     return x_rebuild != y_rebuild ? !x_rebuild : x->next.started < y->next.started;
@@ -796,6 +814,8 @@ void Manager::Impl::RecordBlas(ID3D12GraphicsCommandList* list, ListWork* work) 
         triangles += n.triangles[m];
       }
       if (over_budget(triangles)) {
+        // A large prefab must still get the first-build exception even under continuous draw work.
+        if (light_batch_frame_ == frame_ && environment_built_ != frame_) environment_first_ = frame_ + 1;
         stop = true;
         break;
       }
@@ -845,6 +865,7 @@ void Manager::Impl::RecordBlas(ID3D12GraphicsCommandList* list, ListWork* work) 
       slots_[slot].scratch.push_back(scratch);
       ++builds_this_frame_;
       triangles_this_frame_ += triangles;
+      environment_built_ = frame_;
       stats_.blas_triangles += triangles;
       ++recorded;
     }
@@ -1026,6 +1047,8 @@ void Manager::Impl::ProcessSurvey(Slot& s, const survey::SurveyRecord& record) {
     }
     work_words_.Give(n.decode.status_word, frame_);
     n.decode.status_word = kNoWord;
+    work_alloc_.Free(n.uv_stage, frame_);
+    n.uv_stage = Range{};
     ++stats_.decodes_done;
     if (status == 1 && s.kind == PassKind::kShadowMesh) ++stats_.shadow_decodes;
     if (n.decode_counters[4] != 0) {

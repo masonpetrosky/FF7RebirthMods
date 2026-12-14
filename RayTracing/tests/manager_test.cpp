@@ -509,6 +509,38 @@ int main(int argc, char** argv) {
     }
     check(manager.stats().sections_waiting == whole.sections_waiting, "A: changing worker lists delayed builds");
     frames.draw_lists = saved_lists;
+    // A cut to a new foreground character and new props together. The largest Kalm caster exceeds
+    // this test's triangle limit, so it needs the first build. The props still have to land next.
+    std::unordered_map<uint64_t, uint32_t> costs;
+    for (const auto& f : fake_draws.draws)
+      if (f.casts && f.skinned()) costs[f.primitive_id] += f.triangles();
+    if (!costs.empty()) {
+      const auto largest =
+          *std::max_element(costs.begin(), costs.end(), [](auto a, auto b) { return a.second < b.second; });
+      const auto cut = [&]() {
+        for (auto& f : fake_draws.draws)
+          if (f.casts && (!f.skinned() || f.primitive_id == largest.first)) f.section_id ^= 0x732d99b56c287a39ull;
+      };
+      cut();
+      const Stats old = manager.stats();
+      frames.Run();
+      const Stats first = manager.stats();
+      frames.Run();
+      const Stats second = manager.stats();
+      cut();
+      frames.Run();
+      std::printf(
+          "Cut to %u triangles with a %u budget: first frame %llu character builds, %llu sections waiting, next %llu "
+          "waiting.\n",
+          largest.second, settings.blas_triangles_per_frame,
+          static_cast<unsigned long long>(first.characters_built - old.characters_built),
+          static_cast<unsigned long long>(first.sections_waiting - old.sections_waiting),
+          static_cast<unsigned long long>(second.sections_waiting - first.sections_waiting));
+      check(largest.second > settings.blas_triangles_per_frame && first.characters_built > old.characters_built &&
+                first.sections_waiting > old.sections_waiting && second.sections_waiting == first.sections_waiting &&
+                second.characters_built == first.characters_built,
+            "A: cut delayed the foreground character or starved props");
+    }
     const Stats before = manager.stats();
     frames.one_list = true;
     for (int i = 0; i < 4; ++i) frames.Run();

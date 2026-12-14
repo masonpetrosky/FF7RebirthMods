@@ -17,6 +17,7 @@ namespace ff7rt::survey {
 
 constexpr uint32_t kElements = 64;
 constexpr uint32_t kMaxRequests = 32;
+constexpr uint32_t kUvTile = 131072;  // triangles per temporary UV buffer, at most 1.5 MiB per pending decode
 constexpr uint32_t kRecordBytes = 64 + kElements * 64 + kMaxRequests * 32;  // one dispatch's survey record
 constexpr uint32_t kRecordStride = 8192;                                    // records sit this far apart
 constexpr uint32_t kRequestBytes = 64;
@@ -52,20 +53,23 @@ struct GameBindings {
 struct Outputs {
   uint32_t residency_offset = 0, residency_bytes = 0;  // rejection tickets after the survey records
   uint32_t watch_count = 0;                            // culling only, appended after kMaxRequests request records
-  bool split_decode = false;                           // GPU reports: dispatch indices, positions and UVs separately
+  bool split_decode = false;  // GPU reports: separate index, position, UV read and publish steps
+  ID3D12Resource* checkpoint_source = nullptr;
+  ID3D12Resource* checkpoint_target = nullptr;
   D3D12_GPU_VIRTUAL_ADDRESS survey = 0;
   uint32_t survey_offset = 0;
   D3D12_GPU_VIRTUAL_ADDRESS arena = 0;
   uint32_t arena_bytes = 0;
   D3D12_GPU_VIRTUAL_ADDRESS requests = 0;
   uint32_t request_count = 0;
-  uint32_t list_capacity = 1u << 20;           // most work entries scanned
-  D3D12_GPU_VIRTUAL_ADDRESS soup = 0;          // base pass: 36 bytes a triangle
-  D3D12_GPU_VIRTUAL_ADDRESS soup_uv = 0;       // base pass: 12 bytes a triangle, the same slots (three half2 UVs)
-  D3D12_GPU_VIRTUAL_ADDRESS masks = 0;         // masked prepass: the mask pool (kMaskSlotBytes a slot)
-  D3D12_GPU_VIRTUAL_ADDRESS albedo = 0;        // albedo: the tile pool (kAlbedoTileBytes a tile)
-  uint32_t soup_triangles = 0;                 // their size
-  uint32_t max_meshes = 0;                     // largest Size
+  uint32_t list_capacity = 1u << 20;      // most work entries scanned
+  D3D12_GPU_VIRTUAL_ADDRESS soup = 0;     // base pass: 36 bytes a triangle
+  D3D12_GPU_VIRTUAL_ADDRESS soup_uv = 0;  // base pass: 12 bytes a triangle, the same slots (three half2 UVs)
+  D3D12_GPU_VIRTUAL_ADDRESS masks = 0;    // masked prepass: the mask pool (kMaskSlotBytes a slot)
+  D3D12_GPU_VIRTUAL_ADDRESS albedo = 0;   // albedo: the tile pool (kAlbedoTileBytes a tile)
+  uint32_t soup_triangles = 0;            // their size
+  uint32_t max_meshes = 0;                // largest Size
+  uint32_t decode_triangles[kMaxRequests] = {}, uv_stage[kMaxRequests] = {};
   uint32_t decode_entries[kMaxRequests] = {};  // per request, zero for Size
   // Base pass decode (build 3 (7c)): our copies, read for the requests' cull data (a root SRV: set with the soup).
   D3D12_GPU_VIRTUAL_ADDRESS copies = 0;
@@ -96,6 +100,7 @@ struct DecodeRequest {
   uint32_t mode = 0, status_word = 0, ticket = 0;  // the status word and ticket as for copy requests
   uint32_t runs = 0, entries = 0, mesh_triangles = 0, entry_offsets = 0, mesh_base = 0;
   uint32_t soup_first = 0, soup_triangles = 0, mesh_count = 0, entry_count = 0;
+  uint32_t uv_stage = 0;                   // split only: offset in the arena for min(soup_triangles, kUvTile) triples
   uint32_t cull_data = 0, cull_count = 0;  // in our copies: offset, meshlets
 };
 // Append to the mapped request region and its dispatch plan together. The caller reserves one free slot.

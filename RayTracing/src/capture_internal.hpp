@@ -200,6 +200,7 @@ struct Manager::Impl {
   uint32_t capture_rounds_in_flight();
   std::vector<NamedBuffer> NamedBuffers() const;
   std::string DescribeAddress(D3D12_GPU_VIRTUAL_ADDRESS va);
+  std::string DecodeCheckpoints() const;
   bool CastsNow(bool casts, bool skinned) const {
     return casts || (skinned && noncaster_skinned_cast_.load(std::memory_order_relaxed) &&
                      noncaster_skinned_wanted_.load(std::memory_order_relaxed));
@@ -314,11 +315,11 @@ struct Manager::Impl {
     std::vector<Run> cut;                // per mesh, read back
     std::vector<uint8_t> changed;        // per mesh, a rebuild's: its cut differs from the generation in use
     survey::DecodeRequest size, decode;  // mode 0: not planned; status_word kNoWord once done
-    Range mesh_triangles, entry_offsets, mesh_base;  // in work_
-    std::vector<uint32_t> triangles, bases;          // per mesh (read back) and their prefix sums
-    Range soup;                                      // in soup_, in triangles
-    uint32_t decode_counters[6] = {};                // decode_core.hlsli's, of the dispatch that ran the decode
-    bool planned = false;                            // the prefab states below are set
+    Range mesh_triangles, entry_offsets, mesh_base, uv_stage;  // in work_
+    std::vector<uint32_t> triangles, bases;                    // per mesh (read back) and their prefix sums
+    Range soup;                                                // in soup_, in triangles
+    uint32_t decode_counters[6] = {};  // decode_core.hlsli's, of the dispatch that ran the decode
+    bool planned = false;              // the prefab states below are set
     std::vector<PrefabState> prefabs;
     std::vector<Range> blas;               // per prefab, its own (a reused one is the other generation's)
     std::vector<uint64_t> blas_addresses;  // per prefab (0: none)
@@ -443,6 +444,7 @@ struct Manager::Impl {
     // survey slots: the requests that went in, in order (group, ticket: an outcome counts only for the request it
     // was recorded for)
     std::vector<std::pair<uint64_t, uint32_t>> requests;
+    uint32_t decode_mask = 0;  // which survey requests the crash checkpoint describes
     std::vector<Bulk> bulk;
     std::vector<BlasBuild> builds;     // BLAS slots
     std::vector<Range> scratch;        // BLAS slots: given back once the builds are done
@@ -849,7 +851,7 @@ struct Manager::Impl {
     uint64_t key = 0;        // its section's, or its character's
     uint64_t serial = 0;     // its record's list
     uint32_t member_first = 0, member_count = 0, geometry_first = 0;  // a character's members and BLAS geometries
-    bool skip = false;  // a character left out of this frame (decided after its members are known)
+    bool skip = false;                                                // omitted before assigning instance slots
     DrawWork work = DrawWork::kKeep;
     uint32_t triangles = 0, instance_first = 0;
     uint32_t mask_record = 0;  // masked: its mask's record (its mask copied at a list's close: StageDraws)
@@ -862,6 +864,12 @@ struct Manager::Impl {
     D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs = {};
   };
   std::vector<DrawItem> draw_items_;
+  struct CharacterPlan {
+    uint32_t item;
+    uint64_t signature;
+    bool changed;
+  };
+  std::vector<CharacterPlan> character_plans_;
   struct DrawMember {  // RecordDraws (build 3 (5d)): a character's section: its geometry pass and its BLAS geometry
     const DrawRecord* d = nullptr;
     Section* s = nullptr;
@@ -1067,6 +1075,7 @@ struct Manager::Impl {
   uint64_t frame_ = 0;
   uint32_t builds_this_frame_ = 0, most_builds_ = 0;  // most_builds_: in a frame of this log window
   uint64_t triangles_this_frame_ = 0;
+  uint64_t light_batch_frame_ = kNoFrame, environment_first_ = kNoFrame, environment_built_ = kNoFrame;
   survey::ResidencyWatch watches_[internal::kMaxWatches] = {};
   uint32_t watch_count_ = 0;
   std::atomic<bool> wants_[kPassKinds] = {};

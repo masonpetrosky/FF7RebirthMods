@@ -458,7 +458,8 @@ bool OnCreateDevice(device_api api, uint32_t&) {
 }
 
 // A GPU crash report: to the log, and to the DumpFolder when there is one.
-void WriteCrashReport(const std::string& report) {
+void WriteCrashReport(const std::string& dred) {
+  const std::string report = dred + g_manager.DecodeCheckpoints();
   g_part.Log(reshade::log::level::error, report);
   ff7r::Background().Flush();  // in the log before the process may end (the game exits on a removed device)
   if (g_dump_folder.empty()) return;
