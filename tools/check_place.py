@@ -158,7 +158,7 @@ def full_decode(text, fingerprint):
 
 
 def check_mesh_views(text, fingerprint):
-    """Verify a live, in-range observation from the same base batch as a completed decode."""
+    """Check all non-stale base observations and require the named group's full batches."""
     group = re.escape(fingerprint)
     batches = set(
         re.findall(
@@ -168,29 +168,47 @@ def check_mesh_views(text, fingerprint):
         )
     )
     rows = re.findall(
-        rf"Mesh views {group} at present (\d+) base element (\d+) stored (\d+) stale 0 "
-        r"tile \[(\d+),(\d+)\) hash (\d+) end (\d+) GPU floats (\d+) pos ([^\r\n]+?) uv ([^\r\n]+)",
+        r"Mesh views ([0-9a-f]{16}) at present (\d+) base element (\d+) stored ([1-9]\d*) stale 0 ([^\r\n]+)",
         text,
     )
-    covered = False
-    ok = True
-    for frame, element, stored, low, high, checksum, end, floats, pos, uv in rows:
-        if (frame, element, stored) not in batches:
+    missing = batches.copy()
+    passed = 0
+    for key, frame, element, stored, details in rows:
+        match = re.fullmatch(r"tile \[(\d+),(\d+)\) hash (\d+) end (\d+) GPU floats (\d+) pos (.+?) uv (.+)", details)
+        if not match:
+            print(f"{key} at {frame} missing range: {details}")
             continue
-        covered = True
-        print(f"{fingerprint} at {frame} element {element}, first tile [{low},{high}) hash {checksum}, end {end}")
-        for label, desc in (("position", pos), ("UV", uv)):
-            print(f"  {label} {desc}")
+        low, high, checksum, end, floats, pos, uv = match.groups()
+        valid = 0 <= int(low) < int(high) <= int(end) <= int(floats) // 3
+        for desc in (pos, uv):
             capacity = re.search(r" live 1/1 vertices (\d+)$", desc)
-            ok &= capacity is not None and int(capacity[1]) >= int(end)
-            ok &= "changed from" not in desc
-        ok &= 0 <= int(low) < int(high) <= int(end) <= int(floats) // 3
-    if not covered:
-        print("No mesh view ranges matched a complete 32-request base decode")
-    return covered and ok
+            valid &= capacity is not None and int(capacity[1]) >= int(end)
+            valid &= "changed from" not in desc
+        passed += int(valid)
+        target = key == fingerprint and (frame, element, stored) in batches
+        if target:
+            missing.discard((frame, element, stored))
+        if target or not valid:
+            print(f"{key} at {frame} element {element}, first tile [{low},{high}) hash {checksum}, end {end}")
+            print(f"  position {pos}\n  UV {uv}")
+    print(f"Live, in-range base observations {passed}/{len(rows)}")
+    if not batches:
+        print("No complete 32-request base decode with stored triangles and no stale entries")
+    if missing:
+        print(f"Missing mesh view ranges for {len(missing)} completed base decodes")
+    return bool(batches) and not missing and passed == len(rows)
 
 
-def watch(started, folder, windows, pictures, game_lighting, fingerprint):
+def inspect_decodes(text, fingerprint, game_lighting):
+    # Kalm can finish the whole group before controls are available. A lighting
+    # control must still have evidence from after the confirmed toggle.
+    if game_lighting:
+        text = text.partition(LIGHTING_OFF)[2]
+    return full_decode(text, fingerprint) and check_mesh_views(text, fingerprint)
+
+
+def watch(started, folder, windows, pictures, game_lighting, fingerprint, inspect_views=False):
+    before = 0
     if game_lighting:
         before = len(game.log_since(started))
         if not game.tap(113, False, 0) or not game.wait_for(
@@ -216,7 +234,9 @@ def watch(started, folder, windows, pictures, game_lighting, fingerprint):
             if seen >= windows:
                 # Include loading in the decode checks. Only judge fit once the world is up.
                 ok = healthy(text, len(initial), game_lighting)
-                if fingerprint:
+                if inspect_views:
+                    ok &= inspect_decodes(text[before:], fingerprint, game_lighting)
+                elif fingerprint:
                     ok &= full_decode(text[len(initial) :], fingerprint)
                 return ok
         time.sleep(1)
@@ -298,10 +318,9 @@ def main():
         if args.inspect_views and INSPECTING not in initial:
             print("Stopping before controls because UV inspection was not confirmed")
             return False
-        ok = watch(started, args.folder, args.windows, args.pictures, args.game_lighting, args.full_decode)
-        if args.inspect_views:
-            ok &= check_mesh_views(game.log_since(started)[len(initial) :], args.full_decode)
-        return ok
+        return watch(
+            started, args.folder, args.windows, args.pictures, args.game_lighting, args.full_decode, args.inspect_views
+        )
 
     settings = (
         {"InspectMeshViews": "1", "LogSeconds": "1", "DumpFolder": str(args.folder.resolve())}

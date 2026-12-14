@@ -606,6 +606,25 @@ int main(int argc, char** argv) {
                 report.find("live 1/0 vertices 99 short") != std::string::npos &&
                 report.find("live 1/1 vertices 100") != std::string::npos,
             "view lifetime and extent");
+      // Kalm's R32 and RG16 SRVs both report typed counts. The GPU measures only R32.
+      registry.Create(123, 9371648);
+      registry.Create(456, 3145728);
+      registry.Bind(10, 123, DXGI_FORMAT_R32_FLOAT, 0, 2342912);
+      registry.Bind(20, 456, DXGI_FORMAT_R16G16_FLOAT, 0, 786432);
+      registry.Read(handles, trace.draw);
+      trace.replay = trace.draw;
+      registry.Submit(trace);
+      const auto kalm = registry.Describe(trace, 0, {~0u, 700000, 700000, 42}, 2342912);
+      check(kalm.find("vertices 780970 uv") != std::string::npos && kalm.ends_with("vertices 786432"),
+            "typed descriptor counts calibrated by GPU");
+      const auto wrong = registry.Describe(trace, 0, {~0u, 1, 1, 42}, 12345);
+      check(wrong.find("GPU size mismatch") != std::string::npos, "unmatched position size");
+      auto& uv_view = trace.replay[ff7rt::mesh_views::kCount];
+      uv_view.raw_size++;
+      check(!uv_view.Elements(DXGI_FORMAT_R16G16_FLOAT, true), "typed view exceeds allocation");
+      uv_view.raw_size = 100;
+      uv_view.offset = 4;
+      check(!uv_view.Elements(DXGI_FORMAT_R16G16_FLOAT, true), "unverified typed offset");
       bool mixed = true;
       for (bool stale : {false, true}) {
         std::vector<uint8_t> reference;

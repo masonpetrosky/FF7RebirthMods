@@ -14,21 +14,25 @@
 namespace ff7rt::mesh_views {
 
 struct View {
-  uint64_t handle = 0, resource = 0, generation = 0, offset = 0, bytes = 0, capacity = 0;
+  uint64_t handle = 0, resource = 0, generation = 0, offset = 0, raw_size = 0, capacity = 0;
   uint32_t format = 0;
   uint64_t address = 0;
   bool sparse = false;
   bool operator==(const View&) const = default;
 
-  uint64_t Elements(uint32_t expected) const {
+  uint64_t Elements(uint32_t expected, bool typed_counts = false) const {
     if (!generation || format != expected || offset > capacity || offset % 4) return 0;
-    const uint64_t length = bytes == UINT64_MAX ? capacity - offset : bytes;
+    // The live D3D12 backend supplies typed counts for these two four-byte formats.
+    // We have only observed zero offsets there. Don't guess units for a partial view.
+    if (typed_counts && offset) return 0;
+    if (typed_counts && raw_size != UINT64_MAX) return raw_size <= capacity / 4 ? raw_size : 0;
+    const uint64_t length = raw_size == UINT64_MAX ? capacity - offset : raw_size;
     return length <= capacity - offset && length % 4 == 0 ? length / 4 : 0;
   }
   std::string Describe() const {
     char line[240];
-    snprintf(line, sizeof(line), "%llx/%llx@%llu fmt %u offset %llu bytes %llu of %llu base %llx sparse %u", handle,
-             resource, generation, format, offset, bytes, capacity, address, unsigned(sparse));
+    snprintf(line, sizeof(line), "%llx/%llx@%llu fmt %u offset %llu raw %llu capacity %llu base %llx sparse %u", handle,
+             resource, generation, format, offset, raw_size, capacity, address, unsigned(sparse));
     return line;
   }
 };
@@ -52,11 +56,11 @@ class Registry {
     std::lock_guard lock(mutex_);
     buffers_.erase(resource);
   }
-  void Bind(uint64_t view, uint64_t resource, uint32_t format, uint64_t offset, uint64_t bytes) {
+  void Bind(uint64_t view, uint64_t resource, uint32_t format, uint64_t offset, uint64_t raw_size) {
     std::lock_guard lock(mutex_);
     const auto it = buffers_.find(resource);
     const Buffer buffer = it == buffers_.end() ? Buffer{} : it->second;
-    views_[view] = {view,         resource, buffer.generation, offset,       bytes,
+    views_[view] = {view,         resource, buffer.generation, offset,       raw_size,
                     buffer.bytes, format,   buffer.address,    buffer.sparse};
   }
   void Unbind(uint64_t view) {
@@ -76,9 +80,13 @@ class Registry {
   }
   std::string Describe(const Trace& t, uint32_t element, const survey::VertexRange& v, uint32_t floats) const {
     if (element >= kCount) return "invalid element";
+    // Calibrate from the GPU's position GetDimensions, without querying the UV SRV.
+    // A byte-based backend reports 4 * floats. Reject a disagreement below.
+    const View& pos = t.replay[element];
+    const bool typed_counts = floats && pos.raw_size == floats && pos.Elements(DXGI_FORMAT_R32_FLOAT, true) == floats;
     const auto describe = [&](size_t i, uint32_t format, uint32_t stride) {
       const View& view = t.replay[i];
-      const auto n = view.Elements(format);
+      const auto n = view.Elements(format, typed_counts);
       bool live;
       {
         std::lock_guard lock(mutex_);

@@ -532,7 +532,16 @@ def test_place(root):
             f"Mesh views {group} at present 10605 base element 1 stored 450837 stale 0 "
             "tile [12,170) hash 123 end 210 GPU floats 660 pos a/b@1 live 1/1 vertices 220 uv c/d@2 live 1/1 vertices 211"
         )
-        assert check_place.check_mesh_views(match + "\n" + snapshot, group)
+        records = match + "\n" + snapshot
+        assert check_place.inspect_decodes(records, group, False)
+        assert not check_place.inspect_decodes(records + "\n" + match.replace("10605", "10606"), group, False)
+        other = snapshot.replace(group, "16c541420cc6f42e")
+        assert check_place.inspect_decodes(records + "\n" + other, group, False)
+        for bad in (other.replace("211", "209"), other.split("tile")[0] + "no snapshot"):
+            assert not check_place.inspect_decodes(records + "\n" + bad, group, False)
+        assert not check_place.inspect_decodes(records, group, True)
+        assert not check_place.inspect_decodes(records + "\n" + check_place.LIGHTING_OFF, group, True)
+        assert check_place.inspect_decodes(check_place.LIGHTING_OFF + "\n" + records, group, True)
         for before, after in (
             ("10605", "10606"),
             ("element 1", "element 3"),
