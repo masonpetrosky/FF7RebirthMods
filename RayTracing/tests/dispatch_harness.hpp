@@ -76,6 +76,8 @@ class DispatchHarness {
     for (Cbv& c : cbvs_) compute::Release(c.buffer);
     compute::Release(heap_);
     compute::Release(samplers_);
+    for (auto& u : uavs_) compute::Release(u.reset.upload);
+    compute::Release(pipeline_);
     compute::Release(root_);
   }
 
@@ -186,18 +188,27 @@ class DispatchHarness {
   // Runs `shader` (the game's container, or a copy of ours) with the game's root signature on the dumped inputs, the
   // UAVs set back to their contents before the dispatch first, then (when given) `after` in the same list, ordered
   // after the dispatch by a UAV barrier, as the add-on records its passes after the game's; the first UAV after it all,
-  // tightly packed rows (the others: UavTexels).
+  // tightly packed rows (the others: UavTexels). Pass nullptr to omit the first readback when unused.
   bool Run(const std::vector<uint8_t>& shader, std::vector<uint8_t>* out, std::string* error,
            const std::function<void(ID3D12GraphicsCommandList*)>& after = nullptr) {
-    D3D12_COMPUTE_PIPELINE_STATE_DESC pd = {};
-    pd.pRootSignature = root_;
-    pd.CS = {shader.data(), shader.size()};
-    ID3D12PipelineState* pso = nullptr;
-    if (FAILED(gpu_->device->CreateComputePipelineState(&pd, IID_PPV_ARGS(&pso))))
-      return Fail(error, "the shader's pipeline was not made");
-    for (const Uav& u : uavs_)
-      if (!SetSubresource(textures_[u.id], u.before, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, error)) return false;
+    // The device and root signature belong to this harness. Reuse the last pipeline only
+    // for identical bytecode. A caller may edit its shader vector in place between frames.
+    if (!pipeline_ || pipeline_code_ != shader) {
+      D3D12_COMPUTE_PIPELINE_STATE_DESC pd = {};
+      pd.pRootSignature = root_;
+      pd.CS = {shader.data(), shader.size()};
+      ID3D12PipelineState* next = nullptr;
+      if (FAILED(gpu_->device->CreateComputePipelineState(&pd, IID_PPV_ARGS(&next))))
+        return Fail(error, "the shader's pipeline was not made");
+      compute::Release(pipeline_);
+      pipeline_ = next;
+      pipeline_code_ = shader;
+    }
+    // The initial bytes never change. Reset every output on every frame in the dispatch list.
+    for (auto& u : uavs_)
+      if (!u.reset.upload && !Stage(textures_.at(u.id), u.before, u.reset, error)) return false;
     gpu_->Run([&](ID3D12GraphicsCommandList* list) {
+      for (const auto& u : uavs_) Restore(list, textures_.at(u.id), u.reset, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
       ID3D12DescriptorHeap* heaps[] = {heap_, samplers_};
       list->SetDescriptorHeaps(2, heaps);
       list->SetComputeRootSignature(root_);
@@ -208,7 +219,7 @@ class DispatchHarness {
         list->SetComputeRootDescriptorTable(param, h);
       }
       for (const Cbv& c : cbvs_) list->SetComputeRootConstantBufferView(c.param, c.buffer->GetGPUVirtualAddress());
-      list->SetPipelineState(pso);
+      list->SetPipelineState(pipeline_);
       list->Dispatch(groups_[0], groups_[1], groups_[2]);
       compute::UavBarrier(list);
       if (after) {
@@ -216,8 +227,7 @@ class DispatchHarness {
         compute::UavBarrier(list);
       }
     });
-    pso->Release();
-    *out = UavTexels(0);
+    if (out) *out = UavTexels(0);
     return true;
   }
 
@@ -240,7 +250,13 @@ class DispatchHarness {
   bool SetTexture(uint32_t id, const std::vector<uint8_t>& texels, std::string* error) {
     const auto it = textures_.find(id);
     if (it == textures_.end() || UavOf(id) != nullptr) return Fail(error, "no input texture " + std::to_string(id));
-    return SetSubresource(it->second, texels, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, error);
+    StagedTexture input;
+    if (!Stage(it->second, texels, input, error)) return false;
+    gpu_->Run([&](ID3D12GraphicsCommandList* list) {
+      Restore(list, it->second, input, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    });
+    input.upload->Release();
+    return true;
   }
   // A texture's slice 0, mip 0 as it is now.
   std::vector<uint8_t> TextureTexels(uint32_t id) {
@@ -316,7 +332,12 @@ class DispatchHarness {
     DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
     std::string dim = "2d", file;
   };
+  struct StagedTexture {
+    ID3D12Resource* upload = nullptr;
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint = {};
+  };
   struct Uav {
+    StagedTexture reset;
     uint32_t param = 0, slot = 0, id = 0;
     DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
     std::vector<uint8_t> before, after;  // its contents before the game's dispatch and after it
@@ -385,8 +406,7 @@ class DispatchHarness {
     return false;
   }
 
-  bool SetSubresource(const Texture& t, const std::vector<uint8_t>& texels, D3D12_RESOURCE_STATES state,
-                      std::string* error) {
+  bool Stage(const Texture& t, const std::vector<uint8_t>& texels, StagedTexture& image, std::string* error) {
     const uint32_t bytes = TexelBytes(t.format);
     const size_t row = size_t{t.width} * bytes;
     if (bytes == 0 || texels.size() < row * t.height) return Fail(error, "texels short of the texture");
@@ -397,17 +417,19 @@ class DispatchHarness {
     std::vector<uint8_t> staging(static_cast<size_t>(total), 0);
     for (uint32_t y = 0; y < t.height; ++y)
       memcpy(staging.data() + size_t{y} * footprint.Footprint.RowPitch, texels.data() + y * row, row);
-    ID3D12Resource* upload = gpu_->Upload(staging);
-    gpu_->Run([&](ID3D12GraphicsCommandList* list) {
-      compute::Transition(list, t.resource, state, D3D12_RESOURCE_STATE_COPY_DEST);
-      D3D12_TEXTURE_COPY_LOCATION dst = {t.resource, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, {}};
-      D3D12_TEXTURE_COPY_LOCATION src = {upload, D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, {}};
-      src.PlacedFootprint = footprint;
-      list->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
-      compute::Transition(list, t.resource, D3D12_RESOURCE_STATE_COPY_DEST, state);
-    });
-    upload->Release();
-    return true;
+    image.footprint = footprint;
+    image.upload = gpu_->Upload(staging);
+    return image.upload != nullptr || Fail(error, "texture upload buffer not made");
+  }
+
+  static void Restore(ID3D12GraphicsCommandList* list, const Texture& t, const StagedTexture& image,
+                      D3D12_RESOURCE_STATES state) {
+    compute::Transition(list, t.resource, state, D3D12_RESOURCE_STATE_COPY_DEST);
+    D3D12_TEXTURE_COPY_LOCATION dst = {t.resource, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, {}};
+    D3D12_TEXTURE_COPY_LOCATION src = {image.upload, D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, {}};
+    src.PlacedFootprint = image.footprint;
+    list->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+    compute::Transition(list, t.resource, D3D12_RESOURCE_STATE_COPY_DEST, state);
   }
 
   // The game's root signature: its tables (every range appended, the unbounded ones unbounded) and root constant
@@ -639,7 +661,8 @@ class DispatchHarness {
   bool filled_ = false;
   uint32_t filled_slots_ = 0;
   std::vector<Declared> declared_;
-  std::vector<uint8_t> shader_;
+  std::vector<uint8_t> shader_, pipeline_code_;
+  ID3D12PipelineState* pipeline_ = nullptr;
   uint32_t groups_[3] = {};
   std::vector<Range> ranges_;
   std::vector<Cbv> cbvs_;

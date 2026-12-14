@@ -81,4 +81,6 @@ played: `..\..\Backups\FF7Rebirth\install-log.txt`.
 - **Stage 8 items 3-6** (`docs/plan.md`): other PCs, the log, what a player reads (README, Nexus page), the zip.
   Each public step waits on the user's OK.
 
-The gate's baseline (36/36 under GPU-based validation) was saved from `076d8b0` on 2026-12-13.
+The gate's baseline (36/36, `--gbv`, `076d8b0`, 2026-12-13) predates
+validation on `rt`, `draws`, `survey`, `masks`, `decode`, `cut` and
+`cut_flat`. Expect “GPU-based validation on” added to those seven.

@@ -1034,8 +1034,7 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
       const uint32_t since_cut = ctx.rr_cut_at != 0xFFFFFFFFu && f >= kWarm + ctx.rr_cut_at
                                      ? std::min<uint32_t>(f - kWarm - ctx.rr_cut_at, 255u)
                                      : ctx.pt_since_cut;
-      std::vector<uint8_t> ignored;
-      if (!sample.Run(sample.shader(), &ignored, &error, [&](ID3D12GraphicsCommandList* list) {
+      if (!sample.Run(sample.shader(), nullptr, &error, [&](ID3D12GraphicsCommandList* list) {
             ff7rt::probes::RecordBegin(list);
             if (ctx.rr_glow_learning && ctx.glow_learning != nullptr) ctx.glow_learning->Before(list);
             ff7rt::probes::RecordBounceCache(list, pixel_in,
@@ -1651,10 +1650,9 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
                 100.0 * n_r08 / std::max<size_t>(1, n_valid), 100.0 * n_r10 / std::max<size_t>(1, n_valid));
     // Warm up floor buffer once so floor cells exist.
     {
-      std::vector<uint8_t> prof_out;
       ff7rt::gi::LightInputs gi = game_in;
       gi.frame = 50000;
-      sample.Run(sample.shader(), &prof_out, &error, [&](ID3D12GraphicsCommandList* list) {
+      sample.Run(sample.shader(), nullptr, &error, [&](ID3D12GraphicsCommandList* list) {
         ff7rt::probes::RecordBegin(list);
         ff7rt::probes::RecordPixelLight(list, gi, 1, 2, 0, 4, 3, true, 1u | (242u << 8));
         ff7rt::probes::RecordFloor(list, gi, true);
@@ -1726,10 +1724,9 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
     // The bounce cache warm (64 frames of the game's case with it, as in game) before the rounds.
     ff7rt::probes::SetBounceCache(true, true);
     for (uint32_t f = 0; f < 64; ++f) {
-      std::vector<uint8_t> prof_out;
       ff7rt::gi::LightInputs gi = game_in;
       gi.frame = 54000 - 64 + f;
-      sample.Run(sample.shader(), &prof_out, &error, [&](ID3D12GraphicsCommandList* list) {
+      sample.Run(sample.shader(), nullptr, &error, [&](ID3D12GraphicsCommandList* list) {
         ff7rt::probes::RecordBegin(list);
         ff7rt::probes::RecordBounceCache(list, gi);
         ff7rt::probes::RecordPixelLight(list, gi, 1, 2, 0, 3, 3, true, kGame);
@@ -1740,11 +1737,10 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
     for (int round = 0; round < 6; ++round) {
       for (size_t ci = 0; ci < kPlN; ++ci) {
         const PlCase& c = pl_cases[ci];
-        std::vector<uint8_t> prof_out;
         ff7rt::gi::LightInputs gi = game_in;
         gi.frame = (54000 + round * 32 + static_cast<uint32_t>(ci)) & 0xFFFFu;
         ff7rt::probes::SetBounceCache(c.cache, true);
-        sample.Run(sample.shader(), &prof_out, &error, [&](ID3D12GraphicsCommandList* list) {
+        sample.Run(sample.shader(), nullptr, &error, [&](ID3D12GraphicsCommandList* list) {
           ff7rt::probes::RecordBegin(list);
           list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0);
           if (c.cache) ff7rt::probes::RecordBounceCache(list, gi);
@@ -1902,8 +1898,7 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
         ff7rt::probes::SetBounceCache(true, true);
         for (int round = 0; round < 6; ++round) {
           constexpr uint32_t kF = 8;
-          std::vector<uint8_t> prof_out;
-          sample.Run(sample.shader(), &prof_out, &error, [&](ID3D12GraphicsCommandList* list) {
+          sample.Run(sample.shader(), nullptr, &error, [&](ID3D12GraphicsCommandList* list) {
             ff7rt::probes::RecordBegin(list);
             for (uint32_t f = 0; f < kF; ++f) {
               ff7rt::gi::LightInputs gi = game_in;
@@ -1937,8 +1932,7 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
         // ray's hit is a cell with no light yet, then the two frames after it (the cells it claimed lit by then).
         std::vector<double> cold_ms[3];
         for (int round = 0; round < 6; ++round) {
-          std::vector<uint8_t> prof_out;
-          sample.Run(sample.shader(), &prof_out, &error, [&](ID3D12GraphicsCommandList* list) {
+          sample.Run(sample.shader(), nullptr, &error, [&](ID3D12GraphicsCommandList* list) {
             ff7rt::probes::RecordBegin(list);
             for (uint32_t f = 0; f < 3; ++f) {
               ff7rt::gi::LightInputs gi = game_in;

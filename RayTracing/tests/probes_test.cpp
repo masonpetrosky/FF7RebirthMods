@@ -560,9 +560,8 @@ int main(int argc, char** argv) {
   game_in.rays = 1;
   // A frame of the sky's pass after SampleGI, as the add-on's block runs it (the calibration and the level).
   const auto sky_frame = [&](uint32_t f) {
-    std::vector<uint8_t> ignored;
     game_in.frame = f;
-    if (!sample.Run(sample.shader(), &ignored, &error, [&](ID3D12GraphicsCommandList* list) {
+    if (!sample.Run(sample.shader(), nullptr, &error, [&](ID3D12GraphicsCommandList* list) {
           ff7rt::gi::LightInputs block = game_in;
           ff7rt::gi::RecordSky(list, block, ff7rt::gi::LevelSettings{});
           ff7rt::gi::RecordEnd(list, block);

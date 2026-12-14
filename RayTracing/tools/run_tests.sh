@@ -135,6 +135,7 @@ want() {
 
 mode=plain
 for a in "$@"; do [ "$a" = --gbv ] && mode=gbv; done
+if [ "$mode" = gbv ]; then export FF7RT_REQUIRE_GBV=1; fi
 suite_start=$(date +%s)
 failed=0
 ran=0
@@ -197,7 +198,7 @@ r() {
   active="$active $name:$!"
 }
 
-# Launch longest tests first (probes ~173s, gi ~93s, composite ~89s under --gbv) so all workers stay saturated.
+# Launch the long lighting tests first so other workers can finish the short checks alongside them.
 # Stage 5 step 2, revised after session 37: the probes on Kalm's whole view (its nine chains, tools/export_chains_f8775.sh:
 # against every bounce as the composite shows the light, steady, scrolling, cost; the probes' build 5's AO, build 6's
 # drift; builds 48-49's contact shading, the RR form's light with the characters and props in its first hop, the
@@ -279,13 +280,13 @@ MORE8760=$MORE8760,$C/survey_reference_f8760_c2438,$C/survey_reference_f8760_c18
 r keep ./build/keep_test.exe $C/survey_reference_f8760_c1950 $C/depth_f8760 \
   $C/chains_f8760/eid_22731/cb_Mesh_View.bin $C/draws_f8760 --more-chains "$MORE8760" "$@"
 r flat_group ./build/flat_group_test.exe $C/survey_reference_f7739_flat $C/depth_f8775 $C/flatchain_f7739/eid_16382/cb_Mesh_View.bin "$@"
-r rt ./build/rt_test.exe $C/rt_reference_f8775
-r draws ./build/draws_test.exe $C/draws_f8775
-r survey ./build/survey_test.exe $C/survey_reference_f8775
-r masks ./build/masks_test.exe $C/masks_reference_f8775
-r cut ./build/cut_test.exe $C/cut_reference_f8775
-r cut_flat ./build/cut_test.exe $C/cut_reference_f7739_flat
-r decode ./build/decode_test.exe $C/decode_reference_f8775 --cull $C/cut_reference_chain12
+r rt ./build/rt_test.exe $C/rt_reference_f8775 "$@"
+r draws ./build/draws_test.exe $C/draws_f8775 "$@"
+r survey ./build/survey_test.exe $C/survey_reference_f8775 "$@"
+r masks ./build/masks_test.exe $C/masks_reference_f8775 "$@"
+r cut ./build/cut_test.exe $C/cut_reference_f8775 "$@"
+r cut_flat ./build/cut_test.exe $C/cut_reference_f7739_flat "$@"
+r decode ./build/decode_test.exe $C/decode_reference_f8775 --cull $C/cut_reference_chain12 "$@"
 r flat_table ./build/flat_table_test.exe
 r pass_times ./build/pass_times_test.exe
 r frame_capture ./build/frame_capture_test.exe "$@"
@@ -330,13 +331,17 @@ r pass ./build/pass_test.exe "$D" \
   $C/envpasses_f7739/e1634_cs.bin culling $C/envpasses_f7739/e1774_cs.bin LOD \
   $C/envpasses_f7739/e1665_cs.bin meshlet $C/envpasses_f7739/e11094_cs.bin none \
   $C/envpasses_f7739/e10985_cs.bin none
-while [ -n "$active" ]; do
-  prune_active
-  [ -n "$active" ] && sleep 0.2
-done
 # Stage 7, build 66's check 3, once direct_light has written the HLSL's light (--direct): the HLSL's direct light
 # (src/direct_light.hlsli) against the numpy transcription of the game's light shaders (tools/direct_light.py).
 if want direct_light_hlsl; then
+  # Only the producer of these files has to finish. The numpy comparison can overlap
+  # the remaining GPU tests and still uses one of the requested worker slots.
+  while :; do
+    case " $active" in
+      *" direct_light:"*) prune_active; sleep 0.2 ;;
+      *) break ;;
+    esac
+  done
   if [ -z "$PY" ]; then
     echo "direct_light_hlsl (exit 2, 0 s): python not found (set PYTHON or install Tools/Python/analysis)"
     failed=$((failed + 1))

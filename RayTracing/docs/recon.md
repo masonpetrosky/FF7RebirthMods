@@ -2520,3 +2520,22 @@ It does not reproduce streaming, sparse mapping or the original
 hang. Both paths passed. All 36 tests passed under GPU validation,
 then survey, decode and shadow_group passed again on their own.
 No installed changes or game sessions in this step.
+
+### Faster offline validation (session 135)
+
+The old four-worker suite took 638, 648 and 673 seconds. The new one
+took 234 seconds with the same 36 tests, frame counts and quality
+thresholds. Within a test, DispatchHarness reuses a pipeline when
+the shader bytes are identical on the same device and root signature.
+The initial texture data stays in upload buffers. Every dispatch
+still resets the outputs, runs the shader and any following passes,
+then waits for the GPU. Callers that discarded UAV 0 can now skip its
+readback. No test result is reused. The direct lighting comparison
+can run as soon as its producer is done and a worker is free.
+
+Earlier `--gbv` suite runs, including session 134, left the ordinary
+debug layer on for seven tests without GPU validation. See
+`docs/state.md` for the list. The repeat with GPU validation reported
+zero errors on all seven. Their output otherwise matched the saved
+baseline, including the full-size UV test. The runner and test device
+now check for a lost validation flag.

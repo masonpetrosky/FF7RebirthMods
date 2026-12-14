@@ -162,8 +162,7 @@ void RunProbesPtReference(Context& ctx) {
     for (uint32_t f = 0; f < kWarm + frames; ++f) {
       ff7rt::gi::LightInputs pixel_in = ctx.game_in;
       pixel_in.frame = (first + f) & 0xFFFFu;
-      std::vector<uint8_t> ignored;
-      if (!sample.Run(sample.shader(), &ignored, &ctx.error, [&](ID3D12GraphicsCommandList* list) {
+      if (!sample.Run(sample.shader(), nullptr, &ctx.error, [&](ID3D12GraphicsCommandList* list) {
             ff7rt::probes::RecordBegin(list);
             if (ctx.glow_learning != nullptr) ctx.glow_learning->Before(list);
             ff7rt::probes::RecordBounceCache(list, pixel_in, f == 0);

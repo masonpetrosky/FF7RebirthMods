@@ -24,8 +24,8 @@
 //      SampleGI left invalid are left out (the tests' form reuses those, the game form does not).
 //   No bias (the brief's 1): ours (the tests' form, 4 rays a frame over 256 frames: 1,024 a pixel, the R2 sequence)
 //      against the reference (tests/gi_reference.hlsl, Reference: rays uniform over the hemisphere by PCG, the same
-//      sky: 1,024 a pixel), at every fourth pixel each way; per 64 x 64 tile with light, the sum of ours' luminance over
-//      the reference's: the median within 2% of 1. The noise of one frame of one ray is reported, its tail too.
+//      sky: 1,024 a pixel), at every fourth pixel each way; per 64 x 64 tile with light, the sum of ours' luminance
+//      over the reference's: the median within 2% of 1. The noise of one frame of one ray is reported, its tail too.
 //   Build 2's reuse (its brief's 1 and 2): over 256 frames against the reference as above, the median of the tiles
 //      within 2% and their 10th and 90th percentiles within 5% (a leak across an edge); one frame against the 1,024
 //      rays' mean: the relative RMS at most half of one ray's alone. The 99.9th percentile of its relative error is
@@ -86,7 +86,9 @@ float Half(const std::vector<uint8_t>& image, size_t texel, int c) {
   return HalfToFloat(h);
 }
 
-double Luminance(double r, double g, double b) { return 0.2126 * r + 0.7152 * g + 0.0722 * b; }
+double Luminance(double r, double g, double b) {
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
 
 double Percentile(std::vector<double> v, double p) {
   if (v.empty()) return 0;
@@ -116,9 +118,10 @@ T At(const std::vector<uint8_t>& bytes, size_t offset) {
 int main(int argc, char** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps the lines before it
   if (argc < 11) {
-    std::printf("usage: gi_test <survey reference> <depth folder> <View cbuffer> <draws reference> <G-buffer A raw> "
-                "<G-buffer B raw> <composite manifest> <SampleGI manifest> <sun's DeferredLightUniforms> "
-                "<dxc folder> [--gbv] [--images <prefix>]\n");
+    std::printf(
+        "usage: gi_test <survey reference> <depth folder> <View cbuffer> <draws reference> <G-buffer A raw> "
+        "<G-buffer B raw> <composite manifest> <SampleGI manifest> <sun's DeferredLightUniforms> "
+        "<dxc folder> [--gbv] [--images <prefix>]\n");
     return 2;
   }
   bool gbv = false;
@@ -147,8 +150,8 @@ int main(int argc, char** argv) {
   std::string error;
 
   // The tests' passes: their root signature (tests/gi_reference.hlsl).
-  D3D12_DESCRIPTOR_RANGE1 textures = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 3, 0, 0,
-                                      D3D12_DESCRIPTOR_RANGE_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE, 0};
+  D3D12_DESCRIPTOR_RANGE1 textures = {
+      D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 3, 0, 0, D3D12_DESCRIPTOR_RANGE_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE, 0};
   const auto none = D3D12_ROOT_DESCRIPTOR_FLAG_NONE;
   std::vector<D3D12_ROOT_PARAMETER1> params = {ff7rt::compute::RootTable(&textures)};
   for (UINT t = 3; t <= 10; ++t) params.push_back(ff7rt::compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, t, 0, none));
@@ -158,7 +161,8 @@ int main(int argc, char** argv) {
   params.push_back(ff7rt::compute::RootConstants(0, 99, kTestConstants));
   ID3D12RootSignature* test_root = ff7rt::compute::MakeRootSignature(gpu.device, params, "the GI test's", &error);
   const auto pso = [&](const void* code, size_t size, const char* name) {
-    return test_root == nullptr ? nullptr : ff7rt::compute::MakePipeline(gpu.device, test_root, code, size, name, &error);
+    return test_root == nullptr ? nullptr
+                                : ff7rt::compute::MakePipeline(gpu.device, test_root, code, size, name, &error);
   };
   ID3D12PipelineState* reference_pso = pso(kGiReference, sizeof(kGiReference), "the reference");
   ID3D12PipelineState* normals_pso = pso(kGiNormals, sizeof(kGiNormals), "the hit normals");
@@ -166,9 +170,9 @@ int main(int argc, char** argv) {
       gpu.device, ff7rt::gi::LightRoot(), kGiLightAccumulate, sizeof(kGiLightAccumulate), "ours (tests' form)", &error);
   ID3D12PipelineState* trace_pso = ff7rt::compute::MakePipeline(
       gpu.device, ff7rt::gi::LightRoot(), kGiTraceTests, sizeof(kGiTraceTests), "our rays (tests' form)", &error);
-  ID3D12PipelineState* reuse_pso = ff7rt::compute::MakePipeline(gpu.device, ff7rt::gi::LightRoot(), kGiReuseAccumulate,
-                                                                sizeof(kGiReuseAccumulate), "our reuse (tests' form)",
-                                                                &error);
+  ID3D12PipelineState* reuse_pso =
+      ff7rt::compute::MakePipeline(gpu.device, ff7rt::gi::LightRoot(), kGiReuseAccumulate, sizeof(kGiReuseAccumulate),
+                                   "our reuse (tests' form)", &error);
   ID3D12PipelineState* count_pso = ff7rt::compute::MakePipeline(gpu.device, ff7rt::gi::LightRoot(), kGiReuseCount,
                                                                 sizeof(kGiReuseCount), "our reuse's counts", &error);
   if (reference_pso == nullptr || normals_pso == nullptr || accumulate_pso == nullptr || trace_pso == nullptr ||
@@ -184,7 +188,7 @@ int main(int argc, char** argv) {
     list->SetComputeRootSignature(test_root);
     list->SetPipelineState(state);
     list->SetComputeRootDescriptorTable(0, gpu_slot(0));
-    const D3D12_GPU_VIRTUAL_ADDRESS views[8] = {li.tlas,         li.records,        li.uv_soup, li.masks,
+    const D3D12_GPU_VIRTUAL_ADDRESS views[8] = {li.tlas,           li.records,      li.uv_soup,        li.masks,
                                                 li.albedo_records, li.albedo_tiles, li.section_albedo, li.soup};
     for (UINT i = 0; i < 8; ++i) list->SetComputeRootShaderResourceView(1 + i, views[i]);
     list->SetComputeRootUnorderedAccessView(9, out->GetGPUVirtualAddress());
@@ -223,10 +227,11 @@ int main(int argc, char** argv) {
       if (geometric <= 5) flat.push_back(hit);
     }
     const double median = Percentile(flat, 0.5), p90 = Percentile(flat, 0.9);
-    std::printf("hit normals: of %zu surface pixels the camera's ray hits our environment at %zu, a character or prop "
-                "at %zu; where the depth's geometric normal is within 5 degrees of G-buffer A's (%zu), the hit "
-                "triangle's normal is %.2f degrees off G-buffer A's at the median, %.2f at the 90th percentile\n",
-                surfaces, environment, characters, flat.size(), median, p90);
+    std::printf(
+        "hit normals: of %zu surface pixels the camera's ray hits our environment at %zu, a character or prop "
+        "at %zu; where the depth's geometric normal is within 5 degrees of G-buffer A's (%zu), the hit "
+        "triangle's normal is %.2f degrees off G-buffer A's at the median, %.2f at the 90th percentile\n",
+        surfaces, environment, characters, flat.size(), median, p90);
     check(flat.size() > surfaces / 10 && median <= 10, "the hit triangles' normals are more than 10 degrees off");
   }
 
@@ -254,8 +259,7 @@ int main(int argc, char** argv) {
   {
     ff7rt::gi::LightInputs calibrate_in = game_in;
     calibrate_in.histogram = ff7rt::gi::HistogramBuffer()->GetGPUVirtualAddress();
-    std::vector<uint8_t> ignored;
-    if (!sample.Run(sample.shader(), &ignored, &error,
+    if (!sample.Run(sample.shader(), nullptr, &error,
                     [&](ID3D12GraphicsCommandList* list) { ff7rt::gi::RecordCalibrate(list, calibrate_in); })) {
       std::printf("SampleGI and the calibration: %s\n", error.c_str());
       return 1;
@@ -263,9 +267,10 @@ int main(int argc, char** argv) {
     const std::vector<uint32_t> votes = gpu.ReadArray<uint32_t>(ff7rt::gi::HistogramBuffer(), ff7rt::gi::kLevelBins);
     uint64_t total = 0;
     for (const uint32_t v : votes) total += v;
-    std::printf("the calibration alone: %llu votes in a frame (pixels of its grid that see the sky in 80%% of their "
-                "rays)\n",
-                static_cast<unsigned long long>(total));
+    std::printf(
+        "the calibration alone: %llu votes in a frame (pixels of its grid that see the sky in 80%% of their "
+        "rays)\n",
+        static_cast<unsigned long long>(total));
     ID3D12Resource* zeros = gpu.Upload(std::vector<uint32_t>(size_t{ff7rt::gi::kLevelBins} * 3, 0));
     gpu.Run([&](ID3D12GraphicsCommandList* list) {
       list->CopyBufferRegion(ff7rt::gi::HistogramBuffer(), 0, zeros, 0, uint64_t{ff7rt::gi::kLevelBins} * 3 * 4);
@@ -337,8 +342,10 @@ int main(int argc, char** argv) {
     const bool same = read && ring_block_sky.size() == 4 && memcmp(ring_sky, ring_block_sky.data(), 12) == 0 &&
                       ring_updates == ring_block_sky[3];
     std::printf("the log's sky after %u blocks: %s (%.0f %.0f %.0f nits, %u updates)\n", kBlockFrames,
-                !read ? "not read" : same ? "block 8 before's exactly" : "NOT block 8 before's", ring_sky[0],
-                ring_sky[1], ring_sky[2], ring_updates);
+                !read  ? "not read"
+                : same ? "block 8 before's exactly"
+                       : "NOT block 8 before's",
+                ring_sky[0], ring_sky[1], ring_sky[2], ring_updates);
     check(same, "the log's sky is not what the block 8 before left");
   }
   {
@@ -359,9 +366,10 @@ int main(int argc, char** argv) {
       }
       fastest = std::max(fastest, moved / (after_first * game_in.dt));
     }
-    std::printf("the sky's pace: first updated in block %u, %u updates by block %u; after the first, its fastest "
-                "channel moved %.2f%% a second on the mean\n",
-                first_update, level_words[3], kBlockFrames - 1, (std::exp(fastest) - 1) * 100);
+    std::printf(
+        "the sky's pace: first updated in block %u, %u updates by block %u; after the first, its fastest "
+        "channel moved %.2f%% a second on the mean\n",
+        first_update, level_words[3], kBlockFrames - 1, (std::exp(fastest) - 1) * 100);
     check(first_update + 8 < kBlockFrames && std::exp(fastest) - 1 <= 0.10, "the sky moves more than 10% a second");
   }
   float sky[3];
@@ -399,12 +407,12 @@ int main(int argc, char** argv) {
     const double all_lum = Luminance(all[0], all[1], all[2]);
     double colour_off = 0;
     for (int c = 0; c < 3; ++c) colour_off = std::max(colour_off, std::fabs(sky[c] / sky_lum - all[c] / all_lum));
-    std::printf("the sky after %u frames: %.0f %.0f %.0f nits (luminance %.0f), from %u updates; the bake on the %zu "
-                "surfaces facing up it lights most: luminance %.0f; its colour over all %zu facing up: %.3f %.3f %.3f, "
-                "ours %.3f %.3f %.3f (over the luminance), apart by %.3f at most\n",
-                kBlockFrames, sky[0], sky[1], sky[2], sky_lum, level_words[3], open, brightest_lum, facing_up,
-                all[0] / all_lum, all[1] / all_lum, all[2] / all_lum, sky[0] / sky_lum, sky[1] / sky_lum,
-                sky[2] / sky_lum, colour_off);
+    std::printf(
+        "the sky after %u frames: %.0f %.0f %.0f nits (luminance %.0f), from %u updates; the bake on the %zu "
+        "surfaces facing up it lights most: luminance %.0f; its colour over all %zu facing up: %.3f %.3f %.3f, "
+        "ours %.3f %.3f %.3f (over the luminance), apart by %.3f at most\n",
+        kBlockFrames, sky[0], sky[1], sky[2], sky_lum, level_words[3], open, brightest_lum, facing_up, all[0] / all_lum,
+        all[1] / all_lum, all[2] / all_lum, sky[0] / sky_lum, sky[1] / sky_lum, sky[2] / sky_lum, colour_off);
     check(level_words[3] >= 1 && brightest_lum > 0 && sky_lum >= brightest_lum / 2 && sky_lum <= brightest_lum * 2 &&
               colour_off <= 0.2,
           "the sky's luminance is not within a factor of 2 of the bake's, or its colour is off by more than 0.2");
@@ -446,7 +454,9 @@ int main(int argc, char** argv) {
   const std::vector<float> ours = run_ours(ours_sum, kRaysAFrame, kFrames);
   ID3D12Resource* one_sum = gpu.Uav(pixels * 16);
   const std::vector<float> one = run_ours(one_sum, 1, 1, kBlockFrames);  // the block's frame
-  const auto ours_mean = [&](size_t p, int c) { return ours[p * 4 + 3] > 0 ? ours[p * 4 + c] / ours[p * 4 + 3] : 0.0f; };
+  const auto ours_mean = [&](size_t p, int c) {
+    return ours[p * 4 + 3] > 0 ? ours[p * 4 + c] / ours[p * 4 + 3] : 0.0f;
+  };
 
   // The game form: B as a block wrote it against PreExposure x the tests' form of its frame and sky. Texels within
   // `near_invalid` of one SampleGI left invalid are not compared (the tests' form reuses those, the game form not).
@@ -481,16 +491,17 @@ int main(int argc, char** argv) {
         const bool off = std::fabs(got - want) > std::max(std::fabs(got), std::fabs(want)) / 512 + 1e-6;
         colour_off += off;
         if (off && shown++ < 6)
-          std::printf("  texel %zu,%zu channel %d: B %.6g, PreExposure x the tests' form %.6g\n", p % width,
-                      p / width, c, got, want);
+          std::printf("  texel %zu,%zu channel %d: B %.6g, PreExposure x the tests' form %.6g\n", p % width, p / width,
+                      c, got, want);
       }
     }
     const bool a_moved = memcmp(a_ours.data(), a_game.data(), std::min(a_ours.size(), a_game.size())) != 0;
-    std::printf("the game form %s: B written on %zu texels (SampleGI's valid %zu), compared on %zu (%zu surface texels "
-                "SampleGI left invalid, %d px round them left out): its colour unlike PreExposure x the tests' form on "
-                "%zu channels, its alpha not the marker on %zu; texels left alone changed %zu; A changed %s\n",
-                what, marked, valid, compared, invalid_surfaces, near_invalid, colour_off, alpha_off, untouched_off,
-                a_moved ? "yes" : "no");
+    std::printf(
+        "the game form %s: B written on %zu texels (SampleGI's valid %zu), compared on %zu (%zu surface texels "
+        "SampleGI left invalid, %d px round them left out): its colour unlike PreExposure x the tests' form on "
+        "%zu channels, its alpha not the marker on %zu; texels left alone changed %zu; A changed %s\n",
+        what, marked, valid, compared, invalid_surfaces, near_invalid, colour_off, alpha_off, untouched_off,
+        a_moved ? "yes" : "no");
     check(marked > pixels / 2 && compared > marked * 9 / 10 && colour_off == 0 && alpha_off == 0 &&
               untouched_off == 0 && !a_moved,
           "the game form does not write what the tests' form computes");
@@ -560,19 +571,21 @@ int main(int argc, char** argv) {
     Noise n;
     n.rms = ref_sq > 0 ? std::sqrt(sq / ref_sq) : 0.0;
     n.p999 = Percentile(relative, 0.999);
-    std::printf("one frame %s: its luminance off the 1,024 rays' mean by %.2f at the median (relative), %.2f at the "
-                "90th percentile, %.2f at the 99th, %.2f at the 99.9th; relative RMS %.2f; at least 5 times the mean "
-                "on %zu of %zu pixels\n",
-                what, Percentile(relative, 0.5), Percentile(relative, 0.9), Percentile(relative, 0.99), n.p999, n.rms,
-                spikes, relative.size());
+    std::printf(
+        "one frame %s: its luminance off the 1,024 rays' mean by %.2f at the median (relative), %.2f at the "
+        "90th percentile, %.2f at the 99th, %.2f at the 99.9th; relative RMS %.2f; at least 5 times the mean "
+        "on %zu of %zu pixels\n",
+        what, Percentile(relative, 0.5), Percentile(relative, 0.9), Percentile(relative, 0.99), n.p999, n.rms, spikes,
+        relative.size());
     return n;
   };
   {
     const std::vector<double> ratios = tile_bias(ours);
     const double median = Percentile(ratios, 0.5);
-    std::printf("no bias: in %zu tiles of 64 x 64 with light, ours' luminance over the reference's minus 1 at the "
-                "10th, 50th, 90th percentiles %+.4f %+.4f %+.4f\n",
-                ratios.size(), Percentile(ratios, 0.1), median, Percentile(ratios, 0.9));
+    std::printf(
+        "no bias: in %zu tiles of 64 x 64 with light, ours' luminance over the reference's minus 1 at the "
+        "10th, 50th, 90th percentiles %+.4f %+.4f %+.4f\n",
+        ratios.size(), Percentile(ratios, 0.1), median, Percentile(ratios, 0.9));
     check(ratios.size() > 100 && std::fabs(median) <= 0.02, "ours is biased against the reference by more than 2%");
   }
   const Noise one_ray = noise("of one ray", one);
@@ -585,9 +598,10 @@ int main(int argc, char** argv) {
     sum->Release();
     const std::vector<double> ratios = tile_bias(mean);
     const double p10 = Percentile(ratios, 0.1), median = Percentile(ratios, 0.5), p90 = Percentile(ratios, 0.9);
-    std::printf("the reuse: no bias over %u frames: in %zu tiles, ours over the reference's minus 1 at the 10th, 50th, "
-                "90th percentiles %+.4f %+.4f %+.4f\n",
-                kFrames, ratios.size(), p10, median, p90);
+    std::printf(
+        "the reuse: no bias over %u frames: in %zu tiles, ours over the reference's minus 1 at the 10th, 50th, "
+        "90th percentiles %+.4f %+.4f %+.4f\n",
+        kFrames, ratios.size(), p10, median, p90);
     check(ratios.size() > 100 && std::fabs(median) <= 0.02 && std::fabs(p10) <= 0.05 && std::fabs(p90) <= 0.05,
           "the reuse is biased against the reference (2% at the median, 5% at the 10th or 90th percentile)");
     ID3D12Resource* frame_sum = gpu.Uav(pixels * 16);
@@ -612,12 +626,13 @@ int main(int argc, char** argv) {
       ++surfaces;
       total += k;
     }
-    std::printf("  samples a pixel took (its own and its neighbours'): %.2f on the mean; 1 on %.1f%%, 2-4 on %.1f%%, "
-                "5-8 on %.1f%%, 9 on %.1f%% of %zu\n",
-                total / std::max<size_t>(surfaces, 1), 100.0 * by_count[1] / std::max<size_t>(surfaces, 1),
-                100.0 * (by_count[2] + by_count[3] + by_count[4]) / std::max<size_t>(surfaces, 1),
-                100.0 * (by_count[5] + by_count[6] + by_count[7] + by_count[8]) / std::max<size_t>(surfaces, 1),
-                100.0 * by_count[9] / std::max<size_t>(surfaces, 1), surfaces);
+    std::printf(
+        "  samples a pixel took (its own and its neighbours'): %.2f on the mean; 1 on %.1f%%, 2-4 on %.1f%%, "
+        "5-8 on %.1f%%, 9 on %.1f%% of %zu\n",
+        total / std::max<size_t>(surfaces, 1), 100.0 * by_count[1] / std::max<size_t>(surfaces, 1),
+        100.0 * (by_count[2] + by_count[3] + by_count[4]) / std::max<size_t>(surfaces, 1),
+        100.0 * (by_count[5] + by_count[6] + by_count[7] + by_count[8]) / std::max<size_t>(surfaces, 1),
+        100.0 * by_count[9] / std::max<size_t>(surfaces, 1), surfaces);
     // Where the tail is: one frame's relative error by the samples its pixels took, and the share of the whole
     // frame's 99.9th percentile tail (the pixels beyond it) each group holds.
     const char* group_names[4] = {"1", "2-4", "5-8", "9"};
@@ -642,10 +657,11 @@ int main(int argc, char** argv) {
         ++beyond_all;
       }
     for (int g = 0; g < 4; ++g)
-      std::printf("  pixels taking %s: relative error %.2f at the 99th percentile, %.2f at the 99.9th; %.1f%% of the "
-                  "frame's tail beyond %.2f\n",
-                  group_names[g], Percentile(group_errors[g], 0.99), Percentile(group_errors[g], 0.999),
-                  100.0 * beyond[g] / std::max<size_t>(beyond_all, 1), cut);
+      std::printf(
+          "  pixels taking %s: relative error %.2f at the 99th percentile, %.2f at the 99.9th; %.1f%% of the "
+          "frame's tail beyond %.2f\n",
+          group_names[g], Percentile(group_errors[g], 0.99), Percentile(group_errors[g], 0.999),
+          100.0 * beyond[g] / std::max<size_t>(beyond_all, 1), cut);
   }
 
   // Units: ours against the game's diffuse before its AO where the game's AO is at least 0.95.
@@ -669,10 +685,11 @@ int main(int argc, char** argv) {
       ratios.push_back(mine / game);
     }
     const double median = Percentile(ratios, 0.5);
-    std::printf("units: where the game's AO is at least 0.95 (%zu texels with diffuse light), ours (one bounce of the "
-                "sun plus the sky) over the game's diffuse before its AO at the 10th, 50th, 90th percentiles %.3f "
-                "%.3f %.3f\n",
-                ratios.size(), Percentile(ratios, 0.1), median, Percentile(ratios, 0.9));
+    std::printf(
+        "units: where the game's AO is at least 0.95 (%zu texels with diffuse light), ours (one bounce of the "
+        "sun plus the sky) over the game's diffuse before its AO at the 10th, 50th, 90th percentiles %.3f "
+        "%.3f %.3f\n",
+        ratios.size(), Percentile(ratios, 0.1), median, Percentile(ratios, 0.9));
     check(ratios.size() > 1000 && median >= 0.25 && median <= 4, "ours is not within 0.25-4 of the game's light");
   }
 
@@ -760,8 +777,7 @@ int main(int argc, char** argv) {
       ff7rt::gi::LightInputs calibrate_in = game_in;
       calibrate_in.frame = f;
       calibrate_in.histogram = ff7rt::gi::HistogramBuffer()->GetGPUVirtualAddress();
-      std::vector<uint8_t> ignored;
-      sample.Run(sample.shader(), &ignored, &error, [&](ID3D12GraphicsCommandList* list) {
+      sample.Run(sample.shader(), nullptr, &error, [&](ID3D12GraphicsCommandList* list) {
         list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0);
         ff7rt::gi::RecordCalibrate(list, calibrate_in);
         list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 1);
@@ -769,12 +785,13 @@ int main(int argc, char** argv) {
       });
       add_times(1, &calibrate);
     }
-    std::printf("GPU time on Kalm's scene (the mean of %u frames): build 1's light (one ray a pixel) %.3f ms; with "
-                "the reuse, the rays %.3f and the reuse %.3f; the calibration %.3f a frame (every %uth row of its "
-                "grid)\n",
-                kTimedFrames, light[0], reuse[0], reuse[1], calibrate[0], ff7rt::gi::kCalibrateEvery);
-    for (IUnknown* r : {static_cast<IUnknown*>(queries), static_cast<IUnknown*>(stamps),
-                        static_cast<IUnknown*>(scratch)})
+    std::printf(
+        "GPU time on Kalm's scene (the mean of %u frames): build 1's light (one ray a pixel) %.3f ms; with "
+        "the reuse, the rays %.3f and the reuse %.3f; the calibration %.3f a frame (every %uth row of its "
+        "grid)\n",
+        kTimedFrames, light[0], reuse[0], reuse[1], calibrate[0], ff7rt::gi::kCalibrateEvery);
+    for (IUnknown* r :
+         {static_cast<IUnknown*>(queries), static_cast<IUnknown*>(stamps), static_cast<IUnknown*>(scratch)})
       r->Release();
   }
 

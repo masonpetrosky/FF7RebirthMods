@@ -225,10 +225,9 @@ void RunProbesPixelChecks(Context& ctx) {
       std::vector<double> l_sum(pixels, 0.0), l_sq(pixels, 0.0);  // each pixel's luminance in B over the frames
       uint32_t counted = 0;
       for (uint32_t f = 0; f < floor_frames; ++f) {
-        std::vector<uint8_t> out;
         ff7rt::gi::LightInputs gi = game_in;
         gi.frame = (51000 + f) & 0xFFFFu;
-        if (!sample.Run(sample.shader(), &out, &error, [&](ID3D12GraphicsCommandList* list) {
+        if (!sample.Run(sample.shader(), nullptr, &error, [&](ID3D12GraphicsCommandList* list) {
               ff7rt::probes::RecordBegin(list);
               ff7rt::probes::RecordPixelLight(list, gi, 1, 2, 0, floor_character_rays, floor_reach, with_floor != 0,
                                               floor_details | floor_first_dynamic);
@@ -239,7 +238,7 @@ void RunProbesPixelChecks(Context& ctx) {
           break;
         }
         if (f < 64) continue;
-        out = sample.UavTexels(1);  // B (Run gives its u0)
+        const auto out = sample.UavTexels(1);  // B
         ++counted;
         for (uint32_t y = 0; y < height; ++y)
           for (uint32_t x = 0; x < width; ++x) {
@@ -331,10 +330,9 @@ void RunProbesPixelChecks(Context& ctx) {
       for (int with_floor = 0; with_floor < 2; ++with_floor) {
         std::vector<double> ms;
         for (int round = 0; round < 6; ++round) {
-          std::vector<uint8_t> out;
           ff7rt::gi::LightInputs gi = game_in;
           gi.frame = (53000 + round) & 0xFFFFu;
-          sample.Run(sample.shader(), &out, &error, [&](ID3D12GraphicsCommandList* list) {
+          sample.Run(sample.shader(), nullptr, &error, [&](ID3D12GraphicsCommandList* list) {
             ff7rt::probes::RecordBegin(list);
             list->EndQuery(q, D3D12_QUERY_TYPE_TIMESTAMP, 0);
             ff7rt::probes::RecordPixelLight(list, gi, 1, 2, 0, floor_character_rays, floor_reach, with_floor != 0,
@@ -377,10 +375,9 @@ void RunProbesPixelChecks(Context& ctx) {
       };
       std::vector<double> before = levels_now(), changes;
       for (uint32_t f = 0; f < 16; ++f) {
-        std::vector<uint8_t> out;
         ff7rt::gi::LightInputs gi = game_in;
         gi.frame = (51000 + floor_frames + f) & 0xFFFFu;
-        sample.Run(sample.shader(), &out, &error, [&](ID3D12GraphicsCommandList* list) {
+        sample.Run(sample.shader(), nullptr, &error, [&](ID3D12GraphicsCommandList* list) {
           ff7rt::probes::RecordBegin(list);
           ff7rt::probes::RecordPixelLight(list, gi, 1, 2, 0, 0, 0, true);
           ff7rt::probes::RecordFloor(list, gi, false);
@@ -443,10 +440,9 @@ void RunProbesPixelChecks(Context& ctx) {
     for (int on = 0; on < 3; ++on) {
       contact_light[on].assign(pixels, 0.0);
       for (uint32_t f = 0; f < contact_frames; ++f) {
-        std::vector<uint8_t> out;
         ff7rt::gi::LightInputs gi = game_in;
         gi.frame = (57000 + f) & 0xFFFFu;
-        if (!sample.Run(sample.shader(), &out, &error, [&](ID3D12GraphicsCommandList* list) {
+        if (!sample.Run(sample.shader(), nullptr, &error, [&](ID3D12GraphicsCommandList* list) {
               ff7rt::probes::RecordBegin(list);
               ff7rt::probes::RecordPixelLight(list, gi, 1, 2, 0, 3, 3, false, contact_details[on]);
               ff7rt::probes::RecordEnd(list);
@@ -454,7 +450,7 @@ void RunProbesPixelChecks(Context& ctx) {
           check(false, "contact shading's frames: " + error);
           break;
         }
-        out = sample.UavTexels(1);  // B
+        const auto out = sample.UavTexels(1);  // B
         for (uint32_t y = 0; y < height; ++y)
           for (uint32_t x = 0; x < width; ++x) {
             const size_t q = (size_t{y} * pitch + x) * 8;
@@ -1020,10 +1016,9 @@ void RunProbesPixelChecks(Context& ctx) {
       bool ok = true;
       double ms = 0, extra_ms = 0;
       for (uint32_t f = 0; f < 32 + character_flares && ok; ++f) {
-        std::vector<uint8_t> frame_out;
         ff7rt::gi::LightInputs gi = game_in;
         gi.frame = (61000 + f) & 0xFFFFu;
-        ok = sample.Run(sample.shader(), &frame_out, &error, [&](ID3D12GraphicsCommandList* list) {
+        ok = sample.Run(sample.shader(), nullptr, &error, [&](ID3D12GraphicsCommandList* list) {
           ff7rt::probes::RecordBegin(list);
           list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0);
           struct Between {
@@ -1050,7 +1045,7 @@ void RunProbesPixelChecks(Context& ctx) {
         const std::vector<uint64_t> t = gpu.ReadArray<uint64_t>(stamps, 3);
         ms += static_cast<double>(t[2] - t[0]) * 1000.0 / static_cast<double>(ticks) / character_flares;
         extra_ms += static_cast<double>(t[2] - t[1]) * 1000.0 / static_cast<double>(ticks) / character_flares;
-        frame_out = sample.UavTexels(1);  // B
+        const auto frame_out = sample.UavTexels(1);  // B
         float* row = values.data() + size_t{f - 32} * n;
         for (size_t k = 0; k < n; ++k) {
           const size_t p = who[k], q = ((p / width) * pitch + p % width) * 8;

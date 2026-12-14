@@ -38,8 +38,12 @@ class Checks {
 };
 
 inline std::vector<uint8_t> ReadFile(const std::filesystem::path& path) {
-  std::ifstream file(path, std::ios::binary);
-  return std::vector<uint8_t>((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+  std::ifstream file(path, std::ios::binary | std::ios::ate);
+  const std::streamoff size = file.tellg();
+  if (size <= 0) return {};
+  std::vector<uint8_t> bytes(static_cast<size_t>(size));
+  if (!file.seekg(0).read(reinterpret_cast<char*>(bytes.data()), size)) return {};
+  return bytes;
 }
 
 template <class T>
@@ -82,18 +86,31 @@ class Gpu {
 
   // `debug_layer` off: as in the game, for timing (no validation then).
   bool Init(bool gpu_based_validation, bool debug_layer = true) {
+    // A suite run must not silently drop validation when a test omits or misparses --gbv.
+    const bool required = GetEnvironmentVariableW(L"FF7RT_REQUIRE_GBV", nullptr, 0) != 0;
+    if (required && !gpu_based_validation) {
+      std::fprintf(stderr, "GPU validation requested by runner but missing in test options\n");
+      return false;
+    }
+    bool enabled = false;
     ID3D12Debug* debug = nullptr;
     if (debug_layer && SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&debug)))) {
       debug->EnableDebugLayer();
       ID3D12Debug1* debug1 = nullptr;
       if (gpu_based_validation && SUCCEEDED(debug->QueryInterface(IID_PPV_ARGS(&debug1)))) {
         debug1->SetEnableGPUBasedValidation(TRUE);
+        enabled = true;
         debug1->Release();
       }
       debug->Release();
     }
+    if (gpu_based_validation && !enabled) {
+      std::fprintf(stderr, "Could not enable D3D12 GPU-based validation\n");
+      return false;
+    }
     if (FAILED(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device)))) return false;
     device->QueryInterface(IID_PPV_ARGS(&info_));
+    if (enabled && !info_) return false;
     D3D12_COMMAND_QUEUE_DESC qd = {D3D12_COMMAND_LIST_TYPE_DIRECT, 0, D3D12_COMMAND_QUEUE_FLAG_NONE, 0};
     return SUCCEEDED(device->CreateCommandQueue(&qd, IID_PPV_ARGS(&queue_))) &&
            SUCCEEDED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence_))) &&
@@ -123,8 +140,9 @@ class Gpu {
     if (type == D3D12_HEAP_TYPE_UPLOAD) {
       void* mapped = nullptr;
       r->Map(0, nullptr, &mapped);
-      memset(mapped, 0, desc.Width);
-      if (data != nullptr) memcpy(mapped, data, size);
+      const size_t written = data ? size : 0;
+      if (written) memcpy(mapped, data, written);
+      memset(static_cast<uint8_t*>(mapped) + written, 0, desc.Width - written);
       r->Unmap(0, nullptr);
     }
     return r;

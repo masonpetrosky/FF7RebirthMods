@@ -17,7 +17,7 @@ Ray-traced and path-traced lighting for FINAL FANTASY VII REBIRTH (`docs/commit-
   - `bash tools/run_perf_tests.sh` (~15 s): static DXIL check (`check_shaders.py --fail-on-f64`) + serial offline GPU timings.
   - `bash tools/run_tests.sh --only <name[,name...]> [--gbv]` (Git Bash): run just the relevant test(s); `--list` prints all names.
   - `python tools/verify_pt_offline.py --dir <folder>` (see `docs/rr-offline.md`; `sh tools/rr_offline.sh <folder> <scene>` writes the folder): offline Path Tracing + DLSS-RR quality gates (`build/rr_verify.exe` across `8760`, `8760_move`, `9367`, `8775`, `7739`).
-- **Final gate (~8 min):** Run `bash tools/run_tests.sh --gbv` (36 tests under GPU-based validation) before committing changes to `RayTracing/src/` or shaders; compare against the saved baseline with `tools/test_baseline.py diff` (lines of `probes`, `probes_rr`, `pt_reference`, `pt_glow` and `albedo` vary from run to run: their measured spread is in the tool's docstring).
+- **Final gate (~4 min)** Run `bash tools/run_tests.sh --gbv` (36 tests, GPU validation required for the GPU tests) before committing changes to `RayTracing/src/` or shaders. Compare against the saved baseline with `tools/test_baseline.py diff`. See the tool's docstring for variation in lighting tests and `docs/state.md` for the seven new validation labels.
 - **Single-GPU serialization:** Close the game before running offline GPU tests or timings (`tools/no_game.sh` enforces this because GPU contention invalidates timings), and serialize GPU test/benchmark runs rather than running them in parallel across sub-agents.
 
 ## In-Game Verification

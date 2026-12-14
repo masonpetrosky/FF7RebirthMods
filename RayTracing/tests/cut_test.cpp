@@ -1,11 +1,10 @@
-// Offline test of the GPU cut (src/capture_cut.hlsl) on real game data: the culling arrays of a chain's rendering groups
-// and the Python cut of every mesh (tools/export_cut_reference.py writes both into one folder): Kalm's (meshes with the
-// LOD hierarchy) and the cruise ship's capture 7739's groups whose prefabs have none (flat meshes, session 31). The
-// prefabs (g<g>_primitive_infos.bin) are given when the folder has them.
-// cut_test <folder>: for each group g<g>_*.bin found, runs the cut, reads it back and compares every mesh's meshlet
-// set with g<g>_expected.bin (every entry of a mesh's run must name that mesh), with the Direct3D 12 debug layer.
-// Exit code 0 when every mesh matches.
-// SPDX-License-Identifier: MIT
+// Offline test of the GPU cut (src/capture_cut.hlsl) on real game data: the culling arrays of a chain's rendering
+// groups and the Python cut of every mesh (tools/export_cut_reference.py writes both into one folder): Kalm's (meshes
+// with the LOD hierarchy) and the cruise ship's capture 7739's groups whose prefabs have none (flat meshes, session
+// 31). The prefabs (g<g>_primitive_infos.bin) are given when the folder has them. cut_test <folder> [--gbv]: for each
+// group g<g>_*.bin found, runs the cut, reads it back and compares every mesh's meshlet set with g<g>_expected.bin
+// (every entry of a mesh's run must name that mesh), with the Direct3D 12 debug layer. Exit code 0 when every mesh
+// matches. SPDX-License-Identifier: MIT
 
 #include <algorithm>
 #include <cstdio>
@@ -19,12 +18,13 @@
 
 int main(int argc, char** argv) {
   if (argc < 2) {
-    std::printf("usage: cut_test <folder written by export_cut_reference.py>\n");
+    std::printf("usage: cut_test <folder written by export_cut_reference.py> [--gbv]\n");
     return 2;
   }
   const std::filesystem::path folder = argv[1];
   ff7rt::test::Gpu gpu;
-  if (!gpu.Init(false)) return 2;
+  const bool gbv = argc > 2 && std::string(argv[2]) == "--gbv";
+  if (!gpu.Init(gbv)) return 2;
   std::string error;
   if (!ff7rt::capture::Initialize(gpu.device, &error)) {
     std::printf("Initialize failed: %s\n", error.c_str());
@@ -53,8 +53,9 @@ int main(int argc, char** argv) {
     const auto upload = [&](const std::vector<uint8_t>& data) {
       return gpu.Upload(data.empty() ? std::vector<uint8_t>(4) : data);
     };
-    ID3D12Resource* inputs[7] = {upload(mesh_infos), upload(current_mips),  upload(nodes),          upload(lod_groups),
-                                 upload(group_indices), upload(cull_data), upload(primitive_infos)};
+    ID3D12Resource* inputs[7] = {upload(mesh_infos),     upload(current_mips),  upload(nodes),
+                                 upload(lod_groups),     upload(group_indices), upload(cull_data),
+                                 upload(primitive_infos)};
     in.mesh_infos = inputs[0]->GetGPUVirtualAddress();
     in.current_mips = inputs[1]->GetGPUVirtualAddress();
     in.nodes = inputs[2]->GetGPUVirtualAddress();
@@ -115,17 +116,18 @@ int main(int argc, char** argv) {
     }
     meshes_wrong += wrong;
     meshlets_total += counters[0];
-    std::printf("group %d: %u meshes (%d flat), %u meshlets taken, %u did not fit, %u with a bad reference, deepest "
-                "stack %u; %d meshes differ\n",
-                g, in.mesh_count, flat, counters[0], counters[1], counters[2], counters[3], wrong);
+    std::printf(
+        "group %d: %u meshes (%d flat), %u meshlets taken, %u did not fit, %u with a bad reference, deepest "
+        "stack %u; %d meshes differ\n",
+        g, in.mesh_count, flat, counters[0], counters[1], counters[2], counters[3], wrong);
     for (ID3D12Resource* r : {o_counters, o_meshlets, o_meshes}) r->Release();
     for (ID3D12Resource* r : inputs) r->Release();
   }
   const UINT64 errors = gpu.DebugErrors();
   const bool pass = groups > 0 && meshes_wrong == 0 && errors == 0;
-  std::printf("%d groups, %d meshes, %llu meshlets; meshes that differ: %d; debug layer errors: %llu\n%s\n", groups,
+  std::printf("%d groups, %d meshes, %llu meshlets; meshes that differ: %d; debug layer errors: %llu%s\n%s\n", groups,
               meshes_checked, static_cast<unsigned long long>(meshlets_total), meshes_wrong,
-              static_cast<unsigned long long>(errors), pass ? "PASS" : "FAIL");
+              static_cast<unsigned long long>(errors), gbv ? " (GPU-based validation on)" : "", pass ? "PASS" : "FAIL");
   ff7rt::capture::Shutdown();
   return pass ? 0 : 1;
 }
