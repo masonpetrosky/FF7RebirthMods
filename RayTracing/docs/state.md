@@ -68,7 +68,9 @@ played: `..\..\Backups\FF7Rebirth\install-log.txt`.
 - **Chapter 12 GPU hang, release blocker.** On d5f1a7e PT reached the river. F2 failed
   on a UV dispatch again (18,578 entries, group `356869a438b3cbf8`). On 469f15a PT failed
   in this same group. F2 still runs geometry capture. No unchanged flight retries. See
-  "Flight after the residency check" in `docs/recon.md` for evidence and the next offline test.
+  "Flight after the residency check" and "Inactive triangles and the UV stream" in
+  `docs/recon.md`. A real UV read on an inactive triangle was fixed offline. Its connection
+  to this hang is unproved.
 - **Cliffs above the river** lose much of their shadow contrast in two views. Switching reflections alone
   explains little in the view after the flight. Measure incoming light in the deep gaps before adjusting
   the sun or sky.

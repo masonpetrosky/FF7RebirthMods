@@ -2020,3 +2020,40 @@ this cut in the readback log (1,363–1,373 matched). Only this run has
 the per-scene wait count. This is separate from the texture coordinate
 fault. Test competition for the build budget between newly visible
 characters and environment work at a camera cut before changing limits.
+
+### Inactive triangles and the UV stream (session 129)
+
+Compare the position count (the float view's length divided by three)
+to the UV count in saved base pass tables. Of 59 distinct sets, 49
+have more UV entries than positions. In Kalm's
+`survey_reference_f8775_c2875/base`, element 1 (16c541420cc6f42e)
+has 780,970 positions and 786,432 UVs. Four unique-vertex entries
+(1000680, 1000681, 1005400, 1005401) name vertex 786175. They occur
+in seven triangles of meshlets 12330 and 12396. Both records pass
+the header range checks. Replaying the LOD walk puts them in mesh
+231 at mip 0. The capture has mip 8 for that mesh and does **not**
+select those slots. This is evidence about pool contents alone.
+The scan and selection check are in the residency capture folder
+(`views.py`, `selection.py`).
+
+Before the change a triangle with an index outside the position stream
+became inactive but could still fetch from the larger UV view. Even
+in-range neighbours of a bad vertex were read. In survey_test give
+the second meshlet its real UVs but shrink its position view below
+one complete vertex. Both the combined and split paths returned UV
+data on inactive triangles. Neither triggered a validation error
+because those loads were inside the UV view.
+
+DecodeEntry now discards all three indices before the split path stores
+them, or before the combined path checks UVs. The 62 inactive triangles
+get zero UVs in both variants. The compiled index pass selects all-ones
+for all three on the same predicate. The UV pass branches around the
+loads for those indices. Other groups, valid triangles, counters and
+replay semantics remain covered. See `uv-before.txt` and `uv-after.txt`.
+
+There is no saved table for the Chapter 12 faulting group. The two
+successful PT builds of that group reported zero inactive triangles.
+This fix prevents an unnecessary read. It does not establish that
+the hang used an invalid vertex. Inspect descriptor lifetime and
+distinguish a typed read from an output write before repeating the
+Chapter 12 control.

@@ -5,7 +5,7 @@
 // of the UV soup its three vertices' first UVs (half2 each, as the game stores them; 0 where a vertex has none).
 // Every index is checked against the sizes without overflow: an entry or meshlet out of range (or past the game's
 // limits) is skipped and counted; a triangle with a vertex out of range is stored inactive (NaN positions: DXR
-// builds leave it out).
+// builds leave it out) with zero UVs.
 // Build 3 (7c): the cut and the Size see the game's mesh pool earlier than the Decode does, and streaming may give a
 // meshlet's slots to another mesh in between. So the Decode checks each meshlet against what they saw: a meshlet
 // whose triangle count is not the one Size gave it has its sized range stored inactive, and a triangle with a vertex
@@ -158,7 +158,12 @@ void DecodeEntry(DecodeSizes s, uint e, uint thread, uint step = kTogether) {
         const uint local = (packed >> (10 * k)) & 1023u;
         vertices[k] = local < m.x ? LoadUvi(m.y + local) : kSkippedEntry;
       }
-      if (any(vertices >= s.vertex_count)) ++inactive;
+      // UV views can be larger than the position stream. Once a triangle is inactive,
+      // discard all three indices before either decode path can use them for UV loads.
+      if (any(vertices >= s.vertex_count)) {
+        ++inactive;
+        vertices = kSkippedEntry;
+      }
       if (step == kIndices) {
         StoreTriangleUvs(slot, vertices);
         continue;
