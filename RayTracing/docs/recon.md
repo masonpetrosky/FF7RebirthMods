@@ -2190,3 +2190,109 @@ in NPC Motion tracks buffer SRV handles for the combined add-on. A
 handle alone does not establish a resource's lifetime. Use an offline
 replay with the typed read disabled to validate the comparison before
 risking another device loss. Keep this a release blocker.
+
+### Which buffers supply the UV gather (session 131)
+
+The next flight had to trace the suspect group without accessing its
+UVs. With `--inspect-views --full-decode 356869a438b3cbf8` in
+`../tools/check_place.py`, the combined add-on records the base and
+shadow mesh tables at the game draw and at replay. Buffer generations
+distinguish reused handles. `live 1/1` means that the original resource
+generation still existed at submission and readback. This cannot see
+a sparse mapping change or an overwrite of the contents.
+
+Instead of the typed UV gather, read our triangle indices, write
+zeros to the same scratch tile and publish as usual. Do not judge
+appearance or performance with this enabled. The compiled base and
+shadow inspection shaders have no game SRV dependency. Check the
+first 131,072 triangles' half-open vertex range and order-sensitive
+32-bit index hash, plus the exclusive end over all tiles. Hash equality
+is evidence for similar index work, not identity of the source bytes.
+
+In `../captures/2026-12-13-uv-views`, the initial build d408a95 failed
+the range check in `kalm` and `f2` despite reaching the end of both
+runs. Both failures were in the measurement.
+
+- Kalm finished the full batches before the harness started watching.
+  Include loading for inspection. For the F2 control only accept records
+  after the confirmed switch. Require a range for each completed full
+  base batch of the named group and check every nonempty, non-stale
+  base observation. Shadow draws with no UV binding are separate.
+- The D3D12 view callback reported element counts where the header
+  describes bytes. For 92 Kalm and 335 flight base records, the raw
+  R32_FLOAT size equalled the GPU float count. Multiplying by four gave
+  the buffer's byte capacity for both R32_FLOAT and R16G16_FLOAT,
+  offsets zero. The first report divided by four again. Calibrate
+  from the GPU position count. Reject unknown offsets in count mode.
+  Tests cover byte and element reports and a mismatched GPU count.
+
+The first F2 trace completed through cut 27. All 16 observations of
+356869a438b3cbf8 used the same views and buffer generations, including
+five full batches. Positions started at GPU address 0x133f930000,
+49,086,464 bytes (4,090,538 complete vertices). The UV buffer followed
+at 0x1342800000, 32,702,464 bytes (8,175,616 half pairs). Both were
+sparse. No range overrun or lifetime mismatch. Request #31 of 32
+at present 9838 stored 618,512 triangles, not the prior 939,792.
+See `metrics.py` and `addresses.py` in the capture folder.
+
+### How much of a UV buffer the two draws touch (session 131)
+
+Offline, `pages.py` in the same folder takes `survey_reference*/base`
+from `RayTracing/captures`. Join to culling, LOD and meshlet records
+by fingerprint. Walk the recorded streamed mip as in capture_cut.hlsl.
+Compare the triangle vertex indices against those from the recorded
+base batch (offset and count from Globals +400 and the two count
+tables, meshlet in the low 24 bits). The Kalm shader at event 11450
+indexes TexcoordsSRVs with the same vertex number it multiplies by
+three for a position. Extra capacity alone does not imply a stride.
+
+Across 36 comparable pairs (28 groups), 32 cuts referenced additional
+64 KiB UV ranges beyond that single batch. Counting a range once per
+pair, the game list touched 336 ranges and the cut 1,098, including
+762 extra. Kalm 16c541420cc6f42e at c2875 touched 11 and 45 respectively.
+Every range used by a cut had some nonzero data in the capture. This
+does not measure the union of all draws, physical residency at replay,
+or the failing flight. The compared pairs do not include 356869a438b3cbf8.
+
+### Flight with corrected view sizes (session 131)
+
+Installed 115d0a0 after a second 36/36 under GPU validation. The
+manager and sun differences from the saved baseline were identical
+to the first run. Only albedo, probes_rr, pt_glow, pt_lamps and
+pt_reference varied between runs. Session INI and saves restored.
+The following three inspections used zero environment UVs.
+
+- `kalm-unit` passed 415/415 fit after loading, 73/73 base observations.
+  The 16,827 and 146,178 triangle requests matched the first run's
+  ranges and hashes. The 780,970 position and 786,432 UV counts match
+  the saved reference.
+- `f2-unit` reached cut 27. 299/299 after F2, 308/308 including startup.
+  Four full batches of the target. All 11 workloads with matching
+  element, entry and stored counts across both F2 runs matched on the
+  first tile's range and hash and the entire request's upper bound.
+- `pt-unit` reached cut 27. 171/171 base observations, two full batches
+  of the target. 5,813/5,814 scene fits after loading. One miss in
+  the 21:56:31 window. The five workloads shared with `f2-unit` matched
+  on the same measures. Use `compare.py f2 f2-unit pt-unit`.
+
+At present 6685 in `pt-unit`, element 0 of 356869a438b3cbf8 completed
+16,600 entries, 939,792 stored and zero stale. First tile [0,591132),
+hash 1135790466, whole request end 3,895,811, position limit 4,090,538
+and UV limit 8,175,616. Same resource generations 5258 and 5259 at
+draw, replay, submission and readback. This was #30 of 31 under PT,
+versus #31 of 32 with F2 when the GPU stopped. That earlier run has no
+hash. Equal counts cannot establish identical data. Even the smaller
+689,660 triangle request at 6493 had the same first-tile signature.
+
+`tier.cpp` queried D3D12_FEATURE_D3D12_OPTIONS on the test GPU and
+reported tiled resources Tier 4. [Tier 4](https://microsoft.github.io/DirectX-Specs/d3d/D3D12TiledResourceTier4.html)
+includes [Tier 2's zero reads for NULL mappings](https://learn.microsoft.com/windows/win32/api/d3d12/ne-d3d12-d3d12_tiled_resources_tier).
+A properly NULL-mapped tile alone is a poor explanation for device
+loss. This says nothing about a racing remap, heap lifetime or state.
+
+Next isolate the typed gather against a known, fully backed, add-on
+owned R16G16_FLOAT buffer at the same capacity, with the same indices
+and tile stores. First prove offline that the game UV table cannot be
+accessed in that control. Keep the live game UV route blocked for
+flight tests until its failure mechanism changes. Normal play still
+uses it. This is a diagnostic build and the release blocker remains.

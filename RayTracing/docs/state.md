@@ -5,7 +5,7 @@ full accounts of the milestones below (and of builds 43-71) are in `docs/archive
 `docs/plan.md` and `docs/recon.md`.
 
 **Installed in the game:** the combined add-on `FF7RebirthMods.addon64` (`..\Combined\`), built from the code
-committed as `4abef96` and installed 2026-12-13 20:55 (tag `s130-stream-reads`). Its ini is the user's own with `PathTraced=1`, NPC Motion's
+committed as `115d0a0` and installed 2026-12-13 21:51 (tag `s131-typed-views`). Its ini is the user's own with `PathTraced=1`, NPC Motion's
 `RayReconstruction=-1`, `SunShadowsKey=0`, `RtAoKey=0`, `GpuCrashReport=1`, and the keys sessions 110-112 set
 (`[StreamingFix]`, the streaming keys, `SurveyEvery=5`). Every install with its backup, and the builds the user
 played: `..\..\Backups\FF7Rebirth\install-log.txt`.
@@ -62,9 +62,11 @@ played: `..\..\Backups\FF7Rebirth\install-log.txt`.
   screenshot, M6 (Page Down), its time matched to the log.
 - **Chapter 12 GPU hang, release blocker.** F2 still captures geometry. Group
   `356869a438b3cbf8` completed on PT but the first UV gather tile hung on F2 (4abef96).
-  The GPU checkpoint confirms 939,792 stored triangles, none stale. Check backing views
-  and first-tile indices with typed UV reads off. See "Separating UV reads" in
-  `docs/recon.md`. No unchanged flight retries.
+  With `--inspect-views`, PT reached 939,792 stored, none stale, #30 of 31.
+  The views were live and in range. Both flights reached cut 27 with UVs
+  zeroed. Normal play still uses the suspect gather. Next isolate the typed
+  read using an add-on owned UV buffer. See "Flight with corrected view sizes"
+  in `docs/recon.md`. No unchanged flight retries.
 - **Cliffs above the river** lose much of their shadow contrast in two views. Switching reflections alone
   explains little in the view after the flight. Measure incoming light in the deep gaps before adjusting
   the sun or sky.
