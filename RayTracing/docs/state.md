@@ -60,14 +60,13 @@ played: `..\..\Backups\FF7Rebirth\install-log.txt`.
   session 121, originally 10,964, game 366). Belt still zero. See `../tools/cabin_motion.py`.
 - **The user's play beyond the boat** (2026-12-13: "We're not ready for launch"): what looks wrong comes as a ReShade
   screenshot, M6 (Page Down), its time matched to the log.
-- **Chapter 12 GPU hang, release blocker.** F2 still captures geometry.
-  Group `356869a438b3cbf8` hung on the first UV tile on F2 (4abef96).
-  Corrected UV0 (2v here) passed to cut 27 in both modes with private
-  and game buffers, including one shared full batch (sessions 136–137).
-  Neither live run logged the original 16,600 entries. Next target
-  that workload on F2 with markers on and stop at the first GPU fault.
-  The cause remains open. See "Corrected UV0 with game buffers"
-  in `docs/recon.md`.
+- **Chapter 12 GPU hang, release blocker.** Group `356869a438b3cbf8`
+  hung on the first UV tile under game lighting (4abef96). Corrected
+  UV0 passed to cut 27 in both modes. Seven F2 stress runs missed
+  the old 16,600-entry workload. Even #31 of 32 gave 10,397 entries.
+  Track the residency change `9281bd273ff03fb8` → `74d6eb1c06efda8a`
+  alongside the completed decode during wider QA. The cause is open.
+  See "Chapter 12 game-lighting stress test" in `docs/recon.md`.
 - **Cliffs above the river** lose much of their shadow contrast in two views. Switching reflections alone
   explains little in the view after the flight. Measure incoming light in the deep gaps before adjusting
   the sun or sky.

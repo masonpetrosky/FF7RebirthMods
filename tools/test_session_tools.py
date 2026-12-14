@@ -698,9 +698,14 @@ def test_place(root):
         running.return_value = False
         assert not check_place.restore_sky(ini, original + b"Other=1\n")
         assert ini.read_bytes() == session
-        assert check_place.restore_sky(ini, original)
-        assert ini.read_bytes() == original
-        assert next(check_place.BACKUPS.glob("*/settings.ini")).read_bytes() == session
+        with patch.object(check_place.time, "strftime", return_value="same-second-"):
+            assert check_place.restore_sky(ini, original)
+            assert ini.read_bytes() == original
+            outer = original.replace(b"LogSeconds=10", b"LogSeconds=1")
+            assert check_place.restore_sky(ini, outer, staged=original)
+            assert ini.read_bytes() == outer
+            assert {p.read_bytes() for p in check_place.BACKUPS.glob("*/settings.ini")} == {session, original}
+        ini.write_bytes(original)
     with (
         patch.object(check_place.installed_ini, "INI", str(ini)),
         patch.object(sys, "argv", ["check_place.py", folder, __file__]),

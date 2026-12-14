@@ -2606,3 +2606,55 @@ batch above. Counts do not identify indices or verify UV values.
 Neither live log shows the original 16,600 entries and 939,792
 triangles (#31 of 32 on F2). The stride error was real. Its role
 in the hang is still unknown. No visual comparison in this test.
+
+### Chapter 12 game-lighting stress test (session 138)
+
+Parsed the original checkpoint with `stopped_decodes` in
+`../captures/2026-12-13-stream-reads/f2`. The first unfinished
+dispatch was UV gather 1/8 at present 9740. Search for completed
+base decodes of 356869a438b3cbf8, element 0, 16600x1 entries,
+939,792 stored, zero stale, separately flagging request #31 of 32.
+The matcher finds the known PT control at present 6705 in
+`2026-12-13-uv-transfers/pt`. The fault had no index hash.
+
+Replayed `ch12_bronco_start` on installed 4004ea6 with GPU markers
+and game UVs. Count completions only after the F2 confirmation.
+See `../captures/2026-12-14-f2-stress`, `audit.py` and `verify.py`.
+Align cut 14 on its five preceding shot lengths. The fault report
+followed cut 15. The original lead-in had 375 frames.
+
+| Run | Temporary change | Frames from cut 14 to 15 | Last aligned cut | Logged group matches |
+| --- | --- | ---: | ---: | ---: |
+| original | Original 10 s reports | 368 | 19 | 10 |
+| pace35 | 35 fps | 134 | 20 | 5 |
+| pace45 | 45 fps | 172 | 20 | 9 |
+| every30 | 30 fps, survey every frame | 115 | 19 | 4 |
+| lead28 | Switch during cut 14, 2.8 s delay | 166 | 19 | 0 |
+| dense | Survey every frame, rebuild interval 5 | 360 | 27 | 16 |
+| lead335 | Switch during cut 14, 3.35 s delay | 135 | 20 | 2 |
+
+All but the first used 1 s reports. No GPU fault, stale target
+triangle, late record, oversized entry, unchecked decode or dropped
+decode note. Of 46 logged completions, 44 stored more triangles
+than the fault. None matched it. Two full batches:
+
+- dense, present 13062, #17 of 32, 19,189 entries, 1,080,562 stored.
+- lead335, present 7008, #31 of 32, 10,397 entries, 618,512 stored.
+  F2 confirmed 111 ms before cut 15. The group refreshed at 6999.
+
+The refresh before the original F2 fault at 9732 and the successful
+PT `2026-12-13-moving-reflections/soft-split` at 6680 both went from
+8,294 entries with mip hash 9281bd273ff03fb8 to 74d6eb1c06efda8a.
+Both then reached #31 of 32 with the target counts. In lead335
+the same starting hash changed to 18fcf604b0b0f287, as in the
+two previous F2 view surveys and the earlier F2 private control.
+All four reached 10,397 entries. This is a useful way to distinguish
+streaming states. The refresh records the observed mip change,
+not a hash of the actual vertex indices. Look for the original
+transition and dispatch in wider QA. The hang remains unresolved.
+
+All saves and the ini matched after each run. The two restores
+in pace35 tried to use the same second's backup folder. Verified
+the only remaining differences were FrameLimit Limit and LogStats,
+backed them up and restored the original. `check_place.restore_sky`
+now makes unique folders, tested twice in the same second.

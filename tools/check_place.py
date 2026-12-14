@@ -308,8 +308,10 @@ def restore_sky(ini, original, staged=None):
     if game.game_running() or sky.sub(b"", current) != sky.sub(b"", original if staged is None else staged):
         print("Game running or settings other than LastSky changed. INI left alone.")
         return False
-    backup = BACKUPS / time.strftime("%Y-%m-%d-%H%M%S-before-check-place-restore")
-    backup.mkdir(parents=True)
+    # A frame-limit session can unwind two settings layers in the same second.
+    BACKUPS.mkdir(parents=True, exist_ok=True)
+    prefix = time.strftime("%Y-%m-%d-%H%M%S-before-check-place-restore-")
+    backup = Path(tempfile.mkdtemp(prefix=prefix, dir=BACKUPS))
     (backup / ini.name).write_bytes(current)
     ini.write_bytes(original)
     print(f"Restored session settings after close. Session INI in {backup}")
