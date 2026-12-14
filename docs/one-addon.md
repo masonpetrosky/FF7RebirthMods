@@ -1,5 +1,9 @@
 # One add-on for all our FINAL FANTASY VII REBIRTH rendering mods (plan, 2026-12-06)
 
+**2026-12-14 update.** Path tracing development is paused. [Nexus 2627](https://www.nexusmods.com/finalfantasy7rebirth/mods/2627)
+hosts the experimental combined build 0.1.0-exp1 and links to GitHub. This supersedes the launch schedule below.
+Leave the 0.1.0 GitHub draft and standalone listings as they are. See `RayTracing/docs/state.md`.
+
 The user, 2026-12-06: "We should probably just make all of our FF7 Rebirth mods one mod since all of it is
 interconnected." Today five ReShade add-ons share the game, and they reach into each other through exports found by
 file name:

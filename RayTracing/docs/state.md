@@ -10,8 +10,10 @@ committed as `a1c49f9` and installed 2026-12-14 01:47 (tag `s139-learn-white`). 
 (`[StreamingFix]`, the streaming keys, `SurveyEvery=5`). Every install with its backup, and the builds the user
 played: `..\..\Backups\FF7Rebirth\install-log.txt`.
 
-**Release target:** the combined add-on's Nexus launch waits for ray tracing and path tracing to be ready
-(`..\docs\one-addon.md` step 5); its 0.1.0 GitHub release (Ray Tracing `Load=0`) stays a draft.
+**Paused 2026-12-14.** [Nexus 2627](https://www.nexusmods.com/finalfantasy7rebirth/mods/2627) has the playable
+experimental combined build 0.1.0-exp1 (a1c49f9) and links to the source. See `../Combined/README.md` for preset
+differences. The 0.1.0 GitHub release stays a draft. The existing standalone pages remain unchanged.
+The remaining work below applies only if development resumes.
 
 ## What it is
 - **Lighting and UI:** path tracing (`PathTraced=1`) is the default, with one master toggle (`ToggleKey=F2`) and a
@@ -63,7 +65,7 @@ played: `..\..\Backups\FF7Rebirth\install-log.txt`.
   dedicated retries and reopen as a blocker if the fault returns.
   See "Chapter 12 game-lighting stress test" in `docs/recon.md`.
 
-## Open before the launch
+## Open before a stable release
 - **Cabin**. Watch for unshadowed transitions on new routes. Recheck with
   `../tools/cabin_sweep.py FOLDER --replay flashes` for cuts 14–18. Use `--replay streaming`
   for cuts 14–26 and the river. Separate torso flicker in cut 20.

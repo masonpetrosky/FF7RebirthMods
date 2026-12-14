@@ -1,11 +1,32 @@
 # FF7 Rebirth Ray Tracing
 
-Ray-traced lighting for FINAL FANTASY VII REBIRTH (PC), as a ReShade add-on: ray-traced shadows, ambient occlusion,
-global illumination and reflections, and later a path-traced mode, denoised by DLSS Ray Reconstruction.
+**[Download the experimental PC build on Nexus Mods](https://www.nexusmods.com/finalfantasy7rebirth/mods/2627)** · **0.1.0-exp1** · Development paused
 
-In development, no release yet. Where it stands: [docs/state.md](docs/state.md); the plan with every stage's checks:
-[docs/plan.md](docs/plan.md); the findings: [docs/recon.md](docs/recon.md). It feeds DLSS Ray Reconstruction through
-[NPC Motion](../NpcMotion), which it needs.
+The [combined ReShade add-on](../Combined) builds a scene from the meshes FINAL FANTASY VII REBIRTH streams in.
+It traces sunlight, local lights, indirect light and reflections on surfaces including water. [NPC Motion](../NpcMotion)
+provides DLSS Ray Reconstruction. Press **F2** during play to compare with the game's lighting.
+
+## Playing the experimental build
+
+1. Use an NVIDIA RTX GPU with DXR 1.1 and [ReShade with full add-on support](https://reshade.me/).
+2. With the game closed, back up existing FF7RebirthMods files and move this project's standalone add-ons
+   and their folders out of `End\Binaries\Win64`. An older NPC Motion can prevent path tracing.
+3. Extract the Nexus ZIP into `End\Binaries\Win64` next to `ff7rebirth_.exe`. Keep the folder with the add-on and INI.
+4. Select NVIDIA DLSS as the game's upscaler and restart. If F2 has no effect, check `ReShade.log` for Ray Reconstruction.
+   To uninstall, remove the two FF7RebirthMods files and matching folder with the game closed, then restore any backups.
+
+The release was tested on an RTX 5070 Ti (16 GB) with ReShade 6.8.0 and Ray Reconstruction 310.9.16.
+It uses your installed NVIDIA runtime. Older 310.3.0 can show more sparkle and pulsing. Expect substantial GPU and
+VRAM use. Lighting can look too warm or cool indoors, moving geometry and shadows can drop out and cutscenes can
+flicker. A GPU hang on an earlier build did not recur in testing after the UV decoder correction.
+Testing covers selected scenes on one PC.
+
+## For developers
+
+Start with the [renderer map](docs/map.md), [current state](docs/state.md) and [investigation notes](docs/recon.md).
+The [source for the experimental binary](https://github.com/masonpetrosky/FF7RebirthMods/tree/a1c49f909d6a84cf3ac6eb08dd221428dc52d7e2)
+is available under the [MIT license](../LICENSE) with [third-party terms](../Combined/THIRD_PARTY_NOTICES.md).
+The Nexus ZIP uses the combined target and a [different preset from the default packaging script](../Combined).
 
 `.\build.ps1` builds the add-on and its offline tests into `build\`. It needs Visual Studio 2022 or newer with the C++
 x64 tools, and the DirectX Shader Compiler v1.9.2609 release, whose `bin\x64` the CMake cache entry `DXC_DIR` names.

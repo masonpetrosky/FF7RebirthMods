@@ -1,6 +1,6 @@
 # Third-party notices
 
-FF7 Rebirth Mods (`FF7RebirthMods.addon64`, our five add-ons as one) is MIT licensed (see `LICENSE` at the
+FF7 Rebirth Mods (`FF7RebirthMods.addon64`, our six add-ons as one) is MIT licensed (see `LICENSE` at the
 repository's root). It includes or redistributes the following third-party components, from the repository's
 `third_party/` (shared by all our add-ons).
 
@@ -35,7 +35,7 @@ the Vegetation and Hair Fix part uses it as an additional validation step.
 
 ## NVIDIA DLSS SDK
 
-NPC Motion's DLSS Ray Reconstruction (`NpcMotion/src/ray_reconstruction.cpp`, off unless `RayReconstruction=1`) is
+NPC Motion's DLSS Ray Reconstruction (`NpcMotion/src/ray_reconstruction.cpp`, automatic with `RayReconstruction=-1`) is
 built with the NGX headers of NVIDIA's [DLSS SDK](https://github.com/NVIDIA/DLSS) v310.9.16, which the build fetches
 (`tools/fetch_dlss_sdk.ps1`); they are not part of this repository. This software contains source code provided by
 NVIDIA Corporation. The portions of the SDK compiled into the add-on remain under the NVIDIA RTX SDKs License, not the
