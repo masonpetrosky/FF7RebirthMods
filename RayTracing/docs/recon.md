@@ -1209,6 +1209,7 @@ The first places played past the ship (the tests' save, slot 27, through Chapter
   reflections off and 20 in the game's own, the open water 20 nits against 10 and 9. The band's level is what a sky
   of about 3,000 nits gives at a grazing Fresnel: the reflection rays from the water at a cliff's foot meet nothing of
   ours and take the sky. The ship's sea reflects only sky, so it never showed.
+  **Correction (session 139).** The river bands came from actual hits. See "White cliff reflections" below.
 - **The canyon's frames:** 1,505 in 27 s on the river, median 17.75 ms, no spike; our scene fit every frame; our GPU
   work 7.1 ms a present, 5.2 of it the path-traced light at the pixels (the ship's hall 7.6 with four rays).
 
@@ -2668,3 +2669,65 @@ in pace35 tried to use the same second's backup folder. Verified
 the only remaining differences were FrameLimit Limit and LogStats,
 backed them up and restored the original. `check_place.restore_sky`
 now makes unique folders, tested twice in the same second.
+
+### White cliff reflections and material colour (session 139)
+
+Compared Kalm's inn, the ship hall (test slot 27) and the Chapter 12
+river with the corrected UV decoder and no extra mods. Captures in
+`../captures/2026-12-14-environments/`. Two path-traced samples,
+game lighting, then path tracing again. Each sample averaged three
+4K HDR10 frames in linear light before taking the median in a fixed
+rectangle. Reviewed short clips in motion too. The nearest depth
+checks matched the game within 1% at over 99.5% of visible samples in
+each scene. That checks the camera view only, not reflection hits,
+offscreen occluders or moving geometry during transitions.
+
+The river waterline diagnosis in session 115 was wrong. Keeping the
+game's screen-space result and confidence on actual misses alone left
+the bands intact. Kept that fallback for misses. In the forward view,
+forcing misses took the middle band from 261 to 58 nits. Blacking out
+hits took it to 11. Removing direct sun also took it near 11. Probing
+the material showed white tiles. Rejecting a tile on 16 white probes
+as a diagnostic cut the centre and right bands to 53 and 22 nits.
+
+`CopyAlbedo` now checks all 4,096 samples it already writes. If every
+packed texel is white with zero metallic, use the mesh colour learned
+from visible G-buffer pixels. One different texel keeps the original
+tile path. A genuinely white surface can also qualify. This gives a
+mesh average and needs visible samples, with the usual neutral colour
+until then. No scene IDs, exposure scale or light multipliers.
+
+River trial, nits (median of three path-traced measurements in each
+build, game column from the updated run). See `compare.py`,
+`water.png` and `water-review.mp4` in the capture folder.
+
+| Region | Before | Updated | Game |
+| --- | ---: | ---: | ---: |
+| Forward centre reflection | 279.2 | 41.8 | 46.1 |
+| Forward right reflection | 190.0 | 19.0 | 20.3 |
+| Open water | 58.1 | 16.1 | 17.6 |
+| Sunlit cliff | 74.6 | 68.3 | 63.2 |
+| Turned left, reflection | 106.9 | 17.2 | 17.7 |
+| Turned left, boat | 17.6 | 7.0 | 6.8 |
+| Turned left, shaded cliff | 11.3 | 4.3 | 6.0 |
+
+The first long motion recording stalled on the writer. Shorter clips
+with spaced readbacks worked. Used complete 4K samples for the table.
+The updated run traced 3,616/3,616 frames. Check indirect fill in the
+side cliff shadow, which now reads too dark.
+
+On the installed a1c49f9 the inn fit 1,807/1,807 scene checks and
+the hall 1,948/1,948. No late records, oversized entries or unchecked
+decodes. In logged capture windows, 1 of 935 material captures in
+Kalm and 0 of 82 on the ship had no usable tile, against 38 of 69
+on the river trial. These are counts of captures, not unique assets.
+
+Both interiors retained their earlier lighting differences. Kalm's floor
+was 1.9 nits before and after vs 5.5 in game lighting. The bookcase
+was close in brightness. The ship floor was 12.1 before and 11.9 after
+vs 7.2, and the wall 21.7 before and 21.9 after vs 12.2. People move
+through the hall and lighting varies across the repeats. The updated
+floor's median blue/red channel ratio was 0.24 vs 0.64 in Kalm and
+0.43 vs 0.09 on the ship. Inspect the contributions of local lights,
+emissive surfaces and indirect fill in both rooms before adjusting
+brightness or colour. The errors point in opposite directions.

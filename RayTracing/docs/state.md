@@ -5,7 +5,7 @@ full accounts of the milestones below (and of builds 43-71) are in `docs/archive
 `docs/plan.md` and `docs/recon.md`.
 
 **Installed in the game:** the combined add-on `FF7RebirthMods.addon64` (`..\Combined\`), built from the code
-committed as `4004ea6` and installed 2026-12-14 00:22 (tag `s136-uv-stride`). Its ini is the user's own with `PathTraced=1`, NPC Motion's
+committed as `a1c49f9` and installed 2026-12-14 01:47 (tag `s139-learn-white`). Its ini is the user's own with `PathTraced=1`, NPC Motion's
 `RayReconstruction=-1`, `SunShadowsKey=0`, `RtAoKey=0`, `GpuCrashReport=1`, and the keys sessions 110-112 set
 (`[StreamingFix]`, the streaming keys, `SurveyEvery=5`). Every install with its backup, and the builds the user
 played: `..\..\Backups\FF7Rebirth\install-log.txt`.
@@ -21,8 +21,8 @@ played: `..\..\Backups\FF7Rebirth\install-log.txt`.
 - **Indirect light** (`src/path_indirect.hlsl`): three passes (base, specular, characters), four rays a pixel on the
   environment, a world-space bounce cache (SHaRC), emissive light, a second metallic bounce; glowing props cut into
   lights of their own with learned visibility (`src/glow.hlsl`, `PathGlow`, `GlowLights=1`). The floor is fitted
-  from open rays, a slot per facing (`src/floor.hlsli`); a mesh takes its colour from the G-buffer until its
-  material's tile lands (`src/learned_albedo.hlsli`); every pass is surveyed every 5 frames.
+  from open rays, a slot per facing (`src/floor.hlsli`); a mesh learns colour from the G-buffer when its tile is absent
+  or uniformly white and nonmetallic (`src/learned_albedo.hlsli`); every pass is surveyed every 5 frames.
 - **Reflections and water:** ray-traced reflections; water on the translucent pass (`WaterGbufPS`, `WaterReflectCS`,
   `WaterPatchPS`).
 - **The scene:** built each frame from the game's own meshes (copied, cut and decoded from its mesh pool as it
@@ -50,6 +50,11 @@ played: `..\..\Backups\FF7Rebirth\install-log.txt`.
   still miss geometry under loading screens. Changed characters now get first use of the build
   budget. Cut 25 held on one complete flight. See "Which build gets the first slot" in `docs/recon.md`.
 
+- **River reflections** (139). The white bands were sunlit hits on materials with white tiles.
+  Learning colour per mesh brought three reflected regions from 279/190/107 nits to 42/19/17
+  (game 46/20/18). Misses keep the game's screen-space reflection. See "White cliff reflections"
+  in `docs/recon.md`.
+
 ## Monitor during wider testing
 
 - **Chapter 12 GPU hang.** No longer blocks release. The corrected
@@ -68,12 +73,9 @@ played: `..\..\Backups\FF7Rebirth\install-log.txt`.
   session 121, originally 10,964, game 366). Belt still zero. See `../tools/cabin_motion.py`.
 - **The user's play beyond the boat** (2026-12-13: "We're not ready for launch"): what looks wrong comes as a ReShade
   screenshot, M6 (Page Down), its time matched to the log.
-- **Cliffs above the river** lose much of their shadow contrast in two views. Switching reflections alone
-  explains little in the view after the flight. Measure incoming light in the deep gaps before adjusting
-  the sun or sky.
-- **The river's waterline** (`../build/test_saves/ch12_bronco_river.sav`): our reflections show a band near white
-  along each cliff's foot (99 nits against the game's 20): rays from the water there meet nothing of ours and take
-  the sky; the open water is twice the game's.
+- **Light indoors and in shadow** (139). Separate local lights, emissive surfaces and indirect
+  fill in Kalm and the ship hall. Recheck the shaded river cliff after turning left (4.3 vs
+  6.0 nits in game lighting). Keep the sunlit cliff and reflection checks as controls.
 - **Places not yet seen:** the Grasslands (fast travel is closed at the two chapter starts tried), riding, caves and
   night, neon, most cutscenes. Reached from the tests' save, slot 27, through Chapter Selection (`../CLAUDE.md`, "Saves").
 - **Stage 8 items 3-6** (`docs/plan.md`): other PCs, the log, what a player reads (README, Nexus page), the zip.
