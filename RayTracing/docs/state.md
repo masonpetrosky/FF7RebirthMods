@@ -4,11 +4,11 @@ Milestone snapshot: update it when the installed build or the next goal changes.
 full accounts of the milestones below (and of builds 43-71) are in `docs/archive/state-history.md`, their numbers in
 `docs/plan.md` and `docs/recon.md`.
 
-**Installed in the game:** the combined add-on `FF7RebirthMods.addon64` (`..\Combined\`), built from the code
-committed as `a1c49f9` and installed 2026-12-14 01:47 (tag `s139-learn-white`). Its ini is the user's own with `PathTraced=1`, NPC Motion's
-`RayReconstruction=-1`, `SunShadowsKey=0`, `RtAoKey=0`, `GpuCrashReport=1`, and the keys sessions 110-112 set
-(`[StreamingFix]`, the streaming keys, `SurveyEvery=5`). Every install with its backup, and the builds the user
-played: `..\..\Backups\FF7Rebirth\install-log.txt`.
+**Installed 2026-12-16** after a clean reinstall. Combined from `3d10e48` runs the other five parts with
+the game's lighting. In `FF7RebirthMods.ini`, `[FF7RebirthRayTracing]` has `Load=0`, `Enabled=0` and
+`PathTraced=0`. NPC Motion has `RayReconstruction=0`. Use `tools/game.py start --plain` from the repository
+root so the session waits for ReShade's device instead of the unloaded renderer. The last experimental
+install was `a1c49f9` (`s139-learn-white`).
 
 **Development stopped 2026-12-14.** [Nexus 2627](https://www.nexusmods.com/finalfantasy7rebirth/mods/2627) hosts
 the unfinished combined build 0.1.0-exp1 (a1c49f9) for developer reference only. Please don’t use it for a playthrough.

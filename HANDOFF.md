@@ -72,9 +72,10 @@ The work of the last weeks is almost all `RayTracing/`. Read `RayTracing/CLAUDE.
 
 - RTX 5070 Ti (16 GB), a 4K 240 Hz HDR OLED, DLSS frame generation on (about 130 shown frames a second on the ship).
   When the monitor is off, PresentMon and screen grabs record nothing.
-- **Installed in the game** (`...\FINAL FANTASY VII REBIRTH\End\Binaries\Win64`): the combined add-on built from
-  `79040f7`'s code (install tag `s115-decode-guard`) with its `FF7RebirthMods.ini` (the user's own settings plus test
-  keys; `GpuCrashReport=1` since session 115). Beside it, not ours: ReShade 6.8, RenoDX HDR, SCSKiller (`d3d12.dll`).
+- **Installed 2026-12-16** in `End\Binaries\Win64` after a clean reinstall. ReShade 6.8.0 loads Combined
+  from `3d10e48` with all five fixes and the game's lighting. Keep `Load=0` in `[FF7RebirthRayTracing]`
+  and `RayReconstruction=0` in `[NpcMotion]`. The separate texture pack, RenoDX and SCSKiller remain absent.
+  Use `tools/game.py start --plain` for this profile. It waits for ReShade's device line and leaves the fixes loaded.
 - **Undo copies** of everything changed outside the repo live in `..\..\Backups\<Game>\<date>-before-<change>\`;
   `..\README.md` (the Projects folder's) lists every project's installs and how to undo each.
 - **Saves:** the game's save folder is under `Documents\My Games\FINAL FANTASY VII REBIRTH\Steam\<SteamID>\` (OneDrive

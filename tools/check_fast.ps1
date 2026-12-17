@@ -88,7 +88,14 @@ try {
   $memoryArgs = @()
   $dxcLine = Select-String -Path 'build\CMakeCache.txt' -Pattern '^DXC_EXE:FILEPATH=(.+)$' -ErrorAction SilentlyContinue
   if ($dxcLine -and (Test-Path 'RayTracing\captures')) {
-    $memoryArgs = @((Split-Path $dxcLine.Matches[0].Groups[1].Value), 'RayTracing\captures')
+    # Cleanup can leave only notes. If even one shader is present, keep the test's full digest and count checks.
+    $sample = Get-ChildItem -LiteralPath 'RayTracing\captures' -File -Recurse -Filter '*.bin' |
+      Where-Object { $_.Name -cmatch '^(shader_.*|.*_(vs|ps))\.bin$' } | Select-Object -First 1
+    if ($sample) {
+      $memoryArgs = @((Split-Path $dxcLine.Matches[0].Groups[1].Value), 'RayTracing\captures')
+    } else {
+      Write-Host '[skip] shader reflection on game captures (no shader dumps). Running the synthetic tests.'
+    }
   }
   Invoke-Step 'shader_memory_test.exe' { & $memoryTest @memoryArgs }
 

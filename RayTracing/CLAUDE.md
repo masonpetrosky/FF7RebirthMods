@@ -1,13 +1,13 @@
 # FF7RebirthRayTracing
 
-Ray-traced and path-traced lighting for FINAL FANTASY VII REBIRTH (`docs/commit-map.txt` maps pre-merge commit IDs from before 2026-12-06). Check `docs/state.md` and `git log -n 10 --oneline` for current status; update `docs/state.md` only at milestones or when the installed build or next goal changes (git history tracks per-build changes).
+For status read `docs/state.md` and `git log -n 10 --oneline`. Update the snapshot only at milestones or changes to the install or next goal. `docs/commit-map.txt` maps IDs from before the 2026-12-06 merge.
 
 ## Layout
 - `src/`: ReShade add-on (`addon*.cpp`, `addon_state.hpp`), capture manager (`capture_*.cpp`), passes & HLSL — see `docs/map.md` for the full pass → hook → shader → test → INI table.
 - `tests/`: Offline GPU tests on RenderDoc capture dumps (`gpu.hpp`, `textures.hpp`, `kalm_scene.hpp`, `rr_verify.cpp`).
 - `docs/`: `map.md` (code & tool index), `state.md` (milestone status), `plan.md` (Stages 7–8; Stages 0–6 in `archive/plan-stages-0-6.md`), `recon.md` (evergreen renderer findings; Nov 2026 sessions in `archive/recon-sessions.md`), `rr-offline.md` (offline RR pipeline), `settings.md` (every setting the shipped ini leaves out, with its default), `archive/state-history.md`.
 - `tools/`: Active verification & session scripts (`run_tests.sh`, `run_perf_tests.sh`, `verify_pt_offline.py`, `test_baseline.py`, `capture_run.py`, `step_costs.py`, `step_pictures.py`, `session_summary.py`, `run_f*.sh`). Reusable RenderDoc extractors live in `tools/rdc/`; historical Stage 0–6 scripts live in `tools/archive/`.
-- `captures/`: Git-ignored capture dumps (`manifest.txt` uses absolute paths). It and `out/` were emptied on 2026-12-14 to free disk space: the dumps, frames and pictures are gone, the scripts, shaders and small notes and logs stay, so an offline check needs a fresh capture.
+- `captures/` and `out/` lost dumps and images on 2026-12-14. Scripts, shaders, notes and small logs remain. Recapture for offline checks (`manifest.txt` uses absolute paths).
 
 ## Build & Verification
 - `.\build.ps1 -Log build\compile.log [-Target <name>...]` builds the add-on and offline tests (or specific target(s)) with Ninja into `build\`.
@@ -18,11 +18,11 @@ Ray-traced and path-traced lighting for FINAL FANTASY VII REBIRTH (`docs/commit-
   - `bash tools/run_tests.sh --only <name[,name...]> [--gbv]` (Git Bash): run just the relevant test(s); `--list` prints all names.
   - `python tools/verify_pt_offline.py --dir <folder>` (see `docs/rr-offline.md`; `sh tools/rr_offline.sh <folder> <scene>` writes the folder): offline Path Tracing + DLSS-RR quality gates (`build/rr_verify.exe` across `8760`, `8760_move`, `9367`, `8775`, `7739`).
 - **Final gate (~4 min)** Run `bash tools/run_tests.sh --gbv` (36 tests, GPU validation required for the GPU tests) before committing changes to `RayTracing/src/` or shaders. Compare against the saved baseline with `tools/test_baseline.py diff`. See the tool's docstring for variation in lighting tests and `docs/state.md` for the seven new validation labels.
-- **Single-GPU serialization:** Close the game before running offline GPU tests or timings (`tools/no_game.sh` enforces this because GPU contention invalidates timings), and serialize GPU test/benchmark runs rather than running them in parallel across sub-agents.
+- **GPU tests and timings** Close the game first (`tools/no_game.sh`) and run one job at a time across all agents. GPU contention invalidates timings.
 
 ## In-Game Verification
 - Install via `..\tools\install.ps1` and follow root `CLAUDE.md` session rules.
-- **Focus etiquette:** Bring the game forward once before input (`tools/capture_run.py`) and never fight the user for foreground or send computer-use Esc — when backgrounded, the game drops to 10–18 fps and drops synthetic keys (`capture_run.py` exits 2 if focus was lost). Observe via one-frame ffmpeg grabs and `..\tools\perf_session.py`'s `tap`.
+- **Focus** Bring the game forward once. Never fight for focus or send Esc. Background play drops to 10–18 fps and ignores synthetic input (`tools/capture_run.py` exits 2). Use single ffmpeg frames and `../tools/perf_session.py`'s `tap`.
 - **Whole-frame performance:** Judge performance by **total frame time** (`..\tools\perf_session.py`, `tools/step_costs.py --presentmon`), not just our pass timers; check whether skipped game passes still run underneath.
 - **Automated confirmation:** Validate shader/lighting changes offline first when covered by captures, and confirm in-game changes via automated captures/logs (`capture_run.py`, `step_pictures.py`, `orbit_session.py`, `GlossyMotionLog`) rather than asking the user for manual A/B.
 - **Path verification:** Before tuning a pixel path, verify in game (F24 / depth check) that those pixels actually enter that path (captures without `casters.txt`, like 8760, include non-casters offline).

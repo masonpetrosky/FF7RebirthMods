@@ -1,5 +1,7 @@
 # Harness issues, closed
 
+- **2026-12-16** After capture cleanup, `RayTracing/captures` still contained notes. `check_fast.ps1` now looks for the same shader filenames as `shader_memory_test` before requesting optional reflection checks. A partial capture still has to supply 20 unique shaders.
+
 Entries of `docs/harness-issues.md` that were fixed or guarded by a tool, moved here on 2026-12-13; each as it was written.
 
 - **2026-12-08 (`lint.ps1 -Fix` on `.hlsl`/`.hlsli` — fixed):** `.clang-format` sets `Language: Cpp` and `SortIncludes: CaseSensitive`, so running `clang-format` on `.hlsl`/`.hlsli` reordered order-dependent `#include`s in `RayTracing/src/probes_common.hlsli` and produced non-idempotent `cbuffer ... : register(...){` spacing. Fixed by scoping `lint.ps1`'s `clang-format` pass to `.cpp`/`.hpp`/`.h`.
