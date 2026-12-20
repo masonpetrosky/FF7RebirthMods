@@ -1,11 +1,18 @@
 # FF7RebirthMods
 
+**2026-12-20 update.** Combined 0.2.0 is a private candidate on ReShade 6.9.1 (full add-on support).
+It loads all six parts. The ray-tracing component requires DLSS Ray Reconstruction and traces only
+sun shadows, shadows for lights that already cast them and ambient occlusion. The game keeps its
+other lighting and reflections. Keep `ExperimentalLighting=0`. The public 0.1.0-exp1 experiment
+and the 0.1.0 draft are separate. See [the installation guide](Combined/INSTALL.txt)
+and [the verification notes](RayTracing/docs/state.md).
+
 **2026-12-14 update.** Path tracing development has stopped. [Nexus 2627](https://www.nexusmods.com/finalfantasy7rebirth/mods/2627)
 hosts the unfinished combined build 0.1.0-exp1 for developer reference only. Do not recommend it for playthroughs.
 The root README credits Catalyst and links reusable components. This supersedes the launch schedule below.
 Leave the 0.1.0 GitHub draft and standalone listings as they are. See `RayTracing/docs/state.md`.
 
-All FINAL FANTASY VII REBIRTH mods in one repository. Each mod can ship standalone or as part of the combined add-on (`Combined/`). Where things stood at the last handoff between agents (2026-12-13): `HANDOFF.md`.
+All FINAL FANTASY VII REBIRTH mods in one repository. Each mod can ship standalone or as part of the combined add-on (`Combined/`). Project handoff: `HANDOFF.md`.
 
 ## Layout
 | Folder | What it is |
@@ -29,8 +36,8 @@ All FINAL FANTASY VII REBIRTH mods in one repository. Each mod can ship standalo
 - `.\build.ps1` builds everything into `build\<Mod>\`; `.\build.ps1 <Target>... [-Log build\compile.log] [-Config Debug]` builds specific targets (with compact error-only output when `-Log` is passed). RayTracing's offline tests build via `RayTracing\build.ps1 [-Target <name>...] [-Log build\compile.log]` into `RayTracing\build\`.
 - `.\lint.ps1 -Changed` (~2 s) checks modified Python (`ruff`, `pyrefly`), C++ (`clang-format`), and repo contracts (`tools/check_contracts.py`); omit `-Changed` for the full repo, add `-Fix` to auto-fix, `-Tidy` for `clang-tidy`, or `-Paths ...` to target specific files.
 - `.\tools\check_fast.ps1 [-Build]` (~10 s, safe while the game is open) runs lint + contracts, `TextureUpscaler` format tests, CPU C++ tests (`rr_preset_test`, `bias_routine_test`, `flat_table_test`, `pass_times_test`, `background_test`, `shader_memory_test`, `log_file_test`), the searches in the game's executable where it is installed (`frame_limit_test`, `streaming_fix_test`), `load_trace` add-on lifecycle tests (`tools/test_load_trace.py`), and static DXIL checks (`check_shaders.py --fail-on-f64`).
-- `.\package.ps1 <Mod>` or `.\package.ps1 Combined` writes `dist\FF7Rebirth*.zip` (bundles pinned `dxcompiler.dll` and DLSS licence where needed; `Combined` ships with RayTracing `Load=0` until launch).
-- Releases: bump `VERSION` in `CMakeLists.txt`, update `docs/release-notes.md`, commit, tag `<Mod>-v<version>` (or `Combined-v<version>`), push tag for CI. Every public release action (GitHub publish, Nexus upload/edit) requires user OK. Combined 0.1.0 stays a draft until ray tracing + path tracing launch together (`docs/one-addon.md` step 5). That launch deprecates the standalone add-ons: no standalone point release meanwhile, a fix ships in the combined add-on (the user, 2026-12-09). Nothing known is parked for after the launch: the real fix goes in before it, not a cheaper stand-in with the rest deferred (the user, 2026-12-10: "let's make this mod excellent before launch").
+- `.\package.ps1 <Mod>` or `.\package.ps1 Combined` writes `dist\FF7Rebirth*.zip` (bundles pinned `dxcompiler.dll` and DLSS licence where needed; `Combined` checks the archive with `tools/check_combined_package.ps1`).
+- Keep builds private until the user approves a release. Source pushes are authorized. The old path tracing launch plan is historical. Check `Combined/INSTALL.txt` and the related docs before packaging.
 
 ## Working on the Game
 - **Win64 folder:** `C:\Program Files (x86)\Steam\steamapps\common\FINAL FANTASY VII REBIRTH\End\Binaries\Win64`.
@@ -38,6 +45,6 @@ All FINAL FANTASY VII REBIRTH mods in one repository. Each mod can ship standalo
 - **Driving game sessions:** Close the game yourself when needed, install, launch, run the session, and close any game you started when done, start to close in one command (`tools/game.py start --settle 45`, `tools/route_session.py`, `tools/game.py close`), so a run that fails cannot leave it open. Never ask the user to close the game; leave alone a game the user launched to play. A session's test keys in the installed ini are taken out at its end, the user's own settings back (the user, 2026-12-09; `tools/installed_ini.py` shows the differences from the backup); `GpuCrashReport=1` stays on since 2026-12-13 to name the next GPU fault, the user's play included.
 - **Saves:** `game.py start` keeps a copy of every save file and `close` puts back whatever a session wrote or made (the game autosaves into slot 000, the user's, and the title's Continue loads the newest save of any slot: never a session's). A place worth keeping is copied from `build/saves_kept/session-*` into `build/test_saves/<place>.sav` by hand, and `game.py start --save build/test_saves/<place>.sav` brings it in as a free slot from 28 for one session (Continue loads it; `close` takes it out). After a crash the game has already ended: `close --put-back`. Slot 27 is the tests' (another player's cleared save, Nexus mod 314, added at the user's OK 2026-12-13): Load Game, slot 27, then System > Chapter Selection reaches every chapter's places. Its undo: `..\Backups\FF7Rebirth\2026-12-13-before-chapter-saves\README.txt`.
 - **On the game's threads (every part):** No log line or ini write from a game callback: post it to the part's `ff7r::BackgroundQueue` (`common/background.hpp`, contract-checked; ReShade writes through to the disk, 5-30 ms while the game streams, and writes to its one file queue: a background line of ours also delays another add-on's line on a game thread. Streaming Fix's `CachedLog` takes the wait out, but no part may count on it being loaded). Ask what a shader's bytes decide through `ff7r::Dxc` / `ff7r::ContainsName` (`common/dxc.hpp`: remembered by the container's digest, and kept from one game start to the next by `KeepAnswers`), under a `Dxc::Scope` in a creation callback.
-- **Launch testing:** Keep RenoDX HDR, the separate Texture Upscaler pack and SCSKiller out of the game for both PT and control runs. All three were removed from Rebirth on 2026-12-13. ReShade 6.8 (`dxgi.dll`, `ReShade.ini`) stays. See `RayTracing/docs/plan.md`, “Release testing order”.
+- **Launch testing.** Test the current build with ReShade 6.9.1 full add-on support and the dedicated RenoDX HDR add-on (game/UI white 203 nits, peak 1000, film grain off). Use `tools/game.py start --plain --save build/test_saves/ch12_bronco_river.sav` for the Costa del Sol save. An older save such as `kalm_ch2_start.sav` also needs `--load-row -1` when last in the menu. Always check the view. Use `tools/game.py close --put-back` and verify save hashes.
 - **Keys & Perf:** Check `docs/keys.md` before adding a key (avoid F10, F12, 228). Use `tools/perf_session.py` + `tools/cpu_profile.py` (ensure PresentMon `PresentMode` is `Hardware: Independent Flip`).
 - **Harness friction:** If you hit a broken tool path, stale ini key, or environment papercut during a session, append a short note to `docs/harness-issues.md` instead of silently working around it.

@@ -1,5 +1,9 @@
 # Harness issues, closed
 
+- **2026-12-20** Older injected saves can sort below the current save in Load Game. `tools/game.py start --load-row -1` selects the last row explicitly. Confirm the view after loading. The Kalm and Costa del Sol tests closed with `--put-back` and compared every save against a pre-test digest.
+- **2026-12-20** Some offline lighting tests still need files removed during the capture cleanup. Missing fixtures now produce a diagnostic. `fit_seen` includes an independent synthetic test of sun shadows, local shadows and AO. Run `bash tools/run_tests.sh --gbv --only flat_table,pass_times,frame_capture,fit_seen` under RayTracing for checks that work without the old dumps. The other tests still need fresh data.
+- **2026-12-20** `lint.ps1 -Changed -Fix` now skips third-party headers and build files just like a full run. Recheck the pinned ReShade and ImGui copies after any toolkit update.
+
 - **2026-12-16** After capture cleanup, `RayTracing/captures` still contained notes. `check_fast.ps1` now looks for the same shader filenames as `shader_memory_test` before requesting optional reflection checks. A partial capture still has to supply 20 unique shaders.
 
 Entries of `docs/harness-issues.md` that were fixed or guarded by a tool, moved here on 2026-12-13; each as it was written.

@@ -1,8 +1,18 @@
-# FF7 Rebirth – Open Source Modding Resources and Unfinished Path Tracing
+# FF7 Rebirth Mods
+
+## Combined 0.2.0 candidate
+
+The [Combined build](Combined) pairs ray-traced shadows and ambient occlusion with the five gameplay
+and rendering fixes below. Unreal keeps its own ambient lighting and reflections. Set NVIDIA DLSS in
+the game to use Ray Reconstruction. **F2** switches the lighting during play.
+
+Install **ReShade 6.9.1 with full add-on support**. The [setup guide](Combined/INSTALL.txt) covers
+upgrades, optional [RenoDX HDR](https://github.com/clshortfuse/renodx/releases/tag/snapshot), settings
+and removal. This is a local test candidate. The public Nexus archive remains the older experiment.
 
 ## A note on the path tracing build
 
-**Please don’t use this build for a playthrough.** I’ve stopped working on path tracing for Rebirth. I’m leaving the code and my development notes here as a resource for other modders.
+**Please don’t use the archived path tracing build for a playthrough.** I’ve stopped working on path tracing for Rebirth. I’m leaving the code and my development notes here as a resource for other modders.
 
 I’ve spent the last few months modding FF7 Rebirth. My approach to path tracing was to work with the lighting the game already had. What impressed me about [Catalyst’s work](https://www.youtube.com/watch?v=roQR2Spj2j4) was seeing him go back into scenes, move lights and add new ones by hand. That’s the kind of care I’d want in a version I’d play myself. I think he’s going to do a better job than I could, and his is the mod I’ll be waiting for.
 
@@ -28,7 +38,7 @@ You can use the standalone fixes without installing it.
 | [Texture Upscaler](TextureUpscaler) | AI texture upscaling that builds a `~mods` package from your own install | source only | [2440](https://www.nexusmods.com/finalfantasy7rebirth/mods/2440) |
 | [Unfinished Path Tracing](RayTracing) | Path-traced lighting, shadows and reflections built from the game's own geometry, denoised by DLSS Ray Reconstruction through NPC Motion | developer reference only | [2627](https://www.nexusmods.com/finalfantasy7rebirth/mods/2627) |
 
-All but the Texture Upscaler are ReShade add-ons: they need ReShade 6.x with add-on support, and each zip is extracted
+For new builds install ReShade 6.9.1 with full add-on support. Extract each ReShade add-on ZIP
 into `FINAL FANTASY VII REBIRTH\End\Binaries\Win64`. The add-ons work together and with RenoDX HDR and Shader
 Injector. Each folder's README has the details, settings and default keys.
 
@@ -38,10 +48,11 @@ Visual Studio 2022 or newer with the C++ x64 tools (CMake and Ninja come with it
 
 ```powershell
 .\build.ps1                 # every add-on: build\<Mod>\FF7Rebirth<Mod>.addon64 and each mod's test tools
+.\package.ps1 Combined     # shadows, AO and all five non-RT components
 .\package.ps1 NpcMotion     # one mod's release zip: dist\FF7RebirthNpcMotion-v<version>.zip
 ```
 
-The Ray Tracing builds on its own for now (`RayTracing\build.ps1`, its offline tests in `RayTracing\tests`). The
+For offline lighting tests use `RayTracing\build.ps1` and see `RayTracing\tests`. The
 Texture Upscaler is Python; see its README. A tag `<Mod>-v<version>`, such as `NpcMotion-v0.2.0`, builds that mod
 on GitHub and publishes its zip as a release.
 

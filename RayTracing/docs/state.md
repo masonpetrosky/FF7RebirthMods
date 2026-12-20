@@ -1,88 +1,69 @@
-# Where the project stands
+# Rebirth lighting status
 
-Milestone snapshot: update it when the installed build or the next goal changes. Per-build history is `git log`; the
-full accounts of the milestones below (and of builds 43-71) are in `docs/archive/state-history.md`, their numbers in
-`docs/plan.md` and `docs/recon.md`.
+## Combined 0.2.0 candidate · 2026-12-20
 
-**Installed 2026-12-16** after a clean reinstall. Combined from `3d10e48` runs the other five parts with
-the game's lighting. In `FF7RebirthMods.ini`, `[FF7RebirthRayTracing]` has `Load=0`, `Enabled=0` and
-`PathTraced=0`. NPC Motion has `RayReconstruction=0`. Use `tools/game.py start --plain` from the repository
-root so the session waits for ReShade's device instead of the unloaded renderer. The last experimental
-install was `a1c49f9` (`s139-learn-white`).
+Installed locally from 64463e3 on Steam build 23447986, with ReShade 6.9.1 full (API 21),
+NVIDIA DLSS 310.9.16 and the dedicated RenoDX add-on. See [installation](../../Combined/INSTALL.txt)
+and [settings](settings.md). This build remains private. The old Nexus 2627 archive is a separate
+developer experiment. The 0.1.0 draft and the standalone releases are unchanged. The previous
+[lighting snapshot](archive/state-20261216.md) records the path tracer and its open problems.
 
-**Development stopped 2026-12-14.** [Nexus 2627](https://www.nexusmods.com/finalfantasy7rebirth/mods/2627) hosts
-the unfinished combined build 0.1.0-exp1 (a1c49f9) for developer reference only. Please don’t use it for a playthrough.
-See [the project note](../../README.md) for Catalyst’s work and reusable code, and [Combined](../../Combined/README.md)
-for the archive’s preset. The 0.1.0 GitHub release remains a draft. The standalone pages are unchanged.
+### What runs
 
-## What it is
-- **Lighting and UI:** path tracing (`PathTraced=1`) is the default, with one master toggle (`ToggleKey=F2`) and a
-  compact HUD (`ShowState`); `ShowDebugState=1` brings back per-pass rows and quality presets.
-- **Direct light** (`DirectLightPT`): ReSTIR DI with pairwise MIS, 8x8 spatial and 2x2 temporal reuse, exact
-  evaluation up to 32 lamps (top-4 + a RIS tail above 64), a soft sun disc.
-- **Indirect light** (`src/path_indirect.hlsl`): three passes (base, specular, characters), four rays a pixel on the
-  environment, a world-space bounce cache (SHaRC), emissive light, a second metallic bounce; glowing props cut into
-  lights of their own with learned visibility (`src/glow.hlsl`, `PathGlow`, `GlowLights=1`). The floor is fitted
-  from open rays, a slot per facing (`src/floor.hlsli`); a mesh learns colour from the G-buffer when its tile is absent
-  or uniformly white and nonmetallic (`src/learned_albedo.hlsli`); every pass is surveyed every 5 frames.
-- **Reflections and water:** ray-traced reflections; water on the translucent pass (`WaterGbufPS`, `WaterReflectCS`,
-  `WaterPatchPS`).
-- **The scene:** built each frame from the game's own meshes (copied, cut and decoded from its mesh pool as it
-  streams); the game's lighting takes over for any frame where it does not fit the view.
-- **Denoiser:** NPC Motion's Ray Reconstruction. Ours start at its first evaluation (at the title screen) and light
-  only while it runs; preset D with the game's DLSS file (310.3.0), F with NVIDIA's 310.9.16, which the zip is to
-  carry.
-- **Checks:** `..\tools\check_fast.ps1`; `tools/run_tests.sh` (36 tests, `--gbv` for the gate, then
-  `tools/test_baseline.py diff`); `probes_test --pt-reference` and `tools/verify_pt_offline.py` (`docs/rr-offline.md`).
+All six parts load. NPC Motion starts Ray Reconstruction (RR) automatically with the renderer.
+F2 toggles the traced lighting during play. It keeps RR active, which matters for performance
+comparisons. The game keeps its ambient lighting, reflections, skin and water. The replacement
+passes cover the sun, local lights already shadowed by the game, and ambient occlusion (AO).
+The release profile requires RR, keeps fallback passes and never turns on GI, additional light
+sources, extra local shadows, reflections or path tracing from old feature settings alone.
+Leave `ExperimentalLighting=0`. The HUD and log distinguish game lighting from traced lighting.
 
-## Done since the play notes of 2026-12-08
-- **The play notes** (flicker, skin noise, the sword's sparkle, pop-in, frame spikes): fixed.
-- **Sessions 110–114**. Reference lighting, glowing props, noise after turns, DLSS presets and
-  offscreen lamps are covered in `docs/archive/state-history.md` and `docs/plan.md` (stages 7–8).
-- **Streaming** (115–117, 129). The GPU rejects pending selections when culling observes
-  different resident mips. See `docs/recon.md`, "Beyond the boat", "When two lists" and
-  "Rejecting an obsolete selection on the GPU".
-- **Tiny Bronco cabin** (sessions 119–125). Moving walls now block character rays and
-  shadow reflections. Broad unshadowed spots light actors through moving sets.
-  Partial visibility on moving hits helped the arm. The cheek still looks cool (blue/red
-  0.90 vs game 0.67), the tattoo lacks contrast and the forehead is too dark. Refresh
-  controls without the three extras. See "Release testing order" in `docs/plan.md`.
-- **Moving geometry** (128, 130). Return build scratch on fence completion and group submitted sections
-  of a primitive across lists on the same queue. Three flights passed cuts 14–18. Kalm and cut 7
-  still miss geometry under loading screens. Changed characters now get first use of the build
-  budget. Cut 25 held on one complete flight. See "Which build gets the first slot" in `docs/recon.md`.
+ReShade API 21 builds the top-level acceleration structure through the recording command
+list. Native geometry capture and bottom-level work are still D3D12. Keep the callback on each
+list across resets. The offline D3D12 harness exercises the native fallback.
+RR validates the fixed subrect, linear HDR input, reversed depth, motion scale, view and
+unjittered projection. It queries the denoiser's optimal dimensions and keeps the actual input
+dimensions. Both were 1920×1080 at 3840×2160 Performance. Bad inputs leave the frame to the game.
+The engine's Streamline files stay intact. The build uses the game's DLSS installation.
 
-- **River reflections** (139). The white bands were sunlit hits on materials with white tiles.
-  Learning colour per mesh brought three reflected regions from 279/190/107 nits to 42/19/17
-  (game 46/20/18). Misses keep the game's screen-space reflection. See "White cliff reflections"
-  in `docs/recon.md`.
+### Picture and performance
 
-## Monitor during wider testing
+- Kalm, Chapter 2 bedroom. At 500 cm and full strength, AO dropped median bookshelf luminance
+  from 1.25 to 0.57 nits and door luminance from 1.69 to 0.81. The 150 cm, 0.80 preset gave
+  1.03 and 1.35 nits and kept detail in the books. The lit foreground floor was about 25%
+  brighter than the game in the same view. A 250 cm reach kept almost all that change while
+  darkening the room again. The overlay can adjust reach, strength and samples.
+- Costa del Sol, Chapter 12. At the shorter reach the bench and wall below the ledge still had
+  more contact shading while the sunny pavement changed less than 1%. On the 5070 Ti, two AO
+  rays per pixel cost another 1–2 FPS. The 24-frame fine temporal noise test showed no consistent
+  improvement across eight regions beyond repeat variation. Keep one ray per pixel every frame.
+- The final 4K HDR checks used game/UI white 203 nits, peak 1000, RenoDX grain zero, DLSS
+  Performance and no generated frames. Two 10-second PresentMon runs each, on/off/off/on.
+  Kalm averaged 75.6 and 76.8 FPS on, 87.6 and 87.9 off. Costa del Sol averaged 72.7 and
+  73.2 on, 87.9 and 88.2 off. The Costa test kept local crash diagnostics and shortcuts.
+  A separate control with the renderer and RR both off measured 118.8 and 119.6 FPS in Kalm.
+  These are single-machine results. The two scenes, camera motion and menus do not cover an
+  entire playthrough, all cutscenes, every streaming transition or lower-memory GPUs.
+- The first personal-profile camera sweep contained a 99.6 ms present interval. Eight follow-up
+  sweeps in opposite test orders, four each with lighting on and off, peaked at 24.1 ms. The
+  personal profile averaged 67.2 and 66.0 FPS on, 78.4 and 77.8 off. The release INI measured
+  70.3 and 70.5 on, 80.8 and 81.3 off. The cause of the single long frame remains unconfirmed.
+  Keep the two configurations separate in comparisons.
 
-- **Chapter 12 GPU hang.** No longer blocks release. The corrected
-  decoder completed both lighting modes and seven F2 stress runs
-  without a GPU fault. The original workload did not recur. Stop
-  dedicated retries and reopen as a blocker if the fault returns.
-  See "Chapter 12 game-lighting stress test" in `docs/recon.md`.
+### Reproduction
 
-## Open before a stable release
-- **Cabin**. Watch for unshadowed transitions on new routes. Recheck with
-  `../tools/cabin_sweep.py FOLDER --replay flashes` for cuts 14–18. Use `--replay streaming`
-  for cuts 14–26 and the river. Separate torso flicker in cut 20.
-  Torso peak down from 7,468 to 400–1,654 sites. Check section
-  IDs on the jacket lining in `../captures/2026-12-13-cabin-skin/local`, frames 42,
-  46 and 52. Aerith's wrist is back up to 1,748–1,991 pixels over 100 nits (344 in
-  session 121, originally 10,964, game 366). Belt still zero. See `../tools/cabin_motion.py`.
-- **The user's play beyond the boat** (2026-12-13: "We're not ready for launch"): what looks wrong comes as a ReShade
-  screenshot, M6 (Page Down), its time matched to the log.
-- **Light indoors and in shadow** (139). Separate local lights, emissive surfaces and indirect
-  fill in Kalm and the ship hall. Recheck the shaded river cliff after turning left (4.3 vs
-  6.0 nits in game lighting). Keep the sunlit cliff and reflection checks as controls.
-- **Places not yet seen:** the Grasslands (fast travel is closed at the two chapter starts tried), riding, caves and
-  night, neon, most cutscenes. Reached from the tests' save, slot 27, through Chapter Selection (`../CLAUDE.md`, "Saves").
-- **Stage 8 items 3-6** (`docs/plan.md`): other PCs, the log, what a player reads (README, Nexus page), the zip.
-  Each public step waits on the user's OK.
+Use the top-level `tools/game.py` with a test save and `--plain`. For the older Kalm save
+add `--load-row -1`. Check the view after loading. Close with `--put-back` and compare save
+hashes. Keep temporary diagnostic bindings out of the installed INI. See [keys](../../docs/keys.md).
+The local `captures/combined020` holds selected private logs and timings.
 
-The gate's baseline (36/36, `--gbv`, `076d8b0`, 2026-12-13) predates
-validation on `rt`, `draws`, `survey`, `masks`, `decode`, `cut` and
-`cut_flat`. Expect “GPU-based validation on” added to those seven.
+- Run `tools/check_fast.ps1 -Build` and `package.ps1 Combined`. The latter checks archive
+  contents, DXC hash, hotkeys and the shipped defaults.
+- `build/NpcMotion/rr_test.exe <Win64> <scratch>` and the same harness with `--preset D`
+  each produced 193 RR frames, rejected nine bad input cases, recovered on the next valid
+  frame and ended with zero D3D12 validation errors.
+- Run `bash tools/run_tests.sh --gbv --only flat_table,pass_times,frame_capture,fit_seen`
+  from RayTracing after building its tests. All four passed with GPU validation. The synthetic sun, local and AO
+  cases in `fit_seen` run 18 dispatches over 36,864 pixels each, including blocked and
+  unobstructed scenes. The other 32 tests failed for missing data from before
+  the December cleanup. Recapture fixtures before treating that suite as a release check.

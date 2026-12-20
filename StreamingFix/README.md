@@ -58,7 +58,7 @@ and pipelines itself) and the small hitches.
 
 ## Installation
 
-Extract the zip into `...\FINAL FANTASY VII REBIRTH\End\Binaries\Win64`, next to ReShade 6.x with add-on support:
+Extract the zip into `...\FINAL FANTASY VII REBIRTH\End\Binaries\Win64`, next to ReShade 6.9.1 with full add-on support:
 `FF7RebirthStreamingFix.addon64` and `FF7RebirthStreamingFix.ini` go there. To uninstall, delete both.
 
 ## Compatibility

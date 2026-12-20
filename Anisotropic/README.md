@@ -37,7 +37,7 @@ The cost is small. In a town scene at 4K with DLSS Performance on an RTX 5070 Ti
 
 ## Installation
 
-1. Install **ReShade 6.x with add-on support** (the "with full add-on support" download from
+1. Install **ReShade 6.9.1 with full add-on support** (the "with full add-on support" download from
    [reshade.me](https://reshade.me)). Point it at
    `...\FINAL FANTASY VII REBIRTH\End\Binaries\Win64\ff7rebirth_.exe` and choose **DirectX 12**.
 2. Download the latest `FF7RebirthAnisotropic-v*.zip` from

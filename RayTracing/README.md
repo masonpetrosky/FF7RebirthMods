@@ -1,10 +1,19 @@
-# FF7 Rebirth – Unfinished Path Tracing
+# FF7 Rebirth ray-traced shadows and ambient occlusion
 
-**Please don’t use this build for a playthrough.** I’ve stopped working on path tracing for Rebirth.
+The [0.2.0 candidate](../Combined) replaces sun shadows, shadows from local lights that
+already cast them, and ambient occlusion. It leaves the game's indirect lighting, other
+local lights and reflections alone. Set the game to NVIDIA DLSS. The renderer waits for
+Ray Reconstruction from NPC Motion before enabling those effects. Use ReShade 6.9.1 with
+full add-on support. **F2** compares the new lighting to the game's with RR still running.
+See [current test results](docs/state.md) and [settings](docs/settings.md).
+
+## Archived path tracing experiment
+
+**Please don’t use the archived build for a playthrough.** I’ve stopped working on path tracing for Rebirth.
 The [archived build on Nexus](https://www.nexusmods.com/finalfantasy7rebirth/mods/2627) is for developers reproducing issues.
 See [my note on Catalyst’s work and the other modding resources](../README.md#a-note-on-the-path-tracing-build).
 
-The [combined ReShade add-on](../Combined) builds a scene from the meshes FINAL FANTASY VII REBIRTH streams in.
+That [archived combined ReShade add-on](../Combined) builds a scene from the meshes FINAL FANTASY VII REBIRTH streams in.
 It traces sunlight, local lights, indirect light and reflections on surfaces including water. [NPC Motion](../NpcMotion)
 provides DLSS Ray Reconstruction. Press **F2** during play to compare with the game's lighting.
 
@@ -32,4 +41,4 @@ The Nexus ZIP uses the combined target and a [different preset from the default 
 
 `.\build.ps1` builds the add-on and its offline tests into `build\`. It needs Visual Studio 2022 or newer with the C++
 x64 tools, and the DirectX Shader Compiler v1.10.2611 release, whose `bin\x64` the CMake cache entry `DXC_DIR` names.
-The tests run on dumps of RenderDoc captures of the game, which are not in the repository.
+The core tests run on synthetic scenes. Capture replay tests need RenderDoc dumps of the game, which are not in the repository.

@@ -1,4 +1,13 @@
-# Handoff (2026-12-13)
+# Handoff
+
+**2026-12-20 update.** Combined 0.2.0 is a private candidate on ReShade 6.9.1 (full add-on support).
+It loads all six parts. The ray-tracing component requires DLSS Ray Reconstruction and traces only
+sun shadows, shadows for lights that already cast them and ambient occlusion. The game keeps its
+other lighting and reflections. Keep `ExperimentalLighting=0`. The public 0.1.0-exp1 experiment
+and the 0.1.0 draft are separate. See [the installation guide](Combined/INSTALL.txt)
+and [the verification notes](RayTracing/docs/state.md).
+
+## Previous handoff (2026-12-13)
 
 **2026-12-14 update.** Path tracing development has stopped. [Nexus 2627](https://www.nexusmods.com/finalfantasy7rebirth/mods/2627)
 hosts the unfinished combined build 0.1.0-exp1 for developer reference only. Do not recommend it for playthroughs.
