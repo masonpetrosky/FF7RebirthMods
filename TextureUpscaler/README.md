@@ -42,10 +42,14 @@ original mips.
 
 ## Usage
 
+Run these commands in the `TextureUpscaler` directory on Windows with Python 3.15 and an NVIDIA
+driver that supports CUDA 13.0. The lock file pins the packages used for the GPU tests.
+
 ```powershell
-py -3.12 -m venv .venv
-.venv\Scripts\pip --isolated install torch torchvision --index-url https://download.pytorch.org/whl/cu128
-.venv\Scripts\pip --isolated install spandrel numpy pillow
+py -3.15 -m venv .venv
+# Fetch only the two pinned GPU packages from PyTorch. Install the other packages from PyPI.
+.venv\Scripts\python -m pip --isolated install --no-deps -c requirements.lock --index-url https://download.pytorch.org/whl/cu130 torch torchvision
+.venv\Scripts\python -m pip --isolated install -r requirements.lock
 .venv\Scripts\python -m rebirthtex setup                       # texconv, repak, PresentMon, PBRify model (pinned)
 .venv\Scripts\python -m rebirthtex inventory "<game>\End\Content\Paks" work\inventory.csv
 .venv\Scripts\python -m rebirthtex build --paks "<game>\End\Content\Paks" --inventory work\inventory.csv `

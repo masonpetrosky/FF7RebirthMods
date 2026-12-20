@@ -59,7 +59,7 @@ def main() -> None:
             print(f"ok       {dest.relative_to(ROOT)}")
             continue
         print(f"download {url}")
-        # Match Python 3.13's verified TLS defaults in the Python 3.12 environment.
+        # Keep strict certificate checks explicit across Python versions.
         # Windows may have the trusted issuing CA without its parent in the store.
         context = ssl.create_default_context()
         context.verify_flags |= ssl.VERIFY_X509_STRICT | ssl.VERIFY_X509_PARTIAL_CHAIN
