@@ -1,0 +1,49 @@
+FF7 Rebirth Mods 0.2.0
+Private release candidate for FINAL FANTASY VII REBIRTH on Steam
+
+This build adds ray-traced shadows and ambient occlusion (AO). It keeps the
+game's ambient lighting and reflections. It also includes NPC Motion, DLSS
+adjustments, Reflex, a display frame limiter, 16x anisotropic filtering,
+Streaming Fix, and Vegetation and Hair Fix.
+
+Before you start
+1. Close the game. In Steam, choose Manage > Browse local files and open
+   End\Binaries\Win64. Back up the files and folder you plan to replace.
+   Move any older standalone versions of these six add-ons out of Win64.
+2. Install ReShade 6.9.1 with full add-on support from https://reshade.me
+   for ff7rebirth_.exe and DirectX 10/11/12. Use one dxgi.dll.
+3. Extract FF7RebirthMods.addon64, FF7RebirthMods.ini and the matching
+   FF7RebirthMods folder into Win64 next to dxgi.dll. Keep the supplied
+   dxcompiler.dll in that folder. Start with the new INI. It ignores old
+   standalone settings so they cannot enable experimental features.
+4. For the new lighting, use a supported NVIDIA RTX card and driver.
+   Select NVIDIA DLSS as the upscaler in the game's graphics settings.
+   Leave NPC Motion loaded. Restart the game if you change upscalers.
+   The add-on uses the game's DLSS installation. Tests used 310.9.16.
+   The ZIP contains no game files, NVIDIA runtimes or ReShade loader.
+
+Adjusting the picture
+* Home opens the ReShade overlay. Choose Add-ons > FF7 Rebirth Mods.
+  You can control sun shadows, local shadows and AO independently.
+  Local shadows apply only to lights that already cast shadows.
+* F2 toggles the new lighting during play. The game keeps its lighting
+  until Ray Reconstruction runs and the geometry is ready. Check the
+  overlay or ReShade.log if nothing changes. To disable the entire RT
+  component next launch set Load=0 under [FF7RebirthRayTracing]. Leave
+  RayReconstruction=-1 in [NpcMotion] for automatic selection.
+* The default frame limit is three FPS below the monitor's refresh rate
+  including generated frames. Set Limit=0 under [FrameLimit] for no cap.
+* For optional HDR, install the dedicated renodx-ff7rebirth.addon64
+  separately from https://github.com/clshortfuse/renodx/releases/tag/snapshot
+  with Windows HDR on. Avoid stacking HDR conversions. Our test display
+  used 203 nits game white, 203 nits UI white and 1000 nits peak.
+  Match the peak to your own display. To eliminate added film grain,
+  set Film Grain to zero in RenoDX (FXFilmGrain=0).
+
+Limitations and removal
+This is a test build. Ray tracing uses extra GPU time and video memory.
+Loading, unusual cutscenes and missing geometry may use game lighting.
+Tested on a 16 GB RTX 5070 Ti. No full playthrough or lower-memory
+hardware test is implied. To undo the install, close the game, remove the
+three items from step 3 and restore your backup. Keep any shared ReShade
+or RenoDX files used by other mods. No save changes are required.

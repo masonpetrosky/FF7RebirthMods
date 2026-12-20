@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -43,6 +44,18 @@ inline std::vector<uint8_t> ReadFile(const std::filesystem::path& path) {
   if (size <= 0) return {};
   std::vector<uint8_t> bytes(static_cast<size_t>(size));
   if (!file.seekg(0).read(reinterpret_cast<char*>(bytes.data()), size)) return {};
+  return bytes;
+}
+
+// Only for mandatory inputs of the standalone replay executables. A retained manifest can
+// describe a large view whose backing dump has been removed. Never bind that view to the
+// 256-byte placeholder Upload would create for an empty vector.
+inline std::vector<uint8_t> ReadCaptureBuffer(const std::filesystem::path& path) {
+  auto bytes = ReadFile(path);
+  if (bytes.empty()) {
+    std::fprintf(stderr, "Missing or empty capture buffer: %s\n", path.string().c_str());
+    std::exit(2);
+  }
   return bytes;
 }
 

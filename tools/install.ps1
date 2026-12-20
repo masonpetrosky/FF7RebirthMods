@@ -37,6 +37,11 @@ try {
   if (-not (Test-Path $GameDir)) {
     throw "Game Win64 directory not found: $GameDir"
   }
+  $loader = Join-Path $GameDir 'dxgi.dll'
+  $runtime = (Get-Item -LiteralPath $loader -ErrorAction SilentlyContinue).VersionInfo
+  if ($runtime.ProductName -ne 'ReShade' -or $runtime.FileVersionRaw -lt [version]'6.9.1.0') {
+    throw "Install ReShade 6.9.1 or newer with full add-on support as $loader before deploying."
+  }
 
   $gameProcs = @(Get-Process -Name 'ff7rebirth_' -ErrorAction SilentlyContinue)
   if ($gameProcs.Count -gt 0) {

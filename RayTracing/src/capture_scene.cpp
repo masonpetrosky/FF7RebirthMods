@@ -50,13 +50,14 @@ uint32_t Manager::Impl::RecordScene(ID3D12GraphicsCommandList* list, ListWork* w
     return kSceneRegions;
   }
   ID3D12GraphicsCommandList4* list4 = nullptr;
-  if (FAILED(list->QueryInterface(IID_PPV_ARGS(&list4)))) {
+  const auto builder = work->scene_builder;
+  if (builder.build == nullptr && FAILED(list->QueryInterface(IID_PPV_ARGS(&list4)))) {
     *why = "no ray tracing command list";
     return kSceneRegions;
   }
   const uint32_t slot = AllocateSlot(Purpose::kScene);  // the list's submission and completion, and the timing
   if (slot == kSlots) {
-    list4->Release();
+    if (list4 != nullptr) list4->Release();
     *why = "no record slot";
     return kSceneRegions;
   }
@@ -192,12 +193,18 @@ uint32_t Manager::Impl::RecordScene(ID3D12GraphicsCommandList* list, ListWork* w
   }
   const uint32_t total = environment + kSceneDrawSlots;  // the TLAS's instances, the unfilled slots inactive
   Use(list, scene_instances_, &work->scene_instances, ListWork::State::kRead);
-  D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC desc = {};
-  desc.DestAccelerationStructureData = scene_tlas_[region]->GetGPUVirtualAddress();
-  desc.Inputs = accel::TlasInputs(scene_instances_->GetGPUVirtualAddress() + uint64_t{first} * 64, total);
-  desc.ScratchAccelerationStructureData = scene_tlas_scratch_->GetGPUVirtualAddress();
-  list4->BuildRaytracingAccelerationStructure(&desc, 0, nullptr);
-  list4->Release();
+  const auto instances = scene_instances_->GetGPUVirtualAddress() + uint64_t{first} * 64;
+  const auto dest = scene_tlas_[region]->GetGPUVirtualAddress();
+  if (builder.build != nullptr) {
+    builder.build(builder.context, instances, total, scene_tlas_scratch_, dest);
+  } else {
+    D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC desc = {};
+    desc.DestAccelerationStructureData = dest;
+    desc.Inputs = accel::TlasInputs(instances, total);
+    desc.ScratchAccelerationStructureData = scene_tlas_scratch_->GetGPUVirtualAddress();
+    list4->BuildRaytracingAccelerationStructure(&desc, 0, nullptr);
+    list4->Release();
+  }
   compute::UavBarrier(list);  // the TLAS, before the rays
   RecordSectionAlbedo(list, work, tr);
   EndTiming(list, work, timing, timing_kind);

@@ -140,7 +140,8 @@ int wmain(int argc, wchar_t** argv) {
     else if (a == L"--dlssd" && more) folders.streamline = fs::weakly_canonical(argv[++i]);
     else if (a == L"--preset" && more) {
       const std::wstring text = argv[++i];
-      npcmotion::rr::SetPreset(npcmotion::rr::PresetFromText(std::string(text.begin(), text.end())));
+      const auto letter = text.size() == 1 && text[0] <= 0x7f ? std::string(1, static_cast<char>(text[0])) : "";
+      npcmotion::rr::SetPreset(npcmotion::rr::PresetFromText(letter));
     } else if (a == L"--save" && more) {
       std::wstring list = argv[++i];
       for (size_t s = 0; s < list.size();) {

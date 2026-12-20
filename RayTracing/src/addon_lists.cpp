@@ -8,11 +8,28 @@
 
 namespace ff7rt::addon {
 
+// ReShade API 21 takes GPU addresses for the instance array and the destination acceleration
+// structure view. Scratch remains a resource plus offset. Match accel::TlasInputs in replay.
+static void BuildSceneTlas(void* context, D3D12_GPU_VIRTUAL_ADDRESS instances, uint32_t count, ID3D12Resource* scratch,
+                           D3D12_GPU_VIRTUAL_ADDRESS dest) {
+  const acceleration_structure_build_input input{instances, count, false};
+  auto* list = static_cast<command_list*>(context);
+  list->build_acceleration_structure(acceleration_structure_type::top_level,
+                                     acceleration_structure_build_flags::prefer_fast_trace, 1, &input,
+                                     resource{reinterpret_cast<uint64_t>(scratch)}, 0, resource_view{},
+                                     resource_view{dest}, acceleration_structure_build_mode::build);
+  static std::atomic<bool> logged{false};
+  if (!logged.exchange(true))
+    g_part.Log(reshade::log::level::info, "Recorded the first scene TLAS through ReShade API 21.");
+}
+
 void OnInitCommandList(command_list* cmd_list) {
   CommandListData* data = cmd_list->create_private_data<CommandListData>();
   auto* native = reinterpret_cast<ID3D12CommandList*>(cmd_list->get_native());
   const D3D12_COMMAND_LIST_TYPE type = native->GetType();
   data->usable = type == D3D12_COMMAND_LIST_TYPE_DIRECT || type == D3D12_COMMAND_LIST_TYPE_COMPUTE;
+  if (data->usable && cmd_list->get_device()->check_capability(device_caps::ray_tracing))
+    data->work.scene_builder = {cmd_list, &BuildSceneTlas};
   data->live = g_ours_live.load(std::memory_order_acquire);  // a list is created open, with no reset
   if (type == D3D12_COMMAND_LIST_TYPE_DIRECT)
     InstallExecuteIndirectHook(reinterpret_cast<ID3D12GraphicsCommandList*>(native));

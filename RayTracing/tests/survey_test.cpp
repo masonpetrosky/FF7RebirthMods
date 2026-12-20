@@ -444,7 +444,7 @@ int main(int argc, char** argv) {
     std::map<std::pair<uint32_t, uint32_t>, const View*> by_slot;
     const auto bind = [&](const View& v) {
       if (buffers.count(v.path) == 0) {
-        buffer_bytes[v.path] = ff7rt::test::ReadFile(v.path);
+        buffer_bytes[v.path] = ff7rt::test::ReadCaptureBuffer(v.path);
         buffers[v.path] = gpu.Upload(buffer_bytes[v.path]);
       }
       D3D12_SHADER_RESOURCE_VIEW_DESC srv = {};
@@ -467,13 +467,13 @@ int main(int argc, char** argv) {
       bind(v);
       by_slot[{v.resource, v.element}] = &v;
     }
-    const std::vector<uint8_t> globals = ff7rt::test::ReadFile(root / k.name / "globals.bin");
+    const std::vector<uint8_t> globals = ff7rt::test::ReadCaptureBuffer(root / k.name / "globals.bin");
     ID3D12Resource* globals_buffer = gpu.Upload(globals);
     keep.push_back(globals_buffer);
     game.globals = globals_buffer->GetGPUVirtualAddress();
     if (k.kind == PassKind::kBase ||
         k.kind == PassKind::kCulling) {  // their groups buffers (the culling pass: origins)
-      ID3D12Resource* groups = gpu.Upload(ff7rt::test::ReadFile(root / k.name / "groups.bin"));
+      ID3D12Resource* groups = gpu.Upload(ff7rt::test::ReadCaptureBuffer(root / k.name / "groups.bin"));
       keep.push_back(groups);
       game.groups = groups->GetGPUVirtualAddress();
     }

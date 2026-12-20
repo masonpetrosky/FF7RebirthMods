@@ -46,8 +46,10 @@
 #include <vector>
 
 #include "accel.hpp"
+#include "capture_manager.hpp"
 #include "draws.hpp"
 #include "gpu.hpp"
+#include "lighting_sanity.hpp"
 #include "scene_fit.hpp"
 #include "textures.hpp"
 #include "view_layout.h"
@@ -98,6 +100,20 @@ int main(int argc, char** argv) {
   for (int i = 1; i < argc; ++i)
     if (std::strcmp(argv[i], "--gbv") == 0) gbv = true;
   ff7rt::test::Checks check;
+  {
+    // A ReShade list can be reset between capture and replay. Clear its per-frame work,
+    // retain its TLAS recorder, and never share it with a different command list.
+    ff7rt::capture::ListWork work;
+    int calls = 0;
+    work.scene_builder = {&calls, [](void* context, D3D12_GPU_VIRTUAL_ADDRESS, uint32_t, ID3D12Resource*,
+                                     D3D12_GPU_VIRTUAL_ADDRESS) { ++*static_cast<int*>(context); }};
+    work.draw_count = 1;
+    work.Clear();
+    if (work.scene_builder.build && work.scene_builder.context == &calls)
+      work.scene_builder.build(work.scene_builder.context, 0, 0, nullptr, 0);
+    check(calls == 1 && !work.HasWork(), "list reset lost its ReShade scene builder or kept stale work");
+    check(!ff7rt::capture::ListWork{}.scene_builder.build, "fresh command list has another list's scene builder");
+  }
   ff7rt::test::Gpu gpu;
   if (!gpu.Init(gbv)) {
     std::fprintf(stderr, "no Direct3D 12 device\n");
@@ -290,6 +306,10 @@ int main(int argc, char** argv) {
 
   // The wall alone.
   const D3D12_GPU_VIRTUAL_ADDRESS alone = scene({{kWallMesh}});
+  // Use the same view, depth and BLASes to test the shipped lighting paths without capture files.
+  // Move a second sheet 30 cm in front of the shaded wall, then take it away.
+  ff7rt::test::CheckLighting(gpu, check, kWidth, kHeight, depth_textures[kWallDepth], view_buffer, alone,
+                             scene({{kWallMesh}, {kSheet, kWall - 30}}));
   Judged j = judge(alone, kWallDepth, 1);
   say("the wall alone", j);
   check(j.counts.verdict == 0 && all(j, &C::within) && j.counts.through == 0, "the wall alone does not fit");

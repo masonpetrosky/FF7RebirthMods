@@ -123,7 +123,7 @@ class FakeGame {
       }
       for (const FakeView& v : views[ki]) {
         if (buffers_.count(v.path) == 0) {
-          bytes[v.path] = ReadFile(v.path);
+          bytes[v.path] = ReadCaptureBuffer(v.path);
           buffers_[v.path] = gpu.Upload(bytes[v.path]);
         }
         D3D12_SHADER_RESOURCE_VIEW_DESC srv = {};
@@ -142,18 +142,18 @@ class FakeGame {
         if (!(ki == skip_kind && v.resource == skip_resource && v.element == skip_element))
           gpu.device->CreateShaderResourceView(buffers_[v.path], &srv, cpu);
       }
-      globals_bytes_[ki] = ReadFile(root / k.name / "globals.bin");
+      globals_bytes_[ki] = ReadCaptureBuffer(root / k.name / "globals.bin");
       ID3D12Resource* globals = gpu.Upload(globals_bytes_[ki]);
       keep_.push_back(globals);
       game.globals = globals->GetGPUVirtualAddress();
       if (k.kind == PassKind::kBase || k.kind == PassKind::kMasked || k.kind == PassKind::kAlbedo ||
           k.kind == PassKind::kShadowMesh || k.kind == PassKind::kCulling) {
-        ID3D12Resource* groups = gpu.Upload(ReadFile(root / k.name / "groups.bin"));
+        ID3D12Resource* groups = gpu.Upload(ReadCaptureBuffer(root / k.name / "groups.bin"));
         keep_.push_back(groups);
         game.groups = groups->GetGPUVirtualAddress();
       }
       if (k.kind == PassKind::kMasked || k.kind == PassKind::kAlbedo) {
-        ID3D12Resource* pixel = gpu.Upload(ReadFile(root / k.name / "pixel_globals.bin"));
+        ID3D12Resource* pixel = gpu.Upload(ReadCaptureBuffer(root / k.name / "pixel_globals.bin"));
         keep_.push_back(pixel);
         game.pixel_globals = pixel->GetGPUVirtualAddress();
       }

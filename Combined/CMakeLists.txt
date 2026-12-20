@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(FF7RebirthModsCombined VERSION 0.1.0 LANGUAGES CXX)
+project(FF7RebirthModsCombined VERSION 0.2.0 LANGUAGES CXX)
 
 # The combined add-on (docs/one-addon.md, step 4): FF7RebirthMods.addon64, every part in one file. In the root
 # build the parts come from their folders' builds; built alone (cmake -S Combined) it adds those folders itself.

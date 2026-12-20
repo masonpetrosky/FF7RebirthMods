@@ -37,7 +37,7 @@ def picture(path):
             Image.fromarray(noise_session.to_sdr(rgb)).resize((1280, 720), Image.Resampling.LANCZOS).save(path)
 
 
-LIGHTING_OFF = "Path tracing: OFF (the game's lighting)."
+LIGHTING_OFF = "Ray tracing: OFF (the game's lighting)."
 INSPECTING = "InspectMeshViews active. Environment UVs disabled for diagnostics."
 TRACING = "Tracing sparse mesh transfers. Game UV reads disabled."
 OWNED = "InspectMeshViews active. Owned UV control at close. Game UV reads disabled."
@@ -284,7 +284,8 @@ def healthy(text, world, game_lighting=False):
     if game_lighting:
         # F2 leaves geometry capture running, but lighting no longer judges scene fit.
         records = re.findall(r"records read (\d+)", text[world:])
-        ok &= LIGHTING_OFF in text and "Path tracing: ON" not in text[text.index(LIGHTING_OFF) :]
+        lighting_log = text.replace("Path tracing:", "Ray tracing:")
+        ok &= LIGHTING_OFF in lighting_log and "Ray tracing: ON" not in lighting_log[lighting_log.index(LIGHTING_OFF) :]
         ok &= any(map(int, records))
     else:
         ok &= good > 0

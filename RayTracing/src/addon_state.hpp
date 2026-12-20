@@ -98,6 +98,11 @@ inline ff7rt::lamps::NearestPick g_local_pick;
 
 // Master switch for all our ray-traced lighting (sun/local shadows, AO, GI, reflections, water, PathTraced direct).
 // When off, every lighting pass reverts cleanly to the game's original rendering and the per-frame scene stops running.
+// Set once at load. The normal build keeps the game's direct and indirect lighting and reflections.
+inline bool g_experimental_lighting = false;
+inline const char* LightingName() {
+  return g_experimental_lighting ? "Ray tracing" : "Ray-traced shadows and AO";
+}
 inline std::atomic<bool> g_lighting_enabled{true};
 inline int g_toggle_key = VK_F2;
 
@@ -331,10 +336,10 @@ inline bool AoOn() {
   return LightingOn() && g_ao_enabled.load(std::memory_order_relaxed);
 }
 inline bool GiOn() {
-  return LightingOn() && g_gi_on.load(std::memory_order_relaxed);
+  return g_gi_enabled && LightingOn() && g_gi_on.load(std::memory_order_relaxed);
 }
 inline bool ReflectionsOn() {
-  return LightingOn() && g_reflections_on.load(std::memory_order_relaxed);
+  return g_reflections_enabled && LightingOn() && g_reflections_on.load(std::memory_order_relaxed);
 }
 
 inline bool PathTracedActive() {

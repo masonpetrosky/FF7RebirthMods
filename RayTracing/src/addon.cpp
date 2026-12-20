@@ -734,9 +734,9 @@ void ToggleKeyAtPresent() {
   const bool on = !g_lighting_enabled.load(std::memory_order_relaxed);
   g_lighting_enabled = on;
   SceneOnForOurs();
-  g_part.Log(reshade::log::level::info, !on            ? "Path tracing: OFF (the game's lighting)."
-                                        : LightingOn() ? "Path tracing: ON (ours)."
-                                                       : "Path tracing: ON once Ray Reconstruction runs.");
+  g_part.Log(reshade::log::level::info, !on            ? "Ray tracing: OFF (the game's lighting)."
+                                        : LightingOn() ? "Ray tracing: ON (ours)."
+                                                       : "Ray tracing: ON once Ray Reconstruction runs.");
 }
 
 // Our lighting follows Ray Reconstruction (g_rr_missing): on at its first evaluation (the first: once ours have
@@ -760,7 +760,7 @@ void FollowRayReconstruction(uint64_t frame) {
       no_link_said = true;
       SetRrMissingWhy("NPC Motion, which runs Ray Reconstruction, is not loaded");
       g_part.Log(reshade::log::level::warning,
-                 "Path tracing stays off, the game's lighting in its place: NPC Motion, which runs Ray "
+                 "Ray tracing stays off, the game's lighting in its place: NPC Motion, which runs Ray "
                  "Reconstruction, is not loaded (Load=1 in its section).");
     }
     return;
@@ -786,7 +786,7 @@ void FollowRayReconstruction(uint64_t frame) {
       said = false;
       SetRrMissingWhy({});
       SceneOnForOurs();
-      if (lines++ < 40) g_part.Log(reshade::log::level::info, "Ray Reconstruction runs: path tracing on.");
+      if (lines++ < 40) g_part.Log(reshade::log::level::info, "Ray Reconstruction runs: ray tracing available.");
       return;
     }
     if (!world_drawn || said) return;
@@ -797,7 +797,7 @@ void FollowRayReconstruction(uint64_t frame) {
     SetRrMissingWhy(why);
     if (lines++ < 40)
       g_part.Log(reshade::log::level::warning,
-                 "Path tracing waits for Ray Reconstruction, the game's lighting in its place: " + why + ".");
+                 "Ray tracing waits for Ray Reconstruction, the game's lighting in its place: " + why + ".");
     return;
   }
   const bool ours_ran = g_direct_ran_at.load(std::memory_order_relaxed) == frame ||
@@ -819,7 +819,7 @@ void FollowRayReconstruction(uint64_t frame) {
   SetRrMissingWhy(why);
   if (lines++ < 40)
     g_part.Log(reshade::log::level::warning,
-               "Path tracing off until Ray Reconstruction runs again, the game's lighting in its place: " + why + ".");
+               "Ray tracing off until Ray Reconstruction runs again, the game's lighting in its place: " + why + ".");
 }
 
 void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, uint32_t, const rect*) {
@@ -1253,12 +1253,15 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
                v[1 + kCbClose], v[1 + kCbSubmit], v[1 + kCbPresent], v[kSpikePipelines], v[kSpikeParses],
                v[kSpikeParseMs], v[kSpikeSearches], v[kSpikeSearchMs], v[kSpikeBlas], v[kSpikeBlasTriangles] / 1e3,
                v[kSpikeSwaps], v[kSpikeDraws], v[kSpikeSectionsBuilt], v[kSpikeSectionsRefit], v[kSpikeCharactersBuilt],
-               v[kSpikeDrawsStaged], v[kSpikeStageBytes] / 1048576.0, v[kSpikeLight + kLightSampleGi],
-               v[kSpikeLight + kLightComposite], v[kSpikeLight + kLightSun], v[kSpikeLight + kLightLocal],
-               v[kSpikeLight + kLightAo], v[kSpikeSceneWait], v[kSpikeSceneOwn], v[kSpikeSceneBatch],
-               v[kSpikeSceneBuild], v[kSpikeGiStep + kGiSetup], v[kSpikeGiStep + kGiScene], v[kSpikeGiStep + kGiFit],
-               v[kSpikeGiStep + kGiLamps], v[kSpikeGlowLearn], v[kSpikeGiStep + kGiProbes], v[kSpikeGiStep + kGiPixels],
-               v[kSpikeGiStep + kGiRest]);
+               v[kSpikeDrawsStaged], v[kSpikeStageBytes] / 1048576.0,
+               v[static_cast<size_t>(kSpikeLight) + kLightSampleGi],
+               v[static_cast<size_t>(kSpikeLight) + kLightComposite], v[static_cast<size_t>(kSpikeLight) + kLightSun],
+               v[static_cast<size_t>(kSpikeLight) + kLightLocal], v[static_cast<size_t>(kSpikeLight) + kLightAo],
+               v[kSpikeSceneWait], v[kSpikeSceneOwn], v[kSpikeSceneBatch], v[kSpikeSceneBuild],
+               v[static_cast<size_t>(kSpikeGiStep) + kGiSetup], v[static_cast<size_t>(kSpikeGiStep) + kGiScene],
+               v[static_cast<size_t>(kSpikeGiStep) + kGiFit], v[static_cast<size_t>(kSpikeGiStep) + kGiLamps],
+               v[kSpikeGlowLearn], v[static_cast<size_t>(kSpikeGiStep) + kGiProbes],
+               v[static_cast<size_t>(kSpikeGiStep) + kGiPixels], v[static_cast<size_t>(kSpikeGiStep) + kGiRest]);
       return std::string(part);
     };
     snprintf(line, sizeof(line),
@@ -1804,6 +1807,9 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
 
 void Initialize() {
   const fs::path& dir = g_part.folder;
+  // Old experimental INIs can still contain PathTraced, Gi, Reflections and their hotkeys.
+  // Only a deliberate opt-in may start those renderers, even on upgrades.
+  g_experimental_lighting = g_part.ReadIniInt(L"ExperimentalLighting", 0) == 1;
   g_log_seconds = std::max(1, g_part.ReadIniInt(L"LogSeconds", 10));
   g_lamp_log = g_part.ReadIniInt(L"LampLog", 0) != 0;
   g_capture_enabled = g_part.ReadIniInt(L"Capture", 1) != 0;
@@ -1830,7 +1836,7 @@ void Initialize() {
       static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"AlbedoSections", 16384), 64, 65536));
   // Master ON/OFF switch for all our ray-traced lighting (Enabled=1, ToggleKey=F2 by default).
   g_lighting_enabled = g_part.ReadIniInt(L"Enabled", 1) != 0;
-  g_require_rr = g_part.ReadIniInt(L"RequireRayReconstruction", 1) != 0;
+  g_require_rr = !g_experimental_lighting || g_part.ReadIniInt(L"RequireRayReconstruction", 1) != 0;
   g_toggle_key = std::clamp(g_part.ReadIniInt(L"ToggleKey", VK_F2), 0, 255);
   // Stage 2 and 3: the scene every frame, for our sun shadows, local-light shadows, and AO.
   g_sun_enabled = g_part.ReadIniInt(L"SunShadows", 1) != 0;
@@ -1838,7 +1844,7 @@ void Initialize() {
   g_local_key = std::clamp(g_part.ReadIniInt(L"LocalShadowsKey", 0), 0, 255);
   g_face_shadows = g_part.ReadIniInt(L"FaceShadows", 0) != 0;
   g_face_shadows_key = std::clamp(g_part.ReadIniInt(L"FaceShadowsKey", 0), 0, 255);
-  g_local_unshadowed = g_part.ReadIniInt(L"LocalShadowsUnshadowed", 1) != 0;  // Tier 2, on since session 85
+  g_local_unshadowed = g_experimental_lighting && g_part.ReadIniInt(L"LocalShadowsUnshadowed", 0) != 0;
   g_local_clearance = std::clamp(g_part.ReadIniFloat(L"LocalShadowsClearance", 0.0f), 0.0f, 100.0f);
   g_local_unshadowed_clearance =
       std::clamp(g_part.ReadIniFloat(L"LocalShadowsUnshadowedClearance", 25.0f), 0.0f, 100.0f);
@@ -1851,12 +1857,12 @@ void Initialize() {
   g_local_unshadowed_max_screens =
       std::clamp(g_part.ReadIniFloat(L"LocalShadowsUnshadowedMaxScreens", 8.0f), 0.0f, 64.0f);
   g_ao_enabled = g_part.ReadIniInt(L"RtAo", 1) != 0;
-  // Ambient lighting (composite patched, SampleGI passes); defaults on for Path Tracing.
-  g_gi_enabled = g_part.ReadIniInt(L"Gi", 1) != 0;
-  g_gi_on = g_gi_enabled && g_part.ReadIniInt(L"GiOn", 1) != 0;
-  g_gi_key = std::clamp(g_part.ReadIniInt(L"GiKey", 0), 0, 255);
+  // Ambient lighting and path tracing require separate experimental opt-ins.
+  g_gi_enabled = g_experimental_lighting && g_part.ReadIniInt(L"Gi", 0) != 0;
+  g_gi_on = g_gi_enabled && g_part.ReadIniInt(L"GiOn", 0) != 0;
+  g_gi_key = g_gi_enabled ? std::clamp(g_part.ReadIniInt(L"GiKey", 0), 0, 255) : 0;
   if (g_toggle_key != 0 && g_gi_key == g_toggle_key) g_gi_key = 0;
-  // Release mode locks quality to High (kQualityHigh) for a single clean Path Tracing ON/OFF experience;
+  // Keep the experimental preset at High unless its debug overlay is enabled.
   // AmbientQuality / AmbientQualityKey still take effect when ShowDebugState=1 for development testing.
   g_show_debug_state = g_part.ReadIniInt(L"ShowDebugState", 0) != 0;
   g_ambient_quality = g_show_debug_state.load(std::memory_order_relaxed)
@@ -1876,7 +1882,7 @@ void Initialize() {
   ff7rt::probes::SetLampsMemory(g_lamps_memory == 1   ? ff7rt::probes::LampsMemory::kCopied
                                 : g_lamps_memory == 2 ? ff7rt::probes::LampsMemory::kSystem
                                                       : ff7rt::probes::LampsMemory::kAuto);
-  g_settings.frame_scene = g_sun_enabled || g_local_enabled || g_ao_enabled || g_gi_enabled;
+  g_settings.frame_scene = !g_experimental_lighting || g_sun_enabled || g_local_enabled || g_ao_enabled || g_gi_enabled;
   g_settings.character_rebuild_frames =
       static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"CharacterRebuildFrames", 64), 1, 100000));
   g_gpu_crash_report = g_part.ReadIniInt(L"GpuCrashReport", 0) != 0;
@@ -1885,28 +1891,29 @@ void Initialize() {
   g_settings.owned_uv = inspect_mode == 2;
   g_trace_transfers = inspect_mode == 3;
   g_settings.inspect_views = g_inspect_views ? &g_mesh_registry : nullptr;
-  // The hybrid mode's switches: no key by default, as in the path-traced mode they change nothing seen (stage 8).
+  // Individual shadow and AO switches are opt-in. F2 controls both by default.
   g_sun_key = std::clamp(g_part.ReadIniInt(L"SunShadowsKey", 0), 0, 255);
   g_ao_key = std::clamp(g_part.ReadIniInt(L"RtAoKey", 0), 0, 255);
   g_show_state = g_part.ReadIniInt(L"ShowState", 0) != 0;
   g_glossy_motion_log = g_part.ReadIniInt(L"GlossyMotionLog", 0) != 0;
   // The game's passes ours replace, under our scene's fit predicate where ours run; 0, the game's always drawn.
   {
-    const bool skip = g_part.ReadIniInt(L"SkipGamePasses", 1) != 0;
-    g_skip_ssr = g_skip_ao = g_skip_sun_projection = skip;
+    const bool skip = g_experimental_lighting && g_part.ReadIniInt(L"SkipGamePasses", 0) != 0;
+    g_skip_ssr = g_gi_enabled && skip;
+    g_skip_ao = g_skip_sun_projection = skip;
   }
-  // Reflections (composite clones patched for the specular path; on by default) and toggle key (0: none).
-  g_reflections_enabled = g_part.ReadIniInt(L"Reflections", 1) != 0;
+  // Experimental reflections require the ambient composite and a separate opt-in.
+  g_reflections_enabled = g_gi_enabled && g_part.ReadIniInt(L"Reflections", 0) != 0;
   g_reflections_on = g_reflections_enabled;
-  g_reflections_key = std::clamp(g_part.ReadIniInt(L"ReflectionsKey", 0), 0, 255);
+  g_reflections_key = g_reflections_enabled ? std::clamp(g_part.ReadIniInt(L"ReflectionsKey", 0), 0, 255) : 0;
   // The RR form (addon_state.hpp, RrForm): which effects, on at the start by default, toggle key.
-  g_rr_effects =
-      static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"RrFormEffects", kRrAll), 0, static_cast<int>(kRrAll)));
+  g_rr_effects = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"RrFormEffects", 3), 0, static_cast<int>(kRrAll)));
+  if (!g_experimental_lighting) g_rr_effects &= kRrSun | kRrAo;
   g_rr_form = g_part.ReadIniInt(L"RrForm", 1) != 0;
   g_rr_form_key = std::clamp(g_part.ReadIniInt(L"RrFormKey", 0), 0, 255);
   g_rr_hits = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"RrFormHits", 1), 1, 2));
   g_bounce_cache = g_part.ReadIniInt(L"BounceCache", 1) != 0;
-  g_glow_lights = g_part.ReadIniInt(L"GlowLights", 1) != 0;
+  g_glow_lights = g_gi_enabled && g_part.ReadIniInt(L"GlowLights", 0) != 0;
   g_rr_character_hits = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"RrCharacterHits", 2), 1, 2));
   g_bounce_cache_key = std::clamp(g_part.ReadIniInt(L"BounceCacheKey", 0), 0, 255);
   g_props_as_environment = g_part.ReadIniInt(L"PropsAsEnvironment", 1) != 0;
@@ -1931,8 +1938,8 @@ void Initialize() {
   g_rr_detail_normal = std::clamp(g_part.ReadIniFloat(L"RrDetailNormal", 0.95f), 0.01f, 1.0f);
   g_rr_detail_rays = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"RrDetailRays", 2), 0, 15));
   g_rr_detail_view_key = std::clamp(g_part.ReadIniInt(L"RrDetailViewKey", 0), 0, 255);
-  g_path_traced = g_part.ReadIniInt(L"PathTraced", 1) != 0;
-  g_path_traced_key = std::clamp(g_part.ReadIniInt(L"PathTracedKey", 0), 0, 255);
+  g_path_traced = g_gi_enabled && g_part.ReadIniInt(L"PathTraced", 0) != 0;
+  g_path_traced_key = g_gi_enabled ? std::clamp(g_part.ReadIniInt(L"PathTracedKey", 0), 0, 255) : 0;
   g_capture_key = std::clamp(g_part.ReadIniInt(L"CaptureKey", 0), 0, 255);
   g_capture_sequence = ReadIniUtf8(L"CaptureSequence");
   g_unfit_snapshots = std::clamp(g_part.ReadIniInt(L"UnfitSnapshots", 0), 0, 999);
@@ -2138,7 +2145,7 @@ void Load(HMODULE) {
     SetRrMissingWhy(why);
     g_part.Log(
         reshade::log::level::warning,
-        "Path tracing stays off this session, the game's lighting in its place (nothing of it runs): " + why + ".");
+        "Ray tracing stays off this session, the game's lighting in its place (nothing of it runs): " + why + ".");
     reshade::register_event<reshade::addon_event::reshade_overlay>(OnReshadeOverlay);  // (ShowState's label)
     return;
   }

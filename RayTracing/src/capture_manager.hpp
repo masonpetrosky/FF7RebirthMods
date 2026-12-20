@@ -99,6 +99,12 @@ struct DrawRecord {
 
 // Per-command-list capture bookkeeping (stored in ReShade private data or test harness).
 struct ListWork {
+  // The live add-on records the scene TLAS through ReShade. The standalone replay tools have
+  // only a native D3D12 list. This binding follows the list across resets, never its frame data.
+  struct SceneBuilder {
+    void* context = nullptr;
+    void (*build)(void*, D3D12_GPU_VIRTUAL_ADDRESS, uint32_t, ID3D12Resource*, D3D12_GPU_VIRTUAL_ADDRESS) = nullptr;
+  } scene_builder;
   struct Base {
     survey::GameBindings game;
     ID3D12DescriptorHeap* heap = nullptr;
@@ -139,6 +145,7 @@ struct ListWork {
   // Reset fields while keeping vector capacities so steady-state frames avoid RHI-thread allocations.
   void Clear() {
     ListWork fresh;
+    fresh.scene_builder = scene_builder;
     const auto keep = [](auto& to, auto& from) {
       from.clear();
       to.swap(from);

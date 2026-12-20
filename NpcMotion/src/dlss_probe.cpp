@@ -11,6 +11,7 @@
 #include <share.h>
 
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -64,6 +65,7 @@ CreateFeatureFn g_create = nullptr;
 EvaluateFeatureFn g_evaluate = nullptr;
 std::atomic<uint32_t> g_armed{0};
 std::atomic<uint64_t> g_frame{0};
+std::atomic<float> g_frame_ms{0.0f};
 std::atomic<uint64_t> g_evaluations{0};
 std::atomic<uint64_t> g_pre_exposure_passed{0};
 std::atomic<uint64_t> g_pre_exposure_earlier{0};  // of those, a value read in an earlier frame
@@ -211,8 +213,8 @@ int EvaluateFeatureHook(ID3D12GraphicsCommandList* list, const void* handle, con
     memcpy(matrices.world_to_view, view.world_to_view, sizeof(matrices.world_to_view));
     memcpy(matrices.view_to_clip, view.view_to_clip, sizeof(matrices.view_to_clip));
     if (npcmotion::rr::Evaluate(list, reinterpret_cast<NVSDK_NGX_Parameter*>(const_cast<NgxParameter*>(p)),
-                                GetF(p, "DLSS.Pre.Exposure", 1.0f), view.has_matrices ? &matrices : nullptr,
-                                view_now)) {
+                                GetF(p, "DLSS.Pre.Exposure", 1.0f), view.has_matrices ? &matrices : nullptr, view_now,
+                                g_frame_ms.load())) {
       g_rr_ran_last = true;
       g_rr_evaluations.fetch_add(1, std::memory_order_relaxed);
       return kNgxSuccess;
@@ -327,6 +329,13 @@ bool logging() {
 }
 
 void OnPresent(uint64_t frame) {
+  using Clock = std::chrono::steady_clock;
+  const auto now = Clock::now();
+  static thread_local auto previous = now;
+  const float elapsed = std::chrono::duration<float, std::milli>(now - previous).count();
+  previous = now;
+  // Use the application's presentation cadence. Generated display frames are not RR evaluations.
+  g_frame_ms = elapsed > 0.0f && elapsed < 1000.0f ? elapsed : 0.0f;
   g_frame = frame;
   if (!g_enabled || g_installed) return;
   HMODULE ngx = GetModuleHandleW(L"_nvngx.dll");

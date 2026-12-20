@@ -481,7 +481,7 @@ gpu_test(frame_capture_test tests/frame_capture_test.cpp src/frame_capture.cpp)
 
 # Offline GPU check of the fit judgement seeing as the game's rasterizer sees, on a scene made in the test
 # (tests/fit_seen_test.cpp: the camera inside a mesh's shell).
-gpu_test(fit_seen_test tests/fit_seen_test.cpp src/scene_fit.cpp src/accel.cpp src/compute.cpp)
+gpu_test(fit_seen_test tests/fit_seen_test.cpp src/scene_fit.cpp src/accel.cpp src/compute.cpp src/screen_pass.cpp)
 
 # Offline GPU check of Ray Reconstruction's subsurface guide on capture 8760's subsurface recombine draw
 # (tests/sss_guide_test.cpp).

@@ -70,11 +70,16 @@ void OnReshadeOverlay(effect_runtime*) {
                                  ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoMove;
   if (ImGui::Begin("##FF7RebirthRayTracingState", nullptr, flags)) {
     if (show_state && !show_debug) {
-      std::string line = LightingOn()    ? "Path tracing: ON"
-                         : g_session_off ? "Path tracing: off this session (no DLSS Ray Reconstruction)"
-                         : g_lighting_enabled.load(std::memory_order_relaxed)
-                             ? "Path tracing: waits for DLSS Ray Reconstruction"
-                             : "Path tracing: OFF";
+      std::string line = LightingName();
+      ff7rt::scene_fit::Counts fit;
+      if (g_session_off) line += " off (no DLSS Ray Reconstruction)";
+      else if (!g_lighting_enabled) line += " off";
+      else if (!LightingOn()) line += " waiting for Ray Reconstruction";
+      else if (!g_manager_ready || !g_screen_ready || !g_fit_ready || !ff7rt::scene_fit::Read(&fit) ||
+               fit.verdict != 0 || !fit.points)
+        line += " waiting for matching geometry";
+      else if (!g_experimental_lighting && !SunOn() && !LocalOn() && !AoOn()) line += " off";
+      else line += " on";
       if (g_toggle_key != 0) line += " [" + KeyName(g_toggle_key) + "]";
       ImGui::TextUnformatted(line.c_str());
     } else if (show_debug) {
@@ -181,18 +186,35 @@ void OnReshadeOverlay(effect_runtime*) {
 
 void DrawSettings(effect_runtime*) {
   bool enabled = g_lighting_enabled.load(std::memory_order_relaxed);
-  if (ImGui::Checkbox("Path tracing", &enabled)) {
+  if (ImGui::Checkbox(LightingName(), &enabled)) {
     g_lighting_enabled.store(enabled, std::memory_order_relaxed);
     SceneOnForOurs();
     g_part.WriteIniInt(L"Enabled", enabled ? 1 : 0);
-    g_part.Log(reshade::log::level::info, enabled ? "Path tracing: ON (ours)." : "Path tracing: OFF (the game's).");
+    g_part.Log(reshade::log::level::info,
+               enabled ? "Ray tracing requested." : "Ray tracing: OFF (the game's lighting).");
   }
-  ImGui::SetItemTooltip(
-      "Switches all path-traced lighting (shadows, AO, GI, reflections, water, direct light)\n"
-      "between ours and the game's original lighting.");
+  ImGui::SetItemTooltip("%s", g_experimental_lighting ? "Switches experimental lighting on and off."
+                                                      : "Switches shadows and ambient occlusion together. The game "
+                                                        "keeps its own lighting, reflections and water.");
   if (g_toggle_key != 0) {
     ImGui::SameLine();
     ImGui::TextDisabled("[%s]", KeyName(g_toggle_key).c_str());
+  }
+  if (!g_experimental_lighting) {
+    const auto option = [](const char* label, const wchar_t* key, std::atomic<bool>& value) {
+      bool on = value.load(std::memory_order_relaxed);
+      if (ImGui::Checkbox(label, &on)) {
+        value = on;
+        g_part.WriteIniInt(key, on ? 1 : 0);
+        SceneOnForOurs();
+      }
+    };
+    ImGui::BeginDisabled(!enabled || g_session_off);
+    option("Sun shadows", L"SunShadows", g_sun_enabled);
+    option("Local light shadows", L"LocalShadows", g_local_enabled);
+    ImGui::SetItemTooltip("Only lights that already have shadows in the game.");
+    option("Ambient occlusion", L"RtAo", g_ao_enabled);
+    ImGui::EndDisabled();
   }
   if (g_session_off) {
     ImGui::TextWrapped("Off this session, the game's lighting in its place: %s.", RrMissingWhy().c_str());
@@ -206,7 +228,7 @@ void DrawSettings(effect_runtime*) {
     g_show_state.store(show_state, std::memory_order_relaxed);
     g_part.WriteIniInt(L"ShowState", show_state ? 1 : 0);
   }
-  ImGui::SetItemTooltip("Shows a compact Path tracing ON/OFF indicator in the top-left corner.");
+  ImGui::SetItemTooltip("Shows the lighting state and any fallback in the top-left corner.");
 }
 
 }  // namespace ff7rt::addon

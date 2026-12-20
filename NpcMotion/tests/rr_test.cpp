@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -58,12 +59,22 @@ void Check(bool ok, const std::string& what) {
   if (!ok) ++g_failures;
 }
 
-uint32_t Pack11_11_10Half() { return (14u << 6) | ((14u << 6) << 11) | ((14u << 5) << 22); }  // 0.5, 0.5, 0.5
+uint32_t Pack11_11_10Half() {
+  return (14u << 6) | ((14u << 6) << 11) | ((14u << 5) << 22);
+}  // 0.5, 0.5, 0.5
 
-float SrgbToLinear(float c) { return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f); }
-float LinearToSrgb(float c) { return c <= 0.0031308f ? c * 12.92f : 1.055f * std::pow(c, 1.0f / 2.4f) - 0.055f; }
-uint32_t Byte(float v) { return uint32_t(std::lround(std::clamp(v, 0.0f, 1.0f) * 255.0f)); }
-uint32_t Ten(float v) { return uint32_t(std::lround(std::clamp(v, 0.0f, 1.0f) * 1023.0f)); }
+float SrgbToLinear(float c) {
+  return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
+}
+float LinearToSrgb(float c) {
+  return c <= 0.0031308f ? c * 12.92f : 1.055f * std::pow(c, 1.0f / 2.4f) - 0.055f;
+}
+uint32_t Byte(float v) {
+  return uint32_t(std::lround(std::clamp(v, 0.0f, 1.0f) * 255.0f));
+}
+uint32_t Ten(float v) {
+  return uint32_t(std::lround(std::clamp(v, 0.0f, 1.0f) * 1023.0f));
+}
 
 // The test G-buffer: unlit rows at the top, a dielectric left half facing the camera, a tilted metal right half.
 struct Material {
@@ -261,7 +272,7 @@ int wmain(int argc, wchar_t** argv) {
   // One frame as the game has it: the base pass's binding, the G-buffer's transition to shader resources (on the GPU
   // before DLSS), the jitter, the evaluation the DLSS hook hands over. With `late_event`, the add-on hears of that
   // transition only after the evaluation, as the game's recording order sometimes has it.
-  bool readable = false;  // the G-buffer's state: shader resource or render target
+  bool readable = false;   // the G-buffer's state: shader resource or render target
   float jitter = 1.0f;     // the jitter's scale (0: none, for an input pattern fixed to the render's pixels)
   bool camera_now = true;  // the matrices read this frame (false: an earlier frame's, as in the game's black frames)
   auto frame = [&](int n, bool base_pass, bool late_event, int guide) {
@@ -279,7 +290,7 @@ int wmain(int argc, wchar_t** argv) {
     NVSDK_NGX_Parameter_SetF(params, NVSDK_NGX_Parameter_Jitter_Offset_X, jitter * 0.25f * float((n % 4) - 1.5f));
     NVSDK_NGX_Parameter_SetF(params, NVSDK_NGX_Parameter_Jitter_Offset_Y, jitter * 0.2f * float((n % 5) - 2));
     npcmotion::rr::SetGuideView(guide);
-    const bool ran = npcmotion::rr::Evaluate(g.list.Get(), params, 1.0f, &matrices, camera_now);
+    const bool ran = npcmotion::rr::Evaluate(g.list.Get(), params, 1.0f, &matrices, camera_now, 14.25f);
     if (base_pass && late_event)
       for (auto& r : gbuffer) npcmotion::rr::OnBarrier(r.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, kRead);
     g.Submit();
@@ -291,8 +302,8 @@ int wmain(int argc, wchar_t** argv) {
   static const char* const kProbeNames[3] = {"dielectric", "metal", "unlit"};
   for (int guide = 1; guide <= 4; ++guide) {
     const bool ran = frame(guide, true, guide == 1, guide);
-    Check(ran, std::string("frame ") + std::to_string(guide) + ": Ray Reconstruction ran (" + kGuides[guide] + " shown" +
-                   (guide == 1 ? ", the G-buffer's barrier event after the evaluation)" : ")"));
+    Check(ran, std::string("frame ") + std::to_string(guide) + ": Ray Reconstruction ran (" + kGuides[guide] +
+                   " shown" + (guide == 1 ? ", the G-buffer's barrier event after the evaluation)" : ")"));
     const std::vector<uint32_t> out = ReadBack(g, output.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     for (int p = 0; p < 3; ++p) {
       float got[3], want[3];
@@ -323,17 +334,19 @@ int wmain(int argc, wchar_t** argv) {
   }
   const double mean = sum / (3.0 * double((out.size() + 96) / 97));
   char line[160];
-  snprintf(line, sizeof(line), "plain Ray Reconstruction of a flat 0.5 input: mean %.4f, min %.4f, max %.4f, %zu not finite",
-           mean, lo, hi, bad);
+  snprintf(line, sizeof(line),
+           "plain Ray Reconstruction of a flat 0.5 input: mean %.4f, min %.4f, max %.4f, %zu not finite", mean, lo, hi,
+           bad);
   Check(bad == 0 && mean > 0.4 && mean < 0.6 && lo > 0.2 && hi < 0.9, line);
 
   // The world's history kept through a camera cut (RayReconstructionKeepView; RayTracing/docs/plan.md, "The
   // world's light kept through the menu"): view A's input a fine checkerboard of light (cells of 2 x 2 pixels, 0.4 and
   // 0.6) under noise stronger than it (each pixel's grey random a frame, +-50%; no jitter, as the pattern is fixed to
-  // the render's pixels): one frame cannot tell the pattern from the noise, a history of frames can. 40 frames of A, a cut (two frames of the game's reset) to view B 5 m away with a
-  // darker plain input for 20 frames, a cut back to A. The first frame after the run: the view kept, its history
-  // resumes (A's level, its pattern as resolved as before the cut); with RayReconstructionKeepView=0 the history starts
-  // at the run (the same level, the pattern as two frames resolve it).
+  // the render's pixels): one frame cannot tell the pattern from the noise, a history of frames can. 40 frames of A, a
+  // cut (two frames of the game's reset) to view B 5 m away with a darker plain input for 20 frames, a cut back to A.
+  // The first frame after the run: the view kept, its history resumes (A's level, its pattern as resolved as before the
+  // cut); with RayReconstructionKeepView=0 the history starts at the run (the same level, the pattern as two frames
+  // resolve it).
   {
     std::vector<uint32_t> noisy(size_t(kW) * kH);
     uint32_t seed = 12345;
@@ -440,13 +453,53 @@ int wmain(int argc, wchar_t** argv) {
               std::fabs(reset.mean - 0.5) <= 0.05 && kept.pattern >= 0.9 * kept_before.pattern &&
               kept_again.pattern >= 0.9 * kept_before.pattern && reset.pattern <= 0.7 * reset_before.pattern,
           said);
-    Check(second && resumed == 2 && in_place == 1,
-          std::string("the add-on said so: a second feature made ") + (second ? "yes" : "NO") +
-              ", the kept history resumed " + std::to_string(resumed) + " times (2 menus), a reset with the camera "
-              "unmoved (the run's first frame) started anew " + std::to_string(in_place) + " times (1)");
+    Check(second && resumed == 2 && in_place == 1, std::string("the add-on said so: a second feature made ") +
+                                                       (second ? "yes" : "NO") + ", the kept history resumed " +
+                                                       std::to_string(resumed) +
+                                                       " times (2 menus), a reset with the camera "
+                                                       "unmoved (the run's first frame) started anew " +
+                                                       std::to_string(in_place) + " times (1)");
     printf("  the second feature's video memory: %.0f MB (the process's use %.0f MB with one, %.0f MB with both)\n",
            after_mb - before_mb, before_mb, after_mb);
   }
+  // A malformed frame must go back to SR before writing guides or evaluating NGX. Check
+  // the reason too, so a missing base pass cannot make these tests pass by accident.
+  const auto rejected = [&](const char* reason, float exposure = 1.0f) {
+    const bool ran = npcmotion::rr::Evaluate(g.list.Get(), params, exposure, &matrices, true);
+    Check(!ran && npcmotion::rr::WhyNot().find(reason) != std::string::npos, std::string("rejects ") + reason);
+  };
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  matrices.world_to_view[1] = nan;
+  rejected("non-finite View");
+  matrices.world_to_view[1] = 0.0f;
+  matrices.view_to_clip[0] = 0.0f;
+  rejected("invalid View basis or projection");
+  matrices.view_to_clip[0] = kProjection[0];
+  matrices.world_to_view[4] = 0.5f;
+  rejected("invalid View basis or projection");
+  matrices.world_to_view[4] = 0.0f;
+  NVSDK_NGX_Parameter_SetI(params, NVSDK_NGX_Parameter_PerfQualityValue, NVSDK_NGX_PerfQuality_Value_UltraQuality);
+  rejected("unsupported Ray Reconstruction quality mode");
+  NVSDK_NGX_Parameter_SetI(params, NVSDK_NGX_Parameter_PerfQualityValue, NVSDK_NGX_PerfQuality_Value_MaxPerf);
+  rejected("invalid scene exposure", nan);
+  NVSDK_NGX_Parameter_SetUI(params, NVSDK_NGX_Parameter_DLSS_Input_MV_SubrectBase_X, 0xffffffffu);
+  rejected("subrect is outside");
+  NVSDK_NGX_Parameter_SetUI(params, NVSDK_NGX_Parameter_DLSS_Input_MV_SubrectBase_X, 0);
+  NVSDK_NGX_Parameter_SetUI(params, NVSDK_NGX_Parameter_DLSS_Render_Subrect_Dimensions_Width, kW + 1);
+  rejected("render extent exceeds");
+  NVSDK_NGX_Parameter_SetUI(params, NVSDK_NGX_Parameter_DLSS_Render_Subrect_Dimensions_Width, kW);
+  NVSDK_NGX_Parameter_SetF(params, NVSDK_NGX_Parameter_MV_Scale_Y, 0.0f);
+  rejected("invalid motion scale");
+  NVSDK_NGX_Parameter_SetF(params, NVSDK_NGX_Parameter_MV_Scale_Y, float(kH));
+  int original_flags = 0;
+  params->Get(NVSDK_NGX_Parameter_DLSS_Feature_Create_Flags, &original_flags);
+  NVSDK_NGX_Parameter_SetI(params, NVSDK_NGX_Parameter_DLSS_Feature_Create_Flags,
+                           original_flags | NVSDK_NGX_DLSS_Feature_Flags_MVJittered);
+  rejected("expected HDR");
+  NVSDK_NGX_Parameter_SetI(params, NVSDK_NGX_Parameter_DLSS_Feature_Create_Flags, original_flags);
+  NVSDK_NGX_Parameter_SetF(params, NVSDK_NGX_Parameter_FrameTimeDeltaInMsec, 0.0f);
+  Check(frame(19, true, false, 0), "a valid frame after invalid inputs runs again");
+  NVSDK_NGX_Parameter_SetF(params, NVSDK_NGX_Parameter_FrameTimeDeltaInMsec, 16.7f);
   printf("Ray Reconstruction status: %s\n", npcmotion::rr::Status().c_str());
 
   npcmotion::rr::Shutdown();

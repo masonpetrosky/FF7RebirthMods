@@ -74,7 +74,7 @@ void TraceMarker(const char* what);
 // `camera_now`, whether `matrices` were read this frame (at a character draw before the evaluation) or are an earlier
 // frame's: a camera cut's decision waits for a camera read that frame (g_views).
 bool Evaluate(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* game, float pre_exposure, const Matrices* matrices,
-              bool camera_now = true);
+              bool camera_now = true, float measured_frame_ms = 0.0f);
 // The game created its super resolution feature (again): Ray Reconstruction follows its sizes at the next evaluation.
 void OnGameCreate();
 

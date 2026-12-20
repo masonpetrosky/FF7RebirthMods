@@ -1,12 +1,12 @@
 """The game started and closed for a test session: game.py start [--title] [--plain] [--save FILE] [--world-timeout S]
-                                                                  [--settle S] [--launch-timeout S]
+                                                                  [--settle S] [--launch-timeout S] [--load-row N]
                                                    game.py close [--force] [--put-back]
                                                    game.py status
 
 start   refuses when the game already runs (it may be the user's own play: left alone). Starts it through Steam,
         waits for the ray tracing's device line in ReShade.log, then from the title screen loads the newest save
         (Enter three times, four seconds apart: the title's prompt, Continue, its confirmation) and waits for the
-        world (the ray tracing's lamp line with local lights drawn). --title stops at the title screen. The request's
+        world. --load-row uses Load Game instead (1 = newest, -1 = oldest). --title stops at the title screen. The request's
         time and the game's process go to build/game_session.json: close closes only a game this script started.
         Steam can take minutes over a launch (2026-12-09: an update of its shared redistributables ran an install
         script for two, two starts gave up after one and the game came up after both, with nobody to close it): while
@@ -73,12 +73,13 @@ STEAM_URL = "steam://rungameid/2909400"
 DEVICE_LINE = "Ray Tracing: Device"
 PLAIN_DEVICE_LINE = "Redirecting D3D12CreateDevice"  # ReShade's own, 3 s before the ray tracing's
 # The ray tracing off for the session (Ray Reconstruction cannot run, known at its load): no line of its follows.
-SESSION_OFF_LINE = "Path tracing stays off this session"
+SESSION_OFF_LINE = "tracing stays off this session"
 # With Capture=0 the manager never starts, even when the ray tracing part and Ray Reconstruction load.
 CAPTURE_OFF_LINE = re.compile(r"Ray Tracing: Loaded, built from commit .*; capture off, survey every ")
-# The world's first lamps, or (ours waiting for Ray Reconstruction, so no line of their passes) the line that says so.
+# The lighting-only profile never needs the experimental probes' lamp survey.
 WORLD_LINE = re.compile(
-    r"Lamps \((?:at the probes' hits|logged only)\): local light draws [1-9]|Path tracing waits for Ray Reconstruction"
+    r"Lamps \((?:at the probes' hits|logged only)\): local light draws [1-9]|(?:Ray|Path) tracing waits for Ray Reconstruction"
+    r"|(?:Sun shadows ours: sun draws \d+|AO ours \([^\n]+?readers after them \d+), our passes [1-9]"
 )
 # Steam's console log: a launch is the lines of one ActionID, from its first task to "Completed"; the processes it
 # made are named after them (the launcher's, then the game's own a second or two later).
@@ -280,16 +281,22 @@ def keep_saves():
 
 def bring_save(path):
     """start --save: a test place's save (build/test_saves) into the first free slot from 28, after keep_saves, so close
-    takes it out again; the title's Continue loads it while it is the newest save. Its slot's name, or None."""
+    takes it out again. The game sorts by the time inside the save. Use --load-row for an older fixture."""
     saves = save_files()
     if not saves:
         return None
     folder = os.path.dirname(next(iter(saves)))
     for slot in range(28, 100):
         target = os.path.join(folder, f"ff7rebirth{slot:03d}.sav")
-        if not os.path.exists(target):
-            shutil.copy2(path, target)
-            return os.path.basename(target)
+        # Reserve the slot exclusively, even if cloud sync writes it between enumeration and copy.
+        with open(path, "rb") as src:
+            try:
+                dest = open(target, "xb")
+            except FileExistsError:
+                continue
+            with dest:
+                shutil.copyfileobj(src, dest)
+        return os.path.basename(target)
     return None
 
 
@@ -392,6 +399,19 @@ def wait_for(started, found, timeout, what):
     return False
 
 
+def title_inputs(row):
+    """Key, extended, seconds to wait. The load list starts at the newest save and wraps on Up."""
+    enter = (0x0D, False, 4.0)
+    if row is None:
+        return [enter] * 3
+    if not row:
+        raise ValueError("Rows count from 1 or -1")
+    down = (0x28, True, 0.4)
+    up = (0x26, True, 0.4)
+    select = [down] * (row - 1) if row > 0 else [up] * -row
+    return [enter, down, enter, *select, enter]
+
+
 def start(args):
     if game_running():
         print(
@@ -438,12 +458,13 @@ def start(args):
     time.sleep(19.0 if args.plain else 16.0)  # the logos, to the title's prompt
     if not bring_game_to_front():
         print(f"{now()} the game did not come in front", flush=True)
-    for press in range(3):
-        if not tap(0x0D, False, 30):
-            print(f"{now()} Enter {press + 1} not sent: the game was not in front", flush=True)
+    for press, (vk, extended, delay) in enumerate(title_inputs(args.load_row), 1):
+        key = {0x0D: "Enter", 0x26: "Up", 0x28: "Down"}[vk]
+        if not tap(vk, extended, 30):
+            print(f"{now()} {key} {press} not sent: the game was not in front", flush=True)
             return 1
-        print(f"{now()} Enter {press + 1}", flush=True)
-        time.sleep(4.0)
+        print(f"{now()} {key} {press}", flush=True)
+        time.sleep(delay)
     if args.plain or CAPTURE_OFF_LINE.search(log_since(started)):
         time.sleep(12.0)
         print(f"{now()} in the world by the clock (no line of the ray tracing's to say so)", flush=True)
@@ -531,7 +552,8 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     start_parser = commands.add_parser("start")
     start_parser.add_argument("--title", action="store_true", help="stop at the title screen")
-    start_parser.add_argument("--save", help="a test place's save into a free slot for the session (Continue loads it)")
+    start_parser.add_argument("--save", help="a test save in a free slot for the session. Use --load-row if older.")
+    start_parser.add_argument("--load-row", type=int, help="Load Game list position (1 newest, -1 oldest), not slot ID")
     start_parser.add_argument("--plain", action="store_true", help="the game without our add-on: no line of ours")
     start_parser.add_argument("--world-timeout", type=float, default=240.0)
     start_parser.add_argument("--settle", type=float, default=0.0, help="seconds in the world before returning")
@@ -541,6 +563,8 @@ def main():
     close_parser.add_argument("--put-back", action="store_true", help="the saves too when the game already ended")
     commands.add_parser("status")
     args = parser.parse_args()
+    if args.command == "start" and args.load_row is not None and (args.title or not 1 <= abs(args.load_row) <= 100):
+        parser.error("--load-row needs a nonzero row in -100..100 and cannot be combined with --title")
     sys.exit({"start": start, "close": close, "status": status}[args.command](args))
 
 

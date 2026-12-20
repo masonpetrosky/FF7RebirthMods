@@ -40,7 +40,9 @@ try {
       $p = $line.Substring(3).Trim()
       if ($p -match ' -> (.+)$') { $p = $Matches[1] }
       $p = $p.Trim('"')
-      if (Test-Path $p) { $p }
+      # Use the same exclusions as a full run. Never reformat third-party SDK headers.
+      if ($p -match '(^|[\\/])(build|third_party|captures|gamedata|dist|\.venv)[\\/]') { continue }
+      if (Test-Path -LiteralPath $p) { $p }
     })
     if ($Paths.Count -eq 0) {
       Write-Host 'No modified or untracked files to lint.' -ForegroundColor Green

@@ -73,6 +73,16 @@ SLOW_DONE = [
 
 
 def test_world_clock():
+    enter = (13, False, 4.0)
+    up = (38, True, 0.4)
+    down = (40, True, 0.4)
+    assert game.title_inputs(None) == [enter] * 3
+    assert game.title_inputs(-1) == [enter, down, enter, up, enter]
+    assert game.title_inputs(2) == [enter, down, enter, down, enter]
+    assert game.WORLD_LINE.search("Sun shadows ours: sun draws 214, our passes 214, skipped 0")
+    assert not game.WORLD_LINE.search("Sun shadows ours: sun draws 214, our passes 0, skipped 214")
+    assert game.WORLD_LINE.search("AO ours (1 ray): the game's resolves 19, first readers after them 19, our passes 19")
+    assert game.WORLD_LINE.search("Ray tracing waits for Ray Reconstruction")
     loaded = "FF7 Rebirth Ray Tracing: Loaded, built from commit abc1234; sun shadows on; capture "
     assert game.CAPTURE_OFF_LINE.search(loaded + "off, survey every 5 frames")
     assert not game.CAPTURE_OFF_LINE.search(loaded + "on, survey every 5 frames")
@@ -481,7 +491,11 @@ def test_saves(root):
     place = os.path.join(root, "place.sav")
     with open(place, "wb") as out:
         out.write(b"a test place")
+    os.utime(place, (1000000000, 1000000000))
+    os.utime(os.path.join(folder, "ff7rebirth001.sav"), (1500000000, 1500000000))
     assert game.bring_save(place) == "ff7rebirth028.sav"  # start --save, after keep_saves
+    assert os.path.getmtime(os.path.join(folder, "ff7rebirth028.sav")) > 1500000000
+    assert os.path.getmtime(place) == 1000000000
     game.write_marker({"asked": [1.0], "saves": saves})
     write("ff7rebirth000.sav", b"the session's autosave")
     write("ff7rebirth002.sav", b"a slot the session made")
@@ -522,6 +536,7 @@ def test_place(root):
         assert check_place.healthy(control, 0, True)
         assert not check_place.healthy(control.replace("read 300", "read 0"), 0, True)
         assert not check_place.healthy(control + "Path tracing: ON", 0, True)
+        assert not check_place.healthy(control + "Ray tracing: ON", 0, True)
         assert not check_place.healthy(report, 0, True)
         group = "356869a438b3cbf8"
         match = (

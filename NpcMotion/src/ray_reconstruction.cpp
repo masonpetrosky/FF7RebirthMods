@@ -77,6 +77,15 @@ void NVSDK_CONV NVSDK_NGX_Parameter_SetD3d12Resource(NVSDK_NGX_Parameter* p, con
 void NVSDK_CONV NVSDK_NGX_Parameter_SetVoidPointer(NVSDK_NGX_Parameter* p, const char* name, void* value) {
   p->Set(name, value);
 }
+NVSDK_NGX_Result NVSDK_CONV NVSDK_NGX_Parameter_GetF(NVSDK_NGX_Parameter* p, const char* name, float* value) {
+  return p->Get(name, value);
+}
+NVSDK_NGX_Result NVSDK_CONV NVSDK_NGX_Parameter_GetUI(NVSDK_NGX_Parameter* p, const char* name, unsigned int* value) {
+  return p->Get(name, value);
+}
+NVSDK_NGX_Result NVSDK_CONV NVSDK_NGX_Parameter_GetVoidPointer(NVSDK_NGX_Parameter* p, const char* name, void** value) {
+  return p->Get(name, value);
+}
 NVSDK_NGX_Result NVSDK_CONV NVSDK_NGX_Parameter_GetI(NVSDK_NGX_Parameter* p, const char* name, int* value) {
   return p->Get(name, value);
 }
@@ -363,7 +372,8 @@ FeatureKey g_failed_key;  // a creation that failed: not tried again until the g
 bool g_failed = false;
 bool g_reset_next = true;
 uint64_t g_evaluations = 0;  // calls handed here
-uint64_t g_ran = 0;          // Ray Reconstruction evaluations
+uint64_t g_timed_by_present = 0;
+uint64_t g_ran = 0;  // Ray Reconstruction evaluations
 uint64_t g_fallbacks = 0;
 uint64_t g_used_generation = 0;
 std::string g_status = "off";
@@ -517,6 +527,9 @@ void DropViews() {
 bool SameCamera(const Matrices& a, const Matrices& b, float* entries, float* translation) {
   *entries = *translation = 0;
   for (int i = 0; i < 16; ++i) {
+    if (!std::isfinite(a.world_to_view[i]) || !std::isfinite(b.world_to_view[i]) || !std::isfinite(a.view_to_clip[i]) ||
+        !std::isfinite(b.view_to_clip[i]))
+      return false;
     const float d = std::fabs(a.world_to_view[i] - b.world_to_view[i]);
     if (i >= 12 && i < 15) *translation = std::max(*translation, d);
     else *entries = std::max(*entries, d);
@@ -536,6 +549,53 @@ void SetPresetHints(uint32_t preset) {
     NVSDK_NGX_Parameter_SetUI(g_params, hint, preset);
 }
 
+// The guide shader divides by the two projection scales and transforms world
+// normals with the view basis. Reject a zeroed or unrelated constant buffer even
+// when every number is finite. Allow off-centre perspective and reverse-Z far planes.
+bool ValidView(const Matrices& m) {
+  const float* v = m.world_to_view;
+  const float* p = m.view_to_clip;
+  if (p[0] <= 0.0f || p[5] <= 0.0f || p[14] <= 0.0f || std::fabs(p[11] - 1.0f) > 1e-3f || std::fabs(p[15]) > 1e-3f ||
+      std::fabs(v[15] - 1.0f) > 1e-3f)
+    return false;
+  for (int r = 0; r < 3; ++r) {
+    if (std::fabs(v[r * 4 + 3]) > 1e-3f) return false;
+    for (int c = r; c < 3; ++c) {
+      float dot = 0.0f;
+      for (int k = 0; k < 3; ++k) dot += v[r * 4 + k] * v[c * 4 + k];
+      if (!(std::fabs(dot - (r == c ? 1.0f : 0.0f)) <= 0.005f)) return false;
+    }
+  }
+  return true;
+}
+
+// NVIDIA's RR guide sections 3.2 and 5.5. Query the denoiser's own callback on
+// a fresh capability block. It writes its parameters, so never use the game's block
+// or our evaluation block. Unreal owns the active view and may round its dimensions.
+void CheckOptimalSize(const FeatureKey& key) {
+  NVSDK_NGX_Parameter* caps = nullptr;
+  NVSDK_NGX_Result result = g_ngx.capabilities(&caps);
+  unsigned w = 0, h = 0, max_w = 0, max_h = 0, min_w = 0, min_h = 0;
+  float sharpness = 0.0f;
+  if (NVSDK_NGX_SUCCEED(result) && caps) {
+    result = NGX_DLSSD_GET_OPTIMAL_SETTINGS(caps, key.out_width, key.out_height,
+                                            static_cast<NVSDK_NGX_PerfQuality_Value>(key.quality), &w, &h, &max_w,
+                                            &max_h, &min_w, &min_h, &sharpness);
+    g_ngx.destroy(caps);
+  }
+  if (NVSDK_NGX_FAILED(result) || w == 0 || h == 0) {
+    Log(1, "Ray Reconstruction: no recommended render size from NGX (" + Hex(result) +
+               "). Using the game's validated fixed view.");
+    return;
+  }
+  const bool matches = w == key.width && h == key.height;
+  char line[192];
+  snprintf(line, sizeof(line),
+           "Ray Reconstruction: NGX recommends %ux%u for mode %d at %ux%u. The fixed view is %ux%u.", w, h, key.quality,
+           key.out_width, key.out_height, key.width, key.height);
+  Log(matches ? 0 : 1, line);
+}
+
 bool EnsureFeature(ID3D12GraphicsCommandList* list, const FeatureKey& key) {
   const bool recreated = g_game_recreated.exchange(false);
   View& view = g_views[g_view];
@@ -544,6 +604,7 @@ bool EnsureFeature(ID3D12GraphicsCommandList* list, const FeatureKey& key) {
   if (recreated || !(key == g_key)) DropViews();  // both made for the old values
   NVSDK_NGX_Handle*& feature = g_views[g_view].feature;
   const bool second = g_views[1 - g_view].feature != nullptr;
+  if (!second) CheckOptimalSize(key);
   // The model by name for every mode (rr_preset.hpp): F, "Default model RR2", the newest in NVIDIA's SDK 310.9.16
   // (2026-10-16), on RTX 40 and newer; D, DLSS 4's, on RTX 20 and 30, which run F's FP8 network slowly; or the ini's.
   // By name, so a library whose default is an older model (the game's own 310.3.0 defaults to D) cannot choose; never
@@ -565,9 +626,7 @@ bool EnsureFeature(ID3D12GraphicsCommandList* list, const FeatureKey& key) {
   create.InTargetWidth = key.out_width;
   create.InTargetHeight = key.out_height;
   create.InPerfQualityValue = static_cast<NVSDK_NGX_PerfQuality_Value>(key.quality);
-  // The game's flags (IsHDR, MVLowRes, DepthInverted, AutoExposure): Ray Reconstruction has no auto-exposure and
-  // takes the pre-exposure instead.
-  create.InFeatureCreateFlags = key.flags & ~static_cast<int>(NVSDK_NGX_DLSS_Feature_Flags_AutoExposure);
+  create.InFeatureCreateFlags = key.flags;
   create.InEnableOutputSubrects = key.output_subrects != 0;
   NVSDK_NGX_Result result = NGX_D3D12_CREATE_DLSSD_EXT(list, 1, 1, &feature, g_params, &create);
   bool made = NVSDK_NGX_SUCCEED(result) && feature != nullptr;
@@ -968,7 +1027,7 @@ void OnBarrier(const void* resource, uint32_t old_state, uint32_t new_state) {
 }
 
 bool Evaluate(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* game, float pre_exposure, const Matrices* matrices,
-              bool camera_now) {
+              bool camera_now, float measured_frame_ms) {
   if (!g_wanted) return false;
   std::lock_guard lock(g_mutex);
   ++g_evaluations;
@@ -984,6 +1043,13 @@ bool Evaluate(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* game, float 
     g_unavailable = true;
     Log(2, "Ray Reconstruction " + g_status + "; the game's DLSS keeps running.");
     return false;
+  }
+  if (list == nullptr || game == nullptr) return Fallback("no command list or NGX parameters");
+  if (matrices != nullptr) {
+    for (int i = 0; i < 16; ++i)
+      if (!std::isfinite(matrices->world_to_view[i]) || !std::isfinite(matrices->view_to_clip[i]))
+        return Fallback("non-finite View matrices");
+    if (!ValidView(*matrices)) return Fallback("invalid View basis or projection");
   }
   const bool game_reset = GetI(game, NVSDK_NGX_Parameter_Reset) != 0;
   // A camera cut, a run of the game's resets (g_views): as it starts, the view with the longer history kept and the
@@ -1083,9 +1149,53 @@ bool Evaluate(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* game, float 
   key.output_subrects = GetI(game, NVSDK_NGX_Parameter_DLSS_Enable_Output_Subrects);
   if (key.width == 0 || key.height == 0 || key.out_width == 0 || key.out_height == 0 || key.quality < 0)
     return Fallback("the game's creation values are not readable");
-  if (!EnsureFeature(list, key)) return Fallback("no Ray Reconstruction feature");
-
+  if (key.quality == NVSDK_NGX_PerfQuality_Value_UltraQuality || key.quality > NVSDK_NGX_PerfQuality_Value_DLAA)
+    return Fallback("unsupported Ray Reconstruction quality mode");
+  constexpr int expected = NVSDK_NGX_DLSS_Feature_Flags_IsHDR | NVSDK_NGX_DLSS_Feature_Flags_MVLowRes |
+                           NVSDK_NGX_DLSS_Feature_Flags_DepthInverted;
+  if ((key.flags & expected) != expected || (key.flags & NVSDK_NGX_DLSS_Feature_Flags_MVJittered) != 0)
+    return Fallback("expected HDR, unjittered render-size motion vectors and reverse Z");
+  // Keep only options understood by RR. Auto-exposure and sharpening belong to SR.
+  key.flags &= expected | NVSDK_NGX_DLSS_Feature_Flags_AlphaUpscaling;
+  // The SR creation is a maximum allocation. RR requires a fixed input size. Key the feature by
+  // the active view, including Unreal's rounding, and never give it a subrect outside the inputs.
+  if (width > key.width || height > key.height || width > key.out_width || height > key.out_height)
+    return Fallback("render extent exceeds the game's DLSS allocation");
+  key.width = width;
+  key.height = height;
   const D3D12_RESOURCE_DESC color_desc = color->GetDesc();
+  NVSDK_NGX_D3D12_DLSSD_Eval_Params eval = {};
+  eval.InDepthSubrectBase = {GetU(game, NVSDK_NGX_Parameter_DLSS_Input_Depth_Subrect_Base_X),
+                             GetU(game, NVSDK_NGX_Parameter_DLSS_Input_Depth_Subrect_Base_Y)};
+  eval.InMVSubrectBase = {GetU(game, NVSDK_NGX_Parameter_DLSS_Input_MV_SubrectBase_X),
+                          GetU(game, NVSDK_NGX_Parameter_DLSS_Input_MV_SubrectBase_Y)};
+  eval.InOutputSubrectBase = {GetU(game, NVSDK_NGX_Parameter_DLSS_Output_Subrect_Base_X),
+                              GetU(game, NVSDK_NGX_Parameter_DLSS_Output_Subrect_Base_Y)};
+  const auto fits = [](const D3D12_RESOURCE_DESC& desc, uint32_t w, uint32_t h, uint32_t x, uint32_t y) {
+    return desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && desc.SampleDesc.Count == 1 && w <= desc.Width &&
+           h <= desc.Height && x <= desc.Width - w && y <= desc.Height - h;
+  };
+  if (!fits(color_desc, width, height, 0, 0) ||
+      !fits(depth->GetDesc(), width, height, eval.InDepthSubrectBase.X, eval.InDepthSubrectBase.Y) ||
+      !fits(motion->GetDesc(), width, height, eval.InMVSubrectBase.X, eval.InMVSubrectBase.Y) ||
+      !fits(output->GetDesc(), key.out_width, key.out_height, eval.InOutputSubrectBase.X, eval.InOutputSubrectBase.Y))
+    return Fallback("the game's DLSS subrect is outside a texture");
+  eval.InJitterOffsetX = GetF(game, NVSDK_NGX_Parameter_Jitter_Offset_X, 0.0f);
+  eval.InJitterOffsetY = GetF(game, NVSDK_NGX_Parameter_Jitter_Offset_Y, 0.0f);
+  eval.InMVScaleX = GetF(game, NVSDK_NGX_Parameter_MV_Scale_X, 1.0f);
+  eval.InMVScaleY = GetF(game, NVSDK_NGX_Parameter_MV_Scale_Y, 1.0f);
+  eval.InPreExposure = pre_exposure;
+  eval.InExposureScale = 1.0f;  // RR takes pre-exposure only. Do not forward the SR exposure control.
+  // Some builds leave this optional input at zero. NGX uses the time to turn velocity into speed.
+  const float game_ms = GetF(game, NVSDK_NGX_Parameter_FrameTimeDeltaInMsec, 0.0f);
+  eval.InFrameTimeDeltaInMsec = game_ms == 0.0f ? measured_frame_ms : game_ms;
+  if (!std::isfinite(eval.InMVScaleX) || !std::isfinite(eval.InMVScaleY) || eval.InMVScaleX == 0.0f ||
+      eval.InMVScaleY == 0.0f || !(std::fabs(eval.InJitterOffsetX) <= 1.0f && std::fabs(eval.InJitterOffsetY) <= 1.0f))
+    return Fallback("invalid motion scale or pixel jitter");
+  if (!std::isfinite(pre_exposure) || pre_exposure <= 0.0f || !std::isfinite(eval.InFrameTimeDeltaInMsec) ||
+      eval.InFrameTimeDeltaInMsec < 0.0f)
+    return Fallback("invalid scene exposure or frame time");
+  if (!EnsureFeature(list, key)) return Fallback("no Ray Reconstruction feature");
   uint32_t set = 0;
   std::string why;
   if (!RunGuides(list, output, static_cast<uint32_t>(color_desc.Width), color_desc.Height, width, height, *matrices,
@@ -1095,7 +1205,6 @@ bool Evaluate(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* game, float 
   float world_to_view[16], view_to_clip[16];
   memcpy(world_to_view, matrices->world_to_view, sizeof(world_to_view));
   memcpy(view_to_clip, matrices->view_to_clip, sizeof(view_to_clip));
-  NVSDK_NGX_D3D12_DLSSD_Eval_Params eval = {};
   eval.pInDiffuseAlbedo = g_pass.textures[0].Get();
   eval.pInSpecularAlbedo = g_pass.textures[1].Get();
   eval.pInNormals = g_pass.textures[2].Get();  // the roughness in .w (NVSDK_NGX_DLSS_Roughness_Mode_Packed)
@@ -1103,8 +1212,6 @@ bool Evaluate(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* game, float 
   eval.pInOutput = output;
   eval.pInDepth = depth;
   eval.pInMotionVectors = motion;
-  eval.InJitterOffsetX = GetF(game, NVSDK_NGX_Parameter_Jitter_Offset_X, 0.0f);
-  eval.InJitterOffsetY = GetF(game, NVSDK_NGX_Parameter_Jitter_Offset_Y, 0.0f);
   eval.InRenderSubrectDimensions = {width, height};
   View& view = g_views[g_view];
   eval.InReset = (game_reset || g_reset_next || view.reset) ? 1 : 0;
@@ -1119,19 +1226,8 @@ bool Evaluate(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* game, float 
       run = 0;
     }
   }
-  eval.InMVScaleX = GetF(game, NVSDK_NGX_Parameter_MV_Scale_X, 1.0f);
-  eval.InMVScaleY = GetF(game, NVSDK_NGX_Parameter_MV_Scale_Y, 1.0f);
-  eval.InDepthSubrectBase = {GetU(game, NVSDK_NGX_Parameter_DLSS_Input_Depth_Subrect_Base_X),
-                             GetU(game, NVSDK_NGX_Parameter_DLSS_Input_Depth_Subrect_Base_Y)};
-  eval.InMVSubrectBase = {GetU(game, NVSDK_NGX_Parameter_DLSS_Input_MV_SubrectBase_X),
-                          GetU(game, NVSDK_NGX_Parameter_DLSS_Input_MV_SubrectBase_Y)};
-  eval.InOutputSubrectBase = {GetU(game, NVSDK_NGX_Parameter_DLSS_Output_Subrect_Base_X),
-                              GetU(game, NVSDK_NGX_Parameter_DLSS_Output_Subrect_Base_Y)};
   eval.pInWorldToViewMatrix = world_to_view;
   eval.pInViewToClipMatrix = view_to_clip;
-  eval.InPreExposure = pre_exposure > 0.0f ? pre_exposure : 1.0f;
-  eval.InExposureScale = GetF(game, NVSDK_NGX_Parameter_DLSS_Exposure_Scale, 1.0f);
-  eval.InFrameTimeDeltaInMsec = GetF(game, NVSDK_NGX_Parameter_FrameTimeDeltaInMsec, 0.0f);
   // The specular hit distance from our ray tracing's reflections, with the matrices above (NVIDIA's guide, 3.4.9).
   ID3D12Resource* const hit_distance =
       g_test_hit_distance_used.load() ? g_test_hit_distance.load() : RayTracingHitDistance();
@@ -1199,10 +1295,24 @@ bool Evaluate(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* game, float 
   const int guide = g_guide_view;
   if (guide != 0) ShowGuide(list, output, set, width, height, guide, color, before, subsurface);
   if (g_ran++ == 0) {
-    char line[200];
-    snprintf(line, sizeof(line), "Ray Reconstruction: first evaluation, render %ux%u in %llux%u, pre-exposure %g",
-             width, height, static_cast<unsigned long long>(color_desc.Width), color_desc.Height, eval.InPreExposure);
+    char line[280];
+    snprintf(line, sizeof(line),
+             "Ray Reconstruction: first evaluation, render %ux%u in %llux%u, pre-exposure %g, exposure scale %g, "
+             "motion scale (%g, %g), jitter (%g, %g) px, frame %g ms",
+             width, height, static_cast<unsigned long long>(color_desc.Width), color_desc.Height, eval.InPreExposure,
+             eval.InExposureScale, eval.InMVScaleX, eval.InMVScaleY, eval.InJitterOffsetX, eval.InJitterOffsetY,
+             eval.InFrameTimeDeltaInMsec);
     Log(0, line);
+  }
+  if (game_ms == 0.0f && measured_frame_ms > 0.0f) ++g_timed_by_present;
+  if (g_ran == 180 || g_ran % 1800 == 0) {
+    char timing[220];
+    snprintf(timing, sizeof(timing),
+             "Ray Reconstruction: %llu of %llu evaluations used measured frame time. Latest %.3f ms, %ux%u, "
+             "pre-exposure %g, motion scale (%g, %g).",
+             static_cast<unsigned long long>(g_timed_by_present), static_cast<unsigned long long>(g_ran),
+             eval.InFrameTimeDeltaInMsec, width, height, eval.InPreExposure, eval.InMVScaleX, eval.InMVScaleY);
+    Log(0, timing);
   }
   g_reset_next = false;
   view.reset = false;
