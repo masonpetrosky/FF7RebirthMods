@@ -494,6 +494,9 @@ inline ff7rt::frame_capture::Recorder g_frame_capture;
 inline bool RrForm(uint32_t effect) {
   return (g_rr_effects & effect) != 0 && g_rr_form.load(std::memory_order_relaxed);
 }
+inline uint32_t AoRayCount() {
+  return RrForm(kRrAo) ? g_rr_ao_rays.load(std::memory_order_relaxed) : g_ao_rays;
+}
 
 // Whether ours replace the game's reflections now (when our ambient light is on): not before a composite clone with the
 // specular path is made (no composite would take what the rays bring).

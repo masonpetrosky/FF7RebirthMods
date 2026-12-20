@@ -785,7 +785,7 @@ void AtAoReader(command_list* cmd_list, CommandListData& data, bool dispatch) {
   in.kind = ff7rt::screen::Kind::kAo;
   in.target = data.ao;
   in.target_state = data.ao_state;
-  in.ao_rays = RrForm(kRrAo) ? g_rr_ao_rays.load(std::memory_order_relaxed) : g_ao_rays;
+  in.ao_rays = AoRayCount();
   in.ao_radius = g_ao_radius.load(std::memory_order_relaxed);
   if (ProbesLight()) {  // the probes hold the larger enclosures: the AO the occlusion finer than they are at each point
     in.ao_probe_spacing_factor = g_probes_ao_spacing;

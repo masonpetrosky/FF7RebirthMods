@@ -1450,7 +1450,7 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
                !g_screen_ready ? "not available"
                : AoOn()        ? "ours"
                                : "the game's",
-               RrForm(kRrAo) ? g_rr_ao_rays.load(std::memory_order_relaxed) : g_ao_rays,
+               AoRayCount(),
                ao_radius_now.c_str(),  // as the AO's pass takes it (addon_passes.cpp)
                g_ao_strength.load(std::memory_order_relaxed), g_ao_power,
                static_cast<unsigned long long>(resolves - last_resolves),
@@ -1970,8 +1970,9 @@ void Initialize() {
              g_sun_enabled ? "on" : "off", g_sun_key, g_local_enabled ? "on" : "off", g_local_key,
              g_local_unshadowed ? "on" : "off", g_local_clearance, g_local_unshadowed_clearance,
              g_face_shadows ? "yes" : "as the game", g_face_shadows_key, g_normal_bias, g_normal_scale, g_light_bias,
-             g_hair_bias, g_ao_enabled ? "on" : "off", g_ao_key, g_ao_rays, g_ao_radius.load(std::memory_order_relaxed),
-             g_ao_normal_bias, g_ao_normal_scale, g_ao_strength.load(std::memory_order_relaxed), g_ao_power);
+             g_hair_bias, g_ao_enabled ? "on" : "off", g_ao_key, AoRayCount(),
+             g_ao_radius.load(std::memory_order_relaxed), g_ao_normal_bias, g_ao_normal_scale,
+             g_ao_strength.load(std::memory_order_relaxed), g_ao_power);
     const std::string ambient =
         !g_gi_enabled
             ? "ambient light off"
