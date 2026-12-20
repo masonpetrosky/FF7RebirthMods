@@ -31,5 +31,5 @@ is available under the [MIT license](../LICENSE) with [third-party terms](../Com
 The Nexus ZIP uses the combined target and a [different preset from the default packaging script](../Combined).
 
 `.\build.ps1` builds the add-on and its offline tests into `build\`. It needs Visual Studio 2022 or newer with the C++
-x64 tools, and the DirectX Shader Compiler v1.9.2609 release, whose `bin\x64` the CMake cache entry `DXC_DIR` names.
+x64 tools, and the DirectX Shader Compiler v1.10.2611 release, whose `bin\x64` the CMake cache entry `DXC_DIR` names.
 The tests run on dumps of RenderDoc captures of the game, which are not in the repository.

@@ -29,7 +29,7 @@ else()
   find_program(FXC fxc REQUIRED)
   get_filename_component(NPCMOTION_DXC_DIR ${FXC} DIRECTORY)
 endif()
-find_program(DXC dxc HINTS ${NPCMOTION_DXC_DIR} NO_DEFAULT_PATH NO_CACHE REQUIRED)
+find_program(NPCMOTION_DXC dxc HINTS ${NPCMOTION_DXC_DIR} NO_DEFAULT_PATH NO_CACHE REQUIRED)
 set(SHADER_DIR ${CMAKE_CURRENT_BINARY_DIR}/shaders)
 set(SHADER_HEADERS)
 function(shader symbol file profile entry)
@@ -37,8 +37,8 @@ function(shader symbol file profile entry)
   add_custom_command(
     OUTPUT ${header}
     COMMAND ${CMAKE_COMMAND} -E make_directory ${SHADER_DIR}
-    COMMAND ${DXC} -nologo -T ${profile} -E ${entry} -O3 -HV 2021 -Vn ${symbol} -Fh ${header} ${CMAKE_CURRENT_SOURCE_DIR}/src/${file}
-    DEPENDS src/${file}
+    COMMAND ${NPCMOTION_DXC} -nologo -T ${profile} -E ${entry} -O3 -HV 2021 -Vn ${symbol} -Fh ${header} ${CMAKE_CURRENT_SOURCE_DIR}/src/${file}
+    DEPENDS src/${file} ${NPCMOTION_DXC} "${NPCMOTION_DXC_DIR}/dxcompiler.dll"
     VERBATIM)
   set(SHADER_HEADERS ${SHADER_HEADERS} ${header} PARENT_SCOPE)
 endfunction()

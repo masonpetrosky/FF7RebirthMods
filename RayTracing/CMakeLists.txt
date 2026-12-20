@@ -9,7 +9,7 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 add_compile_definitions(UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
 add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/W4;/permissive-;/utf-8>")
 
-# Our compute shaders, compiled to DXIL headers with the DirectX Shader Compiler release our add-ons ship (v1.9.2609,
+# Our compute shaders, compiled to DXIL headers with the DirectX Shader Compiler release our add-ons ship (v1.10.2611,
 # the latest; its dxil.dll next to it signs them): FF7RebirthMods' third_party/dxc/release when tools/fetch_dxc.ps1 has
 # put it there (CI), else the shared copy in Documents\Tools\DXC, unless DXC_DIR names another bin\x64:
 # shader(<symbol> <file> <profile> <entry> [<NAME=value> ...]) writes ${SHADER_DIR}/<symbol>.h, compiled with those
@@ -17,9 +17,16 @@ add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/W4;/permissive-;/utf-8>")
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/dxc/release/bin/x64/dxc.exe")
   set(dxc_default "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/dxc/release/bin/x64")
 else()
-  set(dxc_default "${CMAKE_CURRENT_SOURCE_DIR}/../../../Tools/DXC/v1.9.2609/bin/x64")
+  set(dxc_default "${CMAKE_CURRENT_SOURCE_DIR}/../../../Tools/DXC/v1.10.2611/bin/x64")
+endif()
+# Drop a retired shared default from an existing build tree. Keep custom paths.
+if(DXC_DIR MATCHES "/Tools/DXC/v[0-9.]+/bin/x64$" AND NOT EXISTS "${DXC_DIR}/dxc.exe")
+  unset(DXC_DIR CACHE)
 endif()
 set(DXC_DIR "${dxc_default}" CACHE PATH "A DXC release's bin\\x64")
+if(DEFINED DXC_EXE AND NOT EXISTS "${DXC_EXE}")
+  unset(DXC_EXE CACHE)
+endif()
 find_program(DXC_EXE dxc HINTS ${DXC_DIR} NO_DEFAULT_PATH REQUIRED)
 set(SHADER_DIR ${CMAKE_CURRENT_BINARY_DIR}/shaders)
 set(SHADER_HEADERS)
@@ -78,7 +85,7 @@ function(shader symbol file profile entry)
     OUTPUT ${header}
     COMMAND ${CMAKE_COMMAND} -E make_directory ${SHADER_DIR}
     COMMAND ${DXC_EXE} -nologo -T ${profile} -E ${entry} -O3 -HV 2021 -I ${CMAKE_CURRENT_SOURCE_DIR}/src ${defines} -Vn ${symbol} -Fh ${header} ${src_abs}
-    DEPENDS ${src_abs} ${shader_deps}
+    DEPENDS ${src_abs} ${shader_deps} ${DXC_EXE} "${DXC_DIR}/dxcompiler.dll"
     VERBATIM)
   set(SHADER_HEADERS ${SHADER_HEADERS} ${header} PARENT_SCOPE)
 endfunction()
@@ -96,7 +103,7 @@ function(test_shader symbol file profile entry)
     OUTPUT ${header}
     COMMAND ${CMAKE_COMMAND} -E make_directory ${SHADER_DIR}
     COMMAND ${DXC_EXE} -nologo -T ${profile} -E ${entry} -O3 -HV 2021 -I ${CMAKE_CURRENT_SOURCE_DIR}/src ${defines} -Vn ${symbol} -Fh ${header} ${CMAKE_CURRENT_SOURCE_DIR}/src/${file}
-    DEPENDS ${src_abs} ${shader_deps}
+    DEPENDS ${src_abs} ${shader_deps} ${DXC_EXE} "${DXC_DIR}/dxcompiler.dll"
     VERBATIM)
   set(TEST_SHADER_HEADERS ${TEST_SHADER_HEADERS} ${header} PARENT_SCOPE)
 endfunction()

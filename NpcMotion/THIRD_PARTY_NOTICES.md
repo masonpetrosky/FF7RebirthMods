@@ -26,7 +26,7 @@ ReShade itself is not redistributed; users install it separately.
 `third_party/dxc/LICENSE.TXT`.
 
 Release packages include `dxcompiler.dll` from the official
-[DirectX Shader Compiler v1.9.2609 release](https://github.com/microsoft/DirectXShaderCompiler/releases/tag/v1.9.2609),
+[DirectX Shader Compiler v1.10.2611 release](https://github.com/microsoft/DirectXShaderCompiler/releases/tag/v1.10.2611),
 which the add-on uses to read shader reflection data. It is distributed under the LLVM Release License
 (University of Illinois/NCSA) and the MIT License, included in the package as
 `FF7RebirthNpcMotion/licenses/dxcompiler-LICENSE-LLVM.txt` and `dxcompiler-LICENSE-MIT.txt`.

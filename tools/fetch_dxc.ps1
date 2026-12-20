@@ -5,8 +5,8 @@
 param([string]$Destination = (Join-Path $PSScriptRoot '..\third_party\dxc\release'))
 $ErrorActionPreference = 'Stop'
 
-$url = 'https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.9.2609/dxc_2026_09_29.zip'
-$sha256 = 'AD31B1FC8443175D204F77A611FDB3EF2EC42759BDC2F1167368DE24A4A7E7F1'
+$url = 'https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.10.2611/dxc_2026_11_26.zip'
+$sha256 = 'C3A3A2AE487B80907671EB2B141749A875FE316F50DE228D1BF20EB96374F113'
 
 $dst = [System.IO.Path]::GetFullPath($Destination)
 $stamp = Join-Path $dst 'release.sha256'

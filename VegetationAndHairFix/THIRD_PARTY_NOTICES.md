@@ -20,7 +20,7 @@ ReShade itself is not redistributed; users install it separately.
 - `third_party/dxc/DxilHash.{h,cpp}` (DXIL container hash) — Copyright (C) Microsoft Corporation.
   University of Illinois/NCSA Open Source License, see `third_party/dxc/LICENSE.TXT`.
 - Release packages include `dxcompiler.dll` from the official
-  [DirectX Shader Compiler v1.9.2609 release](https://github.com/microsoft/DirectXShaderCompiler/releases/tag/v1.9.2609),
+  [DirectX Shader Compiler v1.10.2611 release](https://github.com/microsoft/DirectXShaderCompiler/releases/tag/v1.10.2611),
   distributed under the LLVM Release License (University of Illinois/NCSA) and the MIT License,
   included in the package as `FF7RebirthVegetationAndHairFix/licenses/dxcompiler-LICENSE-LLVM.txt` and
   `dxcompiler-LICENSE-MIT.txt`.
