@@ -214,6 +214,38 @@ void DrawSettings(effect_runtime*) {
     option("Local light shadows", L"LocalShadows", g_local_enabled);
     ImGui::SetItemTooltip("Only lights that already have shadows in the game.");
     option("Ambient occlusion", L"RtAo", g_ao_enabled);
+    if (g_ao_enabled.load(std::memory_order_relaxed) && ImGui::TreeNode("AO settings")) {
+      // Preview while dragging. Persist the final value once the user releases the control.
+      const auto adjust = [](const char* label, const wchar_t* key, std::atomic<float>& value, float low, float high,
+                             const char* format, const char* tip) {
+        float v = value.load(std::memory_order_relaxed);
+        if (ImGui::SliderFloat(label, &v, low, high, format, ImGuiSliderFlags_AlwaysClamp))
+          value.store(v, std::memory_order_relaxed);
+        if (ImGui::IsItemDeactivatedAfterEdit()) g_part.WriteIniFloat(key, value.load(std::memory_order_relaxed));
+        ImGui::SetItemTooltip("%s", tip);
+      };
+      adjust("Strength", L"AoStrength", g_ao_strength, 0.0f, 1.0f, "%.2f",
+             "Lower this to lighten shaded areas. Turn off Ambient occlusion to restore the game's AO.");
+      adjust("Radius", L"AoRadius", g_ao_radius, 10.0f, 500.0f, "%.0f cm",
+             "How far nearby objects cast occlusion. Long distances can darken entire rooms.");
+      if (RrForm(kRrAo)) {
+        int rays = static_cast<int>(g_rr_ao_rays.load(std::memory_order_relaxed));
+        if (ImGui::SliderInt("Rays per pixel", &rays, 1, 4, "%d", ImGuiSliderFlags_AlwaysClamp))
+          g_rr_ao_rays.store(static_cast<uint32_t>(rays), std::memory_order_relaxed);
+        if (ImGui::IsItemDeactivatedAfterEdit())
+          g_part.WriteIniInt(L"RrAoRays", static_cast<int>(g_rr_ao_rays.load(std::memory_order_relaxed)));
+        ImGui::SetItemTooltip("One ray per pixel per frame by default. Extra rays increase GPU time.");
+      }
+      if (ImGui::Button("Reset AO settings")) {
+        g_ao_strength = kDefaultAoStrength;
+        g_ao_radius = kDefaultAoRadius;
+        g_rr_ao_rays = 1;
+        g_part.WriteIniFloat(L"AoStrength", kDefaultAoStrength);
+        g_part.WriteIniFloat(L"AoRadius", kDefaultAoRadius);
+        g_part.WriteIniInt(L"RrAoRays", 1);
+      }
+      ImGui::TreePop();
+    }
     ImGui::EndDisabled();
   }
   if (g_session_off) {

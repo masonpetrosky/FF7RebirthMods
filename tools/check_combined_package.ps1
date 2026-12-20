@@ -19,6 +19,7 @@ $expected = @{
   VegetationAndHairFix = @{ Load = 1; Enabled = 1; ImportedOldSettings = 1; DumpShaders = 0 }
   FF7RebirthRayTracing = @{
     Load = 1; Capture = 1; Enabled = 1; ToggleKey = 113; SunShadows = 1; LocalShadows = 1; RtAo = 1
+    AoRadius = 150; AoStrength = '0.80'; RrAoRays = 1
     RequireRayReconstruction = 1; RrFormEffects = 3; SkipGamePasses = 0; ShowState = 0; InspectMeshViews = 0
     ExperimentalLighting = 0; LocalShadowsUnshadowed = 0; PathTraced = 0; Gi = 0; GiOn = 0
     Reflections = 0; GlowLights = 0; GpuCrashReport = 0

@@ -786,14 +786,14 @@ void AtAoReader(command_list* cmd_list, CommandListData& data, bool dispatch) {
   in.target = data.ao;
   in.target_state = data.ao_state;
   in.ao_rays = RrForm(kRrAo) ? g_rr_ao_rays.load(std::memory_order_relaxed) : g_ao_rays;
-  in.ao_radius = g_ao_radius;
+  in.ao_radius = g_ao_radius.load(std::memory_order_relaxed);
   if (ProbesLight()) {  // the probes hold the larger enclosures: the AO the occlusion finer than they are at each point
     in.ao_probe_spacing_factor = g_probes_ao_spacing;
     ff7rt::probes::CascadesForAo(in.ao_probe_spacings, in.ao_probe_reach, in.ao_probe_z_shift);
   }
   in.ao_normal_bias = g_ao_normal_bias;
   in.ao_normal_scale = g_ao_normal_scale;
-  in.ao_strength = g_ao_strength;
+  in.ao_strength = g_ao_strength.load(std::memory_order_relaxed);
   in.ao_power = g_ao_power;
   in.own_rect = true;
   in.viewport = data.ao_viewport;

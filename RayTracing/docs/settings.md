@@ -1,10 +1,12 @@
 # Ray Tracing's developers' settings
 
-The shipped `FF7RebirthRayTracing.ini` holds what a player may change (the master switch and its key, the status
-label, the video memory, the log and the crash report). Every other setting the code reads is here, with its
-default: a line added to the installed ini's `[FF7RebirthRayTracing]` section (in the combined add-on's
-`FF7RebirthMods.ini`) overrides it; a line it lacks takes the code's default. The session tools add the test keys
-they press (`docs/keys.md`). `../tools/check_contracts.py` holds the shipped ini's values to the code's defaults.
+See [the shipping defaults](../FF7RebirthRayTracing.ini). The contract check compares
+those keys with the code. In 0.2.0 the renderer requires RR and keeps the game's passes
+available. It cannot enable path tracing, GI, extra local shadows, emissive lights or
+reflections via old settings or hotkeys alone. Those experiments require
+`ExperimentalLighting=1` **and** their individual settings. The defaults in this file
+refer to the current binary. For the earlier experiment use the archived revision.
+Test hotkeys are listed in [the registry](../../docs/keys.md).
 
 ```ini
 [FF7RebirthRayTracing]
@@ -12,20 +14,22 @@ they press (`docs/keys.md`). `../tools/check_contracts.py` holds the shipped ini
 ; (BeginStart, src/addon.cpp: on a thread of their own; before it nothing of ours runs in the game's lists and the
 ; capture's memory is not made) and light only while it runs (FollowRayReconstruction: off at once where NPC
 ; Motion has it off, else after 30 frames of ours without it, back at its next evaluation, a line in ReShade.log
-; each time); 0 ours from the device's start, regardless (a capture tool where it cannot run).
+; each time). Only ExperimentalLighting=1 permits 0 for capture sessions without RR.
 RequireRayReconstruction=1
 ; Ray-traced sun shadows (stage 2) and ambient occlusion (stage 3) in the game's picture. Every frame the scene (the
 ; environment captured so far, the characters and props drawn) is ray traced toward the sun, and the result replaces
 ; the game's shadow maps for the sun's light; and around every pixel, and the result replaces the game's AO, which
-; the lights and the sky's and reflections' light read. Delete (M4) and Insert (M1) switch each between ours and the
-; game's. In a view our scene does not fit (the pause menu's stage, a scene still loading) the game's stay, whatever
+; the lights and the sky's and reflections' light read. F2 switches the lighting together. Individual keys are
+; unbound by default. When the scene doesn't fit (pause or loading), the game retains its lighting regardless of what
 ; the keys say. Our AO is raw (a few rays a pixel, moving every frame): DLSS Ray Reconstruction (FF7 Rebirth NPC Motion's,
-; RayReconstruction=1) denoises it with the rest of the picture. Once every LogSeconds seconds what it did is
+; RayReconstruction=-1 in the combined profile) denoises it with the rest of the picture. Once every LogSeconds seconds what it did is
 ; written to ReShade.log, and one frame's scene is checked against the game's depth.
 ; LampLog=1 also writes a line for each lamp the game draws, the first time it does (at most 256 a game): where it
 ; stands, its radius, colour and source (for test sessions; 0, the default, none).
 LampLog=0
-; 0 switches the capture off (the add-on then only counts the game's passes, and no shadows of ours).
+; Keep experimental lighting disabled in the release profile.
+ExperimentalLighting=0
+; Capture=0 disables scene capture and traced lighting.
 Capture=1
 ; 1: our sun shadows at the start (0: the game's at the start); the key switches them (0: none; 46 =
 ; Delete). The hybrid mode's: in the path-traced mode the switch changes nothing seen.
@@ -40,7 +44,7 @@ SunShadowsKey=0
 ; shadows), and at least 1.2 x its source's radius, so the lamp's own fixture does not shadow its light.
 LocalShadows=1
 LocalShadowsKey=0
-LocalShadowsUnshadowed=1
+LocalShadowsUnshadowed=0
 LocalShadowsClearance=0
 LocalShadowsUnshadowedClearance=25
 LocalShadowsUnshadowedMinRadius=250
@@ -62,23 +66,24 @@ HairBias=8
 ; The hybrid mode's: in the path-traced mode it only leaves the game's AO chain undrawn.
 RtAo=1
 RtAoKey=0
-; Rays a pixel each frame (each frame's start further along their sequence), and how far a ray looks, in cm (the
-; game's AO reaches 500); an occluder at distance t occludes by 1 - (t / AoRadius)^2.
+; AoRays is for the non-RR sampling pattern. The release profile uses RrAoRays, below.
+; Radius is in centimeters. A hit at distance t occludes by 1 - (t / AoRadius)^2.
+; Five meters darkened entire interiors in Kalm. The default keeps AO close to contact points.
 AoRays=2
-AoRadius=500
+AoRadius=150
 ; Where the AO's rays start, in cm: off the surface along its normal, plus AoNormalScale per cm of distance (the
 ; sun's; at twice that the rays miss what touches the surface: feet on the ground).
 AoNormalBias=2
 AoNormalScale=0.002
 ; Ours is the sky's visibility (1: nothing within AoRadius); written into the game's AO as
 ; (1 - AoStrength * (1 - ours)) ^ AoPower: AoStrength below 1 lightens the occlusion, AoPower above 1 darkens it.
-AoStrength=1
+AoStrength=0.80
 AoPower=1
 ; Path Tracing (stage 7): ReSTIR DI local lights + soft-disc sun + Software-SER 3-pass indirect (SHaRC bounce cache +
-; DDGI far-field + GGX specular + bake-floor exposure calibration). Set PathTraced=0 to run Hybrid RT (separate sun/local
+; DDGI far-field + GGX specular + bake-floor exposure calibration). With experimental GI enabled, PathTraced=0 runs Hybrid RT (separate sun/local
 ; shadows, RT AO, per-pixel RR indirect, and GGX reflections). PathTracedKey switches between PathTraced and Hybrid RT
 ; (0: none; 231 in test sessions' ini).
-PathTraced=1
+PathTraced=0
 PathTracedKey=0
 ; Ambient lighting & DDGI cascades: Gi=1 patches the composite and runs our SampleGI passes; GiOn=1 enables ours at
 ; startup (GiKey switches ambient lighting alone, 0: none). ProbeRays: rays per probe update (16-256).
@@ -88,28 +93,28 @@ PathTracedKey=0
 ; locks quality to High. AmbientQualityKey cycles it when ShowDebugState=1 (0: none; 112=F1).
 AmbientQuality=2
 AmbientQualityKey=0
-Gi=1
-GiOn=1
+Gi=0
+GiOn=0
 GiKey=0
 ProbeRays=64
 ProbesAoSpacing=1.0
 ProbesLamps=1
 ProbesAdaptive=1
-; GlowLights: 1 (the default) in the path-traced mode, a prop that glows (a lamp's globe or bulb, a lantern's glass)
+; GlowLights: 1 in the path-traced mode, a prop that glows (a lamp's globe or bulb, a lantern's glass)
 ; lights what is round it as a light of its own shape, where a ray toward it meets it (docs/plan.md, stage 7 item 6);
 ; 0: a ray that meets it takes at most 8 nits of it, as before.
-GlowLights=1
+GlowLights=0
 ; Reflections & water: Reflections=1 patches the composite specular path and water reflections (0: game's SSR).
 ; EmissiveReflections=1 injects screen/prop emissive into SHaRC and specular reflections (EmissiveReflectionsCap: 0 auto,
 ; 255 unclamped). ReflectionsKey switches ours and the game's (0: none; 128=F17).
-Reflections=1
+Reflections=0
 ReflectionsKey=0
 EmissiveReflections=1
 EmissiveReflectionsCap=0
-; SkipGamePasses=1 (the default): where ours replace them, the game's SSR, AO and sun shadow projections are not drawn
+; SkipGamePasses=1 (experimental): where ours replace them, the game's SSR, AO and sun shadow projections are not drawn
 ; as well underneath (about 0.3 ms of GPU at The Hold's bar); where our scene does not fit the view (the pause menu) or
 ; ours are switched off, the game draws them as before. 0: the game's passes always drawn.
-SkipGamePasses=1
+SkipGamePasses=0
 ; The RR form (docs/plan.md, stage 6, "Every effect as NVIDIA intends"): each effect as NVIDIA's DLSS Ray
 ; Reconstruction guide asks, each pixel's own samples every frame by white noise with nothing of ours averaged in
 ; front of Ray Reconstruction: the sun's rays at random points of its disc (soft shadows), the AO's by white noise,
@@ -130,7 +135,7 @@ SkipGamePasses=1
 ; props nearer the path-traced reference); 0 the props in the characters' pass too. PropsKey (tests) switches it.
 RrForm=1
 RrFormKey=0
-RrFormEffects=15
+RrFormEffects=3
 RrFormHits=1
 RrRoughOneHit=1
 RrAoRays=1

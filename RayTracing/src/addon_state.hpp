@@ -131,8 +131,12 @@ inline std::atomic<bool> g_ao_enabled{true};
 
 inline uint32_t g_ao_rays = 2;
 
-inline float g_ao_radius = 500.0f, g_ao_normal_bias = 2.0f, g_ao_normal_scale = 0.002f, g_ao_strength = 1.0f,
-             g_ao_power = 1.0f;
+// Limit the default to contact occlusion. The 5 m test radius also shaded whole rooms in Kalm.
+// These are independent, live controls. Render workers and the settings overlay run on different threads.
+inline constexpr float kDefaultAoRadius = 150.0f;
+inline constexpr float kDefaultAoStrength = 0.80f;
+inline std::atomic<float> g_ao_radius{kDefaultAoRadius}, g_ao_strength{kDefaultAoStrength};
+inline float g_ao_normal_bias = 2.0f, g_ao_normal_scale = 0.002f, g_ao_power = 1.0f;
 
 // Ambient lighting & sky calibration (gi.hpp + probes.hpp): Gi enables composite patching and our SampleGI passes;
 // GiOn (switched by GiKey) toggles between ours and the game's original ambient lighting.

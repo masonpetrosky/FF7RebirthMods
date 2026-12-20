@@ -26,6 +26,8 @@ Adjusting the picture
 * Home opens the ReShade overlay. Choose Add-ons > FF7 Rebirth Mods.
   You can control sun shadows, local shadows and AO independently.
   Local shadows apply only to lights that already cast shadows.
+  Open AO settings to adjust strength, radius and rays per pixel. Reset
+  restores 0.80 strength, 150 cm reach and one ray per pixel per frame.
 * F2 toggles the new lighting during play. The game keeps its lighting
   until Ray Reconstruction runs and the geometry is ready. Check the
   overlay or ReShade.log if nothing changes. To disable the entire RT

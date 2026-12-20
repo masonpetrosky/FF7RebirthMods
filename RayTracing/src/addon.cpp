@@ -1439,7 +1439,8 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
       char spacing_text[48];
       snprintf(spacing_text, sizeof(spacing_text), "%.2f x the probes' spacing", g_probes_ao_spacing);
       const std::string ao_radius_now =
-          ProbesLight() ? std::string(spacing_text) : std::to_string(static_cast<int>(g_ao_radius)) + " cm";
+          ProbesLight() ? std::string(spacing_text)
+                        : std::to_string(static_cast<int>(g_ao_radius.load(std::memory_order_relaxed))) + " cm";
       const uint64_t resolves = g_ao_resolves.load(), readers = g_ao_first_readers.load(), passes = g_ao_passes.load(),
                      skipped = g_ao_skipped.load();
       snprintf(line, sizeof(line),
@@ -1451,7 +1452,8 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
                                : "the game's",
                RrForm(kRrAo) ? g_rr_ao_rays.load(std::memory_order_relaxed) : g_ao_rays,
                ao_radius_now.c_str(),  // as the AO's pass takes it (addon_passes.cpp)
-               g_ao_strength, g_ao_power, static_cast<unsigned long long>(resolves - last_resolves),
+               g_ao_strength.load(std::memory_order_relaxed), g_ao_power,
+               static_cast<unsigned long long>(resolves - last_resolves),
                static_cast<unsigned long long>(readers - last_readers),
                static_cast<unsigned long long>(passes - last_passes),
                static_cast<unsigned long long>(skipped - last_skipped),
@@ -1948,10 +1950,10 @@ void Initialize() {
   g_light_bias = std::clamp(g_part.ReadIniFloat(L"LightBias", 1.0f), 0.0f, 50.0f);
   g_hair_bias = std::clamp(g_part.ReadIniFloat(L"HairBias", 8.0f), 0.0f, 100.0f);
   g_ao_rays = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"AoRays", 2), 1, 64));
-  g_ao_radius = std::clamp(g_part.ReadIniFloat(L"AoRadius", 500.0f), 10.0f, 5000.0f);
+  g_ao_radius = std::clamp(g_part.ReadIniFloat(L"AoRadius", kDefaultAoRadius), 10.0f, 5000.0f);
   g_ao_normal_bias = std::clamp(g_part.ReadIniFloat(L"AoNormalBias", 2.0f), 0.0f, 50.0f);
   g_ao_normal_scale = std::clamp(g_part.ReadIniFloat(L"AoNormalScale", 0.002f), 0.0f, 0.1f);
-  g_ao_strength = std::clamp(g_part.ReadIniFloat(L"AoStrength", 1.0f), 0.0f, 1.0f);
+  g_ao_strength = std::clamp(g_part.ReadIniFloat(L"AoStrength", kDefaultAoStrength), 0.0f, 1.0f);
   g_ao_power = std::clamp(g_part.ReadIniFloat(L"AoPower", 1.0f), 0.1f, 8.0f);
   // What our parts ask of the game's shaders, kept from one game start to the next (common/dxc.hpp).
   if (const std::string kept = ff7r::KeepAnswers(g_part.files); !kept.empty())
@@ -1968,8 +1970,8 @@ void Initialize() {
              g_sun_enabled ? "on" : "off", g_sun_key, g_local_enabled ? "on" : "off", g_local_key,
              g_local_unshadowed ? "on" : "off", g_local_clearance, g_local_unshadowed_clearance,
              g_face_shadows ? "yes" : "as the game", g_face_shadows_key, g_normal_bias, g_normal_scale, g_light_bias,
-             g_hair_bias, g_ao_enabled ? "on" : "off", g_ao_key, g_ao_rays, g_ao_radius, g_ao_normal_bias,
-             g_ao_normal_scale, g_ao_strength, g_ao_power);
+             g_hair_bias, g_ao_enabled ? "on" : "off", g_ao_key, g_ao_rays, g_ao_radius.load(std::memory_order_relaxed),
+             g_ao_normal_bias, g_ao_normal_scale, g_ao_strength.load(std::memory_order_relaxed), g_ao_power);
     const std::string ambient =
         !g_gi_enabled
             ? "ambient light off"
