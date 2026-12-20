@@ -84,7 +84,7 @@ def cmd_build(args: argparse.Namespace) -> None:
 def main(argv: list[str]) -> None:
     parser = argparse.ArgumentParser(prog="rebirthtex")
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("setup", help="download texconv, repak and the upscaling model")
+    sub.add_parser("setup", help="set up texconv, repak, PresentMon and the upscaling model")
     inv = sub.add_parser("inventory", help="list every texture in the game")
     inv.add_argument("paks")
     inv.add_argument("csv")

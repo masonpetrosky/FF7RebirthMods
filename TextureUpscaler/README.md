@@ -46,7 +46,7 @@ original mips.
 py -3.12 -m venv .venv
 .venv\Scripts\pip --isolated install torch torchvision --index-url https://download.pytorch.org/whl/cu128
 .venv\Scripts\pip --isolated install spandrel numpy pillow
-.venv\Scripts\python -m rebirthtex setup                       # texconv, repak, PBRify model (pinned)
+.venv\Scripts\python -m rebirthtex setup                       # texconv, repak, PresentMon, PBRify model (pinned)
 .venv\Scripts\python -m rebirthtex inventory "<game>\End\Content\Paks" work\inventory.csv
 .venv\Scripts\python -m rebirthtex build --paks "<game>\End\Content\Paks" --inventory work\inventory.csv `
     --model models\4x-PBRify-UpscalerV4.safetensors --match "_NIBL" --out out

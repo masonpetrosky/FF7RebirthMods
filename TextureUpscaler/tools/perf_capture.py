@@ -19,7 +19,10 @@ from datetime import datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PRESENTMON = ROOT / "bin" / "PresentMon.exe"
+sys.path.insert(0, str(ROOT))
+
+from rebirthtex.setup_deps import PRESENTMON_VERSION, require_presentmon  # noqa: E402
+
 GAME_PROCESS = "ff7rebirth_.exe"
 GAME_DIR = Path(r"C:\Program Files (x86)\Steam\steamapps\common\FINAL FANTASY VII REBIRTH")
 SETTINGS = Path.home() / "OneDrive" / "Documents" / "My Games" / "FINAL FANTASY VII REBIRTH" / "Saved" / "Config" / \
@@ -54,6 +57,7 @@ def metadata(label: str, seconds: int) -> dict:
         "label": label,
         "started": datetime.now().isoformat(timespec="seconds"),
         "seconds": seconds,
+        "presentmon_version": PRESENTMON_VERSION,
         "mods": mods,
         "reshade_installed": (win64 / "dxgi.dll").exists(),
         # The Vegetation and Hair Fix, called the Vegetation Fix before 0.3.0 and the Hair Fix before 0.2.0 (the key
@@ -67,8 +71,7 @@ def metadata(label: str, seconds: int) -> dict:
 
 def main(label: str, seconds: str = "90") -> None:
     seconds_i = int(seconds)
-    if not PRESENTMON.exists():
-        raise SystemExit("bin/PresentMon.exe missing; run: python -m rebirthtex setup")
+    presentmon = require_presentmon()
     if not game_running():
         raise SystemExit(f"{GAME_PROCESS} is not running")
     out_dir = ROOT / "work" / "perf"
@@ -83,14 +86,18 @@ def main(label: str, seconds: str = "90") -> None:
     # --delay skips the first seconds, so the UAC desktop switch is never part of a capture.
     args = ["--process_name", GAME_PROCESS, "--output_file", str(frames), "--delay", "3", "--timed", str(seconds_i),
             "--terminate_after_timed", "--stop_existing_session", "--no_console_stats"]
-    arg_list = ",".join("'" + a.replace("'", "''") + "'" for a in args)
+    # Start-Process joins argument arrays with spaces. Quote the Windows command line once.
+    arg_list = subprocess.list2cmdline(args).replace("'", "''")
+    exe = str(presentmon).replace("'", "''")
     print(f"capturing {seconds_i}s as '{label}' (approve the UAC prompt for PresentMon)...", flush=True)
     start = time.time()
-    subprocess.run(["powershell", "-NoProfile", "-Command",
-                    f"Start-Process -FilePath '{PRESENTMON}' -ArgumentList {arg_list} -Verb RunAs -Wait -WindowStyle Hidden"],
-                   check=True)
-    stop.set()
-    sampler.join()
+    try:
+        subprocess.run(["powershell", "-NoProfile", "-Command",
+                        f"Start-Process -FilePath '{exe}' -ArgumentList '{arg_list}' -Verb RunAs -Wait -WindowStyle Hidden"],
+                       check=True)
+    finally:
+        stop.set()
+        sampler.join()
     if not frames.exists():
         raise SystemExit("PresentMon produced no output (UAC declined, or the game was not presenting?)")
     print(f"done in {time.time() - start:.0f}s -> {frames}")

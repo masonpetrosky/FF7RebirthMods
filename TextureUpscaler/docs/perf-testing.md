@@ -7,6 +7,11 @@ and off.
 
 ## Tools
 
+Setup and capture verify the SHA-256 of PresentMon 2.6.1 x64. They look in
+`%USERPROFILE%\Documents\Tools\PresentMon\2.6.1` first. On a standalone checkout
+run `python -m rebirthtex setup` from `TextureUpscaler` to download the same
+version into `bin`. An old unversioned `bin\PresentMon.exe` is ignored.
+
 | Script | Purpose |
 | --- | --- |
 | `tools/perf_capture.py <label> [seconds]` | Records PresentMon frame times plus nvidia-smi VRAM/utilization once per second. Needs a UAC approval for PresentMon. |
