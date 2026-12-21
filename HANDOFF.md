@@ -11,13 +11,16 @@ and [the verification notes](RayTracing/docs/state.md).
 SR Auto now clears the game's explicit E hints during feature creation, or requests K on RTX 20/30.
 RR Auto requests F with the existing older-library fallback. The UI recomposition request is conditional
 on the loaded Streamline and DLSS-G versions. The package still uses the player's own runtimes.
-The installed copy was restored after tests and predates these preset controls.
+The everyday install now uses 7534bc9. It keeps the 237 FPS limit, personal bindings and crash
+diagnostics. All six parts loaded with ReShade 6.9.1 and RenoDX. The 4K check measured 3,080 frames
+without skipped lighting passes. All 1,800 RR evaluations between samples received matching guides.
+The game was closed and saves verified. See the private project index for rollback instructions.
 
 **Chapter 12 review, 2026-12-20.** Keep 0.2.0 private. The new build supplies the correct
 pre-fringe input to RR on one-frame format changes. Check the [flight results](RayTracing/docs/state.md)
 and run `tools/check_lighting_session.py --flight <ReShade.log>` with the shared Python.
 The large hitch in one unfilmed run is unresolved. The old 32 capture-based checks need their
-binary inputs restored or new reference scenes. The everyday files and saves were restored.
+binary inputs restored or new reference scenes. The review used a separate configuration.
 Pushing main uploads all ZIPs as workflow artifacts. Revisit that before sharing a private build.
 
 ## Previous handoff (2026-12-13)

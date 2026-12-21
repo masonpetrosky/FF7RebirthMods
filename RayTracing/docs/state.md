@@ -33,7 +33,8 @@ upscaler changed colour formats. The new hair pass preserves both formats before
 All 55,800 measured RR evaluations now have matching guides. The lighting checks covered
 58,032 frames without skips. At 4K HDR on a 5070 Ti, 310.9.16 with RR averaged 80.3 FPS with
 traced lighting and 103.4 FPS with game lighting. One 96 ms hitch remains unexplained.
-Keep 0.2.0 private. The everyday installation and saves were restored.
+Keep 0.2.0 private. After the comparison, the everyday profile moved to 7534bc9 with its original
+settings and the four new model controls. See the [handoff](../../HANDOFF.md) for the startup check.
 
 ### Earlier picture and performance checks
 
