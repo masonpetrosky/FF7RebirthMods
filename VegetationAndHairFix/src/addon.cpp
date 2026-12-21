@@ -147,7 +147,6 @@ std::atomic<uint64_t> g_frame{0};
 // The present count at NPC Motion's last call to FF7VH_ColorBeforeSoftEdges (0: never): the composite takes a snapshot
 // of the scene colour first while it asks (kRetireFrames presents).
 std::atomic<uint64_t> g_snapshot_asked{0};
-std::atomic<int> g_snapshot_format{0};  // the DXGI format NPC Motion asks for it in (0: the scene colour's)
 
 // Soft edges. Character pipelines of the G-buffer pass get a fringe pipeline: the same draw with the fringe variant
 // of the pixel shader, into the coverage target. The fringe is blended in right after the fog pass.
@@ -1071,7 +1070,6 @@ void RunPendingComposite(command_list* cmd_list, CmdState* st) {
     const uint64_t asked = g_snapshot_asked.load();
     settings.frame = g_frame.load();
     settings.snapshot = asked != 0 && settings.frame <= asked + kRetireFrames;
-    settings.snapshot_format = static_cast<DXGI_FORMAT>(g_snapshot_format.load());
     if (st->pending_state != D3D12_RESOURCE_STATE_RENDER_TARGET) {
       g_blend_moved_state = st->pending_state;
       ++g_blends_moved;
@@ -1826,7 +1824,7 @@ void Initialize() {
 // history it keeps, where moving soft hair over the scene behind left that surface's noise without history
 // (FF7RebirthRayTracing, 2026-12-06: the sparkles in a man's curly hair). `format` is the DXGI format wanted (Ray
 // Reconstruction's colour's; 0: the scene colour's). 1 with the snapshot (the scene colour's size, in
-// NON_PIXEL_SHADER_RESOURCE, in `format` from the next composite on) and the texture it copied, when it was taken since
+// NON_PIXEL_SHADER_RESOURCE, in the current evaluation's format) and its source texture, when it was taken since
 // the last present; else 0. The call asks for the snapshot: kRetireFrames presents without one, the composite takes
 // none.
 extern "C" __declspec(dllexport) int FF7VH_ColorBeforeSoftEdges(int format, void** texture, void** scene) {
@@ -1835,12 +1833,10 @@ extern "C" __declspec(dllexport) int FF7VH_ColorBeforeSoftEdges(int format, void
   *scene = nullptr;
   const uint64_t frame = g_frame.load();
   g_snapshot_asked = frame != 0 ? frame : 1;
-  g_snapshot_format = format;
   if (g_soft == nullptr || !SoftEdgesOn()) return 0;
-  uint64_t taken = 0;
   ID3D12Resource* copied = nullptr;
-  ID3D12Resource* const snapshot = g_soft->snapshot(&taken, &copied);
-  if (snapshot == nullptr || taken != frame) return 0;
+  ID3D12Resource* const snapshot = g_soft->snapshot(static_cast<DXGI_FORMAT>(format), frame, &copied);
+  if (snapshot == nullptr) return 0;
   *texture = snapshot;
   *scene = copied;
   return 1;

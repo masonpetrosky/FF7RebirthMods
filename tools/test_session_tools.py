@@ -21,6 +21,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import check_cabin
+import check_lighting_session
 import check_place
 import frame_spikes
 import game
@@ -773,6 +774,49 @@ def test_replay_settings(root):
         assert ini.read_bytes() == original
 
 
+def test_lighting_session():
+    # One partial logging block spanning the load and one full block after it.
+    scene = """Ray Reconstruction: the colour before the Vegetation and Hair Fix's soft edges
+Ray Tracing: 800 frames in 10.0 s. Per frame:
+Ray Reconstruction: transparency inputs in 5400 evaluations: packed 1007, RGBA16F 1. DLSS fallbacks since start: 926.
+Ray Tracing: 750 frames in 10.0 s. Per frame:
+Sun shadows ours: sun draws 750, our passes 750, skipped 0
+Local shadows ours (unshadowed off): shadowed draws 80, Tier 1 passes 80, Tier 2 passes 0, skipped 0
+AO ours (1 rays a pixel, radius now 150 cm, strength 0.80, power 1.00): the game's resolves 750, first readers after them 750, our passes 750, skipped 0.
+Subsurface guide for Ray Reconstruction: the game's recombine draws 710, guides made 710, skipped 0.
+Stale decodes (build 3 (7c)): dropped 0
+Ray Reconstruction: transparency inputs in 7200 evaluations: packed 2805, RGBA16F 3. DLSS fallbacks since start: 926.
+"""
+    clocks = ("11:59:58:000", "12:00:02:010", "12:00:06:010", "12:00:07:680", "12:00:09:650", "12:00:11:830")
+    scene += "".join(f"{clock} {check_cabin.CUT}\n" for clock in clocks)
+    totals = check_lighting_session.check_session(scene, flight=True)
+    assert (totals["frames"], totals["local"], totals["packed"], totals["wide"]) == (750, 80, 1798, 2)
+    for old, new in (
+        ("12:00:07:680", "12:00:08:680"),
+        ("evaluations: packed ", "evaluations: packed 9"),
+        ("packed 2805", "packed 2804"),
+        ("RGBA16F 3", "RGBA16F 2"),
+        ("RGBA16F 3. DLSS fallbacks since start: 926", "RGBA16F 3. DLSS fallbacks since start: 927"),
+        ("skipped 0", "skipped 1"),
+        ("dropped 0", "dropped 1"),
+        ("Tier 1 passes 80", "Tier 1 passes 79"),
+        ("Tier 2 passes 0", "Tier 2 passes 1"),
+        ("our passes 750", "our passes 749"),
+        ("first readers after them 750", "first readers after them 749"),
+        ("guides made 710", "guides made 709"),
+        ("750 frames", "751 frames"),
+        ("7200 evaluations", "0 evaluations"),
+        ("Stale decodes", "unrecognized"),
+        ("Ray Tracing:", "Ray tracing: OFF"),
+        ("800 frames", "no colour before transparency (wrong format)"),
+    ):
+        try:
+            check_lighting_session.check_session(scene.replace(old, new), flight=True)
+        except ValueError:
+            continue
+        raise AssertionError((old, new))
+
+
 def main():
     root = tempfile.mkdtemp(prefix="session_tools_")
     kept = (game.steam_log, game.MARKER, game.game_pids, game.process_created, route_ab.GAME_ROOT)
@@ -780,6 +824,7 @@ def main():
     try:
         test_world_clock()
         test_cabin_cut()
+        test_lighting_session()
         test_cabin_pulses()
         test_cabin_trial()
         test_steam_launches()

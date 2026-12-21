@@ -13,6 +13,13 @@ RR Auto requests F with the existing older-library fallback. The UI recompositio
 on the loaded Streamline and DLSS-G versions. The package still uses the player's own runtimes.
 The installed copy was restored after tests and predates these preset controls.
 
+**Chapter 12 review, 2026-12-20.** Keep 0.2.0 private. The new build supplies the correct
+pre-fringe input to RR on one-frame format changes. Check the [flight results](RayTracing/docs/state.md)
+and run `tools/check_lighting_session.py --flight <ReShade.log>` with the shared Python.
+The large hitch in one unfilmed run is unresolved. The old 32 capture-based checks need their
+binary inputs restored or new reference scenes. The everyday files and saves were restored.
+Pushing main uploads all ZIPs as workflow artifacts. Revisit that before sharing a private build.
+
 ## Previous handoff (2026-12-13)
 
 **2026-12-14 update.** Path tracing development has stopped. [Nexus 2627](https://www.nexusmods.com/finalfantasy7rebirth/mods/2627)

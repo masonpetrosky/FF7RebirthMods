@@ -7,6 +7,9 @@
 #include <wrl/client.h>
 
 #include <cmath>
+#include <string>
+#include <utility>
+#include <vector>
 
 #include "compute.hpp"
 #include "gpu.hpp"
@@ -18,8 +21,12 @@
 
 namespace ff7rt::test {
 
+struct LightingScenes {
+  D3D12_GPU_VIRTUAL_ADDRESS clear, blocked, middle, distant, edge_left, edge_right;
+};
+
 inline void CheckLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_t height, ID3D12Resource* depth,
-                          ID3D12Resource* view, D3D12_GPU_VIRTUAL_ADDRESS clear, D3D12_GPU_VIRTUAL_ADDRESS blocked) {
+                          ID3D12Resource* view, const LightingScenes& scenes) {
   using Microsoft::WRL::ComPtr;
   using screen::Kind;
   const size_t pixels = size_t{width} * height;
@@ -77,10 +84,13 @@ inline void CheckLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_t heig
       in.kind = kind;
       in.ao_white = in.sun_disc = in.local_soft = soft;
       in.ao_rays = soft ? 1 : 2;
-      uint32_t constants[screen::kConstants];
-      screen::PackConstants(in, constants);
-      constants[4] = width;
-      for (auto tlas : {clear, blocked, clear}) {
+      std::vector<float> previous;
+      uint32_t frame = 0;
+      const auto run = [&](D3D12_GPU_VIRTUAL_ADDRESS tlas, const char* place, double expected, double tolerance) {
+        in.ao_frame = in.local_frame = in.sun_frame = frame++;
+        uint32_t constants[screen::kConstants];
+        screen::PackConstants(in, constants);
+        constants[4] = width;
         ComPtr<ID3D12Resource> out;
         out.Attach(gpu.Uav(pixels * 4));
         if (!out) {
@@ -101,21 +111,56 @@ inline void CheckLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_t heig
           list->SetComputeRootConstantBufferView(8, light->GetGPUVirtualAddress());
           list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
         });
-        const std::string label = std::string(name) + (soft ? " RR" : " hard") + (tlas == clear ? " open" : " blocked");
+        const std::string label = std::string(name) + (soft ? " RR " : " hard ") + place;
+        double sum = 0;
+        bool valid = true;
         if (kind == Kind::kAo) {
-          double sum = 0;
-          bool valid = true;
-          for (float a : gpu.ReadArray<float>(out.Get(), pixels)) {
+          auto samples = gpu.ReadArray<float>(out.Get(), pixels);
+          size_t changed = 0;
+          for (size_t i = 0; i < samples.size(); ++i) {
+            const float a = samples[i];
             valid &= std::isfinite(a) && a >= 0 && a <= 1;
             sum += a;
+            if (!previous.empty() && std::fabs(a - previous[i]) > 0.001f) ++changed;
           }
-          const double mean = sum / pixels;
-          check(valid && (tlas == clear ? mean > 0.999 : mean < 0.08), label + " mean " + std::to_string(mean));
+          if (soft && tlas == scenes.blocked && in.ao_radius == 150) {
+            if (!previous.empty()) check(changed > pixels * 0.8, label + " random sequence did not advance");
+            previous = std::move(samples);
+          }
         } else {
-          size_t wrong = 0;
-          for (auto v : gpu.ReadArray<uint32_t>(out.Get(), pixels)) wrong += v != (tlas == clear ? 255u : 0u);
-          check(wrong == 0, label + " unexpected visibility for " + std::to_string(wrong) + " pixels");
+          for (auto v : gpu.ReadArray<uint32_t>(out.Get(), pixels)) {
+            valid &= v == 0 || v == 255;
+            sum += v / 255.0;
+          }
         }
+        const double mean = sum / pixels;
+        check(valid && std::abs(mean - expected) <= tolerance, label + " mean " + std::to_string(mean));
+      };
+      run(scenes.clear, "open", 1, 0);
+      run(scenes.blocked, "blocked", 0, kind == Kind::kAo ? 0.08 : 0);
+      run(scenes.clear, "open again", 1, 0);
+      if (kind != Kind::kAo) {
+        // The 1000 cm wall is lit to the left of the sheet. Perspective moves the point
+        // light's edge a little farther from centre. The return trip catches stale visibility.
+        run(scenes.edge_left, "edge left", 0.375, 0.02);
+        run(scenes.edge_right, "edge right", 0.625, 0.02);
+        run(scenes.edge_left, "edge left again", 0.375, 0.02);
+        run(scenes.distant, "distant caster", 0, 0);
+      } else {
+        // Test raw AO at the shipped radius before the pixel shader's strength mapping.
+        // For a parallel plane, u = cos^2(theta) is uniform. Integrating min(1, q/u)
+        // gives q * (1 - log(q)), with q the squared gap / radius ratio. Allow for
+        // the ~3 cm origin offset varying across the view and for finite sampling.
+        in.ao_radius = 150;
+        const auto mean_ao = [](double gap) {
+          const double ratio = (gap - 3.0) / 150.0;
+          const double q = ratio * ratio;
+          return q * (1.0 - std::log(q));
+        };
+        run(scenes.blocked, "30 cm", mean_ao(30), 0.02);
+        run(scenes.blocked, "30 cm next frame", mean_ao(30), 0.02);
+        run(scenes.middle, "90 cm", mean_ao(90), 0.02);
+        run(scenes.distant, "180 cm", 1, 0);
       }
     }
   };

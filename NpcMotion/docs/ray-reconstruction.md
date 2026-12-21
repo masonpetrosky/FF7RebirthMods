@@ -253,10 +253,25 @@ colour before any transparency, in the colour's format, so that what a transpare
 surface below, whose history is kept. `RayReconstructionTransparencyGuide` (default 1) gives the hair fix's copy of
 the scene colour as it was right before its fringe (its export `FF7VH_ColorBeforeSoftEdges`, which NPC Motion calls
 at each evaluation with its colour's DXGI format; the call asks for the copy, and the hair fix stops making it 8
-presents after the last call). Ray Reconstruction's colour is the game's upscaler input, R11G11B10_FLOAT and another
-texture than the RGBA16F scene colour the fringe is blended into, so the hair fix writes its copy in that format by a
-compute pass (a plain copy where the formats match); a copy of another format or size is not given (a warning names
-both). `RayReconstructionTransparencyGuideKey` (test sessions: 233) switches it.
+presents after the last call). The game can switch its upscaler input
+from R11G11B10_FLOAT to RGBA16F for a single frame at a camera cut. It chooses after the blend. Using the
+previous evaluation's format lost the guide on 23 transitions in the Chapter 12 flight, with both DLSS
+310.3.0 and 310.9.16. The mismatch guard correctly withheld those copies. RR still ran.
+
+Composite now writes the pre-fringe pixel to two typed UAVs before its first early return for a valid pixel.
+This shares the scene read with the blend and removes the separate snapshot dispatch. Both textures persist
+across format changes. Relative to a single packed copy this costs another 8 bytes per render pixel, about
+16 MiB at 1920×1080 and 63 MiB at 3840×2160. The export chooses the current format at evaluation and checks
+the present number. The consumer still rejects a different format or extent. Allocation failure can leave
+one format unavailable. The other remains usable. Retire both copies when the request expires or the view
+resizes. The log's cumulative transparency counters count inputs to successful evaluations only.
+
+Run `softedges_test.exe` for a synthetic fringe, alternating formats, a stale frame, a disabled request,
+re-enabling the guide and resizing. For an uninterrupted flight, run
+`python tools/check_lighting_session.py --flight <ReShade.log>` from the repository root. It compares
+successive counters after the first guide, discards the lighting interval overlapping the load and requires
+both input formats in the remaining sample. Use the [lighting report](../../RayTracing/docs/state.md) for
+measured coverage. `RayReconstructionTransparencyGuideKey` (test sessions use 233) toggles the guide.
 
 Guide view 5 (`RayReconstructionGuide=5`, or `RayReconstructionGuideKey` five times) shows where the colour and the
 colour before transparency differ, grey by the relative difference (white: 25% or more). At the bar (2026-12-06) the

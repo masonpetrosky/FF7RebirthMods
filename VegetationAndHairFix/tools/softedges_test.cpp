@@ -10,7 +10,6 @@
 
 #define NOMINMAX
 #include <windows.h>
-
 #include <d3d12.h>
 #include <d3d12sdklayers.h>
 #include <dxgi1_6.h>
@@ -28,8 +27,8 @@ namespace {
 constexpr uint32_t kWidth = 256, kHeight = 128;
 constexpr float kBackground = 0.2f, kCore = 1.0f, kCoreAlbedo = 0.5f, kFringeAlbedo = 0.25f;
 constexpr float kFringe = kFringeAlbedo * kCore / kCoreAlbedo;  // the fringe's base colour times the core's lighting
-constexpr float kCoreDepth = 0.05f;    // device depth (reversed Z) of the core and of the first fringe
-constexpr float kFarFringe = 0.2f;     // a fringe much nearer than any core: no colour to borrow
+constexpr float kCoreDepth = 0.05f;  // device depth (reversed Z) of the core and of the first fringe
+constexpr float kFarFringe = 0.2f;   // a fringe much nearer than any core: no colour to borrow
 
 uint16_t ToHalf(float value) {
   uint32_t f;
@@ -160,9 +159,12 @@ int main() {
   desc.SampleDesc.Count = 1;
   desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
   ID3D12Resource* scene = nullptr;
-  device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_RENDER_TARGET, nullptr, IID_PPV_ARGS(&scene));
-  ID3D12Resource* upload = CreateBuffer(device, kWidth * kHeight * 8, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
-  ID3D12Resource* readback = CreateBuffer(device, kWidth * kHeight * 8, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
+  device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_RENDER_TARGET, nullptr,
+                                  IID_PPV_ARGS(&scene));
+  ID3D12Resource* upload =
+      CreateBuffer(device, kWidth * kHeight * 8, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+  ID3D12Resource* readback =
+      CreateBuffer(device, kWidth * kHeight * 8, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
 
   // Frame 1: the coverage target is new, so the composite only clears it.
   vegfix::SoftEdges::Settings settings;
@@ -175,6 +177,7 @@ int main() {
     for (uint32_t x = 0; x < kWidth; ++x) {
       const bool core = x >= 100 && x < 120;
       scene_image.Set(x, y, core ? kCore : kBackground, core ? kCore : kBackground, core ? kCore : kBackground, 1.0f);
+      if (x < 16) scene_image.Set(x, y, 0.125f, 2.25f, 9.75f, 0.5f);
       float transmittance = 1.0f, fringe_depth = 0.0f;
       if (x >= 120 && x < 140) {  // fringe beside the core
         transmittance = (x - 120 + 0.5f) / 20.0f;
@@ -198,6 +201,8 @@ int main() {
       fringe_albedo.Set(x, y, kFringeAlbedo * opacity, kFringeAlbedo * opacity, kFringeAlbedo * opacity, opacity);
     }
 
+  settings.frame = 2;
+  settings.snapshot = true;
   // Frame 2: write the synthetic targets (one clear per column, the values do not change down a column) and scene,
   // then blend.
   {
@@ -210,15 +215,18 @@ int main() {
         cmd->ClearRenderTargetView(soft.target_rtv(t), value, 1, &rect);
       }
     }
-    const D3D12_RESOURCE_BARRIER to_copy = Transition(scene, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_DEST);
+    const D3D12_RESOURCE_BARRIER to_copy =
+        Transition(scene, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_DEST);
     cmd->ResourceBarrier(1, &to_copy);
     Upload(cmd, upload, scene, scene_image);
-    const D3D12_RESOURCE_BARRIER to_rt = Transition(scene, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    const D3D12_RESOURCE_BARRIER to_rt =
+        Transition(scene, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_RENDER_TARGET);
     cmd->ResourceBarrier(1, &to_rt);
   }
   soft.Composite(cmd, scene, D3D12_RESOURCE_STATE_RENDER_TARGET, settings);
   {
-    const D3D12_RESOURCE_BARRIER to_copy = Transition(scene, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    const D3D12_RESOURCE_BARRIER to_copy =
+        Transition(scene, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
     cmd->ResourceBarrier(1, &to_copy);
     D3D12_TEXTURE_COPY_LOCATION src = {};
     src.pResource = scene;
@@ -228,7 +236,8 @@ int main() {
     dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
     dst.PlacedFootprint.Footprint = {DXGI_FORMAT_R16G16B16A16_FLOAT, kWidth, kHeight, 1, kWidth * 8};
     cmd->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
-    const D3D12_RESOURCE_BARRIER back = Transition(scene, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    const D3D12_RESOURCE_BARRIER back =
+        Transition(scene, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
     cmd->ResourceBarrier(1, &back);
   }
   submit();
@@ -255,6 +264,91 @@ int main() {
   check(165, kBackground, "fringe of another draw");
   check(205, kBackground, "fringe without a near core");
 
+  // The RR input changes format at cuts. Ask only after the blend, for both formats in the
+  // same frame. Check all pixels including a modified fringe and the early returns in Composite.
+  constexpr DXGI_FORMAT packed = DXGI_FORMAT_R11G11B10_FLOAT;
+  constexpr DXGI_FORMAT wide = DXGI_FORMAT_R16G16B16A16_FLOAT;
+  const auto check_snapshot = [&](DXGI_FORMAT format, const Image& expected) {
+    ID3D12Resource* source = nullptr;
+    auto* snapshot = soft.snapshot(format, settings.frame, &source);
+    if (!snapshot || source != scene || snapshot->GetDesc().Format != format || snapshot->GetDesc().Width != kWidth ||
+        snapshot->GetDesc().Height != kHeight) {
+      std::printf("Missing or wrong snapshot %d\n", static_cast<int>(format));
+      ++failures;
+      return;
+    }
+    constexpr auto read = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    const auto to_copy = Transition(snapshot, read, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    cmd->ResourceBarrier(1, &to_copy);
+    D3D12_TEXTURE_COPY_LOCATION src = {}, dst = {};
+    src.pResource = snapshot;
+    src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    dst.pResource = readback;
+    dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    dst.PlacedFootprint.Footprint = {format, kWidth, kHeight, 1, kWidth * (format == packed ? 4u : 8u)};
+    cmd->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+    const auto back = Transition(snapshot, D3D12_RESOURCE_STATE_COPY_SOURCE, read);
+    cmd->ResourceBarrier(1, &back);
+    submit();
+    readback->Map(0, nullptr, &mapped);
+    bool match = true;
+    if (format == wide) {
+      match = std::memcmp(mapped, expected.texels.data(), expected.texels.size() * 2) == 0;
+    } else {
+      // R11G11B10 has the same exponent as a half and 6, 6, 5 mantissa bits respectively.
+      for (uint32_t i = 0; i < kWidth * kHeight && match; ++i) {
+        const uint32_t bits = static_cast<const uint32_t*>(mapped)[i];
+        const uint16_t half[] = {static_cast<uint16_t>((bits & 2047) << 4),
+                                 static_cast<uint16_t>(((bits >> 11) & 2047) << 4),
+                                 static_cast<uint16_t>((bits >> 22) << 5)};
+        for (int c = 0; c != 3; ++c) {
+          // Typed stores can truncate blue at 5 bits. Accept truncation or nearest rounding
+          // of these positive normal half values, never an arbitrary absolute tolerance.
+          const unsigned input = expected.texels[i * 4 + c];
+          const unsigned unit = c == 2 ? 32u : 16u;
+          const unsigned truncated = input / unit * unit;
+          const unsigned nearest = (input + unit / 2) / unit * unit;
+          if (half[c] != truncated && half[c] != nearest) {
+            std::printf("pixel %u c%d: %.7f vs %.7f\n", i, c, FromHalf(half[c]),
+                        FromHalf(static_cast<uint16_t>(input)));
+            match = false;
+          }
+        }
+      }
+    }
+    readback->Unmap(0, nullptr);
+    if (!match) ++failures;
+    std::printf("Pre-fringe format %d: %s\n", static_cast<int>(format), match ? "OK" : "FAILED");
+  };
+  check_snapshot(packed, scene_image);
+  check_snapshot(wide, scene_image);
+  ID3D12Resource* source = scene;
+  if (soft.snapshot(packed, settings.frame + 1, &source) || source ||
+      soft.snapshot(DXGI_FORMAT_R8G8B8A8_UNORM, settings.frame, &source) || source)
+    ++failures;
+  // The blended scene is now the next frame's input. Its fringe must be different in both copies.
+  ++settings.frame;
+  soft.Composite(cmd, scene, D3D12_RESOURCE_STATE_RENDER_TARGET, settings);
+  submit();
+  check_snapshot(wide, result);
+  check_snapshot(packed, result);
+  auto* native = soft.snapshot(DXGI_FORMAT_UNKNOWN, settings.frame, &source);
+  if (!native || native != soft.snapshot(wide, settings.frame, &source)) ++failures;
+  ++settings.frame;
+  settings.snapshot = false;
+  soft.Composite(cmd, scene, D3D12_RESOURCE_STATE_RENDER_TARGET, settings);
+  submit();
+  if (soft.snapshot(wide, settings.frame, &source) || source) ++failures;
+  soft.ReleaseRetired(settings.frame + 8, 8);
+  settings.snapshot = true;
+  settings.frame += 9;
+  soft.Composite(cmd, scene, D3D12_RESOURCE_STATE_RENDER_TARGET, settings);
+  submit();
+  check_snapshot(packed, result);
+  check_snapshot(wide, result);
+  if (!soft.EnsureSize(kWidth / 2, kHeight, settings.frame) || soft.snapshot(packed, settings.frame, &source) || source)
+    ++failures;
+
   if (info != nullptr) {
     const UINT64 count = info->GetNumStoredMessages();
     for (UINT64 i = 0; i < count; ++i) {
@@ -266,7 +360,8 @@ int main() {
       // The test's own per-column clears use other values than the coverage target's clear value.
       if (message->ID == D3D12_MESSAGE_ID_CLEARRENDERTARGETVIEW_MISMATCHINGCLEARVALUE) continue;
       if (message->Severity <= D3D12_MESSAGE_SEVERITY_WARNING) {
-        std::printf("D3D12 %s: %s\n", message->Severity <= D3D12_MESSAGE_SEVERITY_ERROR ? "ERROR" : "WARNING", message->pDescription);
+        std::printf("D3D12 %s: %s\n", message->Severity <= D3D12_MESSAGE_SEVERITY_ERROR ? "ERROR" : "WARNING",
+                    message->pDescription);
         if (message->Severity <= D3D12_MESSAGE_SEVERITY_ERROR) ++failures;
       }
     }

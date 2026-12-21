@@ -2,7 +2,7 @@
 
 ## Combined 0.2.0 candidate · 2026-12-20
 
-Installed locally from 64463e3 on Steam build 23447986, with ReShade 6.9.1 full (API 21),
+The initial local test used 64463e3 on Steam build 23447986 with ReShade 6.9.1 full (API 21),
 NVIDIA DLSS 310.9.16 and the dedicated RenoDX add-on. See [installation](../../Combined/INSTALL.txt)
 and [settings](settings.md). This build remains private. The old Nexus 2627 archive is a separate
 developer experiment. The 0.1.0 draft and the standalone releases are unchanged. The previous
@@ -26,7 +26,16 @@ unjittered projection. It queries the denoiser's optimal dimensions and keeps th
 dimensions. Both were 1920×1080 at 3840×2160 Performance. Bad inputs leave the frame to the game.
 The engine's Streamline files stay intact. The build uses the game's DLSS installation.
 
-### Picture and performance
+### Chapter 12 flight review
+
+The [camera-cut tests](flight-020.md) found 23 missing transparency guides per flight when the
+upscaler changed colour formats. The new hair pass preserves both formats before blending.
+All 55,800 measured RR evaluations now have matching guides. The lighting checks covered
+58,032 frames without skips. At 4K HDR on a 5070 Ti, 310.9.16 with RR averaged 80.3 FPS with
+traced lighting and 103.4 FPS with game lighting. One 96 ms hitch remains unexplained.
+Keep 0.2.0 private. The everyday installation and saves were restored.
+
+### Earlier picture and performance checks
 
 - Kalm, Chapter 2 bedroom. At 500 cm and full strength, AO dropped median bookshelf luminance
   from 1.25 to 0.57 nits and door luminance from 1.69 to 0.81. The 150 cm, 0.80 preset gave
@@ -59,11 +68,14 @@ The local `captures/combined020` holds selected private logs and timings.
 
 - Run `tools/check_fast.ps1 -Build` and `package.ps1 Combined`. The latter checks archive
   contents, DXC hash, hotkeys and the shipped defaults.
-- `build/NpcMotion/rr_test.exe <Win64> <scratch>` and the same harness with `--preset D`
-  each produced 193 RR frames, rejected nine bad input cases, recovered on the next valid
-  frame and ended with zero D3D12 validation errors.
+- Run `build/NpcMotion/rr_test.exe <Win64> <scratch>` with Auto and `--preset D`, `E` and `F`
+  on 310.3.0 and 310.9.16. All eight runs produced 193 RR frames each, rejected nine bad
+  input cases, recovered on the next valid frame and ended with zero D3D12 validation errors.
+  Older runtimes can substitute a supported model. Run `build/VegetationAndHairFix/softedges_test.exe`
+  with GPU validation to check both pre-blend images, stale or unsupported requests, resize and re-enable.
 - Run `bash tools/run_tests.sh --gbv --only flat_table,pass_times,frame_capture,fit_seen`
   from RayTracing after building its tests. All four passed with GPU validation. The synthetic sun, local and AO
-  cases in `fit_seen` run 18 dispatches over 36,864 pixels each, including blocked and
-  unobstructed scenes. The other 32 tests failed for missing data from before
+  cases in `fit_seen` run 42 dispatches over 36,864 pixels each. They include a moving edge,
+  re-exposure, AO at 30, 90 and 180 cm with a 150 cm radius, and changing samples between
+  frames. The other 32 tests failed for missing data from before
   the December cleanup. Recapture fixtures before treating that suite as a release check.

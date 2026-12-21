@@ -3,7 +3,7 @@
 ReShade add-on removing foliage dithering (clean alpha-test DXIL patch) and adding soft-edged hair/fur blending. Ships standalone or inside `Combined/`.
 
 ## Layout
-- `src/`: `addon.cpp` (ReShade hooks, pipeline classification, background patch worker, disk cache, overlay), `dxil_patcher.cpp/.hpp` (DXIL patching + re-hashing via `common/dxc.hpp`), `pipeline_recipe.cpp/.hpp` (PSO cloning), `soft_edges.cpp/.hpp` + `soft_edges.hlsl` (4-pass soft-edge hair/fur composite: `CoreColors`, `Downsample`, `Composite`, `Snapshot`), `crc32.hpp`.
+- `src/`: `addon.cpp` (ReShade hooks, pipeline classification, background patch worker, disk cache, overlay), `dxil_patcher.cpp/.hpp` (DXIL patching + re-hashing via `common/dxc.hpp`), `pipeline_recipe.cpp/.hpp` (PSO cloning), `soft_edges.cpp/.hpp` + `soft_edges.hlsl` (soft-edge hair/fur passes `CoreColors`, `Downsample` and `Composite`, with both pre-fringe copies written during the blend), `crc32.hpp`.
 - `config/`: `FF7RebirthVegetationAndHairFix.ini` (`[VegetationAndHairFix]`).
 - `tools/`: `dxilpatch.cpp` (offline DXIL patcher CLI), `softedges_test.cpp` (D3D12 debug-layer test for `soft_edges.hlsl`).
 - `docs/`: `release-notes.md`, comparison PNGs.

@@ -7,18 +7,17 @@
 #include "kSoftComposite.h"
 #include "kSoftCoreColors.h"
 #include "kSoftDownsample.h"
-#include "kSoftSnapshot.h"
 
 namespace vegfix {
 
 namespace {
 
 // Table layout (soft_edges.hlsl): t0 coverage, t1 scene, t2 core albedo, t3 fringe albedo, t4 fringe ID,
-// t5.. lighting levels, t11.. ID levels, u0 and u1.
+// t5.. lighting levels, t11.. ID levels, u0 and u1 results, u2 and u3 pre-fringe colour.
 constexpr uint32_t kLightingSlot = 5;
 constexpr uint32_t kIdSlot = kLightingSlot + SoftEdges::kLevels;
 constexpr uint32_t kSrvSlots = kIdSlot + SoftEdges::kLevels;
-constexpr uint32_t kUavSlots = 2;
+constexpr uint32_t kUavSlots = 4;
 constexpr uint32_t kTableSize = kSrvSlots + kUavSlots;
 constexpr uint32_t kTables = 128;  // per frame: 1 + (kLevels - 1) + 1 tables; enough for many frames in flight
 constexpr DXGI_FORMAT kLevelFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
@@ -33,7 +32,8 @@ struct Params {
   uint32_t source_size[2];
   float depth_tolerance;
   uint32_t debug;
-  uint32_t pad[2];
+  uint32_t snapshot_mask;
+  uint32_t pad;
 };
 static_assert(sizeof(Params) == 32);
 
@@ -95,9 +95,8 @@ const float* SoftEdges::ClearColor(uint32_t i) {
 SoftEdges::~SoftEdges() {
   ReleaseRetired(0, 0);
   ReleaseTextures();
-  Release(snapshot_);
+  for (auto& snapshot : snapshots_) Release(snapshot);
   Release(composite_);
-  Release(snapshot_pass_);
   Release(downsample_);
   Release(core_colors_);
   Release(root_signature_);
@@ -141,8 +140,7 @@ bool SoftEdges::Initialize(ID3D12Device* device, std::string* error) {
   core_colors_ = CreateCompute(device, root_signature_, kSoftCoreColors, sizeof(kSoftCoreColors));
   downsample_ = CreateCompute(device, root_signature_, kSoftDownsample, sizeof(kSoftDownsample));
   composite_ = CreateCompute(device, root_signature_, kSoftComposite, sizeof(kSoftComposite));
-  snapshot_pass_ = CreateCompute(device, root_signature_, kSoftSnapshot, sizeof(kSoftSnapshot));
-  if (core_colors_ == nullptr || downsample_ == nullptr || composite_ == nullptr || snapshot_pass_ == nullptr) {
+  if (core_colors_ == nullptr || downsample_ == nullptr || composite_ == nullptr) {
     if (error) *error = "could not create the compute pipelines";
     return false;
   }
@@ -189,6 +187,9 @@ bool SoftEdges::EnsureSize(uint32_t width, uint32_t height, uint64_t frame) {
   for (auto& target : targets_) retire(target);
   for (auto& level : levels_) retire(level);
   for (auto& level : id_levels_) retire(level);
+  for (auto& snapshot : snapshots_) retire(snapshot);
+  snapshot_scene_ = nullptr;
+  snapshot_allocated_ = false;
   ReleaseTextures();
 
   bool ok = true;
@@ -276,16 +277,23 @@ void SoftEdges::Clear(ID3D12GraphicsCommandList* cmd) {
   if (targets_[0] != nullptr) ClearTargets(cmd);
 }
 
-ID3D12Resource* SoftEdges::snapshot(uint64_t* frame, ID3D12Resource** scene) {
+ID3D12Resource* SoftEdges::snapshot(DXGI_FORMAT format, uint64_t frame, ID3D12Resource** scene) {
   std::lock_guard lock(mutex_);
-  *frame = snapshot_frame_;
-  *scene = snapshot_scene_;
-  return snapshot_;
+  *scene = nullptr;
+  if (snapshot_scene_ == nullptr || snapshot_frame_ != frame) return nullptr;
+  if (format == DXGI_FORMAT_UNKNOWN) format = snapshot_source_format_;
+  for (uint32_t i = 0; i < kSnapshots; ++i) {
+    if (format != kSnapshotFormats[i] || snapshots_[i] == nullptr) continue;
+    *scene = snapshot_scene_;
+    return snapshots_[i];
+  }
+  return nullptr;
 }
 
 void SoftEdges::Composite(ID3D12GraphicsCommandList* cmd, ID3D12Resource* scene, D3D12_RESOURCE_STATES scene_state,
                           const Settings& settings) {
   std::lock_guard lock(mutex_);
+  snapshot_scene_ = nullptr;
   if (targets_[0] == nullptr) return;
   if (!coverage_valid_ || scene == nullptr) {
     ClearTargets(cmd);
@@ -314,63 +322,23 @@ void SoftEdges::Composite(ID3D12GraphicsCommandList* cmd, ID3D12Resource* scene,
   cmd->SetDescriptorHeaps(1, heaps);
   cmd->SetComputeRootSignature(root_signature_);
 
-  // The snapshot: the scene colour as it is before the fringe, resting in kRead. NVIDIA's DLSS-RR guide asks the colour
-  // before transparency in the colour's format (3.4.11): Ray Reconstruction's colour is the game's upscaler input,
-  // R11G11B10_FLOAT, where the scene colour here is RGBA16F, so a snapshot in another format is written by a pass.
-  D3D12_RESOURCE_STATES scene_now = scene_state;
-  if (settings.snapshot) {
-    D3D12_RESOURCE_DESC desc = scene->GetDesc();
-    const DXGI_FORMAT format = settings.snapshot_format != DXGI_FORMAT_UNKNOWN ? settings.snapshot_format : desc.Format;
-    const bool convert = format != desc.Format;
-    const bool fits = snapshot_ != nullptr && [&] {
-      const D3D12_RESOURCE_DESC have = snapshot_->GetDesc();
-      return have.Width == desc.Width && have.Height == desc.Height && have.Format == format &&
-             have.DepthOrArraySize == desc.DepthOrArraySize && have.MipLevels == (convert ? 1 : desc.MipLevels) &&
-             ((have.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) != 0) == convert;
-    }();
-    if (!fits) {
-      if (snapshot_ != nullptr) retired_.push_back({snapshot_, settings.frame});
-      snapshot_ = nullptr;
-      desc.Format = format;
-      if (convert) desc.MipLevels = 1;
-      desc.Flags = convert ? D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS : D3D12_RESOURCE_FLAG_NONE;
-      desc.Alignment = 0;
-      D3D12_HEAP_PROPERTIES heap = {};
-      heap.Type = D3D12_HEAP_TYPE_DEFAULT;
-      if (SUCCEEDED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, kRead, nullptr,
-                                                     IID_PPV_ARGS(&snapshot_))))
-        snapshot_->SetName(L"Soft edges: the scene colour before the fringe");
-      else snapshot_ = nullptr;
+  // In the Chapter 12 opening a cut can change the upscaler format after this pass. Keep both
+  // typed outputs at the blend's size and select at evaluation. A failed allocation drops just
+  // that format until the next resize or request cycle, without retrying every frame.
+  static_assert(kSnapshots == 2 && kUavSlots == 2 + kSnapshots);
+  if (settings.snapshot && !snapshot_allocated_) {
+    for (uint32_t i = 0; i < kSnapshots; ++i) {
+      snapshots_[i] = CreateTexture(device_, width_, height_, kSnapshotFormats[i],
+                                    D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, kRead, nullptr);
+      if (snapshots_[i] != nullptr) snapshots_[i]->SetName(L"Soft edges: colour before the fringe");
     }
-    if (snapshot_ != nullptr && convert) {
-      D3D12_RESOURCE_BARRIER to_write[2];
-      UINT count = 0;
-      if (scene_state != kRead) to_write[count++] = Transition(scene, scene_state, kRead);
-      to_write[count++] = Transition(snapshot_, kRead, kWrite);
-      cmd->ResourceBarrier(count, to_write);
-      const Table table = NextTable();
-      WriteSrv(table, 1, scene, scene_format);
-      WriteUav(table, 0, snapshot_, format);
-      dispatch(snapshot_pass_, table, static_cast<uint32_t>(desc.Width), desc.Height);
-      const D3D12_RESOURCE_BARRIER rest = Transition(snapshot_, kWrite, kRead);
-      cmd->ResourceBarrier(1, &rest);
-      scene_now = kRead;
-    } else if (snapshot_ != nullptr) {
-      D3D12_RESOURCE_BARRIER to_copy[2];
-      UINT count = 0;
-      if (scene_state != D3D12_RESOURCE_STATE_COPY_SOURCE)
-        to_copy[count++] = Transition(scene, scene_state, D3D12_RESOURCE_STATE_COPY_SOURCE);
-      to_copy[count++] = Transition(snapshot_, kRead, D3D12_RESOURCE_STATE_COPY_DEST);
-      cmd->ResourceBarrier(count, to_copy);
-      cmd->CopyResource(snapshot_, scene);
-      const D3D12_RESOURCE_BARRIER rest = Transition(snapshot_, D3D12_RESOURCE_STATE_COPY_DEST, kRead);
-      cmd->ResourceBarrier(1, &rest);
-      scene_now = D3D12_RESOURCE_STATE_COPY_SOURCE;
+    snapshot_allocated_ = true;
+  } else if (!settings.snapshot && snapshot_allocated_) {
+    for (auto& snapshot : snapshots_) {
+      if (snapshot != nullptr) retired_.push_back({snapshot, settings.frame});
+      snapshot = nullptr;
     }
-    if (snapshot_ != nullptr) {
-      snapshot_scene_ = scene;
-      snapshot_frame_ = settings.frame;
-    }
+    snapshot_allocated_ = false;
   }
 
   // Level 0: the lighting and draw ID of core pixels.
@@ -379,7 +347,7 @@ void SoftEdges::Composite(ID3D12GraphicsCommandList* cmd, ID3D12Resource* scene,
     UINT count = 0;
     for (uint32_t i = 0; i < kTargets; ++i)
       before[count++] = Transition(targets_[i], D3D12_RESOURCE_STATE_RENDER_TARGET, kRead);
-    if (scene_now != kRead) before[count++] = Transition(scene, scene_now, kRead);
+    if (scene_state != kRead) before[count++] = Transition(scene, scene_state, kRead);
     before[count++] = Transition(levels_[0], kRead, kWrite);
     before[count++] = Transition(id_levels_[0], kRead, kWrite);
     cmd->ResourceBarrier(count, before);
@@ -408,11 +376,19 @@ void SoftEdges::Composite(ID3D12GraphicsCommandList* cmd, ID3D12Resource* scene,
   }
   // Blend the fringe into the scene colour.
   {
-    const D3D12_RESOURCE_BARRIER between[] = {Transition(levels_[kLevels - 1], kWrite, kRead),
-                                              Transition(id_levels_[kLevels - 1], kWrite, kRead),
-                                              Transition(scene, kRead, kWrite)};
-    cmd->ResourceBarrier(_countof(between), between);
+    D3D12_RESOURCE_BARRIER before[3 + kSnapshots];
+    UINT count = 0;
+    before[count++] = Transition(levels_[kLevels - 1], kWrite, kRead);
+    before[count++] = Transition(id_levels_[kLevels - 1], kWrite, kRead);
+    before[count++] = Transition(scene, kRead, kWrite);
     const Table table = NextTable();
+    for (uint32_t i = 0; i < kSnapshots; ++i) {
+      if (snapshots_[i] == nullptr) continue;
+      before[count++] = Transition(snapshots_[i], kRead, kWrite);
+      WriteUav(table, 2 + i, snapshots_[i], kSnapshotFormats[i]);
+      params.snapshot_mask |= 1u << i;
+    }
+    cmd->ResourceBarrier(count, before);
     WriteSrv(table, 0, targets_[0], kTargetFormats[0]);
     WriteSrv(table, 3, targets_[2], kTargetFormats[2]);
     WriteSrv(table, 4, targets_[3], kTargetFormats[3]);
@@ -423,8 +399,16 @@ void SoftEdges::Composite(ID3D12GraphicsCommandList* cmd, ID3D12Resource* scene,
     WriteUav(table, 0, scene, scene_format);
     dispatch(composite_, table, width_, height_);
   }
-  D3D12_RESOURCE_BARRIER after[kTargets + 1];
+  D3D12_RESOURCE_BARRIER after[kTargets + 1 + kSnapshots];
   UINT count = 0;
+  if (params.snapshot_mask != 0) {
+    for (auto* snapshot : snapshots_) {
+      if (snapshot != nullptr) after[count++] = Transition(snapshot, kWrite, kRead);
+    }
+    snapshot_frame_ = settings.frame;
+    snapshot_scene_ = scene;
+    snapshot_source_format_ = scene_format;
+  }
   if (scene_state != kWrite) after[count++] = Transition(scene, kWrite, scene_state);
   for (uint32_t i = 0; i < kTargets; ++i)
     after[count++] = Transition(targets_[i], kRead, D3D12_RESOURCE_STATE_RENDER_TARGET);

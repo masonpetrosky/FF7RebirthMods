@@ -22,7 +22,8 @@ cbuffer Params : register(b0) {
   uint2 g_source_size;     // size of the level being read (downsample)
   float g_depth_tolerance; // relative depth difference for a core pixel to light a fringe
   uint g_debug;            // 0 = off, 1 = fringe opacity, 2 = fringe colour, 3 = core pixels
-  uint2 g_pad;
+  uint g_snapshot_mask;   // bit 0 = R11G11B10_FLOAT, bit 1 = RGBA16F
+  uint g_pad;
 };
 
 static const uint kLevels = 6;
@@ -37,6 +38,8 @@ Texture2D<float4> g_core[kLevels] : register(t5);   // rgb = lighting (lit colou
 Texture2D<float> g_core_id[kLevels] : register(t11);  // draw ID of the core texel
 RWTexture2D<float4> g_out : register(u0);
 RWTexture2D<float> g_out_id : register(u1);
+RWTexture2D<float4> g_before_packed : register(u2);
+RWTexture2D<float4> g_before_wide : register(u3);
 
 // A core sample at depth `core` can light a fringe at depth `fringe` when the two are within the tolerance. Device
 // depth is proportional to 1 / view depth, so the ratio is the ratio of view depths.
@@ -98,6 +101,10 @@ void Composite(uint2 p : SV_DispatchThreadID) {
   if (any(p >= g_size)) return;
   const float4 coverage = g_coverage[p];
   const float4 scene = g_out[p];
+  // Save the unmodified pixel, including background and core pixels. The upscaler can change
+  // format on this very cut. Both typed stores share the blend's scene read.
+  if (g_snapshot_mask & 1) g_before_packed[p] = scene;
+  if (g_snapshot_mask & 2) g_before_wide[p] = scene;
   if (g_debug == 3) {
     g_out[p] = float4(coverage.r.xxx, scene.a);
     return;
@@ -147,12 +154,4 @@ void Composite(uint2 p : SV_DispatchThreadID) {
     return;
   }
   g_out[p] = float4(lerp(color, scene.rgb, transmittance), scene.a);
-}
-
-// The snapshot in another format than the scene colour's (NPC Motion's Ray Reconstruction asks for its colour's,
-// R11G11B10_FLOAT): the scene colour as it is before the fringe, converted by the snapshot's typed view.
-[numthreads(8, 8, 1)]
-void Snapshot(uint2 p : SV_DispatchThreadID) {
-  if (any(p >= g_size)) return;
-  g_out[p] = g_scene[p];
 }

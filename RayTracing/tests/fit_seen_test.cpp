@@ -202,11 +202,12 @@ int main(int argc, char** argv) {
     scratch->Release();
   }
 
-  // A scene: the meshes placed (each moved along x), the environment's first, a TLAS over them.
+  // A scene: the meshes placed in x and y, the environment's first, a TLAS over them.
   struct Placed {
     Mesh mesh;
     float x = 0;
     bool prop = false;
+    float y = 0;
   };
   std::vector<ID3D12Resource*> kept;
   const auto scene = [&](const std::vector<Placed>& placed) {
@@ -216,6 +217,7 @@ int main(int argc, char** argv) {
       d = {};
       d.Transform[0][0] = d.Transform[1][1] = d.Transform[2][2] = 1;
       d.Transform[0][3] = placed[i].x;
+      d.Transform[1][3] = placed[i].y;
       d.InstanceID = static_cast<UINT>(i);
       // group_instances.hlsl's mask for the environment's, draw_geometry.hlsl's for a prop that casts.
       d.InstanceMask = placed[i].prop ? ff7rt::draws::kAllInstances & ~ff7rt::draws::kStatic
@@ -308,8 +310,11 @@ int main(int argc, char** argv) {
   const D3D12_GPU_VIRTUAL_ADDRESS alone = scene({{kWallMesh}});
   // Use the same view, depth and BLASes to test the shipped lighting paths without capture files.
   // Move a second sheet 30 cm in front of the shaded wall, then take it away.
-  ff7rt::test::CheckLighting(gpu, check, kWidth, kHeight, depth_textures[kWallDepth], view_buffer, alone,
-                             scene({{kWallMesh}, {kSheet, kWall - 30}}));
+  // Translate a 4000 cm half-width sheet sideways so its left edge crosses the wall.
+  const auto blocker = [&](float gap, float y = 0) { return scene({{kWallMesh}, {kSheet, kWall - gap, false, y}}); };
+  const ff7rt::test::LightingScenes lighting = {
+      alone, blocker(30), blocker(90), blocker(180), blocker(30, 4000 - 125), blocker(30, 4000 + 125)};
+  ff7rt::test::CheckLighting(gpu, check, kWidth, kHeight, depth_textures[kWallDepth], view_buffer, lighting);
   Judged j = judge(alone, kWallDepth, 1);
   say("the wall alone", j);
   check(j.counts.verdict == 0 && all(j, &C::within) && j.counts.through == 0, "the wall alone does not fit");

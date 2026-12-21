@@ -175,7 +175,7 @@ std::string Hex(unsigned value) {
 // (FF7VH_ColorBeforeSoftEdges, asked for in `color`'s format), or null with the reason in `why`: none taken this frame,
 // or not of the format and size of Ray Reconstruction's colour (NVIDIA's DLSS-RR guide, 3.4.11: the noisy colour before
 // any transparencies, in the colour's format). `color` is the game's upscaler input, another texture than the RGBA16F
-// scene colour the copy is of: R11G11B10_FLOAT, made from it after the fog pass. Guide view 5 shows the two alike but
+// scene colour the copy is of. It switches between R11G11B10_FLOAT and RGBA16F. Guide view 5 shows the two alike but
 // under the soft edges, the game's glows and characters as they move (docs/ray-reconstruction.md).
 ID3D12Resource* ColorBeforeSoftEdges(ID3D12Resource* color, const char** why) {
   auto& link = ff7r::links::ColorBeforeSoftEdges();
@@ -192,7 +192,7 @@ ID3D12Resource* ColorBeforeSoftEdges(ID3D12Resource* color, const char** why) {
   void* texture = nullptr;
   void* scene = nullptr;
   if (link.fn(static_cast<int>(color->GetDesc().Format), &texture, &scene) == 0 || texture == nullptr) {
-    *why = "no soft edges blended this frame";
+    *why = "no current soft-edge copy for this format";
     return nullptr;
   }
   auto* const copy = static_cast<ID3D12Resource*>(texture);
@@ -343,6 +343,7 @@ bool g_failed = false;
 bool g_reset_next = true;
 uint64_t g_evaluations = 0;  // calls handed here
 uint64_t g_timed_by_present = 0;
+uint64_t g_before_packed = 0, g_before_wide = 0;
 uint64_t g_ran = 0;  // Ray Reconstruction evaluations
 uint64_t g_fallbacks = 0;
 uint64_t g_used_generation = 0;
@@ -1275,6 +1276,11 @@ bool Evaluate(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* game, float 
     Log(0, line);
   }
   if (game_ms == 0.0f && measured_frame_ms > 0.0f) ++g_timed_by_present;
+  // A format change can happen for just one frame. Count accepted guides even after the transition log fills.
+  if (before != nullptr) {
+    if (color_desc.Format == DXGI_FORMAT_R11G11B10_FLOAT) ++g_before_packed;
+    if (color_desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT) ++g_before_wide;
+  }
   if (g_ran == 180 || g_ran % 1800 == 0) {
     char timing[220];
     snprintf(timing, sizeof(timing),
@@ -1283,6 +1289,9 @@ bool Evaluate(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* game, float 
              static_cast<unsigned long long>(g_timed_by_present), static_cast<unsigned long long>(g_ran),
              eval.InFrameTimeDeltaInMsec, width, height, eval.InPreExposure, eval.InMVScaleX, eval.InMVScaleY);
     Log(0, timing);
+    Log(0, "Ray Reconstruction: transparency inputs in " + std::to_string(g_ran) + " evaluations: packed " +
+               std::to_string(g_before_packed) + ", RGBA16F " + std::to_string(g_before_wide) +
+               ". DLSS fallbacks since start: " + std::to_string(g_fallbacks) + ".");
   }
   g_reset_next = false;
   view.reset = false;
