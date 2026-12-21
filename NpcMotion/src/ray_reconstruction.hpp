@@ -31,9 +31,9 @@ struct Matrices {
 void SetLogger(void (*log)(int level, const char* text));
 // Wanted for this session (the ini's RayReconstruction, the overlay, the key).
 void SetWanted(bool on);
-// The model asked for (rr_preset.hpp: kPresetAuto, the default, chooses by the graphics card; or D, E, F), from the
-// ini's RayReconstructionPreset; taken at the feature's next creation.
+// The selection takes effect on recreation. Auto prefers F on supported runtimes.
 void SetPreset(uint32_t preset);
+uint32_t PresetSetting();
 bool wanted();
 // For tests (FF7NM_TestCut, common/links.hpp): the next evaluation starts its history anew, as the first after a
 // camera cut of the game's does; the view kept for the pause menu is left as it is.

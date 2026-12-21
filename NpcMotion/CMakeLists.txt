@@ -78,7 +78,7 @@ if(EXISTS ${DLSS_SDK_DIR}/lib/nvsdk_ngx_s.lib)
 endif()
 set_target_properties(FF7RebirthNpcMotion PROPERTIES SUFFIX ".addon64")
 
-# Offline check of the Ray Reconstruction model chosen by the graphics card's name (src/rr_preset.hpp).
+# Offline checks for SR adapter selection, scoped game hints and RR library compatibility.
 add_executable(rr_preset_test tests/rr_preset_test.cpp)
 target_include_directories(rr_preset_test PRIVATE src)
 

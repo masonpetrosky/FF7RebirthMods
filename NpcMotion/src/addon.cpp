@@ -46,6 +46,7 @@
 #include "common/links.hpp"
 #include "descriptor_mirror.hpp"
 #include "dlss_fg.hpp"
+#include "dlss_models.hpp"
 #include "dlss_probe.hpp"
 #include "ray_reconstruction.hpp"
 #include "resolution_menu.hpp"
@@ -1249,7 +1250,7 @@ void OnOverlay(effect_runtime*) {
         "The game tells DLSS 1 although Unreal scales the scene colour by View.PreExposure.\n"
         "NVIDIA's DLSS guide: a pre-exposure must be passed at every evaluation.");
     if (g_pre_exposure_key != 0) ImGui::Text("Pre-exposure toggle key: virtual-key %d", g_pre_exposure_key);
-    ImGui::Text("DLSS: %s", npcmotion::dlss_probe::Mode().c_str());
+    ImGui::TextWrapped("DLSS: %s", npcmotion::dlss_probe::Mode().c_str());
     ImGui::SetItemTooltip(
         "The mode is NVIDIA's quality mode the game created DLSS with; the game picks it from the\n"
         "render scale (from 0.58 Balanced, from 0.66 Quality).");
@@ -1264,9 +1265,27 @@ void OnOverlay(effect_runtime*) {
       npcmotion::rr::SetWanted(rr);
     }
     ImGui::SetItemTooltip(
-        "NVIDIA's denoising DLSS, with guides from the game's G-buffer: the random per-pixel noise of\n"
-        "screen-space effects (Shader Injector's SSGI and reflections) is denoised instead of\n"
-        "upscaled. For this session; RayReconstruction in the ini sets the start.");
+        "The mod's ray-traced shadows and AO require Ray Reconstruction.\n"
+        "Switching this off returns lighting to the game for this session.");
+
+    int sr = dlss_models::SrIndex(npcmotion::dlss_probe::SrPreset());
+    ImGui::BeginDisabled(rr);
+    if (ImGui::Combo("Super Resolution preset", &sr, dlss_models::kSrNames, dlss_models::kSrCount)) {
+      npcmotion::dlss_probe::SetSrPreset(dlss_models::kSrChoices[sr]);
+      g_part.WriteIniInt(L"SuperResolutionPreset", npcmotion::dlss_probe::SrPreset());
+    }
+    ImGui::EndDisabled();
+    ImGui::SetItemTooltip("%s\nGame default preserves the game's hints, including legacy E.", dlss_models::kSrHelp);
+    int rr_index = dlss_models::RrIndex(static_cast<int>(npcmotion::rr::PresetSetting()));
+    const wchar_t* const letters[] = {L"Auto", L"D", L"E", L"F"};
+    if (ImGui::Combo("Ray Reconstruction preset", &rr_index, "Auto (F on 310.9+)\0D\0E\0F\0")) {
+      npcmotion::rr::SetPreset(dlss_models::kRrChoices[rr_index]);
+      g_part.WriteIniString(L"RayReconstructionPreset", letters[rr_index]);
+    }
+    ImGui::SetItemTooltip(
+        "Auto uses F where supported. Older libraries fall back to D when available.\n"
+        "The NVIDIA app can override preset requests.");
+    ImGui::TextWrapped("Changes apply when the game recreates DLSS. Restart to apply both presets.");
     ImGui::TextWrapped("Ray Reconstruction: %s", npcmotion::rr::Status().c_str());
     if (g_rr_key != 0) ImGui::Text("Ray Reconstruction toggle key: virtual-key %d", g_rr_key);
     int guide = npcmotion::rr::guide_view();
@@ -1275,22 +1294,24 @@ void OnOverlay(effect_runtime*) {
       npcmotion::rr::SetGuideView(guide);
   }
   ImGui::Spacing();
+  ImGui::BeginDisabled(!npcmotion::dlss_fg::can_request_ui());
   bool fg_preset_b = npcmotion::dlss_fg::preset_b();
-  if (ImGui::Checkbox("DLSS Frame Gen Preset B (UI Recomposition)", &fg_preset_b)) {
+  if (ImGui::Checkbox("Request Frame Generation UI recomposition", &fg_preset_b)) {
     npcmotion::dlss_fg::SetPresetB(fg_preset_b);
     g_part.WriteIniInt(L"DlssFgPresetB", fg_preset_b ? 1 : 0);
   }
   ImGui::SetItemTooltip(
-      "Sets sl::DLSSGOptions::enableUserInterfaceRecomposition = eTrue so DLSS Frame Generation\n"
-      "interpolates HUDless scene and UI separately (requires Streamline 2.11+ & nvngx_dlssg 310.5+).");
+      "Ask Frame Generation to interpolate the HUD separately. Requires compatible Streamline and DLSS-G.\n"
+      "After changing this, toggle Frame Generation off then on. The driver can override the model.");
   bool fg_hdr_alpha = npcmotion::dlss_fg::hdr_ui_alpha();
-  if (ImGui::Checkbox("HDR 8-bit UIAlpha extraction (fixes pause flicker)", &fg_hdr_alpha)) {
+  if (ImGui::Checkbox("Extract 8-bit HDR UI opacity", &fg_hdr_alpha)) {
     npcmotion::dlss_fg::SetHdrUiAlpha(fg_hdr_alpha);
     g_part.WriteIniInt(L"DlssFgHdrUiAlpha", fg_hdr_alpha ? 1 : 0);
   }
   ImGui::SetItemTooltip(
       "Extracts full 8-bit UI opacity from Slate's CompositeSDRTexture into R8_UNORM UIAlpha(69),\n"
       "replacing FF7 Rebirth's 2-bit R10G10B10A2 alpha that causes brightness strobing on pause menus.");
+  ImGui::EndDisabled();
   ImGui::TextWrapped("DLSS-FG: %s", npcmotion::dlss_fg::Status().c_str());
 
   if (g_reflection_failures != 0)
@@ -1337,7 +1358,8 @@ void Initialize() {
     npcmotion::rr::SetPreset(npcmotion::rr::PresetFromText(preset));
   }
   npcmotion::rr::SetWanted(ray_reconstruction);
-  if (probe || pre_exposure || rr_setting != 0 || g_rr_key != 0) {
+  npcmotion::dlss_probe::SetSrPreset(g_part.ReadIniInt(L"SuperResolutionPreset", -1));
+  if (probe || pre_exposure || rr_setting != 0 || g_rr_key != 0 || npcmotion::dlss_probe::SrPreset() != 0) {
     g_probe_key = probe ? g_part.ReadIniInt(L"DlssProbeKey", 117) : 0;  // F6
     npcmotion::dlss_probe::Initialize(probe ? dir / "FF7RebirthNpcMotion_dlss.log" : fs::path(), pre_exposure);
   }

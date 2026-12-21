@@ -22,6 +22,8 @@
 #include <vector>
 
 #include "common/links.hpp"
+#include "dlss_models.hpp"
+#include "sr_hints.hpp"
 
 struct ID3D11Resource;
 
@@ -94,6 +96,7 @@ std::vector<std::pair<int, int>> g_history;
 // (NVSDK_NGX_PerfQuality_Value) of the evaluation's parameters and of the latest creation the hooks saw.
 std::atomic<uint32_t> g_mode_render{0}, g_mode_created{0}, g_mode_output{0};
 std::atomic<int> g_mode_quality{-1}, g_created_quality{-1};
+std::atomic<int> g_sr_setting{dlss_models::kAuto}, g_last_sr_hint{-2};
 
 void Write(const char* text) {
   if (!g_logging) return;
@@ -144,29 +147,28 @@ uint32_t PackSize(long long w, long long h) {
   return w > 0 && h > 0 && w < 65536 && h < 65536 ? static_cast<uint32_t>(w << 16 | h) : 0;
 }
 
-std::string Presets(const NgxParameter* p) {
-  char buf[200];
-  snprintf(buf, sizeof(buf), "preset hints dlaa=%lld q=%lld b=%lld p=%lld up=%lld uq=%lld",
-           GetU(p, "DLSS.Hint.Render.Preset.DLAA"), GetU(p, "DLSS.Hint.Render.Preset.Quality"),
-           GetU(p, "DLSS.Hint.Render.Preset.Balanced"), GetU(p, "DLSS.Hint.Render.Preset.Performance"),
-           GetU(p, "DLSS.Hint.Render.Preset.UltraPerformance"), GetU(p, "DLSS.Hint.Render.Preset.UltraQuality"));
-  return buf;
-}
-
 int CreateFeatureHook(ID3D12GraphicsCommandList* list, int feature, NgxParameter* p, void** handle) {
+  if (feature != kSuperSampling || !p || !list) return g_create(list, feature, p, handle);
+  const int setting = g_sr_setting.load();
+  Microsoft::WRL::ComPtr<ID3D12Device> device;
+  if (setting == dlss_models::kAuto) list->GetDevice(IID_PPV_ARGS(&device));
+  const int hint = SrRequest(setting, dlss_models::PreferK(device.Get()));
+  const SrHints scoped(feature, p, hint);
   const int result = g_create(list, feature, p, handle);
   if (result == kNgxSuccess) {
+    g_last_sr_hint = hint;
     g_created_quality = static_cast<int>(GetI(p, "PerfQualityValue"));
     npcmotion::rr::OnGameCreate();
   }
   char line[1024];
   snprintf(line, sizeof(line),
            "create feature=%d result=0x%X handle=%p frame=%llu render=%lldx%lld out=%lldx%lld quality=%lld "
-           "flags=%s (%lld) enable_output_subrects=%lld %s",
+           "flags=%s (%lld) enable_output_subrects=%lld sr_setting=%d app_hint=%d hints=%lld/%lld/%lld/%lld/%lld/%lld",
            feature, result, handle ? *handle : nullptr, static_cast<unsigned long long>(g_frame.load()),
            GetU(p, "Width"), GetU(p, "Height"), GetU(p, "OutWidth"), GetU(p, "OutHeight"), GetI(p, "PerfQualityValue"),
            CreateFlags(GetI(p, "DLSS.Feature.Create.Flags")).c_str(), GetI(p, "DLSS.Feature.Create.Flags"),
-           GetI(p, "DLSS.Enable.Output.Subrects"), Presets(p).c_str());
+           GetI(p, "DLSS.Enable.Output.Subrects"), setting, hint, GetU(p, kSrKeys[0]), GetU(p, kSrKeys[1]),
+           GetU(p, kSrKeys[2]), GetU(p, kSrKeys[3]), GetU(p, kSrKeys[4]), GetU(p, kSrKeys[5]));
   Write(line);
   return result;
 }
@@ -321,6 +323,14 @@ void Shutdown() {
   g_log = nullptr;
 }
 
+void SetSrPreset(int setting) {
+  g_sr_setting = dlss_models::SrSetting(setting);
+}
+
+int SrPreset() {
+  return g_sr_setting.load();
+}
+
 bool enabled() {
   return g_enabled;
 }
@@ -340,10 +350,13 @@ void OnPresent(uint64_t frame) {
   if (!g_enabled || g_installed) return;
   HMODULE ngx = GetModuleHandleW(L"_nvngx.dll");
   if (ngx == nullptr) return;
-  // The search reads the executable's whole data section (about 40 MB): try every 120 frames, 30 times at most.
+  // The small splash swap chain can present before NGX init. Retry on the next
+  // present so the first real SR feature sees its hint. Back off quickly if NGX
+  // is still unavailable, since each search reads about 40 MB.
   static int tries = 0;
   static uint64_t last_try = 0;
-  if (frame - last_try < 120 && last_try != 0) return;
+  const uint64_t interval = tries <= 1 ? 1 : tries == 2 ? 4 : tries == 3 ? 16 : 120;
+  if (last_try != 0 && frame - last_try < interval) return;
   last_try = frame;
   if (++tries > 30) {
     g_status = "the game's NGX pointers were not found";
@@ -444,7 +457,12 @@ std::string Mode() {
   char text[200];
   snprintf(text, sizeof(text), "%s: render %ux%u -> %ux%u (feature created for %ux%u)", name, render >> 16,
            render & 0xFFFF, output >> 16, output & 0xFFFF, created >> 16, created & 0xFFFF);
-  return text;
+  const int hint = g_last_sr_hint.load();
+  if (npcmotion::rr::wanted()) return text;
+  if (hint < kPreserveGame) return std::string(text) + ", SR preset pending feature creation";
+  if (hint == kPreserveGame) return std::string(text) + ", game SR hints";
+  if (hint == 0) return std::string(text) + ", SR requested NVIDIA default";
+  return std::string(text) + ", SR requested " + char('A' + hint - 1);
 }
 
 }  // namespace npcmotion::dlss_probe

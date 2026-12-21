@@ -6,7 +6,6 @@
 #define NOMINMAX
 #include <windows.h>
 #include <d3d12.h>
-#include <dxgi1_6.h>
 #include <nvsdk_ngx.h>
 #include <nvsdk_ngx_helpers_dlssd_d3d.h>
 #include <tlhelp32.h>
@@ -261,39 +260,10 @@ LoadedLibrary LoadedRayReconstruction() {
   return loaded;
 }
 
-// The model asked for: the ini's (kPresetAuto: by the card, resolved once) and the one in use, with why.
+// Both views must keep the same model, even if the overlay selection changes between creations.
 std::atomic<uint32_t> g_preset_setting{kPresetAuto};
+uint32_t g_view_setting = kPresetAuto;
 uint32_t g_preset = 0;
-std::string g_preset_why;
-
-// The name of the adapter `device` runs on ("NVIDIA GeForce RTX 5070 Ti"), empty when DXGI cannot tell.
-std::string AdapterName(ID3D12Device* device) {
-  if (device == nullptr) return "";
-  ComPtr<IDXGIFactory4> factory;
-  ComPtr<IDXGIAdapter1> adapter;
-  DXGI_ADAPTER_DESC1 desc = {};
-  if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) ||
-      FAILED(factory->EnumAdapterByLuid(device->GetAdapterLuid(), IID_PPV_ARGS(&adapter))) ||
-      FAILED(adapter->GetDesc1(&desc)))
-    return "";
-  std::string name;
-  for (const wchar_t* c = desc.Description; *c != 0; ++c) name += *c < 128 ? static_cast<char>(*c) : '?';
-  return name;
-}
-
-// The preset to ask for now (and g_preset_why): the ini's, or Auto's by the card.
-uint32_t ChoosePreset(ID3D12Device* device) {
-  const uint32_t setting = g_preset_setting.load();
-  if (setting != kPresetAuto) {
-    g_preset_why = "the ini's RayReconstructionPreset";
-    return setting;
-  }
-  const std::string adapter = AdapterName(device);
-  std::string why;
-  const uint32_t preset = AutoPreset(adapter, &why);
-  g_preset_why = "Auto: " + (adapter.empty() ? std::string("(card unknown)") : adapter) + ", " + why;
-  return preset;
-}
 
 // The development trace (Trace): lines left, and the time it was armed.
 std::atomic<int> g_trace_lines{0};
@@ -605,14 +575,10 @@ bool EnsureFeature(ID3D12GraphicsCommandList* list, const FeatureKey& key) {
   NVSDK_NGX_Handle*& feature = g_views[g_view].feature;
   const bool second = g_views[1 - g_view].feature != nullptr;
   if (!second) CheckOptimalSize(key);
-  // The model by name for every mode (rr_preset.hpp): F, "Default model RR2", the newest in NVIDIA's SDK 310.9.16
-  // (2026-10-16), on RTX 40 and newer; D, DLSS 4's, on RTX 20 and 30, which run F's FP8 network slowly; or the ini's.
-  // By name, so a library whose default is an older model (the game's own 310.3.0 defaults to D) cannot choose; never
-  // one the library lacks (PresetForLibrary: the game's 310.3.0 asked for F takes B and gives a black picture), by the
-  // loaded library's version, or where NGX loads it at this creation, by its version after it, made again.
-  ComPtr<ID3D12Device> device;  // the list's (the guides pass may not be made yet)
-  list->GetDevice(IID_PPV_ARGS(&device));
-  const uint32_t chosen = ChoosePreset(device.Get());
+  // The game's original 310.3 runtime misinterprets F. Check before and after lazy loading.
+  if (!second) g_view_setting = g_preset_setting.load();
+  const uint32_t chosen = RequestedPreset(g_view_setting);
+  const char* const why = g_view_setting == kPresetAuto ? "Auto, SDK 310.9.16 default" : "RayReconstructionPreset";
   std::string lacks;
   LoadedLibrary library = LoadedRayReconstruction();
   g_preset = PresetForLibrary(chosen, library.version, &lacks);
@@ -650,7 +616,7 @@ bool EnsureFeature(ID3D12GraphicsCommandList* list, const FeatureKey& key) {
       line, sizeof(line),
       "Ray Reconstruction: %sfeature for %ux%u -> %ux%u, quality mode %d, flags 0x%X, preset %c asked (%s%s)%s: %s",
       second ? "a second " : "", key.width, key.height, key.out_width, key.out_height, key.quality,
-      create.InFeatureCreateFlags, PresetLetter(g_preset), g_preset_why.c_str(), instead.c_str(),
+      create.InFeatureCreateFlags, PresetLetter(g_preset), why, instead.c_str(),
       second      ? ", for the views a camera cut keeps"
       : recreated ? " (the game recreated its DLSS)"
                   : "",
@@ -931,7 +897,11 @@ void SetLogger(void (*log)(int level, const char* text)) {
 }
 
 void SetPreset(uint32_t preset) {
-  g_preset_setting = preset;
+  g_preset_setting = preset >= kPresetD && preset <= kPresetF ? preset : kPresetAuto;
+}
+
+uint32_t PresetSetting() {
+  return g_preset_setting.load();
 }
 
 void SetTransparencyGuide(bool on) {

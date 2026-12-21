@@ -15,10 +15,10 @@ namespace npcmotion::dlss_probe {
 
 // View uniform buffer values of a frame, read at its first skinned draw.
 struct ViewValues {
-  float jitter[4] = {};      // View_TemporalAAJitter: current xy, previous zw (clip units)
-  float taa_params[4] = {};  // View_TemporalAAParams: index, sequence length, jitter in pixels
-  float mip_bias = 0;        // View_MaterialTextureMipBias
-  float pre_exposure = 0;    // View_PreExposure
+  float jitter[4] = {};        // View_TemporalAAJitter: current xy, previous zw (clip units)
+  float taa_params[4] = {};    // View_TemporalAAParams: index, sequence length, jitter in pixels
+  float mip_bias = 0;          // View_MaterialTextureMipBias
+  float pre_exposure = 0;      // View_PreExposure
   float sampler_bias[4] = {};  // View_TemporalSamplerBias: .y is the bias the game's materials sample with
   // For Ray Reconstruction (row major, row vectors), when the shader's reflection has them.
   float world_to_view[16] = {};  // Translation(View_PreViewTranslation) * View_TranslatedWorldToView
@@ -30,8 +30,10 @@ struct ViewValues {
 void Initialize(const std::filesystem::path& log_path, bool pass_pre_exposure);
 // Puts the game's NGX pointers back and closes the log (before the add-on is unloaded).
 void Shutdown();
-bool enabled();   // hooks wanted (logging or pre-exposure)
-bool logging();   // the probe log is on
+void SetSrPreset(int setting);
+int SrPreset();
+bool enabled();  // DLSS hook requested
+bool logging();  // the probe log is on
 // Once per presented frame.
 void OnPresent(uint64_t frame);
 // Logs the next `evaluations` DLSS evaluations in full.

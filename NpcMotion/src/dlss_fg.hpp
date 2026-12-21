@@ -13,7 +13,8 @@
 namespace npcmotion::dlss_fg {
 
 using LogFn = void (*)(int level, const char* text);
-using BeginDispatchFn = void* (*)(void* cmd_buf);  // enters re-entrancy guard, returns unwrapped ID3D12GraphicsCommandList* (or cmd_buf)
+using BeginDispatchFn =
+    void* (*)(void* cmd_buf);  // enters re-entrancy guard, returns unwrapped ID3D12GraphicsCommandList* (or cmd_buf)
 using EndDispatchFn = void (*)(void* cmd_buf, void* unwrapped_cmd);
 
 void SetLogger(LogFn logger);
@@ -26,6 +27,7 @@ void OnBarrier(const void* d3d12_resource, uint32_t old_d3d12_state, uint32_t ne
 
 void SetPresetB(bool enable);
 bool preset_b();
+bool can_request_ui();
 void SetHdrUiAlpha(bool enable);
 bool hdr_ui_alpha();
 std::string Status();

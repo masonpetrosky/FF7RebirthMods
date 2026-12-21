@@ -7,6 +7,12 @@ other lighting and reflections. Keep `ExperimentalLighting=0`. The public 0.1.0-
 and the 0.1.0 draft are separate. See [the installation guide](Combined/INSTALL.txt)
 and [the verification notes](RayTracing/docs/state.md).
 
+**Model update, private candidate.** See [the DLSS test notes](NpcMotion/docs/dlss-models.md).
+SR Auto now clears the game's explicit E hints during feature creation, or requests K on RTX 20/30.
+RR Auto requests F with the existing older-library fallback. The UI recomposition request is conditional
+on the loaded Streamline and DLSS-G versions. The package still uses the player's own runtimes.
+The installed copy was restored after tests and predates these preset controls.
+
 ## Previous handoff (2026-12-13)
 
 **2026-12-14 update.** Path tracing development has stopped. [Nexus 2627](https://www.nexusmods.com/finalfantasy7rebirth/mods/2627)

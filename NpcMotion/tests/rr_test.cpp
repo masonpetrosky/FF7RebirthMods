@@ -261,7 +261,7 @@ int wmain(int argc, wchar_t** argv) {
   matrices.view_to_clip[11] = 1.0f;   // reverse-Z perspective, row vectors
   matrices.view_to_clip[14] = 10.0f;  // the near plane
   npcmotion::rr::SetLogger(OnRrLogKept);
-  // --preset D|E|F: that model asked for (by default the add-on's Auto, by this PC's card).
+  // --preset D|E|F requests that model. Auto asks for F, subject to the loaded library guard.
   for (int i = 3; i + 1 < argc; ++i)
     if (std::wstring(argv[i]) == L"--preset") {
       const wchar_t letter = argv[i + 1][0];

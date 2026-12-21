@@ -5,7 +5,6 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
-
 #include <d3d12.h>
 #include <dxgi.h>
 #include <wrl/client.h>
@@ -102,6 +101,8 @@ struct Resource : public BaseStructure {
   uint64_t gpuVirtualAddress{};
   uint32_t flags{};
   uint32_t usage{};
+  uint16_t internalFlags{};
+  uint16_t reserved{};
 };
 
 struct ResourceTag : public BaseStructure {
@@ -154,6 +155,11 @@ constexpr size_t kOptionsSizeV2 = offsetof(DLSSGOptions, queueParallelismMode);
 constexpr size_t kOptionsSizeV3 = offsetof(DLSSGOptions, enableUserInterfaceRecomposition);
 constexpr size_t kOptionsSizeV4 = offsetof(DLSSGOptions, dynamicTargetFrameRate);
 constexpr size_t kOptionsSizeV5 = sizeof(DLSSGOptions);
+// x64 layout verified against the Streamline 2.14.16 headers, including Resource's trailing fields.
+static_assert(sizeof(Resource) == 112 && offsetof(Resource, native) == 40 && offsetof(Resource, internalFlags) == 104);
+static_assert(sizeof(ResourceTag) == 64 && offsetof(ResourceTag, extent) == 48);
+static_assert(kOptionsSizeV1 == 104 && kOptionsSizeV2 == 108 && kOptionsSizeV3 == 112 && kOptionsSizeV4 == 116 &&
+              kOptionsSizeV5 == 120);
 
 using PFun_slSetTag = Result (*)(const ViewportHandle&, const ResourceTag*, uint32_t, void*);
 using PFun_slSetTagForFrame = Result (*)(const FrameToken&, const ViewportHandle&, const ResourceTag*, uint32_t, void*);
@@ -186,12 +192,11 @@ struct DllVer {
     snprintf(buf, sizeof(buf), "%u.%u.%u.%u", major, minor, build, rev);
     return buf;
   }
-  bool AtLeast(uint16_t maj, uint16_t min) const {
-    return valid && (major > maj || (major == maj && minor >= min));
-  }
+  bool AtLeast(uint16_t maj, uint16_t min) const { return valid && (major > maj || (major == maj && minor >= min)); }
 };
 
 DllVer g_ver_interposer, g_ver_dlss_g, g_ver_nvngx_dlssg;
+std::atomic<bool> g_uir_supported{false}, g_missing_versions{true};
 
 // Observed runtime state (for status string and change-driven logging).
 std::mutex g_state_mutex;
@@ -199,7 +204,8 @@ uint32_t g_seen_tag_mask = 0;
 uint32_t g_last_mode = 0;
 uint32_t g_last_num_gen = 0;
 size_t g_last_opt_ver = 0;
-bool g_last_uir_sent = false;
+std::atomic<bool> g_last_uir_sent{false};
+bool g_last_uir_rejected = false;
 bool g_seen_options = false;
 bool g_ui_alpha_injected = false;
 uint64_t g_ui_alpha_dispatches = 0;
@@ -220,7 +226,8 @@ std::atomic<uint64_t> g_ui_sdr_frame{0};
 std::atomic<uint32_t> g_output_width{0};
 std::atomic<uint32_t> g_output_height{0};
 
-// GPU resources for extracting 8-bit R8_UNORM UIAlpha from CompositeSDRTexture (4-deep ring for 2x-4x FG frames in flight).
+// GPU resources for extracting 8-bit R8_UNORM UIAlpha from CompositeSDRTexture (4-deep ring for 2x-4x FG frames in
+// flight).
 constexpr uint32_t kUiAlphaRingSize = 4;
 struct UiAlphaPass {
   std::mutex mutex;
@@ -336,9 +343,7 @@ struct UiAlphaPass {
   ID3D12Resource* Dispatch(ID3D12GraphicsCommandList* cmd_in, ID3D12Resource* ui_sdr, DXGI_FORMAT sdr_fmt,
                            D3D12_RESOURCE_STATES sdr_state, uint32_t w, uint32_t h, uint32_t invert_alpha) {
     std::lock_guard lock(mutex);
-    auto* cmd = g_begin_dispatch
-                    ? static_cast<ID3D12GraphicsCommandList*>(g_begin_dispatch(cmd_in))
-                    : cmd_in;
+    auto* cmd = g_begin_dispatch ? static_cast<ID3D12GraphicsCommandList*>(g_begin_dispatch(cmd_in)) : cmd_in;
     struct Guard {
       void* in_ptr;
       void* raw_ptr;
@@ -447,26 +452,60 @@ DllVer QueryModuleVersion(const wchar_t* module_name) {
   return out;
 }
 
+// Streamline can load the DLSS-G libraries after the first Present. Avoid querying file
+// metadata in the tag callbacks. Only retry while a version is still unknown.
+void RefreshVersions() {
+  DllVer interposer, plugin, runtime;
+  {
+    std::lock_guard lock(g_state_mutex);
+    interposer = g_ver_interposer;
+    plugin = g_ver_dlss_g;
+    runtime = g_ver_nvngx_dlssg;
+  }
+  if (!interposer.valid) interposer = QueryModuleVersion(L"sl.interposer.dll");
+  if (!plugin.valid) plugin = QueryModuleVersion(L"sl.dlss_g.dll");
+  if (!runtime.valid) runtime = QueryModuleVersion(L"nvngx_dlssg.dll");
+  std::lock_guard lock(g_state_mutex);
+  g_ver_interposer = interposer;
+  g_ver_dlss_g = plugin;
+  g_ver_nvngx_dlssg = runtime;
+  g_uir_supported = interposer.AtLeast(2, 11) && plugin.AtLeast(2, 11) && runtime.AtLeast(310, 5);
+  g_missing_versions = !interposer.valid || !runtime.valid || !plugin.valid;
+}
+
 const char* BufferTypeName(sl::BufferType t) {
   switch (t) {
-    case sl::kBufferTypeDepth: return "Depth";
-    case sl::kBufferTypeMotionVectors: return "MotionVectors";
-    case sl::kBufferTypeHUDLessColor: return "HUDLessColor";
-    case sl::kBufferTypeScalingInputColor: return "ScalingInput";
-    case sl::kBufferTypeScalingOutputColor: return "ScalingOutput";
-    case sl::kBufferTypeUIColorAndAlpha: return "UIColorAndAlpha";
-    case sl::kBufferTypeBackbuffer: return "Backbuffer";
-    case sl::kBufferTypeUIAlpha: return "UIAlpha";
-    default: return "Other";
+    case sl::kBufferTypeDepth:
+      return "Depth";
+    case sl::kBufferTypeMotionVectors:
+      return "MotionVectors";
+    case sl::kBufferTypeHUDLessColor:
+      return "HUDLessColor";
+    case sl::kBufferTypeScalingInputColor:
+      return "ScalingInput";
+    case sl::kBufferTypeScalingOutputColor:
+      return "ScalingOutput";
+    case sl::kBufferTypeUIColorAndAlpha:
+      return "UIColorAndAlpha";
+    case sl::kBufferTypeBackbuffer:
+      return "Backbuffer";
+    case sl::kBufferTypeUIAlpha:
+      return "UIAlpha";
+    default:
+      return "Other";
   }
 }
 
 const char* LifecycleName(sl::ResourceLifecycle l) {
   switch (l) {
-    case sl::eOnlyValidNow: return "OnlyValidNow";
-    case sl::eValidUntilPresent: return "ValidUntilPresent";
-    case sl::eValidUntilEvaluate: return "ValidUntilEvaluate";
-    default: return "?";
+    case sl::eOnlyValidNow:
+      return "OnlyValidNow";
+    case sl::eValidUntilPresent:
+      return "ValidUntilPresent";
+    case sl::eValidUntilEvaluate:
+      return "ValidUntilEvaluate";
+    default:
+      return "?";
   }
 }
 
@@ -489,13 +528,26 @@ void RecordTags(const char* api_name, const sl::ResourceTag* tags, uint32_t num_
   uint32_t new_bits = 0;
   for (uint32_t i = 0; i < num_tags; ++i) {
     switch (tags[i].type) {
-      case sl::kBufferTypeDepth: new_bits |= 1u << 0; break;
-      case sl::kBufferTypeMotionVectors: new_bits |= 1u << 1; break;
-      case sl::kBufferTypeHUDLessColor: new_bits |= 1u << 2; break;
-      case sl::kBufferTypeUIColorAndAlpha: new_bits |= 1u << 3; break;
-      case sl::kBufferTypeUIAlpha: new_bits |= 1u << 4; break;
-      case sl::kBufferTypeBackbuffer: new_bits |= 1u << 5; break;
-      default: break;
+      case sl::kBufferTypeDepth:
+        new_bits |= 1u << 0;
+        break;
+      case sl::kBufferTypeMotionVectors:
+        new_bits |= 1u << 1;
+        break;
+      case sl::kBufferTypeHUDLessColor:
+        new_bits |= 1u << 2;
+        break;
+      case sl::kBufferTypeUIColorAndAlpha:
+        new_bits |= 1u << 3;
+        break;
+      case sl::kBufferTypeUIAlpha:
+        new_bits |= 1u << 4;
+        break;
+      case sl::kBufferTypeBackbuffer:
+        new_bits |= 1u << 5;
+        break;
+      default:
+        break;
     }
     if ((tags[i].type == sl::kBufferTypeHUDLessColor || tags[i].type == sl::kBufferTypeUIColorAndAlpha) &&
         tags[i].resource && tags[i].resource->native && tags[i].resource->type == sl::ResourceType::eTex2d) {
@@ -539,9 +591,9 @@ void RecordTags(const char* api_name, const sl::ResourceTag* tags, uint32_t num_
     char line[320];
     snprintf(line, sizeof(line),
              "%s[%u/%u] frame=%llu type=%s(%u) life=%s res=%p %ux%u fmt=%u state=0x%x ext=(%u,%u %ux%u) cmd=%p",
-             api_name, i + 1, num_tags, static_cast<unsigned long long>(g_frame.load()),
-             BufferTypeName(t.type), t.type, LifecycleName(t.lifecycle), native, w, h, fmt, state,
-             t.extent.left, t.extent.top, t.extent.width, t.extent.height, cmd_buf);
+             api_name, i + 1, num_tags, static_cast<unsigned long long>(g_frame.load()), BufferTypeName(t.type), t.type,
+             LifecycleName(t.lifecycle), native, w, h, fmt, state, t.extent.left, t.extent.top, t.extent.width,
+             t.extent.height, cmd_buf);
     Log(0, line);
   }
 }
@@ -568,7 +620,8 @@ void ClearUIAlphaTagIfActive(const sl::ViewportHandle& vp, void* cmd_buf) {
 void MaybeInject8BitUIAlpha(const sl::ViewportHandle& vp, const sl::ResourceTag* tags, uint32_t num_tags,
                             void* cmd_buf) {
   if (!tags) return;
-  const bool want_alpha = g_preset_b.load() && g_hdr_ui_alpha.load() && g_ver_dlss_g.AtLeast(2, 11);
+  const bool want_alpha =
+      g_preset_b.load() && g_hdr_ui_alpha.load() && g_uir_supported.load() && g_last_uir_sent.load();
   if (!want_alpha) {
     ClearUIAlphaTagIfActive(vp, cmd_buf);
     return;
@@ -594,8 +647,8 @@ void MaybeInject8BitUIAlpha(const sl::ViewportHandle& vp, const sl::ResourceTag*
     const uint32_t sh = g_ui_sdr_height.load();
     const uint64_t sdr_frame = g_ui_sdr_frame.load();
     const uint64_t cur_frame = g_frame.load();
-    if (!ui_sdr || sw != static_cast<uint32_t>(ui_desc.Width) || sh != ui_desc.Height ||
-        cur_frame > sdr_frame + 2) {
+    if (!ui_sdr || sw != static_cast<uint32_t>(ui_desc.Width) || sh != ui_desc.Height || cur_frame > sdr_frame + 2) {
+      ClearUIAlphaTagIfActive(vp, cmd_buf);
       continue;
     }
 
@@ -604,7 +657,10 @@ void MaybeInject8BitUIAlpha(const sl::ViewportHandle& vp, const sl::ResourceTag*
     const uint32_t invert = g_ui_sdr_invert_alpha.load();
     auto* cmd = static_cast<ID3D12GraphicsCommandList*>(cmd_buf);
     ID3D12Resource* alpha_tex = g_ui_alpha_pass.Dispatch(cmd, ui_sdr, sdr_fmt, sdr_state, sw, sh, invert);
-    if (!alpha_tex) continue;
+    if (!alpha_tex) {
+      ClearUIAlphaTagIfActive(vp, cmd_buf);
+      continue;
+    }
 
     sl::Resource alpha_res{};
     alpha_res.structType = sl::kResourceGuid;
@@ -626,7 +682,12 @@ void MaybeInject8BitUIAlpha(const sl::ViewportHandle& vp, const sl::ResourceTag*
     alpha_tag.lifecycle = sl::eValidUntilPresent;
     alpha_tag.extent = t.extent;
 
-    g_orig_set_tag(vp, &alpha_tag, 1, cmd_buf);
+    if (g_orig_set_tag(vp, &alpha_tag, 1, cmd_buf) != sl::Result::eOk) {
+      ClearUIAlphaTagIfActive(vp, cmd_buf);
+      static std::atomic<bool> warned{false};
+      if (!warned.exchange(true)) Log(1, "The runtime rejected the 8-bit HDR UI alpha tag.");
+      continue;
+    }
 
     bool log_first = false;
     {
@@ -639,7 +700,8 @@ void MaybeInject8BitUIAlpha(const sl::ViewportHandle& vp, const sl::ResourceTag*
     if (log_first) {
       char msg[240];
       snprintf(msg, sizeof(msg),
-               "HDR 8-bit UIAlpha(69) ACTIVE: extracting %ux%u R8_UNORM from CompositeSDRTexture (fmt=%u state=0x%x invert=%u)",
+               "HDR 8-bit UIAlpha(69) tag accepted: extracting %ux%u R8_UNORM from CompositeSDRTexture (fmt=%u "
+               "state=0x%x invert=%u)",
                sw, sh, static_cast<uint32_t>(sdr_fmt), static_cast<uint32_t>(sdr_state), invert);
       Log(0, msg);
     }
@@ -661,7 +723,11 @@ sl::Result SetTagForFrameHook(const sl::FrameToken& frame, const sl::ViewportHan
 
 sl::Result DLSSGSetOptionsHook(const sl::ViewportHandle& vp, const sl::DLSSGOptions& in_opt) {
   const bool want_preset_b = g_preset_b.load();
-  const bool sl_supports_v4 = g_ver_dlss_g.AtLeast(2, 11);
+  // Never truncate a future options structure or alter a version we cannot interpret.
+  if (in_opt.structVersion < sl::kStructVersion1 || in_opt.structVersion > sl::kStructVersion5) {
+    g_last_uir_sent = false;
+    return g_orig_dlssg_set_options(vp, in_opt);
+  }
 
   sl::DLSSGOptions opt{};
   size_t copy_bytes = sl::kOptionsSizeV1;
@@ -671,27 +737,34 @@ sl::Result DLSSGSetOptionsHook(const sl::ViewportHandle& vp, const sl::DLSSGOpti
   else if (in_opt.structVersion >= sl::kStructVersion2) copy_bytes = sl::kOptionsSizeV2;
   std::memcpy(&opt, &in_opt, copy_bytes);
 
-  bool uir_enabled = false;
-  if (want_preset_b && sl_supports_v4 && opt.mode != sl::DLSSGMode::eOff) {
+  const bool modify = want_preset_b && g_uir_supported.load() && opt.mode != sl::DLSSGMode::eOff;
+  if (modify) {
     if (opt.structVersion < sl::kStructVersion4) opt.structVersion = sl::kStructVersion4;
     opt.enableUserInterfaceRecomposition = sl::Boolean::eTrue;
     opt.flags |= (1u << 4);  // sl::DLSSGFlags::eEnableFullscreenMenuDetection
-    uir_enabled = true;
-  } else if (in_opt.structVersion >= sl::kStructVersion4) {
-    uir_enabled = (opt.enableUserInterfaceRecomposition == sl::Boolean::eTrue);
   }
+  sl::Result result = g_orig_dlssg_set_options(vp, modify ? opt : in_opt);
+  const bool rejected = modify && result != sl::Result::eOk;
+  if (rejected) {
+    // Preserve the game's FG mode if this driver declines the extra options.
+    result = g_orig_dlssg_set_options(vp, in_opt);
+  }
+  const bool uir_enabled = result == sl::Result::eOk && !rejected && opt.mode != sl::DLSSGMode::eOff &&
+                           opt.structVersion >= sl::kStructVersion4 &&
+                           opt.enableUserInterfaceRecomposition == sl::Boolean::eTrue;
 
   bool should_log = false;
   {
     std::lock_guard lock(g_state_mutex);
     const bool changed = !g_seen_options || g_last_mode != static_cast<uint32_t>(opt.mode) ||
                          g_last_num_gen != opt.numFramesToGenerate || g_last_opt_ver != in_opt.structVersion ||
-                         g_last_uir_sent != uir_enabled;
+                         g_last_uir_sent != uir_enabled || g_last_uir_rejected != rejected;
     g_seen_options = true;
     g_last_mode = static_cast<uint32_t>(opt.mode);
     g_last_num_gen = opt.numFramesToGenerate;
     g_last_opt_ver = in_opt.structVersion;
     g_last_uir_sent = uir_enabled;
+    g_last_uir_rejected = rejected;
     if (changed || (g_log_tags.load() && g_opt_log_budget > 0)) {
       should_log = true;
       if (g_opt_log_budget > 0) --g_opt_log_budget;
@@ -701,15 +774,15 @@ sl::Result DLSSGSetOptionsHook(const sl::ViewportHandle& vp, const sl::DLSSGOpti
     char line[320];
     snprintf(line, sizeof(line),
              "slDLSSGSetOptions frame=%llu inVer=%zu->%zu mode=%u numGen=%u flags=0x%x "
-             "fmt(color=%u mv=%u depth=%u hudless=%u ui=%u) UIR=%d",
+             "fmt(color=%u mv=%u depth=%u hudless=%u ui=%u) UIR=%d fallback=%d result=%u",
              static_cast<unsigned long long>(g_frame.load()), in_opt.structVersion, opt.structVersion,
-             static_cast<uint32_t>(opt.mode), opt.numFramesToGenerate, opt.flags,
-             opt.colorBufferFormat, opt.mvecBufferFormat, opt.depthBufferFormat,
-             opt.hudLessBufferFormat, opt.uiBufferFormat, uir_enabled ? 1 : 0);
+             static_cast<uint32_t>(opt.mode), opt.numFramesToGenerate, opt.flags, opt.colorBufferFormat,
+             opt.mvecBufferFormat, opt.depthBufferFormat, opt.hudLessBufferFormat, opt.uiBufferFormat,
+             uir_enabled ? 1 : 0, rejected ? 1 : 0, static_cast<uint32_t>(result));
     Log(0, line);
   }
 
-  return g_orig_dlssg_set_options(vp, uir_enabled ? opt : in_opt);
+  return result;
 }
 
 sl::Result GetFeatureFunctionHook(sl::Feature feature, const char* name, void*& fn) {
@@ -726,8 +799,8 @@ sl::Result GetFeatureFunctionHook(sl::Feature feature, const char* name, void*& 
 int SwapPointers(void* target, void* replacement) {
   if (!target || !replacement || target == replacement) return 0;
   auto* const base = reinterpret_cast<uint8_t*>(GetModuleHandleW(nullptr));
-  const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(
-      base + reinterpret_cast<IMAGE_DOS_HEADER*>(base)->e_lfanew);
+  const auto* nt =
+      reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + reinterpret_cast<IMAGE_DOS_HEADER*>(base)->e_lfanew);
   const IMAGE_SECTION_HEADER* sections = IMAGE_FIRST_SECTION(nt);
   int swapped = 0;
   for (int i = 0; i < nt->FileHeader.NumberOfSections; ++i) {
@@ -745,7 +818,9 @@ int SwapPointers(void* target, void* replacement) {
 
 }  // namespace
 
-void SetLogger(LogFn logger) { g_logger = logger; }
+void SetLogger(LogFn logger) {
+  g_logger = logger;
+}
 void SetDispatchHooks(BeginDispatchFn begin_fn, EndDispatchFn end_fn) {
   g_begin_dispatch = begin_fn;
   g_end_dispatch = end_fn;
@@ -796,15 +871,17 @@ void OnClearRtv(void* d3d12_resource, const float color[4]) {
     }
     if (do_log) {
       char msg[240];
-      snprintf(msg, sizeof(msg), "ClearRtv 8-bit full-res: frame=%llu tid=%lu res=%p %llux%u fmt=%u rgba=(%.2f,%.2f,%.2f,%.2f)",
+      snprintf(msg, sizeof(msg),
+               "ClearRtv 8-bit full-res: frame=%llu tid=%lu res=%p %llux%u fmt=%u rgba=(%.2f,%.2f,%.2f,%.2f)",
                static_cast<unsigned long long>(g_frame.load()), GetCurrentThreadId(), d3d12_resource,
-               static_cast<unsigned long long>(desc.Width), desc.Height, static_cast<uint32_t>(desc.Format),
-               color[0], color[1], color[2], color[3]);
+               static_cast<unsigned long long>(desc.Width), desc.Height, static_cast<uint32_t>(desc.Format), color[0],
+               color[1], color[2], color[3]);
       Log(0, msg);
     }
   }
 
-  // Require alpha == 1.0 (transmittance clear) so unrelated (0,0,0,0) 8-bit render targets never overwrite CompositeSDRTexture.
+  // Require alpha == 1.0 (transmittance clear) so unrelated (0,0,0,0) 8-bit render targets never overwrite
+  // CompositeSDRTexture.
   if (color[3] < 0.99f) return;
 
   g_ui_sdr_res = d3d12_resource;
@@ -831,8 +908,8 @@ void OnBarrier(const void* d3d12_resource, uint32_t old_d3d12_state, uint32_t ne
       if (do_log) {
         char msg[200];
         snprintf(msg, sizeof(msg), "Barrier CompositeSDR: frame=%llu tid=%lu res=%p 0x%x -> 0x%x",
-                 static_cast<unsigned long long>(g_frame.load()), GetCurrentThreadId(), d3d12_resource,
-                 old_d3d12_state, new_d3d12_state);
+                 static_cast<unsigned long long>(g_frame.load()), GetCurrentThreadId(), d3d12_resource, old_d3d12_state,
+                 new_d3d12_state);
         Log(0, msg);
       }
     }
@@ -841,7 +918,10 @@ void OnBarrier(const void* d3d12_resource, uint32_t old_d3d12_state, uint32_t ne
 
 void OnPresent(uint64_t frame) {
   g_frame = frame;
-  if (g_installed) return;
+  if (g_installed) {
+    if (g_missing_versions.load() && frame % 60 == 0) RefreshVersions();
+    return;
+  }
 
   HMODULE sl_mod = GetModuleHandleW(L"sl.interposer.dll");
   if (!sl_mod) return;
@@ -857,9 +937,7 @@ void OnPresent(uint64_t frame) {
     return;
   }
 
-  g_ver_interposer = QueryModuleVersion(L"sl.interposer.dll");
-  g_ver_dlss_g = QueryModuleVersion(L"sl.dlss_g.dll");
-  g_ver_nvngx_dlssg = QueryModuleVersion(L"nvngx_dlssg.dll");
+  RefreshVersions();
 
   auto* const p_set_tag = reinterpret_cast<void*>(GetProcAddress(sl_mod, "slSetTag"));
   auto* const p_set_tag_frame = reinterpret_cast<void*>(GetProcAddress(sl_mod, "slSetTagForFrame"));
@@ -890,8 +968,8 @@ void OnPresent(uint64_t frame) {
   snprintf(msg, sizeof(msg),
            "hooked at frame %llu: slSetTag=%d slSetTagForFrame=%d slGetFeatureFunction=%d slDLSSGSetOptions=%d | "
            "sl.interposer=%s sl.dlss_g=%s nvngx_dlssg=%s",
-           static_cast<unsigned long long>(frame), n_tag, n_tag_f, n_feat, n_opt,
-           g_ver_interposer.Text().c_str(), g_ver_dlss_g.Text().c_str(), g_ver_nvngx_dlssg.Text().c_str());
+           static_cast<unsigned long long>(frame), n_tag, n_tag_f, n_feat, n_opt, g_ver_interposer.Text().c_str(),
+           g_ver_dlss_g.Text().c_str(), g_ver_nvngx_dlssg.Text().c_str());
   Log(0, msg);
   {
     std::lock_guard lock(g_state_mutex);
@@ -900,10 +978,21 @@ void OnPresent(uint64_t frame) {
   g_installed = true;
 }
 
-void SetPresetB(bool enable) { g_preset_b = enable; }
-bool preset_b() { return g_preset_b.load(); }
-void SetHdrUiAlpha(bool enable) { g_hdr_ui_alpha = enable; }
-bool hdr_ui_alpha() { return g_hdr_ui_alpha.load(); }
+void SetPresetB(bool enable) {
+  g_preset_b = enable;
+}
+bool preset_b() {
+  return g_preset_b.load();
+}
+bool can_request_ui() {
+  return g_installed.load() && g_uir_supported.load();
+}
+void SetHdrUiAlpha(bool enable) {
+  g_hdr_ui_alpha = enable;
+}
+bool hdr_ui_alpha() {
+  return g_hdr_ui_alpha.load();
+}
 
 std::string Status() {
   std::lock_guard lock(g_state_mutex);
@@ -918,15 +1007,17 @@ std::string Status() {
     if (g_seen_tag_mask & (1u << 4)) out += " UIAlpha(8-bit)";
     if (g_seen_tag_mask & (1u << 5)) out += " Backbuffer";
   }
-  if (!g_ver_dlss_g.AtLeast(2, 11)) {
-    out += " | Preset B needs Streamline 2.11+ & nvngx_dlssg 310.5+";
-  } else if (g_last_uir_sent) {
-    out += g_ui_alpha_injected ? " | Preset B (UI Recomposition + 8-bit HDR UIAlpha) ACTIVE"
-                               : " | Preset B (UI Recomposition) ACTIVE";
+  if (!g_uir_supported.load()) {
+    out += " | UI recomposition needs Streamline 2.11+ and nvngx_dlssg 310.5+";
+  } else if (g_last_uir_rejected) {
+    out += " | UI recomposition declined, retried game options";
   } else if (g_seen_options && g_last_mode == 0) {
     out += " | FG off";
+  } else if (g_last_uir_sent) {
+    out += " | UI recomposition request accepted";
+    if (g_ui_alpha_injected) out += ", 8-bit HDR UIAlpha tagged";
   } else {
-    out += " | Preset B ready";
+    out += g_preset_b.load() ? " | Waiting for FG options" : " | Game FG options";
   }
   return out;
 }

@@ -1,0 +1,57 @@
+# DLSS model and HUD checks
+
+Private Combined candidate, 2026-12-20. The model families use different letters. Our ray-traced
+shadows and AO require Ray Reconstruction. SR tests here ran with both RR and the custom lighting off.
+
+## Super Resolution
+
+With `SuperResolutionPreset=-1`, use the D3D12 device's adapter LUID to identify RTX 20/30 and
+corresponding workstation cards. Ask for K there. Otherwise request NVIDIA's mode-specific default.
+The 310.9.16 SDK selected K for DLAA, Quality and Balanced, M for Performance and L for Ultra
+Performance in isolated tests. See [NVIDIA's guidance](https://www.nvidia.com/en-us/geforce/news/nvidia-app-dlss-4-5-dynamic-multi-frame-generation-available-now/).
+Use `0` to preserve the game's own hints, `5` for deprecated E (CNN), or `10` through `13` for J through M.
+The NVIDIA app can override the request. Restart after changing SR so the game's feature is created again.
+
+The splash swap chain can present before NGX loads. Retrying only at frame 121 missed the main SR
+creation. Retry early, then back off. In this build the hook was ready on frame 2. The game supplies
+six explicit E hints. Writing only nonzero overrides would silently keep E on newer GPUs. Save and
+change the six keys during SR creation only. Restore the old hints on return, using neutral zero for
+a missing key. See `src/sr_hints.hpp` and `tests/rr_preset_test.cpp` for the scope and restoration tests.
+
+With a 5070 Ti at 4K HDR, a diagnostic build saw six 5s at 1920×1080 → 3840×2160. The final two
+tests saw six 11s (K) and six zeros (Auto), including the initial 1280×720 splash and the 4K creation
+on frames 32–34. Two settled PresentMon display samples in each session gave 125.63 and 126.38 fps
+for K, 117.12 and 118.22 for Auto. The hook sees a request. That comparison cannot identify the
+model the driver selected. Different launches and scene changes also affect throughput.
+
+## Ray Reconstruction
+
+Auto requests F on 310.9+ and keeps the [old-library guard](ray-reconstruction.md) for the original
+game. Check the loaded runtime and rerun `rr_test` for Auto, D, E and F before packaging. Do not
+transfer the SR performance rule to RR. The cost relationship changes with the render size.
+
+## Frame Generation
+
+Keep the request for [UI recomposition](https://github.com/NVIDIA-RTX/Streamline/blob/v2.14.16/docs/ProgrammingGuideDLSS_G.md#66-enabling-user-interface-recomposition)
+on by default. Check for Streamline interposer and DLSS-G plugin 2.11+ and DLSS-G runtime 310.5+.
+Recheck missing versions on Present. Preserve unsupported or future option structures and retry the
+game's original options if the modified request fails. With HDR, supply separate 8-bit opacity only
+after acceptance. Toggle FG off and on after changing the option. The driver controls preset B.
+
+Six local sessions used the same 4K HDR setup, with the original game files and settings restored at
+the end. In the four FG sessions, RR used F at 50% input. PresentMon display FPS includes generated
+frames. The stock Streamline 2.8 game still generated frames but could not request the new UI option.
+An isolated test used a complete matching set of 2.14.16 libraries and DLSS-G 310.9.16.
+
+| Streamline | UI request | FG 2× sample 1 | Sample 2 |
+| --- | --- | ---: | ---: |
+| 2.8 | unavailable | 119.76 | 122.44 |
+| 2.14.16 | off | 120.90 | 120.04 |
+| 2.14.16 | accepted | 118.27 | 118.41 |
+| 2.14.16 | accepted, repeat build | 118.78 | 119.32 |
+
+The runtime accepted options v3 → v4, the HUD-free scene and 3840×2160 R8 UIAlpha. Four 195-frame
+crops of the Commands Menu during movement showed no whole-pixel shifts with the request off or on.
+Desktop capture ran at 60–66 Hz and missed some displayed frames. This verifies the request and the
+observed HUD stability. It cannot establish preset B selection or a visible improvement on every
+generated frame. No Streamline replacement is installed or included in the package.

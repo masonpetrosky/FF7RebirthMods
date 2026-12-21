@@ -33,6 +33,13 @@ Adjusting the picture
   overlay or ReShade.log if nothing changes. To disable the entire RT
   component next launch set Load=0 under [FF7RebirthRayTracing]. Leave
   RayReconstruction=-1 in [NpcMotion] for automatic selection.
+* Leave Ray Reconstruction preset on Auto for F with compatible libraries.
+  With the mod's lighting off and Ray Reconstruction disabled, Super
+  Resolution Auto prefers K on RTX 20 and 30, and uses NVIDIA's defaults
+  on newer GPUs. E is a legacy option. Restart after changing presets.
+* With Frame Generation on, the mod requests separate HUD processing
+  when supported. The game's original Streamline 2.8 lacks this option.
+  It can still generate frames. The driver controls the final model.
 * The default frame limit is three FPS below the monitor's refresh rate
   including generated frames. Set Limit=0 under [FrameLimit] for no cap.
 * For optional HDR, install the dedicated renodx-ff7rebirth.addon64

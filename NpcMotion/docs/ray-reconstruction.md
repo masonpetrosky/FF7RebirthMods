@@ -150,13 +150,19 @@ and `-ssr-x100000-rr`, A/B/A with the RR key, the calmer of two windows per stat
 - The soft-edged hair fringe (Vegetation and Hair Fix) is blended into the colour before DLSS while the guides show
   only the opaque core: RR may smear or drop the fringe.
 - RR replaces SR's preset: the user's SR preset choice doesn't apply under RR.
-- Presets (2026-11-20, `src/rr_preset.hpp`, the ini's `RayReconstructionPreset`: Auto, the default, or D, E, F):
-  F ("Default model RR2", DLSS 4.5 Ray Reconstruction) is the newest; its network runs in FP8, which only RTX 40
-  (Ada) and newer do in hardware, and reviewers measured it up to 29% slower on an RTX 2080 Ti (PCGH) and about
-  19% on an RTX 3090 (TechSpot) against DLSS 4. Auto asks F on RTX 40 and newer and D (DLSS 4's model) on RTX 20
-  and 30, by the card's name (GeForce, laptop, RTX A and Quadro/Titan RTX names: `tests/rr_preset_test.cpp`, in
-  CI); a card it does not know gets F. E is D's variant for games with a depth-of-field guide (none here). NGX's
-  log shows the model used (`Using Default Overriden Preset Preset_F` / `Preset_D`, rr_test with `--preset D`).
+- Model selection (2026-12-20, `src/rr_preset.hpp`). `RayReconstructionPreset=Auto` requests F,
+  the [310.9.16 RR guide](https://github.com/NVIDIA/DLSS/blob/v310.9.16/doc/DLSS-RR%20Integration%20Guide.pdf)
+  default, on every GPU with a compatible runtime. D and E remain available. E is the variant for a
+  depth-of-field guide, which we do not provide. The library guard below still applies. Check NGX's model
+  line at creation, since the NVIDIA app can override a hint. Use `rr_test` with no preset and with
+  `--preset D`, `--preset E`, and `--preset F` to exercise the four paths.
+  The previous note misattributed a large general 3090 penalty to
+  [TechSpot](https://www.techspot.com/article/3164-nvidia-dlss-45-ray-reconstruction/).
+  RR cost changes with render size. On our RTX 5070 Ti, isolated 4K DLAA passes took 12.66 ms for F
+  vs 14.50 for D. At 4K Performance those times were 4.00 and 3.51 ms. NVIDIA's Performance-mode
+  table also gives no consistent generation cutoff for F. We did not benchmark older cards locally.
+- SR has a separate policy. See [the model and HUD tests](dlss-models.md) for Rebirth's original E
+  hints, automatic selection, timing method and the limits on verifying FG preset B.
 - The library: on 2026-11-20 NVIDIA's newest is SDK 310.9.16 (2026-10-16, bug fixes; preset F came with 310.9.1, no
   later preset). Its `nvngx_dlssd.dll` (48,343,664 bytes, NVIDIA-signed, the SDK release's own file) replaces the
   310.9.1 in the game's StreamlineSubset folder, where the game's NGX loads it from; the driver also keeps its own
