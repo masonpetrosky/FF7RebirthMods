@@ -21,7 +21,7 @@ pre-fringe input to RR on one-frame format changes. Check the [flight results](R
 and run `tools/check_lighting_session.py --flight <ReShade.log>` with the shared Python.
 The large hitch in one unfilmed run is unresolved. The old 32 capture-based checks need their
 binary inputs restored or new reference scenes. The review used a separate configuration.
-Pushing main uploads all ZIPs as workflow artifacts. Revisit that before sharing a private build.
+Pushing main builds and tests every package but uploads none (since 2026-12-21). Only a version tag publishes a ZIP.
 
 ## Previous handoff (2026-12-13)
 

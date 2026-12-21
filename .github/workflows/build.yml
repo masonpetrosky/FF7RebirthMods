@@ -81,11 +81,7 @@ jobs:
           python tools/test_load_trace.py --build-dir build
           if ($LASTEXITCODE) { throw 'load_trace contract tests failed' }
 
-      - name: Upload packages
-        uses: actions/upload-artifact@v4
-        with:
-          name: FF7RebirthMods
-          path: dist/*.zip
+      # No artifact upload: this repository is public, and main can hold builds that are not released.
 
   release:
     if: github.ref_type == 'tag'
