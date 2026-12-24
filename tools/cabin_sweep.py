@@ -6,6 +6,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+import shared_python  # noqa: F401
+
+# isort: split
 import check_cabin as cabin
 import check_place
 import film
@@ -72,6 +75,7 @@ def lighting_settings(mode, quality=False):
         "LightingMode": "2" if mode == "pt" else "1",
         "RtGi": extra,
         "RtReflections": extra,
+        "BouncedLight": "1.00",
         "SunShadows": "1",
         "LocalShadows": "1",
         "RtAo": "1",

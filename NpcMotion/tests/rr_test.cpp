@@ -389,8 +389,9 @@ int wmain(int argc, wchar_t** argv) {
       m.pattern = (bright - dark) / m.mean;
       return m;
     };
-    const npcmotion::rr::Matrices view_a = matrices;
-    npcmotion::rr::Matrices view_b = matrices;
+    npcmotion::rr::Matrices view_a = matrices;
+    view_a.world_time = 10;  // the world's clock, which stands in the menu
+    npcmotion::rr::Matrices view_b = view_a;
     view_b.world_to_view[12] += 500.0f;
     int n = 100;
     jitter = 0;
@@ -427,9 +428,35 @@ int wmain(int argc, wchar_t** argv) {
         *again = measure();
       }
     };
-    Measure kept_before, kept, kept_again, reset_before, reset;
+    Measure kept_before, kept, kept_again, reset_before, reset, talk, load;
     const size_t lines_before = g_rr_lines.size();
     run(true, &kept_before, &kept, &kept_again);
+    {
+      // A conversation: another speaker's camera while the world's clock runs, then back to the very same camera. And
+      // a load: 100 frames without a character, so no camera is read and the last one stays. Neither resumes.
+      const auto step = [&](const npcmotion::rr::Matrices& v, float level, bool pattern, bool reset) {
+        matrices = v;
+        input(level, pattern);
+        NVSDK_NGX_Parameter_SetI(params, NVSDK_NGX_Parameter_Reset, reset ? 1 : 0);
+        frame(n++, true, false, 0);
+      };
+      for (int i = 0; i < 40; ++i) step(view_a, 0.5f, true, false);
+      auto other = view_b, later = view_a;
+      other.world_time = 12;
+      later.world_time = 13;
+      for (int i = 0; i < 20; ++i) step(i == 0 ? view_a : other, 0.2f, false, i < 2);
+      for (int i = 0; i < 2; ++i) step(other, 0.0f, false, true);
+      step(later, 0.5f, true, false);
+      talk = measure();
+      for (int i = 0; i < 40; ++i) step(later, 0.5f, true, false);
+      camera_now = false;
+      for (int i = 0; i < 4; ++i) step(later, 0.0f, false, i < 2);
+      for (int i = 0; i < 2; ++i) step(later, 0.0f, false, true);  // the load's own cut
+      for (int i = 0; i < 100; ++i) step(later, 0.0f, false, false);
+      step(later, 0.5f, true, false);
+      load = measure();
+      camera_now = true;
+    }
     bool second = false;
     int resumed = 0, in_place = 0;
     for (size_t i = lines_before; i < g_rr_lines.size(); ++i) {
@@ -453,6 +480,12 @@ int wmain(int argc, wchar_t** argv) {
               std::fabs(reset.mean - 0.5) <= 0.05 && kept.pattern >= 0.9 * kept_before.pattern &&
               kept_again.pattern >= 0.9 * kept_before.pattern && reset.pattern <= 0.7 * reset_before.pattern,
           said);
+    char anew[240];
+    snprintf(anew, sizeof(anew),
+             "a history does not come back to a world that moved on: the first frame back with the camera of a "
+             "conversation 3 s before %.3f, after a load without a camera %.3f",
+             talk.pattern, load.pattern);
+    Check(talk.pattern <= 0.7 * reset_before.pattern && load.pattern <= 0.7 * reset_before.pattern, anew);
     Check(second && resumed == 2 && in_place == 1, std::string("the add-on said so: a second feature made ") +
                                                        (second ? "yes" : "NO") + ", the kept history resumed " +
                                                        std::to_string(resumed) +

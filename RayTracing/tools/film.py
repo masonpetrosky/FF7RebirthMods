@@ -102,9 +102,17 @@ def load(folder, step):
     times_path = os.path.join(folder, f"{step}.times.txt")
     if os.path.exists(times_path):
         for line in open(times_path):
-            _, qpc, clock = line.split()
+            _, qpc, clock = line.split()[:3]
             times.append((int(qpc), clock))
     return meta, raw, frame_bytes, times
+
+
+def cuts_of(folder, step):
+    """The camera cuts since the film began, for each of its frames (films from 2026-12-24 on)."""
+    rows = [line.split() for line in open(os.path.join(folder, f"{step}.times.txt"))]
+    if any(len(row) < 4 for row in rows):
+        raise ValueError(f"{step} in {folder} was filmed before the times gave the cuts")
+    return [int(row[3]) for row in rows]
 
 
 def frame(meta, raw, frame_bytes, index):

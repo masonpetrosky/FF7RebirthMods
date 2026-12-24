@@ -1,5 +1,5 @@
-// Shared CPU/GPU contract for probes, bake floor, and SHaRC bounce cache.
-// Included by probes.hpp, probes.cpp, probes_common.hlsli, and floor.hlsli so C++ and HLSL cannot drift.
+// Shared CPU/GPU contract for probes and SHaRC bounce cache.
+// Included by probes.hpp, probes.cpp and probes_common.hlsli so C++ and HLSL cannot drift.
 // SPDX-License-Identifier: MIT
 
 #ifndef FF7RT_PROBES_SHARED_H
@@ -36,7 +36,9 @@ FF7RT_PR_CONST kDistanceInside = 14u;
 FF7RT_PR_CONST kIrradianceBytes = kIrradianceSide * kIrradianceSide * 8u;
 FF7RT_PR_CONST kDistanceBytes = kDistanceSide * kDistanceSide * 4u;
 FF7RT_PR_CONST kStateBytes = 32u;
-FF7RT_PR_CONST kMomentsBytes = 6u * 6u * 16u;
+FF7RT_PR_CONST kTexelMeanBytes = 28u;  // what a texel of the irradiance maps keeps of its updates (probes.hlsl, Blend)
+FF7RT_PR_CONST kMomentsBytes = 6u * 6u * kTexelMeanBytes;
+FF7RT_PR_CONST kShapeBytes = 40u;  // a probe's LightShape (light_shape.hlsli), 20 halves
 FF7RT_PR_CONST kMaxRays = 256u;
 FF7RT_PR_CONST kFixedRays = 32u;
 
@@ -57,23 +59,19 @@ FF7RT_PR_CONST kAllProbes = 2u;
 FF7RT_PR_CONST kShowBehind = 4u;
 FF7RT_PR_CONST kShowOff = 8u;
 FF7RT_PR_CONST kAdaptive = 16u;
-FF7RT_PR_CONST kBakeGuided = 32u;
+FF7RT_PR_CONST kCaptureTestsShift = 6u;  // six bits: capture_tests.hlsli
+// Bits 13-20: the share of the light one card of a character's hair lets past (hair_light.hpp), in 255ths.
+FF7RT_PR_CONST kHairLetsShift = 13u;
+FF7RT_PR_CONST kDayPartShift = 22u;  // two bits: DayPart
+// What the player multiplies the bounced light by where it is shown (BouncedLight), in the top eight bits: steps of
+// 1/32.
+FF7RT_PR_CONST kBouncedLevelShift = 24u;
+FF7RT_PR_CONST kBouncedLevelSteps = 32u;
 
 // SHaRC bounce cache slots (State buffer tail).
 FF7RT_PR_CONST kBounceSlots = 1u << 20;
 
-// Bake floor grid and compacted worklist dispatch width (floor.hlsli & probes.cpp).
-FF7RT_PR_CONST kFloorCells = 64u * 64u * 32u;
-// A cell's slots: the environment's floor by the way a surface faces (kFloorBins) and the characters' and props'; a
-// cell kFloorCellBytes (its key, then each slot's floor and weight), and each slot's sums of a frame kFloorSumBytes.
-FF7RT_PR_CONST kFloorBins = 6u;
-FF7RT_PR_CONST kFloorSlots = kFloorBins + 1u;
-FF7RT_PR_CONST kFloorCellBytes = 16u + kFloorSlots * 16u;
-FF7RT_PR_CONST kFloorSumBytes = 32u;
-// Keep the existing 128-byte cell stride. The 2 MiB of fallback values
-// follow the sums, before the pixel lists. One float4 per cell.
-FF7RT_PR_CONST kFloorMeanAt = 16u + kFloorCells * (kFloorCellBytes + kFloorSlots * kFloorSumBytes);
-FF7RT_PR_CONST kFloorBytes = kFloorMeanAt + kFloorCells * 16u;
+// Thread groups a row of a dispatch over the pixels' lists (pixel_lists.hlsli, probes.cpp).
 FF7RT_PR_CONST kPixelExtraGroupsWide = 1024u;
 
 #ifdef __cplusplus

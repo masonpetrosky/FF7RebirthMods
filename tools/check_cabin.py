@@ -12,6 +12,9 @@ import sys
 import time
 from pathlib import Path
 
+import shared_python  # noqa: F401
+
+# isort: split
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -167,6 +170,7 @@ def main():
             "Enabled": "1",
             "LightingMode": "2",
             "PathQuality": "0",
+            "BouncedLight": "1.00",
             "LogSeconds": "1",
             "DumpFolder": str(folder),
             "CaptureSequence": SEQUENCE,

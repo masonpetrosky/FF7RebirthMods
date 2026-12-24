@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <vector>
 
+#include "lamp_marks.h"
 #include "lamp_pattern.h"
 
 namespace ff7rt::lamps {
@@ -57,15 +58,20 @@ struct Lamp {
   float direction[3];
   float spot_cos;  // -2: a point light
   float spot_scale;
-  // Lamps build 4: 1 while its coming, going or a change of its colour is recent (the kept list's marks): a probe
-  // whose rays meet its reach then follows its light at the base hysteresis (probes.hlsl). A lamp gone is given on that
-  // long with no colour, its mark alone. A glow light's: how open its sides are (glow.hpp).
+  // The kept list's marks (lamp_marks.h). FF7RT_LAMP_MARKED, lamps build 4: its coming, going or a change of its colour
+  // is recent: a probe whose rays meet its reach then follows its light at the base hysteresis (probes.hlsl). A lamp
+  // gone is given on that long with no colour, its mark alone. The others are for path tracing's direct light, which
+  // takes the place of the game's light draws: it lights by the lamps the game drew this frame, each at the game's own
+  // brightness, whatever the fade `color` is in for the bounced light. A glow light's: how open its sides are
+  // (glow.hpp).
   uint32_t marked;
   // A game light uses zero or a stamped index into its angular image pool.
   // Glow lights use the section and cell without the high bit.
   uint32_t key;
   uint32_t GlowKey() const { return (key & FF7RT_PATTERN_BIT) != 0 ? 0 : key; }
-  float extra;  // game lamps: 1 for a broad unshadowed spot, 0 otherwise. Glow: area against axis (glow.hpp).
+  // Game lamps: 1 for a broad unshadowed spot, -1 for a lamp the game shadows, else 0. Glow: area against axis
+  // (glow.hpp).
+  float extra;
 };
 static_assert(sizeof(Lamp) == 64, "lamps.hlsli's Lamp");
 
@@ -126,18 +132,20 @@ bool ScreenBox(const Lamp& lamp, const float* clip, const float pre[3], const fl
 // lamps whose light the shadows change most there).
 class NearestPick {
  public:
-  // At a qualifying lamp's draw, its box's area in screens: noted for the next frame's bound; true when this frame
-  // shadows it.
-  bool Take(float edge, float screens, uint32_t count, float budget);
-  // At the end of a frame (its present): the next frame's bound from this one's lamps.
-  void EndFrame(uint32_t count, float budget);
+  // At a qualifying lamp's draw in the game's frame `frame` (its View's frame number; `cut`: a camera cut's first), its
+  // box's area in screens: noted for the next frame's bound; true when this frame shadows it. A frame ends where the
+  // next one's first lamp comes. (It ended at the present until 2026-12-24. Generated frames are presented too, with no
+  // lamp drawn before them, and each made the next frame take its lamps in the order they are drawn.)
+  bool Take(uint32_t frame, bool cut, float edge, float screens, uint32_t count, float budget);
   float bound() const { return bound_; }
 
  private:
   struct Noted {
     float edge, screens;
   };
+  void EndFrame(uint32_t count, float budget);
   std::vector<Noted> noted_;
+  uint32_t frame_ = 0;
   float bound_ = 3.0e38f;
   uint32_t taken_ = 0;
   float spent_ = 0.0f;
@@ -184,6 +192,16 @@ struct Settings {
   // an in-view game lamp it no longer draws goes on the first update.
   // 0: the rules of build 47 (every lamp in over fade_seconds whatever the view; in view by our whole sphere).
   float sure_share = 0.5f;
+  // 2026-12-24. A game lamp that moves (a spell's, a lantern in a hand) or whose reach changes is the same lamp: one
+  // drawn the update before, surely in view and not drawn now is the nearest new one of its kind within this many cm
+  // (0: none is). Before, it was a new lamp every frame, each time coming in from nothing over fade_seconds.
+  float move_near = 150;
+  // 2026-12-24. The game's cutscenes light every shot by lamps of its own, a metre or two from the faces and gone with
+  // the shot. The next shot's view may not hold them, so the rule above kept them lit. At a cut a lamp the new shot
+  // does not draw is let go at once, in view or not, if its source is a studio light's (over studio_radius cm: the
+  // fixtures of the towns have at most 25) or it was drawn in this one shot alone, for less than shot_seconds.
+  float studio_radius = 25;
+  double shot_seconds = 15;
   // Stage 7 item 6, the glowing props (glow.hpp): lights we find, not the game's, that may move (the prop moved) or
   // change their key (the game drew another of the prop's meshes, a coarser one far off). Following, a kept light
   // that is not the same light as one found (SameLight) is the nearest found within follow_near cm, or follow_share
@@ -205,6 +223,7 @@ struct Stats {
   uint32_t kept = 0;                                    // after it
   uint32_t dropped_in_view = 0;                         // in view and not drawn
   uint32_t dropped_far = 0, dropped_old = 0, over = 0;  // out of reach, kept too long, past max_kept
+  uint32_t dropped_shot = 0;                            // the last shot's own (Settings::studio_radius)
   uint32_t marked = 0, gone = 0;  // lamps build 4: kept lamps marked; lamps gone still given (no colour, marked)
   uint32_t fading_in = 0, fading_out = 0;  // build 47: kept lamps given with part of their colour; lamps going
   // Settings::sure_share: the lamps new this update, those of them there at once (they came with the view), and
@@ -212,7 +231,7 @@ struct Stats {
   uint32_t came = 0, came_at_once = 0;
   bool new_view = false;
   uint32_t pending = 0;   // Settings::confirm_updates: new lamps not yet kept
-  uint32_t followed = 0;  // Settings::follow: kept lamps found moved (or with another key)
+  uint32_t followed = 0;  // Settings::follow and move_near: kept lamps found moved (or with another key)
 };
 
 // The lamps the probes light by, across frames.
@@ -230,8 +249,9 @@ class KeptList {
   // at the base hysteresis).
   const std::vector<Lamp>& given() const { return given_; }
   // Stage 7 (ReSTIR DI): each lamp's index in the previous Update's given() -> its index in this Update's given()
-  // (~0u if gone or dropped).
+  // (~0u if gone or dropped); and the other way, each of this Update's in the previous one's (~0u if it was not there).
   const std::vector<uint32_t>& remap() const { return remap_; }
+  const std::vector<uint32_t>& before() const { return before_; }
   const Stats& stats() const { return stats_; }
   void Clear();
   // The next update's view is not the last one's a moment on (a camera cut): the lamps it brings come at once, and
@@ -258,15 +278,22 @@ class KeptList {
     double came = 0, moved = -1e30;
     uint32_t seen = 0;
     bool at_once = false;
+    // The direct light's (Lamp::marked): the game drew it this update; and drew the very same lamp the update before.
+    bool drawn = false, steady = false;
+    // The shots (NewView starts one) it was drawn in, and the last of them.
+    uint32_t shots = 1, last_shot = 0;
   };
+  Lamp Given(const Entry& e) const;
   double last_now_ = -1;                         // the last update's time (s); below 0, none
   float last_clip_[16] = {}, last_pre_[3] = {};  // the last update's view (Settings::sure_share)
   bool have_last_view_ = false;
+  bool was_new_view_ = false;  // (a cut's second frame may be called a new view too: the same shot)
+  uint32_t shot_ = 0;
   std::vector<Entry> entries_;
   std::vector<Entry> gone_;     // lamps gone, their marks running out
   std::vector<Entry> pending_;  // new lamps not yet found Settings::confirm_updates times in a row
   std::vector<Lamp> lamps_, given_;
-  std::vector<uint32_t> remap_;
+  std::vector<uint32_t> remap_, before_;
   Stats stats_;
 };
 

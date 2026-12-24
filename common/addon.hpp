@@ -14,6 +14,8 @@
 #error "include <imgui.h> (with ImTextureID defined) before <reshade.hpp> and common/addon.hpp"
 #endif
 
+#include <atomic>
+#include <chrono>
 #include <filesystem>
 #include <initializer_list>
 #include <iterator>
@@ -40,6 +42,49 @@ inline void Register() {
   reshade::register_event<reshade::addon_event::destroy_device>(OnDestroyDevice);
 }
 }  // namespace background
+
+// Ends a game that crashed while it closed. It closes its window and its swap chains, then destroys its objects, and
+// 3 s later it is gone. Now and then it crashes there in its own code (its characters' rigs, closed in a scene that
+// streams), and the crash handler, which runs the program's exit once more, crashes too and waits for itself: no
+// window, all its memory kept, and Steam shows the game as running until someone ends it by hand
+// (docs/one-addon.md, "The game that does not close"). So: no swap chain and no window for this long is an end.
+namespace stuck_exit {
+inline constexpr std::chrono::seconds kWait{45};
+inline std::atomic<int> g_runtimes{0};   // ReShade has one for each swap chain
+inline const Part* g_speaker = nullptr;  // whose log line says so
+
+inline bool HasWindow() {
+  bool found = false;
+  EnumWindows(
+      [](HWND window, LPARAM out) -> BOOL {
+        DWORD process = 0;
+        GetWindowThreadProcessId(window, &process);
+        if (process != GetCurrentProcessId() || !IsWindowVisible(window)) return TRUE;
+        *reinterpret_cast<bool*>(out) = true;
+        return FALSE;
+      },
+      reinterpret_cast<LPARAM>(&found));
+  return found;
+}
+inline void OnInitRuntime(reshade::api::effect_runtime*) {
+  ++g_runtimes;
+  Background().CancelAlarm();
+}
+inline void OnDestroyRuntime(reshade::api::effect_runtime*) {
+  if (--g_runtimes > 0) return;
+  Background().SetAlarm(kWait, [] {
+    if (g_runtimes.load() > 0 || HasWindow()) return;
+    g_speaker->Log(reshade::log::level::warning,
+                   "The game crashed while closing and left its process behind. Ending it.");
+    Background().Post([] { TerminateProcess(GetCurrentProcess(), 0); });  // after the line
+  });
+}
+inline void Register(const Part& speaker) {
+  g_speaker = &speaker;
+  reshade::register_event<reshade::addon_event::init_effect_runtime>(OnInitRuntime);
+  reshade::register_event<reshade::addon_event::destroy_effect_runtime>(OnDestroyRuntime);
+}
+}  // namespace stuck_exit
 
 // What the add-on does for one of its parts as it loads and unloads.
 struct PartEntry {
@@ -74,6 +119,7 @@ inline BOOL PartsMain(HMODULE module, DWORD reason, LPVOID reserved, std::initia
     case DLL_PROCESS_ATTACH:
       if (!reshade::register_addon(module)) return FALSE;
       background::Register();
+      if (parts.size() != 0) stuck_exit::Register(*(*parts.begin())->part);
       for (const PartEntry* entry : parts) {
         entry->part->Locate(module);
         entry->load(module);
@@ -156,6 +202,7 @@ inline BOOL CombinedMain(HMODULE module, DWORD reason, LPVOID reserved, Part& ow
     case DLL_PROCESS_ATTACH: {
       if (!reshade::register_addon(module)) return FALSE;
       background::Register();
+      stuck_exit::Register(own);
       own.Locate(module);
       const bool take_over = own.ReadIniString(L"ImportedOldInis", L"").empty();
       int taken = 0;

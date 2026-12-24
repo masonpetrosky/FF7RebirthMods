@@ -15,6 +15,9 @@ from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
+import shared_python  # noqa: F401
+
+# isort: split
 import cabin_sweep
 import check_cabin
 import check_lighting_session
@@ -102,7 +105,8 @@ def replay(folder, mode, quality):
     changes = cabin_sweep.lighting_settings(mode, quality)
     changes.update(CaptureKey="0", DumpFolder="", CaptureSequence="", LogSeconds="10")
     addon = Path(perf.GAME_DIR) / "FF7RebirthMods.addon64"
-    settings = {"mode": mode, "quality": quality, "addon": hashlib.sha256(addon.read_bytes()).hexdigest()}
+    digest = hashlib.sha256(addon.read_bytes()).hexdigest()
+    settings = {"mode": mode, "quality": quality, "addon": digest}
 
     def record(started):
         initial = game.log_since(started)

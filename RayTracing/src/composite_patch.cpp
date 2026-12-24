@@ -360,18 +360,22 @@ bool PatchText(std::string& text, Mode mode, std::string* why, bool reflections)
   std::vector<std::string> lines = ir.lines;
   std::map<size_t, std::vector<std::string>> before;  // lines inserted before a line
   if (mode == Mode::kOurs || mode == Mode::kProbes) {
-    // Marker 3 is a bake-guided sample. Keep the game's probe steering, ambient term and AO.
-    // Marker 2 is raw irradiance with traced visibility (or the debug probe output).
+    // Marker 2 is our irradiance, its visibility traced (or the debug probe output). m has no part in it: with m the
+    // artists dim the probes' daylight on the cast inside a moving set (to a twentieth in Chapter 12's cabin), whose
+    // walls our rays have met. AmbiguousLightB, a light of the game's own, stays as it was.
     before[diffuse_line[0]].push_back("  %ff7rt.ours = fcmp fast oeq float " + b[3] + ", 2.000000e+00");
     for (int c = 0; c < 3; ++c) {
       const std::string n = std::to_string(c);
       const std::string irr = "%ff7rt.irr." + n, kept = "%ff7rt.kept." + n, diffuse = "%ff7rt.diffuse." + n;
-      before[diffuse_line[c]].push_back("  " + irr + " = fmul fast float " + m + ", " + b_scaled[c]);
       if (mode == Mode::kOurs) {
-        before[diffuse_line[c]].push_back("  " + kept + " = fmul fast float " + irr + ", " + material_ao);
+        const std::string own = "%ff7rt.amb." + n;
+        before[diffuse_line[c]].push_back("  " + irr + " = fmul fast float " + b_scaled[c] + ", " + material_ao);
+        before[diffuse_line[c]].push_back("  " + own + " = fmul fast float " + factors[c] + ", " + amb_scaled[c]);
+        before[diffuse_line[c]].push_back("  " + kept + " = fadd fast float " + irr + ", " + own);
       } else {
         // The game's own sum and factor with B for D_B.
         const std::string sum = "%ff7rt.sum." + n;
+        before[diffuse_line[c]].push_back("  " + irr + " = fmul fast float " + m + ", " + b_scaled[c]);
         before[diffuse_line[c]].push_back("  " + sum + " = fadd fast float " + amb_scaled[c] + ", " + irr);
         before[diffuse_line[c]].push_back("  " + kept + " = fmul fast float " + factors[c] + ", " + sum);
       }

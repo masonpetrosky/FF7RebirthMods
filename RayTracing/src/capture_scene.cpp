@@ -404,6 +404,7 @@ bool Manager::Impl::AtLightDraw(ID3D12GraphicsCommandList* list, ListWork* work,
   scene->sample_cell = samples ? survey::SectionSampleCell(section_samplings_++) : survey::kNoSampleCell;
   stats_.section_samplings += samples;
   scene->environment_instances = scenes_[region].environment;
+  scene->changes = static_cast<uint32_t>(stats_.first_builds + stats_.groups_dropped);
   scene->serial = scenes_[region].serial;
   scene->frame = static_cast<uint32_t>(frame_);
   // The pass's timing (ended in AtPassDone), in a record of this list.

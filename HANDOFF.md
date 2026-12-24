@@ -1,15 +1,18 @@
 # Handoff
 
-**Paused 2026-12-24.** Seven of 18 benchmark flights complete, game closed, five save hashes verified.
-See [where to resume](RayTracing/docs/state.md#where-to-resume) before starting another session.
+**Combined 0.3.0, a private candidate (2026-12-24).** Start with [the status page](RayTracing/docs/state.md): what
+runs, what was tested, what is left, what is installed.
 
-**2026-12-24 update.** Development of both lighting modes has resumed in Combined 0.3.0.
-This is a private candidate for ReShade 6.9.1 with full add-on support. The player's two mode
-switches are exclusive. Ray tracing has independent GI, reflections, shadows and AO. Path
-tracing has a joint integrator. Both use the bake for the local light level and rely on
-DLSS Ray Reconstruction. Keep `ExperimentalLighting=0`. The old stop decision and launch
-schedule are historical. Leave the public 0.1.0-exp1 experiment, the 0.1.0 draft and standalone
-listings alone. See the [installation guide](Combined/INSTALL.txt) and [test notes](RayTracing/docs/state.md).
+- For ReShade 6.9.1 with full add-on support. The player's two mode switches are exclusive. Ray tracing has independent
+  GI, reflections, shadows and AO. Path tracing has a joint integrator. Both rely on DLSS Ray Reconstruction.
+- Both have one look: the traced light, with a third of the artists' baked light under it (the user's ruling of
+  2026-12-24; `RayTracing/docs/recon.md`, "One look"). There is no raw or matched mode.
+- Keep `ExperimentalLighting=0`. The old stop decision and launch schedule are historical. Leave the public 0.1.0-exp1
+  experiment, the 0.1.0 draft and the standalone listings alone. See the [installation guide](Combined/INSTALL.txt).
+- To look at a place in the game: `tools/chapter_tour.py` films a chapter's opening in each mode, `tools/drive.py`
+  loads a save, walks and films by a list of steps, `tools/cut_film.py` films the shots of Chapter 12's cabin. Saves kept
+  for it are in `build/test_saves/`, among them `kalm_inn.sav` (Chapter 2, a room by day) and `ch3_mine.sav`. In the
+  game `tab` opens the map.
 
 ## Previous working notes (2026-12-20)
 

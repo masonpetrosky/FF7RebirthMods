@@ -14,8 +14,6 @@
 #include "kReflectBegin.h"
 #include "kReflectClassify.h"
 #include "kReflectFilter.h"
-#include "kReflectGuided.h"
-#include "kReflectGuidedChar.h"
 #include "kReflectHold.h"
 #include "kReflectList.h"
 #include "kReflectRays.h"
@@ -23,6 +21,8 @@
 #include "kReflectRr.h"
 #include "kReflectRrChar.h"
 #include "kReflectRrOut.h"
+#include "kReflectShared.h"
+#include "kReflectSharedChar.h"
 #ifdef FF7RT_TEST_SHADERS
 #include "kReflectFilterTests.h"
 #include "kReflectRrOutTests.h"
@@ -62,9 +62,9 @@ ID3D12PipelineState* g_filter_tests = nullptr;
 ID3D12PipelineState* g_remember = nullptr;
 ID3D12PipelineState* g_rr = nullptr;
 ID3D12PipelineState* g_rr_char = nullptr;
-ID3D12PipelineState* g_guided = nullptr;
+ID3D12PipelineState* g_shared = nullptr;
 ID3D12PipelineState* g_list = nullptr;
-ID3D12PipelineState* g_guided_char = nullptr;
+ID3D12PipelineState* g_shared_char = nullptr;
 ID3D12PipelineState* g_hold = nullptr;
 ID3D12PipelineState* g_rr_out = nullptr;
 ID3D12PipelineState* g_rr_out_tests = nullptr;
@@ -195,8 +195,8 @@ bool Initialize(ID3D12Device* device, uint32_t max_width, uint32_t max_height, s
       {&g_remember, kReflectRemember, sizeof(kReflectRemember), "our reflections' view kept"},
       {&g_rr, kReflectRr, sizeof(kReflectRr), "our RR reflections"},
       {&g_list, kReflectList, sizeof(kReflectList), "glossy reflection pixels"},
-      {&g_guided, kReflectGuided, sizeof(kReflectGuided), "guided environment reflections"},
-      {&g_guided_char, kReflectGuidedChar, sizeof(kReflectGuidedChar), "moving surfaces in character reflections"},
+      {&g_shared, kReflectShared, sizeof(kReflectShared), "environment reflections by path tracing's sample"},
+      {&g_shared_char, kReflectSharedChar, sizeof(kReflectSharedChar), "moving surfaces in character reflections"},
       {&g_rr_char, kReflectRrChar, sizeof(kReflectRrChar), "our RR reflections on characters"},
       {&g_hold, kReflectHold, sizeof(kReflectHold), "our reflections' hold on moving glossy parts"},
       {&g_rr_out, kReflectRrOut, sizeof(kReflectRrOut), "our RR reflections' output"},
@@ -271,7 +271,7 @@ void Tick() {
 void Shutdown() {
   for (ID3D12PipelineState** p :
        {&g_begin, &g_classify, &g_rays, &g_accumulate, &g_filter, &g_filter_tests, &g_remember, &g_rr, &g_rr_char,
-        &g_guided, &g_list, &g_guided_char, &g_hold, &g_rr_out, &g_rr_out_tests}) {
+        &g_shared, &g_list, &g_shared_char, &g_hold, &g_rr_out, &g_rr_out_tests}) {
     compute::Release(*p);
     *p = nullptr;
   }
@@ -425,7 +425,7 @@ void RecordRays(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, cons
   if (!FitsBuffer(in, buf, max_pixels)) return;
   gi::LightInputs k = in;
   k.samples_pitch = Pack(settings);
-  k.out_pitch = settings.guided && settings.shared_depth ? probes::kSharedDepth : 0;
+  k.out_pitch = settings.shared_sample && settings.shared_depth ? probes::kSharedDepth : 0;
   // reflections.hlsl's: the characters' rays (bits 0-3), their reach (4-6), the emissive (7), its cap (8-13, 63 none),
   // the glossy parts' form (14-15).
   k.rays = (std::min(settings.character_rays, 15u)) | ((std::min(settings.character_reach, 7u)) << 4) |
@@ -435,14 +435,15 @@ void RecordRays(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, cons
   probes::RecordWithProbes(list, k, g_begin, 0, buffer, 1, 1);
   compute::UavBarrier(list);
   if (IsDirectRr(settings)) {
-    const bool compact = settings.guided && settings.compact;
-    auto* pass = compact ? g_list : settings.guided ? g_guided : g_rr;
+    const bool compact = settings.shared_sample && settings.compact;
+    auto* pass = compact ? g_list : settings.shared_sample ? g_shared : g_rr;
     probes::RecordWithProbes(list, k, pass, 0, buffer, (in.width + 7) / 8, (in.height + 7) / 8);
     compute::UavBarrier(list);
     if (compact || settings.character_rays > 0 || settings.character_reach > 0) {
       const uint32_t groups = static_cast<uint32_t>((uint64_t{in.width} * in.height + 63) / 64);
-      probes::RecordWithProbes(list, k, (settings.guided || settings.held) ? g_guided_char : g_rr_char, 0, buffer,
-                               std::min(groups, kRayGroupsWide), (groups + kRayGroupsWide - 1) / kRayGroupsWide);
+      probes::RecordWithProbes(list, k, (settings.shared_sample || settings.held) ? g_shared_char : g_rr_char, 0,
+                               buffer, std::min(groups, kRayGroupsWide),
+                               (groups + kRayGroupsWide - 1) / kRayGroupsWide);
       compute::UavBarrier(list);
       if (!settings.held) CopyMotion(list, buf);
     }

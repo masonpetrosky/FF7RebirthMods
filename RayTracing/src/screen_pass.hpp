@@ -22,6 +22,8 @@
 #include <string>
 #include <vector>
 
+#include "hair_light.hpp"
+
 namespace ff7rt::screen {
 
 // AO only. It needs a short offset to retain the contact between shoes and ground.
@@ -73,12 +75,23 @@ struct Inputs {
   D3D12_GPU_VIRTUAL_ADDRESS tlas = 0, records = 0, uv_soup = 0, masks = 0;  // ours (alpha.hlsli), readable
   uint32_t alpha_limits[3] = {};  // their sizes (capture::Manager::AlphaLimits; build 3 (8))
   // kSun/kLocal/kLocalComposite: ray origin biases (cm).
-  float normal_bias = 2.0f, normal_scale = 0.002f, light_bias = 1.0f, hair_bias = 8.0f;
+  float normal_bias = 2.0f, normal_scale = 0.002f, light_bias = 1.0f;
+  // Every kind: hair_light.hpp's HairWord, where a hair pixel's rays start and what hair lets past (kAo: that alone).
+  float hair_bias = kHairStart, hair_lets = kHairLets;
+  // kLocal/kLocalComposite: characters alone stand in the light's way (a fill light beyond the set's walls).
+  bool bodies_alone = false;
   // kSun, the RR form ("Every effect as NVIDIA intends", docs/plan.md): each pixel's ray at a random point of the sun's
   // disc (its SourceRadius in the light's uniforms), white noise a pixel and `sun_frame`; else at its centre.
   bool shadow_pair = false;  // second independent area sample for the sun and shadowed lamps
+  // Every kind, on what the game blurs before Ray Reconstruction (skin, eyes: surface_rays.hlsli, PassRaysOf): log2 of
+  // how many times the other pixels' rays such a pixel takes (0-3), drawn as a net over the pixels; or as the others'
+  // (tests).
+  uint32_t skin_rays_shift = 0;
+  bool skin_white = false;
+  uint32_t pairs = 1;  // who takes two rays at least, opposite each other (surface_rays.hlsli, BodyRaysLog2)
   bool sun_disc = false;
   uint32_t sun_frame = 0;
+  bool sun_scaled = false;  // the View has what the game scales its sun by: no rays where that leaves nothing
   // kLocal/kLocalComposite: RR soft area-light sampling (SourceRadius disc + SourceLength segment), frame for white
   // noise, and fixture clearance (cm stopped short of the light source point).
   bool local_soft = false;

@@ -20,6 +20,13 @@
 namespace ff7rt::capture {
 using namespace internal;
 
+namespace {
+// A character's cut-out cards: tested by their masks, and each given to a ray once, as the cards of hair it passes are
+// counted (hair_light.hlsli).
+constexpr D3D12_RAYTRACING_GEOMETRY_FLAGS kMaskedCharacter =
+    D3D12_RAYTRACING_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION;
+}  // namespace
+
 // Build 3 (5b), after session 18: what the batches would read through the game's descriptors, staged at the close of
 // the list that drew it, where they are this list's (the game draws with descriptors in several heaps, and hands a
 // heap's descriptors out again once the lists that used them have run). Split into StageDrawsPrep (under mutex_:
@@ -601,7 +608,7 @@ bool Manager::Impl::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work,
       D3D12_RAYTRACING_GEOMETRY_DESC desc = {};
       const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs = accel::BlasInput(
           {soup_va + uint64_t{members[k].s->soup.offset} * 36, members[k].triangles}, &desc, character_flags,
-          members[k].opaque ? D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE : D3D12_RAYTRACING_GEOMETRY_FLAG_NONE);
+          members[k].opaque ? D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE : kMaskedCharacter);
       if (k == it.member_first) it.inputs = inputs;
       geometries.push_back(desc);
     }
@@ -743,9 +750,10 @@ bool Manager::Impl::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work,
           d.skinned ? D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE |
                           D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD
                     : D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;
-      it.inputs =
-          accel::BlasInput({soup_va + uint64_t{s.soup.offset} * 36, triangles}, &it.desc, flags,
-                           opaque ? D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE : D3D12_RAYTRACING_GEOMETRY_FLAG_NONE);
+      it.inputs = accel::BlasInput({soup_va + uint64_t{s.soup.offset} * 36, triangles}, &it.desc, flags,
+                                   opaque      ? D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE
+                                   : d.skinned ? kMaskedCharacter
+                                               : D3D12_RAYTRACING_GEOMETRY_FLAG_NONE);
       // The sizes depend on the triangle count and the flags alone (one geometry): asked once per triple, and kept in
       // the section for its refits.
       const uint64_t prebuild_key = uint64_t{triangles} * 4 + (opaque ? 0 : 1) + (d.skinned ? 2 : 0);
@@ -1023,8 +1031,9 @@ bool Manager::Impl::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work,
       stats_.draws_masked += it.mask_record != 0;
     }
     // Characters and props are not static: the probes' rays (kStatic) pass them by.
-    const uint32_t moving = draws::kAllInstances & ~draws::kStatic;
-    const uint32_t mask = CastsNow(d.casts, d.skinned) ? moving : moving & ~draws::kCasters;
+    uint32_t mask = draws::kAllInstances & ~draws::kStatic;
+    if (!CastsNow(d.casts, d.skinned)) mask &= ~(draws::kCasters | draws::kBodies);
+    if (!d.skinned) mask &= ~draws::kBodies;
     e.id_mask = (id & 0xFFFFFFu) | (mask << 24);
     e.stage_offset = d.stage;
     e.stage_stamp = d.stage_stamp;

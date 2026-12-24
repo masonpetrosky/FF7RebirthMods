@@ -21,12 +21,16 @@ comparison with the still frame after the turn does not work: the blur and the p
 With --sheet: a sheet of the crops, a row per state, a column per frame (shown at twice their size), for the eye
 (brightness only: the blotches are brighter spots).
 """
+
 import argparse
 import glob
 import os
 import sys
 from typing import Any
 
+import shared_python  # noqa: F401
+
+# isort: split
 import numpy as np
 from PIL import Image
 from scipy import ndimage
@@ -82,7 +86,7 @@ def main():  # noqa: C901
     def window(picture, cx, cy, hw=hw):
         h, w = picture.shape
         x0, y0 = min(max(cx // 2 - hw, 0), w - 2 * hw), min(max(cy // 2 - hw, 0), h - 2 * hw)
-        box = picture[y0:y0 + 2 * hw, x0:x0 + 2 * hw]
+        box = picture[y0 : y0 + 2 * hw, x0 : x0 + 2 * hw]
         return box - box.mean()
 
     places = []  # per anchor: frame -> (x, y), full resolution
@@ -96,8 +100,10 @@ def main():  # noqa: C901
                 at[i + step] = (x_at + 2 * dx, y_at + 2 * dy)
                 i += step
         places.append(at)
-        print(f"anchor {f}:{ax}:{ay} followed: " + " ".join(
-            f"{i}:{at[i][0]},{at[i][1]}" for i in sorted(at) if first <= i <= last))
+        print(
+            f"anchor {f}:{ax}:{ay} followed: "
+            + " ".join(f"{i}:{at[i][0]},{at[i][1]}" for i in sorted(at) if first <= i <= last)
+        )
     half = args.size // 2
     pad = 24
     energy = {}  # (anchor, state) -> per frame
@@ -132,19 +138,23 @@ def main():  # noqa: C901
                     continue
                 if lum is None:
                     lum = luminance_pq(rgb)
-                if (y0 >= pad and x0 >= pad and y0 + args.size + pad <= lum.shape[0]
-                        and x0 + args.size + pad <= lum.shape[1]):
-                    boxes[(k, s, i)] = lum[y0 - pad:y0 + args.size + pad, x0 - pad:x0 + args.size + pad]
+                if (
+                    y0 >= pad
+                    and x0 >= pad
+                    and y0 + args.size + pad <= lum.shape[0]
+                    and x0 + args.size + pad <= lum.shape[1]
+                ):
+                    boxes[(k, s, i)] = lum[y0 - pad : y0 + args.size + pad, x0 - pad : x0 + args.size + pad]
                 if i < first:
                     continue
-                box = lum[max(0, y0 - pad):y0 + args.size + pad, max(0, x0 - pad):x0 + args.size + pad]
+                box = lum[max(0, y0 - pad) : y0 + args.size + pad, max(0, x0 - pad) : x0 + args.size + pad]
                 band = np.abs(ndimage.gaussian_filter(box, 2) - ndimage.gaussian_filter(box, 12))
                 oy, ox = y0 - max(0, y0 - pad), x0 - max(0, x0 - pad)
-                inner = box[oy:oy + args.size, ox:ox + args.size]
+                inner = box[oy : oy + args.size, ox : ox + args.size]
                 spots = np.maximum(inner - ndimage.median_filter(inner, 9) - 0.01, 0)
-                energy.setdefault((k, s), {})[i] = float(band[oy:oy + args.size, ox:ox + args.size].mean())
+                energy.setdefault((k, s), {})[i] = float(band[oy : oy + args.size, ox : ox + args.size].mean())
                 bright.setdefault((k, s), {})[i] = float(spots.mean())
-                crops[(k, s, i)] = to_sdr(rgb[y0:y0 + args.size, x0:x0 + args.size])
+                crops[(k, s, i)] = to_sdr(rgb[y0 : y0 + args.size, x0 : x0 + args.size])
     for k, a in enumerate(args.anchor):
         frames = sorted(set.intersection(*(set(energy.get((k, s), {})) for s in states)))
         if not frames:
@@ -153,16 +163,29 @@ def main():  # noqa: C901
         means = {s: np.mean([energy[(k, s)][i] for i in frames]) for s in states}
         spots = {s: np.mean([bright[(k, s)][i] for i in frames]) for s in states}
         ref = states[1] if len(states) == 3 else states[-1]
-        print(f"anchor {a}, frames {frames[0]}-{frames[-1]} ({len(frames)}): band-pass energy " +
-              ", ".join(f"{s} {means[s]:.5f}" for s in states) +
-              "; over " + ref + ": " + ", ".join(f"{s} {means[s] / max(means[ref], 1e-9):.2f}" for s in states if s != ref))
-        print("  bright spots' energy " + ", ".join(f"{s} {spots[s]:.6f}" for s in states) +
-              "; over " + ref + ": " + ", ".join(f"{s} {spots[s] / max(spots[ref], 1e-9):.2f}" for s in states if s != ref))
+        print(
+            f"anchor {a}, frames {frames[0]}-{frames[-1]} ({len(frames)}): band-pass energy "
+            + ", ".join(f"{s} {means[s]:.5f}" for s in states)
+            + "; over "
+            + ref
+            + ": "
+            + ", ".join(f"{s} {means[s] / max(means[ref], 1e-9):.2f}" for s in states if s != ref)
+        )
+        print(
+            "  bright spots' energy "
+            + ", ".join(f"{s} {spots[s]:.6f}" for s in states)
+            + "; over "
+            + ref
+            + ": "
+            + ", ".join(f"{s} {spots[s] / max(spots[ref], 1e-9):.2f}" for s in states if s != ref)
+        )
         for s in states[1:]:
             off = offsets.get((k, s), {})
             if off:
-                print(f"  {s} found again {len(off)} frames, its turn off the first state's by: " + " ".join(
-                    f"{i}:{off[i][0]:+d},{off[i][1]:+d}" for i in sorted(off) if first <= i <= last))
+                print(
+                    f"  {s} found again {len(off)} frames, its turn off the first state's by: "
+                    + " ".join(f"{i}:{off[i][0]:+d},{off[i][1]:+d}" for i in sorted(off) if first <= i <= last)
+                )
         moved = {}  # state -> per frame: the flicker
         for s in states:
             for i in frames:
@@ -172,17 +195,28 @@ def main():  # noqa: C901
                 dx, dy = shift_between(ref_box - ref_box.mean(), box - box.mean())
                 if abs(dx) > pad or abs(dy) > pad:
                     continue
-                inner = box[pad:pad + args.size, pad:pad + args.size]
-                was = ref_box[pad - dy:pad - dy + args.size, pad - dx:pad - dx + args.size]
+                inner = box[pad : pad + args.size, pad : pad + args.size]
+                was = ref_box[pad - dy : pad - dy + args.size, pad - dx : pad - dx + args.size]
                 d = inner - was
                 band = ndimage.gaussian_filter(d, 1, mode="nearest") - ndimage.gaussian_filter(d, 12, mode="nearest")
                 moved.setdefault(s, {})[i] = float(np.abs(band).mean())
         if moved:
-            print("  flicker: " + ", ".join(
-                f"{s} {np.mean(list(moved[s].values())):.5f} ({len(moved[s])} frames)" for s in states if s in moved))
-        print("  per frame " + ref + "-relative: " + " | ".join(
-            f"{i}: " + " ".join(f"{energy[(k, s)][i] / max(energy[(k, ref)][i], 1e-9):.2f}" for s in states if s != ref)
-            for i in frames))
+            print(
+                "  flicker: "
+                + ", ".join(
+                    f"{s} {np.mean(list(moved[s].values())):.5f} ({len(moved[s])} frames)" for s in states if s in moved
+                )
+            )
+        print(
+            "  per frame "
+            + ref
+            + "-relative: "
+            + " | ".join(
+                f"{i}: "
+                + " ".join(f"{energy[(k, s)][i] / max(energy[(k, ref)][i], 1e-9):.2f}" for s in states if s != ref)
+                for i in frames
+            )
+        )
     if args.sheet:
         rows = []
         for k in range(len(anchors)):
@@ -190,8 +224,19 @@ def main():  # noqa: C901
             frames = [i for i in frames if all((k, s, i) in crops for s in states)][:10]
             for s in states:
                 if frames:
-                    rows.append(np.concatenate([np.asarray(Image.fromarray(crops[(k, s, i)]).resize(
-                        (args.size * 2, args.size * 2), Image.Resampling.NEAREST)) for i in frames], 1))
+                    rows.append(
+                        np.concatenate(
+                            [
+                                np.asarray(
+                                    Image.fromarray(crops[(k, s, i)]).resize(
+                                        (args.size * 2, args.size * 2), Image.Resampling.NEAREST
+                                    )
+                                )
+                                for i in frames
+                            ],
+                            1,
+                        )
+                    )
         if rows:
             width = max(r.shape[1] for r in rows)
             rows = [np.pad(r, ((0, 4), (0, width - r.shape[1]), (0, 0))) for r in rows]

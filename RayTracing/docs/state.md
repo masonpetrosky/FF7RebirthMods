@@ -2,91 +2,60 @@
 
 ## Combined 0.3.0 · 2026-12-24
 
-Private candidate. Use [installation and removal](../../Combined/INSTALL.txt)
-and [the current settings](settings.md). The [0.2.0 snapshot](archive/state-20261220.md)
-records the previous shadows and AO build. Nexus 2627 still has the old experimental renderer.
+Private release candidate. Use [installation and removal](../../Combined/INSTALL.txt) and [the settings](settings.md).
+Nexus 2627 still has the old experimental renderer (0.1.0-exp1). A public release waits for the user's word. The
+[0.2.0 snapshot](archive/state-20261220.md) has the shadows and AO build.
 
 ### Player controls
 
-Open the ReShade Add-ons tab with **M2 (Home)** and expand FF7 Rebirth Mods.
-The two checkboxes select one mode at a time. Uncheck the active one
-to turn both off. Changes in this panel persist. **F2** changes the
-selection's on/off state for this session. It keeps Ray Reconstruction
-(RR) active. **Show lighting status** reports the current mode and any
-fallback over the game.
+ReShade's Add-ons tab (**M2 (Home)**), FF7 Rebirth Mods, Ray Tracing and Path Tracing. Two checkboxes, one mode at a
+time, changes are saved. **F2** suspends the choice for the session and leaves Ray Reconstruction (RR) on. **Show
+lighting status** names the mode and any fallback over the game.
 
-- **Ray tracing** enables four switches. Start with shadows and ambient
-  occlusion (AO) at Performance. Global illumination (GI) and reflections
-  are independent, including when the other two effects are off. Set
-  Performance or Quality on each. With no effect selected the game lights
-  the scene.
-- **Path tracing** uses one preset for direct light, GI and reflections.
-  It remembers all the RT settings while disabling those controls.
-  Quality spends extra rays on diffuse light, reflected detail and direct
-  highlights.
+- **Ray tracing**: global illumination (GI), reflections, shadows and ambient occlusion (AO), each on its own, each
+  with Performance and Quality. Shadows and AO are the default.
+- **Path tracing**: one preset for direct light, bounce and reflections. It keeps the RT choices for the way back.
+- **Bounced light** (0.5 to 4) for PT, GI and reflections: how strong the light the rays bring is. The sun and the
+  lamps keep their level.
 
-Use NVIDIA DLSS. The renderer relies on the NPC Motion part for RR and
-on DXR 1.1. Keep all the installed game's Streamline files. The fallback
-uses the game's lighting when RR is unavailable. Leave
-`ExperimentalLighting=0`. The player modes do not require any
-of the old experiment switches.
+Needs NVIDIA DLSS (RR comes with the NPC Motion part) and DXR 1.1. Without them, during a load, and where our scene
+does not fit the picture, the game lights itself. Leave `ExperimentalLighting=0`.
 
 ### What runs
 
-The game's baked lighting sets brightness and colour separately at each
-surface. A black bake stays black. Diffuse GI can change that surface's
-indirect brightness by −18% to +55% in RT or −25% to +75% in PT. On skin
-the bounds are about −7% to +22% and −10% to +30%. These are input limits
-before material shading. Shadows, direct light and reflections can change
-the final picture by more. The debug capture can isolate each component.
+- **One look** (the user's ruling, 2026-12-24; [recon](recon.md), "One look"). Where our bounced light runs (PT, GI,
+  reflections) a surface gets the light the rays bring, over a third of the artists' baked light (`kFill`), which
+  counts where the rays find the place open. No bounds by the bake, no raw mode beside it.
+- **Daylight within** a cave or a house: the bake says how much gets in, the rays where it falls. The artists' own
+  dimmers of the sun and of the ambient light hold on what they marked.
+- **Reflections** see the traced scene, off screen too. The rougher a surface, the more of the third it has, as its
+  diffuse light does. Water uses the colour on the screen where the hit is seen there.
+- **Skin, eyes, hair and brows** keep no light from frame to frame and take more rays. A layer of hair lets part of a
+  light past. What characters get and mirror of the light from afar is read off the probes' shape of it.
+- **RR keeps the view before a camera cut** for the way back (`RayReconstructionKeepView`).
+- **The scene** is what the game has drawn since the load: environment groups, characters, foliage masks, materials
+  and opaque meshlets. Direct light in PT replaces the game's only after a composite went well.
+- **Frame generation**: ReShade reports generated frames too, so nothing of a frame is counted by presents (recon.md).
 
-Sharp reflections see the traced scene, including geometry outside the
-image. A rougher lobe keeps more of the room's reflection capture.
-A water hit at a matching visible depth uses its shaded colour. Rays can
-also reach surfaces off screen. A miss keeps the game's water shading.
+[The map](map.md) names the callbacks, shaders and tests, [lighting tests](lighting-tests.md) the scenes and methods,
+[recon](recon.md) the findings.
 
-The scene uses the game's streaming groups, characters, foliage masks,
-materials and opaque LocalVF meshlets. ReShade API 21 builds the top level
-on the command list being recorded. Geometry capture and bottom-level work
-use native D3D12. A recent successful composite must arm direct lighting
-before PT can suppress a game light. Lamp direction and angular emission
-come from the game. There is no light attached to the player.
+### Where it stands
 
-Read [lighting tests](lighting-tests.md) for the scenes, experiments
-and measurements behind these choices and [the renderer map](map.md) for
-the callbacks and tests.
+The source has the one look, two outside reviews' findings and the frame generation faults fixed, all with tests.
 
-### Paused December 24 at the user's request
+Left, in this order:
+1. The whole gate on this source (`replay_capture_set.py` on the saved frames, `run_tests.sh --gbv`).
+2. Films of the same places in PT and RT against the build before: the mine, Kalm's inn, Chapters 4 and 5, the cabin's
+   close-ups, the menu portrait. Then the other chapters' openings (`tools/chapter_tour.py`).
+3. A session of each mode with frame generation on, water included.
+4. Costs and noise in the game, the benchmark flights again (`tools/bench_lighting.py`; the last ones, below, are of
+   the bake-bound build of 2026-12-23).
+5. The package, its smoke test, the install and the user's settings and saves checked.
 
-The private build installed for testing is Combined 0.3.0, stamped
-`f896a31+` before the checkpoint commit. Its SHA-256 starts with
-`5AB7BA21D56C`. Keep it private. The personal INI is still the earlier
-shadows and AO profile with 150 cm radius. The new package default
-is 90 cm. No final ZIP has been made. To revert with the game closed
-follow `Backups/FF7Rebirth/2026-12-23-before-guided-lighting/UNDO.txt`
-under Documents. The original INI, add-on and reference hashes are there.
+Single runs of the Chapter 12 flight on 2026-12-23, 4K HDR, DLSS Performance, frame generation off:
 
-All 81 RT states, both PT presets and the disabled controls passed in
-Kalm. The fresh capture set passed 51/51. See [test notes](lighting-tests.md)
-for the legacy suite's 32 missing-input failures and remaining visual
-differences. The final Chapter 12 approach covered cuts 4–26 without
-a broad flash. RT Performance covered 5,784 consecutive frames, PT
-Performance 5,945 and PT Quality 5,145. All had 63/63 river prefabs.
-Across 18 measurable cuts in each, the maximum absolute first-frame
-steps were 0.0214, 0.0318 and 0.0599 stops respectively. Two loading frames
-had tied wall timestamps in RT. The corrected check uses QPC for order.
-Rechecking `enter-bi-rt` with `--check-streaming --approach` passed.
-
-#### Where to resume
-
-Under local `captures/guided-rt`, keep the six fresh capture inputs
-and exports, the review pictures, logs and benchmark outputs. The first
-rotation of `tools/bench_lighting.py` finished in order game, default,
-rt, pt, rtq, ptq. Suffix q means `--quality`. These are single runs on
-the Chapter 12 flight at 4K HDR with DLSS Performance, RR Auto and
-Frame Generation off. Game lighting still uses RR.
-
-| Mode | First run FPS | p99 frame time (ms) |
+| Mode | FPS | p99 frame time (ms) |
 | --- | ---: | ---: |
 | Game | 99.85 | 13.59 |
 | Default shadows and AO | 74.13 | 19.77 |
@@ -95,13 +64,10 @@ Frame Generation off. Game lighting still uses RR.
 | All RT Quality | 42.13 | 34.23 |
 | PT Quality | 47.43 | 29.81 |
 
-Rotation 2 completed PT Quality at 46.77 FPS. Resume with rtq,
-pt, rt, default, game and run
-rotation 3 in order rtq, default, ptq, game, rt, pt. Use a new output
-folder per run. See local `flight-summary.py`. Report three-run medians
-and review slow frames. Finish the package and smoke-test the stamped
-build, UI, save hashes and personal settings before calling it ready.
-Keep the user's 237 FPS cap and crash diagnostics. Update the private
-Projects index on final install. Retire only redundant scratch recordings
-after the checks. No complete playthrough, lower VRAM test or Frame
-Generation validation of this candidate yet.
+Not covered: a full playthrough, a card with less than 16 GB.
+
+### Installed and how to undo it
+
+Builds go in through `tools/install.ps1`, which keeps the one before under `Backups\FF7Rebirth\` and writes
+`install-log.txt` there. The user's INI is still their shadows and AO profile (radius 150 cm; the package's default is
+90). Before all of 0.3.0: `Backups\FF7Rebirth\2026-12-23-before-guided-lighting\UNDO.txt`.

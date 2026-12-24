@@ -83,9 +83,13 @@ class DispatchHarness {
 
   // `filled`: every slot the dispatch did not read holds the table's first view instead of a null descriptor, so a run
   // that reads such a slot gives another answer than a run with them null (the dump's completeness, tests/composite).
-  bool Load(Gpu& gpu, const std::filesystem::path& manifest, std::string* error, bool filled = false) {
+  // `unbounded`: how many slots an unbounded table has at the least (those the dispatch did not read hold null
+  // descriptors), for a pass of ours that reads more of one than the game's dispatch did.
+  bool Load(Gpu& gpu, const std::filesystem::path& manifest, std::string* error, bool filled = false,
+            uint32_t unbounded = 1) {
     gpu_ = &gpu;
     filled_ = filled;
+    unbounded_ = unbounded;
     std::ifstream in(manifest);
     if (!in) return Fail(error, "no manifest " + manifest.string());
     const std::filesystem::path folder = manifest.parent_path();
@@ -501,7 +505,7 @@ class DispatchHarness {
         if (m.param == r.param) highest = std::max(highest, m.slot + 1);
       for (const Uav& u : uavs_)
         if (u.param == r.param) highest = std::max(highest, u.slot + 1);
-      size[r.param] += r.count != 0 ? r.count : std::max(highest, 1u);
+      size[r.param] += r.count != 0 ? r.count : std::max(highest, unbounded_);
       table_is_sampler_[r.param] = r.kind == "sampler";
       table_is_uav_[r.param] = r.kind == "uav";
     }
@@ -659,7 +663,7 @@ class DispatchHarness {
 
   Gpu* gpu_ = nullptr;
   bool filled_ = false;
-  uint32_t filled_slots_ = 0;
+  uint32_t filled_slots_ = 0, unbounded_ = 1;
   std::vector<Declared> declared_;
   std::vector<uint8_t> shader_, pipeline_code_;
   ID3D12PipelineState* pipeline_ = nullptr;

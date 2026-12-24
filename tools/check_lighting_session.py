@@ -22,7 +22,7 @@ INPUTS = re.compile(
 FIELDS = {
     "sun": re.compile(r"Sun shadows ours: sun draws (\d+), our passes (\d+), skipped (\d+)"),
     "local": re.compile(
-        r"Local shadows ours \(unshadowed off\): shadowed draws (\d+), Tier 1 passes (\d+), "
+        r"Local shadows ours \(unshadowed (?:on|off)\): shadowed draws (\d+), Tier 1 passes (\d+), "
         r"Tier 2 passes (\d+), skipped (\d+)"
     ),
     "ao": re.compile(
@@ -49,7 +49,7 @@ def check_block(lines: str, totals: Counter[str], *, path: bool = False, quality
         draws, skipped = values[0], values[-1]
         if skipped or (name != "stale" and values[1] != draws):
             raise ValueError(f"{name}: missed work or stale geometry {values}")
-        if (name == "local" and values[2] != 0) or (name == "ao" and values[2] != draws):
+        if name == "ao" and values[2] != draws:
             raise ValueError(f"{name}: unexpected pass count {values}")
         totals[name] += draws
 
@@ -84,8 +84,8 @@ def check_renderer(block: str, totals: Counter[str], frames: int, path: bool) ->
     if diffuse != (frames, frames, 0, frames):
         raise ValueError(f"missing indirect light in {frames} frames: {diffuse}")
     # A recorded dispatch can still leave every pixel to the game when no lighting
-    # level was fitted. This happens in a fully enclosed room with no open sky.
-    if re.search(r"Room bake [\d.e+ -]+ nits \(waiting for open sky\)", block):
+    # level was fitted. A room seen from the start goes by a sky nobody has seen yet.
+    if re.search(r"The sky [\d.e+ -]+ nits \(none seen yet", block):
         totals["room_windows"] += 1
     elif re.search(r"The sky [\d.e+ -]+ nits, updated [1-9]\d* times", block):
         totals["sky_windows"] += 1

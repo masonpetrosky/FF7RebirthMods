@@ -3,6 +3,7 @@
 #include "probes.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstring>
@@ -20,7 +21,6 @@
 #include "kPathIndirectChar.h"
 #include "kPathIndirectSpec.h"
 #include "kProbeBlend.h"
-#include "kProbeFloorUpdate.h"
 #include "kProbePixel.h"
 #include "kProbePixel1.h"
 #include "kProbePixelBegin.h"
@@ -108,30 +108,27 @@ ID3D12PipelineState* g_path_spec = nullptr;  // Software-SER pass 2a: compacted 
 ID3D12PipelineState* g_path_char = nullptr;  // Software-SER pass 2b: compacted characters (2 diff + 1-2 spec)
 ID3D12PipelineState* g_path_glow = nullptr;  // pass 3 (R4): the glow lights' samples (PathGlow), a pixel a lane
 ID3D12PipelineState* g_pixel_tag = nullptr;  // tests only (RecordPixelTag)
-// The bake's floor (the RR form's PixelLight fits it, probes.hlsl FloorUpdate keeps it; floor.hlsli) and its buffer:
-// 16 bytes, a cell kFloorCellBytes and its slots' sums (floor.hlsli's), kFloorCells of them, then the compacted list.
-ID3D12PipelineState* g_floor_update = nullptr;
-std::mutex g_floor_mutex;
-ID3D12Resource* g_floor = nullptr;
-struct RetiredFloor {
+// The pixel passes' lists (pixel_lists.hlsli): their counts (16 bytes), the glow samples' counts (R4), then room for
+// g_lists_pixels words.
+std::mutex g_lists_mutex;
+ID3D12Resource* g_lists = nullptr;
+struct RetiredLists {
   ID3D12Resource* res;
   uint64_t tick;
 };
-std::vector<RetiredFloor> g_floor_old;
-uint64_t g_floor_tick = 0;
-constexpr uint64_t kFloorRetireTicks = 32;
-uint64_t g_floor_pixels = 0;
-bool g_floor_fresh = false;  // made and not yet zeroed by an update
-// floor.hlsli's: the lists' counts (16 bytes), the glow samples' counts (R4), the lists.
-constexpr uint64_t kGlowSeenOffset = kFloorBytes + 16, kPixelListOffset = kGlowSeenOffset + FF7RT_GLOW_SEEN_BYTES;
+std::vector<RetiredLists> g_lists_old;
+uint64_t g_lists_tick = 0;
+constexpr uint64_t kListsRetireTicks = 32;
+uint64_t g_lists_pixels = 0;
+constexpr uint64_t kGlowSeenOffset = 16, kPixelListOffset = kGlowSeenOffset + FF7RT_GLOW_SEEN_BYTES;
 
-void DrainRetiredFloorsLocked() {
+void DrainRetiredListsLocked() {
   size_t keep = 0;
-  for (size_t i = 0; i < g_floor_old.size(); ++i) {
-    if (g_floor_tick - g_floor_old[i].tick >= kFloorRetireTicks) compute::Release(g_floor_old[i].res);
-    else g_floor_old[keep++] = g_floor_old[i];
+  for (size_t i = 0; i < g_lists_old.size(); ++i) {
+    if (g_lists_tick - g_lists_old[i].tick >= kListsRetireTicks) compute::Release(g_lists_old[i].res);
+    else g_lists_old[keep++] = g_lists_old[i];
   }
-  g_floor_old.resize(keep);
+  g_lists_old.resize(keep);
 }
 ID3D12PipelineState* g_sample_accumulate = nullptr;
 ID3D12Resource* g_rays = nullptr;
@@ -175,12 +172,21 @@ uint32_t g_lamps_count_last = 0;
 uint32_t g_updated_last = 0, g_rays_last = 0;  // the last update's probes and rays a probe (the blend's)
 uint32_t g_max_updated = 0, g_max_rays = 0;
 // Probes build 7: the sun as last given, and the frames left during which every texel takes the base hysteresis after
-// a change of the light given (its colour by more than 2%, its direction by more than half a degree, or LightChanged).
-// The first frame after Initialize only notes the sun (fresh probes learn at the running mean's pace anyway).
+// a change of it (its colour by more than 2%, its direction by more than half a degree). The first frame after
+// Initialize only notes the sun (fresh probes learn at the running mean's pace anyway).
 constexpr uint32_t kResponsiveFrames = 640;  // about build 6's time to 90% of a change for the 4 and 16 m probes
+// Beyond a quarter of its light or three degrees from one frame to the next it is another sun: every texel starts
+// again.
+constexpr float kOtherSun = 0.25f, kOtherSunFacing = 0.9986f;
+constexpr uint32_t kGrownFrames = 320;  // the same after new parts of the scene came (SceneGrew): the 1 m probes'
 bool g_sun_noted = false;
 float g_sun_color[3] = {}, g_to_sun[3] = {};
 uint32_t g_responsive_left = 0;
+// What the probes' light is made by (kLightBy), and how often it changed, or LightChanged said so: each probe then
+// starts its means again (probes.hlsl).
+constexpr uint32_t kLightBy = kOneBounce;
+uint32_t g_light_by = 0, g_light_changes = 0;
+uint32_t g_growths = 0;  // how often more of the scene came (SceneGrew)
 
 constexpr D3D12_DESCRIPTOR_RANGE_FLAGS kVolatile =
     D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE;
@@ -217,8 +223,12 @@ void Bind(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, D3D12_GPU_
   if (in.gbuffer_a.ptr != 0) list->SetComputeRootDescriptorTable(kGBufferA, in.gbuffer_a);
   if (in.gbuffer_b.ptr != 0) list->SetComputeRootDescriptorTable(kGBufferB, in.gbuffer_b);
   if (in.b.ptr != 0) list->SetComputeRootDescriptorTable(kB, in.b);
-  if (in.velocity.ptr != 0) list->SetComputeRootDescriptorTable(kVelocity, in.velocity);
-  else if (in.gbuffer_a.ptr != 0) list->SetComputeRootDescriptorTable(kVelocity, in.gbuffer_a);
+  // (One slot for what a pass alone reads: the motion vectors, or G-buffer D.)
+  for (const D3D12_GPU_DESCRIPTOR_HANDLE only : {in.velocity, in.gbuffer_d, in.gbuffer_a}) {
+    if (only.ptr == 0) continue;
+    list->SetComputeRootDescriptorTable(kVelocity, only);
+    break;
+  }
   const D3D12_GPU_VIRTUAL_ADDRESS views[9] = {in.tlas,           in.records,        in.uv_soup,
                                               in.masks,          in.albedo_records, in.albedo_tiles,
                                               in.section_albedo, in.soup,           in.sky_level};
@@ -290,7 +300,7 @@ bool Initialize(ID3D12Device* device, uint32_t max_updated, uint32_t max_rays, s
   g_pixel_extra = compute::MakePipeline(device, g_root, kProbePixelExtra, sizeof(kProbePixelExtra),
                                         "each pixel's own light, compacted extras", error);
   g_pixel_cached = compute::MakePipeline(device, g_root, kProbePixelCached, sizeof(kProbePixelCached),
-                                         "bake-guided character light", error);
+                                         "the characters' own light", error);
   g_pixel_extra1 = compute::MakePipeline(device, g_root, kProbePixelExtra1, sizeof(kProbePixelExtra1),
                                          "each pixel's own light, compacted extras one hit", error);
 #ifdef FF7RT_TEST_SHADERS
@@ -303,9 +313,6 @@ bool Initialize(ID3D12Device* device, uint32_t max_updated, uint32_t max_rays, s
   if (g_pixel == nullptr || g_pixel1 == nullptr || g_pixel_begin == nullptr || g_pixel_extra == nullptr ||
       g_pixel_extra1 == nullptr || g_pixel_cached == nullptr)
     return false;
-  g_floor_update = compute::MakePipeline(device, g_root, kProbeFloorUpdate, sizeof(kProbeFloorUpdate),
-                                         "the bake's floor's cells", error);
-  if (g_floor_update == nullptr) return false;
 #ifdef FF7RT_TEST_SHADERS
   g_sample_accumulate = compute::MakePipeline(device, g_root, kProbeSampleAccumulate, sizeof(kProbeSampleAccumulate),
                                               "the probes' light (tests' form)", error);
@@ -340,11 +347,11 @@ bool Initialize(ID3D12Device* device, uint32_t max_updated, uint32_t max_rays, s
   g_rays = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT,
                                uint64_t{max_updated} * (g_max_rays + kFixedRays) * kRayBytes, uav,
                                D3D12_RESOURCE_STATE_COMMON);
-  // The irradiance maps, then each probe's texels' moments (probes.hlsl, kTexelMoments, from the same kDims: probes
-  // build 7).
-  g_irradiance =
-      compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{kProbes} * (kIrradianceBytes + kMomentsBytes), uav,
-                          D3D12_RESOURCE_STATE_COMMON);
+  // The irradiance maps, then each probe's texels' moments and the shape of its light (probes_common.hlsli,
+  // kTexelMoments and kLightShapes; from the same kDims).
+  g_irradiance = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT,
+                                     uint64_t{kProbes} * (kIrradianceBytes + kMomentsBytes + kShapeBytes), uav,
+                                     D3D12_RESOURCE_STATE_COMMON);
   g_distance = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{kProbes} * kDistanceBytes, uav,
                                    D3D12_RESOURCE_STATE_COMMON);
   // The probes' states, then the bounce cache (bounce_cache.hlsli).
@@ -404,6 +411,7 @@ bool Initialize(ID3D12Device* device, uint32_t max_updated, uint32_t max_rays, s
   g_updated_last = g_rays_last = 0;
   g_sun_noted = false;
   g_responsive_left = 0;
+  g_light_by = g_light_changes = 0;
   g_rays->SetName(L"FF7RT probe rays");
   g_irradiance->SetName(L"FF7RT probe irradiance");
   g_distance->SetName(L"FF7RT probe distance");
@@ -436,7 +444,6 @@ void Shutdown() {
           g_path_glow = nullptr;
   compute::Release(g_pixel_tag);
   g_pixel_tag = nullptr;
-  for (IUnknown* p : {static_cast<IUnknown*>(g_floor_update), static_cast<IUnknown*>(g_floor)}) compute::Release(p);
   for (IUnknown* p : {static_cast<IUnknown*>(g_bounce_clear), static_cast<IUnknown*>(g_bounce_begin),
                       static_cast<IUnknown*>(g_bounce_list), static_cast<IUnknown*>(g_bounce_update),
                       static_cast<IUnknown*>(g_bounce_emissive)})
@@ -447,14 +454,14 @@ void Shutdown() {
   compute::Release(g_health);
   g_health = nullptr;
   g_health_mapped = nullptr;
-  g_floor_update = nullptr;
   {
-    std::lock_guard lock(g_floor_mutex);
-    g_floor = nullptr;
-    for (const RetiredFloor& r : g_floor_old) compute::Release(r.res);
-    g_floor_old.clear();
-    g_floor_pixels = 0;
-    g_floor_tick = 0;
+    std::lock_guard lock(g_lists_mutex);
+    compute::Release(g_lists);
+    g_lists = nullptr;
+    for (const RetiredLists& r : g_lists_old) compute::Release(r.res);
+    g_lists_old.clear();
+    g_lists_pixels = 0;
+    g_lists_tick = 0;
   }
   g_root = nullptr;
   g_rays = g_irradiance = g_distance = g_state = g_constants = g_lamps = g_lamps_video = nullptr;
@@ -466,7 +473,12 @@ bool ready() {
 }
 
 void LightChanged() {
-  g_responsive_left = kResponsiveFrames;
+  ++g_light_changes;
+}
+
+void SceneGrew() {
+  g_responsive_left = std::max(g_responsive_left, kGrownFrames);
+  ++g_growths;
 }
 
 D3D12_GPU_VIRTUAL_ADDRESS UploadLamps(const lamps::Lamp* lamps, uint32_t count, bool grid, lamps::GridStats* stats,
@@ -608,8 +620,11 @@ void RecordTrace(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, con
   k.updated = std::min(first, g_max_updated);
   k.probe_flags = (settings.one_bounce ? kOneBounce : 0) | (settings.sample_mode == 1 ? kAllProbes : 0) |
                   (settings.sample_mode == 2 ? kShowBehind : 0) | (settings.sample_mode == 3 ? kShowOff : 0) |
-                  (settings.adaptive_hysteresis ? kAdaptive : 0) | (settings.bake_guided ? kBakeGuided : 0) |
-                  ((settings.bake_test & (63u | 32768u)) << 6);
+                  (settings.adaptive_hysteresis ? kAdaptive : 0) |
+                  (settings.capture_tests & 63u) << kCaptureTestsShift | (settings.day_part & 3u) << kDayPartShift;
+  k.probe_flags |= static_cast<uint32_t>(std::clamp(settings.hair_lets, 0.0f, 1.0f) * 255.0f + 0.5f) << kHairLetsShift;
+  k.probe_flags |= static_cast<uint32_t>(std::clamp(settings.bounced_level * kBouncedLevelSteps + 0.5f, 0.0f, 255.0f))
+                   << kBouncedLevelShift;
   k.probe_max_distance = settings.max_distance;
   memcpy(k.centre, camera, sizeof(k.centre));
   k.normal_lift = settings.normal_lift;
@@ -621,21 +636,26 @@ void RecordTrace(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, con
   k.bounce_flags = g_bounce_flags;
   {
     const auto luminance = [](const float c[3]) { return 0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2]; };
+    float sun[3];
+    for (int i = 0; i < 3; ++i) sun[i] = in.sun_color[i] * settings.sun_within;
     if (g_sun_noted) {
-      const float before = luminance(g_sun_color), now = luminance(in.sun_color);
+      const float before = luminance(g_sun_color), now = luminance(sun);
       float color_change = 0;
       for (int i = 0; i < 3; ++i)
-        color_change = std::max(color_change, std::fabs(in.sun_color[i] - g_sun_color[i]) / std::max(before, 1e-3f));
+        color_change = std::max(color_change, std::fabs(sun[i] - g_sun_color[i]) / std::max(before, 1e-3f));
       const float facing = in.to_sun[0] * g_to_sun[0] + in.to_sun[1] * g_to_sun[1] + in.to_sun[2] * g_to_sun[2];
       if (color_change > 0.02f || std::fabs(now - before) > 0.02f * std::max(before, 1e-3f) || facing < 0.99996f)
         g_responsive_left = kResponsiveFrames;
+      if (color_change > kOtherSun || facing < kOtherSunFacing) LightChanged();
     }
     if (!g_sun_noted || g_responsive_left == kResponsiveFrames) {
-      memcpy(g_sun_color, in.sun_color, sizeof(g_sun_color));
+      memcpy(g_sun_color, sun, sizeof(g_sun_color));
       memcpy(g_to_sun, in.to_sun, sizeof(g_to_sun));
       g_sun_noted = true;
     }
-    k.responsive = g_responsive_left > 0 ? 1 : 0;
+    if ((k.probe_flags & kLightBy) != g_light_by) LightChanged();
+    g_light_by = k.probe_flags & kLightBy;
+    k.responsive = (g_responsive_left > 0 ? 1u : 0u) | (g_light_changes & 255u) << 8 | (g_growths & 255u) << 16;
     if (g_responsive_left > 0) --g_responsive_left;
   }
   g_lamps_last = lamps != 0 ? CopiedLamps(list, lamps) : 0;  // build 65: its copy, where the lamps are copied
@@ -698,34 +718,33 @@ bool ReadHealth(Health* out) {
     memcpy(&v, &u[i], 4);
     return v;
   };
-  *out = Health{g_health_frames[slot],
-                g_health_spans[slot],
-                u[1],
-                u[2],
-                f(3),
-                f(4),
-                f(5),
-                u[6],
-                u[7],
-                u[8],
-                u[9],
-                u[10],
-                u[11],
-                u[12],
-                f(13),
-                u[14],
-                f(15),
-                u[16],
-                f(17),
-                f(18),
-                f(19),
-                f(20),
-                u[21] / 2.0,
-                u[22] / 2.0,
-                u[23] / 2.0,
-                u[24] / 2.0,
-                f(25),
-                f(26)};
+  Health h;  // (the words: probes_common.hlsli's kHealth...)
+  h.frame = g_health_frames[slot];
+  h.frames = g_health_spans[slot];
+  h.cells = u[1];
+  h.cells_jumped = u[2];
+  h.cell_most = f(3);
+  h.direct_most = f(4);
+  h.bounced_most = f(5);
+  h.unfinite = u[6];
+  h.visited = u[7];
+  h.injected = u[8];
+  h.injected_capped = u[9];
+  h.pixels = u[10];
+  h.pixels_bright = u[11];
+  h.pixel_most = f(13);
+  h.glow_bright = u[14];
+  h.pixels_ours = u[16];
+  h.bake_most = f(17);
+  h.glow_most = f(18);
+  h.emission_most = f(19);
+  h.pre_exposure = f(20);
+  h.pixel_sum = u[21] / 2.0;
+  h.bake_sum = u[22] / 2.0;
+  h.glow_sum = u[24] / 2.0;
+  h.lamps_most = f(25);
+  h.glows_most = f(26);
+  *out = h;
   ++g_health_read;
   return true;
 }
@@ -824,58 +843,39 @@ void RecordPixelTag(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, 
 #endif
 }
 
-// Floor and worklists share a raw UAV. HLSL addresses it in bytes through uint.
-// A failed grow must leave the previous view usable without dispatching the larger
-// view against its smaller buffer.
-bool MakeFloor(ID3D12GraphicsCommandList* list, uint64_t pixels = 0) {
+// The lists, with room for so many words. HLSL addresses a raw UAV in bytes through uint. A failed grow must leave the
+// previous view usable without dispatching the larger view against its smaller buffer.
+bool MakeLists(ID3D12GraphicsCommandList* list, uint64_t pixels) {
   if (pixels > (UINT32_MAX - kPixelListOffset) / 4) return false;
-  std::lock_guard lock(g_floor_mutex);
-  ++g_floor_tick;
-  if (!g_floor_old.empty()) DrainRetiredFloorsLocked();
-  const uint64_t want = std::max<uint64_t>(pixels, g_floor_pixels);
-  if (g_floor == nullptr || pixels > g_floor_pixels) {
-    ID3D12Device* device = nullptr;
-    if (FAILED(list->GetDevice(IID_PPV_ARGS(&device)))) return false;
-    const uint64_t bytes = kPixelListOffset + want * 4;
-    ID3D12Resource* made = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, bytes,
-                                               D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
-    device->Release();
-    if (made == nullptr) return false;
-    made->SetName(L"FF7RT the bake's floor");
-    if (g_floor != nullptr) g_floor_old.push_back({g_floor, g_floor_tick});
-    g_floor = made;
-    g_floor_pixels = want;
-    // Zeroed by its first update (keys none: every cell taken afresh, sums cleared) before any read of it.
-    g_floor_fresh = true;
-  }
+  std::lock_guard lock(g_lists_mutex);
+  ++g_lists_tick;
+  if (!g_lists_old.empty()) DrainRetiredListsLocked();
+  if (g_lists != nullptr && pixels <= g_lists_pixels) return true;
+  ID3D12Device* device = nullptr;
+  if (FAILED(list->GetDevice(IID_PPV_ARGS(&device)))) return false;
+  ID3D12Resource* made = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, kPixelListOffset + pixels * 4,
+                                             D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+  device->Release();
+  if (made == nullptr) return false;
+  made->SetName(L"FF7RT pixel lists");
+  if (g_lists != nullptr) g_lists_old.push_back({g_lists, g_lists_tick});
+  g_lists = made;
+  g_lists_pixels = pixels;
   return true;
 }
 
-void RecordFloor(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, bool fresh) {
-  if (!ready() || in.fit == 0 || g_constants_last == 0 || in.width == 0 || in.height == 0) return;
-  if (!MakeFloor(list, uint64_t{in.width} * in.height)) return;
-  fresh = fresh || g_floor_fresh;
-  g_floor_fresh = false;
-  gi::LightInputs p = in;
-  p.rays = fresh ? 0x8000u : 0u;
-  Bind(list, p, g_constants_last, 0, g_floor->GetGPUVirtualAddress());
-  list->SetPipelineState(g_floor_update);
-  list->Dispatch((kFloorCells + 63) / 64, 1, 1);
-  compute::UavBarrier(list);
-}
-
 bool RecordPixelLight(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, uint32_t rays, uint32_t hits,
-                      D3D12_GPU_VIRTUAL_ADDRESS out, uint32_t character_rays, uint32_t character_reach, bool with_floor,
+                      D3D12_GPU_VIRTUAL_ADDRESS out, uint32_t character_rays, uint32_t character_reach,
                       uint32_t details, void (*before_extra)(void*), void* context, uint32_t extra_hits,
                       bool characters_only, uint32_t diag_pass, bool cache_characters,
                       D3D12_GPU_VIRTUAL_ADDRESS reflection_buffer, uint32_t since_cut) {
   if (!ready() || in.fit == 0 || g_constants_last == 0 || in.width == 0 || in.height == 0) return false;
   const bool split = out == 0 && (character_rays > 1 || character_reach > 0) && (details & 2u) == 0;
   const uint64_t pixels = uint64_t{in.width} * in.height;
-  if ((with_floor || split) && !MakeFloor(list, split ? pixels : 0)) return false;
+  if (split && !MakeLists(list, pixels)) return false;
   gi::LightInputs p = in;
   p.rays = std::max(1u, std::min(rays, 127u)) | (characters_only ? 0x80u : 0u) | (std::min(character_rays, 15u) << 8) |
-           (std::min(character_reach, 7u) << 12) | (with_floor ? 0x8000u : 0u);
+           (std::min(character_reach, 7u) << 12);
   // PixelLight's detail pixels + bits 2-5 detail_rays + bit 6 + bit 7 hair the characters' + bits 16-21 diag + bits
   // 22-25 the far field's lookups + bit 26 the environment's first hop meeting the characters and props too, bit 27 the
   // characters' (build 49), bits 28-31 the characters' open directions' tests over 4 (build 49; 0: twice the far
@@ -890,7 +890,7 @@ bool RecordPixelLight(ID3D12GraphicsCommandList* list, const gi::LightInputs& in
     p.out_pitch = (reflection_buffer != 0 ? kSharedDepth : 0) | (cached ? kSplitSkin : 0) |
                   (cached && since_cut < 2 ? kWarmCharacters : 0);
   const auto target = out ? out : reflection_buffer ? reflection_buffer : g_rays->GetGPUVirtualAddress();
-  Bind(list, p, g_constants_last, target, (with_floor || split) ? g_floor->GetGPUVirtualAddress() : 0);
+  Bind(list, p, g_constants_last, target, split ? g_lists->GetGPUVirtualAddress() : 0);
   if (split) {
     list->SetPipelineState(g_pixel_begin);
     list->Dispatch(1, 1, 1);
@@ -919,11 +919,28 @@ bool RecordPixelLight(ID3D12GraphicsCommandList* list, const gi::LightInputs& in
   return true;
 }
 
+static std::atomic<int> g_subsurface_rays{-1};
+void SetSubsurfaceRays(int shift) {
+  g_subsurface_rays.store(std::clamp(shift, -1, 3), std::memory_order_relaxed);
+}
+int SubsurfaceRaysSet() {
+  return g_subsurface_rays.load(std::memory_order_relaxed);
+}
 uint32_t SubsurfaceRaysShift(uint32_t since_cut, uint32_t quality, uint32_t test_bits) {
+  if (const int set = SubsurfaceRaysSet(); set >= 0) return static_cast<uint32_t>(set);
   if ((test_bits & 512u) != 0) return 0;
   const uint32_t always = quality >= 1 ? 1u : 0u;
   if ((test_bits & 1024u) != 0) return always;
   return always + (since_cut == 0 ? 2u : since_cut == 1 ? 1u : 0u);
+}
+uint32_t SubsurfaceLampRaysShift(uint32_t since_cut, bool pair, uint32_t test_bits) {
+  const uint32_t shift = SubsurfaceRaysShift(since_cut, pair ? 1u : 0u, test_bits);
+  return SubsurfaceRaysSet() >= 0 || (test_bits & 512u) != 0 ? shift : std::max(shift, pair ? 1u : 2u);
+}
+uint32_t SubsurfaceAoRaysShift(uint32_t since_cut, uint32_t test_bits) {
+  if (const int set = SubsurfaceRaysSet(); set >= 0) return static_cast<uint32_t>(set);
+  if ((test_bits & 512u) != 0) return 0;
+  return since_cut == 0 && (test_bits & 1024u) == 0 ? 3u : 2u;
 }
 
 // The environment's rays a pixel (path_indirect.hlsl, PathIndirectBase; docs/plan.md, "Steady noise"): one at the
@@ -934,30 +951,30 @@ uint32_t PathRays(uint32_t quality) {
 }
 
 bool RecordPathIndirect(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, uint32_t /*hits*/,
-                        D3D12_GPU_VIRTUAL_ADDRESS reflect_buffer, bool with_floor, bool contact, bool emissive,
-                        uint32_t emissive_k, bool sky_to_composite, uint32_t quality, uint32_t test_bits,
-                        uint32_t since_cut, IndirectMode mode, void (*before_extra)(void*), void* context) {
+                        D3D12_GPU_VIRTUAL_ADDRESS reflect_buffer, bool contact, bool emissive, uint32_t emissive_k,
+                        bool sky_to_composite, uint32_t quality, uint32_t test_bits, uint32_t since_cut,
+                        IndirectMode mode, void (*before_extra)(void*), void* context) {
   if (!ready() || in.fit == 0 || g_constants_last == 0 || in.width == 0 || in.height == 0 || reflect_buffer == 0)
     return false;
   const uint64_t pixels = uint64_t{in.width} * in.height;
-  // Two non-overlapping worklists in g_floor: [0..pixels) = all glossy/metal specular (env + char);
+  // Two non-overlapping worklists in g_lists: [0..pixels) = all glossy/metal specular (env + char);
   // [pixels..2*pixels) = character diffuse (100% disjoint writes, zero collision even at 100% overlap); then the glow
-  // pass's starts (2 words a pixel: floor.hlsli's GlowStartAt).
-  if (pixels > UINT32_MAX / 16 || !MakeFloor(list, pixels * 4)) return false;
+  // pass's starts (2 words a pixel: pixel_lists.hlsli's GlowStartAt).
+  if (pixels > UINT32_MAX / 16 || !MakeLists(list, pixels * 4)) return false;
   gi::LightInputs p = in;
   const uint32_t ek = emissive_k >= 63u ? 31u : std::min(emissive_k, 30u);
   // Bits 1-3 are the scenery's ray count less one. RT and PT have different diffuse budgets.
   const uint32_t rays = mode == IndirectMode::kPath ? PathRays(quality) : (quality >= 2u ? 2u : 1u);
   p.rays = 1u | ((rays - 1u) << 1) | ((quality & 3u) << 4) | (static_cast<uint32_t>(mode) << 6) | (ek << 8) |
-           (sky_to_composite ? 0x2000u : 0u) | (emissive ? 0x4000u : 0u) | (with_floor ? 0x8000u : 0u);
+           (sky_to_composite ? 0x2000u : 0u) | (emissive ? 0x4000u : 0u);
   // The low 16: the add-on's g_pt_debug; bits 16-17: the subsurface pixels' rays (PathIndirectChar); bits 18-25:
   // g_pt_debug's bits 16-23. Bit 26 is contact. Bit 27 requests
-  // extra character samples while RR rebuilds its history.
+  // extra character samples while RR rebuilds its history. Bits 28-31: g_pt_debug's bits 24-27.
   const bool warming = since_cut < 2 && !(test_bits & (512u | 1024u));
   p.samples_pitch = (contact ? 0x4000000u : 0u) | (warming ? 0x8000000u : 0u) |
                     (SubsurfaceRaysShift(since_cut, quality, test_bits) << 16) | (test_bits & 0xFFFFu) |
-                    (((test_bits >> 16) & 0xFFu) << 18);
-  Bind(list, p, g_constants_last, reflect_buffer, g_floor->GetGPUVirtualAddress());
+                    (((test_bits >> 16) & 0xFFu) << 18) | (((test_bits >> 24) & 15u) << 28);
+  Bind(list, p, g_constants_last, reflect_buffer, g_lists->GetGPUVirtualAddress());
   list->SetPipelineState(g_pixel_begin);
   list->Dispatch(1, 1, 1);
   compute::UavBarrier(list);
@@ -990,15 +1007,15 @@ void UseLamps(ID3D12GraphicsCommandList* list, D3D12_GPU_VIRTUAL_ADDRESS lamps) 
   g_lamps_last = lamps != 0 ? CopiedLamps(list, lamps) : 0;
 }
 
-ID3D12Resource* FloorBuffer() {
-  std::lock_guard lock(g_floor_mutex);
-  return g_floor;
+ID3D12Resource* ListBuffer() {
+  std::lock_guard lock(g_lists_mutex);
+  return g_lists;
 }
 
 void Tick() {
-  std::lock_guard lock(g_floor_mutex);
-  ++g_floor_tick;
-  if (!g_floor_old.empty()) DrainRetiredFloorsLocked();
+  std::lock_guard lock(g_lists_mutex);
+  ++g_lists_tick;
+  if (!g_lists_old.empty()) DrainRetiredListsLocked();
 }
 
 ID3D12RootSignature* RootSignature() {

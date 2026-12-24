@@ -179,16 +179,10 @@ def gpu_checks(root):
     yield "street.masked_scene", masked
     yield "street.masked_split", [*masked, "--split-list"]
 
-    for scene in ("kalm", "ship", "carts", "bridge", "river", "street"):
+    for scene in ("kalm", "ship", "carts", "bridge", "river", "street", "face"):
         yield (
             f"{scene}.ambient",
-            [
-                sys.executable,
-                HERE / "replay_ambient.py",
-                root / f"{scene}-ambient",
-                "--gbv",
-                "--guided",
-            ],
+            [sys.executable, HERE / "replay_ambient.py", root / f"{scene}-ambient", "--gbv"],
         )
 
 

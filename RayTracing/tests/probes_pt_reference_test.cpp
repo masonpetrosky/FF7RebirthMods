@@ -100,7 +100,7 @@ void RunProbesPtReference(Context& ctx) {
   const size_t pixels = ctx.pixels, ref_pixels = size_t{ref_w} * ref_h;
   const uint32_t frames = ctx.pt_reference;
   const float pre_exposure = ctx.pre_exposure;
-  constexpr uint32_t kWarm = 64;             // frames before those counted: the bounce cache warm, the floor fitted
+  constexpr uint32_t kWarm = 64;             // frames before those counted: the bounce cache warm
   constexpr uint32_t kTileRef = 64 / kStep;  // reference pixels a 64 px tile's side
   const uint32_t tiles_x = (ref_w + kTileRef - 1) / kTileRef, tiles_y = (ref_h + kTileRef - 1) / kTileRef;
 
@@ -140,7 +140,7 @@ void RunProbesPtReference(Context& ctx) {
   // Reconstruction gets them: B where our mark is (alpha 2) at the reference's pixels, summed into `diffuse` (rgb
   // un-pre-exposed, .w the frames; a view's array, as fitting_report reads one), and with `specular` each frame's
   // specular sample through the resolve's tests' form (R and 1 added a pixel a frame that has a sample).
-  // `installed`: as the add-on records it (the floor, the characters and props in a ray's first hop, the sky left to
+  // `installed`: as the add-on records it (the characters and props in a ray's first hop, the sky left to
   // the composite); else as the references see the scene (none of those; the glow at hits off in both).
   const auto run = [&](bool installed, uint32_t first, std::vector<float>* diffuse, std::vector<float>* specular,
                        Noise* noise) {
@@ -167,10 +167,9 @@ void RunProbesPtReference(Context& ctx) {
             if (ctx.glow_learning != nullptr) ctx.glow_learning->Before(list);
             ff7rt::probes::RecordBounceCache(list, pixel_in, f == 0);
             const bool recorded = ff7rt::probes::RecordPathIndirect(
-                list, pixel_in, 1, ff7rt::reflections::Buffer()->GetGPUVirtualAddress(), installed, installed, false, 0,
-                installed, 2, ctx.pt_test_bits, 255);
+                list, pixel_in, 1, ff7rt::reflections::Buffer()->GetGPUVirtualAddress(), installed, false, 0, installed,
+                2, ctx.pt_test_bits, 255);
             if (recorded && ctx.glow_learning != nullptr) ctx.glow_learning->After(list, pixel_in.frame);
-            if (installed) ff7rt::probes::RecordFloor(list, pixel_in, f == 0);
             ff7rt::probes::RecordEnd(list);
           })) {
         check(false, "--pt-reference: SampleGI and PathIndirect: " + ctx.error);
@@ -289,7 +288,7 @@ void RunProbesPtReference(Context& ctx) {
             ff7rt::probes::RecordBounceCache(list, pixel_in, false);
             list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, f * 3 + 1);
             const bool recorded = ff7rt::probes::RecordPathIndirect(
-                list, pixel_in, 1, ff7rt::reflections::Buffer()->GetGPUVirtualAddress(), true, true, false, 0, true, 2,
+                list, pixel_in, 1, ff7rt::reflections::Buffer()->GetGPUVirtualAddress(), true, false, 0, true, 2,
                 ctx.pt_test_bits, 255);
             // (R4: the counts' copy timed with the pass, as the add-on records it after each.)
             if (recorded && ctx.glow_learning != nullptr) ctx.glow_learning->After(list, pixel_in.frame);
@@ -349,7 +348,7 @@ void RunProbesPtReference(Context& ctx) {
   };
   std::printf(
       "the path-traced mode against the references (stage 7 item 5), %u frames after %u warming, as the "
-      "references see the scene (no floor, the environment alone, no glow, our sky)%s:\n",
+      "references see the scene (the environment alone, no glow, our sky)%s:\n",
       frames, kWarm, ctx.pt_test_bits != 0 ? ", with --pt-test-bits" : "");
   const Fitting env = ctx.fitting_report("the environment's diffuse light (no character, no metal)",
                                          of_class(false, diffuse), false, nullptr, "pt_diffuse");
@@ -672,7 +671,7 @@ void RunProbesPtReference(Context& ctx) {
   frame_noise("the environment's dielectrics with GGX rays of their own",
               [](const Surface& s) { return !s.character && s.own_rays && s.metallic < 0.10f; });
 
-  // Check 5: as installed, the level against the bake.
+  // As installed, the level against the bake (reported).
   std::vector<float> installed;
   if (!run(true, 43000, &installed, nullptr, nullptr)) return end();
   const std::vector<uint8_t>& bake = sample.expected(b_uav);
@@ -684,27 +683,25 @@ void RunProbesPtReference(Context& ctx) {
     return Luminance(ff7rt::test::HalfToFloat(h[0]), ff7rt::test::HalfToFloat(h[1]), ff7rt::test::HalfToFloat(h[2])) /
            pre_exposure;
   };
-  const auto floored = [&](size_t r) {
+  const auto lit = [&](size_t r) {
     const float* v = installed.data() + ref_pixel(r) * 4;
     return v[3] > 0 ? Luminance(v[0], v[1], v[2]) / v[3] : 0.0;
   };
-  std::vector<float> floor_picture(size_t{tiles_x} * tiles_y * 3, 0.0f);
+  std::vector<float> level_picture(size_t{tiles_x} * tiles_y * 3, 0.0f);
   const ClassTiles level = class_tiles(
       [&](size_t r) {
         return !surfaces[r].character && !surfaces[r].metal && installed[ref_pixel(r) * 4 + 3] > 0 && baked(r) > 0;
       },
-      floored, baked, 64, &floor_picture);
+      lit, baked, 64, &level_picture);
   std::printf(
-      "  as installed (the floor, the characters and props in the first hop; no glow), the environment's diffuse "
+      "  as installed (the characters and props in the first hop; no glow), the environment's diffuse "
       "light over the bake: in %zu tiles minus 1 at the 10th, 50th, 90th percentiles %+.3f %+.3f %+.3f; the sums "
       "%.3f\n",
       level.off.size(), Percentile(level.off, 0.1), Percentile(level.off, 0.5), Percentile(level.off, 0.9),
       level.reference > 0 ? level.ours / level.reference : 0.0);
-  check(std::fabs(Percentile(level.off, 0.5)) <= 0.10,
-        "the path-traced mode's diffuse light with the floor is off the bake's level (10% at the median tile)");
-  // The floor's other channel, reported: the characters and props, whose rays their own shapes close.
+  // The characters and props, whose rays their own shapes close.
   const ClassTiles level_c = class_tiles(
-      [&](size_t r) { return surfaces[r].character && installed[ref_pixel(r) * 4 + 3] > 0 && baked(r) > 0; }, floored,
+      [&](size_t r) { return surfaces[r].character && installed[ref_pixel(r) * 4 + 3] > 0 && baked(r) > 0; }, lit,
       baked, 32, nullptr);
   std::printf(
       "  as installed, the characters' and props' diffuse light over the bake: in %zu tiles minus 1 at the 10th, "
@@ -715,7 +712,7 @@ void RunProbesPtReference(Context& ctx) {
   if (!ctx.images.empty()) {
     // At the reference's pixels, pre-exposed: the diffuse light, ours and the reference's; the specular light, ours as
     // the composite shows it and the reference's; a pixel a tile, the specular light's ratio on the environment and
-    // the floor's level over the bake.
+    // our level over the bake.
     std::vector<float> ours_d(ref_pixels * 3, 0.0f), their_d(ours_d), ours_s(ours_d), their_s(ours_d);
     for (size_t r = 0; r < ref_pixels; ++r) {
       const size_t p = ref_pixel(r);
@@ -752,7 +749,7 @@ void RunProbesPtReference(Context& ctx) {
     WritePfm(ctx.images + "_pt_specular.pfm", ref_w, ref_h, ours_s);
     WritePfm(ctx.images + "_pt_specular_reference.pfm", ref_w, ref_h, their_s);
     WritePfm(ctx.images + "_pt_specular_tiles.pfm", tiles_x, tiles_y, specular_picture);
-    WritePfm(ctx.images + "_pt_floor_tiles.pfm", tiles_x, tiles_y, floor_picture);
+    WritePfm(ctx.images + "_pt_level_tiles.pfm", tiles_x, tiles_y, level_picture);
   }
   if (ctx.glow_lights && ctx.give_glow) glow_cost();
   end();

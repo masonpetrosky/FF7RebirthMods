@@ -31,6 +31,9 @@ import sys
 import time
 from typing import Any
 
+import shared_python  # noqa: F401
+
+# isort: split
 import numpy as np
 from PIL import Image
 
@@ -43,13 +46,14 @@ MOUSEEVENTF_MOVE = 0x0001
 STEP_SECONDS = 0.01
 
 
-def turn(speed, seconds):
-    """Relative mouse moves to the right (speed < 0: to the left), every STEP_SECONDS, while the game is in front."""
+def turn(speed, seconds, tilt=False):
+    """Relative mouse moves to the right (speed < 0: to the left), every STEP_SECONDS, while the game is in front; with
+    `tilt` down (< 0: up)."""
     end = time.perf_counter() + seconds
     next_step = time.perf_counter()
     while time.perf_counter() < end:
         if game_in_front():
-            user32.mouse_event(MOUSEEVENTF_MOVE, int(speed), 0, 0, 0)
+            user32.mouse_event(MOUSEEVENTF_MOVE, *((0, int(speed)) if tilt else (int(speed), 0)), 0, 0)
         next_step += STEP_SECONDS
         time.sleep(max(0.0, next_step - time.perf_counter()))
 

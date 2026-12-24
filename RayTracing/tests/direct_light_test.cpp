@@ -198,7 +198,6 @@ int main(int argc, char** argv) {
   local_constants.normal_bias *= offset_scale;
   local_constants.normal_scale *= offset_scale;
   local_constants.light_bias *= offset_scale;
-  local_constants.hair_bias = 8.0f;
 
   const auto dispatch = [&](ID3D12PipelineState* form, ID3D12Resource* cb, ID3D12Resource* into,
                             const std::function<void(uint32_t*)>& adjust) {
@@ -1017,8 +1016,8 @@ int main(int argc, char** argv) {
           const auto slot_handle = [&](UINT s) {
             return D3D12_GPU_DESCRIPTOR_HANDLE{heap->GetGPUDescriptorHandleForHeapStart().ptr + uint64_t{s} * inc};
           };
-          ID3D12Resource* fit_buf = gpu.Uav(16);
-          zero_buf(fit_buf, 16);
+          ID3D12Resource* fit_buf = gpu.Uav(ff7rt::scene_fit::BufferBytes(width, height));
+          zero_buf(fit_buf, ff7rt::scene_fit::BufferBytes(width, height));
 
           ff7rt::direct_light::Inputs pt_in;
           pt_in.depth = slot_handle(0);
@@ -1195,7 +1194,7 @@ int main(int argc, char** argv) {
           //   1->0 (prev=1, cur=0): AtLightingDraw ran the game's lights -> DirectLightPT skips (0 lit pixels).
           //   0->1 (prev=0, cur=1): AtLightingDraw skipped game lights -> DirectLightPT runs unshadowed (>0 lit).
           {
-            std::vector<uint32_t> fit_words(ff7rt::scene_fit::kWords, 0u);
+            std::vector<uint32_t> fit_words(ff7rt::scene_fit::BufferBytes(width, height) / 4, 0u);
             ID3D12Resource* full_fit = gpu.Uav(fit_words.size() * 4);
             const auto run_fit_case = [&](uint32_t cur, uint32_t prev) -> uint32_t {
               std::fill(fit_words.begin(), fit_words.end(), 0u);

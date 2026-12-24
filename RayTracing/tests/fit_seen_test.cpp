@@ -40,17 +40,25 @@
 // Exit code 0 when all of it holds and the debug layer reports no errors.
 // SPDX-License-Identifier: MIT
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <string>
 #include <vector>
 
 #include "accel.hpp"
+#include "bake_light.hpp"
+#include "body_marks.hpp"
 #include "capture_manager.hpp"
+#include "direct_history.hpp"
 #include "draws.hpp"
 #include "gpu.hpp"
-#include "guided_lighting.hpp"
+#include "light_shape.hpp"
+#include "player_lighting.hpp"
+#include "probe_memory.hpp"
 #include "scene_fit.hpp"
+#include "shown_light.hpp"
+#include "sun_on_cast.hpp"
 #include "textures.hpp"
 #include "view_layout.h"
 
@@ -88,6 +96,27 @@ Soup Box(float half, bool outward) {
   return soup;
 }
 
+// A box round the origin, `half` tiles from the middle to a wall, its fronts outside (`outward`) or inside; the wall
+// ahead (+x) without the tiles whose corners are in [from, to) across and up: a window. A tile is a little over a
+// metre, so that no wall stands on the probes' lattice.
+constexpr float kTile = 107;
+constexpr int kRoom = 5;  // the room's half size, in tiles
+Soup Room(int half, bool outward, int from, int to) {
+  Soup soup;
+  for (int axis = 0; axis < 3; ++axis)
+    for (const int side : {-1, 1})
+      for (int u = -half; u < half; ++u)
+        for (int v = -half; v < half; ++v) {
+          if (axis == 0 && side > 0 && u >= from && u < to && v >= from && v < to) continue;
+          float c[3];
+          c[axis] = static_cast<float>(side * half) * kTile;
+          c[(axis + 1) % 3] = (static_cast<float>(u) + 0.5f) * kTile;
+          c[(axis + 2) % 3] = (static_cast<float>(v) + 0.5f) * kTile;
+          Square(&soup, c, axis, static_cast<float>(outward ? side : -side), kTile / 2);
+        }
+  return soup;
+}
+
 struct Blas {
   ID3D12Resource* soup = nullptr;
   ID3D12Resource* buffer = nullptr;
@@ -97,8 +126,19 @@ struct Blas {
 
 int main(int argc, char** argv) {
   bool gbv = false;
-  for (int i = 1; i < argc; ++i)
+  // --part NAME,NAME...: those alone, "fit" the scene's fit itself (tools/run_tests.sh runs the long ones side by
+  // side).
+  std::string parts;
+  for (int i = 1; i < argc; ++i) {
     if (std::strcmp(argv[i], "--gbv") == 0) gbv = true;
+    if (std::strcmp(argv[i], "--part") == 0 && i + 1 < argc) parts = "," + std::string(argv[++i]) + ",";
+  }
+  size_t taken = 0;
+  const auto wanted = [&](const char* name) {
+    const bool yes = parts.empty() || parts.find("," + std::string(name) + ",") != std::string::npos;
+    taken += yes;
+    return yes;
+  };
   ff7rt::test::Checks check;
   {
     // A ReShade list can be reset between capture and replay. Clear its per-frame work,
@@ -142,6 +182,13 @@ int main(int argc, char** argv) {
   clip_to_world[3 * 4 + 0] = 1.0f;               // ahead
   float* size = view.data() + FF7RT_VIEW_SIZE_AND_INV_SIZE / 4;
   size[0] = kWidth, size[1] = kHeight, size[2] = 1.0f / kWidth, size[3] = 1.0f / kHeight;
+  // The game's own scales of its sun (sun_scale.hlsli): all of it, by one fog region round everything; and none.
+  const int one_region = 1;
+  memcpy(view.data() + FF7RT_VIEW_FOG_CONTEXTS / 4, &one_region, 4);
+  view[FF7RT_VIEW_FOG_REGIONS / 4 + 3] = 1e6f;
+  view[FF7RT_VIEW_SUN_MODIFIER / 4] = 1;
+  ID3D12Resource* no_sun_buffer = gpu.Upload(view);
+  view[FF7RT_VIEW_FOG_LIGHTS / 4] = 1;
   ID3D12Resource* view_buffer = gpu.Upload(view);
 
   // The depths the game might show: the wall's, one twice as far, the box's far side's (a plane across +x each).
@@ -174,10 +221,36 @@ int main(int argc, char** argv) {
   Square(&sheet, sheet_at, 0, +1, 4000);
   // The last two are the wall and the sheet again as cut-out surfaces (their geometry not opaque: each candidate
   // goes through the alpha test, alpha.hlsli, which keeps it where its mesh has no record).
-  const Soup soups[6] = {wall, Box(kBox, true), Box(kBox, false), sheet, wall, sheet};
-  enum Mesh { kWallMesh, kOutwardBox, kInwardBox, kSheet, kCutWall, kCutSheet };
-  Blas blases[6];
-  for (int m = 0; m < 6; ++m) {
+  const Soup soups[] = {wall,
+                        Box(kBox, true),
+                        Box(kBox, false),
+                        sheet,
+                        Room(kRoom, false, 0, 2),
+                        Room(kRoom, false, 0, 1),
+                        Room(kRoom, false, 0, 0),
+                        Room(kRoom + 2, true, -2, 4),
+                        Room(kRoom, false, -kRoom, kRoom),
+                        Room(kRoom + 2, true, -kRoom - 2, kRoom + 2),
+                        wall,
+                        sheet};
+  enum Mesh {
+    kWallMesh,
+    kOutwardBox,
+    kInwardBox,
+    kSheet,
+    kWideRoom,
+    kNarrowRoom,
+    kThinRoom,
+    kRoomOutside,
+    kOpenRoom,
+    kOpenOutside,
+    kCutWall,
+    kCutSheet,
+    kMeshes
+  };
+  static_assert(std::size(soups) == kMeshes);
+  Blas blases[kMeshes];
+  for (int m = 0; m < kMeshes; ++m) {
     blases[m].soup = gpu.Upload(soups[m]);
     D3D12_RAYTRACING_GEOMETRY_DESC desc = {};
     const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs = ff7rt::accel::BlasInput(
@@ -202,13 +275,14 @@ int main(int argc, char** argv) {
     scratch->Release();
   }
 
-  // A scene: the meshes placed in x and y, the environment's first, a TLAS over them.
+  // A scene: the meshes placed in x, y and z, the environment's first, a TLAS over them.
   struct Placed {
     Mesh mesh;
     float x = 0;
     bool prop = false;
     float y = 0;
     bool skinned = false;
+    float z = 0;
   };
   std::vector<ID3D12Resource*> kept;
   const auto scene = [&](const std::vector<Placed>& placed) {
@@ -219,11 +293,13 @@ int main(int argc, char** argv) {
       d.Transform[0][0] = d.Transform[1][1] = d.Transform[2][2] = 1;
       d.Transform[0][3] = placed[i].x;
       d.Transform[1][3] = placed[i].y;
+      d.Transform[2][3] = placed[i].z;
       d.InstanceID = static_cast<UINT>(i);
       d.InstanceContributionToHitGroupIndex = placed[i].skinned ? 1u : 0u;
       // group_instances.hlsl's mask for the environment's, draw_geometry.hlsl's for a prop that casts.
       d.InstanceMask = placed[i].prop ? ff7rt::draws::kAllInstances & ~ff7rt::draws::kStatic
                                       : ff7rt::draws::kAllInstances & ~ff7rt::draws::kDynamic;
+      if (!placed[i].skinned) d.InstanceMask &= ~ff7rt::draws::kBodies;
       d.Flags = D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_FRONT_COUNTERCLOCKWISE;  // draw_geometry.hlsl, BatchInstances
       d.AccelerationStructure = blases[placed[i].mesh].buffer->GetGPUVirtualAddress();
     }
@@ -314,17 +390,73 @@ int main(int argc, char** argv) {
   // Move a second sheet 30 cm in front of the shaded wall, then take it away.
   // Translate a 4000 cm half-width sheet sideways so its left edge crosses the wall.
   const auto blocker = [&](float gap, float y = 0) { return scene({{kWallMesh}, {kSheet, kWall - gap, false, y}}); };
+  // What belongs to a character or a prop before the wall: its cut-out cards, or a solid sheet.
+  using ff7rt::test::kCardGaps;
+  const auto card = [&](float gap) { return Placed{kCutSheet, kWall - gap, true, 0, true}; };
+  const auto solid = [&](float gap, bool skinned) { return Placed{kSheet, kWall - gap, true, 0, skinned}; };
   const ff7rt::test::LightingScenes lighting = {
-      alone, blocker(30), blocker(90), blocker(180), blocker(30, 4000 - 125), blocker(30, 4000 + 125)};
-  ff7rt::test::CheckLighting(gpu, check, kWidth, kHeight, depth_textures[kWallDepth], view_buffer, lighting);
+      alone,
+      blocker(30),
+      blocker(90),
+      blocker(180),
+      blocker(30, 4000 - 125),
+      blocker(30, 4000 + 125),
+      blocker(180, 4000 - 125),
+      scene({{kWallMesh}, card(kCardGaps[0])}),
+      scene({{kWallMesh}, card(kCardGaps[0]), card(kCardGaps[1]), card(kCardGaps[2])}),
+      scene({{kWallMesh}, card(kCardGaps[0]), solid(kCardGaps[1], false)}),
+      scene({{kWallMesh}, solid(30, true)}),
+      scene({{kWallMesh}, solid(30, false)}),
+      scene({{kWallMesh}, solid(2, true)})};
+  if (wanted("bake_light")) ff7rt::test::CheckBakeLight(gpu, check);
+  if (wanted("shown_light")) ff7rt::test::CheckShownLight(gpu, check);
+  if (wanted("light_shape")) ff7rt::test::CheckLightShape(gpu, check);
+  if (wanted("sun_on_cast")) ff7rt::test::CheckSunOnCast(gpu, check, view, kNearPlane, kTanX, kTanY);
+  const ff7rt::test::MemoryScenes rooms = {scene({{kWideRoom}, {kRoomOutside}}),
+                                           scene({{kNarrowRoom}, {kRoomOutside}}),
+                                           scene({{kThinRoom}}),
+                                           scene({{kOpenRoom}, {kOpenOutside}}),
+                                           kRoom * kTile,
+                                           kTile};
+  if (wanted("probe_memory")) ff7rt::test::CheckProbeMemory(gpu, check, view_buffer, rooms);
+  if (wanted("lighting"))
+    ff7rt::test::CheckLighting(gpu, check, kWidth, kHeight, depth_textures[kWallDepth], view_buffer, no_sun_buffer,
+                               lighting);
   // The same depth, now a skinned surface and a moving wall 220 cm away.
   // This goes through the compacted character kernels. The static probes
   // cannot see the wall, and a 100 cm visibility test alone would miss it.
   auto moving = lighting;
   moving.clear = scene({{kWallMesh, 1000}, {kWallMesh, 0, true, 0, true}});
   moving.blocked = scene({{kWallMesh, 1000}, {kWallMesh, 0, true, 0, true}, {kSheet, kWall - 220, true}});
-  ff7rt::test::CheckGuidedLighting(gpu, check, kWidth, kHeight, depth_textures[kWallDepth], view_buffer, lighting,
-                                   moving);
+  if (wanted("player"))
+    ff7rt::test::CheckPlayerLighting(gpu, check, kWidth, kHeight, depth_textures[kWallDepth], view_buffer, lighting,
+                                     moving);
+  // The direct light over time: a sheet 1 m before the wall, down to the picture's middle or `down` cm lower.
+  const auto history_scene = [&](bool sheet_there, bool moves, float down) {
+    std::vector<Placed> placed = {{kWallMesh}};
+    if (sheet_there) placed.push_back({kSheet, kWall - 100, moves, 0, false, 4000 - down});
+    return ff7rt::test::HistoryScene{scene(placed), !sheet_there || moves ? 1u : 2u};
+  };
+  if (wanted("direct_history"))
+    ff7rt::test::CheckDirectHistory(gpu, check, kWidth, kHeight, depth_textures[kWallDepth], view, kTanX, kTanY,
+                                    kNearPlane, kWall, history_scene, {scene({{kWallMesh}, card(100)}), 1},
+                                    {scene({{kWallMesh}, solid(100, true)}), 1});
+  if (wanted("body_marks")) ff7rt::test::CheckBodyMarks(gpu, check, kWidth, kHeight, view, kNearPlane);
+  const auto finish = [&]() {
+    ff7rt::scene_fit::Shutdown();
+    const UINT64 debug_errors = gpu.DebugErrors();
+    check(debug_errors == 0, "the debug layer reports errors");
+    std::printf("fit_seen: %d failed checks, %llu debug errors\n", check.wrong,
+                static_cast<unsigned long long>(debug_errors));
+    std::printf("%s\n", check.wrong == 0 ? "PASS" : "FAIL");
+    return check.wrong == 0 ? 0 : 1;
+  };
+  const bool fit = wanted("fit");
+  if (!parts.empty() && taken + 1 != static_cast<size_t>(std::count(parts.begin(), parts.end(), ','))) {
+    std::fprintf(stderr, "no such part among%s\n", parts.c_str());
+    return 2;
+  }
+  if (!fit) return finish();
   Judged j = judge(alone, kWallDepth, 1);
   say("the wall alone", j);
   check(j.counts.verdict == 0 && all(j, &C::within) && j.counts.through == 0, "the wall alone does not fit");
@@ -446,12 +578,5 @@ int main(int argc, char** argv) {
         "a cut-out surface behind an opaque front: fitting, or counted as passed");
   j = judge(alone, kWallDepth, 1);
   check(j.counts.verdict == 0 && all(j, &C::within), "the wall alone does not fit at the end");
-
-  ff7rt::scene_fit::Shutdown();
-  const UINT64 debug_errors = gpu.DebugErrors();
-  check(debug_errors == 0, "the debug layer reports errors");
-  std::printf("fit_seen: %d failed checks, %llu debug errors\n", check.wrong,
-              static_cast<unsigned long long>(debug_errors));
-  std::printf("%s\n", check.wrong == 0 ? "PASS" : "FAIL");
-  return check.wrong == 0 ? 0 : 1;
+  return finish();
 }

@@ -174,6 +174,14 @@ bool ParseSequence(const std::string& spec, std::vector<Step>* out, std::string*
                             : step.y1) = static_cast<uint32_t>(t.value);
           continue;
         }
+        if (t.name == "cuts") {  // the step's own (Step)
+          if (t.value < 1 || t.value > 1000) {
+            if (error) *error = "step '" + step.name + "': cuts must be 1..1000";
+            return false;
+          }
+          step.cuts = static_cast<uint32_t>(t.value);
+          continue;
+        }
         step.toggles.push_back(std::move(t));
       }
     }
@@ -233,6 +241,12 @@ bool Recorder::Start(const std::filesystem::path& folder, const std::string& seq
   uint32_t total_frames = 0;
   for (const Step& step : parsed) {
     total_frames += step.frames;
+    if (step.cuts != 0 && !callbacks.camera_cuts) {
+      const std::string msg = "step '" + step.name + "' waits for camera cuts, which nothing counts (no NPC Motion)";
+      if (error) *error = msg;
+      if (callbacks.log) callbacks.log(true, "Frame capture rejected: " + msg);
+      return false;
+    }
     for (const Toggle& t : step.toggles) {
       if (!seen_toggles.insert(t.name).second) continue;
       int orig = 0;
@@ -272,6 +286,7 @@ bool Recorder::Start(const std::filesystem::path& folder, const std::string& seq
   stalled_ = false;
   total_recorded_ = 0;
   total_expected_ = total_frames;
+  cuts_at_start_ = cuts_seen_ = CameraCuts();
   writer_errors_.store(0, std::memory_order_relaxed);
 
   {
@@ -299,6 +314,7 @@ void Recorder::EnterStep(size_t index) {
   }
   recorded_in_step_ = 0;
   presents_in_step_ = 0;
+  cut_frames_left_ = 0;
   settle_left_ = std::max(step.settle, kMinOverlayHideSettle);
   phase_ = Phase::kSettling;
   hide_overlay_.store(settle_left_ <= kMinOverlayHideSettle, std::memory_order_relaxed);
@@ -450,6 +466,7 @@ void Recorder::CopySlotToWriter(GpuSlot& slot) {
     job.sequence_last = slot.sequence_last;
     job.every = slot.every;
     job.scale = scale;
+    job.cuts = slot.cuts, job.cut = slot.cut;
     job.qpc = slot.qpc;
     job.clock = slot.clock;
     const size_t row = static_cast<size_t>(job.width) * bpp_;
@@ -590,6 +607,9 @@ void Recorder::AtPresent(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12
     return;
   }
 
+  const uint64_t cuts = CameraCuts();
+  const bool cut = cuts != cuts_seen_;
+  cuts_seen_ = cuts;
   if (phase_ == Phase::kSettling) {
     if (settle_left_ > 0) --settle_left_;
     hide_overlay_.store(settle_left_ <= kMinOverlayHideSettle, std::memory_order_relaxed);
@@ -601,7 +621,12 @@ void Recorder::AtPresent(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12
   }
 
   // phase_ == Phase::kRecording: copy this frame's backbuffer into the next ring slot (of a step with every = N, the
-  // presents 0, N, 2N, ... only).
+  // presents 0, N, 2N, ... only; of one with cuts = N, only the N presents from each camera cut on).
+  if (const uint32_t n = steps_[step_index_].cuts; n != 0) {
+    if (cut) cut_frames_left_ = n, presents_in_step_ = 0;
+    if (cut_frames_left_ == 0) return;
+    --cut_frames_left_;
+  }
   if (presents_in_step_++ % std::max(steps_[step_index_].every, 1u) != 0) return;
   GpuSlot& slot = slots_[next_slot_];
   next_slot_ = (next_slot_ + 1) % kSlots;
@@ -674,6 +699,8 @@ void Recorder::AtPresent(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12
   slot.every = step.every;
   slot.scale = step.scale;
   slot.x0 = step.x0, slot.y0 = step.y0, slot.x1 = step.x1, slot.y1 = step.y1;
+  slot.cuts = step.cuts;
+  slot.cut = static_cast<uint32_t>(cuts_seen_ - cuts_at_start_);
   slot.qpc = QpcNow();
   SYSTEMTIME local;
   GetLocalTime(&local);
@@ -700,9 +727,10 @@ void Recorder::AtPresent(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12
 bool Recorder::EnqueueWrite(WriteJob job) {
   std::unique_lock lock(writer_mutex_);
   const bool sentinel = job.total_frames == 0;
+  const size_t most_bytes = job.cuts != 0 ? kCutsQueuedBytes : kQueuedBytes;
   const auto has_room = [&] {
     return writer_stopping_ || writer_queue_.size() < kBaseQueuedFrames ||
-           (writer_queue_.size() < kMaxQueuedFrames && queued_bytes_ + job.pixels.size() <= kQueuedBytes);
+           (writer_queue_.size() < kMaxQueuedFrames && queued_bytes_ + job.pixels.size() <= most_bytes);
   };
   if (!sentinel && !writer_cv_.wait_for(lock, std::chrono::milliseconds(kWriterWaitMs), has_room)) return false;
   if (writer_stopping_) return true;
@@ -731,7 +759,7 @@ void Recorder::WriterLoop() {
   std::filesystem::path open_path;
   bool step_ok = true;
   std::vector<ManifestEntry> manifest;
-  std::string times;   // the open step's frames: index, performance counter, local time
+  std::string times;   // the open step's frames: index, performance counter, local time, camera cuts so far
   WriteJob open_step;  // the open step's last frame (without its pixels), and how many are written
   uint32_t open_frames = 0;
 
@@ -753,11 +781,12 @@ void Recorder::WriterLoop() {
                   "  \"commit\": \"%s\",\n"
                   "  \"every\": %u,\n"
                   "  \"scale\": %u,\n"
+                  "  \"cuts\": %u,\n"
                   "  \"crop\": [%u, %u, %u, %u],\n"
                   "  \"qpc_frequency\": %llu\n"
                   "}\n",
                   JsonEscape(job.step_name).c_str(), frames, job.width, job.height, job.dxgi_format, job.bpp,
-                  JsonEscape(job.color_space).c_str(), JsonEscape(job.commit).c_str(), job.every, job.scale,
+                  JsonEscape(job.color_space).c_str(), JsonEscape(job.commit).c_str(), job.every, job.scale, job.cuts,
                   job.crop[0], job.crop[1], job.crop[2], job.crop[3], static_cast<unsigned long long>(QpcFreq()));
     return WriteTextFile(job.meta_path, buf);
   };
@@ -823,8 +852,8 @@ void Recorder::WriterLoop() {
 
     {
       char entry[64];
-      std::snprintf(entry, sizeof(entry), "%u %llu %s\n", job.frame_index, static_cast<unsigned long long>(job.qpc),
-                    job.clock.c_str());
+      std::snprintf(entry, sizeof(entry), "%u %llu %s %u\n", job.frame_index, static_cast<unsigned long long>(job.qpc),
+                    job.clock.c_str(), job.cut);
       times += entry;
       ++open_frames;
       std::vector<uint8_t> pixels = std::move(job.pixels);  // written above; the rest of the job is the step's meta

@@ -75,26 +75,15 @@ float3 HitRadiance(inout Query query, float3 direction, float3 hit, float bias, 
   return albedo * BounceSun() * (facing / 3.14159265);
 }
 
-// For a hit whose light the probes add to (stage 5's probes): the sun's irradiance there over pi (its shadow ray
-// against the instances `mask` selects), the hit's normal and its albedo (looked up whether the sun is seen or not:
-// what the probes' own light bounces off).
+// For the tests' path tracer (path_trace.hlsli): the sun's irradiance at a hit over pi (its shadow ray against the
+// instances `mask` selects), the hit's normal and its albedo (looked up whether the sun is seen or not: what other light
+// bounces off).
 template <typename Query>
 float3 HitSunOverPi(inout Query query, float3 direction, float3 hit, float bias, uint mask, out float3 n,
                     out float3 albedo) {
   n = HitNormal(query, direction);
   albedo = HitAlbedo(query.CommittedInstanceID(), query.CommittedGeometryIndex(), query.CommittedPrimitiveIndex(),
                      query.CommittedTriangleBarycentrics());
-  const float facing = dot(n, to_sun);
-  if (facing <= 0 || !any(BounceSun() > 0) || !SunSeen(hit, n, bias, mask)) return 0;
-  return BounceSun() * (facing / 3.14159265);
-}
-
-template <typename Query>
-float3 HitSunOverPiFast(inout Query query, float3 direction, float3 hit, float bias, uint mask, out float3 n,
-                        out float3 albedo) {
-  n = HitNormal(query, direction);
-  albedo = HitAlbedoFast(query.CommittedInstanceID(), query.CommittedGeometryIndex(), query.CommittedPrimitiveIndex(),
-                         query.CommittedTriangleBarycentrics());
   const float facing = dot(n, to_sun);
   if (facing <= 0 || !any(BounceSun() > 0) || !SunSeen(hit, n, bias, mask)) return 0;
   return BounceSun() * (facing / 3.14159265);

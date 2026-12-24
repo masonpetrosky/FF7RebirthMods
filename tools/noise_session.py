@@ -49,6 +49,9 @@ import subprocess
 import sys
 import time
 
+import shared_python  # noqa: F401
+
+# isort: split
 import numpy as np
 from PIL import Image
 from scipy.ndimage import grey_opening, label
@@ -113,8 +116,16 @@ def record(path, frames, timeout=60, crop=None):
         "rawvideo",
         path,
     ]
-    start = time.time()
-    subprocess.run(cmd, check=True, timeout=timeout)
+    # Windows takes the display's pictures away for a moment when a window comes up or the mode changes (887a0026).
+    for left in (2, 1, 0):
+        start = time.time()
+        try:
+            subprocess.run(cmd, check=True, timeout=timeout)
+            break
+        except subprocess.CalledProcessError:
+            if not left:
+                raise
+            time.sleep(1)
     return time.time() - start
 
 

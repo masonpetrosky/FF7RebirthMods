@@ -15,6 +15,14 @@ static const uint kGameDefaultLit = 1, kGamePreintegratedSkin = 3, kGameSubsurfa
 // is also used for translucent foliage and curtains.
 bool GameSkin(uint model) { return model == kGamePreintegratedSkin || model == kGameSubsurfaceProfile; }
 bool FineDiffuse(uint model) { return GameSkin(model) || model == kGameEye; }
+// What a character is under its clothes: skin, eyes and hair.
+bool IsBody(uint model) { return FineDiffuse(model) || model == kGameHair; }
+// The surfaces whose sun the artists dim for a shot (sun_scale.hlsli): a bit of G-buffer B's alpha byte. And those
+// whose ambient light they dim (the View's environment light modifier: fill_light.hlsli).
+static const uint kSunDimmed = 32, kAmbientDimmed = 16;
+uint MaterialByte(float material) { return uint(round(saturate(material) * 255)); }
+bool SunDimmed(float material) { return (MaterialByte(material) & kSunDimmed) != 0; }
+bool AmbientDimmed(float material) { return (MaterialByte(material) & kAmbientDimmed) != 0; }
 
 // The roughness the composite shades with: G-buffer B's blue; skin's x 0.93655, hair's 0.48.
 float GameRoughness(float gbuffer_b_blue, uint model) {

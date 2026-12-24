@@ -41,10 +41,15 @@
 
 #if LEVEL
 
+#include "bake_grid.h"
 #include "sky_level.hlsli"
 
 RWByteAddressBuffer Histogram : register(u0);  // sky RGB, and optionally room RGB + luminance
-// float3 the sky's colour (nits), uint its updates, float the seconds since the last update (gi.hpp, kLevelBytes)
+// float3 the sky's colour (nits), uint its updates, float the seconds since the last update, float3 the room's bright
+// bake and what of the sun and the sky a secondary hit gets, float the light of a white surface in the open (nits),
+// float the lux of the sun the sky is known by, float the share of its sun that the game takes off the surfaces marked
+// for it (kSunTakenAt) (gi.hpp, kLevelBytes); then the bake's grid (bake_grid.h), its header
+// ours
 RWByteAddressBuffer SkyLevel : register(u1);
 cbuffer LevelConstants : register(b0) {
   float3 first_sky;     // before any votes
@@ -53,9 +58,51 @@ cbuffer LevelConstants : register(b0) {
   float dt;             // s since the last run
   uint room_bake;       // measure the local bake as well as the open sky
   float sun_lux;
+  float day_cap;     // what the bake's grid gives its readers (bake_grid.h, its header): 0 no grid this frame
+  float day_shut;    // log2
+  float day_open;    // log2
+  float day_least;   // (kGridLeastAt)
+  uint forget;       // a load has led to another place: nothing is known of its sky or its rooms
+  float sun_taken;   // (kSunTakenAt)
+  float sun_region;  // (kSunRegionAt)
+  float fill;        // (kFillAt)
+  float fill_dim;    // (kFillDimAt)
 };
 
 static const float kMostSeconds = 1;  // an update's t at most: it moves the sky at most 9.5% of the way (10 s)
+
+// How much of the day our rays may bring to a place goes by the game's bake there (bake_light.hlsli). Where that cannot
+// be had (the game's bakes not bound as we know them), the view is judged as one, by the bake on screen: shut off from
+// the day, the sun and the sky at a secondary hit are held under a multiple of that, for what a gap between a cave's
+// rocks lets in must not swamp it; open to it, by two shares of its own (gi.hpp, LevelSettings), they come whole.
+// A clear sky's colour (nits) over the sun's lux: Kalm's morning, Costa's evening and the flight by day have 0.064 to
+// 0.076 in luminance. What we take for the sky indoors until an open view has shown it.
+static const float3 kSkyOfSun = float3(0.060, 0.070, 0.105);
+// A sun so many times brighter or darker than the one the sky is known by is another time of day: the sky is a clear one
+// for it until votes tell, and theirs at once (at kMostSeconds' pace a night's took half a minute to become a day's). A
+// view that draws no sun, as many a room's, says nothing of it.
+static const float kOtherSun = 4;
+
+// How far the view is open to the day, 0 to 1, by its bake's share of the light `in_open`. Without a sun there is no
+// telling: 0.
+float OpenToDay(float bright, float in_open) {
+  if (!(sun_lux > 0) || !(bright > 0)) return 0;
+  return smoothstep(day_shut, day_open, log2(bright / max(in_open, 1e-6)));
+}
+
+// The level under which `share` of a histogram's `total` votes lie.
+float PercentileLevel(uint start, uint total, float share) {
+  uint run = 0, bin = 0;
+  for (; bin < kLevelBins - 1; ++bin) {
+    run += Histogram.Load((start + bin) * 4);
+    if (run >= share * total) break;
+  }
+  return LevelOfBin(bin);
+}
+
+float3 TowardLog(float3 from, float3 to, float share) {
+  return exp2(lerp(log2(max(from, 1e-6)), log2(max(to, 1e-6)), share));
+}
 
 float3 MedianLevel(uint start, uint total) {
   const uint half_votes = (total + 1) / 2;
@@ -72,18 +119,36 @@ float3 MedianLevel(uint start, uint total) {
 }
 
 [numthreads(1, 1, 1)] void Level() {
+  SkyLevel.Store4(kSunTakenAt, asuint(float4(sun_taken, sun_region, fill, fill_dim)));
+  if (forget != 0) {
+    for (uint w = 0; w < 7 * kLevelBins; ++w) Histogram.Store(w * 4, 0);
+    SkyLevel.Store4(0, 0);  // (as at the start: no light of ours before the first votes of a room or a sky)
+    SkyLevel.Store(20, 0);
+    SkyLevel.Store(36, 0);
+  }
   uint total = 0;
   for (uint b = 0; b < kLevelBins; ++b) total += Histogram.Load(b * 4);
   float3 sky = asfloat(SkyLevel.Load3(0));
   if (!(sky.x > 0 && sky.y > 0 && sky.z > 0)) sky = first_sky;
   float elapsed = asfloat(SkyLevel.Load(16)) + dt;
-  const uint previous = SkyLevel.Load(12);
+  uint previous = SkyLevel.Load(12);
+  const float sun_then = asfloat(SkyLevel.Load(36));
+  if (room_bake && previous != 0 && sun_lux > 0 &&
+      max(sun_lux, sun_then) > kOtherSun * min(sun_lux, sun_then)) {
+    previous = kRoomLevel;
+    sky = kSkyOfSun * sun_lux;
+    SkyLevel.Store(12, previous);
+    SkyLevel.Store(36, asuint(sun_lux));
+    total = 0;
+    for (uint v = 0; v < 3 * kLevelBins; ++v) Histogram.Store(v * 4, 0);
+  }
   const uint updates = previous & ~kRoomLevel;
   if (total >= min_votes) {
     const float3 votes_sky = MedianLevel(0, total);
     const float blend = updates == 0 ? 1.0 : 1.0 - exp(-min(elapsed, kMostSeconds) / max(time_constant, 1e-3));
     sky = exp2(lerp(log2(sky), log2(votes_sky), blend));
     SkyLevel.Store(12, min(updates + 1, kRoomLevel - 1));
+    if (sun_lux > 0) SkyLevel.Store(36, asuint(sun_lux));
     elapsed = 0;
     for (uint d = 0; d < 3 * kLevelBins; ++d) Histogram.Store(d * 4, 0);
   }
@@ -94,32 +159,41 @@ float3 MedianLevel(uint start, uint total) {
     uint local = 0;
     for (uint j = 0; j < kLevelBins; ++j) local += Histogram.Load((kLocalY + j) * 4);
     float bright = asfloat(SkyLevel.Load(20));
+    const bool unseen = updates == 0 && total < min_votes;  // no open view yet
+    float3 room = 0;
     if (local >= min_votes) {
-      if (updates == 0 && total < min_votes) {
-        const float3 room = MedianLevel(kRoomOffset, local) / kRoomScale;
-        const float blend = previous == 0 ? 1.0 : 1.0 - exp(-min(elapsed, 0.15) / 1.5);
-        sky = exp2(lerp(log2(sky), log2(room), blend));
-        SkyLevel.Store(12, kRoomLevel);
-        elapsed = 0;
-      }
+      room = MedianLevel(kRoomOffset, local) / kRoomScale;
       // A high percentile allows light arriving from nearby openings without
       // letting one bright spot or emissive surface set the budget for a room.
-      uint run = 0, bin = 0;
-      for (; bin < kLevelBins - 1; ++bin) {
-        run += Histogram.Load((kLocalY + bin) * 4);
-        if (run * 5 >= local * 4) break;
-      }
-      const float observed = LevelOfBin(bin) / kRoomScale;
+      const float observed = PercentileLevel(kLocalY, local, 0.8) / kRoomScale;
       const float blend = 1.0 - exp(-max(dt, 1.0/240.0) / (observed < bright ? 0.12 : 0.45));
       bright = bright > 0 ? exp2(lerp(log2(bright), log2(observed), blend)) : observed;
       for (uint k = 0; k < 4 * kLevelBins; ++k) Histogram.Store((kRoomOffset + k) * 4, 0);
     }
-    // Leave the primary sun, shadow masks and captured specular environment intact.
-    // These generous ceilings only limit the light injected at secondary hits and
-    // on diffuse escapes. Keep the actual fitted sky in the first three words.
-    const float sun_gain = bright > 0 ? saturate(128 * bright / max(sun_lux, 1e-6)) : 1;
-    const float sky_gain = bright > 0 ? saturate(16 * bright / max(Luminance(sky), 1e-6)) : 1;
-    SkyLevel.Store3(20, asuint(float3(bright, sun_gain, sky_gain)));
+    if (local >= min_votes && unseen) {
+      // By the sun a clear sky, which the ceilings below hold to the room as they do one that was seen: what a room
+      // looks like is not to depend on where the game started. It stays where a view draws no sun. If none ever did,
+      // the room's own light, by its votes; one that far off is a cut's from one room into another: there at once.
+      if (sun_lux > 0) {
+        sky = kSkyOfSun * sun_lux;
+        SkyLevel.Store(36, asuint(sun_lux));
+      } else if (sun_then == 0) {
+        const float apart = Luminance(sky) / max(Luminance(room), 1e-6);
+        const bool at_once = previous == 0 || apart > 64 || apart < 1.0 / 64;
+        sky = TowardLog(sky, room, at_once ? 1.0 : 1.0 - exp(-min(elapsed, 0.15) / 1.5));
+      }
+      SkyLevel.Store(12, kRoomLevel);
+      elapsed = 0;
+    }
+    // Without the grid: ceilings on the light injected at secondary hits and on diffuse escapes alone, the primary sun,
+    // its shadows and the captured reflections as they are. The fitted sky itself stays in the first three words.
+    const float in_open = sun_lux / 3.14159265 + Luminance(sky);  // the light in the open
+    const float day = day_cap > 0 || !(bright > 0) ? 1 : OpenToDay(bright, in_open);
+    const float sun_gain = TowardLog(saturate(128 * bright / max(sun_lux, 1e-6)), 1, day).x;
+    const float sky_gain = TowardLog(saturate(16 * bright / max(Luminance(sky), 1e-6)), 1, day).x;
+    SkyLevel.Store4(20, asuint(float4(bright, sun_gain, sky_gain, in_open)));
+    SkyLevel.Store4(kGridHeaderAt, asuint(float4(in_open, day_cap, day_shut, day_open)));
+    SkyLevel.Store(kGridLeastAt, asuint(day_least));
   }
   SkyLevel.Store3(0, asuint(sky));
   SkyLevel.Store(16, asuint(elapsed));
@@ -131,7 +205,7 @@ float3 MedianLevel(uint start, uint total) {
 #include "sky_level.hlsli"
 
 Texture2D<float> Depth : register(t0);       // the scene depth's depth plane (reverse Z)
-Texture2D<float4> GBufferA : register(t1);   // world normal * 0.5 + 0.5 (hair: its tangent)
+Texture2D<float4> GBufferA : register(t1);   // world normal * 0.5 + 0.5
 Texture2D<float4> GBufferB : register(t2);   // alpha: the shading model in its low four bits (of 255)
 RaytracingAccelerationStructure Scene : register(t3);
 ByteAddressBuffer Records : register(t4);    // alpha.hlsli
@@ -205,7 +279,7 @@ bool PixelRays(uint2 pixel, uint first, uint rays, out float3 hits, out float sk
 // at), then the sample of its ray (16 bytes; read for those taken).
 static const uint kRecordBytes = 32;
 static const uint kSurfaceFlag = 1;  // a surface whose light is ours (not the sky; SampleGI's B valid there)
-static const uint kHairFlag = 2;     // hair: its hemisphere faces the camera; it reuses hair alone, hair it alone
+static const uint kHairFlag = 2;     // hair: it reuses hair alone, hair it alone
 
 struct Surface {
   float3 normal;     // the shading normal (surface_rays.hlsli), translated world
@@ -332,10 +406,10 @@ groupshared float4 g_rays[kCalibrationRays];  // a ray's hit radiance (.rgb) or 
     const float3 room = b.rgb / pre_exposure;
     if (all(room >= 0) && all(room < 60000) && any(room > 0)) {
       uint old;
-      const uint y_bin = BinOfLevel(max(1.0, kRoomScale * Luminance(room)));
+      const uint y_bin = BinOfLevel(max(1e-6, kRoomScale * Luminance(room)));
       Histogram.InterlockedAdd((kLocalY + y_bin) * 4, 1, old);
       [unroll] for (uint c = 0; c < 3; ++c) {
-        const uint bin = BinOfLevel(max(1.0, kRoomScale * room[c]));
+        const uint bin = BinOfLevel(max(1e-6, kRoomScale * room[c]));
         Histogram.InterlockedAdd((kRoomOffset + c * kLevelBins + bin) * 4, 1, old);
       }
     }

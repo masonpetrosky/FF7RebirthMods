@@ -1,16 +1,31 @@
-Our FINAL FANTASY VII REBIRTH add-ons as one ReShade add-on, `FF7RebirthMods.addon64`: **Anisotropic Filtering**, **Frame Limit**, **NPC Motion** and the **Vegetation and Hair Fix**, each a part of it that works as its separate add-on does (Anisotropic 0.1.0, Frame Limit 0.1.0, NPC Motion 0.2.0, Vegetation and Hair Fix 0.3.1). One file, one ini, one folder and one entry in ReShade's overlay in place of four.
+<!-- The workflow publishes this text with the tag Combined-v<version>. A tag is a public step: only on the user's word
+(docs/one-addon.md, step 5). 0.1.0's text is in the history (8a5bfaf). -->
+**Ray tracing and path tracing for FINAL FANTASY VII REBIRTH**, cleaned up by DLSS Ray Reconstruction, in one ReShade add-on. It also has our other fixes for the game: soft-edged hair, foliage without dithering, clean outlines on townspeople, 16x anisotropic filtering, a frame limit that counts generated frames, and no long frames while the game streams.
 
-**Against the separate add-ons**
+**Two lighting modes, one at a time**
 
-- **One ini**, `FF7RebirthMods.ini`, with each part's settings in its own section under the same names and keys as before. `Load=0` in a part's section leaves that part out from the next start.
-- **Your settings carried over:** at its first start the add-on takes over the settings in the separate add-ons' inis next to it, key by key, once (it writes `ImportedOldInis=1`); `ReShade.log` says how many it took from each. The old inis are left as they were.
-- **One `dxcompiler.dll`**, in the `FF7RebirthMods` folder, for the parts that read and patch shaders. The Vegetation and Hair Fix part keeps its cache of patched shaders in `FF7RebirthMods\cache`: move the old `FF7RebirthVegetationAndHairFix\cache` folder there to keep yours, or the part patches the shaders again in the background over the first seconds of play, as at its own first launch. The add-on also keeps there what its parts learn from the game's shaders (`shader-answers.bin`), so a start after the first does not read them again while the game loads and streams.
-- **One overlay entry**, FF7 Rebirth Mods, with each part's settings under its own header.
-- **Fixed:** the Vegetation and Hair Fix stayed loaded when ReShade unloads its add-ons during the game's start (`ReShade.log` said it "was not unregistered"). It still worked, but in one file it would have held every part.
-- **Ray Tracing**, our ray-traced lighting, is in the add-on but **not released**: it ships off (`Load=0`) as a work in progress, for testing only. NPC Motion's DLSS Ray Reconstruction, made for it, is off too (`RayReconstruction=0`).
+- **Ray tracing**: shadows, ambient occlusion, reflections and global illumination, each with its own switch and its own Performance and Quality setting. Shadows and ambient occlusion are on to start with.
+- **Path tracing**: the sun, the lamps, bounced light and reflections traced together.
 
-Checked in game against the separate add-ons: the same picture within the run-to-run noise, the same frame times, every key and setting as before.
+Neither adds a light that follows the player. With path tracing, reflections or global illumination on, bounced light comes from the rays, over a third of the light the game's artists placed by hand. Light and shade are more distinct than in the game and some rooms are darker. **Bounced light** in the settings brightens them.
 
-**Install.** Requires ReShade 6.x with full add-on support (DirectX 12). Extract the zip into `...\FINAL FANTASY VII REBIRTH\End\Binaries\Win64`. Then remove the separate add-ons from that folder (`FF7RebirthAnisotropic.addon64`, `FF7RebirthFrameLimit.addon64`, `FF7RebirthNpcMotion.addon64`, `FF7RebirthVegetationAndHairFix.addon64`) and their folders (`FF7RebirthNpcMotion`, `FF7RebirthVegetationAndHairFix`); keep their inis until the first start has taken them over, after which they can go too. A separate add-on left in the folder keeps working, and its part of FF7 Rebirth Mods stays off, with a warning in `ReShade.log`. Tested with game build 23447986 (Steam) and ReShade 6.8.0. See the README for details and settings.
+**F2** switches the chosen mode off and on while you play. The settings are in ReShade's window: Add-ons, FF7 Rebirth Mods, Ray Tracing and Path Tracing.
+
+**What it needs**
+
+- An NVIDIA RTX card, with NVIDIA DLSS chosen as the upscaler in the game's graphics settings. Without DLSS Ray Reconstruction the game keeps its own lighting.
+- ReShade 6.9.1 **with full add-on support** (DirectX 12).
+- GPU time: ray tracing and path tracing cost a good part of the frame rate. Start with Performance and raise one setting at a time.
+
+**Install.** Close the game and back up the files you replace. Extract the zip into `...\FINAL FANTASY VII REBIRTH\End\Binaries\Win64`, next to ReShade's `dxgi.dll`. Move our separate add-ons (Anisotropic, Frame Limit, NPC Motion, Vegetation and Hair Fix, Streaming Fix) and their folders out of there: this one has all of them. `INSTALL.txt` in the zip has the steps, the settings and how to undo it.
+
+**The other parts since their last releases**
+
+- **NPC Motion**: DLSS Ray Reconstruction, on by itself with the lighting; the view before a camera cut is kept, so a scene that cuts back and forth starts clean; DLSS models chosen apart for Super Resolution and Ray Reconstruction; separate HUD handling asked for with DLSS Frame Generation.
+- **Vegetation and Hair Fix**: hair keeps its soft edges in every frame; the hotkeys work only while the game is in front.
+- **Streaming Fix** (new): the game keeps its upload memory between bursts of streaming, and log lines no longer wait for the disk.
+- **Frame Limit** and **Anisotropic Filtering** as before.
+
+**Known limits.** Our scene holds what the game has drawn: something never seen since a load can be missing from a reflection for a moment. During loads and in some cutscenes the game's own lighting stays. Tested on an RTX 5070 Ti with 16 GB at 4K with DLSS; not on a card with less memory, and not over a whole playthrough.
 
 NVIDIA and DLSS are trademarks of NVIDIA Corporation; the third-party notices are in `FF7RebirthMods\licenses`.

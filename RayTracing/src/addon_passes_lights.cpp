@@ -84,6 +84,16 @@ void NoteAoResolve(command_list* cmd_list, CommandListData& data) {
   data.ao_pending = true;
 }
 
+// The buffer bound as the current pixel shader's constant buffer `b`; null when that is no root one we saw set.
+const buffer_range* PixelConstants(const CommandListData& data, const ff7r::Layouts* layouts, const ff7r::Binding& b) {
+  uint32_t param = 0;
+  if (layouts == nullptr || b.reg == 0xFF ||
+      !layouts->LocateRootConstantBuffer(data.graphics.layout, shader_stage::pixel, b.reg, b.space, &param) ||
+      param >= data.graphics.buffers.size() || data.graphics.buffers[param].type != descriptor_type::constant_buffer)
+    return nullptr;
+  return &data.graphics.buffers[param].range;
+}
+
 void SaveLightGraphics(const CommandListData& data, ff7rt::screen::GameState* out_game) {
   // The game's state as it set it in this list.
   ff7rt::screen::GameState& game = *out_game;
@@ -123,10 +133,11 @@ void SaveLightGraphics(const CommandListData& data, ff7rt::screen::GameState* ou
 
 // Prepares inputs, game state, TLAS scene and SceneFit verdict at a light draw (shared by AO, sun, Tier 1 local shadow
 // and Tier 2 unshadowed local shadow). On true, AtLightDraw has started pass timing (caller must finish with
-// g_manager.AtPassDone and Mark(kBackToGame)).
+// g_manager.AtPassDone and Mark(kBackToGame)). `judge_only`: the scene and its verdict alone, which ask the draw for
+// its scene depth and View and no more (a shadow's projection has no G-buffers).
 bool PrepareLightPass(command_list* cmd_list, CommandListData& data, ff7rt::screen::Inputs& in,
-                      ff7rt::capture::Manager::TimingKind timing, ff7rt::screen::GameState* out_game,
-                      std::string* why) {
+                      ff7rt::capture::Manager::TimingKind timing, ff7rt::screen::GameState* out_game, std::string* why,
+                      bool judge_only = false) {
   if (data.in_render_pass) {
     *why = "drawn inside a render pass";
     return false;
@@ -153,26 +164,18 @@ bool PrepareLightPass(command_list* cmd_list, CommandListData& data, ff7rt::scre
     handle->ptr = data.graphics.tables[slot.param].handle + uint64_t{slot.binding} * g_srv_increment;
     return true;
   };
-  const auto root_range = [&](const ff7r::Binding& b) -> const buffer_range* {
-    uint32_t param = 0;
-    if (b.reg == 0xFF ||
-        !layouts->LocateRootConstantBuffer(data.graphics.layout, shader_stage::pixel, b.reg, b.space, &param) ||
-        param >= data.graphics.buffers.size() || data.graphics.buffers[param].type != descriptor_type::constant_buffer)
-      return nullptr;
-    return &data.graphics.buffers[param].range;
-  };
-  if (!table_entry(l.depth, &in.depth) || !table_entry(l.gbuffer_a, &in.gbuffer_a) ||
-      !table_entry(l.gbuffer_b, &in.gbuffer_b)) {
+  if (!table_entry(l.depth, &in.depth) ||
+      (!judge_only && (!table_entry(l.gbuffer_a, &in.gbuffer_a) || !table_entry(l.gbuffer_b, &in.gbuffer_b)))) {
     *why = "the scene depth or G-buffers are in no bound table (" + layouts->Describe(data.graphics.layout) + ")";
     return false;
   }
   // Stage 4: G-buffer C for the sections' albedo when the draw binds it (without it the pass samples nothing).
   if (l.gbuffer_c.reg == 0xFF || !table_entry(l.gbuffer_c, &in.gbuffer_c)) in.gbuffer_c = {};
-  const buffer_range* view = root_range(l.view);
-  const buffer_range* light = root_range(l.light);
+  const buffer_range* view = PixelConstants(data, layouts, l.view);
+  const buffer_range* light = PixelConstants(data, layouts, l.light);
   in.view = view != nullptr ? Address(*view) : 0;
   in.light = light != nullptr ? Address(*light) : 0;
-  const bool needs_light = in.kind != ff7rt::screen::Kind::kAo;
+  const bool needs_light = !judge_only && in.kind != ff7rt::screen::Kind::kAo;
   if (in.view == 0 || (needs_light && in.light == 0)) {
     *why = "no View or DeferredLightUniforms constant buffer";
     return false;
@@ -184,6 +187,15 @@ bool PrepareLightPass(command_list* cmd_list, CommandListData& data, ff7rt::scre
   in.sun_frame = data.view_frame;
   in.shadow_pair = Profile().UsesQuality(lighting::kShadows);
   in.local_frame = data.view_frame;
+  // Skin's rays, more than the others'; more still after a cut, when Ray Reconstruction has no history to clean with.
+  const uint32_t tests = g_pt_debug.load(std::memory_order_relaxed);
+  const uint32_t since_cut = data.current.view_cut ? FramesSinceCut(data, *view) : 255u;
+  in.skin_rays_shift = in.kind == ff7rt::screen::Kind::kAo ? ff7rt::probes::SubsurfaceAoRaysShift(since_cut, tests)
+                       : in.kind == ff7rt::screen::Kind::kSun
+                           ? ff7rt::probes::SubsurfaceRaysShift(since_cut, in.shadow_pair ? 1u : 0u, tests)
+                           : ff7rt::probes::SubsurfaceLampRaysShift(since_cut, in.shadow_pair, tests);
+  in.skin_white = (tests & 256u) != 0;
+  in.pairs = in.kind == ff7rt::screen::Kind::kSun ? 0u : PairsOr(1);  // (the sun's disc is too small to need them)
   SaveLightGraphics(data, out_game);
   ff7rt::screen::GameState& game = *out_game;
   auto* list = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());
@@ -197,17 +209,22 @@ bool PrepareLightPass(command_list* cmd_list, CommandListData& data, ff7rt::scre
   // point are staged through it for the scene, capture::Manager::AtLightDraw.)
   if (!g_manager.AtLightDraw(list, &data.work, in.view, view_key, &scene, why, timing,
                              HeapOfCached(dev, data, in.depth.ptr))) {
+    // (It may have run passes of ours before it gave up.)
+    if (game.pipeline != nullptr) list->SetPipelineState(game.pipeline);
+    if (compute_set) RestoreCompute(list, data.compute);
     Mark(list, Marker::kBackToGame);
     return false;
   }
   JudgeFit(list, data, in.depth, in.view, scene);  // our pass discards where our scene does not fit the view
+  if (!judge_only) MarkBodies(list, data, in.depth, in.gbuffer_b, in.view);
   in.TakeScene(scene);
   in.fit = ff7rt::scene_fit::Address();
   // Sample pre-lamp SceneColor (base-pass emissive only) once per view right before the first light draw (AtAoReader).
   // Unbind RTVs before transitioning SceneColor out of RENDER_TARGET for CopyTextureRegion, then rebind them after so
   // callers that skip screen_pass::Record (e.g. PathTraced AtAoReader) never draw into a decompressed/unbound RTV.
-  if (in.kind == ff7rt::screen::Kind::kAo && NeedsProbes() && scene.sample_cell != ff7rt::survey::kNoSampleCell &&
-      g_emissive_reflections.load(std::memory_order_relaxed) && data.view_pre_exposure > 0.0f && data.rtv_count > 0) {
+  if (!judge_only && in.kind == ff7rt::screen::Kind::kAo && NeedsProbes() &&
+      scene.sample_cell != ff7rt::survey::kNoSampleCell && g_emissive_reflections.load(std::memory_order_relaxed) &&
+      data.view_pre_exposure > 0.0f && data.rtv_count > 0) {
     if (ID3D12Resource* scene_color = PlainTarget(dev, data.rtvs[0])) {
       static std::atomic<uint32_t> emissive_samplings{0};
       const uint32_t cell =
@@ -248,18 +265,43 @@ bool PassAtLightDraw(command_list* cmd_list, CommandListData& data, ff7rt::scree
   return recorded;
 }
 
+// What the game scales its sun by in this view (sun_scale.hpp), from the View bound at the sun's light draw. With
+// LampLog, a line when it changes by a twentieth.
+ff7rt::SunScale ReadSunScale(CommandListData& data, const ff7r::Layouts* layouts) {
+  ff7rt::SunScale scale;
+  const buffer_range* view =
+      data.current.sun_scaled ? PixelConstants(data, layouts, data.current.lighting.view) : nullptr;
+  if (view == nullptr) return scale;
+  const auto read = [&](uint32_t offset, size_t size, void* out) {
+    buffer_range part = *view;
+    part.offset += offset;
+    return ReadUploaded(data, part, size, out);
+  };
+  static_assert(FF7RT_VIEW_FOG_LIGHTS == FF7RT_VIEW_FOG_REGIONS + 64, "the regions' lights follow their places");
+  float camera[4], modifier = 1, rows[8][4] = {};
+  int count = 0;
+  if (!read(FF7RT_VIEW_WORLD_CAMERA_ORIGIN, sizeof(camera), camera) ||
+      !read(FF7RT_VIEW_SUN_MODIFIER, sizeof(modifier), &modifier) ||
+      !read(FF7RT_VIEW_FOG_CONTEXTS, sizeof(count), &count) || !read(FF7RT_VIEW_FOG_REGIONS, sizeof(rows), rows))
+    return scale;
+  scale.Read(camera, modifier, count, rows);
+  if (g_lamp_log != 0) {
+    const auto step = [](float v) { return static_cast<uint64_t>(std::clamp(v, 0.0f, 1000.0f) * 20 + 0.5f); };
+    static std::atomic<uint64_t> last{0};
+    const uint64_t now = 1 | step(modifier) << 1 | step(scale.Mean()) << 24 | static_cast<uint64_t>(count & 15) << 48;
+    if (last.exchange(now, std::memory_order_relaxed) != now)
+      g_part.Log(reshade::log::level::info, SunScaleLine(scale));
+  }
+  return scale;
+}
+
 // The sun's light draw, for our ambient light (stage 5 step 2a): its DeferredLightUniforms' Color (+32, lux) and
 // Direction (+48, toward the sun), read on the CPU from the game's upload buffer, whether our sun pass runs or not.
 bool NoteSunLight(command_list* cmd_list, CommandListData& data) {
-  const ff7r::Binding& light = data.current.lighting.light;
   const auto* layouts = ff7r::Layouts::Of(cmd_list->get_device());
-  uint32_t param = 0;
-  if (layouts == nullptr || light.reg == 0xFF ||
-      !layouts->LocateRootConstantBuffer(data.graphics.layout, shader_stage::pixel, light.reg, light.space, &param) ||
-      param >= data.graphics.buffers.size() || data.graphics.buffers[param].type != descriptor_type::constant_buffer)
-    return false;
+  const buffer_range* light = PixelConstants(data, layouts, data.current.lighting.light);
   float uniforms[28];  // full 112-byte DeferredLightUniforms (stage 7: GameSunRadiance + SourceRadius)
-  if (!ReadUploaded(data, data.graphics.buffers[param].range, sizeof(uniforms), uniforms)) return false;
+  if (light == nullptr || !ReadUploaded(data, *light, sizeof(uniforms), uniforms)) return false;
   SunLight sun;
   memcpy(sun.rows, uniforms, sizeof(sun.rows));
   memcpy(sun.color, uniforms + 8, 12);
@@ -267,6 +309,7 @@ bool NoteSunLight(command_list* cmd_list, CommandListData& data) {
   const float length = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
   if (!(length > 0) || !std::isfinite(length)) return false;
   for (int i = 0; i < 3; ++i) sun.to_sun[i] = d[i] / length;
+  sun.scale = ReadSunScale(data, layouts);
   sun.last_present = g_presents.load(std::memory_order_relaxed);
   sun.seen = true;
   data.list_sun = sun;
@@ -359,10 +402,12 @@ void AtSunDraw(command_list* cmd_list, CommandListData& data) {
   in.normal_bias = g_normal_bias;
   in.normal_scale = g_normal_scale;
   in.light_bias = g_light_bias;
-  in.hair_bias = g_hair_bias;
+  in.hair_bias = g_hair_bias.load(std::memory_order_relaxed);
+  in.hair_lets = g_hair_lets.load(std::memory_order_relaxed);
   // The RR form: each pixel's ray at a random point of the sun's disc a frame (sun_shadow.hlsl).
   in.sun_disc = RrForm(kRrSun);
   in.sun_frame = data.view_frame;
+  in.sun_scaled = data.current.sun_scaled && g_sun_scaled.load(std::memory_order_relaxed);
   in.shadow_pair = Profile().UsesQuality(lighting::kShadows);
   std::string why;
   if (PassAtLightDraw(cmd_list, data, in, ff7rt::capture::Manager::kSunPass, Marker::kSunPass, &why)) {
@@ -381,14 +426,9 @@ bool LocalSoftEnabled() {
 // Ensures data.view_clip / data.view_camera are populated from the current draw's pixel View CBV (no-op once read).
 void EnsureLightView(command_list* cmd_list, CommandListData& data) {
   if (data.view_clip_valid || !data.current.local_layout) return;
-  const auto* layouts = ff7r::Layouts::Of(cmd_list->get_device());
-  uint32_t param = 0;
-  const ff7r::Binding& v = data.current.lighting.view;
-  if (layouts == nullptr || v.reg == 0xFF ||
-      !layouts->LocateRootConstantBuffer(data.graphics.layout, shader_stage::pixel, v.reg, v.space, &param) ||
-      param >= data.graphics.buffers.size() || data.graphics.buffers[param].type != descriptor_type::constant_buffer)
-    return;
-  ViewIdentityOf(data, data.graphics.buffers[param].range);
+  const buffer_range* view =
+      PixelConstants(data, ff7r::Layouts::Of(cmd_list->get_device()), data.current.lighting.view);
+  if (view != nullptr) ViewIdentityOf(data, *view);
 }
 
 // Projects a local light's CullSphere conservatively to a pixel scissor rectangle inside the render target (and active
@@ -424,9 +464,9 @@ bool ProjectCullSphereToScissor(const CommandListData& data, const ff7rt::lamps:
 // Local-light shadow pass:
 //   - Tier 1 (`data.local_attenuation_pending`): replaces the game's shadow-mapped LightAttenuationTexture directly
 //     right before the game's shadowed local-light draw; returns false so the game executes its draw normally.
-//   - Tier 2 (unshadowed local light, when `g_local_unshadowed` is on and light passes radius/distance/count filters):
-//     redirects the game's draw to our scratch RT, sub-rect copies to a linear root-SRV buffer, and additively
-//     composites unshadowed pixels onto SceneColor; returns true to suppress the duplicate game draw.
+//   - Tier 2 (a local light without the game's shadow, beside our bounced light or with `g_local_unshadowed`, within
+//     the limits of radius, distance and count): the game's draw goes to our scratch target, is copied from there to a
+//     buffer and added to SceneColor where the light is seen; returns true to suppress the game's own draw.
 bool AtLocalLight(command_list* cmd_list, CommandListData& data, bool have_lamp,
                   const ff7rt::lamps::GameUniforms& uniforms, const ff7rt::lamps::Lamp& lamp,
                   const ff7rt::screen::DrawCall* indexed_draw) {
@@ -458,7 +498,8 @@ bool AtLocalLight(command_list* cmd_list, CommandListData& data, bool have_lamp,
     in.normal_bias = g_normal_bias;
     in.normal_scale = g_normal_scale;
     in.light_bias = g_light_bias;
-    in.hair_bias = g_hair_bias;
+    in.hair_bias = g_hair_bias.load(std::memory_order_relaxed);
+    in.hair_lets = g_hair_lets.load(std::memory_order_relaxed);
     in.local_soft = LocalSoftEnabled();
     in.local_frame = data.view_frame;
     in.local_clearance = g_local_clearance;
@@ -472,8 +513,10 @@ bool AtLocalLight(command_list* cmd_list, CommandListData& data, bool have_lamp,
     return false;
   }
 
-  // Tier 2: optional ray-traced shadows for large nearby unshadowed room lights.
-  if (indexed_draw == nullptr || !have_lamp || !LocalOn() || !g_local_unshadowed || !g_screen_ready ||
+  // Tier 2: ray-traced shadows for large nearby unshadowed room lights, beside our bounced light (or in a test). The
+  // broad fills among them stand beyond the set's walls and light its cast through them: characters alone shade those.
+  const bool ours = BouncedOn();
+  if (indexed_draw == nullptr || !have_lamp || !LocalOn() || !(ours || g_local_unshadowed) || !g_screen_ready ||
       !g_manager_ready || !data.usable || !data.current.local_layout)
     return false;
   const float radius = lamp.inv_radius > 0.0f ? 1.0f / lamp.inv_radius : 0.0f;
@@ -488,11 +531,15 @@ bool AtLocalLight(command_list* cmd_list, CommandListData& data, bool have_lamp,
   if (!ProjectCullSphereToScissor(data, lamp, static_cast<uint32_t>(sc_desc.Width), sc_desc.Height, &box, &edge_dist))
     return false;
   if (edge_dist > g_local_unshadowed_max_dist) return false;
+  const buffer_range* view =
+      PixelConstants(data, ff7r::Layouts::Of(cmd_list->get_device()), data.current.lighting.view);
+  const bool cut = view != nullptr && data.current.view_cut && FramesSinceCut(data, *view) == 0;
   {
     std::lock_guard lock(g_local_pick_mutex);
     const float screens =
         float(box.right - box.left) * float(box.bottom - box.top) / (float(sc_desc.Width) * float(sc_desc.Height));
-    if (!g_local_pick.Take(edge_dist, screens, g_local_unshadowed_max_count, g_local_unshadowed_max_screens))
+    if (!g_local_pick.Take(data.view_frame, cut, edge_dist, screens, g_local_unshadowed_max_count,
+                           g_local_unshadowed_max_screens))
       return false;
   }
 
@@ -502,7 +549,9 @@ bool AtLocalLight(command_list* cmd_list, CommandListData& data, bool have_lamp,
   in.normal_bias = g_normal_bias;
   in.normal_scale = g_normal_scale;
   in.light_bias = g_light_bias;
-  in.hair_bias = g_hair_bias;
+  in.hair_bias = g_hair_bias.load(std::memory_order_relaxed);
+  in.hair_lets = g_hair_lets.load(std::memory_order_relaxed);
+  in.bodies_alone = ours && lamp.extra > 0;
   in.local_soft = LocalSoftEnabled();
   in.local_frame = data.view_frame;
   in.local_clearance = g_local_unshadowed_clearance;
@@ -690,30 +739,39 @@ void UpdateLamps(CommandListData& data, const buffer_range& view, D3D12_GPU_VIRT
     w.dropped_in_view += s.dropped_in_view;
     w.dropped_far += s.dropped_far;
     w.dropped_old += s.dropped_old;
+    w.dropped_shot += s.dropped_shot;
+    w.moved += s.followed;
     w.over += s.over;
+    const auto log_lamp = [&](const std::string& what, const ff7rt::lamps::Lamp& l) {
+      double d = 0;
+      for (int a = 0; a < 3; ++a) d += (l.position[a] - data.view_camera[a]) * (l.position[a] - data.view_camera[a]);
+      const int cone = static_cast<int>(std::acos(std::clamp(l.spot_cos, -1.0f, 1.0f)) * 57.29578f);
+      char line[320];
+      snprintf(line, sizeof(line),
+               "%s: %s at %.0f %.0f %.0f cm (world), %.1f m from the camera, radius %.0f cm, colour %.0f %.0f %.0f, "
+               "source %.0f cm%s.%s",
+               what.c_str(), l.spot_cos > -2 ? "a spot" : "a point light", l.position[0], l.position[1], l.position[2],
+               std::sqrt(d) / 100, 1 / l.inv_radius, l.color[0], l.color[1], l.color[2], l.source_radius,
+               l.spot_cos > -2 ? (", cone " + std::to_string(cone) + " degrees").c_str() : "",
+               l.extra > 0   ? " Broad, unshadowed."
+               : l.extra < 0 ? " Shadowed."
+                             : "");
+      lines.push_back(line);
+    };
     for (const ff7rt::lamps::Lamp& l : data.drawn_lamps) {
       if (g_lamps_logged.size() >= kLampsLogged) break;
       if (std::any_of(g_lamps_logged.begin(), g_lamps_logged.end(),
                       [&](const ff7rt::lamps::Lamp& k) { return ff7rt::lamps::SameLight(k, l); }))
         continue;
       g_lamps_logged.push_back(l);
-      if (!g_lamp_log) continue;  // (counted for the window's "lamps seen" alone)
-      double d = 0;
-      for (int a = 0; a < 3; ++a) d += (l.position[a] - data.view_camera[a]) * (l.position[a] - data.view_camera[a]);
-      char line[320];
-      snprintf(line, sizeof(line),
-               "A lamp (%zu): %s at %.0f %.0f %.0f cm (world), %.0f m from the camera, radius %.0f cm, colour %.0f "
-               "%.0f %.0f, source %.0f cm%s.%s",
-               g_lamps_logged.size(), l.spot_cos > -2 ? "a spot" : "a point light", l.position[0], l.position[1],
-               l.position[2], std::sqrt(d) / 100, 1 / l.inv_radius, l.color[0], l.color[1], l.color[2], l.source_radius,
-               l.spot_cos > -2
-                   ? (", cone " +
-                      std::to_string(static_cast<int>(std::acos(std::clamp(l.spot_cos, -1.0f, 1.0f)) * 57.29578f)) +
-                      " degrees")
-                         .c_str()
-                   : "",
-               l.extra > 0 ? " Broad unshadowed spot." : "");
-      lines.push_back(line);
+      // (Without LampLog counted for the window's "lamps seen" alone.)
+      if (g_lamp_log != 0) log_lamp("A lamp (" + std::to_string(g_lamps_logged.size()) + ")", l);
+    }
+    if (g_lamp_log > 1 && g_new_shot.load(std::memory_order_relaxed)) {
+      lines.push_back("A new shot: " + std::to_string(s.drawn) + " lamps drawn, " + std::to_string(s.kept) + " kept, " +
+                      std::to_string(s.dropped_in_view + s.dropped_shot) + " of the last shot's let go.");
+      for (const ff7rt::lamps::Lamp& l : g_kept_lamps.lamps())
+        log_lamp((l.marked & FF7RT_LAMP_NOT_DRAWN) != 0 ? "  kept" : "  drawn", l);
     }
     // Stage 7 item 6: the glowing props of the find glow::kReadFrames frames ago (in the view it was made in), kept.
     // A find older than a second was made before a pause of finds (the mode off, a load): its props may have gone.
@@ -794,7 +852,9 @@ void UpdateLamps(CommandListData& data, const buffer_range& view, D3D12_GPU_VIRT
         w.grid_cell = std::max(w.grid_cell, grid.cell);
         if (remap_address != nullptr && prev_count != nullptr && !g_kept_lamps.remap().empty()) {
           const uint32_t prev_n = static_cast<uint32_t>(g_kept_lamps.remap().size());
-          *remap_address = ff7rt::direct_light::UploadRemap(g_kept_lamps.remap().data(), prev_n);
+          *remap_address =
+              ff7rt::direct_light::UploadRemap(g_kept_lamps.remap().data(), prev_n, g_kept_lamps.before().data(),
+                                               static_cast<uint32_t>(g_kept_lamps.before().size()));
           *prev_count = *remap_address != 0 ? prev_n : 0u;
         }
       }
@@ -835,6 +895,7 @@ void AtAoReader(command_list* cmd_list, CommandListData& data, bool dispatch) {
   in.ao_normal_scale = g_ao_normal_scale;
   in.ao_strength = g_ao_strength.load(std::memory_order_relaxed);
   in.ao_power = g_ao_power;
+  in.hair_lets = g_hair_lets.load(std::memory_order_relaxed);
   in.own_rect = true;
   in.viewport = data.ao_viewport;
   std::string why;
@@ -858,6 +919,31 @@ void AtAoReader(command_list* cmd_list, CommandListData& data, bool dispatch) {
   }
 }
 
+// Path tracing takes the game's lights away by the verdict on our scene, so it judges the view before the first of
+// them, as ray tracing's passes do at theirs. (Until 2026-12-24 it judged at SampleGI, after the lights: they had gone
+// by the frame before's verdict, and the first frame of a cut to a place our scene did not have yet was lit by its
+// lamps without a shadow, one bright flash. DirectLightPT keeps that way for a draw whose bindings are not known.)
+void JudgeForLights(command_list* cmd_list, CommandListData& data) {
+  data.direct_judge_asked = true;
+  std::string why = "the first draw's bindings are not the known ones";
+  ff7rt::screen::Inputs in;
+  in.kind = ff7rt::screen::Kind::kAo;
+  ff7rt::screen::GameState game;
+  if (data.current.judge_layout &&
+      PrepareLightPass(cmd_list, data, in, ff7rt::capture::Manager::kAoPass, &game, &why, true)) {
+    auto* list = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());
+    g_manager.AtPassDone(list, &data.work);
+    ff7rt::screen::RestoreGame(list, game, false, false);
+    Mark(list, Marker::kBackToGame);
+    data.direct_judged = true;
+    ++g_direct_judged_first;
+    return;
+  }
+  ++g_direct_judged_late;
+  std::lock_guard lock(g_direct_mutex);
+  g_direct_judge_why = why;
+}
+
 // At a draw (`draw` its arguments): the sun's, local lights', and AO's notes and passes, and SSR's note. Returns true
 // when the draw is a lighting/projection draw (not a character/prop caster draw). `*suppress_draw` is set true when
 // Tier 2 local shadows already executed the game's draw into our scratch RT and composited it onto SceneColor, and for
@@ -866,10 +952,19 @@ bool AtLightingDraw(command_list* cmd_list, CommandListData& data, const ff7rt::
                     bool* suppress_draw) {
   bool scratch = false;
   bool& suppress = suppress_draw != nullptr ? *suppress_draw : scratch;
-  const bool pt_skip = PathTracedActive() && g_direct_ready.load(std::memory_order_relaxed) &&
-                       !(g_bake_test.load(std::memory_order_relaxed) & 128u) && data.viewport_count &&
-                       g_direct_view.load().Covers(g_presents.load(std::memory_order_relaxed), data.viewports[0].Width,
-                                                   data.viewports[0].Height);
+  const bool lights = data.current.sun_projection || data.current.local_projection || data.current.local_light ||
+                      data.current.sun_light;
+  if (lights && !data.direct_view_asked) {
+    data.direct_view_asked = true;
+    data.direct_view = g_direct_view.load();
+    if (!PathTracedActive() || !g_direct_ready.load(std::memory_order_relaxed) ||
+        (g_bake_test.load(std::memory_order_relaxed) & 128u) ||
+        !data.direct_view.Lately(g_presents.load(std::memory_order_relaxed)))
+      data.direct_view = {};
+  }
+  const bool pt_skip =
+      lights && data.viewport_count && data.direct_view.Covers(data.viewports[0].Width, data.viewports[0].Height);
+  if (pt_skip && !data.direct_judge_asked && !data.in_render_pass) JudgeForLights(cmd_list, data);
   if (data.current.sun_projection) {
     NoteAttenuation(cmd_list, data);
     // Where ours replace it, the texture starts the frame at 1 (docs/recon.md) until ours write it.
@@ -953,6 +1048,7 @@ bool AtLightingDraw(command_list* cmd_list, CommandListData& data, const ff7rt::
       // replace a direct draw we did not actually suppress.
       data.direct_has_sun = true;
       memcpy(data.direct_sun_rows, data.list_sun.rows, sizeof(data.direct_sun_rows));
+      data.direct_sun_scaled = data.current.sun_scaled;
       data.sun_drawn_in_list = true;
       data.local_attenuation_pending = false;
       data.direct_skipped_lights = true;

@@ -333,7 +333,7 @@ void GlowLearning::Before(ID3D12GraphicsCommandList* list) {
 
 void GlowLearning::After(ID3D12GraphicsCommandList* list, uint32_t frame) {
   if (!on || count == nullptr || *count == 0) return;
-  glow::RecordSeen(list, ff7rt::probes::FloorBuffer(), ff7rt::probes::GlowSeenAt(), frame, lights.generation());
+  glow::RecordSeen(list, ff7rt::probes::ListBuffer(), ff7rt::probes::GlowSeenAt(), frame, lights.generation());
 }
 
 void GlowLearning::Learn() {

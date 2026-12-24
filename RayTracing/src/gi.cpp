@@ -3,10 +3,12 @@
 #include "gi.hpp"
 
 #include <atomic>
+#include <cmath>
 #include <cstring>
 #include <mutex>
 #include <vector>
 
+#include "bake_grid.hpp"
 #include "compute.hpp"
 #include "kGiCalibrate.h"
 #include "kGiLevel.h"
@@ -32,8 +34,9 @@ ID3D12RootSignature* g_level_root = nullptr;
 ID3D12PipelineState* g_level = nullptr;
 ID3D12Resource* g_histogram = nullptr;
 ID3D12Resource* g_level_buffer = nullptr;
-// The sky for the log: a readback ring of kLevelBytes slots, mapped for good, and the blocks recorded so far.
+// The sky for the log: a readback ring of kReadBytes slots, mapped for good, and the blocks recorded so far.
 constexpr uint32_t kReadbackSlots = 8;
+constexpr uint64_t kReadBytes = bake_grid::kGridCellsAt;  // the level's words and what lies before the grid's cells
 ID3D12Resource* g_sky_readback = nullptr;
 const uint8_t* g_sky_mapped = nullptr;
 std::atomic<uint64_t> g_blocks{0};
@@ -52,7 +55,7 @@ std::vector<ID3D12Resource*> g_retired_samples;
 constexpr D3D12_DESCRIPTOR_RANGE_FLAGS kVolatile =
     D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE;
 constexpr uint32_t kCalibrationStep = 16;  // sky_level.hlsli's
-constexpr uint32_t kLevelConstants = 8;    // gi.hlsl's LevelConstants
+constexpr uint32_t kLevelConstants = 17;   // gi.hlsl's LevelConstants
 
 uint32_t Bits(float f) {
   uint32_t u;
@@ -116,8 +119,10 @@ bool Initialize(ID3D12Device* device, std::string* error) {
   const D3D12_RESOURCE_FLAGS uav = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
   g_histogram = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{kHistogramWords} * 4, uav,
                                     D3D12_RESOURCE_STATE_COMMON);
-  g_level_buffer = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, kLevelBytes, uav, D3D12_RESOURCE_STATE_COMMON);
-  g_sky_readback = compute::MakeBuffer(device, D3D12_HEAP_TYPE_READBACK, kLevelBytes * kReadbackSlots,
+  static_assert(bake_grid::kGridHeaderAt >= kLevelBytes, "the bake's grid lies behind the sky level's words");
+  g_level_buffer =
+      compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, bake_grid::kGridEnd, uav, D3D12_RESOURCE_STATE_COMMON);
+  g_sky_readback = compute::MakeBuffer(device, D3D12_HEAP_TYPE_READBACK, kReadBytes * kReadbackSlots,
                                        D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
   g_seed = compute::MakeBuffer(device, D3D12_HEAP_TYPE_UPLOAD, kLevelBytes, D3D12_RESOURCE_FLAG_NONE,
                                D3D12_RESOURCE_STATE_GENERIC_READ);
@@ -266,10 +271,23 @@ void RecordLevel(ID3D12GraphicsCommandList* list, D3D12_GPU_VIRTUAL_ADDRESS hist
   list->SetComputeRootSignature(g_level_root);
   list->SetComputeRootUnorderedAccessView(0, histogram);
   list->SetComputeRootUnorderedAccessView(1, level);
-  const uint32_t constants[kLevelConstants] = {Bits(settings.first_sky[0]),  Bits(settings.first_sky[1]),
-                                               Bits(settings.first_sky[2]),  Bits(settings.time_constant),
-                                               settings.min_votes,           Bits(dt),
-                                               settings.room_bake ? 1u : 0u, Bits(sun_lux)};
+  const uint32_t constants[kLevelConstants] = {Bits(settings.first_sky[0]),
+                                               Bits(settings.first_sky[1]),
+                                               Bits(settings.first_sky[2]),
+                                               Bits(settings.time_constant),
+                                               settings.min_votes,
+                                               Bits(dt),
+                                               settings.room_bake ? 1u : 0u,
+                                               Bits(sun_lux),
+                                               Bits(settings.day_cap),
+                                               Bits(std::log2(settings.day_shut)),
+                                               Bits(std::log2(settings.day_open)),
+                                               Bits(settings.day_least),
+                                               settings.forget ? 1u : 0u,
+                                               Bits(settings.sun_taken),
+                                               Bits(settings.sun_region),
+                                               Bits(settings.fill),
+                                               Bits(settings.fill_dim)};
   list->SetComputeRoot32BitConstants(2, kLevelConstants, constants, 0);
   list->SetPipelineState(g_level);
   list->Dispatch(1, 1, 1);
@@ -307,7 +325,8 @@ void SeedSky(const float rgb[3]) {
   g_seed_pending = true;
 }
 
-void RecordSky(ID3D12GraphicsCommandList* list, LightInputs& in, const LevelSettings& settings) {
+void RecordSky(ID3D12GraphicsCommandList* list, LightInputs& in, const LevelSettings& settings,
+               const bake_grid::Inputs* grid) {
   in.sky_level = g_level_buffer->GetGPUVirtualAddress();
   in.histogram = g_histogram->GetGPUVirtualAddress();
   // From COMMON (where our blocks leave them, and buffers decay to): the votes and the sky written, then the sky read
@@ -320,14 +339,20 @@ void RecordSky(ID3D12GraphicsCommandList* list, LightInputs& in, const LevelSett
   } else {
     compute::Transition(list, g_level_buffer, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
   }
-  // Calibrate uses only the high half for its frame index. Signal the room histogram
-  // in its otherwise unused ray count, without changing the subsequent passes.
+  // Calibrate uses only the high half for its frame index. Signal the room histogram in its otherwise unused ray
+  // count, without changing the subsequent passes.
   auto calibration = in;
   calibration.rays = settings.room_bake ? 0x8000u : 0u;
   RecordCalibrate(list, calibration);
   compute::UavBarrier(list);
   const float lux = in.sun_color[0] * 0.2126f + in.sun_color[1] * 0.7152f + in.sun_color[2] * 0.0722f;
   RecordLevel(list, in.histogram, in.sky_level, settings, in.dt, lux);
+  if (grid != nullptr) {
+    bake_grid::Inputs fill = *grid;
+    fill.view = in.view;
+    fill.grid = in.sky_level;
+    bake_grid::Record(list, fill);  // (the level writes the header alone: no barrier between the two)
+  }
   compute::Transition(list, g_level_buffer, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
                       D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 }
@@ -356,7 +381,7 @@ void RecordEnd(ID3D12GraphicsCommandList* list, const LightInputs& in) {
   compute::Transition(list, g_level_buffer, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
                       D3D12_RESOURCE_STATE_COPY_SOURCE);
   const uint64_t block = g_blocks.fetch_add(1);
-  list->CopyBufferRegion(g_sky_readback, (block % kReadbackSlots) * kLevelBytes, g_level_buffer, 0, kLevelBytes);
+  list->CopyBufferRegion(g_sky_readback, (block % kReadbackSlots) * kReadBytes, g_level_buffer, 0, kReadBytes);
   compute::Transition(list, g_level_buffer, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
 }
 
@@ -367,14 +392,15 @@ void RecordAtSampleGi(ID3D12GraphicsCommandList* list, LightInputs in, const Lev
   RecordEnd(list, in);
 }
 
-bool ReadSky(float rgb[3], uint32_t* updates, bool* room, float* guidance) {
+bool ReadSky(float rgb[3], uint32_t* updates, bool* room, float* guidance, float* ahead) {
   const uint64_t blocks = g_blocks.load();
   if (g_sky_mapped == nullptr || blocks < kReadbackSlots) return false;
-  const uint8_t* slot = g_sky_mapped + (blocks % kReadbackSlots) * kLevelBytes;  // the oldest
+  const uint8_t* slot = g_sky_mapped + (blocks % kReadbackSlots) * kReadBytes;  // the oldest
   memcpy(rgb, slot, 12);
   memcpy(updates, slot + 12, 4);
   if (room) *room = (*updates & kRoomLevel) != 0;
-  if (guidance) memcpy(guidance, slot + 20, 12);
+  if (guidance) memcpy(guidance, slot + 20, 16);
+  if (ahead) memcpy(ahead, slot + bake_grid::kGridAheadAt, 4 * bake_grid::kGridAhead);
   *updates &= ~kRoomLevel;
   return true;
 }

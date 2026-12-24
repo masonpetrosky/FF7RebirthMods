@@ -39,8 +39,8 @@ stronger reflections (its x100000 SSR weight, cut to x100 that day to stop the b
    albedo = EnvBRDFApprox2(F0, roughness^2, N.V) with the fork's F0: dielectric = clamp(s < 2/3 ? 0.06 s : 0.36 s -
    0.20, 0, 0.16) of s = GBufferA.a, F0 = dielectric + metallic x (base colour - dielectric); world normal with the
    linear roughness in .w. Unlit pixels (shading model 0: sky, cleared) get NVIDIA's defaults. Hair (shading model
-   7) keeps a real normal in GBufferA in this game (its strand direction is in GBufferD, unlike stock Unreal 4) and
-   the game's fixed roughness 0.48; skin's roughness x 0.93655 and the eye's metallic 0, as the game decodes them.
+   7) keeps the normal across its strand that faces the view in GBufferA (stock Unreal 4 keeps the strand there), and
+   takes the game's fixed roughness 0.48; skin's roughness x 0.93655 and the eye's metallic 0, as the game decodes them.
 4. **G-buffer.** Found at the base pass: the render target set with the scene colour, GBufferA-E and velocity,
    recognised by count, size and formats (logged on first sight). States followed through barriers as in P3R; the
    guide pass reads them at the evaluation.
@@ -226,6 +226,14 @@ forgotten when the game makes its DLSS anew or Ray Reconstruction is switched of
 line as each run starts (which view was kept) and one as it ends (resumed, or a new view, with how far the kept
 camera was).
 
+**Only a world that stood still (2026-12-24).** The view's camera was all that was compared, and two cuts passed that
+are no pause menu. A scene that cuts from one speaker to the other and back to the same camera resumed a history of
+seconds before: right for the walls, but with the first speaker's old face under the new one. And after a load no
+camera is read (its pictures have no character), so the wait of 90 frames ended with the last camera compared with
+itself: twice in the logs the title's 3,080 frames came back for the first picture of a cutscene. A history now
+resumes only with a camera read that frame and the world's clock (`View_GameTime`) within 0.25 s of where it was, and
+a cut keeps the view just left, not one the world has moved on from. rr_test has a conversation and a load for it.
+
 `FF7NM_CameraCuts` (exported by `src/dlss_probe.cpp`) counts the cuts, a run of the game's evaluations with its
 history reset, as the run's first is evaluated: FF7RebirthRayTracing reads it each present, and at a cut out of a view
 its scene did not fit (the menu) takes the menu's stage out of its scene at once, so that the first frame after the
@@ -316,6 +324,10 @@ another size than the colour is not given (a warning names both).
 Guide view 6 (`RayReconstructionGuide=6`, or `RayReconstructionGuideKey` six times) shows it: mid grey where the pass
 changed nothing, lighter where it added light and darker where it took light away (the change against the pixel's
 own luminance, twice over), black while no guide is given.
+
+Guide view 7 (`RayReconstructionGuide=7`) shows the colour itself as Ray Reconstruction gets it, at the render size,
+noise and jitter included. Filmed beside the ordinary picture it tells a fault of the lighting (in both) from one
+Ray Reconstruction makes (in the picture alone).
 
 Measured with the ray tracing's own changes for skin (its docs/recon.md has the table): the blotch on the player
 character's skin in a cut's first frame, 2.41 thousandths of PQ with the build before, 1.53 with the guide alone,

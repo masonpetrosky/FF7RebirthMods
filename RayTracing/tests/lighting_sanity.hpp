@@ -1,11 +1,15 @@
 // Fixture-free sun, local shadow and AO checks for fit_seen_test's wall. We run the
 // compute versions of the same HLSL with the constants packed by the in-game code.
+// On skin, which the game blurs before Ray Reconstruction, the error left after such a blur
+// is measured too, against the white noise every other pixel takes. On hair and on skin, the
+// light that comes through a character's cut-out cards.
 // SPDX-License-Identifier: MIT
 
 #pragma once
 
 #include <wrl/client.h>
 
+#include <algorithm>
 #include <cmath>
 #include <string>
 #include <utility>
@@ -14,7 +18,6 @@
 #include "compute.hpp"
 #include "gpu.hpp"
 #include "kAoTrace.h"
-#include "kBakeGuidance.h"
 #include "kLocalVisibility.h"
 #include "kSunVisibility.h"
 #include "screen_pass.hpp"
@@ -24,106 +27,31 @@ namespace ff7rt::test {
 
 struct LightingScenes {
   D3D12_GPU_VIRTUAL_ADDRESS clear, blocked, middle, distant, edge_left, edge_right;
+  D3D12_GPU_VIRTUAL_ADDRESS edge_soft;  // the left edge from 180 cm off: some 30 pixels wide
+  // A sheet of a character's cut-out cards kCardGaps[0] cm before the wall; three of them; one and a solid sheet past
+  // it; a character's solid sheet and a prop's.
+  D3D12_GPU_VIRTUAL_ADDRESS card, cards, card_and_sheet, body, prop;
+  D3D12_GPU_VIRTUAL_ADDRESS touching;  // a sheet 2 cm before the wall
 };
+inline constexpr float kCardGaps[3] = {30, 50, 70};
 
-inline void CheckBakeGuidance(Gpu& gpu, Checks& check) {
-  using Microsoft::WRL::ComPtr;
-  constexpr size_t kPixels = 8192, kStride = 13 * 4, kValues = kPixels * kStride;
-  std::string error;
-  ComPtr<ID3D12RootSignature> root;
-  root.Attach(compute::MakeRoot(gpu.device, 0, 1, 0, "bake guidance", &error));
-  ComPtr<ID3D12PipelineState> pso;
-  pso.Attach(
-      compute::MakePipeline(gpu.device, root.Get(), kBakeGuidance, sizeof(kBakeGuidance), "bake guidance", &error));
-  ComPtr<ID3D12Resource> out;
-  out.Attach(gpu.Uav(kValues * 4));
-  if (!root || !pso || !out) {
-    check(false, "bake guidance resources: " + error);
-    return;
-  }
-  gpu.Run([&](ID3D12GraphicsCommandList* list) {
-    list->SetComputeRootSignature(root.Get());
-    list->SetPipelineState(pso.Get());
-    list->SetComputeRootUnorderedAccessView(0, out->GetGPUVirtualAddress());
-    list->Dispatch(kPixels / 64, 1, 1);
-  });
-  const auto values = gpu.ReadArray<float>(out.Get(), kValues);
-  if (values.size() != kValues) {
-    check(false, "bake guidance readback");
-    return;
-  }
-  bool bounded = true, stable = true, bypass = true, reflects = true, sequence = true;
-  for (size_t i = 0; i < kPixels; ++i) {
-    const float* v = &values[i * kStride];
-    sequence &= v[48] == 1;
-    const bool path = (i & 1) != 0;
-    const float exposure = std::exp2(static_cast<int>((i >> 1) & 15) - 8.0f);
-    const float ratio = static_cast<float>(i >> 5) / 8;
-    bounded &= v[3] == 3;
-    for (int c = 0; c < 3; ++c) {
-      const float base = exposure * (0.5f * (1 << c));
-      const float gain = v[c] / base;
-      const float skin = v[44 + c] / base;
-      bounded &= v[47] == 3 && std::abs(skin - (1 + 0.4f * (gain - 1))) < 1e-5f;
-      bounded &= skin >= (path ? 0.899f : 0.926f) && skin <= (path ? 1.301f : 1.221f);
-      bounded &= gain >= (path ? 0.749f : 0.816f) && gain <= (path ? 1.75f : 1.55f);
-      if (i >= 32) bounded &= v[c] > values[(i - 32) * kStride + c];
-      if (ratio == 1) bounded &= v[c] == base;
-      const float unit = values[((i & ~size_t{30}) | 16) * kStride + c];
-      stable &= std::abs(v[c] / exposure - unit) < 1e-5f && v[c] == v[4 + c] && v[8 + c] == 0;
-      bypass &= v[12 + c] == base && v[16 + c] == base * ratio;
-      bypass &= v[28 + c] == base && v[32 + c] == ((i & 1) ? v[c] : base);
-      bounded &= std::isfinite(v[24 + c]) && v[24 + c] > 0;
-      const float blue_light = 0.2126f * v[24] + 0.7152f * v[25] + 0.0722f * v[26];
-      const float scale = blue_light / (0.9659f * exposure);
-      bounded &= scale >= (path ? 0.749f : 0.816f) && scale <= (path ? 1.751f : 1.551f);
-    }
-    bypass &= v[15] == 0 && v[19] == 2;
-    // Constant radiance from hits and capture stays constant at every roughness and sky fraction.
-    reflects &= v[23] >= 2 && v[23] <= 3;
-    for (int c = 0; c < 3; ++c) reflects &= std::abs(v[20 + c] / (1 << c) + v[23] - 3) < 1e-5f;
-    if (i >= 32) reflects &= v[20] <= values[(i - 32) * kStride + 20] + 1e-5f;
-    for (int c = 0; c < 3; ++c) reflects &= std::abs(v[36 + c] / (1 << c) + v[39] - 3) < 1e-5f;
-    const size_t roughness = i / 32;
-    if (!path || roughness <= 19) reflects &= std::abs(v[36] - v[20]) < 1e-5f;
-    if (path && roughness >= 63) reflects &= std::abs(v[36] - .20f * v[20]) < 1e-5f;
-    if (i >= 32) {
-      const float previous = values[(i - 32) * kStride + 36];
-      reflects &= v[36] <= previous + 1e-5f && previous - v[36] < 0.032f;
-    }
-    // A polished mirror, the ship's woven pattern, an unpolished floor and brass trim.
-    if (roughness <= 19 && (i & 30) == 0) reflects &= v[36] == 1;
-    if (i == 79 * 32) reflects &= v[36] >= .20f && v[36] < .26f;
-    if (i == 172 * 32) reflects &= v[36] == 0;
-    if (i == 96 * 32 + 1) reflects &= v[36] >= .15f && v[36] < .19f;
-    const float sky = float((i >> 1) & 15) / 15;
-    const float weight = values[(i & ~size_t{30}) * kStride + 36];
-    reflects &= std::abs(v[43] - (3 + (2 * sky - 1) * weight)) < 1e-5f;
-    if (i == 0) reflects &= v[20] == 1;
-    if (i == 255 * 32) reflects &= v[20] == 0;
-    if (i == 255 * 32 + 1) reflects &= v[20] > 0.5f;
-  }
-  check(sequence, "character Sobol directions differ from the reference sequence");
-  check(bounded, "bake-guided response must be bounded, monotonic and neutral at equal light");
-  check(stable, "bake-guided response changed with exposure, brightened black or fed itself back");
-  check(bypass, "sky and raw reference samples must bypass guidance");
-  check(reflects, "reflection lost energy, inverted roughness or lost metal glints");
-  std::printf("Bake guidance: %zu samples across 16 exposure levels and two modes\n", kPixels);
-}
-
+// `no_sun`: the same view where the game's own scales leave nothing of its sun (sun_scale.hlsli).
 inline void CheckLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_t height, ID3D12Resource* depth,
-                          ID3D12Resource* view, const LightingScenes& scenes) {
+                          ID3D12Resource* view, ID3D12Resource* no_sun, const LightingScenes& scenes) {
   using Microsoft::WRL::ComPtr;
   using screen::Kind;
-  CheckBakeGuidance(gpu, check);
   const size_t pixels = size_t{width} * height;
   // GBufferA: the wall's normal points towards the camera (-X). GBufferB: default lit.
   std::vector<uint8_t> bytes(4 * pixels);
   for (size_t i = 0; i < pixels; ++i) bytes[4 * i + 1] = bytes[4 * i + 2] = 128;
-  ComPtr<ID3D12Resource> normal, material, dummy, light;
+  ComPtr<ID3D12Resource> normal, material, skin, hair, dummy, light;
   normal.Attach(PixelTexture(gpu, bytes, width, height, DXGI_FORMAT_R8G8B8A8_UNORM));
   for (size_t i = 0; i < pixels; ++i) bytes[4 * i + 3] = 1;
   material.Attach(PixelTexture(gpu, bytes, width, height, DXGI_FORMAT_R8G8B8A8_UNORM));
+  for (size_t i = 0; i < pixels; ++i) bytes[4 * i + 3] = 5;  // the subsurface profile
+  skin.Attach(PixelTexture(gpu, bytes, width, height, DXGI_FORMAT_R8G8B8A8_UNORM));
+  for (size_t i = 0; i < pixels; ++i) bytes[4 * i + 3] = 7;  // hair
+  hair.Attach(PixelTexture(gpu, bytes, width, height, DXGI_FORMAT_R8G8B8A8_UNORM));
   // The meshes are opaque. Bind valid storage for the unused cut-out geometry tables.
   dummy.Attach(gpu.Upload(std::vector<uint32_t>(64)));
   std::vector<float> rows(28);
@@ -131,17 +59,22 @@ inline void CheckLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_t heig
   rows[12] = -1;          // a sun in the -X direction
   rows[20] = -2;          // no spot cone
   light.Attach(gpu.Upload(rows));
-  D3D12_DESCRIPTOR_HEAP_DESC hd = {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 3,
+  D3D12_DESCRIPTOR_HEAP_DESC hd = {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 9,
                                    D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
   ComPtr<ID3D12DescriptorHeap> heap;
-  if (!normal || !material || !light || !dummy || FAILED(gpu.device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&heap)))) {
+  if (!normal || !material || !skin || !hair || !light || !dummy ||
+      FAILED(gpu.device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&heap)))) {
     check(false, "lighting test resources");
     return;
   }
   auto cpu = heap->GetCPUDescriptorHandleForHeapStart();
-  for (auto* texture : {depth, normal.Get(), material.Get()}) {
+  const auto increment = gpu.device->GetDescriptorHandleIncrementSize(hd.Type);
+  enum Surface : uint32_t { kPlain, kSkin, kHair };  // a table of three each
+  static constexpr Surface kBodies[] = {kHair, kSkin};
+  for (auto* texture :
+       {depth, normal.Get(), material.Get(), depth, normal.Get(), skin.Get(), depth, normal.Get(), hair.Get()}) {
     gpu.device->CreateShaderResourceView(texture, nullptr, cpu);
-    cpu.ptr += gpu.device->GetDescriptorHandleIncrementSize(hd.Type);
+    cpu.ptr += increment;
   }
   const auto none = D3D12_ROOT_DESCRIPTOR_FLAG_NONE;
   D3D12_DESCRIPTOR_RANGE1 range = {
@@ -174,8 +107,10 @@ inline void CheckLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_t heig
       in.ao_radius = 500;  // Original long-range stress case, independent of the player's radius.
       std::vector<float> previous;
       uint32_t frame = 0;
+      Surface on = kPlain;
+      ID3D12Resource* seen = view;
       const auto run = [&](D3D12_GPU_VIRTUAL_ADDRESS tlas, const char* place, double expected, double tolerance,
-                           std::vector<uint32_t>* capture = nullptr) {
+                           std::vector<float>* capture = nullptr) {
         in.ao_frame = in.local_frame = in.sun_frame = frame++;
         uint32_t constants[screen::kConstants];
         screen::PackConstants(in, constants);
@@ -191,11 +126,13 @@ inline void CheckLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_t heig
           list->SetDescriptorHeaps(1, heaps);
           list->SetComputeRootSignature(root.Get());
           list->SetPipelineState(pso.Get());
-          list->SetComputeRootDescriptorTable(0, heap->GetGPUDescriptorHandleForHeapStart());
+          auto table = heap->GetGPUDescriptorHandleForHeapStart();
+          table.ptr += UINT64{on} * 3 * increment;
+          list->SetComputeRootDescriptorTable(0, table);
           list->SetComputeRootShaderResourceView(1, tlas);
           for (UINT i = 2; i <= 4; ++i) list->SetComputeRootShaderResourceView(i, dummy->GetGPUVirtualAddress());
           list->SetComputeRootUnorderedAccessView(5, out->GetGPUVirtualAddress());
-          list->SetComputeRootConstantBufferView(6, view->GetGPUVirtualAddress());
+          list->SetComputeRootConstantBufferView(6, seen->GetGPUVirtualAddress());
           list->SetComputeRoot32BitConstants(7, screen::kConstants, constants, 0);
           list->SetComputeRootConstantBufferView(8, light->GetGPUVirtualAddress());
           list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
@@ -212,17 +149,25 @@ inline void CheckLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_t heig
             sum += a;
             if (!previous.empty() && std::fabs(a - previous[i]) > 0.001f) ++changed;
           }
-          if (soft && tlas == scenes.blocked && in.ao_radius == 150) {
+          if (capture) *capture = samples;
+          if (soft && on == kPlain && tlas == scenes.blocked && in.ao_radius == 150) {
             if (!previous.empty()) check(changed > pixels * 0.8, label + " random sequence did not advance");
             previous = std::move(samples);
           }
         } else {
+          // The shaders' ShareCode: 255 all of a pixel's rays, 0 none, else 100 + the percentage.
           size_t partial = 0;
-          auto image = gpu.ReadArray<uint32_t>(out.Get(), pixels);
-          for (auto v : image) {
-            valid &= v == 0 || v == 255 || (in.shadow_pair && v == 128);
-            if (v == 128) ++partial;
-            sum += v / 255.0;
+          const auto codes = gpu.ReadArray<uint32_t>(out.Get(), pixels);
+          std::vector<float> image(codes.size());
+          const uint32_t rays = (in.shadow_pair ? 2u : 1u) << (on == kSkin ? in.skin_rays_shift : 0u);
+          for (size_t i = 0; i < codes.size(); ++i) {
+            const bool some = codes[i] > 100 && codes[i] < 200;
+            const bool none = codes[i] == 4;  // (kNoSun: no ray, and lit as the game's own shadow pass writes it)
+            valid &= none ? seen == no_sun && in.sun_scaled
+                          : codes[i] == 0 || codes[i] == 255 || (some && (rays > 1 || on != kPlain));
+            partial += some;
+            image[i] = none ? 1.0f : some ? (codes[i] - 100) / 100.0f : codes[i] / 255.0f;
+            sum += image[i];
           }
           if (capture) *capture = std::move(image);
           if (in.shadow_pair && tlas == scenes.edge_left) check(partial > 0, label + " no half-lit penumbra");
@@ -230,9 +175,61 @@ inline void CheckLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_t heig
         const double mean = sum / pixels;
         check(valid && std::abs(mean - expected) <= tolerance, label + " mean " + std::to_string(mean));
       };
+      // What a blur leaves of the noise on skin: tiles of 8 x 8 pixels, about the game's blur on a near face,
+      // in one frame against the mean of many. Every form keeps the light; a net over the pixels, whose
+      // neighbours share the hemisphere or the source out between them, leaves far less in the tiles than
+      // white noise with as many rays; and the rays added after a camera cut, less still.
+      const auto skin_noise = [&](D3D12_GPU_VIRTUAL_ADDRESS tlas, double expected, double tolerance) {
+        constexpr uint32_t kTile = 8, kFrames = 32;
+        const size_t wide = width / kTile, tall = height / kTile;
+        const auto tiles = [&](const std::vector<float>& image) {
+          std::vector<double> mean(wide * tall);
+          for (size_t y = 0; y < tall * kTile; ++y)
+            for (size_t x = 0; x < wide * kTile; ++x)
+              mean[(y / kTile) * wide + x / kTile] += image[y * width + x] / double(kTile * kTile);
+          return mean;
+        };
+        on = kSkin;
+        const auto error = [&](bool white, uint32_t shift) {
+          in.skin_white = white;
+          in.skin_rays_shift = shift;
+          std::vector<std::vector<double>> frames;
+          std::vector<double> settled(wide * tall);
+          for (uint32_t f = 0; f < kFrames; ++f) {
+            std::vector<float> image;
+            run(tlas, white ? "skin, white" : "skin", expected, tolerance, &image);
+            if (image.size() != pixels) return -1.0;
+            frames.push_back(tiles(image));
+            for (size_t t = 0; t < settled.size(); ++t) settled[t] += frames.back()[t] / kFrames;
+          }
+          double sum = 0;
+          for (const auto& mean : frames)
+            for (size_t t = 0; t < settled.size(); ++t) sum += std::pow(mean[t] - settled[t], 2);
+          return std::sqrt(sum / double((kFrames - 1) * settled.size()));
+        };
+        const double white = error(true, 0), net = error(false, 0), twice = error(false, 1), four = error(false, 2);
+        on = kPlain;
+        in.skin_white = false;
+        in.skin_rays_shift = 0;
+        std::printf(
+            "%s on skin, the error left in 8 x 8 pixels: %.4f white noise, %.4f a net, %.4f and %.4f with "
+            "2 and 4 times the rays\n",
+            name, white, net, twice, four);
+        check(white > 0 && net >= 0 && net < 0.7 * white && twice < net && four < twice,
+              std::string(name) + ": skin's rays leave blotches");
+      };
       run(scenes.clear, "open", 1, 0);
       run(scenes.blocked, "blocked", 0, kind == Kind::kAo ? 0.08 : 0);
       run(scenes.clear, "open again", 1, 0);
+      if (kind == Kind::kSun) {
+        in.sun_scaled = true;
+        run(scenes.blocked, "blocked, the game's scales read", 0, 0);
+        seen = no_sun;
+        run(scenes.blocked, "where the game has no sun", 1, 0);
+        in.sun_scaled = false;
+        run(scenes.blocked, "where the game has no sun, its scales not read", 0, 0);
+        seen = view;
+      }
       if (kind != Kind::kAo) {
         // The 1000 cm wall is lit to the left of the sheet. Perspective moves the point
         // light's edge a little farther from centre. The return trip catches stale visibility.
@@ -240,6 +237,35 @@ inline void CheckLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_t heig
         run(scenes.edge_right, "edge right", 0.625, 0.02);
         run(scenes.edge_left, "edge left again", 0.375, 0.02);
         run(scenes.distant, "distant caster", 0, 0);
+        // Hair and skin (hair_light.hlsli): each card on the way takes its share of the light, a solid thing all of it.
+        // To anything else a card is as solid as the rest.
+        run(scenes.card, "behind a card", 0, 0);
+        for (const Surface body : kBodies) {
+          on = body;
+          const std::string what = body == kHair ? "hair" : "skin";
+          run(scenes.clear, (what + ", open").c_str(), 1, 0);
+          run(scenes.card, (what + " behind a card").c_str(), in.hair_lets, 0.005);
+          run(scenes.cards, (what + " behind three cards").c_str(), std::pow(in.hair_lets, 3), 0.005);
+          run(scenes.card_and_sheet, (what + " behind a card and a sheet").c_str(), 0, 0);
+          run(scenes.blocked, (what + " behind a sheet").c_str(), 0, 0);
+          // The sun's rays start 4 cm off the wall (5 m from the camera) and a few millimetres off skin.
+          if (body == kSkin) run(scenes.touching, "skin behind a sheet that all but touches it", 0, 0);
+          in.hair_lets = 0;
+          run(scenes.card, (what + " behind a card that lets nothing past").c_str(), 0, 0);
+          in.hair_lets = kHairLets;
+        }
+        on = kPlain;
+        if (kind == Kind::kSun) run(scenes.touching, "behind a sheet within its start", 1, 0);
+        if (kind == Kind::kLocal) {
+          // A fill light beyond the set's walls: characters alone stand in its way.
+          run(scenes.body, "behind a character", 0, 0);
+          run(scenes.prop, "behind a prop", 0, 0);
+          in.bodies_alone = true;
+          run(scenes.blocked, "a fill, behind a sheet", 1, 0);
+          run(scenes.prop, "a fill, behind a prop", 1, 0);
+          run(scenes.body, "a fill, behind a character", 0, 0);
+          in.bodies_alone = false;
+        }
         if (soft) {
           auto area = rows;
           area[24] = kind == Kind::kSun ? 0.25f : 120.0f;
@@ -257,11 +283,11 @@ inline void CheckLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_t heig
             const uint32_t start_frame = frame;
             for (uint32_t f = 0; f < samples; ++f)
               for (size_t side = 0; side < 2; ++side) {
-                std::vector<uint32_t> image;
+                std::vector<float> image;
                 run(side ? scenes.edge_right : scenes.edge_left, "moving edge", side ? 0.625 : 0.375, 0.025, &image);
                 if (image.size() != pixels) return -1.0;
                 for (size_t p = 0; p < pixels; ++p) {
-                  const double v = image[p] == 128 ? 0.5 : image[p] / 255.0;
+                  const double v = image[p];
                   sum[side * pixels + p] += v;
                   squared[side * pixels + p] += v * v;
                 }
@@ -276,6 +302,9 @@ inline void CheckLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_t heig
                       single > 0 ? paired / single : 0.0);
           check(single > 0 && paired >= 0 && paired < 0.48 * single,
                 std::string(name) + " paired visibility does not beat two independent rays");
+          in.shadow_pair = false;
+          // (The point light's edge spreads from it: 125 cm at 320 cm is 195 cm on the wall.)
+          skin_noise(scenes.edge_soft, kind == Kind::kSun ? 0.375 : 0.305, 0.025);
           light.Attach(gpu.Upload(rows));
         }
       } else {
@@ -296,10 +325,38 @@ inline void CheckLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_t heig
           run(scenes.middle, "90 cm", mean_ao(90), 0.02);
           run(scenes.distant, "180 cm", 1, 0);
         }
+        // Hair and skin: what each card takes of a ray falls with the distance as a solid thing's weight does. The mean
+        // over the hemisphere (cos^2 uniform), added up.
+        const auto past = [&](int cards) {
+          constexpr int kSteps = 4096;
+          double open = 0;
+          for (int i = 0; i < kSteps; ++i) {
+            double lets = 1;
+            for (int c = 0; c < cards; ++c) {
+              const double lift = in.ao_normal_bias + in.ao_normal_scale * 1000.0;
+              const double reach = std::max(0.0, (kCardGaps[c] - lift) / in.ao_radius);
+              lets *= 1 - (1 - in.hair_lets) * std::max(0.0, 1 - reach * reach * kSteps / (i + 0.5));
+            }
+            open += lets / kSteps;
+          }
+          return open;
+        };
+        run(scenes.card, "behind a card", mean_ao(kCardGaps[0]), 0.02);
+        for (const Surface body : kBodies) {
+          on = body;
+          const std::string what = body == kHair ? "hair" : "skin";
+          run(scenes.clear, (what + ", open").c_str(), 1, 0);
+          run(scenes.card, (what + " behind a card").c_str(), past(1), 0.02);
+          run(scenes.cards, (what + " behind three cards").c_str(), past(3), 0.02);
+          run(scenes.blocked, (what + " behind a sheet").c_str(), mean_ao(30), 0.02);
+        }
+        on = kPlain;
         if (soft) {
           in.ao_rays = 2;
           run(scenes.blocked, "quality 30 cm", mean_ao(30), 0.02);
           run(scenes.middle, "quality 90 cm", mean_ao(90), 0.02);
+          in.ao_rays = 1;
+          skin_noise(scenes.blocked, mean_ao(30), 0.02);
         }
       }
     }

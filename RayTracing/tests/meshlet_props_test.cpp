@@ -182,7 +182,7 @@ void Burst(test::Gpu& gpu, test::Checks& check, capture::Manager& manager, draws
       if (e.AccelerationStructure) {
         const float expected[3][4] = {{0, -1, 0, 2.0f + frame}, {1, 0, 0, 3}, {0, 0, scale, 4}};
         check(!memcmp(e.Transform, expected, sizeof(expected)), "live translation, pre-view offset and mirror");
-        check(e.InstanceMask == 0xfd && (e.InstanceID & 0x800000) && e.Flags == 2, "opaque moving prop");
+        check(e.InstanceMask == 0xf5 && (e.InstanceID & 0x800000) && e.Flags == 2, "opaque moving prop");
         if (changed) {
           if (!replacement) replacement = e.AccelerationStructure;
           check(e.AccelerationStructure != original && e.AccelerationStructure == replacement, "stale replacement");

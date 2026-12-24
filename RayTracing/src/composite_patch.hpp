@@ -31,11 +31,10 @@
 namespace ff7rt::composite {
 
 enum class Mode {
-  // Where B's alpha is our raw marker (2; SampleGI writes 1, guided RT and PT write 3), the diffuse irradiance is B's
-  // colour as it is
-  // (pre-exposed, so times OneOverPreExposure, as the composite reads B) times m and times the material's own AO (its
-  // texture's: detail no ray of ours sees), with no AO texture and no multi-bounce factor (our rays have the visibility
-  // and every bounce); elsewhere the game's, unchanged.
+  // Where B's alpha is our marker (2; SampleGI writes 1 or 0), the diffuse irradiance is B's
+  // colour as it is (pre-exposed, so times OneOverPreExposure, as the composite reads B) times the material's own AO
+  // (its texture's: detail no ray of ours sees), with no m, no AO texture and no multi-bounce factor (our rays have the
+  // visibility and every bounce), and AmbiguousLightB with the game's factors; elsewhere the game's, unchanged.
   kOurs,
   // Where B's alpha is our marker, B (times OneOverPreExposure) takes the place of the steered probe light D_B alone:
   // AO x multi-bounce x (AmbiguousLightB + m B), the AO the game's shaped one of the AO texture and the material's AO

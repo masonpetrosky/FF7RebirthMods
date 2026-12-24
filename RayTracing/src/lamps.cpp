@@ -97,7 +97,8 @@ bool FromUniforms(const GameUniforms& u, Lamp* lamp) {
   // fill lights have sources of 40-60 cm, the ordinary fixtures in the four references at
   // most 25 cm. Classify the source independently of the shadow ray's adjustable clearance.
   constexpr float kFixtureRadius = 25.0f;
-  lamp->extra = spot && (u.context_bits & 0x20000) == 0 && lamp->source_radius > kFixtureRadius ? 1.0f : 0.0f;
+  const bool shadowed = (u.context_bits & 0x20000) != 0;
+  lamp->extra = shadowed ? -1.0f : spot && lamp->source_radius > kFixtureRadius ? 1.0f : 0.0f;
   for (int i = 0; i < 3; ++i) lamp->direction[i] = length > 0 ? u.direction[i] / length : 0.0f;
   return true;
 }
@@ -175,7 +176,13 @@ bool ScreenBox(const Lamp& lamp, const float* clip, const float pre[3], const fl
   return out->right > out->left && out->bottom > out->top;
 }
 
-bool NearestPick::Take(float edge, float screens, uint32_t count, float budget) {
+bool NearestPick::Take(uint32_t frame, bool cut, float edge, float screens, uint32_t count, float budget) {
+  // A later frame's first lamp. (One that comes late, or whose frame is not known, counts as this frame's.)
+  if (const auto ahead = static_cast<int32_t>(frame - frame_); ahead > 0) {
+    EndFrame(count, budget);
+    if (cut || ahead > 8) bound_ = 3.0e38f;  // (the last lamps tell nothing of this place)
+    frame_ = frame;
+  }
   if (noted_.size() < 4096) noted_.push_back({edge, screens});
   // A little over the count and the budget: lamps that cross the bound together in one frame are not cut by the order
   // the game draws them in (which dropped a near lamp for one frame in local_shadow_test's walk); the next frame's
@@ -187,6 +194,7 @@ bool NearestPick::Take(float edge, float screens, uint32_t count, float budget) 
   return true;
 }
 
+// The next frame's bound from this one's lamps.
 void NearestPick::EndFrame(uint32_t count, float budget) {
   std::sort(noted_.begin(), noted_.end(), [](const Noted& a, const Noted& b) { return a.edge < b.edge; });
   // The nearest that fit: the first lamp past the count or the budget ends them.
@@ -250,14 +258,42 @@ void KeptList::Clear() {
   lamps_.clear();
   given_.clear();
   remap_.clear();
+  before_.clear();
   stats_ = {};
   last_now_ = -1;
-  have_last_view_ = false;
+  have_last_view_ = was_new_view_ = false;
 }
 
 float FadeShare(float f) {
   f = std::clamp(f, 0.0f, 1.0f);
   return f * f * (3 - 2 * f);
+}
+
+// Whether the game draws two lamps alike, as far as what they light goes.
+static bool Alike(const Lamp& a, const Lamp& b) {
+  const auto near = [](float x, float y) { return std::fabs(x - y) <= 0.002f * std::max(std::fabs(x), std::fabs(y)); };
+  for (int i = 0; i < 3; ++i)
+    if (std::fabs(a.position[i] - b.position[i]) > 0.1f || !near(a.color[i], b.color[i]) ||
+        std::fabs(a.direction[i] - b.direction[i]) > 0.0002f)
+      return false;
+  return near(a.inv_radius, b.inv_radius) && near(a.source_radius, b.source_radius) && near(a.spot_cos, b.spot_cos) &&
+         near(a.spot_scale, b.spot_scale) && a.key == b.key && a.extra == b.extra;
+}
+
+// An entry as the shaders read it: its colour times its fade, its marks beside it (lamp_marks.h).
+Lamp KeptList::Given(const Entry& e) const {
+  Lamp l = e.lamp;
+  float share = FadeShare(e.fade);
+  l.marked = (e.mark_left > 0 ? FF7RT_LAMP_MARKED : 0u) | (e.steady ? FF7RT_LAMP_STEADY : 0u) |
+             (e.drawn ? 0u : FF7RT_LAMP_NOT_DRAWN);
+  if (e.drawn && share < 1) {
+    // The direct light divides by the share: held as exactly as the mark holds it, and never nothing.
+    const long held = std::clamp(std::lround(share * FF7RT_LAMP_SHARE_WHOLE), 1l, FF7RT_LAMP_SHARE_WHOLE - 1l);
+    share = static_cast<float>(held) / FF7RT_LAMP_SHARE_WHOLE;
+    l.marked |= static_cast<uint32_t>(held) << FF7RT_LAMP_SHARE_SHIFT;
+  }
+  for (float& c : l.color) c *= share;
+  return l;
 }
 
 void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], const float pre[3],
@@ -272,6 +308,9 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
   // A new view (the first, or a camera cut's: NewView): its lamps and the fades under way at once, as with
   // fade_seconds 0 (Settings::sure_share).
   const bool new_view = settings.sure_share > 0 && !have_last_view_;
+  const bool new_shot = new_view && !was_new_view_;
+  was_new_view_ = new_view;
+  shot_ += new_shot;
   const float step = settings.fade_seconds > 0 && !new_view ? static_cast<float>(dt / settings.fade_seconds) : 1.0f;
   // The many lights in a hall made both de-duplication and last frame's
   // remap quadratic. SameLight requires X within 1 cm. Search the adjacent
@@ -366,7 +405,19 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
     match[k] = i;
     if (i < drawn.size()) matched[i] = 1;
   }
+  const auto surely_in_view = [&](const Lamp& l) {
+    float centre[3], radius = 0;
+    ViewSphere(l, centre, &radius);
+    return frustum.Contains(centre, sure * radius);
+  };
+  // A game lamp that moved, or whose reach changed (Settings::move_near): the nearest of its kind.
+  const auto moved_near = [&](const Entry& e, const Lamp& l, float d2) {
+    return e.drawn && d2 <= settings.move_near * settings.move_near && (e.lamp.spot_cos > -2) == (l.spot_cos > -2) &&
+           std::fabs(e.lamp.source_radius - l.source_radius) <= 1 + 0.1f * e.lamp.source_radius &&
+           l.inv_radius < 2 * e.lamp.inv_radius && e.lamp.inv_radius < 2 * l.inv_radius && surely_in_view(e.lamp);
+  };
   if (settings.follow) pair_up(entries_, &match, within_near);
+  else if (settings.move_near > 0 && !new_view) pair_up(entries_, &match, moved_near);
   // A lamp starts going: marked, its fade falling from this update (at once with fade_seconds 0).
   const auto go = [&](Entry e) {
     e.leaving = true;
@@ -378,18 +429,26 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
   for (size_t k = 0; k < entries_.size(); ++k) {
     Entry e = entries_[k];
     if (e.mark_left > 0) --e.mark_left;
+    const bool was_drawn = e.drawn;
+    e.drawn = e.steady = false;
     const size_t m = match[k];
     if (m < drawn.size()) {  // drawn again: the game's values of this frame, marked anew if its colour moved
       // Build 47: one going comes back from where its fade is, marked (its light changes again); its fade rises below,
       // once the cap has had its say (one drawn past the cap goes on falling, never stuck half-way).
-      const bool changed = e.leaving || ColourChanged(e.lamp, drawn[m], settings.colour_change);
+      const bool same = SameLight(e.lamp, drawn[m]);
+      const bool changed =
+          e.leaving || ColourChanged(e.lamp, drawn[m], settings.colour_change) || (!settings.follow && !same);
       // (One going that the view has turned back to: there at once, as a new one.)
       const float fade = e.leaving && entered(drawn[m]) ? 1.0f : e.fade;
       Entry kept = e;
-      if (!SameLight(e.lamp, drawn[m])) {  // followed (Settings::follow)
+      if (!same) {  // followed (Settings::follow, move_near)
         kept.moved = now;
         ++stats_.followed;
       }
+      kept.drawn = true;
+      kept.steady = was_drawn && Alike(e.lamp, drawn[m]);
+      kept.shots += e.last_shot != shot_;
+      kept.last_shot = shot_;
       kept.lamp = drawn[m];
       kept.last_drawn = now;
       kept.missed = 0;
@@ -406,9 +465,8 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
       else gone_now.push_back(e);
       continue;
     }
-    float centre[3], radius = 0, seen_centre[3], seen_radius = 0;
+    float centre[3], radius = 0;
     CullSphere(e.lamp, centre, &radius);
-    ViewSphere(e.lamp, seen_centre, &seen_radius);
     // (Following: a light long still is kept whatever the view; one that came or moved lately goes as a lamp does.)
     // An in-view lamp absent across a cut belonged to the previous shot.
     // Its replacement arrives at full power, so even one frame of grace
@@ -417,7 +475,7 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
     const uint32_t missed_frames = !settings.follow ? (new_view ? 1u : settings.missed_frames)
                                    : now - std::max(e.came, e.moved) < settings.settle_seconds ? settings.settle_missed
                                                                                                : 0xFFFFFFFFu;
-    if (frustum.Contains(seen_centre, sure * seen_radius)) {
+    if (surely_in_view(e.lamp)) {
       if (++e.missed >= missed_frames) {  // the view surely holds it and the game no longer draws it
         ++stats_.dropped_in_view;
         go(e);
@@ -425,6 +483,13 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
       }
     } else {
       e.missed = 0;
+      // The last shot's own (Settings::studio_radius).
+      if (new_shot && !settings.follow &&
+          (e.lamp.source_radius > settings.studio_radius || (e.shots < 2 && now - e.came < settings.shot_seconds))) {
+        ++stats_.dropped_shot;
+        go(e);
+        continue;
+      }
     }
     if (Distance(camera, centre) - radius > settings.reach) {
       ++stats_.dropped_far;
@@ -453,6 +518,8 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
     e.was_kept = false;
     e.fade = e.at_once ? 1.0f : 0.0f;
     e.leaving = false;
+    e.drawn = true;
+    e.last_shot = shot_;
     e.prev_given_index = ~0u;
     e.came = now;
     next.push_back(e);
@@ -539,26 +606,25 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
   }
   gone_ = std::move(gone);
   lamps_.clear();
-  for (size_t i = 0; i < entries_.size(); ++i) {
-    const Entry& e = entries_[i];
-    Lamp l = e.lamp;
-    const float share = FadeShare(e.fade);
-    for (float& c : l.color) c *= share;
-    l.marked = e.mark_left > 0 ? 1 : 0;
-    stats_.marked += l.marked;
+  before_.clear();
+  // Each given lamp's place in the last update's list, both ways.
+  const auto linked = [&](const Entry& e) {
+    const bool was = e.prev_given_index < remap_.size();
+    if (was) remap_[e.prev_given_index] = static_cast<uint32_t>(before_.size());
+    before_.push_back(was ? e.prev_given_index : ~0u);
+  };
+  for (const Entry& e : entries_) {
+    linked(e);
+    lamps_.push_back(Given(e));
+    stats_.marked += e.mark_left > 0;
     stats_.fading_in += e.fade < 1;
-    if (e.prev_given_index < remap_.size()) remap_[e.prev_given_index] = static_cast<uint32_t>(lamps_.size());
-    lamps_.push_back(l);
   }
   stats_.kept = static_cast<uint32_t>(lamps_.size());
   given_ = lamps_;
   for (const Entry& e : leaving) {
-    Lamp l = e.lamp;
-    const float share = FadeShare(e.fade);
-    for (float& c : l.color) c *= share;
-    l.marked = 1;
-    if (e.prev_given_index < remap_.size()) remap_[e.prev_given_index] = static_cast<uint32_t>(given_.size());
-    given_.push_back(l);
+    linked(e);
+    given_.push_back(Given(e));
+    given_.back().marked |= FF7RT_LAMP_MARKED;
   }
   stats_.fading_out = static_cast<uint32_t>(leaving.size());
   // The lamps going stay in the list (entries_ after the kept ones), their fades running on next update.
@@ -567,7 +633,8 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
     if (given_.size() >= kMaxGiven) break;
     Lamp l = g.lamp;
     for (float& c : l.color) c = 0;
-    l.marked = 1;
+    l.marked = FF7RT_LAMP_MARKED | FF7RT_LAMP_NOT_DRAWN;
+    before_.push_back(~0u);
     given_.push_back(l);
   }
   stats_.gone = static_cast<uint32_t>(gone_.size());

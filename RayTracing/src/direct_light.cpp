@@ -24,6 +24,7 @@ namespace {
 
 constexpr uint32_t kConstantSlots = 128;
 constexpr uint32_t kRemapSlots = 64;
+constexpr uint32_t kRemapWords = 2 * lamps::kMaxGiven;
 constexpr uint64_t kRetireTicks = 32;
 constexpr uint32_t kMaxDimW = 7680, kMaxDimH = 4320;
 
@@ -78,7 +79,7 @@ ID3D12RootSignature* MakeRootSignature(ID3D12Device* device, std::string* error)
   ranges[9].NumDescriptors = 1;
   ranges[9].BaseShaderRegister = 3;
 
-  D3D12_ROOT_PARAMETER params[21] = {};
+  D3D12_ROOT_PARAMETER params[22] = {};
   const auto cbv = [&](int idx, UINT reg, UINT space) {
     params[idx].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
     params[idx].Descriptor = {reg, space};
@@ -106,9 +107,10 @@ ID3D12RootSignature* MakeRootSignature(ID3D12Device* device, std::string* error)
     params[11 + i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
     params[11 + i].DescriptorTable = {1, &ranges[i]};
   }
+  srv(21, 13);
 
   D3D12_ROOT_SIGNATURE_DESC desc = {};
-  desc.NumParameters = 21;
+  desc.NumParameters = 22;
   desc.pParameters = params;
   ID3DBlob* blob = nullptr;
   ID3DBlob* err_blob = nullptr;
@@ -190,9 +192,8 @@ bool Initialize(ID3D12Device* device, uint32_t max_width, uint32_t max_height, s
                                 D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
   g_constants = compute::MakeBuffer(device, D3D12_HEAP_TYPE_UPLOAD, uint64_t{kConstantSlots} * 256u,
                                     D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
-  g_remap =
-      compute::MakeBuffer(device, D3D12_HEAP_TYPE_UPLOAD, uint64_t{kRemapSlots} * lamps::kMaxGiven * sizeof(uint32_t),
-                          D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
+  g_remap = compute::MakeBuffer(device, D3D12_HEAP_TYPE_UPLOAD, uint64_t{kRemapSlots} * kRemapWords * sizeof(uint32_t),
+                                D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
   if (g_state == nullptr || g_constants == nullptr || g_remap == nullptr) {
     if (error != nullptr) *error = "direct_light buffer allocation failed";
     Shutdown();
@@ -276,12 +277,15 @@ bool ready() {
   return g_state != nullptr && g_pt_pso != nullptr && g_finish_pso != nullptr;
 }
 
-D3D12_GPU_VIRTUAL_ADDRESS UploadRemap(const uint32_t* remap, uint32_t count) {
-  if (g_remap == nullptr || g_remap_mapped == nullptr || remap == nullptr || count == 0) return 0;
-  const uint32_t n = std::min(count, lamps::kMaxGiven);
+D3D12_GPU_VIRTUAL_ADDRESS UploadRemap(const uint32_t* remap, uint32_t count, const uint32_t* before,
+                                      uint32_t now_count) {
+  if (g_remap == nullptr || g_remap_mapped == nullptr || remap == nullptr || before == nullptr || count == 0 ||
+      count > lamps::kMaxGiven || now_count > lamps::kMaxGiven)
+    return 0;
   const uint32_t slot = g_remap_next.fetch_add(1, std::memory_order_relaxed) % kRemapSlots;
-  const uint64_t offset = uint64_t{slot} * lamps::kMaxGiven * sizeof(uint32_t);
-  memcpy(g_remap_mapped + offset, remap, size_t{n} * sizeof(uint32_t));
+  const uint64_t offset = uint64_t{slot} * kRemapWords * sizeof(uint32_t);
+  memcpy(g_remap_mapped + offset, remap, size_t{count} * sizeof(uint32_t));
+  memcpy(g_remap_mapped + offset + size_t{count} * sizeof(uint32_t), before, size_t{now_count} * sizeof(uint32_t));
   return g_remap->GetGPUVirtualAddress() + offset;
 }
 
@@ -321,7 +325,7 @@ bool Record(ID3D12GraphicsCommandList* list, const Inputs& in, std::string* why)
   c.normal_bias = in.normal_bias;
   c.normal_scale = in.normal_scale;
   c.light_bias = in.light_bias;
-  c.hair_bias = in.hair_bias;
+  c.hair = HairWord(in.hair_bias, in.hair_lets);
   c.alpha_records = in.alpha_limits[0];
   c.alpha_uv_slots = in.alpha_limits[1];
   c.alpha_mask_slots = in.alpha_limits[2];
@@ -331,7 +335,9 @@ bool Record(ID3D12GraphicsCommandList* list, const Inputs& in, std::string* why)
             (in.fresh ? kFlagFresh : 0u) | (in.no_permute ? kFlagNoPermute : 0u) | (in.sun_only ? kFlagSunOnly : 0u) |
             (in.no_ssao ? kFlagNoSsao : 0u) | (in.no_glossy_ris ? kFlagNoGlossyRis : 0u) |
             (in.check_prev_fit ? kFlagCheckPrevFit : 0u) | (in.cut ? kFlagCut : 0u) |
-            ((in.test_bits & 0xFFu) << kTestBitsShift);
+            (in.fills_cast ? kFlagFills : 0u) | (in.sun_scaled ? kFlagSunScaled : 0u) |
+            (in.lamp_remap != 0 && in.prev_lamp_count > 0 && in.lamps_then != 0 ? kFlagThen : 0u) |
+            ((in.test_bits & 0xFFu) << kTestBitsShift) | (std::min(in.pairs, 3u) << kPairsShift);
   c.frame = in.frame;
   c.lamp_count = in.lamps != 0 ? in.lamp_count : 0u;
   c.di_candidates = in.di_candidates;
@@ -343,6 +349,7 @@ bool Record(ID3D12GraphicsCommandList* list, const Inputs& in, std::string* why)
   c.pre_exposure = in.pre_exposure;
   c.prev_lamp_count = in.lamp_remap != 0 ? in.prev_lamp_count : 0u;
   c.test_accumulate = in.test_accumulate ? 1u : 0u;
+  c.first_mover = in.first_mover;
   if (in.has_sun) memcpy(c.sun_rows, in.sun_rows, sizeof(c.sun_rows));
 
   const uint32_t slot = g_constants_next.fetch_add(1, std::memory_order_relaxed) % kConstantSlots;
@@ -376,6 +383,7 @@ bool Record(ID3D12GraphicsCommandList* list, const Inputs& in, std::string* why)
   list->SetComputeRootDescriptorTable(18, in.thin_film);
   list->SetComputeRootDescriptorTable(19, in.velocity.ptr != 0 ? in.velocity : in.depth);
   if (!test_mode) list->SetComputeRootDescriptorTable(20, in.scene_color);
+  list->SetComputeRootShaderResourceView(21, in.lamps_then != 0 ? in.lamps_then : dummy_srv);
 
   list->SetPipelineState(test_mode ? g_test_pso : g_pt_pso);
   list->Dispatch((in.width + 7u) / 8u, (in.height + 7u) / 8u, 1u);

@@ -14,6 +14,9 @@
 
 #include "lamp_grid.hlsli"
 #include "light_origin.hlsli"
+#ifndef FF7RT_FILL_MASK  // (the includer's: what of `mask` shades a broad fill light; probes_common.hlsli)
+#define FF7RT_FILL_MASK(mask) (mask)
+#endif
 
 static const float kLampClearance = 25;  // cm
 #if GATHER_TAG
@@ -54,7 +57,7 @@ float3 LampsOverPi(float3 hit, float3 n, float bias, uint mask, float3 pre, inou
       spot *= spot;
       if (!(spot > 0)) continue;
     }
-    if (LampsIn.Load(at + 52) != 0) marked = true;
+    if ((LampsIn.Load(at + 52) & FF7RT_LAMP_MARKED) != 0) marked = true;
     if (!any(b.xyz > 0)) continue;  // gone: its mark alone
     float nol = dot(n, l);
     if (b.w > 0) {  // the source sphere's horizon
@@ -116,7 +119,7 @@ float3 LampsOverPiStochastic(float3 hit, float3 n, float bias, uint mask, float3
     if (!(x < 1)) continue;
     const float4 b = asfloat(LampsIn.Load4(at + 16));
     if (d2 < b.w * b.w || !(d2 > 1e-4)) continue;
-    if (check_marks && LampsIn.Load(at + 52) != 0) marked_out = true;
+    if (check_marks && (LampsIn.Load(at + 52) & FF7RT_LAMP_MARKED) != 0) marked_out = true;
     const float lum = dot(b.xyz, float3(0.2126, 0.7152, 0.0722));
     if (!(lum > 0)) continue;
     const float3 l = to * rsqrt(d2);
@@ -151,14 +154,15 @@ float3 LampsOverPiStochastic(float3 hit, float3 n, float bias, uint mask, float3
   const float3 to = TranslateLight(a.xyz, pre) - hit;
   const float d = length(to);
   const float tmax = d - b.w - kLampClearance;
-  if (tmax > 0) {
+  const uint blocks = asfloat(LampsIn.Load(pick_at + 60)) > 0 ? FF7RT_FILL_MASK(mask) : mask;
+  if (tmax > 0 && blocks != 0) {
     RayDesc shadow;
     shadow.Origin = hit + n * bias;
     shadow.Direction = to / max(d, 1e-4);
     shadow.TMin = 0;
     shadow.TMax = tmax;
     RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
-    TraceScene(query, shadow, mask);
+    TraceScene(query, shadow, blocks);
     if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) return 0;
   }
   const float lum = dot(b.xyz, float3(0.2126, 0.7152, 0.0722));

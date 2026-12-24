@@ -1,15 +1,18 @@
 // The rays our passes send from the view's surfaces over their hemisphere (the AO's, stage 3, ao.hlsl; the ambient
 // light's, stage 5, gi.hlsl), in one place: a pixel's surface point from the scene depth, its shading normal (G-buffer
-// A; hair's, toward the camera; a back face seen, its viewer's side), its geometric normal from the depth of its
-// neighbours, the rays' start lifted off the geometric surface by the bias, and their directions: cosine-weighted
+// A; view_point.hlsli's SeenNormal), its geometric normal from the depth of its neighbours (hair's: its shading
+// normal), the rays' start lifted off the geometric surface by the bias, and their directions: cosine-weighted
 // around the shading normal, never below the geometric surface, by the R2 sequence over ray index `frame * rays + i`,
 // rotated per pixel (Cranley-Patterson), so frames and rays together cover the hemisphere evenly; in 0.32 fixed point,
 // exact at any frame (a float's fraction of n * 0.7548... loses its low bits once n is in the tens of thousands).
 // Include after scene_rays.hlsli; the includer declares, before including:
 //   Texture2D<float> Depth;       // the scene depth's depth plane (reverse Z)
-//   Texture2D<float4> GBufferA;   // world normal * 0.5 + 0.5 (hair: its tangent)
+//   Texture2D<float4> GBufferA;   // world normal * 0.5 + 0.5
 //   Texture2D<float4> GBufferB;   // alpha: the shading model in its low four bits (of 255)
 // SPDX-License-Identifier: MIT
+
+#include "body_marks.h"
+#include "game_surface.hlsli"  // FineDiffuse
 
 static const uint kHair = 7;  // Unreal's shading model of hair (G-buffer B)
 static const float kPi = 3.14159265;
@@ -82,13 +85,13 @@ float3 GeometricNormal(int2 pixel, float device_z, float3 surface, float3 shadin
 struct SurfaceRays {
   float3 surface;    // the depth's point, translated world
   float3 origin;     // the rays' start: the surface lifted along the geometric normal by `bias`
-  float3 normal;     // the shading normal (hair: toward the camera), on the camera's side
+  float3 normal;     // the shading normal, on the camera's side (view_point.hlsli's SeenNormal)
   float3 geometric;  // the geometric normal, on the camera's side
   float3 tangent, bitangent;
   float distance;    // from the camera, cm
   float bias;        // cm: the start's lift, and a hit nearer than it is the surface itself
   uint2 rotation;    // the pixel's rotation of the sequence, 0.32 fixed point
-  bool hair;         // Unreal's hair shading model: its hemisphere faces the camera
+  bool hair;         // Unreal's hair shading model
 };
 
 SurfaceRays SurfaceRaysAt(uint2 pixel, float device_z, float normal_bias, float normal_scale) {
@@ -98,13 +101,16 @@ SurfaceRays SurfaceRaysAt(uint2 pixel, float device_z, float normal_bias, float 
   s.distance = length(to_camera);
   const uint model = uint(round(GBufferB.Load(int3(pixel, 0)).a * 255)) & 15u;
   s.hair = model == kHair;
-  // Hair's G-buffer holds its tangent: its hemisphere faces the camera.
-  float3 normal = s.hair ? to_camera / max(s.distance, 1e-3) : normalize(GBufferA.Load(int3(pixel, 0)).xyz * 2 - 1);
-  if (dot(normal, to_camera) < 0) normal = -normal;  // a back face seen (two-sided foliage): its viewer's side
+  // Hair's is the normal across its strand that faces the view, which the game samples its own ambient light about (it
+  // finds the strand again from it and the view; G-buffer D holds which way is out of the head: docs/recon.md, "Hair
+  // under our lights").
+  const float3 normal =
+      SeenNormal(normalize(GBufferA.Load(int3(pixel, 0)).xyz * 2 - 1), to_camera / max(s.distance, 1e-3));
   s.normal = normal;
   // The rays spread around the shading normal (normal maps), but start off the geometric surface and never go below
-  // it: a normal map tilts the hemisphere into the mesh (wicker, cobbles), whose own triangles would occlude it.
-  s.geometric = GeometricNormal(int2(pixel), device_z, s.surface, normal, to_camera);
+  // it: a normal map tilts the hemisphere into the mesh (wicker, cobbles), whose own triangles would occlude it. The
+  // depths of neighbouring strands lie on no surface: hair's normal serves for both.
+  s.geometric = s.hair ? normal : GeometricNormal(int2(pixel), device_z, s.surface, normal, to_camera);
   // Our BLASes hold the finest LOD, the game draws coarser ones far off: the start is lifted along the geometric
   // normal by the bias, and a hit nearer than it again is the surface itself.
   s.bias = normal_bias + normal_scale * s.distance;
@@ -201,11 +207,74 @@ uint Morton(uint2 p) {
 // chance: what averages the picture over a few pixels (the game's subsurface pass on skin, before Ray Reconstruction
 // sees it; Ray Reconstruction's own first frame after a camera cut) gets a far better mean than from each pixel's own
 // white noise, which such a blur turns into blotches.
-float3 RayDirectionNet(SurfaceRays s, uint2 pixel, uint frame, uint i, uint log2_n) {
-  const uint f = Hash(frame * 0xCB1AB31Fu ^ 0x51A7u);
+// NetPoint gives the net's point itself, in 0.32 fixed point, for what is no direction (a lamp's disc, the sun's): each
+// `stream` a net of its own.
+static const uint kNetAmbient = 0u, kNetAo = 1u, kNetContact = 2u, kNetSun = 0x10u;
+static const uint kNetLamps = 0x11u;  // (kNetLamps + the lamp)
+uint2 NetPoint(uint2 pixel, uint frame, uint stream, uint i, uint log2_n) {
+  const uint f = Hash(frame * 0xCB1AB31Fu ^ (0x51A7u + stream * 0x9E37u));
   const uint order = (Morton(pixel + uint2(f & 0x1FFFu, f >> 19)) << log2_n) | i;
   const uint index = OwenScramble(order, Hash(f ^ 0x9E3779B9u));
-  const uint2 q = uint2(OwenScramble(reversebits(index), Hash(f ^ 0x7F4A7C15u)),
-                        OwenScramble(SobolSecond(index), Hash(f ^ 0x94D049BBu)));
-  return RayDirectionOf(s, float2(q >> 8) * (1.0 / 16777216.0));
+  return uint2(OwenScramble(reversebits(index), Hash(f ^ 0x7F4A7C15u)),
+               OwenScramble(SobolSecond(index), Hash(f ^ 0x94D049BBu)));
+}
+
+float2 UnitPoint(uint2 q) { return float2(q >> 8) * (1.0 / 16777216.0); }
+
+// Whether a pixel is lit as a body: skin, eyes or hair by the game's shading model (IsBody), or what the game draws on
+// the skin as an ordinary surface: brows, lashes, stubble (body_marks.hlsl). A shader that has the scene fit's buffer,
+// where those are marked, says so before its include: #define FF7RT_BODY_MARKS Fit. The others' (tests) find none.
+bool BodyPixel(int2 pixel, uint model) {
+  if (IsBody(model)) return true;
+#ifdef FF7RT_BODY_MARKS
+  if (model != kGameDefaultLit) return false;
+  const uint2 at = uint2(pixel - int2(ViewRows[FF7RT_ROW_RECT_MIN].xy));
+  const uint row = FF7RT_BODY_MARKS_ROW(uint(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].x));
+  return ((FF7RT_BODY_MARKS.Load((FF7RT_BODY_MARKS_AT + at.y * row + (at.x >> 5)) * 4) >> (at.x & 31u)) & 1u) != 0;
+#else
+  return false;
+#endif
+}
+
+float3 RayDirectionNet(SurfaceRays s, uint2 pixel, uint frame, uint i, uint log2_n) {
+  return RayDirectionOf(s, UnitPoint(NetPoint(pixel, frame, kNetAmbient, i, log2_n)));
+}
+
+// A pixel's rays in the light passes (ao.hlsl, sun_shadow.hlsl, local_shadow.hlsl), by bits 8-12 of a word of their
+// constants (screen_pass.cpp, BodyBits). What the game's subsurface pass blurs before Ray Reconstruction sees it
+// (FineDiffuse) takes them from a net over the pixels, so that the blur finds their mean: of white noise it makes
+// patches as wide as itself, which look like bruises on a face (docs/recon.md, "Bruises after a cut"). Bits 8-9: log2 of
+// how many times the other pixels' rays it takes, for the first frames after a camera cut; bit 10: white noise as the
+// others' (tests).
+//
+// Nothing blurs hair and brows, which are a pixel or two wide: a lamp's wide disc with something before a tenth of it
+// leaves every tenth of their pixels black, and Ray Reconstruction makes patches of those. They take two rays at least
+// (BodyRaysLog2, bits 11-12), to opposite points: where a straight edge hides less than half of a disc, one of the two
+// sees it, and no pixel is black. An eye's highlight is a few pixels of the lamp itself, which one ray in the lashes or
+// the fringe switches on and off: eight, for there are few such pixels.
+//
+// Skin's shine is not blurred either, and at a light's soft edge one ray leaves it in shreds, which the motion blur
+// draws out into lines: four.
+struct PassRays {
+  uint log2_n;  // 2^log2_n of them
+  bool net;
+  bool body;    // BodyPixel: hair in their way lets its share past
+};
+
+// log2 of the rays to a lamp, at least. `pairs`: 0 one for all, 1 more for eyes, hair and what is drawn on the skin, 2
+// for the skin too (the toggle hair_pairs; the light passes give skin its four by bits 8-9).
+uint BodyRaysLog2(uint model, bool body, uint pairs) {
+  if (!body || pairs == 0) return 0;
+  if (model == kGameEye) return 3u;
+  return FineDiffuse(model) ? (pairs > 1u ? 2u : 0u) : 1u;
+}
+
+PassRays PassRaysOf(int2 pixel, uint model, uint log2_rays, uint bits) {
+  PassRays r;
+  r.body = BodyPixel(pixel, model);
+  r.net = FineDiffuse(model) && (bits & 0x400u) == 0;
+  r.log2_n = log2_rays + (r.net ? (bits >> 8) & 3u : 0u);
+  const uint least = BodyRaysLog2(model, r.body, (bits >> 11) & 3u);
+  r.log2_n = max(r.log2_n, r.net ? least : min(least, 1u));  // (white noise has a second ray, the first's mirrored)
+  return r;
 }

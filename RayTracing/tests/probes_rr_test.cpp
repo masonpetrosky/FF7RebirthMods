@@ -162,11 +162,6 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
   const uint32_t lamp_copies = ctx.lamp_copies;
   const bool gather = ctx.gather;
   const int gather_hits = ctx.gather_hits;
-  const uint32_t floor_frames = ctx.floor_frames;
-  const uint32_t floor_reach = ctx.floor_reach;
-  const uint32_t floor_character_rays = ctx.floor_character_rays;
-  const uint32_t floor_details = ctx.floor_details;
-  const uint32_t floor_first_dynamic = ctx.floor_first_dynamic;
   const uint32_t contact_frames = ctx.contact_frames;
   const uint32_t pixel_frames = ctx.pixel_frames;
   const uint32_t pixel_hits = ctx.pixel_hits;
@@ -254,11 +249,6 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
   (void)lamp_copies;
   (void)gather;
   (void)gather_hits;
-  (void)floor_frames;
-  (void)floor_reach;
-  (void)floor_character_rays;
-  (void)floor_details;
-  (void)floor_first_dynamic;
   (void)contact_frames;
   (void)pixel_frames;
   (void)pixel_hits;
@@ -929,7 +919,7 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
           .write(reinterpret_cast<const char*>(people.data()), static_cast<std::streamsize>(people.size()));
     }
     // The installed settings (the add-on's defaults; docs/state.md): one traced hit with the bounce cache, the
-    // characters' 3 rays to 100 cm with two hits and the props as the environment, the floor, and DetailBits(true)
+    // characters' 3 rays to 100 cm with two hits and the props as the environment, and DetailBits(true)
     // (src/addon_passes.cpp): both passes' contact, the characters' far field's 12 lookups, 2 detail rays, 0.95.
     constexpr uint32_t kDetails = (3u << 26) | (3u << 22) | (2u << 2) | (242u << 8);
     ff7rt::reflections::Settings reflect = ff7rt::reflections::RrForm(ff7rt::reflections::Settings{});
@@ -1041,14 +1031,13 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
                                              f == 0 || (ctx.rr_cut_cache && f >= kWarm && f - kWarm == ctx.rr_cut_at));
             if (ctx.pt_frames) {
               const bool recorded = ff7rt::probes::RecordPathIndirect(
-                  list, pixel_in, 1, ff7rt::reflections::Buffer()->GetGPUVirtualAddress(), !ctx.rr_no_floor, true,
-                  !emissive_bin.empty(), 0, true, 2, ctx.pt_test_bits, since_cut);
+                  list, pixel_in, 1, ff7rt::reflections::Buffer()->GetGPUVirtualAddress(), true, !emissive_bin.empty(),
+                  0, true, 2, ctx.pt_test_bits, since_cut);
               if (recorded && ctx.rr_glow_learning && ctx.glow_learning != nullptr)
                 ctx.glow_learning->After(list, pixel_in.frame);
             } else {
-              ff7rt::probes::RecordPixelLight(list, pixel_in, 1, 1, 0, 3, 3, true, kDetails, nullptr, nullptr, 2, true);
+              ff7rt::probes::RecordPixelLight(list, pixel_in, 1, 1, 0, 3, 3, kDetails, nullptr, nullptr, 2, true);
             }
-            ff7rt::probes::RecordFloor(list, pixel_in, f == 0);
             ff7rt::probes::RecordEnd(list);
           })) {
         std::printf("SampleGI and our pixel light: %s\n", error.c_str());
@@ -1648,17 +1637,6 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
                 width, height, n_valid, 100.0 * n_char / std::max<size_t>(1, n_valid),
                 100.0 * n_r04 / std::max<size_t>(1, n_valid), 100.0 * n_r06 / std::max<size_t>(1, n_valid),
                 100.0 * n_r08 / std::max<size_t>(1, n_valid), 100.0 * n_r10 / std::max<size_t>(1, n_valid));
-    // Warm up floor buffer once so floor cells exist.
-    {
-      ff7rt::gi::LightInputs gi = game_in;
-      gi.frame = 50000;
-      sample.Run(sample.shader(), nullptr, &error, [&](ID3D12GraphicsCommandList* list) {
-        ff7rt::probes::RecordBegin(list);
-        ff7rt::probes::RecordPixelLight(list, gi, 1, 2, 0, 4, 3, true, 1u | (242u << 8));
-        ff7rt::probes::RecordFloor(list, gi, true);
-        ff7rt::probes::RecordEnd(list);
-      });
-    }
     ID3D12QueryHeap* queries = nullptr;
     const D3D12_QUERY_HEAP_DESC qd = {D3D12_QUERY_HEAP_TYPE_TIMESTAMP, 64, 0};
     gpu.device->CreateQueryHeap(&qd, IID_PPV_ARGS(&queries));
@@ -1668,12 +1646,11 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
 
     // 1. PixelLight ablations (exact game PSO via sample.Run, interleaved across 6 rounds, round 0 warm-up). The first
     // case is the game's own (src/addon.cpp's defaults and DetailBits: two hits, the characters' 3 rays within 100 cm
-    // with the far field's 12 lookups and 24 open tests, the contact on both, no detail pixels, the floor); the
-    // environment's pass (PixelLight), the characters' (PixelLightExtra) and the floor's update timed apart.
+    // with the far field's 12 lookups and 24 open tests, the contact on both, no detail pixels); the environment's
+    // pass (PixelLight) and the characters' (PixelLightExtra) timed apart.
     struct PlCase {
       const char* name;
       uint32_t hits, char_rays, reach;
-      bool floor;
       // bit0 detail, bits2-5 detail rays, bits8-15 normal_cos*255, bits16-21 diag_skip (1 no sun, 2 no lamps, 8 no
       // cascades), bits22-25 far lookups/4, bit26 the environment's contact, bit27 the characters', bits28-31 open
       // tests/4 (0: twice the lookups)
@@ -1684,39 +1661,39 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
     };
     const uint32_t kGame = (3u << 26) | (3u << 22) | (2u << 2) | (242u << 8);
     const PlCase pl_cases[] = {
-        {"pl_game", 2, 3, 3, true, kGame},
-        {"pl_game_cache", 2, 3, 3, true, kGame, true},
-        {"pl_game_cache_1h", 1, 3, 3, true, kGame, true},
-        {"pl_game_cache_1h_c2", 1, 3, 3, true, kGame, true, 2},
+        {"pl_game", 2, 3, 3, kGame},
+        {"pl_game_cache", 2, 3, 3, kGame, true},
+        {"pl_game_cache_1h", 1, 3, 3, kGame, true},
+        {"pl_game_cache_1h_c2", 1, 3, 3, kGame, true, 2},
         // The characters' pass in parts (build 53's form; "The characters' pass", docs/plan.md): its 24 tests to 12,
         // its 12 far lookups to 4 (24 tests still), its 3 traced closed directions to 1, their hits' lamps off, the
         // contact off, the far field off (the plain branch: 3 rays to the reach); and build 54's, the characters alone
         // in it.
-        {"pl_c_t12", 1, 3, 3, true, kGame | (3u << 28), true, 2},
-        {"pl_c_f4_t24", 1, 3, 3, true, (kGame & ~(15u << 22)) | (1u << 22) | (6u << 28), true, 2},
-        {"pl_c_f4_t8", 1, 3, 3, true, (kGame & ~(15u << 22)) | (1u << 22), true, 2},
-        {"pl_c_r1", 1, 1, 3, true, kGame, true, 2},
-        {"pl_c_nolamps", 1, 3, 3, true, kGame | (2u << 16), true, 2},
-        {"pl_c_contact0", 1, 3, 3, true, kGame & ~(1u << 27), true, 2},
-        {"pl_c_nofar", 1, 3, 3, true, kGame | (8u << 16), true, 2},
-        {"pl_c_chars", 1, 3, 3, true, kGame, true, 2, true},  // the characters alone in their pass
-        {"pl_game_nosun", 2, 3, 3, true, kGame | (1u << 16)},
-        {"pl_game_nolamps", 2, 3, 3, true, kGame | (2u << 16)},
-        {"pl_game_nocasc", 2, 3, 3, true, kGame | (8u << 16)},
-        {"pl_game_rays", 2, 3, 3, true, kGame | (11u << 16)},
-        {"pl_game_1h", 1, 3, 3, true, kGame},
-        {"pl_game_1h_rays", 1, 3, 3, true, kGame | (11u << 16)},
-        {"pl_env_contact0", 2, 3, 3, true, kGame & ~(1u << 26)},
-        {"pl_chr_contact0", 2, 3, 3, true, kGame & ~(1u << 27)},
-        {"pl_open12", 2, 3, 3, true, kGame | (3u << 28)},
-        {"pl_far8_open16", 2, 3, 3, true, (kGame & ~(15u << 22)) | (2u << 22) | (4u << 28)},
-        {"pl_chr_rays2", 2, 2, 3, true, kGame},
-        {"pl_no_chr_pass", 2, 0, 0, true, kGame & ~(15u << 22)},
-        {"pl_plain_2h", 2, 0, 0, false, 0},
-        {"pl_plain_1h", 1, 0, 0, false, 0},
+        {"pl_c_t12", 1, 3, 3, kGame | (3u << 28), true, 2},
+        {"pl_c_f4_t24", 1, 3, 3, (kGame & ~(15u << 22)) | (1u << 22) | (6u << 28), true, 2},
+        {"pl_c_f4_t8", 1, 3, 3, (kGame & ~(15u << 22)) | (1u << 22), true, 2},
+        {"pl_c_r1", 1, 1, 3, kGame, true, 2},
+        {"pl_c_nolamps", 1, 3, 3, kGame | (2u << 16), true, 2},
+        {"pl_c_contact0", 1, 3, 3, kGame & ~(1u << 27), true, 2},
+        {"pl_c_nofar", 1, 3, 3, kGame | (8u << 16), true, 2},
+        {"pl_c_chars", 1, 3, 3, kGame, true, 2, true},  // the characters alone in their pass
+        {"pl_game_nosun", 2, 3, 3, kGame | (1u << 16)},
+        {"pl_game_nolamps", 2, 3, 3, kGame | (2u << 16)},
+        {"pl_game_nocasc", 2, 3, 3, kGame | (8u << 16)},
+        {"pl_game_rays", 2, 3, 3, kGame | (11u << 16)},
+        {"pl_game_1h", 1, 3, 3, kGame},
+        {"pl_game_1h_rays", 1, 3, 3, kGame | (11u << 16)},
+        {"pl_env_contact0", 2, 3, 3, kGame & ~(1u << 26)},
+        {"pl_chr_contact0", 2, 3, 3, kGame & ~(1u << 27)},
+        {"pl_open12", 2, 3, 3, kGame | (3u << 28)},
+        {"pl_far8_open16", 2, 3, 3, (kGame & ~(15u << 22)) | (2u << 22) | (4u << 28)},
+        {"pl_chr_rays2", 2, 2, 3, kGame},
+        {"pl_no_chr_pass", 2, 0, 0, kGame & ~(15u << 22)},
+        {"pl_plain_2h", 2, 0, 0, 0},
+        {"pl_plain_1h", 1, 0, 0, 0},
     };
     constexpr size_t kPlN = sizeof(pl_cases) / sizeof(pl_cases[0]);
-    std::vector<double> pl_ms[kPlN], pl_env_ms[kPlN], pl_chr_ms[kPlN], pl_floor_ms[kPlN], pl_cache_ms[kPlN];
+    std::vector<double> pl_ms[kPlN], pl_env_ms[kPlN], pl_chr_ms[kPlN], pl_cache_ms[kPlN];
     struct Stamp {
       ID3D12GraphicsCommandList* list;
       ID3D12QueryHeap* queries;
@@ -1729,8 +1706,7 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
       sample.Run(sample.shader(), nullptr, &error, [&](ID3D12GraphicsCommandList* list) {
         ff7rt::probes::RecordBegin(list);
         ff7rt::probes::RecordBounceCache(list, gi);
-        ff7rt::probes::RecordPixelLight(list, gi, 1, 2, 0, 3, 3, true, kGame);
-        ff7rt::probes::RecordFloor(list, gi, false);
+        ff7rt::probes::RecordPixelLight(list, gi, 1, 2, 0, 3, 3, kGame);
         ff7rt::probes::RecordEnd(list);
       });
     }
@@ -1744,48 +1720,42 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
           ff7rt::probes::RecordBegin(list);
           list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0);
           if (c.cache) ff7rt::probes::RecordBounceCache(list, gi);
-          list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 4);
+          list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 3);
           list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 1);  // moved to the split by the callback, if any
           Stamp stamp = {list, queries};
           ff7rt::probes::RecordPixelLight(
-              list, gi, 1, c.hits, 0, c.char_rays, c.reach, c.floor, c.details,
+              list, gi, 1, c.hits, 0, c.char_rays, c.reach, c.details,
               [](void* p) {
                 auto* s = static_cast<Stamp*>(p);
                 s->list->EndQuery(s->queries, D3D12_QUERY_TYPE_TIMESTAMP, 1);
               },
               &stamp, c.extra_hits, c.characters_only);
           list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 2);
-          if (c.floor) ff7rt::probes::RecordFloor(list, gi, false);
-          list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 3);
           ff7rt::probes::RecordEnd(list);
-          list->ResolveQueryData(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0, 5, stamps, 0);
+          list->ResolveQueryData(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0, 4, stamps, 0);
         });
-        const std::vector<uint64_t> t = gpu.ReadArray<uint64_t>(stamps, 5);
+        const std::vector<uint64_t> t = gpu.ReadArray<uint64_t>(stamps, 4);
         const auto ms = [&](int a, int b) { return static_cast<double>(t[b] - t[a]) * 1000.0 / ticks; };
         if (round > 0) {
-          pl_ms[ci].push_back(ms(0, 3));
+          pl_ms[ci].push_back(ms(0, 2));
           // Without a split the stamp at 1 stays where it was written, before the pass: the whole pass is the
           // environment's.
-          const bool split = ms(4, 1) > 0.001;
-          pl_cache_ms[ci].push_back(ms(0, 4));
-          pl_env_ms[ci].push_back(split ? ms(4, 1) : ms(4, 2));
+          const bool split = ms(3, 1) > 0.001;
+          pl_cache_ms[ci].push_back(ms(0, 3));
+          pl_env_ms[ci].push_back(split ? ms(3, 1) : ms(3, 2));
           pl_chr_ms[ci].push_back(split ? ms(1, 2) : 0.0);
-          pl_floor_ms[ci].push_back(ms(2, 3));
         }
       }
     }
     const double pl_base = Percentile(pl_ms[0], 0.5);
     std::printf(
-        "\n--- PixelLight (1080p, median of 5 interleaved rounds; the environment's pass, the characters', the "
-        "floor's update) ---\n");
+        "\n--- PixelLight (1080p, median of 5 interleaved rounds; the environment's pass, the characters') ---\n");
     for (size_t ci = 0; ci < kPlN; ++ci) {
       const double m = Percentile(pl_ms[ci], 0.5);
-      std::printf(
-          "  %-16s : %6.3f ms  (%+6.3f ms, %5.1f%%)  cache %5.3f  env %6.3f  chr %6.3f  floor %5.3f  "
-          "[%.3f..%.3f]\n",
-          pl_cases[ci].name, m, m - pl_base, 100.0 * m / pl_base, Percentile(pl_cache_ms[ci], 0.5),
-          Percentile(pl_env_ms[ci], 0.5), Percentile(pl_chr_ms[ci], 0.5), Percentile(pl_floor_ms[ci], 0.5),
-          Percentile(pl_ms[ci], 0.0), Percentile(pl_ms[ci], 1.0));
+      std::printf("  %-16s : %6.3f ms  (%+6.3f ms, %5.1f%%)  cache %5.3f  env %6.3f  chr %6.3f  [%.3f..%.3f]\n",
+                  pl_cases[ci].name, m, m - pl_base, 100.0 * m / pl_base, Percentile(pl_cache_ms[ci], 0.5),
+                  Percentile(pl_env_ms[ci], 0.5), Percentile(pl_chr_ms[ci], 0.5), Percentile(pl_ms[ci], 0.0),
+                  Percentile(pl_ms[ci], 1.0));
     }
 
     // 2. Reflections ablations (interleaved across 6 rounds of 8 frames each).
@@ -1906,8 +1876,8 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
               list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, f * 3 + 0);
               ff7rt::probes::RecordBounceCache(list, gi);
               list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, f * 3 + 1);
-              ff7rt::probes::RecordPathIndirect(list, gi, 1, reflect_buffer->GetGPUVirtualAddress(), true, true, true,
-                                                0, true, 2, ctx.pt_test_bits);
+              ff7rt::probes::RecordPathIndirect(list, gi, 1, reflect_buffer->GetGPUVirtualAddress(), true, true, 0,
+                                                true, 2, ctx.pt_test_bits);
               list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, f * 3 + 2);
             }
             ff7rt::probes::RecordEnd(list);
@@ -1939,8 +1909,8 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
               gi.frame = 71000 + round * 16 + f;
               ff7rt::probes::RecordBounceCache(list, gi, f == 0);
               list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, f * 2 + 0);
-              ff7rt::probes::RecordPathIndirect(list, gi, 1, reflect_buffer->GetGPUVirtualAddress(), true, true, true,
-                                                0, true, 2, ctx.pt_test_bits);
+              ff7rt::probes::RecordPathIndirect(list, gi, 1, reflect_buffer->GetGPUVirtualAddress(), true, true, 0,
+                                                true, 2, ctx.pt_test_bits);
               list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, f * 2 + 1);
             }
             ff7rt::probes::RecordEnd(list);

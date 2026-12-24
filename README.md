@@ -10,7 +10,8 @@ Open **ReShade → Add-ons → FF7 Rebirth Mods** and pick one.
 - **Path tracing** samples direct light, diffuse bounce and glossy reflections together.
   Choose Performance or Quality for the whole renderer. Switching back restores your RT choices.
 
-Both keep the game's baked lighting as a guide to how bright a room should be.
+Where they bring bounced light the rays lead, and a third of the game's own light stays under them
+so that no corner turns black. **Bounced light** lifts rooms you find too dark.
 Uncheck the active mode for the game's lighting. **F2** lets you compare during play.
 
 Use **ReShade 6.9.1 with full add-on support** and select NVIDIA DLSS in the game's settings.

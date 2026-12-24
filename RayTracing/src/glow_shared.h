@@ -34,11 +34,11 @@
 //        mirrored too).
 // The tree's pairs of children start 64-byte aligned (FF7RT_GLOW_LIGHTS_AT is 32 past a multiple of 64 and the pairs
 // start at node 1).
-// What the pixel pass's glow samples met (R4, docs/plan.md: in its work buffer, floor.hlsli's kGlowSeenAt; copied
+// What the pixel pass's glow samples met (R4, docs/plan.md: in its work buffer, pixel_lists.hlsli's kGlowSeenAt; copied
 // into glow.cpp's readback ring, FF7RT_GLOW_SEEN_BYTES): a header {the frame's low 16 bits | 0x10000 (PixelBegin's
 // mark), the glow lights given, -, -}, then for each light by its index {the samples that picked it, those of them
-// whose direction met its box over the horizon, those that met it}, at the base pass's floor-fit stride (a sixteenth
-// of the pixels), in FF7RT_GLOW_SEEN_STRIPES copies, a pixel's by its place: copy s of light i's at
+// whose direction met its box over the horizon, those that met it}, at the pixels of a 4x4 stride (a sixteenth of
+// them), in FF7RT_GLOW_SEEN_STRIPES copies, a pixel's by its place: copy s of light i's at
 // 16 + (s * FF7RT_GLOW_MAX_LIGHTS + i) * 12 (session 111, by turns on 9367: one copy cost the glow pass 0.01-0.02 ms
 // more than four or sixteen, which cost alike; the add-on sums every copy of each given light it reads, a frame, so
 // four). A section glows from FF7RT_GLOW_MIN_NITS

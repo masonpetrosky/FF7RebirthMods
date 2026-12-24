@@ -11,6 +11,10 @@
 #include <cstdint>
 #include <string>
 
+namespace ff7rt::bake_grid {
+struct Inputs;
+}
+
 namespace ff7rt::gi {
 
 // What our pass writes into B.
@@ -43,13 +47,29 @@ constexpr uint32_t kLevelBins = 256;
 // Its high bit is a temporary marker. Never save a room estimate as LastSky.
 constexpr uint32_t kRoomLevel = 0x80000000u;
 constexpr uint32_t kHistogramWords = 7 * kLevelBins;
-constexpr uint64_t kLevelBytes = 32;
+constexpr uint64_t kLevelBytes = 56;  // (the bake's grid lies behind them in the same buffer: bake_grid.h)
 constexpr uint32_t kCalibrateEvery = 8;
 struct LevelSettings {
   float first_sky[3] = {4100.0f, 4600.0f, 6400.0f};
   float time_constant = 10.0f;
   uint32_t min_votes = 32;
   bool room_bake = false;  // initialize indoors and measure local brightness throughout the session
+  // The day comes into a place as far as that is open to it by the bake (bake_light.hlsli). The two shares of the light
+  // in the open, at and under which a place is shut off and from which on it is open, and how many times the bake's own
+  // level the daylight may be in one shut off (bake_grid::kDayMore). 0: there is no grid of the bake to tell it by, and
+  // the view is judged as one (gi.hlsl, OpenToDay), by the two smaller shares here: a room by day counts as open, for
+  // nothing would raise its day to the bake's level again.
+  float day_shut = 1e-4f, day_open = 1e-3f, day_cap = 0.0f;
+  float day_least = 0.0f;  // and how many times that level it is at the least (bake_grid::kDayLess)
+  bool forget = false;     // a load has led to another place: as at the start, nothing is known of its light
+  // How much of its sun the game takes off the characters and props marked for it in this shot, 0 to 1: a ray that
+  // meets one finds as much of it as the picture shows there (probes_common.hlsli, SunOnMoving).
+  float sun_taken = 0;
+  // And how much of it the region round the camera takes off all that lies within (bake_light.hlsli, SunWithin).
+  float sun_region = 0;
+  // How much of the bounced light that is shown is the artists', 0 to 1, and how much of that they leave on the
+  // surfaces marked for it in this shot (fill_light.hlsli).
+  float fill = 0, fill_dim = 1;
 };
 
 // Our persistent buffers (made by Initialize, in the COMMON state between our blocks): the sky's votes, the sky.
@@ -68,7 +88,8 @@ struct LightInputs {
   // game's motion vectors (GBufferVelocityTexture, stage 6's reflections at the composite: the SSR draw's; the probes'
   // root signature's t13 table, none in Light's).
   D3D12_GPU_DESCRIPTOR_HANDLE depth{}, gbuffer_a{}, gbuffer_b{}, b{}, velocity{};
-  D3D12_GPU_VIRTUAL_ADDRESS view = 0;  // the View constant buffer
+  D3D12_GPU_DESCRIPTOR_HANDLE gbuffer_d{};  // hair's way out of the head (path_indirect.hlsl; 0: not known)
+  D3D12_GPU_VIRTUAL_ADDRESS view = 0;       // the View constant buffer
   // Ours, in a shader-readable state: the scene and what its rays read, the sky.
   D3D12_GPU_VIRTUAL_ADDRESS tlas = 0, records = 0, uv_soup = 0, masks = 0, albedo_records = 0, albedo_tiles = 0,
                             section_albedo = 0, soup = 0, sky_level = 0;
@@ -149,12 +170,14 @@ ID3D12Resource* SamplesBuffer(uint64_t bytes);
 // What the add-on records at SampleGI's dispatch, right after the game's (`in` with the game's descriptors, the scene;
 // our buffers taken from Initialize's and SamplesBuffer), in parts the add-on times one by one, our buffers from
 // COMMON and back to it:
-//   RecordSky: the calibration (an eighth of its grid) and the level; sets in.sky_level and in.histogram;
+//   RecordSky: the calibration (an eighth of its grid) and the level, and with `grid` the bake's grid behind it
+//       (bake_grid.hpp); sets in.sky_level and in.histogram;
 //   RecordRays: with `reuse` Trace into our records (sets in.samples and in.samples_pitch; false without them),
 //       else our first light into B (Light);
 //   RecordReuse after it, with `reuse`;
 //   RecordEnd: the sky into the log's readback ring, our buffers back to COMMON.
-void RecordSky(ID3D12GraphicsCommandList* list, LightInputs& in, const LevelSettings& settings);
+void RecordSky(ID3D12GraphicsCommandList* list, LightInputs& in, const LevelSettings& settings,
+               const bake_grid::Inputs* grid = nullptr);
 bool RecordRays(ID3D12GraphicsCommandList* list, LightInputs& in, bool reuse);
 void RecordEnd(ID3D12GraphicsCommandList* list, const LightInputs& in);
 // All of them in order (the tests').
@@ -162,8 +185,9 @@ void RecordAtSampleGi(ID3D12GraphicsCommandList* list, LightInputs in, const Lev
 
 // The sky as RecordAtSampleGi's block left it some blocks ago (its end copies the sky into a readback ring; the oldest
 // slot is read, done on the GPU by then): its colour (nits) and updates. False before the ring has gone round once.
-// When available guidance receives the local 80th percentile of indirect light in
-// nits, the indirect sun multiplier, and the escape sky multiplier.
-bool ReadSky(float rgb[3], uint32_t* updates, bool* room = nullptr, float* guidance = nullptr);
+// `guidance` receives the local 80th percentile of the game's bounced light (nits), what the view as a whole leaves of
+// the sun and the sky at a hit (1 with the bake's grid) and the light of a white surface in the open (nits); `ahead`
+// the game's bake along the camera's view (bake_grid.h, kGridAhead).
+bool ReadSky(float rgb[3], uint32_t* updates, bool* room = nullptr, float* guidance = nullptr, float* ahead = nullptr);
 
 }  // namespace ff7rt::gi

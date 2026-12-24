@@ -1,9 +1,9 @@
 # FF7 Rebirth ray tracing and path tracing
 
 The [Combined 0.3.0 candidate](../Combined) traces the scene the game streams in.
-The game's own baked indirect light sets the room's brightness and colour. The renderer
-uses light from the sky, surfaces and existing lamps to add detail, including light
-bouncing off objects just outside the camera's view.
+Bounced light comes from the sky, the surfaces and the game's own lamps and glowing things,
+also from those just outside the camera's view. A third of the light the game's artists baked
+in stays under it, so that rooms they lit by hand don't turn black.
 
 Open **ReShade → Add-ons → FF7 Rebirth Mods → Ray Tracing and Path Tracing**.
 Enable **Ray tracing** to switch global illumination, reflections, shadows and ambient

@@ -13,6 +13,8 @@
 #include <cstdint>
 #include <string>
 
+#include "body_marks.h"
+
 namespace ff7rt::scene_fit {
 
 constexpr uint32_t kGridX = 64, kGridY = 36;  // the points judged (scene_fit.hlsl)
@@ -28,6 +30,12 @@ constexpr uint32_t kNoName = 0xFFFFFFFFu;
 // judgements with more than its nearer limit of them (the camera inside a mesh).
 constexpr uint32_t kThroughAt = kPrevVerdictAt + 1, kThroughSumAt = kThroughAt + 1, kInsideAt = kThroughSumAt + 1;
 static_assert(kInsideAt < kMetAt, "a name a row of the grid, the previous verdict and the culled faces' counts");
+static_assert(kWords <= FF7RT_BODY_MARKS_AT, "the body marks begin behind the verdict's words");
+// The buffer whole, with the body marks (RecordMarks) of a view of `width` x `height`; ours holds those of 8K.
+constexpr uint64_t BufferBytes(uint32_t width, uint32_t height) {
+  return (FF7RT_BODY_MARKS_AT + uint64_t{FF7RT_BODY_MARKS_ROW(width)} * height) * 4;
+}
+constexpr uint32_t kMostWidth = 7680, kMostHeight = 4320;
 
 // What the pass reads.
 struct Inputs {
@@ -52,6 +60,16 @@ ID3D12Resource* Buffer();
 // verdict into the predicate (below). The buffer starts the list in COMMON (buffers decay to it) and is left in
 // UNORDERED_ACCESS, where our passes read it.
 void Record(ID3D12GraphicsCommandList* list, const Inputs& in);
+
+// Marks the view's pixels that are a character's though the game shades them as ordinary surfaces (body_marks.hlsl) in
+// the same buffer, for the passes that light the view after it. The buffer is in UNORDERED_ACCESS or COMMON and is left
+// in UNORDERED_ACCESS, its writes done. Nothing recorded for a view past the most we hold.
+struct MarkInputs {
+  D3D12_GPU_DESCRIPTOR_HANDLE depth = {}, gbuffer_b = {};  // descriptors in the bound heap
+  D3D12_GPU_VIRTUAL_ADDRESS view = 0;                      // the game's View of the frame
+  uint32_t width = 0, height = 0;                          // its rect
+};
+void RecordMarks(ID3D12GraphicsCommandList* list, const MarkInputs& in);
 
 // The verdict as a D3D12 predicate (docs/plan.md, "The game's passes ours replace, as the default"): each judgement
 // copies its verdict into a buffer of 8 bytes (0: fits). Between BeginPredicate and EndPredicate (never in a render

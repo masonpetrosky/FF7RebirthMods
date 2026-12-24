@@ -11,6 +11,9 @@ import subprocess
 import time
 from pathlib import Path
 
+import shared_python  # noqa: F401
+
+# isort: split
 import cabin_motion as motion
 import check_place
 import game
@@ -38,7 +41,6 @@ def shader(source, cases, rotation):
     code = [
         "const uint2 square = id * uint2(3840, 2160) / (rect_size * 64u);",
         f"const uint trial = ((square.x & 1u) | ((square.y & 1u) << 1)) ^ {rotation}u;",
-        # The same material must weight the diffuse light and the skin reflection correction.
         ANCHOR.removeprefix("const "),
     ]
     for i, expr in enumerate(cases.values(), 1):

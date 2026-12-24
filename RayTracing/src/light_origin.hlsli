@@ -16,6 +16,8 @@ float3 TranslateLight(float3 position, float3 pre) {
 // to increase with distance (a wall on the ship is 54 m from the view).
 // With the default controls, use 1 mm plus 0.5 mm per metre along the
 // normal, and 1 mm toward the light. Hair keeps its separate transmission bias.
+// The sun's rays start here too from skin and eyes, which our scene has as the game draws them:
+// from 2 cm out, a nose, a lid or a lock of hair casts nothing on the face it touches.
 float3 LampShadowOrigin(float3 surface, float3 normal, float side, float3 l, float distance,
                         float normal_bias, float normal_scale, float light_bias) {
   const float lift = 0.05 * normal_bias + 0.25 * normal_scale * distance;

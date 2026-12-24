@@ -49,7 +49,9 @@
 //     the most important first within kMaxGiven less kRoomForGoing; on a walk past them none switches or goes cut,
 //     and a camera cut ends the room's fades; glow::Shows on a sphere, a slab and a one-sided sheet against their
 //     projected areas; the glow lights' tree (glow::BuildTree, TreeChecks).
-// lamps_test <dxcompiler folder> <captures folder>. Exit code 0 when all of it holds.
+// The draws and the grid on a whole capture's lamps need its dump; without one they are named as not checked, and the
+// rest runs on Kalm's numbers (KalmLamps). lamps_test <dxcompiler folder> <captures folder>. Exit code 0 when all of
+// what was checked holds.
 // SPDX-License-Identifier: MIT
 
 #include "lamps.hpp"
@@ -105,6 +107,46 @@ void Turned(const float clip[16], const float camera[3], float degrees, float ou
       for (int k = 0; k < 4; ++k) v += r[i][k] * clip[k * 4 + j];
       out[i * 4 + j] = static_cast<float>(v);
     }
+}
+
+// Kalm's square at noon (capture 8775) as RenderDoc read it: the seven lamps the game drew and its view. The list's
+// rules and the grid are checked on these numbers wherever the captures themselves are (their dumps were lost on
+// 2026-12-14, and every check below them went unrun until the 24th).
+constexpr float kKalmLamps[7][13] = {
+    // position, inverse radius; colour; direction; spot angles x y; source radius
+    {65241.5039f, -109397.672f, 13431.6299f, 0.00124999997f, 1279478.38f, 892753.875f, 498935.031f, -0.707107186f,
+     0.707106411f, 0, -2, 1, 25},
+    {63864.5391f, -106971.109f, 12133.9385f, 0.00124999997f, 1469566.62f, 848190.438f, 328207.875f, -1, 0, 0, -2, 1,
+     10},
+    {62502.5391f, -106680.109f, 12199.9385f, 0.00166666671f, 2939133.25f, 1696380.88f, 656415.75f, -1, 0, 0, -2, 1, 10},
+    {62348.8086f, -104978.219f, 12142.1553f, 0.00166666671f, 1469566.62f, 848190.438f, 328207.875f, -1, 0, 0, -2, 1,
+     10},
+    {63632.5469f, -105127.539f, 11036.1611f, 0.00166666671f, 692880.312f, 434198.344f, 198432.656f, -0.719593167f,
+     -0.6943959f, 0, -2, 1, 10},
+    {63200.2734f, -105754.117f, 12399.8721f, 0.00111111114f, 8736822, 6096103.5f, 3406940.5f, 0.00259895995f,
+     0.129549012f, 0.991569698f, 0.707106769f, 3.86370325f, 25},
+    {63284.5195f, -104712.148f, 11843.6045f, 0.00100000005f, 8713437, 3888239.75f, 799657.812f, -0.568518937f,
+     -0.391079396f, -0.723770022f, 0.499999851f, 3.75876927f, 25},
+};
+constexpr float kKalmClip[16] = {1.72448f,      -0.0503284f, 0, -0.0917986f, -0.161762f, -0.537386f, 0,  -0.980187f,
+                                 -4.57071e-05f, 3.03153f,    0, -0.175515f,  0,          0,          10, 0};
+constexpr float kKalmCamera[3] = {62971.4f, -104469, 12004};
+
+std::vector<ff7rt::lamps::Lamp> KalmLamps() {
+  std::vector<ff7rt::lamps::Lamp> lamps;
+  for (const auto& v : kKalmLamps) {
+    ff7rt::lamps::GameUniforms u = {};
+    memcpy(u.position, v, 12);
+    u.inv_radius = v[3];
+    memcpy(u.color, v + 4, 12);
+    memcpy(u.direction, v + 7, 12);
+    u.spot_angles[0] = v[10];
+    u.spot_angles[1] = v[11];
+    u.source_radius = v[12];
+    ff7rt::lamps::Lamp lamp = {};
+    if (ff7rt::lamps::FromUniforms(u, &lamp)) lamps.push_back(lamp);
+  }
+  return lamps;
 }
 
 // Stage 7 item 6: the glowing props' kept list and glow::Lights (the header's list).
@@ -688,6 +730,27 @@ int main(int argc, char** argv) {
     const auto next = slots.Take(l, 2);
     Check((next & (FF7RT_PATTERN_SLOTS - 1)) == 1 && next != (first | 1), "stale lamp can read the new occupant");
   }
+  // The nearest of twenty lamps, drawn far to near, four at a time (NearestPick): the first drawn in a frame that knows
+  // no other, the nearest from the next on. So after frames without a lamp, after a lamp of a frame gone by and after
+  // one of no known frame; anew after a cut and after a long while.
+  {
+    ff7rt::lamps::NearestPick pick;
+    const auto taken = [&](uint32_t frame, bool cut) {
+      std::string lamps;
+      for (int i = 19; i >= 0; --i)
+        if (pick.Take(frame, cut, 100.0f * static_cast<float>(i), 0.01f, 4, 8)) lamps += static_cast<char>('a' + i);
+      return lamps;
+    };
+    const std::string first = "tsrqpo", nearest = "dcba";  // (two more than the count where no bound is known)
+    Check(taken(5000, false) == first, "the pick's first frame does not take the first lamps drawn");
+    Check(taken(5001, false) == nearest && taken(5002, false) == nearest, "the pick does not take the nearest lamps");
+    Check(taken(5005, false) == nearest, "the pick starts anew after two frames without a lamp");
+    pick.Take(5004, false, 1e6f, 0.01f, 4, 8);
+    pick.Take(0xFFFFFFFFu, false, 1e6f, 0.01f, 4, 8);
+    Check(taken(5006, false) == nearest, "a lamp of another frame ends this one's pick");
+    Check(taken(5007, true) == first && taken(5008, false) == nearest, "the pick at a camera cut");
+    Check(taken(5020, false) == first, "the pick after a long while");
+  }
   // The two spot types in the cabin use the same cone and differ in the game's shadow bit.
   {
     ff7rt::lamps::GameUniforms u{};
@@ -702,7 +765,7 @@ int main(int argc, char** argv) {
     Check(ff7rt::lamps::FromUniforms(u, &lamp) && lamp.extra == 0, "small fixture marked for fill");
     u.source_radius = 40;
     u.context_bits = 0xB3100;
-    Check(ff7rt::lamps::FromUniforms(u, &lamp) && lamp.extra == 0, "shadowed spot marked for fill");
+    Check(ff7rt::lamps::FromUniforms(u, &lamp) && lamp.extra == -1, "shadowed spot marked for fill");
     u.context_bits = 0x82900;
     u.spot_angles[0] = -2;
     Check(ff7rt::lamps::FromUniforms(u, &lamp) && lamp.extra == 0, "point lamp marked for fill");
@@ -735,6 +798,19 @@ int main(int argc, char** argv) {
     }
   }
   std::vector<ff7rt::lamps::Lamp> kalm_lamps;
+  // Whether a capture's light draws are on the disk (their bytes: the readings beside them outlived them).
+  const auto dumped = [&](const Frame& fixture) {
+    std::error_code none;
+    for (const auto& entry : std::filesystem::directory_iterator(captures / fixture.folder, none))
+      if (entry.path().filename().string().rfind("uniforms_e", 0) == 0) return true;
+    return false;
+  };
+  if (!replay) {
+    const auto lost = std::remove_if(frames.begin(), frames.end(), [&](const Frame& f) { return !dumped(f); });
+    for (auto it = lost; it != frames.end(); ++it)
+      std::printf("not checked: the light draws of %s (its dump is not on this disk)\n", it->folder.c_str());
+    frames.erase(lost, frames.end());
+  }
   for (const auto& fixture : frames) {
     if (fixture.radial.empty()) continue;
     const auto& radial = fixture.radial;
@@ -808,15 +884,21 @@ int main(int argc, char** argv) {
   // The list tests deliberately exercise a known number of transitions. The grid
   // and shader checks still cover every lamp in each capture.
   if (replay && kalm_lamps.size() >= 7) kalm_lamps.resize(7);
-  const std::vector<char> view = Read(view_file);
-  if (view.size() < FF7RT_VIEW_STATE_FRAME_INDEX || kalm_lamps.size() != 7) {
-    std::printf("FAILED: Kalm's View or lamps missing\n");
-    return 1;
+  float clip[16], pre[3], translated_camera[3] = {}, camera[3];
+  if (replay) {
+    const std::vector<char> view = Read(view_file);
+    if (view.size() < FF7RT_VIEW_STATE_FRAME_INDEX || kalm_lamps.size() != 7) {
+      std::printf("FAILED: the capture's View or lamps missing\n");
+      return 1;
+    }
+    memcpy(clip, view.data(), sizeof(clip));  // View_TranslatedWorldToClip, +0
+    memcpy(pre, view.data() + FF7RT_VIEW_PRE_VIEW_TRANSLATION, 12);
+    memcpy(translated_camera, view.data() + FF7RT_VIEW_TRANSLATED_WORLD_CAMERA_ORIGIN, 12);
+  } else {
+    kalm_lamps = KalmLamps();
+    memcpy(clip, kKalmClip, sizeof(clip));
+    for (int a = 0; a < 3; ++a) pre[a] = -kKalmCamera[a];
   }
-  float clip[16], pre[3], translated_camera[3], camera[3];
-  memcpy(clip, view.data(), sizeof(clip));  // View_TranslatedWorldToClip, +0
-  memcpy(pre, view.data() + FF7RT_VIEW_PRE_VIEW_TRANSLATION, 12);
-  memcpy(translated_camera, view.data() + FF7RT_VIEW_TRANSLATED_WORLD_CAMERA_ORIGIN, 12);
   for (int a = 0; a < 3; ++a) camera[a] = translated_camera[a] - pre[a];
   const auto in_view = [&](const float m[16], const ff7rt::lamps::Lamp& l) {
     float c[3], r = 0;
@@ -906,7 +988,7 @@ int main(int argc, char** argv) {
   // Lamps build 4's marks.
   const auto marked_count = [](const std::vector<ff7rt::lamps::Lamp>& v) {
     uint32_t n = 0;
-    for (const auto& l : v) n += l.marked != 0;
+    for (const auto& l : v) n += (l.marked & FF7RT_LAMP_MARKED) != 0;
     return n;
   };
   const auto coloured = [](const ff7rt::lamps::Lamp& l) { return l.color[0] > 0 || l.color[1] > 0 || l.color[2] > 0; };
@@ -927,7 +1009,8 @@ int main(int argc, char** argv) {
   list.Update(drawn, clip, pre, camera, 0.0, settings);  // dropped on the second miss
   const std::vector<ff7rt::lamps::Lamp> given_gone = list.given();
   const bool gone_given = given_gone.size() == 7 && list.lamps().size() == 6 && !coloured(given_gone.back()) &&
-                          given_gone.back().marked != 0 && ff7rt::lamps::SameLight(given_gone.back(), kalm_lamps[0]);
+                          (given_gone.back().marked & FF7RT_LAMP_MARKED) != 0 &&
+                          ff7rt::lamps::SameLight(given_gone.back(), kalm_lamps[0]);
   for (uint32_t i = 1; i < settings.mark_updates; ++i) list.Update(drawn, clip, pre, camera, 0.0, settings);
   const size_t given_last = list.given().size();
   list.Update(drawn, clip, pre, camera, 0.0, settings);
@@ -946,7 +1029,7 @@ int main(int argc, char** argv) {
   for (const auto& l : list.given())
     if (ff7rt::lamps::SameLight(l, kalm_lamps[0])) {
       ++copies;
-      back_marked = l.marked != 0;
+      back_marked = (l.marked & FF7RT_LAMP_MARKED) != 0;
       back_coloured = coloured(l);
     }
   std::printf("a lamp gone and drawn again: given %u time(s), %s, %s\n", copies,
@@ -1001,7 +1084,7 @@ int main(int argc, char** argv) {
       if (ff7rt::lamps::SameLight(l, want)) {
         ++n;
         *is_coloured = coloured(l);
-        *is_marked = l.marked != 0;
+        *is_marked = (l.marked & FF7RT_LAMP_MARKED) != 0;
       }
     return n;
   };
@@ -1039,7 +1122,7 @@ int main(int argc, char** argv) {
         ++n;
         for (int c = 0; c < 3; ++c)
           if (want.color[c] > 0) share = std::max(share, l.color[c] / want.color[c]);
-        if (given_marked) *given_marked = l.marked != 0;
+        if (given_marked) *given_marked = (l.marked & FF7RT_LAMP_MARKED) != 0;
       }
     if (given_copies) *given_copies = n;
     return share;
@@ -1067,7 +1150,8 @@ int main(int argc, char** argv) {
       "%.4f an update later; never down: %s, no step past %.4f: %s\n",
       first_share, first_fading_in, at_fade, fading.fade_seconds, past_fade, rose_only ? "yes" : "NO", most_change,
       rose_gently ? "yes" : "NO");
-  Check(first_share == 0 && first_fading_in == 7 && std::fabs(at_fade - 1) < 1e-3f && past_fade == 1 &&
+  // (Nothing but for what the direct light needs to divide by: lamp_marks.h.)
+  Check(first_share < 1e-4f && first_fading_in == 7 && std::fabs(at_fade - 1) < 1e-3f && past_fade == 1 &&
             list.stats().fading_in == 0 && rose_only && rose_gently,
         "a new lamp's light does not come in from nothing to the game's over fade_seconds");
   // One dropped in view: given with its colour falling to 0 over fade_seconds, then gone (no colour, marked) for
@@ -1428,6 +1512,140 @@ int main(int argc, char** argv) {
   Check(no_cut.a < 0.01f && no_cut.b < 1 && no_cut.c > 0 && no_cut.fading_in == 2 && no_cut.fading_out == 1,
         "without a cut a lamp that comes on in view, one coming in and one going do not keep their fades");
 
+  // What path tracing's direct light goes by (lamp_marks.h): the lamps the game drew this update at its own brightness,
+  // whatever fade their bounced light is in; which of them were there just so the update before; where each was in the
+  // last list. 2026-12-24.
+  {
+    using namespace ff7rt::lamps;
+    // Lamps before the camera, across the view, all surely in it.
+    const float ahead[3] = {clip[3], clip[7], clip[11]};
+    const float far_enough = 1500 / std::sqrt(ahead[0] * ahead[0] + ahead[1] * ahead[1] + ahead[2] * ahead[2]);
+    const auto lamp_at = [&](float across, float source) {
+      Lamp l = {};
+      for (int a = 0; a < 3; ++a) l.position[a] = camera[a] + ahead[a] * far_enough;
+      l.position[0] += across * clip[7] * far_enough / 1500;
+      l.position[1] -= across * clip[3] * far_enough / 1500;
+      l.inv_radius = 1.0f / 300;
+      l.color[0] = l.color[1] = l.color[2] = 5000;
+      l.source_radius = source;
+      l.spot_cos = -2;
+      return l;
+    };
+    const auto find = [&](const Lamp& want) -> const Lamp* {
+      for (const auto& l : list.given())
+        if (SameLight(l, want)) return &l;
+      return nullptr;
+    };
+    // The game's brightness as the shader takes it back out of the record (DrawnShare).
+    const auto direct = [](const Lamp* l) {
+      if (l == nullptr || (l->marked & FF7RT_LAMP_NOT_DRAWN) != 0) return 0.0f;
+      const uint32_t share = l->marked >> FF7RT_LAMP_SHARE_SHIFT;
+      return share == 0 ? l->color[0] : l->color[0] * (static_cast<float>(FF7RT_LAMP_SHARE_WHOLE) / share);
+    };
+    const auto steady = [](const Lamp* l) { return l != nullptr && (l->marked & FF7RT_LAMP_STEADY) != 0; };
+    bool linked = true;
+    std::vector<Lamp> last;
+    const auto update = [&](const std::vector<Lamp>& now_drawn, double at) {
+      last = list.given();
+      list.Update(now_drawn, clip, pre, camera, at, coming);
+      linked &= list.before().size() == list.given().size() && list.remap().size() == last.size();
+      for (size_t i = 0; linked && i < list.before().size(); ++i)
+        linked &= list.before()[i] == ~0u || list.remap()[list.before()[i]] == i;
+      for (size_t i = 0; linked && i < list.remap().size(); ++i)
+        linked &= list.remap()[i] == ~0u || list.before()[list.remap()[i]] == i;
+    };
+    const Lamp still = lamp_at(-300, 10), switched = lamp_at(300, 10);
+    list.Clear();
+    update({still}, 0);
+    const bool new_whole = direct(find(still)) == 5000 && !steady(find(still));
+    update({still}, tick);
+    const bool then_steady = direct(find(still)) == 5000 && steady(find(still));
+    // Switched on in view: its bounced light comes in over a second, its direct light is the game's from the first.
+    float least = 1e9f, most = 0, share_at_first = 0;
+    bool first_steady = true, later_steady = true;
+    int coming_in = 0;
+    for (int i = 0; i < 60; ++i) {
+      update({still, switched}, (2 + i) * tick);
+      const Lamp* l = find(switched);
+      least = std::min(least, direct(l));
+      most = std::max(most, direct(l));
+      if (i == 0) share_at_first = l != nullptr ? l->color[0] / 5000 : -1.0f, first_steady = steady(l);
+      else later_steady &= steady(l);
+      coming_in += l != nullptr && l->color[0] < 4999;
+    }
+    std::printf(
+        "the direct light's lamps: one switched on %.1f to %.1f of its 5000 over the %d updates its bounced light "
+        "came in (from %.5f)\n",
+        least, most, coming_in, share_at_first);
+    Check(new_whole && then_steady && least > 4990 && most < 5010 && coming_in >= 30 && share_at_first < 0.01f &&
+              !first_steady && later_steady,
+          "the lamps drawn this update are not given at the game's brightness, or not known as new and steady");
+    // A little dimmer: not steady that once. Off: not drawn from that very update, while its bounced light goes.
+    auto dimmed = still;
+    for (float& v : dimmed.color) v *= 0.9f;
+    update({dimmed, switched}, 70 * tick);
+    const bool dim_seen = !steady(find(still)) && std::fabs(direct(find(still)) - 4500) < 1 && steady(find(switched));
+    update({dimmed, switched}, 71 * tick);
+    const bool dim_steady = steady(find(still));
+    bool dark = true, bounced = false;
+    for (int i = 0; i < 20; ++i) {
+      update({dimmed}, (72 + i) * tick);
+      dark &= direct(find(switched)) == 0;
+      bounced |= i > 5 && find(switched) != nullptr && find(switched)->color[0] > 500;
+    }
+    Check(dim_seen && dim_steady && dark && bounced,
+          "a dimmer lamp counts as steady, or one switched off still lights directly");
+    // Carried along, 40 cm an update past a lamp that stands: the same lamp all the way, whole, never coming in anew.
+    list.Clear();
+    update({still, switched}, 0);
+    update({still, switched}, tick);
+    auto carried = switched;
+    bool whole = true, one = true;
+    uint32_t came = 0, moved_count = 0;
+    for (int i = 0; i < 14; ++i) {
+      carried.position[0] -= 40 * clip[7] * far_enough / 1500;
+      carried.position[1] += 40 * clip[3] * far_enough / 1500;
+      update({still, carried}, (2 + i) * tick);
+      const Lamp* l = find(carried);
+      whole &= l != nullptr && l->color[0] == 5000 && !steady(l) && steady(find(still));
+      one &= list.lamps().size() == 2;
+      came += list.stats().came;
+      moved_count += list.stats().followed;
+    }
+    std::printf("a lamp carried 14 updates past another: found moved %u times, %u came anew, %s\n", moved_count, came,
+                whole ? "its light whole" : "ITS LIGHT NOT WHOLE");
+    Check(whole && one && came == 0 && moved_count == 14, "a lamp that moves is not the same lamp");
+    // The lamps of a cutscene's shot: the next shot, looking the other way, lets go a studio light and what was lit for
+    // the one shot; it keeps the town's own fixtures, those seen longer and those seen in another shot too.
+    const Lamp studio = lamp_at(-200, 40), bulb = lamp_at(-100, 10), lantern = lamp_at(0, 10), old = lamp_at(100, 10);
+    for (const bool twice : {false, true}) {
+      list.Clear();
+      const auto look = [&](const float* at_view, const std::vector<Lamp>& now_drawn, double at, bool cut) {
+        if (cut) list.NewView();
+        list.Update(now_drawn, at_view, pre, camera, at, coming);
+      };
+      look(clip, {lantern, old}, 0, true);
+      look(clip, {old}, 1, true);  // (the lantern goes with that cut: it is in this view, and not drawn)
+      look(clip, {lantern, old}, 2, true);
+      look(clip, {studio, bulb, lantern, old}, 20, true);
+      look(clip, {studio, bulb, lantern, old}, 20 + tick, twice);  // (a cut's second frame called a new view too)
+      look(clip, {studio, bulb, lantern, old}, 20 + 2 * tick, false);
+      look(behind, {}, 25, true);
+      const bool rig_gone = find(studio) == nullptr || find(studio)->color[0] == 0;
+      const bool bulb_gone = find(bulb) == nullptr || find(bulb)->color[0] == 0;
+      const bool town_kept = find(lantern) != nullptr && find(lantern)->color[0] == 5000 && find(old) != nullptr &&
+                             find(old)->color[0] == 5000;
+      const uint32_t let_go = list.stats().dropped_shot;
+      std::printf(
+          "a cut away%s: %u lamps let go with their shot; the studio light %s, the shot's bulb %s, the town's %s\n",
+          twice ? ", the shot's second frame a new view too" : "", let_go, rig_gone ? "gone" : "KEPT",
+          bulb_gone ? "gone" : "KEPT", town_kept ? "kept" : "GONE");
+      Check(rig_gone && bulb_gone && town_kept && let_go == 2,
+            "a cut keeps the last shot's lamps, or lets go the town's");
+    }
+    Check(linked, "the lamps' places then and now are not each other's inverse");
+  }
+
   // A run past a row of 1,200 lamps 50 cm apart along the view, 10 m a second, 40 updates a second: the game draws the
   // lamps in view within 150 m, and from 30 s to 32 s a third of them (session 81: 438 dropped in view at once). No
   // lamp's light changes by more than the smoothstep's steepest step in an update; each given at most once; the given
@@ -1720,7 +1938,13 @@ int main(int argc, char** argv) {
     check_grid(frame, lamps, false);
     if (&fixture == &frames.back()) lamps_9367 = lamps;
   }
-  if (replay && !lamps_9367.empty()) {
+  // (Kalm's lamps where the captures are not here, a third of their reach, as a bar's: in rows, as a replay's few.)
+  if (lamps_9367.empty())
+    for (auto lamp : kalm_lamps) {
+      lamp.inv_radius *= 3;
+      lamps_9367.push_back(lamp);
+    }
+  if (lamps_9367.size() < 127) {
     // Keep the stress count of at least 130 live lamps even on smaller views.
     const size_t n = lamps_9367.size();
     for (size_t i = n; i < 130; ++i) {

@@ -5,6 +5,7 @@ matches (baked only, or culled).
 
 Usage: level_lights.py <level json> <lights.txt> [--camera X Y Z] [--near CM] [--csv OUT]
 """
+
 from __future__ import annotations
 
 import argparse
@@ -13,6 +14,9 @@ import math
 import re
 from typing import Any
 
+import shared_python  # noqa: F401
+
+# isort: split
 import numpy as np
 
 
@@ -23,11 +27,13 @@ def rotator(r: dict | None) -> np.ndarray:
     p, y, ro = (math.radians(r.get(k, 0.0)) for k in ("Pitch", "Yaw", "Roll"))
     sp, cp, sy, cy, sr, cr = math.sin(p), math.cos(p), math.sin(y), math.cos(y), math.sin(ro), math.cos(ro)
     # FRotationMatrix: rows are the X, Y, Z axes.
-    m = np.array([
-        [cp * cy, cp * sy, sp],
-        [sr * sp * cy - cr * sy, sr * sp * sy + cr * cy, -sr * cp],
-        [-(cr * sp * cy + sr * sy), cy * sr - cr * sp * sy, cr * cp],
-    ])
+    m = np.array(
+        [
+            [cp * cy, cp * sy, sp],
+            [sr * sp * cy - cr * sy, sr * sp * sy + cr * cy, -sr * cp],
+            [-(cr * sp * cy + sr * sy), cy * sr - cr * sp * sy, cr * cp],
+        ]
+    )
     return m.T
 
 
@@ -61,7 +67,11 @@ def main() -> None:
     def world(e: dict, depth: int = 0) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """The component's world rotation, scale and location."""
         p = e.get("Properties", {})
-        rot, scale, loc = rotator(p.get("RelativeRotation")), vec(p.get("RelativeScale3D"), 1.0), vec(p.get("RelativeLocation"))
+        rot, scale, loc = (
+            rotator(p.get("RelativeRotation")),
+            vec(p.get("RelativeScale3D"), 1.0),
+            vec(p.get("RelativeLocation")),
+        )
         parent = p.get("AttachParent")
         if parent and depth < 16:
             pe = by_key.get(key_of(parent["ObjectName"]))
@@ -98,16 +108,28 @@ def main() -> None:
         group = re.sub(r"_?\d+$", "", actor)
         dist = np.linalg.norm(dpos - loc, axis=1) if len(drawn) else np.array([1e9])
         k = int(np.argmin(dist))
-        rows.append({
-            "actor": actor, "group": group, "type": e["Type"][:-14],
-            "mobility": str(p.get("Mobility", "(default)")).replace("EComponentMobility::", ""),
-            "x": loc[0], "y": loc[1], "z": loc[2], "fx": forward[0], "fy": forward[1], "fz": forward[2],
-            "radius": p.get("AttenuationRadius", "(default)"), "intensity": p.get("Intensity", "(default)"),
-            "units": str(p.get("IntensityUnits", "(default)")).replace("ELightUnits::", ""),
-            "max_draw": p.get("MaxDrawDistance", 0.0), "visible": p.get("bVisible", True),
-            "nearest_drawn": float(dist[k]), "drawn_radius": drawn[k][1] if drawn else 0.0,
-            "camera": float(np.linalg.norm(loc - np.array(a.camera))) if a.camera else 0.0,
-        })
+        rows.append(
+            {
+                "actor": actor,
+                "group": group,
+                "type": e["Type"][:-14],
+                "mobility": str(p.get("Mobility", "(default)")).replace("EComponentMobility::", ""),
+                "x": loc[0],
+                "y": loc[1],
+                "z": loc[2],
+                "fx": forward[0],
+                "fy": forward[1],
+                "fz": forward[2],
+                "radius": p.get("AttenuationRadius", "(default)"),
+                "intensity": p.get("Intensity", "(default)"),
+                "units": str(p.get("IntensityUnits", "(default)")).replace("ELightUnits::", ""),
+                "max_draw": p.get("MaxDrawDistance", 0.0),
+                "visible": p.get("bVisible", True),
+                "nearest_drawn": float(dist[k]),
+                "drawn_radius": drawn[k][1] if drawn else 0.0,
+                "camera": float(np.linalg.norm(loc - np.array(a.camera))) if a.camera else 0.0,
+            }
+        )
     matched = sum(1 for r in rows if r["nearest_drawn"] < 20)
     print(f"{len(rows)} level lights; {matched} within 20 cm of a drawn lamp")
     used = set()
@@ -117,21 +139,30 @@ def main() -> None:
     if a.camera:
         near = sorted((r for r in rows if r["camera"] < a.near), key=lambda r: r["camera"])
         undrawn = [r for r in near if r["nearest_drawn"] >= 20]
-        print(f"within {a.near:.0f} cm of the camera: {len(near)} level lights, {len(near) - len(undrawn)} drawn, "
-              f"{len(undrawn)} not")
+        print(
+            f"within {a.near:.0f} cm of the camera: {len(near)} level lights, {len(near) - len(undrawn)} drawn, "
+            f"{len(undrawn)} not"
+        )
         from collections import Counter
-        print("  drawn by group:", Counter((r["group"], r["mobility"]) for r in near if r["nearest_drawn"] < 20).most_common(12))
+
+        print(
+            "  drawn by group:",
+            Counter((r["group"], r["mobility"]) for r in near if r["nearest_drawn"] < 20).most_common(12),
+        )
         print("  NOT drawn by group:", Counter((r["group"], r["mobility"]) for r in undrawn).most_common(12))
         for r in undrawn[:25]:
-            print(f"    {r['actor']:40s} {r['type']:6s} {r['mobility']:10s} cam {r['camera']:6.0f} cm  radius {r['radius']} "
-                  f"intensity {r['intensity']} {r['units']} maxdraw {r['max_draw']} visible {r['visible']} "
-                  f"nearest drawn {r['nearest_drawn']:.0f} cm")
+            print(
+                f"    {r['actor']:40s} {r['type']:6s} {r['mobility']:10s} cam {r['camera']:6.0f} cm  radius {r['radius']} "
+                f"intensity {r['intensity']} {r['units']} maxdraw {r['max_draw']} visible {r['visible']} "
+                f"nearest drawn {r['nearest_drawn']:.0f} cm"
+            )
     # Drawn lamps no level light matches (from other sublevels).
     lpos = np.array([[r["x"], r["y"], r["z"]] for r in rows])
     unmatched = [d for d in drawn if np.min(np.linalg.norm(lpos - d[0], axis=1)) >= 20]
     print(f"drawn lamps no level light of this sublevel matches: {len(unmatched)} of {len(drawn)}")
     if a.csv:
         import csv
+
         with open(a.csv, "w", newline="", encoding="utf-8") as f:
             w = csv.DictWriter(f, fieldnames=list(rows[0]))
             w.writeheader()

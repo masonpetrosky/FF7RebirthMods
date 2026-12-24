@@ -48,8 +48,11 @@ The game supplies the NVIDIA libraries.
 **Ray tracing** starts with shadows and ambient occlusion. Global illumination and
 reflections can each be used alone or combined with the other effects. **Path tracing**
 switches to a single integrator for direct light, bounce and reflection. It keeps
-the four ray tracing settings for your return. Both modes use the baked irradiance
-to keep the scene's intended light level. Turn both off for the game's lighting.
+the four ray tracing settings for your return. With path tracing, global illumination or
+reflections on, the bounced light is what the rays bring, over a third of the game's own baked
+light. Light and shade are more distinct than in the game and some rooms are darker.
+**Bounced light** brightens them.
+Turn both modes off for the game's lighting.
 
 Choose Performance or Quality for each effect and separately for path tracing.
 The overlay saves changes. Old experimental keys such as `Gi`, `GiOn` and

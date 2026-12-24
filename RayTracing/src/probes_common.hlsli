@@ -11,7 +11,7 @@
 #include "sky_level.hlsli"
 
 Texture2D<float> Depth : register(t0);       // the scene depth's depth plane (reverse Z)
-Texture2D<float4> GBufferA : register(t1);   // world normal * 0.5 + 0.5 (hair: its tangent)
+Texture2D<float4> GBufferA : register(t1);   // world normal * 0.5 + 0.5 (hair: surface_rays.hlsli)
 Texture2D<float4> GBufferB : register(t2);   // alpha: the shading model in its low four bits (of 255)
 RaytracingAccelerationStructure Scene : register(t3);
 ByteAddressBuffer Records : register(t4);    // alpha.hlsli
@@ -23,8 +23,12 @@ ByteAddressBuffer SectionAlbedo : register(t9);
 ByteAddressBuffer Soup : register(t10);      // gi_light.hlsli
 ByteAddressBuffer SkyLevelIn : register(t11);  // Level's: float3 the sky's colour (nits)
 ByteAddressBuffer LampsIn : register(t12);     // lamps.hlsli's: the game's lamps, lamp_count of them
+// The passes of the characters' diffuse light take what lies past their rays' reach by its shape (far_light.hlsli).
+#define FAR_LIGHT (PATH_INDIRECT_CHAR || GATHER_CACHED)
 #if BOUNCE_EMISSIVE
 Texture2D<float2> Velocity : register(t13);
+#elif PATH_INDIRECT_CHAR
+Texture2D<float4> GBufferD : register(t13);  // hair: which way is out of the head (without it, G-buffer A)
 #endif
 #if ACCUMULATE || PROBE_PIXEL || PATH_INDIRECT_BASE || PATH_INDIRECT_SPEC || PATH_INDIRECT_CHAR
 RWByteAddressBuffer Out : register(u1);      // float4 a pixel of the view rect, out_pitch pixels a row (or reflections buffer)
@@ -37,7 +41,7 @@ RWByteAddressBuffer Irradiance : register(u5);  // a probe's 8 x 8 texels, half4
 RWByteAddressBuffer Distance : register(u6);    // a probe's 16 x 16 texels, half2 each (in spacings)
 RWByteAddressBuffer State : register(u7);       // a probe's ProbeState, 32 bytes
 RWByteAddressBuffer Fit : register(u8);         // scene_fit.hlsl's verdict: word 0, 0 when our scene fits the view
-RWByteAddressBuffer WorkBuf : register(u9);  // shared work buffer (probes/PathIndirect pixel lists + floor; reflections history/lists)
+RWByteAddressBuffer WorkBuf : register(u9);  // shared work buffer (probes/PathIndirect: pixel_lists.hlsli; reflections: history, lists)
 
 cbuffer View : register(b1) {
   float4 ViewRows[FF7RT_VIEW_ROWS];  // the members in view_layout.h
@@ -57,23 +61,91 @@ cbuffer ProbeConstants : register(b2) {
 #include "alpha.hlsli"
 #include "albedo.hlsli"
 #include "scene_rays.hlsli"
+#define FF7RT_BODY_MARKS Fit
 #include "surface_rays.hlsli"
-// Level's last three words are valid only with the bake-guided room measurement.
+// A test's picture of our light by where it began (the toggle `day`, 2 and 3): 0 all, 1 the day's alone, 2 all but the
+// day's.
+uint DayPart() { return (probe_flags >> kDayPartShift) & 3u; }
+// The player's own lift of the bounced light where it is shown (1: as traced).
+float BouncedLevel() { return float(probe_flags >> kBouncedLevelShift) / kBouncedLevelSteps; }
+// How much of the sun and the sky a secondary hit gets in this view (gi.hlsl, Level): all of it, place by place
+// (bake_light.hlsli). Without a grid of the bake it is as much as the view's own light allows.
 float2 BounceGains() {
-  if ((probe_flags & kBakeGuided) == 0) return 1;
-  const float3 guidance = asfloat(SkyLevelIn.Load3(20));
-  return guidance.x > 0 ? guidance.yz : 1;
+  const float3 view = asfloat(SkyLevelIn.Load3(20));
+  return view.x > 0 ? view.yz : 1;
 }
 float3 BounceSky() { return asfloat(SkyLevelIn.Load3(0)) * BounceGains().y; }
 float3 BounceSun() { return sun_color * BounceGains().x; }
 
+static const uint kStatic = 0x02;           // InstanceMask bit of the environment alone (draws.hpp)
+static const uint kDynamic = 0x04;          // InstanceMask bit of the characters and props alone (draws.hpp)
+static const uint kBodies = 0x08;           // and of the characters' parts that cast (draws.hpp)
+// What stands between a surface a ray met and one of the game's broad fill lights (lamps::Lamp::extra 1), of what
+// `mask` holds. They shine on their cast from beyond the set's walls, and the game shadows them by nothing. They light
+// what a ray meets as they light the picture (direct_light.hlsl, kFlagFills): characters alone shade them. Behind the
+// walls they were lost to the bounce, and as the strongest lamps by far they took nearly every pick of a flying cabin's
+// hits (LampsOverPiStochastic): no light most times, and all of it at once at the others.
+uint FillMask(uint mask) { return (mask & kDynamic) != 0 ? kBodies : 0u; }
+
+#include "bake_light.hlsli"
+// What the artists dim for a shot on their cast and its set, the sun and the ambient light, they dim on the surfaces
+// marked for it (game_surface.hlsli). Whether a thing that a ray met is marked is the picture's to tell: at the point
+// itself where the view shows it. A hidden character or prop goes by the pixel the ray began at, if that is a
+// character's (most such rays meet its own body), else as one of the cast: g_pixel_marks.
+static uint g_pixel_marks = kSunDimmed | kAmbientDimmed;
+void NoteMarks(float material, bool on_character) {
+  g_pixel_marks = kSunDimmed | kAmbientDimmed;
+  if (on_character) g_pixel_marks &= MaterialByte(material);
+}
+// Whether what a ray met at `hit` (translated world) has the mark `mark`; `hidden`: where the view does not show it.
+bool MarkedAt(float3 hit, uint mark, bool hidden) {
+#if !NO_SCENE_PIXELS  // (the water's pass has its own textures in their place)
+  const float4 clip = hit.x * ViewRows[FF7RT_ROW_TRANSLATED_WORLD_TO_CLIP] +
+                      hit.y * ViewRows[FF7RT_ROW_TRANSLATED_WORLD_TO_CLIP + 1] +
+                      hit.z * ViewRows[FF7RT_ROW_TRANSLATED_WORLD_TO_CLIP + 2] +
+                      ViewRows[FF7RT_ROW_TRANSLATED_WORLD_TO_CLIP + 3];
+  const float2 at = clip.xy / max(clip.w, 1e-3) * float2(0.5, -0.5) + 0.5;
+  if (clip.w > 0 && all(at >= 0) && all(at < 1)) {
+    const int3 pixel =
+        int3(ViewRows[FF7RT_ROW_RECT_MIN].xy + floor(at * ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy), 0);
+    // (What is seen there is as far as the point, within half a percent.)
+    if (abs(Depth.Load(pixel) * clip.w - clip.z) < 0.005 * clip.z)
+      return (MaterialByte(GBufferB.Load(pixel).a) & mark) != 0;
+  }
+#endif
+  return hidden;
+}
+// How much of the sun there is on a character or a prop that a ray met at `hit`. For a shot the artists take part of it
+// off their cast, or all, and light it by lamps in its place (sun_scale.hlsli; `taken` the share). Lit by both at our
+// hits, a shirt threw back light that nobody saw on it.
+float SunOnMoving(float3 hit) {
+  const float taken = asfloat(SkyLevelIn.Load(kSunTakenAt));
+  if (taken == 0) return 1;
+  return MarkedAt(hit, kSunDimmed, (g_pixel_marks & kSunDimmed) != 0) ? 1 - taken : 1;
+}
+// And what they leave of their own ambient light there, which our light has a share of (fill_light.hlsli). `moving`: on
+// a character or a prop. (Scenery out of sight counts as unmarked.)
+float AmbientLeftAt(float3 hit, bool moving) {
+  const float left = asfloat(SkyLevelIn.Load(kFillDimAt));
+  if (left == 1) return 1;
+  return MarkedAt(hit, kAmbientDimmed, moving && (g_pixel_marks & kAmbientDimmed) != 0) ? left : 1;
+}
+// The sun on a surface facing `normal` at a place (E / pi, nits), if a ray from there finds it: 0 where none is worth
+// tracing.
+float3 SunToward(DayAt place, float3 normal) {
+  const float facing = dot(normal, to_sun);
+  return facing > 0 ? BounceSun() * (SunWithin(place) * facing / kPi) : 0;
+}
 #include "gi_light.hlsli"
+#define FF7RT_FILL_MASK(mask) FillMask(mask)
 #include "lamps.hlsli"
 #include "glow_lights.hlsli"
 
 static const int3 kDims = int3(32, 32, 16);
 // Every probe's irradiance map (probes.hpp's kProbes of them), then each probe's texels' moments.
 static const uint kTexelMoments = kCascades * uint(kDims.x * kDims.y * kDims.z) * kIrradianceBytes;
+// And after those the shape of each probe's light (light_shape.hlsli; Blend writes it).
+static const uint kLightShapes = kTexelMoments + kCascades * uint(kDims.x * kDims.y * kDims.z) * kMomentsBytes;
 // The bounce cache's health block (128 B after its cells' emissive light: probes.hpp's kBounceBytes, probes::Health):
 // a frame's counts of what feeds the environment's light, stamped and cleared by BounceBegin and copied back at the
 // next frame's RecordBounceCache, so a run whose environment whitens names the source in the log (2026-12-11: a
@@ -82,12 +154,12 @@ static const uint kHealthAt = kCascades * uint(kDims.x * kDims.y * kDims.z) * kS
 static const uint kHealthStamp = 0, kHealthCells = 1, kHealthCellsJumped = 2, kHealthCellMost = 3,
                   kHealthDirectMost = 4, kHealthBouncedMost = 5, kHealthUnfinite = 6, kHealthVisited = 7,
                   kHealthInjected = 8, kHealthInjectedCapped = 9, kHealthPixels = 10, kHealthPixelsBright = 11,
-                  kHealthPixelsFloor = 12, kHealthPixelMost = 13, kHealthGlowBright = 14, kHealthFloorMost = 15,
-                  kHealthPixelsOurs = 16, kHealthBakeMost = 17, kHealthGlowMost = 18, kHealthEmissionMost = 19,
-                  kHealthPreExposure = 20, kHealthPixelSum = 21, kHealthBakeSum = 22, kHealthFloorSum = 23,
-                  kHealthGlowSum = 24, kHealthLampsMost = 25, kHealthGlowsMost = 26, kHealthFields = 32;
+                  kHealthPixelMost = 13, kHealthGlowBright = 14, kHealthPixelsOurs = 16, kHealthBakeMost = 17,
+                  kHealthGlowMost = 18, kHealthEmissionMost = 19, kHealthPreExposure = 20, kHealthPixelSum = 21,
+                  kHealthBakeSum = 22, kHealthGlowSum = 24, kHealthLampsMost = 25, kHealthGlowsMost = 26,
+                  kHealthFields = 32;
 // A wave's count of its lanes where `yes`, into a field of the block; its most of `value` (a float's bits order as
-// a uint's where it is 0 or more); its sum of `value` in half nits, each lane's at most 4096 nits (a frame's fit
+// a uint's where it is 0 or more); its sum of `value` in half nits, each lane's at most 4096 nits (a frame's counted
 // pixels, 518k at 4K DLAA, stay under the field's 2^32).
 void HealthCount(uint field, bool yes) {
   const uint n = WaveActiveCountBits(yes);
@@ -102,29 +174,107 @@ void HealthSum(uint field, float value) {
   const uint sum = WaveActiveSum(uint(clamp(isfinite(value) ? value : 4096.0, 0.0, 4096.0) * 2.0));
   if (WaveIsFirstLane() && sum != 0) State.InterlockedAdd(kHealthAt + field * 4, sum);
 }
-static const uint kStatic = 0x02;           // InstanceMask bit of the environment alone (draws.hpp)
-static const uint kDynamic = 0x04;          // InstanceMask bit of the characters and props alone (draws.hpp)
 static const float kMovingReach = 800.0;   // cm to check for moving walls missing from the static probes
+// The share of the probes' light at the second moving thing in a row on a ray's way. It stands among others, inside a
+// set as a rule, and the probes see none of them: what a bounce more would find, near enough.
+static const float kHemmedIn = 0.4;
 static const uint kActive = 1, kLit = 2;    // a probe's flags: not in geometry; blended since it took its cell
 // Lamps build 4: set by Trace when this update's rays meet the reach of a lamp the kept list marks (its coming, going
 // or a change of its colour is recent); Blend then takes the update as a change of light (the base hysteresis), and
 // the state it writes comes back without it.
 static const uint kLampMarked = 4;
-// Probes build 7 (docs/plan.md): each irradiance texel's hysteresis from its own updates (probe_flags kAdaptive).
-// Per interior texel two running means of d, an update's relative difference from the texel before it: v, of d^2 by
-// 0.9 (the updates' spread), and m, of d by 0.8 (a change that lasts shows in it within a few updates, the noise
-// averaged down to a third). The texel's hysteresis from them as they were before this update (so an update's own
-// value never sets its weight: no bias): a change of light while |m| is beyond 3 times its own noise (sqrt(0.11 v), v
-// at least kSpreadFloor; rare bright rays make v large, so a real change seldom shows in a noisy texel: the add-on
-// says when the light given changed, `responsive`), the base hysteresis then and v left as it was; else 1 - 2 t^2 / v
-// within [hysteresis,
-// kMaxHysteresis], t = kNoiseTarget. During a probe's first kLearnUpdates updates both always learn and the running
-// mean's share rules. Kept after every probe's irradiance map in the same buffer (kTexelMoments, 16 bytes a texel):
-// the texel at full precision (a half float cannot take the small steps a slow average makes: they rounded away and a
-// texel stalled short of a change), then v and m as halves; the half map is written from it for the pixels to read.
-// No jump damping with it (the long average takes a rare bright ray).
+// ... set by Blend after an update that was told of a change: by that, or by `responsive`.
+static const uint kTold = 8;
+// ... and in its flags' second byte the count of the lights' changes the probe has taken in (`responsive`'s second
+// byte: another lighting mode, probes.cpp): behind it, its texels start their means again from kAfreshUpdates updates.
+static const uint kLightShift = 8;
+static const float kAfreshUpdates = 4;
+// ... in the third how bright the game's bake has the place it stands in (DayBright, 0 to 255). A room or a cave is a
+// shell one face thick, and the probes behind it stand in the open: at the shell's corners some of their light came
+// through to the points within (a room without a window: 0.5% of the sky). A probe whose place is kMoreBright stops
+// brighter than a point's own lights it only where there is no other (kLastResort, a factor of its weight).
+static const uint kBrightShift = 16;
+static const float kMoreBright = 5;
+static const float kLastResort = 1e-12;
+uint BrightCode(float bright) { return uint(round(saturate(1 - bright / kDarkest) * 255)); }
+bool ProbeOutside(uint flags, float bright) {
+  return float((flags >> kBrightShift) & 255u) > (1 - (bright + kMoreBright) / kDarkest) * 255;
+}
+// How bright a point's own place is, its surface's normal `n` and `v` back along the ray that met it: three quarters of
+// a cell out in the air the ray came through (in a corner half a cell along the normal may be behind the other wall).
+// In free space half a cell back along the open ray.
+float BrightAt(float3 world, float3 n, float3 v, bool free_space) {
+  return DayBrightAt(world + ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz, free_space ? 0.5 * v : 0.75 * normalize(n + v));
+}
+// A hit's own place gives that too (DayBright of its cell, never above 0); the lookups ask for it themselves otherwise.
+static const float kBrightAsk = 1;
+// ... and in the fourth the count of the scene's growths (`responsive`'s third byte), for what it knows of the day.
+static const uint kGrownShift = 24;
+// A texel also keeps how much daylight our scene brings (DayBrings): the mean of its updates, whole for the first ones
+// and over the last kDayUpdates later; begun anew when more of the scene has come, or the light is another.
+static const float kDayAfresh = 1, kDayUpdates = 100;
+// We tell the day's light from the rest (lamps, fires, what glows), for the bake bounds the day's alone. Each light we
+// keep, a probe's texel's and a cache cell's, comes with the share of it that did not begin as the sun's or the sky's:
+// by the log of the one part against the other, so that the lesser one is right within 5% (255 steps) however little of
+// the whole it is. 0 none of it, the last step all.
+static const float kFreeFrom = -16, kFreeStops = 26;
+uint FreeCode(float share, float steps) {
+  if (!(share > 0)) return 0;
+  const float x = (log2(share / max(1 - share, 1e-9)) - kFreeFrom) / kFreeStops;
+  return uint(clamp(round(x * steps), 1.0, steps));
+}
+float FreeShare(uint code, uint steps) {
+  if (code == 0 || code == steps) return code == 0 ? 0 : 1;
+  const float x = exp2(float(code) * (kFreeStops / float(steps)) + kFreeFrom);
+  return x / (1 + x);
+}
+// The daylight that comes to a texel's side (DayBrings) in a byte: from 0.001 nits, steps of 7%; 0 none.
+static const float kBringsFrom = -10, kBringsStops = 26;
+uint BringsCode(float nits) {
+  return nits > 0 ? 1 + uint(round(saturate((log2(nits) - kBringsFrom) / kBringsStops) * 254)) : 0;
+}
+float BringsNits(uint code) { return code == 0 ? 0 : exp2(float(code - 1) * (kBringsStops / 254) + kBringsFrom); }
+// The day's share of the light that the last lookup gave: the cascades' or a cell's.
+static float g_day = 0;
+void DayOfLight(float3 light, float free) {
+  const float whole = Luminance(light);
+  g_day = whole > 0 ? 1 - saturate(free / whole) : 0;
+}
+// And of a surface's: what it gives back in all, and of the day.
+float DayOf(float3 all, float3 day) {
+  const float whole = Luminance(all);
+  return whole > 0 ? saturate(Luminance(day) / whole) : 0;
+}
+// A turned ray's last word: its signed distance and the daylight it met (nits) as two halves.
+uint RayWord(float distance, float day) {
+  const float most = 60000;
+  return f32tof16(clamp(distance, -most, most)) | f32tof16(min(day, most)) << 16;
+}
+float RayDistance(uint word) { return f16tof32(word); }
+float RayDay(uint word) { return f16tof32(word >> 16); }
+// Each irradiance texel's hysteresis from its own updates (probe_flags kAdaptive; docs/recon.md, "The probes'
+// memory"). A texel keeps w, how far the mean of its last updates (kWindow: about 33 of them; kToldWindow, about 10, while
+// it is told that the light changes) is from the texel as it stands, u, the mean of their squares about that (over about
+// 100, kSpreadMemory), both as shares of the texel's light, and n, the updates its own mean is made of.
+//   The share the texel keeps is 1 - 2 t^2 / u within [hysteresis, kMaxHysteresis], t = kNoiseTarget: slower where
+//   rare bright rays scatter the updates (a room's few rays to its windows), the running mean's n / (n + 1) at most.
+//   Before that its updates count kLearnBy / (n + kLearnBy): the later ones more, for each holds a bounce more.
+//   The light has changed once w is beyond kChangeSure times its own noise and kChangeLeast: the texel goes to what
+//   the window saw, and its mean starts again from there as from kAgainUpdates updates. Light that is gone asks for more
+//   (where few rays bring it, a while without any is no news).
+// The spread is taken about the window's mean and not about the texel (as until 2026-12-24, with a second, quick mean):
+// there a change counted as noise, light that went was never told from it, and a place lit through a wall not there yet
+// kept that light one to two minutes. And w follows the texel as that moves: left as it was, the first updates of a new
+// light in a place that had been dark, hundreds of times the texel then, multiplied it once more when it had long come up
+// to them: twenty times too bright a few seconds after a load, and minutes until that was gone.
+// Kept after every probe's irradiance map in the same buffer (kTexelMoments, kTexelMeanBytes a texel): the texel at
+// full precision (a half float cannot take the small steps a slow average makes: they rounded away and a texel stalled
+// short of a change), w and u as halves, n (and in its upper half the updates of the daylight's mean), that mean, and
+// what of the texel's light is not the day's (nits); the half map is written from it for the pixels to read.
 static const float kNoiseTarget = 0.008, kMaxHysteresis = 0.999, kSpreadFloor = 0.0025;
-static const uint kLearnUpdates = 33;
+static const float kWindow = 0.97, kToldWindow = 0.9, kChangeSure = 5, kChangeLeast = 0.1, kAgainUpdates = 16;
+static const float kSpreadMemory = 0.99, kSpreadFrom = 8;  // (after its first updates, far off the light as they are)
+static const float kLearnBy = 3, kLearnUpdates = kLearnBy / 0.03 - kLearnBy, kMostUpdates = 4000;
 static const float kDistanceCap = 4;        // spacings: farther is all the same to a probe's 8 neighbours' points
 static const float kMinFrontFace = 0.2;     // spacings: a probe nearer a surface than this moves off it
 static const float kMaxOffset = 0.45;       // spacings: a probe's furthest move from its cell
@@ -162,28 +312,20 @@ uint IndexOfCell(Cascade c, int3 cell) {
   return c.first_probe + uint(slot.x + kDims.x * (slot.y + kDims.y * slot.z));
 }
 
-// Directions on the octahedron's square, [-1, 1]^2.
-float2 OctFromDirection(float3 d) {
-  d /= abs(d.x) + abs(d.y) + abs(d.z);
-  float2 e = d.xy;
-  if (d.z < 0) e = (1 - abs(d.yx)) * float2(d.x >= 0 ? 1 : -1, d.y >= 0 ? 1 : -1);
-  return e;
+#include "octahedron.hlsli"
+
+// A texel's light, and how much of it is not the day's (nits).
+float4 TexelLight(uint2 v) {
+  const float3 light = float3(f16tof32(v.x), f16tof32(v.x >> 16), f16tof32(v.y));
+  return float4(light, Luminance(light) * FreeShare(v.y >> 24, 255));
 }
-
-float3 DirectionFromOct(float2 e) {
-  float3 n = float3(e, 1 - abs(e.x) - abs(e.y));
-  const float t = saturate(-n.z);
-  n.x += n.x >= 0 ? -t : t;
-  n.y += n.y >= 0 ? -t : t;
-  return normalize(n);
+uint2 TexelPack(float4 light, float brings) {
+  const float whole = Luminance(light.rgb);
+  const uint day = BringsCode(brings) | FreeCode(whole > 0 ? light.w / whole : 0, 255) << 8;
+  return uint2(f32tof16(light.r) | (f32tof16(light.g) << 16), f32tof16(light.b) | (day << 16));
 }
-
-// The direction of a texel inside a map of `inside` texels a side (x, y from 0).
-float3 TexelDirection(uint2 texel, uint inside) { return DirectionFromOct((float2(texel) + 0.5) / inside * 2 - 1); }
-
-float3 IrradianceTexel(uint p, uint2 t) {
-  const uint2 v = Irradiance.Load2(p * kIrradianceBytes + (t.y * kIrradianceSide + t.x) * 8);
-  return float3(f16tof32(v.x), f16tof32(v.x >> 16), f16tof32(v.y));
+float4 IrradianceTexel(uint p, uint2 t) {
+  return TexelLight(Irradiance.Load2(p * kIrradianceBytes + (t.y * kIrradianceSide + t.x) * 8));
 }
 
 float2 DistanceTexel(uint p, uint2 t) {
@@ -191,20 +333,45 @@ float2 DistanceTexel(uint p, uint2 t) {
   return float2(f16tof32(v), f16tof32(v >> 16));
 }
 
+#include "light_shape.hlsli"
+uint4 ShapeHalves(float4 a, float4 b) { return f32tof16(min(a, kMaxIrradiance)) | f32tof16(min(b, kMaxIrradiance)) << 16; }
+void StoreShape(uint p, LightShape l) {
+  const uint at = kLightShapes + p * kShapeBytes;
+  Irradiance.Store4(at, ShapeHalves(l.mean, l.x));
+  Irradiance.Store4(at + 16, ShapeHalves(l.y, l.z));
+  const uint4 second = f32tof16(l.second);
+  Irradiance.Store2(at + 32, second.xz | second.yw << 16);
+}
+LightShape LoadShape(uint p) {
+  const uint at = kLightShapes + p * kShapeBytes;
+  const uint4 a = Irradiance.Load4(at), b = Irradiance.Load4(at + 16);
+  const uint2 c = Irradiance.Load2(at + 32);
+  LightShape l;
+  l.mean = f16tof32(a);
+  l.x = f16tof32(a >> 16);
+  l.y = f16tof32(b);
+  l.z = f16tof32(b >> 16);
+  l.second = f16tof32(uint4(c.x, c.x >> 16, c.y, c.y >> 16));
+  return l;
+}
+
 // Bilinear lookups in a probe's bordered maps (the border keeps the four texels inside the map).
 // Wide loads read both horizontal neighbours in one Load4 / Load2 per row (exact same result, half the loads).
-float3 SampleIrradiance(uint p, float3 d) {
+float4 SampleIrradiance(uint p, float3 d) {
   const float2 x = (OctFromDirection(d) * 0.5 + 0.5) * kIrradianceInside + 0.5;  // texel centres at .5; border at 0
   const uint2 a = uint2(clamp(floor(x), 0, kIrradianceSide - 2));
   const float2 f = saturate(x - a);
   const uint row0 = p * kIrradianceBytes + (a.y * kIrradianceSide + a.x) * 8;
-  const uint4 r0 = Irradiance.Load4(row0);
-  const float3 top = lerp(float3(f16tof32(r0.x), f16tof32(r0.x >> 16), f16tof32(r0.y)),
-                          float3(f16tof32(r0.z), f16tof32(r0.z >> 16), f16tof32(r0.w)), f.x);
-  const uint4 r1 = Irradiance.Load4(row0 + kIrradianceSide * 8);
-  const float3 bot = lerp(float3(f16tof32(r1.x), f16tof32(r1.x >> 16), f16tof32(r1.y)),
-                          float3(f16tof32(r1.z), f16tof32(r1.z >> 16), f16tof32(r1.w)), f.x);
-  return lerp(top, bot, f.y);
+  const uint4 r0 = Irradiance.Load4(row0), r1 = Irradiance.Load4(row0 + kIrradianceSide * 8);
+  return lerp(lerp(TexelLight(r0.xy), TexelLight(r0.zw), f.x), lerp(TexelLight(r1.xy), TexelLight(r1.zw), f.x), f.y);
+}
+
+// The daylight our scene brings to a probe from the side of `d` (its texel nearest to that, never a border's).
+float2 DayTexel(uint p, float3 d) {
+  const float2 x = (OctFromDirection(d) * 0.5 + 0.5) * kIrradianceInside;
+  const uint2 t = 1 + uint2(clamp(x, 0.0, kIrradianceInside - 1.0));
+  const uint2 v = Irradiance.Load2(p * kIrradianceBytes + (t.y * kIrradianceSide + t.x) * 8);
+  return float2(BringsNits((v.y >> 16) & 255u), TexelLight(v).w);
 }
 
 float2 SampleDistance(uint p, float3 d) {
@@ -220,14 +387,38 @@ float2 SampleDistance(uint p, float3 d) {
   return lerp(lerp(c00, c10, f.x), lerp(c01, c11, f.x), f.y);
 }
 
+// How far inside a cascade's reach a world point is, in its cells (ProbesIrradiance): under half a cell, not at all.
+float CascadeEdge(Cascade c, float3 world) {
+  const float3 offset = world - centre;
+  float3 reach = float3(kDims / 2 - 2) - abs(offset) / c.spacing;
+  reach.z += offset.z >= 0 ? c.z_shift : -c.z_shift;
+  return min(min(reach.x, reach.y), reach.z);
+}
+
+// Whether a probe sees a point `d` spacings off, by its mean distance that way and the mean of the square (Chebyshev's
+// bound, cubed; `least` for one it cannot see), and DDGI's crushing of a small weight.
+float ProbeSees(float2 moments, float d, float least) {
+  if (d <= moments.x) return 1;
+  const float variance = abs(moments.x * moments.x - moments.y), past = d - moments.x;
+  const float chebyshev = variance / (variance + past * past);
+  return max(least, chebyshev * chebyshev * chebyshev);
+}
+float CrushWeight(float weight) {
+  weight = max(1e-6, weight);
+  if (weight < 0.2) weight *= weight * weight / (0.2 * 0.2);
+  return weight;
+}
+
+#include "fill_light.hlsli"
+
 // The probes of cascade `ci` round the world point `world` (its surface's normal `n`, `v` toward the camera or the
 // ray's start): their weighted square-root irradiance and their weights. In the pixels' sampling (PROBE_SAMPLE) in two
 // sums: the probes on the side of the surface its flat normal `plane` faces (their offset from the point along it above
 // -kBehindMargin spacings) and those behind it; elsewhere all in the first.
 struct CascadeSums {
-  float3 front;
+  float4 front;
   float front_weights;
-  float3 behind;
+  float4 behind;
   float behind_weights;
   float off;  // the trilinear weight of the corners whose probe is off (in geometry; the tests' kShowOff)
 };
@@ -295,8 +486,8 @@ bool ProbeLineOpen(float3 p, float3 probe) {
   return q.CommittedStatus() != COMMITTED_TRIANGLE_HIT;
 }
 
-CascadeSums CascadeIrradiance(uint ci, float3 world, float3 n, float3 v, float3 plane, bool visibility = true,
-                              bool free_space = false, float ray_t = 1e30) {
+CascadeSums CascadeIrradiance(uint ci, float3 world, float3 n, float3 v, float3 plane, float bright,
+                              bool visibility = true, bool free_space = false, float ray_t = 1e30) {
   const Cascade c = cascades[ci];
   float3 p = free_space ? world + v * (normal_lift * c.spacing)
                         : world + (n * normal_lift + v * view_lift) * c.spacing;  // lifted off its surface
@@ -307,7 +498,7 @@ CascadeSums CascadeIrradiance(uint ci, float3 world, float3 n, float3 v, float3 
   const float3 lattice = p / c.spacing - float3(c.origin);
   const int3 base = int3(floor(lattice));
   const float3 alpha = saturate(lattice - float3(base));
-  float3 sum = 0, sum_behind = 0;
+  float4 sum = 0, sum_behind = 0;
   float weights = 0, weights_behind = 0, off = 0;
   [loop] for (uint i = 0; i < 8; ++i) {
     const int3 corner = int3(i & 1, (i >> 1) & 1, (i >> 2) & 1);
@@ -335,19 +526,14 @@ CascadeSums CascadeIrradiance(uint ci, float3 world, float3 n, float3 v, float3 
     if (visibility) {
       const float3 out_of_probe = p - probe;
       const float distance = length(out_of_probe);
-      const float2 moments = SampleDistance(index, out_of_probe / max(distance, 1e-4));
-      const float d = distance / c.spacing;
-      if (d > moments.x) {
-        const float variance = abs(moments.x * moments.x - moments.y), past = d - moments.x;
-        const float chebyshev = variance / (variance + past * past);
-        weight *= max(free_space ? 1e-4 : 0.05, chebyshev * chebyshev * chebyshev);
-      }
+      weight *= ProbeSees(SampleDistance(index, out_of_probe / max(distance, 1e-4)), distance / c.spacing,
+                          free_space ? 1e-4 : 0.05);
     }
-    weight = max(1e-6, weight);
-    if (weight < 0.2) weight *= weight * weight / (0.2 * 0.2);  // crushed
+    weight = CrushWeight(weight);
     const float3 trilinear = lerp(1 - alpha, alpha, float3(corner));
     weight *= trilinear.x * trilinear.y * trilinear.z;
-    const float3 root = sqrt(max(SampleIrradiance(index, n), 0));
+    if (ProbeOutside(s.flags, bright)) weight *= kLastResort;
+    const float4 root = sqrt(max(SampleIrradiance(index, n), 0));
 #if PROBE_SAMPLE  // the pixels' sampling: the two sums, behind by the flat normal
     if (dot(probe - world, plane) < -behind_margin * c.spacing) {
       sum_behind += weight * root;
@@ -380,19 +566,18 @@ static const float kShowLevel = 2000;  // nits over pi: the share view's white
 // `visibility` false (tests): no Chebyshev test. `blend` false (GatherRay's hits): the finest cascade that holds the
 // point alone, no fade into the next.
 bool ProbesIrradiance(float3 world, float3 n, float3 v, float3 plane, out float3 irradiance, bool visibility = true,
-                      bool blend = true, bool free_space = false, float ray_t = 1e30) {
+                      bool blend = true, bool free_space = false, float ray_t = 1e30,
+                      float bright = kBrightAsk) {
+  if (bright > 0) bright = BrightAt(world, n, v, free_space);
   irradiance = 0;
+  float4 light = 0;
   float taken = 0;
   [loop] for (uint ci = 0; ci < kCascades; ++ci) {
     if (taken >= 1) break;
-    const Cascade c = cascades[ci];
-    const float3 offset = world - centre;
-    float3 reach = float3(kDims / 2 - 2) - abs(offset) / c.spacing;
-    reach.z += offset.z >= 0 ? c.z_shift : -c.z_shift;
-    float edge = min(min(reach.x, reach.y), reach.z);
+    float edge = CascadeEdge(cascades[ci], world);
     if (edge < 0.5) continue;
     if (!blend) edge = 2.5;  // its whole share: the next cascade not read
-    const CascadeSums r = CascadeIrradiance(ci, world, n, v, plane, visibility, free_space, ray_t);
+    const CascadeSums r = CascadeIrradiance(ci, world, n, v, plane, bright, visibility, free_space, ray_t);
 #if PROBE_SAMPLE
     const float all = r.front_weights + r.behind_weights;
     const float keep = (probe_flags & kAllProbes) != 0 || !(all > 0)
@@ -401,21 +586,92 @@ bool ProbesIrradiance(float3 world, float3 n, float3 v, float3 plane, out float3
     const float weights = r.front_weights + keep * r.behind_weights;
     if (!(weights > 0)) continue;
     const float share = saturate((edge - 0.5) * 0.5) * (1 - taken);
-    const float3 root = (r.front + keep * r.behind) / weights;
-    irradiance += share * ((probe_flags & kShowOff) != 0      ? kShowLevel * r.off
-                           : (probe_flags & kShowBehind) != 0 ? kShowLevel * r.behind_weights / all
-                                                              : root * root);
+    const float4 root = (r.front + keep * r.behind) / weights;
+    light += share * ((probe_flags & kShowOff) != 0      ? kShowLevel * r.off
+                      : (probe_flags & kShowBehind) != 0 ? kShowLevel * r.behind_weights / all
+                                                         : root * root);
 #else  // the probes' own rays' hits: every probe in one sum (the behind sums stay 0), DDGI's
     if (!(r.front_weights > 0)) continue;
     const float share = saturate((edge - 0.5) * 0.5) * (1 - taken);
-    const float3 root = r.front / r.front_weights;
-    irradiance += share * root * root;
+    const float4 root = r.front / r.front_weights;
+    light += share * root * root;
 #endif
     taken += share;
   }
   if (!(taken > 0)) return false;
-  irradiance /= taken;
+  light /= taken;
+  irradiance = light.rgb;
+  DayOfLight(irradiance, light.w);
   return true;
+}
+
+#if FAR_LIGHT
+// The shape of the light at a world point in the open, `v` the way back from there, and how much of it falls on a
+// surface facing `n`: the eight probes round it in the finest cascade that holds it, each by what it sees of the point
+// (a ray's far field asks them the same way).
+bool ShapeAt(float3 world, float3 v, float3 n, out LightShape shape, out float4 falls) {
+  const float bright = BrightAt(world, -v, v, true);
+  ShapeBlend blend = (ShapeBlend)0;
+  falls = 0;
+  [loop] for (uint ci = 0; ci < kCascades && !(blend.weights > 0); ++ci) {
+    const Cascade c = cascades[ci];
+    if (CascadeEdge(c, world) < 0.5) continue;
+    const float3 p = world + v * (normal_lift * c.spacing), lattice = p / c.spacing - float3(c.origin);
+    const int3 base = int3(floor(lattice));
+    const float3 alpha = saturate(lattice - float3(base));
+    [loop] for (uint i = 0; i < 8; ++i) {
+      const int3 corner = int3(i & 1, (i >> 1) & 1, (i >> 2) & 1);
+      const int3 cell = c.origin + clamp(base + corner, int3(0, 0, 0), kDims - 1);
+      const uint index = IndexOfCell(c, cell);
+      const ProbeState s = LoadState(index);
+      if ((s.flags & (kActive | kLit)) != (kActive | kLit) || any(s.cell != cell)) continue;
+      const float3 out_of_probe = p - (float3(cell) * c.spacing + s.offset);
+      const float distance = length(out_of_probe);
+      const float2 moments = SampleDistance(index, out_of_probe / max(distance, 1e-4));
+      const float3 trilinear = lerp(1 - alpha, alpha, float3(corner));
+      float weight = CrushWeight(ProbeSees(moments, distance / c.spacing, 1e-4)) *
+                     (trilinear.x * trilinear.y * trilinear.z);
+      if (ProbeOutside(s.flags, bright)) weight *= kLastResort;
+      BlendShape(blend, LoadShape(index), weight);
+      falls += weight * sqrt(max(SampleIrradiance(index, n), 0));
+    }
+  }
+  if (blend.weights > 0) {
+    shape = BlendedShape(blend);
+    falls /= blend.weights;
+    falls *= falls;
+  } else {
+    shape = (LightShape)0;
+  }
+  return blend.weights > 0;
+}
+#endif
+
+// How much daylight our scene brings to a place from the side of `d` (bake_light.hlsli): as one of the eight probes round
+// it found, picked by its nearness with the numbers that picked the place's cell of the bake, or the next that can
+// tell. All of the open's, the most careful answer, where none can (the first frames after a cut).
+float2 DayBrings(DayAt place, float3 d) {
+  const float3 world = place.at - ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
+  const float bright = DayBright(place.cell);
+  [loop] for (uint ci = 0; ci < kCascades; ++ci) {
+    const Cascade c = cascades[ci];
+    if (CascadeEdge(c, world) < 0.5) continue;
+    const float3 lattice = world / c.spacing - float3(c.origin);
+    const int3 base = int3(floor(lattice));
+    const bool3 far = place.near < lattice - float3(base);
+    const uint first = (far.x ? 1u : 0u) | (far.y ? 2u : 0u) | (far.z ? 4u : 0u);
+    [loop] for (uint i = 0; i < 8; ++i) {
+      const uint corner = first ^ i;
+      const int3 step = int3(corner & 1, (corner >> 1) & 1, corner >> 2);
+      const int3 cell = c.origin + clamp(base + step, int3(0, 0, 0), kDims - 1);
+      const uint index = IndexOfCell(c, cell);
+      const ProbeState s = LoadState(index);
+      if ((s.flags & (kActive | kLit)) != (kActive | kLit) || any(s.cell != cell) || ProbeOutside(s.flags, bright))
+        continue;
+      return DayTexel(index, d);
+    }
+  }
+  return float2(DayHeader().x, 0);
 }
 
 // Fast stochastic 1-probe cascade lookup for Monte Carlo ray hits (GatherRayAt) in a SINGLE unified loop (one
@@ -423,15 +679,13 @@ bool ProbesIrradiance(float3 world, float3 n, float3 v, float3 plane, out float3
 // with probability equal to its trilinear weight; step 1 retries on the front side of the dominant normal axis if step
 // 0 was occluded/behind; steps 2..9 fall back to the exact 8-probe Chebyshev weighted blend (zero light leaking).
 bool ProbesIrradianceStochastic(float3 world, float3 n, float3 v, inout uint state, out float3 irradiance,
-                                bool free_space = false, float ray_t = 1e30) {
+                                bool free_space = false, float ray_t = 1e30, float bright = kBrightAsk) {
   irradiance = 0;
   const float r0 = Random(state), r1 = Random(state), r2 = Random(state);
+  if (bright > 0) bright = BrightAt(world, n, v, free_space);
   [loop] for (uint ci = 0; ci < kCascades; ++ci) {
     const Cascade c = cascades[ci];
-    const float3 offset = world - centre;
-    float3 reach = float3(kDims / 2 - 2) - abs(offset) / c.spacing;
-    reach.z += offset.z >= 0 ? c.z_shift : -c.z_shift;
-    if (min(min(reach.x, reach.y), reach.z) < 0.5) continue;
+    if (CascadeEdge(c, world) < 0.5) continue;
     float3 p = free_space ? world + v * (normal_lift * c.spacing)
                           : world + (n * normal_lift + v * view_lift) * c.spacing;
     bool clamped = false;
@@ -444,7 +698,7 @@ bool ProbesIrradianceStochastic(float3 world, float3 n, float3 v, inout uint sta
     const int3 front = an.x >= an.y && an.x >= an.z ? int3(n.x >= 0 ? 1 : 0, pick.y, pick.z)
                      : an.y >= an.z                 ? int3(pick.x, n.y >= 0 ? 1 : 0, pick.z)
                                                     : int3(pick.x, pick.y, n.z >= 0 ? 1 : 0);
-    float3 sum = 0;
+    float4 sum = 0;
     float weights = 0;
     [loop] for (uint step = 0; step < 10; ++step) {
       int3 corner;
@@ -461,8 +715,9 @@ bool ProbesIrradianceStochastic(float3 world, float3 n, float3 v, inout uint sta
       const uint index = IndexOfCell(c, cell);
       const ProbeState s = LoadState(index);
       if ((s.flags & (kActive | kLit)) != (kActive | kLit) || any(s.cell != cell)) continue;
+      const bool outside = ProbeOutside(s.flags, bright);
       const float3 probe = float3(cell) * c.spacing + s.offset;
-      if (step < 2 && !free_space && dot(probe - world, n) <= 0) continue;
+      if (step < 2 && (outside || (!free_space && dot(probe - world, n) <= 0))) continue;
       if (clamped && !ProbeLineOpen(p, probe)) continue;
       const float3 out_of_probe = p - probe;
       const float distance = length(out_of_probe);
@@ -470,7 +725,9 @@ bool ProbesIrradianceStochastic(float3 world, float3 n, float3 v, inout uint sta
       const float d = distance / c.spacing;
       if (step < 2) {
         if (d <= moments.x) {
-          irradiance = max(SampleIrradiance(index, n), 0);
+          const float4 light = max(SampleIrradiance(index, n), 0);
+          irradiance = light.rgb;
+          DayOfLight(irradiance, light.w);
           return true;
         }
         continue;
@@ -480,21 +737,17 @@ bool ProbesIrradianceStochastic(float3 world, float3 n, float3 v, inout uint sta
         const float wrap = (dot(normalize(probe - world), n) + 1) * 0.5;
         weight = wrap * wrap + 0.2;
       }
-      if (d > moments.x) {
-        const float variance = abs(moments.x * moments.x - moments.y), past = d - moments.x;
-        const float chebyshev = variance / (variance + past * past);
-        weight *= max((free_space || clamped) ? 1e-4 : 0.05, chebyshev * chebyshev * chebyshev);
-      }
-      weight = max(1e-6, weight);
-      if (weight < 0.2) weight *= weight * weight / (0.2 * 0.2);
+      weight = CrushWeight(weight * ProbeSees(moments, d, (free_space || clamped) ? 1e-4 : 0.05));
       const float3 trilinear = lerp(1 - alpha, alpha, float3(corner));
       weight *= trilinear.x * trilinear.y * trilinear.z;
+      if (outside) weight *= kLastResort;
       sum += weight * sqrt(max(SampleIrradiance(index, n), 0));
       weights += weight;
     }
     if (weights > 0) {
-      const float3 root = sum / weights;
-      irradiance = root * root;
+      const float4 root = sum / weights;
+      irradiance = root.rgb * root.rgb;
+      DayOfLight(irradiance, root.w * root.w);
       return true;
     }
   }
@@ -503,15 +756,14 @@ bool ProbesIrradianceStochastic(float3 world, float3 n, float3 v, inout uint sta
 
 // Zero-raytrace stochastic 1-probe cascade lookup for lean SHaRC passes (cold misses & dynamic contact hits):
 // identical trilinear-stochastic + 8-probe Chebyshev fallback as ProbesIrradianceStochastic without ClampProbeLift.
-bool ProbesIrradianceFast(float3 world, float3 n, float3 v, inout uint state, out float3 irradiance) {
+bool ProbesIrradianceFast(float3 world, float3 n, float3 v, inout uint state, out float3 irradiance,
+                          float bright = kBrightAsk) {
   irradiance = 0;
   const float r0 = Random(state), r1 = Random(state), r2 = Random(state);
+  if (bright > 0) bright = BrightAt(world, n, v, false);
   [loop] for (uint ci = 0; ci < kCascades; ++ci) {
     const Cascade c = cascades[ci];
-    const float3 offset = world - centre;
-    float3 reach = float3(kDims / 2 - 2) - abs(offset) / c.spacing;
-    reach.z += offset.z >= 0 ? c.z_shift : -c.z_shift;
-    if (min(min(reach.x, reach.y), reach.z) < 0.5) continue;
+    if (CascadeEdge(c, world) < 0.5) continue;
     const float3 p = world + (n * normal_lift + v * view_lift) * c.spacing;
     const float3 lattice = p / c.spacing - float3(c.origin);
     const int3 base = int3(floor(lattice));
@@ -521,7 +773,7 @@ bool ProbesIrradianceFast(float3 world, float3 n, float3 v, inout uint state, ou
     const int3 front = an.x >= an.y && an.x >= an.z ? int3(n.x >= 0 ? 1 : 0, pick.y, pick.z)
                      : an.y >= an.z                 ? int3(pick.x, n.y >= 0 ? 1 : 0, pick.z)
                                                     : int3(pick.x, pick.y, n.z >= 0 ? 1 : 0);
-    float3 sum = 0;
+    float4 sum = 0;
     float weights = 0;
     [loop] for (uint step = 0; step < 10; ++step) {
       int3 corner;
@@ -538,36 +790,34 @@ bool ProbesIrradianceFast(float3 world, float3 n, float3 v, inout uint state, ou
       const uint index = IndexOfCell(c, cell);
       const ProbeState s = LoadState(index);
       if ((s.flags & (kActive | kLit)) != (kActive | kLit) || any(s.cell != cell)) continue;
+      const bool outside = ProbeOutside(s.flags, bright);
       const float3 probe = float3(cell) * c.spacing + s.offset;
-      if (step < 2 && dot(probe - world, n) <= 0) continue;
+      if (step < 2 && (outside || dot(probe - world, n) <= 0)) continue;
       const float3 out_of_probe = p - probe;
       const float distance = length(out_of_probe);
       const float2 moments = SampleDistance(index, out_of_probe / max(distance, 1e-4));
       const float d = distance / c.spacing;
       if (step < 2) {
         if (d <= moments.x) {
-          irradiance = max(SampleIrradiance(index, n), 0);
+          const float4 light = max(SampleIrradiance(index, n), 0);
+          irradiance = light.rgb;
+          DayOfLight(irradiance, light.w);
           return true;
         }
         continue;
       }
       const float wrap = (dot(normalize(probe - world), n) + 1) * 0.5;
-      float weight = wrap * wrap + 0.2;
-      if (d > moments.x) {
-        const float variance = abs(moments.x * moments.x - moments.y), past = d - moments.x;
-        const float chebyshev = variance / (variance + past * past);
-        weight *= max(0.05, chebyshev * chebyshev * chebyshev);
-      }
-      weight = max(1e-6, weight);
-      if (weight < 0.2) weight *= weight * weight / (0.2 * 0.2);
+      float weight = CrushWeight((wrap * wrap + 0.2) * ProbeSees(moments, d, 0.05));
       const float3 trilinear = lerp(1 - alpha, alpha, float3(corner));
       weight *= trilinear.x * trilinear.y * trilinear.z;
+      if (outside) weight *= kLastResort;
       sum += weight * sqrt(max(SampleIrradiance(index, n), 0));
       weights += weight;
     }
     if (weights > 0) {
-      const float3 root = sum / weights;
-      irradiance = root * root;
+      const float4 root = sum / weights;
+      irradiance = root.rgb * root.rgb;
+      DayOfLight(irradiance, root.w * root.w);
       return true;
     }
   }
@@ -693,7 +943,7 @@ void TagTerm(uint kind, uint hop, float3 term, float d) {
 // The start of a surface's rays: pull slightly toward the camera first (always inside the room and clear of our own
 // flipped two-sided foliage at s.surface), then lift along s.geometric clamped short of any opaque front-facing wall
 // from TMin = 0 so even 1-3 mm rivet/bevel edges cannot poke through an adjacent single-sided wall (sessions 61-62).
-// `met`: the lift met such a wall.
+// `met`: the lift met such a wall. (Its rays' daylight is that of the place on this side of it: bake_light.hlsli.)
 float3 SafeRayOrigin(SurfaceRays s, out bool met) {
   const float3 cam_dir = (ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz - s.surface) / max(s.distance, 1e-3);
   const float3 base = s.surface + cam_dir * min(0.5, 0.25 * s.bias);
@@ -706,6 +956,7 @@ float3 SafeRayOrigin(SurfaceRays s, out bool met) {
   q.TraceRayInline(Scene, RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_CULL_NON_OPAQUE, kStatic, lift);
   q.Proceed();
   met = q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+  g_day_from = s.geometric;
   return met ? base + s.geometric * (0.5 * q.CommittedRayT()) : base + s.geometric * s.bias;
 }
 
@@ -846,7 +1097,7 @@ static bool g_far_elsewhere = false;
 // contact) ends there, the light round the hit from the cascades (as at a path's last hit) in place of a second hop:
 // the second hop's random direction from a body was the worst of the contact's noise on skin.
 static bool g_dynamic_ends = false;
-// Set by GatherRayAt: its first hop met a character or prop (the contact's; build 49, the floor's fit leaves it out).
+// Set by the gathers: their first hop met a character or prop.
 static bool g_first_dynamic = false;
 // PathIndirectChar takes a learned section's reflectance, or an unseen one's incident
 // light so it can substitute a local estimate for just the neutral reflectance.
@@ -888,7 +1139,7 @@ uint NthSetBit(uint4 bits, uint k) {
 // The bounce cache (bounce_cache.hlsli) in the RR form's diffuse rays (PixelLight, PixelLightExtra, PathIndirect) and
 // its own update. Excluded from reflections (REFLECT_RR / REFLECT_RR_CHAR and PathIndirect's glossy specular rays):
 // reflecting slowly updating voxel cells on glossy floors/stairs caused slow boiling.
-#if (PROBE_PIXEL || PROBE_PIXEL_EXTRA || PATH_INDIRECT_BASE || PATH_INDIRECT_SPEC || PATH_INDIRECT_CHAR || GUIDED_GLOSSY || BOUNCE_UPDATE) && !GATHER_TAG
+#if (PROBE_PIXEL || PROBE_PIXEL_EXTRA || PATH_INDIRECT_BASE || PATH_INDIRECT_SPEC || PATH_INDIRECT_CHAR || SHARED_GLOSSY || BOUNCE_UPDATE) && !GATHER_TAG
 #define BOUNCE_CACHE 1
 #endif
 #if BOUNCE_CACHE || BOUNCE_CLEAR || BOUNCE_BEGIN || BOUNCE_LIST || BOUNCE_EMISSIVE || BOUNCE_EMISSIVE_READ
@@ -921,19 +1172,21 @@ float3 WallSafeOrigin(float3 at, float3 normal, float bias) {
   return origin;
 }
 
-#if PATH_INDIRECT_CHAR
-// Change in reflected light from checking a moving hit. For an unmeasured section
-// the caller applies its reflectance after collecting nearby material estimates.
-static float3 g_reflection_delta = 0;
-float3 MovingBounce(float3 hit, float3 normal, float bias, float3 pre, uint mask, uint state, float3 open_light);
+#if FAR_LIGHT
+// Set by GatherRaySharcFast where it is to leave the light at its reach to the caller: its first hop met nothing before.
+static bool g_first_open = false;
 #endif
 
 #if PATH_INDIRECT_BASE || PATH_INDIRECT_CHAR || GATHER_CACHED
-// Cached lighting at static hits, with optional far-field lookup, metallic continuation
-// and a moving occluder check for the reflection that shares the skin's diffuse rays.
+// Cached lighting at static hits, with optional far-field lookup and metallic continuation.
+// `through_hair`: a body's rays (game_surface.hlsli's IsBody), of which each card of hair on their way lets its share
+// go on, as it does of a light (hair_light.hlsli): the light round the head reaches into its hair and the skin under it.
+// `leave_far`: nothing is added for a ray that gets to its reach (g_first_open: far_light.hlsli).
 float3 GatherRaySharcFast(float3 origin, float3 direction, float3 sky, inout uint state, out float first_t,
                           uint first_mask, bool first_sky, float emissive_cap, bool allow_metal_bounce,
-                          float first_reach = 0.0, float dynamic_reach = 0.0, bool check_moving = false) {
+                          float first_reach = 0.0, float dynamic_reach = 0.0, bool through_hair = false,
+                          bool leave_far = false) {
+  const float hair_lets = through_hair ? float((probe_flags >> kHairLetsShift) & 0xFFu) * (1.0 / 255.0) : 0.0;
   const float3 camera = ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz;
   const float3 pre = ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
   float3 weight = 1, radiance = 0;
@@ -941,9 +1194,16 @@ float3 GatherRaySharcFast(float3 origin, float3 direction, float3 sky, inout uin
   g_first_dynamic = false;
   g_first_face = 0;
   g_first_glow = 0;
+#if FAR_LIGHT
+  g_first_open = false;
+#endif
   float reach = first_reach;
   uint max_hops = 1;
-  bool missed = false;  // a hit with no cell's light lit on (below): once a path
+  bool by_rays = false;         // a hit lit by rays of its own (below): once a path
+  uint later_mask = kStatic;    // what the rays after the first meet
+  float3 grey = 0, before = 0;  // that hit's colour where none is learned yet, and the light found up to it
+  DayAt here = DayPlace(origin, DayFrom(direction), state);  // where the ray starts, for the daylight it brings there
+  float on = 1;                                              // and what the places before let on of it
   for (uint h = 0; h < max_hops; ++h) {
     RayDesc ray;
     ray.Origin = origin;
@@ -957,12 +1217,15 @@ float3 GatherRaySharcFast(float3 origin, float3 direction, float3 sky, inout uin
     ray.TMax = reach > 0.0 ? min(max(reach, dynamic_reach), max_distance) : max_distance;
 #endif
     RayQuery<RAY_FLAG_NONE> query;
-    query.TraceRayInline(Scene, RAY_FLAG_NONE, h == 0 ? first_mask : kStatic, ray);
+    query.TraceRayInline(Scene, RAY_FLAG_NONE, h == 0 ? first_mask : later_mask, ray);
     float masked_t = -1;
     while (query.Proceed()) {
       if (query.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE &&
           EnvironmentKeeps(query.CandidateInstanceID(), query.CandidateGeometryIndex(), query.CandidatePrimitiveIndex(),
                            query.CandidateTriangleBarycentrics())) {
+        if (hair_lets > 0 && h == 0 && (query.CandidateInstanceContributionToHitGroupIndex() & 1u) != 0 &&
+            Random(state) < hair_lets)
+          continue;
         masked_t = query.CandidateTriangleRayT();
         query.CommitNonOpaqueTriangleHit();
       }
@@ -972,9 +1235,16 @@ float3 GatherRaySharcFast(float3 origin, float3 direction, float3 sky, inout uin
     if (!use_far && reach > 0.0)
       use_far = query.CommittedRayT() > reach && query.CommittedInstanceIndex() < environment_instances;
     if (use_far && reach > 0.0 && reach < max_distance) {
+#if FAR_LIGHT
+      if (leave_far) {
+        g_first_open = true;
+        break;
+      }
+#endif
       float3 far;
       if (FarFieldAt(origin, direction, reach, far)) {
-        radiance += weight * far;
+        const float day = g_day;
+        radiance += weight * far * DayThroughFar(here, on, direction, Luminance(far), day);
         break;
       }
       reach = 0.0;
@@ -983,7 +1253,7 @@ float3 GatherRaySharcFast(float3 origin, float3 direction, float3 sky, inout uin
     }
 #endif
     if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) {
-      if (sky_on != 0 && (h > 0 || first_sky)) radiance += weight * SkyShare(direction) * sky;
+      if (sky_on != 0 && (h > 0 || first_sky)) radiance += weight * SkyShare(direction) * sky * DaySky(here, on, direction, sky);
       break;
     }
     const float t = query.CommittedRayT();
@@ -1006,59 +1276,73 @@ float3 GatherRaySharcFast(float3 origin, float3 direction, float3 sky, inout uin
       g_first_learned = learned;
       g_first_material = albedo;
     }
+    const DayAt there = DayPlace(hit, DayMet(normal, direction, t), state);
     float3 irr = 0, em = 0;
+    const bool bounces = (probe_flags & kOneBounce) == 0;
+    bool lit = false, own_rays = false;  // irr is the light at the hit; or the hit takes rays of its own to find it
     if (env_hit) {
-      if (!BounceCacheOn() || !BounceLight(hit, normal, state, irr, em, !missed)) {
-        if (!missed && BounceCacheOn() && (bounce_flags & kBounceMissCascades) == 0 &&
-            (probe_flags & kOneBounce) == 0 && !(allow_metal_bounce && h == 0 && hit_metal > 0.20)) {
-          // A hit with no cell's light (one claimed this frame: a place first seen; one ray in 10,000 once the cache
-          // has the view) lit as the cache's update lights a cell (probes.hlsl, BounceUpdate): the sun, the lamps
-          // and the glow lights at it now, its bounce by one more hop of this loop, a cosine ray whose hit gives
-          // its cell's light, read and never claimed (the cascades' where it has none). The cascades in its place
-          // were no cell's light: a dark cell's twice and more, a lit one's a third (they leave its direct light
-          // out), and Ray Reconstruction kept the frame a view first took them in its history (docs/plan.md,
-          // "Fresh history"). In this loop, not a gather of its own: GatherRayAt's call doubled the pass's code.
-          missed = true;
-          const float3 diffuse = albedo + hit_base * (hit_metal * 0.65);
-          const float3 at = WallSafeOrigin(hit, normal, normal_bias + normal_scale * length(hit - camera));
-          const float sun_facing = dot(normal, to_sun);
-          float3 direct = (sun_facing > 0 && any(BounceSun() > 0) && SunSeen(at, normal, 0.0, kStatic))
-                              ? BounceSun() * (sun_facing / kPi)
-                              : 0;
-          // (At the hit, their shadow rays from the lifted origin, as the update's: probes.hlsl, BounceUpdate.)
-          direct += LampsOverPiStochastic(hit, normal, dot(at - hit, normal), kStatic, pre, state);
-          direct += GlowsOverPi(hit, normal, at, kStatic, pre, true, state);
-          if (emissive_cap > 0.0 && any(em > 0.0)) radiance += weight * ClampEmissive(em, emissive_cap);
-          radiance += weight * diffuse * direct;
-          weight *= diffuse;
-          float3 tb, bb;
-          Basis(normal, tb, bb);
-          const float u = Random(state), v = 2 * kPi * Random(state);
-          direction = normalize(sqrt(u) * cos(v) * tb + sqrt(u) * sin(v) * bb + sqrt(max(0.0, 1 - u)) * normal);
-          origin = at;
-          reach = 0.0;
-          max_hops = h + 2u;
-          continue;
-        }
-        if ((probe_flags & kOneBounce) == 0) ProbesIrradianceFast(hit - pre, normal, -ray.Direction, state, irr);
-      }
-    } else {
-      if ((probe_flags & kOneBounce) == 0) ProbesIrradianceFast(hit - pre, normal, -ray.Direction, state, irr);
-#if PATH_INDIRECT_CHAR
-      g_reflection_delta = 0;
-      if (check_moving && h == 0 && (probe_flags & kOneBounce) == 0) {
-        const float bias = normal_bias + normal_scale * length(hit - camera);
-        const float3 checked = MovingBounce(hit, normal, bias, pre, first_mask, Hash(state ^ 0x19B53A91u), irr);
-        g_reflection_delta = (checked - irr) * (learned ? albedo : 1.0);
-      }
-#endif
-      if (h == 0 && !learned) g_first_material = irr;
-      if (h == 0 && emissive_cap > 0.0) {
+      lit = BounceCacheOn() && BounceLight(hit, normal, state, irr, em, !by_rays);
+      own_rays = !lit && !by_rays && bounces && BounceCacheOn() && (bounce_flags & kBounceMissCascades) == 0 &&
+                 !(allow_metal_bounce && h == 0 && hit_metal > 0.20);
+    } else if (h == 0) {
+      own_rays = bounces;
+      if (emissive_cap > 0.0) {
         em = HitEmissive(query.CommittedInstanceID(), query.CommittedGeometryIndex());
         if (glow_count != 0 && (query.CommittedInstanceContributionToHitGroupIndex() & 1u) == 0 &&
             dot(em, float3(0.2126, 0.7152, 0.0722)) >= FF7RT_GLOW_MIN_NITS)
           g_first_glow = weight * ClampEmissive(em, emissive_cap);
       }
+    }
+    const float cells_day = g_day;  // (what the cell's light has of the day)
+    if (own_rays) {
+      // Two kinds of hit are lit as the cache's update lights a cell (probes.hlsl, BounceUpdate): the sun, the lamps and
+      // the glow lights at it now, its bounce by one more hop of this loop, a cosine ray.
+      // One with no cell's light (one claimed this frame: a place first seen; one ray in 10,000 once the cache has the
+      // view). The next hit gives its cell's light, read and never claimed (the cascades' where it has none). The
+      // cascades in its place were no cell's light: a dark cell's twice and more, a lit one's a third (they leave its
+      // direct light out), and Ray Reconstruction kept the frame a view first took them in its history (docs/plan.md,
+      // "Fresh history"). In this loop, not a gather of its own: GatherRayAt's call doubled the pass's code.
+      // And a character, a prop or the set of a ride. The cascades know nothing of what moves: inside a flying cabin
+      // they hold the daylight outside it, on every wall.
+      by_rays = true;
+      const uint mask = env_hit ? kStatic : first_mask;
+      const float3 diffuse = albedo + hit_base * (hit_metal * 0.65);
+      const float bias = normal_bias + normal_scale * length(hit - camera);
+      const float3 at = env_hit ? WallSafeOrigin(hit, normal, bias) : hit + normal * bias;
+      float3 direct = SunToward(there, normal);
+      if (any(direct > 0) && !SunSeen(at, normal, 0.0, mask)) direct = 0;
+      if (!env_hit && any(direct > 0)) direct *= SunOnMoving(hit);
+      if (any(direct > 0)) direct *= DaySun(there, normal, Luminance(diffuse * direct));
+      const float3 of_day = direct;
+      // (At the hit, their shadow rays from the lifted origin, as the update's: probes.hlsl, BounceUpdate.)
+      direct += LampsOverPiStochastic(hit, normal, dot(at - hit, normal), mask, pre, state);
+      direct += GlowsOverPi(hit, normal, at, mask, pre, true, state);
+      if (emissive_cap > 0.0 && any(em > 0.0)) radiance += weight * ClampEmissive(em, emissive_cap);
+      if (!env_hit && !learned) {
+        grey = max(diffuse, 1e-3);
+        before = radiance;
+      }
+      radiance += weight * diffuse * direct * DayThrough(here, on, direction, there, Luminance(diffuse * direct),
+                                                         DayOf(diffuse * direct, diffuse * of_day));
+      weight *= diffuse;
+      DayGoesOn(here, direction, there, DayGives(there, normal, Luminance(diffuse)), on);
+      here = there;
+      float3 tb, bb;
+      Basis(normal, tb, bb);
+      const float u = Random(state), v = 2 * kPi * Random(state);
+      direction = normalize(sqrt(u) * cos(v) * tb + sqrt(u) * sin(v) * bb + sqrt(max(0.0, 1 - u)) * normal);
+      origin = at;
+      reach = 0.0;
+      later_mask = mask;
+      max_hops = h + 2u;
+      continue;
+    }
+    if (!lit && bounces) ProbesIrradianceFast(hit - pre, normal, -ray.Direction, state, irr, DayBright(there.cell));
+    irr *= DayThrough(here, on, direction, there, Luminance((albedo + hit_base * (hit_metal * 0.65)) * irr),
+                      lit ? cells_day : any(irr > 0) ? g_day : 0.0);
+    if (!env_hit) {
+      if (h > 0) irr *= kHemmedIn;
+      if (h == 0 && !learned) g_first_material = irr;
     }
     if (emissive_cap > 0.0 && any(em > 0.0)) radiance += weight * ClampEmissive(em, emissive_cap);
     if (allow_metal_bounce && h == 0 && env_hit && hit_metal > 0.20) {
@@ -1067,6 +1351,8 @@ float3 GatherRaySharcFast(float3 origin, float3 direction, float3 sky, inout uin
       if (dot(r2, normal) > 0.0) {
         const float bias = normal_bias + normal_scale * length(hit - camera);
         weight *= hit_base * hit_metal;
+        DayGoesOn(here, direction, there, DayGives(there, r2, Luminance(hit_base * hit_metal)), on);
+        here = there;
         origin = hit + normal * bias;
         direction = r2;
         reach = 0.0;
@@ -1078,12 +1364,13 @@ float3 GatherRaySharcFast(float3 origin, float3 direction, float3 sky, inout uin
     radiance += weight * (albedo + hit_base * (hit_metal * 0.65)) * irr;
     break;
   }
+  if (any(grey > 0)) g_first_material = max(0, radiance - before) / grey;
   if (!all(isfinite(radiance))) g_first_glow = 0;
   return all(isfinite(radiance)) ? radiance : 0;
 }
 #endif
 
-#if PATH_INDIRECT_SPEC || PATH_INDIRECT_CHAR || GUIDED_GLOSSY
+#if PATH_INDIRECT_SPEC || SHARED_GLOSSY
 // The field is baked from static rays. At a moving hit, sample one cosine direction to see
 // whether the field reaches it. If another moving surface intervenes, use the light that
 // surface reflects instead. A closer static wall is already in the field and takes priority.
@@ -1106,16 +1393,14 @@ float3 MovingBounce(float3 hit, float3 normal, float bias, float3 pre, uint mask
                                        q.CommittedTriangleBarycentrics());
     float3 irradiance;
     ProbesIrradianceFast(p - pre, n, -ray.Direction, state, irradiance);
-    return albedo * irradiance;
+    return albedo * irradiance * kHemmedIn;
   }
   return open_light;
 }
-#endif
 
-#if PATH_INDIRECT_SPEC || GUIDED_GLOSSY
 // Glossy reflections. Keep the static field on the environment and the metallic continuation.
 float3 GatherRayDirectSpec(float3 origin, float3 direction, float3 sky, inout uint state, out float first_t,
-                           uint first_mask, bool first_sky, float emissive_cap, bool static_only, float check_share) {
+                           uint first_mask, bool first_sky, float emissive_cap, bool static_only) {
   const float3 camera = ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz;
   const float3 pre = ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
   float3 weight = 1, radiance = 0;
@@ -1130,6 +1415,8 @@ float3 GatherRayDirectSpec(float3 origin, float3 direction, float3 sky, inout ui
 #else
   const bool lambert_hits = false, omit_bounce = false;
 #endif
+  DayAt here = DayPlace(origin, DayFrom(direction), state);  // where the ray starts, for the daylight it brings there
+  float on = 1;                                              // and what the places before let on of it
   g_first_face = 0;
   for (uint h = 0; h < max_hops; ++h) {
     RayDesc ray;
@@ -1149,7 +1436,7 @@ float3 GatherRayDirectSpec(float3 origin, float3 direction, float3 sky, inout ui
       }
     }
     if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) {
-      if (sky_on != 0 && (h > 0 || first_sky)) radiance += weight * SkyShare(direction) * sky;
+      if (sky_on != 0 && (h > 0 || first_sky)) radiance += weight * SkyShare(direction) * sky * DaySky(here, on, direction, sky);
       break;
     }
     const float t = query.CommittedRayT();
@@ -1162,6 +1449,7 @@ float3 GatherRayDirectSpec(float3 origin, float3 direction, float3 sky, inout ui
     const float3 hit = ray.Origin + ray.Direction * t;
     const float bias = normal_bias + normal_scale * length(hit - camera);
     const float3 normal = HitNormal(query, ray.Direction);
+    const DayAt there = DayPlace(hit, DayMet(normal, direction, t), state);
     float3 hit_base;
     float hit_metal;
     const float3 albedo = HitMaterialFast(query.CommittedInstanceID(), query.CommittedGeometryIndex(),
@@ -1172,40 +1460,45 @@ float3 GatherRayDirectSpec(float3 origin, float3 direction, float3 sky, inout ui
       float3 irr = 0, em = 0;
       if (env_hit && BounceCacheOn()) {
         if (!BounceLight(hit, normal, state, irr, em) && (probe_flags & kOneBounce) == 0)
-          ProbesIrradianceFast(hit - pre, normal, -ray.Direction, state, irr);
+          ProbesIrradianceFast(hit - pre, normal, -ray.Direction, state, irr, DayBright(there.cell));
       } else if ((probe_flags & kOneBounce) == 0) {
-        ProbesIrradianceFast(hit - pre, normal, -ray.Direction, state, irr);
+        ProbesIrradianceFast(hit - pre, normal, -ray.Direction, state, irr, DayBright(there.cell));
       }
-      radiance += weight * (albedo + hit_base * (hit_metal * 0.65)) * irr;
+      const float3 given = (albedo + hit_base * (hit_metal * 0.65)) * irr;
+      radiance +=
+          weight * given * DayThrough(here, on, direction, there, Luminance(given), any(irr > 0) ? g_day : 0.0);
       if (emissive_cap > 0.0 && any(em > 0.0)) radiance += weight * ClampEmissive(em, emissive_cap);
       break;
     }
     // 1st hop: spatially independent direct sun + RIS-16 lamps + rock-steady DDGI bounce (zero SHaRC pulsing!).
-    const float sun_facing = dot(normal, to_sun);
     const bool moving = !env_hit && !static_only && (first_mask & kDynamic) != 0;
     const uint shadow_mask = moving ? first_mask : kStatic;
-    const float3 sun = (sun_facing > 0 && any(BounceSun() > 0) && SunSeen(hit, normal, bias, shadow_mask))
-                           ? BounceSun() * (sun_facing / kPi)
-                           : 0;
+    float3 sun = SunToward(there, normal);
+    if (any(sun > 0) && !SunSeen(hit, normal, bias, shadow_mask)) sun = 0;
+    if (!env_hit && any(sun > 0)) sun *= SunOnMoving(hit);
+    if (any(sun > 0)) sun *= DaySun(there, normal, Luminance(albedo * sun));
     const float3 lamps = LampsOverPiStochastic(hit, normal, bias, shadow_mask, pre, state);
     // The cascades' light read on a surface is the light in the open air in front of it: at these hits 1.2 times
     // (Kalm), 1.4 times (The Hold's bar and deck) and 1.8 times (the market) the bounced light of the tests'
     // reference, the reflections 4% to 15% over it (docs/plan.md, stage 7 item 5). Left so: the reference's hits are
-    // diffuse surfaces alone and a hit takes no floor, and against the game's own picture our reflections are no
-    // brighter for it (through Ray Reconstruction the bar's glossy surfaces 0.96 of the game's, the deck's 0.92,
-    // Kalm's 1.02); by 0.7 they matched the reference within 2% and took Cloud's sword in the bar from 0.70 of the
-    // game's to 0.51. The cache holds the right amount and pulses in a reflection (commit 620e1dc); one more ray from
-    // the hit (100 cm: the cache where it ends, the cascades in the open past it) came within 5% for 0.3 ms a frame.
+    // diffuse surfaces alone, and against the game's own picture our reflections are no brighter for it (through Ray
+    // Reconstruction the bar's glossy surfaces 0.96 of the game's, the deck's 0.92, Kalm's 1.02); by 0.7 they matched
+    // the reference within 2% and took Cloud's sword in the bar from 0.70 of the game's to 0.51. The cache holds the
+    // right amount and pulses in a reflection (commit 620e1dc); one more ray from the hit (100 cm: the cache where it
+    // ends, the cascades in the open past it) came within 5% for 0.3 ms a frame.
     float3 bounced = 0;
+    float bounced_day = 0;
     if ((probe_flags & kOneBounce) == 0 && !omit_bounce) {
-      ProbesIrradianceFast(hit - pre, normal, -ray.Direction, state, bounced);
-      if (moving && check_share > 0) {
-        const float3 checked = MovingBounce(hit, normal, bias, pre, first_mask, Hash(state ^ 0x19B53A91u), bounced);
-        bounced = lerp(bounced, checked, check_share);
-      }
+      if (ProbesIrradianceFast(hit - pre, normal, -ray.Direction, state, bounced, DayBright(there.cell)))
+        bounced_day = g_day;
+      if (moving) bounced = MovingBounce(hit, normal, bias, pre, first_mask, Hash(state ^ 0x19B53A91u), bounced);
     }
     const float3 bounce_alb = env_hit || lambert_hits ? albedo : (albedo + hit_base * (hit_metal * 0.65));
-    radiance += weight * bounce_alb * (sun + lamps + bounced);
+    const float3 given = bounce_alb * (sun + lamps + bounced);
+    const float through = DayThrough(here, on, direction, there, Luminance(given),
+                                     DayOf(given, bounce_alb * (sun + bounced * bounced_day)));
+    bounced = SeenLight(bounced, there, normal, !env_hit);
+    radiance += weight * bounce_alb * (sun + lamps + bounced) * through;
     if (emissive_cap > 0.0) {
       if (!env_hit) {
         radiance += weight * ClampEmissive(HitEmissive(query.CommittedInstanceID(), query.CommittedGeometryIndex()),
@@ -1219,6 +1512,8 @@ float3 GatherRayDirectSpec(float3 origin, float3 direction, float3 sky, inout ui
       const float3 r2 = reflect(ray.Direction, normal);
       if (dot(r2, normal) > 0.0) {
         weight *= hit_base * hit_metal;
+        DayGoesOn(here, direction, there, DayGives(there, r2, Luminance(hit_base * hit_metal)), on);
+        here = there;
         origin = hit + normal * bias;
         direction = r2;
         max_hops = 2;
@@ -1235,6 +1530,8 @@ float3 GatherRayDirectSpec(float3 origin, float3 direction, float3 sky, inout ui
 // traced that far only; past it, nothing met, the light from the cascades at its end with the ray's direction as the
 // normal (what arrives from round that direction, averaged over their many rays: no rare bright ray), or, where no
 // cascade holds that point, the ray traced on.
+// `g_gathered_free`: how much of what it gives is not the day's (nits; the bounce cache's update keeps it).
+static float g_gathered_free = 0;
 float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, float3 sky, inout uint state,
                    out float first_t, out float3 first_normal, uint first_mask = kStatic, bool first_sky = true,
                    float first_reach = 0, uint diag_skip = 0, bool exact_far = false, float emissive_cap = 0,
@@ -1253,6 +1550,9 @@ float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, floa
   g_first_dynamic = false;
   float reach = first_reach;
   uint max_hops = hits;
+  DayAt here = DayPlace(origin, DayFrom(direction), state);  // where the ray starts, for the daylight it brings there
+  float on = 1;                                              // and what the places before let on of it
+  g_gathered_free = 0;
   for (uint h = 0; h < max_hops; ++h) {
     RayDesc ray;
     ray.Origin = origin;
@@ -1284,7 +1584,9 @@ float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, floa
       if (h == 0 && g_far_elsewhere) break;
       const bool ok_far = FarFieldAt(origin, direction, reach, far);
       if (ok_far) {
-        radiance += weight * far;
+        const float day = g_day;
+        radiance += weight * far * DayThroughFar(here, on, direction, Luminance(far), day);
+        g_gathered_free += Luminance(weight * far) * (1 - day);
         break;
       }
       reach = 0;  // no cascade there: retrace this hop to full max_distance
@@ -1293,7 +1595,8 @@ float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, floa
     }
 #endif
     if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) {
-      if (sky_on != 0 && (diag_skip & 4u) == 0 && (h > 0 || first_sky)) radiance += weight * SkyShare(direction) * sky;
+      if (sky_on != 0 && (diag_skip & 4u) == 0 && (h > 0 || first_sky))
+        radiance += weight * SkyShare(direction) * sky * DaySky(here, on, direction, sky);
 #if GATHER_TAG
       if (sky_on != 0 && (diag_skip & 4u) == 0 && (h > 0 || first_sky)) TagTerm(2, h, weight * SkyShare(direction) * sky, 0);
 #endif
@@ -1340,8 +1643,16 @@ float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, floa
           if ((probe_flags & kOneBounce) == 0)
             ProbesIrradianceStochastic(hit - pre, normal, -ray.Direction, state, cached_irr, false, t);
         }
-        radiance += weight * (allow_metal_bounce ? albedo : (albedo + hit_base * (hit_metal * 0.65))) * cached_irr;
-        if (emissive_cap > 0.0 && any(cached_em > 0.0)) radiance += weight * ClampEmissive(cached_em, emissive_cap);
+        const DayAt there = DayPlace(hit, DayMet(normal, direction, t), state);
+        const float3 given = (allow_metal_bounce ? albedo : (albedo + hit_base * (hit_metal * 0.65))) * cached_irr;
+        const float day = any(given > 0) ? g_day : 0.0;
+        radiance += weight * given * DayThrough(here, on, direction, there, Luminance(given), day);
+        g_gathered_free += Luminance(weight * given) * (1 - day);
+        if (emissive_cap > 0.0 && any(cached_em > 0.0)) {
+          const float3 glow = weight * ClampEmissive(cached_em, emissive_cap);
+          radiance += glow;
+          g_gathered_free += Luminance(glow);
+        }
         if (h == 0) first_normal = normal;
         // Phase 3: 2nd-bounce specular continuation when a reflection ray hits a metallic environment surface (brass
         // railings, chrome trim, mirrors, steel hulls) so reflected metals gleam instead of turning pitch black.
@@ -1349,6 +1660,8 @@ float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, floa
           const float3 r2 = reflect(ray.Direction, normal);
           if (dot(r2, normal) > 0.0) {
             weight *= hit_base * hit_metal;
+            DayGoesOn(here, direction, there, DayGives(there, r2, Luminance(hit_base * hit_metal)), on);
+            here = there;
             origin = hit + normal * bias;
             direction = r2;
             start = 0;
@@ -1372,12 +1685,13 @@ float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, floa
     albedo = HitMaterialFast(query.CommittedInstanceID(), query.CommittedGeometryIndex(),
                              query.CommittedPrimitiveIndex(), query.CommittedTriangleBarycentrics(), hit_base,
                              hit_metal);
-    const float sun_facing = dot(normal, to_sun);
-    float3 sun = (sun_facing > 0 && any(BounceSun() > 0) && (diag_skip & 1u) == 0 && SunSeen(hit, normal, bias, kStatic))
-                     ? BounceSun() * (sun_facing / kPi)
-                     : 0;
+    const DayAt there = DayPlace(hit, DayMet(normal, direction, t), state);
+    float3 sun = (diag_skip & 1u) == 0 ? SunToward(there, normal) : 0;
+    if (any(sun > 0) && !SunSeen(hit, normal, bias, kStatic)) sun = 0;
     if (shadow_mask != kStatic && any(sun > 0) && !SunSeenWithin(hit, normal, bias, shadow_mask & ~kStatic, kNearShadow))
       sun = 0;
+    if (!env_hit && any(sun > 0)) sun *= SunOnMoving(hit);
+    if (any(sun > 0)) sun *= DaySun(there, normal, Luminance(albedo * sun));
 #if GATHER_TAG
     bool marked = false;
     const float3 lamps = (diag_skip & 2u) != 0 ? 0 : LampsOverPi(hit, normal, bias, shadow_mask, pre, marked);
@@ -1389,10 +1703,12 @@ float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, floa
     const bool hop_lamps = true, hop_glows = false;
 #endif
     float3 lamps =
-        (diag_skip & 2u) != 0 || !hop_lamps ? 0 : LampsOverPiStochastic(hit, normal, bias, kStatic, pre, state);
+        (diag_skip & 2u) != 0 || !hop_lamps ? 0 : LampsOverPiStochastic(hit, normal, bias, shadow_mask, pre, state);
     if (hop_glows) lamps += GlowsOverPi(hit, normal, hit + normal * bias, kStatic, pre, true, state);
 #endif
-    radiance += weight * albedo * (sun + lamps);
+    const float3 lit = albedo * (sun + lamps);
+    radiance += weight * lit * DayThrough(here, on, direction, there, Luminance(lit), DayOf(lit, albedo * sun));
+    g_gathered_free += Luminance(weight * albedo * lamps);
     if (h == 0 && emissive_cap > 0 && !env_hit) {
       radiance += weight * ClampEmissive(HitEmissive(query.CommittedInstanceID(), query.CommittedGeometryIndex()),
                                          emissive_cap);
@@ -1400,7 +1716,11 @@ float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, floa
 #if BOUNCE_CACHE || BOUNCE_EMISSIVE_READ
     if (h == 0 && emissive_cap > 0 && env_hit && BounceCacheOn()) {
       const float3 em = BounceEmissiveReadOnly(hit, normal, state);
-      if (any(em > 0.0)) radiance += weight * ClampEmissive(em, emissive_cap);
+      if (any(em > 0.0)) {
+        const float3 glow = weight * ClampEmissive(em, emissive_cap);
+        radiance += glow;
+        g_gathered_free += Luminance(glow);
+      }
     }
 #endif
 #if GATHER_TAG
@@ -1413,10 +1733,17 @@ float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, floa
       if (dot(r2, normal) > 0.0) {
         if ((probe_flags & kOneBounce) == 0 && (diag_skip & 8u) == 0 && any(albedo > 0.0)) {
           float3 b_diff = 0;
-          ProbesIrradianceStochastic(hit - pre, normal, -ray.Direction, state, b_diff, false, t);
-          radiance += weight * albedo * b_diff;
+          if (ProbesIrradianceStochastic(hit - pre, normal, -ray.Direction, state, b_diff, false, t,
+                                         DayBright(there.cell))) {
+            const float day = g_day;
+            radiance += weight * albedo * SeenLight(b_diff, there, normal, false) *
+                        DayThrough(here, on, direction, there, Luminance(albedo * b_diff), day);
+            g_gathered_free += Luminance(weight * albedo * b_diff) * (1 - day);
+          }
         }
         weight *= hit_base * hit_metal;
+        DayGoesOn(here, direction, there, DayGives(there, r2, Luminance(hit_base * hit_metal)), on);
+        here = there;
         origin = hit + normal * bias;
         direction = r2;
         start = 0;
@@ -1426,8 +1753,11 @@ float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, floa
       }
     }
     weight *= albedo;
+    DayGoesOn(here, direction, there, DayGives(there, normal, Luminance(albedo)), on);
+    here = there;
     if (h + 1 == max_hops || (h == 0 && g_dynamic_ends && !env_hit)) {
       float3 bounced = 0;
+      g_day = 0;
       // The finest cascade that holds the hit alone, no fade into the next (2026-11-23, docs/plan.md "Trace's parts"):
       // as near the reference or nearer (the market's covered places 1.027x against 1.032x with two traced hits,
       // 1.078x against 1.100x with one), 0.03-0.04 ms a pass cheaper, its seam a frame below the cascades' own steps.
@@ -1441,10 +1771,12 @@ float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, floa
           ProbesIrradiance(hit - pre, normal, -ray.Direction, normal, bounced, true, false, false, t);
         else
 #endif
-          ProbesIrradianceStochastic(hit - pre, normal, -ray.Direction, state, bounced, false, t);
+          ProbesIrradianceStochastic(hit - pre, normal, -ray.Direction, state, bounced, false, t,
+                                     DayBright(there.cell));
       }
 #endif
-      radiance += weight * bounced;
+      radiance += weight * SeenLight(bounced, there, normal, !env_hit) * DayKeeps(g_day, on);
+      g_gathered_free += Luminance(weight * bounced) * (1 - g_day);
 #if GATHER_TAG
       TagTerm(3, h, weight * bounced, 0);
 #endif

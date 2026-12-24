@@ -98,19 +98,26 @@ DXGI_FORMAT TargetFormat(DXGI_FORMAT format) {
   }
 }
 
+// Bits 8-12 of the sun's and the lamps' flags and of the AO's trace mask (surface_rays.hlsli, PassRaysOf).
+static uint32_t BodyBits(const Inputs& in) {
+  return (std::min(in.skin_rays_shift, 3u) << 8) | (in.skin_white ? 1u << 10 : 0u) | (std::min(in.pairs, 3u) << 11);
+}
+
 void PackConstants(const Inputs& in, uint32_t constants[kConstants]) {
   memset(constants, 0, sizeof(uint32_t) * kConstants);
   if (in.kind == Kind::kSun) {
-    const float biases[4] = {in.normal_bias, in.normal_scale, in.light_bias, in.hair_bias};
+    const float biases[3] = {in.normal_bias, in.normal_scale, in.light_bias};
     memcpy(constants, biases, sizeof(biases));
-    constants[8] = in.sun_disc ? (in.shadow_pair ? 5u : 1u) : 0u;
+    constants[3] = HairWord(in.hair_bias, in.hair_lets);
+    constants[8] = (in.sun_disc ? (in.shadow_pair ? 5u : 1u) : 0u) | (in.sun_scaled ? 2u : 0u) | BodyBits(in);
     constants[9] = in.sun_frame;
     constants[10] = in.sample_cell;
     constants[11] = in.section_slots;
   } else if (in.kind == Kind::kLocal || in.kind == Kind::kLocalComposite) {
-    const float biases[4] = {in.normal_bias, in.normal_scale, in.light_bias, in.hair_bias};
+    const float biases[3] = {in.normal_bias, in.normal_scale, in.light_bias};
     memcpy(constants, biases, sizeof(biases));
-    constants[8] = in.local_soft ? (in.shadow_pair ? 5u : 1u) : 0u;
+    constants[3] = HairWord(in.hair_bias, in.hair_lets);
+    constants[8] = (in.local_soft ? (in.shadow_pair ? 5u : 1u) : 0u) | (in.bodies_alone ? 8u : 0u) | BodyBits(in);
     constants[9] = in.local_frame;
     memcpy(constants + 10, &in.local_clearance, 4);
   } else {
@@ -125,7 +132,7 @@ void PackConstants(const Inputs& in, uint32_t constants[kConstants]) {
     memcpy(constants + 12, &in.ao_probe_spacing_factor, 4);
     memcpy(constants + 13, in.ao_probe_spacings, 12);
     memcpy(constants + 16, in.ao_probe_reach, 12);
-    constants[19] = in.ao_trace_mask;
+    constants[19] = (in.ao_trace_mask & 0xFFu) | BodyBits(in) | HairLetsByte(in.hair_lets);
     memcpy(constants + 20, in.ao_probe_z_shift, 12);
   }
   memcpy(constants + 5, in.alpha_limits, sizeof(in.alpha_limits));
@@ -672,7 +679,10 @@ bool Pass::RecordLocalUnshadowed(ID3D12GraphicsCommandList* list, const Inputs& 
     *why = "local light temp RT allocation failed";
     return false;
   }
-  ID3D12Resource* rows = LocalRowsFor(uint64_t{row_pitch} * box_h);
+  // (As large as the whole target: sized by its box, a lamp the camera walks toward asked for a larger one in every
+  // frame, and the old ones are kept until the pass ends.)
+  constexpr uint32_t kPitch = D3D12_TEXTURE_DATA_PITCH_ALIGNMENT;
+  ID3D12Resource* rows = LocalRowsFor(uint64_t{(width * 8 + kPitch - 1) & ~(kPitch - 1)} * height);
   if (rows == nullptr) {
     *why = "local light row buffer allocation failed";
     return false;

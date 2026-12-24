@@ -264,7 +264,7 @@ def test_cabin_trial():
     generated = trial.shader(source, cases, 3)
     assert generated.count(trial.ANCHOR.removeprefix("const ")) == 1 and "^ 3u" in generated
     assert "trial != 0u || known.w > 0" in generated
-    assert generated.index("trial == 3u") < generated.index("reflection_delta += estimate * unlearned_delta")
+    assert generated.index("trial == 3u") < generated.index("(estimate - kNeutralAlbedo) * unlearned")
     try:
         trial.shader(source.replace(trial.ANCHOR, ""), cases, 0)
     except ValueError:
@@ -963,6 +963,7 @@ def test_lighting_timing(root):
         assert settings["LightingMode"] == ("2" if mode == "pt" else "1")
         assert settings["AoRadius"] == "90" and settings["AoStrength"] == "0.80"
         assert settings["RtGi"] == settings["RtReflections"] == ("1" if mode == "rt" else "0")
+        assert settings["BouncedLight"] == "1.00"
         assert all(v == str(int(high)) for k, v in settings.items() if k.endswith("Quality"))
 
     # Roll across midnight. The cut sequence runs from shot 6 to shot 27.
@@ -1078,7 +1079,8 @@ Our scene fits the view: judged to fit 748 times this window, not to 2
             continue
         raise AssertionError(changed)
     room = rt.replace(
-        "The sky 4100 4600 6400 nits, updated 12 times", "Room bake 14.8 8.19 3.1 nits (waiting for open sky)"
+        "The sky 4100 4600 6400 nits, updated 12 times",
+        "The sky 4.2e+03 4.9e+03 7.35e+03 nits (none seen yet: by the sun, or by the room)",
     )
     assert check_lighting_session.check_session(room, mode="rt")["room_windows"] == 1
     pt = rt.replace("RR per-pixel indirect", "PathIndirect (Software-SER 3-pass)").replace("our rays 750", "our rays 0")
@@ -1118,7 +1120,6 @@ Our scene fits the view: judged to fit 748 times this window, not to 2
         ("skipped 0", "skipped 1"),
         ("dropped 0", "dropped 1"),
         ("Tier 1 passes 80", "Tier 1 passes 79"),
-        ("Tier 2 passes 0", "Tier 2 passes 1"),
         ("our passes 750", "our passes 749"),
         ("first readers after them 750", "first readers after them 749"),
         ("guides made 710", "guides made 709"),

@@ -94,11 +94,6 @@ struct Context {
   uint32_t lamp_copies = 1;
   bool gather = false;
   int gather_hits = 1;
-  uint32_t floor_frames = 0;
-  uint32_t floor_reach = 3;
-  uint32_t floor_character_rays = 0;
-  uint32_t floor_details = 0;
-  uint32_t floor_first_dynamic = 0;
   uint32_t contact_frames = 0;
   uint32_t pixel_frames = 0;
   uint32_t pixel_hits = 2;
@@ -118,7 +113,6 @@ struct Context {
   uint32_t pt_reference = 0;
   uint32_t rr_cut_at = 0xFFFFFFFFu;
   bool rr_cut_cache = false;
-  bool rr_no_floor = false;
   bool rr_dump_b = false;
   bool bounce_watch = false;
   bool rr_glow_learning = false;

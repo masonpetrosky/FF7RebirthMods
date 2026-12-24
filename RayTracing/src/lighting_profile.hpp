@@ -40,6 +40,7 @@ struct Profile {
     if (Path()) return effect == kPathTracing || effect == kGi || effect == kReflections;
     return effect != kPathTracing && Checked(effect);
   }
+  constexpr bool AnyEffect() const { return (effects & (kShadows | kAo | kGi | kReflections)) != 0; }
   constexpr bool Quality(Effect effect) const { return (quality & effect) != 0; }
   // The overlay remembers every choice. A disabled effect cannot spend
   // rays or raise the refresh rate of a cache shared by other effects.
@@ -50,17 +51,21 @@ struct Profile {
   constexpr bool operator==(const Profile&) const = default;
 };
 
+// How many presents ago the last frame's work may have run. Frame generation shows up to four frames for one the game
+// renders, at even times, so a frame that takes longer than the one before sees a fifth come: twice the four.
+inline constexpr uint32_t kPresentsLately = 8;
+
 // Direct lighting replaces draws that precede SampleGI. A successful run up to
 // the composite (including descriptor lookup and buffer sizing) arms the next
 // view. A 1x1 pipeline warm-up, a bigger viewport and stale frames cannot arm it.
-// Up to four presents per rendered frame with frame generation.
 struct DirectView {
   uint32_t present = 0;
   uint16_t width = 0, height = 0;
 
-  constexpr bool Covers(uint64_t now, float w, float h) const {
-    return width && height && static_cast<uint32_t>(now) - present <= 4 && w > 0 && h > 0 && w <= width && h <= height;
+  constexpr bool Lately(uint64_t now) const {
+    return width && height && static_cast<uint32_t>(now) - present <= kPresentsLately;
   }
+  constexpr bool Covers(float w, float h) const { return w > 0 && h > 0 && w <= width && h <= height; }
   constexpr bool operator==(const DirectView&) const = default;
 };
 

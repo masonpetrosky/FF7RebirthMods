@@ -388,8 +388,11 @@ def main():
     return 0 if ok else 1
 
 
-def replay(folder, save, run, settings=None, *, record_load=False):
-    """One fresh folder and one session. Stage any temporary settings only while closed."""
+def replay(folder, save, run, settings=None, *, record_load=False, load_row=-1, own_window=None):
+    """One fresh folder and one session. Stage any temporary settings only while closed: the ray tracing's keys, or
+    another part's as "SECTION/KEY". `load_row`: where the save stands in the game's list (-1 the oldest).
+    `own_window()`: whether the session opened ReShade's window itself, whose pages write what is clicked into the ini:
+    the whole file goes back then."""
     if game.game_running() or game.read_marker().get("saves"):
         sys.exit("Game running or saves from a previous session still pending")
     folder.mkdir(parents=True)
@@ -399,7 +402,7 @@ def replay(folder, save, run, settings=None, *, record_load=False):
     started = time.time()
     launch = argparse.Namespace(
         save=str(save),
-        load_row=-1,
+        load_row=load_row,
         title=False,
         plain=True,
         launch_timeout=600,
@@ -414,7 +417,8 @@ def replay(folder, save, run, settings=None, *, record_load=False):
             backup.mkdir(parents=True)
             (backup / ini.name).write_bytes(original)
             for key, value in settings.items():
-                installed_ini.set_value(installed_ini.RAY_TRACING, key, value)
+                section, _, name = key.rpartition("/")
+                installed_ini.set_value(section or installed_ini.RAY_TRACING, name, value)
                 staged = ini.read_bytes()
         if game.start(launch) == 0 and game.game_in_front() and game.SESSION_OFF_LINE not in game.log_since(started):
             ok = run(started)
@@ -423,7 +427,7 @@ def replay(folder, save, run, settings=None, *, record_load=False):
             if game.read_marker().get("saves"):
                 ok &= game.close(argparse.Namespace(force=True, put_back=True)) == 0
         finally:
-            ok &= restore_sky(ini, original, staged)
+            ok &= restore_sky(ini, original, ini.read_bytes() if own_window and own_window() else staged)
         text = game.log_since(started)
         (folder / "ReShade.log").write_text(text, encoding="utf-8")
         if CRASH in text:

@@ -93,7 +93,7 @@ int main(int argc, char** argv) {
   bool gbv = false, timing = false;  // --timing: no debug layer, for the GPU times as in the game
   std::string image, detail, shadow_folder;
   bool compare_only = false;
-  float hair_bias = 8.0f, offset_scale = 1.0f;
+  float hair_bias = ff7rt::kHairStart, offset_scale = 1.0f;
   ff7rt::test::KalmScene kalm;
   for (int i = 9; i < argc; ++i) {
     if (std::string(argv[i]) == "--more" && i + 1 < argc) {
@@ -234,7 +234,7 @@ int main(int argc, char** argv) {
   gpu.device->CreateShaderResourceView(gbuffer_b, nullptr, cpu);
   ID3D12Resource* out = gpu.Uav(size_t{width} * height * 4);
   ID3D12Resource* hits = gpu.Uav(detail.empty() ? 256 : size_t{width} * height * 32);
-  // Biases: along the normal 2 cm + 0.002 per cm of distance, toward the sun 1 cm; hair toward the sun only. The
+  // Biases: along the normal 2 cm + 0.002 per cm of distance, toward the sun 1 cm; hair's toward the sun only. The
   // constants as the game form packs them (screen_pass.hpp), with Out's pitch.
   ff7rt::screen::Inputs sun_constants;
   sun_constants.kind = ff7rt::screen::Kind::kSun;
@@ -451,7 +451,7 @@ int main(int argc, char** argv) {
     // first word not 0: the pause menu), the pass leaves the game's texture as it was.
     {
       ff7rt::screen::Inputs unfit = in;
-      ID3D12Resource* verdict = gpu.Uav(64, 1);
+      ID3D12Resource* verdict = gpu.Uav(ff7rt::scene_fit::BufferBytes(width, height), 1);
       unfit.fit = verdict->GetGPUVirtualAddress();
       const PassTexture unchanged = {DXGI_FORMAT_B8G8R8A8_UNORM, 4, &attenuation, &attenuation};
       std::string unfit_why;
@@ -1369,6 +1369,7 @@ int main(int argc, char** argv) {
     struct Counts {
       uint64_t pixels = 0, traced = 0, away = 0, ours_shadowed = 0, false_shadow = 0, clean = 0, clean_shadowed = 0;
       uint64_t away_traced = 0, away_ours_lit = 0, away_game_lit = 0, away_both_lit = 0;
+      double ours_light = 0, game_light = 0;  // the shares of the sun, added up
     } per[16];
     const std::vector<uint8_t> gbuffer_a_raw = ff7rt::test::ReadFile(argv[5]);
     for (uint32_t y = 0; y < height; ++y)
@@ -1394,6 +1395,8 @@ int main(int argc, char** argv) {
         ++c.traced;
         c.ours_shadowed += v == 0;
         c.false_shadow += v == 0 && lit;
+        c.ours_light += v == 255 ? 1.0 : v >= 100 && v < 200 ? (v - 100) / 100.0 : 0.0;  // (the shader's ShareCode)
+        c.game_light += value / 255.0;
         if (value >= 250 && near_shadow[i] == 0) {
           ++c.clean;
           c.clean_shadowed += v == 0;
@@ -1422,12 +1425,14 @@ int main(int argc, char** argv) {
                     static_cast<unsigned long long>(c.away_game_lit), static_cast<unsigned long long>(c.away_both_lit));
       std::printf("\n");
     }
-    // Hair (7) no longer shadows itself (session of 2026-11-14: 281 pixels with the normal offset on its tangent,
-    // 35 now), and skin (3) facing away is lit where the game lights it (0 of 699 before, 633 now).
+    // Hair (7) shades itself by the cards the ray crosses (hair_light.hlsli), about as much in all as the game's shadow
+    // map does, and skin (3) facing away is lit where the game lights it (0 of 699 before, 633 now).
     const Counts &hair = per[7], &skin = per[3];
-    check(hair.pixels == 0 || hair.false_shadow * 100 <= hair.pixels,
-          "hair we shadow and the game lights: " + std::to_string(hair.false_shadow) + " of " +
-              std::to_string(hair.pixels) + " pixels");
+    const double hair_pixels = static_cast<double>(std::max<uint64_t>(hair.traced, 1));
+    std::printf("hair's light from the sun, of all of it: ours %.3f, the game's %.3f\n", hair.ours_light / hair_pixels,
+                hair.game_light / hair_pixels);
+    check(hair.pixels == 0 || std::fabs(hair.ours_light - hair.game_light) < 0.25 * hair.game_light,
+          "hair's light from the sun is not near the game's");
     check(skin.away_game_lit == 0 || skin.away_both_lit * 10 >= skin.away_game_lit * 8,
           "skin facing away that the game lights, lit by us: " + std::to_string(skin.away_both_lit) + " of " +
               std::to_string(skin.away_game_lit));

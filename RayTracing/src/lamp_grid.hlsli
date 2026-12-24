@@ -9,6 +9,7 @@
 #ifndef FF7RT_LAMP_GRID_HLSLI
 #define FF7RT_LAMP_GRID_HLSLI
 
+#include "lamp_marks.h"
 #include "lamp_pattern.hlsli"
 
 // The cell of `world` (cm): its entries from `first`, `count` of them (`live`: its live lamps alone, a colour above 0,

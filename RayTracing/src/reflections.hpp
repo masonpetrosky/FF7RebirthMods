@@ -65,8 +65,9 @@ struct Settings {
   // so that a film holds both forms in every frame (tools/film.py --squares); plus 4: the mean kept does not step
   // with the light's level (reflections.hlsl, HeldMean); plus 8: its share of a frame is not raised where its light
   // trends (HeldShare).
-  // Guided RT uses each tier's hit count for independent glossy samples of the same transport.
-  bool guided = false;
+  // The player's: the glossy sample path tracing takes too (glossy.hlsli). Each tier's hit count is then that of
+  // independent samples of the same transport.
+  bool shared_sample = false;
   bool compact = true;
   bool shared_depth = false;  // PixelLight wrote signed device depth into this view's hit-distance words
   bool held = false;

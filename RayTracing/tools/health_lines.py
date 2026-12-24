@@ -1,7 +1,7 @@
 """health_lines.py LOG_OR_FOLDER [RUN...]: the add-on's "Health" lines of a log as tables (session 112 on).
 
 The bounce cache's health (src/probes.hlsl, src/path_indirect.hlsl, the add-on's NoteHealth): a line a window (at
-the fit pixels our light a pixel against the game's bake, the floor's and the glow pass's parts of it; the cells'
+the sampled pixels our light a pixel against the game's bake, the glow pass's part of it; the cells'
 updates: their brightest, their own direct light, the lamps' and the glow lights' in it, their ray's bounce; the
 emission taken in), then each run of a line a frame around a jump of our light against the bake: from 60 frames
 before it to 120 after the last. A term that runs away shows first in its own column (2026-12-11: the glow lights',
@@ -14,6 +14,7 @@ docs/recon.md, "The picture gone white").
 import os
 import re
 import sys
+from pathlib import Path
 
 
 def pattern(text: str) -> re.Pattern[str]:
@@ -31,33 +32,27 @@ def pattern(text: str) -> re.Pattern[str]:
     return re.compile(out)
 
 
-# src/addon.cpp's window line and src/addon_passes_gi.cpp's run and frame lines.
-WINDOW = pattern(
-    "Health: %u frames; at the fit pixels ours %.2f a pixel against the bake's %.2f (a frame's most %.2fx it), the "
-    "floor's part %.2f, the glow pass's %.2f; ours past 16x the bake %llu of %llu, the bake ours %llu; the brightest "
-    "ours %.0f, bake %.0f, glow %.0f; cells past 8x their last %llu, not finite %llu, the brightest %.0f (an update's "
-    "own %.0f: lamps %.0f, glow lights %.0f; its ray's %.0f); emission past 80 %llu, the brightest read %.0f; the "
-    "floor's brightest %.0f; runs of lines %u."
-)
-RUN = pattern(
-    "Health: our light at the fit pixels %.2fx the bake, against %.2fx in the frames before: a line a frame from %u "
-    "frames before (run %u of at most %u)."
-)
-FRAME = pattern(
-    "Health, %s: frame %u (+%u); at %u fit pixels ours %.2f a pixel, the bake %.2f, the floor's part %.2f, the glow "
-    "pass's %.2f; ours past 16x the bake %u, the floor's past 2x %u, the bake ours %u; the brightest ours %.0f, bake "
-    "%.0f, glow %.0f; cells %u, past 8x their last %u, not finite %u, the brightest %.0f (an update's own %.0f: lamps "
-    "%.0f, glow lights %.0f; its ray's %.0f); emission read %u, past 80 %u, the brightest %.0f; the floor's "
-    "brightest %.0f; pre-exposure %.3g."
-)
+def format_of(source: str, start: str) -> re.Pattern[str]:
+    """The line of the add-on's that starts with these words, by the format it is printed with in `source`."""
+    joined = re.sub(r'"\s*\n\s*"', "", (SOURCES / source).read_text(encoding="utf-8"))
+    found = re.search('"(' + re.escape(start) + '[^"]*)"', joined)
+    if found is None:
+        raise ValueError(f"src/{source} writes no line that starts {start!r}")
+    return pattern(found.group(1))
+
+
+SOURCES = Path(__file__).resolve().parents[1] / "src"
+WINDOW = format_of("addon.cpp", "Health: %u frames; ")
+RUN = format_of("addon_passes_gi.cpp", "Health: our light at the ")
+FRAME = format_of("addon_passes_gi.cpp", "Health, %s: frame ")
 STAMP = re.compile(r"^(\d\d:\d\d:\d\d:\d\d\d)")
 WINDOW_HEAD = (
-    "  window       frames  ours  bake ratio  most floor  glow  past-16x/pixels  ours-in-bake  ours-max "
-    "bake-max glow-max jumped unfin cell-max   direct    lamps    glows  bounced em>80  em-max floor-max runs"
+    "  window       frames  ours  bake ratio  most  glow  past-16x/pixels  ours-in-bake  ours-max "
+    "bake-max glow-max jumped unfin cell-max   direct    lamps    glows  bounced em>80  em-max runs"
 )
 FRAME_HEAD = (
-    "    when   frame    pixels  ours  bake floor  glow >16x fl>2x ours-b ours-max bake-max glow-max  cells "
-    "jumped unfin cell-max   direct    lamps    glows  bounced em-read em>80  em-max floor-max   pre"
+    "    when   frame    pixels  ours  bake  glow >16x ours-b ours-max bake-max glow-max  cells "
+    "jumped unfin cell-max   direct    lamps    glows  bounced em-read em>80  em-max   pre"
 )
 
 
@@ -77,10 +72,10 @@ def table(path: str) -> None:
             g = [float(x) for x in m.groups()]
             ratio = g[1] / g[2] if g[2] > 0 else 0.0
             print(
-                f"  {stamp} {int(g[0]):5d} {g[1]:5.2f} {g[2]:5.2f} {ratio:5.2f} {g[3]:5.2f} {g[4]:5.2f} {g[5]:5.2f} "
-                f"{int(g[6]):7d}/{int(g[7]):<9d} {int(g[8]):9d} {big(g[9])} {big(g[10])} {big(g[11])} "
-                f"{int(g[12]):6d} {int(g[13]):5d} {big(g[14])} {big(g[15])} {big(g[16])} {big(g[17])} {big(g[18])} "
-                f"{int(g[19]):5d} {big(g[20], 7)} {big(g[21], 9)} {int(g[22]):4d}"
+                f"  {stamp} {int(g[0]):5d} {g[1]:5.2f} {g[2]:5.2f} {ratio:5.2f} {g[3]:5.2f} {g[4]:5.2f} "
+                f"{int(g[5]):7d}/{int(g[6]):<9d} {int(g[7]):9d} {big(g[8])} {big(g[9])} {big(g[10])} "
+                f"{int(g[11]):6d} {int(g[12]):5d} {big(g[13])} {big(g[14])} {big(g[15])} {big(g[16])} {big(g[17])} "
+                f"{int(g[18]):5d} {big(g[19], 7)} {int(g[20]):4d}"
             )
             continue
         m = RUN.search(line)
@@ -97,10 +92,9 @@ def table(path: str) -> None:
             span = f"+{int(g[1])}" if g[1] != 1 else ""
             print(
                 f"    {m.group(1)[:6]:6s} {int(g[0]):5d}{span:3s} {int(g[2]):6d} {g[3]:5.2f} {g[4]:5.2f} {g[5]:5.2f} "
-                f"{g[6]:5.2f} {int(g[7]):4d} {int(g[8]):5d} {int(g[9]):6d} {big(g[10])} {big(g[11])} {big(g[12])} "
-                f"{int(g[13]):6d} {int(g[14]):6d} {int(g[15]):5d} {big(g[16])} {big(g[17])} {big(g[18])} "
-                f"{big(g[19])} {big(g[20])} {int(g[21]):7d} {int(g[22]):5d} {big(g[23], 7)} {big(g[24], 9)} "
-                f"{g[25]:.3g}"
+                f"{int(g[6]):4d} {int(g[7]):6d} {big(g[8])} {big(g[9])} {big(g[10])} "
+                f"{int(g[11]):6d} {int(g[12]):6d} {int(g[13]):5d} {big(g[14])} {big(g[15])} {big(g[16])} "
+                f"{big(g[17])} {big(g[18])} {int(g[19]):7d} {int(g[20]):5d} {big(g[21], 7)} {g[22]:.3g}"
             )
 
 

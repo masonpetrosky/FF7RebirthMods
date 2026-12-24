@@ -37,7 +37,6 @@ INI staged for a given test. Leave them out of a player installation.
 - **F19** toggles `LocalShadowsKey` in the 0.2.0 isolation test only.
 - **F20** toggles `RtAoKey` in the 0.2.0 isolation test only.
 - **F21**: Ray Tracing `RrCharacterKey`
-- **F22**: Ray Tracing `RrFloorKey`
 - **F23**: Ray Tracing `RrDetailKey`
 - **F24**: Ray Tracing `RrDetailViewKey`
 - **`\` (220)**: Ray Tracing native swapchain A/B capturer (`CaptureKey`)

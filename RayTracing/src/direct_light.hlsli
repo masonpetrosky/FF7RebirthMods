@@ -17,7 +17,7 @@
 // View_ThinFilmTableTexture, 32 x 32, clamped):
 //   float3 GameThinFilm(float2 uv);
 // What the game computes in screen space is the caller's: the eye's contact shadow (8 steps through the closest HZB
-// toward the light; our rays' visibility takes its place) and the wetness (View_WetnessIntensity, the fog context's
+// toward the light: EyeContactShadow in direct_light.hlsl) and the wetness (View_WetnessIntensity, the fog context's
 // MediumIOR: 0 in every capture).
 // Includes game_surface.hlsli (the shading models' ids, F0, the DFG fit). A light's uniforms as the game binds them (112 bytes, 7 rows):
 //   [0] DistanceFadeMAD.xy, LightContextBitField (uint), pad   [1] Position (world), InvRadius
@@ -42,6 +42,7 @@ struct GameSurface {
   float3 n, ne, v;      // the normal (G-buffer A), G-buffer E's normal (the eye's iris), toward the camera
   float4 gb, gc, gd;    // G-buffer B; C (linear rgb, its alpha the material's AO); D
   uint model;           // G-buffer B's alpha, low four bits
+  bool body;            // a character's skin, eyes, hair or brows (surface_rays.hlsli, BodyPixel)
   float wet;            // 0 dry, 1 wet (G-buffer E's alpha's high nibble where the View has wetness)
   float3 f0, diffuse_color;
   float aoc, sqrt_one_minus_ao;          // the AO the micro-shadows take
@@ -68,6 +69,7 @@ GameSurface MakeGameSurface(float4 ga, float4 gb, float4 gc, float4 gd, float4 g
   s.gc = gc;
   s.gd = gd;
   s.model = uint(round(gb.a * 255)) & 15u;
+  s.body = IsBody(s.model);
   s.wet = wet;
   const bool eye = s.model == kGameEye;
   const float metallic = GameMetallic(gb.r, s.model), gao = eye ? 1.0 : gc.a;

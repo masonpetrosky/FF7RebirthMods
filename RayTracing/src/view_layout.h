@@ -19,6 +19,14 @@
 #define FF7RT_VIEW_PRE_EXPOSURE 2628       // float (stage 5: read on the CPU at SampleGI's dispatch)
 #define FF7RT_VIEW_STATE_FRAME_INDEX 2800  // uint: the frame the View belongs to
 #define FF7RT_VIEW_CAMERA_CUT 2812         // float: not 0 in the first frame after a camera cut (read on the CPU)
+#define FF7RT_VIEW_AMBIENT_MODIFIER 3008   // float View_LightModifierEnvironmentLight (read on the CPU at SampleGI)
+// What the game's sun shader scales its light by (sun_scale.hlsli and .hpp; the sun's light pixel shader alone is asked
+// for them).
+#define FF7RT_VIEW_WORLD_CAMERA_ORIGIN 1200  // float3
+#define FF7RT_VIEW_SUN_MODIFIER 3012         // float View_LightModifierDirectionalLight
+#define FF7RT_VIEW_FOG_CONTEXTS 3524         // int View_NumberOfFogContext
+#define FF7RT_VIEW_FOG_REGIONS 3792          // float4[4] View_FogContextRegionContext: centre in the world, radius
+#define FF7RT_VIEW_FOG_LIGHTS 3856           // float4[4] View_FogContextLightContext: x the sun's scale within
 
 // The same as rows of float4: our shaders declare the View as `float4 ViewRows[FF7RT_VIEW_ROWS]` (the check copies
 // those rows).
@@ -30,10 +38,20 @@
 #define FF7RT_ROW_TEMPORAL_AA_JITTER (FF7RT_VIEW_TEMPORAL_AA_JITTER / 16)
 #define FF7RT_ROW_SIZE_AND_INV_SIZE (FF7RT_VIEW_SIZE_AND_INV_SIZE / 16)
 #define FF7RT_VIEW_ROWS 160
+// And as the shaders that read the sun's scales declare it.
+#define FF7RT_ROW_WORLD_CAMERA_ORIGIN (FF7RT_VIEW_WORLD_CAMERA_ORIGIN / 16)
+#define FF7RT_ROW_SUN_MODIFIER (FF7RT_VIEW_SUN_MODIFIER / 16)  // .y
+#define FF7RT_ROW_FOG_CONTEXTS (FF7RT_VIEW_FOG_CONTEXTS / 16)  // .y
+#define FF7RT_ROW_FOG_REGIONS (FF7RT_VIEW_FOG_REGIONS / 16)    // rows 237-240
+#define FF7RT_ROW_FOG_LIGHTS (FF7RT_VIEW_FOG_LIGHTS / 16)      // rows 241-244
+#define FF7RT_VIEW_ROWS_SUN 245
 
 #if FF7RT_VIEW_ROWS <= FF7RT_ROW_SIZE_AND_INV_SIZE || FF7RT_VIEW_ROWS <= FF7RT_ROW_RECT_MIN || \
     FF7RT_VIEW_ROWS <= FF7RT_ROW_TEMPORAL_AA_JITTER || FF7RT_VIEW_ROWS < FF7RT_ROW_CLIP_TO_TRANSLATED_WORLD + 4
 #error "FF7RT_VIEW_ROWS must hold every row our shaders read"
+#endif
+#if FF7RT_VIEW_ROWS_SUN < FF7RT_ROW_FOG_LIGHTS + 4
+#error "FF7RT_VIEW_ROWS_SUN must hold every row sun_scale.hlsli reads"
 #endif
 
 #endif

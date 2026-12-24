@@ -39,6 +39,10 @@ struct Step {
   // 0: to that edge): what one character fills at full resolution is a tenth of the bytes, so the drive keeps up and
   // the game keeps its pace. Reserved names like every and scale; the step's json has the box kept ("crop").
   uint32_t x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+  // cuts=N: only the N presents from each camera cut of the game's on (Callbacks::camera_cuts), the cut's own
+  // first: every shot of a flight at full size without the minutes between. A step ends once it has `frames`
+  // of them, or when it is cancelled (what it holds stays). Reserved like every and scale.
+  uint32_t cuts = 0;
   std::vector<Toggle> toggles;
 };
 
@@ -47,11 +51,15 @@ struct Callbacks {
   std::function<bool(const std::string& name, int* out_value)> get_toggle;
   std::function<bool(const std::string& name, int value)> set_toggle;
   std::function<void(bool is_error, const std::string& message)> log;
+  // How many camera cuts the game has made, counted before a cut's first present (NPC Motion's count). Every
+  // film's times give it for each frame, from the film's first; a step with cuts=N cannot start without it.
+  std::function<uint64_t()> camera_cuts;
 };
 
 // Parses a semicolon-separated sequence spec:
 //   name[:frames[:settle[:toggle=val,toggle=val,...]]]; ...
-// (frames 1..kMaxFrames; among the toggles every=N, scale=N and the box x0, y0, x1, y1 are the step's own, see Step.)
+// (frames 1..kMaxFrames; among the toggles every=N, scale=N, cuts=N and the box x0, y0, x1, y1 are the step's own,
+// see Step.)
 inline constexpr int kMaxFrames = 100000;
 // Empty spec gives one default step ("capture:16:4"). Returns false with `error` on malformed input.
 bool ParseSequence(const std::string& spec, std::vector<Step>* out, std::string* error);
@@ -109,6 +117,9 @@ class Recorder {
   static constexpr size_t kBaseQueuedFrames = 6;
   static constexpr size_t kQueuedBytes = kBaseQueuedFrames * 3840 * 2160 * 4;
   static constexpr size_t kMaxQueuedFrames = 96;
+  // A step with cuts=N writes in bursts (40 frames of 4K are 1.3 GB in three quarters of a second), with the
+  // seconds between two cuts to empty the queue in.
+  static constexpr size_t kCutsQueuedBytes = size_t{1} << 30;
   // A present waits for the writer's queue when it is full, so a film holds every frame; but a drive that falls far
   // behind (a full SSD cache writes a frame a second) would hold each present that long, Windows would call the
   // game hung, and its window then takes no key, the capture's own included. A frame that waits this long ends
@@ -132,6 +143,7 @@ class Recorder {
     bool sequence_last = false;
     uint32_t every = 1, scale = 1;
     uint32_t x0 = 0, y0 = 0, x1 = 0, y1 = 0;  // the step's box (Step)
+    uint32_t cuts = 0, cut = 0;               // the step's cuts=N; the camera cuts since the film began
     uint64_t qpc = 0;                         // at the frame's present
     char clock[16] = {};                      // the local time then, HH:MM:SS:mmm
   };
@@ -152,6 +164,7 @@ class Recorder {
     bool sequence_last = false;
     uint32_t every = 1, scale = 1;
     uint32_t crop[4] = {};  // the box kept, in the picture's pixels: x0, y0, x1, y1
+    uint32_t cuts = 0, cut = 0;
     uint64_t qpc = 0;
     std::string clock;
     std::vector<uint8_t> pixels;
@@ -182,6 +195,7 @@ class Recorder {
   // Writer thread helpers. EnqueueWrite: false when the queue stayed full for kWriterWaitMs (the frame is dropped;
   // CopySlotToWriter sets `stalled_` and AtPresent cancels the capture); the cancel sentinel always goes in.
   bool EnqueueWrite(WriteJob job);
+  uint64_t CameraCuts() const { return callbacks_.camera_cuts ? callbacks_.camera_cuts() : 0; }
   bool FreeSpaceLeft() const;
   static std::string StalledNote();
   void StopWriter();
@@ -199,6 +213,9 @@ class Recorder {
   uint32_t settle_left_ = 0;
   uint32_t recorded_in_step_ = 0;
   uint32_t presents_in_step_ = 0;  // while recording: a step with every = N records the presents 0, N, 2N, ...
+  uint64_t cuts_at_start_ = 0;     // Callbacks::camera_cuts when the film began
+  uint64_t cuts_seen_ = 0;         // and at the last present
+  uint32_t cut_frames_left_ = 0;   // of a step with cuts=N: the presents still to record after the last cut
   uint32_t total_recorded_ = 0;
   uint32_t total_expected_ = 0;
   bool stalled_ = false;  // a frame waited kWriterWaitMs for the writer

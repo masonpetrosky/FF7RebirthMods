@@ -3,8 +3,8 @@
 **2026-12-23 update.** Development of both lighting modes has resumed in Combined 0.3.0.
 This is a private candidate for ReShade 6.9.1 with full add-on support. The player's two mode
 switches are exclusive. Ray tracing has independent GI, reflections, shadows and AO. Path
-tracing has a joint integrator. Both use the bake for the local light level and rely on
-DLSS Ray Reconstruction. Keep `ExperimentalLighting=0`. The old stop decision and launch
+tracing has a joint integrator. Both have one look (2026-12-24): the traced light, with a third of the
+artists' baked light under it. Both rely on DLSS Ray Reconstruction. Keep `ExperimentalLighting=0`. The old stop decision and launch
 schedule are historical. Leave the public 0.1.0-exp1 experiment, the 0.1.0 draft and standalone
 listings alone. See the [installation guide](Combined/INSTALL.txt) and [test notes](RayTracing/docs/state.md).
 

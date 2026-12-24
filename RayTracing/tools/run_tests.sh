@@ -2,6 +2,7 @@
 # Runs offline tests (docs/plan.md says what each one checks) on the capture dumps in captures/, after build.ps1.
 # Each test's whole output goes to build/test_output/<name>.txt and its last line is printed here with its exit code.
 # Extra arguments go to the GPU tests (--gbv: GPU-based validation, required before committing RayTracing/src/ changes).
+# A test whose captured inputs are gone is skipped, by name, and is no failure (tools/inputs_gone.sh: what stands in).
 # Options:
 #   -j N | -jN            parallel worker slots (or JOBS=N; default 4, 1 for serial)
 #   --only a,b            run only the named test(s) (repeatable; skips run.txt so baselines stay whole)
@@ -9,7 +10,7 @@
 #   -h | --help           show usage and exit
 # A full run writes run.txt (mode and failure count) at the end, which tools/test_baseline.py save|diff reads.
 
-ALL_TESTS="probes probes_rr pt_reference pt_lamps pt_glow gi composite manager sun local_shadow direct_light local_shadow_f7739 ao albedo shadow_group masked_scene masked_scene_lists keep flat_group rt draws survey masks cut cut_flat decode flat_table pass_times frame_capture fit_seen water_detail meshlet_props lighting_profile sss_guide view_layout lamps draw_pipelines pass direct_light_hlsl"
+ALL_TESTS="probes probes_rr pt_reference pt_lamps pt_glow gi composite manager sun local_shadow direct_light local_shadow_f7739 ao albedo shadow_group masked_scene masked_scene_lists keep flat_group rt draws survey masks cut cut_flat decode flat_table pass_times frame_capture fit_seen probe_memory seen_light seen_player direct_history bake_grid water_detail meshlet_props lighting_profile sss_guide view_layout lamps draw_pipelines pass direct_light_hlsl"
 
 jobs=${JOBS:-4}
 only=""
@@ -79,6 +80,7 @@ if [ -n "$only" ]; then
 fi
 
 . "$(dirname "$0")/no_game.sh"
+. "$(dirname "$0")/inputs_gone.sh"
 cd "$(dirname "$0")/.." || exit 2
 C=captures
 O=build/test_output
@@ -139,6 +141,7 @@ if [ "$mode" = gbv ]; then export FF7RT_REQUIRE_GBV=1; fi
 suite_start=$(date +%s)
 failed=0
 ran=0
+skipped=0
 active=""
 
 reap_one() {
@@ -170,10 +173,24 @@ prune_active() {
   active=$still
 }
 
+# r NAME COMMAND...: runs a test. r_on INPUT NAME COMMAND...: one whose command does not name its captured input.
+on=""
+r_on() {
+  on=$1
+  shift
+  r "$@"
+  on=""
+}
+
 r() {
   name=$1
   shift
   want "$name" || return 0
+  if gone=$(inputs_gone "$on" "$@"); then
+    skipped=$((skipped + 1))
+    echo "$name (skipped: no data in $gone)"
+    return 0
+  fi
   ran=$((ran + 1))
   if [ "$jobs" -le 1 ]; then
     start=$(date +%s)
@@ -205,12 +222,12 @@ r() {
 # environment's and the characters' own; build 53's bounce cache in the RR form's ambient light with one hit, its
 # table's fill (its lag with the lamps switched off: tools/run_f9367.sh --pixel-lag, Kalm has no lamps here)).
 # The scene's inputs are tools/run_f8775.sh's.
-r probes sh tools/run_f8775.sh "$@"
-r probes_rr sh tools/run_f8775.sh --rr-only --contact 24 --pixel-light 32 --pixel-light-hits 1 --bounce-cache "$@"
+r_on $C/survey_reference_f8775 probes sh tools/run_f8775.sh "$@"
+r_on $C/survey_reference_f8775 probes_rr sh tools/run_f8775.sh --rr-only --contact 24 --pixel-light 32 --pixel-light-hits 1 --bounce-cache "$@"
 # Stage 7 item 5: the path-traced mode's light (PathIndirect as the add-on records it, each frame as Ray
 # Reconstruction gets it, the mean of 64) against the tests' path tracer there: the diffuse light by tile and the
-# pixels it leaves dark, the specular light by class, the floor's level against the bake.
-r pt_reference sh tools/run_f8775.sh --pt-reference 64 "$@"
+# pixels it leaves dark, the specular light by class.
+r_on $C/survey_reference_f8775 pt_reference sh tools/run_f8775.sh --pt-reference 64 "$@"
 # Session 114: the same on the lamp-lit deck, the environment's diffuse light alone (its specular stands over item 5's
 # marks, recorded), by marks from its state with a margin (192 frames: -0.04 / +0.03 / +0.14 over three runs): Kalm has
 # no lamps, and the deck's drifted 5% over the reference without a test seeing it.
@@ -290,12 +307,25 @@ r decode ./build/decode_test.exe $C/decode_reference_f8775 --cull $C/cut_referen
 r flat_table ./build/flat_table_test.exe
 r pass_times ./build/pass_times_test.exe
 r frame_capture ./build/frame_capture_test.exe "$@"
-r fit_seen ./build/fit_seen_test.exe "$@"
+# Its long parts are tests of their own, side by side (four minutes in one).
+S=./build/fit_seen_test.exe
+r fit_seen $S --part fit,bake_light,shown_light,light_shape,sun_on_cast,body_marks "$@"
+r probe_memory $S --part probe_memory "$@"
+r seen_light $S --part lighting "$@"
+r seen_player $S --part player "$@"
+r direct_history $S --part direct_history "$@"
+# Our reading of the game's bake against SampleGI's own output in six frames (rdc_meshdispatch.py with RDC_EIDS=ambient,
+# then tools/export_dispatch_reference.py).
+G=../captures/guided-rt
+r bake_grid ./build/bake_grid_test.exe "$D" $G/kalm-ambient/eid_11332/manifest.txt \
+  $G/ship-ambient/eid_19283/manifest.txt $G/bridge-ambient/eid_13586/manifest.txt \
+  $G/carts-ambient/eid_13991/manifest.txt $G/river-ambient/eid_5650/manifest.txt \
+  $G/street-ambient/eid_17487/manifest.txt "$@"
 r water_detail ./build/water_detail_test.exe "$D" "$@"
 r meshlet_props ./build/meshlet_props_test.exe "$@"
 r lighting_profile ./build/lighting_profile_test.exe
 r sss_guide ./build/sss_guide_test.exe $C/subsurface_f8760 "$@"
-r view_layout ./build/view_layout_test.exe "$D" $C
+r_on $C/meshdispatch_f8775_11450 view_layout ./build/view_layout_test.exe "$D" $C
 # Stage 5's lamps on the CPU (tools/rdc_lights.py's folders of Kalm and the market): the light draws recognized and read
 # as RenderDoc reads them, the kept list's rules. (The probes' lamp checks, probes_test --lamps captures/lights_f8775,
 # are not here: their light failed checks 2 and 3 as set, docs/plan.md "Lamps"; the lamps stay off until a build
@@ -336,7 +366,10 @@ r pass ./build/pass_test.exe "$D" \
   $C/envpasses_f7739/e10985_cs.bin none
 # Stage 7, build 66's check 3, once direct_light has written the HLSL's light (--direct): the HLSL's direct light
 # (src/direct_light.hlsli) against the numpy transcription of the game's light shaders (tools/direct_light.py).
-if want direct_light_hlsl; then
+if want direct_light_hlsl && inputs_gone $C/lights_f9367 > /dev/null; then
+  skipped=$((skipped + 1))
+  echo "direct_light_hlsl (skipped: no data in $C/lights_f9367)"
+elif want direct_light_hlsl; then
   # Only the producer of these files has to finish. The numpy comparison can overlap
   # the remaining GPU tests and still uses one of the requested worker slots.
   while :; do
@@ -358,10 +391,14 @@ while [ -n "$active" ]; do
   [ -n "$active" ] && sleep 0.2
 done
 elapsed=$(( $(date +%s) - suite_start ))
+if [ "$skipped" -gt 0 ]; then
+  echo "$skipped skipped, their inputs gone: tools/rdc/replay_capture_set.py runs these tests on the fresh captures"
+fi
+if [ $failed -eq 0 ]; then verdict="all $ran passed"; else verdict="$failed of $ran failed"; fi
 if [ -z "$only" ]; then
-  printf 'mode %s\nfailed %s\n' $mode $failed > "$O/run.txt"
-  if [ $failed -eq 0 ]; then echo "all $ran passed (${elapsed} s, -j ${jobs})"; else echo "$failed of $ran failed (${elapsed} s, -j ${jobs})"; fi
+  printf 'mode %s\nfailed %s\nskipped %s\n' $mode $failed $skipped > "$O/run.txt"
+  echo "$verdict (${elapsed} s, -j ${jobs})"
 else
-  if [ $failed -eq 0 ]; then echo "$ran of $ran passed (${elapsed} s, filtered; run.txt not written)"; else echo "$failed of $ran failed (${elapsed} s, filtered; run.txt not written)"; fi
+  echo "$verdict (${elapsed} s, filtered; run.txt not written)"
 fi
 exit $failed

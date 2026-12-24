@@ -5,6 +5,9 @@ and one 4K HDR display. Keep the recordings and game data private.
 These are engineering trials during development. See [state](state.md)
 for the delivery build and remaining limits.
 
+The [archive](archive/lighting-tests-20261223.md) holds the measurements of the light that
+followed the bake, up to 2026-12-23.
+
 ## Comparing lighting
 
 Use the same save, camera and display settings for each comparison.
@@ -21,53 +24,49 @@ cutscene shadows before drawing conclusions from those counts.
 
 Use the capture controls in [settings](settings.md) to isolate the
 bake, local reflections and direct lights. A game-only control keeps
-all three. A fresh frame's irradiance with the add-on's marker must
-bypass a second correction. The composite replay tests the game's
-bake, material AO and sky on real pixels with that marker.
+all three. The composite replay tests on real pixels that the game's own
+irradiance goes through unchanged and that ours, with the add-on's marker,
+takes the material's AO alone.
 
-## What the measurements changed
+## Faces, hair and camera cuts
 
-- In the mine the lit ground could be more than a stop too bright.
-  A sky fit on an opening can leave a full sun feeding ray hits deep
-  inside. Bound the lighting of those hits with the room's bright
-  baked samples as well as fitting an outdoor sky. The direct sun
-  is still the game's light. Recheck crossings in both directions.
-- At the mine carts, the selected tiles had a median of 0.495 nits
-  in the control, 0.502 with all four RT effects and 0.495 with PT.
-  On wet rock, 12,054 tiles kept their pattern. Their median changes
-  were −0.018 stop in RT and −0.032 in PT. The middle 90% spanned
-  −0.141 to +0.124 and −0.162 to +0.082 stop respectively. Turning
-  on GI does not make the entire cave bright.
-- A shorter AO offset keeps contact with the ground. At the 90 cm
-  radius check boots and the bookcase, as well as the floor between
-  them. The offline check also measures against 1,024 rays per pixel
-  with a 500 cm radius. AO's origin bias is independent of the
-  tolerance for GI and long shadows.
-- In the ship hall, measure the same woven detail at (410,1480) to
-  (1162,1960). Keep pixels that agree to 0.10 stop across the
-  controls. The median over 12,489 highlights above 26 nits was
-  35.2 nits. The carpet below 8 nits measured 5.48. The initial
-  traced lobes left only 15.5 nits in RT and 14.6 in PT. The room's
-  soft lights don't all have emissive meshes. Keeping more of the
-  broad local reflection brought the highlights to 29.4 and 28.3,
-  with pattern contrast of 5.5 and 6.5 against the control's 6.4.
-  For the metallic border, in (2180,1288) to (2656,2020), the same
-  material went through a moving-prop path when run separately and
-  a scenery path with joint tracing. The 55,689 stable highlights
-  above 34 nits dropped from 64.3 in the game to 24.6 in joint RT.
-  Using the same material response for both queues gives 57.3 with
-  reflections alone, 57.2 together, 57.5 separately and 56.6 in PT.
-  At the doorway's brass rim, (1644,364) to (1744,674), highlights
-  above 9 nits went from 6.1 to 13.0 in RT and 6.2 to 13.3 in PT.
-  The control was 15.3. The GPU tests cover the full roughness
-  range, sky weight and constant radiance.
-- In the river's forward view the sunlit cliff went from 51 to 58
-  nits under traced shadows alone. GI alone left it at 51. The
-  shaded rock stayed at 2.8–3.1 nits across both modes. On turning
-  left the shaded cliff was 4.76 in the game, 4.57 in RT and 4.59
-  in PT. Its reflection measured 14.49, 14.03 and 13.83. The last
-  game control was 13.85. Use a surface crop too, since a median
-  can conceal lost detail on the water.
+- **Cuts.** `tools/cut_film.py` films the thirteen face shots of the
+  Chapter 12 cabin, each from its first frame. The game's own film is
+  the control for level and grain. Compare the same millisecond after
+  the cut, not the same frame number. Look at skin, brows, eyes and hair
+  at full size: a sheet shrunk to fit hides single black pixels.
+- **One face for as long as needed.** `cleared_ship.sav` opens in the
+  main menu, a live close-up of Cloud in the scene's own light, and `e`
+  steps through the party. `tools/drive.py open ... --save
+  build/test_saves/cleared_ship.sav` holds it open, `film=` compares any
+  number of settings on the same face, and `cut=N` simulates a cut.
+  `--ini NpcMotion/RayReconstructionGuideKey=75` with `k*7` shows what
+  Ray Reconstruction is given.
+- **A step of a film is on its own.** The capture sequence counts frames
+  and settling in presents, and each step starts from the session's
+  settings with its own crop. Name the whole lighting in every step
+  (`path_traced`, `gi`, `reflections`), or a step that names one
+  toggle shows the session's mode with that toggle.
+
+## Rooms and caves by day
+
+- **Two saves for the two ways it can go wrong.** `ch3_mine.sav`: a cave whose gate lets in
+  too much of the day, worst right after the load, while the scene is not whole. Film it
+  before the camera moves, then after one turn round. `kalm_inn.sav`: a room whose windows
+  let in too little. Look out of its windows first, or the street is missing its houses and
+  the room is too bright. `tools/drive.py` has `face=HEADING` and `tilt=PITCH` for views that
+  come back exactly.
+- **Give it time.** The probes take 1,500 presents to settle after a switch of the mode. A change
+  of `fill` or `bounced` alone is there at once.
+- **Compare in nits, not on the picture.** Film `pt_debug` 201326592 (no light), 167772160 (an
+  even 300 nits), 184549376 (the bake), then the light in question. In a box on a surface the
+  light is 300 x (picture - none) / (even - none). Haze, dirty panes and the surface's own
+  colour drop out.
+- **Offline** `fit_seen` makes the places by hand. `bake_light` holds the rule for the day at
+  each of them, `probe_memory` how fast the probes forget and that a held cave stays held,
+  `light_shape` the sheen against brute force, `shown_light` the artists' third under ours,
+  `player_lighting` both modes whole. `bake_grid` holds our reading of the game's bake
+  against SampleGI's own output.
 
 ## Dense rooms and moving cameras
 
@@ -214,15 +213,7 @@ recordings, use `--compare GAME_FOLDER --match` to match each of 38 non-distant 
 correlation over log2 luminance with a 0.35 nit offset. Search within
 0.14 s and 16 pixels of the control patch at 960×540. Keep correlation
 above 0.86, penalizing a second of displacement by 0.09 when selecting
-the closest match. These are per-patch median brightness ratios
-(traced over game) during development. Poses and eye direction vary.
-
-| Mode | Matched | 10th percentile | Median | 90th percentile |
-|---|---:|---:|---:|---:|
-| RT Performance | 32 | 0.838 | 0.919 | 1.016 |
-| RT Quality | 35 | 0.875 | 0.934 | 1.024 |
-| PT Performance | 34 | 0.856 | 0.910 | 1.020 |
-| PT Quality | 32 | 0.875 | 0.941 | 1.024 |
+the closest match. Poses and eye direction vary.
 
 The upper arm stays in view as the camera turns in cut 16.
 Measure the median ratio of the 90th to the 10th percentile
@@ -289,68 +280,13 @@ At the river all 63 prefab structures were ready.
 ## Native composite
 
 Replay each ambient capture with
-`RayTracing/tools/rdc/replay_ambient.py DUMP --gbv --guided`.
+`RayTracing/tools/rdc/replay_ambient.py DUMP --gbv`.
 Kalm, the ship, the mine carts and bridge, the river and Costa del
-Sol each have 2,073,600 pixels. Passing the existing bake through
-the guided branch gave the original output at every pixel. Of
-12,337,970 valid marked pixels, a synthetic change affected
-12,161,507. Both with and without substituted reflections, the
-patched shader matched the native material response to the same
-inputs. This checks placement and arithmetic. The live tests
-above are needed to judge the choice of light.
-
-Without `--guided`, the test also includes historical experiments
-with absolute irradiance, marker 2. Outdoor captures did not meet
-all their Kalm assumptions on brightness and AO. Keep those
-results separate from the marker 3 path used in play.
-
-Replace screen AO alone with a texture of ones on the river capture.
-The native response changed on 1,314,443 pixels. There were no
-guided mismatches and no changes in the unoccluded experimental
-branch. All 52,492 pixels left unmarked by SampleGI retained their
-original values. The historical check expects over 90% of darkened
-pixels to brighten. On this capture it got 25,619 of 30,531.
-Of the other 4,912, material AO was itself below 0.5 on 4,774.
-Keep the Kalm check and use the isolated change to verify which
-AO the shader applies.
-
-## Isolating the loss of skin detail
-
-Use a fresh control and five runs of the same Chapter 12 flight.
-Pass `--compact --replay pt` to `tools/cabin_sweep.py` on the variants.
-Change one input to the composite at a time with `--bake-test`.
-The character still gets the same ray budget. The table records
-the median ratio across matched skin patches and the tattoo contrast
-in cut 16. The P90 column is the median across that shot of the
-brighter end of the tattoo in nits.
-
-| Lighting before the skin change | Matched patches | Ratio | Contrast | P90 |
-|---|---:|---:|---:|---:|
-| Original lighting | — | 1 | 3.920 | 6.439 |
-| Original diffuse, 1 | 33 | 1.008 | 3.862 | 6.519 |
-| Original reflections, 2 | 34 | 0.910 | 3.713 | 5.546 |
-| Both, 3 | 34 | 0.996 | 3.947 | 6.549 |
-| Original direct lights, 128 | 37 | 0.932 | 3.611 | 5.430 |
-| All PT, 0 | 33 | 0.924 | 3.597 | 5.470 |
-
-Restoring diffuse light recovered the bright side of the pattern.
-The other two changes in isolation left it dark. The skin models
-therefore get 40% of the usual change to indirect diffuse light.
-The material check runs on the game's own shading model at each pixel.
-Eyes keep their higher sampling rate and the ordinary light response.
-
-Repeat the same control comparison with both presets of each mode.
-The table adds the 10th and 90th percentiles across matched skin
-patches. A median near 1 does not guarantee the same brightness
-at every angle. The moving highlight at the temple can gain about
-a quarter in individual samples.
-
-| Mode after the change | Matched | Low | Median | High | Tattoo contrast | Tattoo P90, nits |
-|---|---:|---:|---:|---:|---:|---:|
-| RT Performance | 35 | 0.864 | 0.961 | 1.071 | 3.653 | 6.034 |
-| RT Quality | 34 | 0.894 | 0.966 | 1.112 | 3.678 | 6.095 |
-| PT Performance | 33 | 0.923 | 0.970 | 1.043 | 3.749 | 6.119 |
-| PT Quality | 33 | 0.941 | 0.981 | 1.066 | 3.756 | 6.117 |
+Sol each have 2,073,600 pixels. With the game's own irradiance the
+patched composite gives the original output at every pixel. With ours
+(marker 2) it takes the irradiance times the material's own AO, and the
+rest of the shader stays as it is. This checks placement and
+arithmetic. The live tests above are needed to judge the choice of light.
 
 ## Projected lamp light
 
@@ -426,28 +362,6 @@ the capture shadowed another 171 pixels, only 26 of them also
 in shadow in the game. The coloured pixel comparisons and the
 in-game motion tests matter here. A binary mask comparison alone
 cannot distinguish missing geometry from extra detail.
-
-## Diffuse brightness before compositing
-
-The `player` replay test reads the native SampleGI bake at each shaded
-pixel. It runs RT with GI and reflections, then PT, each at both presets.
-Each ten-frame sequence covers two cut frames and eight settled frames.
-It checks the actual diffuse result before material shading, including
-the narrower bounds for skin models 3 and 5. These replays use static
-lamps. Test the angular lamp data separately with `direct_light`.
-
-Of 246,786,480 active samples across the three captures, none were
-skipped, invalid or outside their allowed range. The table gives the
-ratio of total diffuse brightness to the bake. No active sample in
-these captures started black. The separate synthetic test includes
-black in 8,192 cases across 16 exposures.
-
-| Capture | RT Performance | RT Quality | PT Performance | PT Quality |
-| --- | ---: | ---: | ---: | ---: |
-| Kalm inn | 1.0018 | 1.0160 | 1.0290 | 1.0209 |
-| Ship | 0.9357 | 0.9419 | 0.9305 | 0.9165 |
-| Ship skin only | 1.0138 | 1.0232 | 1.0320 | 1.0318 |
-| Costa del Sol street | 0.9979 | 1.0021 | 1.0000 | 1.0002 |
 
 ## Colour at the ray hit
 
@@ -538,7 +452,7 @@ the exact frames that were lost on December 14.
 For kernel timings only, add `--player-profile` to the capture set
 command. It runs only the three `player` scenes, using the same materials
 and geometry without GPU validation. The timestamps separate the cache
-update, base sampling, character and glossy work, and diffuse floor update.
+update, base sampling, and character and glossy work.
 Discard 32 frames and take the median of eight 12-frame averages. Each
 column has its own median. Use unfilmed game sessions for player frame rates.
 
@@ -554,161 +468,6 @@ Pixels that vary together can have the same individual noise level
 but look much worse in a large patch of the picture. For these three
 static views, flag a ratio above 1.15 at either scale. Real moving
 cameras need a separate comparison after reconstruction.
-
-## Contact under a room reflection
-
-In the Kalm inn, compare the table legs and luggage on the floor.
-GI alone kept the contact shadows. Enabling reflections weakened
-them even with the game's diffuse light forced on. The composite
-had removed screen-space occlusion from a traced ray, the retained
-room reflection and AmbiguousLightA together. Only the ray already
-tested visibility. Apply the game's full occlusion to the latter
-two terms and add the ray with the material cavity response.
-
-In `composite_test --guided`, compare a zero ray and 100% room
-reflection against native SSR with alpha zero. Allow a single half
-step for the game's log and exp round trip. Before this change
-8,909,810 texels across the six views exceeded tolerance. Afterwards
-none of 12,441,600 did. The same tests check original SSR, modified
-and unmodified diffuse light, and mixtures of ray and capture light.
-
-A second loss remained under the bag. The floor there has roughness
-around 0.55. Even a weak ray had replaced the game's entire screen-space
-reflection (SSR) with a mix of that ray and the room capture. In the
-original frame the median SSR weight in the first strip below the right
-end of the bag was 1, falling to 0 away from the bag.
-
-Keep the native SSR on broad dielectric surfaces at roughness 0.50 or
-above. Between 0.36 and 0.50, select the complete result per pixel
-with complementary probabilities across successive frames. The test
-uses a strip at 140/255 for native SSR, a strip at 110/255 for that
-transition and another at 18/255 for polished surfaces. In 864 static
-and moving DXR frames the native strip remained bit-exact, including
-under combined lighting. `bake_test=32768` keeps the earlier selection.
-
-For the live test, measure the median luminance in a 12-pixel-high
-strip on the floor. Divide by the median from a strip 42 pixels below
-it. Three 4K HDR frames per setting. Ratios nearer one mean a weaker
-shadow. Columns use x ranges 2822–2846, 3068–3154 and 3499–3559, starting
-at y 1479, 1488 and 1497 respectively.
-
-| Kalm lighting | Table leg | Left strap | Right end |
-| --- | ---: | ---: | ---: |
-| Game A | 0.697 | 0.504 | 0.423 |
-| Game B | 0.692 | 0.503 | 0.422 |
-| PT before both changes | 0.830 | 0.783 | 0.776 |
-| PT after restoring room occlusion | 0.763 | 0.683 | 0.620 |
-| Reflections alone, room occlusion only | 0.803 | 0.731 | 0.667 |
-| Reflections alone, both changes | 0.698 | 0.506 | 0.422 |
-| RT Performance | 0.618 | 0.395 | 0.334 |
-| RT Quality | 0.616 | 0.386 | 0.323 |
-| PT Performance | 0.667 | 0.463 | 0.395 |
-| PT Quality | 0.651 | 0.452 | 0.393 |
-
-## Direction sampling on scenery
-
-After retaining the game's full result on broad reflections, a rough
-surface could still sample the glossy lobe for its diffuse estimate
-even when no reflection ray would reach the picture. Use
-`TracedReflection` at the initial classification and again at resolve.
-On those pixels use the cosine sample for diffuse light.
-
-For two or four diffuse samples, neighbouring pixels visit the same
-region of the hemisphere together. At four samples each pixel visits
-all four cells of a 2 by 2 split in azimuth and squared radius, with
-individually shuffled subcells and continuous jitter. Each coordinate
-also visits each quarter once. Choose the single ray used to estimate
-the indirect floor independently per pixel. Sharing the radial order
-among pixels can save more time, but in the street test it changed
-the PT Quality 8 by 4 block ratio from 1.00 to 1.98 while leaving
-single-pixel noise within 0.01 percentage point. Discard that version.
-
-The table gives temporal standard deviation as a percentage of the
-bake in static native replays before reconstruction. Each entry shows
-the earlier classification and independent ray order, then the two
-changes together. There is one sample for diffuse light on ordinary
-scenery at Performance, so its change comes from classification.
-
-| Scene | RT Performance | RT Quality | PT Performance | PT Quality |
-| --- | ---: | ---: | ---: | ---: |
-| Kalm | 10.05 → 8.98 | 8.08 → 7.22 | 13.94 → 12.21 | 9.81 → 8.50 |
-| Ship | 8.57 → 7.52 | 6.45 → 5.54 | 12.08 → 10.26 | 6.95 → 5.18 |
-| Street | 17.37 → 17.15 | 12.84 → 12.44 | 23.97 → 23.39 | 14.58 → 12.85 |
-
-In all twelve cases the aggregate brightness change was less than 0.4
-percentage points of the bake. These runs measure the inputs to RR.
-The cuts, moving subjects and water checks use the displayed result.
-
-On a second series of replays the path-traced indirect dispatches on
-Quality took 5.28 → 4.69 ms (Kalm), 5.32 → 5.03 ms (ship) and
-8.54 → 7.83 ms (street). RT Quality went from 4.50 to 4.34 ms on
-average across the three captures. At Performance the average RT
-difference was −0.04 ms and the PT difference +0.05 ms. Do not infer
-a Performance speedup from this test.
-
-## How GI and ambient occlusion interact
-
-The RT Performance path used the same random direction for a pixel's
-AO and diffuse GI when both sampled a cosine lobe. The single estimates
-looked fine on their own. A ray that escapes contact darkening is also
-likely to see more light. Multiplying the two estimates made some edges
-too bright and increased grain.
-
-Use a different seed for AO. For two rays, take opposite azimuths and
-complementary squared radii. Both samples retain the cosine distribution.
-Run `--player-noise` to dispatch the AO shader on the same geometry,
-depth and frame index as the diffuse shader and check the correlation.
-A pooled temporal correlation with magnitude 0.05 or higher fails the
-check. In these three captures the maximum after the change was 0.0003.
-
-| Scene | Earlier correlation, Performance | Mean bias removed, pp | Product σ, Performance | Product σ, Quality |
-| --- | ---: | ---: | ---: | ---: |
-| Kalm | 0.438 | 0.87 | 25.07 → 23.13 | 16.45 → 13.58 |
-| Ship | 0.541 | 0.67 | 19.46 → 17.54 | 12.26 → 10.11 |
-| Street | 0.133 | 0.41 | 25.10 → 24.06 | 17.19 → 15.33 |
-
-This diagnostic multiplies the diffuse estimate relative to the bake
-by visibility at the default 90 cm and 0.8 strength. It assumes full
-material visibility and omits the game's AO response, albedo and
-reconstruction. Bias is the average covariance in percentage points
-of bake for Performance. Standard deviations are percentages of bake.
-With AO alone, the ship's Quality deviation fell from 11.67% to 9.12%.
-Performance still takes one sample and its deviation stayed at 16.51%.
-
-### After reconstruction
-
-Record the wood floor, wall and door on the right of the passenger ship
-at 3840×2160. Keep the 1280×1152 crop at (2432, 640) at native
-resolution. For each take record 96 consecutive frames in HDR10 after
-163 frames of settling per mode. Compare identical steps in both takes
-with `RayTracing/tools/lighting_compare.py BEFORE STEPS... --temporal-pair AFTER`.
-Keep the game-only steps `game_a`, `game_b` and `game_end` in both folders.
-A single set of 5,308 out of 5,760 patches matched all 24 steps.
-In addition to the still-image checks, each control must have a temporal
-standard deviation below 0.03 stops over each 16×16 patch.
-
-Average in linear light, then take log2 with a 0.02 nit offset. For each
-patch, measure variation over time on each 4×4 area and take the root
-mean square of the 16 standard deviations. Also measure the root mean
-square of successive changes in the 16×16 mean. These are the 90th
-percentiles across patches in thousandths of a stop, before → after.
-
-| Setting | 4×4 variation | 16×16 frame step |
-| --- | ---: | ---: |
-| Game A | 4.02 → 4.03 | 1.17 → 1.14 |
-| Game B | 3.73 → 3.72 | 1.25 → 1.15 |
-| GI and AO, Performance | 8.18 → 8.05 | 1.57 → 1.51 |
-| GI and AO, Performance repeat | 7.82 → 7.63 | 1.55 → 1.51 |
-| GI and AO, Quality | 7.35 → 6.50 | 1.41 → 1.32 |
-| GI and AO, Quality repeat | 7.32 → 6.55 | 1.41 → 1.31 |
-| All RT, Performance | 7.97 → 7.68 | 1.58 → 1.52 |
-| All RT, Quality | 7.11 → 6.56 | 1.35 → 1.30 |
-| Game end | 3.89 → 4.55 | 1.19 → 1.18 |
-
-The Quality reduction in fine grain held up in both repeats. The last
-game-only control varied more on the second run. A small difference
-at Performance is inconclusive. These values describe a fixed view.
-Use the river and cabin tests for camera or subject motion.
 
 ## Recovery when Ray Reconstruction stops
 

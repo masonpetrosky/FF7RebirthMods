@@ -59,6 +59,7 @@ from ctypes import wintypes
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import crash_offset
+import hang_dump
 from perf_session import GAME, GAME_DIR, bring_game_to_front, game_in_front, game_running, game_windows, tap
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -74,6 +75,7 @@ DEVICE_LINE = "Ray Tracing: Device"
 PLAIN_DEVICE_LINE = "Redirecting D3D12CreateDevice"  # ReShade's own, 3 s before the ray tracing's
 # The ray tracing off for the session (Ray Reconstruction cannot run, known at its load): no line of its follows.
 SESSION_OFF_LINE = "tracing stays off this session"
+STUCK_EXIT_LINE = "crashed while closing and left its process behind"  # common/addon.hpp, stuck_exit
 # With Capture=0 the manager never starts, even when the ray tracing part and Ray Reconstruction load.
 CAPTURE_OFF_LINE = re.compile(r"Ray Tracing: Loaded, built from commit .*; capture off, survey every ")
 # The lighting-only profile never needs the experimental probes' lamp survey.
@@ -104,6 +106,8 @@ LAUNCH_GRACE = 30.0
 # 2026-12-09); one that has stood this long waits for a person.
 HELD_AFTER = 10.0
 WM_CLOSE = 0x0010
+ES_CONTINUOUS, ES_SYSTEM_REQUIRED, ES_DISPLAY_REQUIRED = 0x80000000, 0x1, 0x2
+MOUSEEVENTF_MOVE = 0x0001
 # Treat all installed saves as the player's, including slot 27. Use --save to stage the cleared game
 # for Chapter Selection in a free slot. A session writes saves (the game autosaves into
 # slot 000), and the title's Continue loads the newest save of any slot, so start keeps a copy of every save file in
@@ -423,6 +427,15 @@ def title_inputs(row):
     return [enter, down, enter, *select, enter]
 
 
+def wake_screen():
+    """Wakes the screen and keeps it on while this script runs. Off, it gives no picture of itself and a session's
+    first capture key did not reach the game (2026-12-24)."""
+    kernel32.SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED)
+    for step in (1, -1):
+        user32.mouse_event(MOUSEEVENTF_MOVE, step, 0, 0, 0)
+        time.sleep(0.05)
+
+
 def start(args):
     if game_running():
         print(
@@ -446,6 +459,7 @@ def start(args):
         print(f"{now()} {os.path.basename(args.save)} in as {slot} for the session", flush=True)
     # The request goes into the marker before Steam has it: whatever Steam makes of it, and whenever, is this
     # script's (a day's requests are kept: Steam's log ties a late game to the one it came from).
+    wake_screen()
     asked = [t for t in read_marker().get("asked", []) if started - t < 86400.0] + [started]
     write_marker({"asked": asked, "saves": saves})
     os.startfile(STEAM_URL)
@@ -516,12 +530,20 @@ def settle_saves():
         write_marker(marker)
 
 
+def write_dump(pid):
+    try:
+        return hang_dump.write(pid)
+    except OSError as error:
+        return f"none, {error}"
+
+
 def force_close(process):
     # The user might have relaunched during the minute spent waiting for a
     # graceful exit. A process name or a recycled PID alone cannot identify it.
     if process is None or session_process() != process:
         print(f"{now()} the test process changed during close. Left the game and saves alone.")
         return 1
+    print(f"{now()} its threads (tools/hang_dump.py read): {write_dump(process[0])}")
     subprocess.run(["taskkill", "/F", "/PID", str(process[0])], capture_output=True)
     time.sleep(3.0)
     running = game_running()
@@ -557,11 +579,17 @@ def close(args):
             continue
         user32.PostMessageW(wintypes.HWND(hwnd), WM_CLOSE, 0, 0)
     end = time.time() + 60
+    dump = None
     while time.time() < end:
         if not game_running():
             print(f"{now()} the game closed")
             settle_saves()
+            if STUCK_EXIT_LINE in log_since(asked):
+                print(f"{now()} THE GAME CRASHED WHILE CLOSING; the add-on ended it (its threads: {dump})")
+                return 3
             return exit_crash(asked)
+        if dump is None and time.time() > end - 30:  # an exit takes 3 to 5 s, and the add-on ends a stuck one after 45
+            dump = write_dump(process[0])
         time.sleep(1.0)
     if args.force:
         return force_close(process)

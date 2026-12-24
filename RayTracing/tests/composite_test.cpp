@@ -14,9 +14,13 @@
 //   The material's AO (stage 5 step 2: ours keeps it, the detail no ray of ours sees): what the patch takes for it
 //      (the debug mode kDebugMaterialAo) is G-buffer C's alpha on every texel but the eyes' (theirs is the AO
 //      texture's squared), within the debug output's rounding (2^-10).
+//   2b. The ambient light of the game's that B has no part in (AmbiguousLightB: one black texel in most frames, a
+//      picture in the Mythril Mine and in Chapter 12's cabin) stays under ours as it is under the game's: with B zero,
+//      marked or not, the output's alpha is the same. The checks after this one do without it.
 //   3. B the game's own diffuse irradiance product (the debug mode's output) with our marker: where the material's AO
 //      is 1, the output the game's within B's rounding to half floats (every channel within 2^-9 of the larger,
-//      relatively, or 2^-20 absolutely); elsewhere check 6's per-channel rule says it.
+//      relatively, or 2^-20 absolutely); elsewhere check 6's per-channel rule says it. The same of the clone with
+//      both paths, on the game's own reflections and on reflections of ours marked on part of the picture.
 //   4. B zero with our marker: no diffuse left, so the output's alpha (the diffuse's luminance added to what it held)
 //      bit for bit as before the dispatch, its colour nowhere above the game's, and below it where the game had
 //      diffuse.
@@ -86,6 +90,18 @@ Difference Compare(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b,
   return d;
 }
 
+// The same picture: no texel in 100,000 unlike, and those by the last bit of a channel alone. (The driver compiles a
+// patched shader anew and may round a sum the other way: one texel of a close-up of 2026-12-23.)
+bool Same(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b, const Difference& d) {
+  for (size_t i = 0; d.differing != 0 && i + 1 < std::min(a.size(), b.size()); i += 2) {
+    int16_t x, y;
+    memcpy(&x, a.data() + i, 2);
+    memcpy(&y, b.data() + i, 2);
+    if (std::abs(x - y) > 1) return false;
+  }
+  return a.size() == b.size() && d.differing <= d.texels / 100000;
+}
+
 // B (RGBA16F) with `rgb` from an image (or zero) and alpha our marker, 2.
 std::vector<uint8_t> Marked(const std::vector<uint8_t>* rgb, size_t texels) {
   std::vector<uint8_t> b(texels * 8, 0);
@@ -103,7 +119,7 @@ int main(int argc, char** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
   if (argc < 3) {
     std::printf(
-        "usage: composite_test <dxc folder> <manifest> [--gbv] [--guided] [--sample <manifest>] [--mesh <shader>] "
+        "usage: composite_test <dxc folder> <manifest> [--gbv] [--sample <manifest>] [--mesh <shader>] "
         "[--specular-out <file>]\n");
     return 2;
   }
@@ -111,11 +127,10 @@ int main(int argc, char** argv) {
   const auto captures = manifest.parent_path().parent_path().parent_path();
   auto sample_manifest = manifest.parent_path().parent_path() / "eid_14538" / "manifest.txt";
   auto mesh_shader = captures / "meshdispatch_f8775_11450" / "eid_11450" / "shader_Mesh.bin";
-  bool gbv = false, guided_only = false;
+  bool gbv = false;
   std::string specular_out;  // stage 6 (docs/plan.md, "The path tracer's first piece"): the game's specular alone
   for (int i = 3; i < argc; ++i) {
     if (std::string(argv[i]) == "--gbv") gbv = true;
-    if (std::string(argv[i]) == "--guided") guided_only = true;
     if (std::string(argv[i]) == "--sample" && i + 1 < argc) sample_manifest = argv[++i];
     if (std::string(argv[i]) == "--mesh" && i + 1 < argc) mesh_shader = argv[++i];
     if (std::string(argv[i]) == "--specular-out" && i + 1 < argc) specular_out = argv[++i];
@@ -159,7 +174,7 @@ int main(int argc, char** argv) {
   };
 
   // 1. The game's composite, as it is.
-  const std::vector<uint8_t> game = run(composite.shader(), "the game's composite");
+  std::vector<uint8_t> game = run(composite.shader(), "the game's composite");
 
   // --specular-out: the game's specular as the composite adds it (pre-exposed), its output less the same with SSR
   // (0, 0, 0, 1), which takes the reflection R to nothing (its log-space blend toward SSR's colour at weight 1):
@@ -244,10 +259,11 @@ int main(int argc, char** argv) {
   }
   std::printf("patched in %.1f ms: ours %zu bytes, the debug mode %zu (the game's %zu); validated by dxil.dll: %s\n",
               patch_ms, ours.size(), debug.size(), code.size(), dxc.validating() ? "yes" : "no (signed only)");
-  const Difference untouched = Compare(run(ours, "ours, B the game's"), game);
+  const std::vector<uint8_t> unmarked = run(ours, "ours, B the game's");
+  const Difference untouched = Compare(unmarked, game);
   std::printf("ours with B as SampleGI left it: %zu texels unlike the game's (largest difference %.3g)\n",
               untouched.differing, untouched.max_absolute);
-  check(untouched.differing == 0, "ours with B unmarked is not the game's composite bit for bit");
+  check(Same(unmarked, game, untouched), "ours with B unmarked is not the game's composite");
 
   // The material's own AO, which ours keeps: G-buffer C's alpha (t5), but an eye's (shading model 9, G-buffer B t4)
   // the AO texture's squared; what the patch takes for it (the debug mode kDebugMaterialAo: it times PreExposure).
@@ -288,6 +304,33 @@ int main(int argc, char** argv) {
   const uint32_t b_id = composite.TextureAt(0, 14);  // EnvironmentIrradianceBTexture, t14
   const std::vector<uint8_t> sample_gi = composite.TextureTexels(b_id);
   check(b_id != 0 && sample_gi.size() == game.size(), "B (t14) is not in the dump");
+
+  // 2b. The game's ambient light that is not in B.
+  const uint32_t other_id = composite.TextureAt(0, 12);  // AmbiguousLightBTexture, t12
+  if (const std::vector<uint8_t> other = composite.TextureTexels(other_id); other.size() == game.size()) {
+    std::vector<uint8_t> black(game.size(), 0);
+    for (size_t t = 0; t < game_texels; ++t) {
+      const uint16_t one = 0x3C00;
+      memcpy(black.data() + t * 8 + 6, &one, 2);
+    }
+    if (!composite.SetTexture(b_id, black, &error)) return 1;
+    const auto under_game = run(code, "the game's composite, B zero");
+    if (!composite.SetTexture(b_id, Marked(nullptr, game_texels), &error)) return 1;
+    const auto under_ours = run(ours, "ours, B zero, with the game's other light");
+    size_t there = 0, unlike = 0;
+    for (size_t t = 0; t < game_texels; ++t) {
+      const double before = Channel(composite.before(), t, 3), a = Channel(under_game, t, 3),
+                   b = Channel(under_ours, t, 3);
+      there += b > before;
+      unlike += std::fabs(a - b) > std::max(std::fabs(a), std::fabs(b)) / 512;
+    }
+    std::printf("the game's other ambient light: on %zu texels, unlike under ours on %zu\n", there, unlike);
+    check(there > 0 && unlike == 0, "the game's other ambient light is not the same under ours");
+    if (!composite.SetTexture(other_id, std::vector<uint8_t>(other.size(), 0), &error) ||
+        !composite.SetTexture(b_id, sample_gi, &error))
+      return 1;
+    game = run(code, "the game's composite without its other light");
+  }
   // The two live clones with reflections. Compare a mixture of marked and original
   // SSR against itself while switching between native and marked diffuse input.
   // This exercises both markers in the same invocation on a real view, including sky.
@@ -310,7 +353,7 @@ int main(int argc, char** argv) {
     const auto mode = both ? ff7rt::composite::Mode::kOurs : ff7rt::composite::Mode::kProbes;
     auto& shader = both ? combined : reflection_only;
     if (!ff7rt::composite::Patch(dxc, code.data(), code.size(), mode, &shader, &why, true)) {
-      std::printf("Guided specular patch failed: %s\n", why.c_str());
+      std::printf("The specular patch: %s\n", why.c_str());
       return 1;
     }
     check(Compare(run(shader, "original diffuse and SSR"), game).differing == 0,
@@ -336,52 +379,6 @@ int main(int argc, char** argv) {
     if (!composite.SetTexture(ssr_input, captured_ssr, &error)) return 1;
   }
 
-  // Marker 3 is different from the raw irradiance path. It must pass B through
-  // exactly the game's steering, material response and AO, even after changing B.
-  for (bool changed : {false, true}) {
-    std::vector<uint8_t> native = sample_gi;
-    if (changed) {
-      for (size_t t = 0; t < game_texels; ++t) {
-        if (!(Channel(native, t, 3) > 0 && Channel(native, t, 3) < 1.5f)) continue;
-        for (int c = 0; c < 3; ++c) {
-          const uint16_t value = FloatToHalf(Channel(native, t, c) * ((t & 64) ? 1.35f : 0.80f));
-          memcpy(native.data() + t * 8 + c * 2, &value, 2);
-        }
-      }
-    }
-    if (!composite.SetTexture(b_id, native, &error)) return 1;
-    const auto target = run(composite.shader(), "native bake");
-    if (!composite.SetTexture(ssr_input, traced_ssr, &error)) return 1;
-    const auto spec = run(reflection_only, "native bake with traced reflections");
-    if (!composite.SetTexture(ssr_input, captured_ssr, &error)) return 1;
-    size_t marked = 0;
-    for (size_t t = 0; t < game_texels; ++t) {
-      if (!(Channel(native, t, 3) > 0 && Channel(native, t, 3) < 1.5f)) continue;
-      const uint16_t three = FloatToHalf(3.0f);
-      memcpy(native.data() + t * 8 + 6, &three, 2);
-      ++marked;
-    }
-    if (!composite.SetTexture(b_id, native, &error)) return 1;
-    const auto guided = run(ours, "guided bake");
-    check(Compare(run(combined, "guided bake and game SSR"), target).differing == 0,
-          "the combined shader changed the native diffuse response");
-    if (!composite.SetTexture(ssr_input, traced_ssr, &error)) return 1;
-    const auto both = run(combined, "guided bake and traced reflections");
-    const size_t reflected = Compare(spec, target).differing;
-    const size_t unlike = Compare(both, spec).differing;
-    std::printf("Mixed reflections: %zu texels changed, %zu unlike native bake with the same reflections\n", reflected,
-                unlike);
-    check(!unlike && reflected > game_texels / 8, "reflection and diffuse markers interfered or were ignored");
-    if (!composite.SetTexture(ssr_input, captured_ssr, &error)) return 1;
-    const size_t error_count = Compare(guided, target).differing;
-    const size_t moved = Compare(target, game).differing;
-    std::printf("Guided bake %s: %zu marked, %zu changed, %zu differ from native response\n",
-                changed ? "modified" : "original", marked, moved, error_count);
-    check(marked > 0 && !error_count && (changed ? moved > marked / 8 : moved == 0),
-          "guided light bypassed the game's material response or failed to affect the image");
-  }
-  if (!composite.SetTexture(b_id, sample_gi, &error)) return 1;
-  if (guided_only) return finish();  // The following tests include raw marker 2 and legacy probe modes.
   const std::vector<uint8_t> product = run(debug, "the debug mode");
   size_t lit = 0;
   for (size_t t = 0; t < product.size() / 8; ++t) lit += Channel(product, t, 0) + Channel(product, t, 1) > 0;
@@ -390,8 +387,9 @@ int main(int argc, char** argv) {
     return 1;
   }
   {
-    const auto check_product = [&](const std::vector<uint8_t>& expected, bool all_open) {
-      const auto same = run(ours, "ours, B the game's product");
+    const auto check_product = [&](const std::vector<uint8_t>& shader, const std::vector<uint8_t>& expected,
+                                   bool all_open) {
+      const auto same = run(shader, "ours, B the game's product");
       size_t compared = 0, beyond = 0;
       for (size_t t = 0; t < game_texels; ++t) {
         if (is_eye(t) || (!all_open && material_ao(t) < 1)) continue;
@@ -409,7 +407,18 @@ int main(int argc, char** argv) {
       return compared;
     };
     check(lit > product.size() / 8 / 2, "the debug mode gave diffuse light on too few texels for a check");
-    size_t covered = check_product(game, false);
+    size_t covered = check_product(ours, game, false);
+    check_product(combined, game, false);
+    // Both markers in one picture: what the clone for reflections alone gives on the game's light.
+    if (!composite.SetTexture(ssr_input, traced_ssr, &error)) return 1;
+    if (!composite.SetTexture(b_id, sample_gi, &error)) return 1;
+    const auto reflected = run(reflection_only, "the game's light with traced reflections");
+    if (!composite.SetTexture(b_id, Marked(&product, product.size() / 8), &error)) return 1;
+    check_product(combined, reflected, false);
+    if (!composite.SetTexture(ssr_input, captured_ssr, &error)) return 1;
+    const size_t changed = Compare(reflected, game).differing;
+    std::printf("Traced reflections changed %zu texels\n", changed);
+    check(changed > game_texels / 8, "the reflections' marker was ignored");
     if (covered <= game_texels / 4 && gbuffer_c.size() == 4 * game_texels) {
       // Some scenes (the mine carts) have few fully open surfaces. Keep the
       // real comparison and add a controlled one with unit material AO.
@@ -421,7 +430,7 @@ int main(int argc, char** argv) {
       const auto native = run(code, "the game's composite with unit material AO");
       const auto light = run(debug, "the game's diffuse product with unit material AO");
       if (!composite.SetTexture(b_id, Marked(&light, light.size() / 8), &error)) return 1;
-      covered = check_product(native, true);
+      covered = check_product(ours, native, true);
       if (!composite.SetTexture(c_id, gbuffer_c, &error)) return 1;
     }
     check(covered > game_texels / 4, "too few unit material AO texels for the product comparison");
@@ -582,67 +591,60 @@ int main(int argc, char** argv) {
     }
     const std::vector<uint8_t> bake = run(ours, "ours, B the bake marked");
     const std::vector<uint8_t> ao = composite.TextureTexels(composite.TextureAt(0, 10));  // AmbientOcclusionTexture
-    // Only marker 2 requests raw irradiance. At holes (common around sky
-    // and water) compare ALL channels to the unpatched game, even if
-    // other sources gave those pixels a nonzero diffuse term.
-    const auto raw = [&](size_t t) { return Channel(b_marked, t, 3) == 2; };
+    // At holes (common around sky and water) compare ALL channels to the
+    // unpatched game, even if other sources gave those pixels a nonzero
+    // diffuse term.
+    const auto is_ours = [&](size_t t) { return Channel(b_marked, t, 3) == 2; };
     if (texels != game_texels || bake.size() != game.size() || b_marked.size() != b_game.size()) {
       std::printf("Incompatible SampleGI and composite sizes.\n");
       return 1;
     }
     size_t occluded = 0, brighter = 0, unmarked_count = 0, changed_holes = 0;
     for (size_t t = 0; t < texels; ++t) {
-      if (!raw(t)) {
+      if (!is_ours(t)) {
         ++unmarked_count;
         changed_holes += std::memcmp(bake.data() + t * 8, game.data() + t * 8, 8) != 0;
         continue;
       }
-      if (t >= ao.size() || ao[t] >= 128 || Channel(game, t, 3) <= Channel(composite.before(), t, 3)) continue;
+      // (Where the material's own AO is low, ours is as dark by that.)
+      if (t >= ao.size() || ao[t] >= 128 || material_ao(t) < 0.5) continue;
+      if (Channel(game, t, 3) <= Channel(composite.before(), t, 3)) continue;
       ++occluded;
       brighter += Channel(bake, t, 3) > Channel(game, t, 3);
     }
     std::printf("SampleGI unmarked pixels: %zu, changed %zu\n", unmarked_count, changed_holes);
     check(unmarked_count == texels - valid && !changed_holes, "a pixel without a marker lost game lighting");
     std::printf(
-        "the composite with that B: where the game's AO is below one half (%zu texels with diffuse light), the "
-        "diffuse brighter than the game's on %zu\n",
+        "the composite with that B: where the game's AO is below one half and the material's is not (%zu texels with "
+        "diffuse light), the diffuse brighter than the game's on %zu\n",
         occluded, brighter);
     check(occluded > 1000 && brighter * 10 > occluded * 9,
           "with the bake marked, the diffuse did not come out brighter where the game's AO darkened it");
-    // Change only the screen-space AO texture. Marker 3 must reproduce
-    // the native diffuse response. Marker 2 keeps material AO only. For
+    // Change only the screen-space AO texture: the game's light follows it, ours keeps the material's AO alone. For
     // eyes the game derives material AO from the same texture (above).
     {
       const auto ao_id = composite.TextureAt(0, 10);
       if (ao.size() != texels || !composite.SetTexture(ao_id, std::vector<uint8_t>(ao.size(), 255), &error)) return 1;
-      const auto raw_open = run(ours, "marked irradiance without screen-space AO");
-      auto guided_bake = sample_gi;
-      const uint16_t three = FloatToHalf(3.0f);
-      for (size_t t = 0; t < texels; ++t)
-        if (Channel(sample_gi, t, 3) > 0 && Channel(sample_gi, t, 3) < 1.5f)
-          std::memcpy(guided_bake.data() + t * 8 + 6, &three, 2);
-      if (!composite.SetTexture(b_id, guided_bake, &error)) return 1;
-      const auto guided_open = run(ours, "guided bake without screen-space AO");
+      const auto ours_open = run(ours, "marked irradiance without screen-space AO");
       if (!composite.SetTexture(b_id, sample_gi, &error)) return 1;
       const auto game_open = run(composite.shader(), "native bake without screen-space AO");
       if (!composite.SetTexture(ao_id, ao, &error) || !composite.SetTexture(b_id, b_marked, &error)) return 1;
-      if (game_open.size() != game.size() || raw_open.size() != game.size()) return 1;
+      if (game_open.size() != game.size() || ours_open.size() != game.size()) return 1;
       size_t responds = 0, unexpected = 0, weak_material = 0, other = 0;
       for (size_t t = 0; t < texels; ++t) {
-        if (!raw(t) || is_eye(t)) continue;
+        if (!is_ours(t) || is_eye(t)) continue;
         const auto alpha = [t](const auto& data) { return Channel(data, t, 3); };
         responds += alpha(game_open) != alpha(game);
-        unexpected += alpha(raw_open) != alpha(bake);
+        unexpected += alpha(ours_open) != alpha(bake);
         if (ao[t] >= 128 || alpha(game) <= alpha(composite.before()) || alpha(bake) > alpha(game)) continue;
         if (material_ao(t) < 0.5) ++weak_material;
         else ++other;
       }
-      const size_t unlike = Compare(guided_open, game_open).differing;
       std::printf(
-          "Isolated screen AO: %zu native changes, %zu guided mismatches, %zu raw changes. "
-          "Did not brighten: %zu with material AO < 0.5, %zu others\n",
-          responds, unlike, unexpected, weak_material, other);
-      check(responds > 1000 && !unlike && !unexpected, "screen AO applied to raw light or lost on guided light");
+          "Isolated screen AO: %zu native changes, %zu of ours. Did not brighten: %zu with material AO < 0.5, %zu "
+          "others\n",
+          responds, unexpected, weak_material, other);
+      check(responds > 1000 && !unexpected, "screen AO applied to our light");
     }
     // What session 35's key shows: the output's luminance against the game's where the game's AO is at least 0.95 (243
     // of 255) and where it is below one half, at texels with diffuse light. The marker also drops the composite's
@@ -681,7 +683,7 @@ int main(int argc, char** argv) {
     double largest = 0;
     for (size_t t = 0; t < texels; ++t)
       for (int c = 0; c < 3; ++c) {
-        if (is_eye(t) || !raw(t)) continue;
+        if (is_eye(t) || !is_ours(t)) continue;
         const double g = Channel(game, t, c), d = Channel(dark, t, c), o = Channel(bake, t, c);
         const double p = Channel(product, t, c), b = Channel(b_marked, t, c) * material_ao(t);
         if (p <= 0 || g - d < 0.25 * g) continue;
@@ -735,8 +737,8 @@ int main(int argc, char** argv) {
   // 7. With the original SSR the clone must give the game's exact result. For a ray colour C
   //    (marker 2), compare the increment over a black ray with the game's increment at SSR alpha 1.
   //    Retaining only the material cavity on rays cannot make the result dimmer. Where fully open
-  //    both increments must agree. A half capture (black ray, marker 2.5) adds half the game's D
-  //    with the game's full specular occlusion. The guided tests above also check the full capture.
+  //    both increments must agree (a close-up has no such place: opened for these runs). A half capture (black ray,
+  //    marker 2.5) adds half the game's D with the game's full specular occlusion. Checks above cover the full capture.
   {
     std::vector<uint8_t> reflections;
     if (!ff7rt::composite::Patch(dxc, code.data(), code.size(), ff7rt::composite::Mode::kOurs, &reflections, &why,
@@ -746,10 +748,26 @@ int main(int argc, char** argv) {
     }
     const uint32_t ssr_id = composite.TextureAt(0, 9);  // ScreenSpaceReflectionsTexture, t9
     const std::vector<uint8_t> ssr = composite.TextureTexels(ssr_id);
-    const Difference same = Compare(run(reflections, "the specular patch, SSR the game's"), game);
+    const std::vector<uint8_t> as_left = run(reflections, "the specular patch, SSR the game's");
+    const Difference same = Compare(as_left, game);
     std::printf("the clone with the specular path, SSR as the game left it: %zu texels unlike the game's\n",
                 same.differing);
-    check(same.differing == 0, "the specular path with SSR unmarked is not the game's composite bit for bit");
+    check(Same(as_left, game, same), "the specular path with SSR unmarked is not the game's composite");
+    const uint32_t ao_id = composite.TextureAt(0, 10), c_id = composite.TextureAt(0, 5);  // AmbientOcclusionTexture
+    const std::vector<uint8_t> captured_ao = composite.TextureTexels(ao_id);
+    std::vector<uint8_t> ao = captured_ao, cavity = gbuffer_c;
+    if (ao.size() != game_texels || cavity.size() != 4 * game_texels) {
+      std::printf("the AO (t10) or G-buffer C (t5) is not in the dump\n");
+      return 1;
+    }
+    size_t naturally = 0;
+    for (size_t t = 0; t < game_texels; ++t) naturally += ao[t] == 255 && cavity[t * 4 + 3] == 255;
+    const bool opened = naturally < 500;
+    if (opened) {
+      std::fill(ao.begin(), ao.end(), uint8_t{255});
+      for (size_t i = 3; i < cavity.size(); i += 4) cavity[i] = 255;
+      if (!composite.SetTexture(ao_id, ao, &error) || !composite.SetTexture(c_id, cavity, &error)) return 1;
+    }
     const auto filled = [&](const float rgb[3], float alpha) {
       std::vector<uint8_t> texels(ssr.size(), 0);
       uint16_t h[4];
@@ -775,7 +793,8 @@ int main(int argc, char** argv) {
       outputs[i] = run(runs[i].patched ? reflections : code, "the specular checks");
     }
     if (!composite.SetTexture(ssr_id, ssr, &error)) std::printf("SSR: %s\n", error.c_str());
-    const std::vector<uint8_t> ao = composite.TextureTexels(composite.TextureAt(0, 10));  // AmbientOcclusionTexture
+    if (opened && (!composite.SetTexture(ao_id, captured_ao, &error) || !composite.SetTexture(c_id, gbuffer_c, &error)))
+      return 1;
     const auto lum = [](const std::vector<uint8_t>& image, size_t t) {
       return 0.2126 * Channel(image, t, 0) + 0.7152 * Channel(image, t, 1) + 0.0722 * Channel(image, t, 2);
     };
@@ -787,7 +806,7 @@ int main(int argc, char** argv) {
       if (!(mine > tolerance)) continue;
       ++specular_lit;
       less += theirs > mine + tolerance;
-      if (t < ao.size() && t * 4 + 3 < gbuffer_c.size() && ao[t] == 255 && gbuffer_c[t * 4 + 3] == 255) {
+      if (ao[t] == 255 && cavity[t * 4 + 3] == 255) {
         ++open;
         const double off = std::fabs(theirs - mine);
         largest = std::max(largest, off / mine);
@@ -796,8 +815,8 @@ int main(int argc, char** argv) {
     }
     std::printf(
         "  SSR ours (C, 2) against the game's (C, 1): specular on %zu texels, the game's above ours on %zu; "
-        "where the occlusion is 1 (%zu) unlike on %zu (largest relative difference %.2g)\n",
-        specular_lit, less, open, open_unlike, largest);
+        "where the occlusion is%s 1 (%zu) unlike on %zu (largest relative difference %.2g)\n",
+        specular_lit, less, opened ? " made" : "", open, open_unlike, largest);
     check(specular_lit > game_texels / 2 && less == 0 && open >= 500 && open_unlike <= open / 10000,
           "the specular path is not the game's R without its occlusion");
     size_t sky_lit = 0, sky_less = 0, sky_open = 0, sky_open_unlike = 0;
@@ -809,7 +828,7 @@ int main(int argc, char** argv) {
       if (!(theirs > tolerance)) continue;
       ++sky_lit;
       sky_less += theirs > mine + tolerance;
-      if (t < ao.size() && t * 4 + 3 < gbuffer_c.size() && ao[t] == 255 && gbuffer_c[t * 4 + 3] == 255) {
+      if (ao[t] == 255 && cavity[t * 4 + 3] == 255) {
         ++sky_open;
         const double off = std::fabs(theirs - mine);
         sky_largest = std::max(sky_largest, off / theirs);

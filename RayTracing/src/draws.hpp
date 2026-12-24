@@ -18,7 +18,9 @@ namespace ff7rt::draws {
 // docs/recon.md, "What casts the game's shadows") is in the TLAS without kCasters. kStatic: the environment's alone
 // (characters and props move): stage 5's probes trace it, so what walks past a probe does not make it flicker.
 // kDynamic: characters and props alone (cleared on environment instances) so camera character checks skip static BVHs.
-constexpr uint32_t kCasters = 0x01, kStatic = 0x02, kDynamic = 0x04, kAllInstances = 0xFF;
+// kBodies: the characters' parts that cast, alone: what stands in the way of a light that shines on its cast from
+// beyond the set's walls (direct_light.hlsl's and local_shadow.hlsl's fill lights).
+constexpr uint32_t kCasters = 0x01, kStatic = 0x02, kDynamic = 0x04, kBodies = 0x08, kAllInstances = 0xFF;
 
 // A masked section's mask in the mask pool: the material's mask texture resampled to kMaskGrid x kMaskGrid bits
 // (a slot of survey::kMaskSlotBytes), so its record is known without reading the texture's size.

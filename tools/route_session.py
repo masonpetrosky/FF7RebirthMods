@@ -45,6 +45,9 @@ import subprocess
 import sys
 import time
 
+import shared_python  # noqa: F401
+
+# isort: split
 import numpy as np
 from PIL import Image
 

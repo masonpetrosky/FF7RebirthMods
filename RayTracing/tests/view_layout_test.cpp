@@ -75,8 +75,8 @@ int main(int argc, char** argv) {
   const Case cases[] = {
       {"the base pass's mesh shader (11450)", "meshdispatch_f8775_11450/eid_11450/shader_Mesh.bin",
        ff7rt::kViewAllMembers, true, "BatchedMeshletsOffset0"},
-      {"the sun's light pixel shader (14481)", "lighting_f8775/eid_14481/shader_Pixel.bin", ff7rt::kViewAllMembers,
-       true, "DeferredLightUniforms"},
+      {"the sun's light pixel shader (14481)", "lighting_f8775/eid_14481/shader_Pixel.bin",
+       ff7rt::kViewAllMembers | ff7rt::kViewSunScale, true, "DeferredLightUniforms"},
       {"SampleGI's compute shader (14538), our ambient light's View", "composite_f8775/eid_14538/shader_Compute.bin",
        ff7rt::kViewAllMembers | ff7rt::kViewPreExposure | ff7rt::kViewTranslatedWorldToClip | ff7rt::kViewCameraCut,
        true, "RWEnvironmentIrradianceBTexture"},

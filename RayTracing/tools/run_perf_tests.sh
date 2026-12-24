@@ -2,6 +2,7 @@
 # Fast offline GPU timing suite (no debug layer / no GBV) for catching per-pass ms regressions before launching the game.
 # Runs serially so passes never contend for the GPU. Never run while the game is open (enforced by no_game.sh).
 . "$(dirname "$0")/no_game.sh"
+. "$(dirname "$0")/inputs_gone.sh"
 cd "$(dirname "$0")/.." || exit 2
 C=captures
 O=build/test_output
@@ -25,6 +26,11 @@ echo "=== Static DXIL efficiency check ==="
 "$PY" tools/check_shaders.py --fail-on-f64 || failed=$((failed + 1))
 
 echo ""
+if gone=$(inputs_gone $C/survey_reference_f9367_c1776 $U9367); then
+  echo "Local shadows and direct light skipped: no data in $gone. The player modes' times on the fresh captures:"
+  echo "  python tools/rdc/replay_capture_set.py ../captures/guided-rt --log <new folder> --player-profile"
+  exit "$failed"
+fi
 echo "=== Local shadows (Tier 1 & Tier 2, 1920x1080) ==="
 ./build/local_shadow_test.exe $C/survey_reference_f9367_c1776 $C/depth_f9367 \
   $C/chains_f9367/eid_18810/cb_Mesh_View.bin $C/draws_f9367 $C/composite_f9367/eid_24334/tex2293_s0_m0.bin \

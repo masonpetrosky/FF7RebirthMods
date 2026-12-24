@@ -277,6 +277,18 @@ void JudgeFit(ID3D12GraphicsCommandList* list, CommandListData& data, D3D12_GPU_
   data.fit_frame = data.view_frame;
 }
 
+// The view's brows, lashes and stubble marked for the passes that light it (scene_fit.hpp, RecordMarks), once per view
+// and frame in a list, at the first of them that has its G-buffer B. Leaves the compute state, as JudgeFit.
+void MarkBodies(ID3D12GraphicsCommandList* list, CommandListData& data, D3D12_GPU_DESCRIPTOR_HANDLE depth,
+                D3D12_GPU_DESCRIPTOR_HANDLE gbuffer_b, D3D12_GPU_VIRTUAL_ADDRESS view) {
+  if (!g_fit_ready.load(std::memory_order_relaxed) ||
+      (data.marks_view_key == data.view_key && data.marks_frame == data.view_frame))
+    return;
+  ff7rt::scene_fit::RecordMarks(list, {depth, gbuffer_b, view, data.view_size[0], data.view_size[1]});
+  data.marks_view_key = data.view_key;
+  data.marks_frame = data.view_frame;
+}
+
 // The first `size` bytes of a constant buffer the game wrote on the CPU (its upload buffer, where single-frame uniform
 // buffers live) into `out`; false when the buffer is not CPU-readable or too small. Caches resource heap/width per
 // command list so repeated NoteLamp reads skip GetHeapProperties + GetDesc COM calls.
@@ -332,9 +344,11 @@ void ViewIdentityOf(CommandListData& data, const buffer_range& range) {
   data.view_pre_exposure = 0;
   data.view_clip_valid = false;
   for (float& c : data.view_camera) c = 0;
+  for (uint32_t& s : data.view_size) s = 0;
   static_assert(FF7RT_VIEW_TRANSLATED_WORLD_TO_CLIP == 0 &&
                     FF7RT_VIEW_PRE_VIEW_TRANSLATION + 12 <= FF7RT_VIEW_STATE_FRAME_INDEX + 4 &&
                     FF7RT_VIEW_PRE_EXPOSURE + 4 <= FF7RT_VIEW_STATE_FRAME_INDEX + 4 &&
+                    FF7RT_VIEW_SIZE_AND_INV_SIZE + 8 <= FF7RT_VIEW_STATE_FRAME_INDEX + 4 &&
                     FF7RT_VIEW_TRANSLATED_WORLD_CAMERA_ORIGIN + 12 <= FF7RT_VIEW_STATE_FRAME_INDEX + 4,
                 "the View's rows read must lie before its frame index's end");
   uint8_t view[FF7RT_VIEW_STATE_FRAME_INDEX + 4];
@@ -350,6 +364,10 @@ void ViewIdentityOf(CommandListData& data, const buffer_range& range) {
   memcpy(data.view_pre_translation, translation, sizeof(data.view_pre_translation));
   data.view_clip_valid = true;
   memcpy(&data.view_pre_exposure, view + FF7RT_VIEW_PRE_EXPOSURE, 4);
+  float size[2] = {};
+  memcpy(size, view + FF7RT_VIEW_SIZE_AND_INV_SIZE, sizeof(size));
+  for (int a = 0; a < 2; ++a)
+    if (size[a] >= 1 && size[a] <= 65535) data.view_size[a] = static_cast<uint32_t>(size[a]);
   float camera[3] = {};
   memcpy(camera, view + FF7RT_VIEW_TRANSLATED_WORLD_CAMERA_ORIGIN, 12);
   for (int a = 0; a < 3; ++a) data.view_camera[a] = camera[a] - translation[a];
@@ -396,7 +414,10 @@ bool AtWaterDrawImpl(command_list* cmd_list, CommandListData& data, void (*issue
   ff7rt::gi::LightInputs water_in = data.reflections_in;
   if (water_in.tlas == 0 || water_in.fit == 0 || water_in.width == 0 || water_in.height == 0) {
     std::lock_guard lock(g_water_mutex);
-    if (g_water_present == g_presents.load(std::memory_order_relaxed)) water_in = g_water_last_in;
+    // (Cleared where a frame has none. Frame generation presents while the game records, so the count alone does not
+    // say whose they are.)
+    if (g_presents.load(std::memory_order_relaxed) - g_water_present <= lighting::kPresentsLately)
+      water_in = g_water_last_in;
   }
   if (water_in.tlas == 0 || water_in.fit == 0 || water_in.width == 0 || water_in.height == 0)
     return skip("no frame scene / reflections inputs yet");

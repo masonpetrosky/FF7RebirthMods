@@ -378,6 +378,11 @@ def check_log_readers() -> list[str]:
     found = frame_spikes.window(frame_spikes.sample())
     if found != {"late": 3, "presents": 3, "late ms": 37.0, "slowest": 39.3, "mean": 17.52}:
         errors.append(f"tools/frame_spikes.py: its reader does not read its own words' line: {found}")
+    sys.path.insert(0, str(ROOT / "RayTracing" / "tools"))
+    try:
+        import health_lines  # noqa: F401  (it takes its formats out of the sources as it loads)
+    except ValueError as why:
+        errors.append(f"RayTracing/tools/health_lines.py: {why}")
     return errors
 
 
@@ -399,8 +404,10 @@ def check_doc_and_map_hygiene() -> list[str]:
     if state_path.exists():
         size = len(state_path.read_text(encoding="utf-8", errors="ignore").replace("\r\n", "\n").encode("utf-8"))
         if size > MAX_STATE_BYTES:
-            errors.append(f"RayTracing/docs/state.md: {size} bytes exceeds {MAX_STATE_BYTES}-byte budget (a snapshot: "
-                          "move finished work's accounts to docs/archive/state-history.md)")
+            errors.append(
+                f"RayTracing/docs/state.md: {size} bytes exceeds {MAX_STATE_BYTES}-byte budget (a snapshot: "
+                "move finished work's accounts to docs/archive/state-history.md)"
+            )
 
     indexed_docs = [
         (ROOT / "RayTracing" / "docs" / "map.md", ROOT / "RayTracing"),

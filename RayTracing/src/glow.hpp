@@ -141,7 +141,7 @@ struct SeenRecord {
   uint64_t generation = 0;         // their list's (Lights::generation)
   std::vector<SeenCounts> counts;  // `lights` of them
 };
-// The counts at `at` in `work` (the pixel pass's work buffer, probes::FloorBuffer at probes::GlowSeenAt: from
+// The counts at `at` in `work` (the pixel passes' lists, probes::ListBuffer at probes::GlowSeenAt: from
 // UNORDERED_ACCESS, where the pass promoted it, and back) into the next slot of a readback ring of kSeenSlots, with
 // `frame` and the given list's `generation`.
 constexpr uint32_t kSeenSlots = 8;

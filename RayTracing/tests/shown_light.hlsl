@@ -1,0 +1,46 @@
+// What a surface shows of the bounced light (src/fill_light.hlsli), for tests/shown_light.hpp's cases; and the numbers
+// its rays are drawn by (src/sobol.hlsli) against the loop they stand for.
+// SPDX-License-Identifier: MIT
+
+#include "game_surface.hlsli"
+#include "sky_level.hlsli"
+#include "sobol.hlsli"
+#include "view_layout.h"
+
+struct Case {
+  float4 bake;     // B as it was
+  float3 ours;
+  float material;  // G-buffer B's alpha
+  float open;
+  float level;     // the player's lift
+  float roughness;
+  float distance;  // a ray's
+};
+ByteAddressBuffer SkyLevelIn : register(t0);
+StructuredBuffer<Case> Cases : register(t1);
+RWStructuredBuffer<float4> Answers : register(u0);  // the light shown; the lobe, how open a ray is, the numbers right
+
+static const float3 to_sun = float3(0, 0, 1);
+static float4 ViewRows[FF7RT_VIEW_ROWS];
+static float g_level;
+uint DayPart() { return 0; }
+float BouncedLevel() { return g_level; }
+float Random(inout uint state) { return 0; }
+
+#include "bake_light.hlsli"
+float AmbientLeftAt(float3 hit, bool moving) { return 1; }
+#include "fill_light.hlsli"
+float2 DayBrings(DayAt place, float3 d) { return 0; }
+
+[numthreads(64, 1, 1)] void Main(uint id : SV_DispatchThreadID) {
+  const Case c = Cases[id];
+  g_level = c.level;
+  // Every direction number, and mixed indices.
+  const uint index = id < 32 ? 1u << id : id * 0x9E3779B9u;
+  uint reference = 0;
+  [loop] for (uint bit = 1u, v = 0x80000000u; bit != 0; bit <<= 1, v ^= v >> 1) {
+    if ((index & bit) != 0) reference ^= v;
+  }
+  Answers[id * 2] = ShownDiffuse(c.bake, c.ours, c.open, c.material);
+  Answers[id * 2 + 1] = float4(BroadLobe(c.roughness), FillOpen(c.distance), SobolSecond(index) == reference, 0);
+}

@@ -20,9 +20,6 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("dump", type=Path)
     parser.add_argument("--gbv", action="store_true")
-    parser.add_argument(
-        "--guided", action="store_true", help="test the player modes only, including the reflection clones"
-    )
     args = parser.parse_args()
     folder = args.dump.resolve()
     pair = json.loads((folder / "ambient.json").read_text(encoding="utf-8"))
@@ -42,8 +39,6 @@ def main() -> int:
         "--mesh",
         folder / "shader_Mesh.bin",
     ]
-    if args.guided:
-        cmd.append("--guided")
     if args.gbv or os.environ.get("FF7RT_REQUIRE_GBV") == "1":
         cmd.append("--gbv")
     return subprocess.run(cmd, cwd=ROOT).returncode

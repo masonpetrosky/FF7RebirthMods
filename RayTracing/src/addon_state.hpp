@@ -22,6 +22,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "bake_grid.hpp"
 #include "capture_manager.hpp"
 #include "common/dxc.hpp"
 #include "common/layouts.hpp"
@@ -34,11 +35,13 @@
 #include "game_passes.hpp"
 #include "gi.hpp"
 #include "glow.hpp"
+#include "hair_light.hpp"
 #include "lamps.hpp"
 #include "lighting_profile.hpp"
 #include "probes.hpp"
 #include "reflections.hpp"
 #include "screen_pass.hpp"
+#include "sun_scale.hpp"
 #include "view_layout.h"
 #include "water.hpp"
 #include "water_patch.hpp"
@@ -83,8 +86,8 @@ inline lighting::Profile Profile() {
 // (LocalShadowsUnshadowed=0 by default).
 inline int g_local_key = 0;
 // Build 43 (session 77): the faces cast our shadows (FaceShadows in the ini, 0 at the start; FaceShadowsKey, tests:
-// 225, an OEM key of no US keyboard, in the test sessions' ini). The game leaves the faces, eyes and lashes (and some
-// heads whole) out of its shadow maps; ours can trace them: capture::Manager::SetNonCasterSkinnedCast.
+// 225, an OEM key of no US keyboard, in the test sessions' ini). The game leaves the eyes, teeth, lashes and brows
+// out of its shadow maps (the skin of the face casts); ours can trace them: capture::Manager::SetNonCasterSkinnedCast.
 inline std::atomic<bool> g_face_shadows{false};
 inline int g_face_shadows_key = 0;
 inline std::atomic<bool> g_local_unshadowed{true};
@@ -102,7 +105,7 @@ inline ff7rt::lamps::NearestPick g_local_pick;
 
 // These are development-only switches for the offline/diagnostic runs.
 inline bool g_diagnostics = false;
-// Capture-only controls. Low six bits go to bake_guidance.hlsli. 64 uses
+// Capture-only controls. The low six bits go to capture_tests.hlsli. 64 uses
 // the earlier RT character integrator, 128 keeps native direct lighting,
 // 256 isolates sun bounce. 512 through 4096 select reference paths for profiling.
 // 8192 through 32768 compare visible water reflection hits. See docs/settings.md.
@@ -129,7 +132,18 @@ void SceneOnForOurs();
 // Our reflections and direct light made ahead of the first SampleGI, at ours' start (addon_passes_gi.cpp).
 void MakeAheadOfSampleGi(ID3D12Device* d3d, std::string& text);
 
-inline float g_normal_bias = 2.0f, g_normal_scale = 0.002f, g_light_bias = 1.0f, g_hair_bias = 8.0f;
+inline float g_normal_bias = 2.0f, g_normal_scale = 0.002f, g_light_bias = 1.0f;
+// Where a hair pixel's shadow ray starts (hair_light.hpp; the toggle hair_start, in 1/100 cm).
+inline std::atomic<float> g_hair_bias{ff7rt::kHairStart};
+// Who takes more rays than one to a lamp, and in the ambient occlusion (surface_rays.hlsli, BodyRaysLog2): eyes, hair
+// and brows, and with path tracing the skin too (its light passes' are SubsurfaceLampRaysShift's); or as a test's
+// toggle hair_pairs says (0-2).
+inline std::atomic<int> g_hair_pairs{-1};
+inline uint32_t PairsOr(uint32_t usual) {
+  const int set = g_hair_pairs.load(std::memory_order_relaxed);
+  return set >= 0 ? static_cast<uint32_t>(set) : usual;
+}
+inline std::atomic<float> g_hair_lets{ff7rt::kHairLets};  // the share of a light one card of hair lets past
 
 // Stage 3: our ray-traced AO (RtAo in the ini: on at the start), switched by RtAoKey; its rays a pixel, radius, biases
 // and map (screen_pass.hpp, Inputs).
@@ -140,6 +154,17 @@ inline uint32_t g_ao_rays = 2;
 using ff7rt::screen::kDefaultAoRadius;
 inline constexpr float kDefaultAoStrength = 0.80f;
 inline std::atomic<float> g_ao_radius{kDefaultAoRadius}, g_ao_strength{kDefaultAoStrength};
+// BouncedLight: what the bounced light is multiplied by where it is shown.
+inline constexpr float kLeastBounced = 0.5f, kMostBounced = 4.0f;
+inline std::atomic<float> g_bounced_light{1.0f};
+// Tests of the daylight by the bake at each place (bake_light.hlsli). day: -1 by the bake, 0 every place shut off from
+// it, 1 every place open to it; 2 the day's light alone, 3 all but the day's. day_cap: how many times the bake's level
+// it may be in one shut off. day_shut: the share of the light in the open under which a place is shut off, in 1e-5
+// (from ten times it on it is open). 0: the build's own (bake_grid.hpp). day_least: how much of the bake's level it is
+// at the least, in percent (0 any, -1 the build's own).
+inline std::atomic<int> g_day{-1}, g_day_cap{0}, g_day_shut{0}, g_day_least{-1};
+// A test of how much of what is shown is the artists' light (fill_light.hlsli), in percent (-1 the build's own).
+inline std::atomic<int> g_fill{-1};
 inline float g_ao_normal_bias = ff7rt::screen::kDefaultAoBias, g_ao_normal_scale = ff7rt::screen::kDefaultAoScale,
              g_ao_power = 1.0f;
 
@@ -238,8 +263,8 @@ inline int g_rr_form_key = 0;
 // RrAoRays=1 (default): AO rays per pixel in RR-form (DLSS-RR denoises 1-spp white noise; halves AO GPU cost).
 inline std::atomic<uint32_t> g_rr_hits{1};
 // The bounce cache as the build before session 112's had it, a bit each (probes.hpp's SetBounceTest: 1 a miss the
-// cascades' light, 2 unasked cells freed after 64 frames, 4-16 the update's hop in parts; 32 the floor's cells held
-// once they have a floor; tests, CaptureSequence toggle bounce_test=0..63).
+// cascades' light, 2 unasked cells freed after 64 frames, 4-16 the update's hop in parts; tests, CaptureSequence toggle
+// bounce_test).
 inline std::atomic<uint32_t> g_bounce_test{0};
 // The environment's rays a pixel in the path-traced mode (probes::SetPathRays: 0 by the quality; tests,
 // CaptureSequence toggle path_rays=0..8).
@@ -292,8 +317,8 @@ inline std::atomic<uint32_t> g_skip_shadows{0};
 inline std::atomic<uint64_t> g_skipped_ssr{0}, g_skipped_ao_draws{0}, g_skipped_ao_resolves{0},
     g_skipped_sun_projections{0}, g_skipped_shadow_draws{0}, g_skipped_shadow_dispatches{0};
 // The presents so far (from 1) and the present at which each of ours last ran (0: never). Ours ran lately when that was
-// this present or one of the last four (with frame generation two presents a rendered frame): a pass of ours that stops
-// running gives the game's back within two rendered frames (switched off by its key, at once: each skip asks the key).
+// this present or one of the last kPresentsLately (lighting_profile.hpp): a pass of ours that stops running gives the
+// game's back after so many (switched off by its key, at once: each skip asks the key).
 inline std::atomic<uint64_t> g_presents{1}, g_sun_ran_at{0}, g_ao_ran_at{0}, g_reflections_ran_at{0},
     g_direct_ran_at{0}, g_gi_ran_at{0}, g_local_ran_at{0};
 // Stage 7 item 3 (docs/plan.md, "PathTraced"): the game's lit light draws (local lights + sun) skipped where our scene
@@ -305,8 +330,11 @@ inline std::atomic<lighting::DirectView> g_direct_view{};
 inline uint32_t g_direct_size[2] = {};
 inline std::atomic<uint64_t> g_direct_passes{0}, g_direct_skipped{0}, g_skipped_local_lights{0},
     g_skipped_local_projections{0}, g_skipped_sun_lights{0};
+// Path tracing's views judged before the first light it takes from the game, and those judged only after (the reason in
+// g_direct_judge_why, under g_direct_mutex).
+inline std::atomic<uint64_t> g_direct_judged_first{0}, g_direct_judged_late{0};
 inline std::mutex g_direct_mutex;
-inline std::string g_direct_skip_why;
+inline std::string g_direct_skip_why, g_direct_judge_why;
 // Our lighting is noise without Ray Reconstruction (docs/plan.md, stage 8, item 1): off until NPC Motion's runs and
 // while it does not (FollowRayReconstruction, addon.cpp), the player's chosen lighting mode left as it is.
 // RequireRayReconstruction=0 in the ini (development: a capture tool where it cannot run) runs ours regardless.
@@ -352,6 +380,12 @@ inline bool ReflectionsOn() {
 inline bool NeedsProbes() {
   return GiOn() || ReflectionsOn();
 }
+// The bounced light is ours, as the player has it. The lamps that the game shadows by nothing then cast shadows too,
+// for what they light would stand out from it. (The developer's paths, g_diagnostics, have settings of their own for
+// this.)
+inline bool BouncedOn() {
+  return !g_diagnostics && NeedsProbes();
+}
 
 inline bool PathTracedActive() {
   return Profile().Path() && GiOn() && g_gi_ready.load(std::memory_order_relaxed) &&
@@ -362,7 +396,7 @@ inline bool PathTracedActive() {
 }
 inline bool OursRanLately(const std::atomic<uint64_t>& ran_at) {
   const uint64_t ran = ran_at.load(std::memory_order_relaxed);
-  return ran != 0 && g_presents.load(std::memory_order_relaxed) - ran <= 4;
+  return ran != 0 && g_presents.load(std::memory_order_relaxed) - ran <= lighting::kPresentsLately;
 }
 inline std::atomic<bool> g_rr_rough_one_hit{true};
 inline std::atomic<uint32_t> g_rr_ao_rays{0};  // test override, zero follows the profile
@@ -376,21 +410,14 @@ inline std::atomic<uint64_t> g_emissive_passes{0};
 // light 0.98x the reference against 1.05x, hair 0.83x against 1.08x); 0 their rays all the way. RrCharacterRays (1-15,
 // default 3 since build 41, 4 before): their rays a frame (with the far field their rays stop at 1 m; with
 // RrCharacterFarLookups they bring only what they meet within it, the open directions' far field coming from those).
-// The bake's floor has a channel of their own (floor.hlsli). RrCharacterKey switches both off and on (0: none; F21 in
-// the test sessions' ini).
+// RrCharacterKey switches both off and on (0: none; F21 in the test sessions' ini).
 inline uint32_t g_rr_character_rays = 3;
 inline uint32_t g_rr_character_reach = 3;
 inline std::atomic<bool> g_rr_character_on{true};
 inline int g_rr_character_key = 0;
-// The bake's level, our shape (RrFormFloor=1, the default; docs/plan.md, stage 6; floor.hlsli): the RR form's ambient
-// light plus a floor held in world cells and fitted so that ours averages to the game's bake (indoors the bake ~3x the
-// path-traced light, and each room's exposure was tuned to it; the user chose the bake's level), our rays' shape kept.
-// RrFloorKey switches it (0: none; F22 in the test sessions' ini).
-inline std::atomic<bool> g_rr_floor{true};
-inline int g_rr_floor_key = 0;
 // Contact shading (RrFormContact, a mask; session 81's end: Cloud's feet and the chairs ungrounded): 1 (build 48) the
 // RR form's environment pixels' first hop meets the characters and props too, not the environment alone, so what stands
-// on a floor occludes its light and the floor's openness there (RecordPixelLight's details bit 26); 2 (build 49) the
+// on a floor occludes its light there (RecordPixelLight's details bit 26); 2 (build 49) the
 // characters' own pixels' first hop within their reach likewise (bit 27: an arm by the body, a seated person). 3, both,
 // the default.
 inline std::atomic<uint32_t> g_rr_contact{3};
@@ -416,7 +443,7 @@ inline std::atomic<uint32_t> g_rr_diag{0};
 // Which of the RR form's two passes g_rr_diag acts in (tests, CaptureSequence toggle diag_pass): 0 both, 1 the
 // environment's alone (PixelLight), 2 the characters' alone (PixelLightExtra); the hair sparkles of 2026-12-06.
 inline std::atomic<uint32_t> g_rr_diag_pass{0};
-// Path tracing's test switches (tests, CaptureSequence toggle pt_debug=0..16777215; 0 in play), each a sum of:
+// Path tracing's test switches (tests, CaptureSequence toggle pt_debug=0..268435455; 0 in play), each a sum of:
 //   1, 8  stop character rays at the static probes' reach even for moving surfaces, on even or odd squares
 //         respectively (both bits: everywhere). PathIndirectChar, the cabin test in docs/recon.md.
 //   2     no traced light on characters' diffuse (path_indirect.hlsl, which sees the low 16 bits)
@@ -429,8 +456,10 @@ inline std::atomic<uint32_t> g_rr_diag_pass{0};
 //         measure of the cascades' light there: probes_test --pt-reference)
 //   128   the game's velocity shown as our direct light: black where a pixel does not move on its own, a grey that
 //         grows with the pixels it moves a frame (direct_light.hlsl, which sees bits 0-7)
-//   256   characters' diffuse rays stratified a pixel on its own, not as one net over the pixels (path_indirect.hlsl)
-//   512   subsurface pixels with the rays of every character pixel (probes.cpp, SubsurfaceRaysShift)
+//   256   characters' diffuse rays stratified a pixel on its own, not as one net over the pixels (path_indirect.hlsl);
+//         and skin's rays in the light passes as every other pixel's, in either mode (surface_rays.hlsli, PassRaysOf)
+//   512   subsurface pixels with the rays of every character pixel (probes.cpp, SubsurfaceRaysShift; the light passes'
+//         too)
 //   1024  subsurface pixels with no more rays after a camera cut (the same)
 //   2048  the glossy samples as before stage 7 item 5: a frame's rays summed over their own weights' sum, a rough
 //         dielectric's reflection the cosine ray's light unweighted (path_indirect.hlsl)
@@ -446,7 +475,19 @@ inline std::atomic<uint32_t> g_rr_diag_pass{0};
 //         bounce cache's samples take the box's way too whatever the bits)
 //   2097152, 4194304  glossy hits lit by the static scene alone on even or odd squares, both everywhere
 //   8388608  omit moving hits from character diffuse rays on even squares (cut 20 flash test)
+//   16777216  each of the characters' diffuse rays takes the light at its own end, as before 2026-12-24, and what their
+//         rough parts and hair mirror is the mean of that (far_light.hlsli)
+//   Pictures in place of the scenery's light, with no other light in them, by number x 16777216 (path_indirect.hlsl,
+//   Picture): 33554432 where its diffuse rays end; 50331648 whether the bounce cache's ray to the sun gets there and
+//         what stops it; 67108864 the light of the rays that end far off alone; 134217728 the light the bounce cache
+//         has at each pixel's own surface; 150994944 the surface as a ray of our light sees it; 167772160 a light of
+//         300 nits; 184549376 the game's bake; 201326592 none; 218103808 how much of the day our scene brings there;
+//         234881024 how bright the bake has the place
 inline std::atomic<uint32_t> g_pt_debug{0};
+// What stops the light of each pixel's strongest lamp, shown as path tracing's direct light (tests, CaptureSequence
+// toggle blockers): 1 what it is and how far along the way, 2 whether the lamp's own middle sees the point of its
+// disc (direct_light.hlsl, bits 64 and 32); 3 the pixels lit as a body's.
+inline std::atomic<uint32_t> g_show_blockers{0};
 // A camera cut on demand (tests, CaptureSequence toggle cut=N: at the N-th present after the step began, so with
 // N = the step's settle + 4 the step's fifth frame is the first after the cut): that frame's lamps start without
 // their history (direct_light.hlsl's kFlagCut) and Ray Reconstruction starts its history anew (NPC Motion's
@@ -459,11 +500,14 @@ inline std::atomic<bool> g_test_cut_ambient{false};  // the same for the ambient
 // histories go on, and NPC Motion's report of the game's cuts (FF7NM_InCameraCut) is the game's alone.
 inline std::atomic<bool> g_rr_fresh{false};
 // The frames since the last camera cut, 0 in a cut's first frame, 255 and more as 255 (addon_passes_gi.cpp's
-// FramesSinceCut, once a view frame at SampleGI's dispatch). Ray Reconstruction has no history of the picture in
-// that frame, so what only history cleans takes more rays then (probes.cpp, SubsurfaceRaysShift). g_cut_frame: the
-// view frame last counted. A cut's first frames by what told of them: the View's View_CameraCut, the camera's
-// jump from the frame before, and, a frame late, the game's reset of its DLSS (NPC Motion's FF7NM_InCameraCut).
+// FramesSinceCut, once a view frame at our first light pass or SampleGI's dispatch). Ray Reconstruction has no history
+// of the picture in that frame, so what only history cleans takes more rays then (probes.cpp, SubsurfaceRaysShift).
+// g_cut_frame: the view frame last counted. A cut's first frames by what told of them: the View's View_CameraCut, the
+// camera's jump from the frame before, and, a frame late, the game's reset of its DLSS (NPC Motion's
+// FF7NM_InCameraCut). g_new_shot: that frame is the first one known to be of another shot (a cut's first, or its second
+// where the first went unseen): what a pass kept of the last shot goes then, once.
 inline std::atomic<uint32_t> g_since_cut{255};
+inline std::atomic<bool> g_new_shot{false};
 inline std::atomic<uint32_t> g_cut_frame{0xFFFFFFFFu};
 inline std::atomic<uint64_t> g_view_cut_frames{0}, g_jump_cut_frames{0}, g_late_cut_frames{0};
 inline std::atomic<int> g_test_cut_in{0};  // presents until it
@@ -542,7 +586,8 @@ inline bool ProbesLight() {
 struct SunLight {
   float color[3] = {};
   float to_sun[3] = {0, 0, 1};
-  float rows[28] = {};  // full 112-byte DeferredLightUniforms (stage 7: GameSunRadiance + SourceRadius)
+  float rows[28] = {};    // full 112-byte DeferredLightUniforms (stage 7: GameSunRadiance + SourceRadius)
+  ff7rt::SunScale scale;  // what the game leaves of it in this view
   uint64_t last_present = 0;
   bool seen = false;
 };
@@ -550,6 +595,20 @@ struct SunLight {
 inline std::mutex g_sun_light_mutex;
 
 inline SunLight g_sun_light;
+
+// What the game leaves of its sun, for the log.
+inline std::string SunScaleLine(const ff7rt::SunScale& s) {
+  if (!s.known) return "What the game scales it by is not known.";
+  char line[200];
+  snprintf(line, sizeof(line),
+           "The game scales its sun by %.2f on the surfaces marked for it, by %.2f in %d fog "
+           "region%s%s.",
+           s.marked, s.Mean(), s.regions, s.regions == 1 ? "" : "s", s.regions > 1 ? " (the mean)" : "");
+  return line;
+}
+
+// Our sun goes by the game's own scales of it (sun_scale.hlsli); 0, the toggle sun_scaled: as if they were 1.
+inline std::atomic<bool> g_sun_scaled{true};
 
 inline uint64_t Now() {
   LARGE_INTEGER value;
@@ -672,6 +731,8 @@ struct PipelineInfo {
   bool sun_projection = false;    // projects the sun's shadow maps into the light attenuation texture's .x and .y
   bool local_projection = false;  // projects a local light's shadow map into the light attenuation texture's .z and .w
   bool sun_light = false;         // the sun's light draw: a full-screen rectangle with the deferred light pixel shader
+  bool sun_scaled = false;        // and its View holds what the game scales the sun by (sun_scale.hlsli)
+  bool judge_layout = false;      // `lighting` has the scene depth and the View of one of these draws (JudgeForLights)
   // Stage 3: the game's AO resolve (ResolvePS: NakedTexture and BlurredTexture -> RT0 the AO texture), and a reader of
   // the AO texture (a pixel shader with ScreenSpaceAOTexture, a compute shader with AmbientOcclusionTexture), whose
   // `lighting` is known (ao_layout: its scene depth, G-buffers and View) when our pass can run at its draw.
@@ -704,9 +765,13 @@ struct PipelineInfo {
   // Step 2a, our first light at SampleGI's dispatch: SampleGI's scene depth, G-buffers A and B and View, and whether
   // its View has what our light reads (view_layout.h, with PreExposure).
   ff7r::Binding gi_depth{0xFF, 0}, gi_gbuffer_a{0xFF, 0}, gi_gbuffer_b{0xFF, 0}, gi_view{0xFF, 0};
+  ff7r::Binding gi_gbuffer_d{0xFF, 0};  // for hair, which does without if it is not there
   bool gi_light = false;
-  bool gi_view_clip = false;  // its View holds View_TranslatedWorldToClip at +0 (the lamps' frustum)
-  bool gi_view_cut = false;   // and View_CameraCut where view_layout.h has it (FramesSinceCut)
+  ff7rt::bake_grid::Bindings gi_bakes;  // the bakes it reads, for our grid of them
+  bool gi_view_clip = false;            // its View holds View_TranslatedWorldToClip at +0 (the lamps' frustum)
+  // SampleGI's View, or a light draw's (lighting), holds View_CameraCut where view_layout.h has it (FramesSinceCut).
+  bool view_cut = false;
+  bool ambient_scaled = false;  // and SampleGI's what the artists leave of the ambient light on the surfaces marked
   // Stage 5's lamps (docs/plan.md, "Lamps"): a local light's draw (game_passes.hpp, MatchesLocalLight), the register
   // of its DeferredLightUniforms, and whether its pixel shader bindings (Depth, GBufferA/B, View,
   // DeferredLightUniforms) are known for our local-light shadow passes (lighting).
@@ -860,6 +925,7 @@ struct __declspec(uuid("3f8c2b6e-91d4-4a7e-b5c0-6e2d8a4f1c97")) CommandListData 
   uint32_t view_frame = 0xFFFFFFFFu;
   float view_pre_exposure = 0;  // its View_PreExposure (0 when not read)
   float view_camera[3] = {};    // its camera's world point (View_TranslatedWorldCameraOrigin - View_PreViewTranslation)
+  uint32_t view_size[2] = {};   // its rect (0 when not read)
   float view_clip[16] = {};     // View_TranslatedWorldToClip (row-major, for CullSphere scissor projection)
   float view_pre_translation[3] = {};
   bool view_clip_valid = false;
@@ -867,6 +933,9 @@ struct __declspec(uuid("3f8c2b6e-91d4-4a7e-b5c0-6e2d8a4f1c97")) CommandListData 
   // before the first of our passes that lights it.
   uint64_t fit_view_key = 0;
   uint32_t fit_frame = 0xFFFFFFFFu;
+  // The same of its body marks (scene_fit.hpp, RecordMarks).
+  uint64_t marks_view_key = 0;
+  uint32_t marks_frame = 0xFFFFFFFFu;
   struct VertexBuffer {
     uint64_t buffer = 0, offset = 0;
     uint32_t stride = 0;
@@ -891,15 +960,23 @@ struct __declspec(uuid("3f8c2b6e-91d4-4a7e-b5c0-6e2d8a4f1c97")) CommandListData 
   // Stage 7 item 3 (PathTraced): whether we skipped light draws under ReplaceWhereFits, and pending direct_light pass
   // inputs for AtComposite (reads G-buffer/AO/ThinFilm/OutTextureColor directly from Composite's own bound heap).
   bool direct_skipped_lights = false;
+  // Whether they are ours in this view (its size, or none), asked at the first of them and kept for the rest: a present
+  // between two of them moves the clock.
+  bool direct_view_asked = false;
+  lighting::DirectView direct_view;
+  // Our scene judged against the view before the first of them (JudgeForLights): asked, and done.
+  bool direct_judge_asked = false, direct_judged = false;
   bool direct_pending = false;
   bool direct_sized = false;
   bool material_pending = false;  // learn surface colours even with sun and AO disabled
   bool direct_has_sun = false;
   float direct_sun_rows[28] = {};
+  bool direct_sun_scaled = false;  // PipelineInfo::sun_scaled of its draw
   ff7rt::gi::LightInputs direct_in;
   D3D12_GPU_VIRTUAL_ADDRESS direct_remap = 0;
   uint32_t direct_prev_lamps = 0;
   uint32_t direct_frame = 0;
+  bool direct_cut = false;  // g_new_shot at that frame's SampleGI
 };
 
 inline std::atomic<uint64_t> g_runs[ff7rt::kPassKinds];
@@ -1008,8 +1085,9 @@ struct LampWindow {
            no_frustum = 0;
   uint32_t most_marked = 0, most_gone = 0;           // lamps build 4: the kept list's marks
   uint32_t most_fading_in = 0, most_fading_out = 0;  // build 47: lamps given with part of their colour
-  // lamps::Settings::sure_share: the lamps that came, those of them at once with the view, and the new views.
-  uint32_t came = 0, came_at_once = 0, new_views = 0;
+  // lamps::Settings::sure_share: the lamps that came, those of them at once with the view, and the new views;
+  // move_near's found moved, and studio_radius's let go with their shot.
+  uint32_t came = 0, came_at_once = 0, new_views = 0, moved = 0, dropped_shot = 0;
   // Build 45: their grid (lamps::GridStats): the most entries, the most lamps in a cell and live ones, the updates
   // whose grid was coarsened to fit and those with none (every lamp tested at every hit), the largest cell (cm).
   uint32_t grid_entries = 0, grid_most = 0, grid_most_live = 0, grid_coarsened = 0, grid_none = 0;
@@ -1037,16 +1115,16 @@ inline GlowWindow g_glow_window;
 struct HealthWindow {
   uint32_t frames = 0, runs = 0;  // runs: of a line a frame, begun at a jump of our light against the bake
   uint64_t pixels = 0, pixels_bright = 0, pixels_ours = 0, cells_jumped = 0, unfinite = 0, injected_capped = 0;
-  double pixel_sum = 0, bake_sum = 0, floor_sum = 0, glow_sum = 0, ratio_most = 0;
+  double pixel_sum = 0, bake_sum = 0, glow_sum = 0, ratio_most = 0;
   float pixel_most = 0, bake_most = 0, glow_most = 0, cell_most = 0, direct_most = 0, bounced_most = 0,
-        emission_most = 0, floor_most = 0, lamps_most = 0, glows_most = 0;
+        emission_most = 0, lamps_most = 0, glows_most = 0;
 };
 inline std::mutex g_health_mutex;
 inline HealthWindow g_health_window;
 inline std::vector<ff7rt::lamps::Lamp> g_lamps_logged;
-// LampLog: a line for each lamp of g_lamps_logged as it comes (session 112: 210-220 at a route's first turn, read by
-// no tool; for test sessions).
-inline bool g_lamp_log = false;
+// LampLog: 1, a line for each lamp of g_lamps_logged as it comes (session 112: 210-220 at a route's first turn, read
+// by no tool; for test sessions); 2, also every lamp given at each new shot, whether the game draws it there.
+inline int g_lamp_log = 0;
 constexpr size_t kLampsLogged = 256;
 inline bool g_probes_lamps = false;
 inline int g_lamps_memory = 0;  // the ini's LampsMemory (build 65): 0 the device decides, 1 copied, 2 system
@@ -1054,6 +1132,13 @@ inline int g_lamps_memory = 0;  // the ini's LampsMemory (build 65): 0 the devic
 inline std::mutex g_gi_mutex;
 
 inline std::string g_composite_why, g_gi_skip_why;
+// Our grid of the game's bakes (BakesAt): the frames it was filled in and the times it was made afresh since the last
+// log line, and why there was none (g_gi_mutex). And the last view's exposure, for the same line.
+inline std::atomic<uint32_t> g_bake_grid_fills{0}, g_bake_grid_afresh{0};
+inline std::string g_bake_grid_why;
+inline std::atomic<float> g_view_exposure{0};
+// Where the last view's camera stood (world, cm) and looked, for the log: tools/drive.py turns it by that.
+inline std::atomic<float> g_view_camera[6];
 
 // Ray-traced water reflections (water.hpp, water_patch.hpp).
 inline std::atomic<bool> g_water_ready{false};

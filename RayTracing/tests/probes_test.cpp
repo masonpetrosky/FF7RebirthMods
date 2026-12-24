@@ -106,12 +106,11 @@
 // --contact N (docs/plan.md, "Build 48"; the suite runs it on Kalm): the RR form's light over N frames with the
 //   environment's first hop meeting the characters and props and without: the view's light 0.95-1.0x, at least 0.1%
 //   of the pixels below 0.7x (9 x 9 means: beside what stands on a surface), under 0.2% above 1.25x; with --images
-//   <prefix>_contact_ratio.pfm. --floor-first-dynamic: the --floor runs with it; --floor-contact: with the characters'
-//   contact too and their far field's 12 lookups (the add-on's form since build 49).
+//   <prefix>_contact_ratio.pfm.
 // --rr-frames <folder> <frames> [--rr-upscaler <file>] [--emissive <file>] (docs/plan.md, "Ray Reconstruction
 //   offline"; no checks, the test ends after): Ray Reconstruction's input as the game gives it, a frame at a time, for
 //   ../NpcMotion's rr_frames. Each frame the add-on's RR form with its installed settings (its defaults)
-//   at SampleGI (the bounce cache, the pixel light into SampleGI's B with our marker, the floor; src/addon_passes.cpp,
+//   at SampleGI (the bounce cache, the pixel light into SampleGI's B with our marker; src/addon_passes.cpp,
 //   AtSampleGi) and at the composite (our reflections' rays and their resolve into the SSR texture with our marker,
 //   AtComposite), the composite's clone (kOurs with the specular path) on that B and SSR, and the upscaler's input (the
 //   capture's TAA InputSceneColor, else the composite's own output) plus the clone's output less the game's composite's
@@ -119,7 +118,7 @@
 //   n-th after a camera cut; --rr-cut-at <n>: the reflections afresh in the written frame n, as at a cut;
 //   --rr-dump-b each frame's B as b_NNN.bin):
 //   <folder>/color_NNN.bin (R16G16B16A16_FLOAT) and hit_NNN.bin (the reflections' specular hit distance, R32_FLOAT),
-//   after 64 frames that warm the bounce cache and the floor, and once <folder>/characters.bin (a byte a pixel, 1 where
+//   after 64 frames that warm the bounce cache, and once <folder>/characters.bin (a byte a pixel, 1 where
 //   the characters and props are). --emissive: the pre-lamp SceneColor the add-on learns the
 //   glowing sections from (build 37), which our reflections show. --rr-reach <code> and --rr-rays <n>: the reflections'
 //   character_reach and character_rays in place of the installed 3 and 3; --rr-glossy-form <n>: the glossy parts' form
@@ -145,6 +144,7 @@
 #include <vector>
 
 #include "ao_trace.hpp"
+#include "bake_grid.hpp"
 #include "composite_patch.hpp"
 #include "compute.hpp"
 #include "gi.hpp"
@@ -197,7 +197,7 @@ int main(int argc, char** argv) {
   bool player_lighting = false, player_profile = false, player_noise = false;
   bool rr_only = false;  // --rr-only: run only the RR pixel/contact/bounce-cache checks (parallelized in run_tests.sh)
   // --pt-reference N: the path-traced mode's indirect light (PathIndirect, as the add-on records it) over N frames
-  // against the references of every bounce and of the specular light, by class, and with the floor against the bake
+  // against the references of every bounce and of the specular light, by class, and as installed against the bake
   // (tests/probes_pt_reference_test.cpp; docs/plan.md, stage 7 item 5). The test ends after it.
   uint32_t pt_reference = 0;
   std::string images;
@@ -241,11 +241,11 @@ int main(int argc, char** argv) {
   // for the lamps how far the brightest lamp was; the characters and props apart from the environment.
   uint32_t pixel_tag = 0;
   // --character-flares N (session 73, The Hold's bar: dots on a bellhop's face): the RR form's ambient light as the
-  // add-on runs it (two traced hits, 4 character rays, reach code 3, the floor) into B after SampleGI, 32 frames to
+  // add-on runs it (two traced hits, 4 character rays, reach code 3) into B after SampleGI, 32 frames to
   // settle then N read one by one; on the characters' and props' pixels (skin apart: shading model 3) each pixel frame
   // against the pixel's own median over the N: the share past 2x, 4x and 8x, the light past 4x carries, and each
   // pixel's noise; then the same with each ray its own white noise (the rays before session 73's spread), the hits'
-  // lamps off, their sun off, the sky off, the floor off and the far field off (which term the dots come from); then
+  // lamps off, their sun off, the sky off and the far field off (which term the dots come from); then
   // build 41's open directions apart (8-16 directions, 2-3 rays; session 74, the faces blotched in motion). Every 16th
   // environment pixel is reported too (what RR keeps history of), and each variant's pixel light pass timed
   // (timestamps), its second dispatch (the characters' and detail pixels' own, PixelLightExtra) apart as the add-on's
@@ -282,16 +282,7 @@ int main(int argc, char** argv) {
         glow_learn_power = ff7rt::glow::Lights::Learning{}.power;
   // --pt-seed <n>: the suite's runs from n frames later (another seed for their random numbers: the glow's bias).
   uint32_t pt_seed = 0;
-  // --floor N: the bake's level, our shape (docs/plan.md, stage 6): the RR form's light into B after SampleGI, without
-  // and with the bake's floor (probes::RecordFloor), over N frames (the first 64 the floor settling); the mean B
-  // against the bake per 64 px tile, and the floor's cells (smooth: the change to a neighbour against its level).
-  uint32_t floor_frames = 0;
-  uint32_t floor_reach =
-      3;  // --floor-reach CODE: the characters' far field in the --floor runs, as the add-on's default
-  uint32_t floor_character_rays = 0;  // --floor-character-rays N: the characters' rays in the --floor runs (0: one)
-  // --floor-details: the detail pixels as the characters in the --floor runs (1); --floor-details-mask: and B shows
-  // which pixels (1000 a detail pixel, 500 a character's, 0 the rest: 3).
-  uint32_t floor_details = 0, floor_first_dynamic = 0, contact_frames = 0;
+  uint32_t contact_frames = 0;     // --contact N (above)
   uint32_t character_rays = 4;     // --character-rays N: rays on the characters
   uint32_t character_reach = 0;    // --character-reach CODE: the characters' far field from the cascades
   std::string specular_reference;  // --specular-reference <prefix>: stage 6's reference alone (the test ends after)
@@ -306,10 +297,9 @@ int main(int argc, char** argv) {
   uint32_t pt_test_bits = 0;    // --pt-test-bits <n>: PathIndirect's test bits (the add-on's pt_debug, addon_state.hpp)
   uint32_t pt_since_cut = 255;  // --pt-since-cut <n>: every frame as the n-th after a camera cut (0: a cut's first)
   uint32_t rr_cut_at = 0xFFFFFFFFu;  // --rr-cut-at <n>: our reflections start afresh in the written frame n (a cut)
-  bool rr_cut_cache = false;  // --rr-cut-cache: the bounce cache emptied at that cut too (every cell learned anew)
-  bool rr_no_floor = false;   // --rr-no-floor: the path-traced frames without the floor's light (with the same rays)
-  bool bounce_watch = false;  // --bounce-watch: the bounce cache's cells' light after each written frame
-  uint32_t albedo_form = 0;   // --albedo-flat (1) / --albedo-grey (2): tests/gi_scene.hpp's albedo_form
+  bool rr_cut_cache = false;      // --rr-cut-cache: the bounce cache emptied at that cut too (every cell learned anew)
+  bool bounce_watch = false;      // --bounce-watch: the bounce cache's cells' light after each written frame
+  uint32_t albedo_form = 0;       // --albedo-flat (1) / --albedo-grey (2): tests/gi_scene.hpp's albedo_form
   bool rr_glow_learning = false;  // --rr-glow-learning: the RR frames learn the glow lights' visibility (R4)
   bool rr_dump_b = false;   // --rr-dump-b: each written frame's B too (b_NNN.bin, R16G16B16A16_FLOAT: our irradiance)
   std::string rr_upscaler;  // --rr-upscaler <file>: the capture's upscaler input, our light's change added to it
@@ -392,7 +382,6 @@ int main(int argc, char** argv) {
       pt_since_cut = static_cast<uint32_t>(std::atoi(argv[++i]));
     if (std::string(argv[i]) == "--rr-cut-at" && i + 1 < argc) rr_cut_at = static_cast<uint32_t>(std::atoi(argv[++i]));
     if (std::string(argv[i]) == "--rr-cut-cache") rr_cut_cache = true;
-    if (std::string(argv[i]) == "--rr-no-floor") rr_no_floor = true;
     if (std::string(argv[i]) == "--bounce-watch") bounce_watch = true;
     if (std::string(argv[i]) == "--albedo-flat") albedo_form = 1;
     if (std::string(argv[i]) == "--albedo-grey") albedo_form = 2;
@@ -444,25 +433,9 @@ int main(int argc, char** argv) {
     if (std::string(argv[i]) == "--glow-learn-power" && i + 1 < argc)
       glow_learn_power = static_cast<float>(std::atof(argv[++i]));
     if (std::string(argv[i]) == "--pt-seed" && i + 1 < argc) pt_seed = static_cast<uint32_t>(std::atoi(argv[++i]));
-    if (std::string(argv[i]) == "--floor-details") floor_details |= 1;
-    // The RR form's first hop meeting the characters and props too (RecordPixelLight's details bit 26).
-    if (std::string(argv[i]) == "--floor-first-dynamic") floor_first_dynamic = 1u << 26;
-    // --floor-contact: the --floor runs as the add-on runs them since build 49 (both contacts, the characters' far
-    // field's 12 lookups).
-    if (std::string(argv[i]) == "--floor-contact") floor_first_dynamic = 3u << 26 | 3u << 22;
     // --contact N: the RR form's light over N frames with and without it (build 48's contact shading).
     if (std::string(argv[i]) == "--contact" && i + 1 < argc)
       contact_frames = static_cast<uint32_t>(std::max(0, std::atoi(argv[++i])));
-    if (std::string(argv[i]) == "--floor-details-mask") floor_details |= 3;
-    if (std::string(argv[i]) == "--floor-detail-normal" && i + 1 < argc)  // the threshold's cosine, e.g. 0.97
-      floor_details = (floor_details & 3u) |
-                      (static_cast<uint32_t>(std::clamp(std::atof(argv[++i]) * 255.0 + 0.5, 1.0, 255.0)) << 8);
-    if (std::string(argv[i]) == "--floor-character-rays" && i + 1 < argc)
-      floor_character_rays = static_cast<uint32_t>(std::clamp(std::atoi(argv[++i]), 0, 15));
-    if (std::string(argv[i]) == "--floor-reach" && i + 1 < argc)
-      floor_reach = static_cast<uint32_t>(std::clamp(std::atoi(argv[++i]), 0, 7));
-    if (std::string(argv[i]) == "--floor" && i + 1 < argc)
-      floor_frames = static_cast<uint32_t>(std::max(0, std::atoi(argv[++i])));
     if (std::string(argv[i]) == "--pixel-tag" && i + 1 < argc)
       pixel_tag = static_cast<uint32_t>(std::max(0, std::atoi(argv[++i])));
     if (std::string(argv[i]) == "--character-flares" && i + 1 < argc)
@@ -523,8 +496,8 @@ int main(int argc, char** argv) {
     return 2;
   }
   // (2026-12-11: a cold cut's run without --rr-cut-at was a warm one, and its numbers were taken for the cold.)
-  if ((rr_cut_cache || rr_no_floor || bounce_watch || rr_glow_learning) && rr_frames.empty()) {
-    std::fprintf(stderr, "--rr-cut-cache, --rr-no-floor, --bounce-watch and --rr-glow-learning need --rr-frames\n");
+  if ((rr_cut_cache || bounce_watch || rr_glow_learning) && rr_frames.empty()) {
+    std::fprintf(stderr, "--rr-cut-cache, --bounce-watch and --rr-glow-learning need --rr-frames\n");
     return 2;
   }
   if (rr_cut_cache && rr_cut_at == 0xFFFFFFFFu) {
@@ -577,6 +550,7 @@ int main(int argc, char** argv) {
           ff7rt::gi::LightInputs block = game_in;
           ff7rt::gi::LevelSettings level;
           level.room_bake = player_lighting;
+          level.fill = player_lighting ? ff7rt::bake_grid::kFill : 0.0f;
           ff7rt::gi::RecordSky(list, block, level);
           ff7rt::gi::RecordEnd(list, block);
         })) {
@@ -1853,11 +1827,6 @@ int main(int argc, char** argv) {
                                   lamp_copies,
                                   gather,
                                   gather_hits,
-                                  floor_frames,
-                                  floor_reach,
-                                  floor_character_rays,
-                                  floor_details,
-                                  floor_first_dynamic,
                                   contact_frames,
                                   pixel_frames,
                                   pixel_hits,
@@ -1877,7 +1846,6 @@ int main(int argc, char** argv) {
                                   pt_reference,
                                   rr_cut_at,
                                   rr_cut_cache,
-                                  rr_no_floor,
                                   rr_dump_b,
                                   bounce_watch,
                                   rr_glow_learning,

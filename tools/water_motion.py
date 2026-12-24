@@ -12,6 +12,9 @@ import sys
 import time
 from pathlib import Path
 
+import shared_python  # noqa: F401
+
+# isort: split
 import cabin_sweep
 import check_place
 import cv2

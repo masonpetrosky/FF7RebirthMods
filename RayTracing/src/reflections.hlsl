@@ -18,7 +18,7 @@
 
 #include "probes_common.hlsli"
 #include "path_trace.hlsli"
-#include "bake_guidance.hlsli"
+#include "capture_tests.hlsli"
 #include "glossy.hlsli"
 
 #ifndef REFLECT_HITS
@@ -594,9 +594,7 @@ bool ReflectHistory(float3 world, float3 n, float3 v, float roughness, uint2 off
       const float4 b = GBufferB.Load(int3(pixel, 0));
       const uint model = uint(round(saturate(b.a) * 255)) & 15u;
       const float roughness = GameRoughness(b.b, model);
-      // The shading normal as SurfaceRaysAt takes it (hair's toward the camera; a back face's, its viewer's side).
-      float3 n = model == kHair ? v : normalize(GBufferA.Load(int3(pixel, 0)).xyz * 2 - 1);
-      if (dot(n, v) < 0) n = -n;
+      const float3 n = SeenNormal(normalize(GBufferA.Load(int3(pixel, 0)).xyz * 2 - 1), v);  // as SurfaceRaysAt's
       History h;
       const bool kept = ReflectHistory(surface - ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz, n, v, roughness, id.xy,
                                        distance, h);
@@ -767,7 +765,7 @@ float3 NearPoint(int2 offset) { return SurfaceAt(int2(ViewRows[FF7RT_ROW_RECT_MI
     const uint model = uint(round(saturate(b.a) * 255)) & 15u;
     const float roughness = GameRoughness(b.b, model);
     const float metallic = GameMetallic(b.r, model);
-    trace = device_z > 0 && model != kGameHair && TracedReflection(pixel, roughness, metallic);
+    trace = device_z > 0 && TakesReflection(model);
     if (trace) {
       if ((rays_and_frame & 0x7fu) != 0) moving = MovingSurface(id.xy, device_z);
       glossy = moving && (metallic > 0.25 || roughness < 0.5);
@@ -814,14 +812,10 @@ float3 NearPoint(int2 offset) { return SurfaceAt(int2(ViewRows[FF7RT_ROW_RECT_MI
       const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + id.xy;
       const float4 gb_b = GBufferB.Load(int3(pixel, 0));
       const uint model = uint(round(saturate(gb_b.a) * 255)) & 15u;
+      NoteMarks(gb_b.a, IsBody(model));
       const float metallic = GameMetallic(gb_b.r, model);
-      if ((probe_flags & kBakeGuided) != 0 && (model == kGameHair || !TracedReflection(pixel, roughness, metallic))) {
+      if (!TakesReflection(model)) {
         StoreSample(id.xy, 0);
-        WorkBuf.Store(HitAt() + idx * 4, asuint(kNoHit));
-      } else if (model == kGameHair) {
-        // Hair stores strand tangent (not surface normal) in GBufferA and has GameRoughness=0.48 (<0.5); skip GGX
-        // specular tracing (matching PathIndirect) so full-reach sky rays don't cause dancing white/blue hair sparkles.
-        StoreSample(id.xy, float4(0, 0, 0, 1));
         WorkBuf.Store(HitAt() + idx * 4, asuint(kNoHit));
       } else {
         bool defer = false;
@@ -861,14 +855,13 @@ float3 NearPoint(int2 offset) { return SurfaceAt(int2(ViewRows[FF7RT_ROW_RECT_MI
   uint model = 0;
   const float f0 = ReflectF0(id.xy, model);
   const float emissive_cap = ReflectEmissiveCap(alpha, model, false);
-#if GUIDED_GLOSSY
+#if SHARED_GLOSSY
   // Both tiers estimate the same glossy transport. The additional budget buys
   // another independent VNDF direction, not another bounce on the first one.
   const uint mask = Characters() ? kStatic | kDynamic : kStatic;
-  const float check = 1.0 - smoothstep(0.25, 0.55, roughness);
   float hit;
   const float4 value = GlossySample(s, pixel, frame, v, nov, f0, roughness, alpha, mask, hits,
-                                    emissive_cap, single_sky_out, false, check, false, hit);
+                                    emissive_cap, single_sky_out, false, false, hit);
 #else
   const float3 sky = BounceSky();
   const float3 ray_origin = SafeRayOrigin(s);
@@ -928,16 +921,16 @@ static const uint kRayGroupsWide = 1024;
   const uint frame = rays_and_frame >> 16;
   const uint char_rays = rays_and_frame & 15u, reach_code = (rays_and_frame >> 4) & 7u;
   const uint rays = is_multi ? max(char_rays, 1u) : 1u;
-#if GUIDED_GLOSSY
+#if SHARED_GLOSSY
   uint model;
   const float f0 = ReflectF0(offset, model);
   const bool moving = (packed & 0x8000u) == 0;
+  NoteMarks(GBufferB.Load(int3(pixel, 0)).a, moving);
   const float cap = ReflectEmissiveCap(alpha, model, moving);
   const uint mask = Characters() ? kStatic | kDynamic : kStatic;
-  const float check = 1.0 - smoothstep(0.25, 0.55, roughness);
   float hit;
   float4 value = GlossySample(s, pixel, frame, v, nov, f0, roughness, alpha, mask, moving ? rays : hits, cap,
-                              SkyToComposite(), false, check, false, hit);
+                              SkyToComposite(), false, false, hit);
   value = all(isfinite(value)) ? clamp(value, -60000, 60000) : 0;
   const uint idx = ReflectIndex(offset);
   const uint2 sample = uint2(f32tof16(value.x) | (f32tof16(value.y) << 16),
@@ -1327,8 +1320,18 @@ float HeldShare(uint frames, float trend) {
 #elif REFLECT_RR_OUT
 
 #if !ACCUMULATE
-RWByteAddressBuffer Output : register(u1);
+RWByteAddressBuffer Output : register(u1);  // the game's SSR texture, half4 a pixel: its own values until we write ours
 #endif
+// A pixel's reflection for the game's composite: our rays' light and what of the game's captures is to be added to it,
+// `alpha` - 2 of them (composite_patch.cpp, PatchSpecular): the sky our rays saw is in those already.
+//   A mirror shows what the rays found. The rougher a surface, the more it shows the light round it, as its diffuse
+// colour does, and so a share of the artists' light lies under ours here too (fill_light.hlsli): the reflection the game
+// has there. That is its screen-space one over the captures, by a mean of logarithms that lets a bright capture through
+// hardly at all where the other covers it. Here the captures count by the square of what is left open instead, which
+// comes close to it. (By what is left open alone a bucket's rim deep in the Mythril Mine shone as white as the day in
+// the mine's one capture.)
+//   A surface that reflects what its diffuse rays found (OwnReflection) shows light on its way, however smooth it is: it
+// has the whole share here, as hair has.
 [numthreads(8, 8, 1)] void ReflectRrOut(uint3 id : SV_DispatchThreadID) {
   const uint2 rect = RectSize();
   if (any(id.xy >= rect)) return;
@@ -1336,18 +1339,21 @@ RWByteAddressBuffer Output : register(u1);
   const bool worked = Worked();
 #if !ACCUMULATE
   const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + id.xy;
-  float share = 1.0;
+  float share = 1.0, level = 1.0;  // of our light, and what the player lifts it by
   bool capture_only = false;
   const uint hit_word = worked ? WorkBuf.Load(HitAt() + idx * 4) : asuint(kNoHit);
-  if (worked && (probe_flags & kBakeGuided) != 0 && SkyToComposite()) {
+  if (worked && SkyToComposite()) {
     const float4 b = GBufferB.Load(int3(pixel, 0));
     const uint model = uint(round(saturate(b.a) * 255)) & 15u;
-    const uint test = BakeTest(probe_flags >> 6, pixel) & 6u;
+    const uint test = SquareTest(probe_flags >> kCaptureTestsShift, pixel) & 6u;
     const float roughness = GameRoughness(b.b, model);
-    const float metallic = GameMetallic(b.r, model);
-    share = model != kGameHair && test != 2 && TracedReflection(pixel, roughness, metallic)
-                ? ReflectionShare(roughness, metallic) : 0.0;
-    if (test != 6) share = MetalRayShare(share, roughness, metallic);
+    const uint tier = WorkBuf.Load(kWorkedAt) >> 8;  // (path_indirect.hlsl's, and 1; 0: rays of its own for each)
+    const bool shares = model == kGameHair ||
+                        (tier != 0 && !OwnReflection(model, GameMetallic(b.r, model), roughness, tier - 1));
+    const float broad = shares ? 1.0 : BroadLobe(roughness);
+    share = test != 2 ? 1.0 - broad * FillShare() : 0.0;
+    // (What a mirror shows is lifted already where it stands: SeenLight.)
+    level = exp2(broad * log2(max(BouncedLevel(), 1e-3)));
     capture_only = test == 4;
   }
   const uint hit_pitch = rays_and_frame & 0xFFFFu;
@@ -1357,6 +1363,11 @@ RWByteAddressBuffer Output : register(u1);
     const float hit = worked && share > 0.0 && !capture_only ? abs(asfloat(hit_word)) : kNoHit;
     if (pixel.x < hit_pitch && pixel.y < (out_pitch >> 16))
       Output.Store(hit_at + (pixel.y * hit_pitch + pixel.x) * 4, asuint(hit));
+  }
+  if (worked && (WorkBuf.Load(kWorkedAt) & 2u) != 0) {  // a picture of path_indirect.hlsl's alone: none of either
+    if (pixel.x < (out_pitch & 0xFFFFu) && pixel.y < (out_pitch >> 16))
+      Output.Store2((pixel.y * (out_pitch & 0xFFFFu) + pixel.x) * 8, uint2(0, f32tof16(2.0) << 16));
+    return;
   }
   if (!(share > 0.0)) return;
 #endif
@@ -1373,13 +1384,19 @@ RWByteAddressBuffer Output : register(u1);
   const float3 r = frac_sky ? sample.rgb : (sample.rgb / w);
   const float f = frac_sky ? max(0.0, -(sample.w + 2.0)) : (sample.w < 0 ? 1.0 : 0.0);
   const uint pitch = out_pitch & 0xFFFFu, rows = out_pitch >> 16;
-  if (!all(isfinite(r))) return;
-  const float4 result = ReflectionOutput(r * pre_exposure, SkyToComposite() ? f : 0.0, capture_only ? 0.0 : share);
-  const float3 c = result.rgb;
-  const float alpha = result.a;
-  if (pixel.x < pitch && pixel.y < rows)
-    Output.Store2((pixel.y * pitch + pixel.x) * 8,
-                  uint2(f32tof16(c.r) | (f32tof16(c.g) << 16), f32tof16(c.b) | (f32tof16(alpha) << 16)));
+  if (!all(isfinite(r)) || pixel.x >= pitch || pixel.y >= rows) return;
+  const uint at = (pixel.y * pitch + pixel.x) * 8;
+  float4 ours = float4(max(r, 0) * pre_exposure, SkyToComposite() ? f : 0.0);  // the light, and of the captures
+  if (share < 1) {
+    const uint2 game = Output.Load2(at);
+    const float4 ssr = float4(f16tof32(game.x), f16tof32(game.x >> 16), f16tof32(game.y), f16tof32(game.y >> 16));
+    const float captures = (1 - saturate(ssr.a)) * (1 - saturate(ssr.a));
+    ours = lerp(float4(max(ssr.rgb, 0) * (1 - captures), captures), ours, share);
+  }
+  ours *= level;
+  if (capture_only) ours = float4(0, 0, 0, 1);
+  Output.Store2(at, uint2(f32tof16(min(ours.r, 60000)) | (f32tof16(min(ours.g, 60000)) << 16),
+                          f32tof16(min(ours.b, 60000)) | (f32tof16(2 + ours.a) << 16)));
 #endif
 }
 

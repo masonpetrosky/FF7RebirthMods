@@ -16,8 +16,12 @@ mask built from A and B hides exactly the tiles it affects.
 --crop X Y SIZE OUT writes, instead of measuring, the SIZE x SIZE pixel square whose top-left corner is (X, Y) of A, B
 (and A2) side by side to the image OUT, tone-mapped for SDR and enlarged 3x.
 """
+
 import argparse
 
+import shared_python  # noqa: F401
+
+# isort: split
 import numpy as np
 
 M1, M2 = 2610 / 16384, 2523 / 4096 * 128
@@ -59,7 +63,7 @@ def save_crop(shots, x0, y0, size, out):
     white = float(np.percentile(0.18 * y / key, 99.7))
     tiles = []
     for rgb, _ in shots:
-        x = np.clip(0.18 * (rgb[y0:y0 + size, x0:x0 + size] @ to709.T) / key, 0, None)
+        x = np.clip(0.18 * (rgb[y0 : y0 + size, x0 : x0 + size] @ to709.T) / key, 0, None)
         x = x * (1 + x / (white * white)) / (1 + x)
         s = np.where(x <= 0.0031308, 12.92 * x, 1.055 * np.power(np.maximum(x, 0.0031308), 1 / 2.4) - 0.055)
         tile = Image.fromarray((np.clip(s, 0, 1) * 255 + 0.5).astype(np.uint8))
@@ -68,7 +72,7 @@ def save_crop(shots, x0, y0, size, out):
     for i, tile in enumerate(tiles):
         side.paste(tile, (i * (3 * size + 12), 0))
     side.save(out)
-    print("crop written to %s (left to right: %s)" % (out, ", ".join(["A", "B", "A2"][:len(tiles)])))
+    print("crop written to %s (left to right: %s)" % (out, ", ".join(["A", "B", "A2"][: len(tiles)])))
 
 
 def main():
@@ -101,8 +105,18 @@ def main():
     static = border & (change < args.motion)
     if not static.any():
         raise SystemExit("no still tiles: the shots do not show the same view (or --motion is too small)")
-    print("%dx%d, %d tiles: %d inside the border, %d of them without motion (%s, block change < %.3f PQ)" % (
-        width, height, rows * cols, border.sum(), static.sum(), "A vs A2" if len(lum) == 3 else "A vs B", args.motion))
+    print(
+        "%dx%d, %d tiles: %d inside the border, %d of them without motion (%s, block change < %.3f PQ)"
+        % (
+            width,
+            height,
+            rows * cols,
+            border.sum(),
+            static.sum(),
+            "A vs A2" if len(lum) == 3 else "A vs B",
+            args.motion,
+        )
+    )
     if len(lum) == 2:
         print("note: no A2, so the motion mask comes from A and B and can hide what the setting changed")
 
@@ -112,7 +126,7 @@ def main():
     spectra = [np.fft.rfft2(x) for x in lum]
     textured = None
     for name, s_in, s_out in BANDS:
-        gain = (np.exp(-2 * np.pi ** 2 * s_in * s_in * f2) if s_in else 1) - np.exp(-2 * np.pi ** 2 * s_out ** 2 * f2)
+        gain = (np.exp(-2 * np.pi**2 * s_in * s_in * f2) if s_in else 1) - np.exp(-2 * np.pi**2 * s_out**2 * f2)
         band = [np.fft.irfft2(sp * gain, s=(height, width)).astype(np.float32) for sp in spectra]
         energy = [mean_blocks(x * x, TILE)[:rows, :cols] for x in band]
         if textured is None:  # chosen once, from the finest band of all shots alike (no selection bias)
@@ -124,15 +138,21 @@ def main():
         t = textured
         ratio_ab = energy[0][t] / energy[1][t]
         line = "%-9s energy A/B median %.3f (10th-90th pct %.3f-%.3f)" % (
-            name, np.median(ratio_ab), *np.percentile(ratio_ab, [10, 90]))
+            name,
+            np.median(ratio_ab),
+            *np.percentile(ratio_ab, [10, 90]),
+        )
         if len(lum) == 3:
             ratio_noise = energy[0][t] / energy[2][t]
             both = 0.5 * (energy[0][t] + energy[2][t]) / energy[1][t]
             d_ab = mean_blocks((band[0] - band[1]) ** 2, TILE)[:rows, :cols][t]
             d_aa = mean_blocks((band[0] - band[2]) ** 2, TILE)[:rows, :cols][t]
             line += " | A,A2 mean/B %.3f | noise A/A2 %.3f (%.3f-%.3f) | D(A,B)/D(A,A2) %.2f" % (
-                np.median(both), np.median(ratio_noise), *np.percentile(ratio_noise, [10, 90]),
-                np.median(d_ab / d_aa))
+                np.median(both),
+                np.median(ratio_noise),
+                *np.percentile(ratio_noise, [10, 90]),
+                np.median(d_ab / d_aa),
+            )
         print(line)
 
 

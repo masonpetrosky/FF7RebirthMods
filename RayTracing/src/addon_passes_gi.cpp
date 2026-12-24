@@ -1,6 +1,8 @@
 // SampleGI, PathIndirect, DDGI probes, Reflections, and PathTraced DirectLightPT composite hooks.
 // SPDX-License-Identifier: MIT
 
+#include <bit>
+
 #include "addon_passes_internal.hpp"
 #include "common/links.hpp"
 #include "compute.hpp"
@@ -16,24 +18,23 @@ namespace {
 
 // The bounce cache's health (probes::Health; 2026-12-11, a hall run whose environment rose 1.17x a frame to the
 // display's peak): each frame the GPU finished into the log's window, and a line a frame from kHealthBefore frames
-// before one whose light at the fit pixels is past 2.5x the frames' before (and 1.5x its bake) to kHealthAfter frames
-// after the last such, so the lines show which term rose first: at most kHealthRuns runs a game start, each at most
-// kHealthLines lines (posted: Part::Log).
+// before one whose light at the sampled pixels is past 2.5x the frames' before (and 1.5x its bake) to kHealthAfter
+// frames after the last such, so the lines show which term rose first: at most kHealthRuns runs a game start, each at
+// most kHealthLines lines (posted: Part::Log).
 constexpr uint32_t kHealthBefore = 60, kHealthAfter = 120, kHealthRuns = 8, kHealthLines = 900;
 
 std::string HealthLine(const ff7rt::probes::Health& h, const char* when) {
   char line[768];
   const double n = h.pixels > 0 ? h.pixels : 1;
   snprintf(line, sizeof(line),
-           "Health, %s: frame %u (+%u); at %u fit pixels ours %.2f a pixel, the bake %.2f, the floor's part %.2f, the "
-           "glow pass's %.2f; ours past 16x the bake %u, the floor's past 2x %u, the bake ours %u; the brightest ours "
-           "%.0f, bake %.0f, glow %.0f; cells %u, past 8x their last %u, not finite %u, the brightest %.0f (an "
-           "update's own %.0f: lamps %.0f, glow lights %.0f; its ray's %.0f); emission read %u, past 80 %u, the "
-           "brightest %.0f; the floor's brightest %.0f; pre-exposure %.3g.",
-           when, h.frame, h.frames, h.pixels, h.pixel_sum / n, h.bake_sum / n, h.floor_sum / n, h.glow_sum / n,
-           h.pixels_bright, h.pixels_floor, h.pixels_ours, h.pixel_most, h.bake_most, h.glow_most, h.cells,
-           h.cells_jumped, h.unfinite, h.cell_most, h.direct_most, h.lamps_most, h.glows_most, h.bounced_most,
-           h.injected, h.injected_capped, h.emission_most, h.floor_most, h.pre_exposure);
+           "Health, %s: frame %u (+%u); at %u sampled pixels ours %.2f a pixel, the bake %.2f, the glow pass's %.2f; "
+           "ours past 16x the bake %u, the bake ours %u; the brightest ours %.0f, bake %.0f, glow %.0f; cells %u, past "
+           "8x their last %u, not finite %u, the brightest %.0f (an update's own %.0f: lamps %.0f, glow lights %.0f; "
+           "its ray's %.0f); emission read %u, past 80 %u, the brightest %.0f; pre-exposure %.3g.",
+           when, h.frame, h.frames, h.pixels, h.pixel_sum / n, h.bake_sum / n, h.glow_sum / n, h.pixels_bright,
+           h.pixels_ours, h.pixel_most, h.bake_most, h.glow_most, h.cells, h.cells_jumped, h.unfinite, h.cell_most,
+           h.direct_most, h.lamps_most, h.glows_most, h.bounced_most, h.injected, h.injected_capped, h.emission_most,
+           h.pre_exposure);
   return line;
 }
 
@@ -59,7 +60,6 @@ void NoteHealth() {
       w.injected_capped += h.injected_capped;
       w.pixel_sum += h.pixel_sum;
       w.bake_sum += h.bake_sum;
-      w.floor_sum += h.floor_sum;
       w.glow_sum += h.glow_sum;
       if (h.pixels >= 256) w.ratio_most = std::max(w.ratio_most, ratio);
       w.pixel_most = std::max(w.pixel_most, h.pixel_most);
@@ -71,14 +71,13 @@ void NoteHealth() {
       w.lamps_most = std::max(w.lamps_most, h.lamps_most);
       w.glows_most = std::max(w.glows_most, h.glows_most);
       w.emission_most = std::max(w.emission_most, h.emission_most);
-      w.floor_most = std::max(w.floor_most, h.floor_most);
     }
     if (begins) {
       ++runs;
       lines = 0;
       char line[256];
       snprintf(line, sizeof(line),
-               "Health: our light at the fit pixels %.2fx the bake, against %.2fx in the frames before: a line a "
+               "Health: our light at the sampled pixels %.2fx the bake, against %.2fx in the frames before: a line a "
                "frame from %u frames before (run %u of at most %u).",
                ratio, usual, before_count, runs, kHealthRuns);
       g_part.Log(reshade::log::level::warning, line);
@@ -112,6 +111,129 @@ bool ComputeEntry(device* dev, const ff7r::Layouts& layouts, const CommandListDa
   return BoundEntry(dev, layouts, data.compute, shader_stage::compute, b, unordered_access, handle);
 }
 
+// The game's bakes as this SampleGI has them bound, for our grid of them (bake_grid.hpp), and what of the grid this
+// frame fills: a part of it; all of it at first, at a cut and after a while without our light; and all of it afresh
+// when the game's bakes are others than those it was made from (a level streamed in or out). False, with why, when one
+// of them is not where we can bind it: the daylight then goes by the view's bake alone (gi.hlsl, Level).
+bool BakesAt(device* dev, const ff7r::Layouts& layouts, CommandListData& data, uint32_t since_cut,
+             ff7rt::bake_grid::Inputs* in, std::string* why) {
+  namespace grid = ff7rt::bake_grid;
+  const grid::Bindings& bakes = data.current.gi_bakes;
+  if (!grid::ready() || !bakes.known) {
+    *why = grid::ready() ? "SampleGI's bakes are not as we know them" : "its pass was not made";
+    return false;
+  }
+  for (uint32_t t = 0; t < grid::kTables; ++t)
+    if (!ComputeEntry(dev, layouts, data, bakes.tables[t], false, &in->tables[t])) {
+      *why = "table " + std::to_string(t) + " of SampleGI's bakes is in no bound table";
+      return false;
+    }
+  const buffer_range* ranges[2] = {};
+  const ff7r::Binding* const constants[2] = {&bakes.globals, &bakes.scene_info};
+  for (int i = 0; i < 2; ++i) {
+    uint32_t param = 0;
+    if (!layouts.LocateRootConstantBuffer(data.compute.layout, shader_stage::compute, constants[i]->reg,
+                                          constants[i]->space, &param) ||
+        param >= data.compute.buffers.size() || data.compute.buffers[param].type != descriptor_type::constant_buffer) {
+      *why = i == 0 ? "SampleGI's $Globals is no root constant buffer seen"
+                    : "SampleGI's PLESceneInfo is no root constant buffer seen";
+      return false;
+    }
+    ranges[i] = &data.compute.buffers[param].range;
+  }
+  in->globals = Address(*ranges[0]);
+  in->scene_info = Address(*ranges[1]);
+  // Which bakes there are: how many, the cubes of each and where it stands. Where the game keeps them out of our reach
+  // the cells still have their turn every kGridTurns * kGridRefresh frames.
+  uint64_t bakes_now = 0;
+  int32_t environments = 0;
+  buffer_range range = *ranges[0];
+  range.offset += grid::kEnvironmentsAt;
+  if (ReadUploaded(data, range, sizeof(environments), &environments)) {
+    const auto count =
+        static_cast<uint32_t>(std::clamp(environments, 0, static_cast<int32_t>(grid::kMostEnvironments)));
+    std::vector<uint32_t> words(size_t{count} * 4);
+    bakes_now = 0xCBF29CE484222325ull ^ count;
+    for (const uint32_t at : {grid::kCubesAt, grid::kPlacesAt}) {
+      range = *ranges[1];
+      range.offset += at;
+      if (count == 0 || !ReadUploaded(data, range, words.size() * 4, words.data())) continue;
+      for (const uint32_t word : words) bakes_now = (bakes_now ^ word) * 0x100000001B3ull;
+    }
+  }
+  struct Filled {
+    uint64_t present = 0, bakes = 0;
+    uint32_t frame = 0;
+    bool any = false;
+  };
+  static Filled last;
+  static std::mutex mutex;
+  std::lock_guard lock(mutex);
+  const uint64_t present = g_presents.load(std::memory_order_relaxed);
+  in->flags = 0;
+  if (!last.any || since_cut == 0 || present - last.present > lighting::kPresentsLately)
+    in->flags |= grid::kGridWholeGrid;
+  if (last.any && bakes_now != last.bakes) {
+    in->flags |= grid::kGridWholeGrid | grid::kGridAfresh;
+    g_bake_grid_afresh.fetch_add(1, std::memory_order_relaxed);
+  }
+  in->frame = last.frame++;
+  last.present = present;
+  last.bakes = bakes_now;
+  last.any = true;
+  g_bake_grid_fills.fetch_add(1, std::memory_order_relaxed);
+  return true;
+}
+
+// The water, drawn after our light, takes its scene from it (AtWaterDraw): in a frame without ours, none.
+void ForgetWaterInputs() {
+  std::lock_guard lock(g_water_mutex);
+  g_water_last_in = {};
+}
+
+// Daylight by the bake at each place, or as a test asks for it (g_day and beside it).
+void SetDaylight(ff7rt::gi::LevelSettings* level) {
+  const int cap = g_day_cap.load(std::memory_order_relaxed);
+  level->day_cap = cap > 0 ? static_cast<float>(cap) : bake_grid::kDayMore;
+  const int shut = g_day_shut.load(std::memory_order_relaxed);
+  level->day_shut = shut > 0 ? static_cast<float>(shut) * 1e-5f : bake_grid::kDayShut;
+  if (const int day = g_day.load(std::memory_order_relaxed); day == 0 || day == 1)
+    level->day_shut = day == 0 ? 1e9f : 1e-30f;
+  level->day_open = level->day_shut * 10;
+  const int least = g_day_least.load(std::memory_order_relaxed);
+  level->day_least = least >= 0 ? static_cast<float>(least) * 0.01f : bake_grid::kDayLess;
+}
+
+// What the artists leave of the game's ambient light on the surfaces marked for it, by SampleGI's View; 1 where it is
+// not known.
+float AmbientLeft(CommandListData& data, const buffer_range& view) {
+  float left = 1;
+  buffer_range at = view;
+  at.offset += FF7RT_VIEW_AMBIENT_MODIFIER;
+  if (!data.current.ambient_scaled || !ReadUploaded(data, at, sizeof(left), &left) || !std::isfinite(left)) return 1;
+  return std::clamp(left, 0.0f, 1.0f);
+}
+
+// Whether a load has led to another place: `pause` seconds without a block of ours, and the camera far from where it
+// stood. (In a menu it stays, and a cut within a scene leaves out no frame.) The title's scene stands at its level's
+// origin, lit by 1,000 lux: until 2026-12-24 its sky and its cells' light went over into the game that was loaded.
+bool LoadedElsewhere(const float camera[3], double pause) {
+  constexpr double kPause = 1;  // s
+  constexpr float kFar = 2000;  // cm
+  static std::atomic<float> stood[3];
+  float way = 0;
+  for (int a = 0; a < 3; ++a) {
+    const float d = camera[a] - stood[a].exchange(camera[a], std::memory_order_relaxed);
+    way += d * d;
+  }
+  if (pause <= kPause || way <= kFar * kFar) return false;
+  char line[160];
+  snprintf(line, sizeof(line), "Another place after %.1f s, %.0f m from the last: its light is learned anew.", pause,
+           std::sqrt(way) / 100);
+  g_part.Log(reshade::log::level::info, line);
+  return true;
+}
+
 // Whether this view frame's camera is not the last one's moved on: further than anything travels in a frame, turned
 // further than a hand turns it, moved and turned at once, or with another field of view. A cut by the picture alone:
 // the game's own flag does not tell of every one (session 109: none at the load into the world). A fast flick of the
@@ -131,6 +253,8 @@ bool CameraJumped(const CommandListData& data) {
   for (int a = 0; a < 3; ++a) {
     now.position[a] = data.view_camera[a];
     now.forward[a] = m[a * 4 + 3];
+    g_view_camera[a].store(now.position[a], std::memory_order_relaxed);
+    g_view_camera[a + 3].store(now.forward[a], std::memory_order_relaxed);
   }
   now.scale = std::sqrt(m[0] * m[0] + m[4] * m[4] + m[8] * m[8]);
   Camera before;
@@ -154,18 +278,24 @@ bool CameraJumped(const CommandListData& data) {
   return distance > 250.0f || cosine < kCos45 || (distance > 100.0f && cosine < kCos15) || zoom > 1.12f || zoom < 0.89f;
 }
 
+}  // namespace
+
 // The frames since the last camera cut, 0 in a cut's first frame (g_since_cut, addon_state.hpp): counted once a view
-// frame at SampleGI's dispatch. A cut's first frame is one the View's View_CameraCut calls so (where the pipeline's
-// reflection has it: gi_view_cut), one whose camera jumped (CameraJumped), or one on demand (tests). The game's reset
-// of its DLSS, which is Ray Reconstruction's, is known only after the frame (NPC Motion's FF7NM_InCameraCut): a frame
-// that follows one unseen here counts as a cut's second. 255 while the View cannot be read.
+// frame, by the first that asks: a light pass of ours (PrepareLightPass) or SampleGI's dispatch. A cut's first frame is
+// one the View's View_CameraCut calls so (where the pipeline's reflection has it: view_cut), one whose camera jumped
+// (CameraJumped), or one on demand (tests). The game's reset of its DLSS, which is Ray Reconstruction's, is known only
+// after the frame (NPC Motion's FF7NM_InCameraCut): a frame that follows one unseen here counts as a cut's second. 255
+// while the View cannot be read.
 uint32_t FramesSinceCut(CommandListData& data, const buffer_range& view) {
   const uint32_t frame = data.view_frame;
   if (frame == 0xFFFFFFFFu) return 255;
-  if (g_cut_frame.exchange(frame, std::memory_order_relaxed) == frame)
-    return g_since_cut.load(std::memory_order_relaxed);  // (the frame's second view)
+  // The count is there once the frame is (command lists of one frame are recorded on several threads).
+  if (g_cut_frame.load(std::memory_order_acquire) == frame) return g_since_cut.load(std::memory_order_relaxed);
+  static std::mutex mutex;
+  std::lock_guard lock(mutex);
+  if (g_cut_frame.load(std::memory_order_relaxed) == frame) return g_since_cut.load(std::memory_order_relaxed);
   bool cut = g_test_cut_ambient.exchange(false, std::memory_order_relaxed);
-  if (data.current.gi_view_cut) {
+  if (data.current.view_cut) {
     uint8_t bytes[FF7RT_VIEW_CAMERA_CUT + 4];
     float flag = 0;
     if (ReadUploaded(data, view, sizeof(bytes), bytes)) memcpy(&flag, bytes + FF7RT_VIEW_CAMERA_CUT, 4);
@@ -183,12 +313,17 @@ uint32_t FramesSinceCut(CommandListData& data, const buffer_range& view) {
     auto& reset = ff7r::links::InCameraCut();
     if (reset.Find() == ff7r::links::Found::kYes && reset.fn()) {
       since = 1;
+      cut = true;
       ++g_late_cut_frames;
     }
   }
   g_since_cut.store(since, std::memory_order_relaxed);
+  g_new_shot.store(cut, std::memory_order_relaxed);
+  g_cut_frame.store(frame, std::memory_order_release);
   return since;
 }
+
+namespace {
 
 // Stage 5 (docs/plan.md, "Step 1 in game", "Step 2"): at SampleGI's dispatch, while our ambient light is on, the
 // game's dispatch, then ours writing EnvironmentIrradianceB through the game's own UAV descriptor of it (still in
@@ -385,13 +520,14 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
       } else {
         std::lock_guard lock(g_sun_light_mutex);
         const uint64_t now_present = g_presents.load(std::memory_order_relaxed);
-        if (g_sun_light.seen && now_present - g_sun_light.last_present <= 4) sun = g_sun_light;
+        if (g_sun_light.seen && now_present - g_sun_light.last_present <= lighting::kPresentsLately) sun = g_sun_light;
       }
       if (data.view_key == 0 || !(data.view_pre_exposure > 0)) why = "SampleGI's View could not be read";
     }
   }
   if (!why.empty()) {
     g_direct_view.store({});
+    ForgetWaterInputs();
     NoteGiSkip(why);
     return false;
   }
@@ -409,12 +545,15 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
   steps.Done(kGiScene);
   if (ours) {
     JudgeFit(list, data, depth, view, scene);  // where our scene does not fit the view, the game's light stays
+    MarkBodies(list, data, depth, gbuffer_b, view);
     steps.Done(kGiFit);
     ff7rt::gi::LightInputs in;
     in.fit = ff7rt::scene_fit::Address();
     in.depth = depth;
     in.gbuffer_a = gbuffer_a;
     in.gbuffer_b = gbuffer_b;
+    if (data.current.gi_gbuffer_d.reg != 0xFF)
+      ComputeEntry(dev, *layouts, data, data.current.gi_gbuffer_d, false, &in.gbuffer_d);
     in.b = b;
     in.view = view;
     in.tlas = scene.tlas;
@@ -434,6 +573,7 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
     in.rays = 1;
     in.frame = data.view_frame & 0xFFFFu;
     in.pre_exposure = data.view_pre_exposure;
+    g_view_exposure.store(data.view_pre_exposure, std::memory_order_relaxed);
     // Diagnostic control. Leave the primary light and its own shadows alone.
     if ((g_bake_test.load(std::memory_order_relaxed) & 256u) == 0)
       memcpy(in.sun_color, sun.color, sizeof(in.sun_color));
@@ -446,20 +586,58 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
     QueryPerformanceCounter(&now);
     QueryPerformanceFrequency(&frequency);
     const int64_t before = last_block.exchange(now.QuadPart);
-    in.dt = before == 0
-                ? 1.0f / 60
-                : static_cast<float>(std::clamp(
-                      static_cast<double>(now.QuadPart - before) / static_cast<double>(frequency.QuadPart), 0.0, 0.25));
+    const double since =
+        before == 0 ? 1.0 / 60 : static_cast<double>(now.QuadPart - before) / static_cast<double>(frequency.QuadPart);
+    const bool loaded = LoadedElsewhere(data.view_camera, since);
+    in.dt = static_cast<float>(std::clamp(since, 0.0, 0.25));
     // Our block in its parts, each timed (the manager's pass timing began as kGiSky in AtGiPass).
     Mark(list, Marker::kAmbientPass);
     ff7rt::gi::LevelSettings level;
     level.room_bake = !g_diagnostics;
-    ff7rt::gi::RecordSky(list, in, level);
+    level.forget = loaded;
+    // What of the sun the artists leave on their cast, and what within the region where the camera stands (none in the
+    // Mythril Mine).
+    const bool scaled = g_sun_scaled.load(std::memory_order_relaxed);
+    const float sun_within = scaled ? sun.scale.Mean() : 1.0f;
+    level.sun_taken = scaled ? 1 - std::max(sun.scale.marked, 0.0f) : 0.0f;
+    level.sun_region = 1 - sun_within;
+    const int fill = g_fill.load(std::memory_order_relaxed);
+    level.fill = fill >= 0 ? static_cast<float>(fill) * 0.01f : g_diagnostics ? 0.0f : bake_grid::kFill;
+    level.fill_dim = AmbientLeft(data, view_range);
+    ff7rt::bake_grid::Inputs bakes;
+    std::string no_bakes;
+    const bool by_place = level.room_bake && BakesAt(dev, *layouts, data, since_cut, &bakes, &no_bakes);
+    if (by_place) {
+      SetDaylight(&level);
+    } else {
+      std::lock_guard lock(g_gi_mutex);
+      g_bake_grid_why = no_bakes;
+    }
+    // Another rule for the daylight is another light for the probes, whose memory is long, and for the bounce cache,
+    // whose cells keep how much of theirs is the day's.
+    const uint64_t rule =
+        !by_place ? 1
+                  : (uint64_t{std::bit_cast<uint32_t>(level.day_cap)} << 32 | std::bit_cast<uint32_t>(level.day_shut)) +
+                        static_cast<uint64_t>(g_day.load(std::memory_order_relaxed) + 1) +
+                        (uint64_t{std::bit_cast<uint32_t>(level.day_least)} << 16);
+    static std::atomic<uint64_t> rule_before{0};
+    static std::atomic<bool> cache_stale{false};
+    if (rule_before.exchange(rule, std::memory_order_relaxed) != rule || loaded) {
+      ff7rt::probes::LightChanged();
+      cache_stale.store(true, std::memory_order_relaxed);
+    }
+    static std::atomic<uint32_t> changes_before{0};
+    if (changes_before.exchange(scene.changes, std::memory_order_relaxed) != scene.changes) ff7rt::probes::SceneGrew();
+    ff7rt::gi::RecordSky(list, in, level, by_place ? &bakes : nullptr);
     g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kGiRays);
     ff7rt::probes::RecordBegin(list);
     ff7rt::probes::Settings settings = g_probe_settings;
-    settings.bake_guided = !g_diagnostics;
-    settings.bake_test = g_bake_test.load(std::memory_order_relaxed);
+    const uint32_t tests = g_bake_test.load(std::memory_order_relaxed);
+    settings.bounced_level = g_bounced_light.load(std::memory_order_relaxed);
+    settings.sun_within = sun_within;
+    settings.hair_lets = g_hair_lets.load(std::memory_order_relaxed);
+    settings.capture_tests = tests & 63u;
+    settings.day_part = static_cast<uint32_t>(std::max(g_day.load(std::memory_order_relaxed) - 1, 0));
     const auto profile = Profile();
     const bool gi_quality = !profile.Path() && profile.UsesQuality(lighting::kGi);
     D3D12_GPU_VIRTUAL_ADDRESS lamps = 0, lamp_remap = 0;
@@ -508,7 +686,7 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
     const uint32_t prev = last_update.exchange(data.view_frame, std::memory_order_relaxed);
     if (data.view_frame - prev > 1u || since_cut == 0) probe_updates.store(0, std::memory_order_relaxed);
     const uint32_t pu = probe_updates.fetch_add(1, std::memory_order_relaxed);
-    const bool reduce = PathTracedActive() || (settings.bake_guided && !gi_quality && !(settings.bake_test & 2048u));
+    const bool reduce = PathTracedActive() || (!g_diagnostics && !gi_quality && !(tests & 2048u));
     if (reduce && bounce && pu >= 16u) {
       for (uint32_t c = 0; c < ff7rt::probes::kCascades; ++c) settings.periods[c] *= 2u;
     }
@@ -517,7 +695,7 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
     ff7rt::probes::RecordBlend(list, in);
     if (bounce) {
       g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kGiCache);
-      ff7rt::probes::RecordBounceCache(list, in);
+      ff7rt::probes::RecordBounceCache(list, in, cache_stale.exchange(false, std::memory_order_relaxed));
     }
     NoteHealth();
     g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kGiSample);
@@ -539,8 +717,8 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
     // Both RT switches on. Use a single sample for diffuse and broad specular lobes
     // on the same surface. Keep the independent passes available for either switch
     // alone, for the reference captures and if the joint queues cannot be allocated.
-    const bool joint = engine == AmbientEngine::kHybridRr && settings.bake_guided && reflection &&
-                       !(settings.bake_test & (512u | 1024u | 4096u));
+    const bool joint =
+        engine == AmbientEngine::kHybridRr && !g_diagnostics && reflection && !(tests & (512u | 1024u | 4096u));
     if ((engine == AmbientEngine::kPathIndirect || joint) && reflection != nullptr) {
       using ff7rt::probes::IndirectMode;
       const auto mode = !joint                                        ? IndirectMode::kPath
@@ -549,9 +727,8 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
       Mark(list, Marker::kPathIndirectPass);
       ff7rt::gi::LightInputs pixel_in = in;
       pixel_in.frame = data.view_frame & 0xFFFFu;
-      const bool with_floor = g_rr_floor.load(std::memory_order_relaxed);
       const bool recorded = ff7rt::probes::RecordPathIndirect(
-          list, pixel_in, rr_hits, reflection->GetGPUVirtualAddress(), with_floor,
+          list, pixel_in, rr_hits, reflection->GetGPUVirtualAddress(),
           (g_rr_contact.load(std::memory_order_relaxed) & 1u) != 0,
           g_emissive_reflections.load(std::memory_order_relaxed), g_emissive_k.load(std::memory_order_relaxed), true,
           joint ? (gi_quality ? kQualityHigh : kQualityMedium) : quality, g_pt_debug.load(std::memory_order_relaxed),
@@ -562,33 +739,24 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
       }
       // R4: what its glow samples met, for the walk's learned visibility (UpdateLamps reads it frames on).
       if (recorded && glow.count != 0)
-        ff7rt::glow::RecordSeen(list, ff7rt::probes::FloorBuffer(), ff7rt::probes::GlowSeenAt(), data.view_frame,
+        ff7rt::glow::RecordSeen(list, ff7rt::probes::ListBuffer(), ff7rt::probes::GlowSeenAt(), data.view_frame,
                                 glow.generation);
-      if (recorded && with_floor) {
-        g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kGiFloor);
-        ff7rt::probes::RecordFloor(list, pixel_in, false);
-      }
       data.reflections_skip_rays = diffuse = recorded;
     }
     if (!diffuse && (engine == AmbientEngine::kPathIndirect || engine == AmbientEngine::kHybridRr)) {
       ff7rt::gi::LightInputs pixel_in = in;
       pixel_in.frame = data.view_frame & 0xFFFFu;
       const bool characters = g_rr_character_on.load(std::memory_order_relaxed);
-      const bool with_floor = g_rr_floor.load(std::memory_order_relaxed);
       const uint32_t base_char_rays = g_rr_far_on.load(std::memory_order_relaxed) ? g_rr_character_rays : 4u;
       const uint32_t character_rays = gi_quality ? 4u : std::min(base_char_rays, 2u);
-      const bool share = settings.bake_guided && reflection && !(settings.bake_test & (512u | 1024u));
+      const bool share = !g_diagnostics && reflection && !(tests & (512u | 1024u));
       diffuse = ff7rt::probes::RecordPixelLight(
           list, pixel_in, gi_quality ? 2u : 1u, rr_hits, 0, characters && character_rays > 1 ? character_rays : 0,
-          characters ? g_rr_character_reach : 0, with_floor, DetailBits(characters), before_extra, &between,
+          characters ? g_rr_character_reach : 0, DetailBits(characters), before_extra, &between,
           g_rr_character_hits.load(std::memory_order_relaxed), g_props_as_environment.load(std::memory_order_relaxed),
-          g_rr_diag_pass.load(std::memory_order_relaxed), settings.bake_guided && bounce && !(settings.bake_test & 64u),
+          g_rr_diag_pass.load(std::memory_order_relaxed), !g_diagnostics && bounce && !(tests & 64u),
           share ? reflection->GetGPUVirtualAddress() : 0, since_cut);
       shared_depth = share && diffuse;
-      if (with_floor) {
-        g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kGiFloor);
-        ff7rt::probes::RecordFloor(list, pixel_in, false);
-      }
     } else if (engine == AmbientEngine::kProbesOnly) {
       ff7rt::probes::RecordSample(list, in);
       diffuse = true;
@@ -613,10 +781,8 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
       reflect.fresh = last_frame.exchange(data.view_frame) + 1 != data.view_frame;
       if (last_path.exchange(path) != path) reflect.fresh = true;
       // And at a camera cut, for the hold on path tracing's glossy parts (ReflectHold): the means it keeps are the
-      // last shot's. A cut's first frame, or its second where the first went unseen (FramesSinceCut).
-      static std::atomic<uint32_t> last_since_cut{255};
-      const uint32_t cut_before = last_since_cut.exchange(since_cut);
-      if (since_cut == 0 || (since_cut == 1 && cut_before > 1)) reflect.fresh = true;
+      // last shot's.
+      if (g_new_shot.load(std::memory_order_relaxed)) reflect.fresh = true;
       data.reflections_pending = true;
       data.reflections_in = in;
       data.reflections_settings = reflect;
@@ -634,6 +800,7 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
       data.direct_remap = lamp_remap;
       data.direct_prev_lamps = prev_lamp_count;
       data.direct_frame = data.view_frame;
+      data.direct_cut = g_new_shot.load(std::memory_order_relaxed);
     }
     ff7rt::probes::RecordEnd(list);
     ff7rt::gi::RecordEnd(list, in);
@@ -647,6 +814,7 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
   if (ours) ++g_gi_passes;
   else {
     g_direct_view.store({});
+    ForgetWaterInputs();
     NoteGiSkip(why);  // the game's dispatch issued, ours not
   }
   return true;
@@ -655,8 +823,10 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
 // Stage 7 item 3 (PathTraced): runs DirectLightPT + DirectLightFinish at the composite's dispatch, writing our
 // ReSTIR DI lamps + soft-disc sun additively into OutTextureColor UAV (where Fit == 0) before the composite runs.
 void AtCompositeDirect(command_list* cmd_list, CommandListData& data) {
-  const bool trace_direct = data.direct_pending;
+  const bool trace_direct = data.direct_pending, judged_first = data.direct_judged;
   data.direct_pending = data.material_pending = false;
+  data.direct_view_asked = data.direct_judge_asked = data.direct_judged =
+      false;  // (another view in this list asks again)
   const Timer timer(kCbLight, kLightComposite);
   device* dev = cmd_list->get_device();
   const auto* layouts = ff7r::Layouts::Of(dev);
@@ -705,11 +875,13 @@ void AtCompositeDirect(command_list* cmd_list, CommandListData& data) {
   din.masks = data.direct_in.masks;
   memcpy(din.alpha_limits, data.direct_in.alpha_limits, sizeof(din.alpha_limits));
   din.fit = data.direct_in.fit;
+  din.first_mover = data.direct_in.environment_instances;
   din.lamps = ff7rt::probes::LastLamps(&din.lamp_count);
   din.lamp_remap = data.direct_remap;
   din.prev_lamp_count = data.direct_prev_lamps;
   din.has_sun = data.direct_has_sun;
   if (din.has_sun) memcpy(din.sun_rows, data.direct_sun_rows, sizeof(din.sun_rows));
+  din.sun_scaled = data.direct_sun_scaled && g_sun_scaled.load(std::memory_order_relaxed);
   din.width = data.direct_in.width;
   din.height = data.direct_in.height;
   din.frame = data.direct_frame;
@@ -717,17 +889,33 @@ void AtCompositeDirect(command_list* cmd_list, CommandListData& data) {
   din.normal_bias = g_normal_bias;
   din.normal_scale = g_normal_scale;
   din.light_bias = g_light_bias;
-  din.hair_bias = g_hair_bias;
+  din.hair_bias = g_hair_bias.load(std::memory_order_relaxed);
+  din.hair_lets = g_hair_lets.load(std::memory_order_relaxed);
+  din.pairs = PairsOr(2);
   din.lamp_clearance = g_local_unshadowed_clearance;
   din.soft_lamp = true;
   din.soft_sun = RrForm(kRrSun);
   din.no_ssao = true;  // PathTraced traces exact ray visibility for lamps & sun; material AO (GBufferC.a) is kept
   din.no_glossy_ris = ActiveQuality() <= kQualityMedium;
-  din.check_prev_fit = true;  // sync with AtLightingDraw's prev-frame predicate (no 1-frame blackout or 2x flash)
-  din.cut = trace_direct && g_test_cut.exchange(false, std::memory_order_relaxed);
-  din.test_bits = g_pt_debug.load(std::memory_order_relaxed) & 128u;
+  // The game's lights went by this frame's verdict, or by the one before it where that came too late for them.
+  din.check_prev_fit = !judged_first;
+  din.cut = trace_direct && (g_test_cut.exchange(false, std::memory_order_relaxed) || data.direct_cut);
+  din.fills_cast = !g_diagnostics;
+  const uint32_t blockers = g_show_blockers.load(std::memory_order_relaxed);
+  static constexpr uint32_t kBlockerBits[] = {0, 64, 32, 96};
+  const uint32_t tests = g_pt_debug.load(std::memory_order_relaxed);
+  din.test_bits = (tests & 128u) | (((tests >> 24) & 15u) > 1 ? 1u : 0u) | kBlockerBits[std::min(blockers, 3u)];
   static std::atomic<uint32_t> last_direct_frame{0xFFFFFFFFu};
   din.fresh = trace_direct && last_direct_frame.exchange(data.direct_frame) + 1 != data.direct_frame;
+  // The last frame's lamps, by which its samples were drawn: this pass's own, where the remap counts as many.
+  static std::atomic<D3D12_GPU_VIRTUAL_ADDRESS> last_lamps{0};
+  static std::atomic<uint32_t> last_lamp_count{0};
+  if (trace_direct) {
+    const D3D12_GPU_VIRTUAL_ADDRESS then = last_lamps.exchange(din.lamps, std::memory_order_relaxed);
+    const uint32_t then_count = last_lamp_count.exchange(din.lamp_count, std::memory_order_relaxed);
+    if (then_count != din.prev_lamp_count) din.fresh = true;  // (the remap is of other lamps than the samples')
+    if (!din.fresh) din.lamps_then = then;
+  }
   const auto arm_next_view = [&] {
     if (data.direct_sized && din.tlas && din.fit && din.view && din.width <= UINT16_MAX && din.height <= UINT16_MAX)
       g_direct_view.store({static_cast<uint32_t>(g_presents.load()), static_cast<uint16_t>(din.width),
@@ -885,7 +1073,7 @@ void AtComposite(command_list* cmd_list, CommandListData& data) {
     const bool high = profile.UsesQuality(lighting::kReflections);
     const uint32_t rr_hits = high ? 2u : g_rr_hits.load(std::memory_order_relaxed);
     settings = ff7rt::reflections::RrForm(settings);
-    settings.guided = !g_diagnostics;
+    settings.shared_sample = !g_diagnostics;
     settings.compact = (g_bake_test.load(std::memory_order_relaxed) & 512u) == 0;
     settings.smooth_one_hit = rr_hits <= 1;
     settings.rough_one_hit = settings.rougher_one_hit =

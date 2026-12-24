@@ -242,6 +242,13 @@ void TestCut() {
                      "to restart Ray Reconstruction's).");
 }
 
+// The game's camera cuts as NPC Motion counts them (a film's times and its cuts=N), empty without it.
+std::function<uint64_t()> CaptureCuts() {
+  auto& cuts = ff7r::links::CameraCuts();
+  if (cuts.Find() != ff7r::links::Found::kYes) return {};
+  return [fn = cuts.fn] { return static_cast<uint64_t>(fn()); };
+}
+
 bool CaptureGetToggle(const std::string& name, int* out) {
   const auto p = g_requested.load();
   if (name == "lighting" || name == "enabled") {
@@ -258,6 +265,14 @@ bool CaptureGetToggle(const std::string& name, int* out) {
     *out = g_face_shadows.load(std::memory_order_relaxed) ? 1 : 0;
   } else if (name == "local_unsh") {
     *out = g_local_unshadowed.load(std::memory_order_relaxed) ? 1 : 0;
+  } else if (name == "hair_lets") {
+    *out = static_cast<int>(g_hair_lets.load(std::memory_order_relaxed) * 100.0f + 0.5f);
+  } else if (name == "hair_start") {
+    *out = static_cast<int>(g_hair_bias.load(std::memory_order_relaxed) * 100.0f + 0.5f);
+  } else if (name == "hair_pairs") {
+    *out = g_hair_pairs.load(std::memory_order_relaxed);
+  } else if (name == "sun_scaled") {
+    *out = g_sun_scaled.load(std::memory_order_relaxed) ? 1 : 0;
   } else if (name == "local_soft") {
     *out = g_local_soft_override.load(std::memory_order_relaxed);
   } else if (name == "ao") {
@@ -266,6 +281,18 @@ bool CaptureGetToggle(const std::string& name, int* out) {
     *out = static_cast<int>(g_ao_radius.load(std::memory_order_relaxed) + 0.5f);
   } else if (name == "ao_percent") {
     *out = static_cast<int>(g_ao_strength.load(std::memory_order_relaxed) * 100.0f + 0.5f);
+  } else if (name == "bounced") {
+    *out = static_cast<int>(g_bounced_light.load(std::memory_order_relaxed) * 100.0f + 0.5f);
+  } else if (name == "day") {
+    *out = g_day.load(std::memory_order_relaxed);
+  } else if (name == "day_cap") {
+    *out = g_day_cap.load(std::memory_order_relaxed);
+  } else if (name == "day_shut") {
+    *out = g_day_shut.load(std::memory_order_relaxed);
+  } else if (name == "day_least") {
+    *out = g_day_least.load(std::memory_order_relaxed);
+  } else if (name == "fill") {
+    *out = g_fill.load(std::memory_order_relaxed);
   } else if (name == "gi") {
     *out = p.Checked(lighting::kGi) ? 1 : 0;
   } else if (name == "reflections") {
@@ -274,8 +301,6 @@ bool CaptureGetToggle(const std::string& name, int* out) {
     *out = g_rr_form.load(std::memory_order_relaxed) ? 1 : 0;
   } else if (name == "rr_character") {
     *out = g_rr_character_on.load(std::memory_order_relaxed) ? 1 : 0;
-  } else if (name == "rr_floor") {
-    *out = g_rr_floor.load(std::memory_order_relaxed) ? 1 : 0;
   } else if (name == "contact") {
     *out = static_cast<int>(g_rr_contact.load(std::memory_order_relaxed));
   } else if (name == "detail") {
@@ -340,6 +365,10 @@ bool CaptureGetToggle(const std::string& name, int* out) {
     *out = g_path_indirect.load(std::memory_order_relaxed) ? 1 : 0;
   } else if (name == "pt_debug") {
     *out = static_cast<int>(g_pt_debug.load(std::memory_order_relaxed));
+  } else if (name == "blockers") {
+    *out = static_cast<int>(g_show_blockers.load(std::memory_order_relaxed));
+  } else if (name == "skin_rays") {
+    *out = ff7rt::probes::SubsurfaceRaysSet();
   } else if (name == "sss_guide") {
     *out = g_sss_guide.load(std::memory_order_relaxed) ? 1 : 0;
   } else if (name == "cut") {
@@ -367,6 +396,14 @@ bool CaptureSetToggle(const std::string& name, int value) {
     g_manager.SetNonCasterSkinnedCast(value != 0);
   } else if (name == "local_unsh") {
     g_local_unshadowed = value != 0;
+  } else if (name == "hair_lets") {
+    g_hair_lets = std::clamp(value, 0, 100) * 0.01f;
+  } else if (name == "hair_start") {
+    g_hair_bias = std::clamp(value * 0.01f, 0.0f, ff7rt::kHairMost);
+  } else if (name == "hair_pairs") {
+    g_hair_pairs = std::clamp(value, -1, 2);
+  } else if (name == "sun_scaled") {
+    g_sun_scaled = value != 0;
   } else if (name == "local_soft") {
     g_local_soft_override = std::clamp(value, -1, 1);
   } else if (name == "ao") {
@@ -375,6 +412,18 @@ bool CaptureSetToggle(const std::string& name, int value) {
     g_ao_radius = static_cast<float>(std::clamp(value, 10, 5000));
   } else if (name == "ao_percent") {
     g_ao_strength = std::clamp(value, 0, 100) * 0.01f;
+  } else if (name == "bounced") {
+    g_bounced_light = std::clamp(value * 0.01f, kLeastBounced, kMostBounced);
+  } else if (name == "day") {
+    g_day = std::clamp(value, -1, 3);
+  } else if (name == "day_cap") {
+    g_day_cap = std::clamp(value, 0, 100000);
+  } else if (name == "day_shut") {
+    g_day_shut = std::clamp(value, 0, 10000);
+  } else if (name == "day_least") {
+    g_day_least = std::clamp(value, -1, 400);
+  } else if (name == "fill") {
+    g_fill = std::clamp(value, -1, 100);
   } else if (name == "gi") {
     p.Check(lighting::kGi, value != 0);
   } else if (name == "reflections") {
@@ -383,8 +432,6 @@ bool CaptureSetToggle(const std::string& name, int value) {
     g_rr_form = value != 0;
   } else if (name == "rr_character") {
     g_rr_character_on = value != 0;
-  } else if (name == "rr_floor") {
-    g_rr_floor = value != 0;
   } else if (name == "contact") {
     g_rr_contact = static_cast<uint32_t>(value) & 3u;
   } else if (name == "detail") {
@@ -416,7 +463,11 @@ bool CaptureSetToggle(const std::string& name, int value) {
   } else if (name == "path_indirect") {
     g_path_indirect = value != 0;
   } else if (name == "pt_debug") {
-    g_pt_debug = static_cast<uint32_t>(std::clamp(value, 0, 16777215));
+    g_pt_debug = static_cast<uint32_t>(std::clamp(value, 0, 268435455));
+  } else if (name == "blockers") {
+    g_show_blockers = static_cast<uint32_t>(std::clamp(value, 0, 3));
+  } else if (name == "skin_rays") {
+    ff7rt::probes::SetSubsurfaceRays(value);
   } else if (name == "sss_guide") {
     g_sss_guide = value != 0;
   } else if (name == "cut") {
@@ -607,7 +658,9 @@ void StartOurs(ID3D12Device* native, std::string& text) {
     std::string gi_error;
     if (ff7rt::gi::Initialize(native, &gi_error)) {
       g_gi_ready = true;
-      // A guided start measures the room at hand. Another chapter's sky can be thousands
+      if (std::string grid_error; !ff7rt::bake_grid::Initialize(native, &grid_error))
+        text += "; the daylight by the view's bake alone: " + grid_error;
+      // The player's start measures the room at hand. Another chapter's sky can be thousands
       // of times brighter. Keep the legacy seed for the diagnostic comparisons only.
       if (g_diagnostics && ReadLastSky(g_saved_sky)) {
         ff7rt::gi::SeedSky(g_saved_sky);
@@ -728,6 +781,7 @@ void OnDestroyDevice(device* dev) {
   ff7rt::survey::Shutdown();
   g_gi_ready = false;
   ff7rt::gi::Shutdown();
+  ff7rt::bake_grid::Shutdown();
   g_reflections_ready = false;  // before the probes: their passes are on the probes' root signature
   g_reflections_failed = false;
   ff7rt::reflections::Shutdown();
@@ -962,10 +1016,6 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
   ff7rt::reflections::Tick();
   ff7rt::water::Tick();
   ff7rt::probes::Tick();
-  {
-    std::lock_guard lock(g_local_pick_mutex);  // Tier 2's next frame: its nearest lamps from this one's
-    g_local_pick.EndFrame(g_local_unshadowed_max_count, g_local_unshadowed_max_screens);
-  }
   // The keys first: the manager plans the next frame's work at the present.
   ToggleKeyAtPresent();
   static bool sun_key_down = false, local_key_down = false, ao_key_down = false, gi_key_down = false;
@@ -1037,12 +1087,6 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
                                               ? "The RR form's ambient light on the characters: their open directions."
                                               : "The RR form's ambient light on the characters: build 40's four rays.");
   }
-  static bool rr_floor_key_down = false;
-  if ((g_rr_effects & kRrAmbient) != 0 && KeyPressed(g_rr_floor_key, rr_floor_key_down)) {
-    g_rr_floor = !g_rr_floor;
-    g_part.Log(reshade::log::level::info, g_rr_floor ? "The RR form's ambient light: the bake's level, our shape."
-                                                     : "The RR form's ambient light: our rays' level alone.");
-  }
   static bool rr_detail_key_down = false;
   static bool rr_detail_view_key_down = false;
   if ((g_rr_effects & kRrAmbient) != 0 && KeyPressed(g_rr_detail_view_key, rr_detail_view_key_down)) {
@@ -1073,6 +1117,7 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
       ff7rt::frame_capture::Callbacks cb;
       cb.get_toggle = CaptureGetToggle;
       cb.set_toggle = CaptureSetToggle;
+      cb.camera_cuts = CaptureCuts();
       cb.log = [](bool is_error, const std::string& msg) {
         g_part.Log(is_error ? reshade::log::level::warning : reshade::log::level::info, msg);
       };
@@ -1442,7 +1487,8 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
                !g_screen_ready ? "not available"
                : LocalOn()     ? "ours"
                                : "the game's",
-               g_local_unshadowed ? "on" : "off", static_cast<unsigned long long>(lshad - last_local_shad),
+               g_local_unshadowed || BouncedOn() ? "on" : "off",
+               static_cast<unsigned long long>(lshad - last_local_shad),
                static_cast<unsigned long long>(lpass - last_local_passes),
                static_cast<unsigned long long>(lunsh - last_local_unsh),
                static_cast<unsigned long long>(lskip - last_local_skip),
@@ -1587,10 +1633,11 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
       float sky[3] = {};
       uint32_t sky_updates = 0;
       bool room = false;
-      float guidance[3] = {};
-      if (g_gi_ready && ff7rt::gi::ReadSky(sky, &sky_updates, &room, guidance)) {
+      float guidance[4] = {}, ahead[ff7rt::bake_grid::kGridAhead] = {};
+      if (g_gi_ready && ff7rt::gi::ReadSky(sky, &sky_updates, &room, guidance, ahead)) {
         if (room)
-          snprintf(line, sizeof(line), " Room bake %.3g %.3g %.3g nits (waiting for open sky)", sky[0], sky[1], sky[2]);
+          snprintf(line, sizeof(line), " The sky %.3g %.3g %.3g nits (none seen yet: by the sun, or by the room)",
+                   sky[0], sky[1], sky[2]);
         else
           snprintf(line, sizeof(line), " The sky %.0f %.0f %.0f nits, updated %u times", sky[0], sky[1], sky[2],
                    sky_updates);
@@ -1602,9 +1649,38 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
         }
         gi_line += ".";
         if (guidance[0] > 0) {
-          snprintf(line, sizeof(line), " Local bake P80 %.4g nits, secondary sun x%.5g, sky x%.5g.", guidance[0],
-                   guidance[1], guidance[2]);
+          snprintf(line, sizeof(line), " Local bake P80 %.4g nits, secondary sun x%.5g, sky x%.5g; pre-exposure %.3g.",
+                   guidance[0], guidance[1], guidance[2], g_view_exposure.load(std::memory_order_relaxed));
           gi_line += line;
+          float eye[6];
+          for (int i = 0; i < 6; ++i) eye[i] = g_view_camera[i].load(std::memory_order_relaxed);
+          constexpr float kDegrees = 57.29578f;
+          snprintf(line, sizeof(line), " Camera at %.0f %.0f %.0f, heading %.1f, pitch %.1f.", eye[0], eye[1], eye[2],
+                   std::atan2(eye[4], eye[3]) * kDegrees, std::atan2(eye[5], std::hypot(eye[3], eye[4])) * kDegrees);
+          gi_line += line;
+          if (guidance[3] > 0) {
+            snprintf(line, sizeof(line), " In the open %.4g nits.", guidance[3]);
+            gi_line += line;
+          }
+          const uint32_t fills = g_bake_grid_fills.exchange(0, std::memory_order_relaxed);
+          const uint32_t afresh = g_bake_grid_afresh.exchange(0, std::memory_order_relaxed);
+          if (fills > 0) {
+            snprintf(line, sizeof(line), " The day by the bake at each place (%u frames, made afresh %u times).", fills,
+                     afresh);
+            gi_line += line;
+            gi_line += " The bake from ahead, 0 to 64 m on:";
+            for (const float nits : ahead) {
+              if (nits < 0) snprintf(line, sizeof(line), " none");
+              else snprintf(line, sizeof(line), " %.3g", nits);
+              gi_line += line;
+            }
+            gi_line += " nits.";
+          } else {
+            std::lock_guard lock(g_gi_mutex);
+            gi_line += " The day by the view's bake alone";
+            if (!g_bake_grid_why.empty()) gi_line += ": " + g_bake_grid_why;
+            gi_line += ".";
+          }
         }
       }
       sky_range = SkyRange{};
@@ -1615,10 +1691,11 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
         sun = g_sun_light;
       }
       const uint64_t now_present = g_presents.load(std::memory_order_relaxed);
-      if (NeedsProbes() && sun.seen && now_present - sun.last_present <= 4) {
+      if (NeedsProbes() && sun.seen && now_present - sun.last_present <= lighting::kPresentsLately) {
         snprintf(line, sizeof(line), " The sun %.0f %.0f %.0f lux, toward %.3f %.3f %.3f.", sun.color[0], sun.color[1],
                  sun.color[2], sun.to_sun[0], sun.to_sun[1], sun.to_sun[2]);
         gi_line += line;
+        gi_line += " " + SunScaleLine(sun.scale);
       } else if (NeedsProbes()) {
         gi_line += " No active sun in this view.";
       }
@@ -1633,21 +1710,26 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
       static uint64_t last_dir_p = 0, last_dir_s = 0, last_sk_ll = 0, last_sk_lp = 0, last_sk_sl = 0;
       const uint64_t dp = g_direct_passes.load(), ds = g_direct_skipped.load(), sll = g_skipped_local_lights.load(),
                      slp = g_skipped_local_projections.load(), ssl = g_skipped_sun_lights.load();
-      std::string dir_why;
+      static uint64_t last_late = 0;
+      const uint64_t late = g_direct_judged_late.load();
+      std::string dir_why, late_why;
       {
         std::lock_guard lock(g_direct_mutex);
         dir_why = g_direct_skip_why;
+        if (late != last_late) late_why = " (last: " + g_direct_judge_why + ")";
       }
       if (ds == last_dir_s) dir_why.clear();
       snprintf(line, sizeof(line),
                "PathTraced direct light (stage 7) %s: our passes %llu, skipped %llu%s%s; game draws skipped: local "
-               "lights %llu, local projections %llu, sun %llu.",
+               "lights %llu, local projections %llu, sun %llu; our scene judged after them %llu times%s, before them "
+               "%llu in all.",
                g_direct_failed.load() ? "not available"
                : PathTracedActive()   ? "on"
                                       : "off",
                dp - last_dir_p, ds - last_dir_s, dir_why.empty() ? "" : " — ", dir_why.c_str(), sll - last_sk_ll,
-               slp - last_sk_lp, ssl - last_sk_sl);
+               slp - last_sk_lp, ssl - last_sk_sl, late - last_late, late_why.c_str(), g_direct_judged_first.load());
       g_part.Log(reshade::log::level::info, line);
+      last_late = late;
       last_dir_p = dp;
       last_dir_s = ds;
       last_sk_ll = sll;
@@ -1741,8 +1823,9 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
         snprintf(line, sizeof(line),
                  "Lamps (%s): local light draws %llu (uniforms not read %llu), at %u SampleGIs at most %u drawn and "
                  "%u kept, %u of them marked, %u gone still given; at most %u fading in and %u fading out; %u came, "
-                 "%u of them at once with the view (%u new views); dropped in "
-                 "view %u, beyond the reach %u, after %.0f s %u, past the most %u; no frustum %u; %zu lamps seen. "
+                 "%u of them at once with the view (%u new views), %u moved; dropped in "
+                 "view %u, with their shot %u, beyond the reach %u, after %.0f s %u, past the most %u; no frustum %u; "
+                 "%zu lamps seen. "
                  "Their grid: at most %u entries, %u lamps in a "
                  "cell (%u live), cells up to %.0f cm; coarsened to fit at %u updates, none at %u (every lamp tested). "
                  "Pipelines: local lights %u, their layouts not understood %u.",
@@ -1750,9 +1833,10 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
                  static_cast<unsigned long long>(draws - last_lamp_draws),
                  static_cast<unsigned long long>(failed - last_failed), w.updates, w.most_drawn, w.most_kept,
                  w.most_marked, w.most_gone, w.most_fading_in, w.most_fading_out, w.came, w.came_at_once, w.new_views,
-                 w.dropped_in_view, w.dropped_far, ff7rt::lamps::Settings{}.keep_seconds, w.dropped_old, w.over,
-                 w.no_frustum, logged, w.grid_entries, w.grid_most, w.grid_most_live, w.grid_cell, w.grid_coarsened,
-                 w.grid_none, g_known_local_lights.load(), g_local_light_layouts_unknown.load());
+                 w.moved, w.dropped_in_view, w.dropped_shot, w.dropped_far, ff7rt::lamps::Settings{}.keep_seconds,
+                 w.dropped_old, w.over, w.no_frustum, logged, w.grid_entries, w.grid_most, w.grid_most_live,
+                 w.grid_cell, w.grid_coarsened, w.grid_none, g_known_local_lights.load(),
+                 g_local_light_layouts_unknown.load());
         g_part.Log(reshade::log::level::info, line);
       }
       last_lamp_draws = draws;
@@ -1792,18 +1876,17 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
       if (hw.frames != 0) {
         const double px = hw.pixels > 0 ? static_cast<double>(hw.pixels) : 1.0;
         snprintf(line, sizeof(line),
-                 "Health: %u frames; at the fit pixels ours %.2f a pixel against the bake's %.2f (a frame's most "
-                 "%.2fx it), the floor's part %.2f, the glow pass's %.2f; ours past 16x the bake %llu of %llu, the "
-                 "bake ours %llu; the brightest ours %.0f, bake %.0f, glow %.0f; cells past 8x their last %llu, not "
-                 "finite %llu, the brightest %.0f (an update's own %.0f: lamps %.0f, glow lights %.0f; its ray's "
-                 "%.0f); emission past 80 %llu, the brightest read %.0f; the floor's brightest %.0f; runs of lines "
-                 "%u.",
-                 hw.frames, hw.pixel_sum / px, hw.bake_sum / px, hw.ratio_most, hw.floor_sum / px, hw.glow_sum / px,
+                 "Health: %u frames; at the sampled pixels ours %.2f a pixel against the bake's %.2f (a frame's most "
+                 "%.2fx it), the glow pass's %.2f; ours past 16x the bake %llu of %llu, the bake ours %llu; the "
+                 "brightest ours %.0f, bake %.0f, glow %.0f; cells past 8x their last %llu, not finite %llu, the "
+                 "brightest %.0f (an update's own %.0f: lamps %.0f, glow lights %.0f; its ray's %.0f); emission past "
+                 "80 %llu, the brightest read %.0f; runs of lines %u.",
+                 hw.frames, hw.pixel_sum / px, hw.bake_sum / px, hw.ratio_most, hw.glow_sum / px,
                  static_cast<unsigned long long>(hw.pixels_bright), static_cast<unsigned long long>(hw.pixels),
                  static_cast<unsigned long long>(hw.pixels_ours), hw.pixel_most, hw.bake_most, hw.glow_most,
                  static_cast<unsigned long long>(hw.cells_jumped), static_cast<unsigned long long>(hw.unfinite),
                  hw.cell_most, hw.direct_most, hw.lamps_most, hw.glows_most, hw.bounced_most,
-                 static_cast<unsigned long long>(hw.injected_capped), hw.emission_most, hw.floor_most, hw.runs);
+                 static_cast<unsigned long long>(hw.injected_capped), hw.emission_most, hw.runs);
         g_part.Log(reshade::log::level::info, line);
       }
     }
@@ -1862,7 +1945,7 @@ void Initialize() {
   g_show_debug_state = g_part.ReadIniInt(L"ShowDebugState", 0) != 0;
   g_diagnostics = g_show_debug_state && g_part.ReadIniInt(L"ExperimentalLighting", 0) == 1;
   g_log_seconds = std::max(1, g_part.ReadIniInt(L"LogSeconds", 10));
-  g_lamp_log = g_part.ReadIniInt(L"LampLog", 0) != 0;
+  g_lamp_log = g_part.ReadIniInt(L"LampLog", 0);
   g_capture_enabled = g_part.ReadIniInt(L"Capture", 1) != 0;
   g_settings.copies_mb = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"CopiesMB", 128), 16, 2048));
   g_settings.work_mb = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"WorkMB", 128), 16, 2048));
@@ -1968,8 +2051,6 @@ void Initialize() {
   g_rr_far_lookups = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"RrCharacterFarLookups", 12), 0, 60) / 4 * 4);
   g_rr_open_tests = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"RrCharacterOpenTests", 0), 0, 60) / 4 * 4);
   g_rr_far_key = std::clamp(g_part.ReadIniInt(L"RrFarKey", 0), 0, 255);
-  g_rr_floor = !g_diagnostics || g_part.ReadIniInt(L"RrFormFloor", 1) != 0;
-  g_rr_floor_key = std::clamp(g_part.ReadIniInt(L"RrFloorKey", 0), 0, 255);
   g_rr_contact = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"RrFormContact", 3), 0, 3));
   g_rr_detail = g_part.ReadIniInt(L"RrFormDetail", 0) != 0;
   g_rr_detail_key = std::clamp(g_part.ReadIniInt(L"RrDetailKey", 0), 0, 255);
@@ -1979,10 +2060,10 @@ void Initialize() {
   g_path_traced_key = std::clamp(g_part.ReadIniInt(L"PathTracedKey", 0), 0, 255);
   if (g_path_traced_key == g_toggle_key) g_path_traced_key = 0;
   g_capture_key = std::clamp(g_part.ReadIniInt(L"CaptureKey", 0), 0, 255);
-  // Old test installs bound e.g. F1 to change the sample count and the floor
-  // key to disable bake guidance. Neither can silently defeat the presets.
+  // Old test installs bound e.g. F1 to change the sample count. None of
+  // those keys can silently defeat the presets.
   if (!g_diagnostics) {
-    g_path_traced_key = g_quality_key = g_rr_form_key = g_rr_character_key = g_rr_far_key = g_rr_floor_key = 0;
+    g_path_traced_key = g_quality_key = g_rr_form_key = g_rr_character_key = g_rr_far_key = 0;
     g_rr_detail_view_key = g_rr_detail_key = g_bounce_cache_key = g_props_key = g_glossy_form_key = 0;
     g_face_shadows_key = 0;
   }
@@ -1993,13 +2074,15 @@ void Initialize() {
   g_normal_bias = std::clamp(g_part.ReadIniFloat(L"NormalBias", 2.0f), 0.0f, 50.0f);
   g_normal_scale = std::clamp(g_part.ReadIniFloat(L"NormalScale", 0.002f), 0.0f, 0.1f);
   g_light_bias = std::clamp(g_part.ReadIniFloat(L"LightBias", 1.0f), 0.0f, 50.0f);
-  g_hair_bias = std::clamp(g_part.ReadIniFloat(L"HairBias", 8.0f), 0.0f, 100.0f);
+  g_hair_bias = std::clamp(g_part.ReadIniFloat(L"HairBias", ff7rt::kHairStart), 0.0f, ff7rt::kHairMost);
+  g_hair_lets = std::clamp(g_part.ReadIniFloat(L"HairLayerLight", ff7rt::kHairLets), 0.0f, 1.0f);
   g_ao_rays = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"AoRays", 2), 1, 64));
   g_ao_radius = std::clamp(g_part.ReadIniFloat(L"AoRadius", kDefaultAoRadius), 10.0f, 5000.0f);
   g_ao_normal_bias = std::clamp(g_part.ReadIniFloat(L"AoNormalBias", ff7rt::screen::kDefaultAoBias), 0.0f, 50.0f);
   g_ao_normal_scale = std::clamp(g_part.ReadIniFloat(L"AoNormalScale", ff7rt::screen::kDefaultAoScale), 0.0f, 0.1f);
   g_ao_strength = std::clamp(g_part.ReadIniFloat(L"AoStrength", kDefaultAoStrength), 0.0f, 1.0f);
   g_ao_power = std::clamp(g_part.ReadIniFloat(L"AoPower", 1.0f), 0.1f, 8.0f);
+  g_bounced_light = std::clamp(g_part.ReadIniFloat(L"BouncedLight", 1.0f), kLeastBounced, kMostBounced);
   // What our parts ask of the game's shaders, kept from one game start to the next (common/dxc.hpp).
   if (const std::string kept = ff7r::KeepAnswers(g_part.files); !kept.empty())
     g_part.Log(reshade::log::level::info, kept);
@@ -2015,7 +2098,7 @@ void Initialize() {
              profile.Uses(lighting::kSun) ? "on" : "off", g_sun_key, profile.Uses(lighting::kLocal) ? "on" : "off",
              g_local_key, g_local_unshadowed ? "on" : "off", g_local_clearance, g_local_unshadowed_clearance,
              g_face_shadows ? "yes" : "as the game", g_face_shadows_key, g_normal_bias, g_normal_scale, g_light_bias,
-             g_hair_bias, profile.Uses(lighting::kAo) ? "on" : "off", g_ao_key, AoRayCount(),
+             g_hair_bias.load(), profile.Uses(lighting::kAo) ? "on" : "off", g_ao_key, AoRayCount(),
              g_ao_radius.load(std::memory_order_relaxed), g_ao_normal_bias, g_ao_normal_scale,
              g_ao_strength.load(std::memory_order_relaxed), g_ao_power);
     const std::string ambient = LightingDescription(profile) + ", " +

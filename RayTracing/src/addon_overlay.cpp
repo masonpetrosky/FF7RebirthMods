@@ -77,7 +77,7 @@ void OnReshadeOverlay(effect_runtime*) {
       ff7rt::scene_fit::Counts fit;
       if (!Profile().enabled) line += " off";
       else if (!LightingOn()) line += " waiting for Ray Reconstruction";
-      else if (!Profile().Path() && !Profile().effects) line += " off (no effects selected)";
+      else if (!Profile().Path() && !Profile().AnyEffect()) line += " off (no effects selected)";
       else if (Profile().Path() && (!PathTracedActive() || !OursRanLately(g_direct_ran_at)))
         line += " waiting for direct light";
       else if (!g_manager_ready || !g_screen_ready || !g_fit_ready || !ff7rt::scene_fit::Read(&fit) ||
@@ -158,11 +158,10 @@ void OnReshadeOverlay(effect_runtime*) {
                        : ", characters' far field cached")
                 : "";
         if (g_rr_effects & kRrAmbient)
-          line += std::string(g_rr_floor.load(std::memory_order_relaxed) ? ", the bake's level" : "") +
-                  (g_rr_contact.load(std::memory_order_relaxed) == 3   ? ", contact)"
-                   : g_rr_contact.load(std::memory_order_relaxed) == 1 ? ", the environment's contact)"
-                   : g_rr_contact.load(std::memory_order_relaxed) == 2 ? ", the characters' contact)"
-                                                                       : ")");
+          line += g_rr_contact.load(std::memory_order_relaxed) == 3   ? ", contact)"
+                  : g_rr_contact.load(std::memory_order_relaxed) == 1 ? ", the environment's contact)"
+                  : g_rr_contact.load(std::memory_order_relaxed) == 2 ? ", the characters' contact)"
+                                                                      : ")";
         if (g_props_key != 0)
           line += std::string(g_props_as_environment.load(std::memory_order_relaxed) ? ", props as the environment"
                                                                                      : ", props as the characters") +
@@ -224,13 +223,32 @@ void DrawSettings(effect_runtime*) {
     ImGui::PopID();
   };
 
+  const auto adjust = [&](const char* label, const wchar_t* key, std::atomic<float>& value, float low, float high,
+                          const char* format, const char* tip) {
+    float v = value.load(std::memory_order_relaxed);
+    ImGui::SetNextItemWidth(std::max(
+        1.0f,
+        std::min(column, ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize(label).x - ImGui::GetFrameHeight())));
+    if (ImGui::SliderFloat(label, &v, low, high, format, ImGuiSliderFlags_AlwaysClamp))
+      value.store(v, std::memory_order_relaxed);
+    if (ImGui::IsItemDeactivatedAfterEdit()) g_part.SaveIniString(key, std::to_wstring(v).c_str());
+    ImGui::SetItemTooltip("%s", tip);
+  };
+
   mode(Mode::kRay, "Ray tracing", "Choose individual effects. Turning this on switches off path tracing.");
   mode(Mode::kPath, "Path tracing", "Trace direct and indirect light together. Your ray tracing settings are kept.");
   preset(kPathTracing, "##path_quality", p.Selected(Mode::kPath),
          "Quality traces four diffuse rays on scenery, samples more glossy surfaces and improves direct highlights.");
+  ImGui::BeginDisabled(!p.enabled || (!p.Path() && !p.Checked(kGi) && !p.Checked(kReflections)));
+  adjust("Bounced light", L"BouncedLight", g_bounced_light, kLeastBounced, kMostBounced, "%.2fx",
+         "Raise this if places away from windows and lamps are too dark for you. Sunlight, lamps and clear reflections "
+         "stay as they are. With ray tracing it needs global illumination or reflections.");
+  ImGui::EndDisabled();
   ImGui::Separator();
   ImGui::BeginDisabled(!p.Selected(Mode::kRay));
-  option(kGi, "Global illumination", "Add bounced light and contact shading at the level of the game's baked lighting.",
+  option(kGi, "Global illumination",
+         "Trace the light that comes in through windows and doorways and bounces off surfaces. Stronger contrast than "
+         "the game's own.",
          "Quality doubles the diffuse samples to two on scenery and four on skin and eyes.");
   option(kReflections, "Reflections", "Trace opaque surfaces and water, including objects outside the picture.",
          "Quality takes two independent samples on smooth scenery and four on glossy characters.");
@@ -242,17 +260,6 @@ void DrawSettings(effect_runtime*) {
   option(kAo, "Ambient occlusion", "Shade creases and the places where objects meet.",
          "Quality traces two rays per pixel. Performance traces one.");
   if (p.Checked(kAo) && ImGui::TreeNode("AO settings")) {
-    const auto adjust = [&](const char* label, const wchar_t* key, std::atomic<float>& value, float low, float high,
-                            const char* format, const char* tip) {
-      float v = value.load(std::memory_order_relaxed);
-      ImGui::SetNextItemWidth(std::max(
-          1.0f,
-          std::min(column, ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize(label).x - ImGui::GetFrameHeight())));
-      if (ImGui::SliderFloat(label, &v, low, high, format, ImGuiSliderFlags_AlwaysClamp))
-        value.store(v, std::memory_order_relaxed);
-      if (ImGui::IsItemDeactivatedAfterEdit()) g_part.SaveIniString(key, std::to_wstring(v).c_str());
-      ImGui::SetItemTooltip("%s", tip);
-    };
     adjust("Strength", L"AoStrength", g_ao_strength, 0.0f, 1.0f, "%.2f",
            "Lower this to lighten shaded areas. Turn off ambient occlusion to restore the game's AO.");
     adjust("Radius", L"AoRadius", g_ao_radius, 10.0f, 500.0f, "%.0f cm",
@@ -276,7 +283,7 @@ void DrawSettings(effect_runtime*) {
     if (!why.empty() && why.back() != '.') why += '.';
     ImGui::TextWrapped("Game lighting active. DLSS Ray Reconstruction required.%s%s", why.empty() ? "" : " ",
                        why.c_str());
-  } else if (p.Selected(Mode::kRay) && p.effects == 0) {
+  } else if (p.Selected(Mode::kRay) && !p.AnyEffect()) {
     ImGui::TextWrapped("Game lighting active. Select an effect above.");
   } else if (p.enabled && ((g_direct_failed && p.Path()) || (g_reflections_failed && p.Uses(kReflections)))) {
     ImGui::TextWrapped("Some lighting passes are unavailable. See ReShade.log for details.");

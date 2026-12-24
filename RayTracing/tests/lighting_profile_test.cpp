@@ -44,6 +44,8 @@ int main() {
     for (bool cut : {false, true}) {
       KeptList list;
       Settings settings;
+      settings.move_near = 0;     // (four gone and five come at once within a metre: lamps_test's "moved")
+      settings.shot_seconds = 0;  // (the one out of view came 40 ms before the cut: lamps_test's "cut away")
       list.Update(a, clip, zero, zero, 1.0, settings);
       list.Update(a, clip, zero, zero, 1.02, settings);
       const auto previous = list.given();
@@ -72,12 +74,13 @@ int main() {
     }
   }
   constexpr DirectView ready{100, 1920, 1080};
-  check(!DirectView{}.Covers(1, 1920, 1080));
-  check(!DirectView{100, 1, 1}.Covers(100, 1920, 1080));
-  check(!ready.Covers(101, 1921, 1080) && !ready.Covers(101, 1920, 1081));
-  check(!ready.Covers(101, 0, 1080) && !ready.Covers(101, 1920, -1));
-  check(ready.Covers(104, 1920, 1080) && !ready.Covers(105, 1920, 1080));
-  check(DirectView{0xFFFFFFFFu, 1920, 1080}.Covers(0x100000001ull, 1920, 1080));
+  check(!DirectView{}.Lately(1) && !DirectView{}.Covers(1920, 1080));
+  check(!DirectView{100, 1, 1}.Covers(1920, 1080));
+  check(ready.Covers(1920, 1080) && !ready.Covers(1921, 1080) && !ready.Covers(1920, 1081));
+  check(!ready.Covers(0, 1080) && !ready.Covers(1920, -1));
+  // A frame of 4x frame generation that takes longer than the last: a fifth present before its lights are drawn.
+  check(ready.Lately(101) && ready.Lately(105) && ready.Lately(108) && !ready.Lately(109));
+  check(DirectView{0xFFFFFFFFu, 1920, 1080}.Lately(0x100000001ull));
   Ini old{{{L"Gi", 1}, {L"GiOn", 1}, {L"Reflections", 1}, {L"PathTraced", 1}, {L"ExperimentalLighting", 1}}};
   check(ReadProfile(old) == Profile{});
   old.keys[L"LightingMode"] = 9;
@@ -87,7 +90,8 @@ int main() {
   check(ReadProfile(old).Checked(kSun) && !ReadProfile(old).Checked(kLocal));
   old.keys[L"Enabled"] = 0;
   check(!ReadProfile(old).enabled);
-  for (int mask = 0; mask < 32; ++mask) {
+  for (int mask = 0; mask < 64; ++mask) {
+    if (mask & kPathTracing) continue;
     for (int presets = 0; presets < 32; ++presets) {
       Profile p;
       p.effects = static_cast<uint8_t>(mask);
@@ -95,6 +99,7 @@ int main() {
       for (auto bit : {kGi, kReflections, kShadows, kAo, kPathTracing}) p.SetQuality(bit, presets & (1 << i++));
       const auto initial = p;
       for (auto bit : {kSun, kLocal, kGi, kReflections, kAo}) check(p.Uses(bit) == ((mask & bit) != 0));
+      check(p.AnyEffect() == (mask != 0));
       check(!p.Uses(kPathTracing));
       i = 0;
       for (auto bit : {kGi, kReflections, kShadows, kAo, kPathTracing}) {

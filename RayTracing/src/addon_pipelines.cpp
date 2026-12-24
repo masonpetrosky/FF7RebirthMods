@@ -315,14 +315,23 @@ void ClassifyAmbient(device* dev, pipeline_layout layout, const shader_desc& cs,
         info->gi_gbuffer_b = infos[2].binding;
         info->gi_view = infos[3].binding;
         info->gi_light = true;
+        ff7r::ResourceInfo hair;
+        if (g_reflection.DescribeResource(cs.code, cs.code_size, "GBufferDTexture", &hair))
+          info->gi_gbuffer_d = hair.binding;
         std::string clip_why;
         info->gi_view_clip =
             ff7rt::ViewLayoutMatches(g_reflection, cs.code, cs.code_size, ff7rt::kViewTranslatedWorldToClip, &clip_why);
         if (!info->gi_view_clip) NoteLayout("SampleGI's View, for the lamps' frustum", clip_why);
         std::string cut_why;
-        info->gi_view_cut =
-            ff7rt::ViewLayoutMatches(g_reflection, cs.code, cs.code_size, ff7rt::kViewCameraCut, &cut_why);
-        if (!info->gi_view_cut) NoteLayout("SampleGI's View, for the camera cuts", cut_why);
+        info->view_cut = ff7rt::ViewLayoutMatches(g_reflection, cs.code, cs.code_size, ff7rt::kViewCameraCut, &cut_why);
+        if (!info->view_cut) NoteLayout("SampleGI's View, for the camera cuts", cut_why);
+        std::string dim_why;
+        info->ambient_scaled =
+            ff7rt::ViewLayoutMatches(g_reflection, cs.code, cs.code_size, ff7rt::kViewAmbientScale, &dim_why);
+        if (!info->ambient_scaled) NoteLayout("SampleGI's View, for the artists' ambient dimmer", dim_why);
+        std::string bakes_why;
+        if (!ff7rt::bake_grid::Describe(g_reflection, cs.code, cs.code_size, &info->gi_bakes, &bakes_why))
+          NoteLayout("SampleGI's bakes, for the daylight at each place", bakes_why);
       } else {
         NoteLayout("SampleGI's pipeline, for our first light", why);
       }
@@ -420,6 +429,10 @@ void OnInitPipeline(device* dev, pipeline_layout layout, uint32_t count, const p
           return false;
         *l = {infos[0].binding, infos[1].binding, infos[2].binding, infos[3].binding,
               n == 5 ? infos[4].binding : ff7r::Binding{0xFF, 0}};
+        std::string cut_why;
+        info.view_cut =
+            ff7rt::ViewLayoutMatches(g_reflection, ps->code, ps->code_size, ff7rt::kViewCameraCut, &cut_why);
+        if (!info.view_cut) NoteLayout("A light's View, for the camera cuts", cut_why);
         // G-buffer C/D/E, ScreenSpaceAO and View_ThinFilmTableTexture when bound (section albedo + stage 7 direct).
         const char* extra_names[5] = {"SceneTexturesStruct_GBufferCTexture", "SceneTexturesStruct_GBufferDTexture",
                                       "SceneTexturesStruct_GBufferETexture", "SceneTexturesStruct_ScreenSpaceAOTexture",
@@ -437,11 +450,28 @@ void OnInitPipeline(device* dev, pipeline_layout layout, uint32_t count, const p
           l->thin_film = extra_info[4].binding;
         return true;
       };
+      // A shadow's projection reads fewer of them: what the judgement of our scene's fit asks for.
+      const auto projection = [&]() {
+        const char* names[2] = {"SceneTexturesStruct_SceneDepthTexture", "View"};
+        ff7r::ResourceInfo infos[2];
+        std::string why = "no scene depth or View";
+        info.judge_layout =
+            g_reflection.DescribeResources(ps->code, ps->code_size, names, 2, infos) &&
+            ff7rt::ViewLayoutMatches(g_reflection, ps->code, ps->code_size, ff7rt::kViewAllMembers, &why);
+        if (info.judge_layout) {
+          info.lighting.depth = infos[0].binding;
+          info.lighting.view = infos[1].binding;
+        } else {
+          NoteLayout("A shadow projection's scene depth and View", why);
+        }
+      };
       if ((mask & 0xF) == 0x3 && (ps_has("ShadowDepthTexture") || ps_has("StaticShadowDepthTileData"))) {
         info.sun_projection = true;
+        projection();
         ++g_known_sun_projections;
       } else if ((mask & 0xF) == 0xC && (ps_has("ShadowDepthTexture") || ps_has("StaticShadowDepthTileData"))) {
         info.local_projection = true;
+        projection();
         ++g_known_local_projections;
       } else if (!rectangle && vs != nullptr && ps_has("LightAttenuationTexture") && ps_has("DeferredLightUniforms")) {
         // A local light's draw (stage 5's lamps & local-light shadows): its light volume, its uniforms read at the
@@ -455,7 +485,7 @@ void OnInitPipeline(device* dev, pipeline_layout layout, uint32_t count, const p
             info.lamp_pattern = pattern.binding;
           ++g_known_local_lights;
           std::string lwhy;
-          if (lighting("DeferredLightUniforms", &info.lighting, &lwhy)) info.local_layout = true;
+          if (lighting("DeferredLightUniforms", &info.lighting, &lwhy)) info.local_layout = info.judge_layout = true;
           else NoteLayout("A local light's shadow inputs", lwhy);
         } else {
           ++g_local_light_layouts_unknown;
@@ -465,8 +495,12 @@ void OnInitPipeline(device* dev, pipeline_layout layout, uint32_t count, const p
                  ps_has("SceneTexturesStruct_GBufferBTexture")) {
         std::string why;
         if (lighting("DeferredLightUniforms", &info.lighting, &why)) {
-          info.sun_light = true;
+          info.sun_light = info.judge_layout = true;
           ++g_known_sun_lights;
+          std::string scale_why;
+          info.sun_scaled =
+              ff7rt::ViewLayoutMatches(g_reflection, ps->code, ps->code_size, ff7rt::kViewSunScale, &scale_why);
+          if (!info.sun_scaled) NoteLayout("The sun's View, for the game's scales of its light", scale_why);
         } else {
           ++g_sun_layouts_unknown;
           NoteLayout("The sun's light pipeline", why);

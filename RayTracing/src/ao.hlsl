@@ -16,7 +16,7 @@
 #include "view_layout.h"
 
 Texture2D<float> Depth : register(t0);        // the scene depth's depth plane (reverse Z)
-Texture2D<float4> GBufferA : register(t1);    // world normal * 0.5 + 0.5 (hair: its tangent)
+Texture2D<float4> GBufferA : register(t1);    // world normal * 0.5 + 0.5
 Texture2D<float4> GBufferB : register(t2);    // alpha: the shading model in its low four bits (of 255)
 RaytracingAccelerationStructure Scene : register(t3);
 ByteAddressBuffer Records : register(t4);     // alpha.hlsli
@@ -66,13 +66,19 @@ cbuffer Constants : register(b0, space99) {  // src/screen_pass.cpp, PackConstan
   float probe_spacing_factor;
   float3 probe_spacings;  // cm, the cascades' from the finest
   float3 probe_reach;     // cells each way from the camera (the probes' centre): kDims / 2 - 2
-  uint trace_mask;        // the instances the rays meet: 0 what casts (kCasters); the tests' 0x02, the environment alone
+  uint trace_mask;        // low byte: the instances the rays meet, 0 what casts (kCasters), the tests' 0x02 the
+                          // environment alone; bits 8-12: a body's rays (surface_rays.hlsli, PassRaysOf); bits
+                          // 16-23: hair_light.hlsli's HairLets
   float3 probe_z_shift;   // cells each cascade's lattice stands higher (probes.hpp's kZShift): more reach up, less down
 };
 
 #include "alpha.hlsli"
 #include "scene_rays.hlsli"
+#if PIXEL
+#define FF7RT_BODY_MARKS Fit
+#endif
 #include "surface_rays.hlsli"
+#include "hair_light.hlsli"
 #if PIXEL
 #include "section_albedo.hlsli"
 #endif
@@ -120,22 +126,35 @@ float AmbientOcclusion(uint2 pixel) {
   if (!(device_z > 0)) return 1;  // reverse Z: the sky
   const SurfaceRays s = SurfaceRaysAt(pixel, device_z, normal_bias, normal_scale);
   // The RR form ("Every effect as NVIDIA intends", docs/plan.md): white noise a pixel and frame in place of R2.
-  const uint rays = rays_and_frame & 0x7FFFu, frame = rays_and_frame >> 16, first = frame * rays;
+  const uint given = rays_and_frame & 0x7FFFu, frame = rays_and_frame >> 16, first = frame * given;
   const bool white = (rays_and_frame & 0x8000u) != 0;
+  const uint model = uint(round(GBufferB.Load(int3(pixel, 0)).a * 255)) & 15u;
+  const PassRays own = PassRaysOf(int2(pixel), model, firstbithigh(given), trace_mask);
+  const bool powers = white && countbits(given) == 1, net = powers && own.net;
+  const uint rays = powers ? 1u << own.log2_n : given;
+  const uint met = (trace_mask & 0xFFu) != 0 ? trace_mask & 0xFFu : kCasters;
   const float r = RadiusAt(s.surface);
   float occlusion = 0;
   for (uint i = 0; i < rays; ++i) {
     RayDesc ray;
     ray.Origin = s.origin;
-    ray.Direction = white ? VisibilityRay(s, pixel, frame, i, rays) : RayDirection(s, first + i);
+    ray.Direction = net     ? RayDirectionOf(s, UnitPoint(NetPoint(pixel, frame, kNetAo, i, own.log2_n)))
+                    : white ? VisibilityRay(s, pixel, frame, i, rays)
+                            : RayDirection(s, first + i);
     ray.TMin = s.bias;
     ray.TMax = r;
-    RayQuery<RAY_FLAG_NONE> query;  // the nearest hit: its distance weighs the occlusion
-    TraceScene(query, ray, trace_mask != 0 ? trace_mask : kCasters);
-    if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
-      const float t = query.CommittedRayT() / r;
-      occlusion += saturate(1 - t * t);
+    float open = 1;
+    if (own.body) {
+      open = OpenThroughHair(ray, met, HairLets(trace_mask), r);
+    } else {
+      RayQuery<RAY_FLAG_NONE> query;  // the nearest hit: its distance weighs the occlusion
+      TraceScene(query, ray, met);
+      if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
+        const float t = query.CommittedRayT() / r;
+        open = saturate(t * t);
+      }
     }
+    occlusion += 1 - open;
   }
   return 1 - occlusion / max(rays, 1u);
 }

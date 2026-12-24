@@ -15,6 +15,7 @@
 #include "gi.hpp"
 #include "glow.hpp"
 #include "glow_shared.h"
+#include "hair_light.hpp"
 #include "lamps.hpp"
 #include "probes_shared.h"
 
@@ -64,9 +65,13 @@ struct Settings {
   // A point's lift off its surface before its probes' visibility is tested (DDGI's surface bias), in its cascade's
   // spacings: along its normal, and toward the camera (or the ray's start, at a probe ray's hit).
   float normal_lift = 0.09f, view_lift = 0.045f;
-  bool bake_guided = false;  // anchor the final diffuse light to this surface's bake
-  uint32_t bake_test = 0;    // capture-only isolation and debug views
-  bool one_bounce = false;   // the probes' own light left out at their hits (a test)
+  float bounced_level = 1.0f;  // the player's: what the bounced light is multiplied by where it is shown (0 to 7.9)
+  float sun_within =
+      1.0f;  // how much of the sun the region round the camera has (gi.hpp, sun_region): to see it change
+  float hair_lets = kHairLets;  // the share of a body's rays one card of hair lets past (kHairLetsShift)
+  uint32_t day_part = 0;        // a test's picture of our light by where it began (probes_common.hlsli, DayPart)
+  uint32_t capture_tests = 0;   // tests: capture_tests.hlsli's bits
+  bool one_bounce = false;      // the probes' own light left out at their hits (a test)
   // The pixels' sampling (probes.hlsl, CascadeIrradiance; the tests' key in game): 0 the probes behind a point's flat
   // surface only where those in front cannot light it (session 40's wedges along the deck's seams), 1 DDGI's every
   // probe round it, 2 the share of the weight behind the surface shown as a grey; 3 (the tests' alone, not the key's)
@@ -131,9 +136,8 @@ void SetBounceCache(bool on, bool now = false, bool age_by_frame = false);
 // Tests: the build before's ways, a bit each (bounce_flags bits 2-8): 1 a ray's hit with no cell's light takes the
 // cascades' in place of being lit and traced on (probes_common.hlsli, GatherRaySharcFast and GatherRayAt); 2 a cell
 // unasked for 64 frames freed in place of kept (probes.hlsl, BounceList); 4 the update's misses alone the cascades';
-// 8 and 16 the update's hop without the glow lights and without the lamps; 32 the floor's cells held once they have
-// a floor, a new one still taking its first fit (probes.hlsl, FloorUpdate); 64 a cell's point the first ray's for
-// its life, never moved by the rays that ask for it (bounce_cache.hlsli, BounceLight).
+// 8 and 16 the update's hop without the glow lights and without the lamps; 64 a cell's point the first ray's for its
+// life, never moved by the rays that ask for it (bounce_cache.hlsli, BounceLight).
 void SetBounceTest(uint32_t bits);
 // The environment's rays a pixel in RecordPathIndirect, 1 to 8 (tests: the capture toggle path_rays, probes_test's
 // --path-rays); 0, as at the start, by the quality (one at low and medium, four at high, eight at ultra).
@@ -154,19 +158,18 @@ uint64_t BounceCountOffset();
 struct Health {
   uint32_t frame = 0, frames = 0;
   uint32_t cells = 0, cells_jumped = 0;  // the cells updated; of them, their light past 8x its last + 1
-  float cell_most = 0, direct_most = 0, bounced_most = 0;    // the brightest cell, update's own light, its ray's
-  uint32_t unfinite = 0;                                     // the update's estimates not finite (dropped)
-  uint32_t visited = 0, injected = 0, injected_capped = 0;   // the emissive injection's pixels: read, taken, past 80
-  uint32_t pixels = 0, pixels_bright = 0, pixels_floor = 0;  // fit pixels with a bake: ours past 16x it + 1, the
-  float pixel_most = 0;                                      // floor's part past 2x it + 1; the brightest ours
-  uint32_t glow_bright = 0;                               // fit pixels where the glow pass added past 8x the bake + 1
-  float floor_most = 0;                                   // the environment's brightest floor cell
-  uint32_t pixels_ours = 0;                               // fit pixels whose bake was our own output (its alpha ours)
+  float cell_most = 0, direct_most = 0, bounced_most = 0;   // the brightest cell, update's own light, its ray's
+  uint32_t unfinite = 0;                                    // the update's estimates not finite (dropped)
+  uint32_t visited = 0, injected = 0, injected_capped = 0;  // the emissive injection's pixels: read, taken, past 80
+  // Of the environment's pixels some in every frame, those with a bake: of them, where ours is past 16x it + 1.
+  uint32_t pixels = 0, pixels_bright = 0;
+  float pixel_most = 0;                                   // the brightest ours
+  uint32_t glow_bright = 0;                               // those where the glow pass added past 8x the bake + 1
+  uint32_t pixels_ours = 0;                               // those whose bake was our own output (its alpha ours)
   float bake_most = 0, glow_most = 0, emission_most = 0;  // the brightest bake, glow added, emission read
   float pre_exposure = 0;
-  // At the fit pixels with a bake, each at most 4096: our light's sum, the bake's, the floor's part, the glow pass's.
-  double pixel_sum = 0, bake_sum = 0, floor_sum = 0, glow_sum = 0;
-  float lamps_most = 0, glows_most = 0;  // of the update's own light, its lamps' term and its glow lights'
+  double pixel_sum = 0, bake_sum = 0, glow_sum = 0;  // of those pixels, each at most 4096: ours, the bake, the glow
+  float lamps_most = 0, glows_most = 0;              // of the update's own light, its lamps' term and its glow lights'
 };
 // The oldest frame's health not read before that the GPU has finished (a frame or more late; frames older than the
 // ring are skipped): call until false for each in turn.
@@ -184,26 +187,26 @@ void RecordSample(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, D3
 // `in.frame` and ray; `hits` traced hits, 1 or 2, the cascades past them) into B with our marker, or float4(E / pi, 1)
 // added into `out` (the tests'). Where the camera sees a character or prop (session 54: their dots): `character_rays`
 // rays (0: `rays`, at most 15), their first ray's reach `character_reach` (0: all the way; 1-7: 25 cm x 2^(code - 1)),
-// the far field past it from the cascades. After RecordBlend, as RecordSample. `with_floor`: the bake's floor added
-// (RecordFloor's, run before in the frame; floor.hlsli). `details` bit 0: the detail pixels (thin geometry, bevels,
-// edges: probes.hlsl, DetailPixel) take the characters' rays and reach too; bit 1 (tests): the output shows which
-// pixels instead of the light; bits 2-5: the detail pixels' rays; bit 6 (tests): the character and detail pixels' rays
-// each its own white noise, as before build 40 (since: a pixel's rays spread over the hemisphere, surface_rays.hlsli
-// RayDirectionStratified); bits 8-15: their normal threshold, the cosine x 255 (0: 0.8); bits 16-21 (tests): the terms
-// left out (probes.hlsl, PixelLight); bits 22-25: the character pixels' far field averaged over 4 x that many lookups
-// of the cascades, their rays adding only their difference from it (build 41; probes.hlsl, PixelLightExtra; 0: their
-// rays alone, as before). `before_extra(context)`, if given, is called between the two dispatches of the split form
-// (the characters' and detail pixels' own pass, PixelLightExtra, after it): the add-on times them apart.
+// the far field past it from the cascades. After RecordBlend, as RecordSample. `details` bit 0: the detail pixels (thin
+// geometry, bevels, edges: probes.hlsl, DetailPixel) take the characters' rays and reach too; bit 1 (tests): the output
+// shows which pixels instead of the light; bits 2-5: the detail pixels' rays; bit 6 (tests): the character and detail
+// pixels' rays each its own white noise, as before build 40 (since: a pixel's rays spread over the hemisphere,
+// surface_rays.hlsli RayDirectionStratified); bits 8-15: their normal threshold, the cosine x 255 (0: 0.8); bits 16-21
+// (tests): the terms left out (probes.hlsl, PixelLight); bits 22-25: the character pixels' far field averaged over 4 x
+// that many lookups of the cascades, their rays adding only their difference from it (build 41; probes.hlsl,
+// PixelLightExtra; 0: their rays alone, as before). `before_extra(context)`, if given, is called between the two
+// dispatches of the split form (the characters' and detail pixels' own pass, PixelLightExtra, after it): the add-on
+// times them apart.
 // `characters_only` (build 54): the characters alone (skinned draws) take the characters' rays and reach, a prop's
 // pixels the environment's. `details` bit 7 (tests): a hair pixel (G-buffer B's shading model) where our scene's camera
 // ray finds no character taken as a character's. `diag_pass` (tests): bits 16-21 in both passes (0), the environment's
 // alone (1) or the characters' alone (2).
 bool RecordPixelLight(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, uint32_t rays, uint32_t hits,
                       D3D12_GPU_VIRTUAL_ADDRESS out = 0, uint32_t character_rays = 0, uint32_t character_reach = 0,
-                      bool with_floor = false, uint32_t details = 0, void (*before_extra)(void*) = nullptr,
-                      void* context = nullptr, uint32_t extra_hits = 0, bool characters_only = false,
-                      uint32_t diag_pass = 0, bool cache_characters = false,
-                      D3D12_GPU_VIRTUAL_ADDRESS reflection_buffer = 0, uint32_t since_cut = 255);
+                      uint32_t details = 0, void (*before_extra)(void*) = nullptr, void* context = nullptr,
+                      uint32_t extra_hits = 0, bool characters_only = false, uint32_t diag_pass = 0,
+                      bool cache_characters = false, D3D12_GPU_VIRTUAL_ADDRESS reflection_buffer = 0,
+                      uint32_t since_cut = 255);
 // RT uses the same sampling kernel when both GI and reflections are selected.
 // Mode sets glossy samples independently of the diffuse budget in quality.
 // Packed in rays_and_frame bits 6 and 7, see path_indirect.hlsl.
@@ -215,29 +218,38 @@ enum class IndirectMode : uint32_t { kPath = 0, kRt = 1, kRtGlossyQuality = 3 };
 // subsurface pixels' rays (SubsurfaceRaysShift). `quality` also sets the environment's rays a pixel (SetPathRays).
 // False where nothing was recorded (not ready, no fit, no buffer).
 bool RecordPathIndirect(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, uint32_t hits,
-                        D3D12_GPU_VIRTUAL_ADDRESS reflect_buffer, bool with_floor, bool contact, bool emissive,
-                        uint32_t emissive_k, bool sky_to_composite = true, uint32_t quality = 2, uint32_t test_bits = 0,
+                        D3D12_GPU_VIRTUAL_ADDRESS reflect_buffer, bool contact, bool emissive, uint32_t emissive_k,
+                        bool sky_to_composite = true, uint32_t quality = 2, uint32_t test_bits = 0,
                         uint32_t since_cut = 255, IndirectMode mode = IndirectMode::kPath,
                         void (*before_extra)(void*) = nullptr, void* context = nullptr);
-// R4: where in FloorBuffer() a RecordPathIndirect leaves its glow samples' counts (glow_shared.h; glow::RecordSeen).
+// R4: where in ListBuffer() a RecordPathIndirect leaves its glow samples' counts (glow_shared.h; glow::RecordSeen).
 uint64_t GlowSeenAt();
 // Tests: the lamps' slot `lamps` (UploadLamps's; its copy where they are copied, made in `list`, a probes block) for
 // the passes after, in place of the last RecordTrace's (the same counts: its constants stay).
 void UseLamps(ID3D12GraphicsCommandList* list, D3D12_GPU_VIRTUAL_ADDRESS lamps);
-// How many times the character pixels' diffuse rays a subsurface pixel (skin, eyes) takes, as a power of two
-// (PathIndirectChar: 2 rays below quality 2, 4 from there). The game's subsurface pass blurs these pixels' light before
-// Ray Reconstruction sees it, so their noise reaches it as soft blotches that it cannot tell from the picture and only
-// its history averages away (docs/recon.md, "The subsurface pass and Ray Reconstruction"): twice the rays from quality
-// 1 on, and four times that in a camera cut's first frame and twice in its second, when there is no history yet (at
-// quality 2: 32, 16, then 8). `test_bits` (the add-on's pt_debug): 512 none of it, 1024 nothing more after a cut.
+// How many times the others' rays a subsurface pixel (skin, eyes) takes, as a power of two. The game's subsurface pass
+// blurs these pixels' light before Ray Reconstruction sees it, so their noise reaches it as soft blotches that it
+// cannot tell from the picture and only its history averages away (docs/recon.md, "The subsurface pass and Ray
+// Reconstruction"): twice the rays from quality 1 on, and four times that in a camera cut's first frame and twice in
+// its second, when there is no history yet. (The bounced light's take twice at most, and every character's pixel twice
+// as many again in both those frames: PathIndirectChar.) `test_bits` (the add-on's pt_debug): 512 none of it, 1024
+// nothing more after a cut.
 uint32_t SubsurfaceRaysShift(uint32_t since_cut, uint32_t quality, uint32_t test_bits);
-// The bake's level, our shape (docs/plan.md, stage 6; floor.hlsli, probes.hlsl FloorUpdate): after RecordPixelLight
-// with_floor (which adds the floor and, where SampleGI's bake is in B, its own fit's sums), each world cell's floor set
-// from them for the next frame; `fresh`: the floor taken afresh.
-void RecordFloor(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, bool fresh);
-// The floor's buffer (the tests' reads), or null.
-ID3D12Resource* FloorBuffer();
-void Tick();  // advances deferred-release clock for resized floor/worklist buffers
+// The same of the shadow rays to the lamps (local_shadow.hlsl): four rays a pixel in every frame, whether the others
+// take one or a `pair`, and more after a cut. The game blurs the light on skin but not its shine, which goes to Ray
+// Reconstruction as it is: at one ray a pixel the soft edge of a lamp's light on a nose came out as torn lines
+// (docs/recon.md, "Hair under our lights"). The sun's edge is narrow and takes SubsurfaceRaysShift's.
+uint32_t SubsurfaceLampRaysShift(uint32_t since_cut, bool pair, uint32_t test_bits);
+// The same of the ambient occlusion's rays (ao.hlsl): four times the others' in every frame, eight in a cut's first. Of
+// the light passes' noise on skin only the occlusion's is wide enough for Ray Reconstruction to darken creases by (the
+// side of a nose 15% below the game's at one ray a pixel, 6% at four; docs/recon.md, "Bruises after a cut").
+uint32_t SubsurfaceAoRaysShift(uint32_t since_cut, uint32_t test_bits);
+// Tests: that shift (0-3) in every frame and at either quality, -1 as above (the capture toggle skin_rays).
+void SetSubsurfaceRays(int shift);
+int SubsurfaceRaysSet();
+// The pixel passes' lists (pixel_lists.hlsli), or null.
+ID3D12Resource* ListBuffer();
+void Tick();  // advances the deferred releases' clock (the lists' buffer grows with the view)
 
 // Tests only: each pixel's one ray (PixelLight's, two traced hits) with what its light was, float4 a pixel written into
 // `out`: the light's luminance, the largest term's kind (0 sun, 1 lamps, 2 sky, 3 the cascades) + 4 x its hit, that
@@ -254,9 +266,13 @@ void RecordWithProbes(ID3D12GraphicsCommandList* list, const gi::LightInputs& in
 void RecordGather(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, ID3D12PipelineState* gather,
                   D3D12_GPU_VIRTUAL_ADDRESS out, uint32_t step);
 
-// Probes build 7: the light given changed in a way RecordTrace does not see from the sun (the lamps, the sky): every
-// texel takes the base hysteresis for a while, so the probes follow it at build 6's pace.
+// The light changed at once and everywhere, in a way RecordTrace sees neither from the sun nor from the settings (the
+// daylight the game's bake lets in): every probe's means start again.
 void LightChanged();
+// The scene holds more than before, or less (the game draws only what the camera saw, and a hole where a wall is lets
+// the day in): the probes take their light in faster for a while, and learn anew how wide each place is open to the
+// day.
+void SceneGrew();
 
 // A frame's lamps for RecordTrace (src/lamps.hpp; at most lamps::kMaxGiven): the address of a slot of an upload ring
 // that holds them and their grid after them (lamps::BuildGrid; `grid` false: none, every lamp tested at a hit, for the

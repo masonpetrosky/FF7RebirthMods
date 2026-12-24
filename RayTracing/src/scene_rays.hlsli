@@ -1,24 +1,10 @@
 // What our passes trace, in one place (docs/plan.md, "Code health before stage 5" (9)): the view's surface points from
-// the scene depth, and rays against the scene's TLAS with masked surfaces cut as the game's materials cut
+// the scene depth (view_point.hlsli), and rays against the scene's TLAS with masked surfaces cut as the game's materials cut
 // (alpha.hlsli). Include after alpha.hlsli; the includer declares the scene, `RaytracingAccelerationStructure Scene`,
 // and the View's rows, `float4 ViewRows[FF7RT_VIEW_ROWS]` (view_layout.h).
 // SPDX-License-Identifier: MIT
 
-// The translated world point at clip space `ndc` (x right, y up) and device depth `device_z` (reverse Z).
-float3 Unproject(float2 ndc, float device_z) {
-  const float4 h = ndc.x * ViewRows[FF7RT_ROW_CLIP_TO_TRANSLATED_WORLD] +
-                   ndc.y * ViewRows[FF7RT_ROW_CLIP_TO_TRANSLATED_WORLD + 1] +
-                   device_z * ViewRows[FF7RT_ROW_CLIP_TO_TRANSLATED_WORLD + 2] +
-                   ViewRows[FF7RT_ROW_CLIP_TO_TRANSLATED_WORLD + 3];
-  return h.xyz / h.w;
-}
-
-// The translated world point of a pixel's centre in the view rect at its device depth.
-float3 SurfaceAt(int2 pixel, float device_z) {
-  const float2 rect_min = ViewRows[FF7RT_ROW_RECT_MIN].xy, rect_size = ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy;
-  const float2 uv = (float2(pixel) + 0.5 - rect_min) / rect_size;
-  return Unproject(float2(uv.x * 2 - 1, 1 - uv.y * 2), device_z);
-}
+#include "view_point.hlsli"
 
 // Traces `ray` in the scene's instances that `mask` selects with `query` (its flags say what it keeps: the nearest hit,
 // or the first for a shadow ray); a candidate on a masked surface is committed where its mask keeps it. The query's

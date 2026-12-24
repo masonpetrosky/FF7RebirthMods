@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "compute.hpp"
+#include "kBodyMarks.h"
 #include "kSceneFit.h"
 
 namespace ff7rt::scene_fit {
@@ -19,6 +20,8 @@ constexpr D3D12_DESCRIPTOR_RANGE_FLAGS kVolatile =
 
 ID3D12RootSignature* g_root = nullptr;
 ID3D12PipelineState* g_pipeline = nullptr;
+ID3D12RootSignature* g_marks_root = nullptr;
+ID3D12PipelineState* g_marks_pipeline = nullptr;
 ID3D12Resource* g_buffer = nullptr;
 ID3D12Resource* g_readback = nullptr;
 ID3D12Resource* g_predicate = nullptr;  // the verdict's copy (its first word; the second stays 0), at rest in COMMON
@@ -42,8 +45,20 @@ bool Initialize(ID3D12Device* device, std::string* error) {
   if (g_root == nullptr) return false;
   g_pipeline = compute::MakePipeline(device, g_root, kSceneFit, sizeof(kSceneFit), "the scene's fit", error);
   if (g_pipeline == nullptr) return false;
-  g_buffer = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, kBytes, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-                                 D3D12_RESOURCE_STATE_COMMON);
+  // body_marks.hlsl: t0 and t1 one-descriptor tables (the game's scene depth and G-buffer B), b1 its View, u0 the
+  // buffer.
+  static const D3D12_DESCRIPTOR_RANGE1 gbuffer_b = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 1, 0, kVolatile, 0};
+  g_marks_root = compute::MakeRootSignature(
+      device,
+      {compute::RootTable(&depth), compute::RootTable(&gbuffer_b), compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 1),
+       compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 0)},
+      "the body marks", error);
+  if (g_marks_root == nullptr) return false;
+  g_marks_pipeline =
+      compute::MakePipeline(device, g_marks_root, kBodyMarks, sizeof(kBodyMarks), "the body marks", error);
+  if (g_marks_pipeline == nullptr) return false;
+  g_buffer = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, BufferBytes(kMostWidth, kMostHeight),
+                                 D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
   g_readback = compute::MakeBuffer(device, D3D12_HEAP_TYPE_READBACK, uint64_t{kBytes} * kReadbackSlots,
                                    D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
   g_predicate = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, 8, D3D12_RESOURCE_FLAG_NONE,
@@ -71,12 +86,13 @@ void Shutdown() {
     g_readback->Unmap(0, &none);
   }
   g_mapped = nullptr;
-  for (IUnknown* p : {static_cast<IUnknown*>(g_pipeline), static_cast<IUnknown*>(g_root),
-                      static_cast<IUnknown*>(g_buffer), static_cast<IUnknown*>(g_readback),
-                      static_cast<IUnknown*>(g_predicate), static_cast<IUnknown*>(g_prev_predicate)})
+  for (IUnknown* p :
+       {static_cast<IUnknown*>(g_pipeline), static_cast<IUnknown*>(g_root), static_cast<IUnknown*>(g_marks_pipeline),
+        static_cast<IUnknown*>(g_marks_root), static_cast<IUnknown*>(g_buffer), static_cast<IUnknown*>(g_readback),
+        static_cast<IUnknown*>(g_predicate), static_cast<IUnknown*>(g_prev_predicate)})
     compute::Release(p);
-  g_pipeline = nullptr;
-  g_root = nullptr;
+  g_pipeline = g_marks_pipeline = nullptr;
+  g_root = g_marks_root = nullptr;
   g_buffer = g_readback = g_predicate = g_prev_predicate = nullptr;
 }
 
@@ -120,6 +136,21 @@ void Record(ID3D12GraphicsCommandList* list, const Inputs& in) {
   compute::Transition(list, g_predicate, D3D12_RESOURCE_STATE_PREDICATION, D3D12_RESOURCE_STATE_COMMON);
   compute::Transition(list, g_prev_predicate, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PREDICATION);
   compute::Transition(list, g_prev_predicate, D3D12_RESOURCE_STATE_PREDICATION, D3D12_RESOURCE_STATE_COMMON);
+}
+
+void RecordMarks(ID3D12GraphicsCommandList* list, const MarkInputs& in) {
+  if (!ready() || in.depth.ptr == 0 || in.gbuffer_b.ptr == 0 || in.view == 0 || in.width == 0 || in.height == 0 ||
+      in.width > kMostWidth || in.height > kMostHeight)
+    return;
+  list->SetComputeRootSignature(g_marks_root);
+  list->SetComputeRootDescriptorTable(0, in.depth);
+  list->SetComputeRootDescriptorTable(1, in.gbuffer_b);
+  list->SetComputeRootConstantBufferView(2, in.view);
+  list->SetComputeRootUnorderedAccessView(3, g_buffer->GetGPUVirtualAddress());
+  compute::UavBarrier(list);  // (another view's passes may be reading its marks)
+  list->SetPipelineState(g_marks_pipeline);
+  list->Dispatch(FF7RT_BODY_MARKS_ROW(in.width), in.height, 1);
+  compute::UavBarrier(list);
 }
 
 // D3D12 skips the commands under a predicate where its value matches the operation: EQUAL_ZERO skips them where the

@@ -1,6 +1,8 @@
 // Native HDR irradiance from the game's SampleGI through the shipped RT and
 // PT kernels. Exercise the exact UAV layout, G-buffer models and history
-// buffers while checking the tone and exposure limits independently on CPU.
+// buffers on real frames: every surface the game lights gets our light with the
+// composite's marker, finite and as bright in a cut's first frames as later on,
+// and what is shown is our light with a share of the bake under it (fill_light.hlsli).
 // SPDX-License-Identifier: MIT
 
 #include <wrl/client.h>
@@ -11,6 +13,7 @@
 #include <cstring>
 #include <vector>
 
+#include "bake_grid.hpp"
 #include "probes_test.hpp"
 #include "reflections.hpp"
 #include "textures.hpp"
@@ -31,35 +34,34 @@ Colour ReadHalf(const void* at) {
 }
 
 struct Coverage {
-  uint64_t active = 0, skin = 0, changed = 0, black = 0, outside = 0, invalid = 0, skips = 0, samples = 0;
+  uint64_t active = 0, skin = 0, changed = 0, alone = 0, invalid = 0, skips = 0, samples = 0;
   double game = 0, traced = 0, skin_game = 0, skin_traced = 0;
+  double Level() const { return traced / std::max(game, 1e-8); }
 };
 
-void Measure(const Colour& before, const Colour& after, const Colour& reflection, bool skin, bool path, Coverage* c) {
+void Measure(const Colour& before, const Colour& after, const Colour& reflection, bool skin, Coverage* c) {
   if (reflection.marker != 0) {
     ++c->samples;
     c->invalid += !reflection.Valid() || !std::isfinite(reflection.marker);
   }
-  if (after.marker != 3) {
-    c->skips += before.marker > 0 && before.marker < 1.5f;
+  const bool baked = before.marker > 0 && before.marker < 1.5f;
+  if (after.marker != 2) {
+    c->skips += baked;
     return;
   }
-  ++c->active;
-  if (!after.Valid() || !before.Valid() || !(before.marker > 0 && before.marker < 1.5f)) {
+  if (!after.Valid() || !before.Valid()) {
     ++c->invalid;
     return;
   }
+  if (!baked) {
+    ++c->alone;  // (the game has no bake there: ours alone)
+    return;
+  }
+  ++c->active;
   const double level = before.Level(), light = after.Level();
-  const double scale = (path ? 0.60 : 0.44) * (skin ? 0.40 : 1.0);
   // Half-precision storage gives up to one part in 1024 relative rounding
   // on ordinary values and one step of 2^-24 on the smallest ones.
-  const double epsilon = 0.002 * level + 6e-8;
-  c->outside += light < level * (1 - scale / 2.4) - epsilon || light > level * (1 + scale / 0.8) + epsilon;
-  if (level == 0) {
-    ++c->black;
-    c->invalid += light != 0;
-  }
-  c->changed += std::abs(light - level) > epsilon;
+  c->changed += std::abs(light - level) > 0.002 * level + 6e-8;
   c->game += level;
   c->traced += light;
   if (skin) {
@@ -75,7 +77,7 @@ void Measure(const Colour& before, const Colour& after, const Colour& reflection
 // This is for comparing kernels. PresentMon in the running game measures frame times.
 struct Timings {
   static constexpr uint32_t kWarm = 32, kWindows = 8, kFrames = 12;
-  static constexpr uint32_t kCount = kWindows * kFrames, kMarks = 5, kQueries = kCount * kMarks;
+  static constexpr uint32_t kCount = kWindows * kFrames, kMarks = 4, kQueries = kCount * kMarks;
 
   Microsoft::WRL::ComPtr<ID3D12QueryHeap> heap;
   Microsoft::WRL::ComPtr<ID3D12Resource> data;
@@ -98,7 +100,7 @@ struct Timings {
     const auto raw = ctx.gpu.ReadArray<uint64_t>(data.Get(), kQueries);
     if (raw.size() < kQueries || !std::is_sorted(raw.begin(), raw.end())) return false;
     std::printf("Player timing %s %s", path ? "PT" : "RT", high ? "Quality" : "Performance");
-    const char* names[kMarks] = {"cache", "base", "detail", "floor", "total"};
+    const char* names[kMarks] = {"cache", "base", "detail", "total"};
     for (uint32_t i = 0; i < kMarks; ++i) {
       const uint32_t begin = i + 1 == kMarks ? 0 : i, end = i + 1 == kMarks ? i : i + 1;
       double ms[kWindows] = {};
@@ -192,7 +194,7 @@ struct Noise {
           for (size_t x = bx; x < std::min(bx + 16, width); ++x) {
             const size_t offset = (pitch * y + x) * 8;
             const auto light = ReadHalf(output.data() + offset);
-            if (light.marker != 3.0f || !light.Valid()) continue;
+            if (light.marker != 2.0f || !light.Valid()) continue;
             const double baked = ReadHalf(game.data() + offset).Level();
             if (!(baked > 1e-6)) continue;
             const double delta = light.Level() / baked - 1.0;
@@ -227,12 +229,70 @@ struct Noise {
   }
 };
 
+// What is shown is our light with a share of the bake under it: one frame with none of it, with nothing else and with
+// the share of play. The rays are the same in all three, so the third is the mean of the first two by that share, and
+// the bake alone is nowhere brighter than the game has it (our rays shade it). A frame before the three claims the
+// bounce cache's cells where its rays meet places first seen: they are lit another way in that frame alone.
+void CheckShare(Context& ctx, size_t slot, const std::vector<uint8_t>& game, uint32_t frame,
+                const std::function<void(ID3D12GraphicsCommandList*, const gi::LightInputs&)>& pass) {
+  auto& sample = ctx.scene.sample;
+  const float shares[] = {0, 0, 1, bake_grid::kFill};
+  std::vector<uint8_t> frames[4];
+  for (int i = 0; i < 4; ++i) {
+    gi::LightInputs in = ctx.game_in;
+    in.frame = frame;
+    if (!sample.Run(sample.shader(), nullptr, &ctx.error, [&](ID3D12GraphicsCommandList* list) {
+          gi::LevelSettings level;
+          level.room_bake = true;
+          level.fill = shares[i];
+          gi::RecordSky(list, in, level);
+          probes::RecordBegin(list);
+          pass(list, in);
+          probes::RecordEnd(list);
+          gi::RecordEnd(list, in);
+        })) {
+      ctx.check(false, "the share of the bake was not recorded: " + ctx.error);
+      return;
+    }
+    frames[i] = sample.UavTexels(slot);
+  }
+  const std::vector<uint8_t>* shown = frames + 1;
+  size_t lit = 0, brighter = 0, unlike = 0;
+  double open = 0, worst = 0;
+  for (uint32_t y = 0; y < ctx.height; ++y)
+    for (uint32_t x = 0; x < ctx.width; ++x) {
+      const size_t at = (size_t{y} * sample.width() + x) * 8;
+      const Colour bake = ReadHalf(game.data() + at);
+      if (!(bake.marker > 0 && bake.marker < 1.5f) || !(bake.Level() > 1e-5)) continue;
+      const Colour ours = ReadHalf(shown[0].data() + at), fill = ReadHalf(shown[1].data() + at),
+                   both = ReadHalf(shown[2].data() + at);
+      ++lit;
+      open += fill.Level() / bake.Level();
+      const float b[] = {bake.r, bake.g, bake.b}, o[] = {ours.r, ours.g, ours.b}, f[] = {fill.r, fill.g, fill.b},
+                  s[] = {both.r, both.g, both.b};
+      bool above = false, off = false;
+      for (int c = 0; c < 3; ++c) {
+        above = above || f[c] > b[c] * 1.002f + 1e-6f;
+        const double mean = o[c] + (f[c] - o[c]) * double(bake_grid::kFill), by = std::abs(s[c] - mean);
+        off = off || by > 0.004 * std::max(double(s[c]), mean) + 1e-6;
+        if (mean > 1e-4) worst = std::max(worst, by / mean);
+      }
+      brighter += above;
+      unlike += off;
+    }
+  std::printf(
+      "  the bake alone: %.3f of the game's (our rays shade it) over %zu pixels, brighter than it on %zu; a "
+      "third of it under ours: unlike their mean on %zu (at most by %.2g of it)\n",
+      open / double(std::max<size_t>(lit, 1)), lit, brighter, unlike, worst);
+  ctx.check(lit > ctx.pixels / 2 && brighter == 0 && unlike == 0,
+            "what is shown is not our light with a share of the bake under it");
+}
+
 bool CheckPlayer(Context& ctx, size_t slot, const std::vector<uint8_t>& game, const std::vector<uint8_t>& models,
                  bool path, bool high, bool profile, bool noise) {
   auto& sample = ctx.scene.sample;
   auto& check = ctx.check;
   auto settings = ctx.game_schedule;
-  settings.bake_guided = true;
   const auto mode = path   ? probes::IndirectMode::kPath
                     : high ? probes::IndirectMode::kRtGlossyQuality
                            : probes::IndirectMode::kRt;
@@ -240,7 +300,7 @@ bool CheckPlayer(Context& ctx, size_t slot, const std::vector<uint8_t>& game, co
   const auto pitch = size_t{sample.width()};
   const size_t words = 72 + 3 * pixels;  // header, ray list and one packed sample per pixel
   probes::SetBounceCache(true, true);
-  Coverage c;
+  Coverage c, first, settled;
   Timings timings;
   Noise grain;
   if (noise && !path && !grain.InitAo(ctx)) {
@@ -270,10 +330,8 @@ bool CheckPlayer(Context& ctx, size_t slot, const std::vector<uint8_t>& game, co
                       probes::RecordBounceCache(list, lighting, f == 0);
                       if (measure) timings.Mark();
                       recorded = probes::RecordPathIndirect(
-                          list, lighting, high ? 2 : 1, reflections::Buffer()->GetGPUVirtualAddress(), true, true, true,
-                          0, true, high ? 2 : 1, 0, f, mode, measure ? &Timings::Extra : nullptr, &timings);
-                      if (measure) timings.Mark();
-                      if (recorded) probes::RecordFloor(list, lighting, f == 0);
+                          list, lighting, high ? 2 : 1, reflections::Buffer()->GetGPUVirtualAddress(), true, true, 0,
+                          true, high ? 2 : 1, 0, f, mode, measure ? &Timings::Extra : nullptr, &timings);
                       if (measure) {
                         timings.Mark();
                         if (f + 1 == frames && timings.at == Timings::kQueries)
@@ -309,21 +367,29 @@ bool CheckPlayer(Context& ctx, size_t slot, const std::vector<uint8_t>& game, co
         const size_t p = size_t{y} * ctx.width + x;
         const size_t at = (size_t{y} * pitch + x) * 8;
         const uint32_t model = models[p * 4 + 3] & 15;
-        Measure(ReadHalf(game.data() + at), ReadHalf(output.data() + at), ReadHalf(glossy.data() + 72 + pixels + 2 * p),
-                model == 3 || model == 5, path, &c);
+        for (Coverage* of : {&c, f < 2 ? &first : &settled})
+          Measure(ReadHalf(game.data() + at), ReadHalf(output.data() + at),
+                  ReadHalf(glossy.data() + 72 + pixels + 2 * p), model == 3 || model == 5, of);
       }
   }
   std::printf(
-      "Player %s %s: %llu active, %llu changed, %llu reflected, %llu black, %llu skipped, "
-      "%llu invalid, %llu out of bounds, total %.4f of bake, skin %.4f over %llu samples\n",
-      path ? "PT" : "RT", high ? "Quality" : "Performance", c.active, c.changed, c.samples, c.black, c.skips, c.invalid,
-      c.outside, c.traced / std::max(c.game, 1e-8), c.skin_traced / std::max(c.skin_game, 1e-8), c.skin);
+      "Player %s %s: %llu active, %llu changed, %llu reflected, %llu without a bake, %llu skipped, %llu invalid, "
+      "total %.4f of bake (a cut's first two frames %.4f), skin %.4f over %llu samples\n",
+      path ? "PT" : "RT", high ? "Quality" : "Performance", c.active, c.changed, c.samples, c.alone, c.skips, c.invalid,
+      settled.Level(), first.Level(), c.skin_traced / std::max(c.skin_game, 1e-8), c.skin);
   if (noise && !path) check(grain.ReportAo(high), "invalid AO statistics or correlated AO and GI samples");
   if (noise) check(grain.Report(path, high), "invalid player noise or block reinforcement above 1.15");
   if (profile) check(timings.Report(ctx, path, high), "invalid player timestamps");
-  check(c.invalid == 0 && c.outside == 0, "player lighting violated the bake or reflection limits");
+  check(c.invalid == 0, "player lighting gave an invalid light or reflection");
+  check(profile || noise || std::abs(first.Level() / settled.Level() - 1) < 0.05,
+        "a cut's first frames are not as bright as those after");
   check(c.skips == 0, "lost a receiver marked by the native bake");
   check(c.active >= pixels && c.changed >= pixels / 2 && c.samples > 0, "player lighting failed to engage");
+  if (profile || noise) return true;
+  CheckShare(ctx, slot, game, 58000 + frames, [&](ID3D12GraphicsCommandList* list, const gi::LightInputs& in) {
+    probes::RecordPathIndirect(list, in, high ? 2 : 1, reflections::Buffer()->GetGPUVirtualAddress(), true, true, 0,
+                               true, high ? 2 : 1, 0, 100, mode);
+  });
   return true;
 }
 }  // namespace

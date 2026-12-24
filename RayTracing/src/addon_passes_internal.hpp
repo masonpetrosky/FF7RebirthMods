@@ -11,6 +11,8 @@
 namespace ff7rt::addon {
 
 // In addon_passes_env.cpp.
+void MarkBodies(ID3D12GraphicsCommandList* list, CommandListData& data, D3D12_GPU_DESCRIPTOR_HANDLE depth,
+                D3D12_GPU_DESCRIPTOR_HANDLE gbuffer_b, D3D12_GPU_VIRTUAL_ADDRESS view);
 void JudgeFit(ID3D12GraphicsCommandList* list, CommandListData& data, D3D12_GPU_DESCRIPTOR_HANDLE depth,
               D3D12_GPU_VIRTUAL_ADDRESS view, const ff7rt::capture::Manager::SceneView& scene);
 bool ReadUploaded(CommandListData& data, const buffer_range& range, size_t size, void* out);
@@ -25,6 +27,7 @@ inline bool AtWaterDraw(command_list* cmd_list, CommandListData& data, IssueDraw
 }
 
 // In addon_passes_gi.cpp.
+uint32_t FramesSinceCut(CommandListData& data, const buffer_range& view);
 bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint32_t y, uint32_t z);
 void AtCompositeDirect(command_list* cmd_list, CommandListData& data);
 void AtComposite(command_list* cmd_list, CommandListData& data);

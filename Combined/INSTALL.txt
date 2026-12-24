@@ -2,8 +2,7 @@ FF7 Rebirth Mods 0.3.0
 Private release candidate for FINAL FANTASY VII REBIRTH on Steam
 
 Choose individual ray-traced effects or trace direct and indirect light
-together. Both modes use the game's baked lighting as a reference for
-indirect light. They add no light that follows the player.
+together. Neither mode adds a light that follows the player.
 
 The package also includes NPC Motion, DLSS adjustments, Reflex, a display
 frame limiter, 16x anisotropic filtering, Streaming Fix, and Vegetation
@@ -39,6 +38,11 @@ Choosing lighting
 * Path tracing has its own preset. It traces light from the game's sun
   and lamps, bounced light, reflections and occlusion together. It keeps
   your ray tracing choices for when you switch back.
+* With path tracing, global illumination or reflections on, bounced
+  light comes from the rays, over a third of the light the game's
+  artists placed by hand. Light and shade are more distinct than in
+  the game and some rooms are darker. If a place is too dark for you,
+  raise Bounced light. The sun and the lamps keep their level.
 * Each effect and path tracing start on Performance. Try Quality one
   setting at a time if you have GPU headroom. AO settings also let you
   adjust strength and radius. Reset restores 0.80, 90 cm and Performance.

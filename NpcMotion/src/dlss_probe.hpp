@@ -24,6 +24,7 @@ struct ViewValues {
   float world_to_view[16] = {};  // Translation(View_PreViewTranslation) * View_TranslatedWorldToView
   float view_to_clip[16] = {};   // View_ViewToClipNoAA (unjittered)
   bool has_matrices = false;
+  float world_time = -1;  // View_GameTime; negative: not in the shader's reflection
 };
 
 // Installs the hooks once NGX is loaded. `log_path` empty = no logging.

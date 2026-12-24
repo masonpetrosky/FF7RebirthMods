@@ -3,19 +3,15 @@
 #ifndef FF7RT_GLOSSY_HLSLI
 #define FF7RT_GLOSSY_HLSLI
 
-// The room term alone cannot reproduce the game's log-space SSR blend.
-// Preserve that complete result on broad dielectric lobes. Across the
-// transition, alternate which estimator supplies the entire reflection.
-// The same decision services the compact and full passes and the RR guide.
-// Complement successive frames so a 50% mixture sees each result once per pair.
-bool TracedReflection(uint2 pixel, float roughness, float metallic) {
-  if (ReflectionShare(roughness, metallic) <= 0.0) return false;
-  if ((BakeTest(probe_flags >> 6, pixel) & 32768u) != 0) return true;
-  const float keep = smoothstep(0.36, 0.50, roughness) * (1.0 - smoothstep(0.0, 0.10, metallic));
-  const uint frame = rays_and_frame >> 16;
-  const uint h = Hash((pixel.x | (pixel.y << 16)) ^ Hash((frame >> 1) ^ 0x7992b52du));
-  const float u = (float(h >> 16) + 0.5) * (1.0 / 65536.0);
-  return ((frame & 1u) == 0 ? u : 1.0 - u) >= keep;
+// Whether a surface of shading model `model` gets a reflection of rays of its own: any but hair, which is thinner than a
+// pixel, and what is not lit at all.
+bool TakesReflection(uint model) { return model != kGameHair && model != 0u; }
+
+// Of those, the ones that path_indirect.hlsl traces such rays for: metals, and what is smoother than the tier's cut. The
+// others reflect what the rays of their diffuse light find, as skin does and what lets light through (model 2).
+float GlossyCut(uint tier) { return tier == 0u ? 0.20 : tier == 1u ? 0.35 : 0.45; }
+bool OwnReflection(uint model, float metallic, float roughness, uint tier) {
+  return !GameSkin(model) && model != 2u && (metallic >= 0.10 || roughness < GlossyCut(tier));
 }
 
 // A frame's specular sample for Ray Reconstruction is the ray's light times the ray's weight over the weights' mean:
@@ -32,18 +28,19 @@ float GgxMeanWeight(float f0, float roughness, float nov) {
 // The most of the sky's share a frame's sample hands to the composite (the share is such a weight, not a fraction).
 static const float kSkyShareMax = 16.0;
 
-#if PATH_INDIRECT_SPEC || GUIDED_GLOSSY
+#if PATH_INDIRECT_SPEC || SHARED_GLOSSY
 // Use the same first-hit material, moving occluders and BRDF normalization
 // for independent RT reflections and joint PT.
 float4 GlossySample(SurfaceRays s, uint2 pixel, uint frame, float3 v, float nov, float f0, float roughness, float alpha,
                     uint trace_mask, uint s_rays, float emissive_cap, bool sky_to_composite,
-                    bool static_only, float check_share, bool normalize_here, out float hit) {
+                    bool static_only, bool normalize_here, out float hit) {
   float3 t, b;
   Basis(s.normal, t, b);
   const float3 v_local = float3(dot(v, t), dot(v, b), nov);
   uint state = Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash(frame * 0xCB1AB31Fu ^ 0x7A21u)));
 
   const float3 sky = BounceSky();
+  g_mirror = 1 - BroadLobe(roughness);  // (bake_light.hlsli, fill_light.hlsli)
   bool start_checked;  // SeenThroughOrigin asked for this pixel (once: here, or by the first ray that ends over it)
   float3 ray_origin = OpenRayOrigin(s, start_checked);
   float3 sum_rgb = 0;
@@ -66,7 +63,7 @@ float4 GlossySample(SurfaceRays s, uint2 pixel, uint frame, float3 v, float nov,
           float3 s_rad = 0;
           [loop] for (uint attempt = 0u; attempt < 2u; ++attempt) {
             s_rad = GatherRayDirectSpec(ray_origin, l, sky, state, first_t, trace_mask, !sky_to_composite, emissive_cap,
-                                        static_only, check_share);
+                                        static_only);
             float3 open_origin;
             if (start_checked || !SeenThroughSuspect(s, ray_origin, l, first_t)) break;
             start_checked = true;

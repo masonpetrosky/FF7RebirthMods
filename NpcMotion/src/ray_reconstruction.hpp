@@ -25,6 +25,7 @@ namespace npcmotion::rr {
 struct Matrices {
   float world_to_view[16];  // Translation(View_PreViewTranslation) * View_TranslatedWorldToView
   float view_to_clip[16];   // View_ViewToClipNoAA
+  float world_time = -1;    // View_GameTime: the world's clock (s), which stands in the pause menu; negative: not known
 };
 
 // Where messages go (0 info, 1 warning, 2 error); addon.cpp passes ReShade's log.
@@ -40,7 +41,8 @@ bool wanted();
 void ResetHistory();
 // The ini's RayReconstructionKeepView (RayTracing/docs/plan.md, "The world's light kept through the menu"):
 // a camera cut keeps the view before it in a second feature, and a later cut back to its camera resumes its history
-// (the pause menu's close: the world as before the menu); off, one feature, its history reset at each cut.
+// if the world stood still meanwhile (the pause menu's close: the world as before the menu); off, one feature, its
+// history reset at each cut.
 void SetKeepView(bool on);
 // The ini's RayReconstructionTransparencyGuide (RayTracing/docs/plan.md, "The hair sparkles"): the scene
 // colour before the Vegetation and Hair Fix blends its soft edges over it (its FF7VH_ColorBeforeSoftEdges) given to Ray
@@ -54,7 +56,8 @@ bool transparency_guide();
 // that the noise that pass blurs into blotches on skin is denoised; off, none is given.
 void SetSubsurfaceGuide(bool on);
 // Development: shows one guide over DLSS's output (0 off, 1 diffuse albedo, 2 specular albedo, 3 normals, 4 roughness,
-// 5 the transparencies: where the colour and the colour before transparency differ).
+// 5 the transparencies: where the colour and the colour before transparency differ, 6 the subsurface guide, 7 the
+// colour as Ray Reconstruction gets it); 0 for any other.
 void SetGuideView(int guide);
 int guide_view();
 

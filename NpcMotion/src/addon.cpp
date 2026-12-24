@@ -87,6 +87,8 @@ const char* const kViewVariables[5] = {"View_TemporalAAJitter", "View_TemporalAA
 // is the unjittered projection matrix (Unreal's GetProjectionNoAAMatrix()), matching NVIDIA's official UE DLSS-RR
 // plugin.
 const char* const kViewMatrices[3] = {"View_TranslatedWorldToView", "View_ViewToClipNoAA", "View_PreViewTranslation"};
+// The world's clock, looked up apart too: whether the world stood still while the camera was elsewhere.
+const char* const kViewTime[1] = {"View_GameTime"};
 constexpr char kPreviousBones[] = "PreviousBoneMatrices";
 
 std::atomic<bool> g_enabled{true};
@@ -166,6 +168,8 @@ struct SkinRegisters {
   bool has_view = false;
   uint32_t matrix_offsets[std::size(kViewMatrices)] = {};  // in the same View buffer
   bool has_matrices = false;
+  uint32_t time_offset = 0;
+  bool has_time = false;
 };
 std::shared_mutex g_pipelines_mutex;
 std::unordered_map<uint64_t, SkinRegisters> g_skin_pipelines;
@@ -711,6 +715,11 @@ std::optional<SkinRegisters> InspectVertexShader(const shader_desc& vs) {
                           g_reflection.FindConstants(vs.code, vs.code_size, "View", kViewMatrices,
                                                      std::size(kViewMatrices), &matrices, regs.matrix_offsets) &&
                           matrices.reg == regs.view.reg && matrices.space == regs.view.space;
+      ff7r::Binding time;
+      regs.has_time =
+          regs.has_view &&
+          g_reflection.FindConstants(vs.code, vs.code_size, "View", kViewTime, 1, &time, &regs.time_offset) &&
+          time.reg == regs.view.reg && time.space == regs.view.space;
       result = regs;
     } else ++g_reflection_failures;
   }
@@ -912,6 +921,10 @@ void CaptureViewValues(device* dev, const ff7r::Layouts& layouts, const CommandL
     first = std::min({first, matrices[0], matrices[1], matrices[2]});
     last = std::max({last, matrices[0] + 64, matrices[1] + 64, matrices[2] + 16});
   }
+  if (data.registers.has_time) {
+    first = std::min(first, data.registers.time_offset);
+    last = std::max(last, data.registers.time_offset + 4);
+  }
   const buffer_range& range = data.root_cbvs[param];
   void* mapped = nullptr;
   if (!dev->map_buffer_region(range.buffer, range.offset + first, last - first, map_access::read_only, &mapped) ||
@@ -938,6 +951,8 @@ void CaptureViewValues(device* dev, const ff7r::Layouts& layouts, const CommandL
     values.world_to_view[15] = 1.0f;
     values.has_matrices = true;
   }
+  if (data.registers.has_time)
+    memcpy(&values.world_time, bytes + data.registers.time_offset - first, sizeof(values.world_time));
   dev->unmap_buffer_region(range.buffer);
   npcmotion::dlss_probe::SetViewValues(frame, values);
   static std::once_flag once;
@@ -945,10 +960,10 @@ void CaptureViewValues(device* dev, const ff7r::Layouts& layouts, const CommandL
     char line[480];
     snprintf(line, sizeof(line),
              "View values read (root parameter %u): pre-exposure %g, material mip bias %g, texture bias (%g, %g, %g, "
-             "%g), jitter sequence %g; view matrices %s (WorldToView row 3 %g %g %g %g; ViewToClipNoAA %g %g %g %g / "
-             "row 3 %g %g %g %g)",
+             "%g), jitter sequence %g; world's clock %g s; view matrices %s (WorldToView row 3 %g %g %g %g; "
+             "ViewToClipNoAA %g %g %g %g / row 3 %g %g %g %g)",
              param, values.pre_exposure, values.mip_bias, values.sampler_bias[0], values.sampler_bias[1],
-             values.sampler_bias[2], values.sampler_bias[3], values.taa_params[1],
+             values.sampler_bias[2], values.sampler_bias[3], values.taa_params[1], values.world_time,
              values.has_matrices ? "read" : "not in the shader's reflection", values.world_to_view[12],
              values.world_to_view[13], values.world_to_view[14], values.world_to_view[15], values.view_to_clip[0],
              values.view_to_clip[5], values.view_to_clip[10], values.view_to_clip[11], values.view_to_clip[12],
@@ -1138,7 +1153,7 @@ void OnPresent(command_queue*, swapchain*, const rect*, const rect*, uint32_t, c
     g_rr_auto = false;
     if (RayTracingLoaded()) npcmotion::rr::SetWanted(true);
   }
-  if (KeyPressed(g_rr_guide_key, rr_guide_down)) npcmotion::rr::SetGuideView((npcmotion::rr::guide_view() + 1) % 7);
+  if (KeyPressed(g_rr_guide_key, rr_guide_down)) npcmotion::rr::SetGuideView(npcmotion::rr::guide_view() + 1);
   static bool rr_transparency_down = false;
   if (KeyPressed(g_rr_transparency_key, rr_transparency_down))
     npcmotion::rr::SetTransparencyGuide(!npcmotion::rr::transparency_guide());
@@ -1290,7 +1305,7 @@ void OnOverlay(effect_runtime*) {
     if (g_rr_key != 0) ImGui::Text("Ray Reconstruction toggle key: virtual-key %d", g_rr_key);
     int guide = npcmotion::rr::guide_view();
     if (ImGui::Combo("Show a guide (development)", &guide,
-                     "Off\0Diffuse albedo\0Specular albedo\0Normals\0Roughness\0Transparency\0Subsurface\0"))
+                     "Off\0Diffuse albedo\0Specular albedo\0Normals\0Roughness\0Transparency\0Subsurface\0Colour in\0"))
       npcmotion::rr::SetGuideView(guide);
   }
   ImGui::Spacing();

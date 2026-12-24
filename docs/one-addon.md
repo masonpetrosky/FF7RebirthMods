@@ -61,6 +61,22 @@ fixes the order, and gives the player one file, one ini, one overlay and one lis
 - **Builds:** `.\build.ps1` builds the combined add-on and, while the move goes on, the five standalone ones.
   `package.ps1 Combined` makes its zip.
 
+## The game that does not close (2026-12-24)
+
+Four of some 165 closes in our sessions left the process behind: no window, all its memory kept, and Steam showing the
+game as running. All four came in the Chapter 12 flight. A dump (`tools/hang_dump.py`) says what it is. `StaticExit`
+purges the game's objects, and the destructor of a character rig's memory (`FRigVMMemoryContainer`) calls into a struct
+description that is already gone: an access violation at exe+0xb5880c or +0xb58879. The crash handler then runs the
+program's `exit()` once more, whose own destructors fault at exe+0x1070587, and it waits for itself for good.
+
+**It is the game's.** No thread or stack frame of ours is in it, and with our ray tracing fully off the second of the
+first two closes at that moment of the flight did the same. What we can do is keep it from staying behind:
+`common/addon.hpp`, `stuck_exit`. ReShade ends an effect runtime with each swap chain. When the last has gone and 45 s
+later there is still no new one and no window, the add-on writes a warning to ReShade.log and ends the process. (A clean
+exit takes 3 to 5 s.) By then the game has written its saves and closed its window, so nothing is lost. `tools/game.py
+close` reports such an end as a crash on exit and keeps a dump of it. First seen at work the same day: runtime gone at
+05:22:48, process ended at 05:23:33.
+
 ## Order of work, each step's checks
 
 1. **Ray Tracing joins this repository** as `RayTracing/`, its history kept (as the five repositories were brought in
@@ -314,6 +330,9 @@ fixes the order, and gives the player one file, one ini, one overlay and one lis
    listing the other parts' fixes too. The GitHub release went back to a draft the same day (the user: "Yes, make it
    a draft"): hidden from visitors with its zip and notes, the tag `Combined-v0.1.0` still public; publish it again
    or replace it at the launch.
+   *The launch's build is 0.3.0:* its text is `../Combined/docs/release-notes.md` (written 2026-12-24, 0.1.0's is in
+   the history), the player's guide `../Combined/INSTALL.txt`. Its tag `Combined-v0.3.0` publishes both: not before the
+   user says so.
    *The standalone add-ons (the user, 2026-12-09, asked whether the hair soft-edge fix of d4963e3 should go out as
    Vegetation and Hair Fix 0.3.2: "Aren't we deprecating vegetation and hair fix anyway when we publish path
    tracing"):* the launch deprecates them, so no standalone add-on gets a point release meanwhile; what is fixed

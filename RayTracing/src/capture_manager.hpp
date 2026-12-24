@@ -204,7 +204,6 @@ class Manager {
     kGiBlend,
     kGiSample,
     kGiExtra,
-    kGiFloor,
     kReflectRays,
     kReflectResolve,
     kGiCache,
@@ -281,6 +280,7 @@ class Manager {
     D3D12_GPU_VIRTUAL_ADDRESS albedo_records = 0, sections = 0;
     uint32_t sample_cell = 0xFFFFFFFFu, section_slots = 0;
     uint32_t environment_instances = 0;
+    uint32_t changes = 0;  // how many of the environment's groups got their structures or went, so far
     uint32_t serial = 0, frame = 0;
     D3D12_GPU_VIRTUAL_ADDRESS albedo_tiles = 0, soup = 0;
     uint32_t albedo_tile_count = 0;

@@ -18,6 +18,7 @@
 #include "gpu.hpp"
 #include "kFakeSunPS.h"
 #include "kFakeSunVS.h"
+#include "scene_fit.hpp"
 #include "screen_pass.hpp"
 
 namespace ff7rt::test {
@@ -35,15 +36,15 @@ namespace ff7rt::test {
 struct PassTexture {
   DXGI_FORMAT format = DXGI_FORMAT_B8G8R8A8_UNORM;
   uint32_t texel_bytes = 4;
-  const std::vector<uint8_t>* start = nullptr;     // width x height texels
+  const std::vector<uint8_t>* start = nullptr;  // width x height texels
   const std::vector<uint8_t>* expected = nullptr;
 };
 
 struct PixelPassResult {
   bool ran = false;
-  uint64_t differ = 0;        // texels unlike the expected ones
-  uint64_t over_one = 0;      // of them, by more than 1 in a byte
-  uint64_t draw_differs = 0;  // pixels of the game's draw after our pass unlike its draw over what our pass left
+  uint64_t differ = 0;         // texels unlike the expected ones
+  uint64_t over_one = 0;       // of them, by more than 1 in a byte
+  uint64_t draw_differs = 0;   // pixels of the game's draw after our pass unlike its draw over what our pass left
   std::vector<uint8_t> after;  // the texture after our pass
 };
 
@@ -82,8 +83,8 @@ inline PixelPassResult CheckPixelPass(Gpu& gpu, const DescriptorArena& arena, ui
   };
   const D3D12_RESOURCE_STATES kShaderResource =
       D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-  ID3D12Resource* target = texture(texture_in.format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
-                                   D3D12_RESOURCE_STATE_COPY_DEST, nullptr);
+  ID3D12Resource* target =
+      texture(texture_in.format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_DEST, nullptr);
   ID3D12Resource* color = texture(DXGI_FORMAT_R32G32B32A32_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
                                   D3D12_RESOURCE_STATE_RENDER_TARGET, nullptr);
   D3D12_CLEAR_VALUE depth_clear = {DXGI_FORMAT_D32_FLOAT, {}};
@@ -112,8 +113,8 @@ inline PixelPassResult CheckPixelPass(Gpu& gpu, const DescriptorArena& arena, ui
   const D3D12_CPU_DESCRIPTOR_HANDLE dsv = dsvs->GetCPUDescriptorHandleForHeapStart();
   device->CreateDepthStencilView(zbuffer, nullptr, dsv);
   // Its root signature: the table (t0-t3), a root SRV (t4), a root CBV (b0), root constants (b1).
-  D3D12_DESCRIPTOR_RANGE1 range = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 4, 0, 0,
-                                   D3D12_DESCRIPTOR_RANGE_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE, 0};
+  D3D12_DESCRIPTOR_RANGE1 range = {
+      D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 4, 0, 0, D3D12_DESCRIPTOR_RANGE_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE, 0};
   namespace compute = ff7rt::compute;
   const auto none = D3D12_ROOT_DESCRIPTOR_FLAG_NONE;
   std::string root_error;
@@ -147,7 +148,7 @@ inline PixelPassResult CheckPixelPass(Gpu& gpu, const DescriptorArena& arena, ui
   ID3D12Resource* extra = gpu.Upload(&extra_value, 4);
   ff7rt::screen::Pass pass;
   // The verdict on our scene's fit (scene_fit.hpp), unless the test gives one: a zeroed buffer, our scene fits.
-  ID3D12Resource* fits = given.fit == 0 ? gpu.Uav(64) : nullptr;
+  ID3D12Resource* fits = given.fit == 0 ? gpu.Uav(ff7rt::scene_fit::BufferBytes(width, height)) : nullptr;
   const D3D12_VIEWPORT viewport = {0, 0, float(width), float(height), 0, 1};
   const D3D12_RECT full = {0, 0, static_cast<LONG>(width), static_cast<LONG>(height)};
   const D3D12_RECT game_scissor = scissor != nullptr ? *scissor : full;
@@ -285,8 +286,8 @@ inline PixelPassResult CheckPixelPass(Gpu& gpu, const DescriptorArena& arena, ui
     result.after = std::move(ours_texture);
   }
   pass.Shutdown();
-  for (IUnknown* u : std::initializer_list<IUnknown*>{target, color, zbuffer, rtvs, dsvs, game_root, game_pso, light,
-                                                      extra, fits})
+  for (IUnknown* u :
+       std::initializer_list<IUnknown*>{target, color, zbuffer, rtvs, dsvs, game_root, game_pso, light, extra, fits})
     ff7rt::compute::Release(u);
   return result;
 }

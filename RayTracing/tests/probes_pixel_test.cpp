@@ -1,4 +1,4 @@
-// Split module of probes_test.cpp: RR pixel light, floor, contact shading, bounce cache, flares, ReSTIR GI & guided.
+// Split module of probes_test.cpp: RR pixel light, contact shading, bounce cache, flares, ReSTIR GI & guided.
 // SPDX-License-Identifier: MIT
 
 #include <algorithm>
@@ -48,11 +48,6 @@ void RunProbesPixelChecks(Context& ctx) {
   const uint32_t lamp_copies = ctx.lamp_copies;
   const bool gather = ctx.gather;
   const int gather_hits = ctx.gather_hits;
-  const uint32_t floor_frames = ctx.floor_frames;
-  const uint32_t floor_reach = ctx.floor_reach;
-  const uint32_t floor_character_rays = ctx.floor_character_rays;
-  const uint32_t floor_details = ctx.floor_details;
-  const uint32_t floor_first_dynamic = ctx.floor_first_dynamic;
   const char* const argv6 = ctx.argv6;
   const uint32_t contact_frames = ctx.contact_frames;
   const uint32_t pixel_frames = ctx.pixel_frames;
@@ -139,11 +134,6 @@ void RunProbesPixelChecks(Context& ctx) {
   (void)lamp_copies;
   (void)gather;
   (void)gather_hits;
-  (void)floor_frames;
-  (void)floor_reach;
-  (void)floor_character_rays;
-  (void)floor_details;
-  (void)floor_first_dynamic;
   (void)argv6;
   (void)contact_frames;
   (void)pixel_frames;
@@ -193,233 +183,8 @@ void RunProbesPixelChecks(Context& ctx) {
   (void)pso;
   (void)bind_test;
   (void)finish;
-  if (!lamp_checks && floor_frames > 64) {
-    const auto half = [](uint16_t h) {
-      const uint32_t e = (h >> 10) & 31u, m = h & 1023u;
-      const float v = e == 0    ? std::ldexp(static_cast<float>(m), -24)
-                      : e == 31 ? 0.0f
-                                : std::ldexp(static_cast<float>(m | 1024u), static_cast<int>(e) - 25);
-      return (h & 0x8000u) ? -v : v;
-    };
-    const uint32_t pitch = sample.width();
-    const std::vector<uint8_t>& bake_bytes = sample.expected(1);  // B, SampleGI's u1
-    const auto lum_at = [&](const std::vector<uint8_t>& b, uint32_t x, uint32_t y) {
-      const size_t q = (size_t{y} * pitch + x) * 8;
-      if (q + 8 > b.size()) return 0.0;
-      uint16_t h[4];
-      memcpy(h, b.data() + q, 8);
-      return Luminance(half(h[0]), half(h[1]), half(h[2]));
-    };
-    constexpr uint32_t kT = 64;
-    const uint32_t tx = (width + kT - 1) / kT, ty = (height + kT - 1) / kT;
-    std::vector<double> bake_t(size_t{tx} * ty, 0.0);
-    for (uint32_t y = 0; y < height; ++y)
-      for (uint32_t x = 0; x < width; ++x)
-        if (fits[size_t{y} * width + x]) bake_t[size_t{y / kT} * tx + x / kT] += lum_at(bake_bytes, x, y);
-    std::vector<double> ours_alone;
-    for (int with_floor = 0; with_floor < 2; ++with_floor) {
-      std::vector<double> ours_t(bake_t.size(), 0.0);
-      std::vector<float> mean_rgb(images.empty() ? 0 : pixels * 3, 0.0f);  // --images: B's mean over the frames counted
-      std::vector<double> l_sum(pixels, 0.0), l_sq(pixels, 0.0);  // each pixel's luminance in B over the frames
-      uint32_t counted = 0;
-      for (uint32_t f = 0; f < floor_frames; ++f) {
-        ff7rt::gi::LightInputs gi = game_in;
-        gi.frame = (51000 + f) & 0xFFFFu;
-        if (!sample.Run(sample.shader(), nullptr, &error, [&](ID3D12GraphicsCommandList* list) {
-              ff7rt::probes::RecordBegin(list);
-              ff7rt::probes::RecordPixelLight(list, gi, 1, 2, 0, floor_character_rays, floor_reach, with_floor != 0,
-                                              floor_details | floor_first_dynamic);
-              if (with_floor) ff7rt::probes::RecordFloor(list, gi, f == 0);
-              ff7rt::probes::RecordEnd(list);
-            })) {
-          std::printf("the floor's frames: %s\n", error.c_str());
-          break;
-        }
-        if (f < 64) continue;
-        const auto out = sample.UavTexels(1);  // B
-        ++counted;
-        for (uint32_t y = 0; y < height; ++y)
-          for (uint32_t x = 0; x < width; ++x) {
-            const double l = lum_at(out, x, y);
-            l_sum[size_t{y} * width + x] += l;
-            l_sq[size_t{y} * width + x] += l * l;
-          }
-        if (!mean_rgb.empty())
-          for (uint32_t y = 0; y < height; ++y)
-            for (uint32_t x = 0; x < width; ++x) {
-              const size_t q = (size_t{y} * pitch + x) * 8;
-              uint16_t h[4];
-              memcpy(h, out.data() + q, 8);
-              for (int c = 0; c < 3; ++c) mean_rgb[(size_t{y} * width + x) * 3 + c] += half(h[c]);
-            }
-        for (uint32_t y = 0; y < height; ++y)
-          for (uint32_t x = 0; x < width; ++x)
-            if (fits[size_t{y} * width + x]) ours_t[size_t{y / kT} * tx + x / kT] += lum_at(out, x, y);
-      }
-      for (double& v : ours_t) v /= std::max(1u, counted);
-      // By Unreal's shading model (G-buffer B's alpha): B's sum over the bake's, and each pixel's noise (its spread
-      // over the frames over its mean, floored at a tenth of the model's mean) at the median and 90th percentile.
-      {
-        static const std::vector<uint8_t> gb = ff7rt::test::ReadFile(argv6);
-        double ours_m[16] = {}, bake_m[16] = {};
-        std::vector<double> noise_m[16];
-        double mean_all[16] = {};
-        uint32_t n_m[16] = {};
-        for (size_t p = 0; p < pixels; ++p) {
-          if (!fits[p] || p * 4 + 3 >= gb.size()) continue;
-          const uint32_t m = gb[p * 4 + 3] & 15u;
-          mean_all[m] += l_sum[p] / std::max(1u, counted);
-          ++n_m[m];
-        }
-        for (size_t p = 0; p < pixels; ++p) {
-          if (!fits[p] || p * 4 + 3 >= gb.size()) continue;
-          const uint32_t m = gb[p * 4 + 3] & 15u;
-          const uint32_t x = static_cast<uint32_t>(p % width), y = static_cast<uint32_t>(p / width);
-          const double mean = l_sum[p] / std::max(1u, counted);
-          const double sd = std::sqrt(std::max(0.0, l_sq[p] / std::max(1u, counted) - mean * mean));
-          ours_m[m] += mean;
-          bake_m[m] += lum_at(bake_bytes, x, y);
-          noise_m[m].push_back(sd / std::max(mean, 0.1 * mean_all[m] / std::max(1u, n_m[m])));
-        }
-        for (uint32_t m = 0; m < 16; ++m)
-          if (n_m[m] > 2000)
-            std::printf(
-                "    shading model %u (%u pixels): B over the bake %.3f; each pixel's noise %.3f at the median, %.3f "
-                "at the 90th\n",
-                m, n_m[m], bake_m[m] > 0 ? ours_m[m] / bake_m[m] : 0.0, Percentile(noise_m[m], 0.5),
-                Percentile(noise_m[m], 0.9));
-      }
-      if (!images.empty()) {  // B's mean over the frames counted, <prefix>_floor_b.pfm or _nofloor_b.pfm; the bake,
-                              // _bake.pfm
-        for (float& v : mean_rgb) v /= std::max(1u, counted);
-        WritePfm(images + (with_floor ? "_floor_b.pfm" : "_nofloor_b.pfm"), width, height, mean_rgb);
-        std::vector<float> bake_rgb(pixels * 3, 0.0f);
-        for (uint32_t y = 0; y < height; ++y)
-          for (uint32_t x = 0; x < width; ++x) {
-            const size_t q = (size_t{y} * pitch + x) * 8;
-            uint16_t g[4];
-            memcpy(g, bake_bytes.data() + q, 8);
-            for (int c = 0; c < 3; ++c) bake_rgb[(size_t{y} * width + x) * 3 + c] = half(g[c]);
-          }
-        WritePfm(images + "_bake.pfm", width, height, bake_rgb);
-      }
-      std::vector<double> err;
-      double ours_sum = 0, bake_sum = 0;
-      for (size_t k = 0; k < bake_t.size(); ++k)
-        if (bake_t[k] > 0 && ours_t[k] > 0) {
-          err.push_back(std::fabs(ours_t[k] - bake_t[k]) / bake_t[k]);
-          ours_sum += ours_t[k];
-          bake_sum += bake_t[k];
-        }
-      std::printf(
-          "  the RR form's light in B %s the bake's floor, %u frames: against the bake per 64 px tile |ours - "
-          "bake| / bake %.3f at the median, %.3f at the 90th percentile (%zu tiles); the sums %.3fx the bake's\n",
-          with_floor ? "with" : "without", counted, Percentile(err, 0.5), Percentile(err, 0.9), err.size(),
-          bake_sum > 0 ? ours_sum / bake_sum : 0.0);
-    }
-    // The cost: our light without and with the floor (its fit's atomics and the cells' update), after SampleGI.
-    if (!gbv) {
-      ID3D12QueryHeap* q = nullptr;
-      const D3D12_QUERY_HEAP_DESC qd = {D3D12_QUERY_HEAP_TYPE_TIMESTAMP, 2, 0};
-      gpu.device->CreateQueryHeap(&qd, IID_PPV_ARGS(&q));
-      ID3D12Resource* st = gpu.Uav(16);
-      UINT64 ticks = 1;
-      gpu.queue()->GetTimestampFrequency(&ticks);
-      for (int with_floor = 0; with_floor < 2; ++with_floor) {
-        std::vector<double> ms;
-        for (int round = 0; round < 6; ++round) {
-          ff7rt::gi::LightInputs gi = game_in;
-          gi.frame = (53000 + round) & 0xFFFFu;
-          sample.Run(sample.shader(), nullptr, &error, [&](ID3D12GraphicsCommandList* list) {
-            ff7rt::probes::RecordBegin(list);
-            list->EndQuery(q, D3D12_QUERY_TYPE_TIMESTAMP, 0);
-            ff7rt::probes::RecordPixelLight(list, gi, 1, 2, 0, floor_character_rays, floor_reach, with_floor != 0,
-                                            floor_details | floor_first_dynamic);
-            if (with_floor) ff7rt::probes::RecordFloor(list, gi, false);
-            list->EndQuery(q, D3D12_QUERY_TYPE_TIMESTAMP, 1);
-            ff7rt::probes::RecordEnd(list);
-            list->ResolveQueryData(q, D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, st, 0);
-          });
-          const std::vector<uint64_t> t = gpu.ReadArray<uint64_t>(st, 2);
-          if (round > 0) ms.push_back(static_cast<double>(t[1] - t[0]) * 1000.0 / ticks);
-        }
-        std::printf("  the RR form's light %s the bake's floor: %.3f ms a frame (the median of 5)\n",
-                    with_floor ? "with" : "without", Percentile(ms, 0.5));
-      }
-      st->Release();
-      q->Release();
-    }
-    // Stable (check 3): once settled, each cell's environment floors (a slot for each way a surface faces) over 16
-    // more frames: a slot's change a frame (luminance) over its level, at the median and 90th percentile, the largest.
-    using ff7rt::probes::kFloorBins, ff7rt::probes::kFloorCellBytes, ff7rt::probes::kFloorCells;
-    const auto floor_slot = [&](const std::vector<uint8_t>& c, size_t cell, uint32_t slot, float* rgb) {
-      const size_t at = 16 + cell * kFloorCellBytes + 16 + slot * 16;
-      float w;
-      memcpy(rgb, c.data() + at, 12);
-      memcpy(&w, c.data() + at + 12, 4);
-      return w > 0;
-    };
-    {
-      const auto levels_now = [&]() {
-        const std::vector<uint8_t> c =
-            gpu.Read(ff7rt::probes::FloorBuffer(), 16 + uint64_t{kFloorCells} * kFloorCellBytes);
-        std::vector<double> l(size_t{kFloorCells} * kFloorBins, -1.0);
-        for (size_t i = 0; i < l.size(); ++i) {
-          float rgb[3];
-          if (floor_slot(c, i / kFloorBins, static_cast<uint32_t>(i % kFloorBins), rgb))
-            l[i] = Luminance(std::max(0.0f, rgb[0]), std::max(0.0f, rgb[1]), std::max(0.0f, rgb[2]));
-        }
-        return l;
-      };
-      std::vector<double> before = levels_now(), changes;
-      for (uint32_t f = 0; f < 16; ++f) {
-        ff7rt::gi::LightInputs gi = game_in;
-        gi.frame = (51000 + floor_frames + f) & 0xFFFFu;
-        sample.Run(sample.shader(), nullptr, &error, [&](ID3D12GraphicsCommandList* list) {
-          ff7rt::probes::RecordBegin(list);
-          ff7rt::probes::RecordPixelLight(list, gi, 1, 2, 0, 0, 0, true);
-          ff7rt::probes::RecordFloor(list, gi, false);
-          ff7rt::probes::RecordEnd(list);
-        });
-        const std::vector<double> after = levels_now();
-        for (size_t i = 0; i < after.size(); ++i)
-          if (before[i] > 0.1 && after[i] >= 0) changes.push_back(std::fabs(after[i] - before[i]) / before[i]);
-        before = after;
-      }
-      std::printf(
-          "  the floor at rest: each slot's change a frame over its level %.4f at the median, %.4f at the 90th "
-          "percentile, %.4f at the most (%zu slot frames)\n",
-          Percentile(changes, 0.5), Percentile(changes, 0.9), Percentile(changes, 1.0), changes.size());
-    }
-    // The floor's cells' environment slots: their level and the change to the next cell's along x (where both hold
-    // one).
-    const std::vector<uint8_t> cells =
-        gpu.Read(ff7rt::probes::FloorBuffer(), 16 + uint64_t{kFloorCells} * kFloorCellBytes);
-    std::vector<double> levels, steps;
-    const auto cell = [&](int x, int y, int z, uint32_t slot, float* rgb) {
-      return floor_slot(cells, (size_t(z) * 64 + y) * 64 + x, slot, rgb);
-    };
-    for (uint32_t slot = 0; slot < kFloorBins; ++slot)
-      for (int z = 0; z < 32; ++z)
-        for (int y = 0; y < 64; ++y)
-          for (int x = 0; x + 1 < 64; ++x) {
-            float a[3], b[3];
-            if (!cell(x, y, z, slot, a)) continue;
-            const double la = Luminance(std::max(0.0f, a[0]), std::max(0.0f, a[1]), std::max(0.0f, a[2]));
-            levels.push_back(la);
-            if (cell(x + 1, y, z, slot, b) && la > 0) {
-              const double lb = Luminance(std::max(0.0f, b[0]), std::max(0.0f, b[1]), std::max(0.0f, b[2]));
-              steps.push_back(std::fabs(lb - la) / std::max(la, lb));
-            }
-          }
-    std::printf(
-        "  the floor: %zu slots hold one, their level %.1f %.1f %.1f at the 10th, 50th, 90th percentiles "
-        "(absolute E / pi); the change to the next cell %.3f at the median, %.3f at the 90th\n",
-        levels.size(), Percentile(levels, 0.1), Percentile(levels, 0.5), Percentile(levels, 0.9),
-        Percentile(steps, 0.5), Percentile(steps, 0.9));
-  }
   // Builds 48-49, contact shading (docs/plan.md, "Build 48", "Build 49"): the RR form's light in B over
-  // `contact_frames` frames (its characters' rays, reach and far field's lookups as the add-on's, no floor) without,
+  // `contact_frames` frames (its characters' rays, reach and far field's lookups as the add-on's) without,
   // with the environment's first hop meeting the characters and props (RecordPixelLight's details bit 26), and with the
   // characters' too (bit 27). The environment's: per pixel the ratio of the first two lights' 9 x 9 means, the view's
   // light a little lower, the pixels beside what stands on a surface darker, none much brighter. The characters':
@@ -442,7 +207,7 @@ void RunProbesPixelChecks(Context& ctx) {
         gi.frame = (57000 + f) & 0xFFFFu;
         if (!sample.Run(sample.shader(), nullptr, &error, [&](ID3D12GraphicsCommandList* list) {
               ff7rt::probes::RecordBegin(list);
-              ff7rt::probes::RecordPixelLight(list, gi, 1, 2, 0, 3, 3, false, contact_details[on]);
+              ff7rt::probes::RecordPixelLight(list, gi, 1, 2, 0, 3, 3, contact_details[on]);
               ff7rt::probes::RecordEnd(list);
             })) {
           check(false, "contact shading's frames: " + error);
@@ -686,7 +451,8 @@ void RunProbesPixelChecks(Context& ctx) {
       // after as near the 16 before as two such windows at rest are (per 64 x 64 tile). Then build 61's rule (its cells
       // aging by the game's frame count, and freed 64 frames unasked as then: session 112 keeps them 4096), which must
       // fail it: else this check could not see the bug.
-      ID3D12Resource* unfit = gpu.Uav(256, 1);  // the verdict's first word not 0: our scene does not fit
+      // The verdict's first word not 0: our scene does not fit.
+      ID3D12Resource* unfit = gpu.Uav(ff7rt::scene_fit::BufferBytes(width, height), 1);
       const uint64_t slots = ff7rt::probes::kBounceSlots;
       const uint64_t keys_at = uint64_t{ff7rt::probes::kProbes} * ff7rt::probes::kStateBytes;
       const uint64_t light_at = keys_at + slots * (4 + 4 + 16);  // past the keys, the frames asked, the points
@@ -927,8 +693,7 @@ void RunProbesPixelChecks(Context& ctx) {
     struct Variant {
       const char* what;
       const char* file;
-      uint32_t diag;  // PixelLightExtra's: 1 the hits' sun, 2 their lamps, 4 the sky, 8 the far field
-      bool floor;
+      uint32_t diag;         // PixelLightExtra's: 1 the hits' sun, 2 their lamps, 4 the sky, 8 the far field
       bool white = false;    // each ray its own white noise (RecordPixelLight's details bit 6)
       uint32_t lookups = 0;  // the open directions apart, 4 x this many (details bits 22-25, build 41)
       uint32_t rays = 4;     // the character rays
@@ -945,57 +710,51 @@ void RunProbesPixelChecks(Context& ctx) {
     // RrDetailNormal 0.95 (bits 8-15, 242; the tests' 0 is 0.8, fewer of them).
     constexpr uint32_t kAddonDetail = 2u << 2 | 242u << 8;
     const Variant variants[] = {
-        {"as the add-on runs it", "game", 0, true},
-        {"each ray its own white noise (before build 40)", "white", 0, true, true},
-        {"without the floor", "nofloor", 0, false},
-        {"the hits' lamps off", "nolamps", 2, true},
-        {"the hits' sun off", "nosun", 1, true},
-        {"the sky off", "nosky", 4, true},
-        {"the far field off (past the first 100 cm)", "nofar", 8, true},
-        {"12 open directions apart, 3 rays (build 41)", "open12r3", 0, true, false, 3, 3},
-        {"8 open directions apart, 2 rays", "open8r2", 0, true, false, 2, 2},
-        {"12 open directions apart, 2 rays", "open12r2", 0, true, false, 3, 2},
-        {"16 open directions apart, 3 rays", "open16r3", 0, true, false, 4, 3},
-        {"12 open directions apart, 3 rays, white noise", "open12r3white", 0, true, true, 3, 3},
-        {"build 41's, the environment's contact (build 48)", "contact1", 0, true, false, 3, 3, 1},
-        {"build 41's, and the characters' contact (build 49)", "contact3", 0, true, false, 3, 3, 3},
-        {"no contact, 12 lookups, 12 tests", "contact1l12t12", 0, true, false, 3, 3, 1, 2, 12},
-        {"contact, 12 lookups, 12 tests", "contact3l12t12", 0, true, false, 3, 3, 3, 2, 12},
-        {"contact, 12 lookups, 16 tests", "contact3l12t16", 0, true, false, 3, 3, 3, 2, 16},
-        {"contact, 8 lookups, 16 tests", "contact3l8t16", 0, true, false, 2, 3, 3, 2, 16},
-        {"contact, 8 lookups, 24 tests", "contact3l8t24", 0, true, false, 2, 3, 3, 2, 24},
-        {"contact, 8 lookups, 12 tests", "contact3l8t12", 0, true, false, 2, 3, 3, 2, 12},
-        {"contact, 4 lookups, 24 tests", "contact3l4t24", 0, true, false, 1, 3, 3, 2, 24},
+        {"as the add-on runs it", "game", 0},
+        {"each ray its own white noise (before build 40)", "white", 0, true},
+        {"the hits' lamps off", "nolamps", 2},
+        {"the hits' sun off", "nosun", 1},
+        {"the sky off", "nosky", 4},
+        {"the far field off (past the first 100 cm)", "nofar", 8},
+        {"12 open directions apart, 3 rays (build 41)", "open12r3", 0, false, 3, 3},
+        {"8 open directions apart, 2 rays", "open8r2", 0, false, 2, 2},
+        {"12 open directions apart, 2 rays", "open12r2", 0, false, 3, 2},
+        {"16 open directions apart, 3 rays", "open16r3", 0, false, 4, 3},
+        {"12 open directions apart, 3 rays, white noise", "open12r3white", 0, true, 3, 3},
+        {"build 41's, the environment's contact (build 48)", "contact1", 0, false, 3, 3, 1},
+        {"build 41's, and the characters' contact (build 49)", "contact3", 0, false, 3, 3, 3},
+        {"no contact, 12 lookups, 12 tests", "contact1l12t12", 0, false, 3, 3, 1, 2, 12},
+        {"contact, 12 lookups, 12 tests", "contact3l12t12", 0, false, 3, 3, 3, 2, 12},
+        {"contact, 12 lookups, 16 tests", "contact3l12t16", 0, false, 3, 3, 3, 2, 16},
+        {"contact, 8 lookups, 16 tests", "contact3l8t16", 0, false, 2, 3, 3, 2, 16},
+        {"contact, 8 lookups, 24 tests", "contact3l8t24", 0, false, 2, 3, 3, 2, 24},
+        {"contact, 8 lookups, 12 tests", "contact3l8t12", 0, false, 2, 3, 3, 2, 12},
+        {"contact, 4 lookups, 24 tests", "contact3l4t24", 0, false, 1, 3, 3, 2, 24},
         // The add-on's own form (build 49's defaults, its detail pixels as DetailBits gives them),
         // with its contact 3, 1 and 0 (session 82's steps) and with 12 tests.
-        {"the add-on's form (build 49)", "addon3", 0, true, false, 3, 3, 3, 2, 0, kAddonDetail},
-        {"the add-on's form, the environment's contact alone", "addon1", 0, true, false, 3, 3, 1, 2, 0, kAddonDetail},
-        {"the add-on's form, no contact", "addon0", 0, true, false, 3, 3, 0, 2, 0, kAddonDetail},
-        {"the add-on's form, 12 tests", "addon3t12", 0, true, false, 3, 3, 3, 2, 12, kAddonDetail},
-        {"the add-on's form, the characters alone in their pass", "addon3chars", 0, true, false, 3, 3, 3, 2, 0,
-         kAddonDetail, true},
+        {"the add-on's form (build 49)", "addon3", 0, false, 3, 3, 3, 2, 0, kAddonDetail},
+        {"the add-on's form, the environment's contact alone", "addon1", 0, false, 3, 3, 1, 2, 0, kAddonDetail},
+        {"the add-on's form, no contact", "addon0", 0, false, 3, 3, 0, 2, 0, kAddonDetail},
+        {"the add-on's form, 12 tests", "addon3t12", 0, false, 3, 3, 3, 2, 12, kAddonDetail},
+        {"the add-on's form, the characters alone in their pass", "addon3chars", 0, false, 3, 3, 3, 2, 0, kAddonDetail,
+         true},
         // Which pixels take the characters' pass (details bit 1: 500 a character's, 1000 a
-        // detail pixel's), with the props and without; the add-on's form without the contact
-        // and the floor, as the reference sees the scene (the environment alone), with the props
-        // and without (tools/props_reference.py).
-        {"which pixels: the characters and props", "kindall", 0, false, false, 3, 3, 3, 2, 0, kAddonDetail | 2u},
-        {"which pixels: the characters alone", "kindchars", 0, false, false, 3, 3, 3, 2, 0, kAddonDetail | 2u, true},
-        {"the add-on's form, no contact or floor", "addon0nf", 0, false, false, 3, 3, 0, 2, 0, kAddonDetail},
-        {"the add-on's form, no contact or floor, the characters alone", "addon0nfchars", 0, false, false, 3, 3, 0, 2,
-         0, kAddonDetail, true},
+        // detail pixel's), with the props and without; the add-on's form without the contact, as
+        // the reference sees the scene (the environment alone), without the props too.
+        {"which pixels: the characters and props", "kindall", 0, false, 3, 3, 3, 2, 0, kAddonDetail | 2u},
+        {"which pixels: the characters alone", "kindchars", 0, false, 3, 3, 3, 2, 0, kAddonDetail | 2u, true},
+        {"the add-on's form, no contact, the characters alone", "addon0chars", 0, false, 3, 3, 0, 2, 0, kAddonDetail,
+         true},
         // Today's form (build 63's ini: one traced hit and the bounce cache, the characters'
         // two, 3 rays, 12 lookups, the contact, the props as the environment) and its terms
         // left out, for the hair sparkles (2026-12-06).
-        {"today's form (build 63)", "today", 0, true, false, 3, 3, 3, 1, 0, kAddonDetail, true, 2, true},
-        {"today's, the hits' sun off", "todaynosun", 1, true, false, 3, 3, 3, 1, 0, kAddonDetail, true, 2, true},
-        {"today's, the hits' lamps off", "todaynolamps", 2, true, false, 3, 3, 3, 1, 0, kAddonDetail, true, 2, true},
-        {"today's, the sky off", "todaynosky", 4, true, false, 3, 3, 3, 1, 0, kAddonDetail, true, 2, true},
-        {"today's, the far field off", "todaynofar", 8, true, false, 3, 3, 3, 1, 0, kAddonDetail, true, 2, true},
-        {"today's, without the floor", "todaynofloor", 0, false, false, 3, 3, 3, 1, 0, kAddonDetail, true, 2, true},
-        {"today's, without the bounce cache", "todaynocache", 0, true, false, 3, 3, 3, 1, 0, kAddonDetail, true, 2,
-         false},
-        {"today's, each ray its own white noise", "todaywhite", 0, true, true, 3, 3, 3, 1, 0, kAddonDetail, true, 2,
-         true}};
+        {"today's form (build 63)", "today", 0, false, 3, 3, 3, 1, 0, kAddonDetail, true, 2, true},
+        {"today's, the hits' sun off", "todaynosun", 1, false, 3, 3, 3, 1, 0, kAddonDetail, true, 2, true},
+        {"today's, the hits' lamps off", "todaynolamps", 2, false, 3, 3, 3, 1, 0, kAddonDetail, true, 2, true},
+        {"today's, the sky off", "todaynosky", 4, false, 3, 3, 3, 1, 0, kAddonDetail, true, 2, true},
+        {"today's, the far field off", "todaynofar", 8, false, 3, 3, 3, 1, 0, kAddonDetail, true, 2, true},
+        {"today's, without the bounce cache", "todaynocache", 0, false, 3, 3, 3, 1, 0, kAddonDetail, true, 2, false},
+        {"today's, each ray its own white noise", "todaywhite", 0, true, 3, 3, 3, 1, 0, kAddonDetail, true, 2, true}};
     if (!images.empty()) {  // which pixels the means below hold: 1 a character's or prop's, 2 skin, 3 the environment's
       std::vector<float> kinds(pixels * 3, 0.0f);
       for (size_t k = 0; k < who.size(); ++k)
@@ -1006,7 +765,7 @@ void RunProbesPixelChecks(Context& ctx) {
     double game_sum = 0;
     for (const Variant& v : variants) {
       if (!flares_only.empty() && flares_only.find("," + std::string(v.file) + ",") == std::string::npos &&
-          !(v.diag == 0 && v.floor && !v.white && v.lookups == 0))  // the add-on's form always: the ratios' base
+          !(v.diag == 0 && !v.white && v.lookups == 0))  // the add-on's form always: the ratios' base
         continue;
       const size_t n = who.size();
       std::vector<float> values(size_t{character_flares} * n);
@@ -1024,7 +783,7 @@ void RunProbesPixelChecks(Context& ctx) {
             ID3D12QueryHeap* queries;
           } between = {list, queries};
           ff7rt::probes::RecordPixelLight(
-              list, gi, 1, v.hits, 0, v.rays, 3, v.floor,
+              list, gi, 1, v.hits, 0, v.rays, 3,
               v.diag << 16 | (v.white ? 0x40u : 0u) | v.lookups << 22 | v.contact << 26 | (v.open_tests / 4) << 28 |
                   v.more,
               [](void* c) {
@@ -1034,7 +793,6 @@ void RunProbesPixelChecks(Context& ctx) {
               &between, v.extra_hits, v.characters_only);
           ff7rt::compute::UavBarrier(list);
           list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 2);
-          if (v.floor) ff7rt::probes::RecordFloor(list, gi, f == 0);
           ff7rt::probes::RecordEnd(list);
           list->ResolveQueryData(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0, 3, stamps, 0);
         });
@@ -1103,7 +861,7 @@ void RunProbesPixelChecks(Context& ctx) {
           }
       }
       const double total = light_sum[0] / std::max(1.0, frames_n[0]) * double(n);
-      if (v.diag == 0 && v.floor && !v.white && v.lookups == 0) game_sum = total;
+      if (v.diag == 0 && !v.white && v.lookups == 0) game_sum = total;
       std::printf(
           "  %s: the characters' light %.4fx the add-on's; the pixel light pass %.3f ms (the characters' and "
           "detail pixels' own %.3f)\n",

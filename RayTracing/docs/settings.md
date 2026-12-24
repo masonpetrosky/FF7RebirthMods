@@ -16,14 +16,33 @@ and [the default profile](../FF7RebirthRayTracing.ini).
 | `RtAo` | 1 | RT ambient occlusion. With this off, the game provides AO even with GI on. |
 | `GiQuality`, `ReflectionQuality`, `ShadowQuality`, `AoQuality` | 0 | 0 for Performance, 1 for Quality, independently for each RT effect |
 | `PathQuality` | 0 | Same two presets for the whole path tracer |
+| `BouncedLight` | 1.00 | Multiplies the bounced light in PT and in RT with GI or reflections, 0.5 to 4. **Bounced light** in the overlay. |
 | `AoRadius`, `AoStrength` | 90, 0.80 | AO radius in centimetres and its strength. Available under **AO settings**. |
 | `ShowState` | 0 | Show lighting status during play |
 | `ToggleKey` | 113 | F2. Set 0 to disable. |
 
 PT stores the RT switches and presets without using them. It traces the game's
 sun and local lights and jointly samples diffuse and specular paths. No extra
-light is attached to the camera or player. Both renderers use RR. The game's
-baked irradiance sets the local level for traced diffuse corrections.
+light is attached to the camera or player. Both renderers use RR.
+
+## What lights a place
+
+The rays lead. Indirect light is what they bring, and every surface takes its reflection
+from them. In PT, characters also cast shadows from the broad fill lights that the game
+leaves without any. Light and shade are more distinct than in the game, colours bounce
+further and some rooms are darker.
+
+A third of the light the game's artists placed by hand lies under that. They lit many
+rooms with lamps that stand nowhere in them, and without it the corners of such a room
+turn black. The rays shade that third too, so it stays out from under a table. Where the
+artists dim their light on the cast in a scene, it is dimmed here as well.
+
+For daylight inside a cave or a house the rays say where it falls, and the game's own
+baked light says about how much gets in. A gap in the geometry cannot turn a cave wall
+into a window.
+
+If a place is too dark for you, raise **Bounced light**. The sun, the lamps and glowing
+things keep their level.
 
 ## Picking a preset
 
@@ -31,11 +50,11 @@ GI uses one diffuse sample on scenery, clothing and hair in Performance
 and two in Quality. Skin and eyes receive two or four samples. A camera
 cut doubles character samples for the first two frames while RR builds
 its history. Shadows and AO use one sample per pixel in Performance
-and two in Quality. Both reflection presets trace
+and two in Quality. Skin takes at least four for AO and for lamps, and eyes
+eight for lamps. The first two frames of a shot take more. Both reflection presets trace
 moving objects and water. The Quality preset spends extra samples on glossy
-surfaces. Both modes preserve part of the room reflection on broad glossy surfaces and metal.
-The same treatment keeps a weapon's sheen and the pattern on metal inlays.
-A sharp mirror takes the whole ray. On water, a ray hitting a visible
+surfaces. A broad sheen keeps a third of the game's own reflection, and
+a sharp mirror takes the whole ray. On water, a ray hitting a visible
 surface can reuse its lit detail after a depth check. Off-screen hits use
 the traced colour. A miss keeps the game's reflection.
 
@@ -46,13 +65,10 @@ sample counts as their corresponding GI preset. The presets keep the same exposu
 and light sources. Start with Performance and use the game camera to judge a
 change on a surface where it matters. F2 also works in path tracing.
 
-When you load an interior, the renderer measures the room directly from
-the game's indirect light. Once enough rays reach the sky, it fits an
-outdoor sky as well. Even after that, the room's bake limits stray sunlight
-on secondary rays. This keeps a gap in the geometry from turning a cave
-wall into a daylight source. The game supplies lighting during startup
-and when the captured scene fails its depth check. Turn on **Show lighting
-status** for diagnosis.
+After a load the bounced light builds up over the first seconds, from a clear
+sky for the sun's light and from what the rays find. The game supplies lighting
+during startup and when the captured scene fails its depth check. Turn on
+**Show lighting status** for diagnosis.
 
 ## Developer controls
 
@@ -66,21 +82,47 @@ reference](archive/settings-20261220.md) for historical names.
   Both player modes require RR and keep the game's fallback passes available.
 * `LogSeconds` sets the reporting interval in seconds, at least 1. The default
   is 10. `GpuCrashReport=1` adds breadcrumbs for GPU fault diagnosis.
+* Hair under our sun, lamps, AO and bounced light (RT and PT). `HairLayerLight` is the
+  share of the light that one layer of hair lets past to the hair, brows, skin and eyes
+  behind it, 0.6 by default. 0 makes each strand card solid, 1 lets all light through.
+  `HairBias` is where a ray leaves a strand, in centimetres toward the light, 0.3 by
+  default and 12.75 at most. A larger value skips the hair next to it.
+* `LampLog=1` writes a line for each lamp the game draws, `LampLog=2` also the list of
+  each new shot's.
 * The memory budgets in the [shipped profile](../FF7RebirthRayTracing.ini)
   use MiB. They cover the main geometry buffers only. At high render
   resolutions RR, lighting history and the game's textures also consume VRAM.
+* A film step with `cuts=N` keeps only the first N frames after each camera cut.
+  `tools/cut_film.py` uses it. In such a step `bounced` is `BouncedLight` in percent, `fill`
+  the share of the artists' light in percent (0 the rays alone, -1 as in play), `sun_scaled=0`
+  path tracing without the game's own dimmers of the sun, `hair_lets=0..100` the share a layer
+  of hair lets past, `hair_start` the `HairBias` in hundredths of a centimetre and `skin_rays=0..3` the doublings of skin's
+  samples. `hair_pairs` says who takes more than one ray to a lamp: 0 none, 1 eyes, hair
+  and brows, 2 skin too, -1 as in play. With path tracing `blockers=3` shows the pixels
+  lit as skin or hair (what is drawn on the skin white), 1 and 2 what stands before each
+  pixel's strongest lamp.
+* The daylight within a cave or a room: `day=-1` by the bake (as in play),
+  0 every place shut off from it, 1 every place open, 2 the day's light alone, 3 all but the
+  day's. `day_cap` is how many times the bake's level it may be, `day_least` how much of that
+  level it is raised to in percent (-1 as in play), `day_shut` the share of the light in the
+  open under which a place is shut, in 1e-5. 0 in `day_cap` and `day_shut` is the build's own.
+  Give the light 1,500 presents after a change of these.
+* `pt_debug` in steps of 16777216 shows one light alone on every surface, with neither the
+  direct light nor the reflections: 8 what the bounce cache holds there, 9 what a ray sees of
+  the surface, 10 an even 300 nits, 11 the bake, 12 none, 13 how much of the day our scene
+  brings, 14 how bright the bake has the place. A picture less 12, over 10 less 12, is in
+  units of 300 nits. 2 to 4 show where the rays of the bounced light end, and 1 lights
+  characters as before 2026-12-24.
 * In a capture sequence, `path_traced` selects the renderer, `enabled` turns
   it on or off, and `gi`, `reflections`, `sun`, `local` and `ao` select RT
   passes. In `quality_mask` set bits 1 and 2 together for shadows, 4 for AO,
   8 for GI, 16 for reflections and 32 for PT. Use 0 for all Performance,
   31 for all RT Quality, or 32 for PT Quality.
-* `bake_test` is a capture control. Use 1 to keep the original diffuse input,
-  2 to keep the game's reflections, 3 for both, 4 for the local reflection
-  capture, 6 to omit the metal correction, and 8 to mark the direction
-  of the GI correction. Adding 16 or 32 selects alternate 64-pixel squares
-  for those comparisons. Use 64 to disable the fast character lookup, 128
-  to keep the game's direct lighting in PT, or 256 to omit only the indirect
-  contribution from the sun. Use 512 to compare full dispatch against
+* `bake_test` is a capture control. Use 2 to keep the game's reflections and
+  4 for the local reflection capture alone. Adding 16 or 32 limits those two to
+  alternate 64-pixel squares. Use 64 to disable the fast character lookup (RT only),
+  128 to keep the game's direct lighting in PT, or 256 to omit the sun's and the
+  sky's part of the bounced light. Use 512 to compare full dispatch against
   compacted reflection work, 1024 to retrace the primary hit for a reflection,
   2048 for the full probe update rate in Performance, or 4096 to run the
   separate GI and reflection passes when both RT effects are enabled.

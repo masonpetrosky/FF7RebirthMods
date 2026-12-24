@@ -125,6 +125,11 @@ int main(int argc, char** argv) {
               steps.size() == 1 && steps[0].x0 == 10 && steps[0].y0 == 5 && steps[0].x1 == 61 && steps[0].y1 == 30 &&
               steps[0].toggles.size() == 1 && steps[0].toggles[0].name == "gi",
           "a film step's box is its own, not toggles: " + err);
+    check(ff7rt::frame_capture::ParseSequence("film:80:0:cuts=40,cut=1", &steps, &err) && steps[0].cuts == 40 &&
+              steps[0].toggles.size() == 1 && steps[0].toggles[0].name == "cut" &&
+              !ff7rt::frame_capture::ParseSequence("film:4:0:cuts=0", &steps, &err) &&
+              !ff7rt::frame_capture::ParseSequence("film:4:0:cuts=1001", &steps, &err),
+          "cuts is the step's own, 1..1000; cut stays a toggle");
     check(!ff7rt::frame_capture::ParseSequence("film:4:0:x1=65536", &steps, &err) &&
               !ff7rt::frame_capture::ParseSequence("film:4:0:y0=-1", &steps, &err),
           "rejects a box past 65535 or below 0");
@@ -306,7 +311,48 @@ int main(int argc, char** argv) {
           "edge.json gives the box to the picture's edges");
   }
 
-  // 2d. A drive with less free than the floor: no capture starts.
+  // 2d. cuts=2: the two presents from each camera cut on, a cut inside a run starting it anew, none while the step
+  // settles; each frame's cut count in its times. Without a count of cuts no such film starts.
+  {
+    constexpr uint32_t kW = 137, kH = 53, kBpp = 4;
+    ID3D12Resource* tex = MakeTexture2D(gpu.device, kW, kH, DXGI_FORMAT_R10G10B10A2_UNORM);
+    check(tex != nullptr, "create the cut film's texture");
+    ff7rt::frame_capture::Callbacks cb;
+    cb.get_toggle = [](const std::string&, int*) { return false; };
+    cb.set_toggle = [](const std::string&, int) { return false; };
+    cb.log = [](bool, const std::string&) {};
+    ff7rt::frame_capture::Recorder rec;
+    rec.SetMinFreeBytes(1u << 20);  // the test writes kilobytes
+    std::string err;
+    check(!rec.Start(tmp / "cuts", "shots:5:2:cuts=2", "testcommit", cb, &err), "no cuts without a count: " + err);
+    uint64_t cuts = 7;
+    cb.camera_cuts = [&] { return cuts; };
+    check(rec.Start(tmp / "cuts", "shots:5:2:cuts=2", "testcommit", cb, &err), "start the cut film: " + err);
+    std::vector<uint8_t> expected;
+    for (int present = 0; present < 30 && rec.Active(); ++present) {
+      const std::vector<uint8_t> pat = MakePattern(kW, kH, kBpp, static_cast<uint32_t>(300 + present));
+      UploadTexture2D(gpu, tex, pat.data(), kW, kH);
+      // Cuts at present 1 (settling: not recorded), 4, 5 (inside the run of 4: 4, 5, 6) and 10 (10, 11).
+      if (present == 1 || present == 4 || present == 5 || present == 10) ++cuts;
+      if ((present >= 4 && present <= 6) || present == 10 || present == 11)
+        expected.insert(expected.end(), pat.begin(), pat.end());
+      rec.AtPresent(gpu.device, gpu.queue(), tex, "hdr10_pq", D3D12_RESOURCE_STATE_PRESENT);
+      gpu.WaitIdle();
+    }
+    check(!rec.Active(), "the cut film ends at its frames");
+    rec.Shutdown();
+    tex->Release();
+    check(ff7rt::test::ReadFile(tmp / "cuts" / "shots.raw") == expected, "shots.raw holds presents 4-6, 10 and 11");
+    std::vector<uint8_t> text = ff7rt::test::ReadFile(tmp / "cuts" / "shots.times.txt");
+    std::string counts;
+    for (size_t i = 1; i < text.size(); ++i)
+      if (text[i] == '\n') counts += static_cast<char>(text[i - 1]);
+    check(counts == "23344", "shots.times.txt gives each frame's cut count: " + counts);
+    text = ff7rt::test::ReadFile(tmp / "cuts" / "shots.json");
+    check(std::string(text.begin(), text.end()).find("\"cuts\": 2") != std::string::npos, "shots.json gives cuts");
+  }
+
+  // 2e. A drive with less free than the floor: no capture starts.
   {
     ff7rt::frame_capture::Callbacks cb;
     cb.get_toggle = [](const std::string&, int*) { return false; };

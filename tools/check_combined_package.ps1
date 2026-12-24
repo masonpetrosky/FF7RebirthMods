@@ -21,6 +21,7 @@ $expected = @{
     Load = 1; Capture = 1; Enabled = 1; ToggleKey = 113; SunShadows = 1; LocalShadows = 1; RtAo = 1
     LightingMode = 1; RtGi = 0; RtReflections = 0
     GiQuality = 0; ReflectionQuality = 0; ShadowQuality = 0; AoQuality = 0; PathQuality = 0
+    BouncedLight = '1.00'
     AoRadius = 90; AoStrength = '0.80'
     RequireRayReconstruction = 1; SkipGamePasses = 0; ShowState = 0; InspectMeshViews = 0; GpuCrashReport = 0
   }

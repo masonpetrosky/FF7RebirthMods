@@ -1,16 +1,17 @@
 // BackgroundQueue (common/background.hpp) on its own: what our parts' log lines rely on. A job runs in the caller
 // while no thread runs and on the queue's thread while one does, in the order posted, without the caller waiting for
 // a slow one; Flush and Stop return with everything done; Start and Stop are counted (a device each); after Abandon
-// (the process's end) jobs run in the caller again and no lock is needed.
+// (the process's end) jobs run in the caller again and no lock is needed. The alarm rings once, in its time, between
+// jobs; a new one takes the old one's place, and neither CancelAlarm nor Stop leaves it to ring.
 // SPDX-License-Identifier: MIT
+#include "common/background.hpp"
+
 #include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <mutex>
 #include <thread>
 #include <vector>
-
-#include "common/background.hpp"
 
 int main() {
   using Clock = std::chrono::steady_clock;
@@ -113,6 +114,47 @@ int main() {
     }
     check(each_in_order, "four threads' 2000 jobs all run, each thread's in its own order");
     check(q.dropped() == 0, "none dropped");
+  }
+
+  {
+    ff7r::BackgroundQueue q;
+    std::atomic<int> rang{0};
+    std::atomic<double> at{0};
+    q.SetAlarm(milliseconds(1), [&] { rang += 100; });
+    std::this_thread::sleep_for(milliseconds(30));
+    check(rang == 0, "without a thread the alarm does not ring");
+    q.CancelAlarm();
+    q.Start();
+    Clock::time_point start = Clock::now();
+    std::thread::id ran;
+    q.SetAlarm(milliseconds(40), [&] { rang += 100; });
+    q.SetAlarm(milliseconds(120), [&] {
+      at = ms_since(start);
+      ran = std::this_thread::get_id();
+      ++rang;
+    });
+    std::atomic<int> jobs{0};
+    for (int i = 0; i < 20; ++i) {
+      q.Post([&] { ++jobs; });
+      q.Flush();
+    }
+    const int early = rang.load();
+    check(jobs == 20 && (early == 0 || ms_since(start) >= 120), "jobs run while an alarm is set, and it waits");
+    std::this_thread::sleep_for(milliseconds(250));
+    q.Flush();
+    printf("      the alarm set for 120 ms rang after %.1f ms\n", at.load());
+    check(rang == 1 && at >= 119 && ran != here, "the second alarm alone rings, once, on the queue's thread");
+    q.SetAlarm(milliseconds(30), [&] { rang += 100; });
+    q.CancelAlarm();
+    std::this_thread::sleep_for(milliseconds(60));
+    check(rang == 1, "a cancelled alarm does not ring");
+    q.SetAlarm(std::chrono::hours(1), [&] { rang += 100; });
+    start = Clock::now();
+    q.Stop();
+    const double stopped = ms_since(start);
+    q.Start();
+    std::this_thread::sleep_for(milliseconds(20));
+    check(rang == 1 && stopped < 1000, "Stop does not wait for an alarm, and the next thread knows nothing of it");
   }
 
   {

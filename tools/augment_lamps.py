@@ -6,6 +6,7 @@ The game's own values, no unit conversion; a fixture type the capture never drew
 Usage: augment_lamps.py <lamp folder> <out folder> --camera X Y Z [--reach CM] <level csv> [<level csv> ...]
 (the CSVs from tools/level_lights.py --csv against the same capture)
 """
+
 from __future__ import annotations
 
 import argparse
@@ -16,6 +17,9 @@ import struct
 from collections import Counter, defaultdict
 from pathlib import Path
 
+import shared_python  # noqa: F401
+
+# isort: split
 import numpy as np
 
 # lamps.hpp's GameUniforms: 112 bytes; Position at 16, InvRadius 28, Color 32, Direction 48, SpotAngles 80.
@@ -69,12 +73,16 @@ def main() -> None:
             if spot[0] > -2:
                 dirn = np.array(struct.unpack_from("<3f", b, DIRECTION))
                 fwd = np.array([float(r["fx"]), float(r["fy"]), float(r["fz"])])
-                sign["-forward" if np.dot(dirn, -fwd) > 0.99 else "+forward" if np.dot(dirn, fwd) > 0.99 else "neither"] += 1
+                sign[
+                    "-forward" if np.dot(dirn, -fwd) > 0.99 else "+forward" if np.dot(dirn, fwd) > 0.99 else "neither"
+                ] += 1
     print(f"drawn lamps a level light matches: {len(matched_drawn)} of {len(drawn)}")
     print(f"spot direction against the level's X axis: {dict(sign)}")
     varied = {g: v for g, v in check.items() if len(v) > 1}
-    print(f"fixture types with one (radius, colour) among their drawn: {len(check) - len(varied)} of {len(check)}; "
-          f"varied: {list(varied.items())[:6]}")
+    print(
+        f"fixture types with one (radius, colour) among their drawn: {len(check) - len(varied)} of {len(check)}; "
+        f"varied: {list(varied.items())[:6]}"
+    )
 
     out = Path(a.out)
     if out.exists():
@@ -87,8 +95,14 @@ def main() -> None:
             continue
         if np.min(np.linalg.norm(dpos - p, axis=1)) < 20:
             continue  # drawn
-        key = next((k for k in ((r["group"], r["radius"], r["intensity"]), (r["group"], r["radius"]), (r["group"],))
-                    if k in exemplar), None)
+        key = next(
+            (
+                k
+                for k in ((r["group"], r["radius"], r["intensity"]), (r["group"], r["radius"]), (r["group"],))
+                if k in exemplar
+            ),
+            None,
+        )
         if key is None:
             missing[r["group"]] += 1
             continue
@@ -103,8 +117,10 @@ def main() -> None:
         (out / f"uniforms_e9{i:06d}.bin").write_bytes(bytes(b))
         added += 1
     print(f"by the same type, radius and intensity {how[3]}, type and radius {how[2]}, type alone {how[1]}")
-    print(f"added {added} lamps within {a.reach:.0f} cm; left out (no drawn lamp of their type): "
-          f"{sum(missing.values())}: {missing.most_common(12)}")
+    print(
+        f"added {added} lamps within {a.reach:.0f} cm; left out (no drawn lamp of their type): "
+        f"{sum(missing.values())}: {missing.most_common(12)}"
+    )
 
 
 if __name__ == "__main__":

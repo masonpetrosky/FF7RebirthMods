@@ -82,7 +82,7 @@ void OnResetCommandList(command_list* cmd_list) {
   data->reflections_in = {};
   data->reflections_pending = false;
   data->reflections_skip_rays = false;
-  data->direct_skipped_lights = false;
+  data->direct_skipped_lights = data->direct_view_asked = data->direct_judge_asked = data->direct_judged = false;
   data->direct_pending = false;
   data->direct_sized = false;
   data->material_pending = false;
@@ -90,6 +90,7 @@ void OnResetCommandList(command_list* cmd_list) {
   data->direct_remap = 0;
   data->direct_prev_lamps = 0;
   data->direct_frame = 0;
+  data->direct_cut = false;
   data->drawn_lamps.clear();
   data->viewport_count = data->scissor_count = 0;
   data->view_address = data->view_key = 0;
@@ -97,6 +98,8 @@ void OnResetCommandList(command_list* cmd_list) {
   data->view_clip_valid = false;
   data->fit_view_key = 0;  // a new recording judges its views' fit again
   data->fit_frame = 0xFFFFFFFFu;
+  data->marks_view_key = 0;
+  data->marks_frame = 0xFFFFFFFFu;
   for (CommandListData::VertexBuffer& vb : data->vertex_buffers) vb = {};
   data->index_buffer = {};
 }

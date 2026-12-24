@@ -525,7 +525,7 @@ int main(int argc, char** argv) {
       // Build 2's check 2 (docs/plan.md, "Build 2 of the probes"): where our scene does not fit the view (its
       // verdict's first word not 0: the pause menu), the AO pass leaves the game's AO as it was.
       ff7rt::screen::Inputs unfit = ao_in;
-      ID3D12Resource* verdict = gpu.Uav(64, 1);
+      ID3D12Resource* verdict = gpu.Uav(ff7rt::scene_fit::BufferBytes(width, height), 1);
       unfit.fit = verdict->GetGPUVirtualAddress();
       const PassTexture unchanged = {DXGI_FORMAT_R8_UNORM, 1, &ao_start, &ao_start};
       std::string unfit_why;

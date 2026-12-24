@@ -8,9 +8,10 @@
 // SPDX-License-Identifier: MIT
 
 #define BOUNCE_EMISSIVE_READ 1
+#define NO_SCENE_PIXELS 1
 #include "probes_common.hlsli"
 #include "water_projection.hlsli"
-#include "bake_guidance.hlsli"
+#include "capture_tests.hlsli"
 
 [numthreads(8, 8, 1)] void WaterReflect(uint3 id : SV_DispatchThreadID) {
   const uint test = rays_and_frame & 7u;
@@ -28,7 +29,7 @@
   if (any(pixel >= extent)) return;
   const uint off = 16u + (pixel.y * out_pitch + pixel.x) * 12u;
 
-  if (Fit.Load(0) != 0) {
+  if (!ProbesWork()) {
     Out.Store3(off, 0);
     return;
   }
@@ -58,8 +59,9 @@
   uint state = Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash((rays_and_frame >> 16) * 0xCB1AB31Fu ^ 0x5741u)));
   float first_t = -1.0;
   float3 first_normal = -R;
-  const float3 sky = asfloat(SkyLevelIn.Load3(0));
+  const float3 sky = BounceSky();
   const float emissive_cap = (rays_and_frame & 0x80u) != 0 ? 150.0 : 0.0;
+  g_mirror = 1;
   const float3 rad = GatherRayAt(origin, 0.0, R, 1u, sky, state, first_t, first_normal, 0xFFu, false, 0.0, 0u, false,
                                  emissive_cap, false, true);
   if (first_t < 0.0) {
@@ -72,7 +74,7 @@
                       hit_point.z * ViewRows[FF7RT_ROW_TRANSLATED_WORLD_TO_CLIP + 2] +
                       ViewRows[FF7RT_ROW_TRANSLATED_WORLD_TO_CLIP + 3];
   float z;
-  const uint comparison = BakeTest(rays_and_frame, pixel);
+  const uint comparison = SquareTest(rays_and_frame, pixel);
   const float strength = (comparison & 1u) != 0 ? 0 : (comparison & 4u) != 0 ? 63 : 52;
   const uint address = WaterProjection(clip, uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy), rect, strength, z);
   const float3 c = clamp(rad, 0.0, 65000.0);

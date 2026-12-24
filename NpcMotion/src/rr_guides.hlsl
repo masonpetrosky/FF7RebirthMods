@@ -15,7 +15,8 @@
 // the colour and the colour before transparency differ, grey by the relative difference (white: 25% or more), the
 // transparencies Ray Reconstruction sees; guide 6 is the subsurface guide against the colour: mid grey where the game's
 // subsurface pass changed nothing, lighter where it brightened the pixel and darker where it darkened it (white and
-// black: by 25% of the colour or more), black all over while no guide is given.
+// black: by 25% of the colour or more), black all over while no guide is given; guide 7 is the colour itself as Ray
+// Reconstruction gets it, noise and jitter included: what was in the picture before it, against what it made of it.
 // SPDX-License-Identifier: MIT
 
 cbuffer Constants : register(b0) {
@@ -26,7 +27,7 @@ cbuffer Constants : register(b0) {
   uint2 Size;              // the render size (the view's top-left part of the textures)
   uint2 OutputSize;        // ShowGuide: DLSS's output size
   uint Guide;              // ShowGuide: 1 diffuse albedo, 2 specular albedo, 3 normal, 4 roughness, 5 transparency,
-                           // 6 subsurface
+                           // 6 subsurface, 7 the colour in
   uint Given;              // ShowGuide 6: a subsurface guide is given
 };
 Texture2D<float4> GBufferA : register(t0);
@@ -39,7 +40,7 @@ RWTexture2D<float4> DiffuseAlbedo : register(u0);
 RWTexture2D<float4> SpecularAlbedo : register(u1);
 RWTexture2D<float4> NormalsRoughness : register(u2);
 RWTexture2D<float4> Output : register(u3);
-Texture2D<float4> Color : register(t6);               // ShowGuide 5: DLSS's colour
+Texture2D<float4> Color : register(t6);               // ShowGuide 5 to 7: DLSS's colour
 Texture2D<float4> BeforeTransparency : register(t7);  // and the colour before transparency (6: the subsurface guide)
 
 static const uint kUnlit = 0u;
@@ -127,7 +128,9 @@ void ShowGuide(uint3 id : SV_DispatchThreadID) {
     const float3 a = max(Color.Load(p).rgb, 0.0);
     const float change = BeforeTransparency.Load(p).r / max((a.r + 2.0 * a.g + a.b) * 0.25, 1e-6);
     c = Given != 0u ? saturate(0.5 + 2.0 * change).xxx : 0.0;
-  } else
+  } else if (Guide == 7u)
+    c = max(Color.Load(p).rgb, 0.0);
+  else
     c = GuideNormals.Load(p).www;
   Output[id.xy] = float4(c, 1.0);
 }

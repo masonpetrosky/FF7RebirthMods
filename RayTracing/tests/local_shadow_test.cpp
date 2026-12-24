@@ -273,7 +273,6 @@ int main(int argc, char** argv) {
   local_constants.normal_bias *= offset_scale;
   local_constants.normal_scale *= offset_scale;
   local_constants.light_bias *= offset_scale;
-  local_constants.hair_bias = 8.0f;
   local_constants.local_clearance = clearance;
 
   // One dispatch of a compute form over the view into `into`; `adjust` changes its constants after PackConstants.
@@ -542,12 +541,10 @@ int main(int argc, char** argv) {
     // Three frames of the same lamps: the first takes the first drawn, the next two the nearest.
     ff7rt::lamps::NearestPick pick;
     std::vector<std::vector<size_t>> picks(3);
-    for (std::vector<size_t>& f : picks) {
+    for (uint32_t f = 0; f < picks.size(); ++f)
       for (size_t i : qualifying)
-        if (pick.Take(drawn[i].edge, drawn[i].Screens(width, height), tier2_max_count, tier2_max_screens))
-          f.push_back(i);
-      pick.EndFrame(tier2_max_count, tier2_max_screens);
-    }
+        if (pick.Take(f, false, drawn[i].edge, drawn[i].Screens(width, height), tier2_max_count, tier2_max_screens))
+          picks[f].push_back(i);
     picked = picks[1];
     const auto names = [&](const std::vector<size_t>& list) {
       std::string text;
@@ -610,12 +607,11 @@ int main(int argc, char** argv) {
           float centre[3] = {}, radius = 0.0f;
           ff7rt::lamps::CullSphere(drawn[i].lamp, centre, &radius);
           const float dx = centre[0] - camera[0], dy = centre[1] - camera[1], dz = centre[2] - camera[2];
-          now[i] = walk.Take(std::sqrt(dx * dx + dy * dy + dz * dz) - radius, drawn[i].Screens(width, height),
-                             walk_count, 1e9f)
+          now[i] = walk.Take(static_cast<uint32_t>(f), false, std::sqrt(dx * dx + dy * dy + dz * dz) - radius,
+                             drawn[i].Screens(width, height), walk_count, 1e9f)
                        ? 1
                        : 0;
         }
-        walk.EndFrame(walk_count, 1e9f);
         if (f < 2) {  // the first frame takes the first drawn
           state = now;
           continue;
@@ -857,7 +853,7 @@ int main(int argc, char** argv) {
     check(r.draw_differs == 0, "Tier 1 pass did not restore game graphics state");
 
     // Fit != 0 must discard and leave attenuation 100% untouched.
-    ID3D12Resource* verdict = gpu.Uav(64, 1);
+    ID3D12Resource* verdict = gpu.Uav(ff7rt::scene_fit::BufferBytes(width, height), 1);
     ff7rt::screen::Inputs unfit = in;
     unfit.fit = verdict->GetGPUVirtualAddress();
     const PassTexture unchanged = {DXGI_FORMAT_B8G8R8A8_UNORM, 4, &attenuation, &attenuation};
@@ -970,8 +966,8 @@ int main(int argc, char** argv) {
     device->GetCopyableFootprints(&sc_desc, 0, 1, 0, &fp, nullptr, nullptr, &total);
     ID3D12Resource* readback =
         gpu.Buffer(D3D12_HEAP_TYPE_READBACK, static_cast<size_t>(total), D3D12_RESOURCE_FLAG_NONE);
-    ID3D12Resource* fit_ok = gpu.Uav(64, 0);
-    ID3D12Resource* fit_bad = gpu.Uav(64, 1);
+    ID3D12Resource* fit_ok = gpu.Uav(ff7rt::scene_fit::BufferBytes(width, height));
+    ID3D12Resource* fit_bad = gpu.Uav(ff7rt::scene_fit::BufferBytes(width, height), 1);
 
     const D3D12_RESOURCE_STATES kShaderResource =
         D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;

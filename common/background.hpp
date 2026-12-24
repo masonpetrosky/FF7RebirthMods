@@ -9,10 +9,13 @@
 // The thread runs while a device lives (Start at its init, Stop at its destruction, counted: ReShade unloads its
 // add-ons right after the last device's destruction, and a thread must be gone before its code is). Without it a job
 // runs in the caller, as before: the lines of an add-on's load and unload.
+// It also keeps one alarm: a job for later, for what must be looked at again after a while (common/addon.hpp's
+// stuck_exit).
 // SPDX-License-Identifier: MIT
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
@@ -27,6 +30,7 @@ namespace ff7r {
 class BackgroundQueue {
  public:
   using Job = std::function<void()>;
+  using Clock = std::chrono::steady_clock;
 
   BackgroundQueue() = default;
   BackgroundQueue(const BackgroundQueue&) = delete;
@@ -56,6 +60,21 @@ class BackgroundQueue {
     job();
   }
 
+  // `job` runs on the queue's thread once `wait` has passed, unless CancelAlarm or Stop comes first. There is one
+  // alarm: a second call replaces the first. Without a thread it never rings.
+  void SetAlarm(Clock::duration wait, Job job) {
+    {
+      std::lock_guard lock(mutex_);
+      alarm_ = std::move(job);
+      alarm_at_ = Clock::now() + wait;
+    }
+    wake_.notify_one();
+  }
+  void CancelAlarm() {
+    std::lock_guard lock(mutex_);
+    alarm_ = nullptr;
+  }
+
   // A device lives: the thread runs from the first one's Start to the last one's Stop.
   void Start() {
     std::lock_guard lock(mutex_);
@@ -78,6 +97,7 @@ class BackgroundQueue {
       if (devices_ == 0 || --devices_ != 0) return;
       running_.store(false, std::memory_order_release);
       stopping_ = true;
+      alarm_ = nullptr;
       thread = std::move(thread_);
     }
     wake_.notify_all();
@@ -115,7 +135,16 @@ class BackgroundQueue {
         std::unique_lock lock(mutex_);
         busy_ = false;
         if (jobs_.empty()) idle_.notify_all();
-        wake_.wait(lock, [&] { return stopping_ || !jobs_.empty(); });
+        while (!stopping_ && jobs_.empty()) {
+          if (!alarm_) {
+            wake_.wait(lock);
+          } else if (Clock::now() < alarm_at_) {
+            wake_.wait_until(lock, alarm_at_);
+          } else {
+            jobs_.push_back(std::move(alarm_));
+            alarm_ = nullptr;
+          }
+        }
         if (jobs_.empty()) return;  // stopping, and everything done
         batch.swap(jobs_);
         busy_ = true;
@@ -128,6 +157,8 @@ class BackgroundQueue {
   std::mutex mutex_;
   std::condition_variable wake_, idle_;
   std::deque<Job> jobs_;
+  Job alarm_;
+  Clock::time_point alarm_at_{};
   std::thread thread_;
   std::atomic<bool> running_{false};  // jobs are queued: from Start until Stop or Abandon
   bool stopping_ = false, busy_ = false;

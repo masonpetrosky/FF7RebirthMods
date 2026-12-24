@@ -29,8 +29,8 @@ static const uint kBounceAt = kCascades * uint(kDims.x * kDims.y * kDims.z) * kS
 static const uint kBounceKeysAt = kBounceAt;                             // uint a slot: its key, 0 free
 static const uint kBounceAskedAt = kBounceKeysAt + kBounceSlots * 4;     // uint: the frame a ray last asked for it
 static const uint kBouncePointsAt = kBounceAskedAt + kBounceSlots * 4;   // float3 world point, uint normal (oct)
-static const uint kBounceLightAt = kBouncePointsAt + kBounceSlots * 16;  // half4: the light (rgb), its samples
-static const uint kBounceNextAt = kBounceLightAt + kBounceSlots * 8;     // half4: the update's, taken next frame
+static const uint kBounceLightAt = kBouncePointsAt + kBounceSlots * 16;  // BouncePack's: the light, its samples
+static const uint kBounceNextAt = kBounceLightAt + kBounceSlots * 8;     // the same: the update's, taken next frame
 static const uint kBounceListAt = kBounceNextAt + kBounceSlots * 8;      // uint: the live slots, this frame
 static const uint kBounceCountAt = kBounceListAt + kBounceSlots * 4;     // uint: their count
 static const uint kBounceClockAt = kBounceCountAt + 4;                   // uint: the frames our scene fit, counted
@@ -73,12 +73,22 @@ float3 BounceUnoct(uint u) {
   return normalize(n);
 }
 
-float4 BounceUnpack(uint2 h) {
-  return float4(f16tof32(h.x), f16tof32(h.x >> 16), f16tof32(h.y), f16tof32(h.y >> 16));
+// A cell's light: three halves (rgb), then its samples in 6 bits (at most kBounceMaxSamples) and in 10 the share of it
+// that is not the day's (probes_common.hlsli, FreeCode). `dither`, 0 to 1: a mean's small steps are less than the
+// code's, and rounded all one way they would not count.
+static const uint kBounceFreeSteps = 1023;
+float4 BounceUnpack(uint2 h, out float free) {
+  free = FreeShare(h.y >> 22, kBounceFreeSteps);
+  return float4(f16tof32(h.x), f16tof32(h.x >> 16), f16tof32(h.y), float((h.y >> 16) & 63u));
 }
 
-uint2 BouncePack(float4 v) {
-  return uint2(f32tof16(v.r) | (f32tof16(v.g) << 16), f32tof16(v.b) | (f32tof16(v.a) << 16));
+uint2 BouncePack(float4 v, float free, float dither) {
+  uint code = 0;
+  if (free > 0) {
+    const float x = (log2(free / max(1 - free, 1e-9)) - kFreeFrom) / kFreeStops * kBounceFreeSteps;
+    code = uint(clamp(floor(x + dither), 1.0, float(kBounceFreeSteps)));
+  }
+  return uint2(f32tof16(v.r) | (f32tof16(v.g) << 16), f32tof16(v.b) | (uint(v.a) << 16) | (code << 22));
 }
 
 float BounceCellSize(float distance) {
@@ -184,6 +194,7 @@ float3 BounceEmissiveReadOnly(float3 hit, float3 normal, inout uint state) {
 // The cache's light at a ray's hit on the environment (`hit` translated world, its `normal`): true where its cell holds
 // converged incoming irradiance (`light`), which marks the cell asked for this frame; false where it holds none yet
 // (the cell claimed for the update). `emissive` always receives any injected outgoing emissive radiance on a found cell.
+// g_day: the day's share of the light.
 // Without `claim` (the update's own rays always) the cell is only read: none claimed, none marked asked.
 bool BounceLight(float3 hit, float3 normal, inout uint state, out float3 light, out float3 emissive,
                  bool claim = true) {
@@ -220,9 +231,11 @@ bool BounceLight(float3 hit, float3 normal, inout uint state, out float3 light, 
     if (slot == ~0u) return false;
   }
   emissive = BounceUnpackEmissive(State.Load2(kBounceEmissiveAt + slot * 8));
-  const float4 v = BounceUnpack(State.Load2(kBounceLightAt + slot * 8));
+  float free;
+  const float4 v = BounceUnpack(State.Load2(kBounceLightAt + slot * 8), free);
   if (!(v.w > 0)) return false;
   light = v.rgb;
+  g_day = 1 - free;
   return true;
 }
 
