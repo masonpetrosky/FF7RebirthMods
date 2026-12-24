@@ -104,7 +104,11 @@ class Recorder {
 
  private:
   static constexpr uint32_t kSlots = 3;
-  static constexpr size_t kMaxQueuedFrames = 6;
+  // Allow a crop or a reduced recording to ride out a short burst of writes
+  // during streaming. Preserve room for six large frames even above 4K.
+  static constexpr size_t kBaseQueuedFrames = 6;
+  static constexpr size_t kQueuedBytes = kBaseQueuedFrames * 3840 * 2160 * 4;
+  static constexpr size_t kMaxQueuedFrames = 96;
   // A present waits for the writer's queue when it is full, so a film holds every frame; but a drive that falls far
   // behind (a full SSD cache writes a frame a second) would hold each present that long, Windows would call the
   // game hung, and its window then takes no key, the capture's own included. A frame that waits this long ends
@@ -231,6 +235,7 @@ class Recorder {
   std::mutex writer_mutex_;
   std::condition_variable writer_cv_;
   std::deque<WriteJob> writer_queue_;
+  size_t queued_bytes_ = 0;
   bool writer_stopping_ = false;
   std::atomic<uint64_t> writer_errors_{0};
 };

@@ -122,7 +122,7 @@ def test_combined_load_zero(load_trace: Path, combined_src: Path) -> None:
         lines = run_trace(load_trace, tmp / "trace.txt", [addon])
         assert_contains(lines, "Anisotropic Filtering is off (Load=0 in its section).", "load_zero")
         assert_contains(lines, "NPC Motion is off (Load=0 in its section).", "load_zero")
-        assert_contains(lines, "Ray Tracing is off (Load=0 in its section).", "load_zero")
+        assert_contains(lines, "Ray Tracing and Path Tracing is off (Load=0 in its section).", "load_zero")
         assert_not_contains(lines, "ini int [Anisotropic] MaxAnisotropy", "load_zero")
         assert_not_contains(lines, "ini int [NpcMotion] Enabled", "load_zero")
         assert_not_contains(lines, "ini int [FF7RebirthRayTracing] Capture", "load_zero")

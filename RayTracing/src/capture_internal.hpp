@@ -18,7 +18,10 @@
 #include <vector>
 
 #include "capture_manager.hpp"
+#include "cut_history.hpp"
+#include "decode_batches.hpp"
 #include "flat_table.hpp"
+#include "meshlet_layout.h"
 #include "pass_times.hpp"
 #include "survey.hpp"
 
@@ -81,7 +84,7 @@ inline float Float(uint32_t u) {
   return f;
 }
 
-inline constexpr uint32_t kMaxWatches = 3 * survey::kMaxRequests;
+inline constexpr uint32_t kMaxWatches = DecodeBatches::kCount * survey::kMaxRequests;
 inline constexpr uint32_t kRequestRegion = survey::kWatchOffset + kMaxWatches * sizeof(survey::ResidencyWatch);
 inline constexpr uint32_t kTableHalf = 1u << 20;  // a scene's BLAS address tables: one region of scene_tables_
 inline constexpr uint32_t kHeapSlots = 64;
@@ -245,6 +248,8 @@ struct Manager::Impl {
       quarantine_.clear();
     }
     bool Allocate(uint32_t bytes, Range* range);
+    // Mask and albedo rounds can use a shorter span when the pool is fragmented.
+    bool AllocateSlots(uint32_t limit, Range* range);
     void Free(const Range& range, uint64_t frame);
     void FreeNow(const Range& range);
     void Tick(const Retirement& retirement);
@@ -309,6 +314,7 @@ struct Manager::Impl {
     Stage stage = Stage::kNone;
     uint32_t serial = 0;
     uint64_t started = 0, since = 0;  // frames: when it started, when it entered its stage
+    uint64_t guarded_frame = ~0ull;   // one culling watch even when several passes can take the decode
     uint64_t cut_frame = 0;           // when the cut was read back, including any wait for Size
     Range runs, entries;              // the cut, in work_
     uint32_t cut_counters[4] = {};
@@ -362,7 +368,15 @@ struct Manager::Impl {
     uint64_t mips_hash = 0;           // the culling survey's latest
     uint64_t copied_mips_hash = 0;    // the mips the latest copy holds
     uint64_t mips_changed_frame = 0;  // when they first differed (0: they do not)
-    uint64_t rebuild_frame = 0;       // when the last generation started
+    CutHistory cuts;
+    uint64_t table_changed = 0, uv_seen = 0;
+    bool rejected = false;       // the pending copy was invalidated by a change in residency
+    bool mips_verified = false;  // the winning copy's own survey, never its prediction
+    // A changing mip table retires the ticket and allocations. It must not
+    // restart the wait for a shadow-only mesh with every retry.
+    uint64_t first_size = 0;
+    uint64_t ShadowAge(uint64_t frame) const { return frame - (first_size ? first_size : next.since); }
+    uint64_t rebuild_frame = 0;  // when the last generation started
     // Session 110 (Settings::coarsen_frames): a rebuild found the resident mips' cut only coarser than the one in use
     // and left it, the first such at this frame (0: none stands); the rebuild now planned is to take it.
     uint64_t coarser_frame = 0;
@@ -385,14 +399,15 @@ struct Manager::Impl {
     struct Capture {
       Range table;
       std::vector<uint32_t> slots;
-      uint64_t seen_frame = 0;    // the last survey of its pass that found the group
-      uint64_t next_round = 0;    // the frame its next round is due (Manager::EndRound)
-      uint32_t target = 0;        // the list (in close order) its next round goes to, modulo the lists in a frame
-      uint32_t empty_rounds = 0;  // rounds in a row that claimed nothing
-      uint32_t version = 0;       // rounds that captured something
+      std::vector<uint32_t> replaced;  // old masks still addressed by the active mesh records
+      uint64_t seen_frame = 0;         // the last survey of its pass that found the group
+      uint64_t next_round = 0;         // the frame its next round is due (Manager::EndRound)
+      uint32_t target = 0;             // the list (in close order) its next round goes to, modulo the lists in a frame
+      uint32_t empty_rounds = 0;       // rounds in a row that claimed nothing
+      uint32_t version = 0;            // rounds that captured something
       struct Round {
         bool active = false;
-        uint32_t status_word = kNoWord, ticket = 0, first_slot = 0;
+        uint32_t status_word = kNoWord, ticket = 0, first_slot = 0, capacity = 0;
         Range list;  // in work_
       } round;
     };
@@ -410,7 +425,8 @@ struct Manager::Impl {
       kMaskList,
       kGroupGuards,
       kAlbedoList,
-      kSceneCopies
+      kSceneCopies,
+      kMeshlets
     } what = What::kPrefabs;
     uint64_t fingerprint = 0;
     uint32_t serial = 0;         // triangles and runs: the generation
@@ -448,10 +464,12 @@ struct Manager::Impl {
     std::shared_ptr<mesh_views::Trace> views;
     uint32_t decode_mask = 0;  // which survey requests the crash checkpoint describes
     std::vector<Bulk> bulk;
-    std::vector<BlasBuild> builds;     // BLAS slots
-    std::vector<Range> scratch;        // BLAS slots: given back once the builds are done
-    std::vector<uint64_t> sections;    // draw slots: the sections whose BLASes the list builds
-    std::vector<uint64_t> characters;  // and the characters (build 3 (5d))
+    std::vector<BlasBuild> builds;  // BLAS slots
+    uint32_t mesh_view = kNoWord;
+    std::vector<uint32_t> mesh_builds;  // entries not visible until this list completes
+    std::vector<Range> scratch;         // BLAS slots: given back once the builds are done
+    std::vector<uint64_t> sections;     // draw slots: the sections whose BLASes the list builds
+    std::vector<uint64_t> characters;   // and the characters (build 3 (5d))
     // Draw slots: per geometry pass, in the order of its counters, the mesh section (DrawRecord::section) of a
     // character's (its bone rows are learned from them), 0 for a prop's; and its section's key (build 3 (7): the
     // guard's notes name it). The batch's kind (DrawPath) for those notes.
@@ -483,6 +501,7 @@ struct Manager::Impl {
       keep(fresh.requests, requests);
       keep(fresh.bulk, bulk);
       keep(fresh.builds, builds);
+      keep(fresh.mesh_builds, mesh_builds);
       keep(fresh.scratch, scratch);
       keep(fresh.sections, sections);
       keep(fresh.characters, characters);
@@ -522,6 +541,7 @@ struct Manager::Impl {
   bool PlanCopy(Group& g, PassKind kind, uint32_t mask);
   void CancelCopy(CopyRequest& r);
   void StartGeneration(Group& g);
+  void ResidencyLost(Group& g, bool missing_survey = false);
   void FreeGeneration(Generation& n);  // its own ranges and status words
   void Swap(Group& g);                 // the generation being built is complete: it replaces the one in use
   void Drop(Group& g);
@@ -558,6 +578,46 @@ struct Manager::Impl {
   // `bound`: the view heap already bound in `list` (a light draw, mid-list: no heap of the game's may be changed
   // there, and KeepOwnDraws leaves the list only draws of that heap); null at a close, which binds each draw's heap.
   void StageDrawsPrep(ListWork* work);
+  // Opaque LocalVF. The CPU only sees request keys and counts. A view holds onto its GPU
+  // vertices until every source, reader and any deferred BLAS build has completed or been reset.
+  static constexpr uint32_t kMeshViews = 8, kMeshTableBytes = FF7RT_MESH_CACHE * 16;
+  static constexpr uint32_t kMeshFlags = kSlots * internal::kRequestRegion;
+  static constexpr uint32_t kMeshTables = kMeshFlags + kSlots * 16;
+  struct MeshKey {
+    uint64_t key;
+    uint32_t triangles, unused;
+  };
+  struct MeshAddress {
+    uint64_t key = 0, address = 0;
+  };
+  static_assert(sizeof(MeshKey) == 16 && sizeof(MeshAddress) == 16);
+  struct MeshEntry {
+    Range result;
+    uint64_t last = 0;
+    bool building = false;
+  };
+  struct MeshView {
+    uint64_t key = 0;
+    Range arena{};
+    uint32_t refs = 0, capacity = 0;
+    bool submitted = false;
+    std::vector<MeshKey> requests;
+  };
+  MeshView mesh_views_[kMeshViews];
+  std::vector<MeshAddress> mesh_addresses_;
+  std::vector<MeshEntry> mesh_entries_;
+  uint32_t mesh_bytes_ = 0, mesh_sweep_ = 0, mesh_capacity_ = 16384;
+  uint64_t mesh_last_ = kNoFrame;
+  void ResetMeshlets();
+  uint32_t MeshViewFor(uint64_t key);
+  draws::MeshletView PinMeshView(uint32_t view, uint32_t slot);
+  void SubmitMeshletList(uint32_t slot);
+  void FinishMeshletList(Slot& s, bool executed);
+  void ReadMeshletRequests(Slot& s, const Bulk& bulk);
+  void RecordMeshletBuilds(ID3D12GraphicsCommandList* list, ListWork* work);
+  uint32_t RecordMeshletInstances(ID3D12GraphicsCommandList* list, ListWork* work, uint64_t key, uint32_t slot,
+                                  uint32_t first);
+  bool RecordMeshletProps(ID3D12GraphicsCommandList* list, ListWork* work);
   static void StageDrawsRecord(ID3D12GraphicsCommandList* list, ListWork* work, ID3D12Resource* stage_res,
                                ID3D12Resource* masks_res, ID3D12DescriptorHeap* bound = nullptr);
   bool AllocateStage(uint32_t bytes, uint32_t* offset);  // in the staging ring; false when it went round too soon
@@ -1000,7 +1060,7 @@ struct Manager::Impl {
   uint32_t section_slots_ = 0;  // Settings::albedo_sections
   uint64_t blas_bytes_ = 0, scratch_bytes_ = 0;
   Allocator copies_alloc_, work_alloc_, soup_alloc_, blas_alloc_, scratch_alloc_, bulk_alloc_;
-  Allocator mask_alloc_;     // pool slots, 256 "bytes" each: rounds take kMaskClaims in one piece and give back each
+  Allocator mask_alloc_;  // pool slots, 256 "bytes" each: rounds take up to kMaskClaims in one piece and give back each
   Allocator albedo_alloc_;   // the same for the albedo tiles
   Allocator section_alloc_;  // the sections' albedo slots, 256 "bytes" each
   // Stage 4: slots taken by a new section since the last scene (cleared by the next scene's Reset, kSceneResets at
@@ -1020,13 +1080,9 @@ struct Manager::Impl {
   ID3D12PipelineState* records_pso_ = nullptr;
   static constexpr uint32_t kLodHierarchyFlag = 2;  // PrimitiveInfo +12: the prefab's meshes have the hierarchy
   // A size or decode goes to the shadow mesh passes once it has waited this long for a base pass (and, without texture
-  // coordinates there, stuck_frames). They are surveyed for it only while a shadow pass drew its group lately
-  // (kShadowSeenFrames: the surveys of every dispatch tell) and it is younger than twice stuck_frames; else only at
-  // the surveys of every dispatch (sessions 32 and 33: surveyed for any waiting request, 5,000-7,000 surveys in 10 s
-  // while walking, 0.1-0.15 ms a frame).
+  // coordinates there, stuck_frames). Only a recent find in that pass needs work between surveys.
   static constexpr uint64_t kShadowAfterFrames = 30;
-  static constexpr uint64_t kSurveyReadFrames = 4;  // a survey's readback, recorded to processed, at the most
-  static constexpr uint64_t kShadowSeenFrames = 240;
+  static constexpr uint64_t kSurveyReadFrames = 4;       // a survey's readback, recorded to processed, at the most
   static constexpr uint32_t kCaptureRoundsPerClose = 4;  // per kind
   static constexpr uint64_t kCaptureSeenFrames = 300;  // a group gets rounds while a survey of its pass found it lately
   static constexpr uint64_t kCaptureRoundFrames = 10;  // after a round that claimed something
@@ -1078,6 +1134,7 @@ struct Manager::Impl {
   uint32_t builds_this_frame_ = 0, most_builds_ = 0;  // most_builds_: in a frame of this log window
   uint64_t triangles_this_frame_ = 0;
   uint64_t light_batch_frame_ = kNoFrame, environment_first_ = kNoFrame, environment_built_ = kNoFrame;
+  DecodeBatches decode_batches_;
   survey::ResidencyWatch watches_[internal::kMaxWatches] = {};
   uint32_t watch_count_ = 0;
   std::atomic<bool> wants_[kPassKinds] = {};
@@ -1091,6 +1148,7 @@ struct Manager::Impl {
   // that every list of that frame closed with the non-casters wanted. kNoWord: none asked, or frames not known.
   uint32_t check_first_frame_ = 0xFFFFFFFFu;
   std::atomic<bool> scene_on_{true};
+  bool surveys_paused_ = false;
   bool base_surveys_ = true;     // the next closes survey their base pass dispatches (else only their depth is kept)
   bool masked_surveys_ = true;   // the next closes survey their masked prepass dispatches (rounds due, or every)
   bool albedo_surveys_ = true;   // ... and their base pass dispatches' materials

@@ -15,6 +15,7 @@
 
 #include "survey.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <map>
 #include <set>
@@ -42,7 +43,25 @@ struct ExpectedElement {
   uint32_t origin[3] = {};
 };
 
+// Read the first meshlet of each stream on the CPU, including its exact
+// index order. The tile test repeats it until a full UV tile has been read.
+struct MeshletReference {
+  uint32_t triangles = 0, first = ~0u, end = 0, hash = 0, tile_hash = 0;
+  void Read(const uint32_t* v) {
+    for (uint32_t i = 0; i < ff7rt::survey::kUvTile; ++i) {
+      const uint32_t* p = v + 3 * (i % triangles);
+      tile_hash += (p[0] * 73856093u ^ p[1] * 19349663u ^ p[2] * 83492791u) * (2 * i + 1);
+      if (i < triangles) {
+        first = std::min(first, std::min({p[0], p[1], p[2]}));
+        end = std::max(end, std::max({p[0], p[1], p[2]}) + 1);
+        hash = tile_hash;
+      }
+    }
+  }
+};
+
 struct Expected {
+  MeshletReference meshlet[2];
   uint32_t work = 0, scanned = 0;
   std::map<uint32_t, ExpectedElement> elements;
 };
@@ -92,7 +111,6 @@ bool LoadKind(const std::filesystem::path& folder, std::vector<View>* views, Exp
 constexpr uint32_t kRejections = 8 * ff7rt::survey::kRecordStride;
 constexpr uint32_t kRejectionBytes = ff7rt::survey::kMaxRequests * 4;
 constexpr uint32_t kRejectedTicket = 1337;
-constexpr uint32_t kFirstTriangles = 61, kSecondTriangles = 62;
 // The matched Chapter 12 batch spans nine UV tiles. Factor it into equal synthetic meshlets.
 constexpr uint32_t kFlightTriangles = 1080562, kFlightMeshlet = 79;
 static_assert(kFlightTriangles % kFlightMeshlet == 0 && kFlightTriangles / kFlightMeshlet <= 65536);
@@ -107,11 +125,11 @@ bool MixedDecodes(Gpu& gpu, ID3D12DescriptorHeap* heap, const ff7rt::survey::Gam
   const bool missing = probe == Probe::kMissingPositions;
   using namespace ff7rt::survey;
   constexpr uint32_t large = 65536;
-  const uint32_t per_meshlet = probe == Probe::kFlight ? kFlightMeshlet : kSecondTriangles;
+  const uint32_t per_meshlet = probe == Probe::kFlight ? kFlightMeshlet : expected.meshlet[1].triangles;
   const uint32_t copies = probe == Probe::kFlight  ? kFlightTriangles / per_meshlet
                           : probe == Probe::kTiles ? kUvTile / per_meshlet + 1
                                                    : 1;
-  const uint32_t triangles[] = {kFirstTriangles, copies * per_meshlet + (stale ? 1u : 0u)};
+  const uint32_t triangles[] = {expected.meshlet[0].triangles, copies * per_meshlet + (stale ? 1u : 0u)};
   const uint32_t total = triangles[0] + triangles[1];
   constexpr uint32_t entries = 256, offsets = entries + large * 8;
   constexpr uint32_t stage = offsets + large * 4;
@@ -217,9 +235,10 @@ bool MixedDecodes(Gpu& gpu, ID3D12DescriptorHeap* heap, const ff7rt::survey::Gam
       const bool verify = owned && pass == 0 && matched && (i == 0 || !(reject || missing || stale || hole));
       ok &= v.verified_uvs == (verify ? 3 * triangles[i ? 1 : 0] : 0);
       if (inspect && pass == 0 && matched && (i == 0 || !(reject || missing || stale || hole))) {
-        ok &= ~v.inverted_first == (i ? 37679u : 25757u);
-        ok &= v.first_end == (i ? 37743u : 25829u) && v.end == v.first_end;
-        ok &= v.first_hash == (i ? (copies == 1 ? 4284134256u : 2118235196u) : 1465554381u);
+        const auto& ref = expected.meshlet[i ? 1 : 0];
+        ok &= ~v.inverted_first == ref.first;
+        ok &= v.first_end == ref.end && v.end == ref.end;
+        ok &= v.first_hash == (i && copies != 1 ? ref.tile_hash : ref.hash);
       } else ok &= !v.inverted_first && !v.first_end && !v.end && !v.first_hash;
       const bool refused = reject && i == 31;
       const bool ran = matched && !refused && pass == 0;
@@ -255,7 +274,8 @@ bool MixedDecodes(Gpu& gpu, ID3D12DescriptorHeap* heap, const ff7rt::survey::Gam
             ok &= (x >> 12) == 2 && (y >> 11) == 6;
             const uint32_t sets = game.uv_sets;
             ok &= index % sets == 0;
-            ok &= first ? index / sets >= 25757 && index / sets < 25829 : index / sets >= 37679 && index / sets < 37743;
+            const auto& ref = expected.meshlet[first ? 0 : 1];
+            ok &= index / sets >= ref.first && index / sets < ref.end;
           }
         } else ok &= std::all_of(data.begin(), end, [](uint8_t x) { return x == 0; });
         compared += data.size();
@@ -315,12 +335,12 @@ bool FlightUvs(Gpu& gpu, ID3D12DescriptorHeap* heap, const ff7rt::survey::GameBi
   if (!MixedDecodes(gpu, heap, game, survey, expected, false, false, bytes, Probe::kFlight) ||
       !MixedDecodes(gpu, heap, game, survey, expected, true, false, bytes, Probe::kFlight))
     return false;
-  constexpr size_t total = kFirstTriangles + kFlightTriangles;
+  const size_t total = expected.meshlet[0].triangles + kFlightTriangles;
   if (bytes.size() != total * 96) return false;
   for (size_t t = 0; t < kFlightTriangles; ++t) {
     for (uint32_t k = 0; k < 3; ++k) {
       const uint32_t v = vertex[(t % kFlightMeshlet % 2) * 3 + k];
-      const size_t i = (t + kFirstTriangles) * 3 + k;
+      const size_t i = (t + expected.meshlet[0].triangles) * 3 + k;
       const uint32_t want = uv(v), pos[3] = {x(v), 0, 0};
       if (memcmp(bytes.data() + i * 12, pos, sizeof(pos)) || memcmp(bytes.data() + total * 36 + 4 * i, &want, 4))
         return false;
@@ -337,10 +357,10 @@ bool ReplaceUvs(Gpu& gpu, ID3D12DescriptorHeap* heap, const ff7rt::survey::GameB
   constexpr uint32_t marker = 0x38003400;  // (0.25, 0.5) in half precision
   // MixedDecodes appends positions then UVs for pass 0 and again for the skipped replay.
   // Preserve every position, group 0 and the replay. A stale meshlet must still give zero UVs.
-  const size_t total = kFirstTriangles + kSecondTriangles + (stale ? 1u : 0u);
+  const size_t total = expected.meshlet[0].triangles + expected.meshlet[1].triangles + (stale ? 1u : 0u);
   const size_t end = total * (36 + 12);
   if (reference.size() != 2 * end || size_t{view.first} + view.count > original.size() / sizeof(marker)) return false;
-  const size_t begin = total * 36 + kFirstTriangles * 12;
+  const size_t begin = total * 36 + expected.meshlet[0].triangles * 12;
   bool changed = false;
   for (size_t i = begin; i + 4 <= end; i += 4) {
     const uint32_t want = stale ? 0u : marker;
@@ -763,7 +783,7 @@ int main(int argc, char** argv) {
       // Recover the two fixture meshlets' indices from CPU bytes, independent of both
       // production shaders. The last two vertices of each stream occur in these triangles.
       std::vector<uint32_t> indices;
-      constexpr uint32_t vertices[] = {25829, 37743};
+      uint32_t vertices[2] = {};
       for (uint32_t e : {0u, 1u}) {
         const auto word = [&](uint32_t array, uint32_t index) {
           const auto& v = *by_slot.at({first_array + array, e});
@@ -775,12 +795,17 @@ int main(int argc, char** argv) {
           return value;
         };
         const uint32_t unique = word(1, 1), primitives = word(1, 3);
-        const uint32_t triangles = e ? kSecondTriangles : kFirstTriangles;
-        check(word(1, 2) == triangles, "meshlet triangle count");
-        for (uint32_t t = 0; t < triangles; ++t) {
+        auto& ref = expected.meshlet[e];
+        ref.triangles = word(1, 2);
+        if (ref.triangles == 0 || ref.triangles > 256) throw std::out_of_range("fixture meshlet triangle count");
+        const auto start = indices.size();
+        for (uint32_t t = 0; t < ref.triangles; ++t) {
           const uint32_t packed = word(3, primitives + t);
           for (uint32_t shift : {0u, 10u, 20u}) indices.push_back(word(2, unique + ((packed >> shift) & 1023u)));
         }
+        ref.Read(indices.data() + start);
+        vertices[e] = ref.end;
+        check(ref.first < ref.end && ref.end <= ff7rt::survey::kOwnedUvCount / 2, "meshlet vertex range");
       }
       // Each UV0 identifies its vertex. UV1 and the padding before the view are traps.
       const auto uv0 = [](uint32_t v) { return 0x34002000u | (v & 4095u) | ((v >> 12) << 16); };
@@ -823,7 +848,7 @@ int main(int argc, char** argv) {
         if (!std::equal(reference_positions.begin(), reference_positions.end(), bytes.begin())) return false;
         uint32_t boundary[2][2] = {};
         for (size_t i = 0; i < indices.size(); ++i) {
-          const size_t e = i < 3 * kFirstTriangles ? 0 : 1;
+          const size_t e = i < 3 * expected.meshlet[0].triangles ? 0 : 1;
           const uint32_t v = indices[i];
           if (v >= vertices[e]) return false;
           if (v + 2 >= vertices[e]) ++boundary[e][vertices[e] - 1 - v];

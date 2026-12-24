@@ -21,6 +21,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import check_cabin
+import check_lighting_modes as modes
 import check_lighting_session
 import check_place
 import frame_spikes
@@ -123,6 +124,37 @@ def test_cabin_pulses():
     import cabin_sweep as sweep
     import numpy as np
 
+    # A millisecond clock can repeat even as QPC advances. Keep both frames.
+    pair = [(10000, "23:59:59:999"), (11760, "23:59:59:999")]
+    values = sweep.capture_times([*pair, (22000, "00:00:00:011")], 1000000, 0)
+    np.testing.assert_allclose(values, [-0.001, -0.001, 0.011])
+    for invalid in [(11760, "00:00:00:000"), (12000, "23:59:59:998"), (12000, "00:00:00:030")]:
+        with np.testing.assert_raises(ValueError):
+            sweep.capture_times([*pair, invalid], 1000000, 0)
+
+    for message, expected in (
+        ("; Ray tracing, GI Performance, reflections Performance,", "RT Performance"),
+        ("; Path tracing, Quality, 8192 probes", "PT Quality"),
+        ("older path tracer", "PT"),
+    ):
+        with patch.object(Path, "read_text", return_value=message):
+            assert sweep.label(Path("test")) == expected
+
+    # Match a translated patch from a compact run against the same scene
+    # recorded one sample per 2x2 display pixels. A closer pattern beyond
+    # the next cut must never win.
+    pq = np.random.default_rng(1).integers(200, 450, (540, 960), dtype=np.uint32)
+    target = pq | (pq << 10) | (pq << 20)
+    high = target.repeat(2, 0).repeat(2, 1)
+    crops = (420, 310, 472, 336)
+    times, cuts = np.array([1.0, 1.09, 1.11]), {20: 0.0, 21: 1.1}
+    fixed = sweep.aligned((high[None], times[:1], cuts), 20, 1.0, crops)
+    trial = np.stack([target[::-1], np.roll(target, (-8, 15), axis=(0, 1)), target])
+    shifted = sweep.aligned((trial, times, cuts), 20, 1.0, crops, fixed)
+    assert shifted is not None and fixed is not None
+    assert shifted[0] == times[1] and shifted[1] > 0.999 and shifted[2] == fixed[2]
+    assert sweep.aligned((trial[-1:], times[-1:], cuts), 20, 1.0, crops, fixed) is None
+
     # The title can add a cut. Neither a decode before the suspect shot nor a truncated run counts.
     for lead in (0, 1):
         times = [0, 4, 8, 9.67, 11.64, 13.82]
@@ -135,6 +167,31 @@ def test_cabin_pulses():
         assert not sweep.river_log(log)
         tail = sweep.river_log(log + check_place.WINDOW)
         assert "mark18" not in tail and "mark19" in tail and "mark27" in tail
+
+    group = sweep.STREAM_GROUP
+    river = (
+        log
+        + check_place.WINDOW
+        + f"\nDecode match {group} at present 9102, base element 0, request #0 of 1, "
+        + "entries 19189 grid 19189x1, stored 1080562 stale 0.\n"
+        + f"Group {group}: 63 of 63 prefabs have a BLAS (64.0 MB)."
+    )
+    with contextlib.redirect_stdout(io.StringIO()):
+        assert sweep.river_ready(river)
+        assert not check_place.full_decode(sweep.river_log(river), group)
+        assert sweep.river_ready(
+            river.replace("#0 of 1", "#31 of 32").replace("19189 grid 19189x1", "65537 grid 32769x2")
+        )
+        for key, invalid in (
+            ("63 of 63", "62 of 63"),
+            ("base element", "shadow element"),
+            ("#0 of 1", "#1 of 1"),
+            ("19189x1", "19188x1"),
+            ("1080562", "0"),
+            ("stale 0", "stale 1"),
+            (group, "deadbeef"),
+        ):
+            assert not sweep.river_ready(river.replace(key, invalid))
 
     # Neutral PQ samples. A flash may span two frames, unlike a sustained lighting change.
     raw = np.zeros((6, 96, 144), np.uint32)
@@ -155,12 +212,37 @@ def test_cabin_pulses():
     burst[:] = bright
     assert not list(sweep.bright_pulses(burst, times / 3))
 
+    # A single bright or dark frame too small for the broad pulse test.
+    burst[:] = 450 * (1 + 1024 + 1024**2)
+    burst[0] = 480 * (1 + 1024 + 1024**2)
+    assert not list(sweep.bright_pulses(burst, times / 4))
+    change = sweep.first_step(burst, times / 4)
+    assert change is not None and change[0] > 0.25 and abs(change[1]) < 1e-6
+    assert sweep.first_step(burst, times / 4 + 0.02) is None and sweep.first_step(burst, times) is None
+    burst[0] = 420 * (1 + 1024 + 1024**2)
+    change = sweep.first_step(burst, times / 4)
+    assert change is not None and change[0] < -0.25
+    burst[:] = 0
+    assert sweep.first_step(burst, times / 4) is None
     # A legitimate change at a cut must not hide a one-present flash inside the next shot.
     raw[2] = 0
     shot = (raw, times, {14: 0, 15: 0.3, 16: 0.6})
     assert sweep.check_pulses("test", shot, range(14, 16), step=9)
     raw[4] = 960 * (1 + 1024 + 1024**2)
     assert not sweep.check_pulses("test", shot, range(14, 16), step=9)
+
+    # Loading and the first change of scene come before the cabin. A shorter
+    # recording cannot qualify the whole route, even if all cabin checks pass.
+    times = np.arange(-1, 481) * 0.05
+    raw = np.zeros((len(times), 18, 18), np.uint32)
+    cuts = {i: i - 4 for i in range(4, 28)}
+    with patch.object(sweep, "load", return_value=(raw, times, cuts)):
+        assert sweep.check_flashes(None, True, approach=True)
+        raw[61] = bright
+        assert sweep.check_flashes(None, True)
+        assert not sweep.check_flashes(None, True, approach=True)
+    with patch.object(sweep, "load", return_value=(raw[2:], times[2:], cuts)):
+        assert not sweep.check_flashes(None, True, approach=True)
 
     # A log can reach the river after the actual recording ended. The long check needs footage
     # past the late cabin cut, while the short recording intentionally finishes earlier.
@@ -317,6 +399,26 @@ def test_whose_game(root):
     game.claim()
     marker = game.read_marker()
     assert marker["asked"] == [at("18:32:21")] and marker["games"] == [[27740, at("18:32:24")]], marker
+    # Timeout recovery is a failure, even if we recovered all the saves.
+    process = game.session_process()
+    assert process == (27740, at("18:32:24"))
+    with (
+        contextlib.redirect_stdout(io.StringIO()),
+        patch.object(game.subprocess, "run") as kill,
+        patch.object(game.time, "sleep"),
+        patch.object(game, "game_running", return_value=False),
+        patch.object(game, "settle_saves") as restore,
+    ):
+        assert game.force_close(process) == 4
+        kill.assert_called_once_with(["taskkill", "/F", "/PID", "27740"], capture_output=True)
+        restore.assert_called_once_with()
+        # Multiple games or a new instance reusing the same PID. Never touch either.
+        state(QUICK, marker, {27740: process[1], 11010: process[1] + 12})
+        assert not game.ours()
+        assert game.force_close(process) == 1
+        state(QUICK, marker, {27740: process[1] + 50})
+        assert game.force_close(process) == 1
+        assert kill.call_count == restore.call_count == 1
     # A marker of the form before 2026-12-09 ({"pids": [...]}) names no game any more: nothing is closed by it.
     state(QUICK, {"pids": [27740], "started": "2026-12-09 18:32:29"}, {27740: at("20:15:00")})
     assert not game.ours()
@@ -465,7 +567,7 @@ def test_report_by_log(root):
 
 def test_saves(root):
     """game.py's start keeps the save files and close puts back what a session wrote: the autosave slot 000 and the
-    tests' slot 27 restored (the title's Continue loads the newest of any slot), a slot the session made moved aside."""
+    player's slot 27 restored (the title's Continue loads the newest of any slot), a slot the session made moved aside."""
     folder = os.path.join(root, "Steam", "76500000000000000")
     os.makedirs(folder)
     game.SAVE_FOLDERS = [os.path.join(root, "Steam")]
@@ -481,7 +583,7 @@ def test_saves(root):
 
     for name in ("ff7rebirth000.sav", "ff7rebirth001.sav", "ff7rebirthcommon.sav"):
         write(name, b"user's " + name.encode())
-    write("ff7rebirth027.sav", b"the tests' cleared save")
+    write("ff7rebirth027.sav", b"a player save")
     saves = game.keep_saves()
     assert sorted(os.path.basename(p) for p in saves) == [
         "ff7rebirth000.sav",
@@ -500,13 +602,13 @@ def test_saves(root):
     game.write_marker({"asked": [1.0], "saves": saves})
     write("ff7rebirth000.sav", b"the session's autosave")
     write("ff7rebirth002.sav", b"a slot the session made")
-    write("ff7rebirth027.sav", b"the tests' place saved")
+    write("ff7rebirth027.sav", b"a session save")
     printed = io.StringIO()
     with contextlib.redirect_stdout(printed):
         game.settle_saves()
     assert read("ff7rebirth000.sav") == b"user's ff7rebirth000.sav", printed.getvalue()
     assert read("ff7rebirth001.sav") == b"user's ff7rebirth001.sav"
-    assert read("ff7rebirth027.sav") == b"the tests' cleared save"
+    assert read("ff7rebirth027.sav") == b"a player save"
     assert not os.path.exists(os.path.join(folder, "ff7rebirth002.sav")), printed.getvalue()
     assert not os.path.exists(os.path.join(folder, "ff7rebirth028.sav")), printed.getvalue()
     aside = sorted(os.listdir(game.SAVES_KEPT))
@@ -721,6 +823,15 @@ def test_place(root):
             assert check_place.restore_sky(ini, outer, staged=original)
             assert ini.read_bytes() == outer
             assert {p.read_bytes() for p in check_place.BACKUPS.glob("*/settings.ini")} == {session, original}
+        # The release INI has no LastSky until the game first samples the sky.
+        clean = b"[FF7RebirthRayTracing]\r\nLogSeconds=10\n\n[Other]\r\nLoad=1\r\n"
+        staged = clean.replace(b"LogSeconds=10", b"LogSeconds=1\r\nCaptureKey=220")
+        written = staged.replace(b"\n\n", b"\nLastSky=4 5 6\r\n\n")
+        ini.write_bytes(written.replace(b"Load=1", b"Load=0"))
+        assert not check_place.restore_sky(ini, clean, staged)
+        ini.write_bytes(written)
+        assert check_place.restore_sky(ini, clean, staged)
+        assert ini.read_bytes() == clean
         ini.write_bytes(original)
     with (
         patch.object(check_place.installed_ini, "INI", str(ini)),
@@ -757,7 +868,9 @@ def test_replay_settings(root):
         patch.object(game, "game_running", return_value=False),
         patch.object(game, "save_files", return_value={"slot": "before"}),
         patch.object(game, "read_marker", side_effect=[{}, {"saves": {"slot": "before"}}]),
-        patch.object(game, "start", return_value=0),
+        patch.object(game, "start", return_value=0) as start,
+        patch.object(game, "game_in_front", return_value=True),
+        patch.object(game, "log_since", return_value=""),
         patch.object(game, "close", return_value=0) as close,
         contextlib.redirect_stdout(io.StringIO()),
     ):
@@ -770,8 +883,118 @@ def test_replay_settings(root):
         else:
             raise AssertionError("capture timeout lost")
         close.assert_called_once()
+        assert start.call_args.args[0].load_row == -1 and start.call_args.args[0].plain
         assert next(backups.glob("*-before-replay/replay.ini")).read_bytes() == original
         assert ini.read_bytes() == original
+
+
+def test_lighting_compare(root):
+    import numpy as np
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "RayTracing" / "tools"))
+    import frame_capture
+    import lighting_compare as compare
+
+    folder = Path(root) / "lighting"
+    folder.mkdir()
+    path = folder / "check.raw"
+    info = dict(frames=2, width=48, height=16, bytes_per_pixel=4, dxgi_format=24, color_space="hdr10_pq")
+    (folder / "check.json").write_text(json.dumps(info), encoding="utf-8")
+    np.random.default_rng(127).integers(0, 1 << 30, (2, 16, 48), dtype=np.uint32).tofile(path)
+    decoded = compare.mean_light(folder, "check", (8, 0, 40, 16))
+    reference = np.mean([frame[:, 8:40] for frame, _ in frame_capture.iter_frames_scrgb(folder, "check")], axis=0)
+    assert np.allclose(decoded, reference @ (np.array([17.008, 57.216, 5.776])), rtol=1e-5)
+    path.write_bytes(path.read_bytes()[:-4])
+    try:
+        compare.mean_light(folder, "check")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Read an incomplete control")
+    a = compare.tiles(np.arange(16 * 48, dtype=np.float32).reshape(16, 48))
+    control, traced = a.copy(), 2 * a
+    control[0, 1] *= 1.3  # changed in the game alone
+    traced[0, 2] = traced[0, 2, ::-1]  # a different pattern at the same brightness
+    result = compare.compare(dict(a=a, b=a, end=control, rt=traced), ["a", "b", "end"])
+    assert (result["total"], result["kept"]) == (3, 1)
+    assert result["steps"]["rt"]["p05_p50_p95_stops"] == [1, 1, 1]
+
+    # The same 16 native pixels per side at 4K, with a moving patch in one control.
+    info.update(frames=4, every=1)
+    pair = [folder / "before", folder / "after"]
+    for take in pair:
+        take.mkdir()
+        for label in ("a", "b", "end", "mix"):
+            film = np.full((4, 16, 48), 333, dtype=np.uint32)
+            if label == "end":
+                film[:2, :, :16] += 50  # different mean
+                film[1::2, :, 16:32] -= 8  # similar mean, visibly unstable
+                film[::2, :, 16:32] += 8
+            elif label == "mix":
+                film[::2] += 75 if take == pair[0] else 20
+            (take / f"{label}.json").write_text(json.dumps(info), encoding="utf-8")
+            (film * np.uint32(0x100401)).tofile(take / f"{label}.raw")
+    result = compare.temporal_pair(pair, ["mix"], ["a", "b", "end"])
+    assert (result["total"], result["kept"]) == (3, 1)
+    rt = result["steps"]["mix"]
+    for metric in ("sd_4", "sd_16", "rms_step_16"):
+        key = metric + "_p50_p90"
+        assert result["steps"]["a"]["after"][key] == [0, 0]
+        assert rt["before"][key][1] > rt["after"][key][1] > 0
+    assert np.isclose(rt["after"]["rms_step_16_p50_p90"][0], 2 * rt["after"]["sd_16_p50_p90"][0])
+    info.update(every=2)
+    (pair[1] / "mix.json").write_text(json.dumps(info), encoding="utf-8")
+    try:
+        compare.temporal_pair(pair, ["mix"], ["a", "b", "end"])
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Accepted a non-consecutive sequence")
+
+
+def test_lighting_timing(root):
+    import bench_lighting
+    import cabin_sweep
+
+    game_settings = cabin_sweep.lighting_settings("game")
+    assert game_settings["Enabled"] == game_settings["Capture"] == "0"
+    for mode, high in (("default", False), ("rt", False), ("rt", True), ("pt", False), ("pt", True)):
+        settings = cabin_sweep.lighting_settings(mode, high)
+        assert settings["LightingMode"] == ("2" if mode == "pt" else "1")
+        assert settings["AoRadius"] == "90" and settings["AoStrength"] == "0.80"
+        assert settings["RtGi"] == settings["RtReflections"] == ("1" if mode == "rt" else "0")
+        assert all(v == str(int(high)) for k, v in settings.items() if k.endswith("Quality"))
+
+    # Roll across midnight. The cut sequence runs from shot 6 to shot 27.
+    times = [0, 13400, 29700, 35900, 39910, 43910, 45580, 47550, 49730]
+    times.extend(49730 + i * 3400 for i in range(1, 14))
+    log = ""
+    for t in times:
+        sec, ms = divmod(t, 1000)
+        log += f"{time.strftime('%H:%M:%S', time.gmtime(86360 + sec))}:{ms:03d} {check_cabin.CUT}\n"
+    start = {"qpc": 11000, "frequency": 1000, "seconds": 86360}
+    end = {"qpc": 121000, "frequency": 1000, "seconds": 70}
+    data = dict(mode="rt", quality=True, start=start, end=end)
+    path = Path(root) / "flight.csv"
+    header = "TimeInQPC,MsBetweenPresents,SwapChainAddress,PresentMode,MsGPUBusy\n"
+    rows = [f"{i + 11000},25,primary,Hardware Composed: Independent Flip,18\n" for i in range(0, 110000, 25)]
+    path.write_text(header + "".join(rows))
+    result = bench_lighting.measure(path, data, log)
+    assert result["fps"] == 40 and result["profile"] == "rt-quality" and result["p99_ms"] == 25
+    assert result["gpu_busy_median_ms"] == 18 and result["median_ms"] == result["p95_ms"] == 25
+    for invalid in (
+        rows[:-600],
+        rows[:1000] + rows[1001:],
+        [*rows, rows[-1].replace("primary", "other")],
+        [*rows[:900], rows[900].replace("Independent Flip", "Copy"), *rows[901:]],
+        [*rows[:900], rows[900].replace(",18", ",nan"), *rows[901:]],
+    ):
+        path.write_text(header + "".join(invalid))
+        try:
+            bench_lighting.measure(path, data, log)
+        except ValueError:
+            continue
+        raise AssertionError("Invalid flight timing accepted")
 
 
 def test_lighting_session():
@@ -782,7 +1005,7 @@ Ray Reconstruction: transparency inputs in 5400 evaluations: packed 1007, RGBA16
 Ray Tracing: 750 frames in 10.0 s. Per frame:
 Sun shadows ours: sun draws 750, our passes 750, skipped 0
 Local shadows ours (unshadowed off): shadowed draws 80, Tier 1 passes 80, Tier 2 passes 0, skipped 0
-AO ours (1 rays a pixel, radius now 150 cm, strength 0.80, power 1.00): the game's resolves 750, first readers after them 750, our passes 750, skipped 0.
+AO ours (1 rays a pixel, radius now 90 cm, strength 0.80, power 1.00): the game's resolves 750, first readers after them 750, our passes 750, skipped 0.
 Subsurface guide for Ray Reconstruction: the game's recombine draws 710, guides made 710, skipped 0.
 Stale decodes (build 3 (7c)): dropped 0
 Ray Reconstruction: transparency inputs in 7200 evaluations: packed 2805, RGBA16F 3. DLSS fallbacks since start: 926.
@@ -791,6 +1014,101 @@ Ray Reconstruction: transparency inputs in 7200 evaluations: packed 2805, RGBA16
     scene += "".join(f"{clock} {check_cabin.CUT}\n" for clock in clocks)
     totals = check_lighting_session.check_session(scene, flight=True)
     assert (totals["frames"], totals["local"], totals["packed"], totals["wide"]) == (750, 80, 1798, 2)
+    rt = (
+        scene
+        + """Ambient light ours (RR per-pixel indirect): SampleGI's dispatches 750, our passes 750, skipped 0; the composite's clone bound 750 times. The sky 4100 4600 6400 nits, updated 12 times.
+Opaque LocalVF meshlets this window: 270 sections, 64 list builds, 0 skipped, 51211 visible triangles, 0 lists over capacity.
+Health: 750 frames; not finite 0
+Reflections (stage 6) ours (emissive on, 750 passes): the game's SSR draws 750, our rays 750, ours into its SSR texture 750, skipped 0.
+Water reflections: draws 751, passes 751, skipped 0.
+Our scene fits the view: judged to fit 748 times this window, not to 2
+"""
+    )
+    totals = check_lighting_session.check_session(rt, flight=True, mode="rt")
+    assert (totals["gi"], totals["reflections"], totals["water"], totals["unfit"]) == (750, 750, 751, 2)
+    assert totals["meshlet_triangles"] == 51211 and totals["sky_windows"] == 1
+    current = rt.replace("list builds", "list decodes").replace(
+        "lists over capacity", "views over capacity. Skipped for mixed views 0, allocation 0"
+    )
+    current += (
+        "LocalVF cache this window: 64 views, 9012 placed, 110 copies, 63 misses, "
+        "3 built, 0 deferred, 0 invalid, 0 evicted, 1.96 MB resident.\n"
+    )
+    current += "RT GI and reflections sampled together 750 times.\n"
+    data = check_lighting_session.check_session(current, flight=True, mode="rt")
+    assert data["joint_rt"] == 750
+    combinations = [name for part in (1, 2, 3) for name in modes.choices(part) if name.startswith("rt_")]
+    assert len(set(combinations)) == len(combinations) == 3**4
+    for part in (1, 2, 3):
+        assert len(modes.sequence(part)) <= 2047
+    assert modes.controls("rt_pqqx") == "quality_mask=23,ao=0"
+    assert modes.description("rt_pqqx") == "Ray tracing, GI Performance, reflections Quality, shadows Quality, AO off"
+    kalm = current.replace("draws 80, Tier 1 passes 80", "draws 750, Tier 1 passes 750").replace("710", "750")
+    modes.verify_counters("rt_pppp", 750, kalm)
+    no_ao = kalm.replace("AO ours", "AO the game's").replace(
+        "first readers after them 750, our passes 750", "first readers after them 750, our passes 0"
+    )
+    modes.verify_counters("rt_pqqx", 750, no_ao)
+    for bad in (
+        kalm,
+        no_ao.replace("them 750, our passes 0", "them 750, our passes 1"),
+        no_ao.replace("together 750", "together 0"),
+    ):
+        try:
+            modes.verify_counters("rt_pqqx", 750, bad)
+        except ValueError:
+            continue
+        raise AssertionError("A renderer pass did not respect the selected controls")
+    try:
+        check_lighting_session.check_session(current.replace("together 750", "together 749"), flight=True, mode="rt")
+    except ValueError as exc:
+        assert "joint RT dispatches" in str(exc)
+    else:
+        raise AssertionError("missed joint dispatch")
+    assert (data["meshlet_placed"], data["meshlet_built"], data["meshlet_misses"]) == (9012, 3, 63)
+    for original, changed in (
+        ("0 invalid", "1 invalid"),
+        ("0 views over", "2 views over"),
+        ("allocation 0", "allocation 1"),
+        ("mixed views 0", "mixed views 1"),
+    ):
+        try:
+            check_lighting_session.check_session(current.replace(original, changed), flight=True, mode="rt")
+        except ValueError:
+            continue
+        raise AssertionError(changed)
+    room = rt.replace(
+        "The sky 4100 4600 6400 nits, updated 12 times", "Room bake 14.8 8.19 3.1 nits (waiting for open sky)"
+    )
+    assert check_lighting_session.check_session(room, mode="rt")["room_windows"] == 1
+    pt = rt.replace("RR per-pixel indirect", "PathIndirect (Software-SER 3-pass)").replace("our rays 750", "our rays 0")
+    for label in ("Sun shadows", "Local shadows", "AO"):
+        pt = pt.replace(label + " ours", label + " the game's")
+    pt += (
+        "PathTraced direct light (stage 7) on: our passes 750, skipped 0; game draws skipped: local lights 1484, "
+        "local projections 775, sun 750."
+    )
+    pt += " RT GI and reflections sampled together 0 times.\n"
+    totals = check_lighting_session.check_session(pt, flight=True, mode="pt")
+    assert (totals["direct"], totals["lamps"], totals["reflections"]) == (750, 1484, 750)
+    for old, new in (
+        ("updated 12 times", "updated 0 times"),
+        ("0 skipped", "1 skipped"),
+        ("0 lists over capacity", "1 lists over capacity"),
+        ("not finite 0", "not finite 2"),
+        ("together 0", "together 750"),
+        ("sun 750", "sun 749"),
+        ("our rays 0", "our rays 1"),
+        ("draws 751", "draws 752"),
+        ("AO the game's", "AO ours"),
+        ("PathIndirect", "RR per-pixel indirect"),
+        ("SSR texture 750", "SSR texture 749"),
+    ):
+        try:
+            check_lighting_session.check_session(pt.replace(old, new), flight=True, mode="pt")
+        except ValueError:
+            continue
+        raise AssertionError((old, new))
     for old, new in (
         ("12:00:07:680", "12:00:08:680"),
         ("evaluations: packed ", "evaluations: packed 9"),
@@ -808,6 +1126,7 @@ Ray Reconstruction: transparency inputs in 7200 evaluations: packed 2805, RGBA16
         ("7200 evaluations", "0 evaluations"),
         ("Stale decodes", "unrecognized"),
         ("Ray Tracing:", "Ray tracing: OFF"),
+        ("Stale decodes", "Ray Tracing: Lighting: game lighting. Stale decodes"),
         ("800 frames", "no colour before transparency (wrong format)"),
     ):
         try:
@@ -825,6 +1144,8 @@ def main():
         test_world_clock()
         test_cabin_cut()
         test_lighting_session()
+        test_lighting_timing(root)
+        test_lighting_compare(root)
         test_cabin_pulses()
         test_cabin_trial()
         test_steam_launches()

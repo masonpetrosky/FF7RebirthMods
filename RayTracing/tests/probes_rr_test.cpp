@@ -939,7 +939,7 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
     reflect.glossy_form = rr_glossy_form;
     reflect.held = ctx.pt_frames;                       // as the add-on resolves path tracing's samples (AtComposite)
     reflect.held_test = (ctx.pt_test_bits >> 12) & 7u;  // --pt-test-bits 4096, 8192, 16384: the hold's tests
-    ff7rt::reflections::LightSums light;                // the hold's light over the frames kept
+    ff7rt::reflections::LightSums held_light;           // the hold's light over the frames kept
     constexpr uint32_t kWarm = 64;
     std::vector<ID3D12Resource*> fake_velocity;  // one a schedule's entry
     for (const auto& [px, frames] : rr_fake_motion) {
@@ -1155,7 +1155,7 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
       }
       ff7rt::reflections::MotionCounts motion;
       if (ff7rt::reflections::ReadMotion(&motion, true)) {
-        light.Add(motion);
+        held_light.Add(motion);
         if (!fake_velocity.empty())
           std::printf("RR frame %u: %s\n", f - kWarm, ff7rt::reflections::DescribeMotion(motion).c_str());
       }
@@ -1254,7 +1254,7 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
           means[half].push_back(ms);
         }
       }
-      if (held) std::printf("RR frames: %s\n", light.Describe().c_str());
+      if (held) std::printf("RR frames: %s\n", held_light.Describe().c_str());
       std::printf("RR frames: our reflections' resolve %.3f ms", Percentile(means[0], 0.5));
       if (held) std::printf(", %.3f ms without the hold on the glossy parts", Percentile(means[1], 0.5));
       std::printf(" (timestamps, the median of 8 means of 16)\n");

@@ -14,6 +14,11 @@
 #include "kDrawGeometrySkinned.h"
 #include "kDrawStageBones.h"
 #include "kDrawStageScene.h"
+#include "kMeshletClear.h"
+#include "kMeshletDecode.h"
+#include "kMeshletGather.h"
+#include "kMeshletPlace.h"
+#include "kMeshletStart.h"
 
 namespace ff7rt::draws {
 namespace {
@@ -27,16 +32,52 @@ ID3D12PipelineState* g_copy_mask = nullptr;
 ID3D12PipelineState* g_stage_bones = nullptr;
 ID3D12PipelineState* g_stage_scene = nullptr;
 
+ID3D12RootSignature* g_meshlet_root = nullptr;
+ID3D12PipelineState* g_meshlet_clear = nullptr;
+ID3D12PipelineState* g_meshlet_decode = nullptr;
+ID3D12PipelineState* g_meshlet_start = nullptr;
+ID3D12PipelineState* g_meshlet_place = nullptr;
+ID3D12PipelineState* g_meshlet_gather = nullptr;
+ID3D12CommandSignature* g_meshlet_dispatch = nullptr;
+
 constexpr UINT kConstants = 22;
 // Root parameters (draw_geometry.hlsl's registers).
 enum : UINT {
-  kIndices, kPositions, kSkin, kBones, kScene, kPrimitive, kView, kSoup, kInstances, kCounters, kConsts,
-  kUvs, kMaskTexture, kSoupUv, kMasks, kRecords, kStageOut, kStaged, kItems, kAlbedoRecords, kParams
+  kIndices,
+  kPositions,
+  kSkin,
+  kBones,
+  kScene,
+  kPrimitive,
+  kView,
+  kSoup,
+  kInstances,
+  kCounters,
+  kConsts,
+  kUvs,
+  kMaskTexture,
+  kSoupUv,
+  kMasks,
+  kRecords,
+  kStageOut,
+  kStaged,
+  kItems,
+  kAlbedoRecords,
+  kParams
 };
 // Constants (draw_geometry.hlsl's Constants), by index.
 enum : uint32_t {
-  kIndexCount = 1, kCountersOffset = 9, kInstanceFirst = 10, kIdStride = 11, kInstanceCount = 12, kSkinBytes = 14,
-  kMaskSlot = 17, kStageOffset = 18, kStageStamp = 19, kStageRows = 20, kStageFlags = 21
+  kIndexCount = 1,
+  kCountersOffset = 9,
+  kInstanceFirst = 10,
+  kIdStride = 11,
+  kInstanceCount = 12,
+  kSkinBytes = 14,
+  kMaskSlot = 17,
+  kStageOffset = 18,
+  kStageStamp = 19,
+  kStageRows = 20,
+  kStageFlags = 21
 };
 constexpr uint32_t kFresh = 1, kNoPrimitive = 1;  // draw_geometry.hlsl
 
@@ -88,31 +129,135 @@ bool Initialize(ID3D12Device* device, std::string* error) {
   g_geometry = compute::MakePipeline(device, g_root, kDrawGeometry, sizeof(kDrawGeometry), "draw geometry", error);
   g_skinned = compute::MakePipeline(device, g_root, kDrawGeometrySkinned, sizeof(kDrawGeometrySkinned),
                                     "skinned geometry", error);
-  g_instances = compute::MakePipeline(device, g_root, kDrawBatchInstances, sizeof(kDrawBatchInstances),
-                                      "batch instances", error);
+  g_instances =
+      compute::MakePipeline(device, g_root, kDrawBatchInstances, sizeof(kDrawBatchInstances), "batch instances", error);
   g_clear = compute::MakePipeline(device, g_root, kDrawClearCounters, sizeof(kDrawClearCounters), "draw counters clear",
                                   error);
   g_copy_mask = compute::MakePipeline(device, g_root, kDrawCopyMask, sizeof(kDrawCopyMask), "draw mask copy", error);
-  g_stage_bones = compute::MakePipeline(device, g_root, kDrawStageBones, sizeof(kDrawStageBones), "bones staging",
-                                        error);
-  g_stage_scene = compute::MakePipeline(device, g_root, kDrawStageScene, sizeof(kDrawStageScene), "GPU scene staging",
-                                        error);
+  g_stage_bones =
+      compute::MakePipeline(device, g_root, kDrawStageBones, sizeof(kDrawStageBones), "bones staging", error);
+  g_stage_scene =
+      compute::MakePipeline(device, g_root, kDrawStageScene, sizeof(kDrawStageScene), "GPU scene staging", error);
+  const D3D12_DESCRIPTOR_RANGE1 table = {
+      D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
+      7,
+      0,
+      0,
+      D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE,
+      0};
+  const std::vector<D3D12_ROOT_PARAMETER1> mesh_params = {compute::RootTable(&table),
+                                                          compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 0),
+                                                          compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 1),
+                                                          compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 0),
+                                                          compute::RootConstants(2, 0, 3),
+                                                          compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 1),
+                                                          compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 7),
+                                                          compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 8)};
+  g_meshlet_root = compute::MakeRootSignature(device, mesh_params, "LocalVF meshlets", error);
+  if (!g_meshlet_root) return false;
+  g_meshlet_clear =
+      compute::MakePipeline(device, g_meshlet_root, kMeshletClear, sizeof(kMeshletClear), "LocalVF clear", error);
+  g_meshlet_decode =
+      compute::MakePipeline(device, g_meshlet_root, kMeshletDecode, sizeof(kMeshletDecode), "LocalVF decode", error);
+  g_meshlet_start =
+      compute::MakePipeline(device, g_meshlet_root, kMeshletStart, sizeof(kMeshletStart), "LocalVF start", error);
+  g_meshlet_place =
+      compute::MakePipeline(device, g_meshlet_root, kMeshletPlace, sizeof(kMeshletPlace), "LocalVF place", error);
+  g_meshlet_gather =
+      compute::MakePipeline(device, g_meshlet_root, kMeshletGather, sizeof(kMeshletGather), "LocalVF gather", error);
+  D3D12_INDIRECT_ARGUMENT_DESC arg{};
+  arg.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH;
+  const D3D12_COMMAND_SIGNATURE_DESC sig{sizeof(D3D12_DISPATCH_ARGUMENTS), 1, &arg, 0};
+  if (FAILED(device->CreateCommandSignature(&sig, nullptr, IID_PPV_ARGS(&g_meshlet_dispatch)))) {
+    if (error) *error = "no dispatch signature for LocalVF meshlets";
+    return false;
+  }
   return ready();
 }
 
 bool ready() {
   return g_geometry != nullptr && g_skinned != nullptr && g_instances != nullptr && g_clear != nullptr &&
-         g_copy_mask != nullptr && g_stage_bones != nullptr && g_stage_scene != nullptr;
+         g_copy_mask != nullptr && g_stage_bones != nullptr && g_stage_scene != nullptr && g_meshlet_clear &&
+         g_meshlet_decode && g_meshlet_dispatch && g_meshlet_start && g_meshlet_place && g_meshlet_gather;
 }
 
 void Shutdown() {
-  for (IUnknown* p : {static_cast<IUnknown*>(g_geometry), static_cast<IUnknown*>(g_skinned),
-                      static_cast<IUnknown*>(g_instances), static_cast<IUnknown*>(g_clear),
-                      static_cast<IUnknown*>(g_copy_mask), static_cast<IUnknown*>(g_stage_bones),
-                      static_cast<IUnknown*>(g_stage_scene), static_cast<IUnknown*>(g_root)})
+  for (IUnknown* p :
+       {static_cast<IUnknown*>(g_geometry), static_cast<IUnknown*>(g_skinned), static_cast<IUnknown*>(g_instances),
+        static_cast<IUnknown*>(g_clear), static_cast<IUnknown*>(g_copy_mask), static_cast<IUnknown*>(g_stage_bones),
+        static_cast<IUnknown*>(g_stage_scene), static_cast<IUnknown*>(g_root), static_cast<IUnknown*>(g_meshlet_clear),
+        static_cast<IUnknown*>(g_meshlet_decode), static_cast<IUnknown*>(g_meshlet_start),
+        static_cast<IUnknown*>(g_meshlet_place), static_cast<IUnknown*>(g_meshlet_gather),
+        static_cast<IUnknown*>(g_meshlet_root), static_cast<IUnknown*>(g_meshlet_dispatch)})
     compute::Release(p);
   g_geometry = g_skinned = g_instances = g_clear = g_copy_mask = g_stage_bones = g_stage_scene = nullptr;
-  g_root = nullptr;
+  g_root = g_meshlet_root = nullptr;
+  g_meshlet_clear = g_meshlet_decode = g_meshlet_start = g_meshlet_place = g_meshlet_gather = nullptr;
+  g_meshlet_dispatch = nullptr;
+}
+
+namespace {
+void StartMeshlets(ID3D12GraphicsCommandList* list, const MeshletView& view) {
+  list->SetComputeRootSignature(g_meshlet_root);
+  list->SetPipelineState(g_meshlet_start);
+  list->SetComputeRootUnorderedAccessView(3, view.frame);
+  list->SetComputeRootShaderResourceView(6, view.table);
+  list->SetComputeRootShaderResourceView(7, view.first);
+  list->Dispatch(16, 1, 1);
+  compute::UavBarrier(list);
+}
+
+void DispatchMeshlets(ID3D12GraphicsCommandList* list, const MeshletDispatch* sections, uint32_t count) {
+  ID3D12DescriptorHeap* bound = nullptr;
+  for (uint32_t i = 0; i < count; ++i) {
+    const MeshletDispatch& d = sections[i];
+    if (d.view_key != sections[0].view_key) continue;
+    if (bound != d.heap) {
+      bound = d.heap;
+      list->SetDescriptorHeaps(1, &bound);
+    }
+    list->SetComputeRootDescriptorTable(0, d.table);
+    list->SetComputeRootConstantBufferView(1, d.globals);
+    list->SetComputeRootConstantBufferView(2, d.view);
+    // DispatchMesh and Dispatch both take (x, y, z). This is the game's one-argument dispatch,
+    // using its visible group count. A culled section gives zero groups. An atomic reserves disjoint
+    // output ranges so the order of the sections is immaterial.
+    list->ExecuteIndirect(g_meshlet_dispatch, 1, d.arguments, d.offset, nullptr, 0);
+  }
+}
+
+}  // namespace
+
+void RecordMeshlets(ID3D12GraphicsCommandList* list, const MeshletDispatch* sections, uint32_t count,
+                    const Stage& stage, D3D12_GPU_VIRTUAL_ADDRESS vertices, uint32_t triangles) {
+  if (count == 0 || triangles == 0) return;
+  list->SetComputeRootSignature(g_meshlet_root);
+  list->SetPipelineState(g_meshlet_clear);
+  const uint32_t constants[] = {stage.offset, stage.stamp, triangles};
+  list->SetComputeRootUnorderedAccessView(3, stage.buffer);
+  list->SetComputeRoot32BitConstants(4, 3, constants, 0);
+  list->SetComputeRootUnorderedAccessView(5, vertices);
+  list->Dispatch((triangles + 63) / 64, 1, 1);
+  compute::UavBarrier(list);
+  list->SetPipelineState(g_meshlet_decode);
+  DispatchMeshlets(list, sections, count);
+}
+
+void PlaceMeshlets(ID3D12GraphicsCommandList* list, const MeshletDispatch* sections, uint32_t count,
+                   const MeshletView& view) {
+  StartMeshlets(list, view);
+  list->SetPipelineState(g_meshlet_place);
+  DispatchMeshlets(list, sections, count);
+}
+
+void GatherMeshlets(ID3D12GraphicsCommandList* list, const MeshletView& view, D3D12_GPU_VIRTUAL_ADDRESS instances,
+                    uint32_t capacity) {
+  StartMeshlets(list, view);
+  list->SetPipelineState(g_meshlet_gather);
+  const uint32_t constants[] = {0, 0, capacity};
+  list->SetComputeRoot32BitConstants(4, 3, constants, 0);
+  list->SetComputeRootUnorderedAccessView(5, instances);
+  list->Dispatch((capacity + 63) / 64, 1, 1);
 }
 
 void RecordClearCounters(ID3D12GraphicsCommandList* list, D3D12_GPU_VIRTUAL_ADDRESS counters, uint32_t offset,
@@ -202,11 +347,28 @@ bool GeometryConstants(const Geometry& g, const Outputs& out, const Stage& stage
                        uint32_t (&constants)[kConstants]) {
   const bool skinned = g.skin_stride != 0;
   const bool uvs = g.uvs != 0 && g.uv_stride != 0 && out.soup_uv != 0;
-  const uint32_t c[kConstants] = {
-      g.index_byte_offset, g.index_count, g.index_size, static_cast<uint32_t>(g.base_vertex), g.vertex_count,
-      g.skin_stride, Layout(g.index_at, g.weight_at, g.extra_index_at, g.extra_weight_at), out.soup_first,
-      out.soup_triangles, out.counters_offset, 0, 0, 0, g.index_bytes, skinned ? g.skin_bytes : 0,
-      uvs ? g.uv_stride : 0, uvs ? g.uv_bytes : 0, 0, staged.offset, staged.stamp, staged.rows, fresh ? kFresh : 0};
+  const uint32_t c[kConstants] = {g.index_byte_offset,
+                                  g.index_count,
+                                  g.index_size,
+                                  static_cast<uint32_t>(g.base_vertex),
+                                  g.vertex_count,
+                                  g.skin_stride,
+                                  Layout(g.index_at, g.weight_at, g.extra_index_at, g.extra_weight_at),
+                                  out.soup_first,
+                                  out.soup_triangles,
+                                  out.counters_offset,
+                                  0,
+                                  0,
+                                  0,
+                                  g.index_bytes,
+                                  skinned ? g.skin_bytes : 0,
+                                  uvs ? g.uv_stride : 0,
+                                  uvs ? g.uv_bytes : 0,
+                                  0,
+                                  staged.offset,
+                                  staged.stamp,
+                                  staged.rows,
+                                  fresh ? kFresh : 0};
   memcpy(constants, c, sizeof(c));
   return uvs;
 }

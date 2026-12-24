@@ -46,6 +46,7 @@ struct Settings {
   uint32_t mask_slots = 2048;        // 32 KB mask slots (survey::kMaskSlotBytes)
   uint32_t albedo_tiles = 4096;      // 16 KB environment albedo tiles (survey::kAlbedoTileBytes)
   uint32_t albedo_sections = 16384;  // 32 B character/prop section slots (survey::kSectionBytes)
+  bool pause_when_off = false;       // pause surveys between lighting sessions, except for explicit checks
   bool frame_scene = true;           // keep characters/props and build per-view TLAS every frame
   uint32_t character_rebuild_frames = 64;
   bool spike_checks = true;  // start a depth check on a sun-pass timing spike (disabled in offline tests)
@@ -125,6 +126,7 @@ struct ListWork {
   std::vector<Base> materials;
   bool mesh_pass = false;  // one was kept in this list (its close has our work, whatever ran before it)
   std::vector<DrawRecord> draws;
+  std::vector<draws::MeshletDispatch> meshlets;
   std::vector<StageMask> stage_masks;
   DepthInfo depth;
   bool depth_touched = false;
@@ -156,6 +158,7 @@ struct ListWork {
     keep(fresh.masked, masked);
     keep(fresh.materials, materials);
     keep(fresh.draws, draws);
+    keep(fresh.meshlets, meshlets);
     keep(fresh.stage_masks, stage_masks);
     *this = std::move(fresh);
   }
@@ -316,14 +319,15 @@ class Manager {
     uint64_t first_builds = 0, rebuilds = 0, rebuilds_done = 0, rebuilds_unchanged = 0;
     uint64_t rebuilds_held = 0, coarsenings = 0;  // cuts only coarser: left; taken later (Settings::coarsen_frames)
     uint64_t uv_rebuilds = 0, shadow_decodes = 0;
+    uint64_t same_revisited = 0, coarser_revisited = 0;  // known decisions, no GPU rebuild
     uint64_t meshes_finer = 0, meshes_coarser = 0, meshes_unexpected = 0, prefabs_rebuilt = 0, prefabs_reused = 0;
     uint64_t gpu_ns[kTimingKinds] = {}, gpu_blocks = 0;
     uint64_t cpu_ns[kCpuKinds] = {};
     uint64_t draws = 0, draw_triangles = 0, draws_no_room = 0, draw_inactive = 0, draw_bones_out = 0;
     uint64_t draw_geometry = 0, draw_counters_read = 0;
-    uint64_t mask_rounds = 0, mask_rounds_found = 0, mask_rounds_claimed = 0;
-    uint64_t masks_masked = 0, masks_opaque = 0, masks_transparent = 0, masks_no_room = 0;
-    uint64_t albedo_rounds = 0, albedo_rounds_found = 0, albedo_rounds_claimed = 0;
+    uint64_t mask_rounds = 0, mask_rounds_found = 0, mask_rounds_claimed = 0, mask_rounds_partial = 0;
+    uint64_t masks_masked = 0, masks_opaque = 0, masks_transparent = 0, masks_no_room = 0, masks_refined = 0;
+    uint64_t albedo_rounds = 0, albedo_rounds_found = 0, albedo_rounds_claimed = 0, albedo_rounds_partial = 0;
     uint64_t albedo_tiles = 0, albedo_none = 0, albedo_no_room = 0;
     uint64_t section_slots_taken = 0, section_no_room = 0, section_resets = 0, section_samplings = 0;
     uint64_t draw_records_no_room = 0;
@@ -343,6 +347,11 @@ class Manager {
     // Lists whose own draws before their light draw were staged and batched there; draws of such a list left for its
     // close because their descriptors are in another heap than the one bound at the light draw.
     uint64_t draw_lists_at_light = 0, draws_other_heap = 0;
+    uint64_t meshlet_triangles = 0, meshlet_overflows = 0;
+    uint64_t meshlet_draws = 0, meshlet_lists = 0, meshlet_skipped = 0;
+    uint64_t meshlet_mixed = 0, meshlet_space = 0;
+    uint64_t meshlet_placed = 0, meshlet_copies = 0, meshlet_misses = 0, meshlet_builds = 0;
+    uint64_t meshlet_deferred = 0, meshlet_bad = 0, meshlet_evicted = 0, meshlet_frames = 0;
     uint64_t draws_staged = 0, stage_bytes = 0, draws_unstaged = 0, bone_rows_learned = 0;
     uint64_t guarded_character_triangles = 0, guarded_prop_triangles = 0, guarded_instances = 0, checks_named = 0;
     uint64_t guarded_control_points = 0, pass_spikes = 0, spike_checks = 0;
@@ -399,6 +408,9 @@ class Manager {
   ID3D12Resource* soup() const;
   ID3D12Resource* soup_uv() const;
   ID3D12Resource* masks() const;
+  // The angular images live beyond the last allocatable mask. The next
+  // reader transitions this resource back through the usual list tracker.
+  D3D12_GPU_VIRTUAL_ADDRESS WriteLampPattern(ID3D12GraphicsCommandList* list, ListWork* work, uint32_t key);
   ID3D12Resource* records() const;
   ID3D12Resource* albedo() const;
   ID3D12Resource* albedo_records() const;

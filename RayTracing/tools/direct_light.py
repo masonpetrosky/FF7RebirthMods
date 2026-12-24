@@ -3,7 +3,7 @@ game's deferred light pixel shaders compute it (9367's 5101 the lamps, 165072 th
 the sun; transcribed from their DXIL: docs/recon.md, "The game's light shaders"), against what the game's light draws
 added to scene colour. src/direct_light.hlsli is the same in HLSL.
 
-direct_light.py <capture> [--what lamps|sun] [--no-ao] [--no-contact] [--png <file>] [--save <file.npy>]
+direct_light.py <capture or replay_scene.py lighting.json> [--what lamps|sun] [--no-ao] [--no-contact] [--png <file>] [--save <file.npy>]
                 [--hlsl <prefix>]
   capture: 9367 (the deck's lamps), 8760 (the bar) or 8775 (Kalm): the dumps each reads are named in CAPTURES below
   --what   lamps (default): the light draws before the sun's, every one (a lamp drawn twice counts twice; none of
@@ -23,9 +23,11 @@ The game's light is the scene colour the draws added over the View's pre-exposur
 B's alpha & 15): the game's over ours at percentiles over the pixels ours lights above a floor (the sun: where its
 attenuation is 1), and the share of ours that is specular.
 """
+
 import json
 import os
 import sys
+from typing import Any
 
 import numpy as np
 
@@ -33,19 +35,40 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 CAP = os.path.join(HERE, "..", "captures")
 W, H = 1920, 1080
 
-CAPTURES = {
+CAPTURES: dict[str, dict[str, Any]] = {
     # lights folder (tools/rdc_lights.py); the light draws' dumps (tools/rdc_meshdispatch.py with RDC_SAVETEX=1 on the
     # first lamp's draw and the sun's: G-buffers, View, attenuation, AO, HZB, blue noise, the thin-film table; and in
     # source_textures/ the light texture, ../../tools/rdc_texdump.py with RDC_EXR=1); the scene colour dumps
     # (tools/rdc_target_before.py); scene colour's first lamp draw and the sun's (only the lamps' pixel shaders and
     # the sun's write scene colour between them: tools/rdc_writers.py); the shader of the lamps with a light texture.
-    "9367": dict(lights="lights_f9367", draws="lightdraws_f9367", targets="lampunits_f9367",
-                 first=21783, sun=23925, shaders=("shader5101", "shader165072"), textured="shader165072",
-                 last=24276),
-    "8760": dict(lights="lights_f8760", draws="lightdraws_f8760", targets="lampunits_f8760",
-                 first=30997, sun=34971, shaders=("shader9079", "shader108248"), textured="shader108248"),
-    "8775": dict(lights="lights_f8775", draws="lightdraws_f8775", targets="lampunits_f8775",
-                 first=14287, sun=14481, shaders=("shader3996",), textured=None),
+    "9367": dict(
+        lights="lights_f9367",
+        draws="lightdraws_f9367",
+        targets="lampunits_f9367",
+        first=21783,
+        sun=23925,
+        shaders=("shader5101", "shader165072"),
+        textured="shader165072",
+        last=24276,
+    ),
+    "8760": dict(
+        lights="lights_f8760",
+        draws="lightdraws_f8760",
+        targets="lampunits_f8760",
+        first=30997,
+        sun=34971,
+        shaders=("shader9079", "shader108248"),
+        textured="shader108248",
+    ),
+    "8775": dict(
+        lights="lights_f8775",
+        draws="lightdraws_f8775",
+        targets="lampunits_f8775",
+        first=14287,
+        sun=14481,
+        shaders=("shader3996",),
+        textured=None,
+    ),
 }
 
 INV_PI = 0.318309873
@@ -116,7 +139,7 @@ class Dump:
             if count > 1:
                 n = 4 * count  # an array: an element a 16-byte row
             raw = np.fromfile(os.path.join(self.folder, "cb_Pixel_%s.bin" % buffer.lstrip("$")), np.uint8)
-            words = raw[offset:offset + 4 * n].view(np.int32 if kind.startswith(("int", "uint")) else np.float32)
+            words = raw[offset : offset + 4 * n].view(np.int32 if kind.startswith(("int", "uint")) else np.float32)
             return words.astype(np.float64)
         for line in self.state:
             s = line.strip()
@@ -135,8 +158,9 @@ def load_surface(d, srgb=None):
     s = {}
     depth = np.fromfile(d.tex("SceneDepthTexture"), np.float32).reshape(H, W, 2)[..., 0].astype(np.float64)
     a = np.fromfile(d.tex("GBufferATexture"), np.uint32).reshape(H, W)
-    s["ga"] = np.stack([(a & 1023) / 1023.0, ((a >> 10) & 1023) / 1023.0, ((a >> 20) & 1023) / 1023.0, (a >> 30) / 3.0],
-                       -1)
+    s["ga"] = np.stack(
+        [(a & 1023) / 1023.0, ((a >> 10) & 1023) / 1023.0, ((a >> 20) & 1023) / 1023.0, (a >> 30) / 3.0], -1
+    )
     s["gb"] = bgra(d.tex("GBufferBTexture"))
     gc = bgra(d.tex("GBufferCTexture"))
     # An sRGB view: linear rgb, alpha as stored.
@@ -168,21 +192,35 @@ def load_surface(d, srgb=None):
     s["noise"] = np.fromfile(d.tex("View_SpatiotemporalBlueNoiseVolumeTexture"), np.uint8).reshape(64, 128, 128, 4)
     s["thin_film"] = bgra(d.tex("View_ThinFilmTableTexture"), 32, 32)[..., :3]
     wet_mask = ((np.round(sat(s["ge"][..., 3]) * 255).astype(int) >> 4) & 15) * 0.0666666701
-    s["wet"] = sat(wet_mask * float(d.view("View_WetnessIntensity")[0] > 0)
-                   + float(d.view("View_FogContextMediumIOR")[0] > 1))
+    s["wet"] = sat(
+        wet_mask * float(d.view("View_WetnessIntensity")[0] > 0) + float(d.view("View_FogContextMediumIOR")[0] > 1)
+    )
     return s
 
 
 def light_of(entry):
     u = entry["ps_DeferredLightUniforms"]
+
     def g(k):
         return np.array(u["DeferredLightUniforms_" + k], np.float64)
-    return dict(eid=entry["eid"], pos=g("Position"), inv_r=g("InvRadius")[0], color=g("Color"), dir=g("Direction"),
-                tangent=g("Tangent"), spot=g("SpotAngles"), src_r=g("SourceRadius")[0], fade=g("DistanceFadeMAD"),
-                bits=int(u["DeferredLightUniforms_LightContextBitField"][0]), shader=entry["ps"].split()[-1])
+
+    return dict(
+        eid=entry["eid"],
+        pos=g("Position"),
+        inv_r=g("InvRadius")[0],
+        color=g("Color"),
+        dir=g("Direction"),
+        tangent=g("Tangent"),
+        spot=g("SpotAngles"),
+        src_r=g("SourceRadius")[0],
+        fade=g("DistanceFadeMAD"),
+        bits=int(u["DeferredLightUniforms_LightContextBitField"][0]),
+        shader=entry["ps"].split()[-1],
+    )
 
 
 # --- What the shading models share (transcription 1.8) ---
+
 
 def wrap_nol(nol_raw, sr, falloff):
     """SphereHorizonCosWrap's Hermite form where the source's horizon cuts it, then max(0, .)."""
@@ -257,6 +295,7 @@ def dfg_fit(r, x):
 
 
 # --- The shading models (transcription 1.9-1.14): (diffuse, specular, omni) a pixel, before the light's colour ---
+
 
 def default_lit(P, l, falloff, inv_dist, sr, shadow):
     r = np.maximum(0.0399999991, P["gb"][:, 2])
@@ -366,8 +405,10 @@ def eye(P, l, falloff, inv_dist, sr, shadow):
     _, sq = P["eye_ao"]
     s_ms, d_ms = spec_ms(nol, novc, sq, k_r(r)), diff_ms(diff_nol, sq)
     specular = np.repeat((spec_s * falloff * np.minimum(shadow, np.minimum(s_ms, contact)))[:, None], 3, -1)
-    diffuse = P["diffuse_color"] * (falloff * diff_scale * diff_nol * INV_PI * kd_s
-                                    * np.minimum(shadow, np.minimum(d_ms, diff_occ)))[:, None]
+    diffuse = (
+        P["diffuse_color"]
+        * (falloff * diff_scale * diff_nol * INV_PI * kd_s * np.minimum(shadow, np.minimum(d_ms, diff_occ)))[:, None]
+    )
     return diffuse, specular, np.zeros_like(diffuse)
 
 
@@ -405,8 +446,10 @@ def hair(P, l, falloff, inv_dist, sr, shadow):
     f = pow5(1 - vohc) * (np.minimum(2.32602835 - wet * 2.00667644, 1.0) - f0) + f0
     a = r * r
     ax, ay = a * 0.550000012, a * 1.45000005
-    vis = 0.5 / (np.sqrt((xol * ax) ** 2 + (zol * ay) ** 2 + nol * nol) * novh
-                 + np.sqrt((zov * ay) ** 2 + (xov * ax) ** 2 + novh * novh) * nol)
+    vis = 0.5 / (
+        np.sqrt((xol * ax) ** 2 + (zol * ay) ** 2 + nol * nol) * novh
+        + np.sqrt((zov * ay) ** 2 + (xov * ax) ** 2 + novh * novh) * nol
+    )
     a2 = a * a
     s1 = (xoh1 * xoh1) * 2.63636374 + (noh1 * noh1) * (a2 * 0.797500014) + (zoh1 * zoh1) * 0.37931034
     sx = (xoh2 * xoh2) * 2.63636374 + (zoh2 * zoh2) * 0.37931034
@@ -418,8 +461,14 @@ def hair(P, l, falloff, inv_dist, sr, shadow):
     wn = sat((noy + 1) * 0.392699093)
     s2 = (1 - xol * xol) ** 2
     with np.errstate(divide="ignore"):
-        phase = s2 * ((((volc * volc) + 1) * 0.00807102676)
-                      * np.power(np.maximum(0.0, volc * 1.79999995 + 1.80999994), -1.5) - 0.0795774683) + 0.0795774683
+        phase = (
+            s2
+            * (
+                (((volc * volc) + 1) * 0.00807102676) * np.power(np.maximum(0.0, volc * 1.79999995 + 1.80999994), -1.5)
+                - 0.0795774683
+            )
+            + 0.0795774683
+        )
     k = 1 / np.sqrt(np.maximum(0.0625, 1 - xol * xol))
     dc = P["diffuse_color"]
     c1 = np.power(dc, k[:, None])
@@ -468,21 +517,30 @@ def cloth(P, l, falloff, inv_dist, sr, shadow):
     return diffuse, specular, np.zeros_like(diffuse)
 
 
-BRANCHES = {DEFAULT_LIT: default_lit, SUBSURFACE_PROFILE: default_lit, SKIN: skin, EYE: eye, HAIR: hair,
-            CLOTH: cloth}  # every other shading model takes no light
+BRANCHES = {
+    DEFAULT_LIT: default_lit,
+    SUBSURFACE_PROFILE: default_lit,
+    SKIN: skin,
+    EYE: eye,
+    HAIR: hair,
+    CLOTH: cloth,
+}  # every other shading model takes no light
 
 
 def pixels(s, idx, no_ao):
     """The per-pixel inputs of idx (transcription 1.3): G-buffer, F0 (wet), diffuse colour, AO."""
-    P = {k: s[k][idx] for k in ("n", "ne", "v", "ga", "gb", "gc", "gd", "ssao", "model", "wet", "world",
-                                "scene_depth", "xs", "ys")}
+    P = {
+        k: s[k][idx]
+        for k in ("n", "ne", "v", "ga", "gb", "gc", "gd", "ssao", "model", "wet", "world", "scene_depth", "xs", "ys")
+    }
     P["thin_film"] = s["thin_film"]
     is_eye = P["model"] == EYE
     metallic = np.where(is_eye, 0.0, P["gb"][:, 0])
     gao = np.where(is_eye, 1.0, P["gc"][:, 3])
     t = sat(P["ga"][:, 3])
-    dielectric = np.maximum(0.0, np.minimum(np.where(t < 0.666666687, t * 0.0599999987, t * 0.360000014 - 0.200000003),
-                                            0.159999996))
+    dielectric = np.maximum(
+        0.0, np.minimum(np.where(t < 0.666666687, t * 0.0599999987, t * 0.360000014 - 0.200000003), 0.159999996)
+    )
     spec_color = metallic[:, None] * (P["gc"][:, :3] - dielectric[:, None]) + dielectric[:, None]
     wet_f0 = np.power(np.maximum(0.0, spec_color - 0.0199999996) * 1.02040815, 1.39999998)
     P["f0"] = (wet_f0 - spec_color) * P["wet"][:, None] + spec_color
@@ -585,13 +643,15 @@ def sun_light(s, lt, idx, no_ao, attenuation):
         fade = sat(lt["fade"][0] * P["scene_depth"] + lt["fade"][1])
         shadow = (fade * fade) * (1 - la) + la
     # The falloff only in the horizon wrap and the sphere's size: no output takes it.
-    diffuse, specular = shade(s, P, lt["dir"], np.full(n, 1 / dist_c), np.full(n, 1 / np.sqrt(dist_c)), lt["src_r"],
-                              shadow, shadow > 0)
+    diffuse, specular = shade(
+        s, P, lt["dir"], np.full(n, 1 / dist_c), np.full(n, 1 / np.sqrt(dist_c)), lt["src_r"], shadow, shadow > 0
+    )
     return diffuse * lt["color"], specular * lt["color"]
 
 
 def read_exr(path):
     import OpenEXR
+
     with OpenEXR.File(path) as f:
         return np.asarray(f.channels()["RGBA"].pixels, np.float64)[..., :3]
 
@@ -603,14 +663,19 @@ def against_hlsl(what, planes, valid, diffuse, specular):
     lit = valid & (ours > 0)
     sel = lit & (ours > np.percentile(ours[lit], 20))
     worst = 0.0
-    for name, a, b in (("diffuse", planes[0], diffuse), ("specular", planes[1], specular),
-                       ("both", planes[0] + planes[1], diffuse + specular)):
+    for name, a, b in (
+        ("diffuse", planes[0], diffuse),
+        ("specular", planes[1], specular),
+        ("both", planes[0] + planes[1], diffuse + specular),
+    ):
         h, o = a @ LUM, b @ LUM
         m = sel & (o > 1e-6 * ours.max())
         rel = np.abs(h[m] / o[m] - 1)
         p = np.percentile(rel, [50, 90, 99, 99.9])
-        print("  the HLSL against the numpy, %s, %s: %d px, |HLSL / numpy - 1| at 50/90/99/99.9%%: %s; over all %.6f"
-              % (what, name, m.sum(), np.array2string(p, precision=6), h[m].sum() / o[m].sum()))
+        print(
+            "  the HLSL against the numpy, %s, %s: %d px, |HLSL / numpy - 1| at 50/90/99/99.9%%: %s; over all %.6f"
+            % (what, name, m.sum(), np.array2string(p, precision=6), h[m].sum() / o[m].sum())
+        )
         if name == "both":
             worst = p[2]
     return worst
@@ -626,8 +691,9 @@ def hlsl_check(prefix, cap, tg, s, valid, diffuse, specular):
         entries = json.load(open(os.path.join(CAP, cap["lights"], "lights.json"), encoding="utf-8"))
         idx = np.nonzero(valid)
         sun_d, sun_s = np.zeros((H, W, 3)), np.zeros((H, W, 3))
-        sun_d[idx], sun_s[idx] = sun_light(s, light_of(next(e for e in entries if e["eid"] == cap["sun"])), idx, False,
-                                           np.ones((H, W)))
+        sun_d[idx], sun_s[idx] = sun_light(
+            s, light_of(next(e for e in entries if e["eid"] == cap["sun"])), idx, False, np.ones((H, W))
+        )
         sun_planes = np.fromfile(sun_file, np.float32).reshape(2, H, W, 3).astype(np.float64)
         worst = max(worst, against_hlsl("the sun unshadowed", sun_planes, valid, sun_d, sun_s))
     print("  check 3 (the 99th percentile pixel within 0.1%%): %s" % ("passed" if worst <= 0.001 else "FAILED"))
@@ -640,14 +706,22 @@ def hlsl_check(prefix, cap, tg, s, valid, diffuse, specular):
 def tile_picture(prefix, cap, tg, s, shadowed):
     """Check 4's picture (--hlsl): the shadowed lamps' light, the game's and ours through our rays, and their tiles."""
     from PIL import Image
+
     sp = np.fromfile(shadowed, np.float32).reshape(4, H, W, 3).astype(np.float64)
-    game = ((half_rgba(os.path.join(tg, "target_%d_after.bin" % cap["last"]))
-             - half_rgba(os.path.join(tg, "target_%d_after.bin" % cap["sun"])))[..., :3] / s["pre_exposure"]) @ LUM
+    game = (
+        (
+            half_rgba(os.path.join(tg, "target_%d_after.bin" % cap["last"]))
+            - half_rgba(os.path.join(tg, "target_%d_after.bin" % cap["sun"]))
+        )[..., :3]
+        / s["pre_exposure"]
+    ) @ LUM
     rays, free = sp[2] @ LUM, (sp[0] + sp[1]) @ LUM
     t = 64
     ty, tx = (H + t - 1) // t, (W + t - 1) // t
+
     def pad(x):
         return np.pad(x, ((0, ty * t - H), (0, tx * t - W))).reshape(ty, t, tx, t).sum((1, 3))
+
     tg_, to_, tf_ = pad(game), pad(rays), pad(free)
     floor = np.percentile(tf_[tf_ > 0], 20)
     shown = tf_ > floor
@@ -656,13 +730,17 @@ def tile_picture(prefix, cap, tg, s, shadowed):
     tiles = np.kron(grey, np.ones((t, t), np.uint8))[:H, :W]
     both = np.concatenate([game, rays])
     top = np.percentile(both[both > 0], 99.5)
+
     def shade(x):
         return (np.clip(np.log2(np.maximum(x, 1e-30) / top) / 10 + 1, 0, 1) * 255).astype(np.uint8)
+
     picture = np.concatenate([shade(game), shade(rays), tiles], 1)[::2, ::2]
     Image.fromarray(picture).save(prefix + "_tiles.png")
     r = ratio[shown]
-    print("  check 4's picture: %s_tiles.png; %d tiles, the game's over ours at 10/50/90%%: %s"
-          % (prefix, shown.sum(), np.array2string(np.percentile(r, [10, 50, 90]), precision=4)))
+    print(
+        "  check 4's picture: %s_tiles.png; %d tiles, the game's over ours at 10/50/90%%: %s"
+        % (prefix, shown.sum(), np.array2string(np.percentile(r, [10, 50, 90]), precision=4))
+    )
 
 
 def main():
@@ -672,11 +750,15 @@ def main():
         if flag in args:
             k = args.index(flag)
             opt[flag[2:]] = args[k + 1]
-            del args[k:k + 2]
+            del args[k : k + 2]
     no_ao = "--no-ao" in args
     no_contact = "--no-contact" in args or "--hlsl" in opt
     args = [a for a in args if not a.startswith("--")]
-    cap = CAPTURES[args[0]]
+    if args[0].endswith(".json"):
+        with open(args[0], encoding="utf-8") as stream:
+            cap = json.load(stream)
+    else:
+        cap = CAPTURES[args[0]]
     what = opt.get("what", "lamps")
     entries = json.load(open(os.path.join(CAP, cap["lights"], "lights.json"), encoding="utf-8"))
     tg = os.path.join(CAP, cap["targets"])
@@ -695,27 +777,38 @@ def main():
     diffuse, specular = np.zeros((H, W, 3)), np.zeros((H, W, 3))
     whole = np.ones((H, W), bool)
     if what == "lamps":
-        game = (half_rgba(os.path.join(tg, "target_%d_before.bin" % cap["sun"]))
-                - half_rgba(os.path.join(tg, "target_%d_before.bin" % cap["first"])))[..., :3] / s["pre_exposure"]
+        game = (
+            half_rgba(os.path.join(tg, "target_%d_before.bin" % cap["sun"]))
+            - half_rgba(os.path.join(tg, "target_%d_before.bin" % cap["first"]))
+        )[..., :3] / s["pre_exposure"]
         draws = [e for e in entries if cap["first"] <= e["eid"] < cap["sun"] and e["ps"].split()[-1] in cap["shaders"]]
         folder = os.path.join(CAP, cap["draws"], "source_textures")
-        image = None
+        images = {}
         for e in draws:
             lt = light_of(e)
             if e.get("attenuation") not in (None, [1, 1]):
                 raise SystemExit("lamp %d has a shadow texture: not before the sun" % lt["eid"])
-            if lt["shader"] == cap["textured"] and image is None:
-                image = read_exr(os.path.join(folder, next(f for f in os.listdir(folder) if f.endswith(".exr"))))
+            image = None
+            if lt["shader"] == cap["textured"]:
+                if "source_images" in cap:
+                    path = cap["source_images"][str(lt["eid"])]
+                else:
+                    path = os.path.join(folder, next(f for f in os.listdir(folder) if f.endswith(".exr")))
+                if path not in images:
+                    images[path] = read_exr(path)
+                image = images[path]
             to = lt["pos"] - s["world"]
             idx = np.nonzero(valid & (np.sum(to * to, -1) * lt["inv_r"] ** 2 < 1))
             if len(idx[0]) == 0:
                 continue
-            dl, sl = radial_light(s, lt, idx, no_ao, image if lt["shader"] == cap["textured"] else None)
+            dl, sl = radial_light(s, lt, idx, no_ao, image)
             diffuse[idx] += dl
             specular[idx] += sl
     else:
-        game = (half_rgba(os.path.join(tg, "target_%d_after.bin" % eid))
-                - half_rgba(os.path.join(tg, "target_%d_before.bin" % eid)))[..., :3] / s["pre_exposure"]
+        game = (
+            half_rgba(os.path.join(tg, "target_%d_after.bin" % eid))
+            - half_rgba(os.path.join(tg, "target_%d_before.bin" % eid))
+        )[..., :3] / s["pre_exposure"]
         draws = [e for e in entries if e["eid"] == eid]
         la = bgra(dump.tex("LightAttenuationTexture"))
         attenuation = la[..., 0] * la[..., 2]  # .x .z
@@ -726,9 +819,18 @@ def main():
         whole = attenuation >= 1
     ours = diffuse + specular
     g, o, sp = game @ LUM, ours @ LUM, specular @ LUM
-    print("capture %s, %s: %d draws (%s), pre-exposure %.6g%s%s" % (
-        args[0], what, len(draws), ", ".join(sorted(set(e["ps"].split()[-1] for e in draws))), s["pre_exposure"],
-        "; without the AO's micro-shadows" if no_ao else "", "; without the eye's contact shadow" if no_contact else ""))
+    print(
+        "capture %s, %s: %d draws (%s), pre-exposure %.6g%s%s"
+        % (
+            args[0],
+            what,
+            len(draws),
+            ", ".join(sorted(set(e["ps"].split()[-1] for e in draws))),
+            s["pre_exposure"],
+            "; without the AO's micro-shadows" if no_ao else "",
+            "; without the eye's contact shadow" if no_contact else "",
+        )
+    )
     sel = valid & whole
     if not np.any(sel & (o > 0)):
         print("  no pixel the light reaches whole (its attenuation is 1 nowhere)")
@@ -739,15 +841,23 @@ def main():
             if m.sum() < 50:
                 continue
             r = g[m] / o[m]
-            print("  model %2d: %7d px, game/ours at 10/25/50/75/90%%: %s; over all %.4f; specular %.0f%% of ours"
-                  % (model, m.sum(), np.round(np.percentile(r, [10, 25, 50, 75, 90]), 4), g[m].sum() / o[m].sum(),
-                     100 * sp[m].sum() / o[m].sum()))
+            print(
+                "  model %2d: %7d px, game/ours at 10/25/50/75/90%%: %s; over all %.4f; specular %.0f%% of ours"
+                % (
+                    model,
+                    m.sum(),
+                    np.round(np.percentile(r, [10, 25, 50, 75, 90]), 4),
+                    g[m].sum() / o[m].sum(),
+                    100 * sp[m].sum() / o[m].sum(),
+                )
+            )
     ok = hlsl_check(opt["hlsl"], cap, tg, s, valid, diffuse, specular) if "hlsl" in opt else True
     if "save" in opt:
         np.save(opt["save"], np.stack([game, diffuse, specular]).astype(np.float32))
         np.save(opt["save"] + ".model.npy", s["model"].astype(np.uint8))
     if "png" in opt:
         from PIL import Image
+
         m = sel & (o > 0)
         ratio = np.zeros((H, W))
         ratio[m] = np.log2(np.clip(g[m] / o[m], 1 / 16, 16))

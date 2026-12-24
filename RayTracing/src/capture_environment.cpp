@@ -53,6 +53,7 @@ bool Manager::Impl::PlanCopy(Group& g, PassKind kind, uint32_t mask) {
   r.ticket = Ticket();
   r.active = true;
   r.planned = frame_;
+  if (k == kC && (mask & kMipsMask)) g.mips_verified = false;
   g.copy[k] = r;
   return true;
 }
@@ -79,6 +80,18 @@ void Manager::Impl::FreeGeneration(Generation& n) {
   work_words_.Give(n.size.status_word, frame_);
   work_words_.Give(n.decode.status_word, frame_);
   n = Generation{};
+}
+
+// Retire the entire failed ticket. Only a previously completed generation
+// can serve while the table changes. A missing survey and a failed vertex
+// check still force a fresh copy with no shortcut.
+void Manager::Impl::ResidencyLost(Group& g, bool missing_survey) {
+  FreeGeneration(g.next);
+  g.redo_copy = true;
+  if (g.active.stage == Stage::kComplete && !missing_survey) {
+    g.rejected = true;
+    if (g.mips_verified) g.cuts.Rejected(g.copied_mips_hash, frame_);
+  }
 }
 
 void Manager::Impl::Swap(Group& g) {
@@ -112,6 +125,9 @@ void Manager::Impl::Swap(Group& g) {
   FreeGeneration(a);  // the BLASes kept moved above
   a = std::move(n);
   Enter(a, Stage::kComplete);
+  g.cuts.Reset(g.copied_mips_hash, g.mips_verified);
+  g.rejected = false;
+  g.first_size = 0;
   n = Generation{};
 }
 
@@ -122,9 +138,10 @@ void Manager::Impl::FreeCaptures(Group& g) {
     Allocator& pool = masks ? mask_alloc_ : albedo_alloc_;
     work_alloc_.Free(c.table, frame_);
     for (const uint32_t slot : c.slots) pool.Free({slot * 256, 256}, frame_);
+    for (const uint32_t slot : c.replaced) pool.Free({slot * 256, 256}, frame_);
     Group::Capture::Round& r = c.round;
     if (r.active) {  // its readback will find no group: everything goes back now, after the quarantine
-      pool.Free({r.first_slot * 256, (masks ? survey::kMaskClaims : survey::kAlbedoClaims) * 256}, frame_);
+      pool.Free({r.first_slot * 256, r.capacity * 256}, frame_);
       work_alloc_.Free(r.list, frame_);
       work_words_.Give(r.status_word, frame_);
     }
@@ -216,8 +233,7 @@ void Manager::Impl::Advance(Group& g) {
         if (decode_notes_.size() < 256) decode_notes_.emplace_back(line);
         else ++decode_notes_dropped_;
       }
-      FreeGeneration(n);
-      g.redo_copy = true;
+      ResidencyLost(g, lost);
       return;
     }
   }
@@ -344,7 +360,28 @@ void Manager::Impl::PlanRebuilds() {
       continue;
     }
     if (!g.copy[kC].done || frame_ - g.rebuild_frame < settings_.rebuild_frames) continue;
-    if (g.mips_hash != g.copied_mips_hash || g.redo_copy || coarsen_due(g)) waiting.push_back(&g);
+    // Streaming at a boundary can alternate the same two or three tables
+    // for minutes. Remember only decisions relative to the active cut.
+    // A restored UV source takes priority even when the geometry matches.
+    const bool upgrade =
+        g.active.uv_less && DecodeBatches::Recent(frame_, g.uv_seen, settings_.survey_every, kSurveyReadFrames);
+    if ((!g.redo_copy || g.rejected) && !upgrade) {
+      const auto match = g.cuts.Revisit(g.mips_hash, settings_.coarsen_frames != 0, g.rejected);
+      if (match != CutHistory::Match::kUnknown) {
+        g.redo_copy = false;
+        g.rejected = false;
+        g.mips_changed_frame = 0;
+        if (match == CutHistory::Match::kSame) {
+          g.coarser_frame = 0;
+          ++stats_.same_revisited;
+        } else {
+          if (!g.coarser_frame) g.coarser_frame = frame_;
+          ++stats_.coarser_revisited;
+        }
+      }
+    }
+    if (!upgrade && (g.rejected || !g.redo_copy) && g.cuts.Settling(g.mips_hash, frame_, g.table_changed)) continue;
+    if (g.mips_hash != g.cuts.considered || g.redo_copy || coarsen_due(g)) waiting.push_back(&g);
   }
   const auto order = [](const Group* g) {  // (a cut left that is due, its mips as copied: after those that changed)
     return g->redo_copy || g->mips_changed_frame != 0 ? g->mips_changed_frame : (uint64_t{1} << 62) + g->coarser_frame;
@@ -353,11 +390,12 @@ void Manager::Impl::PlanRebuilds() {
   for (Group* g : waiting) {
     if (rebuilding >= settings_.max_rebuilding) break;
     const bool take = coarsen_due(*g);
-    if (g->mips_hash == g->copied_mips_hash && !g->redo_copy && (!take || coarsening != 0)) continue;
+    if (g->mips_hash == g->cuts.considered && !g->redo_copy && (!take || coarsening != 0)) continue;
     if (!PlanCopy(*g, PassKind::kCulling, kMipsMask)) break;  // no room: later
     g->copied_mips_hash = g->mips_hash;
     g->mips_changed_frame = 0;
     g->redo_copy = false;
+    g->rejected = false;
     g->take_coarser = take;
     coarsening += take;
     StartGeneration(*g);
@@ -472,7 +510,7 @@ bool Manager::Impl::RecordCaptures(ID3D12GraphicsCommandList* list, ListWork* wo
   const uint32_t place = closes.count++;
   Allocator& pool_alloc = masks ? mask_alloc_ : albedo_alloc_;
   const uint32_t claims = masks ? survey::kMaskClaims : survey::kAlbedoClaims;
-  const uint32_t materials = masks ? survey::kMaskMaterials : survey::kAlbedoMaterials;
+  const uint32_t table_words = masks ? survey::kMaskTableWords : survey::kAlbedoMaterials;
   const uint32_t list_bytes = masks ? survey::kMaskListBytes : survey::kAlbedoListBytes;
   const uint32_t pool_slots = masks ? std::min<uint32_t>(settings_.mask_slots, 4096) : albedo_tiles_;
   uint64_t& no_room = masks ? stats_.masks_no_room : stats_.albedo_no_room;
@@ -484,17 +522,17 @@ bool Manager::Impl::RecordCaptures(ID3D12GraphicsCommandList* list, ListWork* wo
     Group::Capture& c = masks ? g.masks : g.albedo;
     if (!RoundDue(c) || place < c.target % closes.lists) continue;  // a later list's turn
     if (c.table.bytes == 0) {  // the group's table: zeroed in this list, before its first round
-      if (!work_alloc_.Allocate(4 * materials, &c.table)) {
+      if (!work_alloc_.Allocate(4 * table_words, &c.table)) {
         ++no_room;
         break;
       }
       Use(list, work_, &work->work, ListWork::State::kUav);
-      draws::RecordClearCounters(list, work_va, c.table.offset, materials);
+      draws::RecordClearCounters(list, work_va, c.table.offset, table_words);
       cleared = true;
     }
     Group::Capture::Round& r = c.round;
     Range slots;
-    if (!pool_alloc.Allocate(claims * 256, &slots)) {
+    if (!pool_alloc.AllocateSlots(claims, &slots)) {
       ++no_room;
       break;
     }
@@ -514,6 +552,7 @@ bool Manager::Impl::RecordCaptures(ID3D12GraphicsCommandList* list, ListWork* wo
     draws::RecordClearCounters(list, work_va, r.list.offset, 4);  // the claim count
     cleared = true;
     r.first_slot = slots.offset / 256;
+    r.capacity = slots.bytes / 256;
     r.ticket = Ticket();
     r.active = true;
     rounds.push_back(fp);
@@ -543,6 +582,7 @@ bool Manager::Impl::RecordCaptures(ID3D12GraphicsCommandList* list, ListWork* wo
         q.list = c.round.list.offset;
         q.first_slot = c.round.first_slot;
         q.slots = pool_slots;
+        q.capacity = c.round.capacity;
         survey::WriteMaskRequest(at, q);
       } else {
         survey::AlbedoRequest q;
@@ -553,6 +593,7 @@ bool Manager::Impl::RecordCaptures(ID3D12GraphicsCommandList* list, ListWork* wo
         q.list = c.round.list.offset;
         q.first_tile = c.round.first_slot;
         q.tiles = pool_slots;
+        q.capacity = c.round.capacity;
         survey::WriteAlbedoRequest(at, q);
       }
       s.requests.push_back({fp, c.round.ticket});
@@ -629,6 +670,10 @@ void Manager::Impl::RecordRecords(ID3D12GraphicsCommandList* list, ListWork* wor
                                     fresh ? 1u : 0u};
     list->SetComputeRoot32BitConstants(4, 10, constants, 0);
     list->Dispatch((meshes + 63) / 64, 1, 1);
+    // In-flight rays can still address the old slot with its old pitch. Start the usual
+    // fence-aware quarantine only after recording the new references.
+    for (const uint32_t slot : g.masks.replaced) mask_alloc_.Free({slot * 256, 256}, frame_);
+    g.masks.replaced.clear();
     a.records_masks = g.masks.version;
     a.records_albedo = g.albedo.version;
   }
@@ -647,10 +692,23 @@ void Manager::Impl::EndRound(Group& g, CaptureKind kind, const uint8_t* list) {
   const uint32_t claims = masks ? survey::kMaskClaims : survey::kAlbedoClaims;
   uint32_t count = 0;
   if (list != nullptr) memcpy(&count, list, 4);
-  count = std::min(count, claims);
-  for (uint32_t i = 0; i < claims; ++i) {
+  // The list offsets are fixed, even if the round got a shorter span.
+  count = std::min(count, r.capacity);
+  for (uint32_t i = 0; i < r.capacity; ++i) {
     uint32_t record = 0;
     if (i < count) memcpy(&record, list + 16 + claims * 8 + 4 * i, 4);
+    if (masks && i < count) {
+      uint32_t old;
+      memcpy(&old, list + 16 + claims * 12 + i * 4, 4);
+      if (old != 0) ++stats_.masks_refined;
+      if ((old & 0xC0000000u) == survey::kMaskMasked) {
+        const auto it = std::find(c.slots.begin(), c.slots.end(), old & 4095u);
+        if (it != c.slots.end()) {
+          c.replaced.push_back(*it);
+          c.slots.erase(it);
+        }
+      }
+    }
     // A slot that holds a mask or a tile (survey::kMaskMasked, kAlbedoTile: the same top bits) is the group's now.
     if ((record & 0xC0000000u) == (masks ? survey::kMaskMasked : survey::kAlbedoTile)) {
       c.slots.push_back(r.first_slot + i);
@@ -674,6 +732,7 @@ void Manager::Impl::EndRound(Group& g, CaptureKind kind, const uint8_t* list) {
     uint32_t found = 0;
     memcpy(&found, list + 8, 4);
     ++(masks ? stats_.mask_rounds : stats_.albedo_rounds);
+    if (r.capacity < claims) ++(masks ? stats_.mask_rounds_partial : stats_.albedo_rounds_partial);
     if (found != 0) ++(masks ? stats_.mask_rounds_found : stats_.albedo_rounds_found);
     if (count != 0) {
       ++(masks ? stats_.mask_rounds_claimed : stats_.albedo_rounds_claimed);
@@ -707,6 +766,7 @@ void Manager::Impl::RecordCut(ID3D12GraphicsCommandList* list, Group& g, ListWor
   if (in.mesh_count == 0) {  // nothing to cut, size, decode or build
     if (g.active.stage == Stage::kComplete) {
       ++stats_.rebuilds_unchanged;
+      g.cuts.Note(g.copied_mips_hash, CutHistory::Match::kSame, g.mips_verified);
       FreeGeneration(n);
     } else {
       n.cut.clear();
@@ -926,6 +986,8 @@ void Manager::Impl::ProcessSurvey(Slot& s, const survey::SurveyRecord& record) {
       CancelCopy(g.copy[k]);
       FreeGeneration(g.next);
       FreeGeneration(g.active);
+      g.first_size = g.uv_seen = 0;
+      g.rejected = false;
       if (s.kind == PassKind::kCulling) {
         g.prefabs_requested = g.prefabs_known = false;
         g.lod_prefabs = true;
@@ -955,6 +1017,7 @@ void Manager::Impl::ProcessSurvey(Slot& s, const survey::SurveyRecord& record) {
     if (s.kind == PassKind::kBase || s.kind == PassKind::kShadowMesh) {
       // (A shadow mesh pass's entries name the element itself: its global number is not known there.)
       if (s.kind == PassKind::kBase) global = record.group_base + e;
+      if (s.texcoords) g.uv_seen = frame_;
       // A group built UV-less is built again once a pass with the texture coordinates finds it in use.
       if (s.texcoords && g.active.stage == Stage::kComplete && g.active.uv_less && g.next.stage == Stage::kNone &&
           !g.redo_copy) {
@@ -974,8 +1037,10 @@ void Manager::Impl::ProcessSurvey(Slot& s, const survey::SurveyRecord& record) {
       g.global = global;
     }
     if (s.kind == PassKind::kCulling) {
+      if (g.mips_hash != info.mips_hash) g.table_changed = frame_;
       g.mips_hash = info.mips_hash;  // a difference from the copy's is rebuilt (PlanRebuilds)
-      if (g.mips_hash == g.copied_mips_hash) g.mips_changed_frame = 0;
+      const bool idle = g.active.stage == Stage::kComplete && g.next.stage == Stage::kNone;
+      if (g.mips_hash == (idle ? g.cuts.considered : g.copied_mips_hash)) g.mips_changed_frame = 0;
       else if (g.mips_changed_frame == 0) g.mips_changed_frame = frame_;
     }
     if (CopyMask(s.kind) != 0 && !g.copy[k].active && !g.copy[k].done && PlanCopy(g, s.kind, CopyMask(s.kind)) &&
@@ -999,6 +1064,7 @@ void Manager::Impl::ProcessSurvey(Slot& s, const survey::SurveyRecord& record) {
         if (status == survey::kCopied && k == kC && (r.mask & kMipsMask) &&
             record.request_element[i] < survey::kElements) {
           g.copied_mips_hash = record.elements[record.request_element[i]].mips_hash;
+          g.mips_verified = true;
           g.mips_changed_frame = 0;
         }
         r.done = true;
@@ -1023,8 +1089,7 @@ void Manager::Impl::ProcessSurvey(Slot& s, const survey::SurveyRecord& record) {
       if (gpu_crash::MarkersOn() && decode_notes_.size() < 256)
         decode_notes_.push_back("GPU rejected changed residency " + Hex(g.fingerprint) + " at present " +
                                 std::to_string(s.frame) + ", entries " + std::to_string(n.decode.entry_count) + ".");
-      FreeGeneration(n);
-      g.redo_copy = true;
+      ResidencyLost(g);
       continue;
     }
     if (status != survey::kCopied && status != survey::kAlreadyDone) continue;
@@ -1132,12 +1197,14 @@ void Manager::Impl::ProcessCut(uint32_t slot, Slot& s, const uint8_t* bytes) {
   ++stats_.cuts_done;
   const Generation& a = g.active;
   if (a.stage == Stage::kComplete) {
-    // A rebuild: the meshes whose cut changed (a smaller error limit is finer); every mesh when the generation in use
-    // is UV-less (this one is for the UVs: the same cut, decoded again).
+    // Only a pass with texture coordinates justifies decoding an unchanged
+    // cut again. Shadow-only groups still track finer cuts.
+    const bool upgrade =
+        a.uv_less && DecodeBatches::Recent(frame_, g.uv_seen, settings_.survey_every, kSurveyReadFrames);
     n.changed.assign(meshes, 0);
     uint32_t changed = 0, finer = 0, coarser = 0;
     for (uint32_t m = 0; m < meshes; ++m) {
-      if (!a.uv_less && m < a.cut.size() && n.cut[m] == a.cut[m]) continue;
+      if (!upgrade && m < a.cut.size() && n.cut[m] == a.cut[m]) continue;
       n.changed[m] = 1;
       ++changed;
       if (m >= a.cut.size()) continue;
@@ -1148,6 +1215,7 @@ void Manager::Impl::ProcessCut(uint32_t slot, Slot& s, const uint8_t* bytes) {
     const bool take = g.take_coarser;
     if (changed == 0) {  // the mips that changed do not change the cut: keep the generation in use
       ++stats_.rebuilds_unchanged;
+      g.cuts.Note(g.copied_mips_hash, CutHistory::Match::kSame, g.mips_verified);
       g.coarser_frame = 0;  // (the game's cut is the one in use again: none stands coarser)
       g.take_coarser = false;
       FreeGeneration(n);
@@ -1155,12 +1223,16 @@ void Manager::Impl::ProcessCut(uint32_t slot, Slot& s, const uint8_t* bytes) {
     }
     // Session 110: only coarser (the game streamed mips out). The generation in use stays, its finer meshes there when
     // the view comes back; PlanRebuilds takes the cut once it has stood coarsen_frames, or memory runs short.
-    if (coarser == changed && !a.uv_less && !take && settings_.coarsen_frames != 0) {
+    if (coarser == changed && !upgrade && !take && settings_.coarsen_frames != 0) {
       ++stats_.rebuilds_held;
+      g.cuts.Note(g.copied_mips_hash, CutHistory::Match::kCoarser, g.mips_verified);
       if (g.coarser_frame == 0) g.coarser_frame = frame_;
       FreeGeneration(n);
       return;
     }
+    // If the old generation lacked UVs, no reused prefab may inherit
+    // missing coordinates when a textured pass wins this new ticket.
+    if (a.uv_less) std::fill(n.changed.begin(), n.changed.end(), uint8_t{1});
     stats_.meshes_finer += finer;
     stats_.meshes_coarser += coarser;
     stats_.coarsenings += take && coarser == changed;
@@ -1174,6 +1246,7 @@ void Manager::Impl::ProcessCut(uint32_t slot, Slot& s, const uint8_t* bytes) {
     Note(line);
   }
   n.cut_frame = frame_;
+  if (a.stage != Stage::kComplete && !g.first_size) g.first_size = frame_;
   Enter(n, Stage::kSize);
 }
 

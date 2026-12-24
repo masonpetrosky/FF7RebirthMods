@@ -29,8 +29,7 @@ bool ready();
 // groups are 8 x 8 and stop at B's size), `b` the GPU handle of the game's UAV descriptor of B in the bound descriptor
 // heap. The caller orders it after the game's dispatch (a UAV barrier) and puts the game's compute state back after
 // it. Nothing for another mode.
-void Record(ID3D12GraphicsCommandList* list, Mode mode, D3D12_GPU_DESCRIPTOR_HANDLE b, uint32_t width,
-            uint32_t height);
+void Record(ID3D12GraphicsCommandList* list, Mode mode, D3D12_GPU_DESCRIPTOR_HANDLE b, uint32_t width, uint32_t height);
 
 // The sky (gi.hlsl, Calibrate and Level; sky_level.hlsli): a uniform radiance over the upper hemisphere, its colour
 // fitted to the bake. The histograms' bins (per channel; three of them), the sky buffer's bytes (float3 its colour in
@@ -40,12 +39,17 @@ void Record(ID3D12GraphicsCommandList* list, Mode mode, D3D12_GPU_DESCRIPTOR_HAN
 // The calibration runs every frame on every kCalibrateEvery-th row of its grid (sky_level.hlsli's), the next row each
 // frame (LightInputs.frame): no frame pays for all of it, and the sky changes over seconds.
 constexpr uint32_t kLevelBins = 256;
+// The second histogram measures the current room, including after an open-sky fit.
+// Its high bit is a temporary marker. Never save a room estimate as LastSky.
+constexpr uint32_t kRoomLevel = 0x80000000u;
+constexpr uint32_t kHistogramWords = 7 * kLevelBins;
 constexpr uint64_t kLevelBytes = 32;
 constexpr uint32_t kCalibrateEvery = 8;
 struct LevelSettings {
   float first_sky[3] = {4100.0f, 4600.0f, 6400.0f};
   float time_constant = 10.0f;
   uint32_t min_votes = 32;
+  bool room_bake = false;  // initialize indoors and measure local brightness throughout the session
 };
 
 // Our persistent buffers (made by Initialize, in the COMMON state between our blocks): the sky's votes, the sky.
@@ -69,11 +73,11 @@ struct LightInputs {
   D3D12_GPU_VIRTUAL_ADDRESS tlas = 0, records = 0, uv_soup = 0, masks = 0, albedo_records = 0, albedo_tiles = 0,
                             section_albedo = 0, soup = 0, sky_level = 0;
   D3D12_GPU_VIRTUAL_ADDRESS histogram = 0;  // Calibrate's votes (a UAV)
-  uint32_t alpha_limits[3] = {};  // alpha.hlsli's: mesh records, UV soup slots, mask slots
+  uint32_t alpha_limits[3] = {};            // alpha.hlsli's: mesh records, UV soup slots, mask slots
   uint32_t albedo_tile_count = 0, section_slots = 0;
   uint32_t environment_instances = 0;  // the TLAS's first character or prop instance
   uint32_t soup_triangles = 0;
-  float normal_bias = 2.0f, normal_scale = 0.002f;  // cm, and per cm from the camera: the AO's
+  float normal_bias = 2.0f, normal_scale = 0.002f;  // cm and per cm from the camera, independent of AO
   uint32_t rays = 1, frame = 0;                     // rays a pixel; the frame (the sequence's start)
   float pre_exposure = 1.0f;                        // View_PreExposure
   float sun_color[3] = {};                          // the sun's DeferredLightUniforms Color, lux
@@ -102,13 +106,30 @@ void PackLightConstants(const LightInputs& in, uint32_t constants[kLightConstant
 // the reuse's records u3 (written by Trace, read by Reuse: a read-only view of them read no faster on Kalm) and
 // Calibrate's verdict on the scene's fit u4.
 enum LightParam : UINT {
-  kParamDepth = 0, kParamGBufferA, kParamGBufferB, kParamB, kParamTlas, kParamRecords, kParamUvSoup, kParamMasks,
-  kParamAlbedoRecords, kParamAlbedoTiles, kParamSectionAlbedo, kParamSoup, kParamSkyLevel, kParamView, kParamConstants,
-  kParamOut, kParamHistogram, kParamSamples, kParamFit,
+  kParamDepth = 0,
+  kParamGBufferA,
+  kParamGBufferB,
+  kParamB,
+  kParamTlas,
+  kParamRecords,
+  kParamUvSoup,
+  kParamMasks,
+  kParamAlbedoRecords,
+  kParamAlbedoTiles,
+  kParamSectionAlbedo,
+  kParamSoup,
+  kParamSkyLevel,
+  kParamView,
+  kParamConstants,
+  kParamOut,
+  kParamHistogram,
+  kParamSamples,
+  kParamFit,
 };
 ID3D12RootSignature* LightRoot();
 
-// The bindings of Light's root signature for `in` (the tests' form binds its Out after), without a pipeline or dispatch.
+// The bindings of Light's root signature for `in` (the tests' form binds its Out after), without a pipeline or
+// dispatch.
 void BindLight(ID3D12GraphicsCommandList* list, const LightInputs& in);
 
 // The passes one at a time (the tests'), their buffers in the states they need: Calibrate's votes (`in.b` the bake,
@@ -116,7 +137,7 @@ void BindLight(ID3D12GraphicsCommandList* list, const LightInputs& in);
 // into `in.samples` and Reuse from it into B (with it; a UAV barrier between them is the caller's).
 void RecordCalibrate(ID3D12GraphicsCommandList* list, const LightInputs& in);
 void RecordLevel(ID3D12GraphicsCommandList* list, D3D12_GPU_VIRTUAL_ADDRESS histogram, D3D12_GPU_VIRTUAL_ADDRESS level,
-                 const LevelSettings& settings, float dt);
+                 const LevelSettings& settings, float dt, float sun_lux = 0);
 void RecordLight(ID3D12GraphicsCommandList* list, const LightInputs& in);
 void RecordTrace(ID3D12GraphicsCommandList* list, const LightInputs& in);
 void RecordReuse(ID3D12GraphicsCommandList* list, const LightInputs& in);
@@ -141,6 +162,8 @@ void RecordAtSampleGi(ID3D12GraphicsCommandList* list, LightInputs in, const Lev
 
 // The sky as RecordAtSampleGi's block left it some blocks ago (its end copies the sky into a readback ring; the oldest
 // slot is read, done on the GPU by then): its colour (nits) and updates. False before the ring has gone round once.
-bool ReadSky(float rgb[3], uint32_t* updates);
+// When available guidance receives the local 80th percentile of indirect light in
+// nits, the indirect sun multiplier, and the escape sky multiplier.
+bool ReadSky(float rgb[3], uint32_t* updates, bool* room = nullptr, float* guidance = nullptr);
 
 }  // namespace ff7rt::gi

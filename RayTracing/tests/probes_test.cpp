@@ -194,6 +194,7 @@ int main(int argc, char** argv) {
     return 2;
   }
   bool gbv = false;
+  bool player_lighting = false, player_profile = false, player_noise = false;
   bool rr_only = false;  // --rr-only: run only the RR pixel/contact/bounce-cache checks (parallelized in run_tests.sh)
   // --pt-reference N: the path-traced mode's indirect light (PathIndirect, as the add-on records it) over N frames
   // against the references of every bounce and of the specular light, by class, and with the floor against the bake
@@ -476,6 +477,9 @@ int main(int argc, char** argv) {
     if (std::string(argv[i]) == "--gather-hits" && i + 1 < argc) gather_hits = std::clamp(std::atoi(argv[++i]), 1, 2);
     if (std::string(argv[i]) == "--gbv") gbv = true;
     if (std::string(argv[i]) == "--rr-only") rr_only = true;
+    if (std::string(argv[i]) == "--player-noise") player_noise = true;
+    if (std::string(argv[i]) == "--player-profile") player_profile = true;
+    if (std::string(argv[i]) == "--player-lighting") player_lighting = rr_only = true;
     if (std::string(argv[i]) == "--pt-reference" && i + 1 < argc)
       pt_reference = static_cast<uint32_t>(std::atoi(argv[++i]));
     if (std::string(argv[i]) == "--images" && i + 1 < argc) images = argv[++i];
@@ -502,6 +506,14 @@ int main(int argc, char** argv) {
     }
   }
   // Options that do nothing alone (2026-12-09: a profile that printed nothing and said nothing).
+  if (player_noise && (player_profile || !player_lighting)) {
+    std::printf("--player-noise needs --player-lighting without --player-profile\n");
+    return 2;
+  }
+  if (player_profile && (gbv || !player_lighting)) {
+    std::printf("--player-profile needs --player-lighting without --gbv\n");
+    return 2;
+  }
   if (rr_profile && reflections.empty()) {
     std::fprintf(stderr, "--rr-profile needs --reflections <prefix>: the profile runs in the reflections' block\n");
     return 2;
@@ -563,7 +575,9 @@ int main(int argc, char** argv) {
     game_in.frame = f;
     if (!sample.Run(sample.shader(), nullptr, &error, [&](ID3D12GraphicsCommandList* list) {
           ff7rt::gi::LightInputs block = game_in;
-          ff7rt::gi::RecordSky(list, block, ff7rt::gi::LevelSettings{});
+          ff7rt::gi::LevelSettings level;
+          level.room_bake = player_lighting;
+          ff7rt::gi::RecordSky(list, block, level);
           ff7rt::gi::RecordEnd(list, block);
         })) {
       std::printf("SampleGI and the sky: %s\n", error.c_str());
@@ -1920,6 +1934,10 @@ int main(int argc, char** argv) {
     glow_count = on ? glow_given : 0u;
     update(game_schedule, 1, camera);
   };
+  if (player_lighting) {
+    ff7rt::probes_test::RunPlayerLighting(ctx, player_profile, player_noise);
+    return finish();
+  }
   ff7rt::probes_test::RunProbesPixelChecks(ctx);
   if (pt_reference > 0) ff7rt::probes_test::RunProbesPtReference(ctx);
   if (rr_only || pt_reference > 0) return finish();

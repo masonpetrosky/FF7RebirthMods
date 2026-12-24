@@ -9,7 +9,7 @@ Each pipeline's shaders are read at its first event (RenderDoc links a D3D12 pip
 replayed state), then each light draw and the first event of each pipeline that reads ForwardLightData. Writes:
   pipelines.txt  per pipeline that declares a light-related constant buffer or resource: its events, its shaders'
                  entry points and the names found
-  lights.json    per light draw: event, shaders, index count, instance count, the light attenuation texture's size
+  lights.json    per light draw: event, shaders, index count, instance count, the source texture id if present, the light attenuation texture's size
                  (1 x 1: the dummy an unshadowed light gets), every DeferredLightUniforms member, the vertex
                  shader's constants and the View's TranslatedWorldToClip and PreViewTranslation
   lights.txt     the same as a table
@@ -19,6 +19,7 @@ replayed state), then each light draw and the first event of each pipeline that 
   vs_shader<id>.bin, ps_shader<id>.bin  each light draw's shader containers, once
   expected.txt   RenderDoc's reading of the members our lamps take, a line a light draw (tests/lamps_test.cpp)
 """
+
 import json
 import os
 import struct
@@ -130,16 +131,25 @@ def main():  # noqa: C901
         controller.SetFrameEvent(eid, False)
         pipe = controller.GetPipelineState()
         compute = bool(action_at[eid].flags & rd.ActionFlags.Dispatch)
-        stages = [rd.ShaderStage.Compute] if compute else [
-            rd.ShaderStage.Vertex, getattr(rd.ShaderStage, "Task", rd.ShaderStage.Vertex), rd.ShaderStage.Mesh,
-            rd.ShaderStage.Pixel]
+        stages = (
+            [rd.ShaderStage.Compute]
+            if compute
+            else [
+                rd.ShaderStage.Vertex,
+                getattr(rd.ShaderStage, "Task", rd.ShaderStage.Vertex),
+                rd.ShaderStage.Mesh,
+                rd.ShaderStage.Pixel,
+            ]
+        )
         info = {"entries": [], "names": [], "deferred_light": False, "forward": False}
         for stage in stages:
             refl = pipe.GetShaderReflection(stage)
             if refl is None:
                 continue
-            info["entries"].append("%s:%s shader%d" % (str(stage).split(".")[-1], pipe.GetShaderEntryPoint(stage),
-                                                       int(pipe.GetShader(stage))))
+            info["entries"].append(
+                "%s:%s shader%d"
+                % (str(stage).split(".")[-1], pipe.GetShaderEntryPoint(stage), int(pipe.GetShader(stage)))
+            )
             names = light_names(refl)
             info["names"].extend(names)
             if stage == rd.ShaderStage.Pixel and any(cb.name == "DeferredLightUniforms" for cb in refl.constantBlocks):
@@ -155,13 +165,23 @@ def main():  # noqa: C901
             if not info or not info["names"]:
                 continue
             ev = pso_events[pso]
-            f.write("pso%d events %d (%d-%d)%s%s\n  entries: %s\n  names: %s\n" % (
-                pso, len(ev), ev[0], ev[-1], " DEFERRED-LIGHT" if info["deferred_light"] else "",
-                " FORWARD" if info["forward"] else "", ", ".join(info["entries"]),
-                ", ".join(sorted(set(info["names"])))))
+            f.write(
+                "pso%d events %d (%d-%d)%s%s\n  entries: %s\n  names: %s\n"
+                % (
+                    pso,
+                    len(ev),
+                    ev[0],
+                    ev[-1],
+                    " DEFERRED-LIGHT" if info["deferred_light"] else "",
+                    " FORWARD" if info["forward"] else "",
+                    ", ".join(info["entries"]),
+                    ", ".join(sorted(set(info["names"]))),
+                )
+            )
 
-    light_events = sorted(e for pso, ev in pso_events.items() if pso_info.get(pso, {}).get("deferred_light")
-                          for e in ev)
+    light_events = sorted(
+        e for pso, ev in pso_events.items() if pso_info.get(pso, {}).get("deferred_light") for e in ev
+    )
     log("light draws", len(light_events))
     lights = []
     for eid in light_events:
@@ -183,16 +203,28 @@ def main():  # noqa: C901
                 used = pipe.GetConstantBlock(stage, slot, 0)
                 desc = used.descriptor
                 contents = {}
-                for var in controller.GetCBufferVariableContents(pipeline_obj, shader, stage, entry, slot,
-                                                                 desc.resource, desc.byteOffset, desc.byteSize):
+                for var in controller.GetCBufferVariableContents(
+                    pipeline_obj, shader, stage, entry, slot, desc.resource, desc.byteOffset, desc.byteSize
+                ):
                     contents.update(values(var))
                 if block.name == "View":
-                    contents = {k: v for k, v in contents.items()
-                                if k in ("View_TranslatedWorldToClip", "View_PreViewTranslation",
-                                         "View_TranslatedWorldCameraOrigin", "View_ViewSizeAndInvSize")}
+                    contents = {
+                        k: v
+                        for k, v in contents.items()
+                        if k
+                        in (
+                            "View_TranslatedWorldToClip",
+                            "View_PreViewTranslation",
+                            "View_TranslatedWorldCameraOrigin",
+                            "View_ViewSizeAndInvSize",
+                        )
+                    }
                 item["%s_%s" % (key, block.name)] = contents
                 item["%s_%s_at" % (key, block.name)] = "res%d+%d (%d bytes)" % (
-                    int(desc.resource), desc.byteOffset, desc.byteSize)
+                    int(desc.resource),
+                    desc.byteOffset,
+                    desc.byteSize,
+                )
                 if block.name == "DeferredLightUniforms":  # its bytes as the game wrote them
                     raw = controller.GetBufferData(desc.resource, desc.byteOffset, 112)
                     open(os.path.join(OUT_DIR, "uniforms_e%d.bin" % eid), "wb").write(bytes(raw))
@@ -204,6 +236,8 @@ def main():  # noqa: C901
                 for used in pipe.GetReadOnlyResources(stage, True):
                     idx = used.access.index
                     name = refl.readOnlyResources[idx].name if 0 <= idx < len(refl.readOnlyResources) else ""
+                    if name == "DeferredLightUniforms_SourceTexture":
+                        item["source_texture"] = int(used.descriptor.resource)
                     if name == "LightAttenuationTexture":
                         tex = textures.get(int(used.descriptor.resource))
                         item["attenuation"] = [tex.width, tex.height] if tex else None
@@ -222,26 +256,52 @@ def main():  # noqa: C901
         return v[:n] if v else None
 
     with open(os.path.join(OUT_DIR, "lights.txt"), "w") as f:
-        f.write("eid vs ps indices attenuation | position | radius | colour | falloff | direction | spot angles |"
-                " source radius, soft, length | shadowed bits | channel mask\n")
+        f.write(
+            "eid vs ps indices attenuation | position | radius | colour | falloff | direction | spot angles |"
+            " source radius, soft, length | shadowed bits | channel mask\n"
+        )
         for it in lights:
             u = it.get("ps_DeferredLightUniforms", {})
             inv = g(u, "InvRadius")
-            f.write("%d %s %s %d %s | %s | %s | %s | %s | %s | %s | %s %s %s | %s | %s\n" % (
-                it["eid"], it["vs"].split(" ")[0], it["ps"], it["indices"], it.get("attenuation"),
-                g(u, "Position", 3), (1.0 / inv[0]) if inv and inv[0] else inv, g(u, "Color", 3),
-                g(u, "FalloffExponent"), g(u, "Direction", 3), g(u, "SpotAngles", 2), g(u, "SourceRadius"),
-                g(u, "SoftSourceRadius"), g(u, "SourceLength"), g(u, "ShadowedBits"), g(u, "LightingChannelMask")))
+            f.write(
+                "%d %s %s %d %s | %s | %s | %s | %s | %s | %s | %s %s %s | %s | %s\n"
+                % (
+                    it["eid"],
+                    it["vs"].split(" ")[0],
+                    it["ps"],
+                    it["indices"],
+                    it.get("attenuation"),
+                    g(u, "Position", 3),
+                    (1.0 / inv[0]) if inv and inv[0] else inv,
+                    g(u, "Color", 3),
+                    g(u, "FalloffExponent"),
+                    g(u, "Direction", 3),
+                    g(u, "SpotAngles", 2),
+                    g(u, "SourceRadius"),
+                    g(u, "SoftSourceRadius"),
+                    g(u, "SourceLength"),
+                    g(u, "ShadowedBits"),
+                    g(u, "LightingChannelMask"),
+                )
+            )
     # RenderDoc's own reading of the members our lamps take, a line a light draw (tests/lamps_test.cpp parses the
     # uniforms_e<eid>.bin bytes and compares): eid vs ps, position, inverse radius, colour, direction, spot angles x y,
     # source radius.
     with open(os.path.join(OUT_DIR, "expected.txt"), "w") as f:
         for it in lights:
             u = it.get("ps_DeferredLightUniforms", {})
-            fields = ((g(u, "Position", 3) or []) + (g(u, "InvRadius") or []) + (g(u, "Color", 3) or []) +
-                      (g(u, "Direction", 3) or []) + (g(u, "SpotAngles", 2) or []) + (g(u, "SourceRadius") or []))
-            f.write("%d %s %s %s\n" % (it["eid"], it["vs"].split(" ")[-1], it["ps"].split(" ")[-1],
-                                       " ".join("%.9g" % v for v in fields)))
+            fields = (
+                (g(u, "Position", 3) or [])
+                + (g(u, "InvRadius") or [])
+                + (g(u, "Color", 3) or [])
+                + (g(u, "Direction", 3) or [])
+                + (g(u, "SpotAngles", 2) or [])
+                + (g(u, "SourceRadius") or [])
+            )
+            f.write(
+                "%d %s %s %s\n"
+                % (it["eid"], it["vs"].split(" ")[-1], it["ps"].split(" ")[-1], " ".join("%.9g" % v for v in fields))
+            )
 
     forward = []
     for pso in sorted(pso_events, key=lambda p: pso_events[p][0]):
@@ -266,8 +326,9 @@ def main():  # noqa: C901
                     continue
                 desc = pipe.GetConstantBlock(stage, slot, 0).descriptor
                 contents = {}
-                for var in controller.GetCBufferVariableContents(pipeline_obj, shader, stage, entry, slot,
-                                                                 desc.resource, desc.byteOffset, desc.byteSize):
+                for var in controller.GetCBufferVariableContents(
+                    pipeline_obj, shader, stage, entry, slot, desc.resource, desc.byteOffset, desc.byteSize
+                ):
                     contents.update(values(var))
                 item["ForwardLightData"] = contents
                 item["entry"] = entry
@@ -276,10 +337,14 @@ def main():  # noqa: C901
                 name = refl.readOnlyResources[idx].name if 0 <= idx < len(refl.readOnlyResources) else ""
                 if "ForwardLocalLightBuffer" in name:
                     d = used.descriptor
-                    data = controller.GetBufferData(d.resource, d.byteOffset, min(d.byteSize or 0, 64 * 5 * 16)
-                                                    or 64 * 5 * 16)
-                    item["local_light_buffer"] = {"name": name, "at": "res%d+%d" % (int(d.resource), d.byteOffset),
-                                                  "floats": list(struct.unpack("<%df" % (len(data) // 4), data))}
+                    data = controller.GetBufferData(
+                        d.resource, d.byteOffset, min(d.byteSize or 0, 64 * 5 * 16) or 64 * 5 * 16
+                    )
+                    item["local_light_buffer"] = {
+                        "name": name,
+                        "at": "res%d+%d" % (int(d.resource), d.byteOffset),
+                        "floats": list(struct.unpack("<%df" % (len(data) // 4), data)),
+                    }
         if "ForwardLightData" in item:
             forward.append(item)
         if len(forward) >= 3:

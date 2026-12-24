@@ -82,9 +82,12 @@ int main(int argc, char** argv) {
       if (in >> v.resource >> v.element >> v.path >> v.type >> v.first >> v.count) views.push_back(v);
     }
   }
-  uint64_t fingerprint = 0;
-  std::set<std::pair<uint32_t, uint32_t>> want_claims;  // (element, material)
-  std::map<uint32_t, uint32_t> slot_of;                 // material -> slot
+  struct Group {
+    uint64_t fingerprint = 0;
+    std::set<std::pair<uint32_t, uint32_t>> claims;  // (element, material)
+    std::map<uint32_t, uint32_t> slots;              // material -> slot within this group
+  };
+  std::map<uint32_t, Group> groups;
   struct Mask {
     uint32_t width = 0, height = 0;
   };
@@ -98,12 +101,12 @@ int main(int argc, char** argv) {
       if (word == "element") {
         uint32_t e;
         in >> e >> word >> hex;
-        fingerprint = std::stoull(hex, nullptr, 16);
+        groups[e].fingerprint = std::stoull(hex, nullptr, 16);
       } else if (word == "claim") {
         uint32_t e, m, slot;
         in >> e >> m >> slot;
-        want_claims.insert({e, m});
-        slot_of[m] = slot;
+        groups[e].claims.insert({e, m});
+        groups[e].slots[m] = slot;
       } else if (word == "mask") {
         uint32_t slot;
         Mask k;
@@ -112,7 +115,21 @@ int main(int argc, char** argv) {
       }
     }
   }
-  check(!views.empty() && fingerprint != 0 && !want_claims.empty(), "no reference data");
+  check(!views.empty() && !groups.empty(), "no reference data");
+  for (const auto& [element, group] : groups) {
+    if (!group.fingerprint || group.claims.empty() || group.claims.size() > ff7rt::survey::kMaskClaims ||
+        element >= 64) {
+      std::printf("Need a complete group reference with 1 to %u materials at element %u\n", ff7rt::survey::kMaskClaims,
+                  element);
+      return 2;
+    }
+    for (const auto& [material, slot] : group.slots) {
+      if (!masks.count(slot) || !textures.count(slot)) {
+        std::printf("Missing mask for material %u at element %u (slot %u)\n", material, element, slot);
+        return 2;
+      }
+    }
+  }
 
   // The game's tables: one per resource of the masked prepass (game_passes.cpp), arrays 64 descriptors (the masks as
   // many as the largest slot needs).
@@ -152,11 +169,13 @@ int main(int argc, char** argv) {
     gpu.device->CreateShaderResourceView(buffers[v.path], &srv, cpu);
   }
   const uint32_t texture_table = start[resource_count - 1];
+  std::map<uint32_t, ID3D12Resource*> sources;
   for (const auto& [slot, rid] : textures) {
     ID3D12Resource* t = ff7rt::test::GameTexture(gpu, masks_dir, rid);
     check(t != nullptr, "mask texture " + std::to_string(rid) + " not made");
     if (t == nullptr) continue;
     keep.push_back(t);
+    sources.emplace(slot, t);
     D3D12_CPU_DESCRIPTOR_HANDLE cpu = heap->GetCPUDescriptorHandleForHeapStart();
     cpu.ptr += size_t{texture_table + slot} * increment;
     gpu.device->CreateShaderResourceView(t, nullptr, cpu);
@@ -168,128 +187,249 @@ int main(int argc, char** argv) {
     *address = cb->GetGPUVirtualAddress();
   }
 
-  // Ours: the survey record, the arena (status words, the group's table, the rounds' lists), the pool, the requests.
-  constexpr uint32_t kArenaBytes = 1u << 20, kTable = 4096, kLists = kTable + 4 * ff7rt::survey::kMaskMaterials;
-  constexpr uint32_t kPoolSlots = 2 * ff7rt::survey::kMaskClaims;
-  ID3D12Resource* survey = gpu.Uav(ff7rt::survey::kRecordStride);
-  ID3D12Resource* arena = gpu.Uav(kArenaBytes);
-  ID3D12Resource* pool = gpu.Uav(size_t{kPoolSlots} * ff7rt::survey::kMaskSlotBytes, 0xA5);
-  const auto round = [&](uint64_t fp, uint32_t ticket, uint32_t list, uint32_t first_slot) {
-    ff7rt::survey::MaskRequest q;
-    q.fingerprint = fp;
-    q.status_word = 4 * ticket;  // a word each
-    q.ticket = ticket;
-    q.table = kTable;
-    q.list = list;
-    q.first_slot = first_slot;
-    q.slots = kPoolSlots;
-    std::vector<uint8_t> bytes(ff7rt::survey::kRequestBytes);
-    ff7rt::survey::WriteMaskRequest(bytes.data(), q);
-    ID3D12Resource* requests = gpu.Upload(bytes);
-    gpu.Run([&](ID3D12GraphicsCommandList* l) {
-      l->SetDescriptorHeaps(1, &heap);
-      ff7rt::survey::Outputs out;
-      out.survey = survey->GetGPUVirtualAddress();
-      out.arena = arena->GetGPUVirtualAddress();
-      out.arena_bytes = kArenaBytes;
-      out.requests = requests->GetGPUVirtualAddress();
-      out.request_count = 1;
-      out.masks = pool->GetGPUVirtualAddress();
-      ff7rt::survey::Record(l, game, out);
-    });
-    requests->Release();
-    ff7rt::survey::SurveyRecord record;
-    check(ff7rt::survey::Parse(gpu.Read(survey, ff7rt::survey::kRecordBytes).data(), 1, &record) &&
-              record.kind == PassKind::kMasked,
-          "no masked prepass record");
-    return record;
-  };
-
-  // Round 1.
-  const ff7rt::survey::SurveyRecord first = round(fingerprint, 1, kLists, 0);
-  check(first.elements[0].referenced && first.elements[0].fingerprint == fingerprint,
-        "element 0 not found with its fingerprint");
-  check(first.request_element[0] == 0 && first.request_status[0] == 1, "round 1: the request was not found here");
-  const std::vector<uint8_t> bytes = gpu.Read(arena, kArenaBytes);
-  const auto word = [&](uint32_t at) {
-    uint32_t v;
-    memcpy(&v, bytes.data() + at, 4);
-    return v;
-  };
-  const uint32_t count = std::min(word(kLists), ff7rt::survey::kMaskClaims);
-  std::set<std::pair<uint32_t, uint32_t>> got_claims;
-  const std::vector<uint8_t> pool_bytes = gpu.Read(pool, size_t{kPoolSlots} * ff7rt::survey::kMaskSlotBytes);
-  uint32_t masked = 0, opaque = 0, transparent = 0;
-  uint64_t texels = 0, differ = 0, differ_far = 0;
-  for (uint32_t i = 0; i < count; ++i) {
-    const uint32_t element = word(kLists + 16 + 8 * i), material = word(kLists + 20 + 8 * i);
-    const uint32_t record = word(kLists + 16 + 8 * ff7rt::survey::kMaskClaims + 4 * i);
-    got_claims.insert({element, material});
-    check(word(kTable + 4 * material) == record,
-          "material " + std::to_string(material) + ": the table's record differs");
-    const uint32_t slot = slot_of.count(material) ? slot_of[material] : ~0u;
-    const auto mk = masks.find(slot);
-    if (mk == masks.end()) continue;
-    const std::vector<uint32_t> want =
-        ff7rt::test::ReadArray<uint32_t>(root / ("mask_" + std::to_string(slot) + ".bin"));
-    const std::vector<uint32_t> close_to =
-        ff7rt::test::ReadArray<uint32_t>(root / ("near_" + std::to_string(slot) + ".bin"));
-    const uint32_t n = mk->second.width * mk->second.height;
-    bool all = true, any = false;
-    const uint8_t* bits = pool_bytes.data() + size_t{i} * ff7rt::survey::kMaskSlotBytes;  // first slot 0
-    if (dump != nullptr)
-      std::ofstream(std::filesystem::path(dump) / ("got_" + std::to_string(slot) + ".bin"), std::ios::binary)
-          .write(reinterpret_cast<const char*>(bits), (size_t{mk->second.width} * mk->second.height + 7) / 8);
-    for (uint32_t t = 0; t < n && t / 32 < want.size(); ++t) {
-      uint32_t w;
-      memcpy(&w, bits + (t / 32) * 4, 4);
-      const bool g = (w >> (t % 32) & 1) != 0, e = (want[t / 32] >> (t % 32) & 1) != 0;
-      const bool close = t / 32 < close_to.size() && (close_to[t / 32] >> (t % 32) & 1) != 0;
-      all = all && g;
-      any = any || g;
-      ++texels;
-      differ += g != e;
-      differ_far += g != e && !close;
+  // Simulate texture streaming by changing the same game's descriptor between completed lists.
+  const auto set_levels = [&](uint32_t limit) {
+    std::map<uint32_t, uint32_t> sizes;
+    for (const auto& [slot, source] : sources) {
+      const auto desc = source->GetDesc();
+      auto w = static_cast<uint32_t>(desc.Width), h = desc.Height;
+      uint32_t mip = 0;
+      while (mip + 1 < desc.MipLevels && std::max(w, h) > limit) {
+        w = std::max(1u, w >> 1);
+        h = std::max(1u, h >> 1);
+        ++mip;
+      }
+      D3D12_SHADER_RESOURCE_VIEW_DESC srv = {};
+      srv.Format = desc.Format;
+      srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+      srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+      srv.Texture2D.MostDetailedMip = mip;
+      srv.Texture2D.MipLevels = desc.MipLevels - mip;
+      auto cpu = heap->GetCPUDescriptorHandleForHeapStart();
+      cpu.ptr += size_t{texture_table + slot} * increment;
+      gpu.device->CreateShaderResourceView(source, &srv, cpu);
+      sizes[slot] = std::min(512u, w) | (std::min(512u, h) << 16);
     }
-    const uint32_t expect =
-        all    ? ff7rt::survey::kMaskOpaque
-        : !any ? ff7rt::survey::kMaskTransparent
-               : ff7rt::survey::kMaskMasked | (mk->second.height - 1) << 21 | (mk->second.width - 1) << 12 | i;
-    check(record == expect, "material " + std::to_string(material) + ": record " + std::to_string(record) + ", not " +
-                                std::to_string(expect));
-    masked += (record & 0xC0000000u) == ff7rt::survey::kMaskMasked;
-    opaque += record == ff7rt::survey::kMaskOpaque;
-    transparent += record == ff7rt::survey::kMaskTransparent;
+    return sizes;
+  };
+
+  // Ours: the survey record, the arena (status words, the group's table, the rounds' lists), the pool, the requests.
+  constexpr uint32_t kArenaBytes = 1u << 20, kTable = 4096, kLists = kTable + 4 * ff7rt::survey::kMaskTableWords;
+  constexpr uint32_t kPoolSlots = 2 * ff7rt::survey::kMaskClaims;
+  // Material numbers and mask tables are local to each group. Exercise each
+  // request against the unmodified dispatch, with an empty table on entry.
+  for (const auto& [wanted, group] : groups) {
+    const uint64_t fingerprint = group.fingerprint;
+    const auto& want_claims = group.claims;
+    const auto& slot_of = group.slots;
+    std::printf("element %u, fingerprint %016llx\n", wanted, static_cast<unsigned long long>(fingerprint));
+    ID3D12Resource* survey = gpu.Uav(ff7rt::survey::kRecordStride);
+    ID3D12Resource* arena = gpu.Uav(kArenaBytes);
+    ID3D12Resource* pool = gpu.Uav(size_t{kPoolSlots} * ff7rt::survey::kMaskSlotBytes, 0xA5);
+    const auto round = [&](uint64_t fp, uint32_t ticket, uint32_t list, uint32_t first_slot,
+                           uint32_t capacity = ff7rt::survey::kMaskClaims) {
+      ff7rt::survey::MaskRequest q;
+      q.fingerprint = fp;
+      q.status_word = 4 * ticket;  // a word each
+      q.ticket = ticket;
+      q.table = kTable;
+      q.list = list;
+      q.first_slot = first_slot;
+      q.slots = kPoolSlots;
+      q.capacity = capacity;
+      std::vector<uint8_t> bytes(ff7rt::survey::kRequestBytes);
+      ff7rt::survey::WriteMaskRequest(bytes.data(), q);
+      ID3D12Resource* requests = gpu.Upload(bytes);
+      gpu.Run([&](ID3D12GraphicsCommandList* l) {
+        l->SetDescriptorHeaps(1, &heap);
+        ff7rt::survey::Outputs out;
+        out.survey = survey->GetGPUVirtualAddress();
+        out.arena = arena->GetGPUVirtualAddress();
+        out.arena_bytes = kArenaBytes;
+        out.requests = requests->GetGPUVirtualAddress();
+        out.request_count = 1;
+        out.masks = pool->GetGPUVirtualAddress();
+        ff7rt::survey::Record(l, game, out);
+      });
+      requests->Release();
+      ff7rt::survey::SurveyRecord record;
+      check(ff7rt::survey::Parse(gpu.Read(survey, ff7rt::survey::kRecordBytes).data(), 1, &record) &&
+                record.kind == PassKind::kMasked,
+            "no masked prepass record");
+      return record;
+    };
+
+    // Round 1.
+    const ff7rt::survey::SurveyRecord first = round(fingerprint, 1, kLists, 0);
+    check(first.elements[wanted].referenced && first.elements[wanted].fingerprint == fingerprint,
+          "element not found with its fingerprint");
+    check(first.request_element[0] == wanted && first.request_status[0] == 1,
+          "round 1: the request was not found here");
+    const std::vector<uint8_t> bytes = gpu.Read(arena, kArenaBytes);
+    const auto word = [&](uint32_t at) {
+      uint32_t v;
+      memcpy(&v, bytes.data() + at, 4);
+      return v;
+    };
+    const uint32_t count = std::min(word(kLists), ff7rt::survey::kMaskClaims);
+    std::set<std::pair<uint32_t, uint32_t>> got_claims;
+    const std::vector<uint8_t> pool_bytes = gpu.Read(pool, size_t{kPoolSlots} * ff7rt::survey::kMaskSlotBytes);
+    uint32_t masked = 0, opaque = 0, transparent = 0;
+    uint64_t texels = 0, differ = 0, differ_far = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+      const uint32_t element = word(kLists + 16 + 8 * i), material = word(kLists + 20 + 8 * i);
+      const uint32_t record = word(kLists + 16 + 8 * ff7rt::survey::kMaskClaims + 4 * i);
+      got_claims.insert({element, material});
+      check(word(kTable + 4 * material) == record,
+            "material " + std::to_string(material) + ": the table's record differs");
+      const uint32_t slot = slot_of.count(material) ? slot_of.at(material) : ~0u;
+      const auto mk = masks.find(slot);
+      if (mk == masks.end()) continue;
+      const std::vector<uint32_t> want =
+          ff7rt::test::ReadArray<uint32_t>(root / ("mask_" + std::to_string(slot) + ".bin"));
+      const std::vector<uint32_t> close_to =
+          ff7rt::test::ReadArray<uint32_t>(root / ("near_" + std::to_string(slot) + ".bin"));
+      const uint32_t n = mk->second.width * mk->second.height;
+      bool all = true, any = false;
+      const uint8_t* bits = pool_bytes.data() + size_t{i} * ff7rt::survey::kMaskSlotBytes;  // first slot 0
+      if (dump != nullptr)
+        std::ofstream(std::filesystem::path(dump) / ("got_" + std::to_string(slot) + ".bin"), std::ios::binary)
+            .write(reinterpret_cast<const char*>(bits), (size_t{mk->second.width} * mk->second.height + 7) / 8);
+      for (uint32_t t = 0; t < n && t / 32 < want.size(); ++t) {
+        uint32_t w;
+        memcpy(&w, bits + (t / 32) * 4, 4);
+        const bool g = (w >> (t % 32) & 1) != 0, e = (want[t / 32] >> (t % 32) & 1) != 0;
+        const bool close = t / 32 < close_to.size() && (close_to[t / 32] >> (t % 32) & 1) != 0;
+        all = all && g;
+        any = any || g;
+        ++texels;
+        differ += g != e;
+        differ_far += g != e && !close;
+      }
+      const uint32_t expect =
+          all    ? ff7rt::survey::kMaskOpaque
+          : !any ? ff7rt::survey::kMaskTransparent
+                 : ff7rt::survey::kMaskMasked | (mk->second.height - 1) << 21 | (mk->second.width - 1) << 12 | i;
+      check(record == expect, "material " + std::to_string(material) + ": record " + std::to_string(record) + ", not " +
+                                  std::to_string(expect));
+      masked += (record & 0xC0000000u) == ff7rt::survey::kMaskMasked;
+      opaque += record == ff7rt::survey::kMaskOpaque;
+      transparent += record == ff7rt::survey::kMaskTransparent;
+    }
+    check(got_claims == want_claims, "round 1 claimed " + std::to_string(got_claims.size()) + " materials, not the " +
+                                         std::to_string(want_claims.size()) + " the batch draws");
+    check(differ_far == 0, std::to_string(differ_far) + " mask texels differ away from the threshold");
+    check(differ * 200 <= texels, std::to_string(differ) + " of " + std::to_string(texels) + " mask texels differ");
+    std::printf(
+        "round 1: %u claims (the batch draws %zu materials), %u masked, %u opaque, %u transparent; %llu of %llu "
+        "texels differ from the Python decode, all within six steps of 0.5\n",
+        count, want_claims.size(), masked, opaque, transparent, static_cast<unsigned long long>(differ),
+        static_cast<unsigned long long>(texels));
+
+    // Round 2: nothing left; a group the dispatch does not reference: not found.
+    constexpr uint32_t kList2 = kLists + ff7rt::survey::kMaskListBytes + 256,
+                       kList3 = kList2 + ff7rt::survey::kMaskListBytes + 256;
+    const ff7rt::survey::SurveyRecord second = round(fingerprint, 2, kList2, ff7rt::survey::kMaskClaims);
+    const uint32_t count2 = gpu.ReadArray<uint32_t>(arena, kList2 / 4 + 1)[kList2 / 4];
+    check(second.request_status[0] == 1 && count2 == 0, "round 2 claimed " + std::to_string(count2));
+    const ff7rt::survey::SurveyRecord third = round(fingerprint ^ 1, 3, kList3, ff7rt::survey::kMaskClaims);
+    const uint32_t count3 = gpu.ReadArray<uint32_t>(arena, kList3 / 4 + 1)[kList3 / 4];
+    check(third.request_status[0] == 0 && third.request_element[0] == ~0u && count3 == 0,
+          "a group not referenced: status " + std::to_string(third.request_status[0]) + ", " + std::to_string(count3) +
+              " claims");
+    std::printf("round 2: %u claims; a group not referenced: status %u, %u claims\n", count2, third.request_status[0],
+                count3);
+
+    // Capture small levels first, refine them and stream out again. A sharper mask uses
+    // another slot so a mesh record that still holds the smaller pitch keeps reading its own bits.
+    arena->Release();
+    arena = gpu.Uav(kArenaBytes);
+    const auto coarse = set_levels(64);
+    round(fingerprint, 4, kLists, 0);
+    const auto before = gpu.ReadArray<uint32_t>(arena, kArenaBytes / 4);
+    const auto before_masks = gpu.Read(pool, size_t{ff7rt::survey::kMaskClaims} * ff7rt::survey::kMaskSlotBytes);
+    set_levels(~0u);
+    round(fingerprint, 5, kList2, ff7rt::survey::kMaskClaims);
+    const auto after = gpu.ReadArray<uint32_t>(arena, kArenaBytes / 4);
+    const auto after_masks = gpu.Read(pool, size_t{kPoolSlots} * ff7rt::survey::kMaskSlotBytes);
+    check(std::equal(before_masks.begin(), before_masks.end(), after_masks.begin()), "overwrote an earlier mip");
+    std::set<uint32_t> sharper;
+    uint32_t replaced = 0;
+    for (const auto& [material, slot] : slot_of) {
+      if (!coarse.count(slot)) continue;
+      const Mask& m = masks.at(slot);
+      const uint32_t index = kTable / 4 + material, stamp = index + ff7rt::survey::kMaskMaterials;
+      const uint32_t target = m.width | (m.height << 16);
+      check(before[stamp] == coarse.at(slot) && after[stamp] == target, "incorrect saved mask dimensions");
+      if (coarse.at(slot) == target) {
+        check(before[index] == after[index], "unchanged mask was copied again");
+        continue;
+      }
+      sharper.insert(material);
+      const uint32_t full = word(index * 4), updated = after[index];
+      if ((full >> 30) == 3) {
+        const uint32_t dst = updated & 4095u;
+        check(dst >= ff7rt::survey::kMaskClaims && dst < kPoolSlots && (full >> 12) == (updated >> 12),
+              "refined mask does not point at the new level");
+        const size_t used = size_t{(m.width * m.height + 31) / 32} * 4;
+        constexpr size_t stride = ff7rt::survey::kMaskSlotBytes;
+        if (dst < kPoolSlots)
+          check(!std::memcmp(pool_bytes.data() + (full & 4095u) * stride, after_masks.data() + dst * stride, used),
+                "refinement differs from a direct full-resolution copy");
+      } else {
+        check(full == updated, "constant mask differs after refinement");
+      }
+    }
+    const uint32_t refined = after[kList2 / 4];
+    check(refined == sharper.size(), "incorrect number of mask upgrades");
+    for (uint32_t i = 0; i < std::min(refined, ff7rt::survey::kMaskClaims); ++i) {
+      const uint32_t m = after[kList2 / 4 + 5 + i * 2];
+      const uint32_t old = after[kList2 / 4 + 4 + 3 * ff7rt::survey::kMaskClaims + i];
+      check(sharper.erase(m) == 1 && old == before[kTable / 4 + m], "incorrect old mask in the retirement list");
+      replaced += (old >> 30) == 3;
+    }
+    check(sharper.empty(), "a sharper mask was missed");
+    set_levels(64);
+    round(fingerprint, 6, kList3, 0);
+    check(gpu.ReadArray<uint32_t>(arena, kList3 / 4 + 1)[kList3 / 4] == 0, "accepted coarser masks");
+    set_levels(~0u);
+    std::printf("streamed masks: %u refined, %u previous slots, no downgrades\n", refined, replaced);
+
+    // No 64 consecutive free slots. Accept one claim at the last free
+    // slot. Overflow must leave all other materials available for retry.
+    arena->Release();
+    arena = gpu.Uav(kArenaBytes);
+    const size_t preceding = size_t{kPoolSlots - 1} * ff7rt::survey::kMaskSlotBytes;
+    const auto protected_slots = gpu.Read(pool, preceding);
+    for (uint32_t invalid : {0u, 2u, ff7rt::survey::kMaskClaims + 1}) {
+      const uint32_t first_slot = invalid > 2 ? 0 : kPoolSlots - 1;
+      const auto rejected = round(fingerprint, 7, kLists, first_slot, invalid);
+      check(!rejected.request_status[0], "accepted an invalid capacity or a claim beyond the pool");
+    }
+    const auto single = round(fingerprint, 8, kLists, kPoolSlots - 1, 1);
+    const auto limited = gpu.ReadArray<uint32_t>(arena, kArenaBytes / 4);
+    check(single.request_status[0] == 1 && limited[kLists / 4 + 1] == 1, "did not use a one-slot gap");
+    check(gpu.Read(pool, preceding) == protected_slots, "a short round touched earlier slots");
+    const auto pending = [&](const std::vector<uint32_t>& words) {
+      size_t missing = 0;
+      for (const auto& [material, slot] : slot_of) {
+        const uint32_t record = words[kTable / 4 + material];
+        check(record != ff7rt::survey::kMaskClaimed, "material left claimed by an overflowing round");
+        if (!record) ++missing;
+      }
+      return missing;
+    };
+    check(pending(limited) + 1 == slot_of.size(), "wrong number of claims in a short round");
+    round(fingerprint, 9, kList2, 0);
+    const auto completed = gpu.ReadArray<uint32_t>(arena, kArenaBytes / 4);
+    check(pending(completed) == 0 && completed[kList2 / 4] + 1 == slot_of.size(),
+          "overflowed materials were lost or recaptured");
+    survey->Release();
+    arena->Release();
+    pool->Release();
   }
-  check(got_claims == want_claims, "round 1 claimed " + std::to_string(got_claims.size()) + " materials, not the " +
-                                       std::to_string(want_claims.size()) + " the batch draws");
-  check(differ_far == 0, std::to_string(differ_far) + " mask texels differ away from the threshold");
-  check(differ * 200 <= texels, std::to_string(differ) + " of " + std::to_string(texels) + " mask texels differ");
-  std::printf(
-      "round 1: %u claims (the batch draws %zu materials), %u masked, %u opaque, %u transparent; %llu of %llu "
-      "texels differ from the Python decode, all within six steps of 0.5\n",
-      count, want_claims.size(), masked, opaque, transparent, static_cast<unsigned long long>(differ),
-      static_cast<unsigned long long>(texels));
-
-  // Round 2: nothing left; a group the dispatch does not reference: not found.
-  constexpr uint32_t kList2 = kLists + ff7rt::survey::kMaskListBytes + 256,
-                     kList3 = kList2 + ff7rt::survey::kMaskListBytes + 256;
-  const ff7rt::survey::SurveyRecord second = round(fingerprint, 2, kList2, ff7rt::survey::kMaskClaims);
-  const uint32_t count2 = gpu.ReadArray<uint32_t>(arena, kList2 / 4 + 1)[kList2 / 4];
-  check(second.request_status[0] == 1 && count2 == 0, "round 2 claimed " + std::to_string(count2));
-  const ff7rt::survey::SurveyRecord third = round(fingerprint ^ 1, 3, kList3, ff7rt::survey::kMaskClaims);
-  const uint32_t count3 = gpu.ReadArray<uint32_t>(arena, kList3 / 4 + 1)[kList3 / 4];
-  check(third.request_status[0] == 0 && third.request_element[0] == ~0u && count3 == 0,
-        "a group not referenced: status " + std::to_string(third.request_status[0]) + ", " + std::to_string(count3) +
-            " claims");
-  std::printf("round 2: %u claims; a group not referenced: status %u, %u claims\n", count2, third.request_status[0],
-              count3);
-
   for (auto& [path, b] : buffers) b->Release();
   for (ID3D12Resource* r : keep) r->Release();
-  survey->Release();
-  arena->Release();
-  pool->Release();
   heap->Release();
   ff7rt::survey::Shutdown();
   const UINT64 errors = gpu.DebugErrors();

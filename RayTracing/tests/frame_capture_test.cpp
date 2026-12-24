@@ -214,7 +214,7 @@ int main(int argc, char** argv) {
 
   // 2b. A film: every third present, every second pixel of every second row (137 x 53 -> 68 x 26), with its times.
   {
-    constexpr uint32_t kW = 137, kH = 53, kBpp = 4, kScale = 2, kEvery = 3;
+    constexpr uint32_t kW = 137, kH = 53, kBpp = 4, kScale = 2;
     ID3D12Resource* tex = MakeTexture2D(gpu.device, kW, kH, DXGI_FORMAT_R10G10B10A2_UNORM);
     check(tex != nullptr, "create the film's texture");
     ff7rt::frame_capture::Callbacks cb;

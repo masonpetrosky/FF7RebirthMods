@@ -121,17 +121,22 @@ int main(int argc, char** argv) {
     std::printf(
         "usage: gi_test <survey reference> <depth folder> <View cbuffer> <draws reference> <G-buffer A raw> "
         "<G-buffer B raw> <composite manifest> <SampleGI manifest> <sun's DeferredLightUniforms> "
-        "<dxc folder> [--gbv] [--images <prefix>]\n");
+        "<dxc folder> [--gbv] [--images <prefix>] [--more <survey>]...\n");
     return 2;
   }
   bool gbv = false;
   std::string images;
+  ff7rt::test::GiScene scene;
   for (int i = 11; i < argc; ++i) {
+    if (std::string(argv[i]) == "--more" && i + 1 < argc) {
+      scene.more_surveys.emplace_back(argv[++i]);
+      continue;
+    }
     if (std::string(argv[i]) == "--gbv") gbv = true;
     if (std::string(argv[i]) == "--images" && i + 1 < argc) images = argv[++i];
   }
   // The scene, the game's dispatches, the sun, our heap and the tests' form's inputs (tests/gi_scene.hpp).
-  ff7rt::test::GiScene scene;
+
   if (const int setup = scene.Open(argv + 1, gbv); setup != 0) return setup;
   ff7rt::test::Gpu& gpu = scene.kalm.gpu;
   ff7rt::test::Checks& check = scene.kalm.check;

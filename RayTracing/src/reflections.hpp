@@ -65,6 +65,10 @@ struct Settings {
   // so that a film holds both forms in every frame (tools/film.py --squares); plus 4: the mean kept does not step
   // with the light's level (reflections.hlsl, HeldMean); plus 8: its share of a frame is not raised where its light
   // trends (HeldShare).
+  // Guided RT uses each tier's hit count for independent glossy samples of the same transport.
+  bool guided = false;
+  bool compact = true;
+  bool shared_depth = false;  // PixelLight wrote signed device depth into this view's hit-distance words
   bool held = false;
   uint32_t held_test = 0;
   // Learned per-section emissive fixtures (string-light bulbs, wall lanterns, neon strips) in reflections; emissive_k

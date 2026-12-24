@@ -35,6 +35,7 @@
 #include "gi.hpp"
 #include "glow.hpp"
 #include "lamps.hpp"
+#include "lighting_profile.hpp"
 #include "probes.hpp"
 #include "reflections.hpp"
 #include "screen_pass.hpp"
@@ -70,13 +71,16 @@ inline std::mutex g_screen_mutex;  // the pass's pipelines and render target vie
 
 inline std::atomic<bool> g_screen_ready{false};
 
-// Stage 2: our sun shadows (SunShadows in the ini: on at the start), switched by SunShadowsKey.
-inline std::atomic<bool> g_sun_enabled{true};
+// UI edits are queued until a present. Only the present thread publishes choices to the renderer.
+static_assert(std::atomic<lighting::Profile>::is_always_lock_free);
+inline std::atomic<lighting::Profile> g_requested{}, g_active{};
+inline lighting::Profile Profile() {
+  return g_active.load(std::memory_order_relaxed);
+}
 
 // Local-light shadows: Tier 1 replaces shadow-mapped local lights via LightAttenuationTexture (LocalShadows=1,
 // LocalShadowsKey); Tier 2 optionally shadows large nearby unshadowed room lamps via scratch RT + additive composite
 // (LocalShadowsUnshadowed=0 by default).
-inline std::atomic<bool> g_local_enabled{true};
 inline int g_local_key = 0;
 // Build 43 (session 77): the faces cast our shadows (FaceShadows in the ini, 0 at the start; FaceShadowsKey, tests:
 // 225, an OEM key of no US keyboard, in the test sessions' ini). The game leaves the faces, eyes and lashes (and some
@@ -96,18 +100,20 @@ inline float g_local_unshadowed_max_screens = 8.0f;
 inline std::mutex g_local_pick_mutex;
 inline ff7rt::lamps::NearestPick g_local_pick;
 
-// Master switch for all our ray-traced lighting (sun/local shadows, AO, GI, reflections, water, PathTraced direct).
-// When off, every lighting pass reverts cleanly to the game's original rendering and the per-frame scene stops running.
-// Set once at load. The normal build keeps the game's direct and indirect lighting and reflections.
-inline bool g_experimental_lighting = false;
+// These are development-only switches for the offline/diagnostic runs.
+inline bool g_diagnostics = false;
+// Capture-only controls. Low six bits go to bake_guidance.hlsli. 64 uses
+// the earlier RT character integrator, 128 keeps native direct lighting,
+// 256 isolates sun bounce. 512 through 4096 select reference paths for profiling.
+// 8192 through 32768 compare visible water reflection hits. See docs/settings.md.
+inline std::atomic<uint32_t> g_bake_test{0};
 inline const char* LightingName() {
-  return g_experimental_lighting ? "Ray tracing" : "Ray-traced shadows and AO";
+  return Profile().Path() ? "Path tracing" : "Ray tracing";
 }
-inline std::atomic<bool> g_lighting_enabled{true};
 inline int g_toggle_key = VK_F2;
 
 // The keys that switch individual passes (virtual-key codes, from the ini).
-inline int g_sun_key = VK_DELETE, g_ao_key = VK_INSERT, g_gi_key = 0;
+inline int g_sun_key = 0, g_ao_key = 0, g_gi_key = 0;
 
 // ShowState: the compact top-left status label (addon_overlay.cpp). ShowDebugState: full per-pass debug rows.
 inline std::atomic<bool> g_show_state{false};
@@ -127,23 +133,17 @@ inline float g_normal_bias = 2.0f, g_normal_scale = 0.002f, g_light_bias = 1.0f,
 
 // Stage 3: our ray-traced AO (RtAo in the ini: on at the start), switched by RtAoKey; its rays a pixel, radius, biases
 // and map (screen_pass.hpp, Inputs).
-inline std::atomic<bool> g_ao_enabled{true};
-
 inline uint32_t g_ao_rays = 2;
 
 // Limit the default to contact occlusion. The 5 m test radius also shaded whole rooms in Kalm.
 // These are independent, live controls. Render workers and the settings overlay run on different threads.
-inline constexpr float kDefaultAoRadius = 150.0f;
+using ff7rt::screen::kDefaultAoRadius;
 inline constexpr float kDefaultAoStrength = 0.80f;
 inline std::atomic<float> g_ao_radius{kDefaultAoRadius}, g_ao_strength{kDefaultAoStrength};
-inline float g_ao_normal_bias = 2.0f, g_ao_normal_scale = 0.002f, g_ao_power = 1.0f;
+inline float g_ao_normal_bias = ff7rt::screen::kDefaultAoBias, g_ao_normal_scale = ff7rt::screen::kDefaultAoScale,
+             g_ao_power = 1.0f;
 
-// Ambient lighting & sky calibration (gi.hpp + probes.hpp): Gi enables composite patching and our SampleGI passes;
-// GiOn (switched by GiKey) toggles between ours and the game's original ambient lighting.
-inline bool g_gi_enabled = true;
-
-inline std::atomic<bool> g_gi_on{true};
-
+// GI and reflections share the probes. Either can need them independently at any time.
 inline std::atomic<bool> g_gi_ready{false};
 
 // Stage 5: the composite's pipelines (patched into a clone, or refused: the last reason) and SampleGI's pipelines.
@@ -174,7 +174,13 @@ inline float g_fitted_sky[3] = {};  // the present thread's (and the device's en
 //   ultra:  2-hit indirect / 4 char rays
 enum AmbientQuality : uint32_t { kQualityLow = 0, kQualityMedium, kQualityHigh, kQualityUltra, kQualities };
 inline int g_quality_key = 0;
-inline std::atomic<uint32_t> g_ambient_quality{kQualityHigh};
+inline std::atomic<uint32_t> g_ambient_quality{kQualities};  // override for tests
+inline uint32_t ActiveQuality() {
+  const uint32_t override_quality = g_ambient_quality.load(std::memory_order_relaxed);
+  if (override_quality < kQualities) return override_quality;
+  const auto p = Profile();
+  return p.Path() && !p.Quality(lighting::kPathTracing) ? kQualityMedium : kQualityHigh;
+}
 
 inline const char* QualityName(uint32_t quality) {
   return quality == kQualityLow      ? "low"
@@ -188,7 +194,7 @@ inline const char* QualityName(uint32_t quality) {
 //   kPathIndirect: Stage 7 Software-SER 3-pass indirect (writes B + reflections buffer; composite uses kOurs)
 //   kHybridRr:     Stage 6 RR-form per-pixel indirect (RecordPixelLight -> B; composite uses kOurs)
 //   kProbesOnly:   DDGI probe cascades alone (Low quality or RrForm=0; composite uses kProbes with AO)
-enum class AmbientEngine : uint8_t { kOff = 0, kPathIndirect, kHybridRr, kProbesOnly };
+enum class AmbientEngine : uint8_t { kOff = 0, kPathIndirect, kHybridRr, kProbesOnly, kReflectionsOnly };
 
 inline const char* AmbientEngineName(AmbientEngine engine) {
   switch (engine) {
@@ -198,17 +204,14 @@ inline const char* AmbientEngineName(AmbientEngine engine) {
       return "RR per-pixel indirect";
     case AmbientEngine::kProbesOnly:
       return "DDGI probes";
+    case AmbientEngine::kReflectionsOnly:
+      return "reflection lighting only";
     default:
       return "off";
   }
 }
 
-// Stage 6's reflections (docs/plan.md, "Reflections, the game form"; reflections.hpp): Reflections in the ini (the
-// composite's clones patched for the specular path at all), ours now (switched by ReflectionsKey, 0: no key; F17 in the
-// test sessions' ini), made at the first SampleGI's dispatch for its view rect (failed: off for good, logged). They
-// need the probes (GiMode 3 or 4) and our ambient light on: their rays take the cascades for the light past their hits.
-inline bool g_reflections_enabled = true;
-inline std::atomic<bool> g_reflections_on{true};
+// The reflection rays use the cascades past their hits even if diffuse GI is left to the game.
 inline int g_reflections_key = 0;
 inline std::atomic<bool> g_reflections_ready{false}, g_reflections_failed{false};
 inline uint32_t g_reflections_size[2] = {};  // the view rect they were made for
@@ -216,6 +219,7 @@ inline uint32_t g_reflections_size[2] = {};  // the view rect they were made for
 // those skipped (the last reason), the composite clones made with the specular path and those it was refused for (the
 // last reason).
 inline std::atomic<uint32_t> g_known_ssr{0}, g_specular_clones{0}, g_specular_refused{0};
+inline std::atomic<uint64_t> g_joint_passes{0};
 inline std::atomic<uint64_t> g_ssr_draws{0}, g_reflection_rays{0}, g_reflection_resolves{0}, g_reflections_skipped{0};
 inline std::mutex g_reflections_mutex;
 inline std::string g_reflections_skip_why, g_specular_why;
@@ -291,20 +295,20 @@ inline std::atomic<uint64_t> g_skipped_ssr{0}, g_skipped_ao_draws{0}, g_skipped_
 // this present or one of the last four (with frame generation two presents a rendered frame): a pass of ours that stops
 // running gives the game's back within two rendered frames (switched off by its key, at once: each skip asks the key).
 inline std::atomic<uint64_t> g_presents{1}, g_sun_ran_at{0}, g_ao_ran_at{0}, g_reflections_ran_at{0},
-    g_direct_ran_at{0};
+    g_direct_ran_at{0}, g_gi_ran_at{0}, g_local_ran_at{0};
 // Stage 7 item 3 (docs/plan.md, "PathTraced"): the game's lit light draws (local lights + sun) skipped where our scene
 // fits and replaced by our direct_light pass (ReSTIR DI Form B + soft-disc sun -> OutTextureColor UAV at AtComposite).
-inline std::atomic<bool> g_path_traced{true};
 inline std::atomic<bool> g_path_indirect{true};  // Stage 7 item 4: unified 1-path indirect while PathTraced=1
 inline int g_path_traced_key = 0;
 inline std::atomic<bool> g_direct_ready{false}, g_direct_failed{false};
+inline std::atomic<lighting::DirectView> g_direct_view{};
 inline uint32_t g_direct_size[2] = {};
 inline std::atomic<uint64_t> g_direct_passes{0}, g_direct_skipped{0}, g_skipped_local_lights{0},
     g_skipped_local_projections{0}, g_skipped_sun_lights{0};
 inline std::mutex g_direct_mutex;
 inline std::string g_direct_skip_why;
 // Our lighting is noise without Ray Reconstruction (docs/plan.md, stage 8, item 1): off until NPC Motion's runs and
-// while it does not (FollowRayReconstruction, addon.cpp), the player's switch (g_lighting_enabled) left as it is.
+// while it does not (FollowRayReconstruction, addon.cpp), the player's chosen lighting mode left as it is.
 // RequireRayReconstruction=0 in the ini (development: a capture tool where it cannot run) runs ours regardless.
 inline std::atomic<bool> g_rr_missing{true};
 // Ours started (StartOurs, addon.cpp: the capture, the passes' resources) and taken up at a present: at the device's
@@ -323,7 +327,7 @@ inline bool g_require_rr = true;
 inline std::mutex g_rr_missing_mutex;
 inline std::string g_rr_missing_why;  // for the overlay: why it does not run (empty: not known yet)
 inline bool LightingOn() {
-  return g_lighting_enabled.load(std::memory_order_relaxed) && !g_rr_missing.load(std::memory_order_relaxed) &&
+  return Profile().enabled && !g_rr_missing.load(std::memory_order_relaxed) &&
          g_ours_live.load(std::memory_order_acquire);
 }
 inline std::string RrMissingWhy() {
@@ -331,33 +335,37 @@ inline std::string RrMissingWhy() {
   return g_rr_missing_why;
 }
 inline bool SunOn() {
-  return LightingOn() && g_sun_enabled.load(std::memory_order_relaxed);
+  return LightingOn() && Profile().Uses(lighting::kSun);
 }
 inline bool LocalOn() {
-  return LightingOn() && g_local_enabled.load(std::memory_order_relaxed);
+  return LightingOn() && Profile().Uses(lighting::kLocal);
 }
 inline bool AoOn() {
-  return LightingOn() && g_ao_enabled.load(std::memory_order_relaxed);
+  return LightingOn() && Profile().Uses(lighting::kAo);
 }
 inline bool GiOn() {
-  return g_gi_enabled && LightingOn() && g_gi_on.load(std::memory_order_relaxed);
+  return LightingOn() && Profile().Uses(lighting::kGi);
 }
 inline bool ReflectionsOn() {
-  return g_reflections_enabled && LightingOn() && g_reflections_on.load(std::memory_order_relaxed);
+  return LightingOn() && Profile().Uses(lighting::kReflections);
+}
+inline bool NeedsProbes() {
+  return GiOn() || ReflectionsOn();
 }
 
 inline bool PathTracedActive() {
-  return g_path_traced.load(std::memory_order_relaxed) && g_gi_enabled && GiOn() &&
-         g_gi_ready.load(std::memory_order_relaxed) && g_probes_ready.load(std::memory_order_relaxed) &&
-         g_composite_clones.load(std::memory_order_relaxed) > 0 && g_manager_ready.load(std::memory_order_relaxed) &&
-         g_fit_ready.load(std::memory_order_relaxed) && !g_direct_failed.load(std::memory_order_relaxed);
+  return Profile().Path() && GiOn() && g_gi_ready.load(std::memory_order_relaxed) &&
+         g_probes_ready.load(std::memory_order_relaxed) && g_composite_clones.load(std::memory_order_relaxed) > 0 &&
+         g_manager_ready.load(std::memory_order_relaxed) && g_fit_ready.load(std::memory_order_relaxed) &&
+         !g_direct_failed.load(std::memory_order_relaxed) && !g_reflections_failed.load(std::memory_order_relaxed) &&
+         g_specular_clones.load(std::memory_order_relaxed) > 0;
 }
 inline bool OursRanLately(const std::atomic<uint64_t>& ran_at) {
   const uint64_t ran = ran_at.load(std::memory_order_relaxed);
   return ran != 0 && g_presents.load(std::memory_order_relaxed) - ran <= 4;
 }
 inline std::atomic<bool> g_rr_rough_one_hit{true};
-inline std::atomic<uint32_t> g_rr_ao_rays{1};
+inline std::atomic<uint32_t> g_rr_ao_rays{0};  // test override, zero follows the profile
 inline std::atomic<bool> g_emissive_reflections{true};
 inline std::atomic<uint32_t> g_emissive_k{0};  // 0: default roughness-aware cap (16); 255: unclamped
 inline std::atomic<uint64_t> g_emissive_passes{0};
@@ -495,23 +503,24 @@ inline bool RrForm(uint32_t effect) {
   return (g_rr_effects & effect) != 0 && g_rr_form.load(std::memory_order_relaxed);
 }
 inline uint32_t AoRayCount() {
-  return RrForm(kRrAo) ? g_rr_ao_rays.load(std::memory_order_relaxed) : g_ao_rays;
+  if (!RrForm(kRrAo)) return g_ao_rays;
+  if (const uint32_t rays = g_rr_ao_rays.load(std::memory_order_relaxed)) return rays;
+  return Profile().UsesQuality(lighting::kAo) ? 2u : 1u;
 }
 
 // Whether ours replace the game's reflections now (when our ambient light is on): not before a composite clone with the
 // specular path is made (no composite would take what the rays bring).
 inline bool ReflectionsWanted() {
-  return g_reflections_enabled && ReflectionsOn() && g_gi_enabled &&
-         !g_reflections_failed.load(std::memory_order_relaxed) && g_specular_clones.load(std::memory_order_relaxed) > 0;
+  return ReflectionsOn() && !g_reflections_failed.load(std::memory_order_relaxed) &&
+         g_specular_clones.load(std::memory_order_relaxed) > 0;
 }
 
 // Single source of truth for which ambient engine writes B at SampleGI and which composite clone consumes it.
 inline AmbientEngine ActiveAmbientEngine() {
-  if (!g_gi_enabled || !GiOn() || !g_gi_ready.load(std::memory_order_relaxed) ||
-      !g_probes_ready.load(std::memory_order_relaxed))
+  if (!NeedsProbes() || !g_gi_ready.load(std::memory_order_relaxed) || !g_probes_ready.load(std::memory_order_relaxed))
     return AmbientEngine::kOff;
-  if (!RrForm(kRrAmbient) || g_ambient_quality.load(std::memory_order_relaxed) < kQualityMedium)
-    return AmbientEngine::kProbesOnly;
+  if (!GiOn()) return ReflectionsWanted() ? AmbientEngine::kReflectionsOnly : AmbientEngine::kOff;
+  if (!RrForm(kRrAmbient) || ActiveQuality() < kQualityMedium) return AmbientEngine::kProbesOnly;
   if (PathTracedActive() && g_path_indirect.load(std::memory_order_relaxed) && ReflectionsWanted())
     return AmbientEngine::kPathIndirect;
   return AmbientEngine::kHybridRr;
@@ -652,6 +661,7 @@ struct PipelineInfo {
   uint32_t uv_sets = 0;  // verified half2 entries per vertex for this mesh shader
   ff7rt::PassKind pass = ff7rt::PassKind::kNone;
   Draw draw = Draw::none;
+  bool meshlet_prop = false;   // opaque LocalVF prepass
   bool shadow_depth = false;   // a shadow depth pass's vertex shader (binds ShadowDepthPass)
   bool shadow_masked = false;  // ... with a pixel shader that cuts it out by Material_Texture2D_5
   bool albedo = false;         // a base pass whose pixel shader binds the materials (stage 4: kAlbedo)
@@ -703,6 +713,7 @@ struct PipelineInfo {
   bool local_light = false;
   bool local_layout = false;
   ff7r::Binding light_uniforms{0xFF, 0};
+  ff7r::Binding lamp_pattern{0xFF, 0};
   // Ray-traced water reflections (TranslucentBasePass inline HZB SSR): G-buffer clone + reflect clone + cloned RS.
   bool water = false;
   uint64_t water_gbuf_pso = 0;
@@ -874,13 +885,15 @@ struct __declspec(uuid("3f8c2b6e-91d4-4a7e-b5c0-6e2d8a4f1c97")) CommandListData 
   // The SSR draw's descriptors of the scene depth, G-buffers A and B and the motion vectors (0: not found).
   D3D12_GPU_DESCRIPTOR_HANDLE ssr_depth{}, ssr_gbuffer_a{}, ssr_gbuffer_b{}, ssr_velocity{};
   bool reflections_pending = false;
-  bool reflections_skip_rays = false;  // Stage 7 item 4: PathIndirect already wrote reflections::Buffer() at SampleGI
+  bool reflections_skip_rays = false;  // The joint indirect pass already wrote reflections::Buffer() at SampleGI
   ff7rt::gi::LightInputs reflections_in;
   ff7rt::reflections::Settings reflections_settings;
   // Stage 7 item 3 (PathTraced): whether we skipped light draws under ReplaceWhereFits, and pending direct_light pass
   // inputs for AtComposite (reads G-buffer/AO/ThinFilm/OutTextureColor directly from Composite's own bound heap).
   bool direct_skipped_lights = false;
   bool direct_pending = false;
+  bool direct_sized = false;
+  bool material_pending = false;  // learn surface colours even with sun and AO disabled
   bool direct_has_sun = false;
   float direct_sun_rows[28] = {};
   ff7rt::gi::LightInputs direct_in;
@@ -986,6 +999,8 @@ inline bool IsSampleGiPipeline(uint64_t handle) {
 // them (the ini's ProbesLamps).
 inline std::atomic<uint32_t> g_known_local_lights{0}, g_local_light_layouts_unknown{0};
 inline std::atomic<uint64_t> g_lamp_draws{0}, g_lamp_reads_failed{0};
+inline std::atomic<uint64_t> g_patterns_saved{0}, g_patterns_failed{0};
+inline ff7rt::lamps::PatternSlots g_lamp_patterns;  // under g_screen_mutex
 inline std::mutex g_lamps_mutex;
 inline ff7rt::lamps::KeptList g_kept_lamps;
 struct LampWindow {
@@ -1047,6 +1062,7 @@ inline std::atomic<uint64_t> g_water_draws{0}, g_water_passes{0}, g_water_skippe
 inline std::mutex g_water_mutex;
 inline std::string g_water_why, g_water_skip_why;
 inline ff7rt::gi::LightInputs g_water_last_in;
+inline uint64_t g_water_present = 0;
 
 // DLSS Ray Reconstruction's subsurface guide (sss_guide.hpp), made right after the game's subsurface recombine draw
 // while NPC Motion's Ray Reconstruction asks for it (FF7RT_SubsurfaceGuide, addon.cpp: g_sss_asked_at is the count

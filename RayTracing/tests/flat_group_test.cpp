@@ -1,9 +1,10 @@
 // Offline test of an environment group whose prefabs have no LOD hierarchy (session 31, docs/recon.md): the cruise
-// ship's group 2d3f5df62f1691b8 from capture 7739 (culling 1985, meshlet 2016, base pass 16382; made a fake game with no
-// LOD pass by tools/export_survey_reference.py). Its prefabs' PrimitiveInfo +12 has bit 1 clear, so the game's culling
-// pass sends each mesh's whole run of meshlets straight to the meshlet pass and no LOD pass ever sees the group; in
-// session 31 it waited for a LOD pass copy for minutes and never reached our scene.
-// flat_group_test <survey reference> <depth folder> <View cbuffer> [--gbv]
+// ship's group 2d3f5df62f1691b8 from capture 7739 (culling 1985, meshlet 2016, base pass 16382; made a fake game with
+// no LOD pass by tools/export_survey_reference.py). Its prefabs' PrimitiveInfo +12 has bit 1 clear, so the game's
+// culling pass sends each mesh's whole run of meshlets straight to the meshlet pass and no LOD pass ever sees the
+// group; in session 31 it waited for a LOD pass copy for minutes and never reached our scene. flat_group_test <survey
+// reference> <depth folder> <View cbuffer> [--gbv] [--visible]
+//   --visible accepts a culling pass with hidden groups too. Exactly one must reach the base pass.
 //   The group is built (a complete generation in use within 300 frames) from the culling and meshlet passes' copies
 //   alone: every copy bit for bit, every mesh cut flat (MeshInfo +4 the first meshlet, +8 the count) and decoded as the
 //   CPU decodes the base pass's arrays (tests/group_reference.hpp), each prefab with triangles has its BLAS, and no
@@ -11,6 +12,7 @@
 // Exit code 0 when all of it holds and the debug layer reports no errors.
 // SPDX-License-Identifier: MIT
 
+#include <algorithm>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -23,12 +25,14 @@
 int main(int argc, char** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps the lines before it
   if (argc < 4) {
-    std::printf("usage: flat_group_test <survey reference> <depth folder> <View cbuffer> [--gbv]\n");
+    std::printf("usage: flat_group_test <survey reference> <depth folder> <View cbuffer> [--gbv] [--visible]\n");
     return 2;
   }
-  bool gbv = false;
-  for (int i = 4; i < argc; ++i)
+  bool gbv = false, visible = false;
+  for (int i = 4; i < argc; ++i) {
     if (std::string(argv[i]) == "--gbv") gbv = true;
+    if (std::string(argv[i]) == "--visible") visible = true;
+  }
   ff7rt::test::Gpu gpu;
   if (!gpu.Init(gbv)) return 2;
   std::string error;
@@ -53,17 +57,31 @@ int main(int argc, char** argv) {
   }
   const auto& culled = game.expected[static_cast<int>(ff7rt::PassKind::kCulling)].elements;
   check(!game.has[static_cast<int>(ff7rt::PassKind::kLod)], "the fake game has a LOD pass");
-  check(culled.size() == 1, "the chain culls " + std::to_string(culled.size()) + " groups, not 1");
-  if (culled.empty()) return 1;
-  const uint32_t element = culled.begin()->first;
-  const uint64_t fp = culled.begin()->second.fingerprint;
+  const auto& base = game.expected[static_cast<int>(ff7rt::PassKind::kBase)].elements;
+  // A single draw can batch groups from several other chains. Match by
+  // fingerprint since the same group changes descriptor index at the draw.
+  uint32_t count = 0, element = 0;
+  uint64_t fp = 0;
+  for (const auto& [index, group] : culled) {
+    if (visible && std::none_of(base.begin(), base.end(),
+                                [&](const auto& it) { return it.second.fingerprint == group.fingerprint; }))
+      continue;
+    element = index;
+    fp = group.fingerprint;
+    ++count;
+  }
+  if (count != 1) {
+    std::printf("expected one %sgroup, got %u\n", visible ? "visible " : "", count);
+    return 1;
+  }
   const ff7rt::test::GroupData d = ff7rt::test::LoadGroup(game, element, fp);
   uint32_t flat = 0;
   for (const uint8_t f : d.flat) flat += f;
-  std::printf("group %016llx: %zu prefabs (with the LOD hierarchy: %s), %u meshes (%u flat); the base pass's element "
-              "%u\n",
-              static_cast<unsigned long long>(fp), d.prefabs.size(), d.lod_prefabs ? "some" : "none", d.meshes(), flat,
-              d.elements[static_cast<int>(ff7rt::PassKind::kBase)]);
+  std::printf(
+      "group %016llx: %zu prefabs (with the LOD hierarchy: %s), %u meshes (%u flat); the base pass's element "
+      "%u\n",
+      static_cast<unsigned long long>(fp), d.prefabs.size(), d.lod_prefabs ? "some" : "none", d.meshes(), flat,
+      d.elements[static_cast<int>(ff7rt::PassKind::kBase)]);
   check(!d.lod_prefabs && flat == d.meshes() && flat != 0, "the group's meshes are not all flat");
 
   // Built from the culling and meshlet passes alone.

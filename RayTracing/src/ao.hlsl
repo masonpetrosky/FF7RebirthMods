@@ -103,6 +103,17 @@ float RadiusAt(float3 surface) {
   return probe_spacing_factor * (taken > 0 ? spacing / taken : spacings[2]);
 }
 
+// AO and diffuse GI are multiplied later. Keep their streams independent:
+// reusing a direction correlates the two estimates at contact edges.
+// For a pair, take opposite azimuths and complementary squared radii.
+// Each ray still has a cosine distribution by itself.
+float3 VisibilityRay(SurfaceRays s, uint2 pixel, uint frame, uint i, uint rays) {
+  if (rays > 2u) return RayDirectionWhite(s, pixel, frame ^ 0x5EF831D9u, i);
+  const uint h = Hash((pixel.x | (pixel.y << 16)) ^ Hash(frame ^ 0x5EF831D9u));
+  const float2 u = float2(h >> 8, Hash(h) >> 8) * (1.0 / 16777216.0);
+  return RayDirectionOf(s, i == 0 ? u : float2(frac(u.x + 0.5), 1.0 - u.y));
+}
+
 // The AO at a pixel of the view rect (1: unoccluded or the sky).
 float AmbientOcclusion(uint2 pixel) {
   const float device_z = Depth.Load(int3(pixel, 0));
@@ -116,7 +127,7 @@ float AmbientOcclusion(uint2 pixel) {
   for (uint i = 0; i < rays; ++i) {
     RayDesc ray;
     ray.Origin = s.origin;
-    ray.Direction = white ? RayDirectionWhite(s, pixel, frame, i) : RayDirection(s, first + i);
+    ray.Direction = white ? VisibilityRay(s, pixel, frame, i, rays) : RayDirection(s, first + i);
     ray.TMin = s.bias;
     ray.TMax = r;
     RayQuery<RAY_FLAG_NONE> query;  // the nearest hit: its distance weighs the occlusion

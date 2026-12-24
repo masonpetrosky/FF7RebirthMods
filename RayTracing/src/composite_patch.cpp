@@ -222,9 +222,9 @@ bool ReplaceOperand(std::string& line, const std::string& operand, const std::st
 }
 
 // Stage 6's specular path (composite_patch.hpp): the edits, as lines inserted before lines, and operands replaced.
-// Preserves baked material cavity AO (`material_ao`, GBufferC.a — e.g. fine filigree engravings on Cloud's sword and
-// metallic armor creases) via max(game_specular_occlusion, material_ao), avoiding SSAO double-occlusion while keeping
-// Lagarde's exact specular occlusion of material_ao when SSAO == 1 (PathTraced mode).
+// An actual ray already tested visibility. Its light keeps material cavities and skips a second
+// screen-space shadow. The game's room capture and AmbiguousLightA still need their full occlusion.
+// Applying the ray's rule to all three erases contact shadows even with a tiny share of ray light.
 bool PatchSpecular(const Ir& ir, const std::string& material_ao, std::vector<std::string>& lines,
                    std::map<size_t, std::vector<std::string>>& before, std::string* why) {
   std::string ssr[4], scaled[3], r[3], captures[3];
@@ -235,7 +235,7 @@ bool PatchSpecular(const Ir& ir, const std::string& material_ao, std::vector<std
     const std::string n = std::to_string(c);
     if (!Scaled(ir, ssr[c], &scaled[c], why)) return false;
     // The log-space blend: exp2(log2(max(1e-9, D)) + (log2(max(1e-9, SSR)) - log2(max(1e-9, D))) x SSR's alpha).
-    const std::string high = OnlyUseWith(ir, scaled[c], "@dx.op.binary.f32(i32 35, ");  // FMax
+    const std::string high = OnlyUseWith(ir, scaled[c], "@dx.op.binary.f32(i32 35, ");               // FMax
     const std::string log = high.empty() ? "" : OnlyUseWith(ir, high, "@dx.op.unary.f32(i32 23, ");  // Log
     if (log.empty()) return Fail(why, "SSR's channel " + n + " is not taken to log2 once");
     const std::vector<Use> sub = BinaryUses(ir, log, "fsub", 0);
@@ -270,24 +270,31 @@ bool PatchSpecular(const Ir& ir, const std::string& material_ao, std::vector<std
     sum_line[c] = sum[0].line;
     occluded_line[c] = occluded[0].line;
   }
-  // Ours where SSR's alpha is our marker: our colour plus (alpha - 2) x the captures' D (defined before every channel's
-  // sum: the first sum line).
+  // Keep the game's occluded sum. On a marked pixel, its reflection input is just the
+  // capture times the share carried by alpha. Add the ray after the occlusion product.
   const size_t first_sum = std::min({sum_line[0], sum_line[1], sum_line[2]});
   before[first_sum].push_back("  %ff7rt.ssr = fcmp fast ogt float " + ssr[3] + ", 1.500000e+00");
   before[first_sum].push_back("  %ff7rt.sky = fadd fast float " + ssr[3] + ", -2.000000e+00");
   for (int c = 0; c < 3; ++c) {
     const std::string n = std::to_string(c), mine = "%ff7rt.r." + n;
     before[sum_line[c]].push_back("  %ff7rt.d." + n + " = fmul fast float %ff7rt.sky, " + captures[c]);
-    before[sum_line[c]].push_back("  %ff7rt.ours." + n + " = fadd fast float " + scaled[c] + ", %ff7rt.d." + n);
-    before[sum_line[c]].push_back("  " + mine + " = select i1 %ff7rt.ssr, float %ff7rt.ours." + n + ", float " + r[c]);
+    before[sum_line[c]].push_back("  " + mine + " = select i1 %ff7rt.ssr, float %ff7rt.d." + n + ", float " + r[c]);
     if (!ReplaceOperand(lines[sum_line[c]], r[c], mine)) return Fail(why, "R's operand not found in its sum");
   }
-  before[occluded_line[0]].push_back("  %ff7rt.mat_so = call float @dx.op.binary.f32(i32 35, float " + occlusion +
-                                     ", float " + material_ao + ")");
-  before[occluded_line[0]].push_back("  %ff7rt.so = select i1 %ff7rt.ssr, float %ff7rt.mat_so, float " + occlusion);
-  for (int c = 0; c < 3; ++c)
-    if (!ReplaceOperand(lines[occluded_line[c]], occlusion, "%ff7rt.so"))
-      return Fail(why, "the occlusion's operand not found in its product");
+  const size_t first_product = std::min({occluded_line[0], occluded_line[1], occluded_line[2]});
+  before[first_product].push_back("  %ff7rt.mat_so = call float @dx.op.binary.f32(i32 35, float " + occlusion +
+                                  ", float " + material_ao + ")");
+  for (int c = 0; c < 3; ++c) {
+    const std::string n = std::to_string(c);
+    auto& line = lines[occluded_line[c]];
+    const std::string product = Defined(line);
+    if (product.empty()) return Fail(why, "the specular occlusion has no product");
+    auto& insert = before[occluded_line[c]];
+    insert.push_back("  %ff7rt.room." + n + line.substr(2 + product.size()));
+    insert.push_back("  %ff7rt.ray." + n + " = fmul fast float " + scaled[c] + ", %ff7rt.mat_so");
+    insert.push_back("  %ff7rt.both." + n + " = fadd fast float %ff7rt.room." + n + ", %ff7rt.ray." + n);
+    line = "  " + product + " = select i1 %ff7rt.ssr, float %ff7rt.both." + n + ", float %ff7rt.room." + n;
+  }
   return true;
 }
 
@@ -353,7 +360,9 @@ bool PatchText(std::string& text, Mode mode, std::string* why, bool reflections)
   std::vector<std::string> lines = ir.lines;
   std::map<size_t, std::vector<std::string>> before;  // lines inserted before a line
   if (mode == Mode::kOurs || mode == Mode::kProbes) {
-    before[diffuse_line[0]].push_back("  %ff7rt.ours = fcmp fast ogt float " + b[3] + ", 1.500000e+00");
+    // Marker 3 is a bake-guided sample. Keep the game's probe steering, ambient term and AO.
+    // Marker 2 is raw irradiance with traced visibility (or the debug probe output).
+    before[diffuse_line[0]].push_back("  %ff7rt.ours = fcmp fast oeq float " + b[3] + ", 2.000000e+00");
     for (int c = 0; c < 3; ++c) {
       const std::string n = std::to_string(c);
       const std::string irr = "%ff7rt.irr." + n, kept = "%ff7rt.kept." + n, diffuse = "%ff7rt.diffuse." + n;
@@ -382,10 +391,10 @@ bool PatchText(std::string& text, Mode mode, std::string* why, bool reflections)
       const std::vector<Use> sum = BinaryUses(ir, diffuse, "fadd", 0);
       if (sum.size() != 1) return Fail(why, "the diffuse of channel " + std::to_string(c) + " is not added once");
       std::string& line = lines[sum[0].line];
-      const std::string& value = mode == Mode::kDebugSum           ? summed[c]
+      const std::string& value = mode == Mode::kDebugSum          ? summed[c]
                                  : mode == Mode::kDebugMaterialAo ? material_ao
                                  : mode == Mode::kDebugProbeLight ? probe_light[c]
-                                                                   : product[c];
+                                                                  : product[c];
       line = "  " + sum[0].defined + " = fadd fast float " + value + ", 0.000000e+00";
     }
     // The output's last store: its value, not added to what the output held, and alpha 1.

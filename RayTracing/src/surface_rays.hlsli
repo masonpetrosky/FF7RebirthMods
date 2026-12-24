@@ -180,13 +180,7 @@ uint OwenScramble(uint x, uint seed) {
   return reversebits(x);
 }
 
-// The second coordinate of Sobol's (0, 2) sequence at index i (the first is the index's bits reversed).
-uint SobolSecond(uint i) {
-  uint r = 0;
-  [loop] for (uint v = 0x80000000u; i != 0; i >>= 1, v ^= v >> 1)
-    if ((i & 1u) != 0) r ^= v;
-  return r;
-}
+#include "sobol.hlsli"
 
 // The Morton index of a pixel: its x and y (13 bits each) interleaved.
 uint Morton(uint2 p) {

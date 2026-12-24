@@ -26,7 +26,7 @@ FIELDS = {
         r"Tier 2 passes (\d+), skipped (\d+)"
     ),
     "ao": re.compile(
-        r"AO ours \(1 rays a pixel, radius now 150 cm, strength 0\.80, power 1\.00\): "
+        r"AO ours \(1 rays a pixel, radius now 90 cm, strength 0\.80, power 1\.00\): "
         r"the game's resolves (\d+), first readers after them (\d+), our passes (\d+), skipped (\d+)"
     ),
     "skin": re.compile(
@@ -36,8 +36,12 @@ FIELDS = {
 }
 
 
-def check_block(lines: str, totals: Counter[str]) -> None:
+def check_block(lines: str, totals: Counter[str], *, path: bool = False, quality: bool = False) -> None:
     for name, pattern in FIELDS.items():
+        if path and name in ("sun", "local", "ao"):
+            continue
+        if quality and name == "ao":
+            pattern = re.compile(pattern.pattern.replace("1 rays", "2 rays"))
         matches = list(pattern.finditer(lines))
         if len(matches) != 1:
             raise ValueError(f"{name}: expected one set of counters, found {len(matches)}")
@@ -63,7 +67,97 @@ def check_inputs(text: str, totals: Counter[str]) -> None:
         totals.update(evaluations=count, packed=packed, wide=wide)
 
 
-def check_session(log: str, *, flight: bool = False) -> Counter[str]:
+def check_renderer(block: str, totals: Counter[str], frames: int, path: bool) -> None:
+    """Both modes use the probes and resolve. Only PT replaces direct light."""
+
+    def counts(pattern: str) -> tuple[int, ...]:
+        matches = re.findall(pattern, block)
+        if len(matches) != 1:
+            raise ValueError(f"expected one renderer report matching {pattern}, got {len(matches)}")
+        return tuple(map(int, matches[0]))
+
+    engine = r"PathIndirect \(Software-SER 3-pass\)" if path else "RR per-pixel indirect"
+    diffuse = counts(
+        rf"Ambient light ours \({engine}\): SampleGI's dispatches (\d+), "
+        r"our passes (\d+), skipped (\d+); the composite's clone bound (\d+) times"
+    )
+    if diffuse != (frames, frames, 0, frames):
+        raise ValueError(f"missing indirect light in {frames} frames: {diffuse}")
+    # A recorded dispatch can still leave every pixel to the game when no lighting
+    # level was fitted. This happens in a fully enclosed room with no open sky.
+    if re.search(r"Room bake [\d.e+ -]+ nits \(waiting for open sky\)", block):
+        totals["room_windows"] += 1
+    elif re.search(r"The sky [\d.e+ -]+ nits, updated [1-9]\d* times", block):
+        totals["sky_windows"] += 1
+    else:
+        raise ValueError("indirect lighting never calibrated against the room or sky")
+    if re.search(r"Health: .*?not finite [1-9]\d*", block):
+        raise ValueError("non-finite probe light")
+    totals["gi"] += diffuse[1]
+    spec = counts(
+        r"Reflections \(stage 6\) ours .*?SSR draws (\d+), our rays (\d+), "
+        r"ours into its SSR texture (\d+), skipped (\d+)"
+    )
+    if spec != (frames, 0 if path else frames, frames, 0):
+        raise ValueError(f"wrong reflection path for {frames} frames: {spec}")
+    totals["reflections"] += spec[2]
+    # Before the combined RT dispatch existed this line was absent. On current
+    # builds ensure we actually exercised the combined variant, including at cuts.
+    if "RT GI and reflections sampled together" in block:
+        combined = re.findall(r"RT GI and reflections sampled together (\d+) times", block)
+        if combined != [str(0 if path else frames)]:
+            raise ValueError(f"wrong number of joint RT dispatches in {frames} frames: {combined}")
+        totals["joint_rt"] += int(combined[0])
+    water = counts(r"Water reflections: draws (\d+), passes (\d+), skipped (\d+)")
+    if water[0] != water[1] or water[2]:
+        raise ValueError(f"missed water draw: {water}")
+    totals["water"] += water[1]
+    if path:
+        direct = counts(
+            r"PathTraced direct light \(stage 7\) on: our passes (\d+), skipped (\d+); "
+            r"game draws skipped: local lights (\d+), local projections (\d+), sun (\d+)"
+        )
+        if direct[:2] != (frames, 0) or direct[4] != frames:
+            raise ValueError(f"direct light pass or replacement missing in {frames} frames: {direct}")
+        totals.update(direct=direct[0], lamps=direct[2])
+        for label in ("Sun shadows", "Local shadows", "AO"):
+            if f"{label} the game's" not in block:
+                raise ValueError(f"{label} RT switch still enabled during path tracing")
+    elif "PathTraced direct light (stage 7) on:" in block:
+        raise ValueError("path-traced direct lighting enabled during RT")
+    # These counters are read back asynchronously. Report the fallback separately
+    # from recorded dispatches. A camera cut can legitimately invalidate the match.
+    good, missed = counts(r"judged to fit (\d+) times this window, not to (\d+)")
+    totals.update(fit=good, unfit=missed)
+
+
+def check_meshlets(block: str, totals: Counter[str]) -> None:
+    """Check optional opaque prop counters. Many shots contain no LocalVF prepass at all."""
+    for line in block.splitlines():
+        if "LocalVF cache this window:" in line:
+            counts = re.search(
+                r"(\d+) views, (\d+) placed, (\d+) copies, (\d+) misses, "
+                r"(\d+) built, (\d+) deferred, (\d+) invalid",
+                line,
+            )
+            if not counts or int(counts[7]):
+                raise ValueError(f"bad LocalVF geometry: {line}")
+            totals.update(meshlet_placed=int(counts[2]), meshlet_misses=int(counts[4]), meshlet_built=int(counts[5]))
+            continue
+        if "Opaque LocalVF meshlets this window:" not in line:
+            continue
+        found = re.search(
+            r"(\d+) sections, (\d+) list (?:builds|decodes), (\d+) skipped, "
+            r"(\d+) visible triangles, (\d+) (?:lists|views) over capacity",
+            line,
+        )
+        allocation = re.search(r"Skipped for mixed views (\d+), allocation (\d+)", line)
+        if not found or int(found[3]) or int(found[5]) or (allocation and any(map(int, allocation.groups()))):
+            raise ValueError(f"missing or incomplete LocalVF geometry: {line}")
+        totals.update(meshlet_sections=int(found[1]), meshlet_lists=int(found[2]), meshlet_triangles=int(found[4]))
+
+
+def check_session(log: str, *, flight: bool = False, mode: str = "default", quality: bool = False) -> Counter[str]:
     """Count eligible draws in complete lighting windows and accepted guides between RR samples."""
     if re.search(r"\|\s*ERROR\s*\|", log):
         raise ValueError("ReShade logged an error")
@@ -75,6 +169,8 @@ def check_session(log: str, *, flight: bool = False) -> Counter[str]:
         "this frame uses the game's DLSS",
         "evaluation failed",
         "Ray tracing: OFF",
+        "Ray Tracing: Lighting: ",
+        "Ray Tracing: GPU crash report",
     ):
         if warning in text:
             raise ValueError(f"interruption after the first guide: {warning}")
@@ -85,14 +181,21 @@ def check_session(log: str, *, flight: bool = False) -> Counter[str]:
         if not i:  # straddles scene start
             continue
         end = blocks[i + 1].start() if i + 1 < len(blocks) else len(text)
-        check_block(text[header.end() : end], totals)
+        block = text[header.end() : end]
+        check_meshlets(block, totals)
+        check_block(block, totals, path=mode == "pt", quality=quality)
+        if mode in ("rt", "pt"):
+            check_renderer(block, totals, int(header[1]), mode == "pt")
         totals.update(windows=1, frames=int(header[1]))
-    if not totals["frames"] or not totals["ao"]:
-        raise ValueError("no full lighting interval with AO")
-    if flight and (totals["sun"] != totals["frames"] or totals["ao"] != totals["frames"]):
+    if not totals["frames"] or (mode != "pt" and not totals["ao"]):
+        raise ValueError("no full lighting interval")
+    if flight and mode != "pt" and (totals["sun"] != totals["frames"] or totals["ao"] != totals["frames"]):
         raise ValueError("expected one sun pass and one AO resolve every flight frame")
-    if flight and not all(totals[name] for name in ("sun", "local", "skin", "packed", "wide")):
-        raise ValueError("incomplete flight coverage: need sun, local, skin and both RR formats")
+    light = ("direct", "lamps") if mode == "pt" else ("sun", "local")
+    if flight and not all(totals[name] for name in (*light, "skin", "packed", "wide")):
+        raise ValueError("incomplete flight coverage: need direct lights, skin and both RR formats")
+    if flight and mode != "default" and (not totals["water"] or not totals["fit"]):
+        raise ValueError("missing water or accepted geometry")
     if flight:
         import check_cabin
 
@@ -104,16 +207,41 @@ def check_session(log: str, *, flight: bool = False) -> Counter[str]:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("log", type=Path)
-    parser.add_argument("--flight", action="store_true", help="require the Chapter 12 cuts, both formats, skin and both shadow types")
+    parser.add_argument(
+        "--flight", action="store_true", help="require the Chapter 12 cuts, both formats, skin and both shadow types"
+    )
+    parser.add_argument(
+        "--mode",
+        choices=("default", "rt", "pt"),
+        default="default",
+        help="shadows and AO, all four RT effects, or path tracing",
+    )
+    parser.add_argument("--quality", action="store_true", help="expect Quality AO for RT")
     args = parser.parse_args()
     try:
-        totals = check_session(args.log.read_text(encoding="utf-8-sig", errors="replace"), flight=args.flight)
+        totals = check_session(
+            args.log.read_text(encoding="utf-8-sig", errors="replace"),
+            flight=args.flight,
+            mode=args.mode,
+            quality=args.quality,
+        )
     except ValueError as error:
         parser.error(str(error))
     print(
         f"Lighting: {totals['frames']} frames in {totals['windows']} windows, "
         f"sun {totals['sun']}, local {totals['local']}, AO {totals['ao']}, skin {totals['skin']}, no skips."
     )
+    if totals["meshlet_sections"]:
+        print(
+            f"LocalVF {totals['meshlet_sections']} sections, {totals['meshlet_lists']} lists, "
+            f"{totals['meshlet_triangles']} triangles, no overflows."
+        )
+    if args.mode != "default":
+        print(f"Calibration in {totals['room_windows']} indoor and {totals['sky_windows']} sky windows.")
+        print(
+            f"GI {totals['gi']}, reflections {totals['reflections']}, water {totals['water']}, "
+            f"PT direct {totals['direct']}, geometry accepted {totals['fit']}, game fallback {totals['unfit']}."
+        )
     print(
         f"RR: {totals['evaluations']} evaluations between samples, "
         f"{totals['packed']} packed and {totals['wide']} RGBA16F guides, no fallbacks."

@@ -665,6 +665,29 @@ int main(int argc, char** argv) {
     return 2;
   }
   const std::filesystem::path captures = argv[2];
+  {
+    ff7rt::lamps::PatternSlots slots;
+    ff7rt::lamps::Lamp l{};
+    l.inv_radius = 1.0f / 200.0f;
+    const auto first = slots.Take(l, 1);
+    Check((first & FF7RT_PATTERN_BIT) != 0, "missing pattern key");
+    auto stamped = l;
+    stamped.key = first;
+    Check(ff7rt::lamps::SameLight(stamped, l), "giving a pattern to a light changed its identity");
+    float centre[3]{}, radius = 0;
+    ff7rt::lamps::ViewSphere(stamped, centre, &radius);
+    Check(radius == 200, "patterned lamp uses glow prop bound");
+    for (uint32_t i = 1; i < FF7RT_PATTERN_SLOTS; ++i) {
+      l.position[0] += 2;
+      const auto next = slots.Take(l, 1);
+      Check((next & (FF7RT_PATTERN_SLOTS - 1)) == i, "pattern has no distinct slot");
+    }
+    l.position[0] += 2;
+    Check(slots.Take(l, 1) == 0, "replaced a pattern in the same frame");
+    Check(slots.Take(stamped, 2) == first, "slot changed on the next frame");
+    const auto next = slots.Take(l, 2);
+    Check((next & (FF7RT_PATTERN_SLOTS - 1)) == 1 && next != (first | 1), "stale lamp can read the new occupant");
+  }
   // The two spot types in the cabin use the same cone and differ in the game's shadow bit.
   {
     ff7rt::lamps::GameUniforms u{};
@@ -684,9 +707,38 @@ int main(int argc, char** argv) {
     u.spot_angles[0] = -2;
     Check(ff7rt::lamps::FromUniforms(u, &lamp) && lamp.extra == 0, "point lamp marked for fill");
   }
-  const std::set<std::string> radial = {"shader3996", "shader3990", "shader80778"};
+  // replay_lamps.py supplies three independent sets of draws from recent captures,
+  // classified by the sphere/cone meshes in RenderDoc. Keep the old fixtures as the
+  // default so their byte comparisons and numbers remain reproducible.
+  struct Frame {
+    std::string folder;
+    size_t lights;
+    std::set<std::string> radial;
+  };
+  std::vector<Frame> frames{{"lights_f8775", 7, {"shader3996", "shader3990", "shader80778"}},
+                            {"lights_f7739", 18, {"shader3996", "shader3990", "shader80778"}},
+                            {"lights_f9367", 0, {}}};
+  std::filesystem::path view_file = captures / "meshdispatch_f8775_11450/eid_11450/cb_Mesh_View.bin";
+  const bool replay = argc == 14 && std::string(argv[3]) == "--replay";
+  if (argc != 3 && !replay) return 2;
+  if (replay) {
+    view_file = argv[4];
+    frames.clear();
+    for (int i = 5; i < argc; i += 3) {
+      Frame f{argv[i], 0, {}};
+      std::istringstream count(argv[i + 1]), shaders(argv[i + 2]);
+      if (!(count >> f.lights) || f.lights < 7) return 2;
+      std::string ps;
+      while (std::getline(shaders, ps, ',')) f.radial.insert(ps);
+      if (f.radial.empty()) return 2;
+      frames.push_back(f);
+    }
+  }
   std::vector<ff7rt::lamps::Lamp> kalm_lamps;
-  for (const char* frame : {"lights_f8775", "lights_f7739"}) {
+  for (const auto& fixture : frames) {
+    if (fixture.radial.empty()) continue;
+    const auto& radial = fixture.radial;
+    const char* frame = fixture.folder.c_str();
     const std::filesystem::path folder = captures / frame;
     std::ifstream expected(folder / "expected.txt");
     std::string line;
@@ -746,14 +798,17 @@ int main(int argc, char** argv) {
     std::printf(" %zu lamps; the sun's draws made %u\n", lamps.size(), sun_lamps);
     Check(draws > 0 && parsed == draws, std::string(frame) + ": not every draw's bytes parse as RenderDoc reads them");
     Check(sun_lamps == 0, std::string(frame) + ": the sun's uniforms made a lamp");
-    const size_t want_lamps = std::string(frame) == "lights_f8775" ? 7 : 18;
+    const size_t want_lamps = fixture.lights;
     Check(lamps.size() == want_lamps,
           std::string(frame) + ": " + std::to_string(lamps.size()) + " lamps, not " + std::to_string(want_lamps));
-    if (std::string(frame) == "lights_f8775") kalm_lamps = lamps;
+    if (&fixture == &frames.front()) kalm_lamps = lamps;
   }
 
   // The kept list on Kalm's view (its View at the base pass) and lamps.
-  const std::vector<char> view = Read(captures / "meshdispatch_f8775_11450/eid_11450/cb_Mesh_View.bin");
+  // The list tests deliberately exercise a known number of transitions. The grid
+  // and shader checks still cover every lamp in each capture.
+  if (replay && kalm_lamps.size() >= 7) kalm_lamps.resize(7);
+  const std::vector<char> view = Read(view_file);
   if (view.size() < FF7RT_VIEW_STATE_FRAME_INDEX || kalm_lamps.size() != 7) {
     std::printf("FAILED: Kalm's View or lamps missing\n");
     return 1;
@@ -1384,14 +1439,25 @@ int main(int argc, char** argv) {
   forward[0] /= forward_length;
   forward[1] /= forward_length;
   constexpr int kRow = 1200;
+  const float start_distance = replay ? 15025.0f : 15000.0f;
   std::vector<ff7rt::lamps::Lamp> row(kRow);
   for (int k = 0; k < kRow; ++k) {
     row[k] = kalm_lamps[0];
     row[k].marked = 0;
-    for (int a = 0; a < 3; ++a) row[k].position[a] = camera[a] + forward[a] * (15000.0f + 50.0f * k);
+    // A new capture can begin with a tiny light or a spotlight facing away.
+    // Fix the synthetic row's extent so several lamps straddle the near plane,
+    // and start one update outside the 150 m cutoff. Exactly on the cutoff,
+    // rounding of the world position can admit lamp zero before any history.
+    if (replay) {
+      row[k].inv_radius = 1.0f / 400;
+      row[k].spot_cos = -2;
+    }
+    for (int a = 0; a < 3; ++a) row[k].position[a] = camera[a] + forward[a] * (start_distance + 50.0f * k);
   }
   for (int pass = 0; pass < 2; ++pass) {
-    const ff7rt::lamps::Settings& rule = pass == 0 ? fading : coming;
+    auto rule = pass == 0 ? fading : coming;
+    // Exercise the original 512-lamp pressure case even on a larger upload slot.
+    rule.max_kept = 512;
     std::vector<float> last_share(kRow, 0.0f), share(kRow, 0.0f);
     uint32_t jumps = 0, twice = 0, most_kept = 0, most_fading_out = 0, run_dropped_view = 0, run_dropped_far = 0,
              run_over = 0, worst_update = 0, at_edge = 0;
@@ -1430,7 +1496,7 @@ int main(int argc, char** argv) {
       std::vector<uint8_t> seen_k(kRow, 0);
       for (const auto& l : list.given()) {
         const float along = (l.position[0] - camera[0]) * forward[0] + (l.position[1] - camera[1]) * forward[1];
-        const int k = static_cast<int>(std::lround((along - 15000.0f) / 50.0f));
+        const int k = static_cast<int>(std::lround((along - start_distance) / 50.0f));
         if (k < 0 || k >= kRow) continue;
         twice += seen_k[k]++ != 0;
         for (int c = 0; c < 3; ++c)
@@ -1472,6 +1538,50 @@ int main(int argc, char** argv) {
     if (pass == 1)
       Check(at_edge >= 1 && at_edge <= 10,
             "on the run no lamp half behind the camera comes whole at once, or more than a handful do");
+  }
+
+  // The ship draws 529 lights simultaneously. Check a whole slot, duplicate
+  // draws straddling the 16 cm lookup boundary and a reversal of their order.
+  {
+    using namespace ff7rt::lamps;
+    KeptList hall;
+    std::vector<Lamp> dense;
+    for (unsigned i = 0; i < kMaxLamps; ++i) {
+      Lamp l = kalm_lamps[0];
+      l.position[0] = 16.0f * (static_cast<int>(i % 64) - 32) - 0.25f;
+      l.position[1] = 40.0f * (i / 64);
+      l.position[2] = 0;
+      dense.push_back(l);
+      l.position[0] += 0.5f;
+      dense.push_back(l);
+    }
+    hall.Update(dense, clip, pre, camera, 0, coming);
+    Check(hall.lamps().size() == kMaxLamps && hall.stats().over == 0 && hall.stats().drawn == kMaxLamps,
+          "dense room lost a lamp or counted duplicates");
+    const auto kept = hall.given();
+    std::reverse(dense.begin(), dense.end());
+    hall.Update(dense, clip, pre, camera, tick, coming);
+    Check(hall.lamps().size() == kept.size() && !hall.stats().came && !hall.stats().over,
+          "a reordered draw changed the retained set");
+    for (size_t i = 0; i < kept.size(); ++i) {
+      const size_t next = hall.remap()[i];
+      Check(next < hall.given().size() && SameLight(kept[i], hall.given()[next]),
+            "a reordered light did not keep its identity");
+    }
+    dense.clear();
+    // Replace every lamp. The previously kept lights are still fading in the
+    // upload. Exercise the full capacity without cutting the last fade short.
+    for (auto lamp : kept) {
+      lamp.position[0] += 16384.0f;
+      dense.push_back(lamp);
+    }
+    Settings test = coming;
+    test.reach = 1.0f;
+    hall.Update(dense, clip, pre, camera, 2 * tick, test);
+    Check(hall.given().size() == kMaxGiven && hall.stats().fading_out == kMaxLamps,
+          "a complete replacement clipped the outgoing light");
+    std::printf("Dense room: %zu retained, %u fading, %zu available\n", hall.lamps().size(), hall.stats().fading_out,
+                hall.given().size());
   }
 
   // The lamps' world grid, check 1: every lamp that lights a point in the point's cell's list. Build 45: each cell's
@@ -1593,7 +1703,8 @@ int main(int argc, char** argv) {
     Check(coarse == (stats.coarsened != 0), name + (coarse ? ": not coarsened" : ": coarsened"));
   };
   std::vector<ff7rt::lamps::Lamp> lamps_9367;
-  for (const char* frame : {"lights_f8775", "lights_f7739", "lights_f9367"}) {
+  for (const auto& fixture : frames) {
+    const char* frame = fixture.folder.c_str();
     std::vector<ff7rt::lamps::Lamp> lamps;
     for (const auto& entry : std::filesystem::directory_iterator(captures / frame)) {
       if (entry.path().filename().string().rfind("uniforms_e", 0) != 0) continue;
@@ -1607,7 +1718,16 @@ int main(int argc, char** argv) {
         lamps.push_back(lamp);
     }
     check_grid(frame, lamps, false);
-    if (std::string(frame) == "lights_f9367") lamps_9367 = lamps;
+    if (&fixture == &frames.back()) lamps_9367 = lamps;
+  }
+  if (replay && !lamps_9367.empty()) {
+    // Keep the stress count of at least 130 live lamps even on smaller views.
+    const size_t n = lamps_9367.size();
+    for (size_t i = n; i < 130; ++i) {
+      auto lamp = lamps_9367[i % n];
+      lamp.position[1] += 300.0f * (i / n);
+      lamps_9367.push_back(lamp);
+    }
   }
   // Session 79's short walk at The Hold's bar, in kind: 9367's lamps given with as many gone (no colour, marked) beside
   // them, then the crowd past the entries: 9367's lamps four times over (520, past what the add-on gives at once only

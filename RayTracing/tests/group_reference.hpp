@@ -269,10 +269,12 @@ inline bool OriginIsTheCullingPasss(capture::Manager& manager, const FakeGame& g
 // pass's only when the group has the hierarchy), the cut mesh by mesh, the decode and its UVs; per mesh the hash of its
 // stored triangles (as stored, unsorted) into `stored`. `phase` names it in the failures and the summary line.
 inline void VerifyGroup(Gpu& gpu, capture::Manager& manager, const FakeGame& game, Checks& check, const GroupData& d,
-                        const std::vector<CpuMesh>& cut, std::vector<uint64_t>* stored, const std::string& phase) {
+                        const std::vector<CpuMesh>& cut, std::vector<uint64_t>* stored, const std::string& phase,
+                        const std::vector<uint32_t>* stored_mips = nullptr) {
   const int wrong_before = check.wrong;
   const std::string name = phase + " group " + std::to_string(d.element);
-  // Every copied array, bit for bit (the mips as they are now).
+  // A previously verified cut can be selected again without overwriting
+  // the copied mip table. Check the actual copy in either case.
   const struct {
     PassKind kind;
     uint32_t first, last;
@@ -281,7 +283,11 @@ inline void VerifyGroup(Gpu& gpu, capture::Manager& manager, const FakeGame& gam
     if (c.kind == PassKind::kLod && !d.lod_prefabs) continue;
     for (uint32_t a = c.first; a <= c.last; ++a) {
       uint32_t offset = 0, bytes = 0;
-      const std::vector<uint8_t> want = GroupArray(game, c.kind, a, d.elements[static_cast<int>(c.kind)]);
+      std::vector<uint8_t> want = GroupArray(game, c.kind, a, d.elements[static_cast<int>(c.kind)]);
+      if (stored_mips && c.kind == PassKind::kCulling && a == 3) {
+        want.resize(stored_mips->size() * sizeof(uint32_t));
+        memcpy(want.data(), stored_mips->data(), want.size());
+      }
       if (!manager.CopyOf(d.fingerprint, c.kind, a, &offset, &bytes)) {
         check(false, name + " " + PassName(c.kind) + " array " + std::to_string(a) + ": no copy");
         continue;

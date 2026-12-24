@@ -10,6 +10,8 @@
 #include <cstdint>
 #include <vector>
 
+#include "lamp_pattern.h"
+
 namespace ff7rt::lamps {
 
 // The game's DeferredLightUniforms as its radial lights' pixel shader declares them (b2 in Kalm and the market; the
@@ -39,9 +41,10 @@ struct UniformMember {
   uint32_t offset;
 };
 inline constexpr UniformMember kUniformMembers[] = {
-    {"DeferredLightUniforms_Position", 16},   {"DeferredLightUniforms_InvRadius", 28},
-    {"DeferredLightUniforms_Color", 32},      {"DeferredLightUniforms_Direction", 48},
-    {"DeferredLightUniforms_SpotAngles", 80}, {"DeferredLightUniforms_SourceRadius", 96},
+    {"DeferredLightUniforms_Position", 16},     {"DeferredLightUniforms_InvRadius", 28},
+    {"DeferredLightUniforms_Color", 32},        {"DeferredLightUniforms_Direction", 48},
+    {"DeferredLightUniforms_Tangent", 64},      {"DeferredLightUniforms_SpotAngles", 80},
+    {"DeferredLightUniforms_SourceRadius", 96},
 };
 inline constexpr size_t kUniformMemberCount = sizeof(kUniformMembers) / sizeof(kUniformMembers[0]);
 
@@ -58,12 +61,28 @@ struct Lamp {
   // whose rays meet its reach then follows its light at the base hysteresis (probes.hlsl). A lamp gone is given on that
   // long with no colour, its mark alone. A glow light's: how open its sides are (glow.hpp).
   uint32_t marked;
-  // Stage 7 item 6: 0 on a lamp of the game's; a glow light's identity (glow.hpp: its section's slot and cell): two
-  // lights with a key are the same light where their keys and positions agree, whatever their reach (SameLight).
+  // A game light uses zero or a stamped index into its angular image pool.
+  // Glow lights use the section and cell without the high bit.
   uint32_t key;
+  uint32_t GlowKey() const { return (key & FF7RT_PATTERN_BIT) != 0 ? 0 : key; }
   float extra;  // game lamps: 1 for a broad unshadowed spot, 0 otherwise. Glow: area against axis (glow.hpp).
 };
 static_assert(sizeof(Lamp) == 64, "lamps.hlsli's Lamp");
+
+// Assign the same slot on successive frames. An image persists with its
+// off-screen lamp until that slot is recycled. The GPU verifies the whole
+// stamp so a retained lamp never reads another fixture's image.
+class PatternSlots {
+ public:
+  uint32_t Take(const Lamp& lamp, uint64_t frame);
+
+ private:
+  struct Entry {
+    Lamp lamp;
+    uint64_t frame;
+  };
+  std::vector<Entry> slots_;
+};
 
 // A local light's lamp from its uniforms; false for anything else (the sun's draw has no radius) or a value not finite.
 bool FromUniforms(const GameUniforms& u, Lamp* lamp);
@@ -124,10 +143,15 @@ class NearestPick {
   float spent_ = 0.0f;
 };
 
+// A single hall can draw more than 512 lights (529 on the ship). Reserve
+// the same amount again for lamps fading out during a complete view change.
+constexpr uint32_t kMaxLamps = 1024;
+constexpr uint32_t kMaxGiven = 2 * kMaxLamps;
+
 struct Settings {
   // The nearest kept, the rest left out. Every lamp since the grid (docs/plan.md, "Every lamp, through a grid"): the
   // 64 nearest the camera gave capture 9367's room 0.38x its lamps' light (the far ones the large bright ones).
-  uint32_t max_kept = 512;
+  uint32_t max_kept = kMaxLamps;
   // A lamp out of view stays this long since it was last drawn. Build 47: 300 s (was 30): the lamps cost little since
   // build 46, and every drop is a change of light (session 81: standing still, 193 dropped in 5 s).
   double keep_seconds = 300;
@@ -156,7 +180,8 @@ struct Settings {
   //  - a kept lamp the game does not draw has gone only if it is surely in view (before, by our whole sphere: a lamp at
   //    the picture's edge that the game had culled was dropped, and came in anew at the next look that way).
   // In a new view (the first update, or the one after NewView: a camera cut) there is no picture a step would show in:
-  // every lamp it brings is there at once, and every fade under way ends.
+  // every lamp it brings is there at once, every fade under way ends, and
+  // an in-view game lamp it no longer draws goes on the first update.
   // 0: the rules of build 47 (every lamp in over fade_seconds whatever the view; in view by our whole sphere).
   float sure_share = 0.5f;
   // Stage 7 item 6, the glowing props (glow.hpp): lights we find, not the game's, that may move (the prop moved) or
@@ -189,10 +214,6 @@ struct Stats {
   uint32_t pending = 0;   // Settings::confirm_updates: new lamps not yet kept
   uint32_t followed = 0;  // Settings::follow: kept lamps found moved (or with another key)
 };
-
-// The most lamps a frame sends the probes, the kept ones, those fading out and those lately gone (probes::UploadLamps).
-// Build 47: 1024 (was 640), the kept lamps' cap and as many going.
-constexpr uint32_t kMaxGiven = 1024;
 
 // The lamps the probes light by, across frames.
 class KeptList {
@@ -255,9 +276,6 @@ bool SameLight(const Lamp& a, const Lamp& b);
 
 // Build 47: a lamp's share of its colour at fade f (0-1, linear in time): a smoothstep, its steepest 1.5 f a second's.
 float FadeShare(float f);
-
-// The most lamps a frame sends the probes (probes::UploadLamps).
-constexpr uint32_t kMaxLamps = 512;
 
 // The lamps' world grid (docs/plan.md, stage 6, "Every lamp, through a grid"): written after a frame's lamps in their
 // upload slot, so that a hit tests only the lamps whose cull sphere meets its cell (lamps.hlsli, LampsOverPi; capture

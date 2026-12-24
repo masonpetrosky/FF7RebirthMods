@@ -1,10 +1,13 @@
-FF7 Rebirth Mods 0.2.0
+FF7 Rebirth Mods 0.3.0
 Private release candidate for FINAL FANTASY VII REBIRTH on Steam
 
-This build adds ray-traced shadows and ambient occlusion (AO). It keeps the
-game's ambient lighting and reflections. It also includes NPC Motion, DLSS
-adjustments, Reflex, a display frame limiter, 16x anisotropic filtering,
-Streaming Fix, and Vegetation and Hair Fix.
+Choose individual ray-traced effects or trace direct and indirect light
+together. Both modes use the game's baked lighting as a reference for
+indirect light. They add no light that follows the player.
+
+The package also includes NPC Motion, DLSS adjustments, Reflex, a display
+frame limiter, 16x anisotropic filtering, Streaming Fix, and Vegetation
+and Hair Fix.
 
 Before you start
 1. Close the game. In Steam, choose Manage > Browse local files and open
@@ -14,25 +17,40 @@ Before you start
    for ff7rebirth_.exe and DirectX 10/11/12. Use one dxgi.dll.
 3. Extract FF7RebirthMods.addon64, FF7RebirthMods.ini and the matching
    FF7RebirthMods folder into Win64 next to dxgi.dll. Keep the supplied
-   dxcompiler.dll in that folder. Start with the new INI. It ignores old
-   standalone settings so they cannot enable experimental features.
+   dxcompiler.dll in that folder. If upgrading, start with the supplied
+   INI and copy over personal settings such as the frame limit. Keep the
+   new lighting section. Older experimental flags cannot select a mode.
 4. For the new lighting, use a supported NVIDIA RTX card and driver.
    Select NVIDIA DLSS as the upscaler in the game's graphics settings.
    Leave NPC Motion loaded. Restart the game if you change upscalers.
    The add-on uses the game's DLSS installation. Tests used 310.9.16.
    The ZIP contains no game files, NVIDIA runtimes or ReShade loader.
 
-Adjusting the picture
-* Home opens the ReShade overlay. Choose Add-ons > FF7 Rebirth Mods.
-  You can control sun shadows, local shadows and AO independently.
-  Local shadows apply only to lights that already cast shadows.
-  Open AO settings to adjust strength, radius and rays per pixel. Reset
-  restores 0.80 strength, 150 cm reach and one ray per pixel per frame.
-* F2 toggles the new lighting during play. The game keeps its lighting
-  until Ray Reconstruction runs and the geometry is ready. Check the
-  overlay or ReShade.log if nothing changes. To disable the entire RT
-  component next launch set Load=0 under [FF7RebirthRayTracing]. Leave
+Choosing lighting
+* With the game running, press Home. Open Add-ons > FF7 Rebirth Mods
+  and expand Ray Tracing and Path Tracing. The two mode switches work
+  together. Enabling one turns the other off. Turn the selected mode
+  off to use the game's own lighting. Changes here are saved.
+* Ray tracing lets you mix global illumination, reflections, shadows
+  and ambient occlusion (AO). Start with shadows and AO, the defaults.
+  Shadows cover the sun and local lights that cast shadows in the game.
+  Add reflections for water and glossy surfaces, or global illumination
+  for bounced light. The four effects work independently.
+* Path tracing has its own preset. It traces light from the game's sun
+  and lamps, bounced light, reflections and occlusion together. It keeps
+  your ray tracing choices for when you switch back.
+* Each effect and path tracing start on Performance. Try Quality one
+  setting at a time if you have GPU headroom. AO settings also let you
+  adjust strength and radius. Reset restores 0.80, 90 cm and Performance.
+* In play, F2 switches the selected mode off and on for this session.
+  Ray Reconstruction (RR) stays active. To unload the entire lighting
+  component, set Load=0 in [FF7RebirthRayTracing] and restart. Leave
   RayReconstruction=-1 in [NpcMotion] for automatic selection.
+* If nothing changes, check Show lighting status and ReShade.log. Both
+  modes need DLSS RR and a usable view of the scene. If the selected
+  upscaler cannot run RR, the game keeps its lighting.
+
+Other settings
 * Leave Ray Reconstruction preset on Auto for F with compatible libraries.
   With the mod's lighting off and Ray Reconstruction disabled, Super
   Resolution Auto prefers K on RTX 20 and 30, and uses NVIDIA's defaults

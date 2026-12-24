@@ -1,82 +1,107 @@
 # Rebirth lighting status
 
-## Combined 0.2.0 candidate · 2026-12-20
+## Combined 0.3.0 · 2026-12-24
 
-The initial local test used 64463e3 on Steam build 23447986 with ReShade 6.9.1 full (API 21),
-NVIDIA DLSS 310.9.16 and the dedicated RenoDX add-on. See [installation](../../Combined/INSTALL.txt)
-and [settings](settings.md). This build remains private. The old Nexus 2627 archive is a separate
-developer experiment. The 0.1.0 draft and the standalone releases are unchanged. The previous
-[lighting snapshot](archive/state-20261216.md) records the path tracer and its open problems.
+Private candidate. Use [installation and removal](../../Combined/INSTALL.txt)
+and [the current settings](settings.md). The [0.2.0 snapshot](archive/state-20261220.md)
+records the previous shadows and AO build. Nexus 2627 still has the old experimental renderer.
+
+### Player controls
+
+Open the ReShade Add-ons tab with **M2 (Home)** and expand FF7 Rebirth Mods.
+The two checkboxes select one mode at a time. Uncheck the active one
+to turn both off. Changes in this panel persist. **F2** changes the
+selection's on/off state for this session. It keeps Ray Reconstruction
+(RR) active. **Show lighting status** reports the current mode and any
+fallback over the game.
+
+- **Ray tracing** enables four switches. Start with shadows and ambient
+  occlusion (AO) at Performance. Global illumination (GI) and reflections
+  are independent, including when the other two effects are off. Set
+  Performance or Quality on each. With no effect selected the game lights
+  the scene.
+- **Path tracing** uses one preset for direct light, GI and reflections.
+  It remembers all the RT settings while disabling those controls.
+  Quality spends extra rays on diffuse light, reflected detail and direct
+  highlights.
+
+Use NVIDIA DLSS. The renderer relies on the NPC Motion part for RR and
+on DXR 1.1. Keep all the installed game's Streamline files. The fallback
+uses the game's lighting when RR is unavailable. Leave
+`ExperimentalLighting=0`. The player modes do not require any
+of the old experiment switches.
 
 ### What runs
 
-All six parts load. NPC Motion starts Ray Reconstruction (RR) automatically with the renderer.
-F2 toggles the traced lighting during play. It keeps RR active, which matters for performance
-comparisons. The game keeps its ambient lighting, reflections, skin and water. The replacement
-passes cover the sun, local lights already shadowed by the game, and ambient occlusion (AO).
-The release profile requires RR, keeps fallback passes and never turns on GI, additional light
-sources, extra local shadows, reflections or path tracing from old feature settings alone.
-Leave `ExperimentalLighting=0`. The HUD and log distinguish game lighting from traced lighting.
+The game's baked lighting sets brightness and colour separately at each
+surface. A black bake stays black. Diffuse GI can change that surface's
+indirect brightness by −18% to +55% in RT or −25% to +75% in PT. On skin
+the bounds are about −7% to +22% and −10% to +30%. These are input limits
+before material shading. Shadows, direct light and reflections can change
+the final picture by more. The debug capture can isolate each component.
 
-ReShade API 21 builds the top-level acceleration structure through the recording command
-list. Native geometry capture and bottom-level work are still D3D12. Keep the callback on each
-list across resets. The offline D3D12 harness exercises the native fallback.
-RR validates the fixed subrect, linear HDR input, reversed depth, motion scale, view and
-unjittered projection. It queries the denoiser's optimal dimensions and keeps the actual input
-dimensions. Both were 1920×1080 at 3840×2160 Performance. Bad inputs leave the frame to the game.
-The engine's Streamline files stay intact. The build uses the game's DLSS installation.
+Sharp reflections see the traced scene, including geometry outside the
+image. A rougher lobe keeps more of the room's reflection capture.
+A water hit at a matching visible depth uses its shaded colour. Rays can
+also reach surfaces off screen. A miss keeps the game's water shading.
 
-### Chapter 12 flight review
+The scene uses the game's streaming groups, characters, foliage masks,
+materials and opaque LocalVF meshlets. ReShade API 21 builds the top level
+on the command list being recorded. Geometry capture and bottom-level work
+use native D3D12. A recent successful composite must arm direct lighting
+before PT can suppress a game light. Lamp direction and angular emission
+come from the game. There is no light attached to the player.
 
-The [camera-cut tests](flight-020.md) found 23 missing transparency guides per flight when the
-upscaler changed colour formats. The new hair pass preserves both formats before blending.
-All 55,800 measured RR evaluations now have matching guides. The lighting checks covered
-58,032 frames without skips. At 4K HDR on a 5070 Ti, 310.9.16 with RR averaged 80.3 FPS with
-traced lighting and 103.4 FPS with game lighting. One 96 ms hitch remains unexplained.
-Keep 0.2.0 private. After the comparison, the everyday profile moved to 7534bc9 with its original
-settings and the four new model controls. See the [handoff](../../HANDOFF.md) for the startup check.
+Read [lighting tests](lighting-tests.md) for the scenes, experiments
+and measurements behind these choices and [the renderer map](map.md) for
+the callbacks and tests.
 
-### Earlier picture and performance checks
+### Paused December 24 at the user's request
 
-- Kalm, Chapter 2 bedroom. At 500 cm and full strength, AO dropped median bookshelf luminance
-  from 1.25 to 0.57 nits and door luminance from 1.69 to 0.81. The 150 cm, 0.80 preset gave
-  1.03 and 1.35 nits and kept detail in the books. The lit foreground floor was about 25%
-  brighter than the game in the same view. A 250 cm reach kept almost all that change while
-  darkening the room again. The overlay can adjust reach, strength and samples.
-- Costa del Sol, Chapter 12. At the shorter reach the bench and wall below the ledge still had
-  more contact shading while the sunny pavement changed less than 1%. On the 5070 Ti, two AO
-  rays per pixel cost another 1–2 FPS. The 24-frame fine temporal noise test showed no consistent
-  improvement across eight regions beyond repeat variation. Keep one ray per pixel every frame.
-- The final 4K HDR checks used game/UI white 203 nits, peak 1000, RenoDX grain zero, DLSS
-  Performance and no generated frames. Two 10-second PresentMon runs each, on/off/off/on.
-  Kalm averaged 75.6 and 76.8 FPS on, 87.6 and 87.9 off. Costa del Sol averaged 72.7 and
-  73.2 on, 87.9 and 88.2 off. The Costa test kept local crash diagnostics and shortcuts.
-  A separate control with the renderer and RR both off measured 118.8 and 119.6 FPS in Kalm.
-  These are single-machine results. The two scenes, camera motion and menus do not cover an
-  entire playthrough, all cutscenes, every streaming transition or lower-memory GPUs.
-- The first personal-profile camera sweep contained a 99.6 ms present interval. Eight follow-up
-  sweeps in opposite test orders, four each with lighting on and off, peaked at 24.1 ms. The
-  personal profile averaged 67.2 and 66.0 FPS on, 78.4 and 77.8 off. The release INI measured
-  70.3 and 70.5 on, 80.8 and 81.3 off. The cause of the single long frame remains unconfirmed.
-  Keep the two configurations separate in comparisons.
+The private build installed for testing is Combined 0.3.0, stamped
+`f896a31+` before the checkpoint commit. Its SHA-256 starts with
+`5AB7BA21D56C`. Keep it private. The personal INI is still the earlier
+shadows and AO profile with 150 cm radius. The new package default
+is 90 cm. No final ZIP has been made. To revert with the game closed
+follow `Backups/FF7Rebirth/2026-12-23-before-guided-lighting/UNDO.txt`
+under Documents. The original INI, add-on and reference hashes are there.
 
-### Reproduction
+All 81 RT states, both PT presets and the disabled controls passed in
+Kalm. The fresh capture set passed 51/51. See [test notes](lighting-tests.md)
+for the legacy suite's 32 missing-input failures and remaining visual
+differences. The final Chapter 12 approach covered cuts 4–26 without
+a broad flash. RT Performance covered 5,784 consecutive frames, PT
+Performance 5,945 and PT Quality 5,145. All had 63/63 river prefabs.
+Across 18 measurable cuts in each, the maximum absolute first-frame
+steps were 0.0214, 0.0318 and 0.0599 stops respectively. Two loading frames
+had tied wall timestamps in RT. The corrected check uses QPC for order.
+Rechecking `enter-bi-rt` with `--check-streaming --approach` passed.
 
-Use the top-level `tools/game.py` with a test save and `--plain`. For the older Kalm save
-add `--load-row -1`. Check the view after loading. Close with `--put-back` and compare save
-hashes. Keep temporary diagnostic bindings out of the installed INI. See [keys](../../docs/keys.md).
-The local `captures/combined020` holds selected private logs and timings.
+#### Where to resume
 
-- Run `tools/check_fast.ps1 -Build` and `package.ps1 Combined`. The latter checks archive
-  contents, DXC hash, hotkeys and the shipped defaults.
-- Run `build/NpcMotion/rr_test.exe <Win64> <scratch>` with Auto and `--preset D`, `E` and `F`
-  on 310.3.0 and 310.9.16. All eight runs produced 193 RR frames each, rejected nine bad
-  input cases, recovered on the next valid frame and ended with zero D3D12 validation errors.
-  Older runtimes can substitute a supported model. Run `build/VegetationAndHairFix/softedges_test.exe`
-  with GPU validation to check both pre-blend images, stale or unsupported requests, resize and re-enable.
-- Run `bash tools/run_tests.sh --gbv --only flat_table,pass_times,frame_capture,fit_seen`
-  from RayTracing after building its tests. All four passed with GPU validation. The synthetic sun, local and AO
-  cases in `fit_seen` run 42 dispatches over 36,864 pixels each. They include a moving edge,
-  re-exposure, AO at 30, 90 and 180 cm with a 150 cm radius, and changing samples between
-  frames. The other 32 tests failed for missing data from before
-  the December cleanup. Recapture fixtures before treating that suite as a release check.
+Under local `captures/guided-rt`, keep the six fresh capture inputs
+and exports, the review pictures, logs and benchmark outputs. The first
+rotation of `tools/bench_lighting.py` finished in order game, default,
+rt, pt, rtq, ptq. Suffix q means `--quality`. These are single runs on
+the Chapter 12 flight at 4K HDR with DLSS Performance, RR Auto and
+Frame Generation off. Game lighting still uses RR.
+
+| Mode | First run FPS | p99 frame time (ms) |
+| --- | ---: | ---: |
+| Game | 99.85 | 13.59 |
+| Default shadows and AO | 74.13 | 19.77 |
+| All RT Performance | 53.06 | 27.00 |
+| PT Performance | 54.80 | 25.85 |
+| All RT Quality | 42.13 | 34.23 |
+| PT Quality | 47.43 | 29.81 |
+
+Rotation 2 completed PT Quality at 46.77 FPS. Resume with rtq,
+pt, rt, default, game and run
+rotation 3 in order rtq, default, ptq, game, rt, pt. Use a new output
+folder per run. See local `flight-summary.py`. Report three-run medians
+and review slow frames. Finish the package and smoke-test the stamped
+build, UI, save hashes and personal settings before calling it ready.
+Keep the user's 237 FPS cap and crash diagnostics. Update the private
+Projects index on final install. Retire only redundant scratch recordings
+after the checks. No complete playthrough, lower VRAM test or Frame
+Generation validation of this candidate yet.

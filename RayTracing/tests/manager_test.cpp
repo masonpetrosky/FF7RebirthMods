@@ -26,7 +26,7 @@
 //      coarser cut is taken once it has stood coarsen_frames, the finer one (A's mips again) as soon as rebuild_frames
 //      allows; with memory short a coarser cut is taken without that wait. Everything as after A at the end.
 // manager_test <survey reference> <cut reference> <chain reference file> <depth dump folder> <View cbuffer file>
-//              [--gbv | --timing] [--verbose] [--image <file>] [--draws <draws reference
+//              [--gbv | --timing] [--verbose] [--image <file>] [--hair <GBufferB>] [--draws <draws reference
 //              folder>]
 // With --draws, Kalm's base pass characters and props (tools/export_draws_reference.py, tests/fake_draws.hpp) are drawn
 // in every frame the manager wants them (a check's frame): the check then holds them too, and must agree with the
@@ -37,6 +37,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
@@ -87,6 +88,46 @@ T Load(const std::vector<uint8_t>& bytes, size_t at) {
   return ff7rt::test::LoadAt<T>(bytes, at);
 }
 
+// The rasterized hair test is dithered. The depth check casts every fourth pixel
+// against a fixed coverage mask. For close-ups, report separately an earlier hit
+// corroborated by the game's hair model AND depth at an adjacent render pixel.
+// Only for a full-size D32S8 / GBufferB pair. Preserve the raw sample count.
+uint32_t HairNeighbours(const ff7rt::capture::CheckResult& result, const char* folder, const std::string& buffer_b,
+                        uint32_t width, uint32_t height, ff7rt::test::Checks& check) {
+  if (buffer_b.empty()) return 0;
+  const auto raw = ff7rt::test::ReadFile(ff7rt::test::SceneDepthStem(folder).string() + ".bin");
+  const auto models = ff7rt::test::ReadFile(buffer_b);
+  const size_t pixels = size_t{width} * height;
+  if (raw.size() != pixels * 8 || models.size() != pixels * 4 || result.samples_x * 4 != width ||
+      result.samples_y * 4 != height || result.image.size() != 3ull * result.samples) {
+    check(false, "need full-frame D32S8, GBufferB and depth-check distances at stride 4");
+    return 0;
+  }
+  uint32_t matched = 0, nearer = 0;
+  for (size_t i = 0; i < result.samples; ++i) {
+    const float ours = result.image[3 * i], game = result.image[3 * i + 1];
+    if (!(ours > 0 && ours < 0.99f * game)) continue;
+    ++nearer;
+    const size_t pixel = (4 * (i / result.samples_x) + 2) * width + 4 * (i % result.samples_x) + 2;
+    const float z = Load<float>(raw, pixel * 8);
+    if (!(z > 0)) continue;
+    bool hair = false;
+    for (int dy = -1; dy <= 1; ++dy)
+      for (int dx = -1; dx <= 1; ++dx) {
+        const size_t n = pixel + dy * static_cast<int>(width) + dx;
+        if (n == pixel || (models[4 * n + 3] & 15u) != 7u) continue;
+        // Infinite reverse-Z. Project a neighbour's depth onto the sampled
+        // camera ray before applying the same 1% criterion as depth_check.
+        const float nz = Load<float>(raw, n * 8);
+        if (nz > 0 && std::abs(ours * nz - game * z) <= 0.01f * game * z) hair = true;
+      }
+    if (hair) ++matched;
+  }
+  check(nearer == result.nearer && matched <= result.nearer, "nearer samples disagree with the GPU");
+  std::printf("A: %u nearer, of which %u match a neighbouring hair pixel at the same depth\n", nearer, matched);
+  return std::min(matched, result.nearer);
+}
+
 uint32_t FirstArray(PassKind kind) {
   return ff7rt::FirstArrayResource(kind);
 }
@@ -97,19 +138,20 @@ int main(int argc, char** argv) {
   if (argc < 6) {
     std::printf(
         "usage: manager_test <survey reference> <cut reference> <chain reference> <depth folder> "
-        "<View cbuffer> [--gbv] [--verbose] [--image <file>]\n");
+        "<View cbuffer> [--gbv] [--verbose] [--image <file>] [--hair <GBufferB>]\n");
     return 2;
   }
   setvbuf(stdout, nullptr, _IONBF, 0);
   const std::filesystem::path cut_root = argv[2];
   bool gbv = false, timing = false, verbose = false;  // --timing: no debug layer; --verbose: print per-frame Report()
   bool lists_bench = false;                           // --lists-bench (with --draws): build 3's (5a), then exit
-  std::string image_path, draws_path;
+  std::string image_path, draws_path, hair_path;
   for (int i = 6; i < argc; ++i) {
     if (std::string(argv[i]) == "--gbv") gbv = true;
     if (std::string(argv[i]) == "--timing") timing = true;
     if (std::string(argv[i]) == "--verbose") verbose = true;
     if (std::string(argv[i]) == "--lists-bench") lists_bench = timing = true;
+    if (std::string(argv[i]) == "--hair" && i + 1 < argc) hair_path = argv[++i];
     if (std::string(argv[i]) == "--image" && i + 1 < argc) image_path = argv[++i];
     if (std::string(argv[i]) == "--draws" && i + 1 < argc) draws_path = argv[++i];
   }
@@ -140,7 +182,7 @@ int main(int argc, char** argv) {
   }
 
   ff7rt::capture::Settings settings = ff7rt::test::FakeSettings();
-  settings.check_image = !image_path.empty();
+  settings.check_image = !image_path.empty() || !hair_path.empty();
   settings.rebuild_frames = 30;
   settings.stuck_frames = 40;
   settings.max_rebuilding = 1;
@@ -387,6 +429,7 @@ int main(int argc, char** argv) {
     // Two frames with no draws first: the last frames' counters are still on their way back.
     frames.draws = false;
     for (int i = 0; i < 2; ++i) frames.Run();
+    const auto background = run_check("A without characters and props");
     frames.draws = true;
     const ff7rt::capture::Manager::Stats st = manager.stats();
     // Every draw in a check's frame, a character's sections one instance (build 3 (5d)).
@@ -404,13 +447,16 @@ int main(int argc, char** argv) {
     // Without them the check had 34,108 samples within 1%, 70,178 farther (the characters and props among them).
     // With them (2026-11-08) 42,639 within: Cloud and the townspeople white in the agreement image; 43 nearer (0.03%),
     // single samples on their silhouettes where the game's alpha-tested hair and cloth leave holes in its depth.
-    check(check_a.within >= 34108 + 8000 && check_a.nearer * 2000 <= check_a.samples,
+    const uint32_t hair = HairNeighbours(check_a, argv[4], hair_path, frames.width, frames.height, check);
+    check(!background.draw_instances && background.samples == check_a.samples, "A: no environment-only baseline");
+    check(check_a.within >= std::max(34108u, background.within) + 8000 &&
+              (check_a.nearer - hair) * 2000 <= check_a.samples,
           "A: with the characters and props, " + std::to_string(check_a.within) + " samples within 1% and " +
               std::to_string(check_a.nearer) + " nearer");
     std::printf(
-        "A: with %u character and prop instances the check has %u samples within 1%% (34108 without them), "
-        "%u farther (70178), %u nearer\n",
-        check_a.draw_instances, check_a.within, check_a.farther, check_a.nearer);
+        "A: with %u character and prop instances the check has %u samples within 1%% (%u without), "
+        "%u farther, %u nearer\n",
+        check_a.draw_instances, check_a.within, background.within, check_a.farther, check_a.nearer);
   }
   // The same check against the scene the sun's draw builds (with the frame's View and the base pass's $Globals, the
   // check's own scene with its copies of them): the same instances, so the same numbers.
@@ -517,6 +563,14 @@ int main(int argc, char** argv) {
     if (!costs.empty()) {
       const auto largest =
           *std::max_element(costs.begin(), costs.end(), [](auto a, auto b) { return a.second < b.second; });
+      // An interior frame may have props but none in an active cascade. Cast one
+      // in this synthetic cut only, so the test still submits work alongside the new character.
+      const auto prop =
+          std::find_if(fake_draws.draws.begin(), fake_draws.draws.end(), [](const auto& f) { return !f.skinned(); });
+      const bool add_prop =
+          prop != fake_draws.draws.end() && std::none_of(fake_draws.draws.begin(), fake_draws.draws.end(),
+                                                         [](const auto& f) { return !f.skinned() && f.casts; });
+      if (add_prop) prop->casts = true;
       const auto cut = [&]() {
         for (auto& f : fake_draws.draws)
           if (f.casts && (!f.skinned() || f.primitive_id == largest.first)) f.section_id ^= 0x732d99b56c287a39ull;
@@ -528,6 +582,7 @@ int main(int argc, char** argv) {
       frames.Run();
       const Stats second = manager.stats();
       cut();
+      if (add_prop) prop->casts = false;
       frames.Run();
       std::printf(
           "Cut to %u triangles with a %u budget: first frame %llu character builds, %llu sections waiting, next %llu "
@@ -635,9 +690,13 @@ int main(int argc, char** argv) {
         off.draw_instances, check_a.draw_instances, off.within, frames.scene_instances);
     // Frame generation's presents (two a frame): sections are built again as often per frame as with one (build 3:
     // the rebuild period counts the frames a section is taken in, not presents; session 15 had twice the builds).
+    // After a build the use counter starts at zero and counts subsequent refits.
+    // Compare two complete cycles. A 128-frame window can miss a whole character's
+    // batch at its edge when there are only a few moving subjects in the view.
+    const uint32_t window = 2 * (settings.character_rebuild_frames + 1);
     const auto builds_over = [&](bool generated) {
       const uint64_t start = manager.stats().sections_built;
-      for (int i = 0; i < 128; ++i) {
+      for (uint32_t i = 0; i < window; ++i) {
         if (generated) manager.AtPresent();  // a generated frame's present: no game frame
         frames.Run();
       }
@@ -645,7 +704,7 @@ int main(int argc, char** argv) {
     };
     builds_over(false);  // first a period on the steady cycle (a section's first rebuild is spread over two periods)
     const uint64_t one = builds_over(false), two = builds_over(true);
-    std::printf("A: sections built in 128 frames, %llu with one present a frame, %llu with two\n",
+    std::printf("A: sections built in %u frames, %llu with one present a frame, %llu with two\n", window,
                 static_cast<unsigned long long>(one), static_cast<unsigned long long>(two));
     check(one != 0 && two * 8 <= one * 9 && one * 8 <= two * 9,
           "A: frame generation's presents change how often sections are built again");
@@ -926,21 +985,23 @@ int main(int argc, char** argv) {
     run_until([&]() { return manager.stats().rebuilds_held > s0.rebuilds_held; }, 200, true, "F: the coarser cut left");
     check(serial(g12) == before && building(g12) == 0, "F: a generation built or begun from mips only coarser");
     set_mips(g12, original_mips_first);
-    run_until([&]() { return manager.stats().rebuilds_unchanged > s0.rebuilds_unchanged; }, 200, true,
+    run_until([&]() { return manager.stats().same_revisited > s0.same_revisited; }, 200, true,
               "F: the mips back, nothing to rebuild");
     for (uint32_t i = 0; i < hold + 40; ++i) frames.Run();  // and nothing is taken later
     const ff7rt::capture::Manager::Stats s1 = manager.stats();
     check(serial(g12) == before && building(g12) == 0 && s1.rebuilds_done == s0.rebuilds_done &&
-              s1.coarsenings == s0.coarsenings && all_ready(),
+              s1.rebuilds == s0.rebuilds + 1 && s1.coarsenings == s0.coarsenings && all_ready(),
           "F: a rebuild was done though the mips came back (" + std::to_string(s1.rebuilds_done - s0.rebuilds_done) +
               " done, " + std::to_string(s1.coarsenings - s0.coarsenings) + " coarser cuts taken)");
-    verify(g12, cut_a, &stored, "F (left)");
+    // The active geometry is A. The last actual table copy still holds B.
+    ff7rt::test::VerifyGroup(gpu, manager, game, check, g12, cut_a, &stored, "F (left)", &mips_b);
     check(stored == stored_a[g12.element], "F: group 12's triangles are not stored as in A while its cut was left");
 
     // Left at B's mips: taken once it has stood `hold` frames.
     set_mips(g12, mips_b);
-    run_until([&]() { return manager.stats().rebuilds_held > s1.rebuilds_held; }, 200, true,
+    run_until([&]() { return manager.stats().coarser_revisited > s1.coarser_revisited; }, 200, true,
               "F: the coarser cut left again");
+    check(manager.stats().rebuilds == s1.rebuilds, "F: repeated coarser mips ran another GPU rebuild");
     const int left = frames.frame;
     run_until([&]() { return serial(g12) != before; }, 400, true, "F: the coarser cut taken");
     const int taken = frames.frame;

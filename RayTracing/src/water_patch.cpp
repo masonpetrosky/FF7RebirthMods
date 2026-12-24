@@ -463,6 +463,72 @@ bool AddWaterReflectSrvMetadata(std::vector<std::string>& lines, std::string* wh
   return true;
 }
 
+// Both textures already belong to the translucent base pass. Do the two
+// reads in its pixel shader, where they have the right descriptor heap
+// and state. No copy of scene colour or retained reference to a game RTV.
+void LoadWaterTexture(std::vector<std::string>& ir, const std::string& name, uint32_t reg, uint32_t space) {
+  const std::string r = std::to_string(reg);
+  const std::string bind =
+      reg || space ? "{ i32 " + r + ", i32 " + r + ", i32 " + std::to_string(space) + ", i8 0 }" : "zeroinitializer";
+  ir.push_back("  " + name + "0 = call %dx.types.Handle @dx.op.createHandleFromBinding(i32 217, %dx.types.ResBind " +
+               bind + ", i32 " + r + ", i1 false)");
+  ir.push_back("  " + name + "1 = call %dx.types.Handle @dx.op.annotateHandle(i32 216, %dx.types.Handle " + name +
+               "0, %dx.types.ResourceProperties { i32 2, i32 1033 })");
+  ir.push_back("  " + name + " = call %dx.types.ResRet.f32 @dx.op.textureLoad.f32(i32 66, %dx.types.Handle " + name +
+               "1, i32 0, i32 %ff7rt_wr_x, i32 %ff7rt_wr_y, i32 undef, i32 undef, i32 undef, i32 undef)");
+}
+
+// Decode WaterProjection. Weight = edge * saturate(2 - 256 * abs(1 - scene_z / hit_z)).
+// Full weight through 1/256 relative error, zero by 1/128 or at a miss. Reject both
+// foreground and background. Recover scene radiance using this view's inverse exposure.
+bool WaterDetail(const Ir& ir, std::vector<std::string>& code) {
+  char kind = 0;
+  uint32_t colour = 0, colour_space = 0, depth = 0, depth_space = 0;
+  if (!Bind(ir, "TranslucentBasePass_SceneColorCopyTexture", &kind, &colour, &colour_space) || kind != 't' ||
+      !Bind(ir, "TranslucentBasePass_SceneTextures_SceneDepthTexture", &kind, &depth, &depth_space) || kind != 't')
+    return false;
+  const auto add = [&](std::string line) { code.push_back("  %ff7rt_wr_" + line); };
+  add("info = extractvalue %dx.types.ResRet.i32 %ff7rt_wr_v, 2");
+  add("x = and i32 %ff7rt_wr_info, 8191");
+  add("bits = lshr i32 %ff7rt_wr_info, 13");
+  add("y = and i32 %ff7rt_wr_bits, 8191");
+  add("share0 = lshr i32 %ff7rt_wr_info, 26");
+  add("share1 = uitofp i32 %ff7rt_wr_share0 to float");
+  add("share = fmul float %ff7rt_wr_share1, 1.562500e-02");
+  LoadWaterTexture(code, "%ff7rt_wr_depth", depth, depth_space);
+  LoadWaterTexture(code, "%ff7rt_wr_colour", colour, colour_space);
+  add("z = extractvalue %dx.types.ResRet.f32 %ff7rt_wr_depth, 0");
+  add("scaled = fmul float %ff7rt_wr_z, 1.024000e+03");
+  add("safe = select i1 %ff7rt_wr_hit, float %ff7rt_wr_a, float 1.000000e+00");
+  add("ratio = fdiv float %ff7rt_wr_scaled, %ff7rt_wr_safe");
+  add("delta = fsub float 1.000000e+00, %ff7rt_wr_ratio");
+  add("error = call float @dx.op.unary.f32(i32 6, float %ff7rt_wr_delta)");
+  add("loss = fmul float %ff7rt_wr_error, 2.560000e+02");
+  add("falloff = fsub float 2.000000e+00, %ff7rt_wr_loss");
+  add("match = call float @dx.op.unary.f32(i32 7, float %ff7rt_wr_falloff)");
+  add("weight = fmul float %ff7rt_wr_match, %ff7rt_wr_share");
+  add("inv0 = extractvalue %dx.types.ResRet.i32 %ff7rt_wr_p0, 1");
+  add("inv = bitcast i32 %ff7rt_wr_inv0 to float");
+  add("test0 = extractvalue %dx.types.ResRet.i32 %ff7rt_wr_p0, 2");
+  add("test = bitcast i32 %ff7rt_wr_test0 to float");
+  add("debug = fcmp ogt float %ff7rt_wr_test, 0.000000e+00");
+  add("show = fmul float %ff7rt_wr_test, %ff7rt_wr_weight");
+  add("other = fsub float 1.000000e+00, %ff7rt_wr_weight");
+  for (int i = 0; i < 3; ++i) {
+    std::string c(1, "rgb"[i]);
+    const std::string p = "%ff7rt_wr_" + c;
+    add(c + "_lit = extractvalue %dx.types.ResRet.f32 %ff7rt_wr_colour, " + std::to_string(i));
+    add(c + "_scene = fmul float " + p + "_lit, %ff7rt_wr_inv");
+    add(c + "_max = call float @dx.op.binary.f32(i32 36, float " + p + "_scene, float 6.500000e+04)");
+    add(c + "_min = call float @dx.op.binary.f32(i32 35, float " + p + "_max, float 0.000000e+00)");
+    add(c + "_source = fmul float " + p + "_min, %ff7rt_wr_weight");
+    add(c + "_ray = fmul float " + p + "_base, %ff7rt_wr_other");
+    add(c + "_blend = fadd float " + p + "_ray, " + p + "_source");
+    add(c + " = select i1 %ff7rt_wr_debug, float %ff7rt_wr_show, float " + p + "_blend");
+  }
+  return true;
+}
+
 }  // namespace
 
 bool IsWaterReflectionPS(const void* code, size_t size) {
@@ -567,33 +633,38 @@ bool PatchReflectText(std::string& text, std::string* why) {
 
   // Insert the WaterReflect ByteAddressBuffer load right before the earliest FMax line (after any PHIs in that block).
   const size_t insert_at = std::min({blend.fmax_line[0], blend.fmax_line[1], blend.fmax_line[2]});
-  const std::vector<std::string> load_ir = {
+  std::vector<std::string> load_ir = {
       "  %ff7rt_wr_h0 = call %dx.types.Handle @dx.op.createHandleFromBinding(i32 217, %dx.types.ResBind { i32 " +
           std::to_string(kReflectSrvRegister) + ", i32 " + std::to_string(kReflectSrvRegister) + ", i32 " +
           std::to_string(kReflectSrvSpace) + ", i8 0 }, i32 " + std::to_string(kReflectSrvRegister) + ", i1 false)",
       "  %ff7rt_wr_h = call %dx.types.Handle @dx.op.annotateHandle(i32 216, %dx.types.Handle %ff7rt_wr_h0, "
       "%dx.types.ResourceProperties { i32 11, i32 0 })",
       "  %ff7rt_wr_p0 = call %dx.types.ResRet.i32 @dx.op.rawBufferLoad.i32(i32 139, %dx.types.Handle %ff7rt_wr_h, "
-      "i32 0, i32 undef, i8 1, i32 4)",
+      "i32 0, i32 undef, i8 7, i32 4)",
       "  %ff7rt_wr_pitch = extractvalue %dx.types.ResRet.i32 %ff7rt_wr_p0, 0",
       "  %ff7rt_wr_px = fptoui float " + sv_pos_x + " to i32",
       "  %ff7rt_wr_py = fptoui float " + sv_pos_y + " to i32",
       "  %ff7rt_wr_row = mul i32 %ff7rt_wr_pitch, %ff7rt_wr_py",
       "  %ff7rt_wr_idx = add i32 %ff7rt_wr_row, %ff7rt_wr_px",
-      "  %ff7rt_wr_off0 = shl i32 %ff7rt_wr_idx, 3",
+      "  %ff7rt_wr_off0 = mul i32 %ff7rt_wr_idx, 12",
       "  %ff7rt_wr_off = add i32 %ff7rt_wr_off0, 16",
       "  %ff7rt_wr_v = call %dx.types.ResRet.i32 @dx.op.rawBufferLoad.i32(i32 139, %dx.types.Handle %ff7rt_wr_h, "
-      "i32 %ff7rt_wr_off, i32 undef, i8 3, i32 4)",
+      "i32 %ff7rt_wr_off, i32 undef, i8 7, i32 4)",
       "  %ff7rt_wr_lo = extractvalue %dx.types.ResRet.i32 %ff7rt_wr_v, 0",
       "  %ff7rt_wr_hi = extractvalue %dx.types.ResRet.i32 %ff7rt_wr_v, 1",
-      "  %ff7rt_wr_r = call float @dx.op.legacyF16ToF32(i32 131, i32 %ff7rt_wr_lo)",
+      "  %ff7rt_wr_r_base = call float @dx.op.legacyF16ToF32(i32 131, i32 %ff7rt_wr_lo)",
       "  %ff7rt_wr_g0 = lshr i32 %ff7rt_wr_lo, 16",
-      "  %ff7rt_wr_g = call float @dx.op.legacyF16ToF32(i32 131, i32 %ff7rt_wr_g0)",
-      "  %ff7rt_wr_b = call float @dx.op.legacyF16ToF32(i32 131, i32 %ff7rt_wr_hi)",
+      "  %ff7rt_wr_g_base = call float @dx.op.legacyF16ToF32(i32 131, i32 %ff7rt_wr_g0)",
+      "  %ff7rt_wr_b_base = call float @dx.op.legacyF16ToF32(i32 131, i32 %ff7rt_wr_hi)",
       "  %ff7rt_wr_a0 = lshr i32 %ff7rt_wr_hi, 16",
       "  %ff7rt_wr_a = call float @dx.op.legacyF16ToF32(i32 131, i32 %ff7rt_wr_a0)",
       "  %ff7rt_wr_hit = fcmp ogt float %ff7rt_wr_a, 0.000000e+00",
   };
+  if (!WaterDetail(ir, load_ir)) {
+    // A shader variant without scene depth still gets its traced colour.
+    for (std::string c : {"r", "g", "b"})
+      load_ir.push_back("  %ff7rt_wr_" + c + " = fmul float %ff7rt_wr_" + c + "_base, 1.000000e+00");
+  }
   lines.insert(lines.begin() + static_cast<ptrdiff_t>(insert_at), load_ir.begin(), load_ir.end());
 
   if (!AddWaterReflectSrvMetadata(lines, why)) return false;

@@ -9,6 +9,8 @@
 #ifndef FF7RT_LAMP_GRID_HLSLI
 #define FF7RT_LAMP_GRID_HLSLI
 
+#include "lamp_pattern.hlsli"
+
 // The cell of `world` (cm): its entries from `first`, `count` of them (`live`: its live lamps alone, a colour above 0,
 // listed first (build 45); else every one, the gone ones' marks too) and `entries`, where the entries start in LampsIn
 // (0 with no grid: the lamps in order). False where no lamp reaches: no lamps, or past every lamp's sphere.

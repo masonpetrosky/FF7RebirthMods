@@ -20,7 +20,7 @@
 namespace ff7rt::gi {
 namespace {
 
-ID3D12Device* g_device = nullptr;  // Initialize's (not held: Shutdown comes with the device's end)
+ID3D12Device* g_device = nullptr;       // Initialize's (not held: Shutdown comes with the device's end)
 ID3D12RootSignature* g_root = nullptr;  // the marker's
 ID3D12PipelineState* g_marker = nullptr;
 ID3D12RootSignature* g_light_root = nullptr;
@@ -52,7 +52,7 @@ std::vector<ID3D12Resource*> g_retired_samples;
 constexpr D3D12_DESCRIPTOR_RANGE_FLAGS kVolatile =
     D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE;
 constexpr uint32_t kCalibrationStep = 16;  // sky_level.hlsli's
-constexpr uint32_t kLevelConstants = 6;    // gi.hlsl's LevelConstants
+constexpr uint32_t kLevelConstants = 8;    // gi.hlsl's LevelConstants
 
 uint32_t Bits(float f) {
   uint32_t u;
@@ -104,17 +104,17 @@ bool Initialize(ID3D12Device* device, std::string* error) {
   if (g_reuse == nullptr) return false;
 #endif
   // The sky's level: the votes and the sky (root UAVs), its settings.
-  g_level_root = compute::MakeRootSignature(device,
-                                            {compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 0),
-                                             compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 1),
-                                             compute::RootConstants(0, 0, kLevelConstants)},
-                                            "the sky level's", error);
+  g_level_root = compute::MakeRootSignature(
+      device,
+      {compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 0), compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 1),
+       compute::RootConstants(0, 0, kLevelConstants)},
+      "the sky level's", error);
   if (g_level_root == nullptr) return false;
   g_level = compute::MakePipeline(device, g_level_root, kGiLevel, sizeof(kGiLevel), "the sky's level", error);
   if (g_level == nullptr) return false;
   // Our buffers (zeroed: no sky until Level's first run gives it).
   const D3D12_RESOURCE_FLAGS uav = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-  g_histogram = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{kLevelBins} * 3 * 4, uav,
+  g_histogram = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{kHistogramWords} * 4, uav,
                                     D3D12_RESOURCE_STATE_COMMON);
   g_level_buffer = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, kLevelBytes, uav, D3D12_RESOURCE_STATE_COMMON);
   g_sky_readback = compute::MakeBuffer(device, D3D12_HEAP_TYPE_READBACK, kLevelBytes * kReadbackSlots,
@@ -178,8 +178,12 @@ bool ready() {
 #endif
 }
 
-ID3D12Resource* HistogramBuffer() { return g_histogram; }
-ID3D12Resource* LevelBuffer() { return g_level_buffer; }
+ID3D12Resource* HistogramBuffer() {
+  return g_histogram;
+}
+ID3D12Resource* LevelBuffer() {
+  return g_level_buffer;
+}
 
 ID3D12Resource* SamplesBuffer(uint64_t bytes) {
   std::lock_guard lock(g_samples_mutex);
@@ -224,7 +228,9 @@ void PackLightConstants(const LightInputs& in, uint32_t c[kLightConstants]) {
   c[20] = in.samples_pitch;
 }
 
-ID3D12RootSignature* LightRoot() { return g_light_root; }
+ID3D12RootSignature* LightRoot() {
+  return g_light_root;
+}
 
 void BindLight(ID3D12GraphicsCommandList* list, const LightInputs& in) {
   list->SetComputeRootSignature(g_light_root);
@@ -232,8 +238,9 @@ void BindLight(ID3D12GraphicsCommandList* list, const LightInputs& in) {
   list->SetComputeRootDescriptorTable(kParamGBufferA, in.gbuffer_a);
   list->SetComputeRootDescriptorTable(kParamGBufferB, in.gbuffer_b);
   if (in.b.ptr != 0) list->SetComputeRootDescriptorTable(kParamB, in.b);
-  const D3D12_GPU_VIRTUAL_ADDRESS views[9] = {in.tlas,         in.records,        in.uv_soup, in.masks, in.albedo_records,
-                                              in.albedo_tiles, in.section_albedo, in.soup,    in.sky_level};
+  const D3D12_GPU_VIRTUAL_ADDRESS views[9] = {in.tlas,           in.records,        in.uv_soup,
+                                              in.masks,          in.albedo_records, in.albedo_tiles,
+                                              in.section_albedo, in.soup,           in.sky_level};
   for (UINT i = 0; i < 9; ++i) list->SetComputeRootShaderResourceView(kParamTlas + i, views[i]);
   list->SetComputeRootConstantBufferView(kParamView, in.view);
   uint32_t constants[kLightConstants];
@@ -254,14 +261,15 @@ void RecordCalibrate(ID3D12GraphicsCommandList* list, const LightInputs& in) {
 }
 
 void RecordLevel(ID3D12GraphicsCommandList* list, D3D12_GPU_VIRTUAL_ADDRESS histogram, D3D12_GPU_VIRTUAL_ADDRESS level,
-                 const LevelSettings& settings, float dt) {
+                 const LevelSettings& settings, float dt, float sun_lux) {
   if (g_level == nullptr) return;
   list->SetComputeRootSignature(g_level_root);
   list->SetComputeRootUnorderedAccessView(0, histogram);
   list->SetComputeRootUnorderedAccessView(1, level);
-  const uint32_t constants[kLevelConstants] = {Bits(settings.first_sky[0]), Bits(settings.first_sky[1]),
-                                               Bits(settings.first_sky[2]), Bits(settings.time_constant),
-                                               settings.min_votes, Bits(dt)};
+  const uint32_t constants[kLevelConstants] = {Bits(settings.first_sky[0]),  Bits(settings.first_sky[1]),
+                                               Bits(settings.first_sky[2]),  Bits(settings.time_constant),
+                                               settings.min_votes,           Bits(dt),
+                                               settings.room_bake ? 1u : 0u, Bits(sun_lux)};
   list->SetComputeRoot32BitConstants(2, kLevelConstants, constants, 0);
   list->SetPipelineState(g_level);
   list->Dispatch(1, 1, 1);
@@ -312,9 +320,14 @@ void RecordSky(ID3D12GraphicsCommandList* list, LightInputs& in, const LevelSett
   } else {
     compute::Transition(list, g_level_buffer, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
   }
-  RecordCalibrate(list, in);
+  // Calibrate uses only the high half for its frame index. Signal the room histogram
+  // in its otherwise unused ray count, without changing the subsequent passes.
+  auto calibration = in;
+  calibration.rays = settings.room_bake ? 0x8000u : 0u;
+  RecordCalibrate(list, calibration);
   compute::UavBarrier(list);
-  RecordLevel(list, in.histogram, in.sky_level, settings, in.dt);
+  const float lux = in.sun_color[0] * 0.2126f + in.sun_color[1] * 0.7152f + in.sun_color[2] * 0.0722f;
+  RecordLevel(list, in.histogram, in.sky_level, settings, in.dt, lux);
   compute::Transition(list, g_level_buffer, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
                       D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 }
@@ -354,12 +367,15 @@ void RecordAtSampleGi(ID3D12GraphicsCommandList* list, LightInputs in, const Lev
   RecordEnd(list, in);
 }
 
-bool ReadSky(float rgb[3], uint32_t* updates) {
+bool ReadSky(float rgb[3], uint32_t* updates, bool* room, float* guidance) {
   const uint64_t blocks = g_blocks.load();
   if (g_sky_mapped == nullptr || blocks < kReadbackSlots) return false;
   const uint8_t* slot = g_sky_mapped + (blocks % kReadbackSlots) * kLevelBytes;  // the oldest
   memcpy(rgb, slot, 12);
   memcpy(updates, slot + 12, 4);
+  if (room) *room = (*updates & kRoomLevel) != 0;
+  if (guidance) memcpy(guidance, slot + 20, 12);
+  *updates &= ~kRoomLevel;
   return true;
 }
 

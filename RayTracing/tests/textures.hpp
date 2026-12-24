@@ -20,10 +20,10 @@ namespace ff7rt::test {
 // A texture of `format` with `slices` array slices of `mip_count` mips each; `subresources` slice by slice, mip by mip
 // (D3D12's subresource order), each its tightly packed rows (of pixels, or of 4x4 blocks for a block format; rows past
 // the data's end left zero), with `flags`, left in `state`; null when it cannot be made.
-inline ID3D12Resource* UploadTextureArray(Gpu& gpu, DXGI_FORMAT format, uint32_t width, uint32_t height, uint32_t slices,
-                                          uint32_t mip_count, const std::vector<std::vector<uint8_t>>& subresources,
-                                          D3D12_RESOURCE_FLAGS flags = D3D12_RESOURCE_FLAG_NONE,
-                                          D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE) {
+inline ID3D12Resource* UploadTextureArray(
+    Gpu& gpu, DXGI_FORMAT format, uint32_t width, uint32_t height, uint32_t slices, uint32_t mip_count,
+    const std::vector<std::vector<uint8_t>>& subresources, D3D12_RESOURCE_FLAGS flags = D3D12_RESOURCE_FLAG_NONE,
+    D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE) {
   const UINT count = slices * mip_count;
   if (width == 0 || height == 0 || count == 0 || subresources.size() != count) return nullptr;
   D3D12_HEAP_PROPERTIES heap = {D3D12_HEAP_TYPE_DEFAULT};
@@ -159,8 +159,7 @@ inline std::filesystem::path SceneDepthStem(const std::filesystem::path& folder)
 
 // The saved D32S8 depth (8 bytes a pixel: float depth, stencil, padding) as an R32_FLOAT texture in
 // NON_PIXEL_SHADER_RESOURCE state, the depth plane's state at the base pass (SceneDepthStem's).
-inline ID3D12Resource* DepthTexture(Gpu& gpu, const std::filesystem::path& folder, uint32_t* width,
-                                    uint32_t* height) {
+inline ID3D12Resource* DepthTexture(Gpu& gpu, const std::filesystem::path& folder, uint32_t* width, uint32_t* height) {
   const std::filesystem::path stem = SceneDepthStem(folder);
   if (stem.empty()) return nullptr;
   const std::vector<uint8_t> info = ReadFile(stem.string() + ".json");
@@ -174,9 +173,11 @@ inline ID3D12Resource* DepthTexture(Gpu& gpu, const std::filesystem::path& folde
   return UploadTexture(gpu, DXGI_FORMAT_R32_FLOAT, *width, *height, {depth});
 }
 
-// The format a texture tools/rdc_textures.py saved is viewed with, as the game views it: its BC1 base colours as sRGB,
-// its BC4 masks and metallic and its BC5 normals as UNORM; DXGI_FORMAT_UNKNOWN for another.
+// The format a texture tools/rdc_textures.py saved is viewed with, as the game views it: base colours (BC1 and BGRA8)
+// as sRGB, its BC4 masks and metallic and its BC5 normals as UNORM; DXGI_FORMAT_UNKNOWN for another.
 inline DXGI_FORMAT GameTextureFormat(const std::string& name) {
+  // The uncompressed white material in the street's base pass is bound through an sRGB view.
+  if (name == "B8G8R8A8_TYPELESS" || name == "B8G8R8A8_SRGB") return DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
   if (name.rfind("BC1", 0) == 0) return DXGI_FORMAT_BC1_UNORM_SRGB;
   if (name.rfind("BC4", 0) == 0) return DXGI_FORMAT_BC4_UNORM;
   if (name.rfind("BC5", 0) == 0) return DXGI_FORMAT_BC5_UNORM;
@@ -203,9 +204,12 @@ inline ID3D12Resource* Bc4Texture(Gpu& gpu, const std::vector<uint8_t>& blocks, 
   return UploadTexture(gpu, DXGI_FORMAT_BC4_UNORM, width, height, {blocks});
 }
 
+enum class Bc4Decoder { kSpecification, kNvidia };
+
 // BC4's red at texel (x, y) of tightly packed blocks, by the format's specification (the GPU's decode may differ by a
 // few 255ths near the middle: docs/recon.md).
-inline float Bc4Texel(const std::vector<uint8_t>& blocks, uint32_t width, uint32_t x, uint32_t y) {
+inline float Bc4Texel(const std::vector<uint8_t>& blocks, uint32_t width, uint32_t x, uint32_t y,
+                      Bc4Decoder decoder = Bc4Decoder::kSpecification) {
   const uint32_t blocks_across = (width + 3) / 4;
   const size_t at = (size_t{y / 4} * blocks_across + x / 4) * 8;
   if (at + 8 > blocks.size()) return 0;
@@ -213,6 +217,15 @@ inline float Bc4Texel(const std::vector<uint8_t>& blocks, uint32_t width, uint32
   uint64_t bits = 0;
   for (int i = 0; i < 6; ++i) bits |= uint64_t{blocks[at + 2 + i]} << (8 * i);
   const uint32_t code = static_cast<uint32_t>(bits >> (3 * ((y % 4) * 4 + x % 4))) & 7;
+  if (decoder == Bc4Decoder::kNvidia) {
+    // Measured on the 5070 Ti with both endpoint orders and all codes.
+    // The 16-bit UNORM result is linear in the original bytes (docs/recon.md).
+    constexpr uint16_t eight[] = {0, 257, 36, 72, 113, 144, 185, 221};
+    constexpr uint16_t six[] = {0, 257, 48, 96, 161, 209};
+    if (r0 <= r1 && code >= 6) return code == 6 ? 0.0f : 1.0f;
+    const float weight = r0 > r1 ? eight[code] : six[code];
+    return (r0 * (257 - weight) + r1 * weight) / 65535;
+  }
   float value = 0;
   if (r0 > r1) {
     value = code == 0 ? r0 : code == 1 ? r1 : ((8 - code) * r0 + (code - 1) * r1) / 7;
@@ -243,7 +256,7 @@ inline void Bc1Texel(const std::vector<uint8_t>& blocks, uint32_t width, uint32_
   if (decoder == Bc1Decoder::kNvidia) {
     const int r0 = (c0 >> 11) & 31, g0 = (c0 >> 5) & 63, b0 = c0 & 31;
     const int r1 = (c1 >> 11) & 31, g1 = (c1 >> 5) & 63, b1 = c1 & 31;
-    const int ge0 = g0 << 2 | g0 >> 4, ge1 = g1 << 2 | g1 >> 4;  // green expanded to 8 bits
+    const int ge0 = g0 << 2 | g0 >> 4, ge1 = g1 << 2 | g1 >> 4;                 // green expanded to 8 bits
     const auto third5 = [](int v0, int v1) { return (2 * v0 + v1) * 22 / 8; };  // 2/3 v0 + 1/3 v1
     const auto third6 = [](int e0, int e1) { return (256 * e0 + (e1 - e0) / 4 + 128 + (e1 - e0) * 80) / 256; };
     const auto half5 = [](int v0, int v1) { return (v0 + v1) * 33 / 8; };
@@ -286,12 +299,9 @@ inline void Bc1Texel(const std::vector<uint8_t>& blocks, uint32_t width, uint32_
 inline float HalfToFloat(uint16_t h) {
   const uint32_t sign = (h >> 15) & 1, exponent = (h >> 10) & 31, mantissa = h & 1023;
   float value;
-  if (exponent == 0)
-    value = std::ldexp(static_cast<float>(mantissa), -24);
-  else if (exponent == 31)
-    value = mantissa == 0 ? INFINITY : NAN;
-  else
-    value = std::ldexp(static_cast<float>(mantissa | 1024), static_cast<int>(exponent) - 25);
+  if (exponent == 0) value = std::ldexp(static_cast<float>(mantissa), -24);
+  else if (exponent == 31) value = mantissa == 0 ? INFINITY : NAN;
+  else value = std::ldexp(static_cast<float>(mantissa | 1024), static_cast<int>(exponent) - 25);
   return sign != 0 ? -value : value;
 }
 

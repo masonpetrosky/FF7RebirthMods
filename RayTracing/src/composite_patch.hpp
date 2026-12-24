@@ -13,8 +13,9 @@
 // x the shading model's specular factor, R the reflection captures blended toward ScreenSpaceReflectionsTexture in
 // log space by SSR's alpha. With `reflections`, where SSR's alpha is our marker (more than 1.5; the game's SSR writes
 // at most 1), R is SSR's colour (times OneOverPreExposure, as the composite reads SSR) plus (alpha - 2) x the captures'
-// D (the share of our rays that reached the sky, which the captures hold: "Reflections in motion", D), and the
-// occlusion 1 (our rays have the occlusion); elsewhere the game's. Found by its structure: SSR's load and its scaling,
+// D (sky plus the broad part of a rough lobe). The capture and AmbiguousLightA keep the game's occlusion.
+// Only the ray's colour uses max(occlusion, material AO), since it already tested visibility.
+// Found by its structure, SSR's load and its scaling,
 // the blend (FMax, Log, the fsub, the alpha's fmul, the fadd, Exp; the fsub's other side the Log of FMax(1e-9, D)), R's
 // sum with AmbiguousLightA, that sum's product with the occlusion. SPDX-License-Identifier: MIT
 
@@ -30,7 +31,8 @@
 namespace ff7rt::composite {
 
 enum class Mode {
-  // Where B's alpha is our marker (more than 1.5; SampleGI writes 1), the diffuse irradiance is B's colour as it is
+  // Where B's alpha is our raw marker (2; SampleGI writes 1, guided RT and PT write 3), the diffuse irradiance is B's
+  // colour as it is
   // (pre-exposed, so times OneOverPreExposure, as the composite reads B) times m and times the material's own AO (its
   // texture's: detail no ray of ours sees), with no AO texture and no multi-bounce factor (our rays have the visibility
   // and every bounce); elsewhere the game's, unchanged.

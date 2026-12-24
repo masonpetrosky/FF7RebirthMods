@@ -305,7 +305,9 @@ def restore_sky(ini, original, staged=None):
     current = ini.read_bytes()
     if original == current:
         return True
-    sky = re.compile(rb"^LastSky=[^\r\n]*", re.MULTILINE)
+    # If this is the first run the renderer appends the key, including a line
+    # ending. Remove that too, without normalizing any other INI bytes.
+    sky = re.compile(rb"^LastSky=[^\r\n]*(?:\r?\n|$)", re.MULTILINE)
     if game.game_running() or sky.sub(b"", current) != sky.sub(b"", original if staged is None else staged):
         print("Game running or settings other than LastSky changed. INI left alone.")
         return False
@@ -386,7 +388,7 @@ def main():
     return 0 if ok else 1
 
 
-def replay(folder, save, run, settings=None):
+def replay(folder, save, run, settings=None, *, record_load=False):
     """One fresh folder and one session. Stage any temporary settings only while closed."""
     if game.game_running() or game.read_marker().get("saves"):
         sys.exit("Game running or saves from a previous session still pending")
@@ -396,7 +398,14 @@ def replay(folder, save, run, settings=None):
     original = staged = ini.read_bytes()
     started = time.time()
     launch = argparse.Namespace(
-        save=str(save), title=False, plain=False, launch_timeout=600, world_timeout=240, settle=0
+        save=str(save),
+        load_row=-1,
+        title=False,
+        plain=True,
+        launch_timeout=600,
+        world_timeout=240,
+        settle=0,
+        record_load=record_load,
     )
     ok = False
     try:
@@ -407,7 +416,7 @@ def replay(folder, save, run, settings=None):
             for key, value in settings.items():
                 installed_ini.set_value(installed_ini.RAY_TRACING, key, value)
                 staged = ini.read_bytes()
-        if game.start(launch) == 0 and not launch.plain:
+        if game.start(launch) == 0 and game.game_in_front() and game.SESSION_OFF_LINE not in game.log_since(started):
             ok = run(started)
     finally:
         try:

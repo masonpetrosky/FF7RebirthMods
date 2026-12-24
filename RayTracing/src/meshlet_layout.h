@@ -1,0 +1,20 @@
+// Shared byte layout of one frame of opaque LocalVF geometry.
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#define FF7RT_MESH_CACHE 32768
+#define FF7RT_MESH_PROBES 32
+#define FF7RT_MESH_REQUESTS 512
+#define FF7RT_MESH_INSTANCES 32768
+#define FF7RT_MESH_MAX_TRIS 128
+// First 64 bytes hold counts. The used bitset and request records return to the CPU.
+// Vertex data and placements never make a round trip.
+#define FF7RT_MESH_USED 64
+#define FF7RT_MESH_KEYS (FF7RT_MESH_USED + FF7RT_MESH_CACHE / 8)
+#define FF7RT_MESH_REPORT (FF7RT_MESH_KEYS + FF7RT_MESH_REQUESTS * 16)
+#define FF7RT_MESH_LOOKUP FF7RT_MESH_REPORT
+#define FF7RT_MESH_PENDING (FF7RT_MESH_LOOKUP + FF7RT_MESH_CACHE * 16)
+#define FF7RT_MESH_PLACED (FF7RT_MESH_PENDING + FF7RT_MESH_REQUESTS * 4 * 8)
+#define FF7RT_MESH_INST (FF7RT_MESH_PLACED + FF7RT_MESH_INSTANCES * 2 * 8)
+#define FF7RT_MESH_VERT (FF7RT_MESH_INST + FF7RT_MESH_INSTANCES * 64)
+#define FF7RT_MESH_BYTES (FF7RT_MESH_VERT + FF7RT_MESH_REQUESTS * (FF7RT_MESH_MAX_TRIS * 36))

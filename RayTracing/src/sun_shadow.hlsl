@@ -102,16 +102,16 @@ uint SunHash(uint x) {
   return x;
 }
 
-float3 ToSunDisc(uint2 pixel, float3 to_sun) {
+float3 ToSunDisc(uint2 pixel, float3 to_sun, uint frame, bool opposite) {
   const float sin_r = saturate(LightRows[6].x);  // DeferredLightUniforms_SourceRadius
   if ((sun_flags & 1u) == 0 || !(sin_r > 0)) return to_sun;
-  const uint h = SunHash(pixel.x * 0x8DA6B343u ^ SunHash(pixel.y * 0xD8163841u ^ SunHash(sun_frame * 0xCB1AB31Fu ^ 0x5E7Du)));
+  const uint h = SunHash(pixel.x * 0x8DA6B343u ^ SunHash(pixel.y * 0xD8163841u ^ SunHash(frame * 0xCB1AB31Fu ^ 0x5E7Du)));
   const float u = float(h >> 8) * (1.0 / 16777216.0), v = float(SunHash(h) >> 8) * (1.0 / 16777216.0);
   const float tan_r = sin_r / sqrt(max(1 - sin_r * sin_r, 1e-6));
   const float3 t = normalize(abs(to_sun.z) < 0.999 ? cross(to_sun, float3(0, 0, 1)) : cross(to_sun, float3(1, 0, 0)));
   const float3 b = cross(to_sun, t);
   const float r = sqrt(u) * tan_r, a = 6.2831853 * v;
-  return normalize(to_sun + r * (cos(a) * t + sin(a) * b));
+  return normalize(to_sun + (opposite ? -r : r) * (cos(a) * t + sin(a) * b));
 }
 static const uint kCasters = 0x01;  // InstanceMask bit of what casts shadows (draws.hpp)
 
@@ -125,7 +125,7 @@ uint ShadingModel(uint2 pixel) {
 
 // The sun's visibility at a pixel of the view rect: kVisible, kShadowed, kFacingAway or kSky. DETAIL: `detail` gets
 // the hit's instance index, instance ID, geometry index, primitive index, distance and translated world position.
-uint SunVisibility(uint2 pixel, out uint4 detail0, out uint4 detail1) {
+uint SunVisibility(uint2 pixel, uint frame, out uint4 detail0, out uint4 detail1, bool opposite = false) {
   detail0 = uint4(0xFFFFFFFFu, 0, 0, 0);
   detail1 = uint4(0, 0, 0, 0);
   const float device_z = Depth.Load(int3(pixel, 0));
@@ -149,7 +149,7 @@ uint SunVisibility(uint2 pixel, out uint4 detail0, out uint4 detail1) {
   }
   RayDesc ray;
   ray.Origin = origin;
-  ray.Direction = ToSunDisc(pixel, to_sun);
+  ray.Direction = ToSunDisc(pixel, to_sun, frame, opposite);
   ray.TMin = 0;
   ray.TMax = 1e7;  // 100 km
   RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
@@ -160,6 +160,16 @@ uint SunVisibility(uint2 pixel, out uint4 detail0, out uint4 detail1) {
                   query.CommittedPrimitiveIndex());
   detail1 = uint4(asuint(t), asuint(ray.Origin + ray.Direction * t));
   return kShadowed;
+}
+
+// Keep the first ray's details for the diagnostic view. A second sample only adds information
+// for a nonzero source with a valid receiver. The tag 128 is a half-visible disc.
+uint SunSamples(uint2 pixel, out uint4 detail0, out uint4 detail1) {
+  const uint v = SunVisibility(pixel, sun_frame, detail0, detail1);
+  if ((sun_flags & 4u) == 0 || !(LightRows[6].x > 0) || (v != kVisible && v != kShadowed)) return v;
+  uint4 unused0, unused1;
+  // Opposite taps preserve uniform area sampling and straddle a straight shadow edge.
+  return v == SunVisibility(pixel, sun_frame, unused0, unused1, true) ? v : 128u;
 }
 
 #if PIXEL
@@ -174,8 +184,8 @@ float4 SunPS(float4 position : SV_Position) : SV_Target {
   if (Fit.Load(0) != 0) discard;  // our scene does not fit the view: the game's visibility stays
   SampleSection(uint2(position.xy));
   uint4 detail0, detail1;
-  const uint v = SunVisibility(uint2(position.xy), detail0, detail1);
-  const float visibility = v == kVisible || v == kSky ? 1 : 0;
+  const uint v = SunSamples(uint2(position.xy), detail0, detail1);
+  const float visibility = v == 128u ? 0.5 : (v == kVisible || v == kSky ? 1.0 : 0.0);
   return float4(visibility, visibility, 1, 1);  // the pipeline writes .x and .y only
 }
 
@@ -186,7 +196,7 @@ float4 SunPS(float4 position : SV_Position) : SV_Target {
   if (id.x >= rect_size.x || id.y >= rect_size.y) return;
   const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + id.xy;
   uint4 detail0, detail1;
-  Out.Store((id.y * out_pitch + id.x) * 4, SunVisibility(pixel, detail0, detail1));
+  Out.Store((id.y * out_pitch + id.x) * 4, SunSamples(pixel, detail0, detail1));
 #if DETAIL
   Detail.Store4((id.y * out_pitch + id.x) * 32, detail0);
   Detail.Store4((id.y * out_pitch + id.x) * 32 + 16, detail1);

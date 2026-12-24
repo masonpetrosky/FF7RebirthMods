@@ -28,6 +28,8 @@
 #ifndef FF7RT_DIRECT_LIGHT_HLSLI
 #define FF7RT_DIRECT_LIGHT_HLSLI
 
+#include "light_origin.hlsli"
+
 #include "game_surface.hlsli"
 
 static const float kDirectInvPi = 0.318309873;
@@ -68,7 +70,7 @@ GameSurface MakeGameSurface(float4 ga, float4 gb, float4 gc, float4 gd, float4 g
   s.model = uint(round(gb.a * 255)) & 15u;
   s.wet = wet;
   const bool eye = s.model == kGameEye;
-  const float metallic = eye ? 0.0 : gb.r, gao = eye ? 1.0 : gc.a;
+  const float metallic = GameMetallic(gb.r, s.model), gao = eye ? 1.0 : gc.a;
   const float3 spec_color = GameF0(ga.a, gb.r, s.model, gc.rgb);
   const float3 wet_f0 = pow(max(0.0, spec_color - 0.0199999996) * 1.02040815, 1.39999998);
   s.f0 = (wet_f0 - spec_color) * wet + spec_color;
@@ -355,7 +357,7 @@ void GameLampRadiance(GameSurface s, float3 surface, float3 pre, float4 rows[7],
   specular = 0;
   l = 0;
   if (!(shadow > 0)) return;
-  const float3 to = rows[1].xyz + pre - surface;
+  const float3 to = TranslateLight(rows[1].xyz, pre) - surface;
   const float dist_sqr = dot(to, to);
   const float sr = rows[6].x, inv_r = rows[1].w;
   const float q = (inv_r * inv_r) * dist_sqr;
@@ -373,13 +375,10 @@ void GameLampRadiance(GameSurface s, float3 surface, float3 pre, float4 rows[7],
   specular *= mask * rows[2].xyz;
 }
 
-// 165072's light texture: where a lat-long image around the light is looked up, by the light-to-pixel direction in
-// the light's (Direction, Tangent) frame; its colour multiplies the lamp's.
+#include "lamp_pattern.hlsli"
+
 float2 GameLightTextureUv(float4 rows[7], float3 l) {
-  const float3 pd = -l, d = rows[3].xyz, t = rows[4].xyz;
-  const float3 b = cross(t, d);
-  const float vx = dot(pd, d), vy = -dot(pd, t), vz = -dot(pd, b);
-  return float2(frac(atan2(vy, vx) * 0.159154937 + 1.0), asin(clamp(vz, -1.0, 1.0)) * kDirectInvPi + 0.5);
+  return LampImageUv(rows[3].xyz, rows[4].xyz, l);
 }
 
 // The sun's radiance, shadowed by `shadow` (its attenuation as the game fades it, or our visibility).

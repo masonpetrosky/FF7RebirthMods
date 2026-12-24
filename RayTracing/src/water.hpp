@@ -1,7 +1,8 @@
 // GPU resources for ray-traced water reflections (water_patch.hpp + water_reflect.hlsl):
 //   WaterGbuf    (R16G16B16A16_FLOAT): world-space reflection vector R written by WaterGbufPS
 //   WaterDepth   (R32_FLOAT):          water SV_Position.z written by WaterGbufPS
-//   WaterReflect (ByteAddressBuffer):  half4(radiance, alpha) written by WaterReflectCS and read by WaterPatchPS at t0, space99
+//   WaterReflect (ByteAddressBuffer):  half4(radiance, alpha) written by WaterReflectCS and read by WaterPatchPS at t0,
+//   space99
 // SPDX-License-Identifier: MIT
 
 #pragma once
@@ -40,7 +41,8 @@ void BeginGbuf(ID3D12GraphicsCommandList* list, const Target& target);
 // Transition WaterGbuf + WaterDepth -> NON_PIXEL_SHADER_RESOURCE, WaterReflect -> UNORDERED_ACCESS,
 // dispatch WaterReflectCS on probes' root signature, then transition WaterReflect -> PIXEL_SHADER_RESOURCE
 // and WaterGbuf/WaterDepth -> COMMON. Caller must restore the game's descriptor heaps afterward.
-void RecordTrace(ID3D12GraphicsCommandList* list, const Target& target, const gi::LightInputs& base_in, bool emissive);
+void RecordTrace(ID3D12GraphicsCommandList* list, const Target& target, const gi::LightInputs& base_in, bool emissive,
+                 uint32_t detail_test = 0);
 
 // Transition WaterReflect -> COMMON after the water draw completes.
 void EndShade(ID3D12GraphicsCommandList* list, const Target& target);

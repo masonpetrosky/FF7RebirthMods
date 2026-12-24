@@ -123,7 +123,7 @@ def measure(folder):
     start, tests, _ = motion.open_shot(film)
     if tests or json.loads((film / "cabin.json").read_text())["every"] != 1:
         raise ValueError("Expected uninterrupted path-traced frames")
-    raw, times = motion.read(film, "cabin", motion.EARLY, 66, start)
+    raw, times = motion.read(film, "cabin", motion.EARLY, None, start)
     small = motion.small_nits(raw)
     whole, torso, sites = scores(small, plan["rotation"])
     keep = motion.torso_frames(times)

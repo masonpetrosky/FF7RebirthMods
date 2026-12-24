@@ -64,9 +64,9 @@ static const float kCharFloorGain = 1.40;
 float FloorGain(uint channel) { return channel == 0u ? kEnvFloorGain : kCharFloorGain; }
 
 // B holding the game's bake: SampleGI's alpha is 1 on the surfaces it lights (0 on the sky) and every write of ours
-// is 2, so a pixel it did not write this frame holds our own output, which the floor's fit must never take for a
+// is marked, so a pixel it did not write this frame holds our own output, which the floor's fit must never take for a
 // bake (2026-12-11: the hall run whose environment whitened; the health lines count such pixels, Health's ours).
-bool GameBake(float4 bake) { return bake.a != 0.0 && bake.a < 1.5; }
+#include "bake_guidance.hlsli"
 
 // A pixel's sample of the fit, for its cell's sums: its difference from the bake as far as its rays were open (0-1, or
 // a single ray's weight).
@@ -84,8 +84,10 @@ float FloorFitOpen(uint slot) { return slot < kFloorBins ? kFloorFitOpen : kFloo
 // six cells a point).
 uint FloorBin(float3 n) {
   const float3 a = abs(n);
-  const uint axis = a.x >= a.y && a.x >= a.z ? 0u : a.y >= a.z ? 1u : 2u;
-  return axis * 2u + (n[axis] < 0.0 ? 1u : 0u);
+  // A dynamic index on the vector forced an addressable array in every lighting kernel.
+  if (a.x >= a.y && a.x >= a.z) return n.x < 0 ? 1u : 0u;
+  if (a.y >= a.z) return n.y < 0 ? 3u : 2u;
+  return n.z < 0 ? 5u : 4u;
 }
 uint FloorSlot(uint channel, float3 n) { return channel == 0u ? FloorBin(n) : kFloorBins; }
 
@@ -137,7 +139,8 @@ bool FloorIndex(int3 cell, out uint i) {
   i = 0;
   const int3 rel = cell - (FloorCameraCell() - kFloorDims / 2);
   if (any(rel < 0) || any(rel >= kFloorDims)) return false;
-  const int3 m = ((cell % kFloorDims) + kFloorDims) % kFloorDims;
+  // The window extents are powers of two. Keep negative world cells wrapped too.
+  const int3 m = cell & (kFloorDims - 1);
   i = (uint(m.z) * kFloorDims.y + uint(m.y)) * kFloorDims.x + uint(m.x);
   return true;
 }
@@ -146,7 +149,7 @@ bool FloorIndex(int3 cell, out uint i) {
 int3 FloorExpectedCell(uint i) {
   const int3 m = int3(i % kFloorDims.x, (i / kFloorDims.x) % kFloorDims.y, i / (kFloorDims.x * kFloorDims.y));
   const int3 base = FloorCameraCell() - kFloorDims / 2;
-  return base + ((m - base) % kFloorDims + kFloorDims) % kFloorDims;
+  return base + ((m - base) & (kFloorDims - 1));
 }
 
 // The floor of slot `slot` at a world point, at least 0: trilinear between the cells' centres over the cells that hold
@@ -165,16 +168,8 @@ float3 FloorOf(float3 world, uint slot, out bool found) {
     if (!FloorIndex(cell, i)) continue;
     const uint at = FloorCellAt(i);
     if (any(int3(WorkBuf.Load3(at)) != cell)) continue;
-    float4 v = 0;
-    if (slot < kFloorSlots) {
-      v = asfloat(WorkBuf.Load4(at + FloorValueAt(slot)));
-    } else {
-      [unroll] for (uint b = 0; b < kFloorBins; ++b) {
-        const float4 bv = asfloat(WorkBuf.Load4(at + FloorValueAt(b)));
-        if (bv.w > 0) v += float4(max(0.0, bv.xyz), 1);
-      }
-      v.xyz /= max(v.w, 1.0);
-    }
+    const uint address = slot < kFloorSlots ? at + FloorValueAt(slot) : kFloorMeanAt + i * 16u;
+    const float4 v = asfloat(WorkBuf.Load4(address));
     if (!(v.w > 0)) continue;
     const float3 w3 = lerp(1 - f, f, float3(o));
     const float w = w3.x * w3.y * w3.z;
@@ -200,7 +195,6 @@ float3 FloorAt(float3 world, float3 n, uint channel = 0) {
 // Compact worklist after the floor's cells & sums in the same u9 buffer (probes.hlsl PixelLight -> PixelLightExtra):
 // count at kPixelListCountAt (16 bytes), the pixel pass's glow counts at kGlowSeenAt (glow_shared.h's), packed
 // (x | y<<15 | channel<<30 | a prop's detail pixel<<31) at kPixelListAt (probes.cpp's kPixelListOffset the same).
-static const uint kFloorBytes = 16 + kFloorCells * (kFloorCellBytes + kFloorSlots * kFloorSumBytes);
 static const uint kPixelListCountAt = kFloorBytes;
 static const uint kGlowSeenAt = kFloorBytes + 16;
 static const uint kPixelListAt = kGlowSeenAt + FF7RT_GLOW_SEEN_BYTES;

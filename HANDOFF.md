@@ -1,23 +1,29 @@
 # Handoff
 
-**2026-12-20 update.** Combined 0.2.0 is a private candidate on ReShade 6.9.1 (full add-on support).
-It loads all six parts. The ray-tracing component requires DLSS Ray Reconstruction and traces only
-sun shadows, shadows for lights that already cast them and ambient occlusion. The game keeps its
-other lighting and reflections. Keep `ExperimentalLighting=0`. The public 0.1.0-exp1 experiment
-and the 0.1.0 draft are separate. See [the installation guide](Combined/INSTALL.txt)
-and [the verification notes](RayTracing/docs/state.md).
+**Paused 2026-12-24.** Seven of 18 benchmark flights complete, game closed, five save hashes verified.
+See [where to resume](RayTracing/docs/state.md#where-to-resume) before starting another session.
+
+**2026-12-24 update.** Development of both lighting modes has resumed in Combined 0.3.0.
+This is a private candidate for ReShade 6.9.1 with full add-on support. The player's two mode
+switches are exclusive. Ray tracing has independent GI, reflections, shadows and AO. Path
+tracing has a joint integrator. Both use the bake for the local light level and rely on
+DLSS Ray Reconstruction. Keep `ExperimentalLighting=0`. The old stop decision and launch
+schedule are historical. Leave the public 0.1.0-exp1 experiment, the 0.1.0 draft and standalone
+listings alone. See the [installation guide](Combined/INSTALL.txt) and [test notes](RayTracing/docs/state.md).
+
+## Previous working notes (2026-12-20)
 
 **Model update, private candidate.** See [the DLSS test notes](NpcMotion/docs/dlss-models.md).
 SR Auto now clears the game's explicit E hints during feature creation, or requests K on RTX 20/30.
 RR Auto requests F with the existing older-library fallback. The UI recomposition request is conditional
 on the loaded Streamline and DLSS-G versions. The package still uses the player's own runtimes.
-The everyday install now uses 7534bc9. It keeps the 237 FPS limit, personal bindings and crash
+That day's install used 7534bc9. It kept the 237 FPS limit, personal bindings and crash
 diagnostics. All six parts loaded with ReShade 6.9.1 and RenoDX. The 4K check measured 3,080 frames
 without skipped lighting passes. All 1,800 RR evaluations between samples received matching guides.
 The game was closed and saves verified. See the private project index for rollback instructions.
 
 **Chapter 12 review, 2026-12-20.** Keep 0.2.0 private. The new build supplies the correct
-pre-fringe input to RR on one-frame format changes. Check the [flight results](RayTracing/docs/state.md)
+pre-fringe input to RR on one-frame format changes. Check the [flight results](RayTracing/docs/archive/state-20261220.md)
 and run `tools/check_lighting_session.py --flight <ReShade.log>` with the shared Python.
 The large hitch in one unfilmed run is unresolved. The old 32 capture-based checks need their
 binary inputs restored or new reference scenes. The review used a separate configuration.
@@ -104,9 +110,10 @@ The work of the last weeks is almost all `RayTracing/`. Read `RayTracing/CLAUDE.
 - **Undo copies** of everything changed outside the repo live in `..\..\Backups\<Game>\<date>-before-<change>\`;
   `..\README.md` (the Projects folder's) lists every project's installs and how to undo each.
 - **Saves:** the game's save folder is under `Documents\My Games\FINAL FANTASY VII REBIRTH\Steam\<SteamID>\` (OneDrive
-  syncs Documents). Slots 000 and 001 are the user's. Slot 27 is the tests' (another player's cleared save, Nexus mod
-  314, added at the user's OK): a cleared game offers Chapter Selection only. `build/test_saves/` holds places worth
-  returning to (`kalm_ch2_start`, `ch12_bronco_start`, `ch12_bronco_river`).
+  syncs Documents). All installed saves belong to the player, including slot 27 (Chapter 5, checked
+  2026-12-23). Preserve it. The cleared save for Chapter Selection is now a temporary fixture,
+  `build/test_saves/cleared_ship.sav`, from the private backup of Nexus 314. Stage it in a free slot
+  via `tools/game.py`, as with `kalm_ch2_start`, `ch12_bronco_start` and `ch12_bronco_river`.
 - **Shared tools** live in `..\..\Tools\` (RenderDoc 1.47, PresentMon, Ghidra, a Python with numpy, scipy, OpenCV and
   Pillow at `..\..\Tools\Python\analysis`). ffmpeg is winget's `Gyan.FFmpeg.Essentials` (under
   `%LOCALAPPDATA%\Microsoft\WinGet\Packages`, not on the PATH of older shells).

@@ -5,7 +5,7 @@
 // open ground at least as much as the game's); the AO pass in game form (src/screen_pass.cpp) against the compute
 // form, alone and in a frame of its own. (Until 2026-11-21 these were tests/sun_shadow_test.cpp's, with --ao.)
 // ao_test <survey reference> <depth folder> <View cbuffer> <draws reference> <G-buffer A raw> <G-buffer B raw>
-//         <the game's AO, R8 raw> [--gbv] [--ao-images <prefix>]
+//         <the game's AO, R8 raw> [--gbv] [--game-radius] [--bias-sweep] [--ao-images <prefix>] [--more <survey>]...
 //   The raws are tools/rdc_textures.py's mip 0 of G-buffer A (R10G10B10A2) and B (B8G8R8A8) at the sun's draw 14481,
 //   and of the game's AO texture (ScreenSpaceAOTexture, R8) after its resolve.
 //   --ao-images: the AO as 8-bit grayscale raws (<prefix>_reference.raw, _one.raw, _mean16.raw), tools/ao_images.py.
@@ -20,9 +20,9 @@
 #include <string>
 #include <vector>
 
+#include "ao_trace.hpp"
 #include "capture_manager.hpp"
 #include "compute.hpp"
-#include "ao_trace.hpp"
 #include "kalm_scene.hpp"
 #include "pixel_pass.hpp"
 #include "screen_pass.hpp"
@@ -40,18 +40,28 @@ using ff7rt::test::PixelPassResult;
 int main(int argc, char** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps the lines before it
   if (argc < 8) {
-    std::printf("usage: ao_test <survey reference> <depth folder> <View cbuffer> <draws reference> <G-buffer A raw> "
-                "<G-buffer B raw> <the game's AO, R8 raw> [--gbv] [--ao-images <prefix>]\n");
+    std::printf(
+        "usage: ao_test <survey reference> <depth folder> <View cbuffer> <draws reference> <G-buffer A raw> "
+        "<G-buffer B raw> <the game's AO, R8 raw> [--gbv] [--game-radius] [--bias-sweep] [--ao-images <prefix>] "
+        "[--more <survey>]...\n");
     return 2;
   }
-  bool gbv = false;
+  bool gbv = false, bias_sweep = false;
+  float radius = ff7rt::screen::kDefaultAoRadius;
   std::string ao_images;
   const std::string game_ao_path = argv[7];
+  ff7rt::test::KalmScene kalm;
   for (int i = 8; i < argc; ++i) {
+    if (std::string(argv[i]) == "--more" && i + 1 < argc) {
+      kalm.more_surveys.emplace_back(argv[++i]);
+      continue;
+    }
+    if (std::string(argv[i]) == "--game-radius") radius = 500.0f;
+    if (std::string(argv[i]) == "--bias-sweep") bias_sweep = true;
     if (std::string(argv[i]) == "--gbv") gbv = true;
     if (std::string(argv[i]) == "--ao-images" && i + 1 < argc) ao_images = argv[++i];
   }
-  ff7rt::test::KalmScene kalm;
+
   std::string error;
   if (!kalm.Open(argv[1], argv[2], argv[3], argv[4], gbv, &error)) {
     std::printf("%s\n", error.c_str());
@@ -76,6 +86,7 @@ int main(int argc, char** argv) {
     std::printf("missing inputs\n");
     return 2;
   }
+  if (!kalm.more_surveys.empty()) kalm.CaptureMasks();
   kalm.CheckWithDraws(8, true);
   std::vector<ff7rt::capture::CheckResult>& checks = frames.checks;
 
@@ -87,7 +98,8 @@ int main(int argc, char** argv) {
     return 2;
   }
   ID3D12DescriptorHeap* heap = nullptr;
-  D3D12_DESCRIPTOR_HEAP_DESC hd = {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 3, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
+  D3D12_DESCRIPTOR_HEAP_DESC hd = {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 3, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
+                                   0};
   gpu.device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&heap));
   const UINT increment = gpu.device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
   D3D12_CPU_DESCRIPTOR_HANDLE cpu = heap->GetCPUDescriptorHandleForHeapStart();
@@ -110,9 +122,7 @@ int main(int argc, char** argv) {
   // Stage 3 (docs/plan.md): ray-traced AO through the scene, at 2 rays a pixel (one frame, and 16 frames' mean: what
   // the temporal pass converges to with a still camera) against a reference of 1,024 rays a pixel, and the game's AO
   // of the same frame. The sky (the detail form's flag: the scene depth's) is left out of the numbers.
-  // AO's biases: along the normal 2 cm + 0.002 per cm of distance (the sun's; at twice that the contact check below
-  // lost a tenth of the darkening where feet touch the ground), to 500 cm (the game's radius): screen_pass.hpp's
-  // defaults.
+  // Trace with the shipped offset and radius. Also exercise the game's longer radius with --game-radius.
   const bool ao_on = !game_ao_path.empty();
   const std::vector<uint8_t> game_ao_raw =
       game_ao_path.empty() ? std::vector<uint8_t>() : ff7rt::test::ReadFile(game_ao_path);
@@ -125,6 +135,7 @@ int main(int argc, char** argv) {
       ff7rt::screen::Inputs ao;
       ao.kind = ff7rt::screen::Kind::kAo;
       ao.ao_rays = rays;
+      ao.ao_radius = radius;
       ao.ao_frame = frame;
       ao.ao_white = white;
       ao.ao_normal_bias *= bias_scale;
@@ -191,24 +202,25 @@ int main(int argc, char** argv) {
     const double m1 = mean_of(d1), m16 = mean_of(d16), p16 = percentile(d16, 0.99);
     const double fit_n = surface, slope = (fit_n * sxy - sx * sy) / std::max(1e-9, fit_n * sxx - sx * sx),
                  intercept = (sy - slope * sx) / std::max(1.0, fit_n);
-    std::printf("AO: the game's against the reference as a line: game = %.3f + %.3f x ours (at ours 1: %.3f); ours "
-                "over 0.95 on %.1f%% of the surface, the game's on %.1f%%\n",
-                intercept, slope, intercept + slope,
-                100.0 * std::count_if(reference.begin(), reference.end(), [](double v) { return v > 0.95; }) / pixels,
-                100.0 * std::count_if(game_ao_raw.begin(), game_ao_raw.end(), [](uint8_t v) { return v > 242; }) /
-                    pixels);
-    std::printf("AO (stage 3): %u surface pixels; the reference (1,024 rays a pixel, 500 cm) mean %.3f, the game's "
-                "%.3f (the game's minus the reference: mean %+.3f, median %+.3f); 2 rays a pixel: one frame's "
-                "|difference| mean %.3f (99th percentile %.3f), 16 frames' mean %.3f (99th percentile %.3f)\n",
-                surface, surface ? sum_ref / surface : 0.0, surface ? sum_game / surface : 0.0, mean_of(dgame),
-                percentile(dgame, 0.5), m1, percentile(d1, 0.99), m16, p16);
+    std::printf(
+        "AO: the game's against the reference as a line: game = %.3f + %.3f x ours (at ours 1: %.3f); ours "
+        "over 0.95 on %.1f%% of the surface, the game's on %.1f%%\n",
+        intercept, slope, intercept + slope,
+        100.0 * std::count_if(reference.begin(), reference.end(), [](double v) { return v > 0.95; }) / pixels,
+        100.0 * std::count_if(game_ao_raw.begin(), game_ao_raw.end(), [](uint8_t v) { return v > 242; }) / pixels);
+    std::printf(
+        "AO (stage 3): %u surface pixels; the reference (1,024 rays a pixel, %.0f cm) mean %.3f, the game's "
+        "%.3f (the game's minus the reference: mean %+.3f, median %+.3f); 2 rays a pixel: one frame's "
+        "|difference| mean %.3f (99th percentile %.3f), 16 frames' mean %.3f (99th percentile %.3f)\n",
+        surface, radius, surface ? sum_ref / surface : 0.0, surface ? sum_game / surface : 0.0, mean_of(dgame),
+        percentile(dgame, 0.5), m1, percentile(d1, 0.99), m16, p16);
     check(m16 <= 0.02 && p16 <= 0.10, "the AO's 16 frames against the reference: mean " + std::to_string(m16) +
                                           ", 99th percentile " + std::to_string(p16));
 
-    // "Every effect as NVIDIA intends" (docs/plan.md, stage 6): the RR form's AO, white noise a pixel and frame in place
-    // of the R2 sequence. Check 1: its mean over 64 frames of 2 rays against the reference within the 16 frames' bounds
-    // above. Check 2 (NVIDIA's Ray Reconstruction guide, 3.5): each frame's AO less the pixel's mean over 32 frames,
-    // correlated between neighbours and between a pixel's successive frames at most 0.1, beside R2's.
+    // "Every effect as NVIDIA intends" (docs/plan.md, stage 6): the RR form's AO, white noise a pixel and frame in
+    // place of the R2 sequence. Check 1: its mean over 64 frames of 2 rays against the reference within the 16 frames'
+    // bounds above. Check 2 (NVIDIA's Ray Reconstruction guide, 3.5): each frame's AO less the pixel's mean over 32
+    // frames, correlated between neighbours and between a pixel's successive frames at most 0.1, beside R2's.
     {
       const auto correlations = [&](bool white, double out[3]) {
         std::vector<std::vector<float>> frames;
@@ -245,10 +257,11 @@ int main(int argc, char** argv) {
       correlations(false, r2);
       correlations(true, white);
       const double mw = mean_of(dw), pw = percentile(dw, 0.99);
-      std::printf("AO, the RR form (white noise a pixel and frame): 64 frames of 2 rays against the reference "
-                  "|difference| mean %.3f (99th percentile %.3f); each frame's noise correlated with the pixel to the "
-                  "right %.3f, below %.3f, with its next frame %.3f (R2 over frames: %.3f, %.3f, %.3f)\n",
-                  mw, pw, white[0], white[1], white[2], r2[0], r2[1], r2[2]);
+      std::printf(
+          "AO, the RR form (white noise a pixel and frame): 64 frames of 2 rays against the reference "
+          "|difference| mean %.3f (99th percentile %.3f); each frame's noise correlated with the pixel to the "
+          "right %.3f, below %.3f, with its next frame %.3f (R2 over frames: %.3f, %.3f, %.3f)\n",
+          mw, pw, white[0], white[1], white[2], r2[0], r2[1], r2[2]);
       check(mw <= 0.02 && pw <= 0.10, "the RR form's AO against the reference");
       check(std::fabs(white[0]) <= 0.1 && std::fabs(white[1]) <= 0.1 && std::fabs(white[2]) <= 0.1,
             "the RR form's AO noise is correlated across pixels or frames");
@@ -271,9 +284,10 @@ int main(int argc, char** argv) {
         darker += holes[i] < opaque[i] - 1e-5;
         lighter += holes[i] > opaque[i] + 0.05;
       }
-      std::printf("AO through the masked materials' holes (128 rays a pixel): lighter by over 0.05 than with every "
-                  "masked triangle opaque on %llu pixels, darker on %llu\n",
-                  static_cast<unsigned long long>(lighter), static_cast<unsigned long long>(darker));
+      std::printf(
+          "AO through the masked materials' holes (128 rays a pixel): lighter by over 0.05 than with every "
+          "masked triangle opaque on %llu pixels, darker on %llu\n",
+          static_cast<unsigned long long>(lighter), static_cast<unsigned long long>(darker));
       check(darker == 0, "a hole in a masked material made the AO darker");
       check(lighter > 0, "no masked material's hole lets the AO's rays through");
     }
@@ -304,7 +318,6 @@ int main(int argc, char** argv) {
         const float dx = pos[i * 3] - camera[0], dy = pos[i * 3 + 1] - camera[1], dz = pos[i * 3 + 2] - camera[2];
         from_camera[i] = std::sqrt(dx * dx + dy * dy + dz * dz);
       }
-      const float radius = 500.0f;
       const int kWindow = 24;
       double near_ours = 0, near_game = 0, ring_ours = 0, ring_game = 0;
       uint64_t near_n = 0, ring_n = 0;
@@ -341,14 +354,41 @@ int main(int argc, char** argv) {
         }
       const double halo_ours = near_n && ring_n ? ring_ours / ring_n - near_ours / near_n : 0.0,
                    halo_game = near_n && ring_n ? ring_game / ring_n - near_game / near_n : 0.0;
-      std::printf("AO halos: background within 8 px of a silhouette too far in front to occlude it, %llu pixels, "
-                  "against the same background 12-24 px from one, %llu pixels: ours darker there by %+.3f (%.3f "
-                  "against %.3f), the game's by %+.3f (%.3f against %.3f)\n",
-                  static_cast<unsigned long long>(near_n), static_cast<unsigned long long>(ring_n), halo_ours,
-                  near_n ? near_ours / near_n : 0.0, ring_n ? ring_ours / ring_n : 0.0, halo_game,
-                  near_n ? near_game / near_n : 0.0, ring_n ? ring_game / ring_n : 0.0);
+      std::printf(
+          "AO halos: background within 8 px of a silhouette too far in front to occlude it, %llu pixels, "
+          "against the same background 12-24 px from one, %llu pixels: ours darker there by %+.3f (%.3f "
+          "against %.3f), the game's by %+.3f (%.3f against %.3f)\n",
+          static_cast<unsigned long long>(near_n), static_cast<unsigned long long>(ring_n), halo_ours,
+          near_n ? near_ours / near_n : 0.0, ring_n ? ring_ours / ring_n : 0.0, halo_game,
+          near_n ? near_game / near_n : 0.0, ring_n ? ring_game / ring_n : 0.0);
       check(near_n >= 100 && ring_n >= 100, "too few background pixels near silhouettes to judge halos");
       check(halo_ours <= 0.02, "our AO darkens the background near silhouettes: " + std::to_string(halo_ours));
+      if (bias_sweep) {
+        // Match the ray directions at each offset. Report the two populations separately.
+        // A change over whole surfaces signals self-occlusion even if the contacts improve.
+        for (float bias : {2.0f, 1.0f, 0.75f, 0.5f, 0.25f, 0.125f, 0.1f, 0.0625f, 0.03125f, 0.015625f}) {
+          double values[3] = {}, counts[3] = {}, opened = 0.0, affected = 0.0;
+          std::vector<double> mean(pixels);
+          for (uint32_t f = 0; f < 8; ++f) {
+            const auto a = ao_trace(32, f, false, nullptr, 0, bias / ff7rt::screen::kDefaultAoBias);
+            for (size_t i = 0; i < pixels; ++i) mean[i] += a[i] / 8.0;
+          }
+          for (size_t i = 0; i < pixels; ++i) {
+            const uint32_t flags = d[i * 4 + 3];
+            if (flags & kSky) continue;
+            const size_t category = flags & kOnDraw ? 2 : flags & kNearDraw ? 1 : 0;
+            values[category] += mean[i];
+            ++counts[category];
+            if (first256[i] >= 0.99 && category == 0) {
+              ++opened;
+              affected += mean[i] < 0.90;
+            }
+          }
+          std::printf("bias %.4f cm: scenery %.6f, contact %.6f, on draws %.6f, change on open ground %.5f%%\n", bias,
+                      values[0] / std::max(1., counts[0]), values[1] / std::max(1., counts[1]),
+                      values[2] / std::max(1., counts[2]), 100. * affected / std::max(1., opened));
+        }
+      }
       std::vector<double> quarter(pixels, 0.0);  // the first 256 rays again, a quarter of the biases
       for (uint32_t f = 0; f < 8; ++f) {
         const std::vector<float> a = ao_trace(32, f, false, nullptr, 0, 0.25f);
@@ -376,16 +416,17 @@ int main(int argc, char** argv) {
       const double n = std::max<double>(double(contact_n), 1.0), o = std::max<double>(double(open_n), 1.0);
       const double lost = (contact_256 - contact_quarter) / n;
       const double darkening_ours = open_ours / o - contact_ours / n, darkening_game = open_game / o - contact_game / n;
-      std::printf("AO contact: %llu pixels with a character or prop within 10 cm (not on one; %llu pixels show one): "
-                  "ours %.3f on average, the game's %.3f; with a quarter of the biases ours %.3f darker; on open "
-                  "ground (%llu pixels) ours %.3f, the game's %.3f: contact darker than it by %.3f in ours, %.3f in "
-                  "the game's\n",
-                  static_cast<unsigned long long>(contact_n), static_cast<unsigned long long>(on_draws),
-                  contact_ours / n, contact_game / n, lost, static_cast<unsigned long long>(open_n), open_ours / o,
-                  open_game / o, darkening_ours, darkening_game);
+      std::printf(
+          "AO contact: %llu pixels with a character or prop within 10 cm (not on one; %llu pixels show one): "
+          "ours %.3f on average, the game's %.3f; with a quarter of the biases ours %.3f darker; on open "
+          "ground (%llu pixels) ours %.3f, the game's %.3f: contact darker than it by %.3f in ours, %.3f in "
+          "the game's\n",
+          static_cast<unsigned long long>(contact_n), static_cast<unsigned long long>(on_draws), contact_ours / n,
+          contact_game / n, lost, static_cast<unsigned long long>(open_n), open_ours / o, open_game / o, darkening_ours,
+          darkening_game);
       check(contact_n >= 100 && open_n >= 100, "too few contact or open ground pixels");
-      check(lost <= 0.01, "our AO's biases lose the occlusion where characters and props touch the surface: " +
-                              std::to_string(lost));
+      check(lost <= 0.01,
+            "our AO's biases lose the occlusion where characters and props touch the surface: " + std::to_string(lost));
       check(darkening_ours >= darkening_game,
             "our AO darkens contact with characters and props less than the game's (each against its open ground)");
     }
@@ -440,6 +481,7 @@ int main(int argc, char** argv) {
       ao_in.light = 0;
       ao_in.ao_rays = 2;
       ao_in.ao_frame = 0;
+      ao_in.ao_radius = radius;
       ao_in.ao_strength = 0.8f;
       ao_in.ao_power = 1.5f;
       ao_in.own_rect = true;
@@ -464,18 +506,20 @@ int main(int argc, char** argv) {
         unoccluded += ao_one[i] >= 1.0f;
       }
       const double worst = ao_worst(a.after);
-      std::printf("AO in game form: %s; texels unlike the compute form's rounded %llu (by more than 1: %llu) of %zu, "
-                  "of them within 0.05 of a rounding edge %llu, above it %llu, unoccluded %llu; furthest from the "
-                  "exact value %.3f of a step; the game's draw after it differs from its draw over the texture it "
-                  "left on %llu pixels\n",
-                  a.ran ? "ran" : ao_why.c_str(), static_cast<unsigned long long>(a.differ),
-                  static_cast<unsigned long long>(a.over_one), ao_one.size(),
-                  static_cast<unsigned long long>(near_edge),
-                  static_cast<unsigned long long>(above), static_cast<unsigned long long>(unoccluded), worst,
-                  static_cast<unsigned long long>(a.draw_differs));
+      std::printf(
+          "AO in game form: %s; texels unlike the compute form's rounded %llu (by more than 1: %llu) of %zu, "
+          "of them within 0.05 of a rounding edge %llu, above it %llu, unoccluded %llu; furthest from the "
+          "exact value %.3f of a step; the game's draw after it differs from its draw over the texture it "
+          "left on %llu pixels\n",
+          a.ran ? "ran" : ao_why.c_str(), static_cast<unsigned long long>(a.differ),
+          static_cast<unsigned long long>(a.over_one), ao_one.size(), static_cast<unsigned long long>(near_edge),
+          static_cast<unsigned long long>(above), static_cast<unsigned long long>(unoccluded), worst,
+          static_cast<unsigned long long>(a.draw_differs));
       check(a.ran, "the AO in game form did not run: " + ao_why);
-      check(worst <= kUnormTolerance, "the AO in game form is further from the compute form's than the GPU's "
-                                      "rounding to 8 bits allows: " + std::to_string(worst));
+      check(worst <= kUnormTolerance,
+            "the AO in game form is further from the compute form's than the GPU's "
+            "rounding to 8 bits allows: " +
+                std::to_string(worst));
       check(a.draw_differs == 0, "the game's draw after our AO pass is not the one over the texture it left");
 
       // Build 2's check 2 (docs/plan.md, "Build 2 of the probes"): where our scene does not fit the view (its
@@ -504,7 +548,8 @@ int main(int argc, char** argv) {
       frames.lighting = [&]() {
         const uint64_t key = ff7rt::test::FakeViewKey(view_bytes, frames.frame_index);
         ao_framed = CheckPixelPass(
-            gpu, game.arena, stand_in, ao_in, depth, gbuffer, gbuffer_b, nullptr, ao_texture, width, height, &ao_framed_why,
+            gpu, game.arena, stand_in, ao_in, depth, gbuffer, gbuffer_b, nullptr, ao_texture, width, height,
+            &ao_framed_why,
             [&](ID3D12GraphicsCommandList* list, ff7rt::screen::Inputs* pass_in) {
               if (!manager.AtLightDraw(list, &ao_work, ao_in.view, key, &framed_scene, &ao_framed_why,
                                        ff7rt::capture::Manager::kAoPass))
@@ -525,12 +570,13 @@ int main(int argc, char** argv) {
       for (int i = 0; i < 4; ++i) frames.Run();  // the timing read back
       const double ao_ms = (manager.stats().gpu_ns[ff7rt::capture::Manager::kAoPass] - ao_ns) / 1e6;
       const double framed_worst = ao_worst(ao_framed.after);
-      std::printf("AO in a frame of its own: %s; texels unlike the compute form's rounded %llu (by more than 1: %llu), "
-                  "furthest from the exact value %.3f of a step; the game's draw after it differs on %llu pixels; GPU: "
-                  "the AO pass %.3f ms (%ux%u, 2 rays a pixel)\n",
-                  ao_framed.ran ? "ran" : ao_framed_why.c_str(), static_cast<unsigned long long>(ao_framed.differ),
-                  static_cast<unsigned long long>(ao_framed.over_one), framed_worst,
-                  static_cast<unsigned long long>(ao_framed.draw_differs), ao_ms, width, height);
+      std::printf(
+          "AO in a frame of its own: %s; texels unlike the compute form's rounded %llu (by more than 1: %llu), "
+          "furthest from the exact value %.3f of a step; the game's draw after it differs on %llu pixels; GPU: "
+          "the AO pass %.3f ms (%ux%u, 2 rays a pixel)\n",
+          ao_framed.ran ? "ran" : ao_framed_why.c_str(), static_cast<unsigned long long>(ao_framed.differ),
+          static_cast<unsigned long long>(ao_framed.over_one), framed_worst,
+          static_cast<unsigned long long>(ao_framed.draw_differs), ao_ms, width, height);
       check(ao_framed.ran, "the AO in a frame of its own did not run: " + ao_framed_why);
       check(framed_worst <= kUnormTolerance, "the frame's TLAS gives another AO than the check's");
       check(ao_framed.draw_differs == 0, "the game's state after the framed AO pass");

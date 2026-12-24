@@ -11,6 +11,11 @@
 static const uint kGameDefaultLit = 1, kGamePreintegratedSkin = 3, kGameSubsurfaceProfile = 5, kGameHair = 7,
                   kGameCloth = 8, kGameEye = 9;
 
+// Skin and eyes need more rays before the game blurs the light. Model 2
+// is also used for translucent foliage and curtains.
+bool GameSkin(uint model) { return model == kGamePreintegratedSkin || model == kGameSubsurfaceProfile; }
+bool FineDiffuse(uint model) { return GameSkin(model) || model == kGameEye; }
+
 // The roughness the composite shades with: G-buffer B's blue; skin's x 0.93655, hair's 0.48.
 float GameRoughness(float gbuffer_b_blue, uint model) {
   if (model == kGamePreintegratedSkin) return gbuffer_b_blue * 0.93655;
@@ -18,13 +23,16 @@ float GameRoughness(float gbuffer_b_blue, uint model) {
   return gbuffer_b_blue;
 }
 
+// For the eye model this channel describes the sclera.
+float GameMetallic(float red, uint model) { return model == kGameEye ? 0.0 : red; }
+
 // F0: the dielectric's from G-buffer A's alpha (clamp(s < 2/3 ? 0.06 s : 0.36 s - 0.2, 0, 0.16)), toward the base
 // colour by the metallic (G-buffer B's red; none for eyes). The composite's wet and underwater variants (its View's
 // WetnessIntensity and fog medium's IOR) are left out: off in the captures.
 float3 GameF0(float gbuffer_a_alpha, float gbuffer_b_red, uint model, float3 base_color) {
   const float s = saturate(gbuffer_a_alpha);
   const float dielectric = max(0.0, min(s < 2.0 / 3.0 ? s * 0.06 : s * 0.36 - 0.2, 0.16));
-  const float metallic = model == kGameEye ? 0.0 : gbuffer_b_red;
+  const float metallic = GameMetallic(gbuffer_b_red, model);
   return dielectric + metallic * (base_color - dielectric);
 }
 

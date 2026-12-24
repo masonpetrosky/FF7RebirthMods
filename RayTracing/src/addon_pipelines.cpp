@@ -27,6 +27,14 @@ const shader_desc* Shader(const pipeline_subobject& subobject) {
 PipelineInfo Classify(pipeline_subobject_type type, const shader_desc& s) {
   PipelineInfo info;
   const auto has = [&](const char* name) { return ff7rt::ContainsName(s.code, s.code_size, name); };
+  // The exact prepass has t0-t6, globals at b0[1] and 28 float4s per primitive.
+  // A different mesh shader (including the shadow variant) needs its own verification.
+  if (type == pipeline_subobject_type::mesh_shader && has("MeshletIndicesSRV") &&
+      ff7r::ContainerDigest(s.code, s.code_size, info.mesh_digest.data()) &&
+      mesh_views::ShaderId(info.mesh_digest) == "6405dda7837cccead4270b84a68703a7") {
+    info.meshlet_prop = true;
+    return info;
+  }
   const bool candidate =
       (type == pipeline_subobject_type::mesh_shader &&
        (has("BatchedMeshletsOffset0") || (has("BatchedMeshletsSRV") && has("ShadowDepthPass")))) ||
@@ -222,7 +230,7 @@ uint64_t MakeCompositeClone(device* dev, pipeline_layout layout, const shader_de
   std::vector<uint8_t> patched;
   std::string why;
   *reflects = false;
-  if (g_reflections_enabled) {
+  {
     std::string specular_why;
     if (ff7rt::composite::Patch(g_reflection, cs.code, cs.code_size, mode, &patched, &specular_why, true)) {
       *reflects = true;
@@ -277,12 +285,9 @@ void ClassifyAmbient(device* dev, pipeline_layout layout, const shader_desc& cs,
       info->composite_direct.ao = direct_infos[6].binding;
       info->composite_direct.thin_film = direct_infos[7].binding;
     }
-    // Build both composite clones whenever GI is enabled: kProbes (DDGI probes with composite AO for Low/RrForm=0)
-    // and kOurs (raw occlusion-aware irradiance for PathIndirect and HybridRr).
-    if (g_gi_enabled) {
-      info->clone = MakeCompositeClone(dev, layout, cs, ff7rt::composite::Mode::kProbes, &info->clone_reflects);
-      info->clone_ours = MakeCompositeClone(dev, layout, cs, ff7rt::composite::Mode::kOurs, &info->clone_ours_reflects);
-    }
+    // The overlay can enable either renderer after the game's pipeline cache has loaded.
+    info->clone = MakeCompositeClone(dev, layout, cs, ff7rt::composite::Mode::kProbes, &info->clone_reflects);
+    info->clone_ours = MakeCompositeClone(dev, layout, cs, ff7rt::composite::Mode::kOurs, &info->clone_ours_reflects);
   }
   if (ff7rt::ContainsName(cs.code, cs.code_size, "RWEnvironmentIrradianceBTexture") &&
       ff7rt::ContainsName(cs.code, cs.code_size, "PrecomputedLightProbeSRVs")) {
@@ -337,12 +342,17 @@ void OnInitPipeline(device* dev, pipeline_layout layout, uint32_t count, const p
   const ff7r::Dxc::Scope shared_parse;
   PipelineInfo info;
   bool shadow_depth = false;
-  for (uint32_t i = 0; i < count && info.pass == ff7rt::PassKind::kNone && info.draw == Draw::none; ++i)
+  for (uint32_t i = 0;
+       i < count && !info.meshlet_prop && info.pass == ff7rt::PassKind::kNone && info.draw == Draw::none; ++i)
     if (const shader_desc* s = Shader(subobjects[i])) {
       info = Classify(subobjects[i].type, *s);
       shadow_depth = shadow_depth || info.shadow_depth;
     }
   info.shadow_depth = shadow_depth;
+  if (info.meshlet_prop)
+    for (uint32_t i = 0; i < count; ++i)
+      if (subobjects[i].type == pipeline_subobject_type::pixel_shader && Shader(subobjects[i]))
+        info.meshlet_prop = false;  // a masked depth pass cannot be taken as opaque
   if (shadow_depth)
     for (uint32_t i = 0; i < count; ++i)
       if (subobjects[i].type == pipeline_subobject_type::pixel_shader)
@@ -440,6 +450,9 @@ void OnInitPipeline(device* dev, pipeline_layout layout, uint32_t count, const p
         if (ff7rt::MatchesLocalLight(g_reflection, vs->code, vs->code_size, ps->code, ps->code_size,
                                      &info.light_uniforms, &why)) {
           info.local_light = true;
+          ff7r::ResourceInfo pattern = {};
+          if (g_reflection.DescribeResource(ps->code, ps->code_size, "DeferredLightUniforms_SourceTexture", &pattern))
+            info.lamp_pattern = pattern.binding;
           ++g_known_local_lights;
           std::string lwhy;
           if (lighting("DeferredLightUniforms", &info.lighting, &lwhy)) info.local_layout = true;
@@ -509,7 +522,7 @@ void OnInitPipeline(device* dev, pipeline_layout layout, uint32_t count, const p
       // Ray-traced water reflections: TranslucentBasePass water with inline HZB SSR + ReflectionCubemaps.
       if (ff7rt::water_patch::IsWaterReflectionPS(ps->code, ps->code_size)) {
         ++g_known_water;
-        if (g_reflections_enabled && g_gi_enabled) {
+        {
           std::string water_why;
           if (MakeWaterClones(dev, layout, count, subobjects, *ps, &info, &water_why)) {
             ++g_water_clones;
@@ -543,10 +556,10 @@ void OnInitPipeline(device* dev, pipeline_layout layout, uint32_t count, const p
     }
     if (cs != nullptr) ClassifyAmbient(dev, layout, *cs, &info);
   }
-  if (info.pass == ff7rt::PassKind::kNone && info.draw == Draw::none && !info.shadow_depth && !info.sun_projection &&
-      !info.local_projection && !info.sun_light && !info.ao_resolve && !info.ao_reader && !info.composite &&
-      !info.sample_gi && !info.local_light && !info.ssr && !info.ao_main && !info.ao_blur && !info.water &&
-      !info.subsurface)
+  if (info.pass == ff7rt::PassKind::kNone && info.draw == Draw::none && !info.meshlet_prop && !info.shadow_depth &&
+      !info.sun_projection && !info.local_projection && !info.sun_light && !info.ao_resolve && !info.ao_reader &&
+      !info.composite && !info.sample_gi && !info.local_light && !info.ssr && !info.ao_main && !info.ao_blur &&
+      !info.water && !info.subsurface)
     return;
   if (info.shadow_depth) ++g_known_shadow_depth;
   if (info.draw != Draw::none) {

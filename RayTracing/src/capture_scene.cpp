@@ -191,7 +191,9 @@ uint32_t Manager::Impl::RecordScene(ID3D12GraphicsCommandList* list, ListWork* w
     AddBulk(slot, Bulk::What::kSceneCopies, 0, 0, copies);
     work_alloc_.Free(copies, frame_);
   }
-  const uint32_t total = environment + kSceneDrawSlots;  // the TLAS's instances, the unfilled slots inactive
+  const uint32_t base = environment + kSceneDrawSlots;
+  const uint32_t meshes = RecordMeshletInstances(list, work, view_key, slot, first + base);
+  const uint32_t total = base + meshes;  // unfilled slots inactive
   Use(list, scene_instances_, &work->scene_instances, ListWork::State::kRead);
   const auto instances = scene_instances_->GetGPUVirtualAddress() + uint64_t{first} * 64;
   const auto dest = scene_tlas_[region]->GetGPUVirtualAddress();

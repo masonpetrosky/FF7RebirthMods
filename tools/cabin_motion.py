@@ -1,6 +1,6 @@
 """Chapter 12 cut 20. Report short bright pulses and the area of bright metal in 4K HDR captures.
 
-With the shared analysis Python, run tools/cabin_motion.py FOLDER [--replay pt|game|terms|dark|glossy].
+With the shared analysis Python, run tools/cabin_motion.py FOLDER [--replay pt|rt|game|terms|dark|glossy] [--quality].
 See RayTracing/docs/recon.md for the controls and the limits of the measurement.
 """
 
@@ -14,7 +14,6 @@ import check_place
 import cv2
 import film
 import game
-import installed_ini
 import numpy as np
 from frame_capture import PQ10_TO_NITS, decode_frame_to_scrgb
 
@@ -27,11 +26,15 @@ SWITCHES = {"base": 0, "repeat": 0, "nobounce": 64, "diffuse": 4, "jewels": 0}
 GLOSSY = {"base": 0, "repeat": 0, "even_static": 1 << 21, "odd_static": 1 << 22, "static": 3 << 21, "jewels": 0}
 
 
-def sequence(arm):
+def sequence(arm, quality=False):
     def crop(box):
         return ",".join(f"{key}={value}" for key, value in zip(("x0", "y0", "x1", "y1"), box, strict=True))
 
-    steps = [f"cabin:66:3:every={3 if arm == 'game' else 1},{crop(EARLY)}"]
+    # At roughly 50 FPS include the last skin pose in the first crop and
+    # the full bracelet turn in the second. The control runs every third frame.
+    traced = arm in ("rt", "pt")
+    count = (84 if quality else 104) if traced else 66
+    steps = [f"cabin:{count}:3:every={3 if arm == 'game' else 1},{crop(EARLY)}"]
     if arm == "glossy":
         steps[0] += f",pt_debug={1 << 23}"
         steps.extend(
@@ -40,7 +43,8 @@ def sequence(arm):
     elif arm in ("terms", "dark"):
         steps.extend(f"{name}:4:16:{crop(TEST)},pt_debug={bits}" for name, bits in SWITCHES.items())
     else:
-        steps.append(f"jewels:46:4:every={5 if arm == 'game' else 2},{crop(LATE)}")
+        late = 60 if traced and not quality else 46
+        steps.append(f"jewels:{late}:4:every={5 if arm == 'game' else 2},{crop(LATE)}")
     return ";".join(steps)
 
 
@@ -80,6 +84,11 @@ def watch(started, control):
 def read(folder, name, box, count, start):
     meta, raw, size, times = film.load(folder, name)
     x, y, right, bottom = box
+    if count is None:
+        count = meta["frames"]
+        lengths = {"cabin": (66, 84, 104), "jewels": (46, 60)}
+        if count not in lengths.get(name, ()):
+            raise ValueError(f"Unexpected crop length at {folder}/{name}")
     if (
         meta["crop"] != list(box)
         or meta["scale"] != 1
@@ -187,13 +196,13 @@ def open_shot(folder):
 
 def measure(folder):
     start, tests, names = open_shot(folder)
-    early, early_times = read(folder, "cabin", EARLY, 66, start)
+    early, early_times = read(folder, "cabin", EARLY, None, start)
     pulses(early, early_times)
     if not tests:
         cabin_skin(early, early_times)
     box = TEST if tests else LATE
     for name in names:
-        raw, times = read(folder, name, box, 4 if tests else 46, start)
+        raw, times = read(folder, name, box, 4 if tests else None, start)
         keep = np.ones(len(times), dtype=bool) if tests else (times >= 3.28) & (times < 4.17)
         if keep.sum() < 4:
             raise ValueError("Insufficient frames during the pullback")
@@ -227,27 +236,31 @@ def measure(folder):
                     )
 
 
-def replay(folder, arm):
+def replay(folder, arm, quality=False):
+    from cabin_sweep import lighting_settings
+
     save = cabin.ROOT / "build/test_saves/ch12_bronco_start.sav"
-    if not save.is_file() or installed_ini.value(installed_ini.RAY_TRACING, "CaptureKey") != "220":
-        raise ValueError("Expected the Chapter 12 test save and CaptureKey=220")
-    settings = {"DumpFolder": str(folder), "CaptureSequence": sequence(arm), "LogSeconds": "1"}
-    if arm == "game":
-        settings.update(Capture="0", Enabled="0")
-    else:
-        settings.update(Capture="1", Enabled="1", PathTraced="1", ProbesLamps="0" if arm == "dark" else "1")
-        if arm in ("terms", "dark"):
-            settings["LampLog"] = "1"
+    if not save.is_file():
+        raise ValueError(f"Missing {save}")
+    mode = arm if arm in ("game", "rt") else "pt"
+    settings = lighting_settings(mode, quality)
+    settings.update(CaptureKey="220", DumpFolder=str(folder), CaptureSequence=sequence(arm, quality))
+    if arm in ("terms", "dark"):
+        settings["ProbesLamps"] = "0" if arm == "dark" else "1"
+        settings["LampLog"] = "1"
     return check_place.replay(folder, save, lambda started: watch(started, arm == "game"), settings)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path)
-    parser.add_argument("--replay", choices=("game", "pt", "terms", "dark", "glossy"))
+    parser.add_argument("--replay", choices=("game", "rt", "pt", "terms", "dark", "glossy"))
+    parser.add_argument("--quality", action="store_true", help="use the Quality preset in this replay")
     args = parser.parse_args()
     folder = args.folder.resolve()
-    if args.replay and not replay(folder, args.replay):
+    if args.quality and args.replay not in ("rt", "pt"):
+        parser.error("--quality requires --replay rt or pt")
+    if args.replay and not replay(folder, args.replay, args.quality):
         return 1
     measure(folder)
     return 0

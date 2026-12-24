@@ -45,7 +45,6 @@ cbuffer Constants : register(b0, space99) {
 };
 
 static const uint kCasters = 0x01;
-static const uint kStatic = 0x02;
 
 #include "alpha.hlsli"
 #include "scene_rays.hlsli"
@@ -225,6 +224,9 @@ void DiRadianceSplit(GameSurface s, float3 surface, float3 pre, uint lamp_idx, o
   LampToRows(lamp_idx, rows);
   float3 l;
   GameLampRadiance(s, surface, pre, rows, 1.0, diffuse, specular, l);
+  const float3 pattern = AngularEmission(LampsIn.Load(lamp_idx * 64 + 56), l);
+  diffuse *= pattern;
+  specular *= pattern;
 }
 
 float DiTarget(GameSurface s, float3 surface, float3 pre, uint lamp_idx) {
@@ -237,7 +239,7 @@ float DiTarget(GameSurface s, float3 surface, float3 pre, uint lamp_idx) {
   if (!lit_model) return 0.0;
   const uint at = lamp_idx * 64;
   const float4 a = asfloat(LampsIn.Load4(at));
-  const float3 to = a.xyz + pre - surface;
+  const float3 to = TranslateLight(a.xyz, pre) - surface;
   const float dist_sqr = dot(to, to);
   const float q = (a.w * a.w) * dist_sqr;
   if (!(q < 1.0)) return 0.0;
@@ -386,7 +388,7 @@ bool LampVisible(float4 rows[7], float3 surface, float cam_dist, GameSurface s, 
                  bool skip_trace = false) {
   const float inv_radius = rows[1].w;
   if (!(inv_radius > 0)) return false;
-  const float3 light_pos = rows[1].xyz + pre;
+  const float3 light_pos = TranslateLight(rows[1].xyz, pre);
   const float3 to_light = light_pos - surface;
   const float d2 = dot(to_light, to_light);
   if (!(d2 * inv_radius * inv_radius < 1.0) || !(d2 > 1e-4)) return false;
@@ -400,6 +402,11 @@ bool LampVisible(float4 rows[7], float3 surface, float cam_dist, GameSurface s, 
     const float axis_len2 = dot(axis_raw, axis_raw);
     if (axis_len2 > 1e-6 && dot(l_dir, axis_raw * rsqrt(axis_len2)) <= spot_cos) return false;
   }
+  // The game's broad unshadowed spots are authored fills. They can sit outside an
+  // enclosed set and shine through its walls, whether those meshes move or not.
+  // Keep their original attenuation for direct light only. Bounced rays still
+  // check visibility. All fixtures and shadowed spots take the ordinary ray.
+  if (rows[0].w > 0) return true;
   float3 origin;
   if (s.model == kGameHair) {
     origin = surface + l_dir * (hair_bias + normal_scale * cam_dist);
@@ -410,7 +417,7 @@ bool LampVisible(float4 rows[7], float3 surface, float cam_dist, GameSurface s, 
                             s.model == kGameEye || s.model == 6u;
     if (facing <= -sin_a && !lit_behind) return false;
     const float side = s.model == 6u && facing < 0 ? -1.0 : 1.0;
-    origin = surface + s.n * (side * (normal_bias + normal_scale * cam_dist)) + l_dir * light_bias;
+    origin = LampShadowOrigin(surface, s.n, side, l_dir, cam_dist, normal_bias, normal_scale, light_bias);
   }
   const float stop = max(max(0.0, lamp_clearance), source_radius * 1.2);
   float3 target = light_pos;
@@ -435,10 +442,7 @@ bool LampVisible(float4 rows[7], float3 surface, float cam_dist, GameSurface s, 
   ray.TMin = 0;
   ray.TMax = tmax;
   RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
-  // The game's wide unshadowed spots can be placed outside a moving set to light the actors.
-  // Keep the static scene between them and the light.
-  const bool fill = rows[0].w > 0;
-  TraceScene(query, ray, fill ? kStatic : kCasters);
+  TraceScene(query, ray, kCasters);
   return query.CommittedStatus() != COMMITTED_TRIANGLE_HIT;
 }
 
@@ -754,9 +758,14 @@ float SunVisibility(uint2 pixel, float3 surface, float cam_dist, GameSurface s, 
       // combining, weight each stream by its own bounded MIS weight m_i in [0, 1] (eliminating the 21x shadow-edge
       // MIS firefly spike and occluded-neighbor blackouts), and evaluate exact GameShade ONCE on the winning lamp.
       bool mine_vis = false;
+      uint opposite_seed = ~0u;
       if (mine.lamp != ~0u && mine.W > 0.0) {
         state = Hash(state ^ 0x7A3Du);
         mine.seed = (state >> 20) & 0xFFFu;
+        // When both draws chose the same emitter, pair opposite points of
+        // its disc. Toggle half a turn in the six angle bits. Do this before
+        // visibility, since a blocked first point must still have a partner.
+        if (mine.lamp == extra.lamp) opposite_seed = mine.seed ^ 0x800u;
         float4 rows[7];
         LampToRows(mine.lamp, rows);
         if (LampVisible(rows, surface, dist_p, s, pre, mine.seed, unshadowed_fallback)) {
@@ -889,7 +898,7 @@ float SunVisibility(uint2 pixel, float3 surface, float cam_dist, GameSurface s, 
         float3 ex_diff = 0, ex_spec = 0;
         if (extra.lamp != ~0u && extra.W > 0) {
           state = Hash(state ^ 0x9E37u);
-          extra.seed = (state >> 20) & 0xFFFu;
+          extra.seed = opposite_seed != ~0u ? opposite_seed : (state >> 20) & 0xFFFu;
           float4 rows[7];
           float3 d_e, s_e;
           DiRadianceSplit(s, surface, pre, extra.lamp, rows, d_e, s_e);

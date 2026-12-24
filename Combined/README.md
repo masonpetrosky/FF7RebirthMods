@@ -1,6 +1,6 @@
 # FF7 Rebirth Mods
 
-## Shadows and AO candidate (0.2.0)
+## Ray tracing and path tracing (0.3.0)
 
 The [installation guide](INSTALL.txt) covers the private candidate. It uses ReShade 6.9.1
 with full add-on support. [The public archive](https://www.nexusmods.com/finalfantasy7rebirth/mods/2627)
@@ -11,7 +11,7 @@ contains the old path tracing experiment. For that build, see [the reproduction 
 | Anisotropic Filtering | 16x anisotropic filtering in place of the game's 4x | [Anisotropic](../Anisotropic/README.md) |
 | Frame Limit | one limit on the frames the display shows, frame generation included | [FrameLimit](../FrameLimit/README.md) |
 | NPC Motion | motion vectors of characters whose animation the game skipped, DLSS settings | [NpcMotion](../NpcMotion/README.md) |
-| Ray Tracing | Sun shadows, shadows for existing shadow-casting local lights and AO with DLSS Ray Reconstruction | [RayTracing](../RayTracing/README.md) |
+| Ray Tracing | Independent GI, reflections, shadows and AO, or a joint path tracer, both with DLSS Ray Reconstruction | [RayTracing](../RayTracing/README.md) |
 | Streaming Fix | no long frames while the game streams: the engine keeps its upload memory, and ReShade's log lines no longer wait for the disk | [StreamingFix](../StreamingFix/README.md) |
 | Vegetation and Hair Fix | no dithered foliage, soft-edged hair and fur | [VegetationAndHairFix](../VegetationAndHairFix/README.md) |
 
@@ -41,7 +41,18 @@ so use `Load=0` for the whole RT component and restart to compare against regula
 Run `./package.ps1 Combined` from the repository root. The new ZIP opts out of automatic
 migration to avoid importing old lighting settings. Port personal choices manually.
 `tools/check_combined_package.ps1` checks the actual ZIP, DXC hash, hotkeys and profile.
-The runtime ignores old path tracing, GI and extra shadow flags unless a developer explicitly
-opts back into experimental lighting. The game supplies its NVIDIA libraries.
+The game supplies the NVIDIA libraries.
+
+### Lighting
+
+**Ray tracing** starts with shadows and ambient occlusion. Global illumination and
+reflections can each be used alone or combined with the other effects. **Path tracing**
+switches to a single integrator for direct light, bounce and reflection. It keeps
+the four ray tracing settings for your return. Both modes use the baked irradiance
+to keep the scene's intended light level. Turn both off for the game's lighting.
+
+Choose Performance or Quality for each effect and separately for path tracing.
+The overlay saves changes. Old experimental keys such as `Gi`, `GiOn` and
+`PathTraced` cannot select the new modes. See [the settings reference](../RayTracing/docs/settings.md).
 
 The ReShade overlay's Add-ons tab shows one entry, FF7 Rebirth Mods, with each part's settings under its own header.

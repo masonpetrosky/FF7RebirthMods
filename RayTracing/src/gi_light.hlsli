@@ -17,6 +17,11 @@
 //   float3 to_sun;                 // its Direction (toward the sun), normalized
 // SPDX-License-Identifier: MIT
 
+#ifndef FF7RT_PROBES_COMMON_HLSLI
+// Sky calibration and the reference integrator need the unmodified physical input.
+float3 BounceSun() { return sun_color; }
+#endif
+
 static const uint kGiCasters = 0x01;  // InstanceMask bit of what casts shadows (draws.hpp)
 static const float kGroundShare = 0.5;  // the sky's radiance a ray sees below the horizon (Kalm's bake: about 0.7)
 
@@ -67,7 +72,7 @@ float3 HitRadiance(inout Query query, float3 direction, float3 hit, float bias, 
   if (facing <= 0 || !SunSeen(hit, n, bias, kGiCasters)) return 0;
   const float3 albedo = HitAlbedo(query.CommittedInstanceID(), query.CommittedGeometryIndex(),
                                   query.CommittedPrimitiveIndex(), query.CommittedTriangleBarycentrics());
-  return albedo * sun_color * (facing / 3.14159265);
+  return albedo * BounceSun() * (facing / 3.14159265);
 }
 
 // For a hit whose light the probes add to (stage 5's probes): the sun's irradiance there over pi (its shadow ray
@@ -80,8 +85,8 @@ float3 HitSunOverPi(inout Query query, float3 direction, float3 hit, float bias,
   albedo = HitAlbedo(query.CommittedInstanceID(), query.CommittedGeometryIndex(), query.CommittedPrimitiveIndex(),
                      query.CommittedTriangleBarycentrics());
   const float facing = dot(n, to_sun);
-  if (facing <= 0 || !any(sun_color > 0) || !SunSeen(hit, n, bias, mask)) return 0;
-  return sun_color * (facing / 3.14159265);
+  if (facing <= 0 || !any(BounceSun() > 0) || !SunSeen(hit, n, bias, mask)) return 0;
+  return BounceSun() * (facing / 3.14159265);
 }
 
 template <typename Query>
@@ -91,8 +96,8 @@ float3 HitSunOverPiFast(inout Query query, float3 direction, float3 hit, float b
   albedo = HitAlbedoFast(query.CommittedInstanceID(), query.CommittedGeometryIndex(), query.CommittedPrimitiveIndex(),
                          query.CommittedTriangleBarycentrics());
   const float facing = dot(n, to_sun);
-  if (facing <= 0 || !any(sun_color > 0) || !SunSeen(hit, n, bias, mask)) return 0;
-  return sun_color * (facing / 3.14159265);
+  if (facing <= 0 || !any(BounceSun() > 0) || !SunSeen(hit, n, bias, mask)) return 0;
+  return BounceSun() * (facing / 3.14159265);
 }
 
 template <typename Query>

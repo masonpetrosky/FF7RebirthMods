@@ -122,25 +122,26 @@ constexpr DecodeGrid GridFor(uint32_t entries) {
 }
 
 // Masks (game_survey.hlsl, "Masks"): one request per group a round, at the masked prepass. The group's table holds
-// kMaskMaterials records in the arena (zeroed when the group's masks begin); the round's list kMaskListBytes; the
-// round may use pool slots first_slot to first_slot + kMaskClaims - 1, of `slots` in the pool.
+// kMaskMaterials records then kMaskMaterials copied sizes in the arena, zeroed together. The
+// round may use pool slots first_slot to first_slot + capacity - 1, of `slots` in the pool.
 constexpr uint32_t kMaskMaterials = 4096;
+constexpr uint32_t kMaskTableWords = 2 * kMaskMaterials;
 constexpr uint32_t kMaskClaims = 64;
-constexpr uint32_t kMaskListBytes = 16 + kMaskClaims * 12;  // count, copied, found, 1 unused, claims, records
+constexpr uint32_t kMaskListBytes = 16 + kMaskClaims * 16;  // four counters, claims, new records, old records
 constexpr uint32_t kMaskSlotBytes = 32768;                  // 512 x 512 bits
 constexpr uint32_t kMaskOpaque = 0x40000000u, kMaskTransparent = 0x40000001u, kMaskClaimed = 0x80000000u,
                    kMaskMasked = 0xC0000000u;  // masked | (height - 1) << 21 | (width - 1) << 12 | slot
 struct MaskRequest {
   uint64_t fingerprint = 0;
   uint32_t status_word = 0, ticket = 0;  // as for copy requests
-  uint32_t table = 0, list = 0, first_slot = 0, slots = 0;
+  uint32_t table = 0, list = 0, first_slot = 0, slots = 0, capacity = kMaskClaims;
 };
 void WriteMaskRequest(void* destination, const MaskRequest& request);
 
 // Albedo (game_survey.hlsl, "Albedo"; stage 4): one request per group a round, at a base pass dispatch whose pixel
 // shader binds the materials (PassKind::kAlbedo), laid out as the mask requests: the group's table holds
 // kAlbedoMaterials records in the arena, the round's list kAlbedoListBytes, the round may use pool tiles first_tile to
-// first_tile + kAlbedoClaims - 1, of `tiles` in the pool. A tile is kAlbedoSide x kAlbedoSide texels, each the base
+// first_tile + capacity - 1, of `tiles` in the pool. A tile is kAlbedoSide x kAlbedoSide texels, each the base
 // colour sRGB-encoded (8 bits a channel) and metallic in the top 8 bits.
 constexpr uint32_t kAlbedoMaterials = 4096;
 constexpr uint32_t kAlbedoClaims = 64;
@@ -155,7 +156,7 @@ constexpr uint32_t kAlbedoLearned = 0x20000000u;
 struct AlbedoRequest {
   uint64_t fingerprint = 0;
   uint32_t status_word = 0, ticket = 0;  // as for copy requests
-  uint32_t table = 0, list = 0, first_tile = 0, tiles = 0;
+  uint32_t table = 0, list = 0, first_tile = 0, tiles = 0, capacity = kAlbedoClaims;
 };
 void WriteAlbedoRequest(void* destination, const AlbedoRequest& request);
 // The characters' and props' sections (section_albedo.hlsli): a section's albedo record is kAlbedoSection | its slot

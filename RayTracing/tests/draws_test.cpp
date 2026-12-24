@@ -20,6 +20,8 @@
 // Exit code 0 when all of it holds and the debug layer reports no errors.
 // SPDX-License-Identifier: MIT
 
+#include "draws.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -30,11 +32,10 @@
 #include <vector>
 
 #include "accel.hpp"
-#include "ray_passes.hpp"
 #include "compute.hpp"
-#include "draws.hpp"
 #include "fake_draws.hpp"
 #include "gpu.hpp"
+#include "ray_passes.hpp"
 
 namespace {
 
@@ -143,6 +144,12 @@ int main(int argc, char** argv) {
     return 2;
   }
   std::vector<Draw>& draws = fake.draws;
+  for (const auto& d : draws) {
+    if (d.clip.size() != size_t{d.index_count} * 16) {
+      std::printf("Missing or incomplete clip positions at draw %u. Export the base pass with RDC_CLIP=1.\n", d.eid);
+      return 2;
+    }
+  }
   const std::vector<float>& view = fake.view;
   const std::vector<float>& scene = fake.scene;
   const Vec3 pre_view = {view[312], view[313], view[314]};  // byte 1248
@@ -161,15 +168,15 @@ int main(int argc, char** argv) {
   ID3D12DescriptorHeap* heap = fake.heap;
   ID3D12Resource* view_buf = fake.view_buf;
   const D3D12_GPU_DESCRIPTOR_HANDLE scene_srv = fake.scene_srv;
-  ID3D12Resource* soup = gpu.Buffer(D3D12_HEAP_TYPE_DEFAULT, size_t{total_triangles} * 36,
-                                    D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
-  ID3D12Resource* instances = gpu.Buffer(D3D12_HEAP_TYPE_DEFAULT, size_t{total_instances} * 64,
-                                         D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+  ID3D12Resource* soup =
+      gpu.Buffer(D3D12_HEAP_TYPE_DEFAULT, size_t{total_triangles} * 36, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+  ID3D12Resource* instances =
+      gpu.Buffer(D3D12_HEAP_TYPE_DEFAULT, size_t{total_instances} * 64, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
   constexpr uint32_t kCounterWords = ff7rt::draws::kCounterBytes / 4;
   // A section's counters each, then the instances' guard list (build 3 (7)).
   const uint32_t counter_words = static_cast<uint32_t>(draws.size() * kCounterWords + ff7rt::draws::kGuardBytes / 4);
-  ID3D12Resource* counters = gpu.Buffer(D3D12_HEAP_TYPE_DEFAULT, size_t{counter_words} * 4,
-                                        D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+  ID3D12Resource* counters =
+      gpu.Buffer(D3D12_HEAP_TYPE_DEFAULT, size_t{counter_words} * 4, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
   // Each draw's staging slot (build 3 (5b)): what its descriptors hold, copied there as its list's close copies it, and
   // read from there by the passes.
   std::vector<ff7rt::draws::Stage> stages(draws.size());
@@ -178,8 +185,7 @@ int main(int argc, char** argv) {
     const Draw& d = draws[i];
     stages[i].offset = stage_bytes;
     stages[i].stamp = 1;
-    stages[i].rows =
-        d.skinned() ? std::min(static_cast<uint32_t>(d.bones.size() / 4), ff7rt::draws::kMaxBoneRows) : 0;
+    stages[i].rows = d.skinned() ? std::min(static_cast<uint32_t>(d.bones.size() / 4), ff7rt::draws::kMaxBoneRows) : 0;
     stage_bytes += ((d.skinned() ? ff7rt::draws::CharacterSlotBytes(stages[i].rows)
                                  : ff7rt::draws::PropSlotBytes(d.instance_count)) +
                     15) &
@@ -197,11 +203,11 @@ int main(int argc, char** argv) {
     const Draw& d = draws[i];
     Built& b = built[i];
     b.geometries = {{soup->GetGPUVirtualAddress() + uint64_t{b.soup_first} * 36, d.triangles()}};
-    b.inputs = ff7rt::accel::BlasInputs(
-        b.geometries, &b.descs,
-        d.skinned() ? D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE |
-                          D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD
-                    : D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE);
+    b.inputs =
+        ff7rt::accel::BlasInputs(b.geometries, &b.descs,
+                                 d.skinned() ? D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE |
+                                                   D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD
+                                             : D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE);
     D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info = {};
     device5->GetRaytracingAccelerationStructurePrebuildInfo(&b.inputs, &info);
     b.blas_offset = blas_bytes;
@@ -218,14 +224,15 @@ int main(int argc, char** argv) {
               blas_skinned / 1048576.0, build_scratch_skinned / 1048576.0, update_scratch_skinned / 1048576.0);
   for (Built& b : built) b.inputs.pGeometryDescs = b.descs.data();
   ID3D12Resource* blas = gpu.Accel(blas_bytes);
-  ID3D12Resource* scratch = gpu.Buffer(D3D12_HEAP_TYPE_DEFAULT, scratch_bytes, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+  ID3D12Resource* scratch =
+      gpu.Buffer(D3D12_HEAP_TYPE_DEFAULT, scratch_bytes, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
   const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS tlas_inputs =
       ff7rt::accel::TlasInputs(instances->GetGPUVirtualAddress(), total_instances);
   D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO tlas_info = {};
   device5->GetRaytracingAccelerationStructurePrebuildInfo(&tlas_inputs, &tlas_info);
   ID3D12Resource* tlas = gpu.Accel(tlas_info.ResultDataMaxSizeInBytes);
-  ID3D12Resource* tlas_scratch = gpu.Buffer(D3D12_HEAP_TYPE_DEFAULT, tlas_info.ScratchDataSizeInBytes,
-                                            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+  ID3D12Resource* tlas_scratch =
+      gpu.Buffer(D3D12_HEAP_TYPE_DEFAULT, tlas_info.ScratchDataSizeInBytes, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
 
   // Every draw staged (the heap of its descriptors bound), the slots then readable.
   const auto stage_all = [&](ID3D12GraphicsCommandList* list) {
@@ -314,7 +321,8 @@ int main(int argc, char** argv) {
     ff7rt::compute::Transition(list, instances, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
                                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
   };
-  const auto trace = [&](ID3D12GraphicsCommandList* list, ID3D12Resource* rays, uint32_t ray_count, ID3D12Resource* hits) {
+  const auto trace = [&](ID3D12GraphicsCommandList* list, ID3D12Resource* rays, uint32_t ray_count,
+                         ID3D12Resource* hits) {
     ID3D12GraphicsCommandList4* list4 = nullptr;
     list->QueryInterface(IID_PPV_ARGS(&list4));
     D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC desc = {};
@@ -325,7 +333,7 @@ int main(int argc, char** argv) {
     list4->Release();
     ff7rt::compute::UavBarrier(list);
     ff7rt::test::RecordRayTest(list, tlas->GetGPUVirtualAddress(), rays->GetGPUVirtualAddress(), ray_count,
-                                hits->GetGPUVirtualAddress());
+                               hits->GetGPUVirtualAddress());
   };
 
   // Rays from the camera through up to 16 triangles of each section, at their centroids (CPU reference); `bones`
@@ -350,17 +358,18 @@ int main(int argc, char** argv) {
         }
         const Vec3 e1 = {p[1][0] - p[0][0], p[1][1] - p[0][1], p[1][2] - p[0][2]},
                    e2 = {p[2][0] - p[0][0], p[2][1] - p[0][1], p[2][2] - p[0][2]};
-        const Vec3 normal = {e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]};
+        const Vec3 normal = {e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2],
+                             e1[0] * e2[1] - e1[1] * e2[0]};
         const Vec3 to = {c[0] - camera[0], c[1] - camera[1], c[2] - camera[2]};
         const double distance = std::sqrt(to[0] * to[0] + to[1] * to[1] + to[2] * to[2]);
         const double area2 = std::sqrt(normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]);
         if (area2 < 1e-3 || distance < 1) continue;  // degenerate, or at the camera
         const double facing = std::abs(normal[0] * to[0] + normal[1] * to[1] + normal[2] * to[2]) / (area2 * distance);
         if (facing < 1e-2) continue;  // seen edge-on: a ray through it can pass between its edges
-        rays.insert(rays.end(), {static_cast<float>(camera[0]), static_cast<float>(camera[1]),
-                                 static_cast<float>(camera[2]), 0.0f, static_cast<float>(to[0] / distance),
-                                 static_cast<float>(to[1] / distance), static_cast<float>(to[2] / distance),
-                                 static_cast<float>(distance * 1.001 + 0.1)});
+        rays.insert(rays.end(),
+                    {static_cast<float>(camera[0]), static_cast<float>(camera[1]), static_cast<float>(camera[2]), 0.0f,
+                     static_cast<float>(to[0] / distance), static_cast<float>(to[1] / distance),
+                     static_cast<float>(to[2] / distance), static_cast<float>(distance * 1.001 + 0.1)});
         infos->push_back({i, t, distance});
       }
     }
@@ -444,9 +453,10 @@ int main(int argc, char** argv) {
     check(missing == 0 && farther == 0 && unreal == 0,
           std::string(what) + ": " + std::to_string(missing) + " rays missed, " + std::to_string(farther) +
               " hit farther than their triangle, " + std::to_string(unreal) + " hit off the triangle named");
-    std::printf("%s: %zu rays, %d hit their own triangle and the rest a real triangle in front (hit points within "
-                "%.2g of the distance of the triangle named); %d missed\n",
-                what, infos.size(), own, worst_off, missing);
+    std::printf(
+        "%s: %zu rays, %d hit their own triangle and the rest a real triangle in front (hit points within "
+        "%.2g of the distance of the triangle named); %d missed\n",
+        what, infos.size(), own, worst_off, missing);
   };
   // Every section's soup through its instance's transform against `expected` clip positions per index (RenderDoc's,
   // or the CPU reference's when `bones` are given).
@@ -493,8 +503,8 @@ int main(int argc, char** argv) {
   const std::vector<float> rays = make_rays(bones, &infos);
   ID3D12Resource* ray_buf = gpu.Upload(rays);
   const uint32_t ray_count = static_cast<uint32_t>(infos.size());
-  ID3D12Resource* hits = gpu.Buffer(D3D12_HEAP_TYPE_DEFAULT, size_t{ray_count} * 16 + 16,
-                                    D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+  ID3D12Resource* hits =
+      gpu.Buffer(D3D12_HEAP_TYPE_DEFAULT, size_t{ray_count} * 16 + 16, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
   gpu.Run([&](ID3D12GraphicsCommandList* list) {
     geometry(list, false);
     build(list, false);
@@ -514,13 +524,12 @@ int main(int argc, char** argv) {
       // A character's: the rows its bones' view holds, for its section's next staging slot.
       if (draws[i].skinned()) rows_wrong += counters_1[kCounterWords * i + 4] != draws[i].bones.size() / 4;
     }
-    check(inactive == 0 && bones_out == 0, "triangles inactive " + std::to_string(inactive) + ", bone rows out of range " +
-                                               std::to_string(bones_out));
+    check(inactive == 0 && bones_out == 0,
+          "triangles inactive " + std::to_string(inactive) + ", bone rows out of range " + std::to_string(bones_out));
     // The game's own draws trip no guard (build 3 (7)).
     const uint32_t guarded_instances = counters_1[draws.size() * kCounterWords];
-    check(guarded == 0 && guarded_instances == 0, "the game's draws: " + std::to_string(guarded) +
-                                                      " triangles and " + std::to_string(guarded_instances) +
-                                                      " instances guarded");
+    check(guarded == 0 && guarded_instances == 0, "the game's draws: " + std::to_string(guarded) + " triangles and " +
+                                                      std::to_string(guarded_instances) + " instances guarded");
     check(rows_wrong == 0, std::to_string(rows_wrong) + " characters' bone rows not counted as their views hold them");
     std::printf("staging: %.1f KB for all %zu draws; bone rows counted as their views hold them for all but %u\n",
                 stage_bytes / 1024.0, draws.size(), rows_wrong);
@@ -541,8 +550,8 @@ int main(int argc, char** argv) {
   const std::vector<float> moved_rays = make_rays(bones, &moved_infos);
   ID3D12Resource* moved_ray_buf = gpu.Upload(moved_rays);
   const uint32_t moved_count = static_cast<uint32_t>(moved_infos.size());
-  ID3D12Resource* moved_hits = gpu.Buffer(D3D12_HEAP_TYPE_DEFAULT, size_t{moved_count} * 16 + 16,
-                                          D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+  ID3D12Resource* moved_hits =
+      gpu.Buffer(D3D12_HEAP_TYPE_DEFAULT, size_t{moved_count} * 16 + 16, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
   gpu.Run([&](ID3D12GraphicsCommandList* list) {
     geometry(list, true);
     build(list, true);
@@ -579,7 +588,8 @@ int main(int argc, char** argv) {
     }
     const std::vector<float> huge(stages[garbage_bones].rows * 4, 1e7f);
     std::vector<float> placement(16);  // its Primitive's LocalToWorld rows, the basis scaled by 1e5
-    for (int k = 0; k < 16; ++k) placement[k] = At<float>(draws[garbage_placement].prim, 4 * size_t(k)) * (k < 12 ? 1e5f : 1);
+    for (int k = 0; k < 16; ++k)
+      placement[k] = At<float>(draws[garbage_placement].prim, 4 * size_t(k)) * (k < 12 ? 1e5f : 1);
     ID3D12Resource* garbage = gpu.Upload(huge.data(), huge.size() * 4);
     ID3D12Resource* scaled = gpu.Upload(placement);
     gpu.Run([&](ID3D12GraphicsCommandList* list) {
@@ -631,9 +641,10 @@ int main(int argc, char** argv) {
           "garbage placement: guard list " + std::to_string(guard[0]) + " (first " + std::to_string(guard[1]) +
               ", the instance's " + std::to_string(built[garbage_placement].instance_first) + "), its mask off " +
               std::to_string(masks_off) + ", other characters' off " + std::to_string(masks_off_elsewhere));
-    std::printf("guards: garbage bones left %u of %u triangles out (no other section's), a placement scaled by 1e5 "
-                "placed nowhere (guard list %u, at instance %u)\n",
-                guarded, draws[garbage_bones].triangles(), guard[0], guard[1]);
+    std::printf(
+        "guards: garbage bones left %u of %u triangles out (no other section's), a placement scaled by 1e5 "
+        "placed nowhere (guard list %u, at instance %u)\n",
+        guarded, draws[garbage_bones].triangles(), guard[0], guard[1]);
     garbage->Release();
     scaled->Release();
   }
@@ -766,13 +777,14 @@ int main(int argc, char** argv) {
       stamps->Unmap(0, nullptr);
     }
     stage_ms /= kStageRuns - 1;
-    std::printf("timing (GPU, per frame): characters skinned and refit %.3f ms (%u sections, %llu triangles: the "
-                "geometry passes %.3f, the refits %.3f); casters only %.3f ms (%u sections, %llu triangles); every "
-                "section built from scratch %.3f ms; the instance pass of all %zu draws %.3f ms; their staging at "
-                "the closes %.3f ms; the characters' geometry passes as the batch records them %.3f ms\n",
-                refit_all, skinned, static_cast<unsigned long long>(all_tris), refit_all_geometry,
-                refit_all - refit_all_geometry, refit_casters, casters, static_cast<unsigned long long>(caster_tris),
-                build_all, draws.size(), every_instance, stage_ms, batch_ms);
+    std::printf(
+        "timing (GPU, per frame): characters skinned and refit %.3f ms (%u sections, %llu triangles: the "
+        "geometry passes %.3f, the refits %.3f); casters only %.3f ms (%u sections, %llu triangles); every "
+        "section built from scratch %.3f ms; the instance pass of all %zu draws %.3f ms; their staging at "
+        "the closes %.3f ms; the characters' geometry passes as the batch records them %.3f ms\n",
+        refit_all, skinned, static_cast<unsigned long long>(all_tris), refit_all_geometry,
+        refit_all - refit_all_geometry, refit_casters, casters, static_cast<unsigned long long>(caster_tris), build_all,
+        draws.size(), every_instance, stage_ms, batch_ms);
     stamps->Release();
     queries->Release();
   }

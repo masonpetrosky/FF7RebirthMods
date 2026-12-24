@@ -1,16 +1,12 @@
 # FF7RebirthMods
 
-**2026-12-20 update.** Combined 0.2.0 is a private candidate on ReShade 6.9.1 (full add-on support).
-It loads all six parts. The ray-tracing component requires DLSS Ray Reconstruction and traces only
-sun shadows, shadows for lights that already cast them and ambient occlusion. The game keeps its
-other lighting and reflections. Keep `ExperimentalLighting=0`. The public 0.1.0-exp1 experiment
-and the 0.1.0 draft are separate. See [the installation guide](Combined/INSTALL.txt)
-and [the verification notes](RayTracing/docs/state.md).
-
-**2026-12-14 update.** Path tracing development has stopped. [Nexus 2627](https://www.nexusmods.com/finalfantasy7rebirth/mods/2627)
-hosts the unfinished combined build 0.1.0-exp1 for developer reference only. Do not recommend it for playthroughs.
-The root README credits Catalyst and links reusable components. This supersedes the launch schedule below.
-Leave the 0.1.0 GitHub draft and standalone listings as they are. See `RayTracing/docs/state.md`.
+**2026-12-23 update.** Development of both lighting modes has resumed in Combined 0.3.0.
+This is a private candidate for ReShade 6.9.1 with full add-on support. The player's two mode
+switches are exclusive. Ray tracing has independent GI, reflections, shadows and AO. Path
+tracing has a joint integrator. Both use the bake for the local light level and rely on
+DLSS Ray Reconstruction. Keep `ExperimentalLighting=0`. The old stop decision and launch
+schedule are historical. Leave the public 0.1.0-exp1 experiment, the 0.1.0 draft and standalone
+listings alone. See the [installation guide](Combined/INSTALL.txt) and [test notes](RayTracing/docs/state.md).
 
 All FINAL FANTASY VII REBIRTH mods in one repository. Each mod can ship standalone or as part of the combined add-on (`Combined/`). Project handoff: `HANDOFF.md`.
 
@@ -43,7 +39,7 @@ All FINAL FANTASY VII REBIRTH mods in one repository. Each mod can ship standalo
 - **Win64 folder:** `C:\Program Files (x86)\Steam\steamapps\common\FINAL FANTASY VII REBIRTH\End\Binaries\Win64`.
 - **Installing:** Use `.\tools\install.ps1 [-Build] [-StopGame] [-Tag <label>]` (game locks loaded add-ons; the script verifies the game is closed, backs up the existing `FF7RebirthMods.addon64` to `..\..\Backups\FF7Rebirth\`, preserves `FF7RebirthMods.ini`, and appends to `install-log.txt`). Always install test builds as `Combined`, not standalone next to it (`FF7RebirthMods.addon64` + `FF7RebirthMods.ini` with `ImportedOldInis=1`).
 - **Driving game sessions:** Close the game yourself when needed, install, launch, run the session, and close any game you started when done, start to close in one command (`tools/game.py start --settle 45`, `tools/route_session.py`, `tools/game.py close`), so a run that fails cannot leave it open. Never ask the user to close the game; leave alone a game the user launched to play. A session's test keys in the installed ini are taken out at its end, the user's own settings back (the user, 2026-12-09; `tools/installed_ini.py` shows the differences from the backup); `GpuCrashReport=1` stays on since 2026-12-13 to name the next GPU fault, the user's play included.
-- **Saves:** `game.py start` keeps a copy of every save file and `close` puts back whatever a session wrote or made (the game autosaves into slot 000, the user's, and the title's Continue uses the newest timestamp stored inside a save). A place worth keeping is copied from `build/saves_kept/session-*` into `build/test_saves/<place>.sav` by hand, and `game.py start --save build/test_saves/<place>.sav` brings it in as a free slot from 28 for one session (`--load-row` chooses a row by date, `close` removes the temporary slot). After a crash the game has already ended: `close --put-back`. Slot 27 is the tests' (another player's cleared save, Nexus mod 314, added at the user's OK 2026-12-13): Load Game, slot 27, then System > Chapter Selection reaches every chapter's places. Its undo: `..\Backups\FF7Rebirth\2026-12-13-before-chapter-saves\README.txt`.
+- **Saves:** `game.py start` keeps a copy of every save file and `close` puts back whatever a session wrote or made (the game autosaves into slot 000, the user's, and the title's Continue uses the newest timestamp stored inside a save). A place worth keeping is copied from `build/saves_kept/session-*` into `build/test_saves/<place>.sav` by hand, and `game.py start --save build/test_saves/<place>.sav` brings it in as a free slot from 28 for one session (`--load-row` chooses a row by date, `close` removes the temporary slot). After a crash the game has already ended: `close --put-back`. Treat every installed slot as the user's. Slot 27 now holds Chapter 5 progress. Do not delete it or follow the obsolete removal note in the old backup. For Chapter Selection, temporarily stage `build/test_saves/cleared_ship.sav` (from the approved Nexus 314 backup) in a free slot.
 - **On the game's threads (every part):** No log line or ini write from a game callback: post it to the part's `ff7r::BackgroundQueue` (`common/background.hpp`, contract-checked; ReShade writes through to the disk, 5-30 ms while the game streams, and writes to its one file queue: a background line of ours also delays another add-on's line on a game thread. Streaming Fix's `CachedLog` takes the wait out, but no part may count on it being loaded). Ask what a shader's bytes decide through `ff7r::Dxc` / `ff7r::ContainsName` (`common/dxc.hpp`: remembered by the container's digest, and kept from one game start to the next by `KeepAnswers`), under a `Dxc::Scope` in a creation callback.
 - **Launch testing.** Test the current build with ReShade 6.9.1 full add-on support and the dedicated RenoDX HDR add-on (game/UI white 203 nits, peak 1000, film grain off). Check the Load Game menu. For `ch12_bronco_start.sav` or `kalm_ch2_start.sav` when the test save is the oldest, use `tools/game.py start --plain --save build/test_saves/ch12_bronco_start.sav --load-row -1` with the matching filename. Continue can open Costa del Sol instead. Verify the location or the flight's camera cuts before comparing runs. Use `tools/game.py close --put-back` and verify save hashes.
 - **Keys & Perf:** Check `docs/keys.md` before adding a key (avoid F10, F12, 228). Use `tools/perf_session.py` + `tools/cpu_profile.py` (ensure PresentMon `PresentMode` is `Hardware: Independent Flip`).

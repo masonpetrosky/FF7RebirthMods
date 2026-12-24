@@ -64,7 +64,9 @@ struct Settings {
   // A point's lift off its surface before its probes' visibility is tested (DDGI's surface bias), in its cascade's
   // spacings: along its normal, and toward the camera (or the ray's start, at a probe ray's hit).
   float normal_lift = 0.09f, view_lift = 0.045f;
-  bool one_bounce = false;  // the probes' own light left out at their hits (a test)
+  bool bake_guided = false;  // anchor the final diffuse light to this surface's bake
+  uint32_t bake_test = 0;    // capture-only isolation and debug views
+  bool one_bounce = false;   // the probes' own light left out at their hits (a test)
   // The pixels' sampling (probes.hlsl, CascadeIrradiance; the tests' key in game): 0 the probes behind a point's flat
   // surface only where those in front cannot light it (session 40's wedges along the deck's seams), 1 DDGI's every
   // probe round it, 2 the share of the weight behind the surface shown as a grey; 3 (the tests' alone, not the key's)
@@ -196,11 +198,17 @@ void RecordSample(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, D3
 // pixels the environment's. `details` bit 7 (tests): a hair pixel (G-buffer B's shading model) where our scene's camera
 // ray finds no character taken as a character's. `diag_pass` (tests): bits 16-21 in both passes (0), the environment's
 // alone (1) or the characters' alone (2).
-void RecordPixelLight(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, uint32_t rays, uint32_t hits,
+bool RecordPixelLight(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, uint32_t rays, uint32_t hits,
                       D3D12_GPU_VIRTUAL_ADDRESS out = 0, uint32_t character_rays = 0, uint32_t character_reach = 0,
                       bool with_floor = false, uint32_t details = 0, void (*before_extra)(void*) = nullptr,
                       void* context = nullptr, uint32_t extra_hits = 0, bool characters_only = false,
-                      uint32_t diag_pass = 0);
+                      uint32_t diag_pass = 0, bool cache_characters = false,
+                      D3D12_GPU_VIRTUAL_ADDRESS reflection_buffer = 0, uint32_t since_cut = 255);
+// RT uses the same sampling kernel when both GI and reflections are selected.
+// Mode sets glossy samples independently of the diffuse budget in quality.
+// Packed in rays_and_frame bits 6 and 7, see path_indirect.hlsl.
+enum class IndirectMode : uint32_t { kPath = 0, kRt = 1, kRtGlossyQuality = 3 };
+
 // Stage 7 item 4: unified 1-path-per-pixel indirect (BRDF-sampled diffuse + specular) writing diffuse to B (u0) and
 // specular + hit distance to `reflect_buffer` (u1, reflections::Buffer()) in place of PixelLight + ReflectRr.
 // `since_cut`: the frames since the game's last camera cut (0: this is a cut's first frame; 255: long ago), for the
@@ -209,7 +217,8 @@ void RecordPixelLight(ID3D12GraphicsCommandList* list, const gi::LightInputs& in
 bool RecordPathIndirect(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, uint32_t hits,
                         D3D12_GPU_VIRTUAL_ADDRESS reflect_buffer, bool with_floor, bool contact, bool emissive,
                         uint32_t emissive_k, bool sky_to_composite = true, uint32_t quality = 2, uint32_t test_bits = 0,
-                        uint32_t since_cut = 255);
+                        uint32_t since_cut = 255, IndirectMode mode = IndirectMode::kPath,
+                        void (*before_extra)(void*) = nullptr, void* context = nullptr);
 // R4: where in FloorBuffer() a RecordPathIndirect leaves its glow samples' counts (glow_shared.h; glow::RecordSeen).
 uint64_t GlowSeenAt();
 // Tests: the lamps' slot `lamps` (UploadLamps's; its copy where they are copied, made in `list`, a probes block) for

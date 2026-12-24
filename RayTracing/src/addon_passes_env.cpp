@@ -375,8 +375,7 @@ bool BoundEntry(device* dev, const ff7r::Layouts& layouts, const Bound& bound, s
 bool AtWaterDrawImpl(command_list* cmd_list, CommandListData& data, void (*issue_draw)(void*), void* ctx) {
   if (t_in_water_draw) return false;
   ++g_water_draws;
-  if (!g_water_ready.load(std::memory_order_relaxed) || !ReflectionsWanted() || !GiOn() ||
-      g_ambient_quality.load(std::memory_order_relaxed) == kQualityLow)
+  if (!g_water_ready.load(std::memory_order_relaxed) || !ReflectionsWanted() || ActiveQuality() == kQualityLow)
     return false;
   if (data.current.water_gbuf_pso == 0 || data.current.water_reflect_pso == 0 || data.current.water_reflect_layout == 0)
     return false;
@@ -397,7 +396,7 @@ bool AtWaterDrawImpl(command_list* cmd_list, CommandListData& data, void (*issue
   ff7rt::gi::LightInputs water_in = data.reflections_in;
   if (water_in.tlas == 0 || water_in.fit == 0 || water_in.width == 0 || water_in.height == 0) {
     std::lock_guard lock(g_water_mutex);
-    water_in = g_water_last_in;
+    if (g_water_present == g_presents.load(std::memory_order_relaxed)) water_in = g_water_last_in;
   }
   if (water_in.tlas == 0 || water_in.fit == 0 || water_in.width == 0 || water_in.height == 0)
     return skip("no frame scene / reflections inputs yet");
@@ -438,7 +437,10 @@ bool AtWaterDrawImpl(command_list* cmd_list, CommandListData& data, void (*issue
   issue_draw(ctx);
 
   // Pass 2: WaterReflectCS -> trace 1 coherent ray per water pixel against our TLAS + sun/lamps/cascades/emissives.
-  ff7rt::water::RecordTrace(list, water_target, water_in, g_emissive_reflections.load(std::memory_order_relaxed));
+  const uint32_t bake_test = g_bake_test.load(std::memory_order_relaxed);
+  const uint32_t water_test = ((bake_test >> 13) & 7u) | (bake_test & 48u);
+  ff7rt::water::RecordTrace(list, water_target, water_in, g_emissive_reflections.load(std::memory_order_relaxed),
+                            water_test);
 
   // Pass 3: Restore game heaps + RTVs + DSV, bind cloned root signature + WaterReflect root SRV (t0, space99) +
   // WaterPatchPS, and draw the water mesh.
@@ -497,9 +499,9 @@ bool OnDispatch(command_list* cmd_list, uint32_t x, uint32_t y, uint32_t z) {
   ReplayKept(cmd_list, *data);
   if (data->current.ao_reader && data->ao_pending) AtAoReader(cmd_list, *data, true);
   if (data->current.sample_gi) return AtSampleGi(cmd_list, *data, x, y, z);
-  if (data->current.composite && (data->reflections_pending || data->direct_pending)) {
+  if (data->current.composite && (data->reflections_pending || data->direct_pending || data->material_pending)) {
     if (data->reflections_pending) AtComposite(cmd_list, *data);
-    if (data->direct_pending) AtCompositeDirect(cmd_list, *data);
+    if (data->direct_pending || data->material_pending) AtCompositeDirect(cmd_list, *data);
     return false;  // the game's composite, our clone bound
   }
   if (!IsChain(data->current.pass)) return false;
@@ -546,10 +548,63 @@ bool OnDispatchMesh(command_list* cmd_list, uint32_t x, uint32_t y, uint32_t z) 
   return false;
 }
 
-bool OnDrawOrDispatchIndirect(command_list* cmd_list, indirect_command type, resource, uint64_t, uint32_t, uint32_t) {
+// Opaque GPU-scene props drawn as meshlets instead of indexed triangles. This prepass binds
+// seven SRVs together. Reject any other layout rather than assuming the table is contiguous.
+static void AtMeshletProp(command_list* cmd_list, CommandListData& data, resource arguments, uint64_t offset) {
+  if (!data.usable || !g_manager_ready || !g_manager.WantsDraws() ||
+      data.work.meshlets.size() >= ff7rt::capture::Manager::kMaxDrawsPerList || !arguments.handle || offset % 4)
+    return;
+  const auto* layouts = ff7r::Layouts::Of(cmd_list->get_device());
+  if (!layouts) return;
+  ff7rt::draws::MeshletDispatch d;
+  d.arguments = reinterpret_cast<ID3D12Resource*>(arguments.handle);
+  const auto desc = d.arguments->GetDesc();
+  if (desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER || offset > desc.Width ||
+      desc.Width - offset < sizeof(D3D12_DISPATCH_ARGUMENTS))
+    return;
+  d.offset = offset;
+  const auto& state = data.graphics;
+  for (uint32_t t = 0; t < 7; ++t) {
+    ff7r::Layouts::Slot srv{};
+    if (!layouts->LocateShaderResource(state.layout, state.tables, shader_stage::mesh, t, 0, &srv) ||
+        srv.param >= state.tables.size() || !state.tables[srv.param].handle)
+      return;
+    const uint64_t ptr = state.tables[srv.param].handle + uint64_t{srv.binding} * g_srv_increment;
+    if (t == 0) d.table.ptr = ptr;
+    if (ptr != d.table.ptr + uint64_t{t} * g_srv_increment) return;
+  }
+  d.heap = HeapOfCached(cmd_list->get_device(), data, d.table.ptr);
+  if (!d.heap || HeapOfCached(cmd_list->get_device(), data, d.table.ptr + 6ull * g_srv_increment) != d.heap) return;
+  for (uint32_t b = 0; b < 2; ++b) {
+    uint32_t i;
+    if (!layouts->LocateRootConstantBuffer(state.layout, shader_stage::mesh, b, 0, &i) || i >= state.buffers.size() ||
+        state.buffers[i].type != descriptor_type::constant_buffer)
+      return;
+    const auto& range = state.buffers[i].range;
+    const uint64_t addr = Address(range);
+    if (!addr || addr % 256) return;
+    if (b == 0) {
+      d.globals = addr;
+    } else {
+      d.view = addr;
+      ViewIdentityOf(data, range);
+    }
+  }
+  d.view_key = data.view_key;
+  d.view_frame = data.view_frame;
+  if (d.view_key != 0) data.work.meshlets.push_back(d);
+}
+
+bool OnDrawOrDispatchIndirect(command_list* cmd_list, indirect_command type, resource arguments, uint64_t offset,
+                              uint32_t count, uint32_t) {
   if (!OursLive()) return false;
   auto* data = cmd_list->get_private_data<CommandListData>();
   if (data == nullptr || !data->live) return false;
+  if (data->current.meshlet_prop && count == 1 &&
+      (type == indirect_command::dispatch_mesh || type == indirect_command::unknown)) {
+    AtMeshletProp(cmd_list, *data, arguments, offset);
+    return false;
+  }
   if (type == indirect_command::dispatch || (type == indirect_command::unknown && IsChain(data->current.pass)))
     ReplayKept(cmd_list, *data);
   if (data->current.water && type != indirect_command::dispatch && g_orig_execute_indirect != nullptr) {
@@ -589,7 +644,7 @@ void OnCloseCommandList(command_list* cmd_list) {
   // Lists with our work: readbacks, base pass or masked prepass dispatches (the masked prepass runs in lists of its
   // own, with no base pass) and their materials, or the check frame's draws.
   if (data == nullptr || !data->usable || !data->live ||
-      (data->work.records.empty() && !data->work.mesh_pass && data->work.draws.empty()))
+      (data->work.records.empty() && !data->work.mesh_pass && data->work.draws.empty() && data->work.meshlets.empty()))
     return;
   const Timer timer(kCbClose);
   Mark(reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native()), Marker::kClose);

@@ -1,0 +1,110 @@
+// The player's lighting choices. Shared by the overlay, frame capture, and the rendering callbacks.
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include <cstdint>
+
+namespace ff7rt::lighting {
+
+enum class Mode : uint8_t { kRay = 1, kPath = 2 };
+enum Effect : uint8_t {
+  kSun = 1,
+  kLocal = 2,
+  kShadows = kSun | kLocal,
+  kAo = 4,
+  kGi = 8,
+  kReflections = 16,
+  kPathTracing = 32,
+};
+
+// One renderer, including while temporarily suspended with F2. A single atomic snapshot keeps a
+// switch to path tracing from briefly enabling both pipelines or overwriting the RT checkboxes.
+struct Profile {
+  Mode mode = Mode::kRay;
+  bool enabled = true;
+  uint8_t effects = kShadows | kAo;
+  uint8_t quality = 0;
+
+  constexpr bool Path() const { return mode == Mode::kPath; }
+  constexpr bool Selected(Mode choice) const { return enabled && mode == choice; }
+  constexpr void Select(Mode choice, bool on) {
+    if (on) mode = choice;
+    if (mode == choice) enabled = on;
+  }
+  constexpr bool Checked(Effect effect) const { return (effects & effect) != 0; }
+  constexpr void Check(Effect effect, bool on) {
+    effects = static_cast<uint8_t>(on ? effects | effect : effects & ~effect);
+  }
+  constexpr bool Uses(Effect effect) const {
+    if (!enabled) return false;
+    if (Path()) return effect == kPathTracing || effect == kGi || effect == kReflections;
+    return effect != kPathTracing && Checked(effect);
+  }
+  constexpr bool Quality(Effect effect) const { return (quality & effect) != 0; }
+  // The overlay remembers every choice. A disabled effect cannot spend
+  // rays or raise the refresh rate of a cache shared by other effects.
+  constexpr bool UsesQuality(Effect effect) const { return Uses(effect) && Quality(Path() ? kPathTracing : effect); }
+  constexpr void SetQuality(Effect effect, bool high) {
+    quality = static_cast<uint8_t>(high ? quality | effect : quality & ~effect);
+  }
+  constexpr bool operator==(const Profile&) const = default;
+};
+
+// Direct lighting replaces draws that precede SampleGI. A successful run up to
+// the composite (including descriptor lookup and buffer sizing) arms the next
+// view. A 1x1 pipeline warm-up, a bigger viewport and stale frames cannot arm it.
+// Up to four presents per rendered frame with frame generation.
+struct DirectView {
+  uint32_t present = 0;
+  uint16_t width = 0, height = 0;
+
+  constexpr bool Covers(uint64_t now, float w, float h) const {
+    return width && height && static_cast<uint32_t>(now) - present <= 4 && w > 0 && h > 0 && w <= width && h <= height;
+  }
+  constexpr bool operator==(const DirectView&) const = default;
+};
+
+// Old experimental INIs contained several switches that meant "prepare the renderer" and used
+// overlapping shortcuts. Only the new names opt into the new renderers. Preserve the old shadow
+// split until the user changes the combined checkbox.
+template <class Ini>
+Profile ReadProfile(const Ini& ini) {
+  Profile p;
+  p.enabled = ini.ReadIniInt(L"Enabled", 1) != 0;
+  p.mode = ini.ReadIniInt(L"LightingMode", 1) == 2 ? Mode::kPath : Mode::kRay;
+  p.Check(kSun, ini.ReadIniInt(L"SunShadows", 1) != 0);
+  p.Check(kLocal, ini.ReadIniInt(L"LocalShadows", 1) != 0);
+  p.Check(kAo, ini.ReadIniInt(L"RtAo", 1) != 0);
+  p.Check(kGi, ini.ReadIniInt(L"RtGi", 0) == 1);
+  p.Check(kReflections, ini.ReadIniInt(L"RtReflections", 0) == 1);
+  p.SetQuality(kGi, ini.ReadIniInt(L"GiQuality", 0) == 1);
+  p.SetQuality(kReflections, ini.ReadIniInt(L"ReflectionQuality", 0) == 1);
+  p.SetQuality(kShadows, ini.ReadIniInt(L"ShadowQuality", 0) == 1);
+  p.SetQuality(kAo, ini.ReadIniInt(L"AoQuality", 0) == 1);
+  p.SetQuality(kPathTracing, ini.ReadIniInt(L"PathQuality", 0) == 1);
+  return p;
+}
+
+template <class Save>
+void SaveChanges(Profile before, Profile p, Save save) {
+  if (before.mode != p.mode) save(L"LightingMode", static_cast<int>(p.mode));
+  if (before.enabled != p.enabled || before.mode != p.mode) save(L"Enabled", p.enabled);
+  const auto effect = [&](Effect bit, const wchar_t* key) {
+    if (before.Checked(bit) != p.Checked(bit)) save(key, p.Checked(bit));
+  };
+  effect(kGi, L"RtGi");
+  effect(kReflections, L"RtReflections");
+  effect(kSun, L"SunShadows");
+  effect(kLocal, L"LocalShadows");
+  effect(kAo, L"RtAo");
+  const auto preset = [&](Effect bit, const wchar_t* key) {
+    if (before.Quality(bit) != p.Quality(bit)) save(key, p.Quality(bit));
+  };
+  preset(kGi, L"GiQuality");
+  preset(kReflections, L"ReflectionQuality");
+  preset(kShadows, L"ShadowQuality");
+  preset(kAo, L"AoQuality");
+  preset(kPathTracing, L"PathQuality");
+}
+
+}  // namespace ff7rt::lighting

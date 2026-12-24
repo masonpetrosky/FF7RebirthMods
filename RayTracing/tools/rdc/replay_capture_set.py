@@ -1,0 +1,338 @@
+"""Replay the Dec 23 native capture set. See docs/lighting-tests.md for the inputs.
+
+Run from any directory on the recording PC. Pass the parent of kalm-stream,
+ship-stream, street-stream and the other exports. This never launches the game
+or RenderDoc. It needs the original paths in the local capture manifests.
+"""
+
+import argparse
+import csv
+import fnmatch
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+BUILD = ROOT / "build"
+DXC = ROOT.parent / "third_party/dxc/release/bin/x64"
+
+# Culling, LOD, meshlet and base shader events, labelled from the event
+# hierarchy and the bound buffers. Zero means no base export for this group.
+CHAINS = {
+    "kalm-stream": [(2323, 2353, 2375, 9521)],
+    "street-stream": [(2124, 2154, 2176, 12455)],
+    "kalm-groups": [
+        (2201, 2231, 2253, 9506),
+        (2434, 2464, 2486, 9553),
+        (2556, 2586, 2608, 9568),
+        (2810, 2843, 2865, 9615),
+    ],
+    "kalm-masked": [(3043, 3115, 3137, 9647), (3196, 3226, 3248, 0), (3435, 3465, 3487, 0)],
+    "street-groups": [
+        (1852, 1918, 1940, 12391),
+        (2010, 2043, 2065, 12423),
+        (2246, 2276, 2298, 12487),
+        (2357, 2387, 2409, 12519),
+        (2697, 2745, 2767, 12551),
+        (2954, 2996, 3018, 12588),
+        (3077, 3116, 3138, 0),
+        (3208, 3259, 3281, 12620),
+    ],
+}
+
+
+def pass_arguments(root):
+    for folder, groups in CHAINS.items():
+        for group in groups:
+            for event, kind in zip(group, ("culling", "LOD", "meshlet", "base"), strict=True):
+                if event:
+                    shader = "Mesh" if kind == "base" else "Compute"
+                    yield root / folder / f"eid_{event}/shader_{shader}.bin"
+                    yield kind
+    for folder, stage, label, ids in [
+        ("kalm-masked", "Mesh", "masked", [3931, 3944, 3987]),
+        ("street-groups", "Mesh", "masked", [3810, 3848, 3866]),
+        ("kalm-groups", "Mesh", "shadow", [7109, 8185]),
+        ("kalm-extra", "Mesh", "none", [6409]),
+        ("kalm-extra", "Mesh", "shadow", [6827, 6979, 9051]),
+        ("kalm-groups", "Compute", "none", [7160, 7193, 7214]),
+    ]:
+        for event in ids:
+            yield root / folder / f"eid_{event}/shader_{stage}.bin"
+            yield label
+
+
+def cpu_checks(root):
+    yield "pass", [BUILD / "pass_test.exe", DXC, *pass_arguments(root)]
+    yield (
+        "view_layout",
+        [
+            BUILD / "view_layout_test.exe",
+            DXC,
+            root,
+            "--sources",
+            "kalm-stream/eid_9521/shader_Mesh.bin",
+            "kalm-layout/eid_11207/shader_Pixel.bin",
+            "kalm-ambient/eid_11332/shader_Compute.bin",
+            "kalm-layout/eid_10234/shader_Vertex.bin",
+            "kalm-layout/eid_10212/shader_Vertex.bin",
+            "kalm-layout/eid_1106/shader_Vertex.bin",
+        ],
+    )
+    yield "draw_pipelines", [BUILD / "draw_pipelines_test.exe", DXC, root / "street-pipelines"]
+    yield (
+        "lamps",
+        [
+            sys.executable,
+            HERE / "replay_lamps.py",
+            root,
+            root / "kalm-stream/eid_9521/cb_Mesh_View.bin",
+            "kalm-lights",
+            "street-lights",
+            "ship-lights",
+        ],
+    )
+
+
+def test(name, *args):
+    return [BUILD / f"{name}_test.exe", *args, "--gbv"]
+
+
+def gpu_checks(root):
+    kalm = root / "kalm-stream"
+    view = kalm / "eid_9521/cb_Mesh_View.bin"
+    gbuffers = root / "kalm-ambient/eid_11363"
+    gbuffer_b = gbuffers / "tex2323_s0_m0.bin"
+    street = root / "street-stream"
+    street_view = street / "eid_12455/cb_Mesh_View.bin"
+
+    for scene in ("kalm", "street"):
+        yield (
+            f"{scene}.stream",
+            [
+                sys.executable,
+                HERE / "replay_streaming.py",
+                root / f"{scene}-stream",
+                "--reuse",
+                "--rays",
+                "--gbv",
+            ],
+        )
+    for scene, reference, folder, cb, cut in [
+        ("street", "street-g1756", street, street_view, "street-flat/cuts"),
+        (
+            "ship",
+            "ship-g1043",
+            root / "ship-stream",
+            root / "ship-stream/eid_9901/cb_Mesh_View.bin",
+            "ship-stream/cuts_flat",
+        ),
+    ]:
+        yield f"{scene}.flat", test("flat_group", root / reference, folder, cb, "--visible")
+        yield f"{scene}.cut", test("cut", root / cut)
+    for scene in ("kalm", "street", "ship"):
+        yield f"{scene}.draws", test("draws", root / f"{scene}-draws")
+    # Kalm has no LocalVF dispatch on the recorded view's depth buffer.
+    for scene in ("street", "ship"):
+        yield f"{scene}.world", test("draws", root / f"{scene}-world-draws")
+    yield "kalm.shadow_group", test("shadow_group", root / "kalm-shadow", kalm, view, "--outside", root / "kalm-outer")
+    yield "kalm.sss_guide", test("sss_guide", root / "kalm-sss")
+    yield (
+        "kalm.manager",
+        test(
+            "manager",
+            kalm / "survey",
+            kalm / "cuts",
+            kalm / "triangles.txt",
+            kalm,
+            view,
+            "--draws",
+            root / "kalm-draws",
+            "--hair",
+            gbuffer_b,
+        ),
+    )
+    ao = test(
+        "ao",
+        kalm / "survey",
+        kalm,
+        view,
+        root / "kalm-draws",
+        gbuffers / "tex2318_s0_m0.bin",
+        gbuffer_b,
+        gbuffers / "tex2297_s0_m0.bin",
+    )
+    yield "kalm.ao", ao
+    yield "kalm.ao_game", [*ao, "--game-radius"]
+
+    for scene, events in (("kalm", [3043, 3196, 3435]), ("street", [2697, 2954, 3077])):
+        for event in events:
+            name = f"{scene}-g{event}"
+            yield f"{name}.masks", test("masks", root / name / "masked")
+    masked = test("masked_scene", root / "street-g2954", street, street_view, "--groups")
+    for extra in ["g1756", "g1852", "g2010", "stream/survey", "g2246", "g2357", "g2697", "g3077", "g3208"]:
+        masked.extend(["--more", root / f"street-{extra}"])
+    yield "street.masked_scene", masked
+    yield "street.masked_split", [*masked, "--split-list"]
+
+    for scene in ("kalm", "ship", "carts", "bridge", "river", "street"):
+        yield (
+            f"{scene}.ambient",
+            [
+                sys.executable,
+                HERE / "replay_ambient.py",
+                root / f"{scene}-ambient",
+                "--gbv",
+                "--guided",
+            ],
+        )
+
+
+SCENE_CHAINS = {
+    "kalm": [2201, 2434, 2556, 2810, 3043, 3196, 3435],
+    "ship": [1043, 1278, 1495, 1397, 1635],
+    "street": [1756, *(row[0] for row in CHAINS["street-groups"])],
+}
+
+
+def scene_test(root, log, scene, case, name, *params, also=None):
+    key = f"{scene}.{case}"
+    cmd = [sys.executable, HERE / "replay_scene.py", root / scene, name]
+    if also:
+        cmd.append(also)
+    cmd.extend(["--log", log / key, "--gbv"])
+    for chain in SCENE_CHAINS[scene]:
+        cmd.extend(["--more", root / f"{scene}-g{chain}"])
+    if scene != "kalm":
+        cmd.extend(["--draws", root / f"{scene}-world-draws"])
+    return key, [*cmd, *params]
+
+
+def scene_checks(root, log):
+    for scene in SCENE_CHAINS:
+        yield scene_test(root, log, scene, "albedo", "albedo")
+        yield scene_test(root, log, scene, "player", "player")
+    for name in ("ao", "gi", "pt_reference", "probes_rr"):
+        yield scene_test(root, log, "street", name, name)
+    yield scene_test(root, log, "kalm", "local_shadow", "local_shadow", "--compare-only")
+    for scene, textured in (("kalm", "10569"), ("ship", "14578")):
+        # Always write the HLSL planes in the same case as the independent
+        # CPU comparison. A filtered run must never consume stale output.
+        yield scene_test(
+            root,
+            log,
+            scene,
+            "direct_hlsl",
+            "direct_light",
+            "--textured",
+            textured,
+            "--shadow-stop",
+            "pt",
+            "--shadows-only",
+            also="direct_light_hlsl",
+        )
+        for preset in ("performance", "quality"):
+            yield scene_test(
+                root,
+                log,
+                scene,
+                f"direct_{preset}",
+                "direct_light",
+                "--textured",
+                textured,
+                "--shadow-stop",
+                "pt",
+                "--preset",
+                preset,
+            )
+
+
+def check_gpu_idle():
+    if os.name != "nt":
+        raise SystemExit("Run on Windows with D3D12 and DXR")
+    tasks = subprocess.check_output(["tasklist", "/FO", "CSV", "/NH"]).decode(errors="replace")
+    for task in csv.reader(tasks.splitlines()):
+        if not task:
+            continue
+        name = task[0].lower()
+        if name in {"ff7rebirth.exe", "ff7rebirth_.exe", "qrenderdoc.exe"} or name.endswith("_test.exe"):
+            raise SystemExit(f"Close {task[0]} before offline GPU tests")
+
+
+def run(log, name, params):
+    start = time.monotonic()
+    print(name, flush=True, end=" ")
+    with (log / f"{name}.txt").open("w", encoding="utf-8") as output:
+        print(subprocess.list2cmdline(params), file=output, flush=True)
+        try:
+            status = subprocess.run(params, cwd=ROOT, stdout=output, stderr=subprocess.STDOUT, timeout=1200).returncode
+        except (OSError, subprocess.TimeoutExpired) as error:
+            print(error, file=output)
+            status = 2
+    elapsed = round(time.monotonic() - start, 1)
+    print("PASS" if not status else f"FAILED ({status})", f"{elapsed}s", flush=True)
+    return {"rc": status, "seconds": elapsed}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("captures", type=Path)
+    parser.add_argument("--log", type=Path, default=BUILD / "capture_set")
+    parser.add_argument("--list", action="store_true")
+    parser.add_argument("--only", nargs="+", help="case names or wildcards, e.g. 'street.*'")
+    diagnostics = parser.add_mutually_exclusive_group()
+    diagnostics.add_argument("--player-profile", action="store_true", help="only player timings, without GBV")
+    diagnostics.add_argument("--player-noise", action="store_true", help="only player variance, with GBV")
+    args = parser.parse_args()
+    if args.player_profile and os.environ.get("FF7RT_REQUIRE_GBV") == "1":
+        parser.error("Player timings require a separate run without GPU validation")
+    root = args.captures.resolve()
+    cpu = dict(cpu_checks(root))
+    gpu = dict(gpu_checks(root)) | dict(scene_checks(root, args.log.resolve()))
+    commands = cpu | gpu
+    if args.player_profile or args.player_noise:
+        # Keep exactly the geometry and materials of the corresponding validation run.
+        commands = {k: v for k, v in gpu.items() if k.endswith(".player")}
+        for cmd in commands.values():
+            if args.player_profile:
+                cmd.remove("--gbv")
+                cmd.append("--player-profile")
+            else:
+                cmd.append("--player-noise")
+    if args.only:
+        selected = set()
+        for pattern in args.only:
+            matches = {k for k in commands if fnmatch.fnmatchcase(k, pattern)}
+            if not matches:
+                parser.error(f"Unknown case: {pattern}")
+            selected.update(matches)
+        commands = {k: v for k, v in commands.items() if k in selected}
+    if args.list:
+        print(*commands, sep="\n")
+        return 0
+    if not root.is_dir():
+        parser.error(f"Capture directory missing: {root}")
+    if commands.keys() & gpu.keys():
+        check_gpu_idle()
+        if not args.player_profile:
+            os.environ["FF7RT_REQUIRE_GBV"] = "1"
+    if args.log.is_dir() and any(args.log.iterdir()):
+        parser.error("Choose an empty log folder for a new replay")
+    args.log.mkdir(parents=True, exist_ok=True)
+    results = {}
+    for name, params in commands.items():
+        results[name] = run(args.log, name, params)
+        (args.log / "results.json").write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
+    failed = [k for k, v in results.items() if v["rc"]]
+    print(f"{len(results) - len(failed)} / {len(results)} passed", flush=True)
+    if failed:
+        print("Failed", *failed)
+    return int(bool(failed))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

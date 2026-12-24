@@ -120,7 +120,7 @@ void CullSphere(const Lamp& lamp, float centre[3], float* radius) {
 }
 
 void ViewSphere(const Lamp& lamp, float centre[3], float* radius) {
-  if (lamp.key == 0) {
+  if (lamp.GlowKey() == 0) {
     CullSphere(lamp, centre, radius);
     return;
   }
@@ -208,7 +208,7 @@ void NearestPick::EndFrame(uint32_t count, float budget) {
 }
 
 bool SameLight(const Lamp& a, const Lamp& b) {
-  if (a.key != b.key) return false;
+  if (a.GlowKey() != b.GlowKey()) return false;
   const float dx = a.position[0] - b.position[0];
   if (std::fabs(dx) > 1.0f) return false;
   const float dy = a.position[1] - b.position[1];
@@ -216,7 +216,31 @@ bool SameLight(const Lamp& a, const Lamp& b) {
   const float dz = a.position[2] - b.position[2];
   if (std::fabs(dz) > 1.0f) return false;
   return dx * dx + dy * dy + dz * dz <= 1.0f &&
-         (a.key != 0 || std::fabs(a.inv_radius - b.inv_radius) <= 0.001f * std::max(a.inv_radius, b.inv_radius));
+         (a.GlowKey() != 0 || std::fabs(a.inv_radius - b.inv_radius) <= 0.001f * std::max(a.inv_radius, b.inv_radius));
+}
+
+uint32_t PatternSlots::Take(const Lamp& lamp, uint64_t frame) {
+  static_assert((FF7RT_PATTERN_SLOTS & (FF7RT_PATTERN_SLOTS - 1)) == 0);
+  uint32_t slot = 0;
+  for (uint32_t i = 0; i < slots_.size(); ++i) {
+    auto& current = slots_[i];
+    if (current.frame < frame && SameLight(current.lamp, lamp)) {
+      current.frame = frame;
+      return current.lamp.key;
+    }
+    if (current.frame < slots_[slot].frame) slot = i;
+  }
+  if (slots_.size() < FF7RT_PATTERN_SLOTS) {
+    slot = static_cast<uint32_t>(slots_.size());
+    slots_.push_back({});
+  } else if (slots_[slot].frame == frame) {
+    return 0;  // Never overwrite a slot another draw needs this frame.
+  }
+  auto& entry = slots_[slot];
+  const uint32_t key = FF7RT_PATTERN_BIT | slot | (entry.lamp.key + FF7RT_PATTERN_SLOTS);
+  entry = {lamp, frame};
+  entry.lamp.key = key;
+  return key;
 }
 
 void KeptList::Clear() {
@@ -249,10 +273,46 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
   // fade_seconds 0 (Settings::sure_share).
   const bool new_view = settings.sure_share > 0 && !have_last_view_;
   const float step = settings.fade_seconds > 0 && !new_view ? static_cast<float>(dt / settings.fade_seconds) : 1.0f;
+  // The many lights in a hall made both de-duplication and last frame's
+  // remap quadratic. SameLight requires X within 1 cm. Search the adjacent
+  // 16 cm bins as well, then apply the original key, radius and distance
+  // tests. Use the first eligible draw even when chains collide.
   std::vector<Lamp> drawn;
   drawn.reserve(drawn_in.size());
-  for (const Lamp& l : drawn_in)
-    if (std::none_of(drawn.begin(), drawn.end(), [&](const Lamp& d) { return SameLight(d, l); })) drawn.push_back(l);
+  constexpr uint32_t mask = 1023;
+  std::vector<size_t> bins, previous;
+  if (drawn_in.size() >= 64) {
+    bins.resize(mask + 1, 0);
+    previous.reserve(drawn_in.size());
+  }
+  const auto cell = [](const Lamp& l) {
+    // Keep extreme coordinates in the edge bins. All positions passed FromUniforms.
+    const float x = std::clamp(l.position[0], -1.e8f, 1.e8f);
+    return static_cast<uint32_t>(static_cast<int32_t>(std::floor(x / 16)));
+  };
+  const auto find_draw = [&](const Lamp& l, const uint8_t* used) {
+    const auto matches = [&](size_t i) { return (!used || !used[i]) && SameLight(l, drawn[i]); };
+    size_t found = drawn.size();
+    if (bins.empty()) {
+      for (size_t i = 0; i < found; ++i)
+        if (matches(i)) return i;
+    } else {
+      const uint32_t x = cell(l);
+      for (uint32_t i = 0; i < 3; ++i)
+        for (size_t j = bins[(x - 1 + i) & mask]; j; j = previous[j - 1])
+          if (j - 1 < found && matches(j - 1)) found = j - 1;
+    }
+    return found;
+  };
+  for (const Lamp& l : drawn_in) {
+    if (find_draw(l, nullptr) != drawn.size()) continue;
+    drawn.push_back(l);
+    if (!bins.empty()) {
+      size_t& head = bins[cell(l) & mask];
+      previous.push_back(head);
+      head = drawn.size();
+    }
+  }
   stats_.drawn = static_cast<uint32_t>(drawn.size());
   std::vector<uint8_t> matched(drawn.size(), 0);
   // next: the lamps staying or coming; leaving: those going (build 47: their light fading out); gone_now: the lamps
@@ -301,13 +361,11 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
     return d2 <= reach * reach;
   };
   std::vector<size_t> match(entries_.size(), drawn.size());
-  for (size_t k = 0; k < entries_.size(); ++k)
-    for (size_t i = 0; i < drawn.size(); ++i)
-      if (!matched[i] && SameLight(entries_[k].lamp, drawn[i])) {
-        match[k] = i;
-        matched[i] = 1;
-        break;
-      }
+  for (size_t k = 0; k < entries_.size(); ++k) {
+    const size_t i = find_draw(entries_[k].lamp, matched.data());
+    match[k] = i;
+    if (i < drawn.size()) matched[i] = 1;
+  }
   if (settings.follow) pair_up(entries_, &match, within_near);
   // A lamp starts going: marked, its fade falling from this update (at once with fade_seconds 0).
   const auto go = [&](Entry e) {
@@ -352,7 +410,11 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
     CullSphere(e.lamp, centre, &radius);
     ViewSphere(e.lamp, seen_centre, &seen_radius);
     // (Following: a light long still is kept whatever the view; one that came or moved lately goes as a lamp does.)
-    const uint32_t missed_frames = !settings.follow                                            ? settings.missed_frames
+    // An in-view lamp absent across a cut belonged to the previous shot.
+    // Its replacement arrives at full power, so even one frame of grace
+    // doubles key lights. Keep the grace period during normal motion and
+    // keep out-of-view lamps for bounce and reflection rays in either case.
+    const uint32_t missed_frames = !settings.follow ? (new_view ? 1u : settings.missed_frames)
                                    : now - std::max(e.came, e.moved) < settings.settle_seconds ? settings.settle_missed
                                                                                                : 0xFFFFFFFFu;
     if (frustum.Contains(seen_centre, sure * seen_radius)) {
@@ -396,13 +458,11 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
     next.push_back(e);
   };
   std::vector<size_t> pending_match(pending_.size(), drawn.size());
-  for (size_t k = 0; k < pending_.size(); ++k)
-    for (size_t i = 0; i < drawn.size(); ++i)
-      if (!matched[i] && SameLight(pending_[k].lamp, drawn[i])) {
-        pending_match[k] = i;
-        matched[i] = 1;
-        break;
-      }
+  for (size_t k = 0; k < pending_.size(); ++k) {
+    const size_t i = find_draw(pending_[k].lamp, matched.data());
+    pending_match[k] = i;
+    if (i < drawn.size()) matched[i] = 1;
+  }
   if (settings.follow) pair_up(pending_, &pending_match, within_near);
   std::vector<Entry> pending;
   for (size_t k = 0; k < pending_.size(); ++k) {
@@ -539,9 +599,11 @@ void BuildGrid(const Lamp* lamps, uint32_t count, std::vector<uint8_t>* out, Gri
   struct LampBox {
     int first[3], last[3];
   };
-  LampBox boxes[kMaxGiven];
+  // Keep render-thread stack use unchanged even for a full turnover.
+  constexpr uint32_t kInline = 1024;
+  LampBox boxes[kInline];
   std::vector<LampBox> extra_boxes;
-  LampBox* box_ptr = count <= kMaxGiven ? boxes : (extra_boxes.resize(count), extra_boxes.data());
+  LampBox* box_ptr = count <= kInline ? boxes : (extra_boxes.resize(count), extra_boxes.data());
   uint32_t counts[kGridMaxCells], live_counts[kGridMaxCells];
   uint32_t dims[3], cells = 0;
   size_t entries = 0;
@@ -621,9 +683,9 @@ void BuildGrid(const Lamp* lamps, uint32_t count, std::vector<uint8_t>* out, Gri
   made.entries = static_cast<uint32_t>(entries);
   if (stats != nullptr) *stats = made;
   // The live lamps first, then the gone ones, each in the lamps' order.
-  uint32_t order[kMaxGiven];
+  uint32_t order[kInline];
   std::vector<uint32_t> extra_order;
-  uint32_t* ord = count <= kMaxGiven ? order : (extra_order.resize(count), extra_order.data());
+  uint32_t* ord = count <= kInline ? order : (extra_order.resize(count), extra_order.data());
   uint32_t n = 0;
   for (uint32_t i = 0; i < count; ++i)
     if (live(i)) ord[n++] = i;

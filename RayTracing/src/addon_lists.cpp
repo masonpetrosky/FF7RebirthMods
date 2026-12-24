@@ -79,10 +79,13 @@ void OnResetCommandList(command_list* cmd_list) {
   data->ssr_texture = nullptr;
   data->ssr_state = D3D12_RESOURCE_STATE_COMMON;
   data->ssr_depth = data->ssr_gbuffer_a = data->ssr_gbuffer_b = data->ssr_velocity = {};
+  data->reflections_in = {};
   data->reflections_pending = false;
   data->reflections_skip_rays = false;
   data->direct_skipped_lights = false;
   data->direct_pending = false;
+  data->direct_sized = false;
+  data->material_pending = false;
   data->direct_has_sun = false;
   data->direct_remap = 0;
   data->direct_prev_lamps = 0;
@@ -265,7 +268,7 @@ void OnBindPipeline(command_list* cmd_list, pipeline_stage stages, pipeline pipe
   }
   // While our ambient light is on, bind the composite clone matching ActiveAmbientEngine(): kOurs for PathIndirect and
   // HybridRr (occlusion already in B), or kProbes for DDGI probes alone.
-  if (data->current.clone != 0 && data->usable && data->live && GiOn()) {
+  if (data->current.clone != 0 && data->usable && data->live && NeedsProbes()) {
     const uint64_t clone =
         data->current.clone_ours != 0 && CompositeUsesOursClone() ? data->current.clone_ours : data->current.clone;
     cmd_list->bind_pipeline(stages, reshade::api::pipeline{clone});

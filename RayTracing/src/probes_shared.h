@@ -40,12 +40,24 @@ FF7RT_PR_CONST kMomentsBytes = 6u * 6u * 16u;
 FF7RT_PR_CONST kMaxRays = 256u;
 FF7RT_PR_CONST kFixedRays = 32u;
 
+// Reflections reuse the signed depth of the surface identified at SampleGI.
+// Hit distance occupies the same word once the specular ray has run. This
+// flag lives in the otherwise unused output pitch of these two dispatches.
+FF7RT_PR_CONST kSharedDepth = 0x80000000u;
+// In standalone GI those same spare pitch bits also select the character
+// queues and request extra rays for the first two frames of a new shot.
+FF7RT_PR_CONST kSplitSkin = 0x40000000u;
+FF7RT_PR_CONST kWarmCharacters = 0x20000000u;
+FF7RT_PR_CONST kSpecListOffset = 288u;
+FF7RT_PR_CONST kSpecHitOffset = 44u;
+
 // ProbeConstants::probe_flags bits.
 FF7RT_PR_CONST kOneBounce = 1u;
 FF7RT_PR_CONST kAllProbes = 2u;
 FF7RT_PR_CONST kShowBehind = 4u;
 FF7RT_PR_CONST kShowOff = 8u;
 FF7RT_PR_CONST kAdaptive = 16u;
+FF7RT_PR_CONST kBakeGuided = 32u;
 
 // SHaRC bounce cache slots (State buffer tail).
 FF7RT_PR_CONST kBounceSlots = 1u << 20;
@@ -58,6 +70,10 @@ FF7RT_PR_CONST kFloorBins = 6u;
 FF7RT_PR_CONST kFloorSlots = kFloorBins + 1u;
 FF7RT_PR_CONST kFloorCellBytes = 16u + kFloorSlots * 16u;
 FF7RT_PR_CONST kFloorSumBytes = 32u;
+// Keep the existing 128-byte cell stride. The 2 MiB of fallback values
+// follow the sums, before the pixel lists. One float4 per cell.
+FF7RT_PR_CONST kFloorMeanAt = 16u + kFloorCells * (kFloorCellBytes + kFloorSlots * kFloorSumBytes);
+FF7RT_PR_CONST kFloorBytes = kFloorMeanAt + kFloorCells * 16u;
 FF7RT_PR_CONST kPixelExtraGroupsWide = 1024u;
 
 #ifdef __cplusplus

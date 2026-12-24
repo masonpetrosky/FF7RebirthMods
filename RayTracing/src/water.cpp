@@ -37,10 +37,8 @@ std::vector<Retired> g_retired;
 void DrainRetiredLocked() {
   size_t keep = 0;
   for (size_t i = 0; i < g_retired.size(); ++i) {
-    if (g_tick - g_retired[i].tick >= kRetireTicks)
-      g_retired[i].res->Release();
-    else
-      g_retired[keep++] = g_retired[i];
+    if (g_tick - g_retired[i].tick >= kRetireTicks) g_retired[i].res->Release();
+    else g_retired[keep++] = g_retired[i];
   }
   g_retired.resize(keep);
 }
@@ -132,15 +130,24 @@ void Tick() {
 
 void Shutdown() {
   std::lock_guard lock(g_mutex);
-  if (g_pso != nullptr) { g_pso->Release(); g_pso = nullptr; }
+  if (g_pso != nullptr) {
+    g_pso->Release();
+    g_pso = nullptr;
+  }
   if (g_target.gbuf != nullptr) g_target.gbuf->Release();
   if (g_target.depth != nullptr) g_target.depth->Release();
   if (g_target.reflect != nullptr) g_target.reflect->Release();
   g_target = {};
   for (const Retired& r : g_retired) r.res->Release();
   g_retired.clear();
-  if (g_rtv_heap != nullptr) { g_rtv_heap->Release(); g_rtv_heap = nullptr; }
-  if (g_srv_heap != nullptr) { g_srv_heap->Release(); g_srv_heap = nullptr; }
+  if (g_rtv_heap != nullptr) {
+    g_rtv_heap->Release();
+    g_rtv_heap = nullptr;
+  }
+  if (g_srv_heap != nullptr) {
+    g_srv_heap->Release();
+    g_srv_heap = nullptr;
+  }
   g_desc_slot = kDescSlots - 1;
   g_tick = 0;
 }
@@ -157,8 +164,8 @@ bool EnsureSize(ID3D12Device* device, uint32_t width, uint32_t height, Target* o
     return false;
   ++g_tick;
   if (!g_retired.empty()) DrainRetiredLocked();
-  if (g_target.gbuf != nullptr && g_target.depth != nullptr && g_target.reflect != nullptr &&
-      width <= g_target.width && height <= g_target.height) {
+  if (g_target.gbuf != nullptr && g_target.depth != nullptr && g_target.reflect != nullptr && width <= g_target.width &&
+      height <= g_target.height) {
     *out = g_target;
     return true;
   }
@@ -167,9 +174,9 @@ bool EnsureSize(ID3D12Device* device, uint32_t width, uint32_t height, Target* o
   const uint32_t alloc_h = std::max(height, g_target.height);
   ID3D12Resource* gbuf = MakeTexture2D(device, alloc_w, alloc_h, DXGI_FORMAT_R16G16B16A16_FLOAT, L"FF7RT water Gbuf");
   ID3D12Resource* depth = MakeTexture2D(device, alloc_w, alloc_h, DXGI_FORMAT_R32_FLOAT, L"FF7RT water Depth");
-  const uint64_t bytes = 16ull + uint64_t{alloc_w} * alloc_h * 8ull;
-  ID3D12Resource* reflect = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, bytes,
-                                                D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+  const uint64_t bytes = 16ull + uint64_t{alloc_w} * alloc_h * 12ull;
+  ID3D12Resource* reflect = compute::MakeBuffer(
+      device, D3D12_HEAP_TYPE_DEFAULT, bytes, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
   if (gbuf == nullptr || depth == nullptr || reflect == nullptr) {
     if (gbuf != nullptr) gbuf->Release();
     if (depth != nullptr) depth->Release();
@@ -232,7 +239,8 @@ void BeginGbuf(ID3D12GraphicsCommandList* list, const Target& target) {
   list->ClearRenderTargetView(depth_rtv, zero, 0, nullptr);
 }
 
-void RecordTrace(ID3D12GraphicsCommandList* list, const Target& target, const gi::LightInputs& base_in, bool emissive) {
+void RecordTrace(ID3D12GraphicsCommandList* list, const Target& target, const gi::LightInputs& base_in, bool emissive,
+                 uint32_t detail_test) {
   if (g_pso == nullptr || g_srv_heap == nullptr || target.gbuf == nullptr || target.depth == nullptr ||
       target.reflect == nullptr)
     return;
@@ -264,7 +272,7 @@ void RecordTrace(ID3D12GraphicsCommandList* list, const Target& target, const gi
   in.b = {0};
   in.velocity = {0};
   in.out_pitch = target.width;
-  in.rays = (in.rays & ~0xFFFFu) | (emissive ? 0x80u : 0u);
+  in.rays = (in.rays & ~0xFFFFu) | (emissive ? 0x80u : 0u) | (detail_test & 55u);
 
   probes::RecordBegin(list);
   probes::RecordWithProbes(list, in, g_pso, target.reflect->GetGPUVirtualAddress(), 0, (in.width + 7) / 8,

@@ -127,11 +127,14 @@ int main(int argc, char** argv) {
   Scene scene;
   scene.width = kWidth;
   scene.height = kHeight;
-  scene.before = ff7rt::test::ReadFile(folder / "tex3099.bin");
-  scene.after = ff7rt::test::ReadFile(folder / "tex8848.bin");
-  scene.gbuffer_b = ff7rt::test::ReadFile(folder / "tex3045.bin");
-  scene.gbuffer_c = ff7rt::test::ReadFile(folder / "tex3042.bin");
-  const std::vector<uint8_t> blurred = ff7rt::test::ReadFile(folder / "tex8841.bin");
+  // Use a consistent set from either rdc_meshdispatch.py's subsurface export
+  // or the original 8760 capture. Never mix inputs from separate replays.
+  const bool named = std::filesystem::exists(folder / "before.bin");
+  scene.before = ff7rt::test::ReadFile(folder / (named ? "before.bin" : "tex3099.bin"));
+  scene.after = ff7rt::test::ReadFile(folder / (named ? "after.bin" : "tex8848.bin"));
+  scene.gbuffer_b = ff7rt::test::ReadFile(folder / (named ? "gbuffer_b.bin" : "tex3045.bin"));
+  scene.gbuffer_c = ff7rt::test::ReadFile(folder / (named ? "gbuffer_c.bin" : "tex3042.bin"));
+  const auto blurred = ff7rt::test::ReadFile(folder / (named ? "blurred.bin" : "tex8841.bin"));
   const size_t pixels = size_t{kWidth} * kHeight;
   if (scene.before.size() != pixels * 8 || scene.after.size() != pixels * 8 || scene.gbuffer_b.size() != pixels * 4 ||
       scene.gbuffer_c.size() != pixels * 4 || blurred.size() != pixels * 2) {

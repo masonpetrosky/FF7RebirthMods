@@ -1,0 +1,219 @@
+"""Check every RT combination and both PT presets in Kalm across three sessions.
+
+Start with the game and RenderDoc closed. Use a different output directory
+for each part. Part 1, 2 and 3 each cover 27 of the 81 combinations, both PT
+presets and the game control. Without --replay, read only the saved log.
+"""
+
+import argparse
+import re
+import time
+from collections import Counter
+from itertools import product
+from pathlib import Path
+
+import check_lighting_session as audit
+
+NAMES = ("GI", "reflections", "shadows", "AO")
+PRESETS = {"x": "off", "p": "Performance", "q": "Quality"}
+BITS = (8, 16, 3, 4)
+STEP = re.compile(r"Frame capture step (\d+)/(\d+): (\w+) \(1 frames?, settle \d+\)")
+
+
+def choices(part: int) -> list[str]:
+    # Mix all four controls in each part. Keep each CaptureSequence
+    # within ReadIniString's 2047-character limit.
+    rt = ["rt_" + "".join(p) for p in product("xpq", repeat=4) if sum(map("xpq".index, p)) % 3 == part - 1]
+    return ["game_a", *rt[:9], "pt_p", *rt[9:18], "pt_q", *rt[18:], "game_end"]
+
+
+def controls(name: str) -> str:
+    if name.startswith("game"):
+        return "enabled=0"
+    if name == "pt_p":
+        # Conflicting stored RT settings have no say in the PT preset.
+        return "path_traced=1,quality_mask=31"
+    if name == "pt_q":
+        return "path_traced=1,quality_mask=32,gi=0,reflections=0,sun=0,local=0,ao=0"
+    states = name[3:]
+    # Even set Quality on the unchecked effects. No work may run for them.
+    quality = sum(bit for bit, state in zip(BITS, states, strict=True) if state != "p")
+    disabled = [
+        s for s, state in zip(("gi=0", "reflections=0", "sun=0,local=0", "ao=0"), states, strict=True) if state == "x"
+    ]
+    return ",".join([f"quality_mask={quality}", *disabled])
+
+
+def sequence(part: int) -> str:
+    steps = []
+    for name in choices(part):
+        settle = 310 if name.startswith("game") or name[3:5] == "xx" else 245
+        steps.append(f"{name}:1:{settle}:scale=8,{controls(name)}")
+    result = ";".join(steps)
+    if len(result) > 2047:
+        raise ValueError("Profile sequence would be truncated")
+    return result
+
+
+def description(name: str) -> str:
+    if name.startswith("game"):
+        return "game lighting"
+    if name.startswith("pt_"):
+        return f"Path tracing, {PRESETS[name[-1]]}"
+    return "Ray tracing, " + ", ".join(f"{key} {PRESETS[p]}" for key, p in zip(NAMES, name[3:], strict=True))
+
+
+def verify_counters(name: str, frames: int, block: str) -> None:
+    def require(pattern: str, *counts: int) -> None:
+        matches = [tuple(map(int, m.groups())) for m in re.finditer(pattern, block)]
+        if matches != [counts]:
+            raise ValueError(f"{name} expected {counts} for {pattern}, found {matches}")
+
+    if frames <= 0:
+        raise ValueError(f"{name} has an empty window")
+    pt = name.startswith("pt_")
+    gi, reflections, shadows, ao = name[3:] if name.startswith("rt_") else "xxxx"
+    # This save has one eligible sun and one shadowed local draw each frame.
+    draws = 0 if pt else frames
+    shadow_frames = frames if shadows != "x" else 0
+    require(
+        audit.FIELDS["sun"].pattern.replace("ours", "ours" if shadow_frames else "the game's"), draws, shadow_frames, 0
+    )
+    require(
+        audit.FIELDS["local"].pattern.replace("ours", "ours" if shadow_frames else "the game's"),
+        draws,
+        shadow_frames,
+        0,
+        0,
+    )
+    pattern = audit.FIELDS["ao"].pattern.replace("ours", "the game's" if ao == "x" else "ours")
+    require(
+        pattern.replace("1 rays", "2 rays" if ao == "q" else "1 rays"), frames, frames, frames if ao != "x" else 0, 0
+    )
+    require(audit.FIELDS["skin"].pattern, frames, frames, 0)
+    require(audit.FIELDS["stale"].pattern, 0)
+
+    diffuse = pt or gi != "x"
+    glossy = pt or reflections != "x"
+    indirect = frames if diffuse or glossy else 0
+    engine = (
+        "PathIndirect (Software-SER 3-pass)"
+        if pt
+        else "RR per-pixel indirect"
+        if diffuse
+        else "reflection lighting only"
+        if glossy
+        else "off"
+    )
+    owner = "ours" if diffuse else "the game's"
+    require(
+        rf"Ambient light {owner} \({re.escape(engine)}\): SampleGI's dispatches (\d+), our passes (\d+), "
+        r"skipped (\d+); the composite's clone bound (\d+) times",
+        frames,
+        indirect,
+        0,
+        indirect,
+    )
+    owner = "ours" if glossy else "the game's"
+    require(
+        rf"Reflections \(stage 6\) {owner} .*?SSR draws (\d+), our rays (\d+), "
+        r"ours into its SSR texture (\d+), skipped (\d+)",
+        frames,
+        frames if glossy and not pt else 0,
+        frames if glossy else 0,
+        0,
+    )
+    require(r"RT GI and reflections sampled together (\d+) times", frames if not pt and diffuse and glossy else 0)
+    if pt:
+        require(
+            r"PathTraced direct light \(stage 7\) on: our passes (\d+), skipped (\d+); "
+            r"game draws skipped: local lights \d+, local projections \d+, sun (\d+)",
+            frames,
+            0,
+            frames,
+        )
+    elif "PathTraced direct light (stage 7) on:" in block:
+        raise ValueError(f"{name} still has PT direct lighting")
+
+
+def check(text: str, part: int) -> Counter:
+    markers = list(STEP.finditer(text))
+    wanted = choices(part)
+    expected = [(str(i), str(len(wanted)), name) for i, name in enumerate(wanted, 1)]
+    if [m.groups() for m in markers] != expected:
+        raise ValueError("Unexpected capture order or incomplete run")
+    totals = Counter()
+    text = text[markers[0].start() :]
+    if re.search(r"\| ERROR |Frame capture cancelled|GPU crash report written|non-finite light", text):
+        raise ValueError("Renderer or capture error during the run")
+    audit.check_inputs(text, totals)
+    starts = list(STEP.finditer(text))
+    for i, m in enumerate(starts):
+        name = m[3]
+        step = text[m.end() : starts[i + 1].start() if i + 1 < len(starts) else len(text)]
+        lines = list(re.finditer(r"Ray Tracing: Lighting: (.+)\.", step))
+        if not lines or lines[0][1] != description(name):
+            raise ValueError(f"{name} expected {description(name)}, got {[line[1] for line in lines]}")
+        # The last step restores the initial profile. The first report at
+        # every switch still contains work recorded by the previous mode.
+        if len(lines) > 1:
+            if name != "game_end":
+                raise ValueError(f"Unexpected lighting change during {name}")
+            step = step[: lines[1].start()]
+        windows = list(audit.BLOCK.finditer(step))
+        if len(windows) < 2:
+            raise ValueError(f"{name} needs a complete logging window")
+        for j, window in enumerate(windows[1:], 2):
+            block = step[window.end() : windows[j].start() if j < len(windows) else len(step)]
+            frames = int(window[1])
+            verify_counters(name, frames, block)
+            totals.update(windows=1, frames=frames)
+        if f"Frame capture step written: {name} (" not in text:
+            raise ValueError(f"Missing saved frame for {name}")
+        totals["rt" if name.startswith("rt_") else "pt" if name.startswith("pt_") else "off"] += 1
+    return totals
+
+
+def replay(folder: Path, part: int) -> None:
+    import cabin_sweep
+    import check_place
+    import game
+
+    save = Path(__file__).resolve().parents[1] / "build/test_saves/kalm_ch2_start.sav"
+    if not save.is_file():
+        raise ValueError(f"Missing {save}")
+    settings = cabin_sweep.lighting_settings("rt")
+    settings.update(CaptureKey="220", CaptureSequence=sequence(part), DumpFolder=str(folder))
+
+    def capture(started):
+        time.sleep(15)
+        if not game.game_in_front() or not game.tap(220, False, 0):
+            return False
+        done = "Frame capture step written: game_end ("
+        if not game.wait_for(
+            started,
+            lambda s: any(key in s for key in (done, "Frame capture cancelled", check_place.CRASH)),
+            360,
+            "end of the mode sweep",
+        ):
+            return False
+        return done in game.log_since(started) and game.game_in_front()
+
+    if not check_place.replay(folder, save, capture, settings):
+        raise RuntimeError("Incomplete run. Check ReShade.log and save restoration")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("folder", type=Path)
+    parser.add_argument("part", type=int, choices=(1, 2, 3))
+    parser.add_argument("--replay", action="store_true")
+    args = parser.parse_args()
+    if args.replay:
+        replay(args.folder.resolve(), args.part)
+    counts = check((args.folder / "ReShade.log").read_text(encoding="utf-8"), args.part)
+    print(f"Part {args.part} passed, {dict(counts)}")
+
+
+if __name__ == "__main__":
+    main()

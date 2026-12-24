@@ -20,7 +20,6 @@ import check_place
 import film
 import frame_capture
 import game
-import installed_ini
 
 ROOT = Path(__file__).resolve().parents[1]
 CUT = "Ray Reconstruction: a camera cut;"
@@ -162,10 +161,16 @@ def main():
         save = ROOT / "build/test_saves/ch12_bronco_start.sav"
         if not save.is_file():
             parser.error(f"Missing {save}")
-        for key, value in (("CaptureKey", "220"), ("Capture", "1"), ("PathTraced", "1")):
-            if installed_ini.value(installed_ini.RAY_TRACING, key) != value:
-                parser.error(f"Expected {key}={value}")
-        settings = {"LogSeconds": "1", "DumpFolder": str(folder), "CaptureSequence": SEQUENCE}
+        settings = {
+            "CaptureKey": "220",
+            "Capture": "1",
+            "Enabled": "1",
+            "LightingMode": "2",
+            "PathQuality": "0",
+            "LogSeconds": "1",
+            "DumpFolder": str(folder),
+            "CaptureSequence": SEQUENCE,
+        }
         if not check_place.replay(folder, save, lambda started: watch(started, folder), settings):
             return 1
     ok = measure(folder)

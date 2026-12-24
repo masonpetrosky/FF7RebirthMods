@@ -700,11 +700,14 @@ void Recorder::AtPresent(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12
 bool Recorder::EnqueueWrite(WriteJob job) {
   std::unique_lock lock(writer_mutex_);
   const bool sentinel = job.total_frames == 0;
-  if (!sentinel && !writer_cv_.wait_for(lock, std::chrono::milliseconds(kWriterWaitMs),
-                                        [&] { return writer_stopping_ || writer_queue_.size() < kMaxQueuedFrames; }))
-    return false;
+  const auto has_room = [&] {
+    return writer_stopping_ || writer_queue_.size() < kBaseQueuedFrames ||
+           (writer_queue_.size() < kMaxQueuedFrames && queued_bytes_ + job.pixels.size() <= kQueuedBytes);
+  };
+  if (!sentinel && !writer_cv_.wait_for(lock, std::chrono::milliseconds(kWriterWaitMs), has_room)) return false;
   if (writer_stopping_) return true;
   writer_queue_.push_back(std::move(job));
+  queued_bytes_ += writer_queue_.back().pixels.size();
   lock.unlock();
   writer_cv_.notify_all();
   return true;
@@ -719,6 +722,7 @@ void Recorder::StopWriter() {
   if (writer_thread_.joinable()) writer_thread_.join();
   std::lock_guard lock(writer_mutex_);
   writer_queue_.clear();
+  queued_bytes_ = 0;
   writer_stopping_ = false;
 }
 
@@ -774,6 +778,7 @@ void Recorder::WriterLoop() {
       if (writer_queue_.empty()) break;
       job = std::move(writer_queue_.front());
       writer_queue_.pop_front();
+      queued_bytes_ -= job.pixels.size();
     }
     writer_cv_.notify_all();
 

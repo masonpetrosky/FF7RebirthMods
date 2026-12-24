@@ -26,7 +26,9 @@
 // Exit code 0 when all of it holds and the debug layer reports no errors.
 // SPDX-License-Identifier: MIT
 
+#include <algorithm>
 #include <cstdio>
+#include <map>
 #include <memory>
 #include <regex>
 #include <string>
@@ -42,8 +44,6 @@ namespace {
 
 using ff7rt::PassKind;
 
-constexpr uint64_t kGroup = 0x68c782537974d84cull;
-
 // The capture of one phase: its manager and frames over the fake game, the log's UV-less count and rebuilds for UVs.
 struct Phase {
   ff7rt::capture::Manager manager;
@@ -57,7 +57,7 @@ struct Phase {
 };
 
 bool Open(ff7rt::test::Gpu& gpu, ff7rt::test::FakeGame& game, ff7rt::test::Checks& check, const char* depth,
-          const char* view, Phase* p, uint32_t survey_every = 2) {
+          const char* view, uint64_t group, Phase* p, uint32_t survey_every = 2) {
   ff7rt::capture::Settings settings = ff7rt::test::FakeSettings();
   settings.stuck_frames = 40;
   settings.rebuild_frames = 30;
@@ -73,7 +73,7 @@ bool Open(ff7rt::test::Gpu& gpu, ff7rt::test::FakeGame& game, ff7rt::test::Check
     return false;
   }
   p->frames->draws = false;
-  p->frames->after_frame = [p]() {
+  p->frames->after_frame = [p, group]() {
     static const std::regex uv_less(R"(UV-less in use (\d+))"), rebuilt(R"(rebuilt for their UVs (\d+))");
     for (const std::string& line : p->manager.Report()) {
       std::smatch m;
@@ -82,7 +82,7 @@ bool Open(ff7rt::test::Gpu& gpu, ff7rt::test::FakeGame& game, ff7rt::test::Check
       if (line.find("Groups in one stage longer") != std::string::npos) p->stuck_lines.push_back(line);
     }
     ff7rt::capture::Manager::GroupView v;
-    if (p->manager.GroupOf(kGroup, &v) && v.serial == 0 && v.building != 0) {
+    if (p->manager.GroupOf(group, &v) && v.serial == 0 && v.building != 0) {
       p->waiting = v;
       p->waited = true;
     }
@@ -94,7 +94,7 @@ bool Open(ff7rt::test::Gpu& gpu, ff7rt::test::FakeGame& game, ff7rt::test::Check
 int WrongBlases(ff7rt::capture::Manager& manager, const ff7rt::test::GroupData& d,
                 const std::vector<ff7rt::test::CpuMesh>& cut) {
   ff7rt::capture::Manager::GroupView view;
-  if (!manager.GroupOf(kGroup, &view) || view.blas.size() != d.prefabs.size()) return -1;
+  if (!manager.GroupOf(d.fingerprint, &view) || view.blas.size() != d.prefabs.size()) return -1;
   int wrong = 0;
   for (size_t p = 0; p < d.prefabs.size(); ++p) {
     uint32_t triangles = 0;
@@ -133,23 +133,46 @@ int main(int argc, char** argv) {
   const int kS = static_cast<int>(PassKind::kShadowMesh);
   check(game.has[kS] && !game.has[static_cast<int>(PassKind::kBase)], "the fake game is not a shadow pass alone");
   const auto& culled = game.expected[static_cast<int>(PassKind::kCulling)].elements;
-  uint32_t element = ~0u;
-  for (const auto& [e, x] : culled)
-    if (x.fingerprint == kGroup) element = e;
-  check(element != ~0u, "the chain does not cull group 77104");
-  if (element == ~0u) return 1;
-  const ff7rt::test::GroupData d = ff7rt::test::LoadGroup(game, element, kGroup, PassKind::kShadowMesh);
+  // A single shadow pass may draw multiple groups from this chain. Compare the
+  // CPU decode on the original group when present, and verify the UV rebuilds
+  // and stable generations for every shared group.
+  constexpr uint64_t original = 0x68c782537974d84cull;
+  std::map<uint64_t, uint32_t> shared;
+  for (const auto& [e, x] : culled) {
+    if (ff7rt::test::ElementOf(game, PassKind::kShadowMesh, x.fingerprint, ~0u) != ~0u)
+      shared.emplace(x.fingerprint, e);
+  }
+  if (shared.empty()) {
+    std::printf("No common group in the chain and shadow pass.\n");
+    return 2;
+  }
+  const auto [group, element] = shared.count(original) ? *shared.find(original) : *shared.begin();
+  const auto ready = [&](Phase& p) {
+    return std::all_of(shared.begin(), shared.end(), [&](const auto& g) { return p.manager.Ready(g.first); });
+  };
+  const ff7rt::test::GroupData d = ff7rt::test::LoadGroup(game, element, group, PassKind::kShadowMesh);
   ff7rt::test::GroupData without_uvs = d;
   without_uvs.texcoords.clear();  // the CPU decode then gives every UV zero, as the decode without them
   const std::vector<ff7rt::test::CpuMesh> cut = ff7rt::test::CpuCut(d);
   uint64_t triangles = 0;
   for (const auto& m : cut) triangles += m.triangles;
   std::printf(
-      "group 77104: %zu prefabs, %u meshes, %llu triangles in its cut; the shadow pass's element %u, with "
+      "group %016llx: %zu prefabs, %u meshes, %llu triangles in its cut; the shadow pass's element %u, with "
       "texture coordinates: %s\n",
-      d.prefabs.size(), d.meshes(), static_cast<unsigned long long>(triangles), d.elements[kS],
-      d.texcoords.empty() ? "no" : "yes");
-  check(!d.texcoords.empty(), "the shadow pass binds no texture coordinates for the group");
+      static_cast<unsigned long long>(group), d.prefabs.size(), d.meshes(), static_cast<unsigned long long>(triangles),
+      d.elements[kS], d.texcoords.empty() ? "no" : "yes");
+  if (d.texcoords.empty()) {
+    std::printf("This check needs a shadow pass with texture coordinates.\n");
+    return 2;
+  }
+  for (const auto& [id, e] : shared) {
+    if (id == group) continue;
+    const auto other = ff7rt::test::LoadGroup(game, e, id, PassKind::kShadowMesh);
+    if (other.texcoords.empty()) {
+      std::printf("Missing UVs in a shared shadow group.\n");
+      return 2;
+    }
+  }
 
   // A. With the texture coordinates, and the shadow pass's own group origins all zero (as some shadow view gave two
   // groups in session 32): the origin must be the culling pass's all the same.
@@ -157,17 +180,17 @@ int main(int argc, char** argv) {
   const D3D12_GPU_VIRTUAL_ADDRESS shadow_groups = game.bindings[kS].groups;
   {
     Phase a;
-    if (!Open(gpu, game, check, argv[2], argv[3], &a)) return 1;
+    if (!Open(gpu, game, check, argv[2], argv[3], group, &a)) return 1;
     game.bindings[kS].uv_sets = 1;
     game.bindings[kS].groups = zero_groups->GetGPUVirtualAddress();
-    if (a.frames->RunUntil([&]() { return a.manager.Ready(kGroup); }, 300, "A: the group built")) {
+    if (a.frames->RunUntil([&]() { return ready(a); }, 300, "A: the group built")) {
       std::printf("A: built after %d frames\n", a.frames->frame);
       std::vector<uint64_t> stored;
       ff7rt::test::VerifyGroup(gpu, a.manager, game, check, d, cut, &stored, "A");
       const int wrong = WrongBlases(a.manager, d, cut);
       check(wrong == 0, "A: " + std::to_string(wrong) + " prefabs without the BLAS they need, or with one they do not");
       std::string origin;
-      const bool culling_origin = ff7rt::test::OriginIsTheCullingPasss(a.manager, game, kGroup, &origin);
+      const bool culling_origin = ff7rt::test::OriginIsTheCullingPasss(a.manager, game, group, &origin);
       check(culling_origin, "A: its origin " + origin + " is not the culling pass's");
       std::printf("A: its origin %s, the main view's culling pass's\n", origin.c_str());
       for (int i = 0; i < 30; ++i) a.frames->Run();  // a log window or more
@@ -181,9 +204,9 @@ int main(int argc, char** argv) {
   // B. Without them, then with them again.
   {
     Phase b;
-    if (!Open(gpu, game, check, argv[2], argv[3], &b)) return 1;
+    if (!Open(gpu, game, check, argv[2], argv[3], group, &b)) return 1;
     game.bindings[kS].uv_sets = 0;
-    const bool built = b.frames->RunUntil([&]() { return b.manager.Ready(kGroup); }, 400, "B: the group built UV-less");
+    const bool built = b.frames->RunUntil([&]() { return ready(b); }, 400, "B: the group built UV-less");
     // Its decode waited StuckFrames (40) in its stage before the shadow pass without UVs was offered it.
     check(!built || b.frames->frame > 40, "B: built after " + std::to_string(b.frames->frame) +
                                               " frames, before "
@@ -219,29 +242,38 @@ int main(int argc, char** argv) {
       std::vector<uint64_t> stored;
       ff7rt::test::VerifyGroup(gpu, b.manager, game, check, without_uvs, cut, &stored, "B (UV-less)");
       for (int i = 0; i < 5; ++i) b.frames->Run();
-      check(b.uv_less == 1, "B: the log counts " + std::to_string(b.uv_less) + " UV-less groups in use, not 1");
-      ff7rt::capture::Manager::GroupView before;
-      b.manager.GroupOf(kGroup, &before);
+      check(b.uv_less == static_cast<int>(shared.size()),
+            "B: expected " + std::to_string(shared.size()) + " UV-less groups, got " + std::to_string(b.uv_less));
+      const auto generations = [&]() {
+        std::map<uint64_t, uint32_t> result;
+        for (const auto& [id, e] : shared) {
+          ff7rt::capture::Manager::GroupView view;
+          if (b.manager.GroupOf(id, &view) && view.serial && !view.building) result.emplace(id, view.serial);
+        }
+        return result;
+      };
+      const auto before = generations();
+      check(before.size() == shared.size(), "B: missing a UV-less group");
       game.bindings[kS].uv_sets = 1;
       const bool rebuilt = b.frames->RunUntil(
           [&]() {
-            ff7rt::capture::Manager::GroupView now;
-            return b.manager.GroupOf(kGroup, &now) && now.serial != before.serial && now.building == 0;
+            const auto now = generations();
+            return now.size() == shared.size() && std::all_of(before.begin(), before.end(), [&](const auto& prev) {
+                     return now.at(prev.first) != prev.second;
+                   });
           },
-          400, "B: the group built again with its UVs");
+          400, "B: each group built again with its UVs");
       if (rebuilt) {
         for (int i = 0; i < 5; ++i) b.frames->Run();
         std::printf("B: built again with the texture coordinates after %d frames (rebuilt for their UVs: %llu)\n",
                     b.frames->frame, static_cast<unsigned long long>(b.uv_rebuilds));
         ff7rt::test::VerifyGroup(gpu, b.manager, game, check, d, cut, &stored, "B (with UVs)");
         // Once, and not again: the generation built for the UVs is in use, and no other follows.
-        ff7rt::capture::Manager::GroupView after;
-        b.manager.GroupOf(kGroup, &after);
+        const auto after = generations();
         for (int i = 0; i < 90; ++i) b.frames->Run();
-        ff7rt::capture::Manager::GroupView later;
-        b.manager.GroupOf(kGroup, &later);
-        check(b.uv_rebuilds == 1, "B: the log counts " + std::to_string(b.uv_rebuilds) + " rebuilds for UVs, not 1");
-        check(later.serial == after.serial && later.building == 0, "B: built yet again after its UVs");
+        check(b.uv_rebuilds == shared.size(),
+              "B: " + std::to_string(b.uv_rebuilds) + " rebuilds for UVs, expected " + std::to_string(shared.size()));
+        check(generations() == after, "B: built yet again after its UVs");
         check(b.uv_less == 0, "B: the log still counts " + std::to_string(b.uv_less) + " UV-less groups in use");
       }
     }
@@ -272,22 +304,22 @@ int main(int argc, char** argv) {
                                    D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
       };
       for (const bool replay : {false, true}) {
-        Phase d;
-        if (!Open(gpu, game, check, argv[2], argv[3], &d)) return 1;
+        Phase refill;
+        if (!Open(gpu, game, check, argv[2], argv[3], group, &refill)) return 1;
         game.bindings[kS].uv_sets = 1;
-        d.frames->replay = replay;
-        d.frames->fills = [&](ID3D12GraphicsCommandList* list) { fill(list, own, true); };
-        d.frames->next_fills = [&](ID3D12GraphicsCommandList* list) { fill(list, zeros, false); };
+        refill.frames->replay = replay;
+        refill.frames->fills = [&](ID3D12GraphicsCommandList* list) { fill(list, own, true); };
+        refill.frames->next_fills = [&](ID3D12GraphicsCommandList* list) { fill(list, zeros, false); };
         if (replay) {
-          const bool built = d.frames->RunUntil([&]() { return d.manager.Ready(kGroup); }, 300,
-                                                "D: the group built, its survey run before the next fill");
-          check(d.manager.stats().replays_early != 0, "D: no survey ran before the game's compute dispatch");
-          if (built) std::printf("D: surveyed before the next fill, built after %d frames\n", d.frames->frame);
+          const bool built = refill.frames->RunUntil([&]() { return refill.manager.Ready(group); }, 300,
+                                                     "D: the group built, its survey run before the next fill");
+          check(refill.manager.stats().replays_early != 0, "D: no survey ran before the game's compute dispatch");
+          if (built) std::printf("D: surveyed before the next fill, built after %d frames\n", refill.frames->frame);
         } else {
-          for (int i = 0; i < 150 && !d.manager.Ready(kGroup); ++i) d.frames->Run();
+          for (int i = 0; i < 150 && !refill.manager.Ready(group); ++i) refill.frames->Run();
           ff7rt::capture::Manager::GroupView view;
-          const bool known = d.manager.GroupOf(kGroup, &view);
-          check(!d.manager.Ready(kGroup),
+          const bool known = refill.manager.GroupOf(group, &view);
+          check(!refill.manager.Ready(group),
                 "D: kept to the close past a fill that empties the batch, the group built "
                 "all the same: the phase tests nothing");
           check(known && view.found_ago[kS] == ~0ull,
@@ -295,7 +327,7 @@ int main(int argc, char** argv) {
           std::printf(
               "D: kept to the close past the next fill, the survey reads that fill: the shadow pass never "
               "finds the group (%d frames)\n",
-              d.frames->frame);
+              refill.frames->frame);
         }
       }
       zeros->Release();
@@ -319,7 +351,7 @@ int main(int argc, char** argv) {
       named_outside += !in_chain;
     }
     Phase c;
-    if (!Open(gpu, other, check, argv[2], argv[3], &c, 60)) return 1;
+    if (!Open(gpu, other, check, argv[2], argv[3], group, &c, 60)) return 1;
     for (int i = 0; i < 120; ++i) c.frames->Run();
     const uint64_t shadow_surveys = c.manager.stats().surveys[kS];
     std::printf(

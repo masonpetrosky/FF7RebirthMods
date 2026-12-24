@@ -69,16 +69,25 @@ void OnReshadeOverlay(effect_runtime*) {
                                  ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoNav |
                                  ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoMove;
   if (ImGui::Begin("##FF7RebirthRayTracingState", nullptr, flags)) {
-    if (show_state && !show_debug) {
+    if (show_state && g_session_off) {
+      // No present callback or hotkeys in this session. The panel still saves choices for the next launch.
+      ImGui::TextUnformatted("Game lighting (DLSS Ray Reconstruction unavailable)");
+    } else if (show_state && !show_debug) {
       std::string line = LightingName();
       ff7rt::scene_fit::Counts fit;
-      if (g_session_off) line += " off (no DLSS Ray Reconstruction)";
-      else if (!g_lighting_enabled) line += " off";
+      if (!Profile().enabled) line += " off";
       else if (!LightingOn()) line += " waiting for Ray Reconstruction";
+      else if (!Profile().Path() && !Profile().effects) line += " off (no effects selected)";
+      else if (Profile().Path() && (!PathTracedActive() || !OursRanLately(g_direct_ran_at)))
+        line += " waiting for direct light";
       else if (!g_manager_ready || !g_screen_ready || !g_fit_ready || !ff7rt::scene_fit::Read(&fit) ||
                fit.verdict != 0 || !fit.points)
         line += " waiting for matching geometry";
-      else if (!g_experimental_lighting && !SunOn() && !LocalOn() && !AoOn()) line += " off";
+      else if (GiOn() && !OursRanLately(g_gi_ran_at)) line += " (game global illumination)";
+      else if (AoOn() && !OursRanLately(g_ao_ran_at)) line += " (game AO)";
+      else if (ReflectionsOn() && !OursRanLately(g_reflections_ran_at)) line += " (game reflections)";
+      else if (Profile().Path())
+        line += Profile().Quality(lighting::kPathTracing) ? " on (Quality)" : " on (Performance)";
       else line += " on";
       if (g_toggle_key != 0) line += " [" + KeyName(g_toggle_key) + "]";
       ImGui::TextUnformatted(line.c_str());
@@ -95,21 +104,19 @@ void OnReshadeOverlay(effect_runtime*) {
       const char* ambient = !g_gi_ready || !g_probes_ready           ? "not available"
                             : !GiOn()                                ? "the game's"
                             : engine == AmbientEngine::kPathIndirect ? "ours (PathIndirect)"
-                            : engine == AmbientEngine::kHybridRr ? kQualityLabels[g_ambient_quality.load() % kQualities]
-                                                                 : "ours (DDGI probes)";
-      const bool reflections_row = g_gi_enabled && g_reflections_enabled;
+                            : engine == AmbientEngine::kHybridRr     ? kQualityLabels[ActiveQuality()]
+                                                                     : "ours (DDGI probes)";
       const char* reflections = !g_gi_ready || g_reflections_failed || g_specular_clones == 0 ? "not available"
-                                : GiOn() && ReflectionsOn()                                   ? "ours"
+                                : ReflectionsOn()                                             ? "ours"
                                                                                               : "the game's";
       ff7rt::scene_fit::Counts fit;
       const bool unfit = g_fit_ready && ff7rt::scene_fit::Read(&fit) && fit.verdict != 0;
-      const bool any_ours = (g_screen_ready && (SunOn() || LocalOn() || AoOn())) || (g_gi_ready && GiOn());
+      const bool any_ours = (g_screen_ready && (SunOn() || LocalOn() || AoOn())) || (g_gi_ready && NeedsProbes());
 
-      ImGui::TextUnformatted(LightingOn() ? "Ray tracing: ON"
-                             : g_lighting_enabled.load(std::memory_order_relaxed)
-                                 ? "Ray tracing: waits for DLSS Ray Reconstruction"
-                                 : "Ray tracing: OFF");
-      const int rows = g_gi_enabled ? (reflections_row ? 5 : 4) : 3;
+      ImGui::TextUnformatted(LightingOn()        ? "Ray tracing: ON"
+                             : Profile().enabled ? "Ray tracing: waits for DLSS Ray Reconstruction"
+                                                 : "Ray tracing: OFF");
+      const int rows = 5;
       const char* whats[5] = {"Sun shadows", "Local shadows", "AO", "Ambient light", "Reflections"};
       const char* states[5] = {sun, local, ao, ambient, reflections};
       const int keys[5] = {g_sun_key, g_local_key, g_ao_key, g_gi_key, g_reflections_key};
@@ -169,10 +176,10 @@ void OnReshadeOverlay(effect_runtime*) {
       } else if (g_rr_effects != 0 && g_rr_form_key != 0) {
         ImGui::TextUnformatted(("RR form: off (today's)   " + KeyName(g_rr_form_key)).c_str());
       }
-      if (g_path_traced.load(std::memory_order_relaxed) || g_path_traced_key != 0) {
+      if (Profile().Path() || g_path_traced_key != 0) {
         std::string pt = std::string("PathTraced direct: ") + (PathTracedActive() ? "ON (ReSTIR DI + sun)" : "OFF");
         if (g_path_traced_key != 0) pt += "   " + KeyName(g_path_traced_key);
-        pt += std::string("   |   Preset: ") + kPresetNames[g_ambient_quality.load() % kQualities];
+        pt += std::string("   |   Preset: ") + kPresetNames[ActiveQuality()];
         if (g_quality_key != 0) pt += " [" + KeyName(g_quality_key) + "]";
         ImGui::TextUnformatted(pt.c_str());
       }
@@ -185,82 +192,106 @@ void OnReshadeOverlay(effect_runtime*) {
 }
 
 void DrawSettings(effect_runtime*) {
-  bool enabled = g_lighting_enabled.load(std::memory_order_relaxed);
-  if (ImGui::Checkbox(LightingName(), &enabled)) {
-    g_lighting_enabled.store(enabled, std::memory_order_relaxed);
-    SceneOnForOurs();
-    g_part.WriteIniInt(L"Enabled", enabled ? 1 : 0);
-    g_part.Log(reshade::log::level::info,
-               enabled ? "Ray tracing requested." : "Ray tracing: OFF (the game's lighting).");
-  }
-  ImGui::SetItemTooltip("%s", g_experimental_lighting ? "Switches experimental lighting on and off."
-                                                      : "Switches shadows and ambient occlusion together. The game "
-                                                        "keeps its own lighting, reflections and water.");
-  if (g_toggle_key != 0) {
-    ImGui::SameLine();
-    ImGui::TextDisabled("[%s]", KeyName(g_toggle_key).c_str());
-  }
-  if (!g_experimental_lighting) {
-    const auto option = [](const char* label, const wchar_t* key, std::atomic<bool>& value) {
-      bool on = value.load(std::memory_order_relaxed);
-      if (ImGui::Checkbox(label, &on)) {
-        value = on;
-        g_part.WriteIniInt(key, on ? 1 : 0);
-        SceneOnForOurs();
-      }
-    };
-    ImGui::BeginDisabled(!enabled || g_session_off);
-    option("Sun shadows", L"SunShadows", g_sun_enabled);
-    option("Local light shadows", L"LocalShadows", g_local_enabled);
-    ImGui::SetItemTooltip("Only lights that already have shadows in the game.");
-    option("Ambient occlusion", L"RtAo", g_ao_enabled);
-    if (g_ao_enabled.load(std::memory_order_relaxed) && ImGui::TreeNode("AO settings")) {
-      // Preview while dragging. Persist the final value once the user releases the control.
-      const auto adjust = [](const char* label, const wchar_t* key, std::atomic<float>& value, float low, float high,
-                             const char* format, const char* tip) {
-        float v = value.load(std::memory_order_relaxed);
-        if (ImGui::SliderFloat(label, &v, low, high, format, ImGuiSliderFlags_AlwaysClamp))
-          value.store(v, std::memory_order_relaxed);
-        if (ImGui::IsItemDeactivatedAfterEdit()) g_part.WriteIniFloat(key, value.load(std::memory_order_relaxed));
-        ImGui::SetItemTooltip("%s", tip);
-      };
-      adjust("Strength", L"AoStrength", g_ao_strength, 0.0f, 1.0f, "%.2f",
-             "Lower this to lighten shaded areas. Turn off Ambient occlusion to restore the game's AO.");
-      adjust("Radius", L"AoRadius", g_ao_radius, 10.0f, 500.0f, "%.0f cm",
-             "How far nearby objects cast occlusion. Long distances can darken entire rooms.");
-      if (RrForm(kRrAo)) {
-        int rays = static_cast<int>(g_rr_ao_rays.load(std::memory_order_relaxed));
-        if (ImGui::SliderInt("Rays per pixel", &rays, 1, 4, "%d", ImGuiSliderFlags_AlwaysClamp))
-          g_rr_ao_rays.store(static_cast<uint32_t>(rays), std::memory_order_relaxed);
-        if (ImGui::IsItemDeactivatedAfterEdit())
-          g_part.WriteIniInt(L"RrAoRays", static_cast<int>(g_rr_ao_rays.load(std::memory_order_relaxed)));
-        ImGui::SetItemTooltip("One ray per pixel per frame by default. Extra rays increase GPU time.");
-      }
-      if (ImGui::Button("Reset AO settings")) {
-        g_ao_strength = kDefaultAoStrength;
-        g_ao_radius = kDefaultAoRadius;
-        g_rr_ao_rays = 1;
-        g_part.WriteIniFloat(L"AoStrength", kDefaultAoStrength);
-        g_part.WriteIniFloat(L"AoRadius", kDefaultAoRadius);
-        g_part.WriteIniInt(L"RrAoRays", 1);
-      }
-      ImGui::TreePop();
-    }
+  using namespace lighting;
+  auto before = g_requested.load();
+  auto p = before;
+  const float width = ImGui::GetContentRegionAvail().x;
+  const float preset_width = ImGui::CalcTextSize("Performance").x + ImGui::GetFrameHeight() * 1.8f;
+  const float left = ImGui::GetCursorPosX();
+  // Keep preset and label together on wide displays, including when ReShade's
+  // add-on panel is undocked. Stack the combo below its label on narrow panels.
+  const float column = ImGui::CalcTextSize("Shadows (local only)").x + 3 * ImGui::GetFrameHeight();
+  const auto preset = [&](Effect bit, const char* id, bool available, const char* help) {
+    if (width >= preset_width + column) ImGui::SameLine(left + column);
+    ImGui::BeginDisabled(!available);
+    ImGui::SetNextItemWidth(std::min(width, preset_width));
+    int quality = p.Quality(bit) ? 1 : 0;
+    if (ImGui::Combo(id, &quality, "Performance\0Quality\0")) p.SetQuality(bit, quality == 1);
+    ImGui::SetItemTooltip("%s", help);
     ImGui::EndDisabled();
+  };
+  const auto mode = [&](Mode choice, const char* label, const char* help) {
+    bool on = p.Selected(choice);
+    if (ImGui::Checkbox(label, &on)) p.Select(choice, on);
+    ImGui::SetItemTooltip("%s", help);
+  };
+  const auto option = [&](Effect bit, const char* label, const char* help, const char* quality_help) {
+    ImGui::PushID(label);
+    bool on = p.Checked(bit);
+    if (ImGui::Checkbox(label, &on)) p.Check(bit, on);
+    ImGui::SetItemTooltip("%s", help);
+    preset(bit, "##quality", on, quality_help);
+    ImGui::PopID();
+  };
+
+  mode(Mode::kRay, "Ray tracing", "Choose individual effects. Turning this on switches off path tracing.");
+  mode(Mode::kPath, "Path tracing", "Trace direct and indirect light together. Your ray tracing settings are kept.");
+  preset(kPathTracing, "##path_quality", p.Selected(Mode::kPath),
+         "Quality traces four diffuse rays on scenery, samples more glossy surfaces and improves direct highlights.");
+  ImGui::Separator();
+  ImGui::BeginDisabled(!p.Selected(Mode::kRay));
+  option(kGi, "Global illumination", "Add bounced light and contact shading at the level of the game's baked lighting.",
+         "Quality doubles the diffuse samples to two on scenery and four on skin and eyes.");
+  option(kReflections, "Reflections", "Trace opaque surfaces and water, including objects outside the picture.",
+         "Quality takes two independent samples on smooth scenery and four on glossy characters.");
+  const auto shadows = p.Checked(kSun) == p.Checked(kLocal) ? "Shadows"
+                       : p.Checked(kSun)                    ? "Shadows (sun only)"
+                                                            : "Shadows (local only)";
+  option(kShadows, shadows, "Trace the sun and local lights that already cast shadows.",
+         "Quality samples the area of each light twice per pixel for steadier soft edges.");
+  option(kAo, "Ambient occlusion", "Shade creases and the places where objects meet.",
+         "Quality traces two rays per pixel. Performance traces one.");
+  if (p.Checked(kAo) && ImGui::TreeNode("AO settings")) {
+    const auto adjust = [&](const char* label, const wchar_t* key, std::atomic<float>& value, float low, float high,
+                            const char* format, const char* tip) {
+      float v = value.load(std::memory_order_relaxed);
+      ImGui::SetNextItemWidth(std::max(
+          1.0f,
+          std::min(column, ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize(label).x - ImGui::GetFrameHeight())));
+      if (ImGui::SliderFloat(label, &v, low, high, format, ImGuiSliderFlags_AlwaysClamp))
+        value.store(v, std::memory_order_relaxed);
+      if (ImGui::IsItemDeactivatedAfterEdit()) g_part.SaveIniString(key, std::to_wstring(v).c_str());
+      ImGui::SetItemTooltip("%s", tip);
+    };
+    adjust("Strength", L"AoStrength", g_ao_strength, 0.0f, 1.0f, "%.2f",
+           "Lower this to lighten shaded areas. Turn off ambient occlusion to restore the game's AO.");
+    adjust("Radius", L"AoRadius", g_ao_radius, 10.0f, 500.0f, "%.0f cm",
+           "How far nearby objects cast occlusion. Long distances can darken entire rooms.");
+    if (ImGui::Button("Reset AO settings")) {
+      g_ao_strength = kDefaultAoStrength;
+      g_ao_radius = kDefaultAoRadius;
+      p.SetQuality(kAo, false);
+      g_part.SaveIniString(L"AoStrength", std::to_wstring(kDefaultAoStrength).c_str());
+      g_part.SaveIniString(L"AoRadius", std::to_wstring(kDefaultAoRadius).c_str());
+    }
+    ImGui::TreePop();
   }
-  if (g_session_off) {
-    ImGui::TextWrapped("Off this session, the game's lighting in its place: %s.", RrMissingWhy().c_str());
-  } else if (enabled && g_rr_missing.load(std::memory_order_relaxed)) {  // our lighting is noise without it
-    const std::string why = RrMissingWhy();
-    ImGui::TextWrapped("Waits for DLSS Ray Reconstruction (NPC Motion), the game's lighting meanwhile%s%s.",
-                       why.empty() ? "" : ": ", why.c_str());
+  ImGui::EndDisabled();
+  if (before != p && g_requested.compare_exchange_strong(before, p)) {
+    SaveChanges(before, p,
+                [](const wchar_t* key, int value) { g_part.SaveIniString(key, std::to_wstring(value).c_str()); });
   }
+  if (g_session_off || (p.enabled && g_rr_missing)) {
+    auto why = RrMissingWhy();
+    if (!why.empty() && why.back() != '.') why += '.';
+    ImGui::TextWrapped("Game lighting active. DLSS Ray Reconstruction required.%s%s", why.empty() ? "" : " ",
+                       why.c_str());
+  } else if (p.Selected(Mode::kRay) && p.effects == 0) {
+    ImGui::TextWrapped("Game lighting active. Select an effect above.");
+  } else if (p.enabled && ((g_direct_failed && p.Path()) || (g_reflections_failed && p.Uses(kReflections)))) {
+    ImGui::TextWrapped("Some lighting passes are unavailable. See ReShade.log for details.");
+  }
+  ImGui::Separator();
+  if (g_session_off) ImGui::TextWrapped("Your lighting choices are saved for the next launch.");
+  else if (g_toggle_key != 0)
+    ImGui::TextWrapped("In game, %s toggles %s for this session.", KeyName(g_toggle_key).c_str(),
+                       p.Path() ? "path tracing" : "ray tracing");
   bool show_state = g_show_state.load(std::memory_order_relaxed);
-  if (ImGui::Checkbox("Show top-left status label", &show_state)) {
+  if (ImGui::Checkbox("Show lighting status", &show_state)) {
     g_show_state.store(show_state, std::memory_order_relaxed);
-    g_part.WriteIniInt(L"ShowState", show_state ? 1 : 0);
+    g_part.SaveIniString(L"ShowState", show_state ? L"1" : L"0");
   }
-  ImGui::SetItemTooltip("Shows the lighting state and any fallback in the top-left corner.");
+  ImGui::SetItemTooltip("Show the current mode and any fallback in the top-left corner.");
 }
 
 }  // namespace ff7rt::addon

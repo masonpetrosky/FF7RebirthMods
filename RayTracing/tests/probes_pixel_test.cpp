@@ -35,7 +35,6 @@ void RunProbesPixelChecks(Context& ctx) {
   auto& lamp_count = ctx.lamp_count;
   auto& ref_lamp_address = ctx.ref_lamp_address;
   auto& ref_lamp_count = ctx.ref_lamp_count;
-  ID3D12Resource* const out = ctx.out;
   ID3D12Resource* const zeros = ctx.zeros;
   ID3D12Resource* const screen_out = ctx.screen_out;
   ID3D12Resource* const ao_out = ctx.ao_out;
@@ -127,7 +126,6 @@ void RunProbesPixelChecks(Context& ctx) {
   (void)lamp_count;
   (void)ref_lamp_address;
   (void)ref_lamp_count;
-  (void)out;
   (void)zeros;
   (void)screen_out;
   (void)ao_out;

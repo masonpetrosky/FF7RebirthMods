@@ -109,7 +109,7 @@ function(test_shader symbol file profile entry)
 endfunction()
 # The capture manager's sources (capture_manager.hpp): its bookkeeping, the environment, the characters and props, the
 # scenes and the depth check.
-set(CAPTURE_MANAGER_SOURCES src/capture_manager.cpp src/capture_environment.cpp src/capture_draws.cpp
+set(CAPTURE_MANAGER_SOURCES src/capture_manager.cpp src/capture_environment.cpp src/capture_draws.cpp src/capture_meshlets.cpp
     src/capture_scene.cpp)
 shader(kCaptureClearCounters capture_cut.hlsl cs_6_0 ClearCounters)
 shader(kCaptureCut capture_cut.hlsl cs_6_0 Cut)
@@ -174,6 +174,9 @@ shader(kSceneGather scene_gather.hlsl cs_6_0 Gather)
 shader(kMeshRecords mesh_records.hlsl cs_6_0 Main)
 # Stage 2: the sun's visibility by ray tracing (offline form).
 test_shader(kSunVisibility sun_shadow.hlsl cs_6_5 Visibility)
+test_shader(kBakeGuidance ../tests/bake_guidance.hlsl cs_6_0 Main)
+test_shader(kWaterDetailPS ../tests/water_detail.hlsl ps_6_6 Shade)
+test_shader(kWaterDetailCS ../tests/water_detail.hlsl cs_6_0 Cast)
 test_shader(kSunVisibilityDetail sun_shadow.hlsl cs_6_5 Visibility DETAIL=1)  # the test's diagnosis
 shader(kSunVS sun_shadow.hlsl vs_6_5 SunVS PIXEL=1)  # the game's form: into the light attenuation texture
 shader(kSunPS sun_shadow.hlsl ps_6_5 SunPS PIXEL=1)
@@ -189,6 +192,7 @@ test_shader(kLocalDirect local_shadow.hlsl cs_6_5 DirectLight DIRECT=1)  # stage
 test_shader(kLocalSrgbTable local_shadow.hlsl cs_6_5 SrgbTable DIRECT=1)  # the GPU's sRGB decode (--direct)
 test_shader(kLocalDiInitial local_shadow.hlsl cs_6_5 DiInitial DIRECT=1)  # stage 7's ReSTIR DI: RIS + temporal
 test_shader(kLocalDiShade local_shadow.hlsl cs_6_5 DiShade DIRECT=1)      # stage 7's ReSTIR DI: spatial + shade
+shader(kLampPatternPS lamp_pattern.hlsl ps_6_5 CapturePattern)
 shader(kLocalShadowPS local_shadow.hlsl ps_6_5 LocalShadowPS PIXEL=1)
 shader(kLocalCompositePS local_shadow.hlsl ps_6_5 LocalCompositePS COMPOSITE=1)
 # Stage 7 item 3: in-game path-traced direct light (ReSTIR DI Form B + soft-disc sun -> OutTextureColor UAV).
@@ -211,6 +215,11 @@ shader(kSssGuide sss_guide.hlsl cs_6_0 Main)
 # not) and its instances.
 shader(kDrawStageBones draw_geometry.hlsl cs_6_0 StageBones)
 shader(kDrawStageScene draw_geometry.hlsl cs_6_0 StageScene)
+shader(kMeshletClear draw_meshlets.hlsl cs_6_0 Clear)
+shader(kMeshletDecode draw_meshlets.hlsl cs_6_0 Decode)
+shader(kMeshletStart draw_meshlets.hlsl cs_6_0 Start)
+shader(kMeshletPlace draw_meshlets.hlsl cs_6_0 Place)
+shader(kMeshletGather draw_meshlets.hlsl cs_6_0 Gather)
 shader(kDrawGeometry draw_geometry.hlsl cs_6_0 Geometry SKINNED=0)
 shader(kDrawCopyMask draw_geometry.hlsl cs_6_0 CopyMask)
 shader(kDrawGeometrySkinned draw_geometry.hlsl cs_6_0 Geometry SKINNED=1)
@@ -240,6 +249,7 @@ shader(kProbePixel1 probes.hlsl cs_6_5 PixelLight PROBE_PIXEL=1 GATHER_HITS=1 NO
 test_shader(kProbePixel1Accumulate probes.hlsl cs_6_5 PixelLight PROBE_PIXEL=1 GATHER_HITS=1 ACCUMULATE=1)
 shader(kProbePixelBegin probes.hlsl cs_6_5 PixelBegin PROBE_PIXEL_BEGIN=1)  # zeroes compacted char/detail list
 shader(kProbePixelExtra probes.hlsl cs_6_5 PixelLightExtra PROBE_PIXEL_EXTRA=1)  # pass 2 on compacted char/detail pixels
+shader(kProbePixelCached probes.hlsl cs_6_5 PixelLightExtra PROBE_PIXEL_EXTRA=1 GATHER_CACHED=1)
 shader(kProbePixelExtra1 probes.hlsl cs_6_5 PixelLightExtra PROBE_PIXEL_EXTRA=1 GATHER_HITS=1)  # ... one traced hit
 shader(kProbeFloorUpdate probes.hlsl cs_6_5 FloorUpdate PROBE_FLOOR_UPDATE=1)  # the bake's floor: each cell's
 test_shader(kProbePixelTag probes.hlsl cs_6_5 PixelLight PROBE_PIXEL=1 ACCUMULATE=1 GATHER_TAG=1)  # what each ray's light was (tests)
@@ -274,6 +284,9 @@ shader(kReflectFilter reflections.hlsl cs_6_5 Filter REFLECT_FILTER=1)  # in mot
 test_shader(kReflectFilterTests reflections.hlsl cs_6_5 Filter REFLECT_FILTER=1 ACCUMULATE=1)  # the same into Out
 shader(kReflectRemember reflections.hlsl cs_6_5 Remember REFLECT_REMEMBER=1)  # the view kept
 shader(kReflectRr reflections.hlsl cs_6_5 ReflectRr REFLECT_RR=1 NO_REACH=1)  # direct 2D RR-form (environment, 1 ray)
+shader(kReflectGuided reflections.hlsl cs_6_5 ReflectRr REFLECT_RR=1 GUIDED_GLOSSY=1 NO_REACH=1)
+shader(kReflectList reflections.hlsl cs_6_5 ReflectList REFLECT_RR=1 REFLECT_LIST=1 NO_REACH=1)
+shader(kReflectGuidedChar reflections.hlsl cs_6_5 ReflectRrChar REFLECT_RR_CHAR=1 GUIDED_GLOSSY=1 NO_REACH=1)
 shader(kReflectRrChar reflections.hlsl cs_6_5 ReflectRrChar REFLECT_RR_CHAR=1)  # compacted character RR reflections
 shader(kReflectHold reflections.hlsl cs_6_5 ReflectHold REFLECT_HOLD=1)  # path tracing: moving glossy parts held
 shader(kReflectRrOut reflections.hlsl cs_6_5 ReflectRrOut REFLECT_RR_OUT=1)  # direct RR output (SSR + hit distance)
@@ -337,6 +350,8 @@ target_link_options(FF7RebirthRayTracing PRIVATE "$<$<NOT:$<CONFIG:Debug>>:/DEBU
 # The batch's per-frame hash table against std::unordered_map (tests/flat_table_test.cpp).
 add_executable(flat_table_test tests/flat_table_test.cpp)
 target_include_directories(flat_table_test PRIVATE src)
+add_executable(lighting_profile_test tests/lighting_profile_test.cpp src/lamps.cpp)
+target_include_directories(lighting_profile_test PRIVATE src)
 
 # The sun's pass's times and spikes on given times (tests/pass_times_test.cpp).
 add_executable(pass_times_test tests/pass_times_test.cpp)
@@ -367,6 +382,9 @@ function(gpu_test name)
   target_include_directories(${name} PRIVATE src tests ${SHADER_DIR})
   target_link_libraries(${name} PRIVATE d3d12 ff7r_common)
 endfunction()
+
+# Feed projected hits from the compute shader through a patched translucent pixel shader.
+gpu_test(water_detail_test tests/water_detail_test.cpp src/water_patch.cpp src/dxil_names.cpp src/compute.cpp)
 
 # Stage 5's way into the game's ambient composite (tests/composite_test.cpp): Kalm's composite 14568 run offline from
 # its dumped inputs (tests/dispatch_harness.hpp, tools/export_dispatch_reference.py).
@@ -427,6 +445,9 @@ gpu_test(draws_test tests/draws_test.cpp tests/ray_passes.cpp src/draws.cpp src/
 set(MANAGER_TEST_SOURCES ${CAPTURE_MANAGER_SOURCES} src/capture.cpp src/survey.cpp src/game_passes.cpp
     src/compute.cpp src/accel.cpp src/draws.cpp src/scene_fit.cpp)
 
+# Opaque LocalVF prepass through the same batching, instance placement and TLAS as the game. No dumps needed.
+gpu_test(meshlet_props_test tests/meshlet_props_test.cpp ${MANAGER_TEST_SOURCES})
+
 # Offline check of the capture manager over simulated frames on fake game tables (tests/manager_test.cpp): surveys,
 # copies, cuts and readbacks through its own fences, against the game's views and the Python cut.
 gpu_test(manager_test tests/manager_test.cpp ${MANAGER_TEST_SOURCES})
@@ -472,7 +493,7 @@ gpu_test(albedo_test tests/albedo_test.cpp ${MANAGER_TEST_SOURCES} src/screen_pa
 # light before its AO (units), and the pass in game form after SampleGI.
 gpu_test(gi_test tests/gi_test.cpp ${MANAGER_TEST_SOURCES} src/composite_patch.cpp src/dxil_names.cpp src/gi.cpp)
 gpu_test(probes_test tests/probes_test.cpp tests/probes_lamps_test.cpp tests/probes_rr_test.cpp
-         tests/probes_pixel_test.cpp tests/probes_pt_reference_test.cpp tests/probes_glow_test.cpp
+         tests/probes_pixel_test.cpp tests/probes_player_test.cpp tests/probes_pt_reference_test.cpp tests/probes_glow_test.cpp
          ${MANAGER_TEST_SOURCES} src/composite_patch.cpp src/dxil_names.cpp
          src/gi.cpp src/probes.cpp src/screen_pass.cpp src/lamps.cpp src/reflections.cpp src/glow.cpp src/glow_lights.cpp)
 
@@ -481,7 +502,8 @@ gpu_test(frame_capture_test tests/frame_capture_test.cpp src/frame_capture.cpp)
 
 # Offline GPU check of the fit judgement seeing as the game's rasterizer sees, on a scene made in the test
 # (tests/fit_seen_test.cpp: the camera inside a mesh's shell).
-gpu_test(fit_seen_test tests/fit_seen_test.cpp src/scene_fit.cpp src/accel.cpp src/compute.cpp src/screen_pass.cpp)
+gpu_test(fit_seen_test tests/fit_seen_test.cpp src/scene_fit.cpp src/accel.cpp src/compute.cpp src/screen_pass.cpp
+         src/gi.cpp src/probes.cpp src/reflections.cpp src/direct_light.cpp src/lamps.cpp)
 
 # Offline GPU check of Ray Reconstruction's subsurface guide on capture 8760's subsurface recombine draw
 # (tests/sss_guide_test.cpp).

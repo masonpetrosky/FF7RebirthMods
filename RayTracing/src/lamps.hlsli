@@ -13,6 +13,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "lamp_grid.hlsli"
+#include "light_origin.hlsli"
 
 static const float kLampClearance = 25;  // cm
 #if GATHER_TAG
@@ -37,7 +38,7 @@ float3 LampsOverPi(float3 hit, float3 n, float bias, uint mask, float3 pre, inou
     const uint i = LampOfCell(entries, first, k);
     const uint at = i * 64;
     const float4 a = asfloat(LampsIn.Load4(at));  // position (world), inverse radius
-    const float3 to = a.xyz + pre - hit;
+    const float3 to = TranslateLight(a.xyz, pre) - hit;
     const float d2 = dot(to, to);
     const float x = d2 * a.w * a.w;
     if (!(x < 1)) continue;  // outside its radius: the rest of its record not read (lamps build 4)
@@ -75,9 +76,10 @@ float3 LampsOverPi(float3 hit, float3 n, float bias, uint mask, float3 pre, inou
       TraceScene(query, shadow, mask);
       if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) continue;
     }
-    sum += b.xyz * (window * spot * nol / max(1.0, d2));
+    const float3 emission = b.xyz * AngularEmission(LampsIn.Load(at + 56), l);
+    sum += emission * (window * spot * nol / max(1.0, d2));
 #if GATHER_TAG
-    const float share = dot(b.xyz, float3(0.2126, 0.7152, 0.0722)) * (window * spot * nol / max(1.0, d2));
+    const float share = dot(emission, float3(0.2126, 0.7152, 0.0722)) * (window * spot * nol / max(1.0, d2));
     if (share > g_tag_lamp_best) {
       g_tag_lamp_best = share;
       g_tag_lamp_d = d;
@@ -108,7 +110,7 @@ float3 LampsOverPiStochastic(float3 hit, float3 n, float bias, uint mask, float3
     const uint at = i * 64;
     // Load first 32 B L1 sector (a: pos+inv_r, b: color+source_radius) and reject range/back-face before touching c/d.
     const float4 a = asfloat(LampsIn.Load4(at));
-    const float3 to = a.xyz + pre - hit;
+    const float3 to = TranslateLight(a.xyz, pre) - hit;
     const float d2 = dot(to, to);
     const float x = d2 * a.w * a.w;
     if (!(x < 1)) continue;
@@ -146,7 +148,7 @@ float3 LampsOverPiStochastic(float3 hit, float3 n, float bias, uint mask, float3
   if (!(w_sum > 0)) return 0;
   const float4 a = asfloat(LampsIn.Load4(pick_at));
   const float4 b = asfloat(LampsIn.Load4(pick_at + 16));
-  const float3 to = a.xyz + pre - hit;
+  const float3 to = TranslateLight(a.xyz, pre) - hit;
   const float d = length(to);
   const float tmax = d - b.w - kLampClearance;
   if (tmax > 0) {
@@ -163,7 +165,8 @@ float3 LampsOverPiStochastic(float3 hit, float3 n, float bias, uint mask, float3
   // Hue-preserving firefly cap on secondary-bounce lamp hits so tiny 5-7 cm multi-million-candela bar/cabinet lamps
   // cannot inject 20k-90k nit single-frame spikes into 1-spp GI or bounce-cache cells.
   const float clamped_w = min(w_sum * (1.0 / 3.14159265), 400.0);
-  return b.xyz * (clamped_w / max(lum, 1e-20));
+  const float3 emission = b.xyz * AngularEmission(LampsIn.Load(pick_at + 56), to / max(d, 1e-4));
+  return emission * (clamped_w / max(lum, 1e-20));
 }
 
 float3 LampsOverPiStochastic(float3 hit, float3 n, float bias, uint mask, float3 pre, inout uint state) {

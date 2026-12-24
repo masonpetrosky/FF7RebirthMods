@@ -2,6 +2,7 @@
 masks it read, saved by rdc_textures.py.
 
 export_masks_reference.py DISPATCH_DIR MASKS_DIR OUT_DIR
+export_masks_reference.py DISPATCH_DIR --ids    prints the comma-separated resource ids for rdc_textures.py
   e.g. captures/masked_f8775/eid_4564 captures/masks_f8775 captures/masks_reference_f8775
 OUT_DIR gets:
   manifest.txt       one line per buffer view, as export_survey_reference.py writes them: resource index (game_passes.cpp's
@@ -19,6 +20,7 @@ OUT_DIR gets:
                      decoding differs from the exact interpolation by up to 5/255 there (RTX 5070 Ti, Kalm's masks),
                      so these may come out either way (the game samples through the same hardware)
 """
+
 import json
 import os
 import struct
@@ -29,8 +31,12 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bc4
 
-RESOURCES = [("BatchedMeshletsSRV", "u32x2"), ("BatchedMeshletsOffset0", "u32"),
-             ("RearrangedIndirectDispatchMeshInstanceCountSRV", "u32"), ("ControlPointsSRVs", "s32")]
+RESOURCES = [
+    ("BatchedMeshletsSRV", "u32x2"),
+    ("BatchedMeshletsOffset0", "u32"),
+    ("RearrangedIndirectDispatchMeshInstanceCountSRV", "u32"),
+    ("ControlPointsSRVs", "s32"),
+]
 MASK_SIDE = 512
 
 
@@ -67,18 +73,28 @@ def pack(bits):
 
 
 def main():
-    folder, masks_dir, out = sys.argv[1:4]
-    os.makedirs(out, exist_ok=True)
+    ids_only = sys.argv[2:] == ["--ids"]
+    folder = sys.argv[1]
+    masks_dir, out = ("", "") if ids_only else sys.argv[2:4]
+    if not ids_only:
+        os.makedirs(out, exist_ok=True)
     bindings = json.load(open(os.path.join(folder, "bindings.json")))
 
     def cb(stage, name):
-        return next(open(os.path.join(folder, r["file"]), "rb").read() for r in bindings
-                    if r["kind"] == "CBV" and r["stage"] == stage and r["name"].strip("$") == name)
+        return next(
+            open(os.path.join(folder, r["file"]), "rb").read()
+            for r in bindings
+            if r["kind"] == "CBV" and r["stage"] == stage and r["name"].strip("$") == name
+        )
 
-    globals_cb, groups_cb, pixel_cb = cb("Mesh", "Globals"), cb("Mesh", "MassiveEnvironmentCullingGroups"), \
-        cb("Pixel", "Globals")
+    globals_cb, groups_cb, pixel_cb = (
+        cb("Mesh", "Globals"),
+        cb("Mesh", "MassiveEnvironmentCullingGroups"),
+        cb("Pixel", "Globals"),
+    )
     for name, data in (("globals.bin", globals_cb), ("groups.bin", groups_cb), ("pixel_globals.bin", pixel_cb)):
-        open(os.path.join(out, name), "wb").write(data)
+        if not ids_only:
+            open(os.path.join(out, name), "wb").write(data)
     manifest, views = [], {}
     for index, (name, view) in enumerate(RESOURCES):
         for r in bindings:
@@ -89,13 +105,17 @@ def main():
             offset, size = int(r["byteOffset"]), int(r["byteSize"]) or len(data) - int(r["byteOffset"])
             es = size_of(view)
             first, count = offset // es, size // es
-            views[(index, r["element"])] = data[first * es:(first + count) * es], count
+            views[(index, r["element"])] = data[first * es : (first + count) * es], count
             manifest.append(f"{index} {r['element']} {path} {view} {first} {count}")
-    textures = {r["element"]: r["resource"] for r in bindings
-                if r["kind"] == "SRV" and r["stage"] == "Pixel" and r["name"] == "MaterialTextures"}
-    for slot, rid in sorted(textures.items()):
-        manifest.append(f"texture {slot} {os.path.abspath(masks_dir)} {rid}")
-    open(os.path.join(out, "manifest.txt"), "w").write("\n".join(manifest) + "\n")
+    textures = {
+        r["element"]: r["resource"]
+        for r in bindings
+        if r["kind"] == "SRV" and r["stage"] == "Pixel" and r["name"] == "MaterialTextures"
+    }
+    table = os.path.join(folder, "mask_table.json")
+    if os.path.isfile(table):
+        with open(table) as src:
+            textures = dict(enumerate(json.load(src)))
 
     # The batch as the masked prepass's mesh shader reads it: four offsets a batch.
     counts = struct.unpack_from("4I", globals_cb, 400)
@@ -111,18 +131,30 @@ def main():
         element = (x >> 24) - counts[0]
         referenced.add(element)
         pairs.add((element, y >> 20))
+
+    def slot_for(e, m):
+        z = struct.unpack_from("4I", groups_cb, 16 * e)[2]
+        return min(z + m, max(pixel_counts[0], 1) - 1)
+
+    slots = sorted({slot_for(e, m) for e, m in pairs})
+    missing = [s for s in slots if not textures.get(s)]
+    if missing:
+        raise ValueError(f"Mask slots {missing} missing from {folder}. Recapture with RDC_SAVEBUF.")
+    if ids_only:
+        print(",".join(map(str, sorted({textures[s] for s in slots}))))
+        return
+    for slot in slots:
+        manifest.append(f"texture {slot} {os.path.abspath(masks_dir)} {textures[slot]}")
+    with open(os.path.join(out, "manifest.txt"), "w") as dest:
+        dest.write("\n".join(manifest) + "\n")
     lines = [f"batch {counts[1]} first {first} count {count}"]
     for e in sorted(referenced):
         cp, n = views[(3, e)]
         lines.append(f"element {e} fingerprint {fingerprint(cp, n, 32):016x}")
     for e, m in sorted(pairs):
-        z = struct.unpack_from("4I", groups_cb, 16 * e)[2]
-        slot = min(z + m, max(pixel_counts[0], 1) - 1)
+        slot = slot_for(e, m)
         lines.append(f"claim {e} {m} {slot}")
-        rid = textures.get(slot)
-        if rid is None:
-            lines.append(f"unread {slot}")
-            continue
+        rid = textures[slot]
         info = json.load(open(os.path.join(masks_dir, "tex%d.json" % rid)))
         w, h, mips = info["width"], info["height"], info["mips"]
         mip = 0

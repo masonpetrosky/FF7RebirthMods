@@ -137,7 +137,7 @@ Case Corrupt(const Case& real) {
   c.entries.insert(c.entries.end(), {mesh, meshlet_end});  // meshlet out of range
   c.entry_skipped.push_back(true);
   c.triangles.push_back({});
-  c.entries.insert(c.entries.end(), {3, first_meshlet});  // claims mesh 3 inside this mesh's run
+  c.entries.insert(c.entries.end(), {mesh + 1, first_meshlet});  // claims the following mesh inside this run
   c.entry_skipped.push_back(true);
   c.triangles.push_back({});
   c.runs.insert(c.runs.end(), {c.entry_count() - first, first, 0, 0});

@@ -26,6 +26,7 @@
 #include "kSceneGather.h"
 #include "kSectionFinalize.h"
 #include "kSectionReset.h"
+#include "lamp_pattern.h"
 
 namespace ff7rt::capture {
 using namespace internal;
@@ -55,6 +56,16 @@ bool Manager::Impl::Allocator::Allocate(uint32_t bytes, Range* range) {
     return true;
   }
   return false;
+}
+
+bool Manager::Impl::Allocator::AllocateSlots(uint32_t limit, Range* range) {
+  if (limit == 0 || limit > UINT32_MAX / 256) return false;
+  if (Allocate(limit * 256, range)) return true;
+  // A few live cutouts in every block of 64 can prevent a full allocation
+  // while the majority of the slots are free. Do not strand those slots.
+  uint32_t largest = 0;
+  for (const auto& block : free_) largest = std::max(largest, block.bytes);
+  return largest != 0 && Allocate(largest, range);
 }
 
 // A range goes back whole: allocations are 256-byte multiples (a range read back keeps its exact size).
@@ -202,8 +213,10 @@ bool Manager::Impl::Initialize(ID3D12Device* device, const Settings& settings, s
   soup_ = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, soup_bytes, uav, D3D12_RESOURCE_STATE_COMMON);
   soup_uv_ = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{soup_triangles_} * 12, uav,
                                  D3D12_RESOURCE_STATE_COMMON);
-  masks_ = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{settings.mask_slots} * survey::kMaskSlotBytes,
-                               uav, D3D12_RESOURCE_STATE_COMMON);
+  masks_ = compute::MakeBuffer(
+      device, D3D12_HEAP_TYPE_DEFAULT,
+      uint64_t{settings.mask_slots} * survey::kMaskSlotBytes + uint64_t{FF7RT_PATTERN_SLOTS} * FF7RT_PATTERN_BYTES, uav,
+      D3D12_RESOURCE_STATE_COMMON);
   records_ =
       compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{kRecords} * 8, uav, D3D12_RESOURCE_STATE_COMMON);
   records_alloc_.Reset(0, kRecords * 8);
@@ -232,7 +245,8 @@ bool Manager::Impl::Initialize(ID3D12Device* device, const Settings& settings, s
                                   D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
   bulk_ = compute::MakeBuffer(device, D3D12_HEAP_TYPE_READBACK, kBulkBytes, D3D12_RESOURCE_FLAG_NONE,
                               D3D12_RESOURCE_STATE_COPY_DEST);
-  upload_ = compute::MakeBuffer(device, D3D12_HEAP_TYPE_UPLOAD, uint64_t{kSlots} * kRequestRegion,
+  upload_ = compute::MakeBuffer(device, D3D12_HEAP_TYPE_UPLOAD,
+                                uint64_t{kMeshTables} + uint64_t{kMeshViews} * kMeshTableBytes,
                                 D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
   draw_instances_ =
       compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{kDrawRing} * 64, uav, D3D12_RESOURCE_STATE_COMMON);
@@ -263,7 +277,7 @@ bool Manager::Impl::Initialize(ID3D12Device* device, const Settings& settings, s
   heap_increment_ = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
   // The scenes (stage 2's at the sun's draw, and the check's: it traces one also when stage 2 is off): instance
   // regions, BLAS table regions, TLASes.
-  scene_capacity_ = settings.max_instances + kMaxDrawInstances;
+  scene_capacity_ = settings.max_instances + kMaxDrawInstances + FF7RT_MESH_INSTANCES;
   scene_instances_ =
       compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{kSceneRegions} * scene_capacity_ * 64, uav,
                           D3D12_RESOURCE_STATE_COMMON);
@@ -375,6 +389,7 @@ bool Manager::Impl::Initialize(ID3D12Device* device, const Settings& settings, s
   batch_own_.list->SetName(L"FF7RT batch list");
   copies_alloc_.Reset(kStatusBytes, copies_bytes_ - kStatusBytes);
   work_alloc_.Reset(kStatusBytes, work_bytes_ - kStatusBytes);
+  ResetMeshlets();
   soup_alloc_.Reset(0, soup_triangles_);
   blas_alloc_.Reset(0, static_cast<uint32_t>(blas_bytes_));
   scratch_alloc_.Reset(0, static_cast<uint32_t>(scratch_bytes_));
@@ -382,6 +397,7 @@ bool Manager::Impl::Initialize(ID3D12Device* device, const Settings& settings, s
   copy_words_.Reset(kStatusBytes / 4);
   work_words_.Reset(kStatusBytes / 4);
   slots_.assign(kSlots, Slot{});
+  decode_batches_.Clear();
   watch_count_ = 0;
   for (auto& w : wants_) w = true;  // survey everything in the first frame
   wants_[0] = false;
@@ -440,6 +456,9 @@ void Manager::Impl::Shutdown() {
   for (Scene& sc : scenes_) sc = Scene{};
   scene_next_ = 0;
   free_table_regions_.clear();
+  mesh_addresses_.clear();
+  mesh_entries_.clear();
+  for (auto& v : mesh_views_) v = {};
   check_region_ = kNoWord;
   pending_check_ = PendingCheck{};
   env_globals_ = 0;
@@ -828,6 +847,7 @@ bool Manager::Impl::SubmitOwnList(OwnList* own, ID3D12CommandQueue* queue, ListW
     ResetLocked(work);  // the slots, their readbacks, a scene's table region
     return false;
   }
+  for (const uint32_t r : work->records) SubmitMeshletList(r);
   ID3D12CommandList* lists[] = {own->list};
   queue->ExecuteCommandLists(1, lists);
   Queue& q = queues_[queue];
@@ -926,8 +946,10 @@ bool Manager::Impl::RecordKept(ID3D12GraphicsCommandList* list, ListWork* work, 
   uint32_t timing = kNoWord;
   std::string trail;  // with the GPU crash report on: what each survey replays (gpu_crash::Trail)
   gpu_crash::Mark(list, gpu_crash::Marker::kCloseSurveys);
-  for (size_t b = 0; base_surveys_ && b < work->bases.size(); ++b) {
+  for (size_t b = 0; b < work->bases.size(); ++b) {
     const ListWork::Base& base = work->bases[b];
+    const bool shadow = base.game.kind == PassKind::kShadowMesh;
+    if (shadow ? !wants_[kS] : !base_surveys_) continue;
     if (early && !HasHeap(heaps, heap_count, base.heap)) {
       ++stats_.replays_dropped;
       continue;
@@ -949,19 +971,17 @@ bool Manager::Impl::RecordKept(ID3D12GraphicsCommandList* list, ListWork* work, 
     out.checkpoint_target = readback_;
     out.residency_offset = kSlots * survey::kRecordStride;
     out.residency_bytes = kStatusBytes;
-    for (auto& [fp, g] : groups_) {
-      Generation& n = g.next;
+    const auto source = !shadow       ? DecodeBatches::kBase
+                        : s.texcoords ? DecodeBatches::kShadow
+                                      : DecodeBatches::kShadowNoUv;
+    for (auto [fp, ticket] : decode_batches_.batch[source]) {
+      auto it = groups_.find(fp);
+      if (it == groups_.end()) continue;
+      Generation& n = it->second.next;
       const survey::DecodeRequest* r = n.stage == Stage::kSize && n.size.mode == 1       ? &n.size
                                        : n.stage == Stage::kDecode && n.decode.mode == 2 ? &n.decode
                                                                                          : nullptr;
-      if (r == nullptr || s.requests.size() == survey::kMaxRequests) continue;
-      // A shadow mesh pass takes a request the base pass has not served for kShadowAfterFrames, and without texture
-      // coordinates a decode only once it has waited stuck_frames for a dispatch with them; the generation is then
-      // UV-less (built again when a pass with them finds it in use).
-      if (base.game.kind == PassKind::kShadowMesh) {
-        if (frame_ - n.since < kShadowAfterFrames) continue;
-        if (r->mode == 2 && !s.texcoords && frame_ - n.since < settings_.stuck_frames) continue;
-      }
+      if (r == nullptr || r->ticket != ticket || (r->mode == 2 && n.guarded_frame != frame_)) continue;
       // An unchecked completion may have come from a UV-less dispatch. The winning record
       // overrides this conservative fallback when it arrives first.
       if (r->mode == 2 && !s.texcoords) n.uv_less = true;
@@ -1086,6 +1106,7 @@ void Manager::Impl::AtClose(ID3D12GraphicsCommandList* list, ListWork* work) {
     // 3. BLAS builds due; stage draws prep (deduplicate + allocate staging slots under mutex_).
     gpu_crash::Mark(list, gpu_crash::Marker::kCloseBlas);
     RecordBlas(list, work);
+    RecordMeshletBuilds(list, work);
     if (!work->draws.empty()) StageDrawsPrep(work);
   }
   // Record the staging GPU dispatches unlocked (100% thread-private to `list` and `work`), avoiding cross-thread lock
@@ -1099,6 +1120,7 @@ void Manager::Impl::AtClose(ID3D12GraphicsCommandList* list, ListWork* work) {
   }
   {
     const CpuTimer cpu(&stats_.cpu_ns[kCpuClose]);
+    if (!work->meshlets.empty() && !RecordMeshletProps(list, work)) ++stats_.meshlet_skipped;
     if (!work->draws.empty()) {
       const uint64_t key = work->draws.front().view_key;
       bool recorded = key == 0;
@@ -1290,6 +1312,7 @@ void Manager::Impl::AtExecute(ID3D12CommandQueue* queue, ListWork* work) {
     pending_check_.submitted_frame = frame_;
   }
   if (!work->records.empty()) {
+    for (const uint32_t slot : work->records) SubmitMeshletList(slot);
     Queue& q = queues_[queue];
     if (q.frequency == 0 && FAILED(queue->GetTimestampFrequency(&q.frequency))) q.frequency = 0;
     if (q.fence == nullptr && FAILED(device_->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&q.fence)))) {
@@ -1367,6 +1390,7 @@ void Manager::Impl::ResetLocked(ListWork* work) {
     if (s.state != SlotState::kRecorded) continue;
     // Work that will not run: record it again later.
     for (const Range& r : s.scratch) scratch_alloc_.FreeNow(r);
+    FinishMeshletList(s, false);
     if (s.purpose == Purpose::kCut) {
       const auto it = groups_.find(s.fingerprint);
       if (it != groups_.end() && it->second.next.serial == s.serial && it->second.next.stage == Stage::kCut)
@@ -1477,6 +1501,10 @@ void Manager::Impl::Process(uint32_t slot) {
       if (s.table_region != kNoWord) free_table_regions_.push_back(s.table_region);
       // Build 3 (7b): per group, its control points placed nowhere for not being a rigid placement; named.
       for (const Bulk& b : s.bulk) {
+        if (b.what == Bulk::What::kMeshlets) {
+          ReadMeshletRequests(s, b);
+          continue;
+        }
         if (b.what == Bulk::What::kSceneCopies && b.readback.bytes >= 4) {  // build 51: copies left out of the scene
           memcpy(&last_scene_copies_, bulk_bytes_ + b.readback.offset, 4);
           stats_.scene_copies += last_scene_copies_;
@@ -1569,6 +1597,7 @@ void Manager::Impl::Process(uint32_t slot) {
       }
       break;
   }
+  FinishMeshletList(s, true);
   ProcessBulk(s, record_ok ? &record : nullptr);
   // Our GPU time in this slot's list.
   const auto q = queues_.find(s.queue);
@@ -1651,30 +1680,48 @@ void Manager::Impl::ProcessBulk(Slot& s, const survey::SurveyRecord* record) {
 // Requests waiting less than stuck_frames get every dispatch of their kind; older ones (their group out of view) only
 // the surveys of every dispatch.
 void Manager::Impl::UpdateWants() {
-  const bool everything = settings_.survey_every != 0 && frame_ % settings_.survey_every == 0;
+  // Stop *new* recording requests, not the callbacks for lists already open
+  // or the processing of their readbacks and fences. Checks can finish and
+  // a deliberate depth check still works without the lighting passes.
+  if (settings_.pause_when_off && !scene_on_ && !check_wanted_ && !pending_check_.sampled) {
+    for (auto& want : wants_) want = false;
+    draws_wanted_ = noncasters_wanted_ = false;
+    check_first_frame_ = kNoWord;
+    base_surveys_ = false;
+    decode_batches_.Clear();
+    watch_count_ = 0;
+    surveys_paused_ = true;
+    return;
+  }
+  const bool everything = settings_.survey_every != 0 && (surveys_paused_ || frame_ % settings_.survey_every == 0);
+  surveys_paused_ = false;
   const auto fresh = [&](uint64_t since) { return frame_ - since < settings_.stuck_frames; };
   bool chains[kPassKinds] = {}, decodes = false, close = false, shadow_now = false;
   watch_count_ = 0;
-  uint32_t watched[3] = {};
+  decode_batches_.Clear();
   for (auto& [fp, g] : groups_) {
     for (int k = 1; k < kB; ++k) chains[k] |= g.copy[k].active && !g.copy[k].done && fresh(g.copy[k].planned);
     const Generation& n = g.next;
-    const bool pending =
-        (n.stage == Stage::kSize && n.size.mode == 1) || (n.stage == Stage::kDecode && n.decode.mode == 2);
-    decodes |= pending && fresh(n.since);
-    // RecordKept walks the same groups. Each of its passes takes a whole eligibility class or skips it.
-    // Its batch can never reach past the first kMaxRequests decodes in a class, even if no Sizes fit.
-    if (n.stage == Stage::kDecode && n.decode.mode == 2) {
-      const uint64_t age = frame_ - n.since;
-      const int source = age < kShadowAfterFrames ? 0 : fresh(n.since) ? 1 : 2;
-      if (watched[source]++ < survey::kMaxRequests)
-        watches_[watch_count_++] = {fp, g.copied_mips_hash, n.decode.status_word, n.decode.ticket};
+    const bool size = n.stage == Stage::kSize && n.size.mode == 1;
+    const bool decode = n.stage == Stage::kDecode && n.decode.mode == 2;
+    if (size || decode) {
+      const auto found = [&](int k) {
+        return DecodeBatches::Recent(frame_, g.found_frame[k], settings_.survey_every, kSurveyReadFrames);
+      };
+      const uint64_t age = g.ShadowAge(frame_);
+      const bool base = found(kB);
+      // The first build waits for a base pass. A rebuild already has a
+      // working shadow-only source and can use it straight away. Never
+      // discard texture coordinates in favour of the faster path.
+      const bool shadow_only = !base && g.active.stage == Stage::kComplete;
+      const bool shadow = found(kS) && (shadow_only || age >= kShadowAfterFrames);
+      const bool texture = !shadow_only || !g.active.uv_less ||
+                           DecodeBatches::Recent(frame_, g.uv_seen, settings_.survey_every, kSurveyReadFrames);
+      decode_batches_.Offer({fp, size ? n.size.ticket : n.decode.ticket}, base, shadow,
+                            decode && texture && age < settings_.stuck_frames);
+      decodes |= base && fresh(n.since);
+      shadow_now |= shadow && frame_ - n.since < 2 * uint64_t{settings_.stuck_frames};
     }
-    // The shadow mesh passes: for requests the base pass has not served lately (kShadowAfterFrames) whose group a
-    // shadow pass drew lately (kShadowSeenFrames); the others only at the surveys of every dispatch.
-    shadow_now |= pending && frame_ - n.since >= kShadowAfterFrames &&
-                  frame_ - n.since < 2 * uint64_t{settings_.stuck_frames} && g.found_frame[kS] != 0 &&
-                  frame_ - g.found_frame[kS] <= kShadowSeenFrames;
     // Work for a base pass list's close: a cut, a prefab read or BLAS builds.
     close |= (CopiesDone(g) && n.stage == Stage::kCopying) || (g.copy[kC].done && !g.prefabs_requested) ||
              (n.stage == Stage::kBuild && n.planned && n.unrecorded != 0);
@@ -1706,8 +1753,21 @@ void Manager::Impl::UpdateWants() {
   else if (check_first_frame_ == kNoWord && view_frame_known_) check_first_frame_ = newest_view_frame_ + 2;
   wants_[kB] = scene || base_surveys_ || close || (check_wanted_ && !check_recorded_);
   wants_[kS] = everything || shadow_now;
-  // Survey the game's culling passes whenever a pending Decode can run, even between periodic surveys.
-  if (watch_count_ && (base_surveys_ || shadow_now)) wants_[kC] = true;
+  // Every decode offered by RecordKept must have its ticket invalidated
+  // if the pool changes, even between periodic surveys. Build the union
+  // after applying all three limits, before the first list can record.
+  decode_batches_.Select(frame_);
+  for (int source = 0; source < DecodeBatches::kCount; ++source) {
+    if (source == DecodeBatches::kBase ? !base_surveys_ : !wants_[kS]) continue;
+    for (auto [fp, ticket] : decode_batches_.batch[source]) {
+      Group& g = groups_.at(fp);
+      Generation& n = g.next;
+      if (n.stage != Stage::kDecode || n.guarded_frame == frame_) continue;
+      watches_[watch_count_++] = {fp, g.copied_mips_hash, n.decode.status_word, ticket};
+      n.guarded_frame = frame_;
+    }
+  }
+  if (watch_count_) wants_[kC] = true;
 }
 
 void Manager::Impl::AtPresent() {
@@ -1826,7 +1886,7 @@ std::vector<std::string> Manager::Impl::Report() {
     uv_less += in_use && g.active.uv_less;
     building += built;
     rebuilding += in_use && built;
-    waiting += in_use && !built && g.mips_hash != g.copied_mips_hash;
+    waiting += in_use && !built && (g.mips_hash != g.cuts.considered || g.redo_copy);
     finer_kept += in_use && g.coarser_frame != 0;
     if (in_use)
       for (const uint32_t t : g.active.triangles) triangles += t;
@@ -1994,6 +2054,30 @@ std::vector<std::string> Manager::Impl::Report() {
            d(n.draws_masked, o.draws_masked), d(n.draw_masks_copied, o.draw_masks_copied),
            d(n.draw_masks_no_room, o.draw_masks_no_room));
   lines.push_back(line);
+  if (n.same_revisited != o.same_revisited || n.coarser_revisited != o.coarser_revisited) {
+    snprintf(line, sizeof(line), "Streaming revisits this window: same cut %llu, coarser %llu.",
+             d(n.same_revisited, o.same_revisited), d(n.coarser_revisited, o.coarser_revisited));
+    lines.push_back(line);
+  }
+  if (n.meshlet_draws != o.meshlet_draws || n.meshlet_frames != o.meshlet_frames) {
+    snprintf(line, sizeof(line),
+             "Opaque LocalVF meshlets this window: %llu sections, %llu list decodes, %llu skipped, "
+             "%llu visible triangles, %llu views over capacity. Skipped for mixed views %llu, "
+             "allocation %llu.",
+             d(n.meshlet_draws, o.meshlet_draws), d(n.meshlet_lists, o.meshlet_lists),
+             d(n.meshlet_skipped, o.meshlet_skipped), d(n.meshlet_triangles, o.meshlet_triangles),
+             d(n.meshlet_overflows, o.meshlet_overflows), d(n.meshlet_mixed, o.meshlet_mixed),
+             d(n.meshlet_space, o.meshlet_space));
+    lines.push_back(line);
+    snprintf(line, sizeof(line),
+             "LocalVF cache this window: %llu views, %llu placed, %llu copies, %llu misses, "
+             "%llu built, %llu deferred, %llu invalid, %llu evicted, %.2f MB resident.",
+             d(n.meshlet_frames, o.meshlet_frames), d(n.meshlet_placed, o.meshlet_placed),
+             d(n.meshlet_copies, o.meshlet_copies), d(n.meshlet_misses, o.meshlet_misses),
+             d(n.meshlet_builds, o.meshlet_builds), d(n.meshlet_deferred, o.meshlet_deferred),
+             d(n.meshlet_bad, o.meshlet_bad), d(n.meshlet_evicted, o.meshlet_evicted), mesh_bytes_ / 1048576.0);
+    lines.push_back(line);
+  }
   {
     uint64_t section_triangles = 0, section_blas = 0;
     for (const auto& [key, sec] : sections_) {
@@ -2090,27 +2174,31 @@ std::vector<std::string> Manager::Impl::Report() {
   snprintf(line, sizeof(line),
            "Masks this window: masked prepass surveys %llu, groups it found lately %u; rounds %llu (in a list that "
            "drew their group %llu, claimed materials %llu), materials captured: masked %llu, opaque %llu, "
-           "transparent %llu, not planned for want of room %llu; pool slots in use %u of %u.",
+           "transparent %llu, not planned for want of room %llu; pool slots in use %u of %u, refined %llu, short "
+           "rounds %llu.",
            d(n.surveys[Index(PassKind::kMasked)], o.surveys[Index(PassKind::kMasked)]), masked_groups,
            d(n.mask_rounds, o.mask_rounds), d(n.mask_rounds_found, o.mask_rounds_found),
            d(n.mask_rounds_claimed, o.mask_rounds_claimed), d(n.masks_masked, o.masks_masked),
            d(n.masks_opaque, o.masks_opaque), d(n.masks_transparent, o.masks_transparent),
            d(n.masks_no_room, o.masks_no_room), static_cast<unsigned>(mask_alloc_.in_use() / 256),
-           std::min<uint32_t>(settings_.mask_slots, 4096));
+           std::min<uint32_t>(settings_.mask_slots, 4096), d(n.masks_refined, o.masks_refined),
+           d(n.mask_rounds_partial, o.mask_rounds_partial));
   lines.push_back(line);
   snprintf(line, sizeof(line),
            "Albedo this window (stage 4): base pass surveys of the materials %llu, groups they found lately %u; rounds "
            "%llu (in a list that drew their group %llu, claimed materials %llu), materials captured: with a tile %llu, "
            "without a colour tile %llu, not "
-           "planned for want of room %llu; tiles in use %u of %u. Sections: slots taken %llu (without room %llu), "
+           "planned for want of room %llu; tiles in use %u of %u, short rounds %llu. Sections: slots taken %llu "
+           "(without room %llu), "
            "cleared %llu, in use %u of %u; scenes that sampled %llu; sections without a mesh record %llu.",
            d(n.surveys[Index(PassKind::kAlbedo)], o.surveys[Index(PassKind::kAlbedo)]), albedo_groups,
            d(n.albedo_rounds, o.albedo_rounds), d(n.albedo_rounds_found, o.albedo_rounds_found),
            d(n.albedo_rounds_claimed, o.albedo_rounds_claimed), d(n.albedo_tiles, o.albedo_tiles),
            d(n.albedo_none, o.albedo_none), d(n.albedo_no_room, o.albedo_no_room),
            static_cast<unsigned>(albedo_alloc_.in_use() / 256), albedo_tiles_,
-           d(n.section_slots_taken, o.section_slots_taken), d(n.section_no_room, o.section_no_room),
-           d(n.section_resets, o.section_resets), static_cast<unsigned>(section_alloc_.in_use() / 256), section_slots_,
+           d(n.albedo_rounds_partial, o.albedo_rounds_partial), d(n.section_slots_taken, o.section_slots_taken),
+           d(n.section_no_room, o.section_no_room), d(n.section_resets, o.section_resets),
+           static_cast<unsigned>(section_alloc_.in_use() / 256), section_slots_,
            d(n.section_samplings, o.section_samplings), d(n.draw_records_no_room, o.draw_records_no_room));
   lines.push_back(line);
   for (auto& [fp, g] : groups_) {
@@ -2348,6 +2436,13 @@ ID3D12Resource* Manager::soup_uv() const {
 ID3D12Resource* Manager::masks() const {
   return impl_->masks_;
 }
+D3D12_GPU_VIRTUAL_ADDRESS Manager::WriteLampPattern(ID3D12GraphicsCommandList* list, ListWork* work, uint32_t key) {
+  if (!impl_->masks_ || (key & FF7RT_PATTERN_BIT) == 0) return 0;
+  Impl::Use(list, impl_->masks_, &work->masks, ListWork::State::kUav);
+  return impl_->masks_->GetGPUVirtualAddress() + uint64_t{impl_->mask_slots_} * survey::kMaskSlotBytes +
+         (key & (FF7RT_PATTERN_SLOTS - 1)) * FF7RT_PATTERN_BYTES;
+}
+
 ID3D12Resource* Manager::records() const {
   return impl_->records_;
 }

@@ -26,7 +26,7 @@ ByteAddressBuffer LampsIn : register(t12);     // lamps.hlsli's: the game's lamp
 #if BOUNCE_EMISSIVE
 Texture2D<float2> Velocity : register(t13);
 #endif
-#if ACCUMULATE || PATH_INDIRECT_BASE || PATH_INDIRECT_SPEC || PATH_INDIRECT_CHAR
+#if ACCUMULATE || PROBE_PIXEL || PATH_INDIRECT_BASE || PATH_INDIRECT_SPEC || PATH_INDIRECT_CHAR
 RWByteAddressBuffer Out : register(u1);      // float4 a pixel of the view rect, out_pitch pixels a row (or reflections buffer)
 #endif
 #if !ACCUMULATE && (PROBE_SAMPLE || PROBE_PIXEL || PROBE_PIXEL_EXTRA || PATH_INDIRECT_BASE || PATH_INDIRECT_SPEC || PATH_INDIRECT_CHAR || PATH_GLOW || BOUNCE_EMISSIVE)
@@ -58,6 +58,15 @@ cbuffer ProbeConstants : register(b2) {
 #include "albedo.hlsli"
 #include "scene_rays.hlsli"
 #include "surface_rays.hlsli"
+// Level's last three words are valid only with the bake-guided room measurement.
+float2 BounceGains() {
+  if ((probe_flags & kBakeGuided) == 0) return 1;
+  const float3 guidance = asfloat(SkyLevelIn.Load3(20));
+  return guidance.x > 0 ? guidance.yz : 1;
+}
+float3 BounceSky() { return asfloat(SkyLevelIn.Load3(0)) * BounceGains().y; }
+float3 BounceSun() { return sun_color * BounceGains().x; }
+
 #include "gi_light.hlsli"
 #include "lamps.hlsli"
 #include "glow_lights.hlsli"
@@ -585,10 +594,8 @@ float3 FixedRayDirection(uint f) { return SphericalFibonacci(f, kFixedRays); }
 // A probe's rays in Rays: its turned rays, then its fixed ones.
 uint RayStride() { return rays + kFixedRays; }
 
-// Whether the probes work this frame (the same for every thread): our scene fits the view (scene_fit.hlsl; session
-// 38's pause menu: our scene, the ship, stood in front of the menu's stage), and the sky has had its first update (until
-// then gi.hlsl's Level holds first_sky, a default several times the fitted sky: session 38's first press lit the probes
-// with it). Otherwise they keep what they learnt, and every pixel keeps the game's light.
+// Only work on the right scene, with a measured light level. A nonzero update word
+// means an open-sky fit or the provisional room bake (gi.hlsl). Never consume first_sky.
 bool ProbesWork() {
   if (Fit.Load(0) != 0) return false;
   return sky_on == 0 || SkyLevelIn.Load(12) != 0;  // Level's update count after the sky's colour
@@ -881,7 +888,7 @@ uint NthSetBit(uint4 bits, uint k) {
 // The bounce cache (bounce_cache.hlsli) in the RR form's diffuse rays (PixelLight, PixelLightExtra, PathIndirect) and
 // its own update. Excluded from reflections (REFLECT_RR / REFLECT_RR_CHAR and PathIndirect's glossy specular rays):
 // reflecting slowly updating voxel cells on glossy floors/stairs caused slow boiling.
-#if (PROBE_PIXEL || PROBE_PIXEL_EXTRA || PATH_INDIRECT_BASE || PATH_INDIRECT_SPEC || PATH_INDIRECT_CHAR || BOUNCE_UPDATE) && !GATHER_TAG
+#if (PROBE_PIXEL || PROBE_PIXEL_EXTRA || PATH_INDIRECT_BASE || PATH_INDIRECT_SPEC || PATH_INDIRECT_CHAR || GUIDED_GLOSSY || BOUNCE_UPDATE) && !GATHER_TAG
 #define BOUNCE_CACHE 1
 #endif
 #if BOUNCE_CACHE || BOUNCE_CLEAR || BOUNCE_BEGIN || BOUNCE_LIST || BOUNCE_EMISSIVE || BOUNCE_EMISSIVE_READ
@@ -921,7 +928,7 @@ static float3 g_reflection_delta = 0;
 float3 MovingBounce(float3 hit, float3 normal, float bias, float3 pre, uint mask, uint state, float3 open_light);
 #endif
 
-#if PATH_INDIRECT_BASE || PATH_INDIRECT_CHAR
+#if PATH_INDIRECT_BASE || PATH_INDIRECT_CHAR || GATHER_CACHED
 // Cached lighting at static hits, with optional far-field lookup, metallic continuation
 // and a moving occluder check for the reflection that shares the skin's diffuse rays.
 float3 GatherRaySharcFast(float3 origin, float3 direction, float3 sky, inout uint state, out float first_t,
@@ -1015,8 +1022,8 @@ float3 GatherRaySharcFast(float3 origin, float3 direction, float3 sky, inout uin
           const float3 diffuse = albedo + hit_base * (hit_metal * 0.65);
           const float3 at = WallSafeOrigin(hit, normal, normal_bias + normal_scale * length(hit - camera));
           const float sun_facing = dot(normal, to_sun);
-          float3 direct = (sun_facing > 0 && any(sun_color > 0) && SunSeen(at, normal, 0.0, kStatic))
-                              ? sun_color * (sun_facing / kPi)
+          float3 direct = (sun_facing > 0 && any(BounceSun() > 0) && SunSeen(at, normal, 0.0, kStatic))
+                              ? BounceSun() * (sun_facing / kPi)
                               : 0;
           // (At the hit, their shadow rays from the lifted origin, as the update's: probes.hlsl, BounceUpdate.)
           direct += LampsOverPiStochastic(hit, normal, dot(at - hit, normal), kStatic, pre, state);
@@ -1076,7 +1083,7 @@ float3 GatherRaySharcFast(float3 origin, float3 direction, float3 sky, inout uin
 }
 #endif
 
-#if PATH_INDIRECT_SPEC || PATH_INDIRECT_CHAR
+#if PATH_INDIRECT_SPEC || PATH_INDIRECT_CHAR || GUIDED_GLOSSY
 // The field is baked from static rays. At a moving hit, sample one cosine direction to see
 // whether the field reaches it. If another moving surface intervenes, use the light that
 // surface reflects instead. A closer static wall is already in the field and takes priority.
@@ -1105,7 +1112,7 @@ float3 MovingBounce(float3 hit, float3 normal, float bias, float3 pre, uint mask
 }
 #endif
 
-#if PATH_INDIRECT_SPEC
+#if PATH_INDIRECT_SPEC || GUIDED_GLOSSY
 // Glossy reflections. Keep the static field on the environment and the metallic continuation.
 float3 GatherRayDirectSpec(float3 origin, float3 direction, float3 sky, inout uint state, out float first_t,
                            uint first_mask, bool first_sky, float emissive_cap, bool static_only, float check_share) {
@@ -1117,7 +1124,12 @@ float3 GatherRayDirectSpec(float3 origin, float3 direction, float3 sky, inout ui
   // Tests (the add-on's pt_debug, addon_state.hpp): 4 a hit is a diffuse surface alone, as the tests' references'
   // hits are (no reflection off a metal on from it, none of a metal's colour in what it gives back); 64 no bounced
   // light at the first hit (with 0 and the reference, the measure of the note at the first hop below).
+#if PATH_INDIRECT_SPEC
   const bool lambert_hits = (samples_pitch & 4u) != 0;
+  const bool omit_bounce = (samples_pitch & 64u) != 0;
+#else
+  const bool lambert_hits = false, omit_bounce = false;
+#endif
   g_first_face = 0;
   for (uint h = 0; h < max_hops; ++h) {
     RayDesc ray;
@@ -1172,8 +1184,8 @@ float3 GatherRayDirectSpec(float3 origin, float3 direction, float3 sky, inout ui
     const float sun_facing = dot(normal, to_sun);
     const bool moving = !env_hit && !static_only && (first_mask & kDynamic) != 0;
     const uint shadow_mask = moving ? first_mask : kStatic;
-    const float3 sun = (sun_facing > 0 && any(sun_color > 0) && SunSeen(hit, normal, bias, shadow_mask))
-                           ? sun_color * (sun_facing / kPi)
+    const float3 sun = (sun_facing > 0 && any(BounceSun() > 0) && SunSeen(hit, normal, bias, shadow_mask))
+                           ? BounceSun() * (sun_facing / kPi)
                            : 0;
     const float3 lamps = LampsOverPiStochastic(hit, normal, bias, shadow_mask, pre, state);
     // The cascades' light read on a surface is the light in the open air in front of it: at these hits 1.2 times
@@ -1185,7 +1197,7 @@ float3 GatherRayDirectSpec(float3 origin, float3 direction, float3 sky, inout ui
     // game's to 0.51. The cache holds the right amount and pulses in a reflection (commit 620e1dc); one more ray from
     // the hit (100 cm: the cache where it ends, the cascades in the open past it) came within 5% for 0.3 ms a frame.
     float3 bounced = 0;
-    if ((probe_flags & kOneBounce) == 0 && (samples_pitch & 64u) == 0) {
+    if ((probe_flags & kOneBounce) == 0 && !omit_bounce) {
       ProbesIrradianceFast(hit - pre, normal, -ray.Direction, state, bounced);
       if (moving && check_share > 0) {
         const float3 checked = MovingBounce(hit, normal, bias, pre, first_mask, Hash(state ^ 0x19B53A91u), bounced);
@@ -1361,8 +1373,8 @@ float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, floa
                              query.CommittedPrimitiveIndex(), query.CommittedTriangleBarycentrics(), hit_base,
                              hit_metal);
     const float sun_facing = dot(normal, to_sun);
-    float3 sun = (sun_facing > 0 && any(sun_color > 0) && (diag_skip & 1u) == 0 && SunSeen(hit, normal, bias, kStatic))
-                     ? sun_color * (sun_facing / kPi)
+    float3 sun = (sun_facing > 0 && any(BounceSun() > 0) && (diag_skip & 1u) == 0 && SunSeen(hit, normal, bias, kStatic))
+                     ? BounceSun() * (sun_facing / kPi)
                      : 0;
     if (shadow_mask != kStatic && any(sun > 0) && !SunSeenWithin(hit, normal, bias, shadow_mask & ~kStatic, kNearShadow))
       sun = 0;

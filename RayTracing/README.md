@@ -1,21 +1,27 @@
-# FF7 Rebirth ray-traced shadows and ambient occlusion
+# FF7 Rebirth ray tracing and path tracing
 
-The [0.2.0 candidate](../Combined) replaces sun shadows, shadows from local lights that
-already cast them, and ambient occlusion. It leaves the game's indirect lighting, other
-local lights and reflections alone. Set the game to NVIDIA DLSS. The renderer waits for
-Ray Reconstruction from NPC Motion before enabling those effects. Use ReShade 6.9.1 with
-full add-on support. **F2** compares the new lighting to the game's with RR still running.
-See [current test results](docs/state.md) and [settings](docs/settings.md).
+The [Combined 0.3.0 candidate](../Combined) traces the scene the game streams in.
+The game's own baked indirect light sets the room's brightness and colour. The renderer
+uses light from the sky, surfaces and existing lamps to add detail, including light
+bouncing off objects just outside the camera's view.
+
+Open **ReShade → Add-ons → FF7 Rebirth Mods → Ray Tracing and Path Tracing**.
+Enable **Ray tracing** to switch global illumination, reflections, shadows and ambient
+occlusion on or off individually. Each has Performance and Quality settings.
+Enable **Path tracing** to trace direct and indirect light together with a single
+Performance or Quality setting. Your ray tracing choices are remembered.
+
+Uncheck the active mode to save both as off. **F2** compares against the game's lighting
+for this session. Ray Reconstruction stays on. If neither mode works, check that the
+game uses NVIDIA DLSS and [NPC Motion](../NpcMotion) reports Ray Reconstruction.
+
+See [installation and removal](../Combined/INSTALL.txt), [current test results](docs/state.md)
+and [settings](docs/settings.md). This build is private.
 
 ## Archived path tracing experiment
 
-**Please don’t use the archived build for a playthrough.** I’ve stopped working on path tracing for Rebirth.
-The [archived build on Nexus](https://www.nexusmods.com/finalfantasy7rebirth/mods/2627) is for developers reproducing issues.
-See [my note on Catalyst’s work and the other modding resources](../README.md#a-note-on-the-path-tracing-build).
-
-That [archived combined ReShade add-on](../Combined) builds a scene from the meshes FINAL FANTASY VII REBIRTH streams in.
-It traces sunlight, local lights, indirect light and reflections on surfaces including water. [NPC Motion](../NpcMotion)
-provides DLSS Ray Reconstruction. Press **F2** during play to compare with the game's lighting.
+**Avoid the [archived build on Nexus](https://www.nexusmods.com/finalfantasy7rebirth/mods/2627)
+for playthroughs.** Its settings and limitations below apply to that version.
 
 ## Reproducing issues with the archived build
 

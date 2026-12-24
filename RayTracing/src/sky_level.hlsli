@@ -3,6 +3,10 @@
 // SPDX-License-Identifier: MIT
 
 static const uint kLevelBins = 256;
+static const uint kRoomLevel = 0x80000000u;  // valid for rays, distinct from a fitted sky
+static const uint kRoomOffset = 3 * kLevelBins;
+static const uint kLocalY = 6 * kLevelBins;  // current lighting, independent of any previous sky fit
+static const float kRoomScale = 4096.0;  // use the same log bins from 2^-12 to 4096 nits
 static const float kLevelLogMin = 0;                   // log2 of the first bin's start: 1 nit
 static const float kLevelLogStep = 24.0 / kLevelBins;  // to 2^24 nits, about 7% a bin
 static const uint kCalibrationStep = 16;               // every 16th pixel each way

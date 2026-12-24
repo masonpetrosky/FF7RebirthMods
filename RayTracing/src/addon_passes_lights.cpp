@@ -84,6 +84,43 @@ void NoteAoResolve(command_list* cmd_list, CommandListData& data) {
   data.ao_pending = true;
 }
 
+void SaveLightGraphics(const CommandListData& data, ff7rt::screen::GameState* out_game) {
+  // The game's state as it set it in this list.
+  ff7rt::screen::GameState& game = *out_game;
+  game = {};
+  using RootArg = ff7rt::screen::GameState::RootArg;
+  game.root_signature = reinterpret_cast<ID3D12RootSignature*>(data.graphics.layout.handle);
+  const size_t params =
+      std::max({data.graphics.tables.size(), data.graphics.buffers.size(), data.graphics.constants.size()});
+  game.args.resize(params);
+  for (size_t i = 0; i < params; ++i) {
+    RootArg& a = game.args[i];
+    if (i < data.graphics.tables.size() && data.graphics.tables[i].handle != 0) {
+      a.kind = RootArg::Kind::kTable;
+      a.value = data.graphics.tables[i].handle;
+    } else if (i < data.graphics.buffers.size() && Address(data.graphics.buffers[i].range) != 0) {
+      const descriptor_type type = data.graphics.buffers[i].type;
+      a.kind = type == descriptor_type::constant_buffer                ? RootArg::Kind::kCbv
+               : type == descriptor_type::buffer_shader_resource_view  ? RootArg::Kind::kSrv
+               : type == descriptor_type::buffer_unordered_access_view ? RootArg::Kind::kUav
+                                                                       : RootArg::Kind::kNone;
+      a.value = Address(data.graphics.buffers[i].range);
+    } else if (i < data.graphics.constants.size() && !data.graphics.constants[i].empty()) {
+      a.kind = RootArg::Kind::kConstants;
+      a.constants = data.graphics.constants[i];
+    }
+  }
+  game.pipeline = reinterpret_cast<ID3D12PipelineState*>(data.current_pipeline);
+  game.topology = data.topology;
+  game.render_target_count = data.rtv_count;
+  for (uint32_t i = 0; i < data.rtv_count; ++i) game.render_targets[i].ptr = static_cast<SIZE_T>(data.rtvs[i]);
+  game.depth_stencil.ptr = static_cast<SIZE_T>(data.dsv);
+  game.viewport_count = data.viewport_count;
+  game.scissor_count = data.scissor_count;
+  memcpy(game.viewports, data.viewports, sizeof(game.viewports));
+  memcpy(game.scissors, data.scissors, sizeof(game.scissors));
+}
+
 // Prepares inputs, game state, TLAS scene and SceneFit verdict at a light draw (shared by AO, sun, Tier 1 local shadow
 // and Tier 2 unshadowed local shadow). On true, AtLightDraw has started pass timing (caller must finish with
 // g_manager.AtPassDone and Mark(kBackToGame)).
@@ -145,41 +182,10 @@ bool PrepareLightPass(command_list* cmd_list, CommandListData& data, ff7rt::scre
   in.ao_frame = data.view_frame & 0xFFFFu;  // the AO's rays move on with the game's frame
   in.ao_white = RrForm(kRrAo);              // the RR form: white noise a pixel and frame
   in.sun_frame = data.view_frame;
+  in.shadow_pair = Profile().UsesQuality(lighting::kShadows);
   in.local_frame = data.view_frame;
-  // The game's state as it set it in this list.
+  SaveLightGraphics(data, out_game);
   ff7rt::screen::GameState& game = *out_game;
-  game = {};
-  using RootArg = ff7rt::screen::GameState::RootArg;
-  game.root_signature = reinterpret_cast<ID3D12RootSignature*>(data.graphics.layout.handle);
-  const size_t params =
-      std::max({data.graphics.tables.size(), data.graphics.buffers.size(), data.graphics.constants.size()});
-  game.args.resize(params);
-  for (size_t i = 0; i < params; ++i) {
-    RootArg& a = game.args[i];
-    if (i < data.graphics.tables.size() && data.graphics.tables[i].handle != 0) {
-      a.kind = RootArg::Kind::kTable;
-      a.value = data.graphics.tables[i].handle;
-    } else if (i < data.graphics.buffers.size() && Address(data.graphics.buffers[i].range) != 0) {
-      const descriptor_type type = data.graphics.buffers[i].type;
-      a.kind = type == descriptor_type::constant_buffer                ? RootArg::Kind::kCbv
-               : type == descriptor_type::buffer_shader_resource_view  ? RootArg::Kind::kSrv
-               : type == descriptor_type::buffer_unordered_access_view ? RootArg::Kind::kUav
-                                                                       : RootArg::Kind::kNone;
-      a.value = Address(data.graphics.buffers[i].range);
-    } else if (i < data.graphics.constants.size() && !data.graphics.constants[i].empty()) {
-      a.kind = RootArg::Kind::kConstants;
-      a.constants = data.graphics.constants[i];
-    }
-  }
-  game.pipeline = reinterpret_cast<ID3D12PipelineState*>(data.current_pipeline);
-  game.topology = data.topology;
-  game.render_target_count = data.rtv_count;
-  for (uint32_t i = 0; i < data.rtv_count; ++i) game.render_targets[i].ptr = static_cast<SIZE_T>(data.rtvs[i]);
-  game.depth_stencil.ptr = static_cast<SIZE_T>(data.dsv);
-  game.viewport_count = data.viewport_count;
-  game.scissor_count = data.scissor_count;
-  memcpy(game.viewports, data.viewports, sizeof(game.viewports));
-  memcpy(game.scissors, data.scissors, sizeof(game.scissors));
   auto* list = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());
   // The view's scene is built at its first light draw that asks (a compute pass and the TLAS): the game's compute
   // state, when it set one in this list, goes back after it (none before the light draws in Kalm's lighting list).
@@ -200,7 +206,7 @@ bool PrepareLightPass(command_list* cmd_list, CommandListData& data, ff7rt::scre
   // Sample pre-lamp SceneColor (base-pass emissive only) once per view right before the first light draw (AtAoReader).
   // Unbind RTVs before transitioning SceneColor out of RENDER_TARGET for CopyTextureRegion, then rebind them after so
   // callers that skip screen_pass::Record (e.g. PathTraced AtAoReader) never draw into a decompressed/unbound RTV.
-  if (in.kind == ff7rt::screen::Kind::kAo && scene.sample_cell != ff7rt::survey::kNoSampleCell &&
+  if (in.kind == ff7rt::screen::Kind::kAo && NeedsProbes() && scene.sample_cell != ff7rt::survey::kNoSampleCell &&
       g_emissive_reflections.load(std::memory_order_relaxed) && data.view_pre_exposure > 0.0f && data.rtv_count > 0) {
     if (ID3D12Resource* scene_color = PlainTarget(dev, data.rtvs[0])) {
       static std::atomic<uint32_t> emissive_samplings{0};
@@ -244,22 +250,22 @@ bool PassAtLightDraw(command_list* cmd_list, CommandListData& data, ff7rt::scree
 
 // The sun's light draw, for our ambient light (stage 5 step 2a): its DeferredLightUniforms' Color (+32, lux) and
 // Direction (+48, toward the sun), read on the CPU from the game's upload buffer, whether our sun pass runs or not.
-void NoteSunLight(command_list* cmd_list, CommandListData& data) {
+bool NoteSunLight(command_list* cmd_list, CommandListData& data) {
   const ff7r::Binding& light = data.current.lighting.light;
   const auto* layouts = ff7r::Layouts::Of(cmd_list->get_device());
   uint32_t param = 0;
   if (layouts == nullptr || light.reg == 0xFF ||
       !layouts->LocateRootConstantBuffer(data.graphics.layout, shader_stage::pixel, light.reg, light.space, &param) ||
       param >= data.graphics.buffers.size() || data.graphics.buffers[param].type != descriptor_type::constant_buffer)
-    return;
+    return false;
   float uniforms[28];  // full 112-byte DeferredLightUniforms (stage 7: GameSunRadiance + SourceRadius)
-  if (!ReadUploaded(data, data.graphics.buffers[param].range, sizeof(uniforms), uniforms)) return;
+  if (!ReadUploaded(data, data.graphics.buffers[param].range, sizeof(uniforms), uniforms)) return false;
   SunLight sun;
   memcpy(sun.rows, uniforms, sizeof(sun.rows));
   memcpy(sun.color, uniforms + 8, 12);
   const float* d = uniforms + 12;
   const float length = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
-  if (!(length > 0)) return;
+  if (!(length > 0) || !std::isfinite(length)) return false;
   for (int i = 0; i < 3; ++i) sun.to_sun[i] = d[i] / length;
   sun.last_present = g_presents.load(std::memory_order_relaxed);
   sun.seen = true;
@@ -267,6 +273,35 @@ void NoteSunLight(command_list* cmd_list, CommandListData& data) {
   data.sun_noted_in_list = true;
   std::lock_guard lock(g_sun_light_mutex);
   g_sun_light = sun;
+  return true;
+}
+
+// The light's angular image can change with its draw. Read through its own
+// pixel SRV while bound. Only our stamped copy may outlive this command list.
+bool CaptureLampPattern(command_list* cmd_list, CommandListData& data, const ff7rt::lamps::GameUniforms& uniforms,
+                        ff7rt::lamps::Lamp* lamp) {
+  if (!g_manager_ready || !g_screen_ready || !data.usable || data.in_render_pass || data.viewport_count == 0 ||
+      data.scissor_count == 0 || !data.current_pipeline || data.topology == D3D_PRIMITIVE_TOPOLOGY_UNDEFINED)
+    return false;
+  for (float x : uniforms.tangent)
+    if (!std::isfinite(x)) return false;
+  device* dev = cmd_list->get_device();
+  const auto* layouts = ff7r::Layouts::Of(dev);
+  std::string why;
+  D3D12_GPU_DESCRIPTOR_HANDLE source = {};
+  if (!layouts || !CanRestore(*layouts, data.graphics, &why, "graphics") ||
+      !BoundEntry(dev, *layouts, data.graphics, shader_stage::pixel, data.current.lamp_pattern, false, &source))
+    return false;
+  ff7rt::screen::GameState game;
+  SaveLightGraphics(data, &game);
+  auto* list = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());
+  std::lock_guard lock(g_screen_mutex);
+  const uint32_t key = g_lamp_patterns.Take(*lamp, g_presents.load(std::memory_order_relaxed));
+  const auto target = g_manager.WriteLampPattern(list, &data.work, key);
+  if (target == 0) return false;
+  g_screen_pass.RecordLampPattern(list, game, source, target, uniforms.direction, uniforms.tangent, key);
+  lamp->key = key;
+  return true;
 }
 
 // A local light's draw (stage 5's lamps, docs/plan.md "Lamps"): its DeferredLightUniforms read on the CPU from the
@@ -293,7 +328,15 @@ bool NoteLamp(command_list* cmd_list, CommandListData& data, ff7rt::lamps::GameU
     return false;
   }
   if (!ff7rt::lamps::FromUniforms(uniforms, &lamp)) return false;
-  if (data.drawn_lamps.size() < 1024) data.drawn_lamps.push_back(lamp);
+  if (data.drawn_lamps.size() >= ff7rt::lamps::kMaxGiven) return false;
+  if (data.current.lamp_pattern.reg != 0xFF && NeedsProbes() && g_probes_lamps) {
+    if (!CaptureLampPattern(cmd_list, data, uniforms, &lamp)) {
+      ++g_patterns_failed;
+      return false;  // Keep the game's light instead of sampling an unshaped lamp.
+    }
+    ++g_patterns_saved;
+  }
+  data.drawn_lamps.push_back(lamp);
   if (out_uniforms != nullptr) *out_uniforms = uniforms;
   if (out_lamp != nullptr) *out_lamp = lamp;
   return true;
@@ -320,6 +363,7 @@ void AtSunDraw(command_list* cmd_list, CommandListData& data) {
   // The RR form: each pixel's ray at a random point of the sun's disc a frame (sun_shadow.hlsl).
   in.sun_disc = RrForm(kRrSun);
   in.sun_frame = data.view_frame;
+  in.shadow_pair = Profile().UsesQuality(lighting::kShadows);
   std::string why;
   if (PassAtLightDraw(cmd_list, data, in, ff7rt::capture::Manager::kSunPass, Marker::kSunPass, &why)) {
     ++g_sun_passes;
@@ -421,9 +465,10 @@ bool AtLocalLight(command_list* cmd_list, CommandListData& data, bool have_lamp,
     in.own_scissor = true;
     in.scissor = scissor;
     std::string why;
-    if (PassAtLightDraw(cmd_list, data, in, ff7rt::capture::Manager::kLocalPass, Marker::kLocalPass, &why))
+    if (PassAtLightDraw(cmd_list, data, in, ff7rt::capture::Manager::kLocalPass, Marker::kLocalPass, &why)) {
       ++g_local_passes;
-    else SkipLocal(why);
+      g_local_ran_at = g_presents.load(std::memory_order_relaxed);
+    } else SkipLocal(why);
     return false;
   }
 
@@ -482,6 +527,7 @@ bool AtLocalLight(command_list* cmd_list, CommandListData& data, bool have_lamp,
     return false;
   }
   ++g_local_unshadowed_passes;
+  g_local_ran_at = g_presents.load(std::memory_order_relaxed);
   return true;
 }
 
@@ -657,7 +703,7 @@ void UpdateLamps(CommandListData& data, const buffer_range& view, D3D12_GPU_VIRT
       char line[320];
       snprintf(line, sizeof(line),
                "A lamp (%zu): %s at %.0f %.0f %.0f cm (world), %.0f m from the camera, radius %.0f cm, colour %.0f "
-               "%.0f %.0f, source %.0f cm%s.",
+               "%.0f %.0f, source %.0f cm%s.%s",
                g_lamps_logged.size(), l.spot_cos > -2 ? "a spot" : "a point light", l.position[0], l.position[1],
                l.position[2], std::sqrt(d) / 100, 1 / l.inv_radius, l.color[0], l.color[1], l.color[2], l.source_radius,
                l.spot_cos > -2
@@ -665,7 +711,8 @@ void UpdateLamps(CommandListData& data, const buffer_range& view, D3D12_GPU_VIRT
                       std::to_string(static_cast<int>(std::acos(std::clamp(l.spot_cos, -1.0f, 1.0f)) * 57.29578f)) +
                       " degrees")
                          .c_str()
-                   : "");
+                   : "",
+               l.extra > 0 ? " Broad unshadowed spot." : "");
       lines.push_back(line);
     }
     // Stage 7 item 6: the glowing props of the find glow::kReadFrames frames ago (in the view it was made in), kept.
@@ -767,17 +814,10 @@ void UpdateLamps(CommandListData& data, const buffer_range& view, D3D12_GPU_VIRT
 void AtAoReader(command_list* cmd_list, CommandListData& data, bool dispatch) {
   data.ao_pending = false;
   ++g_ao_first_readers;
-  if (!AoOn() || !g_screen_ready || !g_manager_ready || !data.usable) return;
-  if (PathTracedActive() && g_direct_ready.load(std::memory_order_relaxed)) {
-    // PathTraced traces exact direct shadows and ignores the AO texture in Composite (kOurs).
-    // Do NOT mutate command-list state (scene build / JudgeFit / CopyTextureRegion on SceneColor / RestoreGame)
-    // right before the first AO reader draw (typically sun_light): AtSampleGi builds the scene and runs JudgeFit
-    // cleanly in compute, and AtCompositeDirect samples pre-lamp OutTextureColor UAV (+ section albedo) right
-    // before DirectLightPT, leaving the game's lighting draws completely untouched when Fit != 0 (e.g. Pause Menu).
-    // Still stamp g_ao_ran_at so the game's SSAO chain stays skipped under ReplaceWhereFits where Fit == 0.
-    g_ao_ran_at = g_presents.load(std::memory_order_relaxed);
-    return;
-  }
+  const bool ao = AoOn();
+  // Capture emission before the first light even for reflections alone. PT samples the unlit
+  // colour later, at its direct-light pass. Never replace the game's AO just to get at materials.
+  if (!g_screen_ready || !g_manager_ready || !data.usable || Profile().Path() || (!ao && !NeedsProbes())) return;
   const Timer timer(kCbLight, kLightAo);
   if (dispatch) return SkipAo("its first reader is a dispatch");
   if (!data.current.ao_layout) return SkipAo("its first reader's bindings are not the known ones");
@@ -798,6 +838,18 @@ void AtAoReader(command_list* cmd_list, CommandListData& data, bool dispatch) {
   in.own_rect = true;
   in.viewport = data.ao_viewport;
   std::string why;
+  if (!ao) {
+    ff7rt::screen::GameState game;
+    if (PrepareLightPass(cmd_list, data, in, ff7rt::capture::Manager::kAoPass, &game, &why)) {
+      auto* list = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());
+      g_manager.AtPassDone(list, &data.work);
+      ff7rt::screen::RestoreGame(list, game, false, false);
+      Mark(list, Marker::kBackToGame);
+    } else {
+      SkipAo(why);
+    }
+    return;
+  }
   if (PassAtLightDraw(cmd_list, data, in, ff7rt::capture::Manager::kAoPass, Marker::kAoPass, &why)) {
     ++g_ao_passes;
     g_ao_ran_at = g_presents.load(std::memory_order_relaxed);
@@ -814,7 +866,10 @@ bool AtLightingDraw(command_list* cmd_list, CommandListData& data, const ff7rt::
                     bool* suppress_draw) {
   bool scratch = false;
   bool& suppress = suppress_draw != nullptr ? *suppress_draw : scratch;
-  const bool pt_skip = PathTracedActive() && g_direct_ready.load(std::memory_order_relaxed);
+  const bool pt_skip = PathTracedActive() && g_direct_ready.load(std::memory_order_relaxed) &&
+                       !(g_bake_test.load(std::memory_order_relaxed) & 128u) && data.viewport_count &&
+                       g_direct_view.load().Covers(g_presents.load(std::memory_order_relaxed), data.viewports[0].Width,
+                                                   data.viewports[0].Height);
   if (data.current.sun_projection) {
     NoteAttenuation(cmd_list, data);
     // Where ours replace it, the texture starts the frame at 1 (docs/recon.md) until ours write it.
@@ -878,7 +933,8 @@ bool AtLightingDraw(command_list* cmd_list, CommandListData& data, const ff7rt::
   if (data.current.local_light) have_lamp = NoteLamp(cmd_list, data, &lamp_uniforms, &lamp);
   if (data.current.ao_reader && data.ao_pending) AtAoReader(cmd_list, data, false);
   if (data.current.local_light) {
-    if (pt_skip && ReplaceWhereFits(cmd_list, data, draw, -1.0f)) {
+    // An unreadable light is absent from our sampling list. Keep the game draw.
+    if (pt_skip && have_lamp && ReplaceWhereFits(cmd_list, data, draw, -1.0f)) {
       data.direct_skipped_lights = true;
       data.local_attenuation_pending = false;
       ++g_skipped_local_lights;
@@ -890,9 +946,13 @@ bool AtLightingDraw(command_list* cmd_list, CommandListData& data, const ff7rt::
       *suppress_draw = true;
     return true;
   }
-  if (data.current.sun_light && (g_gi_enabled || pt_skip)) NoteSunLight(cmd_list, data);
   if (data.current.sun_light) {
-    if (pt_skip && ReplaceWhereFits(cmd_list, data, draw, -1.0f)) {
+    const bool have_sun = NeedsProbes() && NoteSunLight(cmd_list, data);
+    if (pt_skip && have_sun && ReplaceWhereFits(cmd_list, data, draw, -1.0f)) {
+      // A recent sun from another list may light probes, but may never
+      // replace a direct draw we did not actually suppress.
+      data.direct_has_sun = true;
+      memcpy(data.direct_sun_rows, data.list_sun.rows, sizeof(data.direct_sun_rows));
       data.sun_drawn_in_list = true;
       data.local_attenuation_pending = false;
       data.direct_skipped_lights = true;

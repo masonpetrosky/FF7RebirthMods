@@ -8,12 +8,14 @@
 
 #include "compute.hpp"
 #include "kAoPS.h"
+#include "kLampPatternPS.h"
 #include "kLocalCompositePS.h"
 #include "kLocalShadowPS.h"
 #include "kSectionEmissive.h"
 #include "kSectionEmissiveUav.h"
 #include "kSunPS.h"
 #include "kSunVS.h"
+#include "lamp_pattern.h"
 
 namespace ff7rt::screen {
 
@@ -101,14 +103,14 @@ void PackConstants(const Inputs& in, uint32_t constants[kConstants]) {
   if (in.kind == Kind::kSun) {
     const float biases[4] = {in.normal_bias, in.normal_scale, in.light_bias, in.hair_bias};
     memcpy(constants, biases, sizeof(biases));
-    constants[8] = in.sun_disc ? 1u : 0u;
+    constants[8] = in.sun_disc ? (in.shadow_pair ? 5u : 1u) : 0u;
     constants[9] = in.sun_frame;
     constants[10] = in.sample_cell;
     constants[11] = in.section_slots;
   } else if (in.kind == Kind::kLocal || in.kind == Kind::kLocalComposite) {
     const float biases[4] = {in.normal_bias, in.normal_scale, in.light_bias, in.hair_bias};
     memcpy(constants, biases, sizeof(biases));
-    constants[8] = in.local_soft ? 1u : 0u;
+    constants[8] = in.local_soft ? (in.shadow_pair ? 5u : 1u) : 0u;
     constants[9] = in.local_frame;
     memcpy(constants + 10, &in.local_clearance, 4);
   } else {
@@ -171,6 +173,27 @@ bool Pass::Initialize(ID3D12Device* device, std::string* error) {
                                          D3D12_ROOT_SIGNATURE_FLAG_DENY_DOMAIN_SHADER_ROOT_ACCESS |
                                          D3D12_ROOT_SIGNATURE_FLAG_DENY_GEOMETRY_SHADER_ROOT_ACCESS);
   if (root_ == nullptr) return false;
+  pattern_root_ = compute::MakeRootSignature(
+      device,
+      {compute::RootTable(&ranges[0], pixel),
+       compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 0, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE, pixel),
+       compute::RootConstants(0, 0, 7, pixel)},
+      "lamp pattern", error);
+  if (pattern_root_ == nullptr) return false;
+  D3D12_GRAPHICS_PIPELINE_STATE_DESC pattern = {};
+  pattern.pRootSignature = pattern_root_;
+  pattern.VS = {kSunVS, sizeof(kSunVS)};
+  pattern.PS = {kLampPatternPS, sizeof(kLampPatternPS)};
+  pattern.SampleMask = 0xFFFFFFFFu;
+  pattern.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+  pattern.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+  pattern.RasterizerState.DepthClipEnable = TRUE;
+  pattern.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+  pattern.SampleDesc.Count = 1;
+  if (FAILED(device->CreateGraphicsPipelineState(&pattern, IID_PPV_ARGS(&pattern_pso_)))) {
+    *error = "no lamp pattern pipeline";
+    return false;
+  }
   const D3D12_DESCRIPTOR_HEAP_DESC heap = {D3D12_DESCRIPTOR_HEAP_TYPE_RTV, kTargets, D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
                                            0};
   if (FAILED(device->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&targets_)))) {
@@ -247,6 +270,8 @@ bool Pass::Initialize(ID3D12Device* device, std::string* error) {
 void Pass::Shutdown() {
   for (Pipeline& p : pipelines_) compute::Release(p.pso);
   pipelines_.clear();
+  compute::Release(pattern_pso_);
+  compute::Release(pattern_root_);
   compute::Release(emissive_pso_);
   compute::Release(emissive_root_);
   compute::Release(emissive_uav_pso_);
@@ -445,6 +470,26 @@ bool Pass::RecordEmissiveUav(ID3D12GraphicsCommandList* list, const EmissiveUavI
   list->Dispatch((gw + 7u) / 8u, (gh + 7u) / 8u, 1u);
   compute::UavBarrier(list);
   return true;
+}
+
+void Pass::RecordLampPattern(ID3D12GraphicsCommandList* list, const GameState& game, D3D12_GPU_DESCRIPTOR_HANDLE source,
+                             D3D12_GPU_VIRTUAL_ADDRESS target, const float axis[3], const float tangent[3],
+                             uint32_t key) {
+  const D3D12_VIEWPORT viewport = {0, 0, FF7RT_PATTERN_EDGE, FF7RT_PATTERN_EDGE, 0, 1};
+  const D3D12_RECT rect = {0, 0, FF7RT_PATTERN_EDGE, FF7RT_PATTERN_EDGE};
+  list->OMSetRenderTargets(0, nullptr, FALSE, nullptr);
+  list->RSSetViewports(1, &viewport);
+  list->RSSetScissorRects(1, &rect);
+  list->SetPipelineState(pattern_pso_);
+  list->SetGraphicsRootSignature(pattern_root_);
+  list->SetGraphicsRootDescriptorTable(0, source);
+  list->SetGraphicsRootUnorderedAccessView(1, target);
+  list->SetGraphicsRoot32BitConstants(2, 3, axis, 0);
+  list->SetGraphicsRoot32BitConstant(2, key, 3);
+  list->SetGraphicsRoot32BitConstants(2, 3, tangent, 4);
+  list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+  list->DrawInstanced(3, 1, 0, 0);
+  RestoreGame(list, game, true, true);
 }
 
 ID3D12PipelineState* Pass::PipelineFor(Kind kind, DXGI_FORMAT format, std::string* why) {

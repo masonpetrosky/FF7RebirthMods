@@ -37,10 +37,10 @@
 // SPDX-License-Identifier: MIT
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
-#include <cctype>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -129,16 +129,18 @@ std::vector<uint8_t> LocalExpected(const std::vector<uint8_t>& attenuation, cons
 int main(int argc, char** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
   if (argc < 9) {
-    std::printf("usage: local_shadow_test <survey reference> <depth folder> <View cbuffer> <draws reference> "
-                "<G-buffer A raw> <G-buffer B raw> <light attenuation raw> <DeferredLightUniforms cbuffer> "
-                "[--more-chains <c1,c2,...>] [--gbv] [--timing] [--image <file>] [--clearance <cm>] "
-                "[--more-lights <u1,u2,...>] [--lamp <uniforms>,<attenuation>]... [--compare-only] "
-                "[--lights <folder>] [--ref-samples <n>] [--lamp-images <prefix>] "
-                "[--tier2 <min radius>,<max distance>,<max count>,<max screens>]\n");
+    std::printf(
+        "usage: local_shadow_test <survey reference> <depth folder> <View cbuffer> <draws reference> "
+        "<G-buffer A raw> <G-buffer B raw> <light attenuation raw> <DeferredLightUniforms cbuffer> "
+        "[--more-chains <c1,c2,...>] [--gbv] [--timing] [--image <file>] [--clearance <cm>] [--offset-scale <factor>] "
+        "[--more-lights <u1,u2,...>] [--lamp <uniforms>,<attenuation>]... [--compare-only] "
+        "[--lights <folder>] [--ref-samples <n>] [--lamp-images <prefix>] "
+        "[--tier2 <min radius>,<max distance>,<max count>,<max screens>]\n");
     return 2;
   }
   bool gbv = false, timing = false;
   std::string image, detail;
+  float offset_scale = 1.0f;
   float clearance = 0.0f;
   std::vector<std::string> more_chains, more_lights;
   std::vector<std::vector<std::string>> more_lamps;  // --lamp: uniforms, attenuation
@@ -160,6 +162,7 @@ int main(int argc, char** argv) {
     else if (arg == "--more-chains" && i + 1 < argc) more_chains = SplitComma(argv[++i]);
     else if (arg == "--more-lights" && i + 1 < argc) more_lights = SplitComma(argv[++i]);
     else if (arg == "--lamp" && i + 1 < argc) more_lamps.push_back(SplitComma(argv[++i]));
+    else if (arg == "--offset-scale" && i + 1 < argc) offset_scale = std::stof(argv[++i]);
     else if (arg == "--compare-only") compare_only = true;
     else if (arg == "--lights" && i + 1 < argc) lights_dir = argv[++i];
     else if (arg == "--lamp-images" && i + 1 < argc) lamp_images = argv[++i];
@@ -171,8 +174,7 @@ int main(int argc, char** argv) {
         tier2_max_count = static_cast<uint32_t>(std::stoul(v[2]));
         tier2_max_screens = std::stof(v[3]);
       }
-    }
-    else if (arg == "--ref-samples" && i + 1 < argc)
+    } else if (arg == "--ref-samples" && i + 1 < argc)
       ref_samples = static_cast<uint32_t>(std::clamp(std::atoi(argv[++i]), 1, 1024));
   }
 
@@ -196,7 +198,8 @@ int main(int argc, char** argv) {
   uint32_t stand_in = 0;
   const std::vector<uint8_t> gbuffer_a_raw = ff7rt::test::ReadFile(argv[5]);
   const std::vector<uint8_t> gbuffer_b_raw = ff7rt::test::ReadFile(argv[6]);
-  ID3D12Resource* gbuffer_a = ff7rt::test::PixelTexture(gpu, gbuffer_a_raw, width, height, DXGI_FORMAT_R10G10B10A2_UNORM);
+  ID3D12Resource* gbuffer_a =
+      ff7rt::test::PixelTexture(gpu, gbuffer_a_raw, width, height, DXGI_FORMAT_R10G10B10A2_UNORM);
   ID3D12Resource* gbuffer_b = ff7rt::test::PixelTexture(gpu, gbuffer_b_raw, width, height, DXGI_FORMAT_B8G8R8A8_UNORM);
   const std::vector<uint8_t> attenuation = ff7rt::test::ReadFile(argv[7]);
   const std::vector<uint8_t> light_bytes = ff7rt::test::ReadFile(argv[8]);
@@ -222,21 +225,22 @@ int main(int argc, char** argv) {
   const D3D12_DESCRIPTOR_RANGE1 ranges[1] = {{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 3, 0, 0, data_static, 0}};
   const auto none = D3D12_ROOT_DESCRIPTOR_FLAG_NONE;
   std::vector<D3D12_ROOT_PARAMETER1> params = {ff7rt::compute::RootTable(ranges)};
-  for (UINT i = 1; i <= 4; ++i) params.push_back(ff7rt::compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, i + 2, 0, none));
+  for (UINT i = 1; i <= 4; ++i)
+    params.push_back(ff7rt::compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, i + 2, 0, none));
   params.push_back(ff7rt::compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 0, 0, none));
   params.push_back(ff7rt::compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 1, 0, none));
   params.push_back(ff7rt::compute::RootConstants(0, 99, ff7rt::screen::kConstants));
   params.push_back(ff7rt::compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 2, 0, none));
   params.push_back(ff7rt::compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 1, 0, none));  // DETAIL's u1
   ID3D12RootSignature* root = ff7rt::compute::MakeRootSignature(gpu.device, params, "local visibility", &error);
-  ID3D12PipelineState* pso =
-      root != nullptr ? ff7rt::compute::MakePipeline(gpu.device, root, kLocalVisibility, sizeof(kLocalVisibility),
-                                                     "local visibility", &error)
-                      : nullptr;
-  ID3D12PipelineState* ref_pso =
-      pso != nullptr ? ff7rt::compute::MakePipeline(gpu.device, root, kLocalReference, sizeof(kLocalReference),
-                                                    "local reference", &error)
-                     : nullptr;
+  ID3D12PipelineState* pso = root != nullptr
+                                 ? ff7rt::compute::MakePipeline(gpu.device, root, kLocalVisibility,
+                                                                sizeof(kLocalVisibility), "local visibility", &error)
+                                 : nullptr;
+  ID3D12PipelineState* ref_pso = pso != nullptr
+                                     ? ff7rt::compute::MakePipeline(gpu.device, root, kLocalReference,
+                                                                    sizeof(kLocalReference), "local reference", &error)
+                                     : nullptr;
   ID3D12PipelineState* detail_pso =
       pso != nullptr && !detail.empty()
           ? ff7rt::compute::MakePipeline(gpu.device, root, kLocalVisibilityDetail, sizeof(kLocalVisibilityDetail),
@@ -265,9 +269,10 @@ int main(int argc, char** argv) {
 
   ff7rt::screen::Inputs local_constants;
   local_constants.kind = ff7rt::screen::Kind::kLocal;
-  local_constants.normal_bias = 2.0f;
-  local_constants.normal_scale = 0.002f;
-  local_constants.light_bias = 1.0f;
+  if (!(offset_scale >= 0.0f && offset_scale <= 8.0f)) return 2;
+  local_constants.normal_bias *= offset_scale;
+  local_constants.normal_scale *= offset_scale;
+  local_constants.light_bias *= offset_scale;
   local_constants.hair_bias = 8.0f;
   local_constants.local_clearance = clearance;
 
@@ -352,9 +357,18 @@ int main(int argc, char** argv) {
     for (size_t i = 0; i < vis.size(); ++i) {
       const uint8_t game_z = att[i * 4 + 0];  // B (.z) of B8G8R8A8
       const uint32_t v = vis[i];
-      if (v == 2) { ++a.away; continue; }
-      if (v == 3) { ++a.sky; continue; }
-      if (v == 4) { ++a.outside; continue; }
+      if (v == 2) {
+        ++a.away;
+        continue;
+      }
+      if (v == 3) {
+        ++a.sky;
+        continue;
+      }
+      if (v == 4) {
+        ++a.outside;
+        continue;
+      }
       ++a.facing;
       const bool lit = game_z >= 128;
       a.ours_shadowed += v == 0;
@@ -369,16 +383,16 @@ int main(int argc, char** argv) {
     }
     const double false_rate = a.ours_shadowed ? double(a.false_shadow) / a.ours_shadowed : 0.0;
     const double clean_rate = a.clean ? double(a.clean_shadowed) / a.clean : 0.0;
-    std::printf("local shadow %s (clearance %.1f cm): facing %llu (away %llu, outside %llu, sky %llu); we shadow %llu, "
-                "%llu in the game's shadow too (%.2f%% lit in the game, %llu in its penumbra); game shadows we lack "
-                "%llu\n  fully lit in the game away from shadows (%d px): %llu, shadowed by us %llu (%.3f%%)\n",
-                name.c_str(), clearance, static_cast<unsigned long long>(a.facing),
-                static_cast<unsigned long long>(a.away), static_cast<unsigned long long>(a.outside),
-                static_cast<unsigned long long>(a.sky), static_cast<unsigned long long>(a.ours_shadowed),
-                static_cast<unsigned long long>(a.both_shadowed), 100.0 * false_rate,
-                static_cast<unsigned long long>(a.false_in_penumbra), static_cast<unsigned long long>(a.missed), kNear,
-                static_cast<unsigned long long>(a.clean), static_cast<unsigned long long>(a.clean_shadowed),
-                100.0 * clean_rate);
+    std::printf(
+        "local shadow %s (clearance %.1f cm): facing %llu (away %llu, outside %llu, sky %llu); we shadow %llu, "
+        "%llu in the game's shadow too (%.2f%% lit in the game, %llu in its penumbra); game shadows we lack "
+        "%llu\n  fully lit in the game away from shadows (%d px): %llu, shadowed by us %llu (%.3f%%)\n",
+        name.c_str(), clearance, static_cast<unsigned long long>(a.facing), static_cast<unsigned long long>(a.away),
+        static_cast<unsigned long long>(a.outside), static_cast<unsigned long long>(a.sky),
+        static_cast<unsigned long long>(a.ours_shadowed), static_cast<unsigned long long>(a.both_shadowed),
+        100.0 * false_rate, static_cast<unsigned long long>(a.false_in_penumbra),
+        static_cast<unsigned long long>(a.missed), kNear, static_cast<unsigned long long>(a.clean),
+        static_cast<unsigned long long>(a.clean_shadowed), 100.0 * clean_rate);
     return a;
   };
   // A lamp's rates are judged where it has the pixels to judge them by (a few of the frame's shadowed lamps light only
@@ -387,8 +401,9 @@ int main(int argc, char** argv) {
   constexpr uint64_t kJudgeClean = 10000, kJudgeShadowed = 5000, kJudgeFew = 500;
   const auto judge = [&](const std::string& name, const Agreement& a) {
     if (a.clean >= kJudgeClean)
-      check(a.clean_shadowed <= a.clean * 0.005, name + ": acne or fixture self-shadowing where the game is cleanly lit: " +
-                                                     std::to_string(a.clean_shadowed) + " of " + std::to_string(a.clean));
+      check(a.clean_shadowed <= a.clean * 0.005,
+            name + ": acne or fixture self-shadowing where the game is cleanly lit: " +
+                std::to_string(a.clean_shadowed) + " of " + std::to_string(a.clean));
     if (a.ours_shadowed >= kJudgeFew)
       check(a.false_shadow <= a.ours_shadowed * (a.ours_shadowed >= kJudgeShadowed ? 0.06 : 0.10),
             name + ": too many of our shadowed pixels are lit in the game: " + std::to_string(a.false_shadow) + " of " +
@@ -396,9 +411,9 @@ int main(int argc, char** argv) {
   };
   const auto stem = [](const std::string& path) {
     const size_t slash = path.find_last_of("/\\"), dot = path.find_last_of('.');
-    return path.substr(slash == std::string::npos ? 0 : slash + 1,
-                       dot == std::string::npos || (slash != std::string::npos && dot < slash) ? std::string::npos
-                                                                                               : dot - slash - 1);
+    return path.substr(
+        slash == std::string::npos ? 0 : slash + 1,
+        dot == std::string::npos || (slash != std::string::npos && dot < slash) ? std::string::npos : dot - slash - 1);
   };
   const std::vector<uint32_t> ours = trace(light_cb);
   const Agreement main_agreement = compare(stem(argv[8]), attenuation, ours);
@@ -464,12 +479,12 @@ int main(int argc, char** argv) {
     all.clean_shadowed += a.clean_shadowed;
   }
   if (!more_lamps.empty()) {
-    std::printf("local shadow, all %zu lamps: we shadow %llu, %.2f%% lit in the game; cleanly lit %llu, shadowed by us "
-                "%.3f%%\n",
-                more_lamps.size() + 1, static_cast<unsigned long long>(all.ours_shadowed),
-                all.ours_shadowed ? 100.0 * all.false_shadow / all.ours_shadowed : 0.0,
-                static_cast<unsigned long long>(all.clean),
-                all.clean ? 100.0 * all.clean_shadowed / all.clean : 0.0);
+    std::printf(
+        "local shadow, all %zu lamps: we shadow %llu, %.2f%% lit in the game; cleanly lit %llu, shadowed by us "
+        "%.3f%%\n",
+        more_lamps.size() + 1, static_cast<unsigned long long>(all.ours_shadowed),
+        all.ours_shadowed ? 100.0 * all.false_shadow / all.ours_shadowed : 0.0,
+        static_cast<unsigned long long>(all.clean), all.clean ? 100.0 * all.clean_shadowed / all.clean : 0.0);
     judge("all lamps", all);
   }
 
@@ -514,7 +529,8 @@ int main(int argc, char** argv) {
     std::stable_sort(by_edge.begin(), by_edge.end(), [&](size_t a, size_t b) { return drawn[a].edge < drawn[b].edge; });
     float budget_spent = 0.0f;
     for (size_t i : by_edge) {
-      if (nearest.size() >= tier2_max_count || budget_spent + drawn[i].Screens(width, height) > tier2_max_screens) break;
+      if (nearest.size() >= tier2_max_count || budget_spent + drawn[i].Screens(width, height) > tier2_max_screens)
+        break;
       budget_spent += drawn[i].Screens(width, height);
       nearest.push_back(i);
     }
@@ -549,14 +565,15 @@ int main(int argc, char** argv) {
       inside_picked += std::count(picked.begin(), picked.end(), i) != 0;
       inside_38 += std::count(picked38.begin(), picked38.end(), i) != 0;
     }
-    std::printf("Tier 2's lamps: %zu unshadowed lamps drawn, %zu qualify (radius >= %.0f cm, on screen, within %.0f "
-                "cm), the nearest at most %u and %.2f screens: %zu (%.2f screens); %llu hold the camera (in build "
-                "38's pick %llu, in the nearest %llu)\n  build 38's (the first 16 drawn within 25 m; eid, edge cm): "
-                "%s\n  the nearest: %s\n",
-                drawn.size(), qualifying.size(), tier2_min_radius, tier2_max_dist, tier2_max_count, tier2_max_screens,
-                nearest.size(), budget_spent, static_cast<unsigned long long>(inside),
-                static_cast<unsigned long long>(inside_38), static_cast<unsigned long long>(inside_picked),
-                names(picked38).c_str(), names(picked).c_str());
+    std::printf(
+        "Tier 2's lamps: %zu unshadowed lamps drawn, %zu qualify (radius >= %.0f cm, on screen, within %.0f "
+        "cm), the nearest at most %u and %.2f screens: %zu (%.2f screens); %llu hold the camera (in build "
+        "38's pick %llu, in the nearest %llu)\n  build 38's (the first 16 drawn within 25 m; eid, edge cm): "
+        "%s\n  the nearest: %s\n",
+        drawn.size(), qualifying.size(), tier2_min_radius, tier2_max_dist, tier2_max_count, tier2_max_screens,
+        nearest.size(), budget_spent, static_cast<unsigned long long>(inside),
+        static_cast<unsigned long long>(inside_38), static_cast<unsigned long long>(inside_picked),
+        names(picked38).c_str(), names(picked).c_str());
     check(std::set<size_t>(picked.begin(), picked.end()) == std::set<size_t>(nearest.begin(), nearest.end()),
           "Tier 2's pick is not the nearest lamps");
     check(picks[2] == picks[1], "Tier 2's pick changed with the same lamps");
@@ -577,8 +594,8 @@ int main(int argc, char** argv) {
       if (!qualifying.empty()) ff7rt::lamps::CullSphere(drawn[far_lamp].lamp, far_centre, &far_radius);
       const float start[3] = {origin[0] - pre[0], origin[1] - pre[1], origin[2] - pre[2]};
       float forward[3] = {far_centre[0] - start[0], far_centre[1] - start[1], far_centre[2] - start[2]};
-      const float fl = std::max(1.0f, std::sqrt(forward[0] * forward[0] + forward[1] * forward[1] +
-                                                forward[2] * forward[2]));
+      const float fl =
+          std::max(1.0f, std::sqrt(forward[0] * forward[0] + forward[1] * forward[1] + forward[2] * forward[2]));
       const int walk_frames = static_cast<int>(fl / 2.0f);
       for (float& f : forward) f /= fl;
       ff7rt::lamps::NearestPick walk;
@@ -611,10 +628,11 @@ int main(int argc, char** argv) {
           state[i] = now[i];
         }
       }
-      std::printf("Tier 2's lamps over a %.0f m walk to the farthest (2 cm a frame, the nearest %u of %zu): %llu "
-                  "lamps came or went, %llu of them back the next frame\n",
-                  fl / 100.0f, walk_count, qualifying.size(), static_cast<unsigned long long>(changes),
-                  static_cast<unsigned long long>(flickers));
+      std::printf(
+          "Tier 2's lamps over a %.0f m walk to the farthest (2 cm a frame, the nearest %u of %zu): %llu "
+          "lamps came or went, %llu of them back the next frame\n",
+          fl / 100.0f, walk_count, qualifying.size(), static_cast<unsigned long long>(changes),
+          static_cast<unsigned long long>(flickers));
       check(changes > 0, "the walk moved no lamp across Tier 2's bound (nothing tested)");
       check(flickers == 0, "a lamp came and went from Tier 2's pick on consecutive frames");
     }
@@ -713,14 +731,15 @@ int main(int argc, char** argv) {
                     std::count(picked.begin(), picked.end(), li) ? " (picked)" : "");
       top += item;
     }
-    std::printf("Tier 2 against the reference (%u rays a lamp, every lamp; Tier 2 %u rays each), %zu lit tiles of %u "
-                "px, the distance from the reference over the unshadowed light: the game median %.3f, worst 10%% %.3f; "
-                "build 39 %.3f, %.3f; build 38 %.3f, %.3f; build 39 further than the game by over 0.05 on %llu tiles "
-                "(the most %.3f), darker than the reference by over 0.05 on %llu\n  the light the shadows take, by "
-                "lamp: %s\n",
-                ref_samples, kTier2Frames, d_game.size(), kTile, at(d_game, 0.5), at(d_game, 0.9), at(d39, 0.5),
-                at(d39, 0.9), at(d38, 0.5), at(d38, 0.9), static_cast<unsigned long long>(further), worst_further,
-                static_cast<unsigned long long>(darker), top.c_str());
+    std::printf(
+        "Tier 2 against the reference (%u rays a lamp, every lamp; Tier 2 %u rays each), %zu lit tiles of %u "
+        "px, the distance from the reference over the unshadowed light: the game median %.3f, worst 10%% %.3f; "
+        "build 39 %.3f, %.3f; build 38 %.3f, %.3f; build 39 further than the game by over 0.05 on %llu tiles "
+        "(the most %.3f), darker than the reference by over 0.05 on %llu\n  the light the shadows take, by "
+        "lamp: %s\n",
+        ref_samples, kTier2Frames, d_game.size(), kTile, at(d_game, 0.5), at(d_game, 0.9), at(d39, 0.5), at(d39, 0.9),
+        at(d38, 0.5), at(d38, 0.9), static_cast<unsigned long long>(further), worst_further,
+        static_cast<unsigned long long>(darker), top.c_str());
     check(d_game.size() >= 20, "too few lamp-lit tiles for Tier 2's comparison");
     check(at(d39, 0.5) < at(d_game, 0.5) && at(d39, 0.9) < at(d_game, 0.9),
           "Tier 2 is not nearer the reference than the game's unshadowed lamps");
@@ -774,16 +793,22 @@ int main(int argc, char** argv) {
             if (!soft[a_at] || !soft[b_at]) continue;
             const double a = disc_frames[f][a_at] - soft_mean[a_at];
             const double b = disc_frames[f + df][b_at] - soft_mean[b_at];
-            sa += a; sb += b; sab += a * b; saa += a * a; sbb += b * b; ++count;
+            sa += a;
+            sb += b;
+            sab += a * b;
+            saa += a * a;
+            sbb += b * b;
+            ++count;
           }
       const double ca = saa - sa * sa / count, cb = sbb - sb * sb / count;
       return count > 1 && ca > 0 && cb > 0 ? (sab - sa * sb / count) / std::sqrt(ca * cb) : 0.0;
     };
     const double right = corr(1, 0, 0), below = corr(0, 1, 0), next = corr(0, 0, 1);
-    std::printf("local soft RR form (SourceRadius %.1f cm, %u frames): majority agrees with centre ray on %.2f%% of "
-                "%zu pixels; penumbra on %.2f%%; noise corr right %.3f, below %.3f, next %.3f\n",
-                uniforms.source_radius, kFrames, rays ? 100.0 * agree / rays : 0.0, rays,
-                rays ? 100.0 * penumbra / rays : 0.0, right, below, next);
+    std::printf(
+        "local soft RR form (SourceRadius %.1f cm, %u frames): majority agrees with centre ray on %.2f%% of "
+        "%zu pixels; penumbra on %.2f%%; noise corr right %.3f, below %.3f, next %.3f\n",
+        uniforms.source_radius, kFrames, rays ? 100.0 * agree / rays : 0.0, rays, rays ? 100.0 * penumbra / rays : 0.0,
+        right, below, next);
     check(rays > 0 && agree >= rays * 0.98, "soft area-light majority disagrees too strongly with centre ray");
     check(penumbra > 5000 && penumbra < rays * 0.20,
           "soft area-light penumbra out of physical range (fixture clipping or zero softness)");
@@ -806,6 +831,9 @@ int main(int argc, char** argv) {
     const std::vector<uint8_t> expected = LocalExpected(attenuation, ours, width, height, test_scissor);
     const PassTexture local_tex = {DXGI_FORMAT_B8G8R8A8_UNORM, 4, &attenuation, &expected};
     ff7rt::screen::Inputs in;
+    in.normal_bias = local_constants.normal_bias;
+    in.normal_scale = local_constants.normal_scale;
+    in.light_bias = local_constants.light_bias;
     in.kind = ff7rt::screen::Kind::kLocal;
     in.view = view->GetGPUVirtualAddress();
     in.light = light_cb->GetGPUVirtualAddress();
@@ -925,7 +953,8 @@ int main(int argc, char** argv) {
     ff7rt::screen::GameState gs;
     gs.root_signature = fake_root;
     gs.args.resize(1);
-    gs.args[0] = {ff7rt::screen::GameState::RootArg::Kind::kConstants, 0,
+    gs.args[0] = {ff7rt::screen::GameState::RootArg::Kind::kConstants,
+                  0,
                   {light_c_bits[0], light_c_bits[1], light_c_bits[2], light_c_bits[3]}};
     gs.pipeline = fake_pso;
     gs.topology = D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
@@ -939,7 +968,8 @@ int main(int argc, char** argv) {
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp = {};
     UINT64 total = 0;
     device->GetCopyableFootprints(&sc_desc, 0, 1, 0, &fp, nullptr, nullptr, &total);
-    ID3D12Resource* readback = gpu.Buffer(D3D12_HEAP_TYPE_READBACK, static_cast<size_t>(total), D3D12_RESOURCE_FLAG_NONE);
+    ID3D12Resource* readback =
+        gpu.Buffer(D3D12_HEAP_TYPE_READBACK, static_cast<size_t>(total), D3D12_RESOURCE_FLAG_NONE);
     ID3D12Resource* fit_ok = gpu.Uav(64, 0);
     ID3D12Resource* fit_bad = gpu.Uav(64, 1);
 
@@ -1043,12 +1073,13 @@ int main(int argc, char** argv) {
         }
       }
     }
-    std::printf("Tier 2 RecordLocalUnshadowed (Fit == 0): %s; checked %llu lit, %llu shadowed; errors: outside %llu, "
-                "zero-discard %llu, lit %llu, shadowed %llu, away-corrupt %llu\n",
-                ok ? "ran" : why.c_str(), static_cast<unsigned long long>(checked_lit),
-                static_cast<unsigned long long>(checked_shadowed), static_cast<unsigned long long>(bad_outside),
-                static_cast<unsigned long long>(bad_odd), static_cast<unsigned long long>(bad_lit),
-                static_cast<unsigned long long>(bad_shadowed), static_cast<unsigned long long>(bad_away));
+    std::printf(
+        "Tier 2 RecordLocalUnshadowed (Fit == 0): %s; checked %llu lit, %llu shadowed; errors: outside %llu, "
+        "zero-discard %llu, lit %llu, shadowed %llu, away-corrupt %llu\n",
+        ok ? "ran" : why.c_str(), static_cast<unsigned long long>(checked_lit),
+        static_cast<unsigned long long>(checked_shadowed), static_cast<unsigned long long>(bad_outside),
+        static_cast<unsigned long long>(bad_odd), static_cast<unsigned long long>(bad_lit),
+        static_cast<unsigned long long>(bad_shadowed), static_cast<unsigned long long>(bad_away));
     check(ok, "Tier 2 RecordLocalUnshadowed did not run: " + why);
     check(checked_lit > 10000 && checked_shadowed > 5000, "Tier 2 checked too few lit or shadowed pixels");
     check(bad_outside == 0 && bad_odd == 0 && bad_lit == 0 && bad_shadowed == 0 && bad_away == 0,
@@ -1195,10 +1226,11 @@ int main(int argc, char** argv) {
         std::string w;
         pass.RecordLocalUnshadowed(list, tin, gs, scene_color, lights[0].box, draw, &w);
       });
-      std::printf("timing (1920x1080, soft RR, median of 16): Tier 1 main %.3f ms (box %ldx%ld), Tier 1 %zu lights "
-                  "%.3f ms, Tier 2 main %.3f ms\n",
-                  t1_main, lights[0].box.right - lights[0].box.left, lights[0].box.bottom - lights[0].box.top,
-                  lights.size(), t1_all, t2_main);
+      std::printf(
+          "timing (1920x1080, soft RR, median of 16): Tier 1 main %.3f ms (box %ldx%ld), Tier 1 %zu lights "
+          "%.3f ms, Tier 2 main %.3f ms\n",
+          t1_main, lights[0].box.right - lights[0].box.left, lights[0].box.bottom - lights[0].box.top, lights.size(),
+          t1_all, t2_main);
       // Tier 2 at its picked lamps (--lights), each over its box: the frame's whole price of Tier 2, with the stand-in
       // draw lighting every pixel (an upper bound: every pixel within each lamp's reach traced).
       if (!picked.empty() && fake_all_pso != nullptr) {
@@ -1219,9 +1251,10 @@ int main(int argc, char** argv) {
             pass.RecordLocalUnshadowed(list, tin, all_gs, scene_color, drawn[picked[k]].box, draw, &w);
           }
         });
-        std::printf("timing: Tier 2 at its %zu picked lamps %.3f ms, every pixel within their reach traced (their "
-                    "boxes %.2f screens)\n",
-                    picked.size(), t2_picked, double(box_pixels) / (double(width) * height));
+        std::printf(
+            "timing: Tier 2 at its %zu picked lamps %.3f ms, every pixel within their reach traced (their "
+            "boxes %.2f screens)\n",
+            picked.size(), t2_picked, double(box_pixels) / (double(width) * height));
         for (ID3D12Resource* cb : cbs) cb->Release();
       }
 

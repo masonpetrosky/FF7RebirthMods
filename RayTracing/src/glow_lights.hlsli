@@ -145,13 +145,13 @@ bool GlowSample(float3 hit, float3 n, float3 origin, float3 pre, bool box_too, i
   if ((child & FF7RT_GLOW_LEAF) == 0 || !(chance > 0)) return false;
   light = child & FF7RT_GLOW_INDEX;
   const uint box_at = FF7RT_GLOW_BOXES_AT + light * FF7RT_GLOW_BOX_BYTES;
-  const float3 from = pre - origin;  // (a world point less the origin: translated, from the origin)
   const uint light_at0 = FF7RT_GLOW_LIGHTS_AT + light * 64;
-  const float3 to = asfloat(LampsIn.Load3(light_at0)) + from;  // its centre
+  const float3 to = TranslateLight(asfloat(LampsIn.Load3(light_at0)), pre) - origin;  // its centre
   const float r = asfloat(LampsIn.Load(light_at0 + 28));
   const float d2 = dot(to, to), r2 = r * r;
   const bool outside = d2 > r2;
-  const float3 lo = asfloat(LampsIn.Load3(box_at)) + from, hi = asfloat(LampsIn.Load3(box_at + 16)) + from;
+  const float3 lo = TranslateLight(asfloat(LampsIn.Load3(box_at)), pre) - origin;
+  const float3 hi = TranslateLight(asfloat(LampsIn.Load3(box_at + 16)), pre) - origin;
   const float3 middle = (lo + hi) * 0.5, half = max((hi - lo) * 0.5, kGlowBoxLeast * 0.5);  // the box sampled
   float3 w = 0;
   float cos_max = 0;

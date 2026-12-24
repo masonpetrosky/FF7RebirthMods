@@ -91,6 +91,33 @@ constexpr uint32_t PropSlotBytes(uint32_t instances) {
 // The bone rows a character's slot can need: an 8-bit bone index reaches row 4 * 255 + 3.
 constexpr uint32_t kMaxBoneRows = 1024;
 
+// One indirect LocalVF mesh dispatch, in the opaque prepass. Keep these bindings only
+// through the close of the command list. Its argument buffer stays INDIRECT_ARGUMENT.
+struct MeshletDispatch {
+  ID3D12Resource* arguments = nullptr;
+  uint64_t offset = 0;
+  D3D12_GPU_DESCRIPTOR_HANDLE table = {};  // t0-t6 in the mesh shader, contiguous
+  ID3D12DescriptorHeap* heap = nullptr;
+  D3D12_GPU_VIRTUAL_ADDRESS globals = 0, view = 0;
+  uint64_t view_key = 0;
+  uint32_t view_frame = 0xFFFFFFFFu;
+};
+// A single view's scratch buffer, a frozen copy of the completed BLAS table, and this list's
+// flag written at submission (first on the queue clears the counters regardless of recording order).
+struct MeshletView {
+  D3D12_GPU_VIRTUAL_ADDRESS frame = 0, table = 0, first = 0;
+};
+void PlaceMeshlets(ID3D12GraphicsCommandList* list, const MeshletDispatch* sections, uint32_t count,
+                   const MeshletView& view);
+void GatherMeshlets(ID3D12GraphicsCommandList* list, const MeshletView& view, D3D12_GPU_VIRTUAL_ADDRESS instances,
+                    uint32_t capacity);
+
+// Standalone decode to compare vertex positions against captured draws.
+constexpr uint32_t kMeshletHeader = PropSlotBytes(1);
+static_assert(kMeshletHeader == 96);
+void RecordMeshlets(ID3D12GraphicsCommandList* list, const MeshletDispatch* sections, uint32_t count,
+                    const Stage& stage, D3D12_GPU_VIRTUAL_ADDRESS vertices, uint32_t triangles);
+
 // A batch's item for RecordInstances (draw_geometry.hlsl BatchInstances): `count` instances (a character's one, a
 // prop's instances) from `first` in the batch's block, of the BLAS `blas`, InstanceID `id` and InstanceMask `mask`,
 // placed from the staging slot `stage_offset` (stamp `stage_stamp`); with kItemRecord, a section's mesh record

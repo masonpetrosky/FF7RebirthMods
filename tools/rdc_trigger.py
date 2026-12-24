@@ -5,6 +5,7 @@ Run inside RenderDoc's embedded Python (qrenderdoc.exe --python tools/rdc_trigge
   RDC_FRAMES  optional: consecutive frames to capture (default 1)
   RDC_DELAY   optional: seconds to wait before triggering (default 0)
 """
+
 import os
 import time
 import traceback
@@ -35,6 +36,7 @@ def main():
     log("connected: %s pid %d api %s" % (control.GetTarget(), control.GetPID(), control.GetAPI()))
     time.sleep(float(os.environ.get("RDC_DELAY", "0")))
     frames = int(os.environ.get("RDC_FRAMES", "1"))
+    started = time.time()
     control.TriggerCapture(frames)
     log("triggered %d frame(s)" % frames)
     deadline = time.time() + 300
@@ -43,6 +45,11 @@ def main():
         msg = control.ReceiveMessage(None)
         if msg.type == rd.TargetControlMessageType.NewCapture:
             cap = msg.newCapture
+            # Reconnecting to the same target also reports captures already made.
+            # Do not count those as results of the trigger above.
+            if cap.path and os.path.isfile(cap.path) and os.path.getmtime(cap.path) < started:
+                log("earlier capture %d skipped" % cap.captureId)
+                continue
             log("capture id %d frame %d bytes %d path %s" % (cap.captureId, cap.frameNumber, cap.byteSize, cap.path))
             got += 1
         elif msg.type == rd.TargetControlMessageType.Disconnected:

@@ -11,7 +11,7 @@
 //  - each tile against its source: per texel the game's base colour texture and metallic texture decoded on the CPU by
 //    the formats' specifications at the mip and the texel the copy reads (game_survey.hlsl, CopyAlbedo): its mean
 //    within 1/255 a channel of the source's, every texel within 1/255 of that decode or of NVIDIA's (whose GPUs
-//    interpolate BC1's colours with integers, up to 5/255 off the specification: tests/textures.hpp);
+//    interpolate BC1 colours and BC4 metallic with integer weights, see tests/textures.hpp).
 //  - primary rays from the camera (tests/albedo_probe.hlsl) through every pixel's surface point: on environment pixels
 //    (the hit an environment instance within 10 cm of the depth's surface), our albedo at the hit (src/albedo.hlsli)
 //    against the G-buffer's (C's colour, sRGB, x (1 - B's metallic), both linear), the largest of the three channels'
@@ -31,7 +31,7 @@
 //  - the AO pass in game form at its stand-in draw (tests/pixel_pass.hpp) samples exactly what the compute form does;
 //  - sections dropped give their slots back, and slots taken again start cleared.
 // albedo_test <survey reference> <depth folder> <View cbuffer> <draws reference> <G-buffer A raw> <G-buffer B raw>
-//             <G-buffer C raw> [--gbv] [--image <file>]
+//             <G-buffer C raw> [--gbv] [--image <file>] [--more <survey>]...
 //   The raws are tools/rdc_textures.py's mip 0 of G-buffer A (R10G10B10A2), B and C (B8G8R8A8) at the sun's draw
 //   14481.
 //   --image: per pixel of the view rect ours and the G-buffer's albedo (linear float3 each) and the probe's code
@@ -136,16 +136,17 @@ int main(int argc, char** argv) {
   if (argc < 8) {
     std::printf(
         "usage: albedo_test <survey reference> <depth folder> <View cbuffer> <draws reference> "
-        "<G-buffer A raw> <G-buffer B raw> <G-buffer C raw> [--gbv] [--image <file>]\n");
+        "<G-buffer A raw> <G-buffer B raw> <G-buffer C raw> [--gbv] [--image <file>] [--more <survey>]...\n");
     return 2;
   }
+  ff7rt::test::KalmScene kalm;
   bool gbv = false;
   std::string image;
   for (int i = 8; i < argc; ++i) {
     if (std::string(argv[i]) == "--gbv") gbv = true;
     if (std::string(argv[i]) == "--image" && i + 1 < argc) image = argv[++i];
+    if (std::string(argv[i]) == "--more" && i + 1 < argc) kalm.more_surveys.emplace_back(argv[++i]);
   }
-  ff7rt::test::KalmScene kalm;
   kalm.split_captures = true;
   kalm.split_share = kFirstShare;
   kalm.split_lists = true;
@@ -168,18 +169,34 @@ int main(int argc, char** argv) {
   // The materials the batch draws and where their textures are.
   const std::filesystem::path albedo_dir = std::filesystem::path(argv[1]) / "albedo";
   std::vector<DrawnMaterial> drawn;
-  {
-    std::ifstream file(albedo_dir / "expected.txt");
+  std::map<int64_t, std::filesystem::path> texture_dirs;
+  std::map<uint32_t, ff7rt::test::FakeExpectedElement> elements;
+  std::set<uint64_t> groups;
+  // A partial scene can put the wall's tile on the woodwork in front of it.
+  // Read each recorded batch in its own element space. The RenderDoc
+  // resource IDs, on the other hand, are unique throughout the frame.
+  const auto include_batch = [&](const ff7rt::test::FakeGame& batch, const std::filesystem::path& dir, uint32_t at) {
+    if (!batch.has[kA]) return;
+    for (const auto& [e, entry] : batch.expected[kA].elements) {
+      check(groups.insert(entry.fingerprint).second, "overlapping batches in albedo reference");
+      elements[at + e] = entry;
+    }
+    for (const ff7rt::test::FakeTexture& t : batch.textures[kA]) texture_dirs[t.id] = t.dir;
+    std::ifstream file(dir / "expected.txt");
     std::string line, word;
     while (std::getline(file, line)) {
       std::istringstream in(line);
       DrawnMaterial m;
-      if (in >> word && word == "material" && in >> m.element >> m.material >> m.base >> m.metallic >> m.meshlets)
+      if (in >> word && word == "material" && in >> m.element >> m.material >> m.base >> m.metallic >> m.meshlets) {
+        m.element += at;
         drawn.push_back(m);
+      }
     }
-  }
-  std::map<int64_t, std::filesystem::path> texture_dirs;
-  for (const ff7rt::test::FakeTexture& t : game.textures[kA]) texture_dirs[t.id] = t.dir;
+  };
+  include_batch(game, albedo_dir, 0);
+  for (uint32_t i = 0; i < kalm.more_games.size(); ++i)
+    include_batch(*kalm.more_games[i], std::filesystem::path(kalm.more_surveys[i]) / "albedo",
+                  (i + 1) * ff7rt::survey::kElements);
   if (drawn.empty()) {
     std::printf("no drawn materials in %s\n", (albedo_dir / "expected.txt").string().c_str());
     return 2;
@@ -223,9 +240,8 @@ int main(int argc, char** argv) {
     std::printf("missing inputs\n");
     return 2;
   }
-  const auto& elements = game.expected[kA].elements;
-  frames.RunUntil([&]() { return manager.stats().albedo_tiles + manager.stats().albedo_none >= drawn.size(); }, 100,
-                  "the materials' albedo captured");
+  frames.RunUntil([&]() { return manager.stats().albedo_tiles + manager.stats().albedo_none >= drawn.size(); },
+                  kalm.more_games.empty() ? 100 : 400, "the materials' albedo captured");
   for (int i = 0; i < 5; ++i) frames.Run();  // the records written at a close after the round's readback
   // A check with the characters and props: the rays use its TLAS (environment first, then the draws).
   kalm.CheckWithDraws(4, false);
@@ -266,7 +282,7 @@ int main(int argc, char** argv) {
   // Each tile against its source, texel by texel at the copy's mip and texels.
   constexpr uint32_t kSide = ff7rt::survey::kAlbedoSide;
   std::map<uint32_t, float> tile_mean_linear[3];  // tile -> its mean albedo (linear, base x (1 - metallic))
-  uint32_t tiles_checked = 0;
+  uint32_t tiles_checked = 0, placeholders = 0;
   uint64_t texels_spec = 0, texels_nvidia = 0;
   float worst_mean = 0, worst_texel = 0;
   for (const DrawnMaterial& m : drawn) {
@@ -276,22 +292,39 @@ int main(int argc, char** argv) {
       check(record == ff7rt::survey::kAlbedoNone, what + " without a base colour: record " + std::to_string(record));
       continue;
     }
+    SavedTexture base, metallic;
+    const DXGI_FORMAT base_format = LoadTexture(texture_dirs[m.base], m.base, &base)
+                                        ? ff7rt::test::GameTextureFormat(base.format)
+                                        : DXGI_FORMAT_UNKNOWN;
+    if ((base_format != DXGI_FORMAT_BC1_UNORM_SRGB && base_format != DXGI_FORMAT_B8G8R8A8_UNORM_SRGB) ||
+        (m.metallic >= 0 &&
+         (!LoadTexture(texture_dirs[m.metallic], m.metallic, &metallic) || metallic.format.rfind("BC4", 0) != 0))) {
+      check(false, what + ": its textures not loaded as sRGB base colour and BC4 metallic");
+      continue;
+    }
+    uint32_t bw, bh, mw = 1, mh = 1;
+    const uint32_t bm = TileLevel(base, &bw, &bh), mm = m.metallic >= 0 ? TileLevel(metallic, &mw, &mh) : 0;
+    // The street uses a one-pixel white texture with no metal on meshes
+    // tinted in the material. Copying white would be a false match.
+    bool white = base_format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB && bw == 1 && bh == 1 && base.mips[bm].size() == 4 &&
+                 base.mips[bm][0] == 255 && base.mips[bm][1] == 255 && base.mips[bm][2] == 255;
+    if (white && m.metallic >= 0) {
+      white = metallic.mips[mm].size() == size_t{(mw + 3) / 4} * ((mh + 3) / 4) * 8;
+      for (uint32_t y = 0; y < mh && white; ++y)
+        for (uint32_t x = 0; x < mw && white; ++x) white = ff7rt::test::Bc4Texel(metallic.mips[mm], mw, x, y) == 0;
+    }
+    if (white) {
+      check(record == ff7rt::survey::kAlbedoNone, what + " kept its white placeholder");
+      ++placeholders;
+      continue;
+    }
     const uint32_t tile = record & 0x3FFFFFFFu;
     if ((record >> 30) != 3 || tile >= manager.albedo_tiles() ||
         (size_t{tile} + 1) * ff7rt::survey::kAlbedoTileBytes > pool.size()) {
       check(false, what + " has no tile: record " + std::to_string(record));
       continue;
     }
-    SavedTexture base, metallic;
-    if (!LoadTexture(texture_dirs[m.base], m.base, &base) || base.format.rfind("BC1", 0) != 0 ||
-        (m.metallic >= 0 &&
-         (!LoadTexture(texture_dirs[m.metallic], m.metallic, &metallic) || metallic.format.rfind("BC4", 0) != 0))) {
-      check(false, what + ": its textures not loaded as BC1 and BC4");
-      continue;
-    }
-    uint32_t bw, bh, mw = 1, mh = 1;
-    const uint32_t bm = TileLevel(base, &bw, &bh), mm = m.metallic >= 0 ? TileLevel(metallic, &mw, &mh) : 0;
-    // Per texel: the copy's word against both decodes of the source texel it reads (metallic: BC4's specification).
+    // Per texel: the copy's word against both decodes of the source texel it reads (BC1 colour and BC4 metallic).
     double ours_sum[4] = {}, spec_sum[4] = {}, linear_sum[3] = {};
     float texel_max = 0;
     uint32_t worst = 0, worst_word = 0, as_spec = 0, as_nvidia = 0;
@@ -301,11 +334,23 @@ int main(int argc, char** argv) {
       const uint32_t bx = std::min(static_cast<uint32_t>(u * bw), bw - 1),
                      by = std::min(static_cast<uint32_t>(v * bh), bh - 1);
       float spec[4], nvidia[4];
-      ff7rt::test::Bc1Texel(base.mips[bm], bw, bx, by, spec);
-      ff7rt::test::Bc1Texel(base.mips[bm], bw, bx, by, nvidia, ff7rt::test::Bc1Decoder::kNvidia);
+      if (base_format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB) {
+        const size_t at = (size_t{by} * bw + bx) * 4;
+        if (at + 4 > base.mips[bm].size()) {
+          check(false, what + ": truncated BGRA base colour");
+          break;
+        }
+        for (int k = 0; k < 3; ++k) spec[k] = nvidia[k] = base.mips[bm][at + 2 - k];
+      } else {
+        ff7rt::test::Bc1Texel(base.mips[bm], bw, bx, by, spec);
+        ff7rt::test::Bc1Texel(base.mips[bm], bw, bx, by, nvidia, ff7rt::test::Bc1Decoder::kNvidia);
+      }
       const uint32_t mx = std::min(static_cast<uint32_t>(u * mw), mw - 1),
                      my = std::min(static_cast<uint32_t>(v * mh), mh - 1);
-      spec[3] = nvidia[3] = m.metallic < 0 ? 0 : 255 * ff7rt::test::Bc4Texel(metallic.mips[mm], mw, mx, my);
+      spec[3] = m.metallic < 0 ? 0 : 255 * ff7rt::test::Bc4Texel(metallic.mips[mm], mw, mx, my);
+      nvidia[3] = m.metallic < 0
+                      ? 0
+                      : 255 * ff7rt::test::Bc4Texel(metallic.mips[mm], mw, mx, my, ff7rt::test::Bc4Decoder::kNvidia);
       uint32_t word = 0;
       memcpy(&word, pool.data() + size_t{tile} * ff7rt::survey::kAlbedoTileBytes + size_t{t} * 4, 4);
       float off_spec = 0, off_nvidia = 0;
@@ -351,10 +396,10 @@ int main(int argc, char** argv) {
       const uint32_t x = worst % bw, y = worst / bw;
       std::printf(
           "    the worst, off by %.2f, at mip texel (%u, %u): ours %u %u %u %u, the specification's %.2f %.2f "
-          "%.2f %.2f, NVIDIA's %.0f %.0f %.0f\n",
+          "%.2f %.2f, NVIDIA's %.0f %.0f %.0f %.2f\n",
           texel_max, x, y, worst_word & 255u, (worst_word >> 8) & 255u, (worst_word >> 16) & 255u, worst_word >> 24,
-          worst_spec[0], worst_spec[1], worst_spec[2], worst_spec[3], worst_nvidia[0], worst_nvidia[1],
-          worst_nvidia[2]);
+          worst_spec[0], worst_spec[1], worst_spec[2], worst_spec[3], worst_nvidia[0], worst_nvidia[1], worst_nvidia[2],
+          worst_nvidia[3]);
     }
   }
   std::printf(
@@ -533,7 +578,7 @@ int main(int argc, char** argv) {
       "each material's mean colour in its place: median %.4f, 90th percentile %.4f\n",
       median, p90, median_material, p90_material);
   check(hits >= 1000, "only " + std::to_string(hits) + " environment hits");
-  check(per_texel.size() * 100 >= hits * 99, "coverage below 99%");
+  if (!placeholders) check(per_texel.size() * 100 >= hits * 99, "coverage below 99%");
   check(median <= 0.02f && p90 <= 0.08f, "our albedo off the G-buffer's");
   check(median < median_material && p90 < p90_material, "the texels no nearer the G-buffer than the materials' means");
   if (!image.empty()) {
@@ -655,7 +700,7 @@ int main(int argc, char** argv) {
   const std::vector<uint8_t> sections_bytes = gpu.Read(manager.section_albedo(), section_bytes);
   // Each pixel's section, by a probe through the scene the sampling traced: a frame's own, with the characters and
   // props the game casts with (a check's scene also holds those drawn for checks alone, which the frames' leave out).
-  // Every hit is taken as a character's or prop's (environment instances 0): only the sections' codes are read.
+  // Read the environment and section codes separately so the test can check learned colours too.
   // The probe at a sun's draw whose scene samples (the sections' and the albedo records' buffers in unordered access):
   // the frame's scene, `environment_instances` its instances taken as the environment's.
   const auto probe_at_sun_draw = [&](ID3D12GraphicsCommandList* list, D3D12_GPU_VIRTUAL_ADDRESS tlas,
@@ -669,13 +714,44 @@ int main(int argc, char** argv) {
                                  D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
   };
   frames.at_sun_draw = [&](ID3D12GraphicsCommandList* list, const ff7rt::capture::Manager::SceneView& scene) {
-    probe_at_sun_draw(list, scene.tlas, 0);
+    probe_at_sun_draw(list, scene.tlas, scene.environment_instances);
   };
   frames.sun_scene = true;
   frames.Run();
   frames.sun_scene = false;
   frames.at_sun_draw = nullptr;
   const std::vector<uint32_t> probe_after = gpu.ReadArray<uint32_t>(out, size_t{width} * height * 4);
+  if (placeholders) {
+    size_t tiles = 0, coloured = 0, missing = 0;
+    std::vector<float> learned_error, white_error;
+    for (uint32_t y = 0; y < rh; ++y)
+      for (uint32_t x = 0; x < rw; ++x) {
+        const uint32_t* p = probe_after.data() + 4 * (size_t{y} * width + x);
+        if (p[3] >= kProbeTile && p[3] < kProbeSection) ++tiles;
+        if (p[3] != kProbeNeutral) continue;
+        float value[3], actual[3];
+        memcpy(value, p, 12);
+        if (value[0] == 0.35f && value[1] == 0.35f && value[2] == 0.35f) {
+          ++missing;
+          continue;
+        }
+        ++coloured;
+        game_albedo_at(x, y, actual);
+        const float white[3] = {1, 1, 1};
+        learned_error.push_back(difference(value, actual));
+        white_error.push_back(difference(white, actual));
+      }
+    std::printf(
+        "After 256 samples: %u white placeholders, %zu tiled, %zu learned, %zu grey. "
+        "Median error %.4f vs white %.4f\n",
+        placeholders, tiles, coloured, missing, Quantile(learned_error, 0.5f), Quantile(white_error, 0.5f));
+    check(tiles * 100 >= per_texel.size() * 99, "lost textured surfaces after sampling");
+    check(coloured * 100 >= neutral * 99 && coloured * 100 >= (coloured + missing) * 99,
+          "learned coverage of untiled surfaces below 99%");
+    check(!learned_error.empty() && Quantile(learned_error, 0.5f) < Quantile(white_error, 0.5f) &&
+              Quantile(learned_error, 0.9f) < Quantile(white_error, 0.9f),
+          "learning did not improve white placeholders");
+  }
   const auto slot_at = [&](uint32_t x, uint32_t y) -> uint32_t {  // ~0: no section there
     const uint32_t code = probe_after[(size_t{y} * width + x) * 4 + 3];
     return (code & 0xC0000000u) == kProbeSection ? code & 0x3FFFFFFFu : ~0u;
@@ -810,7 +886,7 @@ int main(int argc, char** argv) {
       learned_records += (learned[i] >> 30) == 0 && (learned[i] & ff7rt::survey::kAlbedoLearned) != 0;
       tiled_again += (learned[i] >> 30) == 3;
     }
-    std::vector<float> per_learned, per_grey;
+    std::vector<float> per_learned, learned_grey;
     size_t grey_pixels = 0;
     for (uint32_t y = 0; y < rh; ++y)
       for (uint32_t x = 0; x < rw; ++x) {
@@ -825,7 +901,7 @@ int main(int argc, char** argv) {
           continue;
         }
         per_learned.push_back(difference(ours, game_albedo));
-        per_grey.push_back(difference(grey, game_albedo));
+        learned_grey.push_back(difference(grey, game_albedo));
       }
     const size_t env_pixels = per_learned.size() + grey_pixels;
     std::printf(
@@ -835,11 +911,12 @@ int main(int argc, char** argv) {
         "percentile %.4f (each material's mean colour from its tile: %.4f, %.4f)\n",
         taken, learned_records, tiled_again, env_pixels, per_learned.size(),
         env_pixels == 0 ? 0.0 : 100.0 * per_learned.size() / env_pixels, Quantile(per_learned, 0.5f),
-        Quantile(per_learned, 0.9f), Quantile(per_grey, 0.5f), Quantile(per_grey, 0.9f), median_material, p90_material);
+        Quantile(per_learned, 0.9f), Quantile(learned_grey, 0.5f), Quantile(learned_grey, 0.9f), median_material,
+        p90_material);
     check(env_pixels >= 1000 && per_learned.size() * 100 >= env_pixels * 99,
           "the environment's meshes without a tile did not learn their colour on 99% of their pixels");
-    check(!per_learned.empty() && Quantile(per_learned, 0.5f) < Quantile(per_grey, 0.5f) &&
-              Quantile(per_learned, 0.9f) < Quantile(per_grey, 0.9f),
+    check(!per_learned.empty() && Quantile(per_learned, 0.5f) < Quantile(learned_grey, 0.5f) &&
+              Quantile(per_learned, 0.9f) < Quantile(learned_grey, 0.9f),
           "the learned colours no nearer the G-buffer than the neutral grey");
     check(Quantile(per_learned, 0.5f) <= median_material + 0.01f && Quantile(per_learned, 0.9f) <= p90_material + 0.02f,
           "the learned colours further from the G-buffer than the materials' means");
@@ -955,17 +1032,18 @@ int main(int argc, char** argv) {
     // albedo samples of 0.25 on 0.5 at its cap, 20000 emissive samples of 200 nits on 100 at its cap: the blend
     // before gave -0.110 and 588, then 0.770 and -1308), at its frame's means at once and held there; one within
     // them (100 samples of 0.25 and of 20 nits on 0.5 and 10 at a weight of 100): the plain means of all.
-    std::string error;
+    std::string finalize_error;
     ID3D12RootSignature* section_root = ff7rt::compute::MakeRootSignature(
         gpu.device,
         {ff7rt::compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 9, 0),
          ff7rt::compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 2, 0), ff7rt::compute::RootConstants(0, 99, 6)},
-        "section albedo", &error);
+        "section albedo", &finalize_error);
     ID3D12PipelineState* finalize =
-        section_root == nullptr ? nullptr
-                                : ff7rt::compute::MakePipeline(gpu.device, section_root, kSectionFinalize,
-                                                               sizeof(kSectionFinalize), "section finalize", &error);
-    check(finalize != nullptr, "the sections' Finalize pipeline: " + error);
+        section_root == nullptr
+            ? nullptr
+            : ff7rt::compute::MakePipeline(gpu.device, section_root, kSectionFinalize, sizeof(kSectionFinalize),
+                                           "section finalize", &finalize_error);
+    check(finalize != nullptr, "the sections' Finalize pipeline: " + finalize_error);
     if (finalize != nullptr) {
       std::vector<uint32_t> words(2 * 16, 0);
       const auto set = [&](uint32_t slot, float average, float weight, uint32_t n, float sample, float glow,

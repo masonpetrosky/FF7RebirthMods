@@ -24,6 +24,12 @@
 
 namespace ff7rt::screen {
 
+// AO only. It needs a short offset to retain the contact between shoes and ground.
+// Longer GI and shadow rays keep their own geometric tolerances.
+inline constexpr float kDefaultAoRadius = 90.0f;
+inline constexpr float kDefaultAoBias = 0.10f;
+inline constexpr float kDefaultAoScale = 0.00010f;
+
 // The game's graphics state at its draw, as far as our pass changes it.
 struct GameState {
   struct RootArg {
@@ -70,6 +76,7 @@ struct Inputs {
   float normal_bias = 2.0f, normal_scale = 0.002f, light_bias = 1.0f, hair_bias = 8.0f;
   // kSun, the RR form ("Every effect as NVIDIA intends", docs/plan.md): each pixel's ray at a random point of the sun's
   // disc (its SourceRadius in the light's uniforms), white noise a pixel and `sun_frame`; else at its centre.
+  bool shadow_pair = false;  // second independent area sample for the sun and shadowed lamps
   bool sun_disc = false;
   uint32_t sun_frame = 0;
   // kLocal/kLocalComposite: RR soft area-light sampling (SourceRadius disc + SourceLength segment), frame for white
@@ -79,7 +86,8 @@ struct Inputs {
   float local_clearance = 0.0f;
   // kAo: ao.hlsl's biases along the normal, radius, and its map: 1 - strength * (1 - ao), to the power; its rays a
   // pixel and the frame (the start of the rays' sequence: low 16 bits).
-  float ao_normal_bias = 2.0f, ao_normal_scale = 0.002f, ao_radius = 500.0f, ao_strength = 1.0f, ao_power = 1.0f;
+  float ao_normal_bias = kDefaultAoBias, ao_normal_scale = kDefaultAoScale, ao_radius = kDefaultAoRadius;
+  float ao_strength = 1.0f, ao_power = 1.0f;
   uint32_t ao_rays = 2, ao_frame = 0;
   bool ao_white = false;  // the RR form: white noise a pixel and frame in place of the R2 sequence (ao.hlsl)
   // kAo while stage 5's probes light the picture (the probes' build 5): the radius ao_probe_spacing_factor times the
@@ -167,6 +175,10 @@ class Pass {
   // GBufferB/C directly from the bound heap (no CopyTextureRegion, no SceneColor barriers). Caller transitions
   // SectionAlbedo into/out of UNORDERED_ACCESS and restores compute state after.
   bool RecordEmissiveUav(ID3D12GraphicsCommandList* list, const EmissiveUavInputs& in);
+  // Preserve the angular emission while the game still has its descriptor bound.
+  void RecordLampPattern(ID3D12GraphicsCommandList* list, const GameState& game, D3D12_GPU_DESCRIPTOR_HANDLE source,
+                         D3D12_GPU_VIRTUAL_ADDRESS target, const float axis[3], const float tangent[3], uint32_t key);
+
   // Tier 2 local-light shadows (unshadowed local lights): redirects the game's `draw` to a scratch R16G16B16A16_FLOAT
   // RT (cleared over `box`), sub-rect copies `box` into a linear root-SRV buffer (no SetDescriptorHeaps), runs
   // LocalCompositePS additively onto `scene_color` (game RTV0, discarding empty/shadowed pixels), and puts the game's
@@ -184,6 +196,8 @@ class Pass {
 
   ID3D12Device* device_ = nullptr;
   ID3D12RootSignature* root_ = nullptr;
+  ID3D12RootSignature* pattern_root_ = nullptr;
+  ID3D12PipelineState* pattern_pso_ = nullptr;
   ID3D12RootSignature* emissive_root_ = nullptr;
   ID3D12PipelineState* emissive_pso_ = nullptr;
   ID3D12RootSignature* emissive_uav_root_ = nullptr;

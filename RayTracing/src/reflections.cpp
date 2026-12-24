@@ -14,7 +14,10 @@
 #include "kReflectBegin.h"
 #include "kReflectClassify.h"
 #include "kReflectFilter.h"
+#include "kReflectGuided.h"
+#include "kReflectGuidedChar.h"
 #include "kReflectHold.h"
+#include "kReflectList.h"
 #include "kReflectRays.h"
 #include "kReflectRemember.h"
 #include "kReflectRr.h"
@@ -34,7 +37,7 @@ namespace {
 // of 16 bytes, the hit distance and two glossy holds (build 58) a pixel of the view rect.
 constexpr uint64_t kMotionAt = 16 + 128, kMotionBytes = sizeof(MotionCounts), kListAt = kMotionAt + kMotionBytes,
                    kBytesPerPixel = 4 + 8 + 2 * 16 + 4 + 2 * 4;
-static_assert(kMotionBytes == 144, "reflections.hlsl's kListAt");
+static_assert(kListAt == probes::kSpecListOffset && kBytesPerPixel - 12 == probes::kSpecHitOffset);
 // ListRays's groups (64 threads a listed pixel each) in rows of kRayGroupsWide (a dispatch takes at most 65535 a side;
 // 4K's pixels are 129,600 groups).
 constexpr uint32_t kRayGroupsWide = 1024;
@@ -59,6 +62,9 @@ ID3D12PipelineState* g_filter_tests = nullptr;
 ID3D12PipelineState* g_remember = nullptr;
 ID3D12PipelineState* g_rr = nullptr;
 ID3D12PipelineState* g_rr_char = nullptr;
+ID3D12PipelineState* g_guided = nullptr;
+ID3D12PipelineState* g_list = nullptr;
+ID3D12PipelineState* g_guided_char = nullptr;
 ID3D12PipelineState* g_hold = nullptr;
 ID3D12PipelineState* g_rr_out = nullptr;
 ID3D12PipelineState* g_rr_out_tests = nullptr;
@@ -188,6 +194,9 @@ bool Initialize(ID3D12Device* device, uint32_t max_width, uint32_t max_height, s
 #endif
       {&g_remember, kReflectRemember, sizeof(kReflectRemember), "our reflections' view kept"},
       {&g_rr, kReflectRr, sizeof(kReflectRr), "our RR reflections"},
+      {&g_list, kReflectList, sizeof(kReflectList), "glossy reflection pixels"},
+      {&g_guided, kReflectGuided, sizeof(kReflectGuided), "guided environment reflections"},
+      {&g_guided_char, kReflectGuidedChar, sizeof(kReflectGuidedChar), "moving surfaces in character reflections"},
       {&g_rr_char, kReflectRrChar, sizeof(kReflectRrChar), "our RR reflections on characters"},
       {&g_hold, kReflectHold, sizeof(kReflectHold), "our reflections' hold on moving glossy parts"},
       {&g_rr_out, kReflectRrOut, sizeof(kReflectRrOut), "our RR reflections' output"},
@@ -260,8 +269,9 @@ void Tick() {
 }
 
 void Shutdown() {
-  for (ID3D12PipelineState** p : {&g_begin, &g_classify, &g_rays, &g_accumulate, &g_filter, &g_filter_tests,
-                                  &g_remember, &g_rr, &g_rr_char, &g_hold, &g_rr_out, &g_rr_out_tests}) {
+  for (ID3D12PipelineState** p :
+       {&g_begin, &g_classify, &g_rays, &g_accumulate, &g_filter, &g_filter_tests, &g_remember, &g_rr, &g_rr_char,
+        &g_guided, &g_list, &g_guided_char, &g_hold, &g_rr_out, &g_rr_out_tests}) {
     compute::Release(*p);
     *p = nullptr;
   }
@@ -415,6 +425,7 @@ void RecordRays(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, cons
   if (!FitsBuffer(in, buf, max_pixels)) return;
   gi::LightInputs k = in;
   k.samples_pitch = Pack(settings);
+  k.out_pitch = settings.guided && settings.shared_depth ? probes::kSharedDepth : 0;
   // reflections.hlsl's: the characters' rays (bits 0-3), their reach (4-6), the emissive (7), its cap (8-13, 63 none),
   // the glossy parts' form (14-15).
   k.rays = (std::min(settings.character_rays, 15u)) | ((std::min(settings.character_reach, 7u)) << 4) |
@@ -424,14 +435,16 @@ void RecordRays(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, cons
   probes::RecordWithProbes(list, k, g_begin, 0, buffer, 1, 1);
   compute::UavBarrier(list);
   if (IsDirectRr(settings)) {
-    probes::RecordWithProbes(list, k, g_rr, 0, buffer, (in.width + 7) / 8, (in.height + 7) / 8);
+    const bool compact = settings.guided && settings.compact;
+    auto* pass = compact ? g_list : settings.guided ? g_guided : g_rr;
+    probes::RecordWithProbes(list, k, pass, 0, buffer, (in.width + 7) / 8, (in.height + 7) / 8);
     compute::UavBarrier(list);
-    if (settings.character_rays > 0 || settings.character_reach > 0) {
+    if (compact || settings.character_rays > 0 || settings.character_reach > 0) {
       const uint32_t groups = static_cast<uint32_t>((uint64_t{in.width} * in.height + 63) / 64);
-      probes::RecordWithProbes(list, k, g_rr_char, 0, buffer, std::min(groups, kRayGroupsWide),
-                               (groups + kRayGroupsWide - 1) / kRayGroupsWide);
+      probes::RecordWithProbes(list, k, (settings.guided || settings.held) ? g_guided_char : g_rr_char, 0, buffer,
+                               std::min(groups, kRayGroupsWide), (groups + kRayGroupsWide - 1) / kRayGroupsWide);
       compute::UavBarrier(list);
-      CopyMotion(list, buf);
+      if (!settings.held) CopyMotion(list, buf);
     }
     return;
   }
@@ -532,7 +545,8 @@ bool RecordResolve(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, c
         g_hit = made;
       }
     }
-    hit = g_hit;
+    // A failed resize must not copy the new footprint into an older, smaller texture.
+    if (g_hit && g_hit->GetDesc().Width == width && g_hit->GetDesc().Height == height) hit = g_hit;
   }
   device->Release();
   if (output == nullptr) {
@@ -572,6 +586,9 @@ bool RecordResolve(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, c
       compute::UavBarrier(list);
       CopyMotion(list, buf);
     }
+    // Use the same live G-buffer descriptor as the preceding rays or hold for the
+    // composite's roughness-dependent share of the game's reflection capture.
+    k.gbuffer_b = in.gbuffer_b;
     probes::RecordWithProbes(list, k, g_rr_out, output->GetGPUVirtualAddress(), buffer, (in.width + 7) / 8,
                              (in.height + 7) / 8);
     compute::UavBarrier(list);

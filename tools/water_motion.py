@@ -1,0 +1,227 @@
+"""Measure the reflection under a fixed rock while the camera turns on the Chapter 12 river.
+
+Use the analysis Python with OpenCV. The reference route uses the local river
+save, default mouse speed, 3840x2160 HDR10 and a 1920x1080 view. --replay
+takes control of one fresh Steam session. Without it, only read local films.
+The results include wave motion, changes in view, tracking error and DLSS.
+"""
+
+import argparse
+import json
+import sys
+import time
+from pathlib import Path
+
+import cabin_sweep
+import check_place
+import cv2
+import film
+import frame_capture
+import game
+import numpy as np
+import orbit_session
+import perf_session
+
+CROP = (2368, 535, 3840, 1263)
+TAKES = {
+    "game_a": "enabled=0",
+    "old": "bake_test=8192",
+    "rt": "quality_mask=0",
+    "pt": "path_traced=1",
+    "rtq": "quality_mask=31",
+    "ptq": "path_traced=1,quality_mask=32",
+    "rt_debug": "bake_test=16384",
+    "game_b": "enabled=0",
+}
+REPEAT = {
+    "pt": TAKES["pt"],
+    "old_pt": "path_traced=1,bake_test=8192",
+    "old": TAKES["old"],
+    "rt": TAKES["rt"],
+    "old_again": TAKES["old"],
+    "rt_again": TAKES["rt"],
+    "game_a": TAKES["game_a"],
+    "game_b": TAKES["game_b"],
+}
+
+
+def counts(name):
+    if name.startswith("game"):
+        return 163, 2
+    return (148 if name.endswith("q") else 174), 1
+
+
+def sequence(takes):
+    box = ",".join(f"{name}={x}" for name, x in zip(("x0", "y0", "x1", "y1"), CROP, strict=True))
+    steps = []
+    for name, settings in takes.items():
+        count, interval = counts(name)
+        # Turn back in the next settling interval. Allow 2.5 s even in the game controls.
+        settle = 440 if interval == 2 else 258
+        steps += [f"hold_{name}:2:{settle}:{box},{settings}", f"{name}:{count}:2:every={interval},{box},{settings}"]
+    return ";".join(steps)
+
+
+def turn(dx, steps):
+    start = time.perf_counter()
+    for i in range(steps):
+        if not game.game_in_front() or perf_session.modifiers_held():
+            raise RuntimeError("Lost focus or a modifier was pressed")
+        orbit_session.user32.mouse_event(orbit_session.MOUSEEVENTF_MOVE, dx, 0, 0, 0)
+        time.sleep(max(0, start + (i + 1) * 0.01 - time.perf_counter()))
+
+
+def replay(folder, takes):
+    save = Path(__file__).resolve().parents[1] / "build/test_saves/ch12_bronco_river.sav"
+    if not save.is_file():
+        raise ValueError(f"Missing {save}")
+    settings = cabin_sweep.lighting_settings("rt")
+    settings.update(CaptureKey="220", CaptureSequence=sequence(takes), DumpFolder=str(folder.resolve()))
+
+    def record(started):
+        time.sleep(10)
+        turn(-10, 70)
+        time.sleep(1.2)
+        pos = Path(game.LOG).stat().st_size
+        if not game.tap(220, False, 0):
+            return False
+
+        def expect(marker, timeout):
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                if not game.game_in_front():
+                    return False
+                with open(game.LOG, "rb") as stream:
+                    stream.seek(pos)
+                    text = stream.read().decode(errors="replace")
+                if any(s in text for s in ("Frame capture cancelled", check_place.CRASH, "sequence rejected")):
+                    return False
+                if marker in text:
+                    return True
+                time.sleep(0.04)
+            print("Timed out waiting for", marker)
+            return False
+
+        total = 2 * len(takes)
+        for index, name in enumerate(takes):
+            if index:
+                if not expect(f"step {2 * index + 1}/{total}: hold_{name} (", 25):
+                    return False
+                turn(3, 165)
+            if not expect(f"step {2 * index + 2}/{total}: {name} (", 32):
+                return False
+            time.sleep(0.11)
+            print(name, "turn", orbit_session.clock(), flush=True)
+            turn(-3, 165)
+        return expect("Capture done:", 25) and check_place.CRASH not in game.log_since(started)
+
+    return check_place.replay(folder, save, record, settings)
+
+
+def images(folder, name):
+    meta, raw, size, times = film.load(folder, name)
+    count, every = counts(name)
+    width, height = CROP[2] - CROP[0], CROP[3] - CROP[1]
+    if (
+        meta["crop"] != list(CROP)
+        or (meta["width"], meta["height"]) != (width, height)
+        or meta.get("scale") != 1
+        or meta["frames"] != count
+        or meta["every"] != every
+        or len(times) != count
+        or size != width * height * 4
+        or Path(raw).stat().st_size != count * size
+        or meta["dxgi_format"] != 24
+        or meta["color_space"] != "hdr10_pq"
+        or np.any(np.diff([t for t, _ in times]) <= 0)
+    ):
+        raise ValueError(f"Expected complete 4K HDR crop for {name}")
+    return np.memmap(raw, dtype="<u4", mode="r", shape=(count, height, width))
+
+
+def features(frame):
+    # Tracking uses contrast in one PQ channel on the rock, above the waves.
+    # Measurements below it use linear light and all three channels.
+    channel = (frame[123:378:2, ::2] >> 10) & 1023
+    return np.clip(channel.astype(np.int16) - 140, 0, 255).astype(np.uint8)
+
+
+def track(before, after, points):
+    moved, good, error = cv2.calcOpticalFlowPyrLK(before, after, points, None, winSize=(17, 17), maxLevel=3)
+    keep = (good.ravel() > 0) & (error.ravel() < 27)
+    if keep.sum() >= 9:
+        affine, inliers = cv2.estimateAffine2D(points[keep], moved[keep], ransacReprojThreshold=1.4)
+        if affine is not None and inliers.sum() >= 9:
+            return affine
+    return None
+
+
+def measure(reference, frames):
+    mask = np.zeros_like(reference)
+    mask[42:107, 63:184] = 255
+    points = cv2.goodFeaturesToTrack(reference, 150, 0.015, 3, mask=mask)
+    if points is None or len(points) < 9:
+        raise ValueError("No textured rock in the reference frame")
+    previous = features(frames[0])
+    motion = track(reference, previous, points)
+    rows = []
+    for i, frame in enumerate(frames):
+        if motion is None:
+            break
+        current = features(frame)
+        warp = track(previous, current, cv2.transform(points, motion))
+        if warp is None:
+            break
+        motion = (np.vstack([warp, [0, 0, 1]]) @ np.vstack([motion, [0, 0, 1]]))[:2]
+        previous = current
+        x, y = np.round((motion @ [131, 82, 1]) * 2 + [0, 123]).astype(int)
+        y += 150
+        width = round(77 * motion[0, 0])
+        if width < 45 or x + width >= frame.shape[1] or x < width or y < 53 or y + 53 >= frame.shape[0]:
+            break
+        box = np.ascontiguousarray(frame[y - 53 : y + 53, x - width : x + width])
+        rgb = frame_capture.decode_frame_to_scrgb(box, 2 * width, 106, 24, "hdr10_pq")
+        light = rgb @ np.array([17.008, 57.216, 5.776], np.float32)
+        stops = np.log2(0.05 + np.maximum(0, light))
+        rows.append([i, int(x), int(y), float(stops.mean()), float(stops.std())])
+    return rows
+
+
+def report(rows):
+    a = np.asarray(rows)
+    if len(a) < 20 or not np.isfinite(a).all() or a[0, 1] >= 365 or a[-1, 1] < 1310:
+        raise ValueError("Could not follow the rock through the edge of the picture")
+    for label, left, right in (("interior", 365, 1160), ("edge", 1160, 1472)):
+        region = a[(a[:, 1] >= left) & (a[:, 1] < right)]
+        if len(region) < 6 or np.any(np.diff(region[:, 0]) != 1):
+            raise ValueError(f"Missing frames in {label}")
+        jumps = np.abs(np.diff(region[:, 3]))
+        print(
+            f"{label:>9} {len(region)} frames, {2 ** region[:, 3].mean():.2f} nits, "
+            f"p95 {np.percentile(jumps, 95):.4f} stop, largest {jumps.max():.4f} "
+            f"after frame {int(region[jumps.argmax(), 0])}"
+        )
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("folder", type=Path)
+    parser.add_argument("--replay", action="store_true", help="start a new Steam session and capture the route")
+    parser.add_argument("--repeat", action="store_true", help="use the interleaved comparison with PT control")
+    args = parser.parse_args()
+    takes = REPEAT if args.repeat else TAKES
+    if args.replay and not replay(args.folder, takes):
+        return 1
+    cv2.setNumThreads(1)
+    reference = features(images(args.folder, "rt")[5])
+    results = {}
+    for name in takes:
+        print(name)
+        results[name] = measure(reference, images(args.folder, name))
+        report(results[name])
+    (args.folder / "reflection-motion.json").write_text(json.dumps(results), encoding="utf-8")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

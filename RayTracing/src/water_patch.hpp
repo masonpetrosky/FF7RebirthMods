@@ -5,7 +5,8 @@
 //   ReflectionCubemaps
 //      SampleLevel) and SV_Target1.x with SV_Position.z (reversed-Z depth), keeping all wave normal maps and discard().
 //   2. PatchReflect: adds a ByteAddressBuffer SRV at t0, space99 (WaterReflect). Geometry hits supply
-//      the traced reflection at full confidence. Misses preserve the game's inline SSR and cubemap blend.
+//      the traced reflection. A visible hit can read the colour at the hit point, checked against scene depth.
+//      Misses preserve the game's inline SSR and cubemap blend.
 // SPDX-License-Identifier: MIT
 
 #pragma once

@@ -1,26 +1,34 @@
 # FF7 Rebirth Mods
 
-## Combined 0.2.0 candidate
+## Combined 0.3.0 candidate
 
-The [Combined build](Combined) pairs ray-traced shadows and ambient occlusion with the five gameplay
-and rendering fixes below. Unreal keeps its own ambient lighting and reflections. Set NVIDIA DLSS in
-the game to use Ray Reconstruction. **F2** switches the lighting during play.
+The [combined add-on](Combined) includes the five fixes below and two lighting modes.
+Open **ReShade → Add-ons → FF7 Rebirth Mods** and pick one.
 
-Install **ReShade 6.9.1 with full add-on support**. The [setup guide](Combined/INSTALL.txt) covers
-upgrades, optional [RenoDX HDR](https://github.com/clshortfuse/renodx/releases/tag/snapshot), settings
-and removal. This is a local test candidate. The public Nexus archive remains the older experiment.
+- **Ray tracing** gives you independent switches for global illumination, reflections,
+  shadows and ambient occlusion. Shadows and AO start on. Choose Performance or Quality per effect.
+- **Path tracing** samples direct light, diffuse bounce and glossy reflections together.
+  Choose Performance or Quality for the whole renderer. Switching back restores your RT choices.
+
+Both keep the game's baked lighting as a guide to how bright a room should be.
+Uncheck the active mode for the game's lighting. **F2** lets you compare during play.
+
+Use **ReShade 6.9.1 with full add-on support** and select NVIDIA DLSS in the game's settings.
+The [setup guide](Combined/INSTALL.txt) covers upgrades, optional
+[RenoDX HDR](https://github.com/clshortfuse/renodx/releases/tag/snapshot) and removal.
+See [settings](RayTracing/docs/settings.md) and [test results](RayTracing/docs/state.md).
 
 ## A note on the path tracing build
 
-**Please don’t use the archived path tracing build for a playthrough.** I’ve stopped working on path tracing for Rebirth. I’m leaving the code and my development notes here as a resource for other modders.
+**0.3.0 is a private candidate.** The [older experiment on Nexus](https://www.nexusmods.com/finalfantasy7rebirth/mods/2627)
+is for reproducing issues. Avoid that build for playthroughs.
 
-I’ve spent the last few months modding FF7 Rebirth. My approach to path tracing was to work with the lighting the game already had. What impressed me about [Catalyst’s work](https://www.youtube.com/watch?v=roQR2Spj2j4) was seeing him go back into scenes, move lights and add new ones by hand. That’s the kind of care I’d want in a version I’d play myself. I think he’s going to do a better job than I could, and his is the mod I’ll be waiting for.
-
-**[Renderer source](RayTracing/src) · [Development notes](RayTracing/docs/recon.md) · [Renderer map](RayTracing/docs/map.md)**
-
-Some of the most useful work here may be outside the path tracer, including [Vegetation and Hair Fix](VegetationAndHairFix), [NPC Motion](NpcMotion), [DLSS Frame Generation Preset B](NpcMotion/src/dlss_fg.cpp) and [anisotropic filtering](Anisotropic).
-
-Catalyst, if anything here saves you some work, I’d be glad to see you use it. That goes for anyone else working on Rebirth, too.
+[Catalyst's work](https://www.youtube.com/watch?v=roQR2Spj2j4) explores lighting Rebirth
+with hand-placed lights. This project uses the game's own lights and environments.
+Other modders are welcome to use the [renderer source](RayTracing/src),
+[development notes](RayTracing/docs/recon.md) and [code map](RayTracing/docs/map.md).
+See also [DLSS Frame Generation Preset B](NpcMotion/src/dlss_fg.cpp) and
+[anisotropic filtering](Anisotropic).
 
 ## Standalone fixes and developer resources
 

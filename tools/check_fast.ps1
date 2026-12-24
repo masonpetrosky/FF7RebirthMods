@@ -49,7 +49,7 @@ $root = Split-Path -Parent $PSScriptRoot
 Push-Location $root
 try {
   if ($Build) {
-    $targets = @('rr_preset_test', 'bias_routine_test', 'flat_table_test', 'pass_times_test', 'background_test',
+    $targets = @('rr_preset_test', 'bias_routine_test', 'flat_table_test', 'lighting_profile_test', 'pass_times_test', 'background_test',
                  'shader_memory_test', 'log_file_test', 'frame_limit_test', 'streaming_fix_test', 'load_trace', 'FF7RebirthMods',
                  'FF7RebirthAnisotropic')
     if ($ShowOutput) {
@@ -70,6 +70,7 @@ try {
     'build\NpcMotion\rr_preset_test.exe',
     'build\NpcMotion\bias_routine_test.exe',
     'build\RayTracing\flat_table_test.exe',
+    'build\RayTracing\lighting_profile_test.exe',
     'build\RayTracing\pass_times_test.exe',
     'build\common\background_test.exe',
     'build\StreamingFix\log_file_test.exe'

@@ -40,7 +40,7 @@ status  whether the game runs, whether this script started it, whether it is in 
         that Steam has not finished.
 
 No Esc is ever sent (the Claude app takes a system-wide Esc as its Stop). Exit code 0: done; 1: not done, said why;
-3: closed, its exit recorded as a crash.
+3: closed, its exit recorded as a crash. 4: closed by force after the 60 s timeout.
 """
 
 import argparse
@@ -104,8 +104,8 @@ LAUNCH_GRACE = 30.0
 # 2026-12-09); one that has stood this long waits for a person.
 HELD_AFTER = 10.0
 WM_CLOSE = 0x0010
-# The saves (Documents\My Games\...\Steam\<the account's id>): the user's own, and slot 27 the tests' (another player's
-# cleared save with Chapter Selection, at the user's OK on 2026-12-13). A session writes them (the game autosaves into
+# Treat all installed saves as the player's, including slot 27. Use --save to stage the cleared game
+# for Chapter Selection in a free slot. A session writes saves (the game autosaves into
 # slot 000), and the title's Continue loads the newest save of any slot, so start keeps a copy of every save file in
 # SAVES_KEPT and close, once it has closed the game, puts back any the session changed or made (the session's own
 # beside the copy, "session-<name>"): the user's Continue is never a session's. With no game left to close it only
@@ -317,22 +317,33 @@ def put_back_saves(kept):
             print(f"{now()} {name}: made in the session, moved to {SAVES_KEPT}")
 
 
-def ours():
-    """True when the running game is one this script started: a process the marker names (by its number and the
-    time it began: Windows gives a number out again), or one of a launch this script asked for: Steam's log names
-    it, or it began within LAUNCH_GRACE of that launch's last line (before the log names it)."""
+def session_process():
+    """Return one (pid, creation time) for our test, or None if ambiguous.
+
+    Match the marker by both fields as Windows reuses process IDs. During
+    startup, use Steam's list or the time window before the ID appears.
+    """
     marker = read_marker()
-    running = {pid: process_created(pid) for pid in game_pids()}
-    for pid, created in marker.get("games", []):
-        if running.get(pid) is not None and abs(running[pid] - created) < 2.0:
-            return True
+    pids = game_pids()
+    if len(pids) != 1:
+        return None
+    pid = pids[0]
+    created = process_created(pid)
+    if created is None:
+        return None
+    for known, when in marker.get("games", []):
+        if known == pid and abs(when - created) < 2.0:
+            return pid, created
     for launch in launches_asked(marker):
-        for pid, created in running.items():
-            if created is None or created < launch["asked"] + ASKED_FROM:
-                continue
-            if pid in launch["pids"] or created <= launch["moved"] + LAUNCH_GRACE:
-                return True
-    return False
+        if created < launch["asked"] + ASKED_FROM:
+            continue
+        if pid in launch["pids"] or created <= launch["moved"] + LAUNCH_GRACE:
+            return pid, created
+    return None
+
+
+def ours():
+    return session_process() is not None
 
 
 def claim():
@@ -458,12 +469,17 @@ def start(args):
     time.sleep(19.0 if args.plain else 16.0)  # the logos, to the title's prompt
     if not bring_game_to_front():
         print(f"{now()} the game did not come in front", flush=True)
-    for press, (vk, extended, delay) in enumerate(title_inputs(args.load_row), 1):
+    inputs = title_inputs(args.load_row)
+    for press, (vk, extended, delay) in enumerate(inputs, 1):
         key = {0x0D: "Enter", 0x26: "Up", 0x28: "Down"}[vk]
         if not tap(vk, extended, 30):
             print(f"{now()} {key} {press} not sent: the game was not in front", flush=True)
             return 1
         print(f"{now()} {key} {press}", flush=True)
+        # Only the load-transition recorder needs control before the fade.
+        # The replay still owns the save, foreground check and close sequence.
+        if press == len(inputs) and getattr(args, "record_load", False):
+            return 0
         time.sleep(delay)
     if args.plain or CAPTURE_OFF_LINE.search(log_since(started)):
         time.sleep(12.0)
@@ -500,6 +516,22 @@ def settle_saves():
         write_marker(marker)
 
 
+def force_close(process):
+    # The user might have relaunched during the minute spent waiting for a
+    # graceful exit. A process name or a recycled PID alone cannot identify it.
+    if process is None or session_process() != process:
+        print(f"{now()} the test process changed during close. Left the game and saves alone.")
+        return 1
+    subprocess.run(["taskkill", "/F", "/PID", str(process[0])], capture_output=True)
+    time.sleep(3.0)
+    running = game_running()
+    print(f"{now()} the game did not close in 60 s. Forced exit requested for PID {process[0]}. Running now {running}")
+    if running:
+        return 1
+    settle_saves()
+    return 4  # the run failed even when recovery succeeded
+
+
 def close(args):
     if not game_running():
         launch = under_way(read_marker())
@@ -513,11 +545,16 @@ def close(args):
                     f"{SAVES_KEPT}; --put-back when the session's own game crashed)"
                 )
         return 1 if launch else 0
-    if not ours():
-        print("the running game was not started by this script (the user's own?): left alone")
+    process = session_process()
+    if process is None:
+        print("Could not identify a single game started by this script. Left the game alone.")
         return 1
     asked = time.time()
     for hwnd in game_windows():
+        owner = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(wintypes.HWND(hwnd), ctypes.byref(owner))
+        if owner.value != process[0] or process_created(owner.value) != process[1]:
+            continue
         user32.PostMessageW(wintypes.HWND(hwnd), WM_CLOSE, 0, 0)
     end = time.time() + 60
     while time.time() < end:
@@ -527,13 +564,7 @@ def close(args):
             return exit_crash(asked)
         time.sleep(1.0)
     if args.force:
-        subprocess.run(["taskkill", "/F", "/IM", GAME], capture_output=True)
-        time.sleep(3.0)
-        print(f"{now()} the game did not close in 60 s and was ended: running now {game_running()}")
-        if game_running():
-            return 1
-        settle_saves()
-        return 0
+        return force_close(process)
     print(f"{now()} the game did not close in 60 s (close --force ends it)")
     return 1
 

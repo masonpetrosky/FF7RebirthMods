@@ -7,27 +7,93 @@
 - `tools/test_load_trace.py` — Automated load/unload/INI-migration/coexistence contract suite driven by `tools/load_trace.cpp` + `tools/load_trace_reshade.cpp`.
 - `tools/fetch_dlss_sdk.ps1` / `tools/fetch_dxc.ps1` — Fetch git-ignored NVIDIA DLSS SDK headers and pinned DXC release into `third_party/`.
 
+## Lighting measurements
+
+For whole-frame timings use `tools/bench_lighting.py FOLDER --replay rt` with the
+analysis Python. Other profiles are `game`, `default` (shadows and AO) and `pt`.
+Append `--quality` for Quality. Run each arm at least three times in alternating
+order. Leave the display on and the GPU free. The tool records PresentMon without
+film, matches the same flight by camera cuts, checks frame order, RR and the expected
+passes, then reports frame times. Without `--replay` it rechecks a saved run.
+See [the lighting controls](../RayTracing/docs/settings.md).
+
+For an in-game pass check, run `tools/check_lighting_modes.py FOLDER 1 --replay`
+then repeat for parts 2 and 3 in their own folders. This requires the Kalm
+inn test save and the same graphics settings, with Frame Generation off.
+Each session covers 27 RT combinations, both PT presets and game lighting
+at the beginning and end. The three sessions cover all 81 ways to select
+off, Performance or Quality on the four effects. Read the saved log again
+with the same command without `--replay`. A switch can fall partway through
+a report. Discard that report and check every complete window before the
+next switch. These counters measure which passes ran. Use the native GPU
+replays for differences in sampling and the overlay for UI persistence.
+
+For a fixed camera use `RayTracing/tools/lighting_compare.py FOLDER rt pt`.
+Record three controls named `game_a`, `game_b`, `game_end` around the listed
+steps with the add-on's frame capture, no scaling. `--prefix` selects a view
+and `--crop X Y X1 Y1` restricts the analysis to an area divisible by 16.
+The tool measures the same patches across all arms. Inspect the count and the
+repeated controls. A camera move, an animated object or a real change in the
+reflection pattern may exclude important surfaces, so check crops and moving
+shots too.
+
+Use `tools/water_motion.py FOLDER --replay` to follow a reflected outcrop
+during a turn on the Chapter 12 river. Run again in another folder with
+`--repeat` for the alternate order. This needs the local river test save,
+analysis Python with OpenCV, default mouse speed, 4K HDR10 and the same
+game settings. Each run takes over a fresh game session, records about
+6 GB of unscaled crops and closes the game. Without `--replay` the tool
+only reads a previous run. See [lighting tests](../RayTracing/docs/lighting-tests.md)
+for limits on interpretation.
+
 ## Chapter 12 lighting across shots
 
-Use `tools/cabin_sweep.py FOLDER --replay pt` with the shared analysis Python for the opening through
-the cabin. Use another folder with `--replay game` for the control. The 1,140 HDR frames per flight
-take 9.5 GB each flight at half the 4K display dimensions. Use
-`tools/cabin_sweep.py PT_FOLDER --compare GAME_FOLDER` for matched blue/red ratios, brightness and
-tattoo contrast on the original save. Inspect the sampled patches after changes in framing. Cuts
-are timed by the camera log. The two flights are sampled independently. See session 124 in
-`RayTracing/docs/recon.md`. The continuous recording samples every fifth present (every tenth
-on game lighting). For a short PT regression run use `tools/cabin_sweep.py FOLDER --replay flashes`.
-It starts one cut before the cabin and records 790 consecutive presents at 768×432 (about 1 GB).
-It requires coverage of cuts 14–18 and fails on short, broad brightness spikes within a shot.
-Use `--check-flashes` on that same folder to repeat the check without launching the game.
-Check the log for loss of scene fit too. At the first frame, the brightness check compares
-only with the next quarter second in the new shot. Keep `cabin_motion.py` for local flicker.
+Run `tools/cabin_sweep.py FOLDER --replay pt` or `--replay rt` with the analysis Python.
+Use `--quality` to select Quality, and `--replay game` in a separate folder for a control with
+RR still on. The recording uses 1920×1080 frames sampled every fifth present (every ninth
+in the control), about 8.5–10.4 GB per flight. Use `--compact` to save 960×540 frames
+at intervals of four (Performance), three (Quality) and seven (control), about 3.3–3.7 GB. The camera log anchors the two flights.
+For controlled comparisons add `--bake-test 1` on an RT or PT sweep to retain the original
+diffuse input, `--bake-test 2` for native reflections or `--bake-test 3` for both. Keep the
+same preset and recording rate. See the [capture controls](../RayTracing/docs/settings.md)
+for the other comparisons.
+Use `tools/cabin_sweep.py TRACED_FOLDER --compare GAME_FOLDER` for matched colour ratios,
+brightness and tattoo contrast. Add `--match` for a brightness comparison that tracks
+skin and clothing by pattern near each timestamp. It lists skipped poses with low
+correlation. Inspect the sampled patches after a change in framing.
 
-For a streaming change, use `tools/cabin_sweep.py FOLDER --replay streaming` (about 3.2 GB).
-This checks complete shots through cut 26 in a 2,400-frame recording and waits for ten renderer reports
-after cut 27. It requires the affected group to finish a base decode in a full batch from cut 19
-onward. Missing that coverage fails the check even if the game stayed up. Check the changed
-residency counts in the log and the recovered group's entries and stale triangles.
+The short flash check uses `--replay flashes` for PT or `--replay rt-flashes` for RT.
+It records 1,250 consecutive presents at 480×270 (about 650 MB) and checks cuts 14–18
+for broad brightness spikes. Repeat a check with `--check-flashes` on the same folder.
+At a cut, compare the first frame only with that shot. Test a broad
+flash against the next quarter second. Also check the median brightness
+step across the central area on three consecutive frames. Flag more than
+a quarter stop up or down on frame one if the next change is at most
+0.10 stop. This catches overlapping lamps even in a dim cabin. Check
+the original recording for moving subjects, black fades and camera timing.
+Use `--replay streaming` or `--replay rt-streaming` for a 3,000-frame recording
+through cut 26 (about 1.56 GB), followed by ten renderer reports after cut 27.
+From cut 19 onwards require a completed base pass decode with a valid dispatch,
+zero stale triangles and acceleration structures for all river prefabs.
+Add `--approach` for the load transition and the first outdoor cuts too.
+The recording starts as soon as the save is selected and includes cuts 4
+through 26. Budget 4 GB for 7,650 frames on Performance or 3.4 GB for
+6,450 on Quality. Use `--check-streaming --approach` to verify that whole
+range. A shorter cabin replay cannot pass the longer check.
+
+The consecutive recordings also check the first frame of each new shot.
+Use three frames starting within 15 ms of the cut and spanning at most
+100 ms. At 480×270, average 10×10 squares over the centre. Require a third
+of the squares to stay above 0.25 nits. Compute the median signed change
+in log2 luminance with a 0.05 nit offset. Flag a first step over 0.25 stops
+in either direction when the following step is at most 0.10. This catches
+a lamp remaining active for one frame on a cut. Dark fades and recordings
+that miss the cut cannot establish whether that first frame was correct.
+
+Use `--check-streaming` to verify an existing cabin recording. Add `--full-batch`
+to either command to reproduce the original 32-request stress condition.
+The current scheduler often has only one pending job at the river. A normal
+streaming pass cannot establish that the stress condition ran.
 
 For the next build, record only the new PT flight. Run
 `tools/cabin_sweep.py NEW_PT --compare GAME_FOLDER --previous OLD_PT --video review.mp4`

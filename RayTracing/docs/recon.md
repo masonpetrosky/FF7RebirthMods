@@ -265,6 +265,14 @@ Found while building the capture of the masks (2026-11-08):
   leaves, 8-78% of their texels at least 0.5.
 - The GPU's BC4 decoding (RTX 5070 Ti) differs from the format's exact interpolation by up to 5/255: of Kalm's masks
   0.1% of the texels, all within six steps of 0.5, come out on the other side of 0.5 than a decode by the spec.
+- **BC4 metallic, 2026-12-24.** On ship metal maps the discrepancy reaches 6.2/255. To measure it independently,
+  make a 256×4 texture of 64 blocks. A pair of adjacent blocks holds the same endpoints with codes 0–3 and 4–7
+  in the top row. Use (255, 0), (0, 255) first, then (73n, 151n) mod 256 for n from 2 to 31. Read the red
+  channel through the same 256-load shader as the sRGB ramp. The interpolants of the second endpoint have
+  numerators 36, 72, 113, 144, 185, 221 over 257 in eight-value mode and 48, 96, 161, 209 over 257 in
+  six-value mode. The two special codes remain 0 and 1. All 256 readings agree within 0.00007 on the byte
+  scale. Use this second decoder with the measured BC1 decoder in the albedo test. The CPU comparison still
+  requires agreement within one step of a byte and the mean still uses the specification.
 
 **Characters and props.** Of Kalm's 177 base pass draws, 43 skinned ones have a pixel shader that discards (four
 shaders), the GPU-scene props none. Three of the four shaders (42 draws, 0.24 M triangles) first fade by
@@ -2731,3 +2739,138 @@ floor's median blue/red channel ratio was 0.24 vs 0.64 in Kalm and
 0.43 vs 0.09 on the ship. Inspect the contributions of local lights,
 emissive surfaces and indirect fill in both rooms before adjusting
 brightness or colour. The errors point in opposite directions.
+
+## Streamed opacity and water inputs, 2026-12-23
+
+On the Costa del Sol street the early and late resident textures
+of the same group can differ by three mip levels while that
+group stays resident. For a masked batch, keep the
+copied width and height for **every** material in the second
+half of its table. This includes the two constant cases. An
+apparently opaque or transparent mip can resolve into holes.
+Only inspect materials named by entries the batch reads. Reuse
+its texture index and select the same level in the claim and
+copy passes. Upgrade an existing record atomically only for a
+larger level, restoring the previous record on claim overflow.
+Use a new slot. A previous frame's record still has the earlier
+row pitch. Keep the old slot owned by the group until its mesh
+records are written again, then use the normal quarantine.
+This costs 16 KiB per active mask table and 256 bytes per list.
+Character and prop masks already refresh on their own schedule.
+Base-colour tiles have a maximum side of 64.
+
+Use `rdc_meshdispatch.py` with `RDC_SAVEBUF` on masked draws
+3810, 3848 and 3866 of the street frame. Export their masks
+with `export_masks_reference.py`. On these three and three inn
+batches, `masks_test --gbv` saw 53 upgrades, 52 with previous
+slots. The test binds coarse views at up to 64 texels a side,
+restores the full textures and then binds the coarse views again.
+It compares the new bits with a direct capture, keeps the previous
+slots byte-identical and requires zero downgrades. See
+[the in-game check](lighting-tests.md#leaf-shadows-after-loading).
+
+The river water draw 5774 reads scene depth 2340. Its full depth
+plane was identical to the opaque depth at composite 5680. The
+draw's own depth target 2339 was closer on 1,089,762 pixels
+afterwards. Use the water shader's existing **read** texture.
+Its colour copy 227413 matched the pre-draw colour 2382 on all
+2,073,600 pixels. On the beach, draw 14504 bound copy 315964
+and target 2381, matching on all but one pixel. Both shaders
+passed the two patch checks with DXIL validation. The copy
+already holds exposed values. Undo the pre-exposure once.
+
+The extra four bytes per pixel in `water_reflect.hlsl` hold
+13 bits per projected coordinate and six for a weight. Limit
+the weight to 52/64. Store the projected reversed Z scaled by
+1,024 in the existing fourth half. The inserted loads use the
+same texel in depth and scene colour. Fade from full weight to
+zero between 1/256 and 2/256 relative depth error and over the
+outer 4.5% of the view. Only visible hits use this path. A ray
+missing the captured geometry preserves the game's colour and
+confidence. A ray that hits something behind the viewer still
+has its own traced colour.
+
+## Character samples and the floor cache
+
+With baked guidance a rough jacket no longer needs the same sample
+count as the eyes. The character queue in `path_indirect.hlsl` reserves
+one range at each end of the pixel list using wave prefix counts.
+`probes.hlsl` uses the same split for independent GI. Skin and eyes
+use the upper end, descending. Every live pixel can enter at most one
+range. Keep the extra count separate from the count that drives the
+indirect dispatch. Empty waves, mixed shading models and a dispatch
+rounded up to a whole group must all obey that bound. A camera cut
+doubles character samples for two frames. It leaves scenery alone.
+`tests/guided_lighting.hpp` reads back the counts and pixel indices.
+
+The six directional floor bins of a cell share a fallback when the
+requested directions lack evidence. A reader used to sum the six
+bins for every neighbour. Now the writer stores the same mean at
+`kFloorMeanAt` when updating the cell, including when the world
+grid wraps. The cache takes 2 MiB. The mean is independent of the
+viewer. It never mixes cells or feeds the next frame's fit.
+
+On cut 24 of the Chapter 12 flight, compare the same 1152×856 crop
+from the 4K output. Exclude the first tenth of a second. The captured
+rate in RT rose from 41.7 to 53.1 frames per second on Performance
+and from 31.7 to 39.8 on Quality. The median time in pixel lighting
+inside the cabin fell from 7.3 to about 4.1 ms in Performance.
+These development measurements include recording overhead.
+Use unfilmed PresentMon trials for play speeds.
+
+For a check on noise, warp neighbouring facial patches into the centre
+frame with Farnebäck flow, interpolating to ±40 ms. Take the median
+absolute deviation from their average in log2(0.2 + nits). In the
+3–14 pixel band on the cheek the result was 0.0047 stop with game
+lighting, 0.0050 before and after in Performance, 0.0050 and 0.0046
+in Quality. On the forehead it was 0.0102 in game, 0.0173 and 0.0165,
+0.0169 and 0.0178 respectively. Motion, lighting changes and RR all
+contribute to the residual. The forehead still shows more variation
+than the control.
+
+### Lamp images and origin precision, 2026-12-24
+
+A radial shader can use `DeferredLightUniforms_SourceTexture`.
+The 538-lamp ship view has 12 such draws sharing one image.
+Kalm's inn has 16 such draws with **three** different images.
+All four observed bindings were 64×64 BC6H. The images varied
+almost exclusively with latitude. The darkest band in one was
+full intensity in another. Applying one image to all 16 draws
+gave a game-to-replay energy ratio of 0.8370 on default lit
+materials. Selecting by the resource actually bound gave 0.9996.
+The difference from using bare lamps was 45.6% of bare light
+in Kalm and 0.004% on the ship.
+
+Read the SRV in its pixel shader state at the draw. Copy its RGB,
+the two light axes and the slot stamp to the tail of the mask
+buffer. The alpha slot count excludes that region. A lamp's
+record carries the stamp in the word reserved for the identity
+of emissive geometry. The high bit distinguishes them. Keep both
+angular coordinates, so a pattern with horizontal variation can
+be reproduced as well. The game samples using derivatives. Our
+rays read the most detailed bound level and use bilinear filtering.
+Only the winning sample needs a lookup for stochastic lighting.
+Importance selection can still use the unshaped source.
+
+The 99th percentile relative error of the lamp shader against
+double precision was 0.105% in Kalm. It also appeared on pixels
+with no textured light. The compiler emitted a subtraction from
+a world position near 100,000 cm before adding the pre-translation.
+Rounding the receiver to a float in world coordinates in the CPU
+reference reproduced the error. Keep the independent double
+reference. Bound the translated light position to the geometry
+domain before subtracting the receiver. Applying `precise` to
+the whole calculation also inhibited fusion far into the inlined
+shading calculations.
+
+### Interpreting cutouts at Costa del Sol
+
+Of the quarter-grid depth matches lost by applying cutouts on
+the beach, 76 came from the apparent ground behind the palm.
+For these samples two opaque LocalVF dispatches contained the
+actual foreground. Their mesh output projects onto 29 and 47 of
+the samples respectively, in each case within 1% of the game's
+depth. All 5,578 decoded triangles matched their mesh outputs
+within 0.0022 cm. Without these props the opaque card can produce
+a coincidental depth match. Use `export_meshlet_draws.py` for a
+separate replay with these surfaces present.

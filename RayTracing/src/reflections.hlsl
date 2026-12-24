@@ -18,6 +18,8 @@
 
 #include "probes_common.hlsli"
 #include "path_trace.hlsli"
+#include "bake_guidance.hlsli"
+#include "glossy.hlsli"
 
 #ifndef REFLECT_HITS
 #define REFLECT_HITS 1
@@ -127,7 +129,7 @@ float3 LobeFarField(SurfaceRays s, float3 v, float alpha) {
     // directions (F near 1) count as little as the rest (F 0.04), and on Kalm R came out 20% bright.
     value.w = GgxSampleWeight(ReflectF0(id.xy), alpha, nov, nol, voh).x;
     if (dot(l, s.geometric) > 0)
-      value.rgb = value.w * GatherRay(SafeRayOrigin(s), 0, l, REFLECT_HITS, asfloat(SkyLevelIn.Load3(0)), state);
+      value.rgb = value.w * GatherRay(SafeRayOrigin(s), 0, l, REFLECT_HITS, BounceSky(), state);
   }
   AddReflection(id.xy, value);
 }
@@ -195,7 +197,7 @@ float3 LobeFarField(SurfaceRays s, float3 v, float alpha) {
 // quarter of the rays a history holds before its pixel stands alone (0: no filter); bit 31: the game's motion vectors
 // bound (t13: the add-on's, at the composite; a moving object's history follows them).
 static const float kReflectCutoff = 0.4, kReflectRougher = 0.6;
-static const uint kCountAt = 0, kWorkedAt = 4, kPrevAt = 16, kMotionAt = kPrevAt + 128, kListAt = kMotionAt + 144;
+static const uint kCountAt = 0, kWorkedAt = 4, kPrevAt = 16, kMotionAt = kPrevAt + 128, kListAt = kSpecListOffset;
 // The glossy parts' own motion this frame (build 59; the log's, GlossyMotionLog), 36 words at kMotionAt: the pixels by
 // their own motion in bins of 0.5 render pixels (words 0-15, the last 7.5 and more); the path-traced form's hold's
 // light (16-31, CountLight); those whose hold is 0.5 or more (32, hit distance 0); the sum of their forms' share of
@@ -221,9 +223,19 @@ uint HeldAt(uint parity) { return HistoryAt(0) + ReflectPixels() * (8 + parity *
 // Each traced pixel's first hit distance this frame (cm; 65504 where the first ray met the sky or no ray went): the
 // specular hit distance Ray Reconstruction takes ("Every effect as NVIDIA intends", docs/plan.md, stage 6), after the
 // two histories.
-uint HitAt() { return FrameAt() + ReflectPixels() * 40; }
+uint HitAt() { return kListAt + ReflectPixels() * kSpecHitOffset; }
 static const float kNoHit = 65504;  // NVIDIA's guide: FP16's largest at the sky
 uint ReflectIndex(uint2 offset) { return offset.y * RectSize().x + offset.x; }
+// The same view's diffuse pass may already have traced the camera ray.
+// Compare the full reverse-Z value before trusting the result. Reclassify
+// an uncovered pixel or a different surface in the SSR depth texture.
+bool MovingSurface(uint2 offset, float z) {
+  if (out_pitch == kSharedDepth) {
+    const uint packed = WorkBuf.Load(HitAt() + ReflectIndex(offset) * 4);
+    if ((packed & 0x7fffffffu) == asuint(z)) return (packed >> 31) != 0;
+  }
+  return IsCharacterSurface(SurfaceAt(int2(uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + offset), z));
+}
 // The history this frame writes: the one Remember did not mark as written last.
 uint WriteParity() { return (WorkBuf.Load(kPrevAt + 96) & 1) ^ 1; }
 bool Fresh() { return (samples_pitch & (1u << 26)) != 0; }
@@ -368,7 +380,8 @@ float4 ReflectRay(uint2 offset, out float hit) {
   if (char_rays > 0 || reach_code > 0) {
     if (IsCharacterSurface(s.surface)) {
       is_char = true;
-      const float metallic = GBufferB.Load(int3(pixel, 0)).r;
+      const float4 b = GBufferB.Load(int3(pixel, 0));
+      const float metallic = GameMetallic(b.r, uint(round(saturate(b.a) * 255)) & 15u);
       const bool glossy = metallic > 0.25 || roughness < 0.5;
       if (char_rays > 0 && glossy) rays = char_rays;
       reach = CharacterReach(reach_code, glossy);
@@ -377,7 +390,7 @@ float4 ReflectRay(uint2 offset, out float hit) {
   const uint hits = ((samples_pitch >> hit_bit) & 1u) != 0 ? 1 : 2;
   const bool sky_out = SkyToComposite();
   const bool single_sky_out = sky_out && rays == 1 && reach == 0;
-  const float3 sky = asfloat(SkyLevelIn.Load3(0));
+  const float3 sky = BounceSky();
   uint model = 0;
   const float f0 = ReflectF0(offset, model);
   const float emissive_cap = ReflectEmissiveCap(alpha, model, is_char);
@@ -738,6 +751,47 @@ float3 NearPoint(int2 offset) { return SurfaceAt(int2(ViewRows[FF7RT_ROW_RECT_MI
 #endif
 }
 
+#elif REFLECT_LIST
+
+// Only the small set of reflective pixels needs the normal, geometric normal,
+// tangent frame, GGX and hit lighting. Pack them into full waves. The front
+// contains moving glossy surfaces that also need motion handling. The back holds
+// the remaining samples, with bit 15 set on scenery (our largest width is 7680).
+[numthreads(8, 8, 1)] void ReflectList(uint3 id : SV_DispatchThreadID) {
+  const uint2 rect = RectSize();
+  bool trace = false, moving = false, glossy = false;
+  if (all(id.xy < rect) && Worked()) {
+    const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + id.xy;
+    const float device_z = Depth.Load(int3(pixel, 0));
+    const float4 b = GBufferB.Load(int3(pixel, 0));
+    const uint model = uint(round(saturate(b.a) * 255)) & 15u;
+    const float roughness = GameRoughness(b.b, model);
+    const float metallic = GameMetallic(b.r, model);
+    trace = device_z > 0 && model != kGameHair && TracedReflection(pixel, roughness, metallic);
+    if (trace) {
+      if ((rays_and_frame & 0x7fu) != 0) moving = MovingSurface(id.xy, device_z);
+      glossy = moving && (metallic > 0.25 || roughness < 0.5);
+    } else {
+      StoreSample(id.xy, 0);
+      WorkBuf.Store(HitAt() + ReflectIndex(id.xy) * 4, asuint(kNoHit));
+    }
+  }
+  const uint packed = id.x | (moving ? 0u : 0x8000u) | (id.y << 16);
+  const uint front = WaveActiveCountBits(glossy), prev_front = WavePrefixCountBits(glossy);
+  const uint back = WaveActiveCountBits(trace && !glossy), prev_back = WavePrefixCountBits(trace && !glossy);
+  uint f = 0, b0 = 0;
+  if (WaveIsFirstLane()) {
+    if (front) WorkBuf.InterlockedAdd(kCountAt, front, f);
+    if (back) WorkBuf.InterlockedAdd(kCountAt + 8, back, b0);
+  }
+  f = WaveReadLaneFirst(f);
+  b0 = WaveReadLaneFirst(b0);
+  if (trace) {
+    const uint slot = glossy ? f + prev_front : rect.x * rect.y - 1u - (b0 + prev_back);
+    WorkBuf.Store(kListAt + slot * 4, packed);
+  }
+}
+
 #elif REFLECT_RR
 
 // Direct 2D RR-form reflection pass (no history, no Classify): traces 1 coherent GGX ray per environment pixel
@@ -760,7 +814,11 @@ float3 NearPoint(int2 offset) { return SurfaceAt(int2(ViewRows[FF7RT_ROW_RECT_MI
       const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + id.xy;
       const float4 gb_b = GBufferB.Load(int3(pixel, 0));
       const uint model = uint(round(saturate(gb_b.a) * 255)) & 15u;
-      if (model == kGameHair) {
+      const float metallic = GameMetallic(gb_b.r, model);
+      if ((probe_flags & kBakeGuided) != 0 && (model == kGameHair || !TracedReflection(pixel, roughness, metallic))) {
+        StoreSample(id.xy, 0);
+        WorkBuf.Store(HitAt() + idx * 4, asuint(kNoHit));
+      } else if (model == kGameHair) {
         // Hair stores strand tangent (not surface normal) in GBufferA and has GameRoughness=0.48 (<0.5); skip GGX
         // specular tracing (matching PathIndirect) so full-reach sky rays don't cause dancing white/blue hair sparkles.
         StoreSample(id.xy, float4(0, 0, 0, 1));
@@ -769,7 +827,6 @@ float3 NearPoint(int2 offset) { return SurfaceAt(int2(ViewRows[FF7RT_ROW_RECT_MI
         bool defer = false;
         if (split && IsCharacterSurface(s.surface)) {
           defer = true;
-          const float metallic = gb_b.r;
           // The glossy and metal parts (their rays all the way, CharacterReach) apart from the matte ones.
           const bool multi = metallic > 0.25 || roughness < 0.5;
           defer_multi = multi;
@@ -801,10 +858,19 @@ float3 NearPoint(int2 offset) { return SurfaceAt(int2(ViewRows[FF7RT_ROW_RECT_MI
   const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + id.xy;
   const uint frame = rays_and_frame >> 16;
   const bool single_sky_out = SkyToComposite();
-  const float3 sky = asfloat(SkyLevelIn.Load3(0));
   uint model = 0;
   const float f0 = ReflectF0(id.xy, model);
   const float emissive_cap = ReflectEmissiveCap(alpha, model, false);
+#if GUIDED_GLOSSY
+  // Both tiers estimate the same glossy transport. The additional budget buys
+  // another independent VNDF direction, not another bounce on the first one.
+  const uint mask = Characters() ? kStatic | kDynamic : kStatic;
+  const float check = 1.0 - smoothstep(0.25, 0.55, roughness);
+  float hit;
+  const float4 value = GlossySample(s, pixel, frame, v, nov, f0, roughness, alpha, mask, hits,
+                                    emissive_cap, single_sky_out, false, check, false, hit);
+#else
+  const float3 sky = BounceSky();
   const float3 ray_origin = SafeRayOrigin(s);
   const float3 v_local = float3(dot(v, s.tangent), dot(v, s.bitangent), nov);
   uint state = Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash(frame * 0xCB1AB31Fu ^ 0x7E1Fu)));
@@ -832,6 +898,7 @@ float3 NearPoint(int2 offset) { return SurfaceAt(int2(ViewRows[FF7RT_ROW_RECT_MI
       hit = 0;  // below geometric surface: self-occluded at t = 0
     }
   }
+#endif
   StoreSample(id.xy, value);
   WorkBuf.Store(HitAt() + ReflectIndex(id.xy) * 4, asuint(hit));
 }
@@ -849,7 +916,7 @@ static const uint kRayGroupsWide = 1024;
   const bool is_multi = i < c_multi;
   const uint slot = is_multi ? i : (max_pixels - 1u - (i - c_multi));
   const uint packed = WorkBuf.Load(kListAt + slot * 4);
-  const uint2 offset = uint2(packed & 0xFFFFu, packed >> 16);
+  const uint2 offset = uint2(packed & 0x7FFFu, packed >> 16);
   SurfaceRays s;
   float roughness, nov;
   float3 v;
@@ -861,6 +928,25 @@ static const uint kRayGroupsWide = 1024;
   const uint frame = rays_and_frame >> 16;
   const uint char_rays = rays_and_frame & 15u, reach_code = (rays_and_frame >> 4) & 7u;
   const uint rays = is_multi ? max(char_rays, 1u) : 1u;
+#if GUIDED_GLOSSY
+  uint model;
+  const float f0 = ReflectF0(offset, model);
+  const bool moving = (packed & 0x8000u) == 0;
+  const float cap = ReflectEmissiveCap(alpha, model, moving);
+  const uint mask = Characters() ? kStatic | kDynamic : kStatic;
+  const float check = 1.0 - smoothstep(0.25, 0.55, roughness);
+  float hit;
+  float4 value = GlossySample(s, pixel, frame, v, nov, f0, roughness, alpha, mask, moving ? rays : hits, cap,
+                              SkyToComposite(), false, check, false, hit);
+  value = all(isfinite(value)) ? clamp(value, -60000, 60000) : 0;
+  const uint idx = ReflectIndex(offset);
+  const uint2 sample = uint2(f32tof16(value.x) | (f32tof16(value.y) << 16),
+                             f32tof16(value.z) | (f32tof16(value.w) << 16));
+  WorkBuf.Store2(FrameAt() + idx * 8, sample);
+  const bool held = is_multi && model != kGameEye;
+  if (held) WorkBuf.Store2(TracedAt() + idx * 8, sample);
+  WorkBuf.Store(HitAt() + idx * 4, asuint(hit) | (held ? 0x80000000u : 0u));
+#else
   const float reach = CharacterReach(reach_code, is_multi);
   // Build 57 (glossy_form 0, session 89): the glossy and metal parts all the way while their surface holds still (Ray
   // Reconstruction keeps its history there: the sword's glints, build 56), build 55's form as it moves on its own (the
@@ -871,7 +957,7 @@ static const uint kRayGroupsWide = 1024;
   if (is_multi && reach_code > 0 && (form == 0 || form == 3)) moving = HeldMotion(offset, s.surface, frame);
   const float moving_reach = reach_code > 0 ? 25.0 * float(1u << (reach_code - 1)) : 0;
   const bool single_sky_out = SkyToComposite() && rays == 1 && reach == 0 && moving == 0;
-  const float3 sky = asfloat(SkyLevelIn.Load3(0));
+  const float3 sky = BounceSky();
   uint model = 0;
   const float f0 = ReflectF0(offset, model);
   const float emissive_cap = ReflectEmissiveCap(alpha, model, true);
@@ -930,6 +1016,7 @@ static const uint kRayGroupsWide = 1024;
   if (form == 3 && is_multi) value.rgb = value.w * moving * max(max(sky.x, sky.y), sky.z);
   StoreSample(offset, value);
   WorkBuf.Store(HitAt() + ReflectIndex(offset) * 4, asuint(hit));
+#endif
 }
 
 #elif REFLECT_HOLD
@@ -1221,7 +1308,7 @@ float HeldShare(uint frames, float trend) {
   const float w = f16tof32(s2.y >> 16);
   if (w != 0) CountLight(before >= 0, Luminance(traced), before, Luminance(held));
   if (form == 3) {
-    const float3 sky = asfloat(SkyLevelIn.Load3(0));
+    const float3 sky = BounceSky();
     StoreSample(id.xy, float4((moving * max(max(sky.x, sky.y), sky.z)).xxx, 1));
     return;
   }
@@ -1248,15 +1335,30 @@ RWByteAddressBuffer Output : register(u1);
   const uint idx = ReflectIndex(id.xy);
   const bool worked = Worked();
 #if !ACCUMULATE
+  const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + id.xy;
+  float share = 1.0;
+  bool capture_only = false;
+  const uint hit_word = worked ? WorkBuf.Load(HitAt() + idx * 4) : asuint(kNoHit);
+  if (worked && (probe_flags & kBakeGuided) != 0 && SkyToComposite()) {
+    const float4 b = GBufferB.Load(int3(pixel, 0));
+    const uint model = uint(round(saturate(b.a) * 255)) & 15u;
+    const uint test = BakeTest(probe_flags >> 6, pixel) & 6u;
+    const float roughness = GameRoughness(b.b, model);
+    const float metallic = GameMetallic(b.r, model);
+    share = model != kGameHair && test != 2 && TracedReflection(pixel, roughness, metallic)
+                ? ReflectionShare(roughness, metallic) : 0.0;
+    if (test != 6) share = MetalRayShare(share, roughness, metallic);
+    capture_only = test == 4;
+  }
   const uint hit_pitch = rays_and_frame & 0xFFFFu;
   if (hit_pitch != 0) {
-    const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + id.xy;
     const uint hit_at = (((out_pitch & 0xFFFFu) * (out_pitch >> 16) * 8 + 511) & ~511u);
     // Its sign is the path-traced form's mark of a character's glossy part (ReflectHold), no part of the distance.
-    const float hit = worked ? abs(asfloat(WorkBuf.Load(HitAt() + idx * 4))) : kNoHit;
+    const float hit = worked && share > 0.0 && !capture_only ? abs(asfloat(hit_word)) : kNoHit;
     if (pixel.x < hit_pitch && pixel.y < (out_pitch >> 16))
       Output.Store(hit_at + (pixel.y * hit_pitch + pixel.x) * 4, asuint(hit));
   }
+  if (!(share > 0.0)) return;
 #endif
   if (!worked) return;
   const uint2 s2 = WorkBuf.Load2(FrameAt() + idx * 8);
@@ -1270,10 +1372,11 @@ RWByteAddressBuffer Output : register(u1);
   const bool frac_sky = sample.w <= -1.5;
   const float3 r = frac_sky ? sample.rgb : (sample.rgb / w);
   const float f = frac_sky ? max(0.0, -(sample.w + 2.0)) : (sample.w < 0 ? 1.0 : 0.0);
-  const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + id.xy;
   const uint pitch = out_pitch & 0xFFFFu, rows = out_pitch >> 16;
-  const float3 c = min(r * pre_exposure, 60000);
-  const float alpha = SkyToComposite() ? 2 + f : 2;
+  if (!all(isfinite(r))) return;
+  const float4 result = ReflectionOutput(r * pre_exposure, SkyToComposite() ? f : 0.0, capture_only ? 0.0 : share);
+  const float3 c = result.rgb;
+  const float alpha = result.a;
   if (pixel.x < pitch && pixel.y < rows)
     Output.Store2((pixel.y * pitch + pixel.x) * 8,
                   uint2(f32tof16(c.r) | (f32tof16(c.g) << 16), f32tof16(c.b) | (f32tof16(alpha) << 16)));

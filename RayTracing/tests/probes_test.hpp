@@ -232,6 +232,7 @@ D3D12_GPU_VIRTUAL_ADDRESS GiveGlowLights(ff7rt::test::Gpu& gpu, ff7rt::test::GiS
                                          const ff7rt::gi::LightInputs& in, const std::vector<uint8_t>& view,
                                          const float camera[3], const std::vector<ff7rt::lamps::Lamp>& lamps,
                                          uint32_t* glow_count, bool judge_time, GlowLearning* learning);
+void RunPlayerLighting(Context& ctx, bool profile, bool noise);
 void RunProbesPtReference(Context& ctx);
 // The game's specular factor at the reference's pixels (tests/gi_reference.hlsl, Factor: float4 a reference pixel,
 // the factor and the roughness), what the composite multiplies R by; empty, and a failed check, without its pipeline

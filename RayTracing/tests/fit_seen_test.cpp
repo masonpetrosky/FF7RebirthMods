@@ -49,7 +49,7 @@
 #include "capture_manager.hpp"
 #include "draws.hpp"
 #include "gpu.hpp"
-#include "lighting_sanity.hpp"
+#include "guided_lighting.hpp"
 #include "scene_fit.hpp"
 #include "textures.hpp"
 #include "view_layout.h"
@@ -208,6 +208,7 @@ int main(int argc, char** argv) {
     float x = 0;
     bool prop = false;
     float y = 0;
+    bool skinned = false;
   };
   std::vector<ID3D12Resource*> kept;
   const auto scene = [&](const std::vector<Placed>& placed) {
@@ -219,6 +220,7 @@ int main(int argc, char** argv) {
       d.Transform[0][3] = placed[i].x;
       d.Transform[1][3] = placed[i].y;
       d.InstanceID = static_cast<UINT>(i);
+      d.InstanceContributionToHitGroupIndex = placed[i].skinned ? 1u : 0u;
       // group_instances.hlsl's mask for the environment's, draw_geometry.hlsl's for a prop that casts.
       d.InstanceMask = placed[i].prop ? ff7rt::draws::kAllInstances & ~ff7rt::draws::kStatic
                                       : ff7rt::draws::kAllInstances & ~ff7rt::draws::kDynamic;
@@ -315,6 +317,14 @@ int main(int argc, char** argv) {
   const ff7rt::test::LightingScenes lighting = {
       alone, blocker(30), blocker(90), blocker(180), blocker(30, 4000 - 125), blocker(30, 4000 + 125)};
   ff7rt::test::CheckLighting(gpu, check, kWidth, kHeight, depth_textures[kWallDepth], view_buffer, lighting);
+  // The same depth, now a skinned surface and a moving wall 220 cm away.
+  // This goes through the compacted character kernels. The static probes
+  // cannot see the wall, and a 100 cm visibility test alone would miss it.
+  auto moving = lighting;
+  moving.clear = scene({{kWallMesh, 1000}, {kWallMesh, 0, true, 0, true}});
+  moving.blocked = scene({{kWallMesh, 1000}, {kWallMesh, 0, true, 0, true}, {kSheet, kWall - 220, true}});
+  ff7rt::test::CheckGuidedLighting(gpu, check, kWidth, kHeight, depth_textures[kWallDepth], view_buffer, lighting,
+                                   moving);
   Judged j = judge(alone, kWallDepth, 1);
   say("the wall alone", j);
   check(j.counts.verdict == 0 && all(j, &C::within) && j.counts.through == 0, "the wall alone does not fit");

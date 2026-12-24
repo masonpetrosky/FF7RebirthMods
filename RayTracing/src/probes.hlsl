@@ -45,6 +45,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "probes_common.hlsli"
+#include "game_surface.hlsli"
 
 #if PROBE_TRACE
 
@@ -105,7 +106,7 @@
       radiance = albedo * (sun + lamps + bounced);
     }
   } else if (sky_on != 0 && !fixed) {
-    radiance = SkyShare(ray.Direction) * asfloat(SkyLevelIn.Load3(0));
+    radiance = SkyShare(ray.Direction) * BounceSky();
   }
   if (!all(isfinite(radiance))) radiance = 0;  // a degenerate hit: one NaN blended in would stay in the probe
   Rays.Store4((k * RayStride() + r) * 16, asuint(float4(radiance, distance)));
@@ -360,7 +361,7 @@ uint2 BorderTexel(uint b, uint side) {
   const float device_z = Depth.Load(int3(pixel, 0));
   if (!(device_z > 0)) return;
   const SurfaceRays s = SurfaceRaysAt(pixel, device_z, normal_bias, normal_scale);
-  const float3 sky = asfloat(SkyLevelIn.Load3(0));
+  const float3 sky = BounceSky();
   const uint samples = rays_and_frame & 0xFFFFu, dispatch = rays_and_frame >> 16;
   uint state = Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash(dispatch * 0xCB1AB31Fu ^ 0x51E7u)));
   const float3 ray_origin = SafeRayOrigin(s);
@@ -433,7 +434,7 @@ uint PixelSurfaceKind(SurfaceRays s) {
 #if GATHER_TAG || ACCUMULATE
   if (!valid) return;
   const SurfaceRays s = SurfaceRaysAt(pixel, device_z, normal_bias, normal_scale);
-  const float3 sky = asfloat(SkyLevelIn.Load3(0));
+  const float3 sky = BounceSky();
   uint rays = max(rays_and_frame & 0x7Fu, 1u);
   const uint frame = rays_and_frame >> 16, character_rays = (rays_and_frame >> 8) & 15u,
              reach_code = (rays_and_frame >> 12) & 7u;
@@ -479,7 +480,9 @@ uint PixelSurfaceKind(SurfaceRays s) {
   float open = 0;
   uint channel = 0;
   uint shown = 0;
-  bool defer = false, prop = false;
+  bool defer = false, prop = false, fine = false;
+  const bool by_model = (out_pitch & kSplitSkin) != 0;
+  uint surface_depth = 0;
   SurfaceRays s = (SurfaceRays)0;
   if (valid) {
     if ((diag & 48u) != 0) {
@@ -489,9 +492,15 @@ uint PixelSurfaceKind(SurfaceRays s) {
     } else {
       s = SurfaceRaysAt(pixel, device_z, normal_bias, normal_scale);
       if (character_rays > 0 || reach_code > 0 || floor_on) {
-        const uint kind = PixelSurfaceKind(s);
-        const bool character = characters_only ? kind == 2 : kind != 0;
-        prop = characters_only && kind == 1;
+        const uint model = uint(round(GBufferB.Load(int3(pixel, 0)).a * 255.0)) & 15u;
+        fine = by_model && FineDiffuse(model);
+        const bool actor = by_model && (fine || s.hair);
+        // Shared depth reports the actual ray even where skin is missing
+        // from the scene. A material hint only selects the diffuse budget.
+        const uint kind = actor && (out_pitch & kSharedDepth) == 0 ? 2u : PixelSurfaceKind(s);
+        const bool character = actor || (characters_only ? kind == 2 : kind != 0);
+        prop = !character && kind == 1;
+        surface_depth = asuint(device_z) | (kind != 0 ? 0x80000000u : 0u);
         const float3 to_camera = ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz - s.surface;
         shown = character ? 1 : detail_on && DetailPixel(pixel, device_z, s.normal, to_camera, normal_cos) ? 2 : 0;
         if (character) channel = 1;
@@ -504,16 +513,26 @@ uint PixelSurfaceKind(SurfaceRays s) {
       }
     }
   }
+  // The depth test is repeated at SSR, where the game may bind a different
+  // depth texture. Zero covers holes in the bake and all skipped pixels.
+  if ((out_pitch & kSharedDepth) != 0 && all(id.xy < rect_size)) {
+    const uint hit = kSpecListOffset + kSpecHitOffset * (rect_size.x * rect_size.y);
+    Out.Store(hit + (id.y * rect_size.x + id.x) * 4, surface_depth);
+  }
   if (split) {
-    const bool defer_detail = defer && channel == 0;
-    const bool defer_char = defer && channel != 0;
+    // No detail pixels with the cache. Hair and clothing take the
+    // front of the list, skin and eyes the back. Both use channel 1.
+    const bool back = by_model ? fine : channel != 0;
+    const bool defer_detail = defer && !back;
+    const bool defer_char = defer && back;
     const uint d_lanes = WaveActiveCountBits(defer_detail), d_before = WavePrefixCountBits(defer_detail);
     uint d_base = 0;
     if (WaveIsFirstLane() && d_lanes > 0) WorkBuf.InterlockedAdd(kPixelListCountAt, d_lanes, d_base);
     d_base = WaveReadLaneFirst(d_base);
     // Bit 31: a prop's detail pixel (build 54), which gives the floor's fit no sample.
     if (defer_detail)
-      WorkBuf.Store(kPixelListAt + (d_base + d_before) * 4, id.x | (id.y << 15) | (prop ? 0x80000000u : 0u));
+      WorkBuf.Store(kPixelListAt + (d_base + d_before) * 4,
+                    id.x | (id.y << 15) | (channel << 30) | (prop ? 0x80000000u : 0u));
     const uint c_lanes = WaveActiveCountBits(defer_char), c_before = WavePrefixCountBits(defer_char);
     uint c_base = 0;
     if (WaveIsFirstLane() && c_lanes > 0) WorkBuf.InterlockedAdd(kPixelListCountAt + 4, c_lanes, c_base);
@@ -525,7 +544,7 @@ uint PixelSurfaceKind(SurfaceRays s) {
     }
   }
   if (!valid || defer) return;
-  const float3 sky = asfloat(SkyLevelIn.Load3(0));
+  const float3 sky = BounceSky();
   const float reach = 0;
 #endif
   const float3 ray_origin = SafeRayOrigin(s);
@@ -575,7 +594,9 @@ uint PixelSurfaceKind(SurfaceRays s) {
   const uint at = (id.y * out_pitch + id.x) * 16;
   Out.Store4(at, asuint(asfloat(Out.Load4(at)) + float4(irradiance, 1)));
 #else
-  EnvironmentIrradianceB[pixel] = float4(min(irradiance * pre_exposure, 60000), 2);
+  EnvironmentIrradianceB[pixel] = DiffuseOutput(EnvironmentIrradianceB[pixel], irradiance * pre_exposure,
+                                               (probe_flags & kBakeGuided) != 0, false, BakeTest(probe_flags >> 6, pixel),
+                                               GameSkin(uint(round(GBufferB.Load(int3(pixel, 0)).a * 255.0)) & 15u));
 #endif
 }
 
@@ -601,8 +622,8 @@ uint PixelSurfaceKind(SurfaceRays s) {
 #define GATHER_HITS 2
 #endif
 #include "floor.hlsli"
-// Compacted pass 2 of RR-form PixelLight: runs pure 2-ray detail warps (front of list) and pure 4-ray character warps
-// (back of list) with zero mixed-ray divergence.
+// Compacted pass 2 of PixelLight. Pack the two sample rates from opposite
+// ends of the list, with at most one wave straddling the boundary.
 [numthreads(64, 1, 1)] void PixelLightExtra(uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
   const uint2 rect_size = uint2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy);
   const uint max_pixels = rect_size.x * rect_size.y;
@@ -619,13 +640,17 @@ uint PixelSurfaceKind(SurfaceRays s) {
   const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + id;
   const float device_z = Depth.Load(int3(pixel, 0));
   const SurfaceRays s = SurfaceRaysAt(pixel, device_z, normal_bias, normal_scale);
-  const float3 sky = asfloat(SkyLevelIn.Load3(0));
+  const float3 sky = BounceSky();
   const uint frame = rays_and_frame >> 16;
   const uint character_rays = (rays_and_frame >> 8) & 15u, reach_code = (rays_and_frame >> 12) & 7u;
+#if GATHER_CACHED
+  const uint rays = (idx < detail_count ? character_rays / 2 : character_rays) << ((out_pitch & kWarmCharacters) != 0 ? 1u : 0u);
+#else
   const uint detail_rays = (samples_pitch >> 2) & 15u;
   const uint rays = channel == 0 && detail_rays > 0 ? detail_rays
                   : character_rays > 0              ? character_rays
                                                     : max(rays_and_frame & 0x7Fu, 1u);
+#endif
   // Only moving characters (channel != 0, with their own floor channel 1) use reach=100 cm cascade far-field;
   // static detail pixels share the environment's reach=0 integrator and floor channel 0 so edges/rivets/poles never
   // pick up the cascades' +33-73% indoor bias or outline adjacent walls/floors.
@@ -662,6 +687,25 @@ uint PixelSurfaceKind(SurfaceRays s) {
   // The fit's samples: every environment pixel, the characters' on a 4 x 4 stride turning a frame.
   const bool fit_here =
       floor_on && !prop && (channel == 0u || ((id.x & 3u) == (frame & 3u) && (id.y & 3u) == ((frame >> 2) & 3u)));
+#if GATHER_CACHED
+  // With bake guidance the estimate supplies a local correction, so trace the
+  // actual open and blocked directions in one pass. Use the path integrator's
+  // cache for static hits. A moving wall can stand beyond the static probes'
+  // one-metre lookup point. Check that segment in the same visibility query.
+  uint state = Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash(frame * 0xCB1AB31Fu)));
+  const float moving_reach = contact ? kMovingReach : 0;
+  [loop] for (uint i = 0; i < rays; ++i) {
+    const float3 direction = RayDirectionNet(s, pixel, frame, i, firstbithigh(rays));
+    float t;
+    irradiance += GatherRaySharcFast(ray_origin, direction, sky, state, t, first_mask, true, 5.0, false,
+                                     reach, moving_reach);
+    open += t < 0 || t > kFloorOcclusion ? 1 : 0;
+    fit_skip = fit_skip || g_first_dynamic;
+  }
+  irradiance /= rays;
+  fit_light = irradiance;
+  fit_open = open / rays;
+#else
   if (far_average) {
     // Build 49 (the characters' contact: a body closes many of its own directions). The light is the open share times
     // the far field's mean over the open directions plus the closed share times what the closed ones meet, each part
@@ -769,17 +813,20 @@ uint PixelSurfaceKind(SurfaceRays s) {
     fit_light = irradiance;
     fit_open = open / rays;
   }
+#endif
   if (floor_on) {
     const float3 world = s.surface - ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
     const float4 bake = EnvironmentIrradianceB[pixel];
     uint cell_i = 0;
-    const bool fits = fit_here && !fit_skip && bake.a != 0 && pre_exposure > 0 &&
+    const bool fits = fit_here && !fit_skip && GameBake(bake) && pre_exposure > 0 &&
                       FloorIndex(int3(floor(world / kFloorCell)), cell_i);
     const float3 diff = FloorFitSample(bake.rgb / pre_exposure, fit_light, fit_open);
     FloorFitAdd(fits && all(isfinite(diff)), cell_i, FloorSlot(channel, s.normal), diff, fit_open, true);
     irradiance += FloorAt(world, s.normal, channel) * (open / rays * FloorGain(channel));
   }
-  EnvironmentIrradianceB[pixel] = float4(min(irradiance * pre_exposure, 60000), 2);
+  EnvironmentIrradianceB[pixel] = DiffuseOutput(EnvironmentIrradianceB[pixel], irradiance * pre_exposure,
+                                               (probe_flags & kBakeGuided) != 0, false, BakeTest(probe_flags >> 6, pixel),
+                                               GameSkin(uint(round(GBufferB.Load(int3(pixel, 0)).a * 255.0)) & 15u));
 }
 
 #elif PROBE_FLOOR_UPDATE
@@ -795,10 +842,12 @@ uint PixelSurfaceKind(SurfaceRays s) {
   const int3 expected = FloorExpectedCell(i);
   const bool afresh = any(int3(WorkBuf.Load3(at)) != expected) || (rays_and_frame & 0x8000u) != 0;
   if (afresh) WorkBuf.Store3(at, asuint(expected));
+  bool changed = afresh;
   [loop] for (uint slot = 0; slot < kFloorSlots; ++slot) {
     const uint value = at + FloorValueAt(slot), sums = FloorSumsAt(i, slot);
     const uint4 lo = WorkBuf.Load4(sums), hi = WorkBuf.Load4(sums + 16);  // x, y, z in two words each; count, open
     if (!afresh && hi.z == 0) continue;
+    changed = changed || slot < kFloorBins;
     float3 floor_rgb = 0;
     float weight = 0;
     if (!afresh) {
@@ -822,6 +871,18 @@ uint PixelSurfaceKind(SurfaceRays s) {
     if (slot < kFloorBins) HealthMost(kHealthFloorMost, Luminance(floor_rgb));
     WorkBuf.Store4(sums, uint4(0, 0, 0, 0));
     WorkBuf.Store4(sums + 16, uint4(0, 0, 0, 0));
+  }
+  // Each lane owns one cell. Form the fallback once here instead of
+  // reading six lobes for each of eight corners at every missing sample.
+  // A clear or scroll must also discard the previous occupant's average.
+  if (changed) {
+    float4 mean = 0;
+    [unroll] for (uint b = 0; b < kFloorBins; ++b) {
+      const float4 v = asfloat(WorkBuf.Load4(at + FloorValueAt(b)));
+      if (v.w > 0) mean += float4(max(0.0, v.xyz), 1);
+    }
+    mean.xyz /= max(mean.w, 1.0);
+    WorkBuf.Store4(kFloorMeanAt + i * 16u, asuint(mean));
   }
 }
 
@@ -911,8 +972,8 @@ uint PixelSurfaceKind(SurfaceRays s) {
   // irradiance arriving over the cosine hemisphere (reading SHaRC at its hit -> full infinite-bounce rendering eq.).
   float3 direct = 0;
   const float sun_facing = dot(normal, to_sun);
-  if (sun_facing > 0 && any(sun_color > 0) && SunSeen(bounce_origin, normal, 0.0, kStatic))
-    direct += sun_color * (sun_facing / kPi);
+  if (sun_facing > 0 && any(BounceSun() > 0) && SunSeen(bounce_origin, normal, 0.0, kStatic))
+    direct += BounceSun() * (sun_facing / kPi);
   // The lamps' and the glow lights' light at the cell's point, their shadow rays from the lifted origin (WallSafeOrigin
   // lifts along the normal alone). Taken at the lifted origin, 2 cm and more nearer a lamp over the surface, the deck's
   // light was over the reference by the lamps' falloff (session 114: +5% at the median tile, +18% at the 90th; +3% and
@@ -922,7 +983,7 @@ uint PixelSurfaceKind(SurfaceRays s) {
   const float3 glows = GlowsOverPi(at, normal, bounce_origin, kStatic, pre, true, state);  // stage 7 item 6
   direct += lamps + glows;
   const float3 bounced = (probe_flags & kOneBounce) == 0
-                             ? GatherRayAt(bounce_origin, 0, direction, 1, asfloat(SkyLevelIn.Load3(0)), state, first_t,
+                             ? GatherRayAt(bounce_origin, 0, direction, 1, BounceSky(), state, first_t,
                                            first_normal, kStatic, true, 0.0, 0u, false, 30.0)
                              : 0;
   const float3 estimate = direct + bounced;
