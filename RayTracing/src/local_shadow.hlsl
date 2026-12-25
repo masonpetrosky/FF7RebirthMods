@@ -63,11 +63,15 @@ ByteAddressBuffer Masks : register(t6);
 ByteAddressBuffer LocalRows : register(t8);   // sub-rect copy of scratch R16G16B16A16_FLOAT RT (8 bytes/pixel)
 #endif
 #if PIXEL || COMPOSITE
+Texture2D<float4> GBufferD : register(t10);   // hair's: the way out of the head (local_flags' bit 5: it is there)
 RWByteAddressBuffer Fit : register(u3);       // scene_fit.hlsl's verdict: word 0 == 0 when our scene fits the view
 #else
 RWByteAddressBuffer Out : register(u0);
 #if DETAIL
 RWByteAddressBuffer Detail : register(u1);  // the test's diagnosis: 128 bytes a pixel (Visibility above)
+#endif
+#if MARKS
+RWByteAddressBuffer Fit : register(u3);     // a test's form with the view's marks (tests/ray_lift.hpp)
 #endif
 #if DIRECT
 RWByteAddressBuffer Reservoirs : register(u1);  // ReSTIR DI: DiInitial's reservoirs (after the temporal step)
@@ -94,8 +98,9 @@ cbuffer Constants : register(b0, space99) {
   uint local_flags;        // [8] bit 0: RR soft area-light disc/capsule sampling; bit 1: rays stopped `clearance`
                            //     short of the source sphere, as the GI's lamps (lamps.hlsli; offline reference only);
                            //     bit 2: two rays opposite each other (DIRECT: the fill lights unshadowed); bit 3:
-                           //     only characters stand in the light's way (kBodies); bits 8-12: a body's rays
-                           //     (surface_rays.hlsli, PassRaysOf)
+                           //     only people and creatures stand in the light's way (kBodies); bit 5: G-buffer D
+                           //     is bound (the pixel forms); bits 8-12: a body's rays (surface_rays.hlsli,
+                           //     PassRaysOf)
   uint local_frame;        // [9] View_StateFrameIndex for white noise
   float clearance;         // [10] cm stopped short of the light's source point (avoids fixture self-shadowing)
   uint box_min_x;          // [11] COMPOSITE: sub-rect left (pixels); Reference: the rays a pixel
@@ -113,8 +118,8 @@ cbuffer Constants : register(b0, space99) {
 #include "alpha.hlsli"
 #include "light_origin.hlsli"
 #include "scene_rays.hlsli"
-#if PIXEL || COMPOSITE
-#define FF7RT_BODY_MARKS Fit
+#if PIXEL || COMPOSITE || MARKS
+#define FF7RT_PIXEL_MARKS Fit
 #endif
 #include "surface_rays.hlsli"  // Hash, Random, kHair
 #include "hair_light.hlsli"
@@ -126,8 +131,7 @@ static const uint kCasters = 0x01, kBodies = 0x08;  // InstanceMask bits (draws.
 #if DETAIL
 static uint4 g_detail[8];  // LocalVisibility's diagnosis for Visibility (one pixel a thread)
 #endif
-static const uint kSubsurface = 2, kPreintegratedSkin = 3, kSubsurfaceProfile = 5, kTwoSidedFoliage = 6,
-                  kEye = 9;  // and surface_rays.hlsli's kHair
+static const uint kTwoSidedFoliage = 6;  // and surface_rays.hlsli's kHair
 
 uint ShadingModel(uint2 pixel) {
   return uint(round(GBufferB.Load(int3(pixel, 0)).a * 255)) & 15u;
@@ -192,7 +196,7 @@ uint LocalVisibilityOf(float4 rows[7], uint2 pixel, bool force_facing, uint fram
   const float source_length = max(0.0, rows[6].y);
   if (d <= source_radius) return kVisible;
 #if DIRECT
-  // The compact reference CB stores the PT fill flag in the unused fade.
+  // The compact reference CB has lamps::Lamp's `extra` in the unused fade: above 0 a fill.
   if ((local_flags & 4u) && rows[0].x > 0) return kVisible;
 #endif
   const float spot_cos = rows[5].x;
@@ -209,20 +213,28 @@ uint LocalVisibilityOf(float4 rows[7], uint2 pixel, bool force_facing, uint fram
   const float3 normal = normalize(GBufferA.Load(int3(pixel, 0)).xyz * 2 - 1);
   float3 origin;
   if (model == kHair) {
+#if PIXEL || COMPOSITE
+    if ((local_flags & 32u) != 0 && BehindHead(GBufferD.Load(int3(pixel, 0)).rgb, l_dir)) return kFacingAway;
+#endif
     origin = HairRayOrigin(surface, l_dir, normal_scale * cam_dist, hair);
   } else {
     const float facing = dot(normal, l_dir);
     const float sin_a = saturate(source_radius / max(d, 1.0));
-    const bool lit_behind = model == kSubsurface || model == kPreintegratedSkin || model == kSubsurfaceProfile ||
-                            model == kEye || model == kTwoSidedFoliage;
-    if (!force_facing && facing <= -sin_a && !lit_behind) return kFacingAway;
+    if (!force_facing && facing <= -sin_a && !LitFromBehind(model)) return kFacingAway;
     const float side = model == kTwoSidedFoliage && facing < 0 ? -1 : 1;
-    origin = LampShadowOrigin(surface, normal, side, l_dir, cam_dist, normal_bias, normal_scale, light_bias);
+    origin = LampShadowOrigin(OverOurs(int2(pixel), surface, normal), normal, side, l_dir, cam_dist, normal_bias,
+                              normal_scale, light_bias);
   }
   // Stop at least 1.2 * SourceRadius short of the target point (the front of the emissive sphere/housing) so disc
   // samples on lights mounted flush against a ceiling or inside a fixture do not self-shadow open lit floors.
-  const float stop = (local_flags & 2u) != 0 ? source_radius + max(0.0, clearance)
-                                             : max(max(0.0, clearance), source_radius * 1.2);
+#if DIRECT
+  // Below 0 a lamp the game shadows: by the same number, or by the bit it asks for its shadow with in its own rows.
+  const float extra = (asuint(rows[0].z) & 0x20000u) != 0 ? -1.0 : rows[0].x;
+#else
+  const float extra = 0;  // (the pass's `clearance` is by the kind of lamp it is drawn for: addon_passes_lights.cpp)
+#endif
+  const float stop =
+      LampStop(source_radius, extra, (local_flags & 2u) != 0 ? source_radius + max(0.0, clearance) : clearance);
   const float3 target = SampleLightTarget(rows, pixel, frame, light_pos, l_dir, d, source_radius, source_length, stop,
                                           rays, i);
   const float3 to_target = target - origin;

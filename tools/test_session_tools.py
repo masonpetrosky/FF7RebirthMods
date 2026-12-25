@@ -28,6 +28,7 @@ import frame_spikes
 import game
 import mesh_transfers as mt
 import route_ab
+import scene_log
 
 GAME_EXE = r"C:\Program Files (x86)\Steam\steamapps\common\FINAL FANTASY VII REBIRTH\ff7rebirth.exe"
 
@@ -1015,8 +1016,11 @@ Ray Reconstruction: transparency inputs in 7200 evaluations: packed 2805, RGBA16
     scene += "".join(f"{clock} {check_cabin.CUT}\n" for clock in clocks)
     totals = check_lighting_session.check_session(scene, flight=True)
     assert (totals["frames"], totals["local"], totals["packed"], totals["wide"]) == (750, 80, 1798, 2)
+    beside = scene.replace("AO ours", f"AO {check_lighting_session.AO_BESIDE}").replace(
+        "first readers after them 750, our passes 750", "first readers after them 750, our passes 0"
+    )
     rt = (
-        scene
+        beside
         + """Ambient light ours (RR per-pixel indirect): SampleGI's dispatches 750, our passes 750, skipped 0; the composite's clone bound 750 times. The sky 4100 4600 6400 nits, updated 12 times.
 Opaque LocalVF meshlets this window: 270 sections, 64 list builds, 0 skipped, 51211 visible triangles, 0 lists over capacity.
 Health: 750 frames; not finite 0
@@ -1046,14 +1050,11 @@ Our scene fits the view: judged to fit 748 times this window, not to 2
     assert modes.description("rt_pqqx") == "Ray tracing, GI Performance, reflections Quality, shadows Quality, AO off"
     kalm = current.replace("draws 80, Tier 1 passes 80", "draws 750, Tier 1 passes 750").replace("710", "750")
     modes.verify_counters("rt_pppp", 750, kalm)
-    no_ao = kalm.replace("AO ours", "AO the game's").replace(
-        "first readers after them 750, our passes 750", "first readers after them 750, our passes 0"
-    )
-    modes.verify_counters("rt_pqqx", 750, no_ao)
+    modes.verify_counters("rt_pqqx", 750, kalm)  # (with the AO switched off the same)
     for bad in (
-        kalm,
-        no_ao.replace("them 750, our passes 0", "them 750, our passes 1"),
-        no_ao.replace("together 750", "together 0"),
+        kalm.replace(check_lighting_session.AO_BESIDE, "ours"),
+        kalm.replace("them 750, our passes 0", "them 750, our passes 1"),
+        kalm.replace("together 750", "together 0"),
     ):
         try:
             modes.verify_counters("rt_pqqx", 750, bad)
@@ -1137,6 +1138,33 @@ Our scene fits the view: judged to fit 748 times this window, not to 2
         raise AssertionError((old, new))
 
 
+def test_scene_log(root):
+    """How our scene did by a log's lines: windows added up, the worst kept, the sky's last colour."""
+    judged = (
+        "Our scene {} the view: judged to fit {} times this window, not to {}; the last judgement's {} points nearer "
+        "than 100 m: ours within 1% {}, nearer {}, farther {}, no hit {}; 0 seen past\n"
+    )
+    pools = (
+        "Capture: 40 groups (0 new, {0} dropped; kept out of their slots 0, dropped from them unseen too long 0, for "
+        "room {0}), 38 in use, 0 building; in use: copies 0.0 of 128 MB, soup {1} of 511 MB, BLAS memory 413 of 1024 "
+        "MB, status words 0; copy requests 26, done 5 (sizes differ 0, no room {2}, no status word 0)\n"
+    )
+    ambient = "Ambient light ours. The sky {} 1.24e+04 1.96e+04 nits, updated 12 times{} (over the window 1-2)\n"
+    os.makedirs(root)
+    log = os.path.join(root, "tour.log")
+    with open(log, "w", encoding="utf-8") as out:
+        out.write(judged.format("does not fit", 0, 10, 2000, 1000, 0, 1000, 0) + pools.format(1, 200, 3))
+        out.write(judged.format("fits", 90, 0, 1000, 990, 10, 0, 0) + pools.format(2, 262, 4))
+        out.write("video memory: budget 15227 MB, in use 12664 MB\nvideo memory: budget 15227 MB, in use 9000 MB\n")
+        out.write(ambient.format("900", "") + ambient.format("8.36e+03", " by the bake as it is stored"))
+    s = scene_log.read(log)
+    assert (s.fit, s.unfit, s.soup, s.blas, s.sizes) == (90, 10, 262, 413, ("511", "1024")), s
+    assert (s.dropped, s.no_room, s.groups, s.video) == (3, 7, 38, 12664), s
+    assert (max(s.farther), max(s.nearer), max(s.missed)) == (0.5, 0.01, 0.0), s
+    assert s.sky == "sky 8,360 12,400 19,600 nits, updated 12 times by the bake as it is stored", s.sky
+    assert "90.0%" in scene_log.describe("tour", s)
+
+
 def main():
     root = tempfile.mkdtemp(prefix="session_tools_")
     kept = (game.steam_log, game.MARKER, game.game_pids, game.process_created, route_ab.GAME_ROOT)
@@ -1157,6 +1185,7 @@ def main():
         test_swap(os.path.join(root, "swap"))
         test_fresh(os.path.join(root, "fresh"))
         test_report_by_log(root)
+        test_scene_log(os.path.join(root, "scene_log"))
     finally:
         game.steam_log, game.MARKER, game.game_pids, game.process_created, route_ab.GAME_ROOT = kept
         game.SAVE_FOLDERS, game.SAVES_KEPT = kept_saves

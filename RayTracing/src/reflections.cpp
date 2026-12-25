@@ -587,8 +587,9 @@ bool RecordResolve(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, c
       compute::UavBarrier(list);
       CopyMotion(list, buf);
     }
-    // Use the same live G-buffer descriptor as the preceding rays or hold for the
-    // composite's roughness-dependent share of the game's reflection capture.
+    // The surface as the rays' passes read it: a share of the game's own reflection by its roughness, and where it is.
+    k.depth = in.depth;
+    k.gbuffer_a = in.gbuffer_a;
     k.gbuffer_b = in.gbuffer_b;
     probes::RecordWithProbes(list, k, g_rr_out, output->GetGPUVirtualAddress(), buffer, (in.width + 7) / 8,
                              (in.height + 7) / 8);

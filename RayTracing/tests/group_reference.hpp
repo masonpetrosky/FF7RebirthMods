@@ -319,24 +319,26 @@ inline void VerifyGroup(Gpu& gpu, capture::Manager& manager, const FakeGame& gam
   }
   check(cut_wrong == 0, name + ": " + std::to_string(cut_wrong) + " meshes cut wrong");
   // The decode, mesh by mesh.
-  uint32_t first = 0;
-  std::vector<uint32_t> triangles;
+  std::vector<uint32_t> first, triangles;
   if (!manager.SoupOf(d.fingerprint, &first, &triangles)) {
     check(false, name + ": not decoded");
     return;
   }
   uint64_t total = 0;
-  for (const uint32_t t : triangles) total += t;
-  const std::vector<uint8_t> soup = gpu.Read(manager.soup(), (size_t{first} + total) * 36);
-  const std::vector<uint8_t> uvs = gpu.Read(manager.soup_uv(), (size_t{first} + total) * 12);
+  size_t end = 0;  // of what the group has in the soup
+  for (size_t m = 0; m < triangles.size(); ++m) {
+    total += triangles[m];
+    end = std::max(end, size_t{first[m]} + triangles[m]);
+  }
+  const std::vector<uint8_t> soup = gpu.Read(manager.soup(), end * 36);
+  const std::vector<uint8_t> uvs = gpu.Read(manager.soup_uv(), end * 12);
   int decode_wrong = 0, uv_wrong = 0;
   stored->assign(triangles.size(), 0);
-  uint64_t base = first;
   for (uint32_t m = 0; m < triangles.size(); ++m) {
+    const size_t base = first[m];
     std::vector<Triangle> tris(triangles[m]);
     for (uint32_t t = 0; t < triangles[m]; ++t) memcpy(tris[t].data(), soup.data() + (base + t) * 36, 36);
     (*stored)[m] = Fnv(soup.data() + base * 36, size_t{triangles[m]} * 36);
-    base += triangles[m];
     const std::vector<Triangle> want = m < cut.size() ? CpuDecode(d, cut[m].meshlets) : std::vector<Triangle>();
     const bool ok = want.size() == tris.size() && SortedHash(want) == SortedHash(tris);
     if (!ok && ++decode_wrong <= 2)
@@ -345,7 +347,7 @@ inline void VerifyGroup(Gpu& gpu, capture::Manager& manager, const FakeGame& gam
     std::vector<TriangleUv> with_uvs(triangles[m]);
     for (uint32_t t = 0; t < triangles[m]; ++t) {
       memcpy(with_uvs[t].data(), tris[t].data(), 36);
-      memcpy(with_uvs[t].data() + 36, uvs.data() + (base - triangles[m] + t) * 12, 12);
+      memcpy(with_uvs[t].data() + 36, uvs.data() + (base + t) * 12, 12);
     }
     const std::vector<TriangleUv> want_uv =
         m < cut.size() ? CpuDecodeUv(d, cut[m].meshlets) : std::vector<TriangleUv>();

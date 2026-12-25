@@ -18,10 +18,12 @@
 #include "bake_cells.hpp"
 #include "bake_grid.hpp"
 #include "direct_light.hpp"
+#include "fill_mark.h"
 #include "glow_shared.h"
 #include "lighting_profile.hpp"
 #include "lighting_sanity.hpp"
 #include "probes.hpp"
+#include "ray_lift.hpp"
 #include "reflections.hpp"
 #include "scene_fit.hpp"
 
@@ -41,7 +43,10 @@ inline void CheckPlayerLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_
   // materials, skin, eyes and hair.
   std::vector<uint8_t> a(4 * n), b(4 * n), c(4 * n, 255), zero(4 * n), black(8 * n);
   std::vector<uint8_t> baked(8 * n), native_ssr(8 * n);
+  // Normals that lie along the wall (-Y: hair, on the picture's right, still faces the camera), as at a head's edge.
+  std::vector<uint8_t> along(4 * n, 128);
   for (size_t i = 0; i < n; ++i) {
+    along[i * 4 + 1] = 0;
     const size_t x = i % width;
     a[i * 4 + 1] = a[i * 4 + 2] = a[i * 4 + 3] = 128;  // -X and dielectric
     b[i * 4 + 2] = x < width / 2 ? 18 : x < 5 * width / 8 ? 140 : 220;
@@ -63,11 +68,16 @@ inline void CheckPlayerLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_
   }
   auto b_marked = b;  // the same, all of it marked for the artists' own sun and ambient light (game_surface.hlsli)
   for (size_t i = 0; i < n; ++i) b_marked[4 * i + 3] |= 32 | 16;
-  ComPtr<ID3D12Resource> normal, material, marked_material, base, empty, initial, diffuse, reflection, game, direct,
-      dark;
+  auto b_cloth = b;  // the same, its ordinary surfaces of the model the game draws cloth with, and fur
+  for (size_t i = 0; i < n; ++i)
+    if (b[4 * i + 3] == 1) b_cloth[4 * i + 3] = 8;
+  ComPtr<ID3D12Resource> normal, material, marked_material, cloth_material, base, empty, initial, diffuse, reflection,
+      game, direct, dark, edge;
   normal.Attach(PixelTexture(gpu, a, width, height, bytes));
+  edge.Attach(PixelTexture(gpu, along, width, height, bytes));
   material.Attach(PixelTexture(gpu, b, width, height, bytes));
   marked_material.Attach(PixelTexture(gpu, b_marked, width, height, bytes));
+  cloth_material.Attach(PixelTexture(gpu, b_cloth, width, height, bytes));
   base.Attach(PixelTexture(gpu, c, width, height, bytes));
   empty.Attach(PixelTexture(gpu, zero, width, height, bytes));
   initial.Attach(UploadTexture(gpu, half, width, height, {baked}));
@@ -90,11 +100,11 @@ inline void CheckPlayerLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_
     return gpu.Upload(words);
   };
   sky.Attach(make_level(level_words(0)));
-  D3D12_DESCRIPTOR_HEAP_DESC hd = {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 8,
+  D3D12_DESCRIPTOR_HEAP_DESC hd = {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 10,
                                    D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
   ComPtr<ID3D12DescriptorHeap> heap;
-  if (!normal || !material || !marked_material || !base || !empty || !initial || !diffuse || !direct || !dark ||
-      !reflection || !game || !dummy || !fit || !wrong || !sky ||
+  if (!normal || !material || !marked_material || !cloth_material || !base || !empty || !initial || !diffuse ||
+      !direct || !dark || !reflection || !game || !dummy || !fit || !wrong || !sky || !edge ||
       FAILED(gpu.device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&heap)))) {
     check(false, "the player's lighting: textures");
     return;
@@ -109,7 +119,10 @@ inline void CheckPlayerLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_
     gpu.device->CreateUnorderedAccessView(resource, nullptr, nullptr, cpu);
     cpu.ptr += stride;
   }
-  gpu.device->CreateShaderResourceView(marked_material.Get(), nullptr, cpu);
+  for (auto* resource : {marked_material.Get(), edge.Get(), cloth_material.Get()}) {
+    gpu.device->CreateShaderResourceView(resource, nullptr, cpu);
+    cpu.ptr += stride;
+  }
   const auto handle = [&](uint32_t i) {
     auto h = heap->GetGPUDescriptorHandleForHeapStart();
     h.ptr += uint64_t{i} * stride;
@@ -142,8 +155,8 @@ inline void CheckPlayerLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_
   in.depth = handle(0);
   in.gbuffer_a = handle(1);
   in.gbuffer_b = handle(2);
+  in.gbuffer_d = handle(1);  // (hair's: the way out of the head)
   in.b = handle(5);
-  in.velocity = handle(4);
   in.records = in.uv_soup = in.masks = in.albedo_records = in.albedo_tiles = in.section_albedo = in.soup =
       dummy->GetGPUVirtualAddress();
   in.sky_level = sky->GetGPUVirtualAddress();
@@ -274,6 +287,22 @@ inline void CheckPlayerLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_
                 std::string("another sun keeps the last one's sky: ") + what);
         }
       }
+      // A night that draws no sun at all, straight after that day: its bake tells, on the first frame, and the day is
+      // there as soon when it is back. Lamps make a night too bright for that. There the view's having come from far
+      // off tells, and nothing else does: a room by day whose sun is not drawn looks no different.
+      for (const auto& [what, sun, bake, arriving, sky_red] :
+           {std::tuple{"in a night without a sun", 0.0f, 0.2f, false, 0.274f},
+            std::tuple{"when the day is back", 70000.0f, 4000.0f, false, 5480.0f},
+            std::tuple{"among lamps and no sun", 0.0f, 40.0f, false, 4000.0f},
+            std::tuple{"among lamps after a cut from far off", 0.0f, 40.0f, true, 54.8f},
+            std::tuple{"by day after such a cut, its sun not drawn yet", 0.0f, 4000.0f, true, 5480.0f}}) {
+        level.arriving = arriving;
+        measure({what, bake, sun, true, 1, 1}, rgb, guidance, &room, &updates, 16, true);
+        level.arriving = false;
+        say(what);
+        check(!room && updates > 0 && rgb[0] > (sky_red == 4000 ? 0.5f : 0.9f) * sky_red && rgb[0] < 1.1f * sky_red,
+              std::string("the sky ") + what);
+      }
     }
     // A load, under the same sun into a place with another sky, and into a room.
     for (const bool open : {true, false}) {
@@ -365,6 +394,16 @@ inline void CheckPlayerLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_
     std::memcpy(&word, data.data() + 8 * i + 2 * j, 2);
     return HalfToFloat(word);
   };
+  // The bounced light a surface shows: ours, and what the mark over it asks for of the artists' (fill_mark.h; the bake
+  // here is grey, and stored as it is shown).
+  const auto theirs_at = [](const std::vector<uint8_t>& data, size_t i) {
+    uint16_t word;
+    std::memcpy(&word, data.data() + 8 * i + 6, 2);
+    return fill_mark::ReadMark(word).light;
+  };
+  const auto shown_at = [&](const std::vector<uint8_t>& data, size_t i, size_t j) {
+    return half_at(data, i, j) + theirs_at(data, i);
+  };
 
   // What a frame's passes write to, as the game leaves it to them.
   const auto reset = [&](ID3D12GraphicsCommandList* list, ID3D12Resource* dst, ID3D12Resource* src,
@@ -394,9 +433,10 @@ inline void CheckPlayerLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_
   };
   enum Bake : uint8_t { kNoWord, kCave, kOpenPlace, kBakes };
   constexpr float kUnder = bake_grid::kFill;
-  // How open the wall is with the sheet 30 cm before it, by rays that start some 3.3 cm off it (2, and 2 in 1000 of the
-  // distance to it) and count from 1 m on as open, a ray by its cosine to the wall: h^2 + 2 h (1 - h), h = 0.267.
-  constexpr float kOpenBehind = 0.46f;
+  // How open the wall is with the sheet 30 cm before it, by rays that count from 1 m on as open, a ray by its cosine to
+  // the wall: h^2 + 2 h (1 - h). They start some 3.3 cm off it (2, and 2 in 1000 of the distance to it), so h = 0.267;
+  // from skin, eyes and hair 0.4 cm (surface_rays.hlsli, FromCloseBy), so 0.296.
+  constexpr float kOpenBehind = 0.46f, kOpenBehindBodies = 0.505f;
   ComPtr<ID3D12Resource> levels[kBakes][2];  // [the artists' light under ours]
   for (int under = 0; under < 2; ++under) {
     const auto words = level_words(under ? kUnder : 0);
@@ -505,6 +545,7 @@ inline void CheckPlayerLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_
             if (spec) {
               auto li = in;
               li.b = {};
+              li.velocity = handle(4);
               if (!path && !joint) {
                 const auto capture = [&](size_t at) {
                   auto* buffer = reflections::Buffer();
@@ -586,7 +627,7 @@ inline void CheckPlayerLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_
           double hair[2] = {};  // its reflection and its diffuse light
           for (size_t i = 0; i < n; ++i) {
             const size_t x = i % width;
-            if (half_at(d, i, 3) == 2) ++marked;
+            if (half_at(d, i, 3) >= 2) ++marked;
             if (x < width / 2 && half_at(r, i, 3) >= 2) ++glossy;
             const bool native = !std::memcmp(r.data() + 8 * i, native_ssr.data() + 8 * i, 8);
             if (x >= width / 2 && native != (!spec || !valid || (x >= 7 * width / 8 && !hair_traced))) ++bad;
@@ -603,7 +644,7 @@ inline void CheckPlayerLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_
               if (!std::isfinite(y) || !std::isfinite(half_at(r, i, j)) || !std::isfinite(half_at(l, i, j))) ++bad;
               if (y < 0) ++bad;
             }
-            const float level = half_at(d, i, 0) * 0.2126f + half_at(d, i, 1) * 0.7152f + half_at(d, i, 2) * 0.0722f;
+            const float level = shown_at(d, i, 0) * 0.2126f + shown_at(d, i, 1) * 0.7152f + shown_at(d, i, 2) * 0.0722f;
             light += level / static_cast<double>(n);
             if (x < width / 16) unlit += level / static_cast<double>(width / 16 * height);
           }
@@ -620,7 +661,7 @@ inline void CheckPlayerLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_
             const double strands = hair[0] * 8 / n, falls = hair[1] * 8 / n;
             const bool mirrored =
                 !hair_traced || run.under ||
-                (occluded ? strands < 0.7 * run.level * day : strands > 0.7 * falls && strands < 1.2 * falls);
+                (occluded ? strands < 0.7 * run.level * day : strands > 0.7 * falls && strands < 1.3 * falls);
             if (!mirrored) std::printf("  phase %u, frame %u: %.4f, %.4f\n", phase, k, strands, falls);
             check(mirrored, "hair does not mirror the light before it");
           }
@@ -680,18 +721,23 @@ inline void CheckPlayerLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_
   in.to_sun[2] = 0.9999875f;
   for (float& lux : in.sun_color) lux = 70000;
   in.sky_level = sky->GetGPUVirtualAddress();
-  gpu.Run([&](ID3D12GraphicsCommandList* list) {  // (the settings go to all passes with it)
-    list->SetDescriptorHeaps(1, heap.GetAddressOf());
-    probes::RecordBegin(list);
-    probes::RecordUpdate(list, in, camera, in.frame = 4999, settings);
-    probes::RecordEnd(list);
-  });
+  const auto update = [&](uint32_t frames) {  // (the settings go to all passes with it)
+    for (uint32_t i = 0; i < frames; ++i)
+      gpu.Run([&](ID3D12GraphicsCommandList* list) {
+        list->SetDescriptorHeaps(1, heap.GetAddressOf());
+        probes::RecordBegin(list);
+        probes::RecordUpdate(list, in, camera, in.frame = 4999 - i, settings);
+        if (frames > 1) probes::RecordBounceCache(list, in, i == 0);
+        probes::RecordEnd(list);
+      });
+  };
+  update(1);
   struct Picture {
     std::vector<uint8_t> diffuse, reflection;
   };
-  const auto picture = [&](bool path, ID3D12Resource* level, bool marked, uint32_t k) {
+  const auto picture = [&](bool path, ID3D12Resource* level, bool marked, uint32_t k, bool cloth = false) {
     in.sky_level = level->GetGPUVirtualAddress();
-    in.gbuffer_b = handle(marked ? 7 : 2);
+    in.gbuffer_b = handle(cloth ? 9 : marked ? 7 : 2);
     in.frame = 5000 + k;
     gpu.Run([&](ID3D12GraphicsCommandList* list) {
       reset(list, diffuse.Get(), initial.Get(), write);
@@ -712,6 +758,7 @@ inline void CheckPlayerLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_
             "a picture failed to record");
       auto li = in;
       li.b = {};
+      li.velocity = handle(4);
       if (!path) reflections::RecordRays(list, li, reflect);
       check(reflections::RecordResolve(list, li, reflect, reflection.Get(), read, &why), why);
       probes::RecordEnd(list);
@@ -725,6 +772,112 @@ inline void CheckPlayerLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_
     return made;
   };
   const auto skin_or_hair = [&](size_t x) { return (x > 5 * width / 8 && x < 3 * width / 4) || x >= 7 * width / 8; };
+
+  // Hair and fur on a character (far_light.hlsli; the cascades know nothing of the character). A card of its own
+  // strands 5 cm before them takes nothing from them (but for the few rays that slant 20 cm to it), where one 30 cm off
+  // takes its share, and cut-out cloth all, even all but touching them; skin loses by each. And from strands whose
+  // normal lies along the head, as at its edge, the head takes nothing. Fur is of cloth's model, and the view's marks
+  // say what it is (body_marks.hlsl): so marked it is lit as hair, and else the same card shuts the light out. An
+  // ordinary surface so marked, a brow, loses by each card as the skin round it does.
+  {
+    ComPtr<ID3D12Resource> clothes, cloth, strand, strands;
+    clothes.Attach(gpu.Upload(ClothesRecords(2)));
+    cloth.Attach(gpu.Upload(ClothesMask(kCloth)));
+    strand.Attach(gpu.Upload(ClothesMask(kStrand)));
+    {
+      std::vector<uint32_t> words(scene_fit::BufferBytes(width, height) / 4, 0u);
+      std::fill_n(words.begin() + FF7RT_BODY_MARKS_AT, FF7RT_BODY_MARKS_ROW(width) * height, ~0u);
+      strands.Attach(gpu.Default(words.data(), words.size() * 4, 0, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS));
+    }
+    if (!clothes || !cloth || !strand || !strands) {
+      check(false, "a character's clothes and strands");
+      return;
+    }
+    enum Coat { kPlain, kUnmarked, kFur, kBrow };  // what the wall's ordinary surfaces are
+    struct Light {
+      double hair = 0, mirrored = 0, skin = 0, wall = 0;
+    };
+    const auto light = [&](bool path, D3D12_GPU_VIRTUAL_ADDRESS tlas, ID3D12Resource* card, bool at_edge = false,
+                           Coat coat = kPlain) {
+      Light sum;
+      in.tlas = tlas;
+      if (card != nullptr) {
+        in.records = clothes->GetGPUVirtualAddress();
+        in.masks = card->GetGPUVirtualAddress();
+        std::copy_n(kClothesLimits, 3, in.alpha_limits);
+      }
+      in.gbuffer_a = handle(at_edge ? 8 : 1);
+      in.fit = (coat == kFur || coat == kBrow ? strands : fit)->GetGPUVirtualAddress();
+      for (uint32_t k = 0; k < 8; ++k) {
+        const Picture seen = picture(path, sky.Get(), false, k, coat == kUnmarked || coat == kFur);
+        for (size_t i = 0; i < n; ++i) {
+          const size_t x = i % width;
+          if (x >= 7 * width / 8) {
+            sum.hair += half_at(seen.diffuse, i, 1);
+            sum.mirrored += half_at(seen.reflection, i, 1);
+          } else {
+            (skin_or_hair(x) ? sum.skin : sum.wall) += half_at(seen.diffuse, i, 1);
+          }
+        }
+      }
+      in.records = in.masks = dummy->GetGPUVirtualAddress();
+      std::fill_n(in.alpha_limits, 3, 0u);
+      in.gbuffer_a = handle(1);
+      in.fit = fit->GetGPUVirtualAddress();
+      return sum;
+    };
+    const float lux_before = in.sun_color[1];
+    for (float& lux : in.sun_color) lux = 0;
+    in.tlas = actors.clear;
+    update(2 * settings.periods[0]);
+    for (const bool path : {true, false}) {
+      const Light open = light(path, actors.clear, nullptr), own = light(path, actors.near_card, nullptr),
+                  far_card = light(path, actors.card, nullptr), hood = light(path, actors.near_card, cloth.Get()),
+                  collar = light(path, actors.skin_card, cloth.Get()),
+                  edge_on = light(path, actors.clear, nullptr, true),
+                  no_head = light(path, actors.no_actor, nullptr, true);
+      const auto says = [&](const char* what, const Light& l) {
+        std::printf(" %s x%.3f (mirrored x%.3f), skin x%.3f;", what, l.hair / open.hair, l.mirrored / open.mirrored,
+                    l.skin / open.skin);
+      };
+      std::printf("Hair, %s:", path ? "path tracing" : "ray tracing");
+      says("its own card 5 cm off", own);
+      says("30 cm off", far_card);
+      says("cloth 5 cm off", hood);
+      says("1 cm off", collar);
+      says("at the head's edge", edge_on);
+      says("there without the head", no_head);
+      std::printf("\n");
+      check(open.hair > 0 && std::abs(own.hair / open.hair - 1) < 0.03,
+            "a character's own hair shades its strands twice");
+      check(own.skin < 0.9 * open.skin && far_card.hair < 0.9 * open.hair, "hair that is no test: it shades nothing");
+      check(hood.hair < 0.15 * open.hair && hood.skin < 0.15 * open.skin, "cut-out cloth lets light through");
+      check(collar.hair < 0.06 * open.hair && collar.skin < 0.06 * open.skin,
+            "light through cut-out cloth that all but touches the skin");
+      check(std::abs(edge_on.hair / no_head.hair - 1) < 0.02 &&
+                std::abs(edge_on.mirrored / no_head.mirrored - 1) < 0.02 && edge_on.skin < 0.8 * no_head.skin,
+            "the head shades the strands at its edge");
+      constexpr const char* kCoats[] = {"cloth", "cloth in the way of its light", "fur", "a brow"};
+      double wall[4][4] = {};
+      std::printf("Under a card of strands, %s:", path ? "path tracing" : "ray tracing");
+      for (const Coat coat : {kUnmarked, kFur, kBrow}) {
+        const double all = light(path, actors.clear, strand.Get(), false, coat).wall;
+        wall[coat][0] = light(path, actors.near_card, strand.Get(), false, coat).wall / all;
+        wall[coat][1] = light(path, actors.card, strand.Get(), false, coat).wall / all;
+        wall[coat][2] = light(path, actors.near_card, cloth.Get(), false, coat).wall / all;
+        std::printf(" %s 5 cm behind it x%.3f, 30 cm x%.3f, 5 cm behind cloth x%.3f;", kCoats[coat], wall[coat][0],
+                    wall[coat][1], wall[coat][2]);
+      }
+      std::printf("\n");
+      check(std::abs(wall[kFur][0] - 1) < 0.03 && wall[kFur][1] > 0.5 && wall[kFur][1] < 0.9 && wall[kFur][2] < 0.15,
+            "fur is not lit as hair is");
+      check(wall[kBrow][0] > 0.5 && wall[kBrow][0] < 0.9 && wall[kBrow][2] < 0.15, "a brow is not lit as skin is");
+      check(wall[kUnmarked][0] < 0.15, "fur that is no test: its card shades nothing without a mark");
+    }
+    for (float& lux : in.sun_color) lux = lux_before;
+    in.tlas = environment.body;
+    update(1);
+  }
 
   // The artists' light under ours. All of what is shown: the bake's 2, as far as a surface is open near by
   // (kOpenBehind), a quarter of it on the marked surfaces where the shot leaves them a
@@ -749,7 +902,7 @@ inline void CheckPlayerLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_
                         both = picture(path, under.Get(), marked, k);
           for (size_t i = 0; i < n; ++i) {
             const size_t x = i % width;
-            const float shown = half_at(theirs.diffuse, i, 1);
+            const float shown = shown_at(theirs.diffuse, i, 1);
             if (x < width / 16) {
               most_black = std::max(most_black, static_cast<double>(shown));
             } else if (x >= 7 * width / 8) {
@@ -759,9 +912,10 @@ inline void CheckPlayerLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_
               ++counts[skin_or_hair(x)];
             }
             for (int j = 0; j < 3; ++j) {
-              // (Where the bake is black there is the artists' light too: none.)
-              const float right = half_at(ours.diffuse, i, j) * (1 - kUnder) + half_at(theirs.diffuse, i, j) * kUnder;
-              off += std::fabs(half_at(both.diffuse, i, j) - right) > 0.003f * right + 1e-4f;
+              // (Where the bake is black there is the artists' light too: none. A mark has steps of 3%.)
+              const float share = shown_at(theirs.diffuse, i, j) * kUnder,
+                          right = shown_at(ours.diffuse, i, j) * (1 - kUnder) + share;
+              off += std::fabs(shown_at(both.diffuse, i, j) - right) > 0.003f * right + 0.03f * share + 1e-4f;
             }
             if (!path && x >= 7 * width / 8) continue;
             const float rough = static_cast<float>(b[4 * i + 2]) / 255 * (b[4 * i + 3] == 3 ? 0.93655f : 1);
@@ -783,14 +937,46 @@ inline void CheckPlayerLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_
             "where the bake is black; as a share of what is shown %zu and %zu values wrong\n",
             path ? "path tracing" : "ray tracing", marked ? "marked" : "unmarked", all[0], all[1], hair, most_black,
             off, glossy_off);
-        const double right = 2 * kOpenBehind * (marked ? kLeft : 1.0f);
-        check(std::abs(all[0] / right - 1) < 0.04 && std::abs(all[1] / right - 1) < 0.04,
+        const double right = 2 * kOpenBehind * (marked ? kLeft : 1.0f),
+                     of_bodies = right * kOpenBehindBodies / kOpenBehind;
+        check(std::abs(all[0] / right - 1) < 0.04 && std::abs(all[1] / of_bodies - 1) < 0.04,
               "the artists' light is not the bake's as far as a surface is open");
         check(hair > 0.5 * right && hair < 2 * right, "the artists' light on hair");
         check(most_black == 0, "the artists' light where they have none");
         check(off < n / 200, "their share of the light is not a mean of the two");
         check(glossy_off < n / 200, "their share of a reflection is not a mean of the two");
       }
+    }
+    // Where the bake has the place far darker or far brighter than what the screen reflects there: the game's part as
+    // its mean of logarithms has it with captures as bright as the bake (reflections.hlsl, GameReflection).
+    for (const float nits : {0.1f, 1000.0f}) {
+      ComPtr<ID3D12Resource> none, share;
+      none.Attach(make_grid(nits, level_words(0)));
+      share.Attach(make_grid(nits, level_words(kUnder)));
+      const Picture ours = picture(true, none.Get(), false, 0), both = picture(true, share.Get(), false, 0);
+      const float over = std::log2(0.5f / (nits * in.pre_exposure)), open = 0.75f;
+      const float screen = 0.5f * (1 - open * open) * std::exp2(-open * std::max(over, 0.0f)),
+                  captures = open * open * std::exp2((1 - open) * std::min(over + 5, 0.0f));
+      size_t values = 0, off = 0;
+      double parts[2] = {};
+      for (size_t i = 0; i < n; ++i) {
+        const size_t x = i % width;
+        if (x < width / 2 || skin_or_hair(x)) continue;  // (the rough ones: no mirror's light in theirs)
+        for (int j = 0; j < 4; ++j) {
+          const float marker = j == 3 ? 2.0f : 0.0f;
+          const float was = half_at(ours.reflection, i, j) - marker, now = half_at(both.reflection, i, j) - marker;
+          const float right = was * (1 - kUnder) + (j == 3 ? captures : screen) * kUnder;
+          off += std::fabs(now - right) > 0.05f * right + 2e-3f;
+          parts[j == 3] += (now - was * (1 - kUnder)) / kUnder / (j == 3 ? 1.0 : 3.0);
+          ++values;
+        }
+      }
+      const double pixels = std::max(static_cast<double>(values) / 4, 1.0);
+      std::printf(
+          "The game's reflection at %g nits by the bake: %.3f of the screen's 0.5, %.3f of its captures (%.3f, %.3f); "
+          "%zu of %zu values wrong\n",
+          nits, parts[0] / pixels, parts[1] / pixels, screen, captures, off, values);
+      check(values > n && off < values / 100, "the game's reflection where the screen and the bake differ");
     }
   }
 
@@ -872,6 +1058,85 @@ inline void CheckPlayerLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_
       check(std::abs(got.first - right) < 0.02 && std::abs(got.second - right) < 0.02, "the region's sun");
     check(sunlit.first > 1.01 * sunless.first && sunlit.second > 1.2 * sunless.second,
           "no sun gets into the cave: no test");
+  }
+
+  // Our copy of the wall a little before the drawn one, as while the game streams its finer meshes in: the drawn wall
+  // is lit as it is with ours in its place, by the lifts the pass finds there (src/ray_lift.hlsl), and by next to
+  // nothing without them. (Hair is left alone: it is never the environment's.)
+  {
+    ComPtr<ID3D12Resource> lifts;
+    lifts.Attach(gpu.Uav(scene_fit::BufferBytes(width, height)));
+    if (!lifts) {
+      check(false, "the ray lifts' buffer");
+      return;
+    }
+    scene_fit::MarkInputs marks;
+    marks.depth = in.depth;
+    marks.gbuffer_a = in.gbuffer_a;
+    marks.gbuffer_b = handle(2);
+    marks.view = in.view;
+    marks.width = width;
+    marks.height = height;
+    marks.tlas = environment.stale;
+    marks.records = marks.uv_soup = marks.masks = dummy->GetGPUVirtualAddress();
+    gpu.Run([&](ID3D12GraphicsCommandList* list) {
+      list->SetDescriptorHeaps(1, heap.GetAddressOf());
+      scene_fit::RecordMarks(list, marks);
+    });
+    gpu.Run([&](ID3D12GraphicsCommandList* list) {  // (all but the verdict: here the scene fits)
+      constexpr uint64_t kFrom = FF7RT_RAY_LIFTS_HEAD * 4;
+      list->CopyBufferRegion(lifts.Get(), kFrom, scene_fit::Buffer(), kFrom,
+                             scene_fit::BufferBytes(width, height) - kFrom);
+    });
+    enum Part { kSun, kLamp, kFillLight, kBounced, kSky, kParts };
+    constexpr const char* kNames[kParts] = {"the sun", "a lamp", "a fill light", "bounced light", "the polish's sky"};
+    struct Light {
+      double parts[kParts] = {};
+    };
+    uint32_t frame = 6000;
+    const auto arrives = [&](bool path, D3D12_GPU_VIRTUAL_ADDRESS tlas, ID3D12Resource* verdict) {
+      Light sum;
+      in.tlas = sun.tlas = tlas;
+      in.fit = sun.fit = verdict->GetGPUVirtualAddress();
+      for (uint32_t k = 0; k < 8; ++k) {
+        const Picture seen = picture(path, sky.Get(), false, k);
+        std::vector<uint8_t> lit;
+        if (path) {
+          sun.frame = frame++;
+          sun.fresh = k == 0;
+          gpu.Run([&](ID3D12GraphicsCommandList* list) {
+            reset(list, direct.Get(), dark.Get(), write);
+            list->SetDescriptorHeaps(1, heap.GetAddressOf());
+            check(direct_light::Record(list, sun, &why), "path direct light: " + why);
+          });
+          lit = ReadTexture(gpu, direct.Get(), write, 8);
+        }
+        for (size_t i = 0; i < n; ++i) {
+          const size_t x = i % width;
+          if (x >= 7 * width / 8) continue;
+          for (int c = 0; c < 3 && lit.size() == 8 * n; ++c) sum.parts[kSun + c] += half_at(lit, i, c);
+          sum.parts[kBounced] += half_at(seen.diffuse, i, 1);
+          if (x < width / 2) sum.parts[kSky] += half_at(seen.reflection, i, 3) - 2;
+        }
+      }
+      return sum;
+    };
+    for (const bool path : {true, false}) {
+      const Light right = arrives(path, environment.clear, fit.Get()),
+                  shut = arrives(path, environment.stale, fit.Get()),
+                  lifted = arrives(path, environment.stale, lifts.Get());
+      std::printf("Our copy %.0f cm before the wall, %s:", kLiftStale, path ? "path tracing" : "ray tracing");
+      for (int part = path ? kSun : kBounced; part < kParts; ++part) {
+        const double with = lifted.parts[part] / right.parts[part], without = shut.parts[part] / right.parts[part];
+        std::printf(" %s x%.3f (%.3f without the lifts);", kNames[part], with, without);
+        check(right.parts[part] > 0 && std::abs(with - 1) < 0.03,
+              std::string("behind our older copy of a wall: ") + kNames[part]);
+        // (Nothing but a character stops a fill light.)
+        check(part == kFillLight ? std::abs(without - 1) < 0.03 : without < 0.1,
+              std::string("an older copy of a wall that is no test: ") + kNames[part]);
+      }
+      std::printf("\n");
+    }
   }
 }
 

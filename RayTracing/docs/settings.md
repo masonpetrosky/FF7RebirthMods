@@ -13,7 +13,7 @@ and [the default profile](../FF7RebirthRayTracing.ini).
 | `LightingMode` | 1 | 1 for ray tracing (RT), 2 for path tracing (PT) |
 | `RtGi`, `RtReflections` | 0 | Two independent RT effects. Reflections include water. |
 | `SunShadows`, `LocalShadows` | 1 | The Shadows switch sets both. An older split is kept until you change it. |
-| `RtAo` | 1 | RT ambient occlusion. With this off, the game provides AO even with GI on. |
+| `RtAo` | 1 | RT ambient occlusion. With this off, the game provides AO even with GI on. GI and reflections together shade what is close by themselves, so with both on this has no effect. |
 | `GiQuality`, `ReflectionQuality`, `ShadowQuality`, `AoQuality` | 0 | 0 for Performance, 1 for Quality, independently for each RT effect |
 | `PathQuality` | 0 | Same two presets for the whole path tracer |
 | `BouncedLight` | 1.00 | Multiplies the bounced light in PT and in RT with GI or reflections, 0.5 to 4. **Bounced light** in the overlay. |
@@ -90,11 +90,13 @@ reference](archive/settings-20261220.md) for historical names.
 * `LampLog=1` writes a line for each lamp the game draws, `LampLog=2` also the list of
   each new shot's.
 * The memory budgets in the [shipped profile](../FF7RebirthRayTracing.ini)
-  use MiB. They cover the main geometry buffers only. At high render
+  use MiB. They cover the main geometry buffers only. `SoupMB` (triangles) and
+  `BlasMB` (acceleration structures) at 0 go by the card: 512 and 768 from 14 GB on,
+  384 and 512 from 11 GB, else 256 and 384. At high render
   resolutions RR, lighting history and the game's textures also consume VRAM.
 * A film step with `cuts=N` keeps only the first N frames after each camera cut.
-  `tools/cut_film.py` uses it. In such a step `bounced` is `BouncedLight` in percent, `fill`
-  the share of the artists' light in percent (0 the rays alone, -1 as in play), `sun_scaled=0`
+  `tools/cut_film.py` uses it. In such a step `bounced` is `BouncedLight` in percent, `fill_percent`
+  the share of the artists' light (0 the rays alone, -1 as in play), `sun_scaled=0`
   path tracing without the game's own dimmers of the sun, `hair_lets=0..100` the share a layer
   of hair lets past, `hair_start` the `HairBias` in hundredths of a centimetre and `skin_rays=0..3` the doublings of skin's
   samples. `hair_pairs` says who takes more than one ray to a lamp: 0 none, 1 eyes, hair
@@ -107,12 +109,19 @@ reference](archive/settings-20261220.md) for historical names.
   level it is raised to in percent (-1 as in play), `day_shut` the share of the light in the
   open under which a place is shut, in 1e-5. 0 in `day_cap` and `day_shut` is the build's own.
   Give the light 1,500 presents after a change of these.
+* What our scene lacks or has out of date: `sun_map=0` does without the game's shadow map of the
+  whole level (buildings not seen yet then let the sun through), 2 asks it at every distance and 3 shows
+  its shade alone in RT's sun pass. `ray_lift=0` starts every ray at the drawn surface, also where an
+  older copy of ours stands before it. `sizes` is the least size on screen of the things the scene
+  holds, in percent of the game's own rule (100 as in play, 0 everything there is room for).
 * `pt_debug` in steps of 16777216 shows one light alone on every surface, with neither the
   direct light nor the reflections: 8 what the bounce cache holds there, 9 what a ray sees of
   the surface, 10 an even 300 nits, 11 the bake, 12 none, 13 how much of the day our scene
   brings, 14 how bright the bake has the place. A picture less 12, over 10 less 12, is in
   units of 300 nits. 2 to 4 show where the rays of the bounced light end, and 1 lights
   characters as before 2026-12-24.
+* `rr_diag` leaves parts out of path tracing's light, as bits: 1 the sun, 2 the lamps, 4 the
+  sky, 8 the light the probes hold.
 * In a capture sequence, `path_traced` selects the renderer, `enabled` turns
   it on or off, and `gi`, `reflections`, `sun`, `local` and `ao` select RT
   passes. In `quality_mask` set bits 1 and 2 together for shadows, 4 for AO,

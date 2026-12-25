@@ -137,8 +137,8 @@ void RunProbesPtReference(Context& ctx) {
     for (int c = 0; c < 3; ++c)
       albedo[r * 3 + c] = std::pow(ctx.gbuffer_c[ref_pixel(r) * 4 + 2 - c] / 255.0f, 2.2f) * (1 - surfaces[r].metallic);
   // PathIndirect over kWarm + `frames` frames, each its own random numbers, the frames after the warming read as Ray
-  // Reconstruction gets them: B where our mark is (alpha 2) at the reference's pixels, summed into `diffuse` (rgb
-  // un-pre-exposed, .w the frames; a view's array, as fitting_report reads one), and with `specular` each frame's
+  // Reconstruction gets them: B where our mark is (alpha 2 or more) at the reference's pixels, summed into `diffuse`
+  // (rgb un-pre-exposed, .w the frames; a view's array, as fitting_report reads one), and with `specular` each frame's
   // specular sample through the resolve's tests' form (R and 1 added a pixel a frame that has a sample).
   // `installed`: as the add-on records it (the characters and props in a ray's first hop, the sky left to
   // the composite); else as the references see the scene (none of those; the glow at hits off in both).
@@ -198,7 +198,7 @@ void RunProbesPtReference(Context& ctx) {
         if (q + 8 > b.size()) continue;
         uint16_t h[4];
         memcpy(h, b.data() + q, 8);
-        if (ff7rt::test::HalfToFloat(h[3]) != 2.0f) continue;  // the game's own (the sky; a frame ours did not run)
+        if (ff7rt::test::HalfToFloat(h[3]) < 2) continue;  // the game's own (the sky; a frame ours did not run)
         float* v = diffuse->data() + p * 4;
         float light[3];
         for (int c = 0; c < 3; ++c) v[c] += light[c] = ff7rt::test::HalfToFloat(h[c]) / pre_exposure;

@@ -4,7 +4,7 @@
 
 **Two lighting modes, one at a time**
 
-- **Ray tracing**: shadows, ambient occlusion, reflections and global illumination, each with its own switch and its own Performance and Quality setting. Shadows and ambient occlusion are on to start with.
+- **Ray tracing**: shadows, ambient occlusion, reflections and global illumination, each with its own switch and its own Performance and Quality setting. Shadows and ambient occlusion are on to start with. Global illumination and reflections together shade creases by themselves, without the ambient occlusion setting.
 - **Path tracing**: the sun, the lamps, bounced light and reflections traced together.
 
 Neither adds a light that follows the player. With path tracing, reflections or global illumination on, bounced light comes from the rays, over a third of the light the game's artists placed by hand. Light and shade are more distinct than in the game and some rooms are darker. **Bounced light** in the settings brightens them.
@@ -21,8 +21,8 @@ Neither adds a light that follows the player. With path tracing, reflections or 
 
 **The other parts since their last releases**
 
-- **NPC Motion**: DLSS Ray Reconstruction, on by itself with the lighting; the view before a camera cut is kept, so a scene that cuts back and forth starts clean; DLSS models chosen apart for Super Resolution and Ray Reconstruction; separate HUD handling asked for with DLSS Frame Generation.
-- **Vegetation and Hair Fix**: hair keeps its soft edges in every frame; the hotkeys work only while the game is in front.
+- **NPC Motion**: DLSS Ray Reconstruction, on by itself with the lighting; the view before a camera cut is kept, so a scene that cuts back and forth starts clean; DLSS models chosen apart for Super Resolution and Ray Reconstruction; separate HUD handling asked for with DLSS Frame Generation. The fix for townspeople now goes by the game's own frames, not the generated ones between them.
+- **Vegetation and Hair Fix**: hair keeps its soft edges in every frame, with DLSS Frame Generation too; the hotkeys work only while the game is in front.
 - **Streaming Fix** (new): the game keeps its upload memory between bursts of streaming, and log lines no longer wait for the disk.
 - **Frame Limit** and **Anisotropic Filtering** as before.
 

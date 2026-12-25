@@ -201,7 +201,7 @@ int main() {
       fringe_albedo.Set(x, y, kFringeAlbedo * opacity, kFringeAlbedo * opacity, kFringeAlbedo * opacity, opacity);
     }
 
-  settings.frame = 2;
+  settings.present = 2;
   settings.snapshot = true;
   // Frame 2: write the synthetic targets (one clear per column, the values do not change down a column) and scene,
   // then blend.
@@ -270,7 +270,7 @@ int main() {
   constexpr DXGI_FORMAT wide = DXGI_FORMAT_R16G16B16A16_FLOAT;
   const auto check_snapshot = [&](DXGI_FORMAT format, const Image& expected) {
     ID3D12Resource* source = nullptr;
-    auto* snapshot = soft.snapshot(format, settings.frame, &source);
+    auto* snapshot = soft.snapshot(format, &source);
     if (!snapshot || source != scene || snapshot->GetDesc().Format != format || snapshot->GetDesc().Width != kWidth ||
         snapshot->GetDesc().Height != kHeight) {
       std::printf("Missing or wrong snapshot %d\n", static_cast<int>(format));
@@ -323,31 +323,32 @@ int main() {
   check_snapshot(packed, scene_image);
   check_snapshot(wide, scene_image);
   ID3D12Resource* source = scene;
-  if (soft.snapshot(packed, settings.frame + 1, &source) || source ||
-      soft.snapshot(DXGI_FORMAT_R8G8B8A8_UNORM, settings.frame, &source) || source)
-    ++failures;
+  if (soft.snapshot(DXGI_FORMAT_R8G8B8A8_UNORM, &source) || source) ++failures;
+  // Once it has served, a frame without a blend gets none.
+  soft.DropSnapshot();
+  source = scene;
+  if (soft.snapshot(packed, &source) || source) ++failures;
   // The blended scene is now the next frame's input. Its fringe must be different in both copies.
-  ++settings.frame;
+  ++settings.present;
   soft.Composite(cmd, scene, D3D12_RESOURCE_STATE_RENDER_TARGET, settings);
   submit();
   check_snapshot(wide, result);
   check_snapshot(packed, result);
-  auto* native = soft.snapshot(DXGI_FORMAT_UNKNOWN, settings.frame, &source);
-  if (!native || native != soft.snapshot(wide, settings.frame, &source)) ++failures;
-  ++settings.frame;
+  auto* native = soft.snapshot(DXGI_FORMAT_UNKNOWN, &source);
+  if (!native || native != soft.snapshot(wide, &source)) ++failures;
+  ++settings.present;
   settings.snapshot = false;
   soft.Composite(cmd, scene, D3D12_RESOURCE_STATE_RENDER_TARGET, settings);
   submit();
-  if (soft.snapshot(wide, settings.frame, &source) || source) ++failures;
-  soft.ReleaseRetired(settings.frame + 8, 8);
+  if (soft.snapshot(wide, &source) || source) ++failures;
+  soft.ReleaseRetired(settings.present + 8, 8);
   settings.snapshot = true;
-  settings.frame += 9;
+  settings.present += 9;
   soft.Composite(cmd, scene, D3D12_RESOURCE_STATE_RENDER_TARGET, settings);
   submit();
   check_snapshot(packed, result);
   check_snapshot(wide, result);
-  if (!soft.EnsureSize(kWidth / 2, kHeight, settings.frame) || soft.snapshot(packed, settings.frame, &source) || source)
-    ++failures;
+  if (!soft.EnsureSize(kWidth / 2, kHeight, settings.present) || soft.snapshot(packed, &source) || source) ++failures;
 
   if (info != nullptr) {
     const UINT64 count = info->GetNumStoredMessages();

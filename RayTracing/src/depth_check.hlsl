@@ -26,9 +26,10 @@
 // distance, the triangle and the instance's ID; the point met in the instance's own space, in the world, the camera
 // and the instance's origin in the world, and its three axes (the columns of its transform). The triangle's top bit:
 // a one-sided face met from behind.
-// Optional image (at image_offset, 12 bytes per sample): our distance, the game's (-1: miss or sky) and, build 40
+// Optional image (at image_offset, 16 bytes per sample): our distance, the game's (-1: miss or sky) and, build 40
 // (session 73: a man whose floor shadow our lamps' rays lost), ours against what casts alone (kCasters, the sun's and
-// the lamps' rays; -1: none met), in cm: a surface in our scene that casts nothing shows nearer than what casts.
+// the lamps' rays; -1: none met), in cm: a surface in our scene that casts nothing shows nearer than what casts. Then
+// (2026-12-24: nets that stood solid) what our ray met, 8 * its mesh record's index + a kind (MetKind), a float.
 // SPDX-License-Identifier: MIT
 
 Texture2D<float> Depth : register(t0);  // Sample: the depth plane (our SRV, R32_FLOAT_X8X24_TYPELESS)
@@ -111,6 +112,17 @@ bool SamplePixel(uint2 id, out uint2 pixel) {
 [numthreads(64, 1, 1)] void Clear(uint3 thread : SV_DispatchThreadID) {
   if (thread.x < 32 + 64) Stats.Store(stats_offset + thread.x * 4, thread.x == 0 ? marker : 0);
   if (thread.x == 0) Stats.Store(stats_offset + kSuspectsAt, 0);
+}
+
+// What a ray met: 0 nothing, 1 a character or prop, else a mesh of the environment whose material has 2 no mask record
+// (none captured yet), 3 a mask that keeps all, 4 one that keeps nothing, 5 a claim in flight, 6 a mask with holes.
+float MetKind(bool hit, uint instance_id, uint geometry) {
+  if (!hit) return 0;
+  if ((instance_id & kAlphaNoRecord) != 0) return 1;
+  const uint index = instance_id + geometry;
+  const uint record = index < alpha_records ? Records.Load(index * 8 + 4) : 0;
+  const uint top = record >> 30;
+  return 8.0 * index + (top == 3 ? 6 : top == 2 ? 5 : top == 1 ? ((record & 1) != 0 ? 4 : 3) : 2);
 }
 
 [numthreads(8, 8, 1)] void Check(uint3 id : SV_DispatchThreadID) {
@@ -199,6 +211,8 @@ bool SamplePixel(uint2 id, out uint2 pixel) {
       TraceScene(casters, ray, kCasters);
       if (casters.CommittedStatus() == COMMITTED_TRIANGLE_HIT) t_casters = casters.CommittedRayT();
     }
-    Image.Store3(image_offset + (id.y * samples_x + id.x) * 12, asuint(float3(t_ours, sky ? -1.0 : t_game, t_casters)));
+    const float met = MetKind(hit, query.CommittedInstanceID(), query.CommittedGeometryIndex());
+    Image.Store4(image_offset + (id.y * samples_x + id.x) * 16,
+                 asuint(float4(t_ours, sky ? -1.0 : t_game, t_casters, met)));
   }
 }

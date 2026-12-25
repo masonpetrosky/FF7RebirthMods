@@ -1,11 +1,14 @@
 // Checks the dynamic resolution menu patch (src/resolution_menu.hpp) against the game's executable on disk: the lists
 // and the four loads are found exactly once, the original loops read 33, 50, 66 and 100, and the redirected loads read
-// the add-on's list. Also that a doubled list or a changed loop is refused.
+// the add-on's list. Also that a doubled list or a changed loop is refused, and that the limits' two console variables
+// are found (addon.cpp, HoldRenderSize).
 // usage: resolution_menu_test.exe [path to ff7rebirth_.exe]
 // SPDX-License-Identifier: MIT
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+#include "resolution_menu.hpp"
+
 #include <windows.h>
 
 #include <algorithm>
@@ -16,7 +19,7 @@
 #include <string>
 #include <vector>
 
-#include "resolution_menu.hpp"
+#include "common/game_code.hpp"
 
 namespace menu = npcmotion::resolution_menu;
 
@@ -73,7 +76,7 @@ int main(int argc, char** argv) {
     const IMAGE_SECTION_HEADER& s = sections[i];
     Section* out = strncmp(reinterpret_cast<const char*>(s.Name), ".text", 8) == 0    ? &text
                    : strncmp(reinterpret_cast<const char*>(s.Name), ".rdata", 8) == 0 ? &rdata
-                                                                                       : nullptr;
+                                                                                      : nullptr;
     if (out == nullptr) continue;
     const size_t size = std::min<size_t>(s.Misc.VirtualSize, s.SizeOfRawData);
     out->address = base + s.VirtualAddress;
@@ -100,7 +103,8 @@ int main(int argc, char** argv) {
                 static_cast<size_t>(original[i] - base));
   }
   const std::vector<int32_t> game(menu::kGameLists, menu::kGameLists + 4);
-  const std::vector<int32_t> upper = Walk(rdata, original[0], original[1]), lower = Walk(rdata, original[2], original[3]);
+  const std::vector<int32_t> upper = Walk(rdata, original[0], original[1]),
+                             lower = Walk(rdata, original[2], original[3]);
   std::printf("      the game's upper limits: %s; lower limits: %s\n", Text(upper).c_str(), Text(lower).c_str());
   Expect(upper == game && lower == game, "the original loops read 33, 50, 66, 100");
 
@@ -123,7 +127,8 @@ int main(int argc, char** argv) {
   for (int i = 0; i < 4; ++i) now[i] = menu::Target(patched.data() + at[i], text.address + at[i]);
   const std::vector<int32_t> steps(menu::kSteps, menu::kSteps + 5);
   const std::vector<int32_t> new_upper = Walk(ours, now[0], now[1]), new_lower = Walk(ours, now[2], now[3]);
-  std::printf("      redirected upper limits: %s; lower limits: %s\n", Text(new_upper).c_str(), Text(new_lower).c_str());
+  std::printf("      redirected upper limits: %s; lower limits: %s\n", Text(new_upper).c_str(),
+              Text(new_lower).c_str());
   Expect(new_upper == steps && new_lower == steps, "the redirected loops read 33, 50, 58, 66, 100");
   bool rest_unchanged = true;
   for (size_t i = 0; i < patched.size(); ++i) {
@@ -153,6 +158,11 @@ int main(int argc, char** argv) {
   HMODULE module = LoadLibraryExA(path, nullptr, DONT_RESOLVE_DLL_REFERENCES);
   Expect(module != nullptr, "the executable maps as an image");
   if (module != nullptr) {
+    const wchar_t* const limits[2] = {L"r.DynamicRes.MinScreenPercentage", L"r.DynamicRes.MaxScreenPercentage"};
+    uint8_t* objects[2];
+    ff7r::game_code::FindAutoVariables(ff7r::game_code::Sections(module), limits, 2, objects);
+    Expect(objects[0] != nullptr && objects[1] != nullptr && objects[0] != objects[1],
+           "each limit's console variable has exactly one registration");
     auto* const mbase = reinterpret_cast<uint8_t*>(module);
     const auto* mnt =
         reinterpret_cast<const IMAGE_NT_HEADERS64*>(mbase + reinterpret_cast<const IMAGE_DOS_HEADER*>(mbase)->e_lfanew);
@@ -220,7 +230,8 @@ int main(int argc, char** argv) {
         void* p = menu::AllocateNear(s[0], 4096);
         if (p == nullptr) break;
         int32_t d;
-        in_reach = in_reach && menu::Displacement(reinterpret_cast<uintptr_t>(s[0]), reinterpret_cast<uintptr_t>(p), &d) &&
+        in_reach = in_reach &&
+                   menu::Displacement(reinterpret_cast<uintptr_t>(s[0]), reinterpret_cast<uintptr_t>(p), &d) &&
                    menu::Displacement(reinterpret_cast<uintptr_t>(s[3]), reinterpret_cast<uintptr_t>(p) + 4096, &d);
       }
       Expect(count == 64 && in_reach, "64 more allocations near the code, all in reach");

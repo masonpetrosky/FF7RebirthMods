@@ -1,0 +1,139 @@
+// Path tracing's direct light (src/direct_light.hpp) on a real frame as the add-on records it at the game's composite
+// (addon_passes_gi.cpp, AtCompositeDirect): by the composite's own bindings, with the frame's lamps, its sun and the
+// view's marks. Our scene is the whole frame's (tests/gi_scene.hpp). Times, noise by what is lit, and that a cut's
+// first frame is as bright as the frames after it. SPDX-License-Identifier: MIT
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
+
+#include "direct_light.hpp"
+#include "player_measures.hpp"
+#include "probes_test.hpp"
+#include "scene_fit.hpp"
+
+namespace ff7rt::probes_test {
+namespace {
+// The pass's inputs as the game has them bound at its composite.
+bool Bound(Context& ctx, direct_light::Inputs* in, std::string* why) {
+  const test::DispatchHarness& composite = ctx.scene.composite;
+  const auto handle = [&](const char* kind, uint32_t reg, D3D12_GPU_DESCRIPTOR_HANDLE* to) {
+    uint32_t param = 0, slot = 0;
+    if (!composite.SlotOf(kind, reg, 0, &param, &slot)) return false;
+    *to = composite.SlotHandle(param, slot);
+    return true;
+  };
+  in->view = composite.CbvAddress(1, 0);
+  if (!handle("srv", 8, &in->depth) || !handle("srv", 3, &in->gbuffer_a) || !handle("srv", 4, &in->gbuffer_b) ||
+      !handle("srv", 5, &in->gbuffer_c) || !handle("srv", 6, &in->gbuffer_d) || !handle("srv", 7, &in->gbuffer_e) ||
+      !handle("srv", 10, &in->ao) || !handle("srv", 2, &in->thin_film) || !handle("uav", 0, &in->scene_color) ||
+      in->view == 0) {
+    *why = "one of the composite's bindings is not in the dump";
+    return false;
+  }
+  const gi::LightInputs& scene = ctx.game_in;
+  in->tlas = scene.tlas;
+  in->records = scene.records;
+  in->uv_soup = scene.uv_soup;
+  in->masks = scene.masks;
+  memcpy(in->alpha_limits, scene.alpha_limits, sizeof(in->alpha_limits));
+  in->fit = scene_fit::Buffer()->GetGPUVirtualAddress();
+  in->first_mover = scene.environment_instances;
+  in->lamps = probes::LastLamps(&in->lamp_count);
+  in->has_sun = true;
+  memcpy(in->sun_rows, ctx.scene.sun_rows, sizeof(in->sun_rows));
+  in->width = ctx.width;
+  in->height = ctx.height;
+  in->pre_exposure = ctx.pre_exposure;
+  in->no_ssao = in->fills_cast = true;
+  return true;
+}
+
+// Each pixel's light in nits (its luminance; `rgb`: added to it) from the pass's test form.
+std::vector<float> Light(Context& ctx, ID3D12Resource* out, std::vector<float>* rgb, uint64_t* invalid) {
+  const auto raw = ctx.gpu.ReadArray<float>(out, ctx.pixels * 4);
+  std::vector<float> light(ctx.pixels);
+  for (size_t p = 0; p < ctx.pixels && raw.size() >= ctx.pixels * 4; ++p) {
+    const float* c = &raw[p * 4];
+    const bool valid = c[0] >= 0 && c[1] >= 0 && c[2] >= 0 && std::isfinite(c[0] + c[1] + c[2]);
+    *invalid += !valid;
+    if (!valid) continue;
+    light[p] = static_cast<float>(Luminance(c[0], c[1], c[2]));
+    if (rgb != nullptr)
+      for (int i = 0; i < 3; ++i) (*rgb)[p * 3 + i] += c[i];
+  }
+  return light;
+}
+}  // namespace
+
+void RunPlayerDirect(Context& ctx, const std::vector<uint8_t>& kinds, bool profile, bool noise) {
+  test::DispatchHarness& composite = ctx.scene.composite;
+  direct_light::Inputs in;
+  if (!Bound(ctx, &in, &ctx.error) || !direct_light::Initialize(ctx.gpu.device, ctx.width, ctx.height, &ctx.error)) {
+    ctx.check(false, "the direct light did not start: " + ctx.error);
+    return;
+  }
+  const auto frame = [&](const std::function<void(ID3D12GraphicsCommandList*)>& record) {
+    const bool ran = composite.Run(composite.shader(), nullptr, &ctx.error, record);
+    ctx.check(ran, "the direct light was not recorded: " + ctx.error);
+    return ran;
+  };
+  const auto shown = std::count_if(kinds.begin(), kinds.end(), [](uint8_t k) { return k != kRest; });
+  for (bool high : {false, true}) {
+    in.no_glossy_ris = !high;
+    in.test_out = 0;
+    if (profile) {
+      Timings timings;
+      bool ok = timings.Init(ctx, {"direct"});
+      for (uint32_t f = 0; ok && f < Timings::kWarm + Timings::kCount; ++f) {
+        in.frame = 61000 + f;
+        in.fresh = f == 0;
+        ok = frame([&](ID3D12GraphicsCommandList* list) {
+          if (f >= Timings::kWarm) timings.Begin(list);
+          direct_light::Record(list, in);
+          if (f >= Timings::kWarm) timings.Mark();
+        });
+      }
+      ctx.check(ok && timings.Report(ctx, true, high), "invalid times of the direct light");
+      continue;
+    }
+    ID3D12Resource* out = ctx.gpu.Uav(ctx.pixels * 16);
+    in.test_out = out->GetGPUVirtualAddress();
+    const uint32_t warm = noise ? 32 : 24, frames = noise ? 64 : 16;
+    KindNoise grain(kinds, ctx.width, ctx.height);
+    std::vector<float> mean(ctx.pixels * 3);
+    uint64_t invalid = 0;
+    double first = 0, later = 0;  // a body's light in a cut's first frame, and in the frames after
+    for (uint32_t f = 0; f < warm + frames; ++f) {
+      in.frame = 62000 + f;
+      in.fresh = f == 0;
+      in.cut = f == warm - 1;
+      if (!frame([&](ID3D12GraphicsCommandList* list) { direct_light::Record(list, in); })) break;
+      if (f + 1 < warm) continue;
+      const std::vector<float> light = Light(ctx, out, f < warm ? nullptr : &mean, &invalid);
+      for (size_t p = 0; p < ctx.pixels; ++p)
+        if (kinds[p] != kRest) (f < warm ? first : later) += light[p];
+      if (f >= warm && noise) grain.Add(light);
+    }
+    out->Release();
+    if (noise) grain.Report(high ? "direct, PT Quality, nits" : "direct, PT Performance, nits");
+    if (noise && !ctx.images.empty()) {
+      for (float& v : mean) v /= static_cast<float>(frames);
+      WritePfm(ctx.images + (high ? "_ptq" : "_pt") + "_direct.pfm", ctx.width, ctx.height, mean);
+    }
+    ctx.check(invalid == 0, "the direct light gave " + std::to_string(invalid) + " invalid pixels");
+    // (Kalm's inn and the ship's hold have next to none there, in the game's own frame either.)
+    const double nits = later / (static_cast<double>(frames) * static_cast<double>(std::max<ptrdiff_t>(shown, 1)));
+    const double at_cut = later > 0 ? first * frames / later : 0;
+    std::printf("direct light on characters: %.4f nits, in a cut's first frame %.4f of it\n", nits, at_cut);
+    ctx.check(nits > 0.01 || !ctx.moving_set, "no direct light on any character");
+    ctx.check(!(nits > 0.01) || std::fabs(at_cut - 1) < 0.03,
+              "characters are not as bright in a cut's first frame as after it");
+  }
+  direct_light::Shutdown();
+}
+
+}  // namespace ff7rt::probes_test

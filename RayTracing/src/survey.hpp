@@ -23,14 +23,39 @@ constexpr uint32_t kRecordBytes = kRangesAt + kMaxRequests * 20;  // including o
 constexpr uint32_t kRecordStride = 8192;                          // records sit this far apart
 constexpr uint32_t kRequestBytes = 64;
 
-// Culling checks these pending decodes after hashing resident mips. The ticket belongs to a single
-// work status word. Reusing the word for another request cannot inherit its rejection.
+// A generation being built, for the culling passes to compare the resident mips with the copy it was cut from (`mips`,
+// the copy's offset in the arena, of `meshes`): the meshes that lost the mip it takes are counted in the group's
+// element (ElementInfo::lost), and a decode of this frame is refused by its ticket in its status word. The ticket
+// belongs to a single work status word: reusing the word for another request cannot inherit its rejection. kNoDecode:
+// the generation has no decode on offer.
 struct ResidencyWatch {
-  uint64_t fingerprint, mips_hash;
-  uint32_t status_word, ticket;
+  static constexpr uint32_t kNoDecode = 0xFFFFFFFFu;
+  uint64_t fingerprint = 0;
+  uint32_t mips = 0, meshes = 0, status_word = kNoDecode, ticket = 0;
 };
 static_assert(sizeof(ResidencyWatch) == 24);
 constexpr uint32_t kWatchOffset = kMaxRequests * kRequestBytes;
+
+// Where a group's triangles lie in the soup: in one piece of it, or shared out between several where none is long
+// enough, each mesh whole in one (soup_map.hlsli). Per piece its first triangle within the group and where that one
+// lies.
+constexpr uint32_t kSoupPieces = 8;
+struct SoupMap {
+  static constexpr uint32_t kNone = 0xFFFFFFFFu;
+  struct Piece {
+    uint32_t first = kNone, at = 0;
+  } pieces[kSoupPieces];
+  // The slot in the soup of the group's triangle `triangle`.
+  uint32_t At(uint32_t triangle) const {
+    uint32_t i = 0;
+    while (i + 1 < kSoupPieces && pieces[i + 1].first <= triangle) ++i;
+    return pieces[i].at + (triangle - pieces[i].first);
+  }
+};
+static_assert(sizeof(SoupMap) == 8 * kSoupPieces);
+// The decode requests' maps, in their order: where a culling pass, which has none, has its watches.
+constexpr uint32_t kSoupMapsOffset = kWatchOffset;
+constexpr uint32_t kDecodeRequestBytes = kSoupMapsOffset + kMaxRequests * sizeof(SoupMap);
 
 // Arrays after the control points, per kind (game_survey.hlsl ARRAYS), and their dwords per element.
 uint32_t ArrayCount(PassKind kind);
@@ -97,18 +122,20 @@ void WriteRequest(void* destination, uint64_t fingerprint, uint32_t mask, uint32
                   const uint32_t* destinations, const uint32_t* expected_counts);
 
 // A base pass decode request (game_survey.hlsl, "Base pass only"): mode 1 sizes the group's meshes (mesh triangles
-// and entry offsets), mode 2 places them (mesh bases) and decodes them into the soup from soup_first on. Arena
+// and entry offsets), mode 2 places them (mesh bases) and decodes them into the soup where its map says. Arena
 // offsets of the cut's runs and entries and of the decode's own arrays; and our copy of the group's cull data (build 3
 // (7c): the meshlets' bounds the decode checks each vertex against; cull_count 0: none).
 struct DecodeRequest {
   uint64_t fingerprint = 0;
   uint32_t mode = 0, status_word = 0, ticket = 0;  // the status word and ticket as for copy requests
   uint32_t runs = 0, entries = 0, mesh_triangles = 0, entry_offsets = 0, mesh_base = 0;
-  uint32_t soup_first = 0, soup_triangles = 0, mesh_count = 0, entry_count = 0;
+  SoupMap soup;
+  uint32_t soup_triangles = 0, mesh_count = 0, entry_count = 0;
   uint32_t uv_stage = 0;                   // split only: offset in the arena for min(soup_triangles, kUvTile) triples
   uint32_t cull_data = 0, cull_count = 0;  // in our copies: offset, meshlets
 };
-// Append to the mapped request region and its dispatch plan together. The caller reserves one free slot.
+// Append to the mapped request region (kDecodeRequestBytes) and its dispatch plan together. The caller reserves one
+// free slot.
 void AddDecodeRequest(void* requests, Outputs& out, const DecodeRequest& request);
 
 struct DecodeGrid {
@@ -193,6 +220,8 @@ struct ElementInfo {
   uint64_t fingerprint = 0;
   uint32_t count[5] = {}, stride[5] = {};  // per array, control points first
   uint64_t mips_hash = 0;                  // culling pass: the resident mips
+  bool watched = false;                    // ... a watch was on the group
+  uint32_t lost = 0;                       // ... the meshes that lost the mip its generation takes
   float origin[3] = {};                    // base pass: RenderDataPositions
   uint32_t first_mask_slot = 0;            // masked prepass: RenderDataCounters.z
 };
@@ -206,6 +235,7 @@ struct SurveyRecord {
   VertexRange vertices[kMaxRequests];
   PassKind kind = PassKind::kNone;
   uint32_t work_count = 0, scanned = 0, past_elements = 0, group_base = 0, count_index = 0;
+  float least_size = 0;  // culling pass: the least size on screen it keeps (recon.md; 0: not one this pass gives)
   ElementInfo elements[kElements];
   uint32_t request_element[kMaxRequests] = {}, request_status[kMaxRequests] = {};
   uint32_t request_counters[kMaxRequests][6] = {};  // base pass decode requests: decode_core.hlsli's counters

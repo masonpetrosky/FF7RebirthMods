@@ -206,7 +206,8 @@ def key_of(step):
     return key, int(times or 1)
 
 
-def carry_out(started, folder, name, steps):
+def carry_out(started, folder, name, steps, more=None):
+    """`more`: steps of another tool's own, by name, each called with what stands after its "="."""
     print(game.now(), name, *steps, flush=True)
     for step in steps:
         what, _, value = step.partition("=")
@@ -232,6 +233,8 @@ def carry_out(started, folder, name, steps):
             capture(started, value)
         elif what in ("click", "rightclick"):
             click(*((0x0002, 0x0004) if what == "click" else (0x0008, 0x0010)))
+        elif more and what in more:
+            more[what](value)
         elif what != "big":
             press(*key_of(step))
     still(folder, name, "big" in steps)
@@ -240,40 +243,49 @@ def carry_out(started, folder, name, steps):
         print(f"    camera {x:.0f} {y:.0f} {z:.0f}, heading {heading:.1f}, pitch {pitch:.1f}", flush=True)
 
 
+def follow(started, folder, minutes, planned, windows, more=None):
+    """The steps of a session, `planned` or as they are sent. `windows` takes those that open ReShade's window."""
+    until = time.monotonic() + 60.0 * minutes
+    for name, *steps in planned:
+        windows.extend(step for step in steps if step == "home")
+        carry_out(started, folder, name, steps, more)
+    command = folder / "send.txt"
+    while not planned and time.monotonic() < until:
+        if check_place.CRASH in game.log_since(started) or not game.game_running():
+            return False
+        if not command.exists():
+            time.sleep(0.15)
+            continue
+        name, *steps = command.read_text(encoding="utf-8").split("\n")
+        command.unlink()
+        if name == "done":
+            break
+        answer = "ok"
+        windows.extend(step for step in steps if step == "home")
+        try:
+            carry_out(started, folder, name, steps, more)
+        except (RuntimeError, ValueError, KeyError) as error:
+            answer = f"failed: {error}"
+            print(answer, flush=True)
+        (folder / "sent.txt").write_text(answer, encoding="utf-8")
+    return True
+
+
+def planned_steps(path):
+    lines = path.read_text(encoding="utf-8").splitlines() if path else []
+    return [line.split() for line in lines if line.strip() and not line.startswith("#")]
+
+
 def open_session(args):
     settings = cabin_sweep.lighting_settings(args.mode, args.quality)
     settings.update(CaptureKey=str(CAPTURE_KEY), DumpFolder=str(args.folder.resolve()), CaptureSequence="none:1:1")
     settings.update(dict(pair.split("=", 1) for pair in args.ini))
-    lines = args.steps.read_text(encoding="utf-8").splitlines() if args.steps else []
-    planned = [line.split() for line in lines if line.strip() and not line.startswith("#")]
+    planned = planned_steps(args.steps)
     windows = []
 
     def run(started):
-        until = time.monotonic() + 60.0 * args.minutes
         still(args.folder, "start")
-        for name, *steps in planned:
-            windows.extend(step for step in steps if step == "home")
-            carry_out(started, args.folder, name, steps)
-        command = args.folder / "send.txt"
-        while not planned and time.monotonic() < until:
-            if check_place.CRASH in game.log_since(started) or not game.game_running():
-                return False
-            if not command.exists():
-                time.sleep(0.15)
-                continue
-            name, *steps = command.read_text(encoding="utf-8").split("\n")
-            command.unlink()
-            if name == "done":
-                break
-            answer = "ok"
-            windows.extend(step for step in steps if step == "home")
-            try:
-                carry_out(started, args.folder, name, steps)
-            except (RuntimeError, ValueError, KeyError) as error:
-                answer = f"failed: {error}"
-                print(answer, flush=True)
-            (args.folder / "sent.txt").write_text(answer, encoding="utf-8")
-        return True
+        return follow(started, args.folder, args.minutes, planned, windows)
 
     return check_place.replay(
         args.folder, args.save, run, settings, load_row=args.row, own_window=lambda: bool(windows)

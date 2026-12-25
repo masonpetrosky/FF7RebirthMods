@@ -10,7 +10,7 @@
 #   -h | --help           show usage and exit
 # A full run writes run.txt (mode and failure count) at the end, which tools/test_baseline.py save|diff reads.
 
-ALL_TESTS="probes probes_rr pt_reference pt_lamps pt_glow gi composite manager sun local_shadow direct_light local_shadow_f7739 ao albedo shadow_group masked_scene masked_scene_lists keep flat_group rt draws survey masks cut cut_flat decode flat_table pass_times frame_capture fit_seen probe_memory seen_light seen_player direct_history bake_grid water_detail meshlet_props lighting_profile sss_guide view_layout lamps draw_pipelines pass direct_light_hlsl"
+ALL_TESTS="probes probes_rr pt_reference pt_lamps pt_glow gi composite manager sun local_shadow direct_light local_shadow_f7739 ao albedo shadow_group masked_scene masked_scene_lists keep flat_group rt draws survey masks cut cut_flat decode flat_table pass_times frame_capture fit_seen probe_memory seen_light seen_player direct_history bake_grid sun_map water_detail meshlet_props prop_masks prop_masks_f19959 strands lighting_profile sss_guide view_layout lamps draw_pipelines pass direct_light_hlsl"
 
 jobs=${JOBS:-4}
 only=""
@@ -309,7 +309,7 @@ r pass_times ./build/pass_times_test.exe
 r frame_capture ./build/frame_capture_test.exe "$@"
 # Its long parts are tests of their own, side by side (four minutes in one).
 S=./build/fit_seen_test.exe
-r fit_seen $S --part fit,bake_light,shown_light,light_shape,sun_on_cast,body_marks "$@"
+r fit_seen $S --part fit,bake_light,shown_light,light_shape,sun_on_cast,body_marks,ray_lift "$@"
 r probe_memory $S --part probe_memory "$@"
 r seen_light $S --part lighting "$@"
 r seen_player $S --part player "$@"
@@ -321,8 +321,15 @@ r bake_grid ./build/bake_grid_test.exe "$D" $G/kalm-ambient/eid_11332/manifest.t
   $G/ship-ambient/eid_19283/manifest.txt $G/bridge-ambient/eid_13586/manifest.txt \
   $G/carts-ambient/eid_13991/manifest.txt $G/river-ambient/eid_5650/manifest.txt \
   $G/street-ambient/eid_17487/manifest.txt "$@"
+# The game's shadow map of the whole level: on a level made there, and on two frames' (tools/rdc/rdc_static_shadow.py).
+r sun_map ./build/sun_map_test.exe "$D" ../captures/sun-map/street ../captures/sun-map/beach "$@"
 r water_detail ./build/water_detail_test.exe "$D" "$@"
 r meshlet_props ./build/meshlet_props_test.exe "$@"
+# The cut-out props of two frames of Costa del Sol (tools/rdc/export_cut_props.sh).
+r prop_masks ./build/prop_masks_test.exe $G/props-f22745 "$@"
+r prop_masks_f19959 ./build/prop_masks_test.exe $G/props-f19959 "$@"
+# The fur of the Chapter 12 cabin that a second texture cuts out (tools/rdc/export_strands.sh).
+r strands ./build/strands_test.exe $G/fur-f20426 "$@"
 r lighting_profile ./build/lighting_profile_test.exe
 r sss_guide ./build/sss_guide_test.exe $C/subsurface_f8760 "$@"
 r_on $C/meshdispatch_f8775_11450 view_layout ./build/view_layout_test.exe "$D" $C
@@ -333,9 +340,9 @@ r_on $C/meshdispatch_f8775_11450 view_layout ./build/view_layout_test.exe "$D" $
 r lamps ./build/lamps_test.exe "$D" $C
 # Not here: build/gpu_crash_test.exe (build 3 (8)) removes its own device on purpose (the GPU's work is reset):
 # run it alone, with the game closed, after a change to src/gpu_crash.cpp.
-# Every character and prop pipeline of Kalm and the cruise ship's two captures, recognized as the add-on does in game.
-r draw_pipelines ./build/draw_pipelines_test.exe "$D" $C/draw_pipelines_f8775 $C/draw_pipelines_f7739 \
-  $C/draw_pipelines_f10115
+# Every character and prop pipeline of two frames of Costa del Sol, recognized as the add-on does in game
+# (tools/rdc/rdc_draw_pipelines.py).
+r draw_pipelines ./build/draw_pipelines_test.exe "$D" $G/street-pipelines $G/shops-pipelines
 # Every dumped environment shader and what it is (the main view's chains, the four base pass variants, the masked
 # prepass, the shadow mesh passes of Kalm and the cruise ship's capture 7739; none of the others: the shadow views' own
 # chains (Kalm 8114-8293, the ship's 10957, 11094, 10985) have other constants and registers, so their groups are found

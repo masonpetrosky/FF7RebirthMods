@@ -35,6 +35,7 @@ Evergreen renderer findings from RenderDoc captures and DXIL analysis. Chronolog
 - The picture gone white: a section's running mean past its cap (2026-12-11)
 - Light that comes back with the view (2026-12-12)
 - Bruises after a cut (2026-12-24)
+- Bruises where skin meets skin (2026-12-25)
 - Hair under our lights (2026-12-24)
 - One look (2026-12-24)
 - The sun's dimmers (2026-12-24)
@@ -42,6 +43,16 @@ Evergreen renderer findings from RenderDoc captures and DXIL analysis. Chronolog
 - The game's bake (2026-12-24)
 - The probes' memory (2026-12-24)
 - The light round a character (2026-12-24)
+- Ambient occlusion beside our bounced light (2026-12-25)
+- Rays that the game's shading makes useless (2026-12-25)
+- Cut-out clothes are mostly whole (2026-12-25)
+- Few lamps: a ray each (2026-12-25)
+- What the instance table holds (2026-12-24)
+- What our scene takes of the video memory (2026-12-25)
+- Our copy before the drawn surface (2026-12-24)
+- Cut-out props: whose mask, and where their UVs come from (2026-12-25)
+- Props drawn twice: the ground of Chapter 10's airstrip (2026-12-25)
+- The sun's shadow map of the level (2026-12-24)
 - A place first seen (2026-12-12)
 - Our noise after a turn (2026-12-12)
 - Out of view, and a cache cell's one point (2026-12-13)
@@ -291,7 +302,7 @@ Found while building the capture of the masks (2026-11-08):
   requires agreement within one step of a byte and the mean still uses the specification.
 
 **Characters and props.** Of Kalm's 177 base pass draws, 43 skinned ones have a pixel shader that discards (four
-shaders), the GPU-scene props none. Three of the four shaders (42 draws, 0.24 M triangles) first fade by
+shaders), the GPU-scene props none (Costa del Sol's and Junon's do: "Cut-out props"). Three of the four shaders (42 draws, 0.24 M triangles) first fade by
 `Primitive_DynamicCoverage` (the dither for characters close to the camera) and then keep a pixel when
 `Material_Texture2D_5.SampleBias(View_SharedAnisotropic4XWrappedSampler, TEXCOORD0, View_TemporalSamplerBias.w).x`
 beats the same noise; `TEXCOORD0` is the first UV, vertex attribute `ATTRIBUTE5` (vertex buffer 2, `R16G16_FLOAT` at
@@ -374,11 +385,20 @@ over 14199-14490 with the state at 14422, 14430, 14433 and 14481 (`captures/ligh
   sun's res109877 +2876928), so a view is known by its contents: `View_StateFrameIndex` with
   `View_PreViewTranslation` (`ViewKey` in `capture_manager.hpp`), read by the CPU from the upload buffer the game's
   single-frame uniform buffers live in.
-- With frame generation (DLSS-G, the user's setting) ReShade's present event comes for every shown frame, the
-  generated ones too (FF7RebirthMods FrameLimit counts 2 per game frame), also while the game records its next frame.
-  So N presents are N / 2 of the game's frames, N / 4 at 4x. What has to last some frames counts more presents
-  (`kPresentsLately`, 8, for a pass of ours that ran a frame ago; 32 and more before memory is freed). What belongs to
-  one frame asks for the View's frame number or is decided once a view (Tier 2's lamps, the lights path tracing takes).
+- With frame generation (DLSS-G; the game offers 2x to 4x, NVIDIA's app up to 6x) ReShade's present event comes for
+  every shown frame: N of them between two frames of the game's, at even times, from Streamline's own thread, in the
+  middle of a frame's recording. And the base pass is recorded on some ten threads, perhaps before the frame before it
+  is finished. So no present says where a frame begins. What does (2026-12-25):
+  - the game's DLSS evaluation, once a frame. `FrameClock` (`src/frame_clock.hpp`) lets one present a rendered frame
+    through, and that is what the add-on counts and its log calls a present (`g_presents`, `kPresentsLately`). After
+    twelve shown frames without an evaluation (a menu, a movie, loading) each counts.
+  - `View_FrameNumber` (+2792), the same in every View of a frame, a shadow pass's too. What belongs to one frame asks
+    for it, or is decided once a view (Tier 2's lamps, the lights path tracing takes).
+  - The jitter in pixels, `View_TemporalAAParams.zw`: the evaluation's own to four decimals in 204 of 204 logged. It
+    comes back after 32 frames (8 in the game's own setting). NPC Motion finds an evaluation's camera by it
+    (`../NpcMotion/docs/ray-reconstruction.md`).
+  - The clear of the scene depth before the prepass. Its stencil is cleared a second time after the base pass, for which
+    ReShade's event has no depth. The hair fix begins its frames there.
 
 ## What casts the game's shadows (2026-11-08)
 
@@ -481,7 +501,8 @@ RenderDoc). `tools/rdc_shadow_draws.py` over every draw, read with `tools/shadow
   Checks kept in the test: at least 99.8% lit where the game is fully lit away from its shadows, at most 2.5% of ours
   lit in the game, clean under GPU-based validation.
 - Masked characters (built the same day): a section the game's shadow pass cuts out (its pixel shader reads
-  `Material_Texture2D_5`; the add-on keeps that flag with the section) gets, from the base pass draw, the mask's
+  `Material_Texture2D_5`; the add-on keeps that flag with the section), or since 2026-12-24 one whose own pixel shader
+  reads it and discards ("Cut-out props", for the props too), gets, from the base pass draw, the mask's
   descriptor and its first UV channel (`ATTRIBUTE5`, `R16G16_FLOAT`, vertex buffer 2). Its mask is copied on the GPU
   through that descriptor into the mask pool as a 512 x 512 bit grid (bilinear at each cell's centre at the mip nearest
   512 across, kept at 0.5), once per section and again every 600 frames (the game streams finer mips in by replacing
@@ -1146,17 +1167,62 @@ ms; with the occlusion off 167 and 243, with the lamps' shadows off 142 and 217.
   own count at first, but for a cut's first two frames; the shine on skin asked for four a pixel (next section, "A
   lamp's wide disc").
 
+## Bruises where skin meets skin (2026-12-25)
+
+A dark patch with a hard edge on the neck, under the chin and along a collar, that did not pass with time, and light
+where none can come: an armpit, the inside of a collar.
+
+**Cause.** A character's rays for the light round it started where the environment's do, 2 cm and 0.2% of the distance
+off the surface (3 cm at 5 m). Walls need that, for our copy of them is not the mesh the game draws. A chin or a collar is
+nearer to the neck than that. The rays began inside the one, where all is black, or past the other, in the light outside.
+
+**Now** they start as a lamp's do, 1 mm and 0.5 mm a metre off it (`CloseLift`: 0.35 cm at 5 m). They may: our scene
+holds a character just as the game draws it, in the same frame's pose (`FromCloseBy`, `src/surface_rays.hlsli`). The rays
+that a hit on a character sends on start as near (`HitLift`): from 3 cm off the inner side of a collar they began inside
+the neck, and had the light behind it.
+
+The seven party members' close-ups are clean in both modes and in the shadows and AO profile. The level hardly moved. Ours
+over the game's on the saved frames, path tracing, before and after (with the next section's rule for cloth): Kalm skin
+1.19 and 1.12, cloth 1.03 and 1.01, hair 0.86 both times; Costa del Sol's street skin 0.76 and 0.73, hair 0.93 and 0.92.
+
 ## Hair under our lights (2026-12-24)
 
 **What the G-buffer holds.** Hair's G-buffer A is the normal across the strand that faces the view, normalize(V - T
 (T.V)); stock Unreal 4 keeps the strand T itself there. The light shader finds T again as normalize(A (A.V) - V): in the
 cabin that lies along the strands on screen (|cos| 0.96-0.98 at the median pixel, by the picture's structure tensor).
 D is which way is out of the head: light from behind it falls off as (1 - (D.L)^2)^24, and light along the hair's edge
-scatters by exp2(-12 (D.L)^2). The game samples its ambient light (SampleGI) about A at roughness 0.48, and its
-composite gives hair 0.12 x base colour of that and a specular term of F0 0.0465: of dark hair's ambient light the
-reflection is five sixths. So hair's rays for the indirect light and the occlusion leave about A too, for the
-geometric normal as well: the depth's own is no use there, where neighbouring pixels lie on different strands. In raw
-lighting hair's reflection is its diffuse rays' light, or it would keep the bake's level in a dark place.
+scatters by exp2(-12 (D.L)^2). The game samples its ambient light (SampleGI) about A at roughness 0.48, with nothing of
+the head in the way. Its composite gives hair 0.67 x base colour of that, and of its reflection 0.12 x base colour and
+0.785 x a specular term of F0 0.0465: about half of dark hair's ambient light is the reflection, a fifth of blond hair's.
+So hair's rays for the indirect light and the occlusion leave about A too. Its reflection is off the same light
+(`src/far_light.hlsli`), or it would keep the bake's level in a dark place.
+
+**The light round it** (2026-12-25). In Kalm's inn Cloud's hair had a dark rim: 25 nits where the game has 67, and 53
+for 121 in the middle of the head (path tracing; ray tracing's the same, by our indirect light alone). Hair's ambient
+light by what was wrong with it, ours over the game's, on Cloud's head in the saved Kalm frame
+(`tools/rdc/ambient_look.py`):
+
+| | all | darkest painted quarter | strands facing away | sideways | to the eye |
+|---|---|---|---|---|---|
+| before | 0.59 | 0.31 | 0.30 | 0.66 | 0.62 |
+| the painted shade with the game's bounce | 0.72 | 0.43 | 0.39 | 0.80 | 0.75 |
+| and no ray into the head | 0.83 | 0.74 | 0.87 | 0.94 | 0.75 |
+| and none stopped by hair nearer than 20 cm | 0.87 | 0.86 | 0.98 | 0.97 | 0.77 |
+| (rays about D in A's place, own hair passed) | 0.72 | 0.62 | 0.62 | 0.75 | 0.70 |
+
+- The composite multiplies the ambient light by a shade of the painted occlusion with the light that bounces about in a
+  crease put back, by the surface's colour (`max(1, (AO x A + B) x AO + C)`). For our light we had left the second part
+  out: `src/composite_patch.cpp` now repeats the game's own lines on the painted occlusion alone. Skin and cloth gain
+  2 to 4% by it where they are painted dark, hair 20%.
+- At a head's edge A lies along the head, and half of the rays about it ended in the hair behind the strand, nearly
+  black. `CharacterRays` takes D for the geometric normal, so those are mirrored out of the head. Rays about D itself were
+  flatter: they lose what the strands' lie shows.
+- A strand's own hair took its light twice. The game's colour for hair is that of the whole head of it, with all the
+  light that goes about in there, and how deep a strand lies in it is painted on it. Cards farther than 20 cm (another's
+  hair, a tail over a shoulder) take their share as before.
+
+On the street the head went from 0.91 to 0.93 of the game's (strands facing away 0.68 to 0.84), on the ship, where our
+light is a quarter of the game's all round, from 0.26 to 0.27.
 
 **Its shade.** The game's hair has dark strands between lit ones, from the shadow maps' cut-out cards. Our shadow rays
 started 8 cm out (`HairBias`) to miss the cards round them, and with them went all of that: Cloud's fringe 11-32% over
@@ -1184,15 +1250,61 @@ stop the light whole. The bounced light's rays from skin, eyes, hair and brows p
 occlusion ray counts only the cards before the nearest solid thing. A ray query meets things in no order, so where it
 counted a card beyond that thing it goes again as far as the thing alone (`OpenThroughHair`).
 
+**Cut-out cloth is no hair** (2026-12-25). In Chapter 14's helicopter a hooded man's lining shone, 15 to 22 nits where
+the game has 1.5: the hood's edge is frayed, so its section is drawn cut out by a mask, and every such card of a
+character let 60% of a light past. What a section is the game says in its base pass: the shading model its pixel shader
+writes (`DrawLayout::model`, read from the shader's text once: 7 hair and fur, 8 cloth, 1 brows, lashes, stubble and
+some jackets). A character's cut-out section that is not hair has bit 31 set in its mesh record (`kAlphaClothes`,
+`src/alpha.hlsli`).
+
+That is not cloth yet: fur is model 8 as well. The mask tells them apart. Strands are a few texels wide with nothing
+between them, cloth is there all over. Of what the masks of the cabin's frame keep, whole words (32 texels beside one
+another) are:
+
+| Sections of capture 20426 | whole words |
+|---|---|
+| cloth and jackets (eight) | 87 to 100% |
+| fur (Red XIII, Cait Sith; both of its textures) | 0% |
+| stubble, brows, lashes | 0% |
+| three more | 58 to 71% |
+| hair (model 7, told by the model) | 0 to 24%, the caps of passers-by 28 to 74% |
+
+So such a section stops the light whole where the whole word is there, however near, and is strands elsewhere: a hood
+with a frayed hem is solid but for the hem. The other half of that lining's light is another section's ("How far short of
+a lamp a shadow ray stops"). Both together, in nits: the lining 0.52 to 0.61 in path tracing and 0.40 to 0.54 in ray
+tracing where the game has 0.71 (before 15 to 22), the cheek beside it 2.1 to 3.9 and 3.2 to 3.3 (the game 4.4 to 8.6).
+
+**Fur is cut out twice** (2026-12-25). Red XIII had black patches and Cait Sith's moogle was black in the folds: their
+cards were walls to every ray. That shader multiplies its opacity from two textures:
+`Material_Texture2D_5.r(first UVs) * lerp(1, Material_Texture2D_20 or _21 (third UVs), Material_Texture2D_8(first UVs))`.
+The first leaves a card nearly whole, the second is an atlas of strands, and the third says where they are (white in every
+case seen). What is left of the cards' surface, by the game's own textures (60,000 points a section, capture 20426):
+
+| Section | the first alone | the atlas | both |
+|---|---|---|---|
+| Red XIII's coat (24,854 triangles) | 1.00 | 0.44 | 0.43 |
+| his head (9,264) | 1.00 | 0.41 | 0.41 |
+| the moogle (1,016) | 1.00 | 0.37 | 0.37 |
+| Vincent's cloak (20,968, an atlas all white) | 0.92 | 1.00 | 0.92 |
+
+- A cut-out shader binds the second and third exactly when it has this formula: seven pipelines in the cabin's frame,
+  none in Costa del Sol's. The base pass keeps a pixel where the opacity is over noise x 0.998 + 1/512, the shadow pass
+  from one half on.
+- The third UVs are `ATTRIBUTE7`, `R16G16_FLOAT`, 8 bytes behind the first in the same stream.
+- Our scene holds three masks for such a section, one after another in the pool (the mask, where the strands are, the
+  atlas), and two UV slots a triangle (`kAlphaStrands`; `tests/strands_test.cpp`, `tools/rdc/export_strands.sh`).
+
 **Brows, lashes and stubble.** To the game they are ordinary surfaces: shading model 1, no metal, roughness 0.5-0.67,
 normals some 45 degrees off the skin's, and nothing in the G-buffer that says whose they are. Our path traced direct
 light therefore lit them as scenery: one lamp picked a pixel, and a hair card in the way blocked it whole. The strands
 of a brow face one lamp or another by turns. In raw lighting, with a character before one of the cabin's two lamps, every
-pixel that had drawn that lamp was black, and Ray Reconstruction made a blotch of the brow. The skin round them gives
-them away: `src/body_marks.hlsl` marks model 1 with skin or an eye among twelve pixels 2, 6 and 14 away, no more than
-2 cm nearer or farther (the toggle `blockers=3` shows them), and they are lit as hair and skin are (`BodyPixel`). Once a
-view, a bit a pixel, behind the scene fit's verdict, a buffer every light pass has at hand: looked for in each pass it
-cost 0.1 ms a time.
+pixel that had drawn that lamp was black, and Ray Reconstruction made a blotch of the brow. Our scene gives them away:
+the camera's own ray, from 3 cm before the drawn depth to a millimetre past it, meets a character's cut-out section that
+is no hair to the game, at a place where its mask is torn (`src/body_marks.hlsl`; the toggle `blockers=3` shows the marks).
+That finds fur as well, and the skin seen between the strands. (The first rule, skin or an eye among twelve pixels round
+it, could not: fur has neither near.) Marked pixels are lit as hair and skin are (`BodyPixel`). Brows and lashes cast
+nothing in the game, so they are in our scene for this alone, in every mode. Once a view, a bit a pixel, behind the scene
+fit's verdict, a buffer every light pass has at hand: 0.09 to 0.18 ms.
 
 **A lamp's wide disc.** A game lamp is a sphere of 60 to 120 cm, a few metres from the face. Something before a tenth of
 it hides it from every tenth pixel, when each has one ray to a random point of the disc. Three kinds of pixel show it:
@@ -1236,7 +1348,13 @@ reflections.
   marked for it (16 in G-buffer B's alpha byte): 0.05 in the flying cabin of Chapter 12, 1 in every other frame we have.
 - *Where.* On what is shown, never on light that goes on: a room must not feed on it. A mirror shows it on what it shows
   (`SeenLight`), dimmed by *m* where the picture has the mark there (`AmbientLeftAt`; a hidden character goes by the
-  pixel's own). B's alpha 2 tells the composite that all of it is ours to use as it is.
+  pixel's own).
+- *Its colour* is the one the game shows its bake in, not the one it stores ("The game's bake"). Only the composite can
+  tell. So B holds our two thirds, its alpha what is to be added (`src/fill_mark.h`: 2, and from there on how bright the
+  artists' part is and how large a part of their bake's), and the patched composite adds it (`src/composite_patch.cpp`,
+  `PatchFill`): it gives the bake's light back to the game's own steps and takes the share of what comes out. The mark
+  has room for steps of 3%. Pixels and frames share out the two that a brightness lies between (`MarkBetween`), or a wall
+  whose light falls off slowly would show them as contour lines.
 
 The whole picture's mean luminance (x1000) by the share, in the inn at noon and in the mine:
 
@@ -1251,17 +1369,31 @@ The whole picture's mean luminance (x1000) by the share, in the inn at noon and 
 
 At a third nothing is black in any view and the light still comes from somewhere. At half the rooms go flat.
 
-**What the game had in a reflection.** Its composite blends the captures D and the screen-space hits S by their
-logarithms. A rough surface of ours shows (1 - share) of our reflection and a share of what the game has there
-(`ReflectRrOut`, `BroadLobe` from 0.10 to 0.62), a mirror ours alone. Skin and what is rougher than the tier's cut show
-what their diffuse rays found, which has no fill in it, and take the whole share (`OwnReflection`). The share goes on S
-and D as the game has them:
-S's alpha says how much of the pixel S covers, and the rest is D's (`(alpha - 2) x D` in the patched composite). An
-earlier try took S whole where it covered a thousandth of the pixel, and a bucket's rim in the mine shone like a lamp.
+**What the game had in a reflection.** A rough surface of ours shows (1 - share) of our reflection and a share of what
+the game has there (`ReflectRrOut`, `BroadLobe` from 0.10 to 0.62), a mirror ours alone. Skin and what is rougher than
+the tier's cut show what their diffuse rays found, which has no fill in it, and take the whole share (`OwnReflection`).
+
+The game's composite blends the captures D and the screen-space hits S by their logarithms: S^a x D^(1 - a), a how much
+of the pixel S covers. Only the composite knows D, so our pass gives it S (1 - o^2) and how much of D to add, o^2, with
+o = 1 - a. It goes wrong where S and D are far apart: a black S takes nearly all of D out of the game's blend, and a
+bright one that covers little hardly counts. So where S is brighter than the bake's light at the place, or 5 stops
+darker, the two weights are those of the game's blend with captures as bright as the bake (`GameReflection`). Over six
+saved frames the sum at the pixels S covers in part is 0.92 to 1.12 times the game's (1.02 to 1.31 without that), and
+those that stand out went from 0.33% to 0.01% in the worst.
+
+**A mirror shows no more fill than there is round itself** (`SeenLight`): the bake's light on a mirrored surface counts
+up to what the bake has at the mirror from its brightest side. A bucket deep in the Mythril Mine had a dot like a lamp on
+it, 30 pixels wide and 0.4 bright where the game has 0.01. It mirrored a place toward the gate behind the camera, dark in
+our light and far brighter by the bake than the mine round the bucket. With the cap it has 0.01. Two other cures left it
+as it was: that light held back as the day's (a mirror's ray may bring 128 times the bake), and none of it on places open
+to the day (that place is not one, by the bake).
 
 - **Fill lights.** The broad unshadowed spots that light a face can stand behind a wall. Ours pass every wall for them,
-  as the game does, but a character stops them (`kBodies`), at a bounce as in the direct light (`FillMask`). With the
-  walls in the way too, the faces in the cabin lost their key light.
+  as the game does, but people and creatures stop them (`kBodies`), at a bounce as in the direct light (`FillMask`). With
+  the walls in the way too, the faces in the cabin lost their key light. They lost it a second time (2026-12-25): the
+  hull of that plane is itself a skinned mesh, 127,024 triangles, and every skinned mesh stopped a fill light. Now one
+  does if any of its sections is skin, hair or an eye to the game (shading models 3, 5, 7, 9) or has strands, as fur has
+  (`DrawLayout::of_body`). A hat or a bag with a mesh of its own lets the light pass, as in the game.
 - **Moving sets.** The probes and the bounce cache know nothing of what moves. Inside a flying cabin they hold the
   daylight outside, on every wall. The first hit on a moving thing therefore takes its own sun, lamp and glow rays and
   one more hop. A second moving hit in a row takes 0.4 of the probes' light (`kHemmedIn`), as it stands among moving
@@ -1276,6 +1408,22 @@ earlier try took S whole where it covered a thousandth of the pixel, and a bucke
 hits' colours are the game's own. The light at a second hit is, if anything, generous (0.4 of the outdoor field). What is
 left is geometry: the windows fill 1 to 3% of what most surfaces in there see, on dark leather and wood, and the artists'
 5% of the outdoor ambient stands for the light a camera crew would have brought in.
+
+The faces there, with the fill lights back (the skin's median in nits, 300 ms after each cut, `tools/cut_film.py`):
+
+| Shot | The game | Hull in the way | PT | RT | RT, the game's reflections |
+|---|---|---|---|---|---|
+| 15, Cid | 32 | 30 | 35 | 34 | 35 |
+| 16, Barret's arm | 7.2 | 1.2 | 2.1 | 2.0 | 2.8 |
+| 17, Cloud | 61 | 16 | 45 | 45 | 46 |
+| 19, Cid and Tifa | 24 | 4.1 | 11 | 9.9 | 11 |
+| 21, Cid from the front | 34 | 6.0 | 18 | 19 | 19 |
+| 24, Barret | 11 | 2.5 | 7.9 | 8.3 | 9.0 |
+| 25, Aerith | 86 | 77 | 78 | 77 | 76 |
+
+What they still have less of is that 5%. In the saved frame of this cabin (20426) it gives skin 0.8 to 5 times what the
+sun and the lamps give it, and a third of it is ours to show, where the rays find the place open. It stays so: that is
+the one look, and the inn's rooms are as much darker.
 
 ## The sun's dimmers (2026-12-24)
 
@@ -1349,6 +1497,17 @@ bright on, too, changes the inn by less than a tenth.
 starts from a clear sky by the sun's light (`kSkyOfSun`: 0.060, 0.070, 0.105 of its lux). "Another place after ... s" in
 the log is such a start.
 
+A cut can lead from the day into a night too, with no load between. Chapter 11 goes from an airfield in the sun (46,000
+nits in the open) to a night in the rain 2.3 km away and back eleven seconds later. The game draws no sun there, so
+nothing said that the sky was another. It darkened by its slow votes, a stop a second. All that time the hills beyond
+the bake's grid lay in the light of the day, ten times the picture's white, and back at the airfield the sky was the
+night's. Near by one saw nothing of it, for there the bake holds the day. So now a view without a sun is asked by its
+bake: under an 8,192nd of the light in the open on four fifths of the screen, that day is not here (`kNoDay`; the night
+has a 200,000th, a room by day a thousandth). And for 120 frames after a cut of 500 m or more the votes of such a view
+count at once (`src/whereabouts.hpp`; "Another place by a cut" in the log). The sun of the frame before a cut lights
+nothing after it. Filmed in the night ten seconds after the cut (the picture's mean luminance x1000): the game 106, path
+tracing 229 before and 95 now, ray tracing 206 before and 94 now.
+
 **To look at it** the picture numbers of `pt_debug` show one light alone on every surface, without the direct light and the
 reflections (`src/path_indirect.hlsl`, before `RayEnd`): an even 300 nits, none, the bake, what the cache holds, what a
 ray sees of a surface, how much of the day our scene brings. Less the picture without light, and over the even one, each
@@ -1370,6 +1529,43 @@ reads it as the game does, and `tests/bake_grid_test.cpp` holds that against the
   their logarithm. A few cubes (3 to 4%) carry triangles, and a probe behind one counts for nothing at the point.
 - **Its output** is the colour at the level's luminance, times the pre-exposure, alpha 1. Alpha 0 where there is no
   bake. A `TextureCubeArray` for the distance seen from each probe is bound and no probe of those frames has one.
+- **Its colour is not the picture's (2026-12-25).** A probe has one colour for all sides, the mean of the light round it.
+  Under a blue sky the ground has the red of the sunlit sand in it, and so has the shade. The composite puts that right.
+  It finds the same probes again, mixes the pictures of their surroundings by logarithms (`ReflectionCubemaps`; the index
+  at byte 20 of a probe's record, its scale in `PLESceneInfo_ReflectionProperties`) and takes X, the picture round the
+  surface's normal as a matt surface sees it (LOD 4), and Y, the same with everything blurred together (LOD 8). With B
+  the bake as `SampleGI` wrote it, r = lum(B) / lum(Y) and w = (r - 1)^2 / ((r - 1)^2 + 0.25), what counts as the light
+  is `D = lerp(X, lum(X) B / lum(B), w) r`. So the colour is that of the pictures, side by side, where the bake is
+  about as bright as they are, and the bake's own where it is not.
+  In the mine D can be a 65th of B, in the open it is about as bright. Median pixels of eight frames, D against B:
+
+  | Frame | Luminance | Red, green, blue at the same luminance |
+  |---|---|---|
+  | Kalm's inn | 0.85 | 0.92, 1.01, 1.24 |
+  | The passenger ship | 0.81 | 0.97, 1.01, 1.12 |
+  | The mine, carts and bridge | 1.12, 1.06 | 0.99, 1.00, 1.01 and 1.06, 0.99, 0.98 |
+  | The river of Chapter 12 | 1.15 | 1.01, 1.00, 0.97 |
+  | Costa del Sol's promenade | 1.04 | 0.89, 1.02, 1.14 |
+  | The cabin of Chapter 12 | 1.08 | 1.12, 1.00, 0.92 |
+  | Chapter 10's airstrip | 1.06 | 0.62, 1.10, 1.45 |
+
+- **What it did to our light.** Our sky is what the bake has in the open, less what our rays bring from the ground. By the
+  bake as it is stored the sky over the airstrip was as red as the sand, and with it all our light there: the open sand
+  had 633, 283, 127 nits where the game has 540, 300, 166. The third of the artists' light was as wrong. So the sky's
+  votes now go by D. They are taken at `SampleGI`, before our light stands in B, and cast at the composite, where the
+  pictures are bound (`sky_level.hlsli`, `VoteAt`; `bake_grid.hlsl`, `SHOWN`: D as the composite has it, within 2% on all
+  but 31 of the 2 million pixels of the worst of eight frames). The promenade's sky went from 7,080, 6,526, 6,128 nits to
+  5,728, 7,427, 10,963. Where the composite's shader is not as we know it, the votes go by the stored bake as before, and
+  the log's line on the sky says so. In the game (nits, red, green, blue; the airstrip in play):
+
+  | | the game | path tracing before | path tracing | ray tracing |
+  |---|---|---|---|---|
+  | the open sand | 544, 301, 166 | 635, 283, 126 | 556, 298, 156 | 547, 294, 155 |
+  | the rock wall | 238, 108, 71 | 270, 100, 56 | 246, 104, 64 | 240, 102, 63 |
+  | the sky's fit | | 17,300, 13,400, 16,200 | 10,800, 16,400, 26,300 | the same |
+- **Why B does not hold the artists' part.** It did at first, in the stored colour, for the composite to take out and put
+  back as D has it. In the mine that is a small difference of two large numbers, and the 1.5% to which the mark is good
+  made up to two thirds of the light there. With their part in the mark alone the light is within 2% everywhere.
 - **Where the shader keeps it:** eight unbounded tables, `$Globals` (`NumPrecomputedLightEnvironments` at 16) and
   `PLESceneInfo` (the cubes of each bake at 4096, where it stands at 12288, w's bits -2 for one that is gone).
   `bake_grid::Describe` checks all of it by name, size and offset before anything is read.
@@ -1379,8 +1575,8 @@ reads it as the game does, and `tests/bake_grid_test.cpp` holds that against the
 has its tables bound, one block in 16 a frame, and only cells the camera has come to are worked out; the rest is done
 anew every 256 frames. All of it at once at a cut, and when the list of bakes changes (a level streamed in or out). The
 whole grid takes 0.13 to 0.21 ms, a frame's part 0.01 ms. In the 1 m cells a pixel's own bake is met within 2 to 10%
-at the median, in the 4 m ones within 2 to 60%. All our rays read it (`src/bake_light.hlsli`). The fill has the bake
-itself, at the pixel.
+at the median, in the 4 m ones within 2 to 60%. All our rays read it (`src/bake_light.hlsli`), as a brightness: a cell
+has no colour. The fill has the bake itself, at the pixel.
 
 ## The probes' memory (2026-12-24)
 
@@ -1456,6 +1652,291 @@ skirt, boots and stockings have a sheen, her hair its band of light.
 ground's normals, a shading normal can face away: 2.1 to 3.3% of the pixels outdoors, 0.2 to 0.4% indoors, 0.3% of skin
 and cloth, hair never. It used to be turned round, so such a pixel took the light of the other side: thin bright threads
 down Red XIII's dark legs, specks in grass. Now it is bent back until it is square to the view.
+
+## Ambient occlusion beside our bounced light (2026-12-25)
+
+With global illumination and reflections both ours, every pixel's rays find what stands close by themselves. Where they
+wrote, the game's composite takes the painted occlusion alone. What still reads the occlusion's texture then are the
+game's light draws, for the creases within a lamp's or the sun's light. Path tracing always had the game's own there. Ray
+tracing traced ours, 3.6 to 6.3 ms a frame in a close-up, for the same picture:
+
+| Ray tracing, our occlusion on and off | on | off |
+|---|---|---|
+| Cloud's face, mean x1000 | 240.2 | 241.5 |
+| Barret's | 166.6 | 167.5 |
+| Tifa's | 231.4 | 232.7 |
+| Aerith's | 200.3 | 199.3 |
+| Red XIII's | 176.8 | 178.3 |
+| Kalm's inn | 65.5 | 65.3 |
+
+The median pixel is within 0.7% everywhere, and what differs on the faces is their breathing. So while both are on and ran
+lately the game's own pass runs and ours does not (`AmbientTraced` and `AoOn`, `src/addon_state.hpp`). With one of them
+off, and in the shadows and AO profile, ours stays. The settings page greys the row while it has no effect.
+
+**Eyes** still took that texture on our light. They have no painted occlusion, and the game's composite takes the screen's
+squared in its place: 0.56 to 0.72 of the light round them and some 0.61 of a traced reflection were left. Over our light
+it is 1 now (`Otherwise` in `src/composite_patch.cpp`), as our rays have found what stands close.
+
+## Rays that the game's shading makes useless (2026-12-25)
+
+Half the shadow rays of a close-up went toward lamps whose light the game's shading leaves out anyway. Counted on six
+saved frames, a pair being a pixel and a lamp or the sun that reaches it:
+- **Skin** is shading model 3 in this game, never 5, and G-buffer D's blue, which would let light round the edge, is 0 on
+  all of it. Its light ends where the surface turns from the whole source: 49 to 53% of the pairs. (What shines through
+  an ear comes from the subsurface pass afterwards.) `LitFromBehind` now leaves models 2, 6 and 9 alone.
+- **Hair** lit from behind the head keeps (1 - (D.L)^2)^24 of a light: under 0.2% from D.L < -0.48 on, 25 to 30% of its
+  pairs (`BehindHead`).
+
+Tifa's close-up: the lamps' shadows in ray tracing 1.75 to 1.43 ms, path tracing's direct light 2.61 to 2.39. With the
+occlusion above, all our passes at 4K with DLSS Performance (ms a frame, before and after):
+
+| Close-up | path tracing | ray tracing | shadows and AO |
+|---|---|---|---|
+| Tifa | 9.0, 8.1 | 12.3, 8.0 | 7.0, 6.4 |
+| Red XIII | 12.5, 12.5 | 16.4, 11.3 | 8.4, 8.4 |
+| Cait Sith | 12.2, 11.4 | 16.9, 11.0 | 9.4, 8.9 |
+
+The worst place met, Chapter 11's forest at night with its many lamps: ray tracing's passes 34.0 to 26.1 ms a frame at the
+most (the lamps 12.5 to 9.4, the occlusion 5.4 to 0.3), path tracing's 20.3 to 20.5. The same chapter by day takes 10 to 12.
+
+Two ideas did not pay. What is solid first and the strands after it, so that a blocked ray never reads a mask: 0.3 to 1.8
+ms more, for most rays from hair then cross the head twice. No question at all to a pixel's own hair within 20 cm: no
+difference. What hair costs is not the reading of its masks.
+
+## Cut-out clothes are mostly whole (2026-12-25)
+
+A ray that crosses a cut-out triangle comes back to the shader to have its texel looked up, whole or not. The walls and
+seats of the Chapter 12 cabin, Barret's vest and Vincent's cloak are such sections though hardly a texel of theirs is
+bare, and in the cabin nearly every pixel looks at one. Per path of the characters' light there (`face.player`):
+
+| what is asked | before | now |
+|---|---|---|
+| cloth where the mask is whole all round | 2.46 | 0.07 |
+| cloth near a hole or an edge | 0.37 | 0.36 |
+| hair, brows, fur | 0.22 | 0.22 |
+
+- **So a section of clothes is parted** (`draw_geometry.hlsl`, `kSplit`; `capture_internal.hpp`, `CutOutSection`): the
+  triangles whose box of UVs touches only whole words of the mask (32 texels each) are a geometry of their own that no
+  ray asks about; the others stay as they were. Of the cabin's 290,314 triangles of clothes 168,041 are whole: four
+  sections all of theirs (they are plain solid now), six more than half, the rest a sixth or none. Hair never.
+- **Whole words, not whole texels.** `StrandsAt` takes a kept texel for cloth only where its word is whole; by texels a
+  tenth more triangles would be solid, and fur that lets light past (Red XIII's) would be 12% darker.
+- A section is judged once its mask's copy has been in use for eight presents, and its character built anew once.
+- The light is the same to the last digit, noise included.
+- **The bounce at a moving hit** takes what is left as solid (`RAY_FLAG_FORCE_OPAQUE` in `GatherRaySharcFast`): the same
+  light in the cabin, 0.3% less on faces and 0.1% less elsewhere under the promenade's trees.
+- **Not worth it:** the same for the environment (its candidates are real leaves and holes: 0.02 of 0.69 a path are in
+  whole words); sending that bounce by lot, by the hit's colour (half a millisecond for four times the noise on skin).
+
+The cabin's bounced light offline, ms at 1080p: Performance 12.3 before, 9.8 now; Quality with ray tracing 24.2 and 18.9,
+with path tracing 21.9 and 16.8.
+
+## Few lamps: a ray each (2026-12-25)
+
+Path tracing's direct light chooses one lamp of many for a pixel and shares what it finds with the frames and pixels
+round it (ReSTIR). With the rays that look again at what was hidden and at what a neighbour could see, that is about five
+rays a pixel, in a cabin with five lamps. Where a cell has at most eight (`kFewLamps` in `direct_light.hlsl`), each lamp
+that counts now gets a ray of its own, as on a body, and those under a twentieth of the light share one by lot.
+
+| the cabin's scenery | shared samples | a ray each |
+|---|---|---|
+| time, ms at 1080p | 7.0 | 4.8 |
+| a pixel strays, frame to frame | 0.52 | 0.82 |
+| the mean of 8 x 8 pixels does | 0.069 | 0.086 |
+| the same over eight frames: a pixel, 8 x 8 | 0.219, 0.045 | 0.287, 0.032 |
+
+Shared samples stay from frame to frame, and so does their noise: the grain is finer with them, the blotches that Ray
+Reconstruction cannot tell from light are a third weaker without. The points on the lamps are spread over pixels and
+frames (`NetSeed`). Nothing has to be found out about a shadow that moved on, either.
+
+## What the instance table holds (2026-12-24)
+
+A group of the game's environment is a table of control points, each the place of a prefab. Most of a town's are the town
+(Kalm's three building groups: 35,000 to 40,000 points of some 300 prefabs each). The rest is scatter: one group of
+Chapter 6's coast has 411,935 points of four prefabs, stones and plants of a metre over kilometres. Every point became
+an instance of our TLAS, in the order of the groups' hashes, in room for 262,144.
+
+- **What did not fit was left out by hash, buildings included.** A tour of Chapter 4 has 1,297,116 points in 233 groups,
+  one of Chapter 6 747,116 in 146: 228 and 226 of their log lines say that whole groups had no instance. Those cast no
+  shadow and closed no room.
+- **What fitted cost time.** The TLAS took 0.24 ms a present with 40,000 instances, 0.45 with 100,000, 0.9 to 1.04 with
+  240,000.
+- **The game's own rule** (its culling pass, `CullMassiveEnvironmentControlPointsCS`): a point is kept while
+  `4 r^2 P.y / max(1, P.z d^2) > P.w`, with r the radius of its prefab's bounding sphere (`FMassiveEnvironmentPrimitiveInfo`
+  +96: centre and radius in the prefab's space), d the camera's distance from that centre, and P the pass's
+  `ScreenSizeCullingParameters` ($Globals +128): P.x is 8/9 of the projection's M00, P.y its square, P.z 1, P.w the least
+  size, 1.6e-5 in the chains of buildings and 1e-4 in those of small things. (One dispatch of capture 19959 has other
+  constants there, so only a plausible least size is taken: `SurveyRecord::least_size`.)
+- **What a scene holds now** (`src/group_instances.hlsl`, `tests/environment_test.cpp`): the points this rule keeps,
+  whichever way they lie from the camera, chosen on the GPU in the frame that is traced. Where even those have no room the
+  smallest on screen go: the least size rises in steps of the square root of two until the rest fits. A shot's first scene
+  has room for every point; the next follow what was read back, with a quarter to spare.
+
+| control points | in all | by the game's rule | at twice the least size | at four times |
+|---|---|---|---|---|
+| Kalm, the main view | 321,420 | 164,505 | 142,359 | 133,820 |
+| of them 150,032 hillside plants, 210 to 990 m off | 150,032 | 27,856 | 10,207 | 3,616 |
+| Costa del Sol, the street | 45,232 | 39,021 | 35,463 | 31,854 |
+| the passenger ship | 8,921 | 8,707 | 8,560 | 8,452 |
+
+In films of Chapter 6's harbour nothing was left out any more: at most 82,833 of 294,010 points in 52 groups, the least
+size never raised, 0.35 to 0.61 ms a present for the scenes. `tools/rdc/rdc_scatter.py` lists a capture's groups with
+these numbers. The toggle `sizes` (percent of the game's least size; 0 every point) compares in the game.
+
+## What our scene takes of the video memory (2026-12-25)
+
+The pools by the card's memory (`SceneMemoryFor` in `src/capture_manager.hpp`; `SoupMB` and `BlasMB` in the INI, 0: by the
+card), in MiB:
+
+| | 14 GB and more | from 11 GB | less |
+|---|---|---|---|
+| triangles (36 bytes each) | 512 | 384 | 256 |
+| their UVs | 171 | 128 | 85 |
+| acceleration structures | 768 | 512 | 384 |
+| copies of the game's tables, cuts and decodes, builds | 384 | 384 | 384 |
+| characters' vertices | 96 | 96 | 96 |
+| masks and colours | 128 | 128 | 128 |
+| together | 2,059 | 1,632 | 1,333 |
+
+- **Structures are copied into the room they take** (`RecordCompaction`), at most 128 or 32 MB a frame, the original
+  freed 32 frames later: Kalm's 87.3 MB to 30.5, the promenade's 240.5 to 86.1, 58 bytes a triangle to 21, rays as fast.
+  Costa del Sol's most in use went from 842 MB to 607.
+- **A group's triangles lie in up to eight pieces** (`soup_map.hlsli`, `TakeSoup`). In one piece each, 1,917 of some 2,230
+  requests were refused for want of an unbroken run in a pool a good part free (Costa's load, simulated at 511 MB): 93
+  with eight pieces. In the game 8,030 refusals became 2,348, now for want of room.
+- **Who goes first:** groups leave a sixteenth of the triangles to characters and props, finer versions of what is there
+  an eighth; under 12% free, kept groups out of view go, one a present.
+- **With the least memory** Costa's opening fits in 98.7% of the presents as with the most (98.8%), with 1.8% of its
+  points farther than drawn instead of 1.1%, the same to look at, and 12.6 GB in use on the card instead of 13.6.
+- **Beside 4 GB held by another program** (about a 12 GB card; the Chapter 12 flight, 4K, DLSS Performance): path tracing
+  38.7 frames a second against 39.5 without, the game's own lighting 100.1 against 100.4. Most in use: 9,523 MB the game,
+  11,467 with path tracing.
+
+## Our copy before the drawn surface (2026-12-24)
+
+Black shapes on the quays and walls of Chapter 6's harbour, in both modes and in the shadows and AO profile, for seconds
+at a time while the camera flew in. The rays of those pixels started inside our own scene.
+
+- **Why our scene lags.** The game streams its meshes' details in all the time; we hold each group as cut from the mips
+  resident at our last copy, and a new cut takes 20 to 25 frames from there (three readbacks and the BLASes). Until then our
+  wall is the coarser one, and coarser walls bulge: it stood centimetres to metres before the drawn one.
+- **How far.** Of the depth check's samples (480 x 270 a view) 5 to 21% met our scene before the drawn surface in the
+  harbour's worst seconds, 2% or less in a room. Of those 44 to 100% (median 72) lay within 2% of the distance from the
+  camera, 57 to 100 (82) within 5%.
+- **The lift** (`src/ray_lift.hlsl`, once a view). Nothing can stand between the camera and what the picture shows. So
+  whatever opaque part of our environment the camera's own ray meets just before the surface is an old copy of it, or
+  something the game does not draw; every ray of that pixel starts over it. A byte a pixel, read by all our passes
+  (`OverOurs`); only the rays' origin moves, shading and history stay with the drawn point (moving the point itself made a
+  lamp 2.5% brighter). It looks as far as 5% of the distance (5 cm to 16 m), from the lowest height any ray starts at: the
+  ambient occlusion's 0.1 cm. From the lamps' start height on, it left thin black slivers in the shadows and AO profile.
+- **The spread** (`SpreadLifts`, the same file). A copy has thin parts that stand upright on the drawn face like fins
+  (creases, edges of panels). A start level with the place where the camera's ray met one still has the rest of it beside
+  it. So a pixel also looks at the lifts 1, 2, 4 and 8 pixels round it, and where they jump both sides start over the
+  higher one's top; a step taller than those pixels are wide keeps the natural shade at its foot. Both passes with the body
+  marks take 0.30 ms a present at 4K with DLSS Performance.
+- **By the numbers.** Beside a fin the darkest column of the test had 0.59 of the ambient light without lifts, 0.96 with
+  both passes; beside a step four pixels high 0.05 and 0.97. The street of Costa del Sol lit with our scene five mips
+  behind the game's (`street.stale`): under half their light 0.46% of the lit pixels without lifts and 0.22% with them (what
+  is left are palm leaves, which take none), under a tenth 0.074% and 0.010%.
+- **The lag itself.** Eight groups are rebuilt at a time, and a rebuild whose group left the view held its place for 300
+  presents: in one flight eight such were waiting for a pass that did not come while up to 43 groups in view waited for
+  them. And every change of a group's mip table between the copy and the decode threw the rebuild away, 2,268 of 3,136 in
+  Chapter 4. Now one out of view is parked and holds no place (two at most are kept, none while memory is short), and only
+  a mip that is gone (a coarser one in its place) ends a rebuild: a finer one harms nothing (`UpdateWants`,
+  `ResidencyLost`; the check stays because the decode cannot tell another mesh's UVs from its own). In films of the same
+  flight 81 rebuilds were done before, 263 and 345 after.
+- **The surveys.** Groups the camera passes without the game drawing them asked for their first copies in every frame: some
+  46 surveys a frame, 0.9 to 1.4 ms a present. The periodic surveys carry those requests too, so only a group its pass drew
+  lately asks in between, and the passes take turns over the period's five frames: 10 to 20 a frame, 0.3 to 0.66 ms.
+- **Not every odd shape is ours.** While a level streams the game draws half-loaded walls itself, with missing panels and
+  slanted strips of brick. Compare with the game's own picture of the same second before looking for a cause here. And a
+  check's log line "ours stands before the drawn surface on N samples" names the meshes, or the prop's section and its
+  pixel shader, that stand there.
+
+## Cut-out props: whose mask, and where their UVs come from (2026-12-25)
+
+What was left of the black shapes in Chapter 6's harbour: trusses, a ship's bridge and a lattice hall stood solid in our
+scene. All three are props (GPU scene draws) that the game cuts out by a mask. Kalm, where we learnt the draws, has none.
+
+- **Which draws are cut out.** Those whose own pixel shader binds `Material_Texture2D_5` and declares `dx.op.discard`
+  (`DrawLayout::cut_out`). By the shadow passes alone (the rule until now) a cut-out thing that casts nothing was solid;
+  and what a mesh is drawn as by one draw says nothing of its others (the next section). Of 180 pixel shaders (a session's in Chapter 6 and two captures') 54 read that texture and
+  discard: the 41 of meshes sample it at the first UV exactly as it comes and keep the red channel from 0.5 on; the other
+  13 are effects' (12 particles', one with a coordinate of its own). Three skinned shaders discard by something else, the
+  one of a section of the sword among them (`Material_Texture2D_15`): solid for us.
+- **No vertex stream holds a prop's UVs.** Its pipeline has the positions (`ATTRIBUTE0`) and the primitive IDs
+  (`ATTRIBUTE13`, in shadow passes also 1). Its vertex shader fetches the rest by hand from
+  `LocalVF_VertexFetch_TexCoordBuffer` (a typed buffer, `R16G16_FLOAT` in every draw seen) with the constant buffer
+  `LocalVF`, whose first member is the int4 `LocalVF_VertexFetch_Parameters`: y is the number of UV sets, w the first
+  vertex. The first UV of index value i (without the draw's base vertex) is entry `(i + w) * y + min(0, y - 1)`. That gives
+  the game's own `TEXCOORD0` to the last bit in six draws of two frames (`tools/rdc/export_cut_props.sh`).
+- **How they come to us.** The buffer's descriptor is the game's for that frame only, so the UVs are copied at the close of
+  the list that drew the prop (`StageUvs` in `src/draw_geometry.hlsl`): a slot of the staging ring for each section with a
+  stamp of its own, three half2 a triangle, less the whole number nearest to the triangle's middle (a half has no
+  precision to spare far from 0). Any batch of the next 8 presents takes them with its build. A slot without its stamp (the
+  list never ran) leaves the section solid until the next copy.
+- **The masks' slots** are given back once more than 256 are held and theirs went undrawn for 240 frames. There were 512
+  for the session, and what came after was solid.
+- **A full BLAS pool.** A section's next BLAS is built beside the one in use. Where the pool had no room for it, the one
+  in use was already gone, and the prop or person fell out of our scene until some came free. Now whatever keeps a build
+  from happening (no room, nothing staged, a list that never runs) puts the one before back (`RoomForBlas`, `UndoBuild`,
+  `UndoCharacterBuild`).
+- **Two builds of one BLAS in one list hang the GPU** (`DXGI_ERROR_DEVICE_HUNG`, the first of them not finished). A prop
+  drawn in a shadow pass and in the base pass is one section in one batch, and two draws that disagreed about its mask
+  would each have built it. So a section is cut out when any of its draws lately was, and is built once a batch whatever
+  they say. `tests/prop_masks_test.cpp` holds all of this; every offline GPU test now ends with DRED's report when its
+  device is lost (`tests/gpu.hpp`).
+
+## Props drawn twice: the ground of Chapter 10's airstrip (2026-12-25)
+
+From the moment play begins on that airstrip our scene never again fitted the view (0 of some 79 judgements a second), and
+the game's own light showed for good. Ours lay farther than the picture at 45% of the points: the sand was missing
+(capture 37644).
+
+- **What the game draws.** Seven of the nine meshes among that base pass's GPU scene draws are drawn twice from one index
+  range: once solid (the rock; no pixel shader at all in the prepass and the shadow passes), and once by a pixel shader
+  that discards by `Material_Texture2D_5` (the sand over it). Both draws have the same primitive ID: one object in two
+  materials, not two objects in one place.
+- **What we made of it.** One section by its index range, cut out as soon as any draw of it was. The holes in the sand
+  went through the rock.
+- **Now** a mesh's cut-out draws and its solid ones are two sections (`RecordDraw`, `kCutOutDraws`), each with a BLAS of
+  its own, whichever a worker thread records first. In eleven captures every section is drawn the same way in the prepass,
+  the base pass and the shadow passes: solid in all, cut out in all, or both in all.
+- **The layer is left out where its solid mesh stands**, by comparing their placements on the GPU (`SolidThere` in
+  `src/draw_geometry.hlsl`). It could stop no ray that the solid one lets pass, and a second, non-opaque copy of the ground
+  would cost every ray near it. The same layer placed where no solid one stands stays, with its holes. The log counts them
+  ("of a mesh drawn solid too N").
+- **Cut out by something else:** 14 pieces of characters (glass and the like, 18 to 8,640 indices) are thinned by a
+  dithered fade that reads no texture. They are solid for us.
+
+`tests/prop_masks_test.cpp`, part 7, on two captures' props.
+
+## The sun's shadow map of the level (2026-12-24)
+
+Our scene knows what the game has drawn since the load. A building the player has not come by yet cast no shadow for us:
+in Chapter 4 the big ship's hull had false sun on its pipes, tank rims and edges. The game has the answer at hand.
+
+- **The pass.** The first of the sun's shadow projections covers the whole picture (pixel shader `MainStaticShadowPS`); the
+  cascades draw over it. It reads a shadow map of the whole level's static things, made with the level, for this one sun.
+- **The map.** Four typed buffers: `StaticShadowDepthTileIndices` (where the tile at a place is, -1 none; the places are
+  `StaticShadowDepthTileRange`: the first tile and the one past the last, x and y), `StaticShadowLoadedTileData` (a bit a
+  tile: in memory), `StaticShadowDepthTileData` (256 x 256 depths a tile, 16 bits each, two to a word, 0xFFFF open) and
+  `StaticShadowDepthRanges` (a tile's first depth and how far they go, cm). A tile is 102.4 m wide, a texel 40 cm; its rows
+  run against y. `StaticShadowDepthTileSize` is 0 in every frame.
+- **The way there.** `ScreenToShadowMatrix` takes (x w, y w, w, 1), a pixel's clip space by its depth, to tiles and to
+  centimetres along the light. With its rows R and the rows T of TranslatedWorldToClip, a translated world place goes
+  there by M[k] = T[k].x R0 + T[k].y R1 + T[k].w R2 (and + R3 for the last row), which does not depend on where the camera
+  looks (`sun_map::FromGame`).
+- **Where the game counts on it.** Past its cascades, whose own constants say where they fade out: 36.5 to 50 m deep in play
+  (45.5 to 50 at times, 65 to 80 on Chapter 11's airfield), and anything from 9.5 to 10 up to 29 to 35 m in cutscenes. They
+  are read from the cascades' draws.
+- **Ours** (`src/sun_map.hlsl`, `sun_map.hlsli`, `tests/sun_map_test.cpp`): copied at that draw round the camera, three
+  levels of 1024 x 1024 texels of 0.4, 1.6 and 6.4 m (205 m, 819 m and 3.3 km each way), what has come into reach and a few
+  rows more every frame: 0.006 ms with a still camera, 0.061 for the whole. A texel holds the farthest the light comes at
+  3 x 3 points, and a place must lie 0.5 to 4 m behind what shades it, asked 0.5 to 3 m out along its normal: shade only
+  where the map is sure of it. Every sun ray of ours that ends in the open asks it, in all modes.
+- **Its limits.** A static thing that the game has taken away since keeps its shade past the cascades, in the game as in
+  ours. And the even shade the game has on far walls that the sun grazes is its 40 cm map shading itself: ours has them lit.
 
 ## A place first seen (2026-12-12)
 
@@ -1730,6 +2211,17 @@ in Quality. On the forehead it was 0.0102 in game, 0.0173 and 0.0165,
 0.0169 and 0.0178 respectively. Motion, lighting changes and RR all
 contribute to the residual. The forehead still shows more variation
 than the control.
+
+### How far short of a lamp a shadow ray stops, 2026-12-25
+
+A game lamp may stand inside a fitting of the environment's geometry, which the game never sees: it leaves such a lamp
+unshadowed. So our rays stopped 25 cm short of every lamp in path tracing, and in ray tracing 1.2 times its source's
+radius, 25 cm for the unshadowed. In Chapter 14's helicopter the rim light on a hooded man, one the game shadows, has a
+source of 10 cm and hangs 12 to 25 cm behind his hood: both of our modes let it through the cloth onto the lining. A lamp
+the game shadows (`extra` below 0 in `LampsIn`) is now reached to 1.2 times its source's radius in every pass, and the
+clearance is for the unshadowed alone (`LampStop`, `src/light_origin.hlsli`; `tests/direct_history.hpp`, part 4). The
+game's own light draws use no stencil test and no lighting channels (frames 12266, 20426, 22745 and 33127, by
+`tools/rdc/rdc_lights.py`): a lamp that lights nothing but one person does so by its cone and radius.
 
 ### Lamp images and origin precision, 2026-12-24
 

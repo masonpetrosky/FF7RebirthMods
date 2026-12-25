@@ -45,7 +45,8 @@ stronger reflections (its x100000 SSR weight, cut to x100 that day to stop the b
    recognised by count, size and formats (logged on first sight). States followed through barriers as in P3R; the
    guide pass reads them at the evaluation.
 5. **Matrices.** TranslatedWorldToView (View rows c20-c23) and ViewToClip (c36-c39) join the View values NPC Motion
-   already reads every frame (`CaptureViewValues`); layout from Shader Injector's 1.0.0.5 includes.
+   already reads every frame (`TakeView`; whose frame they are: "Which frame it is" below); layout from Shader
+   Injector's 1.0.0.5 includes.
 6. **Jitter.** RR wants at least 32 jitter phases: `JitterPhases=32` is already the user's setting.
 7. **Settings.** `RayReconstruction` (0/1, overlay checkbox), `RayReconstructionKey` (0 = none; F13 = 124 for scripted
    A/B tests, a key the user's keyboard doesn't have); counters and the RR status in the overlay and ReShade.log.
@@ -209,7 +210,8 @@ and patchy for a second or two (RayTracing/docs/plan.md, "Session 96": 47% of th
 5% off 1.2 s after the menu, against 16% at rest), although after the menu the world and the camera are as before it.
 So `RayReconstructionKeepView` (default 1; 0: one feature, its history reset at each cut, as before) keeps the view
 before a cut. A second Ray Reconstruction feature is made at the first cut (464 MB of video memory at 1920x1080 ->
-3840x2160, measured by rr_test). As a cut's run of reset frames starts, the view with the longer history is kept with
+3840x2160, measured by rr_test), only on a card with room for it: 8 GB and sixteen times the feature's size, so 16 GB
+at 4K output, 12 GB at 1440p, never 8 GB. As a cut's run of reset frames starts, the view with the longer history is kept with
 its last frame's camera (the world's: at the menu's opening the view before the cut, at its close the one kept at the
 opening, not the menu's), and the run's frames go to the other feature, reset as the game asks. The first frame after
 the run decides: where the cut began in another view than the kept one (the menu's close), and its camera is the
@@ -249,6 +251,27 @@ menu stage's still). After 40 frames the pattern is resolved to 0.183 (0.4 in th
 the cut back has 0.184 with the view kept, after the second menu 0.195, and 0.000 with `RayReconstructionKeepView=0`;
 the level 0.503 and 0.491 (0.5 in); the log has the reset in place started anew once and the history resumed twice.
 
+## Which frame it is: frame generation and shots without people (2026-12-25)
+
+Everything here that is a frame's was once told by ReShade's present. With DLSS Frame Generation a present comes for
+every shown frame, from Streamline's own thread, in the middle of the recording of the game's next one. At 4x (53
+rendered frames a second, 212 shown) that made four faults:
+- Ray Reconstruction was told 0.21 to 0.35 ms a frame, the time between two presents, instead of 19. It is now the time
+  from evaluation to evaluation (`FrameTime`).
+- It got the camera and the pre-exposure read last, mostly another frame's. An evaluation now finds its own View by the
+  jitter: `Jitter.Offset.X/Y` is `View_TemporalAAParams.zw` to four decimals (`ViewOf`; 204 of 204 logged).
+- The sets of bone buffers that say whose animation stood still were split by a present, or two frames' ran together.
+  They now go by the number in the View bound to each draw (`View_FrameNumber`, `BonesOf`).
+- The hair fix cleared its fringe at the present, and gave its copy of the colour by the present's number. A frame of its
+  now begins where the game clears the scene depth it draws against, and a copy is given once.
+
+And with or without it, the View was read at characters' draws alone. A shot of a hotel or a beach had the camera and
+the pre-exposure of the shot before it (41 of 1,800 frames of Chapter 6's opening), as had the title and every load. Now
+any draw that fills the G-buffer serves (`SeekView`): a View is told from the other constant buffers by its two
+matrices, three axes at right angles and a projection whose w is the depth. In the same opening at 2x all of 14,400
+evaluations had their own frame's camera. The log says so every 1,800: "N of M evaluations used measured frame time, K
+their own frame's camera".
+
 ## The colour before transparency: soft hair over a surface with history (2026-12-06)
 
 The Vegetation and Hair Fix blends the thin parts of hair and fur (its fringe) over the lit scene after the fog pass.
@@ -260,7 +283,7 @@ answer is the colour before transparency (DLSS-RR Integration Guide 3.4.11, `pIn
 colour before any transparency, in the colour's format, so that what a transparency adds is told apart from the
 surface below, whose history is kept. `RayReconstructionTransparencyGuide` (default 1) gives the hair fix's copy of
 the scene colour as it was right before its fringe (its export `FF7VH_ColorBeforeSoftEdges`, which NPC Motion calls
-at each evaluation with its colour's DXGI format; the call asks for the copy, and the hair fix stops making it 8
+at each evaluation with its colour's DXGI format; the call asks for the copy, and the hair fix stops making it 32
 presents after the last call). The game can switch its upscaler input
 from R11G11B10_FLOAT to RGBA16F for a single frame at a camera cut. It chooses after the blend. Using the
 previous evaluation's format lost the guide on 23 transitions in the Chapter 12 flight, with both DLSS
@@ -269,8 +292,8 @@ previous evaluation's format lost the guide on 23 transitions in the Chapter 12 
 Composite now writes the pre-fringe pixel to two typed UAVs before its first early return for a valid pixel.
 This shares the scene read with the blend and removes the separate snapshot dispatch. Both textures persist
 across format changes. Relative to a single packed copy this costs another 8 bytes per render pixel, about
-16 MiB at 1920×1080 and 63 MiB at 3840×2160. The export chooses the current format at evaluation and checks
-the present number. The consumer still rejects a different format or extent. Allocation failure can leave
+16 MiB at 1920×1080 and 63 MiB at 3840×2160. The export chooses the current format at evaluation and gives
+each copy once: a frame without a blend finds none. The consumer still rejects a different format or extent. Allocation failure can leave
 one format unavailable. The other remains usable. Retire both copies when the request expires or the view
 resizes. The log's cumulative transparency counters count inputs to successful evaluations only.
 

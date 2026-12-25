@@ -32,7 +32,7 @@ bool Manager::Impl::PlanCopy(Group& g, PassKind kind, uint32_t mask) {
     const uint64_t bytes = uint64_t{g.counts[k][a]} * survey::DwordsPerElement(kind, a) * 4;
     if (bytes > copies_bytes_ || !copies_alloc_.Allocate(static_cast<uint32_t>(bytes), &ranges[a])) {
       for (uint32_t b = 0; b < a; ++b) copies_alloc_.FreeNow(ranges[b]);
-      NoRoom();
+      NoRoom("copies", bytes, copies_bytes_);
       return false;
     }
     r.destinations[a] = ranges[a].offset;
@@ -75,17 +75,32 @@ void Manager::Impl::FreeGeneration(Generation& n) {
   for (Range* r : {&n.runs, &n.entries, &n.mesh_triangles, &n.entry_offsets, &n.mesh_base, &n.uv_stage})
     work_alloc_.Free(*r, frame_);
   records_alloc_.Free(n.records, frame_);
-  soup_alloc_.Free(n.soup, frame_);
+  for (const Range& r : n.soup) soup_alloc_.Free(r, frame_);
   for (const Range& r : n.blas) blas_alloc_.Free(r, frame_);
   work_words_.Give(n.size.status_word, frame_);
   work_words_.Give(n.decode.status_word, frame_);
   n = Generation{};
 }
 
-// Retire the entire failed ticket. Only a previously completed generation
+// Retire the entire failed ticket: `meshes` of the cut lost the mip it takes. Only a previously completed generation
 // can serve while the table changes. A missing survey and a failed vertex
 // check still force a fresh copy with no shortcut.
-void Manager::Impl::ResidencyLost(Group& g, bool missing_survey) {
+void Manager::Impl::ResidencyLost(Group& g, uint32_t meshes, bool missing_survey) {
+  const Generation& n = g.next;
+  ++stats_.generations_lost;
+  stats_.meshes_lost += meshes;
+  if (n.stage == Stage::kDecode && gpu_crash::MarkersOn()) {  // (tools/check_place.py reads this line)
+    char line[256];
+    snprintf(line, sizeof(line),
+             "Refresh before decode %s at present %llu, entries %u, cut age %llu, cull age %llu, mips %s to %s.",
+             Hex(g.fingerprint).c_str(), static_cast<unsigned long long>(frame_), n.cut_counters[0],
+             static_cast<unsigned long long>(frame_ - n.cut_frame),
+             static_cast<unsigned long long>(frame_ - g.found_frame[kC]), Hex(g.copied_mips_hash).c_str(),
+             Hex(g.mips_hash).c_str());
+    gpu_crash::Trail(line);
+    if (decode_notes_.size() < 256) decode_notes_.emplace_back(line);
+    else ++decode_notes_dropped_;
+  }
   FreeGeneration(g.next);
   g.redo_copy = true;
   if (g.active.stage == Stage::kComplete && !missing_survey) {
@@ -104,6 +119,8 @@ void Manager::Impl::Swap(Group& g) {
     if (n.prefabs[p] == PrefabState::kReuse && p < a.blas.size()) {
       n.blas[p] = a.blas[p];  // it now belongs to this generation
       a.blas[p] = Range{};
+      n.compact[p] = a.compact[p];
+      n.to_compact += n.compact[p] != 0;
       ++reused;
     } else if (n.prefabs[p] == PrefabState::kBuilt) {
       ++built;
@@ -179,12 +196,12 @@ void Manager::Impl::Advance(Group& g) {
       uint32_t word = kNoWord;
       if (uint64_t{4} * meshes > work_bytes_ || uint64_t{4} * entries > work_bytes_ ||
           !work_alloc_.Allocate(4 * meshes, &triangles)) {
-        NoRoom();
+        NoRoom("work", uint64_t{4} * std::max(meshes, entries), work_bytes_);
         return;
       }
       if (!work_alloc_.Allocate(4 * entries, &offsets)) {
         work_alloc_.FreeNow(triangles);
-        NoRoom();
+        NoRoom("work", uint64_t{4} * entries, work_bytes_);
         return;
       }
       if (!work_words_.Take(&word)) {
@@ -212,30 +229,13 @@ void Manager::Impl::Advance(Group& g) {
       }
     }
   }
-  // A cut can refer to pool slots the game has already streamed out, even while a freshly sized request
-  // waits for soup space. Check the table after Size and while the Decode waits. On a long absence also
-  // require a recent survey when the base pass returns. Shadow-only groups may have no main-view survey.
-  if (n.stage == Stage::kDecode && n.cut_frame != 0) {
-    const uint64_t recent = uint64_t{settings_.survey_every} + kSurveyReadFrames;
-    const bool returning =
-        settings_.survey_every != 0 && g.found_frame[kB] != 0 && frame_ - g.found_frame[kB] <= recent;
-    const bool lost = returning && frame_ - n.cut_frame >= kShadowAfterFrames && frame_ - g.found_frame[kC] > recent;
-    if (g.mips_hash != g.copied_mips_hash || lost) {
-      if (gpu_crash::MarkersOn()) {
-        char line[256];
-        snprintf(line, sizeof(line),
-                 "Refresh before decode %s at present %llu, entries %u, cut age %llu, cull age %llu, mips %s to %s.",
-                 Hex(g.fingerprint).c_str(), static_cast<unsigned long long>(frame_), n.cut_counters[0],
-                 static_cast<unsigned long long>(frame_ - n.cut_frame),
-                 static_cast<unsigned long long>(frame_ - g.found_frame[kC]), Hex(g.copied_mips_hash).c_str(),
-                 Hex(g.mips_hash).c_str());
-        gpu_crash::Trail(line);
-        if (decode_notes_.size() < 256) decode_notes_.emplace_back(line);
-        else ++decode_notes_dropped_;
-      }
-      ResidencyLost(g, lost);
-      return;
-    }
+  // A cut can refer to pool slots the game has already streamed out, even while a freshly sized request waits for
+  // soup space: the culling passes watch for that (UpdateWants, ProcessSurvey). On a long absence require a recent
+  // survey when the base pass returns. Shadow-only groups may have no main-view survey.
+  if (n.stage == Stage::kDecode && n.cut_frame != 0 && settings_.survey_every != 0 && Found(g, kB) && !Found(g, kC) &&
+      frame_ - n.cut_frame >= kShadowAfterFrames) {
+    ResidencyLost(g, 0, true);
+    return;
   }
   if (n.stage == Stage::kDecode && n.decode.mode == 0) {
     uint64_t total = 0;
@@ -244,10 +244,21 @@ void Manager::Impl::Advance(Group& g) {
       Enter(n, Stage::kBuild);  // nothing to decode or build
     } else {
       const uint32_t meshes = static_cast<uint32_t>(n.triangles.size());
-      Range soup, base, stage;
+      std::vector<Range> soup;
+      survey::SoupMap map;
+      Range base, stage;
       uint32_t word = kNoWord;
-      if (total > soup_triangles_ || !soup_alloc_.Allocate(static_cast<uint32_t>(total), &soup)) {
-        NoRoom();
+      const auto give_back = [&] {
+        for (const Range& r : soup) soup_alloc_.FreeNow(r);
+      };
+      // Some is left for the characters and props, which stand nearest; by a rebuild to a finer cut, whose group
+      // shows its older one meanwhile, more: for groups new to the scene and for those that end in fewer triangles.
+      uint64_t held = 0;
+      for (const uint32_t t : g.active.triangles) held += t;
+      const bool finer = g.active.stage == Stage::kComplete && total > held;
+      const uint32_t leave = soup_triangles_ / (finer ? 8 : 16);
+      if (!TakeSoup(n.triangles, total, leave, &soup, &map)) {
+        NoRoom("soup", total * 36, uint64_t{soup_triangles_ - leave} * 36);
         return;
       }
       // Keep the UV tile private to this request until its readback, including delayed submissions.
@@ -255,18 +266,19 @@ void Manager::Impl::Advance(Group& g) {
       if (!work_alloc_.Allocate(4 * meshes, &base) ||
           ((gpu_crash::MarkersOn() || settings_.inspect_views) && !work_alloc_.Allocate(12 * tile, &stage))) {
         if (base.bytes != 0) work_alloc_.FreeNow(base);
-        soup_alloc_.FreeNow(soup);
-        NoRoom();
+        give_back();
+        NoRoom("work", uint64_t{4} * meshes + uint64_t{12} * tile, work_bytes_);
         return;
       }
       if (!work_words_.Take(&word)) {
-        soup_alloc_.FreeNow(soup);
+        give_back();
         work_alloc_.FreeNow(base);
         if (stage.bytes != 0) work_alloc_.FreeNow(stage);
         ++stats_.no_status;
         return;
       }
-      n.soup = soup;
+      stats_.soup_shared_out += soup.size() > 1;
+      n.soup = std::move(soup);
       n.mesh_base = base;
       n.uv_stage = stage;
       n.decode = n.size;
@@ -275,11 +287,34 @@ void Manager::Impl::Advance(Group& g) {
       n.decode.ticket = Ticket();
       n.decode.mesh_base = base.offset;
       n.decode.uv_stage = stage.offset;
-      n.decode.soup_first = soup.offset;
+      n.decode.soup = map;
       n.decode.soup_triangles = static_cast<uint32_t>(total);
     }
   }
   if (n.stage == Stage::kBuild && !n.planned && g.prefabs_known) PlanPrefabs(g);
+}
+
+bool Manager::Impl::TakeSoup(const std::vector<uint32_t>& triangles, uint64_t total, uint64_t leave,
+                             std::vector<Range>* taken, survey::SoupMap* map) {
+  if (total + leave > soup_alloc_.free_bytes()) return false;
+  uint32_t first = 0;  // of the group's triangles, the first without room yet
+  for (size_t m = 0; first < total;) {
+    Range piece;
+    uint32_t n = static_cast<uint32_t>(total);
+    // Rounded down, as an allocation's length is rounded up.
+    const uint32_t longest = soup_alloc_.longest_free() & ~255u;
+    if (first != 0 || n > longest)
+      for (n = 0; m < triangles.size() && triangles[m] <= longest - n; ++m) n += triangles[m];
+    if (n == 0 || taken->size() == survey::kSoupPieces || !soup_alloc_.Allocate(n, &piece)) {
+      for (const Range& r : *taken) soup_alloc_.FreeNow(r);
+      taken->clear();
+      return false;
+    }
+    map->pieces[taken->size()] = {first, piece.offset};
+    taken->push_back(piece);
+    first += n;
+  }
+  return true;
 }
 
 // Per prefab: no triangles (no BLAS), the generation in use's BLAS (a rebuild where none of its meshes changed), or a
@@ -299,6 +334,8 @@ void Manager::Impl::PlanPrefabs(Group& g) {
   n.prefabs.assign(count, PrefabState::kEmpty);
   n.blas.assign(count, Range{});
   n.blas_addresses.assign(count, 0);
+  n.compact.assign(count, 0);
+  n.to_compact = 0;
   n.unbuilt = n.unrecorded = n.cursor = 0;
   for (size_t p = 0; p < count; ++p) {
     const auto [first, last] = g.prefabs[p];
@@ -323,20 +360,34 @@ void Manager::Impl::PlanPrefabs(Group& g) {
 }
 
 // First generations start at once; a rebuild starts when the resident mips differ from the copy's, at most every
-// rebuild_frames per group and max_rebuilding at a time (the longest waiting first). A cut left as only coarser
-// (ProcessCut) is taken by a rebuild of its own once it has stood coarsen_frames or memory runs short: one such at a
-// time, after the groups whose mips changed, and only of a group the base pass draws (found by its last survey, a few
-// frames' readback allowed; another's would wait for a pass that does not come, and be swapped in when the group is
-// looked at again: the coarse cut just when the finer one is wanted).
+// rebuild_frames per group and max_rebuilding at a time: first the groups the game draws now, of them the longest
+// waiting. A rebuild counts among those while a pass that can take its next step finds its group. Out of view it is
+// parked until the view comes back, and holds none of the others up: until 2026-12-24 it held its place for
+// stuck_frames, and while the camera moved through a town eight such kept forty groups in view waiting, whose walls
+// stood in our scene as they no longer were (docs/recon.md, "Our copy before the drawn surface"). At most
+// kMostParked are kept, the last parked, and where memory runs short none for longer than a glance away. A cut left as
+// only coarser (ProcessCut) is taken by a rebuild of its own once it has stood coarsen_frames or memory runs short: one
+// such at a time, after the groups whose mips changed, and only of a group the base pass draws (found by its last
+// survey, a few frames' readback allowed; another's would wait for a pass that does not come, and be swapped in when
+// the group is looked at again: the coarse cut just when the finer one is wanted).
 void Manager::Impl::PlanRebuilds() {
   uint32_t rebuilding = 0, coarsening = 0;
   int memory_short = -1;  // not asked yet
-  const uint64_t drawn_within = uint64_t{settings_.survey_every} + kSurveyReadFrames;
-  const auto coarsen_due = [&](const Group& g) {
-    if (g.coarser_frame == 0 || g.found_frame[kB] == 0 || frame_ - g.found_frame[kB] > drawn_within) return false;
-    if (frame_ - g.coarser_frame >= settings_.coarsen_frames) return true;
+  const auto short_of_memory = [&] {
     if (memory_short < 0) memory_short = MemoryShort() ? 1 : 0;
     return memory_short == 1;
+  };
+  const uint64_t drawn_within = uint64_t{settings_.survey_every} + kSurveyReadFrames;
+  const auto drawn = [&](const Group& g) { return Found(g, kB) || Found(g, kS); };
+  const auto moves = [&](const Group& g) {
+    const Generation& n = g.next;
+    if (n.stage == Stage::kCut || n.stage == Stage::kBuild) return true;  // they need no pass
+    return frame_ - n.since < settings_.stuck_frames && (n.stage == Stage::kCopying ? Found(g, kC) : drawn(g));
+  };
+  std::vector<Group*> parked;
+  const auto coarsen_due = [&](const Group& g) {
+    if (g.coarser_frame == 0 || g.found_frame[kB] == 0 || frame_ - g.found_frame[kB] > drawn_within) return false;
+    return frame_ - g.coarser_frame >= settings_.coarsen_frames || short_of_memory();
   };
   std::vector<Group*> waiting;
   for (auto& [fp, g] : groups_) {
@@ -352,10 +403,11 @@ void Manager::Impl::PlanRebuilds() {
     }
     if (g.active.stage != Stage::kComplete) continue;
     if (g.next.stage != Stage::kNone) {
-      // One waiting for a pass that does not come (its group out of view) does not hold the others up.
-      if (g.next.stage == Stage::kBuild || frame_ - g.next.since < settings_.stuck_frames) {
+      if (moves(g)) {
         ++rebuilding;
         coarsening += g.take_coarser;
+      } else {
+        parked.push_back(&g);
       }
       continue;
     }
@@ -383,12 +435,25 @@ void Manager::Impl::PlanRebuilds() {
     if (!upgrade && (g.rejected || !g.redo_copy) && g.cuts.Settling(g.mips_hash, frame_, g.table_changed)) continue;
     if (g.mips_hash != g.cuts.considered || g.redo_copy || coarsen_due(g)) waiting.push_back(&g);
   }
-  const auto order = [](const Group* g) {  // (a cut left that is due, its mips as copied: after those that changed)
-    return g->redo_copy || g->mips_changed_frame != 0 ? g->mips_changed_frame : (uint64_t{1} << 62) + g->coarser_frame;
+  size_t most_parked = kMostParked * size_t{settings_.max_rebuilding}, unseen = 0;
+  std::sort(parked.begin(), parked.end(), [](const Group* x, const Group* y) { return x->next.since > y->next.since; });
+  for (Group* g : parked) {
+    const bool away = frame_ - std::max(g->found_frame[kB], g->found_frame[kS]) > kGlanceFrames;
+    if (unseen < most_parked && !(away && short_of_memory())) {
+      ++unseen;
+      continue;
+    }
+    FreeGeneration(g->next);
+    ++stats_.rebuilds_parted;
+  }
+  const auto order = [&](const Group* g) {  // (a cut left that is due, its mips as copied: after those that changed)
+    return std::pair(!drawn(*g), g->redo_copy || g->mips_changed_frame != 0 ? g->mips_changed_frame
+                                                                            : (uint64_t{1} << 62) + g->coarser_frame);
   };
   std::sort(waiting.begin(), waiting.end(), [&](const Group* x, const Group* y) { return order(x) < order(y); });
   for (Group* g : waiting) {
     if (rebuilding >= settings_.max_rebuilding) break;
+    if (!drawn(*g) && (unseen++ >= most_parked || short_of_memory())) break;  // (those left are not drawn either)
     const bool take = coarsen_due(*g);
     if (g->mips_hash == g->cuts.considered && !g->redo_copy && (!take || coarsening != 0)) continue;
     if (!PlanCopy(*g, PassKind::kCulling, kMipsMask)) break;  // no room: later
@@ -460,6 +525,7 @@ void Manager::Impl::AtBaseDispatch(ListWork* work, const survey::GameBindings& g
 void Manager::Impl::AtMaskedDispatch(ListWork* work, const survey::GameBindings& game, ID3D12DescriptorHeap* heap) {
   std::lock_guard lock(mutex_);
   if (work->masked.size() < 8) work->masked.push_back({game, heap});
+  else ++stats_.masks_not_kept;
   work->mesh_pass = true;
 }
 
@@ -642,12 +708,12 @@ void Manager::Impl::RecordRecords(ID3D12GraphicsCommandList* list, ListWork* wor
         g.copies[kC][2].bytes == 0 || a.mesh_base.bytes == 0)
       continue;
     const uint32_t meshes = static_cast<uint32_t>(a.triangles.size());
-    const bool fresh = a.records.bytes == 0;  // mesh_records.hlsl: a learned colour there may be another mesh's
-    if (fresh && (meshes == 0 || !records_alloc_.Allocate(meshes * 8, &a.records))) continue;
+    if (a.records.bytes == 0 && (meshes == 0 || !records_alloc_.Allocate(meshes * 8, &a.records))) continue;
+    const bool fresh = !a.records_written;  // mesh_records.hlsl: a learned colour there may be another mesh's
     if (!bound) {
       timing = BeginTiming(list);
       Use(list, copies_, &work->copies, ListWork::State::kRead);
-      Use(list, records_, &work->mesh_records, ListWork::State::kUav);
+      Use(list, records_, &work->records_state, ListWork::State::kUav);
       Use(list, albedo_records_, &work->albedo_records, ListWork::State::kUav);
       Use(list, work_, &work->work, ListWork::State::kUav);
       list->SetComputeRootSignature(records_root_);
@@ -658,17 +724,17 @@ void Manager::Impl::RecordRecords(ID3D12GraphicsCommandList* list, ListWork* wor
       bound = true;
     }
     list->SetComputeRootShaderResourceView(0, copies_->GetGPUVirtualAddress() + g.copies[kC][2].offset);
-    const uint32_t constants[10] = {meshes,
-                                    a.soup.offset,
-                                    a.mesh_base.offset,
-                                    g.masks.table.bytes != 0 ? g.masks.table.offset : kNoWord,
-                                    a.records.offset / 8,
-                                    kRecords,
-                                    work_bytes_,
-                                    g.counts[kC][2],
-                                    g.albedo.table.bytes != 0 ? g.albedo.table.offset : kNoWord,
-                                    fresh ? 1u : 0u};
-    list->SetComputeRoot32BitConstants(4, 10, constants, 0);
+    const uint32_t constants[kRecordsSoupMap] = {meshes,
+                                                 a.mesh_base.offset,
+                                                 g.masks.table.bytes != 0 ? g.masks.table.offset : kNoWord,
+                                                 a.records.offset / 8,
+                                                 kRecords,
+                                                 work_bytes_,
+                                                 g.counts[kC][2],
+                                                 g.albedo.table.bytes != 0 ? g.albedo.table.offset : kNoWord,
+                                                 fresh ? 1u : 0u};
+    list->SetComputeRoot32BitConstants(4, kRecordsSoupMap, constants, 0);
+    list->SetComputeRoot32BitConstants(4, sizeof(survey::SoupMap) / 4, &a.decode.soup, kRecordsSoupMap);
     list->Dispatch((meshes + 63) / 64, 1, 1);
     // In-flight rays can still address the old slot with its old pitch. Start the usual
     // fence-aware quarantine only after recording the new references.
@@ -676,6 +742,8 @@ void Manager::Impl::RecordRecords(ID3D12GraphicsCommandList* list, ListWork* wor
     g.masks.replaced.clear();
     a.records_masks = g.masks.version;
     a.records_albedo = g.albedo.version;
+    a.records_written = true;
+    work->mesh_records.push_back(fp);
   }
   if (bound) {
     compute::UavBarrier(list);
@@ -779,12 +847,12 @@ void Manager::Impl::RecordCut(ID3D12GraphicsCommandList* list, Group& g, ListWor
     Range runs, entries;
     if (uint64_t{16} * in.mesh_count > work_bytes_ || uint64_t{8} * capacity > work_bytes_ ||
         !work_alloc_.Allocate(16 * in.mesh_count, &runs)) {
-      NoRoom();
+      NoRoom("work", std::max(uint64_t{16} * in.mesh_count, uint64_t{8} * capacity), work_bytes_);
       return;
     }
     if (!work_alloc_.Allocate(8 * capacity, &entries)) {
       work_alloc_.FreeNow(runs);
-      NoRoom();
+      NoRoom("work", uint64_t{8} * capacity, work_bytes_);
       return;
     }
     n.runs = runs;
@@ -870,7 +938,7 @@ void Manager::Impl::RecordBlas(ID3D12GraphicsCommandList* list, ListWork* work) 
       uint64_t triangles = 0;
       for (uint64_t m = first; m <= last && m < n.triangles.size(); ++m) {
         if (n.triangles[m] == 0) continue;
-        geometries.push_back({soup + (uint64_t{n.soup.offset} + n.bases[m]) * 36, n.triangles[m]});
+        geometries.push_back({soup + uint64_t{n.decode.soup.At(n.bases[m])} * 36, n.triangles[m]});
         triangles += n.triangles[m];
       }
       if (over_budget(triangles)) {
@@ -881,14 +949,17 @@ void Manager::Impl::RecordBlas(ID3D12GraphicsCommandList* list, ListWork* work) 
       }
       D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC desc = {};
       desc.Inputs =
-          accel::BlasInputs(geometries, &descs, D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE,
+          accel::BlasInputs(geometries, &descs,
+                            settings_.compact ? D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE |
+                                                    D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_COMPACTION
+                                              : D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE,
                             D3D12_RAYTRACING_GEOMETRY_FLAG_NONE);
       D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info = {};
       device5_->GetRaytracingAccelerationStructurePrebuildInfo(&desc.Inputs, &info);
       Range blas, scratch;
-      if (info.ResultDataMaxSizeInBytes > blas_bytes_ ||
+      if (info.ResultDataMaxSizeInBytes + CompactReserve() > blas_alloc_.free_bytes() ||
           !blas_alloc_.Allocate(static_cast<uint32_t>(info.ResultDataMaxSizeInBytes), &blas)) {
-        NoRoom();
+        NoRoom("BLAS memory", info.ResultDataMaxSizeInBytes, blas_bytes_ - CompactReserve());
         stop = true;
         break;
       }
@@ -912,11 +983,18 @@ void Manager::Impl::RecordBlas(ID3D12GraphicsCommandList* list, ListWork* work) 
           break;
         }
         Use(list, soup_, &work->soup, ListWork::State::kRead);
+        Use(list, survey_, &work->survey, ListWork::State::kUav);
         timing = BeginTiming(list);
       }
       desc.DestAccelerationStructureData = blas_va + blas.offset;
       desc.ScratchAccelerationStructureData = scratch_va + scratch.offset;
-      list4->BuildRaytracingAccelerationStructure(&desc, 0, nullptr);
+      // What it takes compacted, into the slot's record (ProcessBlas reads as many as RecordBlas asked for).
+      const D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_DESC size = {
+          survey_->GetGPUVirtualAddress() + uint64_t{slot} * survey::kRecordStride + kSizesAt +
+              8 * slots_[slot].builds.size(),
+          D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_COMPACTED_SIZE};
+      const bool sized = settings_.compact && slots_[slot].builds.size() < kMostSizes;
+      list4->BuildRaytracingAccelerationStructure(&desc, sized, sized ? &size : nullptr);
       n.blas[p] = blas;
       n.blas_addresses[p] = blas_va + blas.offset;
       n.prefabs[p] = PrefabState::kRecorded;
@@ -938,6 +1016,96 @@ void Manager::Impl::RecordBlas(ID3D12GraphicsCommandList* list, ListWork* work) 
   EndTiming(list, work, timing, kBlasBuilds);
   work->records.push_back(slot);
   stats_.blas_built += recorded;
+}
+
+// A BLAS is built in the room its worst case needs, about twice what it takes. What it takes comes back with its
+// build's record (ProcessBlas), and here it is copied into just that, a frame's budget at a time, in use or not. Once
+// the GPU has made the copy it stands in for the original (FinishCompactions), whose room is free again after the
+// quarantine. Nothing waits for it: until then the original serves. (docs/recon.md, "What our scene takes of the
+// video memory")
+void Manager::Impl::RecordCompaction(ID3D12GraphicsCommandList* list, ListWork* work) {
+  if (!settings_.compact || compacted_frame_ == frame_) return;
+  const D3D12_GPU_VIRTUAL_ADDRESS blas_va = blas_->GetGPUVirtualAddress();
+  uint32_t slot = kSlots, timing = kNoWord;
+  uint64_t bytes = 0;
+  ID3D12GraphicsCommandList4* list4 = nullptr;
+  bool stop = false;
+  const auto take = [&](uint64_t fingerprint, Generation& n) {
+    for (uint32_t p = 0; p < n.compact.size() && n.to_compact != 0 && !stop; ++p) {
+      if (n.compact[p] == 0) continue;
+      Range to;
+      if (!blas_alloc_.Allocate(n.compact[p], &to)) {  // later: what waits for room is the builds' to say
+        stop = true;
+        break;
+      }
+      if (slot == kSlots) {
+        slot = AllocateSlot(Purpose::kBlas);
+        if (slot != kSlots && FAILED(list->QueryInterface(IID_PPV_ARGS(&list4)))) {
+          slots_[slot].state = SlotState::kFree;
+          slot = kSlots;
+        }
+        if (slot == kSlots) {
+          blas_alloc_.FreeNow(to);
+          stop = true;
+          break;
+        }
+        timing = BeginTiming(list);
+      }
+      list4->CopyRaytracingAccelerationStructure(blas_va + to.offset, blas_va + n.blas[p].offset,
+                                                 D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_COMPACT);
+      slots_[slot].compactions.push_back({fingerprint, p, n.blas[p], to});
+      n.compact[p] = 0;
+      --n.to_compact;
+      bytes += n.blas[p].bytes;
+      stop = slots_[slot].compactions.size() >= kCompactCopies || bytes >= kCompactBytes;
+    }
+  };
+  for (auto& [fp, g] : groups_) {
+    if (stop) break;
+    take(fp, g.active);
+    take(fp, g.next);
+  }
+  if (slot == kSlots) return;
+  list4->Release();
+  compute::UavBarrier(list);
+  EndTiming(list, work, timing, kBlasBuilds);
+  work->records.push_back(slot);
+  compacted_frame_ = frame_;
+}
+
+// A slot's compacted copies: made (`ran`), each takes its original's place where that still serves, in the generation
+// that built it or the one it was handed to; or its list never ran, and they are to be made again.
+void Manager::Impl::FinishCompactions(Slot& s, bool ran) {
+  for (const Compaction& c : s.compactions) {
+    const auto it = groups_.find(c.fingerprint);
+    Generation* held = nullptr;
+    if (it != groups_.end()) {
+      for (Generation* n : {&it->second.active, &it->second.next}) {
+        if (c.prefab >= n->blas.size()) continue;
+        const Range& r = n->blas[c.prefab];
+        if (r.offset == c.from.offset && r.bytes == c.from.bytes && r.taken == c.from.taken) held = n;
+      }
+    }
+    if (held == nullptr || !ran) {
+      blas_alloc_.FreeNow(c.to);  // nothing has read it
+      if (held != nullptr) {
+        held->compact[c.prefab] = c.to.bytes;
+        ++held->to_compact;
+      }
+      continue;
+    }
+    const uint64_t address = blas_->GetGPUVirtualAddress() + c.to.offset;
+    Generation& next = it->second.next;
+    if (held != &next && c.prefab < next.prefabs.size() && next.prefabs[c.prefab] == PrefabState::kReuse)
+      next.blas_addresses[c.prefab] = address;
+    held->blas[c.prefab] = c.to;
+    held->blas_addresses[c.prefab] = address;
+    blas_alloc_.Free(c.from, frame_);
+    ++stats_.blas_compacted;
+    stats_.compacted_from += c.from.bytes;
+    stats_.compacted_to += c.to.bytes;
+  }
+  s.compactions.clear();
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -992,6 +1160,7 @@ void Manager::Impl::ProcessSurvey(Slot& s, const survey::SurveyRecord& record) {
         g.prefabs_requested = g.prefabs_known = false;
         g.lod_prefabs = true;
         g.prefabs.clear();
+        g.spheres.clear();
       }
       ++stats_.arrays_changed;
     }
@@ -1037,8 +1206,22 @@ void Manager::Impl::ProcessSurvey(Slot& s, const survey::SurveyRecord& record) {
       g.global = global;
     }
     if (s.kind == PassKind::kCulling) {
+      if (record.least_size > 0 && (g.least_size == 0 || record.least_size < g.least_size))
+        g.least_size = record.least_size;
       if (g.mips_hash != info.mips_hash) g.table_changed = frame_;
       g.mips_hash = info.mips_hash;  // a difference from the copy's is rebuilt (PlanRebuilds)
+      // The generation being built: mips it takes gone since its copy, or none of them. (A watch is of the generation
+      // there when the survey was recorded.)
+      Generation& n = g.next;
+      if (info.watched && s.frame >= n.started &&
+          (n.stage == Stage::kCut || n.stage == Stage::kSize || n.stage == Stage::kDecode)) {
+        if (info.lost != 0) {
+          ResidencyLost(g, info.lost);
+        } else if (info.mips_hash != g.copied_mips_hash && !n.moved) {
+          n.moved = true;
+          ++stats_.tables_moved;
+        }
+      }
       const bool idle = g.active.stage == Stage::kComplete && g.next.stage == Stage::kNone;
       if (g.mips_hash == (idle ? g.cuts.considered : g.copied_mips_hash)) g.mips_changed_frame = 0;
       else if (g.mips_changed_frame == 0) g.mips_changed_frame = frame_;
@@ -1084,12 +1267,8 @@ void Manager::Impl::ProcessSurvey(Slot& s, const survey::SurveyRecord& record) {
     if (status == 4) ++stats_.out_of_range;
     Generation& n = g.next;
     if (n.stage != Stage::kDecode || n.decode.mode != 2 || n.decode.ticket != s.requests[i].second) continue;
-    if (status == survey::kResidencyChanged) {
-      ++stats_.residency_rejections;
-      if (gpu_crash::MarkersOn() && decode_notes_.size() < 256)
-        decode_notes_.push_back("GPU rejected changed residency " + Hex(g.fingerprint) + " at present " +
-                                std::to_string(s.frame) + ", entries " + std::to_string(n.decode.entry_count) + ".");
-      ResidencyLost(g);
+    if (status == survey::kResidencyChanged) {  // (its culling survey's record was not read)
+      ResidencyLost(g, 0);
       continue;
     }
     if (status != survey::kCopied && status != survey::kAlreadyDone) continue;
@@ -1250,9 +1429,11 @@ void Manager::Impl::ProcessCut(uint32_t slot, Slot& s, const uint8_t* bytes) {
   Enter(n, Stage::kSize);
 }
 
-void Manager::Impl::ProcessBlas(Slot& s) {
+void Manager::Impl::ProcessBlas(Slot& s, const uint8_t* bytes) {
+  FinishCompactions(s, true);
   std::vector<uint64_t> touched;
-  for (const BlasBuild& b : s.builds) {
+  for (size_t i = 0; i < s.builds.size(); ++i) {
+    const BlasBuild& b = s.builds[i];
     const auto it = groups_.find(b.fingerprint);
     if (it == groups_.end()) continue;
     Generation& n = it->second.next;
@@ -1261,6 +1442,12 @@ void Manager::Impl::ProcessBlas(Slot& s) {
       continue;
     n.prefabs[b.prefab] = PrefabState::kBuilt;
     --n.unbuilt;
+    uint64_t takes = 0;  // compacted, where an eighth or more is gained
+    if (settings_.compact && i < kMostSizes) memcpy(&takes, bytes + kSizesAt + 8 * i, sizeof(takes));
+    if (takes != 0 && takes * 8 <= uint64_t{n.blas[b.prefab].bytes} * 7) {
+      n.compact[b.prefab] = static_cast<uint32_t>((takes + 255) & ~uint64_t{255});
+      ++n.to_compact;
+    }
     if (touched.empty() || touched.back() != b.fingerprint) touched.push_back(b.fingerprint);
   }
   for (const uint64_t fp : touched) {
@@ -1294,12 +1481,15 @@ bool Manager::Impl::CutOf(uint64_t fingerprint, CutView* view) {
   return true;
 }
 
-bool Manager::Impl::SoupOf(uint64_t fingerprint, uint32_t* first, std::vector<uint32_t>* mesh_triangles) {
+bool Manager::Impl::SoupOf(uint64_t fingerprint, std::vector<uint32_t>* mesh_first,
+                           std::vector<uint32_t>* mesh_triangles) {
   std::lock_guard lock(mutex_);
   const auto it = groups_.find(fingerprint);
   if (it == groups_.end() || it->second.active.stage != Stage::kComplete) return false;
-  *first = it->second.active.soup.offset;
-  *mesh_triangles = it->second.active.triangles;
+  const Generation& a = it->second.active;
+  mesh_first->clear();
+  for (const uint32_t base : a.bases) mesh_first->push_back(a.soup.empty() ? 0 : a.decode.soup.At(base));
+  *mesh_triangles = a.triangles;
   return true;
 }
 
@@ -1415,12 +1605,8 @@ void Manager::Impl::NoteFit(const FitJudgement& j) {
     uint32_t active_row_hits = 0;
     if (j.verdict != 0) {
       for (uint32_t r = 0; r < j.count; ++r) {
-        const uint32_t i = j.names[r];
-        if (i >= l.environment) continue;
-        const auto at =
-            std::upper_bound(l.groups_at.begin(), l.groups_at.end(), i,
-                             [](uint32_t v, const std::pair<uint32_t, uint64_t>& e) { return v < e.first; });
-        if (at != l.groups_at.begin()) ++row_hits[std::prev(at)->second];
+        uint32_t first = 0;
+        if (const uint64_t fp = l.GroupAt(j.names[r], &first); fp != 0) ++row_hits[fp];
       }
       // Only allow overriding fit_drawn during real gameplay when actively-drawn world groups fit the game's depth
       // (never during a pause/options menu where the world is hidden or a global depth mismatch where actively-drawn
@@ -1468,12 +1654,10 @@ void Manager::Impl::NoteFit(const FitJudgement& j) {
         for (size_t k = 0; k < met.size() && k < 3; ++k) {
           const Met& m = met[k];
           line += "; " + std::to_string(m.rows) + " name instance " + std::to_string(m.instance);
-          const auto at =
-              std::upper_bound(l.groups_at.begin(), l.groups_at.end(), m.instance,
-                               [](uint32_t v, const std::pair<uint32_t, uint64_t>& e) { return v < e.first; });
-          if (at != l.groups_at.begin()) {
-            line += " (group " + Hex(std::prev(at)->second) + "'s " + std::to_string(m.instance - std::prev(at)->first);
-            if (const auto g = groups_.find(std::prev(at)->second); g != groups_.end()) {
+          uint32_t first = 0;
+          if (const uint64_t fp = l.GroupAt(m.instance, &first); fp != 0) {
+            line += " (group " + Hex(fp) + "'s " + std::to_string(m.instance - first);
+            if (const auto g = groups_.find(fp); g != groups_.end()) {
               uint64_t drawn = 0;
               for (const uint64_t f : g->second.drawn_at) drawn = std::max(drawn, f);
               line += g->second.absent      ? ", out of our scene"
@@ -1496,12 +1680,10 @@ void Manager::Impl::NoteFit(const FitJudgement& j) {
     }
     for (uint32_t r = 0; r < j.count; ++r) {
       const uint32_t i = j.names[r];
-      if (i >= l.environment) continue;  // none (0xFFFFFFFF), or past the environment's
-      const auto at = std::upper_bound(l.groups_at.begin(), l.groups_at.end(), i,
-                                       [](uint32_t v, const std::pair<uint32_t, uint64_t>& e) { return v < e.first; });
-      if (at == l.groups_at.begin()) continue;
+      uint32_t first = 0;
+      const uint64_t fp = l.GroupAt(i, &first);
+      if (fp == 0) continue;  // none (0xFFFFFFFF), or past the environment's
       ++stats_.fit_names;
-      const uint64_t fp = std::prev(at)->second;
       const auto it = groups_.find(fp);
       if (it == groups_.end()) continue;
       Group& g = it->second;
@@ -1549,6 +1731,22 @@ void Manager::Impl::NoteFit(const FitJudgement& j) {
   }
 }
 
+// The group an environment instance is of (0: none, or its scene is not read back yet), and that group's first.
+uint64_t Manager::Impl::Layout::GroupAt(uint32_t instance, uint32_t* first) const {
+  const auto at = std::upper_bound(groups_at.begin(), groups_at.end(), instance,
+                                   [](uint32_t v, const std::pair<uint32_t, uint64_t>& e) { return v < e.first; });
+  if (instance >= environment || at == groups_at.begin()) return 0;
+  *first = std::prev(at)->first;
+  return std::prev(at)->second;
+}
+
+void Manager::Impl::NoteShot(uint32_t view_frame) {
+  std::lock_guard lock(mutex_);
+  if (view_frame == shot_frame_) return;  // (each of the frame's lists tells it)
+  shot_frame_ = view_frame;
+  ++shot_;
+}
+
 uint32_t Manager::Impl::NoteCut() {
   std::lock_guard lock(mutex_);
   ++stats_.camera_cuts;
@@ -1587,6 +1785,11 @@ void Manager::Impl::SetKeep(uint32_t unseen_frames, uint32_t free_percent) {
 void Manager::Impl::SetCoarsenFrames(uint32_t frames) {
   std::lock_guard lock(mutex_);
   settings_.coarsen_frames = frames;
+}
+
+void Manager::Impl::SetLeastSize(uint32_t percent) {
+  std::lock_guard lock(mutex_);
+  least_size_scale_ = percent / 100.0f;
 }
 
 }  // namespace ff7rt::capture

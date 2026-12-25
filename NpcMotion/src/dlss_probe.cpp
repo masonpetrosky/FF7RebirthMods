@@ -10,6 +10,7 @@
 #include <d3d12.h>
 #include <share.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -66,8 +67,7 @@ std::string g_status = "waiting for NGX";
 CreateFeatureFn g_create = nullptr;
 EvaluateFeatureFn g_evaluate = nullptr;
 std::atomic<uint32_t> g_armed{0};
-std::atomic<uint64_t> g_frame{0};
-std::atomic<float> g_frame_ms{0.0f};
+std::atomic<uint64_t> g_present{0};
 std::atomic<uint64_t> g_evaluations{0};
 std::atomic<uint64_t> g_pre_exposure_passed{0};
 std::atomic<uint64_t> g_pre_exposure_earlier{0};  // of those, a value read in an earlier frame
@@ -81,11 +81,18 @@ std::atomic<bool> g_in_cut{false};  // the latest evaluation had the game's hist
 const int32_t* g_taa_samples = nullptr;
 const int32_t* g_taa_method = nullptr;
 
-// The View values of the latest frame with a skinned draw (written at its first one, read at the evaluation).
+// The last Views read at skinned draws. An evaluation finds its own frame's by the jitter the game gives it, which is
+// the View's to four decimals (View_TemporalAAParams.zw; all 204 evaluations of two of this probe's logs). A frame's
+// draws are recorded on other threads, perhaps before the evaluation of the frame before it, and with frame generation
+// a present comes at any point of that, so neither tells whose the latest View is.
+struct KeptView {
+  ViewValues values;
+  uint64_t evaluations = 0;  // those before it was read
+};
+constexpr uint64_t kKeptViews = 8;
 std::mutex g_view_mutex;
-uint64_t g_view_frame = 0;
-ViewValues g_view;
-std::atomic<uint64_t> g_view_frames{0};
+KeptView g_views[kKeptViews];
+uint64_t g_views_read = 0;  // the latest is g_views[(g_views_read - 1) % kKeptViews]
 std::atomic<uint64_t> g_view_failures[static_cast<int>(ViewFailure::kCount)];
 
 // Jitter positions of recent evaluations (rounded to 1/1000 px), to estimate the sequence length.
@@ -164,7 +171,7 @@ int CreateFeatureHook(ID3D12GraphicsCommandList* list, int feature, NgxParameter
   snprintf(line, sizeof(line),
            "create feature=%d result=0x%X handle=%p frame=%llu render=%lldx%lld out=%lldx%lld quality=%lld "
            "flags=%s (%lld) enable_output_subrects=%lld sr_setting=%d app_hint=%d hints=%lld/%lld/%lld/%lld/%lld/%lld",
-           feature, result, handle ? *handle : nullptr, static_cast<unsigned long long>(g_frame.load()),
+           feature, result, handle ? *handle : nullptr, static_cast<unsigned long long>(g_present.load()),
            GetU(p, "Width"), GetU(p, "Height"), GetU(p, "OutWidth"), GetU(p, "OutHeight"), GetI(p, "PerfQualityValue"),
            CreateFlags(GetI(p, "DLSS.Feature.Create.Flags")).c_str(), GetI(p, "DLSS.Feature.Create.Flags"),
            GetI(p, "DLSS.Enable.Output.Subrects"), setting, hint, GetU(p, kSrKeys[0]), GetU(p, kSrKeys[1]),
@@ -173,12 +180,44 @@ int CreateFeatureHook(ID3D12GraphicsCommandList* list, int feature, NgxParameter
   return result;
 }
 
+// The View of evaluation `n`'s own frame (true), else the latest one read (false; with none read, empty values).
+bool ViewOf(uint64_t n, float jitter_x, float jitter_y, ViewValues* view) {
+  // A jitter comes back after eight frames at the earliest. (Three: its draws' lists may be two evaluations ahead.)
+  constexpr uint64_t kEvaluationsBack = 3;
+  constexpr float kSame = 1e-4f;  // pixels
+  std::lock_guard lock(g_view_mutex);
+  const uint64_t kept = std::min(g_views_read, kKeptViews);
+  for (uint64_t back = 1; back <= kept; ++back) {
+    const KeptView& v = g_views[(g_views_read - back) % kKeptViews];
+    if (n - v.evaluations > kEvaluationsBack) break;
+    if (!(std::abs(v.values.taa_params[2] - jitter_x) <= kSame && std::abs(v.values.taa_params[3] - jitter_y) <= kSame))
+      continue;
+    *view = v.values;
+    return true;
+  }
+  if (kept != 0) *view = g_views[(g_views_read - 1) % kKeptViews].values;
+  return false;
+}
+
+// The time since the evaluation before this one, in ms: the frame's, which the game does not pass. 0 for the first one
+// and after a second or more without any (loading). Until 2026-12-25 the time between two presents, which with frame
+// generation is a half to a sixth of a frame's, or less.
+float FrameTime() {
+  using Clock = std::chrono::steady_clock;
+  static std::atomic<Clock::rep> last{0};
+  const Clock::duration now = Clock::now().time_since_epoch();
+  const Clock::duration before(last.exchange(now.count()));
+  if (before.count() == 0) return 0.0f;
+  const float ms = std::chrono::duration<float, std::milli>(now - before).count();
+  return ms > 0.0f && ms < 1000.0f ? ms : 0.0f;
+}
+
 int EvaluateGame(ID3D12GraphicsCommandList* list, const void* handle, const NgxParameter* p, void* callback, uint64_t n,
-                 uint64_t frame, const ViewValues& view, bool view_now, float game_pre_exposure);
+                 const ViewValues& view, bool view_now, float game_pre_exposure);
 
 int EvaluateFeatureHook(ID3D12GraphicsCommandList* list, const void* handle, const NgxParameter* p, void* callback) {
   const uint64_t n = ++g_evaluations;
-  const uint64_t frame = g_frame.load();
+  const float frame_ms = FrameTime();
   {
     int reset = 0;
     p->Get("Reset", &reset);
@@ -194,12 +233,7 @@ int EvaluateFeatureHook(ID3D12GraphicsCommandList* list, const void* handle, con
     g_mode_quality = static_cast<int>(GetI(p, "PerfQualityValue"));
   }
   ViewValues view;
-  bool view_now = false;
-  {
-    std::lock_guard lock(g_view_mutex);
-    view = g_view;
-    view_now = g_view_frame == frame && frame != 0;
-  }
+  const bool view_now = ViewOf(n, GetF(p, "Jitter.Offset.X"), GetF(p, "Jitter.Offset.Y"), &view);
   const float game_pre_exposure = GetF(p, "DLSS.Pre.Exposure");
   // The game passes a pre-exposure of 1 although Unreal pre-exposes the scene colour (View.PreExposure). A frame
   // without a character draw before the evaluation gets the latest value read: going back to the game's 1 would make
@@ -217,7 +251,7 @@ int EvaluateFeatureHook(ID3D12GraphicsCommandList* list, const void* handle, con
     matrices.world_time = view.world_time;
     if (npcmotion::rr::Evaluate(list, reinterpret_cast<NVSDK_NGX_Parameter*>(const_cast<NgxParameter*>(p)),
                                 GetF(p, "DLSS.Pre.Exposure", 1.0f), view.has_matrices ? &matrices : nullptr, view_now,
-                                g_frame_ms.load())) {
+                                frame_ms)) {
       g_rr_ran_last = true;
       g_rr_evaluations.fetch_add(1, std::memory_order_relaxed);
       return kNgxSuccess;
@@ -228,16 +262,16 @@ int EvaluateFeatureHook(ID3D12GraphicsCommandList* list, const void* handle, con
     int game_reset = 0;
     p->Get("Reset", &game_reset);
     const_cast<NgxParameter*>(p)->Set("Reset", 1);
-    const int result = EvaluateGame(list, handle, p, callback, n, frame, view, view_now, game_pre_exposure);
+    const int result = EvaluateGame(list, handle, p, callback, n, view, view_now, game_pre_exposure);
     const_cast<NgxParameter*>(p)->Set("Reset", game_reset);
     return result;
   }
-  return EvaluateGame(list, handle, p, callback, n, frame, view, view_now, game_pre_exposure);
+  return EvaluateGame(list, handle, p, callback, n, view, view_now, game_pre_exposure);
 }
 
 // The game's evaluation, logged in full while the probe is armed.
 int EvaluateGame(ID3D12GraphicsCommandList* list, const void* handle, const NgxParameter* p, void* callback, uint64_t n,
-                 uint64_t frame, const ViewValues& view, bool view_now, float game_pre_exposure) {
+                 const ViewValues& view, bool view_now, float game_pre_exposure) {
   if (!g_logging) return g_evaluate(list, handle, p, callback);
 
   const float jx = GetF(p, "Jitter.Offset.X"), jy = GetF(p, "Jitter.Offset.Y");
@@ -259,18 +293,17 @@ int EvaluateGame(ID3D12GraphicsCommandList* list, const void* handle, const NgxP
     char line[2560];
     snprintf(
         line, sizeof(line),
-        "eval #%llu frame=%llu handle=%p jitter=(%.4f,%.4f) view_now=%d proj_jitter_px=(%.4f,%.4f) "
+        "eval #%llu frame=%u handle=%p jitter=(%.4f,%.4f) view_now=%d proj_jitter_px=(%.4f,%.4f) "
         "prev=(%.4f,%.4f) taa_params=(%.0f,%.0f,%.4f,%.4f) mip_bias=%.3f texture_bias=%.3f "
         "view_pre_exposure=%.6g "
         "game_pre_exposure=%.6g passed_pre_exposure=%.6g cvars samples=%d method=%d view_failures=%llu/%llu/%llu/%llu "
         "mv_scale=(%.4f,%.4f) reset=%lld render_subrect=%lldx%lld size=%lldx%lld out=%lldx%lld sharpness=%.3f "
         "exposure_scale=%.4f dt_ms=%.3f flags=%s %s %s %s %s %s %s distinct_jitter=%zu/%zu",
-        static_cast<unsigned long long>(n), static_cast<unsigned long long>(frame), handle, jx, jy, view_now ? 1 : 0,
-        view.jitter[0] * w / 2, view.jitter[1] * h / 2, view.jitter[2] * w / 2, view.jitter[3] * h / 2,
-        view.taa_params[0], view.taa_params[1], view.taa_params[2], view.taa_params[3], view.mip_bias,
-        view.sampler_bias[1], view.pre_exposure, game_pre_exposure, GetF(p, "DLSS.Pre.Exposure"),
-        g_taa_samples ? *g_taa_samples : -1, g_taa_method ? *g_taa_method : -1,
-        static_cast<unsigned long long>(g_view_failures[0].load()),
+        static_cast<unsigned long long>(n), view.frame, handle, jx, jy, view_now ? 1 : 0, view.jitter[0] * w / 2,
+        view.jitter[1] * h / 2, view.jitter[2] * w / 2, view.jitter[3] * h / 2, view.taa_params[0], view.taa_params[1],
+        view.taa_params[2], view.taa_params[3], view.mip_bias, view.sampler_bias[1], view.pre_exposure,
+        game_pre_exposure, GetF(p, "DLSS.Pre.Exposure"), g_taa_samples ? *g_taa_samples : -1,
+        g_taa_method ? *g_taa_method : -1, static_cast<unsigned long long>(g_view_failures[0].load()),
         static_cast<unsigned long long>(g_view_failures[1].load()),
         static_cast<unsigned long long>(g_view_failures[2].load()),
         static_cast<unsigned long long>(g_view_failures[3].load()), GetF(p, "MV.Scale.X"), GetF(p, "MV.Scale.Y"),
@@ -339,15 +372,8 @@ bool logging() {
   return g_logging;
 }
 
-void OnPresent(uint64_t frame) {
-  using Clock = std::chrono::steady_clock;
-  const auto now = Clock::now();
-  static thread_local auto previous = now;
-  const float elapsed = std::chrono::duration<float, std::milli>(now - previous).count();
-  previous = now;
-  // Use the application's presentation cadence. Generated display frames are not RR evaluations.
-  g_frame_ms = elapsed > 0.0f && elapsed < 1000.0f ? elapsed : 0.0f;
-  g_frame = frame;
+void OnPresent(uint64_t present) {
+  g_present = present;
   if (!g_enabled || g_installed) return;
   HMODULE ngx = GetModuleHandleW(L"_nvngx.dll");
   if (ngx == nullptr) return;
@@ -357,8 +383,8 @@ void OnPresent(uint64_t frame) {
   static int tries = 0;
   static uint64_t last_try = 0;
   const uint64_t interval = tries <= 1 ? 1 : tries == 2 ? 4 : tries == 3 ? 16 : 120;
-  if (last_try != 0 && frame - last_try < interval) return;
-  last_try = frame;
+  if (last_try != 0 && present - last_try < interval) return;
+  last_try = present;
   if (++tries > 30) {
     g_status = "the game's NGX pointers were not found";
     Write(g_status.c_str());
@@ -383,8 +409,8 @@ void OnPresent(uint64_t frame) {
     return;
   }
   char line[160];
-  snprintf(line, sizeof(line), "hooked at frame %llu: %d CreateFeature and %d EvaluateFeature pointers",
-           static_cast<unsigned long long>(frame), creates, evaluates);
+  snprintf(line, sizeof(line), "hooked at present %llu: %d CreateFeature and %d EvaluateFeature pointers",
+           static_cast<unsigned long long>(present), creates, evaluates);
   Write(line);
   g_status = line;
   g_installed = true;
@@ -394,26 +420,31 @@ void OnPresent(uint64_t frame) {
 void Arm(uint32_t evaluations) {
   g_armed = evaluations;
   char line[96];
-  snprintf(line, sizeof(line), "---- logging %u evaluations from frame %llu", evaluations,
-           static_cast<unsigned long long>(g_frame.load()));
+  snprintf(line, sizeof(line), "---- logging %u evaluations from present %llu", evaluations,
+           static_cast<unsigned long long>(g_present.load()));
   Write(line);
 }
 
-void SetViewValues(uint64_t frame, const ViewValues& values) {
+void SetViewValues(const ViewValues& values) {
   std::lock_guard lock(g_view_mutex);
-  g_view_frame = frame;
-  g_view = values;
-  ++g_view_frames;
+  g_views[g_views_read++ % kKeptViews] = {values, g_evaluations.load()};
 }
 
-bool HasViewValues(uint64_t frame) {
+bool HasViewValues(uint32_t frame, const float (&taa_params)[4]) {
   std::lock_guard lock(g_view_mutex);
-  return g_view_frame == frame;
+  const uint64_t kept = std::min(g_views_read, kKeptViews);
+  return std::any_of(g_views, g_views + kept, [&](const KeptView& v) {
+    return v.values.frame == frame && memcmp(v.values.taa_params, taa_params, sizeof(taa_params)) == 0;
+  });
 }
 
 ViewValues LatestViewValues() {
   std::lock_guard lock(g_view_mutex);
-  return g_view;
+  return g_views_read != 0 ? g_views[(g_views_read - 1) % kKeptViews].values : ViewValues{};
+}
+
+uint64_t Evaluations() {
+  return g_evaluations.load(std::memory_order_relaxed);
 }
 
 void CountViewFailure(ViewFailure reason) {
@@ -433,16 +464,16 @@ bool pass_pre_exposure() {
 }
 
 std::string Status() {
-  float pre_exposure;
+  uint64_t views;
   {
     std::lock_guard lock(g_view_mutex);
-    pre_exposure = g_view.pre_exposure;
+    views = g_views_read;
   }
   char extra[240];
   snprintf(extra, sizeof(extra),
-           "; View values read in %llu frames (pre-exposure %g); pre-exposure passed %llu times (%llu with an earlier "
+           "; View values read %llu times (pre-exposure %g); pre-exposure passed %llu times (%llu with an earlier "
            "frame's value)",
-           static_cast<unsigned long long>(g_view_frames.load()), pre_exposure,
+           static_cast<unsigned long long>(views), LatestViewValues().pre_exposure,
            static_cast<unsigned long long>(g_pre_exposure_passed.load()),
            static_cast<unsigned long long>(g_pre_exposure_earlier.load()));
   return g_status + extra;

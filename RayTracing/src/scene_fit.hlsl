@@ -28,8 +28,9 @@
 //   [14] the scene's serial and [15] the frame (the run's constants), [16]-[51] per row the instance named
 //   (0xFFFFFFFF: none), [52] the verdict before this run's, [53] the points seen past what the game does not show
 //   (a culled face, a cut-out surface, a hidden character or prop), [54] this run's sum of them, [55] the runs
-//   with more than kNearerUnfit% of their points so, [64]-[135] per row two floats: where on its ray the named
-//   instance was met and the game's distance there, in cm.
+//   with more than kNearerUnfit% of their points so, [56] the pixels of the view before this one whose rays started
+//   over a copy of ours (ray_lift.hlsl), [57] this view's sum of them, [64]-[135] per row two floats: where on its ray
+//   the named instance was met and the game's distance there, in cm.
 // SPDX-License-Identifier: MIT
 
 #include "view_layout.h"
@@ -54,6 +55,7 @@ cbuffer Constants : register(b0, space99) {
 };
 
 #include "alpha.hlsli"
+#include "ray_lift.h"
 #include "scene_rays.hlsli"
 
 static const uint kGridX = 64, kGridY = 36;  // scene_fit.hpp's
@@ -136,6 +138,9 @@ groupshared uint g_pick;       // the row's named point: its column's distance f
   for (uint j = 0; j < 5; ++j) Fit.InterlockedExchange((kSums + j) * 4, 0, sums[j]);
   uint through;
   Fit.InterlockedExchange(kThroughSumAt * 4, 0, through);
+  uint lifted;
+  Fit.InterlockedExchange(FF7RT_RAY_LIFTS_SUM * 4, 0, lifted);
+  Fit.Store(FF7RT_RAY_LIFTS_SEEN * 4, lifted);
   Fit.Store(8 * 4, 0);
   const uint prev_verdict = Fit.Load(0);
   uint verdict = prev_verdict;

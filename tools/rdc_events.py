@@ -6,6 +6,7 @@ Run inside RenderDoc's embedded Python (qrenderdoc.exe --python tools/rdc_events
   RDC_RANGE  "first-last" event range to list every API call in (e.g. 57500-57575)
   RDC_ROOT   comma-separated event IDs whose root signature bindings to dump
 """
+
 import os
 import traceback
 
@@ -34,8 +35,8 @@ def sd_value(obj):
         if basetype == rd.SDBasic.Boolean:
             return str(data.basic.b)
         if basetype == rd.SDBasic.Enum:
-            return data.str or str(data.basic.u)
-        return data.str
+            return obj.AsString() or str(data.basic.u)
+        return obj.AsString()
     except Exception as exc:
         return "?(%s)" % exc
 

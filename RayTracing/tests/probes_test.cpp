@@ -195,6 +195,8 @@ int main(int argc, char** argv) {
   }
   bool gbv = false;
   bool player_lighting = false, player_profile = false, player_noise = false;
+  bool moving_set = false;  // --moving-set: characters and props are all the view shows, in a set that flies
+  uint32_t player_stale = 0;
   bool rr_only = false;  // --rr-only: run only the RR pixel/contact/bounce-cache checks (parallelized in run_tests.sh)
   // --pt-reference N: the path-traced mode's indirect light (PathIndirect, as the add-on records it) over N frames
   // against the references of every bounce and of the specular light, by class, and as installed against the bake
@@ -453,6 +455,11 @@ int main(int argc, char** argv) {
     if (std::string(argv[i]) == "--player-noise") player_noise = true;
     if (std::string(argv[i]) == "--player-profile") player_profile = true;
     if (std::string(argv[i]) == "--player-lighting") player_lighting = rr_only = true;
+    if (std::string(argv[i]) == "--moving-set") moving_set = true;
+    if (std::string(argv[i]) == "--player-stale" && i + 1 < argc) {
+      player_stale = static_cast<uint32_t>(std::max(0, std::atoi(argv[++i])));
+      player_lighting = rr_only = true;
+    }
     if (std::string(argv[i]) == "--pt-reference" && i + 1 < argc)
       pt_reference = static_cast<uint32_t>(std::atoi(argv[++i]));
     if (std::string(argv[i]) == "--images" && i + 1 < argc) images = argv[++i];
@@ -539,21 +546,29 @@ int main(int argc, char** argv) {
   game_in.depth = sample.SlotHandle(pd, sd);
   game_in.gbuffer_a = sample.SlotHandle(pa, sa);
   game_in.gbuffer_b = sample.SlotHandle(pb, sb);
+  uint32_t ph = 0, sh = 0;  // GBufferDTexture: hair's way out of the head
+  if (sample.SlotOf("srv", 2, 0, &ph, &sh)) game_in.gbuffer_d = sample.SlotHandle(ph, sh);
   game_in.b = sample.SlotHandle(pu, su);
   game_in.view = sample.CbvAddress(1, 0);
   game_in.dt = 1.0f / 60;
   game_in.rays = 1;
-  // A frame of the sky's pass after SampleGI, as the add-on's block runs it (the calibration and the level).
-  const auto sky_frame = [&](uint32_t f) {
+  // A frame of the sky's pass after SampleGI, as the add-on's block runs it (the calibration and the level). The
+  // player's sky is voted at the composite, by the light the game shows (gi.hpp, RecordVotes).
+  bool as_shown = player_lighting;
+  const auto sky_frame = [&](uint32_t f, bool afresh = false) {
     game_in.frame = f;
-    if (!sample.Run(sample.shader(), nullptr, &error, [&](ID3D12GraphicsCommandList* list) {
-          ff7rt::gi::LightInputs block = game_in;
-          ff7rt::gi::LevelSettings level;
-          level.room_bake = player_lighting;
-          level.fill = player_lighting ? ff7rt::bake_grid::kFill : 0.0f;
-          ff7rt::gi::RecordSky(list, block, level);
-          ff7rt::gi::RecordEnd(list, block);
-        })) {
+    if (!sample.Run(sample.shader(), nullptr, &error,
+                    [&](ID3D12GraphicsCommandList* list) {
+                      ff7rt::gi::LightInputs block = game_in;
+                      ff7rt::gi::LevelSettings level;
+                      level.room_bake = player_lighting;
+                      level.fill = player_lighting ? ff7rt::bake_grid::kFill : 0.0f;
+                      level.votes_at_composite = as_shown;
+                      level.forget = afresh;
+                      ff7rt::gi::RecordSky(list, block, level);
+                      ff7rt::gi::RecordEnd(list, block);
+                    }) ||
+        (as_shown && !scene.CastVotes(&error))) {
       std::printf("SampleGI and the sky: %s\n", error.c_str());
       return false;
     }
@@ -561,9 +576,16 @@ int main(int argc, char** argv) {
   };
   const auto fit_sky = [&]() {
     for (uint32_t f = 0; f < 64; ++f)
-      if (!sky_frame(f)) return false;
+      if (!sky_frame(f, player_lighting && f == 0)) return false;
     return true;
   };
+  if (player_lighting) {  // what it would be by the bake as that is stored
+    as_shown = false;
+    if (!fit_sky()) return 1;
+    const std::vector<float> stored = gpu.ReadArray<float>(ff7rt::gi::LevelBuffer(), 3);
+    std::printf("the sky by the bake as stored: %.0f %.0f %.0f nits\n", stored[0], stored[1], stored[2]);
+    as_shown = true;
+  }
   // An enclosed view gives the calibration no votes (gi.hlsl: a vote needs 80% of its rays to see the sky; Kalm's whole
   // view, --more-chains, has no such pixel): the sky is then seeded as the add-on seeds it from the ini's LastSky, here
   // with the level it holds (its default first sky), update count 1. The probes and the references share it.
@@ -735,7 +757,9 @@ int main(int argc, char** argv) {
         hits[0], share(fronts[0], hits[0]), wound[0], share(winding[0], wound[0]), hits[1], share(fronts[1], hits[1]),
         wound[1], share(winding[1], wound[1]), moving_hits[0], share(moving_fronts[0], moving_hits[0]), moving_hits[1],
         share(moving_fronts[1], moving_hits[1]));
-    const size_t all = hits[0] + hits[1], front = fronts[0] + fronts[1];
+    const size_t* seen = moving_set ? moving_hits : hits;
+    const size_t* seen_fronts = moving_set ? moving_fronts : fronts;
+    const size_t all = seen[0] + seen[1], front = seen_fronts[0] + seen_fronts[1];
     check(all >= 100000 && front >= all * 9 / 10,  // Kalm's scene holds part of the town: a quarter of the view
           "DXR's front-face flag does not call the faces the camera sees fronts (the probes' inside test)");
   }
@@ -1892,6 +1916,7 @@ int main(int argc, char** argv) {
                                   finish};
   ctx.ref_plain = std::move(ref_plain);
   ctx.glow_lights = glow_count != 0;
+  ctx.moving_set = moving_set;
   ctx.glow_only = glow_only;
   ctx.diffuse_median = diffuse_median;
   ctx.diffuse_tails = diffuse_tails;
@@ -1903,7 +1928,8 @@ int main(int argc, char** argv) {
     update(game_schedule, 1, camera);
   };
   if (player_lighting) {
-    ff7rt::probes_test::RunPlayerLighting(ctx, player_profile, player_noise);
+    if (player_stale != 0) ff7rt::probes_test::RunStaleLighting(ctx, player_stale);
+    else ff7rt::probes_test::RunPlayerLighting(ctx, player_profile, player_noise);
     return finish();
   }
   ff7rt::probes_test::RunProbesPixelChecks(ctx);

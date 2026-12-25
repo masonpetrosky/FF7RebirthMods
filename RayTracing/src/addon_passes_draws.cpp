@@ -7,7 +7,10 @@ namespace ff7rt::addon {
 
 namespace {
 
-constexpr uint8_t kCastsBit = 1, kMaskedBit = 2;  // a section's flags: drawn into a shadow map, cut out there by a mask
+// What the game draws of a mesh section by a mask is a section of ours apart from what it draws of it solid: the ground
+// of Chapter 10's airstrip is drawn twice in every pass, a rock's material and over it the sand's, which cuts itself
+// out (docs/recon.md, "Props drawn twice"). In every pass a section is drawn the same ways.
+constexpr uint64_t kCutOutDraws = 0xD6E8FEB86659FD93ull;
 
 uint64_t SectionKey(uint64_t index_buffer, uint64_t first_byte, uint32_t index_count) {
   uint64_t h = index_buffer * 0x9E3779B97F4A7C15ull;
@@ -16,27 +19,18 @@ uint64_t SectionKey(uint64_t index_buffer, uint64_t first_byte, uint32_t index_c
   return h;
 }
 
-// Lock-free probe of g_caster_table: returns true when `out` is authoritative (hit, or definitive miss with no
-// overflow).
-bool ProbeCasterFast(uint64_t key, uint8_t* out) {
+// Lock-free: whether g_caster_table holds the section; unknown where it may have had no room for it.
+enum class Listed : uint8_t { kNo, kYes, kUnknown };
+Listed InCasterTable(uint64_t key) {
   const uint64_t k = key != 0 ? key : 1;
   size_t idx = static_cast<size_t>(k ^ (k >> 30)) & kCasterTableMask;
   for (size_t probe = 0; probe < 64; ++probe) {
-    const uint64_t slot_k = g_caster_table[idx].key.load(std::memory_order_acquire);
-    if (slot_k == k) {
-      *out = g_caster_table[idx].flags.load(std::memory_order_relaxed);
-      return true;
-    }
-    if (slot_k == 0) {
-      if (!g_caster_table_overflow.load(std::memory_order_acquire)) {
-        *out = 0;
-        return true;
-      }
-      return false;
-    }
+    const uint64_t held = g_caster_table[idx].load(std::memory_order_acquire);
+    if (held == k) return Listed::kYes;
+    if (held == 0) return g_caster_table_overflow.load(std::memory_order_acquire) ? Listed::kUnknown : Listed::kNo;
     idx = (idx + 1) & kCasterTableMask;
   }
-  return false;
+  return Listed::kUnknown;
 }
 
 void NoteCaster(const CommandListData& data, uint32_t first_index, uint32_t index_count) {
@@ -44,44 +38,26 @@ void NoteCaster(const CommandListData& data, uint32_t first_index, uint32_t inde
   if (ib.buffer == 0) return;
   const uint64_t key = SectionKey(ib.buffer, ib.offset + uint64_t{first_index} * ib.stride, index_count);
   ++g_caster_draws;
-  const uint8_t bits = kCastsBit | (data.current.shadow_masked ? kMaskedBit : 0);
-  uint8_t cur = 0;
-  if (g_casters_nonempty.load(std::memory_order_acquire) && ProbeCasterFast(key, &cur) && (cur & bits) == bits) return;
+  if (InCasterTable(key) == Listed::kYes) return;
   std::lock_guard lock(g_casters_mutex);
-  uint8_t& map_flags = g_casters[key];
-  const uint8_t next = map_flags | bits;
-  map_flags = next;
+  if (!g_casters.insert(key).second) return;
   const uint64_t k = key != 0 ? key : 1;
   size_t idx = static_cast<size_t>(k ^ (k >> 30)) & kCasterTableMask;
-  bool stored = false;
-  for (size_t probe = 0; probe < 64; ++probe) {
-    const uint64_t slot_k = g_caster_table[idx].key.load(std::memory_order_relaxed);
-    if (slot_k == k) {
-      g_caster_table[idx].flags.store(next, std::memory_order_release);
-      stored = true;
-      break;
-    }
-    if (slot_k == 0) {
-      g_caster_table[idx].flags.store(next, std::memory_order_relaxed);
-      g_caster_table[idx].key.store(k, std::memory_order_release);
-      stored = true;
-      break;
-    }
+  size_t probe = 0;
+  for (; probe < 64 && g_caster_table[idx].load(std::memory_order_relaxed) != 0; ++probe)
     idx = (idx + 1) & kCasterTableMask;
-  }
-  if (!stored) g_caster_table_overflow.store(true, std::memory_order_release);
+  if (probe < 64) g_caster_table[idx].store(k, std::memory_order_release);
+  else g_caster_table_overflow.store(true, std::memory_order_release);
   g_casters_nonempty.store(true, std::memory_order_release);
 }
 
-// A section's flags; before the first shadow pass everything casts.
-uint8_t CasterFlags(uint64_t key) {
-  if (!g_casters_nonempty.load(std::memory_order_acquire)) return kCastsBit;
-  uint8_t flags = 0;
-  if (ProbeCasterFast(key, &flags)) return flags;
+// Whether a shadow pass has drawn the section; before the first shadow pass everything casts.
+bool Casts(uint64_t key) {
+  if (!g_casters_nonempty.load(std::memory_order_acquire)) return true;
+  const Listed listed = InCasterTable(key);
+  if (listed != Listed::kUnknown) return listed == Listed::kYes;
   std::lock_guard lock(g_casters_mutex);
-  if (g_casters.empty()) return kCastsBit;
-  const auto it = g_casters.find(key);
-  return it != g_casters.end() ? it->second : 0;
+  return g_casters.count(key) != 0;
 }
 
 void SkipDraw(const char* why) {
@@ -134,12 +110,18 @@ void RecordDraw(command_list* cmd_list, CommandListData& data, uint32_t index_co
       first + uint64_t{index_count} * ib.stride > ib.buffer_size ||
       ib.buffer_size - (first & ~uint64_t{3}) > 0xFFFFFFFFu)
     return SkipDraw("no index buffer in range");
-  r.section = SectionKey(ib.buffer, first, index_count);
-  const bool may_mask = l.uv_slot != 0xFF && l.mask.reg != 0xFF;
-  const uint8_t caster = shadow && !may_mask ? kCastsBit : CasterFlags(r.section);
+  const uint64_t mesh = SectionKey(ib.buffer, first, index_count);
+  r.section = l.cut_out ? mesh ^ kCutOutDraws : mesh;
+  if (l.cut_out && !r.skinned) r.over = mesh;
+  const bool may_mask = l.cut_out && l.has_uvs();
   r.shadow = shadow;
-  r.may_mask = may_mask;
-  r.casts = shadow || (caster & kCastsBit) != 0;
+  r.may_mask = l.cut_out;
+  if (l.model != DrawLayout::kNoModel)
+    r.cut = l.model == DrawLayout::kHairModel ? ff7rt::capture::DrawRecord::Cut::kHair
+                                              : ff7rt::capture::DrawRecord::Cut::kOther;
+  r.body = l.of_body();
+  r.material = data.current.material;
+  r.casts = shadow || Casts(mesh);
   if (!g_manager.TakesDraw(r.casts, r.skinned)) {
     ++g_draws_noncasting_left_out;
     return;
@@ -174,6 +156,13 @@ void RecordDraw(command_list* cmd_list, CommandListData& data, uint32_t index_co
     if (may_mask)
       bind->has_mask = layouts->LocateShaderResource(data.graphics.layout, data.graphics.tables, shader_stage::pixel,
                                                      l.mask.reg, l.mask.space, &bind->mask);
+    if (may_mask && l.uv_slot == 0xFF) {
+      bind->has_uvs = layouts->LocateShaderResource(data.graphics.layout, data.graphics.tables, shader_stage::vertex,
+                                                    l.uv_fetch.reg, l.uv_fetch.space, &bind->uvs);
+      if (layouts->LocateRootConstantBuffer(data.graphics.layout, shader_stage::vertex, l.vertex_factory.reg,
+                                            l.vertex_factory.space, &param))
+        bind->factory_param = param;
+    }
   }
   ff7r::Layouts::Slot slot = bind->srv;
   if (!bind->has_srv || slot.param >= data.graphics.tables.size() || data.graphics.tables[slot.param].handle == 0) {
@@ -229,32 +218,51 @@ void RecordDraw(command_list* cmd_list, CommandListData& data, uint32_t index_co
     r.instance_count = instance_count;
     r.scene = srv;
   }
-  // A section the game's shadow pass cuts out by its mask: the base pass's descriptor of the mask and its UVs.
-  if ((caster & kMaskedBit) != 0 && may_mask) {
-    CommandListData::VertexBuffer& uv = data.vertex_buffers[l.uv_slot];
-    ResolveBuffer(uv);
-    const uint64_t uv_from = uv.offset + l.uv_at;
-    ff7r::Layouts::Slot mask_slot = bind->mask;
-    bool mask_ok = bind->has_mask && mask_slot.param < data.graphics.tables.size() &&
-                   data.graphics.tables[mask_slot.param].handle != 0;
-    if (!mask_ok) {
-      mask_ok = layouts->LocateShaderResource(data.graphics.layout, data.graphics.tables, shader_stage::pixel,
-                                              l.mask.reg, l.mask.space, &mask_slot) &&
-                mask_slot.param < data.graphics.tables.size() && data.graphics.tables[mask_slot.param].handle != 0;
-      if (mask_ok) {
-        bind->mask = mask_slot;
-        bind->has_mask = true;
+  // What cuts it out: this pass's descriptor of the mask and its UVs, a character's from a vertex stream, a prop's from
+  // the buffer its vertex shader fetches them from.
+  if (may_mask) {
+    // A descriptor of the draw's own, by its slot as found before in this list or looked for again; 0: not in this
+    // heap.
+    const auto descriptor = [&](ff7r::Layouts::Slot* slot, bool* known, shader_stage stage, const ff7r::Binding& at) {
+      const auto bound = [&](const ff7r::Layouts::Slot& s) {
+        return s.param < data.graphics.tables.size() && data.graphics.tables[s.param].handle != 0;
+      };
+      if (!*known || !bound(*slot)) {
+        ff7r::Layouts::Slot found;
+        if (!layouts->LocateShaderResource(data.graphics.layout, data.graphics.tables, stage, at.reg, at.space,
+                                           &found) ||
+            !bound(found))
+          return D3D12_GPU_DESCRIPTOR_HANDLE{};
+        *slot = found;
+        *known = true;
       }
-    }
-    if (uv.buffer != 0 && uv.stride >= 4 && uv_from % 4 == 0 && uv_from + 4 <= uv.buffer_size && mask_ok) {
-      r.mask = {data.graphics.tables[mask_slot.param].handle + uint64_t{mask_slot.binding} * g_srv_increment};
-      if (HeapOfCached(dev, data, r.mask.ptr) == r.heap) {
-        g.uvs = uv.gpu_va + uv_from;
+      const D3D12_GPU_DESCRIPTOR_HANDLE handle = {data.graphics.tables[slot->param].handle +
+                                                  uint64_t{slot->binding} * g_srv_increment};
+      return HeapOfCached(dev, data, handle.ptr) == r.heap ? handle : D3D12_GPU_DESCRIPTOR_HANDLE{};
+    };
+    bool uvs = false;
+    if (l.uv_slot != 0xFF) {
+      CommandListData::VertexBuffer& uv = data.vertex_buffers[l.uv_slot];
+      ResolveBuffer(uv);
+      const uint64_t from = uv.offset + l.uv_at;
+      uvs = uv.buffer != 0 && uv.stride >= 4 && from % 4 == 0 && from + 4 <= uv.buffer_size;
+      if (uvs) {
+        g.uvs = uv.gpu_va + from;
         g.uv_stride = uv.stride;
-        g.uv_bytes = static_cast<uint32_t>(std::min<uint64_t>(uv.buffer_size - uv_from, 0xFFFFFFFFu));
-        r.masked = true;
+        g.uv_bytes = static_cast<uint32_t>(std::min<uint64_t>(uv.buffer_size - from, 0xFFFFFFFFu));
       }
+    } else {
+      const buffer_range* const factory = param_range(bind->factory_param);
+      r.uv_fetch.buffer = descriptor(&bind->uvs, &bind->has_uvs, shader_stage::vertex, l.uv_fetch);
+      r.uv_fetch.factory = factory != nullptr ? Address(*factory) : 0;
+      uvs = r.uv_fetch.buffer.ptr != 0 && r.uv_fetch.factory != 0;
     }
+    r.mask = descriptor(&bind->mask, &bind->has_mask, shader_stage::pixel, l.mask);
+    r.masked = uvs && r.mask.ptr != 0;
+    if (r.masked && l.strands_at != DrawLayout::kNoStrands)
+      r.strands = {descriptor(&bind->strands, &bind->has_strands, shader_stage::pixel, l.strands),
+                   descriptor(&bind->strands_where, &bind->has_strands_where, shader_stage::pixel, l.strands_where),
+                   l.strands_at};
   }
   g_manager.AtDraw(&data.work, r);
   ++g_draws_recorded;

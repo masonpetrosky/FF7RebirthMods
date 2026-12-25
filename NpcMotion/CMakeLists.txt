@@ -80,7 +80,7 @@ set_target_properties(FF7RebirthNpcMotion PROPERTIES SUFFIX ".addon64")
 
 # Offline checks for SR adapter selection, scoped game hints and RR library compatibility.
 add_executable(rr_preset_test tests/rr_preset_test.cpp)
-target_include_directories(rr_preset_test PRIVATE src)
+target_include_directories(rr_preset_test PRIVATE src ..)
 
 # Offline check of the bone register lookup against shaders saved from a capture (tools/rdc_shaderdump.py).
 add_executable(reflect_test tests/reflect_test.cpp)

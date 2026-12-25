@@ -34,6 +34,7 @@ ByteAddressBuffer LampsIn : register(t14);       // lamps::Lamp records (64 B ea
 // lamp's index then (~0u it was not there).
 ByteAddressBuffer LampRemap : register(t15);
 
+ByteAddressBuffer SkyLevelIn : register(t16);    // the sky's buffer: the level's shadow map in it (sun_map.hlsli)
 RWByteAddressBuffer State : register(u0);        // [0..127]: PrevView; [128..]: 2 ping-pong history slots (20 B/px)
 RWByteAddressBuffer Fit : register(u1);          // scene_fit.hlsl's verdict: word 0 == 0 when fits
 RWByteAddressBuffer TestOut : register(u2);      // TEST_OUT=1: float4 RGB + luminance plane
@@ -55,7 +56,7 @@ static const uint kCasters = 0x01, kBodies = 0x08;  // InstanceMask bits (draws.
 
 #include "alpha.hlsli"
 #include "scene_rays.hlsli"
-#define FF7RT_BODY_MARKS Fit
+#define FF7RT_PIXEL_MARKS Fit
 #include "surface_rays.hlsli"
 #include "hair_light.hlsli"
 
@@ -77,6 +78,7 @@ float3 GameThinFilm(float2 uv) {
 
 #include "direct_light.hlsli"
 #include "lamp_grid.hlsli"
+#include "sun_map.hlsli"
 #include "sun_scale.hlsli"
 
 float2 DirectOctEncode(float3 d) {
@@ -376,8 +378,8 @@ float DiTargetThen(GameSurface s, float3 surface, float3 pre, uint lamp_idx, flo
   return then < prev_lamp_count ? DiTargetIn(LampsThen, s, surface, pre, then) : 0.0;
 }
 
-// Skin, eyes, hair and brows. The game blurs the light on skin and eyes before Ray Reconstruction sees it, which turns
-// the noise and the lag of a reservoir into patches as wide as the blur: bruises, on a face. Hair and brows are thinner
+// Skin, eyes, hair, fur and brows. The game blurs the light on skin and eyes before Ray Reconstruction sees it, which
+// turns the noise and the lag of a reservoir into patches as wide as the blur: bruises, on a face. Strands are thinner
 // than the history's pixels. Each of their brightest lamps has its own ray every frame instead, and nothing is kept
 // (GameSurface's `body`).
 
@@ -493,6 +495,9 @@ static const uint kUnlit = 0u, kSeen = 1u, kHidden = 2u, kHiddenByMover = 3u;
 // Deterministic for a given 12-bit disc_seed (64x64 equal-area disc sample) so ReSTIR DI visibility reuse satisfies
 // V(X)^2 = V(X) across frames without soft-shadow penumbra darkening.
 //
+// The pixel whose lamp is asked, the one being lit or a neighbour: its rays start over its surface or over our copy of
+// it (OverOurs).
+static uint2 g_pixel;
 // The point across the disc's middle from a seed's: half a turn of the angle, its bits 6-11.
 static const uint kOppositeSeed = 1u << 11;
 
@@ -523,23 +528,24 @@ uint LampRay(float4 rows[7], float3 surface, float cam_dist, GameSurface s, floa
   // enclosed set and shine through its walls, whether those meshes move or not.
   // Keep their original attenuation for direct light only. Bounced rays still
   // check visibility. All fixtures and shadowed spots take the ordinary ray. With
-  // kFlagFills the characters shade the fills, and nothing else: stopped by the walls they
-  // stand behind, they would light no one (a face in the cabin lost its whole key light).
+  // kFlagFills people and creatures shade the fills, and nothing else: stopped by the walls or
+  // the hull they stand behind, they would light no one (a face in the cabin lost its whole key
+  // light).
   const bool fill = rows[0].w > 0, fill_as_drawn = fill && (flags & kFlagFills) == 0;
   if (fill_as_drawn) return kSeen;
   float3 origin;
   if (s.model == kGameHair) {
+    if (BehindHead(s.gd.rgb, l_dir)) return kUnlit;
     origin = HairRayOrigin(surface, l_dir, normal_scale * cam_dist, hair);
   } else {
     const float facing = dot(s.n, l_dir);
     const float sin_a = saturate(source_radius / max(d, 1.0));
-    const bool lit_behind = s.model == 2u || s.model == kGamePreintegratedSkin || s.model == kGameSubsurfaceProfile ||
-                            s.model == kGameEye || s.model == 6u;
-    if (facing <= -sin_a && !lit_behind) return kUnlit;
+    if (facing <= -sin_a && !LitFromBehind(s.model)) return kUnlit;
     const float side = s.model == 6u && facing < 0 ? -1.0 : 1.0;
-    origin = LampShadowOrigin(surface, s.n, side, l_dir, cam_dist, normal_bias, normal_scale, light_bias);
+    origin = LampShadowOrigin(OverOurs(int2(g_pixel), surface, s.n), s.n, side, l_dir, cam_dist, normal_bias,
+                              normal_scale, light_bias);
   }
-  const float stop = max(max(0.0, lamp_clearance), source_radius * 1.2);
+  const float stop = LampStop(source_radius, rows[0].w, lamp_clearance);
   if ((flags & kFlagSoftLamp) != 0 && source_radius > 0) {
     const float u = (float(disc_seed & 63u) + 0.5) * (1.0 / 64.0);
     const float v = (float((disc_seed >> 6) & 63u) + 0.5) * (1.0 / 64.0);
@@ -615,17 +621,24 @@ float SunVisibility(uint2 pixel, float3 surface, float cam_dist, GameSurface s, 
   const float3 to_sun = to_sun_raw * rsqrt(sun_len2);
   float3 origin;
   if (s.model == kGameHair) {
+    if (BehindHead(s.gd.rgb, to_sun)) return 0.0;
     origin = HairRayOrigin(surface, to_sun, normal_scale * cam_dist, hair);
   } else {
     const float facing = dot(s.n, to_sun);
-    const bool lit_behind = s.model == 2u || s.model == kGamePreintegratedSkin || s.model == kGameSubsurfaceProfile ||
-                            s.model == kGameEye || s.model == 6u;
-    if (facing <= 0 && !lit_behind) return 0.0;
+    if (facing <= 0 && !LitFromBehind(s.model)) return 0.0;
     const float side = s.model == 6u && facing < 0 ? -1.0 : 1.0;
-    origin = s.body ? LampShadowOrigin(surface, s.n, side, to_sun, cam_dist, normal_bias, normal_scale, light_bias)
-                    : surface + s.n * (side * (normal_bias + normal_scale * cam_dist)) + to_sun * light_bias;
+    const float3 over = OverOurs(int2(pixel), surface, s.n);
+    origin = s.body ? LampShadowOrigin(over, s.n, side, to_sun, cam_dist, normal_bias, normal_scale, light_bias)
+                    : over + s.n * (side * (normal_bias + normal_scale * cam_dist)) + to_sun * light_bias;
   }
   if (skip_trace) return 1.0;
+  // What the rest of the level lets come there, which our scene may not have seen.
+  float level = 1.0;
+  if ((flags & kFlagLevelMap) != 0) {
+    const bool behind = s.model == 6u && dot(s.n, to_sun) < 0;
+    level -= LevelShade(surface, s.model == kGameHair ? to_sun : behind ? -s.n : s.n, to_sun);
+    if (!(level > 0)) return 0.0;
+  }
   const float sin_r = saturate(sun_rows[6].x);
   const bool soft = (flags & kFlagSoftSun) != 0 && sin_r > 0;
   const uint n = soft ? max(sun_rays, 1u) : 1u;
@@ -666,8 +679,15 @@ float SunVisibility(uint2 pixel, float3 surface, float cam_dist, GameSurface s, 
     TraceScene(query, ray, kCasters);
     if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) vis += 1.0;
   }
-  return vis / float(n);
+  return level * vis / float(n);
 }
+
+// Where a place has this few lamps, each that counts is asked by a ray of its own, as a body's pixel asks its own. That
+// costs no more than choosing one of them and asking about it, the frame before's and a neighbour's, with the rays that
+// find out what those could see and what has opened since; and it is sure of every lamp in every frame
+// (docs/recon.md, "Few lamps: a ray each").
+static const uint kFewLamps = 8u;
+static const float kWeakLamp = 0.05;  // less than this share of the place's light: drawn by lot among the weak
 
 [numthreads(8, 8, 1)] void DirectLightPT(uint3 id : SV_DispatchThreadID) {
   const uint fit_cur = Fit.Load(0);
@@ -685,6 +705,7 @@ float SunVisibility(uint2 pixel, float3 surface, float cam_dist, GameSurface s, 
   const uint write_base = 128u + (parity ^ 1u) * history_stride_bytes;
   const uint at = id.y * width + id.x;
   const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + id.xy;
+  g_pixel = pixel;
 
   GameSurface s;
   float3 surface;
@@ -721,6 +742,10 @@ float SunVisibility(uint2 pixel, float3 surface, float cam_dist, GameSurface s, 
     // every pixel of it is one newly in view, as a pixel whose history does not agree is. (A cut's went on being read
     // until 2026-12-24: a wall or a seat that both shots showed kept twenty frames' worth of samples of lamps that
     // were gone, and the new shot's own came in over half a second.)
+    uint first, count, entries;
+    const bool has_lamps = LampCell(surface - pre, true, first, count, entries) && count > 0;
+    const bool few = !body && has_lamps && count <= kFewLamps;
+    const bool chosen = !body && !few;  // its lamp is chosen among many, with those of the frame before
     const bool moves = (flags & kFlagVelocity) != 0 && Velocity.Load(int3(pixel, 0)).x != 0.0;
     const bool keeps_history = !unshadowed_fallback && (flags & kFlagTemporal) != 0 && di_m_cap > 0;
     const bool try_temporal = keeps_history && (flags & (kFlagFresh | kFlagCut)) == 0;
@@ -744,7 +769,7 @@ float SunVisibility(uint2 pixel, float3 surface, float cam_dist, GameSurface s, 
       float3 n_q1 = s.n;
       uint model_q1 = s.model;
       float dist_q1 = dist_p;
-      if (!body && (flags & kFlagNoPermute) == 0) {
+      if (chosen && (flags & kFlagNoPermute) == 0) {
         const int2 shift = int2(frame & 1u, (frame >> 1) & 1u);
         const int2 shifted = int2(id.xy) + shift;
         const uint blk_h =
@@ -783,7 +808,7 @@ float SunVisibility(uint2 pixel, float3 surface, float cam_dist, GameSurface s, 
       // Warp-coherent alternating 8x8 tiles run a 2nd spatial neighbor (r1) via a frame-shifted coherent 8x8
       // permutation (<=7 px inside the same L1 cache tile, bridging block boundaries every frame for fast diffusion
       // across dark shelves/cubbies while keeping warp execution 100% uniform and 528-lamp crowd < 1.0 ms).
-      if (!body && (flags & kFlagNoPermute) == 0 && ((((id.x >> 3) ^ (id.y >> 3) ^ frame) & 1u) == 0u)) {
+      if (chosen && (flags & kFlagNoPermute) == 0 && ((((id.x >> 3) ^ (id.y >> 3) ^ frame) & 1u) == 0u)) {
         const int2 shift8 = int2((frame * 5u) & 7u, (frame * 3u) & 7u);
         const int2 shifted8 = int2(id.xy) + shift8;
         const uint blk8 =
@@ -821,7 +846,7 @@ float SunVisibility(uint2 pixel, float3 surface, float cam_dist, GameSurface s, 
       bool opened = false;
       bool own = false;
       uint from_here = kUnlit;
-      [loop] for (uint ask = 0u; ask < 5u; ++ask) {
+      [loop] for (uint ask = 0u; ask < 5u && chosen; ++ask) {
         const bool of1 = ask >= 3u;
         if (opened || !(of1 ? got1 : got0)) continue;
         if (ask == 1u && (from_here != kSeen || !moved0)) continue;
@@ -839,7 +864,9 @@ float SunVisibility(uint2 pixel, float3 surface, float cam_dist, GameSurface s, 
         at_h.n = away ? (of1 ? n_q1 : n_q0) : s.n;
         const float3 surf_h = away ? (of1 ? surf_q1 : surf_q0) : surface;
         const float dist_h = away ? (of1 ? dist_q1 : dist_q0) : dist_p;
+        g_pixel = !away ? pixel : of1 ? q1_pixel : q0_pixel;
         const uint seen = LampVisibility(rows, surf_h, dist_h, at_h, pre, h_seed, false);
+        g_pixel = pixel;
         if (of1) {
           if (seen == kSeen) {
             got1 = false;
@@ -874,11 +901,10 @@ float SunVisibility(uint2 pixel, float3 surface, float cam_dist, GameSurface s, 
     const bool disoccluded = keeps_history && !same_surface;
     if (disoccluded) fast_moving = true;
     const bool glossy_or_metal = (s.model != kGameEye && s.gb.r > 0.25) || GameRoughness(s.gb.b, s.model) < 0.45;
-    uint first, count, entries;
-    const bool has_lamps = LampCell(surface - pre, true, first, count, entries) && count > 0;
-    // Each of the strongest lamps by a ray of its own: a body's, and a glossy surface's that moves or is newly in view.
+    // Each of the strongest lamps by a ray of its own: a body's, one's with few of them, and a glossy surface's that
+    // moves or is newly in view.
     const bool exact = has_lamps && count <= 256u &&
-                       (body || ((moves || disoccluded) && glossy_or_metal && (flags & kFlagNoGlossyRis) == 0));
+                       (body || few || ((moves || disoccluded) && glossy_or_metal && (flags & kFlagNoGlossyRis) == 0));
     if (exact) {
       FinishGameSurface(pixel, s);
       uint top0 = ~0u, top1 = ~0u, top2 = ~0u, top3 = ~0u;
@@ -919,6 +945,22 @@ float SunVisibility(uint2 pixel, float3 surface, float cam_dist, GameSurface s, 
           }
         }
       }
+      if (few) {
+        const float weak = kWeakLamp * (t0 + t1 + t2 + t3 + tail.w_sum);
+        [unroll] for (uint k = 1u; k < 4u; ++k) {
+          const uint lamp_i = k == 1u ? top1 : k == 2u ? top2 : top3;
+          const float t = k == 1u ? t1 : k == 2u ? t2 : t3;
+          if (lamp_i == ~0u || !(t < weak)) continue;
+          tail.w_sum += t;
+          if (Random(state) * tail.w_sum < t) {
+            tail.lamp = lamp_i;
+            tail_target = t;
+          }
+          if (k == 1u) top1 = ~0u;
+          else if (k == 2u) top2 = ~0u;
+          else top3 = ~0u;
+        }
+      }
       tail.W = tail.lamp != ~0u && tail_target > 0.0 ? tail.w_sum / tail_target : 0.0;
 
       mine = EmptyDiReservoir();
@@ -935,7 +977,7 @@ float SunVisibility(uint2 pixel, float3 surface, float cam_dist, GameSurface s, 
         state = Hash(state ^ (0x7A3Du + slot * 0x9E37u));
         const uint rays_log2 = slot < 2u ? more : 0u;
         const uint l_seed =
-            body ? NetSeed(pixel, l_idx, 0u, rays_log2 > 1u ? rays_log2 : 0u) : (state >> 20) & 0xFFFu;
+            body || few ? NetSeed(pixel, l_idx, 0u, rays_log2 > 1u ? rays_log2 : 0u) : (state >> 20) & 0xFFFu;
         float4 rows[7];
         float3 d_l, s_l;
         if (s.model == kGameEye) {
@@ -1139,8 +1181,10 @@ float SunVisibility(uint2 pixel, float3 surface, float cam_dist, GameSurface s, 
               if (ps_cn > 0.0 && !(vis_n && rn.lamp == mine.lamp && rn.seed == mine.seed)) {
                 float4 rows[7];
                 LampToRows(mine.lamp, rows);
+                g_pixel = qn_pixel;
                 if (!LampVisible(rows, surf_qn, length(surf_qn - eye), s_qn, pre, mine.seed, unshadowed_fallback))
                   ps_cn = 0.0;
+                g_pixel = pixel;
               }
             }
             const float denom_c = mine.M * mine_target + m_sum * ps_cn;

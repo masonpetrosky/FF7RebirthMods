@@ -34,6 +34,7 @@ constexpr D3D12_RAYTRACING_GEOMETRY_FLAGS kMaskedCharacter =
 // records the batched compute dispatches on this thread's private command list without stalling other worker threads).
 void Manager::Impl::StageDrawsPrep(ListWork* work) {
   work->stage_masks.clear();
+  work->stage_uvs.clear();
   if (stage_ == nullptr || work->draws.empty()) return;
   if (++stage_stamp_ == 0) ++stage_stamp_;
   const uint32_t stamp = stage_stamp_;
@@ -72,21 +73,43 @@ void Manager::Impl::StageDrawsPrep(ListWork* work) {
       continue;
     }
     if (d.geometry.index_count / 3 == 0 || (!d.skinned && d.instance_count == 0)) continue;
+    if (d.skinned && d.body) bodies_[d.section] = draw_frames_;
     // Plan a masked section's mask copy before dropping repeated character draws so no first-frame mask is missed.
-    if (d.masked && d.geometry.uvs != 0 && d.geometry.uv_stride != 0 && d.mask.ptr != 0) {
+    if (d.masked) {
+      const uint32_t slots = d.strands.there() ? draws::kStrandsSlots : 1;
+      Range pool;
       auto m = draw_masks_.find(d.section);
-      if (m == draw_masks_.end() && draw_masks_.size() < kMaxDrawMasks) {
-        Range pool;
-        if (mask_alloc_.Allocate(256, &pool)) m = draw_masks_.emplace(d.section, DrawMask{pool.offset / 256, 0}).first;
+      if (m == draw_masks_.end()) {
+        if (draw_masks_.size() < kMaxDrawMasks && mask_alloc_.Allocate(256 * slots, &pool))
+          m = draw_masks_.emplace(d.section, DrawMask{pool.offset / 256, slots, 0, draw_frames_}).first;
+      } else if (m->second.slots < slots && copies < kDrawMaskCopiesPerList &&
+                 mask_alloc_.Allocate(256 * slots, &pool)) {  // the first of its draws that names its strands
+        mask_alloc_.Free({m->second.slot * 256, 256 * m->second.slots}, frame_);
+        m->second.slot = pool.offset / 256;
+        m->second.slots = slots;
+        m->second.copied = 0;  // copied right here
+        m->second.judged = 0;
       }
       if (m == draw_masks_.end()) {
         ++stats_.draw_masks_no_room;
-      } else if ((m->second.copied == 0 || frame_ - m->second.copied >= kDrawMaskRefresh) &&
-                 copies < kDrawMaskCopiesPerList) {
-        m->second.copied = frame_;
-        ++copies;
-        work->stage_masks.push_back({d.heap, d.mask, m->second.slot});
-        ++stats_.draw_masks_copied;
+      } else {
+        DrawMask& mask = m->second;
+        mask.last = draw_frames_;
+        if (d.cut != DrawRecord::Cut::kUnsaid) mask.clothes = d.cut == DrawRecord::Cut::kOther;
+        // (Copied from a draw that names all of its textures.)
+        if ((mask.copied == 0 || frame_ - mask.copied >= kDrawMaskRefresh) && mask.slots <= slots &&
+            copies < kDrawMaskCopiesPerList) {
+          mask.copied = frame_;
+          copies += mask.slots;
+          work->stage_masks.push_back({d.heap, d.mask, mask.slot});
+          if (mask.slots != 1) {
+            mask.strands_at = d.strands.at;
+            work->stage_masks.push_back({d.heap, d.strands.where, mask.slot + 1});
+            work->stage_masks.push_back({d.heap, d.strands.atlas, mask.slot + 2});
+          }
+          stats_.draw_masks_copied += mask.slots;
+        }
+        if (d.uv_fetch.buffer.ptr != 0 && mask.copied != 0) StagePropUvs(work, d, stamp);
       }
     }
     // Skip duplicate character draws already staged earlier in this list, in an already-submitted list of this view,
@@ -144,9 +167,29 @@ void Manager::Impl::StageDrawsPrep(ListWork* work) {
   work->draws.resize(out);
 }
 
+// Plans the copy of a cut-out prop's UVs, once its mask is there: when its section has none in its soup, or is due to
+// be built again (the game's buffer range may hold another mesh by then), and none were copied just before.
+void Manager::Impl::StagePropUvs(ListWork* work, const DrawRecord& d, uint32_t stamp) {
+  const uint32_t triangles = d.geometry.index_count / 3;
+  const auto s = sections_.find(d.section);
+  const bool have = s != sections_.end() && s->second.built != 0 && s->second.uv_triangles == triangles;
+  if (have && s->second.uses < s->second.rebuild_after) return;
+  if (StagedUvsOf(d.section, triangles, kDrawBlockPresents / 2) != nullptr) return;
+  const uint32_t bytes = draws::UvSlotBytes(triangles);
+  uint32_t offset = 0;
+  if ((uv_bytes_this_frame_ != 0 && uv_bytes_this_frame_ + bytes > kUvBytesPerPresent) ||
+      !AllocateStage(bytes, &offset))
+    return;  // tried again at its next draw
+  uv_bytes_this_frame_ += bytes;
+  staged_uvs_[d.section] = {offset, stamp, triangles, frame_};
+  work->stage_uvs.push_back({d.heap, d.uv_fetch, d.geometry, offset, stamp});
+  ++stats_.prop_uvs_staged;
+  stats_.stage_bytes += bytes;
+}
+
 void Manager::Impl::StageDrawsRecord(ID3D12GraphicsCommandList* list, ListWork* work, ID3D12Resource* stage_res,
                                      ID3D12Resource* masks_res, ID3D12DescriptorHeap* bound) {
-  if (stage_res == nullptr || (work->draws.empty() && work->stage_masks.empty())) return;
+  if (stage_res == nullptr || (work->draws.empty() && work->stage_masks.empty() && work->stage_uvs.empty())) return;
   const D3D12_GPU_VIRTUAL_ADDRESS stage_va = stage_res->GetGPUVirtualAddress();
   const auto bind = [&](ID3D12DescriptorHeap* heap) {
     if (heap == nullptr || heap == bound) return;
@@ -176,6 +219,14 @@ void Manager::Impl::StageDrawsRecord(ID3D12GraphicsCommandList* list, ListWork* 
       in.scene = d.scene;
       draws::RecordStageSceneBatched(list, &batch, in, stage);
     }
+  }
+  if (!work->stage_uvs.empty()) {
+    if (!used_stage) Use(list, stage_res, &work->stage, ListWork::State::kUav);
+    for (const ListWork::StageUvs& u : work->stage_uvs) {
+      bind(u.heap);
+      draws::RecordStageUvsBatched(list, &batch, u.fetch, u.geometry, {stage_va, u.offset, 0, u.stamp});
+    }
+    work->stage_uvs.clear();
   }
   if (!work->stage_masks.empty() && masks_res != nullptr) {
     Use(list, masks_res, &work->masks, ListWork::State::kUav);
@@ -244,6 +295,7 @@ void Manager::Impl::KeepOwnDraws(ID3D12GraphicsCommandList* list, ListWork* work
     }
   }
   work->stage_masks.clear();
+  work->stage_uvs.clear();
   work->draws.insert(work->draws.end(), std::make_move_iterator(rest.begin()), std::make_move_iterator(rest.end()));
   rest.clear();
 }
@@ -447,13 +499,38 @@ bool Manager::Impl::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work,
       ++stats_.draws_repeated;
       continue;
     }
-    // A masked section's mask: its pool slot, once a list's close copied it there (StageDraws); until then opaque.
-    uint32_t mask_record = 0;
-    if (d.masked && d.geometry.uvs != 0 && d.geometry.uv_stride != 0) {
+    // A masked section's mask: its pool slot, once a list's close copied it there (StageDraws); until then opaque. A
+    // prop's also once its UVs are in its soup, or staged for a build now; and whether or not this draw of it names the
+    // mask (its descriptors may not have been found): a section's draws share one BLAS, which is cut out or solid.
+    CutOutSection cut;
+    const StagedUvs* uvs = nullptr;
+    if (d.masked || !d.skinned) {
       const auto m = draw_masks_.find(d.section);
-      if (m != draw_masks_.end() && m->second.copied != 0)
-        mask_record =
-            0xC0000000u | (draws::kMaskGrid - 1) << 21 | (draws::kMaskGrid - 1) << 12 | (m->second.slot & 0xFFFu);
+      bool there = m != draw_masks_.end() && m->second.copied != 0;
+      if (there && !(d.masked && d.geometry.uvs != 0)) {
+        uvs = StagedUvsOf(d.section, triangles, kDrawBlockPresents);
+        const auto s = sections_.find(d.section);
+        there = uvs != nullptr || (s != sections_.end() && s->second.built != 0 && s->second.uv_triangles == triangles);
+      }
+      if (there) {
+        const DrawMask& mask = m->second;
+        cut.mask_record =
+            0xC0000000u | (draws::kMaskGrid - 1) << 21 | (draws::kMaskGrid - 1) << 12 | (mask.slot & 0xFFFu);
+        if (d.skinned) {
+          cut.strands_at = mask.strands_at;
+          cut.flags =
+              (mask.clothes ? kClothesSection : 0) | (mask.strands_at != draws::kNoStrands ? kStrandsSection : 0);
+          // (Judged once the list that copied the mask has surely run.)
+          cut.mask_slot = mask.slot;
+          if (mask.clothes && mask.judged != mask.copied && frame_ - mask.copied >= kDrawBlockPresents)
+            cut.judge = mask.copied;
+          if (mask.clothes && mask.judged != 0 && mask.of == triangles) {
+            if (mask.whole == triangles) cut.mask_record = 0;
+            else cut.split = uint64_t{mask.whole} * kSplitShare >= triangles;
+          }
+        }
+      }
+      stats_.draws_mask_lent += there && !d.masked;
     }
     if (d.skinned && d.primitive != 0 && d.casts) {
       uint32_t& index = draw_character_items_[d.primitive];  // its character's item + 1 (0: none yet in this batch)
@@ -475,8 +552,8 @@ bool Manager::Impl::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work,
         m.d = &d;
         m.item = index - 1;
         m.triangles = triangles;
-        m.mask_record = mask_record;
-        m.opaque = mask_record == 0;
+        m.cut = cut;
+        m.opaque = cut.mask_record == 0;
         m.taken = character(d);
         occ.taken.Insert(m.taken);
         members.push_back(m);
@@ -490,7 +567,9 @@ bool Manager::Impl::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work,
     Item it;
     it.d = &d;
     it.triangles = triangles;
-    it.mask_record = mask_record;
+    it.cut = cut;
+    it.cut.split = false;  // (a section alone has one geometry and one mesh record)
+    if (uvs != nullptr) it.uvs = *uvs;
     it.serial = serial_of(d);
     list_instances += instances;
     if (d.skinned && d.primitive != 0) {
@@ -522,6 +601,9 @@ bool Manager::Impl::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work,
     const uint32_t occurrence = occ.counts[identity ^ 0x6A09E667F3BCC909ull]++;
     it.key = (identity ^ (0x9E3779B97F4A7C15ull * (uint64_t{occurrence} + 1))) * 0xBF58476D1CE4E5B9ull;
     it.c = &characters_[it.key];
+    for (size_t k = at; k < end; ++k) it.body |= TakeBody(members[k].d->section);
+    it.c->body = it.body;
+    for (size_t k = at; k < end && it.body; ++k) bodies_[members[k].d->section] = draw_frames_;
     for (size_t k = at; k < end; ++k) {  // its sections, by its key and their mesh section: its own every frame
       Member& m = members[k];
       m.key = (it.key ^ (m.d->section * 0x9E3779B97F4A7C15ull)) * 0xBF58476D1CE4E5B9ull;
@@ -538,11 +620,12 @@ bool Manager::Impl::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work,
     bool masked = false, soups = true;
     for (; at < members.size() && members[at].item == members[it.member_first].item; ++at) {
       const Member& m = members[at];
-      for (const uint64_t v : {m.key, uint64_t{m.triangles} << 1 | (m.opaque ? 0u : 1u)})
+      for (const uint64_t v : {m.key, uint64_t{m.triangles} << 2 | (m.cut.split ? 2u : 0u) | (m.opaque ? 0u : 1u)})
         signature = (signature ^ v) * 0x100000001B3ull;
       triangles += m.triangles;
       masked |= !m.opaque;
-      soups = soups && m.s->soup.bytes >= m.triangles;  // a section dropped and taken again has none: built again
+      // A section dropped and taken again has none, one found to have strands too little: built again.
+      soups = soups && m.s->soup.bytes >= m.cut.SoupSlots(m.triangles);
     }
     it.member_count = static_cast<uint32_t>(at) - it.member_first;
     it.triangles = triangles;
@@ -591,13 +674,13 @@ bool Manager::Impl::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work,
       bool room = true;
       for (uint32_t k = it.member_first; k < it.member_first + it.member_count && room; ++k) {
         Section& s = *members[k].s;
-        if (s.soup.bytes >= members[k].triangles) continue;
+        const uint32_t slots = members[k].cut.SoupSlots(members[k].triangles);
+        if (s.soup.bytes >= slots) continue;
         if (s.soup.bytes != 0) soup_alloc_.Free(s.soup, frame_);
         s.soup = Range{};
-        room = soup_alloc_.Allocate(members[k].triangles, &s.soup);
+        room = RoomForSection(slots, &s.soup);
       }
       if (!room) {
-        ++stats_.draws_no_room;
         UndoCharacterBuild(c, false);
         it.skip = true;
         continue;
@@ -605,14 +688,19 @@ bool Manager::Impl::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work,
     }
     it.geometry_first = static_cast<uint32_t>(geometries.size());
     for (uint32_t k = it.member_first; k < it.member_first + it.member_count; ++k) {
-      D3D12_RAYTRACING_GEOMETRY_DESC desc = {};
-      const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs = accel::BlasInput(
-          {soup_va + uint64_t{members[k].s->soup.offset} * 36, members[k].triangles}, &desc, character_flags,
-          members[k].opaque ? D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE : kMaskedCharacter);
-      if (k == it.member_first) it.inputs = inputs;
-      geometries.push_back(desc);
+      const Member& m = members[k];
+      for (uint32_t part = 0; part < m.cut.Geometries(); ++part) {  // a split one's triangles without a hole first
+        const bool solid = m.opaque || (m.cut.split && part == 0);
+        D3D12_RAYTRACING_GEOMETRY_DESC desc = {};
+        const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs =
+            accel::BlasInput({soup_va + (uint64_t{m.s->soup.offset} + uint64_t{part} * m.triangles) * 36, m.triangles},
+                             &desc, character_flags, solid ? D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE : kMaskedCharacter);
+        if (geometries.size() == it.geometry_first) it.inputs = inputs;
+        geometries.push_back(desc);
+      }
     }
-    it.inputs.NumDescs = it.member_count;
+    it.geometry_count = static_cast<uint32_t>(geometries.size()) - it.geometry_first;
+    it.inputs.NumDescs = it.geometry_count;
     it.inputs.pGeometryDescs = geometries.data() + it.geometry_first;  // again once `geometries` stops growing
     // The sizes depend on its geometries alone: asked when its signature changes, kept for its refits.
     if (c.prebuild_signature != signature) {
@@ -621,25 +709,29 @@ bool Manager::Impl::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work,
       c.prebuild_signature = signature;
     }
     const D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO& info = c.prebuild;
-    if (it.work == Work::kBuild) {  // as a section's (above)
-      if (c.built != 0 && c.blas.bytes != 0) {
-        if (c.prior.bytes != 0) blas_alloc_.Free(c.prior, frame_);
-        c.prior = c.blas;
-        c.prior_signature = c.signature;
-        c.blas = Range{};
-      } else if (c.blas.bytes != 0 && c.blas.bytes < info.ResultDataMaxSizeInBytes) {
-        blas_alloc_.Free(c.blas, frame_);
-        c.blas = Range{};
-      }
-      if (c.blas.bytes == 0) {
-        if (info.ResultDataMaxSizeInBytes > blas_bytes_ ||
-            !blas_alloc_.Allocate(static_cast<uint32_t>(info.ResultDataMaxSizeInBytes), &c.blas)) {
-          ++stats_.draws_no_room;
-          UndoCharacterBuild(c, false);
-          it.skip = true;
-          continue;
+    if (it.work == Work::kBuild) {  // as a section's (below)
+      const bool stands = c.built != 0 && c.blas.bytes != 0;
+      Range room;
+      if (!stands && c.blas.bytes >= info.ResultDataMaxSizeInBytes) {
+      } else if (RoomForBlas(info.ResultDataMaxSizeInBytes, &room)) {
+        if (stands) {
+          if (c.prior.bytes != 0) blas_alloc_.Free(c.prior, frame_);
+          c.prior = c.blas;
+          c.prior_signature = c.signature;
+        } else if (c.blas.bytes != 0) {
+          blas_alloc_.Free(c.blas, frame_);
         }
+        c.blas = room;
         it.fresh = true;
+      } else if (changed) {
+        if (c.blas.bytes != 0) blas_alloc_.Free(c.blas, frame_);
+        c.blas = Range{};
+        UndoCharacterBuild(c, false);
+        it.skip = true;
+        continue;
+      } else {
+        c.uses = 0;
+        it.work = Work::kRefit;
       }
     }
     const uint64_t scratch = it.work == Work::kBuild ? info.ScratchDataSizeInBytes : info.UpdateScratchDataSizeInBytes;
@@ -668,10 +760,10 @@ bool Manager::Impl::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work,
     // Its mesh records: one a geometry from its instance's ID on (alpha.hlsli: a masked geometry's UVs and mask;
     // stage 4: each section's albedo record beside it). Without room it stays without records: its masked geometries
     // then keep every candidate, and its sections have no albedo.
-    if (c.records.bytes < 8 * it.member_count) {
+    if (c.records.bytes < 8 * it.geometry_count) {
       if (c.records.bytes != 0) records_alloc_.Free(c.records, frame_);
       c.records = Range{};
-      if (!records_alloc_.Allocate(8 * it.member_count, &c.records)) {
+      if (!records_alloc_.Allocate(8 * it.geometry_count, &c.records)) {
         stats_.draw_masks_no_room += masked;
         ++stats_.draw_records_no_room;
       }
@@ -691,24 +783,36 @@ bool Manager::Impl::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work,
       const uint32_t before = occ.counts[d.section]++;
       key = (d.section ^ (0x9E3779B97F4A7C15ull * (uint64_t{before} + 1))) * 0xBF58476D1CE4E5B9ull;
     }
+    it.body = d.skinned && TakeBody(d.section);
     Section& s = sections_[key];
     s.last = draw_frames_;
     (d.shadow ? s.last_shadow : s.last_base) = draw_frames_;
     s.game_casts = d.casts;
     s.game_masked = d.masked;
     s.may_mask = d.may_mask;
+    s.material = d.material;
     s.caster = d.casts || EveryFrame(d.skinned);
     if (!d.casts) s.last_check = check_serial_;
     // Its mesh record (alpha.hlsli: a masked section's UVs and mask; stage 4: every section's albedo record beside
     // it), one for as long as the section is kept. Without room its instance names none: drawn opaque, no albedo.
     if (s.record.bytes == 0 && !records_alloc_.Allocate(8, &s.record)) {
-      stats_.draw_masks_no_room += it.mask_record != 0;
+      stats_.draw_masks_no_room += it.cut.mask_record != 0;
       ++stats_.draw_records_no_room;
-      it.mask_record = 0;
+      it.cut = {};
     }
-    const bool opaque = it.mask_record == 0;
-    const bool changed = s.built == 0 || s.triangles != triangles || s.skinned != d.skinned || s.opaque != opaque;
-    const bool due = s.uses >= s.rebuild_after;
+    const bool opaque = it.cut.mask_record == 0;
+    const uint32_t soup_slots = it.cut.SoupSlots(triangles);
+    const bool other = s.triangles != triangles || s.skinned != d.skinned || s.opaque != opaque ||
+                       (s.built != 0 && s.soup.bytes < soup_slots);  // found to have strands since
+    // One build a batch, whatever its other draws say of it: two into one BLAS in one list, with nothing between them,
+    // hang the GPU (tests/prop_masks_test.cpp, 2026-12-25).
+    const bool built_here = s.build_slot == slot && s.build_use == slots_[slot].use;
+    if (built_here && other) {
+      ++stats_.sections_at_odds;
+      continue;
+    }
+    const bool changed = s.built == 0 || other;
+    const bool due = !built_here && s.uses >= s.rebuild_after;
     // A BLAS that a list not yet submitted builds: that list may run on the GPU after this one (lists of two frames
     // close interleaved), so this one keeps to the BLAS before that build (Section::prior) when it is of this draw's
     // shape, and leaves the section out otherwise (one frame without it).
@@ -718,8 +822,8 @@ bool Manager::Impl::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work,
       blas_alloc_.Free(s.prior, frame_);
       s.prior = Range{};
     }
-    if (pending &&
-        (s.prior.bytes == 0 || s.prior_triangles != triangles || s.prior_opaque != opaque || s.skinned != d.skinned)) {
+    if (pending && (s.prior.bytes == 0 || s.prior_triangles != triangles || s.prior_opaque != opaque ||
+                    s.skinned != d.skinned || s.soup.bytes < soup_slots)) {
       ++stats_.sections_pending;
       continue;
     }
@@ -737,11 +841,11 @@ bool Manager::Impl::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work,
                                            : Work::kKeep;
     // Its BLAS's inputs: a character's allows updates; a masked one is not opaque (its candidates test the mask).
     if (it.work != Work::kKeep) {
-      if (it.work == Work::kBuild && s.soup.bytes < triangles) {
+      if (it.work == Work::kBuild && s.soup.bytes < soup_slots) {
         if (s.soup.bytes != 0) soup_alloc_.Free(s.soup, frame_);
         s.soup = Range{};
-        if (!soup_alloc_.Allocate(triangles, &s.soup)) {
-          ++stats_.draws_no_room;
+        s.uv_triangles = 0;
+        if (!RoomForSection(soup_slots, &s.soup)) {
           s.built = 0;
           continue;
         }
@@ -770,28 +874,37 @@ bool Manager::Impl::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work,
       const D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO& info = s.prebuild;
       // Built again: into a range of its own, the BLAS before kept as the prior for the lists that close before this
       // one is submitted (instances written before also keep a BLAS of their own opacity, as their IDs say). Built
-      // first (or after a failed build): into its range when that is big enough (no list takes it meanwhile).
+      // first (or after a failed build): into its range when that is big enough (no list takes it meanwhile). Without
+      // room one that is only due keeps the BLAS it has until its turn comes again. (Until 2026-12-25 it was given up
+      // for the room first, and what was drawn stood without it for a while in every period.)
       if (it.work == Work::kBuild) {
-        if (s.built != 0 && s.blas.bytes != 0) {
-          if (s.prior.bytes != 0) blas_alloc_.Free(s.prior, frame_);
-          s.prior = s.blas;
-          s.prior_opaque = s.opaque;
-          s.prior_triangles = s.triangles;
-          s.blas = Range{};
-        } else if (s.blas.bytes != 0 && s.blas.bytes < info.ResultDataMaxSizeInBytes) {
-          blas_alloc_.Free(s.blas, frame_);
-          s.blas = Range{};
-        }
-        if (s.blas.bytes == 0) {
-          if (info.ResultDataMaxSizeInBytes > blas_bytes_ ||
-              !blas_alloc_.Allocate(static_cast<uint32_t>(info.ResultDataMaxSizeInBytes), &s.blas)) {
-            ++stats_.draws_no_room;
-            UndoBuild(s, false);
-            continue;
+        const bool stands = s.built != 0 && s.blas.bytes != 0;
+        Range room;
+        if (!stands && s.blas.bytes >= info.ResultDataMaxSizeInBytes) {
+        } else if (RoomForBlas(info.ResultDataMaxSizeInBytes, &room)) {
+          if (stands) {
+            if (s.prior.bytes != 0) blas_alloc_.Free(s.prior, frame_);
+            s.prior = s.blas;
+            s.prior_opaque = s.opaque;
+            s.prior_triangles = s.triangles;
+          } else if (s.blas.bytes != 0) {
+            blas_alloc_.Free(s.blas, frame_);
           }
+          s.blas = room;
           it.fresh = true;
+        } else if (changed) {
+          if (s.blas.bytes != 0) blas_alloc_.Free(s.blas, frame_);
+          s.blas = Range{};
+          UndoBuild(s, false);
+          continue;
+        } else {
+          s.uses = 0;
+          it.work = d.skinned ? Work::kRefit : Work::kKeep;
         }
       }
+    }
+    if (it.work != Work::kKeep) {
+      const D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO& info = s.prebuild;
       const uint64_t scratch =
           it.work == Work::kBuild ? info.ScratchDataSizeInBytes : info.UpdateScratchDataSizeInBytes;
       if (scratch > scratch_bytes_) {
@@ -814,6 +927,7 @@ bool Manager::Impl::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work,
         s.triangles = triangles;
         s.skinned = d.skinned;
         s.opaque = opaque;
+        if (!opaque) s.uv_triangles = triangles;  // staged for this build, in its own stream, or there already
       }
     } else if ((it.prior ? s.prior : s.blas).bytes == 0) {
       continue;  // never built
@@ -822,7 +936,7 @@ bool Manager::Impl::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work,
     it.s = &s;
     it.key = key;
     it.skip = false;
-    if (it.work != Work::kBuild) ++s.uses;  // a frame it was taken in (refit or placed), toward its next build
+    if (it.work != Work::kBuild) ++s.uses;  // a draw it was taken for (refit or placed), toward its next build
   }
   // 3. The items taken, in order, their instances in this list's block; the characters' BLAS inputs pointed at their
   // geometries, which stay put from here on.
@@ -834,7 +948,7 @@ bool Manager::Impl::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work,
     if (it.skip) continue;
     it.instance_first = list_instances;
     list_instances += it.c != nullptr ? 1 : it.d->skinned ? 1 : it.d->instance_count;
-    if (it.c != nullptr && it.c->records.bytes >= 8 * it.member_count) record_entries += it.member_count;
+    if (it.c != nullptr && it.c->records.bytes >= 8 * it.geometry_count) record_entries += it.geometry_count;
     if (taken != k) items[taken] = std::move(it);
     ++taken;
   }
@@ -860,6 +974,7 @@ bool Manager::Impl::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work,
   // The counters of the sections whose geometry runs here, then the instances' guard list (build 3 (7)); and the
   // instances' items, which the CPU writes for the GPU (build 3 (5c)), then the characters' mesh records (5d).
   uint32_t geometry_items = 0, skinned_items = 0;  // skinned: the skinning pipeline's, by its skin stream
+  bool reads_masks = false;
   for (const Item& it : items) {
     if (it.work == Work::kKeep) continue;
     const uint32_t n = it.c != nullptr ? it.member_count : 1;
@@ -867,6 +982,8 @@ bool Manager::Impl::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work,
       const Member* m = geometry_of(it, j);
       ++geometry_items;
       skinned_items += (m != nullptr ? m->d : it.d)->geometry.skin_stride != 0;
+      const CutOutSection& cut = m != nullptr ? m->cut : it.cut;
+      reads_masks |= cut.judge != 0 || cut.split;
     }
   }
   const uint32_t counter_bytes = draws::kCounterBytes * geometry_items + draws::kGuardBytes;
@@ -914,6 +1031,7 @@ bool Manager::Impl::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work,
   const D3D12_GPU_VIRTUAL_ADDRESS work_va = work_->GetGPUVirtualAddress(), stage_va = stage_->GetGPUVirtualAddress();
   slots_[slot].bone_sections.clear();
   slots_[slot].geometry_keys.clear();
+  slots_[slot].judged.clear();
   slots_[slot].draw_path = path;
   draws::RecordClearCounters(list, work_va, counters.offset, counter_bytes / 4);
   compute::UavBarrier(list);
@@ -925,6 +1043,10 @@ bool Manager::Impl::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work,
     out.soup_uv = soup_uv_va;
     out.soup_triangles = soup_triangles_;
     out.counters = work_va;
+    if (reads_masks) {
+      Use(list, masks_, &work->masks, ListWork::State::kUav);
+      out.masks = masks_->GetGPUVirtualAddress();
+    }
     draws::BeginGeometryBatch(list, out, stage_va);
     for (const bool skinned : {true, false}) {
       if ((skinned ? skinned_items : geometry_items - skinned_items) == 0) continue;
@@ -938,10 +1060,18 @@ bool Manager::Impl::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work,
           const DrawRecord& d = m != nullptr ? *m->d : *it.d;
           const uint32_t index = counter++;
           if ((d.geometry.skin_stride != 0) != skinned) continue;
-          out.soup_uv = (m != nullptr ? m->mask_record : it.mask_record) != 0 ? soup_uv_va : 0;
+          const CutOutSection& cut = m != nullptr ? m->cut : it.cut;
+          out.soup_uv = cut.mask_record != 0 || cut.judge != 0 ? soup_uv_va : 0;
+          out.mask_slot = cut.mask_slot;
+          out.judge = cut.judge != 0;
+          out.split = cut.split;
+          out.strands_at = cut.strands_at;
           out.soup_first = (m != nullptr ? m->s : it.s)->soup.offset;
           out.counters_offset = counters.offset + draws::kCounterBytes * index;
-          const draws::Stage staged = {stage_va, d.stage, d.stage_rows, d.stage_stamp};
+          // A character's bones; a prop needs its slot for its UVs alone, when they were copied for this build.
+          const bool prop_uvs = m == nullptr && it.uvs.stamp != 0;
+          const draws::Stage staged = prop_uvs ? draws::Stage{stage_va, it.uvs.offset, 0, it.uvs.stamp, true}
+                                               : draws::Stage{stage_va, d.stage, d.stage_rows, d.stage_stamp};
           draws::RecordBatchGeometry(list, d.geometry, out, staged, it.work == Work::kBuild);
         }
       }
@@ -954,6 +1084,7 @@ bool Manager::Impl::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work,
         const DrawRecord& d = m != nullptr ? *m->d : *it.d;
         slots_[slot].bone_sections.push_back(d.skinned ? d.section : 0);
         slots_[slot].geometry_keys.push_back(m != nullptr ? m->key : it.key);
+        slots_[slot].judged.push_back((m != nullptr ? m->cut : it.cut).judge);
       }
     }
   }
@@ -985,6 +1116,18 @@ bool Manager::Impl::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work,
     if (groups->empty() || groups->back().serial != it.serial) groups->push_back({it.serial, it.instance_first, 0});
     groups->back().count += instances;
   }
+  // The cut-out props whose mesh the batch has solid too: where those draws are (InstanceItem::solid).
+  draw_solids_.Clear();
+  for (const Item& it : items)
+    if (it.c == nullptr && it.d->over != 0) draw_solids_.Insert(it.d->over);
+  draw_next_solid_.assign(draw_solids_.size() != 0 ? items.size() : 0, 0);
+  for (size_t k = draw_next_solid_.size(); k-- > 0;) {  // from the last on, so each names one after it
+    const Item& it = items[k];
+    if (it.c != nullptr || it.d->over != 0 || !draw_solids_.Contains(it.d->section)) continue;
+    uint32_t& first = draw_solids_[it.d->section];
+    draw_next_solid_[k] = first;
+    first = static_cast<uint32_t>(k + 1);
+  }
   // The items of the one instance pass (build 3 (5c)): each placed from its staging slot; a character's from its first
   // section's (all of them hold its Primitive buffer's placement). A character's mesh records follow the items.
   uint8_t* const upload_bytes_at = batch_upload_bytes_ + upload;
@@ -1000,44 +1143,56 @@ bool Manager::Impl::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work,
     e.count = it.c != nullptr ? 1 : d.skinned ? 1 : d.instance_count;
     const Range& blas_range =
         it.c != nullptr ? (it.prior ? it.c->prior : it.c->blas) : (it.prior ? it.s->prior : it.s->blas);
-    const uint64_t blas = blas_va + blas_range.offset;
+    // (None where another draw of its section in this batch gave it up: an instance of nothing.)
+    const uint64_t blas = blas_range.bytes != 0 ? blas_va + blas_range.offset : 0;
     e.blas_low = static_cast<uint32_t>(blas);
     e.blas_high = static_cast<uint32_t>(blas >> 32);
     // No mesh record (no room for one): alpha.hlsli's kAlphaNoRecord, and the instance's place in the ring.
     uint32_t id = 0x800000u | ((block + it.instance_first) & 0x7FFFFFu);
     uint32_t record_flag = 0;
     if (it.c != nullptr) {
-      if (it.c->records.bytes >= 8 * it.member_count) {  // its records, a geometry each, from its ID on
+      if (it.c->records.bytes >= 8 * it.geometry_count) {  // its records, a geometry each, from its ID on
         any_record = true;
         id = it.c->records.offset / 8;
         e.record_table = record_at;
-        e.record_count = it.member_count;
+        e.record_count = it.geometry_count;
         for (uint32_t j = 0; j < it.member_count; ++j) {
           const Member& m = members[it.member_first + j];
-          const uint32_t entry[3] = {m.s->soup.offset, m.mask_record, SectionAlbedoRecord(*m.s)};
-          memcpy(upload_bytes_at + record_at, entry, sizeof(entry));
-          record_at += draws::kCharacterRecordBytes;
-          stats_.draws_masked += m.mask_record != 0;
+          const uint32_t entry[3] = {m.s->soup.offset | m.cut.flags, m.cut.mask_record, SectionAlbedoRecord(*m.s)};
+          for (uint32_t part = 0; part < m.cut.Geometries(); ++part) {
+            memcpy(upload_bytes_at + record_at, entry, sizeof(entry));
+            record_at += draws::kCharacterRecordBytes;
+          }
+          stats_.draws_masked += m.cut.mask_record != 0;
+          stats_.draws_split += m.cut.split;
+          stats_.draws_whole += m.cut.mask_record == 0 && (m.cut.flags & kClothesSection) != 0;
+          stats_.draws_with_strands += m.cut.strands_at != draws::kNoStrands;
         }
       }
     } else if (it.s->record.bytes != 0) {  // its ID names its mesh record, which its first instance writes
       any_record = true;
       id = it.s->record.offset / 8;
       record_flag = draws::kItemRecord;
-      e.soup_first = it.s->soup.offset;
-      e.mask_record = it.mask_record;
+      e.soup_first = it.s->soup.offset | it.cut.flags;
+      e.mask_record = it.cut.mask_record;
       e.albedo_record = SectionAlbedoRecord(*it.s);
       e.triangles = it.s->triangles;
-      stats_.draws_masked += it.mask_record != 0;
+      stats_.draws_masked += it.cut.mask_record != 0;
+      stats_.draws_with_strands += it.cut.strands_at != draws::kNoStrands;
     }
     // Characters and props are not static: the probes' rays (kStatic) pass them by.
     uint32_t mask = draws::kAllInstances & ~draws::kStatic;
     if (!CastsNow(d.casts, d.skinned)) mask &= ~(draws::kCasters | draws::kBodies);
-    if (!d.skinned) mask &= ~draws::kBodies;
+    if (!it.body) mask &= ~draws::kBodies;
     e.id_mask = (id & 0xFFFFFFu) | (mask << 24);
     e.stage_offset = d.stage;
     e.stage_stamp = d.stage_stamp;
     e.flags = (d.skinned ? draws::kItemCharacter : 0) | record_flag;
+    if (it.c == nullptr && !draw_next_solid_.empty()) {
+      const bool layer = d.over != 0;
+      e.solid = layer ? draw_solids_[d.over] : draw_next_solid_[k];
+      if (layer && e.solid != 0) e.flags |= draws::kItemLayer, ++stats_.draws_layers;
+    }
     table[k] = e;
     // What each of its instances in the draw ring is (build 3 (7): a guard's note or a failed check names it).
     const RingInfo info = {it.key,
@@ -1065,7 +1220,7 @@ bool Manager::Impl::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work,
     }
   }
   if (any_record) {
-    Use(list, records_, &work->mesh_records, ListWork::State::kUav);
+    Use(list, records_, &work->records_state, ListWork::State::kUav);
     Use(list, albedo_records_, &work->albedo_records, ListWork::State::kUav);
   }
   draws::RecordInstances(list, batch_upload_->GetGPUVirtualAddress() + upload, static_cast<uint32_t>(items.size()),
@@ -1092,17 +1247,50 @@ bool Manager::Impl::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work,
   return true;
 }
 
+bool Manager::Impl::RoomForBlas(uint64_t bytes, Range* room) {
+  if (bytes <= blas_bytes_ && blas_alloc_.Allocate(static_cast<uint32_t>(bytes), room)) return true;
+  ++stats_.draws_no_room;
+  NoRoom("BLAS memory", bytes, blas_bytes_);
+  return false;
+}
+
+bool Manager::Impl::RoomForSection(uint32_t slots, Range* room) {
+  if (soup_alloc_.Allocate(slots, room)) return true;
+  ++stats_.draws_no_room;
+  NoRoom("soup", uint64_t{slots} * 36, uint64_t{soup_triangles_} * 36);
+  return false;
+}
+
 void Manager::Impl::UndoCharacterBuild(Character& c, bool fresh) {
   if (fresh && c.blas.bytes != 0) {
     blas_alloc_.FreeNow(c.blas);
     c.blas = Range{};
   }
   if (c.prior.bytes != 0) {
-    blas_alloc_.Free(c.prior, frame_);
+    c.blas = c.prior;
     c.prior = Range{};
+    c.signature = c.prior_signature;
+    c.prebuild_signature = 0;  // asked again for the shape it has
+  } else {
+    c.built = 0;
   }
-  c.built = 0;
   c.build_slot = kNoWord;
+}
+
+// The masks longest undrawn given back, once more are held than kKeptDrawMasks.
+void Manager::Impl::DropMasks() {
+  if (draw_masks_.size() <= kKeptDrawMasks) return;
+  std::vector<std::pair<uint64_t, uint64_t>> old;  // the draw frame last drawn in, the section
+  for (const auto& [section, m] : draw_masks_)
+    if (draw_frames_ - m.last > kMaskUnseenFrames) old.push_back({m.last, section});
+  std::sort(old.begin(), old.end());
+  old.resize(std::min(old.size(), draw_masks_.size() - kKeptDrawMasks));
+  for (const auto& [last, section] : old) {
+    const auto m = draw_masks_.find(section);
+    mask_alloc_.Free({m->second.slot * 256, 256 * m->second.slots}, frame_);
+    draw_masks_.erase(m);
+    ++stats_.draw_masks_dropped;
+  }
 }
 
 void Manager::Impl::UndoBuild(Section& s, bool fresh) {
@@ -1111,10 +1299,15 @@ void Manager::Impl::UndoBuild(Section& s, bool fresh) {
     s.blas = Range{};
   }
   if (s.prior.bytes != 0) {
-    blas_alloc_.Free(s.prior, frame_);
+    s.blas = s.prior;
     s.prior = Range{};
+    s.opaque = s.prior_opaque;
+    s.triangles = s.prior_triangles;
+  } else {
+    s.built = 0;
   }
-  s.built = 0;
+  // Its geometry pass goes with it: the soup has UVs only where the BLAS that stands had them.
+  if (s.built == 0 || s.opaque || s.uv_triangles != s.triangles) s.uv_triangles = 0;
   s.build_slot = kNoWord;
 }
 
@@ -1122,6 +1315,11 @@ void Manager::Impl::UndoBuild(Section& s, bool fresh) {
 // game does not cast with that was last taken for a check alone (not wanted every frame: Section::caster), in the last
 // kNonCasterUnseenChecks checks: their triangles, BLAS and record freed (after the quarantine).
 void Manager::Impl::DropSections() {
+  DropMasks();
+  for (auto it = staged_uvs_.begin(); it != staged_uvs_.end();)
+    it = frame_ - it->second.frame > kDrawBlockPresents ? staged_uvs_.erase(it) : std::next(it);
+  for (auto it = bodies_.begin(); it != bodies_.end();)
+    it = draw_frames_ - it->second > kBodyUnseenFrames ? bodies_.erase(it) : std::next(it);
   for (auto it = sections_.begin(); it != sections_.end();) {
     Section& s = it->second;
     const bool seen = s.caster ? draw_frames_ - s.last <= kSectionUnseenFrames

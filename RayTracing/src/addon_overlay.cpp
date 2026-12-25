@@ -257,7 +257,11 @@ void DrawSettings(effect_runtime*) {
                                                             : "Shadows (local only)";
   option(kShadows, shadows, "Trace the sun and local lights that already cast shadows.",
          "Quality samples the area of each light twice per pixel for steadier soft edges.");
-  option(kAo, "Ambient occlusion", "Shade creases and the places where objects meet.",
+  const bool own_ao = p.Checked(kGi) && p.Checked(kReflections);  // (addon_state.hpp, AmbientTraced)
+  ImGui::BeginDisabled(own_ao);
+  option(kAo, "Ambient occlusion",
+         own_ao ? "Global illumination and reflections together do this already. Kept for when one of them is off."
+                : "Shade creases and the places where objects meet.",
          "Quality traces two rays per pixel. Performance traces one.");
   if (p.Checked(kAo) && ImGui::TreeNode("AO settings")) {
     adjust("Strength", L"AoStrength", g_ao_strength, 0.0f, 1.0f, "%.2f",
@@ -273,6 +277,7 @@ void DrawSettings(effect_runtime*) {
     }
     ImGui::TreePop();
   }
+  ImGui::EndDisabled();
   ImGui::EndDisabled();
   if (before != p && g_requested.compare_exchange_strong(before, p)) {
     SaveChanges(before, p,

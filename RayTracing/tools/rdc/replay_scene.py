@@ -7,6 +7,8 @@ for PREFIX-lights and rdc_attenuation.py on shadowed draws for PREFIX-attenuatio
 For the direct light tests use rdc_meshdispatch with RDC_SAVETEX=1 on the first lamp,
 a textured lamp (--textured) and the sun for PREFIX-lightdraws. Save the light texture
 with tools/rdc_texdump.py and RDC_EXR=1 under PREFIX-lightdraws/source_textures.
+A set that moves (a flying cabin) hides its environment from the light: --environment takes another frame's in its
+place, which stands far from it. PREFIX-stream then needs the depth alone (depth_EID.bin and .json, the composite's).
 Keep its .bin, .txt and .exr together. One representative draw for each unique
 source_texture in lights.json suffices. Use rdc_target_before on the
 first lamp, sun and last shadowed lamp for PREFIX-lampunits. Run direct_light
@@ -23,6 +25,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 PASSES = (
+    "environment",
+    "compact",
     "albedo",
     "ao",
     "sun_shadow",
@@ -72,7 +76,6 @@ class Scene:
         self.attenuation = folder("attenuation")
         self.units = folder("lampunits")
         self.light_draws = folder("lightdraws")
-        base = json_data(stream / "streaming.json")["base"]
         ambient_pass = json_data(ambient / "ambient.json")
         self.comp = ambient / f"eid_{ambient_pass['composite']}"
         self.sample = ambient / f"eid_{ambient_pass['sample']}"
@@ -90,10 +93,17 @@ class Scene:
         shadowed = [a for a in lit if a.get("attenuation") and a["attenuation"] != [1, 1]]
         self.suns = [a["eid"] for a in shadowed if a["indices"] == 3]
         self.lamps = [a["eid"] for a in shadowed if a["indices"] > 4]
+        if args.environment:
+            other = args.environment.resolve()
+            survey = other.with_name(f"{other.name}-stream") / "survey"
+            view = self.comp / "cb_Compute_View.bin"
+        else:
+            survey = stream / "survey"
+            view = stream / f"eid_{json_data(stream / 'streaming.json')['base']}" / "cb_Mesh_View.bin"
         self.base = [
-            stream / "survey",
+            survey,
             stream,
-            stream / f"eid_{base}" / "cb_Mesh_View.bin",
+            view,
             args.draws.resolve() if args.draws else folder("draws"),
             self.texture("GBufferATexture"),
             self.texture("GBufferBTexture"),
@@ -203,10 +213,18 @@ class Scene:
             params += self.chain
         if test == "player":
             params += ["--player-lighting", "--day-lamps", self.lights]
+            if args.environment:
+                params.append("--moving-set")
             if args.player_noise:
                 params.append("--player-noise")
             if args.player_profile:
                 params.append("--player-profile")
+            if args.player_images:
+                params += ["--images", args.log / "player"]
+            if args.pt_test_bits:
+                params += ["--pt-test-bits", str(args.pt_test_bits)]
+            if args.player_stale:
+                params += ["--player-stale", str(args.player_stale), "--images", args.log / "player"]
             if args.bounce_test is not None:
                 params += ["--bounce-test", str(args.bounce_test)]
             if args.sky:
@@ -263,6 +281,8 @@ class Scene:
         params = [ROOT / "build" / f"{exe}_test.exe", *self.base]
         if test == "keep":
             params = [*params[:5], *self.chain]
+        elif test in {"environment", "compact"}:
+            params = params[:5]
         elif test == "albedo":
             params.append(self.texture("GBufferCTexture"))
             if args.albedo_image:
@@ -273,7 +293,7 @@ class Scene:
             params += self.lamp_arguments(test)
         else:
             params += self.sun_arguments(test)
-        if test in {"ao", "gi", "sun_shadow", "albedo"}:
+        if test in {"ao", "gi", "sun_shadow", "albedo", "environment", "compact"}:
             for extra in args.more:
                 params.extend(["--more", extra.resolve()])
         if test in {"local_shadow", "direct_light", "sun_shadow"} and args.offset_scale is not None:
@@ -291,6 +311,7 @@ def main():
     parser.add_argument("--more", type=Path, action="append", default=[])
     parser.add_argument("--shadow-draws", type=Path)
     parser.add_argument("--draws", type=Path, help="override the base pass, for example with export_meshlet_draws")
+    parser.add_argument("--environment", type=Path, help="the prefix of the frame that lends its environment")
     parser.add_argument("--compare-only", action="store_true")
     parser.add_argument("--detail-sun", action="store_true", help="save the directional shadow hit records")
     parser.add_argument("--albedo-image", action="store_true", help="write primary-hit colour pairs and tile IDs")
@@ -305,11 +326,15 @@ def main():
     player = parser.add_mutually_exclusive_group()
     player.add_argument("--player-noise", action="store_true", help="measure pixel and block variance before RR")
     player.add_argument("--player-profile", action="store_true", help="time the player kernels on the GPU")
+    player.add_argument("--player-stale", type=int, help="light the view with our scene that many mips behind")
+    player.add_argument("--player-images", action="store_true", help="keep the light for tools/ambient_look.py")
     parser.add_argument("--bounce-test", type=int, help="probes_test cache diagnostic bit mask on player replays")
+    parser.add_argument("--pt-test-bits", type=int, default=0, help="path_indirect.hlsl's test bits on player replays")
     args = parser.parse_args()
     if args.player_profile and (args.gbv or os.environ.get("FF7RT_REQUIRE_GBV") == "1"):
         parser.error("run timing separately from GPU validation")
-    if (args.player_profile or args.player_noise or args.bounce_test is not None) and "player" not in args.tests:
+    wanted = args.player_profile or args.player_noise or args.player_images or args.bounce_test is not None
+    if wanted and "player" not in args.tests:
         parser.error("player diagnostics require the player test")
     if args.bounce_test is not None and not 0 <= args.bounce_test <= 127:
         parser.error("--bounce-test must be in 0..127")

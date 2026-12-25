@@ -43,7 +43,12 @@ bool ContainerDigest(const void* code, size_t size, uint64_t digest[2]);
 bool ContainsName(const void* code, size_t size, std::string_view name);
 // The search itself, nothing remembered (ContainsName's on a container not seen with this name; tests compare).
 bool SearchName(const void* code, size_t size, std::string_view name);
-// ContainsName's questions in this process: asked, answered from memory, searched and the time in the searches.
+// True when the container's shader declares the function `name`: "dx.op.discard" when it can throw its pixel away.
+// LLVM's bitcode writes a function's name in 6-bit characters (letters, digits, '.' and '_'), at any bit too.
+// Remembered and kept as ContainsName's answers are.
+bool ContainsFunction(const void* code, size_t size, std::string_view name);
+bool SearchFunction(const void* code, size_t size, std::string_view name);
+// Both questions in this process: asked, answered from memory, searched and the time in the searches.
 struct NameStats {
   uint64_t asked = 0, remembered = 0, searches = 0, search_ns = 0;
 };
@@ -102,6 +107,10 @@ class Dxc {
   }
   // A compute (or mesh) shader's thread group size, x, y and z. False when the container has none.
   bool ThreadGroupSize(const void* code, size_t size, uint32_t group[3]) const;
+  // A number that `read` finds in the container's disassembled text (Disassemble); false when it finds none.
+  // Remembered as the reflection's answers are, by `question`: another one when what `read` looks for changes.
+  bool FindInText(const void* code, size_t size, const char* question,
+                  bool (*read)(const std::string& text, uint32_t* answer), uint32_t* answer) const;
 
   // What the questions above cost and saved in this process: those asked, those answered from memory, the containers
   // dxcompiler parsed and the time in those parses.

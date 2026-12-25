@@ -7,6 +7,9 @@
 //          cell shifted each frame), kCalibrationRays rays (a thread each); where at least 80% of them see the sky, per
 //          channel the bake's light there (SampleGI's B, before our light writes it) less ours from the hits, over the
 //          share of the hemisphere that sees the sky (SkyShare's mean): one vote per channel into its histogram of log2.
+//          The bake's light as the game shows it, that is: what it has stored has one colour for all sides, which under
+//          a blue sky is the sand's, and the game's composite sets it right from pictures that are bound there alone. So
+//          the votes wait for that dispatch (bake_grid.hlsl, Vote), where its shader is as we know it.
 //   Level (LEVEL=1), after Calibrate: once the histograms hold enough votes (gathered over runs: an enclosed view
 //          gives few), per channel their median, blended into the sky's colour in log2 by 1 - exp(-t / the time
 //          constant), t the seconds since the last update but at most kMostSeconds (the first update takes it whole),
@@ -67,6 +70,7 @@ cbuffer LevelConstants : register(b0) {
   float sun_region;  // (kSunRegionAt)
   float fill;        // (kFillAt)
   float fill_dim;    // (kFillDimAt)
+  uint arriving;     // the view has come here from far off a moment ago
 };
 
 static const float kMostSeconds = 1;  // an update's t at most: it moves the sky at most 9.5% of the way (10 s)
@@ -79,9 +83,15 @@ static const float kMostSeconds = 1;  // an update's t at most: it moves the sky
 // 0.076 in luminance. What we take for the sky indoors until an open view has shown it.
 static const float3 kSkyOfSun = float3(0.060, 0.070, 0.105);
 // A sun so many times brighter or darker than the one the sky is known by is another time of day: the sky is a clear one
-// for it until votes tell, and theirs at once (at kMostSeconds' pace a night's took half a minute to become a day's). A
-// view that draws no sun, as many a room's, says nothing of it.
+// for it until votes tell, and theirs at once (at kMostSeconds' pace a night's took half a minute to become a day's).
+//   A view that draws no sun says nothing of it by that. It does by its bake: where four fifths of what is in view have
+// under a kNoDay-th of the light in the open that we know, that day is not here, and its sky is forgotten. (Chapter 11
+// cuts from an airfield in the sun, 46,000 nits, to a night in the rain with 0.3. Until 2026-12-25 the hills there, out
+// of reach of the bake's grid, lay in the light of the day's sky, over 10 times the picture's white, and the day had the
+// night's when it was back. A room by day has a thousandth.) And when the view has just come from far off, votes as
+// different as another sun's are taken at once: a night's among lamps, or a day's whose sun is not drawn yet.
 static const float kOtherSun = 4;
+static const float kNoDay = 1.0 / 8192;
 
 // How far the view is open to the day, 0 to 1, by its bake's share of the light `in_open`. Without a sun there is no
 // telling: 0.
@@ -120,8 +130,18 @@ float3 MedianLevel(uint start, uint total) {
 
 [numthreads(1, 1, 1)] void Level() {
   SkyLevel.Store4(kSunTakenAt, asuint(float4(sun_taken, sun_region, fill, fill_dim)));
-  if (forget != 0) {
-    for (uint w = 0; w < 7 * kLevelBins; ++w) Histogram.Store(w * 4, 0);
+  // How bright the game has what is in view. A high percentile allows light arriving from nearby openings without
+  // letting one bright spot or emissive surface set the budget for a room.
+  uint local = 0;
+  if (room_bake) {
+    for (uint j = 0; j < kLevelBins; ++j) local += Histogram.Load((kLocalY + j) * 4);
+  }
+  const float observed = local >= min_votes ? PercentileLevel(kLocalY, local, 0.8) / kRoomScale : 0;
+  const float known = SkyLevel.Load(12) == 0 ? 0.0
+                                             : asfloat(SkyLevel.Load(36)) / 3.14159265 +
+                                                   Luminance(asfloat(SkyLevel.Load3(0)));  // the light in the open
+  if (forget != 0 || (!(sun_lux > 0) && observed > 0 && observed < kNoDay * known)) {
+    for (uint w = 0; w < 3 * kLevelBins; ++w) Histogram.Store(w * 4, 0);
     SkyLevel.Store4(0, 0);  // (as at the start: no light of ours before the first votes of a room or a sky)
     SkyLevel.Store(20, 0);
     SkyLevel.Store(36, 0);
@@ -145,10 +165,14 @@ float3 MedianLevel(uint start, uint total) {
   const uint updates = previous & ~kRoomLevel;
   if (total >= min_votes) {
     const float3 votes_sky = MedianLevel(0, total);
-    const float blend = updates == 0 ? 1.0 : 1.0 - exp(-min(elapsed, kMostSeconds) / max(time_constant, 1e-3));
+    const float voted = Luminance(votes_sky), before = Luminance(sky);
+    const bool other =
+        arriving != 0 && !(sun_lux > 0) && max(voted, before) > kOtherSun * min(voted, before);
+    const float blend =
+        updates == 0 || other ? 1.0 : 1.0 - exp(-min(elapsed, kMostSeconds) / max(time_constant, 1e-3));
     sky = exp2(lerp(log2(sky), log2(votes_sky), blend));
     SkyLevel.Store(12, min(updates + 1, kRoomLevel - 1));
-    if (sun_lux > 0) SkyLevel.Store(36, asuint(sun_lux));
+    if (sun_lux > 0 || other) SkyLevel.Store(36, asuint(sun_lux));
     elapsed = 0;
     for (uint d = 0; d < 3 * kLevelBins; ++d) Histogram.Store(d * 4, 0);
   }
@@ -156,16 +180,11 @@ float3 MedianLevel(uint start, uint total) {
     // Keep a separate measurement even after a real sky fit. A level can use a
     // 70,000 lux sun outdoors AND far underground where a shadow ray through
     // a gap in the streamed geometry would wrongly see that whole sun.
-    uint local = 0;
-    for (uint j = 0; j < kLevelBins; ++j) local += Histogram.Load((kLocalY + j) * 4);
     float bright = asfloat(SkyLevel.Load(20));
     const bool unseen = updates == 0 && total < min_votes;  // no open view yet
     float3 room = 0;
     if (local >= min_votes) {
       room = MedianLevel(kRoomOffset, local) / kRoomScale;
-      // A high percentile allows light arriving from nearby openings without
-      // letting one bright spot or emissive surface set the budget for a room.
-      const float observed = PercentileLevel(kLocalY, local, 0.8) / kRoomScale;
       const float blend = 1.0 - exp(-max(dt, 1.0/240.0) / (observed < bright ? 0.12 : 0.45));
       bright = bright > 0 ? exp2(lerp(log2(bright), log2(observed), blend)) : observed;
       for (uint k = 0; k < 4 * kLevelBins; ++k) Histogram.Store((kRoomOffset + k) * 4, 0);
@@ -401,7 +420,11 @@ groupshared float4 g_rays[kCalibrationRays];  // a ray's hit radiance (.rgb) or 
   }
   g_rays[thread] = ray_light;
   GroupMemoryBarrierWithGroupSync();
-  if (thread != 0 || !valid) return;
+  if (thread != 0) return;
+  const bool at_composite = (rays_and_frame & 0x4000u) != 0;
+  const uint record = VoteAt(group.xy);
+  if (at_composite) Histogram.Store(record + 12, kNoVote);
+  if (!valid) return;
   if ((rays_and_frame & 0x8000u) != 0 && b.a > 0.0 && b.a < 1.5 && pre_exposure > 0) {
     const float3 room = b.rgb / pre_exposure;
     if (all(room >= 0) && all(room < 60000) && any(room > 0)) {
@@ -425,10 +448,9 @@ groupshared float4 g_rays[kCalibrationRays];  // a ray's hit radiance (.rgb) or 
   hits /= kCalibrationRays;
   sky /= kCalibrationRays;
   if (missed * 5 < kCalibrationRays * 4 || !(sky > 0)) return;  // under 80% of the rays see the sky
-  const float3 level = (b.rgb / pre_exposure - hits) / sky;
-  if (!(level.x > 0 && level.y > 0 && level.z > 0)) return;
-  uint ignored;
-  [unroll] for (uint c = 0; c < 3; ++c) Histogram.InterlockedAdd((c * kLevelBins + BinOfLevel(level[c])) * 4, 1, ignored);
+  if (!at_composite) return CastVote(Histogram, b.rgb / pre_exposure, hits, sky);
+  Histogram.Store4(record, uint4(asuint(b.rgb / pre_exposure), pixel.x | pixel.y << 16));
+  Histogram.Store4(record + 16, uint4(asuint(hits), asuint(sky)));
 }
 
 #elif TRACE

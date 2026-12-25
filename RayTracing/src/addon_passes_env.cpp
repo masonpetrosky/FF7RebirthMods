@@ -277,14 +277,23 @@ void JudgeFit(ID3D12GraphicsCommandList* list, CommandListData& data, D3D12_GPU_
   data.fit_frame = data.view_frame;
 }
 
-// The view's brows, lashes and stubble marked for the passes that light it (scene_fit.hpp, RecordMarks), once per view
-// and frame in a list, at the first of them that has its G-buffer B. Leaves the compute state, as JudgeFit.
-void MarkBodies(ID3D12GraphicsCommandList* list, CommandListData& data, D3D12_GPU_DESCRIPTOR_HANDLE depth,
-                D3D12_GPU_DESCRIPTOR_HANDLE gbuffer_b, D3D12_GPU_VIRTUAL_ADDRESS view) {
+// The view's pixels marked for the passes that light it (scene_fit.hpp, RecordMarks): brows, lashes, stubble and fur,
+// and where our copy of a surface stands before the drawn one. Once per view and frame in a list, at the first of those
+// passes that has its G-buffers. Leaves the compute state, as JudgeFit.
+void MarkPixels(ID3D12GraphicsCommandList* list, CommandListData& data, D3D12_GPU_DESCRIPTOR_HANDLE depth,
+                D3D12_GPU_DESCRIPTOR_HANDLE gbuffer_a, D3D12_GPU_DESCRIPTOR_HANDLE gbuffer_b,
+                D3D12_GPU_VIRTUAL_ADDRESS view, const ff7rt::capture::Manager::SceneView& scene,
+                ff7rt::capture::Manager::TimingKind then) {
   if (!g_fit_ready.load(std::memory_order_relaxed) ||
       (data.marks_view_key == data.view_key && data.marks_frame == data.view_frame))
     return;
-  ff7rt::scene_fit::RecordMarks(list, {depth, gbuffer_b, view, data.view_size[0], data.view_size[1]});
+  ff7rt::scene_fit::MarkInputs in = {depth,      gbuffer_b,     view,          data.view_size[0], data.view_size[1],
+                                     scene.tlas, scene.records, scene.uv_soup, scene.masks};
+  memcpy(in.alpha_limits, scene.alpha_limits, sizeof(in.alpha_limits));
+  if (g_ray_lifts.load(std::memory_order_relaxed)) in.gbuffer_a = gbuffer_a;
+  g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kMarksPass);
+  ff7rt::scene_fit::RecordMarks(list, in);
+  g_manager.NextPassTiming(list, &data.work, then);
   data.marks_view_key = data.view_key;
   data.marks_frame = data.view_frame;
 }
@@ -414,8 +423,8 @@ bool AtWaterDrawImpl(command_list* cmd_list, CommandListData& data, void (*issue
   ff7rt::gi::LightInputs water_in = data.reflections_in;
   if (water_in.tlas == 0 || water_in.fit == 0 || water_in.width == 0 || water_in.height == 0) {
     std::lock_guard lock(g_water_mutex);
-    // (Cleared where a frame has none. Frame generation presents while the game records, so the count alone does not
-    // say whose they are.)
+    // (Cleared where a frame has none. With frame generation the present that counts a frame comes while the game
+    // records the next one, so the count alone does not say whose they are.)
     if (g_presents.load(std::memory_order_relaxed) - g_water_present <= lighting::kPresentsLately)
       water_in = g_water_last_in;
   }
@@ -520,7 +529,9 @@ bool OnDispatch(command_list* cmd_list, uint32_t x, uint32_t y, uint32_t z) {
   ReplayKept(cmd_list, *data);
   if (data->current.ao_reader && data->ao_pending) AtAoReader(cmd_list, *data, true);
   if (data->current.sample_gi) return AtSampleGi(cmd_list, *data, x, y, z);
-  if (data->current.composite && (data->reflections_pending || data->direct_pending || data->material_pending)) {
+  if (data->current.composite &&
+      (data->reflections_pending || data->direct_pending || data->material_pending || data->votes_pending)) {
+    if (data->votes_pending) AtCompositeVotes(cmd_list, *data);
     if (data->reflections_pending) AtComposite(cmd_list, *data);
     if (data->direct_pending || data->material_pending) AtCompositeDirect(cmd_list, *data);
     return false;  // the game's composite, our clone bound

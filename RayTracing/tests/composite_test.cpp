@@ -11,9 +11,10 @@
 //      of ours, which agree bit for bit.)
 //   2. Patched (both modes assembled, signed and, with the folder's dxil.dll, validated), with B as SampleGI left it
 //      (alpha 1): the output bit for bit the game's.
-//   The material's AO (stage 5 step 2: ours keeps it, the detail no ray of ours sees): what the patch takes for it
-//      (the debug mode kDebugMaterialAo) is G-buffer C's alpha on every texel but the eyes' (theirs is the AO
-//      texture's squared), within the debug output's rounding (2^-10).
+//   The material's AO (stage 5 step 2: ours keeps it, the detail no ray of ours sees, with the light that bounces about
+//      in it: the game's own factor where its screen-space AO is open, check 6): what the patch takes for it
+//      (the debug mode kDebugMaterialAo) is G-buffer C's alpha on every texel, and 1 on the eyes', where the game
+//      takes the AO texture's squared, within the debug output's rounding (2^-10).
 //   2b. The ambient light of the game's that B has no part in (AmbiguousLightB: one black texel in most frames, a
 //      picture in the Mythril Mine and in Chapter 12's cabin) stays under ours as it is under the game's: with B zero,
 //      marked or not, the output's alpha is the same. The checks after this one do without it.
@@ -21,6 +22,13 @@
 //      is 1, the output the game's within B's rounding to half floats (every channel within 2^-9 of the larger,
 //      relatively, or 2^-20 absolutely); elsewhere check 6's per-channel rule says it. The same of the clone with
 //      both paths, on the game's own reflections and on reflections of ours marked on part of the picture.
+//   3c. What the composite makes of the game's bake by our own reading of it (src/bake_grid.hlsl, ShownExact), by which
+//      the sky's votes go: the composite's probe light on all but 0.1% of the texels but the eyes', within 2%.
+//   3d. The artists' part of the light on what we light (src/fill_mark.h): B's alpha alone asking for a third of the
+//      game's bake, by its brightness as SampleGI stores it, the output is the one with a third of the composite's own
+//      probe light in B: within 5% on all but 0.1% of the texels, and within 2% on all but 1%. With the other two
+//      thirds in B it is the one with all of that light. (The bake in the colour it is stored in, for what it is
+//      worth.)
 //   4. B zero with our marker: no diffuse left, so the output's alpha (the diffuse's luminance added to what it held)
 //      bit for bit as before the dispatch, its colour nowhere above the game's, and below it where the game had
 //      diffuse.
@@ -32,8 +40,8 @@
 //      untouched; and the patched composite on that B: where the game's AO is below one half, the diffuse brighter
 //      than the game's on at least 90% of the texels (the AO gone from the ambient, session 35's check); per channel,
 //      wherever the diffuse is at least a quarter of the output, ours's diffuse against the game's (each output less
-//      the one with B zero) B times the material's AO against the game's product on all but 0.01% (the patch changes
-//      nothing else). Printed
+//      the one with B zero) B times the painted shade against the game's product on all but 0.01% (the patch changes
+//      nothing else), the painted shade being the game's own factor with its AO texture at 1. Printed
 //      for session 35: the output's luminance against the game's where the AO is at least 0.95 and below one half,
 //      and its parts, B against the game's sum before its AO (the composite's steering toward B, which the marker
 //      drops too; the debug mode kDebugSum) and the game's AO and multi-bounce factor.
@@ -47,11 +55,16 @@
 #include <string>
 #include <vector>
 
+#include "bake_grid.hpp"
 #include "common/dxc.hpp"
+#include "composite_bakes.hpp"
 #include "composite_patch.hpp"
 #include "dispatch_harness.hpp"
+#include "fill_mark.h"
 #include "gi.hpp"
 #include "gpu.hpp"
+#include "kBakeShownExact.h"
+#include "pfm.hpp"
 
 namespace {
 
@@ -102,6 +115,59 @@ bool Same(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b, const Di
   return a.size() == b.size() && d.differing <= d.texels / 100000;
 }
 
+// What the composite makes of the bake by our reading, from the tables it has bound (bake_grid.hlsl, ShownExact):
+// twelve floats a texel, the light over pi in nits (then 1 where it has pictures), what of the pictures falls on the
+// surface, and their mean. Empty, with why, when it could not be run.
+std::vector<float> ShownByUs(ff7rt::test::Gpu& gpu, const ff7r::Dxc& dxc, ff7rt::test::DispatchHarness& composite,
+                             uint32_t height, float pre_exposure, std::string* why) {
+  namespace grid = ff7rt::bake_grid;
+  grid::VoteInputs bound;
+  uint32_t param = 0, slot = 0;
+  if (!ff7rt::test::BoundAtComposite(dxc, composite, &bound, why) || !composite.SlotOf("srv", 14, 0, &param, &slot))
+    return {};
+  D3D12_DESCRIPTOR_RANGE1 ranges[5];
+  D3D12_ROOT_PARAMETER1 extra[5];
+  for (UINT i = 0; i < 5; ++i) {
+    ranges[i] = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
+                 1,
+                 i,
+                 0,
+                 D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE,
+                 0};
+    extra[i] = ff7rt::compute::RootTable(&ranges[i]);
+  }
+  ID3D12RootSignature* const root = grid::MakeRoot(gpu.device, grid::Reader::kComposite, extra, 5, why);
+  ID3D12PipelineState* const pipeline =
+      root == nullptr ? nullptr
+                      : ff7rt::compute::MakePipeline(gpu.device, root, kBakeShownExact, sizeof(kBakeShownExact),
+                                                     "the light the composite shows", why);
+  if (pipeline == nullptr) return {};
+  grid::Inputs& in = bound.bakes;
+  const D3D12_GPU_DESCRIPTOR_HANDLE textures[5] = {bound.depth, bound.gbuffer_a, bound.gbuffer_b, bound.gbuffer_d,
+                                                   composite.SlotHandle(param, slot)};
+  const uint32_t width = composite.width();
+  ID3D12Resource* const out = gpu.Uav(size_t{width} * height * 48);
+  in.grid = out->GetGPUVirtualAddress();
+  if (!composite.Run(composite.shader(), nullptr, why, [&](ID3D12GraphicsCommandList* list) {
+        list->SetComputeRootSignature(root);
+        grid::Bind(list, in);
+        struct {
+          uint32_t width, height;
+          float pre_exposure;
+        } const constants = {width, height, pre_exposure};
+        list->SetComputeRoot32BitConstants(grid::kParamConstants, 3, &constants, 0);
+        for (UINT i = 0; i < 5; ++i) list->SetComputeRootDescriptorTable(grid::kParams + i, textures[i]);
+        list->SetPipelineState(pipeline);
+        list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
+      }))
+    return {};
+  std::vector<float> light = gpu.ReadArray<float>(out, size_t{width} * height * 12);
+  out->Release();
+  pipeline->Release();
+  root->Release();
+  return light;
+}
+
 // B (RGBA16F) with `rgb` from an image (or zero) and alpha our marker, 2.
 std::vector<uint8_t> Marked(const std::vector<uint8_t>* rgb, size_t texels) {
   std::vector<uint8_t> b(texels * 8, 0);
@@ -120,7 +186,7 @@ int main(int argc, char** argv) {
   if (argc < 3) {
     std::printf(
         "usage: composite_test <dxc folder> <manifest> [--gbv] [--sample <manifest>] [--mesh <shader>] "
-        "[--specular-out <file>]\n");
+        "[--specular-out <file>] [--shown <light.pfm> <mirrored.pfm> <artists.pfm> <prefix>] [--lights <prefix>]\n");
     return 2;
   }
   const std::filesystem::path manifest = argv[2];
@@ -129,11 +195,17 @@ int main(int argc, char** argv) {
   auto mesh_shader = captures / "meshdispatch_f8775_11450" / "eid_11450" / "shader_Mesh.bin";
   bool gbv = false;
   std::string specular_out;  // stage 6 (docs/plan.md, "The path tracer's first piece"): the game's specular alone
+  std::string shown[4];      // our light in nits, what surfaces mirror of it, the artists' part of it (nits, and how
+                             // large a part of their bake's), and where the pictures go
+  std::string lights;        // where the pictures of the bake's light go
   for (int i = 3; i < argc; ++i) {
     if (std::string(argv[i]) == "--gbv") gbv = true;
     if (std::string(argv[i]) == "--sample" && i + 1 < argc) sample_manifest = argv[++i];
     if (std::string(argv[i]) == "--mesh" && i + 1 < argc) mesh_shader = argv[++i];
     if (std::string(argv[i]) == "--specular-out" && i + 1 < argc) specular_out = argv[++i];
+    if (std::string(argv[i]) == "--shown" && i + 4 < argc)
+      for (std::string& path : shown) path = argv[++i];
+    if (std::string(argv[i]) == "--lights" && i + 1 < argc) lights = argv[++i];
   }
   ff7rt::test::Gpu gpu;
   if (!gpu.Init(gbv)) return 2;
@@ -213,6 +285,108 @@ int main(int argc, char** argv) {
                 f && errors == 0 ? "PASS" : "FAIL");
     return f && errors == 0 ? 0 : 1;
   }
+  // --shown: the frame under a light of ours (probes_test's --images) as the player's clone composes it, beside the
+  // game's own and the scene before either, in nits and before the subsurface pass; then the test ends.
+  if (!shown[0].empty()) {
+    const auto view = ff7rt::test::ReadFile(manifest.parent_path() / "cb_Compute_View.bin");
+    const auto surface = composite.TextureTexels(composite.TextureAt(0, 4));  // G-buffer B, blue first
+    const auto screen = composite.TextureTexels(composite.TextureAt(0, 9));   // the game's screen-space reflections
+    const uint32_t width = composite.width(), height = static_cast<uint32_t>(game.size() / 8 / width);
+    std::vector<float> light, mirrored, artists;
+    float pre_exposure = 0;
+    if (view.size() >= 2632) memcpy(&pre_exposure, view.data() + 2628, 4);
+    std::vector<uint8_t> clone;
+    std::string why;
+    if (!(pre_exposure > 0) || surface.size() != game.size() / 2 || screen.size() != game.size() ||
+        !ff7rt::test::ReadPfm(shown[0], width, height, &light) ||
+        !ff7rt::test::ReadPfm(shown[1], width, height, &mirrored) ||
+        !ff7rt::test::ReadPfm(shown[2], width, height, &artists) ||
+        !ff7rt::composite::Patch(dxc, composite.shader().data(), composite.shader().size(),
+                                 ff7rt::composite::Mode::kOurs, &clone, &why, true)) {
+      std::printf("--shown: the pictures are not of this frame, or no clone: %s\n", why.c_str());
+      return 1;
+    }
+    std::vector<uint8_t> b(game.size()), ssr(game.size());
+    const auto put = [](std::vector<uint8_t>* texels, size_t t, const float* rgb, float scale, float alpha) {
+      const uint16_t half[4] = {FloatToHalf(std::min(rgb[0] * scale, 60000.0f)),
+                                FloatToHalf(std::min(rgb[1] * scale, 60000.0f)),
+                                FloatToHalf(std::min(rgb[2] * scale, 60000.0f)), FloatToHalf(alpha)};
+      memcpy(texels->data() + t * 8, half, 8);
+    };
+    for (size_t t = 0; t < game.size() / 8; ++t) {
+      put(&b, t, &light[t * 3], pre_exposure, 2.0f);
+      const uint16_t mark = ff7rt::fill_mark::MarkOf(artists[t * 3] * pre_exposure, artists[t * 3 + 1]);
+      memcpy(b.data() + t * 8 + 6, &mark, 2);
+      // The artists' share of what is mirrored, as reflections.hlsl's ReflectRrOut has it (less its rule for a screen's
+      // part out of all proportion): whole on hair, skin and what has no rays of its own (glossy.hlsli, OwnReflection
+      // at the Performance tier), else as rough as the surface is.
+      const uint32_t model = surface[t * 4 + 3] & 15u;
+      const float rough = surface[t * 4] / 255.0f, metal = surface[t * 4 + 2] / 255.0f;
+      const bool own = model != 2 && model != 3 && model != 5 && model != 7 && (metal >= 0.10f || rough < 0.20f);
+      const float x = std::clamp((rough - 0.10f) / 0.52f, 0.0f, 1.0f);
+      const float fill = ff7rt::bake_grid::kFill * (own ? x * x * (3 - 2 * x) : 1.0f);
+      const float open = 1 - std::clamp(Channel(screen, t, 3), 0.0f, 1.0f);
+      float rgb[3];
+      for (int c = 0; c < 3; ++c)
+        rgb[c] = mirrored[t * 3 + c] * pre_exposure * (1 - fill) +
+                 std::max(Channel(screen, t, c), 0.0f) * (1 - open * open) * fill;
+      put(&ssr, t, rgb, 1.0f, 2.0f + fill * open * open);
+    }
+    if (!composite.SetTexture(composite.TextureAt(0, 14), b, &error) ||
+        !composite.SetTexture(composite.TextureAt(0, 9), ssr, &error)) {
+      std::printf("--shown: %s\n", error.c_str());
+      return 1;
+    }
+    const auto ours = run(clone, "the player's clone on our light");
+    const auto write = [&](const std::vector<uint8_t>& image, const char* name) {
+      std::vector<float> rgb(image.size() / 8 * 3);
+      for (size_t t = 0; t < image.size() / 8; ++t)
+        for (int c = 0; c < 3; ++c) rgb[t * 3 + c] = Channel(image, t, c) / pre_exposure;
+      ff7rt::test::WritePfm(shown[3] + name, width, height, rgb);
+    };
+    write(composite.before(), "_before.pfm");
+    write(game, "_game.pfm");
+    write(ours, "_ours.pfm");
+    return finish();
+  }
+  // --lights: the bake's light in nits over pi as SampleGI gives it (_bake.pfm, -1 where it gives none), and by the
+  // reflection's direction (_mirrored.pfm); as the composite shows it, by its own probe terms steered toward it
+  // (_steered.pfm); and what our reading has of the pictures (_along.pfm, _mean.pfm). Then the test ends.
+  if (!lights.empty()) {
+    const auto view = ff7rt::test::ReadFile(manifest.parent_path() / "cb_Compute_View.bin");
+    const uint32_t width = composite.width(), height = static_cast<uint32_t>(game.size() / 8 / width);
+    float pre_exposure = 0;
+    if (view.size() >= 2632) memcpy(&pre_exposure, view.data() + 2628, 4);
+    std::vector<uint8_t> clone;
+    std::string why;
+    if (!(pre_exposure > 0) || !ff7rt::composite::Patch(dxc, composite.shader().data(), composite.shader().size(),
+                                                        ff7rt::composite::Mode::kDebugProbeLight, &clone, &why)) {
+      std::printf("--lights: no clone: %s\n", why.c_str());
+      return 1;
+    }
+    const auto bake = composite.TextureTexels(composite.TextureAt(0, 14));
+    const auto steered = run(clone, "the composite's own light from the bake");
+    const auto write = [&](const std::vector<uint8_t>& image, const char* name) {
+      std::vector<float> rgb(game.size() / 8 * 3);
+      for (size_t t = 0; t < game.size() / 8; ++t)
+        for (int c = 0; c < 3; ++c)
+          rgb[t * 3 + c] = Channel(bake, t, 3) > 0 ? Channel(image, t, c) / pre_exposure : -1.0f;
+      ff7rt::test::WritePfm(lights + name, width, height, rgb);
+    };
+    write(bake, "_bake.pfm");
+    write(composite.TextureTexels(composite.TextureAt(0, 13)), "_mirrored.pfm");
+    write(steered, "_steered.pfm");
+    const std::vector<float> read = ShownByUs(gpu, dxc, composite, height, pre_exposure, &why);
+    check(!read.empty(), "our reading of what the composite shows: " + why);
+    for (int part = 0; part < 3 && !read.empty(); ++part) {
+      std::vector<float> rgb(read.size() / 4);
+      for (size_t t = 0; t < rgb.size() / 3; ++t)
+        for (int c = 0; c < 3; ++c) rgb[t * 3 + c] = read[t * 12 + part * 4 + c];
+      constexpr const char* kNames[] = {"_read.pfm", "_along.pfm", "_mean.pfm"};
+      ff7rt::test::WritePfm(lights + kNames[part], width, height, rgb);
+    }
+    return finish();
+  }
   const Difference run_to_run = Compare(game, run(composite.shader(), "the game's composite, again"));
   std::printf("the game's composite twice offline: %zu texels unlike\n", run_to_run.differing);
   check(run_to_run.differing == 0, "two runs of the game's composite differ");
@@ -246,14 +420,15 @@ int main(int argc, char** argv) {
   // 2. Patched, both modes; B as SampleGI left it.
   const std::vector<uint8_t>& code = composite.shader();
   check(ff7rt::composite::IsComposite(code.data(), code.size()), "the composite is not recognized by its names");
-  std::vector<uint8_t> ours, debug;
+  std::vector<uint8_t> ours, debug, sum_code;
   std::string why;
   const auto started = std::chrono::steady_clock::now();
   const bool ours_made =
       ff7rt::composite::Patch(dxc, code.data(), code.size(), ff7rt::composite::Mode::kOurs, &ours, &why);
   const double patch_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
   if (!ours_made ||
-      !ff7rt::composite::Patch(dxc, code.data(), code.size(), ff7rt::composite::Mode::kDebugDiffuse, &debug, &why)) {
+      !ff7rt::composite::Patch(dxc, code.data(), code.size(), ff7rt::composite::Mode::kDebugDiffuse, &debug, &why) ||
+      !ff7rt::composite::Patch(dxc, code.data(), code.size(), ff7rt::composite::Mode::kDebugSum, &sum_code, &why)) {
     std::printf("the patch: %s\n", why.c_str());
     return 1;
   }
@@ -265,8 +440,8 @@ int main(int argc, char** argv) {
               untouched.differing, untouched.max_absolute);
   check(Same(unmarked, game, untouched), "ours with B unmarked is not the game's composite");
 
-  // The material's own AO, which ours keeps: G-buffer C's alpha (t5), but an eye's (shading model 9, G-buffer B t4)
-  // the AO texture's squared; what the patch takes for it (the debug mode kDebugMaterialAo: it times PreExposure).
+  // The material's own AO, which ours keeps: G-buffer C's alpha (t5), and an eye's (shading model 9, G-buffer B t4)
+  // 1; what the patch takes for it (the debug mode kDebugMaterialAo: it times PreExposure).
   const std::vector<uint8_t> composite_view = ff7rt::test::ReadFile(manifest.parent_path() / "cb_Compute_View.bin");
   float pre_exposure = 0;
   if (composite_view.size() >= 2632) memcpy(&pre_exposure, composite_view.data() + 2628, 4);
@@ -274,7 +449,9 @@ int main(int argc, char** argv) {
   const std::vector<uint8_t> gbuffer_c = composite.TextureTexels(composite.TextureAt(0, 5));
   const size_t game_texels = game.size() / 8;
   const auto is_eye = [&](size_t t) { return t * 4 + 3 < gbuffer_b.size() && (gbuffer_b[t * 4 + 3] & 15) == 9; };
-  const auto material_ao = [&](size_t t) { return t * 4 + 3 < gbuffer_c.size() ? gbuffer_c[t * 4 + 3] / 255.0 : 0.0; };
+  const auto material_ao = [&](size_t t) {
+    return is_eye(t) ? 1.0 : t * 4 + 3 < gbuffer_c.size() ? gbuffer_c[t * 4 + 3] / 255.0 : 0.0;
+  };
   {
     std::vector<uint8_t> located_code;
     if (!ff7rt::composite::Patch(dxc, code.data(), code.size(), ff7rt::composite::Mode::kDebugMaterialAo, &located_code,
@@ -283,19 +460,20 @@ int main(int argc, char** argv) {
       return 1;
     }
     const std::vector<uint8_t> located = run(located_code, "the material AO's debug mode");
-    size_t compared = 0, unlike = 0, below_one = 0, below_09 = 0;
+    size_t compared = 0, eyes = 0, unlike = 0, below_one = 0, below_09 = 0;
     for (size_t t = 0; t < game_texels; ++t) {
-      if (is_eye(t)) continue;
+      eyes += is_eye(t);
       ++compared;
       const double m = material_ao(t);
       below_one += m < 1;
       below_09 += m < 0.9;
-      unlike += std::fabs(Channel(located, t, 1) / pre_exposure - m) > 1.0 / 1024;
+      // (Half floats have steps of 2^-24 where a noon's exposure makes them small.)
+      unlike += std::fabs(Channel(located, t, 1) / pre_exposure - m) > 1.0 / 1024 + std::exp2(-24.0) / pre_exposure;
     }
     std::printf(
-        "the material's AO the patch keeps: on %zu texels (not eyes) G-buffer C's alpha but on %zu; below 1 "
-        "on %zu, below 0.9 on %zu\n",
-        compared, unlike, below_one, below_09);
+        "the material's AO the patch keeps: on %zu texels G-buffer C's alpha, on the %zu of eyes among them 1, but on "
+        "%zu; below 1 on %zu, below 0.9 on %zu\n",
+        compared, eyes, unlike, below_one, below_09);
     check(pre_exposure > 0 && compared > game_texels / 2 && unlike == 0,
           "the material's AO the patch keeps is not G-buffer C's alpha");
   }
@@ -392,7 +570,7 @@ int main(int argc, char** argv) {
       const auto same = run(shader, "ours, B the game's product");
       size_t compared = 0, beyond = 0;
       for (size_t t = 0; t < game_texels; ++t) {
-        if (is_eye(t) || (!all_open && material_ao(t) < 1)) continue;
+        if (!all_open && material_ao(t) < 1) continue;
         ++compared;
         bool off = false;
         for (int c = 0; c < 4; ++c) {
@@ -452,7 +630,7 @@ int main(int argc, char** argv) {
       return 1;
     }
     std::vector<uint8_t> probe_light = run(light_code, "the probe light's debug mode");
-    const Difference unmarked = Compare(run(probes_code, "the probes' patch, B the game's"), game);
+    const Difference with_games_b = Compare(run(probes_code, "the probes' patch, B the game's"), game);
     if (!composite.SetTexture(b_id, Marked(&probe_light, probe_light.size() / 8), &error)) {
       std::printf("B: %s\n", error.c_str());
       return 1;
@@ -471,9 +649,93 @@ int main(int argc, char** argv) {
     std::printf(
         "the probes' patch (kProbes, %zu bytes): with B as SampleGI left it %zu texels unlike the game's; with "
         "B the game's own probe light D_B (on %zu texels), marked: %zu of %zu texels beyond B's rounding\n",
-        probes_code.size(), unmarked.differing, lit_texels, beyond, game_texels);
-    check(unmarked.differing == 0 && lit_texels > game_texels / 2 && beyond == 0,
+        probes_code.size(), with_games_b.differing, lit_texels, beyond, game_texels);
+    check(with_games_b.differing == 0 && lit_texels > game_texels / 2 && beyond == 0,
           "the probes' patch with the game's own D_B is not the game's composite");
+
+    // 3c. The same light by our own reading of the game's bakes and pictures.
+    if (!composite.SetTexture(b_id, sample_gi, &error)) {
+      std::printf("B: %s\n", error.c_str());
+      return 1;
+    }
+    const std::vector<float> read =
+        ShownByUs(gpu, dxc, composite, static_cast<uint32_t>(game_texels / composite.width()), pre_exposure, &why);
+    check(read.size() == game_texels * 12, "our reading of the light the composite shows: " + why);
+    size_t compared = 0, unlike = 0;
+    for (size_t t = 0; t < game_texels && read.size() == game_texels * 12; ++t) {
+      if (is_eye(t) || read[t * 12 + 3] == 0 || Channel(sample_gi, t, 3) == 0) continue;
+      ++compared;
+      bool off = false;
+      for (int c = 0; c < 3; ++c) {
+        const double x = read[t * 12 + c] * pre_exposure, y = Channel(probe_light, t, c);
+        off = off || std::fabs(x - y) > std::max(0.02 * std::max(x, y), 1e-4);
+      }
+      unlike += off;
+    }
+    std::printf("the light the composite shows by our reading of the bakes: on %zu texels, unlike the game's on %zu\n",
+                compared, unlike);
+    check(compared > game_texels / 4 && unlike * 1000 <= compared, "our reading of the light the composite shows");
+
+    // 3d. A third of the bake asked for by the mark alone, and with two thirds of the light the composite makes of the
+    // bake in B, against a third of that light and all of it. And a third of the bake as it is stored in B.
+    constexpr float kPart = 1.0f / 3;
+    enum Given { kMarkAlone, kThird, kMarkOverB, kAll, kStored, kGiven };
+    std::vector<uint8_t> given[kGiven], outputs[kGiven];
+    for (auto& texels : given) texels.assign(game_texels * 8, 0);
+    for (size_t t = 0; t < game_texels; ++t) {
+      const bool baked = Channel(sample_gi, t, 3) != 0;
+      double y = 0;
+      for (int c = 0; c < 3; ++c) {
+        constexpr double kLuminance[] = {0.2126, 0.7152, 0.0722};
+        const float as_stored = baked ? Channel(sample_gi, t, c) : 0.0f,
+                    shown = baked ? Channel(probe_light, t, c) : 0.0f;
+        y += kLuminance[c] * as_stored;
+        const float of[kGiven] = {0, shown * kPart, shown * (1 - kPart), shown, as_stored * kPart};
+        for (int i = 0; i < kGiven; ++i) {
+          const uint16_t half = FloatToHalf(of[i]);
+          memcpy(given[i].data() + t * 8 + c * 2, &half, 2);
+        }
+      }
+      const uint16_t mark = ff7rt::fill_mark::MarkOf(static_cast<float>(y) * kPart, baked ? kPart : 0.0f);
+      const uint16_t none = ff7rt::fill_mark::kMarkOurs;
+      for (int i = 0; i < kGiven; ++i)
+        memcpy(given[i].data() + t * 8 + 6, i == kMarkAlone || i == kMarkOverB ? &mark : &none, 2);
+    }
+    for (int i = 0; i < kGiven; ++i) {
+      if (!composite.SetTexture(b_id, given[i], &error)) return 1;
+      outputs[i] = run(ours, "ours, a third of the bake");
+    }
+    struct Apart {
+      size_t near_by = 0, far_off = 0;  // by more than 2%, by more than 5%
+      double most = 0;
+    };
+    const auto apart = [&](const std::vector<uint8_t>& a, const std::vector<uint8_t>& b) {
+      Apart d;
+      for (size_t t = 0; t < game_texels; ++t) {
+        double off = 0;
+        for (int c = 0; c < 3; ++c) {
+          const double x = Channel(a, t, c), y = Channel(b, t, c);
+          if (std::fabs(x - y) > 1e-4) off = std::max(off, std::fabs(x - y) / std::max(x, y));
+        }
+        d.near_by += off > 0.02;
+        d.far_off += off > 0.05;
+        d.most = std::max(d.most, off);
+      }
+      return d;
+    };
+    const Apart alone = apart(outputs[kMarkAlone], outputs[kThird]), over = apart(outputs[kMarkOverB], outputs[kAll]),
+                plain = apart(outputs[kStored], outputs[kThird]);
+    std::printf(
+        "a third of the bake by the mark, against a third of the light it is shown as: more than 2%% off on %zu texels "
+        "of "
+        "%zu, more than 5%% on %zu, at most by %.3f; with the other two thirds in B %zu, %zu, %.3f; in the colour it "
+        "is "
+        "stored in %zu, %zu, %.3f\n",
+        alone.near_by, game_texels, alone.far_off, alone.most, over.near_by, over.far_off, over.most, plain.near_by,
+        plain.far_off, plain.most);
+    check(alone.near_by * 100 <= game_texels && alone.far_off * 1000 <= game_texels &&
+              over.near_by * 1000 <= game_texels && over.far_off * 10000 <= game_texels,
+          "the artists' part of the light is not what the game shows of it");
   }
 
   // 4. B zero, marked: the diffuse gone.
@@ -620,19 +882,23 @@ int main(int argc, char** argv) {
         occluded, brighter);
     check(occluded > 1000 && brighter * 10 > occluded * 9,
           "with the bake marked, the diffuse did not come out brighter where the game's AO darkened it");
-    // Change only the screen-space AO texture: the game's light follows it, ours keeps the material's AO alone. For
-    // eyes the game derives material AO from the same texture (above).
+    // Change only the screen-space AO texture: the game's light follows it, ours keeps the material's AO alone, on
+    // eyes too, whose material's the game takes from the same texture (above). What the game then takes of its light is
+    // the painted shade: the material's AO and what bounces about in it.
+    std::vector<uint8_t> painted_product, painted_sum;
     {
       const auto ao_id = composite.TextureAt(0, 10);
       if (ao.size() != texels || !composite.SetTexture(ao_id, std::vector<uint8_t>(ao.size(), 255), &error)) return 1;
       const auto ours_open = run(ours, "marked irradiance without screen-space AO");
       if (!composite.SetTexture(b_id, sample_gi, &error)) return 1;
       const auto game_open = run(composite.shader(), "native bake without screen-space AO");
+      painted_product = run(debug, "the game's product without screen-space AO");
+      painted_sum = run(sum_code, "the sum of its light without screen-space AO");
       if (!composite.SetTexture(ao_id, ao, &error) || !composite.SetTexture(b_id, b_marked, &error)) return 1;
       if (game_open.size() != game.size() || ours_open.size() != game.size()) return 1;
       size_t responds = 0, unexpected = 0, weak_material = 0, other = 0;
       for (size_t t = 0; t < texels; ++t) {
-        if (!is_ours(t) || is_eye(t)) continue;
+        if (!is_ours(t)) continue;
         const auto alpha = [t](const auto& data) { return Channel(data, t, 3); };
         responds += alpha(game_open) != alpha(game);
         unexpected += alpha(ours_open) != alpha(bake);
@@ -676,18 +942,21 @@ int main(int argc, char** argv) {
         percentile(shaded, 0.05), percentile(shaded, 0.5), percentile(shaded, 0.95));
     check(open.size() > 1000 && shaded.size() > 1000, "too few open or shaded texels with diffuse light for a check");
     // The patch changes nothing else: per channel, ours's diffuse against the game's (each output less the one with B
-    // zero, check 4: the reflections alone) is B times the material's AO against the game's product (check 3's debug
-    // mode), within the outputs' rounding to half floats, where the diffuse is at least a quarter of the output (eyes
-    // left out: theirs is the AO texture's).
-    size_t compared = 0, unexplained = 0;
-    double largest = 0;
+    // zero, check 4: the reflections alone) is B times the painted shade against the game's product (check 3's debug
+    // mode), within the outputs' rounding to half floats, where the diffuse is at least a quarter of the output.
+    size_t compared = 0, unexplained = 0, darker = 0;
+    double largest = 0, painted_mean = 0, material_mean = 0;
     for (size_t t = 0; t < texels; ++t)
       for (int c = 0; c < 3; ++c) {
-        if (is_eye(t) || !is_ours(t)) continue;
+        if (!is_ours(t)) continue;
         const double g = Channel(game, t, c), d = Channel(dark, t, c), o = Channel(bake, t, c);
-        const double p = Channel(product, t, c), b = Channel(b_marked, t, c) * material_ao(t);
-        if (p <= 0 || g - d < 0.25 * g) continue;
+        const double p = Channel(product, t, c), light = Channel(painted_sum, t, c);
+        if (p <= 0 || light <= 0 || g - d < 0.25 * g) continue;
+        const double painted = Channel(painted_product, t, c) / light, b = Channel(b_marked, t, c) * painted;
         ++compared;
+        painted_mean += painted;
+        material_mean += material_ao(t);
+        darker += painted < material_ao(t) - 1.0 / 256;
         const double predicted = d + b / p * (g - d);
         const double off = std::fabs(o - predicted) / std::max(std::fabs(o), std::fabs(predicted));
         largest = std::max(largest, off);
@@ -695,20 +964,17 @@ int main(int argc, char** argv) {
       }
     std::printf(
         "  ours's diffuse against the game's, channel by channel where it is at least a quarter of the output "
-        "(%zu): B times the material's AO against the game's product on all but %zu (largest relative "
-        "difference %.2g)\n",
-        compared, unexplained, largest);
+        "(%zu): B times the painted shade against the game's product on all but %zu (largest relative "
+        "difference %.2g); that shade is %.3f in the mean, the material's AO alone %.3f, above it on %zu\n",
+        compared, unexplained, largest, painted_mean / double(std::max<size_t>(compared, 1)),
+        material_mean / double(std::max<size_t>(compared, 1)), darker);
     check(compared > texels && unexplained <= compared / 10000,
           "with the bake marked, the picture changed by more than B against the game's diffuse");
+    check(painted_mean > material_mean && darker == 0, "the painted shade has no bounce");
     if (!composite.SetTexture(b_id, sample_gi, &error)) std::printf("B: %s\n", error.c_str());
     // What makes the change, from the game's own diffuse (B as SampleGI left it): the sum before the AO and
     // multi-bounce factor (the debug mode kDebugSum) against B, the steering's and AmbiguousLightB's part, and the
     // product (the debug mode kDebugDiffuse, check 3) against the sum, the AO's and multi-bounce factor's.
-    std::vector<uint8_t> sum_code;
-    if (!ff7rt::composite::Patch(dxc, code.data(), code.size(), ff7rt::composite::Mode::kDebugSum, &sum_code, &why)) {
-      std::printf("the sum's debug mode: %s\n", why.c_str());
-      return 1;
-    }
     const std::vector<uint8_t> sum = run(sum_code, "the sum's debug mode");
     std::vector<double> steer_open, steer_shaded, ao_open, ao_shaded;
     for (size_t t = 0; t < texels && t < ao.size(); ++t) {

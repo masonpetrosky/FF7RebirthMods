@@ -50,6 +50,9 @@ struct Inputs {
   bool has_sun = false;
   float sun_rows[28] = {};
   bool sun_scaled = false;  // the game's own scales of it, from the View (kFlagSunScaled)
+  // The sky's buffer (gi.hpp) with the level's shadow map in it (sun_map.hpp), in the COMMON state; null: none for this
+  // light.
+  ID3D12Resource* level_map = nullptr;
 
   // Frame parameters & biases.
   uint32_t width = 0, height = 0;

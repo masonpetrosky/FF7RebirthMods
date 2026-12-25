@@ -5,7 +5,9 @@
 #include <map>
 #include <string>
 
+#include "frame_clock.hpp"
 #include "lamps.hpp"
+#include "whereabouts.hpp"
 
 namespace {
 struct Ini {
@@ -73,12 +75,26 @@ int main() {
       }
     }
   }
+  // The game's frames among the presents: with so many shown for each, every fifth frame a present late, one counts for
+  // each. A loading screen's count again after a while, and the next frame's first at once.
+  for (const int shown : {1, 2, 3, 4, 6}) {
+    ff7rt::FrameClock clock;
+    int counted = 0;
+    for (int frame = 0; frame < 100; ++frame) {
+      const int late = shown == 1 ? 0 : frame % 5 == 0 ? 1 : frame % 5 == 1 ? -1 : 0;
+      for (int i = 0; i < shown + late; ++i) counted += clock.AtPresent(frame + 1);
+    }
+    check(counted == 100);
+    int loading = 0;
+    for (int i = 0; i < 200; ++i) loading += clock.AtPresent(100);
+    check(loading > 180 && loading < 200);
+    check(clock.AtPresent(101) && !clock.AtPresent(101));
+  }
   constexpr DirectView ready{100, 1920, 1080};
   check(!DirectView{}.Lately(1) && !DirectView{}.Covers(1920, 1080));
   check(!DirectView{100, 1, 1}.Covers(1920, 1080));
   check(ready.Covers(1920, 1080) && !ready.Covers(1921, 1080) && !ready.Covers(1920, 1081));
   check(!ready.Covers(0, 1080) && !ready.Covers(1920, -1));
-  // A frame of 4x frame generation that takes longer than the last: a fifth present before its lights are drawn.
   check(ready.Lately(101) && ready.Lately(105) && ready.Lately(108) && !ready.Lately(109));
   check(DirectView{0xFFFFFFFFu, 1920, 1080}.Lately(0x100000001ull));
   Ini old{{{L"Gi", 1}, {L"GiOn", 1}, {L"Reflections", 1}, {L"PathTraced", 1}, {L"ExperimentalLighting", 1}}};
@@ -137,6 +153,39 @@ int main() {
       p.Check(kShadows, false);
       check(!p.Uses(kSun) && !p.Uses(kLocal));
       round_trip();
+    }
+  }
+  // Where the view is: on foot and by cuts within a scene it goes on; a flashback's stage and the way back from it are
+  // far off, a load another place, and an evening that comes at the same place another sun (once each).
+  {
+    using Way = ff7rt::Arrival::Way;
+    ff7rt::Whereabouts view;
+    float at[3] = {-104000, -204000, 3750};
+    const auto step = [&](float x, double seconds, float lux) {
+      at[0] += x;
+      return view.Step(at, seconds, lux);
+    };
+    const auto stays = [](const ff7rt::Arrival& a) { return a.way == Way::kOn && !a.arriving && !a.other_sun; };
+    check(stays(step(0, 1.0 / 60, 115000)));  // the first frame
+    for (int i = 0; i < 100; ++i) check(stays(step(8, 0.016, 115000.0f * (1 + 0.01f * float(i % 7)))));
+    check(stays(step(3000, 0.016, 115000)));  // a cut within the scene
+    check(stays(step(8, 5, 115000)));         // a menu
+    ff7rt::Arrival a = step(3000, 5, 115000);
+    check(a.way == Way::kLoad && a.arriving && !a.other_sun);
+    for (uint32_t i = 0; i < ff7rt::Whereabouts::kArriving; ++i) a = step(0, 0.016, 115000);
+    check(stays(a));
+    for (const float lux : {0.0f, 115000.0f}) {
+      a = step(lux == 0 ? 140000.0f : -140000.0f, 0.016, lux);
+      check(a.way == Way::kCut && a.arriving && !a.other_sun && a.metres > 1399 && a.metres < 1401);
+      for (uint32_t i = 1; i < 200; ++i) {
+        a = step(1, 0.016, lux);
+        check(a.way == Way::kOn && a.arriving == (i < ff7rt::Whereabouts::kArriving) && !a.other_sun);
+      }
+    }
+    for (const auto& [lux, other] : {std::pair{20.0f, true}, std::pair{0.0f, true}, std::pair{3.0f, true},
+                                     std::pair{4.0f, false}, std::pair{0.0f, true}, std::pair{0.0f, false}}) {
+      a = step(2, 0.016, lux);
+      check(a.way == Way::kOn && a.other_sun == other);
     }
   }
   std::printf("lighting profiles: %d checks, %d errors\n", checks, errors);

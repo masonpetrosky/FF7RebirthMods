@@ -18,13 +18,18 @@ namespace ff7rt::draws {
 // docs/recon.md, "What casts the game's shadows") is in the TLAS without kCasters. kStatic: the environment's alone
 // (characters and props move): stage 5's probes trace it, so what walks past a probe does not make it flicker.
 // kDynamic: characters and props alone (cleared on environment instances) so camera character checks skip static BVHs.
-// kBodies: the characters' parts that cast, alone: what stands in the way of a light that shines on its cast from
-// beyond the set's walls (direct_light.hlsl's and local_shadow.hlsl's fill lights).
+// kBodies: what casts of the people and creatures alone: what stands in the way of a light that shines on its cast from
+// beyond the set's walls (direct_light.hlsl's and local_shadow.hlsl's fill lights). A skinned mesh without skin, hair,
+// fur or eyes is part of the set, as an aircraft's hull is (capture_internal.hpp, bodies_).
 constexpr uint32_t kCasters = 0x01, kStatic = 0x02, kDynamic = 0x04, kBodies = 0x08, kAllInstances = 0xFF;
 
 // A masked section's mask in the mask pool: the material's mask texture resampled to kMaskGrid x kMaskGrid bits
 // (a slot of survey::kMaskSlotBytes), so its record is known without reading the texture's size.
 constexpr uint32_t kMaskGrid = 512;
+
+// A section with strands (draw_pipelines.hpp, DrawLayout::strands) has three such slots one after the other: its mask,
+// where its strands are, and the atlas they are in (alpha.hlsli). kNoStrands: one cut out by its mask alone.
+constexpr uint32_t kNoStrands = 0xFFFFFFFFu, kStrandsSlots = 3;
 
 // One section's geometry: its indices and positions (and, for a character, its skin and bones).
 struct Geometry {
@@ -50,17 +55,27 @@ struct Geometry {
 // Where the section's triangles and its counters go (counters: kCounterBytes at `counters` + offset: fingerprint (two
 // words), triangles stored inactive for a vertex out of range, bone rows out of range, the rows its bones' view holds,
 // triangles stored inactive as none of the mesh's (build 3 (7): skinned far from their bind pose, or a prop's beyond
-// any size), two words unused).
-constexpr uint32_t kCounterBytes = 32;
+// any size), 1 when a prop's staged UVs were not there, and of a section judged here its triangles without a hole and
+// those looked at).
+constexpr uint32_t kCounterBytes = 36;
 // A batch's guard list (build 3 (7)), cleared with its counters: how many instances had a transform far from a rigid
 // one (placed nowhere), then the draw ring indices of the first kGuardEntries of them.
 constexpr uint32_t kGuardEntries = 15, kGuardBytes = 4 + 4 * kGuardEntries;
 struct Outputs {
   D3D12_GPU_VIRTUAL_ADDRESS soup = 0;     // 36 bytes a triangle
   D3D12_GPU_VIRTUAL_ADDRESS soup_uv = 0;  // 12 bytes a triangle (three half2), when the geometry has UVs
+  // ... and of a section with strands, how far behind a vertex's first UVs those for its strands are: then the triangle
+  // has two such pieces, the first UVs and the strands', and the section twice as many slots of the soup as triangles.
+  uint32_t strands_at = kNoStrands;
   uint32_t soup_first = 0, soup_triangles = 0;
   D3D12_GPU_VIRTUAL_ADDRESS counters = 0;
   uint32_t counters_offset = 0;
+  // Of a character's cut-out section (draw_geometry.hlsl, NoHole): the mask pool (a UAV) and its first slot there, and
+  // whether to count the triangles without a hole (`judge`), or to part them from the others: those in the first half
+  // of twice as many slots of the soup as triangles, the others in the second (`split`).
+  D3D12_GPU_VIRTUAL_ADDRESS masks = 0;
+  uint32_t mask_slot = 0;
+  bool judge = false, split = false;
 };
 
 // What a prop's staging reads (RecordStageScene): its instances' primitive IDs (uint32, `id_stride` apart) and
@@ -82,6 +97,7 @@ struct SceneDraw {
 struct Stage {
   D3D12_GPU_VIRTUAL_ADDRESS buffer = 0;
   uint32_t offset = 0, rows = 0, stamp = 0;
+  bool uvs = false;  // for a prop's geometry pass: the slot is RecordStageUvsBatched's and holds its UVs
 };
 constexpr uint32_t kSlotTranslation = 16, kSlotLocalToWorld = 32, kSlotBones = 96, kSlotPropRows = 32;
 constexpr uint32_t CharacterSlotBytes(uint32_t rows) {
@@ -90,8 +106,21 @@ constexpr uint32_t CharacterSlotBytes(uint32_t rows) {
 constexpr uint32_t PropSlotBytes(uint32_t instances) {
   return kSlotPropRows + 64 * instances;
 }
+// A cut-out prop's UVs have a slot of their own (RecordStageUvsBatched): a header {stamp, triangles, 0, 0}, then three
+// half2 a triangle.
+constexpr uint32_t kSlotUvs = 16;
+constexpr uint32_t UvSlotBytes(uint32_t triangles) {
+  return kSlotUvs + 12 * triangles;
+}
 // The bone rows a character's slot can need: an 8-bit bone index reaches row 4 * 255 + 3.
 constexpr uint32_t kMaxBoneRows = 1024;
+
+// What a cut-out prop's UVs are fetched by, as its vertex shader fetches them (draw_pipelines.hpp, uv_fetch): the
+// buffer's descriptor and the draw's LocalVF constants.
+struct UvFetch {
+  D3D12_GPU_DESCRIPTOR_HANDLE buffer = {};
+  D3D12_GPU_VIRTUAL_ADDRESS factory = 0;
+};
 
 // One indirect LocalVF mesh dispatch, in the opaque prepass. Keep these bindings only
 // through the close of the command list. Its argument buffer stays INDIRECT_ARGUMENT.
@@ -139,10 +168,13 @@ struct InstanceItem {
   // Stage 7 item 6: a prop section's triangles, in its instances' contribution to the hit group index over bit 0
   // (glow.hlsl measures a glowing one's sphere from them).
   uint32_t triangles = 0;
-  uint32_t unused[2] = {};
+  // Of a cut-out prop whose mesh the batch has drawn solid too (kItemLayer): the first item of those + 1; of a solid
+  // one the next of its section + 1. 0: none. An instance of the layer where one of them stands is left out.
+  uint32_t solid = 0;
+  uint32_t unused = 0;
 };
 static_assert(sizeof(InstanceItem) == 64, "draw_geometry.hlsl kItemBytes");
-constexpr uint32_t kItemCharacter = 1, kItemRecord = 2;
+constexpr uint32_t kItemCharacter = 1, kItemRecord = 2, kItemLayer = 4;
 constexpr uint32_t kCharacterRecordBytes = 12;  // a character's record table entry
 
 bool Initialize(ID3D12Device* device, std::string* error);
@@ -150,8 +182,8 @@ bool ready();
 void Shutdown();
 
 // Each sets our root signature and pipeline. Only the stage passes and CopyMask read the game's descriptors and
-// constant buffers: the descriptor heap holding `bones`, `scene` or `mask` must be bound for them, at the close of the
-// list that drew it.
+// constant buffers: the descriptor heap holding `bones`, `scene`, `mask` or a UvFetch's buffer must be bound for them,
+// at the close of the list that drew it.
 // Clears `dwords` counters from `counters` + `offset` (a UAV barrier must follow before the geometry passes).
 void RecordClearCounters(ID3D12GraphicsCommandList* list, D3D12_GPU_VIRTUAL_ADDRESS counters, uint32_t offset,
                          uint32_t dwords);
@@ -168,6 +200,9 @@ void RecordStageBonesBatched(ID3D12GraphicsCommandList* list, StageBatch* batch,
                              D3D12_GPU_VIRTUAL_ADDRESS primitive, D3D12_GPU_VIRTUAL_ADDRESS view, const Stage& stage);
 void RecordStageSceneBatched(ID3D12GraphicsCommandList* list, StageBatch* batch, const SceneDraw& draw,
                              const Stage& stage);
+// A cut-out prop's first UVs, a triangle at a time by the indices of `g`, into a slot of UvSlotBytes.
+void RecordStageUvsBatched(ID3D12GraphicsCommandList* list, StageBatch* batch, const UvFetch& fetch, const Geometry& g,
+                           const Stage& stage);
 uint32_t RecordCopyMaskBatched(ID3D12GraphicsCommandList* list, StageBatch* batch, D3D12_GPU_DESCRIPTOR_HANDLE mask,
                                D3D12_GPU_VIRTUAL_ADDRESS masks, uint32_t slot);
 
@@ -178,14 +213,16 @@ void RecordStageBones(ID3D12GraphicsCommandList* list, D3D12_GPU_DESCRIPTOR_HAND
 // A prop's slot: its instances' LocalToWorld rows and its View's translation.
 void RecordStageScene(ID3D12GraphicsCommandList* list, const SceneDraw& draw, const Stage& stage);
 // A section's triangles, a character's skinned with its staged bones (`fresh`: its BLAS is built from them, not
-// refit, so a slot whose list has not run gives the bind pose instead of leaving the soup as it was).
+// refit, so a slot whose list has not run gives the bind pose instead of leaving the soup as it was); a prop's need no
+// slot, but its UVs are taken from one when `staged` is theirs (Stage::uvs).
 void RecordGeometry(ID3D12GraphicsCommandList* list, const Geometry& g, const Outputs& out, const Stage& staged,
                     bool fresh);
 // A batch's geometry passes (build 3 (5c)), with what they share set once: BeginGeometryBatch binds our root signature
-// and the views every pass of the batch writes or reads (`shared`'s soup, UV soup and counters, all three set, and
-// the staging ring `staged`); then for each kind in turn SetGeometryKind (`skinned`: the characters' pipeline, else
-// the props') and RecordBatchGeometry for each of its sections (`out` as for RecordGeometry, its views the shared
-// ones). One pass a section still: one ExecuteIndirect for all costs the GPU about 0.25 us more a section (draws_test
+// and the views every pass of the batch writes or reads (`shared`'s soup, UV soup and counters, all three set, its
+// masks where a section is judged or split, and the staging ring `staged`); then for each kind in turn SetGeometryKind
+// (`skinned`: the characters' pipeline, else the props') and RecordBatchGeometry for each of its sections (`out` as for
+// RecordGeometry, its views the shared ones). One pass a section still: one ExecuteIndirect for all costs the GPU about
+// 0.25 us more a section (draws_test
 // --timing), the passes no longer overlapping.
 void BeginGeometryBatch(ID3D12GraphicsCommandList* list, const Outputs& shared, D3D12_GPU_VIRTUAL_ADDRESS staged);
 void SetGeometryKind(ID3D12GraphicsCommandList* list, bool skinned);

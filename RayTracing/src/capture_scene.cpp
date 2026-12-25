@@ -24,13 +24,192 @@ using namespace internal;
 // ---------------------------------------------------------------------------------------------------------------
 // Scenes
 
+// How many instances a scene's environment may fill, of `points` control points: what the game would draw of them, and
+// some more, as the last scenes of this shot told when they were read back, and every point that has come since. All of
+// them at a cut, where nothing is known yet.
+uint32_t Manager::Impl::EnvironmentRoom(uint32_t points) const {
+  uint64_t room = 0;
+  for (const EnvironmentRead& r : environment_reads_)
+    if (r.shot == shot_)
+      room = std::max(room, uint64_t{r.wanted} + r.wanted / 4 + 4096 + (points > r.points ? points - r.points : 0));
+  if (room == 0) room = points;
+  return static_cast<uint32_t>(std::min<uint64_t>({(room + 4095) & ~4095ull, points, settings_.max_instances}));
+}
+
+// The environment of a scene (group_instances.hlsl): every group with a complete generation, an origin and its control
+// points, listed in the scene's table region for the GPU, which places the points the game would draw by their size in
+// this view, from the region's first instance on. The instances it may fill (0: no environment); what it did is read
+// back with the scene's slot (ReadEnvironment).
+uint32_t Manager::Impl::RecordEnvironment(ID3D12GraphicsCommandList* list, ListWork* work,
+                                          D3D12_GPU_VIRTUAL_ADDRESS view, D3D12_GPU_VIRTUAL_ADDRESS globals,
+                                          const float* origin, uint32_t region, uint32_t slot) {
+  if (globals == 0 && origin == nullptr) return 0;
+  std::vector<const Group*>& groups = scene_items_;  // build 3 (5f): its storage kept between scenes
+  groups.clear();
+  for (const auto& [fp, g] : groups_) {
+    const Generation& a = g.active;
+    if (a.stage != Stage::kComplete || !g.has_origin || g.copies[kC][0].bytes == 0 || a.blas_addresses.empty())
+      continue;
+    if (g.absent) ++stats_.scene_groups_absent;  // build 61: the game draws it no more (NoteFit)
+    else groups.push_back(&g);
+  }
+  // In one order from scene to scene, and so their instances.
+  std::sort(groups.begin(), groups.end(),
+            [](const Group* a, const Group* b) { return a->fingerprint < b->fingerprint; });
+  struct GroupEntry {
+    uint32_t first_block, points, points_at, first_prefab, prefabs;
+    float origin[3];
+  };
+  struct PrefabEntry {
+    uint64_t blas;
+    uint32_t first_record, meshes;
+    float centre[3], reach;
+  };
+  static_assert(sizeof(GroupEntry) == FF7RT_GROUP_BYTES && sizeof(PrefabEntry) == FF7RT_PREFAB_BYTES);
+  Slot& s = slots_[slot];
+  uint8_t* table = scene_tables_bytes_ + size_t{s.table_region} * kTableHalf;
+  uint32_t blocks = 0, prefabs = 0, points = 0;
+  for (const Group* group : groups) {
+    const Group& g = *group;
+    const Generation& a = g.active;
+    const uint32_t own = g.counts[kC][0], own_prefabs = static_cast<uint32_t>(a.blas_addresses.size());
+    const uint32_t own_blocks = (own + FF7RT_BLOCK_POINTS - 1) / FF7RT_BLOCK_POINTS;
+    if (s.scene_groups.size() == FF7RT_GROUPS || blocks + own_blocks > FF7RT_BLOCKS ||
+        prefabs + own_prefabs > kScenePrefabs) {
+      ++stats_.scene_groups_left_out;  // no room: never silently (the tests' cap once dropped most of a view)
+      continue;
+    }
+    const GroupEntry entry = {blocks,  own,         g.copies[kC][0].offset,
+                              prefabs, own_prefabs, {g.origin[0], g.origin[1], g.origin[2]}};
+    memcpy(table + s.scene_groups.size() * sizeof(entry), &entry, sizeof(entry));
+    // Per prefab its BLAS, its first mesh record and its mesh count (no records yet: none, so forced opaque), and how
+    // far off its sphere is still drawn (group_instances.h). A group no culling pass gave a least size takes one far
+    // under any seen (1.6e-5 for buildings).
+    constexpr float kUnknownLeast = 1e-6f, kOfProjection = 8.0f / 9.0f;
+    const float least = (g.least_size > 0 ? g.least_size : kUnknownLeast) * least_size_scale_;
+    const bool with_records = a.records_masks != kNoWord;
+    uint8_t* at = table + FF7RT_PREFABS_AT + size_t{prefabs} * sizeof(PrefabEntry);
+    for (uint32_t p = 0; p < own_prefabs; ++p, at += sizeof(PrefabEntry)) {
+      const std::pair<uint32_t, uint32_t> meshes =
+          with_records && p < g.prefabs.size() ? g.prefabs[p] : std::pair<uint32_t, uint32_t>{1, 0};
+      PrefabEntry e = {a.blas_addresses[p],
+                       a.records.offset / 8 + meshes.first,
+                       meshes.first <= meshes.second ? meshes.second - meshes.first + 1 : 0,
+                       {},
+                       FF7RT_REACH_FOREVER};
+      if (p < g.spheres.size() && least > 0) {
+        const std::array<float, 4>& sphere = g.spheres[p];
+        const float reach = 4 * sphere[3] * sphere[3] * kOfProjection * kOfProjection / least;
+        if (sphere[3] > 0 && std::isfinite(sphere[0] + sphere[1] + sphere[2])) {
+          memcpy(e.centre, sphere.data(), sizeof(e.centre));
+          e.reach = std::min(reach, FF7RT_REACH_FOREVER);
+        }
+      }
+      memcpy(at, &e, sizeof(e));
+    }
+    s.scene_groups.push_back(g.fingerprint);
+    blocks += own_blocks;
+    prefabs += own_prefabs;
+    points += own;
+  }
+  if (points == 0) return 0;
+  s.scene_points = points;
+  const D3D12_GPU_VIRTUAL_ADDRESS table_va =
+      scene_tables_->GetGPUVirtualAddress() + uint64_t{s.table_region} * kTableHalf;
+  if (origin != nullptr) {  // our copy of the origin, the passes' Globals
+    const float ours[4] = {origin[0], origin[1], origin[2], 0};
+    memcpy(table + kOriginTableAt, ours, sizeof(ours));
+    globals = table_va + kOriginTableAt;
+  }
+  const uint32_t room = EnvironmentRoom(points);
+  const uint32_t results = kStatusBytes + s.table_region * kEnvironmentBytes;
+  const uint32_t result_bytes =
+      FF7RT_ENVIRONMENT_HEADER + static_cast<uint32_t>(s.scene_groups.size()) * FF7RT_ENVIRONMENT_GROUP;
+  Use(list, work_, &work->work, ListWork::State::kUav);
+  draws::RecordClearCounters(list, work_->GetGPUVirtualAddress(), results, result_bytes / 4);
+  compute::UavBarrier(list);
+  Use(list, copies_, &work->copies, ListWork::State::kRead);
+  Use(list, scene_instances_, &work->scene_instances, ListWork::State::kUav);
+  Use(list, records_, &work->records_state, ListWork::State::kRead);
+  list->SetComputeRootSignature(environment_root_);
+  list->SetComputeRootShaderResourceView(0, copies_->GetGPUVirtualAddress());
+  list->SetComputeRootShaderResourceView(1, table_va);
+  list->SetComputeRootShaderResourceView(2, records_->GetGPUVirtualAddress());
+  list->SetComputeRootUnorderedAccessView(3, scene_instances_->GetGPUVirtualAddress());
+  list->SetComputeRootUnorderedAccessView(4, work_->GetGPUVirtualAddress());
+  list->SetComputeRootUnorderedAccessView(5, scene_blocks_->GetGPUVirtualAddress());
+  list->SetComputeRootConstantBufferView(6, globals);
+  list->SetComputeRootConstantBufferView(7, view);
+  const uint32_t constants[7] = {static_cast<uint32_t>(s.scene_groups.size()),
+                                 blocks,
+                                 region * scene_capacity_,
+                                 room,
+                                 kRecords,
+                                 results,
+                                 region * kSceneBlockBytes};
+  list->SetComputeRoot32BitConstants(8, 7, constants, 0);
+  const auto run = [&](ID3D12PipelineState* pass, uint32_t thread_groups) {
+    list->SetPipelineState(pass);
+    list->Dispatch(thread_groups, 1, 1);
+    compute::UavBarrier(list);
+  };
+  run(environment_count_, blocks);
+  run(environment_decide_, 1);
+  run(environment_place_, blocks);
+  run(environment_rest_, (room + 1023) / 1024);
+  AddBulk(slot, Bulk::What::kEnvironment, 0, 0, {results, result_bytes});
+  ++stats_.scene_environments;
+  return room;
+}
+
+// What a scene's environment passes did, once its list has run: the room the next scenes get, where each group's
+// instances begin (the scene's layout, for the names of what a ray met), and the control points placed nowhere for not
+// being a rigid placement (build 3 (7b)), their groups named.
+void Manager::Impl::ReadEnvironment(const Slot& s, const Bulk& b) {
+  const uint8_t* bytes = bulk_bytes_ + b.readback.offset;
+  if (b.readback.bytes < FF7RT_ENVIRONMENT_HEADER + s.scene_groups.size() * FF7RT_ENVIRONMENT_GROUP) return;
+  uint32_t head[3];
+  memcpy(head, bytes, sizeof(head));
+  environment_read_ = (environment_read_ + 1) % kEnvironmentReads;
+  environment_reads_[environment_read_] = {s.scene_shot,   s.scene_points, head[0],
+                                           head[1],        head[2],        static_cast<uint32_t>(s.scene_groups.size()),
+                                           s.scene_serial, s.scene_room};
+  environment_step_ = std::max(environment_step_, head[0]);
+  Layout& l = layouts_[s.scene_serial % kLayouts];
+  const bool kept = l.serial == s.scene_serial;
+  for (size_t k = 0; k < s.scene_groups.size(); ++k) {
+    uint32_t group[2];  // its first instance, its points placed nowhere
+    memcpy(group, bytes + FF7RT_ENVIRONMENT_HEADER + k * FF7RT_ENVIRONMENT_GROUP, sizeof(group));
+    if (kept) l.groups_at.push_back({group[0], s.scene_groups[k]});
+    if (group[1] == 0) continue;
+    stats_.guarded_control_points += group[1];
+    if (guard_notes_ >= kGuardNotesPerWindow) continue;
+    ++guard_notes_;
+    Note("Guard: " + std::to_string(group[1]) + " of the environment's group " + Hex(s.scene_groups[k]) +
+         "'s control points were no rigid placement (a quaternion not of unit length, or a position past any place) "
+         "and were placed nowhere; the scene of our frame " +
+         std::to_string(s.frame) + ".");
+  }
+}
+
+Manager::EnvironmentView Manager::Impl::EnvironmentOf(uint32_t serial) {
+  std::lock_guard lock(mutex_);
+  for (const EnvironmentRead& e : environment_reads_) {
+    if (e.serial != serial || serial == 0) continue;
+    EnvironmentView view = {e.serial, e.points, e.wanted, e.placed, e.step, e.room, {}};
+    if (const Layout& l = layouts_[serial % kLayouts]; l.serial == serial) view.groups_at = l.groups_at;
+    return view;
+  }
+  return {};
+}
+
 // The scene of a view (stage 2), recorded in `list` into the next region of scene_instances_ and its TLAS:
-//   - the environment's instances (group_instances.hlsl) placed with `view`, a View constant buffer of that view (the
+//   - the environment's instances (RecordEnvironment) placed with `view`, a View constant buffer of that view (the
 //     translated world they are in), and the base pass's MassiveEnvironmentOrigin: `origin`, our copy of it (written
-//     into the scene's table region, where the pass reads it), or, when null, `globals`, a buffer that starts with it
-//     (the check's own copy; a base pass $Globals in the offline tests). Neither: no environment. The BLAS tables the
-//     CPU writes for them in a region of scene_tables_, given back once the GPU is done with the list (its scene slot
-//     read back) or when the list never runs;
+//     into the scene's table region, where the passes read it), or, when null, `globals`, a buffer that starts with
+//     it (the check's own copy; a base pass $Globals in the offline tests). Neither: no environment. The table the
+//     CPU writes for them in a region of scene_tables_, given back once the GPU is done with the list (its scene
+//     slot read back) or when the list never runs;
 //   - then kSceneDrawSlots of character and prop instances (scene_gather.hlsl): those of the lists of this view
 //     submitted before `list` is (their blocks of the draw ring, written in those lists), chosen when it is
 //     (FillScene, build 3 (2)); the slots left over hold inactive instances;
@@ -69,96 +248,7 @@ uint32_t Manager::Impl::RecordScene(ID3D12GraphicsCommandList* list, ListWork* w
   scene_next_ = (scene_next_ + 1) % kSceneRegions;
   const uint32_t timing = BeginTiming(list);
   const uint32_t first = region * scene_capacity_;
-  // The environment's instances: every group with a complete generation, an origin and its control points.
-  using Item = SceneItem;
-  std::vector<Item>& items = scene_items_;  // build 3 (5f): its storage kept between scenes
-  items.clear();
-  uint32_t environment = 0, table_bytes = 0;
-  if (globals != 0 || origin != nullptr) {
-    for (auto& [fp, g] : groups_) {
-      const Generation& a = g.active;
-      if (a.stage != Stage::kComplete || !g.has_origin || g.copies[kC][0].bytes == 0 || a.blas_addresses.empty())
-        continue;
-      if (g.absent) {  // build 61: the game draws it no more (NoteFit)
-        ++stats_.scene_groups_absent;
-        continue;
-      }
-      const uint32_t cps = g.counts[kC][0];
-      const uint32_t table = static_cast<uint32_t>(a.blas_addresses.size() * 16);
-      if (environment + cps > settings_.max_instances || table_bytes + table > kOriginTableAt) {
-        ++stats_.scene_groups_left_out;  // no room: never silently (the tests' cap once dropped most of a view)
-        continue;
-      }
-      items.push_back({&g, environment, table_bytes});
-      environment += cps;
-      table_bytes += (table + 255) & ~255u;
-    }
-  }
-  if (!items.empty()) {
-    // Per prefab: its BLAS, its first mesh record and its mesh count (no records yet: none, so forced opaque).
-    uint8_t* tables = scene_tables_bytes_ + size_t{tr} * kTableHalf;
-    for (const Item& it : items) {
-      const Generation& a = it.g->active;
-      const bool with_records = a.records_masks != kNoWord;
-      for (size_t p = 0; p < a.blas_addresses.size(); ++p) {
-        const std::pair<uint32_t, uint32_t> meshes =
-            with_records && p < it.g->prefabs.size() ? it.g->prefabs[p] : std::pair<uint32_t, uint32_t>{1, 0};
-        const uint32_t entry[4] = {
-            static_cast<uint32_t>(a.blas_addresses[p]), static_cast<uint32_t>(a.blas_addresses[p] >> 32),
-            a.records.offset / 8 + meshes.first, meshes.first <= meshes.second ? meshes.second - meshes.first + 1 : 0};
-        memcpy(tables + it.table_offset + 16 * p, entry, 16);
-      }
-    }
-    const D3D12_GPU_VIRTUAL_ADDRESS tables_va = scene_tables_->GetGPUVirtualAddress() + uint64_t{tr} * kTableHalf;
-    if (origin != nullptr) {  // our copy of the origin, the pass's Globals
-      const float ours[4] = {origin[0], origin[1], origin[2], 0};
-      memcpy(tables + kOriginTableAt, ours, sizeof(ours));
-      globals = tables_va + kOriginTableAt;
-    }
-    // Build 3 (7b): a counter a group, of its control points placed nowhere for not being a rigid placement, read back
-    // with the scene's slot and named then.
-    Range guards;
-    const D3D12_GPU_VIRTUAL_ADDRESS work_va = work_->GetGPUVirtualAddress();
-    if (!work_alloc_.Allocate(static_cast<uint32_t>(items.size() * 4), &guards)) guards = Range{};
-    if (guards.bytes != 0) {
-      Use(list, work_, &work->work, ListWork::State::kUav);
-      draws::RecordClearCounters(list, work_va, guards.offset, static_cast<uint32_t>(items.size()));
-      compute::UavBarrier(list);
-    }
-    Use(list, copies_, &work->copies, ListWork::State::kRead);
-    Use(list, scene_instances_, &work->scene_instances, ListWork::State::kUav);
-    Use(list, records_, &work->mesh_records, ListWork::State::kRead);
-    list->SetComputeRootSignature(instance_root_);
-    list->SetPipelineState(instance_pso_);
-    list->SetComputeRootUnorderedAccessView(2, scene_instances_->GetGPUVirtualAddress());
-    list->SetComputeRootShaderResourceView(6, records_->GetGPUVirtualAddress());
-    list->SetComputeRootUnorderedAccessView(7, work_va);
-    list->SetComputeRootConstantBufferView(3, globals);
-    list->SetComputeRootConstantBufferView(4, view);
-    slots_[slot].guard_groups.clear();
-    for (size_t k = 0; k < items.size(); ++k) {
-      const Group& g = *items[k].g;
-      list->SetComputeRootShaderResourceView(0, copies_->GetGPUVirtualAddress() + g.copies[kC][0].offset);
-      list->SetComputeRootShaderResourceView(1, tables_va + items[k].table_offset);
-      const uint32_t constants[9] = {g.counts[kC][0],
-                                     static_cast<uint32_t>(g.active.blas_addresses.size()),
-                                     first + items[k].first_instance,
-                                     first + settings_.max_instances,
-                                     Bits(g.origin[0]),
-                                     Bits(g.origin[1]),
-                                     Bits(g.origin[2]),
-                                     kRecords,
-                                     guards.bytes != 0 ? guards.offset + static_cast<uint32_t>(4 * k) : kNoWord};
-      list->SetComputeRoot32BitConstants(5, 9, constants, 0);
-      list->Dispatch((g.counts[kC][0] + 63) / 64, 1, 1);
-      slots_[slot].guard_groups.push_back(g.fingerprint);
-    }
-    if (guards.bytes != 0) {
-      AddBulk(slot, Bulk::What::kGroupGuards, 0, 0, {guards.offset, static_cast<uint32_t>(items.size() * 4)});
-      work_alloc_.Free(guards, frame_);
-    }
-    ++stats_.scene_environments;
-  }
+  const uint32_t environment = RecordEnvironment(list, work, view, globals, origin, region, slot);
   // The characters and props: kSceneDrawSlots after the environment, gathered from the draw ring by the table that
   // FillScene writes when this list is submitted (the lists of this view submitted before it); until then the table
   // has no block, so a list that never runs leaves only inactive slots.
@@ -211,9 +301,9 @@ uint32_t Manager::Impl::RecordScene(ID3D12GraphicsCommandList* list, ListWork* w
   RecordSectionAlbedo(list, work, tr);
   EndTiming(list, work, timing, timing_kind);
   Scene& sc = scenes_[region];
-  sc = {view_key, environment, 0,  environment, static_cast<uint32_t>(items.size()), slot, slots_[slot].use,
+  Slot& s = slots_[slot];
+  sc = {view_key, environment, 0,  environment, static_cast<uint32_t>(s.scene_groups.size()), slot, s.use,
         frame_,   0,           tr, false};
-  for (const Item& it : items) sc.groups_at.push_back({it.first_instance, it.g->fingerprint});
   // Build 61: its layout kept by serial, for its fit judgements read later (NoteFit).
   if (++scene_serial_ == 0) scene_serial_ = 1;  // 0: no layout
   sc.serial = scene_serial_;
@@ -222,7 +312,10 @@ uint32_t Manager::Impl::RecordScene(ID3D12GraphicsCommandList* list, ListWork* w
   layout.draws = 0;
   layout.waiting = layout.no_room = 0;
   layout.environment = environment;
-  layout.groups_at = sc.groups_at;
+  layout.groups_at.clear();  // (ReadEnvironment)
+  s.scene_serial = sc.serial;
+  s.scene_room = environment;
+  s.scene_shot = shot_;
   ++stats_.scene_tlases;
   return region;
 }
@@ -382,7 +475,7 @@ bool Manager::Impl::AtLightDraw(ID3D12GraphicsCommandList* list, ListWork* work,
     layout.waiting = stats_.sections_waiting - waiting;
     layout.no_room = stats_.draws_no_room - no_room;
   }
-  Use(list, records_, &work->mesh_records, ListWork::State::kReadPixel);
+  Use(list, records_, &work->records_state, ListWork::State::kReadPixel);
   Use(list, soup_uv_, &work->soup_uv, ListWork::State::kReadPixel);
   Use(list, masks_, &work->masks, ListWork::State::kReadPixel);
   scene->tlas = scene_tlas_[region]->GetGPUVirtualAddress();
@@ -560,7 +653,7 @@ void Manager::Impl::RecordCheckList(ID3D12CommandQueue* queue, uint32_t region) 
   const uint32_t rays = BeginTiming(list);
   Use(list, survey_, &work.survey, ListWork::State::kUav);
   Use(list, work_, &work.work, ListWork::State::kUav);
-  Use(list, records_, &work.mesh_records, ListWork::State::kRead);
+  Use(list, records_, &work.records_state, ListWork::State::kRead);
   Use(list, soup_uv_, &work.soup_uv, ListWork::State::kRead);
   Use(list, masks_, &work.masks, ListWork::State::kRead);
   list->SetComputeRootSignature(check_root_);
@@ -594,7 +687,7 @@ void Manager::Impl::RecordCheckList(ID3D12CommandQueue* queue, uint32_t region) 
   s.check_draw_instances = scene.draws;
   // What the scene holds, kept with the check (the scene's region and the draw ring are used again before its
   // readback): to name the instances behind a failed check (build 3 (7)).
-  s.check_groups_at = scene.groups_at;
+  s.check_serial = scene.serial;
   s.check_ring.assign(scene.draws, RingInfo{});
   for (const Scene::Gathered& g : scene.gathered)
     for (uint32_t i = 0; i < g.count && g.at + i < scene.draws && g.first + i < ring_info_.size(); ++i)
@@ -612,6 +705,77 @@ void Manager::Impl::RecordCheckList(ID3D12CommandQueue* queue, uint32_t region) 
   if (!SubmitOwnList(&check_own_, queue, &work)) return;
   check_recorded_ = true;
   ++(own ? stats_.checks_own_scene : stats_.checks_sun_scene);
+}
+
+void Manager::Impl::NameBefore(const CheckResult& c) {
+  struct Met {
+    uint32_t record = 0, before = 0, level = 0;
+    std::vector<float> by;
+  };
+  std::unordered_map<uint32_t, Met> met;
+  uint32_t before = 0;
+  for (size_t i = 0; i + 3 < c.image.size();
+       i += kCheckImageBytes / 4) {  // depth_check.hlsl: ours, the game's, ..., met
+    const float ours = c.image[i], game = c.image[i + 1];
+    const uint32_t what = static_cast<uint32_t>(c.image[i + 3] + 0.5f);
+    if (!(ours > 0) || !(game > 0) || (what & 7u) < 2) continue;  // nothing, or a character
+    const float by = game - ours, close = 1 + 0.0005f * game;
+    if (by < -close) continue;
+    Met& m = met[what >> 3];
+    m.record = what >> 3;
+    if (by <= close) {
+      ++m.level;
+    } else {
+      ++m.before;
+      ++before;
+      m.by.push_back(by);
+    }
+  }
+  std::vector<Met> most;
+  for (auto& [record, m] : met)
+    if (m.before != 0) most.push_back(std::move(m));
+  std::sort(most.begin(), most.end(), [](const Met& a, const Met& b) { return a.before > b.before; });
+  if (before < 100) return;
+  std::string line = "Check: ours stands before the drawn surface on " + std::to_string(before) + " samples";
+  for (size_t k = 0; k < most.size() && k < 5; ++k) {
+    Met& m = most[k];
+    std::nth_element(m.by.begin(), m.by.begin() + static_cast<ptrdiff_t>(m.by.size() / 2), m.by.end());
+    char text[480];
+    snprintf(text, sizeof(text), "; %u by %.0f cm (and %u level with it): mesh record %u", m.before,
+             m.by[m.by.size() / 2], m.level, m.record);
+    line += text;
+    for (const auto& [fp, g] : groups_) {
+      const Generation& a = g.active;
+      const uint32_t mesh = m.record - a.records.offset / 8;  // (8 bytes a mesh)
+      if (a.stage != Stage::kComplete || a.records.bytes == 0 || mesh >= g.counts[kC][3]) continue;
+      size_t prefab = 0;
+      while (prefab + 1 < g.prefabs.size() && mesh > g.prefabs[prefab].second) ++prefab;
+      const auto ago = [&](int kind) {
+        return g.found_frame[kind] == 0 ? std::string("-") : std::to_string(frame_ - g.found_frame[kind]);
+      };
+      snprintf(
+          text, sizeof(text),
+          ", mesh %u of prefab %zu of group %s (%u points, %zu prefabs, %u meshes; %u triangles in its cut), built "
+          "%llu frames ago, found by the culling, LOD, meshlet, base and shadow mesh passes %s %s %s %s %s frames "
+          "ago, %s",
+          mesh, prefab, Hex(fp).c_str(), g.counts[kC][0], g.prefabs.size(), g.counts[kC][3],
+          mesh < a.triangles.size() ? a.triangles[mesh] : 0u, static_cast<unsigned long long>(frame_ - a.since),
+          ago(kC).c_str(), ago(kL).c_str(), ago(kM).c_str(), ago(kB).c_str(), ago(kS).c_str(),
+          g.fit_drawn ? "drawn where ours fit" : "never drawn where ours fit");
+      line += text;
+      break;
+    }
+    for (const auto& [key, s] : sections_)
+      if (s.record.bytes != 0 && s.record.offset / 8 == m.record) {
+        RingInfo ring;
+        ring.key = key;
+        ring.triangles = s.triangles;
+        ring.character = s.skinned ? 1 : 0;
+        line += ", " + DescribeRing(ring);
+        break;
+      }
+  }
+  notes_.push_back(line + ".");
 }
 
 void Manager::Impl::ProcessCheck(uint32_t slot, Slot& s, const uint8_t* bytes) {
@@ -645,6 +809,7 @@ void Manager::Impl::ProcessCheck(uint32_t slot, Slot& s, const uint8_t* bytes) {
       c.image.resize(b.readback.bytes / 4);
       memcpy(c.image.data(), bulk_bytes_ + b.readback.offset, b.readback.bytes);
     }
+  if (!c.image.empty()) NameBefore(c);
   ++stats_.checks;
   // The median |difference| among the hits, by bins.
   const uint32_t hits = c.within + c.farther + c.nearer;
@@ -710,11 +875,10 @@ void Manager::Impl::ProcessCheck(uint32_t slot, Slot& s, const uint8_t* bytes) {
       const uint32_t index = counts[k].second;
       std::string what;
       if (index < s.check_instances) {  // the environment's: its group by the groups' first instances
-        uint64_t fingerprint = 0;
+        const Layout& l = layouts_[s.check_serial % kLayouts];
         uint32_t first = 0;
-        for (const auto& [at, fp] : s.check_groups_at)
-          if (at <= index && at >= first) first = at, fingerprint = fp;
-        what = "the environment's group " + Hex(fingerprint) + ", its control point " + std::to_string(index - first);
+        const uint64_t fingerprint = l.serial == s.check_serial ? l.GroupAt(index, &first) : 0;
+        what = "the environment's group " + Hex(fingerprint) + ", its instance " + std::to_string(index - first);
       } else if (index - s.check_instances < s.check_ring.size()) {
         what = DescribeRing(s.check_ring[index - s.check_instances]);
       } else {

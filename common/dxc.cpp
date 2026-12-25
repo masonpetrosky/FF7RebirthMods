@@ -92,7 +92,7 @@ Memory& TheMemory() {
   return *memory;
 }
 
-constexpr uint8_t kAskResources = 1, kAskConstants = 2, kAskGroup = 3, kAskName = 4;
+constexpr uint8_t kAskResources = 1, kAskConstants = 2, kAskGroup = 3, kAskName = 4, kAskFunction = 5, kAskText = 6;
 constexpr uint64_t kFnvBasis = 0xCBF29CE484222325ull;
 
 uint64_t Fnv(uint64_t h, const void* data, size_t n) {
@@ -110,9 +110,9 @@ uint64_t WhatOf(uint8_t kind, uint64_t build, const char* first, const char* con
   return h;
 }
 
-// ContainsName's question: its name (a search is no dxcompiler's).
-uint64_t WhatOfName(std::string_view name) {
-  return Fnv(Fnv(Fnv(kFnvBasis, &kAskName, 1), name.data(), name.size()), "", 1);
+// ContainsName's and ContainsFunction's questions: the kind and the name (a search is no dxcompiler's).
+uint64_t WhatOfName(uint8_t kind, std::string_view name) {
+  return Fnv(Fnv(Fnv(kFnvBasis, &kind, 1), name.data(), name.size()), "", 1);
 }
 
 // --- KeepAnswers' file -----------------------------------------------------------------------------------------------
@@ -289,12 +289,10 @@ bool Reflect(CreateInstanceProc create, const void* code, size_t size, ComPtr<ID
   return ok;
 }
 
-// One question of a container: from memory, else of its reflection (`ask` fills the answer's words and says whether
-// it is yes), and remembered then. A container dxcompiler cannot read has no answer to remember.
+// One question of a container: from memory, else asked (`ask` fills the answer), and remembered then. A container
+// dxcompiler cannot read (`ask` is false) has no answer to remember.
 template <typename Ask>
-bool Answered(CreateInstanceProc create, const void* code, size_t size, uint64_t what, std::vector<uint32_t>* words,
-              Ask&& ask) {
-  if (create == nullptr) return false;
+bool FromMemory(const void* code, size_t size, uint64_t what, std::vector<uint32_t>* words, const Ask& ask) {
   Memory& memory = TheMemory();
   memory.asked.fetch_add(1, std::memory_order_relaxed);
   Question question;
@@ -309,15 +307,26 @@ bool Answered(CreateInstanceProc create, const void* code, size_t size, uint64_t
       return found->second.ok;
     }
   }
-  ComPtr<ID3D12ShaderReflection> reflection;
-  if (!Reflect(create, code, size, reflection)) return false;
   Answer answer;
-  answer.ok = ask(reflection.p, &answer.words);
+  if (!ask(&answer)) return false;
   if (!answer.ok) answer.words.clear();
   *words = answer.words;
   const bool ok = answer.ok;
   if (keyed) Remember(memory, question, std::move(answer));
   return ok;
+}
+
+// ... of its reflection: `ask` fills the answer's words and says whether it is yes.
+template <typename Ask>
+bool Answered(CreateInstanceProc create, const void* code, size_t size, uint64_t what, std::vector<uint32_t>* words,
+              Ask&& ask) {
+  if (create == nullptr) return false;
+  return FromMemory(code, size, what, words, [&](Answer* answer) {
+    ComPtr<ID3D12ShaderReflection> reflection;
+    if (!Reflect(create, code, size, reflection)) return false;
+    answer->ok = ask(reflection.p, &answer->words);
+    return true;
+  });
 }
 
 void Describe(const D3D12_SHADER_INPUT_BIND_DESC& desc, ResourceInfo* info) {
@@ -400,32 +409,41 @@ bool ContainerDigest(const void* code, size_t size, uint64_t digest[2]) {
   return digest[0] != repeated || digest[1] != repeated;
 }
 
-bool SearchName(const void* code, size_t size, std::string_view name) {
-  // Starting at bit `shift` of byte q, a name of n characters fills the high bits of byte q, all of bytes q+1 ..
-  // q+n-1 and, for a non-zero shift, the low bits of byte q+n (the least significant bit first).
-  const auto* data = static_cast<const uint8_t*>(code);
-  const auto* text = reinterpret_cast<const uint8_t*>(name.data());
-  const size_t n = name.size();
-  if (n < 2 || size <= n) return false;
-  std::vector<uint8_t> middle(n - 1);
-  for (int shift = 0; shift < 8; ++shift) {
-    for (size_t k = 1; k < n; ++k)
-      middle[k - 1] = static_cast<uint8_t>(text[k] << shift | (shift != 0 ? text[k - 1] >> (8 - shift) : 0));
-    const int first = text[0] & (0xFF >> shift);
-    const int last = shift != 0 ? text[n - 1] >> (8 - shift) : 0;
-    const uint8_t* end = data + size - (shift != 0 ? 1 : 0);
-    for (const uint8_t* p = data + 1; (p = std::search(p, end, middle.begin(), middle.end())) != end; ++p) {
-      if ((p[-1] >> shift) == first && (shift == 0 || (p[n - 1] & ((1 << shift) - 1)) == last)) return true;
+namespace {
+
+// True when the first `count` bits of `text` (each byte's least significant first) stand in the container, from any
+// bit on: from bit `shift` of a byte they fill its high bits, whole bytes after it and the low bits of a last one.
+bool SearchBits(const uint8_t* data, size_t size, const std::vector<uint8_t>& text, size_t count) {
+  if (count < 24) return false;  // no whole byte at every shift
+  std::vector<uint8_t> at;
+  for (uint32_t shift = 0; shift < 8; ++shift) {
+    const size_t bits = shift + count, bytes = (bits + 7) / 8;
+    if (bytes > size) return false;
+    at.assign(bytes, 0);
+    for (size_t k = 0; k < text.size(); ++k) {
+      at[k] |= static_cast<uint8_t>(text[k] << shift);
+      if (shift != 0 && k + 1 < bytes) at[k + 1] |= static_cast<uint8_t>(text[k] >> (8 - shift));
+    }
+    const size_t from = shift != 0 ? 1 : 0, to = bits % 8 != 0 ? bytes - 1 : bytes;  // the whole bytes
+    const uint8_t* end = data + size - (bytes - to);
+    const auto whole = at.begin() + static_cast<ptrdiff_t>(from), whole_end = at.begin() + static_cast<ptrdiff_t>(to);
+    for (const uint8_t* p = data + from; (p = std::search(p, end, whole, whole_end)) != end; ++p) {
+      const uint8_t* q = p - from;
+      if ((from == 0 || (q[0] >> shift) == (at[0] >> shift)) &&
+          (to == bytes || (q[to] & ((1u << (bits % 8)) - 1)) == at[to]))
+        return true;
     }
   }
   return false;
 }
 
-bool ContainsName(const void* code, size_t size, std::string_view name) {
+// A search's answer: asked once a container and question, then from memory.
+template <class Search>
+bool AskedOnce(const void* code, size_t size, uint64_t what, const Search& search) {
   Memory& memory = TheMemory();
   memory.names_asked.fetch_add(1, std::memory_order_relaxed);
   Question question;
-  question.what = WhatOfName(name);
+  question.what = what;
   const bool keyed = memory.on.load(std::memory_order_relaxed) && ContainerDigest(code, size, question.digest);
   if (keyed) {
     std::shared_lock lock(memory.mutex);
@@ -436,11 +454,39 @@ bool ContainsName(const void* code, size_t size, std::string_view name) {
     }
   }
   const auto start = std::chrono::steady_clock::now();
-  const bool has = SearchName(code, size, name);
+  const bool has = search();
   memory.searches.fetch_add(1, std::memory_order_relaxed);
   memory.search_ns.fetch_add(NsSince(start), std::memory_order_relaxed);
   if (keyed) Remember(memory, question, Answer{has, {}});
   return has;
+}
+
+}  // namespace
+
+bool SearchName(const void* code, size_t size, std::string_view name) {
+  return SearchBits(static_cast<const uint8_t*>(code), size, std::vector<uint8_t>(name.begin(), name.end()),
+                    8 * name.size());
+}
+
+bool SearchFunction(const void* code, size_t size, std::string_view name) {
+  constexpr std::string_view kSixBit = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._";
+  std::vector<uint8_t> text((6 * name.size() + 7) / 8, 0);
+  for (size_t i = 0; i < name.size(); ++i) {
+    const size_t c = kSixBit.find(name[i]);
+    if (c == std::string_view::npos) return false;  // (such a name is written in 7 or 8 bits)
+    const size_t bit = 6 * i;
+    text[bit / 8] |= static_cast<uint8_t>(c << (bit % 8));
+    if (bit % 8 > 2) text[bit / 8 + 1] |= static_cast<uint8_t>(c >> (8 - bit % 8));
+  }
+  return SearchBits(static_cast<const uint8_t*>(code), size, text, 6 * name.size());
+}
+
+bool ContainsName(const void* code, size_t size, std::string_view name) {
+  return AskedOnce(code, size, WhatOfName(kAskName, name), [&] { return SearchName(code, size, name); });
+}
+
+bool ContainsFunction(const void* code, size_t size, std::string_view name) {
+  return AskedOnce(code, size, WhatOfName(kAskFunction, name), [&] { return SearchFunction(code, size, name); });
 }
 
 NameStats ContainsNameStats() {
@@ -607,6 +653,28 @@ bool Dxc::ThreadGroupSize(const void* code, size_t size, uint32_t group[3]) cons
                            });
   if (!ok || words.size() != 3) return false;
   for (int i = 0; i < 3; ++i) group[i] = words[i];
+  return true;
+}
+
+bool Dxc::FindInText(const void* code, size_t size, const char* question,
+                     bool (*read)(const std::string& text, uint32_t* answer), uint32_t* answer) const {
+  if (create_ == nullptr) return false;
+  std::vector<uint32_t> words;
+  const bool ok = FromMemory(code, size, WhatOf(kAskText, build_, nullptr, &question, 1), &words, [&](Answer* found) {
+    const auto start = std::chrono::steady_clock::now();
+    std::string text, error;
+    const bool read_it = Disassemble(code, size, &text, &error);
+    if (read_it) {
+      found->words.resize(1);
+      found->ok = read(text, found->words.data());
+    }
+    Memory& memory = TheMemory();
+    memory.parses.fetch_add(1, std::memory_order_relaxed);
+    memory.parse_ns.fetch_add(NsSince(start), std::memory_order_relaxed);
+    return read_it;
+  });
+  if (!ok || words.size() != 1) return false;
+  *answer = words[0];
   return true;
 }
 

@@ -19,6 +19,7 @@
 #include "gi_scene.hpp"
 #include "glow.hpp"
 #include "lamps.hpp"
+#include "pfm.hpp"
 #include "probes.hpp"
 
 namespace ff7rt::probes_test {
@@ -38,13 +39,7 @@ inline double Percentile(std::vector<double> v, double p) {
   return v[k];
 }
 
-inline void WritePfm(const std::string& path, uint32_t width, uint32_t height, const std::vector<float>& rgb) {
-  std::ofstream f(path, std::ios::binary);
-  const std::string header = "PF\n" + std::to_string(width) + " " + std::to_string(height) + "\n-1.0\n";
-  f.write(header.data(), static_cast<std::streamsize>(header.size()));
-  for (uint32_t y = height; y-- > 0;)
-    f.write(reinterpret_cast<const char*>(rgb.data() + size_t{y} * width * 3), std::streamsize{width} * 12);
-}
+using test::WritePfm;
 
 struct Tile {
   bool valid = false;
@@ -170,6 +165,8 @@ struct Context {
   // glow's tiles), and whether ours has the glow lights (not with --no-glow-lights).
   std::vector<float> ref_plain;
   bool glow_lights = false;
+  // --moving-set: characters and props are all the view shows, in a set that flies (the Chapter 12 cabin).
+  bool moving_set = false;
   // --glow-only: the glow lights' suite check alone (tools/run_tests.sh's pt_glow), ours with and without them.
   bool glow_only = false;
   // --diffuse-only <median> <tails>: the environment's diffuse light alone, judged by these marks (a lamp-lit scene's
@@ -227,6 +224,7 @@ D3D12_GPU_VIRTUAL_ADDRESS GiveGlowLights(ff7rt::test::Gpu& gpu, ff7rt::test::GiS
                                          const float camera[3], const std::vector<ff7rt::lamps::Lamp>& lamps,
                                          uint32_t* glow_count, bool judge_time, GlowLearning* learning);
 void RunPlayerLighting(Context& ctx, bool profile, bool noise);
+void RunStaleLighting(Context& ctx, uint32_t coarser);
 void RunProbesPtReference(Context& ctx);
 // The game's specular factor at the reference's pixels (tests/gi_reference.hlsl, Factor: float4 a reference pixel,
 // the factor and the roughness), what the composite multiplies R by; empty, and a failed check, without its pipeline

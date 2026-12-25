@@ -13,8 +13,10 @@
 
 namespace npcmotion::dlss_probe {
 
-// View uniform buffer values of a frame, read at its first skinned draw.
+// View uniform buffer values of a frame, read at its first skinned draw, or in a frame without one at the first draw
+// that fills the G-buffer.
 struct ViewValues {
+  uint32_t frame = 0;          // View_FrameNumber (the caller's own count where the shader has none)
   float jitter[4] = {};        // View_TemporalAAJitter: current xy, previous zw (clip units)
   float taa_params[4] = {};    // View_TemporalAAParams: index, sequence length, jitter in pixels
   float mip_bias = 0;          // View_MaterialTextureMipBias
@@ -35,13 +37,17 @@ void SetSrPreset(int setting);
 int SrPreset();
 bool enabled();  // DLSS hook requested
 bool logging();  // the probe log is on
-// Once per presented frame.
-void OnPresent(uint64_t frame);
+// Once per present, those of generated frames too: they tell nothing about the game's frames here.
+void OnPresent(uint64_t present);
 // Logs the next `evaluations` DLSS evaluations in full.
 void Arm(uint32_t evaluations);
-void SetViewValues(uint64_t frame, const ViewValues& values);
-bool HasViewValues(uint64_t frame);
+// Keeps a View's values for the evaluation of its frame, which finds them by its jitter.
+void SetViewValues(const ViewValues& values);
+// Whether the View of this frame and jitter (View_TemporalAAParams) is kept already.
+bool HasViewValues(uint32_t frame, const float (&taa_params)[4]);
 ViewValues LatestViewValues();
+// The game's DLSS evaluations so far.
+uint64_t Evaluations();
 // Why the View values of a frame could not be read (counted, shown in the log).
 enum class ViewFailure { kNoReflection, kNoRootParameter, kNotBound, kMapFailed, kCount };
 void CountViewFailure(ViewFailure reason);

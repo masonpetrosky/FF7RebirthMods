@@ -213,6 +213,8 @@ const char* MarkerName(uint32_t run) {
       return "our kept mesh pass surveys before a compute dispatch of the game's";
     case 31:
       return "our subsurface guide pass";
+    case 32:
+      return "our copy of the level's shadow map";
     default:
       return "";
   }

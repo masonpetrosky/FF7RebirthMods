@@ -8,6 +8,8 @@
 
 #include "compute.hpp"
 #include "kBodyMarks.h"
+#include "kRayLift.h"
+#include "kRayLiftSpread.h"
 #include "kSceneFit.h"
 
 namespace ff7rt::scene_fit {
@@ -22,6 +24,9 @@ ID3D12RootSignature* g_root = nullptr;
 ID3D12PipelineState* g_pipeline = nullptr;
 ID3D12RootSignature* g_marks_root = nullptr;
 ID3D12PipelineState* g_marks_pipeline = nullptr;
+ID3D12RootSignature* g_lift_root = nullptr;
+ID3D12PipelineState* g_lift_pipeline = nullptr;    // each pixel's own
+ID3D12PipelineState* g_spread_pipeline = nullptr;  // and by those round it
 ID3D12Resource* g_buffer = nullptr;
 ID3D12Resource* g_readback = nullptr;
 ID3D12Resource* g_predicate = nullptr;  // the verdict's copy (its first word; the second stays 0), at rest in COMMON
@@ -45,20 +50,38 @@ bool Initialize(ID3D12Device* device, std::string* error) {
   if (g_root == nullptr) return false;
   g_pipeline = compute::MakePipeline(device, g_root, kSceneFit, sizeof(kSceneFit), "the scene's fit", error);
   if (g_pipeline == nullptr) return false;
-  // body_marks.hlsl: t0 and t1 one-descriptor tables (the game's scene depth and G-buffer B), b1 its View, u0 the
-  // buffer.
+  // body_marks.hlsl: t0 and t1 one-descriptor tables (the game's scene depth and G-buffer B), t2-t5 the TLAS, records,
+  // UV soup and masks, b1 the View, b0 space99 the alpha limits and the word that says whether the view gets ray lifts,
+  // u0 the buffer.
   static const D3D12_DESCRIPTOR_RANGE1 gbuffer_b = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 1, 0, kVolatile, 0};
-  g_marks_root = compute::MakeRootSignature(
-      device,
-      {compute::RootTable(&depth), compute::RootTable(&gbuffer_b), compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 1),
-       compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 0)},
-      "the body marks", error);
+  params = {compute::RootTable(&depth), compute::RootTable(&gbuffer_b)};
+  for (UINT t = 2; t <= 5; ++t) params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, t));
+  params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 1));
+  params.push_back(compute::RootConstants(0, 99, 4));
+  params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 0));
+  g_marks_root = compute::MakeRootSignature(device, params, "the body marks", error);
   if (g_marks_root == nullptr) return false;
   g_marks_pipeline =
       compute::MakePipeline(device, g_marks_root, kBodyMarks, sizeof(kBodyMarks), "the body marks", error);
   if (g_marks_pipeline == nullptr) return false;
-  g_buffer = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, BufferBytes(kMostWidth, kMostHeight),
-                                 D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+  // ray_lift.hlsl: t0-t2 one-descriptor tables (the game's scene depth, G-buffers A and B), t3-t6 the TLAS, records, UV
+  // soup and masks, b1 the View, b0 space99 the alpha limits, u0 the buffer.
+  static const D3D12_DESCRIPTOR_RANGE1 lift_a = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 1, 0, kVolatile, 0},
+                                       lift_b = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 2, 0, kVolatile, 0};
+  params = {compute::RootTable(&depth), compute::RootTable(&lift_a), compute::RootTable(&lift_b)};
+  for (UINT t = 3; t <= 6; ++t) params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, t));
+  params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 1));
+  params.push_back(compute::RootConstants(0, 99, 3));
+  params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 0));
+  g_lift_root = compute::MakeRootSignature(device, params, "the ray lifts", error);
+  if (g_lift_root == nullptr) return false;
+  g_lift_pipeline = compute::MakePipeline(device, g_lift_root, kRayLift, sizeof(kRayLift), "the ray lifts", error);
+  if (g_lift_pipeline == nullptr) return false;
+  g_spread_pipeline = compute::MakePipeline(device, g_lift_root, kRayLiftSpread, sizeof(kRayLiftSpread),
+                                            "the ray lifts' spread", error);
+  if (g_spread_pipeline == nullptr) return false;
+  g_buffer = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, kOurBytes, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                                 D3D12_RESOURCE_STATE_COMMON);
   g_readback = compute::MakeBuffer(device, D3D12_HEAP_TYPE_READBACK, uint64_t{kBytes} * kReadbackSlots,
                                    D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
   g_predicate = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, 8, D3D12_RESOURCE_FLAG_NONE,
@@ -88,11 +111,13 @@ void Shutdown() {
   g_mapped = nullptr;
   for (IUnknown* p :
        {static_cast<IUnknown*>(g_pipeline), static_cast<IUnknown*>(g_root), static_cast<IUnknown*>(g_marks_pipeline),
-        static_cast<IUnknown*>(g_marks_root), static_cast<IUnknown*>(g_buffer), static_cast<IUnknown*>(g_readback),
-        static_cast<IUnknown*>(g_predicate), static_cast<IUnknown*>(g_prev_predicate)})
+        static_cast<IUnknown*>(g_marks_root), static_cast<IUnknown*>(g_lift_pipeline),
+        static_cast<IUnknown*>(g_spread_pipeline), static_cast<IUnknown*>(g_lift_root),
+        static_cast<IUnknown*>(g_buffer), static_cast<IUnknown*>(g_readback), static_cast<IUnknown*>(g_predicate),
+        static_cast<IUnknown*>(g_prev_predicate)})
     compute::Release(p);
-  g_pipeline = g_marks_pipeline = nullptr;
-  g_root = g_marks_root = nullptr;
+  g_pipeline = g_marks_pipeline = g_lift_pipeline = g_spread_pipeline = nullptr;
+  g_root = g_marks_root = g_lift_root = nullptr;
   g_buffer = g_readback = g_predicate = g_prev_predicate = nullptr;
 }
 
@@ -139,17 +164,38 @@ void Record(ID3D12GraphicsCommandList* list, const Inputs& in) {
 }
 
 void RecordMarks(ID3D12GraphicsCommandList* list, const MarkInputs& in) {
-  if (!ready() || in.depth.ptr == 0 || in.gbuffer_b.ptr == 0 || in.view == 0 || in.width == 0 || in.height == 0 ||
-      in.width > kMostWidth || in.height > kMostHeight)
+  if (!ready() || in.depth.ptr == 0 || in.gbuffer_b.ptr == 0 || in.view == 0 || in.tlas == 0 || in.width == 0 ||
+      in.height == 0 || in.width > kMostWidth || in.height > kMostHeight)
     return;
+  const D3D12_GPU_VIRTUAL_ADDRESS views[4] = {in.tlas, in.records, in.uv_soup, in.masks};
+  const bool lifts = in.gbuffer_a.ptr != 0 && BufferBytes(in.width, in.height) <= kOurBytes;
   list->SetComputeRootSignature(g_marks_root);
   list->SetComputeRootDescriptorTable(0, in.depth);
   list->SetComputeRootDescriptorTable(1, in.gbuffer_b);
-  list->SetComputeRootConstantBufferView(2, in.view);
-  list->SetComputeRootUnorderedAccessView(3, g_buffer->GetGPUVirtualAddress());
+  for (UINT i = 0; i < 4; ++i) list->SetComputeRootShaderResourceView(2 + i, views[i]);
+  list->SetComputeRootConstantBufferView(6, in.view);
+  const uint32_t constants[4] = {in.alpha_limits[0], in.alpha_limits[1], in.alpha_limits[2],
+                                 lifts ? FF7RT_RAY_LIFTS_TAG | FF7RT_RAY_LIFTS_ROW(in.width) : 0};
+  list->SetComputeRoot32BitConstants(7, 4, constants, 0);
+  list->SetComputeRootUnorderedAccessView(8, g_buffer->GetGPUVirtualAddress());
   compute::UavBarrier(list);  // (another view's passes may be reading its marks)
   list->SetPipelineState(g_marks_pipeline);
   list->Dispatch(FF7RT_BODY_MARKS_ROW(in.width), in.height, 1);
+  if (lifts) {  // (words of its own: no barrier between the two)
+    list->SetComputeRootSignature(g_lift_root);
+    list->SetComputeRootDescriptorTable(0, in.depth);
+    list->SetComputeRootDescriptorTable(1, in.gbuffer_a);
+    list->SetComputeRootDescriptorTable(2, in.gbuffer_b);
+    for (UINT i = 0; i < 4; ++i) list->SetComputeRootShaderResourceView(3 + i, views[i]);
+    list->SetComputeRootConstantBufferView(7, in.view);
+    list->SetComputeRoot32BitConstants(8, 3, in.alpha_limits, 0);
+    list->SetComputeRootUnorderedAccessView(9, g_buffer->GetGPUVirtualAddress());
+    list->SetPipelineState(g_lift_pipeline);
+    list->Dispatch((in.width + 7) / 8, (in.height + 7) / 8, 1);
+    compute::UavBarrier(list);
+    list->SetPipelineState(g_spread_pipeline);
+    list->Dispatch((in.width + 7) / 8, (in.height + 7) / 8, 1);
+  }
   compute::UavBarrier(list);
 }
 
@@ -188,7 +234,7 @@ bool Read(Counts* out) {
   if (g_mapped == nullptr || records < kReadbackSlots) return false;
   uint32_t w[kWords];
   memcpy(w, g_mapped + (records % kReadbackSlots) * kBytes, kBytes);  // the oldest slot
-  *out = {w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[kThroughAt], w[kInsideAt]};
+  *out = {w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[kThroughAt], w[kInsideAt], w[FF7RT_RAY_LIFTS_SEEN]};
   return true;
 }
 

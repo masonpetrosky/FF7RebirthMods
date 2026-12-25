@@ -6,6 +6,7 @@ Run with ..\\tools\\rdc.sh tools/export_draws_reference.py and:
   RDC_FILE   path to the .rdc capture
   RDC_OUT    output directory (created)
   RDC_FIRST, RDC_LAST   the event range (Kalm's base pass draws: 12323-13958; its cascades: 8912-11031)
+  RDC_EIDS   instead of a range: the draws' events, comma-separated
   RDC_CLIP   0: no clip.bin (only tests/draws_test.cpp reads it, for the base pass)
 Writes per draw d<eid>_*.bin and manifest.json:
   pos      vertex buffer 0's view (float3 positions, 12 bytes a vertex)
@@ -22,6 +23,7 @@ line: eid, the Primitive constant buffer's resource and offset (0 0 for a prop),
 the byte offset of the draw's first index (with its index count, the add-on's section): what a draw of the base
 pass and a draw of a shadow pass of the same character share.
 """
+
 import contextlib
 import json
 import os
@@ -32,8 +34,9 @@ import renderdoc as rd
 
 CAPTURE = os.environ["RDC_FILE"]
 OUT_DIR = os.environ["RDC_OUT"]
-FIRST = int(os.environ["RDC_FIRST"])
-LAST = int(os.environ["RDC_LAST"])
+EIDS = {int(e) for e in os.environ.get("RDC_EIDS", "").split(",") if e}
+FIRST = min(EIDS) if EIDS else int(os.environ["RDC_FIRST"])
+LAST = max(EIDS) if EIDS else int(os.environ["RDC_LAST"])
 CLIP = os.environ.get("RDC_CLIP", "1") != "0"
 os.makedirs(OUT_DIR, exist_ok=True)
 
@@ -61,9 +64,15 @@ def main():
     status, controller = cap.OpenCapture(rd.ReplayOptions(), None)
     if not ok(status):
         raise RuntimeError("OpenCapture failed")
-    actions = [a for a in all_actions(controller.GetRootActions(), [])
-               if FIRST <= a.eventId <= LAST and (a.flags & rd.ActionFlags.Drawcall)
-               and (a.flags & rd.ActionFlags.Indexed) and not (a.flags & rd.ActionFlags.MeshDispatch)]
+    actions = [
+        a
+        for a in all_actions(controller.GetRootActions(), [])
+        if FIRST <= a.eventId <= LAST
+        and (not EIDS or a.eventId in EIDS)
+        and (a.flags & rd.ActionFlags.Drawcall)
+        and (a.flags & rd.ActionFlags.Indexed)
+        and not (a.flags & rd.ActionFlags.MeshDispatch)
+    ]
     manifest: dict[str, Any] = {"draws": [], "view": None, "scene": None}
     for a in actions:
         controller.SetFrameEvent(a.eventId, True)
@@ -83,7 +92,8 @@ def main():
         inputs = {i.name: i for i in pipe.GetVertexInputs()}
         vbs = pipe.GetVBuffers()
         ids_in = inputs.get("ATTRIBUTE13") or next(
-            (i for i in inputs.values() if i.perInstance and i.format.Name() == "R32_UINT"), None)
+            (i for i in inputs.values() if i.perInstance and i.format.Name() == "R32_UINT"), None
+        )
         if "BoneMatrices" in srvs:
             kind = "skinned"
         elif "View_PrimitiveSceneData" in srvs and ids_in is not None:
@@ -96,25 +106,45 @@ def main():
         e = a.eventId
         prefix = "d%d_" % e
         vb0 = vbs[pos_in.vertexBuffer]
-        write(prefix + "pos.bin", controller.GetBufferData(vb0.resourceId, vb0.byteOffset + pos_in.byteOffset,
-                                                            vb0.byteSize))
-        record = {"eid": e, "kind": kind, "numIndices": int(a.numIndices), "numInstances": int(a.numInstances),
-                  "indexOffset": int(a.indexOffset), "baseVertex": int(a.baseVertex),
-                  "instanceOffset": int(getattr(a, "instanceOffset", 0)),
-                  "posResource": int(vb0.resourceId), "posOffset": int(vb0.byteOffset),
-                  "posStride": int(vb0.byteStride), "vertices": int(vb0.byteSize) // max(int(vb0.byteStride), 1)}
+        write(
+            prefix + "pos.bin",
+            controller.GetBufferData(vb0.resourceId, vb0.byteOffset + pos_in.byteOffset, vb0.byteSize),
+        )
+        record = {
+            "eid": e,
+            "kind": kind,
+            "numIndices": int(a.numIndices),
+            "numInstances": int(a.numInstances),
+            "indexOffset": int(a.indexOffset),
+            "baseVertex": int(a.baseVertex),
+            "instanceOffset": int(getattr(a, "instanceOffset", 0)),
+            "posResource": int(vb0.resourceId),
+            "posOffset": int(vb0.byteOffset),
+            "posStride": int(vb0.byteStride),
+            "vertices": int(vb0.byteSize) // max(int(vb0.byteStride), 1),
+        }
         if kind == "skinned":
             idx_in, w_in = inputs["ATTRIBUTE3"], inputs["ATTRIBUTE4"]
             vb3 = vbs[idx_in.vertexBuffer]
             write(prefix + "skin.bin", controller.GetBufferData(vb3.resourceId, vb3.byteOffset, vb3.byteSize))
-            record.update({"skinStride": int(vb3.byteStride), "indexAt": int(idx_in.byteOffset),
-                           "weightAt": int(w_in.byteOffset), "indexFormat": idx_in.format.Name(),
-                           "weightFormat": w_in.format.Name()})
+            record.update(
+                {
+                    "skinStride": int(vb3.byteStride),
+                    "indexAt": int(idx_in.byteOffset),
+                    "weightAt": int(w_in.byteOffset),
+                    "indexFormat": idx_in.format.Name(),
+                    "weightFormat": w_in.format.Name(),
+                }
+            )
             # Eight influences: ATTRIBUTE14/15 (the extra indices and weights) at their own offsets; with four they
             # alias ATTRIBUTE3/4.
             extra_i, extra_w = inputs.get("ATTRIBUTE14"), inputs.get("ATTRIBUTE15")
-            if (extra_i is not None and extra_w is not None and extra_i.used and
-                    (int(extra_i.byteOffset), int(extra_w.byteOffset)) != (int(idx_in.byteOffset), int(w_in.byteOffset))):
+            if (
+                extra_i is not None
+                and extra_w is not None
+                and extra_i.used
+                and (int(extra_i.byteOffset), int(extra_w.byteOffset)) != (int(idx_in.byteOffset), int(w_in.byteOffset))
+            ):
                 record.update({"extraIndexAt": int(extra_i.byteOffset), "extraWeightAt": int(extra_w.byteOffset)})
             b = srvs["BoneMatrices"]
             write(prefix + "bones.bin", controller.GetBufferData(b.resource, b.byteOffset, b.byteSize))
@@ -126,8 +156,10 @@ def main():
             assert id_in is not None
             vb1 = vbs[id_in.vertexBuffer]
             first = vb1.byteOffset + int(getattr(a, "instanceOffset", 0)) * vb1.byteStride + id_in.byteOffset
-            write(prefix + "ids.bin", controller.GetBufferData(vb1.resourceId, first,
-                                                                int(a.numInstances) * vb1.byteStride))
+            write(
+                prefix + "ids.bin",
+                controller.GetBufferData(vb1.resourceId, first, int(a.numInstances) * vb1.byteStride),
+            )
             record["idStride"] = int(vb1.byteStride)
             if manifest["scene"] is None:
                 s = srvs["View_PrimitiveSceneData"]
@@ -141,8 +173,12 @@ def main():
         record["indexStride"] = int(ib.byteStride)
         record["ibResource"] = int(ib.resourceId)
         record["ibOffset"] = int(ib.byteOffset)
-        write(prefix + "idx.bin", controller.GetBufferData(ib.resourceId, ib.byteOffset + a.indexOffset * ib.byteStride,
-                                                            a.numIndices * ib.byteStride))
+        write(
+            prefix + "idx.bin",
+            controller.GetBufferData(
+                ib.resourceId, ib.byteOffset + a.indexOffset * ib.byteStride, a.numIndices * ib.byteStride
+            ),
+        )
         manifest["draws"].append(record)
         if not CLIP:
             continue
@@ -153,8 +189,8 @@ def main():
         stride, istride = int(mesh.vertexByteStride), int(mesh.indexByteStride)
         clip = bytearray()
         for i in range(int(a.numIndices)):
-            v = int.from_bytes(idata[i * istride:(i + 1) * istride], "little") + int(mesh.baseVertex)
-            clip += vdata[v * stride:v * stride + 16]
+            v = int.from_bytes(idata[i * istride : (i + 1) * istride], "little") + int(mesh.baseVertex)
+            clip += vdata[v * stride : v * stride + 16]
         write(prefix + "clip.bin", clip)
     with open(os.path.join(OUT_DIR, "manifest.json"), "w", encoding="utf-8") as f:
         json.dump(manifest, f, indent=1)
@@ -164,16 +200,43 @@ def main():
     with open(os.path.join(OUT_DIR, "manifest.txt"), "w", encoding="utf-8") as f:
         for d in manifest["draws"]:
             skinned = d["kind"] == "skinned"
-            f.write(" ".join(str(v) for v in (
-                d["eid"], 1 if skinned else 2, d["numIndices"], d["numInstances"], d["indexOffset"], d["baseVertex"],
-                d["vertices"], d["posOffset"], d["indexStride"], d["ibOffset"], d.get("skinStride", 0),
-                d.get("indexAt", 0), d.get("weightAt", 0), d.get("extraIndexAt", 255), d.get("extraWeightAt", 255),
-                d.get("idStride", 0))) + "\n")
+            f.write(
+                " ".join(
+                    str(v)
+                    for v in (
+                        d["eid"],
+                        1 if skinned else 2,
+                        d["numIndices"],
+                        d["numInstances"],
+                        d["indexOffset"],
+                        d["baseVertex"],
+                        d["vertices"],
+                        d["posOffset"],
+                        d["indexStride"],
+                        d["ibOffset"],
+                        d.get("skinStride", 0),
+                        d.get("indexAt", 0),
+                        d.get("weightAt", 0),
+                        d.get("extraIndexAt", 255),
+                        d.get("extraWeightAt", 255),
+                        d.get("idStride", 0),
+                    )
+                )
+                + "\n"
+            )
     with open(os.path.join(OUT_DIR, "identity.txt"), "w", encoding="utf-8") as f:
         for d in manifest["draws"]:
-            f.write("%d %d %d %d %d %d\n" % (d["eid"], d.get("primResource", 0), d.get("primOffset", 0),
-                                           d["ibResource"], d["ibOffset"] + d["indexOffset"] * d["indexStride"],
-                                           d["numIndices"]))
+            f.write(
+                "%d %d %d %d %d %d\n"
+                % (
+                    d["eid"],
+                    d.get("primResource", 0),
+                    d.get("primOffset", 0),
+                    d["ibResource"],
+                    d["ibOffset"] + d["indexOffset"] * d["indexStride"],
+                    d["numIndices"],
+                )
+            )
     controller.Shutdown()
     cap.Shutdown()
 

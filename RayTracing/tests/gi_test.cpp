@@ -73,12 +73,14 @@
 #include "kGiReuseCount.h"
 #include "kGiTraceTests.h"
 #include "kalm_scene.hpp"
+#include "pfm.hpp"
 #include "textures.hpp"
 #include "view_layout.h"
 
 namespace {
 
 using ff7rt::test::HalfToFloat;
+using ff7rt::test::WritePfm;
 
 float Half(const std::vector<uint8_t>& image, size_t texel, int c) {
   uint16_t h;
@@ -95,15 +97,6 @@ double Percentile(std::vector<double> v, double p) {
   const size_t k = std::min(v.size() - 1, static_cast<size_t>(p * static_cast<double>(v.size() - 1) + 0.5));
   std::nth_element(v.begin(), v.begin() + static_cast<std::ptrdiff_t>(k), v.end());
   return v[k];
-}
-
-// A portable float map: float RGB rows, bottom row first.
-void WritePfm(const std::string& path, uint32_t width, uint32_t height, const std::vector<float>& rgb) {
-  std::ofstream f(path, std::ios::binary);
-  const std::string header = "PF\n" + std::to_string(width) + " " + std::to_string(height) + "\n-1.0\n";
-  f.write(header.data(), static_cast<std::streamsize>(header.size()));
-  for (uint32_t y = height; y-- > 0;)
-    f.write(reinterpret_cast<const char*>(rgb.data() + size_t{y} * width * 3), std::streamsize{width} * 12);
 }
 
 template <typename T>

@@ -133,13 +133,15 @@ float DayBrightAt(float3 p, float3 off) {
 }
 
 float DayLevel(DayAt place, float3 d) { return GridLevel(place.cell, d); }
+// And from its brightest side (the light in the open where the game has no bake).
+float DayMost(DayAt place) { return exp2(DayBright(place.cell)) * DayHeader().x; }
 // How far a place of that level is open to the day, 0 to 1.
 float DayOpenness(float level) {
   const float4 header = DayHeader();
   return smoothstep(header.z, header.w, log2(max(level, 1e-9) / max(header.x, 1e-9)));
 }
 // And a place by its brightest side.
-float DayOpen(DayAt place) { return DayOpenness(exp2(DayBright(place.cell)) * DayHeader().x); }
+float DayOpen(DayAt place) { return DayOpenness(DayMost(place)); }
 
 // The share a place takes of a light of `nits` that may be `most` there, as far as the place is shut off from the day.
 float DayHeld(float open, float most, float nits) {

@@ -51,8 +51,8 @@ struct Profile {
   constexpr bool operator==(const Profile&) const = default;
 };
 
-// How many presents ago the last frame's work may have run. Frame generation shows up to four frames for one the game
-// renders, at even times, so a frame that takes longer than the one before sees a fifth come: twice the four.
+// How many frames ago the work of "the last frame" may have run. (Presents, as frame_clock.hpp counts them: the frames
+// of the game's. A frame's passes may still be recorded when the next one's first are, on other threads.)
 inline constexpr uint32_t kPresentsLately = 8;
 
 // Direct lighting replaces draws that precede SampleGI. A successful run up to

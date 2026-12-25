@@ -72,6 +72,7 @@ struct Settings {
   uint32_t day_part = 0;        // a test's picture of our light by where it began (probes_common.hlsli, DayPart)
   uint32_t capture_tests = 0;   // tests: capture_tests.hlsli's bits
   bool one_bounce = false;      // the probes' own light left out at their hits (a test)
+  bool level_map = false;       // the sky's buffer has the level's shadow map for this sun (sun_map.hpp)
   // The pixels' sampling (probes.hlsl, CascadeIrradiance; the tests' key in game): 0 the probes behind a point's flat
   // surface only where those in front cannot light it (session 40's wedges along the deck's seams), 1 DDGI's every
   // probe round it, 2 the share of the weight behind the surface shown as a grey; 3 (the tests' alone, not the key's)

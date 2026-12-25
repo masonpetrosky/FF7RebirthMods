@@ -45,15 +45,20 @@ ByteAddressBuffer Masks : register(t6);
 #if PIXEL
 // Stage 4 (section_albedo.hlsli): the sections' albedo sampled where they are seen.
 Texture2D<float4> GBufferC : register(t7);      // the game's sRGB view: the base colour, linear
+Texture2D<float4> GBufferD : register(t10);     // hair's: the way out of the head (sun_flags' bit 5: it is there)
 // And an environment mesh's colour learned where it has no tile (learned_albedo.hlsli).
 RWByteAddressBuffer AlbedoRecords : register(u5);
 #define LEARN_ENVIRONMENT_ALBEDO 1
 RWByteAddressBuffer SectionAlbedo : register(u2);
 RWByteAddressBuffer Fit : register(u3);         // scene_fit.hlsl's verdict: word 0, 0 when our scene fits the view
+ByteAddressBuffer SkyLevelIn : register(t9);    // the sky's buffer: the level's shadow map in it (sun_map.hlsli)
 #else
 RWByteAddressBuffer Out : register(u0);
 #if DETAIL
 RWByteAddressBuffer Detail : register(u1);  // the test's diagnosis: 32 bytes a pixel, the ray's committed hit
+#endif
+#if MARKS
+RWByteAddressBuffer Fit : register(u3);  // a test's form with the view's marks (tests/ray_lift.hpp)
 #endif
 #endif
 
@@ -74,7 +79,9 @@ cbuffer Constants : register(b0, space99) {
   uint alpha_mask_slots;
   uint sun_flags;  // bit 0, the RR form: each pixel's rays at random points of the sun's disc a frame; bit 1, the View
                    // has what the game scales its sun by (sun_scale.hlsli); bit 2, two
-                   // of them, opposite each other; bits 8-12, a body's (surface_rays.hlsli, PassRaysOf)
+                   // of them, opposite each other; bit 3, the level's shadow map is there (sun_map.hlsli); bit 4, a
+                   // test: it alone, no rays; bit 5, G-buffer D is bound (the pixel form); bits 8-12, a body's
+                   // (surface_rays.hlsli, PassRaysOf)
   uint sun_frame;  // the frame (the RR form's white noise a pixel and frame)
 #if PIXEL
   uint sample_cell;    // section_albedo.hlsli
@@ -84,8 +91,8 @@ cbuffer Constants : register(b0, space99) {
 
 #include "alpha.hlsli"
 #include "scene_rays.hlsli"
-#if PIXEL
-#define FF7RT_BODY_MARKS Fit
+#if PIXEL || MARKS
+#define FF7RT_PIXEL_MARKS Fit
 #endif
 #include "surface_rays.hlsli"
 #include "hair_light.hlsli"
@@ -93,6 +100,7 @@ cbuffer Constants : register(b0, space99) {
 #include "sun_scale.hlsli"
 #if PIXEL
 #include "section_albedo.hlsli"
+#include "sun_map.hlsli"
 #endif
 
 static const uint kVisible = 255, kShadowed = 0, kFacingAway = 2, kSky = 3, kNoSun = 4;
@@ -122,14 +130,15 @@ float3 ToSunDisc(uint2 pixel, float3 to_sun, PassRays rays, uint i) {
 static const uint kCasters = 0x01;  // InstanceMask bit of what casts shadows (draws.hpp)
 
 // Unreal's shading models (G-buffer B), those with their own ray here.
-static const uint kSubsurface = 2, kPreintegratedSkin = 3, kSubsurfaceProfile = 5, kTwoSidedFoliage = 6,
-                  kEye = 9;  // and surface_rays.hlsli's kHair
+static const uint kTwoSidedFoliage = 6;  // and surface_rays.hlsli's kHair
 
 // Where the rays toward the sun start at a pixel of the view rect, and how many and what kind they are: kVisible; or
-// kFacingAway, kSky or kNoSun (the game scales its sun to nothing there), which take none.
-uint SunRayStart(uint2 pixel, float3 to_sun, out float3 origin, out PassRays rays) {
+// kFacingAway, kSky, kNoSun (the game scales its sun to nothing there) or kShadowed, which take none. `level`: how much
+// of the sun what our scene may not have seen lets come there.
+uint SunRayStart(uint2 pixel, float3 to_sun, out float3 origin, out PassRays rays, out float level) {
   origin = 0;
   rays = (PassRays)0;
+  level = 1;
   const float device_z = Depth.Load(int3(pixel, 0));
   if (!(device_z > 0)) return kSky;  // reverse Z
   const float3 surface = SurfaceAt(int2(pixel), device_z);
@@ -140,19 +149,27 @@ uint SunRayStart(uint2 pixel, float3 to_sun, out float3 origin, out PassRays ray
     return kNoSun;
   const uint model = uint(round(material * 255)) & 15u;
   const float3 normal = normalize(GBufferA.Load(int3(pixel, 0)).xyz * 2 - 1);
+#if PIXEL
+  if (model == kHair && (sun_flags & 32u) != 0 && BehindHead(GBufferD.Load(int3(pixel, 0)).rgb, to_sun))
+    return kFacingAway;
+  if ((sun_flags & 8u) != 0) {
+    const bool behind = model == kTwoSidedFoliage && dot(normal, to_sun) < 0;
+    level = 1 - LevelShade(surface, model == kHair ? to_sun : behind ? -normal : normal, to_sun);
+    if (!(level > 0)) return kShadowed;
+  }
+#endif
   if (model == kHair) {
     rays = PassRaysOf(int2(pixel), model, (sun_flags >> 2) & 1u, sun_flags);
     origin = HairRayOrigin(surface, to_sun, normal_scale * distance, hair);
   } else {
     const float facing = dot(normal, to_sun);
-    const bool lit_behind = model == kSubsurface || model == kPreintegratedSkin || model == kSubsurfaceProfile ||
-                            model == kEye || model == kTwoSidedFoliage;
-    if (facing <= 0 && !lit_behind) return kFacingAway;
+    if (facing <= 0 && !LitFromBehind(model)) return kFacingAway;
     // A leaf facing away starts on its sun side; everything else on the side its normal points to.
     const float side = model == kTwoSidedFoliage && facing < 0 ? -1 : 1;
     rays = PassRaysOf(int2(pixel), model, (sun_flags >> 2) & 1u, sun_flags);
-    origin = rays.body ? LampShadowOrigin(surface, normal, side, to_sun, distance, normal_bias, normal_scale, light_bias)
-                       : surface + normal * (side * (normal_bias + normal_scale * distance)) + to_sun * light_bias;
+    const float3 place = OverOurs(int2(pixel), surface, normal);
+    origin = rays.body ? LampShadowOrigin(place, normal, side, to_sun, distance, normal_bias, normal_scale, light_bias)
+                       : place + normal * (side * (normal_bias + normal_scale * distance)) + to_sun * light_bias;
   }
   return kVisible;
 }
@@ -167,8 +184,11 @@ float SunLight(uint2 pixel, out uint code, out uint4 detail0, out uint4 detail1)
   const float3 to_sun = normalize(LightRows[3].xyz);
   float3 origin;
   PassRays rays;
-  code = SunRayStart(pixel, to_sun, origin, rays);
-  if (code != kVisible) return code == kFacingAway ? 0.0 : 1.0;  // (kNoSun: 1, as the game's own shadow pass has it)
+  float level;
+  code = SunRayStart(pixel, to_sun, origin, rays, level);
+  // (kNoSun: 1, as the game's own shadow pass has it.)
+  if (code != kVisible) return code == kFacingAway || code == kShadowed ? 0.0 : 1.0;
+  if ((sun_flags & 16u) != 0) return level;
   // A point source, or the form without the disc: one ray at its centre.
   const bool disc = (sun_flags & 1u) != 0 && LightRows[6].x > 0;
   if (!disc) rays.log2_n = 0;
@@ -196,7 +216,7 @@ float SunLight(uint2 pixel, out uint code, out uint4 detail0, out uint4 detail1)
 #endif
     }
   }
-  const float share = open / float(1u << rays.log2_n);
+  const float share = level * open / float(1u << rays.log2_n);
   code = ShareCode(share);
   return share;
 }

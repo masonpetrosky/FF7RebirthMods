@@ -20,6 +20,7 @@
 #include <shared_mutex>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "bake_grid.hpp"
@@ -41,6 +42,7 @@
 #include "probes.hpp"
 #include "reflections.hpp"
 #include "screen_pass.hpp"
+#include "sun_map.hpp"
 #include "sun_scale.hpp"
 #include "view_layout.h"
 #include "water.hpp"
@@ -240,12 +242,13 @@ inline const char* AmbientEngineName(AmbientEngine engine) {
 inline int g_reflections_key = 0;
 inline std::atomic<bool> g_reflections_ready{false}, g_reflections_failed{false};
 inline uint32_t g_reflections_size[2] = {};  // the view rect they were made for
-// The game's SSR pipelines known, their draws, our reflections' rays at SampleGI and their resolves at the composite,
-// those skipped (the last reason), the composite clones made with the specular path and those it was refused for (the
-// last reason).
+// The game's SSR pipelines known, their draws, those of them whose shader reads no motion vectors (ours then have
+// none), our reflections' rays at SampleGI and their resolves at the composite, those skipped (the last reason), the
+// composite clones made with the specular path and those it was refused for (the last reason).
 inline std::atomic<uint32_t> g_known_ssr{0}, g_specular_clones{0}, g_specular_refused{0};
 inline std::atomic<uint64_t> g_joint_passes{0};
-inline std::atomic<uint64_t> g_ssr_draws{0}, g_reflection_rays{0}, g_reflection_resolves{0}, g_reflections_skipped{0};
+inline std::atomic<uint64_t> g_ssr_draws{0}, g_ssr_unmoved{0}, g_reflection_rays{0}, g_reflection_resolves{0},
+    g_reflections_skipped{0};
 inline std::mutex g_reflections_mutex;
 inline std::string g_reflections_skip_why, g_specular_why;
 
@@ -316,9 +319,10 @@ inline std::atomic<bool> g_skip_ssr{true}, g_skip_ao{true}, g_skip_sun_projectio
 inline std::atomic<uint32_t> g_skip_shadows{0};
 inline std::atomic<uint64_t> g_skipped_ssr{0}, g_skipped_ao_draws{0}, g_skipped_ao_resolves{0},
     g_skipped_sun_projections{0}, g_skipped_shadow_draws{0}, g_skipped_shadow_dispatches{0};
-// The presents so far (from 1) and the present at which each of ours last ran (0: never). Ours ran lately when that was
-// this present or one of the last kPresentsLately (lighting_profile.hpp): a pass of ours that stops running gives the
-// game's back after so many (switched off by its key, at once: each skip asks the key).
+// The presents so far (from 1; those that show a new frame of the game's, frame_clock.hpp) and the present at which
+// each of ours last ran (0: never). Ours ran lately when that was this present or one of the last kPresentsLately
+// (lighting_profile.hpp): a pass of ours that stops running gives the game's back after so many (switched off by its
+// key, at once: each skip asks the key).
 inline std::atomic<uint64_t> g_presents{1}, g_sun_ran_at{0}, g_ao_ran_at{0}, g_reflections_ran_at{0},
     g_direct_ran_at{0}, g_gi_ran_at{0}, g_local_ran_at{0};
 // Stage 7 item 3 (docs/plan.md, "PathTraced"): the game's lit light draws (local lights + sun) skipped where our scene
@@ -368,14 +372,26 @@ inline bool SunOn() {
 inline bool LocalOn() {
   return LightingOn() && Profile().Uses(lighting::kLocal);
 }
-inline bool AoOn() {
-  return LightingOn() && Profile().Uses(lighting::kAo);
-}
 inline bool GiOn() {
   return LightingOn() && Profile().Uses(lighting::kGi);
 }
 inline bool ReflectionsOn() {
   return LightingOn() && Profile().Uses(lighting::kReflections);
+}
+inline bool OursRanLately(const std::atomic<uint64_t>& ran_at) {
+  const uint64_t ran = ran_at.load(std::memory_order_relaxed);
+  return ran != 0 && g_presents.load(std::memory_order_relaxed) - ran <= lighting::kPresentsLately;
+}
+// The light round each pixel and its reflections are both ours: their rays find what stands close by themselves, and
+// the composite takes no AO where they wrote. All that still reads it are the game's lamps and sun, for the creases
+// in what they light, and the game's own AO serves them as it does in path tracing: ours took 1 to 6 ms a frame there
+// for the same picture (docs/recon.md, "Ambient occlusion beside our bounced light").
+inline bool AmbientTraced() {
+  return !g_diagnostics && GiOn() && ReflectionsOn() && OursRanLately(g_gi_ran_at) &&
+         OursRanLately(g_reflections_ran_at);
+}
+inline bool AoOn() {
+  return LightingOn() && Profile().Uses(lighting::kAo) && !AmbientTraced();
 }
 inline bool NeedsProbes() {
   return GiOn() || ReflectionsOn();
@@ -393,10 +409,6 @@ inline bool PathTracedActive() {
          g_manager_ready.load(std::memory_order_relaxed) && g_fit_ready.load(std::memory_order_relaxed) &&
          !g_direct_failed.load(std::memory_order_relaxed) && !g_reflections_failed.load(std::memory_order_relaxed) &&
          g_specular_clones.load(std::memory_order_relaxed) > 0;
-}
-inline bool OursRanLately(const std::atomic<uint64_t>& ran_at) {
-  const uint64_t ran = ran_at.load(std::memory_order_relaxed);
-  return ran != 0 && g_presents.load(std::memory_order_relaxed) - ran <= lighting::kPresentsLately;
 }
 inline std::atomic<bool> g_rr_rough_one_hit{true};
 inline std::atomic<uint32_t> g_rr_ao_rays{0};  // test override, zero follows the profile
@@ -437,8 +449,9 @@ inline float g_rr_detail_normal = 0.95f;
 inline std::atomic<uint32_t> g_rr_detail_rays{2};
 inline std::atomic<bool> g_rr_detail_view{false};
 inline int g_rr_detail_view_key = 0;
-// PixelLight term-isolation diagnostics (tests, CaptureSequence toggle rr_diag=0..63): bit 0 no sun, 1 no lamps,
-// 2 no sky, 3 no cascades, 4 copy bake through Mode::kOurs, 5 zero light through Mode::kOurs.
+// PixelLight term-isolation diagnostics (tests, CaptureSequence toggle rr_diag=0..63): bit 0 no sun, 1 no lamps (these
+// two also in path tracing's direct light), 2 no sky, 3 no cascades, 4 copy bake through Mode::kOurs, 5 zero light
+// through Mode::kOurs.
 inline std::atomic<uint32_t> g_rr_diag{0};
 // Which of the RR form's two passes g_rr_diag acts in (tests, CaptureSequence toggle diag_pass): 0 both, 1 the
 // environment's alone (PixelLight), 2 the characters' alone (PixelLightExtra); the hair sparkles of 2026-12-06.
@@ -586,8 +599,9 @@ inline bool ProbesLight() {
 struct SunLight {
   float color[3] = {};
   float to_sun[3] = {0, 0, 1};
-  float rows[28] = {};    // full 112-byte DeferredLightUniforms (stage 7: GameSunRadiance + SourceRadius)
-  ff7rt::SunScale scale;  // what the game leaves of it in this view
+  float rows[28] = {};                // full 112-byte DeferredLightUniforms (stage 7: GameSunRadiance + SourceRadius)
+  ff7rt::SunScale scale;              // what the game leaves of it in this view
+  uint32_t view_frame = 0xFFFFFFFFu;  // the View's frame it was drawn in (all ones: not known)
   uint64_t last_present = 0;
   bool seen = false;
 };
@@ -720,15 +734,19 @@ struct PipelineInfo {
   uint32_t uv_sets = 0;  // verified half2 entries per vertex for this mesh shader
   ff7rt::PassKind pass = ff7rt::PassKind::kNone;
   Draw draw = Draw::none;
-  bool meshlet_prop = false;   // opaque LocalVF prepass
-  bool shadow_depth = false;   // a shadow depth pass's vertex shader (binds ShadowDepthPass)
-  bool shadow_masked = false;  // ... with a pixel shader that cuts it out by Material_Texture2D_5
-  bool albedo = false;         // a base pass whose pixel shader binds the materials (stage 4: kAlbedo)
+  uint64_t material = 0;      // a draw's pixel shader, the first half of its digest (the check's notes name it)
+  bool meshlet_prop = false;  // opaque LocalVF prepass
+  bool shadow_depth = false;  // a shadow depth pass's vertex shader (binds ShadowDepthPass)
+  bool albedo = false;        // a base pass whose pixel shader binds the materials (stage 4: kAlbedo)
   // A shadow mesh pass (kShadowMesh): the register of its MassiveEnvironmentCullingGroups, and whether it binds the
   // texture coordinates.
   uint32_t groups_register = 2;
   bool texcoords = true;
-  bool sun_projection = false;    // projects the sun's shadow maps into the light attenuation texture's .x and .y
+  bool sun_projection = false;  // projects the sun's shadow maps into the light attenuation texture's .x and .y
+  // One of its passes is that of the map of the whole level (sun_map.hpp): what it binds. The others are the cascades':
+  // where their $Globals is, when it says how deep in the view they fade out (sun_map::kFadeFromAt).
+  ff7rt::sun_map::Bindings level_shadow;
+  ff7r::Binding cascade_globals{0xFF, 0};
   bool local_projection = false;  // projects a local light's shadow map into the light attenuation texture's .z and .w
   bool sun_light = false;         // the sun's light draw: a full-screen rectangle with the deferred light pixel shader
   bool sun_scaled = false;        // and its View holds what the game scales the sun by (sun_scale.hlsli)
@@ -748,8 +766,9 @@ struct PipelineInfo {
   bool composite = false;
   ff7r::Binding composite_out{0xFF, 0};  // OutTextureColor UAV (stage 7: direct_light writes SceneColor directly)
   LightLayout composite_direct;  // Composite's own Depth/GBufferA-E/AO/ThinFilm SRVs (same heap as OutTextureColor)
-  uint64_t clone = 0;            // Mode::kProbes: DDGI probes alone (keeps composite AO)
-  uint64_t clone_ours = 0;       // Mode::kOurs: PathIndirect / RR-form per-pixel indirect (occlusion already traced)
+  ff7rt::bake_grid::Bindings composite_bakes;  // the bakes it reads and their pictures, for the sky's votes
+  uint64_t clone = 0;                          // Mode::kProbes: DDGI probes alone (keeps composite AO)
+  uint64_t clone_ours = 0;  // Mode::kOurs: PathIndirect / RR-form per-pixel indirect (occlusion already traced)
   // Stage 6: each clone patched for the specular path too (composite_patch.hpp: SSR's alpha above 1.5 ours, taken
   // whole).
   bool clone_reflects = false, clone_ours_reflects = false;
@@ -878,9 +897,9 @@ struct __declspec(uuid("3f8c2b6e-91d4-4a7e-b5c0-6e2d8a4f1c97")) CommandListData 
   // Per-list resolved draw-binding cache keyed by (pipeline, layout) (avoids layout scans per draw).
   struct DrawBindCache {
     uint64_t pipeline = 0, layout = 0;
-    ff7r::Layouts::Slot srv = {}, mask = {};
-    uint32_t view_param = 0xFFFFFFFFu, primitive_param = 0xFFFFFFFFu;
-    bool has_srv = false, has_mask = false;
+    ff7r::Layouts::Slot srv = {}, mask = {}, strands = {}, strands_where = {}, uvs = {};
+    uint32_t view_param = 0xFFFFFFFFu, primitive_param = 0xFFFFFFFFu, factory_param = 0xFFFFFFFFu;
+    bool has_srv = false, has_mask = false, has_strands = false, has_strands_where = false, has_uvs = false;
   };
   DrawBindCache draw_bind_cache[8] = {};
   uint32_t draw_bind_next = 0;
@@ -969,6 +988,7 @@ struct __declspec(uuid("3f8c2b6e-91d4-4a7e-b5c0-6e2d8a4f1c97")) CommandListData 
   bool direct_pending = false;
   bool direct_sized = false;
   bool material_pending = false;  // learn surface colours even with sun and AO disabled
+  bool votes_pending = false;     // the sky's votes of this list's SampleGI (AtCompositeVotes; its view is direct_in's)
   bool direct_has_sun = false;
   float direct_sun_rows[28] = {};
   bool direct_sun_scaled = false;  // PipelineInfo::sun_scaled of its draw
@@ -1015,15 +1035,12 @@ inline std::atomic<uint64_t> g_draws_noncasting_left_out{0};  // base pass draws
 // a frame's shadow passes may be recorded after its base pass, on other threads.
 inline std::mutex g_casters_mutex;
 
-inline std::unordered_map<uint64_t, uint8_t> g_casters;
+inline std::unordered_set<uint64_t> g_casters;
 
-// Lock-free open-addressed read cache in front of g_casters (keys are never erased and flag bits only grow 0 -> 1).
-struct CasterSlot {
-  std::atomic<uint64_t> key{0};  // 0 = empty (section key 0 remapped to 1)
-  std::atomic<uint8_t> flags{0};
-};
+// Lock-free open-addressed read cache in front of g_casters (keys are never erased): 0 = empty (section key 0 is put
+// in as 1).
 inline constexpr size_t kCasterTableMask = 16383;
-inline CasterSlot g_caster_table[kCasterTableMask + 1];
+inline std::atomic<uint64_t> g_caster_table[kCasterTableMask + 1];
 inline std::atomic<bool> g_caster_table_overflow{false};
 inline std::atomic<bool> g_casters_nonempty{false};
 
@@ -1136,9 +1153,44 @@ inline std::string g_composite_why, g_gi_skip_why;
 // log line, and why there was none (g_gi_mutex). And the last view's exposure, for the same line.
 inline std::atomic<uint32_t> g_bake_grid_fills{0}, g_bake_grid_afresh{0};
 inline std::string g_bake_grid_why;
+// The sky's votes at the composite (AtCompositeVotes): whether one is known whose bakes we can read, how many times in
+// a row they were not where we could bind them, and why (g_gi_mutex). After kVotesTried of those the votes go by the
+// bake as SampleGI has it.
+constexpr uint32_t kVotesTried = 16;
+inline std::atomic<bool> g_votes_known{false};
+inline std::atomic<uint32_t> g_votes_missed{0};
+inline std::string g_votes_why;
 inline std::atomic<float> g_view_exposure{0};
 // Where the last view's camera stood (world, cm) and looked, for the log: tools/drive.py turns it by that.
 inline std::atomic<float> g_view_camera[6];
+
+// Whether rays start over our own copy of a surface where that stands before the drawn one (ray_lift.hlsl). The capture
+// toggle ray_lift.
+inline std::atomic<bool> g_ray_lifts{true};
+// The least size on screen of what our scenes hold of the environment, in percent of the game's own (0: every size;
+// capture::Manager::SetLeastSize). The capture toggle sizes.
+inline std::atomic<int> g_least_size{100};
+
+// The game's shadow map of the whole level, copied round the camera at the game's pass over the scene with it
+// (sun_map.hpp): the sun's shade from what our scene has not seen. The capture toggle sun_map: 1 as the game counts it,
+// from where its cascades end; 0 none; 2, for tests, at every distance. Then the frames it was copied in, how often
+// the whole of it, why it was not, and from where it counts (cm) and over what way.
+inline std::atomic<bool> g_level_shadow_ready{false};
+inline std::atomic<int> g_level_shadow{1};
+inline std::atomic<bool> g_show_level_shadow{false};  // a test (sun_map 3): the sun's pass shows that map's shade alone
+inline std::atomic<uint64_t> g_level_shadow_ran_at{0}, g_level_shadow_copies{0}, g_level_shadow_whole{0},
+    g_level_shadow_skipped{0};
+inline std::atomic<float> g_level_shadow_from{0}, g_level_shadow_over{0};
+inline std::mutex g_level_shadow_mutex;
+inline std::string g_level_shadow_why;
+inline float g_level_shadow_along[3] = {};  // the way its light goes
+// The sky's buffer while that map is in it (COMMON between our passes); null: none lately.
+inline ID3D12Resource* LevelShadowMap() {
+  return g_level_shadow_ready.load(std::memory_order_relaxed) && g_level_shadow.load(std::memory_order_relaxed) != 0 &&
+                 OursRanLately(g_level_shadow_ran_at)
+             ? ff7rt::gi::LevelBuffer()
+             : nullptr;
+}
 
 // Ray-traced water reflections (water.hpp, water_patch.hpp).
 inline std::atomic<bool> g_water_ready{false};

@@ -23,6 +23,8 @@
 #include <string>
 #include <vector>
 
+#include "gpu_crash.hpp"
+
 namespace ff7rt::test {
 
 // A test's checks: check(ok, what) counts a failed one in `wrong` and prints the first `shown` of them.
@@ -121,6 +123,9 @@ class Gpu {
       std::fprintf(stderr, "Could not enable D3D12 GPU-based validation\n");
       return false;
     }
+    // A device lost in the GPU's work then says at which operation (WaitIdle). Not in a timing's run.
+    std::string error;
+    if (debug_layer && !gpu_crash::Enable(&error)) std::fprintf(stderr, "no GPU crash reports: %s\n", error.c_str());
     if (FAILED(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device)))) return false;
     device->QueryInterface(IID_PPV_ARGS(&info_));
     if (enabled && !info_) return false;
@@ -233,12 +238,18 @@ class Gpu {
     allocator->Release();
   }
 
-  // Waits for everything submitted to the queue so far.
+  // Waits for everything submitted to the queue so far. A device lost in it ends the test here, with the operation the
+  // GPU stopped at: whatever came after would fail, or crash, somewhere else (2026-12-25).
   void WaitIdle() {
     queue_->Signal(fence_, ++fence_value_);
     fence_->SetEventOnCompletion(fence_value_, event_);
     WaitForSingleObject(event_, 60000);
+    if (SUCCEEDED(device->GetDeviceRemovedReason())) return;
+    std::printf("%s\nFAIL: the GPU's device was lost\n", gpu_crash::Report(device, describe).c_str());
+    std::fflush(stdout);
+    std::_Exit(3);
   }
+  gpu_crash::Describe describe;  // for that report: what the test knows of an address (Manager::DescribeAddress)
 
   // `size` bytes of a default-heap buffer from `offset` (zeros past its end or when the readback fails).
   std::vector<uint8_t> Read(ID3D12Resource* buffer, size_t size, uint64_t offset = 0) {

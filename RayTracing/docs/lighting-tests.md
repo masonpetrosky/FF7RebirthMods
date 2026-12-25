@@ -26,7 +26,7 @@ Use the capture controls in [settings](settings.md) to isolate the
 bake, local reflections and direct lights. A game-only control keeps
 all three. The composite replay tests on real pixels that the game's own
 irradiance goes through unchanged and that ours, with the add-on's marker,
-takes the material's AO alone.
+takes the material's AO alone (an eye's is 1).
 
 ## Faces, hair and camera cuts
 
@@ -36,12 +36,17 @@ takes the material's AO alone.
   the cut, not the same frame number. Look at skin, brows, eyes and hair
   at full size: a sheet shrunk to fit hides single black pixels.
 - **One face for as long as needed.** `cleared_ship.sav` opens in the
-  main menu, a live close-up of Cloud in the scene's own light, and `e`
-  steps through the party. `tools/drive.py open ... --save
+  main menu, a live close-up of Cloud in the scene's own light. Combat
+  Settings (`down*2 enter`) shows each of the party the same way, `e` for
+  the next: Barret, Tifa, Aerith, Red XIII, Yuffie, Cait Sith. In the main
+  menu itself `e` does nothing. `tools/drive.py open ... --save
   build/test_saves/cleared_ship.sav` holds it open, `film=` compares any
   number of settings on the same face, and `cut=N` simulates a cut.
   `--ini NpcMotion/RayReconstructionGuideKey=75` with `k*7` shows what
   Ray Reconstruction is given.
+- **The same pose for many settings.** In the world `c` opens the commands
+  menu, which slows the scene almost to a stop. Cloud's hair stays within a
+  few pixels over a dozen films. Look at each picture before boxing an edge.
 - **A step of a film is on its own.** The capture sequence counts frames
   and settling in presents, and each step starts from the session's
   settings with its own crop. Name the whole lighting in every step
@@ -57,7 +62,7 @@ takes the material's AO alone.
   the room is too bright. `tools/drive.py` has `face=HEADING` and `tilt=PITCH` for views that
   come back exactly.
 - **Give it time.** The probes take 1,500 presents to settle after a switch of the mode. A change
-  of `fill` or `bounced` alone is there at once.
+  of `fill_percent` or `bounced` alone is there at once.
 - **Compare in nits, not on the picture.** Film `pt_debug` 201326592 (no light), 167772160 (an
   even 300 nits), 184549376 (the bake), then the light in question. In a box on a surface the
   light is 300 x (picture - none) / (even - none). Haze, dirty panes and the surface's own
@@ -67,6 +72,30 @@ takes the material's AO alone.
   `light_shape` the sheen against brute force, `shown_light` the artists' third under ours,
   `player_lighting` both modes whole. `bake_grid` holds our reading of the game's bake
   against SampleGI's own output.
+
+## Chapter openings, and a level that streams in
+
+- **Every chapter's first minutes** without playing: `tools/chapter_tour.py record FOLDER CHAPTER`
+  starts it from the menu of `cleared_ship.sav` and films the game's light, PT and RT by turns, then
+  the first frames after the opening's camera cuts. `sheet` and `cuts` lay them out. The camera moves on
+  between the pictures of a round, so compare what is lit how, not the mean values.
+- **Chapter 6 is the test of streaming**: the camera flies into a harbour while its details come in
+  (`6 --rounds 12 --settle 24 --cuts 0`, two minutes; `--also "def:path_traced=0,gi=0,reflections=0"`
+  adds the shadows and AO profile). Dark patches on walls that the game has none on are ours, but look
+  first whether the game draws the wall whole yet.
+- **Whether our scene is whole** is in the log, and `tools/scene_log.py` puts it in a line (printed after each tour):
+  over 95% of the judgements against the picture should go well. The airstrip of Chapter 10 had 27% when its ground was
+  missing, in a cutscene that looked right. So let a tour run on into the play that follows (`--wait`), and judge it by
+  that line before the pictures.
+- **What stands in the way** is in the same folder. `check_N.bin`, once a second, holds the distance to
+  our scene and to the drawn surface for 480 x 270 points and what the ray met
+  (`RayTracing/tools/check_image.py`). The log line "ours stands before the drawn surface" names the
+  meshes and props. The film's files are written some 3 s after their pictures were taken, so match a
+  check to a picture by its view, not by the files' times.
+- **Offline**: `street.stale` lights a saved street with our scene five details behind the game's,
+  `street.environment` chooses what an instance table holds, `prop_masks` cuts props out by their masks, `strands` a
+  character's fur by its two. (`export_draw_masks.py` writes its masks into `<scene>-draws`. `export_meshlet_draws.py`
+  copies that folder to `<scene>-world-draws`, so run it after, or copy the masks there too.)
 
 ## Dense rooms and moving cameras
 
@@ -281,12 +310,27 @@ At the river all 63 prefab structures were ready.
 
 Replay each ambient capture with
 `RayTracing/tools/rdc/replay_ambient.py DUMP --gbv`.
-Kalm, the ship, the mine carts and bridge, the river and Costa del
-Sol each have 2,073,600 pixels. With the game's own irradiance the
-patched composite gives the original output at every pixel. With ours
-(marker 2) it takes the irradiance times the material's own AO, and the
-rest of the shader stays as it is. This checks placement and
+Kalm, the ship, the mine carts and bridge, the river, Costa del Sol, the
+cabin and the airstrip each have 2,073,600 pixels. With the game's own
+irradiance the patched composite gives the original output at every pixel.
+With ours (marked, `src/fill_mark.h`) it takes the irradiance times the shade
+the game gives for the AO painted on the surface, without the screen's. That
+includes the light it puts back for the bounces in a crease. The rest of the
+shader stays as it is. What the mark asks for of the artists' light has to be
+that share of what the composite itself makes of their bake, and our own
+reading of it (for the sky) has to agree with that. This checks placement and
 arithmetic. The live tests above are needed to judge the choice of light.
+
+`composite_test DXC_FOLDER MANIFEST --lights PREFIX` writes the ambient light
+as the game shows it and as its bake is stored, in nits, for a frame's boxes
+to be compared with a film's.
+
+`RayTracing/tools/rdc/ambient_look.py FOLDER SCENE OUT.png` does that without
+the game, for the ambient light alone. It lights a saved frame (`kalm`, `ship`
+or `street`) with the player's own passes, runs the patched composite on it
+(`composite_test --shown`) and writes the game's picture beside ours. It prints
+our light over the game's for skin, hair and cloth. After a change to a
+shader, build the tests and add `--again`.
 
 ## Projected lamp light
 
@@ -450,9 +494,11 @@ These cases supplement the original offline suite. They cannot recover
 the exact frames that were lost on December 14.
 
 For kernel timings only, add `--player-profile` to the capture set
-command. It runs only the three `player` scenes, using the same materials
-and geometry without GPU validation. The timestamps separate the cache
-update, base sampling, and character and glossy work.
+command. It runs only the four `player` scenes, using the same materials
+and geometry without GPU validation. The timestamps separate path
+tracing's direct light, the cache update, base sampling, and character
+and glossy work. `face.player` is the Chapter 12 cabin, a moving set with
+six faces close up and the dearest view we know.
 Discard 32 frames and take the median of eight 12-frame averages. Each
 column has its own median. Use unfilmed game sessions for player frame rates.
 
@@ -465,9 +511,27 @@ Skip invalid and unlit pixels. Compare the temporal variance of pixels,
 square root of the sum of the block sums' variances divided by the sum
 of the individual pixel variances. Independent noise gives about 1.
 Pixels that vary together can have the same individual noise level
-but look much worse in a large patch of the picture. For these three
+but look much worse in a large patch of the picture. The same numbers
+come for skin, eyes, hair, fur and the rest, also of the means of eight
+frames in a row: noise that stays from frame to frame hardly shrinks
+there, and Ray Reconstruction shows it. For these
 static views, flag a ratio above 1.15 at either scale. Real moving
 cameras need a separate comparison after reconstruction.
+
+## Smaller cards
+
+`RayTracing/tests/vram_hog.cpp` (`vram_hog MIB SECONDS`, built with the offline
+tests) holds video memory at the highest priority, copies about in it and ends
+by itself: the game beside it has what a smaller card has. `SoupMB` and
+`BlasMB` in the INI set our scene's memory (0: by the card's). Read what was
+left out for room with `tools/scene_log.py`.
+
+## A frame of a place behind menus
+
+`tools/rdc_place.py FOLDER --save build/test_saves/cleared_ship.sav` runs the
+game under RenderDoc and takes the steps of `tools/drive.py send`, so that a
+chapter's opening can be reached and a frame captured with `frame=1`. Then
+export what a test needs (`RayTracing/tools/rdc/`).
 
 ## Recovery when Ray Reconstruction stops
 

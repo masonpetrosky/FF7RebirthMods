@@ -33,7 +33,7 @@ class SoftEdges {
     uint32_t debug = 0;  // 1 = fringe opacity, 2 = fringe colour, 3 = core pixels
     // Ray Reconstruction needs the colour before transparency. Its format is known only after the blend.
     bool snapshot = false;
-    uint64_t frame = 0;
+    uint64_t present = 0;  // the present count, for what the blend replaces (ReleaseRetired)
   };
 
   SoftEdges() = default;
@@ -45,9 +45,9 @@ class SoftEdges {
   bool Initialize(ID3D12Device* device, std::string* error);
   bool initialized() const { return root_signature_ != nullptr; }
 
-  // Makes sure the targets and the lighting levels have this size. Textures replaced by a resize stay alive for a few
-  // frames. Returns false if they could not be created.
-  bool EnsureSize(uint32_t width, uint32_t height, uint64_t frame);
+  // Makes sure the targets and the lighting levels have this size. Textures replaced by a resize at `present` stay
+  // alive until ReleaseRetired. Returns false if they could not be created.
+  bool EnsureSize(uint32_t width, uint32_t height, uint64_t present);
   bool Matches(uint32_t width, uint32_t height) const;
   uint32_t width() const { return width_; }  // 0 before the first EnsureSize
   uint32_t height() const { return height_; }
@@ -56,7 +56,6 @@ class SoftEdges {
   D3D12_CPU_DESCRIPTOR_HANDLE target_rtv(uint32_t i) const {
     return {rtvs_.ptr + static_cast<SIZE_T>(i) * rtv_increment_};
   }
-  static const float* ClearColor(uint32_t i);
   // The targets hold valid data once they have been cleared after their creation.
   bool coverage_valid() const { return coverage_valid_; }
 
@@ -67,17 +66,15 @@ class SoftEdges {
                  const Settings& settings);
   // Clears the targets (they are in the RENDER_TARGET state between passes).
   void Clear(ID3D12GraphicsCommandList* cmd);
-  // This frame's colour before the fringe in the requested upscaler format (UNKNOWN means the scene format).
-  // Returns null for an unavailable format, a missed blend or an older frame. Borrowed in NON_PIXEL_SHADER_RESOURCE.
-  ID3D12Resource* snapshot(DXGI_FORMAT format, uint64_t frame, ID3D12Resource** scene);
-  // After a clear recorded elsewhere (target_rtv(i) with ClearColor(i)).
-  void MarkCleared() {
-    std::lock_guard lock(mutex_);
-    coverage_valid_ = targets_[0] != nullptr;
-  }
+  // The colour before the last blend's fringe in the requested upscaler format (UNKNOWN means the scene format).
+  // Returns null for an unavailable format, a missed blend or after DropSnapshot. Borrowed in
+  // NON_PIXEL_SHADER_RESOURCE.
+  ID3D12Resource* snapshot(DXGI_FORMAT format, ID3D12Resource** scene);
+  // The last blend's snapshot has served its frame: none until the next blend takes one.
+  void DropSnapshot();
 
-  // Releases textures retired at least `frames` frames ago (all with frames = 0).
-  void ReleaseRetired(uint64_t frame, uint64_t frames);
+  // Releases textures retired at least `presents` presents ago (all with presents = 0).
+  void ReleaseRetired(uint64_t present, uint64_t presents);
 
  private:
   struct Table {
@@ -113,11 +110,10 @@ class SoftEdges {
   ID3D12Resource* snapshots_[kSnapshots] = {};
   DXGI_FORMAT snapshot_source_format_ = DXGI_FORMAT_UNKNOWN;
   bool snapshot_allocated_ = false;
-  ID3D12Resource* snapshot_scene_ = nullptr;  // only compared, never used
-  uint64_t snapshot_frame_ = 0;
+  ID3D12Resource* snapshot_scene_ = nullptr;  // only compared, never used; null: no snapshot to give
   struct Retired {
     ID3D12Resource* resource;
-    uint64_t frame;
+    uint64_t present;
   };
   std::vector<Retired> retired_;
 };

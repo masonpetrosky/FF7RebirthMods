@@ -353,18 +353,20 @@ uint Picture() { return samples_pitch >> 28; }
     irradiance = ends * (4 * Luminance(bake.rgb) / (rays * pre_exposure));
   if (picture == 9u) irradiance = ray_rad / max(kNeutralAlbedo, 0.01);
   if (picture == 10u || picture == 12u) irradiance = picture == 10u ? 300.0 : 0.0;
-  if (picture == 11u) irradiance = bake.rgb / pre_exposure;
+  if (picture == 11u) irradiance = 0;  // (the bake alone: the composite has it, by the mark)
   if (picture == 13u || picture == 14u) {
     const DayAt place = DayPlace(s.surface, 0.75 * s.normal, state);
-    irradiance = picture == 13u ? DayBrings(place, s.normal).x : exp2(DayBright(place.cell)) * DayHeader().x;
+    irradiance = picture == 13u ? DayBrings(place, s.normal).x : DayMost(place);
   }
   if (picture == 8u) {
     float3 cell, glow;
-    irradiance = BounceLight(s.surface, s.geometric, state, cell, glow) ? cell : 0;
+    irradiance = BounceLight(s.over, s.geometric, state, cell, glow) ? cell : 0;
   }
   EnvironmentIrradianceB[pixel] =
-      picture > 1u ? float4(min(irradiance * pre_exposure, 60000.0), 2.0)
-                    : ShownDiffuse(bake, irradiance * pre_exposure, fill_open, GBufferB.Load(int3(pixel, 0)).a);
+      picture > 1u ? float4(min(irradiance * pre_exposure, 60000.0),
+                            picture == 11u && GameBake(bake) ? MarkOf(Luminance(max(bake.rgb, 0)), 1, 0.5) : 2.0)
+                    : ShownDiffuse(bake, irradiance * pre_exposure, fill_open, GBufferB.Load(int3(pixel, 0)).a, pixel,
+                                   frame);
   if (glow_here) {
     const float3 off = ray_origin - s.surface;
     const float bake_light =
@@ -453,7 +455,7 @@ uint Picture() { return samples_pitch >> 28; }
   if (held) Out.Store2(kSpecListOffset + n_pixels * 12u + p_idx * 8u, sample);
   Out.Store(hit_at, asuint(hit) | (held ? 0x80000000u : 0u));
   // (A metal has no diffuse colour to speak of: no rays for that light.)
-  if (is_metal) EnvironmentIrradianceB[pixel] = ShownDiffuse(EnvironmentIrradianceB[pixel], 0, 1, gb.a);
+  if (is_metal) EnvironmentIrradianceB[pixel] = ShownDiffuse(EnvironmentIrradianceB[pixel], 0, 1, gb.a, pixel, frame);
 }
 
 #elif PATH_INDIRECT_CHAR
@@ -479,9 +481,12 @@ static const float kCharReach = 100.0;  // cm: past it the characters' rays take
   const uint hit_at = kSpecListOffset + n_pixels * kSpecHitOffset + p_idx * 4u;
 
   const float device_z = Depth.Load(int3(pixel, 0));
-  const SurfaceRays s = SurfaceRaysAt(pixel, device_z, normal_bias, normal_scale);
+  const SurfaceRays s = CharacterRays(SurfaceRaysAt(pixel, device_z, normal_bias, normal_scale), pixel, normal_bias,
+                                      normal_scale);
   const float material = GBufferB.Load(int3(pixel, 0)).a;
   const uint model = uint(round(material * 255.0)) & 15u;
+  const bool body = BodyPixel(int2(pixel), model);
+  const float own_hair = HairOrFur(model, body) ? kOwnHair : 0.0;
   NoteMarks(material, true);
 
   const uint frame = rays_and_frame >> 16;
@@ -492,7 +497,6 @@ static const float kCharReach = 100.0;  // cm: past it the characters' rays take
   uint state = Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash(frame * 0xCB1AB31Fu ^ 0x9E37u)));
   const float3 sky = BounceSky();
   const float3 ray_origin = SafeRayOrigin(s);
-  const bool body = BodyPixel(int2(pixel), model);
 
   // The game's subsurface filter blurs noise into patches before RR sees
   // it. Double the rays for skin and eyes, and for all in the two frames
@@ -522,8 +526,8 @@ static const float kCharReach = 100.0;  // cm: past it the characters' rays take
   const bool omit_moving = (samples_pitch & 0x2000000u) != 0 && GlowSquare(id, rect_size) == 0;
   float4 known = 0;
   float3 unlearned = 0;
-  // Hair's reflection too, off its lobe over strands thinner than a pixel: of dark hair's ambient light it is five
-  // sixths, and the game's would be the one light on it at the level of the bake.
+  // Hair's reflection too, off its lobe over strands thinner than a pixel: of dark hair's ambient light it is more than
+  // half, and the game's would be the one light on it at the level of the bake.
   const bool mirrors = !has_spec && model != 0u;
   // The light where the open rays end, for all of them at once (far_light.hlsli). Tests: pt_debug 16777216 has each
   // look for itself, as before.
@@ -539,7 +543,7 @@ static const float kCharReach = 100.0;  // cm: past it the characters' rays take
       const float3 direction = net ? RayDirectionNet(s, pixel, frame, r, firstbithigh(d_rays))
                                    : RayDirectionStratified(s, pixel, frame, r, d_rays);
       const float3 rad = GatherRaySharcFast(ray_origin, direction, sky, state, first_t, trace_mask, true, diff_em_cap,
-                                            false, kCharReach, dynamic_reach, body, at_once);
+                                            false, kCharReach, dynamic_reach, body, at_once, own_hair);
       AddWay(ways, r, direction);
       if (!omit_moving || !g_first_dynamic)
         diff_rad += rad - (glow_here ? g_first_glow : 0);  // the glow lights' light below in its place
@@ -588,7 +592,7 @@ static const float kCharReach = 100.0;  // cm: past it the characters' rays take
   }
   if ((test_bits & 2u) != 0) diff_rad = 0;
   EnvironmentIrradianceB[pixel] =
-      ShownDiffuse(EnvironmentIrradianceB[pixel], diff_rad * pre_exposure, fill_open * inv_d, material);
+      ShownDiffuse(EnvironmentIrradianceB[pixel], diff_rad * pre_exposure, fill_open * inv_d, material, pixel, frame);
 
   if (!has_spec) {
     if (mirrors) {
@@ -658,7 +662,7 @@ void GlowSeenAdd(uint light, uint which, uint2 id) {
         if (met) GlowSeenAdd(light, 2u, id);
       }
       if (met) {
-        // (Into what the base pass has mixed already: ShownDiffuse.)
+        // (Into the base pass's, which is our part of the light already: ShownDiffuse.)
         const float ours = (bake > 0 ? 1 - FillShare() : 1) * BouncedLevel();
         const float4 was = EnvironmentIrradianceB[pixel];
         EnvironmentIrradianceB[pixel] = float4(min(was.rgb + glow * (pre_exposure * ours), 60000.0), was.a);

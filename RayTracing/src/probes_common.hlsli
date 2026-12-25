@@ -27,7 +27,7 @@ ByteAddressBuffer LampsIn : register(t12);     // lamps.hlsli's: the game's lamp
 #define FAR_LIGHT (PATH_INDIRECT_CHAR || GATHER_CACHED)
 #if BOUNCE_EMISSIVE
 Texture2D<float2> Velocity : register(t13);
-#elif PATH_INDIRECT_CHAR
+#elif FAR_LIGHT
 Texture2D<float4> GBufferD : register(t13);  // hair: which way is out of the head (without it, G-buffer A)
 #endif
 #if ACCUMULATE || PROBE_PIXEL || PATH_INDIRECT_BASE || PATH_INDIRECT_SPEC || PATH_INDIRECT_CHAR
@@ -61,7 +61,7 @@ cbuffer ProbeConstants : register(b2) {
 #include "alpha.hlsli"
 #include "albedo.hlsli"
 #include "scene_rays.hlsli"
-#define FF7RT_BODY_MARKS Fit
+#define FF7RT_PIXEL_MARKS Fit
 #include "surface_rays.hlsli"
 // A test's picture of our light by where it began (the toggle `day`, 2 and 3): 0 all, 1 the day's alone, 2 all but the
 // day's.
@@ -79,10 +79,10 @@ float3 BounceSun() { return sun_color * BounceGains().x; }
 
 static const uint kStatic = 0x02;           // InstanceMask bit of the environment alone (draws.hpp)
 static const uint kDynamic = 0x04;          // InstanceMask bit of the characters and props alone (draws.hpp)
-static const uint kBodies = 0x08;           // and of the characters' parts that cast (draws.hpp)
+static const uint kBodies = 0x08;           // and of what casts of the people and creatures (draws.hpp)
 // What stands between a surface a ray met and one of the game's broad fill lights (lamps::Lamp::extra 1), of what
 // `mask` holds. They shine on their cast from beyond the set's walls, and the game shadows them by nothing. They light
-// what a ray meets as they light the picture (direct_light.hlsl, kFlagFills): characters alone shade them. Behind the
+// what a ray meets as they light the picture (direct_light.hlsl, kFlagFills): people alone shade them. Behind the
 // walls they were lost to the bounce, and as the strongest lamps by far they took nearly every pick of a flying cabin's
 // hits (LampsOverPiStochastic): no light most times, and all of it at once at the others.
 uint FillMask(uint mask) { return (mask & kDynamic) != 0 ? kBodies : 0u; }
@@ -136,6 +136,7 @@ float3 SunToward(DayAt place, float3 normal) {
   const float facing = dot(normal, to_sun);
   return facing > 0 ? BounceSun() * (SunWithin(place) * facing / kPi) : 0;
 }
+#include "sun_map.hlsli"
 #include "gi_light.hlsli"
 #define FF7RT_FILL_MASK(mask) FillMask(mask)
 #include "lamps.hlsli"
@@ -946,7 +947,7 @@ void TagTerm(uint kind, uint hop, float3 term, float d) {
 // `met`: the lift met such a wall. (Its rays' daylight is that of the place on this side of it: bake_light.hlsli.)
 float3 SafeRayOrigin(SurfaceRays s, out bool met) {
   const float3 cam_dir = (ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz - s.surface) / max(s.distance, 1e-3);
-  const float3 base = s.surface + cam_dir * min(0.5, 0.25 * s.bias);
+  const float3 base = s.over + cam_dir * min(0.5, 0.25 * s.bias);
   RayDesc lift;
   lift.Origin = base;
   lift.Direction = s.geometric;
@@ -996,19 +997,19 @@ static uint g_first_face = 0;
 
 bool SeenThroughSuspect(SurfaceRays s, float3 origin, float3 direction, float first_t) {
   if (g_first_face < SEEN_THROUGH_FACES || first_t < 0) return false;
-  const float height = dot(origin + direction * first_t - s.surface, s.geometric);
+  const float height = dot(origin + direction * first_t - s.over, s.geometric);
   return height > -s.bias && height < SEEN_THROUGH_BAND * s.bias;
 }
 
 bool SeenThroughOrigin(SurfaceRays s, out float3 origin) {
-  origin = s.surface;
+  origin = s.over;
   const float3 cam_dir = (ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz - s.surface) / max(s.distance, 1e-3);
   const float pull = min(0.5, 0.25 * s.bias);
   const float facing = dot(cam_dir, s.geometric), slope = max(facing, 0.1);
   const float reach = SEEN_THROUGH_BAND * s.bias / slope;
   if (!(reach > pull)) return false;
   RayDesc seen;
-  seen.Origin = s.surface + cam_dir * reach;
+  seen.Origin = s.over + cam_dir * reach;
   seen.Direction = -cam_dir;
   seen.TMin = 0;
   seen.TMax = reach - pull;
@@ -1018,9 +1019,9 @@ bool SeenThroughOrigin(SurfaceRays s, out float3 origin) {
   if (through.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return false;
   const float crossing = reach - through.CommittedRayT();  // from the surface, along the camera's ray
   const float over = max(0.0, crossing * facing) + kSeenThroughClear;
-  float3 base = s.surface + cam_dir * pull + s.geometric * over;
+  float3 base = s.over + cam_dir * pull + s.geometric * over;
   if (through.CommittedTriangleFrontFace()) {
-    const float3 open = s.surface + cam_dir * (crossing + kSeenThroughClear / slope);
+    const float3 open = s.over + cam_dir * (crossing + kSeenThroughClear / slope);
     const float3 to_base = base - open;
     const float span = length(to_base);
     if (span > 1e-3) {
@@ -1172,6 +1173,15 @@ float3 WallSafeOrigin(float3 at, float3 normal, float bias) {
   return origin;
 }
 
+// How far over a ray's hit its own rays start, to the light and on: over our copy of the environment as far as over the
+// picture's surfaces; over a character or a prop, which our scene has as the game draws it, next to nothing. From 3 cm
+// off the inner side of a collar they began inside the neck, and had the light behind it. (Off strands as far as off
+// the environment: those beside them do not shade them, whose colour is that of all of them.)
+float HitLift(float3 hit, float3 camera, bool drawn) {
+  const float distance = length(hit - camera);
+  return drawn ? CloseLift(normal_bias, normal_scale, distance) : normal_bias + normal_scale * distance;
+}
+
 #if FAR_LIGHT
 // Set by GatherRaySharcFast where it is to leave the light at its reach to the caller: its first hop met nothing before.
 static bool g_first_open = false;
@@ -1179,13 +1189,14 @@ static bool g_first_open = false;
 
 #if PATH_INDIRECT_BASE || PATH_INDIRECT_CHAR || GATHER_CACHED
 // Cached lighting at static hits, with optional far-field lookup and metallic continuation.
-// `through_hair`: a body's rays (game_surface.hlsli's IsBody), of which each card of hair on their way lets its share
+// `through_hair`: a body's rays (surface_rays.hlsli's BodyPixel), of which each card of hair on their way lets its share
 // go on, as it does of a light (hair_light.hlsli): the light round the head reaches into its hair and the skin under it.
 // `leave_far`: nothing is added for a ray that gets to its reach (g_first_open: far_light.hlsli).
+// `own_hair`: the cards nearer than this many cm let it on whole (a hair's own: far_light.hlsli's kOwnHair).
 float3 GatherRaySharcFast(float3 origin, float3 direction, float3 sky, inout uint state, out float first_t,
                           uint first_mask, bool first_sky, float emissive_cap, bool allow_metal_bounce,
                           float first_reach = 0.0, float dynamic_reach = 0.0, bool through_hair = false,
-                          bool leave_far = false) {
+                          bool leave_far = false, float own_hair = 0.0) {
   const float hair_lets = through_hair ? float((probe_flags >> kHairLetsShift) & 0xFFu) * (1.0 / 255.0) : 0.0;
   const float3 camera = ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz;
   const float3 pre = ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
@@ -1217,16 +1228,22 @@ float3 GatherRaySharcFast(float3 origin, float3 direction, float3 sky, inout uin
     ray.TMax = reach > 0.0 ? min(max(reach, dynamic_reach), max_distance) : max_distance;
 #endif
     RayQuery<RAY_FLAG_NONE> query;
-    query.TraceRayInline(Scene, RAY_FLAG_NONE, h == 0 ? first_mask : later_mask, ray);
-    float masked_t = -1;
+    // (The bounce of a moving hit takes leaves, hair and torn cloth as solid: it passes them all over a character, and
+    // asking each costs a tenth of the pass. Under the trees of a promenade 0.3% of a face's bounced light, in a cabin
+    // none: docs/recon.md, "Cut-out clothes are mostly whole".)
+    query.TraceRayInline(Scene, h != 0 && g_first_dynamic ? RAY_FLAG_FORCE_OPAQUE : RAY_FLAG_NONE,
+                         h == 0 ? first_mask : later_mask, ray);
+    float masked_t = -1, strand_t = -1;
     while (query.Proceed()) {
+      bool cloth = false;
       if (query.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE &&
           EnvironmentKeeps(query.CandidateInstanceID(), query.CandidateGeometryIndex(), query.CandidatePrimitiveIndex(),
-                           query.CandidateTriangleBarycentrics())) {
-        if (hair_lets > 0 && h == 0 && (query.CandidateInstanceContributionToHitGroupIndex() & 1u) != 0 &&
-            Random(state) < hair_lets)
+                           query.CandidateTriangleBarycentrics(), cloth)) {
+        if (hair_lets > 0 && h == 0 && StrandsAt(query.CandidateInstanceContributionToHitGroupIndex(), cloth) &&
+            (query.CandidateTriangleRayT() < own_hair || Random(state) < hair_lets))
           continue;
         masked_t = query.CandidateTriangleRayT();
+        strand_t = cloth ? -1 : masked_t;
         query.CommitNonOpaqueTriangleHit();
       }
     }
@@ -1307,7 +1324,7 @@ float3 GatherRaySharcFast(float3 origin, float3 direction, float3 sky, inout uin
       by_rays = true;
       const uint mask = env_hit ? kStatic : first_mask;
       const float3 diffuse = albedo + hit_base * (hit_metal * 0.65);
-      const float bias = normal_bias + normal_scale * length(hit - camera);
+      const float bias = HitLift(hit, camera, !env_hit && t != strand_t);
       const float3 at = env_hit ? WallSafeOrigin(hit, normal, bias) : hit + normal * bias;
       float3 direct = SunToward(there, normal);
       if (any(direct > 0) && !SunSeen(at, normal, 0.0, mask)) direct = 0;
@@ -1349,7 +1366,7 @@ float3 GatherRaySharcFast(float3 origin, float3 direction, float3 sky, inout uin
       radiance += weight * albedo * irr;
       const float3 r2 = reflect(ray.Direction, normal);
       if (dot(r2, normal) > 0.0) {
-        const float bias = normal_bias + normal_scale * length(hit - camera);
+        const float bias = HitLift(hit, camera, false);
         weight *= hit_base * hit_metal;
         DayGoesOn(here, direction, there, DayGives(there, r2, Luminance(hit_base * hit_metal)), on);
         here = there;
@@ -1447,7 +1464,7 @@ float3 GatherRayDirectSpec(float3 origin, float3 direction, float3 sky, inout ui
     }
     if (!query.CommittedTriangleFrontFace() && t != masked_t && env_hit) break;
     const float3 hit = ray.Origin + ray.Direction * t;
-    const float bias = normal_bias + normal_scale * length(hit - camera);
+    const float bias = HitLift(hit, camera, !env_hit && t != masked_t);
     const float3 normal = HitNormal(query, ray.Direction);
     const DayAt there = DayPlace(hit, DayMet(normal, direction, t), state);
     float3 hit_base;
@@ -1494,11 +1511,11 @@ float3 GatherRayDirectSpec(float3 origin, float3 direction, float3 sky, inout ui
       if (moving) bounced = MovingBounce(hit, normal, bias, pre, first_mask, Hash(state ^ 0x19B53A91u), bounced);
     }
     const float3 bounce_alb = env_hit || lambert_hits ? albedo : (albedo + hit_base * (hit_metal * 0.65));
+    bounced = SeenLight(bounced, here, there, normal, !env_hit, bounced_day);
     const float3 given = bounce_alb * (sun + lamps + bounced);
     const float through = DayThrough(here, on, direction, there, Luminance(given),
                                      DayOf(given, bounce_alb * (sun + bounced * bounced_day)));
-    bounced = SeenLight(bounced, there, normal, !env_hit);
-    radiance += weight * bounce_alb * (sun + lamps + bounced) * through;
+    radiance += weight * bounce_alb * (sun + lamps + bounced * SeenLift()) * through;
     if (emissive_cap > 0.0) {
       if (!env_hit) {
         radiance += weight * ClampEmissive(HitEmissive(query.CommittedInstanceID(), query.CommittedGeometryIndex()),
@@ -1735,10 +1752,10 @@ float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, floa
           float3 b_diff = 0;
           if (ProbesIrradianceStochastic(hit - pre, normal, -ray.Direction, state, b_diff, false, t,
                                          DayBright(there.cell))) {
-            const float day = g_day;
-            radiance += weight * albedo * SeenLight(b_diff, there, normal, false) *
-                        DayThrough(here, on, direction, there, Luminance(albedo * b_diff), day);
-            g_gathered_free += Luminance(weight * albedo * b_diff) * (1 - day);
+            float day = g_day;
+            const float3 seen = albedo * SeenLight(b_diff, here, there, normal, false, day);
+            radiance += weight * seen * (SeenLift() * DayThrough(here, on, direction, there, Luminance(seen), day));
+            g_gathered_free += Luminance(weight * seen) * (1 - day);
           }
         }
         weight *= hit_base * hit_metal;
@@ -1754,7 +1771,6 @@ float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, floa
     }
     weight *= albedo;
     DayGoesOn(here, direction, there, DayGives(there, normal, Luminance(albedo)), on);
-    here = there;
     if (h + 1 == max_hops || (h == 0 && g_dynamic_ends && !env_hit)) {
       float3 bounced = 0;
       g_day = 0;
@@ -1775,13 +1791,16 @@ float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, floa
                                      DayBright(there.cell));
       }
 #endif
-      radiance += weight * SeenLight(bounced, there, normal, !env_hit) * DayKeeps(g_day, on);
-      g_gathered_free += Luminance(weight * bounced) * (1 - g_day);
+      float day = g_day;
+      bounced = SeenLight(bounced, here, there, normal, !env_hit, day);
+      radiance += weight * bounced * (SeenLift() * DayKeeps(day, on));
+      g_gathered_free += Luminance(weight * bounced) * (1 - day);
 #if GATHER_TAG
       TagTerm(3, h, weight * bounced, 0);
 #endif
       break;
     }
+    here = there;
     const float u = Random(state), v = 2 * kPi * Random(state);
     float3 tb, bb;
     Basis(normal, tb, bb);

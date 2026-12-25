@@ -21,6 +21,7 @@
 #include <cstring>
 #include <functional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "direct_light.hpp"
@@ -414,7 +415,9 @@ inline void CheckDirectHistory(Gpu& gpu, Checks& check, uint32_t width, uint32_t
   // 4. What stands in a lamp's way. Hair, skin and eyes behind a sheet of a character's cut-out cards have the share
   // they let past (hair_light.hlsli), and so has what is marked as drawn on the skin (body_marks.hlsl; here a part of
   // the plain band by hand), every other surface nothing. The game's broad fills shine through everything, as the game
-  // draws them; with our bounced light (`fills_cast`) characters shade them, and nothing else does.
+  // draws them; with our bounced light (`fills_cast`) characters shade them, and nothing else does. And what stands
+  // within `lamp_clearance` of a lamp is let off where the game leaves the lamp unshadowed (its own fitting), never
+  // where it shadows it (LampStop: light_origin.hlsli).
   {
     const Band brow = {"brow", 40, 56, 1, 220, false}, beside = {"beside the brow", 56, 72, 1, 220, false};
     ComPtr<ID3D12Resource> marked;
@@ -432,6 +435,9 @@ inline void CheckDirectHistory(Gpu& gpu, Checks& check, uint32_t width, uint32_t
     in.fit = marked->GetGPUVirtualAddress();
     auto broad = key;
     broad.extra = 1;
+    const lamps::Lamp near_lamp = lamp_at(wall_distance - 118, 0, 0, 90000, 10);  // 18 cm beyond the sheet
+    auto near_shadowed = near_lamp;
+    near_shadowed.extra = -1;
     const HistoryScene sheet = scenes(true, false, 4000);
     const double lets = in.hair_lets;
     struct Way {
@@ -440,6 +446,7 @@ inline void CheckDirectHistory(Gpu& gpu, Checks& check, uint32_t width, uint32_t
       const lamps::Lamp& lamp;
       bool cast;
       double body, others;
+      float clearance = 25;
     };
     for (const Way& way : {Way{"a lamp behind a sheet of hair cards", cards, key, false, lets, 0},
                            Way{"a lamp behind a character", body, key, false, 0, 0},
@@ -448,10 +455,14 @@ inline void CheckDirectHistory(Gpu& gpu, Checks& check, uint32_t width, uint32_t
                            Way{"a broad fill behind a sheet of hair cards", cards, broad, true, lets, 0},
                            Way{"a lamp behind the set's wall", sheet, key, true, 0, 0},
                            Way{"the game's way: a broad fill behind a character", body, broad, false, 1, 1},
-                           Way{"the game's way: a broad fill behind the set's wall", sheet, broad, false, 1, 1}}) {
+                           Way{"the game's way: a broad fill behind the set's wall", sheet, broad, false, 1, 1},
+                           Way{"a lamp the game shadows, close behind a hood", body, near_shadowed, false, 0, 0, 200},
+                           Way{"one it leaves unshadowed there", body, near_lamp, false, 1, 1, 200}}) {
       const auto open = reference(clear, {way.lamp}, 64);
       in.fills_cast = way.cast;
+      const float clearance = std::exchange(in.lamp_clearance, way.clearance);
       const auto got = reference(way.scene, {way.lamp}, 64);
+      in.lamp_clearance = clearance;
       in.fills_cast = false;
       say(way.what, got, open, 0, all_rows);
       for (const Band& band : bands) {

@@ -7,6 +7,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <fstream>
 #include <map>
@@ -17,6 +18,7 @@
 #include <vector>
 
 #include "capture_manager.hpp"
+#include "draw_pipelines.hpp"
 #include "draws.hpp"
 #include "gpu.hpp"
 #include "textures.hpp"
@@ -30,14 +32,28 @@ struct FakeDraw {
            extra_index_at = 255, extra_weight_at = 255, id_stride = 0;
   std::vector<uint8_t> pos, skin, ids, idx, prim, clip;
   std::vector<float> bones;
-  bool casts = true;  // casters.txt (tools/export_casters.py): the game draws this section into its shadow maps
-  bool cut = false;   // ... and cuts it out by its mask there
+  bool casts = true;   // casters.txt (tools/export_casters.py): the game draws this section into its shadow maps
+  bool cut = false;    // ... and cuts it out by its mask, there or (models.txt) in the base pass
+  uint32_t model = 0;  // models.txt (tools/export_draw_masks.py): the shading model its pixel shader writes, 0 unsaid
   // masks.txt (tools/export_draw_masks.py): the first UV channel (uv_stride bytes a vertex) and the mask's mip.
   std::vector<uint8_t> uv, mask;
   uint32_t uv_stride = 0, mask_width = 0, mask_height = 0;
   ID3D12Resource *uv_buf = nullptr, *mask_tex = nullptr;
   D3D12_GPU_DESCRIPTOR_HANDLE mask_srv = {};
-  bool masked() const { return cut && mask_srv.ptr != 0 && uv_buf != nullptr; }
+  // strands.txt (the same tool): a character's that a second texture cuts out too, that texture's mip, that of the one
+  // that says where it does, and how far behind a vertex's first UVs those for it are.
+  std::vector<uint8_t> atlas, where;
+  uint32_t strands_at = draws::kNoStrands, atlas_width = 0, atlas_height = 0, where_width = 0, where_height = 0;
+  ID3D12Resource *atlas_tex = nullptr, *where_tex = nullptr;
+  D3D12_GPU_DESCRIPTOR_HANDLE atlas_srv = {}, where_srv = {};
+  // A prop's, whose vertex shader fetches its UVs for itself (uv_stride 0; fetch.txt): the buffer it fetches them from
+  // and its format, its LocalVF constants, and the TEXCOORD0 it wrote for each index (RenderDoc's, two floats).
+  std::vector<uint8_t> fetch, factory;
+  std::vector<float> texcoord;
+  uint32_t fetch_format = 0;
+  ID3D12Resource *fetch_buf = nullptr, *factory_buf = nullptr;
+  D3D12_GPU_DESCRIPTOR_HANDLE fetch_srv = {};
+  bool masked() const { return cut && mask_srv.ptr != 0 && (uv_buf != nullptr || fetch_srv.ptr != 0); }
   bool skinned() const { return kind == 1; }
   uint32_t triangles() const { return index_count / 3; }
   // identity.txt (tools/export_draws_reference.py): its Primitive buffer as the capture had it (0 for a prop) and its
@@ -51,6 +67,57 @@ struct FakeDraw {
   uint32_t idx_at = 0, pos_at = 0;
   D3D12_GPU_DESCRIPTOR_HANDLE bones_srv = {};
 };
+
+// The CPU's own reading of a draw, to compare the GPU's with.
+using Vec3 = std::array<double, 3>;
+
+template <class T>
+T At(const std::vector<uint8_t>& b, size_t at) {
+  T v{};
+  if (at + sizeof(T) <= b.size()) memcpy(&v, b.data() + at, sizeof(T));
+  return v;
+}
+
+// The section's vertex for index k in mesh space, skinned with `bones` for a character.
+inline Vec3 Local(const FakeDraw& d, uint32_t k, const std::vector<float>& bones) {
+  const uint32_t index = d.index_stride == 2 ? At<uint16_t>(d.idx, 2 * size_t{k}) : At<uint32_t>(d.idx, 4 * size_t{k});
+  const size_t v = static_cast<size_t>(static_cast<int64_t>(index) + d.base_vertex);
+  const Vec3 p = {At<float>(d.pos, 12 * v), At<float>(d.pos, 12 * v + 4), At<float>(d.pos, 12 * v + 8)};
+  if (!d.skinned()) return p;
+  Vec3 sum = {0, 0, 0};
+  for (int set = 0; set < 2; ++set) {
+    const uint32_t ia = set == 0 ? d.index_at : d.extra_index_at, wa = set == 0 ? d.weight_at : d.extra_weight_at;
+    if (ia == 255) continue;
+    for (uint32_t k4 = 0; k4 < 4; ++k4) {
+      const double w = At<uint8_t>(d.skin, v * d.skin_stride + wa + k4) / 255.0;
+      const size_t row = 4u * size_t{At<uint8_t>(d.skin, v * d.skin_stride + ia + k4)};
+      if (w == 0 || (row + 3) * 4 + 3 >= bones.size()) continue;
+      for (int c = 0; c < 3; ++c)
+        sum[c] += w * (p[0] * bones[row * 4 + c] + p[1] * bones[(row + 1) * 4 + c] + p[2] * bones[(row + 2) * 4 + c] +
+                       bones[(row + 3) * 4 + c]);
+    }
+  }
+  return sum;
+}
+
+// The section's LocalToWorld rows: a character's Primitive constants, or the GPU scene's rows of a prop's primitive.
+inline std::array<double, 16> LocalToWorld(const FakeDraw& d, const std::vector<float>& scene, uint32_t instance = 0) {
+  std::array<double, 16> m = {};
+  if (d.skinned()) {
+    for (int i = 0; i < 16; ++i) m[i] = At<float>(d.prim, 4 * size_t(i));
+  } else {
+    const size_t id = At<uint32_t>(d.ids, size_t{instance} * d.id_stride);
+    for (int i = 0; i < 16; ++i) m[i] = 28 * 4 * id + i < scene.size() ? scene[28 * 4 * id + i] : 0;
+  }
+  return m;
+}
+
+// A point of the mesh in translated world.
+inline Vec3 Translate(const Vec3& p, const std::array<double, 16>& m, const Vec3& pre_view) {
+  Vec3 t;
+  for (int c = 0; c < 3; ++c) t[c] = p[0] * m[c] + p[1] * m[4 + c] + p[2] * m[8 + c] + m[12 + c] + pre_view[c];
+  return t;
+}
 
 // The Primitive buffers of the draws of several references (the base pass's and the shadow passes'), one upload buffer
 // per Primitive buffer of the capture, so that draws of the same character have the same address, as in game.
@@ -102,22 +169,54 @@ class FakeDraws {
     while (casters >> eid >> casts >> cut)
       for (FakeDraw& f : draws)
         if (f.eid == eid) f.casts = casts != 0, f.cut = cut != 0;
+    // What the base pass's pixel shaders do with a mask: the shading model they write, and whether they throw away.
+    std::ifstream models(root / "models.txt");
+    for (uint32_t model = 0, discards = 0; models >> eid >> model >> discards;)
+      for (FakeDraw& f : draws)
+        if (f.eid == eid) f.model = model, f.cut = f.cut || discards != 0;
     // The masked ones' UVs and masks.
-    std::ifstream masks(root / "masks.txt");
+    std::ifstream masks(root / "masks.txt"), fetches(root / "fetch.txt");
+    std::map<uint32_t, uint32_t> fetch_formats;
+    for (uint32_t format = 0; fetches >> eid >> format;) fetch_formats[eid] = format;
     uint32_t uv_stride = 0, width = 0, height = 0, mip = 0, width0 = 0, height0 = 0;
-    uint32_t mask_count = 0;
+    uint32_t mask_descriptors = 0;
     while (masks >> eid >> uv_stride >> width >> height >> mip >> width0 >> height0)
       for (FakeDraw& f : draws)
         if (f.eid == eid && f.cut) {
-          f.uv = ReadFile(root / ("d" + std::to_string(eid) + "_uv.bin"));
-          f.mask = ReadFile(root / ("d" + std::to_string(eid) + "_mask.bin"));
+          const auto file = [&](const char* name) { return root / ("d" + std::to_string(eid) + "_" + name + ".bin"); };
+          f.mask = ReadFile(file("mask"));
           f.uv_stride = uv_stride;
           f.mask_width = width;
           f.mask_height = height;
-          mask_count += !f.uv.empty() && !f.mask.empty();
+          if (uv_stride != 0) {
+            f.uv = ReadFile(file("uv"));
+          } else {
+            f.fetch = ReadFile(file("fetch"));
+            f.factory = ReadFile(file("factory"));
+            f.texcoord = ReadArray<float>(file("texcoord"));
+            f.fetch_format = fetch_formats[eid];
+          }
+          mask_descriptors += !f.mask.empty() && !f.uv.empty() ? 1 : !f.mask.empty() && !f.fetch.empty() ? 2 : 0;
+        }
+    std::ifstream strands(root / "strands.txt");
+    uint32_t at = 0, atlas_width = 0, atlas_height = 0;
+    while (strands >> eid >> at >> width >> height >> atlas_width >> atlas_height)
+      for (FakeDraw& f : draws)
+        if (f.eid == eid && f.cut && !f.uv.empty()) {
+          f.where = ReadFile(root / ("d" + std::to_string(eid) + "_where.bin"));
+          f.atlas = ReadFile(root / ("d" + std::to_string(eid) + "_strands.bin"));
+          f.strands_at = at;
+          f.where_width = width;
+          f.where_height = height;
+          f.atlas_width = atlas_width;
+          f.atlas_height = atlas_height;
+          mask_descriptors += 2;
         }
     view = ReadArray<float>(root / "view.bin");
     scene = ReadArray<float>(root / "scene.bin");
+    // (A reference of characters alone has no GPU scene.)
+    if (scene.empty() && std::all_of(draws.begin(), draws.end(), [](const FakeDraw& f) { return f.skinned(); }))
+      scene.assign(size_t{28} * 4, 0.0f);
     if (draws.empty() || view.size() < 1024 || scene.empty()) {
       *error = "no draws reference in " + root.string();
       return false;
@@ -136,7 +235,7 @@ class FakeDraws {
         f.ids = ReadFile(file("ids"));
       }
     }
-    const uint32_t descriptors = skinned + 1 + mask_count;
+    const uint32_t descriptors = skinned + 1 + mask_descriptors;
     increment_ = gpu.device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     if (arena != nullptr) {
       if (!arena->Take(descriptors, &next_)) {
@@ -177,10 +276,22 @@ class FakeDraws {
       } else {
         f.ids_buf = gpu.Upload(f.ids);
       }
-      if (f.cut && !f.uv.empty() && !f.mask.empty()) {
-        f.uv_buf = gpu.Default(f.uv.data(), f.uv.size());
+      if (f.cut && !(f.uv.empty() && f.fetch.empty()) && !f.mask.empty()) {
+        if (!f.uv.empty()) {
+          f.uv_buf = gpu.Default(f.uv.data(), f.uv.size());
+        } else {
+          f.fetch_buf = gpu.Default(f.fetch.data(), f.fetch.size());
+          f.factory_buf = gpu.Upload(f.factory);
+          f.fetch_srv = FetchSrv(gpu, f);
+        }
         f.mask_tex = Bc4Texture(gpu, f.mask, f.mask_width, f.mask_height);
         if (f.mask_tex != nullptr) f.mask_srv = TextureSrv(gpu, f.mask_tex);
+        if (f.strands_at != draws::kNoStrands) {
+          f.where_tex = Bc4Texture(gpu, f.where, f.where_width, f.where_height);
+          f.atlas_tex = Bc4Texture(gpu, f.atlas, f.atlas_width, f.atlas_height);
+          if (f.where_tex != nullptr) f.where_srv = TextureSrv(gpu, f.where_tex);
+          if (f.atlas_tex != nullptr) f.atlas_srv = TextureSrv(gpu, f.atlas_tex);
+        }
       }
     }
     return true;
@@ -217,12 +328,14 @@ class FakeDraws {
     return f.section_id != 0 ? f.section_id : 0x5EC7000000000000ull | f.eid;
   }
 
-  // Another shader-visible heap holding the same descriptors (the bones', the GPU scene's, the masks'), as the game
-  // draws with descriptors in several heaps (docs/recon.md, "Session 18"): Record(f, k) hands out heap k's, HeapAt(k)
-  // is the heap. Heap 0 is Load's. Its index, or -1.
+  // Another shader-visible heap holding the same descriptors (the bones', the GPU scene's, the masks' and the props'
+  // UVs'), as the game draws with descriptors in several heaps (docs/recon.md, "Session 18"): Record(f, k) hands out
+  // heap k's, HeapAt(k) is the heap. Heap 0 is Load's. Its index, or -1.
   int AddHeap(Gpu& gpu, std::string* error) {
     uint32_t descriptors = 1;
-    for (const FakeDraw& f : draws) descriptors += (f.bones_buf != nullptr) + (f.mask_tex != nullptr);
+    for (const FakeDraw& f : draws)
+      descriptors += (f.bones_buf != nullptr) + (f.mask_tex != nullptr) + (f.fetch_buf != nullptr) +
+                     (f.where_tex != nullptr) + (f.atlas_tex != nullptr);
     HeapCopy c;
     const D3D12_DESCRIPTOR_HEAP_DESC desc = {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, descriptors,
                                              D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
@@ -240,6 +353,9 @@ class FakeDraws {
                                                      static_cast<uint32_t>(f.bones.size() / 4), 0)
                                                : D3D12_GPU_DESCRIPTOR_HANDLE{});
       c.masks.push_back(f.mask_tex != nullptr ? TextureSrv(gpu, f.mask_tex) : D3D12_GPU_DESCRIPTOR_HANDLE{});
+      c.fetches.push_back(f.fetch_buf != nullptr ? FetchSrv(gpu, f) : D3D12_GPU_DESCRIPTOR_HANDLE{});
+      c.wheres.push_back(f.where_tex != nullptr ? TextureSrv(gpu, f.where_tex) : D3D12_GPU_DESCRIPTOR_HANDLE{});
+      c.atlases.push_back(f.atlas_tex != nullptr ? TextureSrv(gpu, f.atlas_tex) : D3D12_GPU_DESCRIPTOR_HANDLE{});
     }
     heap = own;
     next_ = own_next;
@@ -258,6 +374,8 @@ class FakeDraws {
     if (f.skinned()) r.geometry.bones = c.bones[i];
     else r.scene = c.scene;
     if (r.masked) r.mask = c.masks[i];
+    if (r.masked && !f.skinned()) r.uv_fetch.buffer = c.fetches[i];
+    if (r.strands.there()) r.strands = {c.atlases[i], c.wheres[i], r.strands.at};
     return r;
   }
 
@@ -282,12 +400,22 @@ class FakeDraws {
     r.shadow = shadow_;
     r.casts = shadow_ || f.casts;
     r.section = Section(f);
+    if (f.skinned() && f.model != 0) {
+      using Cut = capture::DrawRecord::Cut;
+      r.cut = f.model == DrawLayout::kHairModel ? Cut::kHair : Cut::kOther;
+      r.body = IsBodyModel(f.model) || f.strands_at != draws::kNoStrands;
+    }
     if (f.masked()) {
       r.masked = true;
       r.mask = f.mask_srv;
-      r.geometry.uvs = f.uv_buf->GetGPUVirtualAddress();
-      r.geometry.uv_stride = f.uv_stride;
-      r.geometry.uv_bytes = static_cast<uint32_t>(f.uv.size());
+      if (f.uv_buf != nullptr) {
+        r.geometry.uvs = f.uv_buf->GetGPUVirtualAddress();
+        r.geometry.uv_stride = f.uv_stride;
+        r.geometry.uv_bytes = static_cast<uint32_t>(f.uv.size());
+        r.strands = {f.atlas_srv, f.where_srv, f.strands_at};
+      } else {
+        r.uv_fetch = {f.fetch_srv, f.factory_buf->GetGPUVirtualAddress()};
+      }
     }
     return r;
   }
@@ -349,7 +477,7 @@ class FakeDraws {
       if (r != nullptr) r->Release();
     for (FakeDraw& f : draws)
       for (ID3D12Resource* r : {f.pos_buf, f.idx_buf, f.skin_buf, f.bones_buf, f.prim_shared ? nullptr : f.prim_buf,
-                                f.ids_buf, f.uv_buf, f.mask_tex})
+                                f.ids_buf, f.uv_buf, f.mask_tex, f.where_tex, f.atlas_tex, f.fetch_buf, f.factory_buf})
         if (r != nullptr) r->Release();
     for (ID3D12Resource* r : {view_buf, scene_buf})
       if (r != nullptr) r->Release();
@@ -379,7 +507,7 @@ class FakeDraws {
   struct HeapCopy {
     ID3D12DescriptorHeap* heap = nullptr;
     D3D12_GPU_DESCRIPTOR_HANDLE scene = {};
-    std::vector<D3D12_GPU_DESCRIPTOR_HANDLE> bones, masks;  // per draw (0 where it has none)
+    std::vector<D3D12_GPU_DESCRIPTOR_HANDLE> bones, masks, fetches, wheres, atlases;  // per draw (0: it has none)
   };
   std::vector<HeapCopy> extra_heaps_;
   // A texture's SRV (every mip) in the next free slot of the heap.
@@ -390,6 +518,13 @@ class FakeDraws {
     D3D12_GPU_DESCRIPTOR_HANDLE handle = heap->GetGPUDescriptorHandleForHeapStart();
     handle.ptr += uint64_t{next_++} * increment_;
     return handle;
+  }
+
+  // A prop's UV buffer as the game's typed view of it.
+  D3D12_GPU_DESCRIPTOR_HANDLE FetchSrv(Gpu& gpu, const FakeDraw& f) {
+    const DXGI_FORMAT format = static_cast<DXGI_FORMAT>(f.fetch_format);
+    return Srv(gpu, f.fetch_buf, format,
+               static_cast<uint32_t>(f.fetch.size() / (format == DXGI_FORMAT_R16G16_FLOAT ? 4 : 8)), 0);
   }
 
   D3D12_GPU_DESCRIPTOR_HANDLE Srv(Gpu& gpu, ID3D12Resource* buffer, DXGI_FORMAT format, uint32_t elements,

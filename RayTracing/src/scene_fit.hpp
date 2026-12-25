@@ -13,7 +13,7 @@
 #include <cstdint>
 #include <string>
 
-#include "body_marks.h"
+#include "ray_lift.h"
 
 namespace ff7rt::scene_fit {
 
@@ -29,13 +29,22 @@ constexpr uint32_t kNoName = 0xFFFFFFFFu;
 // face its rasterizer culls, a character or prop it hides around its camera), the run's sum of them, and the
 // judgements with more than its nearer limit of them (the camera inside a mesh).
 constexpr uint32_t kThroughAt = kPrevVerdictAt + 1, kThroughSumAt = kThroughAt + 1, kInsideAt = kThroughSumAt + 1;
-static_assert(kInsideAt < kMetAt, "a name a row of the grid, the previous verdict and the culled faces' counts");
-static_assert(kWords <= FF7RT_BODY_MARKS_AT, "the body marks begin behind the verdict's words");
-// The buffer whole, with the body marks (RecordMarks) of a view of `width` x `height`; ours holds those of 8K.
-constexpr uint64_t BufferBytes(uint32_t width, uint32_t height) {
+static_assert(kInsideAt < FF7RT_RAY_LIFTS_SEEN && FF7RT_RAY_LIFTS_SEEN < kMetAt && FF7RT_RAY_LIFTS_SUM < kMetAt,
+              "a name a row of the grid, the previous verdict, the culled faces' counts and the ray lifts'");
+static_assert(kWords <= FF7RT_RAY_LIFTS_HEAD && FF7RT_RAY_LIFTS_HEAD < FF7RT_BODY_MARKS_AT,
+              "the body marks begin behind the verdict's words and the lifts' one");
+// The buffer whole, with what RecordMarks leaves of a view of `width` x `height`: the body marks, a bit a pixel, and
+// the ray lifts, a byte, twice (ray_lift.h). Ours holds the marks of 8K, and the lifts too of a view up to 4K (the
+// picture before DLSS).
+constexpr uint64_t MarksBytes(uint32_t width, uint32_t height) {
   return (FF7RT_BODY_MARKS_AT + uint64_t{FF7RT_BODY_MARKS_ROW(width)} * height) * 4;
 }
+constexpr uint64_t BufferBytes(uint32_t width, uint32_t height) {
+  return MarksBytes(width, height) + 2 * uint64_t{FF7RT_RAY_LIFTS_ROW(width)} * height * 4;
+}
 constexpr uint32_t kMostWidth = 7680, kMostHeight = 4320;
+constexpr uint64_t kOurBytes = BufferBytes(3840, 2160);
+static_assert(kOurBytes >= MarksBytes(kMostWidth, kMostHeight));
 
 // What the pass reads.
 struct Inputs {
@@ -61,13 +70,18 @@ ID3D12Resource* Buffer();
 // UNORDERED_ACCESS, where our passes read it.
 void Record(ID3D12GraphicsCommandList* list, const Inputs& in);
 
-// Marks the view's pixels that are a character's though the game shades them as ordinary surfaces (body_marks.hlsl) in
-// the same buffer, for the passes that light the view after it. The buffer is in UNORDERED_ACCESS or COMMON and is left
-// in UNORDERED_ACCESS, its writes done. Nothing recorded for a view past the most we hold.
+// What the passes that light the view after it ask of its pixels, into the same buffer: which of them are a character's
+// strands though the game does not shade them as hair (body_marks.hlsl), and how far over their surface their rays
+// start, where our copy of it stands before the drawn one (ray_lift.hlsl; not without G-buffer A, nor for a view larger
+// than we hold). The buffer is in UNORDERED_ACCESS or COMMON and is left in UNORDERED_ACCESS, its writes done. Nothing
+// recorded without a TLAS, nor for a view past the most we hold.
 struct MarkInputs {
-  D3D12_GPU_DESCRIPTOR_HANDLE depth = {}, gbuffer_b = {};  // descriptors in the bound heap
-  D3D12_GPU_VIRTUAL_ADDRESS view = 0;                      // the game's View of the frame
-  uint32_t width = 0, height = 0;                          // its rect
+  D3D12_GPU_DESCRIPTOR_HANDLE depth = {}, gbuffer_b = {};                   // descriptors in the bound heap
+  D3D12_GPU_VIRTUAL_ADDRESS view = 0;                                       // the game's View of the frame
+  uint32_t width = 0, height = 0;                                           // its rect
+  D3D12_GPU_VIRTUAL_ADDRESS tlas = 0, records = 0, uv_soup = 0, masks = 0;  // the view's scene (alpha.hlsli)
+  uint32_t alpha_limits[3] = {};
+  D3D12_GPU_DESCRIPTOR_HANDLE gbuffer_a = {};  // for the lifts
 };
 void RecordMarks(ID3D12GraphicsCommandList* list, const MarkInputs& in);
 
@@ -90,6 +104,7 @@ struct Counts {
   uint32_t verdict = 0, points = 0, within = 0, nearer = 0, farther = 0, no_hit = 0, fitted = 0, unfitted = 0;
   uint32_t through = 0;  // of the points, those seen past what the game does not show (scene_fit.hlsl)
   uint32_t inside = 0;   // the judgements so far with more than the nearer limit of their points so
+  uint32_t lifted = 0;   // the pixels of the view before whose rays started over our copy of their surface
 };
 bool Read(Counts* out);
 

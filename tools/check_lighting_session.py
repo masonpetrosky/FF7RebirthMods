@@ -36,12 +36,17 @@ FIELDS = {
 }
 
 
-def check_block(lines: str, totals: Counter[str], *, path: bool = False, quality: bool = False) -> None:
+# Who makes the AO while global illumination and reflections are both ours (addon_state.hpp, AmbientTraced).
+AO_BESIDE = "the game's beside our bounced light and reflections"
+
+
+def check_block(lines: str, totals: Counter[str], *, mode: str = "default", quality: bool = False) -> None:
     for name, pattern in FIELDS.items():
-        if path and name in ("sun", "local", "ao"):
+        if mode == "pt" and name in ("sun", "local", "ao"):
             continue
-        if quality and name == "ao":
-            pattern = re.compile(pattern.pattern.replace("1 rays", "2 rays"))
+        if name == "ao":
+            text = pattern.pattern.replace("ours", "ours" if mode == "default" else AO_BESIDE)
+            pattern = re.compile(text.replace("1 rays", "2 rays") if quality else text)
         matches = list(pattern.finditer(lines))
         if len(matches) != 1:
             raise ValueError(f"{name}: expected one set of counters, found {len(matches)}")
@@ -49,7 +54,7 @@ def check_block(lines: str, totals: Counter[str], *, path: bool = False, quality
         draws, skipped = values[0], values[-1]
         if skipped or (name != "stale" and values[1] != draws):
             raise ValueError(f"{name}: missed work or stale geometry {values}")
-        if name == "ao" and values[2] != draws:
+        if name == "ao" and values[2] != (draws if mode == "default" else 0):
             raise ValueError(f"{name}: unexpected pass count {values}")
         totals[name] += draws
 
@@ -183,7 +188,7 @@ def check_session(log: str, *, flight: bool = False, mode: str = "default", qual
         end = blocks[i + 1].start() if i + 1 < len(blocks) else len(text)
         block = text[header.end() : end]
         check_meshlets(block, totals)
-        check_block(block, totals, path=mode == "pt", quality=quality)
+        check_block(block, totals, mode=mode, quality=quality)
         if mode in ("rt", "pt"):
             check_renderer(block, totals, int(header[1]), mode == "pt")
         totals.update(windows=1, frames=int(header[1]))

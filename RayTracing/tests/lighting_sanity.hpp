@@ -32,7 +32,30 @@ struct LightingScenes {
   // it; a character's solid sheet and a prop's.
   D3D12_GPU_VIRTUAL_ADDRESS card, cards, card_and_sheet, body, prop;
   D3D12_GPU_VIRTUAL_ADDRESS touching;  // a sheet 2 cm before the wall
+  D3D12_GPU_VIRTUAL_ADDRESS stale;     // our wall kLiftStale cm before the drawn one (ray_lift.hpp)
+  // A card 5 cm before the wall, and two that lie on it as a brow does: 1 cm before skin, and 2 before hair, whose rays
+  // to a light start 1.3 to 1.8 cm out at this distance from the camera (HairRayOrigin).
+  D3D12_GPU_VIRTUAL_ADDRESS near_card, skin_card, hair_card;
+  D3D12_GPU_VIRTUAL_ADDRESS no_actor;  // of the moving scenes: without the one that moves
 };
+// What the rays read of a character's cut-out section that the game does not shade as hair (alpha.hlsli,
+// kAlphaClothes): mesh records (two words a mesh, an instance's ID its first) that call instance `instance`'s one, and
+// the masks' first word, where every ray meets it (its UVs are all 0): kept whole, as on a hood's cloth, or one texel
+// of it, as on a strand of fur or a brow. The passes' alpha_limits with them: kClothesLimits; the UVs any buffer of
+// zeros that long.
+inline constexpr uint32_t kClothesLimits[3] = {16, 16, 1};
+inline constexpr uint32_t kCloth = 0xFFFFFFFFu, kStrand = 1;
+inline std::vector<uint32_t> ClothesRecords(uint32_t instance) {
+  std::vector<uint32_t> words(size_t{2} * kClothesLimits[0], 0u);
+  words[size_t{2} * instance] = 0x80000000u;
+  words[size_t{2} * instance + 1] = 0xC0000000u | 31u << 21 | 31u << 12;  // 32 x 32 texels, the first slot
+  return words;
+}
+inline std::vector<uint32_t> ClothesMask(uint32_t word) {
+  std::vector<uint32_t> words(64, 0u);
+  words[0] = word;
+  return words;
+}
 inline constexpr float kCardGaps[3] = {30, 50, 70};
 
 // `no_sun`: the same view where the game's own scales leave nothing of its sun (sun_scale.hlsli).
@@ -44,7 +67,7 @@ inline void CheckLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_t heig
   // GBufferA: the wall's normal points towards the camera (-X). GBufferB: default lit.
   std::vector<uint8_t> bytes(4 * pixels);
   for (size_t i = 0; i < pixels; ++i) bytes[4 * i + 1] = bytes[4 * i + 2] = 128;
-  ComPtr<ID3D12Resource> normal, material, skin, hair, dummy, light;
+  ComPtr<ID3D12Resource> normal, material, skin, hair, dummy, clothes, cloth, strand, light;
   normal.Attach(PixelTexture(gpu, bytes, width, height, DXGI_FORMAT_R8G8B8A8_UNORM));
   for (size_t i = 0; i < pixels; ++i) bytes[4 * i + 3] = 1;
   material.Attach(PixelTexture(gpu, bytes, width, height, DXGI_FORMAT_R8G8B8A8_UNORM));
@@ -54,6 +77,9 @@ inline void CheckLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_t heig
   hair.Attach(PixelTexture(gpu, bytes, width, height, DXGI_FORMAT_R8G8B8A8_UNORM));
   // The meshes are opaque. Bind valid storage for the unused cut-out geometry tables.
   dummy.Attach(gpu.Upload(std::vector<uint32_t>(64)));
+  clothes.Attach(gpu.Upload(ClothesRecords(1)));
+  cloth.Attach(gpu.Upload(ClothesMask(kCloth)));
+  strand.Attach(gpu.Upload(ClothesMask(kStrand)));
   std::vector<float> rows(28);
   rows[7] = 1.0f / 2000;  // a point light at the camera, 20 m radius
   rows[12] = -1;          // a sun in the -X direction
@@ -62,7 +88,7 @@ inline void CheckLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_t heig
   D3D12_DESCRIPTOR_HEAP_DESC hd = {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 9,
                                    D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
   ComPtr<ID3D12DescriptorHeap> heap;
-  if (!normal || !material || !skin || !hair || !light || !dummy ||
+  if (!normal || !material || !skin || !hair || !light || !dummy || !clothes || !cloth || !strand ||
       FAILED(gpu.device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&heap)))) {
     check(false, "lighting test resources");
     return;
@@ -109,6 +135,12 @@ inline void CheckLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_t heig
       uint32_t frame = 0;
       Surface on = kPlain;
       ID3D12Resource* seen = view;
+      // The card is of another section than hair, with this mask (null: of hair).
+      ID3D12Resource* mask = nullptr;
+      const auto section = [&](ID3D12Resource* of) {
+        mask = of;
+        for (int i = 0; i < 3; ++i) in.alpha_limits[i] = of != nullptr ? kClothesLimits[i] : 0;
+      };
       const auto run = [&](D3D12_GPU_VIRTUAL_ADDRESS tlas, const char* place, double expected, double tolerance,
                            std::vector<float>* capture = nullptr) {
         in.ao_frame = in.local_frame = in.sun_frame = frame++;
@@ -131,6 +163,10 @@ inline void CheckLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_t heig
           list->SetComputeRootDescriptorTable(0, table);
           list->SetComputeRootShaderResourceView(1, tlas);
           for (UINT i = 2; i <= 4; ++i) list->SetComputeRootShaderResourceView(i, dummy->GetGPUVirtualAddress());
+          if (mask != nullptr) {
+            list->SetComputeRootShaderResourceView(2, clothes->GetGPUVirtualAddress());
+            list->SetComputeRootShaderResourceView(4, mask->GetGPUVirtualAddress());
+          }
           list->SetComputeRootUnorderedAccessView(5, out->GetGPUVirtualAddress());
           list->SetComputeRootConstantBufferView(6, seen->GetGPUVirtualAddress());
           list->SetComputeRoot32BitConstants(7, screen::kConstants, constants, 0);
@@ -243,6 +279,7 @@ inline void CheckLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_t heig
         for (const Surface body : kBodies) {
           on = body;
           const std::string what = body == kHair ? "hair" : "skin";
+          const auto brow = body == kHair ? scenes.hair_card : scenes.skin_card;
           run(scenes.clear, (what + ", open").c_str(), 1, 0);
           run(scenes.card, (what + " behind a card").c_str(), in.hair_lets, 0.005);
           run(scenes.cards, (what + " behind three cards").c_str(), std::pow(in.hair_lets, 3), 0.005);
@@ -253,6 +290,16 @@ inline void CheckLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_t heig
           in.hair_lets = 0;
           run(scenes.card, (what + " behind a card that lets nothing past").c_str(), 0, 0);
           in.hair_lets = kHairLets;
+          // A cut-out card that the game does not shade as hair is one of strands where its mask is torn, a brow or
+          // fur, and as solid as any cloth where all of it is kept, however near it lies.
+          run(brow, (what + " under a card that lies on it").c_str(), in.hair_lets, 0.005);
+          section(strand.Get());
+          run(scenes.card, (what + " behind a card of fur").c_str(), in.hair_lets, 0.005);
+          run(brow, (what + " under a brow").c_str(), in.hair_lets, 0.005);
+          section(cloth.Get());
+          run(scenes.card, (what + " behind cut-out cloth").c_str(), 0, 0);
+          run(brow, (what + " under cut-out cloth that lies on it").c_str(), 0, 0);
+          section(nullptr);
         }
         on = kPlain;
         if (kind == Kind::kSun) run(scenes.touching, "behind a sheet within its start", 1, 0);
@@ -349,6 +396,11 @@ inline void CheckLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_t heig
           run(scenes.card, (what + " behind a card").c_str(), past(1), 0.02);
           run(scenes.cards, (what + " behind three cards").c_str(), past(3), 0.02);
           run(scenes.blocked, (what + " behind a sheet").c_str(), mean_ao(30), 0.02);
+          section(strand.Get());
+          run(scenes.card, (what + " behind a card of fur").c_str(), past(1), 0.02);
+          section(cloth.Get());
+          run(scenes.card, (what + " behind cut-out cloth").c_str(), mean_ao(30), 0.02);
+          section(nullptr);
         }
         on = kPlain;
         if (soft) {

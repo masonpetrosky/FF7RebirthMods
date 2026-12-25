@@ -22,7 +22,9 @@
 #include <string>
 #include <vector>
 
+#include "bake_grid.hpp"
 #include "common/dxc.hpp"
+#include "composite_bakes.hpp"
 #include "dispatch_harness.hpp"
 #include "gi.hpp"
 #include "kalm_scene.hpp"
@@ -43,6 +45,7 @@ class GiScene {
   ID3D12DescriptorHeap* heap = nullptr;
   capture::CheckResult traced;  // the check whose TLAS our rays trace
   float pre_exposure = 0;       // the composite's View_PreExposure
+  float sun_rows[28] = {};      // the sun's DeferredLightUniforms
   gi::LightInputs in;
   uint32_t width = 0, height = 0;
   size_t pixels = 0;
@@ -173,7 +176,15 @@ class GiScene {
           static_cast<unsigned long long>(manager.stats().albedo_none), masks,
           static_cast<unsigned long long>(manager.stats().masks_masked));
     if (!shadow_draws.empty()) frames.shadow_draws = &kalm.shadow_draws;
-    kalm.CheckWithDraws(8, true);
+    // (Rounds enough for the characters' clothes to be parted into whole and torn triangles, as they are in play:
+    // capture_internal.hpp, CutOutSection.)
+    kalm.CheckWithDraws(28, true);
+    {
+      const capture::Manager::Stats st = manager.stats();
+      std::printf("clothes: parted into whole and torn triangles %llu times, solid %llu times, masked %llu times\n",
+                  static_cast<unsigned long long>(st.draws_split), static_cast<unsigned long long>(st.draws_whole),
+                  static_cast<unsigned long long>(st.draws_masked));
+    }
     if (frames.checks.empty()) {
       std::printf("no check\n");
       return 1;
@@ -201,7 +212,8 @@ class GiScene {
       std::printf("%s\n", error.c_str());
       return 2;
     }
-    if (!gi::Initialize(gpu.device, &error) || !scene_fit::Initialize(gpu.device, &error)) {
+    if (!gi::Initialize(gpu.device, &error) || !bake_grid::Initialize(gpu.device, &error) ||
+        !scene_fit::Initialize(gpu.device, &error)) {
       std::printf("our passes: %s\n", error.c_str());
       return 2;
     }
@@ -209,6 +221,7 @@ class GiScene {
     const std::vector<uint8_t> composite_view =
         ReadFile(std::filesystem::path(paths[6]).parent_path() / "cb_Compute_View.bin");
     if (composite_view.size() >= 2632) memcpy(&pre_exposure, composite_view.data() + 2628, 4);
+    memcpy(sun_rows, sun.data(), sizeof(sun_rows));
     memcpy(in.sun_color, sun.data() + 32, 12);
     float to_sun[3];
     memcpy(to_sun, sun.data() + 48, 12);
@@ -265,6 +278,15 @@ class GiScene {
     in.height = height;
     in.out_pitch = width;
     return 0;
+  }
+
+  // The sky's votes that the frame's gi::RecordSky left for the composite (gi::LevelSettings::votes_at_composite), cast
+  // at the game's of the same frame, as the add-on does it (addon_passes_gi.cpp, AtCompositeVotes).
+  bool CastVotes(std::string* error) {
+    bake_grid::VoteInputs votes;
+    return BoundAtComposite(dxc, composite, &votes, error) &&
+           composite.Run(composite.shader(), nullptr, error,
+                         [&](ID3D12GraphicsCommandList* list) { gi::RecordVotes(list, votes, in.width, in.height); });
   }
 
  private:

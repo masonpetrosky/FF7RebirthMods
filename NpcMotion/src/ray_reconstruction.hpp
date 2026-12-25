@@ -36,14 +36,18 @@ void SetWanted(bool on);
 void SetPreset(uint32_t preset);
 uint32_t PresetSetting();
 bool wanted();
+// Whether the game's frames should keep one size: it is on, and nothing yet says that it does not run here.
+bool OneSize();
 // For tests (FF7NM_TestCut, common/links.hpp): the next evaluation starts its history anew, as the first after a
 // camera cut of the game's does; the view kept for the pause menu is left as it is.
 void ResetHistory();
 // The ini's RayReconstructionKeepView (RayTracing/docs/plan.md, "The world's light kept through the menu"):
 // a camera cut keeps the view before it in a second feature, and a later cut back to its camera resumes its history
-// if the world stood still meanwhile (the pause menu's close: the world as before the menu); off, one feature, its
-// history reset at each cut.
+// if the world stood still meanwhile (the pause menu's close: the world as before the menu); off, or where the card has
+// no room for the second (RoomForSecond), one feature, its history reset at each cut.
 void SetKeepView(bool on);
+// For tests: as on a card with this much video memory of its own, in MB (0: what DXGI says).
+void SetCardMemory(uint64_t mb);
 // The ini's RayReconstructionTransparencyGuide (RayTracing/docs/plan.md, "The hair sparkles"): the scene
 // colour before the Vegetation and Hair Fix blends its soft edges over it (its FF7VH_ColorBeforeSoftEdges) given to Ray
 // Reconstruction as its colour before transparency (NVIDIA's DLSS-RR Integration Guide, 3.4.11), so the surface behind
@@ -67,15 +71,15 @@ void OnGBuffer(ID3D12Resource* a, ID3D12Resource* b, ID3D12Resource* c, uint32_t
 // A barrier's states (D3D12_RESOURCE_STATES) for a resource; the new one is kept if it is one of the G-buffer targets.
 void OnBarrier(const void* resource, uint32_t old_state, uint32_t new_state);
 
-// Development: logs the next `lines` G-buffer binds and barriers, presents and evaluations with thread and time
-// (armed when Ray Reconstruction is switched on), to see the order the game records them in.
-void Trace(int lines);
+// Development (with DlssProbe=1): each time Ray Reconstruction is switched on, the next 120 G-buffer binds and
+// barriers, presents and evaluations are logged with their thread and time, to see the order the game records them in.
+void SetTrace(bool on);
 void TraceMarker(const char* what);
 
 // From the DLSS hook in place of the game's evaluation: true when Ray Reconstruction ran (the game's call is then
 // skipped), false to leave this frame to the game's super resolution. `pre_exposure` is the value the hook passes;
-// `camera_now`, whether `matrices` were read this frame (at a character draw before the evaluation) or are an earlier
-// frame's: a camera cut's decision waits for a camera read that frame (g_views).
+// `camera_now`, whether `matrices` are this frame's (read at a character draw of it) or an earlier one's: a camera
+// cut's decision waits for the frame's own camera (g_views). `measured_frame_ms`, the time since the evaluation before.
 bool Evaluate(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* game, float pre_exposure, const Matrices* matrices,
               bool camera_now = true, float measured_frame_ms = 0.0f);
 // The game created its super resolution feature (again): Ray Reconstruction follows its sizes at the next evaluation.

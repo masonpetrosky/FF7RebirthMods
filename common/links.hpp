@@ -42,8 +42,8 @@ using SpecularHitDistanceFn = int (*)(void** texture, unsigned long long* stamp)
 // unasked). NPC Motion gives it to Ray Reconstruction when the count has moved on since its last evaluation.
 using SubsurfaceGuideFn = int (*)(void** texture, unsigned long long* stamp);
 // Vegetation and Hair Fix: its copy of the scene colour before this frame's soft edges, made in the DXGI format asked
-// for, and the scene colour it copied; nonzero when a copy was taken this frame. NPC Motion gives it to Ray
-// Reconstruction as the colour before transparency.
+// for, and the scene colour it copied; nonzero when a copy was taken since the last call. NPC Motion gives it to Ray
+// Reconstruction as the colour before transparency, once at each evaluation.
 using ColorBeforeSoftEdgesFn = int (*)(int format, void** texture, void** scene);
 
 // Where a link stands: its add-on not loaded, loaded without the export (a build from before the link), or found.

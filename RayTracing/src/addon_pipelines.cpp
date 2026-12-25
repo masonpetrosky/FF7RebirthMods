@@ -285,6 +285,15 @@ void ClassifyAmbient(device* dev, pipeline_layout layout, const shader_desc& cs,
       info->composite_direct.ao = direct_infos[6].binding;
       info->composite_direct.thin_film = direct_infos[7].binding;
     }
+    std::string bakes_why;
+    if (ff7rt::bake_grid::Describe(g_reflection, cs.code, cs.code_size, ff7rt::bake_grid::Reader::kComposite,
+                                   &info->composite_bakes, &bakes_why)) {
+      g_votes_known.store(true, std::memory_order_relaxed);
+    } else {
+      NoteLayout("the composite's bakes, for the sky's colour", bakes_why);
+      std::lock_guard lock(g_gi_mutex);
+      g_votes_why = bakes_why;
+    }
     // The overlay can enable either renderer after the game's pipeline cache has loaded.
     info->clone = MakeCompositeClone(dev, layout, cs, ff7rt::composite::Mode::kProbes, &info->clone_reflects);
     info->clone_ours = MakeCompositeClone(dev, layout, cs, ff7rt::composite::Mode::kOurs, &info->clone_ours_reflects);
@@ -330,7 +339,8 @@ void ClassifyAmbient(device* dev, pipeline_layout layout, const shader_desc& cs,
             ff7rt::ViewLayoutMatches(g_reflection, cs.code, cs.code_size, ff7rt::kViewAmbientScale, &dim_why);
         if (!info->ambient_scaled) NoteLayout("SampleGI's View, for the artists' ambient dimmer", dim_why);
         std::string bakes_why;
-        if (!ff7rt::bake_grid::Describe(g_reflection, cs.code, cs.code_size, &info->gi_bakes, &bakes_why))
+        if (!ff7rt::bake_grid::Describe(g_reflection, cs.code, cs.code_size, ff7rt::bake_grid::Reader::kSampleGi,
+                                        &info->gi_bakes, &bakes_why))
           NoteLayout("SampleGI's bakes, for the daylight at each place", bakes_why);
       } else {
         NoteLayout("SampleGI's pipeline, for our first light", why);
@@ -362,11 +372,6 @@ void OnInitPipeline(device* dev, pipeline_layout layout, uint32_t count, const p
     for (uint32_t i = 0; i < count; ++i)
       if (subobjects[i].type == pipeline_subobject_type::pixel_shader && Shader(subobjects[i]))
         info.meshlet_prop = false;  // a masked depth pass cannot be taken as opaque
-  if (shadow_depth)
-    for (uint32_t i = 0; i < count; ++i)
-      if (subobjects[i].type == pipeline_subobject_type::pixel_shader)
-        if (const shader_desc* ps = Shader(subobjects[i]))
-          info.shadow_masked = ff7rt::ContainsName(ps->code, ps->code_size, "Material_Texture2D_5");
   // A prepass mesh shader is the masked prepass only with a pixel shader that reads the masks (the opaque prepass's
   // reads none).
   if (info.pass == ff7rt::PassKind::kMasked) {
@@ -469,6 +474,20 @@ void OnInitPipeline(device* dev, pipeline_layout layout, uint32_t count, const p
         info.sun_projection = true;
         projection();
         ++g_known_sun_projections;
+        std::string why;
+        if (ps_has("StaticShadowDepthTileData")) {
+          if (!ff7rt::ViewLayoutMatches(g_reflection, ps->code, ps->code_size,
+                                        ff7rt::kViewTranslatedWorldToClip | ff7rt::kViewSunScale, &why) ||
+              !ff7rt::sun_map::Describe(g_reflection, ps->code, ps->code_size, &info.level_shadow, &why))
+            NoteLayout("The level's shadow map", why);
+        } else {
+          const char* const fade[2] = {"FadePlaneOffset", "InvFadePlaneLength"};
+          uint32_t at[2] = {};
+          ff7r::Binding globals;
+          if (g_reflection.FindConstants(ps->code, ps->code_size, "$Globals", fade, 2, &globals, at) &&
+              at[0] == ff7rt::sun_map::kFadeFromAt && at[1] == ff7rt::sun_map::kFadeByAt)
+            info.cascade_globals = globals;
+        }
       } else if ((mask & 0xF) == 0xC && (ps_has("ShadowDepthTexture") || ps_has("StaticShadowDepthTileData"))) {
         info.local_projection = true;
         projection();
@@ -535,8 +554,6 @@ void OnInitPipeline(device* dev, pipeline_layout layout, uint32_t count, const p
             info.ssr_gbuffer_a = found[1].binding;
             info.ssr_gbuffer_b = found[2].binding;
             info.ssr_velocity = found[3].binding;
-          } else {
-            NoteLayout("The SSR draw's inputs, for our reflections' motion vectors", "not all declared");
           }
         }
       }
@@ -603,6 +620,12 @@ void OnInitPipeline(device* dev, pipeline_layout layout, uint32_t count, const p
       ++g_draw_layouts_unknown;
       NoteLayout(info.draw == Draw::skinned ? "A skinned draw's pipeline" : "A GPU scene draw's pipeline", why);
     }
+    for (uint32_t i = 0; i < count; ++i)
+      if (subobjects[i].type == pipeline_subobject_type::pixel_shader)
+        if (const shader_desc* ps = Shader(subobjects[i])) {
+          uint64_t digest[2] = {};
+          if (ff7r::ContainerDigest(ps->code, ps->code_size, digest)) info.material = digest[0];
+        }
   }
   if (info.pass != ff7rt::PassKind::kNone) ++g_known_passes[static_cast<int>(info.pass)];
   if (info.draw != Draw::none) ++g_known_draws[static_cast<int>(info.draw)];

@@ -641,13 +641,14 @@ void MaybeInject8BitUIAlpha(const sl::ViewportHandle& vp, const sl::ResourceTag*
       continue;
     }
 
-    // Require CompositeSDRTexture seen on this frame (or previous present) with matching full-res dimensions.
+    // Require CompositeSDRTexture seen lately with matching full-res dimensions: in this frame, whose recording up to
+    // six presents may interrupt (as many as frame generation shows for a frame at the most).
     auto* ui_sdr = static_cast<ID3D12Resource*>(g_ui_sdr_res.load());
     const uint32_t sw = g_ui_sdr_width.load();
     const uint32_t sh = g_ui_sdr_height.load();
     const uint64_t sdr_frame = g_ui_sdr_frame.load();
     const uint64_t cur_frame = g_frame.load();
-    if (!ui_sdr || sw != static_cast<uint32_t>(ui_desc.Width) || sh != ui_desc.Height || cur_frame > sdr_frame + 2) {
+    if (!ui_sdr || sw != static_cast<uint32_t>(ui_desc.Width) || sh != ui_desc.Height || cur_frame > sdr_frame + 6) {
       ClearUIAlphaTagIfActive(vp, cmd_buf);
       continue;
     }

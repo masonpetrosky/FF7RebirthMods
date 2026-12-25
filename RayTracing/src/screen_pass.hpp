@@ -70,6 +70,9 @@ struct Inputs {
   D3D12_RESOURCE_STATES target_state = {};  // its state at the draw (put back after the pass)
   // The scene depth's depth plane, G-buffer A and G-buffer B: descriptors in the game's bound heap.
   D3D12_GPU_DESCRIPTOR_HANDLE depth = {}, gbuffer_a = {}, gbuffer_b = {};
+  // kSun/kLocal/kLocalComposite: G-buffer D, hair's way out of the head, where the game's draw binds it (0: hair with
+  // the light behind the head asks for its rays in vain).
+  D3D12_GPU_DESCRIPTOR_HANDLE gbuffer_d = {};
   // The game's View of the draw, and (kSun/kLocal/kLocalComposite) its DeferredLightUniforms (kAo: none needed, 0).
   D3D12_GPU_VIRTUAL_ADDRESS view = 0, light = 0;
   D3D12_GPU_VIRTUAL_ADDRESS tlas = 0, records = 0, uv_soup = 0, masks = 0;  // ours (alpha.hlsli), readable
@@ -92,6 +95,10 @@ struct Inputs {
   bool sun_disc = false;
   uint32_t sun_frame = 0;
   bool sun_scaled = false;  // the View has what the game scales its sun by: no rays where that leaves nothing
+  // kSun: the sky's buffer (gi.hpp) with the level's shadow map in it (sun_map.hpp), in the COMMON state; null: none
+  // for this light. `level_alone`, a test: that map's shade by itself.
+  ID3D12Resource* level_map = nullptr;
+  bool level_alone = false;
   // kLocal/kLocalComposite: RR soft area-light sampling (SourceRadius disc + SourceLength segment), frame for white
   // noise, and fixture clearance (cm stopped short of the light source point).
   bool local_soft = false;

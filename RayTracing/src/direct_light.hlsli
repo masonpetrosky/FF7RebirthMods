@@ -42,7 +42,7 @@ struct GameSurface {
   float3 n, ne, v;      // the normal (G-buffer A), G-buffer E's normal (the eye's iris), toward the camera
   float4 gb, gc, gd;    // G-buffer B; C (linear rgb, its alpha the material's AO); D
   uint model;           // G-buffer B's alpha, low four bits
-  bool body;            // a character's skin, eyes, hair or brows (surface_rays.hlsli, BodyPixel)
+  bool body;            // a character's skin, eyes or strands (surface_rays.hlsli, BodyPixel)
   float wet;            // 0 dry, 1 wet (G-buffer E's alpha's high nibble where the View has wetness)
   float3 f0, diffuse_color;
   float aoc, sqrt_one_minus_ao;          // the AO the micro-shadows take

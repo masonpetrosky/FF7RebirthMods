@@ -22,7 +22,8 @@ struct Query {
 ByteAddressBuffer SkyLevelIn : register(t0);
 StructuredBuffer<Query> Queries : register(t1);
 RWStructuredBuffer<float4> Answers : register(u0);  // the shares of the sky, of the sun, of the light from there; nits;
-                                                    // then: the region's sun at the place; the light there as shown
+                                                    // then: the region's sun at the place; the light there as
+                                                    // shown, how much of it is the day's, and what comes of it
 cbuffer Constants : register(b0) {
   float3 to_sun;
   float bounced_level;
@@ -60,7 +61,11 @@ float2 DayBrings(DayAt place, float3 d) { return g_brings; }
     sum.z += DayThrough(here, 1, q.along, there, q.nits, q.day);
     sum.w += DayBaked(here) ? DayLevel(here, q.along) : 0;
     more.x += SunWithin(here);
-    more.y += SeenLight(q.nits, there, q.normal, q.moving != 0).x;
+    float day = q.day;
+    const float seen = SeenLight(q.nits, here, there, q.normal, q.moving != 0, day).x;
+    more.y += seen * SeenLift();
+    more.z += day;
+    more.w += seen * DayThrough(here, 1, q.along, there, seen, day);
   }
   Answers[id * 2] = sum / kDraws;
   Answers[id * 2 + 1] = more / kDraws;

@@ -22,6 +22,7 @@
 #include <type_traits>
 #include <vector>
 
+#include "common/adapter.hpp"
 #include "common/links.hpp"
 #include "kRrGuides.h"
 #include "kRrShowGuide.h"
@@ -265,7 +266,8 @@ std::atomic<uint32_t> g_preset_setting{kPresetAuto};
 uint32_t g_view_setting = kPresetAuto;
 uint32_t g_preset = 0;
 
-// The development trace (Trace): lines left, and the time it was armed.
+// The development trace (SetTrace): lines left, and the time it was armed.
+std::atomic<bool> g_trace{false};
 std::atomic<int> g_trace_lines{0};
 std::atomic<int64_t> g_trace_start{0};
 
@@ -329,6 +331,8 @@ struct View {
 View g_views[2];
 int g_view = 0;                                // the one in use
 bool g_keep_view = true;                       // the ini's RayReconstructionKeepView
+bool g_one_view = false;                       // no second feature for the game's present values (StayWithOne)
+uint64_t g_card_mb = 0;                        // the card's own video memory (0 not asked yet)
 std::atomic<bool> g_transparency_guide{true};  // the ini's RayReconstructionTransparencyGuide
 std::atomic<bool> g_subsurface_guide{true};    // the ini's RayReconstructionSubsurfaceGuide
 bool g_in_cut = false;                         // the last evaluation was in a run of the game's resets
@@ -344,9 +348,15 @@ struct FeatureKey {
 FeatureKey g_key;
 FeatureKey g_failed_key;  // a creation that failed: not tried again until the game creates its DLSS anew
 bool g_failed = false;
+uint64_t g_failed_at = 0;                 // g_evaluations then
+std::atomic<bool> g_does_not_run{false};  // not available, or its creation failed (OneSize)
+// The size of the frames, where it is not the feature's, and how many had it in a row (SizeStays).
+unsigned g_new_width = 0, g_new_height = 0;
+uint32_t g_new_frames = 0;
 bool g_reset_next = true;
 uint64_t g_evaluations = 0;  // calls handed here
-uint64_t g_timed_by_present = 0;
+uint64_t g_timed = 0;        // evaluations given the measured frame time
+uint64_t g_own_camera = 0;   // and their own frame's camera
 uint64_t g_before_packed = 0, g_before_wide = 0;
 uint64_t g_ran = 0;  // Ray Reconstruction evaluations
 uint64_t g_fallbacks = 0;
@@ -356,6 +366,7 @@ std::string g_last_fallback;
 
 // Released a few evaluations later, when the GPU is done with the frames that used them.
 constexpr uint64_t kReleaseDelay = 8;
+constexpr uint64_t kFailedWait = 3600;  // from a creation that failed to the next try, at another size
 struct RetiredResource {
   ComPtr<ID3D12Resource> resource;
   uint64_t at;
@@ -495,6 +506,7 @@ void DropViews() {
     v = View();
   }
   g_view = 0;
+  g_one_view = false;
 }
 
 // The same camera, to what a history can resume at: the matrices' entries within 1e-4 (0.006 degrees), the
@@ -569,7 +581,9 @@ void CheckOptimalSize(const FeatureKey& key) {
                "). Using the game's validated fixed view.");
     return;
   }
-  const bool matches = w == key.width && h == key.height;
+  // (The game rounds up: 2259x1271 at 58%, where NVIDIA's Balanced is 2227x1253.)
+  const bool matches = std::abs(static_cast<int>(w) - static_cast<int>(key.width)) * 50 <= static_cast<int>(w) &&
+                       std::abs(static_cast<int>(h) - static_cast<int>(key.height)) * 50 <= static_cast<int>(h);
   char line[192];
   snprintf(line, sizeof(line),
            "Ray Reconstruction: NGX recommends %ux%u for mode %d at %ux%u. The fixed view is %ux%u.", w, h, key.quality,
@@ -577,14 +591,71 @@ void CheckOptimalSize(const FeatureKey& key) {
   Log(matches ? 0 : 1, line);
 }
 
+// What a feature takes of video memory, by its output: 470 MB at 3840x2160 in the game (preset F, 1080p inside).
+constexpr uint64_t FeatureMb(uint64_t width, uint64_t height) {
+  return width * height * 60 >> 20;
+}
+// The second one is for the pause menu's close alone: no more than a sixteenth of what the card has beyond 8 GB, about
+// what the game with our lighting takes at 1440p.
+constexpr bool FitsSecond(uint64_t card_mb, uint64_t width, uint64_t height) {
+  return card_mb == 0 || card_mb >= 8192 + 16 * FeatureMb(width, height);
+}
+static_assert(FitsSecond(15922, 3840, 2160) && !FitsSecond(11994, 3840, 2160) && FitsSecond(11994, 2560, 1440) &&
+              !FitsSecond(8188, 1920, 1080));  // cards of 16, 12 and 8 GB as DXGI names them
+
+bool RoomForSecond(ID3D12GraphicsCommandList* list, const FeatureKey& key) {
+  if (g_card_mb == 0) {
+    Microsoft::WRL::ComPtr<ID3D12Device> device;
+    if (SUCCEEDED(list->GetDevice(IID_PPV_ARGS(&device))))
+      g_card_mb = ff7r::CardMemoryMb(ff7r::AdapterOf(device.Get()).Get());
+  }
+  return FitsSecond(g_card_mb, key.out_width, key.out_height);
+}
+
+// A camera cut asked for the second feature and there will be none: the first goes on, its history started anew here
+// and at every cut.
+bool StayWithOne(const std::string& why) {
+  g_one_view = true;
+  g_pending = g_cut_away = false;
+  g_view = 1 - g_view;
+  View& view = g_views[g_view];
+  view.reset = true;
+  view.kept = false;
+  view.frames = 0;
+  Log(0, "Ray Reconstruction: no second feature (" + why + "): each camera cut starts the one's history anew.");
+  return true;
+}
+
+// Whether to have the feature for this size of frames. Each size takes one of its own, made in tens of ms, 470 MB at
+// 4K, with no history yet: one is made for a size that stays. The game's dynamic resolution, which moves the size as
+// the load changes, is held while this is on (addon.cpp, HoldRenderSize), so what comes here is a change of the
+// graphics options, or the frames before the hold takes. They are left to the game's DLSS meanwhile, fewer than Ray
+// Tracing's lighting waits for before it goes off (its kOffAfter, 30).
+bool SizeStays(const FeatureKey& key) {
+  constexpr uint32_t kSettleFrames = 20;
+  if (g_views[g_view].feature == nullptr || (key.width == g_key.width && key.height == g_key.height)) {
+    g_new_frames = 0;
+    return true;
+  }
+  if (key.width != g_new_width || key.height != g_new_height) g_new_frames = 0;
+  g_new_width = key.width;
+  g_new_height = key.height;
+  return ++g_new_frames >= kSettleFrames;
+}
+
 bool EnsureFeature(ID3D12GraphicsCommandList* list, const FeatureKey& key) {
   const bool recreated = g_game_recreated.exchange(false);
   View& view = g_views[g_view];
   if (view.feature != nullptr && key == g_key && !recreated) return true;
-  if (g_failed && key == g_failed_key && !recreated) return false;
+  // What failed fails again with the same values. At another size it may not, but for want of memory it likely does,
+  // and with the game's dynamic resolution free again sizes come by the second: one of them is tried now and then.
+  if (g_failed && !recreated && (key == g_failed_key || g_evaluations - g_failed_at < kFailedWait)) return false;
   if (recreated || !(key == g_key)) DropViews();  // both made for the old values
   NVSDK_NGX_Handle*& feature = g_views[g_view].feature;
   const bool second = g_views[1 - g_view].feature != nullptr;
+  if (second && !RoomForSecond(list, key))
+    return StayWithOne("about " + std::to_string(FeatureMb(key.out_width, key.out_height)) +
+                       " MB, too much for a card of " + std::to_string(g_card_mb) + " MB");
   if (!second) CheckOptimalSize(key);
   // The game's original 310.3 runtime misinterprets F. Check before and after lazy loading.
   if (!second) g_view_setting = g_preset_setting.load();
@@ -632,17 +703,20 @@ bool EnsureFeature(ID3D12GraphicsCommandList* list, const FeatureKey& key) {
       : recreated ? " (the game recreated its DLSS)"
                   : "",
       outcome.c_str());
-  Log(made ? 0 : 2, line);
+  Log(made ? 0 : (second ? 1 : 2), line);
   if (made && !second) Log(0, "Ray Reconstruction: running from " + library.text);
   if (!made) {
     feature = nullptr;
+    if (second) return StayWithOne("its creation failed");
     g_key = {};
-    // The same values would fail again: wait for the game's next creation before trying.
     g_failed = true;
     g_failed_key = key;
+    g_failed_at = g_evaluations;
+    g_does_not_run = true;
     return false;
   }
   g_failed = false;
+  g_does_not_run = false;
   g_key = key;
   View& made_view = g_views[g_view];
   made_view.reset = true;
@@ -929,7 +1003,14 @@ void SetSubsurfaceGuide(bool on) {
 void SetKeepView(bool on) {
   std::lock_guard lock(g_mutex);
   g_keep_view = on;
+  g_one_view = false;
   for (View& v : g_views) v.kept = false;
+}
+
+void SetCardMemory(uint64_t mb) {
+  std::lock_guard lock(g_mutex);
+  g_card_mb = mb;
+  g_one_view = false;
 }
 
 void ResetHistory() {
@@ -945,14 +1026,16 @@ void SetWanted(bool on) {
   for (View& v : g_views) v.kept = false;  // the world went on without them
   if (!g_unavailable) g_status = on ? "waiting for the game's DLSS" : "off";
   Log(0, on ? "Ray Reconstruction on." : "Ray Reconstruction off: the game's DLSS super resolution.");
-  if (on) Trace(120);
+  if (on && g_trace) {
+    LARGE_INTEGER armed;
+    QueryPerformanceCounter(&armed);
+    g_trace_start = armed.QuadPart;
+    g_trace_lines = 120;
+  }
 }
 
-void Trace(int lines) {
-  LARGE_INTEGER now;
-  QueryPerformanceCounter(&now);
-  g_trace_start = now.QuadPart;
-  g_trace_lines = lines;
+void SetTrace(bool on) {
+  g_trace = on;
 }
 
 void TraceMarker(const char* what) {
@@ -961,6 +1044,10 @@ void TraceMarker(const char* what) {
 
 bool wanted() {
   return g_wanted;
+}
+
+bool OneSize() {
+  return g_wanted && !g_does_not_run.load(std::memory_order_relaxed);
 }
 
 void SetGuideView(int guide) {
@@ -1022,6 +1109,7 @@ bool Evaluate(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* game, float 
   if (g_unavailable) return false;
   if (!g_initialized && !InitializeNgx()) {
     g_unavailable = true;
+    g_does_not_run = true;
     Log(2, "Ray Reconstruction " + g_status + "; the game's DLSS keeps running.");
     return false;
   }
@@ -1038,7 +1126,8 @@ bool Evaluate(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* game, float 
   const bool cut = game_reset && !g_in_cut, run_over = !game_reset && g_in_cut;
   g_in_cut = game_reset;
   static int cut_lines = 0;  // at most 80 a session: four a pause menu
-  if (g_keep_view && cut) {
+  const bool keep_view = g_keep_view && !g_one_view;
+  if (keep_view && cut) {
     View& now = g_views[g_view];
     View& other = g_views[1 - g_view];
     // The menu's close: the world's kept. (A view the world has moved on from has nothing to come back for.)
@@ -1066,10 +1155,10 @@ bool Evaluate(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* game, float 
              static_cast<unsigned long long>(kept.kept ? kept.frames : 0), entries, translation,
              static_cast<unsigned long long>(dropped));
     if (cut_lines++ < 80) Log(0, line);
-  } else if (g_keep_view && (run_over || g_pending) && !camera_now && g_pending_frames < kPendingFrames) {
+  } else if (keep_view && (run_over || g_pending) && !camera_now && g_pending_frames < kPendingFrames) {
     g_pending = true;  // the camera is an earlier frame's: the decision waits, these frames on the run's feature
     ++g_pending_frames;
-  } else if (g_keep_view && (run_over || g_pending)) {
+  } else if (keep_view && (run_over || g_pending)) {
     g_pending = false;
     View& now = g_views[g_view];  // the run's
     View& other = g_views[1 - g_view];
@@ -1151,12 +1240,14 @@ bool Evaluate(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* game, float 
     return Fallback("expected HDR, unjittered render-size motion vectors and reverse Z");
   // Keep only options understood by RR. Auto-exposure and sharpening belong to SR.
   key.flags &= expected | NVSDK_NGX_DLSS_Feature_Flags_AlphaUpscaling;
-  // The SR creation is a maximum allocation. RR requires a fixed input size. Key the feature by
-  // the active view, including Unreal's rounding, and never give it a subrect outside the inputs.
-  if (width > key.width || height > key.height || width > key.out_width || height > key.out_height)
-    return Fallback("render extent exceeds the game's DLSS allocation");
+  // The game makes its super resolution for its mode's best size, not for its frames': those are a little larger at
+  // 58%, and larger by half at 100%, where it takes Quality's (docs/recon.md, "Dynamic resolution limits"). Ray
+  // Reconstruction takes frames of one size, so its feature is made for theirs, in the mode NVIDIA has for frames of
+  // the output's own size where they are of that.
+  if (width > key.out_width || height > key.out_height) return Fallback("render extent exceeds the output");
   key.width = width;
   key.height = height;
+  if (width == key.out_width && height == key.out_height) key.quality = NVSDK_NGX_PerfQuality_Value_DLAA;
   const D3D12_RESOURCE_DESC color_desc = color->GetDesc();
   NVSDK_NGX_D3D12_DLSSD_Eval_Params eval = {};
   eval.InDepthSubrectBase = {GetU(game, NVSDK_NGX_Parameter_DLSS_Input_Depth_Subrect_Base_X),
@@ -1189,6 +1280,7 @@ bool Evaluate(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* game, float 
   if (!std::isfinite(pre_exposure) || pre_exposure <= 0.0f || !std::isfinite(eval.InFrameTimeDeltaInMsec) ||
       eval.InFrameTimeDeltaInMsec < 0.0f)
     return Fallback("invalid scene exposure or frame time");
+  if (!SizeStays(key)) return Fallback("the render size is changing");
   if (!EnsureFeature(list, key)) return Fallback("no Ray Reconstruction feature");
   uint32_t set = 0;
   std::string why;
@@ -1298,19 +1390,21 @@ bool Evaluate(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* game, float 
              eval.InFrameTimeDeltaInMsec);
     Log(0, line);
   }
-  if (game_ms == 0.0f && measured_frame_ms > 0.0f) ++g_timed_by_present;
+  if (game_ms == 0.0f && measured_frame_ms > 0.0f) ++g_timed;
+  if (camera_now) ++g_own_camera;
   // A format change can happen for just one frame. Count accepted guides even after the transition log fills.
   if (before != nullptr) {
     if (color_desc.Format == DXGI_FORMAT_R11G11B10_FLOAT) ++g_before_packed;
     if (color_desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT) ++g_before_wide;
   }
   if (g_ran == 180 || g_ran % 1800 == 0) {
-    char timing[220];
+    char timing[280];
     snprintf(timing, sizeof(timing),
-             "Ray Reconstruction: %llu of %llu evaluations used measured frame time. Latest %.3f ms, %ux%u, "
-             "pre-exposure %g, motion scale (%g, %g).",
-             static_cast<unsigned long long>(g_timed_by_present), static_cast<unsigned long long>(g_ran),
-             eval.InFrameTimeDeltaInMsec, width, height, eval.InPreExposure, eval.InMVScaleX, eval.InMVScaleY);
+             "Ray Reconstruction: %llu of %llu evaluations used measured frame time, %llu their own frame's camera. "
+             "Latest %.3f ms, %ux%u, pre-exposure %g, motion scale (%g, %g).",
+             static_cast<unsigned long long>(g_timed), static_cast<unsigned long long>(g_ran),
+             static_cast<unsigned long long>(g_own_camera), eval.InFrameTimeDeltaInMsec, width, height,
+             eval.InPreExposure, eval.InMVScaleX, eval.InMVScaleY);
     Log(0, timing);
     Log(0, "Ray Reconstruction: transparency inputs in " + std::to_string(g_ran) + " evaluations: packed " +
                std::to_string(g_before_packed) + ", RGBA16F " + std::to_string(g_before_wide) +

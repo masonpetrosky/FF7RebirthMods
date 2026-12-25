@@ -2,8 +2,9 @@
 // of strands on each. A shadow ray from hair that stops at the first card turns the strands black or lit one by one,
 // and a start far enough out to miss the cards round it (8 cm until 2026-12-24) loses all the shade a head of hair
 // casts on itself. Here each card on the way takes a share of the light and the ray goes on, so hair darkens with its
-// depth, and the skin and the eyes under it with the strands over them; anything else in the way blocks it whole. A
-// character's cut-out sections are its hair, fur and lashes.
+// depth, and the skin and the eyes under it with the strands over them; anything else in the way blocks it whole. Of a
+// character's other cut-out sections fur, brows, lashes and stubble are strands too, and cloth (a hood, a coat with a
+// frayed hem) is solid: alpha.hlsli's StrandsAt.
 // Include after alpha.hlsli and scene_rays.hlsli. For the pixels of a body (surface_rays.hlsli's BodyPixel).
 // SPDX-License-Identifier: MIT
 #ifndef FF7RT_HAIR_LIGHT_HLSLI
@@ -18,6 +19,14 @@ float3 HairRayOrigin(float3 surface, float3 to_light, float farther, uint word) 
   return surface + to_light * (float(word & 0xFFu) * 0.05 + farther);
 }
 
+// Whether a light stands behind the head that a hair pixel is on, `out_of_head` its G-buffer D as stored. The game's
+// shading leaves (1 - (D.L)^2)^24 of a light there (direct_light.hlsli, GameHairTerms), from here on less than 0.2%:
+// no ray through the whole head of hair is worth that. A quarter of all directions.
+bool BehindHead(float3 out_of_head, float3 to_light) {
+  const float3 d = out_of_head * 2 - 1;
+  return dot(d, to_light) < -0.48 * length(d);
+}
+
 static const float kHairDark = 1.0 / 32.0;  // less light than this left: none, and the ray ends
 
 // Traces `ray` with `query` (its flags say which solid hit it keeps, as TraceScene's) and returns the share of the light
@@ -30,12 +39,13 @@ float TraceThroughHair(inout Query query, RayDesc ray, uint mask, float lets, fl
   farthest = 0.0;
   query.TraceRayInline(Scene, RAY_FLAG_NONE, mask, ray);
   while (query.Proceed()) {
+    bool cloth = false;
     if (query.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE ||
         !EnvironmentKeeps(query.CandidateInstanceID(), query.CandidateGeometryIndex(), query.CandidatePrimitiveIndex(),
-                          query.CandidateTriangleBarycentrics()))
+                          query.CandidateTriangleBarycentrics(), cloth))
       continue;
-    if ((query.CandidateInstanceContributionToHitGroupIndex() & 1u) == 0) {  // (leaves, a prop: draw_geometry.hlsl)
-      query.CommitNonOpaqueTriangleHit();
+    if (!StrandsAt(query.CandidateInstanceContributionToHitGroupIndex(), cloth)) {
+      query.CommitNonOpaqueTriangleHit();  // (a hood, leaves, a prop: draw_geometry.hlsl)
       continue;
     }
     farthest = max(farthest, query.CandidateTriangleRayT());

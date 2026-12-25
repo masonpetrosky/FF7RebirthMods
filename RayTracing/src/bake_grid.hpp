@@ -23,7 +23,11 @@ constexpr float kDayShut = 1e-2f;
 // How much of the bounced light that is shown is the artists' own (fill_light.hlsli).
 constexpr float kFill = 1.0f / 3;
 
-// SampleGI's bindings that hold the bakes: its eight unbounded tables, in bake_grid.hlsl's order of registers, and the
+// Which of the game's shaders has the bakes bound: SampleGI, or the composite, with the pictures of the surroundings
+// in the place of the probes' light (bake_grid.hlsl, SHOWN).
+enum class Reader : uint32_t { kSampleGi, kComposite };
+
+// A reader's bindings that hold the bakes: its eight unbounded tables, in bake_grid.hlsl's order of registers, and the
 // constant buffers that say how many environments there are ($Globals) and where they stand (PLESceneInfo).
 constexpr uint32_t kTables = 8;
 struct Bindings {
@@ -33,10 +37,11 @@ struct Bindings {
 };
 // They, as the shader `code` declares them. False, with why, when one is missing or is not what bake_grid.hlsl reads
 // (a structure of another size, a constant at another place).
-bool Describe(const ff7r::Dxc& reflection, const void* code, size_t size, Bindings* out, std::string* why);
+bool Describe(const ff7r::Dxc& reflection, const void* code, size_t size, Reader reader, Bindings* out,
+              std::string* why);
 
 // Where the two constant buffers have what tells whether the game's bakes are still the same ones (Signature).
-constexpr uint32_t kEnvironmentsAt = 16;  // $Globals: int, how many there are
+constexpr uint32_t kEnvironmentsAt = 16;  // SampleGI's $Globals: int, how many there are
 constexpr uint32_t kCubesAt = 4096;       // PLESceneInfo: int4 an environment, its cubes
 constexpr uint32_t kPlacesAt = 12288;     // PLESceneInfo: float4 an environment, where it stands (w's bits -2: gone)
 constexpr uint32_t kMostEnvironments = 256;
@@ -56,8 +61,17 @@ bool ready();
 
 void Record(ID3D12GraphicsCommandList* list, const Inputs& in);
 
-// The root signature of the pass, for the tests' own form of it (bake_grid.hlsl, Exact): its parameters are the eight
-// tables, $Globals, the View, PLESceneInfo, the constants and the output.
+// The sky's votes by the light that the game shows (bake_grid.hlsl, Vote; gi.hpp, RecordVotes): the composite's bakes
+// with the votes' buffer for `grid`, its scene depth and G-buffers, and how many records there are across and down.
+struct VoteInputs {
+  Inputs bakes;
+  D3D12_GPU_DESCRIPTOR_HANDLE depth{}, gbuffer_a{}, gbuffer_b{}, gbuffer_d{};
+  uint32_t across = 0, down = 0;
+};
+void RecordVotes(ID3D12GraphicsCommandList* list, const VoteInputs& in);
+
+// The root signature of the passes, for the tests' own forms of them (bake_grid.hlsl, Exact and ShownExact): its
+// parameters are the eight tables, $Globals, the View, PLESceneInfo, the constants and the output.
 enum Param : UINT {
   kParamGlobals = kTables,
   kParamView,
@@ -66,7 +80,8 @@ enum Param : UINT {
   kParamOut,
   kParams,
 };
-ID3D12RootSignature* MakeRoot(ID3D12Device* device, const D3D12_ROOT_PARAMETER1* extra, UINT extra_count,
+constexpr uint32_t kConstants = 3;
+ID3D12RootSignature* MakeRoot(ID3D12Device* device, Reader reader, const D3D12_ROOT_PARAMETER1* extra, UINT extra_count,
                               std::string* error);
 void Bind(ID3D12GraphicsCommandList* list, const Inputs& in);
 

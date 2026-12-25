@@ -9,7 +9,8 @@
 // through it), and ALPHA_OUT_OF_RANGE(), when the includer defines it, counts it.
 // An environment instance's ID is its prefab's first mesh record (group_instances.hlsl); its BLAS has one geometry per
 // mesh, the mesh's triangles in soup order. Records: 0 not captured, kMaskOpaque, kMaskTransparent, a claim in flight
-// (taken as not captured), or kMaskMasked | (height - 1) << 21 | (width - 1) << 12 | slot (survey.hpp).
+// (taken as not captured), or kMaskMasked | (height - 1) << 21 | (width - 1) << 12 | slot (survey.hpp). The first word's
+// top two bits are a character's alone (kAlphaClothes, kAlphaStrands); a soup has far fewer slots.
 // SPDX-License-Identifier: MIT
 
 static const uint kAlphaSlotBytes = 32768;
@@ -18,19 +19,31 @@ static const uint kAlphaSlotBytes = 32768;
 #define ALPHA_OUT_OF_RANGE()
 #endif
 
-// Whether the mask keeps the texel the record's mask has at `uv` (wrapped, as the game's sampler wraps).
-bool MaskKeeps(uint record, float2 uv) {
-  const uint kind = record >> 30;
-  if (kind != 3) return record != 0x40000001u;  // only a transparent mask drops everything
+// What a mask has where a ray meets it: whether it keeps the texel there, and all or none of the word that texel is in,
+// 32 of them beside one another.
+struct MaskTexel {
+  bool kept, whole, bare;
+};
+
+// The texel the record's mask has at `uv` (wrapped, as the game's sampler wraps).
+MaskTexel MaskAt(uint record, float2 uv) {
+  MaskTexel texel;
+  texel.kept = record != 0x40000001u;  // (only a transparent mask drops everything)
+  texel.whole = texel.kept;
+  texel.bare = !texel.kept;
+  if ((record >> 30) != 3) return texel;
   const uint slot = record & 0xFFFu, width = ((record >> 12) & 0x1FFu) + 1, height = ((record >> 21) & 0x1FFu) + 1;
   if (slot >= alpha_mask_slots) {
     ALPHA_OUT_OF_RANGE();
-    return true;
+    return texel;
   }
   const float2 f = frac(uv);
   const uint x = min(uint(f.x * width), width - 1), y = min(uint(f.y * height), height - 1);
-  const uint t = y * width + x;
-  return (Masks.Load(slot * kAlphaSlotBytes + (t >> 5) * 4) >> (t & 31) & 1u) != 0;
+  const uint t = y * width + x, word = Masks.Load(slot * kAlphaSlotBytes + (t >> 5) * 4);
+  texel.kept = ((word >> (t & 31)) & 1u) != 0;
+  texel.whole = word == 0xFFFFFFFFu;
+  texel.bare = word == 0;
+  return texel;
 }
 
 // The candidate's UV: its triangle's three UVs (the decode's halves) at its barycentrics.
@@ -45,20 +58,71 @@ float2 CandidateUv(uint soup_slot, float2 bary) {
 // is built opaque, but a scene may take an instance written before its section's BLAS was rebuilt non-opaque.
 static const uint kAlphaNoRecord = 0x800000u;
 
-// Whether an environment instance's candidate triangle is kept (an instance with no record: always).
-bool EnvironmentKeeps(uint instance_id, uint geometry, uint primitive, float2 bary) {
-  if ((instance_id & kAlphaNoRecord) != 0) return true;
+// What a mesh record's first word has over the soup slot: a character's cut-out section that the game does not shade as
+// hair (draw_pipelines.hpp, DrawLayout::model). That is its clothes, a hood or a coat with a frayed hem, but its fur
+// too, its brows, lashes and stubble. The mask tells them apart: strands are a few texels wide with nothing between
+// them, and cloth is there all over. Of what the masks keep of 14 such sections, whole words are 87 to 100% on cloth,
+// and 0 to 2% on fur, brows and stubble (docs/recon.md, "Cut-out cloth is no hair").
+static const uint kAlphaClothes = 0x80000000u;
+
+// ... and one that a second texture cuts out too: fur, whose cards the mask alone leaves whole, and cloth of the same
+// material (draw_pipelines.hpp, CutOut). Its opacity is mask * lerp(1, strands, where). It has three masks in slots one
+// after the other, the mask, where the strands are and the atlas they are in, and two UV slots a triangle, the first UVs
+// and the atlas's (draw_geometry.hlsl).
+static const uint kAlphaStrands = 0x40000000u, kAlphaSoupSlot = 0x3FFFFFFFu;
+
+// An instance's candidate triangle where a ray meets it.
+struct CutOut {
+  MaskTexel texel;  // its mask's (an instance with no record: all there)
+  bool clothes;     // kAlphaClothes
+};
+
+CutOut CutOutAt(uint instance_id, uint geometry, uint primitive, float2 bary) {
+  CutOut cut;
+  cut.texel.kept = cut.texel.whole = true;
+  cut.texel.bare = cut.clothes = false;
+  if ((instance_id & kAlphaNoRecord) != 0) return cut;
   const uint index = instance_id + geometry;
   if (index >= alpha_records) {
     ALPHA_OUT_OF_RANGE();
-    return true;
+    return cut;
   }
   const uint2 record = Records.Load2(index * 8);
-  if ((record.y >> 30) != 3) return MaskKeeps(record.y, float2(0, 0));
-  const uint soup_slot = record.x + primitive;
-  if (soup_slot >= alpha_uv_slots || soup_slot < record.x) {
-    ALPHA_OUT_OF_RANGE();
-    return true;
+  cut.clothes = (record.x & kAlphaClothes) != 0;
+  if ((record.y >> 30) != 3) {
+    cut.texel = MaskAt(record.y, 0);
+    return cut;
   }
-  return MaskKeeps(record.y, CandidateUv(soup_slot, bary));
+  const bool has_strands = (record.x & kAlphaStrands) != 0;
+  const uint first = record.x & kAlphaSoupSlot, soup_slot = first + (has_strands ? 2 * primitive : primitive);
+  if (soup_slot + 1 >= alpha_uv_slots + (has_strands ? 0 : 1) || soup_slot < first) {
+    ALPHA_OUT_OF_RANGE();
+    return cut;
+  }
+  const float2 uv = CandidateUv(soup_slot, bary);
+  cut.texel = MaskAt(record.y, uv);
+  if (has_strands) {
+    const MaskTexel where = MaskAt(record.y + 1, uv), strands = MaskAt(record.y + 2, CandidateUv(soup_slot + 1, bary));
+    cut.texel.kept = cut.texel.kept && (strands.kept || !where.kept);
+    cut.texel.whole = cut.texel.whole && (strands.whole || where.bare);
+    cut.texel.bare = cut.texel.bare || (strands.bare && where.whole);
+  }
+  return cut;
 }
+
+// Whether a candidate triangle is kept. `cloth`: it is a character's, and its clothes'.
+bool EnvironmentKeeps(uint instance_id, uint geometry, uint primitive, float2 bary, out bool cloth) {
+  const CutOut cut = CutOutAt(instance_id, geometry, primitive, bary);
+  cloth = cut.clothes && cut.texel.whole;
+  return cut.texel.kept;
+}
+
+bool EnvironmentKeeps(uint instance_id, uint geometry, uint primitive, float2 bary) {
+  bool cloth;
+  return EnvironmentKeeps(instance_id, geometry, primitive, bary, cloth);
+}
+
+// Whether light goes on through a cut-out surface that a ray from a character's skin, eyes or strands meets
+// (hair_light.hlsli): another of its strands. `contribution`: its instance's (bit 0 a character's: draw_geometry.hlsl);
+// `cloth`: EnvironmentKeeps'.
+bool StrandsAt(uint contribution, bool cloth) { return (contribution & 1u) != 0 && !cloth; }

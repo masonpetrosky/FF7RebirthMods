@@ -25,6 +25,7 @@
 #include <string>
 #include <vector>
 
+#include "common/adapter.hpp"
 #include "ray_reconstruction.hpp"
 #include "rr_harness.hpp"
 
@@ -44,13 +45,9 @@ void OnRrLogKept(int level, const char* text) {
 
 // The process's use of the adapter's own memory (MB).
 double VideoMemoryMb(ID3D12Device* device) {
-  ComPtr<IDXGIFactory4> factory;
-  ComPtr<IDXGIAdapter3> adapter;
+  const ComPtr<IDXGIAdapter3> adapter = ff7r::AdapterOf(device);
   DXGI_QUERY_VIDEO_MEMORY_INFO info = {};
-  if (FAILED(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory))) ||
-      FAILED(factory->EnumAdapterByLuid(device->GetAdapterLuid(), IID_PPV_ARGS(&adapter))) ||
-      FAILED(adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info)))
-    return -1;
+  if (adapter == nullptr || FAILED(adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info))) return -1;
   return double(info.CurrentUsage) / (1024.0 * 1024.0);
 }
 
@@ -346,7 +343,7 @@ int wmain(int argc, wchar_t** argv) {
   // cut (two frames of the game's reset) to view B 5 m away with a darker plain input for 20 frames, a cut back to A.
   // The first frame after the run: the view kept, its history resumes (A's level, its pattern as resolved as before the
   // cut); with RayReconstructionKeepView=0 the history starts at the run (the same level, the pattern as two frames
-  // resolve it).
+  // resolve it), and so it does on a card with no room for the second feature, which is then not made.
   {
     std::vector<uint32_t> noisy(size_t(kW) * kH);
     uint32_t seed = 12345;
@@ -429,7 +426,17 @@ int wmain(int argc, wchar_t** argv) {
       }
     };
     Measure kept_before, kept, kept_again, reset_before, reset, talk, load;
+    Measure one_before, one;
+    const size_t lines_one = g_rr_lines.size();
+    npcmotion::rr::SetCardMemory(8188);
+    run(true, &one_before, &one, nullptr);
+    const double one_mb = after_mb;
+    after_mb = -1;
+    npcmotion::rr::SetCardMemory(16000);
     const size_t lines_before = g_rr_lines.size();
+    int told = 0;
+    for (size_t i = lines_one; i < lines_before; ++i)
+      told += g_rr_lines[i].find("no second feature") != std::string::npos ? 1 : 0;
     run(true, &kept_before, &kept, &kept_again);
     {
       // A conversation: another speaker's camera while the world's clock runs, then back to the very same camera. And
@@ -480,6 +487,16 @@ int wmain(int argc, wchar_t** argv) {
               std::fabs(reset.mean - 0.5) <= 0.05 && kept.pattern >= 0.9 * kept_before.pattern &&
               kept_again.pattern >= 0.9 * kept_before.pattern && reset.pattern <= 0.7 * reset_before.pattern,
           said);
+    char single[320];
+    snprintf(
+        single, sizeof(single),
+        "on a card of 8 GB one feature alone (told %d time, %.0f MB more in use): the pattern before the cut %.3f, "
+        "in the first frame back %.3f, its mean %.4f",
+        told, one_mb - before_mb, one_before.pattern, one.pattern, one.mean);
+    Check(told == 1 && one_mb - before_mb < 20 && std::fabs(one.mean - 0.5) <= 0.05 &&
+              one.pattern <= 0.7 * one_before.pattern,
+          single);
+    Check(ff7r::CardMemoryMb(ff7r::AdapterOf(g.device.Get()).Get()) >= 4000, "the card's memory as DXGI says it");
     char anew[240];
     snprintf(anew, sizeof(anew),
              "a history does not come back to a world that moved on: the first frame back with the camera of a "
@@ -494,6 +511,152 @@ int wmain(int argc, wchar_t** argv) {
                                                        std::to_string(in_place) + " times (1)");
     printf("  the second feature's video memory: %.0f MB (the process's use %.0f MB with one, %.0f MB with both)\n",
            after_mb - before_mb, before_mb, after_mb);
+  }
+  // The game's other render sizes (docs/recon.md, "Dynamic resolution limits"): 2259x1271 frames at 58% where the game
+  // made its super resolution for 2227x1253, 3840x2160 ones at 100% where it made it for 2560x1440, in textures of the
+  // output's size. Four plain fields that meet in the middle of the frame, black around it: a feature that took
+  // another part of the textures than the frame would put the meeting elsewhere, or show the black at the far edges.
+  {
+    ComPtr<ID3D12Resource> big[7];
+    static const wchar_t* const kBig[7] = {L"large GBufferA", L"large GBufferB", L"large GBufferC",
+                                           L"large colour",   L"large depth",    L"large motion vectors",
+                                           L"large output"};
+    const Material m = MaterialAt(200, 500);  // the dielectric
+    const uint32_t texel[3] = {GBufferA(m), GBufferB(m), GBufferC(m)};
+    std::vector<uint32_t> texels_big(size_t(kOutW) * kOutH);
+    for (int i = 0; i < 3; ++i) {
+      big[i] = Texture(g.device.Get(), kOutW, kOutH, formats[i], D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+                       D3D12_RESOURCE_STATE_COPY_DEST, kBig[i]);
+      std::fill(texels_big.begin(), texels_big.end(), texel[i]);
+      Upload(g, big[i].Get(), texels_big, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    }
+    big[3] =
+        Texture(g.device.Get(), kOutW, kOutH, DXGI_FORMAT_R11G11B10_FLOAT, D3D12_RESOURCE_FLAG_NONE, kRead, kBig[3]);
+    big[4] = Texture(g.device.Get(), kOutW, kOutH, DXGI_FORMAT_R32G8X24_TYPELESS,
+                     D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, D3D12_RESOURCE_STATE_DEPTH_WRITE, kBig[4], &clear);
+    g.device->CreateDepthStencilView(big[4].Get(), &dsv, dsv_heap->GetCPUDescriptorHandleForHeapStart());
+    g.list->ClearDepthStencilView(dsv_heap->GetCPUDescriptorHandleForHeapStart(), D3D12_CLEAR_FLAG_DEPTH, 0.5f, 0, 0,
+                                  nullptr);
+    Transition(g.list.Get(), big[4].Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, kRead);
+    big[5] = Texture(g.device.Get(), kOutW, kOutH, DXGI_FORMAT_R16G16_FLOAT, D3D12_RESOURCE_FLAG_NONE, kRead, kBig[5]);
+    big[6] = Texture(g.device.Get(), kOutW, kOutH, DXGI_FORMAT_R11G11B10_FLOAT,
+                     D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kBig[6]);
+    g.Submit();
+    NVSDK_NGX_Parameter_SetD3d12Resource(params, NVSDK_NGX_Parameter_Color, big[3].Get());
+    NVSDK_NGX_Parameter_SetD3d12Resource(params, NVSDK_NGX_Parameter_Output, big[6].Get());
+    NVSDK_NGX_Parameter_SetD3d12Resource(params, NVSDK_NGX_Parameter_Depth, big[4].Get());
+    NVSDK_NGX_Parameter_SetD3d12Resource(params, NVSDK_NGX_Parameter_MotionVectors, big[5].Get());
+    constexpr float kFields[2][2] = {{0.2f, 0.6f}, {0.8f, 0.4f}};
+    // The game's evaluation for frames of this size, the feature made for `made_w` x `made_h` in `mode`.
+    const auto size = [&](UINT made_w, UINT made_h, int mode, UINT w, UINT h) {
+      NVSDK_NGX_Parameter_SetUI(params, NVSDK_NGX_Parameter_Width, made_w);
+      NVSDK_NGX_Parameter_SetUI(params, NVSDK_NGX_Parameter_Height, made_h);
+      NVSDK_NGX_Parameter_SetI(params, NVSDK_NGX_Parameter_PerfQualityValue, mode);
+      NVSDK_NGX_Parameter_SetUI(params, NVSDK_NGX_Parameter_DLSS_Render_Subrect_Dimensions_Width, w);
+      NVSDK_NGX_Parameter_SetUI(params, NVSDK_NGX_Parameter_DLSS_Render_Subrect_Dimensions_Height, h);
+      NVSDK_NGX_Parameter_SetF(params, NVSDK_NGX_Parameter_MV_Scale_X, float(w));
+      NVSDK_NGX_Parameter_SetF(params, NVSDK_NGX_Parameter_MV_Scale_Y, float(h));
+    };
+    const auto picture = [&](UINT w, UINT h) {
+      for (UINT y = 0; y < kOutH; ++y)
+        for (UINT x = 0; x < kOutW; ++x) {
+          const float v = x < w && y < h ? kFields[y * 2 >= h ? 1 : 0][x * 2 >= w ? 1 : 0] : 0.0f;
+          const float rgb[3] = {v, v, v};
+          texels_big[size_t(y) * kOutW + x] = Pack11_11_10(rgb);
+        }
+      Upload(g, big[3].Get(), texels_big.data(), 4, kRead, kRead);
+    };
+    int n = 0;
+    bool bound = false;
+    const auto step = [&]() {
+      for (int i = 0; i < 3; ++i)
+        if (bound) Transition(g.list.Get(), big[i].Get(), kRead, D3D12_RESOURCE_STATE_RENDER_TARGET);
+      npcmotion::rr::OnGBuffer(big[0].Get(), big[1].Get(), big[2].Get(), formats[0], formats[1], formats[2]);
+      for (int i = 0; i < 3; ++i) {
+        Transition(g.list.Get(), big[i].Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, kRead);
+        npcmotion::rr::OnBarrier(big[i].Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, kRead);
+      }
+      bound = true;
+      NVSDK_NGX_Parameter_SetF(params, NVSDK_NGX_Parameter_Jitter_Offset_X, 0.25f * (float(n % 4) - 1.5f));
+      NVSDK_NGX_Parameter_SetF(params, NVSDK_NGX_Parameter_Jitter_Offset_Y, 0.2f * float(n % 5 - 2));
+      ++n;
+      const bool ran = npcmotion::rr::Evaluate(g.list.Get(), params, 1.0f, &matrices, true, 14.25f);
+      g.Submit();
+      return ran;
+    };
+    const auto made = [&](size_t from) {
+      int features = 0;
+      for (size_t i = from; i < g_rr_lines.size(); ++i)
+        features += g_rr_lines[i].find("feature for ") != std::string::npos ? 1 : 0;
+      return features;
+    };
+    struct Case {
+      const char* name;
+      UINT made_w, made_h;
+      int mode;
+      UINT w, h;
+      const char* asked;
+    };
+    const Case cases[] = {{"58%", 2227, 1253, NVSDK_NGX_PerfQuality_Value_Balanced, 2259, 1271,
+                           "feature for 2259x1271 -> 3840x2160, quality mode 1"},
+                          {"100%", 2560, 1440, NVSDK_NGX_PerfQuality_Value_MaxQuality, 3840, 2160,
+                           "feature for 3840x2160 -> 3840x2160, quality mode 5"},
+                          {"66%", 2560, 1440, NVSDK_NGX_PerfQuality_Value_MaxQuality, 2560, 1440,
+                           "feature for 2560x1440 -> 3840x2160, quality mode 2"},
+                          {"33%", 1280, 720, NVSDK_NGX_PerfQuality_Value_UltraPerformance, 1280, 720,
+                           "feature for 1280x720 -> 3840x2160, quality mode 3"}};
+    for (const Case& c : cases) {
+      size(c.made_w, c.made_h, c.mode, c.w, c.h);
+      npcmotion::rr::OnGameCreate();
+      picture(c.w, c.h);
+      const size_t lines_then = g_rr_lines.size();
+      int before = 0;  // frames left to the game's DLSS until the size has stayed
+      while (before < 60 && !step()) ++before;
+      int ran = 0;
+      for (int i = 0; i < 24; ++i) ran += step() ? 1 : 0;
+      bool as_asked = false;
+      for (size_t i = lines_then; i < g_rr_lines.size(); ++i)
+        as_asked = as_asked || g_rr_lines[i].find(c.asked) != std::string::npos;
+      const std::vector<uint32_t> shown = ReadBack(g, big[6].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+      const auto at = [&](UINT x, UINT y) {
+        float rgb[3];
+        Unpack11_11_10(shown[size_t(y) * kOutW + x], rgb);
+        return rgb[1];
+      };
+      // Where the fields meet, along the middles of the upper and the left ones, and the picture's far corner.
+      UINT across = 0, down = 0;
+      while (across < kOutW && at(across, kOutH / 4) < (kFields[0][0] + kFields[0][1]) / 2) ++across;
+      while (down < kOutH && at(kOutW / 4, down) < (kFields[0][0] + kFields[1][0]) / 2) ++down;
+      const float corner = at(kOutW - 3, kOutH - 3);
+      char text[320];
+      snprintf(text, sizeof(text),
+               "frames of %ux%u (%s, the game's DLSS made for %ux%u): %d left to that, then %d of 24 ran, the feature "
+               "asked for them %s; the fields meet at %u, %u (1920, 1080), the far corner %.3f (0.4)",
+               c.w, c.h, c.name, c.made_w, c.made_h, before, ran, as_asked ? "yes" : "NO", across, down, corner);
+      Check(before == 19 && ran == 24 && as_asked && made(lines_then) == 1 && std::abs(int(across) - 1920) <= 4 &&
+                std::abs(int(down) - 1080) <= 4 && std::fabs(corner - 0.4f) < 0.06f,
+            text);
+    }
+    // A size that never stays, as the game's dynamic resolution has it: no feature for any but the one there is.
+    const size_t lines_then = g_rr_lines.size();
+    int ran = 0;
+    for (int i = 0; i < 96; ++i) {
+      const UINT w = i / 8 % 3 == 0 ? 1280 : i / 8 % 3 == 1 ? 1408 : 1536;
+      size(1280, 720, NVSDK_NGX_PerfQuality_Value_UltraPerformance, w, w * 9 / 16);
+      ran += step() ? 1 : 0;
+    }
+    Check(ran == 32 && made(lines_then) == 0, "a size that moves every 8 frames: " + std::to_string(ran) +
+                                                  " of 96 frames ran, those of the feature's size (32), " +
+                                                  std::to_string(made(lines_then)) + " features made (0)");
+    NVSDK_NGX_Parameter_SetD3d12Resource(params, NVSDK_NGX_Parameter_Color, color.Get());
+    NVSDK_NGX_Parameter_SetD3d12Resource(params, NVSDK_NGX_Parameter_Output, output.Get());
+    NVSDK_NGX_Parameter_SetD3d12Resource(params, NVSDK_NGX_Parameter_Depth, depth.Get());
+    NVSDK_NGX_Parameter_SetD3d12Resource(params, NVSDK_NGX_Parameter_MotionVectors, motion.Get());
+    size(kW, kH, NVSDK_NGX_PerfQuality_Value_MaxPerf, kW, kH);
+    npcmotion::rr::OnGameCreate();
+    int back = 0;
+    while (back < 60 && !frame(back, true, false, 0)) ++back;
+    Check(back == 19, "back at 1920x1080 after " + std::to_string(back) + " frames (19)");
   }
   // A malformed frame must go back to SR before writing guides or evaluating NGX. Check
   // the reason too, so a missing base pass cannot make these tests pass by accident.
@@ -518,8 +681,10 @@ int wmain(int argc, wchar_t** argv) {
   NVSDK_NGX_Parameter_SetUI(params, NVSDK_NGX_Parameter_DLSS_Input_MV_SubrectBase_X, 0xffffffffu);
   rejected("subrect is outside");
   NVSDK_NGX_Parameter_SetUI(params, NVSDK_NGX_Parameter_DLSS_Input_MV_SubrectBase_X, 0);
-  NVSDK_NGX_Parameter_SetUI(params, NVSDK_NGX_Parameter_DLSS_Render_Subrect_Dimensions_Width, kW + 1);
+  NVSDK_NGX_Parameter_SetUI(params, NVSDK_NGX_Parameter_DLSS_Render_Subrect_Dimensions_Width, kOutW + 1);
   rejected("render extent exceeds");
+  NVSDK_NGX_Parameter_SetUI(params, NVSDK_NGX_Parameter_DLSS_Render_Subrect_Dimensions_Width, kW + 1);
+  rejected("outside a texture");
   NVSDK_NGX_Parameter_SetUI(params, NVSDK_NGX_Parameter_DLSS_Render_Subrect_Dimensions_Width, kW);
   NVSDK_NGX_Parameter_SetF(params, NVSDK_NGX_Parameter_MV_Scale_Y, 0.0f);
   rejected("invalid motion scale");

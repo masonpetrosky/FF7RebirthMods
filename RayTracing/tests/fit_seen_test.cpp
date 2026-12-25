@@ -56,6 +56,7 @@
 #include "light_shape.hpp"
 #include "player_lighting.hpp"
 #include "probe_memory.hpp"
+#include "ray_lift.hpp"
 #include "scene_fit.hpp"
 #include "shown_light.hpp"
 #include "sun_on_cast.hpp"
@@ -82,6 +83,14 @@ void Square(Soup* soup, const float c[3], int axis, float side, float half) {
   static const int toward_minus[6] = {0, 1, 2, 0, 2, 3}, toward_plus[6] = {0, 2, 1, 0, 3, 2};
   const int* order = side > 0 ? toward_plus : toward_minus;
   for (int k = 0; k < 6; ++k) soup->insert(soup->end(), p[order[k]], p[order[k]] + 3);
+}
+
+// A strip that stands across y on the plane x = 0, `deep` back along +x and `half` up and down, its front toward -y.
+Soup Strip(float deep, float half) {
+  const float p[4][3] = {{0, 0, -half}, {deep, 0, -half}, {deep, 0, half}, {0, 0, half}};
+  Soup soup;
+  for (const int k : {0, 2, 1, 0, 3, 2}) soup.insert(soup.end(), p[k], p[k] + 3);  // (Square's order for fronts)
+  return soup;
 }
 
 // A box of half-size `half` around the origin, its fronts outside (`outward`) or inside.
@@ -215,10 +224,11 @@ int main(int argc, char** argv) {
   enum Depth { kWallDepth, kFarDepth, kBoxDepth };
 
   // The meshes, a BLAS each: the wall (its front to the camera), the two boxes, a sheet with its back to the camera.
-  Soup wall, sheet;
+  Soup wall, sheet, floor;
   const float wall_at[3] = {kWall, 0, 0}, sheet_at[3] = {0, 0, 0};
   Square(&wall, wall_at, 0, -1, 4000);
   Square(&sheet, sheet_at, 0, +1, 4000);
+  Square(&floor, sheet_at, 2, +1, 20000);
   // The last two are the wall and the sheet again as cut-out surfaces (their geometry not opaque: each candidate
   // goes through the alpha test, alpha.hlsli, which keeps it where its mesh has no record).
   const Soup soups[] = {wall,
@@ -231,6 +241,8 @@ int main(int argc, char** argv) {
                         Room(kRoom + 2, true, -2, 4),
                         Room(kRoom, false, -kRoom, kRoom),
                         Room(kRoom + 2, true, -kRoom - 2, kRoom + 2),
+                        floor,
+                        Strip(200, 4000),
                         wall,
                         sheet};
   enum Mesh {
@@ -244,6 +256,8 @@ int main(int argc, char** argv) {
     kRoomOutside,
     kOpenRoom,
     kOpenOutside,
+    kFloor,
+    kStrip,
     kCutWall,
     kCutSheet,
     kMeshes
@@ -407,7 +421,11 @@ int main(int argc, char** argv) {
       scene({{kWallMesh}, card(kCardGaps[0]), solid(kCardGaps[1], false)}),
       scene({{kWallMesh}, solid(30, true)}),
       scene({{kWallMesh}, solid(30, false)}),
-      scene({{kWallMesh}, solid(2, true)})};
+      scene({{kWallMesh}, solid(2, true)}),
+      scene({{kWallMesh, -ff7rt::test::kLiftStale}}),
+      scene({{kWallMesh}, card(5)}),
+      scene({{kWallMesh}, card(1)}),
+      scene({{kWallMesh}, card(2)})};
   if (wanted("bake_light")) ff7rt::test::CheckBakeLight(gpu, check);
   if (wanted("shown_light")) ff7rt::test::CheckShownLight(gpu, check);
   if (wanted("light_shape")) ff7rt::test::CheckLightShape(gpu, check);
@@ -428,6 +446,10 @@ int main(int argc, char** argv) {
   auto moving = lighting;
   moving.clear = scene({{kWallMesh, 1000}, {kWallMesh, 0, true, 0, true}});
   moving.blocked = scene({{kWallMesh, 1000}, {kWallMesh, 0, true, 0, true}, {kSheet, kWall - 220, true}});
+  moving.card = scene({{kWallMesh, 1000}, {kWallMesh, 0, true, 0, true}, card(kCardGaps[0])});
+  moving.near_card = scene({{kWallMesh, 1000}, {kWallMesh, 0, true, 0, true}, card(5)});
+  moving.skin_card = scene({{kWallMesh, 1000}, {kWallMesh, 0, true, 0, true}, card(1)});
+  moving.no_actor = scene({{kWallMesh, 1000}});
   if (wanted("player"))
     ff7rt::test::CheckPlayerLighting(gpu, check, kWidth, kHeight, depth_textures[kWallDepth], view_buffer, lighting,
                                      moving);
@@ -441,7 +463,41 @@ int main(int argc, char** argv) {
     ff7rt::test::CheckDirectHistory(gpu, check, kWidth, kHeight, depth_textures[kWallDepth], view, kTanX, kTanY,
                                     kNearPlane, kWall, history_scene, {scene({{kWallMesh}, card(100)}), 1},
                                     {scene({{kWallMesh}, solid(100, true)}), 1});
-  if (wanted("body_marks")) ff7rt::test::CheckBodyMarks(gpu, check, kWidth, kHeight, view, kNearPlane);
+  if (wanted("body_marks")) {
+    constexpr float kGap = kWall - ff7rt::test::kMarksCard;
+    ff7rt::test::CheckBodyMarks(
+        gpu, check, kWidth, kHeight, view, kNearPlane,
+        {scene({{kWallMesh}, card(kGap)}), scene({{kWallMesh}, {kCutSheet, kWall - kGap, true}})});
+  }
+  if (wanted("ray_lift")) {
+    using namespace ff7rt::test;
+    const auto at = [&](Mesh mesh, float before, bool prop = false) {  // of the far wall; the walls' own place is kWall
+      return Placed{mesh, kLiftFar - before - (mesh == kSheet ? 0 : kWall), prop};
+    };
+    const D3D12_GPU_VIRTUAL_ADDRESS copy = scene({at(kWallMesh, 40)}), thin = scene({at(kWallMesh, kLiftThin)});
+    const LiftScenes lifts = {{{"ours where it is drawn", scene({at(kWallMesh, 0)}), 0},
+                               {"ours 2 mm before it", scene({at(kWallMesh, 0.2f)}), 0},
+                               {"ours a centimetre before it", thin, kLiftThin},
+                               {"ours 40 cm before it", copy, 40},
+                               {"ours 40 cm behind it", scene({at(kWallMesh, -40)}), 0},
+                               {"something 5 m before it", scene({at(kWallMesh, 500)}), 0},
+                               {"a prop 40 cm before it", scene({at(kWallMesh, 0), at(kWallMesh, 40, true)}), 0},
+                               {"a cut-out 40 cm before it", scene({at(kWallMesh, 0), at(kCutWall, 40)}), 0},
+                               {"a face the game culls before it", scene({at(kWallMesh, 0), at(kSheet, 40)}), 40},
+                               {"such a face before ours", scene({at(kWallMesh, 30), at(kSheet, 50)}), 30}},
+                              copy,
+                              scene({{kFloor, 0, false, 0, false, kLiftFloor + kLiftFloorOver}}),
+                              scene({{kWallMesh, kLiftClosed - kWall}}),
+                              scene({{kWallMesh, -kLiftStale}}),
+                              thin,
+                              scene({at(kWallMesh, -40),
+                                     {kStrip, kLiftFar - kLiftFin, false, kLiftAside},
+                                     {kStrip, kLiftFar - kLiftFin, false, -kLiftAside}}),
+                              scene({at(kWallMesh, -40), {kWallMesh, kLiftFar - kLiftLow - kWall, false, 4000}}),
+                              scene({at(kWallMesh, -40), {kWallMesh, kLiftFar - kLiftTall - kWall, false, 4000}})};
+    static_assert(kLiftNear == kWall);
+    CheckRayLift(gpu, check, kWidth, kHeight, view, kNearPlane, kTanX, kTanY, lifts);
+  }
   const auto finish = [&]() {
     ff7rt::scene_fit::Shutdown();
     const UINT64 debug_errors = gpu.DebugErrors();

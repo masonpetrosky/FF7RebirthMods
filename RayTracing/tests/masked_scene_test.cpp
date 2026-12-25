@@ -368,9 +368,13 @@ int main(int argc, char** argv) {
   const ff7rt::capture::CheckResult out_of_range = frames.Check("the check with the records out of range");
   write_records(kept_records.data());
   const ff7rt::capture::CheckResult restored = frames.Check("the check with the records put back");
+  // What the rays met is told by the records themselves, so only the distances are those without masks.
+  bool as_opaque = out_of_range.image.size() == opaque.image.size();
+  for (size_t i = 0; as_opaque && i < opaque.image.size(); ++i)
+    as_opaque = i % kValues == kValues - 1 || out_of_range.image[i] == opaque.image[i];
   check(out_of_range.alpha_out_of_range != 0, "no alpha test read counted out of range");
   check(out_of_range.within == opaque.within && out_of_range.farther == opaque.farther &&
-            out_of_range.nearer == opaque.nearer && out_of_range.image == opaque.image,
+            out_of_range.nearer == opaque.nearer && as_opaque,
         "with the records out of range the check is not the check without masks");
   check(restored.within == masked.within && restored.nearer == masked.nearer && restored.image == masked.image &&
             restored.alpha_out_of_range == 0,
@@ -378,8 +382,8 @@ int main(int argc, char** argv) {
   std::printf(
       "records out of range: %u reads counted and none made; the check as without masks (within 1%% %u, "
       "nearer %u, sample for sample: %s); put back, as with masks: %s\n",
-      out_of_range.alpha_out_of_range, out_of_range.within, out_of_range.nearer,
-      out_of_range.image == opaque.image ? "yes" : "NO", restored.image == masked.image ? "yes" : "NO");
+      out_of_range.alpha_out_of_range, out_of_range.within, out_of_range.nearer, as_opaque ? "yes" : "NO",
+      restored.image == masked.image ? "yes" : "NO");
 
   manager.Shutdown();
   const UINT64 errors = gpu.DebugErrors();

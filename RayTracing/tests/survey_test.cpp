@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <functional>
 #include <map>
 #include <set>
 #include <sstream>
@@ -114,13 +115,14 @@ constexpr uint32_t kRejectedTicket = 1337;
 // The matched Chapter 12 batch spans nine UV tiles. Factor it into equal synthetic meshlets.
 constexpr uint32_t kFlightTriangles = 1080562, kFlightMeshlet = 79;
 static_assert(kFlightTriangles % kFlightMeshlet == 0 && kFlightTriangles / kFlightMeshlet <= 65536);
-enum class Probe { kNormal, kRejected, kMissingPositions, kTiles, kHole, kFlight };
+enum class Probe { kNormal, kRejected, kOutside, kMissingPositions, kTiles, kHole, kFlight };
 // Two Kalm meshlets in a full mixed batch. The larger request puts its only run at the very last entry,
-// over the single-row limit. The smaller one selects another element and writes a different soup range.
+// over the single-row limit. The smaller one selects another element and writes a different soup range: between the
+// pieces of the larger one, whose last triangles lie first (kOutside: its first piece ends past the soup).
 bool MixedDecodes(Gpu& gpu, ID3D12DescriptorHeap* heap, const ff7rt::survey::GameBindings& game, ID3D12Resource* survey,
                   const Expected& expected, bool split, bool stale, std::vector<uint8_t>& reference,
                   Probe probe = Probe::kNormal, bool inspect = false, bool owned = false) {
-  const bool reject = probe == Probe::kRejected;
+  const bool reject = probe == Probe::kRejected || probe == Probe::kOutside;
   const bool hole = probe == Probe::kHole;
   const bool missing = probe == Probe::kMissingPositions;
   using namespace ff7rt::survey;
@@ -134,7 +136,13 @@ bool MixedDecodes(Gpu& gpu, ID3D12DescriptorHeap* heap, const ff7rt::survey::Gam
   constexpr uint32_t entries = 256, offsets = entries + large * 8;
   constexpr uint32_t stage = offsets + large * 4;
   std::vector<uint32_t> words(stage / 4 + 3 * (triangles[0] + std::min(triangles[1], kUvTile)));
-  std::vector<uint8_t> requests(kRequestBytes * kMaxRequests);
+  std::vector<uint8_t> requests(kDecodeRequestBytes);
+  const uint32_t third = triangles[1] / 3;
+  SoupMap maps[2];
+  maps[1].pieces[2] = {2 * third, 0};
+  maps[0].pieces[0] = {0, triangles[1] - 2 * third};
+  maps[1].pieces[1] = {third, maps[0].pieces[0].at + triangles[0]};
+  maps[1].pieces[0] = {0, maps[1].pieces[1].at + third};
   Outputs out;
   out.split_decode = split && !inspect;  // inspection alone must force the independent passes
   out.inspect_views = inspect;
@@ -144,7 +152,7 @@ bool MixedDecodes(Gpu& gpu, ID3D12DescriptorHeap* heap, const ff7rt::survey::Gam
   for (uint32_t i = 0; i < kMaxRequests; ++i) {
     DecodeRequest r;
     r.status_word = i * 4;
-    r.ticket = reject && i == 31 ? kRejectedTicket : i + 1;
+    r.ticket = probe == Probe::kRejected && i == 31 ? kRejectedTicket : i + 1;
     r.mesh_count = 1;
     r.mode = 1;
     r.fingerprint = 0;  // no such group
@@ -158,9 +166,10 @@ bool MixedDecodes(Gpu& gpu, ID3D12DescriptorHeap* heap, const ff7rt::survey::Gam
       r.entries = entries;
       r.entry_offsets = offsets;
       r.entry_count = e == 0 ? 1 : large;
-      r.soup_first = e == 0 ? 0 : triangles[0];
+      r.soup = maps[e];
+      if (probe == Probe::kOutside && e == 1) ++r.soup.pieces[0].at;
       r.soup_triangles = triangles[e];
-      r.uv_stage = stage + 12 * r.soup_first;
+      r.uv_stage = stage + 12 * (e == 0 ? 0 : triangles[0]);
       const uint32_t count = e == 0 ? 1 : copies;
       words[r.runs / 4] = hole && e == 1 ? 0 : count;
       words[r.runs / 4 + 1] = r.entry_count - count;
@@ -243,7 +252,7 @@ bool MixedDecodes(Gpu& gpu, ID3D12DescriptorHeap* heap, const ff7rt::survey::Gam
       const bool refused = reject && i == 31;
       const bool ran = matched && !refused && pass == 0;
       const uint32_t element = i == 0 ? 0 : 1;
-      const uint32_t status = refused              ? kResidencyChanged
+      const uint32_t status = refused              ? probe == Probe::kOutside ? kOutOfArena : kResidencyChanged
                               : ran                ? kCopied
                               : matched || i == 21 ? kAlreadyDone
                                                    : kNotHere;
@@ -254,7 +263,12 @@ bool MixedDecodes(Gpu& gpu, ID3D12DescriptorHeap* heap, const ff7rt::survey::Gam
     }
     for (ID3D12Resource* target : {soup, uv}) {
       const uint32_t stride = target == soup ? 36 : 12;
-      const auto data = gpu.Read(target, total * stride);
+      const auto placed = gpu.Read(target, total * stride);
+      std::vector<uint8_t> data(placed.size());  // the smaller request's triangles, then the larger one's
+      for (uint32_t t = 0; t < total; ++t) {
+        const uint32_t slot = t < triangles[0] ? maps[0].At(t) : maps[1].At(t - triangles[0]);
+        memcpy(&data[size_t{t} * stride], &placed[size_t{slot} * stride], stride);
+      }
       if (!split) {
         reference.insert(reference.end(), data.begin(), data.end());
       } else if (inspect && target == uv && pass == 0) {
@@ -646,19 +660,48 @@ int main(int argc, char** argv) {
     // Run 3: the same status words for new requests (new tickets), as when the capture recycles them: every request
     // must run again as in run 1, the scribbled copy copied again, and the words hold the new tickets.
     write_requests(kTickets + 1000);
-    // Arm the last watch across the 64-thread boundary. An unchanged group and absent groups must
-    // leave their words alone. The base test below reuses the rejected slot with both new and old tickets.
+    // With watches on two groups being built (culling pass): one whose resident mips are as in the copy it was cut
+    // from, and one that has lost a mip of its since, its watch the last, past the first 64 threads'. The first's word
+    // stays as it was; the other's gets its ticket, which the base test below meets with an old and a new one.
+    constexpr uint32_t kWatches = 96;
     uint32_t watch_count = 0;
-    if (k.kind == PassKind::kCulling) {
-      ff7rt::survey::ResidencyWatch watches[96] = {};
-      const auto& a = first.elements[0];
-      const auto& b = first.elements[1];
-      watches[0] = {a.fingerprint, a.mips_hash, 0, 1};
-      watches[1] = {0, b.mips_hash ^ 1, 0, 1};
-      watches[95] = {b.fingerprint, b.mips_hash ^ 1, 31 * 4, kRejectedTicket};
-      watch_count = 96;
+    ff7rt::survey::ResidencyWatch watches[kWatches] = {};
+    std::vector<uint32_t> mips;  // element 1's, as the game has them
+    uint32_t older_at = 0;       // ... as an older copy had them, in the arena
+    const auto watch = [&](const std::function<uint32_t(size_t, uint32_t)>& older) {
+      std::vector<uint32_t> copy(mips.size());
+      for (size_t m = 0; m < mips.size(); ++m) copy[m] = older(m, mips[m]);
+      ID3D12Resource* copy_buffer = gpu.Upload(copy);
+      keep.push_back(copy_buffer);
+      gpu.Run([&](ID3D12GraphicsCommandList* list) {
+        list->CopyBufferRegion(arena, older_at, copy_buffer, 0, 4 * copy.size());
+      });
       requests.resize(ff7rt::survey::kWatchOffset + sizeof(watches));
       memcpy(requests.data() + ff7rt::survey::kWatchOffset, watches, sizeof(watches));
+      watch_count = kWatches;
+    };
+    const auto refused = [&](uint32_t word) {
+      return reinterpret_cast<const uint32_t*>(gpu.Read(survey, kRejections + kRejectionBytes).data() +
+                                               kRejections)[word];
+    };
+    size_t lost_one = 0;
+    if (k.kind == PassKind::kCulling) {
+      check(first.least_size > 0 && memcmp(&first.least_size, globals.data() + 140, 4) == 0,
+            "the least size on screen " + std::to_string(first.least_size));
+      const View* v = by_slot[{first_array + 3, 1}];
+      const auto* live = reinterpret_cast<const uint32_t*>(buffer_bytes[v->path].data()) + v->first;
+      mips.assign(live, live + v->count);
+      lost_one = std::find_if(mips.begin(), mips.end(), [](uint32_t mip) { return mip != 0; }) - mips.begin();
+      check(lost_one < mips.size(), "no mesh of element 1 that could have lost a mip");
+      older_at = arena_used;
+      arena_used += (v->count * 4 + 255) & ~255u;
+      uint32_t same_at = 0;
+      for (const Copy& c : copies)
+        if (c.element == 0 && c.array == 3) same_at = c.destination;
+      watches[0] = {first.elements[0].fingerprint, same_at, by_slot[{first_array + 3, 0}]->count, 0, 1};
+      watches[1] = {0, older_at, v->count, 0, 1};  // no group of this pass
+      watches[95] = {first.elements[1].fingerprint, older_at, v->count, 31 * 4, kRejectedTicket};
+      watch([&](size_t m, uint32_t mip) { return m == lost_one ? mip - 1 : mip + uint32_t(m % 2); });
     }
     request_buffer = gpu.Upload(requests);
     keep.push_back(request_buffer);
@@ -678,6 +721,35 @@ int main(int argc, char** argv) {
       memcpy(&word, again.data() + request_words[r], 4);
       check(word == (want_status[r] == ff7rt::survey::kCopied ? kTickets + 1000 + r : 0u),
             "recycled status word " + std::to_string(r));
+    }
+    if (k.kind == PassKind::kCulling) {
+      const auto watched = [&](const ff7rt::survey::SurveyRecord& r, uint32_t lost, const char* what) {
+        check(r.elements[0].watched && r.elements[0].lost == 0 && r.elements[1].watched && r.elements[1].lost == lost,
+              std::string(what) + ": meshes that lost their mip " + std::to_string(r.elements[1].lost));
+        for (uint32_t e = 2; e < ff7rt::survey::kElements; ++e)
+          check(!r.elements[e].watched && r.elements[e].lost == 0, std::string(what) + ": a group nobody watches");
+      };
+      const auto again_with = [&](const std::function<uint32_t(size_t, uint32_t)>& older) {
+        watch(older);
+        request_buffer = gpu.Upload(requests);
+        keep.push_back(request_buffer);
+        return run(slot * 2 + 1, watch_count);
+      };
+      check(third.elements[1].mips_hash == first.elements[1].mips_hash, "the mips' hash with a watch");
+      watched(third, 1, "a mip lost");
+      check(refused(0) == 0 && refused(31) == kRejectedTicket,
+            "the words of an unchanged group and one that lost a mip");
+      // Every mesh finer since, and then a table of another size, all of whose mips are lost; no decode on offer there.
+      watches[95].status_word = 30 * 4;
+      watches[95].ticket = kRejectedTicket + 1;
+      watched(again_with([](size_t, uint32_t mip) { return mip + 1; }), 0, "mips only finer");
+      check(refused(30) == 0, "the word of a group with finer mips");
+      watches[95].status_word = ff7rt::survey::ResidencyWatch::kNoDecode;
+      watches[95].meshes -= 1;
+      watched(again_with([](size_t, uint32_t mip) { return mip; }), static_cast<uint32_t>(mips.size()), "another size");
+      check(refused(30) == 0 && refused(31) == kRejectedTicket, "words with no decode on offer");
+    } else {
+      check(first.least_size == 0, "a least size in a pass that has none");
     }
     std::printf("%-8s work %u, scanned %u, groups referenced %zu, requests %u: %s\n", k.name, first.work_count,
                 first.scanned, expected.elements.size(), request_count, wrong == 0 ? "ok" : "WRONG");
@@ -935,6 +1007,10 @@ int main(int argc, char** argv) {
       check(MixedDecodes(gpu, heap, game, survey, expected, false, false, rejected, Probe::kRejected) &&
                 MixedDecodes(gpu, heap, game, survey, expected, true, false, rejected, Probe::kRejected),
             "residency rejection, untouched output and replay");
+      std::vector<uint8_t> outside;
+      check(MixedDecodes(gpu, heap, game, survey, expected, false, false, outside, Probe::kOutside) &&
+                MixedDecodes(gpu, heap, game, survey, expected, true, false, outside, Probe::kOutside),
+            "a piece past the soup's end refused, untouched output");
       check(MixedDecodes(gpu, heap, game, survey, expected, true, false, tiles, Probe::kTiles, true) &&
                 MixedDecodes(gpu, heap, game, survey, expected, true, false, rejected, Probe::kRejected, true) &&
                 MixedDecodes(gpu, heap, game, survey, expected, true, false, hole, Probe::kHole, true),

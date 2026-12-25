@@ -36,6 +36,7 @@ FF7RT_DL_CONST kFlagSunScaled = 1u << 15;  // the View has what the game scales 
 FF7RT_DL_CONST kTestBitsShift = 16u;
 // Bits 24-25: who takes a pair of rays to each of its two strongest lamps (surface_rays.hlsli, BodyRaysLog2).
 FF7RT_DL_CONST kPairsShift = 24u;
+FF7RT_DL_CONST kFlagLevelMap = 1u << 26;  // the level's shadow map is there (sun_map.hlsli)
 
 // A pixel's history (LoadHistoryEntry and StoreHistoryEntry in direct_light.hlsl).
 FF7RT_DL_CONST kHistoryEntryBytes = 20u;

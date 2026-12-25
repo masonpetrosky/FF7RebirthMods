@@ -135,7 +135,7 @@ int main(int argc, char** argv) {
                  0};
     extra[i] = ff7rt::compute::RootTable(&ranges[i]);
   }
-  ID3D12RootSignature* const exact_root = grid::MakeRoot(gpu.device, extra, 4, &error);
+  ID3D12RootSignature* const exact_root = grid::MakeRoot(gpu.device, grid::Reader::kSampleGi, extra, 4, &error);
   ID3D12PipelineState* const exact =
       exact_root == nullptr ? nullptr
                             : ff7rt::compute::MakePipeline(gpu.device, exact_root, kBakeGridExact,
@@ -158,7 +158,8 @@ int main(int argc, char** argv) {
     // 1. Recognized.
     grid::Bindings bindings;
     std::string why;
-    check(grid::Describe(dxc, game.shader().data(), game.shader().size(), &bindings, &why), name + ": " + why);
+    check(grid::Describe(dxc, game.shader().data(), game.shader().size(), grid::Reader::kSampleGi, &bindings, &why),
+          name + ": " + why);
     if (!bindings.known) continue;
     grid::Inputs in;
     bool bound = true;

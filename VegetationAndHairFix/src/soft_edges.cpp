@@ -88,10 +88,6 @@ uint32_t LevelSize(uint32_t size, uint32_t level) {
 
 }  // namespace
 
-const float* SoftEdges::ClearColor(uint32_t i) {
-  return kClearColors[i];
-}
-
 SoftEdges::~SoftEdges() {
   ReleaseRetired(0, 0);
   ReleaseTextures();
@@ -175,13 +171,13 @@ bool SoftEdges::Matches(uint32_t width, uint32_t height) const {
   return targets_[0] != nullptr && width_ == width && height_ == height;
 }
 
-bool SoftEdges::EnsureSize(uint32_t width, uint32_t height, uint64_t frame) {
+bool SoftEdges::EnsureSize(uint32_t width, uint32_t height, uint64_t present) {
   std::lock_guard lock(mutex_);
   if (!initialized()) return false;
   if (Matches(width, height)) return true;
   // Textures in use by frames in flight are released later.
   const auto retire = [&](ID3D12Resource*& resource) {
-    if (resource != nullptr) retired_.push_back({resource, frame});
+    if (resource != nullptr) retired_.push_back({resource, present});
     resource = nullptr;
   };
   for (auto& target : targets_) retire(target);
@@ -226,10 +222,10 @@ bool SoftEdges::EnsureSize(uint32_t width, uint32_t height, uint64_t frame) {
   return true;
 }
 
-void SoftEdges::ReleaseRetired(uint64_t frame, uint64_t frames) {
+void SoftEdges::ReleaseRetired(uint64_t present, uint64_t presents) {
   std::lock_guard lock(mutex_);
   auto keep = std::partition(retired_.begin(), retired_.end(),
-                             [&](const Retired& r) { return frames != 0 && frame < r.frame + frames; });
+                             [&](const Retired& r) { return presents != 0 && present < r.present + presents; });
   for (auto it = keep; it != retired_.end(); ++it) it->resource->Release();
   retired_.erase(keep, retired_.end());
 }
@@ -277,10 +273,10 @@ void SoftEdges::Clear(ID3D12GraphicsCommandList* cmd) {
   if (targets_[0] != nullptr) ClearTargets(cmd);
 }
 
-ID3D12Resource* SoftEdges::snapshot(DXGI_FORMAT format, uint64_t frame, ID3D12Resource** scene) {
+ID3D12Resource* SoftEdges::snapshot(DXGI_FORMAT format, ID3D12Resource** scene) {
   std::lock_guard lock(mutex_);
   *scene = nullptr;
-  if (snapshot_scene_ == nullptr || snapshot_frame_ != frame) return nullptr;
+  if (snapshot_scene_ == nullptr) return nullptr;
   if (format == DXGI_FORMAT_UNKNOWN) format = snapshot_source_format_;
   for (uint32_t i = 0; i < kSnapshots; ++i) {
     if (format != kSnapshotFormats[i] || snapshots_[i] == nullptr) continue;
@@ -288,6 +284,11 @@ ID3D12Resource* SoftEdges::snapshot(DXGI_FORMAT format, uint64_t frame, ID3D12Re
     return snapshots_[i];
   }
   return nullptr;
+}
+
+void SoftEdges::DropSnapshot() {
+  std::lock_guard lock(mutex_);
+  snapshot_scene_ = nullptr;
 }
 
 void SoftEdges::Composite(ID3D12GraphicsCommandList* cmd, ID3D12Resource* scene, D3D12_RESOURCE_STATES scene_state,
@@ -335,7 +336,7 @@ void SoftEdges::Composite(ID3D12GraphicsCommandList* cmd, ID3D12Resource* scene,
     snapshot_allocated_ = true;
   } else if (!settings.snapshot && snapshot_allocated_) {
     for (auto& snapshot : snapshots_) {
-      if (snapshot != nullptr) retired_.push_back({snapshot, settings.frame});
+      if (snapshot != nullptr) retired_.push_back({snapshot, settings.present});
       snapshot = nullptr;
     }
     snapshot_allocated_ = false;
@@ -405,7 +406,6 @@ void SoftEdges::Composite(ID3D12GraphicsCommandList* cmd, ID3D12Resource* scene,
     for (auto* snapshot : snapshots_) {
       if (snapshot != nullptr) after[count++] = Transition(snapshot, kWrite, kRead);
     }
-    snapshot_frame_ = settings.frame;
     snapshot_scene_ = scene;
     snapshot_source_format_ = scene_format;
   }

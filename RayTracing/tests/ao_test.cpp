@@ -173,6 +173,8 @@ int main(int argc, char** argv) {
     }
     std::vector<double> d1, d16, dgame;
     double sum_ref = 0, sum_game = 0;
+    double by_chance = 0;  // the mean |difference| as many rays of white noise would leave (32 a pixel)
+    std::vector<double> openness;
     double sx = 0, sy = 0, sxx = 0, sxy = 0;  // the game's AO against the reference: a least-squares line
     uint32_t surface = 0;
     for (size_t i = 0; i < pixels; ++i) {
@@ -184,6 +186,8 @@ int main(int argc, char** argv) {
       dgame.push_back(game_value - reference[i]);
       sum_ref += reference[i];
       sum_game += game_value;
+      openness.push_back(reference[i]);
+      by_chance += std::sqrt(2 / 3.14159265 * std::max(0.0, double{reference[i]} * (1 - double{reference[i]})) / 32);
       sx += reference[i];
       sy += game_value;
       sxx += reference[i] * reference[i];
@@ -211,11 +215,14 @@ int main(int argc, char** argv) {
     std::printf(
         "AO (stage 3): %u surface pixels; the reference (1,024 rays a pixel, %.0f cm) mean %.3f, the game's "
         "%.3f (the game's minus the reference: mean %+.3f, median %+.3f); 2 rays a pixel: one frame's "
-        "|difference| mean %.3f (99th percentile %.3f), 16 frames' mean %.3f (99th percentile %.3f)\n",
+        "|difference| mean %.3f (99th percentile %.3f), 16 frames' mean %.3f (99th percentile %.3f; as many rays of "
+        "white noise would leave a mean of %.3f)\n",
         surface, radius, surface ? sum_ref / surface : 0.0, surface ? sum_game / surface : 0.0, mean_of(dgame),
-        percentile(dgame, 0.5), m1, percentile(d1, 0.99), m16, p16);
-    check(m16 <= 0.02 && p16 <= 0.10, "the AO's 16 frames against the reference: mean " + std::to_string(m16) +
-                                          ", 99th percentile " + std::to_string(p16));
+        percentile(dgame, 0.5), m1, percentile(d1, 0.99), m16, p16, by_chance / std::max(1u, surface));
+    // (By the scene's own openness: a street has something within five metres of every pixel.)
+    check(m16 <= 0.6 * by_chance / std::max(1u, surface) && p16 <= 0.10,
+          "the AO's 16 frames against the reference: mean " + std::to_string(m16) + ", 99th percentile " +
+              std::to_string(p16));
 
     // "Every effect as NVIDIA intends" (docs/plan.md, stage 6): the RR form's AO, white noise a pixel and frame in
     // place of the R2 sequence. Check 1: its mean over 64 frames of 2 rays against the reference within the 16 frames'
@@ -396,12 +403,13 @@ int main(int argc, char** argv) {
       }
       double contact_ours = 0, contact_game = 0, contact_256 = 0, contact_quarter = 0, open_ours = 0, open_game = 0;
       uint64_t contact_n = 0, on_draws = 0, open_n = 0;
+      const double open_from = std::min(0.99, percentile(openness, 0.9));  // open ground: the most open tenth, or more
       for (size_t i = 0; i < pixels; ++i) {
         const uint32_t flags = d[i * 4 + 3];
         on_draws += (flags & kOnDraw) != 0;
         if ((flags & kSky) != 0) continue;
         const double game_value = game_ao_raw[i] / 255.0;
-        if (reference[i] >= 0.99) {
+        if (reference[i] >= open_from) {
           open_ours += reference[i];
           open_game += game_value;
           ++open_n;

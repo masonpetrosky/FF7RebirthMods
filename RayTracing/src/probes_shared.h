@@ -59,6 +59,7 @@ FF7RT_PR_CONST kAllProbes = 2u;
 FF7RT_PR_CONST kShowBehind = 4u;
 FF7RT_PR_CONST kShowOff = 8u;
 FF7RT_PR_CONST kAdaptive = 16u;
+FF7RT_PR_CONST kLevelMap = 32u;          // the level's shadow map is there (sun_map.hlsli)
 FF7RT_PR_CONST kCaptureTestsShift = 6u;  // six bits: capture_tests.hlsli
 // Bits 13-20: the share of the light one card of a character's hair lets past (hair_light.hpp), in 255ths.
 FF7RT_PR_CONST kHairLetsShift = 13u;

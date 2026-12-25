@@ -620,7 +620,7 @@ void RecordTrace(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, con
   k.updated = std::min(first, g_max_updated);
   k.probe_flags = (settings.one_bounce ? kOneBounce : 0) | (settings.sample_mode == 1 ? kAllProbes : 0) |
                   (settings.sample_mode == 2 ? kShowBehind : 0) | (settings.sample_mode == 3 ? kShowOff : 0) |
-                  (settings.adaptive_hysteresis ? kAdaptive : 0) |
+                  (settings.adaptive_hysteresis ? kAdaptive : 0) | (settings.level_map ? kLevelMap : 0) |
                   (settings.capture_tests & 63u) << kCaptureTestsShift | (settings.day_part & 3u) << kDayPartShift;
   k.probe_flags |= static_cast<uint32_t>(std::clamp(settings.hair_lets, 0.0f, 1.0f) * 255.0f + 0.5f) << kHairLetsShift;
   k.probe_flags |= static_cast<uint32_t>(std::clamp(settings.bounced_level * kBouncedLevelSteps + 0.5f, 0.0f, 255.0f))

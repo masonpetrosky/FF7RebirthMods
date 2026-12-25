@@ -34,7 +34,9 @@ Choosing lighting
   and ambient occlusion (AO). Start with shadows and AO, the defaults.
   Shadows cover the sun and local lights that cast shadows in the game.
   Add reflections for water and glossy surfaces, or global illumination
-  for bounced light. The four effects work independently.
+  for bounced light. Any mix works. With global illumination and
+  reflections both on, their rays shade creases by themselves and the
+  AO setting has no effect.
 * Path tracing has its own preset. It traces light from the game's sun
   and lamps, bounced light, reflections and occlusion together. It keeps
   your ray tracing choices for when you switch back.
@@ -72,7 +74,10 @@ Other settings
   set Film Grain to zero in RenoDX (FXFilmGrain=0).
 
 Limitations and removal
-This is a test build. Ray tracing uses extra GPU time and video memory.
+This is a test build. Ray tracing uses extra GPU time and video memory:
+1.3 to 2.1 GB by the card's size for the scene, and in 4K about half a
+gigabyte more on a 16 GB card, where Ray Reconstruction keeps the view
+before a camera cut. The game alone takes about 10 GB in 4K.
 Loading, unusual cutscenes and missing geometry may use game lighting.
 Tested on a 16 GB RTX 5070 Ti. No full playthrough or lower-memory
 hardware test is implied. To undo the install, close the game, remove the

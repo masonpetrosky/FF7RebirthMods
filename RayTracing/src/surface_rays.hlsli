@@ -11,8 +11,9 @@
 //   Texture2D<float4> GBufferB;   // alpha: the shading model in its low four bits (of 255)
 // SPDX-License-Identifier: MIT
 
-#include "body_marks.h"
 #include "game_surface.hlsli"  // FineDiffuse
+#include "light_origin.hlsli"  // CloseLift
+#include "ray_lift.h"
 
 static const uint kHair = 7;  // Unreal's shading model of hair (G-buffer B)
 static const float kPi = 3.14159265;
@@ -66,7 +67,8 @@ float3 GeometricNormal(int2 pixel, float device_z, float3 surface, float3 shadin
     const int2 p0 = clamp(pixel - step, int2(ViewRows[FF7RT_ROW_RECT_MIN].xy), limit);
     const int2 p1 = clamp(pixel + step, int2(ViewRows[FF7RT_ROW_RECT_MIN].xy), limit);
     const float z0 = Depth.Load(int3(p0, 0)), z1 = Depth.Load(int3(p1, 0));
-    const float d0 = abs(device_z - z0), d1 = abs(z1 - device_z);
+    // (At the view's edge there is a neighbour on one side only: the pixel is none of its own.)
+    const float d0 = p0[a] == pixel[a] ? 1e30 : abs(device_z - z0), d1 = p1[a] == pixel[a] ? 1e30 : abs(z1 - device_z);
     // Same-side depth jump on both neighbours (thin leaflet in front of a wall, or a wall pixel in a 1-px gap between
     // leaflets/rivets): on a continuous grazing plane z0 and z1 straddle device_z, while a 1-px silhouette jumps to the
     // same side on both neighbours even at grazing wall angles where dot(view, shading) < 0.7071 (session 62).
@@ -81,10 +83,39 @@ float3 GeometricNormal(int2 pixel, float device_z, float3 surface, float3 shadin
   return dot(g, to_camera) < 0 ? -g : g;
 }
 
+// The lengths a ray lift's low seven bits stand for (ray_lift.h), and the least of them that is no shorter than `cm`.
+float RayLiftCm(uint code) { return 0.1 * exp2((float(code & 127u) - 1.0) / FF7RT_RAY_LIFT_STEPS); }
+uint RayLiftCode(float cm) {
+  return uint(clamp(ceil(FF7RT_RAY_LIFT_STEPS * log2(max(cm, 0.1) * 10.0) + 1.0), 1.0, 127.0));
+}
+
+// The place over which a pixel's rays start: its surface, or over our own scene's where that stands before the drawn one
+// (ray_lift.hlsl). `normal`: the surface's, or its shading normal, here taken on the camera's side as the lift was
+// measured. A shader that has the scene fit's buffer, where the view's lifts and body marks are, says so before its
+// include: #define FF7RT_PIXEL_MARKS Fit. The others (tests, a pass with other pixels than the scene's: NO_SCENE_PIXELS)
+// start at the surface.
+float3 OverOurs(int2 pixel, float3 surface, float3 normal) {
+#if defined(FF7RT_PIXEL_MARKS) && !NO_SCENE_PIXELS
+  const uint head = FF7RT_PIXEL_MARKS.Load(FF7RT_RAY_LIFTS_HEAD * 4);
+  if ((head & 0xFFFF0000u) != FF7RT_RAY_LIFTS_TAG) return surface;
+  const uint2 size = uint2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy);
+  const uint2 at = uint2(pixel - int2(ViewRows[FF7RT_ROW_RECT_MIN].xy));
+  const uint word = FF7RT_RAY_LIFTS_AT(size.x, size.y) + at.y * (head & 0xFFFFu) + (at.x >> 2);
+  const uint code = (FF7RT_PIXEL_MARKS.Load(word * 4) >> ((at.x & 3u) * 8)) & 0xFFu;
+  if (code == 0) return surface;
+  const float3 v = normalize(ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz - surface);
+  const float3 way = (code & FF7RT_RAY_LIFT_TOWARD_CAMERA) != 0 ? v : SeenNormal(normal, v);
+  return surface + way * RayLiftCm(code);
+#else
+  return surface;
+#endif
+}
+
 // A pixel's surface (its depth not the sky's) and what its rays start from.
 struct SurfaceRays {
   float3 surface;    // the depth's point, translated world
-  float3 origin;     // the rays' start: the surface lifted along the geometric normal by `bias`
+  float3 over;       // the place its rays start over: the same point, or one over our copy of the surface (OverOurs)
+  float3 origin;     // the rays' start: that place lifted along the geometric normal by `bias`
   float3 normal;     // the shading normal, on the camera's side (view_point.hlsli's SeenNormal)
   float3 geometric;  // the geometric normal, on the camera's side
   float3 tangent, bitangent;
@@ -111,13 +142,23 @@ SurfaceRays SurfaceRaysAt(uint2 pixel, float device_z, float normal_bias, float 
   // it: a normal map tilts the hemisphere into the mesh (wicker, cobbles), whose own triangles would occlude it. The
   // depths of neighbouring strands lie on no surface: hair's normal serves for both.
   s.geometric = s.hair ? normal : GeometricNormal(int2(pixel), device_z, s.surface, normal, to_camera);
+  s.over = OverOurs(int2(pixel), s.surface, s.geometric);
   // Our BLASes hold the finest LOD, the game draws coarser ones far off: the start is lifted along the geometric
   // normal by the bias, and a hit nearer than it again is the surface itself.
   s.bias = normal_bias + normal_scale * s.distance;
-  s.origin = s.surface + s.geometric * s.bias;
+  s.origin = s.over + s.geometric * s.bias;
   Basis(normal, s.tangent, s.bitangent);
   const uint h = Hash(pixel.x * 0x9E3779B9u ^ Hash(pixel.y + 0x632BE5ABu));
   s.rotation = uint2(h << 16, h & 0xFFFF0000u) + 0x80000000u;  // 0.32 fixed point, with R2's 0.5
+  return s;
+}
+
+// A character's rays start as near it as a lamp's do: our scene has its surface as the game draws it. From the
+// environment's 2 to 4 cm out they began inside the chin and past the collar, and the neck there had a dark patch with a
+// hard edge, like a bruise (docs/recon.md, "Bruises where skin meets skin").
+SurfaceRays FromCloseBy(SurfaceRays s, float normal_bias, float normal_scale) {
+  s.bias = CloseLift(normal_bias, normal_scale, s.distance);
+  s.origin = s.over + s.geometric * s.bias;
   return s;
 }
 
@@ -221,20 +262,23 @@ uint2 NetPoint(uint2 pixel, uint frame, uint stream, uint i, uint log2_n) {
 
 float2 UnitPoint(uint2 q) { return float2(q >> 8) * (1.0 / 16777216.0); }
 
-// Whether a pixel is lit as a body: skin, eyes or hair by the game's shading model (IsBody), or what the game draws on
-// the skin as an ordinary surface: brows, lashes, stubble (body_marks.hlsl). A shader that has the scene fit's buffer,
-// where those are marked, says so before its include: #define FF7RT_BODY_MARKS Fit. The others' (tests) find none.
+// Whether a pixel is lit as a body: skin, eyes or hair by the game's shading model (IsBody), or the strands it does not
+// name: brows, lashes, stubble and fur, by the marks of the view (body_marks.hlsl; OverOurs says which shaders have
+// them).
 bool BodyPixel(int2 pixel, uint model) {
   if (IsBody(model)) return true;
-#ifdef FF7RT_BODY_MARKS
-  if (model != kGameDefaultLit) return false;
+#ifdef FF7RT_PIXEL_MARKS
+  if (!MayBeStrands(model)) return false;
   const uint2 at = uint2(pixel - int2(ViewRows[FF7RT_ROW_RECT_MIN].xy));
   const uint row = FF7RT_BODY_MARKS_ROW(uint(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].x));
-  return ((FF7RT_BODY_MARKS.Load((FF7RT_BODY_MARKS_AT + at.y * row + (at.x >> 5)) * 4) >> (at.x & 31u)) & 1u) != 0;
+  return ((FF7RT_PIXEL_MARKS.Load((FF7RT_BODY_MARKS_AT + at.y * row + (at.x >> 5)) * 4) >> (at.x & 31u)) & 1u) != 0;
 #else
   return false;
 #endif
 }
+
+// Whether such a pixel is of a coat of hair or fur. A brow is not: it lies on the skin and gets the light the skin does.
+bool HairOrFur(uint model, bool body) { return body && !FineDiffuse(model) && model != kGameDefaultLit; }
 
 float3 RayDirectionNet(SurfaceRays s, uint2 pixel, uint frame, uint i, uint log2_n) {
   return RayDirectionOf(s, UnitPoint(NetPoint(pixel, frame, kNetAmbient, i, log2_n)));
@@ -247,7 +291,7 @@ float3 RayDirectionNet(SurfaceRays s, uint2 pixel, uint frame, uint i, uint log2
 // how many times the other pixels' rays it takes, for the first frames after a camera cut; bit 10: white noise as the
 // others' (tests).
 //
-// Nothing blurs hair and brows, which are a pixel or two wide: a lamp's wide disc with something before a tenth of it
+// Nothing blurs hair and other strands, a pixel or two wide: a lamp's wide disc with something before a tenth of it
 // leaves every tenth of their pixels black, and Ray Reconstruction makes patches of those. They take two rays at least
 // (BodyRaysLog2, bits 11-12), to opposite points: where a straight edge hides less than half of a disc, one of the two
 // sees it, and no pixel is black. An eye's highlight is a few pixels of the lamp itself, which one ray in the lashes or
@@ -261,8 +305,8 @@ struct PassRays {
   bool body;    // BodyPixel: hair in their way lets its share past
 };
 
-// log2 of the rays to a lamp, at least. `pairs`: 0 one for all, 1 more for eyes, hair and what is drawn on the skin, 2
-// for the skin too (the toggle hair_pairs; the light passes give skin its four by bits 8-9).
+// log2 of the rays to a lamp, at least. `pairs`: 0 one for all, 1 more for eyes and strands, 2 for the skin too (the
+// toggle hair_pairs; the light passes give skin its four by bits 8-9).
 uint BodyRaysLog2(uint model, bool body, uint pairs) {
   if (!body || pairs == 0) return 0;
   if (model == kGameEye) return 3u;

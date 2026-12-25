@@ -9,7 +9,8 @@
 // switch between ours and the game's. Stage 5's ambient light (Gi in the ini; docs/plan.md, "Step 1 in game"): the
 // game's ambient composite patched into a clone of its pipeline, bound in its place while ours is on, and our pass at
 // SampleGI's dispatch writing EnvironmentIrradianceB for it; GiKey (F2) switches it. Frames and views are told by the
-// View's contents, not by presents (with frame generation ReShade's present comes for every shown frame).
+// View's contents, not by presents (with frame generation ReShade's present comes for every shown frame), and of the
+// presents only those count that show a new frame of the game's (frame_clock.hpp).
 // Once every LogSeconds the log: what ran, the capture's state, our GPU and CPU time, and the depth check against the
 // view's scene.
 // This file: the add-on's registration and settings, the device, the present and the log. The others are
@@ -30,8 +31,10 @@
 
 #include "addon_state.hpp"
 #include "build_info.h"
+#include "common/adapter.hpp"
 #include "common/addon.hpp"
 #include "common/links.hpp"
+#include "frame_clock.hpp"
 #include "frame_spikes.hpp"
 #include "gpu_crash.hpp"
 #include "scene_fit.hpp"
@@ -273,6 +276,12 @@ bool CaptureGetToggle(const std::string& name, int* out) {
     *out = g_hair_pairs.load(std::memory_order_relaxed);
   } else if (name == "sun_scaled") {
     *out = g_sun_scaled.load(std::memory_order_relaxed) ? 1 : 0;
+  } else if (name == "ray_lift") {
+    *out = g_ray_lifts.load(std::memory_order_relaxed) ? 1 : 0;
+  } else if (name == "sizes") {
+    *out = g_least_size.load(std::memory_order_relaxed);
+  } else if (name == "sun_map") {
+    *out = g_show_level_shadow.load(std::memory_order_relaxed) ? 3 : g_level_shadow.load(std::memory_order_relaxed);
   } else if (name == "local_soft") {
     *out = g_local_soft_override.load(std::memory_order_relaxed);
   } else if (name == "ao") {
@@ -291,7 +300,7 @@ bool CaptureGetToggle(const std::string& name, int* out) {
     *out = g_day_shut.load(std::memory_order_relaxed);
   } else if (name == "day_least") {
     *out = g_day_least.load(std::memory_order_relaxed);
-  } else if (name == "fill") {
+  } else if (name == "fill_percent") {
     *out = g_fill.load(std::memory_order_relaxed);
   } else if (name == "gi") {
     *out = p.Checked(lighting::kGi) ? 1 : 0;
@@ -404,6 +413,14 @@ bool CaptureSetToggle(const std::string& name, int value) {
     g_hair_pairs = std::clamp(value, -1, 2);
   } else if (name == "sun_scaled") {
     g_sun_scaled = value != 0;
+  } else if (name == "ray_lift") {
+    g_ray_lifts = value != 0;
+  } else if (name == "sizes") {
+    g_least_size = std::clamp(value, 0, 10000);
+    g_manager.SetLeastSize(static_cast<uint32_t>(g_least_size.load(std::memory_order_relaxed)));
+  } else if (name == "sun_map") {
+    g_level_shadow = std::clamp(value, 0, 2);
+    g_show_level_shadow = value == 3;
   } else if (name == "local_soft") {
     g_local_soft_override = std::clamp(value, -1, 1);
   } else if (name == "ao") {
@@ -422,7 +439,7 @@ bool CaptureSetToggle(const std::string& name, int value) {
     g_day_shut = std::clamp(value, 0, 10000);
   } else if (name == "day_least") {
     g_day_least = std::clamp(value, -1, 400);
-  } else if (name == "fill") {
+  } else if (name == "fill_percent") {
     g_fill = std::clamp(value, -1, 100);
   } else if (name == "gi") {
     p.Check(lighting::kGi, value != 0);
@@ -594,19 +611,7 @@ void OnInitDevice(device* dev) {
     text += "ray tracing tier " + std::to_string(options5.RaytracingTier / 10) + "." +
             std::to_string(options5.RaytracingTier % 10);
   g_srv_increment = native->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-  if (g_adapter == nullptr) {
-    wchar_t system_dir[MAX_PATH];
-    GetSystemDirectoryW(system_dir, MAX_PATH);
-    if (HMODULE dxgi = LoadLibraryW((fs::path(system_dir) / L"dxgi.dll").c_str())) {
-      using CreateFactory = HRESULT(WINAPI*)(UINT, REFIID, void**);
-      auto create = reinterpret_cast<CreateFactory>(GetProcAddress(dxgi, "CreateDXGIFactory2"));
-      IDXGIFactory4* factory = nullptr;
-      if (create != nullptr && SUCCEEDED(create(0, IID_PPV_ARGS(&factory)))) {
-        factory->EnumAdapterByLuid(native->GetAdapterLuid(), IID_PPV_ARGS(&g_adapter));
-        factory->Release();
-      }
-    }
-  }
+  if (g_adapter == nullptr) g_adapter = ff7r::AdapterOf(native).Detach();
   if (!g_require_rr) {
     StartOurs(native, text);
     g_start_state = kStarted;
@@ -619,12 +624,23 @@ void OnInitDevice(device* dev) {
   g_part.Log(reshade::log::level::info, "Device: " + text + ".");
 }
 
+// The scene's memory where the INI leaves it to us, by the card's own.
+void SizeScene() {
+  const uint64_t card_mb = ff7r::CardMemoryMb(g_adapter);
+  const auto fits = card_mb != 0 ? ff7rt::capture::SceneMemoryFor(card_mb) : ff7rt::capture::SceneMemory{};
+  if (g_settings.soup_mb == 0) g_settings.soup_mb = fits.soup_mb;
+  if (g_settings.blas_mb == 0) g_settings.blas_mb = fits.blas_mb;
+  g_settings.soup_mb = std::max(g_settings.soup_mb, 16u);
+  g_settings.blas_mb = std::max(g_settings.blas_mb, 16u);
+}
+
 // Ours: the capture and its GPU crash watch, our passes' resources, the subsurface guide. `text` gets what started
 // and what did not, for the log.
 void StartOurs(ID3D12Device* native, std::string& text) {
   g_ours_device = native;
   if (g_capture_enabled && !g_manager_ready) {
     std::string error;
+    SizeScene();
     if (g_manager.Initialize(native, g_settings, &error)) {
       g_manager_ready = true;
       SceneOnForOurs();
@@ -660,6 +676,9 @@ void StartOurs(ID3D12Device* native, std::string& text) {
       g_gi_ready = true;
       if (std::string grid_error; !ff7rt::bake_grid::Initialize(native, &grid_error))
         text += "; the daylight by the view's bake alone: " + grid_error;
+      std::string map_error;
+      g_level_shadow_ready = ff7rt::sun_map::Initialize(native, &map_error);
+      if (!g_level_shadow_ready) text += "; no shade from what has not been seen: " + map_error;
       // The player's start measures the room at hand. Another chapter's sky can be thousands
       // of times brighter. Keep the legacy seed for the diagnostic comparisons only.
       if (g_diagnostics && ReadLastSky(g_saved_sky)) {
@@ -780,8 +799,11 @@ void OnDestroyDevice(device* dev) {
   g_manager.Shutdown();
   ff7rt::survey::Shutdown();
   g_gi_ready = false;
+  g_level_shadow_ready = false;
+  g_level_shadow_ran_at = 0;
   ff7rt::gi::Shutdown();
   ff7rt::bake_grid::Shutdown();
+  ff7rt::sun_map::Shutdown();
   g_reflections_ready = false;  // before the probes: their passes are on the probes' root signature
   g_reflections_failed = false;
   ff7rt::reflections::Shutdown();
@@ -843,8 +865,8 @@ void ToggleKeyAtPresent() {
 // started, BeginStart); off, the game's lighting in its
 // place, at once where NPC Motion has it off, else after 30 frames of ours with none (a frame left to the game's
 // DLSS now and then keeps it); back at its next evaluation. A line in the log at each change, and one when the game
-// draws its world while ours waits (at its first frame where it is off, else after 120). `frame`: the present's
-// count before this present, as our passes stamp it (OursRanLately).
+// draws its world while ours waits (at its first frame where it is off, else after 120). `frame`: the frames' count
+// before this present, as our passes stamp it (OursRanLately).
 void FollowRayReconstruction(uint64_t frame) {
   constexpr int kOffAfter = 30, kSayAfter = 120;
   static uint64_t rr_seen = 0, dlss_seen = 0, world_seen = 0;
@@ -900,16 +922,16 @@ void FollowRayReconstruction(uint64_t frame) {
                  "Ray tracing waits for Ray Reconstruction, the game's lighting in its place: " + why + ".");
     return;
   }
+  if (rr_ran) {
+    without = 0;
+    return;
+  }
   const bool ours_ran =
       g_direct_ran_at.load(std::memory_order_relaxed) == frame ||
       g_gi_ran_at.load(std::memory_order_relaxed) == frame || g_local_ran_at.load(std::memory_order_relaxed) == frame ||
       g_sun_ran_at.load(std::memory_order_relaxed) == frame || g_ao_ran_at.load(std::memory_order_relaxed) == frame ||
       g_reflections_ran_at.load(std::memory_order_relaxed) == frame;
   if (!ours_ran) return;
-  if (rr_ran) {
-    without = 0;
-    return;
-  }
   if (++without == 1) dlss_seen = dlss;
   if (wanted && without < kOffAfter) return;
   g_rr_missing = true;
@@ -923,16 +945,45 @@ void FollowRayReconstruction(uint64_t frame) {
                "Ray tracing off until Ray Reconstruction runs again, the game's lighting in its place: " + why + ".");
 }
 
+// The game's frames so far, for the frame clock: its DLSS evaluations, the last it records of a frame's world before
+// that is shown. Without NPC Motion's count of them, the dispatches of its ambient light.
+uint64_t RenderedFrames() {
+  if (auto& runs = ff7r::links::RayReconstructionRuns(); runs.Find() == ff7r::links::Found::kYes) {
+    unsigned long long dlss = 0;
+    bool wanted = false;
+    runs.fn(&dlss, &wanted);
+    if (dlss != 0) return dlss;
+  }
+  return g_sample_gi_dispatches.load(std::memory_order_relaxed);
+}
+
+// A film's steps and a test's cut count every present: the film shows what the screen does.
+void AtShownFrame(command_queue* queue, swapchain* sc) {
+  if (g_test_cut_in.load(std::memory_order_relaxed) > 0 && g_test_cut_in.fetch_sub(1, std::memory_order_relaxed) == 1)
+    TestCut();
+  if (g_frame_capture.Active() && queue != nullptr && sc != nullptr && sc->get_hwnd() != nullptr &&
+      queue->get_device() != nullptr && queue->get_device()->get_api() == device_api::d3d12 &&
+      (static_cast<uint32_t>(queue->get_type()) & static_cast<uint32_t>(command_queue_type::graphics)) != 0) {
+    auto* dev = reinterpret_cast<ID3D12Device*>(queue->get_device()->get_native());
+    auto* native_q = reinterpret_cast<ID3D12CommandQueue*>(queue->get_native());
+    auto* bb = reinterpret_cast<ID3D12Resource*>(sc->get_current_back_buffer().handle);
+    g_frame_capture.AtPresent(dev, native_q, bb, ColorSpaceName(sc->get_color_space()));
+  }
+}
+
 void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, uint32_t, const rect*) {
-  const uint64_t frame = g_presents.fetch_add(1, std::memory_order_relaxed);  // OursRanLately's clock
+  if (g_ours_live.load(std::memory_order_acquire)) AtShownFrame(queue, sc);
+  static uint64_t shown = 0;
+  ++shown;
+  static ff7rt::FrameClock frame_clock;
+  if (!frame_clock.AtPresent(RenderedFrames())) return;
+  const uint64_t frame = g_presents.fetch_add(1, std::memory_order_relaxed);
   FollowRayReconstruction(frame);
   if (!g_ours_live.load(std::memory_order_acquire)) {  // nothing of ours to tick, plan or log before they start
     ToggleKeyAtPresent();
     ApplyProfile();
     return;
   }
-  if (g_test_cut_in.load(std::memory_order_relaxed) > 0 && g_test_cut_in.fetch_sub(1, std::memory_order_relaxed) == 1)
-    TestCut();
   if (g_rr_fresh.load(std::memory_order_relaxed)) {  // (the capture toggle rr_fresh: RR's history anew, nothing else)
     auto& link = ff7r::links::TestCut();
     if (link.Find() == ff7r::links::Found::kYes) link.fn();
@@ -1125,21 +1176,13 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
       g_frame_capture.Start(folder, seq.empty() ? g_capture_sequence : seq, FF7RT_COMMIT, std::move(cb), &err);
     }
   }
-  if (g_frame_capture.Active() && queue != nullptr && sc != nullptr && sc->get_hwnd() != nullptr &&
-      queue->get_device() != nullptr && queue->get_device()->get_api() == device_api::d3d12 &&
-      (static_cast<uint32_t>(queue->get_type()) & static_cast<uint32_t>(command_queue_type::graphics)) != 0) {
-    auto* dev = reinterpret_cast<ID3D12Device*>(queue->get_device()->get_native());
-    auto* native_q = reinterpret_cast<ID3D12CommandQueue*>(queue->get_native());
-    auto* bb = reinterpret_cast<ID3D12Resource*>(sc->get_current_back_buffer().handle);
-    g_frame_capture.AtPresent(dev, native_q, bb, ColorSpaceName(sc->get_color_space()));
-  }
   ApplyProfile();
   {
     const Timer timer(kCbPresent);
     if (g_manager_ready) g_manager.AtPresent();
   }
   static uint64_t window_start = Now();
-  static uint64_t frames = 0, last_frames = 0;
+  static uint64_t frames = 0, last_frames = 0, last_shown = shown;
   static uint64_t last_runs[ff7rt::kPassKinds] = {}, last_draws[3] = {};
   static uint64_t last_callback_ticks = 0, last_restores = 0, last_skip_restore = 0, last_skip_bindings = 0;
   static uint64_t last_kind_ticks[kCbKinds] = {};
@@ -1304,6 +1347,8 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
   for (int k = 0; k < kCbKinds; ++k) last_kind_ticks[k] = kind_ticks[k];
   text += line;
   text += VideoMemory() + ".";
+  if (shown - last_shown > frames - last_frames)
+    text += " Shown: " + std::to_string(shown - last_shown) + " frames (frame generation).";
   g_part.Log(reshade::log::level::info, text);
   {  // Frame-time spikes (frame_spikes.hpp): the window's, our work a present, and in the worst of them.
     const ff7rt::FrameSpikes::Window w = frame_spikes.TakeWindow();
@@ -1464,7 +1509,45 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
                static_cast<unsigned long long>(projections - last_projections), g_known_sun_lights.load(),
                g_known_sun_projections.load(), g_sun_layouts_unknown.load(),
                static_cast<unsigned long long>(g_view_frames_unread.load()));
-      g_part.Log(reshade::log::level::info, line);
+      std::string sun_line = line;
+      static uint64_t last_copies = 0, last_whole = 0, last_uncopied = 0;
+      const uint64_t copies = g_level_shadow_copies.load(), whole = g_level_shadow_whole.load(),
+                     uncopied = g_level_shadow_skipped.load();
+      if (copies != last_copies || uncopied != last_uncopied) {
+        const float from = g_level_shadow_from.load() * 0.01f;
+        snprintf(line, sizeof(line),
+                 " The level's shadow map copied in %llu frames, the whole of it in %llu; it counts from %.1f m on, "
+                 "wholly from %.1f m.",
+                 static_cast<unsigned long long>(copies - last_copies),
+                 static_cast<unsigned long long>(whole - last_whole), from, from + g_level_shadow_over.load() * 0.01f);
+        sun_line += line;
+        // Whose map it is: one of another light than the sun is asked by nothing (sun_map.hlsli).
+        float to_sun[3], along[3];
+        bool have_sun;
+        {
+          std::lock_guard lock(g_sun_light_mutex);
+          have_sun = g_sun_light.seen;
+          memcpy(to_sun, g_sun_light.to_sun, sizeof(to_sun));
+        }
+        {
+          std::lock_guard lock(g_level_shadow_mutex);
+          memcpy(along, g_level_shadow_along, sizeof(along));
+        }
+        if (have_sun) {
+          const float with = -(along[0] * to_sun[0] + along[1] * to_sun[1] + along[2] * to_sun[2]);
+          snprintf(line, sizeof(line), " Its light is %.2f degrees from the sun.",
+                   std::acos(std::clamp(with, -1.0f, 1.0f)) * 57.29578f);
+          sun_line += line;
+        }
+        if (uncopied != last_uncopied) {
+          std::lock_guard lock(g_level_shadow_mutex);
+          sun_line += " Not copied in " + std::to_string(uncopied - last_uncopied) + ": " + g_level_shadow_why + ".";
+        }
+      }
+      last_copies = copies;
+      last_whole = whole;
+      last_uncopied = uncopied;
+      g_part.Log(reshade::log::level::info, sun_line);
       last_projections = projections;
       last_sun_draws = sun_draws;
       last_passes = passes;
@@ -1519,9 +1602,10 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
                "AO %s (%u rays a pixel, radius now %s, strength %.2f, power %.2f): the game's resolves %llu, "
                "first readers after them %llu, our passes %llu, skipped %llu%s%s. Pipelines: AO resolves %u, AO "
                "readers %u, their layouts not understood %u.",
-               !g_screen_ready ? "not available"
-               : AoOn()        ? "ours"
-                               : "the game's",
+               !g_screen_ready   ? "not available"
+               : AoOn()          ? "ours"
+               : AmbientTraced() ? "the game's beside our bounced light and reflections"
+                                 : "the game's",
                AoRayCount(),
                ao_radius_now.c_str(),  // as the AO's pass takes it (addon_passes.cpp)
                g_ao_strength.load(std::memory_order_relaxed), g_ao_power,
@@ -1594,9 +1678,11 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
         snprintf(line, sizeof(line),
                  "Our scene %s the view: judged to fit %u times this window, not to %u; the last judgement's %u points "
                  "nearer than 100 m: ours within 1%% %u, nearer %u, farther %u, no hit %u; %u seen past what the game "
-                 "does not show (the camera inside a mesh in %u of the window's judgements).",
+                 "does not show (the camera inside a mesh in %u of the window's judgements); the rays of %u pixels "
+                 "started over our older copy of their surface.",
                  fit.verdict == 0 ? "fits" : "does not fit", fit.fitted - last_fitted, fit.unfitted - last_unfitted,
-                 fit.points, fit.within, fit.nearer, fit.farther, fit.no_hit, fit.through, fit.inside - last_inside);
+                 fit.points, fit.within, fit.nearer, fit.farther, fit.no_hit, fit.through, fit.inside - last_inside,
+                 fit.lifted);
         g_part.Log(reshade::log::level::info, line);
         last_fitted = fit.fitted;
         last_unfitted = fit.unfitted;
@@ -1639,11 +1725,16 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
           snprintf(line, sizeof(line), " The sky %.3g %.3g %.3g nits (none seen yet: by the sun, or by the room)",
                    sky[0], sky[1], sky[2]);
         else
-          snprintf(line, sizeof(line), " The sky %.0f %.0f %.0f nits, updated %u times", sky[0], sky[1], sky[2],
+          snprintf(line, sizeof(line), " The sky %.3g %.3g %.3g nits, updated %u times", sky[0], sky[1], sky[2],
                    sky_updates);
         gi_line += line;
+        if (!g_votes_known.load(std::memory_order_relaxed) ||
+            g_votes_missed.load(std::memory_order_relaxed) >= kVotesTried) {
+          std::lock_guard lock(g_gi_mutex);
+          gi_line += " by the bake as it is stored" + (g_votes_why.empty() ? "" : " (" + g_votes_why + ")");
+        }
         if (sky_range.any) {
-          snprintf(line, sizeof(line), " (over the window %.0f-%.0f, %.0f-%.0f, %.0f-%.0f)", sky_range.low[0],
+          snprintf(line, sizeof(line), " (over the window %.3g-%.3g, %.3g-%.3g, %.3g-%.3g)", sky_range.low[0],
                    sky_range.high[0], sky_range.low[1], sky_range.high[1], sky_range.low[2], sky_range.high[2]);
           gi_line += line;
         }
@@ -1754,7 +1845,8 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
           line, sizeof(line),
           "Reflections (stage 6) %s (emissive %s, %llu passes): the game's SSR draws %llu, our rays %llu, ours "
           "into its SSR texture %llu, skipped %llu%s%s. Pipelines: the game's SSR %u; composite clones with the "
-          "specular path %u, refused it %u%s%s. RT GI and reflections sampled together %llu times.",
+          "specular path %u, refused it %u%s%s. RT GI and reflections sampled together %llu times. SSR draws that read "
+          "no motion vectors: %llu.",
           g_reflections_failed.load() ? "not available"
           : ReflectionsOn()           ? "ours"
                                       : "the game's",
@@ -1764,7 +1856,8 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
           static_cast<unsigned long long>(skipped - last_skipped),
           reflect_why.empty() ? "" : " (last: ", reflect_why.empty() ? "" : (reflect_why + ")").c_str(),
           g_known_ssr.load(), g_specular_clones.load(), g_specular_refused.load(), specular_why.empty() ? "" : ": ",
-          specular_why.c_str(), static_cast<unsigned long long>(joint - last_joint));
+          specular_why.c_str(), static_cast<unsigned long long>(joint - last_joint),
+          static_cast<unsigned long long>(g_ssr_unmoved.exchange(0)));
       g_part.Log(reshade::log::level::info, line);
       last_ssr = ssr;
       last_joint = joint;
@@ -1949,8 +2042,8 @@ void Initialize() {
   g_capture_enabled = g_part.ReadIniInt(L"Capture", 1) != 0;
   g_settings.copies_mb = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"CopiesMB", 128), 16, 2048));
   g_settings.work_mb = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"WorkMB", 128), 16, 2048));
-  g_settings.soup_mb = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"SoupMB", 512), 16, 4000));
-  g_settings.blas_mb = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"BlasMB", 1024), 16, 4000));
+  g_settings.soup_mb = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"SoupMB", 0), 0, 4000));
+  g_settings.blas_mb = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"BlasMB", 0), 0, 4000));
   g_settings.scratch_mb = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"ScratchMB", 128), 16, 2048));
   g_settings.check_step = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"CheckStep", 4), 1, 64));
   g_dump_folder = g_part.ReadIniString(L"DumpFolder", L"");

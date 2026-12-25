@@ -133,19 +133,20 @@ std::atomic<size_t> g_source_count[kGroupCount];
 std::atomic<size_t> g_clone_count{0};
 std::atomic<size_t> g_clone_failures{0};
 
-// Replaced clones may still be referenced by command lists in flight, so they are destroyed a few
-// frames later rather than immediately.
+// Replaced clones may still be referenced by command lists in flight, so they are destroyed some presents later rather
+// than immediately. (Presents, not frames: with frame generation ReShade's present comes for every shown frame, up to
+// six for one the game renders, and at any point of the next one's recording. BeginFrame tells the game's frames.)
 struct RetiredPipeline {
   device* dev;
   pipeline handle;
-  uint64_t frame;
+  uint64_t present;
 };
-constexpr uint64_t kRetireFrames = 8;
+constexpr uint64_t kRetirePresents = 32;
 std::mutex g_retired_mutex;
 std::vector<RetiredPipeline> g_retired;
-std::atomic<uint64_t> g_frame{0};
+std::atomic<uint64_t> g_presents{0};
 // The present count at NPC Motion's last call to FF7VH_ColorBeforeSoftEdges (0: never): the composite takes a snapshot
-// of the scene colour first while it asks (kRetireFrames presents).
+// of the scene colour first while it asks (kRetirePresents presents).
 std::atomic<uint64_t> g_snapshot_asked{0};
 
 // Soft edges. Character pipelines of the G-buffer pass get a fringe pipeline: the same draw with the fringe variant
@@ -164,20 +165,20 @@ std::atomic<size_t> g_fringe_count{0};
 std::atomic<size_t> g_fringe_failures{0};
 vegfix::SoftEdges* g_soft = nullptr;  // created with the device
 std::string g_soft_error;
-std::atomic<bool> g_coverage_dirty{false};                         // fringe drawn since the coverage was last cleared
-std::atomic<uint64_t> g_composite_frame{0};                        // the frame of the last composite (or clear)
-std::atomic<uint32_t> g_fringe_draws{0}, g_fringe_draws_shown{0};  // per frame, for the overlay
+std::atomic<uint64_t> g_fringe_depth{0};  // the depth texture the fringe was last drawn against: the main view's
+// The fringe draws and the blends so far, and the last frame's (BeginFrame) for the overlay.
+std::atomic<uint32_t> g_fringe_draws{0}, g_fringe_draws_shown{0};
 std::atomic<uint32_t> g_composites{0}, g_composites_shown{0};
 // Blends left out because the fog draw's command list had no compute root signature to put back after the blend's
-// passes, since the last line about frames without a blend (SoftEdgesHousekeeping); and the blends made with the scene
+// passes, since the last line about frames without a blend (CountFrame); and the blends made with the scene
 // colour in another state than a render target's, with the last such state.
 std::atomic<uint32_t> g_unblended_no_compute{0};
 std::atomic<uint32_t> g_blends_moved{0}, g_blend_moved_state{0};
 std::atomic<uint32_t> g_soft_debug{0};
 std::atomic<float> g_depth_tolerance{0.03f};
-// The largest G-buffer pass with fringe draws in this frame: the coverage target follows the main view's size.
-std::atomic<uint64_t> g_frame_largest{0};  // width << 32 | height
-uint32_t g_frames_smaller = 0;
+// The largest G-buffer pass with fringe draws since the last present: the coverage target follows the main view's size.
+std::atomic<uint64_t> g_largest{0};  // width << 32 | height
+uint32_t g_presents_smaller = 0;
 
 // Background worker. Analysing and patching shaders and compiling the patched pipelines happens
 // here, never on the game's own threads, so the game's pipeline creation is not slowed down.
@@ -670,7 +671,7 @@ void WriteTrace() {
 
 void RetirePipeline(device* dev, pipeline handle) {
   std::lock_guard lock(g_retired_mutex);
-  g_retired.push_back({dev, handle, g_frame.load()});
+  g_retired.push_back({dev, handle, g_presents.load()});
 }
 
 // Destroys the retired clones old enough to be out of use, or all of them; of every device, or only of `only`.
@@ -678,9 +679,9 @@ void DestroyRetiredPipelines(bool all, device* only = nullptr) {
   std::vector<RetiredPipeline> expired;
   {
     std::lock_guard lock(g_retired_mutex);
-    const uint64_t frame = g_frame.load();
+    const uint64_t present = g_presents.load();
     auto keep = std::partition(g_retired.begin(), g_retired.end(), [&](const RetiredPipeline& r) {
-      return (only != nullptr && r.dev != only) || (!all && frame < r.frame + kRetireFrames);
+      return (only != nullptr && r.dev != only) || (!all && present < r.present + kRetirePresents);
     });
     expired.assign(keep, g_retired.end());
     g_retired.erase(keep, g_retired.end());
@@ -1068,8 +1069,8 @@ void RunPendingComposite(command_list* cmd_list, CmdState* st) {
     settings.depth_tolerance = g_depth_tolerance.load();
     settings.debug = g_soft_debug.load();
     const uint64_t asked = g_snapshot_asked.load();
-    settings.frame = g_frame.load();
-    settings.snapshot = asked != 0 && settings.frame <= asked + kRetireFrames;
+    settings.present = g_presents.load();
+    settings.snapshot = asked != 0 && settings.present <= asked + kRetirePresents;
     if (st->pending_state != D3D12_RESOURCE_STATE_RENDER_TARGET) {
       g_blend_moved_state = st->pending_state;
       ++g_blends_moved;
@@ -1079,8 +1080,6 @@ void RunPendingComposite(command_list* cmd_list, CmdState* st) {
     RestoreGameState(cmd_list, *st);
     ++g_composites;
   }
-  g_coverage_dirty = false;
-  g_composite_frame = g_frame.load();
 }
 
 uint64_t PackSize(uint32_t width, uint32_t height) {
@@ -1109,16 +1108,19 @@ void DrawFringe(command_list* cmd_list, CmdState* st, Draw&& draw) {
   const uint64_t size = TargetSize(cmd_list, *st, nullptr);
   if (size == 0) return;
   // The coverage follows the largest G-buffer pass, the main view; smaller views (scene captures) get no fringe.
-  for (uint64_t largest = g_frame_largest.load();
-       Pixels(size) > Pixels(largest) && !g_frame_largest.compare_exchange_weak(largest, size);) {
+  for (uint64_t largest = g_largest.load();
+       Pixels(size) > Pixels(largest) && !g_largest.compare_exchange_weak(largest, size);) {
   }
   const uint32_t width = static_cast<uint32_t>(size >> 32), height = static_cast<uint32_t>(size);
   if (!g_soft->Matches(width, height)) {
     // Grow to a larger view at once. A smaller one is a scene capture, or the render resolution went down, which the
-    // per-frame housekeeping follows.
+    // housekeeping at the presents follows.
     if (g_soft->width() != 0 && Pixels(size) <= Pixels(PackSize(g_soft->width(), g_soft->height()))) return;
-    if (!g_soft->EnsureSize(width, height, g_frame.load())) return;
+    if (!g_soft->EnsureSize(width, height, g_presents.load())) return;
   }
+  if (const uint64_t depth = cmd_list->get_device()->get_resource_from_view({st->dsv}).handle;
+      depth != g_fringe_depth.load(std::memory_order_relaxed))
+    g_fringe_depth = depth;
 
   auto* const native = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());
   const D3D12_CPU_DESCRIPTOR_HANDLE targets = g_soft->target_rtvs();
@@ -1134,7 +1136,43 @@ void DrawFringe(command_list* cmd_list, CmdState* st, Draw&& draw) {
   for (uint32_t i = 0; i < st->rtv_count; ++i) rtvs[i] = {st->rtvs[i]};
   native->OMSetRenderTargets(st->rtv_count, rtvs, FALSE, &dsv);
   native->SetPipelineState(reinterpret_cast<ID3D12PipelineState*>(st->bound));
-  g_coverage_dirty = true;
+}
+
+// Counts the game's frame that has just ended: its fringe draws and blends for the overlay, and the frames with fringe
+// drawn and none blended, which are hair without its soft tips for that frame: said once in 600 frames (the first 20
+// times). The blends are recorded in the frames' order on the thread that begins them. The draws are recorded on
+// others, ahead of it: near a frame's end they are partly the next one's.
+void CountFrame() {
+  static std::mutex mutex;
+  static uint32_t draws_before = 0, blends_before = 0, window = 0, unblended = 0, lines = 0;
+  std::lock_guard lock(mutex);
+  const uint32_t draws = g_fringe_draws.load(), blends = g_composites.load();
+  g_fringe_draws_shown = draws - draws_before;
+  g_composites_shown = blends - blends_before;
+  if (draws != draws_before && blends == blends_before) ++unblended;
+  draws_before = draws;
+  blends_before = blends;
+  if (++window < 600) return;
+  const uint32_t no_compute = g_unblended_no_compute.exchange(0);
+  if ((unblended != 0 || no_compute != 0) && lines < 20) {
+    ++lines;
+    g_part.Log(reshade::log::level::warning,
+               "Soft edges: " + std::to_string(unblended) + " of the last 600 frames had fringe drawn and none " +
+                   "blended (" + std::to_string(no_compute) + " times the fog draw's command list had no compute " +
+                   "state to put back).");
+  }
+  window = 0;
+  unblended = 0;
+}
+
+// The game clears the scene depth: a frame of its main view begins, before anything of it is drawn against that depth.
+// The coverage is cleared here too, in the game's own command list: the blend leaves it clean, but a frame with no fog
+// pass to blend after left its fringe in it. (Until 2026-12-25 it was cleared at the present, on the queue ReShade
+// names there. Frame generation presents from another queue, in the middle of the next frame.)
+void BeginFrame(command_list* cmd_list) {
+  if (!SoftEdgesOn()) return;
+  g_soft->Clear(reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native()));
+  CountFrame();
 }
 
 // The fog draw: the composite runs right after it, so the fringe takes its colour from fogged core pixels.
@@ -1446,8 +1484,13 @@ bool OnResolveTextureRegion(command_list* cmd_list, resource, uint32_t, const su
   RunPendingComposite(cmd_list, State(cmd_list));
   return false;
 }
-bool OnClearDepthStencil(command_list* cmd_list, resource_view, const float*, const uint8_t*, uint32_t, const rect*) {
+bool OnClearDepthStencil(command_list* cmd_list, resource_view dsv, const float* depth, const uint8_t*, uint32_t,
+                         const rect*) {
   RunPendingComposite(cmd_list, State(cmd_list));
+  // (The stencil alone is cleared once more after the base pass: `depth` is null there.)
+  if (const uint64_t scene = g_fringe_depth.load(std::memory_order_relaxed);
+      depth != nullptr && scene != 0 && cmd_list->get_device()->get_resource_from_view(dsv).handle == scene)
+    BeginFrame(cmd_list);
   return false;
 }
 bool OnClearRenderTarget(command_list* cmd_list, resource_view, const float[4], uint32_t, const rect*) {
@@ -1553,87 +1596,56 @@ void OnDestroyDevice(device* device) {
   g_soft = nullptr;
 }
 
-// Once per frame: clears the coverage if no composite did (on the queue, before the next frame's commands), follows
-// the main view's size, and releases textures replaced by a resize.
-void SoftEdgesHousekeeping(command_queue* queue) {
-  static bool logged_blend = false;
-  static uint32_t frames_without_blend = 0;
-  const uint32_t fringe_draws = g_fringe_draws.exchange(0);
-  const uint32_t composites = g_composites.exchange(0);
-  g_fringe_draws_shown = fringe_draws;
-  g_composites_shown = composites;
-  if (composites != 0 && !logged_blend) {
-    logged_blend = true;
-    g_part.Log(reshade::log::level::info,
-               "Soft edges: " + std::to_string(fringe_draws) + " fringe draws, blended after the fog pass (" +
-                   std::to_string(g_soft->width()) + "x" + std::to_string(g_soft->height()) + ").");
+// At each present: says when the blending starts, or that it does not, follows the main view's size, and releases
+// textures replaced by a resize.
+void SoftEdgesHousekeeping() {
+  static bool said_blend = false, said_moved = false, said_none = false;
+  static uint32_t draws_before = 0, presents_without_blend = 0;
+  const uint32_t draws = g_fringe_draws.load();
+  const bool blends = g_composites.load() != 0, drawn = draws != draws_before;
+  draws_before = draws;
+  if (blends && !said_blend) {
+    said_blend = true;
+    g_part.Log(reshade::log::level::info, "Soft edges: blended after the fog pass (" + std::to_string(g_soft->width()) +
+                                              "x" + std::to_string(g_soft->height()) + ").");
   }
-  frames_without_blend = fringe_draws != 0 && composites == 0 ? frames_without_blend + 1 : 0;
-  // A frame with fringe drawn and none blended is hair without its soft tips for that frame: counted, and said once
-  // in 600 frames (the first 20 times). The first blend with the scene colour in another state than a render target's
-  // gets a line with that state.
-  {
-    static uint32_t window = 0, unblended = 0, lines = 0;
-    static bool fringe_before = false, said_moved = false;
-    if ((fringe_draws != 0 || fringe_before) && composites == 0 && SoftEdgesOn()) ++unblended;
-    fringe_before = fringe_draws != 0;
-    if (++window == 600) {
-      const uint32_t no_compute = g_unblended_no_compute.exchange(0);
-      if ((unblended != 0 || no_compute != 0) && lines < 20) {
-        ++lines;
-        g_part.Log(reshade::log::level::warning,
-                   "Soft edges: " + std::to_string(unblended) + " of the last 600 frames had fringe drawn and none " +
-                       "blended (" + std::to_string(no_compute) + " times the fog draw's command list had no compute " +
-                       "state to put back).");
-      }
-      window = 0;
-      unblended = 0;
-    }
-    if (!said_moved && g_blends_moved.load() != 0) {
-      said_moved = true;
-      char state[16];
-      snprintf(state, sizeof(state), "0x%X", g_blend_moved_state.load());
-      g_part.Log(reshade::log::level::info,
-                 std::string("Soft edges: blended with the scene colour in state ") + state +
-                     " (the game had taken it out of the render-target state right after the fog draw).");
-    }
-  }
-  if (frames_without_blend == 600)
+  // (Six presents a frame at the most: a hundred frames, or six hundred without frame generation.)
+  if (!blends && drawn && ++presents_without_blend == 600 && !said_none) {
+    said_none = true;
     g_part.Log(reshade::log::level::warning,
-               "Soft edges: fringe drawn for 600 frames without a fog pass to blend it after.");
-  const uint64_t largest = g_frame_largest.exchange(0);
+               "Soft edges: fringe drawn at 600 presents without a fog pass to blend it after.");
+  }
+  // The first blend with the scene colour in another state than a render target's, with that state.
+  if (!said_moved && g_blends_moved.load() != 0) {
+    said_moved = true;
+    char state[16];
+    snprintf(state, sizeof(state), "0x%X", g_blend_moved_state.load());
+    g_part.Log(reshade::log::level::info,
+               std::string("Soft edges: blended with the scene colour in state ") + state +
+                   " (the game had taken it out of the render-target state right after the fog draw).");
+  }
+  const uint64_t largest = g_largest.exchange(0), present = g_presents.load();
   if (g_soft == nullptr) return;
-  const uint64_t frame = g_frame.load();
-  if (g_coverage_dirty && g_composite_frame.load() != frame) {
-    // Through ReShade's API, which then knows its immediate list has something to submit.
-    command_list* const immediate = queue->get_immediate_command_list();
-    if (immediate != nullptr && g_soft->width() != 0) {
-      for (uint32_t i = 0; i < vegfix::SoftEdges::kTargets; ++i)
-        immediate->clear_render_target_view({g_soft->target_rtv(i).ptr}, vegfix::SoftEdges::ClearColor(i));
-      g_soft->MarkCleared();
-      queue->flush_immediate_command_list();
-      g_coverage_dirty = false;
+  // A smaller main view (a lower render resolution) at 120 presents that saw a G-buffer pass: shrink the coverage to
+  // it. A present that saw none says nothing: a generated frame's.
+  if (largest != 0) {
+    const uint32_t width = static_cast<uint32_t>(largest >> 32), height = static_cast<uint32_t>(largest);
+    if (g_soft->Matches(width, height)) {
+      g_presents_smaller = 0;
+    } else if (++g_presents_smaller > 120) {
+      g_presents_smaller = 0;
+      g_soft->EnsureSize(width, height, present);
     }
   }
-  // A smaller main view (a lower render resolution) for two seconds: shrink the coverage to it.
-  const uint32_t width = static_cast<uint32_t>(largest >> 32), height = static_cast<uint32_t>(largest);
-  if (largest != 0 && !g_soft->Matches(width, height)) {
-    if (++g_frames_smaller > 120) {
-      g_frames_smaller = 0;
-      g_soft->EnsureSize(width, height, frame);
-    }
-  } else {
-    g_frames_smaller = 0;
-  }
-  g_soft->ReleaseRetired(frame, kRetireFrames);
+  g_soft->ReleaseRetired(present, kRetirePresents);
 }
 
-void OnPresent(command_queue* queue, swapchain*, const rect*, const rect*, uint32_t, const rect*) {
+void OnPresent(command_queue*, swapchain*, const rect*, const rect*, uint32_t, const rect*) {
   static bool toggle_down = false;
   static bool trace_down = false;
   static bool soft_down = false;
-  SoftEdgesHousekeeping(queue);
-  ++g_frame;
+  SoftEdgesHousekeeping();
+  ++g_presents;
   if (g_first_present_ms.load(std::memory_order_relaxed) == 0) g_first_present_ms = NowMs();
   if (KeyPressed(g_config.toggle_key, toggle_down)) g_active = !g_active;
   if (KeyPressed(g_config.soft_key, soft_down)) {
@@ -1824,18 +1836,20 @@ void Initialize() {
 // history it keeps, where moving soft hair over the scene behind left that surface's noise without history
 // (FF7RebirthRayTracing, 2026-12-06: the sparkles in a man's curly hair). `format` is the DXGI format wanted (Ray
 // Reconstruction's colour's; 0: the scene colour's). 1 with the snapshot (the scene colour's size, in
-// NON_PIXEL_SHADER_RESOURCE, in the current evaluation's format) and its source texture, when it was taken since
-// the last present; else 0. The call asks for the snapshot: kRetireFrames presents without one, the composite takes
-// none.
+// NON_PIXEL_SHADER_RESOURCE, in the current evaluation's format) and its source texture, when a blend was recorded
+// since the last call, else 0: the blend and the evaluation of a frame are recorded one after the other, and a frame
+// without a blend has no snapshot. The call asks for the snapshots: kRetirePresents presents without one, the composite
+// takes none.
 extern "C" __declspec(dllexport) int FF7VH_ColorBeforeSoftEdges(int format, void** texture, void** scene) {
   if (texture == nullptr || scene == nullptr) return 0;
   *texture = nullptr;
   *scene = nullptr;
-  const uint64_t frame = g_frame.load();
-  g_snapshot_asked = frame != 0 ? frame : 1;
+  const uint64_t present = g_presents.load();
+  g_snapshot_asked = present != 0 ? present : 1;
   if (g_soft == nullptr || !SoftEdgesOn()) return 0;
   ID3D12Resource* copied = nullptr;
-  ID3D12Resource* const snapshot = g_soft->snapshot(static_cast<DXGI_FORMAT>(format), frame, &copied);
+  ID3D12Resource* const snapshot = g_soft->snapshot(static_cast<DXGI_FORMAT>(format), &copied);
+  g_soft->DropSnapshot();
   if (snapshot == nullptr) return 0;
   *texture = snapshot;
   *scene = copied;

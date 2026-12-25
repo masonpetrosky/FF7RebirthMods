@@ -119,6 +119,7 @@ shader(kCaptureDecode capture_decode.hlsl cs_6_0 Decode)
 # The offline tests' own instance and ray passes (tests/ray_passes.cpp).
 test_shader(kAccelInstances ../tests/accel_instances.hlsl cs_6_0 Main)
 test_shader(kRayTest ../tests/ray_test.hlsl cs_6_5 Main)
+test_shader(kRayTestCutOut ../tests/ray_test.hlsl cs_6_5 Main CUT_OUT=1)
 # tests/albedo_test.cpp's primary rays (stage 4).
 test_shader(kAlbedoProbe ../tests/albedo_probe.hlsl cs_6_5 Probe)
 test_shader(kSrgbTable ../tests/srgb_table.hlsl cs_6_0 Main)  # the GPU's sRGB decode, for the same test
@@ -168,8 +169,12 @@ shader(kSectionFinalize section_albedo.hlsl cs_6_5 Finalize)
 test_shader(kSectionSample section_albedo.hlsl cs_6_5 SampleCS)
 shader(kSectionEmissive section_albedo.hlsl cs_6_5 SampleEmissiveCS EMISSIVE=1)
 shader(kSectionEmissiveUav section_albedo.hlsl cs_6_5 SampleEmissiveUavCS EMISSIVE_UAV=1)
-# The check in game: one group's TLAS instances, then rays through the game's depth samples.
-shader(kGroupInstances group_instances.hlsl cs_6_0 Main)
+# A scene's instances of the environment (group_instances.hlsl): what the game would draw of its groups, chosen and
+# placed in the frame itself.
+shader(kEnvironmentCount group_instances.hlsl cs_6_0 Count COUNT=1)
+shader(kEnvironmentDecide group_instances.hlsl cs_6_0 Decide DECIDE=1)
+shader(kEnvironmentPlace group_instances.hlsl cs_6_0 Place PLACE=1)
+shader(kEnvironmentRest group_instances.hlsl cs_6_0 Rest REST=1)
 shader(kSceneGather scene_gather.hlsl cs_6_0 Gather)
 shader(kMeshRecords mesh_records.hlsl cs_6_0 Main)
 # Stage 2: the sun's visibility by ray tracing (offline form).
@@ -212,14 +217,22 @@ shader(kDepthCheck depth_check.hlsl cs_6_5 Check)
 shader(kDepthCheckSample depth_check.hlsl cs_6_5 Sample)
 # Whether our scene fits the view, judged before our passes light it (src/scene_fit.cpp; session 38's pause menu).
 shader(kSceneFit scene_fit.hlsl cs_6_5 FitView)
-# Brows, lashes and stubble, marked once a view for the passes that light it (src/scene_fit.cpp, RecordMarks).
-shader(kBodyMarks body_marks.hlsl cs_6_0 MarkBodies)
+# Brows, lashes, stubble and fur, marked once a view for the passes that light it (src/scene_fit.cpp, RecordMarks).
+shader(kBodyMarks body_marks.hlsl cs_6_5 MarkBodies)
+# How far over a pixel's surface its rays start, where our scene's copy of it stands before the drawn one.
+shader(kRayLift ray_lift.hlsl cs_6_5 LiftRays)
+shader(kRayLiftSpread ray_lift.hlsl cs_6_5 SpreadLifts)
+test_shader(kRayStart ../tests/ray_lift.hlsl cs_6_5 Main)
+test_shader(kSunVisibilityMarks sun_shadow.hlsl cs_6_5 Visibility MARKS=1)  # as below, with what it says
+test_shader(kLocalVisibilityMarks local_shadow.hlsl cs_6_5 Visibility MARKS=1)
+test_shader(kAoTraceMarks ao.hlsl cs_6_5 Trace MARKS=1)
 # DLSS Ray Reconstruction's subsurface guide, made at the game's subsurface recombine draw (src/sss_guide.cpp).
 shader(kSssGuide sss_guide.hlsl cs_6_0 Main)
 # Characters and props: what the game's descriptors hold, staged at a list's close; a section's geometry (skinned or
 # not) and its instances.
 shader(kDrawStageBones draw_geometry.hlsl cs_6_0 StageBones)
 shader(kDrawStageScene draw_geometry.hlsl cs_6_0 StageScene)
+shader(kDrawStageUvs draw_geometry.hlsl cs_6_0 StageUvs)
 shader(kMeshletClear draw_meshlets.hlsl cs_6_0 Clear)
 shader(kMeshletDecode draw_meshlets.hlsl cs_6_0 Decode)
 shader(kMeshletStart draw_meshlets.hlsl cs_6_0 Start)
@@ -239,6 +252,12 @@ shader(kGiLevel gi.hlsl cs_6_0 Level LEVEL=1)
 # The game's own bake round the camera (src/bake_grid.cpp), and SampleGI's output by it (tests).
 shader(kBakeGridFill bake_grid.hlsl cs_6_5 Fill)
 test_shader(kBakeGridExact bake_grid.hlsl cs_6_5 Exact EXACT=1)
+# And as its composite shows it: the sky's votes by that, and that light itself (tests).
+shader(kBakeShownVote bake_grid.hlsl cs_6_5 Vote SHOWN=1)
+test_shader(kBakeShownExact bake_grid.hlsl cs_6_5 ShownExact SHOWN=1 EXACT=1)
+# The game's shadow map of the whole level, copied round the camera (src/sun_map.cpp).
+shader(kSunMapFill sun_map.hlsl cs_6_0 Fill)
+test_shader(kSunMapLook ../tests/sun_map.hlsl cs_6_0 Look)
 test_shader(kGiTrace gi.hlsl cs_6_5 Trace LIGHT=1 TRACE=1)  # build 2: the rays into our records (tests)
 test_shader(kGiReuse gi.hlsl cs_6_5 Reuse LIGHT=1 REUSE=1)  # build 2: the records into B, reused (tests)
 test_shader(kGiTraceTests gi.hlsl cs_6_5 Trace LIGHT=1 TRACE=1 ACCUMULATE=1)  # the tests' forms
@@ -324,7 +343,7 @@ endif()
 add_library(RayTracingPart OBJECT src/addon.cpp src/addon_pipelines.cpp src/addon_lists.cpp
             src/addon_passes_env.cpp src/addon_passes_gi.cpp src/addon_passes_draws.cpp src/addon_passes_lights.cpp
             src/addon_overlay.cpp src/frame_capture.cpp
-            src/draw_pipelines.cpp src/dxil_names.cpp src/composite_patch.cpp src/gi.cpp src/bake_grid.cpp src/probes.cpp
+            src/draw_pipelines.cpp src/dxil_names.cpp src/composite_patch.cpp src/gi.cpp src/bake_grid.cpp src/sun_map.cpp src/probes.cpp
             src/game_passes.cpp src/survey.cpp src/capture.cpp ${CAPTURE_MANAGER_SOURCES} src/compute.cpp src/accel.cpp
             src/draws.cpp src/screen_pass.cpp src/scene_fit.cpp src/gpu_crash.cpp src/lamps.cpp src/glow.cpp src/glow_lights.cpp
             src/reflections.cpp src/direct_light.cpp src/water.cpp src/water_patch.cpp src/sss_guide.cpp
@@ -382,12 +401,16 @@ add_executable(water_patch_test tests/water_patch_test.cpp src/water_patch.cpp s
 target_include_directories(water_patch_test PRIVATE src)
 target_link_libraries(water_patch_test PRIVATE ff7r_common)
 
+# The GPU crash report in every offline GPU test (tests/gpu.hpp: a lost device named with the operation it stopped at).
+add_library(ff7rt_test_crash STATIC src/gpu_crash.cpp)
+target_include_directories(ff7rt_test_crash PUBLIC src)
+
 # An offline test on the GPU: its sources and the compiled shaders, our src/ and tests/ headers, Direct3D 12.
 function(gpu_test name)
   add_executable(${name} ${ARGN} ${SHADER_HEADERS} ${TEST_SHADER_HEADERS})
   target_compile_definitions(${name} PRIVATE FF7RT_TEST_SHADERS)
   target_include_directories(${name} PRIVATE src tests ${SHADER_DIR})
-  target_link_libraries(${name} PRIVATE d3d12 ff7r_common)
+  target_link_libraries(${name} PRIVATE ff7rt_test_crash d3d12 ff7r_common)
 endfunction()
 
 # Feed projected hits from the compute shader through a patched translucent pixel shader.
@@ -400,6 +423,9 @@ gpu_test(composite_test tests/composite_test.cpp src/composite_patch.cpp src/dxi
 # The game's bake read as its SampleGI reads it, on its dumped inputs, and the grid raw lighting asks
 # (tests/bake_grid_test.cpp).
 gpu_test(bake_grid_test tests/bake_grid_test.cpp src/bake_grid.cpp src/compute.cpp)
+
+# The game's shadow map of the whole level on the buffers its own pass had, and on made-up ones (tests/sun_map_test.cpp).
+gpu_test(sun_map_test tests/sun_map_test.cpp src/sun_map.cpp src/compute.cpp)
 
 # The GPU crash report (build 3 (8)) on a device removed on purpose (tests/gpu_crash_test.cpp): it resets the GPU's
 # work, so it is not in tools/run_tests.sh; run it alone with the game closed.
@@ -459,9 +485,25 @@ set(MANAGER_TEST_SOURCES ${CAPTURE_MANAGER_SOURCES} src/capture.cpp src/survey.c
 # Opaque LocalVF prepass through the same batching, instance placement and TLAS as the game. No dumps needed.
 gpu_test(meshlet_props_test tests/meshlet_props_test.cpp ${MANAGER_TEST_SOURCES})
 
+# Offline check of the props' cut-outs on two frames of Costa del Sol (tests/prop_masks_test.cpp): the UVs their vertex
+# shaders fetch, and through the capture their holes for our rays.
+gpu_test(prop_masks_test tests/prop_masks_test.cpp tests/ray_passes.cpp ${MANAGER_TEST_SOURCES})
+
+# Offline check of the fur that a second texture cuts out (tests/strands_test.cpp): Red XIII's and Cait Sith's, and
+# Vincent's cloak of the same material, through the capture, ray by ray against the game's textures.
+gpu_test(strands_test tests/strands_test.cpp tests/ray_passes.cpp ${MANAGER_TEST_SOURCES})
+
 # Offline check of the capture manager over simulated frames on fake game tables (tests/manager_test.cpp): surveys,
 # copies, cuts and readbacks through its own fences, against the game's views and the Python cut.
 gpu_test(manager_test tests/manager_test.cpp ${MANAGER_TEST_SOURCES})
+
+# Offline check of what a scene holds of the environment against the CPU's own choice by the game's size test
+# (tests/environment_test.cpp), on a frame's whole view.
+gpu_test(environment_test tests/environment_test.cpp ${MANAGER_TEST_SOURCES})
+
+# Offline check of the environment's acceleration structures copied into the room they take (tests/compact_test.cpp):
+# every ray meets in them what it met in the ones they are copies of.
+gpu_test(compact_test tests/compact_test.cpp tests/ray_passes.cpp ${MANAGER_TEST_SOURCES})
 
 # Offline check of the masked surfaces end to end on the Kalm frame's masked group (tests/masked_scene_test.cpp): its
 # masks captured at its masked prepass, and the check against the frame's depth with and without them.
@@ -504,9 +546,11 @@ gpu_test(albedo_test tests/albedo_test.cpp ${MANAGER_TEST_SOURCES} src/screen_pa
 # light before its AO (units), and the pass in game form after SampleGI.
 gpu_test(gi_test tests/gi_test.cpp ${MANAGER_TEST_SOURCES} src/composite_patch.cpp src/dxil_names.cpp src/gi.cpp src/bake_grid.cpp)
 gpu_test(probes_test tests/probes_test.cpp tests/probes_lamps_test.cpp tests/probes_rr_test.cpp
-         tests/probes_pixel_test.cpp tests/probes_player_test.cpp tests/probes_pt_reference_test.cpp tests/probes_glow_test.cpp
+         tests/probes_pixel_test.cpp tests/probes_player_test.cpp tests/probes_player_direct_test.cpp
+         tests/probes_pt_reference_test.cpp tests/probes_glow_test.cpp
          ${MANAGER_TEST_SOURCES} src/composite_patch.cpp src/dxil_names.cpp
-         src/gi.cpp src/bake_grid.cpp src/probes.cpp src/screen_pass.cpp src/lamps.cpp src/reflections.cpp src/glow.cpp src/glow_lights.cpp)
+         src/gi.cpp src/bake_grid.cpp src/probes.cpp src/screen_pass.cpp src/lamps.cpp src/reflections.cpp
+         src/direct_light.cpp src/glow.cpp src/glow_lights.cpp)
 
 # Offline GPU check of the native swapchain A/B frame capturer (tests/frame_capture_test.cpp).
 gpu_test(frame_capture_test tests/frame_capture_test.cpp src/frame_capture.cpp)
@@ -519,6 +563,10 @@ gpu_test(fit_seen_test tests/fit_seen_test.cpp src/scene_fit.cpp src/accel.cpp s
 # Offline GPU check of Ray Reconstruction's subsurface guide on capture 8760's subsurface recombine draw
 # (tests/sss_guide_test.cpp).
 gpu_test(sss_guide_test tests/sss_guide_test.cpp src/sss_guide.cpp src/compute.cpp)
+
+# No test: holds video memory beside the game, so that it runs as on a smaller card (tests/vram_hog.cpp).
+add_executable(vram_hog tests/vram_hog.cpp)
+target_link_libraries(vram_hog PRIVATE d3d12 dxgi)
 
 # Fast offline DLSS-RR quantitative & visual verifier (Vanilla vs Hybrid vs PathTraced 4K R11G11B10 sequences).
 add_executable(rr_verify tests/rr_verify.cpp)

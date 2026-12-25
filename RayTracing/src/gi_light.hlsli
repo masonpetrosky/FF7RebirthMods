@@ -51,8 +51,12 @@ float3 HitNormal(inout Query query, float3 direction) {
 }
 
 // Whether the sun is seen from a hit at `hit` with normal `n`: one shadow ray toward it, started `bias` (cm) off the
-// hit, against the instances `mask` selects.
+// hit, against the instances `mask` selects; none where the level's shadow map has the place in shade, by what our
+// scene may not have seen (probes_common.hlsli's passes).
 bool SunSeen(float3 hit, float3 n, float bias, uint mask) {
+#ifdef FF7RT_PROBES_COMMON_HLSLI
+  if ((probe_flags & kLevelMap) != 0 && LevelShade(hit, n, to_sun) >= 0.5) return false;
+#endif
   RayDesc shadow;
   shadow.Origin = hit + n * bias;
   shadow.Direction = to_sun;

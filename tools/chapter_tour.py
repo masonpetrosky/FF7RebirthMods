@@ -9,8 +9,9 @@ record  starts the cleared game's save (build/test_saves/cleared_ship.sav), goes
         Selection into CHAPTER (its quest data kept, Easy) and films from its first shot on: --rounds times one 4K
         frame in each of MODES, --settle presents after each switch (40 are half a second), then the first two frames
         after each of the next --cuts camera cuts with path tracing and as many with ray tracing. A round is 165 MB, a
-        cut 66 MB: delete a tour once it is judged. The log is the session's (FOLDER/ReShade.log). --modes films fewer
-        of MODES, --also a mode of its own by the capturer's toggles ("whole:path_traced=1,gi=1,sun_scaled=0").
+        cut 66 MB: delete a tour once it is judged. The log is the session's (FOLDER/ReShade.log), and how our scene did
+        by it is printed last (scene_log.py). --modes films fewer of MODES, --also a mode of its own by the capturer's
+        toggles ("whole:path_traced=1,gi=1,sun_scaled=0").
 sheet   the rounds down, the modes across, in colour, with each picture's mean luminance (x 1000, 1 = 203 nits).
 cuts    the frames of a cut's film: the cut's own frame, then the one after it.
 
@@ -36,6 +37,7 @@ import check_place
 import drive
 import film
 import game
+import scene_log
 
 MODES = {
     "game": "enabled=0",
@@ -102,7 +104,10 @@ def record(args):
         drive.still(args.folder, "end")
         return check_place.CRASH not in game.log_since(started)
 
-    return check_place.replay(args.folder, SAVE, run, settings)
+    done = check_place.replay(args.folder, SAVE, run, settings)
+    if (log := args.folder / "ReShade.log").exists():
+        print(scene_log.describe(args.folder.name, scene_log.read(log)))
+    return done
 
 
 def box_of(args, meta):
@@ -177,8 +182,8 @@ def main():
     one.add_argument("--minutes", type=float, default=1.5, help="for each film of cuts, at most")
     one.add_argument("--quality", action="store_true")
     one.add_argument("--modes", default=",".join(MODES))
-    one.add_argument("--also", nargs="*", default=[], metavar="NAME:TOGGLES")
-    one.add_argument("--ini", nargs="*", default=[], metavar="KEY=VALUE")
+    one.add_argument("--also", nargs="*", action="extend", default=[], metavar="NAME:TOGGLES")
+    one.add_argument("--ini", nargs="*", action="extend", default=[], metavar="KEY=VALUE")
     for name in ("sheet", "cuts"):
         one = commands.add_parser(name)
         one.add_argument("folder", type=Path)

@@ -2,13 +2,11 @@
 // SR and Ray Reconstruction use separate model families. A driver override can supersede either hint.
 #pragma once
 
-#include <d3d12.h>
-#include <dxgi1_4.h>
-#include <wrl/client.h>
-
 #include <cstdint>
 #include <string>
 #include <string_view>
+
+#include "common/adapter.hpp"
 
 namespace dlss_models {
 
@@ -92,12 +90,9 @@ inline bool PreferK(uint32_t vendor, std::wstring_view description) {
 // Match the adapter used by the game's command list, even on hybrid laptops. Do not change a
 // driver profile or assume that the primary display or the first device is the rendering GPU.
 inline bool PreferK(ID3D12Device* device) {
-  Microsoft::WRL::ComPtr<IDXGIFactory4> factory;
-  Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
+  const Microsoft::WRL::ComPtr<IDXGIAdapter3> adapter = ff7r::AdapterOf(device);
   DXGI_ADAPTER_DESC1 desc{};
-  return device && SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) &&
-         SUCCEEDED(factory->EnumAdapterByLuid(device->GetAdapterLuid(), IID_PPV_ARGS(&adapter))) &&
-         SUCCEEDED(adapter->GetDesc1(&desc)) && (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) == 0 &&
+  return adapter != nullptr && SUCCEEDED(adapter->GetDesc1(&desc)) && (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) == 0 &&
          PreferK(desc.VendorId, desc.Description);
 }
 

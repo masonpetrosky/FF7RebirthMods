@@ -458,7 +458,7 @@ float BringsRound(Cascade c, int3 cell, uint i, float bright) {
   const float3 pre = ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
   const float3 toward_camera = normalize(ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz - s.surface);
   float3 irradiance;
-  if (!ProbesIrradiance(s.surface - pre, s.normal, toward_camera, s.geometric, irradiance))
+  if (!ProbesIrradiance(s.over - pre, s.normal, toward_camera, s.geometric, irradiance))
     return;  // the game's light here
 #if ACCUMULATE
   const uint at = (id.y * out_pitch + id.x) * 16;
@@ -701,7 +701,7 @@ uint PixelSurfaceKind(SurfaceRays s) {
   Out.Store4(at, asuint(asfloat(Out.Load4(at)) + float4(irradiance, 1)));
 #else
   EnvironmentIrradianceB[pixel] = ShownDiffuse(EnvironmentIrradianceB[pixel], irradiance * pre_exposure,
-                                               fill_open / rays, GBufferB.Load(int3(pixel, 0)).a);
+                                               fill_open / rays, GBufferB.Load(int3(pixel, 0)).a, pixel, frame);
 #endif
 }
 
@@ -746,7 +746,10 @@ uint PixelSurfaceKind(SurfaceRays s) {
   const uint channel = (packed >> 30) & 1u;
   const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + id;
   const float device_z = Depth.Load(int3(pixel, 0));
-  const SurfaceRays s = SurfaceRaysAt(pixel, device_z, normal_bias, normal_scale);
+  SurfaceRays s = SurfaceRaysAt(pixel, device_z, normal_bias, normal_scale);
+#if GATHER_CACHED
+  if (channel != 0) s = CharacterRays(s, pixel, normal_bias, normal_scale);
+#endif
   const float3 sky = BounceSky();
   const uint frame = rays_and_frame >> 16;
   const uint character_rays = (rays_and_frame >> 8) & 15u, reach_code = (rays_and_frame >> 12) & 7u;
@@ -794,6 +797,7 @@ uint PixelSurfaceKind(SurfaceRays s) {
   const uint model = uint(round(material * 255.0)) & 15u;
   NoteMarks(material, channel != 0);
   const bool body = channel != 0 && BodyPixel(int2(pixel), model);
+  const float own_hair = HairOrFur(model, body) ? kOwnHair : 0.0;
   // The characters' light past their reach, for all the open rays at once (far_light.hlsli).
   bool at_once = reach > 0 && rays <= 32u;
   uint state = start;
@@ -804,7 +808,7 @@ uint PixelSurfaceKind(SurfaceRays s) {
       const float3 direction = RayDirectionNet(s, pixel, frame, i, firstbithigh(rays));
       float t;
       irradiance += GatherRaySharcFast(ray_origin, direction, sky, state, t, first_mask, true, 5.0, false,
-                                       reach, moving_reach, body, at_once);
+                                       reach, moving_reach, body, at_once, own_hair);
       AddWay(ways, i, direction);
       fill_open += FillOpen(t);
     }
@@ -912,7 +916,7 @@ uint PixelSurfaceKind(SurfaceRays s) {
   }
 #endif
   EnvironmentIrradianceB[pixel] =
-      ShownDiffuse(EnvironmentIrradianceB[pixel], irradiance * pre_exposure, fill_open, material);
+      ShownDiffuse(EnvironmentIrradianceB[pixel], irradiance * pre_exposure, fill_open, material, pixel, frame);
 }
 
 #elif BOUNCE_CLEAR || BOUNCE_BEGIN || BOUNCE_LIST || BOUNCE_UPDATE || BOUNCE_EMISSIVE
@@ -1074,7 +1078,6 @@ uint PixelSurfaceKind(SurfaceRays s) {
   const float3 pre = ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
   const float3 cam = ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz;
   const float3 surface = SurfaceAt(int2(pixel), device_z);
-  const float3 world = surface - pre;
   const float3 to_cam = cam - surface;
   const float dist = length(to_cam);
   const float3 to_cam_dir = to_cam / max(dist, 1e-3);
@@ -1086,6 +1089,7 @@ uint PixelSurfaceKind(SurfaceRays s) {
   } else {
     normal = SeenNormal(normalize(n_raw), to_cam_dir);
   }
+  const float3 world = OverOurs(int2(pixel), surface, normal) - pre;  // (where our scene's rays will meet it)
   uint bucket;
   const uint key = BounceKey(world, normal, dist, float2(0.5, 0.5), bucket);
 

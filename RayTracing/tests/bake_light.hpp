@@ -61,6 +61,7 @@ inline void CheckBakeLight(Gpu& gpu, Checks& check) {
     Query query;
     float sky, sun, through, level;  // what is right
     float shown = -1;                // the light on the surface there as the ray shows it (-1: as it is)
+    float day = -1, comes = -1;      // how much of that is the day's, and what comes of it, not lifted (-1: any)
   };
   // The sky over half of a side, over a fifth, and over so little that it brings no more than the bake has.
   constexpr float kHalf = 2500, kFifth = 1000, kLittle = 0.9f;
@@ -227,7 +228,7 @@ inline void CheckBakeLight(Gpu& gpu, Checks& check) {
        1,
        1,
        kRoom,
-       kBounced * (50 * (1 - kUnder) + kGround * kUnder)},
+       kBounced * (50 * (1 - kUnder) + kRoom * kUnder)},
       {"between, too dim",
        {{800, 50, 50}, 50, {0, 0, 1}, 0, {4800, 50, 50}, 40, {0, 0, 1}},
        lifted(in_between, shut_between, 40, in_open),
@@ -269,7 +270,46 @@ inline void CheckBakeLight(Gpu& gpu, Checks& check) {
        1,
        1,
        kPorch,
-       kBounced * 3},
+       kBounced * 3,
+       1,
+       3},
+      // Of a brighter place a mirror shows no more of the bake's light than there is round itself.
+      {"the cave, a mirror of the ground outside, dark in our scene",
+       {{-2400, 50, 50}, 3, {0, 1, 0}, 1, {4800, 50, 50}, kHalf, {0, 0, 1}, 0},
+       kCap * kCave / 3,
+       1,
+       1,
+       kCave,
+       kBounced * (2 + kCave * kUnder),
+       0,
+       2 + kCave * kUnder},
+      {"the porch, a mirror of a character in the open, dimmed",
+       {{2400, 50, 50}, 3, {0, 1, 0}, 1, {4800, 50, 50}, kHalf, {0, 0, 1}, 1, 0, 1},
+       1,
+       1,
+       1,
+       kPorch,
+       kBounced * (2 + kPorch * kLeft * kUnder),
+       2 / (2 + kPorch * kLeft * kUnder),
+       2 + kPorch * kLeft * kUnder},
+      {"no bake, a mirror of the ground outside",
+       {{-4800, 50, 50}, 3, {0, 1, 0}, 1, {4800, 50, 50}, kHalf, {0, 0, 1}, 0},
+       1,
+       1,
+       1,
+       0,
+       kBounced * (2 + kGround * kUnder),
+       0,
+       2 + kGround * kUnder},
+      {"the cave, a mirror of the cave by a lamp",
+       {{-2400, 50, 50}, 3, {0, 1, 0}, 1, {-1800, 50, 50}, kHalf, {0, 0, 1}, 0},
+       kCap * kCave / 3,
+       1,
+       1,
+       kCave,
+       kBounced * (2 + kCave * kUnder),
+       0,
+       2 + kCave * kUnder},
   };
   // (The sun stands in +y.)
   const float translation[3] = {12300, -4500, 700};
@@ -335,12 +375,14 @@ inline void CheckBakeLight(Gpu& gpu, Checks& check) {
     // (A cell's level is one of 254 steps, 8% apart: half a step off, and four thousand draws.)
     for (int k = 0; k < 4; ++k) ok = ok && std::fabs(got[k] - right[k]) <= 0.06f * right[k];
     ok = ok && std::fabs(shown - shown_right) <= 0.06f * shown_right && std::fabs(got[4] - within) <= 0.02f;
+    ok = ok && (c.day < 0 || std::fabs(got[6] - c.day) <= 0.01f) &&
+         (c.comes < 0 || std::fabs(got[7] - c.comes) <= 0.06f * c.comes);
     ok = ok && whole[i * 8 + 4] == 1 && std::fabs(unknown[i * 8 + 4] - (1 - kTaken)) < 1e-6f;
     std::printf(
         "Daylight in %s: sky x%.4g (%.4g), sun x%.4g (%.4g), from there x%.4g (%.4g), bake %.3g nits "
-        "(%.3g), the region's sun x%.3g (%.3g), %.4g nits there shown (%.4g)\n",
+        "(%.3g), the region's sun x%.3g (%.3g), %.4g nits there shown (%.4g), %.3g of it the day's, %.4g come\n",
         c.name, got[0], right[0], got[1], right[1], got[2], right[2], got[3], right[3], got[4], within, shown,
-        shown_right);
+        shown_right, got[6], got[7]);
     check(ok, std::string("daylight by place in ") + c.name);
   }
 }

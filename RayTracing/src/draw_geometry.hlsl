@@ -12,6 +12,11 @@
 //                     id_stride) and that primitive's LocalToWorld from the GPU scene (rows 28 id .. 28 id + 3, through
 //                     the game's descriptor; NaN rows for an ID out of range); the first thread the header and the
 //                     translation.
+//   StageUvs          a thread per triangle of a cut-out prop: its three first UVs, which the game's vertex shader
+//                     fetches for itself (LocalVF_VertexFetch_TexCoordBuffer, through the game's descriptor, by the
+//                     draw's LocalVF constants) and no vertex stream holds. Into a slot of its own: a header {stamp,
+//                     triangles}, then 12 bytes a triangle (three half2), each triangle's shifted by whole numbers so
+//                     that its middle is within half a repeat of 0 (masks wrap, and halves are finest there).
 //   Geometry          a thread per triangle: the section's three indices (16 or 32 bits, from IndexData at
 //                     index_byte_offset) and their positions (float3, PositionData) plus base_vertex; for a character
 //                     skinned with its staged bones (four or eight influences: Unreal 4.26's GPU skin vertex factory,
@@ -22,16 +27,26 @@
 //                     the stamp expected (its list has not run: it was submitted after this one) leaves the soup as
 //                     it was, or for a first build (stage_flags kFresh) stores the bind pose, so no stale bones reach
 //                     a section. The first 64 triangles' indices and unskinned positions make the section's
-//                     fingerprint. A masked section (uv_stride not 0) also stores each triangle's three UVs of its
-//                     first UV channel (half2, from Uvs) in SoupUv at the same slot (12 bytes), for the alpha test.
+//                     fingerprint. A masked section also stores each triangle's three UVs of its first UV channel
+//                     (half2) in SoupUv at the same slot (12 bytes), for the alpha test: from Uvs (uv_stride not 0), or
+//                     a prop's from its StageUvs slot (kStagedUvs: stage_offset and stage_stamp are that slot's; one
+//                     without the stamp gives zeros and is told in the counters). One with strands (strands_at) has two
+//                     such a triangle, its first UVs and those of its strands' atlas, from twice its number on.
+//                     Of a character's cut-out clothes most triangles may lie where the mask has no hole at all (of
+//                     the hull of Chapter 12's aircraft 98%): asking the mask about each of them is what made its
+//                     cabin dear (docs/recon.md, "Cut-out clothes are mostly whole"). kJudge counts them. A split
+//                     section (kSplit) has its triangles twice, `triangles` slots apart: the whole ones in the first
+//                     run, an opaque geometry, the others in the second, each run inactive (kNotHere) where the
+//                     triangle is the other's. A build says which is which; a refit keeps to it.
 //   ClearCounters     index_count dwords of Counters from counters_offset to 0 (the counters accumulate with atomics, so
 //                     a section's are cleared before its geometry pass runs again).
 //   BatchInstances    a batch's instances (build 3 (5c)), one thread an instance: its item (Items, kItemBytes each, by a
 //                     binary search over their first instances), then a character's instance from its slot's
 //                     LocalToWorld and translation, as the game's vertex shader places it, or a prop's from its
-//                     instance's rows and the translation; an item whose slot lacks its stamp, or a NaN row, is never
-//                     hit (mask 0). An item's first thread writes its section's mesh record and albedo record at
-//                     its InstanceID (kItemRecord), or a character's, a geometry each from there.
+//                     instance's rows and the translation; an item whose slot lacks its stamp, or a NaN row, places
+//                     none (mask 0, no BLAS), nor does a layer the game draws over a prop cut out, where the same prop
+//                     drawn solid stands (kItemLayer). An item's first thread writes its section's mesh record and
+//                     albedo record at its InstanceID (kItemRecord), or a character's, a geometry each from there.
 //   CopyMask          a thread per word of a mask slot: the section's mask (Material_Texture2D_5, through the game's
 //                     descriptor, at its list's close) on a kMaskGrid x kMaskGrid grid, a texel kept where the red
 //                     sampled bilinearly at the cell's centre, at the mip nearest kMaskGrid texels across, is at least
@@ -46,6 +61,7 @@ ByteAddressBuffer IndexData : register(t0);     // the game's index buffer, from
 ByteAddressBuffer PositionData : register(t1);  // the game's vertex buffer 0 (12 bytes a vertex)
 ByteAddressBuffer SkinData : register(t2);      // characters: vertex buffer 3; props: their instances' primitive IDs
 Buffer<float4> BoneMatrices : register(t3);     // characters, through the game's own descriptor
+Buffer<float2> TexCoords : register(t3);        // StageUvs: the prop's UVs, through the game's own descriptor
 StructuredBuffer<float4> Scene : register(t4);  // props: View_PrimitiveSceneData, through the game's own descriptor
 ByteAddressBuffer Uvs : register(t5);           // masked sections: the first UV channel (half2, uv_stride apart)
 Texture2D<float4> MaskTexture : register(t6);   // CopyMask: the section's mask, through the game's own descriptor
@@ -55,6 +71,9 @@ SamplerState MaskSampler : register(s0);        // bilinear, wrapping
 
 cbuffer Primitive : register(b0) {  // StageBones: the draw's Primitive
   float4 LocalToWorld[4];  // rows: x, y, z, translation
+};
+cbuffer LocalVF : register(b0) {  // StageUvs: the draw's LocalVF
+  int4 VertexFetch;  // LocalVF_VertexFetch_Parameters: .y the UV channels a vertex has, .w its first vertex
 };
 cbuffer View : register(b1) {  // StageBones, StageScene: the draw's View
   float4 ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION + 1];  // up to View_PreViewTranslation (view_layout.h)
@@ -87,22 +106,27 @@ cbuffer Constants : register(b2) {
   uint skin_bytes;         // bytes readable in SkinData
   uint uv_stride;          // masked sections: bytes between a vertex's UVs in Uvs (0: no UVs)
   uint uv_bytes;           // bytes readable in Uvs
-  uint mask_slot;          // CopyMask: the pool slot
+  uint mask_slot;          // CopyMask: the pool slot; Geometry: the section's, for kJudge and kSplit
   uint stage_offset;       // the draw's staging slot in Staged / StageOut (16-byte aligned: the header, then its rows)
   uint stage_stamp;        // its list's stamp
   uint stage_rows;         // the bone rows the slot holds (StageBones copies at most these)
-  uint stage_flags;        // Geometry: kFresh when the section's BLAS is built from this pass (not refit);
+  uint stage_flags;        // Geometry: kFresh when the section's BLAS is built from this pass (not refit), kStagedUvs,
+                           // kJudge, kSplit;
                            // StageBones: kNoPrimitive when the draw has no Primitive buffer
+  uint strands_at;         // how far behind a vertex's first UVs its strands' are (kNoStrands: it has none)
 };
 
 static const uint kMaskGrid = 512, kMaskSlotBytes = 32768;  // draws.hpp, survey.hpp
-static const uint kFresh = 1, kNoPrimitive = 1;
+static const uint kFresh = 1, kStagedUvs = 2, kJudge = 4, kSplit = 8, kNoPrimitive = 1;
+static const uint kNoStrands = 0xFFFFFFFFu;  // draws.hpp
 // A slot's parts (draws.hpp): the header, the translation, then a character's LocalToWorld and bones or a prop's rows.
 static const uint kSlotTranslation = 16, kSlotLocalToWorld = 32, kSlotBones = 96, kSlotPropRows = 32;
+static const uint kSlotUvs = 16;  // a StageUvs slot's: after its header, 12 bytes a triangle
 // An item of Instances (draws.hpp InstanceItem): its first instance in the block, its instances, BLAS (low, high),
-// InstanceID and mask, staging slot and stamp, flags (kItemCharacter, kItemRecord), mask record, first soup triangle,
-// a character's record table and count, the albedo record.
-static const uint kItemBytes = 64, kItemCharacter = 1, kItemRecord = 2, kCharacterRecordBytes = 12;
+// InstanceID and mask, staging slot and stamp, flags (kItemCharacter, kItemRecord, kItemLayer), mask record, first soup
+// triangle, a character's record table and count, the albedo record, the triangles, the solid item (kItemSolidAt).
+static const uint kItemBytes = 64, kItemCharacter = 1, kItemRecord = 2, kItemLayer = 4, kCharacterRecordBytes = 12;
+static const uint kItemSolidAt = 56;
 static const uint kMaxCharacterRecords = 256;  // a character's sections in one BLAS, at most (its records)
 // Build 3 (7), after session 20's fault: what no character or prop has. Geometry (mesh space, cm): a character's
 // vertex skinned more than kMaxSkinMove (100 m) from its bind pose, or an edge stretched past kMaxStretch times its
@@ -117,6 +141,7 @@ static const uint kGuardEntries = 15;
 float Square(float x) { return x * x; }
 
 static const uint kNaN = 0x7FC00000u;
+static const uint kNotHere = 0x7FC00001u;  // of a split section: a triangle that is in the other run (NaN too)
 
 uint Hash(uint x) {  // lowbias32
   x ^= x >> 16;
@@ -136,6 +161,44 @@ uint LoadIndex(uint i) {
 }
 
 uint Byte(uint word, uint k) { return (word >> (8 * k)) & 0xFFu; }
+
+// The UVs (half2) `at` bytes behind a vertex's first ones; zeros outside the readable bytes.
+uint VertexUvs(uint vertex, uint at) {
+  const uint first = vertex * uv_stride, from = first + at;
+  return uv_bytes >= 4 && first / uv_stride == vertex && from >= first && from <= uv_bytes - 4 ? Uvs.Load(from) : 0;
+}
+
+// Whether every word of a mask that the box round a triangle's UVs (three half2) touches is `want`: what a ray finds
+// there wherever it meets the triangle (alpha.hlsli, MaskAt). Of a box of more words than kMostWords: false.
+static const uint kMostWords = 1024;
+bool WordsAre(uint slot, uint3 uv, uint want) {
+  const float2 a = f16tof32(uint2(uv.x, uv.x >> 16)), b = f16tof32(uint2(uv.y, uv.y >> 16)),
+               c = f16tof32(uint2(uv.z, uv.z >> 16));
+  // (A hundredth of a texel wider, for what the ray's interpolation rounds.)
+  const float2 low = min(a, min(b, c)) * kMaskGrid - 0.01, high = max(a, max(b, c)) * kMaskGrid + 0.01;
+  if (!(all(abs(low) < 1e6) && all(abs(high) < 1e6))) return false;
+  const int2 from = int2(floor(low)), to = int2(floor(high));
+  const uint row = kMaskGrid / 32, columns = min(uint((to.x >> 5) - (from.x >> 5)) + 1, row),
+             lines = min(uint(to.y - from.y) + 1, kMaskGrid), words = columns * lines;
+  if (words > kMostWords) return false;
+  for (uint w = 0; w < words; ++w) {
+    const uint x = uint((from.x >> 5) + int(w % columns)) & (row - 1), y = uint(from.y + int(w / columns)) & (kMaskGrid - 1);
+    if (Masks.Load(slot * kMaskSlotBytes + (y * row + x) * 4) != want) return false;
+  }
+  return true;
+}
+
+// Whether a cut-out triangle has no hole: its mask whole over it, and of one with strands (alpha.hlsli, kAlphaStrands)
+// no strands there, or their atlas whole too.
+bool NoHole(uint3 uv, uint3 strands) {
+  if (!WordsAre(mask_slot, uv, 0xFFFFFFFFu)) return false;
+  return strands_at == kNoStrands || WordsAre(mask_slot + 1, uv, 0) || WordsAre(mask_slot + 2, strands, 0xFFFFFFFFu);
+}
+
+// A triangle in the soup, or nine words of `nothing` (NaN: inactive).
+void StoreTriangle(uint at, bool there, float3 p[3], uint nothing) {
+  [unroll] for (uint k = 0; k < 3; ++k) Soup.Store3(at + 12 * k, there ? asuint(p[k]) : nothing.xxx);
+}
 
 #ifndef SKINNED
 #define SKINNED 0
@@ -179,13 +242,15 @@ float3 Skin(uint vertex, float3 p, uint bone_count, inout uint bones_out) {
 
 [numthreads(64, 1, 1)] void Geometry(uint3 thread : SV_DispatchThreadID) {
   const uint t = thread.x, triangles = index_count / 3;
+  const bool split = (stage_flags & kSplit) != 0, fresh = (stage_flags & kFresh) != 0;
   if (t >= triangles || soup_first > soup_triangles || t >= soup_triangles - soup_first) return;
+  if (split && triangles + t >= soup_triangles - soup_first) return;
 #if SKINNED
   // The draw's staged bones, if its list has run (the stamp): else the section stays as it was, or a first build
   // takes the bind pose.
   const uint2 header = Staged.Load2(stage_offset);
   const bool stale = header.x != stage_stamp;
-  if (stale && (stage_flags & kFresh) == 0) return;
+  if (stale && !fresh) return;
   const uint bone_count = stale ? 0 : min(header.y, stage_rows);
   if (t == 0 && !stale) Counters.Store(counters_offset + 16, header.y);  // the rows its view holds, for its next slot
 #else
@@ -227,25 +292,46 @@ float3 Skin(uint vertex, float3 p, uint bone_count, inout uint bones_out) {
 #endif
     }
   }
+  bool whole = false;  // of a cut-out section judged or split here: whether the triangle has no hole
   if (uv_stride != 0) {
-    uint3 uv = uint3(0, 0, 0);
+    uint3 uv = uint3(0, 0, 0), strands = uint3(0, 0, 0);
     if (ok) {
       [unroll] for (uint k = 0; k < 3; ++k) {
-        const uint from = v[k] * uv_stride;
-        uv[k] = uv_bytes >= 4 && from <= uv_bytes - 4 && from / uv_stride == v[k] ? Uvs.Load(from) : 0;
+        uv[k] = VertexUvs(v[k], 0);
+        if (strands_at != kNoStrands) strands[k] = VertexUvs(v[k], strands_at);
       }
     }
-    SoupUv.Store3((soup_first + t) * 12, uv);
+    if (strands_at == kNoStrands) {
+      SoupUv.Store3((soup_first + t) * 12, uv);
+    } else if (2 * t + 1 < soup_triangles - soup_first) {
+      SoupUv.Store3((soup_first + 2 * t) * 12, uv);
+      SoupUv.Store3((soup_first + 2 * t + 1) * 12, strands);
+    }
+    if ((stage_flags & kJudge) != 0 || (split && fresh)) whole = !ok || NoHole(uv, strands);
   }
-  const uint at = (soup_first + t) * 36;
-  if (ok && sane) {
-    Soup.Store3(at, asuint(p[0]));
-    Soup.Store3(at + 12, asuint(p[1]));
-    Soup.Store3(at + 24, asuint(p[2]));
+#if !SKINNED
+  if ((stage_flags & kStagedUvs) != 0) {
+    const uint2 there = Staged.Load2(stage_offset);
+    const bool ran = there.x == stage_stamp && t < there.y;
+    SoupUv.Store3((soup_first + t) * 12,
+                  ran ? Staged.Load3(stage_offset + kSlotUvs + 12 * t) : uint3(0, 0, 0));
+    if (!ran && t == 0) Counters.Store(counters_offset + 24, 1);
+  }
+#endif
+  const uint at = (soup_first + t) * 36, second = at + triangles * 36;
+  if (!split) {
+    StoreTriangle(at, ok && sane, p, kNaN);
+  } else if (fresh) {
+    StoreTriangle(at, whole && ok && sane, p, whole ? kNaN : kNotHere);
+    StoreTriangle(second, !whole && ok && sane, p, whole ? kNotHere : kNaN);
   } else {
-    [unroll] for (uint k = 0; k < 9; ++k) Soup.Store(at + 4 * k, kNaN);  // inactive
+    StoreTriangle(Soup.Load(at) != kNotHere ? at : second, ok && sane, p, kNaN);
   }
   uint previous;
+  if ((stage_flags & kJudge) != 0) {
+    if (whole) Counters.InterlockedAdd(counters_offset + 28, 1, previous);
+    Counters.InterlockedAdd(counters_offset + 32, 1, previous);
+  }
   if (t < 64) {
     Counters.InterlockedAdd(counters_offset, h, previous);
     Counters.InterlockedXor(counters_offset + 4, Hash(h + 0x632BE5ABu), previous);
@@ -265,6 +351,23 @@ float3 Skin(uint vertex, float3 p, uint bone_count, inout uint bones_out) {
 // D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_FRONT_COUNTERCLOCKWISE: the game's meshes wind their front faces counter-
 // clockwise (group_instances.hlsl; tests/probes_test.cpp counts the faces the camera sees, characters' too).
 static const uint kFrontCounterClockwise = 0x2;
+
+// Whether one of the batch's solid draws of a layer's mesh, from item `solid` - 1 on (each names the next, further on),
+// has an instance placed by the same rows: the same primitive, drawn solid and once more cut out.
+bool SolidThere(uint solid, float4 rows[4]) {
+  while (solid != 0) {
+    const uint at = (solid - 1) * kItemBytes, slot = Items.Load(at + 20);
+    const uint count = min(Items.Load(at + 4), Staged.Load(slot + 4));
+    for (uint i = 0; i < count; ++i) {
+      bool same = true;
+      [unroll] for (uint r = 0; r < 4; ++r)
+        same = same && all(Staged.Load4(slot + kSlotPropRows + 64 * i + 16 * r) == asuint(rows[r]));
+      if (same) return true;
+    }
+    solid = Items.Load(at + kItemSolidAt);
+  }
+  return false;
+}
 
 [numthreads(64, 1, 1)] void BatchInstances(uint3 thread : SV_DispatchThreadID) {
   const uint t = thread.x;
@@ -312,6 +415,7 @@ static const uint kFrontCounterClockwise = 0x2;
       if (n < kGuardEntries) Counters.Store(counters_offset + 4 + 4 * n, index);
     }
   }
+  if (ok && (flags & kItemLayer) != 0) ok = !SolidThere(Items.Load(at + kItemSolidAt), rows);
   if (!ok) {
     rows[0] = rows[1] = rows[2] = rows[3] = float4(0, 0, 0, 0);
     translation = float3(0, 0, 0);
@@ -325,7 +429,7 @@ static const uint kFrontCounterClockwise = 0x2;
   // glow.hlsl measures a glowing one by them).
   Instances.Store(index * 64 + 52,
                   (kFrontCounterClockwise << 24) | (character ? 1u : min(item_triangles, 0x7FFFFFu) << 1));
-  Instances.Store2(index * 64 + 56, a.zw);             // the BLAS
+  Instances.Store2(index * 64 + 56, ok ? a.zw : uint2(0, 0));  // the BLAS (none: DXR leaves the instance out)
   // A section's mesh record, at its InstanceID: its first triangle's UV soup slot and its mask's record (0: opaque);
   // and its albedo record beside it (stage 4).
   const uint record = id_mask & 0xFFFFFFu;
@@ -374,6 +478,32 @@ static const uint kFrontCounterClockwise = 0x2;
   } else {
     [unroll] for (uint r = 0; r < 4; ++r) StageOut.Store4(to + 16 * r, uint4(kNaN, kNaN, kNaN, kNaN));
   }
+}
+
+// The vertex's first UV as the game's vertex shader fetches it (Unreal's LocalVF): the index alone names the vertex
+// (SV_VertexID leaves the draw's base vertex out).
+float2 FetchUv(uint index) {
+  const int channels = VertexFetch.y;
+  return TexCoords[uint((int(index) + VertexFetch.w) * channels + min(0, channels - 1))];
+}
+
+[numthreads(64, 1, 1)] void StageUvs(uint3 thread : SV_DispatchThreadID) {
+  const uint t = thread.x, triangles = index_count / 3;
+  if (t == 0) StageOut.Store2(stage_offset, uint2(stage_stamp, triangles));
+  if (t >= triangles) return;
+  const uint3 index = uint3(LoadIndex(3 * t), LoadIndex(3 * t + 1), LoadIndex(3 * t + 2));
+  float2 a = float2(0, 0), b = a, c = a;
+  if (all(index != 0xFFFFFFFFu)) {
+    a = FetchUv(index.x);
+    b = FetchUv(index.y);
+    c = FetchUv(index.z);
+    const float2 repeats = round((a + b + c) / 3);
+    a -= repeats;
+    b -= repeats;
+    c -= repeats;
+  }
+  const uint3 u = f32tof16(float3(a.x, b.x, c.x)), v = f32tof16(float3(a.y, b.y, c.y));
+  StageOut.Store3(stage_offset + kSlotUvs + 12 * t, u | v << 16);
 }
 
 [numthreads(64, 1, 1)] void CopyMask(uint3 thread : SV_DispatchThreadID) {

@@ -536,7 +536,7 @@ void AddDecodeRequest(void* requests, Outputs& out, const DecodeRequest& r) {
                               r.mesh_triangles,
                               r.entry_offsets,
                               r.mesh_base,
-                              r.soup_first,
+                              0,
                               r.soup_triangles,
                               r.mesh_count,
                               r.entry_count,
@@ -544,6 +544,7 @@ void AddDecodeRequest(void* requests, Outputs& out, const DecodeRequest& r) {
                               r.cull_count,
                               r.ticket};
   memcpy(destination, words, sizeof(words));
+  memcpy(static_cast<uint8_t*>(requests) + kSoupMapsOffset + index * sizeof(SoupMap), &r.soup, sizeof(SoupMap));
 }
 
 void WriteMaskRequest(void* destination, const MaskRequest& r) {
@@ -608,6 +609,11 @@ bool Parse(const void* bytes, uint32_t request_count, SurveyRecord* record) {
   record->past_elements = w[3];
   record->group_base = w[6];
   record->count_index = w[7];
+  if (record->kind == PassKind::kCulling) {
+    float least;
+    memcpy(&least, w + 8, 4);
+    if (least > 1e-9f && least < 1e-1f) record->least_size = least;  // (else other constants stand there)
+  }
   const uint64_t mask = uint64_t{w[4]} | uint64_t{w[5]} << 32;
   for (uint32_t e = 0; e < kElements; ++e) {
     ElementInfo& info = record->elements[e];
@@ -620,7 +626,11 @@ bool Parse(const void* bytes, uint32_t request_count, SurveyRecord* record) {
       info.count[a + 1] = r[4 + a * 2];
       info.stride[a + 1] = r[5 + a * 2];
     }
-    if (record->kind == PassKind::kCulling) info.mips_hash = uint64_t{r[10]} | uint64_t{r[11]} << 32;
+    if (record->kind == PassKind::kCulling) {
+      info.mips_hash = uint64_t{r[10]} | uint64_t{r[11]} << 32;
+      info.watched = (r[15] >> 31) != 0;
+      info.lost = r[15] & 0x7FFFFFFFu;
+    }
     if (record->kind == PassKind::kMasked) info.first_mask_slot = r[4];
     memcpy(info.origin, r + 12, 12);
   }

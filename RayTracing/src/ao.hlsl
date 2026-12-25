@@ -35,6 +35,9 @@ RWByteAddressBuffer Out : register(u0);       // Trace: a float a pixel, out_pit
 #if DETAIL
 RWByteAddressBuffer Detail : register(u1);    // Trace with DETAIL: 16 bytes a pixel (SurfaceDetail)
 #endif
+#if MARKS
+RWByteAddressBuffer Fit : register(u3);       // a test's form with the view's marks (tests/ray_lift.hpp)
+#endif
 #endif
 
 cbuffer View : register(b1) {
@@ -74,8 +77,8 @@ cbuffer Constants : register(b0, space99) {  // src/screen_pass.cpp, PackConstan
 
 #include "alpha.hlsli"
 #include "scene_rays.hlsli"
-#if PIXEL
-#define FF7RT_BODY_MARKS Fit
+#if PIXEL || MARKS
+#define FF7RT_PIXEL_MARKS Fit
 #endif
 #include "surface_rays.hlsli"
 #include "hair_light.hlsli"

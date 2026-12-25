@@ -3,9 +3,14 @@
 Run arms in alternating order, at least three times each. The game, RR and other mod settings
 stay as installed. The game arm keeps RR but disables lighting and geometry capture. Matching
 camera cuts bound the same segment in every run. No film, screenshots or blanket ETW stop.
+
+--ini gives the run settings of its own (put back at its end). --hold keeps so much video memory from the game while it
+runs, in MiB (RayTracing/tests/vram_hog.cpp): on a 16 GB card 4096 leaves what one of 12 GB has. Its scene memory
+goes by the real card, so give that card's too: --ini SoupMB=384 BlasMB=512 (RayTracing/src/capture_manager.hpp).
 """
 
 import argparse
+import contextlib
 import csv
 import hashlib
 import json
@@ -98,15 +103,34 @@ def measure(csv_path, settings, log):
     }
 
 
-def replay(folder, mode, quality):
+@contextlib.contextmanager
+def held(mib):
+    """So much video memory kept from the game."""
+    if not mib:
+        yield
+        return
+    hog = subprocess.Popen(
+        [check_cabin.ROOT / "RayTracing/build/vram_hog.exe", str(mib), "900"], stdout=subprocess.DEVNULL
+    )
+    try:
+        yield
+        if hog.poll() is not None:
+            raise RuntimeError("The video memory was not held to the end")
+    finally:
+        hog.kill()
+        hog.wait(10)
+
+
+def replay(folder, mode, quality, ini=(), hold=0):
     save = check_cabin.ROOT / "build/test_saves/ch12_bronco_start.sav"
     if not save.is_file() or not Path(perf.PRESENTMON).is_file():
         raise ValueError("Need the Chapter 12 test save and PresentMon")
     changes = cabin_sweep.lighting_settings(mode, quality)
     changes.update(CaptureKey="0", DumpFolder="", CaptureSequence="", LogSeconds="10")
+    changes.update(dict(pair.split("=", 1) for pair in ini))
     addon = Path(perf.GAME_DIR) / "FF7RebirthMods.addon64"
     digest = hashlib.sha256(addon.read_bytes()).hexdigest()
-    settings = {"mode": mode, "quality": quality, "addon": digest}
+    settings = {"mode": mode, "quality": quality, "addon": digest, "ini": list(ini), "held_mib": hold}
 
     def record(started):
         initial = game.log_since(started)
@@ -137,7 +161,9 @@ def replay(folder, mode, quality):
         (folder / "timing.json").write_text(json.dumps(settings, indent=2))
         return game.game_in_front()
 
-    if not check_place.replay(folder, save, record, changes):
+    with held(hold):
+        done = check_place.replay(folder, save, record, changes)
+    if not done:
         raise RuntimeError("Incomplete run. Check ReShade.log and save restoration")
 
 
@@ -179,9 +205,11 @@ if __name__ == "__main__":
     parser.add_argument("folder", type=Path)
     parser.add_argument("--replay", choices=["game", "default", "rt", "pt"], help="omit to recheck a saved run")
     parser.add_argument("--quality", action="store_true")
+    parser.add_argument("--ini", action="extend", nargs="+", default=[], metavar="KEY=VALUE")
+    parser.add_argument("--hold", type=int, default=0, metavar="MIB")
     args = parser.parse_args()
     if args.quality and (not args.replay or args.replay == "game"):
         parser.error("--quality requires a traced replay")
     if args.replay:
-        replay(args.folder.resolve(), args.replay, args.quality)
+        replay(args.folder.resolve(), args.replay, args.quality, args.ini, args.hold)
     print(json.dumps(report(args.folder)))

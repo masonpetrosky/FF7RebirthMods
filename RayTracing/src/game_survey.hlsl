@@ -57,7 +57,9 @@ cbuffer MassiveEnvironmentCullingGroups : register(b2, space0) {  // the main vi
   float4 RenderDataPositions[128];  // +4096: float3 each, 16 bytes apart
 };
 cbuffer Globals : register(b0, space0) {
-  uint4 GlobalsPadding[25];
+  uint4 GlobalsPadding[8];
+  float4 ScreenSizeCullingParameters;  // +128: w the least size on screen the pass keeps, where z is 1
+  uint4 GlobalsPadding2[16];
   uint4 BatchableCountsParameters;  // +400
 };
 #define ARRAYS 3  // after the control points: PrimitiveInfos, MeshInfos, CurrentMeshMipIndices
@@ -304,6 +306,9 @@ uint EntryElement(uint i) {
     Survey.Store2(survey_offset + 24, uint2(MassiveEnvironmentCounts.x, index));
 #elif KIND == KIND_MESHLET
     Survey.Store2(survey_offset + 24, uint2(BatchableCountsParameters.y, index));  // added to the local group
+#elif KIND == KIND_CULLING
+    Survey.Store3(survey_offset + 24,
+                  uint3(0, index, ScreenSizeCullingParameters.z == 1 ? asuint(ScreenSizeCullingParameters.w) : 0));
 #else
     Survey.Store2(survey_offset + 24, uint2(0, index));
 #endif
@@ -319,8 +324,14 @@ uint EntryElement(uint i) {
 
 groupshared uint g_sum;
 groupshared uint g_xor;
-groupshared uint g_mips_sum;  // culling pass: the resident mips' hash
+#if KIND == KIND_CULLING
+groupshared uint g_mips_sum;  // the resident mips' hash
 groupshared uint g_mips_xor;
+groupshared uint g_watch;  // the watch on the group (survey.hpp, ResidencyWatch), kNotFound: none
+groupshared uint g_lost;   // the meshes whose finest resident mip is coarser than in the watched copy
+
+uint WatchAt(uint w) { return kRequestSlots * kRequestRecord + w * 24; }
+#endif
 
 bool Marked(uint element) {
   const uint mask = Survey.Load(survey_offset + 16 + (element / 32) * 4);
@@ -357,8 +368,12 @@ uint2 StructuredSize(uint which, uint element) {
   if (thread.x == 0) {
     g_sum = 0;
     g_xor = 0;
+#if KIND == KIND_CULLING
     g_mips_sum = 0;
     g_mips_xor = 0;
+    g_watch = kNotFound;
+    g_lost = 0;
+#endif
   }
   GroupMemoryBarrierWithGroupSync();
   if (thread.x < min(count, 64u)) {
@@ -369,38 +384,42 @@ uint2 StructuredSize(uint which, uint element) {
     InterlockedAdd(g_sum, h, previous);
     InterlockedXor(g_xor, Hash(h + 0x632BE5ABu), previous);
   }
-#if KIND == KIND_CULLING
-  // The resident mips change as streaming refines or coarsens a group: their hash tells the CPU to copy and cut again.
-  const uint mips = StructuredSize(2, element).x;
-  for (uint i = thread.x; i < mips; i += 64) {
-    const uint h = Hash(Hash(i + 0x27D4EB2Fu) ^ CurrentMeshMipIndicesSRVs[NonUniformResourceIndex(element)][i]);
-    uint previous;
-    InterlockedAdd(g_mips_sum, h, previous);
-    InterlockedXor(g_mips_xor, Hash(h + 0x165667B1u), previous);
-  }
-#endif
   GroupMemoryBarrierWithGroupSync();
   const uint2 fingerprint = uint2(Hash(g_sum ^ Hash(count)), Hash(g_xor ^ Hash(stride + 0x85EBCA6Bu)));
 #if KIND == KIND_CULLING
-  // A CPU refresh can be a frame too late. Invalidate only the matching pending ticket on the GPU.
-  // Repeated observations can only reject it, never re-enable a changed selection.
-  for (uint w = thread.x; w < watch_count; w += 64) {
-    const uint watch = kRequestSlots * kRequestRecord + w * 24;
-    const uint4 expected = Requests.Load4(watch);
-    if (all(expected.xy == fingerprint) && any(expected.zw != uint2(g_mips_sum, g_mips_xor))) {
-      const uint2 target = Requests.Load2(watch + 16);
-      uint previous;
-      if (target.x < residency_bytes) Survey.InterlockedExchange(residency_offset + target.x, target.y, previous);
-    }
+  // The resident mips change as streaming refines or coarsens a group: their hash tells the CPU to copy and cut again.
+  // A generation being built was cut from an older copy of them. A mesh whose mips became finer since changes nothing
+  // it takes from the game's mesh pool; one that lost the mip it was cut from may already have given its place there
+  // to another. The meshes so lost are counted, and a decode of this frame is refused by its ticket: the CPU's word
+  // can come a frame too late. (Seen twice the ticket is only refused again, never offered anew.)
+  uint previous;
+  for (uint w = thread.x; w < watch_count; w += 64)
+    if (all(Requests.Load2(WatchAt(w)) == fingerprint)) InterlockedMin(g_watch, w, previous);
+  GroupMemoryBarrierWithGroupSync();
+  const uint mips = StructuredSize(2, element).x;
+  const bool watched = g_watch != kNotFound;
+  const uint4 watch = watched ? Requests.Load4(WatchAt(g_watch) + 8) : uint4(0, 0, 0, 0);
+  const bool alike = watched && watch.y == mips && watch.x <= arena_bytes && mips <= (arena_bytes - watch.x) / 4;
+  for (uint i = thread.x; i < mips; i += 64) {
+    const uint mip = CurrentMeshMipIndicesSRVs[NonUniformResourceIndex(element)][i];
+    const uint h = Hash(Hash(i + 0x27D4EB2Fu) ^ mip);
+    InterlockedAdd(g_mips_sum, h, previous);
+    InterlockedXor(g_mips_xor, Hash(h + 0x165667B1u), previous);
+    if (alike && mip > Arena.Load(watch.x + i * 4)) InterlockedAdd(g_lost, 1, previous);
   }
+  GroupMemoryBarrierWithGroupSync();
 #endif
   if (thread.x == 0) {
     const uint at = ElementAt(element);
     Survey.Store4(at, uint4(fingerprint, count, stride));
     [unroll] for (uint a = 0; a < ARRAYS; ++a) Survey.Store2(at + 16 + a * 8, StructuredSize(a, element));
 #if KIND == KIND_CULLING
+    const uint lost = alike ? g_lost : max(mips, 1);  // (a table of another size: all of it)
+    if (watched && lost != 0 && watch.z < residency_bytes)
+      Survey.InterlockedExchange(residency_offset + watch.z, watch.w, previous);
     Survey.Store2(at + 40, uint2(g_mips_sum, g_mips_xor));
-    Survey.Store3(at + 48, asuint(RenderDataPositions[element].xyz));  // the culling groups' +4096 + 16 element
+    Survey.Store4(at + 48, uint4(asuint(RenderDataPositions[element].xyz),  // the culling groups' +4096 + 16 element
+                                 watched ? 0x80000000u | lost : 0));
 #elif KIND == KIND_BASE || KIND == KIND_SHADOW_MESH
     // As the mesh shader: the rendering groups' +16 element (base pass), the culling groups' +4096 + 16 element.
     Survey.Store3(at + 48, asuint(RenderDataPositions[element].xyz));
@@ -525,8 +544,26 @@ RWByteAddressBuffer Soup : register(u2, space99);
 RWByteAddressBuffer UvSoup : register(u3, space99);  // 12 bytes per soup slot: three half2 UVs
 ByteAddressBuffer Copies : register(t1, space99);    // our copies: the requests' cull data (68 bytes a meshlet)
 
-static uint s_element, s_runs, s_entries, s_mesh_triangles, s_entry_offsets, s_mesh_base, s_soup_first, s_counters;
+static uint s_element, s_runs, s_entries, s_mesh_triangles, s_entry_offsets, s_mesh_base, s_counters;
 static uint s_cull, s_cull_count;
+
+#include "soup_map.hlsli"
+
+// The map of the request's `total` triangles, behind the request records. False when they do not all lie in the soup.
+bool LoadSoupMap(uint r, uint total) {
+  bool ok = true;
+  uint end = total;
+  [unroll] for (uint n = 0; n < kSoupPieces; ++n) {
+    const uint i = kSoupPieces - 1 - n;
+    const uint2 piece = Requests.Load2(kRequestSlots * kRequestRecord + (r * kSoupPieces + i) * 8);
+    s_soup_map[i] = piece;
+    if (piece.x != kNotFound) {
+      ok = ok && piece.x <= end && piece.y <= soup_total && end - piece.x <= soup_total - piece.y;
+      end = piece.x;
+    }
+  }
+  return ok && end == 0;
+}
 
 struct DecodeSizes {
   uint entry_count, meshlet_count, uvi_count, prim_count, vertex_count, mesh_count, soup_triangles, texcoord_count;
@@ -569,13 +606,13 @@ float4 LoadMeshletBounds(uint meshlet) {
   return meshlet < s_cull_count ? asfloat(Copies.Load4(s_cull + meshlet * 68)) : float4(0, 0, 0, -1);
 }
 void StoreTriangle(uint slot, uint3 a, uint3 b, uint3 c) {
-  const uint at = (s_soup_first + slot) * 36;
+  const uint at = SoupSlot(slot) * 36;
   Soup.Store3(at, a);
   Soup.Store3(at + 12, b);
   Soup.Store3(at + 24, c);
 }
-void StoreTriangleUvs(uint slot, uint3 uvs) { UvSoup.Store3((s_soup_first + slot) * 12, uvs); }
-uint3 LoadTriangleIndices(uint slot) { return UvSoup.Load3((s_soup_first + slot) * 12); }
+void StoreTriangleUvs(uint slot, uint3 uvs) { UvSoup.Store3(SoupSlot(slot) * 12, uvs); }
+uint3 LoadTriangleIndices(uint slot) { return UvSoup.Load3(SoupSlot(slot) * 12); }
 void AddCounter(uint which, uint value) {
   uint previous;
   Survey.InterlockedAdd(s_counters + which * 4, value, previous);
@@ -616,30 +653,29 @@ uint SetUpRequest(uint r, uint mode, out DecodeSizes s, bool placed = false) {
   }
   const uint4 offsets = Requests.Load4(at + 16);  // runs, entries, mesh triangles, entry offsets
   const uint mesh_base = Requests.Load(at + 32);
-  const uint4 rest = Requests.Load4(at + 36);  // soup first, soup triangles, mesh count, entry count
+  const uint3 rest = Requests.Load3(at + 40);  // soup triangles, mesh count, entry count
   const uint2 cull = Requests.Load2(at + 52);  // our copy of the cull data, its meshlet count
-  if (!Fits(offsets.x, rest.z, 16) || !Fits(offsets.y, rest.w, 8) || !Fits(offsets.z, rest.z, 4) ||
-      !Fits(offsets.w, rest.w, 4) || !Fits(mesh_base, rest.z, 4) || rest.x > soup_total ||
-      rest.y > soup_total - rest.x ||
+  if (!Fits(offsets.x, rest.y, 16) || !Fits(offsets.y, rest.z, 8) || !Fits(offsets.z, rest.y, 4) ||
+      !Fits(offsets.w, rest.z, 4) || !Fits(mesh_base, rest.y, 4) ||
       (cull.y != 0 && (cull.x > copies_bytes || cull.y > (copies_bytes - cull.x) / 68)))
     return 4;
+  if (mode == 2 && !LoadSoupMap(r, rest.x)) return 4;
   s_element = element;
   s_runs = offsets.x;
   s_entries = offsets.y;
   s_mesh_triangles = offsets.z;
   s_entry_offsets = offsets.w;
   s_mesh_base = mesh_base;
-  s_soup_first = rest.x;
   s_cull = cull.x;
   s_cull_count = cull.y;
   s_counters = RequestStatusAt(r) + 8;
-  s.entry_count = rest.w;
+  s.entry_count = rest.z;
   s.meshlet_count = ArraySize(1, element).x;
   s.uvi_count = ArraySize(2, element).x;
   s.prim_count = ArraySize(3, element).x;
   s.vertex_count = ArraySize(4, element).x / 3;
-  s.mesh_count = rest.z;
-  s.soup_triangles = rest.y;
+  s.mesh_count = rest.y;
+  s.soup_triangles = rest.x;
   s.texcoord_count = 0;  // none bound: the decode stores zero UVs
   [branch] if (placed && DECODE_STEP == kTogether && HasUvs()) s.texcoord_count = UvVertexCount(element);
   return 1;
@@ -667,23 +703,23 @@ uint SetUpRequest(uint r, uint mode, out DecodeSizes s, bool placed = false) {
 
 [numthreads(64, 1, 1)] void DecodeFromGame(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
   DecodeSizes s;
-  // After the position barrier, visit the exact soup interval linearly. No meshlet walk, no in-place
+  // After the position barrier, visit the group's triangles linearly. No meshlet walk, no in-place
   // index/UV alias. Only the gather reads the game's UV view. The publish reads our tile alone.
   if (DECODE_STEP == kUvs || DECODE_STEP == kPublish || DECODE_STEP == kInspect || DECODE_STEP == kOwned) {
     const uint at = decode_request * kRequestRecord;
     const uint status = RequestStatusAt(decode_request);
     const uint2 match = Survey.Load2(status);
     if (match.y != 1 || match.x >= kElements) return;
-    const uint2 range = Requests.Load2(at + 36);
+    const uint total = Requests.Load(at + 40);
     const uint local = group.x * 64 + thread.x;
     const uint first = groups_x, stage = watch_count;  // step-specific root constants 8 and 11
-    if (range.x > soup_total || range.y > soup_total - range.x || first >= range.y ||
-        local >= range.y - first || !Fits(stage, local + 1, 12)) return;
-    const uint slot = (range.x + first + local) * 12;
+    if (!LoadSoupMap(decode_request, total) || first >= total || local >= total - first ||
+        !Fits(stage, local + 1, 12)) return;
+    const uint slot = SoupSlot(first + local) * 12;
     const uint scratch = stage + local * 12;
     const uint2 counts = Survey.Load2(status + 12);  // inactive and stored
     const bool stale = Survey.Load(status + 24) != 0;
-    if (!stale && (counts.x > range.y || counts.y != range.y - counts.x)) return;
+    if (!stale && (counts.x > total || counts.y != total - counts.x)) return;
     if (DECODE_STEP == kPublish) {
       UvSoup.Store3(slot, Arena.Load3(scratch));
       return;

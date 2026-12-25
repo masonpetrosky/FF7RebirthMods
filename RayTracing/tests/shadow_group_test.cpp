@@ -18,8 +18,8 @@
 //      (`captures/survey_reference_f8775_shadow_outside`), the surveys of every dispatch every 60 frames: over 120
 //      frames the capture knows the chain's 3 groups alone (a shadow pass makes no group: session 32's log named
 //      such groups waiting for copies they could never get), and though the chain's groups wait for a pass that
-//      draws them, the shadow pass is surveyed only at the surveys of every dispatch (it draws none of them: sessions
-//      32 and 33 surveyed it for any waiting request).
+//      draws them, the shadow pass is surveyed only in the first frame and at its periodic surveys (it draws none of
+//      them: sessions 32 and 33 surveyed it for any waiting request).
 // Groups no base pass draws go to the shadow pass only once their request has waited 30 frames
 // (kShadowAfterFrames): A builds after that.
 // (The depth folder and View serve the frames only: no check runs.)
@@ -361,8 +361,8 @@ int main(int argc, char** argv) {
     check(named_outside != 0, "C: the shadow pass draws no group outside the chain: the phase tests nothing");
     check(c.manager.group_count() == chain, "C: the capture knows " + std::to_string(c.manager.group_count()) +
                                                 " groups, not the chain's " + std::to_string(chain));
-    check(shadow_surveys <= 2, "C: the shadow pass surveyed " + std::to_string(shadow_surveys) +
-                                   " times, not only at the surveys of every dispatch (2)");
+    check(shadow_surveys <= 3, "C: the shadow pass surveyed " + std::to_string(shadow_surveys) +
+                                   " times, not only in the first frame and at its periodic surveys (3)");
   }
 
   const UINT64 errors = gpu.DebugErrors();

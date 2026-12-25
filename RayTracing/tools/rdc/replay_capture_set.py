@@ -83,7 +83,8 @@ def cpu_checks(root):
             "kalm-layout/eid_1106/shader_Vertex.bin",
         ],
     )
-    yield "draw_pipelines", [BUILD / "draw_pipelines_test.exe", DXC, root / "street-pipelines"]
+    pipelines = sorted(p for p in root.glob("*-pipelines") if (p / "pipelines.txt").exists())
+    yield "draw_pipelines", [BUILD / "draw_pipelines_test.exe", DXC, *pipelines]
     yield (
         "lamps",
         [
@@ -139,6 +140,7 @@ def gpu_checks(root):
     # Kalm has no LocalVF dispatch on the recorded view's depth buffer.
     for scene in ("street", "ship"):
         yield f"{scene}.world", test("draws", root / f"{scene}-world-draws")
+    yield "kalm.survey", test("survey", kalm / "survey")
     yield "kalm.shadow_group", test("shadow_group", root / "kalm-shadow", kalm, view, "--outside", root / "kalm-outer")
     yield "kalm.sss_guide", test("sss_guide", root / "kalm-sss")
     yield (
@@ -179,7 +181,7 @@ def gpu_checks(root):
     yield "street.masked_scene", masked
     yield "street.masked_split", [*masked, "--split-list"]
 
-    for scene in ("kalm", "ship", "carts", "bridge", "river", "street", "face"):
+    for scene in ("kalm", "ship", "carts", "bridge", "river", "street", "face", "sand"):
         yield (
             f"{scene}.ambient",
             [sys.executable, HERE / "replay_ambient.py", root / f"{scene}-ambient", "--gbv"],
@@ -199,17 +201,24 @@ def scene_test(root, log, scene, case, name, *params, also=None):
     if also:
         cmd.append(also)
     cmd.extend(["--log", log / key, "--gbv"])
-    for chain in SCENE_CHAINS[scene]:
+    for chain in SCENE_CHAINS.get(scene, []):
         cmd.extend(["--more", root / f"{scene}-g{chain}"])
-    if scene != "kalm":
+    if scene not in ("kalm", "face"):  # (whose props no mesh shader draws)
         cmd.extend(["--draws", root / f"{scene}-world-draws"])
     return key, [*cmd, *params]
 
 
 def scene_checks(root, log):
+    for scene in ("kalm", "street"):  # (the ship's 8,921 control points never want for room)
+        yield scene_test(root, log, scene, "environment", "environment")
+        yield scene_test(root, log, scene, "compact", "compact")
     for scene in SCENE_CHAINS:
         yield scene_test(root, log, scene, "albedo", "albedo")
         yield scene_test(root, log, scene, "player", "player")
+    # The Chapter 12 cabin: faces and hair fill the view and the set flies, where our rays cost the most.
+    yield scene_test(root, log, "face", "player", "player", "--environment", root / "kalm")
+    # Our scene five mips behind the game's: the rays' starts over our coarser copy (ray_lift.hlsl) keep the light.
+    yield scene_test(root, log, "street", "stale", "player", "--player-stale", "5")
     for name in ("ao", "gi", "pt_reference", "probes_rr"):
         yield scene_test(root, log, "street", name, name)
     yield scene_test(root, log, "kalm", "local_shadow", "local_shadow", "--compare-only")

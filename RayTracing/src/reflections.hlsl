@@ -98,7 +98,7 @@ float3 LobeFarField(SurfaceRays s, float3 v, float alpha) {
   const float3 mirror = 2 * dot(v, s.normal) * s.normal - v;
   const float3 dominant = normalize(lerp(s.normal, mirror, (1 - alpha) * (sqrt(1 - alpha) + alpha)));
   float3 irradiance = 0;
-  ProbesIrradiance(s.surface - ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz, dominant, v, s.geometric, irradiance);
+  ProbesIrradiance(s.over - ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz, dominant, v, s.geometric, irradiance);
   return irradiance;
 }
 
@@ -1321,15 +1321,33 @@ float HeldShare(uint frames, float trend) {
 
 #if !ACCUMULATE
 RWByteAddressBuffer Output : register(u1);  // the game's SSR texture, half4 a pixel: its own values until we write ours
+
+// What the game reflects at a pixel: its screen-space reflection, and (in alpha) how much of its captures to add to it.
+// Its composite takes a mean of the two by their logarithms, so that hardly anything of a bright capture is left where
+// the screen's part is black, and hardly anything of a bright thing on the screen that covers little of the pixel. The
+// captures' light is not known here. They count by the square of what the screen leaves open, which comes close to that
+// mean where the two are about alike. Where the screen's part is out of all proportion to the light round there by the
+// bake, brighter or kScreenDark stops darker, the mean is taken with captures as bright as the bake.
+static const float kScreenDark = 5;
+float4 GameReflection(float4 ssr, uint2 pixel) {
+  const float covers = saturate(ssr.a), open = 1 - covers;
+  float4 r = float4(max(ssr.rgb, 0) * (1 - open * open), open * open);
+  if (!(covers > 0 && covers < 1)) return r;
+  const float3 normal = normalize(GBufferA.Load(int3(pixel, 0)).xyz * 2 - 1);
+  uint state = Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash((rays_and_frame >> 16) * 0xCB1AB31Fu)));
+  const DayAt place = DayPlace(SurfaceAt(int2(pixel), Depth.Load(int3(pixel, 0))), 0.75 * normal, state);
+  if (!DayBaked(place)) return r;
+  const float over = log2(max(Luminance(max(ssr.rgb, 0)), 1e-9)) -
+                     log2(max(DayLevel(place, normal) * pre_exposure, 1e-9));  // (stops)
+  return r * exp2(float4((-open * max(over, 0)).xxx, covers * min(over + kScreenDark, 0)));
+}
 #endif
+
 // A pixel's reflection for the game's composite: our rays' light and what of the game's captures is to be added to it,
 // `alpha` - 2 of them (composite_patch.cpp, PatchSpecular): the sky our rays saw is in those already.
 //   A mirror shows what the rays found. The rougher a surface, the more it shows the light round it, as its diffuse
 // colour does, and so a share of the artists' light lies under ours here too (fill_light.hlsli): the reflection the game
-// has there. That is its screen-space one over the captures, by a mean of logarithms that lets a bright capture through
-// hardly at all where the other covers it. Here the captures count by the square of what is left open instead, which
-// comes close to it. (By what is left open alone a bucket's rim deep in the Mythril Mine shone as white as the day in
-// the mine's one capture.)
+// has there.
 //   A surface that reflects what its diffuse rays found (OwnReflection) shows light on its way, however smooth it is: it
 // has the whole share here, as hair has.
 [numthreads(8, 8, 1)] void ReflectRrOut(uint3 id : SV_DispatchThreadID) {
@@ -1390,8 +1408,7 @@ RWByteAddressBuffer Output : register(u1);  // the game's SSR texture, half4 a p
   if (share < 1) {
     const uint2 game = Output.Load2(at);
     const float4 ssr = float4(f16tof32(game.x), f16tof32(game.x >> 16), f16tof32(game.y), f16tof32(game.y >> 16));
-    const float captures = (1 - saturate(ssr.a)) * (1 - saturate(ssr.a));
-    ours = lerp(float4(max(ssr.rgb, 0) * (1 - captures), captures), ours, share);
+    ours = lerp(GameReflection(ssr, pixel), ours, share);
   }
   ours *= level;
   if (capture_only) ours = float4(0, 0, 0, 1);

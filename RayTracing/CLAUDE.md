@@ -18,7 +18,7 @@ For status read `docs/state.md` and `git log -n 10 --oneline`. Update the snapsh
   - `bash tools/run_perf_tests.sh`: static DXIL check (`check_shaders.py --fail-on-f64`).
   - `bash tools/run_tests.sh --only <name[,name...]> [--gbv]` (Git Bash): run just the relevant test(s); `--list` prints all names.
   - `python tools/verify_pt_offline.py --dir <folder>` (see `docs/rr-offline.md`; `sh tools/rr_offline.sh <folder> <scene>` writes the folder): offline Path Tracing + DLSS-RR quality gates (`build/rr_verify.exe` across `8760`, `8760_move`, `9367`, `8775`, `7739`).
-- **Final gate (~4 min)** Run `bash tools/run_tests.sh --gbv` (44 tests, those whose captures are gone skipped by name; GPU validation required) before committing changes to `RayTracing/src/` or shaders. Compare against the saved baseline with `tools/test_baseline.py diff`. See the tool's docstring for variation in lighting tests and `docs/state.md` for the current fixtures and coverage.
+- **Final gate (~3 min)** Run `bash tools/run_tests.sh --gbv` (48 tests, those whose captures are gone skipped by name; GPU validation required) before committing changes to `RayTracing/src/` or shaders. Compare against the saved baseline with `tools/test_baseline.py diff`. See the tool's docstring for variation in lighting tests and `docs/state.md` for the current fixtures and coverage.
 - **GPU tests and timings** Close the game first (`tools/no_game.sh`) and run one job at a time across all agents. GPU contention invalidates timings.
 
 ## In-Game Verification

@@ -161,6 +161,7 @@ int main(int argc, char** argv) {
     return true;
   };
   for (int i = 0; i < 30; ++i) frames.Run();
+  scene.Compact();  // (its BLASes are compared below)
 
   // A: build 50's rule (the add-on's defaults).
   {

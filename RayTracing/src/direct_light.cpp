@@ -79,7 +79,7 @@ ID3D12RootSignature* MakeRootSignature(ID3D12Device* device, std::string* error)
   ranges[9].NumDescriptors = 1;
   ranges[9].BaseShaderRegister = 3;
 
-  D3D12_ROOT_PARAMETER params[22] = {};
+  D3D12_ROOT_PARAMETER params[23] = {};
   const auto cbv = [&](int idx, UINT reg, UINT space) {
     params[idx].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
     params[idx].Descriptor = {reg, space};
@@ -108,9 +108,10 @@ ID3D12RootSignature* MakeRootSignature(ID3D12Device* device, std::string* error)
     params[11 + i].DescriptorTable = {1, &ranges[i]};
   }
   srv(21, 13);
+  srv(22, 16);
 
   D3D12_ROOT_SIGNATURE_DESC desc = {};
-  desc.NumParameters = 22;
+  desc.NumParameters = 23;
   desc.pParameters = params;
   ID3DBlob* blob = nullptr;
   ID3DBlob* err_blob = nullptr;
@@ -337,7 +338,8 @@ bool Record(ID3D12GraphicsCommandList* list, const Inputs& in, std::string* why)
             (in.check_prev_fit ? kFlagCheckPrevFit : 0u) | (in.cut ? kFlagCut : 0u) |
             (in.fills_cast ? kFlagFills : 0u) | (in.sun_scaled ? kFlagSunScaled : 0u) |
             (in.lamp_remap != 0 && in.prev_lamp_count > 0 && in.lamps_then != 0 ? kFlagThen : 0u) |
-            ((in.test_bits & 0xFFu) << kTestBitsShift) | (std::min(in.pairs, 3u) << kPairsShift);
+            ((in.test_bits & 0xFFu) << kTestBitsShift) | (std::min(in.pairs, 3u) << kPairsShift) |
+            (in.level_map != nullptr ? kFlagLevelMap : 0u);
   c.frame = in.frame;
   c.lamp_count = in.lamps != 0 ? in.lamp_count : 0u;
   c.di_candidates = in.di_candidates;
@@ -359,6 +361,8 @@ bool Record(ID3D12GraphicsCommandList* list, const Inputs& in, std::string* why)
   const D3D12_GPU_VIRTUAL_ADDRESS dummy_srv = g_remap->GetGPUVirtualAddress();
 
   Transition(list, state, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+  if (in.level_map != nullptr)
+    Transition(list, in.level_map, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 
   list->SetComputeRootSignature(g_root);
   list->SetComputeRootConstantBufferView(0, cbv_va);
@@ -384,6 +388,8 @@ bool Record(ID3D12GraphicsCommandList* list, const Inputs& in, std::string* why)
   list->SetComputeRootDescriptorTable(19, in.velocity.ptr != 0 ? in.velocity : in.depth);
   if (!test_mode) list->SetComputeRootDescriptorTable(20, in.scene_color);
   list->SetComputeRootShaderResourceView(21, in.lamps_then != 0 ? in.lamps_then : dummy_srv);
+  list->SetComputeRootShaderResourceView(22,
+                                         in.level_map != nullptr ? in.level_map->GetGPUVirtualAddress() : dummy_srv);
 
   list->SetPipelineState(test_mode ? g_test_pso : g_pt_pso);
   list->Dispatch((in.width + 7u) / 8u, (in.height + 7u) / 8u, 1u);
@@ -394,6 +400,8 @@ bool Record(ID3D12GraphicsCommandList* list, const Inputs& in, std::string* why)
   compute::UavBarrier(list);
 
   Transition(list, state, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+  if (in.level_map != nullptr)
+    Transition(list, in.level_map, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
   return true;
 }
 

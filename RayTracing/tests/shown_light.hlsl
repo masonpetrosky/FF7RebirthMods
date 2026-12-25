@@ -41,6 +41,6 @@ float2 DayBrings(DayAt place, float3 d) { return 0; }
   [loop] for (uint bit = 1u, v = 0x80000000u; bit != 0; bit <<= 1, v ^= v >> 1) {
     if ((index & bit) != 0) reference ^= v;
   }
-  Answers[id * 2] = ShownDiffuse(c.bake, c.ours, c.open, c.material);
+  Answers[id * 2] = ShownDiffuse(c.bake, c.ours, c.open, c.material, uint2(id & 63u, id >> 6), 7);
   Answers[id * 2 + 1] = float4(BroadLobe(c.roughness), FillOpen(c.distance), SobolSecond(index) == reference, 0);
 }

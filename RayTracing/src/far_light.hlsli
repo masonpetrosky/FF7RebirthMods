@@ -20,6 +20,19 @@
 #ifndef FF7RT_FAR_LIGHT_HLSLI
 #define FF7RT_FAR_LIGHT_HLSLI
 
+// A character's rays for the light round it: from close by, and hair's about the normal across the strand that faces the
+// eye, as the game samples its own light, but none into the head (docs/recon.md, "Hair under our lights"). At a head's
+// edge that normal lies along it, and half of them ended in the hair behind the strand, nearly black; those are mirrored
+// out of it.
+SurfaceRays CharacterRays(SurfaceRays s, uint2 pixel, float normal_bias, float normal_scale) {
+  if (s.hair) s.geometric = normalize(GBufferD.Load(int3(pixel, 0)).xyz * 2 - 1);
+  return FromCloseBy(s, normal_bias, normal_scale);
+}
+// What is left of a strand's own hair or fur on their way lets them on whole, this many cm (GatherRaySharcFast's
+// `own_hair`): the game's colour for hair is that of the whole head of it, with all the light that goes about in there,
+// and how deep a strand lies in it is painted on it (G-buffer C's alpha).
+static const float kOwnHair = 20.0;
+
 // A pixel's rays, 32 at the most: how many, which of them met nothing within their reach, and the sum of those ways.
 struct OpenWays {
   uint rays, open;

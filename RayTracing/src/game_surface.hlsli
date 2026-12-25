@@ -17,6 +17,9 @@ bool GameSkin(uint model) { return model == kGamePreintegratedSkin || model == k
 bool FineDiffuse(uint model) { return GameSkin(model) || model == kGameEye; }
 // What a character is under its clothes: skin, eyes and hair.
 bool IsBody(uint model) { return FineDiffuse(model) || model == kGameHair; }
+// A character's strands that are of another model: brows, lashes and stubble are drawn as any surface is, fur as cloth
+// (body_marks.hlsl finds which pixels are theirs; none is unlit).
+bool MayBeStrands(uint model) { return !IsBody(model) && model != 0; }
 // The surfaces whose sun the artists dim for a shot (sun_scale.hlsli): a bit of G-buffer B's alpha byte. And those
 // whose ambient light they dim (the View's environment light modifier: fill_light.hlsli).
 static const uint kSunDimmed = 32, kAmbientDimmed = 16;

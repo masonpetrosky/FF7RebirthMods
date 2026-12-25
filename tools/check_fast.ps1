@@ -50,7 +50,7 @@ Push-Location $root
 try {
   if ($Build) {
     $targets = @('rr_preset_test', 'bias_routine_test', 'flat_table_test', 'lighting_profile_test', 'pass_times_test', 'background_test',
-                 'shader_memory_test', 'log_file_test', 'frame_limit_test', 'streaming_fix_test', 'load_trace', 'FF7RebirthMods',
+                 'shader_memory_test', 'log_file_test', 'frame_limit_test', 'streaming_fix_test', 'resolution_menu_test', 'load_trace', 'FF7RebirthMods',
                  'FF7RebirthAnisotropic')
     if ($ShowOutput) {
       Invoke-Step 'build CPU test & Combined targets' { & "$root\build.ps1" @targets }
@@ -83,17 +83,16 @@ try {
   }
 
   # What a shader container answered, remembered (common/dxc.hpp): the name search always; the reflection's questions
-  # too where dxcompiler and RayTracing's captured shader containers are (git-ignored, so not in CI).
+  # too where dxcompiler and captured shader containers are (git-ignored, so not in CI).
   $memoryTest = 'build\common\shader_memory_test.exe'
   if (-not (Test-Path $memoryTest)) { throw "Missing $memoryTest (re-run with -Build)" }
   $memoryArgs = @()
   $dxcLine = Select-String -Path 'build\CMakeCache.txt' -Pattern '^DXC_EXE:FILEPATH=(.+)$' -ErrorAction SilentlyContinue
-  if ($dxcLine -and (Test-Path 'RayTracing\captures')) {
-    # Cleanup can leave only notes. If even one shader is present, keep the test's full digest and count checks.
-    $sample = Get-ChildItem -LiteralPath 'RayTracing\captures' -File -Recurse -Filter '*.bin' |
-      Where-Object { $_.Name -cmatch '^(shader_.*|.*_(vs|ps))\.bin$' } | Select-Object -First 1
-    if ($sample) {
-      $memoryArgs = @((Split-Path $dxcLine.Matches[0].Groups[1].Value), 'RayTracing\captures')
+  if ($dxcLine) {
+    # A street's draw pipelines, dumped by RayTracing\tools\rdc\rdc_draw_pipelines.py.
+    $shaders = 'captures\guided-rt\street-pipelines'
+    if (Test-Path "$shaders\pipelines.txt") {
+      $memoryArgs = @((Split-Path $dxcLine.Matches[0].Groups[1].Value), $shaders)
     } else {
       Write-Host '[skip] shader reflection on game captures (no shader dumps). Running the synthetic tests.'
     }
@@ -105,7 +104,8 @@ try {
   # is only mapped and read.
   $gameExe = 'C:\Program Files (x86)\Steam\steamapps\common\FINAL FANTASY VII REBIRTH\End\Binaries\Win64\ff7rebirth_.exe'
   if (Test-Path $gameExe) {
-    foreach ($exe in 'build\FrameLimit\frame_limit_test.exe', 'build\StreamingFix\streaming_fix_test.exe') {
+    foreach ($exe in 'build\FrameLimit\frame_limit_test.exe', 'build\StreamingFix\streaming_fix_test.exe',
+                      'build\NpcMotion\resolution_menu_test.exe') {
       if (-not (Test-Path $exe)) { throw "Missing $exe (re-run with -Build)" }
       Invoke-Step (Split-Path -Leaf $exe) { & $exe $gameExe }
     }

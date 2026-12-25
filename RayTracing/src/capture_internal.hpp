@@ -6,6 +6,7 @@
 
 #include <d3d12.h>
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -21,6 +22,7 @@
 #include "cut_history.hpp"
 #include "decode_batches.hpp"
 #include "flat_table.hpp"
+#include "group_instances.h"
 #include "meshlet_layout.h"
 #include "pass_times.hpp"
 #include "survey.hpp"
@@ -86,6 +88,7 @@ inline float Float(uint32_t u) {
 
 inline constexpr uint32_t kMaxWatches = DecodeBatches::kCount * survey::kMaxRequests;
 inline constexpr uint32_t kRequestRegion = survey::kWatchOffset + kMaxWatches * sizeof(survey::ResidencyWatch);
+static_assert(kRequestRegion >= survey::kDecodeRequestBytes);
 inline constexpr uint32_t kTableHalf = 1u << 20;  // a scene's BLAS address tables: one region of scene_tables_
 inline constexpr uint32_t kHeapSlots = 64;
 
@@ -114,6 +117,7 @@ struct Manager::Impl {
   using CutView = Manager::CutView;
   using GroupView = Manager::GroupView;
   using FitJudgement = Manager::FitJudgement;
+  using PropView = Manager::PropView;
   using SceneCounts = Manager::SceneCounts;
   using ListBlock = Manager::ListBlock;
   using NamedBuffer = Manager::NamedBuffer;
@@ -153,10 +157,11 @@ struct Manager::Impl {
   std::vector<CheckResult> TakeChecks();
   Stats stats();
   bool CutOf(uint64_t fingerprint, CutView* view);
-  bool SoupOf(uint64_t fingerprint, uint32_t* first, std::vector<uint32_t>* mesh_triangles);
+  bool SoupOf(uint64_t fingerprint, std::vector<uint32_t>* mesh_first, std::vector<uint32_t>* mesh_triangles);
   bool GroupOf(uint64_t fingerprint, GroupView* view);
   void NoteFit(const FitJudgement& judgement);
   uint32_t NoteCut();
+  void NoteShot(uint32_t view_frame);
   void NoteCutGoesOn();
   uint32_t absent_groups();
   bool CopyOf(uint64_t fingerprint, PassKind kind, uint32_t array, uint32_t* offset, uint32_t* bytes);
@@ -165,6 +170,7 @@ struct Manager::Impl {
   uint32_t kept_groups();
   void SetKeep(uint32_t unseen_frames, uint32_t free_percent);
   void SetCoarsenFrames(uint32_t frames);
+  void SetLeastSize(uint32_t percent);
   uint32_t status_words_in_use();
   void InUse(uint64_t bytes[5]);
   std::vector<uint32_t> SectionSlots();
@@ -193,6 +199,14 @@ struct Manager::Impl {
       if (serial != 0 && b.serial == serial) found = {b.first, b.count};
     return found;
   }
+  bool PropOf(uint64_t section, PropView* view) {
+    std::lock_guard lock(mutex_);
+    const auto it = sections_.find(section);
+    if (it == sections_.end() || it->second.skinned || it->second.built == 0) return false;
+    const Section& s = it->second;
+    *view = {s.opaque, s.uv_triangles == s.triangles, s.triangles, s.soup.offset, s.record.offset / 8};
+    return true;
+  }
   uint32_t DrawMaskSlot(uint64_t section) const {
     const auto it = draw_masks_.find(section);
     return it != draw_masks_.end() && it->second.copied != 0 ? it->second.slot : ~0u;
@@ -201,6 +215,7 @@ struct Manager::Impl {
   bool MasksOf(uint64_t fingerprint, uint32_t* table, std::vector<uint32_t>* slots);
   bool AlbedoOf(uint64_t fingerprint, uint32_t* table, std::vector<uint32_t>* tiles);
   uint32_t capture_rounds_in_flight();
+  uint32_t compactions_left();
   std::vector<NamedBuffer> NamedBuffers() const;
   std::string DescribeAddress(D3D12_GPU_VIRTUAL_ADDRESS va);
   std::string DecodeCheckpoints() const;
@@ -254,6 +269,7 @@ struct Manager::Impl {
     void FreeNow(const Range& range);
     void Tick(const Retirement& retirement);
     uint64_t free_bytes() const;
+    uint32_t longest_free() const;  // one unbroken range
     uint64_t in_use() const { return total_ - free_bytes(); }
     uint64_t total() const { return total_; }
 
@@ -320,15 +336,20 @@ struct Manager::Impl {
     uint32_t cut_counters[4] = {};
     std::vector<Run> cut;                // per mesh, read back
     std::vector<uint8_t> changed;        // per mesh, a rebuild's: its cut differs from the generation in use
+    bool moved = false;                  // the resident mips changed since its copy, with nothing lost that it takes
     survey::DecodeRequest size, decode;  // mode 0: not planned; status_word kNoWord once done
     Range mesh_triangles, entry_offsets, mesh_base, uv_stage;  // in work_
     std::vector<uint32_t> triangles, bases;                    // per mesh (read back) and their prefix sums
-    Range soup;                                                // in soup_, in triangles
+    std::vector<Range> soup;           // in soup_, in triangles: the pieces of decode.soup, which says what lies where
     uint32_t decode_counters[6] = {};  // decode_core.hlsli's, of the dispatch that ran the decode
     bool planned = false;              // the prefab states below are set
     std::vector<PrefabState> prefabs;
     std::vector<Range> blas;               // per prefab, its own (a reused one is the other generation's)
     std::vector<uint64_t> blas_addresses;  // per prefab (0: none)
+    // Per prefab with a BLAS of its own: what a compacted copy of it takes (0: not known yet, nothing to gain, or its
+    // copy under way or in use), and how many are not 0 (RecordCompaction).
+    std::vector<uint32_t> compact;
+    uint32_t to_compact = 0;
     uint32_t unbuilt = 0, unrecorded = 0;  // prefabs wanted or recorded; wanted
     uint32_t cursor = 0;                   // no prefab before it is wanted
     // In use: per mesh its record for ray queries (mesh_records.hlsl), in records_ (and its albedo record in
@@ -336,6 +357,7 @@ struct Manager::Impl {
     // albedo of version records_albedo.
     Range records;
     uint32_t records_masks = kNoWord, records_albedo = kNoWord;
+    bool records_written = false;
     // Its decode was offered to a shadow mesh pass without texture coordinates (after waiting stuck_frames for one
     // with them): its UVs may be zero, so it is built again when a pass with them finds it in use.
     bool uv_less = false;
@@ -388,6 +410,9 @@ struct Manager::Impl {
     // (+12 bit 1; a group with none is never seen by the LOD pass: its meshes are flat, capture_cut.hlsl).
     bool prefabs_requested = false, prefabs_known = false, lod_prefabs = true;
     std::vector<std::pair<uint32_t, uint32_t>> prefabs;
+    std::vector<std::array<float, 4>> spheres;  // their bounding spheres (+96): centre in the prefab's space, radius
+    // The least size on screen its culling passes keep, the least of them (survey::SurveyRecord; 0: none read yet).
+    float least_size = 0;
     Generation active, next;  // in use (kComplete, or kNone before the first is done); being built
     // Captures of its materials through the game's own tables (game_survey.hlsl): its masks at the masked prepass
     // ("Masks"), its base colour and metallic at the base pass ("Albedo", stage 4). Each a table of records in work_
@@ -423,7 +448,7 @@ struct Manager::Impl {
       kImage,
       kDrawCounters,
       kMaskList,
-      kGroupGuards,
+      kEnvironment,
       kAlbedoList,
       kSceneCopies,
       kMeshlets
@@ -436,6 +461,11 @@ struct Manager::Impl {
   struct BlasBuild {
     uint64_t fingerprint = 0;
     uint32_t serial = 0, prefab = 0;
+  };
+  struct Compaction {  // a prefab's BLAS copied into less room
+    uint64_t fingerprint = 0;
+    uint32_t prefab = 0;
+    Range from, to;
   };
   // Who recorded a batch of characters and props (RecordDraws).
   enum DrawPath : uint8_t { kPathInPlace, kPathSun, kPathPresent, kPathCheck };
@@ -464,7 +494,8 @@ struct Manager::Impl {
     std::shared_ptr<mesh_views::Trace> views;
     uint32_t decode_mask = 0;  // which survey requests the crash checkpoint describes
     std::vector<Bulk> bulk;
-    std::vector<BlasBuild> builds;  // BLAS slots
+    std::vector<BlasBuild> builds;        // BLAS slots
+    std::vector<Compaction> compactions;  // BLAS slots of RecordCompaction
     uint32_t mesh_view = kNoWord;
     std::vector<uint32_t> mesh_builds;  // entries not visible until this list completes
     std::vector<Range> scratch;         // BLAS slots: given back once the builds are done
@@ -475,12 +506,15 @@ struct Manager::Impl {
     // guard's notes name it). The batch's kind (DrawPath) for those notes.
     std::vector<uint64_t> bone_sections;
     std::vector<uint64_t> geometry_keys;
+    std::vector<uint64_t> judged;  // ... and the copy of its mask its triangles are judged by (CutOutSection; 0: none)
     uint8_t draw_path = 0;
-    // Scene slots (build 3 (7b)): per guard counter of its environment's instance pass, the group's fingerprint.
-    std::vector<uint64_t> guard_groups;
-    // Check slots (build 3 (7)): what the scene it traced holds, to name the instances behind a failed check: the
-    // environment's groups by their first instance, then per character and prop slot what the draw ring held.
-    std::vector<std::pair<uint32_t, uint64_t>> check_groups_at;  // first instance, group fingerprint
+    // Scene slots: its environment's groups in the order of its table (their fingerprints), their control points,
+    // the scene's serial and the shot it was built in (ReadEnvironment).
+    std::vector<uint64_t> scene_groups;
+    uint32_t scene_points = 0, scene_room = 0, scene_serial = 0, scene_shot = 0;
+    // Check slots (build 3 (7)): what the scene it traced holds, to name the instances behind a failed check: its
+    // serial (its layout in layouts_), then per character and prop slot what the draw ring held.
+    uint32_t check_serial = 0;
     std::vector<RingInfo> check_ring;
     uint64_t use = 0;                     // which allocation of the slot (a slot index alone outlives its use)
     uint32_t table_region = 0xFFFFFFFFu;  // scene slots: the table region its scene's instance pass reads
@@ -501,14 +535,15 @@ struct Manager::Impl {
       keep(fresh.requests, requests);
       keep(fresh.bulk, bulk);
       keep(fresh.builds, builds);
+      keep(fresh.compactions, compactions);
       keep(fresh.mesh_builds, mesh_builds);
       keep(fresh.scratch, scratch);
       keep(fresh.sections, sections);
       keep(fresh.characters, characters);
       keep(fresh.bone_sections, bone_sections);
       keep(fresh.geometry_keys, geometry_keys);
-      keep(fresh.guard_groups, guard_groups);
-      keep(fresh.check_groups_at, check_groups_at);
+      keep(fresh.judged, judged);
+      keep(fresh.scene_groups, scene_groups);
       keep(fresh.check_ring, check_ring);
       keep(fresh.timing_kinds, timing_kinds);
       *this = std::move(fresh);
@@ -535,21 +570,34 @@ struct Manager::Impl {
   void Process(uint32_t slot);
   void ProcessSurvey(Slot& s, const survey::SurveyRecord& record);
   void ProcessCut(uint32_t slot, Slot& s, const uint8_t* bytes);
-  void ProcessBlas(Slot& s);
+  void ProcessBlas(Slot& s, const uint8_t* bytes);
+  void FinishCompactions(Slot& s, bool ran);
   void ProcessCheck(uint32_t slot, Slot& s, const uint8_t* bytes);
+  void NameBefore(const CheckResult& c);  // the meshes a check's image shows before the drawn surface
   void ProcessBulk(Slot& s, const survey::SurveyRecord* record);
   bool PlanCopy(Group& g, PassKind kind, uint32_t mask);
   void CancelCopy(CopyRequest& r);
   void StartGeneration(Group& g);
-  void ResidencyLost(Group& g, bool missing_survey = false);
+  void ResidencyLost(Group& g, uint32_t meshes, bool missing_survey = false);
+  bool Found(const Group& g, int kind) const {  // by a late survey of a pass
+    return DecodeBatches::Recent(frame_, g.found_frame[kind], settings_.survey_every, kSurveyReadFrames);
+  }
   void FreeGeneration(Generation& n);  // its own ranges and status words
   void Swap(Group& g);                 // the generation being built is complete: it replaces the one in use
   void Drop(Group& g);
-  // Build 50: a group's work found no room in a buffer (counted; a kept group goes at the next present).
-  void NoRoom() {
+  // Build 50: a group's work found no room for `bytes` in a buffer of `room` (counted; a kept group goes at the next
+  // present, unless the buffer is too small for it whoever goes).
+  void NoRoom(const char* buffer, uint64_t bytes, uint64_t room) {
     ++stats_.no_room;
-    short_of_room_ = true;
+    short_of_room_ = short_of_room_ || bytes <= room;
+    refused_ = buffer;
+    refused_bytes_ = bytes;
   }
+  // Room in the soup for a group's meshes of so many triangles each (`total` in all), with `leave` more free beside
+  // it: an unbroken piece, or where none is long enough the longest free ones in turn, each mesh whole in one. False:
+  // there is none, and none is taken.
+  bool TakeSoup(const std::vector<uint32_t>& triangles, uint64_t total, uint64_t leave, std::vector<Range>* taken,
+                survey::SoupMap* map);
   // Whether memory runs short for kept groups: a buffer a generation holds has under keep_free_percent free, or a
   // group's work waited for room since the last present.
   bool MemoryShort() const;
@@ -561,6 +609,7 @@ struct Manager::Impl {
   void PlanRebuilds();
   void RecordCut(ID3D12GraphicsCommandList* list, Group& g, ListWork* work);
   void RecordBlas(ID3D12GraphicsCommandList* list, ListWork* work);
+  void RecordCompaction(ID3D12GraphicsCommandList* list, ListWork* work);
   void RecordSample(ID3D12GraphicsCommandList* list, ListWork* work);
   void ProcessDraws(ID3D12GraphicsCommandList* list, ListWork* work);
   // A group of records in RecordDraws (a source list's, by its serial) and its share of the block: instances
@@ -578,6 +627,7 @@ struct Manager::Impl {
   // `bound`: the view heap already bound in `list` (a light draw, mid-list: no heap of the game's may be changed
   // there, and KeepOwnDraws leaves the list only draws of that heap); null at a close, which binds each draw's heap.
   void StageDrawsPrep(ListWork* work);
+  void StagePropUvs(ListWork* work, const DrawRecord& d, uint32_t stamp);
   // Opaque LocalVF. The CPU only sees request keys and counts. A view holds onto its GPU
   // vertices until every source, reader and any deferred BLAS build has completed or been reset.
   static constexpr uint32_t kMeshViews = 8, kMeshTableBytes = FF7RT_MESH_CACHE * 16;
@@ -635,6 +685,11 @@ struct Manager::Impl {
   void EndRound(Group& g, CaptureKind kind, const uint8_t* list);
   void FreeCaptures(Group& g);  // the tables, the slots and the rounds in flight (after the quarantine)
   void RecordCheckList(ID3D12CommandQueue* queue, uint32_t region);  // kSceneRegions: the check builds its own scene
+  uint32_t RecordEnvironment(ID3D12GraphicsCommandList* list, ListWork* work, D3D12_GPU_VIRTUAL_ADDRESS view,
+                             D3D12_GPU_VIRTUAL_ADDRESS globals, const float* origin, uint32_t region, uint32_t slot);
+  uint32_t EnvironmentRoom(uint32_t points) const;
+  void ReadEnvironment(const Slot& s, const Bulk& b);
+  EnvironmentView EnvironmentOf(uint32_t serial);
   uint32_t RecordScene(ID3D12GraphicsCommandList* list, ListWork* work, D3D12_GPU_VIRTUAL_ADDRESS view,
                        D3D12_GPU_VIRTUAL_ADDRESS globals, const float* origin, uint64_t view_key, uint8_t timing_kind,
                        std::string* why);
@@ -697,6 +752,7 @@ struct Manager::Impl {
   ID3D12Resource* section_albedo_ = nullptr;  // the sections' albedo: section_slots_ of survey::kSectionBytes
   ID3D12Resource* records_ = nullptr;         // mesh records: kRecords of 8 bytes
   static constexpr uint32_t kRecords = 1u << 20;  // an instance's ID (24 bits) holds a record index
+  static constexpr UINT kRecordsSoupMap = 12;     // mesh_records.hlsl's constants before the soup map, to a row's end
   ID3D12Resource* blas_ = nullptr;
   ID3D12Resource* scratch_ = nullptr;
   ID3D12Resource* survey_ = nullptr;
@@ -711,8 +767,9 @@ struct Manager::Impl {
   ID3D12DescriptorHeap* heap_ = nullptr;  // the depth's SRV for the check (a ring)
   uint32_t heap_next_ = 0;
   UINT heap_increment_ = 0;
-  ID3D12RootSignature* instance_root_ = nullptr;
-  ID3D12PipelineState* instance_pso_ = nullptr;
+  ID3D12RootSignature* environment_root_ = nullptr;  // a scene's environment (group_instances.hlsl)
+  ID3D12PipelineState *environment_count_ = nullptr, *environment_decide_ = nullptr, *environment_place_ = nullptr,
+                      *environment_rest_ = nullptr;
   ID3D12RootSignature* gather_root_ = nullptr;  // a scene's characters and props (scene_gather.hlsl)
   uint32_t last_scene_copies_ = 0;              // the copies the last scene read back left out (build 51)
   ID3D12PipelineState* gather_pso_ = nullptr;
@@ -812,36 +869,99 @@ struct Manager::Impl {
   uint32_t check_region_ = 0xFFFFFFFFu;  // the scene region the last check traced
   uint32_t last_check_instances_ = 0;    // its instances (for the log)
   std::unordered_map<uint64_t, D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO> draw_prebuilds_;  // by triangles
-  // Masked sections' masks in the pool: per section its slot and the frame it was last copied (copied again every
-  // kDrawMaskRefresh frames: the game streams finer mips in by replacing the texture).
+  // Masked sections' masks in the pool: per section its slot, the frame it was last copied (copied again every
+  // kDrawMaskRefresh frames: the game streams finer mips in by replacing the texture) and the draw frame it was last
+  // drawn in. Once more than kKeptDrawMasks are held, those longest undrawn are given back (DropMasks), none drawn in
+  // the last kMaskUnseenFrames draw frames: by then no section kept (kSectionUnseenFrames) can name its slot.
+  // `clothes`: a character's, drawn by a base pass's shader of another model than hair (alpha.hlsli, kAlphaClothes; no
+  // shadow pass's shader says). One with strands has kStrandsSlots slots and what its UVs for them are at
+  // (DrawRecord::Strands), told by the first of its draws that names them and good for all of them.
   struct DrawMask {
-    uint32_t slot = 0;
-    uint64_t copied = 0;
+    uint32_t slot = 0, slots = 1;
+    uint64_t copied = 0, last = 0;
+    uint32_t strands_at = draws::kNoStrands;
+    bool clothes = false;
+    // Of clothes: how many of the `of` triangles have no hole, by the copy `judged` of the mask (0: not known yet).
+    uint64_t judged = 0;
+    uint32_t whole = 0, of = 0;
   };
+  // In a record's first word, over the section's place in the soup: alpha.hlsli's kAlphaClothes and kAlphaStrands.
+  static constexpr uint32_t kClothesSection = 0x80000000u, kStrandsSection = 0x40000000u;
+  // A cut-out section's record and how its UVs lie in the soup.
+  struct CutOutSection {
+    uint32_t mask_record = 0;  // its mask's record (its mask copied at a list's close: StageDraws); 0: opaque
+    uint32_t flags = 0;        // a character's: kClothesSection, kStrandsSection
+    uint32_t strands_at = draws::kNoStrands;
+    // Clothes whose triangles are mostly without a hole (kSplitShare) are two geometries of a character's BLAS, those
+    // triangles opaque and the others not (draw_geometry.hlsl, kSplit), clothes without any hole one, opaque: no ray
+    // asks about them. (docs/recon.md, "Cut-out clothes are mostly whole".)
+    bool split = false;
+    uint32_t mask_slot = 0;
+    uint64_t judge = 0;  // the copy of its mask that its next geometry pass judges its triangles by; 0: no need
+    uint32_t Geometries() const { return split ? 2 : 1; }
+    // The slots of the soup that `triangles` of it take.
+    uint32_t SoupSlots(uint32_t triangles) const {
+      return split || (flags & kStrandsSection) != 0 ? 2 * triangles : triangles;
+    }
+  };
+  static constexpr uint32_t kSplitShare = 4;  // a quarter of its triangles at least
   std::unordered_map<uint64_t, DrawMask> draw_masks_;
   static constexpr uint64_t kDrawMaskRefresh = 600;
-  static constexpr uint32_t kMaxDrawMasks = 512, kDrawMaskCopiesPerList = 8;
+  static constexpr uint32_t kMaxDrawMasks = 512, kDrawMaskCopiesPerList = 8, kKeptDrawMasks = 256;
+  void DropMasks();
+  // The mesh sections of people and creatures, each with the draw frame it was last drawn in: those a base pass draws
+  // as skin, hair, fur or eyes (DrawRecord::body), and what is drawn with one of them as one mesh, as their clothes
+  // are. No shadow pass's draw says it. They alone stop the light that shines on the cast from beyond the set
+  // (draws::kBodies). The hull of the aircraft in Chapter 12 is a skinned mesh as well. Taken for a body, it kept most
+  // of that light from the people inside it: their faces had a sixth of the game's light (2026-12-25).
+  std::unordered_map<uint64_t, uint64_t> bodies_;
+  static constexpr uint64_t kBodyUnseenFrames = 18000;
+  // Whether a section is one of them, drawn in this frame.
+  bool TakeBody(uint64_t section) {
+    const auto it = bodies_.find(section);
+    if (it == bodies_.end()) return false;
+    it->second = draw_frames_;
+    return true;
+  }
+  // A cut-out prop's UVs, copied out of the game's vertex fetch buffer at the close of a list that drew it, for the
+  // batch that builds its section next: by section, where in the staging ring and under which stamp. A batch takes
+  // them for kDrawBlockPresents, as it takes the draws (the ring keeps a slot longer); a section still without its UVs
+  // has them copied again after half of that. At most kUvBytesPerPresent a present, and one section's always.
+  struct StagedUvs {
+    uint32_t offset = 0, stamp = 0, triangles = 0;
+    uint64_t frame = 0;
+  };
+  std::unordered_map<uint64_t, StagedUvs> staged_uvs_;
+  static constexpr uint32_t kUvBytesPerPresent = 8u << 20;
+  uint32_t uv_bytes_this_frame_ = 0;
+  const StagedUvs* StagedUvsOf(uint64_t section, uint32_t triangles, uint64_t presents) const {
+    const auto it = staged_uvs_.find(section);
+    return it != staged_uvs_.end() && it->second.triangles == triangles && frame_ - it->second.frame <= presents
+               ? &it->second
+               : nullptr;
+  }
   // A character's or prop's section kept across frames (stage 2): its triangles in our soup and its BLAS. A prop's are
   // built once, and again after kPropRefreshFrames frames it is taken in (the game's buffer range may come to hold
   // another mesh); a character is skinned again and its BLAS refit every frame it is taken in, built again after
-  // character_rebuild_frames of them. Counted in its own frames, not in presents: frame generation doubles those, and
-  // a check with ours off would find every section due (session 15). Keyed by
+  // character_rebuild_frames of them. Counted in its own frames, not in presents: a check with ours off would find
+  // every section due (session 15). Keyed by
   // the draw's section (its index range), for a character also by how many times that range was drawn before it in
   // the frame (two characters of one mesh, each in its own pose).
   struct Section {
     bool skinned = false;
     bool opaque = true;  // its BLAS was built opaque (no mask then)
     uint32_t triangles = 0;
-    Range soup, blas;               // soup in triangles
+    Range soup, blas;               // soup in triangles (one with strands has two slots each: SoupSlots)
     Range record;                   // its mesh record (a 256-byte piece of records_)
     uint32_t albedo = 0xFFFFFFFFu;  // stage 4: its slot in section_albedo_ (none yet: ~0)
     uint64_t built = 0;             // the frame it was last built (0: never)
-    uint32_t uses = 0;              // the frames it was taken in since it was last built
+    uint32_t uses = 0;              // the draws it was taken for since it was last built
     uint32_t rebuild_after = 0;     // ... after how many it is due to be built again
+    uint32_t uv_triangles = 0;      // a cut-out prop's: of how many triangles its soup holds the fetched UVs
     uint64_t last = 0;              // the draw frame (draw_frames_) it was last drawn in
     // Session 109, for a check's note: the draw frames a base pass's and a shadow pass's draw of it were last taken
-    // in (0: none yet), and what its last draw said of it (DrawRecord's casts, masked, may_mask).
-    uint64_t last_base = 0, last_shadow = 0;
+    // in (0: none yet), and what its last draw said of it (DrawRecord's casts, masked, may_mask, material).
+    uint64_t last_base = 0, last_shadow = 0, material = 0;
     bool game_casts = false, game_masked = false, may_mask = false;
     // Whether it ages in frames: the game casts with it, or it was last taken as a kind of non-caster wanted every
     // frame (EveryFrame). One taken for checks alone ages in checks: the check (check_serial_) it was last drawn in.
@@ -876,6 +996,7 @@ struct Manager::Impl {
     uint32_t build_slot = kNoWord;
     uint64_t build_use = 0;
     uint64_t last = 0;  // draw_frames_ it was last taken in
+    bool body = false;  // a person or a creature (bodies_)
     Range records;      // 8 bytes a geometry when any of its sections is masked (alpha.hlsli)
     D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO prebuild = {};  // for prebuild_signature
     uint64_t prebuild_signature = 0;
@@ -885,13 +1006,16 @@ struct Manager::Impl {
   // Presents whose frame's draws were wanted: sections age in these, so they are kept while ours is off (draws are
   // then processed in a check's frame alone) and are all there when it is switched back on. Sections the game does not
   // cast with age in checks instead (check_serial_: a check's period of wanted non-casters, counted at its start):
-  // dropped once kNonCasterUnseenChecks checks went by without them.
-  uint64_t draw_frames_ = 0;
+  // dropped once kNonCasterUnseenChecks checks went by without them. Counted from 1 (0: never).
+  uint64_t draw_frames_ = 1;
   uint64_t check_serial_ = 0;
   static constexpr uint64_t kNonCasterUnseenChecks = 2;
-  // A build of a list that does not happen after all: the section's new range freed (now when `fresh`: never used),
-  // its BLAS before freed (other lists and scenes may still read it), built when next drawn.
+  // A build of a list that does not happen after all: the section's new range freed (`fresh`: it was never used), and
+  // the BLAS before it stands again; without one it is built when next drawn.
   void UndoBuild(Section& s, bool fresh);
+  // Room for a character's or prop's BLAS of that many bytes; without any a kept group of the environment is dropped.
+  bool RoomForBlas(uint64_t bytes, Range* room);
+  bool RoomForSection(uint32_t slots, Range* room);  // the same in the soup
   // Per frame and view (the draws' ViewKey): how many times each section range was drawn so far, a character's
   // occurrence, and the characters taken (Primitive buffer and section: the shadow passes and the base pass draw each
   // with the same Primitive buffer, docs/recon.md "The sun's shadow passes' draws"). The last kOccurrenceViews (lists
@@ -909,18 +1033,21 @@ struct Manager::Impl {
   struct DrawItem {  // RecordDraws: a record taken (or a character's first), with its section and what its BLAS gets
     const DrawRecord* d = nullptr;
     Section* s = nullptr;
-    Character* c = nullptr;  // build 3 (5d): a character's item (its sections are draw_members_)
-    uint64_t key = 0;        // its section's, or its character's
-    uint64_t serial = 0;     // its record's list
-    uint32_t member_first = 0, member_count = 0, geometry_first = 0;  // a character's members and BLAS geometries
-    bool skip = false;                                                // omitted before assigning instance slots
+    Character* c = nullptr;                       // build 3 (5d): a character's item (its sections are draw_members_)
+    uint64_t key = 0;                             // its section's, or its character's
+    uint64_t serial = 0;                          // its record's list
+    uint32_t member_first = 0, member_count = 0;  // a character's members
+    uint32_t geometry_first = 0, geometry_count = 0;  // and its BLAS's geometries
+    bool skip = false;                                // omitted before assigning instance slots
     DrawWork work = DrawWork::kKeep;
     uint32_t triangles = 0, instance_first = 0;
-    uint32_t mask_record = 0;  // masked: its mask's record (its mask copied at a list's close: StageDraws)
-    bool prior = false;        // refits or places the section's prior BLAS (its last build's list is not submitted)
-    bool opaque = true;        // its BLAS's opacity: its instance's ID names a mesh record when it is not
-    bool fresh = false;        // its BLAS range was allocated in this list (never used by the GPU yet)
-    uint64_t taken = 0;        // a character: its identity in the frame's taken set
+    CutOutSection cut;
+    StagedUvs uvs;       // a cut-out prop's build: its UVs' slot (stamp 0: none, those in the soup stay)
+    bool prior = false;  // refits or places the section's prior BLAS (its last build's list is not submitted)
+    bool opaque = true;  // its BLAS's opacity: its instance's ID names a mesh record when it is not
+    bool fresh = false;  // its BLAS range was allocated in this list (never used by the GPU yet)
+    bool body = false;   // a person's or a creature's (bodies_)
+    uint64_t taken = 0;  // a character: its identity in the frame's taken set
     Range scratch;
     D3D12_RAYTRACING_GEOMETRY_DESC desc = {};  // its one geometry (`inputs` points at it once the items stay put)
     D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs = {};
@@ -936,33 +1063,35 @@ struct Manager::Impl {
     const DrawRecord* d = nullptr;
     Section* s = nullptr;
     uint64_t key = 0, taken = 0;
-    uint32_t item = 0, triangles = 0, mask_record = 0;
+    uint32_t item = 0, triangles = 0;
+    CutOutSection cut;
     bool opaque = true;
   };
   std::vector<DrawMember> draw_members_;
   std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> draw_geometries_;  // the characters' BLASes' geometries
-  FlatTable draw_character_items_;   // a batch's characters: Primitive buffer -> its item + 1 (within the batch only)
-  FlatTable stage_seen_;             // StageDrawsPrep: characters already staged in the current list
-  std::vector<size_t> batch_order_;  // RecordKeptDraws: the kept draws, the submitted lists' first
+  FlatTable draw_character_items_;  // a batch's characters: Primitive buffer -> its item + 1 (within the batch only)
+  // A batch's cut-out props by the section their mesh has when drawn solid (DrawRecord::over): the first item of that
+  // section + 1, and per item the next one of its section + 1 (empty in a batch with no cut-out prop).
+  FlatTable draw_solids_;
+  std::vector<uint32_t> draw_next_solid_;
+  FlatTable stage_seen_;                   // StageDrawsPrep: characters already staged in the current list
+  std::vector<size_t> batch_order_;        // RecordKeptDraws: the kept draws, the submitted lists' first
   std::vector<DrawRecord> batch_records_;  // and those taken, in that order
   std::vector<uint64_t> batch_serials_;
   std::vector<DrawGroup> batch_groups_;
   std::vector<DrawRecord> light_rest_;  // KeepOwnDraws: the list's draws left for its close
   std::vector<KeptDraws> kept_spare_;   // the vectors of views taken or dropped, emptied, for the next one kept
   void RecycleKept(KeptDraws& k);
-  struct SceneItem {  // RecordScene: an environment group with its first instance and its table's offset
-    const Group* g = nullptr;
-    uint32_t first_instance = 0, table_offset = 0;
-  };
-  std::vector<SceneItem> scene_items_;
-  static constexpr uint64_t kPropRefreshFrames = 600, kSectionUnseenFrames = 120;
+  std::vector<const Group*> scene_items_;  // RecordEnvironment: the groups a scene may hold
+  static constexpr uint64_t kPropRefreshFrames = 600, kSectionUnseenFrames = 120, kMaskUnseenFrames = 240;
   // DropSections walks every section and character: once in kSectionSweepPresents presents (session 25: every present
   // it was 0.5% of the RHI thread's samples), a section then dropped that many presents late at most.
   static constexpr uint32_t kSectionSweepPresents = 32;
   uint32_t presents_since_sweep_ = 0;
   // The scenes (stage 2), built at the sun's draws, one per view of a frame: the environment's instances and then
   // kSceneDrawSlots of characters and props in a region of scene_instances_, the TLAS over all of them in scene_tlas_
-  // of the same region; the BLAS tables the CPU writes for the instance pass in a region of scene_tables_, taken from
+  // of the same region; the table of groups and prefabs the CPU writes for the environment's passes
+  // (group_instances.h) in a region of scene_tables_, taken from
   // free_table_regions_ and given back once the GPU is done with the list the scene was built in (its scene slot read
   // back). The characters and props are those of the lists submitted with the scene's view before the scene's own
   // list is (build 3 (2): Unreal may record the lighting before it submits a frame's character lists, session 15):
@@ -973,11 +1102,30 @@ struct Manager::Impl {
   static constexpr uint32_t kBlockTableBytes = static_cast<uint32_t>(16 + 16 * kMaxDrawBlocks);  // header, entries
   static constexpr uint32_t kBlockTableAt = (1u << 20) - ((kBlockTableBytes + 255) & ~255u);     // in kTableHalf
   // Before the block table, the slots the scene's Reset clears (RecordSectionAlbedo): kSceneResets, a uint each. The
-  // environment's BLAS tables end before it.
+  // environment's groups and prefabs end before it.
   static constexpr uint32_t kSceneResets = 1024, kResetTableAt = kBlockTableAt - 4 * kSceneResets;
   // Before those, the environment's origin as the scene's instance pass reads it (group_instances.hlsl's Globals): our
   // copy of the base pass's MassiveEnvironmentOrigin, a constant buffer of the scene's own.
   static constexpr uint32_t kOriginTableAt = kResetTableAt - 256;
+  static constexpr uint32_t kScenePrefabs = (kOriginTableAt - FF7RT_PREFABS_AT) / FF7RT_PREFAB_BYTES;
+  // What the environment's passes give back (group_instances.h), per table region, behind work_'s status words; and
+  // the blocks they work in, per scene region.
+  static constexpr uint32_t kEnvironmentBytes =
+      (FF7RT_ENVIRONMENT_HEADER + FF7RT_GROUPS * FF7RT_ENVIRONMENT_GROUP + 255) & ~255u;
+  static constexpr uint32_t kWorkStart = kStatusBytes + kSceneTableRegions * kEnvironmentBytes;
+  static constexpr uint32_t kSceneBlockBytes = (FF7RT_BLOCKS + 1) * FF7RT_BLOCK_BYTES;
+  ID3D12Resource* scene_blocks_ = nullptr;
+  // What the last scenes read back held: at which step, how many points were placed, how many the game would draw, of
+  // how many. The next scene's environment gets room for what the game would draw, and some more, as the scenes of
+  // its own shot told (EnvironmentRoom): a TLAS costs by its room. A shot's first frames have room for all.
+  struct EnvironmentRead {
+    uint32_t shot = 0, points = 0, step = 0, placed = 0, wanted = 0, groups = 0, serial = 0, room = 0;
+  };
+  static constexpr uint32_t kEnvironmentReads = 8;
+  EnvironmentRead environment_reads_[kEnvironmentReads] = {};
+  uint32_t environment_read_ = 0, environment_step_ = 0;  // the newest; the highest step in this log window
+  uint32_t shot_ = 1, shot_frame_ = 0xFFFFFFFFu;          // counted at the cuts (NoteShot), the View frame of the last
+  float least_size_scale_ = 1;                            // SetLeastSize
   // A scene's table filled now (its list being submitted, or ours about to be): the blocks of its view submitted so
   // far, its draws and total set.
   void FillScene(uint32_t region);
@@ -999,9 +1147,8 @@ struct Manager::Impl {
     uint32_t serial = 0;                  // build 61: its layout in layouts_
     uint32_t table_region = 0xFFFFFFFFu;  // its region of scene_tables_ (the block table at kBlockTableAt)
     bool filled = false;                  // its characters and props chosen (FillScene)
-    // Build 3 (7), to name its instances: each environment group's first instance and fingerprint, and the blocks
-    // of the draw ring gathered (their first ring index, count and first character and prop slot).
-    std::vector<std::pair<uint32_t, uint64_t>> groups_at;
+    // Build 3 (7), to name its instances: the blocks of the draw ring gathered (their first ring index, count and
+    // first character and prop slot).
     struct Gathered {
       uint32_t first = 0, count = 0, at = 0;
     };
@@ -1082,7 +1229,9 @@ struct Manager::Impl {
   // A size or decode goes to the shadow mesh passes once it has waited this long for a base pass (and, without texture
   // coordinates there, stuck_frames). Only a recent find in that pass needs work between surveys.
   static constexpr uint64_t kShadowAfterFrames = 30;
-  static constexpr uint64_t kSurveyReadFrames = 4;       // a survey's readback, recorded to processed, at the most
+  static constexpr uint64_t kSurveyReadFrames = 4;  // a survey's readback, recorded to processed, at the most
+  static constexpr uint32_t kMostParked = 2;     // rebuilds kept waiting out of view, for each at work (PlanRebuilds)
+  static constexpr uint64_t kGlanceFrames = 30;  // and with memory short none that was out of view for longer
   static constexpr uint32_t kCaptureRoundsPerClose = 4;  // per kind
   static constexpr uint64_t kCaptureSeenFrames = 300;  // a group gets rounds while a survey of its pass found it lately
   static constexpr uint64_t kCaptureRoundFrames = 10;  // after a round that claimed something
@@ -1109,6 +1258,8 @@ struct Manager::Impl {
   // room since (NoRoom: a kept group then goes).
   uint32_t kept_groups_ = 0;
   bool short_of_room_ = false;
+  const char* refused_ = "";  // the last that found no room (NoRoom): of which buffer, how much
+  uint64_t refused_bytes_ = 0;
   // Build 61 (NoteFit): the last scenes' layouts by serial (a judgement is read 8 records after it traced its scene,
   // and kSceneRegions are rebuilt every frame); the last judgement read that did not fit; the watch (the base pass
   // surveyed every frame) from and until; the last judgement read; the last frames whose base pass surveys were read
@@ -1119,8 +1270,11 @@ struct Manager::Impl {
   struct Layout {
     uint32_t draws = 0;
     uint64_t waiting = 0, no_room = 0;
-    uint32_t serial = 0, environment = 0;                  // serial 0: none
-    std::vector<std::pair<uint32_t, uint64_t>> groups_at;  // each group's first instance (rising), its fingerprint
+    uint32_t serial = 0, environment = 0;  // serial 0: none
+    // Each group's first instance (rising), its fingerprint: once the scene is read back (ReadEnvironment). A group
+    // with nothing in the scene begins where the next one does.
+    std::vector<std::pair<uint32_t, uint64_t>> groups_at;
+    uint64_t GroupAt(uint32_t instance, uint32_t* first) const;  // 0: none
   };
   Layout layouts_[kLayouts];
   uint32_t scene_serial_ = 0;
@@ -1130,7 +1284,13 @@ struct Manager::Impl {
   static constexpr uint32_t kSurveyedFrames = 64;
   uint64_t surveyed_[kSurveyedFrames] = {};
   uint32_t surveyed_next_ = 0;
-  uint64_t frame_ = 0;
+  uint64_t frame_ = 1;  // presents, counted from 1: whatever is kept by its frame has 0 for never
+  // RecordCompaction: a BLAS slot's record holds what each of its builds takes compacted (8 bytes, from kSizesAt); a
+  // frame's copies and the bytes they read; and the room no build takes, for the copies to go into.
+  static constexpr uint32_t kSizesAt = 64, kMostSizes = (survey::kRecordBytes - kSizesAt) / 8;
+  static constexpr uint32_t kCompactCopies = 128, kCompactBytes = 32u << 20;
+  uint64_t CompactReserve() const { return settings_.compact ? std::min<uint64_t>(blas_bytes_ / 32, 32u << 20) : 0; }
+  uint64_t compacted_frame_ = kNoFrame;
   uint32_t builds_this_frame_ = 0, most_builds_ = 0;  // most_builds_: in a frame of this log window
   uint64_t triangles_this_frame_ = 0;
   uint64_t light_batch_frame_ = kNoFrame, environment_first_ = kNoFrame, environment_built_ = kNoFrame;

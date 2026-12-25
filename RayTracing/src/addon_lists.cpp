@@ -86,6 +86,7 @@ void OnResetCommandList(command_list* cmd_list) {
   data->direct_pending = false;
   data->direct_sized = false;
   data->material_pending = false;
+  data->votes_pending = false;
   data->direct_has_sun = false;
   data->direct_remap = 0;
   data->direct_prev_lamps = 0;

@@ -18,6 +18,7 @@
 #include "kGiReuse.h"
 #include "kGiTrace.h"
 #endif
+#include "sun_map.h"
 
 namespace ff7rt::gi {
 namespace {
@@ -55,7 +56,7 @@ std::vector<ID3D12Resource*> g_retired_samples;
 constexpr D3D12_DESCRIPTOR_RANGE_FLAGS kVolatile =
     D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE;
 constexpr uint32_t kCalibrationStep = 16;  // sky_level.hlsli's
-constexpr uint32_t kLevelConstants = 17;   // gi.hlsl's LevelConstants
+constexpr uint32_t kLevelConstants = 18;   // gi.hlsl's LevelConstants
 
 uint32_t Bits(float f) {
   uint32_t u;
@@ -117,11 +118,12 @@ bool Initialize(ID3D12Device* device, std::string* error) {
   if (g_level == nullptr) return false;
   // Our buffers (zeroed: no sky until Level's first run gives it).
   const D3D12_RESOURCE_FLAGS uav = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-  g_histogram = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{kHistogramWords} * 4, uav,
-                                    D3D12_RESOURCE_STATE_COMMON);
+  g_histogram = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT,
+                                    uint64_t{kHistogramWords} * 4 + uint64_t{kVotesAcross} * kVotesDown * kVoteBytes,
+                                    uav, D3D12_RESOURCE_STATE_COMMON);
   static_assert(bake_grid::kGridHeaderAt >= kLevelBytes, "the bake's grid lies behind the sky level's words");
   g_level_buffer =
-      compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, bake_grid::kGridEnd, uav, D3D12_RESOURCE_STATE_COMMON);
+      compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, sun_map::kSunMapEnd, uav, D3D12_RESOURCE_STATE_COMMON);
   g_sky_readback = compute::MakeBuffer(device, D3D12_HEAP_TYPE_READBACK, kReadBytes * kReadbackSlots,
                                        D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
   g_seed = compute::MakeBuffer(device, D3D12_HEAP_TYPE_UPLOAD, kLevelBytes, D3D12_RESOURCE_FLAG_NONE,
@@ -255,14 +257,25 @@ void BindLight(ID3D12GraphicsCommandList* list, const LightInputs& in) {
   if (in.fit != 0) list->SetComputeRootUnorderedAccessView(kParamFit, in.fit);
 }
 
+namespace {
+// The surfaces that the calibration looks at in a frame: every kCalibrationStep-th pixel each way, and of those rows
+// every kCalibrateEvery-th.
+struct Looked {
+  uint32_t across, down;
+  bool HasRecords() const { return across <= kVotesAcross && down <= kVotesDown; }
+};
+Looked LookedAt(uint32_t width, uint32_t height) {
+  const uint32_t rows = (height + kCalibrationStep - 1) / kCalibrationStep;
+  return {(width + kCalibrationStep - 1) / kCalibrationStep, (rows + kCalibrateEvery - 1) / kCalibrateEvery};
+}
+}  // namespace
+
 void RecordCalibrate(ID3D12GraphicsCommandList* list, const LightInputs& in) {
   if (g_calibrate == nullptr || in.width == 0 || in.height == 0 || in.histogram == 0 || in.fit == 0) return;
   BindLight(list, in);
   list->SetPipelineState(g_calibrate);
-  // A thread group a grid pixel (its 64 rays), every kCalibrateEvery-th row of the grid.
-  const uint32_t grid_x = (in.width + kCalibrationStep - 1) / kCalibrationStep;
-  const uint32_t grid_y = (in.height + kCalibrationStep - 1) / kCalibrationStep;
-  list->Dispatch(grid_x, (grid_y + kCalibrateEvery - 1) / kCalibrateEvery, 1);
+  const Looked at = LookedAt(in.width, in.height);
+  list->Dispatch(at.across, at.down, 1);  // a thread group each (its 64 rays)
 }
 
 void RecordLevel(ID3D12GraphicsCommandList* list, D3D12_GPU_VIRTUAL_ADDRESS histogram, D3D12_GPU_VIRTUAL_ADDRESS level,
@@ -287,7 +300,8 @@ void RecordLevel(ID3D12GraphicsCommandList* list, D3D12_GPU_VIRTUAL_ADDRESS hist
                                                Bits(settings.sun_taken),
                                                Bits(settings.sun_region),
                                                Bits(settings.fill),
-                                               Bits(settings.fill_dim)};
+                                               Bits(settings.fill_dim),
+                                               settings.arriving ? 1u : 0u};
   list->SetComputeRoot32BitConstants(2, kLevelConstants, constants, 0);
   list->SetPipelineState(g_level);
   list->Dispatch(1, 1, 1);
@@ -339,10 +353,11 @@ void RecordSky(ID3D12GraphicsCommandList* list, LightInputs& in, const LevelSett
   } else {
     compute::Transition(list, g_level_buffer, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
   }
-  // Calibrate uses only the high half for its frame index. Signal the room histogram in its otherwise unused ray
-  // count, without changing the subsequent passes.
+  // Calibrate uses only the high half for its frame index. Signal the room histogram and the votes that wait in its
+  // otherwise unused ray count, without changing the subsequent passes.
   auto calibration = in;
-  calibration.rays = settings.room_bake ? 0x8000u : 0u;
+  const bool wait = settings.votes_at_composite && LookedAt(in.width, in.height).HasRecords();
+  calibration.rays = (settings.room_bake ? 0x8000u : 0u) | (wait ? 0x4000u : 0u);
   RecordCalibrate(list, calibration);
   compute::UavBarrier(list);
   const float lux = in.sun_color[0] * 0.2126f + in.sun_color[1] * 0.7152f + in.sun_color[2] * 0.0722f;
@@ -355,6 +370,17 @@ void RecordSky(ID3D12GraphicsCommandList* list, LightInputs& in, const LevelSett
   }
   compute::Transition(list, g_level_buffer, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
                       D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+}
+
+void RecordVotes(ID3D12GraphicsCommandList* list, bake_grid::VoteInputs in, uint32_t width, uint32_t height) {
+  const Looked at = LookedAt(width, height);
+  if (g_histogram == nullptr || !at.HasRecords()) return;
+  in.across = at.across;
+  in.down = at.down;
+  in.bakes.grid = g_histogram->GetGPUVirtualAddress();
+  compute::Transition(list, g_histogram, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+  bake_grid::RecordVotes(list, in);
+  compute::Transition(list, g_histogram, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
 }
 
 bool RecordRays(ID3D12GraphicsCommandList* list, LightInputs& in, bool reuse) {

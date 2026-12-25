@@ -98,14 +98,15 @@ uint32_t HairNeighbours(const ff7rt::capture::CheckResult& result, const char* f
   const auto raw = ff7rt::test::ReadFile(ff7rt::test::SceneDepthStem(folder).string() + ".bin");
   const auto models = ff7rt::test::ReadFile(buffer_b);
   const size_t pixels = size_t{width} * height;
+  constexpr size_t kValues = ff7rt::capture::kCheckImageBytes / 4;  // ours, the game's, ...
   if (raw.size() != pixels * 8 || models.size() != pixels * 4 || result.samples_x * 4 != width ||
-      result.samples_y * 4 != height || result.image.size() != 3ull * result.samples) {
+      result.samples_y * 4 != height || result.image.size() != kValues * result.samples) {
     check(false, "need full-frame D32S8, GBufferB and depth-check distances at stride 4");
     return 0;
   }
   uint32_t matched = 0, nearer = 0;
   for (size_t i = 0; i < result.samples; ++i) {
-    const float ours = result.image[3 * i], game = result.image[3 * i + 1];
+    const float ours = result.image[kValues * i], game = result.image[kValues * i + 1];
     if (!(ours > 0 && ours < 0.99f * game)) continue;
     ++nearer;
     const size_t pixel = (4 * (i / result.samples_x) + 2) * width + 4 * (i % result.samples_x) + 2;
@@ -146,6 +147,7 @@ int main(int argc, char** argv) {
   bool gbv = false, timing = false, verbose = false;  // --timing: no debug layer; --verbose: print per-frame Report()
   bool lists_bench = false;                           // --lists-bench (with --draws): build 3's (5a), then exit
   std::string image_path, draws_path, hair_path;
+  uint32_t break_soup = 0;
   for (int i = 6; i < argc; ++i) {
     if (std::string(argv[i]) == "--gbv") gbv = true;
     if (std::string(argv[i]) == "--timing") timing = true;
@@ -154,6 +156,7 @@ int main(int argc, char** argv) {
     if (std::string(argv[i]) == "--hair" && i + 1 < argc) hair_path = argv[++i];
     if (std::string(argv[i]) == "--image" && i + 1 < argc) image_path = argv[++i];
     if (std::string(argv[i]) == "--draws" && i + 1 < argc) draws_path = argv[++i];
+    if (std::string(argv[i]) == "--break-soup" && i + 1 < argc) break_soup = std::strtoul(argv[++i], nullptr, 10);
   }
   // Exercise the three-step geometry read on the same tables as the ordinary path.
   ff7rt::gpu_crash::g_markers_on.store(gbv);
@@ -182,6 +185,7 @@ int main(int argc, char** argv) {
   }
 
   ff7rt::capture::Settings settings = ff7rt::test::FakeSettings();
+  settings.break_soup = break_soup;
   settings.check_image = !image_path.empty() || !hair_path.empty();
   settings.rebuild_frames = 30;
   settings.stuck_frames = 40;
@@ -338,9 +342,11 @@ int main(int argc, char** argv) {
     if (reached) check(gaps == 0, what + ": a group was not ready in " + std::to_string(gaps) + " frames");
     return reached;
   };
-  // 40 frames (every quarantine over), then on until no capture round is in flight and no status word is in use or in
-  // its quarantine (at most 400 more).
+  // Every BLAS in the room it takes, then 40 frames (every quarantine over), then on until no capture round is in
+  // flight and no status word is in use or in its quarantine (at most 400 more).
   const auto settle = [&]() {
+    for (int i = 0; i < 400 && manager.compactions_left() != 0; ++i) frames.Run();
+    check(manager.compactions_left() == 0, "BLASes not compacted after 400 frames");
     for (int i = 0; i < 40; ++i) frames.Run();
     for (int i = 0; i < 400 && (manager.capture_rounds_in_flight() != 0 || manager.status_words_in_use() != 0); ++i)
       frames.Run();
@@ -711,6 +717,7 @@ int main(int argc, char** argv) {
   }
   verify(g12, cut_a, &stored_a[g12.element], "A");
   verify(g13, cut_a13, &stored_a[g13.element], "A");
+  settle();  // (the BLASes' addresses are compared from here on, and what they take)
   const std::vector<uint64_t> blas_a = blas_of(g12), blas_a13 = blas_of(g13);
   const uint32_t serial_a13 = serial(g13);
   std::printf("A: ready after %d frames, %llu BLAS builds\n", first_build_frames,
@@ -903,7 +910,8 @@ int main(int argc, char** argv) {
             std::to_string(end.stale));
   print_cpu("D");
 
-  // E. Both groups' mips change while the base pass is not drawn.
+  // E. Both groups' mips change while the base pass is not drawn: the first rebuild waits for it, and does not hold
+  // up the second.
   const std::vector<uint32_t> original_mips_13 = g13.mips;
   std::vector<uint32_t> mips_e13 = original_mips_13;
   {
@@ -933,16 +941,27 @@ int main(int argc, char** argv) {
       frames.Run();
       wanted += manager.base_surveys_wanted();  // (its close is wanted every frame for the scene)
     }
+    check(second - began < static_cast<int>(settings.stuck_frames),
+          "E: the second rebuild waited " + std::to_string(second - began) + " frames for the first, out of view");
     check(serial(g12) == before12 && serial(g13) == before13 && all_ready(),
           "E: a generation changed while the base pass was not drawn");
     check(wanted <= 10, "E: the base pass's surveys wanted in " + std::to_string(wanted) +
                             " of 20 frames with only requests waiting longer than stuck_frames");
+    // Memory runs short: what waits out of view gives its own back, and nothing out of view begins.
+    const auto parted = manager.stats().rebuilds_parted, begun = manager.stats().rebuilds;
+    check(building(g12) != 0 && building(g13) != 0, "E: a rebuild out of view given up with memory to spare");
+    manager.SetKeep(18000, 100);
+    for (int i = 0; i < 40; ++i) frames.Run();
+    check(manager.stats().rebuilds_parted == parted + 2 && manager.stats().rebuilds == begun && building(g12) == 0 &&
+              building(g13) == 0,
+          "E: with memory short a rebuild out of view was kept or begun");
+    manager.SetKeep(18000, 12);
     frames.base = true;
     const int back = frames.frame;
     run_until([&]() { return serial(g12) != before12 && serial(g13) != before13; }, 200, true,
               "E: both rebuilds finishing once the base pass is drawn again");
     std::printf(
-        "E: the second rebuild began %d frames after the first, while it waited (stuck after %u frames); "
+        "E: the second rebuild began %d frames after the first, which waited out of view (stuck after %u frames); "
         "the base pass's surveys then wanted in %d of 20 frames; both done %d frames after it was drawn "
         "again\n",
         second - began, settings.stuck_frames, wanted, frames.frame - back);
@@ -1221,6 +1240,7 @@ int main(int argc, char** argv) {
   const bool movable = vertex_7c != ~0u && size_t{vertex_7c} * 12 + 12 <= g12.positions.size();
   check(movable, "(7c): no vertex of B's cut to move");
   const auto stale_rebuild = [&](const std::string& label) {
+    settle();
     const int wrong_before = check.wrong;
     const ff7rt::capture::Manager::Stats start = manager.stats();
     std::vector<uint32_t> words(g12.positions.size() / 4), moved;
@@ -1329,7 +1349,8 @@ int main(int argc, char** argv) {
         same ? "as before" : "CHANGED", moving.within, moving.samples, moving.draw_instances);
   }
 
-  // Chapter 12: the base pass disappears while the game replaces the mips of a pending cut. On its return
+  // Chapter 12: the base pass disappears while the game replaces the mips of a pending cut, those of a third of the
+  // meshes by coarser ones. On its return
   // A must remain in use until D is ready. Check the long wait and a shorter delay after Size.
   frames.draws = false;
   // The last animated batch has finished. Its build scratch must be available to the very next view, even
@@ -1368,8 +1389,10 @@ int main(int argc, char** argv) {
     verify(g12, cut_d, &stored, "return: straight to D");
     settle();
     check(manager.stats().decodes_done == start.decodes_done + 1, "return: decoded the obsolete cut");
-    check(manager.stats().residency_rejections == start.residency_rejections + (wait == 0),
-          "return: expected exactly one GPU rejection on immediate return only");
+    check(manager.stats().generations_lost == start.generations_lost + 1 &&
+              manager.stats().tables_moved == start.tables_moved,
+          "return: " + std::to_string(manager.stats().generations_lost - start.generations_lost) +
+              " cuts given up for lost mips, not the obsolete one alone");
     rebuild_to(original_mips_first, "return: A");
     settle();
     manager.InUse(final);
@@ -1377,6 +1400,42 @@ int main(int argc, char** argv) {
       check(initial[i] == final[i], std::string("return: ") + buffers[i] + " from " + std::to_string(initial[i]) +
                                         " to " + std::to_string(final[i]));
     check(manager.status_words_in_use() == 0, "return: status words held");
+  }
+
+  // Mips that only become finer between a cut's Size and its Decode: the cut takes nothing that is gone, so it is
+  // decoded and used, and the finer one follows. (Until 2026-12-24 each such change threw the rebuild away, and in a
+  // town the mips of a group in view change several times a second.)
+  {
+    settle();
+    rebuild_to(mips_b, "finer: B");
+    settle();
+    const auto start = manager.stats();
+    const uint32_t prior = serial(g12);
+    std::vector<uint32_t> half = original_mips_first;  // every other mesh that B has coarser, still so
+    bool coarser = false;
+    for (size_t m = 0; m < half.size(); ++m)
+      if (half[m] != mips_b[m] && (coarser = !coarser)) half[m] = mips_b[m];
+    set_mips(g12, half);
+    const auto cut_half = CpuCut(g12);
+    run_until([&]() { return manager.stats().sizes_done > start.sizes_done; }, 200, true, "finer: a cut sized");
+    frames.base = false;  // its decode kept waiting
+    set_mips(g12, original_mips_first);
+    for (int i = 0; i < 8; ++i) frames.Run();
+    check(serial(g12) == prior && manager.stats().tables_moved == start.tables_moved + 1,
+          "finer: the change was not noticed");
+    frames.base = true;
+    run_until([&]() { return serial(g12) != prior; }, 200, true, "finer: the cut in use");
+    const uint32_t half_way = serial(g12);
+    check(manager.stats().generations_lost == start.generations_lost &&
+              manager.stats().decodes_done == start.decodes_done + 1,
+          "finer: the cut was given up though none of its mips were lost");
+    ff7rt::test::VerifyGroup(gpu, manager, game, check, g12, cut_half, &stored, "finer: half way", &half);
+    run_until([&]() { return serial(g12) != half_way; }, 200, true, "finer: the finest cut in use");
+    verify(g12, cut_a, &stored, "finer: A");
+    settle();
+    check(manager.stats().decodes_done == start.decodes_done + 2 &&
+              manager.stats().generations_lost == start.generations_lost,
+          "finer: more than the two cuts decoded, or one given up");
   }
 
   // A second list records B's Size but waits while the first finishes it and two more cuts take its place.

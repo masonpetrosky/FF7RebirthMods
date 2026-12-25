@@ -89,6 +89,8 @@ const char* const kViewVariables[5] = {"View_TemporalAAJitter", "View_TemporalAA
 const char* const kViewMatrices[3] = {"View_TranslatedWorldToView", "View_ViewToClipNoAA", "View_PreViewTranslation"};
 // The world's clock, looked up apart too: whether the world stood still while the camera was elsewhere.
 const char* const kViewTime[1] = {"View_GameTime"};
+// The frame's number, in every View of a frame the same: whose a draw is.
+const char* const kViewFrame[1] = {"View_FrameNumber"};
 constexpr char kPreviousBones[] = "PreviousBoneMatrices";
 
 std::atomic<bool> g_enabled{true};
@@ -103,6 +105,11 @@ int g_jitter_phases = 0;
 int g_jitter_key = 0;
 int32_t* g_taa_samples = nullptr;  // r.TemporalAASamples: [0] game thread, [1] render thread
 int32_t* g_taa_method = nullptr;   // r.TemporalAA.Method (logged by the DLSS probe)
+// The graphics options' two resolution limits in % (r.DynamicRes.MinScreenPercentage and MaxScreenPercentage), for
+// HoldRenderSize.
+float* g_least_size = nullptr;
+float* g_most_size = nullptr;
+std::atomic<bool> g_size_held{false};
 int32_t g_game_samples = 8;
 std::atomic<bool> g_jitter_on{false};
 // Texture mip bias added to the game's own (ExtraMipBias; NaN or 0 = none, and the game's code is left alone). The
@@ -170,12 +177,17 @@ struct SkinRegisters {
   bool has_matrices = false;
   uint32_t time_offset = 0;
   bool has_time = false;
+  uint32_t frame_offset = 0;
+  bool has_frame = false;
 };
 std::shared_mutex g_pipelines_mutex;
 std::unordered_map<uint64_t, SkinRegisters> g_skin_pipelines;
 // Vertex shaders seen so far, by a hash of their bytecode (many pipelines share one): registers, or none.
 std::mutex g_shaders_mutex;
 std::unordered_map<uint64_t, std::optional<SkinRegisters>> g_shaders;
+// Where the View keeps its values, from the first shader that told all of it: the buffer is the engine's, the same for
+// every shader. Null until then.
+std::atomic<const SkinRegisters*> g_view_places{nullptr};
 std::atomic<size_t> g_reflection_failures{0};
 
 // A bone buffer as the draws see it: the buffer resource and the byte offset its view starts at.
@@ -190,11 +202,7 @@ struct BoneBufferHash {
   }
 };
 
-// BoneMatrices buffers used in this frame and in the previous one (swapped at present).
-std::mutex g_frame_mutex;
-std::unordered_set<BoneBuffer, BoneBufferHash> g_this_frame, g_last_frame;
-
-// Statistics: counters for the frame being recorded and the last complete frame.
+// Statistics of a frame's draws.
 struct Stats {
   uint32_t draws = 0;       // draws whose vertex shader reads PreviousBoneMatrices
   uint32_t fixed = 0;       // animation not updated this frame: previous bones replaced by the current ones
@@ -202,9 +210,63 @@ struct Stats {
   uint32_t same = 0;        // the game already bound the same buffer twice
   uint32_t unresolved = 0;  // a bone buffer descriptor could not be looked up
 };
-std::atomic<uint32_t> g_draws{0}, g_fixed{0}, g_updated{0}, g_same{0}, g_unresolved{0};
-Stats g_last_stats;  // written at present, read by the overlay
-std::atomic<uint64_t> g_frame{0};
+
+// The BoneMatrices buffers that the draws of one of the game's frames used, by the frame's number in the View buffer
+// bound to them. Until 2026-12-25 one set was swapped for the next at each present. With frame generation a present
+// comes in the middle of a frame's draws, and some come with no frame of the game's behind them.
+struct BoneFrame {
+  uint32_t number = 0;
+  uint64_t order = 0;    // the how-manieth frame with skinned draws (from 1); 0: not used
+  uint64_t present = 0;  // the presents before its latest draw
+  std::unordered_set<BoneBuffer, BoneBufferHash> buffers;
+  Stats stats;
+};
+constexpr uint32_t kFramesBack = 8;     // a frame's draws are compared with those of the latest of so many before it,
+constexpr uint64_t kPresentsBack = 48;  // drawn at most so many presents ago: older buffers' memory may be another's
+std::mutex g_bones_mutex;
+BoneFrame g_bone_frames[8];
+uint64_t g_frames = 0;  // the frames with skinned draws so far
+
+// The frame's set, a new one at its first draw (in place of the oldest). Under g_bones_mutex.
+BoneFrame& BonesOf(uint32_t number, uint64_t present) {
+  BoneFrame* oldest = &g_bone_frames[0];
+  for (BoneFrame& f : g_bone_frames) {
+    if (f.order != 0 && f.number == number && present - f.present <= kPresentsBack) {
+      f.present = present;
+      return f;
+    }
+    if (f.order < oldest->order) oldest = &f;
+  }
+  oldest->number = number;
+  oldest->order = ++g_frames;
+  oldest->present = present;
+  oldest->buffers.clear();
+  oldest->stats = {};
+  return *oldest;
+}
+
+// Whether the frame with skinned draws before `now` used the buffer as BoneMatrices too: the game has not updated the
+// character's animation since. Under g_bones_mutex.
+bool HeldBefore(const BoneFrame& now, const BoneBuffer& buffer) {
+  const BoneFrame* before = nullptr;
+  uint32_t least = kFramesBack + 1;
+  for (const BoneFrame& f : g_bone_frames) {
+    const uint32_t back = now.number - f.number;
+    if (f.order == 0 || back == 0 || back >= least || now.present - f.present > kPresentsBack) continue;
+    before = &f;
+    least = back;
+  }
+  return before != nullptr && before->buffers.count(buffer) != 0;
+}
+
+// The latest complete frame's statistics (the one before the latest), and how many frames there were.
+Stats LastFrame(uint64_t* frames) {
+  std::lock_guard lock(g_bones_mutex);
+  *frames = g_frames;
+  for (const BoneFrame& f : g_bone_frames)
+    if (f.order != 0 && f.order + 1 == g_frames) return f.stats;
+  return {};
+}
 
 // Per command list: the bound graphics pipeline (if it skins with previous bones), root signature and tables, plus
 // full D3D12 descriptor-heap / root-argument / PSO state so DLSS-FG's 8-bit UIAlpha compute pass can restore Unreal's
@@ -231,6 +293,10 @@ struct __declspec(uuid("9b5d3c21-7e64-4f0a-8c1d-2a6e9f4b7d38")) CommandListData 
   pipeline_layout layout = {0};
   std::vector<descriptor_table> tables;  // index = root parameter of `layout`
   std::vector<buffer_range> root_cbvs;   // root constant buffers, index = root parameter of `layout`
+  buffer_range view = {};                // the View buffer last read in this list, and its frame's number
+  uint32_t view_frame = 0;
+  bool gbuffer = false;     // the G-buffer's targets are bound
+  uint32_t view_seeks = 0;  // how many draws were asked for the View without naming it (SeekView)
   // Full state for RestoreCmdListState:
   ID3D12GraphicsCommandList* native_list = nullptr;
   ID3D12PipelineState* last_pso = nullptr;
@@ -396,8 +462,7 @@ void EndUiAlphaDispatch(void* cmd_buf, void* unwrapped_cmd) {
   t_in_uialpha = false;
 }
 
-// Presents so far (every present, including frames DLSS frame generation adds); a frame's draws carry the count
-// of the presents before them.
+// Presents so far (every one, also those of frames that DLSS frame generation adds: not a count of the game's frames).
 std::atomic<uint64_t> g_presents{0};
 int g_probe_key = 0;
 
@@ -481,16 +546,26 @@ void SetJitterPhases(bool on) {
                                             std::to_string(g_game_samples) + ").");
 }
 
-void ApplyJitter() {
+// The game's console variables that this part reads or changes, and the jitter's length.
+void ApplyVariables() {
   // TAutoConsoleVariables: the pointer to their values at +0x10 of their objects.
-  const wchar_t* const names[2] = {L"r.TemporalAASamples", L"r.TemporalAA.Method"};
-  uint8_t* objects[2];
-  code::FindAutoVariables(code::GameImage(), names, 2, objects);
+  const wchar_t* const names[4] = {L"r.TemporalAASamples", L"r.TemporalAA.Method", L"r.DynamicRes.MinScreenPercentage",
+                                   L"r.DynamicRes.MaxScreenPercentage"};
+  uint8_t* objects[4];
+  code::FindAutoVariables(code::GameImage(), names, 4, objects);
   const auto values = [&](int i) {
     return objects[i] != nullptr ? *reinterpret_cast<int32_t* const*>(objects[i] + code::kAutoVariableData) : nullptr;
   };
   g_taa_samples = values(0);
   g_taa_method = values(1);
+  g_least_size = reinterpret_cast<float*>(values(2));
+  g_most_size = reinterpret_cast<float*>(values(3));
+  if (g_least_size == nullptr || g_most_size == nullptr) {
+    g_least_size = g_most_size = nullptr;
+    g_part.Log(reshade::log::level::warning,
+               "The dynamic resolution limits were not found (another game version?). For Ray Reconstruction set both "
+               "to one value in the graphics options.");
+  }
   npcmotion::dlss_probe::SetConsoleVariables(g_taa_samples, g_taa_method);
   if (g_taa_samples == nullptr || g_taa_samples[1] < 1 || g_taa_samples[1] > 255) {
     if (g_jitter_phases > 0)
@@ -500,6 +575,46 @@ void ApplyJitter() {
   }
   g_game_samples = g_taa_samples[1];
   if (g_jitter_phases > 0) SetJitterPhases(true);
+}
+
+// ---------------------------------------------------------------------------------------------
+// One render size while Ray Reconstruction is on
+
+// Between the graphics options' two limits the game's dynamic resolution moves the render size with the load. Ray
+// Reconstruction takes frames of one size, and each size anew is another feature without a history
+// (ray_reconstruction.cpp, SizeStays). So while it is on the upper limit is held at the lower, in the render
+// thread's copy of the variable, which is the one the resolution is set by. The game thread's copy stays the game's:
+// what the player chooses meanwhile, and what to go back to. (Not where the game draws its characters without DLSS,
+// with another anti-aliasing chosen.) At each present.
+void HoldRenderSize() {
+  if (g_most_size == nullptr) return;
+  static uint64_t evaluations = 0, frames_then = 0;
+  static int lines = 0;
+  uint64_t frames = 0;
+  LastFrame(&frames);
+  if (const uint64_t now = npcmotion::dlss_probe::Evaluations(); now != evaluations) {
+    evaluations = now;
+    frames_then = frames;
+  }
+  const auto read = [](float& value) { return std::atomic_ref<float>(value).load(std::memory_order_relaxed); };
+  const float least = read(g_least_size[1]), most = read(g_most_size[0]);
+  const bool hold =
+      npcmotion::rr::OneSize() && evaluations != 0 && frames - frames_then < 120 && least > 0 && least < most;
+  if (!hold && !g_size_held) return;
+  const float limit = hold ? least : most;
+  if (read(g_most_size[1]) != limit) std::atomic_ref<float>(g_most_size[1]).store(limit, std::memory_order_relaxed);
+  static float held_at = 0;
+  if (hold == g_size_held && (!hold || held_at == least)) return;
+  g_size_held = hold;
+  held_at = hold ? least : 0;
+  char line[200];
+  if (hold)
+    snprintf(line, sizeof(line),
+             "Render size: %g%%, the lower of the dynamic resolution's limits (the upper: %g%%), while Ray "
+             "Reconstruction is on: it takes frames of one size.",
+             least, most);
+  else snprintf(line, sizeof(line), "Render size: between the dynamic resolution's limits again (up to %g%%).", most);
+  if (lines++ < 20) g_part.Log(reshade::log::level::info, line);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -672,7 +787,7 @@ void OnInitDevice(device*) {
   static std::once_flag once;
   std::call_once(once, [] {
     ApplyAnimationBudget();
-    ApplyJitter();
+    ApplyVariables();
     ApplyMipBias();
     ApplyBalancedStep();
   });
@@ -705,7 +820,7 @@ std::optional<SkinRegisters> InspectVertexShader(const shader_desc& vs) {
   std::optional<SkinRegisters> result;
   // The resource names are in the DXIL metadata, so most shaders are ruled out without reflection.
   if (Contains(vs.code, vs.code_size, kPreviousBones)) {
-    const ff7r::Dxc::Scope shared_parse;  // the three questions below: one parse of the shader by dxcompiler
+    const ff7r::Dxc::Scope shared_parse;  // the questions below: one parse of the shader by dxcompiler
     SkinRegisters regs;
     if (g_reflection.FindPair(vs.code, vs.code_size, kCurrentBones, kPreviousBones, &regs.current, &regs.previous)) {
       regs.has_view = g_reflection.FindConstants(vs.code, vs.code_size, "View", kViewVariables,
@@ -720,7 +835,20 @@ std::optional<SkinRegisters> InspectVertexShader(const shader_desc& vs) {
           regs.has_view &&
           g_reflection.FindConstants(vs.code, vs.code_size, "View", kViewTime, 1, &time, &regs.time_offset) &&
           time.reg == regs.view.reg && time.space == regs.view.space;
+      ff7r::Binding frame;
+      regs.has_frame =
+          regs.has_view &&
+          g_reflection.FindConstants(vs.code, vs.code_size, "View", kViewFrame, 1, &frame, &regs.frame_offset) &&
+          frame.reg == regs.view.reg && frame.space == regs.view.space;
       result = regs;
+      if (regs.has_matrices && regs.has_frame) {
+        static SkinRegisters places;
+        static std::once_flag once;
+        std::call_once(once, [&] {
+          places = regs;
+          g_view_places.store(&places, std::memory_order_release);
+        });
+      }
     } else ++g_reflection_failures;
   }
   std::lock_guard lock(g_shaders_mutex);
@@ -776,6 +904,9 @@ void OnResetCommandList(command_list* cmd_list) {
   data->layout = {0};
   data->tables.clear();
   data->root_cbvs.clear();
+  data->view = {};
+  data->gbuffer = false;
+  data->view_seeks = 0;
   data->last_pso = nullptr;
   data->srv_heap = nullptr;
   data->srv_start = data->srv_end = 0;
@@ -861,9 +992,7 @@ void OnPushDescriptors(command_list* cmd_list, shader_stage stages, pipeline_lay
       data->cmp.buffers[param] = {update.type, range};
     }
   }
-  if ((stages & shader_stage::vertex) == 0 || update.type != descriptor_type::constant_buffer ||
-      !npcmotion::dlss_probe::enabled())
-    return;
+  if ((stages & shader_stage::vertex) == 0 || update.type != descriptor_type::constant_buffer) return;
   if (data->layout != layout) {
     data->layout = layout;
     data->tables.clear();
@@ -892,13 +1021,157 @@ void OnPushConstants(command_list* cmd_list, shader_stage stages, pipeline_layou
   if ((stages & shader_stage::compute) != 0) store(data->cmp);
 }
 
-// DLSS hooks: reads the frame's View values (jitter, TAA parameters, mip biases, pre-exposure) from the View buffer
-// bound to its first skinned draw.
-void CaptureViewValues(device* dev, const ff7r::Layouts& layouts, const CommandListData& data) {
+// The number of the frame whose View was read last, on any list; with none read ever, the presents'.
+std::atomic<uint32_t> g_view_frame{0};
+std::atomic<bool> g_view_read{false};
+uint32_t LatestFrame() {
+  return g_view_read.load() ? g_view_frame.load() : static_cast<uint32_t>(g_presents.load());
+}
+
+// Whether two matrices are those of a camera's View (translated world to view, view to clip without jitter): axes of
+// length 1 at right angles, and a projection that gives the depth as w.
+bool IsCamera(const float (&view)[16], const float (&clip)[16]) {
+  for (int a = 0; a < 3; ++a) {
+    for (int b = a; b < 3; ++b) {
+      const float dot =
+          view[a * 4] * view[b * 4] + view[a * 4 + 1] * view[b * 4 + 1] + view[a * 4 + 2] * view[b * 4 + 2];
+      if (!(std::abs(dot - (a == b ? 1.0f : 0.0f)) < 1e-3f)) return false;
+    }
+  }
+  return view[3] == 0 && view[7] == 0 && view[11] == 0 && view[15] == 1 && clip[0] > 0 && clip[5] > 0 && clip[3] == 0 &&
+         clip[7] == 0 && clip[11] == 1 && clip[15] == 0;
+}
+
+// Reads the frame's number from the View buffer at root parameter `param` and keeps a camera's values (jitter, TAA
+// parameters, mip biases, pre-exposure, matrices) for the DLSS hooks, once a View. `known`: the draw's shader names the
+// buffer as its View; if not, it is one by its matrices. False: it cannot be read, or is none.
+bool TakeView(device* dev, const SkinRegisters& at, const buffer_range& range, uint32_t param, bool known,
+              uint32_t* frame) {
+  const uint32_t* offsets = at.view_offsets;
+  const uint32_t* const end = offsets + std::size(kViewVariables);
+  uint32_t first = *std::min_element(offsets, end), last = *std::max_element(offsets, end) + 16;
+  const uint32_t* const matrices = at.matrix_offsets;
+  if (at.has_matrices) {
+    first = std::min({first, matrices[0], matrices[1], matrices[2]});
+    last = std::max({last, matrices[0] + 64, matrices[1] + 64, matrices[2] + 16});
+  }
+  if (at.has_time) {
+    first = std::min(first, at.time_offset);
+    last = std::max(last, at.time_offset + 4);
+  }
+  if (at.has_frame) {
+    first = std::min(first, at.frame_offset);
+    last = std::max(last, at.frame_offset + 4);
+  }
+  if (!known) {
+    const resource_desc desc = dev->get_resource_desc(range.buffer);
+    if (desc.type != resource_type::buffer || desc.heap == memory_heap::default_ ||
+        range.offset + last > desc.buffer.size)
+      return false;
+  }
+  void* mapped = nullptr;
+  if (!dev->map_buffer_region(range.buffer, range.offset + first, last - first, map_access::read_only, &mapped) ||
+      mapped == nullptr)
+    return false;
+  const auto read = [&](void* to, uint32_t offset, size_t size) {
+    memcpy(to, static_cast<const uint8_t*>(mapped) + (offset - first), size);
+  };
+  npcmotion::dlss_probe::ViewValues values;
+  float translated_to_view[16] = {};
+  if (!known) {
+    read(translated_to_view, matrices[0], sizeof(translated_to_view));
+    read(values.view_to_clip, matrices[1], sizeof(values.view_to_clip));
+    if (!IsCamera(translated_to_view, values.view_to_clip)) {
+      dev->unmap_buffer_region(range.buffer);
+      return false;
+    }
+  }
+  if (at.has_frame) {
+    read(&values.frame, at.frame_offset, sizeof(values.frame));
+    g_view_frame = values.frame;
+    g_view_read = true;
+  } else {
+    values.frame = LatestFrame();
+  }
+  *frame = values.frame;
+  read(values.jitter, offsets[0], sizeof(values.jitter));
+  read(values.taa_params, offsets[1], sizeof(values.taa_params));
+  // A View of the frame with no jitter of its own though the frame has one is not its camera's (a shadow's).
+  const bool camera =
+      (values.jitter[0] != 0 || values.jitter[1] != 0) || (values.taa_params[2] == 0 && values.taa_params[3] == 0);
+  if (!npcmotion::dlss_probe::enabled() || !camera ||
+      npcmotion::dlss_probe::HasViewValues(values.frame, values.taa_params)) {
+    dev->unmap_buffer_region(range.buffer);
+    return true;
+  }
+  read(&values.mip_bias, offsets[2], sizeof(float));
+  read(&values.pre_exposure, offsets[3], sizeof(float));
+  read(values.sampler_bias, offsets[4], sizeof(values.sampler_bias));
+  if (at.has_matrices) {
+    float pre[3];
+    read(translated_to_view, matrices[0], sizeof(translated_to_view));
+    read(values.view_to_clip, matrices[1], sizeof(values.view_to_clip));
+    read(pre, matrices[2], sizeof(pre));
+    // Row-major, left-multiplication: [p_world, 1] * WorldToView = [p_world + PreViewTranslation, 1] *
+    // TranslatedWorldToView.
+    const float* const to_view = translated_to_view;
+    memcpy(values.world_to_view, to_view, sizeof(values.world_to_view));
+    for (int c = 0; c < 3; ++c) {
+      values.world_to_view[12 + c] =
+          to_view[12 + c] + pre[0] * to_view[0 + c] + pre[1] * to_view[4 + c] + pre[2] * to_view[8 + c];
+    }
+    values.world_to_view[15] = 1.0f;
+    values.has_matrices = true;
+  }
+  if (at.has_time) read(&values.world_time, at.time_offset, sizeof(values.world_time));
+  dev->unmap_buffer_region(range.buffer);
+  npcmotion::dlss_probe::SetViewValues(values);
+  static std::once_flag once[2];
+  std::call_once(once[known ? 0 : 1], [&] {
+    char line[480];
+    snprintf(line, sizeof(line),
+             "View values read (%s, root parameter %u): frame %u%s, pre-exposure %g, material mip bias %g, texture "
+             "bias (%g, %g, %g, %g), jitter sequence %g; world's clock %g s; view matrices %s (WorldToView row 3 %g %g "
+             "%g %g; ViewToClipNoAA %g %g %g %g / row 3 %g %g %g %g)",
+             known ? "a character's draw" : "another draw into the G-buffer", param, values.frame,
+             at.has_frame ? "" : " (by the presents: no View_FrameNumber)", values.pre_exposure, values.mip_bias,
+             values.sampler_bias[0], values.sampler_bias[1], values.sampler_bias[2], values.sampler_bias[3],
+             values.taa_params[1], values.world_time, values.has_matrices ? "read" : "not in the shader's reflection",
+             values.world_to_view[12], values.world_to_view[13], values.world_to_view[14], values.world_to_view[15],
+             values.view_to_clip[0], values.view_to_clip[5], values.view_to_clip[10], values.view_to_clip[11],
+             values.view_to_clip[12], values.view_to_clip[13], values.view_to_clip[14], values.view_to_clip[15]);
+    g_part.Log(reshade::log::level::info, line);
+  });
+  return true;
+}
+
+// A frame with no character in it has a camera too. (Until 2026-12-25 Views were read at skinned draws alone: a shot of
+// a beach was reconstructed with the camera and the pre-exposure of the shot before.) What fills the G-buffer has the
+// View among its root constant buffers, whatever it draws: a list's first such draws are asked, until one has it.
+void SeekView(command_list* cmd_list, CommandListData& data) {
+  constexpr uint32_t kSeeks = 8;
+  if (!data.gbuffer || data.view.buffer != 0 || data.view_seeks == kSeeks || !npcmotion::dlss_probe::enabled()) return;
+  const SkinRegisters* const at = g_view_places.load(std::memory_order_acquire);
+  if (at == nullptr) return;
+  ++data.view_seeks;
+  for (size_t i = 0; i < data.gfx.buffers.size(); ++i) {
+    const RootBuffer& b = data.gfx.buffers[i];
+    if (b.type != descriptor_type::constant_buffer || b.range.buffer == 0) continue;
+    if (!TakeView(cmd_list->get_device(), *at, b.range, static_cast<uint32_t>(i), false, &data.view_frame)) continue;
+    data.view = b.range;
+    return;
+  }
+}
+
+// The number of the frame a skinned draw belongs to, from the View buffer bound to it (TakeView). Where that cannot be
+// read: the number read last, on any list.
+uint32_t FrameOf(device* dev, const ff7r::Layouts& layouts, CommandListData& data) {
   using npcmotion::dlss_probe::ViewFailure;
-  const uint64_t frame = g_presents.load();
-  if (npcmotion::dlss_probe::HasViewValues(frame)) return;
-  if (!data.registers.has_view) return npcmotion::dlss_probe::CountViewFailure(ViewFailure::kNoReflection);
+  const auto unread = [&](ViewFailure why) {
+    npcmotion::dlss_probe::CountViewFailure(why);
+    return LatestFrame();
+  };
+  if (!data.registers.has_view) return unread(ViewFailure::kNoReflection);
   uint32_t param = 0;
   if (!layouts.LocateRootConstantBuffer(data.layout, shader_stage::vertex, data.registers.view.reg,
                                         data.registers.view.space, &param)) {
@@ -909,67 +1182,14 @@ void CaptureViewValues(device* dev, const ff7r::Layouts& layouts, const CommandL
                                                    " is no root descriptor of the draw's root signature, " +
                                                    layouts.Describe(data.layout));
     });
-    return npcmotion::dlss_probe::CountViewFailure(ViewFailure::kNoRootParameter);
+    return unread(ViewFailure::kNoRootParameter);
   }
-  if (param >= data.root_cbvs.size() || data.root_cbvs[param].buffer == 0)
-    return npcmotion::dlss_probe::CountViewFailure(ViewFailure::kNotBound);
-  const uint32_t* offsets = data.registers.view_offsets;
-  const uint32_t* const end = offsets + std::size(kViewVariables);
-  uint32_t first = *std::min_element(offsets, end), last = *std::max_element(offsets, end) + 16;
-  const uint32_t* const matrices = data.registers.matrix_offsets;
-  if (data.registers.has_matrices) {
-    first = std::min({first, matrices[0], matrices[1], matrices[2]});
-    last = std::max({last, matrices[0] + 64, matrices[1] + 64, matrices[2] + 16});
-  }
-  if (data.registers.has_time) {
-    first = std::min(first, data.registers.time_offset);
-    last = std::max(last, data.registers.time_offset + 4);
-  }
-  const buffer_range& range = data.root_cbvs[param];
-  void* mapped = nullptr;
-  if (!dev->map_buffer_region(range.buffer, range.offset + first, last - first, map_access::read_only, &mapped) ||
-      mapped == nullptr)
-    return npcmotion::dlss_probe::CountViewFailure(ViewFailure::kMapFailed);
-  const auto* bytes = static_cast<const uint8_t*>(mapped);
-  npcmotion::dlss_probe::ViewValues values;
-  memcpy(values.jitter, bytes + offsets[0] - first, sizeof(values.jitter));
-  memcpy(values.taa_params, bytes + offsets[1] - first, sizeof(values.taa_params));
-  memcpy(&values.mip_bias, bytes + offsets[2] - first, sizeof(float));
-  memcpy(&values.pre_exposure, bytes + offsets[3] - first, sizeof(float));
-  memcpy(values.sampler_bias, bytes + offsets[4] - first, sizeof(values.sampler_bias));
-  if (data.registers.has_matrices) {
-    float tw2v[16], pre[3];
-    memcpy(tw2v, bytes + matrices[0] - first, sizeof(tw2v));
-    memcpy(values.view_to_clip, bytes + matrices[1] - first, sizeof(values.view_to_clip));
-    memcpy(pre, bytes + matrices[2] - first, sizeof(pre));
-    // Row-major, left-multiplication: [p_world, 1] * WorldToView = [p_world + PreViewTranslation, 1] *
-    // TranslatedWorldToView.
-    memcpy(values.world_to_view, tw2v, sizeof(tw2v));
-    for (int c = 0; c < 3; ++c) {
-      values.world_to_view[12 + c] = tw2v[12 + c] + pre[0] * tw2v[0 + c] + pre[1] * tw2v[4 + c] + pre[2] * tw2v[8 + c];
-    }
-    values.world_to_view[15] = 1.0f;
-    values.has_matrices = true;
-  }
-  if (data.registers.has_time)
-    memcpy(&values.world_time, bytes + data.registers.time_offset - first, sizeof(values.world_time));
-  dev->unmap_buffer_region(range.buffer);
-  npcmotion::dlss_probe::SetViewValues(frame, values);
-  static std::once_flag once;
-  std::call_once(once, [&] {
-    char line[480];
-    snprintf(line, sizeof(line),
-             "View values read (root parameter %u): pre-exposure %g, material mip bias %g, texture bias (%g, %g, %g, "
-             "%g), jitter sequence %g; world's clock %g s; view matrices %s (WorldToView row 3 %g %g %g %g; "
-             "ViewToClipNoAA %g %g %g %g / row 3 %g %g %g %g)",
-             param, values.pre_exposure, values.mip_bias, values.sampler_bias[0], values.sampler_bias[1],
-             values.sampler_bias[2], values.sampler_bias[3], values.taa_params[1], values.world_time,
-             values.has_matrices ? "read" : "not in the shader's reflection", values.world_to_view[12],
-             values.world_to_view[13], values.world_to_view[14], values.world_to_view[15], values.view_to_clip[0],
-             values.view_to_clip[5], values.view_to_clip[10], values.view_to_clip[11], values.view_to_clip[12],
-             values.view_to_clip[13], values.view_to_clip[14], values.view_to_clip[15]);
-    g_part.Log(reshade::log::level::info, line);
-  });
+  if (param >= data.root_cbvs.size() || data.root_cbvs[param].buffer == 0) return unread(ViewFailure::kNotBound);
+  const buffer_range range = data.root_cbvs[param];
+  if (range.buffer == data.view.buffer && range.offset == data.view.offset) return data.view_frame;
+  if (!TakeView(dev, data.registers, range, param, true, &data.view_frame)) return unread(ViewFailure::kMapFailed);
+  data.view = range;
+  return data.view_frame;
 }
 
 // Looks up the view in a vertex-stage shader register and the bone buffer it shows.
@@ -993,38 +1213,42 @@ bool ResolveBones(device* dev, const ff7r::Layouts& layouts, const npcmotion::De
 
 void FixDraw(command_list* cmd_list) {
   auto* data = cmd_list->get_private_data<CommandListData>();
-  if (data == nullptr || !data->skinned) return;
+  if (data == nullptr) return;
+  if (!data->skinned) {
+    SeekView(cmd_list, *data);
+    return;
+  }
   device* const dev = cmd_list->get_device();
   const ff7r::Layouts* layouts = ff7r::Layouts::Of(dev);
   const auto* mirror = dev->get_private_data<npcmotion::DescriptorMirror>();
   if (layouts == nullptr || mirror == nullptr) return;
-  ++g_draws;
-  if (npcmotion::dlss_probe::enabled()) CaptureViewValues(dev, *layouts, *data);
+  const uint32_t frame = FrameOf(dev, *layouts, *data);
 
   ff7r::Layouts::Slot current_slot, previous_slot;
   resource_view current_view = {0}, previous_view = {0};
   BoneBuffer current, previous;
-  if (!ResolveBones(dev, *layouts, *mirror, *data, data->registers.current, &current_slot, &current_view, &current) ||
-      !ResolveBones(dev, *layouts, *mirror, *data, data->registers.previous, &previous_slot, &previous_view,
-                    &previous)) {
-    ++g_unresolved;
-    return;
-  }
-  bool stale;
+  const bool resolved =
+      ResolveBones(dev, *layouts, *mirror, *data, data->registers.current, &current_slot, &current_view, &current) &&
+      ResolveBones(dev, *layouts, *mirror, *data, data->registers.previous, &previous_slot, &previous_view, &previous);
   {
-    std::lock_guard lock(g_frame_mutex);
-    g_this_frame.insert(current);
-    stale = !(current == previous) && g_last_frame.count(current) != 0;
+    std::lock_guard lock(g_bones_mutex);
+    BoneFrame& now = BonesOf(frame, g_presents.load());
+    ++now.stats.draws;
+    if (!resolved) {
+      ++now.stats.unresolved;
+      return;
+    }
+    now.buffers.insert(current);
+    if (current == previous) {
+      ++now.stats.same;
+      return;
+    }
+    if (!HeldBefore(now, current)) {
+      ++now.stats.updated;
+      return;
+    }
+    ++now.stats.fixed;
   }
-  if (current == previous) {
-    ++g_same;
-    return;
-  }
-  if (!stale) {
-    ++g_updated;
-    return;
-  }
-  ++g_fixed;
   if (!g_enabled) return;
   const descriptor_table_update update = {data->tables[previous_slot.param],     previous_slot.binding, 0, 1,
                                           descriptor_type::shader_resource_view, &current_view};
@@ -1038,6 +1262,21 @@ bool OnDraw(command_list* cmd_list, uint32_t, uint32_t, uint32_t, uint32_t) {
 
 bool OnDrawIndexed(command_list* cmd_list, uint32_t, uint32_t, uint32_t, int32_t, uint32_t) {
   FixDraw(cmd_list);
+  return false;
+}
+
+// The environment's draws: mesh shaders, nearly all by ExecuteIndirect. (What skins characters is never among them.)
+void SeekViewAtMeshes(command_list* cmd_list) {
+  if (auto* data = cmd_list->get_private_data<CommandListData>()) SeekView(cmd_list, *data);
+}
+
+bool OnDispatchMesh(command_list* cmd_list, uint32_t, uint32_t, uint32_t) {
+  SeekViewAtMeshes(cmd_list);
+  return false;
+}
+
+bool OnDrawOrDispatchIndirect(command_list* cmd_list, indirect_command, resource, uint64_t, uint32_t, uint32_t) {
+  SeekViewAtMeshes(cmd_list);
   return false;
 }
 
@@ -1058,12 +1297,20 @@ bool IsColor8(format f) {
 // The base pass binds the scene colour and GBufferA to E (and the velocity) together; GBufferA to C are the second to
 // fourth targets in Unreal's order. The first distinct sets of four or more targets are logged, to check that.
 void OnBindRenderTargets(command_list* cmd_list, uint32_t count, const resource_view* rtvs, resource_view) {
-  if (count < 4 || rtvs == nullptr || !npcmotion::rr::wanted()) return;
+  auto* data = cmd_list->get_private_data<CommandListData>();
+  if (data != nullptr) data->gbuffer = false;
+  if (count < 4 || rtvs == nullptr || !npcmotion::dlss_probe::enabled()) return;
   device* const dev = cmd_list->get_device();
   format formats[8] = {};
   const uint32_t n = std::min(count, 8u);
   for (uint32_t i = 0; i < n; ++i)
     formats[i] = rtvs[i] != 0 ? dev->get_resource_view_desc(rtvs[i]).format : format::unknown;
+  const bool gbuffer_a =
+      formats[1] == format::r10g10b10a2_unorm || formats[1] == format::r16g16b16a16_float || IsColor8(formats[1]);
+  const bool gbuffer =
+      gbuffer_a && IsColor8(formats[2]) && IsColor8(formats[3]) && rtvs[1] != 0 && rtvs[2] != 0 && rtvs[3] != 0;
+  if (data != nullptr) data->gbuffer = gbuffer;
+  if (!npcmotion::rr::wanted()) return;
   {
     static std::mutex mutex;
     static std::vector<uint64_t> seen;
@@ -1082,10 +1329,7 @@ void OnBindRenderTargets(command_list* cmd_list, uint32_t count, const resource_
       g_part.Log(reshade::log::level::info, line + ")");
     }
   }
-  const bool gbuffer_a =
-      formats[1] == format::r10g10b10a2_unorm || formats[1] == format::r16g16b16a16_float || IsColor8(formats[1]);
-  if (!gbuffer_a || !IsColor8(formats[2]) || !IsColor8(formats[3]) || rtvs[1] == 0 || rtvs[2] == 0 || rtvs[3] == 0)
-    return;
+  if (!gbuffer) return;
   npcmotion::rr::OnGBuffer(reinterpret_cast<ID3D12Resource*>(dev->get_resource_from_view(rtvs[1]).handle),
                            reinterpret_cast<ID3D12Resource*>(dev->get_resource_from_view(rtvs[2]).handle),
                            reinterpret_cast<ID3D12Resource*>(dev->get_resource_from_view(rtvs[3]).handle),
@@ -1153,36 +1397,25 @@ void OnPresent(command_queue*, swapchain*, const rect*, const rect*, uint32_t, c
     g_rr_auto = false;
     if (RayTracingLoaded()) npcmotion::rr::SetWanted(true);
   }
+  HoldRenderSize();
   if (KeyPressed(g_rr_guide_key, rr_guide_down)) npcmotion::rr::SetGuideView(npcmotion::rr::guide_view() + 1);
   static bool rr_transparency_down = false;
   if (KeyPressed(g_rr_transparency_key, rr_transparency_down))
     npcmotion::rr::SetTransparencyGuide(!npcmotion::rr::transparency_guide());
-  // Presents without skinned draws (frames generated by DLSS frame generation, menus, loading screens) keep the last
-  // rendered frame's buffers; after a longer stretch of them those are forgotten, since their memory may be reused.
-  static uint32_t presents_without_draws = 0;
-  {
-    std::lock_guard lock(g_frame_mutex);
-    if (!g_this_frame.empty()) {
-      std::swap(g_this_frame, g_last_frame);
-      g_this_frame.clear();
-      presents_without_draws = 0;
-    } else if (++presents_without_draws == 8) {
-      g_last_frame.clear();
-    }
-  }
-  if (g_draws.load() == 0 && presents_without_draws != 0 && presents_without_draws < 8) return;
-  g_last_stats = {g_draws.exchange(0), g_fixed.exchange(0), g_updated.exchange(0), g_same.exchange(0),
-                  g_unresolved.exchange(0)};
-  const uint64_t frame = ++g_frame;
-
   static bool toggle_down = false;
   if (KeyPressed(g_toggle_key, toggle_down)) SetEnabled(!g_enabled);
 
-  if (g_log_stats && frame % 600 == 0) {
+  if (!g_log_stats) return;
+  static uint64_t last_frames = 0;
+  uint64_t frames = 0;
+  const Stats stats = LastFrame(&frames);
+  if (frames - last_frames >= 600) {
     static auto last_time = std::chrono::steady_clock::now();
     const auto now = std::chrono::steady_clock::now();
     const double seconds = std::chrono::duration<double>(now - last_time).count();
+    const double fps = seconds > 0.5 ? static_cast<double>(frames - last_frames) / seconds : 0.0;
     last_time = now;
+    last_frames = frames;
     size_t pipelines;
     {
       std::shared_lock lock(g_pipelines_mutex);
@@ -1196,9 +1429,8 @@ void OnPresent(command_queue*, swapchain*, const rect*, const rect*, uint32_t, c
     snprintf(line, sizeof(line),
              "frame %llu (%.1f fps): %u skinned draws, %u not updated (%s), %u updated, %u already still, "
              "%u unresolved; %zu skinned pipelines; animation budget %s; texture bias %s",
-             static_cast<unsigned long long>(frame), seconds > 0.5 ? 600.0 / seconds : 0.0, g_last_stats.draws,
-             g_last_stats.fixed, g_enabled ? "fixed" : "fix off", g_last_stats.updated, g_last_stats.same,
-             g_last_stats.unresolved, pipelines, g_animation_budget != 0 ? "on" : "off", bias_text);
+             static_cast<unsigned long long>(frames), fps, stats.draws, stats.fixed, g_enabled ? "fixed" : "fix off",
+             stats.updated, stats.same, stats.unresolved, pipelines, g_animation_budget != 0 ? "on" : "off", bias_text);
     g_part.Log(reshade::log::level::info, line);
   }
 }
@@ -1212,7 +1444,8 @@ void OnOverlay(effect_runtime*) {
   if (g_toggle_key != 0) ImGui::Text("Toggle key: virtual-key %d", g_toggle_key);
 
   ImGui::Spacing();
-  const Stats s = g_last_stats;
+  uint64_t frames = 0;
+  const Stats s = LastFrame(&frames);
   ImGui::Text("Last frame: %u skinned draws", s.draws);
   ImGui::Text("  %u not updated this frame (%s)", s.fixed, g_enabled ? "fixed" : "left stale, fix off");
   ImGui::Text("  %u updated, %u already without skinning motion", s.updated, s.same);
@@ -1228,6 +1461,8 @@ void OnOverlay(effect_runtime*) {
   ImGui::SetItemTooltip(
       "BalancedStep in the ini adds 58%% at startup. Setting both limits to 58%% gives DLSS Balanced\n"
       "(1/1.7 of the output size per axis).");
+  if (g_size_held)
+    ImGui::Text("Render size: held at the lower limit (%g%%) while Ray Reconstruction is on", g_least_size[1]);
   if (!g_reflection.initialized()) ImGui::Text("Not working: %s", g_reflection_error.c_str());
   if (g_jitter_phases > 0 && g_taa_samples != nullptr) {
     bool on = g_jitter_on;
@@ -1352,6 +1587,7 @@ void Initialize() {
                                  g_part.ReadIniInt(L"DlssFgHdrUiAlpha", 1) != 0,
                                  g_part.ReadIniInt(L"DlssFgLog", 0) != 0);
   const bool probe = g_part.ReadIniInt(L"DlssProbe", 0) != 0;
+  npcmotion::rr::SetTrace(probe);
   const bool pre_exposure = g_part.ReadIniInt(L"DlssPreExposure", 1) != 0;
   // 1 on, 0 off, -1 (the default) on wherever Ray Tracing is loaded: its lighting is noise without it. In the
   // combined add-on the parts' links are filled before any part loads; a separate Ray Tracing add-on may load after
@@ -1407,6 +1643,8 @@ void Load(HMODULE) {
   reshade::register_event<reshade::addon_event::push_constants>(OnPushConstants);
   reshade::register_event<reshade::addon_event::draw>(OnDraw);
   reshade::register_event<reshade::addon_event::draw_indexed>(OnDrawIndexed);
+  reshade::register_event<reshade::addon_event::dispatch_mesh>(OnDispatchMesh);
+  reshade::register_event<reshade::addon_event::draw_or_dispatch_indirect>(OnDrawOrDispatchIndirect);
   reshade::register_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(OnBindRenderTargets);
   reshade::register_event<reshade::addon_event::clear_render_target_view>(OnClearRenderTargetView);
   reshade::register_event<reshade::addon_event::barrier>(OnBarrier);
@@ -1427,6 +1665,7 @@ void Unloaded(bool process_ending) {
   npcmotion::dlss_probe::Shutdown();
   RestoreBiasStores();
   RestoreMenuSteps();
+  if (g_size_held.exchange(false)) g_most_size[1] = g_most_size[0];
   RestoreGameValues();
 }
 

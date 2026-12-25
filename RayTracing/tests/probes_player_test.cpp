@@ -1,8 +1,8 @@
 // Native HDR irradiance from the game's SampleGI through the shipped RT and
 // PT kernels. Exercise the exact UAV layout, G-buffer models and history
 // buffers on real frames: every surface the game lights gets our light with the
-// composite's marker, finite and as bright in a cut's first frames as later on,
-// and what is shown is our light with a share of the bake under it (fill_light.hlsli).
+// composite's mark, finite and as bright in a cut's first frames as later on,
+// and what is shown is our light with a share of the bake by that mark (fill_light.hlsli).
 // SPDX-License-Identifier: MIT
 
 #include <wrl/client.h>
@@ -14,8 +14,13 @@
 #include <vector>
 
 #include "bake_grid.hpp"
+#include "fill_mark.h"
+#include "group_reference.hpp"
+#include "player_measures.hpp"
 #include "probes_test.hpp"
+#include "ray_lift.h"
 #include "reflections.hpp"
+#include "scene_fit.hpp"
 #include "textures.hpp"
 
 namespace ff7rt::probes_test {
@@ -23,6 +28,9 @@ namespace {
 struct Colour {
   float r, g, b, marker;
   double Level() const { return Luminance(r, g, b); }
+  bool Ours() const { return marker >= 2; }  // (fill_mark.h)
+  // What the mark has the composite add of the artists' light, by its luminance in their bake.
+  fill_mark::Mark Theirs() const { return fill_mark::ReadMark(test::FloatToHalf(marker)); }
   bool Valid() const { return r >= 0 && g >= 0 && b >= 0 && std::isfinite(r) && std::isfinite(g) && std::isfinite(b); }
 };
 
@@ -31,6 +39,73 @@ Colour ReadHalf(const void* at) {
   uint16_t h[4];
   memcpy(h, at, sizeof(h));
   return {HalfToFloat(h[0]), HalfToFloat(h[1]), HalfToFloat(h[2]), HalfToFloat(h[3])};
+}
+
+// The view's marks before its light, as the add-on records them (addon_passes_env.cpp, MarkPixels).
+void MarkPixels(const Context& ctx, ID3D12GraphicsCommandList* list, const gi::LightInputs& in, bool lifts) {
+  scene_fit::MarkInputs marks = {in.depth, in.gbuffer_b, in.view,    ctx.width, ctx.height,
+                                 in.tlas,  in.records,   in.uv_soup, in.masks};
+  std::copy_n(in.alpha_limits, 3, marks.alpha_limits);
+  if (lifts) marks.gbuffer_a = in.gbuffer_a;
+  scene_fit::RecordMarks(list, marks);
+}
+
+// The marks of the view the player's lighting is asked for, once for all of it: which pixels are strands, by the
+// game's shading model (with --images a picture of them), and what the pass takes, with the ray lifts and without. What
+// each pixel shows (Kind), empty when they could not be made.
+std::vector<uint8_t> MarkView(Context& ctx, const std::vector<uint8_t>& models, bool profile) {
+  constexpr uint32_t kTimes = 64;
+  D3D12_QUERY_HEAP_DESC desc = {D3D12_QUERY_HEAP_TYPE_TIMESTAMP, 4, 0};
+  Microsoft::WRL::ComPtr<ID3D12QueryHeap> heap;
+  Microsoft::WRL::ComPtr<ID3D12Resource> data;
+  data.Attach(ctx.gpu.Uav(4 * sizeof(uint64_t)));
+  uint64_t ticks = 0;
+  if (!data || FAILED(ctx.gpu.device->CreateQueryHeap(&desc, IID_PPV_ARGS(&heap))) ||
+      FAILED(ctx.gpu.queue()->GetTimestampFrequency(&ticks)) || ticks == 0) {
+    ctx.check(false, "no timestamps for the view's marks");
+    return {};
+  }
+  auto& sample = ctx.scene.sample;
+  if (!sample.Run(sample.shader(), nullptr, &ctx.error, [&](ID3D12GraphicsCommandList* list) {
+        for (UINT lifts = 0; lifts < 2; ++lifts) {
+          MarkPixels(ctx, list, ctx.game_in, lifts != 0);
+          list->EndQuery(heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 2 * lifts);
+          for (uint32_t i = 0; profile && i < kTimes; ++i) MarkPixels(ctx, list, ctx.game_in, lifts != 0);
+          list->EndQuery(heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 2 * lifts + 1);
+        }
+        list->ResolveQueryData(heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0, 4, data.Get(), 0);
+      })) {
+    ctx.check(false, "the view's marks were not recorded: " + ctx.error);
+    return {};
+  }
+  if (profile) {
+    const auto raw = ctx.gpu.ReadArray<uint64_t>(data.Get(), 4);
+    const auto ms = [&](int i) { return double(raw[i + 1] - raw[i]) * 1000.0 / double(ticks) / kTimes; };
+    std::printf("Marks timing: strands %.4f ms, with the ray lifts %.4f ms\n", ms(0), ms(2));
+  }
+  const auto words = ctx.gpu.ReadArray<uint32_t>(scene_fit::Buffer(), scene_fit::MarksBytes(ctx.width, ctx.height) / 4);
+  const uint32_t row = FF7RT_BODY_MARKS_ROW(ctx.width);
+  uint64_t marked[16] = {}, seen[16] = {}, others = 0;
+  std::vector<uint8_t> kinds(ctx.pixels);
+  std::vector<float> image(ctx.images.empty() ? 0 : ctx.pixels * 3, 0.0f);
+  for (uint32_t y = 0; y < ctx.height; ++y)
+    for (uint32_t x = 0; x < ctx.width; ++x) {
+      const size_t p = size_t{y} * ctx.width + x;
+      const uint32_t model = models[p * 4 + 3] & 15;
+      const bool mark = ((words[FF7RT_BODY_MARKS_AT + size_t{y} * row + x / 32] >> (x % 32)) & 1u) != 0;
+      ++seen[model];
+      marked[model] += mark;
+      kinds[p] = model == 3 || model == 5 ? kSkin : model == 9 ? kEyes : model == 7 ? kHair : mark ? kStrands : kRest;
+      others += mark && (model == 0 || model == 3 || model == 5 || model == 7 || model == 9);
+      if (mark && !image.empty()) std::fill_n(image.begin() + static_cast<std::ptrdiff_t>(p * 3), 3, 1.0f);
+    }
+  if (!image.empty()) WritePfm(ctx.images + "_marks.pfm", ctx.width, ctx.height, image);
+  std::printf("Strands marked, by shading model:");
+  for (int m = 0; m < 16; ++m)
+    if (marked[m] != 0) std::printf(" %d %llu of %llu;", m, marked[m], seen[m]);
+  std::printf("\n");
+  ctx.check(others == 0, "marks on skin, eyes, hair or unlit things");
+  return kinds;
 }
 
 struct Coverage {
@@ -45,7 +120,7 @@ void Measure(const Colour& before, const Colour& after, const Colour& reflection
     c->invalid += !reflection.Valid() || !std::isfinite(reflection.marker);
   }
   const bool baked = before.marker > 0 && before.marker < 1.5f;
-  if (after.marker != 2) {
+  if (!after.Ours()) {
     c->skips += baked;
     return;
   }
@@ -58,7 +133,7 @@ void Measure(const Colour& before, const Colour& after, const Colour& reflection
     return;
   }
   ++c->active;
-  const double level = before.Level(), light = after.Level();
+  const double level = before.Level(), light = after.Level() + after.Theirs().light;
   // Half-precision storage gives up to one part in 1024 relative rounding
   // on ordinary values and one step of 2^-24 on the smallest ones.
   c->changed += std::abs(light - level) > 0.002 * level + 6e-8;
@@ -70,49 +145,6 @@ void Measure(const Colour& before, const Colour& after, const Colour& reflection
     c->skin_traced += light;
   }
 }
-
-// --player-profile times the same dispatches on the same loaded materials. A captured
-// SampleGI restores the native input on every frame. Exclude the first 32 frames,
-// read back once after all intervals and report the median of eight 12-frame means.
-// This is for comparing kernels. PresentMon in the running game measures frame times.
-struct Timings {
-  static constexpr uint32_t kWarm = 32, kWindows = 8, kFrames = 12;
-  static constexpr uint32_t kCount = kWindows * kFrames, kMarks = 4, kQueries = kCount * kMarks;
-
-  Microsoft::WRL::ComPtr<ID3D12QueryHeap> heap;
-  Microsoft::WRL::ComPtr<ID3D12Resource> data;
-  uint64_t ticks = 0;
-  ID3D12GraphicsCommandList* list = nullptr;
-  uint32_t at = 0;
-
-  bool Init(Context& ctx) {
-    const D3D12_QUERY_HEAP_DESC desc = {D3D12_QUERY_HEAP_TYPE_TIMESTAMP, kQueries, 0};
-    data.Attach(ctx.gpu.Uav(kQueries * sizeof(uint64_t)));
-    return data && SUCCEEDED(ctx.gpu.device->CreateQueryHeap(&desc, IID_PPV_ARGS(&heap))) &&
-           SUCCEEDED(ctx.gpu.queue()->GetTimestampFrequency(&ticks)) && ticks;
-  }
-
-  void Mark() { list->EndQuery(heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, at++); }
-  static void Extra(void* t) { static_cast<Timings*>(t)->Mark(); }
-
-  bool Report(Context& ctx, bool path, bool high) const {
-    if (at != kQueries) return false;
-    const auto raw = ctx.gpu.ReadArray<uint64_t>(data.Get(), kQueries);
-    if (raw.size() < kQueries || !std::is_sorted(raw.begin(), raw.end())) return false;
-    std::printf("Player timing %s %s", path ? "PT" : "RT", high ? "Quality" : "Performance");
-    const char* names[kMarks] = {"cache", "base", "detail", "total"};
-    for (uint32_t i = 0; i < kMarks; ++i) {
-      const uint32_t begin = i + 1 == kMarks ? 0 : i, end = i + 1 == kMarks ? i : i + 1;
-      double ms[kWindows] = {};
-      for (uint32_t f = 0; f < kCount; ++f)
-        ms[f / kFrames] += double(raw[f * kMarks + end] - raw[f * kMarks + begin]) * 1000.0 / double(ticks) / kFrames;
-      std::sort(ms, ms + kWindows);
-      std::printf(" %s %.4f", names[i], (ms[kWindows / 2 - 1] + ms[kWindows / 2]) * .5);
-    }
-    std::printf(" ms\n");
-    return true;
-  }
-};
 
 // Evaluate noise before reconstruction. Per-pixel variance alone misses
 // coherent grain in neighbouring pixels. For independent samples the variance
@@ -194,7 +226,7 @@ struct Noise {
           for (size_t x = bx; x < std::min(bx + 16, width); ++x) {
             const size_t offset = (pitch * y + x) * 8;
             const auto light = ReadHalf(output.data() + offset);
-            if (light.marker != 2.0f || !light.Valid()) continue;
+            if (!light.Ours() || !light.Valid()) continue;
             const double baked = ReadHalf(game.data() + offset).Level();
             if (!(baked > 1e-6)) continue;
             const double delta = light.Level() / baked - 1.0;
@@ -229,10 +261,11 @@ struct Noise {
   }
 };
 
-// What is shown is our light with a share of the bake under it: one frame with none of it, with nothing else and with
-// the share of play. The rays are the same in all three, so the third is the mean of the first two by that share, and
-// the bake alone is nowhere brighter than the game has it (our rays shade it). A frame before the three claims the
-// bounce cache's cells where its rays meet places first seen: they are lit another way in that frame alone.
+// What is shown is our light with a share of the bake: one frame with none of it, with nothing else and with the share
+// of play. The rays are the same in all three, so our light goes down by the share, and the mark over it asks for that
+// share of what it asks for where the bake is alone: nowhere more than the game has there (our rays shade it). A frame
+// before the three claims the bounce cache's cells where its rays meet places first seen: they are lit another way in
+// that frame alone. (A cell that two rays claim at once waits a frame longer: a pixel or two of two million.)
 void CheckShare(Context& ctx, size_t slot, const std::vector<uint8_t>& game, uint32_t frame,
                 const std::function<void(ID3D12GraphicsCommandList*, const gi::LightInputs&)>& pass) {
   auto& sample = ctx.scene.sample;
@@ -245,6 +278,7 @@ void CheckShare(Context& ctx, size_t slot, const std::vector<uint8_t>& game, uin
           gi::LevelSettings level;
           level.room_bake = true;
           level.fill = shares[i];
+          level.votes_at_composite = true;  // (which none are cast at here: the sky stays)
           gi::RecordSky(list, in, level);
           probes::RecordBegin(list);
           pass(list, in);
@@ -257,7 +291,7 @@ void CheckShare(Context& ctx, size_t slot, const std::vector<uint8_t>& game, uin
     frames[i] = sample.UavTexels(slot);
   }
   const std::vector<uint8_t>* shown = frames + 1;
-  size_t lit = 0, brighter = 0, unlike = 0;
+  size_t lit = 0, brighter = 0, unlike = 0, mistold = 0;
   double open = 0, worst = 0;
   for (uint32_t y = 0; y < ctx.height; ++y)
     for (uint32_t x = 0; x < ctx.width; ++x) {
@@ -267,28 +301,35 @@ void CheckShare(Context& ctx, size_t slot, const std::vector<uint8_t>& game, uin
       const Colour ours = ReadHalf(shown[0].data() + at), fill = ReadHalf(shown[1].data() + at),
                    both = ReadHalf(shown[2].data() + at);
       ++lit;
-      open += fill.Level() / bake.Level();
-      const float b[] = {bake.r, bake.g, bake.b}, o[] = {ours.r, ours.g, ours.b}, f[] = {fill.r, fill.g, fill.b},
-                  s[] = {both.r, both.g, both.b};
-      bool above = false, off = false;
+      // A mark's brightness is one of the two steps it lies between (3% apart: MarkBetween), how large a part it is
+      // the nearer one (a quarter of a stop apart).
+      const fill_mark::Mark whole = fill.Theirs(), third = both.Theirs();
+      open += whole.light / bake.Level();
+      brighter += whole.light > bake.Level() * 1.031 + 7e-5;
+      const float o[] = {ours.r, ours.g, ours.b}, f[] = {fill.r, fill.g, fill.b}, s[] = {both.r, both.g, both.b};
+      bool off = false;
       for (int c = 0; c < 3; ++c) {
-        above = above || f[c] > b[c] * 1.002f + 1e-6f;
-        const double mean = o[c] + (f[c] - o[c]) * double(bake_grid::kFill), by = std::abs(s[c] - mean);
-        off = off || by > 0.004 * std::max(double(s[c]), mean) + 1e-6;
-        if (mean > 1e-4) worst = std::max(worst, by / mean);
+        const double left = o[c] * (1 - double(bake_grid::kFill)), by = std::abs(s[c] - left);
+        off = off || f[c] != 0 || by > 0.004 * std::max(double(s[c]), left) + 1e-6;
+        if (left > 1e-4) worst = std::max(worst, by / left);
       }
-      brighter += above;
       unlike += off;
+      const double part = whole.light * bake_grid::kFill;
+      mistold +=
+          ours.Theirs().light != 0 || !both.Ours() ||
+          (part > 1e-3 && whole.part > 0.03 &&
+           (std::abs(third.light / part - 1) > 0.04 || std::abs(third.light / third.part / bake.Level() - 1) > 0.125));
     }
   std::printf(
-      "  the bake alone: %.3f of the game's (our rays shade it) over %zu pixels, brighter than it on %zu; a "
-      "third of it under ours: unlike their mean on %zu (at most by %.2g of it)\n",
-      open / double(std::max<size_t>(lit, 1)), lit, brighter, unlike, worst);
-  ctx.check(lit > ctx.pixels / 2 && brighter == 0 && unlike == 0,
-            "what is shown is not our light with a share of the bake under it");
+      "  the bake alone: %.3f of the game's (our rays shade it) over %zu pixels, brighter than it on %zu; with a third "
+      "of it ours is not the other two on %zu (at most by %.2g of it), another part of theirs asked for on %zu\n",
+      open / double(std::max<size_t>(lit, 1)), lit, brighter, unlike, worst, mistold);
+  ctx.check(lit > ctx.pixels / 2 && brighter == 0 && unlike <= lit / 500000,
+            "what is shown is not our light less the share of the bake");
+  ctx.check(mistold <= lit / 100000, "the mark does not ask for the artists' share");
 }
 
-bool CheckPlayer(Context& ctx, size_t slot, const std::vector<uint8_t>& game, const std::vector<uint8_t>& models,
+bool CheckPlayer(Context& ctx, size_t slot, const std::vector<uint8_t>& game, const std::vector<uint8_t>& kinds,
                  bool path, bool high, bool profile, bool noise) {
   auto& sample = ctx.scene.sample;
   auto& check = ctx.check;
@@ -303,15 +344,25 @@ bool CheckPlayer(Context& ctx, size_t slot, const std::vector<uint8_t>& game, co
   Coverage c, first, settled;
   Timings timings;
   Noise grain;
+  KindNoise strays(kinds, ctx.width, ctx.height);
+  std::vector<float> level(noise ? pixels : 0);
   if (noise && !path && !grain.InitAo(ctx)) {
     check(false, "could not initialize AO for player lighting: " + ctx.error);
     return false;
   }
-  if (profile && !timings.Init(ctx)) {
+  if (profile && !timings.Init(ctx, {"cache", "base", "detail"})) {
     check(false, "could not allocate player timestamps");
     return false;
   }
   const uint32_t frames = profile ? Timings::kWarm + Timings::kCount : noise ? Timings::kWarm + Noise::kFrames : 40;
+  // (With --images what the composite gets, a pixel's mean over the settled frames, for tools/ambient_look.py: our
+  // light on it and what it mirrors, in nits, and what is asked for of the artists': how bright that is and how large a
+  // part of their bake.)
+  const bool pictures = !ctx.images.empty() && !profile && !noise;
+  std::vector<float> shown[3];
+  uint32_t settled_frames = 0;
+  if (pictures)
+    for (auto& image : shown) image.assign(pixels * 3, 0.0f);
   for (uint32_t f = 0; f < frames; ++f) {
     const bool measure = profile && f >= Timings::kWarm;
     if (f == 16 && (path || !high))
@@ -323,21 +374,13 @@ bool CheckPlayer(Context& ctx, size_t slot, const std::vector<uint8_t>& game, co
     if (!sample.Run(sample.shader(), nullptr, &ctx.error,
                     [&](ID3D12GraphicsCommandList* list) {
                       probes::RecordBegin(list);
-                      if (measure) {
-                        timings.list = list;
-                        timings.Mark();
-                      }
+                      if (measure) timings.Begin(list);
                       probes::RecordBounceCache(list, lighting, f == 0);
                       if (measure) timings.Mark();
                       recorded = probes::RecordPathIndirect(
                           list, lighting, high ? 2 : 1, reflections::Buffer()->GetGPUVirtualAddress(), true, true, 0,
-                          true, high ? 2 : 1, 0, f, mode, measure ? &Timings::Extra : nullptr, &timings);
-                      if (measure) {
-                        timings.Mark();
-                        if (f + 1 == frames && timings.at == Timings::kQueries)
-                          list->ResolveQueryData(timings.heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0, Timings::kQueries,
-                                                 timings.data.Get(), 0);
-                      }
+                          true, high ? 2 : 1, ctx.pt_test_bits, f, mode, measure ? &Timings::Extra : nullptr, &timings);
+                      if (measure) timings.Mark();
                       probes::RecordEnd(list);
                     }) ||
         !recorded) {
@@ -362,15 +405,35 @@ bool CheckPlayer(Context& ctx, size_t slot, const std::vector<uint8_t>& game, co
       }
       grain.Add(game, output, visibility, pitch, ctx.width, ctx.height);
     }
+    const bool picture = pictures && f >= 2;
+    settled_frames += picture;
     for (uint32_t y = 0; y < ctx.height; ++y)
       for (uint32_t x = 0; x < ctx.width; ++x) {
         const size_t p = size_t{y} * ctx.width + x;
         const size_t at = (size_t{y} * pitch + x) * 8;
-        const uint32_t model = models[p * 4 + 3] & 15;
+        const Colour light = ReadHalf(output.data() + at), mirrored = ReadHalf(glossy.data() + 72 + pixels + 2 * p);
         for (Coverage* of : {&c, f < 2 ? &first : &settled})
-          Measure(ReadHalf(game.data() + at), ReadHalf(output.data() + at),
-                  ReadHalf(glossy.data() + 72 + pixels + 2 * p), model == 3 || model == 5, of);
+          Measure(ReadHalf(game.data() + at), light, mirrored, kinds[p] == kSkin, of);
+        if (noise) level[p] = light.Ours() && light.Valid() ? static_cast<float>(light.Level() / ctx.pre_exposure) : 0;
+        if (!picture) continue;
+        const Colour* of[2] = {&light, &mirrored};
+        for (int i = 0; i < 2; ++i)
+          if (of[i]->Valid()) {
+            const float scale = i == 0 ? 1.0f / ctx.pre_exposure : 1.0f;
+            shown[i][p * 3] += of[i]->r * scale;
+            shown[i][p * 3 + 1] += of[i]->g * scale;
+            shown[i][p * 3 + 2] += of[i]->b * scale;
+          }
+        const fill_mark::Mark mark = light.Theirs();
+        shown[2][p * 3] += mark.light / ctx.pre_exposure;
+        shown[2][p * 3 + 1] += mark.part;
       }
+    if (noise && f >= Timings::kWarm) strays.Add(level);
+  }
+  for (int i = 0; pictures && i < 3; ++i) {
+    constexpr const char* kNames[] = {"_light.pfm", "_mirrored.pfm", "_artists.pfm"};
+    for (float& v : shown[i]) v /= static_cast<float>(std::max(settled_frames, 1u));
+    WritePfm(ctx.images + (path ? "_pt" : "_rt") + (high ? "q" : "") + kNames[i], ctx.width, ctx.height, shown[i]);
   }
   std::printf(
       "Player %s %s: %llu active, %llu changed, %llu reflected, %llu without a bake, %llu skipped, %llu invalid, "
@@ -378,6 +441,10 @@ bool CheckPlayer(Context& ctx, size_t slot, const std::vector<uint8_t>& game, co
       path ? "PT" : "RT", high ? "Quality" : "Performance", c.active, c.changed, c.samples, c.alone, c.skips, c.invalid,
       settled.Level(), first.Level(), c.skin_traced / std::max(c.skin_game, 1e-8), c.skin);
   if (noise && !path) check(grain.ReportAo(high), "invalid AO statistics or correlated AO and GI samples");
+  if (noise)
+    strays.Report(path   ? high ? "bounced, PT Quality, nits" : "bounced, PT Performance, nits"
+                  : high ? "bounced, RT Quality, nits"
+                         : "bounced, RT Performance, nits");
   if (noise) check(grain.Report(path, high), "invalid player noise or block reinforcement above 1.15");
   if (profile) check(timings.Report(ctx, path, high), "invalid player timestamps");
   check(c.invalid == 0, "player lighting gave an invalid light or reflection");
@@ -392,7 +459,157 @@ bool CheckPlayer(Context& ctx, size_t slot, const std::vector<uint8_t>& game, co
   });
   return true;
 }
+
+// Path tracing's light on the view's scenery, each pixel's mean over frames: the light of `frames` frames after `warm`
+// that only fill the bounce cache, with the rays starting over our copy of the surface (`lifts`, ray_lift.hlsl) or not.
+struct Settled {
+  std::vector<float> light;    // nits, a pixel; -1 where none is ours
+  std::vector<uint8_t> lifts;  // a byte a pixel, rows of whole words
+};
+
+bool Settle(Context& ctx, size_t slot, bool lifts, uint32_t warm, uint32_t frames, uint32_t* frame, Settled* out) {
+  auto& sample = ctx.scene.sample;
+  out->light.assign(ctx.pixels, 0.0f);
+  std::vector<uint32_t> n(ctx.pixels);
+  for (uint32_t f = 0; f < warm + frames; ++f, ++*frame) {
+    ctx.update(ctx.game_schedule, 1, ctx.camera);
+    gi::LightInputs in = ctx.game_in;
+    in.frame = *frame;
+    if (!sample.Run(sample.shader(), nullptr, &ctx.error, [&](ID3D12GraphicsCommandList* list) {
+          MarkPixels(ctx, list, in, lifts);
+          probes::RecordBegin(list);
+          probes::RecordBounceCache(list, in, false);
+          probes::RecordPathIndirect(list, in, 1, reflections::Buffer()->GetGPUVirtualAddress(), true, true, 0, true, 1,
+                                     0, 100, probes::IndirectMode::kPath);
+          probes::RecordEnd(list);
+        })) {
+      ctx.check(false, "the light of the stale scene was not recorded: " + ctx.error);
+      return false;
+    }
+    if (f < warm) continue;
+    const std::vector<uint8_t> output = sample.UavTexels(slot);
+    for (uint32_t y = 0; y < ctx.height; ++y)
+      for (uint32_t x = 0; x < ctx.width; ++x) {
+        const Colour c = ReadHalf(output.data() + (size_t{y} * sample.width() + x) * 8);
+        if (!c.Ours() || !c.Valid()) continue;
+        const size_t p = size_t{y} * ctx.width + x;
+        out->light[p] += static_cast<float>(c.Level());
+        ++n[p];
+      }
+  }
+  for (size_t p = 0; p < ctx.pixels; ++p) out->light[p] = n[p] != 0 ? out->light[p] / static_cast<float>(n[p]) : -1;
+  const size_t row = FF7RT_RAY_LIFTS_ROW(ctx.width) * size_t{4};
+  out->lifts =
+      ctx.gpu.Read(scene_fit::Buffer(), row * ctx.height, uint64_t{FF7RT_RAY_LIFTS_AT(ctx.width, ctx.height)} * 4);
+  return true;
+}
 }  // namespace
+
+// The same view while the game streams (docs/recon.md, "Our copy before the drawn surface"): every mesh of our scene
+// that has a coarser detail left takes the one `coarser` steps on, as before a copy has followed the game's; the depth
+// and the G-buffers stay the frame's. The light then against that with the right scene, with the lifts and without.
+void RunStaleLighting(Context& ctx, uint32_t coarser) {
+  auto& sample = ctx.scene.sample;
+  test::KalmScene& kalm = ctx.scene.kalm;
+  size_t slot = sample.uav_count();
+  for (size_t u = 0; u < sample.uav_count(); ++u)
+    if (sample.UavParam(u) == ctx.pu && sample.UavSlot(u) == ctx.su) slot = u;
+  if (slot == sample.uav_count() || !reflections::Initialize(ctx.gpu.device, ctx.width, ctx.height, &ctx.error)) {
+    ctx.check(false, "the stale scene's light has no output: " + ctx.error);
+    return;
+  }
+  const uint32_t frames = 64;
+  uint32_t frame = 70000;
+  Settled right, lifted, plain;
+  probes::SetBounceCache(true, true);
+  bool ok = Settle(ctx, slot, true, 60, frames, &frame, &right);
+  // Every mesh's mip, `coarser` steps on.
+  size_t meshes = 0, changed = 0;
+  std::vector<test::FakeGame*> games = {&kalm.game};
+  for (const auto& g : kalm.more_games) games.push_back(g.get());
+  std::map<uint64_t, uint32_t> serials;
+  const auto serial = [&](uint64_t fingerprint) {
+    capture::Manager::GroupView view;
+    return kalm.manager.GroupOf(fingerprint, &view) ? view.serial : 0u;
+  };
+  constexpr auto kCulling = PassKind::kCulling;
+  for (test::FakeGame* g : games)
+    for (const auto& [element, x] : g->expected[static_cast<int>(kCulling)].elements) {
+      auto mips = test::As<uint32_t>(test::GroupArray(*g, kCulling, 3, element));
+      const std::vector<uint8_t> infos = test::GroupArray(*g, kCulling, 2, element);
+      size_t here = 0;
+      for (size_t m = 0; m < mips.size() && (m + 1) * 112 <= infos.size(); ++m) {
+        const int64_t last = int64_t{test::LoadAt<int32_t>(infos, m * 112 + 20)} - 1;
+        const int64_t to = std::min<int64_t>(int64_t{mips[m]} + coarser, last);
+        if (to <= int64_t{mips[m]}) continue;
+        mips[m] = static_cast<uint32_t>(to);
+        ++here;
+      }
+      meshes += mips.size();
+      changed += here;
+      if (here == 0) continue;
+      if (const uint32_t before = serial(x.fingerprint); before != 0) serials.emplace(x.fingerprint, before);
+      ctx.check(g->WriteWords(kCulling, FirstArrayResource(kCulling) + 3, element, mips),
+                "the fake game's mips could not be written");
+    }
+  const auto rebuilt = [&] {
+    return std::count_if(serials.begin(), serials.end(), [&](const auto& s) { return serial(s.first) != s.second; });
+  };
+  for (int i = 0; i < 600 && static_cast<size_t>(rebuilt()) < serials.size(); ++i) kalm.frames().Run();
+  kalm.CheckWithDraws(8, true);
+  for (gi::LightInputs* in : {&ctx.in, &ctx.game_in}) {
+    in->tlas = kalm.manager.tlas()->GetGPUVirtualAddress();
+    in->environment_instances = kalm.frames().checks.back().instances;
+    kalm.manager.AlphaLimits(in->alpha_limits);
+  }
+  ok = ok && Settle(ctx, slot, true, 60, frames, &frame, &lifted) &&
+       Settle(ctx, slot, false, 60, frames, &frame, &plain);
+  reflections::Shutdown();
+  if (!ok) return;
+  // Pixels lit by the right scene that the stale one leaves in the dark.
+  size_t lit = 0, dark[2] = {}, half[2] = {}, raised = 0;
+  std::vector<float> all;
+  for (float v : right.light)
+    if (v > 0) all.push_back(v);
+  std::nth_element(all.begin(), all.begin() + static_cast<std::ptrdiff_t>(all.size() / 20), all.end());
+  const float least = all.empty() ? 0 : all[all.size() / 20];
+  const size_t row = FF7RT_RAY_LIFTS_ROW(ctx.width) * size_t{4};
+  std::vector<float> images[5];
+  for (auto& image : images) image.assign(ctx.pixels * 3, 0.0f);
+  for (uint32_t y = 0; y < ctx.height; ++y)
+    for (uint32_t x = 0; x < ctx.width; ++x) {
+      const size_t p = size_t{y} * ctx.width + x;
+      const uint8_t was = right.lifts[y * row + x], is = lifted.lifts[y * row + x];
+      raised += is != 0;
+      const float values[5] = {right.light[p], lifted.light[p], plain.light[p], static_cast<float>(was),
+                               static_cast<float>(is)};
+      for (int i = 0; i < 5; ++i) std::fill_n(images[i].begin() + static_cast<std::ptrdiff_t>(p * 3), 3, values[i]);
+      if (!(right.light[p] > least)) continue;
+      ++lit;
+      const Settled* of[2] = {&lifted, &plain};
+      for (int i = 0; i < 2; ++i) {
+        dark[i] += of[i]->light[p] < 0.1f * right.light[p];
+        half[i] += of[i]->light[p] < 0.5f * right.light[p];
+      }
+    }
+  const char* names[5] = {"right", "lifted", "plain", "lifts_right", "lifts_stale"};
+  if (!ctx.images.empty())
+    for (int i = 0; i < 5; ++i) WritePfm(ctx.images + "_stale_" + names[i] + ".pfm", ctx.width, ctx.height, images[i]);
+  const auto percent = [&](size_t v) {
+    return 100.0 * static_cast<double>(v) / static_cast<double>(std::max<size_t>(lit, 1));
+  };
+  std::printf(
+      "Our scene %u mip%s behind (%zu of %zu meshes, %lld of %zu groups built again): of %zu lit pixels %.3f%% are "
+      "under "
+      "a tenth of their light and %.3f%% under half of it, without the lifts %.3f%% and %.3f%%; the rays of %.1f%% of "
+      "the view start over ours\n",
+      coarser, coarser == 1 ? "" : "s", changed, meshes, static_cast<long long>(rebuilt()), serials.size(), lit,
+      percent(dark[0]), percent(half[0]), percent(dark[1]), percent(half[1]),
+      100.0 * static_cast<double>(raised) / static_cast<double>(ctx.pixels));
+  ctx.check(static_cast<size_t>(rebuilt()) == serials.size() && !serials.empty(), "the scene did not become stale");
+  ctx.check(lit > ctx.pixels / 4, "too few lit pixels to judge");
+  ctx.check(dark[0] * 4 <= dark[1], "the lifts leave too much of the stale scene's view in the dark");
+}
 
 void RunPlayerLighting(Context& ctx, bool profile, bool noise) {
   auto& sample = ctx.scene.sample;
@@ -414,9 +631,12 @@ void RunPlayerLighting(Context& ctx, bool profile, bool noise) {
     ctx.check(false, "reflection startup failed: " + ctx.error);
     return;
   }
+  const std::vector<uint8_t> kinds = MarkView(ctx, models, profile);
+  if (kinds.empty()) return;
+  RunPlayerDirect(ctx, kinds, profile, noise);
   for (bool path : {false, true})
     for (bool high : {false, true})
-      if (!CheckPlayer(ctx, slot, game, models, path, high, profile, noise)) {
+      if (!CheckPlayer(ctx, slot, game, kinds, path, high, profile, noise)) {
         reflections::Shutdown();
         return;
       }

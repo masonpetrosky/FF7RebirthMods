@@ -46,15 +46,24 @@ Bytes Container(size_t payload, uint32_t* state) {
   return c;
 }
 
-// Writes `name` as LLVM bitcode does: 8-bit fields from bit `bit` of the buffer on, the least significant first.
-void Embed(Bytes* c, size_t bit, std::string_view name) {
-  for (size_t k = 0; k < name.size(); ++k)
-    for (int j = 0; j < 8; ++j) {
-      const size_t at = bit + 8 * k + j;
+// Writes `name` as LLVM bitcode does: fields of `wide` bits from bit `bit` of the buffer on, the least significant
+// first; 8 bits a character of a resource's name, 6 (a to z, A to Z, 0 to 9, '.', '_') of a function's.
+void Embed(Bytes* c, size_t bit, std::string_view name, int wide = 8) {
+  for (size_t k = 0; k < name.size(); ++k) {
+    const char ch = name[k];
+    const int six = ch >= 'a' && ch <= 'z'   ? ch - 'a'
+                    : ch >= 'A' && ch <= 'Z' ? ch - 'A' + 26
+                    : ch >= '0' && ch <= '9' ? ch - '0' + 52
+                    : ch == '.'              ? 62
+                                             : 63;
+    const int value = wide == 6 ? six : ch;
+    for (int j = 0; j < wide; ++j) {
+      const size_t at = bit + static_cast<size_t>(wide) * k + static_cast<size_t>(j);
       const uint8_t mask = static_cast<uint8_t>(1u << (at % 8));
-      if ((name[k] >> j & 1) != 0) (*c)[at / 8] |= mask;
+      if ((value >> j & 1) != 0) (*c)[at / 8] |= mask;
       else (*c)[at / 8] &= static_cast<uint8_t>(~mask);
     }
+  }
 }
 
 Bytes ReadFile(const std::filesystem::path& p) {
@@ -125,6 +134,14 @@ std::vector<uint32_t> AskAll(const ff7r::Dxc& dxc, const Bytes& c) {
 }
 constexpr uint64_t kQuestions = 11;  // AskAll's
 
+// Dxc::FindInText's reader: at how many places a shader discards; none for one that keeps every pixel.
+bool DiscardsIn(const std::string& text, uint32_t* count) {
+  uint32_t found = 0;
+  for (size_t at = 0; (at = text.find("call void @dx.op.discard", at)) != std::string::npos; ++at) ++found;
+  if (found != 0) *count = found;
+  return found != 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -160,6 +177,37 @@ int main(int argc, char** argv) {
     Bytes c = Container(64, &state);
     check(!ff7r::SearchName(c.data(), c.size(), "V") && !ff7r::SearchName(c.data(), c.size(), std::string(200, 'x')),
           "a name of one character or longer than the container: not found");
+  }
+  {
+    const std::string name = "dx.op.discard";  // 78 bits
+    bool found_all = true, absent_all = true, cut_all = true, apart = true;
+    for (int shift = 0; shift < 8; ++shift) {
+      for (int place = 0; place < 3; ++place) {
+        Bytes c = Container(4096, &state);
+        // The last place: the last bit of that shift from which the whole name fits.
+        const size_t room = c.size() * 8 - 6 * name.size();
+        const size_t bit = place == 0   ? 32 * 8 + shift
+                           : place == 1 ? 2000 * 8 + shift
+                                        : room - (room % 8 + 8 - static_cast<size_t>(shift)) % 8;
+        absent_all = absent_all && !ff7r::SearchFunction(c.data(), c.size(), name);
+        Embed(&c, bit, name, 6);
+        found_all = found_all && ff7r::SearchFunction(c.data(), c.size(), name);
+        apart = apart && !ff7r::ContainsName(c.data(), c.size(), name) &&
+                ff7r::ContainsFunction(c.data(), c.size(), name) && !ff7r::ContainsName(c.data(), c.size(), name);
+        if (place == 2) {
+          c.pop_back();
+          cut_all = cut_all && !ff7r::SearchFunction(c.data(), c.size(), name);
+        }
+      }
+    }
+    Bytes wide = Container(4096, &state);
+    Embed(&wide, 700 * 8 + 3, name);
+    check(found_all && absent_all && cut_all,
+          "a function's name in 6-bit characters: found at each of the eight bit shifts, at a container's start, "
+          "middle and end; none in random bytes, nor one cut off");
+    check(apart && !ff7r::SearchFunction(wide.data(), wide.size(), name) &&
+              !ff7r::SearchFunction(wide.data(), wide.size(), "no name of six bits"),
+          "and it is a question of its own: a resource's name answers for no function, nor the other way round");
   }
 
   // --- ContainsName: the search's answers, the second time from memory ------------------------------------------
@@ -526,6 +574,52 @@ int main(int argc, char** argv) {
           "with the memory on first, %.4f ms remembered)\n",
           shaders.size(), parse_ms, static_cast<unsigned long long>(kQuestions), fresh_ms / shaders.size(),
           first_ms / shaders.size(), again_ms / shaders.size());
+      // A number found in a shader's disassembled text: a parse the first time, then from memory by its question's
+      // words, and from the file at a later start.
+      {
+        std::error_code ec;
+        const std::filesystem::path folder = std::filesystem::temp_directory_path() / "ff7r_shader_memory_test_text";
+        std::filesystem::remove_all(folder, ec);
+        std::vector<uint32_t> right;
+        for (size_t i = 0; i < scoped; ++i) {
+          std::string text;
+          uint32_t n = kUntouched;
+          const bool read = dxc.Disassemble(shaders[i].data(), shaders[i].size(), &text, &error);
+          right.push_back(read && DiscardsIn(text, &n) ? 1 : 0);
+          right.push_back(n);
+        }
+        const auto ask = [&](const char* question, uint64_t* parses) {
+          const uint64_t parsed = ff7r::Dxc::stats().parses;
+          std::vector<uint32_t> answers;
+          for (size_t i = 0; i < scoped; ++i) {
+            uint32_t n = kUntouched;
+            answers.push_back(dxc.FindInText(shaders[i].data(), shaders[i].size(), question, DiscardsIn, &n) ? 1 : 0);
+            answers.push_back(n);
+          }
+          *parses = ff7r::Dxc::stats().parses - parsed;
+          return answers == right;
+        };
+        uint64_t parses[4] = {};
+        ff7r::KeepAnswers(folder);
+        ff7r::Background().Start();
+        const bool all_right = ask("its discards", parses) && ask("its discards", parses + 1) &&
+                               ask("its discards, by another rule", parses + 2);
+        ff7r::Background().Flush();
+        ff7r::Background().Stop();
+        ff7r::Dxc::Remember(false);
+        ff7r::Dxc::Remember(true);
+        ff7r::KeepAnswers(folder);
+        const bool later_right = ask("its discards", parses + 3);
+        size_t found = 0;
+        for (size_t i = 0; i < right.size(); i += 2) found += right[i];
+        check(all_right && parses[0] == scoped && parses[1] == 0 && parses[2] == scoped,
+              "a number in a shader's text, " + std::to_string(found) + " of " + std::to_string(scoped) +
+                  " have one: right, a parse each the first time and none the second, another question asked afresh");
+        check(found > 0 && found < scoped && later_right && parses[3] == 0, "at a later start from the file");
+        ff7r::Dxc::Remember(false);  // the file let go
+        ff7r::Dxc::Remember(true);
+        std::filesystem::remove_all(folder, ec);
+      }
       // The names the add-ons ask at a pipeline's creation, searched and remembered.
       const char* const asked[] = {"LightAttenuationTexture",
                                    "SSRParams",

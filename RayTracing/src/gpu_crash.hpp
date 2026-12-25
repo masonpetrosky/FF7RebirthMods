@@ -64,6 +64,7 @@ enum class Marker : uint8_t {
   kDrawsInstances = 29,   // ... their instances
   kReplay = 30,           // the kept mesh pass surveys before a compute dispatch of the game's (Manager::ReplayKept)
   kSubsurfaceGuide = 31,  // Ray Reconstruction's subsurface guide after the game's recombine draw (sss_guide.hpp)
+  kLevelShadow = 32,      // our copy of the game's shadow map of the whole level, at its pass with it (sun_map.hpp)
 };
 // Header-only, for the capture manager's sources too (the tests link them without gpu_crash.cpp).
 // A marker is one event holding that many SetMarker operations (BeginEvent, the markers, EndEvent), so that two of

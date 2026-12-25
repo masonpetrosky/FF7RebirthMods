@@ -39,15 +39,11 @@
 
 namespace {
 
-using Vec3 = std::array<double, 3>;
-
-template <class T>
-T At(const std::vector<uint8_t>& b, size_t at) {
-  T v{};
-  if (at + sizeof(T) <= b.size()) memcpy(&v, b.data() + at, sizeof(T));
-  return v;
-}
-
+using ff7rt::test::At;
+using ff7rt::test::Local;
+using ff7rt::test::LocalToWorld;
+using ff7rt::test::Translate;
+using ff7rt::test::Vec3;
 using Draw = ff7rt::test::FakeDraw;
 
 // What this test builds per draw.
@@ -58,46 +54,6 @@ struct Built {
   std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> descs;
   D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs = {};
 };
-
-// The section's vertex for index k in mesh space (CPU reference), skinned with `bones` for a character.
-Vec3 Local(const Draw& d, uint32_t k, const std::vector<float>& bones) {
-  const uint32_t index = d.index_stride == 2 ? At<uint16_t>(d.idx, 2 * size_t{k}) : At<uint32_t>(d.idx, 4 * size_t{k});
-  const size_t v = static_cast<size_t>(static_cast<int64_t>(index) + d.base_vertex);
-  const Vec3 p = {At<float>(d.pos, 12 * v), At<float>(d.pos, 12 * v + 4), At<float>(d.pos, 12 * v + 8)};
-  if (!d.skinned()) return p;
-  Vec3 sum = {0, 0, 0};
-  for (int set = 0; set < 2; ++set) {
-    const uint32_t ia = set == 0 ? d.index_at : d.extra_index_at, wa = set == 0 ? d.weight_at : d.extra_weight_at;
-    if (ia == 255) continue;
-    for (uint32_t k4 = 0; k4 < 4; ++k4) {
-      const double w = At<uint8_t>(d.skin, v * d.skin_stride + wa + k4) / 255.0;
-      const size_t row = 4u * size_t{At<uint8_t>(d.skin, v * d.skin_stride + ia + k4)};
-      if (w == 0 || (row + 3) * 4 + 3 >= bones.size()) continue;
-      for (int c = 0; c < 3; ++c)
-        sum[c] += w * (p[0] * bones[row * 4 + c] + p[1] * bones[(row + 1) * 4 + c] + p[2] * bones[(row + 2) * 4 + c] +
-                       bones[(row + 3) * 4 + c]);
-    }
-  }
-  return sum;
-}
-
-// The section's LocalToWorld rows (instance 0): the Primitive constants, or the GPU scene's rows of its primitive.
-std::array<double, 16> LocalToWorld(const Draw& d, const std::vector<float>& scene) {
-  std::array<double, 16> m = {};
-  if (d.skinned()) {
-    for (int i = 0; i < 16; ++i) m[i] = At<float>(d.prim, 4 * size_t(i));
-  } else {
-    const size_t id = At<uint32_t>(d.ids, 0);
-    for (int i = 0; i < 16; ++i) m[i] = 28 * 4 * id + i < scene.size() ? scene[28 * 4 * id + i] : 0;
-  }
-  return m;
-}
-
-Vec3 Translate(const Vec3& p, const std::array<double, 16>& m, const Vec3& pre_view) {
-  Vec3 t;
-  for (int c = 0; c < 3; ++c) t[c] = p[0] * m[c] + p[1] * m[4 + c] + p[2] * m[8 + c] + m[12 + c] + pre_view[c];
-  return t;
-}
 
 std::array<double, 4> Clip(const Vec3& t, const std::vector<float>& view) {
   std::array<double, 4> c;

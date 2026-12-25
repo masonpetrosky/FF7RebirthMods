@@ -69,6 +69,21 @@ def values(var):
     return out
 
 
+def stencil_of(controller):
+    """The draw's stencil test, by which the game may keep a light to some of the meshes: None when it is off."""
+    state = controller.GetD3D12PipelineState().outputMerger.depthStencilState
+    if not state.stencilEnable:
+        return None
+    face = state.frontFace
+    return {
+        "function": str(face.function).split(".")[-1],
+        "reference": int(face.reference),
+        "read": int(face.compareMask),
+        "write": int(face.writeMask),
+        "back": [str(state.backFace.function).split(".")[-1], int(state.backFace.reference)],
+    }
+
+
 def light_names(refl):
     """The constant buffers and resources of a shader whose names mention lights."""
     names = []
@@ -243,6 +258,7 @@ def main():  # noqa: C901
                         item["attenuation"] = [tex.width, tex.height] if tex else None
         targets = [int(t.resource) for t in pipe.GetOutputTargets() if t.resource != rd.ResourceId.Null()]
         item["targets"] = targets
+        item["stencil"] = stencil_of(controller)
         lights.append(item)
     json.dump(lights, open(os.path.join(OUT_DIR, "lights.json"), "w"), indent=1)
 
@@ -258,7 +274,7 @@ def main():  # noqa: C901
     with open(os.path.join(OUT_DIR, "lights.txt"), "w") as f:
         f.write(
             "eid vs ps indices attenuation | position | radius | colour | falloff | direction | spot angles |"
-            " source radius, soft, length | shadowed bits | channel mask\n"
+            " source radius, soft, length | context bits | stencil\n"
         )
         for it in lights:
             u = it.get("ps_DeferredLightUniforms", {})
@@ -280,8 +296,8 @@ def main():  # noqa: C901
                     g(u, "SourceRadius"),
                     g(u, "SoftSourceRadius"),
                     g(u, "SourceLength"),
-                    g(u, "ShadowedBits"),
-                    g(u, "LightingChannelMask"),
+                    ["%#x" % (v & 0xFFFFFFFF) for v in g(u, "LightContextBitField") or []],
+                    it["stencil"],
                 )
             )
     # RenderDoc's own reading of the members our lamps take, a line a light draw (tests/lamps_test.cpp parses the

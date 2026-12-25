@@ -4,9 +4,10 @@
 // distance to the light (cm), window = saturate(1 - (d^2 / r^2)^2)^2 and nothing inside the source sphere; a spot's
 // saturate((dot(L, Direction) - cos outer) x scale)^2; N.L wrapped over the source sphere's horizon (Unreal's
 // SphereHorizonCosWrap); irradiance = Color x window x spot x N.L / max(1, d^2). Seen through one shadow ray from the
-// hit toward the light, stopped kLampClearance short of its source sphere (a bulb inside a fitting of the environment's
-// geometry would otherwise light nothing: the game draws these lights unshadowed). A hit tests only the lamps its cell
-// of the lamps' world grid lists (lamp_grid.hlsli), in the lamps' order, so its sum is the sum over every lamp.
+// hit toward the light, stopped kLampClearance short of its source sphere where the game leaves the lamp unshadowed (a
+// bulb inside a fitting of the environment's geometry would otherwise light nothing), and at the sphere where it does
+// not (light_origin.hlsli, LampStop). A hit tests only the lamps its cell of the lamps' world grid lists
+// (lamp_grid.hlsli), in the lamps' order, so its sum is the sum over every lamp.
 // Include after scene_rays.hlsli; the includer declares, before including:
 //   ByteAddressBuffer LampsIn;  // lamps::Lamp records, 64 bytes each, then their grid
 //   uint lamp_count;            // how many
@@ -19,6 +20,11 @@
 #endif
 
 static const float kLampClearance = 25;  // cm
+
+// How far short of a lamp's middle a hit's shadow ray to it ends: `at` its record, `source_radius` its sphere's.
+float LampStopOf(uint at, float source_radius) {
+  return LampStop(source_radius, asfloat(LampsIn.Load(at + 60)), source_radius + kLampClearance);
+}
 #if GATHER_TAG
 // Tests only (probes_test --pixel-tag): the brightest lamp of the last LampsOverPi, its share's luminance and distance.
 static float g_tag_lamp_best = 0, g_tag_lamp_d = 0;
@@ -73,7 +79,7 @@ float3 LampsOverPi(float3 hit, float3 n, float bias, uint mask, float3 pre, inou
     shadow.Origin = hit + n * bias;
     shadow.Direction = l;
     shadow.TMin = 0;
-    shadow.TMax = d - b.w - kLampClearance;
+    shadow.TMax = d - LampStopOf(at, b.w);
     if (shadow.TMax > 0) {
       RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
       TraceScene(query, shadow, mask);
@@ -153,7 +159,7 @@ float3 LampsOverPiStochastic(float3 hit, float3 n, float bias, uint mask, float3
   const float4 b = asfloat(LampsIn.Load4(pick_at + 16));
   const float3 to = TranslateLight(a.xyz, pre) - hit;
   const float d = length(to);
-  const float tmax = d - b.w - kLampClearance;
+  const float tmax = d - LampStopOf(pick_at, b.w);
   const uint blocks = asfloat(LampsIn.Load(pick_at + 60)) > 0 ? FF7RT_FILL_MASK(mask) : mask;
   if (tmax > 0 && blocks != 0) {
     RayDesc shadow;

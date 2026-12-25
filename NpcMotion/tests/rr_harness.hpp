@@ -6,17 +6,19 @@
 
 #pragma once
 
+#ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
 #define NOMINMAX
+#endif
 #include <windows.h>
-
 #include <d3d12.h>
 #include <d3d12sdklayers.h>
 #include <dxgi1_6.h>
-#include <wrl/client.h>
-
 #include <nvsdk_ngx.h>
 #include <nvsdk_ngx_helpers.h>
+#include <wrl/client.h>
 
 #include <algorithm>
 #include <cmath>
@@ -36,7 +38,7 @@ namespace fs = std::filesystem;
 constexpr UINT kW = 1920, kH = 1080, kOutW = 3840, kOutH = 2160;
 // The game's G-buffer A, B and C render target formats (NPC Motion's log in game: "G-buffer formats 24/87/91").
 constexpr DXGI_FORMAT kGBufferFormats[3] = {DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM,
-                                           DXGI_FORMAT_B8G8R8A8_UNORM_SRGB};
+                                            DXGI_FORMAT_B8G8R8A8_UNORM_SRGB};
 constexpr D3D12_RESOURCE_STATES kRead =
     D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 
@@ -191,8 +193,7 @@ inline void Upload(Gpu& g, ID3D12Resource* texture, const void* texels, size_t t
   D3D12_TEXTURE_COPY_LOCATION src = {upload.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
   src.PlacedFootprint = fp;
   g.list->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
-  if (after != D3D12_RESOURCE_STATE_COPY_DEST)
-    Transition(g.list.Get(), texture, D3D12_RESOURCE_STATE_COPY_DEST, after);
+  if (after != D3D12_RESOURCE_STATE_COPY_DEST) Transition(g.list.Get(), texture, D3D12_RESOURCE_STATE_COPY_DEST, after);
   g.Submit();  // keeps the upload buffer alive until the copy ran
 }
 // A 32-bit-per-texel texture created in COPY_DEST, left in `after`.
@@ -258,12 +259,9 @@ inline uint32_t Pack11_11_10(const float rgb[3]) {
 inline float HalfToFloat(uint16_t h) {
   const uint32_t sign = (h >> 15) & 1, exponent = (h >> 10) & 31, mantissa = h & 1023;
   float value;
-  if (exponent == 0)
-    value = std::ldexp(float(mantissa), -24);
-  else if (exponent == 31)
-    value = mantissa == 0 ? INFINITY : NAN;
-  else
-    value = std::ldexp(float(mantissa | 1024), int(exponent) - 25);
+  if (exponent == 0) value = std::ldexp(float(mantissa), -24);
+  else if (exponent == 31) value = mantissa == 0 ? INFINITY : NAN;
+  else value = std::ldexp(float(mantissa | 1024), int(exponent) - 25);
   return sign != 0 ? -value : value;
 }
 

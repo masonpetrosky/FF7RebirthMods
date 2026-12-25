@@ -7,6 +7,7 @@
 #include "gpu_crash.hpp"
 #include "scene_fit.hpp"
 #include "sss_guide.hpp"
+#include "sun_map.hpp"
 
 namespace ff7rt::addon {
 
@@ -94,6 +95,101 @@ const buffer_range* PixelConstants(const CommandListData& data, const ff7r::Layo
   return &data.graphics.buffers[param].range;
 }
 
+// How deep in the view (cm) the sun's cascades fade out, and over what way: the farthest of them, of the last frame
+// that had one (the game draws them after its map of the whole level).
+struct CascadesFade {
+  float from = 0, by = 0;
+};
+std::mutex g_cascades_mutex;
+CascadesFade g_cascades_now, g_cascades_last{3650, 1.0f / 1350};  // (every frame looked at had these)
+
+void NoteCascade(CommandListData& data, const buffer_range* globals) {
+  if (globals == nullptr) return;
+  buffer_range range = *globals;
+  range.offset += ff7rt::sun_map::kFadeFromAt;
+  CascadesFade fade;
+  if (!ReadUploaded(data, range, sizeof(fade), &fade) || !(fade.from > 0) || !(fade.from < 1e6f) || !(fade.by > 0) ||
+      !(fade.by <= 1))
+    return;
+  std::lock_guard lock(g_cascades_mutex);
+  if (fade.from > g_cascades_now.from) g_cascades_now = fade;
+}
+
+CascadesFade TakeCascades() {
+  std::lock_guard lock(g_cascades_mutex);
+  if (g_cascades_now.from > 0) g_cascades_last = g_cascades_now;
+  g_cascades_now = {};
+  return g_cascades_last;
+}
+
+// The game's pass over the scene with its shadow map of the whole level, before its draw: into our copy of that map
+// (sun_map.hpp) goes what the camera's way has brought within its reach.
+void CopyLevelShadow(command_list* cmd_list, CommandListData& data) {
+  namespace map = ff7rt::sun_map;
+  const CascadesFade fade = TakeCascades();
+  const int mode = g_level_shadow.load(std::memory_order_relaxed);
+  if (!g_level_shadow_ready.load(std::memory_order_relaxed) || mode == 0 || (!SunOn() && !NeedsProbes())) return;
+  const auto skip = [](std::string why) {
+    ++g_level_shadow_skipped;
+    std::lock_guard lock(g_level_shadow_mutex);
+    g_level_shadow_why = std::move(why);
+  };
+  if (!data.usable || data.in_render_pass) return skip("the list's state is not known, or it is in a render pass");
+  device* dev = cmd_list->get_device();
+  const auto* layouts = ff7r::Layouts::Of(dev);
+  if (layouts == nullptr) return skip("no descriptor tracking");
+  std::string why;
+  const bool compute_set = data.compute.layout != 0;
+  if (compute_set && !CanRestore(*layouts, data.compute, &why)) return skip(why);
+  const map::Bindings& bound = data.current.level_shadow;
+  map::Inputs in;
+  for (uint32_t i = 0; i < map::kBuffers; ++i)
+    if (!BoundEntry(dev, *layouts, data.graphics, shader_stage::pixel, bound.buffers[i], false, &in.buffers[i]))
+      return skip("one of its buffers is in no bound table (" + layouts->Describe(data.graphics.layout) + ")");
+  const buffer_range* globals = PixelConstants(data, layouts, bound.globals);
+  const buffer_range* view = PixelConstants(data, layouts, data.current.lighting.view);
+  uint8_t globals_bytes[map::kGlobalsBytes], view_bytes[FF7RT_VIEW_PRE_VIEW_TRANSLATION + 12];
+  if (globals == nullptr || view == nullptr || !ReadUploaded(data, *globals, sizeof(globals_bytes), globals_bytes) ||
+      !ReadUploaded(data, *view, sizeof(view_bytes), view_bytes))
+    return skip("its constants could not be read");
+  map::Light light;
+  if (!map::FromGame(globals_bytes, view_bytes, &light)) return skip("its constants make no map we know");
+  float camera[3];
+  static_assert(FF7RT_VIEW_WORLD_CAMERA_ORIGIN < FF7RT_VIEW_PRE_VIEW_TRANSLATION);
+  memcpy(camera, view_bytes + FF7RT_VIEW_WORLD_CAMERA_ORIGIN, sizeof(camera));
+  ID3D12Resource* const buffer = ff7rt::gi::LevelBuffer();
+  if (buffer == nullptr) return skip("no buffer for it");
+  in.map = buffer->GetGPUVirtualAddress();
+  // (The test's: from the camera on, whole.)
+  in.fade_from = mode == 2 ? -1 : fade.from;
+  in.fade_by = mode == 2 ? 1 : fade.by;
+
+  static std::mutex mutex;
+  static map::Follower follower;
+  std::lock_guard lock(mutex);
+  if (!OursRanLately(g_level_shadow_ran_at)) follower.Forget();
+  const uint64_t begun = follower.begun();
+  const std::vector<map::Part>& parts = follower.Move(light, camera);
+  if (parts.empty()) return skip("the camera is at no place in it");
+  auto* list = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());
+  Mark(list, Marker::kLevelShadow);
+  ff7rt::compute::Transition(list, buffer, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+  map::Record(list, in, follower, parts);
+  ff7rt::compute::Transition(list, buffer, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+  if (compute_set) RestoreCompute(list, data.compute);
+  list->SetPipelineState(reinterpret_cast<ID3D12PipelineState*>(data.current_pipeline));
+  Mark(list, Marker::kBackToGame);
+  g_level_shadow_ran_at.store(g_presents.load(std::memory_order_relaxed), std::memory_order_relaxed);
+  g_level_shadow_from.store(fade.from, std::memory_order_relaxed);
+  g_level_shadow_over.store(1 / fade.by, std::memory_order_relaxed);
+  ++g_level_shadow_copies;
+  {
+    std::lock_guard whose(g_level_shadow_mutex);
+    for (int i = 0; i < 3; ++i) g_level_shadow_along[i] = static_cast<float>(light.to_map[2][i]);
+  }
+  if (follower.begun() != begun) ++g_level_shadow_whole;
+}
+
 void SaveLightGraphics(const CommandListData& data, ff7rt::screen::GameState* out_game) {
   // The game's state as it set it in this list.
   ff7rt::screen::GameState& game = *out_game;
@@ -171,6 +267,7 @@ bool PrepareLightPass(command_list* cmd_list, CommandListData& data, ff7rt::scre
   }
   // Stage 4: G-buffer C for the sections' albedo when the draw binds it (without it the pass samples nothing).
   if (l.gbuffer_c.reg == 0xFF || !table_entry(l.gbuffer_c, &in.gbuffer_c)) in.gbuffer_c = {};
+  if (l.gbuffer_d.reg == 0xFF || !table_entry(l.gbuffer_d, &in.gbuffer_d)) in.gbuffer_d = {};
   const buffer_range* view = PixelConstants(data, layouts, l.view);
   const buffer_range* light = PixelConstants(data, layouts, l.light);
   in.view = view != nullptr ? Address(*view) : 0;
@@ -190,6 +287,7 @@ bool PrepareLightPass(command_list* cmd_list, CommandListData& data, ff7rt::scre
   // Skin's rays, more than the others'; more still after a cut, when Ray Reconstruction has no history to clean with.
   const uint32_t tests = g_pt_debug.load(std::memory_order_relaxed);
   const uint32_t since_cut = data.current.view_cut ? FramesSinceCut(data, *view) : 255u;
+  if (since_cut == 0) g_manager.NoteShot(data.view_frame);
   in.skin_rays_shift = in.kind == ff7rt::screen::Kind::kAo ? ff7rt::probes::SubsurfaceAoRaysShift(since_cut, tests)
                        : in.kind == ff7rt::screen::Kind::kSun
                            ? ff7rt::probes::SubsurfaceRaysShift(since_cut, in.shadow_pair ? 1u : 0u, tests)
@@ -216,7 +314,7 @@ bool PrepareLightPass(command_list* cmd_list, CommandListData& data, ff7rt::scre
     return false;
   }
   JudgeFit(list, data, in.depth, in.view, scene);  // our pass discards where our scene does not fit the view
-  if (!judge_only) MarkBodies(list, data, in.depth, in.gbuffer_b, in.view);
+  if (!judge_only) MarkPixels(list, data, in.depth, in.gbuffer_a, in.gbuffer_b, in.view, scene, timing);
   in.TakeScene(scene);
   in.fit = ff7rt::scene_fit::Address();
   // Sample pre-lamp SceneColor (base-pass emissive only) once per view right before the first light draw (AtAoReader).
@@ -310,6 +408,10 @@ bool NoteSunLight(command_list* cmd_list, CommandListData& data) {
   if (!(length > 0) || !std::isfinite(length)) return false;
   for (int i = 0; i < 3; ++i) sun.to_sun[i] = d[i] / length;
   sun.scale = ReadSunScale(data, layouts);
+  if (const buffer_range* view = PixelConstants(data, layouts, data.current.lighting.view); view != nullptr) {
+    ViewIdentityOf(data, *view);
+    sun.view_frame = data.view_frame;
+  }
   sun.last_present = g_presents.load(std::memory_order_relaxed);
   sun.seen = true;
   data.list_sun = sun;
@@ -409,6 +511,8 @@ void AtSunDraw(command_list* cmd_list, CommandListData& data) {
   in.sun_frame = data.view_frame;
   in.sun_scaled = data.current.sun_scaled && g_sun_scaled.load(std::memory_order_relaxed);
   in.shadow_pair = Profile().UsesQuality(lighting::kShadows);
+  in.level_map = LevelShadowMap();
+  in.level_alone = g_show_level_shadow.load(std::memory_order_relaxed);
   std::string why;
   if (PassAtLightDraw(cmd_list, data, in, ff7rt::capture::Manager::kSunPass, Marker::kSunPass, &why)) {
     ++g_sun_passes;
@@ -593,6 +697,7 @@ void NoteSsr(command_list* cmd_list, CommandListData& data) {
   // Its scene depth, G-buffers and motion vectors for our reflections' passes at the composite (all or none).
   data.ssr_depth = data.ssr_gbuffer_a = data.ssr_gbuffer_b = data.ssr_velocity = {};
   const auto* layouts = ff7r::Layouts::Of(dev);
+  if (!data.current.ssr_inputs) ++g_ssr_unmoved;
   if (!data.current.ssr_inputs || layouts == nullptr) return;
   D3D12_GPU_DESCRIPTOR_HANDLE handles[4] = {};
   const ff7r::Binding bindings[4] = {data.current.ssr_depth, data.current.ssr_gbuffer_a, data.current.ssr_gbuffer_b,
@@ -967,6 +1072,9 @@ bool AtLightingDraw(command_list* cmd_list, CommandListData& data, const ff7rt::
   if (pt_skip && !data.direct_judge_asked && !data.in_render_pass) JudgeForLights(cmd_list, data);
   if (data.current.sun_projection) {
     NoteAttenuation(cmd_list, data);
+    if (data.current.level_shadow.known) CopyLevelShadow(cmd_list, data);
+    else if (data.current.cascade_globals.reg != 0xFF)
+      NoteCascade(data, PixelConstants(data, ff7r::Layouts::Of(cmd_list->get_device()), data.current.cascade_globals));
     // Where ours replace it, the texture starts the frame at 1 (docs/recon.md) until ours write it.
     if (((g_skip_sun_projection.load(std::memory_order_relaxed) && SunOn() && OursRanLately(g_sun_ran_at)) ||
          pt_skip) &&

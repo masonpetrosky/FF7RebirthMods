@@ -13,7 +13,8 @@
 
 namespace ff7rt::bake_grid {
 struct Inputs;
-}
+struct VoteInputs;
+}  // namespace ff7rt::bake_grid
 
 namespace ff7rt::gi {
 
@@ -47,7 +48,11 @@ constexpr uint32_t kLevelBins = 256;
 // Its high bit is a temporary marker. Never save a room estimate as LastSky.
 constexpr uint32_t kRoomLevel = 0x80000000u;
 constexpr uint32_t kHistogramWords = 7 * kLevelBins;
-constexpr uint64_t kLevelBytes = 56;  // (the bake's grid lies behind them in the same buffer: bake_grid.h)
+// Behind the bins, the surfaces whose votes wait for the composite (sky_level.hlsli): as many as the calibration looks
+// at in a frame of 7680 x 4320.
+constexpr uint32_t kVotesAcross = 480, kVotesDown = 34, kVoteBytes = 32;
+// (The bake's grid lies behind them in the same buffer, and behind it the level's shadow map: bake_grid.h, sun_map.h.)
+constexpr uint64_t kLevelBytes = 56;
 constexpr uint32_t kCalibrateEvery = 8;
 struct LevelSettings {
   float first_sky[3] = {4100.0f, 4600.0f, 6400.0f};
@@ -62,6 +67,8 @@ struct LevelSettings {
   float day_shut = 1e-4f, day_open = 1e-3f, day_cap = 0.0f;
   float day_least = 0.0f;  // and how many times that level it is at the least (bake_grid::kDayLess)
   bool forget = false;     // a load has led to another place: as at the start, nothing is known of its light
+  bool arriving = false;   // the view has come from far off a moment ago, by that or by a cut: a sky unlike the known
+                           // one is another, where no sun tells
   // How much of its sun the game takes off the characters and props marked for it in this shot, 0 to 1: a ray that
   // meets one finds as much of it as the picture shows there (probes_common.hlsli, SunOnMoving).
   float sun_taken = 0;
@@ -70,6 +77,9 @@ struct LevelSettings {
   // How much of the bounced light that is shown is the artists', 0 to 1, and how much of that they leave on the
   // surfaces marked for it in this shot (fill_light.hlsli).
   float fill = 0, fill_dim = 1;
+  // The sky's votes wait for the game's composite, where RecordVotes casts them by the light that is shown there. Else
+  // they go by the bake as SampleGI has it, whose colour is not what the picture has (bake_grid.hlsl).
+  bool votes_at_composite = false;
 };
 
 // Our persistent buffers (made by Initialize, in the COMMON state between our blocks): the sky's votes, the sky.
@@ -178,6 +188,9 @@ ID3D12Resource* SamplesBuffer(uint64_t bytes);
 //   RecordEnd: the sky into the log's readback ring, our buffers back to COMMON.
 void RecordSky(ID3D12GraphicsCommandList* list, LightInputs& in, const LevelSettings& settings,
                const bake_grid::Inputs* grid = nullptr);
+// After it in the frame, with LevelSettings::votes_at_composite: before the game's composite, with what that one has
+// bound, for a view of width x height (RecordSky's). The sky takes them in the next frame.
+void RecordVotes(ID3D12GraphicsCommandList* list, bake_grid::VoteInputs in, uint32_t width, uint32_t height);
 bool RecordRays(ID3D12GraphicsCommandList* list, LightInputs& in, bool reuse);
 void RecordEnd(ID3D12GraphicsCommandList* list, const LightInputs& in);
 // All of them in order (the tests').

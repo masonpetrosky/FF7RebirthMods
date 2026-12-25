@@ -57,6 +57,8 @@ def main():
             break
         elif msg.type == rd.TargetControlMessageType.Noop:
             time.sleep(0.1)
+        elif msg.type == rd.TargetControlMessageType.CaptureProgress:
+            pass  # one for every step of the writing
         else:
             log("message %s" % msg.type)
     control.Shutdown()

@@ -7,9 +7,10 @@
 #pragma once
 
 #include <algorithm>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
-#include <cstring>
+#include <functional>
 #include <memory>
 #include <set>
 #include <sstream>
@@ -41,7 +42,8 @@ class KalmScene {
   // Set before Open: the frame's other environment chains, a survey reference each (tools/export_chains_f8775.sh:
   // Kalm's main view draws its environment in nine base pass dispatches, the main survey reference holds one), replayed
   // in every frame beside the main game (FakeFrames::more_games); Open then waits for the groups their base passes draw
-  // too, with the add-on's own memory budgets (the whole view does not fit the tests' smaller ones).
+  // too, with the add-on's own memory budgets (the whole view does not fit the tests' smaller ones; the room for
+  // instances as Open's settings say, when they say anything of it).
   std::vector<std::string> more_surveys;
   std::vector<std::unique_ptr<FakeGame>> more_games;
 
@@ -90,14 +92,22 @@ class KalmScene {
     }
     width = frames_->width;
     height = frames_->height;
+    return Start(settings, error);
+  }
+
+  // The manager with `settings` (with more chains at least the add-on's own budgets; `blas_mb` instead when not 0),
+  // then frames until every group is built. Again, once it is shut down: the same scene anew.
+  bool Start(const capture::Settings& settings, std::string* error, uint32_t blas_mb = 0) {
     capture::Settings budgets = settings;
     if (!more_games.empty()) {  // the add-on's defaults (FF7RebirthRayTracing.ini)
       budgets.copies_mb = std::max(budgets.copies_mb, 128u);
       budgets.work_mb = std::max(budgets.work_mb, 128u);
       budgets.soup_mb = std::max(budgets.soup_mb, 512u);
-      budgets.blas_mb = std::max(budgets.blas_mb, 1024u);
-      budgets.max_instances = std::max(budgets.max_instances, capture::Settings{}.max_instances);
+      budgets.blas_mb = std::max(budgets.blas_mb, 768u);
+      if (budgets.max_instances == FakeSettings().max_instances)
+        budgets.max_instances = capture::Settings{}.max_instances;
     }
+    if (blas_mb != 0) budgets.blas_mb = blas_mb;
     if (!manager.Initialize(gpu.device, budgets, error)) {
       *error = "manager: " + *error;
       return false;
@@ -106,9 +116,11 @@ class KalmScene {
     // chains' base passes draw (a chain also culls groups no base pass of the frame draws: hidden in this view, never
     // decoded here).
     std::vector<uint64_t> wanted;
-    for (const auto& [e, x] : game.expected[static_cast<int>(PassKind::kCulling)].elements) wanted.push_back(x.fingerprint);
+    for (const auto& [e, x] : game.expected[static_cast<int>(PassKind::kCulling)].elements)
+      wanted.push_back(x.fingerprint);
     for (const auto& g : more_games)
-      for (const auto& [e, x] : g->expected[static_cast<int>(PassKind::kBase)].elements) wanted.push_back(x.fingerprint);
+      for (const auto& [e, x] : g->expected[static_cast<int>(PassKind::kBase)].elements)
+        wanted.push_back(x.fingerprint);
     frames_->RunUntil(
         [&]() {
           for (const uint64_t fp : wanted)
@@ -117,6 +129,16 @@ class KalmScene {
         },
         more_games.empty() ? 300 : 900, "the groups built");
     return true;
+  }
+
+  // Frames until the environment's structures are all copied into the room they take, and what they had is free again:
+  // their addresses stay from then on. `each` runs after every frame.
+  void Compact(const std::function<void()>& each = nullptr) {
+    for (int i = 0, still = 0; i < 400 && still < 40; ++i) {
+      frames_->Run();
+      if (each) each();
+      still = manager.compactions_left() == 0 ? still + 1 : 0;
+    }
   }
 
   // Lines of a reference file that begin with `word`.
@@ -176,10 +198,8 @@ class KalmScene {
       const bool same_place = !placed.insert(std::vector<uint32_t>(key.begin(), key.begin() + 12)).second;
       key[12] = static_cast<uint32_t>(d.AccelerationStructure);
       key[13] = static_cast<uint32_t>(d.AccelerationStructure >> 32);
-      if (!seen.insert(std::move(key)).second)
-        ++n.stacked;
-      else
-        n.alike += same_place;
+      if (!seen.insert(std::move(key)).second) ++n.stacked;
+      else n.alike += same_place;
     }
     return n;
   }
@@ -192,9 +212,9 @@ class KalmScene {
   }
 
   // Checks (at most `rounds`) until one has the characters and props and, with `masks`, every masked draw's mask is in
-  // (the add-on copies a few a list, and draws are taken in a check's frame; the shadow passes' too when the frames draw
-  // them). Our passes' rays then trace the last check's TLAS, before more frames run (its characters' BLASes are still
-  // in their quarantine).
+  // (the add-on copies a few a list, and draws are taken in a check's frame; the shadow passes' too when the frames
+  // draw them). Our passes' rays then trace the last check's TLAS, before more frames run (its characters' BLASes are
+  // still in their quarantine).
   void CheckWithDraws(int rounds, bool masks) {
     for (int round = 0; round < rounds; ++round) {
       const size_t before = frames_->checks.size();

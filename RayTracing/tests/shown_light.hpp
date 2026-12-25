@@ -1,7 +1,9 @@
 // What a surface shows of the bounced light (src/fill_light.hlsli): the plain mean of ours and the artists', by the
 // share the sky's level says, wherever the game has a bake, and ours alone elsewhere. The artists' part goes by how
 // open the surface is and by what the shot leaves of their ambient light where the surface is marked for it; the whole
-// by the player's lift. SPDX-License-Identifier: MIT
+// by the player's lift. Our part is the light written, theirs what the mark over it asks for (src/fill_mark.h): on each
+// pixel the step under it or over it, and among neighbours just as much as it is.
+// SPDX-License-Identifier: MIT
 
 #pragma once
 
@@ -16,8 +18,10 @@
 #include <vector>
 
 #include "compute.hpp"
+#include "fill_mark.h"
 #include "gpu.hpp"
 #include "kShownLight.h"
+#include "textures.hpp"
 
 namespace ff7rt::test {
 
@@ -57,7 +61,8 @@ inline void CheckShownLight(Gpu& gpu, Checks& check) {
     check(false, "the light shown: " + error);
     return;
   }
-  size_t wrong = 0, strange = 0, numbers = 0;
+  size_t wrong = 0, strange = 0, numbers = 0, mistold = 0, told = 0;
+  double beside = 0;  // the marks' own light against the right one, in log2, all of them together
   for (const auto& [share, left] : {std::pair{0.0f, 1.0f}, std::pair{1.0f / 3, 0.05f}, std::pair{1.0f, 0.5f}}) {
     std::vector<float> words(32, 0.0f);
     words[12] = share, words[13] = left;  // (sky_level.hlsli, kFillAt and kFillDimAt)
@@ -82,19 +87,39 @@ inline void CheckShownLight(Gpu& gpu, Checks& check) {
       const double by = c.bake[3] == 1 ? share : 0;
       const double lit = c.open * (i % 3 == 0 ? left : 1.0f);
       for (int k = 0; k < 3; ++k) {
-        const double artists = std::isnan(c.bake[k]) ? 0 : std::max(c.bake[k], 0.0f) * lit;
-        const double right = std::min((c.ours[k] * (1 - by) + artists * by) * c.level, 60000.0);
+        const double right = std::min(c.ours[k] * (1 - by) * c.level, 60000.0);
         strange += !std::isfinite(got[k]) || got[k] < 0 || got[k] > 60000;
         wrong += std::fabs(got[k] - right) > 1e-4 * right + 1e-6 * (1 + c.ours[k] * c.level);
       }
-      wrong += got[3] != 2;  // (the composite's marker of ours)
+      // The mark: a half float to the bit, which says how bright the artists' part is, to a step of its own (a 24th of
+      // a stop), and how large a part of the bake's light, to half a step (an 8th).
+      const uint16_t bits = FloatToHalf(got[3]);
+      const fill_mark::Mark mark = fill_mark::ReadMark(bits);
+      double theirs = 0;
+      constexpr double kLuminance[] = {0.2126, 0.7152, 0.0722};
+      for (int k = 0; k < 3; ++k) theirs += kLuminance[k] * (std::isnan(c.bake[k]) ? 0 : std::max(c.bake[k], 0.0f));
+      const double part = by * lit * c.level, light = theirs * part;
+      wrong += !mark.ours || HalfToFloat(bits) != got[3];
+      const auto apart = [](double x, double y) { return std::fabs(std::log2(x / y)); };
+      if (light < 6.2e-5) mistold += mark.light > 7e-5;
+      else if (light < 60) {
+        mistold += apart(mark.light, light) > 0.043 || (part > 0.0065 && part < 1.4 && apart(mark.part, part) > 0.127);
+        if (light > 1e-4 && mark.light > 0) beside += std::log2(mark.light / light), ++told;
+      }
       numbers += got[6] != 1;
       const double t = std::clamp((c.roughness - 0.10) / 0.52, 0.0, 1.0);
       wrong += std::fabs(got[4] - t * t * (3 - 2 * t)) > 1e-4;
       wrong += std::fabs(got[5] - (c.distance < 0 ? 1.0 : std::min(c.distance / 100.0, 1.0))) > 1e-5;
     }
   }
-  std::printf("The light shown: %zu cases, %zu wrong, %zu no light at all\n", 3 * kCases, wrong, strange);
+  beside /= static_cast<double>(std::max<size_t>(told, 1));
+  std::printf(
+      "The light shown: %zu cases, %zu wrong, %zu no light at all, %zu marks that ask for another part; the mean of "
+      "%zu "
+      "beside the right one by %+.2f%%\n",
+      3 * kCases, wrong, strange, mistold, told, 100 * (std::exp2(beside) - 1));
+  check(mistold == 0, "the mark over a surface's light does not ask for the artists' share of it");
+  check(told > kCases && std::fabs(beside) < 0.001, "the marks together ask for more or less than the artists' share");
   check(wrong == 0 && strange == 0, "a surface shows another light than the mean of the two");
   check(numbers == 0, "the rays' numbers are not the sequence's");
 }

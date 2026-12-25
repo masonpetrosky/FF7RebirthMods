@@ -98,6 +98,11 @@ DXGI_FORMAT TargetFormat(DXGI_FORMAT format) {
   }
 }
 
+// Bit 5 of the sun's and the lamps' flags: G-buffer D is bound.
+static uint32_t HairSideBit(const Inputs& in) {
+  return in.gbuffer_d.ptr != 0 ? 1u << 5 : 0u;
+}
+
 // Bits 8-12 of the sun's and the lamps' flags and of the AO's trace mask (surface_rays.hlsli, PassRaysOf).
 static uint32_t BodyBits(const Inputs& in) {
   return (std::min(in.skin_rays_shift, 3u) << 8) | (in.skin_white ? 1u << 10 : 0u) | (std::min(in.pairs, 3u) << 11);
@@ -109,7 +114,8 @@ void PackConstants(const Inputs& in, uint32_t constants[kConstants]) {
     const float biases[3] = {in.normal_bias, in.normal_scale, in.light_bias};
     memcpy(constants, biases, sizeof(biases));
     constants[3] = HairWord(in.hair_bias, in.hair_lets);
-    constants[8] = (in.sun_disc ? (in.shadow_pair ? 5u : 1u) : 0u) | (in.sun_scaled ? 2u : 0u) | BodyBits(in);
+    constants[8] = (in.sun_disc ? (in.shadow_pair ? 5u : 1u) : 0u) | (in.sun_scaled ? 2u : 0u) |
+                   (in.level_map != nullptr ? (in.level_alone ? 24u : 8u) : 0u) | HairSideBit(in) | BodyBits(in);
     constants[9] = in.sun_frame;
     constants[10] = in.sample_cell;
     constants[11] = in.section_slots;
@@ -117,7 +123,8 @@ void PackConstants(const Inputs& in, uint32_t constants[kConstants]) {
     const float biases[3] = {in.normal_bias, in.normal_scale, in.light_bias};
     memcpy(constants, biases, sizeof(biases));
     constants[3] = HairWord(in.hair_bias, in.hair_lets);
-    constants[8] = (in.local_soft ? (in.shadow_pair ? 5u : 1u) : 0u) | (in.bodies_alone ? 8u : 0u) | BodyBits(in);
+    constants[8] = (in.local_soft ? (in.shadow_pair ? 5u : 1u) : 0u) | (in.bodies_alone ? 8u : 0u) | HairSideBit(in) |
+                   BodyBits(in);
     constants[9] = in.local_frame;
     memcpy(constants + 10, &in.local_clearance, 4);
   } else {
@@ -144,13 +151,15 @@ bool Pass::Initialize(ID3D12Device* device, std::string* error) {
   // A and B), t3 the TLAS, t4-t6 records, UV soup and masks as root views, b1 the game's View, b2 its
   // DeferredLightUniforms (the sun's; the AO reads none), b0 space99 our constants; then the sections' sampling (stage
   // 4): t7 a one-descriptor table (the game's G-buffer C), t8 a root view (the local shadows' composite: its rows), u2
-  // the sections' slots; then u3 the scene's fit (scene_fit.hpp) and u5 the albedo records. The game's descriptors are
-  // its own: volatile.
-  D3D12_DESCRIPTOR_RANGE1 ranges[4] = {};
-  for (UINT i = 0; i < 4; ++i)
+  // the sections' slots; then u3 the scene's fit (scene_fit.hpp), u5 the albedo records and t9 the sky's buffer (the
+  // sun's: the level's shadow map in it); t10 a one-descriptor table (the game's G-buffer D, for hair). The game's
+  // descriptors are its own: volatile.
+  constexpr UINT kRegisters[5] = {0, 1, 2, 7, 10};
+  D3D12_DESCRIPTOR_RANGE1 ranges[5] = {};
+  for (UINT i = 0; i < 5; ++i)
     ranges[i] = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
                  1,
-                 i < 3 ? i : 7,
+                 kRegisters[i],
                  0,
                  D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE,
                  0};
@@ -175,6 +184,9 @@ bool Pass::Initialize(ID3D12Device* device, std::string* error) {
   // u5 the albedo records (the sections' sampling learns an environment mesh's colour into them: learned_albedo.hlsli).
   params.push_back(
       compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 5, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE, pixel));
+  params.push_back(
+      compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 9, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE, pixel));
+  params.push_back(compute::RootTable(&ranges[4], pixel));
   root_ = compute::MakeRootSignature(device, params, "screen pass", error,
                                      D3D12_ROOT_SIGNATURE_FLAG_DENY_HULL_SHADER_ROOT_ACCESS |
                                          D3D12_ROOT_SIGNATURE_FLAG_DENY_DOMAIN_SHADER_ROOT_ACCESS |
@@ -603,6 +615,9 @@ bool Pass::Record(ID3D12GraphicsCommandList* list, const Inputs& in, const GameS
   }
   if (in.target_state != D3D12_RESOURCE_STATE_RENDER_TARGET)
     compute::Transition(list, in.target, in.target_state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+  ID3D12Resource* const level_map = in.kind == Kind::kSun ? in.level_map : nullptr;
+  if (level_map != nullptr)
+    compute::Transition(list, level_map, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
   list->OMSetRenderTargets(1, &target, FALSE, nullptr);
   list->SetGraphicsRootSignature(root_);
   list->SetGraphicsRootDescriptorTable(0, in.depth);
@@ -626,9 +641,14 @@ bool Pass::Record(ID3D12GraphicsCommandList* list, const Inputs& in, const GameS
   list->SetGraphicsRootUnorderedAccessView(12, sampling ? in.sections : in.fit);
   list->SetGraphicsRootUnorderedAccessView(13, in.fit);
   list->SetGraphicsRootUnorderedAccessView(14, sampling ? in.albedo_records : in.fit);
+  // (Without the map any buffer: nothing reads it then.)
+  list->SetGraphicsRootShaderResourceView(15, level_map != nullptr ? level_map->GetGPUVirtualAddress() : in.records);
+  list->SetGraphicsRootDescriptorTable(16, in.gbuffer_d.ptr != 0 ? in.gbuffer_d : in.gbuffer_b);
   list->SetPipelineState(pipeline);
   list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
   list->DrawInstanced(3, 1, 0, 0);
+  if (level_map != nullptr)
+    compute::Transition(list, level_map, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
   if (in.target_state != D3D12_RESOURCE_STATE_RENDER_TARGET)
     compute::Transition(list, in.target, D3D12_RESOURCE_STATE_RENDER_TARGET, in.target_state);
 
@@ -759,6 +779,7 @@ bool Pass::RecordLocalUnshadowed(ID3D12GraphicsCommandList* list, const Inputs& 
   list->SetGraphicsRootUnorderedAccessView(12, in.fit);
   list->SetGraphicsRootUnorderedAccessView(13, in.fit);
   list->SetGraphicsRootUnorderedAccessView(14, in.fit);  // the albedo records: none learned here
+  list->SetGraphicsRootDescriptorTable(16, in.gbuffer_d.ptr != 0 ? in.gbuffer_d : in.gbuffer_b);
   list->SetPipelineState(composite_pso);
   list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
   list->DrawInstanced(3, 1, 0, 0);

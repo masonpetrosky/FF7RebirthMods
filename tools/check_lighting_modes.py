@@ -86,10 +86,11 @@ def verify_counters(name: str, frames: int, block: str) -> None:
         0,
         0,
     )
-    pattern = audit.FIELDS["ao"].pattern.replace("ours", "the game's" if ao == "x" else "ours")
-    require(
-        pattern.replace("1 rays", "2 rays" if ao == "q" else "1 rays"), frames, frames, frames if ao != "x" else 0, 0
-    )
+    beside = pt or (gi != "x" and reflections != "x")  # they bring their own
+    owner = audit.AO_BESIDE if beside else "the game's" if ao == "x" else "ours"
+    pattern = audit.FIELDS["ao"].pattern.replace("ours", owner)
+    passes = frames if owner == "ours" else 0
+    require(pattern.replace("1 rays", "2 rays" if ao == "q" else "1 rays"), frames, frames, passes, 0)
     require(audit.FIELDS["skin"].pattern, frames, frames, 0)
     require(audit.FIELDS["stale"].pattern, 0)
 
