@@ -16,6 +16,9 @@
 #define FF7RT_DL_FLOAT4_ARRAY(name, n) float4 name[n]
 #endif
 
+// A place with this few lamps asks each by a ray of its own, whatever the preset.
+FF7RT_DL_CONST kFewLamps = 8u;
+
 FF7RT_DL_CONST kFlagSoftLamp = 1u << 0;
 FF7RT_DL_CONST kFlagSoftSun = 1u << 1;
 FF7RT_DL_CONST kFlagTemporal = 1u << 2;

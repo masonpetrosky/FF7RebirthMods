@@ -20,6 +20,7 @@
 
 #include "capture_manager.hpp"
 #include "compute.hpp"
+#include "direct_light_shared.h"
 #include "kLocalDiInitial.h"
 #include "kLocalDiShade.h"
 #include "kLocalDirect.h"
@@ -1154,7 +1155,9 @@ int main(int argc, char** argv) {
                 "%zu changed with the other preset, %zu invalid\n",
                 kNoiseFrames, preset.c_str(), ratio, np50, np90, nmean, changed, bad);
             check(bad == 0, "invalid first-frame light");
-            check(changed != 0, "direct-light presets identical on the first frame");
+            // (Where every place has few lamps, each is asked by a ray of its own in either preset.)
+            check((changed != 0) == (ring_stats.most_live > kFewLamps),
+                  "the direct-light presets differ where no place has lamps to choose from, or nowhere at all");
             check(std::abs(ratio - 1) <= 0.02, "first-frame light off by over 2%");
             check(np50 <= 0.10 && np90 <= 0.50, "excessive first-frame noise");
           }

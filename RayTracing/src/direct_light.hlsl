@@ -682,11 +682,10 @@ float SunVisibility(uint2 pixel, float3 surface, float cam_dist, GameSurface s, 
   return level * vis / float(n);
 }
 
-// Where a place has this few lamps, each that counts is asked by a ray of its own, as a body's pixel asks its own. That
+// Where a place has few lamps (kFewLamps), each that counts is asked by a ray of its own, as a body's pixel asks its own. That
 // costs no more than choosing one of them and asking about it, the frame before's and a neighbour's, with the rays that
 // find out what those could see and what has opened since; and it is sure of every lamp in every frame
 // (docs/recon.md, "Few lamps: a ray each").
-static const uint kFewLamps = 8u;
 static const float kWeakLamp = 0.05;  // less than this share of the place's light: drawn by lot among the weak
 
 [numthreads(8, 8, 1)] void DirectLightPT(uint3 id : SV_DispatchThreadID) {
