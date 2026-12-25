@@ -33,14 +33,15 @@ static_assert(kInsideAt < FF7RT_RAY_LIFTS_SEEN && FF7RT_RAY_LIFTS_SEEN < kMetAt 
               "a name a row of the grid, the previous verdict, the culled faces' counts and the ray lifts'");
 static_assert(kWords <= FF7RT_RAY_LIFTS_HEAD && FF7RT_RAY_LIFTS_HEAD < FF7RT_BODY_MARKS_AT,
               "the body marks begin behind the verdict's words and the lifts' one");
-// The buffer whole, with what RecordMarks leaves of a view of `width` x `height`: the body marks, a bit a pixel, and
-// the ray lifts, a byte, twice (ray_lift.h). Ours holds the marks of 8K, and the lifts too of a view up to 4K (the
-// picture before DLSS).
+// The buffer whole, with what RecordMarks leaves of a view of `width` x `height`: the body marks, a bit a pixel, the
+// ray lifts, a byte, twice, and the bright marks, a bit (ray_lift.h). Ours holds the marks of 8K, and the lifts too of
+// a view up to 4K (the picture before DLSS).
 constexpr uint64_t MarksBytes(uint32_t width, uint32_t height) {
   return (FF7RT_BODY_MARKS_AT + uint64_t{FF7RT_BODY_MARKS_ROW(width)} * height) * 4;
 }
 constexpr uint64_t BufferBytes(uint32_t width, uint32_t height) {
-  return MarksBytes(width, height) + 2 * uint64_t{FF7RT_RAY_LIFTS_ROW(width)} * height * 4;
+  return MarksBytes(width, height) +
+         (2 * uint64_t{FF7RT_RAY_LIFTS_ROW(width)} + FF7RT_BODY_MARKS_ROW(width)) * height * 4;
 }
 constexpr uint32_t kMostWidth = 7680, kMostHeight = 4320;
 constexpr uint64_t kOurBytes = BufferBytes(3840, 2160);
@@ -82,6 +83,7 @@ struct MarkInputs {
   D3D12_GPU_VIRTUAL_ADDRESS tlas = 0, records = 0, uv_soup = 0, masks = 0;  // the view's scene (alpha.hlsli)
   uint32_t alpha_limits[3] = {};
   D3D12_GPU_DESCRIPTOR_HANDLE gbuffer_a = {};  // for the lifts
+  D3D12_GPU_DESCRIPTOR_HANDLE gbuffer_c = {};  // for the bright marks, which go with the lifts; none without it
 };
 void RecordMarks(ID3D12GraphicsCommandList* list, const MarkInputs& in);
 

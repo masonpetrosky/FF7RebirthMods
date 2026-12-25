@@ -282,8 +282,8 @@ void JudgeFit(ID3D12GraphicsCommandList* list, CommandListData& data, D3D12_GPU_
 // passes that has its G-buffers. Leaves the compute state, as JudgeFit.
 void MarkPixels(ID3D12GraphicsCommandList* list, CommandListData& data, D3D12_GPU_DESCRIPTOR_HANDLE depth,
                 D3D12_GPU_DESCRIPTOR_HANDLE gbuffer_a, D3D12_GPU_DESCRIPTOR_HANDLE gbuffer_b,
-                D3D12_GPU_VIRTUAL_ADDRESS view, const ff7rt::capture::Manager::SceneView& scene,
-                ff7rt::capture::Manager::TimingKind then) {
+                D3D12_GPU_DESCRIPTOR_HANDLE gbuffer_c, D3D12_GPU_VIRTUAL_ADDRESS view,
+                const ff7rt::capture::Manager::SceneView& scene, ff7rt::capture::Manager::TimingKind then) {
   if (!g_fit_ready.load(std::memory_order_relaxed) ||
       (data.marks_view_key == data.view_key && data.marks_frame == data.view_frame))
     return;
@@ -291,6 +291,9 @@ void MarkPixels(ID3D12GraphicsCommandList* list, CommandListData& data, D3D12_GP
                                      scene.tlas, scene.records, scene.uv_soup, scene.masks};
   memcpy(in.alpha_limits, scene.alpha_limits, sizeof(in.alpha_limits));
   if (g_ray_lifts.load(std::memory_order_relaxed)) in.gbuffer_a = gbuffer_a;
+  in.gbuffer_c = gbuffer_c;
+  ++g_marks;
+  if (gbuffer_c.ptr != 0) ++g_marks_coloured;
   g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kMarksPass);
   ff7rt::scene_fit::RecordMarks(list, in);
   g_manager.NextPassTiming(list, &data.work, then);

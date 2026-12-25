@@ -101,6 +101,9 @@ void OnResetCommandList(command_list* cmd_list) {
   data->fit_frame = 0xFFFFFFFFu;
   data->marks_view_key = 0;
   data->marks_frame = 0xFFFFFFFFu;
+  data->colour = {};
+  data->colour_view_key = 0;
+  data->colour_frame = 0xFFFFFFFFu;
   for (CommandListData::VertexBuffer& vb : data->vertex_buffers) vb = {};
   data->index_buffer = {};
 }

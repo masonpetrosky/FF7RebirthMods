@@ -119,6 +119,8 @@ SAVE_FOLDERS = [
     for docs in (os.path.join("OneDrive", "Documents"), "Documents")
 ]
 SAVES_KEPT = os.path.join(os.path.dirname(MARKER), "saves_kept")
+# The output size and the window's mode, which the game keeps beside its saves' folder: kept and put back with them.
+WINDOW_SETTINGS = os.path.join("Saved", "Config", "WindowsNoEditor", "GameUserSettings.ini")
 
 
 def now():
@@ -262,12 +264,13 @@ def coming(marker, when=None):
 
 
 def save_files():
-    """The save files, {path: their bytes' SHA-256}: every slot and the system files."""
+    """The save files, {path: their bytes' SHA-256}: every slot and the system files, and last the window's settings."""
     for root in SAVE_FOLDERS:
-        found = {
-            path: hashlib.sha256(open(path, "rb").read()).hexdigest()
-            for path in glob.glob(os.path.join(root, "*", "ff7rebirth*.sav"))
-        }
+        paths = glob.glob(os.path.join(root, "*", "ff7rebirth*.sav"))
+        window = os.path.join(os.path.dirname(root), WINDOW_SETTINGS)
+        if paths and os.path.exists(window):
+            paths.append(window)
+        found = {path: hashlib.sha256(open(path, "rb").read()).hexdigest() for path in paths}
         if found:
             return found
     return {}

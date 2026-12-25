@@ -840,7 +840,7 @@ std::string VideoMemory() {
 // Why Ray Reconstruction does not run, for the log and the overlay: off in NPC Motion's settings, no DLSS in the
 // game's (`dlss_ran`: its evaluations moved while we waited), or NPC Motion's own reason.
 std::string RrWhyNot(bool wanted, bool dlss_ran) {
-  if (wanted && !dlss_ran) return "Choose NVIDIA DLSS in Graphics Settings and restart the game";
+  if (wanted && !dlss_ran) return "Choose DLSS as the anti-aliasing method in the game's graphics options";
   char text[256] = {};
   if (auto& why = ff7r::links::RayReconstructionWhyNot(); why.Find() == ff7r::links::Found::kYes)
     why.fn(text, sizeof(text));
@@ -1813,12 +1813,13 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
       snprintf(line, sizeof(line),
                "PathTraced direct light (stage 7) %s: our passes %llu, skipped %llu%s%s; game draws skipped: local "
                "lights %llu, local projections %llu, sun %llu; our scene judged after them %llu times%s, before them "
-               "%llu in all.",
+               "%llu in all; %llu of %llu views marked with their base colour.",
                g_direct_failed.load() ? "not available"
                : PathTracedActive()   ? "on"
                                       : "off",
                dp - last_dir_p, ds - last_dir_s, dir_why.empty() ? "" : " — ", dir_why.c_str(), sll - last_sk_ll,
-               slp - last_sk_lp, ssl - last_sk_sl, late - last_late, late_why.c_str(), g_direct_judged_first.load());
+               slp - last_sk_lp, ssl - last_sk_sl, late - last_late, late_why.c_str(), g_direct_judged_first.load(),
+               g_marks_coloured.load(), g_marks.load());
       g_part.Log(reshade::log::level::info, line);
       last_late = late;
       last_dir_p = dp;

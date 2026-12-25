@@ -69,6 +69,21 @@ std::vector<float> Light(Context& ctx, ID3D12Resource* out, std::vector<float>* 
 }
 }  // namespace
 
+void MarkBright(Context& ctx) {
+  test::DispatchHarness& composite = ctx.scene.composite;
+  direct_light::Inputs in;
+  if (!Bound(ctx, &in, &ctx.error) ||
+      !composite.Run(composite.shader(), nullptr, &ctx.error, [&](ID3D12GraphicsCommandList* list) {
+        scene_fit::MarkInputs marks = {in.depth, in.gbuffer_b, in.view,    ctx.width, ctx.height,
+                                       in.tlas,  in.records,   in.uv_soup, in.masks};
+        std::copy_n(in.alpha_limits, 3, marks.alpha_limits);
+        marks.gbuffer_a = in.gbuffer_a;
+        marks.gbuffer_c = in.gbuffer_c;
+        scene_fit::RecordMarks(list, marks);
+      }))
+    ctx.check(false, "the bright surfaces were not marked: " + ctx.error);
+}
+
 void RunPlayerDirect(Context& ctx, const std::vector<uint8_t>& kinds, bool profile, bool noise) {
   test::DispatchHarness& composite = ctx.scene.composite;
   direct_light::Inputs in;
@@ -81,7 +96,7 @@ void RunPlayerDirect(Context& ctx, const std::vector<uint8_t>& kinds, bool profi
     ctx.check(ran, "the direct light was not recorded: " + ctx.error);
     return ran;
   };
-  const auto shown = std::count_if(kinds.begin(), kinds.end(), [](uint8_t k) { return k != kRest; });
+  const auto shown = std::count_if(kinds.begin(), kinds.end(), OfBody);
   for (bool high : {false, true}) {
     in.no_glossy_ris = !high;
     in.test_out = 0;
@@ -115,7 +130,7 @@ void RunPlayerDirect(Context& ctx, const std::vector<uint8_t>& kinds, bool profi
       if (f + 1 < warm) continue;
       const std::vector<float> light = Light(ctx, out, f < warm ? nullptr : &mean, &invalid);
       for (size_t p = 0; p < ctx.pixels; ++p)
-        if (kinds[p] != kRest) (f < warm ? first : later) += light[p];
+        if (OfBody(kinds[p])) (f < warm ? first : later) += light[p];
       if (f >= warm && noise) grain.Add(light);
     }
     out->Release();

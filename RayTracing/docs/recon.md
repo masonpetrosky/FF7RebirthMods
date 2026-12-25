@@ -47,6 +47,7 @@ Evergreen renderer findings from RenderDoc captures and DXIL analysis. Chronolog
 - Rays that the game's shading makes useless (2026-12-25)
 - Cut-out clothes are mostly whole (2026-12-25)
 - Few lamps: a ray each (2026-12-25)
+- White cloth: more rays (2026-12-25)
 - What the instance table holds (2026-12-24)
 - What our scene takes of the video memory (2026-12-25)
 - Our copy before the drawn surface (2026-12-24)
@@ -1748,6 +1749,30 @@ that counts now gets a ray of its own, as on a body, and those under a twentieth
 Shared samples stay from frame to frame, and so does their noise: the grain is finer with them, the blotches that Ray
 Reconstruction cannot tell from light are a third weaker without. The points on the lamps are spread over pixels and
 frames (`NetSeed`). Nothing has to be found out about a shadow that moved on, either.
+
+## White cloth: more rays (2026-12-25)
+
+A player without a newer library has Ray Reconstruction 310.3.0, the game's own, whose newest model is preset D. Cid's
+close-ups in the cabin (`captures/cabin/pd-*`, D asked of 310.9.16) have faces and eyes as clean as with F. His white
+scarf keeps its grain for the whole shot with D where it gets bounced light alone; with F it is gone 0.2 s after the
+cut. Eight rays a pixel (`pt_debug` 16) nearly cure it: it is our noise, and white cloth shows what a dark coat hides.
+
+The pass that traces the light on characters runs before the composite and has no base colour. The view's marks are
+made at the first light draw, which has it bound, so they keep a second bit a pixel (`body_marks.hlsl`, `Bright`).
+Path tracing takes those draws away and marks at SampleGI, which has none either: there the marks take the descriptor
+a light's draw of the same view and frame had (`NoteColour`; the first build without it marked nothing, and only the
+log's "views marked with their base colour" would have said so: 4,707 of 4,715 since). What is marked bright: a
+surface that is no skin, eye or hair and gives back over 0.35 of the light. On a character it gets four rays, in
+Performance and in Quality, in the list of skin and eyes. Where that draw binds no base colour nothing is marked.
+
+| the cabin, bright pixels (1.4% of the view) | one ray | four rays |
+|---|---|---|
+| a pixel strays, frame to frame | 0.207 | 0.096 |
+| the mean of 8 x 8 pixels does | 0.026 | 0.012 |
+| RT and PT Performance, ms at 1080p | 9.8, 9.7 | 10.3, 10.3 |
+
+In the game the scarf's folds are smooth with D from 0.4 s after the cut on (`captures/cabin/scarf-D`, `scarf-F`).
+Their light is the same (145.1 and 145.0 nits). The marks' own pass is not slower beyond its spread (0.31, 0.34 ms).
 
 ## What the instance table holds (2026-12-24)
 

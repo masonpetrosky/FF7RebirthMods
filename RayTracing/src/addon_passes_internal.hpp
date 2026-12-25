@@ -14,6 +14,7 @@ namespace ff7rt::addon {
 // (Once a view. Its time is its own in the log; `then`: what the list's work after it counts as.)
 void MarkPixels(ID3D12GraphicsCommandList* list, CommandListData& data, D3D12_GPU_DESCRIPTOR_HANDLE depth,
                 D3D12_GPU_DESCRIPTOR_HANDLE gbuffer_a, D3D12_GPU_DESCRIPTOR_HANDLE gbuffer_b,
+                D3D12_GPU_DESCRIPTOR_HANDLE gbuffer_c,  // none where the pass has none bound
                 D3D12_GPU_VIRTUAL_ADDRESS view, const ff7rt::capture::Manager::SceneView& scene,
                 ff7rt::capture::Manager::TimingKind then);
 void JudgeFit(ID3D12GraphicsCommandList* list, CommandListData& data, D3D12_GPU_DESCRIPTOR_HANDLE depth,

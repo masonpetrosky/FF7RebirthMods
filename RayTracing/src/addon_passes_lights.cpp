@@ -314,7 +314,7 @@ bool PrepareLightPass(command_list* cmd_list, CommandListData& data, ff7rt::scre
     return false;
   }
   JudgeFit(list, data, in.depth, in.view, scene);  // our pass discards where our scene does not fit the view
-  if (!judge_only) MarkPixels(list, data, in.depth, in.gbuffer_a, in.gbuffer_b, in.view, scene, timing);
+  if (!judge_only) MarkPixels(list, data, in.depth, in.gbuffer_a, in.gbuffer_b, in.gbuffer_c, in.view, scene, timing);
   in.TakeScene(scene);
   in.fit = ff7rt::scene_fit::Address();
   // Sample pre-lamp SceneColor (base-pass emissive only) once per view right before the first light draw (AtAoReader).
@@ -1049,6 +1049,21 @@ void JudgeForLights(command_list* cmd_list, CommandListData& data) {
   g_direct_judge_why = why;
 }
 
+// The view's base colour where a light's draw binds it, for the marks made at SampleGI (MarkPixels).
+void NoteColour(command_list* cmd_list, CommandListData& data) {
+  const LightLayout& l = data.current.lighting;
+  if (l.gbuffer_c.reg == 0xFF || l.view.reg == 0xFF || !data.usable) return;
+  device* dev = cmd_list->get_device();
+  const auto* layouts = ff7r::Layouts::Of(dev);
+  const buffer_range* view = layouts != nullptr ? PixelConstants(data, layouts, l.view) : nullptr;
+  if (view == nullptr) return;
+  ViewIdentityOf(data, *view);
+  if (data.view_key == 0 || (data.colour_view_key == data.view_key && data.colour_frame == data.view_frame)) return;
+  if (!BoundEntry(dev, *layouts, data.graphics, shader_stage::pixel, l.gbuffer_c, false, &data.colour)) return;
+  data.colour_view_key = data.view_key;
+  data.colour_frame = data.view_frame;
+}
+
 // At a draw (`draw` its arguments): the sun's, local lights', and AO's notes and passes, and SSR's note. Returns true
 // when the draw is a lighting/projection draw (not a character/prop caster draw). `*suppress_draw` is set true when
 // Tier 2 local shadows already executed the game's draw into our scratch RT and composited it onto SceneColor, and for
@@ -1070,6 +1085,7 @@ bool AtLightingDraw(command_list* cmd_list, CommandListData& data, const ff7rt::
   const bool pt_skip =
       lights && data.viewport_count && data.direct_view.Covers(data.viewports[0].Width, data.viewports[0].Height);
   if (pt_skip && !data.direct_judge_asked && !data.in_render_pass) JudgeForLights(cmd_list, data);
+  if ((data.current.local_light || data.current.sun_light) && PathTracedActive()) NoteColour(cmd_list, data);
   if (data.current.sun_projection) {
     NoteAttenuation(cmd_list, data);
     if (data.current.level_shadow.known) CopyLevelShadow(cmd_list, data);

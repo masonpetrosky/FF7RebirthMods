@@ -76,8 +76,11 @@ class Timings {
 };
 
 // What a pixel shows: skin, eyes and hair by the game's shading model, other strands and fur by our marks
-// (scene_fit.hpp), and the rest.
-enum Kind : uint8_t { kRest, kSkin, kEyes, kHair, kStrands, kKinds };
+// (scene_fit.hpp), so are bright surfaces of anything, white cloth above all, and the rest.
+enum Kind : uint8_t { kRest, kSkin, kEyes, kHair, kStrands, kBright, kKinds };
+inline bool OfBody(uint8_t kind) {
+  return kind != kRest && kind != kBright;
+}
 
 // How far a pixel's light strays from its own mean from frame to frame, and how far the mean of 8x8 pixels of a kind
 // does (what Ray Reconstruction is left with once the grain is blurred), before it has seen any of it: as shares of the
@@ -106,7 +109,7 @@ class KindNoise {
   }
 
   void Report(const char* what) const {
-    static constexpr const char* kNames[kKinds] = {"the rest", "skin", "eyes", "hair", "strands and fur"};
+    static constexpr const char* kNames[kKinds] = {"the rest", "skin", "eyes", "hair", "strands and fur", "bright"};
     std::printf("Player light %s:", what);
     for (int k = 0; k < kKinds; ++k) {
       double mean = 0, grain = 0, blotch = 0, run_grain = 0, run_blotch = 0;
@@ -159,6 +162,9 @@ class KindNoise {
   uint32_t width_, height_, frames_ = 0;
   std::vector<Sum> pixels_, blocks_;
 };
+
+// The view's marks with the game's base colour, from the composite's bindings (the marks of MarkView have none).
+void MarkBright(Context& ctx);
 
 // Path tracing's direct light on the frame, as the add-on records it at the game's composite (`kinds`: Kind a pixel):
 // its time, how far it strays (with --images its mean as a picture), or that it is light and as bright in a cut's first

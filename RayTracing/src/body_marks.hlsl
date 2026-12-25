@@ -6,6 +6,9 @@
 //
 // Once a view, a bit a pixel, behind the verdict in the scene fit's buffer (scene_fit.hpp), which every pass that lights
 // the view has bound: surface_rays.hlsli's BodyPixel reads them. A pixel marked in vain costs a few rays, no more.
+//
+// Beside it, where the light draw has the game's base colour bound, a second bit: a surface so bright that the noise of
+// its bounced light is seen (Bright). A character's gets more rays (path_indirect.hlsl, PathIndirectChar).
 // SPDX-License-Identifier: MIT
 
 #include "view_layout.h"
@@ -16,6 +19,7 @@ RaytracingAccelerationStructure Scene : register(t2);
 ByteAddressBuffer Records : register(t3);  // alpha.hlsli
 ByteAddressBuffer UvSoup : register(t4);
 ByteAddressBuffer Masks : register(t5);
+Texture2D<float4> GBufferC : register(t6);  // base colour (linear when loaded); read only where has_colour
 RWByteAddressBuffer Fit : register(u0);
 
 cbuffer View : register(b1) {
@@ -26,7 +30,8 @@ cbuffer Constants : register(b0, space99) {
   uint alpha_records;  // alpha.hlsli's limits
   uint alpha_uv_slots;
   uint alpha_mask_slots;
-  uint lifts_head;  // ray_lift.h, FF7RT_RAY_LIFTS_HEAD: whether the view gets ray lifts too
+  uint lifts_head;  // ray_lift.h, FF7RT_RAY_LIFTS_HEAD: whether the view gets ray lifts and bright marks too
+  uint has_colour;  // whether G-buffer C is bound
 };
 
 #include "alpha.hlsli"
@@ -68,17 +73,35 @@ bool OfStrands(int2 pixel) {
   return false;
 }
 
-groupshared uint g_bits;
+// White cloth shows the grain of light that a dark coat hides, and Ray Reconstruction's older models leave it standing
+// (docs/recon.md, "White cloth"). Skin and eyes have more rays already, hair takes its light by strands.
+static const float kBright = 0.35;  // of the light that falls on it, what it gives back
+
+bool Bright(int2 pixel) {
+  const float4 b = GBufferB.Load(int3(pixel, 0));
+  const uint model = uint(round(b.a * 255)) & 15u;
+  if (has_colour == 0 || !MayBeStrands(model)) return false;
+  return dot(GBufferC.Load(int3(pixel, 0)).rgb, float3(0.2126, 0.7152, 0.0722)) * (1 - GameMetallic(b.r, model)) >
+         kBright;
+}
+
+groupshared uint g_bits, g_bright;
 
 [numthreads(32, 1, 1)] void MarkBodies(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID,
                                        uint x : SV_GroupIndex) {
-  if (x == 0) g_bits = 0;
+  if (x == 0) g_bits = g_bright = 0;
   if (x == 0 && all(group.xy == 0)) Fit.Store(FF7RT_RAY_LIFTS_HEAD * 4, lifts_head);
   GroupMemoryBarrierWithGroupSync();
   const uint2 size = uint2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy);
-  if (id.x < size.x && id.y < size.y && OfStrands(int2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + int2(id.xy)))
-    InterlockedOr(g_bits, 1u << x);
+  if (id.x < size.x && id.y < size.y) {
+    const int2 pixel = int2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + int2(id.xy);
+    if (OfStrands(pixel)) InterlockedOr(g_bits, 1u << x);
+    if (lifts_head != 0 && Bright(pixel)) InterlockedOr(g_bright, 1u << x);
+  }
   GroupMemoryBarrierWithGroupSync();
   const uint row = FF7RT_BODY_MARKS_ROW(size.x);
-  if (x == 0 && group.x < row && id.y < size.y) Fit.Store((FF7RT_BODY_MARKS_AT + id.y * row + group.x) * 4, g_bits);
+  if (x != 0 || group.x >= row || id.y >= size.y) return;
+  const uint word = id.y * row + group.x;
+  Fit.Store((FF7RT_BODY_MARKS_AT + word) * 4, g_bits);
+  if (lifts_head != 0) Fit.Store((FF7RT_BRIGHT_MARKS_AT(size.x, size.y) + word) * 4, g_bright);
 }

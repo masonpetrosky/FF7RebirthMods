@@ -83,7 +83,11 @@ std::vector<uint8_t> MarkView(Context& ctx, const std::vector<uint8_t>& models, 
     const auto ms = [&](int i) { return double(raw[i + 1] - raw[i]) * 1000.0 / double(ticks) / kTimes; };
     std::printf("Marks timing: strands %.4f ms, with the ray lifts %.4f ms\n", ms(0), ms(2));
   }
-  const auto words = ctx.gpu.ReadArray<uint32_t>(scene_fit::Buffer(), scene_fit::MarksBytes(ctx.width, ctx.height) / 4);
+  MarkBright(ctx);
+  const auto words =
+      ctx.gpu.ReadArray<uint32_t>(scene_fit::Buffer(), scene_fit::BufferBytes(ctx.width, ctx.height) / 4);
+  const size_t bright_at = FF7RT_BRIGHT_MARKS_AT(ctx.width, ctx.height);
+  uint64_t bright_seen[16] = {};
   const uint32_t row = FF7RT_BODY_MARKS_ROW(ctx.width);
   uint64_t marked[16] = {}, seen[16] = {}, others = 0;
   std::vector<uint8_t> kinds(ctx.pixels);
@@ -93,9 +97,16 @@ std::vector<uint8_t> MarkView(Context& ctx, const std::vector<uint8_t>& models, 
       const size_t p = size_t{y} * ctx.width + x;
       const uint32_t model = models[p * 4 + 3] & 15;
       const bool mark = ((words[FF7RT_BODY_MARKS_AT + size_t{y} * row + x / 32] >> (x % 32)) & 1u) != 0;
+      const bool bright = ((words[bright_at + size_t{y} * row + x / 32] >> (x % 32)) & 1u) != 0;
       ++seen[model];
       marked[model] += mark;
-      kinds[p] = model == 3 || model == 5 ? kSkin : model == 9 ? kEyes : model == 7 ? kHair : mark ? kStrands : kRest;
+      bright_seen[model] += bright;
+      kinds[p] = model == 3 || model == 5 ? kSkin
+                 : model == 9             ? kEyes
+                 : model == 7             ? kHair
+                 : mark                   ? kStrands
+                 : bright                 ? kBright
+                                          : kRest;
       others += mark && (model == 0 || model == 3 || model == 5 || model == 7 || model == 9);
       if (mark && !image.empty()) std::fill_n(image.begin() + static_cast<std::ptrdiff_t>(p * 3), 3, 1.0f);
     }
@@ -103,6 +114,9 @@ std::vector<uint8_t> MarkView(Context& ctx, const std::vector<uint8_t>& models, 
   std::printf("Strands marked, by shading model:");
   for (int m = 0; m < 16; ++m)
     if (marked[m] != 0) std::printf(" %d %llu of %llu;", m, marked[m], seen[m]);
+  std::printf("\nBright surfaces, by shading model:");
+  for (int m = 0; m < 16; ++m)
+    if (bright_seen[m] != 0) std::printf(" %d %llu of %llu;", m, bright_seen[m], seen[m]);
   std::printf("\n");
   ctx.check(others == 0, "marks on skin, eyes, hair or unlit things");
   return kinds;

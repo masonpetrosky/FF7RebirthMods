@@ -337,6 +337,7 @@ inline std::atomic<uint64_t> g_direct_passes{0}, g_direct_skipped{0}, g_skipped_
 // Path tracing's views judged before the first light it takes from the game, and those judged only after (the reason in
 // g_direct_judge_why, under g_direct_mutex).
 inline std::atomic<uint64_t> g_direct_judged_first{0}, g_direct_judged_late{0};
+inline std::atomic<uint64_t> g_marks{0}, g_marks_coloured{0};  // views marked, and those with their base colour
 inline std::mutex g_direct_mutex;
 inline std::string g_direct_skip_why, g_direct_judge_why;
 // Our lighting is noise without Ray Reconstruction (docs/plan.md, stage 8, item 1): off until NPC Motion's runs and
@@ -955,6 +956,10 @@ struct __declspec(uuid("3f8c2b6e-91d4-4a7e-b5c0-6e2d8a4f1c97")) CommandListData 
   // The same of its body marks (scene_fit.hpp, RecordMarks).
   uint64_t marks_view_key = 0;
   uint32_t marks_frame = 0xFFFFFFFFu;
+  // The game's base colour as a light's draw of that view and frame had it bound (NoteColour).
+  D3D12_GPU_DESCRIPTOR_HANDLE colour = {};
+  uint64_t colour_view_key = 0;
+  uint32_t colour_frame = 0xFFFFFFFFu;
   struct VertexBuffer {
     uint64_t buffer = 0, offset = 0;
     uint32_t stride = 0;

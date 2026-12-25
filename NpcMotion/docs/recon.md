@@ -288,8 +288,13 @@ and `..._upper_limit`; both at one value give a fixed scale), and both lists off
   code and points all four loads at it; ReShade's unload puts the displacements back. `build/NpcMotion/resolution_menu_test.exe` runs
   the same search on the installed executable: the original loops read 33, 50, 66, 100, the redirected ones 33, 50,
   58, 66, 100, on the file and on the image mapped in memory (list 22 MB below the code; search 78 ms).
-- Not yet seen in game: 58% in both lists and its label, the render size, and the probe's `create` line (expected
-  quality=1, render=2227x1253, then `render_subrect=2259x1271`).
+- **In game (2026-12-25, 4K output, the finished game's main menu, path tracing on, Ray Reconstruction F):** both
+  limits at 33, 50, 58, 66 and 100% make features of 1280x720 (mode 3), 1920x1080 (0), 2260x1272 (1), 2560x1440 (2)
+  and 3840x2160 (5, DLAA), all our passes run at each and the light is the same; 103, 72, 60, 48 and 26 fps there. In
+  a 2560x1440 window 33% and 66% give 856x480 and 1708x960. **Two different limits:** the upper one held at the lower
+  in the render thread's copy is enough. With 50 to 100% and the game's frame rate at 30 fps the frames stayed
+  1920x1080 for a minute at 72 fps, and 100% above 66% and 66% above 58% held the lower one within a second.
+  FSR chosen: our lighting goes off at once and costs nothing; DLSS chosen again: it is back without a restart.
 
 ## Open
 
@@ -304,4 +309,4 @@ and `..._upper_limit`; both at one value give a fixed scale), and both lists off
    the counter in the overlay's DLSS hooks line grows only in such frames and nothing flickers.
 6. The descriptor mirror's CPU cost (see "CPU cost"): cache the last heaps looked up instead of two concurrent-map
    finds per copy, and check the gain with `tools/perf_session.py` in a CPU-bound place.
-7. `BalancedStep` in game (see "Dynamic resolution limits"): the menu entries, the render size and the DLSS mode.
+7. (Answered 2026-12-25) `BalancedStep` in game: 58% stands in both lists and runs mode 1 at 2260x1272.

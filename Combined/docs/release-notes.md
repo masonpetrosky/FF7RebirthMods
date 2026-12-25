@@ -21,7 +21,7 @@ Neither adds a light that follows the player. With path tracing, reflections or 
 
 **The other parts since their last releases**
 
-- **NPC Motion**: DLSS Ray Reconstruction, on by itself with the lighting; the view before a camera cut is kept, so a scene that cuts back and forth starts clean; DLSS models chosen apart for Super Resolution and Ray Reconstruction; separate HUD handling asked for with DLSS Frame Generation. The fix for townspeople now goes by the game's own frames, not the generated ones between them.
+- **NPC Motion**: DLSS Ray Reconstruction, on by itself with the lighting, at every render size from Ultra Performance to DLAA; the view before a camera cut is kept, so a scene that cuts back and forth starts clean; DLSS models chosen apart for Super Resolution and Ray Reconstruction; separate HUD handling asked for with DLSS Frame Generation. The fix for townspeople now goes by the game's own frames, not the generated ones between them.
 - **Vegetation and Hair Fix**: hair keeps its soft edges in every frame, with DLSS Frame Generation too; the hotkeys work only while the game is in front.
 - **Streaming Fix** (new): the game keeps its upload memory between bursts of streaming, and log lines no longer wait for the disk.
 - **Frame Limit** and **Anisotropic Filtering** as before.

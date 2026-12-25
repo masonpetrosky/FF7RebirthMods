@@ -277,6 +277,19 @@ bool BodyPixel(int2 pixel, uint model) {
 #endif
 }
 
+// Whether a pixel's surface is so bright that the grain of its bounced light is seen (body_marks.hlsl, Bright).
+bool BrightPixel(int2 pixel) {
+#if defined(FF7RT_PIXEL_MARKS) && !NO_SCENE_PIXELS
+  if ((FF7RT_PIXEL_MARKS.Load(FF7RT_RAY_LIFTS_HEAD * 4) & 0xFFFF0000u) != FF7RT_RAY_LIFTS_TAG) return false;
+  const uint2 size = uint2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy);
+  const uint2 at = uint2(pixel - int2(ViewRows[FF7RT_ROW_RECT_MIN].xy));
+  const uint word = FF7RT_BRIGHT_MARKS_AT(size.x, size.y) + at.y * FF7RT_BODY_MARKS_ROW(size.x) + (at.x >> 5);
+  return ((FF7RT_PIXEL_MARKS.Load(word * 4) >> (at.x & 31u)) & 1u) != 0;
+#else
+  return false;
+#endif
+}
+
 // Whether such a pixel is of a coat of hair or fur. A brow is not: it lies on the skin and gets the light the skin does.
 bool HairOrFur(uint model, bool body) { return body && !FineDiffuse(model) && model != kGameDefaultLit; }
 

@@ -27,8 +27,11 @@ stronger reflections (its x100000 SSR weight, cut to x100 that day to stop the b
    `EvaluateFeature` on the same command list with the game's inputs (colour, output, depth, motion vectors, jitter,
    motion vector scale, reset, render subrect, pre-exposure as NPC Motion passes it, frame time), our guides and the
    view matrices. Any failure falls back to the game's SR call for that frame (logged once, counted).
-2. **Feature.** Created at the first RR evaluation and again when the output size, the render size limits or the mode
-   change, with the create flags of the game's SR feature (as `CreateFeatureHook` sees them), denoise mode DLUnified,
+2. **Feature.** Any render size up to the output's works (2026-12-25; the sizes seen in the game are in recon.md, "Dynamic
+   resolution limits"). RR takes frames of one size, so with two different dynamic resolution limits the upper one is
+   held at the lower while RR runs (`HoldRenderSize`, the render thread's copy of the variable alone), and another
+   size must come 20 evaluations in a row before a feature is made for it (`SizeStays`). Created at the first RR
+   evaluation and again when the output size, the render size or the mode changes, with the create flags of the game's SR feature (as `CreateFeatureHook` sees them), denoise mode DLUnified,
    roughness packed in the normals' .w, hardware depth, the model asked by name for every mode ("Presets" below;
    before 2026-11-20 NVIDIA's default, which in the game's own 310.3.0 is the older D). At its creation the log names
    the model and why, and the Ray Reconstruction library loaded with its version. Released when RR is switched off for a while, at shutdown and before the game's
@@ -175,7 +178,9 @@ and `-ssr-x100000-rr`, A/B/A with the RR key, the calmer of two windows per stat
   takes B and the picture is black with specks; `PresetForLibrary` (`src/rr_preset.hpp`) asks a library only for
   what it has (F from 310.9, E from 310.3), so 310.3.0 gets D, by the loaded library's version, or where NGX loads
   it at the creation, by its version after it, the feature made again. Offline (`rr_frames --dlssd <folder>`) D
-  through 310.3.0 had 1.3-3.9x F's fireflies; E more than D.
+  through 310.3.0 had 1.3-3.9x F's fireflies; E more than D. In the game (2026-12-25, D asked of 310.9.16, the cabin's
+  close-ups under PT and RT) faces and eyes are as clean with D as with F, and white cloth in shade keeps its grain
+  (RayTracing's recon.md, "White cloth").
 - Reflections in motion: we don't give RR its optional reflection inputs (`DLSSD.SpecularHitDistance` or
   `GBuffer.SpecularMvec`; the reflection is Shader Injector's, and its hit distances never leave its shaders), so a
   moving camera may make strong reflections (x100000) trail or lag.

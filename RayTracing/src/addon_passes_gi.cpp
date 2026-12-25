@@ -571,7 +571,13 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
   steps.Done(kGiScene);
   if (ours) {
     JudgeFit(list, data, depth, view, scene);  // where our scene does not fit the view, the game's light stays
-    MarkPixels(list, data, depth, gbuffer_a, gbuffer_b, view, scene, ff7rt::capture::Manager::kGiSky);
+    // SampleGI binds no base colour. Path tracing, which marks here, takes the one its lights' draws had, where the
+    // heap they had it from is still the one bound.
+    D3D12_GPU_DESCRIPTOR_HANDLE colour = {};
+    if (data.colour.ptr != 0 && data.colour_view_key == data.view_key && data.colour_frame == data.view_frame &&
+        HeapOfCached(dev, data, data.colour.ptr) == HeapOfCached(dev, data, depth.ptr))
+      colour = data.colour;
+    MarkPixels(list, data, depth, gbuffer_a, gbuffer_b, colour, view, scene, ff7rt::capture::Manager::kGiSky);
     steps.Done(kGiFit);
     ff7rt::gi::LightInputs in;
     in.fit = ff7rt::scene_fit::Address();

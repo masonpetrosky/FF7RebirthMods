@@ -21,7 +21,8 @@ Before you start
    new lighting section. Older experimental flags cannot select a mode.
 4. For the new lighting, use a supported NVIDIA RTX card and driver.
    Select NVIDIA DLSS as the upscaler in the game's graphics settings.
-   Leave NPC Motion loaded. Restart the game if you change upscalers.
+   Leave NPC Motion loaded. With another upscaler the game keeps its own
+   lighting, and ours returns when you go back to DLSS.
    The add-on uses the game's DLSS installation. Tests used 310.9.16.
    The ZIP contains no game files, NVIDIA runtimes or ReShade loader.
 
@@ -57,7 +58,17 @@ Choosing lighting
   upscaler cannot run RR, the game keeps its lighting.
 
 Other settings
-* Leave Ray Reconstruction preset on Auto for F with compatible libraries.
+* Any of the game's dynamic resolution limits works, from 33% (DLSS Ultra
+  Performance) to 100% (DLAA). Set both to one value. With two different
+  values the lower one is used while Ray Reconstruction is on, since it
+  takes frames of one size.
+* Leave the Ray Reconstruction preset on Auto. It takes the newest model
+  the installed nvngx_dlssd.dll has. The game comes with version 310.3,
+  which gives preset D. Faces are as clean with it, fine grain on cloth in
+  shade a little stronger. Version 310.9.1 or later gives preset F, which is
+  cleaner. The file is in
+  Engine\Plugins\StreamlineSubset\Binaries\ThirdParty\Win64. Keep a
+  copy of the game's own file if you replace it.
   With the mod's lighting off and Ray Reconstruction disabled, Super
   Resolution Auto prefers K on RTX 20 and 30, and uses NVIDIA's defaults
   on newer GPUs. E is a legacy option. Restart after changing presets.

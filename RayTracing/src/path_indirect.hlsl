@@ -208,7 +208,7 @@ uint Picture() { return samples_pitch >> 28; }
   uint kind = 0u;
   bool is_metal = false;
   bool need_diff = false;
-  bool subsurface = false;
+  bool more_rays = false;  // skin and eyes, and what is bright (PathIndirectChar)
   bool need_spec = false;
   bool reuse_rough_spec = false;
   float roughness = 1.0;
@@ -221,8 +221,8 @@ uint Picture() { return samples_pitch >> 28; }
     const float metallic = GameMetallic(gb.r, model);
     roughness = max(0.04, GameRoughness(gb.b, model));
     const bool is_skin = GameSkin(model) || model == 2u;
-    subsurface = FineDiffuse(model);
-    kind = (subsurface || model == kGameHair) ? 2u : DynamicSurfaceKind(s.surface);
+    more_rays = FineDiffuse(model) || BrightPixel(int2(pixel));
+    kind = (FineDiffuse(model) || model == kGameHair) ? 2u : DynamicSurfaceKind(s.surface);
     NoteMarks(gb.a, kind == 2u);
     is_metal = model != kGameHair && model != 0u && !is_skin && metallic >= 0.99;
     need_diff = !is_metal;
@@ -234,8 +234,7 @@ uint Picture() { return samples_pitch >> 28; }
   }
 
   // Glossy work owns [0, n_pixels). Character diffuse owns the other half.
-  // Skin and eyes take extra rays after a camera cut and check moving hits
-  // for reflected light. Pack those pixels from the far end so hair and
+  // Skin, eyes and white cloth take extra rays. Pack those pixels from the far end so hair and
   // clothes can finish independently. Each diffuse pixel belongs to at
   // most one list, even on frames entirely covered by characters.
   const bool is_char = kind == 2u;
@@ -250,14 +249,14 @@ uint Picture() { return samples_pitch >> 28; }
     s_base = WaveReadLaneFirst(s_base);
     if (defer_spec) WorkBuf.Store(kPixelListAt + (s_base + s_before) * 4, packed_spec);
 
-    const bool regular = defer_char && !subsurface;
+    const bool regular = defer_char && !more_rays;
     const uint c_lanes = WaveActiveCountBits(regular), c_before = WavePrefixCountBits(regular);
     uint c_base = 0;
     if (WaveIsFirstLane() && c_lanes > 0) WorkBuf.InterlockedAdd(kPixelListCountAt + 4, c_lanes, c_base);
     c_base = WaveReadLaneFirst(c_base);
     if (regular) WorkBuf.Store(kPixelListAt + (n_pixels + c_base + c_before) * 4, packed_char);
 
-    const bool extra = defer_char && subsurface;
+    const bool extra = defer_char && more_rays;
     const uint e_lanes = WaveActiveCountBits(extra), e_before = WavePrefixCountBits(extra);
     uint e_base = 0;
     if (WaveIsFirstLane() && e_lanes > 0) WorkBuf.InterlockedAdd(kPixelListCountAt + 8, e_lanes, e_base);
@@ -461,6 +460,10 @@ uint Picture() { return samples_pitch >> 28; }
 #elif PATH_INDIRECT_CHAR
 
 static const float kCharReach = 100.0;  // cm: past it the characters' rays take the probes' light
+#ifndef BRIGHT_BOOST
+#define BRIGHT_BOOST 2
+#endif
+static const uint kBrightBoost = BRIGHT_BOOST;  // a power of two: white cloth's rays, in Quality too
 #include "far_light.hlsli"
 
 // Character diffuse with a 100 cm static lookup and an 8 m moving-wall test.
@@ -500,15 +503,17 @@ static const float kCharReach = 100.0;  // cm: past it the characters' rays take
 
   // The game's subsurface filter blurs noise into patches before RR sees
   // it. Double the rays for skin and eyes, and for all in the two frames
-  // after a camera cut, before RR has a history. Tests: pt_debug 16, eight
-  // rays and more.
+  // after a camera cut, before RR has a history. Four times as many for
+  // white cloth, whose grain RR's older models leave standing. Tests:
+  // pt_debug 16, eight rays and more.
   const uint test_bits = samples_pitch & 0xFFFFu;
   const bool subsurface = FineDiffuse(model);
   const bool warming = (samples_pitch & 0x8000000u) != 0;
   const uint boost = subsurface ? (samples_pitch >> 16) & 3u : 0u;
+  const uint more = subsurface ? min(1u, boost) : BrightPixel(int2(pixel)) ? kBrightBoost - min(1u, quality >> 1) : 0u;
   const uint normal = quality >= 2u ? 2u : 1u;
   const uint d_rays =
-      (test_bits & 16u) != 0 ? 8u << boost : normal << (min(1u, boost) + (warming ? 1u : 0u));
+      (test_bits & 16u) != 0 ? 8u << boost : normal << max(more, min(1u, more) + (warming ? 1u : 0u));
   const bool net = (test_bits & 256u) == 0;
   float3 diff_rad = 0;
   float diff_first_t = -1.0;

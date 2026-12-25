@@ -12,7 +12,11 @@
 #define FF7RT_RAY_LIFTS_AT(width, height) (FF7RT_BODY_MARKS_AT + FF7RT_BODY_MARKS_ROW(width) * (height))
 #define FF7RT_RAY_LIFTS_FOUND_AT(width, height) \
   (FF7RT_RAY_LIFTS_AT(width, height) + FF7RT_RAY_LIFTS_ROW(width) * (height))
-// Whether the view has any: this word before the marks holds the tag and the words of a row, else anything but the tag.
+// Behind them, a bit a pixel in rows as the body marks', the bright surfaces (body_marks.hlsl, Bright).
+#define FF7RT_BRIGHT_MARKS_AT(width, height) \
+  (FF7RT_RAY_LIFTS_FOUND_AT(width, height) + FF7RT_RAY_LIFTS_ROW(width) * (height))
+// Whether the view has any of these: this word before the marks holds the tag and the words of a row, else anything but
+// the tag.
 #define FF7RT_RAY_LIFTS_HEAD 255
 #define FF7RT_RAY_LIFTS_TAG 0x4C490000u
 // A byte: 0, the rays start over the drawn surface as they are; else its low seven bits n are a length of

@@ -57,8 +57,10 @@ bool Initialize(ID3D12Device* device, std::string* error) {
   params = {compute::RootTable(&depth), compute::RootTable(&gbuffer_b)};
   for (UINT t = 2; t <= 5; ++t) params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, t));
   params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 1));
-  params.push_back(compute::RootConstants(0, 99, 4));
+  params.push_back(compute::RootConstants(0, 99, 5));
   params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 0));
+  static const D3D12_DESCRIPTOR_RANGE1 colour = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 6, 0, kVolatile, 0};
+  params.push_back(compute::RootTable(&colour));  // G-buffer C
   g_marks_root = compute::MakeRootSignature(device, params, "the body marks", error);
   if (g_marks_root == nullptr) return false;
   g_marks_pipeline =
@@ -174,9 +176,11 @@ void RecordMarks(ID3D12GraphicsCommandList* list, const MarkInputs& in) {
   list->SetComputeRootDescriptorTable(1, in.gbuffer_b);
   for (UINT i = 0; i < 4; ++i) list->SetComputeRootShaderResourceView(2 + i, views[i]);
   list->SetComputeRootConstantBufferView(6, in.view);
-  const uint32_t constants[4] = {in.alpha_limits[0], in.alpha_limits[1], in.alpha_limits[2],
-                                 lifts ? FF7RT_RAY_LIFTS_TAG | FF7RT_RAY_LIFTS_ROW(in.width) : 0};
-  list->SetComputeRoot32BitConstants(7, 4, constants, 0);
+  const bool colour = lifts && in.gbuffer_c.ptr != 0;
+  const uint32_t constants[5] = {in.alpha_limits[0], in.alpha_limits[1], in.alpha_limits[2],
+                                 lifts ? FF7RT_RAY_LIFTS_TAG | FF7RT_RAY_LIFTS_ROW(in.width) : 0, colour ? 1u : 0u};
+  list->SetComputeRoot32BitConstants(7, 5, constants, 0);
+  list->SetComputeRootDescriptorTable(9, colour ? in.gbuffer_c : in.gbuffer_b);
   list->SetComputeRootUnorderedAccessView(8, g_buffer->GetGPUVirtualAddress());
   compute::UavBarrier(list);  // (another view's passes may be reading its marks)
   list->SetPipelineState(g_marks_pipeline);
