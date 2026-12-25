@@ -1,6 +1,6 @@
 # Rebirth lighting status
 
-## Combined 0.3.0 · 2026-12-24
+## Combined 0.3.0 · 2026-12-25
 
 Private release candidate. Use [installation and removal](../../Combined/INSTALL.txt) and [the settings](settings.md).
 Nexus 2627 still has the old experimental renderer (0.1.0-exp1). A public release waits for the user's word. The
@@ -42,29 +42,37 @@ does not fit the picture, the game lights itself. Leave `ExperimentalLighting=0`
 
 ### Where it stands
 
-The source has the one look, two outside reviews' findings and the frame generation faults fixed, all with tests.
+Ready for a release on the user's word. Tested on the build of `7e192f0` (tag `final1`), RTX 5070 Ti 16 GB, 4K HDR,
+DLSS Performance, RR 310.9.16 unless said otherwise:
 
-Left, in this order:
-1. The whole gate on this source (`replay_capture_set.py` on the saved frames, `run_tests.sh --gbv`).
-2. Films of the same places in PT and RT against the build before: the mine, Kalm's inn, Chapters 4 and 5, the cabin's
-   close-ups, the menu portrait. Then the other chapters' openings (`tools/chapter_tour.py`).
-3. A session of each mode with frame generation on, water included.
-4. Costs and noise in the game, the benchmark flights again (`tools/bench_lighting.py`; the last ones, below, are of
-   the bake-bound build of 2026-12-23).
-5. The package, its smoke test, the install and the user's settings and saves checked.
+- **Offline:** `run_tests.sh --gbv`, the saved frames' 60 replays and `rr_test` pass. Tests whose captures are gone are
+  skipped by name.
+- **Settings:** all 81 RT combinations and both PT presets run exactly their passes (`tools/check_lighting_modes.py`).
+- **Chapters 2 to 14:** the opening of each, in the game's lighting, PT and RT by turns, some five minutes a chapter
+  (`tools/chapter_tour.py`). No crash in play. Our scene fits in 98.7 to 99.6% of the presents, the rest are loads and
+  fades. Skin, hair and cloth are clean from the first frame after a cut. At most 13.3 GB of video memory. What our
+  scene lacks in the open (up to 2% of the picture) is single blades of grass.
+- **Also run:** frame generation, 1440p, every render size from Ultra Performance to DLAA, another upscaler (the game
+  keeps its light), RR 310.3.0 (preset D), no RenoDX.
 
-Single runs of the Chapter 12 flight on 2026-12-23, 4K HDR, DLSS Performance, frame generation off:
+Single runs of the Chapter 12 flight on 2026-12-25, frame generation off:
 
-| Mode | FPS | p99 frame time (ms) |
-| --- | ---: | ---: |
-| Game | 99.85 | 13.59 |
-| Default shadows and AO | 74.13 | 19.77 |
-| All RT Performance | 53.06 | 27.00 |
-| PT Performance | 54.80 | 25.85 |
-| All RT Quality | 42.13 | 34.23 |
-| PT Quality | 47.43 | 29.81 |
+| Mode | FPS | p99 frame time (ms) | FPS on 2026-12-23 |
+| --- | ---: | ---: | ---: |
+| Game | 100.4 | 13.2 | 99.9 |
+| Default shadows and AO | 64.2 | 25.8 | 74.1 |
+| PT Performance | 43.2 | 34.6 | 54.8 |
+| All RT Performance | 41.9 | 37.9 | 53.1 |
+| PT Quality | 34.7 | 45.0 | 47.4 |
+| All RT Quality | 32.9 | 48.3 | 42.1 |
 
-Not covered: a full playthrough, a card with less than 16 GB.
+The build of 2026-12-23 was bound to the bake and took fewer rays on skin, hair and white cloth.
+
+Not covered: a full playthrough, a card with less than 16 GB, output in SDR (the game follows Windows' HDR setting).
+The game itself now and then crashes while it closes (once in these 13 sessions); the add-on ends what is left of it
+45 s later (`docs/one-addon.md`, "The game that does not close").
+
+Next: publishing, on the user's word. After that, the frame time of the default profile.
 
 ### Installed and how to undo it
 

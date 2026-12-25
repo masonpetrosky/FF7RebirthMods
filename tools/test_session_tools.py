@@ -1049,12 +1049,14 @@ Our scene fits the view: judged to fit 748 times this window, not to 2
     assert modes.controls("rt_pqqx") == "quality_mask=23,ao=0"
     assert modes.description("rt_pqqx") == "Ray tracing, GI Performance, reflections Quality, shadows Quality, AO off"
     kalm = current.replace("draws 80, Tier 1 passes 80", "draws 750, Tier 1 passes 750").replace("710", "750")
+    kalm = kalm.replace("Tier 2 passes 0", f"Tier 2 passes {750 * modes.UNSHADOWED_LAMPS}")
     modes.verify_counters("rt_pppp", 750, kalm)
     modes.verify_counters("rt_pqqx", 750, kalm)  # (with the AO switched off the same)
     for bad in (
         kalm.replace(check_lighting_session.AO_BESIDE, "ours"),
         kalm.replace("them 750, our passes 0", "them 750, our passes 1"),
         kalm.replace("together 750", "together 0"),
+        kalm.replace(f"Tier 2 passes {750 * modes.UNSHADOWED_LAMPS}", "Tier 2 passes 0"),
     ):
         try:
             modes.verify_counters("rt_pqqx", 750, bad)

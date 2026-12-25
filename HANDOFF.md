@@ -1,6 +1,6 @@
 # Handoff
 
-**Combined 0.3.0, a private candidate (2026-12-24).** Start with [the status page](RayTracing/docs/state.md): what
+**Combined 0.3.0, a private candidate (2026-12-25).** Start with [the status page](RayTracing/docs/state.md): what
 runs, what was tested, what is left, what is installed.
 
 - For ReShade 6.9.1 with full add-on support. The player's two mode switches are exclusive. Ray tracing has independent

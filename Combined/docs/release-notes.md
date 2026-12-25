@@ -15,7 +15,7 @@ Neither adds a light that follows the player. With path tracing, reflections or 
 
 - An NVIDIA RTX card, with NVIDIA DLSS chosen as the upscaler in the game's graphics settings. Without DLSS Ray Reconstruction the game keeps its own lighting.
 - ReShade 6.9.1 **with full add-on support** (DirectX 12).
-- GPU time: ray tracing and path tracing cost a good part of the frame rate. Start with Performance and raise one setting at a time.
+- GPU time: on an RTX 5070 Ti at 4K with DLSS Performance and no frame generation, one flight over the open country ran at 100 frames a second with the game's lighting, 64 with ray-traced shadows and ambient occlusion, 43 with path tracing and 42 with every ray tracing effect (35 and 33 on Quality). Start with Performance and raise one setting at a time.
 
 **Install.** Close the game and back up the files you replace. Extract the zip into `...\FINAL FANTASY VII REBIRTH\End\Binaries\Win64`, next to ReShade's `dxgi.dll`. Move our separate add-ons (Anisotropic, Frame Limit, NPC Motion, Vegetation and Hair Fix, Streaming Fix) and their folders out of there: this one has all of them. `INSTALL.txt` in the zip has the steps, the settings and how to undo it.
 
@@ -26,6 +26,6 @@ Neither adds a light that follows the player. With path tracing, reflections or 
 - **Streaming Fix** (new): the game keeps its upload memory between bursts of streaming, and log lines no longer wait for the disk.
 - **Frame Limit** and **Anisotropic Filtering** as before.
 
-**Known limits.** Our scene holds what the game has drawn: something never seen since a load can be missing from a reflection for a moment. During loads and in some cutscenes the game's own lighting stays. Tested on an RTX 5070 Ti with 16 GB at 4K with DLSS; not on a card with less memory, and not over a whole playthrough.
+**Known limits.** Our scene holds what the game has drawn: something never seen since a load can be missing from a reflection for a moment. During loads and in some cutscenes the game's own lighting stays. Tested in the openings of Chapters 2 to 14 on an RTX 5070 Ti with 16 GB, at 4K in HDR with DLSS; not on a card with less memory, not in SDR, and not over a whole playthrough.
 
 NVIDIA and DLSS are trademarks of NVIDIA Corporation; the third-party notices are in `FF7RebirthMods\licenses`.

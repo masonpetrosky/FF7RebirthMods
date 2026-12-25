@@ -17,6 +17,8 @@ import check_lighting_session as audit
 NAMES = ("GI", "reflections", "shadows", "AO")
 PRESETS = {"x": "off", "p": "Performance", "q": "Quality"}
 BITS = (8, 16, 3, 4)
+# The lamps of the save's view that the game shadows by nothing: with bounced light or reflections of ours they cast.
+UNSHADOWED_LAMPS = 20
 STEP = re.compile(r"Frame capture step (\d+)/(\d+): (\w+) \(1 frames?, settle \d+\)")
 
 
@@ -83,7 +85,7 @@ def verify_counters(name: str, frames: int, block: str) -> None:
         audit.FIELDS["local"].pattern.replace("ours", "ours" if shadow_frames else "the game's"),
         draws,
         shadow_frames,
-        0,
+        UNSHADOWED_LAMPS * shadow_frames if gi != "x" or reflections != "x" else 0,
         0,
     )
     beside = pt or (gi != "x" and reflections != "x")  # they bring their own
