@@ -1156,7 +1156,7 @@ def test_cut_light(root):
 
     parser = replay_scene.argparse.ArgumentParser()
     replay_scene.add_cut_options(parser, parser.add_mutually_exclusive_group())
-    for opt in ("--lamp-cuts", "--night-cuts", "--place-cuts"):
+    for opt in ("--lamp-cuts", "--night-cuts", "--place-cuts", "--switch-cuts"):
         args = parser.parse_args([opt, "8", "--cut-seed", "123"])
         replay_scene.check_cut_options(parser, args)
         assert (args.cut_option, args.cut_count, args.cut_seed) == (opt, 8, 123)
@@ -1202,10 +1202,19 @@ def test_cut_light(root):
     # One tile out of two is 75% too bright in one block out of three.
     assert "30.62%  25.00%  17.68%  1.125" in report.getvalue()
     assert len(rows) == 6 and float(rows[1][-1]) == 1.75 and abs(float(rows[4][-3]) - 0.4) < 1e-9
+    # A single bad first frame and one step across the boundary where the extra updates end.
+    pulse = np.ones((2, 60, 1))
+    pulse[0, 0] = 1.5
+    pulse[1, 16:] = 0
+    np.testing.assert_allclose(
+        cut_light.frame_errors(pulse),
+        [[0.25 / 16, 0, 0, 0.25 / 60, 0.25, 0.25 / 59], [0, 0, 1, 44 / 60, 0, 1 / 59]],
+    )
     # The pair uses the control's scale even where the trial's own reference has doubled.
     with contextlib.redirect_stdout(io.StringIO()) as report:
         cut_light.compare([(base, trial)], (1, 0, 2, 1))
     assert "Fixed tiles 1, cuts 3" in report.getvalue() and "Uncut light B/A 2.0000" in report.getvalue()
+    assert "error 16-59" in report.getvalue() and "step 0-1" in report.getvalue()
     last = report.getvalue().splitlines()[-1].split()
     assert last[:3] == ["28-59", "35.36%", "35.36%"]
     assert last[-4:] == ["33.33%", "33.33%", "1", "1"]
@@ -1262,6 +1271,7 @@ def test_cut_light(root):
             pass
         else:
             raise AssertionError("accepted inconsistent color or an unknown kind of cut")
+
     trial.seed += 1
     try:
         cut_light.ratios(trial, base)
@@ -1278,6 +1288,60 @@ def test_cut_light(root):
             pass
         else:
             raise AssertionError("incomplete or extra tile data accepted")
+
+
+def test_lamp_switch(root):
+    import numpy as np
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "RayTracing" / "tools"))
+    import cut_light
+
+    # Two isolated channel groups. In the first warm frame half the new
+    # light arrives, with a tenth of the old still present. The other cuts are instantaneous.
+    def switch_record(kind, light, other, seed=0):
+        frames = np.broadcast_to(light, (5, 60, 2, 2, 3)).copy()
+        if kind == "warm":
+            frames[2, 0, 0, 0] = 0.5 * light + 0.1 * other
+            frames[4, 40, 0, 1] += 0.2 * other  # hidden in the last window's mean
+        packed = np.concatenate(((frames @ cut_light.LUMA)[..., None], frames), axis=-1)
+        hdr = f"CUT2 {kind} 32 2 2 60 2 3 {seed}\n".encode()
+        path = Path(root) / f"{kind}-{seed}.bin"
+        path.write_bytes(hdr + packed.astype("<f8").tobytes())
+        return cut_light.load(path)
+
+    red_green, only_blue = np.array([1.0, 1.0, 0.0]), np.array([0.0, 0.0, 4.0])
+    warm = switch_record("warm", red_green, only_blue)
+    blue = switch_record("blue", only_blue, red_green)
+    mask = warm.steady & blue.steady
+    (came, left, floor), (back, stayed, _) = cut_light.switch_response(warm, blue, mask)
+    assert not floor.any()
+    assert came.shape == (3, 60, 4)
+    np.testing.assert_allclose(came[0, 0], [0.5, 1, 1, 1])
+    np.testing.assert_allclose(left[0, 0], [0.1, 0, 0, 0], atol=1e-10)
+    np.testing.assert_allclose(back, 1)
+    np.testing.assert_allclose(stayed, 0, atol=1e-10)
+    with contextlib.redirect_stdout(io.StringIO()) as report:
+        cut_light.switch_report([(warm, blue)])
+    assert "10.000%" in report.getvalue() and "4 fixed tiles" in report.getvalue()
+    assert "20.0000% at cut 3, frame 40, tile (1, 0)" in report.getvalue()
+    wrong_seed = switch_record("blue", only_blue, red_green, 1)
+    mixed = switch_record("warm", red_green + 0.002 * only_blue, only_blue, 2)
+    other = switch_record("blue", only_blue, red_green, 2)
+    unlit = switch_record("warm", only_blue, red_green, 3)
+    same = switch_record("blue", only_blue, red_green, 3)
+    for a, b, held in [
+        (blue, warm, mask),
+        (warm, wrong_seed, mask),
+        (warm, blue, ~mask),
+        (mixed, other, mask),
+        (unlit, same, mask),
+    ]:
+        try:
+            cut_light.switch_response(a, b, held)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("accepted a mismatched switch test")
 
 
 def test_lighting_compare(root):
@@ -1764,6 +1828,7 @@ def main():
         test_cpu_hitches(root)
         test_lighting_compare(root)
         test_cut_light(root)
+        test_lamp_switch(root)
         test_cabin_pulses()
         test_cabin_trial()
         test_steam_launches()

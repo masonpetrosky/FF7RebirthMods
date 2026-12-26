@@ -535,6 +535,41 @@ These tests keep the camera and lamp list fixed. The reader checks the kind
 of cut. Keep the command and capture set with the file to check the actual
 lamps and scene.
 
+To test how quickly the old light goes away, run the following commands from
+the repository root. A switch count is the number of **pairs** of 60-frame
+shots. This takes about three minutes for 24 pairs on the test PC.
+
+```powershell
+$root = 'RayTracing/build/switch'
+python RayTracing/tools/rdc/replay_capture_set.py captures/guided-rt --switch-cuts 24 --cut-seed 0 --log $root
+python RayTracing/tools/cut_light.py --switches "$root/kalm.cuts/player_warm_cuts.bin" `
+    "$root/kalm.cuts/player_blue_cuts.bin"
+```
+
+The view and fixtures stay put. Each lamp's linear RGB alternates between
+(Y, Y, 0) and (0, 0, 4Y) for its original luminance Y, without daylight.
+Each change goes through the player's kept lamp list, affected volume and
+extra probe updates. Each reference starts with a fresh probe grid and bounce
+cache and settles for 640 frames to let the lamp marks expire. The replay
+then keeps history across all switches, starting with blue to warm. These
+are synthetic spectra on captured geometry.
+
+The reader uses the tiles steady in both controls of the first run. It rejects
+a control if the inactive channels still have over 0.1% of their active light
+on any of these tiles. It measures the light in each channel group relative
+to that group's own settled level on the same tile. The old light includes
+any background in those channels.
+It reports the RMS deviation of the new light from 100% and counts cuts
+with a tile outside 80–125% of the new light or over 5% of the old light.
+Each window averages the frames on each tile before the test. The separate
+peak reports the worst residual in any single frame. Append another
+warm and blue file in the same order to compare builds at the same seed.
+Use `--pairs` on one direction at a time for comparisons across seeds. Its
+per-frame RMS errors use individual frames relative to the pooled A control.
+The extra probe updates end after frame 15. The steps include the change
+from frame 0 to 1 and every other step inside a shot, even at the boundaries
+of the windows in the second table.
+
 Add `--rgb` to the reader to find a flash that leaves brightness unchanged.
 CUT2 stores four doubles per tile (luminance, red, green, blue). The reader
 checks the luminance against the channels and still accepts CUT1 for brightness

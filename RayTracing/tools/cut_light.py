@@ -1,4 +1,4 @@
-"""Locate changes in probe light in --place-cuts, --lamp-cuts and --night-cuts recordings.
+"""Locate changes in probe light in --place-cuts, --lamp-cuts, --night-cuts and --switch-cuts recordings.
 
 Use the shared analysis Python. Each file contains the uncut baseline followed by the cuts.
 The first file selects the steady tiles for every run. A comparison uses the same seed and
@@ -6,6 +6,7 @@ frame counts, so a tile can't leave the test just because a change made it noisi
 All coordinates are zero-based tile indices. --csv writes the steady tiles for each cut.
 For paired comparisons across seeds use --pairs A0 B0 A1 B1, with one file per run.
 Use --rgb to show changes in channel balance beside the brightness measurements (CUT2 only).
+Use --switches WARM BLUE [WARM BLUE ...] with the same seed to test real changes of light.
 """
 
 import argparse
@@ -42,7 +43,7 @@ def load(path):
         header.endswith(b"\n")
         and len(fields) == 9
         and fields[0] == b"CUT2"
-        and fields[1] in (b"place", b"lamps", b"night")
+        and fields[1] in (b"place", b"lamps", b"night", b"warm", b"blue")
     ):
         kind, channels = fields[1].decode("ascii"), 4
     else:
@@ -177,6 +178,20 @@ def color_report(run, mask, baseline=None):
         )
 
 
+# Alongside the 16 frames with extra probe updates, check the middle window where
+# averaging first can hide a change in flicker. Steps include all window boundaries.
+ERROR_WINDOWS = ((0, 16), (4, 12), (16, 60), (0, 60))
+
+
+def frame_errors(samples):
+    """Mean square errors per cut, before window averaging. Include steps across window boundaries."""
+    sq = (samples - 1) ** 2
+    steps = np.diff(samples, axis=1) ** 2
+    groups = [sq[:, first:end] for first, end in ERROR_WINDOWS]
+    groups.extend((steps[:, :1], steps))
+    return np.stack([group.mean(axis=(1, 2)) for group in groups], axis=1)
+
+
 def compare(pairs, box=None, rgb=False):
     """Paired A/B runs. Pool the uncut controls of A to give both arms one fixed scale per tile."""
     reference = pairs[0][0]
@@ -200,6 +215,22 @@ def compare(pairs, box=None, rgb=False):
     rng = np.random.default_rng(103)
     n = len(reference.shots)
     weights = [rng.multinomial(n, np.full(n, 1 / n), size=4096) / n for _ in pairs]
+
+    def interval(observed, means):
+        if observed[0] <= 0 or np.any(means[0] <= 0):
+            return "n/a"
+        lo, hi = np.quantile(np.sqrt(means[1] / means[0]), [0.025, 0.975])
+        return f"{observed[1] / observed[0]:.3f} [{lo:.3f}, {hi:.3f}]"
+
+    # The extra updates run through frame 15. A quieter first frame can still cost accuracy later.
+    # Use the same control and tile mask as for the window means below.
+    errors = np.stack([[frame_errors(run.shots[:, :, mask] / controls) for run in pair] for pair in pairs])
+    rms = np.sqrt(errors.mean(axis=(0, 2)))
+    boot = np.mean([w @ e for w, e in zip(weights, errors, strict=True)], axis=0)
+    print("Per-frame RMS         A       B    B/A [95%]")
+    labels = [f"error {first}-{end - 1}" for first, end in ERROR_WINDOWS]
+    for i, label in enumerate([*labels, "step 0-1", "steps 0-59"]):
+        print(f"{label:15s} {rms[0, i]:7.2%} {rms[1, i]:7.2%}  {interval(rms[:, i], boot[:, :, i])}")
 
     def stats(arm, first, end):
         variance, boot, level, steps, outside = [], [], [], [], []
@@ -229,13 +260,10 @@ def compare(pairs, box=None, rgb=False):
     print("Frames     spread A/B    spread B/A [95%]    light B/A    steps A/B    outside 0.8-1.25 A/B    cuts A/B")
     for first, end in WINDOWS:
         a, b = (stats(i, first, end) for i in (0, 1))
-        interval = "n/a"
-        if a[0] > 0 and np.all(a[1] > 0):
-            lo, hi = np.quantile(np.sqrt(b[1] / a[1]), [0.025, 0.975])
-            interval = f"{b[0] / a[0]:.3f} [{lo:.3f}, {hi:.3f}]"
+        ratio = interval((a[0], b[0]), (a[1], b[1]))
         level = f"{b[2] / a[2]:.4f}" if a[2] > 0 else "n/a"
         print(
-            f"{first:2d}-{end - 1:2d}    {a[0]:6.2%} {b[0]:6.2%}  {interval:20s}"
+            f"{first:2d}-{end - 1:2d}    {a[0]:6.2%} {b[0]:6.2%}  {ratio:20s}"
             f"   {level:6s}   {a[3]:6.2%} {b[3]:6.2%}    {a[4]:6.2%} {b[4]:6.2%}     {a[5]:4d} {b[5]:4d}"
         )
 
@@ -248,6 +276,74 @@ def compare(pairs, box=None, rgb=False):
                 color_report(run, mask, baseline)
 
 
+def switch_response(warm, blue, mask):
+    """Measure both transitions in --switch-cuts against independently settled endpoints."""
+    if warm.kind != "warm" or blue.kind != "blue" or warm.rgb is None or blue.rgb is None:
+        raise ValueError("expected a warm and a blue switch recording, in that order")
+    if (
+        warm.seed != blue.seed
+        or warm.tile != blue.tile
+        or warm.rgb.shape != blue.rgb.shape
+        or warm.controls.shape != blue.controls.shape
+    ):
+        raise ValueError("switch geometry, counts or seeds differ")
+    if not mask.any():
+        raise ValueError("the two lights have no common steady tiles")
+
+    # Red and green always switch together. The blue source has neither. Take both contributions
+    # in luminance units. Count even a persistent background towards the upper bound on stale light.
+    def channels(rgb):
+        return np.stack((rgb[..., :2] @ LUMA[:2], rgb[..., 2] * LUMA[2]), axis=-1)
+
+    looks = len(warm.controls)
+    controls = [channels(r.rgb[:looks, :, mask].mean(axis=(0, 1))) for r in (warm, blue)]
+    full = np.stack((controls[0][:, 0], controls[1][:, 1]), axis=-1)
+    background = np.stack((controls[1][:, 0], controls[0][:, 1]), axis=-1)
+    if np.any(full <= background):
+        raise ValueError("a switch control did not light its channel group above the other control")
+    if np.any(background > 0.001 * full):
+        raise ValueError("inactive channels exceed 0.1% of their active light in a settled control")
+    result = []
+    for k, run in enumerate((warm, blue)):
+        samples = channels(run.rgb[looks:, :, mask]) / full
+        result.append((samples[..., k], samples[..., 1 - k], background[:, 1 - k] / full[:, 1 - k]))
+    return result
+
+
+def switch_report(pairs):
+    """Hold the first run's common steady tiles fixed. Report the light that came and the light that stayed."""
+    warm, blue = pairs[0]
+    check = []
+    for a, b in pairs:
+        check_pair(a, warm)
+        check_pair(b, blue)
+        if a.steady.shape != b.steady.shape:
+            raise ValueError("switch geometry differs")
+        check.append(switch_response(a, b, warm.steady & blue.steady))
+    y, x = np.nonzero(warm.steady & blue.steady)
+    print("Means weight tiles equally. Old light is relative to its own settled level before the switch.")
+    print("Counts are cuts with any tile outside 0.8-1.25 of new light or above 5% of old light.")
+    for pair, responses in zip(pairs, check, strict=True):
+        for run, (arrived, left, background) in zip(pair, responses, strict=True):
+            print(f"{run.path}, to {run.kind}, seed {run.seed}, {arrived.shape[2]} fixed tiles, {len(arrived)} cuts")
+            print(f"Off channels in uncut control, mean {background.mean():.4%}, max {background.max():.4%}")
+            cut, frame, tile = np.unravel_index(left.argmax(), left.shape)
+            print(
+                f"Peak old light in any frame {left[cut, frame, tile]:.4%}"
+                f" at cut {cut + 1}, frame {frame}, tile ({x[tile]}, {y[tile]})"
+            )
+            print("  frames  new mean   new RMS   new off   old mean   old p95   old max   old >5%")
+            for a, b in WINDOWS:
+                new = arrived[:, a:b].mean(axis=1)
+                old = left[:, a:b].mean(axis=1)
+                off = ((new < 0.8) | (new > 1.25)).any(axis=1).sum()
+                print(
+                    f"{a:3d}-{b - 1:2d}   {new.mean():7.2%}   {np.sqrt(((new - 1) ** 2).mean()):7.2%} {off:9d}"
+                    f"    {old.mean():7.3%}   {np.percentile(old, 95):7.3%}   {old.max():7.3%}"
+                    f" {(old > 0.05).any(axis=1).sum():9d}"
+                )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("files", type=Path, nargs="+")
@@ -255,6 +351,9 @@ def main():
     output = parser.add_mutually_exclusive_group()
     output.add_argument("--csv", type=Path, help="new file with one row per cut and steady tile")
     output.add_argument("--pairs", action="store_true", help="pool A/B pairs, one control and trial per seed")
+    output.add_argument(
+        "--switches", action="store_true", help="measure incoming and residual light after lamp changes"
+    )
     parser.add_argument(
         "--box",
         type=int,
@@ -263,11 +362,16 @@ def main():
         help="restrict --pairs to these tiles, upper bounds excluded",
     )
     args = parser.parse_args()
+    if args.switches and (args.rgb or len(args.files) % 2):
+        parser.error("--switches needs warm and blue recording pairs without --rgb")
     if args.pairs and len(args.files) % 2:
         parser.error("--pairs needs a control and a trial per seed")
     if args.box and not args.pairs:
         parser.error("--box needs --pairs")
     runs = [load(path) for path in args.files]
+    if args.switches:
+        switch_report(list(zip(runs[::2], runs[1::2], strict=True)))
+        return
     if args.rgb and any(run.rgb is None for run in runs):
         parser.error("--rgb needs CUT2 recordings")
     if args.pairs:

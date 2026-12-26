@@ -98,11 +98,18 @@ The user asked two things.
    with game lighting. The debug split showed most of the light on the hair comes from distant probes.
    The pink flash did not recur in the split. Two sessions hit the known game shutdown faults after recording.
    Restored and verified the DLL, settings and saves. No new renderer installed.
-   **Next** test the lamp weights in `private/inn-cuts/rest-rounds.patch` with actual changes of lamps.
-   See `private/inn-cuts/hair-tests.md`. The new offline RGB recordings hold lamps fixed and exercise the
-   reset, so they cannot detect light carried over from the previous shot. Keep the change experimental
-   until the first frame, later variation and on-screen color all check out. Repeat the unfilmed Chapter 12
-   flights on a clean build before updating the private package or installation.
+   [Lamp weights](RayTracing/docs/recon.md#weighing-the-first-lamp-samples-after-a-cut-2026-12-26)
+   now account for a lamp history shorter than the daylight history. In 96 switches between artificial
+   colors on the captured fixtures, 48 → 11 cuts with first-frame outliers. The worst residual was
+   0.21% of the old light. With the sixth shot's 24 fixed lamps the first step halved, at a cost
+   of 0.16 percentage points of RMS error in frames 16–59. The four standard cut cases and 19 available
+   GPU tests passed. See `private/inn-cuts/switch-tests.md`. `LampLog=2` now gives the game's view frame
+   and number of changed lamps. Five 4K HDR recordings passed, including a pair at the same view frame.
+   Discarded an incomplete recording after a disk write timeout and captured a native-resolution crop.
+   The rare pink flash did not recur. All six sessions closed and restored the DLL, settings and saves.
+   **Next** repeat the 14 unfilmed Chapter 12 flights on a clean build before updating the private package
+   or installation. Compare against `captures/compare/inn_72f7b0f`. Keep the current install backed up and
+   verify the settings and saves after testing.
 3. **Never tested:** a whole playthrough, a card with less than 16 GB, another PC.
 4. **Where more speed could come from:** rays through hair (in a close-up nearly all of the lamps' shadow cost; opacity
    micromaps through NVAPI would answer them in hardware), building the ray structures on the async compute queue, and

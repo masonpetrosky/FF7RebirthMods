@@ -274,7 +274,11 @@ void TakeIn(inout TexelMean m, float3 day, float3 rest, bool begins, bool sun_mo
   const float forgets = 1 - pow(sun_moves || lamps_change ? kToldWindow : kWindow, worth);
   const float slow = clamp(1 - 2 * kNoiseTarget * kNoiseTarget / max(m.u, 1e-8), hysteresis, kMaxHysteresis);
   const float day_share = ShareOfNext(m.n, worth, sun_moves ? hysteresis : slow, rounds);
-  const float rest_share = ShareOfNext(m.n_rest, worth, lamps_change ? hysteresis : slow, rounds);
+  // A lamp cut can restart only n_rest. The cell's old pass count then says nothing about how
+  // many rays lit these new lamps. On extra passes, let ShareOfNext weight them by ray count
+  // after the first few samples, as it does when the whole cell starts anew.
+  const uint rest_rounds = worth > 1 && m.n_rest < m.n ? 0 : rounds;
+  const float rest_share = ShareOfNext(m.n_rest, worth, lamps_change ? hysteresis : slow, rest_rounds);
   const float before = max(Luminance(m.day + m.rest), 1e-3);
   const float day_off = Luminance(day - m.day), rest_off = Luminance(rest - m.rest);
   const float off = day_off + rest_off - m.w * before;  // this update from the window's mean, nits

@@ -1359,7 +1359,7 @@ the first two numbers were 1.95 and 4.51. These are measurements before RR, in a
 from that cut's camera. The replay marks all the lamps as changed and holds the light sources fixed.
 The real shot changes both the view and the sources.
 
-**Test only.** A lamp reset can leave a long-lived probe with many rounds but very few samples of the new
+**First trial.** A lamp reset can leave a long-lived probe with many rounds but very few samples of the new
 light. While the lamp history was shorter than the daylight history, a trial gave each extra
 256-ray pass its share by ray count once the lamp history exceeded four 64-ray updates. In the lamps-only
 replay with the sixth shot's inputs, the number of cuts with any steady tile outside 0.8–1.25 of settled
@@ -1367,9 +1367,73 @@ light on frame zero fell from 31 to 7 of 64. Variation across cuts fell from 7.5
 in frames 4–11 rose from 2.51% to 2.75% while steps between those frames fell from 3.78% to 1.98%.
 With the usual 39 lamps, outlier cuts fell from 28 to 11 on the first frame with the same tradeoff
 later. Both comparisons use the same seed and geometry. The largest first-frame shift in channel share
-fell from 4.51 to 3.62 points with 24 lamps and from 4.49 to 3.80 with 39. Before changing the renderer,
-switch lamps to measure how fast the previous shot's light goes away. The existing `shot_lights` test switches lamps but misses this
-case because it never calls `RecordUpdateAsked`.
+fell from 4.51 to 3.62 points with 24 lamps and from 4.49 to 3.80 with 39. This test could not tell
+how quickly the old light would go away when the actual lamps changed.
+
+### Weighing the first lamp samples after a cut (2026-12-26)
+
+A probe remembers how many passes have lit its cell. A lamp cut can leave that count and
+the daylight intact while starting the lamp mean over. The next four passes trace 256 rays
+each. The old count made the lamp mean treat those rays like a succession of early bounces
+and favor the last set. On those extra passes, if the lamp history is younger than the daylight,
+use the ray count after the first four updates' worth. The usual minimum response to changing
+light still applies. The 64-ray passes, number of rays and daylight weights stay the same.
+
+The [switch replay](lighting-tests.md#replaying-the-december-23-captures) runs the player's
+lamp list and extra updates on Kalm. `shot_lights` switches lamps but omits the extra updates.
+We alternated two lights with no shared color channels on all 39 fixtures. A preliminary
+control still held blue from the daylight used to check the scene. Clearing the probes and
+bounce cache **before each reference only** removed it. The largest trace of the old light
+over all steady tiles and frames was 0.180% of its settled level before the change in weights
+and 0.205% after. No subtraction of background light.
+
+Each direction has 24 cuts at each of seeds 0 and 1000003. `cut_light.py --pairs` uses the
+intersection of the old build's steady tiles across seeds and a common uncut scale for each
+direction. The first column counts cuts with a tile outside 0.8–1.25 of its settled light on
+frame zero. The other columns are RMS relative to that same reference, before RR. Each entry
+gives the old weights followed by the new.
+
+| Target, tiles | Cuts outside | Step 0 to 1 | Error 0–15 | Error 16–59 | Steps 0–59 |
+|---|---:|---:|---:|---:|---:|
+| Warm, 257 | 20 → 4 | 8.63% → 4.50% | 5.02% → 4.28% | 3.92% → 3.85% | 2.70% → 1.81% |
+| Blue, 256 | 28 → 7 | 7.60% → 3.74% | 6.17% → 5.54% | 5.12% → 5.02% | 2.51% → 1.76% |
+
+The **average** of frames 4–11 varied more across cuts, 2.44% → 2.89% for warm and
+3.13% → 3.49% for blue. Individual frames moved less. The RMS error of those frames relative
+to the controls fell from 4.52% to 4.10% and from 5.77% to 5.51%. The 95% bootstrap intervals
+for the new to old ratio of RMS error across all 60 frames were 0.913–0.959 and 0.930–0.976.
+Resample whole paired cuts within each seed. This tests the repeated view with artificial
+spectra. It cannot predict the frequency of a flash during play.
+
+Holding the **sixth shot's 24 lamps** fixed and marking them changed, 64 cuts per seed,
+the first-frame count fell from 57 to 15 of 128. The largest first-frame change in a channel's
+share against the pooled control fell from 4.33 to 3.31 percentage points. The step to the next
+frame fell from 8.68% to 4.30% and the steps across all frames from 2.58% to 1.68%.
+There is a cost. After the extra updates ended, RMS error rose from 4.37% to 4.53% in
+frames 16–59 (ratio 1.037, interval 1.004–1.071). The mean light was about 0.6% lower then.
+The error for frames 0–15 fell from 5.38% to 4.94%. Across all 60 frames it was a tie,
+4.66% and 4.64% (ratio 0.996, interval 0.970–1.023).
+
+For a screen check we recorded the opening of Chapter 2 with PT Performance and
+`LampLog=3`. Each successful recording has 32 consecutive presents per shot at 4K HDR.
+One additional control stopped at the recorder's 500 ms write limit before it reached
+shot six. We discarded it and recorded a smaller area at native resolution in both builds
+(x 1800–3839, full height). Lamp counts matched in all five completed runs, 24 drawn,
+35 kept and 68 changes including departures. The view frame is the game's frame at
+the cut, now in the log at `LampLog=2` and above. The capture's own counter is different.
+
+| Weights, game view frame | First present on the hair, nits | Green's share |
+|---|---:|---:|
+| Old, 8016 | 9.66 | 34.29% |
+| Old, 8103 | 7.92 | 34.15% |
+| New, 8196 | 10.30 | 33.03% |
+| New, 8209 | 7.88 | 32.97% |
+| New, 8103 | 8.52 | 33.98% |
+
+The two shots at frame 8103 share a rotation seed. The previous shot started at frames
+7981 and 7979, so their lighting histories can still differ. The pink flash did not recur
+in either build. Keep the weights for the smaller first-frame errors and smaller changes
+between frames in replay. The cause of the rare color change remains open.
 
 ## The first frame in the inn (2026-12-26)
 

@@ -83,9 +83,8 @@ Chapter 12, 3 to 146 s, FG off, RenoDX on. Two runs on `72f7b0f` in opposite ord
 
 At rest in Kalm, where the processor sets the pace: 150 without us, 143 to 145 with the lighting off.
 
-[Chapter 2's fifth cut](recon.md#the-first-frame-in-the-inn-2026-12-26) has one frame of specks, now fainter
-in Quality. After `72f7b0f`, [door lighting](recon.md#reducing-the-variation-between-cuts-2026-12-26)
-varies less in replay. Check the brief hair flash on cut 6.
+Since `72f7b0f`, [Kalm replays](recon.md#weighing-the-first-lamp-samples-after-a-cut-2026-12-26) show
+less flicker. The hair flash at Chapter 2's sixth cut remains unexplained. Repeat the flights before packaging.
 
 Not covered: a full playthrough, a card with less than 16 GB. SDR output had a shorter check: the ship's menu and
 Chapter 2's inn in every lighting, Chapter 12's cabin in PT. The game itself now and then crashes while it closes; the

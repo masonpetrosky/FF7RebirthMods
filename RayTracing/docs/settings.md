@@ -97,8 +97,10 @@ reference](archive/settings-20261220.md) for historical names.
   behind it, 0.6 by default. 0 makes each strand card solid, 1 lets all light through.
   `HairBias` is where a ray leaves a strand, in centimetres toward the light, 0.3 by
   default and 12.75 at most. A larger value skips the hair next to it.
-* `LampLog=1` writes a line for each lamp the game draws, `LampLog=2` also the list of
-  each new shot's, `LampLog=3` also every frame's lamps and view to `DumpFolder`
+* `LampLog=1` writes a line for each lamp the game draws. `LampLog=2` adds the list at
+  each cut, the game's view frame and the number of changed lamps. The extra probe
+  updates use the low 16 bits of that frame to seed the first rotation when they
+  start on the cut. `LampLog=3` also writes every frame's lamps and view to `DumpFolder`
   (`*.lamps`), which `build/lamps_replay.exe FOLDER` plays back through the kept list.
 * `BounceTest` (0) holds the light caches to an earlier build's ways for a whole session, a
   bit each (`SetBounceTest` in `src/probes.hpp`, `kKeepLastShot` in `src/addon_state.hpp`):

@@ -318,12 +318,13 @@ def add_cut_options(parser, group):
         "--lamp-cuts", type=int, help="repeat only PT lamp changes in the same place and record tile light"
     )
     group.add_argument("--night-cuts", type=int, help="like --lamp-cuts but without daylight")
+    group.add_argument("--switch-cuts", type=int, help="pairs of cuts between warm and blue lamps without daylight")
     parser.add_argument("--cut-seed", type=int, help="frame offset for the selected cut recording")
 
 
 def check_cut_options(parser, args):
     args.cut_option = None
-    for name in ("place_cuts", "lamp_cuts", "night_cuts"):
+    for name in ("place_cuts", "lamp_cuts", "night_cuts", "switch_cuts"):
         count = getattr(args, name)
         if count is not None:
             args.cut_option = "--" + name.replace("_", "-")

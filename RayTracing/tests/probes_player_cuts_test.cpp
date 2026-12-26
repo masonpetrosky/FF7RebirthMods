@@ -150,10 +150,76 @@ constexpr Arm kArms[] = {
     {"path tracing, a cut to other lamps, their light alone", probes::IndirectMode::kPath, false, 2, kAnew},
 };
 
+// Alternate two disjoint spectra. Light in the channels just switched off can only come from history
+// (or a non-lamp source, measured in the settled controls). Keep the fixtures and their relative powers.
+std::vector<lamps::Lamp> Switched(const std::vector<lamps::Lamp>& source, bool blue) {
+  std::vector<lamps::Lamp> result = source;
+  for (auto& lamp : result) {
+    float* c = lamp.color;
+    const float power = static_cast<float>(Luminance(c[0], c[1], c[2]));
+    c[0] = c[1] = blue ? 0 : power;
+    c[2] = blue ? 4 * power : 0;
+  }
+  return result;
+}
+
+// Each target light needs its own steady reference, including when the cuts to them alternate.
+struct Series {
+  std::string name;
+  std::ofstream recording;
+  std::vector<lamps::Lamp> drawn;
+  Tiles settled;
+  std::vector<uint32_t> lit, steady;
+  Rows still, after, still_steady, after_steady;
+  double mean = 0;
+
+  void Settle(const std::vector<Tiles>& seen) {
+    settled.resize(seen.front().size());
+    Tiles steps(settled.size());
+    for (size_t f = 0; f < seen.size(); ++f)
+      for (size_t t = 0; t < settled.size(); ++t) {
+        settled[t] += seen[f][t] / static_cast<double>(seen.size());
+        if (f != 0) steps[t] += (seen[f][t] - seen[f - 1][t]) * (seen[f][t] - seen[f - 1][t]);
+      }
+    mean =
+        std::accumulate(settled.begin(), settled.end(), 0.0) / static_cast<double>(std::max<size_t>(settled.size(), 1));
+    for (uint32_t t = 0; t < settled.size(); ++t) {
+      if (settled[t] <= 0.02 * mean) continue;
+      lit.push_back(t);
+      if (std::sqrt(steps[t] / static_cast<double>(seen.size() - 1)) < kSteady * settled[t]) steady.push_back(t);
+    }
+    for (uint32_t i = 0; i < kLooks; ++i) {
+      Add(seen, size_t{i} * kFrames, settled, lit, still);
+      Add(seen, size_t{i} * kFrames, settled, steady, still_steady);
+    }
+  }
+
+  void Report(Context& ctx, const Arm& arm) {
+    std::printf("The light after a cut, %s: %.4g nits settled, %zu tiles of %u pixels, %zu of them steady\n",
+                name.c_str(), mean, lit.size(), kTile, steady.size());
+    Print(" All tiles, no cut:", still);
+    Print(" All tiles, after a cut:", after);
+    Print(" The steady ones, no cut:", still_steady);
+    Print(" The steady ones, after a cut:", after_steady);
+    ctx.check(!steady.empty() && steady.size() >= lit.size() / 20, name + ": nobody in the view: no test");
+    for (size_t r = 0; r < kRows; ++r) {
+      const std::string frames = std::to_string(kFrom[r]) + " to " + std::to_string(kFrom[r + 1] - 1);
+      const double off = (after_steady[r].Past(1.25) + after_steady[r].Under(1.25)) /
+                         static_cast<double>(std::max<size_t>(steady.size(), 1));
+      ctx.check(off < arm.marks.off[r] && std::abs(after_steady[r].Level() - 1) < 0.1,
+                name + ": people stand in another light in frames " + frames);
+      ctx.check(after_steady[r].Moves() < arm.marks.moves[r], name + ": people's light flickers in frames " + frames);
+      ctx.check(std::abs(after[r].Level() - 1) < (r == 0 ? 0.1 : 0.05),
+                name + ": the picture is brighter or darker in frames " + frames);
+    }
+  }
+};
+
 }  // namespace
 
 void RunPlayerCuts(Context& ctx, uint32_t cuts, CutCase which) {
-  if ((which == CutCase::kLamps || which == CutCase::kNight) && ctx.day_lamps.empty()) {
+  const bool switching = which == CutCase::kSwitch;
+  if ((which == CutCase::kLamps || which == CutCase::kNight || switching) && ctx.day_lamps.empty()) {
     ctx.check(false, "the cut to other lamps needs a capture with lamps");
     return;
   }
@@ -172,21 +238,11 @@ void RunPlayerCuts(Context& ctx, uint32_t cuts, CutCase which) {
   ctx.frame += ctx.pt_seed;
   // CUT2 is a row-major grid of (Y, R, G, B) doubles per frame. Keep CUT1's per-pixel luminance calculation
   // for direct comparisons. The first kLooks shots are uncut controls.
-  std::ofstream recording;
-  if (which != CutCase::kAll && !ctx.images.empty()) {
-    recording.open(ctx.images + "_cuts.bin", std::ios::binary);
-    const char* kind = which == CutCase::kPlace ? "place" : which == CutCase::kNight ? "night" : "lamps";
-    recording << "CUT2 " << kind << ' ' << kTile << ' ' << across << ' ' << down << ' ' << kFrames << ' ' << kLooks
-              << ' ' << cuts << ' ' << ctx.pt_seed << '\n';
-    if (!recording) {
-      ctx.check(false, "could not create the cut recording");
-      reflections::Shutdown();
-      return;
-    }
-  }
+  lamps::KeptList kept;
   std::vector<double> asked_probes;
   // One frame of the view, `since` a cut (0: its first): each tile's light. None: it could not be recorded.
-  const auto frame = [&](const Arm& arm, uint32_t since, bool save = true) {
+  const auto frame = [&](const Arm& arm, Series& target, uint32_t since, bool save = true) {
+    auto& recording = target.recording;
     Tiles tiles;
     const auto at_once = [&](const float camera[3], Span* span) {
       ctx.gpu.Run([&](ID3D12GraphicsCommandList* list) {
@@ -200,16 +256,39 @@ void RunPlayerCuts(Context& ctx, uint32_t cuts, CutCase which) {
       });
       if (span != nullptr) span->Read();
     };
+    if (switching) {
+      // Let the same kept list as in play produce the change marks and affected box. No lamp moves,
+      // disappears or enters the frustum in this test. The clip matrix is immaterial.
+      const float clip[16] = {};
+      if (since == 0) kept.NewView(probes::NextShot());
+      kept.Update(target.drawn, clip, ctx.pre, ctx.camera, clock / 60.0, lamps::Settings{});
+      const auto& given = kept.given();
+      ctx.lamp_count = static_cast<uint32_t>(given.size());
+      ctx.lamp_address = probes::UploadLamps(given.data(), ctx.lamp_count);
+      if (ctx.lamp_address == 0 || (since == 0 && (kept.stats().cut == 0 || kept.stats().cut != target.drawn.size()))) {
+        ctx.error = "expected every lamp to change at the cut";
+        return tiles;
+      }
+    }
+    // The scene checks before this replay lit the probes with daylight. Start each reference from
+    // empty cells and an empty bounce cache. Preserve both across all recorded lamp switches.
+    const bool elsewhere = arm.elsewhere || (switching && !save);
     if (since == 0) {
-      const auto shot = static_cast<uint32_t>(probes::NextShot());
-      std::vector<lamps::Lamp> marked = ctx.day_lamps;
-      for (lamps::Lamp& lamp : marked) lamp.marked |= FF7RT_LAMP_CUT | shot << FF7RT_LAMP_SHOT_SHIFT;
-      ctx.lamp_count = static_cast<uint32_t>(marked.size());
-      ctx.lamp_address = ctx.lamp_count != 0 ? probes::UploadLamps(marked.data(), ctx.lamp_count) : 0;
-      const float low[3] = {-1e9f, -1e9f, -1e9f}, high[3] = {1e9f, 1e9f, 1e9f};
-      probes::NewShot(low, high);
+      if (!switching) {
+        const auto shot = static_cast<uint32_t>(probes::NextShot());
+        std::vector<lamps::Lamp> marked = ctx.day_lamps;
+        for (lamps::Lamp& lamp : marked) lamp.marked |= FF7RT_LAMP_CUT | shot << FF7RT_LAMP_SHOT_SHIFT;
+        ctx.lamp_count = static_cast<uint32_t>(marked.size());
+        ctx.lamp_address = ctx.lamp_count != 0 ? probes::UploadLamps(marked.data(), ctx.lamp_count) : 0;
+      }
+      if (switching && !elsewhere) {
+        probes::NewShot(kept.stats().cut_low, kept.stats().cut_high);
+      } else {
+        const float low[3] = {-1e9f, -1e9f, -1e9f}, high[3] = {1e9f, 1e9f, 1e9f};
+        probes::NewShot(low, high);
+      }
       const float far_off[3] = {ctx.camera[0] + 1e5f, ctx.camera[1], ctx.camera[2]};
-      if (arm.elsewhere) at_once(far_off, nullptr);
+      if (elsewhere) at_once(far_off, nullptr);
       at_once(ctx.camera, &update);
     } else {
       ctx.update(ctx.game_schedule, 1, ctx.camera);
@@ -224,7 +303,7 @@ void RunPlayerCuts(Context& ctx, uint32_t cuts, CutCase which) {
                       own.Begin(list);
                       probes::RecordUpdateAsked(list, in);
                       own.End(list);
-                      probes::RecordBounceCache(list, in, since == 0 && arm.elsewhere);
+                      probes::RecordBounceCache(list, in, since == 0 && elsewhere);
                       recorded = probes::RecordPathIndirect(list, in, 1, reflections::Buffer()->GetGPUVirtualAddress(),
                                                             true, true, 0, true, 1, ctx.pt_test_bits, since, arm.mode);
                       probes::RecordEnd(list);
@@ -278,82 +357,74 @@ void RunPlayerCuts(Context& ctx, uint32_t cuts, CutCase which) {
   for (const Arm& arm : kArms) {
     if (which != CutCase::kAll) {
       if (arm.mode != probes::IndirectMode::kPath || arm.elsewhere != (which == CutCase::kPlace)) continue;
-      if ((arm.day_part == 2) != (which == CutCase::kNight)) continue;
+      if ((arm.day_part == 2) != (which == CutCase::kNight || switching)) continue;
     }
-    const std::string name = std::string("the light after a cut (") + arm.name + "): ";
     ctx.game_schedule.day_part = arm.day_part;
-    probes::LightChanged();  // (nothing of the last arm's light in what this one settles at)
+    const uint32_t targets = switching ? 2 : 1;
+    Series series[2];
     bool whole = true;
-    for (uint32_t i = 0; i < kSettles && whole; ++i) whole = frame(arm, 100, false).size() == size_t{across} * down;
-    if (!whole) {
-      ctx.check(false, name + "could not settle: " + ctx.error);
-      break;
-    }
-    std::vector<Tiles> seen;
-    for (uint32_t i = 0; i < kLooks * kFrames; ++i) seen.push_back(frame(arm, 100));
-    Tiles settled(size_t{across} * down), steps(settled.size());
-    for (const Tiles& tiles : seen) whole = whole && tiles.size() == settled.size();
-    if (!whole) {
-      ctx.check(false, name + "not recorded: " + ctx.error);
-      break;
-    }
-    for (size_t f = 0; f < seen.size(); ++f)
-      for (size_t t = 0; t < settled.size(); ++t) {
-        settled[t] += seen[f][t] / static_cast<double>(seen.size());
-        if (f != 0) steps[t] += (seen[f][t] - seen[f - 1][t]) * (seen[f][t] - seen[f - 1][t]);
+    // End the controls with blue lit. Each recorded pair switches to warm first and then back to blue.
+    for (uint32_t i = 0; i < targets && whole; ++i) {
+      Series& s = series[i];
+      s.name = arm.name;
+      if (switching) {
+        s.drawn = Switched(ctx.day_lamps, i != 0);
+        s.name += i == 0 ? ", to warm" : ", to blue";
       }
-    const double mean =
-        std::accumulate(settled.begin(), settled.end(), 0.0) / static_cast<double>(std::max<size_t>(settled.size(), 1));
-    std::vector<uint32_t> lit, steady;  // (not the few that are all but black)
-    for (uint32_t t = 0; t < settled.size(); ++t) {
-      if (settled[t] <= 0.02 * mean) continue;
-      lit.push_back(t);
-      if (std::sqrt(steps[t] / static_cast<double>(seen.size() - 1)) < kSteady * settled[t]) steady.push_back(t);
-    }
-    Rows still, after, still_steady, after_steady;
-    for (uint32_t i = 0; i < kLooks; ++i) {
-      Add(seen, size_t{i} * kFrames, settled, lit, still);
-      Add(seen, size_t{i} * kFrames, settled, steady, still_steady);
+      if (which != CutCase::kAll && !ctx.images.empty()) {
+        const std::string kind = switching                  ? (i == 0 ? "warm" : "blue")
+                                 : which == CutCase::kPlace ? "place"
+                                 : which == CutCase::kNight ? "night"
+                                                            : "lamps";
+        s.recording.open(ctx.images + (switching ? "_" + kind : "") + "_cuts.bin", std::ios::binary);
+        s.recording << "CUT2 " << kind << ' ' << kTile << ' ' << across << ' ' << down << ' ' << kFrames << ' '
+                    << kLooks << ' ' << cuts << ' ' << ctx.pt_seed << '\n';
+        if (!s.recording) {
+          ctx.error = "could not create the cut recording";
+          whole = false;
+          break;
+        }
+      }
+      probes::LightChanged();  // only before the uncut controls, never between the shots under test
+      const uint32_t settle = switching ? std::max(kSettles, lamps::Settings{}.mark_updates) : kSettles;
+      for (uint32_t f = 0; f < settle && whole; ++f)
+        whole = frame(arm, s, switching ? f : 100, false).size() == size_t{across} * down;
+      std::vector<Tiles> seen;
+      for (uint32_t f = 0; f < kLooks * kFrames && whole; ++f) {
+        seen.push_back(frame(arm, s, 100));
+        whole = seen.back().size() == size_t{across} * down;
+      }
+      if (whole) s.Settle(seen);
     }
     for (uint32_t c = 0; c < cuts && whole; ++c) {
-      std::vector<Tiles> shot;
-      for (uint32_t f = 0; f < kFrames; ++f) {
-        shot.push_back(frame(arm, f));
-        whole = whole && shot.back().size() == settled.size();
+      for (uint32_t i = 0; i < targets && whole; ++i) {
+        Series& s = series[i];
+        std::vector<Tiles> shot;
+        for (uint32_t f = 0; f < kFrames && whole; ++f) {
+          shot.push_back(frame(arm, s, f));
+          whole = shot.back().size() == s.settled.size();
+        }
+        if (!whole) break;
+        Add(shot, 0, s.settled, s.lit, s.after);
+        Add(shot, 0, s.settled, s.steady, s.after_steady);
       }
-      if (!whole) break;
-      Add(shot, 0, settled, lit, after);
-      Add(shot, 0, settled, steady, after_steady);
     }
     if (!whole) {
-      ctx.check(false, name + "not recorded: " + ctx.error);
+      ctx.check(false, std::string(arm.name) + " not recorded: " + ctx.error);
       break;
     }
-    std::printf("The light after a cut, %s: %.4g nits settled, %zu tiles of %u pixels, %zu of them steady\n", arm.name,
-                mean, lit.size(), kTile, steady.size());
-    Print(" All tiles, no cut:", still);
-    Print(" All tiles, after a cut:", after);
-    Print(" The steady ones, no cut:", still_steady);
-    Print(" The steady ones, after a cut:", after_steady);
-    ctx.check(steady.size() >= lit.size() / 20, name + "nobody in the view: no test");
-    for (size_t r = 0; r < kRows; ++r) {
-      const std::string frames = std::to_string(kFrom[r]) + " to " + std::to_string(kFrom[r + 1] - 1);
-      const double off = (after_steady[r].Past(1.25) + after_steady[r].Under(1.25)) /
-                         static_cast<double>(std::max<size_t>(steady.size(), 1));
-      ctx.check(off < arm.marks.off[r] && std::abs(after_steady[r].Level() - 1) < 0.1,
-                name + "people stand in another light in frames " + frames);
-      ctx.check(after_steady[r].Moves() < arm.marks.moves[r], name + "people's light flickers in frames " + frames);
-      ctx.check(std::abs(after[r].Level() - 1) < (r == 0 ? 0.1 : 0.05),
-                name + "the picture is brighter or darker in frames " + frames);
+    for (uint32_t i = 0; i < targets; ++i) {
+      Series& s = series[i];
+      if (s.recording.is_open()) {
+        s.recording.close();
+        ctx.check(static_cast<bool>(s.recording), "could not finish writing the cut recording");
+      }
+      s.Report(ctx, arm);
     }
   }
   std::printf(
       "A cut's update at once %.2f ms, the %.0f asked probes' own %.2f ms with it and %.2f ms a frame after it\n",
       update.Middle(), Percentile(asked_probes, 0.5), asked.Middle(), asked_after.Middle());
-  if (recording.is_open()) {
-    recording.close();
-    ctx.check(static_cast<bool>(recording), "could not finish writing the cut recording");
-  }
   ctx.game_schedule.day_part = 0;
   probes::SetBounceCache(false);
   reflections::Shutdown();

@@ -232,7 +232,8 @@ void RunStaleLighting(Context& ctx, uint32_t coarser);
 // --player-cuts: the same view cut to so many times, its light in the second after held to the settled one
 // (tests/probes_player_cuts_test.cpp).
 // --place-cuts, --lamp-cuts or --night-cuts: one PT case with a tile recording for cut_light.py.
-enum class CutCase { kAll, kPlace, kLamps, kNight };
+// --switch-cuts: alternate two disjoint lamp colors in place, with an independent reference for each.
+enum class CutCase { kAll, kPlace, kLamps, kNight, kSwitch };
 void RunPlayerCuts(Context& ctx, uint32_t cuts, CutCase which);
 void RunProbesPtReference(Context& ctx);
 // The game's specular factor at the reference's pixels (tests/gi_reference.hlsl, Factor: float4 a reference pixel,

@@ -891,7 +891,8 @@ bool UpdateLamps(CommandListData& data, const buffer_range& view, D3D12_GPU_VIRT
     }
     if (g_lamp_log > 1 && g_new_shot.load(std::memory_order_relaxed)) {
       lines.push_back("A new shot: " + std::to_string(s.drawn) + " lamps drawn, " + std::to_string(s.kept) + " kept, " +
-                      std::to_string(s.dropped_in_view + s.dropped_shot) + " of the last shot's let go.");
+                      std::to_string(s.dropped_in_view + s.dropped_shot) + " of the last shot's let go. View frame " +
+                      std::to_string(data.view_frame) + ", " + std::to_string(s.cut) + " lamps changed.");
       for (const ff7rt::lamps::Lamp& l : g_kept_lamps.lamps())
         log_lamp((l.marked & FF7RT_LAMP_NOT_DRAWN) != 0 ? "  kept" : "  drawn", l);
     }
