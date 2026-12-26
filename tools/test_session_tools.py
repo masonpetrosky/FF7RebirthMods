@@ -1079,6 +1079,60 @@ def test_prune_backups(root):
     }
 
 
+def test_cut_light(root):
+    import csv
+
+    import numpy as np
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "RayTracing" / "tools"))
+    import cut_light
+
+    # Two uncut blocks followed by three cuts, one bright and one dim outlier. Exclude flicker and black.
+    header = b"CUT1 32 2 2 60 2 3 0\n"
+    data = np.ones((5, 60, 2, 2), dtype="<f8")
+    data[:, :, 1, 0] = 0
+    data[:, ::2, 1, 1] = 2
+    data[2, 28:, 0, 1] = 1.75
+    data[4, 4:12, 0, 0] = 0.4
+
+    def read(name, raw):
+        path = Path(root) / name
+        path.write_bytes(raw)
+        return cut_light.load(path)
+
+    base = read("base.bin", header + data.tobytes())
+    assert base.steady.tolist() == [[True, True], [False, False]]
+    data[:2, ::2, 0, 1] = 3
+    trial = read("trial.bin", header + data.tobytes())
+    assert not trial.steady[0, 1]
+    ratios = cut_light.ratios(trial, base)
+    assert ratios.shape == (3, 60, 2) and ratios[0, 28, 1] == 1.75 / 2
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(io.StringIO()) as report:
+        cut_light.report(base, base, csv.writer(buf))
+    rows = list(csv.reader(io.StringIO(buf.getvalue())))
+    assert "block   1, tile (1, 0)" in report.getvalue()
+    # One tile out of two is 75% too bright in one block out of three.
+    assert "30.62%  25.00%  17.68%  1.125" in report.getvalue()
+    assert len(rows) == 6 and float(rows[1][-1]) == 1.75 and abs(float(rows[4][-3]) - 0.4) < 1e-9
+    trial.seed += 1
+    try:
+        cut_light.ratios(trial, base)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("mismatched cut seeds accepted")
+    invalid = data.copy()
+    invalid[2, 0, 0, 0] = np.nan
+    for raw in (b"", header + data.tobytes()[:-8], header + data.tobytes() + b"x", header + invalid.tobytes()):
+        try:
+            read("invalid.bin", raw)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("incomplete or extra tile data accepted")
+
+
 def test_lighting_compare(root):
     import numpy as np
 
@@ -1561,6 +1615,7 @@ def main():
         test_flight_hitches()
         test_cpu_hitches(root)
         test_lighting_compare(root)
+        test_cut_light(root)
         test_cabin_pulses()
         test_cabin_trial()
         test_steam_launches()

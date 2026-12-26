@@ -15,6 +15,8 @@ import sys
 import time
 from pathlib import Path
 
+from replay_scene import add_cut_options, check_cut_options
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools"))
 import shared_python  # noqa: F401  (what it runs needs numpy)
 
@@ -300,13 +302,28 @@ def main():
     diagnostics = parser.add_mutually_exclusive_group()
     diagnostics.add_argument("--player-profile", action="store_true", help="only player timings, without GBV")
     diagnostics.add_argument("--player-noise", action="store_true", help="only player variance, with GBV")
+    add_cut_options(parser, diagnostics)
     args = parser.parse_args()
+    check_cut_options(parser, args)
     if args.player_profile and os.environ.get("FF7RT_REQUIRE_GBV") == "1":
         parser.error("Player timings require a separate run without GPU validation")
     root = args.captures.resolve()
     cpu = dict(cpu_checks(root))
     gpu = dict(gpu_checks(root)) | dict(scene_checks(root, args.log.resolve()))
     commands = cpu | gpu
+    if args.place_cuts:
+        key, cmd = scene_test(
+            root,
+            args.log.resolve(),
+            "kalm",
+            "cuts",
+            "player",
+            "--place-cuts",
+            str(args.place_cuts),
+            "--cut-seed",
+            str(args.cut_seed),
+        )
+        commands = {key: cmd}
     if args.player_profile or args.player_noise:
         # Keep exactly the geometry and materials of the corresponding validation run.
         commands = {k: v for k, v in gpu.items() if k.endswith(".player")}

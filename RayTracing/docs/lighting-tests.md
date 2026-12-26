@@ -500,6 +500,32 @@ of each pixel's own on the scenery, and hold the build to both
 These cases supplement the original offline suite. They cannot recover
 the exact frames that were lost on December 14.
 
+For rare changes on the inn door or the people in front of it, repeat just the
+path-traced cut to another place. A 64-cut recording takes about three minutes
+and 67 MB on the test PC. Keep the first as a control. Repeat with the same
+build, then with the change, using fresh log folders. For a second series add
+`--cut-seed 1000003` to both builds.
+
+```powershell
+$root = 'RayTracing/build'
+python RayTracing/tools/rdc/replay_capture_set.py captures/guided-rt --place-cuts 64 --log "$root/before"
+python RayTracing/tools/rdc/replay_capture_set.py captures/guided-rt --place-cuts 64 --log "$root/after"
+python RayTracing/tools/cut_light.py "$root/before/kalm.cuts/player_cuts.bin" `
+    "$root/after/kalm.cuts/player_cuts.bin" --csv "$root/cuts.csv"
+```
+
+The recording holds the light in nits before reconstruction, one 32 × 32 pixel
+tile at a time. It includes six uncut blocks after 512 settling frames and
+60 frames per cut. The first file selects the same steady tiles for all builds.
+Each tile is divided by its own run's uncut mean. Read **spread** for variation
+between cuts and **bias** for how far the mean across cuts lies from that uncut
+control. Both are RMS fractions across the tiles. Check the total light and
+the settled means too. A tile with little frame-to-frame movement can still
+settle differently at a different seed. Thresholds count cuts with any such
+tile in the window average. The CSV uses one-based cuts and zero-based tile
+coordinates and frames. The ordinary `kalm.cuts` gate still exercises all four
+kinds of cut.
+
 For kernel timings only, add `--player-profile` to the capture set
 command. It runs only the four `player` scenes, using the same materials
 and geometry without GPU validation. The timestamps separate path

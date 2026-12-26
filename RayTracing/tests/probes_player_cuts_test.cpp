@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <cstring>
 #include <execution>
+#include <fstream>
 #include <numeric>
 #include <string>
 #include <vector>
@@ -151,7 +152,7 @@ constexpr Arm kArms[] = {
 
 }  // namespace
 
-void RunPlayerCuts(Context& ctx, uint32_t cuts) {
+void RunPlayerCuts(Context& ctx, uint32_t cuts, bool place_only) {
   auto& sample = ctx.scene.sample;
   size_t slot = sample.uav_count();
   for (size_t u = 0; u < sample.uav_count(); ++u)
@@ -163,7 +164,26 @@ void RunPlayerCuts(Context& ctx, uint32_t cuts) {
     return;
   }
   const uint32_t across = ctx.width / kTile, down = ctx.height / kTile;
-  uint32_t clock = 71000;
+  uint32_t clock = 71000 + ctx.pt_seed;
+  ctx.frame += ctx.pt_seed;
+  // Row-major doubles in nits, one tile grid per frame. The first kLooks shots are uncut controls.
+  std::ofstream recording;
+  if (place_only && !ctx.images.empty()) {
+    recording.open(ctx.images + "_cuts.bin", std::ios::binary);
+    recording << "CUT1 " << kTile << ' ' << across << ' ' << down << ' ' << kFrames << ' ' << kLooks << ' ' << cuts
+              << ' ' << ctx.pt_seed << '\n';
+    if (!recording) {
+      ctx.check(false, "could not create the cut recording");
+      reflections::Shutdown();
+      return;
+    }
+  }
+  const auto keep = [&](const std::vector<Tiles>& frames) {
+    if (!recording.is_open()) return;
+    for (const auto& tiles : frames)
+      recording.write(reinterpret_cast<const char*>(tiles.data()),
+                      static_cast<std::streamsize>(tiles.size() * sizeof(double)));
+  };
   std::vector<double> asked_probes;
   // One frame of the view, `since` a cut (0: its first): each tile's light. None: it could not be recorded.
   const auto frame = [&](const Arm& arm, uint32_t since) {
@@ -239,6 +259,7 @@ void RunPlayerCuts(Context& ctx, uint32_t cuts) {
   };
   probes::SetBounceCache(true, true);
   for (const Arm& arm : kArms) {
+    if (place_only && !arm.elsewhere) continue;
     const std::string name = std::string("the light after a cut (") + arm.name + "): ";
     ctx.game_schedule.day_part = arm.day_part;
     probes::LightChanged();  // (nothing of the last arm's light in what this one settles at)
@@ -265,6 +286,7 @@ void RunPlayerCuts(Context& ctx, uint32_t cuts) {
       lit.push_back(t);
       if (std::sqrt(steps[t] / static_cast<double>(seen.size() - 1)) < kSteady * settled[t]) steady.push_back(t);
     }
+    keep(seen);
     Rows still, after, still_steady, after_steady;
     for (uint32_t i = 0; i < kLooks; ++i) {
       Add(seen, size_t{i} * kFrames, settled, lit, still);
@@ -277,6 +299,7 @@ void RunPlayerCuts(Context& ctx, uint32_t cuts) {
         whole = whole && shot.back().size() == settled.size();
       }
       if (!whole) break;
+      keep(shot);
       Add(shot, 0, settled, lit, after);
       Add(shot, 0, settled, steady, after_steady);
     }
@@ -305,6 +328,10 @@ void RunPlayerCuts(Context& ctx, uint32_t cuts) {
   std::printf(
       "A cut's update at once %.2f ms, the %.0f asked probes' own %.2f ms with it and %.2f ms a frame after it\n",
       update.Middle(), Percentile(asked_probes, 0.5), asked.Middle(), asked_after.Middle());
+  if (recording.is_open()) {
+    recording.close();
+    ctx.check(static_cast<bool>(recording), "could not finish writing the cut recording");
+  }
   ctx.game_schedule.day_part = 0;
   probes::SetBounceCache(false);
   reflections::Shutdown();

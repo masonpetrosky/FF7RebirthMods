@@ -227,6 +227,9 @@ class Scene:
                 params += ["--player-stale", str(args.player_stale), "--images", args.log / "player"]
             if args.player_cuts:
                 params += ["--player-cuts", str(args.player_cuts)]
+            if args.place_cuts:
+                params += ["--place-cuts", str(args.place_cuts), "--images", args.log / "player"]
+                params += ["--pt-seed", str(args.cut_seed)]
             if args.player_own_rays:
                 params += ["--player-own-rays", str(args.player_own_rays), "--images", args.log / "player"]
             if args.player_variants:
@@ -309,6 +312,20 @@ class Scene:
         return params
 
 
+def add_cut_options(parser, group):
+    group.add_argument("--place-cuts", type=int, help="repeat only cuts to a new place and record tile light")
+    parser.add_argument("--cut-seed", type=int, help="frame offset for --place-cuts")
+
+
+def check_cut_options(parser, args):
+    if args.place_cuts is not None and not 1 <= args.place_cuts <= 2147483647:
+        parser.error("--place-cuts needs a positive 32-bit signed count")
+    if args.cut_seed is not None and (not args.place_cuts or not 0 <= args.cut_seed <= 2147483647):
+        parser.error("--cut-seed needs --place-cuts and a nonnegative 32-bit signed offset")
+    if args.cut_seed is None:
+        args.cut_seed = 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("prefix", type=Path)
@@ -335,6 +352,7 @@ def main():
     player.add_argument("--player-stale", type=int, help="light the view with our scene that many mips behind")
     player.add_argument("--player-images", action="store_true", help="keep the light for tools/ambient_look.py")
     player.add_argument("--player-cuts", type=int, help="cut to the view that often: its light in the second after")
+    add_cut_options(parser, player)
     player.add_argument("--player-own-rays", type=int, help="against rays of each hit's and pixel's own: frames")
     parser.add_argument(
         "--player-variants",
@@ -347,7 +365,8 @@ def main():
     if args.player_profile and (args.gbv or os.environ.get("FF7RT_REQUIRE_GBV") == "1"):
         parser.error("run timing separately from GPU validation")
     wanted = args.player_profile or args.player_noise or args.player_images or args.bounce_test is not None
-    if wanted and "player" not in args.tests:
+    check_cut_options(parser, args)
+    if (wanted or args.place_cuts or args.player_cuts) and "player" not in args.tests:
         parser.error("player diagnostics require the player test")
     if args.bounce_test is not None and not 0 <= args.bounce_test <= 2047:
         parser.error("--bounce-test must be in 0..2047")
