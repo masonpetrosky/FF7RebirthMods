@@ -71,8 +71,9 @@ The user asked two things.
 
 ## Open
 
-1. **Flight spikes.** Identify the high-priority task under `a26dc6` at 5.9 and 32.4 seconds in the route traces.
-   Both peaks survive Streaming Fix. The 64 ms upload stall at 32.75 was separate.
+1. **Flight spikes.** All 939 samples at `a26dc6` came from the game's Bonamik simulation in `SQEX_KBD_Component`.
+   [The traces](StreamingFix/docs/recon.md#the-high-priority-tasks) put bursts at 5.9 and 32.4 seconds, separate
+   from the upload stall. Test pre-roll in isolation and check the motion at cuts before changing any default.
 2. **In the picture:** faint white specks on the floor for one picture after the fifth cut of Chapter 2's opening; about
    one cut in twenty to another place leaves a door up to 1.5x too bright for a second.
 3. **Never tested:** a whole playthrough, a card with less than 16 GB, another PC.

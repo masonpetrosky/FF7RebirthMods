@@ -184,9 +184,43 @@ are from the film clock, which starts earlier than the route.
 Occlusion readback (`791161`) also shows up at 32.44 s but misses the first peak. This build
 registers `r.NumBufferedOcclusionQueries` with a default of one. [Epic's reference](https://dev.epicgames.com/documentation/unreal-engine/unreal-engine-console-variables-reference)
 describes the tradeoff between fewer waits and older visibility results. Leave that alone.
-Identify the worker tasks first. Check for late scenery and use repeated uninstrumented flights
-before recommending any change. Local traces in `captures/engine-flight/{original1,stream1}/profile`.
-For `tools/cpu_hitches.py`, use prefix `paired` in the first directory and `cpu` in the second.
+
+### The high-priority tasks
+
+All 939 samples of `a26dc6` in the common interval (465 and 474) have `cf232a` above it on
+`TaskGraphThreadHP` workers. That is **SQEX_KBD_Component**, in the game's Bonamik simulation.
+In this build the registration at `2606e64` names the component and `/Script/KBDRt`. Its constructor
+(`16ccc60` calls `16ccc84`) installs the table at `569ede8`. Slot +0x370 points to `cf20a4`, which
+calls `7f4ce0` and returns to `cf232a`. The caller at `19ac706` runs many kinds of components.
+
+The two bursts stand out by **which path** each tick took. Of the 939 samples, 889 came through
+`7f7615`, the ordinary path with interpolation. All 47 in these four frames came through the other
+two paths. Each frame caught one worker in the step at `7f7395` for four or five successive samples.
+The game thread was waiting on tasks for the last three or four of those, and the render and RHI
+threads were in event waits. That leaves part of each long frame to explain even if the entire
+wait went away. Never add the parallel workers' times to estimate the saving.
+
+| Run | End (s) | Frame (ms) | Samples at `a26dc6` | Threads in the KBD tick | Game thread samples waiting on tasks during the burst |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| All off | 5.923 | 29.64 | 14 | 7 | 4 |
+| All off | 32.431 | 31.14 | 13 | 8 | 3 |
+| Streaming Fix | 5.942 | 29.14 | 9 | 6 | 3 |
+| Streaming Fix | 32.440 | 28.23 | 11 | 7 | 3 |
+
+To see it, use `python tools/cpu_hitches.py DIR/paired DIR --under cf232a --waits` with
+`DIR=captures/engine-flight/original1/profile`. For `stream1/profile` use prefix `cpu` instead of
+`paired`. Repeat with `--under a26dc6`. The per-frame counts include every sampled stack. The
+aggregate tables weight CPU time by how much of each interval the thread ran.
+
+**What can multiply the work.** At `a26b48`, an ordinary update does one iteration. On reset
+the loop takes its count from +0xac and clears it (`a26cef`), calling `7e592c` at most once
+per iteration (`a26dc6`). The table with update method `a26a1c` at +0x18 has a reset at +0x30
+(`104a580`) and a request for pre-roll at +0x38 (`17460e4`). The latter keeps the largest request
+at +0xac. At `cf22dc` the tick resets on resuming and requests two iterations. Other callers
+pass variable counts. The function at `21a6cb0` can limit these before dispatch. The registration
+at `3a4be0` names its integer `SQEX.BonamikPreRollCountMax` (`90eb990`). Zero leaves the request
+alone. Positive values cap it unless the caller opts out. A stack sample cannot tell us the count.
+Test this separately from the upload fix. A shorter pre-roll might leave visible motion at a cut.
 
 ## Looked at and left
 

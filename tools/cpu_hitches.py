@@ -25,7 +25,9 @@ A frame is slow when it runs over the route's median by --over ms or more (12). 
 - with --under RVA (one of the game's frames as --game prints it, e.g. f8ed6e: a call's return address): on any
   thread, the frames below it on a sample's stack (its callees: the game's as RVAs, another module's as
   module!offset or an export's name), each counted once a sample, in the slow frames beside the ordinary ones, and
-  the threads it ran on.
+  the threads it ran on. Each listed slow frame shows the first and last matching sample, the number of threads
+  and the sample counts by immediate callee. These counts include waits. The times locate samples within the frame,
+  without assuming one task ran continuously or adding up the time of parallel workers.
 The game's frames print as RVAs, or by name where tools/game_symbols.tsv knows them (for one build of the game).
 A thread asleep through a sampling interval gets no sample unless it is watched, so an unwatched thread that mostly
 waited shows few milliseconds: the frame's time is then on the thread that ran, or on what a watched thread waited
@@ -67,6 +69,8 @@ def load_samples(prefix):
     times = [int(line) for line in open(prefix + "_times.tsv", encoding="utf-8") if not line.startswith("#")]
     if len(times) != len(stacks):
         sys.exit(f"{len(times)} times for {len(stacks)} stacks: not one sampling's files")
+    if any(a > b for a, b in itertools.pairwise(times)):
+        sys.exit(f"{prefix}_times.tsv: samples out of time order")
     return [(t, *s) for t, s in zip(times, stacks)], hz
 
 
@@ -126,6 +130,7 @@ class Labels:
 
     def __init__(self, prefix, modules, symbols):
         self.modules, self.symbols = modules, symbols
+        self.game = {index for index, (_, name) in modules.items() if name.lower() == GAME_EXE}
         self.known: dict[str, str] = {}  # "module index:offset" -> name; "~name" is plumbing
         size, rows = "", []
         for line in open(GAME_SYMBOLS, encoding="utf-8").read().splitlines():
@@ -142,13 +147,16 @@ class Labels:
     def stem(self, frame):
         return self.modules.get(frame.split(":")[0], ("", "?"))[1].lower().rsplit(".", 1)[0]
 
+    def is_game(self, frame):
+        return frame.partition(":")[0] in self.game
+
     def of(self, frame):
         if frame in self.known:
             return self.known[frame].lstrip("~")
         if frame in self.symbols:
             return self.symbols[frame].split("+")[0]
         stem = self.stem(frame)
-        return frame.split(":")[1] if stem + ".exe" == GAME_EXE else f"{stem}!{frame.split(':')[1]}"
+        return frame.split(":")[1] if self.is_game(frame) else f"{stem}!{frame.split(':')[1]}"
 
     def stack(self, frames, depth):
         return " < ".join(self.of(f) for f in frames[:depth])
@@ -167,7 +175,7 @@ class Labels:
         said: list[str] = []
         for frame in telling[named:] if named is not None else telling:
             stem = self.stem(frame)
-            label = self.of(frame) if frame in self.known or stem + ".exe" == GAME_EXE else stem
+            label = self.of(frame) if frame in self.known or self.is_game(frame) else stem
             if not said or said[-1] != label:
                 said.append(label)
             if len(said) == 3:
@@ -187,17 +195,50 @@ def table(title, slow, ordinary, slow_frames, ordinary_frames, top, floor=0.05):
             print(f"    {a:7.2f} ms a slow frame, {b:6.2f} an ordinary one ({a - b:+7.2f})  {name}")
 
 
+def sample_indices(frame, times):
+    """The present that ends a frame belongs to it alone. Keep indices so we can look up lock owners."""
+    start, end, _ms = frame
+    return range(bisect.bisect_right(times, start), bisect.bisect_right(times, end))
+
+
+def under(frame, samples, times, marks):
+    """One hit per sample, at the innermost occurrence, with the stack below it (leaf first)."""
+    for i in sample_indices(frame, times):
+        counter, tid, weight, stack = samples[i]
+        if marks.isdisjoint(stack):
+            continue
+        at = next(k for k, f in enumerate(stack) if f in marks)
+        yield counter, tid, weight, stack[:at]
+
+
+def print_under(frame, matches, frequency, labels, rva, top):
+    if not matches:
+        print(f"    Under {rva}: no samples")
+        return
+    threads = {tid for _, tid, _, _ in matches}
+    children = collections.Counter(labels.of(s[-1]) if s else "(the frame itself)" for _, _, _, s in matches)
+    first, last = ((matches[i][0] - frame[0]) * 1000.0 / frequency for i in (0, -1))
+    if len(matches) == 1:
+        print(f"    Under {rva}: 1 sample at {first:.2f} ms")
+    else:
+        noun = "thread" if len(threads) == 1 else "threads"
+        print(
+            f"    Under {rva}: {len(matches)} samples on {len(threads)} {noun}, first/last at {first:.2f}/{last:.2f} ms"
+        )
+    for child, count in children.most_common(top):
+        print(f"        {count:4d}x {child}")
+
+
 def print_waits(frame, samples, times, frequency, watched, names, waits, labels, depth, shortest=1.5):
     """The watched threads' time lines inside one frame: runs of the same stack merged, lock owners under a wait."""
-    start, end, _ms = frame
-    first, last = bisect.bisect_left(times, start), bisect.bisect_right(times, end)
+    indices = sample_indices(frame, times)
     for tid in sorted(watched, key=lambda t: names.get(t, t)):
         runs: list[list] = []  # [from ms, to ms, weight sum, samples, (stack, asleep), owner chains]
-        for i in range(first, last):
+        for i in indices:
             counter, sample_tid, weight, stack = samples[i]
             if sample_tid != tid:
                 continue
-            at = (counter - start) * 1000.0 / frequency
+            at = (counter - frame[0]) * 1000.0 / frequency
             chain = []
             j = i
             while j in waits and len(chain) < 4:
@@ -237,8 +278,8 @@ def print_waits(frame, samples, times, frequency, watched, names, waits, labels,
 def budget(chosen, samples, times, period, watched, names, labels):
     """(thread name, activity) -> milliseconds a frame over the frames `chosen`, the watched threads only."""
     total: collections.Counter = collections.Counter()
-    for start, end, _ms in chosen:
-        for i in range(bisect.bisect_left(times, start), bisect.bisect_right(times, end)):
+    for frame in chosen:
+        for i in sample_indices(frame, times):
             _counter, tid, weight, stack = samples[i]
             if tid in watched:
                 total[(names.get(tid, tid), labels.activity(weight, stack))] += period
@@ -282,6 +323,7 @@ def main():  # noqa: C901
     if (args.waits or args.budget) and not watched:
         sys.exit("--waits and --budget need a sampling made with cpu_sampler.exe --watch")
     labels = Labels(args.prefix, modules, symbols)
+    marks = {f"{index}:{int(args.under, 16):x}" for index in labels.game} if args.under else set()
     times = [s[0] for s in samples]
     frequency = int(open(args.prefix + "_times.tsv", encoding="utf-8").readline().split(":")[1])
     waits = load_waits(args.prefix) if args.waits else {}
@@ -313,25 +355,18 @@ def main():  # noqa: C901
         """Per frame of `chosen`: thread -> owner -> ms; and over all of them: owners, the add-on's entries, leaves."""
         per_frame = [collections.defaultdict(collections.Counter) for _ in chosen]
         owners, entries, inner = collections.Counter(), collections.Counter(), collections.Counter()
-        ordered = sorted(range(len(chosen)), key=lambda i: chosen[i][0])
-        position = 0
-        for counter, tid, weight, stack in samples:
-            while position < len(ordered) and chosen[ordered[position]][1] < counter:
-                position += 1
-            if position == len(ordered):
-                break
-            k = ordered[position]
-            if counter <= chosen[k][0]:
-                continue
-            ms = weight * period
-            owner, _frame = owner_of(stack, modules, symbols)
-            per_frame[k][tid][owner] += ms
-            owners[owner] += ms
-            if own_index:
-                own = [f for f in stack if f.split(":")[0] in own_index]
-                if own:
-                    entries[function_of(own[-1])] += ms
-                    inner[function_of(own[0])] += ms
+        for k, frame in enumerate(chosen):
+            for i in sample_indices(frame, times):
+                _counter, tid, weight, stack = samples[i]
+                ms = weight * period
+                owner, _frame = owner_of(stack, modules, symbols)
+                per_frame[k][tid][owner] += ms
+                owners[owner] += ms
+                if own_index:
+                    own = [f for f in stack if f.split(":")[0] in own_index]
+                    if own:
+                        entries[function_of(own[-1])] += ms
+                        inner[function_of(own[0])] += ms
         return per_frame, owners, entries, inner
 
     slow_frames, slow_owners, slow_entries, slow_inner = collect(slow)
@@ -353,6 +388,8 @@ def main():  # noqa: C901
                 if ms >= 0.5
             )
             print(f"    {names.get(tid, tid)[:26]:26s} ran {ran:5.1f} ms (ordinary {ordinary_ran:4.1f}): {parts}")
+        if args.under:
+            print_under(slow[k], list(under(slow[k], samples, times, marks)), frequency, labels, args.under, args.top)
         if args.waits:
             print_waits(slow[k], samples, times, frequency, watched, names, waits, labels, args.depth)
 
@@ -389,17 +426,12 @@ def main():  # noqa: C901
         def game_functions(chosen):
             """The game's functions on the thread, inclusive: milliseconds over the frames of `chosen`."""
             inclusive = collections.Counter()
-            spans = sorted((f[0], f[1]) for f in chosen)
-            position = 0
-            for counter, tid, weight, stack in samples:
-                while position < len(spans) and spans[position][1] < counter:
-                    position += 1
-                if position == len(spans):
-                    break
-                if tid not in game_tids or counter <= spans[position][0]:
-                    continue
-                for name in {labels.of(f) for f in stack if labels.stem(f) + ".exe" == GAME_EXE}:
-                    inclusive[name] += weight * period
+            for frame in chosen:
+                for i in sample_indices(frame, times):
+                    _counter, tid, weight, stack = samples[i]
+                    if tid in game_tids:
+                        for name in {labels.of(f) for f in stack if labels.is_game(f)}:
+                            inclusive[name] += weight * period
             return inclusive
 
         table(
@@ -411,33 +443,15 @@ def main():  # noqa: C901
             args.top,
         )
     if args.under:
-        mark = int(args.under, 16)
 
         def below(chosen):
-            """The frames below `mark` (its callees) over the frames of `chosen`, inclusive, and its threads: ms."""
+            """Callees and threads over the frames of `chosen`, inclusive, in sampled CPU ms."""
             inclusive, threads = collections.Counter(), collections.Counter()
-            spans = sorted((f[0], f[1]) for f in chosen)
-            position = 0
-            for counter, tid, weight, stack in samples:
-                while position < len(spans) and spans[position][1] < counter:
-                    position += 1
-                if position == len(spans):
-                    break
-                if counter <= spans[position][0]:
-                    continue
-                at = next(
-                    (
-                        k
-                        for k, f in enumerate(stack)
-                        if labels.stem(f) + ".exe" == GAME_EXE and int(f.split(":")[1], 16) == mark
-                    ),
-                    None,
-                )
-                if at is None:
-                    continue
-                threads[names.get(tid, tid)] += weight * period
-                for name in {labels.of(f) for f in stack[:at]} or {"(the frame itself)"}:
-                    inclusive[name] += weight * period
+            for frame in chosen:
+                for _counter, tid, weight, callees in under(frame, samples, times, marks):
+                    threads[names.get(tid, tid)] += weight * period
+                    for name in {labels.of(f) for f in callees} or {"(the frame itself)"}:
+                        inclusive[name] += weight * period
             return inclusive, threads
 
         slow_below, slow_threads = below(slow)

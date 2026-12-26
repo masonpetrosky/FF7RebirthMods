@@ -25,6 +25,12 @@ adf9ee	FD3D12Fence::WaitForFence	adf950; SetEventOnCompletion, then the wait
 8f8edc	FD3D12SegList::FreeBlock: its lock	8f8ea0; the same lock is held across CreateHeap in AllocateBlock (call at 8f9448)
 adf67d	viewport present: waits for the frame before	adf5cc..: WaitForFence(viewport+0xd8) after the present
 11c3805	waits for the render thread	the game thread's frame sync
+19ac706	~component tick dispatch	19ac700 calls slot +0x370 on the component at +0x28 of the tick function
+cf232a	SQEX_KBD_Component tick	cf20a4, slot +0x370 of 569ede8 (constructor 16ccc84, wrapper 16ccc60, registration 2606e64 in /Script/KBDRt), calls 7f4ce0
+7f5d7a	KBD direct step	7f5c83 checks slot +0x18 against a26a1c and inlines it, calling a26b48 on the object at +0x100
+7f7395	KBD step without interpolation	7f7344..7f7357 checks the timer and skip flag, then calls slot +0x18, with a copy of the new transforms on the first update
+7f7615	KBD step with interpolation	7f75b9 calculates the blend from the remaining time and interval, then calls slot +0x18 unless this step is skipped
+a26dc6	Bonamik simulation step	a26b48 calls 7e592c once per active iteration, including pre-roll (count at +0xac, set by 17460e4 under 21a6cb0)
 27e2246	~engine tick	the game thread's loop
 2e8efcd	Reflex sleep	sl.reflex -> NvAPI_D3D_Sleep: a sleep, then a spin (the spin counts as running)
 b3733f	waits inside a task (unidentified)	the game thread blocks on an event while pool threads create resources

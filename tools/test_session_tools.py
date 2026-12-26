@@ -1121,6 +1121,42 @@ def test_flight_fps(root):
         assert not report(bad)
 
 
+def test_cpu_hitches(root):
+    """A sample on a present must count just once, including in a watched thread's budget."""
+    import cpu_hitches as cpu
+
+    prefix = os.path.join(root, "hitches")
+    modules = Path(prefix + "_modules.tsv")
+    header = "index\tbase\tsize\tsystem\tpath\n"
+    rows = "7\t0\t99d9000\t0\tFF7Rebirth_.EXE\n9\t0\t99d9000\t0\tff7rebirth_.dll\n"
+    modules.write_text(header + rows, encoding="utf-8")
+    labels = cpu.Labels(prefix, cpu.load_modules(prefix), {})
+    assert labels.of("7:cf232a") == "SQEX_KBD_Component tick"
+    assert labels.of("9:cf232a") == "ff7rebirth_!cf232a"
+    modules.write_text(header + rows.replace("99d9000", "123"), encoding="utf-8")
+    assert cpu.Labels(prefix, cpu.load_modules(prefix), {}).of("7:cf232a") == "cf232a"
+    samples = [
+        (100, "2", 1.0, ["7:cf232a"]),
+        (101, "2", 1.0, ["9:cf232a"]),
+        (102, "2", 0.5, ["7:a26dc6", "7:7f5d7a", "7:cf232a", "7:cf232a"]),
+        (110, "3", 0.0, ["7:cf232a"]),
+        (110, "2", 1.0, ["7:7f5d7a", "7:cf232a"]),
+        (111, "2", 1.0, ["7:cf232a"]),
+    ]
+    times = [s[0] for s in samples]
+    frame = (100, 110, 10)
+    assert list(cpu.sample_indices(frame, times)) == [1, 2, 3, 4]
+    assert list(cpu.sample_indices((110, 111, 1), times)) == [5]
+    totals = cpu.budget([frame], samples, times, 1.0, {"2", "3"}, {}, labels)
+    assert sum(totals.values()) == 4
+    matches = list(cpu.under(frame, samples, times, {f"{i}:cf232a" for i in labels.game}))
+    assert len(matches) == 3 and matches[0] == (102, "2", 0.5, ["7:a26dc6", "7:7f5d7a"])
+    with contextlib.redirect_stdout(io.StringIO()) as out:
+        cpu.print_under(frame, matches, 1000, labels, "cf232a", 3)
+    assert "3 samples on 2 threads, first/last at 2.00/10.00 ms" in out.getvalue()
+    assert "2x KBD direct step" in out.getvalue() and "1x (the frame itself)" in out.getvalue()
+
+
 def test_flight_table(root):
     import flight_table as ft
 
@@ -1353,6 +1389,7 @@ def main():
         test_lighting_timing(root)
         test_flight_fps(root)
         test_flight_table(root)
+        test_cpu_hitches(root)
         test_lighting_compare(root)
         test_cabin_pulses()
         test_cabin_trial()
