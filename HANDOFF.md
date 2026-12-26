@@ -56,15 +56,22 @@ The user asked two things.
 
 ## Follow-up on 2026-12-26
 
-- Installed private Combined `ea89d84` (backup tag `key-labels`), after testing `5efad7b` at the river and on the ship.
+- Tested `5efad7b` at the river and on the ship, then `ea89d84` (backup tag `key-labels`).
   The NPC Motion panel shows the RR library and the preset requested at feature creation. Checked the panel, F2 and
   the expanded diagnostics in Kalm. Keep RR on Auto (F on 310.9.16), the game's SR for speed when lighting is off,
   or SR Auto for quality. See [setup](Combined/INSTALL.txt) and [measurements](NpcMotion/docs/dlss-models.md).
   No NVIDIA library or driver change. Save files and settings verified after each session.
-- Two 143-second flights per mode on the installed build, second pass in reverse. All 14 passed timing and profile
-  checks. Recheck with `python tools/flight_table.py captures/compare/final_a`. Frame Limit alone 164.1 fps, mod on
-  with lighting off 160.3, default 77.9, full RT and PT about 56 on Performance or 47 on Quality. The guide,
-  release notes, status and local drafts use these figures. Repeat on a new build if the rendering or defaults change.
+- **Installed private Combined `72f7b0f`** (backup tag `rough-72f7b0f`). The tested DLL and the one in
+  `dist/FF7RebirthMods-v0.3.0-72f7b0f-checked.zip` have the same SHA-256. Preserve that exact DLL through
+  packaging with `-TestedAddonSha256` and the hash recorded before testing. The checkout now includes later
+  tools and documentation. Keep this build private.
+- Recheck the results with `python tools/flight_table.py captures/compare/inn_72f7b0f --check-docs`. All 14
+  unfilmed Chapter 12 flights passed. Two 143-second runs per mode, opposite orders, Frame Limit alone 164.2 fps,
+  lighting off 160.3, default 77.7, full RT and PT about 56 on Performance or 47 on Quality. Every mean was
+  within 0.4 fps of `ea89d84` in `captures/compare/final_a`. The guide, release notes,
+  status and local drafts use the new figures. Repeat if the renderer or defaults change.
+- Rechecked RR Auto, D, E and F on 310.9.16 with `rr_test`. The pinned SDK fetch now verifies SHA-256,
+  reuses matching files and retries after a transient failure. A local server tests recovery on CI.
 - `tools/chapter_tour.py opening` records a chapter's first cuts. Use `cuts` to verify the shot before `specks`.
   One startup failed on a buffer creation worker before RR started. Cause unknown. Session tools now check
   Unreal's fatal report for this process and avoid sending keys to a disabled game window.
@@ -84,8 +91,10 @@ The user asked two things.
    The brightest dots also faded in RT Quality, though more faint dots showed. Performance still uses one ray.
    Local crops, rejected trials and counts in `private/inn-cuts/`. Separately about one cut in twenty to another
    place leaves a door up to 1.5x too bright for a second.
-   **Next** repeat the unfilmed Chapter 12 flights in both orders on a clean build before replacing the installed
-   `ea89d84` or the private zip. The figures above still describe that build.
+   **Next** use the saved `kalm.cuts` replay from `RayTracing/` with
+   `python tools/rdc/replay_capture_set.py ../captures/guided-rt --only kalm.cuts --log build/inn-probe-cuts`. Measure the spread
+   over many cuts and the settled light before changing probe sampling. Capping bright rays darkened the room
+   in earlier trials. See [people's light after a cut](RayTracing/docs/recon.md#peoples-light-after-a-cut-2026-12-26).
 3. **Never tested:** a whole playthrough, a card with less than 16 GB, another PC.
 4. **Where more speed could come from:** rays through hair (in a close-up nearly all of the lamps' shadow cost; opacity
    micromaps through NVAPI would answer them in hardware), building the ray structures on the async compute queue, and

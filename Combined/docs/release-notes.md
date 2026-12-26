@@ -1,5 +1,5 @@
 <!-- The workflow publishes this text with the tag Combined-v<version>. A tag is a public step: only on the user's word
-(docs/one-addon.md, step 5). Figures from ea89d84, two runs per mode, 2026-12-26. If the renderer or defaults
+(docs/one-addon.md, step 5). Figures from 72f7b0f, two runs per mode, 2026-12-26. If the renderer or defaults
 change, repeat on the shipping build. Add the comparison pictures before publishing. 0.1.0's text is in 8a5bfaf. -->
 **Ray tracing and path tracing for FINAL FANTASY VII REBIRTH**, cleaned up by DLSS Ray Reconstruction, in one ReShade add-on. It traces the game's own world, with the game's own sun and lamps, and adds no light that follows the player.
 
@@ -13,13 +13,13 @@ RTX 5070 Ti (16 GB), 4K HDR, DLSS Performance, frame generation off. We timed th
 
 | Mode | Average FPS | Slowest 1% |
 | --- | ---: | ---: |
-| Frame Limit alone (237 FPS cap) | 164.1 | 92.1 |
-| Mod on, lighting off (F2) | 160.3 | 90.7 |
-| Shadows and AO (default) | 77.9 | 38.6 |
-| Path tracing, Performance | 56.2 | 29.6 |
-| All four RT effects, Performance | 56.5 | 28.6 |
-| Path tracing, Quality | 47.4 | 24.3 |
-| All four RT effects, Quality | 46.8 | 22.7 |
+| Frame Limit alone (237 FPS cap) | 164.2 | 93.5 |
+| Mod on, lighting off (F2) | 160.3 | 92.0 |
+| Shadows and AO (default) | 77.7 | 38.9 |
+| Path tracing, Performance | 56.1 | 29.6 |
+| All four RT effects, Performance | 56.4 | 29.5 |
+| Path tracing, Quality | 47.4 | 24.5 |
+| All four RT effects, Quality | 47.1 | 23.0 |
 
 Other places are heavier. We measured these four openings on an earlier build while recording the videos. Recording itself costs about 10%.
 

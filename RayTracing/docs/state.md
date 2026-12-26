@@ -68,18 +68,18 @@ What is still open is a list in [HANDOFF.md](../../HANDOFF.md).
 - **Also run:** frame generation, 1440p, every render size from Ultra Performance to DLAA, another upscaler (the game
   keeps its light), RR 310.3.0 (preset D), no RenoDX.
 
-Chapter 12, 3 to 146 s, FG off, RenoDX on. Two runs on `ea89d84` in opposite orders.
-`python tools/flight_table.py captures/compare/final_a --check-docs`
+Chapter 12, 3 to 146 s, FG off, RenoDX on. Two runs on `72f7b0f` in opposite orders.
+`python tools/flight_table.py captures/compare/inn_72f7b0f --check-docs`
 
 | Mode | Average FPS | Slowest 1% |
 | --- | ---: | ---: |
-| Frame Limit alone (237 FPS cap) | 164.1 | 92.1 |
-| Mod on, lighting off (F2) | 160.3 | 90.7 |
-| Shadows and AO (default) | 77.9 | 38.6 |
-| Path tracing, Performance | 56.2 | 29.6 |
-| All four RT effects, Performance | 56.5 | 28.6 |
-| Path tracing, Quality | 47.4 | 24.3 |
-| All four RT effects, Quality | 46.8 | 22.7 |
+| Frame Limit alone (237 FPS cap) | 164.2 | 93.5 |
+| Mod on, lighting off (F2) | 160.3 | 92.0 |
+| Shadows and AO (default) | 77.7 | 38.9 |
+| Path tracing, Performance | 56.1 | 29.6 |
+| All four RT effects, Performance | 56.4 | 29.5 |
+| Path tracing, Quality | 47.4 | 24.5 |
+| All four RT effects, Quality | 47.1 | 23.0 |
 
 At rest in Kalm, where the processor sets the pace: 150 without us, 143 to 145 with the lighting off.
 
