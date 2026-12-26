@@ -889,6 +889,24 @@ def test_replay_settings(root):
         assert ini.read_bytes() == original
 
 
+def test_prune_backups(root):
+    # The sessions' INI copies go but for the newest; a build's backup and a folder with more in it stay.
+    backups = Path(root) / "prune_backups"
+    names = [f"2026-12-25-0000{i:02}-before-replay" for i in range(4)]
+    names += [f"2026-12-25-0001{i:02}-before-check-place-restore-a_{i}" for i in range(4)]
+    for name in [*names, "2026-12-24-000000-before-final1", "2026-12-24-000001-before-replay"]:
+        (backups / name).mkdir(parents=True)
+        (backups / name / "FF7RebirthMods.ini").write_bytes(b"")
+    (backups / "2026-12-24-000001-before-replay" / "UNDO.txt").write_bytes(b"")
+    with patch.object(check_place, "BACKUPS", backups):
+        check_place.prune_backups(keep=3)
+    assert {d.name for d in backups.iterdir()} == {
+        "2026-12-24-000000-before-final1",
+        "2026-12-24-000001-before-replay",
+        *names[-3:],
+    }
+
+
 def test_lighting_compare(root):
     import numpy as np
 
@@ -1182,6 +1200,7 @@ def main():
         test_steam_launches()
         test_place(root)
         test_replay_settings(root)
+        test_prune_backups(root)
         test_saves(os.path.join(root, "saves"))
         test_whose_game(os.path.join(root, "game_py"))
         test_swap(os.path.join(root, "swap"))

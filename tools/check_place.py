@@ -321,6 +321,17 @@ def restore_sky(ini, original, staged=None):
     return ini.read_bytes() == original
 
 
+def prune_backups(keep=20):
+    """The sessions' own copies of the INI, all but the newest gone: two a session, 717 folders by 2026-12-25. A folder
+    that holds anything else stays."""
+    made = re.compile(r"^[\d-]+-before-(replay|check-place-restore-.+)$")
+    for folder in sorted(d for d in BACKUPS.iterdir() if made.match(d.name))[:-keep]:
+        files = list(folder.iterdir())
+        if len(files) == 1 and files[0].is_file() and files[0].suffix == ".ini":
+            files[0].unlink()
+            folder.rmdir()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path)
@@ -436,6 +447,8 @@ def replay(folder, save, run, settings=None, *, record_load=False, load_row=-1, 
                 print(diagnostic)
         if game.save_files() != saves:
             sys.exit("Save files differ after the run")
+    if ok and BACKUPS.is_dir():
+        prune_backups()
     return ok
 
 

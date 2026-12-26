@@ -21,6 +21,11 @@ set_target_properties(cpu_sampler PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIR
 target_compile_definitions(cpu_sampler PRIVATE UNICODE _UNICODE)
 target_compile_options(cpu_sampler PRIVATE /W4 /permissive- /utf-8)
 target_link_libraries(cpu_sampler PRIVATE dbghelp psapi winmm)
+# The recorder of the comparison videos (tools/compare_film.py).
+add_executable(screen_film tools/screen_film.cpp)
+set_target_properties(screen_film PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+target_compile_options(screen_film PRIVATE /W4 /permissive- /utf-8)
+target_link_libraries(screen_film PRIVATE d3d11 d3dcompiler dxgi user32 winmm)
 
 # Check tool: loads add-ons beside a stand-in ReShade that records their registrations, log lines and ini reads and
 # writes (tools/load_trace.cpp; docs/one-addon.md, step 3b): load_trace.exe <trace file> <add-on>...
