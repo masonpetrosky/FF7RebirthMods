@@ -32,7 +32,10 @@ void OnInitCommandList(command_list* cmd_list) {
   if (data->usable && cmd_list->get_device()->check_capability(device_caps::ray_tracing))
     data->work.scene_builder = {cmd_list, &BuildSceneTlas};
   data->live = g_ours_live.load(std::memory_order_acquire);  // a list is created open, with no reset
-  if (data->live) gpu_crash::TheCrumbs().Begin(static_cast<ID3D12GraphicsCommandList*>(native));
+  if (data->live) {
+    auto* list = static_cast<ID3D12GraphicsCommandList*>(native);
+    gpu_crash::TheCrumbs(list).Begin(list);
+  }
   if (type == D3D12_COMMAND_LIST_TYPE_DIRECT) HookExecuteIndirect(static_cast<ID3D12GraphicsCommandList*>(native));
 }
 
@@ -51,7 +54,10 @@ void OnResetCommandList(command_list* cmd_list) {
   if (followed) g_manager.AtReset(&data->work);  // (the capture's state, which lives with ours)
   data->live = g_ours_live.load(std::memory_order_acquire);
   if (!followed && !data->live) return;  // the lighting is off: nothing to forget
-  if (data->live) gpu_crash::TheCrumbs().Begin(reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native()));
+  if (data->live) {
+    auto* list = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());
+    gpu_crash::TheCrumbs(list).Begin(list);
+  }
   data->current = {};
   data->current_known = false;
   data->current_pipeline = 0;

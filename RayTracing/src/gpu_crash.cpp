@@ -2,6 +2,8 @@
 
 #include "gpu_crash.hpp"
 
+#include <wrl/client.h>
+
 #include <algorithm>
 #include <cstdio>
 #include <cwchar>
@@ -152,7 +154,14 @@ bool EnableDred(std::string* error) {
 }
 
 bool EnableMarkers(ID3D12Device* device, std::string* error) {
-  if (TheCrumbs().on()) return true;
+  static std::mutex starting;
+  std::lock_guard lock(starting);
+  Microsoft::WRL::ComPtr<IUnknown> identity;
+  if (FAILED(device->QueryInterface(IID_PPV_ARGS(&identity)))) {
+    *error = "cannot identify the Direct3D device";
+    return false;
+  }
+  if (MarkersOf(identity.Get()) != nullptr) return true;
   D3D12_FEATURE_DATA_D3D12_OPTIONS3 writes = {};
   D3D12_FEATURE_DATA_EXISTING_HEAPS heaps = {};
   constexpr auto kNeeded = D3D12_COMMAND_LIST_SUPPORT_FLAG_DIRECT | D3D12_COMMAND_LIST_SUPPORT_FLAG_COMPUTE;
@@ -193,7 +202,9 @@ bool EnableMarkers(ID3D12Device* device, std::string* error) {
   }
   heap->SetName(L"FF7RT GPU crash markers' heap");
   buffer->SetName(L"FF7RT GPU crash markers");
-  TheCrumbs().Start(static_cast<const volatile uint32_t*>(memory), buffer->GetGPUVirtualAddress());
+  auto* entry = new DeviceMarkers{identity.Detach(), g_devices.load(std::memory_order_relaxed), {}};
+  entry->ring.Start(static_cast<const volatile uint32_t*>(memory), buffer->GetGPUVirtualAddress());
+  g_devices.store(entry, std::memory_order_release);
   return true;
 }
 
@@ -402,7 +413,9 @@ std::string Report(ID3D12Device* device, const Describe& describe) {
   const HRESULT reason = device->GetDeviceRemovedReason();
   std::string out =
       "GPU crash report (build 3 (8)): device " + ReasonName(reason) + " (" + Hex(static_cast<uint32_t>(reason)) + ")";
-  if (TheCrumbs().on()) return out + "." + MarkersReached(TheCrumbs());
+  Microsoft::WRL::ComPtr<IUnknown> identity;
+  if (SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&identity))))
+    if (auto* ring = MarkersOf(identity.Get())) return out + "." + MarkersReached(*ring);
   out += g_contexts ? "." : "; markers' texts not available (no DRED 1.2 settings).";
   ID3D12DeviceRemovedExtendedData1* dred = nullptr;
   if (FAILED(device->QueryInterface(IID_PPV_ARGS(&dred)))) return out + " No DRED on this device.";

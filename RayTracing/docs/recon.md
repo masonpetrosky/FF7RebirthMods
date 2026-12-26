@@ -2022,7 +2022,28 @@ of the process's own memory (`OpenExistingHeapFromAddress`), which is there afte
 way the log names the last of our steps that was done and the first that was not, or says that the list stopped in the
 game's own work past the last of them. In Kalm with the default lighting 77.9 fps with the marks, 77.4 without, 78.5 with
 them again; with the lighting off 6.80 ms of GPU either way. `GpuCrashReport=2` is DRED: the very draw or dispatch, the
-game's own too. `gpu_crash_test` hangs the GPU and has the report name the step, in each form.
+game's own too.
+
+As of 2026-12-26, each device has its own marker buffer and history. A command list selects its device by COM
+identity before leaving a mark. A list on a second device cannot use the first device's GPU address. The report
+reads only that device's history. Like the 64 KB buffer, its identity and ring live for the life of the process
+because already submitted work and a removal report may both outlive the add-on.
+
+With the game closed, run `gpu_crash_test.exe reached` on its own. This is also the new default. It uses live
+buffers, splits a submission to simulate a stop and checks a second device with WARP. Only the explicit `markers`
+and `dred` modes deliberately remove the device. Invalid mode names exit before creating a device.
+
+## A later overlay still calling ExecuteIndirect (2026-12-26)
+
+Another overlay can keep the function it found in the method slot when it arrived. Putting the original function
+back in the slot cannot change that saved pointer. The old pointer still called the water hook after removal in
+`common/tests/method_hook_test.cpp`.
+
+Frame Limit already used a forwarding entry for its call counter. The water hook uses the same entry without
+counting. Removal points it back to the original before restoring the class slot, and only replaces the slot
+if it still holds our entry. The two pages for each published entry remain until the process ends so a saved
+pointer is valid even after DLL unload. The test unloads a DLL and calls through the pointer its mock overlay
+kept. As before, the host must let an invocation already inside the add-on finish before unloading it.
 
 ## What the instance table holds (2026-12-24)
 

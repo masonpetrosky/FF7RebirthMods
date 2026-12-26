@@ -2,8 +2,8 @@
 // through a root view, a named buffer freed just before. The report must come from the watcher's thread and name the
 // page fault, the freed buffer (DRED's lately freed allocations, and our own description of the address), the marker
 // before the dispatch and the dispatch as the first operation not finished.
-// It removes its device: never part of tools/run_tests.sh; run it alone (build\gpu_crash_test.exe), the game closed.
-// With two numbers (gpu_crash_test.exe BEFORE AFTER) the fault sits in a long list: BEFORE dispatches that read a
+// Run it alone with the game closed. No arguments runs the non-faulting 'reached' test.
+// With 'dred' (gpu_crash_test.exe dred [BEFORE AFTER]) the fault sits in a long list: BEFORE dispatches that read a
 // live buffer before it and AFTER after it, a UAV barrier between each two, as our surveys at a list's close are; the
 // report must still name the faulting dispatch itself (session 109: is a breadcrumb exact that deep in a list?).
 // With `markers` before them (gpu_crash_test.exe markers [BEFORE AFTER]) our markers alone are left, written by the GPU
@@ -15,10 +15,13 @@
 
 #include <windows.h>
 #include <d3d12.h>
+#include <dxgi1_4.h>
+#include <wrl/client.h>
 
+#include <charconv>
 #include <cstdio>
-#include <cstdlib>
 #include <string>
+#include <string_view>
 
 #include "compute.hpp"
 #include "kGpuCrashFault.h"
@@ -51,14 +54,78 @@ void check(bool ok, const std::string& what) {
   failures += ok ? 0 : 1;
 }
 
+bool Count(std::string_view input, int* value) {
+  const char* end = input.data() + input.size();
+  const auto parsed = std::from_chars(input.data(), end, *value);
+  return parsed.ec == std::errc{} && parsed.ptr == end && *value >= 0;
+}
+
+// The second device is real even on a machine with one adapter. Never submit work to an unknown address.
+void CheckOtherDevice(ID3D12Device* first, ID3D12GraphicsCommandList* original) {
+  using namespace ff7rt::gpu_crash;
+  using Microsoft::WRL::ComPtr;
+  auto& ours = TheCrumbs(original);
+  const uint32_t before = ours.last();
+  const std::string report = Report(first, nullptr);
+  std::string error;
+  check(EnableMarkers(first, &error) && &TheCrumbs(original) == &ours && ours.last() == before,
+        "starting twice on the same device preserves its markers");
+  ComPtr<IDXGIFactory4> factory;
+  ComPtr<IDXGIAdapter> warp;
+  ComPtr<ID3D12Device> second;
+  ComPtr<ID3D12CommandAllocator> allocator;
+  ComPtr<ID3D12GraphicsCommandList> list;
+  constexpr auto type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+  if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) || FAILED(factory->EnumWarpAdapter(IID_PPV_ARGS(&warp))) ||
+      FAILED(D3D12CreateDevice(warp.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&second))) ||
+      FAILED(second->CreateCommandAllocator(type, IID_PPV_ARGS(&allocator))) ||
+      FAILED(second->CreateCommandList(0, type, allocator.Get(), nullptr, IID_PPV_ARGS(&list)))) {
+    check(false, "a second device and list on WARP");
+    return;
+  }
+  auto& off = TheCrumbs(list.Get());
+  check(!off.on() && Report(second.Get(), nullptr) != report, "the second device does not inherit another's markers");
+  if (off.on()) return;
+  off.Begin(list.Get());
+  Mark(list.Get(), Marker::kTest);
+  CloseUnused(list.Get());
+  check(ours.last() == before && off.last() == 0, "a foreign list leaves both histories alone");
+  if (EnableMarkers(second.Get(), &error)) {
+    auto& other = TheCrumbs(list.Get());
+    const bool separate = other.on() && &other != &ours && other.last() == 0;
+    check(separate, "WARP has its own marker buffer");
+    if (!separate) return;
+    if (FAILED(allocator->Reset()) || FAILED(list->Reset(allocator.Get(), nullptr))) {
+      check(false, "resetting the WARP recording");
+      return;
+    }
+    other.Begin(list.Get());
+    Mark(list.Get(), Marker::kTest);
+    CloseUnused(list.Get());
+    check(other.last() == 3 && other.At(2).marker == Marker::kTest && other.At(3).marker == Marker::kDiscarded,
+          "the second recording belongs only to WARP");
+  } else {
+    check(!TheCrumbs(list.Get()).on() && !error.empty(), "an unsupported WARP device stays off (" + error + ")");
+  }
+  check(&TheCrumbs(original) == &ours && ours.last() == before && Report(first, nullptr) == report,
+        "the first device still reports its own history");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
   setvbuf(stdout, nullptr, _IONBF, 0);  // every line out at once: the process may end with its device
-  const bool reached = argc > 1 && std::string(argv[1]) == "reached";
-  const bool markers = reached || (argc > 1 && std::string(argv[1]) == "markers");
-  if (markers) --argc, ++argv;
-  const int before = argc > 2 ? std::atoi(argv[1]) : 0, after = argc > 2 ? std::atoi(argv[2]) : 0;
+  const std::string_view mode = argc > 1 ? argv[1] : "reached";
+  const bool reached = mode == "reached";
+  const bool markers = reached || mode == "markers";
+  int before = 0, after = 0;
+  if ((!markers && mode != "dred") ||
+      (argc > 2 && (argc != 4 || !Count(argv[2], &before) || !Count(argv[3], &after)))) {
+    std::puts(
+        "gpu_crash_test [reached|markers|dred [BEFORE AFTER]]\n"
+        "The default reached test uses live buffers. Both markers and dred deliberately remove the device.");
+    return mode == "--help" || mode == "-h" ? 0 : 2;
+  }
   main_thread = GetCurrentThreadId();
   SetUnhandledExceptionFilter(LastChance);
   std::string error;
@@ -128,7 +195,7 @@ int main(int argc, char** argv) {
       &error);
   check(watching, "the watcher started" + (watching ? std::string() : " (" + error + ")"));
 
-  auto& crumbs = ff7rt::gpu_crash::TheCrumbs();
+  auto& crumbs = ff7rt::gpu_crash::TheCrumbs(list);
   crumbs.Begin(list);
   ff7rt::gpu_crash::Mark(list, ff7rt::gpu_crash::Marker::kTest);
   list->SetComputeRootSignature(root);
@@ -213,6 +280,7 @@ int main(int argc, char** argv) {
     run(3);
     const auto final = crumbs.At(crumbs.last());
     check(final.marker == Marker::kEnds && final.reached, "the GPU writes the closing marker on submission");
+    CheckOtherDevice(device, list);
     watcher.Stop();
     std::printf(failures == 0 ? "PASS\n" : "FAIL\n");
     return failures == 0 ? 0 : 1;

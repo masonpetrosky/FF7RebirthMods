@@ -374,14 +374,16 @@ void TimeVariants(Context& ctx) {
   std::vector<std::vector<Timings::Windows>> all;  // of each way, each step
   for (size_t v = 0; ok && v < ways.size(); ++v) {
     all.push_back(times[v].StepWindows(ctx));
-    ok = all.back().size() == 4;
+    ok = all.back().size() == 4 &&
+         std::all_of(all.back().back().begin(), all.back().back().end(), [](double ms) { return ms > 0; });
   }
   // Each way by its share of what all took in the same window: the card's clocks change from one to the next.
   const auto shared = [&](size_t v, size_t step, double* error) {
     Timings::Windows mean = {}, share = {};
     for (size_t w = 0; w < mean.size(); ++w) {
       for (const auto& way : all) mean[w] += way[step][w] / double(all.size());
-      share[w] = all[v][step][w] / mean[w];
+      // A skipped step can take zero ticks in every variant. All tied for this window.
+      share[w] = mean[w] > 0 ? all[v][step][w] / mean[w] : 1.0;
     }
     const double whole = Timings::Median(mean), at = Timings::Median(share);
     double squares = 0;

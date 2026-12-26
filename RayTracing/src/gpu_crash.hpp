@@ -25,7 +25,7 @@ namespace ff7rt::gpu_crash {
 // Turns DRED's breadcrumbs, their contexts (markers) and page fault reports on for the devices made from now on (the
 // system's d3d12.dll; the settings are the process's), and with them our markers as events.
 bool EnableDred(std::string* error);
-// Our markers are written by this device's GPU from now on.
+// Each device writes to its own markers. Repeated requests for one device reuse its storage.
 bool EnableMarkers(ID3D12Device* device, std::string* error);
 
 // Whether DRED reads our markers (EnableDred): only then does our work keep its trail and take smaller steps.
@@ -137,9 +137,30 @@ class CrumbRing {
   std::atomic<uint32_t> last_{0};
   std::atomic<uint64_t> what_[kSlots] = {};  // the list's address, and its marker in the lowest eight bits
 };
-inline CrumbRing& TheCrumbs() {
-  static CrumbRing ring;
-  return ring;
+
+// A GPU virtual address is local to its device. The list of devices is published only at startup and never torn
+// down, for the same reason as the marker buffers. Device identity is the canonical IUnknown, held for that lifetime.
+struct DeviceMarkers {
+  IUnknown* identity;
+  DeviceMarkers* next;
+  CrumbRing ring;
+};
+inline std::atomic<DeviceMarkers*> g_devices{nullptr};
+
+inline CrumbRing* MarkersOf(IUnknown* identity) {
+  for (auto* entry = g_devices.load(std::memory_order_acquire); entry != nullptr; entry = entry->next)
+    if (entry->identity == identity) return &entry->ring;
+  return nullptr;
+}
+
+inline CrumbRing& TheCrumbs(ID3D12GraphicsCommandList* list) {
+  static CrumbRing off;
+  if (g_devices.load(std::memory_order_acquire) == nullptr || list == nullptr) return off;
+  IUnknown* identity = nullptr;
+  if (FAILED(list->GetDevice(IID_PPV_ARGS(&identity)))) return off;
+  CrumbRing* ring = MarkersOf(identity);
+  identity->Release();
+  return ring != nullptr ? *ring : off;
 }
 
 // Header-only, for the capture manager's sources too (the tests link them without gpu_crash.cpp).
@@ -148,7 +169,7 @@ inline CrumbRing& TheCrumbs() {
 // step's).
 inline void Mark(ID3D12GraphicsCommandList* list, Marker marker) {
   if (list == nullptr) return;
-  if (CrumbRing& crumbs = TheCrumbs(); crumbs.on()) return crumbs.Leave(list, marker);
+  if (CrumbRing& crumbs = TheCrumbs(list); crumbs.on()) return crumbs.Leave(list, marker);
   if (!DredOn()) return;
   static const wchar_t kText[] = L"FF7RT";
   list->BeginEvent(0, kText, sizeof(kText));
@@ -158,13 +179,13 @@ inline void Mark(ID3D12GraphicsCommandList* list, Marker marker) {
 
 // Only for lists we own. A recording that never reaches the queue must not look like a GPU stop.
 inline void CloseUnused(ID3D12GraphicsCommandList* list) {
-  TheCrumbs().Discard(list);
+  TheCrumbs(list).Discard(list);
   list->Close();
 }
 inline bool CloseForSubmit(ID3D12GraphicsCommandList* list) {
   Mark(list, Marker::kEnds);
   if (SUCCEEDED(list->Close())) return true;
-  TheCrumbs().Discard(list);
+  TheCrumbs(list).Discard(list);
   return false;
 }
 

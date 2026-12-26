@@ -657,7 +657,7 @@ void StartOurs(ID3D12Device* native, std::string& text) {
         if (g_screen_pass.Initialize(native, &pass_error)) g_screen_ready = true;
         else text += "; our sun and AO passes not available: " + pass_error;
       }
-      if (g_gpu_crash_report == 1 && g_gpu_crash_state.empty()) {
+      if (g_gpu_crash_report == 1) {
         std::string marks_error;
         g_gpu_crash_state = ff7rt::gpu_crash::EnableMarkers(native, &marks_error)
                                 ? "at our steps"

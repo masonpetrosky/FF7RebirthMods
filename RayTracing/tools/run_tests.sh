@@ -339,8 +339,8 @@ r_on $C/meshdispatch_f8775_11450 view_layout ./build/view_layout_test.exe "$D" $
 # are not here: their light failed checks 2 and 3 as set, docs/plan.md "Lamps"; the lamps stay off until a build
 # meets them.)
 r lamps ./build/lamps_test.exe "$D" $C
-# Not here: build/gpu_crash_test.exe (build 3 (8)) removes its own device on purpose (the GPU's work is reset):
-# run it alone, with the game closed, after a change to src/gpu_crash.cpp.
+# Run build/gpu_crash_test.exe reached separately, with the game closed, after a change to src/gpu_crash.cpp.
+# Its markers and dred modes deliberately remove the device.
 # Every character and prop pipeline of two frames of Costa del Sol, recognized as the add-on does in game
 # (tools/rdc/rdc_draw_pipelines.py).
 r draw_pipelines ./build/draw_pipelines_test.exe "$D" $G/street-pipelines $G/shops-pipelines

@@ -44,25 +44,27 @@ The user asked two things.
 - The GPU report marks the end of our work on a game's list and on our own. It separates each recording, identifies
   the depth check's scene and trace, and ignores abandoned recordings. With the game closed,
   `RayTracing/build/gpu_crash_test.exe reached` simulates a stop in the final readbacks without removing the device.
-  Keep the `reached` argument. The other modes intentionally fault the GPU.
+  Keep the `reached` argument for compatibility with older builds. The new default is safe too. Only `markers` and
+  `dred` deliberately remove the device. Each device now has its own marker buffer and history.
 - Tested `3c2c28b` in the game at the Chapter 12 river and on the ship with frame generation at 2x and 4x.
   The bundled Streamline 2.8 skips the 8-bit UI pass. With the game closed, `build/NpcMotion/fg_ui_alpha_test.exe`
   runs that same pass on D3D12 and checks both the image and the handling of retired command lists.
 - NPC Motion's descriptor mirror now asks ReShade for the destination on each new copy range. Reused indices and
   scratch heaps taking a visible heap's address both failed under the previous cache. See `NpcMotion/docs/recon.md`.
+- The water hook leaves a forwarding entry valid for a later overlay even after our DLL unloads. Frame Limit
+  also leaves a later overlay's slot alone. The regression actually unloads a test DLL (`method_hook_test`).
 
 ## Open, in the order I would take it
 
-1. **Further checks from the code review.** `MethodHook::Remove` when another tool hooks over ours, and the GPU
-   marks staying with the first device in multi-device test setups.
-2. **The table of frame rates.** Today's figures are one run a mode, made before the last three savings, and Quality's are
-   from the day before. Two runs each, with the monitor on: `bash tools/time_arms.sh final_a base game default rt pt
-   rtq ptq`, then the same with `_2`. They belong in `RayTracing/docs/state.md`, `Combined/INSTALL.txt`, `Combined/docs/release-notes.md` and the
-   two drafts in `dist/`.
-3. **In the picture:** faint white specks on the floor for one picture after the fifth cut of Chapter 2's opening; about
+1. **The table of frame rates.** Today's figures are one run a mode, made before the last three savings, and Quality's are
+   from the day before. With the display on, run `SECONDS_=148 bash tools/time_arms.sh final_a base game default rt pt
+   rtq ptq`, then repeat in reverse order with suffix `_2` on each mode. This measures seconds 3 to 146 in both.
+   The tool now checks the full interval and stops on any failed session. Put the results in `RayTracing/docs/state.md`,
+   `Combined/INSTALL.txt`, `Combined/docs/release-notes.md` and the two drafts in `dist/`.
+2. **In the picture:** faint white specks on the floor for one picture after the fifth cut of Chapter 2's opening; about
    one cut in twenty to another place leaves a door up to 1.5x too bright for a second.
-4. **Never tested:** a whole playthrough, a card with less than 16 GB, another PC.
-5. **Where more speed could come from:** rays through hair (in a close-up nearly all of the lamps' shadow cost; opacity
+3. **Never tested:** a whole playthrough, a card with less than 16 GB, another PC.
+4. **Where more speed could come from:** rays through hair (in a close-up nearly all of the lamps' shadow cost; opacity
    micromaps through NVAPI would answer them in hardware), building the ray structures on the async compute queue, and
    hooks of our own in place of ReShade's events for the work per draw. Tried and not worth it: `RayTracing/docs/recon.md`,
    "What a lamp costs in a close-up".

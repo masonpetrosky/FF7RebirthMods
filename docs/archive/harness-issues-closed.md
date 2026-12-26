@@ -1,5 +1,7 @@
 # Harness issues, closed
 
+- **2026-12-26** An unknown mode of `gpu_crash_test` used to run its fault test. It now rejects bad arguments before making a device. No arguments selects `reached` on a new build. Keep spelling out `reached` in case the binary is older.
+
 - **2026-12-26** `time_arms.sh` created the output folder for its log before `check_place.replay` could make it, so the fresh-folder check stopped the session. The log now goes alongside the folder. Recording checks the monitor before each launch. Checked FPS shares the PresentMon checks in `bench_lighting.py` and the batch stops on a bad session or sample. All 36 saved unfilmed flights reproduced their previous figures.
 
 - **2026-12-20** Older injected saves can sort below the current save in Load Game. `tools/game.py start --load-row -1` selects the last row explicitly. Confirm the view after loading. The Kalm and Costa del Sol tests closed with `--put-back` and compared every save against a pre-test digest.

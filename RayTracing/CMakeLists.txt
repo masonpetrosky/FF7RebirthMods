@@ -431,9 +431,9 @@ gpu_test(bake_grid_test tests/bake_grid_test.cpp src/bake_grid.cpp src/compute.c
 # The game's shadow map of the whole level on the buffers its own pass had, and on made-up ones (tests/sun_map_test.cpp).
 gpu_test(sun_map_test tests/sun_map_test.cpp src/sun_map.cpp src/compute.cpp)
 
-# The GPU crash report (build 3 (8)) on a device removed on purpose (tests/gpu_crash_test.cpp): it resets the GPU's
-# work, so it is not in tools/run_tests.sh; run it alone with the game closed.
+# The GPU crash report (build 3 (8)). The default checks markers. Two manual modes reset GPU work.
 gpu_test(gpu_crash_test tests/gpu_crash_test.cpp src/gpu_crash.cpp src/compute.cpp)
+target_link_libraries(gpu_crash_test PRIVATE dxgi)
 
 # Offline check of the environment capture's cut on real game data (tests/cut_test.cpp, the folder from
 # tools/export_cut_reference.py).

@@ -53,8 +53,8 @@ What is still open is a list in [HANDOFF.md](../../HANDOFF.md).
 - **Command list fixes (2026-12-26)** Frame generation checks that the recording thread's last list is still alive.
   A canceled water draw cannot carry over to a later draw. The GPU report separates our own lists' recordings and
   covers their last step. `check_fast.ps1 -Build`, `gpu_crash_test.exe reached` and all 19 available tests in
-  `run_tests.sh --gbv` passed. The other 30 lack their old inputs. The 63 saved-frame replays last ran before these
-  changes.
+  `run_tests.sh --gbv` passed. The other 30 lack their old inputs. All 63 saved-frame replays passed on
+  `3c2c28b`. The subsequent marker checks passed with separate NVIDIA and WARP devices.
 - **Live checks on `3c2c28b`** Chapter 12 river RT Quality, 982/982 settled frames fit. Ship PT, 2x then 4x
   frame generation. Streamline 2.8 skips the 8-bit UI pass, tested separately on D3D12.
 - **In the game, 2026-12-26:** F2 gives the game its own DLSS back and runs nothing of ours (`tools/check_lighting_key.py`);

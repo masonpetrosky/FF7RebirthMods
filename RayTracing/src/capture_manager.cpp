@@ -884,7 +884,7 @@ ID3D12GraphicsCommandList4* Manager::Impl::OpenOwnList(OwnList* own, ID3D12Comma
   if (q.fence == nullptr && FAILED(device_->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&q.fence))))
     return nullptr;
   if (FAILED(own->allocators[a]->Reset()) || FAILED(own->list->Reset(own->allocators[a], nullptr))) return nullptr;
-  gpu_crash::TheCrumbs().Begin(own->list);
+  gpu_crash::TheCrumbs(own->list).Begin(own->list);
   return own->list;
 }
 

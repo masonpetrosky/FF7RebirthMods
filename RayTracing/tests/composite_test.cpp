@@ -688,9 +688,9 @@ int main(int argc, char** argv) {
       for (int c = 0; c < 3; ++c) {
         constexpr double kLuminance[] = {0.2126, 0.7152, 0.0722};
         const float as_stored = baked ? Channel(sample_gi, t, c) : 0.0f,
-                    shown = baked ? Channel(probe_light, t, c) : 0.0f;
+                    probe = baked ? Channel(probe_light, t, c) : 0.0f;
         y += kLuminance[c] * as_stored;
-        const float of[kGiven] = {0, shown * kPart, shown * (1 - kPart), shown, as_stored * kPart};
+        const float of[kGiven] = {0, probe * kPart, probe * (1 - kPart), probe, as_stored * kPart};
         for (int i = 0; i < kGiven; ++i) {
           const uint16_t half = FloatToHalf(of[i]);
           memcpy(given[i].data() + t * 8 + c * 2, &half, 2);
