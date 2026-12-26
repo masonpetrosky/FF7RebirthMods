@@ -6,6 +6,9 @@
 // With two numbers (gpu_crash_test.exe BEFORE AFTER) the fault sits in a long list: BEFORE dispatches that read a
 // live buffer before it and AFTER after it, a UAV barrier between each two, as our surveys at a list's close are; the
 // report must still name the faulting dispatch itself (session 109: is a breadcrumb exact that deep in a list?).
+// With `markers` before them (gpu_crash_test.exe markers [BEFORE AFTER]) our markers alone are left, written by the GPU
+// itself (GpuCrashReport=1): the report must name the one before the fault as the last reached and the one after it as
+// not reached. With `reached` nothing faults: every marker must have come (and the device stays).
 // SPDX-License-Identifier: MIT
 
 #include "gpu_crash.hpp"
@@ -52,17 +55,27 @@ void check(bool ok, const std::string& what) {
 
 int main(int argc, char** argv) {
   setvbuf(stdout, nullptr, _IONBF, 0);  // every line out at once: the process may end with its device
+  const bool reached = argc > 1 && std::string(argv[1]) == "reached";
+  const bool markers = reached || (argc > 1 && std::string(argv[1]) == "markers");
+  if (markers) --argc, ++argv;
   const int before = argc > 2 ? std::atoi(argv[1]) : 0, after = argc > 2 ? std::atoi(argv[2]) : 0;
   main_thread = GetCurrentThreadId();
   SetUnhandledExceptionFilter(LastChance);
   std::string error;
-  const bool enabled = ff7rt::gpu_crash::Enable(&error);
-  check(enabled, "DRED turned on before the device (" + (enabled ? std::string("on") : error) + ")");
-  if (!enabled) return 1;
+  if (!markers) {
+    const bool enabled = ff7rt::gpu_crash::EnableDred(&error);
+    check(enabled, "DRED turned on before the device (" + (enabled ? std::string("on") : error) + ")");
+    if (!enabled) return 1;
+  }
   ID3D12Device* device = nullptr;
   if (FAILED(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device)))) {
     std::printf("no Direct3D 12 device\nFAIL\n");
     return 1;
+  }
+  if (markers) {
+    const bool enabled = ff7rt::gpu_crash::EnableMarkers(device, &error);
+    check(enabled, "our markers written by the GPU (" + (enabled ? std::string("on") : error) + ")");
+    if (!enabled) return 1;
   }
   const D3D12_COMMAND_QUEUE_DESC queue_desc = {D3D12_COMMAND_LIST_TYPE_DIRECT};
   ID3D12CommandQueue* queue = nullptr;
@@ -115,6 +128,8 @@ int main(int argc, char** argv) {
       &error);
   check(watching, "the watcher started" + (watching ? std::string() : " (" + error + ")"));
 
+  auto& crumbs = ff7rt::gpu_crash::TheCrumbs();
+  crumbs.Begin(list);
   ff7rt::gpu_crash::Mark(list, ff7rt::gpu_crash::Marker::kTest);
   list->SetComputeRootSignature(root);
   list->SetPipelineState(pso);
@@ -125,7 +140,7 @@ int main(int argc, char** argv) {
     list->Dispatch(groups, 1, 1);
     ff7rt::compute::UavBarrier(list);
   }
-  list->SetComputeRootShaderResourceView(0, freed_va);
+  list->SetComputeRootShaderResourceView(0, reached ? alive->GetGPUVirtualAddress() : freed_va);
   list->Dispatch(groups, 1, 1);
   for (int i = 0; i < after; ++i) {
     ff7rt::compute::UavBarrier(list);
@@ -135,6 +150,33 @@ int main(int argc, char** argv) {
   ff7rt::gpu_crash::Mark(list, ff7rt::gpu_crash::Marker::kBackToGame);
   list->Close();
   ID3D12CommandList* lists[] = {list};
+  if (reached) {
+    using ff7rt::gpu_crash::Marker;
+    ID3D12Fence* fence = nullptr;
+    device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence));
+    check(!crumbs.At(2).reached && !crumbs.At(3).reached, "no marker is reached before the list runs");
+    queue->ExecuteCommandLists(1, lists);
+    queue->Signal(fence, 1);
+    fence->SetEventOnCompletion(1, nullptr);  // waits
+    check(crumbs.last() == 3 && crumbs.At(2).reached && crumbs.At(3).reached, "both are once it has");
+    check(crumbs.At(1).marker == Marker::kBegins && crumbs.At(2).marker == Marker::kTest &&
+              crumbs.At(3).marker == Marker::kBackToGame && crumbs.At(2).list == reinterpret_cast<uint64_t>(list),
+          "they are the test's, in its list");
+    // The same list recorded once more and never run: nothing of its first recording may answer for the second.
+    crumbs.Begin(list);
+    allocator->Reset();
+    list->Reset(allocator, nullptr);
+    ff7rt::gpu_crash::Mark(list, Marker::kTest);
+    list->Close();
+    report = ff7rt::gpu_crash::Report(device, nullptr);
+    std::printf("%s\n", report.c_str());
+    check(report.find("none of our markers reached; not reached: #5 \"the test's\"") != std::string::npos,
+          "a recording that has not run has none");
+    check(report.find("Reached last: #3 \"back to the game\"") != std::string::npos, "the last reached is the first's");
+    watcher.Stop();
+    std::printf(failures == 0 ? "PASS\n" : "FAIL\n");
+    return failures == 0 ? 0 : 1;
+  }
   std::printf("dispatching the fault (the GPU's work is reset; the screen may flicker)...\n");
   queue->ExecuteCommandLists(1, lists);  // nothing more on the device: it may be removed already (no fence made then)
 
@@ -144,6 +186,15 @@ int main(int argc, char** argv) {
   check(report.find("DXGI_ERROR_DEVICE_HUNG") != std::string::npos ||
             report.find("DXGI_ERROR_DEVICE_REMOVED") != std::string::npos,
         "it gives the removal's reason");
+  if (markers) {
+    check(report.find("stopped after our marker #2 \"the test's\"; not reached: #3 \"back to the game\"") !=
+              std::string::npos,
+          "it stopped after our marker before the fault, and did not reach the one after it");
+    check(report.find("Reached last: #2 \"the test's\"") != std::string::npos, "that one is the last reached");
+    watcher.Stop();
+    std::printf(failures == 0 ? "PASS\n" : "FAIL\n");
+    return failures == 0 ? 0 : 1;
+  }
   check(report.find("Dispatch]") != std::string::npos, "the first operation not finished is the dispatch");
   // The list: #0 its begin, the test's marker (an event of 7: 9 operations), then a dispatch and a barrier per
   // dispatch before the fault's.

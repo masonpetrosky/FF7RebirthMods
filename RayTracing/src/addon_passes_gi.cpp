@@ -721,6 +721,7 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
                          (quality >= kQualityMedium && RrForm(kRrReflections) && ReflectionsWanted()));
     ff7rt::probes::SetBounceTest(g_bounce_test.load(std::memory_order_relaxed));
     ff7rt::probes::SetPathRays(g_path_rays.load(std::memory_order_relaxed));
+    ff7rt::probes::SetSceneryPairs(g_scenery_pairs.load(std::memory_order_relaxed));
     ff7rt::probes::SetBounceCache(bounce);
     // SHaRC carries distant bounces. Keep the close probes moving quickly
     // during camera changes and after re-enabling. On settled views spread

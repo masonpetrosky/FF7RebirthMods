@@ -127,6 +127,7 @@ void PackConstants(const Inputs& in, uint32_t constants[kConstants]) {
                    BodyBits(in);
     constants[9] = in.local_frame;
     memcpy(constants + 10, &in.local_clearance, 4);
+    memcpy(constants + 15, &in.local_sure_light, 4);
   } else {
     memcpy(constants + 0, &in.ao_normal_bias, 4);
     memcpy(constants + 1, &in.ao_normal_scale, 4);

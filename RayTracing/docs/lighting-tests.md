@@ -493,6 +493,10 @@ and diffuse bounds on the selected character and scenery kernels.
 `kalm.cuts` cuts to the inn's view again and again and holds the
 light on people and doors in the second after against their settled
 light (`tests/probes_player_cuts_test.cpp`).
+`face.own_rays` and `street.own_rays` light the cabin and the street as
+the build does, with each hit's own rays on what moves, and with a ray
+of each pixel's own on the scenery, and hold the build to both
+(`tests/probes_player_arms_test.cpp`).
 These cases supplement the original offline suite. They cannot recover
 the exact frames that were lost on December 14.
 
@@ -502,6 +506,10 @@ and geometry without GPU validation. The timestamps separate path
 tracing's direct light, the cache update, base sampling, and character
 and glossy work. `face.player` is the Chapter 12 cabin, a moving set with
 six faces close up and the dearest view we know.
+To try other code for these passes without a build of each, write the
+edits down as `tools/shader_variants.py` takes them and run
+`tools/time_variants.py`: the build and the variants by turns in one
+process, their times or with `--light` their light.
 Discard 32 frames and take the median of eight 12-frame averages. Each
 column has its own median. Use unfilmed game sessions for player frame rates.
 
@@ -551,6 +559,18 @@ PT Performance, off and PT Performance. The log showed the switch to
 game lighting, RR resuming four seconds later and both F2 transitions.
 Both sessions ended normally with the original INI and all five save
 files intact. The release has no RR switch bound.
+
+Since 2026-12-26 RR follows the lighting (`RayReconstruction=-1`, the
+default): F2 gives the game its own lighting and its own DLSS back, and
+the next press both of ours. `tools/check_lighting_key.py FOLDER
+[--mode default|rt|pt]` starts Kalm, presses F2 four times and reads the
+log of each state: every DLSS evaluation by RR and our passes running, or
+none of either, our light back within four seconds and no fallback
+reported. With `--start-off` the session starts without the lighting,
+and RR must not run before the first press. On `cells1` (2026-12-26) a
+frame there took 14.0 ms with the default profile, 18 ms with ray tracing
+and 7.7 ms with the lighting off. The light was back 0.01 s after the
+press; its first start in a session took 2.3 s.
 
 ## Character directions
 

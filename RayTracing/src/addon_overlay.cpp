@@ -283,7 +283,7 @@ void DrawSettings(effect_runtime*) {
     SaveChanges(before, p,
                 [](const wchar_t* key, int value) { g_part.SaveIniString(key, std::to_wstring(value).c_str()); });
   }
-  if (g_session_off || (p.enabled && g_rr_missing)) {
+  if (g_session_off || (LightingWanted() && g_rr_missing)) {
     auto why = RrMissingWhy();
     if (!why.empty() && why.back() != '.') why += '.';
     ImGui::TextWrapped("Game lighting active. DLSS Ray Reconstruction required.%s%s", why.empty() ? "" : " ",

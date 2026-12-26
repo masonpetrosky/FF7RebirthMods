@@ -586,9 +586,6 @@ bool Manager::Impl::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work,
   std::sort(members.begin(), members.end(), [](const Member& a, const Member& b) {
     return a.item != b.item ? a.item < b.item : a.d->section < b.d->section;
   });
-  const D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAGS character_flags =
-      D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE |
-      D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD;
   auto& plans = character_plans_;
   plans.clear();
   for (size_t at = 0; at < members.size();) {
@@ -692,9 +689,9 @@ bool Manager::Impl::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work,
       for (uint32_t part = 0; part < m.cut.Geometries(); ++part) {  // a split one's triangles without a hole first
         const bool solid = m.opaque || (m.cut.split && part == 0);
         D3D12_RAYTRACING_GEOMETRY_DESC desc = {};
-        const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs =
-            accel::BlasInput({soup_va + (uint64_t{m.s->soup.offset} + uint64_t{part} * m.triangles) * 36, m.triangles},
-                             &desc, character_flags, solid ? D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE : kMaskedCharacter);
+        const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs = accel::BlasInput(
+            {soup_va + (uint64_t{m.s->soup.offset} + uint64_t{part} * m.triangles) * 36, m.triangles}, &desc,
+            accel::kCharacterBlas, solid ? D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE : kMaskedCharacter);
         if (geometries.size() == it.geometry_first) it.inputs = inputs;
         geometries.push_back(desc);
       }
@@ -851,9 +848,7 @@ bool Manager::Impl::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work,
         }
       }
       const D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAGS flags =
-          d.skinned ? D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE |
-                          D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD
-                    : D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;
+          d.skinned ? accel::kCharacterBlas : D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;
       it.inputs = accel::BlasInput({soup_va + uint64_t{s.soup.offset} * 36, triangles}, &it.desc, flags,
                                    opaque      ? D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE
                                    : d.skinned ? kMaskedCharacter

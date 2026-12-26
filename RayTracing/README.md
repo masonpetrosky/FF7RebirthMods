@@ -12,7 +12,7 @@ Enable **Path tracing** to trace direct and indirect light together with a singl
 Performance or Quality setting. Your ray tracing choices are remembered.
 
 Uncheck the active mode to save both as off. **F2** compares against the game's lighting
-for this session. Ray Reconstruction stays on. If neither mode works, check that the
+for this session. Ray Reconstruction goes off with it. If neither mode works, check that the
 game uses NVIDIA DLSS and [NPC Motion](../NpcMotion) reports Ray Reconstruction.
 
 See [installation and removal](../Combined/INSTALL.txt), [current test results](docs/state.md)

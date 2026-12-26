@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <optional>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -22,6 +23,7 @@
 #include "glow_shared.h"
 #include "lighting_profile.hpp"
 #include "lighting_sanity.hpp"
+#include "own_rays.hpp"
 #include "probes.hpp"
 #include "ray_lift.hpp"
 #include "reflections.hpp"
@@ -879,6 +881,8 @@ inline void CheckPlayerLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_
     update(1);
   }
 
+  std::optional<OwnRays> own_rays(std::in_place);  // to the region's sun: pictures of the same rays, other skies
+
   // The artists' light under ours. All of what is shown: the bake's 2, as far as a surface is open near by
   // (kOpenBehind), a quarter of it on the marked surfaces where the shot leaves them a
   // quarter; none where the bake is black. A share of it: the mean of the two by that share, at each pixel. Of a
@@ -1059,6 +1063,7 @@ inline void CheckPlayerLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_
     check(sunlit.first > 1.01 * sunless.first && sunlit.second > 1.2 * sunless.second,
           "no sun gets into the cave: no test");
   }
+  own_rays.reset();
 
   // Our copy of the wall a little before the drawn one, as while the game streams its finer meshes in: the drawn wall
   // is lit as it is with ours in its place, by the lifts the pass finds there (src/ray_lift.hlsl), and by next to
@@ -1081,7 +1086,7 @@ inline void CheckPlayerLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_
     marks.records = marks.uv_soup = marks.masks = dummy->GetGPUVirtualAddress();
     gpu.Run([&](ID3D12GraphicsCommandList* list) {
       list->SetDescriptorHeaps(1, heap.GetAddressOf());
-      scene_fit::RecordMarks(list, marks);
+      for (marks.frame = 0; marks.frame < 4; ++marks.frame) scene_fit::RecordMarks(list, marks);  // (asks_first.hlsli)
     });
     gpu.Run([&](ID3D12GraphicsCommandList* list) {  // (all but the verdict: here the scene fits)
       constexpr uint64_t kFrom = FF7RT_RAY_LIFTS_HEAD * 4;

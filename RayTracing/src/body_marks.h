@@ -8,5 +8,7 @@
 #define FF7RT_BODY_MARKS_AT 256
 // The words of a row of `width` pixels, a bit each.
 #define FF7RT_BODY_MARKS_ROW(width) (((width) + 31u) >> 5)
+// The rows of pixels a thread group marks, each a word: a character's part of the picture is asked for a group at once.
+#define FF7RT_BODY_MARKS_GROUP_ROWS 8
 
 #endif

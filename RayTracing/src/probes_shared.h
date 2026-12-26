@@ -79,6 +79,8 @@ FF7RT_PR_CONST kShotShift = 24u;
 
 // SHaRC bounce cache slots (State buffer tail).
 FF7RT_PR_CONST kBounceSlots = 1u << 20;
+// The slots of the light on what moves (moving_cells.hlsli).
+FF7RT_PR_CONST kMovingSlots = 1u << 18;
 
 // Thread groups a row of a dispatch over the pixels' lists (pixel_lists.hlsli, probes.cpp).
 FF7RT_PR_CONST kPixelExtraGroupsWide = 1024u;

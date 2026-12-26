@@ -286,8 +286,10 @@ shader(kBounceBegin probes.hlsl cs_6_5 BounceBegin BOUNCE_BEGIN=1)  # its list e
 shader(kBounceList probes.hlsl cs_6_5 BounceList BOUNCE_LIST=1)  # its cells freed, taken, listed
 shader(kBounceUpdate probes.hlsl cs_6_5 BounceUpdate BOUNCE_UPDATE=1)  # a ray a listed cell
 shader(kBounceEmissive probes.hlsl cs_6_5 BounceInjectEmissive BOUNCE_EMISSIVE=1)  # screen-to-world emissive splat
+shader(kMovingUpdate probes.hlsl cs_6_5 MovingUpdate MOVING_UPDATE=1)  # the light on what moves
 # Stage 7 item 4: Software-SER 3-pass indirect (src/path_indirect.hlsl: full-res SHaRC diffuse + compacted specular + compacted chars).
 shader(kPathIndirectBase path_indirect.hlsl cs_6_5 PathIndirectBase PATH_INDIRECT_BASE=1 NO_REACH=1)
+shader(kPathIndirectPairs path_indirect.hlsl cs_6_5 PathIndirectBase PATH_INDIRECT_BASE=1 NO_REACH=1 PAIRS=1)  # one ray for two pixels
 shader(kPathIndirectSpec path_indirect.hlsl cs_6_5 PathIndirectSpec PATH_INDIRECT_SPEC=1 NO_REACH=1)
 shader(kPathIndirectChar path_indirect.hlsl cs_6_5 PathIndirectChar PATH_INDIRECT_CHAR=1 GATHER_HITS=1)
 shader(kPathGlow path_indirect.hlsl cs_6_5 PathGlow PATH_GLOW=1 NO_REACH=1)  # R4: the glow samples' pass
@@ -553,7 +555,7 @@ gpu_test(albedo_test tests/albedo_test.cpp ${MANAGER_TEST_SOURCES} src/screen_pa
 gpu_test(gi_test tests/gi_test.cpp ${MANAGER_TEST_SOURCES} src/composite_patch.cpp src/dxil_names.cpp src/gi.cpp src/bake_grid.cpp)
 gpu_test(probes_test tests/probes_test.cpp tests/probes_lamps_test.cpp tests/probes_rr_test.cpp
          tests/probes_pixel_test.cpp tests/probes_player_test.cpp tests/probes_player_direct_test.cpp
-         tests/probes_player_cuts_test.cpp
+         tests/probes_player_cuts_test.cpp tests/probes_player_arms_test.cpp
          tests/probes_pt_reference_test.cpp tests/probes_glow_test.cpp
          ${MANAGER_TEST_SOURCES} src/composite_patch.cpp src/dxil_names.cpp
          src/gi.cpp src/bake_grid.cpp src/probes.cpp src/screen_pass.cpp src/lamps.cpp src/reflections.cpp

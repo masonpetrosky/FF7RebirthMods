@@ -167,6 +167,8 @@ struct Context {
   bool glow_lights = false;
   // --moving-set: characters and props are all the view shows, in a set that flies (the Chapter 12 cabin).
   bool moving_set = false;
+  // --player-variants: a folder of tools/shader_variants.py, whose code is compared or timed.
+  std::string variants;
   // --glow-only: the glow lights' suite check alone (tools/run_tests.sh's pt_glow), ours with and without them.
   bool glow_only = false;
   // --diffuse-only <median> <tails>: the environment's diffuse light alone, judged by these marks (a lamp-lit scene's
@@ -223,7 +225,9 @@ D3D12_GPU_VIRTUAL_ADDRESS GiveGlowLights(ff7rt::test::Gpu& gpu, ff7rt::test::GiS
                                          const ff7rt::gi::LightInputs& in, const std::vector<uint8_t>& view,
                                          const float camera[3], const std::vector<ff7rt::lamps::Lamp>& lamps,
                                          uint32_t* glow_count, bool judge_time, GlowLearning* learning);
-void RunPlayerLighting(Context& ctx, bool profile, bool noise);
+// `own_rays` (--player-own-rays): only the bounced light, over that many frames, against rays of each hit's and each
+// pixel's own; with ctx.variants theirs, or with `profile` their times.
+void RunPlayerLighting(Context& ctx, bool profile, bool noise, uint32_t own_rays);
 void RunStaleLighting(Context& ctx, uint32_t coarser);
 // --player-cuts: the same view cut to so many times, its light in the second after held to the settled one
 // (tests/probes_player_cuts_test.cpp).

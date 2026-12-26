@@ -11,6 +11,8 @@
 //   - a strip of our copy's that stands on the wall like a fin, a pixel or two wide in the picture, its front or its
 //     back to the camera, and a step a few pixels high: no column of pixels there is left in their shade. A step many
 //     pixels high keeps the shade at its foot;
+//   - one pixel in four asks first (asks_first.hlsli): each of these views is marked in four frames, and what the first
+//     of them finds by itself is counted, of the walls and of the fins;
 //   - hair, leaves and the sky are left alone, and so is the whole view when no lifts are asked for;
 //   - the sun, a lamp and the ambient occlusion of the ray tracing mode, by the shipped shaders: with our copy of a
 //     wall 8 cm before the drawn one all of them arrive, and none without the lifts. The ambient occlusion's rays,
@@ -130,8 +132,9 @@ inline void CheckRayLift(Gpu& gpu, Checks& check, uint32_t width, uint32_t heigh
   struct Seen {
     float surface[3], drawn, place[3], unused, lit[3], unused_too;
   };
-  // The view marked with or without the lifts, then `with` run over it into `out`; what it left, and the lifts counted.
-  uint32_t lifted = 0;
+  // The view marked with or without the lifts, then `with` run over it into `out`; what it left, and the lifts counted:
+  // in the last of its four frames, and in the first after a view without any.
+  uint32_t lifted = 0, at_first = 0;
   const auto run = [&](const Picture& picture, D3D12_GPU_VIRTUAL_ADDRESS tlas, bool lifts, ID3D12PipelineState* with,
                        const uint32_t constants[screen::kConstants]) {
     const size_t n = size_t{width} * height;
@@ -177,10 +180,27 @@ inline void CheckRayLift(Gpu& gpu, Checks& check, uint32_t width, uint32_t heigh
     const auto counted = [&] {
       return gpu.ReadArray<uint32_t>(scene_fit::Buffer(), scene_fit::kWords)[FF7RT_RAY_LIFTS_SUM];
     };
-    const uint32_t before = counted();
+    constexpr uint32_t kFrames = 4;
+    uint32_t before = 0;
+    for (in.frame = 0; in.frame < kFrames; ++in.frame) {
+      if (in.frame == 0) {  // no lifts of the picture before
+        const std::vector<uint8_t> none(scene_fit::BufferBytes(view_width, view_height));
+        ComPtr<ID3D12Resource> zeros;
+        zeros.Attach(gpu.Upload(none));
+        gpu.Run([&](ID3D12GraphicsCommandList* list) {
+          list->CopyBufferRegion(scene_fit::Buffer(), 0, zeros.Get(), 0, none.size());
+        });
+      }
+      before = counted();
+      gpu.Run([&](ID3D12GraphicsCommandList* list) {
+        list->SetDescriptorHeaps(1, heap.GetAddressOf());
+        scene_fit::RecordMarks(list, in);
+      });
+      if (in.frame == 0) at_first = counted() - before;
+    }
+    lifted = counted() - before;
     gpu.Run([&](ID3D12GraphicsCommandList* list) {
       list->SetDescriptorHeaps(1, heap.GetAddressOf());
-      scene_fit::RecordMarks(list, in);
       list->SetComputeRootSignature(root.Get());
       list->SetPipelineState(with);
       list->SetComputeRootDescriptorTable(0, in.depth);
@@ -193,7 +213,6 @@ inline void CheckRayLift(Gpu& gpu, Checks& check, uint32_t width, uint32_t heigh
       list->SetComputeRoot32BitConstants(9, screen::kConstants, constants, 0);
       list->Dispatch((view_width + 7) / 8, (view_height + 7) / 8, 1);
     });
-    lifted = counted() - before;
   };
   const auto places = [&](const Picture& picture, D3D12_GPU_VIRTUAL_ADDRESS tlas, bool lifts = true) {
     const uint32_t constants[screen::kConstants] = {};
@@ -236,9 +255,10 @@ inline void CheckRayLift(Gpu& gpu, Checks& check, uint32_t width, uint32_t heigh
       off += moved(s);
       wrong += w.over > 0 ? !right_over(s, wall.normal, w.over) : moved(s);
     }
-    std::printf("Ray starts, a wall with %s: %u of %u over ours, %u wrong\n", w.name, off, pixels, wrong);
+    std::printf("Ray starts, a wall with %s: %u of %u over ours (%u in the first frame), %u wrong\n", w.name, off,
+                pixels, at_first, wrong);
     check(seen.size() == pixels && wrong == 0, std::string("the rays' starts at a wall with ") + w.name);
-    check(lifted == off, std::string("the lifts counted at a wall with ") + w.name);
+    check(lifted == off && at_first == off, std::string("the lifts counted at a wall with ") + w.name);
   }
 
   // The floor. By the pass's own words: a face is found where the camera's ray meets it within its reach.
@@ -382,7 +402,10 @@ inline void CheckRayLift(Gpu& gpu, Checks& check, uint32_t width, uint32_t heigh
     return least;
   };
   {
-    const auto with = columns(scenes.fins, true), without = columns(scenes.fins, false);
+    const auto with = columns(scenes.fins, true);
+    std::printf("Fins of ours: %u pixels before them, %u found in the first frame\n", lifted, at_first);
+    check(lifted > 0 && at_first > lifted * 9 / 10, "fins found in the first frame");
+    const auto without = columns(scenes.fins, false);
     for (const float way_aside : {1.0f, -1.0f}) {
       const float from = way_aside * kLiftAside - 300, to = way_aside * kLiftAside + 300;
       std::printf(

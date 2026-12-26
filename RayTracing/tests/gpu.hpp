@@ -125,7 +125,8 @@ class Gpu {
     }
     // A device lost in the GPU's work then says at which operation (WaitIdle). Not in a timing's run.
     std::string error;
-    if (debug_layer && !gpu_crash::Enable(&error)) std::fprintf(stderr, "no GPU crash reports: %s\n", error.c_str());
+    if (debug_layer && !gpu_crash::EnableDred(&error))
+      std::fprintf(stderr, "no GPU crash reports: %s\n", error.c_str());
     if (FAILED(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device)))) return false;
     device->QueryInterface(IID_PPV_ARGS(&info_));
     if (enabled && !info_) return false;

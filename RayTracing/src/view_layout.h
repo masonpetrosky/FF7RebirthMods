@@ -16,7 +16,7 @@
 #define FF7RT_VIEW_TEMPORAL_AA_JITTER \
   2464  // float4: the projection's jitter in clip space, .xy this frame's, .zw the last's
 #define FF7RT_VIEW_SIZE_AND_INV_SIZE 2544  // float4
-#define FF7RT_VIEW_PRE_EXPOSURE 2628       // float (stage 5: read on the CPU at SampleGI's dispatch)
+#define FF7RT_VIEW_PRE_EXPOSURE 2628       // float (read on the CPU at SampleGI's dispatch; by the lamps' shadows)
 #define FF7RT_VIEW_STATE_FRAME_INDEX 2800  // uint: the frame the View belongs to
 #define FF7RT_VIEW_CAMERA_CUT 2812         // float: not 0 in the first frame after a camera cut (read on the CPU)
 #define FF7RT_VIEW_AMBIENT_MODIFIER 3008   // float View_LightModifierEnvironmentLight (read on the CPU at SampleGI)
@@ -38,6 +38,9 @@
 #define FF7RT_ROW_TEMPORAL_AA_JITTER (FF7RT_VIEW_TEMPORAL_AA_JITTER / 16)
 #define FF7RT_ROW_SIZE_AND_INV_SIZE (FF7RT_VIEW_SIZE_AND_INV_SIZE / 16)
 #define FF7RT_VIEW_ROWS 160
+// And as the shaders that read the exposure declare it.
+#define FF7RT_ROW_PRE_EXPOSURE (FF7RT_VIEW_PRE_EXPOSURE / 16)  // .y
+#define FF7RT_VIEW_ROWS_EXPOSED 165
 // And as the shaders that read the sun's scales declare it.
 #define FF7RT_ROW_WORLD_CAMERA_ORIGIN (FF7RT_VIEW_WORLD_CAMERA_ORIGIN / 16)
 #define FF7RT_ROW_SUN_MODIFIER (FF7RT_VIEW_SUN_MODIFIER / 16)  // .y
@@ -49,6 +52,9 @@
 #if FF7RT_VIEW_ROWS <= FF7RT_ROW_SIZE_AND_INV_SIZE || FF7RT_VIEW_ROWS <= FF7RT_ROW_RECT_MIN || \
     FF7RT_VIEW_ROWS <= FF7RT_ROW_TEMPORAL_AA_JITTER || FF7RT_VIEW_ROWS < FF7RT_ROW_CLIP_TO_TRANSLATED_WORLD + 4
 #error "FF7RT_VIEW_ROWS must hold every row our shaders read"
+#endif
+#if FF7RT_VIEW_ROWS_EXPOSED <= FF7RT_ROW_PRE_EXPOSURE
+#error "FF7RT_VIEW_ROWS_EXPOSED must hold the exposure's row"
 #endif
 #if FF7RT_VIEW_ROWS_SUN < FF7RT_ROW_FOG_LIGHTS + 4
 #error "FF7RT_VIEW_ROWS_SUN must hold every row sun_scale.hlsli reads"

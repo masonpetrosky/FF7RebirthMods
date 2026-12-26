@@ -5,6 +5,7 @@
 
 #include "addon_passes_internal.hpp"
 #include "common/links.hpp"
+#include "common/method_hook.hpp"
 #include "compute.hpp"
 #include "gpu_crash.hpp"
 #include "scene_fit.hpp"
@@ -244,9 +245,8 @@ thread_local WaterIndirectCtx t_water_indirect;
 
 using ExecuteIndirectFn = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, ID3D12CommandSignature*, UINT,
                                                    ID3D12Resource*, UINT64, ID3D12Resource*, UINT64);
-constexpr size_t kExecuteIndirectVtblSlot = 59;
-ExecuteIndirectFn g_orig_execute_indirect = nullptr;
-std::once_flag g_execute_indirect_once;
+constexpr size_t kExecuteIndirectSlot = 59;
+constinit ff7r::MethodHook<ExecuteIndirectFn> g_execute_indirect;
 
 }  // namespace
 
@@ -292,6 +292,7 @@ void MarkPixels(ID3D12GraphicsCommandList* list, CommandListData& data, D3D12_GP
   memcpy(in.alpha_limits, scene.alpha_limits, sizeof(in.alpha_limits));
   if (g_ray_lifts.load(std::memory_order_relaxed)) in.gbuffer_a = gbuffer_a;
   in.gbuffer_c = gbuffer_c;
+  in.frame = data.view_frame;
   ++g_marks;
   if (gbuffer_c.ptr != 0) ++g_marks_coloured;
   g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kMarksPass);
@@ -510,23 +511,22 @@ namespace {
 void STDMETHODCALLTYPE HookedExecuteIndirect(ID3D12GraphicsCommandList* self, ID3D12CommandSignature* sig,
                                              UINT max_count, ID3D12Resource* arg_buf, UINT64 arg_off,
                                              ID3D12Resource* count_buf, UINT64 count_off) {
+  const auto original = g_execute_indirect.original();
   if (!t_water_indirect.armed) {
-    g_orig_execute_indirect(self, sig, max_count, arg_buf, arg_off, count_buf, count_off);
+    original(self, sig, max_count, arg_buf, arg_off, count_buf, count_off);
     return;
   }
   const WaterIndirectCtx ctx = t_water_indirect;
   t_water_indirect.armed = false;
-  const bool handled = AtWaterDraw(ctx.cmd_list, *ctx.data, [&] {
-    g_orig_execute_indirect(self, sig, max_count, arg_buf, arg_off, count_buf, count_off);
-  });
-  if (!handled) g_orig_execute_indirect(self, sig, max_count, arg_buf, arg_off, count_buf, count_off);
+  auto draw = [&] { original(self, sig, max_count, arg_buf, arg_off, count_buf, count_off); };
+  if (!AtWaterDraw(ctx.cmd_list, *ctx.data, draw)) draw();
 }
 
 }  // namespace
 
 bool OnDispatch(command_list* cmd_list, uint32_t x, uint32_t y, uint32_t z) {
   if (!OursLive()) return false;
-  auto* data = cmd_list->get_private_data<CommandListData>();
+  auto* data = DataOf(cmd_list);
   if (data == nullptr) return false;
   if (!data->live) return false;
   ReplayKept(cmd_list, *data);
@@ -545,23 +545,17 @@ bool OnDispatch(command_list* cmd_list, uint32_t x, uint32_t y, uint32_t z) {
   return false;
 }
 
-void InstallExecuteIndirectHook(ID3D12GraphicsCommandList* native) {
-  if (native == nullptr) return;
-  std::call_once(g_execute_indirect_once, [native]() {
-    void** vtbl = *reinterpret_cast<void***>(native);
-    DWORD old_prot = 0;
-    if (VirtualProtect(&vtbl[kExecuteIndirectVtblSlot], sizeof(void*), PAGE_READWRITE, &old_prot)) {
-      g_orig_execute_indirect = reinterpret_cast<ExecuteIndirectFn>(vtbl[kExecuteIndirectVtblSlot]);
-      vtbl[kExecuteIndirectVtblSlot] = reinterpret_cast<void*>(&HookedExecuteIndirect);
-      DWORD dummy = 0;
-      VirtualProtect(&vtbl[kExecuteIndirectVtblSlot], sizeof(void*), old_prot, &dummy);
-    }
-  });
+void HookExecuteIndirect(ID3D12GraphicsCommandList* native) {
+  g_execute_indirect.Put(native, kExecuteIndirectSlot, &HookedExecuteIndirect);
+}
+
+void UnhookExecuteIndirect() {
+  g_execute_indirect.Remove();
 }
 
 bool OnDispatchMesh(command_list* cmd_list, uint32_t x, uint32_t y, uint32_t z) {
   if (!OursLive()) return false;
-  auto* data = cmd_list->get_private_data<CommandListData>();
+  auto* data = DataOf(cmd_list);
   if (data == nullptr || !data->live) return false;
   if (data->current.water) {
     if (AtWaterDraw(cmd_list, *data, [&] { cmd_list->dispatch_mesh(x, y, z); })) return true;
@@ -633,7 +627,7 @@ static void AtMeshletProp(command_list* cmd_list, CommandListData& data, resourc
 bool OnDrawOrDispatchIndirect(command_list* cmd_list, indirect_command type, resource arguments, uint64_t offset,
                               uint32_t count, uint32_t) {
   if (!OursLive()) return false;
-  auto* data = cmd_list->get_private_data<CommandListData>();
+  auto* data = DataOf(cmd_list);
   if (data == nullptr || !data->live) return false;
   if (data->current.meshlet_prop && count == 1 &&
       (type == indirect_command::dispatch_mesh || type == indirect_command::unknown)) {
@@ -642,7 +636,7 @@ bool OnDrawOrDispatchIndirect(command_list* cmd_list, indirect_command type, res
   }
   if (type == indirect_command::dispatch || (type == indirect_command::unknown && IsChain(data->current.pass)))
     ReplayKept(cmd_list, *data);
-  if (data->current.water && type != indirect_command::dispatch && g_orig_execute_indirect != nullptr) {
+  if (data->current.water && type != indirect_command::dispatch && g_execute_indirect.put()) {
     // Let ReShade call native ExecuteIndirect so HookedExecuteIndirect gets the exact CommandSignature & CountBuffer.
     t_water_indirect = {true, cmd_list, data};
     return false;
@@ -675,7 +669,7 @@ bool OnDrawOrDispatchIndirect(command_list* cmd_list, indirect_command type, res
 // nothing needs putting back.
 void OnCloseCommandList(command_list* cmd_list) {
   if (!OursLive()) return;
-  auto* data = cmd_list->get_private_data<CommandListData>();
+  auto* data = DataOf(cmd_list);
   // Lists with our work: readbacks, base pass or masked prepass dispatches (the masked prepass runs in lists of its
   // own, with no base pass) and their materials, or the check frame's draws.
   if (data == nullptr || !data->usable || !data->live ||
@@ -691,7 +685,7 @@ void OnCloseCommandList(command_list* cmd_list) {
 void OnExecuteCommandList(command_queue* queue, command_list* cmd_list) {
   const bool live = OursLive();
   if (!live && !g_trace_transfers) return;
-  auto* data = cmd_list->get_private_data<CommandListData>();
+  auto* data = DataOf(cmd_list);
   // Copy-only lists can populate a sparse buffer without any capture work of ours.
   if (g_trace_transfers && data && data->transfers.id)
     g_mesh_registry.Execute(data->transfers, queue->get_native(), static_cast<uint32_t>(queue->get_type()));

@@ -159,7 +159,7 @@ int main(int argc, char** argv) {
     if (std::string(argv[i]) == "--break-soup" && i + 1 < argc) break_soup = std::strtoul(argv[++i], nullptr, 10);
   }
   // Exercise the three-step geometry read on the same tables as the ordinary path.
-  ff7rt::gpu_crash::g_markers_on.store(gbv);
+  ff7rt::gpu_crash::g_dred_on.store(gbv);
   ff7rt::test::Gpu gpu;
   if (!gpu.Init(gbv, !timing)) return 2;
   std::string error;

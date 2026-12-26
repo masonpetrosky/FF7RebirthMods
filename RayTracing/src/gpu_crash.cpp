@@ -123,7 +123,7 @@ std::string Allocations(const D3D12_DRED_ALLOCATION_NODE1* node) {
 
 }  // namespace
 
-bool Enable(std::string* error) {
+bool EnableDred(std::string* error) {
   wchar_t dir[MAX_PATH] = {};
   GetSystemDirectoryW(dir, MAX_PATH);
   HMODULE d3d12 = LoadLibraryW((std::filesystem::path(dir) / L"d3d12.dll").c_str());
@@ -147,12 +147,60 @@ bool Enable(std::string* error) {
   settings->SetAutoBreadcrumbsEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
   settings->SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
   settings->Release();
-  g_markers_on = true;
+  g_dred_on = true;
+  return true;
+}
+
+bool EnableMarkers(ID3D12Device* device, std::string* error) {
+  if (TheCrumbs().on()) return true;
+  D3D12_FEATURE_DATA_D3D12_OPTIONS3 writes = {};
+  D3D12_FEATURE_DATA_EXISTING_HEAPS heaps = {};
+  constexpr auto kNeeded = D3D12_COMMAND_LIST_SUPPORT_FLAG_DIRECT | D3D12_COMMAND_LIST_SUPPORT_FLAG_COMPUTE;
+  if (FAILED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS3, &writes, sizeof(writes))) ||
+      (writes.WriteBufferImmediateSupportFlags & kNeeded) != kNeeded ||
+      FAILED(device->CheckFeatureSupport(D3D12_FEATURE_EXISTING_HEAPS, &heaps, sizeof(heaps))) || !heaps.Supported) {
+    *error = "this Direct3D writes nothing into a program's own memory";
+    return false;
+  }
+  // The memory and its two Direct3D objects stay until the process ends: the report reads it when the device is gone,
+  // and lists of the game's with our writes in them may outlive our part.
+  constexpr SIZE_T kBytes = SIZE_T{CrumbRing::kSlots} * 4;
+  static_assert(kBytes % D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT == 0);
+  void* const memory = VirtualAlloc(nullptr, kBytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+  ID3D12Device3* maker = nullptr;
+  ID3D12Heap* heap = nullptr;
+  ID3D12Resource* buffer = nullptr;
+  HRESULT hr = memory != nullptr ? device->QueryInterface(IID_PPV_ARGS(&maker)) : E_OUTOFMEMORY;
+  if (SUCCEEDED(hr)) hr = maker->OpenExistingHeapFromAddress(memory, IID_PPV_ARGS(&heap));
+  if (SUCCEEDED(hr)) {
+    D3D12_RESOURCE_DESC desc = {};
+    desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    desc.Width = kBytes;
+    desc.Height = 1;
+    desc.DepthOrArraySize = 1;
+    desc.MipLevels = 1;
+    desc.SampleDesc.Count = 1;
+    desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_CROSS_ADAPTER;  // (what lies in such a heap must have it)
+    hr = device->CreatePlacedResource(heap, 0, &desc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&buffer));
+  }
+  if (maker != nullptr) maker->Release();
+  if (FAILED(hr)) {
+    if (heap != nullptr) heap->Release();
+    if (memory != nullptr) VirtualFree(memory, 0, MEM_RELEASE);
+    *error = "no memory that outlives the device (" + Hex(static_cast<uint32_t>(hr)) + ")";
+    return false;
+  }
+  heap->SetName(L"FF7RT GPU crash markers' heap");
+  buffer->SetName(L"FF7RT GPU crash markers");
+  TheCrumbs().Start(static_cast<const volatile uint32_t*>(memory), buffer->GetGPUVirtualAddress());
   return true;
 }
 
 const char* MarkerName(uint32_t run) {
   switch (run) {
+    case 1:
+      return "the list begins";
     case 2:
       return "our survey at a culling chain";
     case 3:
@@ -267,13 +315,85 @@ std::string History(const D3D12_AUTO_BREADCRUMB_NODE1* node, UINT done, size_t l
   return before + (before.empty() || after.empty() ? "" : ", ") + after;
 }
 
+std::string Quoted(uint32_t number, Marker marker) {
+  return "#" + std::to_string(number) + " \"" + MarkerName(static_cast<uint32_t>(marker)) + "\"";
+}
+
+// How far the GPU got in our work, by the markers that it wrote itself. A marker names what follows it in its list: the
+// GPU was in the step of the last one it reached, or in the game's own work where it reached them all.
+std::string MarkersReached(const CrumbRing& crumbs) {
+  constexpr size_t kListsShown = 12;
+  constexpr uint32_t kMarkersShown = 12;
+  const uint32_t last = crumbs.last();
+  const uint32_t first = last >= CrumbRing::kSlots ? last - CrumbRing::kSlots + 1 : 1;
+  // A recording of a list that did not reach all its markers: the number of the last it reached (0: none) and of the
+  // first it did not.
+  struct Stop {
+    uint64_t list = 0;
+    uint32_t reached = 0, missed = 0, begun = 0;
+  };
+  std::vector<Stop> open, stops;  // the lists' recordings under way at this number; those with a marker missed
+  const auto end = [&](size_t i) {
+    if (open[i].missed != 0) stops.push_back(open[i]);
+    open.erase(open.begin() + static_cast<ptrdiff_t>(i));
+  };
+  std::vector<uint32_t> reached;  // the last of all
+  for (uint32_t n = first; last != 0 && n <= last; ++n) {
+    const CrumbRing::Crumb crumb = crumbs.At(n);
+    size_t i = 0;
+    while (i < open.size() && open[i].list != crumb.list) ++i;
+    if (crumb.marker == Marker::kBegins && i < open.size()) end(i), i = open.size();
+    if (i == open.size()) open.push_back({crumb.list, 0, 0, n});
+    if (crumb.marker == Marker::kBegins) continue;
+    if (crumb.reached) {
+      open[i].reached = n;
+      if (reached.size() == kMarkersShown) reached.erase(reached.begin());
+      reached.push_back(n);
+    } else if (open[i].missed == 0) {
+      open[i].missed = n;
+    }
+  }
+  while (!open.empty()) end(0);
+  std::sort(stops.begin(), stops.end(), [](const Stop& a, const Stop& b) { return a.missed < b.missed; });
+
+  std::string out =
+      " Our steps by the markers that the GPU wrote as it came to them (GpuCrashReport=2 names the very "
+      "operation, for some of the frame rate):";
+  if (last == 0) return out + "\n- none was recorded: our lighting had not begun its work.";
+  if (stops.empty())
+    out += "\n- it reached them all: it stopped in the game's own work, or in what the game had others do.";
+  for (size_t i = 0; i < stops.size() && i < kListsShown; ++i) {
+    const Stop& stop = stops[i];
+    out += "\n- list " + Hex(stop.list) + ": ";
+    if (stop.reached != 0)
+      out += "stopped after our marker " + Quoted(stop.reached, crumbs.At(stop.reached).marker) + "; ";
+    else out += "none of our markers reached; ";
+    out += "not reached:";
+    uint32_t shown = 0;
+    for (uint32_t n = stop.missed; n <= last && shown < kMarkersShown; ++n) {
+      const CrumbRing::Crumb crumb = crumbs.At(n);
+      if (crumb.list != stop.list) continue;
+      if (crumb.marker == Marker::kBegins) break;
+      out += (shown++ == 0 ? " " : ", ") + Quoted(n, crumb.marker);
+    }
+  }
+  if (stops.size() > kListsShown) out += "\n- and " + std::to_string(stops.size() - kListsShown) + " more";
+  out += "\nReached last:";
+  for (size_t i = reached.size(); i-- > 0;) {
+    const CrumbRing::Crumb crumb = crumbs.At(reached[i]);
+    out += (i + 1 == reached.size() ? " " : ", ") + Quoted(reached[i], crumb.marker) + " in " + Hex(crumb.list);
+  }
+  return out + (reached.empty() ? " none." : ".");
+}
+
 }  // namespace
 
 std::string Report(ID3D12Device* device, const Describe& describe) {
   const HRESULT reason = device->GetDeviceRemovedReason();
-  std::string out = "GPU crash report (build 3 (8)): device " + ReasonName(reason) + " (" +
-                    Hex(static_cast<uint32_t>(reason)) + ")" +
-                    (g_contexts ? "." : "; markers' texts not available (no DRED 1.2 settings).");
+  std::string out =
+      "GPU crash report (build 3 (8)): device " + ReasonName(reason) + " (" + Hex(static_cast<uint32_t>(reason)) + ")";
+  if (TheCrumbs().on()) return out + "." + MarkersReached(TheCrumbs());
+  out += g_contexts ? "." : "; markers' texts not available (no DRED 1.2 settings).";
   ID3D12DeviceRemovedExtendedData1* dred = nullptr;
   if (FAILED(device->QueryInterface(IID_PPV_ARGS(&dred)))) return out + " No DRED on this device.";
 
@@ -404,7 +524,7 @@ bool Watcher::Start(ID3D12Device* device, Describe describe, std::function<void(
         read = GuardedReport(device, &describe, &report);
       }
       write(read ? report
-                 : "GPU crash report (build 3 (8)): the device was removed, but DRED's data could not be "
+                 : "GPU crash report (build 3 (8)): the device was removed, but what the GPU left could not be "
                    "read (three tries).");
     }
     device->Release();

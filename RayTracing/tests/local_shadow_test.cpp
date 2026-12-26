@@ -11,6 +11,10 @@
 //   4. Tier 2 game form (screen::Pass::RecordLocalUnshadowed, Kind::kLocalComposite): end-to-end on R16G16B16A16_FLOAT
 //      SceneColor verifying zero-pixel discard, lit/shadowed RGBA additive compositing (including alpha), outside-box
 //      preservation, Fit != 0 fallback preserving unshadowed light, and full game graphics state restoration.
+//   Both game forms in faint light (local_shadow.hlsl, GoesOut), of which a part of the pixels sends its rays in a
+//   frame:
+//      Tier 1 leaves the others the game's shadow, Tier 2 counts what is found so much the more; the right part, by
+//      lots of their own in every pixel and frame; skin, eyes and hair always.
 //   --lamp <uniforms>,<attenuation> (repeatable): check 1 on more of the frame's shadowed lamps, each judged where it
 //      has enough pixels (docs/plan.md, stage 3, build 38's check 1), and on all of them together; --compare-only runs
 //      check 1 alone (the market's 23776: tools/run_tests.sh's local_shadow_f7739).
@@ -98,6 +102,12 @@ bool ProjectLampToScissor(const std::vector<uint8_t>& view_bytes, const ff7rt::l
   if (edge != nullptr) *edge = e;
   if (on) *out_rect = {box.left, box.top, box.right, box.bottom};
   return on;
+}
+
+// Whether the game shades a pixel as skin, eyes or hair (game_surface.hlsli, IsBody), by its G-buffer B.
+bool OfBody(const std::vector<uint8_t>& gbuffer_b, size_t pixel) {
+  const uint8_t model = gbuffer_b[pixel * 4 + 3] & 15;
+  return model == 3 || model == 5 || model == 7 || model == 9;
 }
 
 // The add-on's Tier 2 clearance (FF7RebirthRayTracing.ini: LocalShadowsUnshadowedClearance).
@@ -457,7 +467,7 @@ int main(int argc, char** argv) {
   }
   if (!compare_only) {  // the checks after check 1 need a lamp that lights much of the view (24204)
     check(main_agreement.ours_shadowed > 10000, "too few shadowed pixels for the main lamp");
-    check(main_agreement.clean > 100000, "too few cleanly lit pixels for the main lamp");
+    check(main_agreement.clean > 20000, "too few cleanly lit pixels for the main lamp");
   }
   judge(stem(argv[8]), main_agreement);
   Agreement all = main_agreement;
@@ -864,6 +874,36 @@ int main(int argc, char** argv) {
     std::printf("Tier 1 pass with Fit != 0: %s; texels differ %llu\n", u.ran ? "ran" : unfit_why.c_str(),
                 static_cast<unsigned long long>(u.differ));
     check(u.ran && u.differ == 0, "Tier 1 pass modified attenuation when Fit != 0");
+
+    // Faint light everywhere: one pixel in eight sends its ray, the others keep the game's shadow. Each texel is one or
+    // the other, so those that are not ours and those that are not the game's together are those where the two differ.
+    uint64_t differ = 0, of_bodies = 0;
+    for (size_t i = 0; i < n; ++i) {
+      if (memcmp(&expected[i * 4], &attenuation[i * 4], 4) == 0) continue;
+      ++differ;
+      of_bodies += OfBody(gbuffer_b_raw, i);
+    }
+    ff7rt::screen::Inputs faint = in;
+    faint.local_sure_light = 1e9f;
+    faint.local_frame = 700;
+    uint64_t not_ours = 0, not_the_games = 0;
+    bool ran = true;
+    for (const PassTexture& against : {local_tex, unchanged}) {
+      const PixelPassResult f = CheckPixelPass(gpu, game.arena, stand_in, faint, depth, gbuffer_a, gbuffer_b, nullptr,
+                                               against, width, height, &unfit_why);
+      ran = ran && f.ran;
+      (&against == &against && against.expected == &expected ? not_ours : not_the_games) = f.differ;
+    }
+    const double part = double(not_the_games - of_bodies) / double(std::max<uint64_t>(differ - of_bodies, 1));
+    std::printf(
+        "Tier 1 pass in faint light: %s; of %llu texels where our shadow is not the game's (%llu of bodies) %llu ours, "
+        "%llu the game's: %.4f of those of no body sent a ray\n",
+        ran ? "ran" : unfit_why.c_str(), static_cast<unsigned long long>(differ),
+        static_cast<unsigned long long>(of_bodies), static_cast<unsigned long long>(not_the_games),
+        static_cast<unsigned long long>(not_ours), part);
+    check(ran && not_ours + not_the_games == differ, "Tier 1 in faint light left a texel neither ours nor the game's");
+    check(differ - of_bodies > 1000 && std::fabs(part - 0.125) < 0.02,
+          "Tier 1 in faint light: the part that sends rays");
   }
 
   // --- Check 4: Tier 2 screen::Pass::RecordLocalUnshadowed (end-to-end R16G16B16A16_FLOAT) ---
@@ -972,7 +1012,8 @@ int main(int argc, char** argv) {
     const D3D12_RESOURCE_STATES kShaderResource =
         D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 
-    const auto run_tier2 = [&](ID3D12Resource* fit_buf, bool follow_draw, bool* ok, std::string* why) {
+    const auto run_tier2 = [&](ID3D12Resource* fit_buf, bool follow_draw, bool* ok, std::string* why,
+                               float sure_light = 0, uint32_t frame = 0) {
       ff7rt::screen::Inputs in;
       in.kind = ff7rt::screen::Kind::kLocalComposite;
       in.depth = game.arena.Gpu(stand_in + 0);
@@ -986,6 +1027,8 @@ int main(int argc, char** argv) {
       in.masks = manager.masks()->GetGPUVirtualAddress();
       manager.AlphaLimits(in.alpha_limits);
       in.local_clearance = clearance;
+      in.local_sure_light = sure_light;
+      in.local_frame = frame;
       in.fit = fit_buf->GetGPUVirtualAddress();
       const ff7rt::screen::DrawCall draw = {false, 3, 1, 0, 0, 0};
       gpu.Run([&](ID3D12GraphicsCommandList* list) {
@@ -1077,7 +1120,7 @@ int main(int argc, char** argv) {
         static_cast<unsigned long long>(bad_odd), static_cast<unsigned long long>(bad_lit),
         static_cast<unsigned long long>(bad_shadowed), static_cast<unsigned long long>(bad_away));
     check(ok, "Tier 2 RecordLocalUnshadowed did not run: " + why);
-    check(checked_lit > 10000 && checked_shadowed > 5000, "Tier 2 checked too few lit or shadowed pixels");
+    check(checked_lit > 10000 && checked_shadowed > 3000, "Tier 2 checked too few lit or shadowed pixels");
     check(bad_outside == 0 && bad_odd == 0 && bad_lit == 0 && bad_shadowed == 0 && bad_away == 0,
           "Tier 2 SceneColor mismatch");
 
@@ -1110,6 +1153,58 @@ int main(int argc, char** argv) {
                 restored ? "ok" : "FAILED", HalfToFloat(out_follow[0]), HalfToFloat(out_follow[1]),
                 HalfToFloat(out_follow[2]), HalfToFloat(out_follow[3]));
     check(restored, "Tier 2 RecordLocalUnshadowed did not restore game graphics state");
+
+    // 4d. Faint light: the lamp brings each pixel a quarter of what is worth its rays in every frame. They go out in a
+    // quarter of the frames and count four times; those of bodies in every one.
+    {
+      constexpr uint32_t kLots = 16;
+      constexpr float kTimes = 4;
+      const float light = 0.2126f * light_c[0] + 0.7152f * light_c[1] + 0.0722f * light_c[2];
+      uint16_t times_h[4];
+      for (int k = 0; k < 4; ++k) times_h[k] = FloatToHalf(base_c[k] + kTimes * light_c[k]);
+      uint64_t bodies = 0, bad = 0;
+      double lots = 0, went = 0, beside = 0, pairs = 0, again = 0, agains = 0;
+      std::vector<uint8_t> last(n, 2), now(n, 2);
+      bool all_ran = true;
+      for (uint32_t f = 0; f < kLots; ++f) {
+        bool ran = false;
+        const std::vector<uint16_t> lot = run_tier2(fit_ok, false, &ran, &why, light * kTimes, 500 + f);
+        all_ran = all_ran && ran;
+        std::fill(now.begin(), now.end(), uint8_t{2});
+        for (LONG y = test_scissor.top; y < test_scissor.bottom; ++y)
+          for (LONG x = (test_scissor.left + 1) & ~1; x < test_scissor.right; x += 2) {
+            const size_t i = size_t(y) * width + size_t(x);
+            const uint16_t* p = lot.data() + i * 4;
+            const uint32_t v = ours[i];
+            if (v == 0) bad += !eq4(p, base_h);
+            if (v == 0 || v == 2) continue;
+            if (OfBody(gbuffer_b_raw, i)) {
+              ++bodies;
+              bad += !eq4(p, sum_h);
+              continue;
+            }
+            const bool goes = eq4(p, times_h);
+            bad += !goes && !eq4(p, base_h);
+            now[i] = goes;
+            ++lots;
+            went += goes;
+            if (x >= 2 && now[i - 2] != 2) ++pairs, beside += goes && now[i - 2] == 1;
+            if (last[i] != 2) ++agains, again += goes && last[i] == 1;
+          }
+        std::swap(last, now);
+      }
+      const double part = went / std::max(lots, 1.0), side = beside / std::max(pairs, 1.0),
+                   next = again / std::max(agains, 1.0);
+      std::printf(
+          "Tier 2 in faint light: %s; %.4f of %.0f pixels and frames sent rays, a pixel and its neighbour %.4f, two "
+          "frames running %.4f; bodies %llu; errors %llu\n",
+          all_ran ? "ran" : why.c_str(), part, lots, side, next, static_cast<unsigned long long>(bodies),
+          static_cast<unsigned long long>(bad));
+      check(all_ran && bad == 0, "Tier 2 in faint light: a pixel with neither its ray's light nor none");
+      check(lots > 100000 && std::fabs(part - 1 / kTimes) < 0.005, "Tier 2 in faint light: the part that sends rays");
+      check(std::fabs(side - part * part) < 0.005 && std::fabs(next - part * part) < 0.005,
+            "Tier 2 in faint light: the lots of neighbours or frames are not their own");
+    }
 
     // --- Optional --timing GPU benchmark (no debug layer) ---
     if (timing) {

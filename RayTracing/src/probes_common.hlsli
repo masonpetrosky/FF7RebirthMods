@@ -155,6 +155,7 @@ static const uint kHealthAt = kCascades * uint(kDims.x * kDims.y * kDims.z) * kS
 static const uint kHealthStamp = 0, kHealthCells = 1, kHealthCellsJumped = 2, kHealthCellMost = 3,
                   kHealthDirectMost = 4, kHealthBouncedMost = 5, kHealthUnfinite = 6, kHealthVisited = 7,
                   kHealthInjected = 8, kHealthInjectedCapped = 9, kHealthPixels = 10, kHealthPixelsBright = 11,
+                  kHealthMoving = 12,  // the cells of what moves that were lit
                   kHealthPixelMost = 13, kHealthGlowBright = 14, kHealthPixelsOurs = 16, kHealthBakeMost = 17,
                   kHealthGlowMost = 18, kHealthEmissionMost = 19, kHealthPreExposure = 20, kHealthPixelSum = 21,
                   kHealthBakeSum = 22, kHealthGlowSum = 24, kHealthLampsMost = 25, kHealthGlowsMost = 26,
@@ -1191,11 +1192,16 @@ uint NthSetBit(uint4 bits, uint k) {
 // The bounce cache (bounce_cache.hlsli) in the RR form's diffuse rays (PixelLight, PixelLightExtra, PathIndirect) and
 // its own update. Excluded from reflections (REFLECT_RR / REFLECT_RR_CHAR and PathIndirect's glossy specular rays):
 // reflecting slowly updating voxel cells on glossy floors/stairs caused slow boiling.
-#if (PROBE_PIXEL || PROBE_PIXEL_EXTRA || PATH_INDIRECT_BASE || PATH_INDIRECT_SPEC || PATH_INDIRECT_CHAR || SHARED_GLOSSY || BOUNCE_UPDATE) && !GATHER_TAG
+#if (PROBE_PIXEL || PROBE_PIXEL_EXTRA || PATH_INDIRECT_BASE || PATH_INDIRECT_SPEC || PATH_INDIRECT_CHAR || SHARED_GLOSSY || BOUNCE_UPDATE || MOVING_UPDATE) && !GATHER_TAG
 #define BOUNCE_CACHE 1
 #endif
 #if BOUNCE_CACHE || BOUNCE_CLEAR || BOUNCE_BEGIN || BOUNCE_LIST || BOUNCE_EMISSIVE || BOUNCE_EMISSIVE_READ
 #include "bounce_cache.hlsli"
+#endif
+// And the light on what moves, where the pixels' rays meet it.
+#define MOVING_CELLS (PATH_INDIRECT_BASE || PATH_INDIRECT_CHAR || MOVING_UPDATE || BOUNCE_CLEAR || BOUNCE_BEGIN)
+#if MOVING_CELLS
+#include "moving_cells.hlsli"
 #endif
 
 float3 ClampEmissive(float3 em, float cap) {
@@ -1353,7 +1359,10 @@ float3 GatherRaySharcFast(float3 origin, float3 direction, float3 sky, inout uin
       own_rays = !lit && !by_rays && bounces && BounceCacheOn() && (bounce_flags & kBounceMissCascades) == 0 &&
                  !(allow_metal_bounce && h == 0 && hit_metal > 0.20);
     } else if (h == 0) {
-      own_rays = bounces;
+#if MOVING_CELLS
+      lit = bounces && MovingLight(query, hit, normal, t == strand_t, length(hit - camera), state, irr);
+#endif
+      own_rays = bounces && !lit;
       if (emissive_cap > 0.0) {
         em = HitEmissive(query.CommittedInstanceID(), query.CommittedGeometryIndex());
         if (glow_count != 0 && (query.CommittedInstanceContributionToHitGroupIndex() & 1u) == 0 &&
@@ -1370,8 +1379,8 @@ float3 GatherRaySharcFast(float3 origin, float3 direction, float3 sky, inout uin
       // cascades in its place were no cell's light: a dark cell's twice and more, a lit one's a third (they leave its
       // direct light out), and Ray Reconstruction kept the frame a view first took them in its history (docs/plan.md,
       // "Fresh history"). In this loop, not a gather of its own: GatherRayAt's call doubled the pass's code.
-      // And a character, a prop or the set of a ride. The cascades know nothing of what moves: inside a flying cabin
-      // they hold the daylight outside it, on every wall.
+      // And a character, a prop or the set of a ride whose cell has no light yet (moving_cells.hlsli). The cascades know
+      // nothing of what moves: inside a flying cabin they hold the daylight outside it, on every wall.
       by_rays = true;
       const uint mask = env_hit ? kStatic : first_mask;
       const float3 diffuse = albedo + hit_base * (hit_metal * 0.65);

@@ -51,6 +51,13 @@ Evergreen renderer findings from RenderDoc captures and DXIL analysis. Chronolog
 - Cut-out clothes are mostly whole (2026-12-25)
 - Few lamps: a ray each (2026-12-25)
 - White cloth: more rays (2026-12-25)
+- The light on what moves (2026-12-26)
+- Rays for faint lamps (2026-12-26)
+- What a lamp costs in a close-up (2026-12-26)
+- One pixel in four asks first (2026-12-26)
+- Two pixels, one ray (2026-12-26)
+- The game's passes beneath ours (2026-12-26)
+- Where the graphics card stopped (2026-12-26)
 - What the instance table holds (2026-12-24)
 - What our scene takes of the video memory (2026-12-25)
 - Our copy before the drawn surface (2026-12-24)
@@ -1878,6 +1885,144 @@ Performance and in Quality, in the list of skin and eyes. Where that draw binds 
 
 In the game the scarf's folds are smooth with D from 0.4 s after the cut on (`captures/cabin/scarf-D`, `scarf-F`).
 Their light is the same (145.1 and 145.0 nits). The marks' own pass is not slower beyond its spread (0.31, 0.34 ms).
+
+## The light on what moves (2026-12-26)
+
+Ray tracing cost as much as path tracing because both spend most of their time on the same thing, the bounced light, and
+half of that on hits that nothing was kept for. A ray that meets the environment reads the bounce cache. One that meets a
+character, a prop or the set of a ride found no light there and paid for its own: a ray to the sun, one to a lamp, one to
+a glow light, one on. In the flying cabin of Chapter 12 every ray of two million pixels meets such a thing.
+
+`moving_cells.hlsli` keeps that light in cells that go with the thing, in its own space. The rays of a frame ask for them,
+a pass after them lights those that were asked for (`MovingUpdate`), the next frame's rays read them. And the structures of
+characters are built for their rays now (`accel.hpp`, `kCharacterBlas`: `PREFER_FAST_TRACE`), not for the build.
+
+| the bounced light of RT Performance, ms at 1080p | the cabin | Kalm | the ship | the street |
+|---|---|---|---|---|
+| before | 10.5 | 3.2 | 4.0 | 4.9 |
+| characters built for their rays | 9.6 | 3.1 | 3.9 | 4.9 |
+| and the light on what moves in cells | 6.9 | 2.7 | 3.0 | 4.3 |
+
+Refitting the people costs 0.06 to 0.13 ms more by it a frame, building all of them, as at a cut, 0.1 to 0.2.
+
+What made the cells' light that of each hit's own rays (`probes_player_arms_test.cpp`: the same view both ways, 48 frames,
+by what is lit and tile by tile):
+- **Whose point a cell is lit at.** Of all the rays that ask for a cell in a frame one gives it its point. The first took
+  a tenth of the cabin's light away, the last put 5% on: a wave's order is the picture's, from top to bottom. A lot
+  among all of them has it right.
+- **24 directions,** the octant and its longest axis. By the six sides of a box the light was twice as far off.
+- **32 cm.** Cells of 8 cm were no nearer, of 64 cm not further off, nor did one or four rays a cell and frame in place
+  of two matter.
+- **A new cell begins with the light of one four times as wide**, asked for beside it. Else the first frame of all that
+  comes into view pays for itself: one waiting ray keeps its wave's 32.
+- The table has room for 262,144 (9.4 MB): the cabin asks for some 132,000 a frame, of which 65,536 at the most are lit,
+  each in its turn.
+
+The cabin's light is 0.3% below that of the hits' own rays, on strands and white cloth 2%, its noise the same (0.99),
+its tiles 3% apart, folds and corners as deep. Kalm +0.5%, the street 0.0%.
+
+What is left of the cabin's 6.9 ms, by leaving parts out: were every cut-out solid, 2.3 ms less (the street 1.2, Kalm 0.3,
+the ship 0.2). **Not worth it:** rays on scenery cut short at 2, 5 or 10 m (nothing saved: they are as cheap as the card
+makes them). A cheaper look-up at a cut-out's candidate, as a coverage a triangle and a lot: a candidate costs three
+reads, one from the next (its mesh's record, its UVs, the mask). Kept by lot after one or two of them the cabin takes 0.7
+ms less and the street 0.5, but by the same lot after all three it is 0.4 less already: that is the lot's own way of
+keeping, not the reads. What is there to win is the way back to the shader itself, which only the card's opacity
+micromaps save.
+
+## Rays for faint lamps (2026-12-26)
+
+A lamp's shadow pass sends a ray from every pixel in its reach, and the game's lamps reach far: at the edge their light is
+a thousandth of the picture's. In ray tracing the lamps' shadows took 1.6 ms of the flight's mean frame and 2.8 of Chapter
+3's opening, by day too.
+
+Where a lamp brings a pixel less than `LocalShadowsSureLight` (0.05, pre-exposed: a twentieth of what the picture shows as
+white) its ray goes out as often as the light is a part of that, one frame in eight at the least, by a lot of the pixel's
+own in every frame (`local_shadow.hlsl`, `GoesOut`). A lamp whose light we add ourselves counts so much the more when it
+does: the same light in the mean, and its noise at most half of 0.05. One that the game shadows keeps the game's shadow
+for that frame. Skin, eyes, hair and strands always have their rays: the game blurs skin's light before Ray Reconstruction
+sees it. (A first form, `1 + (share - 1) / odds`, kept every pixel lit between its rays and went below zero.)
+
+## What a lamp costs in a close-up (2026-12-26)
+
+Beside our bounced light the lamps that the game draws without a shadow have one of ours: 2.5 of them a frame in half of
+the Chapter 12 flight, 0.4 ms each, where a lamp with a shadow of the game's costs 0.06. That is what the lamps' shadows
+take more in full ray tracing than in the default (1.0 ms a frame against 0.4).
+
+On the cabin's saved frame (`local_shadow_test --timing`, three such lamps, each over the whole view) hair is 6% of the
+pixels and has 2.9 of the 3.5 ms, two rays a lamp through all of its layers. Skin's four rays take 0.5 ms, the rest of the
+picture 0.4. Tried and left:
+- a scene of the characters alone, for the lamps that only they shade: 3.43 ms for 3.46;
+- a ray through hair that ends at a quarter of the light, not at a thirty-second: 2.8 ms, and that is with the light below
+  it lost. Kept as it is by lot, it would save less and leave noise on hair.
+
+## One pixel in four asks first (2026-12-26)
+
+The view's marks ask every pixel two things in every frame: is this a strand of a character, and does our copy of the
+surface stand before the drawn one. Nearly everywhere the answers are no. Now one pixel in four of a group asks, others
+in every frame, and the rest where one of them says yes or where the view before had a yes near by
+(`asks_first.hlsli`). A line a pixel wide has two askers in every group it crosses, whichever way it runs. The marks are
+the same (`fit_seen`), 0.33 to 0.49 ms are 0.20 to 0.31.
+
+## Two pixels, one ray (2026-12-26)
+
+With the light on what moves in cells, scenery is the dearest part of ray tracing's bounced light: a ray a pixel, 1.4 ms in
+Kalm, 3.0 on the street. In Performance two pixels on one surface now share theirs (`path_indirect.hlsl`, `PAIRS`; the
+INI's `SceneryPairs`). They stand two pixels apart, in a way that every block of 4 x 4 draws anew in every frame, and the
+ray starts at one of them. It lights both, at each by how often a ray of that pixel's own had gone that way, so the light
+stays what it was.
+
+| the bounced light of RT Performance, ms at 1080p | the cabin | Kalm | the ship | the street |
+|---|---|---|---|---|
+| a ray a pixel | 6.8 | 2.7 | 3.0 | 4.4 |
+| a ray for two | 6.9 | 2.3 | 2.5 | 3.3 |
+
+In game the light at the pixels took 2.2 ms instead of 2.6 by the river of Chapter 12, 3.1 instead of 3.7 in the ship's
+hall of Chapter 5.
+
+- **Two apart, never side by side.** The first form lit two pixels that touch. At rest it could not be told from a ray
+  each, nor by the river on the move. In the dark hall it could: on a walk with the camera turning, filmed with the
+  pairs on every other square, those squares had 0.73 specks (over 0.05 PQ) to 10,000 pixels a frame, the rest 0.44. A
+  ray that finds a lamp makes its pixel very bright. Alone, Ray Reconstruction takes it for noise. Two that touch it
+  keeps. Two apart, the same walk has 0.45 against 0.44, for the same time.
+- **Shared, not by turns.** NVIDIA's guide allows a pixel to go without its ray by lot where the others count double
+  (4.4 ms became 3.0 on the street). Such a pixel strays 1.4 to 1.9 times as far from frame to frame, and by the river
+  the picture came out 0.4% darker in each of three views: Ray Reconstruction holds the bright ones down. With the ray's
+  light at both pixels each strays as before (1.01 times), and the picture is as bright.
+- **On one surface only:** normals within 18 degrees, neither pixel out of the other's plane, and both dull or both
+  shining. Two pixels at an edge, or on a leaf and the wall behind, have a ray each: 0.05 to 0.2 ms.
+- Not on people, glossy things or metal, not in Quality, and not in path tracing, which stays the better picture. Not in
+  the first two frames after a camera cut either: Ray Reconstruction has no frames before them.
+
+- **The occlusion gained nothing.** Two neighbours with one ray of ambient occlusion saved 0.05 ms in the hall and 0.1
+  by the river: most of its time are people's pixels, four rays each. It keeps a ray a pixel.
+
+`street.own_rays` of the saved frames holds the light to that of a ray a pixel.
+
+## The game's passes beneath ours (2026-12-26)
+
+Our occlusion and our sun write over the game's, and from 0.2.0 the game drew its own beneath them all the same: a
+quarter of a millisecond of every frame that nobody sees (its AO chain 0.14 ms, the sun's three projections 0.10, session
+88). They are left out again as builds 60 to 0.1 had it (`SkipGamePasses=1`): recorded under the verdict on our scene, so
+that they still run where it does not fit the picture. In the 300,000 frames of the logs we kept there is none in which
+the game drew its sun or its occlusion and ours did not run.
+
+Three stay. Its reflections: a rough surface keeps a share of them (`fill_light.hlsli`). Its occlusion in ray tracing with
+bounced light: its lamps and its sun read it ("Ambient occlusion beside our bounced light"). Its shadow maps: the haze and
+what is seen through are lit from them.
+
+## Where the graphics card stopped (2026-12-26)
+
+`GpuCrashReport` was a tool for our tests: Direct3D's own record of every operation (DRED) costs 0.35 ms a frame in Kalm,
+and with nothing but our markers in it still some 2%, for the driver keeps it for the game's lists as well. A report from
+a player is worth more, and only one that is always on gives it.
+
+So our steps are marked without DRED now (`GpuCrashReport=1`, the default; `src/gpu_crash.hpp`, `CrumbRing`). A mark is a
+number that the GPU writes when all before it in its list is done (`WriteBufferImmediate`, `MODE_MARKER_OUT`), into 64 KB
+of the process's own memory (`OpenExistingHeapFromAddress`), which is there after the device is gone. For every list under
+way the log names the last of our steps that was done and the first that was not, or says that the list stopped in the
+game's own work past the last of them. In Kalm with the default lighting 77.9 fps with the marks, 77.4 without, 78.5 with
+them again; with the lighting off 6.80 ms of GPU either way. `GpuCrashReport=2` is DRED: the very draw or dispatch, the
+game's own too. `gpu_crash_test` hangs the GPU and has the report name the step, in each form.
 
 ## What the instance table holds (2026-12-24)
 

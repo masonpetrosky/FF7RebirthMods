@@ -4,7 +4,8 @@ Use ReShade's **Add-ons → FF7 Rebirth Mods → Ray Tracing and Path Tracing** 
 Picking either mode switches off the other. Uncheck the active mode to use game
 lighting. The panel saves your selections in `[FF7RebirthRayTracing]` in the
 combined INI. F2 suspends or resumes the chosen mode for this session only.
-Ray Reconstruction (RR) stays active. See [installation](../../Combined/INSTALL.txt)
+Ray Reconstruction (RR) runs while the lighting is on. With it off the game has its
+own DLSS back, 2 ms a frame cheaper at 4K. See [installation](../../Combined/INSTALL.txt)
 and [the default profile](../FF7RebirthRayTracing.ini).
 
 | Setting | Default | Meaning |
@@ -80,8 +81,15 @@ reference](archive/settings-20261220.md) for historical names.
 
 * Keep `Capture=1` to build the ray tracing scene. This does not record a film.
   Both player modes require RR and keep the game's fallback passes available.
+* `SkipGamePasses` (1) leaves out the game's own occlusion and sun shadow passes where ours
+  replace them (0.2 ms of GPU). Where our scene does not fit the picture they still run. 0
+  always draws them.
 * `LogSeconds` sets the reporting interval in seconds, at least 1. The default
-  is 10. `GpuCrashReport=1` adds breadcrumbs for GPU fault diagnosis.
+  is 10.
+* `GpuCrashReport` (1) has the log say where the graphics card stopped when the game loses it.
+  1 names the step of ours it was in, or that it was in none, and costs nothing that can be
+  measured. 2 names the very draw or dispatch, the game's own too, and costs about 0.35 ms a
+  frame in Kalm. 0 says nothing.
 * Hair under our sun, lamps, AO and bounced light (RT and PT). `HairLayerLight` is the
   share of the light that one layer of hair lets past to the hair, brows, skin and eyes
   behind it, 0.6 by default. 0 makes each strand card solid, 1 lets all light through.
@@ -94,7 +102,14 @@ reference](archive/settings-20261220.md) for historical names.
   bit each (`SetBounceTest` in `src/probes.hpp`, `kKeepLastShot` in `src/addon_state.hpp`):
   `128` keeps the last shot's light over a camera cut, `256` leaves the probes to their usual
   turns in a cut's first frame, `512` gives those round the people in the picture no updates
-  of their own after it.
+  of their own after it, `1024` has every ray that meets a character, a prop or a ride light
+  it by rays of its own.
+* `LocalShadowsSureLight` (0.05) is the light of a lamp that is worth a shadow ray in every
+  frame, as a part of the picture's white. Where a lamp brings less its rays go out less often,
+  one frame in eight at the least. 0 sends one from every pixel in every lamp's reach.
+* `SceneryPairs` (1): in ray tracing's Performance two pixels on one surface of the scenery share
+  a ray of bounced light in every frame. 0 gives each its own, as in the first two frames after a
+  camera cut and in every other preset. 2 shares on the even squares of the picture alone.
 * The memory budgets in the [shipped profile](../FF7RebirthRayTracing.ini)
   use MiB. They cover the main geometry buffers only. `SoupMB` (triangles) and
   `BlasMB` (acceleration structures) at 0 go by the card: 512 and 768 from 14 GB on,

@@ -104,6 +104,9 @@ struct Inputs {
   bool local_soft = false;
   uint32_t local_frame = 0;
   float local_clearance = 0.0f;
+  // The light (pre-exposed) of a lamp that is worth its rays in every frame; a pixel it brings less sends them as often
+  // as that is a part of it (local_shadow.hlsl, GoesOut). 0: every pixel, every frame.
+  float local_sure_light = 0.0f;
   // kAo: ao.hlsl's biases along the normal, radius, and its map: 1 - strength * (1 - ao), to the power; its rays a
   // pixel and the frame (the start of the rays' sequence: low 16 bits).
   float ao_normal_bias = kDefaultAoBias, ao_normal_scale = kDefaultAoScale, ao_radius = kDefaultAoRadius;

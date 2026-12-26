@@ -16,6 +16,7 @@
 #include "bake_grid.hpp"
 #include "fill_mark.h"
 #include "group_reference.hpp"
+#include "own_rays.hpp"
 #include "player_measures.hpp"
 #include "probes_test.hpp"
 #include "ray_lift.h"
@@ -42,11 +43,13 @@ Colour ReadHalf(const void* at) {
 }
 
 // The view's marks before its light, as the add-on records them (addon_passes_env.cpp, MarkPixels).
-void MarkPixels(const Context& ctx, ID3D12GraphicsCommandList* list, const gi::LightInputs& in, bool lifts) {
+void MarkPixels(const Context& ctx, ID3D12GraphicsCommandList* list, const gi::LightInputs& in, bool lifts,
+                uint32_t frame) {
   scene_fit::MarkInputs marks = {in.depth, in.gbuffer_b, in.view,    ctx.width, ctx.height,
                                  in.tlas,  in.records,   in.uv_soup, in.masks};
   std::copy_n(in.alpha_limits, 3, marks.alpha_limits);
   if (lifts) marks.gbuffer_a = in.gbuffer_a;
+  marks.frame = frame;
   scene_fit::RecordMarks(list, marks);
 }
 
@@ -68,9 +71,9 @@ std::vector<uint8_t> MarkView(Context& ctx, const std::vector<uint8_t>& models, 
   auto& sample = ctx.scene.sample;
   if (!sample.Run(sample.shader(), nullptr, &ctx.error, [&](ID3D12GraphicsCommandList* list) {
         for (UINT lifts = 0; lifts < 2; ++lifts) {
-          MarkPixels(ctx, list, ctx.game_in, lifts != 0);
+          for (uint32_t i = 0; i < 4; ++i) MarkPixels(ctx, list, ctx.game_in, lifts != 0, i);  // (asks_first.hlsli)
           list->EndQuery(heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 2 * lifts);
-          for (uint32_t i = 0; profile && i < kTimes; ++i) MarkPixels(ctx, list, ctx.game_in, lifts != 0);
+          for (uint32_t i = 0; profile && i < kTimes; ++i) MarkPixels(ctx, list, ctx.game_in, lifts != 0, i);
           list->EndQuery(heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 2 * lifts + 1);
         }
         list->ResolveQueryData(heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0, 4, data.Get(), 0);
@@ -283,6 +286,7 @@ struct Noise {
 void CheckShare(Context& ctx, size_t slot, const std::vector<uint8_t>& game, uint32_t frame,
                 const std::function<void(ID3D12GraphicsCommandList*, const gi::LightInputs&)>& pass) {
   auto& sample = ctx.scene.sample;
+  const test::OwnRays own_rays;
   const float shares[] = {0, 0, 1, bake_grid::kFill};
   std::vector<uint8_t> frames[4];
   for (int i = 0; i < 4; ++i) {
@@ -490,7 +494,7 @@ bool Settle(Context& ctx, size_t slot, bool lifts, uint32_t warm, uint32_t frame
     gi::LightInputs in = ctx.game_in;
     in.frame = *frame;
     if (!sample.Run(sample.shader(), nullptr, &ctx.error, [&](ID3D12GraphicsCommandList* list) {
-          MarkPixels(ctx, list, in, lifts);
+          MarkPixels(ctx, list, in, lifts, in.frame);
           probes::RecordBegin(list);
           probes::RecordBounceCache(list, in, false);
           probes::RecordPathIndirect(list, in, 1, reflections::Buffer()->GetGPUVirtualAddress(), true, true, 0, true, 1,
@@ -625,7 +629,7 @@ void RunStaleLighting(Context& ctx, uint32_t coarser) {
   ctx.check(dark[0] * 4 <= dark[1], "the lifts leave too much of the stale scene's view in the dark");
 }
 
-void RunPlayerLighting(Context& ctx, bool profile, bool noise) {
+void RunPlayerLighting(Context& ctx, bool profile, bool noise, uint32_t own_rays) {
   auto& sample = ctx.scene.sample;
   size_t slot = sample.uav_count();
   for (size_t u = 0; u < sample.uav_count(); ++u)
@@ -647,6 +651,13 @@ void RunPlayerLighting(Context& ctx, bool profile, bool noise) {
   }
   const std::vector<uint8_t> kinds = MarkView(ctx, models, profile);
   if (kinds.empty()) return;
+  if (own_rays != 0 || !ctx.variants.empty()) {
+    if (ctx.variants.empty()) CheckOwnRays(ctx, slot, kinds, own_rays);
+    else if (profile) TimeVariants(ctx);
+    else CompareVariants(ctx, slot, kinds, own_rays != 0 ? own_rays : 64);
+    reflections::Shutdown();
+    return;
+  }
   RunPlayerDirect(ctx, kinds, profile, noise);
   for (bool path : {false, true})
     for (bool high : {false, true})

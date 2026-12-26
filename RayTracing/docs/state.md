@@ -10,8 +10,8 @@ and AO build.
 ### Player controls
 
 ReShade's Add-ons tab (**M2 (Home)**), FF7 Rebirth Mods, Ray Tracing and Path Tracing. Two checkboxes, one mode at a
-time, changes are saved. **F2** suspends the choice for the session and leaves Ray Reconstruction (RR) on. **Show
-lighting status** names the mode and any fallback over the game.
+time, changes are saved. **F2** suspends the choice for the session, and Ray Reconstruction (RR) with it: the game has
+its own lighting and its own DLSS then. **Show lighting status** names the mode and any fallback over the game.
 
 - **Ray tracing**: global illumination (GI), reflections, shadows and ambient occlusion (AO), each on its own, each
   with Performance and Quality. Shadows and AO are the default.
@@ -47,50 +47,45 @@ does not fit the picture, the game lights itself. Leave `ExperimentalLighting=0`
 
 ### Where it stands
 
-Ready for a release on the user's word. Tested on the build of `7e192f0` (tag `final1`), RTX 5070 Ti 16 GB, 4K HDR,
-DLSS Performance, RR 310.9.16 unless said otherwise. Since then only the light after a camera cut has changed (tag
-`cut5`: `run_tests.sh --gbv`, nine of the saved frames' replays, and Chapter 2's opening in PT and RT).
+Ready for a release on the user's word. RTX 5070 Ti 16 GB, 4K HDR, DLSS Performance, RR 310.9.16 unless said otherwise.
+What is still open is a list in [HANDOFF.md](../../HANDOFF.md).
 
-- **Offline:** `run_tests.sh --gbv`, the saved frames' 60 replays and `rr_test` pass. Tests whose captures are gone are
-  skipped by name. On `cut5`: the gate, and the replays that the probes and the cache light (`kalm`, `ship`, `street` and
-  `face` `.player`, `street.stale`, `street.gi`, `street.pt_reference`, `street.probes_rr`, and the new `kalm.cuts`).
-- **Settings:** all 81 RT combinations and both PT presets run exactly their passes (`tools/check_lighting_modes.py`).
-- **Chapters 2 to 14:** the opening of each, in the game's lighting, PT and RT by turns, some five minutes a chapter
-  (`tools/chapter_tour.py`). No crash in play. Our scene fits in 98.7 to 99.6% of the presents, the rest are loads and
-  fades. Skin, hair and cloth are clean from the first frame after a cut. At most 13.3 GB of video memory. What our
+- **Offline, on this source (2026-12-26):** `run_tests.sh --gbv` (tests whose captures are gone are skipped by name), all
+  63 replays of the saved frames, `check_fast.ps1`.
+- **In the game, 2026-12-26:** F2 gives the game its own DLSS back and runs nothing of ours (`tools/check_lighting_key.py`);
+  the river and Kalm with the game's hidden passes left out (`SkipGamePasses`) look as with them drawn.
+- **Settings** (2026-12-25): all 81 RT combinations and both PT presets run exactly their passes
+  (`tools/check_lighting_modes.py`).
+- **Chapters 2 to 14** (2026-12-25): the opening of each, in the game's lighting, PT and RT by turns, some five minutes a
+  chapter (`tools/chapter_tour.py`). No crash in play. Our scene fits in 98.7 to 99.6% of the presents, the rest are loads
+  and fades. Skin, hair and cloth are clean from the first frame after a cut. At most 13.3 GB of video memory. What our
   scene lacks in the open (up to 2% of the picture) is single blades of grass.
 - **Also run:** frame generation, 1440p, every render size from Ultra Performance to DLAA, another upscaler (the game
   keeps its light), RR 310.3.0 (preset D), no RenoDX.
 
-The Chapter 12 flight on 2026-12-25 (`final1`), seconds 3 to 148, frame generation off, the mean of two unfilmed runs
-(`tools/compare_film.py record --unfilmed`, then `fps`):
+The Chapter 12 flight, seconds 3 to 146, frame generation off, one unfilmed run each on 2026-12-26 (`tools/time_arms.sh`).
+Three savings came after them: time them again for the release.
 
 | Mode | FPS | Slowest 1% |
 | --- | ---: | ---: |
 | The game without us, its own limit of 120 lifted | 165 | 95 |
-| Our other parts, the lighting not loaded | 130 | 78 |
-| Everything on, the lighting off (F2: RR stays on) | 101 | 63 |
-| Default shadows and AO | 71 | 35 |
-| PT Performance | 49 | 26 |
-| All RT Performance | 49 | 25 |
-| PT Quality | 40 | 20 |
-| All RT Quality | 39 | 19 |
+| Everything on, the lighting off (F2) | 155 | 87 |
+| Default shadows and AO | 74 | 37 |
+| PT Performance | 55 | 29 |
+| All RT Performance | 55 | 29 |
+| PT Quality (2026-12-25, a slower build) | 40 | 20 |
+| All RT Quality (the same) | 39 | 19 |
+
+At rest in Kalm, where the processor sets the pace: 150 without us, 143 to 145 with the lighting off.
 
 Known: faint white specks on the floor and the door for one picture after the fifth cut of Chapter 2's opening; about
 one cut in twenty to another place leaves a door up to 1.5x too bright for a second.
 
-Not covered: a full playthrough, a card with less than 16 GB. Output in SDR (the game follows Windows' HDR
-setting) had a shorter check: the ship's menu and Chapter 2's inn in every lighting, Chapter 12's cabin in PT.
-The game itself now and then crashes while it closes (once in these 13 sessions); the add-on ends what is left of it
-45 s later (`docs/one-addon.md`, "The game that does not close").
+Not covered: a full playthrough, a card with less than 16 GB. SDR output had a shorter check: the ship's menu and
+Chapter 2's inn in every lighting, Chapter 12's cabin in PT. The game itself now and then crashes while it closes; the
+add-on ends what is left of it 45 s later (`docs/one-addon.md`, "The game that does not close").
 
-**For the launch** (on the user's word; `docs/one-addon.md`, step 5): the public texts wait on the local branch
-`launch-0.3.0`, with `@@PICTURES@@` where the pictures go; Nexus's is `dist/nexus/lighting-0.3.0.bbcode`. Films of five
-scenes in every mode are in `captures/compare` (`tools/compare_video.py` makes the pictures and videos). They need no
-filming again (the user, 2026-12-25), but PT and RT there are the build before the cut fix: take no shot whose first
-second glows. Then the saved frames' replays and the package on the build that ships.
-
-After that: the frame time of the default profile, and Ray Reconstruction off where the lighting is off.
+**For the launch** (on the user's word): `docs/one-addon.md`, step 5.
 
 ### Installed and how to undo it
 

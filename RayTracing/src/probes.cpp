@@ -10,6 +10,7 @@
 #include <cstring>
 #include <iterator>
 #include <mutex>
+#include <utility>
 #include <vector>
 
 #include "compute.hpp"
@@ -18,9 +19,11 @@
 #include "kBounceEmissive.h"
 #include "kBounceList.h"
 #include "kBounceUpdate.h"
+#include "kMovingUpdate.h"
 #include "kPathGlow.h"
 #include "kPathIndirectBase.h"
 #include "kPathIndirectChar.h"
+#include "kPathIndirectPairs.h"
 #include "kPathIndirectSpec.h"
 #include "kProbeAsked.h"
 #include "kProbeBlend.h"
@@ -94,9 +97,12 @@ ID3D12PipelineState* g_bounce_begin = nullptr;
 ID3D12PipelineState* g_bounce_list = nullptr;
 ID3D12PipelineState* g_bounce_update = nullptr;
 ID3D12PipelineState* g_bounce_emissive = nullptr;
+ID3D12PipelineState* g_moving_update = nullptr;     // the light on what moves (moving_cells.hlsli)
 uint32_t g_bounce_flags = 0;                        // the next RecordTrace's bounce_flags
-uint32_t g_bounce_test = 0;                         // tests: bounce_flags bits 2-8 (SetBounceTest)
+constexpr uint32_t kBounceTestBits = 127u | 1024u;  // SetBounceTest's: bounce_flags bits 2-8 and 12
+uint32_t g_bounce_test = 0;
 uint32_t g_path_rays = 0;                           // tests: the environment's rays a pixel, 0 by the quality
+uint32_t g_scenery_pairs = 1;                       // SetSceneryPairs
 bool g_bounce_cleared = false;                      // the cache's slots cleared since Initialize
 ID3D12PipelineState* g_pixel = nullptr;             // the RR form's PixelLight, into B (two traced hits)
 ID3D12PipelineState* g_pixel_accumulate = nullptr;  // ... into Out (the tests')
@@ -106,11 +112,12 @@ ID3D12PipelineState* g_pixel_begin = nullptr;  // zeroes the compacted character
 ID3D12PipelineState* g_pixel_extra = nullptr;  // pass 2 on compacted character/detail pixels (two hits)
 ID3D12PipelineState* g_pixel_extra1 = nullptr;
 ID3D12PipelineState* g_pixel_cached = nullptr;
-ID3D12PipelineState* g_path_base = nullptr;  // Software-SER pass 1: full-res SHaRC diffuse + 2-queue compact
-ID3D12PipelineState* g_path_spec = nullptr;  // Software-SER pass 2a: compacted direct-lit glossy/mirror specular
-ID3D12PipelineState* g_path_char = nullptr;  // Software-SER pass 2b: compacted characters (2 diff + 1-2 spec)
-ID3D12PipelineState* g_path_glow = nullptr;  // pass 3 (R4): the glow lights' samples (PathGlow), a pixel a lane
-ID3D12PipelineState* g_pixel_tag = nullptr;  // tests only (RecordPixelTag)
+ID3D12PipelineState* g_path_base = nullptr;   // Software-SER pass 1: full-res SHaRC diffuse + 2-queue compact
+ID3D12PipelineState* g_path_pairs = nullptr;  // the same with one ray for two pixels (SetSceneryPairs)
+ID3D12PipelineState* g_path_spec = nullptr;   // Software-SER pass 2a: compacted direct-lit glossy/mirror specular
+ID3D12PipelineState* g_path_char = nullptr;   // Software-SER pass 2b: compacted characters (2 diff + 1-2 spec)
+ID3D12PipelineState* g_path_glow = nullptr;   // pass 3 (R4): the glow lights' samples (PathGlow), a pixel a lane
+ID3D12PipelineState* g_pixel_tag = nullptr;   // tests only (RecordPixelTag)
 // The pixel passes' lists (pixel_lists.hlsli): their counts (16 bytes), the glow samples' counts (R4), then room for
 // g_lists_pixels words.
 std::mutex g_lists_mutex;
@@ -347,18 +354,23 @@ bool Initialize(ID3D12Device* device, uint32_t max_updated, uint32_t max_rays, s
       compute::MakePipeline(device, g_root, kBounceUpdate, sizeof(kBounceUpdate), "the bounce cache's rays", error);
   g_bounce_emissive = compute::MakePipeline(device, g_root, kBounceEmissive, sizeof(kBounceEmissive),
                                             "the bounce cache's emissive injection", error);
+  g_moving_update =
+      compute::MakePipeline(device, g_root, kMovingUpdate, sizeof(kMovingUpdate), "the light on what moves", error);
   if (g_bounce_clear == nullptr || g_bounce_begin == nullptr || g_bounce_list == nullptr ||
-      g_bounce_update == nullptr || g_bounce_emissive == nullptr)
+      g_bounce_update == nullptr || g_bounce_emissive == nullptr || g_moving_update == nullptr)
     return false;
   g_path_base = compute::MakePipeline(device, g_root, kPathIndirectBase, sizeof(kPathIndirectBase),
                                       "path-traced indirect base (full-res SHaRC + SER compact)", error);
+  g_path_pairs = compute::MakePipeline(device, g_root, kPathIndirectPairs, sizeof(kPathIndirectPairs),
+                                       "path-traced indirect base, a ray for two pixels", error);
   g_path_spec = compute::MakePipeline(device, g_root, kPathIndirectSpec, sizeof(kPathIndirectSpec),
                                       "path-traced indirect direct-lit glossy/mirror specular", error);
   g_path_char = compute::MakePipeline(device, g_root, kPathIndirectChar, sizeof(kPathIndirectChar),
                                       "path-traced indirect characters", error);
   g_path_glow =
       compute::MakePipeline(device, g_root, kPathGlow, sizeof(kPathGlow), "path-traced glow lights' samples", error);
-  if (g_path_base == nullptr || g_path_spec == nullptr || g_path_char == nullptr || g_path_glow == nullptr)
+  if (g_path_base == nullptr || g_path_pairs == nullptr || g_path_spec == nullptr || g_path_char == nullptr ||
+      g_path_glow == nullptr)
     return false;
   g_max_updated = max_updated;
   g_max_rays = std::min(max_rays, kMaxRays);
@@ -373,10 +385,9 @@ bool Initialize(ID3D12Device* device, uint32_t max_updated, uint32_t max_rays, s
                                      D3D12_RESOURCE_STATE_COMMON);
   g_distance = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{kProbes} * kDistanceBytes, uav,
                                    D3D12_RESOURCE_STATE_COMMON);
-  // The probes' states, then the bounce cache (bounce_cache.hlsli).
+  // The probes' states, then the bounce cache (bounce_cache.hlsli) and the rest that probes.hpp names.
   g_state =
-      compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{kProbes} * kStateBytes + kBounceBytes + kAskedBytes,
-                          uav, D3D12_RESOURCE_STATE_COMMON);
+      compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, kMovingAt + kMovingBytes, uav, D3D12_RESOURCE_STATE_COMMON);
   g_bounce_cleared = false;
   g_health = compute::MakeBuffer(device, D3D12_HEAP_TYPE_READBACK, uint64_t{kHealthSlots} * kHealthBytes,
                                  D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
@@ -453,25 +464,25 @@ void Shutdown() {
                       static_cast<IUnknown*>(g_pixel1),       static_cast<IUnknown*>(g_pixel1_accumulate),
                       static_cast<IUnknown*>(g_pixel_begin),  static_cast<IUnknown*>(g_pixel_extra),
                       static_cast<IUnknown*>(g_pixel_cached), static_cast<IUnknown*>(g_pixel_extra1),
-                      static_cast<IUnknown*>(g_path_base),    static_cast<IUnknown*>(g_path_spec),
-                      static_cast<IUnknown*>(g_path_char),    static_cast<IUnknown*>(g_path_glow),
-                      static_cast<IUnknown*>(g_root),         static_cast<IUnknown*>(g_rays),
-                      static_cast<IUnknown*>(g_irradiance),   static_cast<IUnknown*>(g_distance),
-                      static_cast<IUnknown*>(g_state),        static_cast<IUnknown*>(g_constants),
-                      static_cast<IUnknown*>(g_lamps),        static_cast<IUnknown*>(g_lamps_video),
-                      static_cast<IUnknown*>(g_asked)})
+                      static_cast<IUnknown*>(g_path_base),    static_cast<IUnknown*>(g_path_pairs),
+                      static_cast<IUnknown*>(g_path_spec),    static_cast<IUnknown*>(g_path_char),
+                      static_cast<IUnknown*>(g_path_glow),    static_cast<IUnknown*>(g_root),
+                      static_cast<IUnknown*>(g_rays),         static_cast<IUnknown*>(g_irradiance),
+                      static_cast<IUnknown*>(g_distance),     static_cast<IUnknown*>(g_state),
+                      static_cast<IUnknown*>(g_constants),    static_cast<IUnknown*>(g_lamps),
+                      static_cast<IUnknown*>(g_lamps_video),  static_cast<IUnknown*>(g_asked)})
     compute::Release(p);
   g_asked = nullptr;
   g_trace = g_blend = g_sample = g_sample_accumulate = g_pixel = g_pixel_accumulate = g_pixel1 = g_pixel1_accumulate =
-      g_pixel_begin = g_pixel_extra = g_pixel_extra1 = g_pixel_cached = g_path_base = g_path_spec = g_path_char =
-          g_path_glow = nullptr;
+      g_pixel_begin = g_pixel_extra = g_pixel_extra1 = g_pixel_cached = g_path_base = g_path_pairs = g_path_spec =
+          g_path_char = g_path_glow = nullptr;
   compute::Release(g_pixel_tag);
   g_pixel_tag = nullptr;
   for (IUnknown* p : {static_cast<IUnknown*>(g_bounce_clear), static_cast<IUnknown*>(g_bounce_begin),
                       static_cast<IUnknown*>(g_bounce_list), static_cast<IUnknown*>(g_bounce_update),
-                      static_cast<IUnknown*>(g_bounce_emissive)})
+                      static_cast<IUnknown*>(g_bounce_emissive), static_cast<IUnknown*>(g_moving_update)})
     compute::Release(p);
-  g_bounce_clear = g_bounce_begin = g_bounce_list = g_bounce_update = g_bounce_emissive = nullptr;
+  g_bounce_clear = g_bounce_begin = g_bounce_list = g_bounce_update = g_bounce_emissive = g_moving_update = nullptr;
   g_bounce_cleared = false;
   if (g_health != nullptr && g_health_mapped != nullptr) g_health->Unmap(0, nullptr);
   compute::Release(g_health);
@@ -748,12 +759,16 @@ bool BounceCacheOn() {
 }
 
 void SetBounceTest(uint32_t bits) {
-  g_bounce_test = bits & 127u;
-  if (g_bounce_flags != 0) g_bounce_flags = (g_bounce_flags & ~(127u << 2)) | (g_bounce_test << 2);
+  g_bounce_test = bits & kBounceTestBits;
+  if (g_bounce_flags != 0) g_bounce_flags = (g_bounce_flags & ~(kBounceTestBits << 2)) | (g_bounce_test << 2);
 }
 
 void SetPathRays(uint32_t rays) {
   g_path_rays = std::min(rays, 8u);
+}
+
+void SetSceneryPairs(uint32_t pairs) {
+  g_scenery_pairs = std::min(pairs, 2u);
 }
 
 // bounce_cache.hlsli's kBounceCountAt: after the probes' states, the slots' keys, frames, points, lights, next lights
@@ -1083,8 +1098,13 @@ bool RecordPathIndirect(ID3D12GraphicsCommandList* list, const gi::LightInputs& 
   const uint32_t ek = emissive_k >= 63u ? 31u : std::min(emissive_k, 30u);
   // Bits 1-3 are the scenery's ray count less one. RT and PT have different diffuse budgets.
   const uint32_t rays = mode == IndirectMode::kPath ? PathRays(quality) : (quality >= 2u ? 2u : 1u);
+  // One ray for two pixels of a surface in RT Performance, but for the frames in which Ray Reconstruction has no
+  // history and the tests' pictures. Bit 15: on the even squares alone, each of the two passes its own.
+  const uint32_t pairs =
+      mode != IndirectMode::kPath && quality < 2u && since_cut >= 2 && (test_bits >> 24) == 0 ? g_scenery_pairs : 0u;
+  const bool squares = pairs == 2;
   p.rays = 1u | ((rays - 1u) << 1) | ((quality & 3u) << 4) | (static_cast<uint32_t>(mode) << 6) | (ek << 8) |
-           (sky_to_composite ? 0x2000u : 0u) | (emissive ? 0x4000u : 0u);
+           (sky_to_composite ? 0x2000u : 0u) | (emissive ? 0x4000u : 0u) | (squares ? 0x8000u : 0u);
   // The low 16: the add-on's g_pt_debug; bits 16-17: the subsurface pixels' rays (PathIndirectChar); bits 18-25:
   // g_pt_debug's bits 16-23. Bit 26 is contact. Bit 27 requests
   // extra character samples while RR rebuilds its history. Bits 28-31: g_pt_debug's bits 24-27.
@@ -1096,8 +1116,14 @@ bool RecordPathIndirect(ID3D12GraphicsCommandList* list, const gi::LightInputs& 
   list->SetPipelineState(g_pixel_begin);
   list->Dispatch(1, 1, 1);
   compute::UavBarrier(list);
-  list->SetPipelineState(g_path_base);
-  list->Dispatch((in.width + 7) / 8, (in.height + 7) / 8, 1);
+  if (pairs == 0 || squares) {
+    list->SetPipelineState(g_path_base);
+    list->Dispatch((in.width + 7) / 8, (in.height + 7) / 8, 1);
+  }
+  if (pairs != 0) {
+    list->SetPipelineState(g_path_pairs);
+    list->Dispatch(((in.width + 1) / 2 + 7) / 8, (in.height + 7) / 8, 1);
+  }
   compute::UavBarrier(list);
   if (before_extra) before_extra(context);
   // Environment specular and character pixels are 100% disjoint: overlap both tail passes without an inter-pass
@@ -1114,12 +1140,31 @@ bool RecordPathIndirect(ID3D12GraphicsCommandList* list, const gi::LightInputs& 
     list->Dispatch((in.width + 7) / 8, (in.height + 7) / 8, 1);
   }
   compute::UavBarrier(list);
+  // The light where their rays met what moves, for the next frame's.
+  if ((g_bounce_flags & 1u) != 0 && (g_bounce_test & 1024u) == 0) {
+    list->SetPipelineState(g_moving_update);
+    list->Dispatch((kMovingSlots + 63) / 64, 1, 1);  // threads past the list's count return at once
+    compute::UavBarrier(list);
+  }
   return true;
 }
 
 uint64_t GlowSeenAt() {
   return kGlowSeenOffset;
 }
+
+#ifdef FF7RT_TEST_SHADERS
+ID3D12PipelineState** PassPipeline(const std::string& symbol) {
+  const std::pair<const char*, ID3D12PipelineState**> passes[] = {
+      {"PathIndirectBase", &g_path_base}, {"PathIndirectPairs", &g_path_pairs}, {"PathIndirectSpec", &g_path_spec},
+      {"PathIndirectChar", &g_path_char}, {"PathGlow", &g_path_glow},           {"MovingUpdate", &g_moving_update},
+      {"BounceList", &g_bounce_list},     {"BounceUpdate", &g_bounce_update},
+  };
+  for (const auto& [name, pipeline] : passes)
+    if (symbol == name) return pipeline;
+  return nullptr;
+}
+#endif
 
 void UseLamps(ID3D12GraphicsCommandList* list, D3D12_GPU_VIRTUAL_ADDRESS lamps) {
   g_lamps_last = lamps != 0 ? CopiedLamps(list, lamps) : 0;

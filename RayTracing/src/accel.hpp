@@ -18,6 +18,13 @@ struct SoupGeometry {
   uint32_t triangles = 0;
 };
 
+// How the BLAS of a character is built, which is refit in place every frame and built anew now and then: for its rays,
+// not for the build. The bounced light in the cabin of Chapter 12 takes a tenth less by it, the refits of a street's
+// people 0.1 ms more, building all of them, as at a cut, 0.2 ms more.
+constexpr D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAGS kCharacterBlas =
+    D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE |
+    D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;
+
 // The inputs of a BLAS over soup geometries (no index buffer), one geometry each (GeometryIndex = its place in
 // `geometries`), opaque unless `geometry_flags` says otherwise. The inputs point into `descs`: keep it alive and
 // unchanged until the build is recorded.

@@ -84,6 +84,7 @@ struct MarkInputs {
   uint32_t alpha_limits[3] = {};
   D3D12_GPU_DESCRIPTOR_HANDLE gbuffer_a = {};  // for the lifts
   D3D12_GPU_DESCRIPTOR_HANDLE gbuffer_c = {};  // for the bright marks, which go with the lifts; none without it
+  uint32_t frame = 0;                          // the View's: other pixels ask first in each (asks_first.hlsli)
 };
 void RecordMarks(ID3D12GraphicsCommandList* list, const MarkInputs& in);
 

@@ -18,6 +18,11 @@
 // both sides of the jump start over the higher one's top. Something taller than those few pixels keeps its foot: the
 // shade there fades over its whole height, and a bright rim along it would show more.
 //
+// Nearly everywhere our copy is as the game draws it and there is nothing to find. So one pixel in four of a group asks
+// first, others in every frame (asks_first.hlsli), and the rest only where one of those found something, or where the
+// view before had a lift within 8 pixels. What is a few pixels small is found within four frames of its coming into
+// view, and kept from then on. (Another view's lifts, or none, in the buffer: a group or two asks in vain.)
+//
 // Once a view, a byte a pixel (ray_lift.h) in the scene fit's buffer, which every pass that lights the view has bound:
 // surface_rays.hlsli's OverOurs reads it. Characters and props are drawn from the game's own buffers of the frame and
 // are never out of step, so only the environment is asked.
@@ -41,9 +46,11 @@ cbuffer Constants : register(b0, space99) {
   uint alpha_records;  // alpha.hlsli's limits
   uint alpha_uv_slots;
   uint alpha_mask_slots;
+  uint frame;  // asks_first.hlsli
 };
 
 #include "alpha.hlsli"
+#include "asks_first.hlsli"
 #include "scene_rays.hlsli"
 #include "surface_rays.hlsli"
 
@@ -136,7 +143,7 @@ uint LiftOf(int2 pixel) {
 }
 
 groupshared uint g_words[16];  // the group's 8 x 8 bytes, two words a row
-groupshared uint g_lifted;
+groupshared uint g_lifted, g_before;
 
 void Keep(uint2 at, uint code) {
   InterlockedOr(g_words[at.y * 2 + (at.x >> 2)], code << ((at.x & 3u) * 8));
@@ -150,27 +157,47 @@ void StoreWord(uint first, uint2 group, uint i) {
   if (word.x < row && word.y < size.y) Fit.Store((first + word.y * row + word.x) * 4, g_words[i]);
 }
 
+// The lifts found round a group: its own 8 x 8 pixels and the spread on every side, six words a row.
+static const uint kRound = 8 + 2 * FF7RT_RAY_LIFT_SPREAD, kRoundRow = kRound / 4;
+
+// Three words of the view before's lifts, as SpreadLifts left them, in and round the group: `i` below 2 * kRound. (Past
+// the picture's edge others' words: they are asked for in vain.)
+uint LiftsBefore(uint2 size, uint2 group, uint i) {
+  const int2 word = int2(group) * int2(2, 8) - int2(FF7RT_RAY_LIFT_SPREAD / 4, FF7RT_RAY_LIFT_SPREAD) +
+                    int2((i & 1u) * 3u, i >> 1);
+  const uint row = FF7RT_RAY_LIFTS_ROW(size.x);
+  if (word.y < 0 || word.y >= int(size.y)) return 0;
+  const uint3 found = Fit.Load3((FF7RT_RAY_LIFTS_AT(size.x, size.y) + word.y * row + uint(max(word.x, 0))) * 4);
+  return found.x | found.y | found.z;
+}
+
+void Ask(uint2 at) {
+  const uint code = LiftOf(int2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + int2(at));
+  if (code == 0) return;
+  Keep(at & 7u, code);
+  InterlockedAdd(g_lifted, 1);
+}
+
 [numthreads(8, 8, 1)] void LiftRays(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint i : SV_GroupIndex) {
   if (i < 16) g_words[i] = 0;
-  if (i == 0) g_lifted = 0;
+  if (i == 0) g_lifted = g_before = 0;
   GroupMemoryBarrierWithGroupSync();
   const uint2 size = uint2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy);
-  if (all(id.xy < size)) {
-    const uint code = LiftOf(int2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + int2(id.xy));
-    if (code != 0) {
-      Keep(id.xy & 7u, code);
-      InterlockedAdd(g_lifted, 1);
-    }
-  }
+  const bool shown = all(id.xy < size), first = AsksFirst(id.xy, frame);
+  if (i < 2 * kRound && LiftsBefore(size, group.xy, i) != 0) InterlockedOr(g_before, 1u);
+  if (shown && first) Ask(id.xy);
+  GroupMemoryBarrierWithGroupSync();
+  const bool more = (g_lifted | g_before) != 0;
+  GroupMemoryBarrierWithGroupSync();  // (before the rest add to g_lifted)
+  if (shown && !first && more) Ask(id.xy);
   GroupMemoryBarrierWithGroupSync();
   if (i < 16) StoreWord(FF7RT_RAY_LIFTS_FOUND_AT(size.x, size.y), group.xy, i);
   uint before;
   if (i == 0 && g_lifted != 0) Fit.InterlockedAdd(FF7RT_RAY_LIFTS_SUM * 4, g_lifted, before);
 }
 
-// The second half. The lifts found round a group: its own 8 x 8 pixels and the spread on every side, six words a row.
-static const uint kRound = 8 + 2 * FF7RT_RAY_LIFT_SPREAD, kRoundRow = kRound / 4;
-groupshared uint g_round[kRoundRow * kRound];
+// The second half.
+groupshared uint g_round[kRoundRow * kRound];  // the lifts found round a group
 groupshared uint g_any;
 
 uint FoundAt(int2 at) {  // from the group's first pixel

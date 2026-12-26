@@ -28,6 +28,7 @@
 #include "common/dxc.hpp"
 #include "common/layouts.hpp"
 #include "common/part.hpp"
+#include "common/recent.hpp"
 #include "composite_patch.hpp"
 #include "direct_light.hpp"
 #include "draw_pipelines.hpp"
@@ -96,6 +97,9 @@ inline std::atomic<bool> g_local_unshadowed{true};
 inline std::atomic<int> g_local_soft_override{-1};  // -1: follow RrForm(kRrSun); 0: point ray; 1: area-light soft disc
 inline float g_local_clearance = 0.0f;              // cm stopped short of shadowed light source (Tier 1)
 inline float g_local_unshadowed_clearance = 25.0f;  // cm stopped short of unshadowed light source (Tier 2)
+// The pre-exposed light worth its rays in every frame, both tiers (local_shadow.hlsl, GoesOut); about 1 is the
+// picture's white. 0: every pixel in a lamp's reach.
+inline float g_local_sure_light = 0.05f;
 inline float g_local_unshadowed_min_radius =
     250.0f;  // cm minimum radius to shadow in Tier 2 (skips small sconces/bulbs)
 inline float g_local_unshadowed_max_dist = 10000.0f;  // cm maximum distance from camera to CullSphere edge in Tier 2
@@ -266,16 +270,19 @@ inline int g_rr_form_key = 0;
 // RrAoRays=1 (default): AO rays per pixel in RR-form (DLSS-RR denoises 1-spp white noise; halves AO GPU cost).
 inline std::atomic<uint32_t> g_rr_hits{1};
 // The bounce cache as the build before session 112's had it, a bit each (probes.hpp's SetBounceTest: 1 a miss the
-// cascades' light, 2 unasked cells freed after 64 frames, 4-16 the update's hop in parts; tests, CaptureSequence toggle
-// bounce_test).
+// cascades' light, 2 unasked cells freed after 64 frames, 4-16 the update's hop in parts, 1024 no cells for what moves;
+// tests, CaptureSequence toggle bounce_test).
 inline std::atomic<uint32_t> g_bounce_test{0};
 // More of its bits, the add-on's own: the caches keep the last shot's light over a camera cut, as they did until
 // 2026-12-25; no update of the probes at once in a cut's first frame; and none of their own then for the probes that
 // the people in the picture ask (probes::RecordUpdateAsked).
-inline constexpr uint32_t kKeepLastShot = 128, kNoUpdateAtOnce = 256, kNoUpdateAsked = 512, kBounceTestBits = 1023;
+inline constexpr uint32_t kKeepLastShot = 128, kNoUpdateAtOnce = 256, kNoUpdateAsked = 512, kBounceTestBits = 2047;
 // The environment's rays a pixel in the path-traced mode (probes::SetPathRays: 0 by the quality; tests,
 // CaptureSequence toggle path_rays=0..8).
 inline std::atomic<uint32_t> g_path_rays{0};
+// Two pixels of scenery with one ray in ray tracing's Performance (probes::SetSceneryPairs; the INI's
+// SceneryPairs, CaptureSequence toggle pairs).
+inline std::atomic<uint32_t> g_scenery_pairs{1};
 // The bounce cache (BounceCache; bounce_cache.hlsli, docs/plan.md "The indoor cost"): the RR form's rays end at an
 // environment hit where it holds light, that light for the rest; its update each frame after the probes' blend.
 inline std::atomic<bool> g_bounce_cache{true};
@@ -309,17 +316,18 @@ inline const char* GlossyFormName(int form) {
          : form == 3 ? "their own motion shown white"
                      : "by their own motion, held (build 59)";
 }
-// The game's passes ours replace (docs/plan.md, "The game's passes ours replace" and "..., as the default"): its SSR
-// draw, its AO chain (the main draw, the blurs, the resolve) and the sun's shadow projections, each on with
-// SkipGamePasses in the ini (1 at the start; the capture toggles skip_ssr, skip_ao and skip_sunproj switch them one by
-// one). Where one is on, ours are on and ran lately (OursRanLately), the add-on records the game's draw under our
-// scene's fit predicate (scene_fit::BeginPredicate), so that it runs only where our scene does not fit the view, and
-// what stands in for it under the other: SSR's texture cleared to no reflection (ours written over it at the
-// composite), the AO texture cleared to unoccluded (ours over it at the first reader); the sun's attenuation starts
-// the frame at 1 and ours write it. skip_shadows (a test only: 1 every map, 2 the sun's atlas, 3 the lamps') skips the
-// shadow maps' depth drawing outright (our scene still records each draw first). The counts: the game's draws
-// recorded under the predicate, the shadow draws and dispatches skipped.
-inline std::atomic<bool> g_skip_ssr{true}, g_skip_ao{true}, g_skip_sun_projection{true};
+// The game's passes ours replace (docs/plan.md, "The game's passes ours replace" and "..., as the default"): its AO
+// chain (the main draw, the blurs, the resolve) and the sun's shadow projections, on with SkipGamePasses in the ini (1
+// at the start), and its SSR draw, for a test (our reflections have a share of it: fill_light.hlsli). The capture
+// toggles skip_ssr, skip_ao and skip_sunproj switch them one by one. Where one is on, ours are on and ran lately
+// (OursRanLately; 300,000 frames of logs hold none in which the game's ran and ours did not), the add-on records the
+// game's draw under our scene's fit predicate (scene_fit::BeginPredicate), so that it runs only where our scene does
+// not fit the view, and what stands in for it under the other: SSR's texture cleared to no reflection (ours written
+// over it at the composite), the AO texture cleared to unoccluded (ours over it at the first reader); the sun's
+// attenuation starts the frame at 1 and ours write it. skip_shadows (a test only: 1 every map, 2 the sun's atlas, 3 the
+// lamps') skips the shadow maps' depth drawing outright (our scene still records each draw first). The counts: the
+// game's draws recorded under the predicate, the shadow draws and dispatches skipped.
+inline std::atomic<bool> g_skip_ssr{false}, g_skip_ao{true}, g_skip_sun_projection{true};
 inline std::atomic<uint32_t> g_skip_shadows{0};
 inline std::atomic<uint64_t> g_skipped_ssr{0}, g_skipped_ao_draws{0}, g_skipped_ao_resolves{0},
     g_skipped_sun_projections{0}, g_skipped_shadow_draws{0}, g_skipped_shadow_dispatches{0};
@@ -359,6 +367,12 @@ inline bool g_session_off = false;
 // For the game's per-list callbacks, before ReShade's lookup of the list's data: nothing to do before ours start.
 inline bool OursLive() {
   return g_ours_live.load(std::memory_order_relaxed);
+}
+// What the player has on asks for light of ours, whether it runs yet or not (for the frames to come: what the key and
+// the overlay chose last).
+inline bool LightingWanted() {
+  const auto p = g_requested.load();
+  return !g_session_off && p.enabled && (p.Path() || p.AnyEffect());
 }
 inline bool g_require_rr = true;
 inline std::mutex g_rr_missing_mutex;
@@ -1008,6 +1022,9 @@ struct __declspec(uuid("3f8c2b6e-91d4-4a7e-b5c0-6e2d8a4f1c97")) CommandListData 
   uint32_t direct_frame = 0;
   bool direct_cut = false;  // g_new_shot at that frame's SampleGI
 };
+inline CommandListData* DataOf(command_list* cmd_list) {
+  return ff7r::OwnData<CommandListData>::Of(cmd_list);
+}
 
 inline std::atomic<uint64_t> g_runs[ff7rt::kPassKinds];
 
@@ -1271,7 +1288,8 @@ bool MakeBindings(device* dev, const ff7r::Layouts& layouts, const Bound& bound,
                   uint32_t groups_register = 2);
 
 // In addon_passes_env.cpp / addon_passes_draws.cpp.
-void InstallExecuteIndirectHook(ID3D12GraphicsCommandList* native);
+void HookExecuteIndirect(ID3D12GraphicsCommandList* native);  // (the class's: once for all lists)
+void UnhookExecuteIndirect();
 bool OnDispatch(command_list* cmd_list, uint32_t x, uint32_t y, uint32_t z);
 bool OnDispatchMesh(command_list* cmd_list, uint32_t, uint32_t, uint32_t);
 bool OnDrawOrDispatchIndirect(command_list* cmd_list, indirect_command type, resource, uint64_t, uint32_t, uint32_t);

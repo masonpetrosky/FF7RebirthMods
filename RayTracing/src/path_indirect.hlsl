@@ -62,6 +62,9 @@ float PathEmissiveCap(bool emissive_on, uint model, uint emissive_code, float al
 #endif
 
 #if PATH_INDIRECT_BASE
+#ifndef PAIRS
+#define PAIRS 0  // 1: one ray for two pixels of scenery (ray tracing's Performance; docs/recon.md)
+#endif
 
 // The diffuse colour RoughRay takes a surface to have (the passes do not read the base colour), and the least and
 // the most of the frames it gives the lobe.
@@ -124,6 +127,24 @@ float3 RoughRay(SurfaceRays s, uint2 pixel, uint frame, float roughness, float f
   return direction;
 }
 
+#if PAIRS
+// What a ray that was drawn by the density `density` counts for in the reflection of a rough surface: RoughRay's
+// `spec_weight`, for a ray that was drawn for the pixel beside it.
+float RoughLobe(float3 normal, float3 surface, float3 direction, float roughness, float f0, float density) {
+  const float3 to_camera = normalize(ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz - surface);
+  const float nov = max(1e-5, abs(dot(normal, to_camera))), nol = dot(normal, direction);
+  if (!(nol > 0)) return 0;
+  const float alpha = max(roughness * roughness, 1e-4);
+  float e, bias;
+  GameDfgFit(roughness, nov, e, bias);
+  const float3 half_vector = normalize(to_camera + direction);
+  const float lobe =
+      GgxBrdfCos(f0, alpha, nov, nol, saturate(dot(normal, half_vector)), saturate(dot(to_camera, half_vector))).x;
+  // (No more than the least share of the frames gives a ray of its own.)
+  return min(lobe / (density * max(f0 * (e - bias) + bias, 1e-4)), 1 / kRoughLobeLeast);
+}
+#endif
+
 // Cosine sampling for two and four rays a pixel. Visit the same half (two rays)
 // or quadrant of the azimuth/radius-squared square (four rays) at a time
 // in a block. Each pixel still covers every cell and each marginal stratum
@@ -162,36 +183,30 @@ float3 RayEnd(float t) {
 }
 uint Picture() { return samples_pitch >> 28; }
 
-// First pass. Trace diffuse light on scenery, then queue glossy and
-// character samples. The two follow-up passes can run concurrently.
-[numthreads(8, 8, 1)] void PathIndirectBase(uint3 tid : SV_DispatchThreadID) {
-  const bool worked = ProbesWork();
-  const uint frame = rays_and_frame >> 16;
-  if (tid.x == 0 && tid.y == 0) {
-    // (Bit 1: a test's picture, no reflections. From bit 8 on: the glossy tier, and 1.)
-    Out.Store(4u, worked ? (Picture() > 1u ? 3u : 1u) | ((GlossyTier() + 1u) << 8) : 0u);
-    // The glossy parts' motion counts start at 0 with the frame's mark, as reflections.hlsl's Begin leaves them (its
-    // kMotionAt, 36 words from byte 144): ReflectHold counts into them at the composite.
-    [unroll] for (uint m = 0; m < 8u; ++m) Out.Store4(144u + m * 16u, uint4(0u, 0u, 0u, 0u));
-    Out.Store4(272u, uint4(0u, 0u, 0u, 0x10000u | frame));
-  }
-  if (!worked) return;
+// A pixel of the first pass: whether it is scenery with a ray of its own here (else a list's, or none), and how that
+// ray serves its reflection too.
+struct SceneryPixel {
+  uint2 id;
+  uint kind;  // DynamicSurfaceKind's
+  bool ray, need_spec, reuse_rough_spec;
+  float roughness, f0;
+};
 
-  const uint2 rect_size = uint2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy);
+// What the pixel `id` of the view takes, put into the lists of the passes after this one where they light it.
+SceneryPixel SceneryPixelAt(uint2 id, uint2 rect_size) {
   const uint n_pixels = rect_size.x * rect_size.y;
-  const bool emissive_on = (rays_and_frame & 0x4000u) != 0;
-  const bool sky_to_composite = (rays_and_frame & 0x2000u) != 0;
-  const uint trace_mask = (samples_pitch & 0x4000000u) != 0 ? (kStatic | kDynamic) : kStatic;
-
-  const uint2 id = tid.xy;
   const bool in_rect = id.x < rect_size.x && id.y < rect_size.y;
   const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + id;
   const uint idx = id.y * rect_size.x + id.x;
-  const uint frame_at = kSpecListOffset + n_pixels * 4u + idx * 8u;
-  const uint hit_at = kSpecListOffset + n_pixels * kSpecHitOffset + idx * 4u;
-  // R4: the glow pass's start for the pixel (GlowStartAt), none until it takes a glow sample below.
+  // R4: the glow pass's start for the pixel (GlowStartAt), none until it takes a glow sample.
   if (in_rect && glow_count != 0) WorkBuf.Store2(GlowStartAt(n_pixels, idx), uint2(0u, 0u));
 
+  SceneryPixel at;
+  at.id = id;
+  at.kind = 0u;
+  at.need_spec = at.reuse_rough_spec = false;
+  at.roughness = 1.0;
+  at.f0 = 0.04;
   float device_z = 0.0;
   bool valid = false;
   if (in_rect) {
@@ -199,72 +214,152 @@ uint Picture() { return samples_pitch >> 28; }
     if (device_z > 0.0) {
       valid = true;
     } else {
-      Out.Store2(frame_at, uint2(0u, 0u));
-      Out.Store(hit_at, asuint(65504.0));
+      Out.Store2(kSpecListOffset + n_pixels * 4u + idx * 8u, uint2(0u, 0u));
+      Out.Store(kSpecListOffset + n_pixels * kSpecHitOffset + idx * 4u, asuint(65504.0));
     }
   }
 
-  SurfaceRays s = (SurfaceRays)0;
-  uint kind = 0u;
   bool is_metal = false;
-  bool need_diff = false;
   bool more_rays = false;  // skin and eyes, and what is bright (PathIndirectChar)
-  bool need_spec = false;
-  bool reuse_rough_spec = false;
-  float roughness = 1.0;
-  float f0 = 0.04;
-
   if (valid) {
-    s = SurfaceRaysAt(pixel, device_z, normal_bias, normal_scale);
     const float4 gb = GBufferB.Load(int3(pixel, 0));
     const uint model = uint(round(gb.a * 255.0)) & 15u;
     const float metallic = GameMetallic(gb.r, model);
-    roughness = max(0.04, GameRoughness(gb.b, model));
+    at.roughness = max(0.04, GameRoughness(gb.b, model));
     const bool is_skin = GameSkin(model) || model == 2u;
     more_rays = FineDiffuse(model) || BrightPixel(int2(pixel));
-    kind = (FineDiffuse(model) || model == kGameHair) ? 2u : DynamicSurfaceKind(s.surface);
-    NoteMarks(gb.a, kind == 2u);
+    at.kind =
+        (FineDiffuse(model) || model == kGameHair) ? 2u : DynamicSurfaceKind(SurfaceAt(int2(pixel), device_z));
     is_metal = model != kGameHair && model != 0u && !is_skin && metallic >= 0.99;
-    need_diff = !is_metal;
     // Where the game owns the reflection, devote the sample entirely to diffuse light.
     const bool trace = TakesReflection(model);
-    need_spec = trace && OwnReflection(model, metallic, roughness, GlossyTier());
-    reuse_rough_spec = trace && !need_spec;
-    if (reuse_rough_spec) f0 = GameF0(GBufferA.Load(int3(pixel, 0)).a, metallic, model, 0.7).x;
+    at.need_spec = trace && OwnReflection(model, metallic, at.roughness, GlossyTier());
+    at.reuse_rough_spec = trace && !at.need_spec;
+    if (at.reuse_rough_spec) at.f0 = GameF0(GBufferA.Load(int3(pixel, 0)).a, metallic, model, 0.7).x;
   }
 
   // Glossy work owns [0, n_pixels). Character diffuse owns the other half.
   // Skin, eyes and white cloth take extra rays. Pack those pixels from the far end so hair and
   // clothes can finish independently. Each diffuse pixel belongs to at
   // most one list, even on frames entirely covered by characters.
-  const bool is_char = kind == 2u;
-  const bool defer_spec = valid && need_spec;
-  const bool defer_char = valid && is_char && need_diff;
+  const bool is_char = at.kind == 2u;
+  const bool defer_spec = valid && at.need_spec;
+  const bool defer_char = valid && is_char && !is_metal;
   const uint packed_spec = id.x | (id.y << 15) | (is_char ? 0x40000000u : 0u) | (is_metal ? 0x80000000u : 0u);
-  const uint packed_char = id.x | (id.y << 15) | (need_spec ? 0x40000000u : 0u);
-  {
-    const uint s_lanes = WaveActiveCountBits(defer_spec), s_before = WavePrefixCountBits(defer_spec);
-    uint s_base = 0;
-    if (WaveIsFirstLane() && s_lanes > 0) WorkBuf.InterlockedAdd(kPixelListCountAt, s_lanes, s_base);
-    s_base = WaveReadLaneFirst(s_base);
-    if (defer_spec) WorkBuf.Store(kPixelListAt + (s_base + s_before) * 4, packed_spec);
+  const uint packed_char = id.x | (id.y << 15) | (at.need_spec ? 0x40000000u : 0u);
 
-    const bool regular = defer_char && !more_rays;
-    const uint c_lanes = WaveActiveCountBits(regular), c_before = WavePrefixCountBits(regular);
-    uint c_base = 0;
-    if (WaveIsFirstLane() && c_lanes > 0) WorkBuf.InterlockedAdd(kPixelListCountAt + 4, c_lanes, c_base);
-    c_base = WaveReadLaneFirst(c_base);
-    if (regular) WorkBuf.Store(kPixelListAt + (n_pixels + c_base + c_before) * 4, packed_char);
+  const uint s_lanes = WaveActiveCountBits(defer_spec), s_before = WavePrefixCountBits(defer_spec);
+  uint s_base = 0;
+  if (WaveIsFirstLane() && s_lanes > 0) WorkBuf.InterlockedAdd(kPixelListCountAt, s_lanes, s_base);
+  s_base = WaveReadLaneFirst(s_base);
+  if (defer_spec) WorkBuf.Store(kPixelListAt + (s_base + s_before) * 4, packed_spec);
 
-    const bool extra = defer_char && more_rays;
-    const uint e_lanes = WaveActiveCountBits(extra), e_before = WavePrefixCountBits(extra);
-    uint e_base = 0;
-    if (WaveIsFirstLane() && e_lanes > 0) WorkBuf.InterlockedAdd(kPixelListCountAt + 8, e_lanes, e_base);
-    e_base = WaveReadLaneFirst(e_base);
-    if (extra) WorkBuf.Store(kPixelListAt + (2u * n_pixels - 1u - (e_base + e_before)) * 4, packed_char);
+  const bool regular = defer_char && !more_rays;
+  const uint c_lanes = WaveActiveCountBits(regular), c_before = WavePrefixCountBits(regular);
+  uint c_base = 0;
+  if (WaveIsFirstLane() && c_lanes > 0) WorkBuf.InterlockedAdd(kPixelListCountAt + 4, c_lanes, c_base);
+  c_base = WaveReadLaneFirst(c_base);
+  if (regular) WorkBuf.Store(kPixelListAt + (n_pixels + c_base + c_before) * 4, packed_char);
+
+  const bool extra = defer_char && more_rays;
+  const uint e_lanes = WaveActiveCountBits(extra), e_before = WavePrefixCountBits(extra);
+  uint e_base = 0;
+  if (WaveIsFirstLane() && e_lanes > 0) WorkBuf.InterlockedAdd(kPixelListCountAt + 8, e_lanes, e_base);
+  e_base = WaveReadLaneFirst(e_base);
+  if (extra) WorkBuf.Store(kPixelListAt + (2u * n_pixels - 1u - (e_base + e_before)) * 4, packed_char);
+
+  at.ray = valid && !is_char && !is_metal;
+  return at;
+}
+
+uint2 PixelOf(uint2 id) { return uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + id; }
+
+// What a diffuse ray brings the reflection of the pixel `id`, for the composite: its light, how much of the composite's
+// own sky there (`sky`; under 0: none asked for), and how far off it met something (`first_t`; under 0: nothing).
+void KeepReflection(uint2 id, uint2 rect_size, float3 light, float sky, float first_t) {
+  const uint n_pixels = rect_size.x * rect_size.y, idx = id.y * rect_size.x + id.x;
+  const float3 kept = min(light, 60000.0);
+  const float w = sky >= 0.0 ? -(2.0 + min(sky, kSkyShareMax)) : 1.0;
+  Out.Store2(kSpecListOffset + n_pixels * 4u + idx * 8u,
+             uint2(f32tof16(kept.r) | (f32tof16(kept.g) << 16), f32tof16(kept.b) | (f32tof16(w) << 16)));
+  Out.Store(kSpecListOffset + n_pixels * kSpecHitOffset + idx * 4u, asuint(first_t >= 0.0 ? first_t : 65504.0));
+}
+
+// Where the glow pass's ray starts at the pixel `id` (`off` from its surface), and how bright the game's bake is there.
+void KeepGlowStart(uint2 id, uint2 rect_size, float3 off, float4 bake) {
+  const float light =
+      GameBake(bake) && pre_exposure > 0.0 ? clamp(Luminance(max(bake.rgb, 0.0)) / pre_exposure, 1e-5, 60000.0) : 0.0;
+  WorkBuf.Store2(
+      GlowStartAt(rect_size.x * rect_size.y, id.y * rect_size.x + id.x),
+      uint2(f32tof16(off.x) | (f32tof16(off.y) << 16), f32tof16(off.z) | ((f32tof16(light) | 0x8000u) << 16)));
+}
+
+// The other pixel of a pair, where the pair's ray is for both.
+struct Beside {
+  SceneryPixel at;
+  float3 normal;
+  bool shares;
+};
+
+#if PAIRS
+// The two pixels of the pair `pair` (half as many columns as the picture has), the first the one whose ray it is.
+// They stand two pixels apart and never touch, each block of 4 x 4 in a way of its own that is drawn anew in every
+// frame: Ray Reconstruction takes one bright pixel for noise, but two that touch for something in the scene
+// (docs/recon.md, "Two pixels, one ray").
+void PairAt(uint2 pair, uint frame, out uint2 first, out uint2 second) {
+  static const uint2 kApart[5] = {uint2(2, 0), uint2(2, 1), uint2(2, 2), uint2(0, 2), uint2(1, 2)};
+  const uint2 block = uint2(pair.x >> 1, pair.y >> 2);
+  const uint drawn = Hash((block.x | (block.y << 16)) ^ Hash(frame ^ 0x2C7E9D41u));
+  const uint2 apart = kApart[(drawn >> 16) % 5u];
+  // The first half of the block by the axis they are two apart on, then the pixel across.
+  const uint2 at = apart.x == 2u ? uint2(pair.x & 1u, pair.y & 3u) : uint2((pair.x & 1u) | (pair.y & 2u), pair.y & 1u);
+  const bool turned = ((drawn >> (at.y * 4u + at.x)) & 1u) != 0;
+  first = block * 4u + (turned ? at ^ apart : at);
+  second = block * 4u + (turned ? at : at ^ apart);
+}
+
+// The pixel `at` of a pair whose ray starts at `s`: it shares it where both lie on one surface.
+Beside BesideOf(SceneryPixel at, SceneryPixel own, SurfaceRays s) {
+  const uint2 pixel = PixelOf(at.id);
+  const float3 surface = SurfaceAt(int2(pixel), Depth.Load(int3(pixel, 0)));
+  Beside b;
+  b.at = at;
+  b.normal = SeenNormal(normalize(GBufferA.Load(int3(pixel, 0)).xyz * 2 - 1),
+                        normalize(ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz - surface));
+  b.shares = dot(b.normal, s.normal) > 0.95 && at.reuse_rough_spec == own.reuse_rough_spec &&
+             abs(dot(surface - s.surface, s.normal)) < 0.003 * s.distance + 0.1;
+  return b;
+}
+
+// The light of a ray at the pair's other pixel than it was drawn for (from `s`, along `direction`, by the density
+// `density`): it counts there by how often a ray of that pixel's own had gone this way.
+void LightBeside(Beside b, SurfaceRays s, float3 origin, float3 direction, float density, float3 diffuse, float open,
+                 float3 mirrored, bool mirrors, bool to_sky, float first_t, uint2 rect_size, uint frame) {
+  const uint2 pixel = PixelOf(b.at.id);
+  const float4 bake = EnvironmentIrradianceB[pixel];
+  // (What it sees under the other's horizon no ray of the other's finds: the rest makes up for it.)
+  const float cosine = saturate(dot(direction, b.normal)) / kPi, whole = 2 / (1 + dot(b.normal, s.normal));
+  EnvironmentIrradianceB[pixel] = ShownDiffuse(bake, diffuse * (min(cosine * whole / density, 4) * pre_exposure), open,
+                                               GBufferB.Load(int3(pixel, 0)).a, pixel, frame);
+  if (!b.at.need_spec) {
+    const bool rough = b.at.reuse_rough_spec;
+    const float weight = rough && mirrors ? RoughLobe(b.normal, s.surface, direction, b.at.roughness, b.at.f0, density)
+                                          : 0;
+    KeepReflection(b.at.id, rect_size, to_sky ? 0 : mirrored * weight, rough && to_sky ? weight : -1,
+                   rough ? first_t : -1);
   }
+  if (GlowLightsAt(b.at.id, rect_size)) KeepGlowStart(b.at.id, rect_size, origin - s.surface, bake);
+}
+#endif
 
-  if (!valid || is_char || !need_diff) return;
+// The diffuse light of the scenery's pixel `own`, whose rays start at `s`, and the reflection of a rough surface by the
+// same ray; with them those of the pixel beside it, where that shares it.
+void LightScenery(SceneryPixel own, SurfaceRays s, Beside beside, uint2 rect_size, uint frame) {
+  const uint2 id = own.id, pixel = PixelOf(id);
+  const bool emissive_on = (rays_and_frame & 0x4000u) != 0;
+  const bool sky_to_composite = (rays_and_frame & 0x2000u) != 0;
+  const uint trace_mask = (samples_pitch & 0x4000000u) != 0 ? (kStatic | kDynamic) : kStatic;
+  NoteMarks(GBufferB.Load(int3(pixel, 0)).a, false);
 
   const float3 sky = BounceSky();
   const float diff_em_cap = emissive_on ? 8.0 : 0.0;
@@ -277,11 +372,11 @@ uint Picture() { return samples_pitch >> 28; }
   // Rays a pixel (RecordPathIndirect's bits 1-3, by the quality: docs/plan.md, "Steady noise"): Ray Reconstruction
   // settles a cut's light as fast as its input's noise lets it, so the diffuse light is a mean of that many rays,
   // stratified (RayDirectionStratified), this the first of them (and the rough reflection's alone, RoughRay).
-  const uint rays = 1u + ((rays_and_frame >> 1) & 7u);
-  const bool rough = reuse_rough_spec && (samples_pitch & 2048u) == 0;
+  const uint rays = PAIRS ? 1u : 1u + ((rays_and_frame >> 1) & 7u);
+  const bool rough = own.reuse_rough_spec && (samples_pitch & 2048u) == 0;
   float3 direction;
   if (rough) {
-    direction = RoughRay(s, pixel, frame, roughness, f0, diff_weight, spec_weight);
+    direction = RoughRay(s, pixel, frame, own.roughness, own.f0, diff_weight, spec_weight);
   } else {
     direction = rays > 1u ? SectorRay(s, pixel, frame, 0u, rays) : RayDirectionWhite(s, pixel, frame, 0u);
     spec_weight = 1.0;  // (tests' bit 2048: the cosine ray's light unweighted, as until stage 7 item 5)
@@ -308,7 +403,8 @@ uint Picture() { return samples_pitch >> 28; }
   // (g_first_glow; the rough reflection the ray serves keeps it), added by the glow pass (R4, PathGlow) from the start
   // left for it here.
   const bool glow_here = GlowLightsAt(id, rect_size);
-  float3 diff_rad = (ray_rad - (glow_here ? g_first_glow : 0)) * diff_weight;
+  const float3 unlit = ray_rad - (glow_here ? g_first_glow : 0);
+  float3 diff_rad = unlit * diff_weight;
   float3 ends = RayEnd(diff_first_t);
   if (picture == 4u && !(ends.x + ends.y > 0)) diff_rad = 0;
   const bool first_dynamic = g_first_dynamic;  // (the further rays below set it again)
@@ -318,7 +414,7 @@ uint Picture() { return samples_pitch >> 28; }
   if (rays > 1u) {  // the further rays, their diffuse light and openness averaged with the first's
     [loop] for (uint r = 1u; r < rays; ++r) {
       float w = 1.0, sw;
-      float3 d = rough ? RoughRay(s, pixel, frame, roughness, f0, w, sw, r) : SectorRay(s, pixel, frame, r, rays);
+      float3 d = rough ? RoughRay(s, pixel, frame, own.roughness, own.f0, w, sw, r) : SectorRay(s, pixel, frame, r, rays);
       if (picture == 3u || picture == 9u) d = direction;
       float t;
       const float3 l = GatherRaySharcFast(ray_origin, d, sky, state, t, trace_mask, true, diff_em_cap, false);
@@ -332,12 +428,21 @@ uint Picture() { return samples_pitch >> 28; }
     diff_rad /= float(rays);
     fill_open /= float(rays);
   }
+  // A ray into the sky: no light of ours in the reflection, and its weight the share of the composite's own sky there.
+  const bool to_sky = sky_to_composite && diff_first_t < 0.0;
+#if PAIRS
+  if (beside.shares) {
+    const float density = max(dot(direction, s.normal), 0.05) / (kPi * diff_weight);
+    LightBeside(beside, s, ray_origin, direction, density, unlit, fill_open, ray_rad, spec_weight > 0, to_sky,
+                diff_first_t, rect_size, frame);
+  }
+#endif
 
   float3 irradiance = diff_rad;
   const float4 bake = EnvironmentIrradianceB[pixel];  // (the game's)
   // The cache's health (probes_common.hlsli): our light at the pixels of a 4x4 stride against the bake there (and a
   // bake that is our own output, its alpha ours: the game's SampleGI did not write the pixel this frame).
-  if (health_pixel && kind == 0u && !first_dynamic && bake.a != 0.0 && pre_exposure > 0.0) {
+  if (health_pixel && own.kind == 0u && !first_dynamic && bake.a != 0.0 && pre_exposure > 0.0) {
     const float baked = Luminance(max(bake.rgb, 0.0)) / pre_exposure, ours = Luminance(irradiance);
     HealthCount(kHealthPixels, true);
     HealthCount(kHealthPixelsOurs, bake.a > 1.5);
@@ -366,28 +471,63 @@ uint Picture() { return samples_pitch >> 28; }
                             picture == 11u && GameBake(bake) ? MarkOf(Luminance(max(bake.rgb, 0)), 1, 0.5) : 2.0)
                     : ShownDiffuse(bake, irradiance * pre_exposure, fill_open, GBufferB.Load(int3(pixel, 0)).a, pixel,
                                    frame);
-  if (glow_here) {
-    const float3 off = ray_origin - s.surface;
-    const float bake_light =
-        GameBake(bake) && pre_exposure > 0.0 ? clamp(Luminance(max(bake.rgb, 0.0)) / pre_exposure, 1e-5, 60000.0) : 0.0;
-    WorkBuf.Store2(GlowStartAt(n_pixels, idx), uint2(f32tof16(off.x) | (f32tof16(off.y) << 16),
-                                                     f32tof16(off.z) | ((f32tof16(bake_light) | 0x8000u) << 16)));
-  }
+  if (glow_here) KeepGlowStart(id, rect_size, ray_origin - s.surface, bake);
 
-  if (!need_spec) {
-    if (reuse_rough_spec) {
-      // A ray into the sky: no light of ours, and its weight the share of the composite's own sky reflection.
-      const bool spec_sky = sky_to_composite && diff_first_t < 0.0;
-      const float3 spec_rgb = spec_sky ? 0 : ray_rad * spec_weight;
-      const float w_out = spec_sky ? -(2.0 + min(spec_weight, kSkyShareMax)) : 1.0;
-      Out.Store2(frame_at, uint2(f32tof16(min(spec_rgb.r, 60000.0)) | (f32tof16(min(spec_rgb.g, 60000.0)) << 16),
-                                 f32tof16(min(spec_rgb.b, 60000.0)) | (f32tof16(w_out) << 16)));
-      Out.Store(hit_at, asuint(diff_first_t >= 0.0 ? diff_first_t : 65504.0));
-    } else {
-      Out.Store2(frame_at, uint2(0u, f32tof16(1.0) << 16));
-      Out.Store(hit_at, asuint(65504.0));
-    }
+  if (!own.need_spec) {
+    if (own.reuse_rough_spec)
+      KeepReflection(id, rect_size, to_sky ? 0 : ray_rad * spec_weight, to_sky ? spec_weight : -1, diff_first_t);
+    else KeepReflection(id, rect_size, 0, -1, -1);
   }
+}
+
+// First pass. Trace diffuse light on scenery, then queue glossy and
+// character samples. The two follow-up passes can run concurrently.
+[numthreads(8, 8, 1)] void PathIndirectBase(uint3 tid : SV_DispatchThreadID) {
+  const bool worked = ProbesWork();
+  const uint frame = rays_and_frame >> 16;
+  if (tid.x == 0 && tid.y == 0) {
+    // (Bit 1: a test's picture, no reflections. From bit 8 on: the glossy tier, and 1.)
+    Out.Store(4u, worked ? (Picture() > 1u ? 3u : 1u) | ((GlossyTier() + 1u) << 8) : 0u);
+    // The glossy parts' motion counts start at 0 with the frame's mark, as reflections.hlsl's Begin leaves them (its
+    // kMotionAt, 36 words from byte 144): ReflectHold counts into them at the composite.
+    [unroll] for (uint m = 0; m < 8u; ++m) Out.Store4(144u + m * 16u, uint4(0u, 0u, 0u, 0u));
+    Out.Store4(272u, uint4(0u, 0u, 0u, 0x10000u | frame));
+  }
+  if (!worked) return;
+
+  const uint2 rect_size = uint2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy);
+  // A film's comparison: the pairs on the even squares of the picture, a ray a pixel on the odd ones.
+  if ((rays_and_frame & 0x8000u) != 0 &&
+      GlowSquare(uint2(PAIRS ? tid.x * 2u : tid.x, tid.y) & ~3u, rect_size) != (PAIRS ? 0u : 1u))
+    return;
+  Beside beside = (Beside)0;
+#if PAIRS
+  // Where both pixels take a ray and lie on one surface the first one's does for both. Else each has its own.
+  uint2 first_id, second_id;
+  PairAt(tid.xy, frame, first_id, second_id);
+  SceneryPixel own = SceneryPixelAt(first_id, rect_size);
+  SceneryPixel other = SceneryPixelAt(second_id, rect_size);
+  const bool both = own.ray && other.ray;
+  if (!own.ray) {
+    const SceneryPixel first = own;
+    own = other;
+    other = first;
+  }
+  [loop] for (uint turn = 0u; turn < 2u && own.ray; ++turn) {
+    const uint2 pixel = PixelOf(own.id);
+    const SurfaceRays s = SurfaceRaysAt(pixel, Depth.Load(int3(pixel, 0)), normal_bias, normal_scale);
+    if (both && turn == 0u) beside = BesideOf(other, own, s);
+    LightScenery(own, s, beside, rect_size, frame);
+    if (!both || beside.shares) break;
+    own = other;
+  }
+#else
+  const SceneryPixel own = SceneryPixelAt(tid.xy, rect_size);
+  if (!own.ray) return;
+  const uint2 pixel = PixelOf(own.id);
+  LightScenery(own, SurfaceRaysAt(pixel, Depth.Load(int3(pixel, 0)), normal_bias, normal_scale), beside, rect_size,
+               frame);
+#endif
 }
 
 #elif PATH_INDIRECT_SPEC

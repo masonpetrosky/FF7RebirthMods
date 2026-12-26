@@ -15,6 +15,9 @@ import sys
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools"))
+import shared_python  # noqa: F401  (what it runs needs numpy)
+
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 BUILD = ROOT / "build"
@@ -217,13 +220,18 @@ def scene_checks(root, log):
         yield scene_test(root, log, scene, "player", "player")
     # The Chapter 12 cabin: faces and hair fill the view and the set flies, where our rays cost the most.
     yield scene_test(root, log, "face", "player", "player", "--environment", root / "kalm")
+    # What stands for more rays, against them: the cells that go with what moves (the cabin) and the ray that two
+    # pixels of scenery share (the street).
+    own_rays = ("--player-own-rays", "32")
+    yield scene_test(root, log, "face", "own_rays", "player", "--environment", root / "kalm", *own_rays)
+    yield scene_test(root, log, "street", "own_rays", "player", *own_rays)
     # Our scene five mips behind the game's: the rays' starts over our coarser copy (ray_lift.hlsl) keep the light.
     yield scene_test(root, log, "street", "stale", "player", "--player-stale", "5")
     # Cuts to the view, to other lamps and from another place: the light on people and doors in the second after.
     yield scene_test(root, log, "kalm", "cuts", "player", "--player-cuts", "6")
     for name in ("ao", "gi", "pt_reference", "probes_rr"):
         yield scene_test(root, log, "street", name, name)
-    yield scene_test(root, log, "kalm", "local_shadow", "local_shadow", "--compare-only")
+    yield scene_test(root, log, "kalm", "local_shadow", "local_shadow")
     for scene, textured in (("kalm", "10569"), ("ship", "14578")):
         # Always write the HLSL planes in the same case as the independent
         # CPU comparison. A filtered run must never consume stale output.

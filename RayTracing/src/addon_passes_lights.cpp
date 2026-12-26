@@ -607,6 +607,7 @@ bool AtLocalLight(command_list* cmd_list, CommandListData& data, bool have_lamp,
     in.local_soft = LocalSoftEnabled();
     in.local_frame = data.view_frame;
     in.local_clearance = g_local_clearance;
+    in.local_sure_light = in.local_soft ? g_local_sure_light : 0.0f;  // (its noise is Ray Reconstruction's to gather)
     in.own_scissor = true;
     in.scissor = scissor;
     std::string why;
@@ -659,6 +660,7 @@ bool AtLocalLight(command_list* cmd_list, CommandListData& data, bool have_lamp,
   in.local_soft = LocalSoftEnabled();
   in.local_frame = data.view_frame;
   in.local_clearance = g_local_unshadowed_clearance;
+  in.local_sure_light = in.local_soft ? g_local_sure_light : 0.0f;
   ff7rt::screen::GameState game;
   std::string why;
   if (!PrepareLightPass(cmd_list, data, in, ff7rt::capture::Manager::kLocalPass, &game, &why)) {

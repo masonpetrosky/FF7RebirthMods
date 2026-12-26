@@ -89,7 +89,7 @@ void Manager::Impl::ResidencyLost(Group& g, uint32_t meshes, bool missing_survey
   const Generation& n = g.next;
   ++stats_.generations_lost;
   stats_.meshes_lost += meshes;
-  if (n.stage == Stage::kDecode && gpu_crash::MarkersOn()) {  // (tools/check_place.py reads this line)
+  if (n.stage == Stage::kDecode && gpu_crash::DredOn()) {  // (tools/check_place.py reads this line)
     char line[256];
     snprintf(line, sizeof(line),
              "Refresh before decode %s at present %llu, entries %u, cut age %llu, cull age %llu, mips %s to %s.",
@@ -264,7 +264,7 @@ void Manager::Impl::Advance(Group& g) {
       // Keep the UV tile private to this request until its readback, including delayed submissions.
       const auto tile = std::min(static_cast<uint32_t>(total), survey::kUvTile);
       if (!work_alloc_.Allocate(4 * meshes, &base) ||
-          ((gpu_crash::MarkersOn() || settings_.inspect_views) && !work_alloc_.Allocate(12 * tile, &stage))) {
+          ((gpu_crash::DredOn() || settings_.inspect_views) && !work_alloc_.Allocate(12 * tile, &stage))) {
         if (base.bytes != 0) work_alloc_.FreeNow(base);
         give_back();
         NoRoom("work", uint64_t{4} * meshes + uint64_t{12} * tile, work_bytes_);
@@ -1292,7 +1292,7 @@ void Manager::Impl::ProcessSurvey(Slot& s, const survey::SurveyRecord& record) {
                                     : ""));
         else ++decode_notes_dropped_;
       }
-      if (gpu_crash::MarkersOn() && (s.requests.size() == survey::kMaxRequests || n.decode.entry_count >= 8192)) {
+      if (gpu_crash::DredOn() && (s.requests.size() == survey::kMaxRequests || n.decode.entry_count >= 8192)) {
         const auto grid = survey::GridFor(n.decode.entry_count);
         char line[256];
         snprintf(line, sizeof(line),

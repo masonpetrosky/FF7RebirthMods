@@ -144,8 +144,9 @@ class FileWriter {
 
 FileWriter g_file_writer;
 
-// Build 3 (8): GpuCrashReport, DRED turned on before the game's device and read at its removal (gpu_crash.hpp).
-bool g_gpu_crash_report = false;
+// Build 3 (8): GpuCrashReport, where the GPU was when the game lost it (gpu_crash.hpp): 1 by our own steps' markers, 2
+// by DRED, turned on before the game's device, at every operation.
+int g_gpu_crash_report = 0;
 std::string g_gpu_crash_state;                   // for the device line: on, or why not
 ff7rt::gpu_crash::Watcher* g_watcher = nullptr;  // never destroyed under the loader lock: stopped with the device
 
@@ -322,6 +323,8 @@ bool CaptureGetToggle(const std::string& name, int* out) {
     *out = static_cast<int>(g_bounce_test.load(std::memory_order_relaxed));
   } else if (name == "path_rays") {
     *out = static_cast<int>(g_path_rays.load(std::memory_order_relaxed));
+  } else if (name == "pairs") {
+    *out = static_cast<int>(g_scenery_pairs.load(std::memory_order_relaxed));
   } else if (name == "rr_fresh") {
     *out = g_rr_fresh.load(std::memory_order_relaxed) ? 1 : 0;
   } else if (name == "bounce") {
@@ -461,6 +464,8 @@ bool CaptureSetToggle(const std::string& name, int value) {
     g_bounce_test = static_cast<uint32_t>(value) & kBounceTestBits;  // probes::SetBounceTest's, kKeepLastShot
   } else if (name == "path_rays") {
     g_path_rays = static_cast<uint32_t>(std::clamp(value, 0, 8));
+  } else if (name == "pairs") {
+    g_scenery_pairs = static_cast<uint32_t>(std::clamp(value, 0, 2));
   } else if (name == "rr_fresh") {
     g_rr_fresh = value != 0;
   } else if (name == "bounce") {
@@ -568,9 +573,9 @@ IDXGIAdapter3* g_adapter = nullptr;
 
 // Before the game makes a device: DRED on, once (its settings hold for the devices made after).
 bool OnCreateDevice(device_api api, uint32_t&) {
-  if (api != device_api::d3d12 || !g_gpu_crash_report || !g_gpu_crash_state.empty()) return false;
+  if (api != device_api::d3d12 || g_gpu_crash_report != 2 || !g_gpu_crash_state.empty()) return false;
   std::string error;
-  g_gpu_crash_state = ff7rt::gpu_crash::Enable(&error) ? "on" : "not available (" + error + ")";
+  g_gpu_crash_state = ff7rt::gpu_crash::EnableDred(&error) ? "at every operation" : "not available (" + error + ")";
   return false;
 }
 
@@ -651,6 +656,12 @@ void StartOurs(ID3D12Device* native, std::string& text) {
         std::lock_guard lock(g_screen_mutex);
         if (g_screen_pass.Initialize(native, &pass_error)) g_screen_ready = true;
         else text += "; our sun and AO passes not available: " + pass_error;
+      }
+      if (g_gpu_crash_report == 1 && g_gpu_crash_state.empty()) {
+        std::string marks_error;
+        g_gpu_crash_state = ff7rt::gpu_crash::EnableMarkers(native, &marks_error)
+                                ? "at our steps"
+                                : "not available (" + marks_error + ")";
       }
       if (!g_gpu_crash_state.empty() && g_watcher == nullptr) {
         std::string watch_error;
@@ -867,8 +878,11 @@ void ToggleKeyAtPresent() {
 // DLSS now and then keeps it); back at its next evaluation. A line in the log at each change, and one when the game
 // draws its world while ours waits (at its first frame where it is off, else after 120). `frame`: the frames' count
 // before this present, as our passes stamp it (OursRanLately).
+// With our lighting switched off Ray Reconstruction is off as well (FF7RT_LightingWanted): nothing to say then, and
+// nothing of ours starts. Switched on again, ours wait for its first evaluation as at the start.
 void FollowRayReconstruction(uint64_t frame) {
   constexpr int kOffAfter = 30, kSayAfter = 120;
+  constexpr int kFollowsAfter = 3;  // (our lighting just switched on: NPC Motion sees it at its next present)
   static uint64_t rr_seen = 0, dlss_seen = 0, world_seen = 0;
   static int without = 0, lines = 0;
   static bool said = false, no_link_said = false;
@@ -894,6 +908,13 @@ void FollowRayReconstruction(uint64_t frame) {
   const bool rr_ran = rr != rr_seen, world_drawn = world != world_seen;
   rr_seen = rr;
   world_seen = world;
+  if (!LightingWanted()) {
+    if (!wanted && !g_rr_missing.exchange(true)) SceneOnForOurs();
+    without = 0;
+    said = false;
+    SetRrMissingWhy({});
+    return;
+  }
   if (g_rr_missing.load(std::memory_order_relaxed)) {
     if (rr_ran && !g_ours_live.load(std::memory_order_relaxed)) {
       if (g_start_state.load(std::memory_order_acquire) != kStarted) {
@@ -913,7 +934,7 @@ void FollowRayReconstruction(uint64_t frame) {
     }
     if (!world_drawn || said) return;
     if (++without == 1) dlss_seen = dlss;
-    if (wanted && without < kSayAfter) return;
+    if (without < (wanted ? kSayAfter : kFollowsAfter)) return;
     said = true;
     const std::string why = RrWhyNot(wanted, dlss != dlss_seen);
     SetRrMissingWhy(why);
@@ -1621,6 +1642,17 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
       last_passes = passes;
       last_skipped = skipped;
     }
+    if (auto& runs = ff7r::links::RayReconstructionRuns(); runs.fn != nullptr) {
+      static unsigned long long last_dlss = 0, last_rr = 0;
+      unsigned long long dlss = 0;
+      bool wanted = false;
+      const unsigned long long rr = runs.fn(&dlss, &wanted);
+      snprintf(line, sizeof(line), "DLSS this window: %llu evaluations, %llu by Ray Reconstruction (%s).",
+               dlss - last_dlss, rr - last_rr, wanted ? "on" : "off");
+      g_part.Log(reshade::log::level::info, line);
+      last_dlss = dlss;
+      last_rr = rr;
+    }
     if (g_known_subsurface.load() > 0) {
       static uint64_t last_sdraws = 0, last_spasses = 0, last_sskip = 0, last_cuts[4] = {};
       std::string s_why;
@@ -2055,6 +2087,7 @@ void Initialize() {
   g_log_seconds = std::max(1, g_part.ReadIniInt(L"LogSeconds", 10));
   g_lamp_log = g_part.ReadIniInt(L"LampLog", 0);
   g_bounce_test = static_cast<uint32_t>(g_part.ReadIniInt(L"BounceTest", 0)) & kBounceTestBits;
+  g_scenery_pairs = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"SceneryPairs", 1), 0, 2));
   g_capture_enabled = g_part.ReadIniInt(L"Capture", 1) != 0;
   g_settings.copies_mb = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"CopiesMB", 128), 16, 2048));
   g_settings.work_mb = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"WorkMB", 128), 16, 2048));
@@ -2088,6 +2121,7 @@ void Initialize() {
   g_local_clearance = std::clamp(g_part.ReadIniFloat(L"LocalShadowsClearance", 0.0f), 0.0f, 100.0f);
   g_local_unshadowed_clearance =
       std::clamp(g_part.ReadIniFloat(L"LocalShadowsUnshadowedClearance", 25.0f), 0.0f, 100.0f);
+  g_local_sure_light = std::clamp(g_part.ReadIniFloat(L"LocalShadowsSureLight", g_local_sure_light), 0.0f, 10.0f);
   g_local_unshadowed_min_radius =
       std::clamp(g_part.ReadIniFloat(L"LocalShadowsUnshadowedMinRadius", 250.0f), 0.0f, 5000.0f);
   g_local_unshadowed_max_dist =
@@ -2118,7 +2152,7 @@ void Initialize() {
   g_settings.frame_scene = true;
   g_settings.character_rebuild_frames =
       static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"CharacterRebuildFrames", 64), 1, 100000));
-  g_gpu_crash_report = g_part.ReadIniInt(L"GpuCrashReport", 0) != 0;
+  g_gpu_crash_report = std::clamp(g_part.ReadIniInt(L"GpuCrashReport", 1), 0, 2);
   const auto inspect_mode = g_part.ReadIniInt(L"InspectMeshViews", 0);
   g_inspect_views = inspect_mode != 0;
   g_settings.pause_when_off = !g_diagnostics && !g_inspect_views;
@@ -2130,12 +2164,10 @@ void Initialize() {
   g_ao_key = std::clamp(g_part.ReadIniInt(L"RtAoKey", 0), 0, 255);
   g_show_state = g_part.ReadIniInt(L"ShowState", 0) != 0;
   g_glossy_motion_log = g_part.ReadIniInt(L"GlossyMotionLog", 0) != 0;
-  // The game's passes ours replace, under our scene's fit predicate where ours run; 0, the game's always drawn.
-  {
-    const bool skip = g_diagnostics && g_part.ReadIniInt(L"SkipGamePasses", 0) != 0;
-    g_skip_ssr = skip;
-    g_skip_ao = g_skip_sun_projection = skip;
-  }
+  // The game's passes that ours replace, under our scene's fit predicate where ours run; 0, the game's always drawn.
+  // Not its reflections: a rough surface keeps a share of them (fill_light.hlsli).
+  g_skip_ssr = false;
+  g_skip_ao = g_skip_sun_projection = g_part.ReadIniInt(L"SkipGamePasses", 1) != 0;
   g_reflections_key = std::clamp(g_part.ReadIniInt(L"ReflectionsKey", 0), 0, 255);
   // Old shadow-only INIs had RrFormEffects=3. GI and reflections always need their RR variants.
   g_rr_effects = g_diagnostics ? static_cast<uint32_t>(g_part.ReadIniInt(L"RrFormEffects", kRrAll)) & kRrAll : kRrAll;
@@ -2257,6 +2289,12 @@ extern "C" __declspec(dllexport) int FF7RT_SpecularHitDistance(void** texture, u
 }
 static_assert(std::is_same_v<decltype(&FF7RT_SpecularHitDistance), ff7r::links::SpecularHitDistanceFn>);
 
+// For NPC Motion, read each present: whether our lighting is on, so that Ray Reconstruction has something to do.
+extern "C" __declspec(dllexport) bool FF7RT_LightingWanted() {
+  return LightingWanted();
+}
+static_assert(std::is_same_v<decltype(&FF7RT_LightingWanted), ff7r::links::LightingWantedFn>);
+
 // For NPC Motion's Ray Reconstruction: its screen-space subsurface scattering guide (NVIDIA's DLSS-RR Integration
 // Guide, 3.4.12; sss_guide.hpp), the texture DLSS takes as pInScreenSpaceSubsurfaceScatteringGuide (R16_FLOAT, the
 // scene colour's size, in NON_PIXEL_SHADER_RESOURCE as DLSS reads its inputs). Asking is what keeps it made: the pass
@@ -2306,7 +2344,7 @@ std::string SessionOffWhy() {
 // Observe the application's copies, including copy-only command lists. Never suppress a command.
 static void TraceCopy(command_list* list, mesh_views::Transfer kind, uint64_t src, uint64_t from, uint64_t dst,
                       uint64_t to, uint64_t bytes) {
-  auto* data = list->get_private_data<CommandListData>();
+  auto* data = DataOf(list);
   if (data) g_mesh_registry.Copy(&data->transfers, kind, src, from, dst, to, bytes);
 }
 bool MeshCopyBuffer(command_list* list, resource src, uint64_t from, resource dst, uint64_t to, uint64_t bytes) {
@@ -2451,6 +2489,8 @@ void Unloaded(bool process_ending) {
   if (process_ending) {  // (otherwise the device was destroyed first, and OnDestroyDevice stopped them)
     g_file_writer.Abandon();
     g_frame_capture.Abandon();
+  } else {
+    UnhookExecuteIndirect();
   }
   if (g_adapter != nullptr) g_adapter->Release();
 }
@@ -2458,6 +2498,7 @@ void Unloaded(bool process_ending) {
 // In the combined add-on, NPC Motion's calls for the specular hit distance and the subsurface guide come here
 // directly.
 void Link() {
+  ff7r::links::LightingWanted().fn = &FF7RT_LightingWanted;
   ff7r::links::SpecularHitDistance().fn = &FF7RT_SpecularHitDistance;
   ff7r::links::SubsurfaceGuide().fn = &FF7RT_SubsurfaceGuide;
 }

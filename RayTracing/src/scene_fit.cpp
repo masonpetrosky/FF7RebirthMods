@@ -51,13 +51,13 @@ bool Initialize(ID3D12Device* device, std::string* error) {
   g_pipeline = compute::MakePipeline(device, g_root, kSceneFit, sizeof(kSceneFit), "the scene's fit", error);
   if (g_pipeline == nullptr) return false;
   // body_marks.hlsl: t0 and t1 one-descriptor tables (the game's scene depth and G-buffer B), t2-t5 the TLAS, records,
-  // UV soup and masks, b1 the View, b0 space99 the alpha limits and the word that says whether the view gets ray lifts,
-  // u0 the buffer.
+  // UV soup and masks, b1 the View, b0 space99 the alpha limits, the word that says whether the view gets ray lifts,
+  // whether it has the base colour and the frame, u0 the buffer.
   static const D3D12_DESCRIPTOR_RANGE1 gbuffer_b = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 1, 0, kVolatile, 0};
   params = {compute::RootTable(&depth), compute::RootTable(&gbuffer_b)};
   for (UINT t = 2; t <= 5; ++t) params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, t));
   params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 1));
-  params.push_back(compute::RootConstants(0, 99, 5));
+  params.push_back(compute::RootConstants(0, 99, 6));
   params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 0));
   static const D3D12_DESCRIPTOR_RANGE1 colour = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 6, 0, kVolatile, 0};
   params.push_back(compute::RootTable(&colour));  // G-buffer C
@@ -67,13 +67,13 @@ bool Initialize(ID3D12Device* device, std::string* error) {
       compute::MakePipeline(device, g_marks_root, kBodyMarks, sizeof(kBodyMarks), "the body marks", error);
   if (g_marks_pipeline == nullptr) return false;
   // ray_lift.hlsl: t0-t2 one-descriptor tables (the game's scene depth, G-buffers A and B), t3-t6 the TLAS, records, UV
-  // soup and masks, b1 the View, b0 space99 the alpha limits, u0 the buffer.
+  // soup and masks, b1 the View, b0 space99 the alpha limits and the frame, u0 the buffer.
   static const D3D12_DESCRIPTOR_RANGE1 lift_a = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 1, 0, kVolatile, 0},
                                        lift_b = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 2, 0, kVolatile, 0};
   params = {compute::RootTable(&depth), compute::RootTable(&lift_a), compute::RootTable(&lift_b)};
   for (UINT t = 3; t <= 6; ++t) params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, t));
   params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 1));
-  params.push_back(compute::RootConstants(0, 99, 3));
+  params.push_back(compute::RootConstants(0, 99, 4));
   params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 0));
   g_lift_root = compute::MakeRootSignature(device, params, "the ray lifts", error);
   if (g_lift_root == nullptr) return false;
@@ -177,14 +177,16 @@ void RecordMarks(ID3D12GraphicsCommandList* list, const MarkInputs& in) {
   for (UINT i = 0; i < 4; ++i) list->SetComputeRootShaderResourceView(2 + i, views[i]);
   list->SetComputeRootConstantBufferView(6, in.view);
   const bool colour = lifts && in.gbuffer_c.ptr != 0;
-  const uint32_t constants[5] = {in.alpha_limits[0], in.alpha_limits[1], in.alpha_limits[2],
-                                 lifts ? FF7RT_RAY_LIFTS_TAG | FF7RT_RAY_LIFTS_ROW(in.width) : 0, colour ? 1u : 0u};
-  list->SetComputeRoot32BitConstants(7, 5, constants, 0);
+  const uint32_t head = lifts ? FF7RT_RAY_LIFTS_TAG | FF7RT_RAY_LIFTS_ROW(in.width) : 0;
+  const uint32_t constants[6] = {
+      in.alpha_limits[0], in.alpha_limits[1], in.alpha_limits[2], head, colour ? 1u : 0u, in.frame};
+  list->SetComputeRoot32BitConstants(7, 6, constants, 0);
   list->SetComputeRootDescriptorTable(9, colour ? in.gbuffer_c : in.gbuffer_b);
   list->SetComputeRootUnorderedAccessView(8, g_buffer->GetGPUVirtualAddress());
   compute::UavBarrier(list);  // (another view's passes may be reading its marks)
   list->SetPipelineState(g_marks_pipeline);
-  list->Dispatch(FF7RT_BODY_MARKS_ROW(in.width), in.height, 1);
+  list->Dispatch(FF7RT_BODY_MARKS_ROW(in.width),
+                 (in.height + FF7RT_BODY_MARKS_GROUP_ROWS - 1) / FF7RT_BODY_MARKS_GROUP_ROWS, 1);
   if (lifts) {  // (words of its own: no barrier between the two)
     list->SetComputeRootSignature(g_lift_root);
     list->SetComputeRootDescriptorTable(0, in.depth);
@@ -193,6 +195,7 @@ void RecordMarks(ID3D12GraphicsCommandList* list, const MarkInputs& in) {
     for (UINT i = 0; i < 4; ++i) list->SetComputeRootShaderResourceView(3 + i, views[i]);
     list->SetComputeRootConstantBufferView(7, in.view);
     list->SetComputeRoot32BitConstants(8, 3, in.alpha_limits, 0);
+    list->SetComputeRoot32BitConstants(8, 1, &in.frame, 3);
     list->SetComputeRootUnorderedAccessView(9, g_buffer->GetGPUVirtualAddress());
     list->SetPipelineState(g_lift_pipeline);
     list->Dispatch((in.width + 7) / 8, (in.height + 7) / 8, 1);

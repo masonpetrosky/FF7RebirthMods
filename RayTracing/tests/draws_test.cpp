@@ -161,8 +161,7 @@ int main(int argc, char** argv) {
     b.geometries = {{soup->GetGPUVirtualAddress() + uint64_t{b.soup_first} * 36, d.triangles()}};
     b.inputs =
         ff7rt::accel::BlasInputs(b.geometries, &b.descs,
-                                 d.skinned() ? D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE |
-                                                   D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD
+                                 d.skinned() ? ff7rt::accel::kCharacterBlas
                                              : D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE);
     D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info = {};
     device5->GetRaytracingAccelerationStructurePrebuildInfo(&b.inputs, &info);

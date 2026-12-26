@@ -1024,6 +1024,96 @@ uint PixelSurfaceKind(SurfaceRays s) {
       ShownDiffuse(EnvironmentIrradianceB[pixel], irradiance * pre_exposure, fill_open, material, pixel, frame);
 }
 
+#elif MOVING_UPDATE
+
+// The light of the cells that this frame's rays asked for on what moves (moving_cells.hlsli), for the next frame's.
+static const float kMovingGlow = 8;  // nits: the most of what glows on the environment that a ray takes from it
+
+// What a ray from such a cell brings back, as the second hop of GatherRaySharcFast's rays: the light the bounce cache has
+// on the environment, else the probes' (on another moving thing kHemmedIn of it), or the sky. `free`: how much of it is
+// not the day's (nits).
+float3 MovingOnward(float3 origin, float3 direction, DayAt here, float3 pre, inout uint state, out float free) {
+  free = 0;
+  RayDesc ray;
+  ray.Origin = origin;
+  ray.Direction = direction;
+  ray.TMin = 0;
+  ray.TMax = max_distance;
+  RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
+  q.TraceRayInline(Scene, RAY_FLAG_NONE, kStatic | kDynamic, ray);
+  q.Proceed();
+  if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT) {
+    const float3 sky = BounceSky();
+    return sky_on != 0 ? SkyShare(direction) * sky * DaySky(here, 1, direction, sky) : 0;
+  }
+  const bool env_hit = q.CommittedInstanceIndex() < environment_instances;
+  if (env_hit && !q.CommittedTriangleFrontFace()) return 0;
+  const float t = q.CommittedRayT();
+  const float3 hit = origin + direction * t, normal = HitNormal(q, direction);
+  float3 base;
+  float metal;
+  const float3 albedo = HitMaterialFast(q.CommittedInstanceID(), q.CommittedGeometryIndex(), q.CommittedPrimitiveIndex(),
+                                        q.CommittedTriangleBarycentrics(), base, metal);
+  const DayAt there = DayPlace(hit, DayMet(normal, direction, t), state);
+  float3 light = 0, glow = 0;
+  g_day = 0;
+  if (!env_hit || !BounceCacheOn() || !BounceLight(hit, normal, state, light, glow, false)) {
+    if (!ProbesIrradianceFast(hit - pre, normal, -direction, state, light, DayBright(there.cell))) g_day = 0;
+  }
+  const float day = g_day;
+  light *= (albedo + base * (metal * 0.65)) * (env_hit ? 1.0 : kHemmedIn);
+  glow = ClampEmissive(glow, kMovingGlow);
+  free = Luminance(light) * (1 - day) + Luminance(glow);
+  return light * DayThrough(here, 1, direction, there, Luminance(light), day) + glow;
+}
+
+[numthreads(64, 1, 1)] void MovingUpdate(uint id : SV_DispatchThreadID) {
+  const uint count = min(State.Load(kMovingCountAt), kMovingSlots);
+  if (!ProbesWork() || id >= count) return;
+  const uint slot = State.Load(kMovingListAt + id * 4);
+  float before_free;
+  const float4 before = BounceUnpack(State.Load2(kMovingLightAt + slot * 8), before_free);
+  const uint parts = (count + kMovingMost - 1) / kMovingMost;
+  if (before.w > kMovingPrior && (slot + BounceClock()) % parts != 0) return;  // another frame's
+  const uint4 p = State.Load4(kMovingPointsAt + slot * 16);
+  const float3 hit = asfloat(p.xyz);  // (translated world: this frame's hit in this frame's scene)
+  bool strand;
+  const float3 normal = MovingSideOf(p.w, strand);
+  const float3 pre = ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
+  const float lift = HitLift(hit, ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz, !strand);
+  const float3 at = hit + normal * lift;
+  const uint mask = kStatic | kDynamic;
+  uint state = Hash(slot * 0x9E3779B9u ^ Hash(BounceFrame() * 0x85EBCA6Bu ^ 0x3D4Du));
+  float3 t, b;
+  Basis(normal, t, b);
+  const DayAt place = DayPlace(hit, 0.75 * normal, state);
+  float3 sun = SunToward(place, normal);
+  if (any(sun > 0) && !SunSeen(at, normal, 0.0, mask)) sun = 0;
+  if (any(sun > 0)) sun *= SunOnMoving(hit);
+  if (any(sun > 0)) sun *= DaySun(place, normal, Luminance(kNeutralAlbedo * sun));
+  float3 rest = 0;
+  float free = 0;  // what is not the day's
+  [loop] for (uint i = 0; i < kMovingRays; ++i) {
+    float3 lights = LampsOverPiStochastic(hit, normal, lift, mask, pre, state);
+    lights += GlowsOverPi(hit, normal, at, mask, pre, true, state);
+    const float u = (i + Random(state)) / kMovingRays, v = 2 * kPi * Random(state);
+    float onward_free;
+    const float3 onward =
+        MovingOnward(at, normalize(sqrt(u) * cos(v) * t + sqrt(u) * sin(v) * b + sqrt(max(0.0, 1 - u)) * normal), place,
+                     pre, state, onward_free);
+    rest += lights + onward;
+    free += Luminance(lights) + onward_free;
+  }
+  const float3 estimate = sun + rest / kMovingRays;
+  free /= kMovingRays;
+  const float n = min(max(before.w, 0) + kMovingRays, kMovingSamples), share = kMovingRays / n;
+  const float3 light = clamp(lerp(before.rgb, estimate, share), 0, 60000);
+  free = lerp(before_free * Luminance(before.rgb), free, share) / max(Luminance(light), 1e-9);
+  HealthCount(kHealthMoving, true);
+  if (all(isfinite(light)) && isfinite(free))
+    State.Store2(kMovingLightAt + slot * 8, BouncePack(float4(light, n), saturate(free), Random(state)));
+}
+
 #elif BOUNCE_CLEAR || BOUNCE_BEGIN || BOUNCE_LIST || BOUNCE_UPDATE || BOUNCE_EMISSIVE
 
 // The bounce cache's passes (bounce_cache.hlsli; probes.cpp, RecordBounceCache / RecordBounceEmissive).
@@ -1038,6 +1128,10 @@ uint PixelSurfaceKind(SurfaceRays s) {
   State.Store2(kBounceNextAt + id * 8, uint2(0, 0));
   State.Store2(kBounceEmissiveAt + id * 8, uint2(0, 0));
   if (id == 0) State.Store4(kBounceCountAt, uint4(0, 0, 0, 0));
+  if (id >= kMovingSlots) return;
+  State.Store(kMovingKeysAt + id * 4, 0);
+  State.Store(kMovingAskedAt + id * 4, 0);
+  State.Store2(kMovingLightAt + id * 8, uint2(0, 0));
 }
 
 #elif BOUNCE_BEGIN
@@ -1047,6 +1141,7 @@ uint PixelSurfaceKind(SurfaceRays s) {
 // stamped and cleared (probes_common.hlsli).
 [numthreads(1, 1, 1)] void BounceBegin() {
   State.Store(kBounceCountAt, 0);
+  State.Store(kMovingCountAt, 0);
   if (ProbesWork()) {
     const uint shots = responsive >> kShotShift;
     State.Store(kBounceAnewAt, State.Load(kBounceShotAt) != shots ? 1 : 0);

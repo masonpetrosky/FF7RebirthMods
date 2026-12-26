@@ -1012,7 +1012,7 @@ bool Manager::Impl::RecordKept(ID3D12GraphicsCommandList* list, ListWork* work, 
     // Only at close can we change heaps without invalidating live graphics tables.
     s.owned_uv = out.owned_uv = settings_.owned_uv && !early && s.texcoords;
     out.inspect_views = settings_.inspect_views != nullptr || settings_.owned_uv;
-    out.split_decode = gpu_crash::MarkersOn() || out.inspect_views;
+    out.split_decode = gpu_crash::DredOn() || out.inspect_views;
     if (out.inspect_views) s.views = base.views;
     out.checkpoint_source = survey_;
     out.checkpoint_target = readback_;
@@ -1038,7 +1038,7 @@ bool Manager::Impl::RecordKept(ID3D12GraphicsCommandList* list, ListWork* work, 
         continue;
       survey::AddDecodeRequest(requests, out, *r);
       s.requests.push_back({fp, r->ticket});
-      if (gpu_crash::MarkersOn()) {
+      if (gpu_crash::DredOn()) {
         trail += " {" + Hex(fp) + (r->mode == 1 ? " size " : " decode ") + std::to_string(frame_ - n.since);
         if (r->mode == 2) {
           s.decode_mask |= 1u << (out.request_count - 1);
@@ -1078,7 +1078,7 @@ bool Manager::Impl::RecordKept(ID3D12GraphicsCommandList* list, ListWork* work, 
     if (out.owned_uv) bound = nullptr;  // the next survey must rebind its heap
     work->records.push_back(slot);
     ++stats_.surveys[Index(base.game.kind)];
-    if (gpu_crash::MarkersOn()) {
+    if (gpu_crash::DredOn()) {
       char item[240];
       snprintf(item, sizeof(item), " [%zu %s%s slot %u heap %p tables %llx %llx %llx b0 %llx b2 %llx]", b,
                base.game.kind == PassKind::kShadowMesh ? "shadow" : "base", s.texcoords ? " uv" : "", slot,

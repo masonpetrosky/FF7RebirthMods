@@ -52,6 +52,11 @@ constexpr uint64_t kBounceBytes =
 // And the probes that the people in the picture ask (probes_common.hlsli): how many they were, the marks, the list.
 constexpr uint64_t kAskedAt = uint64_t{kProbes} * kStateBytes + kBounceBytes;
 constexpr uint64_t kAskedBytes = 16 + kProbes / 8 + uint64_t{kAskedMost} * 4;
+// And the light on what moves (moving_cells.hlsli): the frame's count, then the slots' keys, clocks, points and light,
+// and the frame's list.
+constexpr uint64_t kMovingAt = kAskedAt + kAskedBytes;
+constexpr uint64_t kMovingBytes = 16 + uint64_t{kMovingSlots} * (4 + 4 + 16 + 8 + 4);
+static_assert(kMovingAt % 16 == 0);
 
 // The defaults are tests/probes_test.cpp's on Kalm (docs/plan.md, stage 5, "The probes offline"): 64 rays pass every
 // check at 0.81 ms (128: 1.31 ms, the same light, less noise that nothing needed); the lift mostly along the normal
@@ -155,11 +160,16 @@ void SetBounceCache(bool on, bool now = false, bool age_by_frame = false);
 // cascades' in place of being lit and traced on (probes_common.hlsli, GatherRaySharcFast and GatherRayAt); 2 a cell
 // unasked for 64 frames freed in place of kept (probes.hlsl, BounceList); 4 the update's misses alone the cascades';
 // 8 and 16 the update's hop without the glow lights and without the lamps; 64 a cell's point the first ray's for its
-// life, never moved by the rays that ask for it (bounce_cache.hlsli, BounceLight).
+// life, never moved by the rays that ask for it (bounce_cache.hlsli, BounceLight); 1024 every hit on something that
+// moves lit by rays of its own (moving_cells.hlsli).
 void SetBounceTest(uint32_t bits);
 // The environment's rays a pixel in RecordPathIndirect, 1 to 8 (tests: the capture toggle path_rays, probes_test's
 // --path-rays); 0, as at the start, by the quality (one at low and medium, four at high, eight at ultra).
 void SetPathRays(uint32_t rays);
+// Whether two pixels of one surface of the scenery, two apart, share a ray in RecordPathIndirect, where that is ray
+// tracing's Performance (path_indirect.hlsl, PAIRS): 1, as at the start, they do (not in the first two frames after a
+// camera cut); 0 each has its own; 2, for a film, they do on the picture's even squares alone.
+void SetSceneryPairs(uint32_t pairs);
 bool BounceCacheOn();
 // Its frame, after RecordTrace and before the RR form's rays: its cells nobody asked for lately freed, the others' last
 // update taken, a ray from each into its next light (`in.frame` the frame: the same as the rays'). Nothing while it is
@@ -320,6 +330,12 @@ D3D12_GPU_VIRTUAL_ADDRESS UploadLamps(const lamps::Lamp* lamps, uint32_t count, 
 // Stage 7 (ReSTIR DI): the lamp buffer + grid address (copied into video memory where LampsWhere() is kCopied) and lamp
 // count from the last RecordTrace.
 D3D12_GPU_VIRTUAL_ADDRESS LastLamps(uint32_t* count = nullptr);
+
+#ifdef FF7RT_TEST_SHADERS
+// Tests: the pipeline of one of the bounced light's passes by its shader's symbol without the k (PathIndirectBase), for
+// other code in its place (tests/probes_player_arms_test.cpp); null: no such pass. The GPU must be idle.
+ID3D12PipelineState** PassPipeline(const std::string& symbol);
+#endif
 
 // For the tests: the buffers (in COMMON between blocks).
 ID3D12Resource* IrradianceBuffer();

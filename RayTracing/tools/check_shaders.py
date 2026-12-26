@@ -42,6 +42,7 @@ HOT_SHADERS = (
     "kProbePixel",
     "kProbePixel1",
     "kPathIndirectBase",
+    "kPathIndirectPairs",
     "kPathIndirectSpec",
     "kPathIndirectChar",
     "kPathGlow",

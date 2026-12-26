@@ -227,6 +227,10 @@ class Scene:
                 params += ["--player-stale", str(args.player_stale), "--images", args.log / "player"]
             if args.player_cuts:
                 params += ["--player-cuts", str(args.player_cuts)]
+            if args.player_own_rays:
+                params += ["--player-own-rays", str(args.player_own_rays), "--images", args.log / "player"]
+            if args.player_variants:
+                params += ["--player-variants", args.player_variants.resolve()]
             if args.bounce_test is not None:
                 params += ["--bounce-test", str(args.bounce_test)]
             if args.sky:
@@ -331,6 +335,12 @@ def main():
     player.add_argument("--player-stale", type=int, help="light the view with our scene that many mips behind")
     player.add_argument("--player-images", action="store_true", help="keep the light for tools/ambient_look.py")
     player.add_argument("--player-cuts", type=int, help="cut to the view that often: its light in the second after")
+    player.add_argument("--player-own-rays", type=int, help="against rays of each hit's and pixel's own: frames")
+    parser.add_argument(
+        "--player-variants",
+        type=Path,
+        help="a folder of tools/shader_variants.py: their light, or with --player-profile their times",
+    )
     parser.add_argument("--bounce-test", type=int, help="probes_test cache diagnostic bit mask on player replays")
     parser.add_argument("--pt-test-bits", type=int, default=0, help="path_indirect.hlsl's test bits on player replays")
     args = parser.parse_args()
@@ -339,8 +349,8 @@ def main():
     wanted = args.player_profile or args.player_noise or args.player_images or args.bounce_test is not None
     if wanted and "player" not in args.tests:
         parser.error("player diagnostics require the player test")
-    if args.bounce_test is not None and not 0 <= args.bounce_test <= 127:
-        parser.error("--bounce-test must be in 0..127")
+    if args.bounce_test is not None and not 0 <= args.bounce_test <= 2047:
+        parser.error("--bounce-test must be in 0..2047")
     args.log = args.log.resolve()
     args.log.mkdir(exist_ok=True, parents=True)
     if args.preset and (args.shadows_only or "direct_light" not in args.tests):

@@ -1,0 +1,116 @@
+"""Compile variants of the bounced light's shaders, to be timed by turns in one process.
+
+A spec is a Python file with a dict VARIANTS, a variant each:
+
+    VARIANTS = {
+        "solid": {"edits": [("probes_common.hlsli", "RAY_FLAG_NONE, first", "RAY_FLAG_FORCE_OPAQUE, first")]},
+        "least4": {"defines": ["MOVING_LEAST=4"], "passes": ["PathIndirectChar", "MovingUpdate"]},
+        "own_rays": {"bounce_test": 1024, "passes": []},
+        "each_its_ray": {"pairs": 0, "passes": []},
+    }
+
+`edits`: (file of src, text in it once, what takes its place); `defines`; `passes`: the compute passes to compile (the
+shader() lines of CMakeLists.txt, without the k), PASSES by default; `bounce_test`: probes::SetBounceTest's bits;
+`pairs`: probes::SetSceneryPairs. The sources stay as they are: each variant is compiled from a copy. Then, with the game
+closed:
+
+    python tools/shader_variants.py SPEC.py OUT
+    python tools/rdc/replay_scene.py ../captures/guided-rt/kalm player --player-variants OUT --log LOG ... [--more ...]
+
+--player-profile times the build's own code and every variant on the scene (tests/probes_player_arms_test.cpp);
+--player-own-rays FRAMES in its place judges their light. tools/time_variants.py runs both steps over the saved
+scenes.
+"""
+
+import argparse
+import re
+import runpy
+import shutil
+import subprocess
+import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+PASSES = ["PathIndirectPairs", "PathIndirectChar", "MovingUpdate"]
+
+
+def recipes():
+    """Each compute pass's file, profile, entry and defines, by its symbol without the k."""
+    text = (ROOT / "CMakeLists.txt").read_text("utf-8")
+    found = {}
+    for line in re.findall(r"^shader\(k(\w+ [^)#]+)\)", text, re.M):
+        name, file, profile, entry, *defines = line.split()
+        if profile.startswith("cs_"):
+            found[name] = (file, profile, entry, defines)
+    return found
+
+
+def compiler():
+    cache = (ROOT / "build/CMakeCache.txt").read_text("utf-8")
+    found = re.search(r"^DXC_EXE:FILEPATH=(.+)$", cache, re.M)
+    if not found:
+        raise SystemExit("build/CMakeCache.txt names no DXC: run build.ps1 first")
+    return found[1].strip()
+
+
+def copy_with(edits, folder):
+    shutil.copytree(ROOT / "src", folder, ignore=shutil.ignore_patterns("*.cpp"))
+    for name, old, new in edits:
+        path = folder / name
+        text = path.read_text("utf-8").replace("\r\n", "\n")
+        if text.count(old) != 1:
+            raise SystemExit(f"{name}: the text to replace is there {text.count(old)} times, not once: {old[:80]!r}")
+        path.write_text(text.replace(old, new), "utf-8", newline="\n")
+
+
+def compile_pass(dxc, source, recipe, defines, out):
+    file, profile, entry, own = recipe
+    cmd = [dxc, "-nologo", "-T", profile, "-E", entry, "-O3", "-HV", "2021", "-I", source]
+    for define in [*own, *defines]:
+        cmd += ["-D", define]
+    done = subprocess.run([*cmd, "-Fo", out, source / file], capture_output=True, text=True, timeout=600)
+    return done.returncode, (done.stdout + done.stderr).strip()
+
+
+def build(spec, out, only=()):
+    variants = {k: v for k, v in runpy.run_path(str(spec))["VARIANTS"].items() if not only or k in only}
+    known, dxc = recipes(), compiler()
+    out.mkdir(parents=True, exist_ok=True)
+    if any(out.iterdir()):
+        raise SystemExit(f"{out} is not empty")
+    failed = 0
+    with tempfile.TemporaryDirectory(prefix="variants-") as temp, ThreadPoolExecutor(8) as pool:
+        jobs = []
+        for name, variant in variants.items():
+            source = Path(temp) / name / "src"
+            copy_with(variant.get("edits", ()), source)
+            (out / name).mkdir()
+            for number in ("bounce_test", "pairs"):
+                if number in variant:
+                    (out / name / f"{number}.txt").write_text(str(variant[number]), "utf-8")
+            for wanted in variant.get("passes", PASSES):
+                target = out / name / f"{wanted}.dxil"
+                job = pool.submit(compile_pass, dxc, source, known[wanted], variant.get("defines", ()), target)
+                jobs.append((name, wanted, job))
+        for name, wanted, job in jobs:
+            code, said = job.result()
+            failed += code != 0
+            if code != 0 or said:
+                print(f"{name} {wanted}: {'FAILED' if code else 'said'}\n{said}")
+    print(f"{len(variants)} variants in {out}{f', {failed} FAILED' if failed else ''}")
+    return failed
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("spec", type=Path)
+    parser.add_argument("out", type=Path)
+    parser.add_argument("only", nargs="*", help="these variants alone")
+    args = parser.parse_args()
+    return int(bool(build(args.spec.resolve(), args.out.resolve(), args.only)))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,7 +1,12 @@
-// GPU crash reports (docs/plan.md, build 3 (8), after session 27's fault): Direct3D 12's DRED (device removed extended
-// data) turned on before the game makes its device, and read when the device is removed: the removal reason, the page
-// fault's address with the allocations at it, and every command list not finished with its last finished operation
-// and the markers before it. Our passes leave markers in the game's lists (Mark), so a report tells ours apart.
+// GPU crash reports (docs/plan.md, build 3 (8), after session 27's fault): what the GPU was in when the game lost it.
+// Our passes leave markers in the game's lists (Mark), so a report tells ours apart. Two forms:
+// - Our markers alone, written by the GPU itself into memory of ours that outlives the device (CrumbRing): which of our
+//   steps it was in, or that it was in none. The game's own work costs nothing for it.
+// - Direct3D 12's DRED (device removed extended data), turned on before the game makes its device: the very operation
+//   that it stopped at, the game's too, and the page fault's address with the allocations at it. A breadcrumb after
+//   every draw, dispatch, copy and barrier costs 0.35 ms of the GPU's time a frame in Kalm with our lighting off (of
+//   6.8; 2026-12-26). Our work also keeps a trail then (Trail) and takes smaller steps. (DRED can keep to markers, but
+//   it marks every list of the game's even so: 0.1 ms of the GPU's time there and as much of the RHI thread's.)
 // SPDX-License-Identifier: MIT
 
 #pragma once
@@ -18,20 +23,23 @@
 namespace ff7rt::gpu_crash {
 
 // Turns DRED's breadcrumbs, their contexts (markers) and page fault reports on for the devices made from now on (the
-// system's d3d12.dll; the settings are the process's). Also turns our markers on.
-bool Enable(std::string* error);
+// system's d3d12.dll; the settings are the process's), and with them our markers as events.
+bool EnableDred(std::string* error);
+// Our markers are written by this device's GPU from now on.
+bool EnableMarkers(ID3D12Device* device, std::string* error);
 
-// Whether our passes leave markers (Enable turned them on).
-inline std::atomic<bool> g_markers_on{false};
-inline bool MarkersOn() {
-  return g_markers_on.load(std::memory_order_relaxed);
+// Whether DRED reads our markers (EnableDred): only then does our work keep its trail and take smaller steps.
+inline std::atomic<bool> g_dred_on{false};
+inline bool DredOn() {
+  return g_dred_on.load(std::memory_order_relaxed);
 }
 
-// Our markers in the game's lists, when markers are on. DRED keeps every operation of a list as a breadcrumb but, on
-// this PC's driver, no marker's text (tests/gpu_crash_test.cpp, 2026-11-20): a marker is an event holding that many
-// SetMarker operations (its text in each, for PIX or RenderDoc), which the report reads back. The game's lists have
-// no such events.
+// Our markers in the game's lists. For DRED, which keeps every operation of a list as a breadcrumb but, on this PC's
+// driver, no marker's text (tests/gpu_crash_test.cpp, 2026-11-20): a marker is an event holding that many SetMarker
+// operations (its text in each, for PIX or RenderDoc), which the report reads back. The game's lists have no such
+// events.
 enum class Marker : uint8_t {
+  kBegins = 1,             // (no step: the list begins anew, CrumbRing::Begin)
   kSurvey = 2,             // our survey at a culling chain
   kBackToGame = 3,         // the game's operations again
   kSceneAtLight = 4,       // the batch and the scene at a light draw (the sun's, the AO's)
@@ -66,12 +74,74 @@ enum class Marker : uint8_t {
   kSubsurfaceGuide = 31,  // Ray Reconstruction's subsurface guide after the game's recombine draw (sss_guide.hpp)
   kLevelShadow = 32,      // our copy of the game's shadow map of the whole level, at its pass with it (sun_map.hpp)
 };
+
+// The markers that the GPU writes itself: each has a number of its own, written to the marker's slot once all that its
+// list holds before the marker is done. Where the number is there, the GPU got as far. The first of a list's that is
+// not there names, with the one before it, the step it was in.
+class CrumbRing {
+ public:
+  static constexpr uint32_t kSlots = 16384;  // of four bytes: a heap's least size. Ours takes some 100 a frame.
+
+  // `slots`: kSlots of them, in memory that the GPU has at `address` (once, before the first marker).
+  void Start(const volatile uint32_t* slots, D3D12_GPU_VIRTUAL_ADDRESS address) {
+    slots_ = slots;
+    address_.store(address, std::memory_order_release);
+  }
+  bool on() const { return address_.load(std::memory_order_acquire) != 0; }
+
+  // A list begins anew: what it reached in a recording before says nothing about this one.
+  void Begin(ID3D12GraphicsCommandList* list) {
+    if (on()) Take(list, Marker::kBegins);
+  }
+
+  void Leave(ID3D12GraphicsCommandList* list, Marker marker) {
+    ID3D12GraphicsCommandList2* writer = nullptr;
+    if (!on() || FAILED(list->QueryInterface(IID_PPV_ARGS(&writer)))) return;
+    const uint32_t number = Take(list, marker);
+    const D3D12_WRITEBUFFERIMMEDIATE_PARAMETER write = {
+        address_.load(std::memory_order_relaxed) + uint64_t{4} * (number % kSlots), number};
+    const D3D12_WRITEBUFFERIMMEDIATE_MODE when = D3D12_WRITEBUFFERIMMEDIATE_MODE_MARKER_OUT;
+    writer->WriteBufferImmediate(1, &write, &when);
+    writer->Release();
+  }
+
+  uint32_t last() const { return last_.load(std::memory_order_relaxed); }  // the number given last, 0: none yet
+  struct Crumb {
+    uint64_t list = 0;
+    Marker marker = Marker::kBegins;
+    bool reached = false;
+  };
+  Crumb At(uint32_t number) const {  // one of the last kSlots numbers
+    const uint64_t what = what_[number % kSlots].load(std::memory_order_relaxed);
+    return {what >> 8, static_cast<Marker>(what & 0xFF), slots_ != nullptr && slots_[number % kSlots] == number};
+  }
+
+ private:
+  uint32_t Take(ID3D12GraphicsCommandList* list, Marker marker) {
+    const uint32_t number = last_.fetch_add(1, std::memory_order_relaxed) + 1;
+    what_[number % kSlots].store(reinterpret_cast<uint64_t>(list) << 8 | static_cast<uint64_t>(marker),
+                                 std::memory_order_relaxed);
+    return number;
+  }
+
+  const volatile uint32_t* slots_ = nullptr;
+  std::atomic<D3D12_GPU_VIRTUAL_ADDRESS> address_{0};
+  std::atomic<uint32_t> last_{0};
+  std::atomic<uint64_t> what_[kSlots] = {};  // the list's address, and its marker in the lowest eight bits
+};
+inline CrumbRing& TheCrumbs() {
+  static CrumbRing ring;
+  return ring;
+}
+
 // Header-only, for the capture manager's sources too (the tests link them without gpu_crash.cpp).
-// A marker is one event holding that many SetMarker operations (BeginEvent, the markers, EndEvent), so that two of
-// ours with nothing between them stay two (session 109: runs alone merged, a close's marker and its first step's
-// read as another step's).
+// As an event a marker is that many SetMarker operations (BeginEvent, the markers, EndEvent), so that two of ours with
+// nothing between them stay two (session 109: runs alone merged, a close's marker and its first step's read as another
+// step's).
 inline void Mark(ID3D12GraphicsCommandList* list, Marker marker) {
-  if (!MarkersOn() || list == nullptr) return;
+  if (list == nullptr) return;
+  if (CrumbRing& crumbs = TheCrumbs(); crumbs.on()) return crumbs.Leave(list, marker);
+  if (!DredOn()) return;
   static const wchar_t kText[] = L"FF7RT";
   list->BeginEvent(0, kText, sizeof(kText));
   for (uint32_t i = 0; i < static_cast<uint32_t>(marker); ++i) list->SetMarker(0, kText, sizeof(kText));
@@ -79,7 +149,7 @@ inline void Mark(ID3D12GraphicsCommandList* list, Marker marker) {
 }
 const char* MarkerName(uint32_t run);  // "" when no marker is that many SetMarker operations
 
-// A trail of what our work recorded lately, kept only while markers are on and written into the report, oldest first:
+// A trail of what our work recorded lately, kept only for DRED's report and written into it, oldest first:
 // the facts a breadcrumb cannot hold (session 109: which of the game's passes a survey at a list's close replays, with
 // which of its tables and which requests). Header-only, as Mark.
 inline constexpr size_t kTrailLines = 1024;
@@ -93,7 +163,7 @@ inline TrailRing& TheTrail() {
   return ring;
 }
 inline void Trail(std::string line) {
-  if (!MarkersOn()) return;
+  if (!DredOn()) return;
   TrailRing& ring = TheTrail();
   const std::lock_guard lock(ring.mutex);
   ring.lines[ring.next++ % kTrailLines] = std::move(line);

@@ -29,6 +29,10 @@ import os
 import sys
 from typing import Any
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "tools"))
+import shared_python  # noqa: F401
+
+# isort: split
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))

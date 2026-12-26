@@ -120,7 +120,7 @@ int main(int argc, char** argv) {
     if (std::string(argv[i]) == "--outside" && i + 1 < argc) outside = argv[++i];
   }
   // Exercise the three-step geometry read on the same tables as the ordinary path.
-  ff7rt::gpu_crash::g_markers_on.store(gbv);
+  ff7rt::gpu_crash::g_dred_on.store(gbv);
   ff7rt::test::Gpu gpu;
   if (!gpu.Init(gbv)) return 2;
   std::string error;
