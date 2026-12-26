@@ -1,164 +1,139 @@
 # Handoff
 
-**Combined 0.3.0, a private candidate (2026-12-25).** Start with [the status page](RayTracing/docs/state.md): what
-runs, what was tested, what is left, what is installed.
+Where things stood on **2026-12-26**, when Claude (Opus 5.6) passed this repository to ChatGPT at the user's wish. Read
+this page, then `CLAUDE.md` (build, checks, rules for the game), `RayTracing/CLAUDE.md` and
+[the lighting's status](RayTracing/docs/state.md). Those are kept current; this page will age.
 
-- For ReShade 6.9.1 with full add-on support. The player's two mode switches are exclusive. Ray tracing has independent
-  GI, reflections, shadows and AO. Path tracing has a joint integrator. Both rely on DLSS Ray Reconstruction.
-- Both have one look: the traced light, with a third of the artists' baked light under it (the user's ruling of
-  2026-12-24; `RayTracing/docs/recon.md`, "One look"). There is no raw or matched mode.
-- Keep `ExperimentalLighting=0`. The old stop decision and launch schedule are historical. Leave the public 0.1.0-exp1
-  experiment, the 0.1.0 draft and the standalone listings alone. See the [installation guide](Combined/INSTALL.txt).
-- To look at a place in the game: `tools/chapter_tour.py` films a chapter's opening in each mode, `tools/drive.py`
-  loads a save, walks and films by a list of steps, `tools/cut_film.py` films the shots of Chapter 12's cabin. Saves kept
-  for it are in `build/test_saves/`, among them `kalm_inn.sav` (Chapter 2, a room by day) and `ch3_mine.sav`. In the
-  game `tab` opens the map.
+## The short version
 
-## Previous working notes (2026-12-20)
+- **What this is:** our FINAL FANTASY VII REBIRTH (PC) mods, built from the game itself, public SDKs and libraries, never
+  as patches to anyone else's mod. Six ReShade add-on parts ship as one, `FF7RebirthMods.addon64` (`Combined/`): ray
+  tracing and path tracing of the game's own scene (`RayTracing/`), cleaned up by DLSS Ray Reconstruction (RR), which NPC
+  Motion runs; NPC motion vectors and DLSS settings (`NpcMotion/`); soft hair and undithered foliage
+  (`VegetationAndHairFix/`); 16x filtering (`Anisotropic/`); a limit on shown frames (`FrameLimit/`); no long frames while
+  the game streams (`StreamingFix/`). `TextureUpscaler/` (Python) stands apart.
+- **Combined 0.3.0 is finished, installed on this PC, and private.** The user plays it first: "I'm not ready to launch
+  yet" (2026-12-25). Until they say so nothing goes public: no version tag, no Nexus edit, no post. The steps for that day
+  are in [docs/one-addon.md](docs/one-addon.md), step 5.
+- **Everything is on `main` and pushed.** No other branch, no stash. Two shelved experiments are patches in
+  `docs/shelved/` (`docs/history.md` says how to bring one back).
+- **Nothing is half done.** The open points below are known, and none was seen to bite in play.
 
-**Model update, private candidate.** See [the DLSS test notes](NpcMotion/docs/dlss-models.md).
-SR Auto now clears the game's explicit E hints during feature creation, or requests K on RTX 20/30.
-RR Auto requests F with the existing older-library fallback. The UI recomposition request is conditional
-on the loaded Streamline and DLSS-G versions. The package still uses the player's own runtimes.
-That day's install used 7534bc9. It kept the 237 FPS limit, personal bindings and crash
-diagnostics. All six parts loaded with ReShade 6.9.1 and RenoDX. The 4K check measured 3,080 frames
-without skipped lighting passes. All 1,800 RR evaluations between samples received matching guides.
-The game was closed and saves verified. See the private project index for rollback instructions.
+## What the last night changed (2026-12-26)
 
-**Chapter 12 review, 2026-12-20.** Keep 0.2.0 private. The new build supplies the correct
-pre-fringe input to RR on one-frame format changes. Check the [flight results](RayTracing/docs/archive/state-20261220.md)
-and run `tools/check_lighting_session.py --flight <ReShade.log>` with the shared Python.
-The large hitch in one unfilmed run is unresolved. The old 32 capture-based checks need their
-binary inputs restored or new reference scenes. The review used a separate configuration.
-Pushing main builds and tests every package but uploads none (since 2026-12-21). Only a version tag publishes a ZIP.
+The user asked two things.
 
-## Previous handoff (2026-12-13)
+1. **Why 160 fps without mods fell to 120 with ours and no lighting.** It was ours. In the Chapter 12 flight the game
+   alone runs at 165; with everything loaded and the lighting off it ran at 101 and now runs at **155**. At rest in Kalm:
+   150 alone, 130 before, **143 to 145 now**. The causes: the newer DLSS model we chose by default (1.5 ms a frame), RR
+   that stayed on with the lighting off (3.5 ms), a crash diagnostic left on (0.35 ms), and work per draw on the processor.
+   Now the game's own DLSS model is the default (`SuperResolutionPreset=0`; K and M are sharper and one setting away), F2
+   gives the game its own DLSS back, and the crash report is free and ships on. `NpcMotion/docs/recon.md`, "CPU cost".
+2. **Why full ray tracing costs as much as path tracing.** Of about 17.7 ms a frame both share 12 (the game 6, RR 4,
+   keeping the traced scene 1.5, probes 0.7); only the last 5 can differ. Our path tracing is cheap for its name (one ray a
+   pixel, its hits read a cache), and full ray tracing traces the same bounced light plus shadows of its own. Both went
+   from 49 to **55** fps, the default from 71 to **74**. Since those runs two pixels of scenery share a ray in ray
+   tracing's Performance setting, about 0.5 ms less there alone. `RayTracing/docs/recon.md`, the sections dated 2026-12-26.
 
-**2026-12-14 update.** Path tracing development has stopped. [Nexus 2627](https://www.nexusmods.com/finalfantasy7rebirth/mods/2627)
-hosts the unfinished combined build 0.1.0-exp1 for developer reference only. Do not recommend it for playthroughs.
-The root README credits Catalyst and links reusable components. This supersedes the launch schedule below.
-Leave the 0.1.0 GitHub draft and standalone listings as they are. See `RayTracing/docs/state.md`.
+## Open, in the order I would take it
 
-Claude (Opus 5.5) did the work here up to 2026-12-13 and is handing it to the next agent.
-This page is a picture of where things stand. It does not set an order of work: the next steps are yours to judge.
-Everything here points into the repository's own docs, which stay the record (this page will age; they are kept
-current).
+1. **Four faults found by reading the code that runs per draw.** Each was checked in the source, none is fixed. (A fifth,
+   writing past the end of the descriptor mirror's memory when a larger heap took a freed one's address, is fixed and has
+   its test in `NpcMotion/tests/heap_views_test.cpp`.)
+   - *A use after free in frame generation's UI pass:* `t_last_cmd_data` in `NpcMotion/src/addon.cpp` can outlive its
+     command list. Plan: keep the list's pointer and look its data up in `g_cmd_map` under the lock.
+   - *The crash report misses a stop in our last step:* nothing is marked after `kCloseReadbacks` at a list's close
+     (`AtClose`, `RayTracing/src/capture_manager.cpp`) or after `kDrawsInstances` in our own lists, so the log blames "the
+     game's own work". Plan: a `Marker::kEnds` at the end of `AtClose` and in `SubmitOwnList` before its `Close`, and
+     `kCloseCheck` before the check's own work in `RecordCheckList` (`capture_scene.cpp`). Every marker needs its name in
+     `MarkerName()`; the contracts check that.
+   - *Our own lists never begin anew in the ring of marks:* `OpenOwnList` needs `gpu_crash::TheCrumbs().Begin(own->list)`
+     after its resets, and a list closed without being run (`capture_draws.cpp`, about line 403; `capture_scene.cpp`, about
+     631 and 646; a failed `Close` in `SubmitOwnList`) needs its marks forgotten, or the report names a step that never
+     ran. `tests/gpu_crash_test.cpp`, mode `reached`, is the place to prove it.
+   - *Water's indirect draw stays armed* (`t_water_indirect`, `RayTracing/src/addon_passes_env.cpp`) if another add-on
+     blocks the call. Plan: disarm at the start of `OnDrawOrDispatchIndirect`, compare the native list in the hook.
+   - Lower: a stale handle span if ReShade ever reused a heap's index; `MethodHook::Remove` when another tool hooked over
+     ours; the marks stay with the first device (test setups only).
+2. **The table of frame rates.** Today's figures are one run a mode, made before the last three savings, and Quality's are
+   from the day before. Two runs each: `bash tools/time_arms.sh final_a base game default rt pt rtq ptq`, then the same
+   with `_2`. They belong in `RayTracing/docs/state.md`, `Combined/INSTALL.txt`, `Combined/docs/release-notes.md` and the
+   two drafts in `dist/`.
+3. **In the picture:** faint white specks on the floor for one picture after the fifth cut of Chapter 2's opening; about
+   one cut in twenty to another place leaves a door up to 1.5x too bright for a second.
+4. **Never tested:** a whole playthrough, a card with less than 16 GB, another PC.
+5. **Where more speed could come from:** rays through hair (in a close-up nearly all of the lamps' shadow cost; opacity
+   micromaps through NVAPI would answer them in hardware), building the ray structures on the async compute queue, and
+   hooks of our own in place of ReShade's events for the work per draw. Tried and not worth it: `RayTracing/docs/recon.md`,
+   "What a lamp costs in a close-up".
 
-## What this is
+## Only on this PC
 
-All of our FINAL FANTASY VII REBIRTH (PC) mods in one repository, built by us from the game itself, public SDKs and
-libraries, never as patches to anyone else's mod. Six ReShade add-on parts ship together as one combined add-on,
-`FF7RebirthMods.addon64` (`Combined/`, `docs/one-addon.md`):
+All of it is git-ignored or outside this folder, because the repository is public or the files are large.
 
-| Part | In short | Public as a standalone |
-|---|---|---|
-| `VegetationAndHairFix/` | undithered foliage, soft-edged hair and fur | 0.3.1, Nexus 2443 |
-| `NpcMotion/` | NPC motion vectors, DLSS settings, DLSS-G, and the Ray Reconstruction our ray tracing is denoised by | 0.2.0, Nexus 2441 |
-| `Anisotropic/` | 16x anisotropic filtering | 0.1.0, Nexus 2442 |
-| `FrameLimit/` | one limit on displayed frames, frame generation included | 0.1.0, Nexus 2498 |
-| `StreamingFix/` | no long frames while the game streams (upload pages kept, ReShade's log cached) | no |
-| `RayTracing/` | ray-traced and path-traced lighting from the game's own geometry | no |
-
-`TextureUpscaler/` (Python, Nexus 2440) is separate. The combined add-on's 0.1.0 is a GitHub draft. Decided by the
-user: it launches when ray tracing and path tracing are ready, on one new Nexus page named for them; that launch
-deprecates the standalone add-ons, which get no point releases meanwhile, and nothing known is left for after it
-("let's make this mod excellent before launch"). Every public step (GitHub release, Nexus upload or edit) waits for
-the user's OK, each one.
-
-## Where the ray tracing stands
-
-The work of the last weeks is almost all `RayTracing/`. Read `RayTracing/CLAUDE.md`, then `RayTracing/docs/state.md`
-(a short milestone page). `docs/plan.md` and `docs/recon.md` are over a thousand lines each: search them.
-
-- **What it does:** the path-traced mode is the default: direct light by ReSTIR DI, indirect light by a path tracer
-  with a world-space bounce cache, light from glowing props, ray-traced reflections and water, all from a scene built
-  each frame out of the game's own meshes (copied, cut and decoded from its mesh pool as it streams), denoised by DLSS
-  Ray Reconstruction (run by NPC Motion). The game's lighting takes over for any frame where our scene does not fit
-  the view.
-- **How it is judged:** offline, 36 GPU tests on RenderDoc captures of the game (Kalm by day, the market at sunset,
-  the ship's bar and deck among them), the shape held
-  against a reference path tracer of ours and the level against the game's bake (`RayTracing/docs/rr-offline.md`); in game, from logs, PresentMon and the add-on's own frame capturer.
-- **Played so far:** the user has only played on the cruise ship (Chapter 5) and said on 2026-12-13 "We're not ready
-  for launch" until other places seem right too. What looks wrong to them arrives as a ReShade screenshot (M6 / Page
-  Down) whose time is matched to the add-on's log.
-- **The last session (115, the first places past the boat):** the GPU was lost twice in three chapter loads. In
-  Chapter 12's first cutscene it was a hang in our base pass decode (a decode given sizes that were not its own cut's
-  could write up to the whole buffer for each entry); that is now guarded and counted (`79040f7`), but what hands a
-  decode stale sizes is not yet known. In Kalm's inn (Chapter 2) it was an MMU fault whose step is unknown (the crash
-  report was off then; it is on now). On a canyon river in daylight (Chapter 12), our reflections show a near-white
-  band along each cliff's foot (99 nits against the game's 20) and the open water twice the game's: reflection rays
-  there meet nothing of ours and fall back to the sky. Otherwise the canyon ran clean (no spikes, our scene fit every
-  frame, our GPU work 7.1 ms a present). Details: `RayTracing/docs/recon.md`, "Beyond the boat" (2026-12-13). The
-  evidence is in the git-ignored `captures/2026-12-13-beyond-the-boat/`: the hang's ReShade log with its crash report
-  and trail (`hang_ch12_reshade.log`), the river run's log, the labelled capture of the band (`dumps/`, three steps:
-  ours, our reflections off, the game's; `look_ours.png` / `look_game.png`), and the small scripts that drove the
-  game's menus (`menu_helpers/`).
-- **Not yet seen at all:** the Grasslands (fast travel is closed at the start of Chapter 2 and of Chapter 12, the only
-  two chapter starts tried), riding, caves and night, neon (the Gold Saucer), most cutscenes, other PCs.
-- **Open before the launch, as the docs list it:** `RayTracing/docs/state.md` "Next" (with what each item stands on),
-  the "Left" lines of its sections, and the launch brief, `RayTracing/docs/plan.md` "Stage 8 (brief, 2026-12-09)"
-  (items 3-6: other PCs, the log, what a player reads, the zip).
-- **The tests:** the full gate (36/36 under GPU-based validation) passed on the final code and is saved as the
-  baseline, so `RayTracing/tools/test_baseline.py diff` starts clean. A filtered run (`run_tests.sh --only`)
-  overwrites the full run's output, so diff before running one.
+| Where | What |
+|---|---|
+| `private/` | Claude's own notes on these mods (the sessions' trails, the publishing record, this PC's quirks) and one-off analysis scripts. `private/README.md` lists them. What matters of them is in the docs; search here when a "why" is missing |
+| `dist/launch-0.3.0/`, `dist/nexus/` | drafts for the launch: the README pages, Nexus's page, cards |
+| `captures/guided-rt/` | 186 GB: the saved frames that the 63 replays read. Keep it |
+| `captures/compare/` | films of five scenes in every mode for the launch's videos, and the timed runs |
+| `captures/2026-12-13-*`, `captures/*.rdc` | evidence of older findings, named in the docs |
+| `build/test_saves/` | saves of places for `tools/game.py` and `tools/drive.py`: Kalm's start, its inn, the mine of Chapter 3, the ship's hall, the Chapter 12 flight and river, a cleared game for Chapter Selection. Never delete `build/` whole |
+| `..\README.md` | every project's installs and how to undo them |
+| `..\..\Backups\FF7Rebirth\` | every build and INI a session replaced, listed in `install-log.txt` |
+| `..\..\Tools\` | RenderDoc 1.47, PresentMon, Ghidra, a Python with numpy, scipy, OpenCV and Pillow (`Python\analysis`) |
+| `%USERPROFILE%\.codex\AGENTS.md` | the user's preferences for every project. Codex loads it; another agent should read it |
 
 ## This PC
 
-- RTX 5070 Ti (16 GB), a 4K 240 Hz HDR OLED, DLSS frame generation on (about 130 shown frames a second on the ship).
-  When the monitor is off, PresentMon and screen grabs record nothing.
-- **Installed 2026-12-16** in `End\Binaries\Win64` after a clean reinstall. ReShade 6.8.0 loads Combined
-  from `3d10e48` with all five fixes and the game's lighting. Keep `Load=0` in `[FF7RebirthRayTracing]`
-  and `RayReconstruction=0` in `[NpcMotion]`. The separate texture pack, RenoDX and SCSKiller remain absent.
-  Use `tools/game.py start --plain` for this profile. It waits for ReShade's device line and leaves the fixes loaded.
-- **Undo copies** of everything changed outside the repo live in `..\..\Backups\<Game>\<date>-before-<change>\`;
-  `..\README.md` (the Projects folder's) lists every project's installs and how to undo each.
-- **Saves:** the game's save folder is under `Documents\My Games\FINAL FANTASY VII REBIRTH\Steam\<SteamID>\` (OneDrive
-  syncs Documents). All installed saves belong to the player, including slot 27 (Chapter 5, checked
-  2026-12-23). Preserve it. The cleared save for Chapter Selection is now a temporary fixture,
-  `build/test_saves/cleared_ship.sav`, from the private backup of Nexus 314. Stage it in a free slot
-  via `tools/game.py`, as with `kalm_ch2_start`, `ch12_bronco_start` and `ch12_bronco_river`.
-- **Shared tools** live in `..\..\Tools\` (RenderDoc 1.47, PresentMon, Ghidra, a Python with numpy, scipy, OpenCV and
-  Pillow at `..\..\Tools\Python\analysis`). ffmpeg is winget's `Gyan.FFmpeg.Essentials` (under
-  `%LOCALAPPDATA%\Microsoft\WinGet\Packages`, not on the PATH of older shells).
-- **Seeing the HDR screen:** the desktop is HDR at 150% scaling (a screenshot from a process that is not DPI-aware
-  comes out smaller than 3840x2160). ffmpeg's `ddagrab` with `output_fmt=10bit` gives the SDR picture, clipped at 80
-  nits; `16bit` gives scRGB floats (1.0 = 80 nits), which ffmpeg's converters clamp to 0..1, so write `-f rawvideo`
-  `rgbaf16le` and map it in numpy (as `tools/noise_session.py` and `tools/orbit_session.py` do). Raw frames run near
-  1 GB/s even cropped to 1080p at 60 fps: record short bursts, and check frames against their time stamps.
-- **Machine traps:** Windows Update's restarts while signed in are off by policy since 2026-12-12 (undo in
-  `..\..\Backups\Windows\2026-12-12-before-no-auto-restart`); if a night run dies, the System log's event 1074 says
-  what restarted the PC. An admin prompt raised while the game is in front never reaches the user: raise it with no
-  game running. RenderDoc's viewer leaves `adb.exe` running, which locks the RenderDoc folder until
-  `adb.exe kill-server`. Move folders with an atomic rename (`[IO.Directory]::Move`); PowerShell's `Move-Item` can
-  leave a folder split in two when it fails.
+- RTX 5070 Ti (16 GB), a 4K 240 Hz HDR OLED, Windows HDR on. With the monitor off, PresentMon and screen grabs record
+  nothing.
+- **In the game's folder** (`End\Binaries\Win64`): ReShade 6.9.1 with full add-on support, the dedicated RenoDX HDR add-on
+  (game and UI white 203 nits, peak 1000, film grain off) and `FF7RebirthMods.addon64` with the user's own INI (shadows and
+  AO, AO radius 150, limit 237). RR runs on NVIDIA's 310.9.16, put in place of the game's 310.3 in `StreamlineSubset`.
+  SCSKiller, Shader Injector and the texture pack are not installed.
+- **Saves:** under `Documents\My Games\FINAL FANTASY VII REBIRTH\Steam\<SteamID>\` (OneDrive syncs Documents). All
+  installed saves are the player's, slot 27 (Chapter 5) too. A test save goes in and out through `tools/game.py`.
+- **Seeing the HDR screen:** the desktop runs at 150% scaling (a screenshot from a process that is not DPI-aware comes out
+  smaller than 3840x2160). ffmpeg's `ddagrab` with `output_fmt=10bit` gives the SDR picture, clipped at 80 nits; `16bit`
+  gives scRGB floats (1.0 = 80 nits), which ffmpeg's converters clamp to 0..1, so write `-f rawvideo` `rgbaf16le` and map
+  it in numpy (as `tools/noise_session.py` does). Raw frames run near 1 GB/s even cropped to 1080p at 60 fps: record short
+  bursts and check frames against their time stamps.
+- **Machine traps:** Windows Update's restarts while signed in are off by policy since 2026-12-12; if a night run dies, the
+  System log's event 1074 says what restarted the PC. An admin prompt raised while the game is in front never reaches the
+  user. RenderDoc's viewer leaves `adb.exe` running, which locks its folder until `adb.exe kill-server`. Move folders with
+  an atomic rename (`[IO.Directory]::Move`). Each source file is wholly LF or wholly CRLF: keep what it has (Git Bash's
+  `sed` turns CRLF into LF).
 
-## How sessions with the game run
+## Sessions with the game, in short
 
-The root `CLAUDE.md` holds the rules; `tools/README.md` indexes the tools. In short:
+The root `CLAUDE.md` holds the rules; `tools/README.md` lists the tools.
 
-- `tools/game.py start [--save FILE] [--title]` launches through Steam and waits for the world; `close` closes only
-  the game it started and puts every save file back as it was (`close --put-back` when that game crashed). Leave alone
-  a game the user launched to play. Install with `tools/install.ps1 [-Build] -Tag <label>` (it refuses while the game
-  runs, backs up the add-on, keeps the ini).
-- The game takes input only while it is in front, from system input (`tools/perf_session.py`'s `tap`). Bring it
-  forward once and never fight the user for the front. Claude never sent Esc, because Claude's own desktop app treats
-  any system-wide Esc as its Stop button; `perf_session.py` refuses Esc while that app shows a window.
-- Measuring and seeing: `tools/route_session.py` (scripted run-around with PresentMon and the add-on's log), the
-  add-on's own frame capturer (`RayTracing/tools/capture_run.py`, step toggles such as `enabled=0` for the game's
-  lighting or `reflections=0`; it needs `DumpFolder` set in the installed ini, `tools/installed_ini.py`), and films
-  (`route_session.py --film`, `RayTracing/tools/film.py`). One-frame ffmpeg `ddagrab` grabs of the screen work.
-- Offline GPU tests (`RayTracing/tools/run_tests.sh`, `--gbv` for the full gate) need the game closed and run one at a
-  time. New captures: `tools/launch_rdc.ps1`, `tools/rdc_trigger.py`, the extractors in `RayTracing/tools/rdc/`; the
-  recipe of an existing scene is in `RayTracing/tools/archive/dump_f9367.sh`.
-- Papercuts still open are in `docs/harness-issues.md` (the closed ones in `docs/archive/`).
+- `tools/game.py start [--save FILE] [--title]` launches through Steam and waits for the world; `close` closes only the game
+  it started and puts every save back (`close --put-back` after a crash). Leave alone a game the user launched to play.
+- `tools/drive.py` loads a save, walks and films by a list of steps; `tools/chapter_tour.py` films a chapter's opening in
+  each mode; `tools/cut_film.py` films the shots of Chapter 12's cabin; `tools/compare_film.py` films or times one mode;
+  `tools/time_arms.sh` and `tools/rest_times.sh` time a list of them. In the game `tab` opens the map.
+- The game takes input only while it is in front, from system input. Bring it forward once and never fight the user for the
+  front. `tools/perf_session.py` refuses Esc while Claude's desktop app shows a window (it takes any Esc as its Stop).
+- Offline GPU tests (`bash RayTracing/tools/run_tests.sh --gbv`, about 3.5 minutes) and the replays
+  (`RayTracing/tools/rdc/replay_capture_set.py`, about 30) need the game closed and run one at a time. Never edit a shell
+  script while it runs.
+- Pushing `main` builds and tests every package and uploads none. Only a version tag publishes.
+- The PC's plain `python` has no numpy. The session tools and the replays switch to the shared one by themselves
+  (`tools/shared_python.py`); run the other analysis scripts with `..\..\Tools\Python\analysis\Scripts\python.exe`.
+- Papercuts are in `docs/harness-issues.md` (closed ones in `docs/archive/`).
 
 ## How the user likes to work
 
-The user's every-project preferences are in their private `%USERPROFILE%\.codex\AGENTS.md` on this PC (Codex loads
-it; another agent should read it first). The ones this project leans on most: judge in game yourself, from recordings
-and logs, never by asking the user to compare; lighting shape against the path-traced reference, its level from the
-game's bake; describe what is seen by brightness, contrast, shape or pattern, never by colour; check `docs/keys.md`
-before binding a key. Pre-approved here: pushing commits to this repository; installing new ray tracing (and NPC
-Motion) test builds, with the game closed, a backup and a row in `..\README.md`; downloading and installing tools the
-work needs. Each time the user's OK: anything public (Nexus, GitHub releases), and any other change to how the game
-looks or plays.
+- **Judge it yourself**, from recordings, captures and logs. Don't end a report by asking the user to play, look or
+  compare. Shape is judged against the path-traced reference, the level against the game's own light; the traced light
+  leads and is pulled a little toward the game's art (2026-12-24).
+- **Describe what is seen** by brightness, contrast, shape or pattern, never by colour. Check `docs/keys.md` before binding
+  a key.
+- **Report in the chat, in plain words:** what changed, what was not checked, one recommendation. No summary pages.
+- **Fix the cause, before the launch:** "let's make this mod excellent before launch. Do the real fix" (2026-12-10).
+- **Allowed without asking:** pushing commits here; installing test builds with `tools/install.ps1` (game closed; it backs
+  up) and a line in `..\README.md`; starting and closing the game for tests when the user is not playing; tools the work
+  needs. **Asked for each time:** anything public (GitHub releases, Nexus, posts), and any other change to how the user's
+  game looks or plays.

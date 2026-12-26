@@ -1,0 +1,851 @@
+diff --git a/RayTracing/docs/plan.md b/RayTracing/docs/plan.md
+index c20a8e1..3881b3b 100644
+--- a/RayTracing/docs/plan.md
++++ b/RayTracing/docs/plan.md
+@@ -2093,6 +2093,79 @@ diffuse x the AO x the multi-bounce factor, and the reflections (baked cubemaps)
+   unbiased?), the near field and the AO (the lamps' light in a map of its own, the composite's AO taken back off it
+   and a near-field term?); measured first on an interior, The Hold's capture, where lamps light most of what a probe
+   sees.
++- *Lamps build 2 (brief, 2026-11-22): the noise.* Build 1's lamp light drifts 2.9% at night because a probe's 64 rays,
++  spread evenly over its sphere, rarely meet the small bright surfaces round a lamp (1% of them carry 91% of the
++  light). Design: besides its 64 even rays, a probe sends `lamp_rays` (16 by default, the same for every probe of a
++  frame) toward the lamps: each picks a lamp with a probability set by its brightness over the square of its distance
++  from the probe (at least its hot radius, a third of its radius within 0.5-3 m), then a direction uniform in the cone
++  from the probe round the sphere of that hot radius (the whole sphere when the probe is inside it). Every ray's
++  radiance then counts by its weight, the even rays' density over the mixture's (1 outside every cone): each
++  irradiance texel is the weighted cosine mean, sum(w cos L) / sum(w cos), still the light's mean whatever the cones
++  (no bias, only less noise where the cones hold the bright surfaces). The distance maps keep the even rays alone. A
++  probe whose lamps all give nothing sends its lamp rays evenly too (weight 1). With no lamps the old code runs as it
++  was (lamp_rays 0).
++  Checks, set before any data (Kalm with its 7 lamps; the probes test's lamp checks):
++  1. No lamps: every probes test picture bit-identical to build 1's (so build 6's).
++  2. The drift at night (the lamps alone, the add-on's schedule, build 6's measure): at most 0.48% at the median of
++     the lamp-lit pixels, the day's bound (build 1: 2.9%).
++  3. No bias: at night, the probes' own light converged with the lamp rays against without them (each with 256 rays
++     and hysteresis 0.995, so their own noise is small): the lamp-lit tiles' ratio within 2% at the median, 5% at the
++     10th and 90th percentiles.
++  4. The light against the reference, reported (build 1's check 2, which this build does not address: expected as
++     build 1's). The turn, reported against its A/A as in build 1.
++  5. The cost by day with the 7 lamps: the probes' passes at most 0.15 ms more than with none.
++  6. GPU-based validation clean; every other test prints what it printed.
++  Built 2026-11-22 in two passes, neither kept (the infrastructure is: `RayInfo` u9, a direction and a weight a ray,
++  the blend's weighted mean, `probes::Settings::lamp_rays`, `probes_test --lamp-rays`, `--lamps-one-bounce`):
++  - Cones round each lamp's hot sphere: no bias PASSED (+0.0003 at the median, -0.023 and +0.018 at the 10th and
++    90th); the drift FAILED, 2.43% at the median (build 1: 2.9%); the cost FAILED, +0.215 ms. The light against the
++    reference a little nearer (own -5.5% at the median, composite -18.4%, the darkest tenth 0.769x).
++  - Angles from each lamp's direction uniform in their logarithm (a lamp's surroundings send a probe about as much
++    light from each doubling of the distance from it): no bias PASSED; the drift 2.66%; the cost +0.24 ms. With 32
++    rays 2.32%. With one bounce (the probes' own light left out at their hits) the drift is no lower (3.09% without
++    aimed rays, 2.85% with): the noise is in the first bounce, not the probes' feedback.
++  - Why (the brightest 1% of an update's even rays, followed to their hits): they end 3.5-7.6 m from the lamp that
++    lights them most (4.8 m at the median), 9-130 degrees from the probe's direction to that lamp (47 at the median);
++    70% of their light is one lamp's, the spot by the camera (8.7 million, a 60-degree cone, radius 10 m), whose lit
++    footprint, a few metres off, fills about 2% of a probe's sphere: one even ray in 64 finds it. Aiming at a lamp's
++    position misses a spot's footprint, wherever its beam lands.
++- *Lamps build 3 (brief, 2026-11-22): path guiding in the probes.* Each probe learns where its light comes from and
++  sends part of its rays there, whatever lights it: a lamp's footprint, a window seen from inside (the bar's slow waves,
++  session 41: few of its rays found the windows), later the glowing panels. Design: a guiding map a probe, 64 bins of
++  equal solid angle (8 bands of equal height in z, 8 sectors in azimuth: Lambert's equal-area cylinder, so a direction
++  uniform within a bin is uniform in solid angle), each the running mean of the luminance its rays brought (the blend:
++  the bin's rays' weighted mean this update, blended with the old by 0.9; a bin no ray met keeps its value). Besides its
++  64 even rays, a probe sends `guided_rays` (16) by the map: a bin by its share of the map's sum (each bin at least a
++  tenth of the mean, so every direction keeps a chance), a direction uniform in it. Every ray's weight is the even
++  rays' density over the mixture's, so each irradiance texel stays the light's mean. A probe's map starts uniform
++  (fresh probes: every guided ray even). With lamps or without: by day too, where the windows of an interior are what a
++  probe's few rays miss. Lamps build 2's aiming at lamps goes.
++  Checks, set before any data:
++  1. Guided rays 0: every probes test picture bit-identical to build 1's (build 6's).
++  2. By day, every check of the probes test as it stands (the light against the reference, steady, settling,
++     scrolling, the still state, the drift), the drift (build 6's measure) and the darkest tenth's drift no higher than
++     build 6's (0.41% and 0.59%).
++  3. At night with Kalm's lamps: the drift at most 0.48% at the median (lamps build 2's check 2).
++  4. No bias, at night and by day: converged with 256 rays and hysteresis 0.995, guided against not: the tiles' ratio
++     within 2% at the median, 5% at the 10th and 90th percentiles.
++  5. The cost by day: the probes' passes at most 0.20 ms more than build 6's (Kalm's, on the add-on's schedule).
++  6. GPU-based validation clean; every other test prints what it printed.
++  Built 2026-11-22 (the maps beside the rays' directions and weights in one buffer: the probes' root signature holds 63
++  of its 64 words), against the checks:
++  1. Not run (the build went no further).
++  2. By day, FAILED: the drift 0.43% at the median (build 6 0.41%) and 0.68% in the darkest tenth's tiles (build 6
++     0.59%): worse where it was to help; the light as the composite shows it as build 6's (-22.5%, -5.6%, +6.5%, the
++     darkest tenth 1.031x), steady 0.11% RMS, scrolling 1.2% a frame at the 99th percentile (build 6 1.8%).
++  3. At night, FAILED: the drift 2.18% at the median (none 2.9%; build 2's cones 2.43%).
++  4. No bias, PASSED: at night -0.18% at the median (-1.7%, +1.2% at the 10th and 90th), by day -0.19% (-0.6%, +0.1%).
++  5. The cost, FAILED: +0.34 ms (the rays 0.58 ms against 0.49, the blend 0.50 against 0.21: the maps' learning).
++  So neither aiming at the lamps nor guiding by what the probes learnt brings the lamps' light near the bound: a small
++  bright region seen through a few dozen rays an update stays noisy however they are spent, and the learnt maps' own
++  noise costs the day what they give the night. Builds 2 and 3 are kept on the branch `experiment/lamps-guiding`
++  (pushed); main keeps lamps build 1 (the lamps logged, off). What next for the lamps' light waits for session 42: how
++  much drift the eye takes (build 6's 0.41%, the bar) sets what the lamps need. Ideas not yet tried: the lamps' light in
++  maps of its own with a far longer hysteresis (lamps mostly stand still) and a blur across neighbouring probes; a
++  per-pixel term for the near field.
+ - Checks: offline on Kalm, ours against a path-traced reference of the same scene (many bounces, 1,024 rays a pixel),
+   converged mean and 99th percentile as the AO's; no light through walls (pixels in a closed room lit only through its
+   openings); the cache's flicker over frames with a still camera. In game: the user's eye by a key, the flicker A/B,
+diff --git a/RayTracing/src/addon.cpp b/RayTracing/src/addon.cpp
+index d66f0cc..612d835 100644
+--- a/RayTracing/src/addon.cpp
++++ b/RayTracing/src/addon.cpp
+@@ -646,7 +646,7 @@ void OnPresent(command_queue*, swapchain*, const rect*, const rect*, uint32_t, c
+     }
+     {
+       // Stage 5's lamps: the window's most drawn and kept, the drops, the draws and reads.
+-      static uint64_t last_draws = 0, last_failed = 0;
++      static uint64_t last_lamp_draws = 0, last_failed = 0;
+       LampWindow w;
+       size_t logged = 0;
+       {
+@@ -656,19 +656,19 @@ void OnPresent(command_queue*, swapchain*, const rect*, const rect*, uint32_t, c
+         logged = g_lamps_logged.size();
+       }
+       const uint64_t draws = g_lamp_draws.load(), failed = g_lamp_reads_failed.load();
+-      if (draws != last_draws || w.updates != 0) {
++      if (draws != last_lamp_draws || w.updates != 0) {
+         snprintf(line, sizeof(line),
+                  "Lamps (%s): local light draws %llu (uniforms not read %llu), at %u SampleGIs at most %u drawn and "
+                  "%u kept; dropped in view %u, beyond the reach %u, after 30 s %u, past the most %u; no frustum %u; "
+                  "%zu lamps seen. Pipelines: local lights %u, their layouts not understood %u.",
+                  g_probes_lamps ? "at the probes' hits" : "logged only",
+-                 static_cast<unsigned long long>(draws - last_draws),
++                 static_cast<unsigned long long>(draws - last_lamp_draws),
+                  static_cast<unsigned long long>(failed - last_failed), w.updates, w.most_drawn, w.most_kept,
+                  w.dropped_in_view, w.dropped_far, w.dropped_old, w.over, w.no_frustum, logged,
+                  g_known_local_lights.load(), g_local_light_layouts_unknown.load());
+         Log(reshade::log::level::info, line);
+       }
+-      last_draws = draws;
++      last_lamp_draws = draws;
+       last_failed = failed;
+     }
+     for (const std::string& report : g_manager.Report()) Log(reshade::log::level::info, report);
+diff --git a/RayTracing/src/probes.cpp b/RayTracing/src/probes.cpp
+index 3c19dfb..0bfe22f 100644
+--- a/RayTracing/src/probes.cpp
++++ b/RayTracing/src/probes.cpp
+@@ -33,8 +33,12 @@ struct ProbeConstants {
+   float normal_lift, view_lift;
+   uint32_t lamp_count;  // lamps.hlsli's: the lamps at kLamps
+   float padding3;
++  uint32_t guided_rays;  // a probe's rays by its guiding map (lamps build 3; 0: none)
++  uint32_t guide_seed;   // the update's, for the guided rays
++  uint32_t guide_base;   // bytes: the guiding maps in the rays' directions and weights
++  float padding4;
+ };
+-static_assert(sizeof(ProbeConstants) == 240, "probes.hlsl's ProbeConstants");
++static_assert(sizeof(ProbeConstants) == 256, "probes.hlsl's ProbeConstants");
+ constexpr uint32_t kOneBounce = 1, kAllProbes = 2, kShowBehind = 4, kShowOff = 8;  // probes.hlsl's probe_flags
+ constexpr uint32_t kConstantSlots = 256;  // a ring of 256-byte slots, mapped for good (frames in flight use a few)
+ 
+@@ -42,7 +46,7 @@ constexpr uint32_t kConstantSlots = 256;  // a ring of 256-byte slots, mapped fo
+ enum Param : UINT {
+   kDepth = 0, kGBufferA, kGBufferB, kB, kTlas, kRecords, kUvSoup, kMasks, kAlbedoRecords, kAlbedoTiles,
+   kSectionAlbedo, kSoup, kSkyLevel, kView, kConstants, kOut, kRays, kIrradiance, kDistance, kState, kProbeConstants,
+-  kFit, kLamps,
++  kFit, kLamps, kRayInfo,
+ };
+ 
+ ID3D12RootSignature* g_root = nullptr;
+@@ -51,6 +55,11 @@ ID3D12PipelineState* g_blend = nullptr;
+ ID3D12PipelineState* g_sample = nullptr;
+ ID3D12PipelineState* g_sample_accumulate = nullptr;
+ ID3D12Resource* g_rays = nullptr;
++// The turned and guided rays' directions and weights (with guided rays), then from g_guide_base every probe's guiding
++// map (probes.hlsl, kGuideBytes a probe).
++ID3D12Resource* g_ray_info = nullptr;
++uint64_t g_guide_base = 0;
++constexpr uint64_t kGuideBytes = 384;
+ ID3D12Resource* g_irradiance = nullptr;
+ ID3D12Resource* g_distance = nullptr;
+ ID3D12Resource* g_state = nullptr;
+@@ -119,6 +128,7 @@ void Bind(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, D3D12_GPU_
+   // The lamps (only Trace reads them, lamp_count of them): a valid view even with none.
+   const D3D12_GPU_VIRTUAL_ADDRESS lamps = g_lamps_last != 0 ? g_lamps_last : g_irradiance->GetGPUVirtualAddress();
+   list->SetComputeRootShaderResourceView(kLamps, lamps);
++  list->SetComputeRootUnorderedAccessView(kRayInfo, g_ray_info->GetGPUVirtualAddress());
+ }
+ 
+ }  // namespace
+@@ -141,6 +151,7 @@ bool Initialize(ID3D12Device* device, uint32_t max_updated, uint32_t max_rays, s
+   params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 2));
+   params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 8));  // the scene's fit (scene_fit.hpp)
+   params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 12));  // the lamps (lamps.hlsli)
++  params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 9));   // the rays' directions and weights, maps
+   g_root = compute::MakeRootSignature(device, params, "the probes'", error);
+   if (g_root == nullptr) return false;
+   g_trace = compute::MakePipeline(device, g_root, kProbeTrace, sizeof(kProbeTrace), "the probes' rays", error);
+@@ -156,8 +167,11 @@ bool Initialize(ID3D12Device* device, uint32_t max_updated, uint32_t max_rays, s
+   g_max_rays = std::min(max_rays, kMaxRays);
+   const D3D12_RESOURCE_FLAGS uav = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+   g_rays = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT,
+-                               uint64_t{max_updated} * (g_max_rays + kFixedRays) * kRayBytes, uav,
++                               uint64_t{max_updated} * (g_max_rays + kMaxGuidedRays + kFixedRays) * kRayBytes, uav,
+                                D3D12_RESOURCE_STATE_COMMON);
++  g_guide_base = uint64_t{max_updated} * (g_max_rays + kMaxGuidedRays) * 16;
++  g_ray_info = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, g_guide_base + uint64_t{kProbes} * kGuideBytes,
++                                   uav, D3D12_RESOURCE_STATE_COMMON);
+   g_irradiance = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{kProbes} * kIrradianceBytes, uav,
+                                      D3D12_RESOURCE_STATE_COMMON);
+   g_distance = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{kProbes} * kDistanceBytes, uav,
+@@ -170,8 +184,8 @@ bool Initialize(ID3D12Device* device, uint32_t max_updated, uint32_t max_rays, s
+                                 D3D12_RESOURCE_STATE_GENERIC_READ);
+   void* mapped = nullptr;
+   void* lamps_mapped = nullptr;
+-  if (g_rays == nullptr || g_irradiance == nullptr || g_distance == nullptr || g_state == nullptr ||
+-      g_constants == nullptr || g_lamps == nullptr || FAILED(g_constants->Map(0, nullptr, &mapped)) ||
++  if (g_rays == nullptr || g_ray_info == nullptr || g_irradiance == nullptr || g_distance == nullptr ||
++      g_state == nullptr || g_constants == nullptr || g_lamps == nullptr || FAILED(g_constants->Map(0, nullptr, &mapped)) ||
+       mapped == nullptr || FAILED(g_lamps->Map(0, nullptr, &lamps_mapped)) || lamps_mapped == nullptr) {
+     *error = "the probes' buffers were not made";
+     return false;
+@@ -184,6 +198,7 @@ bool Initialize(ID3D12Device* device, uint32_t max_updated, uint32_t max_rays, s
+   g_lamps_last = 0;
+   g_updated_last = g_rays_last = 0;
+   g_rays->SetName(L"FF7RT probe rays");
++  g_ray_info->SetName(L"FF7RT probe ray directions and weights, guiding maps");
+   g_irradiance->SetName(L"FF7RT probe irradiance");
+   g_distance->SetName(L"FF7RT probe distance");
+   g_state->SetName(L"FF7RT probe state");
+@@ -200,13 +215,14 @@ void Shutdown() {
+   for (IUnknown* p : {static_cast<IUnknown*>(g_trace), static_cast<IUnknown*>(g_blend),
+                       static_cast<IUnknown*>(g_sample), static_cast<IUnknown*>(g_sample_accumulate),
+                       static_cast<IUnknown*>(g_root),
+-                      static_cast<IUnknown*>(g_rays), static_cast<IUnknown*>(g_irradiance),
++                      static_cast<IUnknown*>(g_rays), static_cast<IUnknown*>(g_ray_info),
++                      static_cast<IUnknown*>(g_irradiance),
+                       static_cast<IUnknown*>(g_distance), static_cast<IUnknown*>(g_state),
+                       static_cast<IUnknown*>(g_constants), static_cast<IUnknown*>(g_lamps)})
+     compute::Release(p);
+   g_trace = g_blend = g_sample = g_sample_accumulate = nullptr;
+   g_root = nullptr;
+-  g_rays = g_irradiance = g_distance = g_state = g_constants = g_lamps = nullptr;
++  g_rays = g_ray_info = g_irradiance = g_distance = g_state = g_constants = g_lamps = nullptr;
+   g_constants_last = 0;
+ }
+ 
+@@ -223,6 +239,7 @@ D3D12_GPU_VIRTUAL_ADDRESS UploadLamps(const lamps::Lamp* lamps, uint32_t count)
+ ID3D12Resource* IrradianceBuffer() { return g_irradiance; }
+ ID3D12Resource* StateBuffer() { return g_state; }
+ ID3D12Resource* RaysBuffer() { return g_rays; }
++ID3D12Resource* RayInfoBuffer() { return g_ray_info; }
+ 
+ uint32_t UpdatedCount(const Settings& settings) {
+   uint32_t n = 0;
+@@ -237,12 +254,12 @@ void Place(const float camera[3], int origins[kCascades][3]) {
+ }
+ 
+ void RecordBegin(ID3D12GraphicsCommandList* list) {
+-  for (ID3D12Resource* r : {g_rays, g_irradiance, g_distance, g_state})
++  for (ID3D12Resource* r : {g_rays, g_ray_info, g_irradiance, g_distance, g_state})
+     compute::Transition(list, r, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+ }
+ 
+ void RecordEnd(ID3D12GraphicsCommandList* list) {
+-  for (ID3D12Resource* r : {g_rays, g_irradiance, g_distance, g_state})
++  for (ID3D12Resource* r : {g_rays, g_ray_info, g_irradiance, g_distance, g_state})
+     compute::Transition(list, r, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+ }
+ 
+@@ -276,6 +293,9 @@ void RecordTrace(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, con
+   k.normal_lift = settings.normal_lift;
+   k.view_lift = settings.view_lift;
+   k.lamp_count = lamps != 0 ? std::min(lamp_count, lamps::kMaxLamps) : 0;
++  k.guided_rays = std::min(settings.guided_rays, kMaxGuidedRays);
++  k.guide_seed = Hash(frame * 0x9E3779B9u + 0x632BE5ABu);
++  k.guide_base = static_cast<uint32_t>(g_guide_base);
+   g_lamps_last = lamps;
+   const uint32_t slot = g_constants_next;
+   g_constants_next = (g_constants_next + 1) % kConstantSlots;
+@@ -286,7 +306,7 @@ void RecordTrace(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, con
+   if (k.updated == 0 || k.rays == 0) return;
+   Bind(list, in, g_constants_last, 0);
+   list->SetPipelineState(g_trace);
+-  list->Dispatch((k.rays + kFixedRays + 63) / 64, k.updated, 1);  // a row of groups a probe (probes.hlsl, Trace)
++  list->Dispatch((k.rays + k.guided_rays + kFixedRays + 63) / 64, k.updated, 1);  // a row of groups a probe (Trace)
+   compute::UavBarrier(list);
+ }
+ 
+diff --git a/RayTracing/src/probes.hlsl b/RayTracing/src/probes.hlsl
+index 1c591d8..863e848 100644
+--- a/RayTracing/src/probes.hlsl
++++ b/RayTracing/src/probes.hlsl
+@@ -5,7 +5,8 @@
+ // cell `origin`, cells `spacing` apart in world space; a probe's storage slot is its cell modulo kDims, so the lattice
+ // scrolls with the camera and only the probes scrolled in start afresh: a probe's state names the cell it holds).
+ //   Trace (PROBE_TRACE): the probes updated this frame (a cascade's probes whose index modulo its period is this frame's
+-//       phase), `rays` rays each (a spherical Fibonacci set turned by the frame's rotation), into the environment alone
++//       phase), `rays` rays each (a spherical Fibonacci set turned by the frame's rotation; guided_rays more by its
++//       guiding map, where its light came from, each ray weighted for the blend: lamps build 3), into the environment alone
+ //       (kStatic: what moves would make probes flicker). At a front face: its albedo x (the sun through a shadow ray +
+ //       the game's lamps, each through one (lamps.hlsli) + the probes' own irradiance there: every bounce, over
+ //       updates) / pi; at an opaque back face its distance alone,
+@@ -67,6 +68,10 @@ RWByteAddressBuffer Irradiance : register(u5);  // a probe's 8 x 8 texels, half4
+ RWByteAddressBuffer Distance : register(u6);    // a probe's 16 x 16 texels, half2 each (in spacings)
+ RWByteAddressBuffer State : register(u7);       // a probe's ProbeState, 32 bytes
+ RWByteAddressBuffer Fit : register(u8);         // scene_fit.hlsl's verdict: word 0, 0 when our scene fits the view
++// With guided rays (lamps build 3): per updated probe, its turned and guided rays' direction and weight (float4), its
++// stride rays + guided_rays; then, from guide_base, every probe's guiding map (GuideBin; one buffer: the probes' root
++// signature holds 63 of its 64 words).
++RWByteAddressBuffer RayInfo : register(u9);
+ 
+ cbuffer View : register(b1) {
+   float4 ViewRows[FF7RT_VIEW_ROWS];  // the members in view_layout.h
+@@ -99,6 +104,10 @@ cbuffer ProbeConstants : register(b2) {
+   float view_lift;            // and toward the camera (or a ray's start)
+   uint lamp_count;            // lamps.hlsli's: the lamps in LampsIn
+   float padding3;
++  uint guided_rays;           // a probe's rays by its guiding map an update, after its turned ones (0: none)
++  uint guide_seed;            // the update's: the guided rays' random numbers
++  uint guide_base;            // bytes: the guiding maps in RayInfo
++  float padding4;
+ };
+ 
+ #include "alpha.hlsli"
+@@ -122,6 +131,7 @@ static const float kDistanceCap = 4;        // spacings: farther is all the same
+ static const float kMinFrontFace = 0.2;     // spacings: a probe nearer a surface than this moves off it
+ static const float kMaxOffset = 0.45;       // spacings: a probe's furthest move from its cell
+ static const uint kMaxRays = 256;
++static const uint kMaxGuidedRays = 32;      // probes.hpp's
+ static const uint kFixedRays = 32;          // a probe's rays that never turn, its state's (probes.hpp)
+ static const uint kRelocateUpdates = 8;     // a probe moves during its first updates in its cell, then stays put
+ static const float kMaxIrradiance = 60000;  // nits: the maps' half floats end at 65,504 (an infinity would stay)
+@@ -347,8 +357,51 @@ float3 ProbeRayDirection(uint r) {
+ // Fixed ray `f` (of kFixedRays): a set that never turns, the state's.
+ float3 FixedRayDirection(uint f) { return SphericalFibonacci(f, kFixedRays); }
+ 
+-// A probe's rays in Rays: its turned rays, then its fixed ones.
+-uint RayStride() { return rays + kFixedRays; }
++// A probe's rays in Rays: its turned rays, those by its guiding map, then its fixed ones.
++uint RayStride() { return rays + guided_rays + kFixedRays; }
++
++// Lamps build 3 (docs/plan.md, "Lamps build 3"): path guiding. A probe's few even rays rarely meet a small bright
++// region (a lamp's lit footprint: build 2 found 1% of them carrying 91% of the light; a window seen from inside), so each
++// probe keeps a guiding map, 64 bins of equal solid angle (Lambert's cylinder: 8 bands of equal height in z, 8 sectors
++// in azimuth), the running mean of the luminance its rays brought from each, and sends guided_rays more by it: a bin by
++// its share (each at least a tenth of the mean: every direction keeps a chance), a direction uniform in it. Every ray
++// then counts by its weight, the turned rays' density over the mixture's, so each texel stays the light's mean. Guide:
++// a probe's 64 learnt luminances (halves, 128 bytes), then the 64 bins' probabilities (floats, 256 bytes).
++static const uint kGuideBins = 64, kGuideBytes = 384, kGuideProbabilities = 128;
++
++uint GuideBin(float3 d) {
++  const uint band = min(uint((d.z + 1) * 4), 7u);
++  const uint sector = min(uint((atan2(d.y, d.x) + 3.14159265) * (8 / 6.28318531)), 7u);
++  return band * 8 + sector;
++}
++
++// The weight of a ray in direction d of probe p (even: its map is another cell's, or none yet: every bin alike).
++float GuideWeight(uint p, float3 d, bool even) {
++  const float share = even ? 1.0 / kGuideBins
++                              : asfloat(RayInfo.Load(guide_base + p * kGuideBytes + kGuideProbabilities + GuideBin(d) * 4));
++  return rays / (rays + guided_rays * kGuideBins * share);
++}
++
++// A guided ray's direction: a bin by u0 over the probabilities (even: every bin alike), a direction uniform in it by
++// u1 and u2.
++float3 GuidedDirection(uint p, bool even, float u0, float u1, float u2) {
++  uint bin = even ? min(uint(u0 * kGuideBins), kGuideBins - 1) : kGuideBins - 1;
++  if (!even) {
++    float sum = 0;
++    for (uint b = 0; b < kGuideBins; b += 4) {
++      const float4 q = asfloat(RayInfo.Load4(guide_base + p * kGuideBytes + kGuideProbabilities + b * 4));
++      if (u0 < sum + q.x) { bin = b; break; }
++      if (u0 < sum + q.x + q.y) { bin = b + 1; break; }
++      if (u0 < sum + q.x + q.y + q.z) { bin = b + 2; break; }
++      if (u0 < sum + q.x + q.y + q.z + q.w) { bin = b + 3; break; }
++      sum += q.x + q.y + q.z + q.w;
++    }
++  }
++  const float z = -1 + (float(bin / 8) + u1) * 0.25;
++  const float phi = -3.14159265 + (float(bin % 8) + u2) * (6.28318531 / 8);
++  const float s = sqrt(saturate(1 - z * z));
++  return float3(cos(phi) * s, sin(phi) * s, z);
++}
+ 
+ // Whether the probes work this frame (the same for every thread): our scene fits the view (scene_fit.hlsl; session
+ // 38's pause menu: our scene, the ship, stood in front of the menu's stage), and the sky has had its first update (until
+@@ -373,12 +426,12 @@ void UpdatedProbe(uint k, out uint ci, out uint p, out int3 cell) {
+ #if PROBE_TRACE
+ 
+ // A row of thread groups an updated probe (k), its rays along the row (a dispatch's groups are at most 65,535 each way:
+-// every probe in a frame, the tests' convergence, would be 98,304 groups in one row): its turned rays, then its fixed
+-// ones (their signed distance alone).
++// every probe in a frame, the tests' convergence, would be 98,304 groups in one row): its turned rays, those aimed at
++// the lamps, then its fixed ones (their signed distance alone).
+ [numthreads(64, 1, 1)] void Trace(uint3 id : SV_DispatchThreadID) {
+   const uint k = id.y, r = id.x;
+   if (k >= updated || r >= RayStride() || !ProbesWork()) return;
+-  const bool fixed = r >= rays;
++  const bool fixed = r >= rays + guided_rays, guided = r >= rays && !fixed;
+   uint ci, p;
+   int3 cell;
+   UpdatedProbe(k, ci, p, cell);
+@@ -388,7 +441,18 @@ void UpdatedProbe(uint k, out uint ci, out uint p, out int3 cell) {
+   const float3 pre = ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;  // translated world = world + this
+   RayDesc ray;
+   ray.Origin = float3(cell) * c.spacing + (fresh ? 0 : s.offset) + pre;
+-  ray.Direction = fixed ? FixedRayDirection(r - rays) : ProbeRayDirection(r);
++  ray.Direction = fixed ? FixedRayDirection(r - rays - guided_rays) : ProbeRayDirection(r);
++  if (guided_rays != 0 && !fixed) {
++    // The guided rays' directions by the probe's map (a fresh probe's are even: its map is another cell's), and every
++    // turned and guided ray's weight, for the blend.
++    if (guided) {
++      const uint h0 = Hash(guide_seed ^ Hash(p * 0x9E3779B9u ^ Hash(r * 0x85EBCA6Bu)));
++      const uint h1 = Hash(h0 ^ 0x68E31DA4u), h2 = Hash(h1 ^ 0xB5297A4Du);
++      ray.Direction = GuidedDirection(p, fresh, (h0 >> 8) * (1.0 / 16777216.0), (h1 >> 8) * (1.0 / 16777216.0),
++                                      (h2 >> 8) * (1.0 / 16777216.0));
++    }
++    RayInfo.Store4((k * (rays + guided_rays) + r) * 16, asuint(float4(ray.Direction, GuideWeight(p, ray.Direction, fresh))));
++  }
+   ray.TMin = 0;
+   ray.TMax = probe_max_distance;
+   // The environment alone; a masked surface's hit remembered (its back is a front: two-sided foliage).
+@@ -433,8 +497,10 @@ void UpdatedProbe(uint k, out uint ci, out uint p, out int3 cell) {
+ 
+ #elif PROBE_BLEND
+ 
+-groupshared float4 g_rays[kMaxRays];        // the probe's turned rays: radiance, signed distance
+-groupshared float3 g_directions[kMaxRays];  // and their directions
++groupshared float4 g_rays[kMaxRays + kMaxGuidedRays];        // the probe's turned and guided rays: radiance, distance
++groupshared float3 g_directions[kMaxRays + kMaxGuidedRays];  // and their directions
++groupshared float g_weights[kMaxRays + kMaxGuidedRays];      // and their weights (with guided rays)
++groupshared float g_guide[kGuideBins];                       // its guiding map: the learnt luminances
+ groupshared float g_fixed[kFixedRays];      // its fixed rays' signed distances (the state's)
+ groupshared float3 g_irradiance[kIrradianceInside * kIrradianceInside];
+ groupshared float2 g_distance[kDistanceInside * kDistanceInside];
+@@ -477,11 +543,17 @@ uint2 BorderTexel(uint b, uint side) {
+   const Cascade c = cascades[ci];
+   const ProbeState s = LoadState(p);
+   const bool fresh = any(s.cell != cell) || (s.flags & kLit) == 0;
+-  for (uint r = flat; r < rays; r += 256) {
++  for (uint r = flat; r < rays + guided_rays; r += 256) {
+     g_rays[r] = asfloat(Rays.Load4((k * RayStride() + r) * 16));
+-    g_directions[r] = ProbeRayDirection(r);
++    if (guided_rays == 0) {
++      g_directions[r] = ProbeRayDirection(r);
++    } else {
++      const float4 info = asfloat(RayInfo.Load4((k * (rays + guided_rays) + r) * 16));
++      g_directions[r] = r < rays ? ProbeRayDirection(r) : info.xyz;
++      g_weights[r] = info.w;
++    }
+   }
+-  if (flat < kFixedRays) g_fixed[flat] = asfloat(Rays.Load((k * RayStride() + rays + flat) * 16 + 12));
++  if (flat < kFixedRays) g_fixed[flat] = asfloat(Rays.Load((k * RayStride() + rays + guided_rays + flat) * 16 + 12));
+   GroupMemoryBarrierWithGroupSync();
+   // The running mean's share, n / (n + 1) after n updates in its cell, up to the hysteresis (the first update whole):
+   // each update carries one more bounce, which the 0.97 alone took about 33 updates to let in (session 40: the light
+@@ -514,12 +586,23 @@ uint2 BorderTexel(uint b, uint side) {
+     const float3 d = TexelDirection(t, kIrradianceInside);
+     float3 sum = 0;
+     float weights = 0;
+-    for (uint r = 0; r < rays; ++r) {
+-      const float4 ray = g_rays[r];
+-      const float w = dot(d, g_directions[r]);
+-      if (ray.w < 0 || w <= 0) continue;
+-      sum += w * ray.rgb;
+-      weights += w;
++    if (guided_rays == 0) {
++      for (uint r = 0; r < rays; ++r) {
++        const float4 ray = g_rays[r];
++        const float w = dot(d, g_directions[r]);
++        if (ray.w < 0 || w <= 0) continue;
++        sum += w * ray.rgb;
++        weights += w;
++      }
++    } else {
++      // The turned and guided rays together, each by its weight (the mixture's density): the same mean, less noise.
++      for (uint r = 0; r < rays + guided_rays; ++r) {
++        const float4 ray = g_rays[r];
++        const float w = dot(d, g_directions[r]);
++        if (ray.w < 0 || w <= 0) continue;
++        sum += w * g_weights[r] * ray.rgb;
++        weights += w * g_weights[r];
++      }
+     }
+     const uint2 texel = t + 1;
+     float3 result = weights > 0 ? sum / weights : 0;
+@@ -605,6 +688,40 @@ uint2 BorderTexel(uint b, uint side) {
+     n.updates = n.updates + 1;
+     StoreState(p, n);
+   }
++  // Lamps build 3: the probe's guiding map from this update's turned and guided rays (a fresh probe's from them alone):
++  // each bin's mean luminance, blended with the old by 0.9; a bin no ray met keeps its value. Then the bins' shares, each
++  // at least a tenth of the mean.
++  if (guided_rays != 0) {
++    GroupMemoryBarrierWithGroupSync();
++    if (flat < kGuideBins) {
++      float sum = 0;
++      uint count = 0;
++      for (uint r = 0; r < rays + guided_rays; ++r) {
++        if (GuideBin(g_directions[r]) != flat) continue;
++        sum += Luminance(g_rays[r].rgb);
++        ++count;
++      }
++      const uint word = RayInfo.Load(guide_base + p * kGuideBytes + (flat / 2) * 4);
++      const float old = fresh ? 0 : f16tof32((flat & 1) != 0 ? word >> 16 : word);
++      const float now = count > 0 ? sum / count : old;
++      g_guide[flat] = fresh || count == 0 ? now : lerp(now, old, 0.9);
++    }
++    GroupMemoryBarrierWithGroupSync();
++    if (flat < kGuideBins) {
++      float mean = 0;
++      for (uint b = 0; b < kGuideBins; ++b) mean += g_guide[b];
++      const float least = 0.1 * mean / kGuideBins;
++      float total = 0;
++      for (uint b = 0; b < kGuideBins; ++b) total += max(g_guide[b], least);
++      const float share = total > 0 ? max(g_guide[flat], least) / total : 1.0 / kGuideBins;
++      RayInfo.Store(guide_base + p * kGuideBytes + kGuideProbabilities + flat * 4, asuint(share));
++    }
++    GroupMemoryBarrierWithGroupSync();
++    if (flat < kGuideBins / 2) {
++      const float a = min(g_guide[flat * 2], 60000.0), b = min(g_guide[flat * 2 + 1], 60000.0);
++      RayInfo.Store(guide_base + p * kGuideBytes + flat * 4, f32tof16(a) | (f32tof16(b) << 16));
++    }
++  }
+ }
+ 
+ #elif PROBE_SAMPLE
+diff --git a/RayTracing/src/probes.hpp b/RayTracing/src/probes.hpp
+index 9769ae6..3afba19 100644
+--- a/RayTracing/src/probes.hpp
++++ b/RayTracing/src/probes.hpp
+@@ -36,6 +36,8 @@ constexpr uint32_t kMaxRays = 256;
+ // A probe's rays that never turn, after its turned ones: its state's alone (on or off, its move), so a still scene
+ // answers it the same way every update (probes.hlsl; session 38's pulsing probe at the market).
+ constexpr uint32_t kFixedRays = 32;
++// A probe's rays by its guiding map an update, at most (lamps build 3; Settings::guided_rays).
++constexpr uint32_t kMaxGuidedRays = 32;
+ 
+ // The defaults are tests/probes_test.cpp's on Kalm (docs/plan.md, stage 5, "The probes offline"): 64 rays pass every
+ // check at 0.81 ms (128: 1.31 ms, the same light, less noise that nothing needed); the lift mostly along the normal
+@@ -43,6 +45,7 @@ constexpr uint32_t kFixedRays = 32;
+ // within 1% of the best lift's.
+ struct Settings {
+   uint32_t rays = 64;                       // a probe's rays an update (at most kMaxRays)
++  uint32_t guided_rays = 16;                // and those by its guiding map (at most kMaxGuidedRays; lamps build 3)
+   uint32_t periods[kCascades] = {4, 8, 8};  // a cascade's probe updates every period-th frame (a power of 2; 1: all)
+   float hysteresis = 0.97f;                 // a texel's share of its previous value
+   float max_distance = 100000.0f;           // cm: a probe ray's end
+@@ -98,5 +101,6 @@ D3D12_GPU_VIRTUAL_ADDRESS UploadLamps(const lamps::Lamp* lamps, uint32_t count);
+ ID3D12Resource* IrradianceBuffer();
+ ID3D12Resource* StateBuffer();
+ ID3D12Resource* RaysBuffer();
++ID3D12Resource* RayInfoBuffer();  // with guided rays: the turned and guided rays' directions and weights
+ 
+ }  // namespace ff7rt::probes
+diff --git a/RayTracing/tests/probes_test.cpp b/RayTracing/tests/probes_test.cpp
+index f13b0e8..88f207b 100644
+--- a/RayTracing/tests/probes_test.cpp
++++ b/RayTracing/tests/probes_test.cpp
+@@ -46,17 +46,25 @@
+ //   1 an environment hit and 2 a character's or prop's, blue 1 where its winding normal faces the camera); _ao.pfm
+ //   (the AO with the probes' spacing, converged, the environment alone).
+ // With --lamps <folder> (tools/rdc_lights.py's of Kalm, captures/lights_f8775: its light draws' uniforms), the lamps'
+-// checks instead of the above (docs/plan.md, stage 5, "Lamps"; the tests' scene and the AO as above):
+-//   2. the light: Kalm at night (the sun and the sky off, its 7 lamps alone), the probes converged against the
+-//      reference of every bounce with the same lamps, as the composite shows it, on the tiles the lamps light (the
+-//      reference's light at least a hundredth of its brightest tile's): within 10% at the median, 25% at the 10th and
+-//      90th percentiles, the darkest tenth at most 1.5x;
+-//   3. the turn: the game's culling simulated (a lamp drawn while its culling sphere meets the view), the camera turned
+-//      180 degrees over 30 frames and back over 30 on the add-on's schedule, the probes given the kept list
+-//      (src/lamps.hpp): their light on those tiles within 2% of before the turn at the median (reported: the same
+-//      given each frame's drawn lamps alone);
+-//   4. the cost, by day with the sun and the sky: the probes' passes on the add-on's schedule with the 7 lamps at most
+-//      0.10 ms more than with none.
++// checks instead of the above (docs/plan.md, stage 5, "Lamps" and "Lamps build 2"; the tests' scene and the AO as
++// above), Kalm at night (the sun and the sky off, its 7 lamps alone) unless said, the probes with guided_rays by their
++// guiding maps (--guided-rays <n>, 0: build 1's; lamps build 3):
++//   reported, build 1's 2.: the probes converged against the reference of every bounce with the same lamps, as the
++//      composite shows it, on the tiles the lamps light (the reference's light at least a hundredth of its brightest
++//      tile's); with the game's direct light from the lamps added (as the eye takes it); a probe update's rays;
++//   build 2's 2., the drift (build 6's measure, the add-on's schedule): at most 0.48% at the median of the lamp-lit
++//      pixels;
++//   build 3's 4., no bias, by day (the sun and the sky, no lamps) and at night: the probes' own light converged with 256
++//      rays and hysteresis 0.995, with the guided rays and without: the lit tiles' ratio within 2% at the median, 5% at
++//      the 10th and 90th percentiles;
++//   reported, build 1's 3., the turn: the game's culling simulated (a lamp drawn while its culling sphere meets the
++//      view), the camera turned 180 degrees over 30 frames and back over 30 on the add-on's schedule, the probes given
++//      the kept list (src/lamps.hpp), against the view held still over the same frames (its A/A) and against before;
++//      given each frame's drawn lamps alone;
++//   build 3's 5., the cost, by day with the sun and the sky: the probes' passes on the add-on's schedule with the guided
++//      rays at most 0.20 ms more than without (build 6's), reported with the 7 lamps too.
++// By day (without --lamps) the guided rays take part in every check above, and build 3's 2. adds the drift no higher
++// than build 6's (0.41% at the median, 0.59% in the darkest tenth's tiles).
+ //   --images: <prefix>_night_probes.pfm (the probes' light at night as the composite shows it) and
+ //   _night_reference.pfm (at every fourth pixel each way), linear, unscaled.
+ // Exit code 0 when all of it holds and the debug layer reports no errors.
+@@ -122,8 +130,13 @@ int main(int argc, char** argv) {
+   float hysteresis = ff7rt::probes::Settings{}.hysteresis;
+   std::vector<std::string> more_chains;
+   std::string lamps_dir;  // --lamps: the lamps' checks
++  uint32_t guided_rays = ff7rt::probes::Settings{}.guided_rays;
++  bool lamps_one_bounce = false;  // --lamps-one-bounce: the lamps' checks with the probes' own light left out at hits
+   for (int i = 11; i < argc; ++i) {
+     if (std::string(argv[i]) == "--lamps" && i + 1 < argc) lamps_dir = argv[++i];
++    if (std::string(argv[i]) == "--lamps-one-bounce") lamps_one_bounce = true;
++    if (std::string(argv[i]) == "--guided-rays" && i + 1 < argc)
++      guided_rays = std::min(static_cast<uint32_t>(std::atoi(argv[++i])), ff7rt::probes::kMaxGuidedRays);
+     if (std::string(argv[i]) == "--gbv") gbv = true;
+     if (std::string(argv[i]) == "--images" && i + 1 < argc) images = argv[++i];
+     if (std::string(argv[i]) == "--rays" && i + 1 < argc)
+@@ -339,6 +352,8 @@ int main(int argc, char** argv) {
+   every.view_lift = lift[1];
+   every.sample_mode = sample_mode;
+   every.hysteresis = hysteresis;
++  every.guided_rays = guided_rays;
++  if (!lamps_dir.empty() && lamps_one_bounce) every.one_bounce = true;  // a diagnosis of the lamps' drift
+   ff7rt::probes::Settings game_schedule = every;  // the add-on's
+   for (uint32_t c = 0; c < ff7rt::probes::kCascades; ++c) game_schedule.periods[c] = ff7rt::probes::Settings{}.periods[c];
+   std::printf("the probes: %u rays an update, a point lifted %.3f spacings along its normal and %.3f toward the camera; "
+@@ -921,7 +936,9 @@ int main(int argc, char** argv) {
+     // ones): how unevenly it is spread, the share of the sum the brightest 1% and 0.1% of the rays carry.
+     {
+       update(every, 1, camera);
+-      const uint32_t probes_traced = ff7rt::probes::UpdatedCount(every), stride = every.rays + ff7rt::probes::kFixedRays;
++      const uint32_t aimed_rays = every.guided_rays;
++      const uint32_t probes_traced = ff7rt::probes::UpdatedCount(every),
++                     stride = every.rays + aimed_rays + ff7rt::probes::kFixedRays;
+       const std::vector<float> r = gpu.ReadArray<float>(ff7rt::probes::RaysBuffer(), size_t{probes_traced} * stride * 4);
+       std::vector<double> lum;
+       double total = 0;
+@@ -947,6 +964,88 @@ int main(int argc, char** argv) {
+                   lum.size(), 100.0 * lit / std::max<size_t>(lum.size(), 1), total / std::max<size_t>(lum.size(), 1),
+                   lum[lum.size() / 2], lum[lum.size() * 99 / 100], lum[lum.size() * 999 / 1000], lum.back(),
+                   100 * top_share(0.01), 100 * top_share(0.001));
++      // Where the brightest 1% of the turned rays end (with guided rays on, their directions are in RayInfo): each
++      // one's hit, the lamp that lights it most there (unshadowed), the hit's distance from that lamp and the ray's
++      // angle from the probe's direction to it (lamps build 2's finding: a lamp's footprint, not its surroundings).
++      if (aimed_rays > 0) {
++        const std::vector<float> info = gpu.ReadArray<float>(ff7rt::probes::RayInfoBuffer(),
++                                                             size_t{probes_traced} * (every.rays + aimed_rays) * 4);
++        const std::vector<uint32_t> state = gpu.ReadArray<uint32_t>(ff7rt::probes::StateBuffer(),
++                                                                    ff7rt::probes::kProbes * 8);
++        const double threshold = lum[lum.size() * 99 / 100];
++        std::vector<double> hit_distance, angle, light_share;
++        std::vector<double> by_lamp(lamps.size(), 0.0);
++        size_t hot = 0;
++        double hot_light = 0;
++        for (uint32_t k = 0; k < probes_traced; ++k) {
++          const uint32_t c = k / ff7rt::probes::kProbesPerCascade;
++          int32_t cell[3];
++          float offset[3];
++          memcpy(cell, &state[size_t{k} * 8 + 4], 12);
++          memcpy(offset, &state[size_t{k} * 8], 12);
++          double origin[3];
++          for (int a = 0; a < 3; ++a) origin[a] = cell[a] * double(ff7rt::probes::kSpacing[c]) + offset[a];
++          for (uint32_t i = 0; i < every.rays; ++i) {
++            const float* v = r.data() + (size_t{k} * stride + i) * 4;
++            const double l = Luminance(v[0], v[1], v[2]);
++            if (l < threshold || !(v[3] > 0)) continue;
++            const float* d = info.data() + (size_t{k} * (every.rays + aimed_rays) + i) * 4;
++            double hit[3];
++            for (int a = 0; a < 3; ++a) hit[a] = origin[a] + d[a] * v[3];
++            size_t best = 0;
++            double best_e = -1;
++            for (size_t j = 0; j < lamps.size(); ++j) {
++              const auto& lp = lamps[j];
++              double to[3], d2 = 0;
++              for (int a = 0; a < 3; ++a) {
++                to[a] = lp.position[a] - hit[a];
++                d2 += to[a] * to[a];
++              }
++              const double x2 = d2 * lp.inv_radius * lp.inv_radius;
++              double window = std::clamp(1 - x2 * x2, 0.0, 1.0);
++              window *= window;
++              double spot = 1;
++              if (lp.spot_cos > -2) {
++                const double dd = std::sqrt(std::max(d2, 1e-6));
++                double cc = 0;
++                for (int a = 0; a < 3; ++a) cc += to[a] / dd * lp.direction[a];
++                spot = std::clamp((cc - lp.spot_cos) * lp.spot_scale, 0.0, 1.0);
++                spot *= spot;
++              }
++              const double e = Luminance(lp.color[0], lp.color[1], lp.color[2]) * window * spot / std::max(1.0, d2);
++              if (e > best_e) {
++                best_e = e;
++                best = j;
++              }
++            }
++            const auto& lp = lamps[best];
++            double to_lamp[3], dl = 0, dh = 0, cosine = 0;
++            for (int a = 0; a < 3; ++a) {
++              to_lamp[a] = lp.position[a] - origin[a];
++              dl += to_lamp[a] * to_lamp[a];
++              dh += (lp.position[a] - hit[a]) * (lp.position[a] - hit[a]);
++            }
++            dl = std::sqrt(dl);
++            dh = std::sqrt(dh);
++            for (int a = 0; a < 3; ++a) cosine += d[a] * to_lamp[a] / std::max(dl, 1e-6);
++            const double theta = std::acos(std::clamp(cosine, -1.0, 1.0));
++            ++hot;
++            hot_light += l;
++            hit_distance.push_back(dh);
++            angle.push_back(theta * 57.29578);
++            by_lamp[best] += l;
++          }
++        }
++        std::printf("  the brightest 1%% of the turned rays (%zu): their hits from the lamp that lights each most at "
++                    "the 10th, 50th, 90th percentiles %.0f %.0f %.0f cm; the ray's angle from the probe's direction to "
++                    "that lamp %.1f %.1f %.1f degrees; their light by lamp:",
++                    hot, Percentile(hit_distance, 0.1), Percentile(hit_distance, 0.5), Percentile(hit_distance, 0.9),
++                    Percentile(angle, 0.1), Percentile(angle, 0.5), Percentile(angle, 0.9));
++        for (size_t j = 0; j < lamps.size(); ++j)
++          std::printf(" %s %.1f%%", lamps[j].spot_cos > -2 ? "spot" : "point",
++                      hot_light > 0 ? 100 * by_lamp[j] / hot_light : 0);
++        std::printf("\n");
++      }
+     }
+     const std::vector<float> night = sample_light();
+     ref_lamp_address = lamp_address;
+@@ -984,9 +1083,10 @@ int main(int argc, char** argv) {
+             "the lamps' light is off the reference (10% at the median, 25% at the 10th or 90th percentile)");
+       check(dark_median <= 1.5, "the lamps' light leaks into the darkest tiles they light (more than 1.5x)");
+     };
+-    std::printf("lamps' 2. the light, Kalm at night with its lamps alone:\n");
++    std::printf("the lamps' light, Kalm at night with its lamps alone, %u guided rays a probe (build 1's 2., "
++                "reported):\n", every.guided_rays);
+     night_report("the probes' own light (reported)", night, false);
+-    night_report("as the composite shows it, the AO the probes' spacing", night_shown, true);
++    night_report("as the composite shows it, the AO the probes' spacing", night_shown, false);
+     // As the eye takes it (reported): with the game's own direct light from the lamps added to both (its radial light's
+     // diffuse, unshadowed as the game draws it: Color x window x spot x wrapped N.L / max(1, d^2) / pi at the pixel's
+     // surface, by its depth and G-buffer A's normal), ours (as the composite shows it) and the reference, per tile.
+@@ -1107,10 +1207,69 @@ int main(int argc, char** argv) {
+         if (!(mean > 0)) continue;
+         drift.push_back(std::sqrt(std::max(0.0, sum_sq[p] / kSamples - mean * mean)) / mean);
+       }
+-      std::printf("  the drift at night (reported): over 32 samples 8 frames apart, each pixel's light's std over its "
+-                  "mean on %zu lamp-lit pixels: %.4f at the median, %.4f at the 90th percentile (by day the bound is "
+-                  "0.0048)\n",
++      std::printf("lamps build 2's 2. the drift at night: over 32 samples 8 frames apart, each pixel's light's std "
++                  "over its mean on %zu lamp-lit pixels: %.4f at the median, %.4f at the 90th percentile\n",
+                   drift.size(), Percentile(drift, 0.5), Percentile(drift, 0.9));
++      check(!drift.empty() && Percentile(drift, 0.5) <= 0.0048,
++            "the lamps' light drifts at night (more than 0.48% at the median)");
++    }
++    // Build 3's 4., no bias: converged with 256 rays and hysteresis 0.995 (their own noise small), with the guided rays
++    // and without; the lit tiles' light, over the pixels the tests' scene holds; at night (the lamps' tiles), then by
++    // day (the sun and the sky, no lamps; every tile with light).
++    const auto no_bias = [&](const char* when, bool night_light) {
++      ff7rt::probes::Settings slow = every;
++      slow.rays = 256;
++      slow.hysteresis = 0.995f;
++      ff7rt::probes::Settings slow_even = slow;
++      slow_even.guided_rays = 0;
++      // By day no lamps (the probes made again, their ring with them: no address of it kept).
++      const auto lamps_or_none = [&]() {
++        if (night_light) {
++          upload(lamps);
++        } else {
++          lamp_address = 0;
++          lamp_count = 0;
++        }
++      };
++      if (!fresh_probes()) return false;
++      lamps_or_none();
++      update(slow, 256, camera);
++      const std::vector<float> aimed_light = sample_light();
++      if (!fresh_probes()) return false;
++      lamps_or_none();
++      update(slow_even, 256, camera);
++      const std::vector<float> even_light = sample_light();
++      constexpr uint32_t kTile = 64;
++      const uint32_t tiles_x = (width + kTile - 1) / kTile;
++      std::vector<double> sum_aimed(lamp_lit.size(), 0), sum_even(lamp_lit.size(), 0);
++      for (uint32_t y = 0; y < height; ++y)
++        for (uint32_t x = 0; x < width; ++x) {
++          const size_t p = size_t{y} * width + x, t = size_t{y / kTile} * tiles_x + x / kTile;
++          if (t >= lamp_lit.size() || (night_light && !lamp_lit[t]) || !fits[p] || aimed_light[p * 4 + 3] <= 0 ||
++              even_light[p * 4 + 3] <= 0)
++            continue;
++          sum_aimed[t] += Luminance(aimed_light[p * 4], aimed_light[p * 4 + 1], aimed_light[p * 4 + 2]);
++          sum_even[t] += Luminance(even_light[p * 4], even_light[p * 4 + 1], even_light[p * 4 + 2]);
++        }
++      std::vector<double> ratios;
++      for (size_t t = 0; t < lamp_lit.size(); ++t)
++        if (sum_even[t] > 0) ratios.push_back(sum_aimed[t] / sum_even[t] - 1);
++      const double p10 = Percentile(ratios, 0.1), median = Percentile(ratios, 0.5), p90 = Percentile(ratios, 0.9);
++      std::printf("lamps build 3's 4. no bias %s: converged with 256 rays and hysteresis 0.995, the light with %u "
++                  "guided rays over without them on %zu lit tiles minus 1 at the 10th, 50th, 90th percentiles %+.4f "
++                  "%+.4f %+.4f\n",
++                  when, slow.guided_rays, ratios.size(), p10, median, p90);
++      check(!ratios.empty() && std::fabs(median) <= 0.02 && std::fabs(p10) <= 0.05 && std::fabs(p90) <= 0.05,
++            "the guided rays move the converged light (2% at the median, 5% at the 10th or 90th percentile)");
++      return true;
++    };
++    if (!no_bias("at night", true)) return 2;
++    {
++      const ff7rt::gi::LightInputs night_in = in;
++      in = day;
++      const bool done = no_bias("by day", false);
++      in = night_in;
++      if (!done) return 2;
+     }
+     if (!images.empty()) {
+       std::vector<float> rgb(pixels * 3, 0.0f), reference(size_t{ref_w} * ref_h * 3, 0.0f);
+@@ -1203,7 +1362,7 @@ int main(int argc, char** argv) {
+                               drawn_change = tile_change(drawn_run.before, drawn_run.after),
+                               kept_vs_still = tile_change(still.after, kept_run.after),
+                               drawn_vs_still = tile_change(still.after, drawn_run.after);
+-    std::printf("lamps' 3. the turn (180 degrees over 30 frames and back over 30, the add-on's schedule), on %zu "
++    std::printf("the turn (build 1's 3., reported; 180 degrees over 30 frames and back over 30, the add-on's schedule), on %zu "
+                 "lamp-lit tiles, each tile's change at the median and the 90th percentile: with the kept list after "
+                 "it against before %.4f %.4f (the probes given at least %u lamps); the view held still over the same "
+                 "frames %.4f %.4f (the A/A); the turn against the still view after them %.4f %.4f; with each frame's "
+@@ -1213,8 +1372,6 @@ int main(int argc, char** argv) {
+                 Percentile(still_change, 0.5), Percentile(still_change, 0.9), Percentile(kept_vs_still, 0.5),
+                 Percentile(kept_vs_still, 0.9), Percentile(drawn_change, 0.5), Percentile(drawn_change, 0.9),
+                 Percentile(drawn_vs_still, 0.5), Percentile(drawn_vs_still, 0.9), drawn_run.fewest);
+-    check(!kept_change.empty() && Percentile(kept_change, 0.5) <= 0.02,
+-          "the probes' lamp light changes by more than 2% over the turn with the kept list");
+ 
+     // 4. The cost by day: the probes' passes on the add-on's schedule with none and with the 7 lamps.
+     in = day;
+@@ -1226,7 +1383,7 @@ int main(int argc, char** argv) {
+       ID3D12Resource* stamps = gpu.Uav(2 * 8);
+       UINT64 ticks = 1;
+       gpu.queue()->GetTimestampFrequency(&ticks);
+-      const auto timed = [&](bool with_lamps) {
++      const auto timed = [&](const ff7rt::probes::Settings& timed_schedule, bool with_lamps) {
+         if (with_lamps) {
+           upload(lamps);
+         } else {
+@@ -1239,7 +1396,7 @@ int main(int argc, char** argv) {
+             list->SetDescriptorHeaps(1, &scene.heap);
+             ff7rt::probes::RecordBegin(list);
+             list->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0);
+-            ff7rt::probes::RecordTrace(list, in, camera, frame++, game_schedule, lamp_address, lamp_count);
++            ff7rt::probes::RecordTrace(list, in, camera, frame++, timed_schedule, lamp_address, lamp_count);
+             ff7rt::probes::RecordBlend(list, in);
+             ff7rt::probes::RecordSample(list, in, out->GetGPUVirtualAddress());
+             ff7rt::compute::UavBarrier(list);
+@@ -1254,11 +1411,15 @@ int main(int argc, char** argv) {
+       };
+       if (!fresh_probes()) return 2;
+       update(game_schedule, 64, camera);
+-      const double none_ms = timed(false), lamps_ms = timed(true), none_again_ms = timed(false);
+-      std::printf("lamps' 4. the cost by day (the mean of 16 frames, the add-on's schedule): the probes' passes %.3f ms "
+-                  "with none, %.3f ms with the 7 lamps, %.3f ms with none again\n",
+-                  none_ms, lamps_ms, none_again_ms);
+-      check(lamps_ms - std::min(none_ms, none_again_ms) <= 0.10, "the lamps cost the probes more than 0.10 ms");
++      ff7rt::probes::Settings unguided = game_schedule;
++      unguided.guided_rays = 0;
++      const double none_ms = timed(unguided, false), guided_ms = timed(game_schedule, false),
++                   lamps_ms = timed(game_schedule, true), none_again_ms = timed(unguided, false);
++      std::printf("lamps build 3's 5. the cost by day (the mean of 16 frames, the add-on's schedule): the probes' "
++                  "passes %.3f ms without guided rays (build 6's), %.3f ms with %u a probe, %.3f ms with them and the 7 "
++                  "lamps, %.3f ms without again\n",
++                  none_ms, guided_ms, game_schedule.guided_rays, lamps_ms, none_again_ms);
++      check(guided_ms - std::min(none_ms, none_again_ms) <= 0.20, "the guided rays cost the probes more than 0.20 ms");
+       queries->Release();
+       stamps->Release();
+     }
+@@ -1707,6 +1868,10 @@ int main(int argc, char** argv) {
+                 Percentile(drift_dark, 0.5));
+     check(!drift.empty() && Percentile(drift, 0.5) <= 0.0048 && Percentile(drift_dark, 0.5) <= 0.008,
+           "the probes' light drifts (0.48% at the median, 0.8% in the darkest tenth's tiles)");
++    if (every.guided_rays > 0)  // lamps build 3's 2.: no higher than build 6's (0.0041 and 0.0059 as printed)
++      check(Percentile(drift, 0.5) <= 0.00415 && Percentile(drift_dark, 0.5) <= 0.00595,
++            "with guided rays the probes' light drifts more than build 6's (0.41% at the median, 0.59% in the darkest "
++            "tenth's tiles)");
+   }
+ 
+   if (!images.empty()) {

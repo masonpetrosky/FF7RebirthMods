@@ -1,16 +1,10 @@
 # One add-on for all our FINAL FANTASY VII REBIRTH rendering mods (plan, 2026-12-06)
 
-**2026-12-20 update.** Combined 0.2.0 is a private candidate on ReShade 6.9.1 (full add-on support).
-It loads all six parts. The ray-tracing component requires DLSS Ray Reconstruction and traces only
-sun shadows, shadows for lights that already cast them and ambient occlusion. The game keeps its
-other lighting and reflections. Keep `ExperimentalLighting=0`. The public 0.1.0-exp1 experiment
-and the 0.1.0 draft are separate. See [the installation guide](../Combined/INSTALL.txt)
-and [the verification notes](../RayTracing/docs/state.md).
-
-**2026-12-14 update.** Path tracing development has stopped. [Nexus 2627](https://www.nexusmods.com/finalfantasy7rebirth/mods/2627)
-hosts the unfinished combined build 0.1.0-exp1 for developer reference only. Do not recommend it for playthroughs.
-The root README credits Catalyst and links reusable components. This supersedes the launch schedule below.
-Leave the 0.1.0 GitHub draft and standalone listings as they are. See `RayTracing/docs/state.md`.
+**Now (2026-12-26):** Combined 0.3.0, all six parts with ray tracing and path tracing, is finished and private. How it
+goes public, on the user's word, is step 5 below. Until then [Nexus 2627](https://www.nexusmods.com/finalfantasy7rebirth/mods/2627)
+keeps the unfinished experiment 0.1.0-exp1 of 2026-12-14, which nobody should play with; that experiment, the 0.1.0
+GitHub draft and the standalone listings stay as they are. See [the installation guide](../Combined/INSTALL.txt) and
+[the lighting's status](../RayTracing/docs/state.md).
 
 The user, 2026-12-06: "We should probably just make all of our FF7 Rebirth mods one mod since all of it is
 interconnected." Today five ReShade add-ons share the game, and they reach into each other through exports found by
@@ -20,6 +14,7 @@ file name:
 |---|---|---|---|
 | `FF7NM_CameraCuts`, `FF7NM_InCameraCut` | NPC Motion | Ray Tracing | the game's camera cuts (the pause menu's stage out of our scene) |
 | `FF7NM_TestCut` | NPC Motion | Ray Tracing | tests: Ray Reconstruction's history started anew (the capture toggle `cut`) |
+| `FF7RT_LightingWanted` | Ray Tracing | NPC Motion | whether our lighting is on: Ray Reconstruction runs while it is |
 | `FF7RT_SpecularHitDistance` | Ray Tracing | NPC Motion | Ray Reconstruction's specular hit distance guide |
 | `FF7RT_SubsurfaceGuide` | Ray Tracing | NPC Motion | Ray Reconstruction's screen-space subsurface scattering guide (the game's skin blur) |
 | `FF7VH_ColorBeforeSoftEdges` | Vegetation and Hair Fix | NPC Motion | Ray Reconstruction's colour before transparency |
@@ -312,7 +307,25 @@ close` reports such an end as a crash on exit and keeps a dump of it. First seen
    F7, F8, Delete, Insert, Page Up, F1 and F2 work as before (End logs nothing, as with the five). The Vegetation and
    Hair Fix patched 43 character pipelines against 23 in 3c's session, other characters in view. Not run: the Kalm
    sequence (the bar has every part at work, and each part's code is 3c's but for the changes above).
-5. **Release:** one GitHub release and one new Nexus page for the combined add-on; the four released add-ons' pages
+5. **Release. Where it stands (2026-12-26):** 0.3.0 is ready and held. The user plays it first and said "I'm not
+   ready to launch yet" (2026-12-25). Their OK in principle covers two public steps, once they say go: the GitHub
+   release and the existing Nexus page 2627, "with good comparison videos/screenshots", open about what it costs,
+   and saying that it is a first release whose feedback gets worked on. Each asked for on its own: any other site
+   (YouTube), the four standalone pages, the 0.1.0 draft, posts and replies. The order on that day:
+   - Time the modes twice each on the build that ships (`../tools/time_arms.sh`) and put the figures into
+     `../Combined/docs/release-notes.md`, `../Combined/INSTALL.txt` (its second line still says private candidate),
+     the two drafts below and `../RayTracing/docs/state.md`.
+   - `git apply dist/launch-0.3.0/front-pages.patch`: the README pages as they read once it is out (git-ignored, on
+     this PC only: they tell people to download it). Nexus's page is `dist/nexus/lighting-0.3.0.bbcode`.
+   - Pictures and videos: films of five scenes in every mode are in `captures/compare`, `../tools/compare_video.py`
+     cuts them (its `video` command has not run on a whole script yet). They need no filming again (the user,
+     2026-12-25), but PT and RT there are the build before the light after a camera cut was fixed: take no shot
+     whose first second glows.
+   - The gate and the saved frames' replays (`../RayTracing/CLAUDE.md`), `../package.ps1 Combined`, the zip as a
+     player installs it (`../tools/check_combined_package.ps1`), then the tag `Combined-v0.3.0`: CI builds the zip
+     and publishes it with the release notes. Then the same zip on Nexus.
+
+   *The plan as it was made (2026-12-06):* one GitHub release and one new Nexus page for the combined add-on; the four released add-ons' pages
    (Nexus 2441-2443 and 2498) point to it. Every public step needs the user's OK for that step (Nexus's Cloudflare
    check sends some page edits to the user). Ray Tracing ships in it off (`Load=0`, with a note that it is not
    released) until it is released, its section kept, as a part with no `Load` key is loaded.
@@ -350,6 +363,17 @@ close` reports such an end as a crash on exit and keeps a dump of it. First seen
    available" until Nexus's virus scan passes. Nexus's Cloudflare check refused automated saves of media,
    requirements and changelogs ("Just a moment..." 403); the user made those in a normal tab (an off-site requirement
    such as ReShade is under Requirements, "Mod requirements (legacy)"). Each page was checked logged out afterwards.
+   More of the forms (all our pages up to 2026-12-22): the public page is `nexusmods.com/finalfantasy7rebirth/mods/<id>`,
+   with `/games/` in front only the edit pages exist. A browser tool that takes no file over 10 MB: split the zip into
+   9 MiB parts, put them into a file input added by script, join them with `new File`, compare the SHA-256
+   (`crypto.subtle`) and hand the file to the page's drop input with a `DataTransfer` and a bubbling `change` event (the
+   page then stands still for half a minute). The list of existing files opens only from the arrow at its right end.
+   The version comes from the zip's name; the display name and "Update mod version to match" do not. The file's own
+   description takes 255 characters, the page's summary 350, and their counters show what is left. A mirror: its row's
+   menu, Edit, `#mirror-url`, Save in the dialog, then Save on the page. A picture's menu has "Set as thumbnail". After
+   a save and a reload the description counts as changed again: one more Save clears that, and ungreys Publish. A post
+   takes replies at its top level only: one to a nested comment says "nested reply" and lands at the top all the same.
+   Edit a description in place at its anchors, so that later edits on the site survive.
 
 ## Decisions for the user
 
@@ -357,7 +381,7 @@ close` reports such an end as a crash on exit and keeps a dump of it. First seen
   1 is done.
 - **The name** of the add-on, its ini and its Nexus page. Decided 2026-12-06: "FF7 Rebirth Mods",
   `FF7RebirthMods.addon64` and `FF7RebirthMods.ini` (the user: "Yes, go ahead"); step 4 uses it.
-- **The release** (step 5): each public step (the GitHub release's tag, the new Nexus page, the four pages' notes
+- **The release** (step 5; since 2026-12-25 to the existing page 2627): each public step (the GitHub release's tag, the new Nexus page, the four pages' notes
   pointing to it) waits for the user's OK for that step. Decided 2026-12-06: the Nexus launch waits for Ray Tracing
   (and its path tracing) to be ready, then one page named for ray tracing and path tracing, with the other fixes in
   its description (step 5's note above). Decided 2026-12-09: the launch deprecates the standalone add-ons, and none

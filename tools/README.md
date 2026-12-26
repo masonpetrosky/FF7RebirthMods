@@ -28,6 +28,10 @@ a report. Discard that report and check every complete window before the
 next switch. These counters measure which passes ran. Use the native GPU
 replays for differences in sampling and the overlay for UI persistence.
 
+`tools/check_lighting_key.py FOLDER [--mode default|rt|pt] [--start-off]` checks F2 in one
+session of two minutes: off, that the game has its own DLSS back and nothing of ours runs; on,
+that Ray Reconstruction and our passes do. It prints what a frame took in each state.
+
 For a fixed camera use `RayTracing/tools/lighting_compare.py FOLDER rt pt`.
 Record three controls named `game_a`, `game_b`, `game_end` around the listed
 steps with the add-on's frame capture, no scaling. `--prefix` selects a view
@@ -147,6 +151,8 @@ through reconstruction. Confirm a promising change on uninterrupted full frames 
 - `tools/frame_spikes.py` — The one reader of the ray tracing's "Frame spikes" log line (a ten-second window's presents, the late ones, the slowest), for `route_session.py`, `route_ab.py` and `RayTracing/tools/spike_lines.py`; `check_contracts.py` holds it to the add-on's wording.
 - `tools/test_session_tools.py` — Tests of the session tools' own decisions with no game and no Steam (whose game `game.py` may close, by a recorded Steam log; `route_ab.py`'s add-on swap and its report by the log); run by `check_fast.ps1`.
 - `tools/crash_offset.py` — Lists the game's Application Error events and names an offset inside our add-on from the build's PDB.
+- `tools/time_arms.sh` — The frame rates of the table in `RayTracing/docs/state.md`: the Chapter 12 flight, one unfilmed session a mode, or one part of the add-on alone (`bash tools/time_arms.sh NAME base game default rt pt`).
+- `tools/rest_times.sh` — Frame times at rest where a save stands (Kalm waits for the processor, not the graphics card), with a processor profile if asked (`PROFILE=15`).
 - `tools/perf_session.py` / `tools/perf_report.py` — Interleaved PresentMon frame-time tests and summary tables.
 - `tools/noise_session.py` — Temporal flicker/noise measurement with per-mod toggles.
 - `tools/orbit_session.py` / `tools/orbit_faces.py` — Camera-orbit motion smear/lag capture and face-blotch analysis.

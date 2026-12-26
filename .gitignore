@@ -18,3 +18,5 @@ __pycache__/
 /third_party/rtxdi_docs/
 # DirectX Shader Compiler release (dxc.exe, dxcompiler.dll, licences): tools/fetch_dxc.ps1 downloads it
 /third_party/dxc/release/
+# Notes and scripts for this PC alone (private/README.md lists them): this repository is public
+/private/

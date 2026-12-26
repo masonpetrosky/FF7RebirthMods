@@ -7,15 +7,15 @@ tools/compare_film.py fps FOLDER [FROM TO]
 record  one session: the Chapter 12 flight (its save opens on it) or the opening of CHAPTER through Chapter Selection,
         in MODE: `original` (every part of the add-on off: the game without us, RenoDX's HDR as in all of them; it
         holds itself to 120 frames a second), `uncapped` (the same with our Frame Limit alone, to time it), `fixes`
-        (our other parts without the ray tracing's, so without Ray Reconstruction too), `game`
-        (our other parts on, the game's lighting), `default` (shadows and AO), `rt`, `pt`, and the last three with
-        `-quality`. Writes FOLDER/film.mkv (4K, 60 pictures a second, HDR mapped to SDR as noise_session.to_sdr does,
+        (our other parts, the ray tracing's not loaded), `game` (all of them, the lighting switched off, and so Ray
+        Reconstruction too), `default` (shadows and AO), `rt`, `pt`, and the last three with `-quality`. Writes FOLDER/film.mkv (4K, 60 pictures a second, HDR mapped to SDR as noise_session.to_sdr does,
         build/screen_film.exe), film.csv (each picture's time) and presents.csv (PresentMon, the same seconds: the
         frame rates of the film itself). --gain times the light before that mapping, the same for every mode of a
         scene. Half a GB for three minutes: delete them once the videos are made. --unfilmed only times it: the
         film costs the game a little speed, so the figures to quote come from here. --ini: ray tracing settings of
         the session's own, what they dump in FOLDER (LampLog=3 for lamps_replay).
-fps     frames a second between two seconds of the film (all of it without them): mean, median, the slowest 1%.
+fps     frames a second between two seconds of the film (all of it without them): mean, median, the slowest 1%, and
+        how long the graphics card and the processor worked on a frame. tools/time_arms.sh runs a list of modes.
 """
 
 import argparse
@@ -130,23 +130,27 @@ def times_of(folder):
     return (rows[:, 1] - first) / frequency, (rows[:, 2] - first) / frequency, first, frequency
 
 
-def presents_of(folder):
-    """Each present of the game's in the film's seconds, and how long it took (ms)."""
+def presents_of(folder, *more):
+    """Each present of the game's in the film's seconds, and how long it took (ms); more: other columns of
+    PresentMon's."""
     first, frequency = times_of(folder)[2:]
     with open(folder / "presents.csv", encoding="utf-8-sig", newline="") as f:
         rows = list(csv.DictReader(f))
     at = np.array([(int(r["TimeInQPC"]) - first) / frequency for r in rows])
-    return at, np.array([float(r["MsBetweenPresents"]) for r in rows])
+    columns = ("MsBetweenPresents", *more)
+    return at, *(np.array([float(r[c]) if r[c] not in ("", "NA") else np.nan for r in rows]) for c in columns)
 
 
 def fps(args):
-    at, ms = presents_of(args.folder)
+    at, ms, gpu, cpu = presents_of(args.folder, "MsGPUBusy", "MsCPUBusy")
     start, end = args.span or (0.0, times_of(args.folder)[0][-1])
-    ms = ms[(at >= start) & (at < end)]
+    kept = (at >= start) & (at < end)
+    ms, gpu, cpu = ms[kept], gpu[kept], cpu[kept]
     slowest = np.sort(ms)[-max(1, len(ms) // 100) :]
     print(
         f"{args.folder.name}: {1000 / ms.mean():.1f} fps, median {1000 / np.median(ms):.1f}, "
-        f"the slowest 1% {1000 / slowest.mean():.1f} fps ({len(ms)} frames in {ms.sum() / 1000:.1f} s)"
+        f"the slowest 1% {1000 / slowest.mean():.1f} fps ({len(ms)} frames in {ms.sum() / 1000:.1f} s); a frame "
+        f"{ms.mean():.2f} ms, the graphics card {np.nanmean(gpu):.2f}, the processor {np.nanmean(cpu):.2f}"
     )
     return True
 
