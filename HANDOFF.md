@@ -71,9 +71,11 @@ The user asked two things.
 
 ## Open
 
-1. **Flight spikes.** All 939 samples at `a26dc6` came from the game's Bonamik simulation in `SQEX_KBD_Component`.
-   [The traces](StreamingFix/docs/recon.md#the-high-priority-tasks) put bursts at 5.9 and 32.4 seconds, separate
-   from the upload stall. Test pre-roll in isolation and check the motion at cuts before changing any default.
+1. **Flight spikes.** [Traced to Bonamik](StreamingFix/docs/recon.md#pre-roll-experiment-2026-12-26).
+   Shorter simulation warm-up saves a few ms at the cuts but changes how clothing settles. Keep the
+   stock count. Look for repeated work within the simulation if pursuing this. Recheck with
+   `python tools/flight_hitches.py captures/engine-flight/check0A/profile`. The probe and 4K
+   motion checks are local in `private/bonamik-study/`. Restored the exact installed build.
 2. **In the picture:** faint white specks on the floor for one picture after the fifth cut of Chapter 2's opening; about
    one cut in twenty to another place leaves a door up to 1.5x too bright for a second.
 3. **Never tested:** a whole playthrough, a card with less than 16 GB, another PC.

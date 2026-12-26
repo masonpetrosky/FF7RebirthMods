@@ -1157,6 +1157,31 @@ def test_cpu_hitches(root):
     assert "2x KBD direct step" in out.getvalue() and "1x (the frame itself)" in out.getvalue()
 
 
+def test_flight_hitches():
+    import flight_hitches as fh
+    import numpy as np
+
+    # Launch timing pushed the cut into what a fixed window would call the upload stall.
+    # The first simulation peak is absent. The GPU burst still aligns the run.
+    at = np.array([6.25, 22.33, 22.58, 32.44, 32.75, 33.07, 62.42, 85.09])
+    ms = np.array([8.0, 36.0, 25.0, 10.0, 23.0, 64.0, 21.0, 24.0])
+    gpu = np.array([6.0, 8.0, 20.0, 7.0, 16.0, 7.0, 19.0, 18.0])
+    anchor, peaks = fh.locate(at, ms, gpu, 90)
+    assert anchor == 2 and peaks == {5.93: 0, 32.43: 4, 32.75: 5, 62.10: 6, 84.77: 7}
+    assert fh.locate(at[:6], ms[:6], gpu[:6], 45)[1] == {5.93: 0, 32.43: 4, 32.75: 5}
+    for bad_at, bad_gpu, problem in (
+        (at, gpu * 0.5, "found 0"),
+        (at, gpu * 3, "found 2"),
+        (at[:5], gpu[:5], "no presents near 32.75"),
+    ):
+        try:
+            fh.locate(bad_at, ms[: len(bad_at)], bad_gpu, 45)
+        except ValueError as error:
+            assert problem in str(error), error
+        else:
+            raise AssertionError(f"expected timing rejection for {problem}")
+
+
 def test_flight_table(root):
     import flight_table as ft
 
@@ -1389,6 +1414,7 @@ def main():
         test_lighting_timing(root)
         test_flight_fps(root)
         test_flight_table(root)
+        test_flight_hitches()
         test_cpu_hitches(root)
         test_lighting_compare(root)
         test_cabin_pulses()

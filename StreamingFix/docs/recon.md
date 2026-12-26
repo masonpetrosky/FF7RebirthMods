@@ -222,6 +222,51 @@ at `3a4be0` names its integer `SQEX.BonamikPreRollCountMax` (`90eb990`). Zero le
 alone. Positive values cap it unless the caller opts out. A stack sample cannot tell us the count.
 Test this separately from the upload fix. A shorter pre-roll might leave visible motion at a cut.
 
+### Pre-roll experiment, 2026-12-26
+
+A temporary build of Combined let us cap pre-roll separately from the other fixes. We read back
+both the limit and the page count at the end of each flight and checked the picture, log and
+present history. Same setup as the traces above. No CPU sampler or recording during the timing runs.
+
+**One iteration.** Four 45-second flights with Streaming Fix, limits 0, 1, 1, 0. Zero leaves
+the count to the game. The first peak fell from 28.90 and 33.55 ms to 22.01 and 21.84. The one
+at 32.43 s fell from 30.18 and 29.09 to 23.52 and 21.90. The rate over the slowest 1% hardly
+changed (71.5 and 71.6 fps). All four films show a black screen at the first peak.
+
+**Eight iterations.** Six 90-second flights in the order below, then in reverse. Times in ms
+for the longest frame in each window. Both control runs had all six parts unloaded. The other
+four ran Streaming Fix with the usual 64 pages and cached log. The comparison that isolates
+pre-roll is between the last two rows.
+
+| Run | 5.93 s | 32.43 s | 62.10 s | 84.77 s | FPS over slowest 1% |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| All six off | 30.25 / 29.45 | 30.30 / 30.98 | 27.60 / 26.45 | 29.16 / 29.15 | 68.44 / 69.43 |
+| Streaming Fix | 29.27 / 30.10 | 29.13 / 29.60 | 28.27 / 28.92 | 30.35 / 29.43 | 69.71 / 69.40 |
+| Same, pre-roll at most 8 | 24.56 / 24.96 | 26.27 / 27.20 | 28.29 / 25.06 | 25.97 / 25.31 | 72.66 / 72.32 |
+
+Recheck with `python tools/flight_hitches.py captures/engine-flight/check8A/profile`.
+The directories are `checkOffA`, `check0A`, `check8A` and their B runs. For 45 s use
+`roll0a`, `roll1a`, `roll1b`, `roll0b`. One frame with about 20 ms of GPU work near
+22.26 s lines up the clocks. The tool uses 90 ms either side of each expected peak. A 446 ms shift in one run
+would have hidden every peak. The first, second and fourth peaks were shorter with the cap in
+both comparisons. The third differed by 0.02 ms on the first pass. Mean rate with Streaming Fix
+was 119.8 fps with and without the cap, against a ceiling of 120.
+
+**Motion.** Four separate 4K 60 fps films, limits 0, 1, 8, 0 (`film0a`, `film1a`, `film8a`,
+`film0b`). Matched the actual cuts near 36, 66 and 88 seconds on the film clock and checked
+hair and clothing at full size. At the last cut look at the strap hanging from the jacket
+beside the light skirt. With one iteration it starts bent and swings out. The gap in the
+middle starts at 31 pixels and falls to 11 in 94 ms. In the two unchanged runs it stays
+around 11 throughout. With eight the middle is close, but the tip starts 7 to 8 pixels
+farther out and settles in two pictures. Measured the median horizontal gap at rows
+1023 to 1070, and the tip's horizontal position relative to the skirt edge in those same
+rows. The tip in the two unchanged runs agreed within a pixel on the first picture.
+
+Leave the game's pre-roll alone. It accounts for part of the hitch, but shortening it changes
+the motion it is there to settle. The limit applies across the game. The probe stayed out of the
+add-on. A useful next test would preserve the number of simulation steps and measure the work
+repeated inside them.
+
 ## Looked at and left
 
 - The engine has settings that spread texture uploads over frames (`r.Streaming.MaxNumTexturesToStreamPerFrame`,
