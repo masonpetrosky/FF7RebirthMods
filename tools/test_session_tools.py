@@ -164,12 +164,76 @@ def test_engine_crash(root):
         assert perf_session.accepts_game_input(3)
 
 
+def test_rig_exit(root):
+    """Both known shutdown faults, and cases which must stay unclassified."""
+    dump = game.hang_dump
+    exe = dump.Module(0x200000000, 0xC000000, "ff7rebirth_.exe")
+    other = dump.Module(0x400000000, 0xC000000, "unrelated.dll")
+
+    def fault(module, action, *offsets):
+        return [(None, f"exception 0xc0000005, {action}"), *((module, module.base + i) for i in offsets)]
+
+    cleanup = fault(exe, "writing 0x40", 0x1070587, 0x27B1990, 0x8FB098)
+    for action, rva in [("reading 0x20", 0xB5880C), ("reading 0xffffffffffffffff", 0xB58879)]:
+        rig = fault(exe, action, rva, 0x924C9A, 0x923991)
+        assert dump.rig_exit([cleanup, [], rig])
+        assert not dump.rig_exit([rig, cleanup[:-1]])
+        assert not dump.rig_exit([cleanup, fault(exe, "writing 0x8", rva, 0x924C9A, 0x923991)])
+        assert not dump.rig_exit([cleanup, rig[:-1]])
+        assert not dump.rig_exit([cleanup + rig])
+        assert not dump.rig_exit([cleanup, [(None, "scanned:"), *rig]])
+        assert not dump.rig_exit([cleanup, fault(other, action, rva, 0x924C9A, 0x923991)])
+        assert not dump.rig_exit([cleanup, fault(exe, action, rva, 0x924C9B, 0x923991)])
+    path = Path(root) / "unreadable.dmp"
+    assert not dump.rig_exit_in(path)
+    path.write_bytes(b"short")
+    assert not dump.rig_exit_in(path)
+
+    # Recognition comes after restoring the saves and cannot turn a failed close into a passing test.
+    for known in [True, False]:
+        with (
+            patch.object(game, "session_process", return_value=(42, 0)),
+            patch.object(game, "game_windows", return_value=[]),
+            patch.object(game, "game_running", side_effect=[True, True, False]),
+            patch.object(game.time, "time", side_effect=[0, 0, 1, 31, 46]),
+            patch.object(game.time, "sleep"),
+            patch.object(game, "write_dump", return_value=path) as write,
+            patch.object(game, "settle_saves") as settle,
+            patch.object(game, "log_since", return_value=game.STUCK_EXIT_LINE),
+            patch.object(dump, "rig_exit_in", return_value=known) as check,
+            contextlib.redirect_stdout(io.StringIO()) as output,
+        ):
+            assert game.close(game.argparse.Namespace(force=True)) == 3
+            write.assert_called_once_with(42)
+            settle.assert_called_once()
+            check.assert_called_once_with(path)
+            assert ("FRigVMMemoryContainer" in output.getvalue()) == known
+
+
 def test_opening(root):
     import chapter_tour as tour
     import numpy as np
 
     folder = Path(root) / "opening"
     folder.mkdir()
+    (folder / "FF7RebirthMods.addon64").write_bytes(b"abc")
+    request = tour.argparse.Namespace(folder=folder, chapter=2, mode="pt", quality=False, ini=["PathQuality=0"])
+    with patch.object(tour.game, "GAME_DIR", str(folder)):
+        tour.note_opening(request, "cuts:4:1:cuts=2,pt_debug=2")
+        try:
+            tour.note_opening(request, "cuts:4:1:cuts=2")
+        except FileExistsError:
+            pass
+        else:
+            raise AssertionError("overwrote the earlier capture request")
+    assert json.loads((folder / "opening_request.json").read_text()) == {
+        "chapter": 2,
+        "mode": "pt",
+        "quality": False,
+        "ini": ["PathQuality=0"],
+        "sequence": "cuts:4:1:cuts=2,pt_debug=2",
+        "addon_sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+    }
     meta = dict(
         width=64,
         height=32,
@@ -528,6 +592,7 @@ def test_whose_game(root):
     with (
         contextlib.redirect_stdout(io.StringIO()),
         patch.object(game.subprocess, "run") as kill,
+        patch.object(game, "write_dump") as dump,
         patch.object(game.time, "sleep"),
         patch.object(game, "game_running", return_value=False),
         patch.object(game, "settle_saves") as restore,
@@ -542,6 +607,7 @@ def test_whose_game(root):
         state(QUICK, marker, {27740: process[1] + 50})
         assert game.force_close(process) == 1
         assert kill.call_count == restore.call_count == 1
+        dump.assert_called_once_with(27740)
     # A marker of the form before 2026-12-09 ({"pids": [...]}) names no game any more: nothing is closed by it.
     state(QUICK, {"pids": [27740], "started": "2026-12-09 18:32:29"}, {27740: at("20:15:00")})
     assert not game.ours()
@@ -1620,6 +1686,7 @@ def main():
     try:
         test_world_clock()
         test_engine_crash(root)
+        test_rig_exit(root)
         test_opening(root)
         test_cabin_cut()
         test_lighting_session()

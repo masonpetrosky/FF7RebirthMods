@@ -16,6 +16,7 @@ record  starts the cleared game's save (build/test_saves/cleared_ship.sav), goes
         toggles ("whole:path_traced=1,gi=1,sun_scaled=0").
 opening  one lighting from the load, including the first frame of each shot. About 800 MB at 4K with the defaults.
          Use --ini SECTION/KEY=VALUE for other parts of the add-on. As with record, the original settings go back.
+         opening_request.json records the requested changes and add-on hash. Check the log for what actually ran.
 specks   bright spots on one present missing from the next, by film.py's rule (over 0.05 PQ). --squares in output
          pixels also counts the two sets of squares away from their rims. The pixel count includes large flashes.
          Brightness and peak difference are in PQ x 1000. Check the same view in cuts first.
@@ -27,7 +28,9 @@ is then taken apart with tools/drive.py or tools/cut_film.py. People move betwee
 """
 
 import argparse
+import hashlib
 import itertools
+import json
 import sys
 import time
 from pathlib import Path
@@ -140,6 +143,22 @@ def burst(folder, step, cut):
     return meta, raw, size, times, frames
 
 
+def note_opening(args, sequence):
+    """Identify the precise test build and inputs, including unpublished shader variants with the same commit."""
+    addon = Path(game.GAME_DIR) / "FF7RebirthMods.addon64"
+    request = dict(
+        chapter=args.chapter,
+        mode=args.mode,
+        quality=args.quality,
+        ini=args.ini,
+        sequence=sequence,
+        addon_sha256=hashlib.sha256(addon.read_bytes()).hexdigest(),
+    )
+    with (args.folder / "opening_request.json").open("x", encoding="utf-8") as out:
+        json.dump(request, out, indent=2)
+        out.write("\n")
+
+
 def opening(args):
     """Arm the recorder during the load, before the first visible shot."""
     if not (1 <= args.chapter <= CHAPTERS and args.frames >= 2 and args.cuts > 0 and args.minutes > 0):
@@ -160,6 +179,7 @@ def opening(args):
     sequence = f"cuts:{total}:1:{','.join(own)}"
 
     def run(started):
+        note_opening(args, sequence)
         for name, steps in to_chapter(args.chapter).items():
             drive.carry_out(started, args.folder, name, steps)
         before = len(game.log_since(started))

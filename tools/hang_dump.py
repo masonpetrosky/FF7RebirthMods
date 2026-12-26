@@ -280,6 +280,42 @@ def frames(modules, thread, most):
     return out
 
 
+def rig_exit(stacks):
+    """Find the pair of faults in docs/one-addon.md, even if other threads also faulted."""
+    # The bad read address varies. Match each exception's instruction and both callers, on two threads.
+    rig, cleanup = set(), set()
+    for thread, stack in enumerate(stacks):
+        for i, (module, line) in enumerate(stack):
+            if module is not None or not isinstance(line, str):
+                continue
+            if line == "scanned:":
+                break
+            following = stack[i + 1 : i + 4]
+            if len(following) != 3 or any(m is None or m.name.lower() != "ff7rebirth_.exe" for m, _ in following):
+                continue
+            sites = tuple(addr - m.base for m, addr in following)
+            if (
+                line.startswith("exception 0xc0000005, reading ")
+                and sites[0] in (0xB5880C, 0xB58879)
+                and sites[1:] == (0x924C9A, 0x923991)
+            ):
+                rig.add(thread)
+            if line == "exception 0xc0000005, writing 0x40" and sites == (0x1070587, 0x27B1990, 0x8FB098):
+                cleanup.add(thread)
+    return any(a != b for a in rig for b in cleanup)
+
+
+def rig_exit_in(path):
+    """Best effort after a failed close. An unreadable dump must never hide the original error."""
+    if not path or not os.path.isfile(path):
+        return False
+    try:
+        modules, threads = read(path)
+        return rig_exit(frames(modules, thread, 20) for thread in threads)
+    except (OSError, ValueError, IndexError, KeyError, struct.error):
+        return False
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)

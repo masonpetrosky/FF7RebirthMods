@@ -72,6 +72,12 @@ exit takes 3 to 5 s.) By then the game has written its saves and closed its wind
 close` reports such an end as a crash on exit and keeps a dump of it. First seen at work the same day: runtime gone at
 05:22:48, process ended at 05:23:33.
 
+Two Chapter 2 sessions on 2026-12-26 also hit this on exit, after recording the sixth cut. Both recordings
+finished, both closes failed, and the harness restored and checked the saves and settings. The bad read
+address varies. `game.py close` now names this pair only when the instructions and two callers of each fault
+match on separate threads of the game's executable. It ignores guessed stack entries and still returns 3.
+The pair was in ten saved dumps. Some also had other exceptions, so keep the full dump for review.
+
 ## Order of work, each step's checks
 
 1. **Ray Tracing joins this repository** as `RayTracing/`, its history kept (as the five repositories were brought in

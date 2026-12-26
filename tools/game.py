@@ -664,6 +664,8 @@ def close(args):
             settle_saves()
             if STUCK_EXIT_LINE in log_since(asked):
                 print(f"{now()} THE GAME CRASHED WHILE CLOSING; the add-on ended it (its threads: {dump})")
+                if hang_dump.rig_exit_in(dump):
+                    print(f"{now()} Found FRigVMMemoryContainer shutdown faults in the dump (docs/one-addon.md).")
                 return 3
             return 3 if session_crashed() else exit_crash(asked)
         if dump is None and time.time() > end - 30:  # an exit takes 3 to 5 s, and the add-on ends a stuck one after 45
