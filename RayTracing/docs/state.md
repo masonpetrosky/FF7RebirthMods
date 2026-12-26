@@ -63,7 +63,7 @@ What is still open is a list in [HANDOFF.md](../../HANDOFF.md).
   (`tools/check_lighting_modes.py`).
 - **Chapters 2 to 14** (2026-12-25): the opening of each, in the game's lighting, PT and RT by turns, some five minutes a
   chapter (`tools/chapter_tour.py`). No crash in play. Our scene fits in 98.7 to 99.6% of the presents, the rest are loads
-  and fades. Skin, hair and cloth are clean from the first frame after a cut. At most 13.3 GB of video memory. What our
+  and fades. At most 13.3 GB of video memory. What our
   scene lacks in the open (up to 2% of the picture) is single blades of grass.
 - **Also run:** frame generation, 1440p, every render size from Ultra Performance to DLAA, another upscaler (the game
   keeps its light), RR 310.3.0 (preset D), no RenoDX.
@@ -84,7 +84,8 @@ Chapter 12, 3 to 146 s, FG off, RenoDX on. Two runs on `72f7b0f` in opposite ord
 At rest in Kalm, where the processor sets the pace: 150 without us, 143 to 145 with the lighting off.
 
 [Chapter 2's fifth cut](recon.md#the-first-frame-in-the-inn-2026-12-26) has one frame of specks, now fainter
-in Quality. Separately about one cut in twenty to another place leaves a door up to 1.5x too bright for a second.
+in Quality. After `72f7b0f`, [door lighting](recon.md#reducing-the-variation-between-cuts-2026-12-26)
+varies less in replay. Check the brief hair flash on cut 6.
 
 Not covered: a full playthrough, a card with less than 16 GB. SDR output had a shorter check: the ship's menu and
 Chapter 2's inn in every lighting, Chapter 12's cabin in PT. The game itself now and then crashes while it closes; the

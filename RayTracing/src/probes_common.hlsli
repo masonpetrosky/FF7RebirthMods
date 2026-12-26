@@ -298,7 +298,8 @@ RayFound RayOf(uint4 v) {
 // than kUpdateRays (RecordUpdateAsked) counts as that many more in all of it.
 //   The share the texel keeps is 1 - 2 t^2 / u within [hysteresis, kMaxHysteresis], t = kNoiseTarget: slower where
 //   rare bright rays scatter the updates (a room's few rays to its windows), the running mean's n / (n + 1) at most.
-//   Before that its updates count kLearnBy / (n + kLearnBy): the later ones more, for each holds a bounce more.
+//   Early updates count kLearnBy / (n + kLearnBy) for the extra bounce each brings. A young mean that has
+//   already had extra rays goes to the running mean sooner (probes.hlsl, ShareOfNext).
 //   The light has changed once w is beyond kChangeSure times its own noise and kChangeLeast: the texel goes to what
 //   the window saw, and its mean starts again from there as from kAgainUpdates updates. Light that is gone asks for more
 //   (where few rays bring it, a while without any is no news).

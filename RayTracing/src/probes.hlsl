@@ -258,19 +258,23 @@ float BringsRound(Cascade c, int3 cell, uint i, float bright) {
 
 // The share of a mean of `n` updates that the next takes, one that is `worth` as many: kLearnBy / (n + kLearnBy) for
 // each of them at first, and never less than 1 - `keeps`.
-float ShareOfNext(float n, float worth, float keeps) {
+// `rounds` counts actual passes in this cell. More samples than that mean the probe got extra rays.
+// Once past the initial light, weight them by ray count, even on the later ordinary passes. Otherwise a
+// 64-ray pass after the burst displaces almost three times its share of the hard-won mean.
+float ShareOfNext(float n, float worth, float keeps, uint rounds) {
   const float to = n + worth;
-  const float share = n < kLearnUpdates ? 1 - n * (n + 1) * (n + 2) / (to * (to + 1) * (to + 2)) : worth / to;
+  const bool learning = n < kLearnUpdates && (n <= kAfreshUpdates || n <= rounds);
+  const float share = learning ? 1 - n * (n + 1) * (n + 2) / (to * (to + 1) * (to + 2)) : worth / to;
   return max(share, 1 - pow(keeps, worth));
 }
 // An update's light, `day` and `rest`, into a texel's two means. `begins`: that light is another than the texel's, by a
 // cut or a new way to light the scene; sun_moves, lamps_change: it is told that the one or the other changes just now.
-void TakeIn(inout TexelMean m, float3 day, float3 rest, bool begins, bool sun_moves, bool lamps_change) {
+void TakeIn(inout TexelMean m, float3 day, float3 rest, bool begins, bool sun_moves, bool lamps_change, uint rounds) {
   const float worth = max(float(rays) / kUpdateRays, 1);  // (more rays than in play: as many updates at once)
   const float forgets = 1 - pow(sun_moves || lamps_change ? kToldWindow : kWindow, worth);
   const float slow = clamp(1 - 2 * kNoiseTarget * kNoiseTarget / max(m.u, 1e-8), hysteresis, kMaxHysteresis);
-  const float day_share = ShareOfNext(m.n, worth, sun_moves ? hysteresis : slow);
-  const float rest_share = ShareOfNext(m.n_rest, worth, lamps_change ? hysteresis : slow);
+  const float day_share = ShareOfNext(m.n, worth, sun_moves ? hysteresis : slow, rounds);
+  const float rest_share = ShareOfNext(m.n_rest, worth, lamps_change ? hysteresis : slow, rounds);
   const float before = max(Luminance(m.day + m.rest), 1e-3);
   const float day_off = Luminance(day - m.day), rest_off = Luminance(rest - m.rest);
   const float off = day_off + rest_off - m.w * before;  // this update from the window's mean, nits
@@ -393,7 +397,7 @@ void TakeIn(inout TexelMean m, float3 day, float3 rest, bool begins, bool sun_mo
         if ((s.flags >> kGrownShift) != grown) m.n_brings = min(m.n_brings, kDayAfresh);
         if (other_light) m.n_brings = 0;
       }
-      TakeIn(m, day, rest, begins, sun_moves, lamps_change);
+      TakeIn(m, day, rest, begins, sun_moves, lamps_change, s.updates);
       brings = m.brings = lerp(brings, m.brings, m.n_brings / (m.n_brings + 1));
       m.n_brings = min(m.n_brings + 1, kDayUpdates);
       StoreMean(at, m);

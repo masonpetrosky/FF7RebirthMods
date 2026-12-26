@@ -526,6 +526,20 @@ tile in the window average. The CSV uses one-based cuts and zero-based tile
 coordinates and frames. The ordinary `kalm.cuts` gate still exercises all four
 kinds of cut.
 
+For a comparison across seeds, use `cut_light.py --pairs A0 B0 A1 B1` where
+each argument is a path to a recording. A and B must have the same seed
+within each pair, with a different seed per pair. Use the same cut count.
+Add `--box 32 0 60 14` to isolate the door area. The upper bounds are exclusive.
+
+Here both builds use the mean of **A**'s uncut controls as the scale, on tiles
+steady in every A run. Spread measures variation across cuts within each seed.
+Steps measure RMS change between consecutive frames in each window. Read the
+fraction of cut and tile combinations outside the bounds, then the number
+of cuts with at least one such tile.
+The 95% interval for the spread ratio resamples whole cuts in pairs 4,096
+times within each seed. It holds the controls fixed and treats the cuts as
+independent. A single scene says little about other rooms.
+
 For kernel timings only, add `--player-profile` to the capture set
 command. It runs only the four `player` scenes, using the same materials
 and geometry without GPU validation. The timestamps separate path

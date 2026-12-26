@@ -4,6 +4,7 @@ Use the shared analysis Python. Each file contains the uncut baseline followed b
 The first file selects the steady tiles for every run. A comparison uses the same seed and
 frame counts, so a tile can't leave the test just because a change made it noisier.
 All coordinates are zero-based tile indices. --csv writes the steady tiles for each cut.
+For paired comparisons across seeds use --pairs A0 B0 A1 B1, with one file per run.
 """
 
 import argparse
@@ -113,12 +114,91 @@ def report(run, reference, writer=None):
                 writer.writerow([run.path, c + 1, tx, ty, run.settled[ty, tx], *(w[c, t] for w in means)])
 
 
+def compare(pairs, box=None):
+    """Paired A/B runs. Pool the uncut controls of A to give both arms one fixed scale per tile."""
+    reference = pairs[0][0]
+    for a, b in pairs:
+        check_pair(b, a)
+        if a.tile != reference.tile or a.shots.shape != reference.shots.shape:
+            raise ValueError("pair geometry or cut counts differ")
+    if len({a.seed for a, _ in pairs}) != len(pairs):
+        raise ValueError("use distinct seeds across pairs")
+    mask = np.logical_and.reduce([a.steady for a, _ in pairs])
+    if box is not None:
+        x0, y0, x1, y1 = box
+        y, x = np.indices(mask.shape)
+        mask &= (x >= x0) & (x < x1) & (y >= y0) & (y < y1)
+    if not mask.any():
+        raise ValueError("no common steady tiles in the region")
+    controls = np.mean([a.settled[mask] for a, _ in pairs], axis=0)
+    print(f"Fixed tiles {mask.sum()}, cuts {sum(len(a.shots) for a, _ in pairs)}")
+    print(f"Uncut light B/A {np.mean([b.settled[mask] for _, b in pairs]) / controls.mean():.4f}")
+    # Resample whole cuts within each seed. Keep the tiles, frames and both arms together.
+    rng = np.random.default_rng(103)
+    n = len(reference.shots)
+    weights = [rng.multinomial(n, np.full(n, 1 / n), size=4096) / n for _ in pairs]
+
+    def stats(arm, first, end):
+        variance, boot, level, steps, outside = [], [], [], [], []
+        bad_cuts = 0
+        for pair, w in zip(pairs, weights, strict=True):
+            raw = pair[arm].shots[:, first:end, mask]
+            z = raw / controls
+            light = z.mean(axis=1)
+            centered = light - light.mean(axis=0)
+            variance.append(np.mean(centered**2))
+            boot.append(w @ (centered**2).mean(axis=1) - ((w @ centered) ** 2).mean(axis=1))
+            level.append(np.mean(raw))
+            if end - first > 1:
+                steps.append(np.mean(np.diff(z, axis=1) ** 2))
+            off = (light < 0.8) | (light > 1.25)
+            outside.append(np.mean(off))
+            bad_cuts += int(off.any(axis=1).sum())
+        return (
+            np.sqrt(np.mean(variance)),
+            np.maximum(0, np.mean(boot, axis=0)),
+            np.mean(level),
+            np.sqrt(np.mean(steps)) if steps else 0,
+            np.mean(outside),
+            bad_cuts,
+        )
+
+    print("Frames     spread A/B    spread B/A [95%]    light B/A    steps A/B    outside 0.8-1.25 A/B    cuts A/B")
+    for first, end in WINDOWS:
+        a, b = (stats(i, first, end) for i in (0, 1))
+        interval = "n/a"
+        if a[0] > 0 and np.all(a[1] > 0):
+            lo, hi = np.quantile(np.sqrt(b[1] / a[1]), [0.025, 0.975])
+            interval = f"{b[0] / a[0]:.3f} [{lo:.3f}, {hi:.3f}]"
+        level = f"{b[2] / a[2]:.4f}" if a[2] > 0 else "n/a"
+        print(
+            f"{first:2d}-{end - 1:2d}    {a[0]:6.2%} {b[0]:6.2%}  {interval:20s}"
+            f"   {level:6s}   {a[3]:6.2%} {b[3]:6.2%}    {a[4]:6.2%} {b[4]:6.2%}     {a[5]:4d} {b[5]:4d}"
+        )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("files", type=Path, nargs="+")
-    parser.add_argument("--csv", type=Path, help="new file with one row per cut and steady tile")
+    output = parser.add_mutually_exclusive_group()
+    output.add_argument("--csv", type=Path, help="new file with one row per cut and steady tile")
+    output.add_argument("--pairs", action="store_true", help="pool A/B pairs, one control and trial per seed")
+    parser.add_argument(
+        "--box",
+        type=int,
+        nargs=4,
+        metavar=("X0", "Y0", "X1", "Y1"),
+        help="restrict --pairs to these tiles, upper bounds excluded",
+    )
     args = parser.parse_args()
+    if args.pairs and len(args.files) % 2:
+        parser.error("--pairs needs a control and a trial per seed")
+    if args.box and not args.pairs:
+        parser.error("--box needs --pairs")
     runs = [load(path) for path in args.files]
+    if args.pairs:
+        compare(list(zip(runs[::2], runs[1::2], strict=True)), args.box)
+        return
     for run in runs:
         check_pair(run, runs[0])
     print("Spread is RMS variation between blocks. Bias is RMS error of their mean. Light is a ratio of sums.")

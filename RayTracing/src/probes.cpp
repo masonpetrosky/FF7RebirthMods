@@ -181,10 +181,10 @@ D3D12_GPU_VIRTUAL_ADDRESS g_lamps_last = 0;      // ... and its lamps (lamps::Up
 uint32_t g_lamps_count_last = 0;
 uint32_t g_updated_last = 0, g_rays_last = 0;  // the last update's probes and rays a probe (the blend's)
 uint32_t g_max_updated = 0, g_max_rays = 0;
-// RecordUpdateAsked's pass, the frames still to come that have some of its updates (all of them: the next is the
-// first), and the last update's constants.
+// RecordUpdateAsked's pass, the number of frames left, the frame that seeded its first rotation and the
+// last regular update's constants.
 ID3D12PipelineState* g_asked = nullptr;
-uint32_t g_asked_left = 0;
+uint32_t g_asked_left = 0, g_asked_frame = 0;
 ProbeConstants g_constants_kept = {};
 // Probes build 7: the sun as last given, and the frames left during which every texel takes the base hysteresis after
 // a change of it (its colour by more than 2%, its direction by more than half a degree). The first frame after
@@ -910,7 +910,9 @@ void RecordUpdateAsked(ID3D12GraphicsCommandList* list, const gi::LightInputs& i
   if (g_asked_left == 0 || !ready() || in.fit == 0 || g_constants_last == 0 || in.depth.ptr == 0 || in.width == 0 ||
       in.height == 0)
     return;
-  const uint32_t rounds = g_asked_left > kAskedFrames ? kAskedAtOnce : 1;
+  const uint32_t since = kAskedFrames + 1 - g_asked_left;
+  if (since == 0) g_asked_frame = in.frame;
+  const uint32_t rounds = since == 0 ? kAskedAtOnce : 1;
   --g_asked_left;
   ProbeConstants k = g_constants_kept;
   for (CascadeConstants& c : k.cascades) c.part_first = 0, c.part_last = 0x00FFFFFF;
@@ -931,8 +933,18 @@ void RecordUpdateAsked(ID3D12GraphicsCommandList* list, const gi::LightInputs& i
   compute::UavBarrier(list);
   gi::LightInputs each = in;
   for (uint32_t round = 0; round < rounds; ++round) {
-    each.frame = Hash(in.frame * 16 + round) & 0xFFFFu;  // (rays and picks of its own)
-    Rotation(Hash(in.frame * 16 + round), k.rotation);
+    each.frame = Hash(in.frame * 16 + round) & 0xFFFFu;  // each pass still picks its own lights
+    // Turn the Fibonacci lattice inside one random basis per cut. Successive sets fill gaps in earlier
+    // ones. tools/cut_angles.py chooses the step for the first four sets of 256, the full 19 and in between.
+    const uint32_t pass = since == 0 ? round : kAskedAtOnce + since - 1;
+    Rotation(Hash(g_asked_frame * 16), k.rotation);
+    const float phi = static_cast<float>(pass) * (6.28318531f * 173 / 1024);
+    const float co = std::cos(phi), si = std::sin(phi);
+    for (auto& row : k.rotation) {
+      const float x = row[0], y = row[1];
+      row[0] = co * x + si * y;
+      row[1] = co * y - si * x;
+    }
     Bind(list, each, PutConstants(k), 0);
     list->SetPipelineState(g_trace);
     list->Dispatch((k.rays + kFixedRays + 63) / 64, k.updated, 1);

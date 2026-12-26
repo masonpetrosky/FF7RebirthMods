@@ -1115,6 +1115,20 @@ def test_cut_light(root):
     # One tile out of two is 75% too bright in one block out of three.
     assert "30.62%  25.00%  17.68%  1.125" in report.getvalue()
     assert len(rows) == 6 and float(rows[1][-1]) == 1.75 and abs(float(rows[4][-3]) - 0.4) < 1e-9
+    # The pair uses the control's scale even where the trial's own reference has doubled.
+    with contextlib.redirect_stdout(io.StringIO()) as report:
+        cut_light.compare([(base, trial)], (1, 0, 2, 1))
+    assert "Fixed tiles 1, cuts 3" in report.getvalue() and "Uncut light B/A 2.0000" in report.getvalue()
+    last = report.getvalue().splitlines()[-1].split()
+    assert last[:3] == ["28-59", "35.36%", "35.36%"]
+    assert last[-4:] == ["33.33%", "33.33%", "1", "1"]
+    for pairs, box in (([(base, trial)] * 2, None), ([(base, trial)], (1, 1, 2, 2))):
+        try:
+            cut_light.compare(pairs, box)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("duplicate seeds or no common tiles accepted")
     trial.seed += 1
     try:
         cut_light.ratios(trial, base)

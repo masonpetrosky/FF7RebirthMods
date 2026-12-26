@@ -1268,14 +1268,62 @@ own):
 | other lamps by night | 1 to 3% | 1%, 7% | 0, 4% | 0, 2% | 0, 2% |
 | other lamps by day | 0 | 0, 3% | 0, 1% | 0, 1% | 0, 1% |
 
-Without a cut they move by 1.4%. About one cut in twenty to another place leaves a door up to half again too bright for a
-second, steadily: one ray met something small and bright. Capping such rays takes half to three quarters of a room's
-light (measured 2026-11-27), so it stays.
+Without a cut they moved by 1.4%. In the first trials about one cut in twenty to another place left a door up to
+half again too bright for a second. Capping such rays took half to three quarters of a room's light (measured
+2026-11-27). The next experiment kept all of them.
 
 **Cost.** 0.5 ms in the cut's first frame and 0.16 ms in the 15 after it in the inn; Costa del Sol's promenade 1.1 and
 0.31 ms, the Chapter 12 cabin 0.45 and 0.22. `BounceTest=512` leaves the listed probes' own updates out. Tests:
 `--player-cuts` (the replays' `kalm.cuts`), `shot_lights` (the day's light over a cut), `probe_memory` ("the day let
 in").
+
+### Reducing the variation between cuts (2026-12-26)
+
+A 64-ray pass used to displace nearly three times its share of the mean after the 19 passes of 256 rays.
+That extra weight helps a new probe learn later bounces. After the burst, it lets one rare hit change the
+light from then on. Count actual passes in this cell separately from their worth in 64-ray updates. When
+the latter is larger, switch to the ordinary weighted mean after the initial light. Keep the same limit
+on how slowly a texel can follow a change. The 64-ray schedule alone works as before.
+
+The 19 sets also share one random rotation per cut. Advance the Fibonacci lattice by 173/1024 of a turn
+inside that basis for each new set. The lights are still sampled separately. `tools/cut_angles.py` chooses
+the step by how well the sets cover a circular opening in a random direction, giving the first frame and
+the complete burst extra weight. Neither change adds a ray or caps bright hits.
+
+**Kalm replay before reconstruction.** Two sets of 64 cuts to another place, frame offsets 0 and 1000003.
+The [paired comparison](lighting-tests.md#replaying-the-december-23-captures) holds 251 steady tiles fixed.
+The same build twice at offset 0 differed by 0.042% RMS in the last window. One door tile (34, 12)
+settled at 19.65 and 24.31 nits in the two controls, so judge variation across cuts separately from the
+distance to any one settled frame.
+
+| Frames | Spread before → after | Frame step before → after | Total light after / before |
+|---|---|---|---|
+| 0 | 21.30% → 17.84% | — | 1.012 |
+| 1–3 | 16.01% → 14.25% | 13.92% → 6.43% | 1.009 |
+| 4–11 | 9.99% → 9.29% | 7.99% → 3.17% | 1.016 |
+| 12–27 | 8.98% → 6.53% | 2.75% → 1.47% | 1.012 |
+| 28–59 | 8.75% → 6.29% | 1.55% → 1.20% | 1.010 |
+
+Late spread fell at both offsets, to 0.72 of the original combined (95% interval 0.66–0.78).
+On the 63 steady tiles in the door area it fell from 10.99% to 7.68%. The share of those tile
+averages outside 0.8–1.25 of the common control fell from 7.20% to 0.86%. At least one such tile appeared
+in 46 of 128 cuts before and 12 after. This measures the input to RR on one static view. Overall uncut light
+was 0.992 of the original. Early results vary. At offset 0 alone, frames 4–11 had 5% more spread.
+At the same offset turning the rays alone left 8.02% late spread, changing the weights only on
+the 256-ray passes with that turn left 7.75%, and including the ordinary passes gave 6.83%.
+
+**On screen.** Four fresh starts of Chapter 2 in PT Performance, installed build and trial by turns.
+Recorded six cuts each, the first 32 presents at 4K HDR. In shot 5 track the door groove along rows
+680–759. Take the median luminance 18–31 pixels to its right, away from the title. All 1,200 depth
+samples in the door strip matched within 1%. The largest step from frame 4 on was 2.1% and 2.8%
+before, 3.6% and 4.1% after. Mean panel brightness in frames 28–31 was 0.603 and 0.698 nits before,
+0.567 and 0.539 after. Neither pair reproduced the big jump. This is a check for visible regressions,
+too few trials to infer how often a door changes through RR.
+
+**Follow up separately.** The sixth cut showed brighter hair briefly in one run of each build. In
+the 4K box (2560,930)–(2780,1050), median brightness in those runs went from 11.31 to 7.02 nits
+and 9.60 to 6.13 in seven frames. In the other pair it went from 5.63 to 6.41 and 7.14 to 6.26.
+Check direct light and the game's own picture before attributing this to the probes.
 
 ## The first frame in the inn (2026-12-26)
 

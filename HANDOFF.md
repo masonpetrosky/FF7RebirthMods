@@ -64,7 +64,7 @@ The user asked two things.
 - **Installed private Combined `72f7b0f`** (backup tag `rough-72f7b0f`). The tested DLL and the one in
   `dist/FF7RebirthMods-v0.3.0-72f7b0f-checked.zip` have the same SHA-256. Preserve that exact DLL through
   packaging with `-TestedAddonSha256` and the hash recorded before testing. The checkout now includes later
-  tools and documentation. Keep this build private.
+  lighting changes. Keep this build private.
 - Recheck the results with `python tools/flight_table.py captures/compare/inn_72f7b0f --check-docs`. All 14
   unfilmed Chapter 12 flights passed. Two 143-second runs per mode, opposite orders, Frame Limit alone 164.2 fps,
   lighting off 160.3, default 77.7, full RT and PT about 56 on Performance or 47 on Quality. Every mean was
@@ -89,13 +89,15 @@ The user asked two things.
 2. **Chapter 2, fifth cut.** [Broad reflections](RayTracing/docs/recon.md#the-first-frame-in-the-inn-2026-12-26)
    now use all the diffuse samples. PT Quality went from 3,999 to 1,267 flashing floor pixels in the first frame.
    The brightest dots also faded in RT Quality, though more faint dots showed. Performance still uses one ray.
-   Local crops, rejected trials and counts in `private/inn-cuts/`. Separately about one cut in twenty to another
-   place leaves a door up to 1.5x too bright for a second.
-   The six-cut baseline passed with GPU validation in 201 s. See `RayTracing/build/inn-probe-before/kalm.cuts/player.txt`.
-   **Next** measure individual cuts and tiles with more samples of the existing test. From `RayTracing/` use
-   `python tools/rdc/replay_capture_set.py ../captures/guided-rt --only kalm.cuts --log build/inn-probe-cuts`.
-   Check the settled light before changing probe sampling. Capping bright rays darkened the room
-   in earlier trials. See [people's light after a cut](RayTracing/docs/recon.md#peoples-light-after-a-cut-2026-12-26).
+   Local crops, rejected trials and counts in `private/inn-cuts/`.
+   [The new probe sampling](RayTracing/docs/recon.md#reducing-the-variation-between-cuts-2026-12-26)
+   brought late variation from 8.75% to 6.29% in 128 Kalm replays without adding rays. The four cut cases and
+   all 19 available GPU tests passed validation. Thirty old fixtures are missing. Four Chapter 2 recordings
+   passed. The rare door jump did not recur in either build. The installed DLL and settings are back as before.
+   **Next** check the brief bright hair on shot 6 in both builds, one run each. See the local
+   `captures/inn-probes/{oldA,newA,oldB,newB}/hair.raw` and `private/inn-cuts/probe-hair.csv`.
+   Compare with game lighting and a debug split before changing anything. Repeat the unfilmed Chapter 12
+   flights on a clean build before updating the private package or installation.
 3. **Never tested:** a whole playthrough, a card with less than 16 GB, another PC.
 4. **Where more speed could come from:** rays through hair (in a close-up nearly all of the lamps' shadow cost; opacity
    micromaps through NVAPI would answer them in hardware), building the ray structures on the async compute queue, and
