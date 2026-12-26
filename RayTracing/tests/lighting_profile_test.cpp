@@ -5,6 +5,7 @@
 #include <map>
 #include <string>
 
+#include "common/key_name.hpp"
 #include "frame_clock.hpp"
 #include "lamps.hpp"
 #include "whereabouts.hpp"
@@ -26,6 +27,16 @@ int main() {
     if (!ok && errors++ < 10) std::printf("failed at check %d\n", checks);
     ++checks;
   };
+  // The labels in the lighting and DLSS panels follow remapped bindings too.
+  check(ff7r::KeyName(0) == "unbound");
+  check(ff7r::KeyName(113) == "F2");
+  check(ff7r::KeyName(118) == "F7");
+  check(ff7r::KeyName(VK_F24) == "F24");
+  check(ff7r::KeyName('M') == "M");
+  check(ff7r::KeyName(33) == "Page Up");
+  check(ff7r::KeyName(34) == "Page Down");
+  check(ff7r::KeyName(35) == "End");
+  check(ff7r::KeyName(235) == "key 235");
   // A cut changes four foreground lights to five. One common lamp
   // and one outside the new view should still contribute. Only the two
   // survivors may feed temporal lamp reuse on the first new frame.

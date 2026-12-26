@@ -39,6 +39,7 @@
 #include <string>
 
 #include "common/addon.hpp"
+#include "common/key_name.hpp"
 #include "game_code.hpp"
 
 using namespace reshade::api;
@@ -426,7 +427,7 @@ void OnOverlay(effect_runtime*) {
   ImGui::Text("NVIDIA Reflex: %s", ReflexNow().c_str());
   ImGui::TextWrapped("NVIDIA driver: %s", DriverText().c_str());
   ImGui::SetItemTooltip("What the driver reports for the game's device (NvAPI_D3D_GetSleepStatus), once a second.");
-  if (g_reflex_key != 0) ImGui::Text("Reflex key: virtual-key %d", g_reflex_key);
+  if (g_reflex_key != 0) ImGui::Text("Reflex key: %s", ff7r::KeyName(g_reflex_key).c_str());
   ImGui::Spacing();
   if (!g_active) {
     ImGui::TextWrapped("Frame limit not working: %s", g_status.c_str());
@@ -458,8 +459,8 @@ void OnOverlay(effect_runtime*) {
   }
   ImGui::Spacing();
   ImGui::Text("Now: %.1f frames shown and %.1f rendered per second", g_shown_fps, g_rendered_fps);
-  ImGui::Text("Shown per rendered frame: %d (%s)", g_per_frame,
-              g_counted ? "counted" : "from the frame generation setting: no game frames counted");
+  ImGui::TextWrapped("Shown per rendered frame: %d (%s)", g_per_frame,
+                     g_counted ? "counted" : "from the frame generation setting: no game frames counted");
   ImGui::SetItemTooltip(
       "1 without frame generation, 2 with DLSS Frame Generation, 3 or 4 with NVIDIA's multi frame\n"
       "generation override.");
@@ -476,8 +477,8 @@ void OnOverlay(effect_runtime*) {
     else ImGui::Text("VSync interval: %d%s", ReadInt(g_sync), ReadInt(g_sync) == 0 ? " (the game's VSync is off)" : "");
   }
   if (g_toggle_key != 0)
-    ImGui::Text("Toggle key: virtual-key %d (%s)", g_toggle_key,
-                g_test_limit > 0 ? "Limit, TestLimit, the game's" : "this limit or the game's");
+    ImGui::TextWrapped("Toggle key: %s (%s)", ff7r::KeyName(g_toggle_key).c_str(),
+                       g_test_limit > 0 ? "Limit, TestLimit, the game's" : "this limit or the game's");
   if (mode == Mode::test) ImGui::Text("TestLimit in use: %d shown frames per second", g_test_limit);
 }
 

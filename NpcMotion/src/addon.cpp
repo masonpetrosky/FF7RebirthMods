@@ -41,6 +41,7 @@
 #include "common/addon.hpp"
 #include "common/dxc.hpp"
 #include "common/game_code.hpp"
+#include "common/key_name.hpp"
 #include "common/layouts.hpp"
 #include "common/links.hpp"
 #include "common/recent.hpp"
@@ -1435,36 +1436,26 @@ void OnOverlay(effect_runtime*) {
   ImGui::SetItemTooltip(
       "On frames where the game did not update a character's animation, its motion vectors repeat the last\n"
       "update's movement. With this on, they only carry the character's movement through the world.");
-  if (g_toggle_key != 0) ImGui::Text("Toggle key: virtual-key %d", g_toggle_key);
+  if (g_toggle_key != 0) ImGui::Text("Toggle key: %s", ff7r::KeyName(g_toggle_key).c_str());
 
   ImGui::Spacing();
-  uint64_t frames = 0;
-  const Stats s = LastFrame(&frames);
-  ImGui::Text("Last frame: %u skinned draws", s.draws);
-  ImGui::Text("  %u not updated this frame (%s)", s.fixed, g_enabled ? "fixed" : "left stale, fix off");
-  ImGui::Text("  %u updated, %u already without skinning motion", s.updated, s.same);
-  if (s.unresolved != 0) ImGui::Text("  %u could not be looked up", s.unresolved);
-  size_t pipelines;
-  {
-    std::shared_lock lock(g_pipelines_mutex);
-    pipelines = g_skin_pipelines.size();
-  }
-  ImGui::Text("Skinned pipelines with previous bones: %zu", pipelines);
-  ImGui::Text("Animation budget: %s (AnimationBudget in the ini, applies at the next start)", g_budget_status.c_str());
-  ImGui::Text("Dynamic resolution limits in the graphics options: %s", g_menu_status.c_str());
+  ImGui::TextWrapped("Animation budget: %s", g_budget_status.c_str());
+  ImGui::SetItemTooltip("AnimationBudget in the INI takes effect at the next start.");
+  ImGui::TextWrapped("Dynamic resolution limits in the graphics options: %s", g_menu_status.c_str());
   ImGui::SetItemTooltip(
       "BalancedStep in the ini adds 58%% at startup. Setting both limits to 58%% gives DLSS Balanced\n"
       "(1/1.7 of the output size per axis).");
   if (g_size_held)
-    ImGui::Text("Render size: held at the lower limit (%g%%) while Ray Reconstruction is on", g_least_size[1]);
-  if (!g_reflection.initialized()) ImGui::Text("Not working: %s", g_reflection_error.c_str());
+    ImGui::TextWrapped("Render size: held at the lower limit (%g%%) while Ray Reconstruction is on", g_least_size[1]);
+  if (!g_reflection.initialized()) ImGui::TextWrapped("Not working: %s", g_reflection_error.c_str());
   if (g_jitter_phases > 0 && g_taa_samples != nullptr) {
     bool on = g_jitter_on;
     if (ImGui::Checkbox("Longer jitter sequence for DLSS", &on)) SetJitterPhases(on);
     ImGui::SetItemTooltip("%d jitter positions instead of the game's %d (r.TemporalAASamples).", g_jitter_phases,
                           g_game_samples);
   }
-  if (g_jitter_phases > 0 && g_jitter_key != 0) ImGui::Text("Jitter toggle key: virtual-key %d", g_jitter_key);
+  if (g_jitter_phases > 0 && g_jitter_key != 0)
+    ImGui::Text("Jitter toggle key: %s", ff7r::KeyName(g_jitter_key).c_str());
   if (g_bias_value != nullptr) {
     bool on = g_mip_bias_on;
     if (ImGui::Checkbox("Extra texture mip bias for DLSS", &on)) SetMipBias(on);
@@ -1485,7 +1476,7 @@ void OnOverlay(effect_runtime*) {
     }
     if (npcmotion::dlss_probe::enabled())
       ImGui::Text("Texture bias in use: %.2f", npcmotion::dlss_probe::LatestViewValues().sampler_bias[1]);
-    if (g_mip_bias_key != 0) ImGui::Text("Mip bias toggle key: virtual-key %d", g_mip_bias_key);
+    if (g_mip_bias_key != 0) ImGui::Text("Mip bias toggle key: %s", ff7r::KeyName(g_mip_bias_key).c_str());
   }
   if (npcmotion::dlss_probe::enabled()) {
     bool pass = npcmotion::dlss_probe::pass_pre_exposure();
@@ -1493,15 +1484,11 @@ void OnOverlay(effect_runtime*) {
     ImGui::SetItemTooltip(
         "The game tells DLSS 1 although Unreal scales the scene colour by View.PreExposure.\n"
         "NVIDIA's DLSS guide: a pre-exposure must be passed at every evaluation.");
-    if (g_pre_exposure_key != 0) ImGui::Text("Pre-exposure toggle key: virtual-key %d", g_pre_exposure_key);
+    if (g_pre_exposure_key != 0) ImGui::Text("Pre-exposure toggle key: %s", ff7r::KeyName(g_pre_exposure_key).c_str());
     ImGui::TextWrapped("DLSS: %s", npcmotion::dlss_probe::Mode().c_str());
     ImGui::SetItemTooltip(
         "The mode is NVIDIA's quality mode the game created DLSS with; the game picks it from the\n"
         "render scale (from 0.58 Balanced, from 0.66 Quality).");
-    ImGui::Text("DLSS hooks: %s", npcmotion::dlss_probe::Status().c_str());
-    if (npcmotion::dlss_probe::logging() && ImGui::Button("Log the next 120 DLSS evaluations"))
-      npcmotion::dlss_probe::Arm(120);
-
     ImGui::Spacing();
     bool rr = npcmotion::rr::wanted();
     if (ImGui::Checkbox("DLSS Ray Reconstruction instead of super resolution", &rr)) {
@@ -1529,11 +1516,7 @@ void OnOverlay(effect_runtime*) {
     ImGui::SetItemTooltip("%s", dlss_models::kRrHelp);
     ImGui::TextWrapped("Restart after changing presets. Ray Reconstruction replaces Super Resolution while active.");
     ImGui::TextWrapped("Ray Reconstruction: %s", npcmotion::rr::Status().c_str());
-    if (g_rr_key != 0) ImGui::Text("Ray Reconstruction toggle key: virtual-key %d", g_rr_key);
-    int guide = npcmotion::rr::guide_view();
-    if (ImGui::Combo("Show a guide (development)", &guide,
-                     "Off\0Diffuse albedo\0Specular albedo\0Normals\0Roughness\0Transparency\0Subsurface\0Colour in\0"))
-      npcmotion::rr::SetGuideView(guide);
+    if (g_rr_key != 0) ImGui::Text("Ray Reconstruction toggle key: %s", ff7r::KeyName(g_rr_key).c_str());
   }
   ImGui::Spacing();
   ImGui::BeginDisabled(!npcmotion::dlss_fg::can_request_ui());
@@ -1557,7 +1540,35 @@ void OnOverlay(effect_runtime*) {
   ImGui::TextWrapped("DLSS-FG: %s", npcmotion::dlss_fg::Status().c_str());
 
   if (g_reflection_failures != 0)
-    ImGui::Text("Shaders whose bone registers could not be read: %zu (see ReShade.log)", g_reflection_failures.load());
+    ImGui::TextWrapped("Shaders whose bone registers could not be read: %zu (see ReShade.log)",
+                       g_reflection_failures.load());
+
+  if (ImGui::TreeNode("NPC Motion and DLSS diagnostics")) {
+    uint64_t frames = 0;
+    const Stats s = LastFrame(&frames);
+    ImGui::Text("Last frame: %u skinned draws", s.draws);
+    ImGui::Text("  %u not updated this frame (%s)", s.fixed, g_enabled ? "fixed" : "left stale, fix off");
+    ImGui::Text("  %u updated, %u already without skinning motion", s.updated, s.same);
+    if (s.unresolved != 0) ImGui::Text("  %u could not be looked up", s.unresolved);
+    size_t pipelines;
+    {
+      std::shared_lock lock(g_pipelines_mutex);
+      pipelines = g_skin_pipelines.size();
+    }
+    ImGui::Text("Skinned pipelines with previous bones: %zu", pipelines);
+    if (npcmotion::dlss_probe::enabled()) {
+      ImGui::TextWrapped("DLSS hooks: %s", npcmotion::dlss_probe::Status().c_str());
+      if (npcmotion::dlss_probe::logging() && ImGui::Button("Log the next 120 DLSS evaluations"))
+        npcmotion::dlss_probe::Arm(120);
+
+      int guide = npcmotion::rr::guide_view();
+      if (ImGui::Combo(
+              "Show a guide (development)", &guide,
+              "Off\0Diffuse albedo\0Specular albedo\0Normals\0Roughness\0Transparency\0Subsurface\0Colour in\0"))
+        npcmotion::rr::SetGuideView(guide);
+    }
+    ImGui::TreePop();
+  }
 }
 
 void Initialize() {

@@ -12,46 +12,12 @@
 #include <imgui.h>
 
 #include "addon_state.hpp"
+#include "common/key_name.hpp"
 #include "scene_fit.hpp"
 
 namespace ff7rt::addon {
 
-namespace {
-
-// A key's name on the label, from its virtual-key code.
-std::string KeyName(int vk) {
-  switch (vk) {
-    case VK_INSERT:
-      return "Insert";
-    case VK_DELETE:
-      return "Delete";
-    case VK_HOME:
-      return "Home";
-    case VK_END:
-      return "End";
-    case VK_PRIOR:
-      return "Page Up";
-    case VK_NEXT:
-      return "Page Down";
-    case VK_PAUSE:
-      return "Pause";
-    case VK_SCROLL:
-      return "Scroll Lock";
-    case VK_OEM_4:
-      return "[";
-    case VK_OEM_5:
-      return "\\";
-    case VK_OEM_6:
-      return "]";
-    default:
-      break;
-  }
-  if (vk >= VK_F1 && vk <= VK_F24) return "F" + std::to_string(vk - VK_F1 + 1);
-  if ((vk >= '0' && vk <= '9') || (vk >= 'A' && vk <= 'Z')) return std::string(1, static_cast<char>(vk));
-  return "key " + std::to_string(vk);
-}
-
-}  // namespace
+using ff7r::KeyName;
 
 void OnReshadeOverlay(effect_runtime*) {
   // Hide our overlay during swapchain frame capture so recorded frames stay clean.

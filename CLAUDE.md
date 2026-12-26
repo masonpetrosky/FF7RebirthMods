@@ -21,7 +21,7 @@ All FINAL FANTASY VII REBIRTH mods in one repository. Each mod can ship standalo
 | `TextureUpscaler/` | Python: AI texture upscaling into a `~mods` IoStore package |
 | `RayTracing/` | ReShade add-on: ray-traced & path-traced lighting for DLSS RR — read `RayTracing/CLAUDE.md` then `RayTracing/docs/state.md` |
 | `Combined/` | Combined add-on `FF7RebirthMods.addon64` bundling all six ReShade parts (`docs/one-addon.md`) |
-| `common/` | Shared C++ (`part.hpp`, `addon.hpp`, `adapter.hpp`, `background.hpp`, `dxc.hpp`, `layouts.hpp`, `game_code.hpp`, `method_hook.hpp`, `recent.hpp`, `links.hpp`; static lib `ff7r_common`) |
+| `common/` | Shared C++ (`part.hpp`, `addon.hpp`, `adapter.hpp`, `background.hpp`, `dxc.hpp`, `layouts.hpp`, `game_code.hpp`, `key_name.hpp`, `method_hook.hpp`, `recent.hpp`, `links.hpp`; static lib `ff7r_common`) |
 | `third_party/` | ReShade, ImGui, DXIL hash; git-ignored: DLSS SDK (`tools/fetch_dlss_sdk.ps1`), DXC (`tools/fetch_dxc.ps1`), RTXDI docs |
 | `tools/` | Repo-wide scripts (`tools/README.md` = full index): install (`install.ps1`), pre-flight (`check_fast.ps1`), RenderDoc (`launch_rdc.ps1`, `rdc.sh`, `rdc_*.py`), exe analysis, perf/noise/orbit, CPU profiling, `load_trace` |
 | `docs/` | Repo-wide docs: `one-addon.md` (its step 5: the release), `keys.md` (key registry — check before adding a key), `history.md`, `shelved/` (experiments as patches) |

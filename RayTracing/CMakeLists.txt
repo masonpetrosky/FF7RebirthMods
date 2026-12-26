@@ -381,7 +381,7 @@ target_link_options(FF7RebirthRayTracing PRIVATE "$<$<NOT:$<CONFIG:Debug>>:/DEBU
 add_executable(flat_table_test tests/flat_table_test.cpp)
 target_include_directories(flat_table_test PRIVATE src)
 add_executable(lighting_profile_test tests/lighting_profile_test.cpp src/lamps.cpp)
-target_include_directories(lighting_profile_test PRIVATE src)
+target_include_directories(lighting_profile_test PRIVATE src ..)
 
 # The sun's pass's times and spikes on given times (tests/pass_times_test.cpp).
 add_executable(pass_times_test tests/pass_times_test.cpp)

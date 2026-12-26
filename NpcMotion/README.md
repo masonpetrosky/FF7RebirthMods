@@ -37,6 +37,7 @@ For a first run with our lighting, use NVIDIA DLSS, both resolution limits at 50
 **Ray Reconstruction on Auto**. We recommend [NVIDIA 310.9.16](https://github.com/NVIDIA/DLSS/releases/tag/v310.9.16).
 The game supplies its own libraries and can also run the original 310.3. Only developers need the SDK.
 Open the NPC Motion overlay to check the runtime and what the current view requested. The driver can override it.
+Expand **NPC Motion and DLSS diagnostics** for motion counts, hook details and Ray Reconstruction guide views.
 
 Without Ray Reconstruction, keep **Game** for speed or choose **Auto** for a steadier image. Restart after a change.
 See the [setup guide](../Combined/INSTALL.txt) and [measurements](docs/dlss-models.md) for costs and Frame Generation.

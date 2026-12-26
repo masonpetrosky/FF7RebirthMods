@@ -150,6 +150,43 @@ one, four root signatures are created in it, their log lines 0 to 1 ms: the crea
 and one at 21.2 s in one run (24 ms of GPU work in it where the median frame has 16.5); the frames 6..10 ms over, 41
 to 128 ms a run, are no fewer than with the pages kept alone.
 
+## Chapter 12 flight on 2026-12-26
+
+Two fresh starts at 4K HDR, DLSS Performance, no frame generation. ReShade 6.9.1, RenoDX and the same
+310.9.16 DLLs in both. The game capped itself at 120. In one session all six parts had `Load=0`, in
+the other only Streaming Fix ran, with 64 pages and cached logging. Same 45 seconds of the flight
+from `ch12_bronco_start.sav`, `route_session.py --route wait:45 --lead 0` and CPU sampling at 500 Hz
+with `--threads 200 --stack 32 --watch RHIThread,RenderThread,#0`. Walking the second trace took
+141 seconds after the 53-second sample. Allow at least that much again on this PC. The first walk
+hit a 110-second timeout. Its intact prefix of 300,760 paired records reaches 37.13 seconds into
+the route. We used only the common 0.4 to 37.0 seconds, validated by `bench_lighting.checked_presents`.
+Both sessions stayed in hardware composed independent flip.
+
+| Measure | All six off | Streaming Fix |
+| --- | ---: | ---: |
+| Frames | 4,362 | 4,382 |
+| Frames with a sample in the upload allocator's lock call (`b227cf`) | 30 | 0 |
+| Longest frame between 32.55 and 33.05 s | 64.05 ms | 11.85 ms |
+| Frame at 5.92 to 5.94 s | 29.64 ms | 29.14 ms |
+| Frame at 32.43 to 32.44 s | 31.14 ms | 28.23 ms |
+
+In the 64 ms frame the RHI thread waited on the allocator while the owner changed between pool
+threads working in D3D12. The render thread waited there too. This is the stall the existing fix
+addresses. A pair of instrumented runs identifies a wait, without establishing a typical speedup.
+
+The other two peaks remain. Both land on the two largest bursts of high-priority tasks with
+`a26dc6` on the stack in each trace. The game thread waits on tasks under `c039c5` while the render
+and RHI threads are idle, then waits on rendering. In the older `captures/compare/flight_original`
+film, frames of 30, 27 and 27 ms at 36.05, 65.72 and 88.39 seconds fall within one video frame of
+a hard cut. The earlier 31 ms peak at 9.56 has no comparable change of picture. Times here
+are from the film clock, which starts earlier than the route.
+
+Occlusion readback (`791161`) also shows up at 32.44 s but misses the first peak. This build
+registers `r.NumBufferedOcclusionQueries` with a default of one. [Epic's reference](https://dev.epicgames.com/documentation/unreal-engine/unreal-engine-console-variables-reference)
+describes the tradeoff between fewer waits and older visibility results. Leave that alone.
+Identify the worker tasks first. Check for late scenery and use repeated uninstrumented flights
+before recommending any change. Local traces in `captures/engine-flight/{original1,stream1}/profile`.
+
 ## Looked at and left
 
 - The engine has settings that spread texture uploads over frames (`r.Streaming.MaxNumTexturesToStreamPerFrame`,
