@@ -3,12 +3,15 @@
 Use the shared analysis Python. Report the mean of each pair of run rates, including the rate of the
 slowest 1% computed separately per run. The interval is 3 to 146 seconds throughout. A mode name on
 a folder is not evidence that the lighting actually ran. Check the log and the renderer counters too.
+--check-rr verifies the recommended RR requests and runtime on the test card in every lighting run.
+--against BASELINE checks the earlier fourteen runs separately and compares the two passes in order.
 """
 
 import argparse
 import csv
 import re
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 import shared_python  # noqa: F401
@@ -34,6 +37,43 @@ OFF = {
     "Streaming Fix",
     "Vegetation and Hair Fix",
 }
+
+
+# These are the versions and feature requests for the performance table on the test card.
+# Other configurations, including the game's original library, can still run the mod.
+RR_RELEASE = "310.9.16"
+
+
+def check_rr_setup(log):
+    """Require evidence from feature creation and the library actually loaded. A request isn't a driver decision."""
+    primary = secondary = libraries = 0
+    for line in re.findall(r"Ray Reconstruction: ([^\r\n]+)", log):
+        if line.startswith("running from "):
+            modules = line.removeprefix("running from ").split("; ")
+            for module in modules:
+                name = re.split(r"[\\/]", module)[-1]
+                if name.lower() != f"nvngx_dlssd.dll ({RR_RELEASE}.0)":
+                    raise ValueError(f"expected the loaded RR runtime {RR_RELEASE}.0")
+            libraries += 1
+        elif line.startswith("no second feature"):
+            raise ValueError("RR fell back to one view")
+        elif line.startswith(("feature for ", "a second feature for ")):
+            second = line.startswith("a second ")
+            request = line.removeprefix("a second ")
+            if not (
+                request.startswith("feature for 1920x1080 -> 3840x2160, quality mode 0,")
+                and f", preset F asked (Auto, SDK {RR_RELEASE} default)" in request
+                and request.endswith(": created")
+            ):
+                raise ValueError("expected successful 4K Performance RR creation with Auto requesting F")
+            if second:
+                secondary += 1
+            else:
+                primary += 1
+    if not primary or not secondary:
+        raise ValueError("missing creation of one or both RR views")
+    if primary != libraries:
+        raise ValueError("missing or unmatched RR library report")
 
 
 def check_profile(log, mode):
@@ -76,13 +116,16 @@ def check_session_log(text, mode, name):
         raise ValueError("session did not finish and restore")
 
 
-def read_run(folder, mode):
+def read_run(folder, mode, *, verify_rr=False):
     console = folder.with_suffix(".txt").read_bytes().replace(b"\0", b"").decode("utf-8", "replace")
     check_session_log(console, mode, folder.name)
     with (folder / "film.csv").open(encoding="utf-8") as f:
         if not f.readline().startswith("# unfilmed,"):
             raise ValueError("expected an unfilmed run")
-    build = check_profile((folder / "ReShade.log").read_text(encoding="utf-8"), mode)
+    log = (folder / "ReShade.log").read_text(encoding="utf-8")
+    build = check_profile(log, mode)
+    if verify_rr and mode not in ("base", "game"):
+        check_rr_setup(log)
     first, ms, gpu, _ = compare_film.checked_times(folder, (3, 146))
     mean, low = compare_film.rates(ms)
     return build, first, (mean, low, gpu.mean())
@@ -120,16 +163,23 @@ def check_docs(build, rates):
         check_rates(name, text, rates)
 
 
-def table(root, verify_docs=False):
-    starts, builds, rows = set(), set(), []
+@dataclass
+class Flights:
+    build: str
+    pairs: dict[str, np.ndarray]
+    order: list[str]
+    starts: set[int]
+
+
+def measure(root, verify_rr=False):
+    starts, builds, pairs = set(), set(), {}
     passes = ([], [])
-    rates = {}
     for mode in PROFILES:
         pair = []
         for index, suffix in enumerate(("", "_2")):
             folder = root / (mode + suffix)
             try:
-                build, first, stats = read_run(folder, mode)
+                build, first, stats = read_run(folder, mode, verify_rr=verify_rr)
                 if first in starts:
                     raise ValueError("duplicate run clock")
                 starts.add(first)
@@ -141,36 +191,70 @@ def table(root, verify_docs=False):
             except (OSError, ValueError, KeyError, IndexError, TypeError, csv.Error) as error:
                 raise ValueError(f"{folder.name}: {error}") from error
             pair.append(stats)
-        fps, low, gpu = np.mean(pair, axis=0)
+        pairs[mode] = np.array(pair)
+    forward = [mode for _, mode in sorted(passes[0])]
+    backward = [mode for _, mode in sorted(passes[1], reverse=True)]
+    if max(passes[0]) >= min(passes[1]) or forward != backward:
+        raise ValueError("expected a complete first pass and a second in reverse order")
+    return Flights(next(iter(builds)), pairs, forward, starts)
+
+
+def differences(new, old):
+    """Pair first pass with first pass before averaging. Keep both changes visible."""
+    if old.starts & new.starts:
+        raise ValueError("the two tables share a run clock")
+    if new.order != old.order:
+        raise ValueError("different flight order between tables")
+    rows = [
+        f"Change from {old.build} to {new.build}, in FPS except for GPU time",
+        "",
+        "| Mode | Change 1 / 2 | Mean change | Slowest 1% change | GPU busy ms change |",
+        "| --- | ---: | ---: | ---: | ---: |",
+    ]
+    for mode in PROFILES:
+        delta = new.pairs[mode] - old.pairs[mode]
+        fps, low, gpu = delta.mean(axis=0)
+        rows.append(f"| {mode} | {delta[0, 0]:+z.2f} / {delta[1, 0]:+z.2f} | {fps:+z.2f} | {low:+z.2f} | {gpu:+z.2f} |")
+    return "\n".join(rows)
+
+
+def table(root, verify_docs=False, *, verify_rr=False, against=None):
+    results = measure(root, verify_rr)
+    rows = [f"Lighting build {results.build}, 143 seconds per run"]
+    if verify_rr:
+        rows.append(f"RR on both views, Auto requested F, SDK {RR_RELEASE}, loaded runtime {RR_RELEASE}.0")
+    rows.extend(
+        [
+            "",
+            "| Mode | FPS 1 / 2 | Mean FPS | Slowest 1% 1 / 2 | Mean slowest 1% | GPU busy ms |",
+            "| --- | ---: | ---: | ---: | ---: | ---: |",
+        ]
+    )
+    rates = {}
+    for mode, pair in results.pairs.items():
+        fps, low, gpu = pair.mean(axis=0)
         rates[mode] = fps, low
         a, b = pair
         rows.append(
             f"| {mode} | {a[0]:.1f} / {b[0]:.1f} | {fps:.1f} | {a[1]:.1f} / {b[1]:.1f} | {low:.1f} | {gpu:.2f} |"
         )
-    forward = [mode for _, mode in sorted(passes[0])]
-    backward = [mode for _, mode in sorted(passes[1], reverse=True)]
-    if max(passes[0]) >= min(passes[1]) or forward != backward:
-        raise ValueError("expected a complete first pass and a second in reverse order")
-    build = next(iter(builds))
     if verify_docs:
-        check_docs(build, rates)
-    return "\n".join(
-        [
-            f"Lighting build {build}, 143 seconds per run",
-            "",
-            "| Mode | FPS 1 / 2 | Mean FPS | Slowest 1% 1 / 2 | Mean slowest 1% | GPU busy ms |",
-            "| --- | ---: | ---: | ---: | ---: | ---: |",
-            *rows,
-        ]
-    )
+        check_docs(results.build, rates)
+    if against is not None:
+        rows.extend(["", differences(results, measure(against, verify_rr))])
+    return "\n".join(rows)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("folder", type=Path)
     parser.add_argument("--check-docs", action="store_true", help="Check the guide, release notes and lighting status")
+    parser.add_argument(
+        "--check-rr", action="store_true", help="Check Auto, preset F and the loaded RR runtime on both passes"
+    )
+    parser.add_argument("--against", type=Path, metavar="BASELINE", help="Show changes from another complete table")
     args = parser.parse_args()
     try:
-        print(table(args.folder, args.check_docs))
+        print(table(args.folder, args.check_docs, verify_rr=args.check_rr, against=args.against))
     except ValueError as error:
         sys.exit(f"No table. {error}")

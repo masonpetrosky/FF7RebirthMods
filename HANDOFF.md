@@ -65,11 +65,11 @@ The user asked two things.
   `dist/FF7RebirthMods-v0.3.0-72f7b0f-checked.zip` have the same SHA-256. Preserve that exact DLL through
   packaging with `-TestedAddonSha256` and the hash recorded before testing. The checkout now includes later
   lighting changes. Keep this build private.
-- Recheck the results with `python tools/flight_table.py captures/compare/inn_72f7b0f --check-docs`. All 14
+- Recheck the results with `python tools/flight_table.py captures/compare/inn_72f7b0f --check-rr`. All 14
   unfilmed Chapter 12 flights passed. Two 143-second runs per mode, opposite orders, Frame Limit alone 164.2 fps,
   lighting off 160.3, default 77.7, full RT and PT about 56 on Performance or 47 on Quality. Every mean was
-  within 0.4 fps of `ea89d84` in `captures/compare/final_a`. The guide, release notes,
-  status and local drafts use the new figures. Repeat if the renderer or defaults change.
+  within 0.4 fps of `ea89d84` in `captures/compare/final_a`. The guide now uses `e309fe1` below.
+  Repeat if the renderer or defaults change.
 - Rechecked RR Auto, D, E and F on 310.9.16 with `rr_test`. The pinned SDK fetch now verifies SHA-256,
   reuses matching files and retries after a transient failure. A local server tests recovery on CI.
 - `tools/chapter_tour.py opening` records a chapter's first cuts. Use `cuts` to verify the shot before `specks`.
@@ -107,9 +107,16 @@ The user asked two things.
    and number of changed lamps. Five 4K HDR recordings passed, including a pair at the same view frame.
    Discarded an incomplete recording after a disk write timeout and captured a native-resolution crop.
    The rare pink flash did not recur. All six sessions closed and restored the DLL, settings and saves.
-   **Next** repeat the 14 unfilmed Chapter 12 flights on a clean build before updating the private package
-   or installation. Compare against `captures/compare/inn_72f7b0f`. Keep the current install backed up and
-   verify the settings and saves after testing.
+   **Checked private build `e309fe1`** passed 14 unfilmed Chapter 12 flights. The second pass reversed
+   the order. Every mean was within 0.26 FPS of the installed build. The guide, release notes and
+   local drafts now show this build. Restored and verified the installed `72f7b0f`, INI and saves.
+   The measured binary is in `build/inn-probes/e309fe1.addon64` and
+   `dist/FF7RebirthMods-v0.3.0-e309fe1-checked.zip`. Keep the release private.
+   Compare the two sets with `python tools/flight_table.py captures/compare/inn_e309fe1 --against captures/compare/inn_72f7b0f --check-docs --check-rr`.
+   This verifies RR's loaded 310.9.16 runtime and Auto asking for F on both views. The driver can still
+   override that request. Exact hashes and results in `private/inn-cuts/switch-tests.md`.
+   **Next** for the occasional hair flash, replay the same probe sampling seed as a problematic
+   game view frame and check indirect light and RR separately. Keep both the bright and normal examples.
 3. **Never tested:** a whole playthrough, a card with less than 16 GB, another PC.
 4. **Where more speed could come from:** rays through hair (in a close-up nearly all of the lamps' shadow cost; opacity
    micromaps through NVAPI would answer them in hardware), building the ray structures on the async compute queue, and

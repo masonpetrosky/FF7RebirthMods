@@ -1613,6 +1613,27 @@ def test_flight_table(root):
     rejects(lambda: ft.check_profile(lighting("rtq").replace("abc1234", "abc1234+"), "rtq"), "clean build")
     rejects(lambda: ft.check_profile(lighting("pt"), "pt"), "soft-edge guide")
 
+    # A preset request alone cannot tell which RR DLL was in use. Require both views to be created.
+    rr = (
+        "Ray Reconstruction: feature for 1920x1080 -> 3840x2160, quality mode 0, flags 0xB, "
+        "preset F asked (Auto, SDK 310.9.16 default) (the game recreated its DLSS): created\n"
+        "Ray Reconstruction: running from X:\\test (x86)\\nvngx_dlssd.dll (310.9.16.0)\n"
+        "Ray Reconstruction: a second feature for 1920x1080 -> 3840x2160, quality mode 0, flags 0xB, "
+        "preset F asked (Auto, SDK 310.9.16 default), for the views a camera cut keeps: created\n"
+    )
+    ft.check_rr_setup(rr)
+    for bad, reason in (
+        (rr.replace("310.9.16.0", "310.3.0.0"), "runtime"),
+        (rr.replace("310.9.16.0)", "310.9.16.0); nvngx_dlssd.dll (version unknown)"), "runtime"),
+        (rr.replace("running from", "other"), "library report"),
+        (rr.replace("preset F", "preset D", 1), "Auto requesting F"),
+        (rr.replace("Auto, SDK 310.9.16 default", "RayReconstructionPreset"), "Auto requesting F"),
+        (rr.replace("keeps: created", "keeps: creation failed"), "creation"),
+        (rr.split("a second feature")[0], "both RR views"),
+        (rr + "Ray Reconstruction: no second feature (low memory)", "one view"),
+    ):
+        rejects(lambda bad=bad: ft.check_rr_setup(bad), reason)
+
     # read_run is called by mode, first then second. The second tour visits the modes in reverse.
     clocks = [tick for i in range(7) for tick in (i, 13 - i)]
     runs = [(None if i < 2 else "abc1234", clocks[i], (60 + i, 30 + i, 12)) for i in range(14)]
@@ -1629,6 +1650,22 @@ def test_flight_table(root):
         rejects(lambda: ft.table(Path(root)), "reverse order")
     with patch.object(ft, "read_run", side_effect=[*runs[:-1], (runs[-1][0], -1, runs[-1][2])]):
         rejects(lambda: ft.table(Path(root)), "complete first pass")
+
+    # Compare passes separately, preserving opposite changes even if their mean is zero.
+    older = [
+        ("def1234" if build else None, tick + 20, (fps + (1 if i % 2 else -1), low - 2, busy + 0.5))
+        for i, (build, tick, (fps, low, busy)) in enumerate(runs)
+    ]
+    with patch.object(ft, "read_run", side_effect=runs + older) as read:
+        text = ft.table(Path(root), verify_rr=True, against=Path(root) / "old")
+        assert read.call_count == 28 and all(c.kwargs["verify_rr"] for c in read.call_args_list)
+        assert "Change from def1234 to abc1234" in text
+        assert "base | +1.00 / -1.00 | +0.00 | +2.00 | -0.50 |" in text
+    with patch.object(ft, "read_run", side_effect=runs + runs):
+        rejects(lambda: ft.table(Path(root), against=Path(root)), "share a run")
+    older[2:6] = older[4:6] + older[2:4]
+    with patch.object(ft, "read_run", side_effect=runs + older):
+        rejects(lambda: ft.table(Path(root), against=Path(root)), "different flight order")
 
     values = {"ptq": (47.04, 23.87)}
 
