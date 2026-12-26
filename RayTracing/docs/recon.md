@@ -1323,7 +1323,53 @@ too few trials to infer how often a door changes through RR.
 **Follow up separately.** The sixth cut showed brighter hair briefly in one run of each build. In
 the 4K box (2560,930)–(2780,1050), median brightness in those runs went from 11.31 to 7.02 nits
 and 9.60 to 6.13 in seven frames. In the other pair it went from 5.63 to 6.41 and 7.14 to 6.26.
-Check direct light and the game's own picture before attributing this to the probes.
+
+### A bright patch on hair at the sixth cut (2026-12-26)
+
+On the first 4K present take a wider patch across the hair, x 2400–2769 and y 943–1143. Decode HDR before
+taking the pixel median. Green's share below uses the three channel medians divided by their sum. The
+two brighter PT samples both look pink across the hair and neck. The camera is moving by frame four.
+
+| Chapter 2, two runs per row | Median luminance (nits) | Green's share |
+|---|---|---|
+| Game lighting | 11.00 / 11.04 | 33.28% / 33.34% |
+| PT before the sampling change | 6.65 / 11.81 | 33.14% / 28.97% |
+| PT with the sampling change | 8.21 / 10.40 | 32.97% / 28.29% |
+| PT keeping the game's direct lighting | 8.04 / 10.98 | 33.14% / 34.62% |
+
+A temporary shader split the character's indirect light in each block of four 64-pixel squares.
+Five starts, eight pixels left out around each edge. Everything on gave 8.15–9.45 nits, distant light
+alone 8.27–9.62, nearby light alone 1.92–1.98 and neither 1.86–1.88. The direct pass stayed on.
+The distant probes account for most of the light in this patch. **None of the five reproduced the
+pink flash**, so this test cannot assign its cause. On three of the runs the game drew 24 lamps on
+the first frame and we retained 11 more. All 11 were out of reach of the camera by at least 5 m.
+Two of the eight diagnostic sessions had [a failed close](../../docs/one-addon.md#the-game-that-does-not-close-2026-12-24)
+after the last frame. We included their measurements and counted both sessions as failed.
+
+The [offline test](lighting-tests.md#replaying-the-december-23-captures) now records the three channels
+as well as luminance. A uniform rise in light leaves the channel shares unchanged. Keeping both
+measurements matters. With the sixth shot's 24 drawn lamps on the static Kalm view, daylight off,
+one tile's red share rose 4.51 percentage points while its brightness was 0.953 of its settled value.
+The brightest tile across those cuts was at 1.53 times its settled value in a different cut.
+
+On the same view with its usual 39 lamps, 64 cuts each at seed 0, the largest **first-frame** change
+of a channel's share on a steady tile was 1.92 points for a lamp reset with daylight, 4.49 with the
+lamps alone and 5.17 after moving the probes away and back with daylight. With the sixth shot's lamps
+the first two numbers were 1.95 and 4.51. These are measurements before RR, in a view about 1.6 m
+from that cut's camera. The replay marks all the lamps as changed and holds the light sources fixed.
+The real shot changes both the view and the sources.
+
+**Test only.** A lamp reset can leave a long-lived probe with many rounds but very few samples of the new
+light. While the lamp history was shorter than the daylight history, a trial gave each extra
+256-ray pass its share by ray count once the lamp history exceeded four 64-ray updates. In the lamps-only
+replay with the sixth shot's inputs, the number of cuts with any steady tile outside 0.8–1.25 of settled
+light on frame zero fell from 31 to 7 of 64. Variation across cuts fell from 7.53% to 4.91%. Variation
+in frames 4–11 rose from 2.51% to 2.75% while steps between those frames fell from 3.78% to 1.98%.
+With the usual 39 lamps, outlier cuts fell from 28 to 11 on the first frame with the same tradeoff
+later. Both comparisons use the same seed and geometry. The largest first-frame shift in channel share
+fell from 4.51 to 3.62 points with 24 lamps and from 4.49 to 3.80 with 39. Before changing the renderer,
+switch lamps to measure how fast the previous shot's light goes away. The existing `shot_lights` test switches lamps but misses this
+case because it never calls `RecordUpdateAsked`.
 
 ## The first frame in the inn (2026-12-26)
 

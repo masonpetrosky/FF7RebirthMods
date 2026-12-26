@@ -1152,6 +1152,27 @@ def test_cut_light(root):
 
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "RayTracing" / "tools"))
     import cut_light
+    from rdc import replay_scene
+
+    parser = replay_scene.argparse.ArgumentParser()
+    replay_scene.add_cut_options(parser, parser.add_mutually_exclusive_group())
+    for opt in ("--lamp-cuts", "--night-cuts", "--place-cuts"):
+        args = parser.parse_args([opt, "8", "--cut-seed", "123"])
+        replay_scene.check_cut_options(parser, args)
+        assert (args.cut_option, args.cut_count, args.cut_seed) == (opt, 8, 123)
+    for invalid_args in (
+        "--lamp-cuts 0",
+        "--cut-seed 1",
+        "--place-cuts 3 --lamp-cuts 3",
+        "--lamp-cuts 3 --cut-seed -1",
+    ):
+        with contextlib.redirect_stderr(io.StringIO()):
+            try:
+                replay_scene.check_cut_options(parser, parser.parse_args(invalid_args.split()))
+            except SystemExit as error:
+                assert error.code == 2
+            else:
+                raise AssertionError(f"accepted {invalid_args}")
 
     # Two uncut blocks followed by three cuts, one bright and one dim outlier. Exclude flicker and black.
     header = b"CUT1 32 2 2 60 2 3 0\n"
@@ -1195,6 +1216,52 @@ def test_cut_light(root):
             pass
         else:
             raise AssertionError("duplicate seeds or no common tiles accepted")
+    # A balance change at constant luminance. Scalar exposure changes and black have no such shift.
+    rgb = np.repeat(data[..., None], 3, axis=-1)
+    pink = np.array([2.0, 1.0, 2.0])
+    rgb[2, 0, 0, 0] = pink / (pink @ cut_light.LUMA)
+    rgb[3, 0, 0, 0] = 0
+    rgb[4, 0, 0, 0] = 2
+    values = np.concatenate(((rgb @ cut_light.LUMA)[..., None], rgb), axis=-1).astype("<f8")
+    lamps = header.replace(b"CUT1", b"CUT2 lamps")
+    current = read("lamps.bin", lamps + values.tobytes())
+    assert current.kind == "lamps" and current.rgb is not None and current.rgb.shape == rgb.shape
+    assert np.isclose(current.shots[0, 0, 0, 0], 1.0)
+    shift = cut_light.channel_shift(current.rgb[2:, 0, 0, 0], np.ones(3))
+    np.testing.assert_allclose(shift[0], [20 / 3, -40 / 3, 20 / 3])
+    assert np.isnan(shift[1]).all() and not shift[2].any()
+    with contextlib.redirect_stdout(io.StringIO()) as report:
+        cut_light.compare([(current, current)], rgb=True)
+    assert "G -13.33 pp, 1.000x light" in report.getvalue()
+    assert "13.33       1       1" in report.getvalue()
+    places = read("places.bin", lamps.replace(b"lamps", b"place") + values.tobytes())
+    # Old and new place captures are still comparable on luminance. Don't pool different types of cut.
+    assert cut_light.ratios(places, base).shape == (3, 60, 2)
+    try:
+        cut_light.check_pair(places, current)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("compared a lamp change with a change of place")
+    try:
+        cut_light.color_report(base, base.steady)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("reported RGB for an old monochrome recording")
+    wrong = values.copy()
+    wrong[2, 0, 0, 0, 2] *= 2
+    for raw in (
+        lamps + wrong.tobytes(),
+        lamps + values.tobytes()[:-8],
+        lamps.replace(b"lamps", b"void") + values.tobytes(),
+    ):
+        try:
+            read("bad-color.bin", raw)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("accepted inconsistent color or an unknown kind of cut")
     trial.seed += 1
     try:
         cut_light.ratios(trial, base)

@@ -502,7 +502,7 @@ the exact frames that were lost on December 14.
 
 For rare changes on the inn door or the people in front of it, repeat just the
 path-traced cut to another place. A 64-cut recording takes about three minutes
-and 67 MB on the test PC. Keep the first as a control. Repeat with the same
+and 266 MB on the test PC. Keep the first as a control. Repeat with the same
 build, then with the change, using fresh log folders. For a second series add
 `--cut-seed 1000003` to both builds.
 
@@ -525,6 +525,27 @@ settle differently at a different seed. Thresholds count cuts with any such
 tile in the window average. The CSV uses one-based cuts and zero-based tile
 coordinates and frames. The ordinary `kalm.cuts` gate still exercises all four
 kinds of cut.
+
+Use `--lamp-cuts 64` in place of `--place-cuts 64` to stay in the same room.
+Both repeat the same path-traced view with all the supplied lamps marked as
+changed on each cut. The first keeps the existing probes and their daylight.
+The second moves the probe grid away and back first. To isolate the artificial
+light use `--night-cuts 64`, which runs the same lamp test without daylight.
+These tests keep the camera and lamp list fixed. The reader checks the kind
+of cut. Keep the command and capture set with the file to check the actual
+lamps and scene.
+
+Add `--rgb` to the reader to find a flash that leaves brightness unchanged.
+CUT2 stores four doubles per tile (luminance, red, green, blue). The reader
+checks the luminance against the channels and still accepts CUT1 for brightness
+comparisons of changes of place. It averages each channel over the window,
+then reports how much its share of the sum of the three changed from the
+uncut mean, in percentage points. A uniform change in exposure leaves these
+shares unchanged. The report gives the 95th percentile over tiles and cuts,
+the largest shift, the signed change of that channel and the brightness ratio
+at the same tile. The five-point count flags cuts to inspect. Black has no
+channel shares and counts separately. Use the full-resolution recording
+to judge the result after reconstruction.
 
 For a comparison across seeds, use `cut_light.py --pairs A0 B0 A1 B1` where
 each argument is a path to a recording. A and B must have the same seed

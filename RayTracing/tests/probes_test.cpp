@@ -197,7 +197,8 @@ int main(int argc, char** argv) {
   bool player_lighting = false, player_profile = false, player_noise = false;
   bool moving_set = false;  // --moving-set: characters and props are all the view shows, in a set that flies
   uint32_t player_stale = 0, player_cuts = 0, player_own_rays = 0;
-  bool place_only = false;
+  using ff7rt::probes_test::CutCase;
+  CutCase cut_case = CutCase::kAll;
   std::string player_variants;
   bool rr_only = false;  // --rr-only: run only the RR pixel/contact/bounce-cache checks (parallelized in run_tests.sh)
   // --pt-reference N: the path-traced mode's indirect light (PathIndirect, as the add-on records it) over N frames
@@ -462,8 +463,14 @@ int main(int argc, char** argv) {
       player_stale = static_cast<uint32_t>(std::max(0, std::atoi(argv[++i])));
       player_lighting = rr_only = true;
     }
-    if ((std::string(argv[i]) == "--player-cuts" || std::string(argv[i]) == "--place-cuts") && i + 1 < argc) {
-      place_only = std::string(argv[i]) == "--place-cuts";
+    if ((std::string(argv[i]) == "--player-cuts" || std::string(argv[i]) == "--place-cuts" ||
+         std::string(argv[i]) == "--lamp-cuts" || std::string(argv[i]) == "--night-cuts") &&
+        i + 1 < argc) {
+      const std::string option = argv[i];
+      if (option == "--place-cuts") cut_case = CutCase::kPlace;
+      else if (option == "--lamp-cuts") cut_case = CutCase::kLamps;
+      else if (option == "--night-cuts") cut_case = CutCase::kNight;
+      else cut_case = CutCase::kAll;
       player_cuts = static_cast<uint32_t>(std::max(0, std::atoi(argv[++i])));
       player_lighting = rr_only = true;
     }
@@ -1945,7 +1952,7 @@ int main(int argc, char** argv) {
   };
   if (player_lighting) {
     if (player_stale != 0) ff7rt::probes_test::RunStaleLighting(ctx, player_stale);
-    else if (player_cuts != 0) ff7rt::probes_test::RunPlayerCuts(ctx, player_cuts, place_only);
+    else if (player_cuts != 0) ff7rt::probes_test::RunPlayerCuts(ctx, player_cuts, cut_case);
     else ff7rt::probes_test::RunPlayerLighting(ctx, player_profile, player_noise, player_own_rays);
     return finish();
   }

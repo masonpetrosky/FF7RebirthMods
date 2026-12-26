@@ -311,15 +311,15 @@ def main():
     cpu = dict(cpu_checks(root))
     gpu = dict(gpu_checks(root)) | dict(scene_checks(root, args.log.resolve()))
     commands = cpu | gpu
-    if args.place_cuts:
+    if args.cut_option:
         key, cmd = scene_test(
             root,
             args.log.resolve(),
             "kalm",
             "cuts",
             "player",
-            "--place-cuts",
-            str(args.place_cuts),
+            args.cut_option,
+            str(args.cut_count),
             "--cut-seed",
             str(args.cut_seed),
         )

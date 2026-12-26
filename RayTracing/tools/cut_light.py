@@ -1,10 +1,11 @@
-"""Locate persistent changes in probe light in --place-cuts recordings.
+"""Locate changes in probe light in --place-cuts, --lamp-cuts and --night-cuts recordings.
 
 Use the shared analysis Python. Each file contains the uncut baseline followed by the cuts.
 The first file selects the steady tiles for every run. A comparison uses the same seed and
 frame counts, so a tile can't leave the test just because a change made it noisier.
 All coordinates are zero-based tile indices. --csv writes the steady tiles for each cut.
 For paired comparisons across seeds use --pairs A0 B0 A1 B1, with one file per run.
+Use --rgb to show changes in channel balance beside the brightness measurements (CUT2 only).
 """
 
 import argparse
@@ -14,6 +15,7 @@ from pathlib import Path
 
 import numpy as np
 
+LUMA = np.array([0.2126, 0.7152, 0.0722])
 WINDOWS = ((0, 1), (1, 4), (4, 12), (12, 28), (28, 60))
 
 
@@ -26,23 +28,39 @@ class Cuts:
     shots: np.ndarray
     settled: np.ndarray
     steady: np.ndarray
+    kind: str
+    rgb: np.ndarray | None
 
 
 def load(path):
     with path.open("rb") as file:
         header = file.readline(160)
     fields = header.split()
-    if not header.endswith(b"\n") or len(fields) != 8 or fields[0] != b"CUT1":
-        raise ValueError(f"{path}: expected a CUT1 recording")
-    tile, width, height, frames, looks, cuts, seed = map(int, fields[1:])
+    if header.endswith(b"\n") and len(fields) == 8 and fields[0] == b"CUT1":
+        kind, channels = "place", 1
+    elif (
+        header.endswith(b"\n")
+        and len(fields) == 9
+        and fields[0] == b"CUT2"
+        and fields[1] in (b"place", b"lamps", b"night")
+    ):
+        kind, channels = fields[1].decode("ascii"), 4
+    else:
+        raise ValueError(f"{path}: expected a CUT1 or CUT2 recording")
+    tile, width, height, frames, looks, cuts, seed = map(int, fields[-7:])
     if min(tile, width, height, looks, cuts) < 1 or frames != WINDOWS[-1][1] or seed < 0:
         raise ValueError(f"{path}: invalid cut counts or dimensions")
-    shape = (looks + cuts, frames, height, width)
-    if path.stat().st_size != len(header) + 8 * (looks + cuts) * frames * height * width:
+    shape = (looks + cuts, frames, height, width, channels)
+    if path.stat().st_size != len(header) + 8 * (looks + cuts) * frames * height * width * channels:
         raise ValueError(f"{path}: incomplete or extra tile data")
-    data = np.memmap(path, "<f8", "r", offset=len(header), shape=shape)
-    if not np.isfinite(data).all() or data.min() < 0:
-        raise ValueError(f"{path}: invalid luminance")
+    raw = np.memmap(path, "<f8", "r", offset=len(header), shape=shape)
+    data = raw[..., 0]
+    rgb = raw[..., 1:] if channels == 4 else None
+    for block in raw:
+        if not np.isfinite(block).all() or block.min() < 0:
+            raise ValueError(f"{path}: invalid tile light")
+        if rgb is not None and not np.allclose(block[..., 0], block[..., 1:] @ LUMA, rtol=1e-9, atol=1e-12):
+            raise ValueError(f"{path}: luminance and RGB differ")
     # Match RunPlayerCuts. Include the steps across uncut control blocks in the RMS.
     seen = data[:looks].reshape(-1, height, width)
     settled = seen.mean(axis=0)
@@ -50,17 +68,18 @@ def load(path):
     steady = (settled > 0.02 * settled.mean()) & (steps < 0.02 * settled)
     if not steady.any():
         raise ValueError(f"{path}: no steady tiles")
-    return Cuts(path, tile, seed, data[:looks], data[looks:], settled, steady)
+    return Cuts(path, tile, seed, data[:looks], data[looks:], settled, steady, kind, rgb)
 
 
 def check_pair(run, reference):
     if (
-        run.tile != reference.tile
+        run.kind != reference.kind
+        or run.tile != reference.tile
         or run.seed != reference.seed
         or run.shots.shape != reference.shots.shape
         or run.controls.shape != reference.controls.shape
     ):
-        raise ValueError(f"{run.path}: geometry, seed or sample counts differ")
+        raise ValueError(f"{run.path}: cut type, geometry, seed or sample counts differ")
     held = reference.steady
     if np.any(run.settled[held] <= 0):
         raise ValueError(f"{run.path}: a reference tile went dark")
@@ -114,13 +133,57 @@ def report(run, reference, writer=None):
                 writer.writerow([run.path, c + 1, tx, ty, run.settled[ty, tx], *(w[c, t] for w in means)])
 
 
-def compare(pairs, box=None):
+def channel_shift(rgb, baseline):
+    """Signed shifts of the three shares of total linear RGB, in percentage points. Black has no shares."""
+
+    def shares(values):
+        total = values.sum(axis=-1, keepdims=True)
+        return np.divide(values, total, where=total > 0, out=np.full(values.shape, np.nan))
+
+    return 100 * (shares(rgb) - shares(baseline))
+
+
+def color_report(run, mask, baseline=None):
+    """Compare the balance after a cut with the steady light. Average light before normalizing."""
+    if run.rgb is None:
+        raise ValueError(f"{run.path}: measuring color needs a CUT2 recording")
+    y, x = np.nonzero(mask)
+    data = run.rgb[:, :, mask]
+    looks = len(run.controls)
+    if baseline is None:
+        baseline = data[:looks].mean(axis=(0, 1))
+    print(f"{run.path}, {run.kind}, seed {run.seed}, {len(x)} tiles")
+    print("Largest channel share shift in percentage points. Counts are blocks with any such tile.")
+    print("    frames    p95   worst   >5 pp   black   largest shift and brightness at the same tile")
+    for name, samples in [
+        ("uncut", data[:looks, 28:]),
+        *((f"{a}-{b - 1}", data[looks:, a:b]) for a, b in WINDOWS),
+    ]:
+        rgb = samples.mean(axis=1)
+        shift = channel_shift(rgb, baseline)
+        size = np.abs(shift).max(axis=-1)
+        valid = np.isfinite(size)
+        black = (~valid).any(axis=1).sum()
+        if not valid.any():
+            print(f"{name:>10}    n/a     n/a       0 {black:7d}")
+            continue
+        c, t = np.unravel_index(np.nanargmax(size), size.shape)
+        k = np.abs(shift[c, t]).argmax()
+        level = (rgb[c, t] @ LUMA) / (baseline[t] @ LUMA)
+        print(
+            f"{name:>10} {np.nanpercentile(size, 95):6.2f} {size[c, t]:7.2f}"
+            f" {(size > 5).any(axis=1).sum():7d} {black:7d}   block {c + 1}, tile ({x[t]}, {y[t]}),"
+            f" {'RGB'[k]} {shift[c, t, k]:+.2f} pp, {level:.3f}x light"
+        )
+
+
+def compare(pairs, box=None, rgb=False):
     """Paired A/B runs. Pool the uncut controls of A to give both arms one fixed scale per tile."""
     reference = pairs[0][0]
     for a, b in pairs:
         check_pair(b, a)
-        if a.tile != reference.tile or a.shots.shape != reference.shots.shape:
-            raise ValueError("pair geometry or cut counts differ")
+        if a.kind != reference.kind or a.tile != reference.tile or a.shots.shape != reference.shots.shape:
+            raise ValueError("pair cut type, geometry or cut counts differ")
     if len({a.seed for a, _ in pairs}) != len(pairs):
         raise ValueError("use distinct seeds across pairs")
     mask = np.logical_and.reduce([a.steady for a, _ in pairs])
@@ -176,10 +239,19 @@ def compare(pairs, box=None):
             f"   {level:6s}   {a[3]:6.2%} {b[3]:6.2%}    {a[4]:6.2%} {b[4]:6.2%}     {a[5]:4d} {b[5]:4d}"
         )
 
+    if rgb:
+        if any(run.rgb is None for pair in pairs for run in pair):
+            raise ValueError("--rgb needs CUT2 recordings for both arms")
+        baseline = np.mean([a.rgb[: len(a.controls), :, mask].mean(axis=(0, 1)) for a, _ in pairs], axis=0)
+        for pair in pairs:
+            for run in pair:
+                color_report(run, mask, baseline)
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("files", type=Path, nargs="+")
+    parser.add_argument("--rgb", action="store_true", help="also report channel share shifts (CUT2)")
     output = parser.add_mutually_exclusive_group()
     output.add_argument("--csv", type=Path, help="new file with one row per cut and steady tile")
     output.add_argument("--pairs", action="store_true", help="pool A/B pairs, one control and trial per seed")
@@ -196,8 +268,10 @@ def main():
     if args.box and not args.pairs:
         parser.error("--box needs --pairs")
     runs = [load(path) for path in args.files]
+    if args.rgb and any(run.rgb is None for run in runs):
+        parser.error("--rgb needs CUT2 recordings")
     if args.pairs:
-        compare(list(zip(runs[::2], runs[1::2], strict=True)), args.box)
+        compare(list(zip(runs[::2], runs[1::2], strict=True)), args.box, args.rgb)
         return
     for run in runs:
         check_pair(run, runs[0])
@@ -212,6 +286,9 @@ def main():
     else:
         for run in runs:
             report(run, runs[0])
+    if args.rgb:
+        for run in runs:
+            color_report(run, runs[0].steady)
 
 
 if __name__ == "__main__":

@@ -152,7 +152,11 @@ constexpr Arm kArms[] = {
 
 }  // namespace
 
-void RunPlayerCuts(Context& ctx, uint32_t cuts, bool place_only) {
+void RunPlayerCuts(Context& ctx, uint32_t cuts, CutCase which) {
+  if ((which == CutCase::kLamps || which == CutCase::kNight) && ctx.day_lamps.empty()) {
+    ctx.check(false, "the cut to other lamps needs a capture with lamps");
+    return;
+  }
   auto& sample = ctx.scene.sample;
   size_t slot = sample.uav_count();
   for (size_t u = 0; u < sample.uav_count(); ++u)
@@ -166,27 +170,23 @@ void RunPlayerCuts(Context& ctx, uint32_t cuts, bool place_only) {
   const uint32_t across = ctx.width / kTile, down = ctx.height / kTile;
   uint32_t clock = 71000 + ctx.pt_seed;
   ctx.frame += ctx.pt_seed;
-  // Row-major doubles in nits, one tile grid per frame. The first kLooks shots are uncut controls.
+  // CUT2 is a row-major grid of (Y, R, G, B) doubles per frame. Keep CUT1's per-pixel luminance calculation
+  // for direct comparisons. The first kLooks shots are uncut controls.
   std::ofstream recording;
-  if (place_only && !ctx.images.empty()) {
+  if (which != CutCase::kAll && !ctx.images.empty()) {
     recording.open(ctx.images + "_cuts.bin", std::ios::binary);
-    recording << "CUT1 " << kTile << ' ' << across << ' ' << down << ' ' << kFrames << ' ' << kLooks << ' ' << cuts
-              << ' ' << ctx.pt_seed << '\n';
+    const char* kind = which == CutCase::kPlace ? "place" : which == CutCase::kNight ? "night" : "lamps";
+    recording << "CUT2 " << kind << ' ' << kTile << ' ' << across << ' ' << down << ' ' << kFrames << ' ' << kLooks
+              << ' ' << cuts << ' ' << ctx.pt_seed << '\n';
     if (!recording) {
       ctx.check(false, "could not create the cut recording");
       reflections::Shutdown();
       return;
     }
   }
-  const auto keep = [&](const std::vector<Tiles>& frames) {
-    if (!recording.is_open()) return;
-    for (const auto& tiles : frames)
-      recording.write(reinterpret_cast<const char*>(tiles.data()),
-                      static_cast<std::streamsize>(tiles.size() * sizeof(double)));
-  };
   std::vector<double> asked_probes;
   // One frame of the view, `since` a cut (0: its first): each tile's light. None: it could not be recorded.
-  const auto frame = [&](const Arm& arm, uint32_t since) {
+  const auto frame = [&](const Arm& arm, uint32_t since, bool save = true) {
     Tiles tiles;
     const auto at_once = [&](const float camera[3], Span* span) {
       ctx.gpu.Run([&](ID3D12GraphicsCommandList* list) {
@@ -240,34 +240,58 @@ void RunPlayerCuts(Context& ctx, uint32_t cuts, bool place_only) {
     const std::vector<uint8_t> output = sample.UavTexels(slot);
     if (output.size() < size_t{sample.width()} * ctx.height * 8) return tiles;
     tiles.assign(size_t{across} * down, 0.0);
+    std::vector<double> color(save && recording.is_open() ? tiles.size() * 4 : 0);
     std::vector<uint32_t> each(tiles.size());
     std::iota(each.begin(), each.end(), 0u);
     std::for_each(std::execution::par, each.begin(), each.end(), [&](uint32_t t) {
       const size_t left = size_t{t % across} * kTile, top = size_t{t / across} * kTile;
-      double sum = 0;
+      double sum = 0, red = 0, green = 0, blue = 0;
       for (size_t y = top; y < top + kTile; ++y)
         for (size_t x = left; x < left + kTile; ++x) {
           uint16_t half[4];
           std::memcpy(half, output.data() + (y * sample.width() + x) * 8, sizeof(half));
-          const double light =
-              Luminance(test::HalfToFloat(half[0]), test::HalfToFloat(half[1]), test::HalfToFloat(half[2]));
-          if (std::isfinite(light)) sum += light;
+          const float r = test::HalfToFloat(half[0]), g = test::HalfToFloat(half[1]), b = test::HalfToFloat(half[2]);
+          sum += Luminance(r, g, b);
+          red += r;
+          green += g;
+          blue += b;
         }
-      tiles[t] = sum / (double{kTile} * kTile * ctx.pre_exposure);
+      const double scale = double{kTile} * kTile * ctx.pre_exposure;
+      tiles[t] = sum / scale;
+      if (!color.empty()) {
+        color[4 * t] = tiles[t];
+        color[4 * t + 1] = red / scale;
+        color[4 * t + 2] = green / scale;
+        color[4 * t + 3] = blue / scale;
+      }
     });
+    if (std::any_of(tiles.begin(), tiles.end(), [](double v) { return !std::isfinite(v); })) {
+      ctx.error = "nonfinite light in the cut replay";
+      return Tiles{};
+    }
+    if (!color.empty())
+      recording.write(reinterpret_cast<const char*>(color.data()),
+                      static_cast<std::streamsize>(color.size() * sizeof(double)));
     return tiles;
   };
   probes::SetBounceCache(true, true);
   for (const Arm& arm : kArms) {
-    if (place_only && !arm.elsewhere) continue;
+    if (which != CutCase::kAll) {
+      if (arm.mode != probes::IndirectMode::kPath || arm.elsewhere != (which == CutCase::kPlace)) continue;
+      if ((arm.day_part == 2) != (which == CutCase::kNight)) continue;
+    }
     const std::string name = std::string("the light after a cut (") + arm.name + "): ";
     ctx.game_schedule.day_part = arm.day_part;
     probes::LightChanged();  // (nothing of the last arm's light in what this one settles at)
-    for (uint32_t i = 0; i < kSettles; ++i) frame(arm, 100);
+    bool whole = true;
+    for (uint32_t i = 0; i < kSettles && whole; ++i) whole = frame(arm, 100, false).size() == size_t{across} * down;
+    if (!whole) {
+      ctx.check(false, name + "could not settle: " + ctx.error);
+      break;
+    }
     std::vector<Tiles> seen;
     for (uint32_t i = 0; i < kLooks * kFrames; ++i) seen.push_back(frame(arm, 100));
     Tiles settled(size_t{across} * down), steps(settled.size());
-    bool whole = true;
     for (const Tiles& tiles : seen) whole = whole && tiles.size() == settled.size();
     if (!whole) {
       ctx.check(false, name + "not recorded: " + ctx.error);
@@ -286,7 +310,6 @@ void RunPlayerCuts(Context& ctx, uint32_t cuts, bool place_only) {
       lit.push_back(t);
       if (std::sqrt(steps[t] / static_cast<double>(seen.size() - 1)) < kSteady * settled[t]) steady.push_back(t);
     }
-    keep(seen);
     Rows still, after, still_steady, after_steady;
     for (uint32_t i = 0; i < kLooks; ++i) {
       Add(seen, size_t{i} * kFrames, settled, lit, still);
@@ -299,7 +322,6 @@ void RunPlayerCuts(Context& ctx, uint32_t cuts, bool place_only) {
         whole = whole && shot.back().size() == settled.size();
       }
       if (!whole) break;
-      keep(shot);
       Add(shot, 0, settled, lit, after);
       Add(shot, 0, settled, steady, after_steady);
     }

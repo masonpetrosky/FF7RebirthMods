@@ -227,8 +227,8 @@ class Scene:
                 params += ["--player-stale", str(args.player_stale), "--images", args.log / "player"]
             if args.player_cuts:
                 params += ["--player-cuts", str(args.player_cuts)]
-            if args.place_cuts:
-                params += ["--place-cuts", str(args.place_cuts), "--images", args.log / "player"]
+            if args.cut_option:
+                params += [args.cut_option, str(args.cut_count), "--images", args.log / "player"]
                 params += ["--pt-seed", str(args.cut_seed)]
             if args.player_own_rays:
                 params += ["--player-own-rays", str(args.player_own_rays), "--images", args.log / "player"]
@@ -314,14 +314,24 @@ class Scene:
 
 def add_cut_options(parser, group):
     group.add_argument("--place-cuts", type=int, help="repeat only cuts to a new place and record tile light")
-    parser.add_argument("--cut-seed", type=int, help="frame offset for --place-cuts")
+    group.add_argument(
+        "--lamp-cuts", type=int, help="repeat only PT lamp changes in the same place and record tile light"
+    )
+    group.add_argument("--night-cuts", type=int, help="like --lamp-cuts but without daylight")
+    parser.add_argument("--cut-seed", type=int, help="frame offset for the selected cut recording")
 
 
 def check_cut_options(parser, args):
-    if args.place_cuts is not None and not 1 <= args.place_cuts <= 2147483647:
-        parser.error("--place-cuts needs a positive 32-bit signed count")
-    if args.cut_seed is not None and (not args.place_cuts or not 0 <= args.cut_seed <= 2147483647):
-        parser.error("--cut-seed needs --place-cuts and a nonnegative 32-bit signed offset")
+    args.cut_option = None
+    for name in ("place_cuts", "lamp_cuts", "night_cuts"):
+        count = getattr(args, name)
+        if count is not None:
+            args.cut_option = "--" + name.replace("_", "-")
+            args.cut_count = count
+            if not 1 <= count <= 2147483647:
+                parser.error(f"{args.cut_option} needs a positive 32-bit signed count")
+    if args.cut_seed is not None and (not args.cut_option or not 0 <= args.cut_seed <= 2147483647):
+        parser.error("--cut-seed needs a cut recording and a nonnegative 32-bit signed offset")
     if args.cut_seed is None:
         args.cut_seed = 0
 
@@ -366,7 +376,7 @@ def main():
         parser.error("run timing separately from GPU validation")
     wanted = args.player_profile or args.player_noise or args.player_images or args.bounce_test is not None
     check_cut_options(parser, args)
-    if (wanted or args.place_cuts or args.player_cuts) and "player" not in args.tests:
+    if (wanted or args.cut_option or args.player_cuts) and "player" not in args.tests:
         parser.error("player diagnostics require the player test")
     if args.bounce_test is not None and not 0 <= args.bounce_test <= 2047:
         parser.error("--bounce-test must be in 0..2047")

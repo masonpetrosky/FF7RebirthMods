@@ -94,9 +94,14 @@ The user asked two things.
    brought late variation from 8.75% to 6.29% in 128 Kalm replays without adding rays. The four cut cases and
    all 19 available GPU tests passed validation. Thirty old fixtures are missing. Four Chapter 2 recordings
    passed. The rare door jump did not recur in either build. The installed DLL and settings are back as before.
-   **Next** check the brief bright hair on shot 6 in both builds, one run each. See the local
-   `captures/inn-probes/{oldA,newA,oldB,newB}/hair.raw` and `private/inn-cuts/probe-hair.csv`.
-   Compare with game lighting and a debug split before changing anything. Repeat the unfilmed Chapter 12
+   [Shot 6](RayTracing/docs/recon.md#a-bright-patch-on-hair-at-the-sixth-cut-2026-12-26) looked stable
+   with game lighting. The debug split showed most of the light on the hair comes from distant probes.
+   The pink flash did not recur in the split. Two sessions hit the known game shutdown faults after recording.
+   Restored and verified the DLL, settings and saves. No new renderer installed.
+   **Next** test the lamp weights in `private/inn-cuts/rest-rounds.patch` with actual changes of lamps.
+   See `private/inn-cuts/hair-tests.md`. The new offline RGB recordings hold lamps fixed and exercise the
+   reset, so they cannot detect light carried over from the previous shot. Keep the change experimental
+   until the first frame, later variation and on-screen color all check out. Repeat the unfilmed Chapter 12
    flights on a clean build before updating the private package or installation.
 3. **Never tested:** a whole playthrough, a card with less than 16 GB, another PC.
 4. **Where more speed could come from:** rays through hair (in a close-up nearly all of the lamps' shadow cost; opacity
