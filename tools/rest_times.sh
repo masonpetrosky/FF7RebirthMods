@@ -11,6 +11,8 @@ py=../../Tools/Python/analysis/Scripts/python.exe
 folder=$1 save=$2 mode=$3
 shift 3 || { echo "tools/rest_times.sh FOLDER SAVE MODE [KEY=VALUE ...]"; exit 1; }
 [ -e "$folder" ] && { echo "$folder is there already: name a new one"; exit 1; }
+# With the monitor off PresentMon records nothing: say so before the game starts, not after it.
+"$py" -c "import sys; sys.path.insert(0, 'tools'); import perf_session as p; sys.exit(0 if p.monitor_on() else p.NO_MONITOR)" || exit 1
 mkdir -p "$folder"
 more=()
 [ $# -gt 0 ] && more=(--ini "$@")

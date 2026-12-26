@@ -56,8 +56,8 @@ The user asked two things.
    - Lower: a stale handle span if ReShade ever reused a heap's index; `MethodHook::Remove` when another tool hooked over
      ours; the marks stay with the first device (test setups only).
 2. **The table of frame rates.** Today's figures are one run a mode, made before the last three savings, and Quality's are
-   from the day before. Two runs each: `bash tools/time_arms.sh final_a base game default rt pt rtq ptq`, then the same
-   with `_2`. They belong in `RayTracing/docs/state.md`, `Combined/INSTALL.txt`, `Combined/docs/release-notes.md` and the
+   from the day before. Two runs each, with the monitor on: `bash tools/time_arms.sh final_a base game default rt pt
+   rtq ptq`, then the same with `_2`. They belong in `RayTracing/docs/state.md`, `Combined/INSTALL.txt`, `Combined/docs/release-notes.md` and the
    two drafts in `dist/`.
 3. **In the picture:** faint white specks on the floor for one picture after the fifth cut of Chapter 2's opening; about
    one cut in twenty to another place leaves a door up to 1.5x too bright for a second.
@@ -87,7 +87,7 @@ All of it is git-ignored or outside this folder, because the repository is publi
 ## This PC
 
 - RTX 5070 Ti (16 GB), a 4K 240 Hz HDR OLED, Windows HDR on. With the monitor off, PresentMon and screen grabs record
-  nothing.
+  nothing (the timing scripts say so and stop).
 - **In the game's folder** (`End\Binaries\Win64`): ReShade 6.9.1 with full add-on support, the dedicated RenoDX HDR add-on
   (game and UI white 203 nits, peak 1000, film grain off) and `FF7RebirthMods.addon64` with the user's own INI (shadows and
   AO, AO radius 150, limit 237). RR runs on NVIDIA's 310.9.16, put in place of the game's 310.3 in `StreamlineSubset`.

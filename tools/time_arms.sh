@@ -12,6 +12,8 @@ py=../../Tools/Python/analysis/Scripts/python.exe
 name=$1
 shift
 [ -n "$name" ] && [ $# -gt 0 ] || { echo "tools/time_arms.sh NAME ARM..."; exit 1; }
+# With the monitor off PresentMon records nothing: say so before the game starts, not after it.
+"$py" -c "import sys; sys.path.insert(0, 'tools'); import perf_session as p; sys.exit(0 if p.monitor_on() else p.NO_MONITOR)" || exit 1
 length=${SECONDS_:-150}
 failed=0
 for arm in "$@"; do
