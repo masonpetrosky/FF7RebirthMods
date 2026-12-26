@@ -505,7 +505,7 @@ void Initialize() {
   void* const function = vtable != nullptr ? vtable[code::kHandleMaxTickRateSlot] : nullptr;
   if (function != nullptr && g_image.text.Contains(function)) InstallReflex(static_cast<const uint8_t*>(function));
   if (function != nullptr && g_image.text.Contains(function) && code::MakeCallCounter(function, &g_frames) &&
-      code::WritePointer(&vtable[code::kHandleMaxTickRateSlot], g_frames.code)) {
+      g_frames.Publish(&vtable[code::kHandleMaxTickRateSlot], function)) {
     g_handler_slot = &vtable[code::kHandleMaxTickRateSlot];
     g_handler_function = function;
     frames = Format("game frames counted at the Streamline tick-rate handler (vtable rva 0x%X)", g_image.Rva(vtable));
@@ -575,7 +575,7 @@ void Initialize() {
 void Restore() {
   if (g_reflex_call != nullptr) code::WriteDisplacement(g_reflex_call, code::kCallSize, g_reflex_disp);
   g_reflex_call = nullptr;
-  if (g_handler_slot != nullptr) code::WritePointer(g_handler_slot, g_handler_function);
+  if (g_handler_slot != nullptr) code::ReplacePointer(g_handler_slot, g_frames.code, g_handler_function);
   g_handler_slot = nullptr;
   if (g_limiter_load != nullptr) code::WriteDisplacement(g_limiter_load, code::kLimiterLoadSize, g_limiter_disp);
   g_limiter_load = nullptr;

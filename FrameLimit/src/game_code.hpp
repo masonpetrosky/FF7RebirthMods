@@ -112,47 +112,10 @@ inline constexpr size_t kHandleMaxTickRateSlot = 5;
 // ---------------------------------------------------------------------------------------------
 // The call counter
 
-// A routine that counts the calls of a function and passes each on unchanged, registers and stack untouched:
-//   lock inc qword ptr [rip + count]
-//   jmp qword ptr [rip + original]
-// On a page of its own (read/execute), with the count and the original's address on the page after it (read/write).
-// Never freed: a thread could still be in it when the vtable entry is put back.
-struct CallCounter {
-  uint8_t* code = nullptr;
-  uint64_t* count = nullptr;
-  void** original = nullptr;
-  uint64_t Count() const { return std::atomic_ref<uint64_t>(*count).load(std::memory_order_relaxed); }
-};
-
-inline constexpr uint8_t kLockIncRip[4] = {0xF0, 0x48, 0xFF, 0x05};  // lock inc qword ptr [rip+disp32]
-inline constexpr uint8_t kJmpRip[2] = {0xFF, 0x25};                  // jmp qword ptr [rip+disp32]
+using CallCounter = ff7r::game_code::MethodEntry;
 
 inline bool MakeCallCounter(void* original, CallCounter* counter) {
-  SYSTEM_INFO info;
-  GetSystemInfo(&info);
-  const size_t page = info.dwPageSize;
-  auto* const code = static_cast<uint8_t*>(VirtualAlloc(nullptr, 2 * page, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
-  if (code == nullptr) return false;
-  uint8_t* const data = code + page;
-  int32_t disp;
-  memcpy(code, kLockIncRip, sizeof(kLockIncRip));
-  Displacement(code, 8, data, &disp);
-  memcpy(code + 4, &disp, 4);
-  memcpy(code + 8, kJmpRip, sizeof(kJmpRip));
-  Displacement(code + 8, 6, data + 8, &disp);
-  memcpy(code + 10, &disp, 4);
-  memset(code + 14, 0xCC, 2);
-  memcpy(data + 8, &original, sizeof(original));
-  DWORD old;
-  if (!VirtualProtect(code, page, PAGE_EXECUTE_READ, &old)) {
-    VirtualFree(code, 0, MEM_RELEASE);
-    return false;
-  }
-  FlushInstructionCache(GetCurrentProcess(), code, 16);
-  counter->code = code;
-  counter->count = reinterpret_cast<uint64_t*>(data);
-  counter->original = reinterpret_cast<void**>(data + 8);
-  return true;
+  return MakeMethodEntry(original, counter, true);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -161,11 +124,11 @@ inline bool MakeCallCounter(void* original, CallCounter* counter) {
 // Each game frame, HandleMaxTickRate (the handler's slot 5) builds sl::ReflexOptions for slReflexSetOptions. Their mode
 // comes from a call to a check that is true only while DLSS frame generation is available and enabled:
 //   xor al, al; cmp [available], al; je end; cmp [enabled], al; je end; mov al, 1; end: ret
-// Low Latency then, Off otherwise. The game's renderer sets "enabled" every frame from r.FrameGeneration.Method, and the
-// same check also gates DLSS frame generation's own work, so only this one call is changed. It is followed by the other
-// option stores: xor ecx, ecx; mov dword ptr [rsp+0x4C], 0 (frameLimitUs); test al, al.
+// Low Latency then, Off otherwise. The game's renderer sets "enabled" every frame from r.FrameGeneration.Method, and
+// the same check also gates DLSS frame generation's own work, so only this one call is changed. It is followed by the
+// other option stores: xor ecx, ecx; mov dword ptr [rsp+0x4C], 0 (frameLimitUs); test al, al.
 inline constexpr uint8_t kModeCallTail[12] = {0x33, 0xC9, 0xC7, 0x44, 0x24, 0x4C, 0x00, 0x00, 0x00, 0x00, 0x84, 0xC0};
-inline constexpr size_t kCallSize = 5;      // E8 rel32
+inline constexpr size_t kCallSize = 5;           // E8 rel32
 inline constexpr size_t kModeCallReach = 0x200;  // the call lies this close to the start of HandleMaxTickRate
 inline constexpr size_t kCheckSize = 21;
 
@@ -178,8 +141,8 @@ inline bool IsReflexCheck(const uint8_t* p) {
 }
 
 struct ReflexSite {
-  uint8_t* call = nullptr;         // the call in HandleMaxTickRate
-  uint8_t* check = nullptr;        // the game's check it calls
+  uint8_t* call = nullptr;             // the call in HandleMaxTickRate
+  uint8_t* check = nullptr;            // the game's check it calls
   const uint8_t* available = nullptr;  // the check's flags: DLSS frame generation available (Reflex supported)...
   const uint8_t* enabled = nullptr;    // ...and enabled
 };

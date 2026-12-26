@@ -1,7 +1,6 @@
 // A method of a COM class with ours in its place: the class's table of methods lies in its module's read-only data, and
-// the method's slot there gets our function, so that every object of the class calls it.
-// It is put back as the add-on unloads: ReShade unloads its add-ons with the game's first device, which the game makes
-// only to destroy it, and a slot left behind would call into a module that is gone.
+// the method's slot there gets a forwarding entry, so that every object of the class calls us. ReShade unloads
+// add-ons with the game's first device. A later hook can still hold our entry when our module is gone.
 // SPDX-License-Identifier: MIT
 #pragma once
 
@@ -22,36 +21,40 @@ class MethodHook {
 
   // Puts `ours` into the class of `object`, `slot` methods into its interface. Once: the class has it from then on.
   bool Put(void* object, size_t slot, Function ours) {
+    if (object == nullptr || ours == nullptr) return false;
     if (put_.load(std::memory_order_acquire)) return true;
     const std::lock_guard lock(mutex_);
     if (put_.load(std::memory_order_relaxed)) return true;
-    if (object == nullptr) return false;
     void** const at = *static_cast<void***>(object) + slot;
-    original_ = reinterpret_cast<Function>(*at);  // first: a call may come through ours at once
-    if (!game_code::WritePointer(at, reinterpret_cast<void*>(ours))) return false;
+    void* const previous = std::atomic_ref<void*>(*at).load();
+    if (previous == nullptr || previous == reinterpret_cast<void*>(ours)) return false;
+    if (!game_code::MakeMethodEntry(reinterpret_cast<void*>(ours), &entry_, false)) return false;
+    original_.store(reinterpret_cast<Function>(previous), std::memory_order_release);
+    if (!entry_.Publish(at, previous)) return false;
     at_ = at;
-    ours_ = ours;
     put_.store(true, std::memory_order_release);
     return true;
   }
 
-  // The class's own method again, unless another hook has been put over ours since.
+  // Retire even a saved copy of our entry. Restore the class slot only where we still own it.
   void Remove() {
     const std::lock_guard lock(mutex_);
     if (!put_.load(std::memory_order_relaxed)) return;
-    if (*at_ == reinterpret_cast<void*>(ours_)) game_code::WritePointer(at_, reinterpret_cast<void*>(original_));
+    void* const previous = reinterpret_cast<void*>(original());
+    entry_.ForwardTo(previous);
+    game_code::ReplacePointer(at_, entry_.code, previous);
     put_.store(false, std::memory_order_release);
   }
 
-  Function original() const { return original_; }
+  Function original() const { return original_.load(std::memory_order_acquire); }
   bool put() const { return put_.load(std::memory_order_acquire); }
 
  private:
   std::mutex mutex_;
   std::atomic<bool> put_{false};
   void** at_ = nullptr;
-  Function ours_ = nullptr;
-  Function original_ = nullptr;
+  game_code::MethodEntry entry_;
+  std::atomic<Function> original_{nullptr};
 };
 
 }  // namespace ff7r

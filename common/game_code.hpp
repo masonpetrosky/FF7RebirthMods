@@ -94,12 +94,73 @@ inline bool WriteDisplacement(uint8_t* instruction, size_t length, int32_t disp)
   return WriteCode(instruction + length - 4, &disp, 4);
 }
 
-// Replaces a pointer in read-only data, such as a vtable entry.
-inline bool WritePointer(void** slot, void* value) {
+// Replace a vtable entry only if it still holds the pointer we read. Installation and removal both compete
+// with other add-ons, whose changes must survive ours.
+inline bool ReplacePointer(void** slot, void* expected, void* value) {
   DWORD old;
   if (!VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &old)) return false;
-  std::atomic_ref<void*>(*slot).store(value);
+  const bool changed = std::atomic_ref<void*>(*slot).compare_exchange_strong(expected, value);
   VirtualProtect(slot, sizeof(void*), old, &old);
+  return changed;
+}
+
+inline bool WritePointer(void** slot, void* value) {
+  return ReplacePointer(slot, std::atomic_ref<void*>(*slot).load(), value);
+}
+
+// The entry other callers may keep. It forwards the call unchanged and optionally counts it for Frame Limit.
+//   lock inc qword ptr [rip + count]
+//   jmp qword ptr [rip + original]
+// On a page of its own (read/execute), with the count and the original's address on the page after it (read/write).
+// Never freed: a thread could still be in it when the vtable entry is put back.
+struct MethodEntry {
+  uint8_t* code = nullptr;
+  uint64_t* count = nullptr;
+  void** original = nullptr;
+  // Change only the destination. A caller may keep the old entry after another add-on has taken the slot.
+  void ForwardTo(void* method) const { std::atomic_ref<void*>(*original).store(method); }
+
+  bool Publish(void** slot, void* expected) {
+    if (ReplacePointer(slot, expected, code)) return true;
+    VirtualFree(code, 0, MEM_RELEASE);  // never visible to another caller
+    *this = {};
+    return false;
+  }
+
+  uint64_t Count() const { return std::atomic_ref<uint64_t>(*count).load(std::memory_order_relaxed); }
+};
+
+inline constexpr uint8_t kLockIncRip[4] = {0xF0, 0x48, 0xFF, 0x05};  // lock inc qword ptr [rip+disp32]
+inline constexpr uint8_t kJmpRip[2] = {0xFF, 0x25};                  // jmp qword ptr [rip+disp32]
+
+inline bool MakeMethodEntry(void* original, MethodEntry* entry, bool counting) {
+  SYSTEM_INFO info;
+  GetSystemInfo(&info);
+  const size_t page = info.dwPageSize;
+  auto* const code = static_cast<uint8_t*>(VirtualAlloc(nullptr, 2 * page, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+  if (code == nullptr) return false;
+  uint8_t* const data = code + page;
+  int32_t disp;
+  memset(code, 0xCC, 16);
+  if (counting) {
+    memcpy(code, kLockIncRip, sizeof(kLockIncRip));
+    Displacement(code, 8, data, &disp);
+    memcpy(code + 4, &disp, 4);
+  }
+  uint8_t* const jump = counting ? code + 8 : code;
+  memcpy(jump, kJmpRip, sizeof(kJmpRip));
+  Displacement(jump, 6, data + 8, &disp);
+  memcpy(jump + 2, &disp, 4);
+  memcpy(data + 8, &original, sizeof(original));
+  DWORD old;
+  if (!VirtualProtect(code, page, PAGE_EXECUTE_READ, &old)) {
+    VirtualFree(code, 0, MEM_RELEASE);
+    return false;
+  }
+  FlushInstructionCache(GetCurrentProcess(), code, 16);
+  entry->code = code;
+  entry->count = reinterpret_cast<uint64_t*>(data);
+  entry->original = reinterpret_cast<void**>(data + 8);
   return true;
 }
 

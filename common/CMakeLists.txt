@@ -26,6 +26,10 @@ target_compile_options(recent_test PRIVATE /W4 /permissive- /utf-8)
 
 # A method of a COM class with ours in its place, and its own again (method_hook.hpp).
 add_executable(method_hook_test tests/method_hook_test.cpp method_hook.hpp game_code.hpp)
+add_library(method_hook_fixture MODULE tests/method_hook_fixture.cpp method_hook.hpp game_code.hpp)
+target_include_directories(method_hook_fixture PRIVATE ..)
+target_compile_options(method_hook_fixture PRIVATE /W4 /permissive- /utf-8)
+add_dependencies(method_hook_test method_hook_fixture)
 target_include_directories(method_hook_test PRIVATE ..)
 target_compile_options(method_hook_test PRIVATE /W4 /permissive- /utf-8)
 
@@ -35,6 +39,6 @@ add_executable(shader_memory_test tests/shader_memory_test.cpp)
 target_link_libraries(shader_memory_test PRIVATE ff7r_common)
 target_compile_options(shader_memory_test PRIVATE /W4 /permissive- /utf-8)
 
-set_target_properties(dxilhash ff7r_common background_test recent_test method_hook_test shader_memory_test PROPERTIES
+set_target_properties(dxilhash ff7r_common background_test recent_test method_hook_test method_hook_fixture shader_memory_test PROPERTIES
                       CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON
                       MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
