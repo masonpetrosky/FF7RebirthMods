@@ -164,6 +164,60 @@ def test_engine_crash(root):
         assert perf_session.accepts_game_input(3)
 
 
+def test_opening(root):
+    import chapter_tour as tour
+    import numpy as np
+
+    folder = Path(root) / "opening"
+    folder.mkdir()
+    meta = dict(
+        width=64,
+        height=32,
+        bytes_per_pixel=4,
+        frames=4,
+        cuts=2,
+        every=1,
+        scale=1,
+        dxgi_format=24,
+        color_space="hdr10_pq",
+    )
+    (folder / "cuts.json").write_text(json.dumps(meta), encoding="utf-8")
+    raw = folder / "cuts.raw"
+    raw.write_bytes(np.random.default_rng(4).bytes(64 * 32 * 4 * 4))
+    whole = tour.film.frame(meta, raw, 64 * 32 * 4, 2)
+    crop = tour.film.frame(meta, raw, 64 * 32 * 4, 2, (14, 3, 45, 28))
+    np.testing.assert_array_equal(crop, whole[3:28, 14:45])
+    times = folder / "cuts.times.txt"
+    valid = "0 100 a 1\n1 101 b 1\n2 102 c 2\n3 103 d 2\n"
+    times.write_text(valid, encoding="utf-8")
+    assert tour.burst(folder, "cuts", 2)[-1] == [2, 3]
+
+    def rejected(cut):
+        try:
+            tour.burst(folder, "cuts", cut)
+        except ValueError:
+            return
+        raise AssertionError("Incomplete or disordered shot accepted")
+
+    rejected(3)
+    for bad in (valid[:-10], valid.replace("103", "102"), valid.replace("d 2", "d 1"), valid.replace("c 2", "c 1")):
+        times.write_text(bad, encoding="utf-8")
+        rejected(2)
+    times.write_text(valid, encoding="utf-8")
+    raw.write_bytes(raw.read_bytes()[:-1])
+    rejected(2)
+
+    # The one moving 12 pixels survives. A 9 x 9 flash is too big to be a speck but still needs reporting.
+    last = np.zeros((90, 128), dtype=np.float32)
+    now = np.zeros_like(last)
+    last[8, 8] = last[8, 40] = last[8, 64] = last[8, 112] = last[40:49, 40:49] = 0.125
+    now[8, 124] = 0.125
+    assert tour.count_spots(last, now, (0, 0), 32) == ([3, 1, 1], 84, 0.125)
+    assert tour.count_spots(last, last, (0, 0), 32) == ([0, 0, 0], 0, 0.0)
+    last[8, 40] = 0
+    assert tour.count_spots(last, now, (32, 0), 32)[0] == [2, 0, 1]
+
+
 def test_cabin_cut():
     # Extra reset before the sequence, midnight during it, then a cut after it.
     clocks = (
@@ -754,6 +808,8 @@ def test_place(root):
         assert not check_place.healthy(check_place.CRASH + report, 0)
         control = check_place.LIGHTING_OFF + "\nrecords read 300\n" + report.replace("fit 98", "fit 0")
         assert check_place.healthy(control, 0, True)
+        assert check_place.LIGHTING_OFF == "Ray Tracing: Lighting: game lighting."
+        assert not check_place.healthy(control + "Ray Tracing: Lighting: Path tracing, Performance.", 0, True)
         assert not check_place.healthy(control.replace("read 300", "read 0"), 0, True)
         assert not check_place.healthy(control + "Path tracing: ON", 0, True)
         assert not check_place.healthy(control + "Ray tracing: ON", 0, True)
@@ -1477,6 +1533,7 @@ def main():
     try:
         test_world_clock()
         test_engine_crash(root)
+        test_opening(root)
         test_cabin_cut()
         test_lighting_session()
         test_lighting_timing(root)

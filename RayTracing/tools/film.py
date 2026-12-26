@@ -115,7 +115,15 @@ def cuts_of(folder, step):
     return [int(row[3]) for row in rows]
 
 
-def frame(meta, raw, frame_bytes, index):
+def frame(meta, raw, frame_bytes, index, box=None):
+    if box is not None:
+        x, y, r, b = box
+        if not (0 <= x < r <= meta["width"] and 0 <= y < b <= meta["height"]):
+            raise ValueError(f"Box {box} outside the captured picture")
+        shape = (meta["height"], meta["width"], meta["bytes_per_pixel"])
+        data = np.memmap(raw, dtype=np.uint8, mode="r", offset=index * frame_bytes, shape=shape)
+        part = np.ascontiguousarray(data[y:b, x:r])
+        return decode_frame_to_scrgb(part, r - x, b - y, meta["dxgi_format"], meta.get("color_space", "unknown"))
     with open(raw, "rb") as f:
         f.seek(index * frame_bytes)
         return decode_frame_to_scrgb(
@@ -233,6 +241,17 @@ def held_mask(meta, raw, frame_bytes, first, last, white, share, erode, path):
     print(f"{path}: {int(mask.sum())} pixels white in {share:.0%} of frames {first} to {last}, less {erode}: {where}")
 
 
+def speck_tops(new, over):
+    """Rows and columns at peak contrast, one per small connected spot over the threshold."""
+    from scipy import ndimage
+
+    labels, n = ndimage.label(new > over)
+    small = np.flatnonzero(np.bincount(labels.ravel(), minlength=n + 1)[1:] <= SPECK_PIXELS) + 1
+    at = np.asarray(ndimage.maximum_position(new, labels, small) if len(small) else [], dtype=np.intp)
+    at = at.reshape(-1, 2)
+    return at[:, 0], at[:, 1]
+
+
 def squares(meta, raw, frame_bytes, first, last, held, size, rim, threshold, level, name):
     from scipy import ndimage
 
@@ -258,11 +277,7 @@ def squares(meta, raw, frame_bytes, first, last, held, size, rim, threshold, lev
         kept = np.ones_like(odd) if level is None else (mean9 >= level[0]) & (mean9 <= level[1])
         tops = []  # a level: the brightest pixel (its rows, its columns) of each new spot of at most SPECK_PIXELS
         for over in levels:
-            labels, n = ndimage.label(new > over)
-            small = np.flatnonzero(np.bincount(labels.ravel(), minlength=n + 1)[1:] <= SPECK_PIXELS) + 1
-            at = np.asarray(ndimage.maximum_position(new, labels, small) if len(small) else [], dtype=np.intp)
-            at = at.reshape(-1, 2)
-            tops.append((at[:, 0], at[:, 1]))
+            tops.append(speck_tops(new, over))
         row = []
         for colour in (traced_colour & kept, held_colour & kept):
             row.append(float(colour.sum()))
@@ -411,9 +426,9 @@ def specks(meta, raw, frame_bytes, box, first, last, threshold, only=None):
     weight = np.float32(1)
     if only is not None:
         weight = np.maximum(ndimage.uniform_filter(only.astype(np.float32), size=9), 1e-6)
-    before = luminance_pq(frame(meta, raw, frame_bytes, max(first - 1, 0))[y0:y1, x0:x1])
+    before = luminance_pq(frame(meta, raw, frame_bytes, max(first - 1, 0), box))
     for i in range(max(first, 1), last + 1):
-        lum = luminance_pq(frame(meta, raw, frame_bytes, i)[y0:y1, x0:x1])
+        lum = luminance_pq(frame(meta, raw, frame_bytes, i, box))
         mask = lum - ndimage.maximum_filter(before, size=2 * SPECK_REACH + 1) > threshold
         if only is not None:
             mask &= only
