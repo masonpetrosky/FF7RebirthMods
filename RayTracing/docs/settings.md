@@ -54,7 +54,9 @@ its history. Shadows and AO use one sample per pixel in Performance
 and two in Quality. Skin takes at least four for AO and for lamps, and eyes
 eight for lamps. The first two frames of a shot take more. Both reflection presets trace
 moving objects and water. The Quality preset spends extra samples on glossy
-surfaces. A broad sheen keeps a third of the game's own reflection, and
+surfaces. With GI and reflections on together, broad reflections on rough
+nonmetals use all the diffuse samples on that surface. Path tracing does the
+same. A broad sheen keeps a third of the game's own reflection, and
 a sharp mirror takes the whole ray. On water, a ray hitting a visible
 surface can reuse its lit detail after a depth check. Off-screen hits use
 the traced colour. A miss keeps the game's reflection.
@@ -149,8 +151,9 @@ reference](archive/settings-20261220.md) for historical names.
   8 for GI, 16 for reflections and 32 for PT. Use 0 for all Performance,
   31 for all RT Quality, or 32 for PT Quality.
 * `bake_test` is a capture control. Use 2 to keep the game's reflections and
-  4 for the local reflection capture alone. Adding 16 or 32 limits those two to
-  alternate 64-pixel squares. Use 64 to disable the fast character lookup (RT only),
+  4 for the local reflection capture alone or 8 to use only the first diffuse ray in a rough reflection.
+  Adding 16 or 32 limits these tests to alternate 64-pixel squares.
+  Use 64 to disable the fast character lookup (RT only),
   128 to keep the game's direct lighting in PT, or 256 to omit the sun's and the
   sky's part of the bounced light. Use 512 to compare full dispatch against
   compacted reflection work, 1024 to retrace the primary hit for a reflection,

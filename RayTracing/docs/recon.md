@@ -38,6 +38,7 @@ Evergreen renderer findings from RenderDoc captures and DXIL analysis. Chronolog
 - Bruises where skin meets skin (2026-12-25)
 - The last shot's light after a cut (2026-12-25)
 - People's light after a cut (2026-12-26)
+- The first frame in the inn (2026-12-26)
 - The lamps' shadows in a cut's first frame (2026-12-25)
 - Hair under our lights (2026-12-24)
 - One look (2026-12-24)
@@ -1275,6 +1276,77 @@ light (measured 2026-11-27), so it stays.
 0.31 ms, the Chapter 12 cabin 0.45 and 0.22. `BounceTest=512` leaves the listed probes' own updates out. Tests:
 `--player-cuts` (the replays' `kalm.cuts`), `shot_lights` (the day's light over a cut), `probe_memory` ("the day let
 in").
+
+## The first frame in the inn (2026-12-26)
+
+Chapter 2, the wide shot of the fireplace, desk and bed. The dots show for one present, including on the wall by
+the door. This is separate from the rare second-long change on a door above. The controls used Combined `ea89d84`, RR Auto requesting
+F on 310.9.16, 1920 x 1080 to 4K HDR. From the repository root with the analysis Python, use a new folder each time.
+
+```
+python tools/chapter_tour.py opening captures/inn 2 pt
+python tools/chapter_tour.py cuts captures/inn build/inn.png --first 4 --count 1 --gain 2
+python tools/chapter_tour.py specks captures/inn --cut 5 --box 24,1360,1360,1950 --squares 128
+```
+
+Check the shot first. Count a spot as in `film.py`, looking **forward** one frame. Every pixel in it must be more
+than 0.05 PQ brighter than anything within 12 pixels on the next present. A connected patch over 80 pixels only
+counts toward the area. Check both area and peak, since a filter can turn dots into much bigger flashes. The
+right-hand sample is `3150,64,3550,895` and includes part of the chapter caption. The depth checks in the wide
+view agreed within 1% at all 12,358 floor points, and at 98% or more of the 5,200 on the right.
+
+| Lighting | Floor spots | Floor pixels | Peak difference, PQ x 1000 | Spots on the right |
+|---|---:|---:|---:|---:|
+| Game, twice | 0 | 0 | 9–10 | 0 |
+| Default | 0 | 0 | 16 | 0 |
+| Full RT | 194 | 4,364 | 255 | 87 |
+| PT, twice | 237 / 224 | 5,350 / 4,797 | 203 / 198 | 91 / 95 |
+| PT with eight diffuse rays | 170 | 3,730 | 218 | 3 |
+
+The first PT run requested eight cuts. It timed out after seven, with all six consecutive frames of this shot
+in the raw file. The second completed. On the next pair of frames they had zero and two spots on the floor.
+For the game control, start the recorder with RR running and turn off the lighting for the capture step.
+With lighting off from launch the recorder's key is inactive.
+
+With `--set bake_test=18` the even squares kept the game's reflections and the odd squares
+ours. Leaving out six output pixels at each edge, there were 0 and 82 spots on the floor, 41 and 36 on the right.
+With `--set path_rays=8` the extra diffuse rays helped mainly on the right. A rough surface's reflection still
+used just the first ray.
+
+A first-frame mean of 25 rough reflection samples with symmetric depth, normal and material
+checks kept the synthetic wall's reflected light within 0.04%, its sky weights unchanged. On screen RR showed a
+bright square for a bright ray. The spot count fell to 105 but 34,904 floor pixels flashed, the peak rose to
+0.419 PQ and the floor was 65% brighter than on the next present. Spacing the samples apart by three pixels
+left broader patches. With the test squares reversed, both times the treated squares had more flashing pixels
+(5,162 vs 1,659 and 12,171 vs 2,356). Neither filter goes in the build.
+
+**Use all the rays already traced.** On rough nonmetals, `RoughRay` samples the diffuse and specular lobes
+together. We kept only the first ray's specular contribution. Now each sample counts in both means. Sky misses
+keep their share of the game's reflection. Only hits count toward the distance, weighted by their specular weight.
+No extra rays or neighbours. This applies to PT Quality (four rays) and RT with reflections and GI Quality
+together (two). Performance with one sample on the floor still has the issue.
+
+In `fit_seen_test --part player`, a rough wall facing open sky, 9,360 pixels, the mean weight of the reflected sky
+went from 1.0090 to 1.0181 and its variance from 1.1893 to 0.2996. The diffuse image matched bit for bit there.
+
+In the inn, use `--set bake_test=8` for the old first-ray calculation, 24 for it on even squares alone or 40
+on odd squares alone. Leave it unset for the new calculation. First compare within the same frame in PT with
+`--set path_rays=4`, swapping sides on a repeat. Then use `--quality` with no ray override, across the full frame
+in PT and with 24 in RT. Each pair below goes from the first ray alone to all rays. Leave out six pixels at
+each square's edge in the split tests.
+
+| First frame, floor | Pixels over 0.05 PQ | Pixels over 0.10 PQ | Peak difference, PQ x 1000 |
+|---|---:|---:|---:|
+| PT four, old even | 1,990 → 689 | 665 → 4 | 188 → 106 |
+| PT four, old odd | 2,298 → 724 | 766 → 24 | 215 → 124 |
+| PT Quality, separate runs | 3,999 → 1,267 | 1,289 → 13 | 185 → 111 |
+| Full RT Quality, old even | 1,936 → 1,893 | 614 → 167 | 196 → 143 |
+
+The very bright flashes shrink. There are still faint dots. In PT Quality the count of distinct spots went
+from 179 to 152, in the RT squares from 87 to 125. In separate PT runs even the fourth frame differed by
+19% in mean floor luminance. In the two split PT runs the first-frame means agreed within 3% between sides
+and the fourth within 1%. Judge the size and peak of the flashes by the split tests. These recordings say
+nothing about frame rate.
 
 ## The lamps' shadows in a cut's first frame (2026-12-25)
 

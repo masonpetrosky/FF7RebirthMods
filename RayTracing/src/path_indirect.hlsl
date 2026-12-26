@@ -15,6 +15,7 @@
 #define GATHER_HITS 1
 #endif
 #include "pixel_lists.hlsli"
+#include "capture_tests.hlsli"
 #include "game_surface.hlsli"
 #include "ggx.hlsli"
 
@@ -73,13 +74,12 @@ float PathEmissiveCap(bool emissive_on, uint model, uint emissive_code, float al
 #endif
 static const float kRoughLobeLeast = 0.1, kRoughLobeMost = 0.6;
 
-// A rough dielectric's one ray a frame, for its diffuse and its specular light at once (one-sample multiple importance
-// sampling; white noise a pixel and frame, RayDirectionWhite's own numbers): from the GGX lobe's visible normals in a
-// share of the frames (a reflection below the shading plane mirrored above it), else cosine-weighted. The share is
-// the specular light's part of what the surface gives back (the composite's factor against a diffuse colour of
-// ROUGH_ALBEDO): then a ray's weight in the two lights together is nearly the same wherever it goes, and their sum's
-// noise is the light's own. `diff_weight` and `spec_weight` are what the ray's light counts for in each light: that
-// light's own density over the mixture's, the specular one over the lobe's mean weight as well (GgxMeanWeight).
+// Each ray on a rough dielectric samples both its diffuse and its specular light. Choose from the GGX lobe's
+// visible normals for a share of the rays (a reflection below the shading plane mirrored above it), otherwise
+// sample the cosine distribution. The share estimates how much of the outgoing light is specular, using the
+// composite's factor and a diffuse albedo of ROUGH_ALBEDO. This makes the combined weight nearly independent
+// of direction. Each weight is its lobe's density over the mixture density, with spec_weight also divided by
+// the mean weight of the specular lobe (GgxMeanWeight).
 float3 RoughRay(SurfaceRays s, uint2 pixel, uint frame, float roughness, float f0, out float diff_weight,
                 out float spec_weight, uint i = 0) {
   const uint h0 =
@@ -371,7 +371,7 @@ void LightScenery(SceneryPixel own, SurfaceRays s, Beside beside, uint2 rect_siz
   float diff_weight = 1.0, spec_weight = 0.0;
   // Rays a pixel (RecordPathIndirect's bits 1-3, by the quality: docs/plan.md, "Steady noise"): Ray Reconstruction
   // settles a cut's light as fast as its input's noise lets it, so the diffuse light is a mean of that many rays,
-  // stratified (RayDirectionStratified), this the first of them (and the rough reflection's alone, RoughRay).
+  // this the first of them. Rough dielectrics use a mixture for the two lobes (RoughRay).
   const uint rays = PAIRS ? 1u : 1u + ((rays_and_frame >> 1) & 7u);
   const bool rough = own.reuse_rough_spec && (samples_pitch & 2048u) == 0;
   float3 direction;
@@ -411,9 +411,17 @@ void LightScenery(SceneryPixel own, SurfaceRays s, Beside beside, uint2 rect_siz
   const bool health_pixel = (id.x & 3u) == (frame & 3u) && (id.y & 3u) == ((frame >> 2) & 3u);  // (a 4x4 stride)
   // (The plain mean over the rays, whatever their weights in our light: where nothing stands near, the fill is steady.)
   float fill_open = FillOpen(diff_first_t);
+  // RoughRay already draws every sample from both lobes. Use each for the broad reflection as well.
+  // As in GlossySample, the sky keeps its fractional weight and only hits contribute a distance.
+  const bool all_rough = rough && rays > 1u && (SquareTest(probe_flags >> kCaptureTestsShift, pixel) & 8u) == 0;
+  const bool to_sky = sky_to_composite && diff_first_t < 0.0;
+  float3 reflected = to_sky ? 0 : ray_rad * spec_weight;
+  float sky_w = to_sky ? spec_weight : 0;
+  float hit_w = diff_first_t >= 0 ? spec_weight : 0;
+  float hit_sum = hit_w * diff_first_t;
   if (rays > 1u) {  // the further rays, their diffuse light and openness averaged with the first's
     [loop] for (uint r = 1u; r < rays; ++r) {
-      float w = 1.0, sw;
+      float w = 1.0, sw = 0;
       float3 d = rough ? RoughRay(s, pixel, frame, own.roughness, own.f0, w, sw, r) : SectorRay(s, pixel, frame, r, rays);
       if (picture == 3u || picture == 9u) d = direction;
       float t;
@@ -424,12 +432,18 @@ void LightScenery(SceneryPixel own, SurfaceRays s, Beside beside, uint2 rect_siz
       if (picture == 4u && !(end.x + end.y > 0)) v = 0;
       diff_rad += v;
       fill_open += FillOpen(t);
+      if (all_rough) {
+        if (sky_to_composite && t < 0) sky_w += sw;
+        else reflected += l * sw;
+        if (t >= 0) {
+          hit_w += sw;
+          hit_sum += sw * t;
+        }
+      }
     }
     diff_rad /= float(rays);
     fill_open /= float(rays);
   }
-  // A ray into the sky: no light of ours in the reflection, and its weight the share of the composite's own sky there.
-  const bool to_sky = sky_to_composite && diff_first_t < 0.0;
 #if PAIRS
   if (beside.shares) {
     const float density = max(dot(direction, s.normal), 0.05) / (kPi * diff_weight);
@@ -474,9 +488,11 @@ void LightScenery(SceneryPixel own, SurfaceRays s, Beside beside, uint2 rect_siz
   if (glow_here) KeepGlowStart(id, rect_size, ray_origin - s.surface, bake);
 
   if (!own.need_spec) {
-    if (own.reuse_rough_spec)
-      KeepReflection(id, rect_size, to_sky ? 0 : ray_rad * spec_weight, to_sky ? spec_weight : -1, diff_first_t);
-    else KeepReflection(id, rect_size, 0, -1, -1);
+    if (own.reuse_rough_spec) {
+      const float scale = all_rough ? rcp(float(rays)) : 1.0;
+      const float hit = all_rough ? (hit_w > 0.0 ? hit_sum / hit_w : -1) : diff_first_t;
+      KeepReflection(id, rect_size, reflected * scale, sky_w > 0.0 ? sky_w * scale : -1, hit);
+    } else KeepReflection(id, rect_size, 0, -1, -1);
   }
 }
 

@@ -65,6 +65,9 @@ The user asked two things.
   checks. Recheck with `python tools/flight_table.py captures/compare/final_a`. Frame Limit alone 164.1 fps, mod on
   with lighting off 160.3, default 77.9, full RT and PT about 56 on Performance or 47 on Quality. The guide,
   release notes, status and local drafts use these figures. Repeat on a new build if the rendering or defaults change.
+- `tools/chapter_tour.py opening` records a chapter's first cuts. Use `cuts` to verify the shot before `specks`.
+  One startup failed on a buffer creation worker before RR started. Cause unknown. Session tools now check
+  Unreal's fatal report for this process and avoid sending keys to a disabled game window.
 - The user welcomes measured improvements to the game itself. The [two CPU traces](StreamingFix/docs/recon.md)
   separate the allocator stall our fix already handles from two repeatable spikes. Check a proposed engine change
   against the all-off control, FPS, late scenery and image quality. Keep implementations independent.
@@ -76,8 +79,13 @@ The user asked two things.
    stock count. Look for repeated work within the simulation if pursuing this. Recheck with
    `python tools/flight_hitches.py captures/engine-flight/check0A/profile`. The probe and 4K
    motion checks are local in `private/bonamik-study/`. Restored the exact installed build.
-2. **In the picture:** faint white specks on the floor for one picture after the fifth cut of Chapter 2's opening; about
-   one cut in twenty to another place leaves a door up to 1.5x too bright for a second.
+2. **Chapter 2, fifth cut.** [Broad reflections](RayTracing/docs/recon.md#the-first-frame-in-the-inn-2026-12-26)
+   now use all the diffuse samples. PT Quality went from 3,999 to 1,267 flashing floor pixels in the first frame.
+   The brightest dots also faded in RT Quality, though more faint dots showed. Performance still uses one ray.
+   Local crops, rejected trials and counts in `private/inn-cuts/`. Separately about one cut in twenty to another
+   place leaves a door up to 1.5x too bright for a second.
+   **Next** repeat the unfilmed Chapter 12 flights in both orders on a clean build before replacing the installed
+   `ea89d84` or the private zip. The figures above still describe that build.
 3. **Never tested:** a whole playthrough, a card with less than 16 GB, another PC.
 4. **Where more speed could come from:** rays through hair (in a close-up nearly all of the lamps' shadow cost; opacity
    micromaps through NVAPI would answer them in hardware), building the ray structures on the async compute queue, and

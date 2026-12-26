@@ -883,6 +883,42 @@ inline void CheckPlayerLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_
 
   std::optional<OwnRays> own_rays(std::in_place);  // to the region's sun: pictures of the same rays, other skies
 
+  // A broad reflection from the same four rays as the diffuse light. On the rough strip of a wall
+  // facing open sky, check the mean and variance of the weight passed to the game's reflection captures.
+  {
+    in.tlas = environment.clear;
+    probes::SetPathRays(4);
+    settings.capture_tests = 8;  // the first ray alone
+    update(1);
+    const Picture first = picture(true, sky.Get(), false, 0);
+    settings.capture_tests = 0;
+    update(1);
+    const Picture multi = picture(true, sky.Get(), false, 0);
+    probes::SetPathRays(0);
+    in.tlas = environment.body;
+    update(1);
+    size_t count = 0, indirect_changes = 0;
+    double sums[2] = {}, squares[2] = {};
+    for (size_t i = 0; i < n; ++i) {
+      if (i % width < width / 2 || skin_or_hair(i % width)) continue;
+      indirect_changes += std::memcmp(&first.diffuse[8 * i], &multi.diffuse[8 * i], 8) != 0;
+      ++count;
+      for (int j = 0; j < 2; ++j) {
+        const double sky_weight = half_at((j == 0 ? first : multi).reflection, i, 3) - 2;
+        sums[j] += sky_weight;
+        squares[j] += sky_weight * sky_weight;
+      }
+    }
+    const auto variance = [&](int j) { return squares[j] / count - std::pow(sums[j] / count, 2); };
+    std::printf(
+        "Rough reflections, %zu pixels, sky weight from one ray %.4f, from four %.4f, variance %.4f -> %.4f, "
+        "%zu diffuse changes\n",
+        count, sums[0] / count, sums[1] / count, variance(0), variance(1), indirect_changes);
+    check(indirect_changes == 0, "reusing diffuse rays changed the diffuse light");
+    check(sums[0] > 0 && std::abs(sums[1] / sums[0] - 1) < 0.05, "rough reflections changed the sky's mean weight");
+    check(variance(0) > 0 && variance(1) < 0.45 * variance(0), "rough reflections still use one ray of four");
+  }
+
   // The artists' light under ours. All of what is shown: the bake's 2, as far as a surface is open near by
   // (kOpenBehind), a quarter of it on the marked surfaces where the shot leaves them a
   // quarter; none where the bake is black. A share of it: the mean of the two by that share, at each pixel. Of a

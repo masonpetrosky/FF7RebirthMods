@@ -771,8 +771,8 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
       g_manager.NextPassTiming(b->list, &b->data->work, ff7rt::capture::Manager::kGiExtra);
     };
     bool shared_depth = false;
-    // Both RT switches on. Use a single sample for diffuse and broad specular lobes
-    // on the same surface. Keep the independent passes available for either switch
+    // Both RT switches on. Use the same samples for diffuse and broad specular lobes
+    // on each surface. Keep the independent passes available for either switch
     // alone, for the reference captures and if the joint queues cannot be allocated.
     const bool joint =
         engine == AmbientEngine::kHybridRr && !g_diagnostics && reflection && !(tests & (512u | 1024u | 4096u));

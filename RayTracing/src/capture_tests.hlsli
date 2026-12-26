@@ -2,6 +2,7 @@
 // a reflection.
 //   2       the game's own, its screen-space reflections and captures, in place of ours
 //   4       the captures alone, as where our ray sees the sky
+//   8       the first diffuse ray alone for a rough reflection (path_indirect.hlsl, otherwise all its rays)
 //   16, 32  these on the even, on the odd squares of 64 x 64 rendered pixels alone, for people who never stand still
 // (The water's pass has others of its own: water_reflect.hlsl.)
 // SPDX-License-Identifier: MIT

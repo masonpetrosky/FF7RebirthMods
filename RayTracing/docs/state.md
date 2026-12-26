@@ -83,8 +83,8 @@ Chapter 12 flight, 3 to 146 s, FG off, RenoDX on. Mean of two runs on `ea89d84`,
 
 At rest in Kalm, where the processor sets the pace: 150 without us, 143 to 145 with the lighting off.
 
-Known: faint white specks on the floor and the door for one picture after the fifth cut of Chapter 2's opening; about
-one cut in twenty to another place leaves a door up to 1.5x too bright for a second.
+[Chapter 2's fifth cut](recon.md#the-first-frame-in-the-inn-2026-12-26) has one frame of specks, now fainter
+in Quality. Separately about one cut in twenty to another place leaves a door up to 1.5x too bright for a second.
 
 Not covered: a full playthrough, a card with less than 16 GB. SDR output had a shorter check: the ship's menu and
 Chapter 2's inn in every lighting, Chapter 12's cabin in PT. The game itself now and then crashes while it closes; the
