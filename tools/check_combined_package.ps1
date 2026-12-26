@@ -23,7 +23,7 @@ $expected = @{
     GiQuality = 0; ReflectionQuality = 0; ShadowQuality = 0; AoQuality = 0; PathQuality = 0
     BouncedLight = '1.00'
     AoRadius = 90; AoStrength = '0.80'
-    RequireRayReconstruction = 1; SkipGamePasses = 0; ShowState = 0; InspectMeshViews = 0; GpuCrashReport = 0
+    RequireRayReconstruction = 1; SkipGamePasses = 1; ShowState = 0; InspectMeshViews = 0; GpuCrashReport = 1
   }
 }
 

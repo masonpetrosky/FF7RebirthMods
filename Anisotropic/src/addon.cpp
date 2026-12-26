@@ -11,19 +11,17 @@
 // game creates its samplers when it starts, so the level applies at startup.
 // SPDX-License-Identifier: MIT
 
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
 #include <windows.h>
 
 #define ImTextureID ImU64
 #include <imgui.h>
-#include <reshade.hpp>
 
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <map>
 #include <mutex>
+#include <reshade.hpp>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -53,44 +51,58 @@ struct SamplerKey {
 };
 std::mutex g_samplers_mutex;
 std::map<SamplerKey, uint32_t> g_anisotropic;  // creations per description, descriptor heaps and root signatures
-std::atomic<uint32_t> g_changed{0};             // anisotropic samplers given the add-on's level
-std::atomic<uint32_t> g_other{0};               // samplers without anisotropic filtering, left alone
-std::atomic<uint32_t> g_static{0};              // anisotropic static samplers in the root signatures created
+std::atomic<uint32_t> g_changed{0};            // anisotropic samplers given the add-on's level
+std::atomic<uint32_t> g_other{0};              // samplers without anisotropic filtering, left alone
+std::atomic<uint32_t> g_static{0};             // anisotropic static samplers in the root signatures created
 
 ff7r::Part g_part("Anisotropic");  // its log lines and settings
 
 // D3D12_ANISOTROPIC_FILTERING_BIT: set in every anisotropic filter, with or without comparison or min/max reduction.
-bool IsAnisotropic(filter_mode filter) { return (static_cast<uint32_t>(filter) & 0x40) != 0; }
+bool IsAnisotropic(filter_mode filter) {
+  return (static_cast<uint32_t>(filter) & 0x40) != 0;
+}
 
 const char* AddressName(uint32_t mode) {
   switch (static_cast<texture_address_mode>(mode)) {
-    case texture_address_mode::wrap: return "wrap";
-    case texture_address_mode::mirror: return "mirror";
-    case texture_address_mode::clamp: return "clamp";
-    case texture_address_mode::border: return "border";
-    case texture_address_mode::mirror_once: return "mirror-once";
+    case texture_address_mode::wrap:
+      return "wrap";
+    case texture_address_mode::mirror:
+      return "mirror";
+    case texture_address_mode::clamp:
+      return "clamp";
+    case texture_address_mode::border:
+      return "border";
+    case texture_address_mode::mirror_once:
+      return "mirror-once";
   }
   return "?";
 }
 
 std::string Describe(const SamplerKey& key) {
   char text[128];
-  snprintf(text, sizeof(text), "%gx, %s/%s/%s, mip bias %+.2f, filter 0x%X", key.max_anisotropy, AddressName(key.address_u),
-           AddressName(key.address_v), AddressName(key.address_w), key.mip_lod_bias, key.filter);
+  snprintf(text, sizeof(text), "%gx, %s/%s/%s, mip bias %+.2f, filter 0x%X", key.max_anisotropy,
+           AddressName(key.address_u), AddressName(key.address_v), AddressName(key.address_w), key.mip_lod_bias,
+           key.filter);
   return text;
 }
 
-std::string LevelName(int level) { return level > 0 ? std::to_string(level) + "x" : "the game's own"; }
+std::string LevelName(int level) {
+  return level > 0 ? std::to_string(level) + "x" : "the game's own";
+}
 
 bool OnCreateSampler(device*, sampler_desc& desc) {
   if (!IsAnisotropic(desc.filter)) {
     ++g_other;
     return false;
   }
-  const SamplerKey key{static_cast<uint32_t>(desc.filter),    static_cast<uint32_t>(desc.address_u),
-                       static_cast<uint32_t>(desc.address_v), static_cast<uint32_t>(desc.address_w),
-                       static_cast<uint32_t>(desc.compare_op), desc.max_anisotropy,
-                       desc.mip_lod_bias,                     desc.min_lod,
+  const SamplerKey key{static_cast<uint32_t>(desc.filter),
+                       static_cast<uint32_t>(desc.address_u),
+                       static_cast<uint32_t>(desc.address_v),
+                       static_cast<uint32_t>(desc.address_w),
+                       static_cast<uint32_t>(desc.compare_op),
+                       desc.max_anisotropy,
+                       desc.mip_lod_bias,
+                       desc.min_lod,
                        desc.max_lod};
   bool first;
   {
@@ -139,8 +151,9 @@ void OnOverlay(effect_runtime*) {
     }
     ImGui::EndCombo();
   }
-  ImGui::SetItemTooltip("Saved as MaxAnisotropy in the ini. The game creates its samplers when it starts,\n"
-                        "so a new level applies the next time the game starts.");
+  ImGui::SetItemTooltip(
+      "Saved as MaxAnisotropy in the ini. The game creates its samplers when it starts,\n"
+      "so a new level applies the next time the game starts.");
   if (g_next_level != g_level) ImGui::Text("Restart the game to switch to %s.", LevelName(g_next_level).c_str());
 
   ImGui::Spacing();

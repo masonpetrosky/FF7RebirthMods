@@ -5,7 +5,7 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
-add_compile_definitions(UNICODE _UNICODE)
+add_compile_definitions(UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
 add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/W4;/permissive-;/utf-8>")
 
 # NVIDIA's DLSS SDK (the NGX headers; the static library only for tests/rr_test.cpp) is downloaded by
@@ -81,6 +81,10 @@ set_target_properties(FF7RebirthNpcMotion PROPERTIES SUFFIX ".addon64")
 # Offline checks for SR adapter selection, scoped game hints and RR library compatibility.
 add_executable(rr_preset_test tests/rr_preset_test.cpp)
 target_include_directories(rr_preset_test PRIVATE src ..)
+
+# Offline check of what the descriptor heaps' slots show (src/heap_views.hpp); --time: what following the copies takes.
+add_executable(heap_views_test tests/heap_views_test.cpp)
+target_include_directories(heap_views_test PRIVATE src)
 
 # Offline check of the bone register lookup against shaders saved from a capture (tools/rdc_shaderdump.py).
 add_executable(reflect_test tests/reflect_test.cpp)

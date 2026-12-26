@@ -2,8 +2,6 @@
 
 #include "ray_reconstruction.hpp"
 
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
 #include <windows.h>
 #include <d3d12.h>
 #include <nvsdk_ngx.h>

@@ -24,6 +24,7 @@ import check_cabin
 import check_lighting_modes as modes
 import check_lighting_session
 import check_place
+import drive
 import frame_spikes
 import game
 import mesh_transfers as mt
@@ -598,6 +599,7 @@ def test_saves(root):
     os.utime(place, (1000000000, 1000000000))
     os.utime(os.path.join(folder, "ff7rebirth001.sav"), (1500000000, 1500000000))
     assert game.bring_save(place) == "ff7rebirth028.sav"  # start --save, after keep_saves
+    assert game.row_of("ff7rebirth028.sav") is None  # (no time in it)
     assert os.path.getmtime(os.path.join(folder, "ff7rebirth028.sav")) > 1500000000
     assert os.path.getmtime(place) == 1000000000
     game.write_marker({"asked": [1.0], "saves": saves})
@@ -619,6 +621,53 @@ def test_saves(root):
     with contextlib.redirect_stdout(io.StringIO()):
         game.settle_saves()  # a second close: nothing kept, nothing done
     assert read("ff7rebirth000.sav") == b"user's ff7rebirth000.sav"
+
+
+def test_save_rows(root):
+    """The row a save has in the game's list, by the time inside the files, from the nearer end."""
+    times = {"000": 40, "001": 50, "027": 20, "028": 10}
+    paths = {}
+    for slot, when in times.items():
+        path = os.path.join(root, f"ff7rebirth{slot}.sav")
+        with open(path, "wb") as out:
+            out.write(b"x" * game.SAVE_TIME + when.to_bytes(8, "little") + b"x" * 8)
+        paths[path] = ""
+    system = os.path.join(root, "ff7rebirthcommon.sav")
+    with open(system, "wb") as out:
+        out.write(b"x" * 2080)
+    paths[system] = ""
+    with patch.object(game, "save_files", return_value=paths):
+        rows = {slot: game.row_of(f"ff7rebirth{slot}.sav") for slot in times}
+        assert rows == {"001": 1, "000": 2, "027": -2, "028": -1}, rows
+        assert game.row_of("ff7rebirthcommon.sav") is None
+
+
+def test_steps():
+    """A session's steps are read before the game starts: what each needs, and what cannot be."""
+    done = []
+    with (
+        patch.object(drive, "hold", lambda *a: done.append(("hold", *a))),
+        patch.object(drive, "turn", lambda *a: done.append(("turn", *a))),
+        patch.object(drive, "press", lambda *a: done.append(("press", *a))),
+        patch.object(drive, "capture", lambda *a: done.append(("film", *a))),
+    ):
+        steps = ["hold=wd,3", "turn=-2,60", "f2*2", "film=a:8:0:gi=1;b:8:30", "big", "own=7"]
+        for action in drive.actions_of("walk", steps, {"own": lambda value: done.append(("own", value))}):
+            action("start")
+    assert done == [
+        ("hold", "wd", 3.0),
+        ("turn", -2, 6.0),
+        ("press", "f2", 2),
+        ("film", "start", "a:8:0:gi=1;b:8:30"),
+        ("own", "7"),
+    ], done
+    for wrong in ("turn=1.6,6", "hold=w", "hold=W,3", "face=north", "jump", "film=a", "own=7", "move=1"):
+        try:
+            drive.actions_of("walk", ["wait=1", wrong])
+        except ValueError as error:
+            assert str(error).startswith(f"walk: {wrong}: "), error
+        else:
+            raise AssertionError(f"{wrong} passed for a step")
 
 
 def test_place(root):
@@ -884,7 +933,7 @@ def test_replay_settings(root):
         else:
             raise AssertionError("capture timeout lost")
         close.assert_called_once()
-        assert start.call_args.args[0].load_row == -1 and start.call_args.args[0].plain
+        assert start.call_args.args[0].load_row is None and start.call_args.args[0].plain
         assert next(backups.glob("*-before-replay/replay.ini")).read_bytes() == original
         assert ini.read_bytes() == original
 
@@ -1198,10 +1247,12 @@ def main():
         test_cabin_pulses()
         test_cabin_trial()
         test_steam_launches()
+        test_steps()
         test_place(root)
         test_replay_settings(root)
         test_prune_backups(root)
         test_saves(os.path.join(root, "saves"))
+        test_save_rows(root)
         test_whose_game(os.path.join(root, "game_py"))
         test_swap(os.path.join(root, "swap"))
         test_fresh(os.path.join(root, "fresh"))

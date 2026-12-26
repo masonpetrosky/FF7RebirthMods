@@ -20,7 +20,7 @@ saves its switches and presets. F2 only changes the current session.
 
 Neither lighting profile assigns F1, M1 (Insert) or M4 (Delete).
 Keep other effects on the panel so the same key cannot toggle two modes.
-DLSS Ray Reconstruction stays active during an F2 comparison.
+F2 takes DLSS Ray Reconstruction off with the lighting, and on again with it.
 
 ## Historical and scripted comparisons
 

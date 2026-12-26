@@ -34,9 +34,10 @@ them again; deleting it costs only that.
 `FF7RebirthMods.ini` holds every part's settings, each in its own section, with the same names and keys as the
 separate add-on's ini (`[NpcMotion]`, `[FF7RebirthRayTracing]` and so on); the parts' READMEs describe them.
 `Load=0` in a part's section leaves the part out from the next start. The candidate loads all six parts.
-`RayReconstruction=-1` enables the model automatically with Ray Tracing loaded. Without RR the
-renderer retains game lighting. **F2** switches lighting for this session. It leaves RR active,
-so use `Load=0` for the whole RT component and restart to compare against regular DLSS.
+`RayReconstruction=-1` runs the model while Ray Tracing's lighting is on. Without RR the
+renderer retains game lighting. **F2** switches lighting for this session, and RR with it, so it
+compares against the game with its own DLSS. `Load=0` leaves the whole RT component out from
+the next start.
 
 Run `./package.ps1 Combined` from the repository root. The new ZIP opts out of automatic
 migration to avoid importing old lighting settings. Port personal choices manually.

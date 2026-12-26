@@ -154,15 +154,20 @@ def end_film(offset):
 
 
 def start_capture(sequence, timeout=20):
-    """Starts the frame capturer on `sequence`; the log line that says so (None: it did not start)."""
+    """Starts the frame capturer on `sequence`; the log line that says so (None: it did not start). The ini has it only
+    until the add-on has read it: a session that holds this route finds its own settings again at its end."""
+    usual = ini_value("CaptureSequence")
     set_ini("CaptureSequence", sequence)
-    offset = os.path.getsize(LOG)
-    if not tap(CAPTURE_KEY, False, timeout):
-        return None
-    line = wait_log(
-        offset, ("Frame capture started", "Frame capture rejected", "Frame capture sequence rejected"), timeout
-    )
-    return line if line and "started" in line else None
+    try:
+        offset = os.path.getsize(LOG)
+        if not tap(CAPTURE_KEY, False, timeout):
+            return None
+        line = wait_log(
+            offset, ("Frame capture started", "Frame capture rejected", "Frame capture sequence rejected"), timeout
+        )
+        return line if line and "started" in line else None
+    finally:
+        set_ini("CaptureSequence", usual)
 
 
 def parse_route(spec):

@@ -21,13 +21,10 @@
 // and is on the disk about a second later.
 // SPDX-License-Identifier: MIT
 
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
 #include <windows.h>
 
 #define ImTextureID ImU64
 #include <imgui.h>
-#include <reshade.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -35,6 +32,7 @@
 #include <cstdio>
 #include <mutex>
 #include <optional>
+#include <reshade.hpp>
 #include <string>
 #include <unordered_set>
 
@@ -57,8 +55,8 @@ constexpr uint64_t kWindowMs = 30000;              // a log line at most this of
 
 ff7r::Part g_part("StreamingFix");  // its log lines and settings
 
-int32_t* g_variable = nullptr;  // the engine's count of pages to keep, in the game's data; null: not found
-int32_t g_game_pages = 0;       // its value as the add-on found it
+int32_t* g_variable = nullptr;            // the engine's count of pages to keep, in the game's data; null: not found
+int32_t g_game_pages = 0;                 // its value as the add-on found it
 std::atomic<int> g_pages{kDefaultPages};  // UploadPagesKept; 0 = the game's own
 std::string g_status = "not loaded";
 
@@ -131,21 +129,24 @@ void ApplyLog() {
       });
     const std::optional<bool> through = g_log_file != nullptr ? log_file::WriteThrough(g_log_file) : std::nullopt;
     if (g_log_file == nullptr) {
-      g_log_status = "ReShade's log file was not found (this ReShade does not write its lines through WriteFile, or "
-                     "has no log file): its lines wait for the disk as before.";
+      g_log_status =
+          "ReShade's log file was not found (this ReShade does not write its lines through WriteFile, or "
+          "has no log file): its lines wait for the disk as before.";
       level = reshade::log::level::warning;
     } else if (through == false) {
       g_log_status = Format("ReShade's log (%s) does not wait for the disk as it is: nothing to change.",
                             NameOf(g_log_file).c_str());
     } else if (through == true && log_file::SetWriteThrough(g_log_file, false)) {
       g_log_changed = true;
-      g_log_status = Format("ReShade's log (%s) goes through Windows' file cache while this add-on is loaded: a log "
-                            "line no longer waits for the disk.",
-                            NameOf(g_log_file).c_str());
+      g_log_status = Format(
+          "ReShade's log (%s) goes through Windows' file cache while this add-on is loaded: a log "
+          "line no longer waits for the disk.",
+          NameOf(g_log_file).c_str());
     } else {
-      g_log_status = Format("Windows did not let the mode of ReShade's log (%s) be changed: its lines wait for the "
-                            "disk as before.",
-                            NameOf(g_log_file).c_str());
+      g_log_status = Format(
+          "Windows did not let the mode of ReShade's log (%s) be changed: its lines wait for the "
+          "disk as before.",
+          NameOf(g_log_file).c_str());
       level = reshade::log::level::warning;
     }
   }
@@ -205,9 +206,10 @@ void OnOverlay(effect_runtime*) {
       }
       ImGui::EndCombo();
     }
-    ImGui::SetItemTooltip("Saved as UploadPagesKept in the ini and in effect at once. The game keeps %d and creates\n"
-                          "the rest again at every burst of streamed textures: long frames while running.",
-                          g_game_pages);
+    ImGui::SetItemTooltip(
+        "Saved as UploadPagesKept in the ini and in effect at once. The game keeps %d and creates\n"
+        "the rest again at every burst of streamed textures: long frames while running.",
+        g_game_pages);
   }
   // The counts show what the game does with its pages, also where the add-on could not change it.
   const uint32_t created = g_created.load(), released = g_released.load();
@@ -222,11 +224,12 @@ void OnOverlay(effect_runtime*) {
     g_part.WriteIniInt(L"CachedLog", cached ? 1 : 0);
     ApplyLog();
   }
-  ImGui::SetItemTooltip("ReShade writes each log line to the disk before the game goes on, so that a crash loses none.\n"
-                        "While the game streams that takes 5 to 30 ms a line: a long frame whenever an add-on logs from\n"
-                        "one of the game's threads. Through the file cache a line costs microseconds and is on the disk\n"
-                        "about a second later; a crash of the game still loses none.\n"
-                        "Saved as CachedLog in the ini and in effect at once.");
+  ImGui::SetItemTooltip(
+      "ReShade writes each log line to the disk before the game goes on, so that a crash loses none.\n"
+      "While the game streams that takes 5 to 30 ms a line: a long frame whenever an add-on logs from\n"
+      "one of the game's threads. Through the file cache a line costs microseconds and is on the disk\n"
+      "about a second later; a crash of the game still loses none.\n"
+      "Saved as CachedLog in the ini and in effect at once.");
   ImGui::TextWrapped("%s", g_log_status.c_str());
 }
 
@@ -247,8 +250,9 @@ void InitializePages() {
   g_pages = std::clamp(g_part.ReadIniInt(L"UploadPagesKept", kDefaultPages), 0, kMostPages);
   int32_t* const variable = code::FindPagesKept(code::GameImage());
   if (variable == nullptr || *variable < 0 || *variable > kMostPages) {
-    g_status = "d3d12.FastAllocator.MinPagesToRetain was not found in the game's executable as the add-on knows it "
-               "(another game version?); the game keeps its own upload pages.";
+    g_status =
+        "d3d12.FastAllocator.MinPagesToRetain was not found in the game's executable as the add-on knows it "
+        "(another game version?); the game keeps its own upload pages.";
     g_part.Log(reshade::log::level::warning, g_status);
     return;
   }
@@ -297,5 +301,9 @@ void Unloaded(bool process_ending) {
 
 }  // namespace
 
-constinit const ff7r::PartEntry ff7r::parts::kStreamingFix{
-    .part = &g_part, .title = "Streaming Fix", .load = Load, .unload = Unload, .unloaded = Unloaded, .overlay = OnOverlay};
+constinit const ff7r::PartEntry ff7r::parts::kStreamingFix{.part = &g_part,
+                                                           .title = "Streaming Fix",
+                                                           .load = Load,
+                                                           .unload = Unload,
+                                                           .unloaded = Unloaded,
+                                                           .overlay = OnOverlay};

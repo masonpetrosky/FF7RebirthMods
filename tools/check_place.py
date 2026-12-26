@@ -357,9 +357,9 @@ def main():
     if args.game_lighting and installed_ini.value(section, "ToggleKey") not in ("", "113"):
         parser.error("--game-lighting requires the default F2 binding")
     if args.full_decode and (
-        not re.fullmatch(r"[0-9a-f]{16}", args.full_decode) or installed_ini.value(section, "GpuCrashReport") != "1"
+        not re.fullmatch(r"[0-9a-f]{16}", args.full_decode) or installed_ini.value(section, "GpuCrashReport") != "2"
     ):
-        parser.error("--full-decode requires a 16-digit hex fingerprint and GpuCrashReport=1")
+        parser.error("--full-decode requires a 16-digit hex fingerprint and GpuCrashReport=2")
     inspection = args.inspect_views or args.owned_uv or args.trace_transfers
     if inspection and not args.full_decode:
         parser.error("UV diagnostics need a --full-decode group")
@@ -399,9 +399,9 @@ def main():
     return 0 if ok else 1
 
 
-def replay(folder, save, run, settings=None, *, record_load=False, load_row=-1, own_window=None):
+def replay(folder, save, run, settings=None, *, record_load=False, load_row=None, own_window=None):
     """One fresh folder and one session. Stage any temporary settings only while closed: the ray tracing's keys, or
-    another part's as "SECTION/KEY". `load_row`: where the save stands in the game's list (-1 the oldest).
+    another part's as "SECTION/KEY". `load_row`: another row of the game's list than the save's own.
     `own_window()`: whether the session opened ReShade's window itself, whose pages write what is clicked into the ini:
     the whole file goes back then."""
     if game.game_running() or game.read_marker().get("saves"):

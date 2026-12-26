@@ -7,6 +7,7 @@ foreach(mod Anisotropic FrameLimit NpcMotion RayTracing StreamingFix VegetationA
   if(NOT TARGET ${mod}Part)
     add_subdirectory(../${mod} ${CMAKE_BINARY_DIR}/${mod})
   endif()
+  target_compile_options(${mod}Part PRIVATE "$<$<NOT:$<CONFIG:Debug>>:/Z7>")  # (symbols, below)
 endforeach()
 
 configure_file(src/version.rc.in version.rc @ONLY)
@@ -15,7 +16,7 @@ target_link_libraries(FF7RebirthMods PRIVATE AnisotropicPart FrameLimitPart NpcM
                       StreamingFixPart VegetationAndHairFixPart)
 set_target_properties(FF7RebirthMods PROPERTIES SUFFIX ".addon64" CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON
                       MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-target_compile_definitions(FF7RebirthMods PRIVATE UNICODE _UNICODE)
+target_compile_definitions(FF7RebirthMods PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
 target_compile_options(FF7RebirthMods PRIVATE /W4 /permissive- /utf-8)
 # Symbols for profiles of the installed build (tools/cpu_symbols.py), as Ray Tracing's: build\Combined\FF7RebirthMods.pdb.
 # The code is the same as without them (/OPT:REF and /OPT:ICF, which /DEBUG would turn off, kept), and the binary names

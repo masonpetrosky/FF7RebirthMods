@@ -5,8 +5,6 @@
 // usage: resolution_menu_test.exe [path to ff7rebirth_.exe]
 // SPDX-License-Identifier: MIT
 
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
 #include "resolution_menu.hpp"
 
 #include <windows.h>

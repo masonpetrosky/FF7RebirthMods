@@ -110,6 +110,8 @@ window is in front and neither Alt nor Ctrl is held.
 | `JitterPhases` | 32 | Jitter positions per sequence for DLSS; 0 = the game's 8. `JitterKey` (116, F5) switches between the two for the session. |
 | `DlssPreExposure` | 1 | Pass the engine's pre-exposure to DLSS. `PreExposureKey` (115, F4) switches it for the session. 0 with `DlssProbe=0` leaves the game's DLSS calls alone. |
 | `ExtraMipBias` | 0 | Extra texture mip bias on top of the game's; 0 = leave the game's code alone. A non-zero value patches the game's bias at startup; `MipBiasKey` (35, End) switches it for the session, and the overlay's slider changes and saves it. |
+| `RayReconstruction` | -1 | DLSS Ray Reconstruction in place of super resolution: -1 = while [Ray Tracing](../RayTracing)'s lighting is on, which needs it; 1 = always, 0 = never. |
+| `SuperResolutionPreset` | 0 | The model of DLSS super resolution, while Ray Reconstruction is off: 0 = the one the game asks for (E, DLSS 3's), 11 = K, 13 = M, -1 = the newest for the GPU and mode. The newer ones are sharper and steadier in motion; at 4K Performance on an RTX 5070 Ti, K takes 0.9 ms a frame more and M 1.5 ms. |
 | `DlssProbe` | 0 | Development: log what the game passes to DLSS to `FF7RebirthNpcMotion_dlss.log` (F6 logs 120 evaluations). |
 
 ## Building

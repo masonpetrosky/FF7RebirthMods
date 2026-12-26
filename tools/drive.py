@@ -1,6 +1,6 @@
 """The game driven step by step in one session, by hand or from a list of steps (shared analysis Python).
 
-tools/drive.py open FOLDER game|default|rt|pt [--quality] --save FILE [--row -1] [--minutes 8] [--steps FILE]
+tools/drive.py open FOLDER game|default|rt|pt [--quality] --save FILE [--minutes 8] [--steps FILE]
                     [--ini KEY=VALUE or SECTION/KEY=VALUE ...]
 tools/drive.py send FOLDER NAME [STEP ...]
 
@@ -206,37 +206,74 @@ def key_of(step):
     return key, int(times or 1)
 
 
-def carry_out(started, folder, name, steps, more=None):
-    """`more`: steps of another tool's own, by name, each called with what stands after its "="."""
-    print(game.now(), name, *steps, flush=True)
+def turn(speed, seconds):
+    in_front()
+    orbit_session.turn(speed, seconds)
+
+
+def move(place):
+    """The pointer to a place of the screen, as shares of it."""
+    in_front()
+    # (Windows gives this process the screen's size and takes the pointer's place in the same scaled pixels.)
+    screen = [perf_session.user32.GetSystemMetrics(axis) for axis in (0, 1)]
+    perf_session.user32.SetCursorPos(*(round(at * size) for at, size in zip(place, screen, strict=True)))
+    time.sleep(0.3)
+
+
+def action_of(step, more=None):
+    """What a step does, to be called with the session's start. A step there is none of, or with a value it cannot
+    have, is a ValueError here, before anything is pressed. `more`: steps of another tool's own, by name, each called
+    with what stands after its "="."""
+    what, _, value = step.partition("=")
+    if what == "wait":
+        seconds = min(float(value), 120.0)
+        return lambda _started: time.sleep(seconds)
+    if what == "hold":
+        keys, seconds = value.split(",")
+        for key in keys:
+            key_of(key)
+        for_seconds = min(float(seconds), 20.0)
+        return lambda _started: hold(keys, for_seconds)
+    if what == "turn":
+        speed, seconds = value.split(",")
+        counts, for_seconds = int(speed), min(float(seconds), 6.0)
+        return lambda _started: turn(counts, for_seconds)
+    if what in ("face", "tilt"):
+        angle = float(value)
+        return lambda started: aim(started, angle, what == "tilt")
+    if what == "move":
+        place = [float(v) / size for v, size in zip(value.split(","), PICTURE, strict=True)]
+        return lambda _started: move(place)
+    if what == "film":
+        if any(len(part.split(":")) < 3 for part in value.split(";")):
+            raise ValueError(f"a film's step is name:frames:settle:toggles, not {value}")
+        return lambda started: capture(started, value)
+    if what in ("click", "rightclick"):
+        return lambda _started: click(*((0x0002, 0x0004) if what == "click" else (0x0008, 0x0010)))
+    if more and what in more:
+        return lambda _started: more[what](value)
+    if what == "big":  # (the picture after the steps, at full size: carry_out)
+        return lambda _started: None
+    key, times = key_of(step)
+    return lambda _started: press(key, times)
+
+
+def actions_of(name, steps, more=None):
+    """Those of one line of steps; one that cannot be is named with its line."""
+    actions = []
     for step in steps:
-        what, _, value = step.partition("=")
-        if what == "wait":
-            time.sleep(min(float(value), 120.0))
-        elif what == "hold":
-            keys, seconds = value.split(",")
-            hold(keys, min(float(seconds), 20.0))
-        elif what == "turn":
-            speed, seconds = value.split(",")
-            in_front()
-            orbit_session.turn(int(speed), min(float(seconds), 6.0))
-        elif what in ("face", "tilt"):
-            aim(started, float(value), what == "tilt")
-        elif what == "move":
-            in_front()
-            # (Windows gives this process the screen's size and takes the pointer's place in the same scaled pixels.)
-            place = [float(v) / size for v, size in zip(value.split(","), PICTURE, strict=True)]
-            screen = [perf_session.user32.GetSystemMetrics(axis) for axis in (0, 1)]
-            perf_session.user32.SetCursorPos(*(round(at * size) for at, size in zip(place, screen, strict=True)))
-            time.sleep(0.3)
-        elif what == "film":
-            capture(started, value)
-        elif what in ("click", "rightclick"):
-            click(*((0x0002, 0x0004) if what == "click" else (0x0008, 0x0010)))
-        elif more and what in more:
-            more[what](value)
-        elif what != "big":
-            press(*key_of(step))
+        try:
+            actions.append(action_of(step, more))
+        except ValueError as error:
+            raise ValueError(f"{name}: {step}: {error}") from error
+    return actions
+
+
+def carry_out(started, folder, name, steps, more=None):
+    actions = actions_of(name, steps, more)
+    print(game.now(), name, *steps, flush=True)
+    for action in actions:
+        action(started)
     still(folder, name, "big" in steps)
     if known := cameras(game.log_since(started)[-60000:]):
         _, x, y, z, heading, pitch = known[-1]
@@ -281,15 +318,15 @@ def open_session(args):
     settings.update(CaptureKey=str(CAPTURE_KEY), DumpFolder=str(args.folder.resolve()), CaptureSequence="none:1:1")
     settings.update(dict(pair.split("=", 1) for pair in args.ini))
     planned = planned_steps(args.steps)
+    for name, *steps in planned:
+        actions_of(name, steps)  # (a mistake in them is known before the game is started)
     windows = []
 
     def run(started):
         still(args.folder, "start")
         return follow(started, args.folder, args.minutes, planned, windows)
 
-    return check_place.replay(
-        args.folder, args.save, run, settings, load_row=args.row, own_window=lambda: bool(windows)
-    )
+    return check_place.replay(args.folder, args.save, run, settings, own_window=lambda: bool(windows))
 
 
 def send(args):
@@ -320,7 +357,6 @@ def main():
     opening.add_argument("mode", choices=("game", "default", "rt", "pt"))
     opening.add_argument("--quality", action="store_true")
     opening.add_argument("--save", type=Path, required=True)
-    opening.add_argument("--row", type=int, default=-1)
     opening.add_argument("--minutes", type=float, default=8.0)
     opening.add_argument("--steps", type=Path)
     opening.add_argument("--ini", nargs="*", default=[])

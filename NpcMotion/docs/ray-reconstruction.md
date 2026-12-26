@@ -51,8 +51,10 @@ stronger reflections (its x100000 SSR weight, cut to x100 that day to stop the b
    already reads every frame (`TakeView`; whose frame they are: "Which frame it is" below); layout from Shader
    Injector's 1.0.0.5 includes.
 6. **Jitter.** RR wants at least 32 jitter phases: `JitterPhases=32` is already the user's setting.
-7. **Settings.** `RayReconstruction` (0/1, overlay checkbox), `RayReconstructionKey` (0 = none; F13 = 124 for scripted
-   A/B tests, a key the user's keyboard doesn't have); counters and the RR status in the overlay and ReShade.log.
+7. **Settings.** `RayReconstruction` (-1, the default: while Ray Tracing's lighting is on, by the link
+   `LightingWanted` (`common/links.hpp`), since 2026-12-26; 1 always, 0 never; the overlay's checkbox decides for the
+   session), `RayReconstructionKey` (0 = none; F13 = 124 for scripted A/B tests, a key the user's keyboard doesn't
+   have); counters and the RR status in the overlay and ReShade.log.
 
 ## Stages and checks
 

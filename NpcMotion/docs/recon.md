@@ -187,6 +187,27 @@ lookup of its heaps (two per copy), plus `concurrent_vector` capacity checks. Th
 every draw, so this runs thousands of times per frame on the thread that submits them. It costs no frames where the
 GPU is the limit; in CPU-bound places (Kalm, about 100 fps with the GPU at 83-90%) it may.
 
+It did (2026-12-26, the start of Chapter 2 in Kalm, everything loaded, the lighting off): 130 fps where the game without
+us had 150, the GPU waiting 0.4 ms of each frame for its work. 19% of the RHIThread's samples were in our add-on, 10.7%
+in the mirror. The game copies 39,000 descriptors a frame there, 12.5 a call.
+
+Now a copy leaves only the handle it came from in its slot, eight bytes in an array as large as the heap, and a view is
+looked for when something asks for one, up to four copies back (`src/heap_views.hpp`). ReShade 6.9.1's handles name their
+heap and their place in it (`0xF000000`, the heap's index from bit 28 on, the offset below), so each thread knows the
+heaps it met last without a map. 2.3 ns a copy, 0.09 ms a frame; the old mirror took over a millisecond. It has 0.8% of the
+thread's samples, all of ours 8.4% (`tools/cpu_symbols.py`; the combined add-on's PDB names the code of every part now).
+Held against ReShade's own answer at each view asked for, in Kalm and on Chapter 12's flight: 1.28 million views, 258
+million copies, none apart. With the day's other changes Kalm runs at 143 to 145 fps, the GPU its limit. Of the 0.15 ms
+left, soft hair has 0.09; the rest is no more than two sessions differ by.
+
+**What ReShade adds for our events** (the thread busy 5.2 ms a frame without us, 6.2 with; two profiles side by side, by
+the Direct3D method the game called): barriers 0.19 ms, descriptor copies 0.16, constant buffers at the root 0.14 (its
+`push_descriptors` looks the buffer up by its address, behind a lock), buffer copies 0.10, pipelines 0.06, draws 0.05.
+Hooks of our own in place of the events would save 0.20 to 0.25 ms of the thread, and frames only where the processor is
+the limit. Not done: it means writing into the tables of ReShade's proxy objects. For whoever tries: a proxy list stands
+8 bytes before its `api::command_list`, its methods' table at RVA 0x4498E8 of 6.9.1's dxgi.dll; ask for its module and
+its interface first and keep the events for any other ReShade.
+
 ## Frame-rate limit (2026-10-31)
 
 The options menu offers 30, 60, 90 and 120 fps (`$menu_options_fps_30` to `_120`); there is no unlimited entry. Its
@@ -307,6 +328,5 @@ and `..._upper_limit`; both at one value give a fixed scale), and both lists off
    is negative.
 5. The pre-exposure for frames without a character draw (the latest value read, since 2026-10-15): check in game that
    the counter in the overlay's DLSS hooks line grows only in such frames and nothing flickers.
-6. The descriptor mirror's CPU cost (see "CPU cost"): cache the last heaps looked up instead of two concurrent-map
-   finds per copy, and check the gain with `tools/perf_session.py` in a CPU-bound place.
+6. (Done 2026-12-26, "CPU cost") The descriptor mirror's processor time.
 7. (Answered 2026-12-25) `BalancedStep` in game: 58% stands in both lists and runs mode 1 at 2260x1272.

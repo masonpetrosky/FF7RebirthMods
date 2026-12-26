@@ -5,15 +5,13 @@
 // usage: streaming_fix_test.exe [path to ff7rebirth_.exe]
 // SPDX-License-Identifier: MIT
 
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
+#include "game_code.hpp"
+
 #include <windows.h>
 
 #include <atomic>
 #include <cstdio>
 #include <vector>
-
-#include "game_code.hpp"
 
 namespace code = streamingfix::game_code;
 

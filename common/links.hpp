@@ -34,6 +34,10 @@ using RayReconstructionRunsFn = unsigned long long (*)(unsigned long long* dlss,
 // NPC Motion: why Ray Reconstruction does not run, one line of at most `size` bytes with its 0, for Ray Tracing's log
 // line when its lighting stays off. Takes Ray Reconstruction's lock: not for every present.
 using RayReconstructionWhyNotFn = void (*)(char* text, int size);
+// Ray Tracing: whether the player has its lighting on: a mode with something in it to light, not switched off by its
+// key. It needs Ray Reconstruction then, and only then: with NPC Motion's RayReconstruction=-1 that runs while this
+// says so, and the game keeps its own DLSS, 2 ms a frame cheaper at 4K, while it does not. Read each present.
+using LightingWantedFn = bool (*)();
 // Ray Tracing: its reflections' specular hit distance texture and the count of its writes, nonzero while it has one.
 // NPC Motion gives it to Ray Reconstruction.
 using SpecularHitDistanceFn = int (*)(void** texture, unsigned long long* stamp);
@@ -93,6 +97,11 @@ inline Link<RayReconstructionRunsFn>& RayReconstructionRuns() {
 
 inline Link<RayReconstructionWhyNotFn>& RayReconstructionWhyNot() {
   static Link<RayReconstructionWhyNotFn> link{L"FF7RebirthNpcMotion.addon64", "FF7NM_RayReconstructionWhyNot"};
+  return link;
+}
+
+inline Link<LightingWantedFn>& LightingWanted() {
+  static Link<LightingWantedFn> link{L"FF7RebirthRayTracing.addon64", "FF7RT_LightingWanted"};
   return link;
 }
 

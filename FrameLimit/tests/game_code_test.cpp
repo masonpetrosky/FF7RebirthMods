@@ -6,8 +6,8 @@
 // usage: game_code_test.exe [path to ff7rebirth_.exe]
 // SPDX-License-Identifier: MIT
 
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
+#include "game_code.hpp"
+
 #include <windows.h>
 
 #include <cstdio>
@@ -15,8 +15,6 @@
 #include <string>
 #include <thread>
 #include <vector>
-
-#include "game_code.hpp"
 
 namespace code = framelimit::game_code;
 
@@ -121,8 +119,9 @@ int main(int argc, char** argv) {
   const bool reach = code::Displacement(site, code::kLimiterLoadSize, value.pointer, &disp);
   Expect(reach, "it is in reach of the load");
   if (reach) {
-    std::printf("      value page at %p (%+lld MB from the load)\n", static_cast<void*>(value.pointer),
-                static_cast<long long>((reinterpret_cast<intptr_t>(value.pointer) - reinterpret_cast<intptr_t>(site)) >> 20));
+    std::printf(
+        "      value page at %p (%+lld MB from the load)\n", static_cast<void*>(value.pointer),
+        static_cast<long long>((reinterpret_cast<intptr_t>(value.pointer) - reinterpret_cast<intptr_t>(site)) >> 20));
     Expect(code::WriteDisplacement(site, code::kLimiterLoadSize, disp), "the load's displacement rewritten");
     const auto* loaded = reinterpret_cast<float* const*>(code::RipTarget(site, code::kLimiterLoadSize));
     Expect(loaded == value.pointer && *loaded == value.values && (*loaded)[0] == 118.5f && (*loaded)[1] == 118.5f,
@@ -239,8 +238,7 @@ int main(int argc, char** argv) {
     std::vector<std::thread> threads;
     for (int t = 0; t < 4; ++t)
       threads.emplace_back([&] {
-        for (int i = 0; i < 250000; ++i)
-          reinterpret_cast<HandleFn>(h.vtable[code::kHandleMaxTickRateSlot])(&h, 0.0f);
+        for (int i = 0; i < 250000; ++i) reinterpret_cast<HandleFn>(h.vtable[code::kHandleMaxTickRateSlot])(&h, 0.0f);
       });
     for (std::thread& t : threads) t.join();
     std::printf("      %llu calls counted, %llu reached the function\n",

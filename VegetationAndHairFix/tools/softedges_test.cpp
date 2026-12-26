@@ -2,11 +2,13 @@
 // Offline test of the soft-edge composite (src/soft_edges.*) with the D3D12 debug layer, on a synthetic frame:
 //
 //   softedges_test
+//   softedges_test --time    how long the blend takes, with a head in the picture and with none (no debug layer)
 //
 // A dark background, a bright vertical stripe of "core" hair (base colour 0.5, lit 1.0: lighting 2), a fringe to its
 // right with base colour 0.25 whose transmittance rises from 0 to 1 (so its colour is 0.5), a fringe of another draw
 // at the core's depth (like eyebrow hairs, it has no core of its own) and a fringe far in front of any core (both must
-// stay untouched). Prints the debug layer's messages and checks the blended values.
+// stay untouched). Prints the debug layer's messages and checks the blended values. Then frames of random patches, one
+// after another in the same levels, against the same blend worked out on the CPU (Reference).
 
 #define NOMINMAX
 #include <windows.h>
@@ -14,10 +16,13 @@
 #include <d3d12sdklayers.h>
 #include <dxgi1_6.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <random>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "soft_edges.hpp"
@@ -103,9 +108,340 @@ void Upload(ID3D12GraphicsCommandList* cmd, ID3D12Resource* upload, ID3D12Resour
   cmd->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
 }
 
+struct Gpu {
+  ID3D12Device* device = nullptr;
+  ID3D12CommandQueue* queue = nullptr;
+  ID3D12CommandAllocator* alloc = nullptr;
+  ID3D12GraphicsCommandList* cmd = nullptr;
+  ID3D12Fence* fence = nullptr;
+  uint64_t fence_value = 0;
+
+  explicit Gpu(ID3D12Device* d) : device(d) {
+    D3D12_COMMAND_QUEUE_DESC desc = {};
+    device->CreateCommandQueue(&desc, IID_PPV_ARGS(&queue));
+    device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&alloc));
+    device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, alloc, nullptr, IID_PPV_ARGS(&cmd));
+    device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence));
+  }
+  void Submit() {
+    cmd->Close();
+    ID3D12CommandList* lists[] = {cmd};
+    queue->ExecuteCommandLists(1, lists);
+    queue->Signal(fence, ++fence_value);
+    while (fence->GetCompletedValue() < fence_value) Sleep(1);
+    alloc->Reset();
+    cmd->Reset(alloc, nullptr);
+  }
+};
+
+// The scene colour, like the game's: a float render target that also allows UAV access.
+ID3D12Resource* CreateScene(ID3D12Device* device, uint32_t width, uint32_t height, DXGI_FORMAT format,
+                            D3D12_CPU_DESCRIPTOR_HANDLE* rtv) {
+  D3D12_HEAP_PROPERTIES heap = {};
+  heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+  D3D12_RESOURCE_DESC desc = {};
+  desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+  desc.Width = width;
+  desc.Height = height;
+  desc.DepthOrArraySize = 1;
+  desc.MipLevels = 1;
+  desc.Format = format;
+  desc.SampleDesc.Count = 1;
+  desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+  ID3D12Resource* scene = nullptr;
+  device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_RENDER_TARGET, nullptr,
+                                  IID_PPV_ARGS(&scene));
+  D3D12_DESCRIPTOR_HEAP_DESC rtvs = {};
+  rtvs.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
+  rtvs.NumDescriptors = 1;
+  ID3D12DescriptorHeap* rtv_heap = nullptr;  // (kept until the process ends, as all here)
+  device->CreateDescriptorHeap(&rtvs, IID_PPV_ARGS(&rtv_heap));
+  *rtv = rtv_heap->GetCPUDescriptorHandleForHeapStart();
+  device->CreateRenderTargetView(scene, nullptr, *rtv);
+  return scene;
+}
+
+struct Color {
+  float c[4] = {};
+};
+
+// What a frame's passes leave at a pixel for the blend: the four targets and the lit scene.
+struct Pixel {
+  Color target[vegfix::SoftEdges::kTargets];
+  Color scene;
+};
+struct Surface {
+  float depth = 0, id = 0, albedo = 0;
+};
+
+// A core lit to `lit` (depth 0: none, that light on anything else), a fringe of `opacity` before it, or both.
+Pixel Patch(const Surface& core, float lit, const Surface& fringe = {}, float opacity = 0) {
+  Pixel p;
+  p.target[0] = {{core.depth > 0 ? 1.0f : 0.0f, fringe.depth, core.depth, opacity}};
+  p.target[1] = {{core.albedo, core.albedo * 0.5f, core.albedo * 0.25f, core.id}};
+  const float weighted = fringe.albedo * opacity;
+  p.target[2] = {{weighted, weighted, weighted, opacity}};
+  p.target[3] = {{fringe.id, 0, 0, 0}};
+  p.scene = {{lit, lit * 0.5f, lit * 0.25f, 1.0f}};
+  return p;
+}
+
+// `value` over the rectangles, in all five.
+void Paint(const Gpu& gpu, const vegfix::SoftEdges& soft, D3D12_CPU_DESCRIPTOR_HANDLE scene_rtv, const Pixel& value,
+           const std::vector<D3D12_RECT>& rects) {
+  constexpr size_t kMost = 16;  // a clear's: NVIDIA's driver 32.0.16.2147 ends the process over 64
+  for (size_t first = 0; first < rects.size(); first += kMost) {
+    const UINT count = static_cast<UINT>(std::min(rects.size() - first, kMost));
+    for (uint32_t t = 0; t < vegfix::SoftEdges::kTargets; ++t)
+      gpu.cmd->ClearRenderTargetView(soft.target_rtv(t), value.target[t].c, count, rects.data() + first);
+    gpu.cmd->ClearRenderTargetView(scene_rtv, value.scene.c, count, rects.data() + first);
+  }
+}
+
+// soft_edges.hlsl's blend worked out here, a level at a time over the whole picture.
+struct Reference {
+  struct Texel {
+    float light[3] = {};
+    float depth = 0, id = 0;
+  };
+  struct Level {
+    int width = 0, height = 0;
+    std::vector<Texel> texels;
+    Texel& At(int x, int y) {
+      return texels[static_cast<size_t>(y) * static_cast<size_t>(width) + static_cast<size_t>(x)];
+    }
+  };
+
+  static bool Similar(float core, float fringe) {
+    return core > 0 && std::fabs(core - fringe) <= 0.03f * std::max(core, fringe);
+  }
+
+  Reference(const std::vector<Pixel>& in, int width, int height) {
+    for (int i = 0; i < kLevels; ++i) {
+      levels[i].width = std::max(width >> i, 1);
+      levels[i].height = std::max(height >> i, 1);
+      levels[i].texels.resize(static_cast<size_t>(levels[i].width) * static_cast<size_t>(levels[i].height));
+    }
+    for (size_t i = 0; i < in.size(); ++i) {
+      if (in[i].target[0].c[0] < 0.5f) continue;
+      const float* albedo = in[i].target[1].c;
+      const float least = std::max((0.2126f * albedo[0] + 0.7152f * albedo[1] + 0.0722f * albedo[2]) / 3, 0.01f);
+      Texel& out = levels[0].texels[i];
+      for (int c = 0; c < 3; ++c) out.light[c] = std::min(in[i].scene.c[c] / std::max(albedo[c], least), 64.0f);
+      out.depth = in[i].target[0].c[2];
+      out.id = albedo[3];
+    }
+    for (int i = 1; i < kLevels; ++i)
+      for (int y = 0; y < levels[i].height; ++y)
+        for (int x = 0; x < levels[i].width; ++x) Average(&levels[i - 1], x * 2, y * 2, &levels[i].At(x, y));
+  }
+
+  static void Average(Level* from, int x, int y, Texel* out) {
+    const Texel s[4] = {from->At(x, y), from->At(x + 1, y), from->At(x, y + 1), from->At(x + 1, y + 1)};
+    for (const Texel& t : s)
+      if (t.depth > out->depth) out->depth = t.depth, out->id = t.id;
+    int count = 0;
+    for (const Texel& t : s) {
+      if (t.id != out->id || !Similar(t.depth, out->depth)) continue;
+      for (int c = 0; c < 3; ++c) out->light[c] += t.light[c];
+      ++count;
+    }
+    for (float& c : out->light) c = count != 0 ? c / static_cast<float>(count) : 0;
+  }
+
+  Color Blend(const Pixel& p, int x, int y) {
+    const float opacity = p.target[0].c[3], depth = p.target[0].c[1];
+    if (1 - opacity >= 0.998f || depth <= 0) return p.scene;
+    float light[3] = {}, weight = 0;
+    for (int i = 0; i < kLevels && weight == 0; ++i) {
+      Level& level = levels[i];
+      const float scale = static_cast<float>(1 << i);
+      const float cx = (static_cast<float>(x) + 0.5f) / scale - 0.5f,
+                  cy = (static_cast<float>(y) + 0.5f) / scale - 0.5f;
+      const int bx = static_cast<int>(std::floor(cx + 0.5f)), by = static_cast<int>(std::floor(cy + 0.5f));
+      for (int k = 0; k < 9; ++k) {
+        const int qx = std::clamp(bx + k % 3 - 1, 0, level.width - 1),
+                  qy = std::clamp(by + k / 3 - 1, 0, level.height - 1);
+        const Texel& t = level.At(qx, qy);
+        if (t.id != p.target[3].c[0] || !Similar(t.depth, depth)) continue;
+        const float dx = static_cast<float>(qx) - cx, dy = static_cast<float>(qy) - cy;
+        const float share = 1 / (1 + dx * dx + dy * dy);
+        for (int c = 0; c < 3; ++c) light[c] += t.light[c] * share;
+        weight += share;
+      }
+    }
+    if (weight == 0) return p.scene;
+    Color out = p.scene;
+    for (int c = 0; c < 3; ++c) {
+      const float color = p.target[2].c[c] / std::max(p.target[2].c[3], 1e-4f) * light[c] / weight;
+      out.c[c] = color * opacity + p.scene.c[c] * (1 - opacity);
+    }
+    return out;
+  }
+
+  static constexpr int kLevels = vegfix::SoftEdges::kLevels;
+  Level levels[kLevels];
+};
+
+// Frames of random patches one after another: what a frame leaves in the levels must not show in the next. Every other
+// one takes the colour before it too, for which the blend visits every pixel.
+int CheckRandomFrames(Gpu& gpu) {
+  constexpr int kW = 203, kH = 117;  // (neither a whole number of tiles)
+  constexpr uint32_t kFrames = 12, kPitch = (kW * 8 + 255) / 256 * 256;
+  vegfix::SoftEdges soft;
+  std::string error;
+  if (!soft.Initialize(gpu.device, &error) || !soft.EnsureSize(kW, kH, 0)) return 1;
+  D3D12_CPU_DESCRIPTOR_HANDLE scene_rtv;
+  ID3D12Resource* scene = CreateScene(gpu.device, kW, kH, DXGI_FORMAT_R16G16B16A16_FLOAT, &scene_rtv);
+  ID3D12Resource* readback =
+      CreateBuffer(gpu.device, kPitch * kH, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
+  std::mt19937 random(7);
+  const auto pick = [&](int n) { return static_cast<int>(random() % static_cast<uint32_t>(n)); };
+  const auto eighths = [&](int most) { return static_cast<float>(1 + pick(most)) / 8; };
+  // (Exact in 16 bits, and no two of them near the tolerance's edge.)
+  constexpr float kDepths[] = {51.0f / 1024, 52.0f / 1024, 60.0f / 1024, 200.0f / 1024};
+  const auto surface = [&] {
+    Surface s;
+    s.depth = kDepths[pick(4)];
+    s.id = vegfix::SoftEdges::DrawId(static_cast<uint32_t>(pick(3)));
+    s.albedo = eighths(8);
+    return s;
+  };
+  int failures = 0;
+  vegfix::SoftEdges::Settings settings;
+  for (uint32_t frame = 0; frame < kFrames; ++frame) {
+    soft.Clear(gpu.cmd);
+    std::vector<Pixel> pixels(static_cast<size_t>(kW * kH), Patch({}, 0.25f));
+    Paint(gpu, soft, scene_rtv, pixels[0], {{0, 0, kW, kH}});
+    const int patches = frame == 5 ? 0 : 4 + pick(30);
+    for (int i = 0; i < patches; ++i) {
+      const int kind = pick(4), x = pick(kW), y = pick(kH);
+      const Surface core = kind != 1 ? surface() : Surface{}, fringe = kind != 0 ? surface() : Surface{};
+      const float lit = eighths(40), opacity = kind != 0 ? eighths(8) : 0;
+      const Pixel value = Patch(core, lit, fringe, opacity);
+      const D3D12_RECT rect = {x, y, std::min(x + 1 + pick(40), kW), std::min(y + 1 + pick(30), kH)};
+      Paint(gpu, soft, scene_rtv, value, {rect});
+      for (int py = y; py < rect.bottom; ++py)
+        for (int px = x; px < rect.right; ++px) pixels[static_cast<size_t>(py * kW + px)] = value;
+    }
+    settings.present = frame + 1;
+    settings.snapshot = frame % 2 != 0;
+    soft.Composite(gpu.cmd, scene, D3D12_RESOURCE_STATE_RENDER_TARGET, settings);
+    const auto to_copy = Transition(scene, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    gpu.cmd->ResourceBarrier(1, &to_copy);
+    D3D12_TEXTURE_COPY_LOCATION src = {}, dst = {};
+    src.pResource = scene;
+    src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    dst.pResource = readback;
+    dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    dst.PlacedFootprint.Footprint = {DXGI_FORMAT_R16G16B16A16_FLOAT, kW, kH, 1, kPitch};
+    gpu.cmd->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+    const auto back = Transition(scene, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    gpu.cmd->ResourceBarrier(1, &back);
+    gpu.Submit();
+
+    Reference reference(pixels, kW, kH);
+    void* mapped = nullptr;
+    readback->Map(0, nullptr, &mapped);
+    uint32_t blended = 0, wrong = 0;
+    float worst = 0;
+    for (int y = 0; y < kH; ++y)
+      for (int x = 0; x < kW; ++x) {
+        const Pixel& pixel = pixels[static_cast<size_t>(y * kW + x)];
+        const auto* row = static_cast<const uint8_t*>(mapped) + static_cast<size_t>(y) * kPitch;
+        const auto* got = reinterpret_cast<const uint16_t*>(row) + x * 4;
+        const Color want = reference.Blend(pixel, x, y);
+        float off = 0;
+        for (int c = 0; c < 3; ++c) off = std::max(off, std::fabs(FromHalf(got[c]) - want.c[c]) / (0.05f + want.c[c]));
+        blended += std::memcmp(&want, &pixel.scene, sizeof(want)) != 0;
+        wrong += off > 0.005f;
+        worst = std::max(worst, off);
+      }
+    readback->Unmap(0, nullptr);
+    if (wrong != 0) ++failures;
+    std::printf("random frame %2u%s: %5u pixels blended, largest difference %.4f%s\n", frame,
+                settings.snapshot ? " (with the colour before)" : "", blended, worst, wrong != 0 ? "  <-- FAIL" : "");
+  }
+  return failures;
+}
+
+// The blend's own time (GPU timestamps): the median of 200, `share` of the picture's height a head of hair.
+double BlendTime(Gpu& gpu, uint32_t width, uint32_t height, float share, bool snapshot) {
+  constexpr uint32_t kRuns = 200;
+  vegfix::SoftEdges soft;
+  std::string error;
+  if (!soft.Initialize(gpu.device, &error) || !soft.EnsureSize(width, height, 0)) return -1;
+  D3D12_CPU_DESCRIPTOR_HANDLE scene_rtv;
+  ID3D12Resource* scene = CreateScene(gpu.device, width, height, DXGI_FORMAT_R11G11B10_FLOAT, &scene_rtv);
+  ID3D12Resource* readback = CreateBuffer(gpu.device, 16, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
+  D3D12_QUERY_HEAP_DESC desc = {};
+  desc.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
+  desc.Count = 2;
+  ID3D12QueryHeap* queries = nullptr;
+  gpu.device->CreateQueryHeap(&desc, IID_PPV_ARGS(&queries));
+  constexpr LONG kBand = 5;              // rows
+  std::vector<D3D12_RECT> core, fringe;  // a disc, and a ring round it, by bands
+  const float radius = share * static_cast<float>(height) / 2, ring = radius * 0.15f;
+  const LONG cx = static_cast<LONG>(width / 2), cy = static_cast<LONG>(height / 2);
+  const LONG reach = std::min(static_cast<LONG>(radius + ring), cy);
+  for (LONG y = -reach; y + kBand <= reach; y += kBand) {
+    const float dy = static_cast<float>(y);
+    const auto half = [&](float r) { return static_cast<LONG>(std::sqrt(std::max(r * r - dy * dy, 0.0f))); };
+    const LONG in = half(radius), out = half(radius + ring);
+    if (in > 0) core.push_back({cx - in, cy + y, cx + in, cy + y + kBand});
+    if (out > in) {
+      fringe.push_back({cx - out, cy + y, cx - in, cy + y + kBand});
+      fringe.push_back({cx + in, cy + y, cx + out, cy + y + kBand});
+    }
+  }
+  Surface hair;
+  hair.depth = kCoreDepth, hair.id = vegfix::SoftEdges::DrawId(0), hair.albedo = kCoreAlbedo;
+  vegfix::SoftEdges::Settings settings;
+  settings.snapshot = snapshot;
+  UINT64 frequency = 1;
+  gpu.queue->GetTimestampFrequency(&frequency);
+  std::vector<double> times;
+  for (uint32_t run = 0; run < kRuns; ++run) {
+    soft.Clear(gpu.cmd);
+    if (!core.empty()) {
+      Paint(gpu, soft, scene_rtv, Patch(hair, kCore), core);
+      Paint(gpu, soft, scene_rtv, Patch({}, kBackground, hair, 0.5f), fringe);
+    }
+    settings.present = run + 1;
+    gpu.cmd->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0);
+    soft.Composite(gpu.cmd, scene, D3D12_RESOURCE_STATE_RENDER_TARGET, settings);
+    gpu.cmd->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 1);
+    gpu.cmd->ResolveQueryData(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, readback, 0);
+    gpu.Submit();
+    void* mapped = nullptr;
+    readback->Map(0, nullptr, &mapped);
+    const auto* ticks = static_cast<const UINT64*>(mapped);
+    times.push_back(static_cast<double>(ticks[1] - ticks[0]) * 1e3 / static_cast<double>(frequency));
+    readback->Unmap(0, nullptr);
+  }
+  std::sort(times.begin(), times.end());
+  return times[times.size() / 2];
+}
+
+int Time() {
+  ID3D12Device* device = nullptr;
+  if (FAILED(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device)))) return 1;
+  Gpu gpu(device);
+  for (const auto& [width, height] : {std::pair{1920u, 1080u}, std::pair{2560u, 1440u}, std::pair{3840u, 2160u}})
+    for (const float share : {0.0f, 0.3f, 0.9f}) {
+      const double alone = BlendTime(gpu, width, height, share, false),
+                   both = BlendTime(gpu, width, height, share, true);
+      std::printf("%ux%u, hair over %2.0f%% of the height: %.3f ms, with the colour before %.3f ms\n", width, height,
+                  static_cast<double>(share) * 100, alone, both);
+    }
+  return 0;
+}
+
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+  std::setvbuf(stdout, nullptr, _IONBF, 0);  // (what was said before a crash is seen)
+  if (argc > 1 && std::strcmp(argv[1], "--time") == 0) return Time();
   ID3D12Debug1* debug = nullptr;
   if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&debug)))) {
     debug->EnableDebugLayer();
@@ -118,6 +454,15 @@ int main() {
   }
   ID3D12InfoQueue* info = nullptr;
   device->QueryInterface(IID_PPV_ARGS(&info));
+  if (info != nullptr) {
+    // The queue keeps a thousand messages and drops the rest. The test's own clears, which use other values than the
+    // targets' clear value (and its scene has none), would fill it.
+    D3D12_MESSAGE_ID ours[] = {D3D12_MESSAGE_ID_CLEARRENDERTARGETVIEW_MISMATCHINGCLEARVALUE};
+    D3D12_INFO_QUEUE_FILTER filter = {};
+    filter.DenyList.NumIDs = 1;
+    filter.DenyList.pIDList = ours;
+    if (FAILED(info->AddStorageFilterEntries(&filter))) return 1;
+  }
 
   vegfix::SoftEdges soft;
   std::string error;
@@ -126,41 +471,11 @@ int main() {
     return 1;
   }
 
-  D3D12_COMMAND_QUEUE_DESC queue_desc = {};
-  ID3D12CommandQueue* queue = nullptr;
-  ID3D12CommandAllocator* alloc = nullptr;
-  ID3D12GraphicsCommandList* cmd = nullptr;
-  ID3D12Fence* fence = nullptr;
-  device->CreateCommandQueue(&queue_desc, IID_PPV_ARGS(&queue));
-  device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&alloc));
-  device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, alloc, nullptr, IID_PPV_ARGS(&cmd));
-  device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence));
-  uint64_t fence_value = 0;
-  const auto submit = [&] {
-    cmd->Close();
-    ID3D12CommandList* lists[] = {cmd};
-    queue->ExecuteCommandLists(1, lists);
-    queue->Signal(fence, ++fence_value);
-    while (fence->GetCompletedValue() < fence_value) Sleep(1);
-    alloc->Reset();
-    cmd->Reset(alloc, nullptr);
-  };
-
-  // The scene colour, like the game's: a float render target that also allows UAV access.
-  D3D12_HEAP_PROPERTIES heap = {};
-  heap.Type = D3D12_HEAP_TYPE_DEFAULT;
-  D3D12_RESOURCE_DESC desc = {};
-  desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-  desc.Width = kWidth;
-  desc.Height = kHeight;
-  desc.DepthOrArraySize = 1;
-  desc.MipLevels = 1;
-  desc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
-  desc.SampleDesc.Count = 1;
-  desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-  ID3D12Resource* scene = nullptr;
-  device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_RENDER_TARGET, nullptr,
-                                  IID_PPV_ARGS(&scene));
+  Gpu gpu(device);
+  ID3D12GraphicsCommandList* const cmd = gpu.cmd;
+  const auto submit = [&] { gpu.Submit(); };
+  D3D12_CPU_DESCRIPTOR_HANDLE scene_rtv;
+  ID3D12Resource* scene = CreateScene(device, kWidth, kHeight, DXGI_FORMAT_R16G16B16A16_FLOAT, &scene_rtv);
   ID3D12Resource* upload =
       CreateBuffer(device, kWidth * kHeight * 8, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
   ID3D12Resource* readback =
@@ -350,6 +665,8 @@ int main() {
   check_snapshot(wide, result);
   if (!soft.EnsureSize(kWidth / 2, kHeight, settings.present) || soft.snapshot(packed, &source) || source) ++failures;
 
+  failures += CheckRandomFrames(gpu);
+
   if (info != nullptr) {
     const UINT64 count = info->GetNumStoredMessages();
     for (UINT64 i = 0; i < count; ++i) {
@@ -358,8 +675,6 @@ int main() {
       std::vector<char> buffer(size);
       auto* message = reinterpret_cast<D3D12_MESSAGE*>(buffer.data());
       info->GetMessage(i, message, &size);
-      // The test's own per-column clears use other values than the coverage target's clear value.
-      if (message->ID == D3D12_MESSAGE_ID_CLEARRENDERTARGETVIEW_MISMATCHINGCLEARVALUE) continue;
       if (message->Severity <= D3D12_MESSAGE_SEVERITY_WARNING) {
         std::printf("D3D12 %s: %s\n", message->Severity <= D3D12_MESSAGE_SEVERITY_ERROR ? "ERROR" : "WARNING",
                     message->pDescription);
@@ -367,6 +682,7 @@ int main() {
       }
     }
     std::printf("%llu debug layer messages\n", static_cast<unsigned long long>(count));
+    if (info->GetNumMessagesDiscardedByMessageCountLimit() != 0) ++failures;
   } else {
     std::printf("debug layer not available\n");
   }

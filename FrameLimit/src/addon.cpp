@@ -5,32 +5,29 @@
 // The game's frame-rate option (30, 60, 90 or 120 fps; it has no unlimited entry) sets t.MaxFPS to the option x 0.999,
 // 119.88 for 120. Each game frame, Unreal's UEngine::UpdateTimeAndHandleMaxTickRate first asks the tick-rate handlers,
 // of which the game has one, NVIDIA Streamline's: it runs Reflex's sleep, gives Reflex no frame limit and leaves the
-// limit to the engine, which then waits until 1 / t.MaxFPS has passed since the frame before. The limit therefore counts
-// rendered frames: with DLSS Frame Generation the 120 option lets the display show 240 frames a second, with NVIDIA's
-// 3x or 4x override 360 or 480.
+// limit to the engine, which then waits until 1 / t.MaxFPS has passed since the frame before. The limit therefore
+// counts rendered frames: with DLSS Frame Generation the 120 option lets the display show 240 frames a second, with
+// NVIDIA's 3x or 4x override 360 or 480.
 //
 // The add-on points the engine's one read of t.MaxFPS (in UEngine::GetMaxTickRate) at a value of its own: Limit divided
 // by the number of frames the display shows per rendered frame. It counts that: generated frames pass through ReShade's
-// swap chain, so its present event sees every shown frame, and a small routine in the Streamline handler's vtable counts
-// the engine's calls, one per game frame. Everything else that reads t.MaxFPS, the options menu included, still sees the
-// game's own value. While the game's own VSync is on and frame generation off, the game also sets rhi.SyncInterval to
-// refresh rate / option (2 for 120 fps at 240 Hz), which limits the frame rate as well; the add-on lowers it to 1 while
-// its limit is on, so VSync waits for one refresh, not two.
+// swap chain, so its present event sees every shown frame, and a small routine in the Streamline handler's vtable
+// counts the engine's calls, one per game frame. Everything else that reads t.MaxFPS, the options menu included, still
+// sees the game's own value. While the game's own VSync is on and frame generation off, the game also sets
+// rhi.SyncInterval to refresh rate / option (2 for 120 fps at 240 Hz), which limits the frame rate as well; the add-on
+// lowers it to 1 while its limit is on, so VSync waits for one refresh, not two.
 //
-// NVIDIA Reflex: the game sends Reflex's latency markers whenever Reflex is available, but gives it Low Latency mode only
-// while DLSS frame generation is on (the mode comes from the same check that gates frame generation's own work). The
-// add-on sends that one call to a routine of its own (game_code.hpp, ReflexSwitch), which answers true while Reflex is
-// to stay on and asks the game's check otherwise, so frame generation itself is left alone.
-// SPDX-License-Identifier: MIT
+// NVIDIA Reflex: the game sends Reflex's latency markers whenever Reflex is available, but gives it Low Latency mode
+// only while DLSS frame generation is on (the mode comes from the same check that gates frame generation's own work).
+// The add-on sends that one call to a routine of its own (game_code.hpp, ReflexSwitch), which answers true while Reflex
+// is to stay on and asks the game's check otherwise, so frame generation itself is left alone. SPDX-License-Identifier:
+// MIT
 
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
 #include <windows.h>
 #include <unknwn.h>
 
 #define ImTextureID ImU64
 #include <imgui.h>
-#include <reshade.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -38,6 +35,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <mutex>
+#include <reshade.hpp>
 #include <string>
 
 #include "common/addon.hpp"
@@ -164,7 +162,8 @@ int ShownLimit(Mode mode) {
 
 std::string ShownLimitText(Mode mode) {
   const int shown = ShownLimit(mode);
-  if (shown == 0) return mode == Mode::limit && g_limit < 0 ? "no limit (the display's refresh rate is unknown)" : "no limit";
+  if (shown == 0)
+    return mode == Mode::limit && g_limit < 0 ? "no limit (the display's refresh rate is unknown)" : "no limit";
   std::string text = std::to_string(shown) + " shown frames per second";
   if (mode == Mode::limit && g_limit < 0) text += " (" + std::to_string(g_refresh) + " Hz display, minus 3)";
   return text;
@@ -185,7 +184,8 @@ void WriteInt(int32_t* const* variable, int32_t value) {
   std::atomic_ref<int32_t>((*variable)[1]).store(value, std::memory_order_relaxed);
 }
 
-// While the add-on's limit is on, a VSync interval of more than one refresh (the game's own limit with VSync) becomes 1.
+// While the add-on's limit is on, a VSync interval of more than one refresh (the game's own limit with VSync)
+// becomes 1.
 void ApplySyncInterval(bool ours) {
   if (g_sync == nullptr || *g_sync == nullptr) return;
   const int32_t now = ReadInt(g_sync);
@@ -269,7 +269,7 @@ void Measure(int64_t now) {
                               : ""));
 }
 
-std::string ReflexNow();   // below, with the rest of Reflex
+std::string ReflexNow();  // below, with the rest of Reflex
 std::string DriverText();
 
 void LogStats(int64_t now) {
@@ -288,14 +288,17 @@ void LogStats(int64_t now) {
 // ---------------------------------------------------------------------------------------------
 // NVIDIA Reflex
 
-bool Flag(const uint8_t* flag) { return flag != nullptr && std::atomic_ref<uint8_t>(*const_cast<uint8_t*>(flag)).load() != 0; }
+bool Flag(const uint8_t* flag) {
+  return flag != nullptr && std::atomic_ref<uint8_t>(*const_cast<uint8_t*>(flag)).load() != 0;
+}
 
 // What Reflex runs as now: the game gives it Low Latency only while DLSS frame generation is available and on.
 std::string ReflexNow() {
   if (g_reflex_call == nullptr) return g_reflex_status;
   if (!Flag(g_reflex_site.available)) return "not available (needs an NVIDIA GPU and driver with Reflex)";
   if (g_reflex.Get()) return "on (kept on by the add-on)";
-  return Flag(g_reflex_site.enabled) ? "on (frame generation is on)" : "off (the game's: on only with frame generation)";
+  return Flag(g_reflex_site.enabled) ? "on (frame generation is on)"
+                                     : "off (the game's: on only with frame generation)";
 }
 
 // What NVIDIA's driver reports for the game's device, asked once a second: NvAPI_D3D_GetSleepStatus
@@ -319,7 +322,8 @@ int64_t g_driver_checked = 0;
 std::string DriverText() {
   if (g_driver_low_latency < 0) return "not known";
   return Format("Reflex low latency mode %s, G-SYNC %s, V-Sync forced by NVIDIA's settings: %s",
-                g_driver_low_latency ? "on" : "off", g_driver_vrr ? "active" : "not active", g_driver_vsync ? "yes" : "no");
+                g_driver_low_latency ? "on" : "off", g_driver_vrr ? "active" : "not active",
+                g_driver_vsync ? "yes" : "no");
 }
 
 void QueryDriver(device* dev, int64_t now) {
@@ -328,9 +332,11 @@ void QueryDriver(device* dev, int64_t now) {
   if (!g_nvapi_tried) {
     g_nvapi_tried = true;
     const HMODULE nvapi = GetModuleHandleW(L"nvapi64.dll");  // loaded by the game's Streamline on NVIDIA GPUs
-    const auto query = nvapi ? reinterpret_cast<NvQueryInterface>(GetProcAddress(nvapi, "nvapi_QueryInterface")) : nullptr;
+    const auto query =
+        nvapi ? reinterpret_cast<NvQueryInterface>(GetProcAddress(nvapi, "nvapi_QueryInterface")) : nullptr;
     const auto initialize = query ? reinterpret_cast<NvInitialize>(query(0x0150E828)) : nullptr;
-    if (initialize != nullptr && initialize() == 0) g_get_sleep_status = reinterpret_cast<NvGetSleepStatus>(query(0xAEF96CA1));
+    if (initialize != nullptr && initialize() == 0)
+      g_get_sleep_status = reinterpret_cast<NvGetSleepStatus>(query(0xAEF96CA1));
   }
   if (g_get_sleep_status == nullptr || dev->get_api() != device_api::d3d12) return;
   SleepStatus status{};
@@ -396,8 +402,9 @@ void OnPresent(command_queue*, swapchain* swapchain, const rect*, const rect*, u
   UpdateRefreshRate(static_cast<HWND>(swapchain->get_hwnd()), now);
   if (KeyPressed(g_toggle_key, g_toggle_down)) {
     const Mode mode = g_mode.load();
-    SetMode(mode == Mode::limit ? (g_test_limit > 0 ? Mode::test : Mode::game)
-                                : mode == Mode::test ? Mode::game : Mode::limit);
+    SetMode(mode == Mode::limit  ? (g_test_limit > 0 ? Mode::test : Mode::game)
+            : mode == Mode::test ? Mode::game
+                                 : Mode::limit);
   }
   if (now - g_window_start >= g_qpf / 4) Measure(now);
   Apply();
@@ -412,8 +419,9 @@ void OnOverlay(effect_runtime*) {
   if (g_reflex_call != nullptr) {
     bool reflex = g_reflex.Get();
     if (ImGui::Checkbox("NVIDIA Reflex also without frame generation", &reflex)) SetReflex(reflex);
-    ImGui::SetItemTooltip("The game runs Reflex (Low Latency) only while DLSS frame generation is on.\n"
-                          "Switches for this session; Reflex in the ini sets it for the next start.");
+    ImGui::SetItemTooltip(
+        "The game runs Reflex (Low Latency) only while DLSS frame generation is on.\n"
+        "Switches for this session; Reflex in the ini sets it for the next start.");
   }
   ImGui::Text("NVIDIA Reflex: %s", ReflexNow().c_str());
   ImGui::TextWrapped("NVIDIA driver: %s", DriverText().c_str());
@@ -427,8 +435,9 @@ void OnOverlay(effect_runtime*) {
   const Mode mode = g_mode.load();
   bool on = mode != Mode::game;
   if (ImGui::Checkbox("Limit the frames the display shows", &on)) SetMode(on ? Mode::limit : Mode::game);
-  ImGui::SetItemTooltip("Off: the game's own frame-rate option, which limits rendered frames only.\n"
-                        "Switches for this session; Enabled in the ini sets it for the next start.");
+  ImGui::SetItemTooltip(
+      "Off: the game's own frame-rate option, which limits rendered frames only.\n"
+      "Switches for this session; Enabled in the ini sets it for the next start.");
   bool automatic = g_limit < 0;
   if (ImGui::Checkbox("A little below the display's refresh rate", &automatic)) {
     g_limit = automatic ? -1 : (g_refresh > 3 ? g_refresh - 3 : 120);
@@ -451,23 +460,20 @@ void OnOverlay(effect_runtime*) {
   ImGui::Text("Now: %.1f frames shown and %.1f rendered per second", g_shown_fps, g_rendered_fps);
   ImGui::Text("Shown per rendered frame: %d (%s)", g_per_frame,
               g_counted ? "counted" : "from the frame generation setting: no game frames counted");
-  ImGui::SetItemTooltip("1 without frame generation, 2 with DLSS Frame Generation, 3 or 4 with NVIDIA's multi frame\n"
-                        "generation override.");
-  if (mode == Mode::game)
-    ImGui::Text("Rendered frames: the game's limit (%.2f per second)", g_rendered_limit);
+  ImGui::SetItemTooltip(
+      "1 without frame generation, 2 with DLSS Frame Generation, 3 or 4 with NVIDIA's multi frame\n"
+      "generation override.");
+  if (mode == Mode::game) ImGui::Text("Rendered frames: the game's limit (%.2f per second)", g_rendered_limit);
   else if (g_rendered_limit > 0.0f)
     ImGui::Text("Limit: %s, so %.2f rendered", ShownLimitText(mode).c_str(), g_rendered_limit);
-  else
-    ImGui::Text("Limit: none");
+  else ImGui::Text("Limit: none");
   const int option = static_cast<int>(std::lround(g_game_value / 0.999f));
   ImGui::Text("The game's frame-rate option: %s%s", option > 0 ? (std::to_string(option) + " fps").c_str() : "no limit",
               mode == Mode::game ? "" : " (replaced)");
   ImGui::SetItemTooltip("t.MaxFPS = %.2f. The game's options menu still sets and saves it.", g_game_value);
   if (g_sync != nullptr) {
-    if (g_game_sync > 1)
-      ImGui::Text("VSync interval: 1 (the game's %d lowered while the limit is on)", g_game_sync);
-    else
-      ImGui::Text("VSync interval: %d%s", ReadInt(g_sync), ReadInt(g_sync) == 0 ? " (the game's VSync is off)" : "");
+    if (g_game_sync > 1) ImGui::Text("VSync interval: 1 (the game's %d lowered while the limit is on)", g_game_sync);
+    else ImGui::Text("VSync interval: %d%s", ReadInt(g_sync), ReadInt(g_sync) == 0 ? " (the game's VSync is off)" : "");
   }
   if (g_toggle_key != 0)
     ImGui::Text("Toggle key: virtual-key %d (%s)", g_toggle_key,
@@ -505,8 +511,9 @@ void Initialize() {
     frames = Format("game frames counted at the Streamline tick-rate handler (vtable rva 0x%X)", g_image.Rva(vtable));
   } else {
     g_frames = {};
-    frames = "the Streamline tick-rate handler was not found, so shown frames per rendered frame follow the frame "
-             "generation setting (2 when it is on)";
+    frames =
+        "the Streamline tick-rate handler was not found, so shown frames per rendered frame follow the frame "
+        "generation setting (2 when it is on)";
     if (vtable == nullptr) g_reflex_status = "the game's (the Streamline tick-rate handler was not found)";
   }
 
@@ -529,8 +536,10 @@ void Initialize() {
   const std::vector<uint8_t*> loads = code::FindLoads(g_image, g_max_fps);
   uint8_t* const site = code::FindLimiterLoad(g_image, loads);
   if (site == nullptr) {
-    g_status = Format("the engine's frame-rate limiter was not found (%zu reads of t.MaxFPS; another game version?); "
-                      "the game keeps its own limit.", loads.size());
+    g_status = Format(
+        "the engine's frame-rate limiter was not found (%zu reads of t.MaxFPS; another game version?); "
+        "the game keeps its own limit.",
+        loads.size());
     g_part.Log(reshade::log::level::warning, g_status);
     return;
   }
@@ -580,7 +589,9 @@ void Load(HMODULE) {
   reshade::register_event<reshade::addon_event::present>(OnPresent);
 }
 
-void Unload() { reshade::unregister_event<reshade::addon_event::present>(OnPresent); }
+void Unload() {
+  reshade::unregister_event<reshade::addon_event::present>(OnPresent);
+}
 
 // Puts the game's code back, so that a later load finds it as the game has it (PartsMain).
 void Unloaded(bool process_ending) {
@@ -591,5 +602,9 @@ void Unloaded(bool process_ending) {
 
 }  // namespace
 
-constinit const ff7r::PartEntry ff7r::parts::kFrameLimit{
-    .part = &g_part, .title = "Frame Limit", .load = Load, .unload = Unload, .unloaded = Unloaded, .overlay = OnOverlay};
+constinit const ff7r::PartEntry ff7r::parts::kFrameLimit{.part = &g_part,
+                                                         .title = "Frame Limit",
+                                                         .load = Load,
+                                                         .unload = Unload,
+                                                         .unloaded = Unloaded,
+                                                         .overlay = OnOverlay};

@@ -10,7 +10,9 @@
 
 namespace dlss_models {
 
-constexpr int kAuto = -1;  // SR only. Setting 0 preserves the game's hints. The SDK hint 0 means NVIDIA default.
+// SR's setting: 0, the default, leaves the game's own hints, kAuto asks for NVIDIA's newest model for the GPU and mode.
+// (To the SDK a hint of 0 means NVIDIA's default.)
+constexpr int kAuto = -1;
 constexpr int kSdk = 0;
 constexpr int kK = 11;
 
@@ -22,9 +24,10 @@ constexpr int SrSetting(int requested) {
     case kK:
     case 12:
     case 13:
+    case kAuto:
       return requested;
     default:
-      return kAuto;
+      return kSdk;
   }
 }
 
@@ -37,8 +40,10 @@ constexpr int SrHint(int requested, bool pre_ada) {
   return choice == kAuto ? (pre_ada ? kK : kSdk) : choice;
 }
 
-constexpr const char* kSrNames[] = {"Auto (GPU and mode)", "Game default", "E (legacy CNN)", "J", "K", "L", "M"};
-constexpr int kSrChoices[] = {kAuto, kSdk, 5, 10, kK, 12, 13};
+constexpr const char* kSrNames[] = {
+    "The game's own (E)", "Newest for the GPU and mode", "E (DLSS 3)", "J", "K (DLSS 4)", "L (DLSS 4.5)",
+    "M (DLSS 4.5)"};
+constexpr int kSrChoices[] = {kSdk, kAuto, 5, 10, kK, 12, 13};
 constexpr int kSrCount = sizeof(kSrChoices) / sizeof(kSrChoices[0]);
 static_assert(kSrCount == sizeof(kSrNames) / sizeof(kSrNames[0]));
 constexpr const char* kRrNames[] = {"NVIDIA default", "D", "E", "F"};
@@ -59,9 +64,11 @@ constexpr int RrIndex(int setting) {
 }
 
 inline constexpr const char* kSrHelp =
-    "Auto prefers K on RTX 20 and 30. Other GPUs use NVIDIA's recommendation for each mode.\n"
-    "DLSS 310.9.16 uses K at native, Quality and Balanced, M at Performance and L at Ultra Performance.\n"
-    "Forcing L or M at native can be expensive. The NVIDIA app can override these requests.";
+    "The game asks for E, the model of DLSS 3. The newer ones are sharper and steadier in motion, and slower: at 4K\n"
+    "Performance on an RTX 5070 Ti, K takes 0.9 ms a frame more and M 1.5 ms (161 fps become 142 and 131).\n"
+    "Newest: K on RTX 20 and 30; elsewhere K at native, Quality and Balanced, M at Performance, L at Ultra "
+    "Performance.\n"
+    "The NVIDIA app can override these requests.";
 inline constexpr const char* kRrHelp =
     "Ray Reconstruction replaces Super Resolution and has separate presets.\n"
     "DLSS 310.9.16 defaults to F. D and E are older alternatives. E prioritizes depth of field.\n"

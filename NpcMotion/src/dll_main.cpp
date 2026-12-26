@@ -2,12 +2,11 @@
 // docs/one-addon.md, step 3b), and its name and description for ReShade's add-on list.
 // SPDX-License-Identifier: MIT
 
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
 #include <windows.h>
 
 #define ImTextureID ImU64
 #include <imgui.h>
+
 #include <reshade.hpp>
 
 #include "common/addon.hpp"

@@ -215,8 +215,8 @@ def _resolve_default(token: str, corpus: str, depth: int = 0) -> str | None:
         return str(VK_MAP[t])
     if t in ("true", "false"):
         return "1" if t == "true" else "0"
-    if re.fullmatch(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)?", t):
-        name = t.split(".")[-1]
+    if re.fullmatch(r"[A-Za-z_]\w*(?:(?:\.|::)[A-Za-z_]\w*)*", t):
+        name = re.split(r"\.|::", t)[-1]
         # A constant, or the field a struct member is initialised with: one arithmetic declaration in the part.
         arithmetic = r"(?:std::)?(?:u?int(?:8|16|32|64)?_t|int|unsigned|float|double|bool|size_t)"
         found = re.findall(rf"\b(?:constexpr\s+)?(?:const\s+)?{arithmetic}\s+{name}\s*=\s*([^;,{{}}]+);", corpus)

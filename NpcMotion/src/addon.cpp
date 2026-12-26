@@ -15,8 +15,6 @@
 // character's movement through the world (its transform) still produces motion vectors.
 // SPDX-License-Identifier: MIT
 
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
 #include <windows.h>
 #include <d3d12.h>
 
@@ -44,6 +42,7 @@
 #include "common/game_code.hpp"
 #include "common/layouts.hpp"
 #include "common/links.hpp"
+#include "common/recent.hpp"
 #include "descriptor_mirror.hpp"
 #include "dlss_fg.hpp"
 #include "dlss_models.hpp"
@@ -58,7 +57,7 @@ using namespace reshade::api;
 extern "C" __declspec(dllexport) void FF7NM_MeshViews(void* api_device, unsigned long long table, unsigned count,
                                                       unsigned long long* views) {
   auto* dev = static_cast<device*>(api_device);
-  auto* mirror = dev->get_private_data<npcmotion::DescriptorMirror>();
+  auto* mirror = npcmotion::DescriptorMirror::Of(dev);
   if (!mirror || !table) return;
   descriptor_heap heap{};
   uint32_t offset = 0;
@@ -128,13 +127,18 @@ int g_interpolated_characters = -1;
 std::string g_budget_status = "the game's";
 int g_pre_exposure_key = 0;
 int g_rr_key = 0;  // switches DLSS Ray Reconstruction for the session (ray_reconstruction.hpp)
-// RayReconstruction=-1 (the default) with Ray Tracing not yet loaded: the first presents look again.
+// RayReconstruction=-1 (the default): at each present, on while Ray Tracing has lighting that needs it.
 bool g_rr_auto = false;
 
 // Ray Tracing is loaded: in the combined add-on its part filled its links (common/addon.hpp); a separate add-on's
 // DLL is in the process.
 bool RayTracingLoaded() {
   return ff7r::links::SpecularHitDistance().Find() == ff7r::links::Found::kYes;
+}
+// Whether its lighting is on. (A separate Ray Tracing add-on from before that link: wherever it is loaded.)
+bool LightingWanted() {
+  auto& link = ff7r::links::LightingWanted();
+  return link.Find() == ff7r::links::Found::kYes ? link.fn() : RayTracingLoaded();
 }
 int g_rr_guide_key = 0;  // development: steps through the guide views (off, diffuse, specular, normals, roughness,
                          // transparency)
@@ -182,6 +186,8 @@ struct SkinRegisters {
 };
 std::shared_mutex g_pipelines_mutex;
 std::unordered_map<uint64_t, SkinRegisters> g_skin_pipelines;
+// Whether a pipeline is one of them, as each thread knows it. (Who changes the map says so: Skins::Changed.)
+using Skins = ff7r::Recent<struct SkinPipelines, bool>;
 // Vertex shaders seen so far, by a hash of their bytecode (many pipelines share one): registers, or none.
 std::mutex g_shaders_mutex;
 std::unordered_map<uint64_t, std::optional<SkinRegisters>> g_shaders;
@@ -306,6 +312,9 @@ struct __declspec(uuid("9b5d3c21-7e64-4f0a-8c1d-2a6e9f4b7d38")) CommandListData 
   uint64_t smp_start = 0, smp_end = 0;
   BoundStage gfx, cmp;
 };
+CommandListData* DataOf(command_list* cmd_list) {
+  return ff7r::OwnData<CommandListData>::Of(cmd_list);
+}
 
 std::shared_mutex g_cmd_map_mutex;
 std::unordered_map<void*, CommandListData*> g_cmd_map;
@@ -865,6 +874,7 @@ void OnInitPipeline(device*, pipeline_layout, uint32_t subobject_count, const pi
     if (const std::optional<SkinRegisters> regs = InspectVertexShader(*vs)) {
       std::unique_lock lock(g_pipelines_mutex);
       g_skin_pipelines[pipeline.handle] = *regs;
+      Skins::Changed();
     }
     return;
   }
@@ -872,14 +882,14 @@ void OnInitPipeline(device*, pipeline_layout, uint32_t subobject_count, const pi
 
 void OnDestroyPipeline(device*, pipeline pipeline) {
   std::unique_lock lock(g_pipelines_mutex);
-  g_skin_pipelines.erase(pipeline.handle);
+  if (g_skin_pipelines.erase(pipeline.handle) != 0) Skins::Changed();
 }
 
 // ---------------------------------------------------------------------------------------------
 // Command lists
 
 void OnInitCommandList(command_list* cmd_list) {
-  auto* data = cmd_list->create_private_data<CommandListData>();
+  auto* data = ff7r::OwnData<CommandListData>::Create(cmd_list);
   data->native_list = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());
   std::unique_lock lock(g_cmd_map_mutex);
   g_cmd_map[reinterpret_cast<void*>(cmd_list->get_native())] = data;
@@ -887,18 +897,18 @@ void OnInitCommandList(command_list* cmd_list) {
 }
 
 void OnDestroyCommandList(command_list* cmd_list) {
-  auto* data = cmd_list->get_private_data<CommandListData>();
+  auto* data = DataOf(cmd_list);
   if (t_last_cmd_data == data) t_last_cmd_data = nullptr;
   {
     std::unique_lock lock(g_cmd_map_mutex);
     g_cmd_map.erase(reinterpret_cast<void*>(cmd_list->get_native()));
     g_cmd_map.erase(static_cast<void*>(cmd_list));
   }
-  cmd_list->destroy_private_data<CommandListData>();
+  ff7r::OwnData<CommandListData>::Destroy(cmd_list);
 }
 
 void OnResetCommandList(command_list* cmd_list) {
-  auto* data = cmd_list->get_private_data<CommandListData>();
+  auto* data = DataOf(cmd_list);
   if (data == nullptr) return;
   data->skinned = false;
   data->layout = {0};
@@ -918,13 +928,19 @@ void OnResetCommandList(command_list* cmd_list) {
 
 void OnBindPipeline(command_list* cmd_list, pipeline_stage stages, pipeline pipeline) {
   if (t_in_uialpha) return;
-  auto* data = cmd_list->get_private_data<CommandListData>();
+  auto* data = DataOf(cmd_list);
   if (data == nullptr) return;
   if ((stages & (pipeline_stage::vertex_shader | pipeline_stage::pixel_shader | pipeline_stage::compute_shader)) != 0) {
     data->last_pso = reinterpret_cast<ID3D12PipelineState*>(pipeline.handle);
     t_last_cmd_data = data;
   }
   if ((stages & pipeline_stage::vertex_shader) == 0) return;
+  // (Most pipelines draw no characters, and this is every bind: what the map said of one is kept.)
+  data->skinned = Skins::Of(pipeline.handle, [&] {
+    std::shared_lock lock(g_pipelines_mutex);
+    return g_skin_pipelines.count(pipeline.handle) != 0;
+  });
+  if (!data->skinned) return;
   std::shared_lock lock(g_pipelines_mutex);
   const auto it = g_skin_pipelines.find(pipeline.handle);
   data->skinned = it != g_skin_pipelines.end();
@@ -934,7 +950,7 @@ void OnBindPipeline(command_list* cmd_list, pipeline_stage stages, pipeline pipe
 void OnBindDescriptorTables(command_list* cmd_list, shader_stage stages, pipeline_layout layout, uint32_t first,
                             uint32_t count, const descriptor_table* tables, uint32_t, const uint32_t*) {
   if (t_in_uialpha) return;
-  auto* data = cmd_list->get_private_data<CommandListData>();
+  auto* data = DataOf(cmd_list);
   if (data == nullptr) return;
   t_last_cmd_data = data;
   device* const dev = cmd_list->get_device();
@@ -968,7 +984,7 @@ void OnBindDescriptorTables(command_list* cmd_list, shader_stage stages, pipelin
 void OnPushDescriptors(command_list* cmd_list, shader_stage stages, pipeline_layout layout, uint32_t param,
                        const descriptor_table_update& update) {
   if (t_in_uialpha) return;
-  auto* data = cmd_list->get_private_data<CommandListData>();
+  auto* data = DataOf(cmd_list);
   if (data == nullptr || update.count == 0) return;
   const bool is_buf = update.type == descriptor_type::constant_buffer ||
                       update.type == descriptor_type::buffer_shader_resource_view ||
@@ -1005,7 +1021,7 @@ void OnPushDescriptors(command_list* cmd_list, shader_stage stages, pipeline_lay
 void OnPushConstants(command_list* cmd_list, shader_stage stages, pipeline_layout layout, uint32_t param,
                      uint32_t first, uint32_t count, const void* values) {
   if (t_in_uialpha) return;
-  auto* data = cmd_list->get_private_data<CommandListData>();
+  auto* data = DataOf(cmd_list);
   if (data == nullptr || values == nullptr || count == 0) return;
   auto store = [&](BoundStage& b) {
     if (b.layout != layout) {
@@ -1212,7 +1228,7 @@ bool ResolveBones(device* dev, const ff7r::Layouts& layouts, const npcmotion::De
 }
 
 void FixDraw(command_list* cmd_list) {
-  auto* data = cmd_list->get_private_data<CommandListData>();
+  auto* data = DataOf(cmd_list);
   if (data == nullptr) return;
   if (!data->skinned) {
     SeekView(cmd_list, *data);
@@ -1220,7 +1236,7 @@ void FixDraw(command_list* cmd_list) {
   }
   device* const dev = cmd_list->get_device();
   const ff7r::Layouts* layouts = ff7r::Layouts::Of(dev);
-  const auto* mirror = dev->get_private_data<npcmotion::DescriptorMirror>();
+  const auto* mirror = npcmotion::DescriptorMirror::Of(dev);
   if (layouts == nullptr || mirror == nullptr) return;
   const uint32_t frame = FrameOf(dev, *layouts, *data);
 
@@ -1267,7 +1283,7 @@ bool OnDrawIndexed(command_list* cmd_list, uint32_t, uint32_t, uint32_t, int32_t
 
 // The environment's draws: mesh shaders, nearly all by ExecuteIndirect. (What skins characters is never among them.)
 void SeekViewAtMeshes(command_list* cmd_list) {
-  if (auto* data = cmd_list->get_private_data<CommandListData>()) SeekView(cmd_list, *data);
+  if (auto* data = DataOf(cmd_list)) SeekView(cmd_list, *data);
 }
 
 bool OnDispatchMesh(command_list* cmd_list, uint32_t, uint32_t, uint32_t) {
@@ -1297,7 +1313,7 @@ bool IsColor8(format f) {
 // The base pass binds the scene colour and GBufferA to E (and the velocity) together; GBufferA to C are the second to
 // fourth targets in Unreal's order. The first distinct sets of four or more targets are logged, to check that.
 void OnBindRenderTargets(command_list* cmd_list, uint32_t count, const resource_view* rtvs, resource_view) {
-  auto* data = cmd_list->get_private_data<CommandListData>();
+  auto* data = DataOf(cmd_list);
   if (data != nullptr) data->gbuffer = false;
   if (count < 4 || rtvs == nullptr || !npcmotion::dlss_probe::enabled()) return;
   device* const dev = cmd_list->get_device();
@@ -1352,7 +1368,7 @@ void OnBarrier(command_list*, uint32_t count, const resource* resources, const r
 
 bool OnClearRenderTargetView(command_list* cmd_list, resource_view rtv, const float color[4], uint32_t, const rect*) {
   if (cmd_list && rtv.handle != 0) {
-    if (auto* data = cmd_list->get_private_data<CommandListData>()) t_last_cmd_data = data;
+    if (auto* data = DataOf(cmd_list)) t_last_cmd_data = data;
     const resource res = cmd_list->get_device()->get_resource_from_view(rtv);
     if (res.handle != 0) npcmotion::dlss_fg::OnClearRtv(reinterpret_cast<void*>(res.handle), color);
   }
@@ -1392,11 +1408,7 @@ void OnPresent(command_queue*, swapchain*, const rect*, const rect*, uint32_t, c
     g_rr_auto = false;
     npcmotion::rr::SetWanted(!npcmotion::rr::wanted());
   }
-  // ReShade loads every add-on before the game's first frames: ten seconds of presents is ample.
-  if (g_rr_auto && (g_presents > 600 || RayTracingLoaded())) {
-    g_rr_auto = false;
-    if (RayTracingLoaded()) npcmotion::rr::SetWanted(true);
-  }
+  if (g_rr_auto) npcmotion::rr::SetWanted(LightingWanted());
   HoldRenderSize();
   if (KeyPressed(g_rr_guide_key, rr_guide_down)) npcmotion::rr::SetGuideView(npcmotion::rr::guide_view() + 1);
   static bool rr_transparency_down = false;
@@ -1515,17 +1527,17 @@ void OnOverlay(effect_runtime*) {
       npcmotion::rr::SetWanted(rr);
     }
     ImGui::SetItemTooltip(
-        "The mod's ray-traced shadows and AO require Ray Reconstruction.\n"
-        "Switching this off returns lighting to the game for this session.");
+        "Our ray-traced lighting needs it. By default it runs only while that lighting is on: it costs about\n"
+        "2 ms a frame at 4K, and the game's own lighting does without. This box decides for the session.");
 
     int sr = dlss_models::SrIndex(npcmotion::dlss_probe::SrPreset());
-    ImGui::BeginDisabled(rr);
+    ImGui::BeginDisabled(rr && !g_rr_auto);  // (chosen with the lighting on, it is for when that is off)
     if (ImGui::Combo("Super Resolution preset", &sr, dlss_models::kSrNames, dlss_models::kSrCount)) {
       npcmotion::dlss_probe::SetSrPreset(dlss_models::kSrChoices[sr]);
       g_part.WriteIniInt(L"SuperResolutionPreset", npcmotion::dlss_probe::SrPreset());
     }
     ImGui::EndDisabled();
-    ImGui::SetItemTooltip("%s\nGame default preserves the game's hints, including legacy E.", dlss_models::kSrHelp);
+    ImGui::SetItemTooltip("%s", dlss_models::kSrHelp);
     int rr_index = dlss_models::RrIndex(static_cast<int>(npcmotion::rr::PresetSetting()));
     const wchar_t* const letters[] = {L"Auto", L"D", L"E", L"F"};
     if (ImGui::Combo("Ray Reconstruction preset", &rr_index, "Auto (F on 310.9+)\0D\0E\0F\0")) {
@@ -1589,12 +1601,12 @@ void Initialize() {
   const bool probe = g_part.ReadIniInt(L"DlssProbe", 0) != 0;
   npcmotion::rr::SetTrace(probe);
   const bool pre_exposure = g_part.ReadIniInt(L"DlssPreExposure", 1) != 0;
-  // 1 on, 0 off, -1 (the default) on wherever Ray Tracing is loaded: its lighting is noise without it. In the
-  // combined add-on the parts' links are filled before any part loads; a separate Ray Tracing add-on may load after
-  // this one, so the first presents look again (OnPresent).
+  // 1 on, 0 off, -1 (the default) on while Ray Tracing's lighting is, which is noise without it (OnPresent). In the
+  // combined add-on the parts' links are filled before any part loads, but Ray Tracing reads its settings after this:
+  // on until the first present where it is loaded, for what it asks meanwhile (whether this has it switched off).
   const int rr_setting = g_part.ReadIniInt(L"RayReconstruction", -1);
   const bool ray_reconstruction = rr_setting > 0 || (rr_setting < 0 && RayTracingLoaded());
-  g_rr_auto = rr_setting < 0 && !ray_reconstruction;
+  g_rr_auto = rr_setting < 0;
   g_rr_key = g_part.ReadIniInt(L"RayReconstructionKey", 0);
   g_rr_guide_key = g_part.ReadIniInt(L"RayReconstructionGuideKey", 0);
   npcmotion::rr::SetLogger(RrLog);
@@ -1609,7 +1621,7 @@ void Initialize() {
     npcmotion::rr::SetPreset(npcmotion::rr::PresetFromText(preset));
   }
   npcmotion::rr::SetWanted(ray_reconstruction);
-  npcmotion::dlss_probe::SetSrPreset(g_part.ReadIniInt(L"SuperResolutionPreset", -1));
+  npcmotion::dlss_probe::SetSrPreset(g_part.ReadIniInt(L"SuperResolutionPreset", dlss_models::kSdk));
   if (probe || pre_exposure || rr_setting != 0 || g_rr_key != 0 || npcmotion::dlss_probe::SrPreset() != 0) {
     g_probe_key = probe ? g_part.ReadIniInt(L"DlssProbeKey", 117) : 0;  // F6
     npcmotion::dlss_probe::Initialize(probe ? dir / "FF7RebirthNpcMotion_dlss.log" : fs::path(), pre_exposure);

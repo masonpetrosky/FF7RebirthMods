@@ -6,8 +6,6 @@
 // 0.3.0.
 // SPDX-License-Identifier: MIT
 
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
 #include <windows.h>
 
 #define ImTextureID ImU64
@@ -34,6 +32,7 @@
 
 #include "common/addon.hpp"
 #include "common/links.hpp"
+#include "common/recent.hpp"
 #include "crc32.hpp"
 #include "dxil_patcher.hpp"
 #include "pipeline_recipe.hpp"
@@ -162,6 +161,13 @@ std::unordered_map<uint64_t, pipeline> g_fringes;           // original pipeline
 std::unordered_set<uint64_t> g_fog_pipelines;               // the fog pass (g_pipeline_mutex)
 std::atomic<size_t> g_fog_count{0};
 std::atomic<size_t> g_fringe_count{0};
+// What the three maps say of a pipeline, as each thread knows it. (Who changes one of them says so before letting go of
+// the lock: Binds::Changed.)
+struct Bound {
+  uint64_t clone = 0, fringe = 0;
+  bool fog = false;
+};
+using Binds = ff7r::Recent<struct PipelineMaps, Bound>;
 std::atomic<size_t> g_fringe_failures{0};
 vegfix::SoftEdges* g_soft = nullptr;  // created with the device
 std::string g_soft_error;
@@ -812,6 +818,7 @@ void ProcessJob(Job& job) {
     if (clone.handle != 0) g_clones[job.pipeline] = clone;
     else g_clones.erase(job.pipeline);
     g_clone_count = g_clones.size();
+    Binds::Changed();
     const Source source = {job.dev, job.serial, job.ps_hash, group, job.recipe, job.original_code, job.original_size};
     if (g_sources.insert_or_assign(job.pipeline, source).second) ++g_source_count[group];
   }
@@ -838,6 +845,7 @@ void ProcessJob(Job& job) {
       if (fringe.handle != 0) g_fringes[job.pipeline] = fringe;
       else g_fringes.erase(job.pipeline);
       g_fringe_count = g_fringes.size();
+      Binds::Changed();
     }
     if (old_fringe.handle != 0) RetirePipeline(job.dev, old_fringe);
   }
@@ -986,8 +994,8 @@ struct __declspec(uuid("3b8f1f2e-5d0c-4a7e-9c61-2f7e8d4b6a15")) CmdState {
   // Compute root signature and arguments, and the graphics descriptor tables.
   struct RootArg {
     enum Kind : uint8_t { kNone, kTable, kCbv, kSrv, kUav, kConstants } kind = kNone;
-    uint64_t value = 0;  // GPU descriptor handle or GPU virtual address
-    std::vector<uint32_t> constants;
+    uint64_t value = 0;               // GPU descriptor handle or GPU virtual address
+    std::vector<uint32_t> constants;  // kConstants alone: with another kind they are of an argument before
     std::vector<uint8_t> constants_set;
   };
   uint64_t compute_layout = 0;
@@ -1003,15 +1011,26 @@ struct __declspec(uuid("3b8f1f2e-5d0c-4a7e-9c61-2f7e8d4b6a15")) CmdState {
   RootArg& ComputeArg(uint64_t layout, uint32_t index) {
     if (layout != compute_layout) {  // a new root signature: earlier arguments are gone
       compute_layout = layout;
-      compute.clear();
+      for (RootArg& arg : compute) arg.kind = RootArg::kNone;
     }
     if (compute.size() <= index) compute.resize(index + 1);
     return compute[index];
   }
+
+  // As a list begins. (What the vectors hold stays allocated: the game begins lists many times a frame.)
+  void Reset() {
+    std::vector<RootArg> args = std::move(compute);
+    std::vector<uint64_t> tables = std::move(graphics_tables);
+    *this = CmdState();
+    for (RootArg& arg : args) arg.kind = RootArg::kNone;
+    tables.clear();
+    compute = std::move(args);
+    graphics_tables = std::move(tables);
+  }
 };
 
 CmdState* State(command_list* cmd_list) {
-  return cmd_list->get_private_data<CmdState>();
+  return ff7r::OwnData<CmdState>::Of(cmd_list);
 }
 
 bool SoftEdgesOn() {
@@ -1231,6 +1250,7 @@ void OnInitPipeline(device* device, pipeline_layout layout, uint32_t subobject_c
     if (fog) {
       g_fog_pipelines.insert(pipeline.handle);
       g_fog_count = g_fog_pipelines.size();
+      Binds::Changed();
     }
   }
   {
@@ -1252,6 +1272,7 @@ void OnDestroyPipeline(device* device, pipeline pipeline) {
   reshade::api::pipeline fringe = {0};
   {
     std::unique_lock lock(g_pipeline_mutex);
+    const size_t before = g_fog_pipelines.size() + g_clones.size() + g_fringes.size();
     g_pipelines.erase(pipeline.handle);
     if (g_fog_pipelines.erase(pipeline.handle) != 0) g_fog_count = g_fog_pipelines.size();
     if (auto it = g_sources.find(pipeline.handle); it != g_sources.end()) {
@@ -1268,6 +1289,7 @@ void OnDestroyPipeline(device* device, pipeline pipeline) {
       g_fringes.erase(it);
       g_fringe_count = g_fringes.size();
     }
+    if (g_fog_pipelines.size() + g_clones.size() + g_fringes.size() != before) Binds::Changed();
   }
   // The game only destroys a pipeline once the GPU is done with it, which covers the clone bound in its place and the
   // fringe drawn with it.
@@ -1291,30 +1313,33 @@ void OnBindPipeline(command_list* cmd_list, pipeline_stage stages, pipeline pipe
       g_fog_count.load(std::memory_order_relaxed) == 0)
     return;
 
-  reshade::api::pipeline clone = {0};
-  {
+  const Bound known = Binds::Of(pipeline.handle, [&] {
+    Bound found;
     std::shared_lock lock(g_pipeline_mutex);
-    if (auto it = g_clones.find(pipeline.handle); it != g_clones.end()) clone = it->second;
-    if (st != nullptr) {
-      if (auto it = g_fringes.find(pipeline.handle); it != g_fringes.end()) st->fringe = it->second.handle;
-      st->fog = g_fog_pipelines.count(pipeline.handle) != 0;
-    }
+    if (auto it = g_clones.find(pipeline.handle); it != g_clones.end()) found.clone = it->second.handle;
+    if (auto it = g_fringes.find(pipeline.handle); it != g_fringes.end()) found.fringe = it->second.handle;
+    found.fog = g_fog_pipelines.count(pipeline.handle) != 0;
+    return found;
+  });
+  if (st != nullptr) {
+    st->fringe = known.fringe;
+    st->fog = known.fog;
   }
-  if (clone.handle != 0 && g_active.load(std::memory_order_relaxed)) {
-    cmd_list->bind_pipeline(stages, clone);
-    if (st != nullptr) st->bound = clone.handle;
+  if (known.clone != 0 && g_active.load(std::memory_order_relaxed)) {
+    cmd_list->bind_pipeline(stages, reshade::api::pipeline{known.clone});
+    if (st != nullptr) st->bound = known.clone;
   }
 }
 
 void OnInitCommandList(command_list* cmd_list) {
-  cmd_list->create_private_data<CmdState>();
+  ff7r::OwnData<CmdState>::Create(cmd_list);
 }
 void OnDestroyCommandList(command_list* cmd_list) {
-  cmd_list->destroy_private_data<CmdState>();
+  ff7r::OwnData<CmdState>::Destroy(cmd_list);
 }
 
 void OnResetCommandList(command_list* cmd_list) {
-  if (CmdState* const st = State(cmd_list)) *st = CmdState();
+  if (CmdState* const st = State(cmd_list)) st->Reset();
 }
 
 void OnCloseCommandList(command_list* cmd_list) {
@@ -1346,7 +1371,6 @@ void OnBindDescriptorTables(command_list* cmd_list, shader_stage stages, pipelin
     if (count == 0) st->ComputeArg(layout.handle, 0);  // SetComputeRootSignature
     for (uint32_t i = 0; i < count; ++i) {
       auto& arg = st->ComputeArg(layout.handle, first + i);
-      arg = {};
       arg.kind = CmdState::RootArg::kTable;
       arg.value = tables[i].handle;
     }
@@ -1367,7 +1391,7 @@ void OnPushDescriptors(command_list* cmd_list, shader_stage stages, pipeline_lay
   CmdState* const st = State(cmd_list);
   if (st == nullptr) return;
   auto& arg = st->ComputeArg(layout.handle, param);
-  arg = {};
+  arg.kind = CmdState::RootArg::kNone;
   // Root descriptors, as ReShade 6.8 reports them: constant buffers as a buffer range, shader resources and unordered
   // access views as the GPU virtual address.
   switch (update.type) {
@@ -1399,7 +1423,10 @@ void OnPushConstants(command_list* cmd_list, shader_stage stages, pipeline_layou
   CmdState* const st = State(cmd_list);
   if (st == nullptr) return;
   auto& arg = st->ComputeArg(layout.handle, param);
-  if (arg.kind != CmdState::RootArg::kConstants) arg = {};
+  if (arg.kind != CmdState::RootArg::kConstants) {
+    arg.constants.clear();
+    arg.constants_set.clear();
+  }
   arg.kind = CmdState::RootArg::kConstants;
   if (arg.constants.size() < first + count) {
     arg.constants.resize(first + count);
@@ -1553,6 +1580,7 @@ void ForgetDevice(device* device) {
     }
     g_clone_count = g_clones.size();
     g_fringe_count = g_fringes.size();
+    Binds::Changed();
   }
   // Its queued jobs would now fail their pipeline check anyway. Drop them, and wait for the job in progress, which
   // may be using the device.
@@ -1589,6 +1617,7 @@ void OnDestroyDevice(device* device) {
     for (auto& count : g_source_count) count = 0;
     g_clone_count = 0;
     g_fringe_count = 0;
+    Binds::Changed();
   }
   for (auto clone : clones) device->destroy_pipeline(clone);
   DestroyRetiredPipelines(true);

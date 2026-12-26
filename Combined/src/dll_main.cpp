@@ -4,8 +4,6 @@
 // (ff7r::CombinedMain, common/addon.hpp).
 // SPDX-License-Identifier: MIT
 
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
 #include <windows.h>
 
 #define ImTextureID ImU64

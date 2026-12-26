@@ -10,7 +10,7 @@ target_compile_options(dxilhash PRIVATE /W0)
 
 add_library(ff7r_common STATIC dxc.cpp dxc.hpp layouts.cpp layouts.hpp)
 target_include_directories(ff7r_common PUBLIC .. ../third_party/reshade)
-target_compile_definitions(ff7r_common PRIVATE UNICODE _UNICODE)
+target_compile_definitions(ff7r_common PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
 target_compile_options(ff7r_common PRIVATE /W4 /permissive- /utf-8)
 target_link_libraries(ff7r_common PUBLIC dxilhash)
 
@@ -19,11 +19,22 @@ add_executable(background_test tests/background_test.cpp background.hpp)
 target_include_directories(background_test PRIVATE ..)
 target_compile_options(background_test PRIVATE /W4 /permissive- /utf-8)
 
+# What a thread keeps of the game's objects and maps (recent.hpp); --time: a bind's lookup, asked and kept.
+add_executable(recent_test tests/recent_test.cpp recent.hpp)
+target_include_directories(recent_test PRIVATE ..)
+target_compile_options(recent_test PRIVATE /W4 /permissive- /utf-8)
+
+# A method of a COM class with ours in its place, and its own again (method_hook.hpp).
+add_executable(method_hook_test tests/method_hook_test.cpp method_hook.hpp game_code.hpp)
+target_include_directories(method_hook_test PRIVATE ..)
+target_compile_options(method_hook_test PRIVATE /W4 /permissive- /utf-8)
+
 # What a shader container answered, remembered (dxc.cpp); tools/check_fast.ps1 runs the test, on the game's shader
 # containers too where RayTracing's captures are.
 add_executable(shader_memory_test tests/shader_memory_test.cpp)
 target_link_libraries(shader_memory_test PRIVATE ff7r_common)
 target_compile_options(shader_memory_test PRIVATE /W4 /permissive- /utf-8)
 
-set_target_properties(dxilhash ff7r_common background_test shader_memory_test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON
+set_target_properties(dxilhash ff7r_common background_test recent_test method_hook_test shader_memory_test PROPERTIES
+                      CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON
                       MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")

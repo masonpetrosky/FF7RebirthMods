@@ -5,11 +5,22 @@ shadows and AO require Ray Reconstruction. SR tests here ran with both RR and th
 
 ## Super Resolution
 
+`SuperResolutionPreset=0`, the default since 2026-12-26, leaves the game its own hints: E, the model of DLSS 3. Until
+then `-1` was, and it was nearly the whole cost of our mods without lighting. The flight of Chapter 12, 4K Performance on
+an RTX 5070 Ti, one part at a time (`tools/compare_film.py record`, seconds 3 to 59, unfilmed):
+
+| Loaded | GPU ms | fps |
+| --- | ---: | ---: |
+| Only the frame limiter, its limit off | 6.09 | 162.7 |
+| NPC Motion, the game's own model | 6.08 | 161.4 |
+| NPC Motion, K | 6.97 | 142.3 |
+| NPC Motion, `-1` (M in this mode) | 7.57 | 131.1 |
+
 With `SuperResolutionPreset=-1`, use the D3D12 device's adapter LUID to identify RTX 20/30 and
 corresponding workstation cards. Ask for K there. Otherwise request NVIDIA's mode-specific default.
 The 310.9.16 SDK selected K for DLAA, Quality and Balanced, M for Performance and L for Ultra
 Performance in isolated tests. See [NVIDIA's guidance](https://www.nvidia.com/en-us/geforce/news/nvidia-app-dlss-4-5-dynamic-multi-frame-generation-available-now/).
-Use `0` to preserve the game's own hints, `5` for deprecated E (CNN), or `10` through `13` for J through M.
+Use `5` for deprecated E (CNN), or `10` through `13` for J through M.
 The NVIDIA app can override the request. Restart after changing SR so the game's feature is created again.
 
 The splash swap chain can present before NGX loads. Retrying only at frame 121 missed the main SR

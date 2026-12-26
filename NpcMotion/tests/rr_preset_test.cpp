@@ -44,7 +44,9 @@ int main() {
         (dlss_models::SrHint(setting, true) != setting || dlss_models::SrHint(setting, false) != setting))
       ++wrong;
   }
-  if (dlss_models::SrSetting(4) != -1 || dlss_models::SrSetting(6) != -1 || dlss_models::PreferK(0x1002, L"RTX 3070"))
+  // What is no choice is the game's own model, the default and first in the list.
+  if (dlss_models::SrSetting(4) != 0 || dlss_models::SrSetting(6) != 0 || dlss_models::SrSetting(-1) != -1 ||
+      dlss_models::SrIndex(dlss_models::SrSetting(4)) != 0 || dlss_models::PreferK(0x1002, L"RTX 3070"))
     ++wrong;
   using namespace npcmotion::dlss_probe;
   struct Params {

@@ -6,7 +6,8 @@
 start   refuses when the game already runs (it may be the user's own play: left alone). Starts it through Steam,
         waits for the ray tracing's device line in ReShade.log, then from the title screen loads the newest save
         (Enter three times, four seconds apart: the title's prompt, Continue, its confirmation) and waits for the
-        world. --load-row uses Load Game instead (1 = newest, -1 = oldest). --title stops at the title screen. The request's
+        world. With --save it opens that save through Load Game, whose list is sorted by the time inside each save (its
+        row comes from there; --load-row N opens another: 1 = newest, -1 = oldest). --title stops at the title screen. The request's
         time and the game's process go to build/game_session.json: close closes only a game this script started.
         Steam can take minutes over a launch (2026-12-09: an update of its shared redistributables ran an install
         script for two, two starts gave up after one and the game came up after both, with nobody to close it): while
@@ -121,6 +122,8 @@ SAVE_FOLDERS = [
 SAVES_KEPT = os.path.join(os.path.dirname(MARKER), "saves_kept")
 # The output size and the window's mode, which the game keeps beside its saves' folder: kept and put back with them.
 WINDOW_SETTINGS = os.path.join("Saved", "Config", "WindowsNoEditor", "GameUserSettings.ini")
+# Where a slot's file holds the time it was saved, by which the game sorts its Load Game list.
+SAVE_TIME = 0x3DC0
 
 
 def now():
@@ -288,7 +291,7 @@ def keep_saves():
 
 def bring_save(path):
     """start --save: a test place's save (build/test_saves) into the first free slot from 28, after keep_saves, so close
-    takes it out again. The game sorts by the time inside the save. Use --load-row for an older fixture."""
+    takes it out again."""
     saves = save_files()
     if not saves:
         return None
@@ -305,6 +308,26 @@ def bring_save(path):
                 shutil.copyfileobj(src, dest)
         return os.path.basename(target)
     return None
+
+
+def save_time(path):
+    """The time the game sorts a save by (100 ns since the year 1), 0 for a file that is no slot's."""
+    with open(path, "rb") as save:
+        save.seek(SAVE_TIME)
+        ticks = save.read(8)
+    return int.from_bytes(ticks, "little") if len(ticks) == 8 else 0
+
+
+def row_of(slot):
+    """Where the save `slot` stands in the game's Load Game list (title_inputs' row), None without a time in it.
+    2026-12-26: two test saves newer than the player's own were opened as the oldest row, -1, and it was a save of
+    the player's that opened, for a whole night's films."""
+    times = {os.path.basename(path): save_time(path) for path in save_files()}
+    if not times.get(slot):
+        return None
+    newer = sum(1 for when in times.values() if when > times[slot])
+    older = sum(1 for when in times.values() if 0 < when < times[slot])
+    return newer + 1 if newer <= older else -older - 1
 
 
 def put_back_saves(kept):
@@ -459,7 +482,9 @@ def start(args):
         if slot is None:
             print(f"{args.save}: no save folder or no free slot: nothing started")
             return 1
-        print(f"{now()} {os.path.basename(args.save)} in as {slot} for the session", flush=True)
+        if args.load_row is None and not args.title:
+            args.load_row = row_of(slot)
+        print(f"{now()} {os.path.basename(args.save)} in as {slot} for the session, row {args.load_row}", flush=True)
     # The request goes into the marker before Steam has it: whatever Steam makes of it, and whenever, is this
     # script's (a day's requests are kept: Steam's log ties a late game to the one it came from).
     wake_screen()
@@ -614,7 +639,7 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     start_parser = commands.add_parser("start")
     start_parser.add_argument("--title", action="store_true", help="stop at the title screen")
-    start_parser.add_argument("--save", help="a test save in a free slot for the session. Use --load-row if older.")
+    start_parser.add_argument("--save", help="a test save, in a free slot for the session")
     start_parser.add_argument("--load-row", type=int, help="Load Game list position (1 newest, -1 oldest), not slot ID")
     start_parser.add_argument("--plain", action="store_true", help="the game without our add-on: no line of ours")
     start_parser.add_argument("--world-timeout", type=float, default=240.0)

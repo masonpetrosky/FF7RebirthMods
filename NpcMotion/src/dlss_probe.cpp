@@ -2,10 +2,6 @@
 
 #include "dlss_probe.hpp"
 
-#include "ray_reconstruction.hpp"
-
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
 #include <windows.h>
 #include <d3d12.h>
 #include <share.h>
@@ -24,6 +20,7 @@
 
 #include "common/links.hpp"
 #include "dlss_models.hpp"
+#include "ray_reconstruction.hpp"
 #include "sr_hints.hpp"
 
 struct ID3D11Resource;
