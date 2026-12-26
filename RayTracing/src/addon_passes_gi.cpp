@@ -692,7 +692,8 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
     GlowFrame glow;
     glow.on = g_glow_ready && engine == AmbientEngine::kPathIndirect && g_glow_lights.load(std::memory_order_relaxed) &&
               scene.instances != 0;
-    UpdateLamps(data, view_range, &lamps, &lamp_count, &lamp_remap, &prev_lamp_count, since_cut <= 1, &glow);
+    const bool other_lamps =
+        UpdateLamps(data, view_range, &lamps, &lamp_count, &lamp_remap, &prev_lamp_count, since_cut <= 1, &glow);
     static std::atomic<uint32_t> frames_since_find{ff7rt::glow::kFindFrames};  // (SampleGI's thread alone)
     uint32_t since_find = std::min(frames_since_find.load(std::memory_order_relaxed) + 1, ff7rt::glow::kFindFrames);
     const bool find_now = glow.on && (glow.view.cut || since_find >= ff7rt::glow::kFindFrames);
@@ -732,9 +733,22 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
     if (reduce && bounce && pu >= 16u) {
       for (uint32_t c = 0; c < ff7rt::probes::kCascades; ++c) settings.periods[c] *= 2u;
     }
-    ff7rt::probes::RecordTrace(list, in, data.view_camera, data.view_frame, settings, lamps, lamp_count, glow.count);
-    g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kGiBlend);
-    ff7rt::probes::RecordBlend(list, in);
+    // A camera cut: the probes that hold nothing of the new view, or the light of the last shot's lamps, in its first
+    // frame. Ray Reconstruction begins its history with that picture.
+    const bool new_shot = since_cut <= 1 && g_new_shot.load(std::memory_order_relaxed);
+    const bool at_once = (other_lamps || (new_shot && ff7rt::probes::Elsewhere(data.view_camera))) &&
+                         (g_bounce_test.load(std::memory_order_relaxed) & (kKeepLastShot | kNoUpdateAtOnce)) == 0;
+    if (at_once) {
+      ++g_updates_at_once;
+      ff7rt::probes::RecordUpdateAtOnce(list, in, data.view_camera, data.view_frame, settings, lamps, lamp_count,
+                                        glow.count);
+    } else {
+      ff7rt::probes::RecordTrace(list, in, data.view_camera, data.view_frame, settings, lamps, lamp_count, glow.count);
+      g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kGiBlend);
+      ff7rt::probes::RecordBlend(list, in);
+    }
+    if ((g_bounce_test.load(std::memory_order_relaxed) & kNoUpdateAsked) == 0)
+      ff7rt::probes::RecordUpdateAsked(list, in);
     if (bounce) {
       g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kGiCache);
       ff7rt::probes::RecordBounceCache(list, in, cache_stale.exchange(false, std::memory_order_relaxed));

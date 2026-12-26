@@ -159,6 +159,10 @@ static const uint kHealthStamp = 0, kHealthCells = 1, kHealthCellsJumped = 2, kH
                   kHealthGlowMost = 18, kHealthEmissionMost = 19, kHealthPreExposure = 20, kHealthPixelSum = 21,
                   kHealthBakeSum = 22, kHealthGlowSum = 24, kHealthLampsMost = 25, kHealthGlowsMost = 26,
                   kHealthFields = 32;
+// After it the probes that Asked lists: how many, a bit for every probe there is, the list.
+static const uint kPerCascade = uint(kDims.x * kDims.y * kDims.z);
+static const uint kAskedAt = kHealthAt + kHealthFields * 4, kAskedMarksAt = kAskedAt + 16,
+                  kAskedListAt = kAskedMarksAt + kCascades * kPerCascade / 8;
 // A wave's count of its lanes where `yes`, into a field of the block; its most of `value` (a float's bits order as
 // a uint's where it is 0 or more); its sum of `value` in half nits, each lane's at most 4096 nits (a frame's counted
 // pixels, 518k at 4K DLAA, stay under the field's 2^32).
@@ -175,6 +179,7 @@ void HealthSum(uint field, float value) {
   const uint sum = WaveActiveSum(uint(clamp(isfinite(value) ? value : 4096.0, 0.0, 4096.0) * 2.0));
   if (WaveIsFirstLane() && sum != 0) State.InterlockedAdd(kHealthAt + field * 4, sum);
 }
+static const float kCharReach = 100.0;     // cm: past it the characters' rays take the probes' light (far_light.hlsli)
 static const float kMovingReach = 800.0;   // cm to check for moving walls missing from the static probes
 // The share of the probes' light at the second moving thing in a row on a ray's way. It stands among others, inside a
 // set as a rule, and the probes see none of them: what a bounce more would find, near enough.
@@ -186,6 +191,22 @@ static const uint kActive = 1, kLit = 2;    // a probe's flags: not in geometry;
 static const uint kLampMarked = 4;
 // ... set by Blend after an update that was told of a change: by that, or by `responsive`.
 static const uint kTold = 8;
+// ... in bits 4-7 the count of the shots (`responsive`'s fourth byte) at the probe's last update. The game's cutscenes
+// light every shot by lamps of its own: where a cut brought or took one, the lamps' light that the probe has is the last
+// shot's, and its texels start that mean again: anew where at least kOtherLamps of the rays they weigh met such a place,
+// from kAfreshUpdates updates where fewer did. The day's light is a mean of its own, and stays: begun again with the
+// rest, from 64 rays of which a few find a window, it lit Cloud and the doors by the luck of those for a second.
+static const uint kSeenShotShift = 4, kSeenShots = 15;
+static const float kOtherLamps = 0.125;
+bool SeenShot(uint flags) { return (((responsive >> kShotShift) ^ (flags >> kSeenShotShift)) & kSeenShots) == 0; }
+// A cut's first frame (probes::RecordUpdateAtOnce) is for a part of the probes, where the cut's lamps give or gave their
+// light, and for those new to their cells. OnlyPart: whether this pass is; InPart: whether a cell is in it.
+bool OnlyPart(Cascade c) { return (c.part_last >> 24) != 0; }
+bool InPart(Cascade c, int3 cell) {
+  const int3 at = cell - c.origin;
+  const uint3 bytes = uint3(0, 8, 16);
+  return all(at >= int3((c.part_first >> bytes) & 255u)) && all(at <= int3((c.part_last >> bytes) & 255u));
+}
 // ... and in its flags' second byte the count of the lights' changes the probe has taken in (`responsive`'s second
 // byte: another lighting mode, probes.cpp): behind it, its texels start their means again from kAfreshUpdates updates.
 static const uint kLightShift = 8;
@@ -246,17 +267,34 @@ float DayOf(float3 all, float3 day) {
   const float whole = Luminance(all);
   return whole > 0 ? saturate(Luminance(day) / whole) : 0;
 }
-// A turned ray's last word: its signed distance and the daylight it met (nits) as two halves.
-uint RayWord(float distance, float day) {
+// A turned ray's record, eight halves: the day's light, the rest of it (its last one's sign: whether a cut changed the
+// lamps where it ended), its signed distance and the daylight it met (nits).
+struct RayFound {
+  float3 day, rest;
+  bool cut;
+  float distance, met;
+};
+uint4 RayRecord(RayFound r) {
   const float most = 60000;
-  return f32tof16(clamp(distance, -most, most)) | f32tof16(min(day, most)) << 16;
+  const uint3 day = f32tof16(min(r.day, most)), rest = f32tof16(min(r.rest, most));
+  return uint4(day.r | day.g << 16, day.b | rest.r << 16, rest.g | rest.b << 16 | (r.cut ? 0x80000000u : 0u),
+               f32tof16(clamp(r.distance, -most, most)) | f32tof16(min(r.met, most)) << 16);
 }
-float RayDistance(uint word) { return f16tof32(word); }
-float RayDay(uint word) { return f16tof32(word >> 16); }
+RayFound RayOf(uint4 v) {
+  RayFound r;
+  r.day = float3(f16tof32(v.x), f16tof32(v.x >> 16), f16tof32(v.y));
+  r.rest = float3(f16tof32(v.y >> 16), f16tof32(v.z), f16tof32((v.z >> 16) & 0x7FFFu));
+  r.cut = (v.z >> 31) != 0;
+  r.distance = f16tof32(v.w);
+  r.met = f16tof32(v.w >> 16);
+  return r;
+}
 // Each irradiance texel's hysteresis from its own updates (probe_flags kAdaptive; docs/recon.md, "The probes'
 // memory"). A texel keeps w, how far the mean of its last updates (kWindow: about 33 of them; kToldWindow, about 10, while
 // it is told that the light changes) is from the texel as it stands, u, the mean of their squares about that (over about
-// 100, kSpreadMemory), both as shares of the texel's light, and n, the updates its own mean is made of.
+// 100, kSpreadMemory), both as shares of the texel's light, and n, the updates its own mean is made of: one count for the
+// day's light, one for the rest, which a cut's other lamps begin again alone (kSeenShotShift). An update of more rays
+// than kUpdateRays (RecordUpdateAsked) counts as that many more in all of it.
 //   The share the texel keeps is 1 - 2 t^2 / u within [hysteresis, kMaxHysteresis], t = kNoiseTarget: slower where
 //   rare bright rays scatter the updates (a room's few rays to its windows), the running mean's n / (n + 1) at most.
 //   Before that its updates count kLearnBy / (n + kLearnBy): the later ones more, for each holds a bounce more.
@@ -265,13 +303,13 @@ float RayDay(uint word) { return f16tof32(word >> 16); }
 //   (where few rays bring it, a while without any is no news).
 // The spread is taken about the window's mean and not about the texel (as until 2026-12-24, with a second, quick mean):
 // there a change counted as noise, light that went was never told from it, and a place lit through a wall not there yet
-// kept that light one to two minutes. And w follows the texel as that moves: left as it was, the first updates of a new
-// light in a place that had been dark, hundreds of times the texel then, multiplied it once more when it had long come up
-// to them: twenty times too bright a few seconds after a load, and minutes until that was gone.
-// Kept after every probe's irradiance map in the same buffer (kTexelMoments, kTexelMeanBytes a texel): the texel at
-// full precision (a half float cannot take the small steps a slow average makes: they rounded away and a texel stalled
-// short of a change), w and u as halves, n (and in its upper half the updates of the daylight's mean), that mean, and
-// what of the texel's light is not the day's (nits); the half map is written from it for the pixels to read.
+// kept that light one to two minutes. And w and u follow the texel as that moves: w left as it was, the first updates of a
+// new light in a place that had been dark, hundreds of times the texel then, multiplied it once more when it had long come
+// up to them: twenty times too bright a few seconds after a load, and minutes until that was gone.
+// Kept after every probe's irradiance map in the same buffer (kTexelMoments, kTexelMeanBytes a texel; probes.hlsl,
+// TexelMean): the texel's two parts at full precision (a half float cannot take the small steps a slow average makes:
+// they rounded away and a texel stalled short of a change), the mean of the daylight our scene brings, w and u as halves,
+// and the three means' counts; the half map is written from it for the pixels to read.
 static const float kNoiseTarget = 0.008, kMaxHysteresis = 0.999, kSpreadFloor = 0.0025;
 static const float kWindow = 0.97, kToldWindow = 0.9, kChangeSure = 5, kChangeLeast = 0.1, kAgainUpdates = 16;
 static const float kSpreadMemory = 0.99, kSpreadFrom = 8;  // (after its first updates, far off the light as they are)
@@ -534,7 +572,12 @@ CascadeSums CascadeIrradiance(uint ci, float3 world, float3 n, float3 v, float3 
     const float3 trilinear = lerp(1 - alpha, alpha, float3(corner));
     weight *= trilinear.x * trilinear.y * trilinear.z;
     if (ProbeOutside(s.flags, bright)) weight *= kLastResort;
-    const float4 root = sqrt(max(SampleIrradiance(index, n), 0));
+    float4 light = max(SampleIrradiance(index, n), 0);
+#if PROBE_TRACE  // a cut's first frame, and not its turn yet: the day's light alone, for the rest is the last shot's
+    if (OnlyPart(c) && !SeenShot(s.flags) && InPart(c, cell))
+      light = float4(light.rgb * (1 - saturate(light.w / max(Luminance(light.rgb), 1e-9))), 0);
+#endif
+    const float4 root = sqrt(light);
 #if PROBE_SAMPLE  // the pixels' sampling: the two sums, behind by the flat normal
     if (dot(probe - world, plane) < -behind_margin * c.spacing) {
       sum_behind += weight * root;
@@ -904,8 +947,15 @@ bool HistoryAgrees(float distance, float expected, float3 kept_normal, float3 n)
          dot(kept_normal, n) >= 0.9;
 }
 
-// The k-th probe updated this frame: its cascade, its index within it and in the buffers, the cell it now holds.
-void UpdatedProbe(uint k, out uint ci, out uint p, out int3 cell) {
+// The k-th probe updated this frame: its cascade, its index within it and in the buffers, the cell it now holds. False
+// where there is none: past the last of those that the picture asks (kAskedAlone).
+bool UpdatedProbe(uint k, out uint ci, out uint p, out int3 cell) {
+  if ((probe_flags & kAskedAlone) != 0) {
+    p = State.Load(kAskedListAt + min(k, kAskedMost - 1) * 4);
+    ci = min(p / kPerCascade, kCascades - 1);
+    cell = CellOf(cascades[ci], SlotOf(p % kPerCascade));
+    return k < min(State.Load(kAskedAt), kAskedMost);
+  }
   ci = 0;
   [unroll] for (uint c = 1; c < kCascades; ++c)
     if (k >= cascades[c].update_first) ci = c;
@@ -913,6 +963,7 @@ void UpdatedProbe(uint k, out uint ci, out uint p, out int3 cell) {
   const uint i = (k - c.update_first) * c.period + c.phase;
   p = c.first_probe + i;
   cell = CellOf(c, SlotOf(i));
+  return true;
 }
 
 // The light a ray from a surface brings back, the cascades for every bounce after the last traced one (probes.hlsl's

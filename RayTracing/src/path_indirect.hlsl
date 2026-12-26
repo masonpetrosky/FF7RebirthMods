@@ -459,7 +459,6 @@ uint Picture() { return samples_pitch >> 28; }
 
 #elif PATH_INDIRECT_CHAR
 
-static const float kCharReach = 100.0;  // cm: past it the characters' rays take the probes' light
 #ifndef BRIGHT_BOOST
 #define BRIGHT_BOOST 2
 #endif

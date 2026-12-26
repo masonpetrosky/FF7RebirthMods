@@ -490,6 +490,9 @@ new lamp and sun planes with the captured lamp textures, then check
 them against the NumPy implementation. The six `ambient` cases test
 native diffuse and specular composition. `player` checks input coverage
 and diffuse bounds on the selected character and scenery kernels.
+`kalm.cuts` cuts to the inn's view again and again and holds the
+light on people and doors in the second after against their settled
+light (`tests/probes_player_cuts_test.cpp`).
 These cases supplement the original offline suite. They cannot recover
 the exact frames that were lost on December 14.
 

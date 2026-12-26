@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstring>
 #include <tuple>
+#include <utility>
 
 namespace ff7rt::lamps {
 namespace {
@@ -73,6 +74,19 @@ bool ColourChanged(const Lamp& before, const Lamp& now, float limit) {
   for (int i = 0; i < 3; ++i)
     if (std::fabs(now.color[i] - before.color[i]) > limit * std::max(before.color[i], 1e-6f)) return true;
   return false;
+}
+
+// Whether a lamp gives another light: more than half of what it gives or gave is new or gone. (A flame's flicker is
+// less: from one frame of a cut to the next the lamps of Kalm's inn moved by a tenth, 2026-12-25.)
+bool OtherLight(const Lamp& before, const Lamp& now) {
+  constexpr float kWeights[3] = {0.2126f, 0.7152f, 0.0722f};
+  float change = 0, was = 0, is = 0;
+  for (int i = 0; i < 3; ++i) {
+    change += kWeights[i] * std::fabs(now.color[i] - before.color[i]);
+    was += kWeights[i] * before.color[i];
+    is += kWeights[i] * now.color[i];
+  }
+  return change > 0.5f * std::max(was, is);
 }
 
 }  // namespace
@@ -180,15 +194,16 @@ bool NearestPick::Take(uint32_t frame, bool cut, float edge, float screens, uint
   // A later frame's first lamp. (One that comes late, or whose frame is not known, counts as this frame's.)
   if (const auto ahead = static_cast<int32_t>(frame - frame_); ahead > 0) {
     EndFrame(count, budget);
-    if (cut || ahead > 8) bound_ = 3.0e38f;  // (the last lamps tell nothing of this place)
+    if (cut || ahead > 8) bound_ = kNoBound;  // (the last lamps tell nothing of this place)
     frame_ = frame;
   }
   if (noted_.size() < 4096) noted_.push_back({edge, screens});
   // A little over the count and the budget: lamps that cross the bound together in one frame are not cut by the order
   // the game draws them in (which dropped a near lamp for one frame in local_shadow_test's walk); the next frame's
-  // bound takes the count again.
-  if (taken_ >= count + std::max<uint32_t>(2, count / 8) || !(edge < bound_) || spent_ + screens > budget * 1.25f)
-    return false;
+  // bound takes the count again. Far over them for the near lamps of a frame that knows no bound.
+  const bool over = bound_ == kNoBound && edge < kNear;
+  const uint32_t most = over ? count * kNearOver : count + std::max<uint32_t>(2, count / 8);
+  if (taken_ >= most || !(edge < bound_) || spent_ + screens > budget * (over ? float{kNearOver} : 1.25f)) return false;
   ++taken_;
   spent_ += screens;
   return true;
@@ -202,13 +217,13 @@ void NearestPick::EndFrame(uint32_t count, float budget) {
   float spent = 0.0f;
   while (fit < noted_.size() && fit < count && spent + noted_[fit].screens <= budget) spent += noted_[fit++].screens;
   if (fit == noted_.size()) {
-    bound_ = 3.0e38f;
+    bound_ = kNoBound;
   } else if (fit == 0) {
-    bound_ = -3.0e38f;
+    bound_ = -kNoBound;
   } else {
     const float last = noted_[fit - 1].edge, next = noted_[fit].edge;
     // Lamps as near as each other at the bound: all of them under it, the first drawn taken.
-    bound_ = next > last ? 0.5f * (last + next) : std::nextafter(last, 3.0e38f);
+    bound_ = next > last ? 0.5f * (last + next) : std::nextafter(last, kNoBound);
   }
   noted_.clear();
   taken_ = 0;
@@ -280,12 +295,18 @@ static bool Alike(const Lamp& a, const Lamp& b) {
          near(a.spot_scale, b.spot_scale) && a.key == b.key && a.extra == b.extra;
 }
 
+// The marks of a recent change (lamp_marks.h), and of the cut that made it.
+uint32_t KeptList::ChangeMarks(const Entry& e) {
+  if (e.mark_left == 0) return 0;
+  const uint32_t cut = e.cut < 0 ? 0 : FF7RT_LAMP_CUT | (static_cast<uint32_t>(e.cut) & 255u) << FF7RT_LAMP_SHOT_SHIFT;
+  return FF7RT_LAMP_MARKED | cut;
+}
+
 // An entry as the shaders read it: its colour times its fade, its marks beside it (lamp_marks.h).
 Lamp KeptList::Given(const Entry& e) const {
   Lamp l = e.lamp;
   float share = FadeShare(e.fade);
-  l.marked = (e.mark_left > 0 ? FF7RT_LAMP_MARKED : 0u) | (e.steady ? FF7RT_LAMP_STEADY : 0u) |
-             (e.drawn ? 0u : FF7RT_LAMP_NOT_DRAWN);
+  l.marked = ChangeMarks(e) | (e.steady ? FF7RT_LAMP_STEADY : 0u) | (e.drawn ? 0u : FF7RT_LAMP_NOT_DRAWN);
   if (e.drawn && share < 1) {
     // The direct light divides by the share: held as exactly as the mark holds it, and never nothing.
     const long held = std::clamp(std::lround(share * FF7RT_LAMP_SHARE_WHOLE), 1l, FF7RT_LAMP_SHARE_WHOLE - 1l);
@@ -311,6 +332,7 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
   const bool new_shot = new_view && !was_new_view_;
   was_new_view_ = new_view;
   shot_ += new_shot;
+  const int cut = std::exchange(view_shot_, -1);  // the shot this update's changes came with, -1: no cut's
   const float step = settings.fade_seconds > 0 && !new_view ? static_cast<float>(dt / settings.fade_seconds) : 1.0f;
   // The many lights in a hall made both de-duplication and last frame's
   // remap quadratic. SameLight requires X within 1 cm. Search the adjacent
@@ -418,10 +440,25 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
   };
   if (settings.follow) pair_up(entries_, &match, within_near);
   else if (settings.move_near > 0 && !new_view) pair_up(entries_, &match, moved_near);
+  // What a cut changed: counted and marked with its shot, and where its light is or was (Stats::cut_low).
+  const auto with_cut = [&](Entry& e, const Lamp& before) {
+    if (cut < 0) return;
+    e.cut = cut;
+    ++stats_.cut;
+    for (const Lamp* l : {&before, &std::as_const(e.lamp)}) {
+      float centre[3], radius = 0;
+      CullSphere(*l, centre, &radius);
+      for (int a = 0; a < 3; ++a) {
+        stats_.cut_low[a] = std::min(stats_.cut_low[a], centre[a] - 2 * radius);
+        stats_.cut_high[a] = std::max(stats_.cut_high[a], centre[a] + 2 * radius);
+      }
+    }
+  };
   // A lamp starts going: marked, its fade falling from this update (at once with fade_seconds 0).
   const auto go = [&](Entry e) {
     e.leaving = true;
     e.mark_left = settings.mark_updates;
+    with_cut(e, e.lamp);
     e.fade -= step;
     if (e.fade > 0) leaving.push_back(e);
     else gone_now.push_back(e);
@@ -429,6 +466,7 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
   for (size_t k = 0; k < entries_.size(); ++k) {
     Entry e = entries_[k];
     if (e.mark_left > 0) --e.mark_left;
+    if (e.mark_left == 0) e.cut = -1;
     const bool was_drawn = e.drawn;
     e.drawn = e.steady = false;
     const size_t m = match[k];
@@ -453,6 +491,7 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
       kept.last_drawn = now;
       kept.missed = 0;
       kept.mark_left = changed ? settings.mark_updates : e.mark_left;
+      if (e.leaving || !same || OtherLight(e.lamp, drawn[m])) with_cut(kept, e.lamp);
       kept.was_kept = true;
       kept.fade = fade;
       kept.leaving = false;
@@ -515,6 +554,8 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
     e.last_drawn = now;
     e.missed = 0;
     e.mark_left = settings.mark_updates;
+    e.cut = -1;
+    with_cut(e, e.lamp);
     e.was_kept = false;
     e.fade = e.at_once ? 1.0f : 0.0f;
     e.leaving = false;
@@ -633,7 +674,7 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
     if (given_.size() >= kMaxGiven) break;
     Lamp l = g.lamp;
     for (float& c : l.color) c = 0;
-    l.marked = FF7RT_LAMP_MARKED | FF7RT_LAMP_NOT_DRAWN;
+    l.marked = ChangeMarks(g) | FF7RT_LAMP_NOT_DRAWN;
     before_.push_back(~0u);
     given_.push_back(l);
   }

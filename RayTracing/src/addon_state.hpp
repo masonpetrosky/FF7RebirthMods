@@ -269,6 +269,10 @@ inline std::atomic<uint32_t> g_rr_hits{1};
 // cascades' light, 2 unasked cells freed after 64 frames, 4-16 the update's hop in parts; tests, CaptureSequence toggle
 // bounce_test).
 inline std::atomic<uint32_t> g_bounce_test{0};
+// More of its bits, the add-on's own: the caches keep the last shot's light over a camera cut, as they did until
+// 2026-12-25; no update of the probes at once in a cut's first frame; and none of their own then for the probes that
+// the people in the picture ask (probes::RecordUpdateAsked).
+inline constexpr uint32_t kKeepLastShot = 128, kNoUpdateAtOnce = 256, kNoUpdateAsked = 512, kBounceTestBits = 1023;
 // The environment's rays a pixel in the path-traced mode (probes::SetPathRays: 0 by the quality; tests,
 // CaptureSequence toggle path_rays=0..8).
 inline std::atomic<uint32_t> g_path_rays{0};
@@ -524,7 +528,8 @@ inline std::atomic<uint32_t> g_since_cut{255};
 inline std::atomic<bool> g_new_shot{false};
 inline std::atomic<uint32_t> g_cut_frame{0xFFFFFFFFu};
 inline std::atomic<uint64_t> g_view_cut_frames{0}, g_jump_cut_frames{0}, g_late_cut_frames{0};
-inline std::atomic<int> g_test_cut_in{0};  // presents until it
+inline std::atomic<uint64_t> g_updates_at_once{0};  // the cuts' frames that updated the probes at once
+inline std::atomic<int> g_test_cut_in{0};           // presents until it
 // Hair pixels (G-buffer B's shading model) where our scene's camera ray finds no character taken as a character's
 // (tests, CaptureSequence toggle hair_kind=1; RecordPixelLight's details bit 7).
 inline std::atomic<bool> g_rr_hair_kind{false};
@@ -1145,9 +1150,12 @@ inline std::mutex g_health_mutex;
 inline HealthWindow g_health_window;
 inline std::vector<ff7rt::lamps::Lamp> g_lamps_logged;
 // LampLog: 1, a line for each lamp of g_lamps_logged as it comes (session 112: 210-220 at a route's first turn, read
-// by no tool; for test sessions); 2, also every lamp given at each new shot, whether the game draws it there.
+// by no tool; for test sessions); 2, also every lamp given at each new shot, whether the game draws it there; 3, also
+// what every update was given, as lamps::Recorded, a file a window of the log's (with a DumpFolder).
 inline int g_lamp_log = 0;
+inline std::vector<uint8_t> g_lamps_recorded;  // (under g_lamps_mutex)
 constexpr size_t kLampsLogged = 256;
+constexpr size_t kLampsRecordedMost = 64u << 20;  // bytes waiting for the log's thread
 inline bool g_probes_lamps = false;
 inline int g_lamps_memory = 0;  // the ini's LampsMemory (build 65): 0 the device decides, 1 copied, 2 system
 

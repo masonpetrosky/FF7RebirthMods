@@ -780,8 +780,9 @@ bool AtSubsurfaceDrawImpl(command_list* cmd_list, CommandListData& data, void (*
 }
 
 // kept lamps for the probes' rays (*address, *count), else none. `camera_cut`: this frame's view is another shot's,
-// so the lamps it brings were not switched on, and come at once (lamps::KeptList::NewView).
-void UpdateLamps(CommandListData& data, const buffer_range& view, D3D12_GPU_VIRTUAL_ADDRESS* address, uint32_t* count,
+// so the lamps it brings were not switched on, and come at once (lamps::KeptList::NewView). Whether it brought or took
+// any: the caches' light of the last shot goes then (probes::NewShot).
+bool UpdateLamps(CommandListData& data, const buffer_range& view, D3D12_GPU_VIRTUAL_ADDRESS* address, uint32_t* count,
                  D3D12_GPU_VIRTUAL_ADDRESS* remap_address, uint32_t* prev_count, bool camera_cut, GlowFrame* glow) {
   *address = 0;
   *count = 0;
@@ -813,9 +814,21 @@ void UpdateLamps(CommandListData& data, const buffer_range& view, D3D12_GPU_VIRT
     v.cut = camera_cut;
   }
   std::vector<std::string> lines;
+  bool other_lamps = false;
   {
     std::lock_guard lock(g_lamps_mutex);
-    if (camera_cut) g_kept_lamps.NewView();
+    const bool keep = (g_bounce_test.load(std::memory_order_relaxed) & kKeepLastShot) != 0;
+    if (camera_cut) g_kept_lamps.NewView(keep ? -1 : ff7rt::probes::NextShot());
+    if (frustum && g_lamp_log > 2 && g_lamps_recorded.size() < kLampsRecordedMost) {
+      ff7rt::lamps::Recorded r{seconds, {}, {}, {}, camera_cut, static_cast<uint32_t>(data.drawn_lamps.size())};
+      memcpy(r.clip, clip, sizeof(r.clip));
+      memcpy(r.pre, pre, sizeof(r.pre));
+      memcpy(r.camera, data.view_camera, sizeof(r.camera));
+      const auto* head = reinterpret_cast<const uint8_t*>(&r);
+      const auto* lamps = reinterpret_cast<const uint8_t*>(data.drawn_lamps.data());
+      g_lamps_recorded.insert(g_lamps_recorded.end(), head, head + sizeof(r));
+      g_lamps_recorded.insert(g_lamps_recorded.end(), lamps, lamps + r.count * sizeof(ff7rt::lamps::Lamp));
+    }
     if (frustum) {
       g_kept_lamps.Update(data.drawn_lamps, clip, pre, data.view_camera, seconds, ff7rt::lamps::Settings{});
     } else {
@@ -830,6 +843,8 @@ void UpdateLamps(CommandListData& data, const buffer_range& view, D3D12_GPU_VIRT
       ++g_lamp_window.no_frustum;
     }
     const ff7rt::lamps::Stats& s = g_kept_lamps.stats();
+    other_lamps = s.cut != 0;
+    if (other_lamps) ff7rt::probes::NewShot(s.cut_low, s.cut_high);
     LampWindow& w = g_lamp_window;
     ++w.updates;
     w.most_drawn = std::max(w.most_drawn, s.drawn);
@@ -969,6 +984,7 @@ void UpdateLamps(CommandListData& data, const buffer_range& view, D3D12_GPU_VIRT
   // (Their lines: written by the add-on's background thread. In this callback each took 5-15 ms of the frame while
   // the game streamed: the frame spikes of the first seconds of a run, 2026-12-09.)
   for (const std::string& line : lines) g_part.Log(reshade::log::level::info, line);
+  return other_lamps;
 }
 
 // The sun's light draw: its view's scene, then our visibility into the light attenuation texture, then the game's

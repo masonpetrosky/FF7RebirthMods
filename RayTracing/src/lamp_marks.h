@@ -11,6 +11,9 @@
 #define FF7RT_LAMP_STEADY 2u
 // The game did not draw it this frame: kept for the bounced light alone.
 #define FF7RT_LAMP_NOT_DRAWN 4u
+// A camera cut brought it, took it or gave it another light: bits 8-15 the count of the shots then (probes::NewShot).
+#define FF7RT_LAMP_CUT 8u
+#define FF7RT_LAMP_SHOT_SHIFT 8
 // Bits 16-31: the share of its colour the record holds while its bounced light comes in, in 65535ths; 0: all of it.
 #define FF7RT_LAMP_SHARE_SHIFT 16
 #define FF7RT_LAMP_SHARE_WHOLE 65535

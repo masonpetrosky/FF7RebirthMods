@@ -196,7 +196,7 @@ int main(int argc, char** argv) {
   bool gbv = false;
   bool player_lighting = false, player_profile = false, player_noise = false;
   bool moving_set = false;  // --moving-set: characters and props are all the view shows, in a set that flies
-  uint32_t player_stale = 0;
+  uint32_t player_stale = 0, player_cuts = 0;
   bool rr_only = false;  // --rr-only: run only the RR pixel/contact/bounce-cache checks (parallelized in run_tests.sh)
   // --pt-reference N: the path-traced mode's indirect light (PathIndirect, as the add-on records it) over N frames
   // against the references of every bounce and of the specular light, by class, and as installed against the bake
@@ -458,6 +458,10 @@ int main(int argc, char** argv) {
     if (std::string(argv[i]) == "--moving-set") moving_set = true;
     if (std::string(argv[i]) == "--player-stale" && i + 1 < argc) {
       player_stale = static_cast<uint32_t>(std::max(0, std::atoi(argv[++i])));
+      player_lighting = rr_only = true;
+    }
+    if (std::string(argv[i]) == "--player-cuts" && i + 1 < argc) {
+      player_cuts = static_cast<uint32_t>(std::max(0, std::atoi(argv[++i])));
       player_lighting = rr_only = true;
     }
     if (std::string(argv[i]) == "--pt-reference" && i + 1 < argc)
@@ -1929,6 +1933,7 @@ int main(int argc, char** argv) {
   };
   if (player_lighting) {
     if (player_stale != 0) ff7rt::probes_test::RunStaleLighting(ctx, player_stale);
+    else if (player_cuts != 0) ff7rt::probes_test::RunPlayerCuts(ctx, player_cuts);
     else ff7rt::probes_test::RunPlayerLighting(ctx, player_profile, player_noise);
     return finish();
   }

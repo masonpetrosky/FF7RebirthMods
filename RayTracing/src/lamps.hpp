@@ -126,10 +126,12 @@ bool ScreenBox(const Lamp& lamp, const float* clip, const float pre[3], const fl
 // decided before the frame's later lamps are drawn, so the nearest are known from the frame before: this frame takes
 // the lamps nearer than the bound half way between the last lamp the frame before's nearest took and the next (half
 // way: a lamp at the bound does not come and go from one frame to the next as the camera moves), at most `count` of
-// them (count / 8 more, at least 2, for lamps that cross the bound together) and 1.25 x the budget. The first frame,
-// or one after a frame whose lamps all fit: those drawn first (build 38 took the first 16 drawn within 25 m: in
-// capture 9367 that left out the lamp whose sphere held the camera, drawn 18th of the 20 that qualified, and the far
-// lamps whose light the shadows change most there).
+// them (count / 8 more, at least 2, for lamps that cross the bound together) and 1.25 x the budget. A frame that knows
+// no bound (the first, a cut's, one after a frame whose lamps all fit) takes those drawn first (build 38 took the first
+// 16 drawn within 25 m: in capture 9367 that left out the lamp whose sphere held the camera, drawn 18th of the 20 that
+// qualified, and the far lamps whose light the shadows change most there), the near ones past the count and the budget:
+// the game draws the lamps of other houses before the room's own, and at 4 of 9 cuts in Chapter 2's opening the
+// room's floor lamp shone through its post for a frame (2026-12-25).
 class NearestPick {
  public:
   // At a qualifying lamp's draw in the game's frame `frame` (its View's frame number; `cut`: a camera cut's first), its
@@ -139,14 +141,19 @@ class NearestPick {
   bool Take(uint32_t frame, bool cut, float edge, float screens, uint32_t count, float budget);
   float bound() const { return bound_; }
 
+  // In a frame that knows no bound, lamps nearer than this (cm) may take this many times the count and the budget.
+  static constexpr float kNear = 2000;
+  static constexpr uint32_t kNearOver = 4;
+
  private:
+  static constexpr float kNoBound = 3.0e38f;
   struct Noted {
     float edge, screens;
   };
   void EndFrame(uint32_t count, float budget);
   std::vector<Noted> noted_;
   uint32_t frame_ = 0;
-  float bound_ = 3.0e38f;
+  float bound_ = kNoBound;
   uint32_t taken_ = 0;
   float spent_ = 0.0f;
 };
@@ -230,8 +237,12 @@ struct Stats {
   // whether the update's view was a new one (the first, or a camera cut's).
   uint32_t came = 0, came_at_once = 0;
   bool new_view = false;
+  uint32_t cut = 0;       // the lamps a camera cut brought, took or gave another light (KeptList::NewView's `shot`)
   uint32_t pending = 0;   // Settings::confirm_updates: new lamps not yet kept
   uint32_t followed = 0;  // Settings::follow and move_near: kept lamps found moved (or with another key)
+  // The box round twice the reach of `cut`'s lamps (world, cm; none: its low side over its high): past it a lamp's
+  // light comes off what it lights alone, seen small.
+  float cut_low[3] = {1e30f, 1e30f, 1e30f}, cut_high[3] = {-1e30f, -1e30f, -1e30f};
 };
 
 // The lamps the probes light by, across frames.
@@ -255,8 +266,12 @@ class KeptList {
   const Stats& stats() const { return stats_; }
   void Clear();
   // The next update's view is not the last one's a moment on (a camera cut): the lamps it brings come at once, and
-  // the fades under way end in it (Settings::sure_share).
-  void NewView() { have_last_view_ = false; }
+  // the fades under way end in it (Settings::sure_share). `shot`: the count of the shots (probes::NextShot), for the
+  // marks of the lamps that come, go or give another light with it (lamp_marks.h); -1: none.
+  void NewView(int shot = -1) {
+    have_last_view_ = false;
+    view_shot_ = shot;
+  }
 
  private:
   struct Entry {
@@ -282,13 +297,17 @@ class KeptList {
     bool drawn = false, steady = false;
     // The shots (NewView starts one) it was drawn in, and the last of them.
     uint32_t shots = 1, last_shot = 0;
+    // The count of the shots (NewView's) as a cut brought it, took it or gave it another light; -1: none did.
+    int cut = -1;
   };
+  static uint32_t ChangeMarks(const Entry& e);
   Lamp Given(const Entry& e) const;
   double last_now_ = -1;                         // the last update's time (s); below 0, none
   float last_clip_[16] = {}, last_pre_[3] = {};  // the last update's view (Settings::sure_share)
   bool have_last_view_ = false;
   bool was_new_view_ = false;  // (a cut's second frame may be called a new view too: the same shot)
   uint32_t shot_ = 0;
+  int view_shot_ = -1;  // NewView's `shot` for the next update
   std::vector<Entry> entries_;
   std::vector<Entry> gone_;     // lamps gone, their marks running out
   std::vector<Entry> pending_;  // new lamps not yet found Settings::confirm_updates times in a row
@@ -296,6 +315,15 @@ class KeptList {
   std::vector<uint32_t> remap_, before_;
   Stats stats_;
 };
+
+// One update of the game's lamps as LampLog=3 records it into the DumpFolder's *.lamps, its `count` lamps after it;
+// tests/lamps_replay.cpp plays the files back through a kept list. `cut`: NewView came before it.
+struct Recorded {
+  double seconds;
+  float clip[16], pre[3], camera[3];
+  uint32_t cut, count;
+};
+static_assert(sizeof(Recorded) == 104 && sizeof(Recorded) % alignof(double) == 0);
 
 // Whether two lamps are the same light: the same position (within 1 cm), key and (keyless, the game's) radius
 // (within 0.1%).

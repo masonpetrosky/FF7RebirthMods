@@ -49,6 +49,9 @@ constexpr uint32_t kRayBytes = 16;
 constexpr uint64_t kHealthBytes = 128;
 constexpr uint64_t kBounceBytes =
     uint64_t{kBounceSlots} * (4 + 4 + 16 + 8 + 8 + 4) + 16 + uint64_t{kBounceSlots} * 8 + kHealthBytes;
+// And the probes that the people in the picture ask (probes_common.hlsli): how many they were, the marks, the list.
+constexpr uint64_t kAskedAt = uint64_t{kProbes} * kStateBytes + kBounceBytes;
+constexpr uint64_t kAskedBytes = 16 + kProbes / 8 + uint64_t{kAskedMost} * 4;
 
 // The defaults are tests/probes_test.cpp's on Kalm (docs/plan.md, stage 5, "The probes offline"): 64 rays pass every
 // check at 0.81 ms (128: 1.31 ms, the same light, less noise that nothing needed); the lift mostly along the normal
@@ -127,6 +130,20 @@ void RecordBlend(ID3D12GraphicsCommandList* list, const gi::LightInputs& in);
 void RecordUpdate(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const float camera[3], uint32_t frame,
                   const Settings& settings, D3D12_GPU_VIRTUAL_ADDRESS lamps = 0, uint32_t lamp_count = 0,
                   uint32_t glow_count = 0);
+// A cut's first frame: the update at once of every probe that is new to its cell or stands where NewShot said the light
+// is another, an eighth of each cascade after another (settings.periods taken as 8). All of them cost about twelve
+// times a settled frame's, the lamps of a room about four.
+void RecordUpdateAtOnce(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const float camera[3],
+                        uint32_t frame, Settings settings, D3D12_GPU_VIRTUAL_ADDRESS lamps = 0, uint32_t lamp_count = 0,
+                        uint32_t glow_count = 0);
+
+// After either, in every frame and with the pixels' bindings in `in`: where all the probes just began again
+// (RecordUpdateAtOnce, LightChanged, the start), those that the people in the picture take their light from have
+// kAskedAtOnce updates of kMaxRays rays more, and one in each of the kAskedFrames frames after (probes.hlsl, Asked).
+// Nothing otherwise. A probe's 64 rays alone left a leg half or twice as bright as it should be, and another in every
+// eighth frame. About 0.15 ms each in a room, 0.3 out of doors.
+constexpr uint32_t kAskedAtOnce = 4, kAskedFrames = 15;
+void RecordUpdateAsked(ID3D12GraphicsCommandList* list, const gi::LightInputs& in);
 
 // The bounce cache in the RR form's rays (RecordPixelLight, the reflections' RR passes), on or off from the next
 // RecordTrace; with `now` also in the last one's constants (the tests switch it between runs, the GPU idle; never in
@@ -270,6 +287,14 @@ void RecordGather(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, ID
 // The light changed at once and everywhere, in a way RecordTrace sees neither from the sun nor from the settings (the
 // daylight the game's bake lets in): every probe's means start again.
 void LightChanged();
+// The next RecordUpdateAtOnce's view is another shot's, lit by other lamps than the last (a camera cut that changed
+// them), whose light is or was within the box `low` to `high` (world, cm; lamps::Stats::cut_low): the bounce cache's
+// cells there begin their light again, and the probes where a lamp's mark tells of this cut. NextShot: the count of the
+// shots NewShot will make it, 0 to 255, for those marks (lamps::KeptList::NewView).
+int NextShot();
+void NewShot(const float low[3], const float high[3]);
+// Whether most of the probes near `camera` are others than the last RecordTrace's.
+bool Elsewhere(const float camera[3]);
 // The scene holds more than before, or less (the game draws only what the camera saw, and a hole where a wall is lets
 // the day in): the probes take their light in faster for a while, and learn anew how wide each place is open to the
 // day.

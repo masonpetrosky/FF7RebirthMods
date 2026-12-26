@@ -730,18 +730,19 @@ int main(int argc, char** argv) {
     const auto next = slots.Take(l, 2);
     Check((next & (FF7RT_PATTERN_SLOTS - 1)) == 1 && next != (first | 1), "stale lamp can read the new occupant");
   }
-  // The nearest of twenty lamps, drawn far to near, four at a time (NearestPick): the first drawn in a frame that knows
-  // no other, the nearest from the next on. So after frames without a lamp, after a lamp of a frame gone by and after
-  // one of no known frame; anew after a cut and after a long while.
+  // The nearest of twenty lamps, drawn far to near, four at a time (NearestPick): in a frame that knows no other the
+  // first drawn and all within 20 m, the nearest from the next on. So after frames without a lamp, after a lamp of a
+  // frame gone by and after one of no known frame; anew after a cut and after a long while.
   {
     ff7rt::lamps::NearestPick pick;
     const auto taken = [&](uint32_t frame, bool cut) {
       std::string lamps;
       for (int i = 19; i >= 0; --i)
-        if (pick.Take(frame, cut, 100.0f * static_cast<float>(i), 0.01f, 4, 8)) lamps += static_cast<char>('a' + i);
+        if (pick.Take(frame, cut, 300.0f * static_cast<float>(i), 0.01f, 4, 8)) lamps += static_cast<char>('a' + i);
       return lamps;
     };
-    const std::string first = "tsrqpo", nearest = "dcba";  // (two more than the count where no bound is known)
+    // (Where no bound is known: two more than the count of the far ones, a to g within 20 m.)
+    const std::string first = "tsrqpogfedcba", nearest = "dcba";
     Check(taken(5000, false) == first, "the pick's first frame does not take the first lamps drawn");
     Check(taken(5001, false) == nearest && taken(5002, false) == nearest, "the pick does not take the nearest lamps");
     Check(taken(5005, false) == nearest, "the pick starts anew after two frames without a lamp");
@@ -750,6 +751,23 @@ int main(int argc, char** argv) {
     Check(taken(5006, false) == nearest, "a lamp of another frame ends this one's pick");
     Check(taken(5007, true) == first && taken(5008, false) == nearest, "the pick at a camera cut");
     Check(taken(5020, false) == first, "the pick after a long while");
+  }
+  // The same by the budget, each lamp as large as the screen and the budget four of them: at a cut five of the far
+  // ones, then the near ones to four times the budget, no more than that however many there are.
+  {
+    ff7rt::lamps::NearestPick pick;
+    const auto taken = [&](uint32_t frame, bool cut, int near_lamps) {
+      std::pair<int, int> counts;
+      for (int i = 0; i < 20; ++i)
+        counts.first += pick.Take(frame, cut, 5000.0f + static_cast<float>(i), 1.0f, 32, 4) ? 1 : 0;
+      for (int i = 0; i < near_lamps; ++i)
+        counts.second += pick.Take(frame, cut, 10.0f * static_cast<float>(i), 1.0f, 32, 4) ? 1 : 0;
+      return counts;
+    };
+    Check(taken(100, true, 3) == std::pair(5, 3), "near lamps are left out at a cut for far ones drawn before them");
+    Check(taken(101, false, 3) == std::pair(1, 3), "the four nearest are not taken the frame after a cut");
+    Check(taken(102, true, 40) == std::pair(5, 11), "near lamps have no limit at a cut");
+    Check(taken(103, false, 40) == std::pair(0, 4), "the budget is not kept a frame after a cut");
   }
   // The two spot types in the cabin use the same cone and differ in the game's shadow bit.
   {
@@ -1642,6 +1660,58 @@ int main(int argc, char** argv) {
           bulb_gone ? "gone" : "KEPT", town_kept ? "kept" : "GONE");
       Check(rig_gone && bulb_gone && town_kept && let_go == 2,
             "a cut keeps the last shot's lamps, or lets go the town's");
+    }
+    // What a cut told of (NewView's `shot`) leaves in the marks: its count, on the lamps it brings, takes or dims to
+    // less than half; none on those that stay, on a flame that flickers, on one that comes between two cuts, or at a
+    // cut that is not told of. And the box round where it changed the light.
+    {
+      list.Clear();
+      constexpr int kNoCut = -2;
+      const auto look = [&](const std::vector<Lamp>& now_drawn, double at, int shot) {
+        if (shot != kNoCut) list.NewView(shot);
+        list.Update(now_drawn, clip, pre, camera, at, coming);
+        return list.stats().cut;
+      };
+      const auto told = [&](const Lamp& lamp) {  // the count its mark has, -1: none
+        const Lamp* l = find(lamp);
+        return l == nullptr || (l->marked & FF7RT_LAMP_CUT) == 0
+                   ? -1
+                   : static_cast<int>((l->marked >> FF7RT_LAMP_SHOT_SHIFT) & 255u);
+      };
+      const bool untold = look({lantern, old}, 0, -1) == 0 && told(lantern) == -1 && told(old) == -1;
+      const bool brought =
+          look({lantern, old, studio}, 1, 254) == 1 && told(studio) == 254 && told(lantern) == -1 && told(old) == -1;
+      const bool between =
+          look({lantern, old, studio, bulb}, 1 + tick, kNoCut) == 0 && told(bulb) == -1 && told(studio) == 254;
+      auto dimmer = old;
+      for (float& v : dimmer.color) v *= 0.4f;
+      auto flicker = lantern;
+      for (float& v : flicker.color) v *= 0.8f;
+      const bool changed = look({flicker, dimmer, bulb}, 20, 0) == 2 && told(studio) == 0 && told(dimmer) == 0 &&
+                           told(flicker) == -1 && told(bulb) == -1;
+      const auto held = [&](const Lamp& lamp) {  // twice its reach, in the box of the last update
+        float centre[3], radius = 0;
+        CullSphere(lamp, centre, &radius);
+        const Stats& s = list.stats();
+        bool in = true;
+        for (int a = 0; a < 3; ++a)
+          in = in && s.cut_low[a] <= centre[a] - 2 * radius && s.cut_high[a] >= centre[a] + 2 * radius;
+        return in;
+      };
+      const bool where = held(studio) && held(dimmer);
+      const Lamp* gone = find(studio);
+      const bool marked = gone != nullptr && gone->color[0] == 0 && (gone->marked & FF7RT_LAMP_MARKED) != 0;
+      const uint32_t none = look({lantern, dimmer, bulb}, 21, 1);
+      const bool nowhere = list.stats().cut_low[0] > list.stats().cut_high[0];
+      for (int i = 0; i < 640; ++i) look({lantern, dimmer, bulb}, 21 + (i + 1) * tick, kNoCut);
+      const bool over = told(dimmer) == -1 && told(studio) == -1;
+      std::printf(
+          "a cut's marks: untold %s; a lamp brought %s; one between two cuts %s; one taken and one dimmed, by another "
+          "that flickers, %s, their box %s; a cut that changes none, %u lamps; gone with the lamps' marks: %s\n",
+          untold ? "none" : "SOME", brought ? "right" : "WRONG", between ? "none" : "ONE",
+          changed && marked ? "right" : "WRONG", where && nowhere ? "right" : "WRONG", none, over ? "yes" : "NO");
+      Check(untold && brought && between && changed && marked && where && nowhere && none == 0 && over,
+            "the marks of a cut");
     }
     Check(linked, "the lamps' places then and now are not each other's inverse");
   }

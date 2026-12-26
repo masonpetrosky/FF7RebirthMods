@@ -36,6 +36,9 @@ Evergreen renderer findings from RenderDoc captures and DXIL analysis. Chronolog
 - Light that comes back with the view (2026-12-12)
 - Bruises after a cut (2026-12-24)
 - Bruises where skin meets skin (2026-12-25)
+- The last shot's light after a cut (2026-12-25)
+- People's light after a cut (2026-12-26)
+- The lamps' shadows in a cut's first frame (2026-12-25)
 - Hair under our lights (2026-12-24)
 - One look (2026-12-24)
 - The sun's dimmers (2026-12-24)
@@ -1185,6 +1188,108 @@ the neck, and had the light behind it.
 The seven party members' close-ups are clean in both modes and in the shadows and AO profile. The level hardly moved. Ours
 over the game's on the saved frames, path tracing, before and after (with the next section's rule for cloth): Kalm skin
 1.19 and 1.12, cloth 1.03 and 1.01, hair 0.86 both times; Costa del Sol's street skin 0.76 and 0.73, hair 0.93 and 0.92.
+
+## The last shot's light after a cut (2026-12-25)
+
+In Chapter 2's opening the varnished wall behind Cloud's bed glowed right after the cut to it, for more than a second,
+in path tracing and with traced global illumination.
+
+**Cause.** The game's cutscenes light each shot by lamps of its own. The shot before the bed has a studio spot of
+10,000 nits at a metre with a reach of 7 m, some twenty times any other lamp there. The kept list let it go in the
+cut's first frame. The two caches of bounced light did not: a cell of the bounce cache is a mean over 32 frames (one
+that no ray asks for keeps its light for up to 4,096), and a probe keeps 97% a turn. Ray Reconstruction then held the
+glow longer still. The wall was at 6.6 in the first picture, 6.1 a quarter of a second later and at its own 4.1 only
+after three seconds (luminance x1000 of a box on it). Every cut whose shots have lamps of their own had some of this.
+
+**Now** a cut that changes the lamps begins the light again where it can have changed, in the cut's first frame, for
+Ray Reconstruction begins its history with that picture. The wall is at 3.8 in the first picture and stays there.
+- The kept list says what a cut changed (`KeptList::NewView(shot)`): the lamps that came, went or give another light
+  (`OtherLight`: more than half of it new or gone), each marked with the count of the shots, and the box round twice
+  the reach of them all.
+- The cache's cells in that box begin again, those listed with four rays at once.
+- The probes in it are updated at once (`RecordUpdateAtOnce`), an eighth after another. A texel whose rays met the
+  reach of such a lamp begins its mean again. Until its turn a probe of the box gives no other probe's ray its light:
+  else a sixth of the old light came back by the second bounce.
+- Probes new to their cells are updated with them, also where a cut only moved the camera to another place.
+- Outside the box, and at a cut that changes no lamp, everything is kept.
+
+Spreading the probes' update over their usual turns (`BounceTest=256`) left a fainter glow of most of a second.
+
+**Cost.** In Chapter 2's opening a cut's first frame takes the GPU 4 ms longer than before (39 against 35 ms, the mean
+of eight cuts, path tracing in 4K). Every probe with eight rays a cell cost 7 ms, and often in two frames running; two
+rays a cell save 0.4 ms, eight cost 1.3 more. Grain and patches in the second after a cut are as before (the mean of
+six cuts: within 1%, and 3% less some four pictures in). That is the mean of whole pictures: people and doors were
+worse off, see the next section.
+
+A cut changes its lamps in its first frame, 18 to 76 of them in this opening. In the second frame only flames flicker
+(0.5 to 0.4 nits at a metre), but for one spot that fell from 472 to 12. Before `OtherLight` a flicker there had
+everything begin again a second time. `lamps_replay.exe --cuts FOLDER` lists this from a session with `LampLog=3`; the
+test is `shot_lights`.
+
+## People's light after a cut (2026-12-26)
+
+With the last shot's light gone, one panel of a door in Chapter 2's opening turned bright some seven pictures after the
+cut and stayed so for a second.
+
+**Cause.** What the game moves (people, their hair and swords, doors) takes its light from afar off a few probes, and a
+probe begun again has the light of 64 rays an update. In a room most of the light comes through a window or off a few
+bright spots, which few of those rays meet: whole panels were too bright or too dark by luck, until enough updates had
+come. Walls read the bounce cache pixel by pixel, and their grain hides in Ray Reconstruction's history.
+
+**Now**
+- **The day's light stays.** A texel of a probe keeps two means, the day's light and the rest, each with its count. A cut
+  that changes lamps begins only the rest again. (36 bytes a texel, 28 before: 14 MB more.)
+- **The probes that people in the picture ask are listed** (`Asked` in `src/probes.hlsl`: 150 to 320 of them) and get four
+  updates of 256 rays in the cut's first frame and one in each of the 15 after it (`RecordUpdateAsked`), beside the turn
+  that every probe has.
+- **An update of more rays counts for more**, in the mean, in its counts and in the test for a change alike. Where only
+  the mean knew, a new light was found late (`probe_memory` failed).
+- **A texel's spread is carried along as light**, not as a share of it. On its way up from next to nothing it kept a
+  spread many times its light, and found no change in it: a dark room opened on the day had 0.25 of that light after 90
+  updates, and has 0.83.
+
+Tiles of 32 pixels on people and doors, the share of them more than 1.25x off their settled light either way, and how
+much they move from frame to frame (Kalm's inn, `--player-cuts`; "without": the listed probes have no updates of their
+own):
+
+| | frame 0 | 1 to 3 | 4 to 11 | 12 to 27 | 28 to 59 |
+|---|---|---|---|---|---|
+| to another place, without | 79% | 85%, 28% | 62%, 19% | 53%, 13% | 14%, 7% |
+| to another place | 18 to 30% | 8 to 13%, 14% | 2 to 4%, 8% | 1 to 4%, 3% | 1 to 4%, 2% |
+| other lamps by night, without | 58% | 42%, 15% | 20%, 11% | 10%, 6% | 5%, 4% |
+| other lamps by night | 1 to 3% | 1%, 7% | 0, 4% | 0, 2% | 0, 2% |
+| other lamps by day | 0 | 0, 3% | 0, 1% | 0, 1% | 0, 1% |
+
+Without a cut they move by 1.4%. About one cut in twenty to another place leaves a door up to half again too bright for a
+second, steadily: one ray met something small and bright. Capping such rays takes half to three quarters of a room's
+light (measured 2026-11-27), so it stays.
+
+**Cost.** 0.5 ms in the cut's first frame and 0.16 ms in the 15 after it in the inn; Costa del Sol's promenade 1.1 and
+0.31 ms, the Chapter 12 cabin 0.45 and 0.22. `BounceTest=512` leaves the listed probes' own updates out. Tests:
+`--player-cuts` (the replays' `kalm.cuts`), `shot_lights` (the day's light over a cut), `probe_memory` ("the day let
+in").
+
+## The lamps' shadows in a cut's first frame (2026-12-25)
+
+With traced global illumination the floor lamp by Cloud's bed shone through the post beside it in the first game frame
+after the cut, as it does in the game without us. Path tracing was right at once, and the default (shadows and AO
+alone) leaves these lamps to the game.
+
+**Cause.** The lamps that the game gives no shadow get ours, the nearest first, as many as a budget of 32 lamps and
+eight screens of their boxes allows (`lamps::NearestPick`). How near that is comes from the frame before. A cut's first
+frame has none, and took the lamps in the order the game draws them: here 15, some of them in other houses up to 90 m
+away, and the budget was spent before the floor lamp's turn. In Chapter 2's opening this left out up to seven lamps at
+4 of 9 cuts, at two of them a lamp with the camera within its reach.
+
+**Now** lamps within 20 m may take four times the count and the budget in such a frame, and only those. None is left
+out at the nine cuts. The post's shadow is as dark in the first picture as in the fifth (7 against 47 on the lit wall
+beside it, luminance x1000; it was 56). In the second frame the nearest are known and the budget holds again. The lamps
+that lose our shadow with it are 13 m away and more in the inn, and the pictures do not show it. It costs the GPU about
+1 ms, once a cut.
+
+**Found by** reading SceneColor back before and after each lamp's draw in a cut's first two frames: the lamp's was the
+one draw that ours had not replaced. A test pattern drawn by our own pass had shown nothing there, for the pass did not
+run.
 
 ## Hair under our lights (2026-12-24)
 

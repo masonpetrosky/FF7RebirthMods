@@ -98,13 +98,20 @@ float3 LampsOverPi(float3 hit, float3 n, float bias, uint mask, float3 pre, inou
   return sum * (1 / 3.14159265);
 }
 
+// Whether a lamp's mark tells of a cut among the last `since` of the `shots` so far (lamp_marks.h).
+bool LampCutSince(uint mark, uint shots, uint since) {
+  return (mark & FF7RT_LAMP_CUT) != 0 && ((shots - (mark >> FF7RT_LAMP_SHOT_SHIFT)) & 255u) < since;
+}
+
 // Stochastic 1-lamp RIS importance sampling for Monte Carlo ray hits (GatherRayAt, BounceUpdate & ProbeTrace):
 // evaluates up to 16 cell lamps ordered by 32 B L1 sectors (early range + back-face reject before touching sector 2),
 // picks one lamp proportional to luminance, then traces at most ONE shadow ray.
 // Mathematically unbiased: since contrib = colour * S and w = dot(colour, luma) * S, S cancels in contrib / w.
+// `marks` with `check_marks`: FF7RT_LAMP_MARKED where the hit is within the reach of a lamp that has it, FF7RT_LAMP_CUT
+// where one came, went or changed at a cut among the last `since` of the `shots` so far.
 float3 LampsOverPiStochastic(float3 hit, float3 n, float bias, uint mask, float3 pre, inout uint state,
-                             out bool marked_out, bool check_marks = false) {
-  marked_out = false;
+                             out uint marks, bool check_marks = false, uint shots = 0, uint since = 0) {
+  marks = 0;
   uint first, count, entries;
   if (!LampCell(hit - pre, !check_marks, first, count, entries) || count == 0) return 0;
   static const uint kMaxStochasticLamps = 16u;
@@ -125,7 +132,10 @@ float3 LampsOverPiStochastic(float3 hit, float3 n, float bias, uint mask, float3
     if (!(x < 1)) continue;
     const float4 b = asfloat(LampsIn.Load4(at + 16));
     if (d2 < b.w * b.w || !(d2 > 1e-4)) continue;
-    if (check_marks && (LampsIn.Load(at + 52) & FF7RT_LAMP_MARKED) != 0) marked_out = true;
+    if (check_marks) {
+      const uint mark = LampsIn.Load(at + 52);
+      marks |= (mark & FF7RT_LAMP_MARKED) | (LampCutSince(mark, shots, since) ? FF7RT_LAMP_CUT : 0u);
+    }
     const float lum = dot(b.xyz, float3(0.2126, 0.7152, 0.0722));
     if (!(lum > 0)) continue;
     const float3 l = to * rsqrt(d2);
@@ -180,6 +190,6 @@ float3 LampsOverPiStochastic(float3 hit, float3 n, float bias, uint mask, float3
 }
 
 float3 LampsOverPiStochastic(float3 hit, float3 n, float bias, uint mask, float3 pre, inout uint state) {
-  bool unused_mark = false;
-  return LampsOverPiStochastic(hit, n, bias, mask, pre, state, unused_mark, false);
+  uint no_marks;
+  return LampsOverPiStochastic(hit, n, bias, mask, pre, state, no_marks);
 }

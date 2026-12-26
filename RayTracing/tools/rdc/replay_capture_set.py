@@ -219,6 +219,8 @@ def scene_checks(root, log):
     yield scene_test(root, log, "face", "player", "player", "--environment", root / "kalm")
     # Our scene five mips behind the game's: the rays' starts over our coarser copy (ray_lift.hlsl) keep the light.
     yield scene_test(root, log, "street", "stale", "player", "--player-stale", "5")
+    # Cuts to the view, to other lamps and from another place: the light on people and doors in the second after.
+    yield scene_test(root, log, "kalm", "cuts", "player", "--player-cuts", "6")
     for name in ("ao", "gi", "pt_reference", "probes_rr"):
         yield scene_test(root, log, "street", name, name)
     yield scene_test(root, log, "kalm", "local_shadow", "local_shadow", "--compare-only")

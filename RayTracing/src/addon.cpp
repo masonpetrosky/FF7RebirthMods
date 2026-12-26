@@ -126,10 +126,10 @@ class FileWriter {
         const size_t written = fwrite(job.bytes.data(), 1, job.bytes.size(), f);
         fclose(f);
         g_part.Log(written == job.bytes.size() ? reshade::log::level::info : reshade::log::level::warning,
-                   (job.file.extension() == L".muv"
-                        ? (written == job.bytes.size() ? "Transfer trace written: " : "Transfer trace cut short: ")
-                        : (written == job.bytes.size() ? "Check image written: " : "Check image cut short: ")) +
-                       job.file.string());
+                   std::string(job.file.extension() == L".muv"     ? "Transfer trace "
+                               : job.file.extension() == L".lamps" ? "Lamps "
+                                                                   : "Check image ") +
+                       (written == job.bytes.size() ? "written: " : "cut short: ") + job.file.string());
       }
     }
   }
@@ -458,7 +458,7 @@ bool CaptureSetToggle(const std::string& name, int value) {
   } else if (name == "rr_hits") {
     g_rr_hits = static_cast<uint32_t>(std::clamp(value, 1, 2));
   } else if (name == "bounce_test") {
-    g_bounce_test = static_cast<uint32_t>(std::clamp(value, 0, 127));  // probes::SetBounceTest's bits
+    g_bounce_test = static_cast<uint32_t>(value) & kBounceTestBits;  // probes::SetBounceTest's, kKeepLastShot
   } else if (name == "path_rays") {
     g_path_rays = static_cast<uint32_t>(std::clamp(value, 0, 8));
   } else if (name == "rr_fresh") {
@@ -1622,29 +1622,31 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
       last_skipped = skipped;
     }
     if (g_known_subsurface.load() > 0) {
-      static uint64_t last_sdraws = 0, last_spasses = 0, last_sskip = 0, last_cuts[3] = {};
+      static uint64_t last_sdraws = 0, last_spasses = 0, last_sskip = 0, last_cuts[4] = {};
       std::string s_why;
       {
         std::lock_guard lock(g_sss_mutex);
         s_why = g_sss_skip_why;
       }
       const uint64_t sd = g_sss_draws.load(), sp = g_sss_passes.load(), ss = g_sss_skipped.load();
-      const uint64_t cuts[3] = {g_view_cut_frames.load(), g_jump_cut_frames.load(), g_late_cut_frames.load()};
+      const uint64_t cuts[4] = {g_view_cut_frames.load(), g_jump_cut_frames.load(), g_late_cut_frames.load(),
+                                g_updates_at_once.load()};
       const bool said = ss != last_sskip && !s_why.empty();
       snprintf(line, sizeof(line),
                "Subsurface guide for Ray Reconstruction: the game's recombine draws %llu, guides made %llu, skipped "
                "%llu%s%s. Camera cuts' first frames: %llu by the View's flag, %llu by the camera's jump, %llu known a "
-               "frame late (the game's reset of its DLSS).",
+               "frame late (the game's reset of its DLSS); the probes updated at once in %llu.",
                static_cast<unsigned long long>(sd - last_sdraws), static_cast<unsigned long long>(sp - last_spasses),
                static_cast<unsigned long long>(ss - last_sskip), said ? " (last: " : "",
                said ? (s_why + ")").c_str() : "", static_cast<unsigned long long>(cuts[0] - last_cuts[0]),
                static_cast<unsigned long long>(cuts[1] - last_cuts[1]),
-               static_cast<unsigned long long>(cuts[2] - last_cuts[2]));
+               static_cast<unsigned long long>(cuts[2] - last_cuts[2]),
+               static_cast<unsigned long long>(cuts[3] - last_cuts[3]));
       g_part.Log(reshade::log::level::info, line);
       last_sdraws = sd;
       last_spasses = sp;
       last_sskip = ss;
-      for (int k = 0; k < 3; ++k) last_cuts[k] = cuts[k];
+      for (int k = 0; k < 4; ++k) last_cuts[k] = cuts[k];
     }
     if (g_known_water.load() > 0) {
       static uint64_t last_wdraws = 0, last_wpasses = 0, last_wskip = 0;
@@ -1996,6 +1998,18 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
                                                 std::to_string(window.dropped));
       g_file_writer.Write(g_dump_folder / ("transfers-" + std::to_string(window.number) + ".muv"), std::move(bytes));
     }
+    if (g_lamp_log > 2 && !g_dump_folder.empty()) {
+      static int lamps_number = 0;
+      std::vector<uint8_t> bytes;
+      {
+        std::lock_guard lock(g_lamps_mutex);
+        bytes.swap(g_lamps_recorded);
+      }
+      if (!bytes.empty()) {
+        snprintf(line, sizeof(line), "%05d.lamps", ++lamps_number);
+        g_file_writer.Write(g_dump_folder / line, std::move(bytes));
+      }
+    }
     // The check's distances, for an image (tools/check_image.py), when a dump folder is set: written by
     // g_file_writer's thread, not this one.
     static int dump_number = 0;
@@ -2040,6 +2054,7 @@ void Initialize() {
   g_diagnostics = g_show_debug_state && g_part.ReadIniInt(L"ExperimentalLighting", 0) == 1;
   g_log_seconds = std::max(1, g_part.ReadIniInt(L"LogSeconds", 10));
   g_lamp_log = g_part.ReadIniInt(L"LampLog", 0);
+  g_bounce_test = static_cast<uint32_t>(g_part.ReadIniInt(L"BounceTest", 0)) & kBounceTestBits;
   g_capture_enabled = g_part.ReadIniInt(L"Capture", 1) != 0;
   g_settings.copies_mb = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"CopiesMB", 128), 16, 2048));
   g_settings.work_mb = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"WorkMB", 128), 16, 2048));

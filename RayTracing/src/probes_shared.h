@@ -36,11 +36,15 @@ FF7RT_PR_CONST kDistanceInside = 14u;
 FF7RT_PR_CONST kIrradianceBytes = kIrradianceSide * kIrradianceSide * 8u;
 FF7RT_PR_CONST kDistanceBytes = kDistanceSide * kDistanceSide * 4u;
 FF7RT_PR_CONST kStateBytes = 32u;
-FF7RT_PR_CONST kTexelMeanBytes = 28u;  // what a texel of the irradiance maps keeps of its updates (probes.hlsl, Blend)
+FF7RT_PR_CONST kTexelMeanBytes = 36u;  // what a texel of the irradiance maps keeps of its updates (probes.hlsl, Blend)
 FF7RT_PR_CONST kMomentsBytes = 6u * 6u * kTexelMeanBytes;
 FF7RT_PR_CONST kShapeBytes = 40u;  // a probe's LightShape (light_shape.hlsli), 20 halves
 FF7RT_PR_CONST kMaxRays = 256u;
 FF7RT_PR_CONST kFixedRays = 32u;
+FF7RT_PR_CONST kUpdateRays = 64u;  // what an update has in play: one of more counts for more (probes.hlsl, TakeIn)
+// The probes that the people in the picture take their light from (probes.hlsl, Asked): as many as this at the most
+// have updates of their own after a cut (RecordUpdateAsked). A view asks 150 to 320.
+FF7RT_PR_CONST kAskedMost = 512u;
 
 // Reflections reuse the signed depth of the surface identified at SampleGI.
 // Hit distance occupies the same word once the specular ray has run. This
@@ -61,6 +65,7 @@ FF7RT_PR_CONST kShowOff = 8u;
 FF7RT_PR_CONST kAdaptive = 16u;
 FF7RT_PR_CONST kLevelMap = 32u;          // the level's shadow map is there (sun_map.hlsli)
 FF7RT_PR_CONST kCaptureTestsShift = 6u;  // six bits: capture_tests.hlsli
+FF7RT_PR_CONST kAskedAlone = 4096u;      // the update is for the probes that Asked listed (kAskedMost)
 // Bits 13-20: the share of the light one card of a character's hair lets past (hair_light.hpp), in 255ths.
 FF7RT_PR_CONST kHairLetsShift = 13u;
 FF7RT_PR_CONST kDayPartShift = 22u;  // two bits: DayPart
@@ -68,6 +73,9 @@ FF7RT_PR_CONST kDayPartShift = 22u;  // two bits: DayPart
 // 1/32.
 FF7RT_PR_CONST kBouncedLevelShift = 24u;
 FF7RT_PR_CONST kBouncedLevelSteps = 32u;
+// ProbeConstants::responsive: bit 0 the light changes just now, the second byte the count of its changes, the third
+// that of the scene's growths, the fourth that of the shots (probes::NewShot).
+FF7RT_PR_CONST kShotShift = 24u;
 
 // SHaRC bounce cache slots (State buffer tail).
 FF7RT_PR_CONST kBounceSlots = 1u << 20;
@@ -79,7 +87,9 @@ FF7RT_PR_CONST kPixelExtraGroupsWide = 1024u;
 }  // namespace ff7rt::probes
 #endif
 
-// Cascade descriptor (48 bytes, exact multiple of 16 bytes for HLSL cbuffer packing).
+// Cascade descriptor (48 bytes, exact multiple of 16 bytes for HLSL cbuffer packing). part_first, part_last: the cells
+// (x, y, z from the origin, a byte each) whose probes this pass is for, besides those new to theirs; part_last's fourth
+// byte 1 where that is not all of them (probes::RecordUpdateAtOnce).
 #define FF7RT_CASCADE_FIELDS  \
   FF7RT_PR_INT3(origin);      \
   float spacing;              \
@@ -89,7 +99,8 @@ FF7RT_PR_CONST kPixelExtraGroupsWide = 1024u;
   FF7RT_PR_UINT period;       \
   FF7RT_PR_UINT phase;        \
   FF7RT_PR_INT z_shift;       \
-  FF7RT_PR_UINT2(padding);
+  FF7RT_PR_UINT part_first;   \
+  FF7RT_PR_UINT part_last;
 
 // ProbeConstants cbuffer layout (256 bytes, one root CBV slot at b2). glow_count: the glow lights in the lamps' upload
 // slot (glow_shared.h, glow_lights.hlsli; stage 7 item 6).

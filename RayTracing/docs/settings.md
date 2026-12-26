@@ -88,7 +88,13 @@ reference](archive/settings-20261220.md) for historical names.
   `HairBias` is where a ray leaves a strand, in centimetres toward the light, 0.3 by
   default and 12.75 at most. A larger value skips the hair next to it.
 * `LampLog=1` writes a line for each lamp the game draws, `LampLog=2` also the list of
-  each new shot's.
+  each new shot's, `LampLog=3` also every frame's lamps and view to `DumpFolder`
+  (`*.lamps`), which `build/lamps_replay.exe FOLDER` plays back through the kept list.
+* `BounceTest` (0) holds the light caches to an earlier build's ways for a whole session, a
+  bit each (`SetBounceTest` in `src/probes.hpp`, `kKeepLastShot` in `src/addon_state.hpp`):
+  `128` keeps the last shot's light over a camera cut, `256` leaves the probes to their usual
+  turns in a cut's first frame, `512` gives those round the people in the picture no updates
+  of their own after it.
 * The memory budgets in the [shipped profile](../FF7RebirthRayTracing.ini)
   use MiB. They cover the main geometry buffers only. `SoupMB` (triangles) and
   `BlasMB` (acceleration structures) at 0 go by the card: 512 and 768 from 14 GB on,

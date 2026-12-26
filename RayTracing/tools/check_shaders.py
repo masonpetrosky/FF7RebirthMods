@@ -37,6 +37,7 @@ HOT_SHADERS = (
     "kGiLevel",
     "kProbeTrace",
     "kProbeBlend",
+    "kProbeAsked",
     "kProbeSample",
     "kProbePixel",
     "kProbePixel1",

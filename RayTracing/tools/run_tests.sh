@@ -10,7 +10,7 @@
 #   -h | --help           show usage and exit
 # A full run writes run.txt (mode and failure count) at the end, which tools/test_baseline.py save|diff reads.
 
-ALL_TESTS="probes probes_rr pt_reference pt_lamps pt_glow gi composite manager sun local_shadow direct_light local_shadow_f7739 ao albedo shadow_group masked_scene masked_scene_lists keep flat_group rt draws survey masks cut cut_flat decode flat_table pass_times frame_capture fit_seen probe_memory seen_light seen_player direct_history bake_grid sun_map water_detail meshlet_props prop_masks prop_masks_f19959 strands lighting_profile sss_guide view_layout lamps draw_pipelines pass direct_light_hlsl"
+ALL_TESTS="probes probes_rr pt_reference pt_lamps pt_glow gi composite manager sun local_shadow direct_light local_shadow_f7739 ao albedo shadow_group masked_scene masked_scene_lists keep flat_group rt draws survey masks cut cut_flat decode flat_table pass_times frame_capture fit_seen probe_memory shot_lights seen_light seen_player direct_history bake_grid sun_map water_detail meshlet_props prop_masks prop_masks_f19959 strands lighting_profile sss_guide view_layout lamps draw_pipelines pass direct_light_hlsl"
 
 jobs=${JOBS:-4}
 only=""
@@ -311,6 +311,7 @@ r frame_capture ./build/frame_capture_test.exe "$@"
 S=./build/fit_seen_test.exe
 r fit_seen $S --part fit,bake_light,shown_light,light_shape,sun_on_cast,body_marks,ray_lift "$@"
 r probe_memory $S --part probe_memory "$@"
+r shot_lights $S --part shot_lights "$@"
 r seen_light $S --part lighting "$@"
 r seen_player $S --part player "$@"
 r direct_history $S --part direct_history "$@"

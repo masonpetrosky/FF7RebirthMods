@@ -12,8 +12,8 @@
 //       negative (the probe is in geometry); a masked surface's back is a front (two-sided foliage); a miss: the sky
 //       (gi.hlsl's Level). Then kFixedRays rays of a set that never turns, their signed distance alone: the probe's
 //       state's (RTXGI's fixed rays; session 38: decided from the turned rays, a probe at the market switched itself off
-//       and on from update to update, and the light round it pulsed). Into Rays: float4 (radiance, signed distance) a
-//       ray, rays + kFixedRays a probe.
+//       and on from update to update, and the light round it pulsed). Into Rays: 16 bytes a ray (RayRecord), rays +
+//       kFixedRays a probe.
 //   Blend (PROBE_BLEND): a thread group an updated probe. Its 6 x 6 irradiance texels: the rays' radiance weighted by
 //       the cosine to the texel's direction (the cosine-weighted mean radiance: irradiance over pi), its 14 x 14
 //       distance texels: the distance and its square (in spacings, at most kDistanceCap) weighted by the cosine to the
@@ -72,10 +72,12 @@ DayAt ProbeDay(uint p, float spacing, float3 at, bool fresh, inout uint state) {
   const bool fixed = r >= rays;
   uint ci, p;
   int3 cell;
-  UpdatedProbe(k, ci, p, cell);
+  if (!UpdatedProbe(k, ci, p, cell)) return;
   const Cascade c = cascades[ci];
   const ProbeState s = LoadState(p);
   const bool fresh = any(s.cell != cell) || (s.flags & kLit) == 0;
+  if (!fresh && !InPart(c, cell)) return;  // (Blend the same)
+  const uint shots = responsive >> kShotShift, since = fresh ? 0 : (shots - (s.flags >> kSeenShotShift)) & kSeenShots;
   const float3 pre = ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;  // translated world = world + this
   RayDesc ray;
   ray.Origin = float3(cell) * c.spacing + (fresh ? 0 : s.offset) + pre;
@@ -94,19 +96,19 @@ DayAt ProbeDay(uint p, float spacing, float3 at, bool fresh, inout uint state) {
       query.CommitNonOpaqueTriangleHit();
     }
   }
-  float3 radiance = 0;
-  float distance = probe_max_distance;
-  float day = 0, free = 0;  // of what it met, the day's before any is held back (DayBrings), and what is not the day's
+  RayFound found = (RayFound)0;  // (met: the day's light before any is held back, DayBrings)
+  found.distance = probe_max_distance;
+  uint marks = 0;  // of the lamps whose reach it met: a change, a cut since the probe's last update (lamps.hlsli)
   uint p_state = Hash(p * 0x9E3779B9u ^ Hash(r * 0x85EBCA6Bu ^ Hash((rays_and_frame >> 16) * 0xCB1AB31Fu ^ 0x51A7u)));
   if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
     const float t = query.CommittedRayT();
     const bool masked = t == masked_t;
     if (!query.CommittedTriangleFrontFace() && !masked) {
-      distance = -t;  // inside geometry
+      found.distance = -t;  // inside geometry
     } else if (fixed) {
-      distance = t;   // the state's ray: no light
+      found.distance = t;   // the state's ray: no light
     } else {
-      distance = t;
+      found.distance = t;
       const float3 hit = ray.Origin + ray.Direction * t;
       const float3 camera = ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz;
       const float bias = normal_bias + normal_scale * length(hit - camera);
@@ -118,42 +120,69 @@ DayAt ProbeDay(uint p, float spacing, float3 at, bool fresh, inout uint state) {
       float3 sun = SunToward(there, normal);
       if (any(sun > 0) && !SunSeen(hit, normal, bias, kStatic)) sun = 0;
       if (any(sun > 0)) sun *= DaySun(there, normal, Luminance(albedo * sun));
-      bool marked = false;
-      const float3 lamps = LampsOverPiStochastic(hit, normal, bias, kStatic, pre, p_state, marked, true);
-      if (marked) State.InterlockedOr(p * kStateBytes + 12, kLampMarked);  // ProbeState's flags (lamps build 4)
+      const float3 lamps = LampsOverPiStochastic(hit, normal, bias, kStatic, pre, p_state, marks, true, shots, since);
+      if ((marks & FF7RT_LAMP_MARKED) != 0) State.InterlockedOr(p * kStateBytes + 12, kLampMarked);  // (its flags)
       float3 bounced = 0;
       if ((probe_flags & kOneBounce) == 0)
         ProbesIrradiance(hit - pre, normal, -ray.Direction, normal, bounced, true, true, false, t,
                          DayBright(there.cell));
       const float bounced_day = any(bounced > 0) ? g_day : 0;
-      radiance = albedo * (sun + lamps + bounced);
-      const float nits = Luminance(radiance), share = DayOf(radiance, albedo * (sun + bounced * bounced_day));
-      day = nits * share;
-      free = (nits - day) * DayKeeps(0, 1);
-      radiance *= DayThrough(here, 1, ray.Direction, there, nits, share);
+      found.day = albedo * (sun + bounced * bounced_day);
+      found.rest = albedo * (lamps + bounced * (1 - bounced_day)) * DayKeeps(0, 1);
+      found.met = Luminance(found.day);
+      if (found.met > 0) found.day *= DayThrough(here, 1, ray.Direction, there, found.met, 1);
+      found.cut = (marks & FF7RT_LAMP_CUT) != 0;
     }
   } else if (sky_on != 0 && !fixed) {
-    radiance = SkyShare(ray.Direction) * BounceSky();
-    day = Luminance(radiance);
-    radiance *= DaySky(ProbeDay(p, c.spacing, ray.Origin, fresh, p_state), 1, ray.Direction, radiance);
+    found.day = SkyShare(ray.Direction) * BounceSky();
+    found.met = Luminance(found.day);
+    found.day *= DaySky(ProbeDay(p, c.spacing, ray.Origin, fresh, p_state), 1, ray.Direction, found.day);
   }
-  if (!all(isfinite(radiance)) || !isfinite(day)) radiance = day = free = 0;  // a degenerate hit: a NaN would stay
-  // The light as halves, what of it is not the day's, and the ray's last word.
-  const float4 light = min(float4(radiance, free), 60000);
-  Rays.Store4((k * RayStride() + r) * 16,
-              uint4(f32tof16(light.r) | f32tof16(light.g) << 16, f32tof16(light.b) | f32tof16(light.w) << 16, 0,
-                    fixed ? asuint(distance) : RayWord(distance, day)));
+  // (A degenerate hit: a NaN would stay.)
+  if (!all(isfinite(found.day + found.rest)) || !isfinite(found.met)) found.day = found.rest = found.met = 0;
+  uint4 record = RayRecord(found);
+  if (fixed) record.w = asuint(found.distance);
+  Rays.Store4((k * RayStride() + r) * 16, record);
 }
 
 #elif PROBE_BLEND
 
-groupshared float4 g_rays[kMaxRays];        // the probe's turned rays: radiance, signed distance
-groupshared float2 g_met[kMaxRays];         // the daylight they met, and what is not the day's (nits)
+groupshared float4 g_rays[kMaxRays];        // the probe's turned rays: the day's light, signed distance
+groupshared float3 g_rest[kMaxRays];        // the light that is not the day's
+groupshared float2 g_met[kMaxRays];         // the daylight they met (nits), and 1 where a cut changed the lamps
 groupshared float3 g_directions[kMaxRays];  // and their directions
 groupshared float g_fixed[kFixedRays];      // its fixed rays' signed distances (the state's)
 groupshared float4 g_irradiance[kIrradianceInside * kIrradianceInside];  // and what of it is not the day's
 groupshared float g_brings[kIrradianceInside * kIrradianceInside];       // the daylight our scene brings (DayBrings)
 groupshared float2 g_distance[kDistanceInside * kDistanceInside];
+
+// What a texel of the irradiance maps keeps of its updates (probes_common.hlsli, "Each irradiance texel's hysteresis"):
+// the day's light and what is not (lamps, fires, what glows), the daylight our scene brings (DayBrings), w and u, and
+// how many updates each of the three means is made of.
+struct TexelMean {
+  float3 day, rest;
+  float brings, w, u, n, n_rest, n_brings;
+};
+static const uint kMeanBringsAt = 24;
+TexelMean LoadMean(uint at) {
+  const uint4 a = Irradiance.Load4(at), b = Irradiance.Load4(at + 16);
+  const uint counts = Irradiance.Load(at + 32);
+  TexelMean m;
+  m.day = asfloat(a.xyz);
+  m.rest = asfloat(uint3(a.w, b.xy));
+  m.brings = asfloat(b.z);
+  m.w = f16tof32(b.w);
+  m.u = f16tof32(b.w >> 16);
+  m.n = float(counts & 0xFFFu);
+  m.n_rest = float((counts >> 12) & 0xFFFu);
+  m.n_brings = float(counts >> 24);
+  return m;
+}
+void StoreMean(uint at, TexelMean m) {
+  Irradiance.Store4(at, uint4(asuint(m.day), asuint(m.rest.r)));
+  Irradiance.Store4(at + 16, uint4(asuint(m.rest.gb), asuint(m.brings), f32tof16(m.w) | f32tof16(min(m.u, 60000.0)) << 16));
+  Irradiance.Store(at + 32, uint(m.n) | uint(m.n_rest) << 12 | uint(m.n_brings) << 24);
+}
 
 static const uint kDistanceTexels = kDistanceInside * kDistanceInside;        // threads 0-195
 static const uint kIrradianceTexels = kIrradianceInside * kIrradianceInside;  // threads 196-231
@@ -221,10 +250,61 @@ float BringsRound(Cascade c, int3 cell, uint i, float bright) {
     const uint other = IndexOfCell(c, next);
     const ProbeState s = LoadState(other);
     if ((s.flags & (kActive | kLit)) != (kActive | kLit) || any(s.cell != next) || ProbeOutside(s.flags, bright)) continue;
-    sum += asfloat(Irradiance.Load(kTexelMoments + other * kMomentsBytes + i * kTexelMeanBytes + 20));
+    sum += asfloat(Irradiance.Load(kTexelMoments + other * kMomentsBytes + i * kTexelMeanBytes + kMeanBringsAt));
     weights += 1;
   }
   return max(g_brings[i], sum / weights);
+}
+
+// The share of a mean of `n` updates that the next takes, one that is `worth` as many: kLearnBy / (n + kLearnBy) for
+// each of them at first, and never less than 1 - `keeps`.
+float ShareOfNext(float n, float worth, float keeps) {
+  const float to = n + worth;
+  const float share = n < kLearnUpdates ? 1 - n * (n + 1) * (n + 2) / (to * (to + 1) * (to + 2)) : worth / to;
+  return max(share, 1 - pow(keeps, worth));
+}
+// An update's light, `day` and `rest`, into a texel's two means. `begins`: that light is another than the texel's, by a
+// cut or a new way to light the scene; sun_moves, lamps_change: it is told that the one or the other changes just now.
+void TakeIn(inout TexelMean m, float3 day, float3 rest, bool begins, bool sun_moves, bool lamps_change) {
+  const float worth = max(float(rays) / kUpdateRays, 1);  // (more rays than in play: as many updates at once)
+  const float forgets = 1 - pow(sun_moves || lamps_change ? kToldWindow : kWindow, worth);
+  const float slow = clamp(1 - 2 * kNoiseTarget * kNoiseTarget / max(m.u, 1e-8), hysteresis, kMaxHysteresis);
+  const float day_share = ShareOfNext(m.n, worth, sun_moves ? hysteresis : slow);
+  const float rest_share = ShareOfNext(m.n_rest, worth, lamps_change ? hysteresis : slow);
+  const float before = max(Luminance(m.day + m.rest), 1e-3);
+  const float day_off = Luminance(day - m.day), rest_off = Luminance(rest - m.rest);
+  const float off = day_off + rest_off - m.w * before;  // this update from the window's mean, nits
+  // How far the window's mean will be from the texel. (A young mean is its own window: it adds nothing.)
+  const float window = (1 - max(forgets, day_share)) * m.w * before + max(forgets - day_share, 0) * day_off +
+                       max(forgets - rest_share, 0) * rest_off;
+  m.day = lerp(m.day, day, day_share);
+  m.rest = lerp(m.rest, rest, rest_share);
+  const float now = max(Luminance(m.day + m.rest), 1e-3);
+  m.w = window / now;
+  // The spread of an update, learned anew with a young mean. It is a share of the light there is now, and taken from the
+  // one before to that: a texel on its way up from next to nothing kept a spread many times its light, and found no
+  // change in it (a dark room opened on the day had a quarter of that light after 90 updates; now it has 0.8).
+  float spread = m.u * before * before;
+  if (!begins && m.n_rest >= kSpreadFrom)
+    spread += (off * off * worth - spread) *
+              max(1 - kSpreadMemory, 1 / (m.n_rest - kSpreadFrom + 1 + min(m.n - m.n_rest, kAgainUpdates)));
+  m.u = spread / (now * now);
+  const float sure =
+      max(kChangeSure * sqrt(forgets / (2 - forgets) * max(m.u, kSpreadFloor) / worth), kChangeLeast);
+  if (m.w > sure || m.w < exp(-sure * (1 + sure)) - 1) {
+    const bool young = rest_share >= forgets;  // (then the news is of the day's light alone)
+    const float to = clamp(1 + (young ? window / max(Luminance(m.day), 1e-3) : m.w), 0.02, 50.0);
+    m.day *= to;
+    if (!young) m.rest *= to;
+    m.u /= max(to * to, 1.0);
+    m.w = 0;
+    m.n = min(m.n, kAgainUpdates);
+    m.n_rest = min(m.n_rest, kAgainUpdates);
+  }
+  m.day = min(m.day, kMaxIrradiance);
+  m.rest = min(m.rest, kMaxIrradiance);
+  m.n = min(m.n + worth, kMostUpdates);
+  m.n_rest = min(m.n_rest + worth, kMostUpdates);
 }
 
 // A thread group an updated probe, a thread a texel: each thread one pass over the probe's rays, which wait in group
@@ -234,14 +314,16 @@ float BringsRound(Cascade c, int3 cell, uint i, float bright) {
   const uint k = group.x;
   uint ci, p;
   int3 cell;
-  UpdatedProbe(k, ci, p, cell);
+  if (!UpdatedProbe(k, ci, p, cell)) return;
   const Cascade c = cascades[ci];
   const ProbeState s = LoadState(p);
   const bool fresh = any(s.cell != cell) || (s.flags & kLit) == 0;
+  if (!fresh && !InPart(c, cell)) return;  // (Trace the same; the whole group alike)
   for (uint r = flat; r < rays; r += 256) {
-    const uint4 ray = Rays.Load4((k * RayStride() + r) * 16);
-    g_rays[r] = float4(f16tof32(ray.x), f16tof32(ray.x >> 16), f16tof32(ray.y), RayDistance(ray.w));
-    g_met[r] = float2(RayDay(ray.w), f16tof32(ray.y >> 16));
+    const RayFound ray = RayOf(Rays.Load4((k * RayStride() + r) * 16));
+    g_rays[r] = float4(ray.day, ray.distance);
+    g_rest[r] = ray.rest;
+    g_met[r] = float2(ray.met, ray.cut ? 1.0 : 0.0);
     g_directions[r] = ProbeRayDirection(r);
   }
   if (flat < kFixedRays) g_fixed[flat] = asfloat(Rays.Load((k * RayStride() + rays + flat) * 16 + 12));
@@ -251,8 +333,9 @@ float BringsRound(Cascade c, int3 cell, uint i, float bright) {
   // "took a second to stabilize").
   const float h = fresh ? 0 : min(hysteresis, float(s.updates) / float(s.updates + 1));
   const uint lights = (responsive >> kLightShift) & 255u, grown = (responsive >> 16) & 255u;  // the changes so far
-  // The sun moves, a lamp in the rays' reach came or went, or more of the scene came.
-  const bool told = (responsive & 1u) != 0 || (s.flags & kLampMarked) != 0;
+  // The sun moves, or a lamp in the rays' reach came or went.
+  const bool sun_moves = (responsive & 1u) != 0, lamps_change = (s.flags & kLampMarked) != 0;
+  const bool told = sun_moves || lamps_change;
   if (flat < kDistanceTexels) {
     // Distance: the mean distance and its square in spacings, weighted by the cosine to the 50th power.
     const uint2 t = uint2(flat % kDistanceInside, flat / kDistanceInside);
@@ -274,81 +357,58 @@ float BringsRound(Cascade c, int3 cell, uint i, float bright) {
     Distance.Store(p * kDistanceBytes + (texel.y * kDistanceSide + texel.x) * 4,
                    f32tof16(result.x) | (f32tof16(result.y) << 16));
   } else if (flat < kDistanceTexels + kIrradianceTexels) {
-    // Irradiance: the cosine-weighted mean radiance of the rays that met no back face.
+    // Irradiance: the cosine-weighted mean radiance of the rays that met no back face, the day's light and the rest.
     const uint i = flat - kDistanceTexels;
     const uint2 t = uint2(i % kIrradianceInside, i / kIrradianceInside);
     const float3 d = TexelDirection(t, kIrradianceInside);
-    float4 sum = 0;              // the light, and what of it is not the day's
-    float weights = 0, day = 0;  // day: the daylight our scene brings (DayBrings)
+    float3 day = 0, rest = 0;
+    float brings = 0, cut = 0, weights = 0;  // the daylight they met, and what of them met other lamps than before a cut
     for (uint r = 0; r < rays; ++r) {
-      const float4 ray = g_rays[r];
       const float w = dot(d, g_directions[r]);
-      if (ray.w < 0 || w <= 0) continue;
-      sum += w * float4(ray.rgb, g_met[r].y);
-      day += w * g_met[r].x;
+      if (g_rays[r].w < 0 || w <= 0) continue;
+      day += w * g_rays[r].rgb;
+      rest += w * g_rest[r];
+      brings += w * g_met[r].x;
+      cut += w * g_met[r].y;
       weights += w;
     }
-    const uint2 texel = t + 1;
-    float4 result = weights > 0 ? sum / weights : 0;
-    day = weights > 0 ? day / weights : 0;
-    const bool adaptive = (probe_flags & kAdaptive) != 0;
-    // With kAdaptive: the texel, w and u, both counts of updates, the daylight, what is not the day's.
-    const uint at = kTexelMoments + p * kMomentsBytes + i * kTexelMeanBytes;
-    const bool other_light = ((s.flags >> kLightShift) & 255u) != lights;
-    if (!fresh) {
-      float4 old;
-      if (adaptive)
-        old = float4(asfloat(Irradiance.Load3(at)), asfloat(Irradiance.Load(at + 24)));
-      else
-        old = IrradianceTexel(p, texel);
-      const float4 delta = result - old;
-      const float scale = max(Luminance(old.rgb), 1e-3);
-      if (!adaptive) {
-        if (Luminance(delta.rgb) > 4 * scale) result = old + delta * 0.25;  // a sudden jump damped
-        // The hysteresis as it is, whatever the change: lowered for a change of more than a quarter (DDGI's way to
-        // follow a change of light at once), an interior's updates, whose few rays to its windows make each a quarter
-        // off, lowered it most of the time and the light drifted in slow waves (session 41; build 6: the drift in
-        // Kalm's covered places 2.4% -> 0.6%).
-        result = lerp(result, old, h);
-      } else {
-        const uint2 kept = Irradiance.Load2(at + 12);
-        float w = f16tof32(kept.x), u = f16tof32(kept.x >> 16), n = float(kept.y & 0xFFFFu);
-        if (other_light) n = min(n, kAfreshUpdates);
-        if (other_light || (!told && (s.flags & kTold) != 0)) w = 0;  // (a short window's mean: too rough for the long one's test)
-        const float forgets = 1 - (told ? kToldWindow : kWindow);
-        const float slow = clamp(1 - 2 * kNoiseTarget * kNoiseTarget / max(u, 1e-8), hysteresis, kMaxHysteresis);
-        const float share = max(n < kLearnUpdates ? kLearnBy / (n + kLearnBy) : 1 / (n + 1), 1 - (told ? hysteresis : slow));
-        const float light = Luminance(result.rgb), window = Luminance(old.rgb) + w * scale, off = (light - window) / scale;
-        result = lerp(old, result, share);
-        const float now = Luminance(result.rgb);
-        w = (lerp(window, light, max(forgets, share)) - now) / max(now, 1e-3);
-        if (n >= kSpreadFrom) u += (off * off - u) * max(1 - kSpreadMemory, 1 / (n - kSpreadFrom + 1));
-        const float sure = max(kChangeSure * sqrt(forgets / (2 - forgets) * max(u, kSpreadFloor)), kChangeLeast);
-        if (w > sure || w < exp(-sure * (1 + sure)) - 1) {
-          const float to = clamp(1 + w, 0.02, 50.0);
-          result *= to;
-          u /= max(to * to, 1.0);
-          w = 0;
-          n = min(n, kAgainUpdates);
-        }
-        float seen = float(kept.y >> 16);
-        if ((s.flags >> kGrownShift) != grown) seen = min(seen, kDayAfresh);
-        if (other_light) seen = 0;
-        day = lerp(day, asfloat(Irradiance.Load(at + 20)), seen / (seen + 1));
-        Irradiance.Store3(at + 12, uint3(f32tof16(w) | (f32tof16(min(u, 60000.0)) << 16),
-                                         uint(min(n + 1, kMostUpdates)) | uint(min(seen + 1, kDayUpdates)) << 16,
-                                         asuint(day)));
+    const float over = weights > 0 ? 1 / weights : 0;
+    day *= over;
+    rest *= over;
+    brings *= over;
+    cut *= over;
+    float4 result = float4(day + rest, Luminance(rest));
+    if ((probe_flags & kAdaptive) != 0) {
+      const uint at = kTexelMoments + p * kMomentsBytes + i * kTexelMeanBytes;
+      TexelMean m = (TexelMean)0;
+      bool begins = false;
+      if (!fresh) {
+        m = LoadMean(at);
+        const bool other_light = ((s.flags >> kLightShift) & 255u) != lights;
+        begins = other_light || cut > 0;
+        if (other_light) m.n = min(m.n, kAfreshUpdates);
+        if (begins) m.n_rest = min(m.n_rest, cut >= kOtherLamps ? 0 : kAfreshUpdates);
+        // (And a short window's mean: too rough for the long one's test.)
+        if (begins || (!told && (s.flags & kTold) != 0)) m.w = 0;
+        if ((s.flags >> kGrownShift) != grown) m.n_brings = min(m.n_brings, kDayAfresh);
+        if (other_light) m.n_brings = 0;
       }
-    } else if (adaptive) {
-      Irradiance.Store3(at + 12, uint3(0, 0x10001u, asuint(day)));  // a fresh texel's means: this update
+      TakeIn(m, day, rest, begins, sun_moves, lamps_change);
+      brings = m.brings = lerp(brings, m.brings, m.n_brings / (m.n_brings + 1));
+      m.n_brings = min(m.n_brings + 1, kDayUpdates);
+      StoreMean(at, m);
+      result = float4(m.day + m.rest, Luminance(m.rest));
+    } else if (!fresh) {
+      const float4 old = IrradianceTexel(p, t + 1), delta = result - old;
+      if (Luminance(delta.rgb) > 4 * max(Luminance(old.rgb), 1e-3)) result = old + delta * 0.25;  // a sudden jump damped
+      // The hysteresis as it is, whatever the change: lowered for a change of more than a quarter (DDGI's way to follow a
+      // change of light at once), an interior's updates, whose few rays to its windows make each a quarter off, lowered
+      // it most of the time and the light drifted in slow waves (session 41; build 6: the drift in Kalm's covered places
+      // 2.4% -> 0.6%).
+      result = lerp(result, old, h);
     }
-    result = min(result, kMaxIrradiance);
-    if (adaptive) {
-      Irradiance.Store3(at, asuint(result.rgb));
-      Irradiance.Store(at + 24, asuint(result.w));
-    }
-    g_irradiance[i] = result;
-    g_brings[i] = day;
+    g_irradiance[i] = min(result, kMaxIrradiance);
+    g_brings[i] = brings;
   }
   GroupMemoryBarrierWithGroupSync();
   // The irradiance map's own texels, for the pixels to read.
@@ -436,10 +496,55 @@ float BringsRound(Cascade c, int3 cell, uint i, float bright) {
     const float3 stands = float3(cell) * c.spacing + n.offset + ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
     const uint bright = BrightCode(DayBright(CellRound(stands, c.spacing))) << kBrightShift;
     const bool active = !inside && !near_surface;
-    n.flags = kLit | (active ? kActive : 0) | (told ? kTold : 0) | (lights << kLightShift) | bright | grown << kGrownShift;
+    n.flags = kLit | (active ? kActive : 0) | (told ? kTold : 0) | (lights << kLightShift) | bright | grown << kGrownShift |
+              ((responsive >> kShotShift) & kSeenShots) << kSeenShotShift;
     n.cell = cell;
     n.updates = n.updates + 1;
     StoreState(p, n);
+  }
+}
+
+#elif PROBE_ASKED
+
+// The probes that the people in the picture take their light from, for updates of their own after a cut
+// (RecordUpdateAsked). A character's rays end after a metre (kCharReach), and what comes from past that the few probes
+// there tell, for a whole arm or a door the same (far_light.hlsli): a cut that begins their light again leaves them with
+// what their first rays happened to meet, and the leg was twice too bright for a third of a second. A pixel of every
+// 8 x 8, another in each frame, asks the eight probes round the place where its open rays end or one of them does; each
+// that was not asked yet is listed. With `updated` 0: the marks and the count cleared, 16 bytes a thread.
+[numthreads(8, 8, 1)] void Asked(uint3 id : SV_DispatchThreadID) {
+  if (updated == 0) {
+    const uint at = kAskedAt + (id.x * 8 + id.y) * 16;
+    if (at < kAskedListAt) State.Store4(at, uint4(0, 0, 0, 0));
+    return;
+  }
+  if (!ProbesWork()) return;
+  const uint frame = rays_and_frame >> 16;
+  const uint h = Hash(id.x ^ Hash(id.y ^ Hash(frame)));
+  const uint2 at = id.xy * 8 + uint2(h & 7, (h >> 3) & 7);
+  if (any(at >= uint2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy))) return;
+  const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + at;
+  const float device_z = Depth.Load(int3(pixel, 0));
+  if (!(device_z > 0)) return;
+  const SurfaceRays s = SurfaceRaysAt(pixel, device_z, normal_bias, normal_scale);
+  if (!IsBody(uint(round(GBufferB.Load(int3(pixel, 0)).a * 255.0)) & 15u) && DynamicSurfaceKind(s.surface) != 2u) return;
+  const float3 way = (h & 64u) != 0 ? s.normal * (2.0 / 3.0) : RayDirectionWhite(s, pixel, frame, 0u);
+  const float3 world = s.surface + way * kCharReach - ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
+  uint ci = 0;
+  while (ci < kCascades && CascadeEdge(cascades[ci], world) < 0.5) ++ci;
+  if (ci == kCascades) return;
+  const Cascade c = cascades[ci];
+  const int3 base = int3(floor(world / c.spacing)) - c.origin;
+  [loop] for (uint i = 0; i < 8; ++i) {
+    const int3 corner = int3(i & 1, (i >> 1) & 1, i >> 2);
+    const uint p = IndexOfCell(c, c.origin + clamp(base + corner, int3(0, 0, 0), kDims - 1)), bit = 1u << (p & 31);
+    uint was, n;
+    State.InterlockedOr(kAskedMarksAt + (p >> 5) * 4, bit, was);
+    if ((was & bit) != 0) continue;
+    const ProbeState probe = LoadState(p);
+    if ((probe.flags & kActive) == 0 && probe.updates >= kRelocateUpdates) continue;  // in geometry, and stays there
+    State.InterlockedAdd(kAskedAt, 1u, n);
+    if (n < kAskedMost) State.Store(kAskedListAt + n * 4, p);
   }
 }
 
@@ -938,10 +1043,16 @@ uint PixelSurfaceKind(SurfaceRays s) {
 #elif BOUNCE_BEGIN
 
 // The list's count cleared; the cache's clock on by a frame where our scene fits the view (build 62: in the pause menu
-// it stands still, so no cell ages there); the frame's health block stamped and cleared (probes_common.hlsli).
+// it stands still, so no cell ages there), and whether that frame is the first of another shot; the frame's health block
+// stamped and cleared (probes_common.hlsli).
 [numthreads(1, 1, 1)] void BounceBegin() {
   State.Store(kBounceCountAt, 0);
-  if (ProbesWork()) State.Store(kBounceClockAt, State.Load(kBounceClockAt) + 1);
+  if (ProbesWork()) {
+    const uint shots = responsive >> kShotShift;
+    State.Store(kBounceAnewAt, State.Load(kBounceShotAt) != shots ? 1 : 0);
+    State.Store(kBounceShotAt, shots);
+    State.Store(kBounceClockAt, State.Load(kBounceClockAt) + 1);
+  }
   State.Store4(kHealthAt, uint4(0x10000u | BounceFrame(), 0, 0, 0));
   [unroll] for (uint at = 16; at < kHealthFields * 4; at += 16) State.Store4(kHealthAt + at, uint4(0, 0, 0, 0));
 }
@@ -950,9 +1061,10 @@ uint PixelSurfaceKind(SurfaceRays s) {
 
 // Each slot: its last update taken as its light and the slot listed for this frame's where a ray asked for it in
 // kBounceKeepFrames of the cache's clock; kept as it is, unlisted, until kBounceForgetFrames, and freed (with its
-// light) after. Where our scene does not fit the view, nothing
-// (build 62: an update's rays would meet what the game shows there, the pause menu's stage; build 61's rule, the game's
-// frame count, kept for the tests, ran it there too).
+// light) after. In the first frame of another shot the light goes of every cell that the lamps it changed can reach (by
+// the widest cascade's cells; what glows there stays). Where our scene does not fit the view, nothing (build 62: an
+// update's rays would meet what the game shows there, the pause menu's stage; build 61's rule, the game's frame count,
+// kept for the tests, ran it there too).
 [numthreads(64, 1, 1)] void BounceList(uint id : SV_DispatchThreadID) {
   bool live = false;
   const bool work = ProbesWork() || (bounce_flags & kBounceAgeByFrame) != 0;
@@ -963,9 +1075,16 @@ uint PixelSurfaceKind(SurfaceRays s) {
       State.Store2(kBounceLightAt + id * 8, uint2(0, 0));
       State.Store2(kBounceNextAt + id * 8, uint2(0, 0));
       State.Store2(kBounceEmissiveAt + id * 8, uint2(0, 0));
-    } else if (idle <= kBounceKeepFrames) {
-      State.Store2(kBounceLightAt + id * 8, State.Load2(kBounceNextAt + id * 8));
-      live = true;
+    } else {
+      live = idle <= kBounceKeepFrames;
+      const Cascade wide = cascades[kCascades - 1];
+      if (State.Load(kBounceAnewAt) != 0 &&
+          InPart(wide, int3(floor(asfloat(State.Load3(kBouncePointsAt + id * 16)) / wide.spacing)))) {
+        State.Store2(kBounceLightAt + id * 8, uint2(0, 0));
+        State.Store2(kBounceNextAt + id * 8, uint2(0, 0));
+      } else if (live) {
+        State.Store2(kBounceLightAt + id * 8, State.Load2(kBounceNextAt + id * 8));
+      }
     }
   }
   const uint lanes = WaveActiveCountBits(live), before = WavePrefixCountBits(live);
@@ -983,7 +1102,8 @@ uint PixelSurfaceKind(SurfaceRays s) {
 // mean radiance arriving: irradiance over pi, the cascades' `bounced`), mixed into the cell's next light. A new
 // cell's first light goes into its light too: the pixels meet it this frame, not the next (docs/plan.md, "Fresh
 // history": a cleared cache's pixels took the cascades two frames, and Ray Reconstruction kept them in its
-// history; another cell's ray this frame meets it or meets a cell not yet lit, either a cell's light).
+// history; another cell's ray this frame meets it or meets a cell not yet lit, either a cell's light). Where a cut had
+// it begin again, several rays: a second's worth of a mean is gone, and the pixels round a cell share its noise.
 [numthreads(64, 1, 1)] void BounceUpdate(uint id : SV_DispatchThreadID) {
   if (id >= State.Load(kBounceCountAt) || Fit.Load(0) != 0) return;
   const uint slot = State.Load(kBounceListAt + id * 4);
@@ -993,46 +1113,54 @@ uint PixelSurfaceKind(SurfaceRays s) {
   const float3 camera = ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz;
   const float bias = normal_bias + normal_scale * length(at - camera);
   uint state = Hash(slot * 0x9E3779B9u ^ Hash(BounceFrame() * 0x85EBCA6Bu ^ 0xB0C3u));
-  const float u = Random(state), v = 2 * kPi * Random(state);
   float3 t, b;
   Basis(normal, t, b);
-  const float3 direction = normalize(sqrt(u) * cos(v) * t + sqrt(u) * sin(v) * b + sqrt(max(0.0, 1 - u)) * normal);
   float first_t;
   float3 first_normal;
   const float3 bounce_origin = WallSafeOrigin(at, normal, bias);
   g_day_from = normal;
   const float3 pre = ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
-  // Direct incoming irradiance (sun + lamps, / pi) at this cell's thin-wall-safe surface origin, plus multi-bounce
-  // irradiance arriving over the cosine hemisphere (reading SHaRC at its hit -> full infinite-bounce rendering eq.).
-  const DayAt place = DayPlace(at, 0.75 * normal, state);
-  float3 direct = SunToward(place, normal);
-  if (any(direct > 0) && !SunSeen(bounce_origin, normal, 0.0, kStatic)) direct = 0;
-  if (any(direct > 0)) direct *= DaySun(place, normal, Luminance(kNeutralAlbedo * direct));
-  // The lamps' and the glow lights' light at the cell's point, their shadow rays from the lifted origin (WallSafeOrigin
-  // lifts along the normal alone). Taken at the lifted origin, 2 cm and more nearer a lamp over the surface, the deck's
-  // light was over the reference by the lamps' falloff (session 114: +5% at the median tile, +18% at the 90th; +3% and
-  // +12% taken here).
-  const float lift = dot(bounce_origin - at, normal);
-  float3 lamps = LampsOverPiStochastic(at, normal, lift, kStatic, pre, state);
-  const float3 glows = GlowsOverPi(at, normal, bounce_origin, kStatic, pre, true, state);  // stage 7 item 6
-  if (DayPart() != 0) {  // (a test's picture)
-    direct *= DayKeeps(1, 1);
-    lamps *= DayKeeps(0, 1);
-  }
-  direct += lamps + glows;
-  float free = Luminance(lamps + glows);  // what is not the day's
-  const float3 bounced = (probe_flags & kOneBounce) == 0
-                             ? GatherRayAt(bounce_origin, 0, direction, 1, BounceSky(), state, first_t,
-                                           first_normal, kStatic, true, 0.0, 0u, false, 30.0)
-                             : 0;
-  if ((probe_flags & kOneBounce) == 0) free += g_gathered_free * DayKeeps(0, 1);
-  const float3 estimate = direct + bounced;
   float before_free;
   const float4 before = BounceUnpack(State.Load2(kBounceLightAt + slot * 8), before_free);
-  const float n = min(max(before.w, 0) + 1, kBounceMaxSamples);
-  const float3 light = clamp(lerp(before.rgb, estimate, 1 / n), 0, 60000);
+  const uint samples = before.w > 0 || State.Load(kBounceAnewAt) == 0 ? 1 : kBounceAnewSamples;
+  float3 estimate = 0, direct, lamps, glows, bounced;
+  float free = 0;  // what is not the day's
+  [loop] for (uint i = 0; i < samples; ++i) {
+    const float u = Random(state), v = 2 * kPi * Random(state);
+    const float3 direction = normalize(sqrt(u) * cos(v) * t + sqrt(u) * sin(v) * b + sqrt(max(0.0, 1 - u)) * normal);
+    // Direct incoming irradiance (sun + lamps, / pi) at this cell's thin-wall-safe surface origin, plus multi-bounce
+    // irradiance arriving over the cosine hemisphere (reading SHaRC at its hit -> full infinite-bounce rendering eq.).
+    const DayAt place = DayPlace(at, 0.75 * normal, state);
+    direct = SunToward(place, normal);
+    if (any(direct > 0) && !SunSeen(bounce_origin, normal, 0.0, kStatic)) direct = 0;
+    if (any(direct > 0)) direct *= DaySun(place, normal, Luminance(kNeutralAlbedo * direct));
+    // The lamps' and the glow lights' light at the cell's point, their shadow rays from the lifted origin (WallSafeOrigin
+    // lifts along the normal alone). Taken at the lifted origin, 2 cm and more nearer a lamp over the surface, the deck's
+    // light was over the reference by the lamps' falloff (session 114: +5% at the median tile, +18% at the 90th; +3% and
+    // +12% taken here).
+    const float lift = dot(bounce_origin - at, normal);
+    lamps = LampsOverPiStochastic(at, normal, lift, kStatic, pre, state);
+    glows = GlowsOverPi(at, normal, bounce_origin, kStatic, pre, true, state);  // stage 7 item 6
+    if (DayPart() != 0) {  // (a test's picture)
+      direct *= DayKeeps(1, 1);
+      lamps *= DayKeeps(0, 1);
+    }
+    direct += lamps + glows;
+    free += Luminance(lamps + glows);
+    bounced = 0;
+    if ((probe_flags & kOneBounce) == 0) {
+      bounced = GatherRayAt(bounce_origin, 0, direction, 1, BounceSky(), state, first_t, first_normal, kStatic, true, 0.0,
+                            0u, false, 30.0);
+      free += g_gathered_free * DayKeeps(0, 1);
+    }
+    estimate += direct + bounced;
+  }
+  estimate /= samples;
+  free /= samples;
+  const float n = min(max(before.w, 0) + samples, kBounceMaxSamples), share = samples / n;
+  const float3 light = clamp(lerp(before.rgb, estimate, share), 0, 60000);
   const float whole = Luminance(light);
-  free = lerp(before_free * Luminance(before.rgb), free, 1 / n) / max(whole, 1e-9);
+  free = lerp(before_free * Luminance(before.rgb), free, share) / max(whole, 1e-9);
   const bool sound = all(isfinite(light)) && isfinite(free);
   const uint2 packed = BouncePack(float4(sound ? light : before.rgb, n), sound ? saturate(free) : before_free, Random(state));
   HealthCount(kHealthCells, true);

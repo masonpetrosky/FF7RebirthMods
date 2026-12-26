@@ -35,6 +35,27 @@ struct MemoryScenes {
   float window;                            // from its axis to the wide window's middle, across and up
 };
 
+// What the passes ask for besides their scene: nothing of the game's, and a sky of `nits`.
+struct BareInputs {
+  Microsoft::WRL::ComPtr<ID3D12Resource> nothing, fit, sky;
+  gi::LightInputs in;
+
+  BareInputs(Gpu& gpu, ID3D12Resource* view, float nits) {
+    nothing.Attach(gpu.Upload(std::vector<uint32_t>(1024, 0)));
+    fit.Attach(gpu.Uav(scene_fit::BufferBytes(8, 8)));
+    std::vector<float> sky_words(32, 0.0f);  // (sky_level.hlsli; the bake's grid has no header there)
+    for (int i = 0; i < 3; ++i) sky_words[i] = nits;
+    sky_words[3] = 1;
+    sky.Attach(gpu.Upload(sky_words));
+    in.view = view->GetGPUVirtualAddress();
+    in.records = in.uv_soup = in.masks = in.albedo_records = in.albedo_tiles = in.section_albedo = in.soup =
+        nothing->GetGPUVirtualAddress();
+    in.sky_level = sky->GetGPUVirtualAddress();
+    in.fit = fit->GetGPUVirtualAddress();
+    in.environment_instances = 2;
+  }
+};
+
 inline void CheckProbeMemory(Gpu& gpu, Checks& check, ID3D12Resource* view, const MemoryScenes& scenes) {
   using Microsoft::WRL::ComPtr;
   probes::Settings settings;
@@ -43,20 +64,8 @@ inline void CheckProbeMemory(Gpu& gpu, Checks& check, ID3D12Resource* view, cons
     check(false, "the probes' memory: " + why);
     return;
   }
-  ComPtr<ID3D12Resource> nothing, fit, sky;
-  nothing.Attach(gpu.Upload(std::vector<uint32_t>(1024, 0)));
-  fit.Attach(gpu.Uav(scene_fit::BufferBytes(8, 8)));
-  std::vector<float> sky_words(32, 0.0f);  // (sky_level.hlsli; the bake's grid has no header there)
-  for (int i = 0; i < 3; ++i) sky_words[i] = 1000;
-  sky_words[3] = 1;
-  sky.Attach(gpu.Upload(sky_words));
-  gi::LightInputs in;
-  in.view = view->GetGPUVirtualAddress();
-  in.records = in.uv_soup = in.masks = in.albedo_records = in.albedo_tiles = in.section_albedo = in.soup =
-      nothing->GetGPUVirtualAddress();
-  in.sky_level = sky->GetGPUVirtualAddress();
-  in.fit = fit->GetGPUVirtualAddress();
-  in.environment_instances = 2;
+  BareInputs bare(gpu, view, 1000);
+  gi::LightInputs& in = bare.in;
   const float camera[3] = {};
   uint32_t frame = 0, lamp_count = 0;
   D3D12_GPU_VIRTUAL_ADDRESS lamps = 0;
@@ -203,6 +212,26 @@ inline void CheckProbeMemory(Gpu& gpu, Checks& check, ID3D12Resource* view, cons
                 darker ? "darker" : "brighter", after[0], after[1], after[2], after[3]);
     check(after[1] < 0.55 && after[2] < 0.35 && std::abs(after[3]) < 0.25,
           darker ? "light that is gone stays in the probes" : "new light is slow to reach the probes");
+  }
+  // From next to nothing: the window opened on a sky two thousand times as bright, as where a door opens on the day.
+  {
+    const BareInputs night(gpu, view, 0.5f);
+    const auto day = in.sky_level;
+    in.sky_level = night.in.sky_level;
+    probes::LightChanged();
+    run(scenes.wide, 400);
+    const double dark = mean(light());
+    in.sky_level = day;
+    double after[3];
+    for (double& now : after) {
+      run(scenes.wide, 30);
+      now = mean(light()) / wide;
+    }
+    std::printf(
+        "The probes' memory, the day let in: from %.4f of its light, %.2f %.2f %.2f after 30, 60 and 90 updates\n",
+        dark / wide, after[0], after[1], after[2]);
+    check(dark < 0.01 * wide && after[1] > 0.7 && after[2] > 0.8 && after[2] < 1.25,
+          "the day let into a dark room is slow to reach the probes");
   }
   // By the caller's word the means start again.
   settled(scenes.narrow, "the narrow window again");

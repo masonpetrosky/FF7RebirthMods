@@ -58,6 +58,7 @@
 #include "probe_memory.hpp"
 #include "ray_lift.hpp"
 #include "scene_fit.hpp"
+#include "shot_lights.hpp"
 #include "shown_light.hpp"
 #include "sun_on_cast.hpp"
 #include "textures.hpp"
@@ -437,6 +438,7 @@ int main(int argc, char** argv) {
                                            kRoom * kTile,
                                            kTile};
   if (wanted("probe_memory")) ff7rt::test::CheckProbeMemory(gpu, check, view_buffer, rooms);
+  if (wanted("shot_lights")) ff7rt::test::CheckShotLights(gpu, check, view_buffer, rooms);
   if (wanted("lighting"))
     ff7rt::test::CheckLighting(gpu, check, kWidth, kHeight, depth_textures[kWallDepth], view_buffer, no_sun_buffer,
                                lighting);

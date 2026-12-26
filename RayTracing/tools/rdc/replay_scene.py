@@ -225,6 +225,8 @@ class Scene:
                 params += ["--pt-test-bits", str(args.pt_test_bits)]
             if args.player_stale:
                 params += ["--player-stale", str(args.player_stale), "--images", args.log / "player"]
+            if args.player_cuts:
+                params += ["--player-cuts", str(args.player_cuts)]
             if args.bounce_test is not None:
                 params += ["--bounce-test", str(args.bounce_test)]
             if args.sky:
@@ -328,6 +330,7 @@ def main():
     player.add_argument("--player-profile", action="store_true", help="time the player kernels on the GPU")
     player.add_argument("--player-stale", type=int, help="light the view with our scene that many mips behind")
     player.add_argument("--player-images", action="store_true", help="keep the light for tools/ambient_look.py")
+    player.add_argument("--player-cuts", type=int, help="cut to the view that often: its light in the second after")
     parser.add_argument("--bounce-test", type=int, help="probes_test cache diagnostic bit mask on player replays")
     parser.add_argument("--pt-test-bits", type=int, default=0, help="path_indirect.hlsl's test bits on player replays")
     args = parser.parse_args()

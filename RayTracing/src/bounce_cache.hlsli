@@ -20,6 +20,11 @@
 //   1/kBounceMaxSamples. The update's rays only read the cache: they neither claim cells nor keep them (claiming,
 //   they spread it over every surface their rays reach, each new cell's rays claiming more: 9367 filled the table,
 //   521,655 cells).
+//   At a camera cut that changes the lamps the cells they reach begin again. The game's cutscenes light each shot by
+//   lamps of its own, and a mean over 32 frames went on giving the last shot's for a second: a wall of Kalm's inn glowed
+//   with the key light of the shot before (2026-12-25). BounceBegin finds the count of the shots another, BounceList lets
+//   those cells' light go, and BounceUpdate gives the listed ones theirs from kBounceAnewSamples rays at once; those
+//   unlisted wait for a ray to ask.
 // Included by probes_common.hlsli where BOUNCE_CACHE is set (the RR form's passes and the cache's own); in State,
 // after the probes' states (probes.cpp makes it that much larger). bounce_flags (ProbeConstants) switches it on.
 // SPDX-License-Identifier: MIT
@@ -34,6 +39,8 @@ static const uint kBounceNextAt = kBounceLightAt + kBounceSlots * 8;     // the 
 static const uint kBounceListAt = kBounceNextAt + kBounceSlots * 8;      // uint: the live slots, this frame
 static const uint kBounceCountAt = kBounceListAt + kBounceSlots * 4;     // uint: their count
 static const uint kBounceClockAt = kBounceCountAt + 4;                   // uint: the frames our scene fit, counted
+static const uint kBounceShotAt = kBounceCountAt + 8;                    // uint: the count of the shots it is lit for
+static const uint kBounceAnewAt = kBounceCountAt + 12;                   // uint: 1 in the first frame of another shot
 static const uint kBounceEmissiveAt = kBounceCountAt + 16;               // half4: outgoing emissive nits, samples
 static const uint kBounceOn = 1;                                         // bounce_flags
 static const uint kBounceAgeByFrame = 2;  // bounce_flags (tests): the clock the game's frame count (build 61's rule)
@@ -46,6 +53,7 @@ static const uint kBouncePointFixed = 256;  // bounce_flags (tests, bounce_test 
 // The share of the rays asking for a cell that make their hit its point (BounceLight).
 static const float kBouncePointShare = 1.0 / 32;
 static const float kBounceMaxSamples = 32;
+static const uint kBounceAnewSamples = 4;  // rays a cell where a cut has it begin again (2 save 0.4 ms, 8 cost 1.3)
 static const uint kBounceKeepFrames = 64;
 static const uint kBounceForgetFrames = 4096;  // (under the 16-bit clock's turn)
 
