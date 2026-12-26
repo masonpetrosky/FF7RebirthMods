@@ -66,3 +66,15 @@ crops of the Commands Menu during movement showed no whole-pixel shifts with the
 Desktop capture ran at 60–66 Hz and missed some displayed frames. This verifies the request and the
 observed HUD stability. It cannot establish preset B selection or a visible improvement on every
 generated frame. No Streamline replacement is installed or included in the package.
+
+### Command list lifetime and HDR opacity (2026-12-26)
+
+With stock Streamline 2.8, the ship menu ran at 2× and 4× with path tracing. The log showed the expected
+two and four displayed frames per rendered frame and `UIR=0`. The native UI pass requires a compatible
+Streamline, so this session checked the fallback.
+
+`fg_ui_alpha_test` runs the same lookup and D3D12 opacity pass directly on synthetic textures. All 47,037,654
+opacity values matched, including the fifth frame through a four-texture ring, a resize from 3840×2160 to
+1283×723, both byte orders and inverted alpha. A removed list and a replacement at the same addresses each
+skipped extraction until a new bind. The D3D12 debug layer reported no errors. The test checks the callback
+that requests state restoration. It cannot check Streamline's acceptance or the game's subsequent draws.

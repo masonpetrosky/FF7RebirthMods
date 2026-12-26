@@ -379,11 +379,7 @@ namespace code = ff7r::game_code;
 
 void* BeginUiAlphaDispatch(void* cmd_buf) {
   t_in_uialpha = true;
-  const auto read = g_cmd_map.Find(cmd_buf, t_last_cmd);
-  auto* list = read.data ? read.data->native_list : nullptr;
-  // Keep the native object alive across the dispatch without holding a map lock while creating GPU resources.
-  if (list) list->AddRef();
-  return list;
+  return g_cmd_map.Acquire(cmd_buf, t_last_cmd);
 }
 
 void EndUiAlphaDispatch(void* cmd_buf, void* unwrapped_cmd) {

@@ -11,6 +11,7 @@
 #include <d3d12sdklayers.h>
 #include <dxgi1_6.h>
 #include <nvsdk_ngx.h>
+#include <nvsdk_ngx_defs_dlssd.h>
 #include <nvsdk_ngx_helpers.h>
 #include <wrl/client.h>
 
@@ -195,13 +196,18 @@ inline void Upload(Gpu& g, ID3D12Resource* texture, const std::vector<uint32_t>&
   Upload(g, texture, texels.data(), 4, D3D12_RESOURCE_STATE_COPY_DEST, after);
 }
 
-// Reads a 32-bit-per-texel texture back (its state before and after: `state`).
-inline std::vector<uint32_t> ReadBack(Gpu& g, ID3D12Resource* texture, D3D12_RESOURCE_STATES state) {
+// Reads a texture back (its state before and after: `state`). One Texel per pixel, without the GPU's row padding.
+template <typename Texel = uint32_t>
+inline std::vector<Texel> ReadBack(Gpu& g, ID3D12Resource* texture, D3D12_RESOURCE_STATES state) {
   const D3D12_RESOURCE_DESC desc = texture->GetDesc();
   D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp;
   UINT rows;
   UINT64 row_size, total;
   g.device->GetCopyableFootprints(&desc, 0, 1, 0, &fp, &rows, &row_size, &total);
+  if (row_size != desc.Width * sizeof(Texel) || rows != desc.Height) {
+    printf("unexpected texel size or row count in texture readback\n");
+    exit(2);
+  }
   ComPtr<ID3D12Resource> readback = Buffer(g.device.Get(), total, D3D12_HEAP_TYPE_READBACK);
   Transition(g.list.Get(), texture, state, D3D12_RESOURCE_STATE_COPY_SOURCE);
   D3D12_TEXTURE_COPY_LOCATION src = {texture, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
@@ -211,11 +217,11 @@ inline std::vector<uint32_t> ReadBack(Gpu& g, ID3D12Resource* texture, D3D12_RES
   g.list->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
   Transition(g.list.Get(), texture, D3D12_RESOURCE_STATE_COPY_SOURCE, state);
   g.Submit();
-  std::vector<uint32_t> texels(size_t(desc.Width) * desc.Height);
+  std::vector<Texel> texels(size_t(desc.Width) * desc.Height);
   uint8_t* mapped = nullptr;
   readback->Map(0, nullptr, reinterpret_cast<void**>(&mapped));
   for (UINT y = 0; y < rows; ++y)
-    memcpy(texels.data() + size_t(y) * desc.Width, mapped + fp.Offset + y * fp.Footprint.RowPitch, desc.Width * 4);
+    memcpy(texels.data() + size_t(y) * desc.Width, mapped + fp.Offset + y * fp.Footprint.RowPitch, row_size);
   readback->Unmap(0, nullptr);
   return texels;
 }

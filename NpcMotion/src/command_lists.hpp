@@ -49,6 +49,14 @@ class CommandLists {
     return read;
   }
 
+  // Take a native reference before releasing the lock. GPU resource creation can then run outside the lock.
+  auto Acquire(void* list, Key fallback) const {
+    const auto read = Find(list, fallback);
+    auto* native = read.data ? read.data->native_list : nullptr;
+    if (native) native->AddRef();
+    return native;
+  }
+
  private:
   struct Entry {
     Data* data;

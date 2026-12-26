@@ -55,6 +55,8 @@ What is still open is a list in [HANDOFF.md](../../HANDOFF.md).
   covers their last step. `check_fast.ps1 -Build`, `gpu_crash_test.exe reached` and all 19 available tests in
   `run_tests.sh --gbv` passed. The other 30 lack their old inputs. The 63 saved-frame replays last ran before these
   changes.
+- **Live checks on `3c2c28b`** Chapter 12 river RT Quality, 982/982 settled frames fit. Ship PT, 2x then 4x
+  frame generation. Streamline 2.8 skips the 8-bit UI pass, tested separately on D3D12.
 - **In the game, 2026-12-26:** F2 gives the game its own DLSS back and runs nothing of ours (`tools/check_lighting_key.py`);
   the river and Kalm with the game's hidden passes left out (`SkipGamePasses`) look as with them drawn.
 - **Settings** (2026-12-25): all 81 RT combinations and both PT presets run exactly their passes

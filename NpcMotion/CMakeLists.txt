@@ -82,6 +82,12 @@ set_target_properties(FF7RebirthNpcMotion PROPERTIES SUFFIX ".addon64")
 add_executable(rr_preset_test tests/rr_preset_test.cpp)
 target_include_directories(rr_preset_test PRIVATE src ..)
 
+# The HDR UI pass with real command lists and synthetic textures, independent of the game's Streamline version.
+add_executable(fg_ui_alpha_test tests/fg_ui_alpha_test.cpp ${SHADER_DIR}/kFgExtractUIAlpha.h)
+target_include_directories(fg_ui_alpha_test PRIVATE src ${SHADER_DIR})
+target_include_directories(fg_ui_alpha_test SYSTEM PRIVATE ${DLSS_SDK_DIR}/include)
+target_link_libraries(fg_ui_alpha_test PRIVATE d3d12 dxgi dxguid)
+
 # Offline check of what the descriptor heaps' slots show (src/heap_views.hpp); --time: what following the copies takes.
 add_executable(heap_views_test tests/heap_views_test.cpp)
 target_include_directories(heap_views_test PRIVATE src)

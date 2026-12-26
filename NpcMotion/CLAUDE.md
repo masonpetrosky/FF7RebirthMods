@@ -3,7 +3,7 @@
 ReShade add-on fixing NPC motion vectors, DLSS parameters (pre-exposure, jitter phases, 58% Balanced step, mip bias), DLSS-G Preset B, and DLSS Ray Reconstruction. Ships standalone or inside `Combined/`.
 
 ## Layout
-- `src/`: `addon.cpp` (hooks, bone-buffer motion fix, CVar/menu/bias patches, overlay), `ray_reconstruction.cpp/.hpp` + `rr_guides.hlsl` + `rr_preset.hpp` (DLSS-RR, linked with `RayTracing` via `common/links.hpp`), `dlss_fg.cpp/.hpp` + `command_lists.hpp` + `fg_ui_alpha.hlsl` (Streamline DLSS-G Preset B + HDR 8-bit `UIAlpha`), `dlss_probe.cpp/.hpp`, `descriptor_mirror.cpp/.hpp` over `heap_views.hpp` (what each slot of the game's descriptor heaps shows), `resolution_menu.hpp`, `texture_bias_code.hpp`.
+- `src/`: `addon.cpp` (hooks, bone-buffer motion fix, CVar/menu/bias patches, overlay), `ray_reconstruction.cpp/.hpp` + `rr_guides.hlsl` + `rr_preset.hpp` (DLSS-RR, linked with `RayTracing` via `common/links.hpp`), `dlss_fg.cpp/.hpp` + `command_lists.hpp` + `fg_ui_alpha.hpp/.hlsl` (Streamline DLSS-G Preset B + HDR 8-bit `UIAlpha`), `dlss_probe.cpp/.hpp`, `descriptor_mirror.cpp/.hpp` over `heap_views.hpp` (what each slot of the game's descriptor heaps shows), `resolution_menu.hpp`, `texture_bias_code.hpp`.
 - `config/`: `FF7RebirthNpcMotion.ini` (`[NpcMotion]`; defaults F4/F5/F7/End).
 - `docs/`: `recon.md` (main renderer/DLSS log), `ray-reconstruction.md` (RR design & inputs), `release-notes.md`.
 - `tests/`: CPU (`rr_preset_test.cpp`, `heap_views_test.cpp`, `bias_routine_test.cpp` + `.asm`, `resolution_menu_test.cpp`, `reflect_test.cpp`) and NGX GPU (`rr_test.cpp`, `rr_frames.cpp`, `rr_harness.hpp`).
@@ -13,4 +13,7 @@ ReShade add-on fixing NPC motion vectors, DLSS parameters (pre-exposure, jitter 
 - Prerequisite: `..\tools\fetch_dlss_sdk.ps1` (populates git-ignored `third_party/dlss/`).
 - Build: `..\build.ps1 FF7RebirthNpcMotion rr_preset_test bias_routine_test heap_views_test` (or `FF7RebirthMods` for Combined).
 - Verify: `..\tools\check_fast.ps1` (runs `command_list_test`, `rr_preset_test`, `bias_routine_test`, `heap_views_test`, contracts, `load_trace`, and `check_shaders.py --all --shader-dir build\NpcMotion\shaders --fail-on-f64`).
+- HDR frame generation, with the game closed and no other GPU tests running, from the repository root
+  run `.\build.ps1 fg_ui_alpha_test` and `.\build\NpcMotion\fg_ui_alpha_test.exe`. This exercises the opacity pass
+  even with the game's original Streamline 2.8. See [DLSS models](docs/dlss-models.md).
 - Contracts: share cross-mod entry points only via `common/links.hpp` with `static_assert` signature checks; check `..\docs\keys.md` before changing default hotkeys; keep all 3 shaders (`kRrGuides`, `kRrShowGuide`, `kFgExtractUIAlpha`) free of `f64`.

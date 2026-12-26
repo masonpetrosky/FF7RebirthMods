@@ -45,6 +45,9 @@ The user asked two things.
   the depth check's scene and trace, and ignores abandoned recordings. With the game closed,
   `RayTracing/build/gpu_crash_test.exe reached` simulates a stop in the final readbacks without removing the device.
   Keep the `reached` argument. The other modes intentionally fault the GPU.
+- Tested `3c2c28b` in the game at the Chapter 12 river and on the ship with frame generation at 2x and 4x.
+  The bundled Streamline 2.8 skips the 8-bit UI pass. With the game closed, `build/NpcMotion/fg_ui_alpha_test.exe`
+  runs that same pass on D3D12 and checks both the image and the handling of retired command lists.
 
 ## Open, in the order I would take it
 
