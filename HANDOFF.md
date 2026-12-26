@@ -91,9 +91,10 @@ The user asked two things.
    The brightest dots also faded in RT Quality, though more faint dots showed. Performance still uses one ray.
    Local crops, rejected trials and counts in `private/inn-cuts/`. Separately about one cut in twenty to another
    place leaves a door up to 1.5x too bright for a second.
-   **Next** use the saved `kalm.cuts` replay from `RayTracing/` with
-   `python tools/rdc/replay_capture_set.py ../captures/guided-rt --only kalm.cuts --log build/inn-probe-cuts`. Measure the spread
-   over many cuts and the settled light before changing probe sampling. Capping bright rays darkened the room
+   The six-cut baseline passed with GPU validation in 201 s. See `RayTracing/build/inn-probe-before/kalm.cuts/player.txt`.
+   **Next** measure individual cuts and tiles with more samples of the existing test. From `RayTracing/` use
+   `python tools/rdc/replay_capture_set.py ../captures/guided-rt --only kalm.cuts --log build/inn-probe-cuts`.
+   Check the settled light before changing probe sampling. Capping bright rays darkened the room
    in earlier trials. See [people's light after a cut](RayTracing/docs/recon.md#peoples-light-after-a-cut-2026-12-26).
 3. **Never tested:** a whole playthrough, a card with less than 16 GB, another PC.
 4. **Where more speed could come from:** rays through hair (in a close-up nearly all of the lamps' shadow cost; opacity

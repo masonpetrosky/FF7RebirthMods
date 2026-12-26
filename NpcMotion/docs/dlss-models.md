@@ -54,6 +54,12 @@ Auto requests F on 310.9+ and keeps the [old-library guard](ray-reconstruction.m
 game. Check the loaded runtime and rerun `rr_test` for Auto, D, E and F before packaging. Do not
 transfer the SR performance rule to RR. The cost relationship changes with the render size.
 
+On 2026-12-26 all four `rr_test` runs on runtime 310.9.16 completed 613 RR frames with zero D3D12 validation
+errors. NGX's own log listed F on Auto and D, E and F for their explicit requests, across all six quality
+modes in each of seven creations. Separately, the ten Chapter 12 flights with lighting on in
+`captures/compare/inn_72f7b0f` all requested F on Auto. The flight logs tell us what was requested.
+The preset confirmations came from the offline test.
+
 ## Frame Generation
 
 Keep the request for [UI recomposition](https://github.com/NVIDIA-RTX/Streamline/blob/v2.14.16/docs/ProgrammingGuideDLSS_G.md#66-enabling-user-interface-recomposition)
