@@ -64,6 +64,8 @@ DEFAULT_SWITCHES = (2, 3, 4, 6, 7)  # switch numbers of the default run: the ins
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 user32.GetForegroundWindow.restype = wintypes.HWND
+user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+user32.IsWindowEnabled.argtypes = [wintypes.HWND]
 user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
 user32.MapVirtualKeyW.restype = wintypes.UINT
 user32.GetAsyncKeyState.restype = ctypes.c_short
@@ -117,9 +119,20 @@ def monitor_on():
         index += 1
 
 
+def accepts_game_input(hwnd):
+    # The engine's fatal-error dialog belongs to the game's own PID. Leave it and its disabled owner alone.
+    name = ctypes.create_unicode_buffer(256)
+    return bool(
+        hwnd and user32.IsWindowEnabled(hwnd) and user32.GetClassNameW(hwnd, name, len(name)) and name.value != "#32770"
+    )
+
+
 def game_in_front():
+    hwnd = user32.GetForegroundWindow()
+    if not accepts_game_input(hwnd):
+        return False
     pid = wintypes.DWORD()
-    user32.GetWindowThreadProcessId(user32.GetForegroundWindow(), ctypes.byref(pid))
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
     handle = kernel32.OpenProcess(0x1000, False, pid.value)  # PROCESS_QUERY_LIMITED_INFORMATION
     if not handle:
         return False
@@ -158,6 +171,8 @@ def bring_game_to_front():
     a capture ran). True when the game is in front after."""
     found = game_windows()
     for hwnd in found:
+        if not accepts_game_input(hwnd):
+            continue
         if user32.IsIconic(hwnd):
             user32.ShowWindow(hwnd, 9)  # SW_RESTORE
         user32.SetForegroundWindow(hwnd)

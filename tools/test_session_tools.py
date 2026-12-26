@@ -97,6 +97,73 @@ def test_world_clock():
         assert not game.WORLD_LINE.search(prefix + "0 (uniforms not read 0)")
 
 
+def test_engine_crash(root):
+    from types import SimpleNamespace
+
+    import perf_session
+
+    folder = Path(root) / "reports" / "Saved" / "Crashes" / "UE4CC-Windows-example"
+    folder.mkdir(parents=True)
+    report = folder / "CrashContext.runtime-xml"
+    xml = (
+        "<FGenericCrashContext><RuntimeProperties><ProcessId>42</ProcessId><CrashType>Crash</CrashType>"
+        "<ExecutableName>ff7rebirth_</ExecutableName><ErrorMessage>PRIVATE</ErrorMessage>"
+        "<PCallStack>\nff7rebirth_  0x12340000 + ae3859\nKERNEL32 0x20000000 + 100\n</PCallStack>"
+        "</RuntimeProperties></FGenericCrashContext>"
+    )
+    with patch.object(game, "SAVE_FOLDERS", [str(Path(root) / "reports" / "Steam")]):
+        for other in (xml[:40], xml.replace("ff7rebirth_", "other"), xml.replace(">Crash<", ">Ensure<")):
+            report.write_text(other, encoding="utf-8")
+            assert game.engine_crash((42, 0)) is None
+        report.write_text(xml, encoding="utf-8")
+        created = report.stat().st_mtime - 1.0
+        assert game.engine_crash((42, created)) == "Crash in ff7rebirth_ + ae3859"
+        assert game.engine_crash((41, created)) is None
+        assert game.engine_crash((42, created + 2)) is None
+        marker = {"games": [[42, created]], "saves": {"path": "hash"}}
+        with (
+            patch.object(game, "read_marker", return_value=marker),
+            patch.object(game, "game_running", return_value=False),
+            patch.object(game, "under_way", return_value=None),
+            patch.object(game, "settle_saves") as settle,
+            contextlib.redirect_stdout(io.StringIO()) as output,
+        ):
+            assert game.close(SimpleNamespace(put_back=True)) == 3
+            settle.assert_called_once()
+            assert "ae3859" in output.getvalue() and "PRIVATE" not in output.getvalue()
+        # The last launch wrote a report in the logos. A timer alone used to send Enter to the dialog.
+        with (
+            patch.object(game, "read_marker", return_value={"games": marker["games"]}),
+            patch.object(game, "under_way", return_value=None),
+            patch.object(game, "game_running", return_value=False),
+            patch.object(game, "keep_saves"),
+            patch.object(game, "wake_screen"),
+            patch.object(game, "write_marker"),
+            patch.object(game.os, "startfile"),
+            patch.object(game, "wait_for_process", return_value=True),
+            patch.object(game, "claim"),
+            patch.object(game, "wait_for", return_value=True),
+            patch.object(game.time, "sleep"),
+            patch.object(game, "tap") as tap,
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            assert game.start(SimpleNamespace(save=None, plain=True, title=False, launch_timeout=60)) == 3
+            tap.assert_not_called()
+
+    def window_class(hwnd, buf, _):
+        buf.value = "#32770" if hwnd == 1 else "UnrealWindow"
+        return len(buf.value)
+
+    with patch.object(perf_session, "user32") as api:
+        api.GetClassNameW.side_effect = window_class
+        api.IsWindowEnabled.side_effect = lambda hwnd: hwnd != 2
+        api.GetForegroundWindow.return_value = 1
+        assert not perf_session.game_in_front()
+        api.GetWindowThreadProcessId.assert_not_called()
+        assert not perf_session.accepts_game_input(2)
+        assert perf_session.accepts_game_input(3)
+
+
 def test_cabin_cut():
     # Extra reset before the sequence, midnight during it, then a cut after it.
     clocks = (
@@ -1409,6 +1476,7 @@ def main():
     kept_saves = (game.SAVE_FOLDERS, game.SAVES_KEPT)
     try:
         test_world_clock()
+        test_engine_crash(root)
         test_cabin_cut()
         test_lighting_session()
         test_lighting_timing(root)

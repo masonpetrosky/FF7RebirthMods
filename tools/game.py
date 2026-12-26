@@ -32,8 +32,8 @@ close   asks the game's window to close (no key is sent) and waits for the proce
         Then puts back any save file the session wrote or made (start keeps a copy: SAVE_FOLDERS below). When the game
         has already ended it puts them back only with --put-back (the session's own game crashed; without it the
         user may have played since).
-        Refuses a game this script did not start. Says so when Windows recorded the exit as a crash (an Application
-        Error event: crash_offset.py names its offset), and then exits with code 3: the game is closed, but something
+        Refuses a game this script did not start. Reports a fatal error from Unreal (Saved/Crashes) even if Windows
+        has no Application Error event (crash_offset.py). Either returns code 3 when closed, because something
         of ours or the game's failed on the way out (2026-12-09: our add-on had aborted at every exit for days,
         unnoticed). With no game running and Steam still at a launch this script asked for, it says so and exits
         with 1: the game may yet come.
@@ -41,7 +41,7 @@ status  whether the game runs, whether this script started it, whether it is in 
         that Steam has not finished.
 
 No Esc is ever sent (the Claude app takes a system-wide Esc as its Stop). Exit code 0: done; 1: not done, said why;
-3: closed, its exit recorded as a crash. 4: closed by force after the 60 s timeout.
+3: fatal error on launch or a crash recorded at close. 4: closed by force after the 60 s timeout.
 """
 
 import argparse
@@ -56,6 +56,7 @@ import subprocess
 import sys
 import time
 import winreg
+import xml.etree.ElementTree as ET
 from ctypes import wintypes
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -401,6 +402,43 @@ def steam_note(launch):
     )
 
 
+def engine_crash(process):
+    """Unreal can handle a fatal error itself, with a dialog but no Windows Application Error event.
+    Match its report to this run by executable, PID and process lifetime. Never print the report's personal fields.
+    """
+    pid, created = process
+    for saves in SAVE_FOLDERS:
+        pattern = os.path.join(
+            glob.escape(os.path.dirname(saves)), "Saved", "Crashes", "UE4CC-*", "CrashContext.runtime-xml"
+        )
+        for path in glob.iglob(pattern):
+            try:
+                if os.path.getmtime(path) < created:
+                    continue
+                props = ET.parse(path).find("RuntimeProperties")
+            except (OSError, ET.ParseError, LookupError, ValueError):
+                continue  # Unreal can still be writing this, try again at close
+            if props is None or props.findtext("ProcessId") != str(pid):
+                continue
+            if props.findtext("ExecutableName", "").lower() != os.path.splitext(GAME)[0]:
+                continue
+            kind = props.findtext("CrashType")
+            if kind not in ("Crash", "Assert", "GPUCrash", "OutOfMemory", "Hang"):
+                continue
+            frame = re.search(r"^\s*([\w.-]+)\s+0x[\da-f]+\s*\+\s*([\da-f]+)", props.findtext("PCallStack", ""), re.I)
+            return f"{kind} in {frame[1]} + {frame[2]}" if frame else kind
+    return None
+
+
+def session_crashed():
+    for process in read_marker().get("games", []):
+        crash = engine_crash(process)
+        if crash:
+            print(f"{now()} Unreal recorded a fatal error for the test process {process[0]}: {crash}", flush=True)
+            return True
+    return False
+
+
 def wait_for_process(started, timeout):
     """True once the game's process is there: within a minute, or within `timeout` while Steam's log shows the launch
     this script asked for under way or just finished (where Steam is gets a line once it has stood there for ten
@@ -509,6 +547,11 @@ def start(args):
     if args.title:
         return 0
     time.sleep(19.0 if args.plain else 16.0)  # the logos, to the title's prompt
+    if session_crashed():
+        return 3
+    if not game_running():
+        print(f"{now()} the game ended before the title")
+        return 1
     if not bring_game_to_front():
         print(f"{now()} the game did not come in front", flush=True)
     inputs = title_inputs(args.load_row)
@@ -525,6 +568,11 @@ def start(args):
         time.sleep(delay)
     if args.plain or CAPTURE_OFF_LINE.search(log_since(started)):
         time.sleep(12.0)
+        if session_crashed():
+            return 3
+        if not game_running():
+            print(f"{now()} the game ended during the load")
+            return 1
         print(f"{now()} in the world by the clock (no line of the ray tracing's to say so)", flush=True)
     elif not wait_for(started, lambda text: WORLD_LINE.search(text) is not None, args.world_timeout, "in the world"):
         return 1
@@ -589,6 +637,8 @@ def close(args):
         if read_marker().get("saves"):
             if args.put_back:  # the session's game ended by itself (a crash) and no one played since
                 settle_saves()
+                if session_crashed():
+                    return 3
             else:
                 print(
                     f"  (not put back, the user may have played since: the session's copy of the saves in "
@@ -615,7 +665,7 @@ def close(args):
             if STUCK_EXIT_LINE in log_since(asked):
                 print(f"{now()} THE GAME CRASHED WHILE CLOSING; the add-on ended it (its threads: {dump})")
                 return 3
-            return exit_crash(asked)
+            return 3 if session_crashed() else exit_crash(asked)
         if dump is None and time.time() > end - 30:  # an exit takes 3 to 5 s, and the add-on ends a stuck one after 45
             dump = write_dump(process[0])
         time.sleep(1.0)
