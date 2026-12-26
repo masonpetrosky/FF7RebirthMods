@@ -37,7 +37,10 @@ jobs:
 
       - name: Fetch NVIDIA's DLSS SDK headers (NPC Motion's Ray Reconstruction)
         shell: pwsh
-        run: ./tools/fetch_dlss_sdk.ps1
+        run: ./tools/fetch_dlss_sdk.ps1 -BuildOnly
+
+      - name: Check DLSS downloads and recovery with a local server
+        run: python tools/test_fetch_dlss_sdk.py
 
       - name: Fetch the pinned DirectX Shader Compiler release (the ray tracing's shaders, dxcompiler.dll)
         shell: pwsh
@@ -99,7 +102,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          ./tools/fetch_dlss_sdk.ps1
+          ./tools/fetch_dlss_sdk.ps1 -BuildOnly
           ./tools/fetch_dxc.ps1
           $mod, $version = $env:GITHUB_REF_NAME -split '-v', 2
           $name = if ($mod -eq 'Combined') { 'FF7RebirthMods' } else { "FF7Rebirth$mod" }

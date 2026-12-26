@@ -5,7 +5,9 @@
 - `tools/check_contracts.py` — Static invariants: include boundaries, INI/key registry, shipping shader hygiene, `common/links.hpp` `static_assert`s, DRED markers, and doc/map hygiene.
 - `tools/install.ps1` — Game-closed install of `Combined` (`FF7RebirthMods.addon64`) with timestamped backup and `install-log.txt`.
 - `tools/test_load_trace.py` — Automated load/unload/INI-migration/coexistence contract suite driven by `tools/load_trace.cpp` + `tools/load_trace_reshade.cpp`.
-- `tools/fetch_dlss_sdk.ps1` / `tools/fetch_dxc.ps1` — Fetch git-ignored NVIDIA DLSS SDK headers and pinned DXC release into `third_party/`.
+- `tools/fetch_dlss_sdk.ps1` — Fetch the pinned DLSS SDK into `third_party/dlss`. Reuses files with matching SHA-256 and verifies all downloads before replacing any. `-BuildOnly` skips the two PDF guides. An explicit override for another version downloads fresh files without pinned hashes.
+- `python tools/test_fetch_dlss_sdk.py` — Exercise retries, interrupted downloads, corrupt responses and selective repair against a loopback server made from the pinned SDK.
+- `tools/fetch_dxc.ps1` — Fetch the pinned DirectX Shader Compiler into `third_party/dxc`.
 
 ## Lighting measurements
 
