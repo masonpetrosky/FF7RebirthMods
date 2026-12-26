@@ -1348,14 +1348,33 @@ def test_flight_table(root):
     rejects(lambda: ft.check_profile(lighting("rtq").replace("abc1234", "abc1234+"), "rtq"), "clean build")
     rejects(lambda: ft.check_profile(lighting("pt"), "pt"), "soft-edge guide")
 
-    runs = [(None if i < 2 else "abc1234", i, (60 + i, 30 + i, 12)) for i in range(14)]
+    # read_run is called by mode, first then second. The second tour visits the modes in reverse.
+    clocks = [tick for i in range(7) for tick in (i, 13 - i)]
+    runs = [(None if i < 2 else "abc1234", clocks[i], (60 + i, 30 + i, 12)) for i in range(14)]
     with patch.object(ft, "read_run", side_effect=runs) as read:
         report = ft.table(Path(root))
         assert read.call_count == 14 and "base | 60.0 / 61.0 | 60.5 | 30.0 / 31.0 | 30.5 | 12.00" in report
     with patch.object(ft, "read_run", side_effect=[*runs[:-1], runs[0]]):
         rejects(lambda: ft.table(Path(root)), "duplicate run")
-    with patch.object(ft, "read_run", side_effect=[*runs[:-1], ("def1234", 13, runs[-1][2])]):
+    with patch.object(ft, "read_run", side_effect=[*runs[:-1], ("def1234", clocks[-1], runs[-1][2])]):
         rejects(lambda: ft.table(Path(root)), "different builds")
+    wrong = runs.copy()
+    wrong[3], wrong[5] = wrong[5], wrong[3]
+    with patch.object(ft, "read_run", side_effect=wrong):
+        rejects(lambda: ft.table(Path(root)), "reverse order")
+    with patch.object(ft, "read_run", side_effect=[*runs[:-1], (runs[-1][0], -1, runs[-1][2])]):
+        rejects(lambda: ft.table(Path(root)), "complete first pass")
+
+    values = {"ptq": (47.04, 23.87)}
+
+    def check_row(row):
+        ft.check_rates("test", row, values)
+        rejects(lambda: ft.check_rates("test", row.replace("23.9", "24.0"), values), "one row")
+        rejects(lambda: ft.check_rates("test", row.replace("Quality", "Performance"), values), "one row")
+        rejects(lambda: ft.check_rates("test", row + "\n" + row, values), "one row")
+
+    check_row("| Path tracing, Quality | 47.0 | 23.9 |")
+    check_row("  Path tracing, Quality       47.0    23.9")
 
 
 def test_lighting_session():

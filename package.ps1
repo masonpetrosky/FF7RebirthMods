@@ -2,10 +2,13 @@
 # makes FF7RebirthMods-v<version>.zip, the combined add-on (docs/one-addon.md, step 4), whose FF7RebirthMods.ini is
 # every part's shipped ini, all six loaded, with automatic migration of old experimental settings disabled.
 # The version defaults to the one in <Mod>\CMakeLists.txt.
+# For a measured build supply -TestedAddonSha256 with the digest recorded before the tests. This packages
+# the same binary even when documentation changed since the tests. Normal builds still compile from source.
 param(
   [Parameter(Mandatory)][ValidateSet('Anisotropic', 'FrameLimit', 'NpcMotion', 'StreamingFix', 'VegetationAndHairFix', 'Combined')]
   [string]$Mod,
-  [string]$Version = '')
+  [string]$Version = '',
+  [ValidatePattern('\A[0-9a-fA-F]{64}\z')][string]$TestedAddonSha256)
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 
@@ -19,7 +22,13 @@ if ($Version -notmatch '^[0-9]+(?:\.[0-9]+){1,3}(?:-[a-z0-9.-]+)?$') { throw 'In
 # common/dxc.cpp also carry DxilHash from the DirectX Shader Compiler's sources.
 $shipsDxc = $Mod -in 'NpcMotion', 'VegetationAndHairFix', 'Combined'
 
-& "$PSScriptRoot\build.ps1" -Target $name | Out-Null
+$binary = "build\$Mod\$name.addon64"
+if (-not $TestedAddonSha256) {
+  & "$PSScriptRoot\build.ps1" -Target $name | Out-Null
+  $TestedAddonSha256 = (Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash
+} elseif ((Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash -ne $TestedAddonSha256) {
+  throw "The built $name.addon64 differs from the measured build."
+}
 
 if ($shipsDxc) {
   # The pinned DirectX Shader Compiler release; only dxcompiler.dll and its licences are shipped.
@@ -40,7 +49,10 @@ New-Item -ItemType Directory -Path $stage | Out-Null
 try {
   $licenses = "$stage\$name\licenses"
   New-Item -ItemType Directory -Force $licenses | Out-Null
-  Copy-Item "build\$Mod\$name.addon64" $stage
+  Copy-Item -LiteralPath $binary -Destination $stage
+  if ((Get-FileHash -LiteralPath "$stage\$name.addon64" -Algorithm SHA256).Hash -ne $TestedAddonSha256) {
+    throw "The staged $name.addon64 differs from the selected build."
+  }
   if ($combined) {
     # FF7RebirthMods.ini: its own section, then each part's shipped ini as it is, with Load=1 after the section's name.
     $text = @(
@@ -91,7 +103,7 @@ try {
   $zip = Join-Path $dist "$name-v$Version.zip"
   [IO.Compression.ZipFile]::CreateFromDirectory($stage, $pending)
   if ($combined) {
-    & "$PSScriptRoot\tools\check_combined_package.ps1" -Archive $pending
+    & "$PSScriptRoot\tools\check_combined_package.ps1" -Archive $pending -AddonSha256 $TestedAddonSha256
   }
   [IO.File]::Move($pending, $zip, $true)
   Get-Item -LiteralPath $zip

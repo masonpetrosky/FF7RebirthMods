@@ -11,7 +11,8 @@ param(
   [string]$Tag = '',
   [switch]$StopGame,
   [switch]$WithDxc,
-  [string]$GameDir = 'C:\Program Files (x86)\Steam\steamapps\common\FINAL FANTASY VII REBIRTH\End\Binaries\Win64'
+  [string]$GameDir = 'C:\Program Files (x86)\Steam\steamapps\common\FINAL FANTASY VII REBIRTH\End\Binaries\Win64',
+  [ValidatePattern('\A[0-9a-fA-F]{64}\z')][string]$TestedAddonSha256
 )
 $ErrorActionPreference = 'Stop'
 
@@ -33,6 +34,10 @@ try {
   $srcDll = Join-Path $repoRoot 'build\Combined\FF7RebirthMods.addon64'
   if (-not (Test-Path $srcDll)) {
     throw "Built add-on not found: $srcDll (run .\build.ps1 FF7RebirthMods or pass -Build)"
+  }
+  $sourceHash = (Get-FileHash -LiteralPath $srcDll -Algorithm SHA256).Hash
+  if ($TestedAddonSha256 -and $sourceHash -ne $TestedAddonSha256) {
+    throw 'The built FF7RebirthMods.addon64 differs from the measured build.'
   }
   if (-not (Test-Path $GameDir)) {
     throw "Game Win64 directory not found: $GameDir"
@@ -86,17 +91,21 @@ try {
     }
   }
 
-  if ($PSCmdlet.ShouldProcess($dstDll, "Install FF7RebirthMods.addon64 ($gitSha$dirty)")) {
+  if ($PSCmdlet.ShouldProcess($dstDll, "Install FF7RebirthMods.addon64 ($sourceHash)")) {
     Copy-Item $srcDll $dstDll -Force
+    if ((Get-FileHash -LiteralPath $dstDll -Algorithm SHA256).Hash -ne $sourceHash) {
+      throw 'Installed FF7RebirthMods.addon64 differs from the selected build. Check the backup before starting the game.'
+    }
     if ($WithDxc) {
       New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dstDxc) | Out-Null
       Copy-Item $srcDxc $dstDxc -Force
     }
     New-Item -ItemType Directory -Force -Path $backupRoot | Out-Null
     $size = (Get-Item $dstDll).Length
-    $logLine = "{0}`t{1}{2}`t{3} bytes`tbackup={4}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $gitSha, $dirty, $size, $backupDir
+    # The checkout may have moved since the build, for example when committing measurements.
+    $logLine = "{0}`t{1}{2}`t{3} bytes`tsha256={4}`tbackup={5}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $gitSha, $dirty, $size, $sourceHash, $backupDir
     Add-Content -Path (Join-Path $backupRoot 'install-log.txt') -Value $logLine -Encoding UTF8
-    Write-Host "Installed $dstDll ($size bytes, commit $gitSha$dirty)" -ForegroundColor Green
+    Write-Host "Installed $dstDll ($size bytes, SHA-256 $sourceHash, checkout $gitSha$dirty)" -ForegroundColor Green
     Write-Host "Backup: $backupDir"
   }
 } finally {

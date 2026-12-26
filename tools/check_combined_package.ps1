@@ -1,6 +1,9 @@
 # Validate the actual Combined ZIP, including the default lighting profile.
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Archive)
+param(
+  [Parameter(Mandatory)][string]$Archive,
+  [ValidatePattern('\A[0-9a-fA-F]{64}\z')][string]$AddonSha256
+)
 $ErrorActionPreference = 'Stop'
 
 $files = @(
@@ -36,13 +39,19 @@ try {
   if ((Compare-Object $files $entries.FullName -CaseSensitive) -or ($entries | Where-Object Length -eq 0)) {
     throw 'Unexpected, missing or empty file in Combined ZIP.'
   }
-  $dxc = $zip.GetEntry('FF7RebirthMods/dxcompiler.dll').Open()
-  try {
-    $hash = (Get-FileHash -InputStream $dxc -Algorithm SHA256).Hash
-    if ($hash -ne '518CCA724267F5D89E1AB5610B70CDCB29311ED65BB9F20CE956F451E7245238') {
-      throw 'Expected dxcompiler.dll from DXC v1.10.2611, x64.'
-    }
-  } finally { $dxc.Dispose() }
+  $hashes = @{
+    # DXC v1.10.2611, x64
+    'FF7RebirthMods/dxcompiler.dll' = '518CCA724267F5D89E1AB5610B70CDCB29311ED65BB9F20CE956F451E7245238'
+  }
+  if ($AddonSha256) { $hashes['FF7RebirthMods.addon64'] = $AddonSha256 }
+  foreach ($file in $hashes.Keys) {
+    $stream = $zip.GetEntry($file).Open()
+    try {
+      if ((Get-FileHash -InputStream $stream -Algorithm SHA256).Hash -ne $hashes[$file]) {
+        throw "Unexpected SHA-256 for $file in Combined ZIP."
+      }
+    } finally { $stream.Dispose() }
+  }
 
   $reader = [IO.StreamReader]::new($zip.GetEntry('FF7RebirthMods.ini').Open())
   try {

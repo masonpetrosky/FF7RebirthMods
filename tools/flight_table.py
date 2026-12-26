@@ -88,17 +88,52 @@ def read_run(folder, mode):
     return build, first, (mean, low, gpu.mean())
 
 
-def table(root):
+# One name per mode across the install guide, release notes and lighting status.
+LABELS = {
+    "base": "Frame Limit alone (237 FPS cap)",
+    "game": "Mod on, lighting off (F2)",
+    "default": "Shadows and AO (default)",
+    "pt": "Path tracing, Performance",
+    "rt": "All four RT effects, Performance",
+    "ptq": "Path tracing, Quality",
+    "rtq": "All four RT effects, Quality",
+}
+
+
+def check_rates(name, text, rates):
+    """Read either the fixed-width guide or a Markdown table, without trusting the order of its rows."""
+    lines = [" ".join(line.replace("|", " ").split()) for line in text.splitlines()]
+    for mode, (fps, low) in rates.items():
+        label = LABELS[mode]
+        found = [line for line in lines if line.startswith(label + " ")]
+        expected = f"{label} {fps:.1f} {low:.1f}"
+        if found != [expected]:
+            raise ValueError(f"{name}: expected one row '{expected}', found {found}")
+
+
+def check_docs(build, rates):
+    repo = Path(__file__).resolve().parents[1]
+    for name in ("Combined/INSTALL.txt", "Combined/docs/release-notes.md", "RayTracing/docs/state.md"):
+        text = (repo / name).read_text(encoding="utf-8")
+        if name.endswith(".md") and not re.search(rf"\b{re.escape(build)}\b", text):
+            raise ValueError(f"{name}: missing measured build {build}")
+        check_rates(name, text, rates)
+
+
+def table(root, verify_docs=False):
     starts, builds, rows = set(), set(), []
+    passes = ([], [])
+    rates = {}
     for mode in PROFILES:
         pair = []
-        for suffix in ("", "_2"):
+        for index, suffix in enumerate(("", "_2")):
             folder = root / (mode + suffix)
             try:
                 build, first, stats = read_run(folder, mode)
                 if first in starts:
                     raise ValueError("duplicate run clock")
                 starts.add(first)
+                passes[index].append((first, mode))
                 if build:
                     builds.add(build)
                 if len(builds) > 1:
@@ -107,13 +142,21 @@ def table(root):
                 raise ValueError(f"{folder.name}: {error}") from error
             pair.append(stats)
         fps, low, gpu = np.mean(pair, axis=0)
+        rates[mode] = fps, low
         a, b = pair
         rows.append(
             f"| {mode} | {a[0]:.1f} / {b[0]:.1f} | {fps:.1f} | {a[1]:.1f} / {b[1]:.1f} | {low:.1f} | {gpu:.2f} |"
         )
+    forward = [mode for _, mode in sorted(passes[0])]
+    backward = [mode for _, mode in sorted(passes[1], reverse=True)]
+    if max(passes[0]) >= min(passes[1]) or forward != backward:
+        raise ValueError("expected a complete first pass and a second in reverse order")
+    build = next(iter(builds))
+    if verify_docs:
+        check_docs(build, rates)
     return "\n".join(
         [
-            f"Lighting build {next(iter(builds))}, 143 seconds per run",
+            f"Lighting build {build}, 143 seconds per run",
             "",
             "| Mode | FPS 1 / 2 | Mean FPS | Slowest 1% 1 / 2 | Mean slowest 1% | GPU busy ms |",
             "| --- | ---: | ---: | ---: | ---: | ---: |",
@@ -125,7 +168,9 @@ def table(root):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("folder", type=Path)
+    parser.add_argument("--check-docs", action="store_true", help="Check the guide, release notes and lighting status")
+    args = parser.parse_args()
     try:
-        print(table(parser.parse_args().folder))
+        print(table(args.folder, args.check_docs))
     except ValueError as error:
         sys.exit(f"No table. {error}")
