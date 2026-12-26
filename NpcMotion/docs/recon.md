@@ -200,6 +200,14 @@ Held against ReShade's own answer at each view asked for, in Kalm and on Chapter
 million copies, none apart. With the day's other changes Kalm runs at 143 to 145 fps, the GPU its limit. Of the 0.15 ms
 left, soft hair has 0.09; the rest is no more than two sessions differ by.
 
+**Heap reuse (2026-12-26)** The first version could direct up to 4,096 copy calls to the wrong heap after ReShade
+reused an index. A heap filled entirely by copies can arrive without a single write to announce it. A second case
+lost a copy when a scratch heap inherited the address of a shader-visible one. Both reproduced in
+`heap_views_test`. The mirror now resolves the first destination of each contiguous range within a call, caching the
+storage of the returned object only. The scratch check uses the current heap's visibility. Twelve alternating
+measurements each with `heap_views_test --time` gave a median 0.087 ms before and 0.117 ms after for 39,000 copies,
+no missed views. That lookup uses a test map. The Kalm timings above predate the change.
+
 **What ReShade adds for our events** (the thread busy 5.2 ms a frame without us, 6.2 with; two profiles side by side, by
 the Direct3D method the game called): barriers 0.19 ms, descriptor copies 0.16, constant buffers at the root 0.14 (its
 `push_descriptors` looks the buffer up by its address, behind a lock), buffer copies 0.10, pipelines 0.06, draws 0.05.

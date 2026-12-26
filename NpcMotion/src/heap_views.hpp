@@ -10,7 +10,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
@@ -32,9 +31,10 @@ class HandleSlots {
     return slots != nullptr && at < slots->size ? slots->all[at].load(std::memory_order_relaxed) : 0;
   }
 
-  // Slots `at` to `at` + `count` of a heap of `size`.
+  // Slots `at` to `at` + `count` of a heap of `size`. Never truncate a range when allocating its storage.
   Slot* Room(uint32_t at, uint32_t count, uint32_t size) {
-    const uint64_t needed = std::max<uint64_t>(uint64_t{at} + count, size);
+    if (count > UINT32_MAX - at) return nullptr;
+    const uint32_t needed = std::max(at + count, size);
     Slots* slots = slots_.load(std::memory_order_acquire);
     if (slots == nullptr || needed > slots->size) slots = Grow(needed);
     return slots->all.get() + at;
@@ -51,11 +51,11 @@ class HandleSlots {
   // (A new heap may get the address of one that is gone, and be the larger: room for all of it at the first slot asked
   // for, as Copies goes on from there without asking. The old slots stay until the mirror goes, for a thread that still
   // reads them.)
-  Slots* Grow(uint64_t needed) {
+  Slots* Grow(uint32_t needed) {
     const std::lock_guard lock(growing_);
     Slots* old = slots_.load(std::memory_order_relaxed);
     if (old != nullptr && needed <= old->size) return old;  // another thread was first
-    kept_.push_back(std::make_unique<Slots>(static_cast<uint32_t>(needed)));
+    kept_.push_back(std::make_unique<Slots>(needed));
     Slots* slots = kept_.back().get();
     for (uint32_t i = 0; old != nullptr && i < old->size; ++i)
       slots->all[i].store(old->all[i].load(std::memory_order_relaxed), std::memory_order_relaxed);
@@ -96,10 +96,11 @@ class HeapTable {
   // of a handle what it is, here and below.
   template <typename Ask>
   void Write(uint64_t descriptor, const uint64_t* views, uint32_t count, Ask&& ask) {
+    if (count == 0) return;
     // (Asked every time: views are made some tens of times a frame, and a heap that gets the handles of one that is
     // gone must be known by its first.)
     const Descriptor found = ask(descriptor);
-    if (found.heap == 0 || !found.views) return;
+    if (found.heap == 0 || !found.views || count > UINT32_MAX - found.at) return;
     Heap& heap = Of(found.heap);
     Name(heap, descriptor - uint64_t{found.at} * found.step, found);
     Put(heap.views, found, count, [&](uint32_t i) { return views != nullptr ? views[i] : 0; });
@@ -114,6 +115,7 @@ class HeapTable {
     // `count` descriptors from the handle `from` on are copied to where `to` is.
     template <typename Ask>
     void Add(uint64_t from, uint64_t to, uint32_t count, Ask&& ask) {
+      if (count == 0) return;
       if (to != next_ || count > room_) Begin(to, count, ask);
       if (slots_ != nullptr) {
         if (scratch_) [[unlikely]]
@@ -131,11 +133,14 @@ class HeapTable {
     void Begin(uint64_t to, uint32_t count, Ask&& ask) {
       const Place place = heaps_.At(to, ask);
       slots_ = place.heap != nullptr ? place.heap->copies.Room(place.at, count, place.size) : nullptr;
-      if (place.heap != nullptr && !place.heap->copied_into.load(std::memory_order_relaxed)) {
+      if (place.heap != nullptr && !place.heap->copied_into.load(std::memory_order_relaxed))
         place.heap->copied_into.store(true, std::memory_order_relaxed);
-        if (!place.visible) heaps_.scratch_.store(true, std::memory_order_relaxed);
-      }
       scratch_ = heaps_.scratch_.load(std::memory_order_relaxed);
+      // A scratch heap may get the address of a visible heap already copied into.
+      if (!scratch_ && place.heap != nullptr && !place.visible) {
+        heaps_.scratch_.store(true, std::memory_order_relaxed);
+        scratch_ = true;
+      }
       next_ = to;
       step_ = place.step;
       room_ = std::max(place.size - std::min(place.at, place.size), count);
@@ -150,18 +155,8 @@ class HeapTable {
 
   // The view a slot of a heap shows, for the draws, which nearly all ask of the same heap.
   uint64_t View(uint64_t heap, uint32_t at) const {
-    struct Last {
-      uint64_t life = 0, handle = 0;
-      const Heap* heap = nullptr;
-    };
-    static thread_local constinit Last last;
-    if (last.handle != heap || last.life != life_) {
-      const auto it = heaps_.find(heap);
-      if (it == heaps_.end()) return 0;
-      last = {life_, heap, it->second.get()};
-    }
     // (More than one step where a heap was copied from before anything was copied into it.)
-    const Heap* in = last.heap;
+    const Heap* in = Find(heap);
     for (int steps = 0; in != nullptr && steps < 4; ++steps) {
       const uint64_t from = in->copies[at];
       if (from == 0) return in->views[at];
@@ -169,10 +164,6 @@ class HeapTable {
     }
     return 0;
   }
-
-  // How many uses of a heap's handles a thread makes before it asks again whose they are: as a heap may go and another
-  // get them. (The heap the game draws from has some thousands a frame.)
-  static constexpr uint32_t kUses = 4096;
 
  private:
   // Where a descriptor lies.
@@ -185,43 +176,17 @@ class HeapTable {
   template <typename Handle>
   static void Put(HandleSlots& slots, const Descriptor& found, uint32_t count, Handle&& handle) {
     HandleSlots::Slot* const room = slots.Room(found.at, count, found.size);
+    if (room == nullptr) return;
     for (uint32_t i = 0; i < count; ++i) room[i].store(handle(i), std::memory_order_relaxed);
   }
 
-  // The place of a handle. A heap's handles follow one another evenly, as the game counts from one to the next itself:
-  // what `ask` says of one tells the others, and a thread keeps the spans it met.
+  // ReShade can reuse a heap index between copy calls without any intervening update. Only Copies::Add can keep
+  // counting through a range, and only for the contiguous destinations of the same call.
   template <typename Ask>
   Place At(uint64_t descriptor, Ask&& ask) {
-    struct Span {
-      uint64_t life = 0, first = 0, bytes = 0;
-      Heap* heap = nullptr;
-      uint32_t size = 0, shift = 0, uses = 0;
-      bool visible = false;
-    };
-    static constexpr unsigned kBits = 9;
-    static thread_local std::unique_ptr<Span[]> spans;
-    if (spans == nullptr) spans = std::make_unique<Span[]>(size_t{1} << kBits);
-    // (By the megabyte: a heap of the usual few thousand slots is in one, the one the game draws from in several.)
-    Span& span = spans[((descriptor >> 20) * 0x9E3779B97F4A7C15ull) >> (64 - kBits)];
-    if (const uint64_t into = descriptor - span.first; into < span.bytes && span.life == life_ && span.uses != 0) {
-      --span.uses;
-      return {span.heap, static_cast<uint32_t>(into >> span.shift), span.size, 1u << span.shift, span.visible};
-    }
     const Descriptor found = ask(descriptor);
     if (found.heap == 0) return {};
-    Heap* const heap = found.views ? &Of(found.heap) : nullptr;
-    if (std::has_single_bit(found.step)) {
-      const auto shift = static_cast<uint32_t>(std::countr_zero(found.step));
-      span = {life_,
-              descriptor - (uint64_t{found.at} << shift),
-              uint64_t{found.size} << shift,
-              heap,
-              found.size,
-              shift,
-              kUses,
-              found.visible};
-    }
-    return {heap, found.at, found.size, found.step, found.visible};
+    return {found.views ? &Of(found.heap) : nullptr, found.at, found.size, found.step, found.visible};
   }
 
   // Copies where some heap is a scratch space of the game's: copied into, and from there again. (None has been seen.)
@@ -231,19 +196,36 @@ class HeapTable {
     for (uint32_t i = 0; i < count; ++i, from += step, to += step) {
       const Place source = At(from, ask), dest = At(to, ask);
       if (dest.heap == nullptr) continue;
+      auto* const slot = dest.heap->copies.Room(dest.at, 1, dest.size);
+      if (slot == nullptr) continue;
       const bool scratch = source.heap != nullptr && source.heap->copied_into.load(std::memory_order_relaxed);
       const uint64_t copy = scratch ? source.heap->copies[source.at] : from;
-      if (copy == 0)
-        dest.heap->views.Room(dest.at, 1, dest.size)->store(source.heap->views[source.at], std::memory_order_relaxed);
-      dest.heap->copies.Room(dest.at, 1, dest.size)->store(copy, std::memory_order_relaxed);
+      if (copy == 0) {
+        const uint64_t view = source.heap != nullptr ? source.heap->views[source.at] : 0;
+        if (auto* direct = dest.heap->views.Room(dest.at, 1, dest.size)) direct->store(view, std::memory_order_relaxed);
+      }
+      slot->store(copy, std::memory_order_relaxed);
     }
   }
 
+  Heap* Find(uint64_t handle) const {
+    // Cache only the mirror storage, keyed by the object ReShade just returned. The table never removes it.
+    struct Last {
+      uint64_t life = 0, handle = 0;
+      Heap* heap = nullptr;
+    };
+    static thread_local constinit Last last;
+    if (last.handle == handle && last.life == life_) return last.heap;
+    const auto it = heaps_.find(handle);
+    if (it == heaps_.end()) return nullptr;
+    last = {life_, handle, it->second.get()};
+    return last.heap;
+  }
+
   Heap& Of(uint64_t handle) {
-    auto it = heaps_.find(handle);
-    // (Two threads may both make one: the first in stays, and both have it.)
-    if (it == heaps_.end()) it = heaps_.insert({handle, std::make_shared<Heap>()}).first;
-    return *it->second;
+    if (auto* heap = Find(handle)) return *heap;
+    // Two threads may both make one. Both use the first to be inserted.
+    return *heaps_.insert({handle, std::make_shared<Heap>()}).first->second;
   }
 
   // The descriptors from the handle `first` on are this heap's from now on.

@@ -48,12 +48,13 @@ The user asked two things.
 - Tested `3c2c28b` in the game at the Chapter 12 river and on the ship with frame generation at 2x and 4x.
   The bundled Streamline 2.8 skips the 8-bit UI pass. With the game closed, `build/NpcMotion/fg_ui_alpha_test.exe`
   runs that same pass on D3D12 and checks both the image and the handling of retired command lists.
+- NPC Motion's descriptor mirror now asks ReShade for the destination on each new copy range. Reused indices and
+  scratch heaps taking a visible heap's address both failed under the previous cache. See `NpcMotion/docs/recon.md`.
 
 ## Open, in the order I would take it
 
-1. **Further checks from the code review.** A stale handle span if ReShade reuses a descriptor heap's index,
-   `MethodHook::Remove` when another tool hooks over ours, and the GPU marks staying with the first device in
-   multi-device test setups.
+1. **Further checks from the code review.** `MethodHook::Remove` when another tool hooks over ours, and the GPU
+   marks staying with the first device in multi-device test setups.
 2. **The table of frame rates.** Today's figures are one run a mode, made before the last three savings, and Quality's are
    from the day before. Two runs each, with the monitor on: `bash tools/time_arms.sh final_a base game default rt pt
    rtq ptq`, then the same with `_2`. They belong in `RayTracing/docs/state.md`, `Combined/INSTALL.txt`, `Combined/docs/release-notes.md` and the

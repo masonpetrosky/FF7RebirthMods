@@ -141,6 +141,10 @@ void Scratch() {
   heaps.Copy(table, kScratch, 6, kOnline, 24, 1);
   heaps.Copy(table, kViews, 5, kOnline, 25, 1);
   Check(shows(24) == 300 && shows(25) == 105, "a view made there, and copies from where nothing is copied to");
+  HeapTable::Copies(table).Add(0, heaps.Of(kOnline, 25), 1, heaps);
+  Check(shows(25) == 0, "a null scratch source clears the copied view");
+  npcmotion::HandleSlots slots;
+  Check(slots.Room(UINT32_MAX - 1, 4, 8) == nullptr && slots.Empty(), "a range that overflows cannot wrap its storage");
 }
 
 void Handles() {
@@ -154,10 +158,13 @@ void Handles() {
   HeapTable table;
   for (uint32_t i = 0; i < 2048; ++i) heaps.Write(table, kA, i, i + 1);
   heaps.asked = 0;
-  for (uint32_t i = 0; i < 2048; ++i) heaps.Copy(table, kA, i, kOnline, 2047 - i, 1);
+  {
+    HeapTable::Copies call(table);
+    for (uint32_t i = 0; i < 2048; ++i) call.Add(heaps.Of(kA, 2047 - i), heaps.Of(kOnline, i), 1, heaps);
+  }
   bool right = true;
   for (uint32_t i = 0; i < 2048; ++i) right &= table.View(0x6000, 2047 - i) == i + 1;
-  Check(right && heaps.asked == 1, "one question tells the place of all of a heap's handles");
+  Check(right && heaps.asked == 1, "one question serves all the contiguous copies of one call");
   heaps.Copy(table, kSamplers, 3, kSamplers, 4, 2);
   heaps.Copy(table, kA, 3, 77, 4, 1);
   Check(table.View(0x2000, 4) == 0, "samplers and handles of no heap are passed over");
@@ -170,11 +177,16 @@ void Handles() {
   for (uint32_t i = 0; i < 1000000; i += 777) right &= table.View(0x4000, i) == i % 2048 + 1;
   Check(right, "the large heap the game draws from");
 
-  // The heap that is drawn from goes, another gets its handles: found again within the uses a thread's memory has.
+  // No update announces reuse of a copy-only heap's index. The very next call can be for another object.
+  heaps.Copy(table, kA, 1, kOnline, 5, 1);
   heaps.by_index[kOnline] = {0x7000, 2048, Kind::kVisible};
-  uint32_t uses = 0;
-  for (; table.View(0x7000, 5) == 0 && uses < 100000; ++uses) heaps.Copy(table, kA, 5, kOnline, 5, 1);
-  Check(uses > 1 && uses <= HeapTable::kUses + 1, "another heap with the same handles is known in time");
+  heaps.Copy(table, kA, 5, kOnline, 5, 1);
+  Check(table.View(0x7000, 5) == 6 && table.View(0x6000, 5) == 2, "the first copy goes to the replacement heap");
+  const uint64_t old = heaps.Of(kOnline, 6);
+  heaps.by_index.erase(kOnline);
+  HeapTable::Copies(table).Add(heaps.Of(kA, 6), old, 1, heaps);
+  Check(table.View(0x7000, 6) == 0, "an unassigned handle cannot write to the last heap");
+  heaps.by_index[kOnline] = {0x7000, 2048, Kind::kVisible};
 
   // The same of one the views are made in, known by its first view; and one of another size at the old one's address.
   heaps.by_index[kA] = {0x8000, 2048};
@@ -212,6 +224,26 @@ void Handles() {
   const bool before = second.View(0x7000, 0) == 0;
   heaps.Copy(second, 9, 0, kOnline, 1, 1);
   Check(before && second.View(0x7000, 0) == 0, "a new table does not know the last one's heaps");
+}
+
+void ReusedScratch() {
+  Heaps heaps;
+  heaps.by_index = {{1, {0x1000, 8}}, {3, {0x2000, 8, Kind::kVisible}}, {5, {0x3000, 8, Kind::kVisible}}};
+  HeapTable table;
+  heaps.Write(table, 1, 0, 100);
+  heaps.Write(table, 1, 1, 101);
+  heaps.Copy(table, 1, 1, 3, 0, 1);
+  // The address of the visible heap now belongs to a scratch heap. The old thread is still copying.
+  std::thread([&] {
+    heaps.by_index.erase(3);
+    heaps.by_index[7] = {0x2000, 8};
+    heaps.Copy(table, 1, 0, 7, 0, 1);
+  }).join();
+  heaps.Copy(table, 7, 0, 5, 0, 1);
+  heaps.Copy(table, 1, 1, 7, 0, 1);
+  heaps.Copy(table, 7, 0, 5, 1, 1);
+  Check(table.View(0x3000, 0) == 100 && table.View(0x3000, 1) == 101,
+        "a scratch heap at a visible heap's old address preserves each copy");
 }
 
 // Threads that write their own slots of heaps they share: nothing is lost.
@@ -289,6 +321,7 @@ int main(int argc, char** argv) {
   Copies();
   Scratch();
   Handles();
+  ReusedScratch();
   Threads();
   std::printf("%s\n", g_failed == 0 ? "PASS" : "FAIL");
   return g_failed == 0 ? 0 : 1;
