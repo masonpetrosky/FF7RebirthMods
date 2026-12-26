@@ -47,6 +47,7 @@
 #include "sun_scale.hpp"
 #include "view_layout.h"
 #include "water.hpp"
+#include "water_indirect.hpp"
 #include "water_patch.hpp"
 
 namespace ff7rt::addon {
@@ -1022,6 +1023,8 @@ struct __declspec(uuid("3f8c2b6e-91d4-4a7e-b5c0-6e2d8a4f1c97")) CommandListData 
   uint32_t direct_frame = 0;
   bool direct_cut = false;  // g_new_shot at that frame's SampleGI
 };
+inline thread_local WaterIndirect<command_list> t_water_indirect;
+
 inline CommandListData* DataOf(command_list* cmd_list) {
   return ff7r::OwnData<CommandListData>::Of(cmd_list);
 }

@@ -37,6 +37,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "command_lists.hpp"
 #include "common/addon.hpp"
 #include "common/dxc.hpp"
 #include "common/game_code.hpp"
@@ -293,7 +294,10 @@ struct BoundStage {
     constants.clear();
   }
 };
+struct CommandListData;
+using CommandLists = npcmotion::CommandLists<CommandListData>;
 struct __declspec(uuid("9b5d3c21-7e64-4f0a-8c1d-2a6e9f4b7d38")) CommandListData {
+  CommandLists::Key key;
   bool skinned = false;
   SkinRegisters registers;
   pipeline_layout layout = {0};
@@ -316,13 +320,12 @@ CommandListData* DataOf(command_list* cmd_list) {
   return ff7r::OwnData<CommandListData>::Of(cmd_list);
 }
 
-std::shared_mutex g_cmd_map_mutex;
-std::unordered_map<void*, CommandListData*> g_cmd_map;
+CommandLists g_cmd_map;
 std::atomic<ID3D12DescriptorHeap*> g_global_srv_heap{nullptr};
 std::atomic<ID3D12DescriptorHeap*> g_global_smp_heap{nullptr};
 std::atomic<uint32_t> g_srv_desc_inc{0};
 std::atomic<uint32_t> g_smp_desc_inc{0};
-thread_local CommandListData* t_last_cmd_data = nullptr;
+thread_local CommandLists::Key t_last_cmd;
 thread_local bool t_in_uialpha = false;
 
 D3D12_GPU_VIRTUAL_ADDRESS BufferGpuVa(const buffer_range& r) {
@@ -374,101 +377,91 @@ using ff7r::KeyPressed;
 ff7r::Part g_part("NpcMotion");  // its log lines and settings
 namespace code = ff7r::game_code;
 
-CommandListData* FindCmdData(void* cmd_ptr) {
-  {
-    std::shared_lock lock(g_cmd_map_mutex);
-    if (const auto it = g_cmd_map.find(cmd_ptr); it != g_cmd_map.end()) return it->second;
-  }
-  return t_last_cmd_data;
-}
-
 void* BeginUiAlphaDispatch(void* cmd_buf) {
   t_in_uialpha = true;
-  CommandListData* data = FindCmdData(cmd_buf);
-  if (data && data->native_list) return data->native_list;
-  return cmd_buf;
+  const auto read = g_cmd_map.Find(cmd_buf, t_last_cmd);
+  auto* list = read.data ? read.data->native_list : nullptr;
+  // Keep the native object alive across the dispatch without holding a map lock while creating GPU resources.
+  if (list) list->AddRef();
+  return list;
 }
 
 void EndUiAlphaDispatch(void* cmd_buf, void* unwrapped_cmd) {
-  if (unwrapped_cmd) {
-    auto* list = static_cast<ID3D12GraphicsCommandList*>(unwrapped_cmd);
-    CommandListData* data = FindCmdData(cmd_buf);
+  struct Exit {
+    ~Exit() { t_in_uialpha = false; }
+  } exit;
+  if (!unwrapped_cmd) return;
+  auto* list = static_cast<ID3D12GraphicsCommandList*>(unwrapped_cmd);
+  const auto read = g_cmd_map.Find(unwrapped_cmd);
+  CommandListData* data = read.data;
+  if (!data || data->native_list != list) return;
 
-    ID3D12DescriptorHeap* heaps[2] = {};
-    UINT n_heaps = 0;
-    ID3D12DescriptorHeap* srv_h =
-        data && data->srv_heap ? data->srv_heap : g_global_srv_heap.load(std::memory_order_relaxed);
-    ID3D12DescriptorHeap* smp_h =
-        data && data->smp_heap ? data->smp_heap : g_global_smp_heap.load(std::memory_order_relaxed);
-    if (srv_h) heaps[n_heaps++] = srv_h;
-    if (smp_h) heaps[n_heaps++] = smp_h;
-    if (n_heaps > 0) list->SetDescriptorHeaps(n_heaps, heaps);
+  ID3D12DescriptorHeap* heaps[2] = {};
+  UINT n_heaps = 0;
+  ID3D12DescriptorHeap* srv_h = data->srv_heap ? data->srv_heap : g_global_srv_heap.load(std::memory_order_relaxed);
+  ID3D12DescriptorHeap* smp_h = data->smp_heap ? data->smp_heap : g_global_smp_heap.load(std::memory_order_relaxed);
+  if (srv_h) heaps[n_heaps++] = srv_h;
+  if (smp_h) heaps[n_heaps++] = smp_h;
+  if (n_heaps > 0) list->SetDescriptorHeaps(n_heaps, heaps);
 
-    static bool logged_restore = false;
-    if (!logged_restore) {
-      logged_restore = true;
-      char msg[240];
-      snprintf(msg, sizeof(msg),
-               "[DLSS-FG] RestoreCmdList: in=%p raw=%p matched=%d srv=%p smp=%p gfx_rs=%p cmp_rs=%p pso=%p", cmd_buf,
-               unwrapped_cmd, (data && data->native_list == unwrapped_cmd) ? 1 : 0, static_cast<void*>(srv_h),
-               static_cast<void*>(smp_h), data ? reinterpret_cast<void*>(data->gfx.layout.handle) : nullptr,
-               data ? reinterpret_cast<void*>(data->cmp.layout.handle) : nullptr,
-               data ? static_cast<void*>(data->last_pso) : nullptr);
-      g_part.Log(reshade::log::level::info, msg);
-    }
-
-    auto table_in_heaps = [&](uint64_t ptr) -> bool {
-      if (ptr == 0 || !data) return false;
-      if (srv_h && ptr >= data->srv_start && ptr < data->srv_end) return true;
-      if (smp_h && ptr >= data->smp_start && ptr < data->smp_end) return true;
-      return false;
-    };
-
-    if (data && data->native_list == unwrapped_cmd) {
-      if (data->gfx.layout != 0) {
-        list->SetGraphicsRootSignature(reinterpret_cast<ID3D12RootSignature*>(data->gfx.layout.handle));
-        for (UINT i = 0; i < data->gfx.tables.size(); ++i)
-          if (table_in_heaps(data->gfx.tables[i].handle))
-            list->SetGraphicsRootDescriptorTable(i, D3D12_GPU_DESCRIPTOR_HANDLE{data->gfx.tables[i].handle});
-        for (UINT i = 0; i < data->gfx.buffers.size(); ++i) {
-          const D3D12_GPU_VIRTUAL_ADDRESS va = BufferGpuVa(data->gfx.buffers[i].range);
-          if (va == 0) continue;
-          if (data->gfx.buffers[i].type == descriptor_type::constant_buffer)
-            list->SetGraphicsRootConstantBufferView(i, va);
-          else if (data->gfx.buffers[i].type == descriptor_type::buffer_shader_resource_view)
-            list->SetGraphicsRootShaderResourceView(i, va);
-          else if (data->gfx.buffers[i].type == descriptor_type::buffer_unordered_access_view)
-            list->SetGraphicsRootUnorderedAccessView(i, va);
-        }
-        for (UINT i = 0; i < data->gfx.constants.size(); ++i)
-          if (!data->gfx.constants[i].empty())
-            list->SetGraphicsRoot32BitConstants(i, static_cast<UINT>(data->gfx.constants[i].size()),
-                                                data->gfx.constants[i].data(), 0);
-      }
-      if (data->cmp.layout != 0) {
-        list->SetComputeRootSignature(reinterpret_cast<ID3D12RootSignature*>(data->cmp.layout.handle));
-        for (UINT i = 0; i < data->cmp.tables.size(); ++i)
-          if (table_in_heaps(data->cmp.tables[i].handle))
-            list->SetComputeRootDescriptorTable(i, D3D12_GPU_DESCRIPTOR_HANDLE{data->cmp.tables[i].handle});
-        for (UINT i = 0; i < data->cmp.buffers.size(); ++i) {
-          const D3D12_GPU_VIRTUAL_ADDRESS va = BufferGpuVa(data->cmp.buffers[i].range);
-          if (va == 0) continue;
-          if (data->cmp.buffers[i].type == descriptor_type::constant_buffer)
-            list->SetComputeRootConstantBufferView(i, va);
-          else if (data->cmp.buffers[i].type == descriptor_type::buffer_shader_resource_view)
-            list->SetComputeRootShaderResourceView(i, va);
-          else if (data->cmp.buffers[i].type == descriptor_type::buffer_unordered_access_view)
-            list->SetComputeRootUnorderedAccessView(i, va);
-        }
-        for (UINT i = 0; i < data->cmp.constants.size(); ++i)
-          if (!data->cmp.constants[i].empty())
-            list->SetComputeRoot32BitConstants(i, static_cast<UINT>(data->cmp.constants[i].size()),
-                                               data->cmp.constants[i].data(), 0);
-      }
-      if (data->last_pso) list->SetPipelineState(data->last_pso);
-    }
+  static bool logged_restore = false;
+  if (!logged_restore) {
+    logged_restore = true;
+    char msg[240];
+    snprintf(msg, sizeof(msg),
+             "[DLSS-FG] RestoreCmdList: in=%p raw=%p matched=1 srv=%p smp=%p gfx_rs=%p cmp_rs=%p pso=%p", cmd_buf,
+             unwrapped_cmd, static_cast<void*>(srv_h), static_cast<void*>(smp_h),
+             reinterpret_cast<void*>(data->gfx.layout.handle), reinterpret_cast<void*>(data->cmp.layout.handle),
+             static_cast<void*>(data->last_pso));
+    g_part.Log(reshade::log::level::info, msg);
   }
-  t_in_uialpha = false;
+
+  auto table_in_heaps = [&](uint64_t ptr) -> bool {
+    if (ptr == 0) return false;
+    if (srv_h && ptr >= data->srv_start && ptr < data->srv_end) return true;
+    if (smp_h && ptr >= data->smp_start && ptr < data->smp_end) return true;
+    return false;
+  };
+
+  if (data->gfx.layout != 0) {
+    list->SetGraphicsRootSignature(reinterpret_cast<ID3D12RootSignature*>(data->gfx.layout.handle));
+    for (UINT i = 0; i < data->gfx.tables.size(); ++i)
+      if (table_in_heaps(data->gfx.tables[i].handle))
+        list->SetGraphicsRootDescriptorTable(i, D3D12_GPU_DESCRIPTOR_HANDLE{data->gfx.tables[i].handle});
+    for (UINT i = 0; i < data->gfx.buffers.size(); ++i) {
+      const D3D12_GPU_VIRTUAL_ADDRESS va = BufferGpuVa(data->gfx.buffers[i].range);
+      if (va == 0) continue;
+      if (data->gfx.buffers[i].type == descriptor_type::constant_buffer) list->SetGraphicsRootConstantBufferView(i, va);
+      else if (data->gfx.buffers[i].type == descriptor_type::buffer_shader_resource_view)
+        list->SetGraphicsRootShaderResourceView(i, va);
+      else if (data->gfx.buffers[i].type == descriptor_type::buffer_unordered_access_view)
+        list->SetGraphicsRootUnorderedAccessView(i, va);
+    }
+    for (UINT i = 0; i < data->gfx.constants.size(); ++i)
+      if (!data->gfx.constants[i].empty())
+        list->SetGraphicsRoot32BitConstants(i, static_cast<UINT>(data->gfx.constants[i].size()),
+                                            data->gfx.constants[i].data(), 0);
+  }
+  if (data->cmp.layout != 0) {
+    list->SetComputeRootSignature(reinterpret_cast<ID3D12RootSignature*>(data->cmp.layout.handle));
+    for (UINT i = 0; i < data->cmp.tables.size(); ++i)
+      if (table_in_heaps(data->cmp.tables[i].handle))
+        list->SetComputeRootDescriptorTable(i, D3D12_GPU_DESCRIPTOR_HANDLE{data->cmp.tables[i].handle});
+    for (UINT i = 0; i < data->cmp.buffers.size(); ++i) {
+      const D3D12_GPU_VIRTUAL_ADDRESS va = BufferGpuVa(data->cmp.buffers[i].range);
+      if (va == 0) continue;
+      if (data->cmp.buffers[i].type == descriptor_type::constant_buffer) list->SetComputeRootConstantBufferView(i, va);
+      else if (data->cmp.buffers[i].type == descriptor_type::buffer_shader_resource_view)
+        list->SetComputeRootShaderResourceView(i, va);
+      else if (data->cmp.buffers[i].type == descriptor_type::buffer_unordered_access_view)
+        list->SetComputeRootUnorderedAccessView(i, va);
+    }
+    for (UINT i = 0; i < data->cmp.constants.size(); ++i)
+      if (!data->cmp.constants[i].empty())
+        list->SetComputeRoot32BitConstants(i, static_cast<UINT>(data->cmp.constants[i].size()),
+                                           data->cmp.constants[i].data(), 0);
+  }
+  if (data->last_pso) list->SetPipelineState(data->last_pso);
 }
 
 // Presents so far (every one, also those of frames that DLSS frame generation adds: not a count of the game's frames).
@@ -891,23 +884,16 @@ void OnDestroyPipeline(device*, pipeline pipeline) {
 void OnInitCommandList(command_list* cmd_list) {
   auto* data = ff7r::OwnData<CommandListData>::Create(cmd_list);
   data->native_list = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());
-  std::unique_lock lock(g_cmd_map_mutex);
-  g_cmd_map[reinterpret_cast<void*>(cmd_list->get_native())] = data;
-  g_cmd_map[static_cast<void*>(cmd_list)] = data;
+  data->key = g_cmd_map.Add(cmd_list, data->native_list, data);
 }
 
 void OnDestroyCommandList(command_list* cmd_list) {
-  auto* data = DataOf(cmd_list);
-  if (t_last_cmd_data == data) t_last_cmd_data = nullptr;
-  {
-    std::unique_lock lock(g_cmd_map_mutex);
-    g_cmd_map.erase(reinterpret_cast<void*>(cmd_list->get_native()));
-    g_cmd_map.erase(static_cast<void*>(cmd_list));
-  }
+  g_cmd_map.Remove(cmd_list, reinterpret_cast<void*>(cmd_list->get_native()));
   ff7r::OwnData<CommandListData>::Destroy(cmd_list);
 }
 
 void OnResetCommandList(command_list* cmd_list) {
+  if (t_last_cmd.list == cmd_list) t_last_cmd = {};
   auto* data = DataOf(cmd_list);
   if (data == nullptr) return;
   data->skinned = false;
@@ -932,7 +918,7 @@ void OnBindPipeline(command_list* cmd_list, pipeline_stage stages, pipeline pipe
   if (data == nullptr) return;
   if ((stages & (pipeline_stage::vertex_shader | pipeline_stage::pixel_shader | pipeline_stage::compute_shader)) != 0) {
     data->last_pso = reinterpret_cast<ID3D12PipelineState*>(pipeline.handle);
-    t_last_cmd_data = data;
+    t_last_cmd = data->key;
   }
   if ((stages & pipeline_stage::vertex_shader) == 0) return;
   // (Most pipelines draw no characters, and this is every bind: what the map said of one is kept.)
@@ -952,7 +938,7 @@ void OnBindDescriptorTables(command_list* cmd_list, shader_stage stages, pipelin
   if (t_in_uialpha) return;
   auto* data = DataOf(cmd_list);
   if (data == nullptr) return;
-  t_last_cmd_data = data;
+  t_last_cmd = data->key;
   device* const dev = cmd_list->get_device();
   for (uint32_t i = 0; i < count; ++i) TrackHeapOfTable(dev, data, tables[i]);
   if ((stages & shader_stage::all_graphics) != 0) {
@@ -1368,7 +1354,7 @@ void OnBarrier(command_list*, uint32_t count, const resource* resources, const r
 
 bool OnClearRenderTargetView(command_list* cmd_list, resource_view rtv, const float color[4], uint32_t, const rect*) {
   if (cmd_list && rtv.handle != 0) {
-    if (auto* data = DataOf(cmd_list)) t_last_cmd_data = data;
+    if (auto* data = DataOf(cmd_list)) t_last_cmd = data->key;
     const resource res = cmd_list->get_device()->get_resource_from_view(rtv);
     if (res.handle != 0) npcmotion::dlss_fg::OnClearRtv(reinterpret_cast<void*>(res.handle), color);
   }

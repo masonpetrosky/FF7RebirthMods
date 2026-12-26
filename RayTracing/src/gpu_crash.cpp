@@ -242,7 +242,7 @@ const char* MarkerName(uint32_t run) {
     case 21:
       return "the close's characters and props processed in the list";
     case 22:
-      return "the close's check sample";
+      return "our depth check";
     case 23:
       return "the close's readbacks";
     case 24:
@@ -263,6 +263,12 @@ const char* MarkerName(uint32_t run) {
       return "our subsurface guide pass";
     case 32:
       return "our copy of the level's shadow map";
+    case 33:
+      return "the end of our work in the list";
+    case 34:
+      return "the recording was discarded";
+    case 35:
+      return "the depth check's scene";
     default:
       return "";
   }
@@ -338,10 +344,14 @@ std::string MarkersReached(const CrumbRing& crumbs) {
     open.erase(open.begin() + static_cast<ptrdiff_t>(i));
   };
   std::vector<uint32_t> reached;  // the last of all
-  for (uint32_t n = first; last != 0 && n <= last; ++n) {
+  for (uint32_t n = first; n != 0 && n <= last; ++n) {
     const CrumbRing::Crumb crumb = crumbs.At(n);
     size_t i = 0;
     while (i < open.size() && open[i].list != crumb.list) ++i;
+    if (crumb.marker == Marker::kDiscarded) {
+      if (i < open.size()) open.erase(open.begin() + static_cast<ptrdiff_t>(i));
+      continue;
+    }
     if (crumb.marker == Marker::kBegins && i < open.size()) end(i), i = open.size();
     if (i == open.size()) open.push_back({crumb.list, 0, 0, n});
     if (crumb.marker == Marker::kBegins) continue;
@@ -370,7 +380,7 @@ std::string MarkersReached(const CrumbRing& crumbs) {
     else out += "none of our markers reached; ";
     out += "not reached:";
     uint32_t shown = 0;
-    for (uint32_t n = stop.missed; n <= last && shown < kMarkersShown; ++n) {
+    for (uint32_t n = stop.missed; n != 0 && n <= last && shown < kMarkersShown; ++n) {
       const CrumbRing::Crumb crumb = crumbs.At(n);
       if (crumb.list != stop.list) continue;
       if (crumb.marker == Marker::kBegins) break;

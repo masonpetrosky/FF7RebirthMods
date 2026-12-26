@@ -35,26 +35,22 @@ The user asked two things.
    from 49 to **55** fps, the default from 71 to **74**. Since those runs two pixels of scenery share a ray in ray
    tracing's Performance setting, about 0.5 ms less there alone. `RayTracing/docs/recon.md`, the sections dated 2026-12-26.
 
+## Command list fixes (2026-12-26)
+
+- Frame generation's HDR UI pass looks up the thread's last bind by list and serial. It holds the native list until
+  state is restored and leaves the game's alpha in place if there is no live match. A canceled indirect water draw
+  cannot hand its state to the next callback. The native call must match the list, arguments, offset and count.
+  `tools/command_list_test.cpp` checks both paths, including destruction on another thread and address reuse.
+- The GPU report marks the end of our work on a game's list and on our own. It separates each recording, identifies
+  the depth check's scene and trace, and ignores abandoned recordings. With the game closed,
+  `RayTracing/build/gpu_crash_test.exe reached` simulates a stop in the final readbacks without removing the device.
+  Keep the `reached` argument. The other modes intentionally fault the GPU.
+
 ## Open, in the order I would take it
 
-1. **Four faults found by reading the code that runs per draw.** Each was checked in the source, none is fixed. (A fifth,
-   writing past the end of the descriptor mirror's memory when a larger heap took a freed one's address, is fixed and has
-   its test in `NpcMotion/tests/heap_views_test.cpp`.)
-   - *A use after free in frame generation's UI pass:* `t_last_cmd_data` in `NpcMotion/src/addon.cpp` can outlive its
-     command list. Plan: keep the list's pointer and look its data up in `g_cmd_map` under the lock.
-   - *The crash report misses a stop in our last step:* nothing is marked after `kCloseReadbacks` at a list's close
-     (`AtClose`, `RayTracing/src/capture_manager.cpp`) or after `kDrawsInstances` in our own lists, so the log blames "the
-     game's own work". Plan: a `Marker::kEnds` at the end of `AtClose` and in `SubmitOwnList` before its `Close`, and
-     `kCloseCheck` before the check's own work in `RecordCheckList` (`capture_scene.cpp`). Every marker needs its name in
-     `MarkerName()`; the contracts check that.
-   - *Our own lists never begin anew in the ring of marks:* `OpenOwnList` needs `gpu_crash::TheCrumbs().Begin(own->list)`
-     after its resets, and a list closed without being run (`capture_draws.cpp`, about line 403; `capture_scene.cpp`, about
-     631 and 646; a failed `Close` in `SubmitOwnList`) needs its marks forgotten, or the report names a step that never
-     ran. `tests/gpu_crash_test.cpp`, mode `reached`, is the place to prove it.
-   - *Water's indirect draw stays armed* (`t_water_indirect`, `RayTracing/src/addon_passes_env.cpp`) if another add-on
-     blocks the call. Plan: disarm at the start of `OnDrawOrDispatchIndirect`, compare the native list in the hook.
-   - Lower: a stale handle span if ReShade ever reused a heap's index; `MethodHook::Remove` when another tool hooked over
-     ours; the marks stay with the first device (test setups only).
+1. **Further checks from the code review.** A stale handle span if ReShade reuses a descriptor heap's index,
+   `MethodHook::Remove` when another tool hooks over ours, and the GPU marks staying with the first device in
+   multi-device test setups.
 2. **The table of frame rates.** Today's figures are one run a mode, made before the last three savings, and Quality's are
    from the day before. Two runs each, with the monitor on: `bash tools/time_arms.sh final_a base game default rt pt
    rtq ptq`, then the same with `_2`. They belong in `RayTracing/docs/state.md`, `Combined/INSTALL.txt`, `Combined/docs/release-notes.md` and the

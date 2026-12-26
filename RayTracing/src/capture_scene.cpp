@@ -628,7 +628,7 @@ void Manager::Impl::RecordCheckList(ID3D12CommandQueue* queue, uint32_t region) 
     image = Range{};
   const uint32_t slot = AllocateSlot(Purpose::kCheck);
   if (slot == kSlots) {
-    list->Close();
+    gpu_crash::CloseUnused(list);
     work_alloc_.FreeNow(image);
     return;
   }
@@ -639,17 +639,19 @@ void Manager::Impl::RecordCheckList(ID3D12CommandQueue* queue, uint32_t region) 
   if (own) {
     std::string why;
     RecordKeptDraws(list, &work, pc.view_key, true, &stats_.batches_check);
+    gpu_crash::Mark(list, gpu_crash::Marker::kCheckScene);
     region = RecordScene(list, &work, frame, frame + 4096, nullptr, pc.view_key, kTlas, &why);
     if (region < kSceneRegions) FillScene(region);  // our list goes below, after every list of the view so far
   }
   if (region >= kSceneRegions) {  // no scene to trace
-    list->Close();
+    gpu_crash::CloseUnused(list);
     work_alloc_.FreeNow(image);
     ResetLocked(&work);
     ++stats_.checks_no_scene;
     return;
   }
   const Scene& scene = scenes_[region];
+  gpu_crash::Mark(list, gpu_crash::Marker::kCloseCheck);
   const uint32_t rays = BeginTiming(list);
   Use(list, survey_, &work.survey, ListWork::State::kUav);
   Use(list, work_, &work.work, ListWork::State::kUav);

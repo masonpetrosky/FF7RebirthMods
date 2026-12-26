@@ -15,6 +15,12 @@ add_subdirectory(StreamingFix)
 add_subdirectory(VegetationAndHairFix)
 add_subdirectory(Combined)
 
+# State passed from ReShade to the frame generation and indirect water hooks.
+add_executable(command_list_test tools/command_list_test.cpp)
+target_include_directories(command_list_test PRIVATE .)
+set_target_properties(command_list_test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+target_compile_options(command_list_test PRIVATE /W4 /permissive- /utf-8)
+
 # Investigation tool: samples the thread stacks of the running game (tools/cpu_profile.py reads its output).
 add_executable(cpu_sampler tools/cpu_sampler.cpp)
 set_target_properties(cpu_sampler PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)

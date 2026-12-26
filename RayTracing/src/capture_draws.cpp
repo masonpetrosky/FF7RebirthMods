@@ -400,7 +400,7 @@ void Manager::Impl::RecordPresentBatches() {
     ListWork work;
     const uint64_t view_key = k.view_key;
     RecordKeptDraws(list, &work, view_key, true, &stats_.batches_present);  // takes kept_[i] out
-    if (work.records.empty()) list->Close();                                // nothing recorded
+    if (work.records.empty()) gpu_crash::CloseUnused(list);
     else SubmitOwnList(&batch_own_, queue, &work);
   }
 }

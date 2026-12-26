@@ -236,13 +236,6 @@ bool IsChain(ff7rt::PassKind kind) {
 
 thread_local bool t_in_water_draw = false;
 
-struct WaterIndirectCtx {
-  bool armed = false;
-  command_list* cmd_list = nullptr;
-  CommandListData* data = nullptr;
-};
-thread_local WaterIndirectCtx t_water_indirect;
-
 using ExecuteIndirectFn = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, ID3D12CommandSignature*, UINT,
                                                    ID3D12Resource*, UINT64, ID3D12Resource*, UINT64);
 constexpr size_t kExecuteIndirectSlot = 59;
@@ -512,14 +505,16 @@ void STDMETHODCALLTYPE HookedExecuteIndirect(ID3D12GraphicsCommandList* self, ID
                                              UINT max_count, ID3D12Resource* arg_buf, UINT64 arg_off,
                                              ID3D12Resource* count_buf, UINT64 count_off) {
   const auto original = g_execute_indirect.original();
-  if (!t_water_indirect.armed) {
-    original(self, sig, max_count, arg_buf, arg_off, count_buf, count_off);
-    return;
-  }
-  const WaterIndirectCtx ctx = t_water_indirect;
-  t_water_indirect.armed = false;
   auto draw = [&] { original(self, sig, max_count, arg_buf, arg_off, count_buf, count_off); };
-  if (!AtWaterDraw(ctx.cmd_list, *ctx.data, draw)) draw();
+  if (t_water_indirect.list) {
+    auto* cmd_list = t_water_indirect.Take(reinterpret_cast<uint64_t>(self), reinterpret_cast<uint64_t>(arg_buf),
+                                           arg_off, max_count, ff7r::OwnData<CommandListData>::Generation());
+    if (cmd_list && OursLive()) {
+      auto* data = DataOf(cmd_list);
+      if (data && data->live && data->current.water && AtWaterDraw(cmd_list, *data, draw)) return;
+    }
+  }
+  draw();
 }
 
 }  // namespace
@@ -626,6 +621,8 @@ static void AtMeshletProp(command_list* cmd_list, CommandListData& data, resourc
 
 bool OnDrawOrDispatchIndirect(command_list* cmd_list, indirect_command type, resource arguments, uint64_t offset,
                               uint32_t count, uint32_t) {
+  // The preceding draw may have been blocked after our callback, without a native call to consume it.
+  t_water_indirect.Cancel();
   if (!OursLive()) return false;
   auto* data = DataOf(cmd_list);
   if (data == nullptr || !data->live) return false;
@@ -638,7 +635,12 @@ bool OnDrawOrDispatchIndirect(command_list* cmd_list, indirect_command type, res
     ReplayKept(cmd_list, *data);
   if (data->current.water && type != indirect_command::dispatch && g_execute_indirect.put()) {
     // Let ReShade call native ExecuteIndirect so HookedExecuteIndirect gets the exact CommandSignature & CountBuffer.
-    t_water_indirect = {true, cmd_list, data};
+    t_water_indirect = {cmd_list,
+                        cmd_list->get_native(),
+                        arguments.handle,
+                        offset,
+                        count,
+                        ff7r::OwnData<CommandListData>::Generation()};
     return false;
   }
   if (data->current.ao_reader && data->ao_pending)
@@ -668,6 +670,7 @@ bool OnDrawOrDispatchIndirect(command_list* cmd_list, indirect_command type, res
 // followed their dispatches: ReplayKept), cuts and readback copies. Nothing of the game's follows in this list, so
 // nothing needs putting back.
 void OnCloseCommandList(command_list* cmd_list) {
+  t_water_indirect.Cancel(cmd_list);
   if (!OursLive()) return;
   auto* data = DataOf(cmd_list);
   // Lists with our work: readbacks, base pass or masked prepass dispatches (the masked prepass runs in lists of its

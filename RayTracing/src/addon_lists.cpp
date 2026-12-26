@@ -37,11 +37,13 @@ void OnInitCommandList(command_list* cmd_list) {
 }
 
 void OnDestroyCommandList(command_list* cmd_list) {
+  t_water_indirect.Cancel(cmd_list);
   if (auto* data = DataOf(cmd_list); data != nullptr && data->live) g_manager.AtReset(&data->work);
   ff7r::OwnData<CommandListData>::Destroy(cmd_list);
 }
 
 void OnResetCommandList(command_list* cmd_list) {
+  t_water_indirect.Cancel(cmd_list);
   auto* data = DataOf(cmd_list);
   if (data == nullptr) return;
   data->transfers = {};

@@ -28,6 +28,8 @@ class OwnData {
     object->template destroy_private_data<Data>();
     changes_.fetch_add(1, std::memory_order_release);
   }
+  // A synchronous callback followed by a native call can reject a recycled object before looking up its data.
+  static uint64_t Generation() { return changes_.load(std::memory_order_acquire); }
   template <typename Object>
   static Data* Of(Object* object) {
     struct Last {
@@ -36,7 +38,7 @@ class OwnData {
       Data* data = nullptr;
     };
     static thread_local constinit Last last;
-    const uint64_t changes = changes_.load(std::memory_order_acquire);
+    const uint64_t changes = Generation();
     if (last.object != object || last.changes != changes)
       last = {object, changes, object->template get_private_data<Data>()};
     return last.data;

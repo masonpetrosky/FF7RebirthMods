@@ -62,7 +62,7 @@ enum class Marker : uint8_t {
   kCloseBlas = 19,        // the environment's BLAS builds
   kCloseStage = 20,       // the characters' and props' staging
   kCloseDraws = 21,       // the list's characters and props processed in itself
-  kCloseCheck = 22,       // the check's sample
+  kCloseCheck = 22,       // the depth check's sample or trace
   kCloseReadbacks = 23,   // the readbacks
   kLightOwnStage = 24,    // at a light draw: the list's own draws staged
   kLightBatch = 25,       // at a light draw: the kept draws' batch
@@ -73,6 +73,9 @@ enum class Marker : uint8_t {
   kReplay = 30,           // the kept mesh pass surveys before a compute dispatch of the game's (Manager::ReplayKept)
   kSubsurfaceGuide = 31,  // Ray Reconstruction's subsurface guide after the game's recombine draw (sss_guide.hpp)
   kLevelShadow = 32,      // our copy of the game's shadow map of the whole level, at its pass with it (sun_map.hpp)
+  kEnds = 33,             // the GPU finished our last step in this list
+  kDiscarded = 34,        // CPU only: this recording will never be submitted
+  kCheckScene = 35,       // the depth check builds a scene of its own
 };
 
 // The markers that the GPU writes itself: each has a number of its own, written to the marker's slot once all that its
@@ -92,6 +95,11 @@ class CrumbRing {
   // A list begins anew: what it reached in a recording before says nothing about this one.
   void Begin(ID3D12GraphicsCommandList* list) {
     if (on()) Take(list, Marker::kBegins);
+  }
+
+  // Keep earlier submissions of this list, even if the GPU has not finished them yet.
+  void Discard(ID3D12GraphicsCommandList* list) {
+    if (on()) Take(list, Marker::kDiscarded);
   }
 
   void Leave(ID3D12GraphicsCommandList* list, Marker marker) {
@@ -147,6 +155,19 @@ inline void Mark(ID3D12GraphicsCommandList* list, Marker marker) {
   for (uint32_t i = 0; i < static_cast<uint32_t>(marker); ++i) list->SetMarker(0, kText, sizeof(kText));
   list->EndEvent();
 }
+
+// Only for lists we own. A recording that never reaches the queue must not look like a GPU stop.
+inline void CloseUnused(ID3D12GraphicsCommandList* list) {
+  TheCrumbs().Discard(list);
+  list->Close();
+}
+inline bool CloseForSubmit(ID3D12GraphicsCommandList* list) {
+  Mark(list, Marker::kEnds);
+  if (SUCCEEDED(list->Close())) return true;
+  TheCrumbs().Discard(list);
+  return false;
+}
+
 const char* MarkerName(uint32_t run);  // "" when no marker is that many SetMarker operations
 
 // A trail of what our work recorded lately, kept only for DRED's report and written into it, oldest first:

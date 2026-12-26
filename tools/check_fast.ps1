@@ -49,7 +49,7 @@ $root = Split-Path -Parent $PSScriptRoot
 Push-Location $root
 try {
   if ($Build) {
-    $targets = @('rr_preset_test', 'bias_routine_test', 'heap_views_test', 'flat_table_test', 'lighting_profile_test', 'pass_times_test', 'background_test', 'recent_test', 'method_hook_test',
+    $targets = @('command_list_test', 'rr_preset_test', 'bias_routine_test', 'heap_views_test', 'flat_table_test', 'lighting_profile_test', 'pass_times_test', 'background_test', 'recent_test', 'method_hook_test',
                  'shader_memory_test', 'log_file_test', 'frame_limit_test', 'streaming_fix_test', 'resolution_menu_test', 'load_trace', 'FF7RebirthMods',
                  'FF7RebirthAnisotropic')
     if ($ShowOutput) {
@@ -67,6 +67,7 @@ try {
   Invoke-Step 'TextureUpscaler format tests' { & python @utArgs }
 
   $cpuTests = @(
+    'build\command_list_test.exe',
     'build\NpcMotion\rr_preset_test.exe',
     'build\NpcMotion\bias_routine_test.exe',
     'build\NpcMotion\heap_views_test.exe',

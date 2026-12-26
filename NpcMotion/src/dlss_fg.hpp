@@ -13,8 +13,8 @@
 namespace npcmotion::dlss_fg {
 
 using LogFn = void (*)(int level, const char* text);
-using BeginDispatchFn =
-    void* (*)(void* cmd_buf);  // enters re-entrancy guard, returns unwrapped ID3D12GraphicsCommandList* (or cmd_buf)
+// Enters the guard and returns one reference to the native list, or null if we cannot restore the game's state.
+using BeginDispatchFn = void* (*)(void* cmd_buf);
 using EndDispatchFn = void (*)(void* cmd_buf, void* unwrapped_cmd);
 
 void SetLogger(LogFn logger);

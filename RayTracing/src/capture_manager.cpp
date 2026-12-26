@@ -884,13 +884,15 @@ ID3D12GraphicsCommandList4* Manager::Impl::OpenOwnList(OwnList* own, ID3D12Comma
   if (q.fence == nullptr && FAILED(device_->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&q.fence))))
     return nullptr;
   if (FAILED(own->allocators[a]->Reset()) || FAILED(own->list->Reset(own->allocators[a], nullptr))) return nullptr;
+  gpu_crash::TheCrumbs().Begin(own->list);
   return own->list;
 }
 
 bool Manager::Impl::SubmitOwnList(OwnList* own, ID3D12CommandQueue* queue, ListWork* work) {
+  gpu_crash::Mark(own->list, gpu_crash::Marker::kCloseReadbacks);
   RecordReadbacks(own->list, work);
   ReturnToCommon(own->list, work);
-  if (FAILED(own->list->Close())) {
+  if (!gpu_crash::CloseForSubmit(own->list)) {
     ResetLocked(work);  // the slots, their readbacks, a scene's table region
     return false;
   }
@@ -2424,6 +2426,7 @@ void Manager::AtAlbedoDispatch(ListWork* work, const survey::GameBindings& game,
 }
 void Manager::AtClose(ID3D12GraphicsCommandList* list, ListWork* work) {
   impl_->AtClose(list, work);
+  gpu_crash::Mark(list, gpu_crash::Marker::kEnds);
 }
 void Manager::ReturnToCommon(ID3D12GraphicsCommandList* list, ListWork* work) {
   impl_->ReturnToCommon(list, work);

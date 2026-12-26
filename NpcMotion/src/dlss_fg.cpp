@@ -341,7 +341,9 @@ struct UiAlphaPass {
   ID3D12Resource* Dispatch(ID3D12GraphicsCommandList* cmd_in, ID3D12Resource* ui_sdr, DXGI_FORMAT sdr_fmt,
                            D3D12_RESOURCE_STATES sdr_state, uint32_t w, uint32_t h, uint32_t invert_alpha) {
     std::lock_guard lock(mutex);
-    auto* cmd = g_begin_dispatch ? static_cast<ID3D12GraphicsCommandList*>(g_begin_dispatch(cmd_in)) : cmd_in;
+    ComPtr<ID3D12GraphicsCommandList> held;
+    if (g_begin_dispatch) held.Attach(static_cast<ID3D12GraphicsCommandList*>(g_begin_dispatch(cmd_in)));
+    auto* cmd = g_begin_dispatch ? held.Get() : cmd_in;
     struct Guard {
       void* in_ptr;
       void* raw_ptr;
@@ -350,6 +352,7 @@ struct UiAlphaPass {
         if (g_end_dispatch) g_end_dispatch(in_ptr, ran ? raw_ptr : nullptr);
       }
     } guard{cmd_in, cmd, false};
+    if (!cmd) return nullptr;
     ComPtr<ID3D12Device> dev;
     if (FAILED(cmd->GetDevice(IID_PPV_ARGS(&dev))) || !dev) return nullptr;
     if (!Ensure(dev.Get(), w, h)) return nullptr;

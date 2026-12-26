@@ -8,7 +8,7 @@
 // report must still name the faulting dispatch itself (session 109: is a breadcrumb exact that deep in a list?).
 // With `markers` before them (gpu_crash_test.exe markers [BEFORE AFTER]) our markers alone are left, written by the GPU
 // itself (GpuCrashReport=1): the report must name the one before the fault as the last reached and the one after it as
-// not reached. With `reached` nothing faults: every marker must have come (and the device stays).
+// not reached. With `reached` nothing faults: run, reuse and discard recordings and simulate a stop at a list's end.
 // SPDX-License-Identifier: MIT
 
 #include "gpu_crash.hpp"
@@ -163,9 +163,9 @@ int main(int argc, char** argv) {
               crumbs.At(3).marker == Marker::kBackToGame && crumbs.At(2).list == reinterpret_cast<uint64_t>(list),
           "they are the test's, in its list");
     // The same list recorded once more and never run: nothing of its first recording may answer for the second.
-    crumbs.Begin(list);
     allocator->Reset();
     list->Reset(allocator, nullptr);
+    crumbs.Begin(list);
     ff7rt::gpu_crash::Mark(list, Marker::kTest);
     list->Close();
     report = ff7rt::gpu_crash::Report(device, nullptr);
@@ -173,6 +173,46 @@ int main(int argc, char** argv) {
     check(report.find("none of our markers reached; not reached: #5 \"the test's\"") != std::string::npos,
           "a recording that has not run has none");
     check(report.find("Reached last: #3 \"back to the game\"") != std::string::npos, "the last reached is the first's");
+    crumbs.Discard(list);
+    report = ff7rt::gpu_crash::Report(device, nullptr);
+    check(report.find("it reached them all") != std::string::npos && report.find("#5 ") == std::string::npos,
+          "a discarded recording leaves no unfinished work");
+
+    // Split one logical recording across two submissions so we can stop just before its final marker without a
+    // device fault. A later discarded recording of this same list must not hide that stop.
+    const auto reset = [&] { return SUCCEEDED(allocator->Reset()) && SUCCEEDED(list->Reset(allocator, nullptr)); };
+    const auto run = [&](UINT64 value) {
+      queue->ExecuteCommandLists(1, lists);
+      queue->Signal(fence, value);
+      fence->SetEventOnCompletion(value, nullptr);
+    };
+    if (!reset()) return 1;
+    crumbs.Begin(list);
+    ff7rt::gpu_crash::Mark(list, Marker::kCloseReadbacks);
+    const uint32_t readbacks = crumbs.last();
+    if (FAILED(list->Close())) return 1;
+    run(2);
+    if (!reset() || !ff7rt::gpu_crash::CloseForSubmit(list)) return 1;
+    const uint32_t end = crumbs.last();
+    report = ff7rt::gpu_crash::Report(device, nullptr);
+    check(report.find("stopped after our marker #" + std::to_string(readbacks) +
+                      " \"the close's readbacks\"; not reached: #" + std::to_string(end) +
+                      " \"the end of our work in the list\"") != std::string::npos,
+          "a stop in the last step names that step");
+    if (!reset()) return 1;
+    crumbs.Begin(list);
+    ff7rt::gpu_crash::Mark(list, Marker::kCloseCheck);
+    ff7rt::gpu_crash::CloseUnused(list);
+    check(ff7rt::gpu_crash::Report(device, nullptr) == report,
+          "discarding the next recording preserves the previous stop");
+
+    if (!reset()) return 1;
+    crumbs.Begin(list);
+    ff7rt::gpu_crash::Mark(list, Marker::kDrawsInstances);
+    if (!ff7rt::gpu_crash::CloseForSubmit(list)) return 1;
+    run(3);
+    const auto final = crumbs.At(crumbs.last());
+    check(final.marker == Marker::kEnds && final.reached, "the GPU writes the closing marker on submission");
     watcher.Stop();
     std::printf(failures == 0 ? "PASS\n" : "FAIL\n");
     return failures == 0 ? 0 : 1;
