@@ -48,6 +48,13 @@ int main() {
   if (dlss_models::SrSetting(4) != 0 || dlss_models::SrSetting(6) != 0 || dlss_models::SrSetting(-1) != -1 ||
       dlss_models::SrIndex(dlss_models::SrSetting(4)) != 0 || dlss_models::PreferK(0x1002, L"RTX 3070"))
     ++wrong;
+  for (int i = 0; i < dlss_models::kSrCount; ++i)
+    if (dlss_models::SrIndex(dlss_models::kSrChoices[i]) != i) ++wrong;
+  for (int i = 0; i < dlss_models::kRrCount; ++i)
+    if (dlss_models::RrIndex(dlss_models::kRrChoices[i]) != i) ++wrong;
+  if (dlss_models::kSrChoices[0] != 0 || dlss_models::kSrChoices[1] != dlss_models::kAuto ||
+      dlss_models::kRrChoices[0] != kPresetAuto)
+    ++wrong;
   using namespace npcmotion::dlss_probe;
   struct Params {
     std::map<std::string, unsigned> values;
@@ -119,6 +126,15 @@ int main() {
                 static_cast<unsigned long long>(l.version >> 32 & 0xFFFF),
                 static_cast<unsigned long long>(l.version >> 16 & 0xFFFF), PresetLetter(asked), why.c_str());
   }
+  std::string why;
+  const auto request = [&](uint64_t version) {
+    return FeatureRequest(version, PresetForLibrary(RequestedPreset(kPresetAuto), version, &why));
+  };
+  if (request(PackVersion(310, 9, 16, 0)) != "RR runtime 310.9.16, requested F" ||
+      request(PackVersion(310, 3, 0, 0)) != "RR runtime 310.3.0, requested D" ||
+      request(PackVersion(3, 7, 20, 1)) != "RR runtime 3.7.20.1, requested NVIDIA default" ||
+      request(0) != "RR runtime unknown, requested F")
+    ++wrong;
   std::printf(wrong == 0 ? "PASS\n" : "FAIL\n");
   return wrong == 0 ? 0 : 1;
 }

@@ -14,7 +14,10 @@ $expected = @{
   FF7RebirthMods = @{ ImportedOldInis = 1 }
   Anisotropic = @{ Load = 1; MaxAnisotropy = 16 }
   FrameLimit = @{ Load = 1; Enabled = 1; Limit = -1; Reflex = 1 }
-  NpcMotion = @{ Load = 1; Enabled = 1; RayReconstruction = -1; DlssPreExposure = 1; JitterPhases = 32; DlssProbe = 0 }
+  NpcMotion = @{
+    Load = 1; Enabled = 1; RayReconstruction = -1; RayReconstructionPreset = 'Auto'; SuperResolutionPreset = 0
+    DlssPreExposure = 1; JitterPhases = 32; DlssProbe = 0; DlssFgPresetB = 1; DlssFgHdrUiAlpha = 1
+  }
   StreamingFix = @{ Load = 1; CachedLog = 1; UploadPagesKept = 64 }
   VegetationAndHairFix = @{ Load = 1; Enabled = 1; ImportedOldSettings = 1; DumpShaders = 0 }
   FF7RebirthRayTracing = @{

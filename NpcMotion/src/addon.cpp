@@ -1522,14 +1522,12 @@ void OnOverlay(effect_runtime*) {
     ImGui::SetItemTooltip("%s", dlss_models::kSrHelp);
     int rr_index = dlss_models::RrIndex(static_cast<int>(npcmotion::rr::PresetSetting()));
     const wchar_t* const letters[] = {L"Auto", L"D", L"E", L"F"};
-    if (ImGui::Combo("Ray Reconstruction preset", &rr_index, "Auto (F on 310.9+)\0D\0E\0F\0")) {
+    if (ImGui::Combo("Ray Reconstruction preset", &rr_index, dlss_models::kRrNames, dlss_models::kRrCount)) {
       npcmotion::rr::SetPreset(dlss_models::kRrChoices[rr_index]);
       g_part.WriteIniString(L"RayReconstructionPreset", letters[rr_index]);
     }
-    ImGui::SetItemTooltip(
-        "Auto uses F where supported. Older libraries fall back to D when available.\n"
-        "The NVIDIA app can override preset requests.");
-    ImGui::TextWrapped("Changes apply when the game recreates DLSS. Restart to apply both presets.");
+    ImGui::SetItemTooltip("%s", dlss_models::kRrHelp);
+    ImGui::TextWrapped("Restart after changing presets. Ray Reconstruction replaces Super Resolution while active.");
     ImGui::TextWrapped("Ray Reconstruction: %s", npcmotion::rr::Status().c_str());
     if (g_rr_key != 0) ImGui::Text("Ray Reconstruction toggle key: virtual-key %d", g_rr_key);
     int guide = npcmotion::rr::guide_view();

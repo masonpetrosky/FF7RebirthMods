@@ -41,6 +41,22 @@ constexpr uint64_t PackVersion(uint64_t major, uint64_t minor, uint64_t build, u
   return major << 48 | minor << 32 | build << 16 | revision;
 }
 
+// Report the request made at creation. The driver can override it. A version of zero also covers
+// two different libraries in the process, so never guess the runtime from the SDK or install folder.
+inline std::string FeatureRequest(uint64_t version, uint32_t requested) {
+  std::string result = "RR runtime ";
+  if (version == 0) {
+    result += "unknown";
+  } else {
+    result += std::to_string(version >> 48) + "." + std::to_string((version >> 32) & 0xffff) + "." +
+              std::to_string((version >> 16) & 0xffff);
+    if (version & 0xffff) result += "." + std::to_string(version & 0xffff);
+  }
+  result += ", requested ";
+  if (requested == kPresetAuto) return result + "NVIDIA default";
+  return result + PresetLetter(requested);
+}
+
 // The first versions known to have a model: F in 310.9 (310.9.0, the driver's own copy, and 310.9.16; 310.3.0 takes an
 // F it does not know as B, the model before DLSS 4, and gives a black picture with specks: 2026-12-12), E and D in
 // 310.3 (the game's own file), D in DLSS 4's first library, 310.1.

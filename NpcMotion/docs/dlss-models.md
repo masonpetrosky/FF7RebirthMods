@@ -3,6 +3,19 @@
 Private Combined candidate, 2026-12-20. The model families use different letters. Our ray-traced
 shadows and AO require Ray Reconstruction. SR tests here ran with both RR and the custom lighting off.
 
+## Recommended setup (2026-12-26)
+
+The [installation guide](../../Combined/INSTALL.txt) keeps the settings for playing separate from the
+[DLSS 310.9.16 SDK](https://github.com/NVIDIA/DLSS/releases/tag/v310.9.16) pinned in `tools/fetch_dlss_sdk.ps1`.
+At 4K on the test card, start at 50% input with RR Auto for lighting. Keep the game's SR hints for speed
+when lighting is off or choose Auto for image quality. The slower SR model makes no difference while RR runs.
+The [Streamline 2.14.16](https://github.com/NVIDIA-RTX/Streamline/releases/tag/v2.14.16) test below covers an
+optional HUD feature. Normal frame generation also worked on the shipped 2.8.
+
+The overlay reports RR's loaded version and the hint used when creating the current view, including the
+older-library fallback. A later menu selection only applies when the feature is recreated. An ambiguous
+or missing version reads as unknown. The version check reuses the module scan at creation.
+
 ## Super Resolution
 
 `SuperResolutionPreset=0`, the default since 2026-12-26, leaves the game its own hints: E, the model of DLSS 3. Until

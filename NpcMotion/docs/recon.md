@@ -206,7 +206,14 @@ lost a copy when a scratch heap inherited the address of a shader-visible one. B
 `heap_views_test`. The mirror now resolves the first destination of each contiguous range within a call, caching the
 storage of the returned object only. The scratch check uses the current heap's visibility. Twelve alternating
 measurements each with `heap_views_test --time` gave a median 0.087 ms before and 0.117 ms after for 39,000 copies,
-no missed views. That lookup uses a test map. The Kalm timings above predate the change.
+no missed views. That lookup uses a test map.
+
+In Kalm's inn, four fresh sessions from the same save at 4K HDR, DLSS Performance, frame generation off, all
+parts loaded and the lighting off. Each measured 29 seconds after loading settled, one swap chain in independent
+flip throughout. The bookcase and door in the captures match. Before (`3c2c28b`) 143.06 and 145.13 fps. After
+(`5efad7b`) 144.24 and 143.02. The difference is within the repeats' spread. These builds also differ in method
+forwarding and crash reporting. A separate 15-second sample after the last timing found the descriptor copy
+callback in 1.15% of the RHI thread's samples including the calls it made. Evidence in `captures/heap-reuse/`.
 
 **What ReShade adds for our events** (the thread busy 5.2 ms a frame without us, 6.2 with; two profiles side by side, by
 the Direct3D method the game called): barriers 0.19 ms, descriptor copies 0.16, constant buffers at the root 0.14 (its

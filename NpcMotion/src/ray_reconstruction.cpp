@@ -320,6 +320,7 @@ NVSDK_NGX_Parameter* g_params = nullptr;
 // came back for the new scene's first picture.)
 struct View {
   NVSDK_NGX_Handle* feature = nullptr;
+  std::string request;   // what this view asked for, even if the overlay has since changed
   bool reset = true;     // its next evaluation starts its history anew (made, or last another view's)
   bool kept = false;     // its history was kept at a cut, for a cut back to `camera`
   Matrices camera{};     // the camera of its last frame
@@ -717,6 +718,7 @@ bool EnsureFeature(ID3D12GraphicsCommandList* list, const FeatureKey& key) {
   g_does_not_run = false;
   g_key = key;
   View& made_view = g_views[g_view];
+  made_view.request = FeatureRequest(library.version, g_preset);
   made_view.reset = true;
   made_view.kept = false;
   made_view.frames = 0;
@@ -1432,7 +1434,9 @@ void SetTestHitDistance(bool use, ID3D12Resource* texture) {
 
 std::string Status() {
   std::lock_guard lock(g_mutex);
-  return g_status;
+  const View& view = g_views[g_view];
+  if (!g_wanted || !view.feature) return g_status;
+  return g_status + " | " + view.request;
 }
 
 std::string WhyNot() {

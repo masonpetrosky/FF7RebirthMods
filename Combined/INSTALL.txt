@@ -23,8 +23,37 @@ Before you start
    Select NVIDIA DLSS as the upscaler in the game's graphics settings.
    Leave NPC Motion loaded. With another upscaler the game keeps its own
    lighting, and ours returns when you go back to DLSS.
-   The add-on uses the game's DLSS installation. Tests used 310.9.16.
+   The game's original DLSS works. You do not need a developer SDK.
    The ZIP contains no game files, NVIDIA runtimes or ReShade loader.
+
+Recommended DLSS setup
+* For 4K on an RTX 5070 Ti, start with both resolution limits at 50%
+  (Performance), shadows and AO on and Ray Reconstruction set to Auto.
+  This is the setup behind the timings below. Try 58% (Balanced) if you
+  have headroom. The other scale options work too. With different limits,
+  Ray Reconstruction holds the lower one because it needs a fixed size.
+* We recommend NVIDIA's 310.9.16 runtimes for the image quality tested
+  here. Auto requests F for Ray Reconstruction on 310.9 or newer. On the
+  game's 310.3 it asks for D, with more bright specks on some surfaces.
+  Open Add-ons > FF7 Rebirth Mods > NPC Motion in ReShade to see the
+  detected RR runtime and requested preset. The driver can override it.
+* The game's libraries are in
+  Engine\Plugins\StreamlineSubset\Binaries\ThirdParty\Win64.
+  nvngx_dlssd.dll handles Ray Reconstruction, nvngx_dlss.dll Super
+  Resolution and nvngx_dlssg.dll Frame Generation. If replacing any,
+  close the game first and keep the originals to restore. The build uses
+  https://github.com/NVIDIA/DLSS/releases/tag/v310.9.16
+* While Ray Reconstruction runs, it replaces Super Resolution. With our
+  lighting off, keep Super Resolution on Game (E) for speed. For a
+  steadier image select Auto under NPC Motion and restart. Auto requests
+  K on RTX 20 and 30. On newer cards it requests NVIDIA's default for
+  the mode. At 4K Performance on a 5070 Ti, K added 0.9 ms per frame
+  and Auto (M with 310.9.16) added 1.5 ms in our test.
+* Leave both Frame Generation HUD options on. Standard generation works
+  with the game's Streamline 2.8. For separate HUD processing we tested
+  a complete Streamline 2.14.16 set with DLSS-G 310.9.16. This is
+  optional. Avoid mixing individual Streamline files from different
+  versions. The driver selects the actual model.
 
 Choosing lighting
 * With the game running, press Home. Open Add-ons > FF7 Rebirth Mods
@@ -51,7 +80,7 @@ Choosing lighting
   adjust strength and radius. Reset restores 0.80, 90 cm and Performance.
 * In play, F2 switches the selected mode off and on for this session.
   Ray Reconstruction (RR) goes off and on with it: without the lighting
-  the game runs its own DLSS, 2 ms a frame faster at 4K. To unload the
+  the game runs Super Resolution, about 2 ms faster at 4K. To unload the
   entire lighting component, set Load=0 in [FF7RebirthRayTracing] and
   restart. Leave RayReconstruction=-1 in [NpcMotion] for this. 1 keeps
   RR on without the lighting as well.
@@ -60,26 +89,6 @@ Choosing lighting
   upscaler cannot run RR, the game keeps its lighting.
 
 Other settings
-* Any of the game's dynamic resolution limits works, from 33% (DLSS Ultra
-  Performance) to 100% (DLAA). Set both to one value. With two different
-  values the lower one is used while Ray Reconstruction is on, since it
-  takes frames of one size.
-* Leave the Ray Reconstruction preset on Auto. It takes the newest model
-  the installed nvngx_dlssd.dll has. The game comes with version 310.3,
-  which gives preset D. Faces are as clean with it, fine grain on cloth in
-  shade a little stronger. Version 310.9.1 or later gives preset F, which is
-  cleaner. The file is in
-  Engine\Plugins\StreamlineSubset\Binaries\ThirdParty\Win64. Keep a
-  copy of the game's own file if you replace it.
-* With the mod's lighting off, DLSS uses the model the game asks for
-  (E, DLSS 3's). Newer ones are sharper and steadier in motion and cost
-  speed: at 4K Performance on an RTX 5070 Ti, K takes 0.9 ms a frame
-  more and M 1.5 ms. Choose one under NPC Motion, Super Resolution
-  preset. Newest takes K on RTX 20 and 30, and on newer cards what
-  NVIDIA uses for the mode. Restart after changing a preset.
-* With Frame Generation on, the mod requests separate HUD processing
-  when supported. The game's original Streamline 2.8 lacks this option.
-  It can still generate frames. The driver controls the final model.
 * The default frame limit is three FPS below the monitor's refresh rate
   including generated frames. Set Limit=0 under [FrameLimit] for no cap.
 * For optional HDR, install the dedicated renodx-ff7rebirth.addon64

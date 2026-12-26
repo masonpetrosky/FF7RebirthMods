@@ -793,7 +793,8 @@ bool hdr_ui_alpha() {
 std::string Status() {
   std::lock_guard lock(g_state_mutex);
   if (!g_installed) return g_hook_summary;
-  std::string out = "sl.dlss_g " + g_ver_dlss_g.Text() + ", nvngx_dlssg " + g_ver_nvngx_dlssg.Text();
+  std::string out = "Streamline " + g_ver_interposer.Text() + ", sl.dlss_g " + g_ver_dlss_g.Text() + ", nvngx_dlssg " +
+                    g_ver_nvngx_dlssg.Text();
   if (g_seen_tag_mask != 0) {
     out += " | tags:";
     if (g_seen_tag_mask & (1u << 0)) out += " Depth";
@@ -804,7 +805,7 @@ std::string Status() {
     if (g_seen_tag_mask & (1u << 5)) out += " Backbuffer";
   }
   if (!g_uir_supported.load()) {
-    out += " | UI recomposition needs Streamline 2.11+ and nvngx_dlssg 310.5+";
+    out += " | Separate HUD processing needs Streamline 2.11+ and nvngx_dlssg 310.5+. Normal FG can still work.";
   } else if (g_last_uir_rejected) {
     out += " | UI recomposition declined, retried game options";
   } else if (g_seen_options && g_last_mode == 0) {

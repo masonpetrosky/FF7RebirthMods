@@ -41,12 +41,12 @@ constexpr int SrHint(int requested, bool pre_ada) {
 }
 
 constexpr const char* kSrNames[] = {
-    "The game's own (E)", "Newest for the GPU and mode", "E (DLSS 3)", "J", "K (DLSS 4)", "L (DLSS 4.5)",
+    "Game (E, speed)", "Auto (recommended for quality)", "E (DLSS 3)", "J", "K (DLSS 4)", "L (DLSS 4.5)",
     "M (DLSS 4.5)"};
 constexpr int kSrChoices[] = {kSdk, kAuto, 5, 10, kK, 12, 13};
 constexpr int kSrCount = sizeof(kSrChoices) / sizeof(kSrChoices[0]);
 static_assert(kSrCount == sizeof(kSrNames) / sizeof(kSrNames[0]));
-constexpr const char* kRrNames[] = {"NVIDIA default", "D", "E", "F"};
+constexpr const char* kRrNames[] = {"Auto (recommended)", "D", "E", "F"};
 constexpr int kRrChoices[] = {kSdk, 4, 5, 6};
 constexpr int kRrCount = sizeof(kRrChoices) / sizeof(kRrChoices[0]);
 static_assert(kRrCount == sizeof(kRrNames) / sizeof(kRrNames[0]));
@@ -64,14 +64,14 @@ constexpr int RrIndex(int setting) {
 }
 
 inline constexpr const char* kSrHelp =
-    "The game asks for E, the model of DLSS 3. The newer ones are sharper and steadier in motion, and slower: at 4K\n"
-    "Performance on an RTX 5070 Ti, K takes 0.9 ms a frame more and M 1.5 ms (161 fps become 142 and 131).\n"
-    "Newest: K on RTX 20 and 30; elsewhere K at native, Quality and Balanced, M at Performance, L at Ultra "
-    "Performance.\n"
+    "Applies while Ray Reconstruction is off. Keep Game for speed or choose Auto for a steadier image.\n"
+    "Auto requests K on RTX 20 and 30. Other GPUs use NVIDIA's choice for the mode. With DLSS 310.9.16,\n"
+    "expect M at Performance, L at Ultra Performance and K at Quality, Balanced and DLAA.\n"
+    "At 4K Performance on an RTX 5070 Ti we measured 161 fps with Game, 142 with K and 131 with Auto.\n"
     "The NVIDIA app can override these requests.";
 inline constexpr const char* kRrHelp =
-    "Ray Reconstruction replaces Super Resolution and has separate presets.\n"
-    "DLSS 310.9.16 defaults to F. D and E are older alternatives. E prioritizes depth of field.\n"
+    "Ray Reconstruction replaces Super Resolution. Leave this on Auto for our lighting.\n"
+    "We recommend DLSS 310.9.16. Auto requests F on 310.9 or newer and D on the game's original 310.3.\n"
     "The NVIDIA app can override these requests.";
 
 // Only positively identified Turing / Ampere RTX families get the SR performance preference.
