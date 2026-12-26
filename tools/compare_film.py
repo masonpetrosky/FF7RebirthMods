@@ -2,7 +2,7 @@
 (shared analysis Python).
 
 tools/compare_film.py record FOLDER MODE flight|CHAPTER [--seconds S] [--gain 1] [--unfilmed] [--ini KEY=VALUE ...]
-tools/compare_film.py fps FOLDER [FROM TO]
+tools/compare_film.py fps FOLDER [FROM TO] [--check]
 
 record  one session: the Chapter 12 flight (its save opens on it) or the opening of CHAPTER through Chapter Selection,
         in MODE: `original` (every part of the add-on off: the game without us, RenoDX's HDR as in all of them; it
@@ -15,7 +15,8 @@ record  one session: the Chapter 12 flight (its save opens on it) or the opening
         film costs the game a little speed, so the figures to quote come from here. --ini: ray tracing settings of
         the session's own, what they dump in FOLDER (LampLog=3 for lamps_replay).
 fps     frames a second between two seconds of the film (all of it without them): mean, median, the slowest 1%, and
-        how long the graphics card and the processor worked on a frame. tools/time_arms.sh runs a list of modes.
+        how long the graphics card and the processor worked on a frame. --check requires a complete FROM TO segment
+        of independent flips, as used by tools/time_arms.sh.
 """
 
 import argparse
@@ -35,6 +36,7 @@ import msvcrt
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import bench_lighting
 import cabin_sweep
 import chapter_tour
 import check_cabin
@@ -71,22 +73,23 @@ def settings_of(mode):
 
 def film(folder, seconds, gain):
     """The next `seconds` of the screen, and the game's presents beside them."""
+    presents = [perf.PRESENTMON, "--process_name", perf.GAME, "--output_file", str(folder / "presents.csv")]
+    presents += ["--qpc_time", "--no_console_stats", "--session_name", f"FF7Compare-{os.getpid()}"]
+    presents += ["--timed", str(seconds + 1), "--terminate_after_timed"]
+    if not gain:
+        first, frequency = perf.qpc(), perf.qpc_frequency()
+        timing = subprocess.run(presents, stdout=subprocess.DEVNULL, timeout=seconds + 30, check=False)
+        ticks = [f"{i},{first + i * frequency // RATE},0" for i in range(int(seconds * RATE))]
+        head = [f"# unfilmed, counter {frequency} a second", "frame,tick,present"]
+        (folder / "film.csv").write_text("\n".join(head + ticks), encoding="utf-8")
+        return timing.returncode == 0
     out, into = _winapi.CreatePipe(None, 1 << 26)  # (the usual pipe's 4 KB would cost a switch each)
     reading, writing = msvcrt.open_osfhandle(out, os.O_BINARY), msvcrt.open_osfhandle(into, os.O_BINARY)
     encode = [noise_session.FFMPEG[0], "-hide_banner", "-loglevel", "error", "-y"]
     encode += ["-f", "rawvideo", "-pix_fmt", "nv12", "-s", SIZE, "-r", str(RATE), "-i", "-"]
     encode += ["-c:v", "hevc_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "17", "-b:v", "0", "-g", "60"]
     encode += ["-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"]
-    presents = [perf.PRESENTMON, "--process_name", perf.GAME, "--output_file", str(folder / "presents.csv")]
-    presents += ["--qpc_time", "--no_console_stats", "--session_name", f"FF7Compare-{os.getpid()}"]
-    presents += ["--timed", str(seconds + 1), "--terminate_after_timed"]
-    timing = subprocess.Popen(presents, stdout=subprocess.DEVNULL)
-    if not gain:
-        first, frequency = perf.qpc(), perf.qpc_frequency()
-        ticks = [f"{i},{first + i * frequency // RATE},0" for i in range(int(seconds * RATE))]
-        head = [f"# unfilmed, counter {frequency} a second", "frame,tick,present"]
-        (folder / "film.csv").write_text("\n".join(head + ticks), encoding="utf-8")
-        return timing.wait(seconds + 30) == 0
+    monitor = subprocess.Popen(presents, stdout=subprocess.DEVNULL)
     encoder = subprocess.Popen([*encode, str(folder / "film.mkv")], stdin=reading)
     screen = subprocess.Popen(
         [str(ROOT / "build/screen_film.exe"), str(seconds), str(RATE), str(gain), str(folder / "film.csv")],
@@ -97,12 +100,14 @@ def film(folder, seconds, gain):
     os.close(reading)
     os.close(writing)
     said = screen.communicate(timeout=seconds + 60)[1].strip()
-    codes = screen.returncode, encoder.wait(60), timing.wait(30)
+    codes = screen.returncode, encoder.wait(60), monitor.wait(30)
     print(f"film: {said}; ended with {codes}", flush=True)
     return codes == (0, 0, 0)
 
 
 def record(args):
+    if not perf.monitor_on():
+        sys.exit(perf.NO_MONITOR)
     chapter = None if args.scene == "flight" else int(args.scene)
     save = chapter_tour.SAVE if chapter else ROOT / "build/test_saves/ch12_bronco_start.sav"
 
@@ -126,6 +131,8 @@ def times_of(folder):
     with open(folder / "film.csv", encoding="utf-8") as f:
         frequency = int(f.readline().split("counter ")[1].split()[0])
         rows = np.array([[int(v) for v in line] for line in list(csv.reader(f))[1:]], np.int64)
+    if not len(rows) or frequency <= 0 or rows.shape[1] < 3:
+        raise ValueError("Missing or invalid film clock")
     first = rows[0, 1]
     return (rows[:, 1] - first) / frequency, (rows[:, 2] - first) / frequency, first, frequency
 
@@ -142,10 +149,19 @@ def presents_of(folder, *more):
 
 
 def fps(args):
-    at, ms, gpu, cpu = presents_of(args.folder, "MsGPUBusy", "MsCPUBusy")
-    start, end = args.span or (0.0, times_of(args.folder)[0][-1])
-    kept = (at >= start) & (at < end)
-    ms, gpu, cpu = ms[kept], gpu[kept], cpu[kept]
+    if args.check:
+        first, frequency = times_of(args.folder)[2:]
+        _, ms, gpu, sample = bench_lighting.checked_presents(args.folder / "presents.csv", first, frequency, *args.span)
+        cpu = np.array([float(r["MsCPUBusy"]) for r in sample])
+        if not np.all(np.isfinite(cpu) & (cpu > 0)):
+            raise ValueError("Missing CPU activity in the measured segment")
+    else:
+        at, ms, gpu, cpu = presents_of(args.folder, "MsGPUBusy", "MsCPUBusy")
+        start, end = args.span or (0.0, times_of(args.folder)[0][-1])
+        kept = (at >= start) & (at < end)
+        ms, gpu, cpu = ms[kept], gpu[kept], cpu[kept]
+        if not len(ms) or not np.all(np.isfinite(ms) & (ms > 0)):
+            raise ValueError("Missing or invalid present intervals")
     slowest = np.sort(ms)[-max(1, len(ms) // 100) :]
     print(
         f"{args.folder.name}: {1000 / ms.mean():.1f} fps, median {1000 / np.median(ms):.1f}, "
@@ -169,8 +185,16 @@ def main():
     one = commands.add_parser("fps")
     one.add_argument("folder", type=Path)
     one.add_argument("span", type=float, nargs="*")
+    one.add_argument("--check", action="store_true")
     args = parser.parse_args()
-    return 0 if {"record": record, "fps": fps}[args.command](args) else 1
+    if args.command == "record":
+        return 0 if record(args) else 1
+    if (args.check or args.span) and (len(args.span) != 2 or not 0 <= args.span[0] < args.span[1]):
+        parser.error("Give a timing interval FROM TO with 0 <= FROM < TO")
+    try:
+        return 0 if fps(args) else 1
+    except (OSError, ValueError, KeyError, TypeError, IndexError, csv.Error) as error:
+        sys.exit(f"{args.folder.name}: no timing to report. {error}")
 
 
 if __name__ == "__main__":

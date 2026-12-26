@@ -1066,6 +1066,61 @@ def test_lighting_timing(root):
         raise AssertionError("Invalid flight timing accepted")
 
 
+def test_flight_fps(root):
+    import compare_film
+
+    folder = Path(root) / "measured"
+    folder.mkdir()
+    with (
+        patch.object(compare_film.perf, "qpc", return_value=11000),
+        patch.object(compare_film.perf, "qpc_frequency", return_value=1000),
+        patch.object(compare_film._winapi, "CreatePipe", side_effect=AssertionError("unfilmed")),
+        patch.object(compare_film.subprocess, "run") as run,
+    ):
+        run.return_value.returncode = 0
+        assert compare_film.film(folder, 10, 0)
+        assert run.call_count == 1 and run.call_args.kwargs["timeout"] == 40
+
+    with patch.object(compare_film.perf, "monitor_on", return_value=False), patch.object(check_place, "replay") as play:
+        try:
+            compare_film.record(None)
+        except SystemExit as why:
+            assert str(why) == compare_film.perf.NO_MONITOR
+        else:
+            raise AssertionError("Started a flight with no monitor")
+        play.assert_not_called()
+
+    path = folder / "presents.csv"
+    header = "TimeInQPC,MsBetweenPresents,SwapChainAddress,PresentMode,MsGPUBusy,MsCPUBusy\n"
+    rows = [f"{i + 11000},25,primary,Hardware: Independent Flip,18,16\n" for i in range(0, 10000, 25)]
+
+    def report(data, span=("3", "8")):
+        path.write_text(header + "".join(data))
+        argv = ["compare_film.py", "fps", str(folder), *span, "--check"]
+        with patch.object(sys, "argv", argv), contextlib.redirect_stdout(io.StringIO()) as out:
+            try:
+                assert compare_film.main() == 0
+            except SystemExit as why:
+                assert "no timing to report" in str(why) and not out.getvalue(), why
+                return ""
+        return out.getvalue()
+
+    assert "40.0 fps (200 frames in 5.0 s)" in report(rows)
+    assert "40.0 fps (320 frames in 8.0 s)" in report(rows, ("0", "8"))
+    for bad in (
+        [],
+        rows[:310],  # monitor switched off
+        rows[121:],  # PresentMon started late
+        rows[:120] + rows[121:],  # first measured frame missing
+        rows[:150] + rows[151:],
+        rows[:150] + rows[149:],
+        [*rows[:150], rows[150].replace("Independent Flip", "Copy"), *rows[151:]],
+        [*rows[:150], rows[150].replace("primary", "other"), *rows[151:]],
+        [*rows[:150], rows[150].replace(",16", ",NA"), *rows[151:]],
+    ):
+        assert not report(bad)
+
+
 def test_lighting_session():
     # One partial logging block spanning the load and one full block after it.
     scene = """Ray Reconstruction: the colour before the Vegetation and Hair Fix's soft edges
@@ -1243,6 +1298,7 @@ def main():
         test_cabin_cut()
         test_lighting_session()
         test_lighting_timing(root)
+        test_flight_fps(root)
         test_lighting_compare(root)
         test_cabin_pulses()
         test_cabin_trial()
