@@ -1,7 +1,6 @@
 <!-- The workflow publishes this text with the tag Combined-v<version>. A tag is a public step: only on the user's word
-(docs/one-addon.md, step 5). Before it: time every mode on the build that ships (tools/time_arms.sh; the figures
-below are single runs of 2026-12-26, those with a star older) and put the pictures in. 0.1.0's text is in the history
-(8a5bfaf). -->
+(docs/one-addon.md, step 5). Figures from ea89d84, two runs per mode, 2026-12-26. If the renderer or defaults
+change, repeat on the shipping build. Add the comparison pictures before publishing. 0.1.0's text is in 8a5bfaf. -->
 **Ray tracing and path tracing for FINAL FANTASY VII REBIRTH**, cleaned up by DLSS Ray Reconstruction, in one ReShade add-on. It traces the game's own world, with the game's own sun and lamps, and adds no light that follows the player.
 
 **This is a first release.** It was tested on one PC, in the openings of Chapters 2 to 14. We expect you will find things we haven't, and we will work through what you report in updates: [open an issue](https://github.com/masonpetrosky/FF7RebirthMods/issues) with the place, your settings and card, a screenshot, and `ReShade.log` if it crashed.
@@ -10,19 +9,19 @@ below are single runs of 2026-12-26, those with a star older) and put the pictur
 
 ## What it costs
 
-RTX 5070 Ti (16 GB), 4K HDR, DLSS Performance, frame generation off. The same flight in Chapter 12 every time, 145 seconds (* on an earlier, slower build):
+RTX 5070 Ti (16 GB), 4K HDR, DLSS Performance, frame generation off. We timed the same 143 seconds of the Chapter 12 flight twice per mode, reversing the order on the second pass. ReShade and RenoDX stayed on. Each column averages the two runs. The last column measures FPS over the slowest 1% of frames in each run.
 
-| | Average fps | Slowest 1% |
-|---|---:|---:|
-| Original game, its frame limit lifted | 165 | 95 |
-| Mod on, lighting switched off (F2) | 155 | 87 |
-| Ray-traced shadows and AO (the default) | 74 | 37 |
-| Path tracing | 55 | 29 |
-| Ray tracing, all four effects | 55 | 29 |
-| Path tracing, Quality* | 40 | 20 |
-| Ray tracing, all four effects, Quality* | 39 | 19 |
+| Mode | Average FPS | Slowest 1% |
+| --- | ---: | ---: |
+| Frame Limit alone (237 FPS cap) | 164.1 | 92.1 |
+| Mod on, lighting off (F2) | 160.3 | 90.7 |
+| Shadows and AO (default) | 77.9 | 38.6 |
+| Path tracing, Performance | 56.2 | 29.6 |
+| All four RT effects, Performance | 56.5 | 28.6 |
+| Path tracing, Quality | 47.4 | 24.3 |
+| All four RT effects, Quality | 46.8 | 22.7 |
 
-Other places are heavier. Averages taken on that earlier build while the videos were recorded, which itself costs about 10%:
+Other places are heavier. We measured these four openings on an earlier build while recording the videos. Recording itself costs about 10%.
 
 | First minute of | Original (held to 120) | Default | Path tracing |
 |---|---:|---:|---:|
@@ -48,6 +47,8 @@ With path tracing, reflections or global illumination on, bounced light comes fr
 
 - An NVIDIA RTX card, with NVIDIA DLSS chosen as the upscaler in the game's graphics settings. Without DLSS Ray Reconstruction the game keeps its own lighting.
 - ReShade 6.9.1 **with full add-on support** (DirectX 12).
+
+At 4K on our test card, start with both resolution limits at 50% and Ray Reconstruction on **Auto**. We recommend [DLSS 310.9.16](https://github.com/NVIDIA/DLSS/releases/tag/v310.9.16) for preset F. The game's 310.3 works with preset D. You do not need a developer SDK. With lighting off, use **Game** for speed or **Auto** for image quality under NPC Motion → Super Resolution preset. Restart after changing presets.
 
 **Install.** Close the game and back up the files you replace. Extract the zip into `...\FINAL FANTASY VII REBIRTH\End\Binaries\Win64`, next to ReShade's `dxgi.dll`. Move our separate add-ons (Anisotropic, Frame Limit, NPC Motion, Vegetation and Hair Fix, Streaming Fix) and their folders out of there: this one has all of them. `INSTALL.txt` in the zip has the steps, the settings and how to undo it.
 

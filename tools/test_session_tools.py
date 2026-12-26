@@ -1121,6 +1121,59 @@ def test_flight_fps(root):
         assert not report(bad)
 
 
+def test_flight_table(root):
+    import flight_table as ft
+
+    log = "Width = 3840, Height = 2160\nreads the add-on's limit\n"
+    base = log + "".join(f"[FF7 Rebirth Mods] {part} is off (Load=0 in its section).\n" for part in ft.OFF)
+    assert ft.check_profile(base, "base") is None
+
+    def lighting(mode):
+        return (
+            log + f"Ray Tracing: Loaded, built from commit abc1234; settings; {ft.PROFILES[mode]}, more\n"
+            "slDLSSGSetOptions frame=1 inVer=3->3 mode=0 numGen=1\n"
+            "Ray Reconstruction: feature for 1920x1080 -> 3840x2160, quality mode 0\n"
+        )
+
+    game_log = "Ray Reconstruction on.\n" + lighting("game").replace(
+        "Ray Reconstruction: feature", "Ray Reconstruction off: SR"
+    )
+    assert ft.check_profile(game_log, "game") == "abc1234"
+    with patch.object(check_lighting_session, "check_session") as check:
+        for mode in ("default", "pt", "rt", "ptq", "rtq"):
+            text = lighting(mode)
+            assert ft.check_profile(text, mode) == "abc1234"
+            check.assert_called_with(text, flight=True, mode=mode.removesuffix("q"), quality=mode.endswith("q"))
+
+    def rejects(fn, reason):
+        try:
+            fn()
+        except ValueError as error:
+            assert reason in str(error), error
+        else:
+            raise AssertionError(f"expected rejection for {reason}")
+
+    session = "ch12_bronco_start.sav in as a test slot\n10:00:00 rt-quality flight\nrtq_2: done in 215 s\n"
+    ft.check_session_log(session, "rtq", "rtq_2")
+    rejects(lambda: ft.check_session_log(session, "ptq", "rtq_2"), "wrong save")
+    rejects(lambda: ft.check_session_log(session.replace("done", "failed"), "rtq", "rtq_2"), "restore")
+    rejects(lambda: ft.check_profile(base.replace("NPC Motion", "Wrong"), "base"), "only Frame Limit")
+    rejects(lambda: ft.check_profile(lighting("ptq"), "pt"), "Path tracing, Performance")
+    rejects(lambda: ft.check_profile(lighting("rt").replace("mode=0", "mode=1"), "rt"), "frame generation")
+    rejects(lambda: ft.check_profile(game_log + "Ray Reconstruction on.", "game"), "Super Resolution")
+    rejects(lambda: ft.check_profile(lighting("rtq").replace("abc1234", "abc1234+"), "rtq"), "clean build")
+    rejects(lambda: ft.check_profile(lighting("pt"), "pt"), "soft-edge guide")
+
+    runs = [(None if i < 2 else "abc1234", i, (60 + i, 30 + i, 12)) for i in range(14)]
+    with patch.object(ft, "read_run", side_effect=runs) as read:
+        report = ft.table(Path(root))
+        assert read.call_count == 14 and "base | 60.0 / 61.0 | 60.5 | 30.0 / 31.0 | 30.5 | 12.00" in report
+    with patch.object(ft, "read_run", side_effect=[*runs[:-1], runs[0]]):
+        rejects(lambda: ft.table(Path(root)), "duplicate run")
+    with patch.object(ft, "read_run", side_effect=[*runs[:-1], ("def1234", 13, runs[-1][2])]):
+        rejects(lambda: ft.table(Path(root)), "different builds")
+
+
 def test_lighting_session():
     # One partial logging block spanning the load and one full block after it.
     scene = """Ray Reconstruction: the colour before the Vegetation and Hair Fix's soft edges
@@ -1299,6 +1352,7 @@ def main():
         test_lighting_session()
         test_lighting_timing(root)
         test_flight_fps(root)
+        test_flight_table(root)
         test_lighting_compare(root)
         test_cabin_pulses()
         test_cabin_trial()

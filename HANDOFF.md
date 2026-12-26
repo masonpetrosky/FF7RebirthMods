@@ -54,13 +54,25 @@ The user asked two things.
 - The water hook leaves a forwarding entry valid for a later overlay even after our DLL unloads. Frame Limit
   also leaves a later overlay's slot alone. The regression actually unloads a test DLL (`method_hook_test`).
 
-## Open, in the order I would take it
+## Follow-up on 2026-12-26
 
-1. **The table of frame rates.** Today's figures are one run a mode, made before the last three savings, and Quality's are
-   from the day before. With the display on, run `SECONDS_=148 bash tools/time_arms.sh final_a base game default rt pt
-   rtq ptq`, then repeat in reverse order with suffix `_2` on each mode. This measures seconds 3 to 146 in both.
-   The tool now checks the full interval and stops on any failed session. Put the results in `RayTracing/docs/state.md`,
-   `Combined/INSTALL.txt`, `Combined/docs/release-notes.md` and the two drafts in `dist/`.
+- Installed private Combined `ea89d84` (backup tag `key-labels`), after testing `5efad7b` at the river and on the ship.
+  The NPC Motion panel shows the RR library and the preset requested at feature creation. Checked the panel, F2 and
+  the expanded diagnostics in Kalm. Keep RR on Auto (F on 310.9.16), the game's SR for speed when lighting is off,
+  or SR Auto for quality. See [setup](Combined/INSTALL.txt) and [measurements](NpcMotion/docs/dlss-models.md).
+  No NVIDIA library or driver change. Save files and settings verified after each session.
+- Two 143-second flights per mode on the installed build, second pass in reverse. All 14 passed timing and profile
+  checks. Recheck with `python tools/flight_table.py captures/compare/final_a`. Frame Limit alone 164.1 fps, mod on
+  with lighting off 160.3, default 77.9, full RT and PT about 56 on Performance or 47 on Quality. The guide,
+  release notes, status and local drafts use these figures. Repeat on a new build if the rendering or defaults change.
+- The user welcomes measured improvements to the game itself. The [two CPU traces](StreamingFix/docs/recon.md)
+  separate the allocator stall our fix already handles from two repeatable spikes. Check a proposed engine change
+  against the all-off control, FPS, late scenery and image quality. Keep implementations independent.
+
+## Open
+
+1. **Flight spikes.** Identify the high-priority task under `a26dc6` at 5.9 and 32.4 seconds in the route traces.
+   Both peaks survive Streaming Fix. The 64 ms upload stall at 32.75 was separate.
 2. **In the picture:** faint white specks on the floor for one picture after the fifth cut of Chapter 2's opening; about
    one cut in twenty to another place leaves a door up to 1.5x too bright for a second.
 3. **Never tested:** a whole playthrough, a card with less than 16 GB, another PC.

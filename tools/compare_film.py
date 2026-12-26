@@ -148,13 +148,24 @@ def presents_of(folder, *more):
     return at, *(np.array([float(r[c]) if r[c] not in ("", "NA") else np.nan for r in rows]) for c in columns)
 
 
+def checked_times(folder, span):
+    first, frequency = times_of(folder)[2:]
+    _, ms, gpu, sample = bench_lighting.checked_presents(folder / "presents.csv", first, frequency, *span)
+    cpu = np.array([float(r["MsCPUBusy"]) for r in sample])
+    if not np.all(np.isfinite(cpu) & (cpu > 0)):
+        raise ValueError("Missing CPU activity in the measured segment")
+    return first, ms, gpu, cpu
+
+
+def rates(ms):
+    """Mean FPS and the rate over the slowest 1% of frames."""
+    slowest = np.sort(ms)[-max(1, len(ms) // 100) :]
+    return 1000 / ms.mean(), 1000 / slowest.mean()
+
+
 def fps(args):
     if args.check:
-        first, frequency = times_of(args.folder)[2:]
-        _, ms, gpu, sample = bench_lighting.checked_presents(args.folder / "presents.csv", first, frequency, *args.span)
-        cpu = np.array([float(r["MsCPUBusy"]) for r in sample])
-        if not np.all(np.isfinite(cpu) & (cpu > 0)):
-            raise ValueError("Missing CPU activity in the measured segment")
+        _, ms, gpu, cpu = checked_times(args.folder, args.span)
     else:
         at, ms, gpu, cpu = presents_of(args.folder, "MsGPUBusy", "MsCPUBusy")
         start, end = args.span or (0.0, times_of(args.folder)[0][-1])
@@ -162,10 +173,10 @@ def fps(args):
         ms, gpu, cpu = ms[kept], gpu[kept], cpu[kept]
         if not len(ms) or not np.all(np.isfinite(ms) & (ms > 0)):
             raise ValueError("Missing or invalid present intervals")
-    slowest = np.sort(ms)[-max(1, len(ms) // 100) :]
+    mean, low = rates(ms)
     print(
-        f"{args.folder.name}: {1000 / ms.mean():.1f} fps, median {1000 / np.median(ms):.1f}, "
-        f"the slowest 1% {1000 / slowest.mean():.1f} fps ({len(ms)} frames in {ms.sum() / 1000:.1f} s); a frame "
+        f"{args.folder.name}: {mean:.1f} fps, median {1000 / np.median(ms):.1f}, "
+        f"the slowest 1% {low:.1f} fps ({len(ms)} frames in {ms.sum() / 1000:.1f} s); a frame "
         f"{ms.mean():.2f} ms, the graphics card {np.nanmean(gpu):.2f}, the processor {np.nanmean(cpu):.2f}"
     )
     return True

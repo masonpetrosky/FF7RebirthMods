@@ -178,7 +178,9 @@ class Labels:
 def table(title, slow, ordinary, slow_frames, ordinary_frames, top, floor=0.05):
     """`slow` and `ordinary`: name -> milliseconds in all; printed as milliseconds a frame, the largest growth first."""
     print(title)
-    names = sorted(set(slow) | set(ordinary), key=lambda n: -(slow[n] / slow_frames - ordinary[n] / ordinary_frames))
+    names = sorted(
+        set(slow) | set(ordinary), key=lambda n: (-(slow[n] / slow_frames - ordinary[n] / ordinary_frames), n)
+    )
     for name in names[:top]:
         a, b = slow[name] / slow_frames, ordinary[name] / ordinary_frames
         if max(a, b) >= floor:
@@ -460,7 +462,7 @@ def main():  # noqa: C901
         in_slow = budget(slow, samples, times, period, watched, names, labels)
         in_ordinary = budget(ordinary, samples, times, period, watched, names, labels)
         print("The watched threads' milliseconds a frame by what they ran or waited for (slow, ordinary, growth):")
-        for key in sorted(set(in_slow) | set(in_ordinary), key=lambda k: (k[0], -in_slow.get(k, 0.0))):
+        for key in sorted(set(in_slow) | set(in_ordinary), key=lambda k: (k[0], -in_slow.get(k, 0.0), k[1])):
             a, b = in_slow.get(key, 0.0), in_ordinary.get(key, 0.0)
             if max(a, b) >= 0.25:
                 print(f"    {key[0][:16]:16s} {a:6.2f} {b:6.2f} ({a - b:+6.2f})  {key[1]}")

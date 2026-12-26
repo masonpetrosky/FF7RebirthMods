@@ -186,6 +186,7 @@ registers `r.NumBufferedOcclusionQueries` with a default of one. [Epic's referen
 describes the tradeoff between fewer waits and older visibility results. Leave that alone.
 Identify the worker tasks first. Check for late scenery and use repeated uninstrumented flights
 before recommending any change. Local traces in `captures/engine-flight/{original1,stream1}/profile`.
+For `tools/cpu_hitches.py`, use prefix `paired` in the first directory and `cpu` in the second.
 
 ## Looked at and left
 

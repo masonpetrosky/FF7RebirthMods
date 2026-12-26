@@ -101,16 +101,22 @@ Other settings
 Limitations and removal
 This is a test build, tried on one PC. Please report what you find (see
 below).
-The lighting is expensive. On an RTX 5070 Ti in 4K HDR with DLSS
-Performance and no Frame Generation, one flight in Chapter 12 ran at:
-  165 FPS  original game, its frame limit lifted
-  155 FPS  mod on, lighting switched off (F2)
-   74 FPS  ray-traced shadows and AO (the default)
-   55 FPS  path tracing
-   55 FPS  ray tracing, all four effects
-On an earlier, slower build Quality ran at 40 with either, and path
-tracing at 34 to 42 in the first minute of four other chapters while
-recording it: other places are heavier than the flight.
+We timed the same Chapter 12 flight twice per mode, 143 seconds each,
+on an RTX 5070 Ti at 4K HDR with DLSS Performance and Frame Generation
+off. ReShade and RenoDX ran throughout. These are the mean rates across
+the two runs. The last column uses each run's slowest 1% of frames.
+
+  Mode                                 Avg FPS     Slowest 1%
+  Frame Limit alone (237 FPS cap)        164.1         92.1
+  Mod on, lighting off (F2)              160.3         90.7
+  Shadows and AO (default)                77.9         38.6
+  Path tracing, Performance               56.2         29.6
+  All four RT effects, Performance        56.5         28.6
+  Path tracing, Quality                   47.4         24.3
+  All four RT effects, Quality            46.8         22.7
+
+Other places are heavier. Path tracing ran at 34 to 42 FPS in the first
+minute of four other chapters while recording on an earlier build.
 The lighting also uses video memory:
 1.3 to 2.1 GB by the card's size for the scene, and in 4K about half a
 gigabyte more on a 16 GB card, where Ray Reconstruction keeps the view

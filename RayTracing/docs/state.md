@@ -68,18 +68,18 @@ What is still open is a list in [HANDOFF.md](../../HANDOFF.md).
 - **Also run:** frame generation, 1440p, every render size from Ultra Performance to DLAA, another upscaler (the game
   keeps its light), RR 310.3.0 (preset D), no RenoDX.
 
-The Chapter 12 flight, seconds 3 to 146, frame generation off, one unfilmed run each on 2026-12-26 (`tools/time_arms.sh`).
-Three savings came after them: time them again for the release.
+Chapter 12 flight, 3 to 146 s, FG off, RenoDX on. Mean of two runs on `ea89d84`, order reversed.
+`python tools/flight_table.py captures/compare/final_a`
 
-| Mode | FPS | Slowest 1% |
+| Mode | Average FPS | Slowest 1% |
 | --- | ---: | ---: |
-| The game without us, its own limit of 120 lifted | 165 | 95 |
-| Everything on, the lighting off (F2) | 155 | 87 |
-| Default shadows and AO | 74 | 37 |
-| PT Performance | 55 | 29 |
-| All RT Performance | 55 | 29 |
-| PT Quality (2026-12-25, a slower build) | 40 | 20 |
-| All RT Quality (the same) | 39 | 19 |
+| Frame Limit only (237) | 164.1 | 92.1 |
+| Mod on, lighting off (F2) | 160.3 | 90.7 |
+| Shadows and AO (default) | 77.9 | 38.6 |
+| PT Performance | 56.2 | 29.6 |
+| Full RT, Performance | 56.5 | 28.6 |
+| PT Quality | 47.4 | 24.3 |
+| Full RT, Quality | 46.8 | 22.7 |
 
 At rest in Kalm, where the processor sets the pace: 150 without us, 143 to 145 with the lighting off.
 
