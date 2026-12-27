@@ -27,6 +27,12 @@
 #define FF7RT_VIEW_FOG_CONTEXTS 3524         // int View_NumberOfFogContext
 #define FF7RT_VIEW_FOG_REGIONS 3792          // float4[4] View_FogContextRegionContext: centre in the world, radius
 #define FF7RT_VIEW_FOG_LIGHTS 3856           // float4[4] View_FogContextLightContext: x the sun's scale within
+// Where in the game's volume of mist a point of the view lies (mist.hlsl; its fog pass alone is asked for them).
+#define FF7RT_VIEW_MIST_GRID 4384    // float3 View_VolumetricFogGridSize: points across, down and deep
+#define FF7RT_VIEW_MIST_DEPTHS 4416  // float3 View_VolumetricFogGridZParameter: slice = log2(depth * x + y) * z
+#define FF7RT_VIEW_MIST_SCALE 4448   // float3 View_VolumetricFogGridCoordinateSolver: the part of the texture in use
+#define FF7RT_VIEW_MIST_LEAST 4464   // float3 View_VolumetricFogGridCoordinateMinimum
+#define FF7RT_VIEW_MIST_MOST 4480    // float3 View_VolumetricFogGridCoordinateMaximum
 
 // The same as rows of float4: our shaders declare the View as `float4 ViewRows[FF7RT_VIEW_ROWS]` (the check copies
 // those rows).
@@ -48,6 +54,13 @@
 #define FF7RT_ROW_FOG_REGIONS (FF7RT_VIEW_FOG_REGIONS / 16)    // rows 237-240
 #define FF7RT_ROW_FOG_LIGHTS (FF7RT_VIEW_FOG_LIGHTS / 16)      // rows 241-244
 #define FF7RT_VIEW_ROWS_SUN 245
+// And as mist.hlsl declares it.
+#define FF7RT_ROW_MIST_GRID (FF7RT_VIEW_MIST_GRID / 16)
+#define FF7RT_ROW_MIST_DEPTHS (FF7RT_VIEW_MIST_DEPTHS / 16)
+#define FF7RT_ROW_MIST_SCALE (FF7RT_VIEW_MIST_SCALE / 16)
+#define FF7RT_ROW_MIST_LEAST (FF7RT_VIEW_MIST_LEAST / 16)
+#define FF7RT_ROW_MIST_MOST (FF7RT_VIEW_MIST_MOST / 16)
+#define FF7RT_VIEW_ROWS_MIST 281
 
 #if FF7RT_VIEW_ROWS <= FF7RT_ROW_SIZE_AND_INV_SIZE || FF7RT_VIEW_ROWS <= FF7RT_ROW_RECT_MIN || \
     FF7RT_VIEW_ROWS <= FF7RT_ROW_TEMPORAL_AA_JITTER || FF7RT_VIEW_ROWS < FF7RT_ROW_CLIP_TO_TRANSLATED_WORLD + 4
@@ -58,6 +71,9 @@
 #endif
 #if FF7RT_VIEW_ROWS_SUN < FF7RT_ROW_FOG_LIGHTS + 4
 #error "FF7RT_VIEW_ROWS_SUN must hold every row sun_scale.hlsli reads"
+#endif
+#if FF7RT_VIEW_ROWS_MIST <= FF7RT_ROW_MIST_MOST
+#error "FF7RT_VIEW_ROWS_MIST must hold every row mist.hlsl reads"
 #endif
 
 #endif

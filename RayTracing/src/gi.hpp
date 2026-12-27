@@ -15,6 +15,9 @@ namespace ff7rt::bake_grid {
 struct Inputs;
 struct VoteInputs;
 }  // namespace ff7rt::bake_grid
+namespace ff7rt::mist {
+struct Inputs;
+}  // namespace ff7rt::mist
 
 namespace ff7rt::gi {
 
@@ -51,7 +54,8 @@ constexpr uint32_t kHistogramWords = 7 * kLevelBins;
 // Behind the bins, the surfaces whose votes wait for the composite (sky_level.hlsli): as many as the calibration looks
 // at in a frame of 7680 x 4320.
 constexpr uint32_t kVotesAcross = 480, kVotesDown = 34, kVoteBytes = 32;
-// (The bake's grid lies behind them in the same buffer, and behind it the level's shadow map: bake_grid.h, sun_map.h.)
+// (Behind them in the same buffer lie the bake's grid, the level's shadow map and the mist: bake_grid.h, sun_map.h,
+// mist.h.)
 constexpr uint64_t kLevelBytes = 56;
 constexpr uint32_t kCalibrateEvery = 8;
 struct LevelSettings {
@@ -80,6 +84,7 @@ struct LevelSettings {
   // The sky's votes wait for the game's composite, where RecordVotes casts them by the light that is shown there. Else
   // they go by the bake as SampleGI has it, whose colour is not what the picture has (bake_grid.hlsl).
   bool votes_at_composite = false;
+  bool mist = false;  // the game's mist is known round the camera (mist.h), for what our mirrors show
 };
 
 // Our persistent buffers (made by Initialize, in the COMMON state between our blocks): the sky's votes, the sky.
@@ -187,7 +192,7 @@ ID3D12Resource* SamplesBuffer(uint64_t bytes);
 //   RecordReuse after it, with `reuse`;
 //   RecordEnd: the sky into the log's readback ring, our buffers back to COMMON.
 void RecordSky(ID3D12GraphicsCommandList* list, LightInputs& in, const LevelSettings& settings,
-               const bake_grid::Inputs* grid = nullptr);
+               const bake_grid::Inputs* grid = nullptr, const mist::Inputs* fog = nullptr);
 // After it in the frame, with LevelSettings::votes_at_composite: before the game's composite, with what that one has
 // bound, for a view of width x height (RecordSky's). The sky takes them in the next frame.
 void RecordVotes(ID3D12GraphicsCommandList* list, bake_grid::VoteInputs in, uint32_t width, uint32_t height);

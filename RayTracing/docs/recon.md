@@ -2298,6 +2298,45 @@ ready by the last report with zero refusals. There were eight early binds per ru
 loading. A bind need not produce a draw. The continuous-session check now requires all reported
 water pipelines to be ready by the last RT or PT flight report.
 
+## The game's mist (2026-12-27)
+
+The wet stones of Chapter 3's gate lost their shine with our reflections, and what was left was brown. Fill and the hold on
+the day had no part in it: the loss came from our reflected light alone. The doorway they mirror is a wood behind dense
+white mist. The game's fog pass takes it from about 108 to 231 nits, and our rays saw the wood without it.
+
+**What the game has** (frame 15016, `captures/gate-shine/`). A thin fog by formula, and a volume that follows the view:
+120x68x128 points in textures of 128x80x128, 200 m deep.
+
+- Its last compute pass adds the volume up along the view (`LightScatteringA`, `LightScatteringB` ->
+  `RWIntegratedScatteringVolumeA`, `B`). A is the light a centimetre of mist sends on, times the exposure. B's alpha is
+  what a centimetre scatters, its rgb what it swallows (natural log).
+- A slice is `log2(depth * x + y) * z` (`View_VolumetricFogGridZParameter`, View +4416). It runs before SampleGI, and
+  nothing writes the two volumes again in the frame.
+- The volume knows no walls: it is filled behind them and under the floor, and it is smooth. So coarse cells do.
+
+**What we do** (`src/mist.h`, `.hlsl`, `.hlsli`). The volume ends where the view does, and a mirror's ray leaves the view.
+So two grids of the world round the camera, 64x64x32 cells of 2 m and of 8 m, take over what the volume has where the
+camera looks and keep it when it looks away. They lie in the sky's buffer, behind the level's shadow map. A ray of a
+mirror looks into them up to 8 times on its way. A mirror's sky already comes from the game's own picture of the place,
+which has its mist. Diffuse rays leave the mist out: the light it throws into a room is still missing there.
+
+- **Checked** (`tests/mist_test.cpp`). Rays between any two places in view get the volume's light within 0.9% at the median
+  and 3.2% at the 90th percentile, also after the camera has turned round. One ray strays 10% from the mean.
+- **Cost** at the gate, puddles over much of the picture: about 0.05 ms in RT, 0.2 ms in PT. The fill is 0.01 ms.
+- **At the gate, from low down**, the puddles' box went from 15 to 20 (mean x1000; the game 27), white where it was brown.
+- **In the cutscene's shot** ("Her what now?") the brown is gone, but the shine is not back: the floor behind Cloud has 203
+  (194 to 202 before), the game 314. From up there the puddles mirror the dark wall over and beside the door. The game's
+  shine on them is its blurred reflection capture, which spreads the doorway's glow over them. (Compare films by
+  something steady, as the subtitles: those of 2026-12-25 were made with more `--gain`.)
+
+`mist=0` in a film step does without it.
+
+**On trial, off: a third of the game's reflection in a mirror too** (`bake_test=6`). Rough stones already have that share
+(`ReflectRrOut`), mirrors none. At the gate it brings the wide sheen back over the puddles and keeps the sharp doorway that
+our rays show in them (`captures/gate-shine/share1`; a half shows more of the game's and less of the doorway). It changes
+the one look, so it waits for the user's word. Before it becomes the rule: rooms where the game's capture is wrong (the
+bucket in the mine, the inn), water and metal.
+
 ## People missing from every second frame (2026-12-26)
 
 The user saw "a ton of flickering ... during cutscenes" while the Chapter 12 flights ran. It was ours, in every build from

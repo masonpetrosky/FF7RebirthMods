@@ -18,6 +18,7 @@
 #include "compute.hpp"
 #include "gpu.hpp"
 #include "kSunOnCast.h"
+#include "sky_buffer.hpp"
 #include "textures.hpp"
 #include "view_layout.h"
 
@@ -119,7 +120,7 @@ inline void CheckSunOnCast(Gpu& gpu, Checks& check, std::vector<float> view, flo
     std::vector<float> level(32, 0.0f);
     level[10] = taken, level[13] = ambient;  // (sky_level.hlsli, kSunTakenAt and kFillDimAt)
     ComPtr<ID3D12Resource> sky;
-    sky.Attach(gpu.Upload(level));
+    sky.Attach(UploadSky(gpu, level));
     gpu.Run([&](ID3D12GraphicsCommandList* list) {
       list->SetDescriptorHeaps(1, heap.GetAddressOf());
       list->SetComputeRootSignature(root.Get());

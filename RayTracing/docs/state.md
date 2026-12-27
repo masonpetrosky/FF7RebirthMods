@@ -47,15 +47,14 @@ does not fit the picture, the game lights itself. Leave `ExperimentalLighting=0`
 
 ### Where it stands
 
-Ready for a release on the user's word. RTX 5070 Ti 16 GB, 4K HDR, DLSS Performance, RR 310.9.16 unless said otherwise.
-[Open work](../../HANDOFF.md#open).
+**Held** (2026-12-27): does the look earn its cost? Not yet. The bar and what is left: [open work](../../HANDOFF.md#open).
+RTX 5070 Ti 16 GB, 4K HDR, DLSS Performance, RR 310.9.16 unless said otherwise.
 
-- [Water shaders now compile during the fade](recon.md#water-at-the-first-flight-transition-2026-12-26).
+- [Mirrors have the game's mist](recon.md#the-games-mist-2026-12-27).
+- [Water shaders compile during the fade](recon.md#water-at-the-first-flight-transition-2026-12-26).
 - **Command list fixes (2026-12-26)** Frame generation checks that the recording thread's last list is still alive.
   A canceled water draw cannot carry over to a later draw. The GPU report separates our own lists' recordings and
-  covers their last step. `check_fast.ps1 -Build`, `gpu_crash_test.exe reached` and all 19 available tests in
-  `run_tests.sh --gbv` passed. The other 30 lack their old inputs. All 63 saved-frame replays passed on
-  `3c2c28b`. Later marker checks passed on NVIDIA and WARP.
+  covers their last step. `gpu_crash_test.exe reached` and later marker checks passed on NVIDIA and WARP.
 - **Live checks on `5efad7b`** Chapter 12 river RT Quality, 978/978 settled frames fit. Ship PT, 2x then 4x
   frame generation. Streamline 2.8 skips the 8-bit UI pass, tested separately on D3D12.
 - **In the game, 2026-12-26:** F2 gives the game its own DLSS back and runs nothing of ours (`tools/check_lighting_key.py`);

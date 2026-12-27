@@ -18,6 +18,7 @@
 #include "compute.hpp"
 #include "gpu.hpp"
 #include "kBakeLight.h"
+#include "sky_buffer.hpp"
 
 namespace ff7rt::test {
 
@@ -340,7 +341,7 @@ inline void CheckBakeLight(Gpu& gpu, Checks& check) {
     memcpy(level.data() + 40, words, sizeof(words));  // (sky_level.hlsli, from kSunTakenAt on)
     if (!known) memcpy(level.data() + bake_grid::kGridHeaderAt + 4, &none, 4);
     ComPtr<ID3D12Resource> grid;
-    grid.Attach(gpu.Upload(level));
+    grid.Attach(UploadSky(gpu, level));
     gpu.Run([&](ID3D12GraphicsCommandList* list) {
       list->SetComputeRootSignature(root.Get());
       list->SetPipelineState(pso.Get());

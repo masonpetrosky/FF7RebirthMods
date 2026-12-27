@@ -373,6 +373,19 @@ void ClassifyAmbient(device* dev, pipeline_layout layout, const shader_desc& cs,
     info->clone = MakeCompositeClone(dev, layout, cs, ff7rt::composite::Mode::kProbes, &info->clone_reflects);
     info->clone_ours = MakeCompositeClone(dev, layout, cs, ff7rt::composite::Mode::kOurs, &info->clone_ours_reflects);
   }
+  if (ff7rt::mist::IsMistPass(cs.code, cs.code_size)) {
+    std::string why;
+    info->mist = ff7rt::mist::Describe(g_reflection, cs.code, cs.code_size, &info->mist_at, &why) &&
+                 ff7rt::ViewLayoutMatches(g_reflection, cs.code, cs.code_size,
+                                          ff7rt::kViewAllMembers | ff7rt::kViewPreExposure |
+                                              ff7rt::kViewTranslatedWorldToClip | ff7rt::kViewMist,
+                                          &why);
+    if (!info->mist) {
+      NoteLayout("The game's mist, for our mirrors", why);
+      std::lock_guard lock(g_gi_mutex);
+      g_mist_why = why;
+    }
+  }
   if (ff7rt::ContainsName(cs.code, cs.code_size, "RWEnvironmentIrradianceBTexture") &&
       ff7rt::ContainsName(cs.code, cs.code_size, "PrecomputedLightProbeSRVs")) {
     ff7r::ResourceInfo b;
@@ -676,8 +689,8 @@ void OnInitPipeline(device* dev, pipeline_layout layout, uint32_t count, const p
   }
   if (info.pass == ff7rt::PassKind::kNone && info.draw == Draw::none && !info.meshlet_prop && !info.shadow_depth &&
       !info.sun_projection && !info.local_projection && !info.sun_light && !info.ao_resolve && !info.ao_reader &&
-      !info.composite && !info.sample_gi && !info.local_light && !info.ssr && !info.ao_main && !info.ao_blur &&
-      !water_shader && !info.subsurface)
+      !info.composite && !info.sample_gi && !info.mist && !info.local_light && !info.ssr && !info.ao_main &&
+      !info.ao_blur && !water_shader && !info.subsurface)
     return;
   if (info.shadow_depth) ++g_known_shadow_depth;
   if (info.draw != Draw::none) {

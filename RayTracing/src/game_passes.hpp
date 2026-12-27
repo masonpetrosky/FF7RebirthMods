@@ -88,6 +88,7 @@ enum ViewMember : uint32_t {
   kViewTranslatedWorldToClip = 1u << 7,  // stage 5's lamps: SampleGI's View, its frustum read on the CPU
   kViewCameraCut = 1u << 9,              // SampleGI's View, read on the CPU: a camera cut's first frame
   kViewSunScale = 1u << 10,      // the sun's light pixel shader's: what the game scales its sun by (sun_scale.hlsli)
+  kViewMist = 1u << 12,          // its fog pass's: where a point of the view lies in its volume of mist (mist.hlsl)
   kViewAmbientScale = 1u << 11,  // SampleGI's View, read on the CPU: what it scales the marked surfaces' ambient by
 };
 // Whether a game shader's View constant buffer holds `members` at view_layout.h's offsets (one parse). False, with

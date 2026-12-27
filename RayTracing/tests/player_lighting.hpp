@@ -28,6 +28,7 @@
 #include "ray_lift.hpp"
 #include "reflections.hpp"
 #include "scene_fit.hpp"
+#include "sky_buffer.hpp"
 
 namespace ff7rt::test {
 
@@ -99,7 +100,7 @@ inline void CheckPlayerLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_
   };
   const auto make_level = [&](std::vector<float> words) {
     words.resize(32, 0.0f);  // (and no grid of the bake: bake_grid.h, its header)
-    return gpu.Upload(words);
+    return UploadSky(gpu, words);
   };
   sky.Attach(make_level(level_words(0)));
   D3D12_DESCRIPTOR_HEAP_DESC hd = {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 10,
@@ -431,7 +432,7 @@ inline void CheckPlayerLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_
                                for (int i = 0; i < 6; ++i) to[i] = nits;
                              });
     std::memcpy(made.data(), words.data(), words.size() * sizeof(float));
-    return gpu.Upload(made);
+    return UploadSky(gpu, made);
   };
   enum Bake : uint8_t { kNoWord, kCave, kOpenPlace, kBakes };
   constexpr float kUnder = bake_grid::kFill;

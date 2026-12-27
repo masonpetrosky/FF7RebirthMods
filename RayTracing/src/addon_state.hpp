@@ -40,6 +40,7 @@
 #include "hair_light.hpp"
 #include "lamps.hpp"
 #include "lighting_profile.hpp"
+#include "mist.hpp"
 #include "probes.hpp"
 #include "reflections.hpp"
 #include "screen_pass.hpp"
@@ -170,6 +171,8 @@ inline std::atomic<float> g_bounced_light{1.0f};
 // (from ten times it on it is open). 0: the build's own (bake_grid.hpp). day_least: how much of the bake's level it is
 // at the least, in percent (0 any, -1 the build's own).
 inline std::atomic<int> g_day{-1}, g_day_cap{0}, g_day_shut{0}, g_day_least{-1};
+// The game's mist in what our mirrors show (mist.hlsli; tests, CaptureSequence toggle mist=0: without it).
+inline std::atomic<bool> g_mist{true};
 // A test of how much of what is shown is the artists' light (fill_light.hlsli), in percent (-1 the build's own).
 inline std::atomic<int> g_fill{-1};
 inline float g_ao_normal_bias = ff7rt::screen::kDefaultAoBias, g_ao_normal_scale = ff7rt::screen::kDefaultAoScale,
@@ -808,7 +811,10 @@ struct PipelineInfo {
   ff7r::Binding gi_gbuffer_d{0xFF, 0};  // for hair, which does without if it is not there
   bool gi_light = false;
   ff7rt::bake_grid::Bindings gi_bakes;  // the bakes it reads, for our grid of them
-  bool gi_view_clip = false;            // its View holds View_TranslatedWorldToClip at +0 (the lamps' frustum)
+  // The game's pass that adds its mist up along the view, whose volumes our mirrors' mist is taken from (mist.hpp).
+  bool mist = false;
+  ff7rt::mist::Bindings mist_at;
+  bool gi_view_clip = false;  // its View holds View_TranslatedWorldToClip at +0 (the lamps' frustum)
   // SampleGI's View, or a light draw's (lighting), holds View_CameraCut where view_layout.h has it (FramesSinceCut).
   bool view_cut = false;
   bool ambient_scaled = false;  // and SampleGI's what the artists leave of the ambient light on the surfaces marked
@@ -1187,6 +1193,8 @@ inline std::string g_composite_why, g_gi_skip_why;
 // log line, and why there was none (g_gi_mutex). And the last view's exposure, for the same line.
 inline std::atomic<uint32_t> g_bake_grid_fills{0}, g_bake_grid_afresh{0};
 inline std::string g_bake_grid_why;
+inline std::atomic<uint32_t> g_mist_fills{0};  // the frames whose mist our mirrors had, and why others had none
+inline std::string g_mist_why = "its pass has not been seen";
 // The sky's votes at the composite (AtCompositeVotes): whether one is known whose bakes we can read, how many times in
 // a row they were not where we could bind them, and why (g_gi_mutex). After kVotesTried of those the votes go by the
 // bake as SampleGI has it.

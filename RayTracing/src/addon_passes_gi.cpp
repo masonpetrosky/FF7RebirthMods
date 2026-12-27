@@ -202,6 +202,41 @@ bool BakesAt(device* dev, const ff7r::Layouts& layouts, CommandListData& data, u
   return true;
 }
 
+// Where the game's mist was bound last, for which view and frame.
+struct MistSeen {
+  D3D12_GPU_DESCRIPTOR_HANDLE light{}, takes{};
+  ID3D12DescriptorHeap* heap = nullptr;
+  uint64_t view_key = 0;
+  uint32_t view_frame = 0xFFFFFFFFu;
+};
+std::mutex g_mist_mutex;
+MistSeen g_mist_seen;
+
+// This frame's mist for our mirrors, `depth` a descriptor of the heap that is bound. False, with why, without it.
+bool MistAt(device* dev, CommandListData& data, D3D12_GPU_DESCRIPTOR_HANDLE depth, ff7rt::mist::Inputs* in,
+            std::string* why) {
+  if (!g_mist.load(std::memory_order_relaxed) || !ff7rt::mist::ready()) {
+    *why = ff7rt::mist::ready() ? "it is left out" : "our pass was not made";
+    return false;
+  }
+  std::lock_guard lock(g_mist_mutex);
+  const MistSeen& seen = g_mist_seen;
+  if (seen.view_key == 0 || seen.view_key != data.view_key || seen.view_frame != data.view_frame) {
+    *why = "the game made none for this view and frame";
+    return false;
+  }
+  if (seen.heap == nullptr || seen.heap != HeapOfCached(dev, data, depth.ptr)) {
+    *why = "it is in another heap than the one bound";
+    return false;
+  }
+  static std::atomic<uint32_t> frame{0};
+  in->light = seen.light;
+  in->takes = seen.takes;
+  in->frame = frame.fetch_add(1, std::memory_order_relaxed);
+  g_mist_fills.fetch_add(1, std::memory_order_relaxed);
+  return true;
+}
+
 // The water, drawn after our light, takes its scene from it (AtWaterDraw): in a frame without ours, none.
 void ForgetWaterInputs() {
   std::lock_guard lock(g_water_mutex);
@@ -491,6 +526,28 @@ void NoteDirectSkip(const std::string& why) {
 
 }  // namespace
 
+void NoteMist(command_list* cmd_list, CommandListData& data) {
+  if (!data.usable || !g_mist.load(std::memory_order_relaxed) || ActiveAmbientEngine() == AmbientEngine::kOff) return;
+  device* dev = cmd_list->get_device();
+  const auto* layouts = ff7r::Layouts::Of(dev);
+  if (layouts == nullptr) return;
+  const ff7rt::mist::Bindings& at = data.current.mist_at;
+  MistSeen seen;
+  uint32_t param = 0;
+  if (!ComputeEntry(dev, *layouts, data, at.light, false, &seen.light) ||
+      !ComputeEntry(dev, *layouts, data, at.takes, false, &seen.takes) ||
+      !layouts->LocateRootConstantBuffer(data.compute.layout, shader_stage::compute, at.view.reg, at.view.space,
+                                         &param) ||
+      param >= data.compute.buffers.size() || data.compute.buffers[param].type != descriptor_type::constant_buffer)
+    return;
+  ViewIdentityOf(data, data.compute.buffers[param].range);
+  seen.heap = HeapOfCached(dev, data, seen.light.ptr);
+  seen.view_key = data.view_key;
+  seen.view_frame = data.view_frame;
+  std::lock_guard lock(g_mist_mutex);
+  g_mist_seen = seen;
+}
+
 bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint32_t y, uint32_t z) {
   ++g_sample_gi_dispatches;
   if (ActiveAmbientEngine() == AmbientEngine::kOff || !data.usable) return false;
@@ -650,6 +707,16 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
       std::lock_guard lock(g_gi_mutex);
       g_bake_grid_why = no_bakes;
     }
+    ff7rt::mist::Inputs mist;
+    std::string no_mist;
+    level.mist = MistAt(dev, data, depth, &mist, &no_mist);
+    if (level.mist) {
+      if (since_cut == 0) mist.flags |= ff7rt::mist::kMistAtOnce;
+      if (loaded || arrival.other_sun) mist.flags |= ff7rt::mist::kMistAtOnce | ff7rt::mist::kMistAfresh;
+    } else {
+      std::lock_guard lock(g_gi_mutex);
+      g_mist_why = no_mist;
+    }
     // Another rule for the daylight is another light for the probes, whose memory is long, and for the bounce cache,
     // whose cells keep how much of theirs is the day's.
     const uint64_t rule =
@@ -669,7 +736,7 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
     if (arrival.other_sun) cache_stale.store(true, std::memory_order_relaxed);
     static std::atomic<uint32_t> changes_before{0};
     if (changes_before.exchange(scene.changes, std::memory_order_relaxed) != scene.changes) ff7rt::probes::SceneGrew();
-    ff7rt::gi::RecordSky(list, in, level, by_place ? &bakes : nullptr);
+    ff7rt::gi::RecordSky(list, in, level, by_place ? &bakes : nullptr, level.mist ? &mist : nullptr);
     g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kGiRays);
     ff7rt::probes::RecordBegin(list);
     ff7rt::probes::Settings settings = g_probe_settings;

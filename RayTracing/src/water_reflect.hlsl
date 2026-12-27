@@ -62,12 +62,13 @@
   const float3 sky = BounceSky();
   const float emissive_cap = (rays_and_frame & 0x80u) != 0 ? 150.0 : 0.0;
   g_mirror = 1;
-  const float3 rad = GatherRayAt(origin, 0.0, R, 1u, sky, state, first_t, first_normal, 0xFFu, false, 0.0, 0u, false,
+  float3 rad = GatherRayAt(origin, 0.0, R, 1u, sky, state, first_t, first_normal, 0xFFu, false, 0.0, 0u, false,
                                  emissive_cap, false, true);
   if (first_t < 0.0) {
     Out.Store3(off, 0);
     return;
   }
+  rad = ThroughMist(origin, R, first_t, rad, state);
   const float3 hit_point = origin + R * first_t;
   const float4 clip = hit_point.x * ViewRows[FF7RT_ROW_TRANSLATED_WORLD_TO_CLIP] +
                       hit_point.y * ViewRows[FF7RT_ROW_TRANSLATED_WORLD_TO_CLIP + 1] +

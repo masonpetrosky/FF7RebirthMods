@@ -70,6 +70,9 @@ float4 GlossySample(SurfaceRays s, uint2 pixel, uint frame, float3 v, float nov,
             if (!SeenThroughOrigin(s, open_origin)) break;
             ray_origin = open_origin;
           }
+          // (The sky's own share is the game's picture of the place, which has its mist in it.)
+          if (first_t >= 0.0 || !sky_to_composite)
+            s_rad = ThroughMist(ray_origin, l, first_t >= 0.0 ? first_t : kMistEnds, s_rad, state);
           sum_rgb += w * s_rad;
           if (first_t >= 0.0) {
             hit_sum += w * first_t;

@@ -320,6 +320,11 @@ bool ViewLayoutMatches(const ff7r::Dxc& reflection, const void* code, size_t siz
       {kViewSunScale, "View_NumberOfFogContext", FF7RT_VIEW_FOG_CONTEXTS},
       {kViewSunScale, "View_FogContextRegionContext", FF7RT_VIEW_FOG_REGIONS},
       {kViewSunScale, "View_FogContextLightContext", FF7RT_VIEW_FOG_LIGHTS},
+      {kViewMist, "View_VolumetricFogGridSize", FF7RT_VIEW_MIST_GRID},
+      {kViewMist, "View_VolumetricFogGridZParameter", FF7RT_VIEW_MIST_DEPTHS},
+      {kViewMist, "View_VolumetricFogGridCoordinateSolver", FF7RT_VIEW_MIST_SCALE},
+      {kViewMist, "View_VolumetricFogGridCoordinateMinimum", FF7RT_VIEW_MIST_LEAST},
+      {kViewMist, "View_VolumetricFogGridCoordinateMaximum", FF7RT_VIEW_MIST_MOST},
   };
   const char* names[std::size(kMembers)];
   uint32_t wanted[std::size(kMembers)];

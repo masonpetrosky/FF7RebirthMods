@@ -23,6 +23,7 @@
 #include "lamps.hpp"
 #include "probes.hpp"
 #include "scene_fit.hpp"
+#include "sky_buffer.hpp"
 #include "textures.hpp"
 
 namespace ff7rt::test {
@@ -46,7 +47,7 @@ struct BareInputs {
     std::vector<float> sky_words(32, 0.0f);  // (sky_level.hlsli; the bake's grid has no header there)
     for (int i = 0; i < 3; ++i) sky_words[i] = nits;
     sky_words[3] = 1;
-    sky.Attach(gpu.Upload(sky_words));
+    sky.Attach(UploadSky(gpu, sky_words));
     in.view = view->GetGPUVirtualAddress();
     in.records = in.uv_soup = in.masks = in.albedo_records = in.albedo_tiles = in.section_albedo = in.soup =
         nothing->GetGPUVirtualAddress();
@@ -254,7 +255,7 @@ inline void CheckProbeMemory(Gpu& gpu, Checks& check, ID3D12Resource* view, cons
                              });
     const float level[12] = {sky_nits, sky_nits, sky_nits, 1, 0, 0, 0, 0, 0, 0, 0, region};
     std::memcpy(made.data(), level, sizeof(level));
-    return gpu.Upload(made);
+    return UploadSky(gpu, made);
   };
   ComPtr<ID3D12Resource> dark, day;
   dark.Attach(grid(0.1f));

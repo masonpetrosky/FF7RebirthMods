@@ -414,9 +414,9 @@ float4 ReflectRay(uint2 offset, out float hit) {
       if (dot(l, s.geometric) > 0) {
         float first_t;
         float3 first_normal;
-        const float3 rad = GatherRayAt(ray_origin, 0, l, hits, sky, state, first_t, first_normal,
-                                       Characters() ? 0xFFu : kStatic, !single_sky_out, reach, 0, true,
-                                       emissive_cap);
+        float3 rad = GatherRayAt(ray_origin, 0, l, hits, sky, state, first_t, first_normal,
+                                 Characters() ? 0xFFu : kStatic, !single_sky_out, reach, 0, true, emissive_cap);
+        if (first_t >= 0 || !single_sky_out) rad = ThroughMist(ray_origin, l, MistWay(first_t, reach), rad, state);
         sum_rgb += w * rad;
         if (single_sky_out && first_t < 0) single_missed_sky = true;
         if (first_t >= 0) {
@@ -881,9 +881,9 @@ float3 NearPoint(int2 offset) { return SurfaceAt(int2(ViewRows[FF7RT_ROW_RECT_MI
     if (dot(l, s.geometric) > 0) {
       float first_t;
       float3 first_normal;
-      const float3 rad = GatherRayAt(ray_origin, 0, l, hits, sky, state, first_t, first_normal,
-                                     Characters() ? 0xFFu : kStatic, !single_sky_out, 0, 0, false,
-                                     emissive_cap);
+      float3 rad = GatherRayAt(ray_origin, 0, l, hits, sky, state, first_t, first_normal,
+                               Characters() ? 0xFFu : kStatic, !single_sky_out, 0, 0, false, emissive_cap);
+      if (first_t >= 0 || !single_sky_out) rad = ThroughMist(ray_origin, l, MistWay(first_t, 0), rad, state);
       value.rgb = w * rad;
       if (single_sky_out && first_t < 0) value.w = -w;
       if (first_t >= 0) hit = first_t;
@@ -984,6 +984,7 @@ static const uint kRayGroupsWide = 1024;
         float3 first_normal;
         float3 rad = GatherRayAt(ray_origin, 0, l, hits, sky, state, first_t, first_normal,
                                  Characters() ? 0xFFu : kStatic, !single_sky_out, reach, 0, is_multi, emissive_cap);
+        if (first_t >= 0 || !single_sky_out) rad = ThroughMist(ray_origin, l, MistWay(first_t, reach), rad, state);
         if (moving > 0) rad = lerp(rad, smooth_far, moving);
         sum_rgb += w * rad;
         if (single_sky_out && first_t < 0) single_missed_sky = true;
@@ -1369,7 +1370,8 @@ float4 GameReflection(float4 ssr, uint2 pixel) {
     const bool shares = model == kGameHair ||
                         (tier != 0 && !OwnReflection(model, GameMetallic(b.r, model), roughness, tier - 1));
     const float broad = shares ? 1.0 : BroadLobe(roughness);
-    share = test != 2 ? 1.0 - broad * FillShare() : 0.0;
+    // (Test 6: a mirror too has the artists' share of the reflection the game has there.)
+    share = test != 2 ? 1.0 - (test == 6 ? 1.0 : broad) * FillShare() : 0.0;
     // (What a mirror shows is lifted already where it stands: SeenLight.)
     level = exp2(broad * log2(max(BouncedLevel(), 1e-3)));
     capture_only = test == 4;

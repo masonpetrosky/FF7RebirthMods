@@ -137,6 +137,7 @@ float3 SunToward(DayAt place, float3 normal) {
   return facing > 0 ? BounceSun() * (SunWithin(place) * facing / kPi) : 0;
 }
 #include "sun_map.hlsli"
+#include "mist.hlsli"
 #include "gi_light.hlsli"
 #define FF7RT_FILL_MASK(mask) FillMask(mask)
 #include "lamps.hlsli"

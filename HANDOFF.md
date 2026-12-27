@@ -99,6 +99,11 @@ flights now, so `flight_table.py` no longer reads the older sets.
 
 ## Open
 
+0. **The bar for a release** (2026-12-27). The user: "for someone to take such a performance hit, there has to be a real
+   benefit to how good the game looks". Not met yet. Side by side, a first-time viewer should pick ours in most scenes, and
+   the default has to earn its cost. In order: the shine of Chapter 3's wet stones
+   ([the mist is in, the wide sheen waits for the user's word](RayTracing/docs/recon.md#the-games-mist-2026-12-27)), dark
+   rooms, a much cheaper default (76.5 of 161.5 FPS now) or none, then flicker films of Chapters 2, 3, 6 and 9.
 1. **Flight spikes.** [Traced to Bonamik](StreamingFix/docs/recon.md#pre-roll-experiment-2026-12-26).
    Shorter simulation warm-up saves a few ms at the cuts but changes how clothing settles. Keep the
    stock count. Look for repeated work within the simulation if pursuing this. Recheck with

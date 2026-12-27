@@ -134,6 +134,7 @@ reference](archive/settings-20261220.md) for historical names.
   level it is raised to in percent (-1 as in play), `day_shut` the share of the light in the
   open under which a place is shut, in 1e-5. 0 in `day_cap` and `day_shut` is the build's own.
   Give the light 1,500 presents after a change of these.
+* `mist=0` shows what mirrors have without the game's mist before it (1 as in play).
 * What our scene lacks or has out of date: `sun_map=0` does without the game's shadow map of the
   whole level (buildings not seen yet then let the sun through), 2 asks it at every distance and 3 shows
   its shade alone in RT's sun pass. `ray_lift=0` starts every ray at the drawn surface, also where an
@@ -153,7 +154,8 @@ reference](archive/settings-20261220.md) for historical names.
   8 for GI, 16 for reflections and 32 for PT. Use 0 for all Performance,
   31 for all RT Quality, or 32 for PT Quality.
 * `bake_test` is a capture control. Use 2 to keep the game's reflections and
-  4 for the local reflection capture alone or 8 to use only the first diffuse ray in a rough reflection.
+  4 for the local reflection capture alone, 6 to give mirrors the artists' share of the game's reflection too,
+  or 8 to use only the first diffuse ray in a rough reflection.
   Adding 16 or 32 limits these tests to alternate 64-pixel squares.
   Use 64 to disable the fast character lookup (RT only),
   128 to keep the game's direct lighting in PT, or 256 to omit the sun's and the

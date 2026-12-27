@@ -12,6 +12,7 @@
 #include "compute.hpp"
 #include "kGiCalibrate.h"
 #include "kGiLevel.h"
+#include "mist.hpp"
 #ifdef FF7RT_TEST_SHADERS
 #include "kGiLight.h"
 #include "kGiMarker.h"
@@ -56,7 +57,7 @@ std::vector<ID3D12Resource*> g_retired_samples;
 constexpr D3D12_DESCRIPTOR_RANGE_FLAGS kVolatile =
     D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE;
 constexpr uint32_t kCalibrationStep = 16;  // sky_level.hlsli's
-constexpr uint32_t kLevelConstants = 18;   // gi.hlsl's LevelConstants
+constexpr uint32_t kLevelConstants = 19;   // gi.hlsl's LevelConstants
 
 uint32_t Bits(float f) {
   uint32_t u;
@@ -123,7 +124,7 @@ bool Initialize(ID3D12Device* device, std::string* error) {
                                     uav, D3D12_RESOURCE_STATE_COMMON);
   static_assert(bake_grid::kGridHeaderAt >= kLevelBytes, "the bake's grid lies behind the sky level's words");
   g_level_buffer =
-      compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, sun_map::kSunMapEnd, uav, D3D12_RESOURCE_STATE_COMMON);
+      compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, mist::kMistEnd, uav, D3D12_RESOURCE_STATE_COMMON);
   g_sky_readback = compute::MakeBuffer(device, D3D12_HEAP_TYPE_READBACK, kReadBytes * kReadbackSlots,
                                        D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
   g_seed = compute::MakeBuffer(device, D3D12_HEAP_TYPE_UPLOAD, kLevelBytes, D3D12_RESOURCE_FLAG_NONE,
@@ -301,7 +302,8 @@ void RecordLevel(ID3D12GraphicsCommandList* list, D3D12_GPU_VIRTUAL_ADDRESS hist
                                                Bits(settings.sun_region),
                                                Bits(settings.fill),
                                                Bits(settings.fill_dim),
-                                               settings.arriving ? 1u : 0u};
+                                               settings.arriving ? 1u : 0u,
+                                               settings.mist ? 1u : 0u};
   list->SetComputeRoot32BitConstants(2, kLevelConstants, constants, 0);
   list->SetPipelineState(g_level);
   list->Dispatch(1, 1, 1);
@@ -340,7 +342,7 @@ void SeedSky(const float rgb[3]) {
 }
 
 void RecordSky(ID3D12GraphicsCommandList* list, LightInputs& in, const LevelSettings& settings,
-               const bake_grid::Inputs* grid) {
+               const bake_grid::Inputs* grid, const mist::Inputs* fog) {
   in.sky_level = g_level_buffer->GetGPUVirtualAddress();
   in.histogram = g_histogram->GetGPUVirtualAddress();
   // From COMMON (where our blocks leave them, and buffers decay to): the votes and the sky written, then the sky read
@@ -367,6 +369,12 @@ void RecordSky(ID3D12GraphicsCommandList* list, LightInputs& in, const LevelSett
     fill.view = in.view;
     fill.grid = in.sky_level;
     bake_grid::Record(list, fill);  // (the level writes the header alone: no barrier between the two)
+  }
+  if (fog != nullptr) {
+    mist::Inputs fill = *fog;
+    fill.view = in.view;
+    fill.grid = in.sky_level;
+    mist::Record(list, fill);
   }
   compute::Transition(list, g_level_buffer, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
                       D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);

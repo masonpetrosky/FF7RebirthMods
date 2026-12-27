@@ -415,7 +415,10 @@ void LightScenery(SceneryPixel own, SurfaceRays s, Beside beside, uint2 rect_siz
   // As in GlossySample, the sky keeps its fractional weight and only hits contribute a distance.
   const bool all_rough = rough && rays > 1u && (SquareTest(probe_flags >> kCaptureTestsShift, pixel) & 8u) == 0;
   const bool to_sky = sky_to_composite && diff_first_t < 0.0;
-  float3 reflected = to_sky ? 0 : ray_rad * spec_weight;
+  // (What it mirrors is seen through the game's mist, as in GlossySample; the diffuse light keeps the game's own.)
+  const float3 mirrored =
+      rough && !to_sky ? ThroughMist(ray_origin, direction, MistWay(diff_first_t, 0), ray_rad, state) : ray_rad;
+  float3 reflected = to_sky ? 0 : mirrored * spec_weight;
   float sky_w = to_sky ? spec_weight : 0;
   float hit_w = diff_first_t >= 0 ? spec_weight : 0;
   float hit_sum = hit_w * diff_first_t;
@@ -434,7 +437,7 @@ void LightScenery(SceneryPixel own, SurfaceRays s, Beside beside, uint2 rect_siz
       fill_open += FillOpen(t);
       if (all_rough) {
         if (sky_to_composite && t < 0) sky_w += sw;
-        else reflected += l * sw;
+        else reflected += ThroughMist(ray_origin, d, MistWay(t, 0), l, state) * sw;
         if (t >= 0) {
           hit_w += sw;
           hit_sum += sw * t;
@@ -447,7 +450,7 @@ void LightScenery(SceneryPixel own, SurfaceRays s, Beside beside, uint2 rect_siz
 #if PAIRS
   if (beside.shares) {
     const float density = max(dot(direction, s.normal), 0.05) / (kPi * diff_weight);
-    LightBeside(beside, s, ray_origin, direction, density, unlit, fill_open, ray_rad, spec_weight > 0, to_sky,
+    LightBeside(beside, s, ray_origin, direction, density, unlit, fill_open, mirrored, spec_weight > 0, to_sky,
                 diff_first_t, rect_size, frame);
   }
 #endif

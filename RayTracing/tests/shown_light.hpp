@@ -21,6 +21,7 @@
 #include "fill_mark.h"
 #include "gpu.hpp"
 #include "kShownLight.h"
+#include "sky_buffer.hpp"
 #include "textures.hpp"
 
 namespace ff7rt::test {
@@ -67,7 +68,7 @@ inline void CheckShownLight(Gpu& gpu, Checks& check) {
     std::vector<float> words(32, 0.0f);
     words[12] = share, words[13] = left;  // (sky_level.hlsli, kFillAt and kFillDimAt)
     ComPtr<ID3D12Resource> level;
-    level.Attach(gpu.Upload(words));
+    level.Attach(UploadSky(gpu, words));
     gpu.Run([&](ID3D12GraphicsCommandList* list) {
       list->SetComputeRootSignature(root.Get());
       list->SetPipelineState(pso.Get());

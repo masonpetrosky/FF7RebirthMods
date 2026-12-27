@@ -526,6 +526,10 @@ bool OnDispatch(command_list* cmd_list, uint32_t x, uint32_t y, uint32_t z) {
   if (!data->live) return false;
   ReplayKept(cmd_list, *data);
   if (data->current.ao_reader && data->ao_pending) AtAoReader(cmd_list, *data, true);
+  if (data->current.mist) {
+    NoteMist(cmd_list, *data);
+    return false;
+  }
   if (data->current.sample_gi) return AtSampleGi(cmd_list, *data, x, y, z);
   if (data->current.composite &&
       (data->reflections_pending || data->direct_pending || data->material_pending || data->votes_pending)) {

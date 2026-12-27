@@ -301,6 +301,8 @@ bool CaptureGetToggle(const std::string& name, int* out) {
     *out = g_day_shut.load(std::memory_order_relaxed);
   } else if (name == "day_least") {
     *out = g_day_least.load(std::memory_order_relaxed);
+  } else if (name == "mist") {
+    *out = g_mist.load(std::memory_order_relaxed) ? 1 : 0;
   } else if (name == "fill_percent") {
     *out = g_fill.load(std::memory_order_relaxed);
   } else if (name == "gi") {
@@ -442,6 +444,8 @@ bool CaptureSetToggle(const std::string& name, int value) {
     g_day_shut = std::clamp(value, 0, 10000);
   } else if (name == "day_least") {
     g_day_least = std::clamp(value, -1, 400);
+  } else if (name == "mist") {
+    g_mist = value != 0;
   } else if (name == "fill_percent") {
     g_fill = std::clamp(value, -1, 100);
   } else if (name == "gi") {
@@ -688,6 +692,8 @@ void StartOurs(ID3D12Device* native, std::string& text) {
       g_gi_ready = true;
       if (std::string grid_error; !ff7rt::bake_grid::Initialize(native, &grid_error))
         text += "; the daylight by the view's bake alone: " + grid_error;
+      if (std::string mist_error; !ff7rt::mist::Initialize(native, &mist_error))
+        text += "; no mist in our mirrors: " + mist_error;
       std::string map_error;
       g_level_shadow_ready = ff7rt::sun_map::Initialize(native, &map_error);
       if (!g_level_shadow_ready) text += "; no shade from what has not been seen: " + map_error;
@@ -816,6 +822,7 @@ void OnDestroyDevice(device* dev) {
   ff7rt::gi::Shutdown();
   ff7rt::bake_grid::Shutdown();
   ff7rt::sun_map::Shutdown();
+  ff7rt::mist::Shutdown();
   g_reflections_ready = false;  // before the probes: their passes are on the probes' root signature
   g_reflections_failed = false;
   ff7rt::reflections::Shutdown();
@@ -1807,6 +1814,13 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
             gi_line += " The day by the view's bake alone";
             if (!g_bake_grid_why.empty()) gi_line += ": " + g_bake_grid_why;
             gi_line += ".";
+          }
+          if (const uint32_t misty = g_mist_fills.exchange(0, std::memory_order_relaxed); misty > 0) {
+            snprintf(line, sizeof(line), " The game's mist in our mirrors (%u frames).", misty);
+            gi_line += line;
+          } else {
+            std::lock_guard lock(g_gi_mutex);
+            gi_line += " No mist in our mirrors: " + g_mist_why + ".";
           }
         }
       }

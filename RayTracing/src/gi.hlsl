@@ -45,6 +45,7 @@
 #if LEVEL
 
 #include "bake_grid.h"
+#include "mist.h"
 #include "sky_level.hlsli"
 
 RWByteAddressBuffer Histogram : register(u0);  // sky RGB, and optionally room RGB + luminance
@@ -71,6 +72,7 @@ cbuffer LevelConstants : register(b0) {
   float fill;        // (kFillAt)
   float fill_dim;    // (kFillDimAt)
   uint arriving;     // the view has come here from far off a moment ago
+  uint mist;         // (mist.h, kMistAt)
 };
 
 static const float kMostSeconds = 1;  // an update's t at most: it moves the sky at most 9.5% of the way (10 s)
@@ -130,6 +132,7 @@ float3 MedianLevel(uint start, uint total) {
 
 [numthreads(1, 1, 1)] void Level() {
   SkyLevel.Store4(kSunTakenAt, asuint(float4(sun_taken, sun_region, fill, fill_dim)));
+  SkyLevel.Store(kMistAt, mist);
   // How bright the game has what is in view. A high percentile allows light arriving from nearby openings without
   // letting one bright spot or emissive surface set the budget for a room.
   uint local = 0;

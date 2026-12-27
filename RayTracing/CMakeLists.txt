@@ -256,6 +256,9 @@ test_shader(kBakeGridExact bake_grid.hlsl cs_6_5 Exact EXACT=1)
 # And as its composite shows it: the sky's votes by that, and that light itself (tests).
 shader(kBakeShownVote bake_grid.hlsl cs_6_5 Vote SHOWN=1)
 test_shader(kBakeShownExact bake_grid.hlsl cs_6_5 ShownExact SHOWN=1 EXACT=1)
+# The game's mist round the camera, for what our mirrors show (src/mist.cpp).
+shader(kMistFill mist.hlsl cs_6_0 Fill)
+test_shader(kMistLook ../tests/mist.hlsl cs_6_0 Look)
 # The game's shadow map of the whole level, copied round the camera (src/sun_map.cpp).
 shader(kSunMapFill sun_map.hlsl cs_6_0 Fill)
 test_shader(kSunMapLook ../tests/sun_map.hlsl cs_6_0 Look)
@@ -347,7 +350,7 @@ endif()
 add_library(RayTracingPart OBJECT src/addon.cpp src/addon_pipelines.cpp src/addon_lists.cpp
             src/addon_passes_env.cpp src/addon_passes_gi.cpp src/addon_passes_draws.cpp src/addon_passes_lights.cpp
             src/addon_overlay.cpp src/frame_capture.cpp
-            src/draw_pipelines.cpp src/dxil_names.cpp src/composite_patch.cpp src/gi.cpp src/bake_grid.cpp src/sun_map.cpp src/probes.cpp
+            src/draw_pipelines.cpp src/dxil_names.cpp src/composite_patch.cpp src/gi.cpp src/bake_grid.cpp src/mist.cpp src/sun_map.cpp src/probes.cpp
             src/game_passes.cpp src/survey.cpp src/capture.cpp ${CAPTURE_MANAGER_SOURCES} src/compute.cpp src/accel.cpp
             src/draws.cpp src/screen_pass.cpp src/scene_fit.cpp src/gpu_crash.cpp src/lamps.cpp src/glow.cpp src/glow_lights.cpp
             src/reflections.cpp src/direct_light.cpp src/water.cpp src/water_patch.cpp src/sss_guide.cpp
@@ -422,7 +425,7 @@ gpu_test(water_detail_test tests/water_detail_test.cpp src/water_patch.cpp src/d
 
 # Stage 5's way into the game's ambient composite (tests/composite_test.cpp): Kalm's composite 14568 run offline from
 # its dumped inputs (tests/dispatch_harness.hpp, tools/export_dispatch_reference.py).
-gpu_test(composite_test tests/composite_test.cpp src/composite_patch.cpp src/dxil_names.cpp src/gi.cpp src/bake_grid.cpp src/compute.cpp)
+gpu_test(composite_test tests/composite_test.cpp src/composite_patch.cpp src/dxil_names.cpp src/gi.cpp src/bake_grid.cpp src/mist.cpp src/compute.cpp)
 
 # The game's bake read as its SampleGI reads it, on its dumped inputs, and the grid raw lighting asks
 # (tests/bake_grid_test.cpp).
@@ -430,6 +433,9 @@ gpu_test(bake_grid_test tests/bake_grid_test.cpp src/bake_grid.cpp src/compute.c
 
 # The game's shadow map of the whole level on the buffers its own pass had, and on made-up ones (tests/sun_map_test.cpp).
 gpu_test(sun_map_test tests/sun_map_test.cpp src/sun_map.cpp src/compute.cpp)
+
+# The game's mist as our rays find it, against the game's own sum of it along its view (tests/mist_test.cpp).
+gpu_test(mist_test tests/mist_test.cpp src/mist.cpp src/compute.cpp)
 
 # The GPU crash report (build 3 (8)). The default checks markers. Two manual modes reset GPU work.
 gpu_test(gpu_crash_test tests/gpu_crash_test.cpp src/gpu_crash.cpp src/compute.cpp)
@@ -552,13 +558,13 @@ gpu_test(albedo_test tests/albedo_test.cpp ${MANAGER_TEST_SOURCES} src/screen_pa
 # Offline check of stage 5 step 2a, our first light, on the Kalm frame (tests/gi_test.cpp): the sky map against the
 # game's cube, hit normals against the G-buffer, ours against an independent reference (no bias), against the game's
 # light before its AO (units), and the pass in game form after SampleGI.
-gpu_test(gi_test tests/gi_test.cpp ${MANAGER_TEST_SOURCES} src/composite_patch.cpp src/dxil_names.cpp src/gi.cpp src/bake_grid.cpp)
+gpu_test(gi_test tests/gi_test.cpp ${MANAGER_TEST_SOURCES} src/composite_patch.cpp src/dxil_names.cpp src/gi.cpp src/bake_grid.cpp src/mist.cpp)
 gpu_test(probes_test tests/probes_test.cpp tests/probes_lamps_test.cpp tests/probes_rr_test.cpp
          tests/probes_pixel_test.cpp tests/probes_player_test.cpp tests/probes_player_direct_test.cpp
          tests/probes_player_cuts_test.cpp tests/probes_player_arms_test.cpp
          tests/probes_pt_reference_test.cpp tests/probes_glow_test.cpp
          ${MANAGER_TEST_SOURCES} src/composite_patch.cpp src/dxil_names.cpp
-         src/gi.cpp src/bake_grid.cpp src/probes.cpp src/screen_pass.cpp src/lamps.cpp src/reflections.cpp
+         src/gi.cpp src/bake_grid.cpp src/mist.cpp src/probes.cpp src/screen_pass.cpp src/lamps.cpp src/reflections.cpp
          src/direct_light.cpp src/glow.cpp src/glow_lights.cpp)
 
 # Offline GPU check of the native swapchain A/B frame capturer (tests/frame_capture_test.cpp).
@@ -567,7 +573,7 @@ gpu_test(frame_capture_test tests/frame_capture_test.cpp src/frame_capture.cpp)
 # Offline GPU check of the fit judgement seeing as the game's rasterizer sees, on a scene made in the test
 # (tests/fit_seen_test.cpp: the camera inside a mesh's shell).
 gpu_test(fit_seen_test tests/fit_seen_test.cpp src/scene_fit.cpp src/accel.cpp src/compute.cpp src/screen_pass.cpp
-         src/gi.cpp src/bake_grid.cpp src/probes.cpp src/reflections.cpp src/direct_light.cpp src/lamps.cpp)
+         src/gi.cpp src/bake_grid.cpp src/mist.cpp src/probes.cpp src/reflections.cpp src/direct_light.cpp src/lamps.cpp)
 
 # Offline GPU check of Ray Reconstruction's subsurface guide on capture 8760's subsurface recombine draw
 # (tests/sss_guide_test.cpp).

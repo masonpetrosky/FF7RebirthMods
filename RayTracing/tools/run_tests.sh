@@ -10,7 +10,7 @@
 #   -h | --help           show usage and exit
 # A full run writes run.txt (mode and failure count) at the end, which tools/test_baseline.py save|diff reads.
 
-ALL_TESTS="probes probes_rr pt_reference pt_lamps pt_glow gi composite manager sun local_shadow direct_light local_shadow_f7739 ao albedo shadow_group masked_scene masked_scene_lists keep flat_group rt draws survey masks cut cut_flat decode flat_table pass_times frame_capture fit_seen probe_memory shot_lights seen_light seen_player direct_history bake_grid sun_map water_detail meshlet_props prop_masks prop_masks_f19959 strands lighting_profile sss_guide view_layout lamps draw_pipelines pass direct_light_hlsl"
+ALL_TESTS="probes probes_rr pt_reference pt_lamps pt_glow gi composite manager sun local_shadow direct_light local_shadow_f7739 ao albedo shadow_group masked_scene masked_scene_lists keep flat_group rt draws survey masks cut cut_flat decode flat_table pass_times frame_capture fit_seen probe_memory shot_lights seen_light seen_player direct_history bake_grid sun_map mist water_detail meshlet_props prop_masks prop_masks_f19959 strands lighting_profile sss_guide view_layout lamps draw_pipelines pass direct_light_hlsl"
 
 jobs=${JOBS:-4}
 only=""
@@ -324,6 +324,8 @@ r bake_grid ./build/bake_grid_test.exe "$D" $G/kalm-ambient/eid_11332/manifest.t
   $G/street-ambient/eid_17487/manifest.txt "$@"
 # The game's shadow map of the whole level: on a level made there, and on two frames' (tools/rdc/rdc_static_shadow.py).
 r sun_map ./build/sun_map_test.exe "$D" ../captures/sun-map/street ../captures/sun-map/beach "$@"
+# The game's mist as our rays find it, on its fog pass's volumes at the Mythril Mine's gate.
+r mist ./build/mist_test.exe "$D" ../captures/gate-shine/mist "$@"
 r water_detail ./build/water_detail_test.exe "$D" "$@"
 r meshlet_props ./build/meshlet_props_test.exe "$@"
 # The cut-out props of two frames of Costa del Sol (tools/rdc/export_cut_props.sh).

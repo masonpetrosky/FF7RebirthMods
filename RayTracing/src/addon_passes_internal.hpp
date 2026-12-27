@@ -36,6 +36,8 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
 void AtCompositeVotes(command_list* cmd_list, CommandListData& data);
 void AtCompositeDirect(command_list* cmd_list, CommandListData& data);
 void AtComposite(command_list* cmd_list, CommandListData& data);
+// The game's mist, where it is bound now (mist.hpp), for the ambient pass of the same view and frame.
+void NoteMist(command_list* cmd_list, CommandListData& data);
 
 // In addon_passes_lights.cpp.
 void AtAoReader(command_list* cmd_list, CommandListData& data, bool dispatch);
