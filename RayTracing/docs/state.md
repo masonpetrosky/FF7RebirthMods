@@ -2,7 +2,7 @@
 
 ## Combined 0.3.0 · 2026-12-26
 
-Private release candidate. Use [installation and removal](../../Combined/INSTALL.txt) and [the settings](settings.md).
+Not in the release since 2026-12-27: a development build (`FF7RebirthModsLighting`). [Setup](setup.txt), [settings](settings.md).
 Nexus 2627 still has the old experimental renderer (0.1.0-exp1). The user plays it first and is not ready to launch
 (2026-12-25): nothing goes public before their word. The [0.2.0 snapshot](archive/state-20261220.md) has the shadows
 and AO build.
@@ -47,7 +47,7 @@ does not fit the picture, the game lights itself. Leave `ExperimentalLighting=0`
 
 ### Where it stands
 
-**Held** (2026-12-27): does the look earn its cost? Not yet. The bar and what is left: [open work](../../HANDOFF.md#open).
+**Out of the release** (2026-12-27): the look does not earn its cost. The way back: [open work](../../HANDOFF.md#open).
 RTX 5070 Ti 16 GB, 4K HDR, DLSS Performance, RR 310.9.16 unless said otherwise.
 
 - [Mirrors have the game's mist](recon.md#the-games-mist-2026-12-27).
@@ -91,10 +91,8 @@ Not covered: a full playthrough, a card with less than 16 GB. SDR output had a s
 Chapter 2's inn in every lighting, Chapter 12's cabin in PT. The game itself sometimes crashes while it closes; the
 add-on ends what is left of it 45 s later (`docs/one-addon.md`, "The game that does not close").
 
-**For the launch** (on the user's word): `docs/one-addon.md`, step 5.
-
 ### Installed and how to undo it
 
-Builds go in through `tools/install.ps1`, which keeps the one before under `Backups\FF7Rebirth\` and writes
+Builds go in through `tools/install.ps1 -Lighting`, which keeps the one before under `Backups\FF7Rebirth\` and writes
 `install-log.txt` there. The user's INI is still their shadows and AO profile (radius 150 cm; the package's default is
 90). Before all of 0.3.0: `Backups\FF7Rebirth\2026-12-23-before-guided-lighting\UNDO.txt`.

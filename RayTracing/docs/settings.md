@@ -5,7 +5,7 @@ Picking either mode switches off the other. Uncheck the active mode to use game
 lighting. The panel saves your selections in `[FF7RebirthRayTracing]` in the
 combined INI. F2 suspends or resumes the chosen mode for this session only.
 Ray Reconstruction (RR) runs while the lighting is on. With it off the game has its
-own DLSS back, 2 ms a frame cheaper at 4K. See [installation](../../Combined/INSTALL.txt)
+own DLSS back, 2 ms a frame cheaper at 4K. See [setup](setup.txt)
 and [the default profile](../FF7RebirthRayTracing.ini).
 
 | Setting | Default | Meaning |

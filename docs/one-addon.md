@@ -1,7 +1,9 @@
 # One add-on for all our FINAL FANTASY VII REBIRTH rendering mods (plan, 2026-12-06)
 
-**Now (2026-12-26):** Combined 0.3.0, all six parts with ray tracing and path tracing, is finished and private. How it
-goes public, on the user's word, is step 5 below. Until then [Nexus 2627](https://www.nexusmods.com/finalfantasy7rebirth/mods/2627)
+**Now (2026-12-27):** Combined 0.3.0 ships five parts, without the lighting, and is private. The user: "if the lighting
+isn't way better in exchange for a way lower frame rate, then what we're providing isn't useful", and "Yes" to the
+release without it. The target `FF7RebirthModsLighting` still builds all six. What is said below of a launch for ray
+tracing and path tracing is the plan before that. How it goes public, on the user's word, is step 5 below. Until then [Nexus 2627](https://www.nexusmods.com/finalfantasy7rebirth/mods/2627)
 keeps the unfinished experiment 0.1.0-exp1 of 2026-12-14, which nobody should play with; that experiment, the 0.1.0
 GitHub draft and the standalone listings stay as they are. See [the installation guide](../Combined/INSTALL.txt) and
 [the lighting's status](../RayTracing/docs/state.md).
@@ -313,7 +315,14 @@ The pair was in ten saved dumps. Some also had other exceptions, so keep the ful
    F7, F8, Delete, Insert, Page Up, F1 and F2 work as before (End logs nothing, as with the five). The Vegetation and
    Hair Fix patched 43 character pipelines against 23 in 3c's session, other characters in view. Not run: the Kalm
    sequence (the bar has every part at work, and each part's code is 3c's but for the changes above).
-5. **Release. Where it stands (2026-12-26):** 0.3.0 is ready and held. The user plays it first and said "I'm not
+5. **Release, without the lighting (2026-12-27).** Nothing public is agreed for it: the user's OK in principle of
+   2026-12-25 was for the ray tracing launch, so the GitHub release and any Nexus page are asked for anew. Before it:
+   - Nexus 2627 is the path tracing experiment's page. Five fixes need a page of their own, or that one rewritten. The
+     drafts in `dist/nexus/` and `dist/launch-0.3.0/` describe the lighting and are out of date.
+   - Pictures of the fixes themselves: foliage, hair, a crowd in motion, a floor.
+   - `../package.ps1 Combined`, then the tag `Combined-v0.3.0`, which publishes `../Combined/docs/release-notes.md`.
+
+   **The launch with the lighting, as it stood (2026-12-26):** 0.3.0 is ready and held. The user plays it first and said "I'm not
    ready to launch yet" (2026-12-25). Their OK in principle covers two public steps, once they say go: the GitHub
    release and the existing Nexus page 2627, "with good comparison videos/screenshots", open about what it costs,
    and saying that it is a first release whose feedback gets worked on. Each asked for on its own: any other site

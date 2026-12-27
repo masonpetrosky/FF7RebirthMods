@@ -14,6 +14,7 @@
 #include <string>
 
 #include "fg_ui_alpha.hpp"
+#include "library_version.hpp"
 
 namespace npcmotion::dlss_fg {
 namespace {
@@ -176,19 +177,13 @@ sl::PFun_slGetFeatureFunction g_orig_get_feature_fn = nullptr;
 sl::PFun_slDLSSGSetOptions g_orig_dlssg_set_options = nullptr;
 
 // Loaded DLL versions (major, minor, build, rev).
-struct DllVer {
-  uint16_t major = 0, minor = 0, build = 0, rev = 0;
-  bool valid = false;
-  std::string Text() const {
-    if (!valid) return "not loaded";
-    char buf[48];
-    snprintf(buf, sizeof(buf), "%u.%u.%u.%u", major, minor, build, rev);
-    return buf;
-  }
-  bool AtLeast(uint16_t maj, uint16_t min) const { return valid && (major > maj || (major == maj && minor >= min)); }
-};
-
-DllVer g_ver_interposer, g_ver_dlss_g, g_ver_nvngx_dlssg;
+uint64_t g_ver_interposer = 0, g_ver_dlss_g = 0, g_ver_nvngx_dlssg = 0;  // 0 = not loaded yet
+// What UI recomposition (NVIDIA's preset B) needs: Streamline's option, and the runtime whose release notes
+// bring it (DLSS 310.6).
+constexpr uint64_t kStreamlineWithUi = PackVersion(2, 11, 0, 0), kRuntimeWithUi = PackVersion(310, 6, 0, 0);
+std::string Loaded(uint64_t version) {
+  return version == 0 ? "not loaded" : VersionText(version);
+}
 std::atomic<bool> g_uir_supported{false}, g_missing_versions{true};
 
 // Observed runtime state (for status string and change-driven logging).
@@ -225,48 +220,25 @@ void Log(int level, const std::string& msg) {
   if (g_logger) g_logger(level, ("[DLSS-FG] " + msg).c_str());
 }
 
-DllVer QueryModuleVersion(const wchar_t* module_name) {
-  DllVer out;
-  HMODULE mod = GetModuleHandleW(module_name);
-  if (!mod) return out;
-  wchar_t path[MAX_PATH] = {};
-  if (GetModuleFileNameW(mod, path, MAX_PATH) == 0) return out;
-  DWORD handle = 0;
-  const DWORD size = GetFileVersionInfoSizeW(path, &handle);
-  if (size == 0) return out;
-  std::string buf(size, '\0');
-  if (!GetFileVersionInfoW(path, 0, size, buf.data())) return out;
-  VS_FIXEDFILEINFO* fi = nullptr;
-  UINT len = 0;
-  if (VerQueryValueW(buf.data(), L"\\", reinterpret_cast<void**>(&fi), &len) && fi && len >= sizeof(VS_FIXEDFILEINFO)) {
-    out.major = HIWORD(fi->dwFileVersionMS);
-    out.minor = LOWORD(fi->dwFileVersionMS);
-    out.build = HIWORD(fi->dwFileVersionLS);
-    out.rev = LOWORD(fi->dwFileVersionLS);
-    out.valid = true;
-  }
-  return out;
-}
-
 // Streamline can load the DLSS-G libraries after the first Present. Avoid querying file
 // metadata in the tag callbacks. Only retry while a version is still unknown.
 void RefreshVersions() {
-  DllVer interposer, plugin, runtime;
+  uint64_t interposer, plugin, runtime;
   {
     std::lock_guard lock(g_state_mutex);
     interposer = g_ver_interposer;
     plugin = g_ver_dlss_g;
     runtime = g_ver_nvngx_dlssg;
   }
-  if (!interposer.valid) interposer = QueryModuleVersion(L"sl.interposer.dll");
-  if (!plugin.valid) plugin = QueryModuleVersion(L"sl.dlss_g.dll");
-  if (!runtime.valid) runtime = QueryModuleVersion(L"nvngx_dlssg.dll");
+  if (interposer == 0) interposer = ModuleVersion(L"sl.interposer.dll");
+  if (plugin == 0) plugin = ModuleVersion(L"sl.dlss_g.dll");
+  if (runtime == 0) runtime = ModuleVersion(L"nvngx_dlssg.dll");
   std::lock_guard lock(g_state_mutex);
   g_ver_interposer = interposer;
   g_ver_dlss_g = plugin;
   g_ver_nvngx_dlssg = runtime;
-  g_uir_supported = interposer.AtLeast(2, 11) && plugin.AtLeast(2, 11) && runtime.AtLeast(310, 5);
-  g_missing_versions = !interposer.valid || !runtime.valid || !plugin.valid;
+  g_uir_supported = interposer >= kStreamlineWithUi && plugin >= kStreamlineWithUi && runtime >= kRuntimeWithUi;
+  g_missing_versions = interposer == 0 || runtime == 0 || plugin == 0;
 }
 
 const char* BufferTypeName(sl::BufferType t) {
@@ -764,8 +736,8 @@ void OnPresent(uint64_t frame) {
   snprintf(msg, sizeof(msg),
            "hooked at frame %llu: slSetTag=%d slSetTagForFrame=%d slGetFeatureFunction=%d slDLSSGSetOptions=%d | "
            "sl.interposer=%s sl.dlss_g=%s nvngx_dlssg=%s",
-           static_cast<unsigned long long>(frame), n_tag, n_tag_f, n_feat, n_opt, g_ver_interposer.Text().c_str(),
-           g_ver_dlss_g.Text().c_str(), g_ver_nvngx_dlssg.Text().c_str());
+           static_cast<unsigned long long>(frame), n_tag, n_tag_f, n_feat, n_opt, Loaded(g_ver_interposer).c_str(),
+           Loaded(g_ver_dlss_g).c_str(), Loaded(g_ver_nvngx_dlssg).c_str());
   Log(0, msg);
   {
     std::lock_guard lock(g_state_mutex);
@@ -793,8 +765,8 @@ bool hdr_ui_alpha() {
 std::string Status() {
   std::lock_guard lock(g_state_mutex);
   if (!g_installed) return g_hook_summary;
-  std::string out = "Streamline " + g_ver_interposer.Text() + ", sl.dlss_g " + g_ver_dlss_g.Text() + ", nvngx_dlssg " +
-                    g_ver_nvngx_dlssg.Text();
+  std::string out = "Streamline " + Loaded(g_ver_interposer) + ", sl.dlss_g " + Loaded(g_ver_dlss_g) +
+                    ", nvngx_dlssg " + Loaded(g_ver_nvngx_dlssg);
   if (g_seen_tag_mask != 0) {
     out += " | tags:";
     if (g_seen_tag_mask & (1u << 0)) out += " Depth";
@@ -805,7 +777,7 @@ std::string Status() {
     if (g_seen_tag_mask & (1u << 5)) out += " Backbuffer";
   }
   if (!g_uir_supported.load()) {
-    out += " | Separate HUD processing needs Streamline 2.11+ and nvngx_dlssg 310.5+. Normal FG can still work.";
+    out += " | Preset B (separate HUD) needs Streamline 2.11+ and nvngx_dlssg 310.6+. Normal FG can still work.";
   } else if (g_last_uir_rejected) {
     out += " | UI recomposition declined, retried game options";
   } else if (g_seen_options && g_last_mode == 0) {

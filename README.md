@@ -2,26 +2,19 @@
 
 ## Combined 0.3.0 candidate
 
-The [combined add-on](Combined) includes the five fixes below and two lighting modes.
-Open **ReShade → Add-ons → FF7 Rebirth Mods** and pick one.
+The [combined add-on](Combined) puts five fixes in one file: clean foliage and soft-edged hair, characters that no
+longer smear under DLSS, 16x anisotropic filtering, a frame limit that counts generated frames, and fewer long frames
+while the game loads new areas. The game's own lighting stays as it is.
 
-- **Ray tracing** gives you independent switches for global illumination, reflections,
-  shadows and ambient occlusion. Shadows and AO start on. Choose Performance or Quality per effect.
-- **Path tracing** samples direct light, diffuse bounce and glossy reflections together.
-  Choose Performance or Quality for the whole renderer. Switching back restores your RT choices.
-
-Where they bring bounced light the rays lead, and a third of the game's own light stays under them
-so that no corner turns black. **Bounced light** lifts rooms you find too dark.
-Uncheck the active mode for the game's lighting. **F2** lets you compare during play.
-
-Use **ReShade 6.9.1 with full add-on support** and select NVIDIA DLSS in the game's settings.
-The [setup guide](Combined/INSTALL.txt) covers upgrades, optional
-[RenoDX HDR](https://github.com/clshortfuse/renodx/releases/tag/snapshot) and removal.
-See [settings](RayTracing/docs/settings.md) and [test results](RayTracing/docs/state.md).
+Use **ReShade 6.9.1 with full add-on support**. The [setup guide](Combined/INSTALL.txt) covers settings and removal.
+0.3.0 is a private candidate.
 
 ## A note on the path tracing build
 
-**0.3.0 is a private candidate.** The [older experiment on Nexus](https://www.nexusmods.com/finalfantasy7rebirth/mods/2627)
+**Ray tracing and path tracing are not in the release.** They work, but side by side they do not look better enough
+for the frame rate they cost. The source stays here, in [RayTracing](RayTracing), with its
+[setup](RayTracing/docs/setup.txt) and [test results](RayTracing/docs/state.md). The
+[older experiment on Nexus](https://www.nexusmods.com/finalfantasy7rebirth/mods/2627)
 is for reproducing issues. Avoid that build for playthroughs.
 
 [Catalyst's work](https://www.youtube.com/watch?v=roQR2Spj2j4) explores lighting Rebirth
@@ -57,7 +50,7 @@ Visual Studio 2022 or newer with the C++ x64 tools (CMake and Ninja come with it
 
 ```powershell
 .\build.ps1                 # every add-on: build\<Mod>\FF7Rebirth<Mod>.addon64 and each mod's test tools
-.\package.ps1 Combined     # shadows, AO and all five non-RT components
+.\package.ps1 Combined     # the five fixes in one add-on
 .\package.ps1 NpcMotion     # one mod's release zip: dist\FF7RebirthNpcMotion-v<version>.zip
 ```
 

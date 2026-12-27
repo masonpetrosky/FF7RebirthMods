@@ -8,6 +8,8 @@
 #include <cstdint>
 #include <string>
 
+#include "library_version.hpp"
+
 namespace npcmotion::rr {
 
 // NVSDK_NGX_RayReconstruction_Hint_Render_Preset values (nvsdk_ngx_defs_dlssd.h, SDK 310.9.16).
@@ -36,10 +38,7 @@ constexpr uint32_t RequestedPreset(uint32_t setting) {
   return setting == kPresetD || setting == kPresetE ? setting : kPresetF;
 }
 
-// A Ray Reconstruction library's version, packed: 310.3.0.0 -> PackVersion(310, 3, 0, 0); 0 when not known.
-constexpr uint64_t PackVersion(uint64_t major, uint64_t minor, uint64_t build, uint64_t revision) {
-  return major << 48 | minor << 32 | build << 16 | revision;
-}
+using npcmotion::PackVersion;
 
 // Report the request made at creation. The driver can override it. A version of zero also covers
 // two different libraries in the process, so never guess the runtime from the SDK or install folder.

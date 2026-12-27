@@ -74,6 +74,10 @@ jobs:
         shell: pwsh
         run: foreach ($mod in 'Anisotropic', 'FrameLimit', 'NpcMotion', 'StreamingFix', 'VegetationAndHairFix', 'Combined') { ./package.ps1 -Mod $mod }
 
+      - name: Build the combined add-on with the lighting (not packaged)
+        shell: pwsh
+        run: ./build.ps1 FF7RebirthModsLighting
+
       - name: Static DXIL shader checks
         shell: pwsh
         run: |

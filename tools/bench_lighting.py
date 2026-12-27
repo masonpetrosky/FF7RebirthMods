@@ -107,9 +107,14 @@ def checked_presents(csv_path, tick0, frequency, first, last, origin=0.0):
     measured = ms if begin else ms[1:]
     if np.any(np.abs(measured - elapsed) > 0.02):
         raise ValueError("A present is missing from the QPC timeline")
-    modes = {r["PresentMode"] for r in sample}
-    if len(modes) != 1 or next(iter(modes)) not in ("Hardware: Independent Flip", "Hardware Composed: Independent Flip"):
-        raise ValueError(f"Presentation mode changed or lost independent flip {modes}")
+    # Both kinds of independent flip go straight to the display. Now and then Windows takes the other one for a moment
+    # (37 to 169 ms in four flights of 2026-12-27, no frame of them slower than those round them): a quarter second.
+    modes = Counter()
+    for row, took in zip(sample, ms, strict=True):
+        modes[row["PresentMode"]] += took
+    direct = {"Hardware: Independent Flip", "Hardware Composed: Independent Flip"}
+    if not modes.keys() <= direct or modes.total() - max(modes.values()) > 250:
+        raise ValueError(f"Presentation mode changed or lost independent flip {dict(modes)}")
     gpu = np.array([float(r["MsGPUBusy"]) for r in sample])
     if not np.all(np.isfinite(gpu) & (gpu > 0)):
         raise ValueError("Missing GPU activity in the measured segment")

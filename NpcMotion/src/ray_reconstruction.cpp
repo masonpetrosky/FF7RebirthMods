@@ -6,7 +6,6 @@
 #include <d3d12.h>
 #include <nvsdk_ngx.h>
 #include <nvsdk_ngx_helpers_dlssd_d3d.h>
-#include <tlhelp32.h>
 #include <wrl/client.h>
 
 #include <algorithm>
@@ -14,7 +13,6 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
-#include <cwctype>
 #include <mutex>
 #include <string>
 #include <type_traits>
@@ -24,6 +22,7 @@
 #include "common/links.hpp"
 #include "kRrGuides.h"
 #include "kRrShowGuide.h"
+#include "library_version.hpp"
 #include "rr_preset.hpp"
 
 namespace npcmotion::rr {
@@ -211,52 +210,10 @@ ID3D12Resource* ColorBeforeSoftEdges(ID3D12Resource* color, const char** why) {
   return copy;
 }
 
-// The Ray Reconstruction library NGX loaded into the process, with its version: the game's StreamlineSubset copy,
-// the driver's built-in one or a model NGX fetched over the air (its own file name: a .bin under ...\NGX\models\dlssd),
-// told apart by path. Logged at the feature's creation so a session shows which one runs; its version decides the
-// models it is asked for (rr_preset.hpp, PresetForLibrary: 0 while none is loaded or two of other versions are).
-struct LoadedLibrary {
-  std::string text;
-  uint64_t version = 0;
-};
+// Logged at the feature's creation so a session shows which one runs; its version decides the models it is asked
+// for (rr_preset.hpp, PresetForLibrary).
 LoadedLibrary LoadedRayReconstruction() {
-  LoadedLibrary loaded;
-  std::string& found = loaded.text;
-  bool versions_differ = false;
-  const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, GetCurrentProcessId());
-  if (snapshot == INVALID_HANDLE_VALUE) return {"(the process's modules could not be listed)", 0};
-  MODULEENTRY32W entry = {sizeof(entry)};
-  for (BOOL more = Module32FirstW(snapshot, &entry); more; more = Module32NextW(snapshot, &entry)) {
-    std::wstring path = entry.szExePath;
-    std::wstring lower = path;
-    for (wchar_t& c : lower) c = towlower(c);
-    if (lower.find(L"dlssd") == std::wstring::npos) continue;
-    std::string narrow;
-    for (const wchar_t c : path) narrow += c < 128 ? static_cast<char>(c) : '?';
-    // Its version stamp (the file's VS_FIXEDFILEINFO, through version.dll).
-    std::string version = "version unknown";
-    DWORD ignored = 0;
-    const DWORD size = GetFileVersionInfoSizeW(path.c_str(), &ignored);
-    std::vector<uint8_t> info(size);
-    VS_FIXEDFILEINFO* fixed = nullptr;
-    UINT fixed_size = 0;
-    if (size != 0 && GetFileVersionInfoW(path.c_str(), 0, size, info.data()) &&
-        VerQueryValueW(info.data(), L"\\", reinterpret_cast<void**>(&fixed), &fixed_size) && fixed != nullptr &&
-        fixed_size >= sizeof(VS_FIXEDFILEINFO)) {
-      version = std::to_string(fixed->dwFileVersionMS >> 16) + "." + std::to_string(fixed->dwFileVersionMS & 0xFFFF) +
-                "." + std::to_string(fixed->dwFileVersionLS >> 16) + "." +
-                std::to_string(fixed->dwFileVersionLS & 0xFFFF);
-      const uint64_t packed = PackVersion(fixed->dwFileVersionMS >> 16, fixed->dwFileVersionMS & 0xFFFF,
-                                          fixed->dwFileVersionLS >> 16, fixed->dwFileVersionLS & 0xFFFF);
-      if (loaded.version != 0 && loaded.version != packed) versions_differ = true;
-      loaded.version = packed;
-    }
-    found += (found.empty() ? "" : "; ") + narrow + " (" + version + ")";
-  }
-  CloseHandle(snapshot);
-  if (versions_differ) loaded.version = 0;
-  if (found.empty()) found = "(no Ray Reconstruction library among the process's modules)";
-  return loaded;
+  return FindLoadedLibrary(kRayReconstructionFiles);
 }
 
 // Both views must keep the same model, even if the overlay selection changes between creations.

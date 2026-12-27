@@ -1496,8 +1496,12 @@ void OnOverlay(effect_runtime*) {
       npcmotion::rr::SetWanted(rr);
     }
     ImGui::SetItemTooltip(
-        "Our ray-traced lighting needs it. By default it runs only while that lighting is on: it costs about\n"
-        "2 ms a frame at 4K, and the game's own lighting does without. This box decides for the session.");
+        "%s",
+        RayTracingLoaded()
+            ? "Our ray-traced lighting needs it. By default it runs only while that lighting is on: it costs about\n"
+              "2 ms a frame at 4K, and the game's own lighting does without. This box decides for the session."
+            : "NVIDIA's model for ray-traced light. The game's own lighting does without, and it costs about 2 ms a\n"
+              "frame at 4K, so it is off. This box tries it for the session.");
 
     int sr = dlss_models::SrIndex(npcmotion::dlss_probe::SrPreset());
     ImGui::BeginDisabled(rr && !g_rr_auto);  // (chosen with the lighting on, it is for when that is off)
@@ -1612,7 +1616,7 @@ void Initialize() {
     npcmotion::rr::SetPreset(npcmotion::rr::PresetFromText(preset));
   }
   npcmotion::rr::SetWanted(ray_reconstruction);
-  npcmotion::dlss_probe::SetSrPreset(g_part.ReadIniInt(L"SuperResolutionPreset", dlss_models::kSdk));
+  npcmotion::dlss_probe::SetSrPreset(g_part.ReadIniInt(L"SuperResolutionPreset", dlss_models::kAuto));
   if (probe || pre_exposure || rr_setting != 0 || g_rr_key != 0 || npcmotion::dlss_probe::SrPreset() != 0) {
     g_probe_key = probe ? g_part.ReadIniInt(L"DlssProbeKey", 117) : 0;  // F6
     npcmotion::dlss_probe::Initialize(probe ? dir / "FF7RebirthNpcMotion_dlss.log" : fs::path(), pre_exposure);

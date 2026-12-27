@@ -131,7 +131,7 @@ def read_run(folder, mode, *, verify_rr=False):
     return build, first, (mean, low, gpu.mean())
 
 
-# One name per mode across the install guide, release notes and lighting status.
+# One name per mode across the lighting's setup guide, its draft release notes and its status.
 LABELS = {
     "base": "Frame Limit alone (237 FPS cap)",
     "game": "Mod on, lighting off (F2)",
@@ -156,7 +156,7 @@ def check_rates(name, text, rates):
 
 def check_docs(build, rates):
     repo = Path(__file__).resolve().parents[1]
-    for name in ("Combined/INSTALL.txt", "Combined/docs/release-notes.md", "RayTracing/docs/state.md"):
+    for name in ("RayTracing/docs/setup.txt", "RayTracing/docs/release-notes-draft.md", "RayTracing/docs/state.md"):
         text = (repo / name).read_text(encoding="utf-8")
         if name.endswith(".md") and not re.search(rf"\b{re.escape(build)}\b", text):
             raise ValueError(f"{name}: missing measured build {build}")
@@ -248,7 +248,7 @@ def table(root, verify_docs=False, *, verify_rr=False, against=None):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("folder", type=Path)
-    parser.add_argument("--check-docs", action="store_true", help="Check the guide, release notes and lighting status")
+    parser.add_argument("--check-docs", action="store_true", help="Check the lighting's guide, draft notes and status")
     parser.add_argument(
         "--check-rr", action="store_true", help="Check Auto, preset F and the loaded RR runtime on both passes"
     )

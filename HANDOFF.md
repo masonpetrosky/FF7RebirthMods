@@ -12,8 +12,11 @@ this page, then `CLAUDE.md` (build, checks, rules for the game), `RayTracing/CLA
   Motion runs; NPC motion vectors and DLSS settings (`NpcMotion/`); soft hair and undithered foliage
   (`VegetationAndHairFix/`); 16x filtering (`Anisotropic/`); a limit on shown frames (`FrameLimit/`); no long frames while
   the game streams (`StreamingFix/`). `TextureUpscaler/` (Python) stands apart.
-- **Combined 0.3.0 is finished, installed on this PC, and private.** The user plays it first: "I'm not ready to launch
-  yet" (2026-12-25). Until they say so nothing goes public: no version tag, no Nexus edit, no post. The steps for that day
+- **Since 2026-12-27 the release has no lighting.** `FF7RebirthMods` is five parts, `FF7RebirthModsLighting` all six
+  (`Combined/CMakeLists.txt`). "If the lighting isn't way better in exchange for a way lower frame rate, then what
+  we're providing isn't useful." What this page says of the lighting is about the second build.
+- **Combined 0.3.0 is private.** "I'm not ready to launch yet" (2026-12-25). Until the user says so nothing goes
+  public: no version tag, no Nexus edit, no post. The steps for that day
   are in [docs/one-addon.md](docs/one-addon.md), step 5.
 - **Everything is on `main` and pushed.** No other branch, no stash. Two shelved experiments are patches in
   `docs/shelved/` (`docs/history.md` says how to bring one back).
@@ -27,7 +30,7 @@ The user asked two things.
    alone runs at 165; with everything loaded and the lighting off it ran at 101 and now runs at **155**. At rest in Kalm:
    150 alone, 130 before, **143 to 145 now**. The causes: the newer DLSS model we chose by default (1.5 ms a frame), RR
    that stayed on with the lighting off (3.5 ms), a crash diagnostic left on (0.35 ms), and work per draw on the processor.
-   Now the game's own DLSS model is the default (`SuperResolutionPreset=0`; K and M are sharper and one setting away), F2
+   The game's own DLSS model was the default for a day (NVIDIA's recommended one again since 2026-12-27), F2
    gives the game its own DLSS back, and the crash report is free and ships on. `NpcMotion/docs/recon.md`, "CPU cost".
 2. **Why full ray tracing costs as much as path tracing.** Of about 17.7 ms a frame both share 12 (the game 6, RR 4,
    keeping the traced scene 1.5, probes 0.7); only the last 5 can differ. Our path tracing is cheap for its name (one ray a
@@ -99,11 +102,18 @@ flights now, so `flight_table.py` no longer reads the older sets.
 
 ## Open
 
-0. **The bar for a release** (2026-12-27). The user: "for someone to take such a performance hit, there has to be a real
-   benefit to how good the game looks". Not met yet. Side by side, a first-time viewer should pick ours in most scenes, and
-   the default has to earn its cost. In order: the shine of Chapter 3's wet stones
-   ([the mist is in, the wide sheen waits for the user's word](RayTracing/docs/recon.md#the-games-mist-2026-12-27)), dark
-   rooms, a much cheaper default (76.5 of 161.5 FPS now) or none, then flicker films of Chapters 2, 3, 6 and 9.
+0. **The lighting is out of the release** (2026-12-27). The user: "for someone to take such a performance hit, there has
+   to be a real benefit to how good the game looks". It comes back only if scenes turn up where a first-time viewer picks
+   ours at once, at a cost they would pay (the default runs at 76.5 of 161.5 FPS). Not looked at yet: play in the open,
+   night, most interiors. [The wide sheen of Chapter 3's stones](RayTracing/docs/recon.md#the-games-mist-2026-12-27) and
+   polish that only brings ours nearer to the game's are dropped.
+   **The release without it** (`captures/compare/no_lighting`, the Chapter 12 flight, two runs each): 164.8 FPS with the
+   Frame Limit alone, 160.9 with the five fixes and the game's DLSS model E, 141.5 with K, 130.3 as they come (M). The
+   default is NVIDIA's recommended model since then (the user: "Doesn't NVIDIA recommend only presets K-M?"), and the
+   guide recommends NVIDIA's newer DLSS file. Newer Streamline is optional: with it, and with preset A or B alike,
+   generated pictures no longer tear the scene around the HUD, and its frosted panels lose their frosting while the
+   camera moves ([DLSS models](NpcMotion/docs/dlss-models.md)). Left before a launch: pictures of the fixes, and which
+   Nexus page it gets ([step 5](docs/one-addon.md)).
    **Looked at** (2026-12-27, films of 2026-12-25, 32 matched stills of those four openings, `captures/compare/verdict/`):
    no still is far better than the game's. Path tracing is a little better by the inn's lamp and on some skin and hair,
    worse on the mine's puddles, and hard to tell apart in daylight. (Matched by likeness, stills only, cutscenes mostly.)

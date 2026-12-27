@@ -5,7 +5,7 @@ Check this list before adding any key binding. Avoid **F10** (Windows menu key),
 ## Current bindings
 
 The M labels are on the owner's tenkeyless keyboard. Check both ReShade and the
-game before assigning another shortcut. In Combined 0.3.0 the lighting panel
+game before assigning another shortcut. In the build with the lighting, its panel
 saves its switches and presets. F2 only changes the current session.
 
 | Key | Use |
@@ -13,7 +13,7 @@ saves its switches and presets. F2 only changes the current session.
 | M2 (Home) | Open ReShade and select **Add-ons → FF7 Rebirth Mods → Ray Tracing and Path Tracing** |
 | M6 (Page Down) | Take a ReShade screenshot on this PC |
 | F3, F11 | Game controls. F11 changes window mode. |
-| F2 | Suspend or resume the selected lighting mode. `ToggleKey=113` in both the release and personal profiles. |
+| F2 | Suspend or resume the selected lighting mode. Only in the build with the lighting: the release does not use F2. |
 | F4, F5, F7, M5 (End) | NPC Motion pre-exposure, jitter, master toggle and mip bias |
 | M3 (Page Up) | Frame limit on this PC. The release leaves it unbound. |
 | F6, F8 | Soft edges and the vegetation and hair fix on this PC. The release leaves both unbound. |

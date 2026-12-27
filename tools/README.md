@@ -3,7 +3,7 @@
 ## Build, Verification & Deployment
 - `tools/check_fast.ps1` — ~10 s CPU-only pre-flight (lint, contracts, `TextureUpscaler` tests, CPU C++ tests, `load_trace`, static DXIL checks); its last line is the last finished CI run on main (a warning when that failed).
 - `tools/check_contracts.py` — Static invariants: include boundaries, INI/key registry, shipping shader hygiene, `common/links.hpp` `static_assert`s, DRED markers, and doc/map hygiene.
-- `tools/install.ps1` — Game-closed install of `Combined` (`FF7RebirthMods.addon64`) with timestamped backup and `install-log.txt`.
+- `tools/install.ps1` — Game-closed install of `Combined` (`FF7RebirthMods.addon64`; `-Lighting`: the build with the Ray Tracing part) with timestamped backup and `install-log.txt`.
 - For a measured Combined build, record `(Get-FileHash build/Combined/FF7RebirthMods.addon64).Hash` before testing.
   Pass that original value to both `./tools/install.ps1 -TestedAddonSha256 HASH` and
   `./package.ps1 Combined -Version 0.3.0-local -TestedAddonSha256 HASH`. This verifies the same DLL through install
@@ -176,6 +176,7 @@ through reconstruction. Confirm a promising change on uninterrupted full frames 
 - `tools/log_stalls.py` — Which of a route run's long frames have a ReShade log line in them, and how long the log's writes took (the time between two lines one thread writes back to back: RenoDX's pair for each new root signature): `RUN_DIR... [--over 10] [--slow 4]` on folders of `route_session.py` / `route_ab.py`.
 - `tools/cpu_sampler.cpp` / `tools/cpu_profile.py` / `tools/cpu_symbols.py` — Sampling CPU profiler and PDB symbol breakdown for game + add-ons. `--threads 200` samples every thread (the default twelve busiest leave out pool threads that hold a lock), `--watch NAMES` records for the named threads what they wait for and which thread holds it.
 - `tools/cpu_hitches.py` — A sampling made during a route, read frame by frame: `PREFIX RUN_DIR [--over MS] [--waits] [--budget] [--build DLL] [--game THREAD] [--under RVA]` prints what each thread did inside the slow frames beside an ordinary frame, the watched threads' waits with the lock's holder, our add-on's time by callback, and the game's own functions on one thread (`--game "thread #0"`: the game thread). `--under cf232a` shows where the KBD tick ran in each slow frame and how many samples took each path through it. `tools/game_symbols.tsv` names the game's RVAs it has met (one build of the game).
+- `tools/shown_frames.cpp` — Dev-only ReShade add-on that keeps every presented picture, Frame Generation's included; loaded by `NpcMotion/tools/nvidia_files_session.py --with`, read by `NpcMotion/tools/fg_hud.py` (the HUD in generated pictures against the game's own).
 - `tools/gpu_timer.cpp` — Dev-only ReShade add-on timing Shader Injector passes on GPU.
 - `tools/shot_bands.py` / `tools/decode_png16.ps1` — Still-view texture-detail comparison and 16-bit HDR PQ PNG decoding.
 

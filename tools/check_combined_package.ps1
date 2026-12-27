@@ -1,4 +1,4 @@
-# Validate the actual Combined ZIP, including the default lighting profile.
+# Validate the actual Combined ZIP: its files, defaults and hotkeys, and that the lighting is not in it.
 [CmdletBinding()]
 param(
   [Parameter(Mandatory)][string]$Archive,
@@ -18,19 +18,11 @@ $expected = @{
   Anisotropic = @{ Load = 1; MaxAnisotropy = 16 }
   FrameLimit = @{ Load = 1; Enabled = 1; Limit = -1; Reflex = 1 }
   NpcMotion = @{
-    Load = 1; Enabled = 1; RayReconstruction = -1; RayReconstructionPreset = 'Auto'; SuperResolutionPreset = 0
+    Load = 1; Enabled = 1; RayReconstruction = -1; RayReconstructionPreset = 'Auto'; SuperResolutionPreset = -1
     DlssPreExposure = 1; JitterPhases = 32; DlssProbe = 0; DlssFgPresetB = 1; DlssFgHdrUiAlpha = 1
   }
   StreamingFix = @{ Load = 1; CachedLog = 1; UploadPagesKept = 64 }
   VegetationAndHairFix = @{ Load = 1; Enabled = 1; ImportedOldSettings = 1; DumpShaders = 0 }
-  FF7RebirthRayTracing = @{
-    Load = 1; Capture = 1; Enabled = 1; ToggleKey = 113; SunShadows = 1; LocalShadows = 1; RtAo = 1
-    LightingMode = 1; RtGi = 0; RtReflections = 0
-    GiQuality = 0; ReflectionQuality = 0; ShadowQuality = 0; AoQuality = 0; PathQuality = 0
-    BouncedLight = '1.00'
-    AoRadius = 90; AoStrength = '0.80'
-    RequireRayReconstruction = 1; SkipGamePasses = 1; ShowState = 0; InspectMeshViews = 0; GpuCrashReport = 1
-  }
 }
 
 $zip = [IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $Archive).Path)
@@ -52,6 +44,17 @@ try {
       }
     } finally { $stream.Dispose() }
   }
+
+  # The part's title in the overlay: only a build with the part holds it.
+  $stream = $zip.GetEntry('FF7RebirthMods.addon64').Open()
+  try {
+    $memory = [IO.MemoryStream]::new()
+    $stream.CopyTo($memory)
+    $text = [Text.Encoding]::Latin1.GetString($memory.ToArray())
+    if (-not $text.Contains('NPC Motion') -or $text.Contains('Ray Tracing and Path Tracing')) {
+      throw 'The add-on in the Combined ZIP is not the release build (FF7RebirthMods, without the lighting).'
+    }
+  } finally { $stream.Dispose() }
 
   $reader = [IO.StreamReader]::new($zip.GetEntry('FF7RebirthMods.ini').Open())
   try {
@@ -77,9 +80,6 @@ try {
       } else { throw "Invalid INI line in Combined ZIP." }
     }
   } finally { $reader.Dispose() }
-  foreach ($legacy in @('Gi', 'GiOn', 'Reflections', 'RrFormEffects', 'RrAoRays', 'PathTraced', 'ExperimentalLighting')) {
-    if ($settings.FF7RebirthRayTracing.ContainsKey($legacy)) { throw "Unexpected legacy setting $legacy." }
-  }
   foreach ($section in $expected.Keys) {
     foreach ($key in $expected[$section].Keys) {
       if (-not $settings.ContainsKey($section) -or $settings[$section][$key] -ne [string]$expected[$section][$key]) {

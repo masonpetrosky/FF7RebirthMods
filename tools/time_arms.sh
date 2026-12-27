@@ -30,6 +30,9 @@ for arm in "$@"; do
     npcauto) own=(NpcMotion/Load=1 NpcMotion/SuperResolutionPreset=-1 NpcMotion/RayReconstruction=0) ;;
     npcoff) own=(NpcMotion/Load=1 NpcMotion/Enabled=0 NpcMotion/SuperResolutionPreset=0 NpcMotion/RayReconstruction=0
       NpcMotion/JitterPhases=0 NpcMotion/DlssPreExposure=0 NpcMotion/InterpolatedCharacters=-1) ;;
+    fixese) mode=fixes own=(NpcMotion/SuperResolutionPreset=5) ;;
+    fixesk) mode=fixes own=(NpcMotion/SuperResolutionPreset=11) ;;
+    fixesauto) mode=fixes own=(NpcMotion/SuperResolutionPreset=-1) ;;
     fixes | game | default | rt | pt) mode=${arm%%_*} ;;
     rtq) mode=rt-quality ;;
     ptq) mode=pt-quality ;;

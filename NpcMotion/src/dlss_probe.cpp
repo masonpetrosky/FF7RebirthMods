@@ -20,6 +20,7 @@
 
 #include "common/links.hpp"
 #include "dlss_models.hpp"
+#include "library_version.hpp"
 #include "ray_reconstruction.hpp"
 #include "sr_hints.hpp"
 
@@ -101,6 +102,7 @@ std::vector<std::pair<int, int>> g_history;
 std::atomic<uint32_t> g_mode_render{0}, g_mode_created{0}, g_mode_output{0};
 std::atomic<int> g_mode_quality{-1}, g_created_quality{-1};
 std::atomic<int> g_sr_setting{dlss_models::kAuto}, g_last_sr_hint{-2};
+std::atomic<uint64_t> g_sr_library{0};  // the library's version at that creation (0 = not known, or not asked)
 
 void Write(const char* text) {
   if (!g_logging) return;
@@ -156,11 +158,14 @@ int CreateFeatureHook(ID3D12GraphicsCommandList* list, int feature, NgxParameter
   const int setting = g_sr_setting.load();
   Microsoft::WRL::ComPtr<ID3D12Device> device;
   if (setting == dlss_models::kAuto) list->GetDevice(IID_PPV_ARGS(&device));
-  const int hint = SrRequest(setting, dlss_models::PreferK(device.Get()));
+  // (NGX has its library loaded by then: the game has asked it for the mode's render size)
+  const LoadedLibrary library = setting == 0 ? LoadedLibrary{} : FindLoadedLibrary(kSuperResolutionFiles);
+  const int hint = SrRequest(setting, dlss_models::PreferK(device.Get()), library.version);
   const SrHints scoped(feature, p, hint);
   const int result = g_create(list, feature, p, handle);
   if (result == kNgxSuccess) {
     g_last_sr_hint = hint;
+    g_sr_library = library.version;
     g_created_quality = static_cast<int>(GetI(p, "PerfQualityValue"));
     npcmotion::rr::OnGameCreate();
   }
@@ -490,8 +495,10 @@ std::string Mode() {
   if (npcmotion::rr::wanted()) return text;
   if (hint < kPreserveGame) return std::string(text) + ", SR preset pending feature creation";
   if (hint == kPreserveGame) return std::string(text) + ", game SR hints";
-  if (hint == 0) return std::string(text) + ", SR requested NVIDIA default";
-  return std::string(text) + ", SR requested " + char('A' + hint - 1);
+  const uint64_t library = g_sr_library.load();
+  const std::string from = library == 0 ? "" : " from DLSS " + VersionText(library);
+  if (hint == 0) return std::string(text) + ", SR requested NVIDIA's default" + from;
+  return std::string(text) + ", SR requested " + char('A' + hint - 1) + from;
 }
 
 }  // namespace npcmotion::dlss_probe

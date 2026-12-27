@@ -1,12 +1,15 @@
 # Installs the Combined add-on (FF7RebirthMods.addon64) into the game's Win64 folder with automatic backup and logging.
 # Never overwrites a running game unless -StopGame is passed; never touches FF7RebirthMods.ini.
+# -Lighting takes the build with the Ray Tracing part (FF7RebirthModsLighting); without it, the release's five parts.
 # Examples:
-#   .\tools\install.ps1 -Build -Tag rt-fix      # build FF7RebirthMods, back up current DLL, and install
+#   .\tools\install.ps1 -Build -Tag veg-fix     # build FF7RebirthMods, back up current DLL, and install
+#   .\tools\install.ps1 -Build -Lighting -Tag rt-fix  # the same with the lighting
 #   .\tools\install.ps1 -StopGame               # stop ff7rebirth_.exe first, back up, and install
 #   .\tools\install.ps1 -WhatIf                 # dry-run without touching the game folder
 [CmdletBinding(SupportsShouldProcess)]
 param(
   [switch]$Build,
+  [switch]$Lighting,
   [ValidateSet('Release', 'Debug', 'RelWithDebInfo', 'MinSizeRel')][string]$Config = 'Release',
   [string]$Tag = '',
   [switch]$StopGame,
@@ -26,14 +29,16 @@ if ($MyInvocation.PipelinePosition -lt $MyInvocation.PipelineLength) {
 $repoRoot = Split-Path -Parent $PSScriptRoot
 Push-Location $repoRoot
 try {
+  $target = if ($Lighting) { 'FF7RebirthModsLighting' } else { 'FF7RebirthMods' }
+  $folder = if ($Lighting) { 'CombinedLighting' } else { 'Combined' }
   if ($Build) {
-    & "$repoRoot\build.ps1" -Config $Config FF7RebirthMods
+    & "$repoRoot\build.ps1" -Config $Config $target
     if ($LASTEXITCODE -ne 0) { throw 'Build failed.' }
   }
 
-  $srcDll = Join-Path $repoRoot 'build\Combined\FF7RebirthMods.addon64'
+  $srcDll = Join-Path $repoRoot "build\$folder\FF7RebirthMods.addon64"
   if (-not (Test-Path $srcDll)) {
-    throw "Built add-on not found: $srcDll (run .\build.ps1 FF7RebirthMods or pass -Build)"
+    throw "Built add-on not found: $srcDll (run .\build.ps1 $target or pass -Build)"
   }
   $sourceHash = (Get-FileHash -LiteralPath $srcDll -Algorithm SHA256).Hash
   if ($TestedAddonSha256 -and $sourceHash -ne $TestedAddonSha256) {
@@ -103,9 +108,9 @@ try {
     New-Item -ItemType Directory -Force -Path $backupRoot | Out-Null
     $size = (Get-Item $dstDll).Length
     # The checkout may have moved since the build, for example when committing measurements.
-    $logLine = "{0}`t{1}{2}`t{3} bytes`tsha256={4}`tbackup={5}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $gitSha, $dirty, $size, $sourceHash, $backupDir
+    $logLine = "{0}`t{1}{2}`t{3} bytes`tsha256={4}`tbackup={5}`t{6}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $gitSha, $dirty, $size, $sourceHash, $backupDir, $target
     Add-Content -Path (Join-Path $backupRoot 'install-log.txt') -Value $logLine -Encoding UTF8
-    Write-Host "Installed $dstDll ($size bytes, SHA-256 $sourceHash, checkout $gitSha$dirty)" -ForegroundColor Green
+    Write-Host "Installed $target as $dstDll ($size bytes, SHA-256 $sourceHash, checkout $gitSha$dirty)" -ForegroundColor Green
     Write-Host "Backup: $backupDir"
   }
 } finally {

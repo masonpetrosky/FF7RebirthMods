@@ -23,7 +23,7 @@ For status read `docs/state.md` and `git log -n 10 --oneline`. Update the snapsh
 - **GPU tests and timings** Close the game first (`tools/no_game.sh`) and run one job at a time across all agents. GPU contention invalidates timings.
 
 ## In-Game Verification
-- Install via `..\tools\install.ps1` and follow root `CLAUDE.md` session rules.
+- Install with `..\tools\install.ps1 -Lighting`; keep to root `CLAUDE.md`.
 - **Focus** Bring the game forward once. Never fight for focus or send Esc. Background play drops to 10–18 fps and ignores synthetic input (`tools/capture_run.py` exits 2). Use single ffmpeg frames and `../tools/perf_session.py`'s `tap`.
 - **Whole-frame performance:** Judge performance by **total frame time** (`..\tools\perf_session.py`, `tools/step_costs.py --presentmon`), not just our pass timers; check whether skipped game passes still run underneath.
 - **Automated confirmation:** Validate shader/lighting changes offline first when covered by captures, and confirm in-game changes via automated captures/logs (`capture_run.py`, `step_pictures.py`, `orbit_session.py`, `GlossyMotionLog`) rather than asking the user for manual A/B.

@@ -1441,7 +1441,11 @@ def test_lighting_timing(root):
     result = bench_lighting.measure(path, data, log)
     assert result["fps"] == 40 and result["profile"] == "rt-quality" and result["p99_ms"] == 25
     assert result["gpu_busy_median_ms"] == 18 and result["median_ms"] == result["p95_ms"] == 25
+    odd = [r.replace("Hardware Composed:", "Hardware:") for r in rows]  # the other kind of independent flip
+    path.write_text(header + "".join([*rows[:900], *odd[900:902], *rows[902:]]))
+    assert bench_lighting.measure(path, data, log)["fps"] == 40
     for invalid in (
+        [*rows[:900], *odd[900:912], *rows[912:]],
         rows[:-600],
         rows[:1000] + rows[1001:],
         [*rows, rows[-1].replace("primary", "other")],

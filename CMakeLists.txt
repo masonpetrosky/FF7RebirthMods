@@ -53,3 +53,13 @@ set_target_properties(FF7RebirthGpuTimer PROPERTIES CXX_STANDARD 20 CXX_STANDARD
 target_compile_definitions(FF7RebirthGpuTimer PRIVATE UNICODE _UNICODE)
 target_compile_options(FF7RebirthGpuTimer PRIVATE /W4 /permissive- /utf-8)
 target_include_directories(FF7RebirthGpuTimer PRIVATE third_party/reshade third_party/imgui)
+
+# Development add-on (not shipped): keeps every presented picture, generated ones included (see the file's header).
+file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/shown")
+add_library(FF7RebirthShownFrames SHARED tools/shown_frames.cpp)
+set_target_properties(FF7RebirthShownFrames PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON SUFFIX ".addon64"
+  MSVC_RUNTIME_LIBRARY "MultiThreaded")
+target_compile_definitions(FF7RebirthShownFrames PRIVATE UNICODE _UNICODE
+  SHOWN_FRAMES_FOLDER="${CMAKE_BINARY_DIR}/shown")
+target_compile_options(FF7RebirthShownFrames PRIVATE /W4 /permissive- /utf-8)
+target_include_directories(FF7RebirthShownFrames PRIVATE third_party/reshade)

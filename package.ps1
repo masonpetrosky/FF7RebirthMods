@@ -1,6 +1,7 @@
 # Builds the add-ons and assembles one mod's release zip in dist\, e.g. .\package.ps1 NpcMotion. .\package.ps1 Combined
 # makes FF7RebirthMods-v<version>.zip, the combined add-on (docs/one-addon.md, step 4), whose FF7RebirthMods.ini is
-# every part's shipped ini, all six loaded, with automatic migration of old experimental settings disabled.
+# its five parts' shipped inis, all loaded, with automatic migration of old experimental settings disabled. The lighting
+# is not in it (the target FF7RebirthModsLighting is for work on it and has no package).
 # The version defaults to the one in <Mod>\CMakeLists.txt.
 # For a measured build supply -TestedAddonSha256 with the digest recorded before the tests. This packages
 # the same binary even when documentation changed since the tests. Normal builds still compile from source.
@@ -65,7 +66,6 @@ try {
       Anisotropic = 'Anisotropic\config\FF7RebirthAnisotropic.ini'
       FrameLimit = 'FrameLimit\config\FF7RebirthFrameLimit.ini'
       NpcMotion = 'NpcMotion\config\FF7RebirthNpcMotion.ini'
-      RayTracing = 'RayTracing\FF7RebirthRayTracing.ini'
       StreamingFix = 'StreamingFix\config\FF7RebirthStreamingFix.ini'
       VegetationAndHairFix = 'VegetationAndHairFix\config\FF7RebirthVegetationAndHairFix.ini'
     }

@@ -1,6 +1,7 @@
 # FF7 Rebirth ray tracing and path tracing
 
-The [Combined 0.3.0 candidate](../Combined) traces the scene the game streams in.
+Our lighting, not in [the release](../Combined) (2026-12-27: it does not look better enough
+for what it costs), traces the scene the game streams in.
 Bounced light comes from the sky, the surfaces and the game's own lamps and glowing things,
 also from those just outside the camera's view. A third of the light the game's artists baked
 in stays under it, so that rooms they lit by hand don't turn black.
@@ -15,8 +16,8 @@ Uncheck the active mode to save both as off. **F2** compares against the game's 
 for this session. Ray Reconstruction goes off with it. If neither mode works, check that the
 game uses NVIDIA DLSS and [NPC Motion](../NpcMotion) reports Ray Reconstruction.
 
-See [installation and removal](../Combined/INSTALL.txt), [current test results](docs/state.md)
-and [settings](docs/settings.md). This build is private.
+See [setup](docs/setup.txt), [current test results](docs/state.md)
+and [settings](docs/settings.md). This is a development build.
 
 ## Archived path tracing experiment
 

@@ -5,12 +5,18 @@ shadows and AO require Ray Reconstruction. SR tests here ran with both RR and th
 
 ## Recommended setup (2026-12-26)
 
-The [installation guide](../../Combined/INSTALL.txt) keeps the settings for playing separate from the
+The [lighting's setup guide](../../RayTracing/docs/setup.txt) keeps the settings for playing separate from the
 [DLSS 310.9.16 SDK](https://github.com/NVIDIA/DLSS/releases/tag/v310.9.16) pinned in `tools/fetch_dlss_sdk.ps1`.
-At 4K on the test card, start at 50% input with RR Auto for lighting. Keep the game's SR hints for speed
-when lighting is off or choose Auto for image quality. The slower SR model makes no difference while RR runs.
-The [Streamline 2.14.16](https://github.com/NVIDIA-RTX/Streamline/releases/tag/v2.14.16) test below covers an
-optional HUD feature. Normal frame generation also worked on the shipped 2.8.
+At 4K on the test card, start at 50% input with RR Auto for lighting. With the lighting off, or in the release, which
+has none, SR's Auto asks for the model NVIDIA recommends. The slower SR model makes no difference while RR runs.
+
+**NVIDIA's files a player should have** (2026-12-27): `nvngx_dlss.dll` 310.9.16, from the `bin/x64` folder of
+[Streamline 2.14.16](https://github.com/NVIDIA-RTX/Streamline/releases/tag/v2.14.16), in the game's
+`Engine/Plugins/DLSSSubset` and `StreamlineSubset` (both `Binaries/ThirdParty/Win64`). That brings SR's L and M. That
+folder's other 15 files, for all of the second one's 16, allow Frame Generation's preset B and are a matter of taste:
+[what they change](#what-the-generated-pictures-hud-looks-like-2026-12-27). The game ships Streamline 2.8 with DLSS
+310.3; everything else of ours works on those too. `../tools/nvidia_files_session.py` drives one session on a folder of
+such files and puts the installed ones back.
 
 The overlay reports RR's loaded version and the hint used when creating the current view, including the
 older-library fallback. A later menu selection only applies when the feature is recreated. An ambiguous
@@ -18,9 +24,11 @@ or missing version reads as unknown. The version check reuses the module scan at
 
 ## Super Resolution
 
-`SuperResolutionPreset=0`, the default since 2026-12-26, leaves the game its own hints: E, the model of DLSS 3. Until
-then `-1` was, and it was nearly the whole cost of our mods without lighting. The flight of Chapter 12, 4K Performance on
-an RTX 5070 Ti, one part at a time (`tools/compare_film.py record`, seconds 3 to 59, unfilmed):
+`SuperResolutionPreset=-1` (Auto) is the default again since 2026-12-27 (the user: "Doesn't NVIDIA recommend only presets
+K-M?"). For a day it was `0`, the game's own hints: E, the model of DLSS 3, which NVIDIA's guide of 31 March 2026 calls
+deprecated. The reason for that day was the cost, nearly the whole cost of our mods without lighting. The flight of
+Chapter 12, 4K Performance on an RTX 5070 Ti, one part at a time (`tools/compare_film.py record`, seconds 3 to 59,
+unfilmed):
 
 | Loaded | GPU ms | fps |
 | --- | ---: | ---: |
@@ -29,10 +37,27 @@ an RTX 5070 Ti, one part at a time (`tools/compare_film.py record`, seconds 3 to
 | NPC Motion, K | 6.97 | 142.3 |
 | NPC Motion, `-1` (M in this mode) | 7.57 | 131.1 |
 
-With `SuperResolutionPreset=-1`, use the D3D12 device's adapter LUID to identify RTX 20/30 and
-corresponding workstation cards. Ask for K there. Otherwise request NVIDIA's mode-specific default.
-The 310.9.16 SDK selected K for DLAA, Quality and Balanced, M for Performance and L for Ultra
-Performance in isolated tests. See [NVIDIA's guidance](https://www.nvidia.com/en-us/geforce/news/nvidia-app-dlss-4-5-dynamic-multi-frame-generation-available-now/).
+The release's five parts together, the whole flight (seconds 3 to 146, two runs each, 310.9.16 files, 2026-12-27):
+
+| | fps | slowest 1% |
+| --- | ---: | ---: |
+| Frame Limit alone | 164.8 | 93.1 |
+| all, E | 160.9 | 93.0 |
+| all, K | 141.5 | 83.9 |
+| all, Auto (M) | 130.3 | 78.9 |
+
+Auto uses the D3D12 device's adapter LUID to identify RTX 20/30 and corresponding workstation cards, and asks for K
+there. For a library older than 310.5 it asks for K too. Otherwise the hint is 0, NVIDIA's default for the mode.
+What a hint gets, from NGX's own log (`dlss_preset_check`, built from `../tools/dlss_preset_check.cpp`, 2026-12-27):
+
+| Library | Hint 0: DLAA, Quality, Balanced | Performance | Ultra Performance | Hint 12 or 13 (L, M) |
+| --- | --- | --- | --- | --- |
+| 310.3.0, the game's | K | K | F, deprecated | "not available", as hint 0 |
+| 310.9.16 | K | M | L | L, M |
+
+Both libraries still have E, J and K. NGX had its library loaded before the first creation in both, so the version is
+known in time. See
+[NVIDIA's guidance](https://www.nvidia.com/en-us/geforce/news/nvidia-app-dlss-4-5-dynamic-multi-frame-generation-available-now/).
 Use `5` for deprecated E (CNN), or `10` through `13` for J through M.
 The NVIDIA app can override the request. Restart after changing SR so the game's feature is created again.
 
@@ -63,10 +88,12 @@ The preset confirmations came from the offline test.
 ## Frame Generation
 
 Keep the request for [UI recomposition](https://github.com/NVIDIA-RTX/Streamline/blob/v2.14.16/docs/ProgrammingGuideDLSS_G.md#66-enabling-user-interface-recomposition)
-on by default. Check for Streamline interposer and DLSS-G plugin 2.11+ and DLSS-G runtime 310.5+.
+on by default: it is preset B by NVIDIA's own words ("User Interface Recomposition support (Preset B)", the notes of
+[DLSS 310.6](https://github.com/NVIDIA/DLSS/releases/tag/v310.6.0)). Check for Streamline interposer and DLSS-G plugin
+2.11+ and DLSS-G runtime 310.6+ (310.5 until 2026-12-27, a release too early).
 Recheck missing versions on Present. Preserve unsupported or future option structures and retry the
 game's original options if the modified request fails. With HDR, supply separate 8-bit opacity only
-after acceptance. Toggle FG off and on after changing the option. The driver controls preset B.
+after acceptance. Toggle FG off and on after changing the option. The NVIDIA app can override the model.
 
 Six local sessions used the same 4K HDR setup, with the original game files and settings restored at
 the end. In the four FG sessions, RR used F at 50% input. PresentMon display FPS includes generated
@@ -80,11 +107,33 @@ An isolated test used a complete matching set of 2.14.16 libraries and DLSS-G 31
 | 2.14.16 | accepted | 118.27 | 118.41 |
 | 2.14.16 | accepted, repeat build | 118.78 | 119.32 |
 
-The runtime accepted options v3 → v4, the HUD-free scene and 3840×2160 R8 UIAlpha. Four 195-frame
-crops of the Commands Menu during movement showed no whole-pixel shifts with the request off or on.
-Desktop capture ran at 60–66 Hz and missed some displayed frames. This verifies the request and the
-observed HUD stability. It cannot establish preset B selection or a visible improvement on every
-generated frame. No Streamline replacement is installed or included in the package.
+The runtime accepted options v3 → v4, the HUD-free scene and 3840×2160 R8 UIAlpha. The desktop films of that day
+missed half the pictures: Windows' capture sees one of each two that Frame Generation presents together.
+
+### What the generated pictures' HUD looks like (2026-12-27)
+
+`tools/fg_hud.py` with `../tools/shown_frames.cpp`'s add-on keeps every presented picture and tells the generated ones
+from the game's own. Kalm's inn, 4K HDR, 2× at 48 shown frames a second, the Commands Menu open, the camera turning
+slowly, four turns of 38 generated pictures a session. The HUD is what stays the same in all the game's own pictures;
+the share of it more than 8 of 255 levels off in the generated ones, as the mean of each turn:
+
+| Streamline | DLSS-G | Preset | HUD off in generated pictures | Frosted panel |
+| --- | --- | --- | --- | --- |
+| 2.8 (the game's) | 310.3 | A | 0.10-0.11% | frosted |
+| 2.8 | 310.9.16 | A | 0.09-0.11% | frosted |
+| 2.14.16 | 310.9.16 | A, two sessions | 1.7-2.8% | sharp scene behind it |
+| 2.14.16 | 310.9.16 | B, two sessions | 0.4-1.6% | sharp scene behind it |
+
+The game's own pictures are 0.00-0.16% off. So preset B runs, and comes closer to the game's HUD than A on the same
+files, but by eye the two look alike. The visible change is Streamline's. With 2.8 the scene around the menu's text is
+torn in generated pictures (ragged blocks, pieces of letters); with 2.14.16 it is clean, and the panel loses its
+frosting while the camera moves, as if the HUD were laid over the scene without the game's blur. Standing still, all are
+the same. The minimap's compass letters double with both presets. A very fast turn stops generation for a while.
+Not tested: battle, other menus, more than 2×. Hence the guide: the DLSS file for everyone, Streamline as a choice.
+
+The game sends its Frame Generation options once: the overlay's switch changes nothing until Frame Generation is turned
+off and on in the game's menu (its tooltip says so). A comparison needs a session for each preset, checked by `UIR=` in
+the log.
 
 ### Command list lifetime and HDR opacity (2026-12-26)
 

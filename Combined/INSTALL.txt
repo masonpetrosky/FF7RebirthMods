@@ -1,139 +1,110 @@
 FF7 Rebirth Mods 0.3.0
 Private release candidate for FINAL FANTASY VII REBIRTH on Steam
 
-Choose individual ray-traced effects or trace direct and indirect light
-together. Neither mode adds a light that follows the player.
+Five fixes in one ReShade add-on. The game's own lighting stays as it is.
 
-The package also includes NPC Motion, DLSS adjustments, Reflex, a display
-frame limiter, 16x anisotropic filtering, Streaming Fix, and Vegetation
-and Hair Fix.
+* Vegetation and Hair Fix: trees and grass without the grainy dithering,
+  soft edges on hair and fur.
+* NPC Motion: townspeople and other characters no longer smear under
+  DLSS. Also asks for NVIDIA's current DLSS models in place of the
+  game's old one, and adds DLSS Balanced (58%) to its options.
+* Anisotropic Filtering: 16x instead of the game's 4x, so floors and
+  roads stay sharp further away.
+* Frame Limit: one limit on the frames your display shows, in place of
+  the game's 120 FPS cap. Keeps NVIDIA Reflex on.
+* Streaming Fix: fewer long frames while the game loads new areas.
 
 Before you start
 1. Close the game. In Steam, choose Manage > Browse local files and open
    End\Binaries\Win64. Back up the files and folder you plan to replace.
-   Move any older standalone versions of these six add-ons out of Win64.
+   Move any older standalone versions of these five add-ons and their
+   folders out of Win64.
 2. Install ReShade 6.9.1 with full add-on support from https://reshade.me
    for ff7rebirth_.exe and DirectX 10/11/12. Use one dxgi.dll.
 3. Extract FF7RebirthMods.addon64, FF7RebirthMods.ini and the matching
    FF7RebirthMods folder into Win64 next to dxgi.dll. Keep the supplied
-   dxcompiler.dll in that folder. If upgrading, start with the supplied
-   INI and copy over personal settings such as the frame limit. Keep the
-   new lighting section. Older experimental flags cannot select a mode.
-4. For the new lighting, use a supported NVIDIA RTX card and driver.
-   Select NVIDIA DLSS as the upscaler in the game's graphics settings.
-   Leave NPC Motion loaded. With another upscaler the game keeps its own
-   lighting, and ours returns when you go back to DLSS.
-   The game's original DLSS works. You do not need a developer SDK.
+   dxcompiler.dll in that folder. If you used the separate add-ons, copy
+   your own choices, such as the frame limit, into the supplied INI.
    The ZIP contains no game files, NVIDIA runtimes or ReShade loader.
 
-Recommended DLSS setup
-* For 4K on an RTX 5070 Ti, start with both resolution limits at 50%
-  (Performance), shadows and AO on and Ray Reconstruction set to Auto.
-  This is the setup behind the timings below. Try 58% (Balanced) if you
-  have headroom. The other scale options work too. With different limits,
-  Ray Reconstruction holds the lower one because it needs a fixed size.
-* We recommend NVIDIA's 310.9.16 runtimes for the image quality tested
-  here. Auto requests F for Ray Reconstruction on 310.9 or newer. On the
-  game's 310.3 it asks for D, with more bright specks on some surfaces.
-  Open Add-ons > FF7 Rebirth Mods > NPC Motion in ReShade to see the
-  detected RR runtime and requested preset. The driver can override it.
-* The game's libraries are in
-  Engine\Plugins\StreamlineSubset\Binaries\ThirdParty\Win64.
-  nvngx_dlssd.dll handles Ray Reconstruction, nvngx_dlss.dll Super
-  Resolution and nvngx_dlssg.dll Frame Generation. If replacing any,
-  close the game first and keep the originals to restore. The build uses
-  https://github.com/NVIDIA/DLSS/releases/tag/v310.9.16
-* While Ray Reconstruction runs, it replaces Super Resolution. With our
-  lighting off, keep Super Resolution on Game (E) for speed. For a
-  steadier image select Auto under NPC Motion and restart. Auto requests
-  K on RTX 20 and 30. On newer cards it requests NVIDIA's default for
-  the mode. At 4K Performance on a 5070 Ti, K added 0.9 ms per frame
-  and Auto (M with 310.9.16) added 1.5 ms in our test.
-* Leave both Frame Generation HUD options on. Standard generation works
-  with the game's Streamline 2.8. For separate HUD processing we tested
-  a complete Streamline 2.14.16 set with DLSS-G 310.9.16. This is
-  optional. Avoid mixing individual Streamline files from different
-  versions. The driver selects the actual model.
-
-Choosing lighting
-* With the game running, press Home. Open Add-ons > FF7 Rebirth Mods
-  and expand Ray Tracing and Path Tracing. The two mode switches work
-  together. Enabling one turns the other off. Turn the selected mode
-  off to use the game's own lighting. Changes here are saved.
-* Ray tracing lets you mix global illumination, reflections, shadows
-  and ambient occlusion (AO). Start with shadows and AO, the defaults.
-  Shadows cover the sun and local lights that cast shadows in the game.
-  Add reflections for water and glossy surfaces, or global illumination
-  for bounced light. Any mix works. With global illumination and
-  reflections both on, their rays shade creases by themselves and the
-  AO setting has no effect.
-* Path tracing has its own preset. It traces light from the game's sun
-  and lamps, bounced light, reflections and occlusion together. It keeps
-  your ray tracing choices for when you switch back.
-* With path tracing, global illumination or reflections on, bounced
-  light comes from the rays, over a third of the light the game's
-  artists placed by hand. Light and shade are more distinct than in
-  the game and some rooms are darker. If a place is too dark for you,
-  raise Bounced light. The sun and the lamps keep their level.
-* Each effect and path tracing start on Performance. Try Quality one
-  setting at a time if you have GPU headroom. AO settings also let you
-  adjust strength and radius. Reset restores 0.80, 90 cm and Performance.
-* In play, F2 switches the selected mode off and on for this session.
-  Ray Reconstruction (RR) goes off and on with it: without the lighting
-  the game runs Super Resolution, about 2 ms faster at 4K. To unload the
-  entire lighting component, set Load=0 in [FF7RebirthRayTracing] and
-  restart. Leave RayReconstruction=-1 in [NpcMotion] for this. 1 keeps
-  RR on without the lighting as well.
-* If nothing changes, check Show lighting status and ReShade.log. Both
-  modes need DLSS RR and a usable view of the scene. If the selected
-  upscaler cannot run RR, the game keeps its lighting.
-
-Other settings
+Settings
+* With the game running, press Home. Open Add-ons > FF7 Rebirth Mods.
+  Each fix has its own header. FF7RebirthMods.ini explains every setting.
+* To leave a fix out, set Load=0 in its section of the INI and restart.
 * The default frame limit is three FPS below the monitor's refresh rate
-  including generated frames. Set Limit=0 under [FrameLimit] for no cap.
-* For optional HDR, install the dedicated renodx-ff7rebirth.addon64
-  separately from https://github.com/clshortfuse/renodx/releases/tag/snapshot
-  with Windows HDR on. Avoid stacking HDR conversions. Our test display
-  used 203 nits game white, 203 nits UI white and 1000 nits peak.
-  Match the peak to your own display. To eliminate added film grain,
-  set Film Grain to zero in RenoDX (FXFilmGrain=0).
+  including generated frames. Set Limit=0 under [FrameLimit] for no cap,
+  or Enabled=0 for the game's own option.
+* F7 switches the character fix off and on for this session, F5 the DLSS
+  jitter, F4 the DLSS pre-exposure. Set a key to 0 in the INI to free it.
 
-Limitations and removal
-This is a test build, tried on one PC. Please report what you find (see
-below).
-We timed the same Chapter 12 flight twice per mode, 143 seconds each,
-on an RTX 5070 Ti at 4K HDR with DLSS Performance and Frame Generation
-off. ReShade and RenoDX ran throughout. These are the mean rates across
-the two runs. The last column uses each run's slowest 1% of frames.
+DLSS models
+* The game asks for model E, which NVIDIA has deprecated. This add-on
+  asks for the one NVIDIA recommends: K at Quality, Balanced and native
+  resolution, M at Performance, L at Ultra Performance. RTX 20 and 30
+  cards get K in every mode, and so does anyone on the game's own DLSS
+  files, which have no L or M.
+* They hold the picture steadier in motion and cost frames: see below.
+  For the most speed, choose E under NPC Motion > Super Resolution
+  preset and restart. K lies between.
+* For DLSS Balanced, set both dynamic resolution limits in the game's
+  graphics options to 58%.
+* The Ray Reconstruction switch is off. It is meant for ray-traced
+  light, which this add-on does not have.
+
+NVIDIA's newer DLSS file, recommended
+The game comes with DLSS 310.3. The newer file brings models L and M.
+1. Download streamline-sdk-v2.14.16.zip (276 MB) from
+   https://github.com/NVIDIA-RTX/Streamline/releases/tag/v2.14.16
+2. Close the game. From the game's main folder, back up nvngx_dlss.dll in
+   both of these places:
+   Engine\Plugins\DLSSSubset\Binaries\ThirdParty\Win64
+   Engine\Plugins\StreamlineSubset\Binaries\ThirdParty\Win64
+3. Copy nvngx_dlss.dll from the ZIP's bin\x64 folder over both.
+To check, press Home in the game and open NPC Motion: its DLSS line names
+the version. The NVIDIA app can override the models. To undo, put your
+backup back, or let Steam verify the game's files. A game update can bring
+the old file back as well.
+
+Newer Streamline files, optional, for DLSS Frame Generation
+The same ZIP has Streamline 2.14.16, which allows Frame Generation's
+preset B. In our test the generated frames then no longer tore the scene
+around menu text, with preset A or B. In exchange the frosted panel of
+the Commands Menu lost its frosting in those frames while the camera
+moved. Preset B came a little closer to the game's own HUD than A, too
+little to see by eye. Keep the game's files if you prefer the panels.
+1. Back up the 16 files in
+   Engine\Plugins\StreamlineSubset\Binaries\ThirdParty\Win64
+2. Copy the files with the same names from bin\x64 over them, all 16.
+   Leave its "development" folder alone, and keep the sl files together:
+   all old or all new.
+With Frame Generation on, the DLSS-FG line under NPC Motion then says that
+UI recomposition was accepted: that is preset B.
+
+What it costs
+We timed the same Chapter 12 flight twice each way, 143 seconds a time,
+on an RTX 5070 Ti at 4K HDR with DLSS Performance, NVIDIA's 310.9.16
+files and Frame Generation off. ReShade, RenoDX and our frame limit ran
+throughout. These are the mean rates across the two runs. The last
+column uses each run's slowest 1% of frames.
 
   Mode                                 Avg FPS     Slowest 1%
-  Frame Limit alone (237 FPS cap)        165.4         89.7
-  Mod on, lighting off (F2)              161.5         95.1
-  Shadows and AO (default)                76.5         39.5
-  Path tracing, Performance               53.8         28.8
-  All four RT effects, Performance        54.5         28.7
-  Path tracing, Quality                   45.1         23.0
-  All four RT effects, Quality            44.9         22.1
+  Frame Limit alone (237 FPS cap)        164.8         93.1
+  All five fixes, the game's model E     160.9         93.0
+  All five fixes, model K                141.5         83.9
+  All five fixes as they come (M here)   130.3         78.9
 
-Other places are heavier. Path tracing ran at 34 to 42 FPS in the first
-minute of four other chapters while recording on an earlier build.
-The lighting also uses video memory:
-1.3 to 2.1 GB by the card's size for the scene, and in 4K about half a
-gigabyte more on a 16 GB card, where Ray Reconstruction keeps the view
-before a camera cut. The game alone takes about 10 GB in 4K.
-Loading, unusual cutscenes and missing geometry may use game lighting.
-Tested in the openings of Chapters 2 to 14 on a 16 GB RTX 5070 Ti in HDR,
-with a shorter check in SDR.
-Not tested: a full playthrough, cards with less memory.
+Limitations and removal
+Tested on one PC with an RTX 5070 Ti, mostly at 4K in HDR.
+Not tested: a full playthrough, AMD and Intel graphics cards.
 If the game crashes while closing, the add-on ends what is left of it after
-45 seconds. To undo the install, close the game, remove the
-three items from step 3 and restore your backup. Keep any shared ReShade
+45 seconds. To undo the install, close the game, remove
+FF7RebirthMods.addon64, FF7RebirthMods.ini and the FF7RebirthMods folder
+from Win64 and restore your backup. Keep any shared ReShade
 or RenoDX files used by other mods. No save changes are required.
 
 Reporting a problem
 Post on the mod's Nexus page or open an issue at
 https://github.com/masonpetrosky/FF7RebirthMods/issues
-Say where you were (chapter and place), which mode and settings, and your
-graphics card, resolution and DLSS setting. A screenshot helps, with a
-second one after F2 for the game's own lighting. For a crash, add
-ReShade.log from the Win64 folder before you start the game again.
+Say where you were (chapter and place), which settings, and your
+graphics card, resolution and upscaler. A screenshot helps. For a crash,
+add ReShade.log from the Win64 folder before you start the game again.

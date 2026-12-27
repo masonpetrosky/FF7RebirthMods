@@ -1,7 +1,8 @@
 """Automated contract tests for Combined and standalone add-ons via build/load_trace.exe.
 
 Exercises load/unload lifecycle without requiring a GPU or the game installation:
-  1. Combined fresh load & unload with every part enabled (exports, single overlay, every INI section read).
+  1. Combined fresh load & unload with every part enabled (exports, single overlay, every INI section read), the
+     release without the lighting and the build with it: the release never looks at the lighting's section.
   2. Load=0 suppression (disabled parts register nothing and read no settings beyond Load).
   3. ImportedOldInis migration on first start + idempotency (zero INI writes) on second start.
   4. Standalone coexistence guard (Combined yields a part when its standalone .addon64 is beside it).
@@ -65,7 +66,7 @@ def assert_not_contains(lines: list[str], needle: str, label: str) -> None:
         raise AssertionError(f"[{label}] unexpected substring {needle!r} found:\n" + "\n".join(hits[:10]))
 
 
-def test_combined_all_enabled(load_trace: Path, combined_src: Path) -> None:
+def test_combined_all_enabled(load_trace: Path, combined_src: Path, lighting: bool) -> None:
     with tempfile.TemporaryDirectory(prefix="ff7r_lt_all_") as td:
         tmp = Path(td)
         addon = tmp / "FF7RebirthMods.addon64"
@@ -95,15 +96,15 @@ def test_combined_all_enabled(load_trace: Path, combined_src: Path) -> None:
             "[Anisotropic]",
             "[FrameLimit]",
             "[NpcMotion]",
-            "[FF7RebirthRayTracing]",
             "[StreamingFix]",
             "[VegetationAndHairFix]",
         ):
             assert_contains(lines, f"ini int {section}", "combined_all")
+        (assert_contains if lighting else assert_not_contains)(lines, "[FF7RebirthRayTracing]", "combined_all")
         assert_not_contains(lines, "ini write ", "combined_all")
 
 
-def test_combined_load_zero(load_trace: Path, combined_src: Path) -> None:
+def test_combined_load_zero(load_trace: Path, combined_src: Path, lighting: bool) -> None:
     with tempfile.TemporaryDirectory(prefix="ff7r_lt_off_") as td:
         tmp = Path(td)
         addon = tmp / "FF7RebirthMods.addon64"
@@ -122,7 +123,8 @@ def test_combined_load_zero(load_trace: Path, combined_src: Path) -> None:
         lines = run_trace(load_trace, tmp / "trace.txt", [addon])
         assert_contains(lines, "Anisotropic Filtering is off (Load=0 in its section).", "load_zero")
         assert_contains(lines, "NPC Motion is off (Load=0 in its section).", "load_zero")
-        assert_contains(lines, "Ray Tracing and Path Tracing is off (Load=0 in its section).", "load_zero")
+        if lighting:
+            assert_contains(lines, "Ray Tracing and Path Tracing is off (Load=0 in its section).", "load_zero")
         assert_not_contains(lines, "ini int [Anisotropic] MaxAnisotropy", "load_zero")
         assert_not_contains(lines, "ini int [NpcMotion] Enabled", "load_zero")
         assert_not_contains(lines, "ini int [FF7RebirthRayTracing] Capture", "load_zero")
@@ -213,16 +215,20 @@ def main() -> int:
     build_dir = args.build_dir
     load_trace = build_dir / "load_trace.exe"
     combined = build_dir / "Combined" / "FF7RebirthMods.addon64"
-    if not load_trace.exists() or not combined.exists():
+    with_lighting = build_dir / "CombinedLighting" / "FF7RebirthMods.addon64"
+    if not load_trace.exists() or not combined.exists() or not with_lighting.exists():
         print(
-            f"Missing {load_trace} or {combined}; run .\\build.ps1 load_trace FF7RebirthMods first.",
+            f"Missing {load_trace}, {combined} or {with_lighting}; run "
+            ".\\build.ps1 load_trace FF7RebirthMods FF7RebirthModsLighting first.",
             file=sys.stderr,
         )
         return 2
 
     cases = [
-        ("combined_all_enabled", lambda: test_combined_all_enabled(load_trace, combined)),
-        ("combined_load_zero", lambda: test_combined_load_zero(load_trace, combined)),
+        ("combined_all_enabled", lambda: test_combined_all_enabled(load_trace, combined, False)),
+        ("combined_load_zero", lambda: test_combined_load_zero(load_trace, combined, False)),
+        ("lighting_all_enabled", lambda: test_combined_all_enabled(load_trace, with_lighting, True)),
+        ("lighting_load_zero", lambda: test_combined_load_zero(load_trace, with_lighting, True)),
         ("combined_ini_migration", lambda: test_combined_ini_migration(load_trace, combined)),
     ]
     aniso = build_dir / "Anisotropic" / "FF7RebirthAnisotropic.addon64"

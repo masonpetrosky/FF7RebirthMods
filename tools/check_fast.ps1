@@ -50,7 +50,7 @@ Push-Location $root
 try {
   if ($Build) {
     $targets = @('command_list_test', 'rr_preset_test', 'bias_routine_test', 'heap_views_test', 'flat_table_test', 'lighting_profile_test', 'pass_times_test', 'background_test', 'pipeline_recipe_test', 'recent_test', 'method_hook_test',
-                 'shader_memory_test', 'log_file_test', 'frame_limit_test', 'streaming_fix_test', 'resolution_menu_test', 'load_trace', 'FF7RebirthMods',
+                 'shader_memory_test', 'log_file_test', 'frame_limit_test', 'streaming_fix_test', 'resolution_menu_test', 'load_trace', 'FF7RebirthMods', 'FF7RebirthModsLighting',
                  'FF7RebirthAnisotropic')
     if ($ShowOutput) {
       Invoke-Step 'build CPU test & Combined targets' { & "$root\build.ps1" @targets }

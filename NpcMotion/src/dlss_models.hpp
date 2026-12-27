@@ -7,27 +7,27 @@
 #include <string_view>
 
 #include "common/adapter.hpp"
+#include "library_version.hpp"
 
 namespace dlss_models {
 
-// SR's setting: 0, the default, leaves the game's own hints, kAuto asks for NVIDIA's newest model for the GPU and mode.
-// (To the SDK a hint of 0 means NVIDIA's default.)
+// SR's setting: kAuto, the default, asks for the model NVIDIA recommends for the GPU and mode (K, L or M), 0 leaves the
+// game's own hints (E, which NVIDIA has deprecated). To the SDK a hint of 0 means its own default for the mode.
 constexpr int kAuto = -1;
 constexpr int kSdk = 0;
-constexpr int kK = 11;
+constexpr int kK = 11, kL = 12, kM = 13;
 
 constexpr int SrSetting(int requested) {
   switch (requested) {
-    case kSdk:
     case 5:  // Existing, deprecated CNN choice. Never select it automatically.
     case 10:
     case kK:
-    case 12:
-    case 13:
-    case kAuto:
+    case kL:
+    case kM:
+    case kSdk:
       return requested;
     default:
-      return kSdk;
+      return kAuto;
   }
 }
 
@@ -35,15 +35,23 @@ constexpr int RrSetting(int requested) {
   return requested >= 4 && requested <= 6 ? requested : kSdk;
 }
 
-constexpr int SrHint(int requested, bool pre_ada) {
+// The first libraries with K, and with L and M, whose own defaults are the modes' recommended models since. The game
+// ships 310.3.
+constexpr uint64_t kFirstWithK = npcmotion::PackVersion(310, 2, 0, 0),
+                   kFirstWithLM = npcmotion::PackVersion(310, 5, 0, 0);
+
+// The hint for a library of `version` (0: not known, taken for a new one).
+constexpr int SrHint(int requested, bool pre_ada, uint64_t version) {
   const int choice = SrSetting(requested);
-  return choice == kAuto ? (pre_ada ? kK : kSdk) : choice;
+  const bool old = version != 0 && version < kFirstWithLM;
+  if (choice == kAuto ? !pre_ada && !old : choice < kK) return choice == kAuto ? kSdk : choice;
+  const int model = choice == kAuto || (old && choice > kK) ? kK : choice;
+  return version != 0 && version < kFirstWithK ? kSdk : model;
 }
 
-constexpr const char* kSrNames[] = {
-    "Game (E, speed)", "Auto (recommended for quality)", "E (DLSS 3)", "J", "K (DLSS 4)", "L (DLSS 4.5)",
-    "M (DLSS 4.5)"};
-constexpr int kSrChoices[] = {kSdk, kAuto, 5, 10, kK, 12, 13};
+constexpr const char* kSrNames[] = {"Auto (recommended)", "K (DLSS 4)",          "L (DLSS 4.5)",  "M (DLSS 4.5)",
+                                    "J (older)",          "E (DLSS 3, fastest)", "Game's own (E)"};
+constexpr int kSrChoices[] = {kAuto, kK, kL, kM, 10, 5, kSdk};
 constexpr int kSrCount = sizeof(kSrChoices) / sizeof(kSrChoices[0]);
 static_assert(kSrCount == sizeof(kSrNames) / sizeof(kSrNames[0]));
 constexpr const char* kRrNames[] = {"Auto (recommended)", "D", "E", "F"};
@@ -64,10 +72,10 @@ constexpr int RrIndex(int setting) {
 }
 
 inline constexpr const char* kSrHelp =
-    "Applies while Ray Reconstruction is off. Keep Game for speed or choose Auto for a steadier image.\n"
-    "Auto requests K on RTX 20 and 30. Other GPUs use NVIDIA's choice for the mode. With DLSS 310.9.16,\n"
-    "expect M at Performance, L at Ultra Performance and K at Quality, Balanced and DLAA.\n"
-    "At 4K Performance on an RTX 5070 Ti we measured 161 fps with Game, 142 with K and 131 with Auto.\n"
+    "Applies while Ray Reconstruction is off. Auto asks for the model NVIDIA recommends: K at Quality, Balanced\n"
+    "and DLAA, M at Performance, L at Ultra Performance. RTX 20 and 30, and DLSS files older than 310.5 (the\n"
+    "game's own), get K in every mode. NVIDIA has deprecated E, the model the game asks for.\n"
+    "At 4K Performance on an RTX 5070 Ti we measured 161 fps with E, 142 with K and 131 with M.\n"
     "The NVIDIA app can override these requests.";
 inline constexpr const char* kRrHelp =
     "Ray Reconstruction replaces Super Resolution. Leave this on Auto for our lighting.\n"

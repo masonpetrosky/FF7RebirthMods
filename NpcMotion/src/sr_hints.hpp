@@ -17,11 +17,11 @@ inline constexpr std::array kSrKeys = {"DLSS.Hint.Render.Preset.DLAA",
                                        "DLSS.Hint.Render.Preset.UltraPerformance",
                                        "DLSS.Hint.Render.Preset.UltraQuality"};
 
-// Auto may need to overwrite the game's explicit legacy E with the SDK default (zero).
-// Only an explicit Game selection should leave the application's six keys alone.
+// Auto overwrites the game's explicit legacy E, also where the hint is the SDK default (zero).
+// Only an explicit choice of the game's own leaves the application's six keys alone.
 constexpr int kPreserveGame = -1;
-constexpr int SrRequest(int setting, bool prefer_k) {
-  return setting == 0 ? kPreserveGame : dlss_models::SrHint(setting, prefer_k);
+constexpr int SrRequest(int setting, bool prefer_k, uint64_t library_version) {
+  return setting == 0 ? kPreserveGame : dlss_models::SrHint(setting, prefer_k, library_version);
 }
 
 template <typename Params>

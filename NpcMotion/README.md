@@ -33,14 +33,16 @@ characters' history from the wrong place. (UE 4.27 added the missing check.)
 
 ## DLSS
 
-For a first run with our lighting, use NVIDIA DLSS, both resolution limits at 50% for 4K Performance and
+For our lighting ([a development build](../RayTracing/docs/setup.txt)), use NVIDIA DLSS, both resolution limits at 50% for 4K Performance and
 **Ray Reconstruction on Auto**. We recommend [NVIDIA 310.9.16](https://github.com/NVIDIA/DLSS/releases/tag/v310.9.16).
 The game supplies its own libraries and can also run the original 310.3. Only developers need the SDK.
 Open the NPC Motion overlay to check the runtime and what the current view requested. The driver can override it.
 Expand **NPC Motion and DLSS diagnostics** for motion counts, hook details and Ray Reconstruction guide views.
 
-Without Ray Reconstruction, keep **Game** for speed or choose **Auto** for a steadier image. Restart after a change.
-See the [setup guide](../Combined/INSTALL.txt) and [measurements](docs/dlss-models.md) for costs and Frame Generation.
+Without Ray Reconstruction, **Auto** asks for the Super Resolution model NVIDIA recommends in place of the game's
+deprecated E, which stays the fastest choice. Restart after a change. We recommend NVIDIA's newer DLSS file: the
+[installation guide](../Combined/INSTALL.txt) says where it goes, and what newer Streamline files change. What each model costs
+is in [the measurements](docs/dlss-models.md).
 
 Rebirth runs DLSS super resolution through Square Enix's own NGX integration. Checked against NVIDIA's DLSS
 Programming Guide (31 March 2026) at 4K output in Performance mode (render 1920x1080):
@@ -121,8 +123,8 @@ window is in front and neither Alt nor Ctrl is held.
 | `ExtraMipBias` | 0 | Extra texture mip bias on top of the game's; 0 = leave the game's code alone. A non-zero value patches the game's bias at startup; `MipBiasKey` (35, End) switches it for the session, and the overlay's slider changes and saves it. |
 | `RayReconstruction` | -1 | DLSS Ray Reconstruction in place of super resolution: -1 = while [Ray Tracing](../RayTracing)'s lighting is on, which needs it; 1 = always, 0 = never. |
 | `RayReconstructionPreset` | Auto | Request F on 310.9+, D on 310.3. Manual choices are D, E and F, subject to the library check. |
-| `SuperResolutionPreset` | 0 | When Ray Reconstruction is off, 0 keeps the game's E. Auto (-1) requests K on RTX 20/30 and NVIDIA's mode default elsewhere. 10–13 request J through M. |
-| `DlssFgPresetB` | 1 | Request separate HUD processing on compatible Streamline and DLSS-G versions. |
+| `SuperResolutionPreset` | -1 | The model while Ray Reconstruction is off. -1 (Auto): NVIDIA's for the mode (K, M at Performance, L at Ultra Performance), K on RTX 20/30 and with DLSS files older than 310.5. 0 keeps the game's E; 5 and 10–13 request E and J through M. |
+| `DlssFgPresetB` | 1 | Request Frame Generation's preset B, which handles the HUD apart from the scene. Needs Streamline 2.11+ and `nvngx_dlssg.dll` 310.6+. |
 | `DlssFgHdrUiAlpha` | 1 | Supply 8-bit HUD opacity in HDR when the request succeeds. |
 | `DlssProbe` | 0 | Development: log what the game passes to DLSS to `FF7RebirthNpcMotion_dlss.log` (F6 logs 120 evaluations). |
 
