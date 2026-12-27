@@ -31,11 +31,11 @@
 #include <vector>
 
 #include "common/addon.hpp"
+#include "common/crc32.hpp"
 #include "common/links.hpp"
+#include "common/pipeline_recipe.hpp"
 #include "common/recent.hpp"
-#include "crc32.hpp"
 #include "dxil_patcher.hpp"
-#include "pipeline_recipe.hpp"
 #include "soft_edges.hpp"
 
 using namespace reshade::api;
@@ -119,7 +119,7 @@ struct Source {
   uint64_t serial;
   uint32_t ps_hash;
   Group group;
-  std::shared_ptr<vegfix::PipelineRecipe> recipe;
+  std::shared_ptr<ff7r::PipelineRecipe> recipe;
   const void* original_code;  // the game's pixel shader, owned by the recipe
   size_t original_size;
 };
@@ -193,11 +193,11 @@ struct Job {
   uint64_t pipeline;
   uint64_t serial;
   uint32_t ps_hash;
-  std::shared_ptr<vegfix::PipelineRecipe> recipe;
+  std::shared_ptr<ff7r::PipelineRecipe> recipe;
   const void* original_code;
   size_t original_size;
 };
-vegfix::BlobPool g_blob_pool;
+ff7r::BlobPool g_blob_pool;
 std::mutex g_job_mutex;
 std::condition_variable g_job_cv;
 std::deque<Job> g_jobs;
@@ -531,7 +531,7 @@ ShaderCode GetFringeShader(uint32_t hash, const void* code, size_t size, const v
 // Characters are drawn with Unreal's GPU-skinned vertex factories, whose vertex shaders read the
 // BoneMatrices buffer. Everything else is scenery: Square Enix's mesh-shader environment renderer
 // (trees, rocks, buildings), static props and particles.
-Group Classify(const vegfix::PipelineRecipe& recipe) {
+Group Classify(const ff7r::PipelineRecipe& recipe) {
   const shader_desc* vs = recipe.vertex_shader();
   if (vs != nullptr && vs->code != nullptr && vegfix::ContainsName(vs->code, vs->code_size, "BoneMatrices"))
     return kCharacters;
@@ -724,7 +724,7 @@ pipeline CreateFringePipeline(const Job& job) {
   ShaderCode code = GetFringeShader(job.ps_hash, job.original_code, job.original_size, options, generation);
   if (code == nullptr) return {0};
 
-  vegfix::PipelineRecipe recipe;
+  ff7r::PipelineRecipe recipe;
   if (!recipe.CopyFrom(job.recipe->layout(), job.recipe->count(), job.recipe->data(), g_blob_pool)) return {0};
   recipe.pixel_shader()->code = code->data();
   recipe.pixel_shader()->code_size = code->size();
@@ -1237,7 +1237,7 @@ void OnInitPipeline(device* device, pipeline_layout layout, uint32_t subobject_c
   }
   if (ps == nullptr || ps->code == nullptr || ps->code_size == 0) return;
 
-  info.ps_hash = vegfix::Crc32(ps->code, ps->code_size);
+  info.ps_hash = ff7r::Crc32(ps->code, ps->code_size);
   info.dev = device;
   if (g_config.dump_shaders) DumpShader(info.ps_hash, *ps, info);
   // The fog pass draws into the scene colour (one float target) and reads the integrated fog volumes.
@@ -1260,7 +1260,7 @@ void OnInitPipeline(device* device, pipeline_layout layout, uint32_t subobject_c
 
   // Pipelines that come out of an ID3D12PipelineLibrary cannot be modified in create_pipeline,
   // so every patched pipeline is a clone, built on the worker and bound in place of the original.
-  auto recipe = std::make_shared<vegfix::PipelineRecipe>();
+  auto recipe = std::make_shared<ff7r::PipelineRecipe>();
   if (!recipe->CopyFrom(layout, subobject_count, subobjects, g_blob_pool)) return;
   const shader_desc* copied_ps = recipe->pixel_shader();
   EnqueueJob({device, pipeline.handle, info.serial, info.ps_hash, recipe, copied_ps->code, copied_ps->code_size});

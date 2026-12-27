@@ -54,6 +54,14 @@ int main(int argc, char** argv) {
   }
   std::printf("PatchReflect: PASS (%zu -> %zu bytes)\n", code.size(), refl_patched.size());
 
+  std::vector<uint8_t> gbuf, reflect;
+  if (!ff7rt::water_patch::PatchPair(dxc, code.data(), code.size(), &gbuf, &reflect, &why) || gbuf != gbuf_patched ||
+      reflect != refl_patched) {
+    std::fprintf(stderr, "FAIL: paired patch differs from independent patches: %s\n", why.c_str());
+    return 1;
+  }
+  std::puts("PatchPair: both outputs byte-identical to the independent patches.");
+
   // Verify the patched reflect shader declares our t0, space99 ByteAddressBuffer SRV.
   std::string refl_disasm;
   if (!dxc.Disassemble(refl_patched.data(), refl_patched.size(), &refl_disasm, &why)) {

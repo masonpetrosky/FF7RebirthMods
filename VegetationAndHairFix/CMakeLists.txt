@@ -43,7 +43,7 @@ shader(kSoftComposite soft_edges.hlsl cs_6_0 Composite)
 
 # The add-on's code as a part (docs/one-addon.md, step 3b): an object library, every object kept, for this add-on and
 # the combined one; what links it gets the shared headers.
-add_library(VegetationAndHairFixPart OBJECT src/addon.cpp src/dxil_patcher.cpp src/pipeline_recipe.cpp src/soft_edges.cpp
+add_library(VegetationAndHairFixPart OBJECT src/addon.cpp src/dxil_patcher.cpp src/soft_edges.cpp
   ${SHADER_HEADERS})
 target_include_directories(VegetationAndHairFixPart PRIVATE src PUBLIC .. PRIVATE ${SHADER_DIR}
   PUBLIC ../third_party/reshade ../third_party/imgui)

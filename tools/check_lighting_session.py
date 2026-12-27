@@ -201,6 +201,20 @@ def check_session(log: str, *, flight: bool = False, mode: str = "default", qual
         raise ValueError("incomplete flight coverage: need direct lights, skin and both RR formats")
     if flight and mode != "default" and (not totals["water"] or not totals["fit"]):
         raise ValueError("missing water or accepted geometry")
+    if mode in ("rt", "pt"):
+        # A pending pipeline draws with the game's shader and is absent from the patched draw counters.
+        # The two clone pipelines can still be compiling in an intermediate report.
+        water = re.findall(r"Water reflections:[^\r\n]*Pipelines: known (\d+), clones (\d+), refused (\d+)", text)
+        early = re.findall(r"Binds before the clones were ready: (\d+)", text)
+        if early:
+            totals["water_early_binds"] = int(early[-1])
+        if water:
+            known, cloned, refused = map(int, water[-1])
+            totals.update(water_known=known, water_cloned=cloned, water_refused=refused)
+        if flight and (
+            not totals["water_known"] or totals["water_cloned"] != totals["water_known"] or totals["water_refused"]
+        ):
+            raise ValueError("incomplete water pipelines at the last flight report")
     if flight:
         import check_cabin
 
@@ -247,6 +261,10 @@ def main() -> None:
             f"GI {totals['gi']}, reflections {totals['reflections']}, water {totals['water']}, "
             f"PT direct {totals['direct']}, geometry accepted {totals['fit']}, game fallback {totals['unfit']}."
         )
+        if totals["water_known"]:
+            print(f"Water pipeline pairs ready {totals['water_cloned']}/{totals['water_known']}.")
+        if "water_early_binds" in totals:
+            print(f"Game pipeline binds before the water clones were ready {totals['water_early_binds']}.")
     print(
         f"RR: {totals['evaluations']} evaluations between samples, "
         f"{totals['packed']} packed and {totals['wide']} RGBA16F guides, no fallbacks."

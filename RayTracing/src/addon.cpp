@@ -609,6 +609,7 @@ void StartOurs(ID3D12Device* native, std::string& text);
 // (RequireRayReconstruction=0), else at its first evaluation (BeginStart).
 void OnInitDevice(device* dev) {
   if (dev->get_api() != device_api::d3d12) return;
+  InitWaterPipelines(dev);
   auto* native = reinterpret_cast<ID3D12Device*>(dev->get_native());
   std::string text;
   D3D12_FEATURE_DATA_D3D12_OPTIONS5 options5 = {};
@@ -773,6 +774,7 @@ void BeginStart() {
 }
 
 void OnDestroyDevice(device* dev) {
+  ShutdownWaterPipelines(dev);
   g_frame_capture.Shutdown();
   {
     auto* native = reinterpret_cast<ID3D12Device*>(dev->get_native());
@@ -794,7 +796,6 @@ void OnDestroyDevice(device* dev) {
   }
   g_water_ready = false;
   ff7rt::water::Shutdown();
-  ShutdownWaterLayouts(dev);
   {
     std::lock_guard lock(g_water_mutex);
     g_water_last_in = {};
@@ -1692,12 +1693,13 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
       if (ws == last_wskip) w_skip_why.clear();
       snprintf(line, sizeof(line),
                "Water reflections: draws %llu, passes %llu, skipped %llu%s%s. Pipelines: known %u, clones %u, "
-               "refused %u%s%s.",
+               "refused %u%s%s. Binds before the clones were ready: %llu.",
                static_cast<unsigned long long>(wd - last_wdraws), static_cast<unsigned long long>(wp - last_wpasses),
                static_cast<unsigned long long>(ws - last_wskip),
                w_skip_why.empty() ? "" : " (last: ", w_skip_why.empty() ? "" : (w_skip_why + ")").c_str(),
                g_known_water.load(), g_water_clones.load(), g_water_refused.load(),
-               w_why.empty() ? "" : " (last: ", w_why.empty() ? "" : (w_why + ")").c_str());
+               w_why.empty() ? "" : " (last: ", w_why.empty() ? "" : (w_why + ")").c_str(),
+               static_cast<unsigned long long>(g_water_early_binds.load()));
       g_part.Log(reshade::log::level::info, line);
       last_wdraws = wd;
       last_wpasses = wp;

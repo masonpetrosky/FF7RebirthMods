@@ -8,7 +8,7 @@ add_library(dxilhash STATIC ../third_party/dxc/DxilHash.cpp)
 target_include_directories(dxilhash PUBLIC ../third_party/dxc)
 target_compile_options(dxilhash PRIVATE /W0)
 
-add_library(ff7r_common STATIC dxc.cpp dxc.hpp layouts.cpp layouts.hpp)
+add_library(ff7r_common STATIC dxc.cpp dxc.hpp layouts.cpp layouts.hpp pipeline_recipe.cpp pipeline_recipe.hpp crc32.hpp)
 target_include_directories(ff7r_common PUBLIC .. ../third_party/reshade)
 target_compile_definitions(ff7r_common PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
 target_compile_options(ff7r_common PRIVATE /W4 /permissive- /utf-8)
@@ -18,6 +18,11 @@ target_link_libraries(ff7r_common PUBLIC dxilhash)
 add_executable(background_test tests/background_test.cpp background.hpp)
 target_include_directories(background_test PRIVATE ..)
 target_compile_options(background_test PRIVATE /W4 /permissive- /utf-8)
+
+# Pipeline copies must still be valid after the callback returns and the worker runs.
+add_executable(pipeline_recipe_test tests/pipeline_recipe_test.cpp)
+target_link_libraries(pipeline_recipe_test PRIVATE ff7r_common)
+target_compile_options(pipeline_recipe_test PRIVATE /W4 /permissive- /utf-8)
 
 # What a thread keeps of the game's objects and maps (recent.hpp); --time: a bind's lookup, asked and kept.
 add_executable(recent_test tests/recent_test.cpp recent.hpp)
@@ -39,6 +44,6 @@ add_executable(shader_memory_test tests/shader_memory_test.cpp)
 target_link_libraries(shader_memory_test PRIVATE ff7r_common)
 target_compile_options(shader_memory_test PRIVATE /W4 /permissive- /utf-8)
 
-set_target_properties(dxilhash ff7r_common background_test recent_test method_hook_test method_hook_fixture shader_memory_test PROPERTIES
+set_target_properties(dxilhash ff7r_common background_test pipeline_recipe_test recent_test method_hook_test method_hook_fixture shader_memory_test PROPERTIES
                       CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON
                       MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")

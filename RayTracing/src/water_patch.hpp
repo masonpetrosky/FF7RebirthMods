@@ -27,11 +27,11 @@ constexpr uint32_t kReflectSrvSpace = 99;
 // Quick container check (before any disassembly): TranslucentBasePass water with inline HZB SSR + ReflectionCubemaps.
 bool IsWaterReflectionPS(const void* code, size_t size);
 
-// Disassembly-level patchers (exposed for unit tests).
-bool PatchGbufText(std::string& text, std::string* why);
-bool PatchReflectText(std::string& text, std::string* why);
+// Both clones from a single disassembly and parse. Each patch starts from the original instructions.
+bool PatchPair(const ff7r::Dxc& dxc, const void* code, size_t size, std::vector<uint8_t>* gbuf,
+               std::vector<uint8_t>* reflect, std::string* why);
 
-// Disassemble, patch, and reassemble DXIL bytecode.
+// Each variant on its own for offline checks.
 bool PatchGbuf(const ff7r::Dxc& dxc, const void* code, size_t size, std::vector<uint8_t>* patched, std::string* why);
 bool PatchReflect(const ff7r::Dxc& dxc, const void* code, size_t size, std::vector<uint8_t>* patched, std::string* why);
 

@@ -1545,7 +1545,7 @@ def test_cpu_hitches(root):
     assert "2x KBD direct step" in out.getvalue() and "1x (the frame itself)" in out.getvalue()
 
 
-def test_flight_hitches():
+def test_flight_hitches(root):
     import flight_hitches as fh
     import numpy as np
 
@@ -1568,6 +1568,28 @@ def test_flight_hitches():
             assert problem in str(error), error
         else:
             raise AssertionError(f"expected timing rejection for {problem}")
+
+    # Opening measurements cover both sides of the fade. A slower frame elsewhere must not win.
+    folder = Path(root) / "flight_opening"
+    folder.mkdir()
+    (folder / "film.csv").write_text("# unfilmed, counter 1000 a second\nframe,tick,present\n0,42,0\n")
+    times = np.array([8.79, 9.96, 10.13, 11.21])
+    lengths = np.array([70.0, 34.0, 43.0, 60.0])
+    busy = np.array([23.0, 25.0, 24.0, 27.0])
+    rows = [{"MsCPUBusy": str(t)} for t in (69, 33, 42, 59)]
+    with patch.object(fh.bench_lighting, "checked_presents", return_value=(times, lengths, busy, rows)) as read:
+        result = fh.opening(folder)
+        read.assert_called_once_with(folder / "presents.csv", 42, 1000, 3, 30)
+        assert "Peak at 10.130 s, frame 43.00 ms, GPU busy 24.00 ms, CPU busy 42.00 ms" in result
+        rows[2]["MsCPUBusy"] = "nan"
+        for reason in ("missing CPU", "unfilmed"):
+            try:
+                fh.opening(folder)
+            except ValueError as error:
+                assert reason in str(error), error
+            else:
+                raise AssertionError(f"expected rejection for {reason}")
+            (folder / "film.csv").write_text("# 3840 x 2160, 60.000 fps, counter 1000 a second\n")
 
 
 def test_flight_table(root):
@@ -1705,7 +1727,7 @@ Ray Reconstruction: transparency inputs in 7200 evaluations: packed 2805, RGBA16
 Opaque LocalVF meshlets this window: 270 sections, 64 list builds, 0 skipped, 51211 visible triangles, 0 lists over capacity.
 Health: 750 frames; not finite 0
 Reflections (stage 6) ours (emissive on, 750 passes): the game's SSR draws 750, our rays 750, ours into its SSR texture 750, skipped 0.
-Water reflections: draws 751, passes 751, skipped 0.
+Water reflections: draws 751, passes 751, skipped 0. Pipelines: known 3, clones 3, refused 0.
 Our scene fits the view: judged to fit 748 times this window, not to 2
 """
     )
@@ -1722,6 +1744,14 @@ Our scene fits the view: judged to fit 748 times this window, not to 2
     current += "RT GI and reflections sampled together 750 times.\n"
     data = check_lighting_session.check_session(current, flight=True, mode="rt")
     assert data["joint_rt"] == 750
+    assert data["water_cloned"] == 3 and "water_early_binds" not in data
+    compiling = current.replace(
+        "Ray Tracing: 800 frames",
+        "Water reflections: draws 1, passes 1, skipped 0. Pipelines: known 3, clones 1, refused 0.\n"
+        "Ray Tracing: 800 frames",
+    )
+    compiling += "Binds before the clones were ready: 7.\n"
+    assert check_lighting_session.check_session(compiling, flight=True, mode="rt")["water_early_binds"] == 7
     combinations = [name for part in (1, 2, 3) for name in modes.choices(part) if name.startswith("rt_")]
     assert len(set(combinations)) == len(combinations) == 3**4
     for part in (1, 2, 3):
@@ -1785,6 +1815,9 @@ Our scene fits the view: judged to fit 748 times this window, not to 2
         ("sun 750", "sun 749"),
         ("our rays 0", "our rays 1"),
         ("draws 751", "draws 752"),
+        ("clones 3", "clones 1"),
+        ("refused 0", "refused 1"),
+        ("Pipelines: known", "missing"),
         ("AO the game's", "AO ours"),
         ("PathIndirect", "RR per-pixel indirect"),
         ("SSR texture 750", "SSR texture 749"),
@@ -1861,7 +1894,7 @@ def main():
         test_lighting_timing(root)
         test_flight_fps(root)
         test_flight_table(root)
-        test_flight_hitches()
+        test_flight_hitches(root)
         test_cpu_hitches(root)
         test_lighting_compare(root)
         test_cut_light(root)

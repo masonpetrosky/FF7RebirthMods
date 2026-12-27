@@ -58,6 +58,7 @@ Evergreen renderer findings from RenderDoc captures and DXIL analysis. Chronolog
 - One pixel in four asks first (2026-12-26)
 - Two pixels, one ray (2026-12-26)
 - The game's passes beneath ours (2026-12-26)
+- Water at the first flight transition (2026-12-26)
 - Where the graphics card stopped (2026-12-26)
 - What the instance table holds (2026-12-24)
 - What our scene takes of the video memory (2026-12-25)
@@ -2239,6 +2240,61 @@ the game drew its sun or its occlusion and ours did not run.
 Three stay. Its reflections: a rough surface keeps a share of them (`fill_light.hlsli`). Its occlusion in ray tracing with
 bounced light: its lamps and its sun read it ("Ambient occlusion beside our bounced light"). Its shadow maps: the haze and
 what is seen through are lit from them.
+
+## Water at the first flight transition (2026-12-26)
+
+The same Chapter 12 transition has two costs. The game alone has the
+[Bonamik pre-roll](../../StreamingFix/docs/recon.md#pre-roll-experiment-2026-12-26).
+The extra time came from our lighting component, even when the player chose the game's light.
+On `72f7b0f` with the other five parts running, the first transition took 30.27, 61.89,
+62.95 and 30.22 ms in four fresh flights. The middle two had the lighting component loaded and
+switched off. The outer two left that component unloaded. The GPU was busy for 16–22 ms.
+
+At 500 Hz in a separate 66.45 ms frame on `e309fe1`, two TaskGraph workers entered
+`OnInitPipeline` → `MakeWaterClones`. Each had 20 samples there between 21.5 and 59.7 ms into
+the frame. These times overlap. Each worker disassembled, parsed, patched and assembled its
+own pixel shader twice, once per clone. A diagnostic build showed three distinct water shaders
+in all, one during loading and two at the transition.
+
+Each device now has a worker that builds both water pipelines from one disassembly and parse.
+It takes a copy of the pipeline description using the same code as Vegetation and Hair Fix.
+It keeps the source root signature alive. Both results become available together on a later
+bind, only if the original pipeline and its request number still match. The worker disposes
+of unused clones and drains before teardown, including on a device that never started lighting.
+Unfamiliar pipeline descriptions still have the synchronous path. The offline beach shader test
+produced byte-identical results for both variants against the separate patches.
+
+### Timing the transition
+
+Use `tools/time_arms.sh` with `SECONDS_=32` and `tools/flight_hitches.py --opening DIR`.
+Measure one new game session per run with no film or CPU sampler. The table gives the slowest
+frame between 8.8 and 11.2 seconds in each run, including either side of the fade. The rates use
+seconds 3 to 30. 4K, DLSS Performance, frame generation off, RenoDX on. Each row alternates
+`e309fe1` and the change three times. The lighting-off sequence starts on the old build.
+PT starts on the new one. With lighting off, aligning to the separate GPU burst 16.33 seconds
+later picks the same six frames.
+
+| Mode | Before (ms) | After (ms) | Median (ms) | Median run FPS |
+| --- | --- | --- | --- | --- |
+| Game lighting | 65.00 / 63.50 / 62.93 | 31.49 / 30.08 / 32.57 | 63.50 → 31.49 | 156.4 → 156.3 |
+| PT Performance | 78.04 / 74.61 / 75.59 | 46.52 / 44.81 / 55.73 | 75.59 → 46.52 | 54.3 → 54.1 |
+
+The median rate over the slowest 1% rose from 79.8 to 87.4 FPS with lighting off and from
+27.0 to 29.5 with PT. These are short opening measurements. The full flight table in
+[state.md](state.md) covers a different interval. A separate CPU trace on the change found all 32 water patch
+samples on one add-on worker. Its work continued to 85 ms after the start of the frame, while
+the frame itself took 32 ms.
+
+A draw can use the game's water reflections briefly while a new shader compiles. The log counts
+pipeline binds during that time separately from the draws seen by the water pass. A separate
+4K PT film with a diagnostic timestamp put the two new pairs at 9.641 and 9.672 seconds.
+From 9.540 through 9.770 the screen was dark (mean luma below 0.2 of 255 and fewer than
+0.1% of pixels above 5). That covers this transition. Other scenes can still show the
+original reflections during compilation.
+In each of three PT flights and one full RT flight on the change, three shader pairs were
+ready by the last report with zero refusals. There were eight early binds per run including
+loading. A bind need not produce a draw. The continuous-session check now requires all reported
+water pipelines to be ready by the last RT or PT flight report.
 
 ## Where the graphics card stopped (2026-12-26)
 

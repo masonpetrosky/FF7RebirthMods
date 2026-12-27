@@ -79,6 +79,22 @@ The user asked two things.
   separate the allocator stall our fix already handles from two repeatable spikes. Check a proposed engine change
   against the all-off control, FPS, late scenery and image quality. Keep implementations independent.
 
+## Water shaders at the first Chapter 12 transition (2026-12-26)
+
+The [extra hitch](RayTracing/docs/recon.md#water-at-the-first-flight-transition-2026-12-26)
+came from two water shaders in our lighting part. The new worker cut the worst frame in this
+fade from 63.5 to 31.5 ms with lighting off, 75.6 to 46.5 ms with PT (medians of three
+alternating pairs per mode). All three pipeline pairs were ready and none refused in three
+PT flights and one RT flight on the change. In a 4K PT recording both new pairs finished
+during the dark part of the fade. A new shader can still use the game's reflections briefly.
+Use `tools/flight_hitches.py --opening` on `captures/compare/water_first/game_new1` etc.
+For CPU samples and film timing see `private/first-flight/`. The underlying simulation
+still runs unchanged. All four F2 presses in Kalm passed, starting with PT switched off.
+The paired water patch matched both independent outputs byte for byte. All 19 available GPU
+tests passed, 30 lacked fixtures and the same six reports differed from the text baseline.
+The installed DLL, INI and saves are back as before. Next, time the clean build through
+all 14 flights before updating the private package. The current table is for `e309fe1`.
+
 ## Open
 
 1. **Flight spikes.** [Traced to Bonamik](StreamingFix/docs/recon.md#pre-roll-experiment-2026-12-26).

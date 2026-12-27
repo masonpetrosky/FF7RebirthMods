@@ -1,18 +1,17 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-#include <reshade.hpp>
-
 #include <cstdint>
 #include <cstring>
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <reshade_api_pipeline.hpp>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
-namespace vegfix {
+namespace ff7r {
 
 using Blob = std::shared_ptr<const std::vector<uint8_t>>;
 
@@ -26,12 +25,17 @@ class BlobPool {
   std::unordered_map<uint64_t, std::weak_ptr<const std::vector<uint8_t>>> blobs_;
 };
 
-// A self-contained copy of a pipeline description. ReShade only guarantees the subobjects passed
-// to init_pipeline for the duration of the event, so this owns everything the pointers refer to.
+// ReShade's init_pipeline subobjects expire on return. A recipe owns their data. The caller
+// keeps the layout handle alive until use. Raw pointers within a recipe point back into itself.
 class PipelineRecipe {
  public:
+  PipelineRecipe() = default;
+  PipelineRecipe(const PipelineRecipe&) = delete;
+  PipelineRecipe& operator=(const PipelineRecipe&) = delete;
+
   // Returns false if the pipeline uses subobjects that cannot be copied (e.g. ray tracing).
-  bool CopyFrom(reshade::api::pipeline_layout layout, uint32_t count, const reshade::api::pipeline_subobject* subobjects, BlobPool& pool);
+  bool CopyFrom(reshade::api::pipeline_layout layout, uint32_t count,
+                const reshade::api::pipeline_subobject* subobjects, BlobPool& pool);
 
   reshade::api::pipeline_layout layout() const { return layout_; }
   uint32_t count() const { return static_cast<uint32_t>(subobjects_.size()); }
@@ -71,4 +75,4 @@ class PipelineRecipe {
   reshade::api::shader_desc* vertex_shader_ = nullptr;
 };
 
-}  // namespace vegfix
+}  // namespace ff7r

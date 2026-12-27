@@ -3,9 +3,13 @@
 // sun's shadow projections and its light draw, the game's AO resolve and the AO texture's readers; a View whose members
 // are not at view_layout.h's offsets leaves the pipeline alone. SPDX-License-Identifier: MIT
 
+#include <wrl/client.h>
+
 #include <deque>
 
 #include "addon_state.hpp"
+#include "common/background.hpp"
+#include "common/pipeline_recipe.hpp"
 
 namespace ff7rt::addon {
 
@@ -81,10 +85,16 @@ struct ClonedWaterLayout {
   uint32_t param = 0;
 };
 
-std::mutex g_water_layouts_mutex;
-std::unordered_map<uint64_t, std::unique_ptr<SavedLayout>> g_saved_layouts;
-std::unordered_map<uint64_t, ClonedWaterLayout> g_water_cloned_layouts;
-std::vector<uint64_t> g_water_retired_layouts;
+// A device may never start our lighting (F2 off). The game still creates water pipelines for it.
+// Drain that device's jobs before releasing any layouts, independently of the lighting lifetime.
+struct __declspec(uuid("6077ea43-c17a-4d61-844d-91612e6e7072")) WaterPipelines {
+  ff7r::BackgroundQueue worker;
+  ff7r::BlobPool shaders;
+  std::mutex mutex;
+  std::unordered_map<uint64_t, std::shared_ptr<SavedLayout>> saved;
+  std::unordered_map<uint64_t, ClonedWaterLayout> cloned;
+  std::vector<uint64_t> retired;
+};
 
 bool IsStaticSamplerParam(const pipeline_layout_param& p) {
   return (p.type == pipeline_layout_param_type::descriptor_table_with_flags ||
@@ -94,17 +104,26 @@ bool IsStaticSamplerParam(const pipeline_layout_param& p) {
 }
 
 bool CloneWaterLayout(device* dev, pipeline_layout src, ClonedWaterLayout* out, std::string* why) {
-  std::lock_guard lock(g_water_layouts_mutex);
-  if (const auto it = g_water_cloned_layouts.find(src.handle); it != g_water_cloned_layouts.end()) {
-    *out = it->second;
-    return out->layout != 0;
+  auto* water = dev->get_private_data<WaterPipelines>();
+  if (!water) {
+    *why = "no water pipeline worker on this device";
+    return false;
   }
-  const auto saved = g_saved_layouts.find(src.handle);
-  if (saved == g_saved_layouts.end() || !saved->second) {
+  std::shared_ptr<SavedLayout> saved;
+  {
+    std::lock_guard lock(water->mutex);
+    if (const auto it = water->cloned.find(src.handle); it != water->cloned.end()) {
+      *out = it->second;
+      return true;
+    }
+    if (const auto it = water->saved.find(src.handle); it != water->saved.end()) saved = it->second;
+  }
+  if (!saved) {
     *why = "source root signature not tracked";
     return false;
   }
-  std::vector<pipeline_layout_param> params = saved->second->params;
+  // Never hold the layout mutex across a driver call. A destruction notifier takes it under D3D12's lock.
+  std::vector<pipeline_layout_param> params = saved->params;
   // Insert our root SRV (t0, space99) before any trailing static-sampler parameter so all game root param indices
   // match.
   size_t insert_at = params.size();
@@ -129,8 +148,13 @@ bool CloneWaterLayout(device* dev, pipeline_layout src, ClonedWaterLayout* out, 
     return false;
   }
   const ClonedWaterLayout res = {cloned.handle, static_cast<uint32_t>(insert_at)};
-  g_water_cloned_layouts[src.handle] = res;
-  *out = res;
+  {
+    std::lock_guard lock(water->mutex);
+    const auto [it, added] = water->cloned.try_emplace(src.handle, res);
+    *out = it->second;
+    if (added) return true;
+  }
+  dev->destroy_pipeline_layout(cloned);
   return true;
 }
 
@@ -140,8 +164,7 @@ bool MakeWaterClones(device* dev, pipeline_layout layout, uint32_t count, const 
   if (!CloneWaterLayout(dev, layout, &cloned_rs, why)) return false;
 
   std::vector<uint8_t> gbuf_code, refl_code;
-  if (!ff7rt::water_patch::PatchGbuf(g_reflection, ps.code, ps.code_size, &gbuf_code, why)) return false;
-  if (!ff7rt::water_patch::PatchReflect(g_reflection, ps.code, ps.code_size, &refl_code, why)) return false;
+  if (!ff7rt::water_patch::PatchPair(g_reflection, ps.code, ps.code_size, &gbuf_code, &refl_code, why)) return false;
 
   // 1. WaterGbufPS clone: same root signature, 2 RTVs (R16G16B16A16_FLOAT + R32_FLOAT), opaque blend, depth write OFF.
   std::vector<pipeline_subobject> gbuf_subs(subobjects, subobjects + count);
@@ -218,6 +241,58 @@ bool MakeWaterClones(device* dev, pipeline_layout layout, uint32_t count, const 
   info->water_reflect_layout = cloned_rs.layout;
   info->water_reflect_param = cloned_rs.param;
   return true;
+}
+
+// ReShade owns the callback's subobjects. A job needs its own copy and a live D3D12 root signature.
+// An original pipeline can disappear and another can reuse its address while DXC runs. Only the matching
+// pending entry may receive the two finished clones, together. Until then, draws use the game's pipeline.
+void FinishWater(device* dev, uint64_t handle, PipelineInfo info, pipeline_layout layout, uint32_t count,
+                 const pipeline_subobject* subs, const shader_desc& ps) {
+  auto pending = [&] {
+    const auto it = g_pipelines.find(handle);
+    return it != g_pipelines.end() && it->second.water_pending == info.water_pending;
+  };
+  {
+    std::shared_lock lock(g_pipelines_mutex);
+    if (!pending()) return;
+  }
+  std::string why;
+  const bool made = MakeWaterClones(dev, layout, count, subs, ps, &info, &why);
+  {
+    std::unique_lock lock(g_pipelines_mutex);
+    if (pending()) {
+      info.water_pending = 0;
+      g_pipelines.at(handle) = info;
+      g_pipelines_generation.fetch_add(1, std::memory_order_release);
+      if (made) {
+        ++g_water_clones;
+        return;
+      }
+    }
+  }
+  if (made) {  // orphaned during compilation, never bound
+    dev->destroy_pipeline(pipeline{info.water_gbuf_pso});
+    dev->destroy_pipeline(pipeline{info.water_reflect_pso});
+  } else {
+    ++g_water_refused;
+    std::lock_guard lock(g_water_mutex);
+    g_water_why = why;
+  }
+}
+
+void QueueWater(device* dev, uint64_t handle, const PipelineInfo& info, pipeline_layout layout, uint32_t count,
+                const pipeline_subobject* subs, const shader_desc& ps) {
+  auto* water = dev->get_private_data<WaterPipelines>();
+  auto recipe = std::make_shared<ff7r::PipelineRecipe>();
+  if (!water || !layout.handle || !recipe->CopyFrom(layout, count, subs, water->shaders)) {
+    // An unfamiliar pipeline shape still has the synchronous path while the callback's data is valid.
+    FinishWater(dev, handle, info, layout, count, subs, ps);
+    return;
+  }
+  Microsoft::WRL::ComPtr<ID3D12RootSignature> root(reinterpret_cast<ID3D12RootSignature*>(layout.handle));
+  water->worker.Post([dev, handle, info, recipe, root] {
+    FinishWater(dev, handle, info, recipe->layout(), recipe->count(), recipe->data(), *recipe->pixel_shader());
+  });
 }
 
 // Stage 5 (docs/plan.md, "Step 1 in game"): the game's ambient composite, its shader patched (composite_patch.hpp)
@@ -360,6 +435,7 @@ void OnInitPipeline(device* dev, pipeline_layout layout, uint32_t count, const p
   // share one parse.
   const ff7r::Dxc::Scope shared_parse;
   PipelineInfo info;
+  const shader_desc* water_shader = nullptr;
   bool shadow_depth = false;
   for (uint32_t i = 0;
        i < count && !info.meshlet_prop && info.pass == ff7rt::PassKind::kNone && info.draw == Draw::none; ++i)
@@ -572,17 +648,8 @@ void OnInitPipeline(device* dev, pipeline_layout layout, uint32_t count, const p
       }
       // Ray-traced water reflections: TranslucentBasePass water with inline HZB SSR + ReflectionCubemaps.
       if (ff7rt::water_patch::IsWaterReflectionPS(ps->code, ps->code_size)) {
-        ++g_known_water;
-        {
-          std::string water_why;
-          if (MakeWaterClones(dev, layout, count, subobjects, *ps, &info, &water_why)) {
-            ++g_water_clones;
-          } else {
-            ++g_water_refused;
-            std::lock_guard lock(g_water_mutex);
-            g_water_why = water_why;
-          }
-        }
+        info.water_pending = ++g_known_water;
+        water_shader = ps;
       }
       // The game's subsurface pass's recombine draw (8760: 36259): the scene colour before the pass (SubsurfaceInput0)
       // and the blurred half resolution one (SubsurfaceInput1) put together into a new scene colour. Our pass right
@@ -610,7 +677,7 @@ void OnInitPipeline(device* dev, pipeline_layout layout, uint32_t count, const p
   if (info.pass == ff7rt::PassKind::kNone && info.draw == Draw::none && !info.meshlet_prop && !info.shadow_depth &&
       !info.sun_projection && !info.local_projection && !info.sun_light && !info.ao_resolve && !info.ao_reader &&
       !info.composite && !info.sample_gi && !info.local_light && !info.ssr && !info.ao_main && !info.ao_blur &&
-      !info.water && !info.subsurface)
+      !water_shader && !info.subsurface)
     return;
   if (info.shadow_depth) ++g_known_shadow_depth;
   if (info.draw != Draw::none) {
@@ -633,14 +700,23 @@ void OnInitPipeline(device* dev, pipeline_layout layout, uint32_t count, const p
     static std::atomic<uint32_t> next{0};
     g_sample_gi_pipelines[next.fetch_add(1, std::memory_order_relaxed) % 4] = pipeline.handle;
   }
-  std::unique_lock lock(g_pipelines_mutex);
-  g_pipelines[pipeline.handle] = info;
-  g_pipelines_generation.fetch_add(1, std::memory_order_release);
+  {
+    std::unique_lock lock(g_pipelines_mutex);
+    g_pipelines[pipeline.handle] = info;
+    g_pipelines_generation.fetch_add(1, std::memory_order_release);
+  }
+  if (water_shader) QueueWater(dev, pipeline.handle, info, layout, count, subobjects, *water_shader);
 }
 
-void OnInitPipelineLayout(device*, uint32_t count, const pipeline_layout_param* params, pipeline_layout layout) {
+void InitWaterPipelines(device* dev) {
+  dev->create_private_data<WaterPipelines>()->worker.Start();
+}
+
+void OnInitPipelineLayout(device* dev, uint32_t count, const pipeline_layout_param* params, pipeline_layout layout) {
   if (t_making_clone || layout.handle == 0 || params == nullptr) return;
-  auto saved = std::make_unique<SavedLayout>();
+  auto* water = dev->get_private_data<WaterPipelines>();
+  if (!water) return;
+  auto saved = std::make_shared<SavedLayout>();
   saved->params.assign(params, params + count);
   for (pipeline_layout_param& p : saved->params) {
     if ((p.type == pipeline_layout_param_type::descriptor_table ||
@@ -664,35 +740,36 @@ void OnInitPipelineLayout(device*, uint32_t count, const pipeline_layout_param* 
       p.descriptor_table_with_flags.ranges = r.data();
     }
   }
-  std::lock_guard lock(g_water_layouts_mutex);
-  g_saved_layouts[layout.handle] = std::move(saved);
+  std::lock_guard lock(water->mutex);
+  water->saved[layout.handle] = std::move(saved);
 }
 
-void OnDestroyPipelineLayout(device*, pipeline_layout layout) {
-  // Never call destroy_pipeline_layout synchronously inside D3D12's destruction notifier: D3D12Core holds its
-  // non-recursive root-signature cache lock while invoking ID3DDestructionNotifier, so releasing a cloned
-  // ID3D12RootSignature here deadlocks the thread on exit. Retire it for ShutdownWaterLayouts instead.
-  std::lock_guard lock(g_water_layouts_mutex);
-  g_saved_layouts.erase(layout.handle);
-  if (const auto it = g_water_cloned_layouts.find(layout.handle); it != g_water_cloned_layouts.end()) {
-    if (it->second.layout != 0) g_water_retired_layouts.push_back(it->second.layout);
-    g_water_cloned_layouts.erase(it);
+void OnDestroyPipelineLayout(device* dev, pipeline_layout layout) {
+  // D3D12Core holds its non-recursive root-signature cache lock in a destruction notifier.
+  // Retire the cloned signature for device shutdown. Releasing it here could deadlock.
+  auto* water = dev->get_private_data<WaterPipelines>();
+  if (!water) return;
+  std::lock_guard lock(water->mutex);
+  water->saved.erase(layout.handle);
+  if (const auto it = water->cloned.find(layout.handle); it != water->cloned.end()) {
+    water->retired.push_back(it->second.layout);
+    water->cloned.erase(it);
   }
 }
 
-void ShutdownWaterLayouts(device* dev) {
+void ShutdownWaterPipelines(device* dev) {
+  auto* water = dev->get_private_data<WaterPipelines>();
+  if (!water) return;
+  water->worker.Stop();
   std::vector<uint64_t> cloned;
   {
-    std::lock_guard lock(g_water_layouts_mutex);
-    g_saved_layouts.clear();
-    cloned.swap(g_water_retired_layouts);
-    for (const auto& [k, v] : g_water_cloned_layouts)
-      if (v.layout != 0) cloned.push_back(v.layout);
-    g_water_cloned_layouts.clear();
+    std::lock_guard lock(water->mutex);
+    cloned.swap(water->retired);
+    for (const auto& [k, v] : water->cloned) cloned.push_back(v.layout);
+    water->cloned.clear();
   }
-  if (dev != nullptr) {
-    for (const uint64_t h : cloned) dev->destroy_pipeline_layout(pipeline_layout{h});
-  }
+  for (const uint64_t h : cloned) dev->destroy_pipeline_layout(pipeline_layout{h});
+  dev->destroy_private_data<WaterPipelines>();
 }
 
 void OnDestroyPipeline(device* dev, pipeline pipeline) {

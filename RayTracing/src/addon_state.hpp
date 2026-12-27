@@ -821,6 +821,7 @@ struct PipelineInfo {
   ff7r::Binding lamp_pattern{0xFF, 0};
   // Ray-traced water reflections (TranslucentBasePass inline HZB SSR): G-buffer clone + reflect clone + cloned RS.
   bool water = false;
+  uint32_t water_pending = 0;  // serial while the two pipeline clones are being built
   uint64_t water_gbuf_pso = 0;
   uint64_t water_reflect_pso = 0;
   uint64_t water_reflect_layout = 0;
@@ -1228,7 +1229,7 @@ inline ID3D12Resource* LevelShadowMap() {
 // Ray-traced water reflections (water.hpp, water_patch.hpp).
 inline std::atomic<bool> g_water_ready{false};
 inline std::atomic<uint32_t> g_known_water{0}, g_water_clones{0}, g_water_refused{0};
-inline std::atomic<uint64_t> g_water_draws{0}, g_water_passes{0}, g_water_skipped{0};
+inline std::atomic<uint64_t> g_water_early_binds{0}, g_water_draws{0}, g_water_passes{0}, g_water_skipped{0};
 inline std::mutex g_water_mutex;
 inline std::string g_water_why, g_water_skip_why;
 inline ff7rt::gi::LightInputs g_water_last_in;
@@ -1250,7 +1251,8 @@ inline std::string g_sss_skip_why;
 // In addon_pipelines.cpp.
 void OnInitPipelineLayout(device* dev, uint32_t count, const pipeline_layout_param* params, pipeline_layout layout);
 void OnDestroyPipelineLayout(device* dev, pipeline_layout layout);
-void ShutdownWaterLayouts(device* dev);
+void InitWaterPipelines(device* dev);
+void ShutdownWaterPipelines(device* dev);
 void OnInitPipeline(device* dev, pipeline_layout layout, uint32_t count, const pipeline_subobject* subobjects,
                     pipeline pipeline);
 void OnDestroyPipeline(device* dev, pipeline pipeline);

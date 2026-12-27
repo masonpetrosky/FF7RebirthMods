@@ -257,7 +257,8 @@ void OnBindPipeline(command_list* cmd_list, pipeline_stage stages, pipeline pipe
   }
   auto* data = DataOf(cmd_list);
   if (data == nullptr) return;
-  if (pipeline.handle == data->current_pipeline && data->current.clone == 0) return;
+  // The worker can finish both water clones between two binds of the very same pipeline.
+  if (pipeline.handle == data->current_pipeline && data->current.clone == 0 && !data->current.water_pending) return;
   data->current_pipeline = pipeline.handle;
   const uint64_t gen = g_pipelines_generation.load(std::memory_order_acquire);
   if (data->pipeline_cache_gen != gen) {
@@ -279,6 +280,7 @@ void OnBindPipeline(command_list* cmd_list, pipeline_stage stages, pipeline pipe
   }
   if (entry.known) {
     data->current = entry.info;
+    if (entry.info.water_pending) ++g_water_early_binds;
     data->current_known = true;
   } else if (data->current_known) {
     data->current = {};

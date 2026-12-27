@@ -48,8 +48,9 @@ does not fit the picture, the game lights itself. Leave `ExperimentalLighting=0`
 ### Where it stands
 
 Ready for a release on the user's word. RTX 5070 Ti 16 GB, 4K HDR, DLSS Performance, RR 310.9.16 unless said otherwise.
-What is still open is a list in [HANDOFF.md](../../HANDOFF.md).
+[Open work](../../HANDOFF.md#open).
 
+- [Water shaders now compile during the fade](recon.md#water-at-the-first-flight-transition-2026-12-26).
 - **Command list fixes (2026-12-26)** Frame generation checks that the recording thread's last list is still alive.
   A canceled water draw cannot carry over to a later draw. The GPU report separates our own lists' recordings and
   covers their last step. `check_fast.ps1 -Build`, `gpu_crash_test.exe reached` and all 19 available tests in

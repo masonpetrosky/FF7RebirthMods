@@ -537,8 +537,9 @@ bool IsWaterReflectionPS(const void* code, size_t size) {
          ContainsName(code, size, "ReflectionCubemaps");
 }
 
-bool PatchGbufText(std::string& text, std::string* why) {
-  const Ir ir = Parse(text);
+namespace {
+
+bool PatchGbufText(const Ir& ir, std::string& text, std::string* why) {
   int sv_pos_id = -1;
   if (!FindSvPositionSigId(ir, &sv_pos_id)) return Fail(why, "SV_Position input signature not found");
 
@@ -601,8 +602,7 @@ bool PatchGbufText(std::string& text, std::string* why) {
   return true;
 }
 
-bool PatchReflectText(std::string& text, std::string* why) {
-  const Ir ir = Parse(text);
+bool PatchReflectText(const Ir& ir, std::string& text, std::string* why) {
   int sv_pos_id = -1;
   if (!FindSvPositionSigId(ir, &sv_pos_id)) return Fail(why, "SV_Position input signature not found");
 
@@ -673,10 +673,21 @@ bool PatchReflectText(std::string& text, std::string* why) {
   return true;
 }
 
+}  // namespace
+
+bool PatchPair(const ff7r::Dxc& dxc, const void* code, size_t size, std::vector<uint8_t>* gbuf,
+               std::vector<uint8_t>* reflect, std::string* why) {
+  std::string text;
+  if (!dxc.Disassemble(code, size, &text, why)) return false;
+  const Ir ir = Parse(text);
+  return PatchGbufText(ir, text, why) && dxc.Assemble(text, gbuf, why) && PatchReflectText(ir, text, why) &&
+         dxc.Assemble(text, reflect, why);
+}
+
 bool PatchGbuf(const ff7r::Dxc& dxc, const void* code, size_t size, std::vector<uint8_t>* patched, std::string* why) {
   std::string text;
   if (!dxc.Disassemble(code, size, &text, why)) return false;
-  if (!PatchGbufText(text, why)) return false;
+  if (!PatchGbufText(Parse(text), text, why)) return false;
   return dxc.Assemble(text, patched, why);
 }
 
@@ -684,7 +695,7 @@ bool PatchReflect(const ff7r::Dxc& dxc, const void* code, size_t size, std::vect
                   std::string* why) {
   std::string text;
   if (!dxc.Disassemble(code, size, &text, why)) return false;
-  if (!PatchReflectText(text, why)) return false;
+  if (!PatchReflectText(Parse(text), text, why)) return false;
   return dxc.Assemble(text, patched, why);
 }
 

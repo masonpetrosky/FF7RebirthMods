@@ -4,6 +4,8 @@ Pass the route_session.py output directories (wait:45 or wait:90, --lead 0, imme
 loading ch12_bronco_start.sav). Measured with the game's 120 fps limit and no lighting mod.
 The run clock can slip by half a second. Locate a separate GPU burst and measure each window
 relative to it, even if there is no longer a hitch in that window. See StreamingFix/docs/recon.md.
+For an unfilmed time_arms.sh flight of at least 32 seconds use --opening. This reports the worst
+frame between 8.8 and 11.2 seconds and rates from 3 to 30 seconds, including with RT or PT active.
 Check the save, settings and pictures separately. A timing file cannot identify the scene.
 """
 
@@ -44,6 +46,29 @@ def locate(at, ms, gpu, duration):
     return anchor, peaks
 
 
+def opening(folder):
+    """Peak across the transition, even with lighting on. The GPU anchor is ambiguous with RR."""
+    with (folder / "film.csv").open(encoding="utf-8") as f:
+        if not f.readline().startswith("# unfilmed,"):
+            raise ValueError("expected an unfilmed flight")
+    start, frequency = compare_film.times_of(folder)[2:]
+    at, ms, gpu, rows = bench_lighting.checked_presents(folder / "presents.csv", start, frequency, 3, 30)
+    # This clock starts about four seconds before the route profiler's. Include the variation in launch
+    # times and both sides of the fade. An adjacent long frame counts even if the cut itself is faster.
+    candidates = np.flatnonzero((at >= 8.8) & (at < 11.2))
+    if not len(candidates):
+        raise ValueError("no presents during the transition")
+    peak = candidates[ms[candidates].argmax()]
+    cpu = float(rows[peak]["MsCPUBusy"])
+    if not np.isfinite(cpu) or cpu <= 0:
+        raise ValueError("missing CPU time at the peak")
+    mean, low = compare_film.rates(ms)
+    return (
+        f"{folder} ({len(ms)} frames, {mean:.2f} fps, slowest 1% {low:.2f} fps)\n"
+        f"  Peak at {at[peak]:.3f} s, frame {ms[peak]:.2f} ms, GPU busy {gpu[peak]:.2f} ms, CPU busy {cpu:.2f} ms"
+    )
+
+
 def read(folder):
     route = json.loads((folder / "route.json").read_text(encoding="utf-8"))
     steps = route["steps"]
@@ -69,9 +94,11 @@ def read(folder):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--opening", action="store_true", help="first transition of a time_arms.sh flight")
     parser.add_argument("folders", nargs="+", type=Path)
-    for folder in parser.parse_args().folders:
+    args = parser.parse_args()
+    for folder in args.folders:
         try:
-            print(read(folder))
+            print(opening(folder) if args.opening else read(folder))
         except (OSError, ValueError, KeyError, TypeError, IndexError, csv.Error) as error:
             sys.exit(f"{folder}: no comparison. {error}")
