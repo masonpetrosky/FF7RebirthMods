@@ -40,26 +40,21 @@ enum class PatchResult { kNotApplicable, kPatched, kFailed };
 // Rewrites the disassembly of a pixel shader in place. Returns true if anything was patched.
 bool PatchDisassembly(std::string& text, const PatchOptions& options, PatchStats* stats);
 
-// Soft edges: the game's passes draw the solid core of a dithered material as a plain alpha test at
-// `core_threshold`, and a fringe pass draws the same geometry once more with a variant of its G-buffer pixel
-// shader. That variant keeps every fragment more opaque than `fade_from` (and the game's dithered fade) and writes
-// four targets (their blend states are in the add-on):
-//   SV_Target0  x = 1 for a core fragment      y = depth of a fringe fragment
-//               z = depth of a core fragment   w = fringe opacity: the texture's opacity, faded in from fade_from
-//                                                and meeting the core at 1 just below core_threshold
-//   SV_Target1  the core's base colour, w = 1 for a core fragment
-//   SV_Target2  fringe base colour times fringe opacity, w = fringe opacity
-//   SV_Target3  1 for a fringe fragment
-struct FringeOptions {
-  float core_threshold = 0.5f;
-  float fade_from = 0.25f;
-
-  bool operator==(const FringeOptions&) const = default;
+// A layer of soft edges: the samples that keep the fragments more opaque than the threshold.
+struct Layer {
+  float threshold = 0.0f;
+  uint32_t samples = 1;
 };
 
-// Turns the disassembly of a dithered G-buffer pixel shader into its fringe variant. Returns false (with the
-// reason) if the shader does not have the expected shape.
-bool MakeFringeDisassembly(std::string& text, const FringeOptions& options, std::string* reason);
+// Soft edges: the game's geometry is drawn once more with a variant of its G-buffer pixel shader that keeps every
+// fragment more opaque than the first layer's threshold (and the game's dithered fade) and writes two targets:
+//   SV_Target0   base colour, w = the texture's opacity
+//   SV_Target1   the normal as the game's G-buffer A has it, w = 1 (the add-on blends its draw's ID in by it)
+//   SV_Coverage  the samples of every layer the fragment is opaque enough for
+// The layers come with rising thresholds.
+// Turns the disassembly of a dithered G-buffer pixel shader into that variant. Returns false (with the reason) if the
+// shader does not have the expected shape.
+bool MakeLayersDisassembly(std::string& text, const std::vector<Layer>& layers, std::string* reason);
 
 // Disassembles, patches, reassembles and signs DXIL using dxcompiler.dll (common/dxc.hpp). If dxil.dll is present
 // next to it, every patched shader is additionally checked by the official validator.
@@ -79,8 +74,8 @@ class DxilPatcher {
 
   PatchResult Patch(const void* code, size_t size, const PatchOptions& options, std::vector<uint8_t>* patched,
                     PatchStats* stats, std::string* error) const;
-  // The fringe variant of a dithered G-buffer pixel shader (see FringeOptions).
-  PatchResult MakeFringe(const void* code, size_t size, const FringeOptions& options, std::vector<uint8_t>* fringe,
+  // The layers' variant of a dithered G-buffer pixel shader (see MakeLayersDisassembly).
+  PatchResult MakeLayers(const void* code, size_t size, const std::vector<Layer>& layers, std::vector<uint8_t>* variant,
                          std::string* error) const;
 
  private:

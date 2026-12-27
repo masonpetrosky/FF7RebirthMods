@@ -281,7 +281,10 @@ their own frame's camera".
 
 ## The colour before transparency: soft hair over a surface with history (2026-12-06)
 
-The Vegetation and Hair Fix blends the thin parts of hair and fur (its fringe) over the lit scene after the fog pass.
+(Since 2026-12-27 the Vegetation and Hair Fix puts all hair together from layers and has no fringe: its
+`docs/layered-hair.md`. With that this guide makes no difference to still hair: 84.0 with it, 84.1 without.)
+
+The Vegetation and Hair Fix blended the thin parts of hair and fur (its fringe) over the lit scene after the fog pass.
 Where a fringe overhangs a head the G-buffer holds what is behind it, so our ray tracing lights the plants or wall
 there, and as the hair moves over them their colour keeps changing: Ray Reconstruction keeps no history there and a
 rare noisy ray shows through the hair as a sparkle (RayTracing/docs/plan.md, "The hair sparkles' cause":

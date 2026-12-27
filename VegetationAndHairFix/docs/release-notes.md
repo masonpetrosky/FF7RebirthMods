@@ -2,7 +2,8 @@
 (docs/one-addon.md, step 5). (1) The hotkeys now work only while the game's window is in front and neither Alt nor Ctrl
 is held, as in our other add-ons (before, a key pressed in another window switched the fix). (2) Hair keeps its soft
 edges in every frame: the blend was left out in frames where the game takes its scene colour out of the render-target
-state right after its fog pass (single frames in camera turns). -->
+state right after its fog pass (single frames in camera turns). (3) Hair and fur are blended in layers: every see-through
+strand as fine as it is painted, no grain; the Solid above and Edge softness settings (SoftEdgeSoftness) are gone. New docs/hair-comparison.png. -->
 Removes the grainy, screen-door dithering on trees, grass and other foliage in FINAL FANTASY VII REBIRTH when using DLSS, DLAA or FSR, and gives hair and fur soft edges.
 
 **New in 0.3.1:**

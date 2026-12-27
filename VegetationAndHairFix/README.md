@@ -2,16 +2,15 @@
 
 A [ReShade](https://reshade.me) add-on for **FINAL FANTASY VII REBIRTH** (PC) that removes the
 grainy, screen-door dithering on trees, grass and other foliage when playing with
-**DLSS, DLAA or FSR**, and gives hair and fur **soft edges**: the solid part of the hair is drawn
-cleanly and the thin, see-through strand tips are blended over the scene instead of being dithered
-or cut away.
+**DLSS, DLAA or FSR**, and gives hair and fur **soft edges**: every see-through strand
+is blended as finely as the artists painted it, instead of being dithered or cut away.
 
 This add-on was called **FF7 Rebirth Vegetation Fix** before version 0.3.0 and **FF7 Rebirth Hair
 Fix** before 0.2.0. If you have either installed, see [Upgrading](#upgrading).
 
 ![Grass at 4K with DLSS Performance (preset L), enlarged 2x: the game's dithering on the left, with the fix on the right](docs/vegetation-comparison.png)
 
-![Cloud's hair at 4K with DLSS Performance (preset L), enlarged 3x: the game's dithering, a clean cutout and soft edges (the camera moved a little between the shots)](docs/hair-comparison.png)
+![Cloud's hair at 4K with DLSS Performance, enlarged 3x: the game's dithering on the left, soft edges on the right](docs/hair-comparison.png)
 
 ## Why foliage and hair look grainy
 
@@ -48,21 +47,19 @@ rocks and buildings.
 keep pixel if  opacity > threshold + (noise - 0.5) * dither_strength      (dither_strength 0 by default)
 ```
 
-**Characters** get soft edges. A plain alpha test alone makes hair look chunky and thin (the faint
-parts are simply cut away), so the add-on adds back what it cuts:
+**Characters** get soft edges: the picture the dithering stands for, worked out at every pixel.
 
-1. The game's passes draw the solid part of the hair, the pixels more opaque than the threshold,
-   as a clean alpha test. Those pixels are fully lit by the game.
-2. Right before each hair draw, the add-on draws the same geometry once more with a variant of its
-   pixel shader that records, per pixel, how opaque the thin parts in front of the solid surface
-   are, their base colour, and which draw they belong to.
-3. After the game's lighting and fog, a compute pass blends those thin parts over the image: their
-   own base colour, lit like the nearest solid pixels of the same hair. Overlapping layers cover
-   as much as the strongest of them, just like the game's dithering would, so hair keeps the depth
-   and density the artists made it with, without the grain.
+1. The game draws and lights hair with its own dithering, so each pixel holds one of the
+   overlapping strands there, fully lit, and the pixels around it hold others.
+2. Beside each hair draw, the add-on draws the same geometry into four layers with a variant of its
+   pixel shader. Each layer keeps the nearest strand above its own opacity: base colour, exact
+   opacity, direction, depth, and which draw it belongs to.
+3. After the game's lighting and fog, a compute pass puts each pixel together from its layers.
+   Each strand covers its exact share, lit as the pixels around it are that show the same strand,
+   with what lies behind the hair showing through the rest.
 
-A thin layer that has no solid part of its own (such as the faint hairs painted over eyebrows) gets
-no light to borrow and is left out, as with a cutout.
+Hair keeps the depth and density the artists gave it, without the grain. How it was measured:
+[docs/layered-hair.md](docs/layered-hair.md).
 
 ## Installation
 
@@ -96,8 +93,7 @@ From **Vegetation Fix 0.2.0** or **Hair Fix 0.1.0**:
 3. Start the game once. The add-on takes over your settings from the old ini
    (`FF7RebirthVegetationFix.ini` or `FF7RebirthHairFix.ini`); after that you can delete it too.
 
-Soft edges are new and on by default; your character threshold becomes the threshold of the solid
-part. If the old add-on is still installed, the overlay and ReShade.log remind you to delete it.
+Soft edges are on by default; your character threshold is used when you switch them off. If the old add-on is still installed, the overlay and ReShade.log remind you to delete it.
 
 ## Settings
 
@@ -118,13 +114,11 @@ original shaders instantly, for comparison.
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| Soft edges | on | Solid part drawn cleanly, thin parts blended over the scene. Off = the scenery-style settings below. |
-| Solid above | 0.40 | Parts more opaque than this are drawn solid; the rest is blended in. Lower = fuller, more solid hair. |
-| Edge softness | 0.70 | How much of the thin part is blended in, as a share of the threshold (the blend fades in from threshold × (1 − softness)). Higher = wispier edges, lower = closer to a clean cutout. |
+| Soft edges | on | Every see-through layer of hair and fur blended as it is painted; nothing to adjust. Off = the scenery-style settings below. |
 | Opacity threshold, Dither strength | 0.40, 1.00 | With soft edges off: as for scenery (0.50 / 1.00 is the game's own dithering). |
 
 In the ini, the scenery settings are `SceneryThreshold` and `SceneryDitherStrength`; the character
-settings are `SoftEdges`, `Threshold`, `SoftEdgeSoftness` and (soft edges off) `DitherStrength`.
+settings are `SoftEdges` and, with soft edges off, `Threshold` and `DitherStrength`.
 
 Hotkeys are [virtual-key codes](https://learn.microsoft.com/windows/win32/inputdev/virtual-key-codes)
 in the ini, 0 = none. They work while the game's window is in front and neither Alt nor Ctrl is held:
@@ -137,10 +131,12 @@ in the ini, 0 = none. They work while the game's window is in front and neither 
 
 - It applies to every material that uses this dithering. Grass and foliage follow the scenery
   settings; fur is on skinned meshes, so it follows the character settings.
-- Soft edges cost very little: one extra draw per hair, fur or eyelash mesh and a few compute passes
-  at render resolution after the fog pass. They need the game's fog pass, which every area tested
-  so far has; ReShade.log warns if hair is drawn for a while without one (the hair then shows the
-  clean cutout).
+- Soft edges cost about 0.2 ms a frame in play and 0.6 ms with all seven of the party on screen (4K
+  with DLSS Performance, RTX 5070 Ti): two extra draws per hair, fur or eyelash mesh and a few
+  compute passes at render resolution after the fog pass. They take about 140 MB of video memory
+  there, 560 MB at a render resolution of 3840x2160. They need the game's fog pass, which every area tested so
+  far has; ReShade.log warns if hair is drawn for a while without one (the hair then shows the
+  game's dithering).
 - First launch: dithered pipelines are patched in the background over the first seconds of play,
   so foliage and hair can look dithered briefly. Patched shaders are cached in
   `Win64\FF7RebirthVegetationAndHairFix\cache`. It's safe to delete that folder.
@@ -173,14 +169,14 @@ Pushing a `VegetationAndHairFix-v*` tag builds and publishes the zip on GitHub.
 Developer tools:
 
 - `dxilpatch.exe <dxc dir> <input dir> <output dir> [threshold] [dither strength]` runs the shader
-  patch over a folder of dumped `.cso` files, and `dxilpatch.exe --fringe <dxc dir> <input dir>
-  <output dir> [threshold] [fade from]` makes the soft-edge variants. That's useful for checking
+  patch over a folder of dumped `.cso` files, and `dxilpatch.exe --layers <dxc dir> <input dir>
+  <output dir>` makes the variants that fill the soft edges' layers. That's useful for checking
   the patterns still match after a game update. Shaders can be dumped from the add-on's
   **Developer** section.
-- `softedges_test.exe` runs the soft-edge compute passes on a synthetic frame with the Direct3D 12
-  debug layer and GPU-based validation.
-- The **Developer** section has the soft-edge debug views: the blended parts' opacity and colour,
-  and the solid parts.
+- `softedges_test.exe` compares the soft-edge compute passes on synthetic frames with the same passes
+  worked out on the CPU, with the Direct3D 12 debug layer and GPU-based validation.
+- The **Developer** section has the soft-edge debug views: the hair's opacity, its light alone,
+  and the game's own hair pixels.
 
 ## License
 

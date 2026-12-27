@@ -182,6 +182,7 @@ through reconstruction. Confirm a promising change on uninterrupted full frames 
 
 ## RenderDoc Capture & Analysis
 - `tools/launch_rdc.ps1` / `tools/psopatch.py` / `tools/rdc_trigger.py` / `tools/wait_capture.sh` — Launch game under RenderDoc 1.47 (disabling the driver PSO cache and any local D3D12 proxy for the capture), trigger, and wait for `.rdc`.
+- `tools/game_clock.py` — Freezes the running game's clock, steps it at a frame rate or lets it run (`drive.py`'s `freeze`, `step=FPS` and `run`): a pose held for comparing pictures of it.
 - `tools/rdc_place.py` — A frame of a place that only the game's menus lead to: the game under RenderDoc with a test save, driven with `tools/drive.py send`'s steps and one more, `frame=N`; closes the game and puts the saves and the folder's DLLs back.
 - `tools/rdc.sh` — Run any RenderDoc Python script headless (`RDC_FILE=... RDC_OUT=... tools/rdc.sh <script>`).
 - `tools/rdc_survey.py` / `tools/passes.py` — List draws/dispatches with bound resources and group them into passes.

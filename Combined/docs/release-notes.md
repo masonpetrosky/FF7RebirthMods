@@ -8,7 +8,7 @@ RayTracing/docs/release-notes-draft.md, 0.1.0's text in 8a5bfaf. -->
 
 ## What is in it
 
-- **Vegetation and Hair Fix**: trees and grass without the grainy dithering, and soft edges on hair and fur. New since 0.3.1: hair keeps its soft edges in every frame, with DLSS Frame Generation too; the hotkeys work only while the game is in front.
+- **Vegetation and Hair Fix**: trees and grass without the grainy dithering, and soft edges on hair and fur. New since 0.3.1: hair and fur are blended strand by strand, as fine as they are painted and without the grain, in every frame and with DLSS Frame Generation too (the settings Solid above and Edge softness are gone); the hotkeys work only while the game is in front.
 - **NPC Motion**: townspeople and other characters no longer smear under DLSS, and DLSS Balanced (58%) joins the game's resolution options. New since 0.2.0: NVIDIA's current DLSS models in place of the old one the game asks for (see below), Frame Generation's preset B with NVIDIA's newer Streamline, and HDR menus that look right in its generated frames, and a character fix that goes by the game's own frames, not the generated ones between them.
 - **Streaming Fix** (new): fewer long frames while the game loads new areas. The game keeps its upload memory between bursts of streaming, and log lines no longer wait for the disk.
 - **Frame Limit**: one limit on the frames your display shows, generated ones included, in place of the game's 120 FPS cap. NVIDIA Reflex stays on without frame generation.

@@ -1,14 +1,12 @@
 // SPDX-License-Identifier: MIT
-// Offline test of the soft-edge composite (src/soft_edges.*) with the D3D12 debug layer, on a synthetic frame:
+// Offline test of the layered hair (src/soft_edges.*) with the D3D12 debug layer and GPU-based validation:
 //
 //   softedges_test
-//   softedges_test --time    how long the blend takes, with a head in the picture and with none (no debug layer)
+//   softedges_test --time    how long the clears and the passes take (no debug layer)
 //
-// A dark background, a bright vertical stripe of "core" hair (base colour 0.5, lit 1.0: lighting 2), a fringe to its
-// right with base colour 0.25 whose transmittance rises from 0 to 1 (so its colour is 0.5), a fringe of another draw
-// at the core's depth (like eyebrow hairs, it has no core of its own) and a fringe far in front of any core (both must
-// stay untouched). Prints the debug layer's messages and checks the blended values. Then frames of random patches, one
-// after another in the same levels, against the same blend worked out on the CPU (Reference).
+// A strand half see-through before a wall, dithered as the game does it, must come out half and half at every pixel.
+// Then frames of random strands and walls, one after another in the same textures, against the same passes worked out
+// on the CPU (Reference), and the colour before them that Ray Reconstruction takes.
 
 #define NOMINMAX
 #include <windows.h>
@@ -25,15 +23,17 @@
 #include <utility>
 #include <vector>
 
+#include "kTestStrandPixel.h"
+#include "kTestStrandVertex.h"
 #include "soft_edges.hpp"
 
 namespace {
 
-constexpr uint32_t kWidth = 256, kHeight = 128;
-constexpr float kBackground = 0.2f, kCore = 1.0f, kCoreAlbedo = 0.5f, kFringeAlbedo = 0.25f;
-constexpr float kFringe = kFringeAlbedo * kCore / kCoreAlbedo;  // the fringe's base colour times the core's lighting
-constexpr float kCoreDepth = 0.05f;  // device depth (reversed Z) of the core and of the first fringe
-constexpr float kFarFringe = 0.2f;   // a fringe much nearer than any core: no colour to borrow
+using vegfix::SoftEdges;
+constexpr uint32_t kLayers = SoftEdges::kLayers;
+constexpr auto kRead = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+constexpr auto kTarget = D3D12_RESOURCE_STATE_RENDER_TARGET;
+constexpr auto kCopy = D3D12_RESOURCE_STATE_COPY_SOURCE;
 
 uint16_t ToHalf(float value) {
   uint32_t f;
@@ -81,31 +81,6 @@ D3D12_RESOURCE_BARRIER Transition(ID3D12Resource* res, D3D12_RESOURCE_STATES bef
   b.Transition.StateBefore = before;
   b.Transition.StateAfter = after;
   return b;
-}
-
-// Rows of RGBA16F pixels in an upload buffer laid out for CopyTextureRegion.
-struct Image {
-  std::vector<uint16_t> texels = std::vector<uint16_t>(kWidth * kHeight * 4);
-  void Set(uint32_t x, uint32_t y, float r, float g, float b, float a) {
-    uint16_t* p = &texels[(y * kWidth + x) * 4];
-    p[0] = ToHalf(r), p[1] = ToHalf(g), p[2] = ToHalf(b), p[3] = ToHalf(a);
-  }
-  float Get(uint32_t x, uint32_t y, int c) const { return FromHalf(texels[(y * kWidth + x) * 4 + c]); }
-};
-
-void Upload(ID3D12GraphicsCommandList* cmd, ID3D12Resource* upload, ID3D12Resource* texture, const Image& image) {
-  void* mapped = nullptr;
-  upload->Map(0, nullptr, &mapped);
-  std::memcpy(mapped, image.texels.data(), image.texels.size() * 2);
-  upload->Unmap(0, nullptr);
-  D3D12_TEXTURE_COPY_LOCATION src = {};
-  src.pResource = upload;
-  src.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-  src.PlacedFootprint.Footprint = {DXGI_FORMAT_R16G16B16A16_FLOAT, kWidth, kHeight, 1, kWidth * 8};
-  D3D12_TEXTURE_COPY_LOCATION dst = {};
-  dst.pResource = texture;
-  dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-  cmd->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
 }
 
 struct Gpu {
@@ -161,44 +136,240 @@ ID3D12Resource* CreateScene(ID3D12Device* device, uint32_t width, uint32_t heigh
   return scene;
 }
 
+// The scene's depth, like the game's: a depth buffer that compute shaders read.
+ID3D12Resource* CreateDepth(ID3D12Device* device, uint32_t width, uint32_t height, D3D12_CPU_DESCRIPTOR_HANDLE* dsv) {
+  D3D12_HEAP_PROPERTIES heap = {};
+  heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+  D3D12_RESOURCE_DESC desc = {};
+  desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+  desc.Width = width;
+  desc.Height = height;
+  desc.DepthOrArraySize = 1;
+  desc.MipLevels = 1;
+  desc.Format = DXGI_FORMAT_R32G8X24_TYPELESS;
+  desc.SampleDesc.Count = 1;
+  desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
+  D3D12_CLEAR_VALUE clear = {};
+  clear.Format = DXGI_FORMAT_D32_FLOAT_S8X24_UINT;
+  ID3D12Resource* depth = nullptr;
+  device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_DEPTH_WRITE, &clear,
+                                  IID_PPV_ARGS(&depth));
+  D3D12_DESCRIPTOR_HEAP_DESC dsvs = {};
+  dsvs.Type = D3D12_DESCRIPTOR_HEAP_TYPE_DSV;
+  dsvs.NumDescriptors = 1;
+  ID3D12DescriptorHeap* dsv_heap = nullptr;  // (kept until the process ends, as all here)
+  device->CreateDescriptorHeap(&dsvs, IID_PPV_ARGS(&dsv_heap));
+  *dsv = dsv_heap->GetCPUDescriptorHandleForHeapStart();
+  D3D12_DEPTH_STENCIL_VIEW_DESC view = {};
+  view.Format = clear.Format;
+  view.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
+  device->CreateDepthStencilView(depth, &view, *dsv);
+  return depth;
+}
+
 struct Color {
   float c[4] = {};
 };
 
-// What a frame's passes leave at a pixel for the blend: the four targets and the lit scene.
-struct Pixel {
-  Color target[vegfix::SoftEdges::kTargets];
-  Color scene;
-};
-struct Surface {
-  float depth = 0, id = 0, albedo = 0;
+// What an 8 bit sRGB texel with this code holds.
+float Linear(int code) {
+  const float v = static_cast<float>(code) / 255;
+  return v <= 0.04045f ? v / 12.92f : std::pow((v + 0.055f) / 1.055f, 2.4f);
+}
+
+// A see-through surface as a hair draw leaves it: base colour and opacity, normal and draw ID, depth (0: none).
+struct Strand {
+  Color albedo, normal;
+  float depth = 0;
 };
 
-// A core lit to `lit` (depth 0: none, that light on anything else), a fringe of `opacity` before it, or both.
-Pixel Patch(const Surface& core, float lit, const Surface& fringe = {}, float opacity = 0) {
+// All a frame's draws leave at a pixel: the layers, the hair the game's own draw left visible, and the lit scene.
+struct Pixel {
+  std::vector<Strand> strands;
+  Strand slice[kLayers + 1];
+  float depth = 0;
+  Color scene;
+};
+
+// Strands before a wall as the game draws them where its noise has this value, the visible one lit to `light`.
+Pixel Draw(const std::vector<Strand>& strands, float wall, const Color& wall_color, float noise, float light) {
   Pixel p;
-  p.target[0] = {{core.depth > 0 ? 1.0f : 0.0f, fringe.depth, core.depth, opacity}};
-  p.target[1] = {{core.albedo, core.albedo * 0.5f, core.albedo * 0.25f, core.id}};
-  const float weighted = fringe.albedo * opacity;
-  p.target[2] = {{weighted, weighted, weighted, opacity}};
-  p.target[3] = {{fringe.id, 0, 0, 0}};
-  p.scene = {{lit, lit * 0.5f, lit * 0.25f, 1.0f}};
+  p.strands = strands;
+  p.depth = wall;
+  p.scene = wall_color;
+  const auto nearest = [&](float threshold, bool before_wall) {
+    Strand found;
+    for (const Strand& s : strands)
+      if (s.albedo.c[3] > threshold && s.depth > found.depth && (!before_wall || s.depth > wall)) found = s;
+    return found;
+  };
+  for (uint32_t k = 0; k < kLayers; ++k) p.slice[k] = nearest(SoftEdges::kThresholds[k], false);
+  Strand& visible = p.slice[kLayers];
+  visible = nearest(noise, true);
+  if (visible.depth > 0) {
+    p.depth = visible.depth;
+    for (int c = 0; c < 3; ++c) p.scene.c[c] = visible.albedo.c[c] * light;
+  }
   return p;
 }
 
-// `value` over the rectangles, in all five.
-void Paint(const Gpu& gpu, const vegfix::SoftEdges& soft, D3D12_CPU_DESCRIPTOR_HANDLE scene_rtv, const Pixel& value,
-           const std::vector<D3D12_RECT>& rects) {
-  constexpr size_t kMost = 16;  // a clear's: NVIDIA's driver 32.0.16.2147 ends the process over 64
-  for (size_t first = 0; first < rects.size(); first += kMost) {
-    const UINT count = static_cast<UINT>(std::min(rects.size() - first, kMost));
-    for (uint32_t t = 0; t < vegfix::SoftEdges::kTargets; ++t)
-      gpu.cmd->ClearRenderTargetView(soft.target_rtv(t), value.target[t].c, count, rects.data() + first);
-    gpu.cmd->ClearRenderTargetView(scene_rtv, value.scene.c, count, rects.data() + first);
-  }
-}
+// Draws a strand over a rectangle into the layers, as the add-on does a hair draw: each sample keeps the nearest.
+struct StrandDraw {
+  struct Constants {
+    float rect[4];  // left, top, right, bottom in clip space
+    float albedo[4], normal[4];
+    float depth;
+    uint32_t samples;
+  };
+  ID3D12RootSignature* root = nullptr;
+  ID3D12PipelineState *pipeline = nullptr, *over_all = nullptr;  // (the second whatever is there)
 
-// soft_edges.hlsl's blend worked out here, a level at a time over the whole picture.
+  explicit StrandDraw(ID3D12Device* device) {
+    D3D12_ROOT_PARAMETER constants = {};
+    constants.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    constants.Constants.Num32BitValues = sizeof(Constants) / 4;
+    D3D12_ROOT_SIGNATURE_DESC desc = {};
+    desc.NumParameters = 1;
+    desc.pParameters = &constants;
+    ID3DBlob* blob = nullptr;
+    if (FAILED(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1_0, &blob, nullptr))) return;
+    device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root));
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC state = {};
+    state.pRootSignature = root;
+    state.VS = {kTestStrandVertex, sizeof(kTestStrandVertex)};
+    state.PS = {kTestStrandPixel, sizeof(kTestStrandPixel)};
+    for (auto& target : state.BlendState.RenderTarget) target.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+    state.SampleMask = UINT_MAX;
+    state.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+    state.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+    state.DepthStencilState.DepthEnable = TRUE;
+    state.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
+    state.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_GREATER;
+    state.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    state.NumRenderTargets = SoftEdges::kTargets;
+    std::copy_n(SoftEdges::kTargetFormats, SoftEdges::kTargets, state.RTVFormats);
+    state.DSVFormat = SoftEdges::kDepthFormat;
+    state.SampleDesc.Count = kLayers;
+    device->CreateGraphicsPipelineState(&state, IID_PPV_ARGS(&pipeline));
+    state.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_ALWAYS;
+    device->CreateGraphicsPipelineState(&state, IID_PPV_ARGS(&over_all));
+  }
+  void Begin(ID3D12GraphicsCommandList* cmd, const SoftEdges& soft) const {
+    const D3D12_CPU_DESCRIPTOR_HANDLE targets = soft.layer_rtvs(), depth = soft.layer_dsv();
+    const D3D12_VIEWPORT viewport = {0, 0, static_cast<float>(soft.width()), static_cast<float>(soft.height()), 0, 1};
+    const D3D12_RECT all = {0, 0, static_cast<LONG>(soft.width()), static_cast<LONG>(soft.height())};
+    cmd->SetGraphicsRootSignature(root);
+    cmd->OMSetRenderTargets(SoftEdges::kTargets, &targets, TRUE, &depth);
+    cmd->RSSetViewports(1, &viewport);
+    cmd->RSSetScissorRects(1, &all);
+    cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+  }
+  static void Draw(ID3D12GraphicsCommandList* cmd, const SoftEdges& soft, const Strand& s, const D3D12_RECT& r,
+                   uint32_t samples) {
+    const float w = static_cast<float>(soft.width()), h = static_cast<float>(soft.height());
+    Constants c = {{static_cast<float>(r.left) / w * 2 - 1, 1 - static_cast<float>(r.top) / h * 2,
+                    static_cast<float>(r.right) / w * 2 - 1, 1 - static_cast<float>(r.bottom) / h * 2}};
+    std::copy_n(s.albedo.c, 4, c.albedo);
+    std::copy_n(s.normal.c, 4, c.normal);
+    c.depth = s.depth;
+    c.samples = samples;
+    cmd->SetGraphicsRoot32BitConstants(0, sizeof(c) / 4, &c, 0);
+    cmd->DrawInstanced(4, 1, 0, 0);
+  }
+};
+
+// The textures of a frame.
+struct Frame {
+  Gpu& gpu;
+  SoftEdges soft;
+  int width, height;
+  ID3D12Resource *scene = nullptr, *depth = nullptr, *readback = nullptr;
+  D3D12_CPU_DESCRIPTOR_HANDLE scene_rtv = {}, depth_dsv = {};
+  StrandDraw strand_draw;
+  std::vector<Pixel> pixels;
+  bool ok = false;
+
+  Frame(Gpu& g, int w, int h, DXGI_FORMAT format) : gpu(g), width(w), height(h), strand_draw(g.device) {
+    const auto uw = static_cast<uint32_t>(w), uh = static_cast<uint32_t>(h);
+    std::string error;
+    ok = soft.Initialize(gpu.device, &error) && soft.EnsureSize(uw, uh, 0) && strand_draw.pipeline != nullptr;
+    if (!ok) std::printf("soft edges: %s\n", error.c_str());
+    scene = CreateScene(gpu.device, uw, uh, format, &scene_rtv);
+    depth = CreateDepth(gpu.device, uw, uh, &depth_dsv);
+    readback = CreateBuffer(gpu.device, static_cast<uint64_t>(Pitch(8)) * uh, D3D12_HEAP_TYPE_READBACK,
+                            D3D12_RESOURCE_STATE_COPY_DEST);
+    pixels.resize(static_cast<size_t>(w) * static_cast<size_t>(h));
+  }
+  uint32_t Pitch(uint32_t bytes) const { return (static_cast<uint32_t>(width) * bytes + 255) / 256 * 256; }
+  Pixel& At(int x, int y) {
+    return pixels[static_cast<size_t>(y) * static_cast<size_t>(width) + static_cast<size_t>(x)];
+  }
+
+  // `value` over the rectangles, in every texture. (The layers by draws alone: a clear of some rectangles of such a
+  // depth buffer, whose samples are all in one place, leaves some of what was there on NVIDIA's driver 32.0.16.2147.)
+  // `cleared`: the layers are empty there, by SoftEdges::Clear.
+  void Paint(const Pixel& value, const std::vector<D3D12_RECT>& rects, bool cleared = false) {
+    constexpr size_t kMost = 16;  // a clear's: NVIDIA's driver 32.0.16.2147 ends the process over 64
+    const SIZE_T increment = gpu.device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+    const Strand& visible = value.slice[kLayers];
+    for (size_t first = 0; first < rects.size(); first += kMost) {
+      const UINT count = static_cast<UINT>(std::min(rects.size() - first, kMost));
+      const D3D12_RECT* const some = rects.data() + first;
+      gpu.cmd->ClearRenderTargetView(soft.visible_rtvs(), visible.albedo.c, count, some);
+      gpu.cmd->ClearRenderTargetView({soft.visible_rtvs().ptr + increment}, visible.normal.c, count, some);
+      gpu.cmd->ClearDepthStencilView(depth_dsv, D3D12_CLEAR_FLAG_DEPTH, value.depth, 0, count, some);
+      gpu.cmd->ClearRenderTargetView(scene_rtv, value.scene.c, count, some);
+    }
+    SoftEdges::CentreSamples(gpu.cmd, true);
+    strand_draw.Begin(gpu.cmd, soft);
+    gpu.cmd->SetPipelineState(strand_draw.over_all);
+    for (const D3D12_RECT& r : rects)
+      if (!cleared) StrandDraw::Draw(gpu.cmd, soft, {}, r, UINT32_MAX);
+    gpu.cmd->SetPipelineState(strand_draw.pipeline);
+    for (const Strand& s : value.strands) {
+      uint32_t samples = 0;
+      for (uint32_t k = 0; k < kLayers; ++k)
+        if (s.albedo.c[3] > SoftEdges::kThresholds[k]) samples |= 1u << k;
+      for (const D3D12_RECT& r : rects) StrandDraw::Draw(gpu.cmd, soft, s, r, samples);
+    }
+    SoftEdges::CentreSamples(gpu.cmd, false);
+    for (const D3D12_RECT& r : rects)
+      for (int y = r.top; y < r.bottom; ++y)
+        for (int x = r.left; x < r.right; ++x) At(x, y) = value;
+  }
+  void Composite(SoftEdges::Settings settings) {
+    settings.depth = depth;
+    const auto readable = Transition(depth, D3D12_RESOURCE_STATE_DEPTH_WRITE, kRead);
+    gpu.cmd->ResourceBarrier(1, &readable);
+    soft.Composite(gpu.cmd, scene, kTarget, settings);
+    const auto back = Transition(depth, kRead, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+    gpu.cmd->ResourceBarrier(1, &back);
+  }
+  // A texture's texels, `bytes` each, once the list has run. Rows are Pitch(bytes) apart.
+  std::vector<uint8_t> Read(ID3D12Resource* texture, D3D12_RESOURCE_STATES state, uint32_t bytes) {
+    const auto to_copy = Transition(texture, state, kCopy);
+    gpu.cmd->ResourceBarrier(1, &to_copy);
+    D3D12_TEXTURE_COPY_LOCATION src = {}, dst = {};
+    src.pResource = texture;
+    src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    dst.pResource = readback;
+    dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    dst.PlacedFootprint.Footprint = {texture->GetDesc().Format, static_cast<UINT>(width), static_cast<UINT>(height), 1,
+                                     Pitch(bytes)};
+    gpu.cmd->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+    const auto back = Transition(texture, kCopy, state);
+    gpu.cmd->ResourceBarrier(1, &back);
+    gpu.Submit();
+    void* mapped = nullptr;
+    readback->Map(0, nullptr, &mapped);
+    const auto* data = static_cast<const uint8_t*>(mapped);
+    std::vector<uint8_t> out(data, data + static_cast<size_t>(Pitch(bytes)) * static_cast<size_t>(height));
+    readback->Unmap(0, nullptr);
+    return out;
+  }
+};
+
+// soft_edges.hlsl's passes worked out here.
 struct Reference {
   struct Texel {
     float light[3] = {};
@@ -212,24 +383,36 @@ struct Reference {
     }
   };
 
-  static bool Similar(float core, float fringe) {
-    return core > 0 && std::fabs(core - fringe) <= 0.03f * std::max(core, fringe);
+  static float Luminance(const float* c) { return 0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2]; }
+  static float Divisor(const Color& albedo, int c) {
+    return std::max(albedo.c[c], std::max(Luminance(albedo.c) / 3, 0.01f));
+  }
+  static float Apart(float a, float b) { return std::fabs(a - b) / std::max(std::max(a, b), 1e-9f); }
+  // How alike two strands lie.
+  static float Alike(const Color& a, const Color& b) {
+    float dot = 0, aa = 0, bb = 0;
+    for (int c = 0; c < 3; ++c) {
+      const float u = a.c[c] * 2 - 1 + 1e-5f, v = b.c[c] * 2 - 1 + 1e-5f;
+      dot += u * v, aa += u * u, bb += v * v;
+    }
+    return std::clamp(dot / std::sqrt(aa * bb), 0.0f, 1.0f);
   }
 
-  Reference(const std::vector<Pixel>& in, int width, int height) {
+  Reference(Frame& f, const SoftEdges::Settings& s) : frame(f), settings(s) {
     for (int i = 0; i < kLevels; ++i) {
-      levels[i].width = std::max(width >> i, 1);
-      levels[i].height = std::max(height >> i, 1);
+      levels[i].width = std::max(f.width >> i, 1);
+      levels[i].height = std::max(f.height >> i, 1);
       levels[i].texels.resize(static_cast<size_t>(levels[i].width) * static_cast<size_t>(levels[i].height));
     }
-    for (size_t i = 0; i < in.size(); ++i) {
-      if (in[i].target[0].c[0] < 0.5f) continue;
-      const float* albedo = in[i].target[1].c;
-      const float least = std::max((0.2126f * albedo[0] + 0.7152f * albedo[1] + 0.0722f * albedo[2]) / 3, 0.01f);
+    for (size_t i = 0; i < f.pixels.size(); ++i) {
+      const Pixel& p = f.pixels[i];
+      const Strand& visible = p.slice[kLayers];
       Texel& out = levels[0].texels[i];
-      for (int c = 0; c < 3; ++c) out.light[c] = std::min(in[i].scene.c[c] / std::max(albedo[c], least), 64.0f);
-      out.depth = in[i].target[0].c[2];
-      out.id = albedo[3];
+      const bool hair = visible.albedo.c[3] > 0;
+      for (int c = 0; c < 3; ++c)
+        out.light[c] = hair ? std::min(p.scene.c[c] / Divisor(visible.albedo, c), 64.0f) : p.scene.c[c];
+      out.depth = p.depth;
+      out.id = hair ? visible.normal.c[3] : 0;
     }
     for (int i = 1; i < kLevels; ++i)
       for (int y = 0; y < levels[i].height; ++y)
@@ -237,23 +420,27 @@ struct Reference {
   }
 
   static void Average(Level* from, int x, int y, Texel* out) {
-    const Texel s[4] = {from->At(x, y), from->At(x + 1, y), from->At(x, y + 1), from->At(x + 1, y + 1)};
+    Texel s[4];
+    for (int i = 0; i < 4; ++i)
+      s[i] = from->At(std::min(x + i % 2, from->width - 1), std::min(y + i / 2, from->height - 1));
+    float nearest = 0, id = 0;
     for (const Texel& t : s)
-      if (t.depth > out->depth) out->depth = t.depth, out->id = t.id;
+      if (t.id > 0 && t.depth > nearest) nearest = t.depth, id = t.id;
     int count = 0;
     for (const Texel& t : s) {
-      if (t.id != out->id || !Similar(t.depth, out->depth)) continue;
+      if (id == 0 || t.id != id || Apart(t.depth, nearest) > 0.03f) continue;
       for (int c = 0; c < 3; ++c) out->light[c] += t.light[c];
       ++count;
     }
-    for (float& c : out->light) c = count != 0 ? c / static_cast<float>(count) : 0;
+    if (count == 0) return;
+    for (float& c : out->light) c /= static_cast<float>(count);
+    out->depth = nearest;
+    out->id = id;
   }
 
-  Color Blend(const Pixel& p, int x, int y) {
-    const float opacity = p.target[0].c[3], depth = p.target[0].c[1];
-    if (1 - opacity >= 0.998f || depth <= 0) return p.scene;
-    float light[3] = {}, weight = 0;
-    for (int i = 0; i < kLevels && weight == 0; ++i) {
+  bool FarLight(int x, int y, float id, float depth, float* light) {
+    float weight = 0;
+    for (int i = 1; i < kLevels && weight == 0; ++i) {
       Level& level = levels[i];
       const float scale = static_cast<float>(1 << i);
       const float cx = (static_cast<float>(x) + 0.5f) / scale - 0.5f,
@@ -263,176 +450,323 @@ struct Reference {
         const int qx = std::clamp(bx + k % 3 - 1, 0, level.width - 1),
                   qy = std::clamp(by + k / 3 - 1, 0, level.height - 1);
         const Texel& t = level.At(qx, qy);
-        if (t.id != p.target[3].c[0] || !Similar(t.depth, depth)) continue;
+        if (t.id != id || Apart(t.depth, depth) > 0.06f) continue;
         const float dx = static_cast<float>(qx) - cx, dy = static_cast<float>(qy) - cy;
         const float share = 1 / (1 + dx * dx + dy * dy);
         for (int c = 0; c < 3; ++c) light[c] += t.light[c] * share;
         weight += share;
       }
     }
-    if (weight == 0) return p.scene;
-    Color out = p.scene;
-    for (int c = 0; c < 3; ++c) {
-      const float color = p.target[2].c[c] / std::max(p.target[2].c[3], 1e-4f) * light[c] / weight;
-      out.c[c] = color * opacity + p.scene.c[c] * (1 - opacity);
+    for (int c = 0; c < 3 && weight > 0; ++c) light[c] /= weight;
+    return weight > 0;
+  }
+
+  template <typename F>
+  void Round(int x, int y, F&& f) {
+    for (int dy = -2; dy <= 2; ++dy)
+      for (int dx = -2; dx <= 2; ++dx)
+        if (x + dx >= 0 && y + dy >= 0 && x + dx < frame.width && y + dy < frame.height)
+          f(frame.At(x + dx, y + dy), levels[0].At(x + dx, y + dy), static_cast<float>(dx * dx + dy * dy));
+  }
+
+  Color Resolve(int x, int y) {
+    const Pixel& p = frame.At(x, y);
+    if (p.slice[0].albedo.c[3] <= 0) return p.scene;
+    const float own_id = levels[0].At(x, y).id;
+    float color[3] = {}, covered = 0, weight = 0, last = p.depth + 1;
+    for (uint32_t k = 0; k < kLayers; ++k) {
+      const Strand& layer = p.slice[k];
+      if (layer.albedo.c[3] <= 0) continue;
+      float lit[3] = {}, base[3] = {}, hidden = 0, open = 0;
+      Round(x, y, [&](const Pixel& there, const Texel& t, float d2) {
+        const float close = std::exp(-0.7f * d2);
+        if (there.depth <= layer.depth * 1.0001f) open += close;
+        else if (t.id <= 0 && there.depth < p.depth) hidden += close;
+        if (t.id <= 0 || t.id != layer.normal.c[3]) return;
+        const Strand& visible = there.slice[kLayers];
+        const float w = std::exp(-0.5f * d2 / (settings.tune[0] * settings.tune[0])) *
+                        std::exp(-Apart(there.depth, layer.depth) / settings.tune[1]) *
+                        std::pow(Alike(visible.normal, layer.normal), settings.tune[2]);
+        for (int c = 0; c < 3; ++c) {
+          const float painted = Divisor(visible.albedo, c);
+          lit[c] += t.light[c] * painted * w;
+          base[c] += painted * w;
+        }
+      });
+      float shown = 1;
+      if (own_id <= 0) shown = layer.depth < p.depth ? 0.0f : 1.0f;
+      else if (hidden > 0) shown = open / (open + hidden);
+      const float share = layer.albedo.c[3] * shown - covered;
+      if (share <= 0) continue;
+      covered += share;
+      last = std::min(last, layer.depth);
+      float light[3] = {};
+      if (Luminance(base) > 1e-3f) {
+        for (int c = 0; c < 3; ++c) light[c] = lit[c] / base[c];
+      } else if (!FarLight(x, y, layer.normal.c[3], layer.depth, light)) {
+        continue;
+      }
+      for (int c = 0; c < 3; ++c) color[c] += share * Divisor(layer.albedo, c) * light[c];
+      weight += share;
     }
+    if (weight <= 0) return p.scene;
+    const float left = 1 - covered;
+    if (left > 0.002f) {
+      float back[4] = {};
+      if (own_id <= 0) {
+        for (int c = 0; c < 3; ++c) back[c] = p.scene.c[c];
+        back[3] = 1;
+      } else {
+        Round(x, y, [&](const Pixel& there, const Texel& t, float d2) {
+          if (there.depth >= last * (1 - 1e-5f) || t.id > 0) return;
+          const float w = std::exp(-0.7f * d2);
+          for (int c = 0; c < 3; ++c) back[c] += there.scene.c[c] * w;
+          back[3] += w;
+        });
+      }
+      if (back[3] > 0) {
+        for (int c = 0; c < 3; ++c) color[c] += left * back[c] / back[3];
+        weight += left;
+      }
+    }
+    Color out = p.scene;
+    for (int c = 0; c < 3; ++c) out.c[c] = color[c] / weight;
     return out;
   }
 
-  static constexpr int kLevels = vegfix::SoftEdges::kLevels;
+  static constexpr int kLevels = SoftEdges::kLevels;
+  Frame& frame;
+  SoftEdges::Settings settings;
   Level levels[kLevels];
 };
 
-// Frames of random patches one after another: what a frame leaves in the levels must not show in the next. Every other
-// one takes the colour before it too, for which the blend visits every pixel.
+Strand MakeStrand(int albedo, int opacity, int normal, uint32_t draw, float depth) {
+  Strand s;
+  s.albedo = {{Linear(albedo), Linear(albedo * 3 / 4), Linear(albedo / 2), static_cast<float>(opacity) / 255}};
+  constexpr int kNormals[][3] = {{128, 128, 255}, {230, 128, 204}, {128, 20, 60}};
+  for (int c = 0; c < 3; ++c) s.normal.c[c] = static_cast<float>(kNormals[normal][c]) / 255;
+  s.normal.c[3] = SoftEdges::DrawId(draw);
+  s.depth = depth;
+  return s;
+}
+
+// The half see-through strand: every pixel half its colour, half the wall's, whichever of the two the game left there.
+int CheckHalfStrand(Gpu& gpu) {
+  constexpr int kW = 64, kH = 48;
+  Frame frame(gpu, kW, kH, DXGI_FORMAT_R16G16B16A16_FLOAT);
+  if (!frame.ok) return 1;
+  const Strand strand = MakeStrand(188, 128, 0, 0, 0.05f);
+  const Color wall = {{0.25f, 0.25f, 0.25f, 1.0f}};
+  frame.soft.Clear(gpu.cmd);
+  std::vector<D3D12_RECT> kept, gone;
+  for (LONG y = 0; y < kH; ++y)
+    for (LONG x = 0; x < kW; ++x) ((x + y) % 2 != 0 ? kept : gone).push_back({x, y, x + 1, y + 1});
+  frame.Paint(Draw({strand}, 0.01f, wall, 0.1f, 2.0f), kept);
+  frame.Paint(Draw({strand}, 0.01f, wall, 0.9f, 2.0f), gone);
+  frame.Composite({});
+  const auto texels = frame.Read(frame.scene, kTarget, 8);
+  const float opacity = 128.0f / 255, want = strand.albedo.c[0] * 2 * opacity + wall.c[0] * (1 - opacity);
+  float worst = 0;
+  for (int y = 0; y < kH; ++y)
+    for (int x = 0; x < kW; ++x) {
+      const auto* row = reinterpret_cast<const uint16_t*>(texels.data() + static_cast<size_t>(y) * frame.Pitch(8));
+      worst = std::max(worst, std::fabs(FromHalf(row[x * 4]) - want));
+    }
+  const bool ok = worst < 0.002f;
+  std::printf("half see-through strand: %.3f everywhere, largest difference %.4f%s\n", want, worst,
+              ok ? "" : "  <-- FAIL");
+  return ok ? 0 : 1;
+}
+
+// The colour before the blend against what was painted, in both of the formats Ray Reconstruction may ask for.
+int CheckSnapshot(Frame& frame, DXGI_FORMAT format) {
+  const bool packed = format == DXGI_FORMAT_R11G11B10_FLOAT;
+  ID3D12Resource* source = nullptr;
+  ID3D12Resource* const snapshot = frame.soft.snapshot(format, &source);
+  if (snapshot == nullptr || source != frame.scene || snapshot->GetDesc().Format != format) {
+    std::printf("missing or wrong snapshot %d\n", static_cast<int>(format));
+    return 1;
+  }
+  const auto texels = frame.Read(snapshot, kRead, packed ? 4 : 8);
+  int wrong = 0;
+  for (int y = 0; y < frame.height; ++y)
+    for (int x = 0; x < frame.width; ++x) {
+      const uint8_t* const row = texels.data() + static_cast<size_t>(y) * frame.Pitch(packed ? 4 : 8);
+      uint16_t half[3];
+      if (packed) {  // the exponent of a half with 6, 6 and 5 bits of its mantissa
+        const uint32_t bits = reinterpret_cast<const uint32_t*>(row)[x];
+        half[0] = static_cast<uint16_t>((bits & 2047) << 4);
+        half[1] = static_cast<uint16_t>(((bits >> 11) & 2047) << 4);
+        half[2] = static_cast<uint16_t>((bits >> 22) << 5);
+      } else {
+        std::memcpy(half, row + x * 8, sizeof(half));
+      }
+      for (int c = 0; c < 3; ++c) {
+        const float want = frame.At(x, y).scene.c[c];
+        wrong += std::fabs(FromHalf(half[c]) - want) > want * (packed ? (c == 2 ? 1 / 32.0f : 1 / 64.0f) : 1 / 1024.0f);
+      }
+    }
+  if (wrong != 0) std::printf("colour before, format %d: %d values wrong\n", static_cast<int>(format), wrong);
+  return wrong != 0 ? 1 : 0;
+}
+
+// Frames of random patches one after another: what a frame leaves in the textures must not show in the next.
 int CheckRandomFrames(Gpu& gpu) {
-  constexpr int kW = 203, kH = 117;  // (neither a whole number of tiles)
-  constexpr uint32_t kFrames = 12, kPitch = (kW * 8 + 255) / 256 * 256;
-  vegfix::SoftEdges soft;
-  std::string error;
-  if (!soft.Initialize(gpu.device, &error) || !soft.EnsureSize(kW, kH, 0)) return 1;
-  D3D12_CPU_DESCRIPTOR_HANDLE scene_rtv;
-  ID3D12Resource* scene = CreateScene(gpu.device, kW, kH, DXGI_FORMAT_R16G16B16A16_FLOAT, &scene_rtv);
-  ID3D12Resource* readback =
-      CreateBuffer(gpu.device, kPitch * kH, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
+  constexpr int kW = 203, kH = 117;  // (neither a whole number of groups)
+  constexpr uint32_t kFrames = 12;
+  Frame frame(gpu, kW, kH, DXGI_FORMAT_R16G16B16A16_FLOAT);
+  if (!frame.ok) return 1;
   std::mt19937 random(7);
   const auto pick = [&](int n) { return static_cast<int>(random() % static_cast<uint32_t>(n)); };
-  const auto eighths = [&](int most) { return static_cast<float>(1 + pick(most)) / 8; };
-  // (Exact in 16 bits, and no two of them near the tolerance's edge.)
-  constexpr float kDepths[] = {51.0f / 1024, 52.0f / 1024, 60.0f / 1024, 200.0f / 1024};
-  const auto surface = [&] {
-    Surface s;
-    s.depth = kDepths[pick(4)];
-    s.id = vegfix::SoftEdges::DrawId(static_cast<uint32_t>(pick(3)));
-    s.albedo = eighths(8);
-    return s;
-  };
+  // (No two of them near any tolerance's edge.)
+  constexpr float kDepths[] = {0.02f, 0.05f, 0.06f, 0.2f};
+  constexpr int kOpacities[] = {20, 70, 120, 180, 230, 255};
   int failures = 0;
-  vegfix::SoftEdges::Settings settings;
-  for (uint32_t frame = 0; frame < kFrames; ++frame) {
-    soft.Clear(gpu.cmd);
-    std::vector<Pixel> pixels(static_cast<size_t>(kW * kH), Patch({}, 0.25f));
-    Paint(gpu, soft, scene_rtv, pixels[0], {{0, 0, kW, kH}});
-    const int patches = frame == 5 ? 0 : 4 + pick(30);
+  SoftEdges::Settings settings;
+  for (uint32_t n = 0; n < kFrames; ++n) {
+    frame.soft.Clear(gpu.cmd);
+    frame.Paint(Draw({}, 0.01f, {{0.25f, 0.25f, 0.25f, 1.0f}}, 0, 0), {{0, 0, kW, kH}}, true);
+    const int patches = n == 5 ? 0 : 20 + pick(60);
     for (int i = 0; i < patches; ++i) {
-      const int kind = pick(4), x = pick(kW), y = pick(kH);
-      const Surface core = kind != 1 ? surface() : Surface{}, fringe = kind != 0 ? surface() : Surface{};
-      const float lit = eighths(40), opacity = kind != 0 ? eighths(8) : 0;
-      const Pixel value = Patch(core, lit, fringe, opacity);
-      const D3D12_RECT rect = {x, y, std::min(x + 1 + pick(40), kW), std::min(y + 1 + pick(30), kH)};
-      Paint(gpu, soft, scene_rtv, value, {rect});
-      for (int py = y; py < rect.bottom; ++py)
-        for (int px = x; px < rect.right; ++px) pixels[static_cast<size_t>(py * kW + px)] = value;
+      std::vector<Strand> strands(static_cast<size_t>(pick(4)));
+      for (Strand& s : strands)
+        s = MakeStrand(40 + pick(200), kOpacities[pick(6)], pick(3), static_cast<uint32_t>(pick(3)), kDepths[pick(4)]);
+      const float shade = static_cast<float>(1 + pick(16)) / 8;
+      const Pixel value = Draw(strands, pick(2) != 0 ? 0.01f : 0.055f, {{shade, shade / 2, shade / 4, 1.0f}},
+                               static_cast<float>(pick(256)) / 256, static_cast<float>(1 + pick(24)) / 8);
+      const int x = pick(kW), y = pick(kH);
+      frame.Paint(value, {{x, y, std::min(x + 1 + pick(24), kW), std::min(y + 1 + pick(20), kH)}});
     }
-    settings.present = frame + 1;
-    settings.snapshot = frame % 2 != 0;
-    soft.Composite(gpu.cmd, scene, D3D12_RESOURCE_STATE_RENDER_TARGET, settings);
-    const auto to_copy = Transition(scene, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
-    gpu.cmd->ResourceBarrier(1, &to_copy);
-    D3D12_TEXTURE_COPY_LOCATION src = {}, dst = {};
-    src.pResource = scene;
-    src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-    dst.pResource = readback;
-    dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-    dst.PlacedFootprint.Footprint = {DXGI_FORMAT_R16G16B16A16_FLOAT, kW, kH, 1, kPitch};
-    gpu.cmd->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
-    const auto back = Transition(scene, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
-    gpu.cmd->ResourceBarrier(1, &back);
-    gpu.Submit();
-
-    Reference reference(pixels, kW, kH);
-    void* mapped = nullptr;
-    readback->Map(0, nullptr, &mapped);
-    uint32_t blended = 0, wrong = 0;
+    settings.present = n + 1;
+    settings.snapshot = n % 2 != 0;
+    frame.Composite(settings);
+    const auto texels = frame.Read(frame.scene, kTarget, 8);
+    Reference reference(frame, settings);
+    uint32_t changed = 0, wrong = 0;
     float worst = 0;
     for (int y = 0; y < kH; ++y)
       for (int x = 0; x < kW; ++x) {
-        const Pixel& pixel = pixels[static_cast<size_t>(y * kW + x)];
-        const auto* row = static_cast<const uint8_t*>(mapped) + static_cast<size_t>(y) * kPitch;
-        const auto* got = reinterpret_cast<const uint16_t*>(row) + x * 4;
-        const Color want = reference.Blend(pixel, x, y);
+        const auto* got =
+            reinterpret_cast<const uint16_t*>(texels.data() + static_cast<size_t>(y) * frame.Pitch(8)) + x * 4;
+        const Color want = reference.Resolve(x, y);
         float off = 0;
         for (int c = 0; c < 3; ++c) off = std::max(off, std::fabs(FromHalf(got[c]) - want.c[c]) / (0.05f + want.c[c]));
-        blended += std::memcmp(&want, &pixel.scene, sizeof(want)) != 0;
+        changed += std::memcmp(&want, &frame.At(x, y).scene, sizeof(want)) != 0;
         wrong += off > 0.005f;
         worst = std::max(worst, off);
       }
-    readback->Unmap(0, nullptr);
+    if (settings.snapshot) {
+      failures += CheckSnapshot(frame, DXGI_FORMAT_R11G11B10_FLOAT);
+      failures += CheckSnapshot(frame, DXGI_FORMAT_R16G16B16A16_FLOAT);
+    }
+    ID3D12Resource* source = nullptr;
+    if (!settings.snapshot && frame.soft.snapshot(DXGI_FORMAT_UNKNOWN, &source) != nullptr) ++failures;
     if (wrong != 0) ++failures;
-    std::printf("random frame %2u%s: %5u pixels blended, largest difference %.4f%s\n", frame,
-                settings.snapshot ? " (with the colour before)" : "", blended, worst, wrong != 0 ? "  <-- FAIL" : "");
+    std::printf("random frame %2u%s: %5u pixels of hair, largest difference %.4f%s\n", n,
+                settings.snapshot ? " (with the colour before)" : "", changed, worst, wrong != 0 ? "  <-- FAIL" : "");
   }
+
+  // Once a snapshot has served there is none, nor after a frame whose layers were not cleared: that one stays as it is.
+  ID3D12Resource* source = nullptr;
+  settings.snapshot = true;
+  frame.soft.Clear(gpu.cmd);
+  frame.Composite(settings);
+  const auto before = frame.Read(frame.scene, kTarget, 8);
+  if (frame.soft.snapshot(DXGI_FORMAT_UNKNOWN, &source) == nullptr || source != frame.scene) ++failures;
+  if (frame.soft.snapshot(DXGI_FORMAT_R8G8B8A8_UNORM, &source) != nullptr) ++failures;
+  frame.soft.DropSnapshot();
+  if (frame.soft.snapshot(DXGI_FORMAT_UNKNOWN, &source) != nullptr) ++failures;
+  frame.Paint(frame.At(kW / 2, kH / 2), {{0, 0, 1, 1}});
+  const auto painted = frame.Read(frame.scene, kTarget, 8);
+  frame.Composite(settings);
+  if (frame.Read(frame.scene, kTarget, 8) != painted || frame.soft.snapshot(DXGI_FORMAT_UNKNOWN, &source) != nullptr) {
+    std::printf("a frame without cleared layers was changed  <-- FAIL\n");
+    ++failures;
+  }
+  // The debug views, and a new size, for the debug layer to look at.
+  for (uint32_t view = 1; view <= 3; ++view) {
+    settings.debug = view;
+    frame.soft.Clear(gpu.cmd);
+    frame.Composite(settings);
+    gpu.Submit();
+  }
+  if (!frame.soft.EnsureSize(kW / 2, kH, settings.present)) ++failures;
+  frame.soft.ReleaseRetired(settings.present + 8, 8);
   return failures;
 }
 
-// The blend's own time (GPU timestamps): the median of 200, `share` of the picture's height a head of hair.
-double BlendTime(Gpu& gpu, uint32_t width, uint32_t height, float share, bool snapshot) {
-  constexpr uint32_t kRuns = 200;
-  vegfix::SoftEdges soft;
-  std::string error;
-  if (!soft.Initialize(gpu.device, &error) || !soft.EnsureSize(width, height, 0)) return -1;
-  D3D12_CPU_DESCRIPTOR_HANDLE scene_rtv;
-  ID3D12Resource* scene = CreateScene(gpu.device, width, height, DXGI_FORMAT_R11G11B10_FLOAT, &scene_rtv);
-  ID3D12Resource* readback = CreateBuffer(gpu.device, 16, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
+// The clears' and the passes' own time (GPU timestamps): the medians of 41, `share` of the picture's height a head of
+// hair three strands deep.
+std::pair<double, double> Times(Gpu& gpu, int width, int height, float share, bool snapshot) {
+  constexpr uint32_t kRuns = 41;
+  Frame frame(gpu, width, height, DXGI_FORMAT_R11G11B10_FLOAT);
+  if (!frame.ok) return {-1, -1};
+  ID3D12Resource* readback = CreateBuffer(gpu.device, 24, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
   D3D12_QUERY_HEAP_DESC desc = {};
   desc.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
-  desc.Count = 2;
+  desc.Count = 3;
   ID3D12QueryHeap* queries = nullptr;
   gpu.device->CreateQueryHeap(&desc, IID_PPV_ARGS(&queries));
-  constexpr LONG kBand = 5;              // rows
-  std::vector<D3D12_RECT> core, fringe;  // a disc, and a ring round it, by bands
-  const float radius = share * static_cast<float>(height) / 2, ring = radius * 0.15f;
-  const LONG cx = static_cast<LONG>(width / 2), cy = static_cast<LONG>(height / 2);
-  const LONG reach = std::min(static_cast<LONG>(radius + ring), cy);
+  constexpr LONG kBand = 5;         // rows
+  std::vector<D3D12_RECT> kept[2];  // a disc by bands, every other one showing the wall
+  const float radius = share * static_cast<float>(height) / 2;
+  const LONG cx = width / 2, cy = height / 2, reach = std::min(static_cast<LONG>(radius), cy);
   for (LONG y = -reach; y + kBand <= reach; y += kBand) {
     const float dy = static_cast<float>(y);
-    const auto half = [&](float r) { return static_cast<LONG>(std::sqrt(std::max(r * r - dy * dy, 0.0f))); };
-    const LONG in = half(radius), out = half(radius + ring);
-    if (in > 0) core.push_back({cx - in, cy + y, cx + in, cy + y + kBand});
-    if (out > in) {
-      fringe.push_back({cx - out, cy + y, cx - in, cy + y + kBand});
-      fringe.push_back({cx + in, cy + y, cx + out, cy + y + kBand});
-    }
+    const LONG half = static_cast<LONG>(std::sqrt(std::max(radius * radius - dy * dy, 0.0f)));
+    if (half > 0) kept[y / kBand & 1].push_back({cx - half, cy + y, cx + half, cy + y + kBand});
   }
-  Surface hair;
-  hair.depth = kCoreDepth, hair.id = vegfix::SoftEdges::DrawId(0), hair.albedo = kCoreAlbedo;
-  vegfix::SoftEdges::Settings settings;
+  const std::vector<Strand> strands = {MakeStrand(188, 60, 0, 0, 0.0502f), MakeStrand(150, 140, 0, 0, 0.0501f),
+                                       MakeStrand(120, 230, 0, 1, 0.05f)};
+  const Color wall = {{0.25f, 0.25f, 0.25f, 1.0f}};
+  SoftEdges::Settings settings;
   settings.snapshot = snapshot;
   UINT64 frequency = 1;
   gpu.queue->GetTimestampFrequency(&frequency);
-  std::vector<double> times;
+  std::vector<double> clears, passes;
   for (uint32_t run = 0; run < kRuns; ++run) {
-    soft.Clear(gpu.cmd);
-    if (!core.empty()) {
-      Paint(gpu, soft, scene_rtv, Patch(hair, kCore), core);
-      Paint(gpu, soft, scene_rtv, Patch({}, kBackground, hair, 0.5f), fringe);
-    }
-    settings.present = run + 1;
     gpu.cmd->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0);
-    soft.Composite(gpu.cmd, scene, D3D12_RESOURCE_STATE_RENDER_TARGET, settings);
+    frame.soft.Clear(gpu.cmd);
+    gpu.cmd->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 1);
+    gpu.cmd->ResolveQueryData(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, readback, 0);
+    frame.Paint(Draw(strands, 0.01f, wall, 0.1f, 2.0f), kept[0], true);
+    frame.Paint(Draw(strands, 0.01f, wall, 0.95f, 2.0f), kept[1], true);
+    settings.present = run + 1;
+    gpu.Submit();
+    const auto took = [&] {
+      void* mapped = nullptr;
+      readback->Map(0, nullptr, &mapped);
+      const auto* ticks = static_cast<const UINT64*>(mapped);
+      const double ms = static_cast<double>(ticks[1] - ticks[0]) * 1e3 / static_cast<double>(frequency);
+      readback->Unmap(0, nullptr);
+      return ms;
+    };
+    clears.push_back(took());
+    gpu.cmd->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0);
+    frame.Composite(settings);
     gpu.cmd->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 1);
     gpu.cmd->ResolveQueryData(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, readback, 0);
     gpu.Submit();
-    void* mapped = nullptr;
-    readback->Map(0, nullptr, &mapped);
-    const auto* ticks = static_cast<const UINT64*>(mapped);
-    times.push_back(static_cast<double>(ticks[1] - ticks[0]) * 1e3 / static_cast<double>(frequency));
-    readback->Unmap(0, nullptr);
+    passes.push_back(took());
   }
-  std::sort(times.begin(), times.end());
-  return times[times.size() / 2];
+  const auto median = [](std::vector<double>& v) {
+    std::sort(v.begin(), v.end());
+    return v[v.size() / 2];
+  };
+  return {median(clears), median(passes)};
 }
 
 int Time() {
   ID3D12Device* device = nullptr;
   if (FAILED(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device)))) return 1;
   Gpu gpu(device);
-  for (const auto& [width, height] : {std::pair{1920u, 1080u}, std::pair{2560u, 1440u}, std::pair{3840u, 2160u}})
-    for (const float share : {0.0f, 0.3f, 0.9f}) {
-      const double alone = BlendTime(gpu, width, height, share, false),
-                   both = BlendTime(gpu, width, height, share, true);
-      std::printf("%ux%u, hair over %2.0f%% of the height: %.3f ms, with the colour before %.3f ms\n", width, height,
-                  static_cast<double>(share) * 100, alone, both);
+  for (const auto& [width, height] : {std::pair{1920, 1080}, std::pair{2560, 1440}, std::pair{3840, 2160}})
+    for (const float share : {0.0f, 0.03f, 0.3f, 0.9f}) {
+      const auto [clear, alone] = Times(gpu, width, height, share, false);
+      const auto [again, both] = Times(gpu, width, height, share, true);
+      std::printf(
+          "%dx%d, hair over %2.0f%% of the height: clears %.3f ms, passes %.3f ms, with the colour before %.3f ms\n",
+          width, height, static_cast<double>(share) * 100, std::min(clear, again), alone, both);
     }
   return 0;
 }
@@ -457,214 +791,16 @@ int main(int argc, char** argv) {
   if (info != nullptr) {
     // The queue keeps a thousand messages and drops the rest. The test's own clears, which use other values than the
     // targets' clear value (and its scene has none), would fill it.
-    D3D12_MESSAGE_ID ours[] = {D3D12_MESSAGE_ID_CLEARRENDERTARGETVIEW_MISMATCHINGCLEARVALUE};
+    D3D12_MESSAGE_ID ours[] = {D3D12_MESSAGE_ID_CLEARRENDERTARGETVIEW_MISMATCHINGCLEARVALUE,
+                               D3D12_MESSAGE_ID_CLEARDEPTHSTENCILVIEW_MISMATCHINGCLEARVALUE};
     D3D12_INFO_QUEUE_FILTER filter = {};
-    filter.DenyList.NumIDs = 1;
+    filter.DenyList.NumIDs = 2;
     filter.DenyList.pIDList = ours;
     if (FAILED(info->AddStorageFilterEntries(&filter))) return 1;
   }
 
-  vegfix::SoftEdges soft;
-  std::string error;
-  if (!soft.Initialize(device, &error) || !soft.EnsureSize(kWidth, kHeight, 0)) {
-    std::printf("soft edges: %s\n", error.c_str());
-    return 1;
-  }
-
   Gpu gpu(device);
-  ID3D12GraphicsCommandList* const cmd = gpu.cmd;
-  const auto submit = [&] { gpu.Submit(); };
-  D3D12_CPU_DESCRIPTOR_HANDLE scene_rtv;
-  ID3D12Resource* scene = CreateScene(device, kWidth, kHeight, DXGI_FORMAT_R16G16B16A16_FLOAT, &scene_rtv);
-  ID3D12Resource* upload =
-      CreateBuffer(device, kWidth * kHeight * 8, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
-  ID3D12Resource* readback =
-      CreateBuffer(device, kWidth * kHeight * 8, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
-
-  // Frame 1: the coverage target is new, so the composite only clears it.
-  vegfix::SoftEdges::Settings settings;
-  soft.Composite(cmd, scene, D3D12_RESOURCE_STATE_RENDER_TARGET, settings);
-  submit();
-
-  Image scene_image, coverage, core_albedo, fringe_albedo, fringe_id;
-  const float core_id = vegfix::SoftEdges::DrawId(0), other_id = vegfix::SoftEdges::DrawId(1);
-  for (uint32_t y = 0; y < kHeight; ++y)
-    for (uint32_t x = 0; x < kWidth; ++x) {
-      const bool core = x >= 100 && x < 120;
-      scene_image.Set(x, y, core ? kCore : kBackground, core ? kCore : kBackground, core ? kCore : kBackground, 1.0f);
-      if (x < 16) scene_image.Set(x, y, 0.125f, 2.25f, 9.75f, 0.5f);
-      float transmittance = 1.0f, fringe_depth = 0.0f;
-      if (x >= 120 && x < 140) {  // fringe beside the core
-        transmittance = (x - 120 + 0.5f) / 20.0f;
-        fringe_depth = kCoreDepth;
-      }
-      float id = transmittance < 1.0f ? core_id : 0.0f;
-      if (x >= 160 && x < 170) {  // fringe of another draw at the core's depth
-        transmittance = 0.5f;
-        fringe_depth = kCoreDepth;
-        id = other_id;
-      }
-      if (x >= 200 && x < 210) {  // fringe far from any core
-        transmittance = 0.5f;
-        fringe_depth = kFarFringe;
-        id = core_id;
-      }
-      coverage.Set(x, y, core ? 1.0f : 0.0f, fringe_depth, core ? kCoreDepth : 0.0f, 1.0f - transmittance);
-      const float a = core ? 1.0f : 0.0f, opacity = 1.0f - transmittance;
-      core_albedo.Set(x, y, kCoreAlbedo * a, kCoreAlbedo * a, kCoreAlbedo * a, core ? core_id : 0.0f);
-      fringe_id.Set(x, y, id, id, id, id);
-      fringe_albedo.Set(x, y, kFringeAlbedo * opacity, kFringeAlbedo * opacity, kFringeAlbedo * opacity, opacity);
-    }
-
-  settings.present = 2;
-  settings.snapshot = true;
-  // Frame 2: write the synthetic targets (one clear per column, the values do not change down a column) and scene,
-  // then blend.
-  {
-    const Image* targets[vegfix::SoftEdges::kTargets] = {&coverage, &core_albedo, &fringe_albedo, &fringe_id};
-    for (uint32_t t = 0; t < vegfix::SoftEdges::kTargets; ++t) {
-      for (uint32_t x = 0; x < kWidth; ++x) {
-        const Image& image = *targets[t];
-        const float value[4] = {image.Get(x, 0, 0), image.Get(x, 0, 1), image.Get(x, 0, 2), image.Get(x, 0, 3)};
-        const D3D12_RECT rect = {static_cast<LONG>(x), 0, static_cast<LONG>(x + 1), static_cast<LONG>(kHeight)};
-        cmd->ClearRenderTargetView(soft.target_rtv(t), value, 1, &rect);
-      }
-    }
-    const D3D12_RESOURCE_BARRIER to_copy =
-        Transition(scene, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_DEST);
-    cmd->ResourceBarrier(1, &to_copy);
-    Upload(cmd, upload, scene, scene_image);
-    const D3D12_RESOURCE_BARRIER to_rt =
-        Transition(scene, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_RENDER_TARGET);
-    cmd->ResourceBarrier(1, &to_rt);
-  }
-  soft.Composite(cmd, scene, D3D12_RESOURCE_STATE_RENDER_TARGET, settings);
-  {
-    const D3D12_RESOURCE_BARRIER to_copy =
-        Transition(scene, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
-    cmd->ResourceBarrier(1, &to_copy);
-    D3D12_TEXTURE_COPY_LOCATION src = {};
-    src.pResource = scene;
-    src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-    D3D12_TEXTURE_COPY_LOCATION dst = {};
-    dst.pResource = readback;
-    dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-    dst.PlacedFootprint.Footprint = {DXGI_FORMAT_R16G16B16A16_FLOAT, kWidth, kHeight, 1, kWidth * 8};
-    cmd->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
-    const D3D12_RESOURCE_BARRIER back =
-        Transition(scene, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
-    cmd->ResourceBarrier(1, &back);
-  }
-  submit();
-
-  Image result;
-  void* mapped = nullptr;
-  readback->Map(0, nullptr, &mapped);
-  std::memcpy(result.texels.data(), mapped, result.texels.size() * 2);
-  readback->Unmap(0, nullptr);
-
-  int failures = 0;
-  const auto check = [&](uint32_t x, float expected, const char* what) {
-    const float got = result.Get(x, kHeight / 2, 0);
-    const bool ok = std::fabs(got - expected) < 0.01f;
-    if (!ok) ++failures;
-    std::printf("%-28s x=%3u expected %.3f got %.3f %s\n", what, x, expected, got, ok ? "" : "  <-- FAIL");
-  };
-  check(50, kBackground, "background");
-  check(110, kCore, "core");
-  for (uint32_t x = 120; x < 140; x += 4) {
-    const float t = (x - 120 + 0.5f) / 20.0f;
-    check(x, kFringe * (1.0f - t) + kBackground * t, "fringe beside the core");
-  }
-  check(165, kBackground, "fringe of another draw");
-  check(205, kBackground, "fringe without a near core");
-
-  // The RR input changes format at cuts. Ask only after the blend, for both formats in the
-  // same frame. Check all pixels including a modified fringe and the early returns in Composite.
-  constexpr DXGI_FORMAT packed = DXGI_FORMAT_R11G11B10_FLOAT;
-  constexpr DXGI_FORMAT wide = DXGI_FORMAT_R16G16B16A16_FLOAT;
-  const auto check_snapshot = [&](DXGI_FORMAT format, const Image& expected) {
-    ID3D12Resource* source = nullptr;
-    auto* snapshot = soft.snapshot(format, &source);
-    if (!snapshot || source != scene || snapshot->GetDesc().Format != format || snapshot->GetDesc().Width != kWidth ||
-        snapshot->GetDesc().Height != kHeight) {
-      std::printf("Missing or wrong snapshot %d\n", static_cast<int>(format));
-      ++failures;
-      return;
-    }
-    constexpr auto read = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-    const auto to_copy = Transition(snapshot, read, D3D12_RESOURCE_STATE_COPY_SOURCE);
-    cmd->ResourceBarrier(1, &to_copy);
-    D3D12_TEXTURE_COPY_LOCATION src = {}, dst = {};
-    src.pResource = snapshot;
-    src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-    dst.pResource = readback;
-    dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-    dst.PlacedFootprint.Footprint = {format, kWidth, kHeight, 1, kWidth * (format == packed ? 4u : 8u)};
-    cmd->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
-    const auto back = Transition(snapshot, D3D12_RESOURCE_STATE_COPY_SOURCE, read);
-    cmd->ResourceBarrier(1, &back);
-    submit();
-    readback->Map(0, nullptr, &mapped);
-    bool match = true;
-    if (format == wide) {
-      match = std::memcmp(mapped, expected.texels.data(), expected.texels.size() * 2) == 0;
-    } else {
-      // R11G11B10 has the same exponent as a half and 6, 6, 5 mantissa bits respectively.
-      for (uint32_t i = 0; i < kWidth * kHeight && match; ++i) {
-        const uint32_t bits = static_cast<const uint32_t*>(mapped)[i];
-        const uint16_t half[] = {static_cast<uint16_t>((bits & 2047) << 4),
-                                 static_cast<uint16_t>(((bits >> 11) & 2047) << 4),
-                                 static_cast<uint16_t>((bits >> 22) << 5)};
-        for (int c = 0; c != 3; ++c) {
-          // Typed stores can truncate blue at 5 bits. Accept truncation or nearest rounding
-          // of these positive normal half values, never an arbitrary absolute tolerance.
-          const unsigned input = expected.texels[i * 4 + c];
-          const unsigned unit = c == 2 ? 32u : 16u;
-          const unsigned truncated = input / unit * unit;
-          const unsigned nearest = (input + unit / 2) / unit * unit;
-          if (half[c] != truncated && half[c] != nearest) {
-            std::printf("pixel %u c%d: %.7f vs %.7f\n", i, c, FromHalf(half[c]),
-                        FromHalf(static_cast<uint16_t>(input)));
-            match = false;
-          }
-        }
-      }
-    }
-    readback->Unmap(0, nullptr);
-    if (!match) ++failures;
-    std::printf("Pre-fringe format %d: %s\n", static_cast<int>(format), match ? "OK" : "FAILED");
-  };
-  check_snapshot(packed, scene_image);
-  check_snapshot(wide, scene_image);
-  ID3D12Resource* source = scene;
-  if (soft.snapshot(DXGI_FORMAT_R8G8B8A8_UNORM, &source) || source) ++failures;
-  // Once it has served, a frame without a blend gets none.
-  soft.DropSnapshot();
-  source = scene;
-  if (soft.snapshot(packed, &source) || source) ++failures;
-  // The blended scene is now the next frame's input. Its fringe must be different in both copies.
-  ++settings.present;
-  soft.Composite(cmd, scene, D3D12_RESOURCE_STATE_RENDER_TARGET, settings);
-  submit();
-  check_snapshot(wide, result);
-  check_snapshot(packed, result);
-  auto* native = soft.snapshot(DXGI_FORMAT_UNKNOWN, &source);
-  if (!native || native != soft.snapshot(wide, &source)) ++failures;
-  ++settings.present;
-  settings.snapshot = false;
-  soft.Composite(cmd, scene, D3D12_RESOURCE_STATE_RENDER_TARGET, settings);
-  submit();
-  if (soft.snapshot(wide, &source) || source) ++failures;
-  soft.ReleaseRetired(settings.present + 8, 8);
-  settings.snapshot = true;
-  settings.present += 9;
-  soft.Composite(cmd, scene, D3D12_RESOURCE_STATE_RENDER_TARGET, settings);
-  submit();
-  check_snapshot(packed, result);
-  check_snapshot(wide, result);
-  if (!soft.EnsureSize(kWidth / 2, kHeight, settings.present) || soft.snapshot(packed, &source) || source) ++failures;
-
+  int failures = CheckHalfStrand(gpu);
   failures += CheckRandomFrames(gpu);
 
   if (info != nullptr) {

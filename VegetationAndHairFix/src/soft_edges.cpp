@@ -4,38 +4,40 @@
 
 #include <algorithm>
 
-#include "kSoftComposite.h"
-#include "kSoftCoreColors.h"
 #include "kSoftDownsample.h"
+#include "kSoftLight.h"
+#include "kSoftResolve.h"
 
 namespace vegfix {
 
 namespace {
 
-// Table layout (soft_edges.hlsl): t0 coverage, t1 scene, t2 core albedo, t3 fringe albedo, t4 fringe ID,
-// t5.. lighting levels, t11.. ID levels, u0 and u1 results, u2 and u3 pre-fringe colour.
-constexpr uint32_t kLightingSlot = 5;
-constexpr uint32_t kIdSlot = kLightingSlot + SoftEdges::kLevels;
-constexpr uint32_t kSrvSlots = kIdSlot + SoftEdges::kLevels;
+// Table layout (soft_edges.hlsl): t0 to t2 the layers, t3 the scene's depth, t4 its colour, t5.. light levels, t11.. ID
+// levels, t17 and t18 the visible hair, u0 and u1 results, u2 and u3 the colour before.
+constexpr uint32_t kLightSlot = 5;
+constexpr uint32_t kIdSlot = kLightSlot + SoftEdges::kLevels;
+constexpr uint32_t kVisibleSlot = kIdSlot + SoftEdges::kLevels;
+constexpr uint32_t kSrvSlots = kVisibleSlot + SoftEdges::kTargets;
 constexpr uint32_t kUavSlots = 4;
 constexpr uint32_t kTableSize = kSrvSlots + kUavSlots;
 constexpr uint32_t kTables = 128;  // per frame: 1 + (kLevels - 1) + 1 tables; enough for many frames in flight
 constexpr DXGI_FORMAT kLevelFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
-constexpr DXGI_FORMAT kIdFormat = DXGI_FORMAT_R16_FLOAT;
-constexpr float kClearColors[SoftEdges::kTargets][4] = {};
-constexpr const wchar_t* kTargetNames[SoftEdges::kTargets] = {
-    L"FF7RebirthVegetationAndHairFix coverage", L"FF7RebirthVegetationAndHairFix core albedo",
-    L"FF7RebirthVegetationAndHairFix fringe albedo", L"FF7RebirthVegetationAndHairFix fringe ID"};
+constexpr DXGI_FORMAT kIdFormat = DXGI_FORMAT_R8_UNORM;
+constexpr float kClearColor[4] = {};
+constexpr const wchar_t* kTargetNames[SoftEdges::kTargets] = {L"FF7RebirthVegetationAndHairFix hair colours",
+                                                              L"FF7RebirthVegetationAndHairFix hair normals"};
+constexpr const wchar_t* kVisibleNames[SoftEdges::kTargets] = {L"FF7RebirthVegetationAndHairFix visible hair colours",
+                                                               L"FF7RebirthVegetationAndHairFix visible hair normals"};
 
 struct Params {
   uint32_t size[2];
   uint32_t source_size[2];
-  float depth_tolerance;
   uint32_t debug;
   uint32_t snapshot_mask;
-  uint32_t pad;
+  float tune[3];
+  uint32_t pad[3];
 };
-static_assert(sizeof(Params) == 32);
+static_assert(sizeof(Params) == 48);
 
 template <typename T>
 void Release(T*& p) {
@@ -54,7 +56,8 @@ D3D12_RESOURCE_BARRIER Transition(ID3D12Resource* resource, D3D12_RESOURCE_STATE
 }
 
 ID3D12Resource* CreateTexture(ID3D12Device* device, uint32_t width, uint32_t height, DXGI_FORMAT format,
-                              D3D12_RESOURCE_FLAGS flags, D3D12_RESOURCE_STATES state, const D3D12_CLEAR_VALUE* clear) {
+                              D3D12_RESOURCE_FLAGS flags, D3D12_RESOURCE_STATES state, const D3D12_CLEAR_VALUE* clear,
+                              uint32_t samples = 1) {
   D3D12_HEAP_PROPERTIES heap = {};
   heap.Type = D3D12_HEAP_TYPE_DEFAULT;
   D3D12_RESOURCE_DESC desc = {};
@@ -64,7 +67,7 @@ ID3D12Resource* CreateTexture(ID3D12Device* device, uint32_t width, uint32_t hei
   desc.DepthOrArraySize = 1;
   desc.MipLevels = 1;
   desc.Format = format;
-  desc.SampleDesc.Count = 1;
+  desc.SampleDesc.Count = samples;
   desc.Flags = flags;
   ID3D12Resource* resource = nullptr;
   if (FAILED(
@@ -82,6 +85,23 @@ ID3D12PipelineState* CreateCompute(ID3D12Device* device, ID3D12RootSignature* ro
   return pso;
 }
 
+// The view of a depth texture's depth plane.
+DXGI_FORMAT DepthViewFormat(ID3D12Resource* depth) {
+  switch (depth != nullptr ? depth->GetDesc().Format : DXGI_FORMAT_D32_FLOAT) {
+    case DXGI_FORMAT_R32G8X24_TYPELESS:
+    case DXGI_FORMAT_D32_FLOAT_S8X24_UINT:
+      return DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS;
+    case DXGI_FORMAT_R24G8_TYPELESS:
+    case DXGI_FORMAT_D24_UNORM_S8_UINT:
+      return DXGI_FORMAT_R24_UNORM_X8_TYPELESS;
+    case DXGI_FORMAT_R16_TYPELESS:
+    case DXGI_FORMAT_D16_UNORM:
+      return DXGI_FORMAT_R16_UNORM;
+    default:
+      return DXGI_FORMAT_R32_FLOAT;
+  }
+}
+
 uint32_t LevelSize(uint32_t size, uint32_t level) {
   return std::max(size >> level, 1u);
 }
@@ -92,16 +112,24 @@ SoftEdges::~SoftEdges() {
   ReleaseRetired(0, 0);
   ReleaseTextures();
   for (auto& snapshot : snapshots_) Release(snapshot);
-  Release(composite_);
+  Release(resolve_);
   Release(downsample_);
-  Release(core_colors_);
+  Release(light_);
   Release(root_signature_);
   Release(view_heap_);
   Release(rtv_heap_);
+  Release(dsv_heap_);
 }
 
 bool SoftEdges::Initialize(ID3D12Device* device, std::string* error) {
   device_ = device;
+  // (Every graphics card the game runs on has it: the ones with mesh shaders.)
+  D3D12_FEATURE_DATA_D3D12_OPTIONS2 options = {};
+  if (FAILED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS2, &options, sizeof(options))) ||
+      options.ProgrammableSamplePositionsTier == D3D12_PROGRAMMABLE_SAMPLE_POSITIONS_TIER_NOT_SUPPORTED) {
+    if (error) *error = "the graphics card cannot place its samples";
+    return false;
+  }
   D3D12_DESCRIPTOR_RANGE ranges[2] = {};
   ranges[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
   ranges[0].NumDescriptors = kSrvSlots;
@@ -133,10 +161,10 @@ bool SoftEdges::Initialize(ID3D12Device* device, std::string* error) {
   Release(blob);
   Release(errors);
 
-  core_colors_ = CreateCompute(device, root_signature_, kSoftCoreColors, sizeof(kSoftCoreColors));
+  light_ = CreateCompute(device, root_signature_, kSoftLight, sizeof(kSoftLight));
   downsample_ = CreateCompute(device, root_signature_, kSoftDownsample, sizeof(kSoftDownsample));
-  composite_ = CreateCompute(device, root_signature_, kSoftComposite, sizeof(kSoftComposite));
-  if (core_colors_ == nullptr || downsample_ == nullptr || composite_ == nullptr) {
+  resolve_ = CreateCompute(device, root_signature_, kSoftResolve, sizeof(kSoftResolve));
+  if (light_ == nullptr || downsample_ == nullptr || resolve_ == nullptr) {
     if (error) *error = "could not create the compute pipelines";
     return false;
   }
@@ -147,24 +175,39 @@ bool SoftEdges::Initialize(ID3D12Device* device, std::string* error) {
   views.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
   D3D12_DESCRIPTOR_HEAP_DESC rtvs = {};
   rtvs.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
-  rtvs.NumDescriptors = kTargets;
+  rtvs.NumDescriptors = 2 * kTargets;
+  D3D12_DESCRIPTOR_HEAP_DESC dsvs = {};
+  dsvs.Type = D3D12_DESCRIPTOR_HEAP_TYPE_DSV;
+  dsvs.NumDescriptors = 1;
   if (FAILED(device->CreateDescriptorHeap(&views, IID_PPV_ARGS(&view_heap_))) ||
-      FAILED(device->CreateDescriptorHeap(&rtvs, IID_PPV_ARGS(&rtv_heap_)))) {
+      FAILED(device->CreateDescriptorHeap(&rtvs, IID_PPV_ARGS(&rtv_heap_))) ||
+      FAILED(device->CreateDescriptorHeap(&dsvs, IID_PPV_ARGS(&dsv_heap_)))) {
     if (error) *error = "could not create the descriptor heaps";
     return false;
   }
   view_increment_ = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
   rtv_increment_ = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
   rtvs_ = rtv_heap_->GetCPUDescriptorHandleForHeapStart();
+  dsv_ = dsv_heap_->GetCPUDescriptorHandleForHeapStart();
+  return true;
+}
+
+bool SoftEdges::ReplaceResolve(const void* code, size_t size) {
+  ID3D12PipelineState* const made = CreateCompute(device_, root_signature_, code, size);
+  if (made == nullptr) return false;
+  std::lock_guard lock(mutex_);
+  resolve_ = made;  // (the one before may be in use by a frame in flight, and stays)
   return true;
 }
 
 void SoftEdges::ReleaseTextures() {
   for (auto& target : targets_) Release(target);
+  for (auto& target : visible_) Release(target);
+  Release(layer_depth_);
   for (auto& level : levels_) Release(level);
   for (auto& level : id_levels_) Release(level);
   width_ = height_ = 0;
-  coverage_valid_ = false;
+  cleared_ = false;
 }
 
 bool SoftEdges::Matches(uint32_t width, uint32_t height) const {
@@ -181,6 +224,8 @@ bool SoftEdges::EnsureSize(uint32_t width, uint32_t height, uint64_t present) {
     resource = nullptr;
   };
   for (auto& target : targets_) retire(target);
+  for (auto& target : visible_) retire(target);
+  retire(layer_depth_);
   for (auto& level : levels_) retire(level);
   for (auto& level : id_levels_) retire(level);
   for (auto& snapshot : snapshots_) retire(snapshot);
@@ -192,10 +237,19 @@ bool SoftEdges::EnsureSize(uint32_t width, uint32_t height, uint64_t present) {
   for (uint32_t i = 0; ok && i < kTargets; ++i) {
     D3D12_CLEAR_VALUE clear = {};
     clear.Format = kTargetFormats[i];
-    std::copy_n(kClearColors[i], 4, clear.Color);
     targets_[i] = CreateTexture(device_, width, height, kTargetFormats[i], D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+                                D3D12_RESOURCE_STATE_RENDER_TARGET, &clear, kLayers);
+    visible_[i] = CreateTexture(device_, width, height, kTargetFormats[i], D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
                                 D3D12_RESOURCE_STATE_RENDER_TARGET, &clear);
-    ok = targets_[i] != nullptr;
+    ok = targets_[i] != nullptr && visible_[i] != nullptr;
+  }
+  if (ok) {
+    D3D12_CLEAR_VALUE clear = {};
+    clear.Format = kDepthFormat;  // (depth 0: reversed Z's farthest)
+    layer_depth_ =
+        CreateTexture(device_, width, height, DXGI_FORMAT_R32_TYPELESS, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,
+                      D3D12_RESOURCE_STATE_DEPTH_WRITE, &clear, kLayers);
+    ok = layer_depth_ != nullptr;
   }
   for (uint32_t i = 0; ok && i < kLevels; ++i) {
     levels_[i] = CreateTexture(device_, LevelSize(width, i), LevelSize(height, i), kLevelFormat,
@@ -212,11 +266,16 @@ bool SoftEdges::EnsureSize(uint32_t width, uint32_t height, uint64_t present) {
   }
   for (uint32_t i = 0; i < kTargets; ++i) {
     targets_[i]->SetName(kTargetNames[i]);
-    D3D12_RENDER_TARGET_VIEW_DESC rtv = {};
-    rtv.Format = kTargetFormats[i];
-    rtv.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
-    device_->CreateRenderTargetView(targets_[i], &rtv, target_rtv(i));
+    visible_[i]->SetName(kVisibleNames[i]);
+    const SIZE_T offset = static_cast<SIZE_T>(i) * rtv_increment_;
+    device_->CreateRenderTargetView(targets_[i], nullptr, {layer_rtvs().ptr + offset});
+    device_->CreateRenderTargetView(visible_[i], nullptr, {visible_rtvs().ptr + offset});
   }
+  layer_depth_->SetName(L"FF7RebirthVegetationAndHairFix hair depth");
+  D3D12_DEPTH_STENCIL_VIEW_DESC dsv = {};
+  dsv.Format = kDepthFormat;
+  dsv.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2DMS;
+  device_->CreateDepthStencilView(layer_depth_, &dsv, dsv_);
   width_ = width;
   height_ = height;
   return true;
@@ -238,7 +297,10 @@ SoftEdges::Table SoftEdges::NextTable() {
   table.gpu = view_heap_->GetGPUDescriptorHandleForHeapStart();
   table.gpu.ptr += static_cast<UINT64>(index) * kTableSize * view_increment_;
   // Every slot gets a valid descriptor; unused ones are null views.
-  for (uint32_t slot = 0; slot < kSrvSlots; ++slot) WriteSrv(table, slot, nullptr, kLevelFormat);
+  for (uint32_t slot = 0; slot < kSrvSlots; ++slot) {
+    if (slot < 3) WriteLayersSrv(table, slot, nullptr, slot < 2 ? kTargetFormats[slot] : DXGI_FORMAT_R32_FLOAT);
+    else WriteSrv(table, slot, nullptr, kLevelFormat);
+  }
   for (uint32_t slot = 0; slot < kUavSlots; ++slot) WriteUav(table, slot, nullptr, kLevelFormat);
   return table;
 }
@@ -254,6 +316,16 @@ void SoftEdges::WriteSrv(const Table& table, uint32_t slot, ID3D12Resource* reso
   device_->CreateShaderResourceView(resource, &srv, cpu);
 }
 
+void SoftEdges::WriteLayersSrv(const Table& table, uint32_t slot, ID3D12Resource* resource, DXGI_FORMAT format) {
+  D3D12_SHADER_RESOURCE_VIEW_DESC srv = {};
+  srv.Format = format;
+  srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DMS;
+  srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+  D3D12_CPU_DESCRIPTOR_HANDLE cpu = table.cpu;
+  cpu.ptr += static_cast<SIZE_T>(slot) * view_increment_;
+  device_->CreateShaderResourceView(resource, &srv, cpu);
+}
+
 void SoftEdges::WriteUav(const Table& table, uint32_t slot, ID3D12Resource* resource, DXGI_FORMAT format) {
   D3D12_UNORDERED_ACCESS_VIEW_DESC uav = {};
   uav.Format = format;
@@ -263,14 +335,24 @@ void SoftEdges::WriteUav(const Table& table, uint32_t slot, ID3D12Resource* reso
   device_->CreateUnorderedAccessView(resource, nullptr, &uav, cpu);
 }
 
-void SoftEdges::ClearTargets(ID3D12GraphicsCommandList* cmd) {
-  for (uint32_t i = 0; i < kTargets; ++i) cmd->ClearRenderTargetView(target_rtv(i), kClearColors[i], 0, nullptr);
-  coverage_valid_ = true;
+void SoftEdges::CentreSamples(ID3D12GraphicsCommandList* cmd, bool centre) {
+  ID3D12GraphicsCommandList1* list = nullptr;
+  if (FAILED(cmd->QueryInterface(IID_PPV_ARGS(&list)))) return;
+  D3D12_SAMPLE_POSITION positions[kLayers] = {};
+  if (centre) list->SetSamplePositions(kLayers, 1, positions);
+  else list->SetSamplePositions(0, 0, nullptr);
+  list->Release();
 }
 
 void SoftEdges::Clear(ID3D12GraphicsCommandList* cmd) {
   std::lock_guard lock(mutex_);
-  if (targets_[0] != nullptr) ClearTargets(cmd);
+  if (targets_[0] == nullptr) return;
+  for (uint32_t i = 0; i < 2 * kTargets; ++i)
+    cmd->ClearRenderTargetView({rtvs_.ptr + static_cast<SIZE_T>(i) * rtv_increment_}, kClearColor, 0, nullptr);
+  CentreSamples(cmd, true);
+  cmd->ClearDepthStencilView(dsv_, D3D12_CLEAR_FLAG_DEPTH, 0.0f, 0, 0, nullptr);
+  CentreSamples(cmd, false);
+  cleared_ = true;
 }
 
 ID3D12Resource* SoftEdges::snapshot(DXGI_FORMAT format, ID3D12Resource** scene) {
@@ -295,19 +377,24 @@ void SoftEdges::Composite(ID3D12GraphicsCommandList* cmd, ID3D12Resource* scene,
                           const Settings& settings) {
   std::lock_guard lock(mutex_);
   snapshot_scene_ = nullptr;
-  if (targets_[0] == nullptr) return;
-  if (!coverage_valid_ || scene == nullptr) {
-    ClearTargets(cmd);
-    return;
-  }
+  if (targets_[0] == nullptr || !cleared_ || scene == nullptr) return;
+  cleared_ = false;
 
   // The scene colour is a typed float texture; views use its own format.
   DXGI_FORMAT scene_format = scene->GetDesc().Format;
   if (scene_format == DXGI_FORMAT_R16G16B16A16_TYPELESS) scene_format = DXGI_FORMAT_R16G16B16A16_FLOAT;
 
   Params params = {};
-  params.depth_tolerance = settings.depth_tolerance;
   params.debug = settings.debug;
+  std::copy_n(settings.tune, 3, params.tune);
+  const auto layers = [&](const Table& table) {  // (and the scene's depth)
+    for (uint32_t i = 0; i < kTargets; ++i) {
+      WriteLayersSrv(table, i, targets_[i], kTargetFormats[i]);
+      WriteSrv(table, kVisibleSlot + i, visible_[i], kTargetFormats[i]);
+    }
+    WriteLayersSrv(table, 2, layer_depth_, DXGI_FORMAT_R32_FLOAT);
+    WriteSrv(table, 3, settings.depth, DepthViewFormat(settings.depth));
+  };
   const auto dispatch = [&](ID3D12PipelineState* pso, const Table& table, uint32_t width, uint32_t height) {
     params.size[0] = width;
     params.size[1] = height;
@@ -319,6 +406,7 @@ void SoftEdges::Composite(ID3D12GraphicsCommandList* cmd, ID3D12Resource* scene,
   constexpr auto kRead = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
   constexpr auto kWrite = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
 
+  CentreSamples(cmd, true);  // (the layers' depth changes state with the places it was drawn with)
   ID3D12DescriptorHeap* heaps[] = {view_heap_};
   cmd->SetDescriptorHeaps(1, heaps);
   cmd->SetComputeRootSignature(root_signature_);
@@ -331,7 +419,7 @@ void SoftEdges::Composite(ID3D12GraphicsCommandList* cmd, ID3D12Resource* scene,
     for (uint32_t i = 0; i < kSnapshots; ++i) {
       snapshots_[i] = CreateTexture(device_, width_, height_, kSnapshotFormats[i],
                                     D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, kRead, nullptr);
-      if (snapshots_[i] != nullptr) snapshots_[i]->SetName(L"Soft edges: colour before the fringe");
+      if (snapshots_[i] != nullptr) snapshots_[i]->SetName(L"Soft edges: colour before the blend");
     }
     snapshot_allocated_ = true;
   } else if (!settings.snapshot && snapshot_allocated_) {
@@ -342,32 +430,34 @@ void SoftEdges::Composite(ID3D12GraphicsCommandList* cmd, ID3D12Resource* scene,
     snapshot_allocated_ = false;
   }
 
-  // Level 0: the lighting and draw ID of core pixels.
+  // Level 0: the light of the visible hair, and the colour of the rest.
   {
-    D3D12_RESOURCE_BARRIER before[kTargets + 3];
+    D3D12_RESOURCE_BARRIER before[2 * kTargets + 4];
     UINT count = 0;
-    for (uint32_t i = 0; i < kTargets; ++i)
+    for (uint32_t i = 0; i < kTargets; ++i) {
       before[count++] = Transition(targets_[i], D3D12_RESOURCE_STATE_RENDER_TARGET, kRead);
+      before[count++] = Transition(visible_[i], D3D12_RESOURCE_STATE_RENDER_TARGET, kRead);
+    }
+    before[count++] = Transition(layer_depth_, D3D12_RESOURCE_STATE_DEPTH_WRITE, kRead);
     if (scene_state != kRead) before[count++] = Transition(scene, scene_state, kRead);
     before[count++] = Transition(levels_[0], kRead, kWrite);
     before[count++] = Transition(id_levels_[0], kRead, kWrite);
     cmd->ResourceBarrier(count, before);
     const Table table = NextTable();
-    WriteSrv(table, 0, targets_[0], kTargetFormats[0]);
-    WriteSrv(table, 1, scene, scene_format);
-    WriteSrv(table, 2, targets_[1], kTargetFormats[1]);
+    layers(table);
+    WriteSrv(table, 4, scene, scene_format);
     WriteUav(table, 0, levels_[0], kLevelFormat);
     WriteUav(table, 1, id_levels_[0], kIdFormat);
-    dispatch(core_colors_, table, width_, height_);
+    dispatch(light_, table, width_, height_);
   }
-  // Coarser levels (the source level is read as the first lighting and ID slots).
+  // Coarser levels (the source level is read as the first light and ID slots).
   for (uint32_t level = 1; level < kLevels; ++level) {
     const D3D12_RESOURCE_BARRIER between[] = {
         Transition(levels_[level - 1], kWrite, kRead), Transition(id_levels_[level - 1], kWrite, kRead),
         Transition(levels_[level], kRead, kWrite), Transition(id_levels_[level], kRead, kWrite)};
     cmd->ResourceBarrier(_countof(between), between);
     const Table table = NextTable();
-    WriteSrv(table, kLightingSlot, levels_[level - 1], kLevelFormat);
+    WriteSrv(table, kLightSlot, levels_[level - 1], kLevelFormat);
     WriteSrv(table, kIdSlot, id_levels_[level - 1], kIdFormat);
     WriteUav(table, 0, levels_[level], kLevelFormat);
     WriteUav(table, 1, id_levels_[level], kIdFormat);
@@ -375,7 +465,7 @@ void SoftEdges::Composite(ID3D12GraphicsCommandList* cmd, ID3D12Resource* scene,
     params.source_size[1] = LevelSize(height_, level - 1);
     dispatch(downsample_, table, LevelSize(width_, level), LevelSize(height_, level));
   }
-  // Blend the fringe into the scene colour.
+  // The hair put together in the scene colour.
   {
     D3D12_RESOURCE_BARRIER before[3 + kSnapshots];
     UINT count = 0;
@@ -390,17 +480,15 @@ void SoftEdges::Composite(ID3D12GraphicsCommandList* cmd, ID3D12Resource* scene,
       params.snapshot_mask |= 1u << i;
     }
     cmd->ResourceBarrier(count, before);
-    WriteSrv(table, 0, targets_[0], kTargetFormats[0]);
-    WriteSrv(table, 3, targets_[2], kTargetFormats[2]);
-    WriteSrv(table, 4, targets_[3], kTargetFormats[3]);
+    layers(table);
     for (uint32_t level = 0; level < kLevels; ++level) {
-      WriteSrv(table, kLightingSlot + level, levels_[level], kLevelFormat);
+      WriteSrv(table, kLightSlot + level, levels_[level], kLevelFormat);
       WriteSrv(table, kIdSlot + level, id_levels_[level], kIdFormat);
     }
     WriteUav(table, 0, scene, scene_format);
-    dispatch(composite_, table, width_, height_);
+    dispatch(resolve_, table, width_, height_);
   }
-  D3D12_RESOURCE_BARRIER after[kTargets + 1 + kSnapshots];
+  D3D12_RESOURCE_BARRIER after[2 * kTargets + 2 + kSnapshots];
   UINT count = 0;
   if (params.snapshot_mask != 0) {
     for (auto* snapshot : snapshots_) {
@@ -410,10 +498,13 @@ void SoftEdges::Composite(ID3D12GraphicsCommandList* cmd, ID3D12Resource* scene,
     snapshot_source_format_ = scene_format;
   }
   if (scene_state != kWrite) after[count++] = Transition(scene, kWrite, scene_state);
-  for (uint32_t i = 0; i < kTargets; ++i)
+  for (uint32_t i = 0; i < kTargets; ++i) {
     after[count++] = Transition(targets_[i], kRead, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    after[count++] = Transition(visible_[i], kRead, D3D12_RESOURCE_STATE_RENDER_TARGET);
+  }
+  after[count++] = Transition(layer_depth_, kRead, D3D12_RESOURCE_STATE_DEPTH_WRITE);
   cmd->ResourceBarrier(count, after);
-  ClearTargets(cmd);
+  CentreSamples(cmd, false);
 }
 
 }  // namespace vegfix

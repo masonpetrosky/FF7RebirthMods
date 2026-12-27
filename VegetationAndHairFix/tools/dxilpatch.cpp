@@ -2,10 +2,10 @@
 // Offline test tool for the DXIL patcher.
 //
 //   dxilpatch <dll dir> <input dir> <output dir> [threshold] [dither strength]
-//   dxilpatch --fringe <dll dir> <input dir> <output dir> [core threshold] [fade from]
+//   dxilpatch --layers <dll dir> <input dir> <output dir>
 //
 // Patches every *.cso in <input dir> and writes patched shaders (and their disassembly) to <output dir>.
-// --fringe writes the soft-edge fringe variants of G-buffer pixel shaders instead.
+// --layers writes the variants of G-buffer pixel shaders that fill the soft edges' layers instead.
 
 #include <chrono>
 #include <cstdio>
@@ -18,30 +18,28 @@
 #include <vector>
 
 #include "dxil_patcher.hpp"
+#include "soft_edges.hpp"
 
 namespace fs = std::filesystem;
 
 int main(int argc, char** argv) {
-  const bool fringe_mode = argc > 1 && std::strcmp(argv[1], "--fringe") == 0;
-  if (fringe_mode) {
+  const bool layer_mode = argc > 1 && std::strcmp(argv[1], "--layers") == 0;
+  if (layer_mode) {
     ++argv;
     --argc;
   }
   if (argc < 4) {
     std::fprintf(stderr,
                  "usage: dxilpatch <dll dir> <input dir> <output dir> [threshold] [dither strength]\n"
-                 "       dxilpatch --fringe <dll dir> <input dir> <output dir> [core threshold] [fade from]\n");
+                 "       dxilpatch --layers <dll dir> <input dir> <output dir>\n");
     return 2;
   }
   vegfix::PatchOptions options;
-  vegfix::FringeOptions fringe;
-  if (fringe_mode) {
-    if (argc > 4) fringe.core_threshold = static_cast<float>(std::atof(argv[4]));
-    if (argc > 5) fringe.fade_from = static_cast<float>(std::atof(argv[5]));
-  } else {
-    if (argc > 4) options.threshold = static_cast<float>(std::atof(argv[4]));
-    if (argc > 5) options.dither_strength = static_cast<float>(std::atof(argv[5]));
-  }
+  if (argc > 4) options.threshold = static_cast<float>(std::atof(argv[4]));
+  if (argc > 5) options.dither_strength = static_cast<float>(std::atof(argv[5]));
+  std::vector<vegfix::Layer> layers;
+  for (uint32_t k = 0; k < vegfix::SoftEdges::kLayers; ++k)
+    layers.push_back({vegfix::SoftEdges::kThresholds[k], 1u << k});
 
   vegfix::DxilPatcher patcher;
   std::string error;
@@ -63,26 +61,26 @@ int main(int argc, char** argv) {
     vegfix::PatchStats stats;
     std::vector<uint8_t> out;
     error.clear();
-    const auto result = fringe_mode ? patcher.MakeFringe(code.data(), code.size(), fringe, &out, &error)
-                                    : patcher.Patch(code.data(), code.size(), options, &out, &stats, &error);
+    const auto result = layer_mode ? patcher.MakeLayers(code.data(), code.size(), layers, &out, &error)
+                                   : patcher.Patch(code.data(), code.size(), options, &out, &stats, &error);
     const std::string name = entry.path().stem().stem().string();
     switch (result) {
       case vegfix::PatchResult::kPatched: {
         ++patched;
-        std::ofstream(output_dir / (name + ".cso"), std::ios::binary).write(reinterpret_cast<const char*>(out.data()), out.size());
+        std::ofstream(output_dir / (name + ".cso"), std::ios::binary)
+            .write(reinterpret_cast<const char*>(out.data()), out.size());
         std::string text;
         if (patcher.dxc().Disassemble(out.data(), out.size(), &text, &error))
           std::ofstream(output_dir / (name + ".ll")) << text;
-        if (fringe_mode)
-          std::printf("fringe   %s\n", name.c_str());
+        if (layer_mode) std::printf("layer    %s\n", name.c_str());
         else
-          std::printf("patched  %s opacity=%d fade=%d other=%d\n", name.c_str(), stats.opacity_tests, stats.fade_tests, stats.other_tests);
+          std::printf("patched  %s opacity=%d fade=%d other=%d\n", name.c_str(), stats.opacity_tests, stats.fade_tests,
+                      stats.other_tests);
         break;
       }
       case vegfix::PatchResult::kNotApplicable:
         ++skipped;
-        if (fringe_mode)
-          std::printf("skipped  %s: %s\n", name.c_str(), error.c_str());
+        if (layer_mode) std::printf("skipped  %s: %s\n", name.c_str(), error.c_str());
         else if (stats.fade_tests || stats.other_tests)
           std::printf("skipped  %s fade=%d other=%d\n", name.c_str(), stats.fade_tests, stats.other_tests);
         break;
@@ -92,8 +90,9 @@ int main(int argc, char** argv) {
         break;
     }
   }
-  const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
-  std::printf("%d %s, %d not applicable, %d failed in %lld ms\n", patched, fringe_mode ? "fringe variants" : "patched", skipped,
-              failed, static_cast<long long>(ms));
+  const auto ms =
+      std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+  std::printf("%d %s, %d not applicable, %d failed in %lld ms\n", patched, layer_mode ? "layer variants" : "patched",
+              skipped, failed, static_cast<long long>(ms));
   return failed ? 1 : 0;
 }

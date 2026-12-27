@@ -16,7 +16,8 @@ degree or two: what the add-on's log calls its heading, printed with every step 
 same up and down, + up, as far as the game lets it); turn=SPEED,SECONDS (turned blindly, pixels every 1/100 s, - to the
 left: a slow frame loses some of it); move=X,Y (the pointer, in the pixels of the pictures this makes, 1280 x 720: home
 opens ReShade's window, and what is clicked there goes back with the settings at the close); click, rightclick;
-wait=SECONDS;
+wait=SECONDS; freeze, step=FPS, run (the game's clock: tools/game_clock.py);
+ini=SECTION/KEY=VALUE (in the installed ini, for an add-on key that reads it again);
 film=SEQUENCE (the frame capturer's, "name:frames:settle:toggles;...", waited for: RayTracing/src/frame_capture.hpp has
 its rules; every step of it starts from the session's own settings, so each names its whole lighting and its own crop);
 big (this step's picture at full size as well). Esc is not among them: the Claude app takes it as its Stop.
@@ -40,6 +41,7 @@ import shared_python  # noqa: F401
 import cabin_sweep
 import check_place
 import game
+import game_clock
 import installed_ini
 import noise_session
 import orbit_session
@@ -48,7 +50,8 @@ from PIL import Image
 
 KEYS = {
     "enter": 0x0D, "space": 0x20, "back": 0x08, "tab": 0x09, "shift": 0x10, "up": 0x26, "down": 0x28, "left": 0x25,
-    "right": 0x27, "home": 0x24, "f2": 0x71, **{c: ord(c.upper()) for c in "abcdefghijklmnopqrstuvwxyz0123456789"},
+    "right": 0x27, "home": 0x24, "f2": 0x71, "f6": 0x75, "f8": 0x77, "f9": 0x78,
+    **{c: ord(c.upper()) for c in "abcdefghijklmnopqrstuvwxyz0123456789"},
 }  # fmt: skip
 EXTENDED = ("up", "down", "left", "right", "home")
 PICTURE = (1280, 720)
@@ -248,6 +251,13 @@ def action_of(step, more=None):
         if any(len(part.split(":")) < 3 for part in value.split(";")):
             raise ValueError(f"a film's step is name:frames:settle:toggles, not {value}")
         return lambda started: capture(started, value)
+    if what == "ini":
+        where, _, setting = value.partition("=")
+        section, _, key = where.rpartition("/")
+        return lambda _started: installed_ini.set_value(section or installed_ini.RAY_TRACING, key, setting)
+    if what in ("freeze", "step", "run"):
+        seconds = game_clock.FROZEN if what == "freeze" else 1.0 / float(value) if what == "step" else None
+        return lambda _started: game_clock.set_step(seconds)
     if what in ("click", "rightclick"):
         return lambda _started: click(*((0x0002, 0x0004) if what == "click" else (0x0008, 0x0010)))
     if more and what in more:
@@ -281,10 +291,11 @@ def carry_out(started, folder, name, steps, more=None):
 
 
 def follow(started, folder, minutes, planned, windows, more=None):
-    """The steps of a session, `planned` or as they are sent. `windows` takes those that open ReShade's window."""
+    """The steps of a session, `planned` or as they are sent. `windows` takes those that change the ini: ReShade's
+    window, and ini=."""
     until = time.monotonic() + 60.0 * minutes
     for name, *steps in planned:
-        windows.extend(step for step in steps if step == "home")
+        windows.extend(step for step in steps if step == "home" or step.startswith("ini="))
         carry_out(started, folder, name, steps, more)
     command = folder / "send.txt"
     while not planned and time.monotonic() < until:
@@ -298,7 +309,7 @@ def follow(started, folder, minutes, planned, windows, more=None):
         if name == "done":
             break
         answer = "ok"
-        windows.extend(step for step in steps if step == "home")
+        windows.extend(step for step in steps if step == "home" or step.startswith("ini="))
         try:
             carry_out(started, folder, name, steps, more)
         except (RuntimeError, ValueError, KeyError) as error:

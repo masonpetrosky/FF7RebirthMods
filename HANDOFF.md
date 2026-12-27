@@ -15,6 +15,9 @@ this page, then `CLAUDE.md` (build, checks, rules for the game), `RayTracing/CLA
 - **Since 2026-12-27 the release has no lighting.** `FF7RebirthMods` is five parts, `FF7RebirthModsLighting` all six
   (`Combined/CMakeLists.txt`). "If the lighting isn't way better in exchange for a way lower frame rate, then what
   we're providing isn't useful." What this page says of the lighting is about the second build.
+- **Hair is blended in layers since 2026-12-27** ([how and how good](VegetationAndHairFix/docs/layered-hair.md)): measured
+  against a true picture in the game's lighting and in both of ours. Open: its cost in a crowded street, and a few
+  flecks of the ribbon's colour in Aerith's hair.
 - **Combined 0.3.0 is private.** "I'm not ready to launch yet" (2026-12-25). Until the user says so nothing goes
   public: no version tag, no Nexus edit, no post. The steps for that day
   are in [docs/one-addon.md](docs/one-addon.md), step 5.

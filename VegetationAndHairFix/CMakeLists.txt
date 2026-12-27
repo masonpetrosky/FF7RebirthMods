@@ -32,14 +32,14 @@ function(shader symbol file profile entry)
   add_custom_command(
     OUTPUT ${header}
     COMMAND ${CMAKE_COMMAND} -E make_directory ${SHADER_DIR}
-    COMMAND ${VHFIX_DXC} -nologo -T ${profile} -E ${entry} -O3 -HV 2021 -Vn ${symbol} -Fh ${header} ${CMAKE_CURRENT_SOURCE_DIR}/src/${file}
-    DEPENDS src/${file} ${VHFIX_DXC} "${VHFIX_DXC_DIR}/dxcompiler.dll"
+    COMMAND ${VHFIX_DXC} -nologo -T ${profile} -E ${entry} -O3 -HV 2021 -Vn ${symbol} -Fh ${header} ${CMAKE_CURRENT_SOURCE_DIR}/${file}
+    DEPENDS ${file} ${VHFIX_DXC} "${VHFIX_DXC_DIR}/dxcompiler.dll"
     VERBATIM)
   set(SHADER_HEADERS ${SHADER_HEADERS} ${header} PARENT_SCOPE)
 endfunction()
-shader(kSoftCoreColors soft_edges.hlsl cs_6_0 CoreColors)
-shader(kSoftDownsample soft_edges.hlsl cs_6_0 Downsample)
-shader(kSoftComposite soft_edges.hlsl cs_6_0 Composite)
+shader(kSoftLight src/soft_edges.hlsl cs_6_0 Light)
+shader(kSoftDownsample src/soft_edges.hlsl cs_6_0 Downsample)
+shader(kSoftResolve src/soft_edges.hlsl cs_6_0 Resolve)
 
 # The add-on's code as a part (docs/one-addon.md, step 3b): an object library, every object kept, for this add-on and
 # the combined one; what links it gets the shared headers.
@@ -64,6 +64,8 @@ target_compile_options(dxilpatch PRIVATE ${WARNINGS})
 target_link_libraries(dxilpatch PRIVATE ff7r_common)
 
 # Offline test of the soft-edge composite with the D3D12 debug layer.
+shader(kTestStrandVertex tools/softedges_test.hlsl vs_6_0 StrandVertex)
+shader(kTestStrandPixel tools/softedges_test.hlsl ps_6_0 StrandPixel)
 add_executable(softedges_test tools/softedges_test.cpp src/soft_edges.cpp ${SHADER_HEADERS})
 target_include_directories(softedges_test PRIVATE src ${SHADER_DIR})
 target_compile_options(softedges_test PRIVATE ${WARNINGS})

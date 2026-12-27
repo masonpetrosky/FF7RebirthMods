@@ -395,61 +395,68 @@ std::vector<std::string_view> Words(std::string_view s) {
   return words;
 }
 
-// The metadata node number of a "!123 = ..." line, or -1.
-int MetadataId(std::string_view line) {
-  if (line.size() < 2 || line[0] != '!' || !std::isdigit(static_cast<unsigned char>(line[1]))) return -1;
-  return std::atoi(std::string(line.substr(1, line.find(' '))).c_str());
-}
+// Adds a uint SV_Coverage to the pixel shader's outputs, with the declaration of the call that stores it. Returns the
+// output's ID, or -1 if the metadata or the declarations have an unexpected shape.
+int AddCoverageOutput(std::vector<std::string>& lines) {
+  // "!28 = !{!29, !47, null}": the fields of the node with this name.
+  const auto node = [&lines](std::string_view name) -> std::string* {
+    for (std::string& line : lines)
+      if (line.rfind(std::string(name) + " = !{", 0) == 0 && line.back() == '}') return &line;
+    return nullptr;
+  };
+  const auto fields = [](const std::string* line) {
+    if (line == nullptr) return std::vector<std::string_view>();
+    const size_t open = line->find("!{") + 2;
+    return SplitArgs(std::string_view(*line).substr(open, line->size() - open - 1));
+  };
+  const auto entries = fields(node("!dx.entryPoints"));
+  if (entries.size() != 1) return -1;
+  const auto entry = fields(node(entries[0]));  // the function, its name, the signatures, ...
+  if (entry.size() != 5) return -1;
+  const auto signatures = fields(node(entry[2]));  // inputs, outputs, ...
+  if (signatures.size() != 3) return -1;
+  std::string* const outputs = node(signatures[1]);
+  const int id = static_cast<int>(fields(outputs).size());
+  if (id == 0) return -1;
 
-// Makes sure the signature element of a pixel shader input marks `component` as read: DXIL keeps the read
-// components in the element's extended properties, {i32 3 (usage mask), i32 mask}. Returns false if the
-// element's metadata has an unexpected shape.
-bool MarkInputComponentUsed(std::vector<std::string>& lines, size_t element_line, int component) {
-  std::string& element = lines[element_line];
-  const size_t close = element.rfind('}');
-  const size_t last_comma = element.rfind(", ", close);
-  if (close == std::string::npos || last_comma == std::string::npos) return false;
-  const std::string props = std::string(Trim(std::string_view(element).substr(last_comma + 2, close - last_comma - 2)));
+  int last = 0;
+  for (const std::string& line : lines)
+    if (line.size() > 1 && line[0] == '!' && std::isdigit(static_cast<unsigned char>(line[1])))
+      last = std::max(last, std::atoi(line.c_str() + 1));
+  const auto name = [last](int n) { return "!" + std::to_string(last + n); };
+  outputs->insert(outputs->size() - 1, ", " + name(1));
 
-  int mask = 0;
-  if (props != "null") {
-    if (props.size() < 2 || props[0] != '!') return false;
-    const int id = std::atoi(props.c_str() + 1);
-    bool found = false;
-    for (const auto& line : lines) {
-      if (MetadataId(line) != id) continue;
-      // "!26 = !{i32 3, i32 7}"
-      const size_t open = line.find("!{");
-      if (open == std::string::npos) return false;
-      const auto fields = SplitArgs(std::string_view(line).substr(open + 2, line.rfind('}') - open - 2));
-      if (fields.size() != 2 || fields[0] != "i32 3" || fields[1].rfind("i32 ", 0) != 0) return false;
-      mask = std::atoi(std::string(fields[1].substr(4)).c_str());
-      found = true;
-      break;
-    }
-    if (!found) return false;
+  constexpr std::string_view kFloatStore = "declare void @dx.op.storeOutput.f32(i32, i32, i32, i8, float)";
+  size_t declaration = SIZE_MAX;
+  for (size_t i = 0; i < lines.size(); ++i) {
+    if (lines[i].find("@dx.op.storeOutput.i32(") != std::string::npos) return -1;
+    if (lines[i].rfind(kFloatStore, 0) == 0) declaration = i;
   }
-  if (mask & (1 << component)) return true;
-
-  int max_id = 0;
-  for (const auto& line : lines) max_id = std::max(max_id, MetadataId(line));
-  const std::string node = "!" + std::to_string(max_id + 1);
-  lines.push_back(node + " = !{i32 3, i32 " + std::to_string(mask | (1 << component)) + "}");
-  element.replace(last_comma + 2, close - last_comma - 2, node);
-  return true;
+  if (declaration == SIZE_MAX) return -1;
+  // (type uint, kind Coverage, one row and column outside the registers; used: its one component)
+  lines.push_back(name(1) + " = !{i32 " + std::to_string(id) + ", !\"SV_Coverage\", i8 5, i8 14, " + name(2) +
+                  ", i8 0, i32 1, i8 1, i32 -1, i8 -1, " + name(3) + "}");
+  lines.push_back(name(2) + " = !{i32 0}");
+  lines.push_back(name(3) + " = !{i32 3, i32 1}");
+  const std::string attributes = lines[declaration].substr(kFloatStore.size());
+  lines.insert(lines.begin() + static_cast<std::ptrdiff_t>(declaration) + 1,
+               "declare void @dx.op.storeOutput.i32(i32, i32, i32, i8, i32)" + attributes);
+  return id;
 }
 
 }  // namespace
 
-bool MakeFringeDisassembly(std::string& text, const FringeOptions& options, std::string* reason) {
+bool MakeLayersDisassembly(std::string& text, const std::vector<Layer>& layers, std::string* reason) {
   std::string local_reason;
   if (reason == nullptr) reason = &local_reason;
   const auto fail = [reason](const char* why) {
     *reason = why;
     return false;
   };
+  if (layers.empty()) return fail("no layers");
   if (text.find(kNoiseScale) == std::string::npos || text.find("@dx.op.discard") == std::string::npos)
     return fail("no dithered discard");
+  if (text.find("SV_Coverage") != std::string::npos) return fail("a coverage of its own");
 
   ParsedFunction f = ParseFunction(text);
   if (f.end_line == 0 || f.blocks.empty()) return fail("no entry function");
@@ -481,8 +488,8 @@ bool MakeFringeDisassembly(std::string& text, const FringeOptions& options, std:
   if (compares == 1 && !alpha.empty() && alpha[0] != '%') return fail("constant opacity");  // opaque, nothing to blend
   if (compares != 1 || alpha.empty() || !f.defs.count(alpha)) return fail("unexpected opacity comparison");
 
-  // The fringe keeps every fragment more opaque than fade_from (but no fully transparent ones).
-  const float min_alpha = std::max(std::min(options.fade_from, options.core_threshold - 0.01f), 1.0f / 255.0f);
+  // The first layer keeps every fragment more opaque than its threshold (but no fully transparent ones).
+  const float min_alpha = std::max(layers[0].threshold, 1.0f / 255.0f);
   if (!ReplaceConstant(f.lines[f.instructions[opacity->m_index].line], kNoiseScale, FloatLiteral(0.0f)) ||
       !ReplaceConstant(f.lines[f.instructions[opacity->t_index].line], kNoiseBias, FloatLiteral(min_alpha)))
     return fail("could not rewrite the threshold");
@@ -517,21 +524,6 @@ bool MakeFringeDisassembly(std::string& text, const FringeOptions& options, std:
     alpha_here = "%vf.alpha";
   }
 
-  // SV_Position is an input of every pixel shader; its z is the fragment's depth.
-  size_t position_line = SIZE_MAX;
-  int position_id = -1;
-  for (size_t i = f.end_line; i < f.lines.size(); ++i) {
-    const std::string& line = f.lines[i];
-    const size_t at = line.find(", !\"SV_Position\", ");
-    if (MetadataId(line) < 0 || at == std::string::npos) continue;
-    const size_t open = line.find("!{i32 ");
-    if (open == std::string::npos || open > at) continue;
-    position_id = std::atoi(line.c_str() + open + 6);
-    position_line = i;
-  }
-  if (position_line == SIZE_MAX || !MarkInputComponentUsed(f.lines, position_line, 2))
-    return fail("no usable SV_Position input");
-
   // SV_Target0..3 are the first outputs (scene colour, GBufferA, GBufferB, GBufferC = base colour): check the
   // signature table in the header comment.
   int targets = 0;
@@ -547,12 +539,7 @@ bool MakeFringeDisassembly(std::string& text, const FringeOptions& options, std:
   }
   if (targets != 4) return fail("outputs are not SV_Target0..3");
 
-  // The stores to SV_Target0..3. The fringe pass reads SV_Target3's base colour and writes four targets:
-  //   SV_Target0  x: 1 for the solid core      y: depth of a fringe fragment (MAX-blended: the nearest)
-  //               z: depth of a core fragment  w: fringe opacity (MAX-blended)
-  //   SV_Target1  the core's base colour, w: 1 for the core (blended by w, so fringe fragments leave it)
-  //   SV_Target2  fringe base colour times fringe opacity, w: fringe opacity (summed)
-  //   SV_Target3  1 for a fringe fragment (the add-on blends its draw's ID into the target by it)
+  // The stores to SV_Target0..3: the layer takes SV_Target1's normal and SV_Target3's base colour.
   struct Store {
     size_t line = SIZE_MAX;
     std::string value;
@@ -598,80 +585,56 @@ bool MakeFringeDisassembly(std::string& text, const FringeOptions& options, std:
       return fail("base colour computed after the stores");
   }
   const std::string albedo[3] = {stores[3][0].value, stores[3][1].value, stores[3][2].value};
-  // An unlit material writes no base colour (its colour is emissive, in SV_Target0): its fringe would come out black.
+  // An unlit material writes no base colour (its colour is emissive, in SV_Target0): its layers would come out black.
   if (albedo[0] == albedo[1] && albedo[1] == albedo[2] && albedo[0] == FloatLiteral(0.0f))
     return fail("unlit material");
-  const std::string values[4][4] = {
-      {"%vf.r", "%vf.g", "%vf.b", "%vf.w"},
-      {albedo[0], albedo[1], albedo[2], "%vf.r"},
-      {"%vf.ar", "%vf.ag", "%vf.ab", "%vf.w"},
-      {"%vf.ff", "%vf.ff", "%vf.ff", "%vf.ff"},
+  const auto store = [&f, &stores, kStoreCall](int output, int component, const std::string& value) {
+    std::string& line = f.lines[stores[output][component].line];
+    const size_t at = line.find(", float ", line.find(kStoreCall));
+    const size_t close = line.find(')', at);
+    if (at == std::string::npos || close == std::string::npos) return false;
+    line.replace(at + 8, close - at - 8, value);
+    return true;
   };
-  for (int output = 0; output < 4; ++output) {
-    for (int c = 0; c < 4; ++c) {
-      std::string& line = f.lines[stores[output][c].line];
-      const size_t value = line.find(", float ", line.find(kStoreCall));
-      const size_t close = line.find(')', value);
-      if (value == std::string::npos || close == std::string::npos) return fail("unexpected SV_Target store");
-      line.replace(value + 8, close - value - 8, values[output][c]);
-    }
+  if (!store(0, 0, albedo[0]) || !store(0, 1, albedo[1]) || !store(0, 2, albedo[2]) || !store(0, 3, alpha_here) ||
+      !store(1, 3, FloatLiteral(1.0f)))
+    return fail("unexpected SV_Target store");
+
+  // The layers the fragment is opaque enough for, as the samples it covers.
+  std::vector<std::string> coverage;
+  std::string samples = std::to_string(layers[0].samples);
+  for (size_t i = 1; i < layers.size(); ++i) {
+    const std::string n = std::to_string(i);
+    coverage.push_back("  %vf.over" + n + " = fcmp fast ogt float " + alpha_here + ", " +
+                       FloatLiteral(layers[i].threshold));
+    coverage.push_back("  %vf.of" + n + " = select i1 %vf.over" + n + ", i32 " + std::to_string(layers[i].samples) +
+                       ", i32 0");
+    coverage.push_back("  %vf.to" + n + " = or i32 " + samples + ", %vf.of" + n);
+    samples = "%vf.to" + n;
   }
 
-  // Fringe opacity: the texture's own opacity (what the game's dithering averages to), faded in over 0.1 from
-  // `fade` so the faintest parts drop out, plus a steep knee (1 - core) * (opacity / core)^16 that only reaches the
-  // core's edge, where it makes the fringe meet the solid core at full opacity.
-  const float core = options.core_threshold;
-  const float fade = std::min(options.fade_from, core - 0.01f);
-  constexpr float kFadeWidth = 0.1f;
-  const std::string a = alpha_here;
-  std::vector<std::string> computed = {
-      "  %vf.z = call float @dx.op.loadInput.f32(i32 4, i32 " + std::to_string(position_id) +
-          ", i32 0, i8 2, i32 undef)",
-      "  %vf.core = fcmp fast oge float " + a + ", " + FloatLiteral(core),
-      "  %vf.r = select i1 %vf.core, float " + FloatLiteral(1.0f) + ", float " + FloatLiteral(0.0f),
-      "  %vf.g = select i1 %vf.core, float " + FloatLiteral(0.0f) + ", float %vf.z",
-      "  %vf.b = select i1 %vf.core, float %vf.z, float " + FloatLiteral(0.0f),
-      "  %vf.m = fmul fast float " + a + ", " + FloatLiteral(1.0f / core),
-      "  %vf.m2 = fmul fast float %vf.m, %vf.m",
-      "  %vf.m4 = fmul fast float %vf.m2, %vf.m2",
-      "  %vf.m8 = fmul fast float %vf.m4, %vf.m4",
-      "  %vf.m16 = fmul fast float %vf.m8, %vf.m8",
-      "  %vf.knee = fmul fast float %vf.m16, " + FloatLiteral(1.0f - core),
-      "  %vf.base = fadd fast float " + a + ", %vf.knee",
-      "  %vf.d = fadd fast float " + a + ", " + FloatLiteral(-fade),
-      "  %vf.rm = fmul fast float %vf.d, " + FloatLiteral(1.0f / kFadeWidth),
-      "  %vf.rover = fcmp fast ogt float %vf.rm, " + FloatLiteral(1.0f),
-      "  %vf.r1 = select i1 %vf.rover, float " + FloatLiteral(1.0f) + ", float %vf.rm",
-      "  %vf.runder = fcmp fast olt float %vf.r1, " + FloatLiteral(0.0f),
-      "  %vf.ramp = select i1 %vf.runder, float " + FloatLiteral(0.0f) + ", float %vf.r1",
-      "  %vf.c0 = fmul fast float %vf.base, %vf.ramp",
-      "  %vf.over = fcmp fast ogt float %vf.c0, " + FloatLiteral(1.0f),
-      "  %vf.c = select i1 %vf.over, float " + FloatLiteral(1.0f) + ", float %vf.c0",
-      "  %vf.w = select i1 %vf.core, float " + FloatLiteral(0.0f) + ", float %vf.c",
-      "  %vf.isf = fcmp fast ogt float %vf.w, " + FloatLiteral(0.0f),
-      "  %vf.ff = select i1 %vf.isf, float " + FloatLiteral(1.0f) + ", float " + FloatLiteral(0.0f),
-  };
-  const std::vector<std::string> weighted = {
-      "  %vf.ar = fmul fast float %vf.w, " + albedo[0],
-      "  %vf.ag = fmul fast float %vf.w, " + albedo[1],
-      "  %vf.ab = fmul fast float %vf.w, " + albedo[2],
-  };
-
-  // Insert: the phi after the block's own phis, the computation right after the discard, the weighted base colour
-  // right before the first store.
+  // Insert the phi after the block's own phis, the coverage before the first store.
   std::vector<std::string> out;
-  out.reserve(f.lines.size() + computed.size() + weighted.size() + 2);
+  out.reserve(f.lines.size() + inserted_phi.size() + coverage.size() + 8);
   const size_t phi_after = [&] {
     size_t line = f.blocks[discard_block].label_line;
     while (line + 1 < f.lines.size() && f.lines[line + 1].find(" = phi ") != std::string::npos) ++line;
     return line;
   }();
+  size_t coverage_store = 0;
   for (size_t i = 0; i < f.lines.size(); ++i) {
-    if (i == first_store) out.insert(out.end(), weighted.begin(), weighted.end());
+    if (i == first_store) {
+      out.insert(out.end(), coverage.begin(), coverage.end());
+      coverage_store = out.size();
+      out.emplace_back();
+    }
     out.push_back(std::move(f.lines[i]));
     if (i == phi_after) out.insert(out.end(), inserted_phi.begin(), inserted_phi.end());
-    if (i == discard->line) out.insert(out.end(), computed.begin(), computed.end());
   }
+  const int output = AddCoverageOutput(out);
+  if (output < 0) return fail("unexpected output signature");
+  out[coverage_store] =
+      "  call void @dx.op.storeOutput.i32(i32 5, i32 " + std::to_string(output) + ", i32 0, i8 0, i32 " + samples + ")";
   text = JoinLines(out);
   return true;
 }
@@ -685,12 +648,12 @@ PatchResult DxilPatcher::Patch(const void* code, size_t size, const PatchOptions
   return PatchResult::kPatched;
 }
 
-PatchResult DxilPatcher::MakeFringe(const void* code, size_t size, const FringeOptions& options,
-                                    std::vector<uint8_t>* fringe, std::string* error) const {
+PatchResult DxilPatcher::MakeLayers(const void* code, size_t size, const std::vector<Layer>& layers,
+                                    std::vector<uint8_t>* variant, std::string* error) const {
   std::string text;
   if (!dxc_.Disassemble(code, size, &text, error)) return PatchResult::kFailed;
-  if (!MakeFringeDisassembly(text, options, error)) return PatchResult::kNotApplicable;
-  if (!dxc_.Assemble(text, fringe, error)) return PatchResult::kFailed;
+  if (!MakeLayersDisassembly(text, layers, error)) return PatchResult::kNotApplicable;
+  if (!dxc_.Assemble(text, variant, error)) return PatchResult::kFailed;
   return PatchResult::kPatched;
 }
 
