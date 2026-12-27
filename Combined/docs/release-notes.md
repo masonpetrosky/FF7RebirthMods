@@ -9,7 +9,7 @@ RayTracing/docs/release-notes-draft.md, 0.1.0's text in 8a5bfaf. -->
 ## What is in it
 
 - **Vegetation and Hair Fix**: trees and grass without the grainy dithering, and soft edges on hair and fur. New since 0.3.1: hair keeps its soft edges in every frame, with DLSS Frame Generation too; the hotkeys work only while the game is in front.
-- **NPC Motion**: townspeople and other characters no longer smear under DLSS, and DLSS Balanced (58%) joins the game's resolution options. New since 0.2.0: NVIDIA's current DLSS models in place of the old one the game asks for (see below), Frame Generation's preset B for those who install NVIDIA's newer Streamline, and a character fix that goes by the game's own frames, not the generated ones between them.
+- **NPC Motion**: townspeople and other characters no longer smear under DLSS, and DLSS Balanced (58%) joins the game's resolution options. New since 0.2.0: NVIDIA's current DLSS models in place of the old one the game asks for (see below), Frame Generation's preset B with NVIDIA's newer Streamline, and HDR menus that look right in its generated frames, and a character fix that goes by the game's own frames, not the generated ones between them.
 - **Streaming Fix** (new): fewer long frames while the game loads new areas. The game keeps its upload memory between bursts of streaming, and log lines no longer wait for the disk.
 - **Frame Limit**: one limit on the frames your display shows, generated ones included, in place of the game's 120 FPS cap. NVIDIA Reflex stays on without frame generation.
 - **Anisotropic Filtering**: 16x instead of the game's 4x, so floors and roads stay sharp further away.
@@ -20,9 +20,9 @@ Each fix has its own section in `FF7RebirthMods.ini`; `Load=0` leaves it out. Th
 
 The game asks for DLSS model E, which NVIDIA has deprecated. NPC Motion asks for the one NVIDIA recommends: K at Quality, Balanced and native resolution, M at Performance, L at Ultra Performance. RTX 20 and 30 cards get K in every mode, and so does the game's own DLSS 310.3, which has no L or M. They hold the picture steadier in motion and cost frames, as the table shows. E is one setting away.
 
-We recommend NVIDIA's newer DLSS file, 310.9.16, which has models L and M. It is in the [Streamline 2.14.16](https://github.com/NVIDIA-RTX/Streamline/releases/tag/v2.14.16) download, and `INSTALL.txt` says where it goes and how to undo it. It is NVIDIA's, so it is not in our zip.
+We recommend NVIDIA's newer files: DLSS 310.9.16, which has models L and M, and Streamline 2.14.16, the part that runs Frame Generation. Both are in the [Streamline 2.14.16](https://github.com/NVIDIA-RTX/Streamline/releases/tag/v2.14.16) download, and `INSTALL.txt` says where they go and how to undo it. They are NVIDIA's, so they are not in our zip.
 
-The same download has newer Streamline files, which allow Frame Generation's preset B. Those are optional. In our test, generated frames then no longer tore the scene around menu text, with preset A or B, but the Commands Menu's frosted panel lost its frosting in them while the camera moved. Preset B came a little closer to the game's own HUD than A, too little to see by eye.
+The newer Streamline allows Frame Generation's preset B, and generated frames no longer tear the scene around menu text. On its own it also shows the scene too strongly through the game's HDR menus in those frames. NPC Motion corrects that: in our test 0.01% of the Commands Menu was visibly off in generated frames, against 1.1% without the correction. Tested in HDR at 2x, with that menu and the minimap; not in battle, in SDR or above 2x.
 
 ## What it costs
 

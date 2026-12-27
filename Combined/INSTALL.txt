@@ -51,34 +51,30 @@ DLSS models
 * The Ray Reconstruction switch is off. It is meant for ray-traced
   light, which this add-on does not have.
 
-NVIDIA's newer DLSS file, recommended
-The game comes with DLSS 310.3. The newer file brings models L and M.
+NVIDIA's newer files, recommended
+The game comes with DLSS 310.3 and Streamline 2.8, the part that runs
+Frame Generation. The newer DLSS brings models L and M. The newer
+Streamline allows Frame Generation's preset B, which handles the HUD
+apart from the scene: generated frames no longer tear the scene around
+menu text. This add-on adapts the game's HDR menus to it. Without the
+add-on, the scene shows too strongly through them in those frames.
 1. Download streamline-sdk-v2.14.16.zip (276 MB) from
    https://github.com/NVIDIA-RTX/Streamline/releases/tag/v2.14.16
-2. Close the game. From the game's main folder, back up nvngx_dlss.dll in
+2. Close the game. From the game's main folder, back up the files in
    both of these places:
-   Engine\Plugins\DLSSSubset\Binaries\ThirdParty\Win64
-   Engine\Plugins\StreamlineSubset\Binaries\ThirdParty\Win64
-3. Copy nvngx_dlss.dll from the ZIP's bin\x64 folder over both.
-To check, press Home in the game and open NPC Motion: its DLSS line names
-the version. The NVIDIA app can override the models. To undo, put your
-backup back, or let Steam verify the game's files. A game update can bring
-the old file back as well.
-
-Newer Streamline files, optional, for DLSS Frame Generation
-The same ZIP has Streamline 2.14.16, which allows Frame Generation's
-preset B. In our test the generated frames then no longer tore the scene
-around menu text, with preset A or B. In exchange the frosted panel of
-the Commands Menu lost its frosting in those frames while the camera
-moved. Preset B came a little closer to the game's own HUD than A, too
-little to see by eye. Keep the game's files if you prefer the panels.
-1. Back up the 16 files in
-   Engine\Plugins\StreamlineSubset\Binaries\ThirdParty\Win64
-2. Copy the files with the same names from bin\x64 over them, all 16.
+   Engine\Plugins\DLSSSubset\Binaries\ThirdParty\Win64 (1 file)
+   Engine\Plugins\StreamlineSubset\Binaries\ThirdParty\Win64 (16 files)
+3. From the ZIP's bin\x64 folder, copy the files with the same names
+   over them: nvngx_dlss.dll in the first place, all 16 in the second.
    Leave its "development" folder alone, and keep the sl files together:
    all old or all new.
-With Frame Generation on, the DLSS-FG line under NPC Motion then says that
-UI recomposition was accepted: that is preset B.
+To check, press Home in the game and open NPC Motion: its DLSS line names
+the version. With Frame Generation on, the DLSS-FG line says that UI
+recomposition was accepted: that is preset B. The NVIDIA app can override
+the models. To undo, put your backup back, or let Steam verify the game's
+files. A game update can bring the old files back as well.
+We tested this in HDR at 2x, with the Commands Menu and the minimap; not
+in battle, in SDR or above 2x.
 
 What it costs
 We timed the same Chapter 12 flight twice each way, 143 seconds a time,

@@ -40,9 +40,9 @@ Open the NPC Motion overlay to check the runtime and what the current view reque
 Expand **NPC Motion and DLSS diagnostics** for motion counts, hook details and Ray Reconstruction guide views.
 
 Without Ray Reconstruction, **Auto** asks for the Super Resolution model NVIDIA recommends in place of the game's
-deprecated E, which stays the fastest choice. Restart after a change. We recommend NVIDIA's newer DLSS file: the
-[installation guide](../Combined/INSTALL.txt) says where it goes, and what newer Streamline files change. What each model costs
-is in [the measurements](docs/dlss-models.md).
+deprecated E, which stays the fastest choice. Restart after a change. We recommend NVIDIA's newer DLSS and Streamline
+files: the [installation guide](../Combined/INSTALL.txt) says where they go. What each model costs is in
+[the measurements](docs/dlss-models.md).
 
 Rebirth runs DLSS super resolution through Square Enix's own NGX integration. Checked against NVIDIA's DLSS
 Programming Guide (31 March 2026) at 4K output in Performance mode (render 1920x1080):
@@ -125,7 +125,7 @@ window is in front and neither Alt nor Ctrl is held.
 | `RayReconstructionPreset` | Auto | Request F on 310.9+, D on 310.3. Manual choices are D, E and F, subject to the library check. |
 | `SuperResolutionPreset` | -1 | The model while Ray Reconstruction is off. -1 (Auto): NVIDIA's for the mode (K, M at Performance, L at Ultra Performance), K on RTX 20/30 and with DLSS files older than 310.5. 0 keeps the game's E; 5 and 10–13 request E and J through M. |
 | `DlssFgPresetB` | 1 | Request Frame Generation's preset B, which handles the HUD apart from the scene. Needs Streamline 2.11+ and `nvngx_dlssg.dll` 310.6+. |
-| `DlssFgHdrUiAlpha` | 1 | Supply 8-bit HUD opacity in HDR when the request succeeds. |
+| `DlssFgHdrUiAlpha` | 1 | Supply 8-bit HUD opacity in HDR when the request succeeds, converted to the way Frame Generation mixes HUD and scene. |
 | `DlssProbe` | 0 | Development: log what the game passes to DLSS to `FF7RebirthNpcMotion_dlss.log` (F6 logs 120 evaluations). |
 
 ## Building

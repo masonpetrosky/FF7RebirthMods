@@ -19,6 +19,15 @@ using Microsoft::WRL::ComPtr;
 // GPU resources for extracting 8-bit R8_UNORM UIAlpha from CompositeSDRTexture (4-deep ring for 2x-4x FG frames in
 // flight).
 constexpr uint32_t kUiAlphaRingSize = 4;
+constexpr uint32_t kUiAlphaSources = 3;                        // CompositeSDRTexture, the UI, the scene
+constexpr uint32_t kUiAlphaDescriptors = kUiAlphaSources + 1;  // and the UAV
+
+// A texture the pass reads, in the state the game's list has it in there.
+struct UiAlphaSource {
+  ID3D12Resource* texture = nullptr;
+  D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_COMMON;
+};
+
 struct UiAlphaPass {
   BeginDispatchFn begin_dispatch = nullptr;
   EndDispatchFn end_dispatch = nullptr;
@@ -26,7 +35,7 @@ struct UiAlphaPass {
   ID3D12Device* device = nullptr;  // non-owning identity check
   ComPtr<ID3D12RootSignature> root_sig;
   ComPtr<ID3D12PipelineState> pso;
-  ComPtr<ID3D12DescriptorHeap> heap;  // kUiAlphaRingSize * 2 (SRV + UAV per slot)
+  ComPtr<ID3D12DescriptorHeap> heap;  // kUiAlphaDescriptors per slot
   uint32_t desc_inc = 0;
   ComPtr<ID3D12Resource> ring[kUiAlphaRingSize];
   D3D12_RESOURCE_STATES ring_state[kUiAlphaRingSize] = {};
@@ -53,16 +62,16 @@ struct UiAlphaPass {
     width = w;
     height = h;
 
-    // Root signature: [0] 4 root constants (b0), [1] descriptor table (SRV t0, UAV u0).
+    // Root signature: [0] 4 root constants (b0), [1] descriptor table (SRVs t0-t2, UAV u0).
     D3D12_DESCRIPTOR_RANGE ranges[2] = {};
     ranges[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-    ranges[0].NumDescriptors = 1;
+    ranges[0].NumDescriptors = kUiAlphaSources;
     ranges[0].BaseShaderRegister = 0;
     ranges[0].OffsetInDescriptorsFromTableStart = 0;
     ranges[1].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
     ranges[1].NumDescriptors = 1;
     ranges[1].BaseShaderRegister = 0;
-    ranges[1].OffsetInDescriptorsFromTableStart = 1;
+    ranges[1].OffsetInDescriptorsFromTableStart = kUiAlphaSources;
 
     D3D12_ROOT_PARAMETER params[2] = {};
     params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
@@ -94,7 +103,7 @@ struct UiAlphaPass {
 
     D3D12_DESCRIPTOR_HEAP_DESC hd = {};
     hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
-    hd.NumDescriptors = kUiAlphaRingSize * 2;
+    hd.NumDescriptors = kUiAlphaRingSize * kUiAlphaDescriptors;
     hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
     if (FAILED(dev->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&heap)))) {
       failed = true;
@@ -123,7 +132,7 @@ struct UiAlphaPass {
       ring_state[i] = D3D12_RESOURCE_STATE_COMMON;
 
       D3D12_CPU_DESCRIPTOR_HANDLE uav_cpu = heap->GetCPUDescriptorHandleForHeapStart();
-      uav_cpu.ptr += static_cast<SIZE_T>(i * 2 + 1) * desc_inc;
+      uav_cpu.ptr += static_cast<SIZE_T>(i * kUiAlphaDescriptors + kUiAlphaSources) * desc_inc;
       D3D12_UNORDERED_ACCESS_VIEW_DESC uav = {};
       uav.Format = DXGI_FORMAT_R8_UNORM;
       uav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
@@ -132,8 +141,10 @@ struct UiAlphaPass {
     return true;
   }
 
+  // With the HDR10 UI and the scene without it (both or neither) the opacity is the one for mixing in their codes.
   ID3D12Resource* Dispatch(void* cmd_in, ID3D12Resource* ui_sdr, DXGI_FORMAT sdr_fmt, D3D12_RESOURCE_STATES sdr_state,
-                           uint32_t w, uint32_t h, uint32_t invert_alpha) {
+                           uint32_t w, uint32_t h, uint32_t invert_alpha, UiAlphaSource ui = {},
+                           UiAlphaSource scene = {}) {
     std::lock_guard lock(mutex);
     ComPtr<ID3D12GraphicsCommandList> held;
     if (begin_dispatch) held.Attach(static_cast<ID3D12GraphicsCommandList*>(begin_dispatch(cmd_in)));
@@ -156,31 +167,36 @@ struct UiAlphaPass {
     slot = (slot + 1) % kUiAlphaRingSize;
     ID3D12Resource* dst = ring[idx].Get();
 
-    // Create SRV for this frame's CompositeSDRTexture in slot idx*2.
+    // This slot's SRVs: CompositeSDRTexture and, for the HDR10 mix, the UI and the scene (else null views).
+    const bool hdr_mix = ui.texture && scene.texture;
+    if (!hdr_mix) ui = scene = {};
+    const UiAlphaSource sources[kUiAlphaSources] = {{ui_sdr, sdr_state}, ui, scene};
     DXGI_FORMAT srv_fmt = DXGI_FORMAT_B8G8R8A8_UNORM;
     if (sdr_fmt == DXGI_FORMAT_R8G8B8A8_TYPELESS || sdr_fmt == DXGI_FORMAT_R8G8B8A8_UNORM ||
         sdr_fmt == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB) {
       srv_fmt = DXGI_FORMAT_R8G8B8A8_UNORM;
     }
     D3D12_CPU_DESCRIPTOR_HANDLE srv_cpu = heap->GetCPUDescriptorHandleForHeapStart();
-    srv_cpu.ptr += static_cast<SIZE_T>(idx * 2) * desc_inc;
-    D3D12_SHADER_RESOURCE_VIEW_DESC srv = {};
-    srv.Format = srv_fmt;
-    srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-    srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-    srv.Texture2D.MipLevels = 1;
-    dev->CreateShaderResourceView(ui_sdr, &srv, srv_cpu);
+    srv_cpu.ptr += static_cast<SIZE_T>(idx * kUiAlphaDescriptors) * desc_inc;
+    for (uint32_t i = 0; i < kUiAlphaSources; ++i, srv_cpu.ptr += desc_inc) {
+      D3D12_SHADER_RESOURCE_VIEW_DESC srv = {};
+      srv.Format = i == 0 ? srv_fmt : DXGI_FORMAT_R10G10B10A2_UNORM;
+      srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+      srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+      srv.Texture2D.MipLevels = 1;
+      dev->CreateShaderResourceView(sources[i].texture, &srv, srv_cpu);
+    }
 
-    // Transition src -> NON_PIXEL_SHADER_RESOURCE (if needed) and dst -> UNORDERED_ACCESS.
-    D3D12_RESOURCE_BARRIER pre[2] = {};
-    uint32_t pre_n = 0;
-    const bool transition_src = (sdr_state != D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE) &&
-                                ((sdr_state & D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE) == 0);
-    if (transition_src) {
-      pre[pre_n].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-      pre[pre_n].Transition = {ui_sdr, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, sdr_state,
-                               D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE};
-      ++pre_n;
+    // Transition the sources -> NON_PIXEL_SHADER_RESOURCE (where needed) and dst -> UNORDERED_ACCESS.
+    D3D12_RESOURCE_BARRIER pre[kUiAlphaSources + 1] = {}, post[kUiAlphaSources + 1] = {};
+    uint32_t pre_n = 0, post_n = 0;
+    for (const UiAlphaSource& source : sources) {
+      if (!source.texture || (source.state & D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE) != 0) continue;
+      pre[pre_n].Type = post[post_n].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+      pre[pre_n++].Transition = {source.texture, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, source.state,
+                                 D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE};
+      post[post_n++].Transition = {source.texture, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+                                   D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, source.state};
     }
     if (ring_state[idx] != D3D12_RESOURCE_STATE_UNORDERED_ACCESS) {
       pre[pre_n].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
@@ -194,26 +210,17 @@ struct UiAlphaPass {
     cmd->SetDescriptorHeaps(1, heaps);
     cmd->SetComputeRootSignature(root_sig.Get());
     cmd->SetPipelineState(pso.Get());
-    const uint32_t constants[4] = {w, h, invert_alpha, 0u};
+    const uint32_t constants[4] = {w, h, invert_alpha, hdr_mix ? 1u : 0u};
     cmd->SetComputeRoot32BitConstants(0, 4, constants, 0);
     D3D12_GPU_DESCRIPTOR_HANDLE table_gpu = heap->GetGPUDescriptorHandleForHeapStart();
-    table_gpu.ptr += static_cast<UINT64>(idx * 2) * desc_inc;
+    table_gpu.ptr += static_cast<UINT64>(idx * kUiAlphaDescriptors) * desc_inc;
     cmd->SetComputeRootDescriptorTable(1, table_gpu);
     cmd->Dispatch((w + 7) / 8, (h + 7) / 8, 1);
 
-    // Transition dst -> NON_PIXEL_SHADER_RESOURCE for Streamline, and restore src to its original state.
-    D3D12_RESOURCE_BARRIER post[2] = {};
-    uint32_t post_n = 0;
+    // Transition dst -> NON_PIXEL_SHADER_RESOURCE for Streamline; the sources go back to the game's states.
     post[post_n].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-    post[post_n].Transition = {dst, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-                               D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE};
-    ++post_n;
-    if (transition_src) {
-      post[post_n].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-      post[post_n].Transition = {ui_sdr, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
-                                 D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, sdr_state};
-      ++post_n;
-    }
+    post[post_n++].Transition = {dst, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                                 D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE};
     cmd->ResourceBarrier(post_n, post);
     ring_state[idx] = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
     guard.ran = true;

@@ -117,19 +117,34 @@ from the game's own. Kalm's inn, 4K HDR, 2× at 48 shown frames a second, the Co
 slowly, four turns of 38 generated pictures a session. The HUD is what stays the same in all the game's own pictures;
 the share of it more than 8 of 255 levels off in the generated ones, as the mean of each turn:
 
-| Streamline | DLSS-G | Preset | HUD off in generated pictures | Frosted panel |
+| Streamline | DLSS-G | Preset | HUD off in generated pictures | The scene behind the menu's panel |
 | --- | --- | --- | --- | --- |
-| 2.8 (the game's) | 310.3 | A | 0.10-0.11% | frosted |
-| 2.8 | 310.9.16 | A | 0.09-0.11% | frosted |
-| 2.14.16 | 310.9.16 | A, two sessions | 1.7-2.8% | sharp scene behind it |
-| 2.14.16 | 310.9.16 | B, two sessions | 0.4-1.6% | sharp scene behind it |
+| 2.8 (the game's) | 310.3 | A | 0.10-0.11% | faint, as in the game's own |
+| 2.8 | 310.9.16 | A | 0.09-0.11% | faint |
+| 2.14.16 | 310.9.16 | A, two sessions | 1.7-2.8% | far too strong |
+| 2.14.16 | 310.9.16 | B, two sessions | 0.4-1.6% | far too strong |
 
-The game's own pictures are 0.00-0.16% off. So preset B runs, and comes closer to the game's HUD than A on the same
-files, but by eye the two look alike. The visible change is Streamline's. With 2.8 the scene around the menu's text is
-torn in generated pictures (ragged blocks, pieces of letters); with 2.14.16 it is clean, and the panel loses its
-frosting while the camera moves, as if the HUD were laid over the scene without the game's blur. Standing still, all are
-the same. The minimap's compass letters double with both presets. A very fast turn stops generation for a while.
-Not tested: battle, other menus, more than 2×. Hence the guide: the DLSS file for everyone, Streamline as a choice.
+The game's own pictures are 0.00-0.16% off. With 2.8 the scene around the menu's text is torn in generated pictures
+(ragged blocks, pieces of letters); with 2.14.16 it is clean. The minimap's compass letters double with both presets
+while the map turns. A very fast turn stops generation for a while.
+
+**Why the panel turned see-through, and the fix (2026-12-27).** First read as a lost frosting; the game blurs nothing
+there. It mixes in linear light, `shown = UI + (1 - opacity) * scene` (98% of the scene's detail measured under the
+panel, so faint beside the panel's light that it does not show). DLSS-G takes the UI out of the shown picture and lays
+it over the generated scene **in the HDR10 codes themselves**: its own textures (`shown_frames`' "textures") hold
+`code(shown) - (1 - opacity) * code(scene)`, to 0.0007 of a code. Under that panel the scene's share is 0.05 in codes
+and the opacity said 0.78. So `fg_ui_alpha.hlsl` writes the opacity that gives the game's mix in codes,
+`1 - (code(UI + (1 - opacity) * scene) - code(UI)) / code(scene)`, from the two pictures that the game tags.
+
+| Streamline 2.14.16, preset B, slow turns | Menu off | Members panel off |
+| --- | --- | --- |
+| The game's opacity (0.3.0 of that morning), three turns | 1.06-1.19% | 0.49-0.55% |
+| Converted, two turns | 0.010-0.012% | 0.000-0.001% |
+| The game's own pictures, all five | 0.01-0.05% | 0.00-0.03% |
+
+The pass takes 0.13 ms a rendered frame at 4K on an RTX 5070 Ti (0.06 before; `fg_ui_alpha_test` times it).
+Preset A gets no converted opacity: the tag is only sent once recomposition is accepted. Not tested: battle, other
+menus, more than 2x, SDR (the pass runs on HDR10 tags only). Hence the guide: the newest files for everyone.
 
 The game sends its Frame Generation options once: the overlay's switch changes nothing until Frame Generation is turned
 off and on in the game's menu (its tooltip says so). A comparison needs a session for each preset, checked by `UIR=` in

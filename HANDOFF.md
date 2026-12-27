@@ -110,9 +110,10 @@ flights now, so `flight_table.py` no longer reads the older sets.
    **The release without it** (`captures/compare/no_lighting`, the Chapter 12 flight, two runs each): 164.8 FPS with the
    Frame Limit alone, 160.9 with the five fixes and the game's DLSS model E, 141.5 with K, 130.3 as they come (M). The
    default is NVIDIA's recommended model since then (the user: "Doesn't NVIDIA recommend only presets K-M?"), and the
-   guide recommends NVIDIA's newer DLSS file. Newer Streamline is optional: with it, and with preset A or B alike,
-   generated pictures no longer tear the scene around the HUD, and its frosted panels lose their frosting while the
-   camera moves ([DLSS models](NpcMotion/docs/dlss-models.md)). Left before a launch: pictures of the fixes, and which
+   guide recommends NVIDIA's newest files, Streamline too (the user, 2026-12-27: "we should adapt to the newest
+   version"): with it generated pictures no longer tear the scene around the HUD, and our opacity pass now makes up for
+   the way it mixes HDR menus ([DLSS models](NpcMotion/docs/dlss-models.md)). Not looked at with it: battle, SDR, more
+   than 2x. Left before a launch: pictures of the fixes, and which
    Nexus page it gets ([step 5](docs/one-addon.md)).
    **Looked at** (2026-12-27, films of 2026-12-25, 32 matched stills of those four openings, `captures/compare/verdict/`):
    no still is far better than the game's. Path tracing is a little better by the inn's lamp and on some skin and hair,

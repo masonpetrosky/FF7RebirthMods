@@ -216,6 +216,11 @@ std::atomic<uint32_t> g_output_height{0};
 
 UiAlphaPass g_ui_alpha_pass;
 
+// The scene without the UI as the tag just before the UI's gave it (the game tags the two in turn on one list), and
+// that list. Only the thread that records the tags reads it, and only until the UI's tag.
+thread_local UiAlphaSource t_scene;
+thread_local void* t_scene_cmd = nullptr;
+
 void Log(int level, const std::string& msg) {
   if (g_logger) g_logger(level, ("[DLSS-FG] " + msg).c_str());
 }
@@ -366,6 +371,18 @@ void RecordTags(const char* api_name, const sl::ResourceTag* tags, uint32_t num_
   }
 }
 
+// A tag's texture if it is HDR10 of that size in a known state.
+UiAlphaSource Hdr10Source(const sl::ResourceTag& tag, uint64_t width, uint32_t height) {
+  if (!tag.resource || !tag.resource->native || tag.resource->type != sl::ResourceType::eTex2d ||
+      tag.resource->state == ~0u)
+    return {};
+  auto* const texture = static_cast<ID3D12Resource*>(tag.resource->native);
+  const D3D12_RESOURCE_DESC desc = texture->GetDesc();
+  if (desc.Format != DXGI_FORMAT_R10G10B10A2_UNORM || (width != 0 && (desc.Width != width || desc.Height != height)))
+    return {};
+  return {texture, static_cast<D3D12_RESOURCE_STATES>(tag.resource->state)};
+}
+
 // When HDR mode tags UIColorAndAlpha as R10G10B10A2_UNORM (only 2 bits of alpha), optionally extract full 8-bit alpha
 // from FF7 Rebirth's Slate CompositeSDRTexture into our R8_UNORM ring and tag kBufferTypeUIAlpha (69).
 void ClearUIAlphaTagIfActive(const sl::ViewportHandle& vp, void* cmd_buf) {
@@ -396,7 +413,14 @@ void MaybeInject8BitUIAlpha(const sl::ViewportHandle& vp, const sl::ResourceTag*
   }
   for (uint32_t i = 0; i < num_tags; ++i) {
     const sl::ResourceTag& t = tags[i];
+    if (t.type == sl::kBufferTypeHUDLessColor) {
+      t_scene = Hdr10Source(t, 0, 0);
+      t_scene_cmd = cmd_buf;
+    }
     if (t.type != sl::kBufferTypeUIColorAndAlpha) continue;
+    const UiAlphaSource tagged_scene = t_scene_cmd == cmd_buf ? t_scene : UiAlphaSource{};
+    t_scene = {};
+    t_scene_cmd = nullptr;
     // If the game clears UIColorAndAlpha (menus, pause, loading), clear our UIAlpha tag too!
     if (!t.resource || !t.resource->native || t.resource->type != sl::ResourceType::eTex2d || !cmd_buf) {
       ClearUIAlphaTagIfActive(vp, cmd_buf);
@@ -424,7 +448,15 @@ void MaybeInject8BitUIAlpha(const sl::ViewportHandle& vp, const sl::ResourceTag*
     const auto sdr_fmt = static_cast<DXGI_FORMAT>(g_ui_sdr_fmt.load());
     const auto sdr_state = static_cast<D3D12_RESOURCE_STATES>(g_ui_sdr_state.load());
     const uint32_t invert = g_ui_sdr_invert_alpha.load();
-    ID3D12Resource* alpha_tex = g_ui_alpha_pass.Dispatch(cmd_buf, ui_sdr, sdr_fmt, sdr_state, sw, sh, invert);
+    // For DLSS-G's mix in HDR10 codes the pass needs both pictures; without the scene it is the game's plain opacity.
+    UiAlphaSource scene;
+    if (tagged_scene.texture) {
+      const D3D12_RESOURCE_DESC desc = tagged_scene.texture->GetDesc();
+      if (desc.Width == sw && desc.Height == sh) scene = tagged_scene;
+    }
+    const UiAlphaSource ui = scene.texture ? Hdr10Source(t, sw, sh) : UiAlphaSource{};
+    ID3D12Resource* alpha_tex =
+        g_ui_alpha_pass.Dispatch(cmd_buf, ui_sdr, sdr_fmt, sdr_state, sw, sh, invert, ui, scene);
     if (!alpha_tex) {
       ClearUIAlphaTagIfActive(vp, cmd_buf);
       continue;
@@ -469,8 +501,9 @@ void MaybeInject8BitUIAlpha(const sl::ViewportHandle& vp, const sl::ResourceTag*
       char msg[240];
       snprintf(msg, sizeof(msg),
                "HDR 8-bit UIAlpha(69) tag accepted: extracting %ux%u R8_UNORM from CompositeSDRTexture (fmt=%u "
-               "state=0x%x invert=%u)",
-               sw, sh, static_cast<uint32_t>(sdr_fmt), static_cast<uint32_t>(sdr_state), invert);
+               "state=0x%x invert=%u, %s)",
+               sw, sh, static_cast<uint32_t>(sdr_fmt), static_cast<uint32_t>(sdr_state), invert,
+               ui.texture ? "for the mix in HDR10 codes" : "the game's own: no scene tag before it");
       Log(0, msg);
     }
   }

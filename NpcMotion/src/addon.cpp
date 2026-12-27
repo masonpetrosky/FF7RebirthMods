@@ -1538,8 +1538,8 @@ void OnOverlay(effect_runtime*) {
     g_part.WriteIniInt(L"DlssFgHdrUiAlpha", fg_hdr_alpha ? 1 : 0);
   }
   ImGui::SetItemTooltip(
-      "Extracts full 8-bit UI opacity from Slate's CompositeSDRTexture into R8_UNORM UIAlpha(69),\n"
-      "replacing FF7 Rebirth's 2-bit R10G10B10A2 alpha that causes brightness strobing on pause menus.");
+      "In HDR, tells Frame Generation how much of the scene each part of the HUD lets through, in 8 bits and as it\n"
+      "mixes the two. Off: the game's 2 bits, with flicker in menus and the scene too strong behind their panels.");
   ImGui::EndDisabled();
   ImGui::TextWrapped("DLSS-FG: %s", npcmotion::dlss_fg::Status().c_str());
 
