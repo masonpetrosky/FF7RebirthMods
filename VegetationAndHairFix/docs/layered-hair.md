@@ -69,12 +69,19 @@ RTX 5070 Ti, 4K with DLSS Performance (1920x1080 inside), frames with soft edges
 | Cloud in a room in Kalm | 0.21 ms |
 | Cloud's face filling the picture's height | 0.28 ms |
 | All seven of the party on screen (16 hair draws) | 0.58 ms |
+| Kalm's square: eleven people close by, watching the dancers | 0.53 ms |
+| Kalm's square, from the fruit stall to the arch: about twenty people, most of them far off | 0.74 ms |
+| Kalm's square: the audience close by and the square behind it, about thirty people | 0.95 ms |
+
+The time from frame to frame grows a little less: by 0.53, 0.52 and 0.83 ms in the three views of the square, which is
+118 to 111, 102 to 97 and 97 to 90 frames a second (the clock frozen, soft edges on and off by turns). The number of
+heads decides it more than their size: small heads far away cost nearly as much as close ones.
 
 Each step for the seven, 2026-12-27: five layers drawn one by one 1.16 ms, five in one draw (eight samples) 0.76 ms,
 four in one draw 0.58 ms. The fifth layer was worth 3% of the score, for twice the memory. The targets take 56 bytes a
 pixel of the render resolution and the light levels about 12: 140 MB at 1920x1080, 560 MB at 3840x2160.
 
-Not measured: a street with a crowd, and this version's cost with our lighting on.
+Not measured: this version's cost with our lighting on.
 
 ## Traps
 

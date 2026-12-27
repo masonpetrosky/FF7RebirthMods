@@ -131,7 +131,8 @@ in the ini, 0 = none. They work while the game's window is in front and neither 
 
 - It applies to every material that uses this dithering. Grass and foliage follow the scenery
   settings; fur is on skinned meshes, so it follows the character settings.
-- Soft edges cost about 0.2 ms a frame in play and 0.6 ms with all seven of the party on screen (4K
+- Soft edges cost about 0.2 ms a frame with only Cloud on screen, 0.6 ms with all seven of the party and 0.5 to
+  0.8 ms in Kalm's crowded square (4K
   with DLSS Performance, RTX 5070 Ti): two extra draws per hair, fur or eyelash mesh and a few
   compute passes at render resolution after the fog pass. They take about 140 MB of video memory
   there, 560 MB at a render resolution of 3840x2160. They need the game's fog pass, which every area tested so
