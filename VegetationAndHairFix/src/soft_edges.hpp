@@ -3,6 +3,7 @@
 
 #include <d3d12.h>
 
+#include <atomic>
 #include <cstdint>
 #include <mutex>
 #include <string>
@@ -30,10 +31,12 @@ class SoftEdges {
 
   struct Settings {
     uint32_t debug = 0;  // 1 = the hair's opacity, 2 = its light alone, 3 = the game's own hair pixels
-    // How light is shared among the pixels round one, and the opacity that counts as solid (soft_edges.hlsl's g_spread
-    // and the three after it).
-    float tune[4] = {1.0f, 0.001f, 32.0f, 0.78f};
-    ID3D12Resource* depth = nullptr;  // the scene's, readable by compute shaders
+    // How light is shared among the pixels round one, the opacity that counts as solid, and how long light is kept
+    // (soft_edges.hlsl's g_spread and the four after it).
+    static constexpr uint32_t kTunes = 5;
+    float tune[kTunes] = {1.0f, 0.001f, 32.0f, 0.78f, 24.0f};
+    ID3D12Resource* depth = nullptr;     // the scene's, readable by compute shaders
+    ID3D12Resource* velocity = nullptr;  // the game's (R16G16_UNORM), readable by compute shaders; null: none is kept
     // Ray Reconstruction needs the colour before transparency. Its format is known only after the blend.
     bool snapshot = false;
     uint64_t present = 0;  // the present count, for what the blend replaces (ReleaseRetired)
@@ -56,6 +59,9 @@ class SoftEdges {
   bool Matches(uint32_t width, uint32_t height) const;
   uint32_t width() const { return width_; }  // 0 before the first EnsureSize
   uint32_t height() const { return height_; }
+  uint32_t TakeHistoryUsed() {
+    return history_used_.exchange(0);
+  }  // blends that used the kept light, since the last call
   // The first of kTargets consecutive RTV descriptors (one descriptor range for OMSetRenderTargets).
   D3D12_CPU_DESCRIPTOR_HANDLE layer_rtvs() const { return rtvs_; }
   D3D12_CPU_DESCRIPTOR_HANDLE visible_rtvs() const {
@@ -88,6 +94,7 @@ class SoftEdges {
     D3D12_GPU_DESCRIPTOR_HANDLE gpu;
   };
   Table NextTable();
+  bool EnsureHistory();
   void WriteSrv(const Table& table, uint32_t slot, ID3D12Resource* resource, DXGI_FORMAT format);
   void WriteLayersSrv(const Table& table, uint32_t slot, ID3D12Resource* resource, DXGI_FORMAT format);
   void WriteUav(const Table& table, uint32_t slot, ID3D12Resource* resource, DXGI_FORMAT format);
@@ -115,6 +122,16 @@ class SoftEdges {
   D3D12_CPU_DESCRIPTOR_HANDLE rtvs_ = {};
   D3D12_CPU_DESCRIPTOR_HANDLE dsv_ = {};
   bool cleared_ = false;  // since the last blend
+  // The light kept from frame to frame: written by one blend, read by the next. Made at the first blend with motion.
+  static constexpr uint32_t kKept = 2, kHistoryTextures = kKept + 2;
+  static constexpr DXGI_FORMAT kHistoryFormats[kHistoryTextures] = {
+      DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R32G32_FLOAT,
+      DXGI_FORMAT_R16G16B16A16_FLOAT};
+  ID3D12Resource* history_[2][kHistoryTextures] = {};
+  uint32_t history_written_ = 0;
+  bool history_valid_ = false, history_failed_ = false;
+  uint64_t history_present_ = 0;
+  std::atomic<uint32_t> history_used_{0};
   static constexpr DXGI_FORMAT kSnapshotFormats[] = {DXGI_FORMAT_R11G11B10_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT};
   static constexpr uint32_t kSnapshots = sizeof(kSnapshotFormats) / sizeof(kSnapshotFormats[0]);
   ID3D12Resource* snapshots_[kSnapshots] = {};

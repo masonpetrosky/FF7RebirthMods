@@ -14,6 +14,13 @@
 // puts each pixel together: every layer's own base colour and opacity, lit as the pixels round it are that show the
 // same draw at that depth and lie, and behind them what shows between the hair.
 //
+// Which hair pixels are visible, and so whose light is known, changes with the noise from frame to frame. Light taken
+// from one frame alone flickers in blots as large as it is spread. So it is a running mean: each pixel keeps the light
+// of two surfaces (the first and the last that show), how much light went into it and their depths. The next frame
+// takes it along the hair's motion, for surfaces at the same depth, and adds its own by how much it knows.
+// What lies behind the hair is kept the same way, with how often it is seen: through deep hair one pixel in hundreds
+// shows it for one frame, and a bright room behind dark hair flashed up around each of them.
+//
 // Opacities count as shares of g_solid. Hair is painted 80 to 85% opaque where it is dense, and yet the game's picture
 // shows it solid there: in six captures the shown density is the opacity over 0.78 (docs/layered-hair.md).
 
@@ -28,12 +35,23 @@ cbuffer Params : register(b0) {
   float g_depth_tolerance; // relative depth difference at which another pixel's light counts 1/e
   float g_normal_power;    // how much alike two strands must lie
   float g_solid;           // a strand this opaque counts as solid
-  uint2 g_pad;
+  float g_history;         // the most a kept light counts, in weights of one frame's (0: none is kept)
+  uint g_pad;
 };
 
 static const uint kLevels = 6;
 static const float kMaxLight = 64.0;
 static const int kReach = 2;
+static const uint kKept = 2;
+static const float kBackShare = 0.125;  // what one frame counts in what is kept of the back
+static const float kBackMost = 2.0;     // it shows at most this many times as much as it is seen round the pixel
+// The relative depth difference at which a kept light counts 1/e: strands lie millimetres apart, and a wide one mixes
+// their light (a tenth of the fine detail at 0.004); but a strand that moves on the screen moves in depth too, about
+// 0.0006 for a pixel (its size against the distance), and a tight one then drops the light.
+static const float kKeptDepth = 0.001;
+static const float kKeptDepthMoved = 0.002;  // more of it for each pixel moved
+static const float kKeptDepthMost = 0.006;
+static const float kKnownWell = 0.15;  // a strand's light counts whole from here (a pixel that shows it: 1)
 
 Texture2DMS<float4> g_albedo : register(t0);     // base colour, opacity
 Texture2DMS<float4> g_normal : register(t1);     // normal as the G-buffer has it, draw ID
@@ -44,10 +62,17 @@ Texture2D<float4> g_light[kLevels] : register(t5);  // hair: its light; the rest
 Texture2D<float> g_id[kLevels] : register(t11);     // the draw's ID, 0 where no hair is visible
 Texture2D<float4> g_visible_albedo : register(t17);
 Texture2D<float4> g_visible_normal : register(t18);
+Texture2D<float4> g_kept_light[kKept] : register(t19);  // the frame before: light, how much of it there is
+Texture2D<float2> g_kept_depth : register(t21);
+Texture2D<float4> g_kept_back : register(t22);  // what is behind the hair times how often it is seen, and that
+Texture2D<float2> g_velocity : register(t23);  // the game's: this frame's clip position less the last one's, 0 = none
 RWTexture2D<float4> g_out : register(u0);
 RWTexture2D<float> g_out_id : register(u1);
 RWTexture2D<float4> g_before_packed : register(u2);
 RWTexture2D<float4> g_before_wide : register(u3);
+RWTexture2D<float4> g_keep_light[kKept] : register(u4);
+RWTexture2D<float2> g_keep_depth : register(u6);
+RWTexture2D<float4> g_keep_back : register(u7);
 
 float Luminance(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
 
@@ -112,6 +137,14 @@ float4 FarLight(uint2 p, float id, float depth) {
   return sum;
 }
 
+// Where the hair at a pixel was in the frame before, in pixels.
+float2 Before(int2 q, float2 center) {
+  const float2 stored = g_velocity[q];
+  if (all(stored <= 0.0)) return center;
+  const float2 moved = (stored - 32767.0 / 65535.0) / (0.499 * 0.5);
+  return center - moved * float2(0.5, -0.5) * float2(g_size);
+}
+
 [numthreads(8, 8, 1)]
 void Resolve(uint2 p : SV_DispatchThreadID) {
   if (any(p >= g_size)) return;
@@ -123,6 +156,7 @@ void Resolve(uint2 p : SV_DispatchThreadID) {
     g_out[p] = float4((own_id > 0.0 ? 1.0 : 0.0).xxx, scene.a);
     return;
   }
+  g_keep_depth[p] = 0.0;
   if (g_albedo.Load(p, 0).a <= 0.0) {  // no hair at all
     if (g_debug != 0) g_out[p] = float4(0.0.xxx, scene.a);
     return;
@@ -149,7 +183,10 @@ void Resolve(uint2 p : SV_DispatchThreadID) {
   const float falloff = -0.5 / (g_spread * g_spread);
   // (Light is summed as colour over base colour, so that dark strands with a shine do not count for more than they show.)
   float3 lit[kLayers], base[kLayers];
-  [unroll] for (k = 0; k < kLayers; ++k) lit[k] = base[k] = 0.0;
+  float known[kLayers];
+  [unroll] for (k = 0; k < kLayers; ++k) lit[k] = base[k] = known[k] = 0.0;
+  int2 nearest = p;
+  float nearest_far = 1e9;
   float hidden[kLayers], open[kLayers];
   [unroll] for (k = 0; k < kLayers; ++k) hidden[k] = open[k] = 0.0;
   int x, y;
@@ -167,6 +204,10 @@ void Resolve(uint2 p : SV_DispatchThreadID) {
         else if (there_id <= 0.0 && there_depth < own_depth) hidden[k] += close;
       }
       if (there_id <= 0.0) continue;
+      if (dot(float2(x, y), float2(x, y)) < nearest_far) {
+        nearest_far = dot(float2(x, y), float2(x, y));
+        nearest = q;
+      }
       const float3 lie = normalize(g_visible_normal[q].xyz * 2.0 - 1.0 + 1e-5);
       const float3 painted = Divisor(g_visible_albedo[q].rgb);
       [unroll] for (k = 0; k < kLayers; ++k) {
@@ -175,11 +216,41 @@ void Resolve(uint2 p : SV_DispatchThreadID) {
         const float w = near * exp(-apart / g_depth_tolerance) * pow(saturate(dot(lie, normal[k])), g_normal_power);
         lit[k] += there * painted * w;
         base[k] += painted * w;
+        known[k] += w;
       }
     }
   }
 
-  float3 color = 0.0, light_sum = 0.0;
+  // What the frame before kept of the four pixels round where this one's hair was.
+  float4 kept[4 * kKept];
+  float kept_depth[4 * kKept], kept_near[4 * kKept];
+  float4 kept_back = 0.0;
+  float kept_back_near = 0.0;
+  const float2 before = Before(nearest, float2(p) + 0.5) - 0.5;
+  const float same_depth = min(kKeptDepth + kKeptDepthMoved * length(before - float2(p)), kKeptDepthMost);
+  const bool keeping = g_history > 0.0 && nearest_far < 1e9;
+  [unroll] for (uint i = 0; i < 4; ++i) {
+    const int2 corner = int2(floor(before)) + int2(i & 1, i >> 1);
+    const float2 share = 1.0 - abs(float2(corner) - before);
+    const bool in_view = keeping && all(corner >= 0) && all(corner < int2(g_size));
+    const float2 depths = in_view ? g_kept_depth[corner] : 0.0;
+    if (depths.x > 0.0) {
+      kept_back += g_kept_back[corner] * share.x * share.y;
+      kept_back_near += share.x * share.y;
+    }
+    [unroll] for (k = 0; k < kKept; ++k) {
+      kept[i * kKept + k] = in_view ? g_kept_light[k][corner] : 0.0;
+      kept_depth[i * kKept + k] = depths[k];
+      kept_near[i * kKept + k] = share.x * share.y;
+    }
+  }
+  float4 keep[kKept];
+  float2 keep_depth = 0.0;
+  [unroll] for (k = 0; k < kKept; ++k) keep[k] = 0.0;
+
+  float3 color = 0.0, light_sum = 0.0, unknown = 0.0;
+  float unknown_share = 0.0;
+  uint unknown_layer = 0;
   float covered = 0.0, weight = 0.0, last = own_depth + 1.0;
   [unroll] for (k = 0; k < kLayers; ++k) {
     if (!own_surface[k]) continue;
@@ -189,18 +260,74 @@ void Resolve(uint2 p : SV_DispatchThreadID) {
     if (share <= 0.0) continue;
     covered += share;
     last = min(last, depth[k]);
-    float3 l;
-    if (Luminance(base[k]) > 1e-3) {
-      l = lit[k] / base[k];
-    } else {
-      const float4 far_light = FarLight(p, id[k], depth[k]);
-      if (far_light.w <= 0.0) continue;  // (no light of its draw anywhere near: the others take its share)
-      l = far_light.rgb / far_light.w;
+    // This frame's light by how much of it there is, and the kept one by how much went into it.
+    float3 past = 0.0;
+    float past_near = 1e-6, past_known = 0.0;
+    [unroll] for (uint j = 0; j < 4 * kKept; ++j) {
+      if (kept_depth[j] <= 0.0) continue;
+      const float n = kept_near[j] * exp(-Apart(kept_depth[j], depth[k]) / same_depth);
+      past += kept[j].rgb * n;
+      past_known += kept[j].a * n;
+      past_near += n;
     }
-    color += share * Divisor(albedo[k].rgb) * l;
-    light_sum += share * l;
-    weight += share;
+    const float now = Luminance(base[k]) > 1e-3 ? known[k] : 0.0;
+    const float sum = now + past_known;
+    const float3 l = sum > 1e-3 ? ((now > 0.0 ? lit[k] / base[k] : 0.0) * now + past / past_near * past_known) / sum
+                                : 0.0;
+    const uint slot = keep_depth.x > 0.0 ? 1 : 0;
+    keep[slot] = float4(l, min(sum, g_history));
+    if (slot == 0) keep_depth.x = depth[k];
+    else keep_depth.y = depth[k];
+    const float trust = saturate(sum / kKnownWell);
+    color += share * trust * Divisor(albedo[k].rgb) * l;
+    light_sum += share * trust * l;
+    weight += share * trust;
+    if (trust < 1.0) {
+      unknown += share * (1.0 - trust) * Divisor(albedo[k].rgb);
+      unknown_share += share * (1.0 - trust);
+      unknown_layer = k;
+    }
   }
+  // Strands whose light is hardly known are lit as the others at this pixel are; only without any, as their wider
+  // surroundings. (Those for every such strand put sunlit dashes on hair in the shade, and flashes at its edge.)
+  if (unknown_share > 0.0) {
+    float4 others = float4(light_sum, weight);
+    if (weight < 0.02) others = FarLight(p, id[unknown_layer], depth[unknown_layer]);
+    if (others.w > 0.0) {
+      color += unknown * others.rgb / others.w;
+      light_sum += unknown_share * others.rgb / others.w;
+      weight += unknown_share;
+    }
+  }
+  // What lies behind the hair, at the pixel itself and those round it, and how much of them show it.
+  float4 back = 0.0;
+  float seen = 0.0;
+  const float left = 1.0 - covered;
+  if (left > 0.002) {
+    const float farther = last * (1.0 - 1e-5);
+    float all_round = 0.0;
+    [loop] for (y = -kReach; y <= kReach; ++y) {
+      [loop] for (x = -kReach; x <= kReach; ++x) {
+        const int2 q = int2(p) + int2(x, y);
+        if (any(q < 0) || any(q >= int2(g_size))) continue;
+        const float w = exp(-0.7 * dot(float2(x, y), float2(x, y)));
+        all_round += w;
+        // (Hair round it is none of what lies behind: any at this pixel is in its layers.)
+        if (g_depth[q] < farther && g_id[0][q] <= 0.0) back += float4(g_light[0][q].rgb, 1.0) * w;
+      }
+    }
+    back /= all_round;
+    seen = back.a;
+    if (kept_back_near > 0.01) {  // (how often it was seen before this frame, which might be the one in hundreds)
+      kept_back /= kept_back_near;
+      seen = kept_back.a;
+      back = lerp(kept_back, back, kBackShare);
+    }
+  }
+  g_keep_back[p] = back;
+  g_keep_light[0][p] = keep[0];
+  g_keep_light[1][p] = keep[1];
+  g_keep_depth[p] = keep_depth;
   if (g_debug == 1) {
     g_out[p] = float4(covered.xxx, scene.a);
     return;
@@ -213,28 +340,10 @@ void Resolve(uint2 p : SV_DispatchThreadID) {
     g_out[p] = float4(light_sum / weight * 0.2, scene.a);
     return;
   }
-  // What lies behind the hair shows at the pixel itself or at those round it.
-  const float left = 1.0 - covered;
-  if (left > 0.002) {
-    float4 back = 0.0;
-    const float farther = last * (1.0 - 1e-5);
-    if (own_id <= 0.0) {
-      back = float4(scene.rgb, 1.0);
-    } else {
-      [loop] for (y = -kReach; y <= kReach; ++y) {
-        [loop] for (x = -kReach; x <= kReach; ++x) {
-          const int2 q = int2(p) + int2(x, y);
-          if (any(q < 0) || any(q >= int2(g_size))) continue;
-          // (Hair round it is none of what lies behind: any at this pixel is in its layers.)
-          if (g_depth[q] >= farther || g_id[0][q] > 0.0) continue;
-          back += float4(g_light[0][q].rgb, 1.0) * exp(-0.7 * dot(float2(x, y), float2(x, y)));
-        }
-      }
-    }
-    if (back.w > 0.0) {
-      color += left * back.rgb / back.w;
-      weight += left;
-    }
+  if (back.a > 1e-5) {
+    const float shows = min(left, kBackMost * seen);
+    color += shows * (own_id <= 0.0 ? scene.rgb : back.rgb / back.a);
+    weight += shows;
   }
   g_out[p] = float4(color / weight, scene.a);
 }

@@ -27,6 +27,11 @@ transparency between the strands, and its edges were heavier than painted.
 - After fog, `Light` takes the light of every visible hair pixel (its colour over its base colour) and `Resolve` puts
   each pixel together front to back: each layer's exact share, lit as the 5x5 pixels round it are that show the same draw
   at that depth and lie. What is behind the hair comes from the pixel itself or from neighbours that show no hair.
+- The light is a running mean over about four frames (`g_history`), and so is what lies behind the hair and how often it
+  is seen. Two surfaces a pixel are kept with their depths and followed along the game's own motion (the G-buffer pass's
+  seventh target). A kept light counts for a surface at the same depth: within 0.001 of it where the hair stands still,
+  up to 0.006 where it moves.
+- A strand whose light is hardly known (`kKnownWell`) is lit as the other strands at its pixel are.
 
 ## How it is judged
 
@@ -60,7 +65,31 @@ Ray tracing was scored with an earlier version (five layers, all ten cuts as the
 soft edges. In Cloud's close-up the finest detail is 98.5% of the reference's (the game's grain: 114%). Under path
 tracing the flicker from frame to frame is about half the game's.
 
-## What it costs
+## Flicker
+
+The first version flickered more than the game's own hair (the user, 2026-12-27: "quite a bit of flickering in some
+scenes/camera angles"). The light came from the few pixels the noise showed in that one frame. Spread over 5x5 pixels,
+the game's fine grain became blots as wide as a lock, and a bright room behind dark hair flashed up round the one pixel
+in hundreds that showed it.
+
+Measured with the game's clock frozen (`tools/game_clock.py`): the jump between frames that is no steady motion, after a
+blur of 3 pixels at 4K, in PQ x 10,000, and the number of spots that flash. Each number is from two runs by turns.
+
+| View | The game | First version | Now |
+| --- | --- | --- | --- |
+| Cloud in the sun on the inn's balcony, close | 1.15, 0 spots | 1.8, 7 to 11 spots | 0.9, 2 spots |
+| Cloud on the dark stairs of the inn, close | 0.7, 0 spots | 1.2 to 1.4, 6 spots | 1.0, 2 spots |
+| Cloud in the room, from behind | 1.05 | not in this run | 1.1 |
+| Cloud's face, path tracing | 0.9 | 0.7 | 0.6 |
+
+The worst flash in the sun went from 94 to 16 (the game: 7), on the stairs from up to 155 to 12 (the game: 8). On the
+dark stairs the hair still flickers a little more than the game's.
+
+The false light was easier to see than its flicker: sunlit dashes all over the shaded side of the hair. A strand whose
+light nobody knows took that of its wider surroundings. Now it takes the light of the other strands at its pixel.
+
+Turning the camera leaves no trails behind the hair.
+
 
 RTX 5070 Ti, 4K with DLSS Performance (1920x1080 inside), frames with soft edges against frames without:
 
@@ -78,8 +107,9 @@ The time from frame to frame grows a little less: by 0.53, 0.52 and 0.83 ms in t
 heads decides it more than their size: small heads far away cost nearly as much as close ones.
 
 Each step for the seven, 2026-12-27: five layers drawn one by one 1.16 ms, five in one draw (eight samples) 0.76 ms,
-four in one draw 0.58 ms. The fifth layer was worth 3% of the score, for twice the memory. The targets take 56 bytes a
-pixel of the render resolution and the light levels about 12: 140 MB at 1920x1080, 560 MB at 3840x2160.
+four in one draw 0.58 ms. The fifth layer was worth 3% of the score, for twice the memory. The light kept from frame to
+frame added 0.01 to 0.03 ms in two views of a room. The targets take 56 bytes a pixel of the render resolution, the
+light levels about 12 and what is kept 64: 270 MB at 1920x1080, 1.1 GB at 3840x2160.
 
 Not measured: this version's cost with our lighting on.
 
@@ -91,4 +121,12 @@ Not measured: this version's cost with our lighting on.
 - Scene depth has to be the exact one. Half precision mixes up strands that lie close together.
 - NVIDIA's driver 32.0.16.2147 leaves old depth behind when only some rectangles of the layers' depth buffer are cleared
   (`softedges_test` found it). The add-on clears all of it.
+- Barriers are recorded on other threads, ahead of the blend. The motion target's "render target" state seen at the blend
+  is the next frame's: taken for this one's, it dropped the kept light in one frame of eight, and in some places in all.
+  `ReloadKey` logs how many blends used what was kept: look there before believing a comparison.
+- A setting for the kept light that is perfect with the clock frozen can fail in motion: within 0.001 of the depth, 8 to
+  56% of a moving head's hair kept its light; with the tolerance that grows with the motion, 84 to 99%.
+- Fine detail measured as contrast also counts false specks of light. Look at the picture before keeping it.
+- The kept depths need 32 bits. Rounded to 16 they lost a fifth of the kept light.
+- Compare flicker by turns, each version twice: something behind the hair can start to flash between two runs.
 - A few faint flecks of the ribbon's colour are left in Aerith's hair.

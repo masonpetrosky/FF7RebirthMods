@@ -7,7 +7,7 @@ ReShade add-on removing foliage dithering (clean alpha-test DXIL patch) and blen
 - `../common/` holds `pipeline_recipe.cpp/.hpp` (PSO cloning, also used for water reflections) and `crc32.hpp`.
 - `config/`: `FF7RebirthVegetationAndHairFix.ini` (`[VegetationAndHairFix]`).
 - `tools/`: `dxilpatch.cpp` (offline DXIL patcher CLI), `softedges_test.cpp` (D3D12 debug-layer test for `soft_edges.hlsl`: random frames against the passes worked out on the CPU; `--time`: what they take).
-- Dev ini keys: `ReloadKey` (a virtual-key code: rereads the options in the game), `SoftEdgesView` (1-3, the debug views), `SoftEdgesTune` (spread, depth tolerance, normal power, the opacity that counts as solid), `SoftEdgesShader` (a compiled `Resolve` to try).
+- Dev ini keys: `ReloadKey` (a virtual-key code: rereads the options in the game), `SoftEdgesView` (1-3, the debug views), `SoftEdgesTune` (spread, depth tolerance, normal power, the opacity that counts as solid, how much light is kept from the frames before: 0 = none), `SoftEdgesShader` (a compiled `Resolve` to try).
 - `docs/`: `layered-hair.md` (how the hair is judged and what it scored), `release-notes.md`, comparison PNGs.
 
 ## Build, Test & Invariants

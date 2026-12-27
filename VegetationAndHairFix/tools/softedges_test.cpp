@@ -474,10 +474,12 @@ struct Reference {
     if (p.slice[0].albedo.c[3] <= 0) return p.scene;
     const float own_id = levels[0].At(x, y).id;
     float color[3] = {}, covered = 0, weight = 0, last = p.depth + 1;
+    float light_sum[3] = {}, unknown[3] = {}, unknown_share = 0;
+    const Strand* unknown_layer = nullptr;
     for (uint32_t k = 0; k < kLayers; ++k) {
       const Strand& layer = p.slice[k];
       if (layer.albedo.c[3] <= 0) continue;
-      float lit[3] = {}, base[3] = {}, hidden = 0, open = 0;
+      float lit[3] = {}, base[3] = {}, known = 0, hidden = 0, open = 0;
       Round(x, y, [&](const Pixel& there, const Texel& t, float d2) {
         const float close = std::exp(-0.7f * d2);
         if (there.depth <= layer.depth * 1.0001f) open += close;
@@ -487,6 +489,7 @@ struct Reference {
         const float w = std::exp(-0.5f * d2 / (settings.tune[0] * settings.tune[0])) *
                         std::exp(-Apart(there.depth, layer.depth) / settings.tune[1]) *
                         std::pow(Alike(visible.normal, layer.normal), settings.tune[2]);
+        known += w;
         for (int c = 0; c < 3; ++c) {
           const float painted = Divisor(visible.albedo, c);
           lit[c] += t.light[c] * painted * w;
@@ -500,33 +503,42 @@ struct Reference {
       if (share <= 0) continue;
       covered += share;
       last = std::min(last, layer.depth);
-      float light[3] = {};
-      if (Luminance(base) > 1e-3f) {
-        for (int c = 0; c < 3; ++c) light[c] = lit[c] / base[c];
-      } else if (!FarLight(x, y, layer.normal.c[3], layer.depth, light)) {
-        continue;
+      if (Luminance(base) <= 1e-3f) known = 0;
+      const float trust = known > 1e-3f ? std::min(known / 0.15f, 1.0f) : 0;
+      for (int c = 0; c < 3; ++c) {
+        const float light = known > 1e-3f ? lit[c] / base[c] : 0;
+        color[c] += share * trust * Divisor(layer.albedo, c) * light;
+        light_sum[c] += share * trust * light;
+        unknown[c] += share * (1 - trust) * Divisor(layer.albedo, c);
       }
-      for (int c = 0; c < 3; ++c) color[c] += share * Divisor(layer.albedo, c) * light[c];
-      weight += share;
+      weight += share * trust;
+      unknown_share += share * (1 - trust);
+      if (trust < 1) unknown_layer = &layer;
+    }
+    if (unknown_layer != nullptr) {
+      float others[3] = {};
+      bool any = weight >= 0.02f;
+      for (int c = 0; c < 3 && any; ++c) others[c] = light_sum[c] / weight;
+      if (!any) any = FarLight(x, y, unknown_layer->normal.c[3], unknown_layer->depth, others);
+      for (int c = 0; c < 3 && any; ++c) color[c] += unknown[c] * others[c];
+      if (any) weight += unknown_share;
     }
     if (weight <= 0) return p.scene;
     const float left = 1 - covered;
     if (left > 0.002f) {
       float back[4] = {};
-      if (own_id <= 0) {
-        for (int c = 0; c < 3; ++c) back[c] = p.scene.c[c];
-        back[3] = 1;
-      } else {
-        Round(x, y, [&](const Pixel& there, const Texel& t, float d2) {
-          if (there.depth >= last * (1 - 1e-5f) || t.id > 0) return;
-          const float w = std::exp(-0.7f * d2);
-          for (int c = 0; c < 3; ++c) back[c] += there.scene.c[c] * w;
-          back[3] += w;
-        });
-      }
+      float all_round = 0;
+      Round(x, y, [&](const Pixel& there, const Texel& t, float d2) {
+        const float w = std::exp(-0.7f * d2);
+        all_round += w;
+        if (there.depth >= last * (1 - 1e-5f) || t.id > 0) return;
+        for (int c = 0; c < 3; ++c) back[c] += there.scene.c[c] * w;
+        back[3] += w;
+      });
       if (back[3] > 0) {
-        for (int c = 0; c < 3; ++c) color[c] += left * back[c] / back[3];
-        weight += left;
+        const float shows = std::min(left, 2 * back[3] / all_round);
+        for (int c = 0; c < 3; ++c) color[c] += shows * (own_id <= 0 ? p.scene.c[c] : back[c] / back[3]);
+        weight += shows;
       }
     }
     Color out = p.scene;
@@ -609,6 +621,84 @@ int CheckSnapshot(Frame& frame, DXGI_FORMAT format) {
     }
   if (wrong != 0) std::printf("colour before, format %d: %d values wrong\n", static_cast<int>(format), wrong);
   return wrong != 0 ? 1 : 0;
+}
+
+// The light kept from frame to frame, on a solid card before a wall: a change of the light comes in by its share of
+// what is known, at once on a card at another depth, and an edge of the light on a moving card moves with it.
+int CheckKeptLight(Gpu& gpu) {
+  constexpr int kW = 192, kH = 48, kStep = 3;
+  Frame frame(gpu, kW, kH, DXGI_FORMAT_R16G16B16A16_FLOAT);
+  D3D12_CPU_DESCRIPTOR_HANDLE rtv = {};
+  ID3D12Resource* const velocity = CreateScene(gpu.device, kW, kH, DXGI_FORMAT_R16G16_UNORM, &rtv);
+  if (!frame.ok || velocity == nullptr) return 1;
+  SoftEdges::Settings settings;
+  settings.velocity = velocity;
+  // One frame: the light left of `edge` and right of it, the card moved by `step` pixels since the frame before.
+  const auto run = [&](float left, float right, int edge, int step, float depth) {
+    const float moved = static_cast<float>(step) / kW / 0.5f * (0.499f * 0.5f) + 32767.0f / 65535.0f;
+    const float motion[4] = {moved, 32767.0f / 65535.0f, 0, 0};
+    gpu.cmd->ClearRenderTargetView(rtv, motion, 0, nullptr);
+    const Strand strand = MakeStrand(188, 255, 0, 0, depth);
+    const Color wall = {{0.25f, 0.25f, 0.25f, 1.0f}};
+    frame.soft.Clear(gpu.cmd);
+    frame.Paint(Draw({strand}, 0.01f, wall, 0.1f, left), {{0, 0, edge, kH}}, false);
+    frame.Paint(Draw({strand}, 0.01f, wall, 0.1f, right), {{edge, 0, kW, kH}}, false);
+    const auto readable = Transition(velocity, kTarget, kRead);
+    gpu.cmd->ResourceBarrier(1, &readable);
+    ++settings.present;
+    frame.Composite(settings);
+    const auto back = Transition(velocity, kRead, kTarget);
+    gpu.cmd->ResourceBarrier(1, &back);
+    const auto texels = frame.Read(frame.scene, kTarget, 8);
+    std::vector<float> row(kW);
+    const auto* half = reinterpret_cast<const uint16_t*>(texels.data() + static_cast<size_t>(kH / 2) * frame.Pitch(8));
+    for (size_t x = 0; x < row.size(); ++x) row[x] = FromHalf(half[x * 4]) / strand.albedo.c[0];
+    return row;
+  };
+  float once = 0;  // what one frame knows of a card that shows everywhere
+  for (int y = -2; y <= 2; ++y)
+    for (int x = -2; x <= 2; ++x) once += std::exp(-0.5f * static_cast<float>(x * x + y * y));
+  int failures = 0;
+  const auto check = [&](const char* what, float got, float want) {
+    const bool ok = std::fabs(got - want) < 0.02f;
+    std::printf("kept light, %s: %.3f, expected %.3f%s\n", what, got, want, ok ? "" : "  <-- FAIL");
+    failures += !ok;
+  };
+  constexpr int kMiddle = kW / 2, kFrames = 12;
+  for (int i = 0; i < kFrames; ++i) run(2, 2, kMiddle, 0, 0.05f);
+  const float most = settings.tune[4];
+  check("a change", run(1, 1, kMiddle, 0, 0.05f)[kMiddle], (most * 2 + once) / (most + once));
+  check("another depth", run(3, 3, kMiddle, 0, 0.07f)[kMiddle], 3);
+  run(1, 3, 60, 0, 0.05f);
+  int edge = 60;
+  for (int i = 0; i < kFrames; ++i) run(1, 3, edge += kStep, kStep, 0.05f);
+  const auto row = run(1, 3, edge += kStep, kStep, 0.05f);
+  check("left of a moving edge", row[static_cast<size_t>(edge - 5)], 1);
+  check("right of a moving edge", row[static_cast<size_t>(edge + 4)], 3);
+  // Hair painted 60% opaque before a bright wall, with one pixel in one frame that shows the wall: no flash round it.
+  settings.present += 100;
+  const auto hole = [&](bool shows) {
+    const float centre[4] = {32767.0f / 65535.0f, 32767.0f / 65535.0f, 0, 0};
+    gpu.cmd->ClearRenderTargetView(rtv, centre, 0, nullptr);
+    const Strand strand = MakeStrand(100, 153, 0, 0, 0.05f);
+    const Color wall = {{8, 8, 8, 1}};
+    frame.soft.Clear(gpu.cmd);
+    frame.Paint(Draw({strand}, 0.01f, wall, 0.1f, 1), {{0, 0, kW, kH}}, false);
+    if (shows) frame.Paint(Draw({strand}, 0.01f, wall, 0.9f, 1), {{kMiddle, kH / 2, kMiddle + 1, kH / 2 + 1}});
+    const auto readable = Transition(velocity, kTarget, kRead);
+    gpu.cmd->ResourceBarrier(1, &readable);
+    ++settings.present;
+    frame.Composite(settings);
+    const auto back = Transition(velocity, kRead, kTarget);
+    gpu.cmd->ResourceBarrier(1, &back);
+    const auto texels = frame.Read(frame.scene, kTarget, 8);
+    const auto* half = reinterpret_cast<const uint16_t*>(texels.data() + static_cast<size_t>(kH / 2) * frame.Pitch(8));
+    return FromHalf(half[(kMiddle + 1) * 4]) / strand.albedo.c[0];
+  };
+  for (int i = 0; i < 3; ++i) hole(false);
+  check("beside a hole of one frame", hole(true), 1);
+  velocity->Release();
+  return failures;
 }
 
 // Frames of random patches one after another: what a frame leaves in the textures must not show in the next.
@@ -801,7 +891,7 @@ int main(int argc, char** argv) {
   }
 
   Gpu gpu(device);
-  int failures = CheckHalfStrand(gpu);
+  int failures = CheckHalfStrand(gpu) + CheckKeptLight(gpu);
   failures += CheckRandomFrames(gpu);
 
   if (info != nullptr) {

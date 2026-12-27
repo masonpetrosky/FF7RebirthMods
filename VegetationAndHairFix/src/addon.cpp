@@ -179,12 +179,21 @@ std::atomic<uint32_t> g_composites{0}, g_composites_shown{0};
 // Blends left out because the fog draw's command list had no compute root signature to put back after the blend's
 // passes, since the last line about frames without a blend (CountFrame); and the blends made with the scene
 // colour in another state than a render target's, with the last such state.
+// The motion written beside the hair (the G-buffer pass's seventh target), and the state the game leaves it in once it
+// is drawn. (Not the render-target state: barriers are recorded on other threads, ahead of the blend, and that one is
+// the next frame's. Taking it for this frame's dropped the kept light in one frame of eight, 2026-12-27.)
+std::atomic<uint64_t> g_layers_velocity{0};
+std::atomic<uint32_t> g_velocity_state{0};
+std::atomic<uint32_t> g_kept{0}, g_unkept{0};  // blends with the light kept from the frame before, and without
+std::atomic<uint32_t> g_no_velocity{0}, g_velocity_odd_state{0};  // of those without: no texture; its last state
+std::atomic<uint32_t> g_velocity_changes{0};                      // times the motion's texture was another
 std::atomic<uint32_t> g_unblended_no_compute{0};
 std::atomic<uint32_t> g_blends_moved{0}, g_blend_moved_state{0};
 std::atomic<uint32_t> g_soft_debug{0};
 std::atomic<int> g_soft_shader{0};  // SoftEdgesShader at the last ReloadKey: 1 in use, -1 not usable
-std::atomic<float> g_soft_tune[4] = {1.0f, 0.001f, 32.0f, 0.78f};  // SoftEdges::Settings::tune
-std::atomic<uint64_t> g_layers_drawn{0};                           // the present count at the last hair draw
+std::atomic<float> g_soft_tune[vegfix::SoftEdges::Settings::kTunes] = {1.0f, 0.001f, 32.0f, 0.78f,
+                                                                       24.0f};  // SoftEdges::Settings::tune
+std::atomic<uint64_t> g_layers_drawn{0};  // the present count at the last hair draw
 // The largest G-buffer pass with hair draws since the last present: the layers follow the main view's size.
 std::atomic<uint64_t> g_largest{0};  // width << 32 | height
 uint32_t g_presents_smaller = 0;
@@ -349,8 +358,8 @@ void LoadOptions() {
   }
   g_config.soft_edges = ReadIniInt("SoftEdges", 1) != 0;
   const std::wstring tune = ReadIniString("SoftEdgesTune", L"");
-  if (float v[4]; swscanf_s(tune.c_str(), L"%f,%f,%f,%f", &v[0], &v[1], &v[2], &v[3]) == 4)
-    for (int i = 0; i < 4; ++i) g_soft_tune[i] = v[i];
+  if (float v[5]; swscanf_s(tune.c_str(), L"%f,%f,%f,%f,%f", &v[0], &v[1], &v[2], &v[3], &v[4]) == 5)
+    for (int i = 0; i < 5; ++i) g_soft_tune[i] = v[i];
   g_soft_debug = static_cast<uint32_t>(std::clamp(ReadIniInt("SoftEdgesView", 0), 0, 3));
 }
 
@@ -1038,8 +1047,14 @@ void RunPendingComposite(command_list* cmd_list, CmdState* st) {
     ++g_unblended_no_compute;
   } else {
     vegfix::SoftEdges::Settings settings;
-    for (int i = 0; i < 4; ++i) settings.tune[i] = g_soft_tune[i].load();
+    for (uint32_t i = 0; i < settings.kTunes; ++i) settings.tune[i] = g_soft_tune[i].load();
     settings.depth = reinterpret_cast<ID3D12Resource*>(g_layers_depth.load());
+    // (The motion only where the game has made it readable by compute shaders, as it does after the G-buffer pass.)
+    if ((g_velocity_state.load() & D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE) != 0)
+      settings.velocity = reinterpret_cast<ID3D12Resource*>(g_layers_velocity.load());
+    ++(settings.velocity != nullptr ? g_kept : g_unkept);
+    if (g_layers_velocity.load() == 0) ++g_no_velocity;
+    else if (settings.velocity == nullptr) g_velocity_odd_state = g_velocity_state.load();
     settings.debug = g_soft_debug.load();
     const uint64_t asked = g_snapshot_asked.load();
     settings.present = g_presents.load();
@@ -1073,6 +1088,26 @@ uint64_t TargetSize(command_list* cmd_list, const CmdState& st, resource* target
   return PackSize(desc.texture.width, desc.texture.height);
 }
 
+// The motion's texture among a hair draw's targets: 16-bit pairs of the view's size.
+void FindVelocity(command_list* cmd_list, const CmdState& st, uint64_t size) {
+  constexpr uint32_t kTarget = 6;
+  uint64_t found = 0;
+  if (st.rtv_count > kTarget && st.rtvs[kTarget] != 0) {
+    device* const dev = cmd_list->get_device();
+    if (const resource res = dev->get_resource_from_view({st.rtvs[kTarget]}); res != 0) {
+      const resource_desc desc = dev->get_resource_desc(res);
+      const format format = desc.texture.format;
+      if (PackSize(desc.texture.width, desc.texture.height) == size &&
+          (format == format::r16g16_unorm || format == format::r16g16_typeless))
+        found = res.handle;
+    }
+  }
+  if (found != g_layers_velocity.load(std::memory_order_relaxed)) {
+    g_layers_velocity = found;
+    ++g_velocity_changes;
+  }
+}
+
 // A character draw in the G-buffer pass: draw its layers first. `draw` repeats the game's draw call on the native
 // command list.
 template <typename Draw>
@@ -1094,6 +1129,7 @@ void DrawLayers(command_list* cmd_list, CmdState* st, Draw&& draw) {
   if (const uint64_t depth = cmd_list->get_device()->get_resource_from_view({st->dsv}).handle;
       depth != g_layers_depth.load(std::memory_order_relaxed))
     g_layers_depth = depth;
+  FindVelocity(cmd_list, *st, size);
 
   auto* const native = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());
   const D3D12_CPU_DESCRIPTOR_HANDLE dsv = {st->dsv};
@@ -1402,6 +1438,12 @@ void OnPushConstants(command_list* cmd_list, shader_stage stages, pipeline_layou
 // Follows the scene colour's state between the fog draw and the composite (the event comes after the barrier).
 void OnBarrier(command_list* cmd_list, uint32_t count, const resource* resources, const resource_usage*,
                const resource_usage* new_states) {
+  if (const uint64_t velocity = g_layers_velocity.load(std::memory_order_relaxed); velocity != 0) {
+    for (uint32_t i = 0; i < count; ++i)
+      if (const auto state = static_cast<uint32_t>(new_states[i]);
+          resources[i].handle == velocity && (state & D3D12_RESOURCE_STATE_RENDER_TARGET) == 0)
+        g_velocity_state = state;
+  }
   CmdState* const st = State(cmd_list);
   if (st == nullptr || !st->pending) return;
   for (uint32_t i = 0; i < count; ++i) {
@@ -1592,7 +1634,7 @@ void OnDestroyDevice(device* device) {
 // At each present: says when the blending starts, or that it does not, follows the main view's size, and releases
 // textures replaced by a resize.
 void SoftEdgesHousekeeping() {
-  static bool said_blend = false, said_moved = false, said_none = false;
+  static bool said_blend = false, said_moved = false, said_none = false, said_kept = false;
   static uint32_t draws_before = 0, presents_without_blend = 0;
   const uint32_t draws = g_layer_draws.load();
   const bool blends = g_composites.load() != 0, drawn = draws != draws_before;
@@ -1601,6 +1643,15 @@ void SoftEdgesHousekeeping() {
     said_blend = true;
     g_part.Log(reshade::log::level::info, "Soft edges: blended after the fog pass (" + std::to_string(g_soft->width()) +
                                               "x" + std::to_string(g_soft->height()) + ").");
+  }
+  // Whether the light can be kept from frame to frame, once 300 blends have run.
+  if (const uint32_t kept = g_kept.load(), unkept = g_unkept.load(); !said_kept && kept + unkept >= 300) {
+    said_kept = true;
+    char state[16];
+    snprintf(state, sizeof(state), "0x%X", g_velocity_state.load());
+    g_part.Log(reshade::log::level::info, "Soft edges: light kept along the hair's motion in " + std::to_string(kept) +
+                                              " of " + std::to_string(kept + unkept) + " blends (motion in state " +
+                                              state + ").");
   }
   // (Six presents a frame at the most: a hundred frames, or six hundred without frame generation.)
   if (!blends && drawn && ++presents_without_blend == 600 && !said_none) {
@@ -1648,6 +1699,15 @@ void OnPresent(command_queue*, swapchain*, const rect*, const rect*, uint32_t, c
   }
   // For comparisons of settings in one session (tools/drive.py's ini= step).
   if (KeyPressed(g_config.reload_key, reload_down)) {
+    if (g_soft != nullptr) {
+      char line[256];
+      snprintf(line, sizeof(line),
+               "Soft edges since the last reload: %u blends with motion (%u used what was kept), %u without (%u had no "
+               "motion target; its last other state 0x%X), %u changes of the motion target.",
+               g_kept.exchange(0), g_soft->TakeHistoryUsed(), g_unkept.exchange(0), g_no_velocity.exchange(0),
+               g_velocity_odd_state.exchange(0), g_velocity_changes.exchange(0));
+      g_part.Log(reshade::log::level::info, line);
+    }
     LoadOptions();
     g_soft_active = g_config.soft_edges;
     g_options_apply_at_ms = NowMs();
