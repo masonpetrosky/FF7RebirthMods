@@ -113,6 +113,26 @@ light levels about 12 and what is kept 64: 270 MB at 1920x1080, 1.1 GB at 3840x2
 
 Not measured: this version's cost with our lighting on.
 
+**In a playing cutscene** (2026-12-27, the Chapter 12 flight, 32 frames in a row from each camera cut, the game's lighting,
+DLSS Performance; motion taken out along the optical flow; one film each, so a tenth either way is no difference).
+Jump: how far a frame stands from the two beside it, PQ x 10,000. Flashes: per 100,000 pixels of hair in a frame.
+
+| Head | Jump, first 8 frames: ours / the game's | From the 12th | Flashes |
+|---|---|---|---|
+| Aerith, close | 9.4 / 13.5 | 6.4 / 8.2 | 15 / 27 |
+| Cloud, close | 5.5 / 7.6 | 4.4 / 4.5 | 7.4 / 8.0 |
+| Tifa, before the window | 4.8 / 5.4 | 2.2 / 1.7 | 0.9 / 0 |
+| Tifa, out of focus | 1.5 / 1.5 | 2.3 / 2.2 | 1.2 / 2.6 |
+| Cid, from the front | 4.1 / 3.8 | 8.1 / 8.0 | 8.3 / 8.5 |
+
+**Open: a pale rim before glass.** Tifa's fringe before the plane's window has a rim brighter than the window itself: 1.24
+times where strands cover about half of a pixel (the game's hair there: 0.11). The game draws glass after the fog, and
+so after our blend, and not over pixels with hair in front. What we show between the strands is the outdoors without
+the glass's tint. It is the same with no light kept (`SoftEdgesTune`'s last value 0), so the blend has had it all along,
+and it should show before anything see-through that darkens what is behind it. What to try: once the see-through things
+are drawn, add to each hair pixel what they changed on the pixels behind the hair round it, by the share that shows; and
+where the game left the background visible, only that share instead of all of it.
+
 ## Traps
 
 - "Behind" must never be hair of the same lock a hair deeper: beads of grain at the tips. Only pixels that show no hair

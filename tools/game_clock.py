@@ -79,14 +79,15 @@ def set_step(seconds):
     """Every frame moves the game on by `seconds`; None: by the real time again."""
     game, base = memread.open_game(write=True)
     try:
-        if seconds == FROZEN:
-            set_least(game, LEAST, (FROZEN, FROZEN))
-        else:
-            set_least(game, (FROZEN, FROZEN), LEAST)
+        # The switch first: the search for the worlds' least step takes seconds, a cutscene's shot no longer.
         switch, step = address(game, base, SWITCH_READ), address(game, base, STEP_READ)
         if seconds is not None:
             write(game, step, struct.pack("<d", seconds))
         write(game, switch, bytes([seconds is not None]))
+        if seconds == FROZEN:
+            set_least(game, LEAST, (FROZEN, FROZEN))
+        else:
+            set_least(game, (FROZEN, FROZEN), LEAST)
     finally:
         memread.k32.CloseHandle(game)
 

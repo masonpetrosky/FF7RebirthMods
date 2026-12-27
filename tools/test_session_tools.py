@@ -645,8 +645,14 @@ def test_swap(root):
     run = run_dir(2)
     route_ab.Changes(changes, run).apply()
     again = route_ab.Changes([], run)
-    assert again.renamed == [addon] and again.swapped == {addon: os.path.abspath(other)}
+    assert again.renamed == [addon] and again.swapped == {addon: route_ab.digest(other)}
     assert again.undo() == [] and installed()
+    # The build in the game was built anew before the run ended: undone all the same.
+    made = route_ab.Changes(changes, run_dir(8))
+    made.apply()
+    open(other, "wb").write(b"a newer build")
+    assert made.undo() == [] and installed()
+    open(other, "wb").write(b"the build before")
     # A second swap over a standing one is refused, and nothing is lost.
     first = route_ab.Changes(changes, run_dir(3))
     first.apply()

@@ -60,6 +60,7 @@ than 1.6x the median of the 31 before them and 3 ms more, their time over those 
 
 import argparse
 import filecmp
+import hashlib
 import json
 import os
 import shutil
@@ -178,6 +179,11 @@ def set_ini(section, key, value):
     open(INI, "w", encoding="utf-8", newline="").write("".join(lines))
 
 
+def digest(path):
+    with open(path, "rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
 class Changes:
     """An arm's changes for one run: made by apply(), undone by undo() (also after a failure halfway)."""
 
@@ -185,7 +191,9 @@ class Changes:
         self.changes = changes
         self.ini_copy = os.path.join(run_dir, "FF7RebirthMods.ini.before")
         self.record = os.path.join(run_dir, RECORD)  # the renames that stand, for --restore after a killed batch
-        self.renamed, self.swapped = [], {}  # paths renamed to .ab-off; of those, the ones a file took the place of
+        # Paths renamed to .ab-off; of those, the ones a file took the place of, by that file's SHA-256 (its source may
+        # be built anew before the run ends).
+        self.renamed, self.swapped = [], {}
         self.fresh = []  # paths whose file the run writes is deleted when it ends (fresh=PATH)
         if os.path.exists(self.record):
             kept = json.load(open(self.record, encoding="utf-8"))
@@ -205,7 +213,7 @@ class Changes:
             raise RuntimeError(f"{path}{OFF} is there already: route_ab.py OUT_DIR --restore undoes a killed batch")
         self.renamed.append(path)
         if swapped_for:
-            self.swapped[path] = swapped_for
+            self.swapped[path] = digest(swapped_for)
         self.save_record()
         os.rename(path, path + OFF)
 
@@ -252,8 +260,7 @@ class Changes:
         for path in reversed(self.renamed):
             if not os.path.exists(path + OFF):
                 continue  # recorded, and the rename never happened
-            source = self.swapped.get(path)
-            if source and os.path.isfile(path) and os.path.isfile(source) and filecmp.cmp(path, source, shallow=False):
+            if path in self.swapped and os.path.isfile(path) and digest(path) == self.swapped[path]:
                 os.remove(path)  # the file that took its place for the run
             if not os.path.exists(path):
                 os.rename(path + OFF, path)

@@ -25,7 +25,7 @@ import frame_capture
 import game
 
 ROOT = Path(__file__).resolve().parents[1]
-CUT = "Ray Reconstruction: a camera cut;"
+CUT = ": a camera cut;"  # Ray Reconstruction's line, or DLSS Super Resolution's without it
 STEPS = {"long": 0, "even_short": 1, "odd_short": 8, "short": 9, "restored": 0}
 SEQUENCE = ";".join(f"{name}:4:17:scale=2,pt_debug={bits}" for name, bits in STEPS.items())
 # Half-resolution capture coordinates, x/y, right and bottom excluded.

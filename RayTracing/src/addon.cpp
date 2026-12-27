@@ -253,6 +253,23 @@ std::function<uint64_t()> CaptureCuts() {
   return [fn = cuts.fn] { return static_cast<uint64_t>(fn()); };
 }
 
+// With a CaptureKey, a line for each camera cut the game's own DLSS makes, for the tools that find a flight's shots in
+// the log (tools/check_cabin.py, CUT). Ray Reconstruction writes its own.
+void LogCutsWithoutRayReconstruction() {
+  static uint64_t seen = 0, runs_seen = 0;
+  auto& cuts = ff7r::links::CameraCuts();
+  if (g_capture_key == 0 || cuts.Find() != ff7r::links::Found::kYes) return;
+  auto& runs = ff7r::links::RayReconstructionRuns();
+  const uint64_t count = cuts.fn();
+  unsigned long long evaluations = 0;
+  bool wanted = false;
+  const uint64_t ran = runs.Find() == ff7r::links::Found::kYes ? runs.fn(&evaluations, &wanted) : 0;
+  if (count != seen && ran == runs_seen)
+    g_part.Log(reshade::log::level::info, "DLSS Super Resolution: a camera cut; number " + std::to_string(count) + ".");
+  seen = count;
+  runs_seen = ran;
+}
+
 bool CaptureGetToggle(const std::string& name, int* out) {
   const auto p = g_requested.load();
   if (name == "lighting" || name == "enabled") {
@@ -1000,8 +1017,33 @@ void AtShownFrame(command_queue* queue, swapchain* sc) {
   }
 }
 
+// The cut lines and the film's key: also while ours have not started, as with the game's lighting all session.
+void CaptureKeyAtPresent() {
+  LogCutsWithoutRayReconstruction();
+  static bool capture_key_down = false;
+  if (g_capture_key != 0 && KeyPressed(g_capture_key, capture_key_down)) {
+    if (g_frame_capture.Active()) {
+      g_frame_capture.Cancel("cancelled by CaptureKey");
+    } else {
+      // Re-read DumpFolder and CaptureSequence from the ini on trigger so test sequences can change between runs.
+      const std::wstring folder_text = g_part.ReadIniString(L"DumpFolder", L"");
+      const fs::path folder = !folder_text.empty() ? fs::path(folder_text) : g_dump_folder;
+      const std::string seq = ReadIniUtf8(L"CaptureSequence");
+      ff7rt::frame_capture::Callbacks cb;
+      cb.get_toggle = CaptureGetToggle;
+      cb.set_toggle = CaptureSetToggle;
+      cb.camera_cuts = CaptureCuts();
+      cb.log = [](bool is_error, const std::string& msg) {
+        g_part.Log(is_error ? reshade::log::level::warning : reshade::log::level::info, msg);
+      };
+      std::string err;
+      g_frame_capture.Start(folder, seq.empty() ? g_capture_sequence : seq, FF7RT_COMMIT, std::move(cb), &err);
+    }
+  }
+}
+
 void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, uint32_t, const rect*) {
-  if (g_ours_live.load(std::memory_order_acquire)) AtShownFrame(queue, sc);
+  if (g_ours_live.load(std::memory_order_acquire) || g_frame_capture.Active()) AtShownFrame(queue, sc);
   static uint64_t shown = 0;
   ++shown;
   static ff7rt::FrameClock frame_clock;
@@ -1010,6 +1052,7 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
   FollowRayReconstruction(frame);
   if (!g_ours_live.load(std::memory_order_acquire)) {  // nothing of ours to tick, plan or log before they start
     ToggleKeyAtPresent();
+    CaptureKeyAtPresent();
     ApplyProfile();
     return;
   }
@@ -1185,26 +1228,7 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
     p.mode = p.Path() ? lighting::Mode::kRay : lighting::Mode::kPath;
   }
   if (p != before_keys) g_requested.compare_exchange_strong(before_keys, p);
-  static bool capture_key_down = false;
-  if (g_capture_key != 0 && KeyPressed(g_capture_key, capture_key_down)) {
-    if (g_frame_capture.Active()) {
-      g_frame_capture.Cancel("cancelled by CaptureKey");
-    } else {
-      // Re-read DumpFolder and CaptureSequence from the ini on trigger so test sequences can change between runs.
-      const std::wstring folder_text = g_part.ReadIniString(L"DumpFolder", L"");
-      const fs::path folder = !folder_text.empty() ? fs::path(folder_text) : g_dump_folder;
-      const std::string seq = ReadIniUtf8(L"CaptureSequence");
-      ff7rt::frame_capture::Callbacks cb;
-      cb.get_toggle = CaptureGetToggle;
-      cb.set_toggle = CaptureSetToggle;
-      cb.camera_cuts = CaptureCuts();
-      cb.log = [](bool is_error, const std::string& msg) {
-        g_part.Log(is_error ? reshade::log::level::warning : reshade::log::level::info, msg);
-      };
-      std::string err;
-      g_frame_capture.Start(folder, seq.empty() ? g_capture_sequence : seq, FF7RT_COMMIT, std::move(cb), &err);
-    }
-  }
+  CaptureKeyAtPresent();
   ApplyProfile();
   {
     const Timer timer(kCbPresent);
