@@ -180,8 +180,11 @@ All of it is git-ignored or outside this folder, because the repository is publi
 - RTX 5070 Ti (16 GB), a 4K 240 Hz HDR OLED, Windows HDR on. With the monitor off, PresentMon and screen grabs record
   nothing (the timing scripts say so and stop).
 - **In the game's folder** (`End\Binaries\Win64`): ReShade 6.9.1 with full add-on support, the dedicated RenoDX HDR add-on
-  (game and UI white 203 nits, peak 1000, film grain off) and `FF7RebirthMods.addon64` with the user's own INI (shadows and
-  AO, AO radius 150, limit 237). RR runs on NVIDIA's 310.9.16, put in place of the game's 310.3 in `StreamlineSubset`.
+  (game and UI white 203 nits, peak 1000, film grain off) and, since 2026-12-27, the release build of 0.3.0 (`dccf2a8`,
+  no lighting) with the user's own INI (limit 237, `SuperResolutionPreset=-1`). All of `StreamlineSubset` is NVIDIA's
+  2.14.16 with DLSS 310.9.16. The way back to the lighting build and Streamline 2.8:
+  `Backups\FF7Rebirth\2026-12-27-before-release-0.3.0-and-streamline-2.14.16\UNDO.txt`. Lighting tests install with
+  `-Lighting` and put the release build back.
   SCSKiller, Shader Injector and the texture pack are not installed.
 - **Saves:** under `Documents\My Games\FINAL FANTASY VII REBIRTH\Steam\<SteamID>\` (OneDrive syncs Documents). All
   installed saves are the player's, slot 27 (Chapter 5) too. A test save goes in and out through `tools/game.py`.
