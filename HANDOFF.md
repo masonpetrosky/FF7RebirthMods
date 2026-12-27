@@ -103,7 +103,8 @@ within 0.5 fps. Both Quality modes were 0.6 to 0.7 fps lower, see Open 1.
 **That build flickered in cutscenes, as every one since `060811f`.** The people were missing from our scene in 11-16% of the
 frames, which kept the game's light ([cause and fix](RayTracing/docs/recon.md#people-missing-from-every-second-frame-2026-12-26)).
 `086e22d`, `e309fe1`, `72f7b0f` and `ea89d84` must not ship, and their speeds and zips are out of date. The flight check
-now refuses them. Fixed on `main` and filmed (`captures/compare/flicker_fix`).
+now refuses them. Fixed in `1ada636` and filmed (`captures/compare/flicker_fix`).
+**Installed: `2727c41`** (backup tag `flicker-2727c41`), the filmed code built from the clean commit.
 
 ## Open
 
