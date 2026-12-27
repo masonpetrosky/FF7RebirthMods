@@ -496,7 +496,7 @@ struct Reference {
       float shown = 1;
       if (own_id <= 0) shown = layer.depth < p.depth ? 0.0f : 1.0f;
       else if (hidden > 0) shown = open / (open + hidden);
-      const float share = layer.albedo.c[3] * shown - covered;
+      const float share = std::min(layer.albedo.c[3] / settings.tune[3], 1.0f) * shown - covered;
       if (share <= 0) continue;
       covered += share;
       last = std::min(last, layer.depth);
@@ -565,7 +565,8 @@ int CheckHalfStrand(Gpu& gpu) {
   frame.Paint(Draw({strand}, 0.01f, wall, 0.9f, 2.0f), gone);
   frame.Composite({});
   const auto texels = frame.Read(frame.scene, kTarget, 8);
-  const float opacity = 128.0f / 255, want = strand.albedo.c[0] * 2 * opacity + wall.c[0] * (1 - opacity);
+  const float opacity = 128.0f / 255 / SoftEdges::Settings().tune[3],
+              want = strand.albedo.c[0] * 2 * opacity + wall.c[0] * (1 - opacity);
   float worst = 0;
   for (int y = 0; y < kH; ++y)
     for (int x = 0; x < kW; ++x) {
@@ -652,7 +653,7 @@ int CheckRandomFrames(Gpu& gpu) {
         float off = 0;
         for (int c = 0; c < 3; ++c) off = std::max(off, std::fabs(FromHalf(got[c]) - want.c[c]) / (0.05f + want.c[c]));
         changed += std::memcmp(&want, &frame.At(x, y).scene, sizeof(want)) != 0;
-        wrong += off > 0.005f;
+        wrong += off > 0.0065f;  // (8 bit opacities, divided by the one that counts as solid)
         worst = std::max(worst, off);
       }
     if (settings.snapshot) {

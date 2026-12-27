@@ -183,8 +183,8 @@ std::atomic<uint32_t> g_unblended_no_compute{0};
 std::atomic<uint32_t> g_blends_moved{0}, g_blend_moved_state{0};
 std::atomic<uint32_t> g_soft_debug{0};
 std::atomic<int> g_soft_shader{0};  // SoftEdgesShader at the last ReloadKey: 1 in use, -1 not usable
-std::atomic<float> g_soft_tune[3] = {1.0f, 0.001f, 32.0f};  // SoftEdges::Settings::tune
-std::atomic<uint64_t> g_layers_drawn{0};                    // the present count at the last hair draw
+std::atomic<float> g_soft_tune[4] = {1.0f, 0.001f, 32.0f, 0.78f};  // SoftEdges::Settings::tune
+std::atomic<uint64_t> g_layers_drawn{0};                           // the present count at the last hair draw
 // The largest G-buffer pass with hair draws since the last present: the layers follow the main view's size.
 std::atomic<uint64_t> g_largest{0};  // width << 32 | height
 uint32_t g_presents_smaller = 0;
@@ -349,8 +349,8 @@ void LoadOptions() {
   }
   g_config.soft_edges = ReadIniInt("SoftEdges", 1) != 0;
   const std::wstring tune = ReadIniString("SoftEdgesTune", L"");
-  if (float v[3]; swscanf_s(tune.c_str(), L"%f,%f,%f", &v[0], &v[1], &v[2]) == 3)
-    for (int i = 0; i < 3; ++i) g_soft_tune[i] = v[i];
+  if (float v[4]; swscanf_s(tune.c_str(), L"%f,%f,%f,%f", &v[0], &v[1], &v[2], &v[3]) == 4)
+    for (int i = 0; i < 4; ++i) g_soft_tune[i] = v[i];
   g_soft_debug = static_cast<uint32_t>(std::clamp(ReadIniInt("SoftEdgesView", 0), 0, 3));
 }
 
@@ -487,7 +487,7 @@ ShaderCode GetPatchedShader(uint32_t hash, const void* code, size_t size, Group 
 
 // The layers' variant of a dithered G-buffer pixel shader, or null. Worker thread only.
 // cache\v<N>\layers<L>\0x*.cso
-constexpr int kLayerVersion = 2;  // bump whenever the variant or the layers change
+constexpr int kLayerVersion = 3;  // bump whenever the variant or the layers change
 
 ShaderCode GetLayerShader(uint32_t hash, const void* code, size_t size) {
   using vegfix::SoftEdges;
@@ -1038,7 +1038,7 @@ void RunPendingComposite(command_list* cmd_list, CmdState* st) {
     ++g_unblended_no_compute;
   } else {
     vegfix::SoftEdges::Settings settings;
-    for (int i = 0; i < 3; ++i) settings.tune[i] = g_soft_tune[i].load();
+    for (int i = 0; i < 4; ++i) settings.tune[i] = g_soft_tune[i].load();
     settings.depth = reinterpret_cast<ID3D12Resource*>(g_layers_depth.load());
     settings.debug = g_soft_debug.load();
     const uint64_t asked = g_snapshot_asked.load();

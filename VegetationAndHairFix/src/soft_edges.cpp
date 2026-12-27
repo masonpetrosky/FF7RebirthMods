@@ -34,8 +34,8 @@ struct Params {
   uint32_t source_size[2];
   uint32_t debug;
   uint32_t snapshot_mask;
-  float tune[3];
-  uint32_t pad[3];
+  float tune[4];
+  uint32_t pad[2];
 };
 static_assert(sizeof(Params) == 48);
 
@@ -386,7 +386,7 @@ void SoftEdges::Composite(ID3D12GraphicsCommandList* cmd, ID3D12Resource* scene,
 
   Params params = {};
   params.debug = settings.debug;
-  std::copy_n(settings.tune, 3, params.tune);
+  std::copy_n(settings.tune, 4, params.tune);
   const auto layers = [&](const Table& table) {  // (and the scene's depth)
     for (uint32_t i = 0; i < kTargets; ++i) {
       WriteLayersSrv(table, i, targets_[i], kTargetFormats[i]);

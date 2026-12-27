@@ -19,7 +19,7 @@ transparency between the strands, and its edges were heavier than painted.
 
 - The game draws and lights hair with its own dithering. We change nothing in that.
 - Beside each hair draw the same geometry is drawn twice more. Once into four layers: a layer keeps the nearest fragment
-  more opaque than 0.02, 0.20, 0.45 or 0.75, with base colour, exact opacity, normal, the draw's ID and depth. And once
+  more opaque than 0.02, 0.16, 0.36 or 0.58, with base colour, exact opacity, normal, the draw's ID and depth. And once
   for what the game's own draw left visible.
 - The four layers are the samples of 4x multisampled targets, with all samples placed at the pixel's centre
   (`SetSamplePositions`). The pixel shader runs once and its `SV_Coverage` says which layers the fragment is opaque
@@ -30,23 +30,35 @@ transparency between the strands, and its edges were heavier than painted.
 
 ## How it is judged
 
-The true picture can be made: with the pose frozen (`tools/game_clock.py`), ten plain opacity cuts from 0.05 to 0.95 go
-through DLSS one after another, and their mean in linear light is what the dithering stands for. The score is the mean
-difference from it over the hair, in PQ x 10,000. The game lights dithered hair a little brighter than cut hair, over
-broad areas; that level is the game's own and we keep it, so the second number leaves it out.
+With the pose frozen (`tools/game_clock.py`), ten plain opacity cuts from 0.05 to 0.95 go through DLSS one after another.
+Their mean in linear light is layered transparency without grain.
+
+**Which cuts count.** The mean of all ten is too thin. Yuffie's hair is painted 80 to 85% opaque nearly everywhere: the
+mean lets a fifth of the wall through and draws a pale halo, where the game shows solid hair. Pixel by pixel, the cuts
+that show hair against the density the game's picture has there, in six captures (bright and dark hair, the game's
+lighting, ray tracing and path tracing):
+
+| Painted opacity | 0.1 | 0.2 | 0.3 | 0.4 | 0.5 | 0.6 | 0.7 | 0.8 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Shown by the game | 0.13 | 0.24 | 0.38 | 0.51 | 0.64 | 0.75 | 0.88 | 1.00 |
+
+That is the opacity over 0.78, solid from there on. Why is not known (the noise's range or what DLSS makes of rare
+pixels). The reference is the mean of the cuts up to 0.78, and `Resolve` divides by the same number (`g_solid`).
+
+The score is the mean difference from the reference over the hair, in PQ x 10,000. The second pair of numbers leaves out
+differences in brightness over broad areas (the game lights dithered hair a little differently from cut hair, and that
+light is the game's to choose).
 
 | View (4K, DLSS Performance) | The game | Soft edges | Without the level: the game | Soft edges |
 | --- | --- | --- | --- | --- |
-| Cloud's face, the game's lighting | 201 | 148 | 160 | 93 |
-| Tifa and Aerith, further away (five layers) | 296 | 170 | 235 | 133 |
-| Cloud's face, path tracing (five layers) | 237 | 154 | 157 | 84 |
-| Cloud's face, ray tracing (five layers) | 239 | 143 | 159 | 84 |
+| Cloud's face, the game's lighting | 172 | 94 | 157 | 76 |
+| Tifa before a bright wall | 371 | 140 | 293 | 117 |
+| Yuffie before a bright wall | 247 | 170 | 206 | 155 |
+| Cloud's face, path tracing | 173 | 125 | 144 | 73 |
 
-The method before it scored 289 in the first view, worse than the game's own dithering. The finest detail is 99% of the
-true picture's (the game's grain: 122%).
-
-The reference has one fault: plain cuts open gaps in Tifa's hair at the back of the head, which the game draws solid. We
-follow the game there.
+Ray tracing was scored with an earlier version (five layers, all ten cuts as the reference): 159 for the game, 84 for
+soft edges. In Cloud's close-up the finest detail is 98.5% of the reference's (the game's grain: 114%). Under path
+tracing the flicker from frame to frame is about half the game's.
 
 ## What it costs
 
@@ -54,14 +66,15 @@ RTX 5070 Ti, 4K with DLSS Performance (1920x1080 inside), frames with soft edges
 
 | View | GPU time a frame |
 | --- | --- |
-| Cloud walking in a room in Kalm | 0.21 ms |
+| Cloud in a room in Kalm | 0.21 ms |
+| Cloud's face filling the picture's height | 0.28 ms |
 | All seven of the party on screen (16 hair draws) | 0.58 ms |
 
 Each step for the seven, 2026-12-27: five layers drawn one by one 1.16 ms, five in one draw (eight samples) 0.76 ms,
-four in one draw 0.58 ms. The fifth layer was worth 3% of the score and twice the memory. The targets take 56 bytes a
+four in one draw 0.58 ms. The fifth layer was worth 3% of the score, for twice the memory. The targets take 56 bytes a
 pixel of the render resolution and the light levels about 12: 140 MB at 1920x1080, 560 MB at 3840x2160.
 
-Not measured: a street with a crowd.
+Not measured: a street with a crowd, and this version's cost with our lighting on.
 
 ## Traps
 

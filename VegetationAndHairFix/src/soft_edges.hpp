@@ -20,7 +20,7 @@ class SoftEdges {
   // (Five layers in eight samples: 3% nearer to the true picture, for twice the memory and a third more time.)
   static constexpr uint32_t kLayers = 4;
   // A layer holds the nearest fragment more opaque than this.
-  static constexpr float kThresholds[kLayers] = {0.02f, 0.20f, 0.45f, 0.75f};
+  static constexpr float kThresholds[kLayers] = {0.02f, 0.16f, 0.36f, 0.58f};
   static constexpr uint32_t kTargets = 2;
   static constexpr DXGI_FORMAT kTargetFormats[kTargets] = {DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, DXGI_FORMAT_R8G8B8A8_UNORM};
   static constexpr DXGI_FORMAT kDepthFormat = DXGI_FORMAT_D32_FLOAT;
@@ -30,8 +30,9 @@ class SoftEdges {
 
   struct Settings {
     uint32_t debug = 0;  // 1 = the hair's opacity, 2 = its light alone, 3 = the game's own hair pixels
-    // How light is shared among the pixels round one (soft_edges.hlsl's g_spread and the three after it).
-    float tune[3] = {1.0f, 0.001f, 32.0f};
+    // How light is shared among the pixels round one, and the opacity that counts as solid (soft_edges.hlsl's g_spread
+    // and the three after it).
+    float tune[4] = {1.0f, 0.001f, 32.0f, 0.78f};
     ID3D12Resource* depth = nullptr;  // the scene's, readable by compute shaders
     // Ray Reconstruction needs the colour before transparency. Its format is known only after the blend.
     bool snapshot = false;

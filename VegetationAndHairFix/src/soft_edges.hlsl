@@ -13,6 +13,9 @@
 // After lighting and fog, Light takes the light of every visible hair pixel (its colour / its base colour) and Resolve
 // puts each pixel together: every layer's own base colour and opacity, lit as the pixels round it are that show the
 // same draw at that depth and lie, and behind them what shows between the hair.
+//
+// Opacities count as shares of g_solid. Hair is painted 80 to 85% opaque where it is dense, and yet the game's picture
+// shows it solid there: in six captures the shown density is the opacity over 0.78 (docs/layered-hair.md).
 
 #define kLayers 4
 
@@ -24,7 +27,8 @@ cbuffer Params : register(b0) {
   float g_spread;          // how far light is taken from, in pixels (the Gaussian's deviation)
   float g_depth_tolerance; // relative depth difference at which another pixel's light counts 1/e
   float g_normal_power;    // how much alike two strands must lie
-  uint3 g_pad;
+  float g_solid;           // a strand this opaque counts as solid
+  uint2 g_pad;
 };
 
 static const uint kLevels = 6;
@@ -131,6 +135,7 @@ void Resolve(uint2 p : SV_DispatchThreadID) {
   uint k;
   [unroll] for (k = 0; k < kLayers; ++k) {
     albedo[k] = g_albedo.Load(p, k);
+    albedo[k].a = min(albedo[k].a / g_solid, 1.0);
     const float4 n = g_normal.Load(p, k);
     normal[k] = normalize(n.xyz * 2.0 - 1.0 + 1e-5);
     id[k] = albedo[k].a > 0.0 ? n.a : 0.0;
