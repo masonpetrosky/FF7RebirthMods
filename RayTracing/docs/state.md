@@ -69,20 +69,19 @@ Ready for a release on the user's word. RTX 5070 Ti 16 GB, 4K HDR, DLSS Performa
 - **Also run:** frame generation, 1440p, every render size from Ultra Performance to DLAA, another upscaler (the game
   keeps its light), RR 310.3.0 (preset D), no RenoDX.
 
-Chapter 12, 3 to 146 s, FG off, RenoDX on. **Fly again:** `086e22d` [dropped people from
-11-16% of the frames](recon.md#people-missing-from-every-second-frame-2026-12-26), fixed since.
+Chapter 12, 3 to 146 s, FG off, RenoDX on. Two runs on `2727c41` in opposite orders.
+`python tools/flight_table.py captures/compare/fixed_2727c41 --check-rr --check-docs`. Builds of 12-26 looked 2 fps
+faster: they [dropped people](recon.md#people-missing-from-every-second-frame-2026-12-26).
 
 | Mode | Average FPS | Slowest 1% |
 | --- | ---: | ---: |
-| Frame Limit alone (237 FPS cap) | 164.6 | 90.4 |
-| Mod on, lighting off (F2) | 159.9 | 89.7 |
-| Shadows and AO (default) | 78.3 | 39.5 |
-| Path tracing, Performance | 56.1 | 29.5 |
-| All four RT effects, Performance | 56.4 | 28.9 |
-| Path tracing, Quality | 46.9 | 23.9 |
-| All four RT effects, Quality | 46.6 | 22.8 |
-
-Quality was 0.6 fps below `e309fe1`, [open](recon.md#quality-half-a-millisecond-slower-in-some-sessions-2026-12-26).
+| Frame Limit alone (237 FPS cap) | 165.4 | 89.7 |
+| Mod on, lighting off (F2) | 161.5 | 95.1 |
+| Shadows and AO (default) | 76.5 | 39.5 |
+| Path tracing, Performance | 53.8 | 28.8 |
+| All four RT effects, Performance | 54.5 | 28.7 |
+| Path tracing, Quality | 45.1 | 23.0 |
+| All four RT effects, Quality | 44.9 | 22.1 |
 
 At rest in Kalm, where the processor sets the pace: 150 without us, 143 to 145 with the lighting off.
 

@@ -2321,6 +2321,9 @@ The user saw "a ton of flickering ... during cutscenes" while the Chapter 12 fli
   with more than 2% of its frames in the game's light (0.4 to 0.7% before the fault, 11 to 16% with it) or any batch left
   out ("Batches left out for want of room", also in `check_place.py`).
 - **Figures.** Every speed of `ea89d84` to `086e22d` in Chapter 12 has a ninth to a sixth of its frames without our light.
+  The 14 flights again on the fixed `2727c41` (2026-12-27): 1.7 to 2.3 fps less with our light on. **The fix itself costs
+  nothing.** In the 80 seconds of the flight where `086e22d` dropped nobody a frame takes 0.02 to 0.41 ms less on the card
+  now, in the 37 to 49 where it dropped people in both runs 1.9 (default) to 6.7 ms (RT Quality) more.
 
 ## Quality, half a millisecond slower in some sessions (2026-12-26)
 
@@ -2343,7 +2346,9 @@ RT Quality was 18.84 / 18.64 against 18.31 / 18.17. PT and RT Performance did no
   the scene and on the work a frame. `086e22d` changes only when the water's pipelines are made.
 - So the work is the same and its speed is not. Where a session's buffers land in video memory could do that. Not
   shown: the new build was the slower one every time, but in one pair flown together by only 0.4 ms, and sessions of
-  one build differ by as much. Alternate the builds for more flights before changing anything for it.
+  one build differ by as much.
+- **Gone in `2727c41` (2026-12-27).** PT Quality 19.99 / 19.99 in the same seconds, RT Quality 17.91 / 18.58: `e309fe1`
+  again, with nothing done for it. RT Quality's two runs differ by more than the builds did. Nothing to fix.
 
 ## Where the graphics card stopped (2026-12-26)
 

@@ -107,13 +107,13 @@ off. ReShade and RenoDX ran throughout. These are the mean rates across
 the two runs. The last column uses each run's slowest 1% of frames.
 
   Mode                                 Avg FPS     Slowest 1%
-  Frame Limit alone (237 FPS cap)        164.6         90.4
-  Mod on, lighting off (F2)              159.9         89.7
-  Shadows and AO (default)                78.3         39.5
-  Path tracing, Performance               56.1         29.5
-  All four RT effects, Performance        56.4         28.9
-  Path tracing, Quality                   46.9         23.9
-  All four RT effects, Quality            46.6         22.8
+  Frame Limit alone (237 FPS cap)        165.4         89.7
+  Mod on, lighting off (F2)              161.5         95.1
+  Shadows and AO (default)                76.5         39.5
+  Path tracing, Performance               53.8         28.8
+  All four RT effects, Performance        54.5         28.7
+  Path tracing, Quality                   45.1         23.0
+  All four RT effects, Quality            44.9         22.1
 
 Other places are heavier. Path tracing ran at 34 to 42 FPS in the first
 minute of four other chapters while recording on an earlier build.
