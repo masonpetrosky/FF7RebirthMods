@@ -5,6 +5,7 @@
 #include <algorithm>
 
 #include "kSoftDownsample.h"
+#include "kSoftFinish.h"
 #include "kSoftLight.h"
 #include "kSoftResolve.h"
 
@@ -13,21 +14,23 @@ namespace vegfix {
 namespace {
 
 // Table layout (soft_edges.hlsl): t0 to t2 the layers, t3 the scene's depth, t4 its colour, t5.. light levels, t11.. ID
-// levels, t17 and t18 the visible hair, t19 to t22 what is kept, t23 the motion, u0 and u1 results, u2 and u3 the
-// colour before, u4 to u7 what to keep.
+// levels, t17 and t18 the visible hair, t19 to t22 what is kept, t23 the motion, t24 what Finish needs, u0 and u1
+// results, u2 and u3 the colour before, u4 to u7 what to keep, u8 what Finish needs.
 constexpr uint32_t kLightSlot = 5;
 constexpr uint32_t kIdSlot = kLightSlot + SoftEdges::kLevels;
 constexpr uint32_t kVisibleSlot = kIdSlot + SoftEdges::kLevels;
 constexpr uint32_t kKeptSlot = kVisibleSlot + SoftEdges::kTargets;
 constexpr uint32_t kKeptTextures = 4;
 constexpr uint32_t kVelocitySlot = kKeptSlot + kKeptTextures;
-constexpr uint32_t kSrvSlots = kVelocitySlot + 1;
+constexpr uint32_t kMixedSlot = kVelocitySlot + 1;
+constexpr uint32_t kSrvSlots = kMixedSlot + 1;
 constexpr uint32_t kKeepSlot = 4;  // (of the UAVs)
-constexpr uint32_t kUavSlots = kKeepSlot + kKeptTextures;
+constexpr uint32_t kMixedUav = kKeepSlot + kKeptTextures;
+constexpr uint32_t kUavSlots = kMixedUav + 1;
 constexpr uint64_t kHistoryPresents =
     4;  // a blend longer ago than this is another scene's (Frame Generation: 4 a frame)
 constexpr uint32_t kTableSize = kSrvSlots + kUavSlots;
-constexpr uint32_t kTables = 128;  // per frame: 1 + (kLevels - 1) + 1 tables; enough for many frames in flight
+constexpr uint32_t kTables = 128;  // per frame: 1 + (kLevels - 1) + 2 tables; enough for many frames in flight
 constexpr DXGI_FORMAT kLevelFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
 constexpr DXGI_FORMAT kIdFormat = DXGI_FORMAT_R8_UNORM;
 constexpr float kClearColor[4] = {};
@@ -42,7 +45,7 @@ struct Params {
   uint32_t debug;
   uint32_t snapshot_mask;
   float tune[SoftEdges::Settings::kTunes];
-  uint32_t pad[1];
+  uint32_t later;
 };
 static_assert(sizeof(Params) == 48);
 
@@ -119,6 +122,7 @@ SoftEdges::~SoftEdges() {
   ReleaseRetired(0, 0);
   ReleaseTextures();
   for (auto& snapshot : snapshots_) Release(snapshot);
+  Release(finish_);
   Release(resolve_);
   Release(downsample_);
   Release(light_);
@@ -171,7 +175,8 @@ bool SoftEdges::Initialize(ID3D12Device* device, std::string* error) {
   light_ = CreateCompute(device, root_signature_, kSoftLight, sizeof(kSoftLight));
   downsample_ = CreateCompute(device, root_signature_, kSoftDownsample, sizeof(kSoftDownsample));
   resolve_ = CreateCompute(device, root_signature_, kSoftResolve, sizeof(kSoftResolve));
-  if (light_ == nullptr || downsample_ == nullptr || resolve_ == nullptr) {
+  finish_ = CreateCompute(device, root_signature_, kSoftFinish, sizeof(kSoftFinish));
+  if (light_ == nullptr || downsample_ == nullptr || resolve_ == nullptr || finish_ == nullptr) {
     if (error) *error = "could not create the compute pipelines";
     return false;
   }
@@ -216,6 +221,9 @@ void SoftEdges::ReleaseTextures() {
   for (auto& set : history_)
     for (auto& texture : set) Release(texture);
   history_valid_ = history_failed_ = false;
+  Release(mixed_);
+  Release(drawn_);
+  unfinished_ = nullptr;
   width_ = height_ = 0;
   cleared_ = false;
 }
@@ -240,6 +248,8 @@ bool SoftEdges::EnsureSize(uint32_t width, uint32_t height, uint64_t present) {
   for (auto& level : id_levels_) retire(level);
   for (auto& set : history_)
     for (auto& texture : set) retire(texture);
+  retire(mixed_);
+  retire(drawn_);
   for (auto& snapshot : snapshots_) retire(snapshot);
   snapshot_scene_ = nullptr;
   snapshot_allocated_ = false;
@@ -311,6 +321,20 @@ bool SoftEdges::EnsureHistory() {
   }
   history_valid_ = false;
   return true;
+}
+
+bool SoftEdges::EnsureLater(DXGI_FORMAT scene_format) {
+  if (mixed_ == nullptr) {
+    mixed_ = CreateTexture(device_, width_, height_, kLevelFormat, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                           D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, nullptr);
+    if (mixed_ != nullptr) mixed_->SetName(L"Soft edges: the hair's part");
+  }
+  if (drawn_ == nullptr) {
+    drawn_ = CreateTexture(device_, width_, height_, scene_format, D3D12_RESOURCE_FLAG_NONE,
+                           D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, nullptr);
+    if (drawn_ != nullptr) drawn_->SetName(L"Soft edges: the colour with what is see-through");
+  }
+  return mixed_ != nullptr && drawn_ != nullptr && drawn_->GetDesc().Format == scene_format;
 }
 
 void SoftEdges::ReleaseRetired(uint64_t present, uint64_t presents) {
@@ -387,6 +411,11 @@ void SoftEdges::Clear(ID3D12GraphicsCommandList* cmd) {
   cleared_ = true;
 }
 
+ID3D12Resource* SoftEdges::unfinished() {
+  std::lock_guard lock(mutex_);
+  return unfinished_;
+}
+
 ID3D12Resource* SoftEdges::snapshot(DXGI_FORMAT format, ID3D12Resource** scene) {
   std::lock_guard lock(mutex_);
   *scene = nullptr;
@@ -409,6 +438,7 @@ void SoftEdges::Composite(ID3D12GraphicsCommandList* cmd, ID3D12Resource* scene,
                           const Settings& settings) {
   std::lock_guard lock(mutex_);
   snapshot_scene_ = nullptr;
+  unfinished_ = nullptr;
   if (targets_[0] == nullptr || !cleared_ || scene == nullptr) return;
   cleared_ = false;
 
@@ -498,14 +528,23 @@ void SoftEdges::Composite(ID3D12GraphicsCommandList* cmd, ID3D12Resource* scene,
     dispatch(downsample_, table, LevelSize(width_, level), LevelSize(height_, level));
   }
   // The hair put together in the scene colour.
+  // (The copy Finish reads is one of the whole texture: a scene colour larger than the view gets none.)
+  const D3D12_RESOURCE_DESC scene_desc = scene->GetDesc();
+  const bool later = settings.later && settings.debug == 0 && scene_desc.Width == width_ &&
+                     scene_desc.Height == height_ && scene_desc.MipLevels == 1 && EnsureLater(scene_desc.Format);
+  params.later = later ? 1 : 0;
   const bool keep = settings.velocity != nullptr && settings.tune[4] > 0.0f && EnsureHistory();
   {
-    D3D12_RESOURCE_BARRIER before[3 + kSnapshots + kHistoryTextures];
+    D3D12_RESOURCE_BARRIER before[4 + kSnapshots + kHistoryTextures];
     UINT count = 0;
     before[count++] = Transition(levels_[kLevels - 1], kWrite, kRead);
     before[count++] = Transition(id_levels_[kLevels - 1], kWrite, kRead);
     before[count++] = Transition(scene, kRead, kWrite);
     const Table table = NextTable();
+    if (later) {
+      before[count++] = Transition(mixed_, kRead, kWrite);
+      WriteUav(table, kMixedUav, mixed_, kLevelFormat);
+    }
     for (uint32_t i = 0; i < kSnapshots; ++i) {
       if (snapshots_[i] == nullptr) continue;
       before[count++] = Transition(snapshots_[i], kRead, kWrite);
@@ -534,8 +573,12 @@ void SoftEdges::Composite(ID3D12GraphicsCommandList* cmd, ID3D12Resource* scene,
     WriteUav(table, 0, scene, scene_format);
     dispatch(resolve_, table, width_, height_);
   }
-  D3D12_RESOURCE_BARRIER after[2 * kTargets + 2 + kSnapshots + kHistoryTextures];
+  D3D12_RESOURCE_BARRIER after[2 * kTargets + 3 + kSnapshots + kHistoryTextures];
   UINT count = 0;
+  if (later) {
+    after[count++] = Transition(mixed_, kWrite, kRead);
+    unfinished_ = scene;
+  }
   if (keep) {
     history_written_ ^= 1;
     for (auto* texture : history_[history_written_]) after[count++] = Transition(texture, kWrite, kRead);
@@ -557,6 +600,51 @@ void SoftEdges::Composite(ID3D12GraphicsCommandList* cmd, ID3D12Resource* scene,
   after[count++] = Transition(layer_depth_, kRead, D3D12_RESOURCE_STATE_DEPTH_WRITE);
   cmd->ResourceBarrier(count, after);
   CentreSamples(cmd, false);
+}
+
+bool SoftEdges::Finish(ID3D12GraphicsCommandList* cmd, ID3D12Resource* scene, D3D12_RESOURCE_STATES scene_state) {
+  std::lock_guard lock(mutex_);
+  if (scene == nullptr || scene != unfinished_) return false;
+  unfinished_ = nullptr;
+  constexpr auto kRead = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+  constexpr auto kWrite = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+  constexpr auto kFrom = D3D12_RESOURCE_STATE_COPY_SOURCE;
+  constexpr auto kTo = D3D12_RESOURCE_STATE_COPY_DEST;
+  DXGI_FORMAT scene_format = scene->GetDesc().Format;
+  if (scene_format == DXGI_FORMAT_R16G16B16A16_TYPELESS) scene_format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+
+  D3D12_RESOURCE_BARRIER barriers[2] = {Transition(drawn_, kRead, kTo)};
+  UINT count = 1;
+  if (scene_state != kFrom) barriers[count++] = Transition(scene, scene_state, kFrom);
+  cmd->ResourceBarrier(count, barriers);
+  cmd->CopyResource(drawn_, scene);
+  barriers[0] = Transition(drawn_, kTo, kRead);
+  barriers[1] = Transition(scene, kFrom, kWrite);
+  cmd->ResourceBarrier(2, barriers);
+
+  Params params = {};
+  params.size[0] = width_;
+  params.size[1] = height_;
+  const Table table = NextTable();
+  WriteSrv(table, 4, drawn_, scene_format);
+  WriteSrv(table, kLightSlot, levels_[0], kLevelFormat);
+  WriteSrv(table, kIdSlot, id_levels_[0], kIdFormat);
+  WriteSrv(table, kMixedSlot, mixed_, kLevelFormat);
+  constexpr uint32_t kBack = kHistoryTextures - 1;
+  if (history_valid_) WriteSrv(table, kKeptSlot + kBack, history_[history_written_][kBack], kHistoryFormats[kBack]);
+  WriteUav(table, 0, scene, scene_format);
+  ID3D12DescriptorHeap* heaps[] = {view_heap_};
+  cmd->SetDescriptorHeaps(1, heaps);
+  cmd->SetComputeRootSignature(root_signature_);
+  cmd->SetPipelineState(finish_);
+  cmd->SetComputeRoot32BitConstants(0, sizeof(Params) / 4, &params, 0);
+  cmd->SetComputeRootDescriptorTable(1, table.gpu);
+  cmd->Dispatch((width_ + 7) / 8, (height_ + 7) / 8, 1);
+  if (scene_state != kWrite) {
+    const auto back = Transition(scene, kWrite, scene_state);
+    cmd->ResourceBarrier(1, &back);
+  }
+  return true;
 }
 
 }  // namespace vegfix

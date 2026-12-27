@@ -40,6 +40,7 @@ endfunction()
 shader(kSoftLight src/soft_edges.hlsl cs_6_0 Light)
 shader(kSoftDownsample src/soft_edges.hlsl cs_6_0 Downsample)
 shader(kSoftResolve src/soft_edges.hlsl cs_6_0 Resolve)
+shader(kSoftFinish src/soft_edges.hlsl cs_6_0 Finish)
 
 # The add-on's code as a part (docs/one-addon.md, step 3b): an object library, every object kept, for this add-on and
 # the combined one; what links it gets the shared headers.

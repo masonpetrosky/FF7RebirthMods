@@ -32,6 +32,16 @@ transparency between the strands, and its edges were heavier than painted.
   seventh target). A kept light counts for a surface at the same depth: within 0.001 of it where the hair stands still,
   up to 0.006 where it moves.
 - A strand whose light is hardly known (`kKnownWell`) is lit as the other strands at its pixel are.
+- `Finish` runs once the game has drawn what is see-through (glass, smoke). The game draws that after the fog, straight
+  into the lit scene and tested against its depth, so a window tints the room between the strands only where the game
+  left the room visible. There `Resolve` leaves the scene alone and keeps the hair's part and the share that shows;
+  `Finish` adds them up. Where the game shows hair, `Finish` changes what lies behind it as the see-through things
+  changed the pixels round it that show it: as a tint where they darken, added where they brighten. What was drawn
+  before the hair (smoke) is told from the hair pixels and stays whole.
+- Its moment is the barrier that takes the scene colour out of the render-target state. Nothing can read the colour
+  before that, so nobody sees a blend that is half done. In six RenderDoc captures it comes once, after the last
+  see-through draw; in one (12266) half-resolution smoke is laid over the whole picture afterwards, which is right as it
+  is.
 
 ## How it is judged
 
@@ -109,7 +119,9 @@ heads decides it more than their size: small heads far away cost nearly as much 
 Each step for the seven, 2026-12-27: five layers drawn one by one 1.16 ms, five in one draw (eight samples) 0.76 ms,
 four in one draw 0.58 ms. The fifth layer was worth 3% of the score, for twice the memory. The light kept from frame to
 frame added 0.01 to 0.03 ms in two views of a room. The targets take 56 bytes a pixel of the render resolution, the
-light levels about 12 and what is kept 64: 270 MB at 1920x1080, 1.1 GB at 3840x2160.
+light levels about 12, what is kept 64 and what `Finish` needs 16: 300 MB at 1920x1080, 1.2 GB at 3840x2160.
+`Finish` takes 0.03 to 0.12 ms at 1920x1080 and 0.1 to 0.45 ms at 3840x2160 (`softedges_test --time`: a small head to one
+as high as the picture); it is not in the table above.
 
 Not measured: this version's cost with our lighting on.
 
@@ -125,13 +137,23 @@ Jump: how far a frame stands from the two beside it, PQ x 10,000. Flashes: per 1
 | Tifa, out of focus | 1.5 / 1.5 | 2.3 / 2.2 | 1.2 / 2.6 |
 | Cid, from the front | 4.1 / 3.8 | 8.1 / 8.0 | 8.3 / 8.5 |
 
-**Open: a pale rim before glass.** Tifa's fringe before the plane's window has a rim brighter than the window itself: 1.24
-times where strands cover about half of a pixel (the game's hair there: 0.11). The game draws glass after the fog, and
-so after our blend, and not over pixels with hair in front. What we show between the strands is the outdoors without
-the glass's tint. It is the same with no light kept (`SoftEdgesTune`'s last value 0), so the blend has had it all along,
-and it should show before anything see-through that darkens what is behind it. What to try: once the see-through things
-are drawn, add to each hair pixel what they changed on the pixels behind the hair round it, by the share that shows; and
-where the game left the background visible, only that share instead of all of it.
+**Before glass** (Tifa's fringe before the plane's window, shot 19 with the clock frozen, 26 frames each; the game's own
+mean picture is the measure). Until `Finish` the rim was brighter than the window itself, because what showed between
+the strands was the outdoors without the glass's tint:
+
+| Where `Finish` changes the picture by | Pixels | Brightness against the game's, before | After |
+|---|---|---|---|
+| 10 to 30% | 1,146 | 1.15 | 0.96 |
+| 30 to 100% | 933 | 1.58 | 1.00 |
+| more | 2,510 | 5.97 | 1.78 |
+
+The last row is thin hair before a bright window. Where 72% of a pixel is hair, ours shows 28% of the window; the game's
+picture shows less, because the upscaler drops single bright pixels between dark ones. It flickers no more than before
+(0.011 of its brightness from frame to frame; the game's 0.017). `SoftEdgesLater=0` in a development session gives the
+old picture.
+
+The other heads are as steady as in the table above, filmed once more in the playing cutscene: jump from the 12th frame
+Aerith 6.4, Cloud 4.4, Tifa 2.1 before the window and 2.8 out of focus, Cid 6.3.
 
 ## Traps
 

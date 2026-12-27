@@ -40,6 +40,9 @@ class SoftEdges {
     // Ray Reconstruction needs the colour before transparency. Its format is known only after the blend.
     bool snapshot = false;
     uint64_t present = 0;  // the present count, for what the blend replaces (ReleaseRetired)
+    // Finish follows once the game has drawn what is see-through. Until then `scene` shows no hair where the game's own
+    // draw left what lies behind it.
+    bool later = false;
   };
 
   SoftEdges() = default;
@@ -76,6 +79,11 @@ class SoftEdges {
   // Nothing without a Clear since the last call: the layers are not this frame's.
   void Composite(ID3D12GraphicsCommandList* cmd, ID3D12Resource* scene, D3D12_RESOURCE_STATES scene_state,
                  const Settings& settings);
+  // The scene colour whose blend waits for Finish, or null.
+  ID3D12Resource* unfinished();
+  // Records the last pass on `cmd`, over `scene` as it is now (in `scene_state`, left in it again). The caller puts the
+  // game's state back, as after Composite. False: there was nothing to finish in it, and nothing is recorded.
+  bool Finish(ID3D12GraphicsCommandList* cmd, ID3D12Resource* scene, D3D12_RESOURCE_STATES scene_state);
   // Clears the layers for a frame (they are in the RENDER_TARGET and DEPTH_WRITE states between passes).
   void Clear(ID3D12GraphicsCommandList* cmd);
   // The colour before the last blend in the requested upscaler format (UNKNOWN means the scene format).
@@ -95,6 +103,7 @@ class SoftEdges {
   };
   Table NextTable();
   bool EnsureHistory();
+  bool EnsureLater(DXGI_FORMAT scene_format);
   void WriteSrv(const Table& table, uint32_t slot, ID3D12Resource* resource, DXGI_FORMAT format);
   void WriteLayersSrv(const Table& table, uint32_t slot, ID3D12Resource* resource, DXGI_FORMAT format);
   void WriteUav(const Table& table, uint32_t slot, ID3D12Resource* resource, DXGI_FORMAT format);
@@ -105,6 +114,7 @@ class SoftEdges {
   ID3D12PipelineState* light_ = nullptr;
   ID3D12PipelineState* downsample_ = nullptr;
   ID3D12PipelineState* resolve_ = nullptr;
+  ID3D12PipelineState* finish_ = nullptr;
   ID3D12DescriptorHeap* view_heap_ = nullptr;  // shader visible, a ring of tables
   ID3D12DescriptorHeap* rtv_heap_ = nullptr;
   ID3D12DescriptorHeap* dsv_heap_ = nullptr;
@@ -122,6 +132,10 @@ class SoftEdges {
   D3D12_CPU_DESCRIPTOR_HANDLE rtvs_ = {};
   D3D12_CPU_DESCRIPTOR_HANDLE dsv_ = {};
   bool cleared_ = false;  // since the last blend
+  // What Resolve leaves for Finish, and the scene colour's copy that reads from. Made at the first blend that needs
+  // them.
+  ID3D12Resource *mixed_ = nullptr, *drawn_ = nullptr;
+  ID3D12Resource* unfinished_ = nullptr;  // only compared, never used
   // The light kept from frame to frame: written by one blend, read by the next. Made at the first blend with motion.
   static constexpr uint32_t kKept = 2, kHistoryTextures = kKept + 2;
   static constexpr DXGI_FORMAT kHistoryFormats[kHistoryTextures] = {

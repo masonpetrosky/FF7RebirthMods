@@ -345,6 +345,30 @@ struct Frame {
     const auto back = Transition(depth, kRead, D3D12_RESOURCE_STATE_DEPTH_WRITE);
     gpu.cmd->ResourceBarrier(1, &back);
   }
+  bool Finish() { return soft.Finish(gpu.cmd, scene, kTarget); }
+  // Puts texels as Read gives them (8 bytes each) into the scene colour.
+  void Write(const std::vector<uint8_t>& texels) {
+    ID3D12Resource* const upload =
+        CreateBuffer(gpu.device, texels.size(), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+    void* mapped = nullptr;
+    upload->Map(0, nullptr, &mapped);
+    std::memcpy(mapped, texels.data(), texels.size());
+    upload->Unmap(0, nullptr);
+    const auto to_copy = Transition(scene, kTarget, D3D12_RESOURCE_STATE_COPY_DEST);
+    gpu.cmd->ResourceBarrier(1, &to_copy);
+    D3D12_TEXTURE_COPY_LOCATION src = {}, dst = {};
+    dst.pResource = scene;
+    dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    src.pResource = upload;
+    src.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    src.PlacedFootprint.Footprint = {scene->GetDesc().Format, static_cast<UINT>(width), static_cast<UINT>(height), 1,
+                                     Pitch(8)};
+    gpu.cmd->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+    const auto back = Transition(scene, D3D12_RESOURCE_STATE_COPY_DEST, kTarget);
+    gpu.cmd->ResourceBarrier(1, &back);
+    gpu.Submit();
+    upload->Release();
+  }
   // A texture's texels, `bytes` each, once the list has run. Rows are Pitch(bytes) apart.
   std::vector<uint8_t> Read(ID3D12Resource* texture, D3D12_RESOURCE_STATES state, uint32_t bytes) {
     const auto to_copy = Transition(texture, state, kCopy);
@@ -701,6 +725,86 @@ int CheckKeptLight(Gpu& gpu) {
   return failures;
 }
 
+// Glass between the hair and the wall, drawn after the hair's blend and only where the game shows the wall, and smoke
+// before both: as if the wall had been tinted from the start and the smoke added last. With the light kept and without.
+int CheckGlass(Gpu& gpu, bool kept, float smoke) {
+  constexpr int kW = 96, kH = 64;
+  constexpr float kTint[3] = {0.2f, 0.45f, 0.6f}, kShine[3] = {0.02f, 0.03f, 0.9f};  // (blue: more light than before)
+  Frame plain(gpu, kW, kH, DXGI_FORMAT_R16G16B16A16_FLOAT), late(gpu, kW, kH, DXGI_FORMAT_R16G16B16A16_FLOAT);
+  D3D12_CPU_DESCRIPTOR_HANDLE rtv = {};
+  ID3D12Resource* const velocity = CreateScene(gpu.device, kW, kH, DXGI_FORMAT_R16G16_UNORM, &rtv);
+  if (!plain.ok || !late.ok || velocity == nullptr) return 1;
+  const float still[4] = {32767.0f / 65535.0f, 32767.0f / 65535.0f, 0, 0};
+  gpu.cmd->ClearRenderTargetView(rtv, still, 0, nullptr);
+  const auto readable = Transition(velocity, kTarget, kRead);
+  gpu.cmd->ResourceBarrier(1, &readable);
+  const Color wall = {{4, 2, 1, 1}};
+  Color tinted = wall;
+  for (int c = 0; c < 3; ++c) tinted.c[c] = wall.c[c] * kTint[c] + kShine[c];
+  // Hair at the left, more of it to the right, none at the far right.
+  constexpr int kOpacities[] = {40, 90, 128, 165}, kParts = 5;
+  std::mt19937 random(11);
+  SoftEdges::Settings settings;
+  settings.velocity = kept ? velocity : nullptr;
+  std::vector<uint8_t> want, got;
+  for (int n = 0; n < (kept ? 5 : 1); ++n) {
+    plain.soft.Clear(gpu.cmd);
+    late.soft.Clear(gpu.cmd);
+    std::vector<D3D12_RECT> rects[2][kParts];
+    for (LONG y = 0; y < kH; ++y)
+      for (LONG x = 0; x < kW; ++x) {
+        const int part = static_cast<int>(x) * kParts / kW;
+        const float noise = static_cast<float>(random() % 256) * settings.tune[3];
+        const bool hair = part < kParts - 1 && noise < static_cast<float>(kOpacities[part]);
+        rects[hair ? 1 : 0][part].push_back({x, y, x + 1, y + 1});
+      }
+    for (int part = 0; part < kParts; ++part)
+      for (int hair = 0; hair < 2; ++hair) {
+        std::vector<Strand> strands;
+        if (part < kParts - 1) strands.push_back(MakeStrand(188, kOpacities[part], 0, 0, 0.05f));
+        const float noise = hair != 0 ? 0.0f : 0.99f;
+        plain.Paint(Draw(strands, 0.01f, tinted, noise, 0.5f), rects[hair][part], true);
+        late.Paint(Draw(strands, 0.01f, wall, noise, 0.5f), rects[hair][part], true);
+      }
+    ++settings.present;
+    settings.later = false;
+    plain.Composite(settings);
+    settings.later = true;
+    late.Composite(settings);
+    want = plain.Read(plain.scene, kTarget, 8);
+    got = late.Read(late.scene, kTarget, 8);
+    for (int y = 0; y < kH; ++y)
+      for (int x = 0; x < kW; ++x) {
+        auto* texel = reinterpret_cast<uint16_t*>(got.data() + static_cast<size_t>(y) * late.Pitch(8)) + x * 4;
+        const bool behind = late.At(x, y).slice[kLayers].depth <= 0;
+        for (int c = 0; c < 3; ++c) {
+          const float v = FromHalf(texel[c]);
+          texel[c] = ToHalf((behind ? v * kTint[c] + kShine[c] : v) + smoke);
+        }
+      }
+    late.Write(got);
+    if (!late.Finish() || late.Finish()) return 1;  // (once a blend)
+    got = late.Read(late.scene, kTarget, 8);
+  }
+  float worst = 0;
+  int wrong = 0;
+  for (int y = 0; y < kH; ++y)
+    for (int x = 0; x < kW; ++x)
+      for (int c = 0; c < 3; ++c) {
+        const size_t row = static_cast<size_t>(y) * late.Pitch(8), at = static_cast<size_t>(x) * 4 + c;
+        const float a = FromHalf(reinterpret_cast<const uint16_t*>(want.data() + row)[at]) + smoke,
+                    b = FromHalf(reinterpret_cast<const uint16_t*>(got.data() + row)[at]);
+        worst = std::max(worst, std::fabs(a - b) / a);
+        wrong += std::fabs(a - b) > 0.01f * a;
+      }
+  // (Thin hair none of which shows near a pixel at the picture's edge lacks its share of the smoke: seen at two.)
+  const int allowed = smoke > 0 ? 3 * 2 : 0;
+  std::printf("glass behind hair%s%s: largest difference %.4f, %d values wrong%s\n", kept ? ", light kept" : "",
+              smoke > 0 ? ", smoke before it" : "", worst, wrong, wrong > allowed ? "  <-- FAIL" : "");
+  velocity->Release();
+  return wrong > allowed ? 1 : 0;
+}
+
 // Frames of random patches one after another: what a frame leaves in the textures must not show in the next.
 int CheckRandomFrames(Gpu& gpu) {
   constexpr int kW = 203, kH = 117;  // (neither a whole number of groups)
@@ -730,7 +834,9 @@ int CheckRandomFrames(Gpu& gpu) {
     }
     settings.present = n + 1;
     settings.snapshot = n % 2 != 0;
+    settings.later = n % 4 >= 2;  // (with nothing see-through drawn, Finish must give what Resolve does alone)
     frame.Composite(settings);
+    if (frame.Finish() != settings.later) ++failures;
     const auto texels = frame.Read(frame.scene, kTarget, 8);
     Reference reference(frame, settings);
     uint32_t changed = 0, wrong = 0;
@@ -788,7 +894,7 @@ int CheckRandomFrames(Gpu& gpu) {
 
 // The clears' and the passes' own time (GPU timestamps): the medians of 41, `share` of the picture's height a head of
 // hair three strands deep.
-std::pair<double, double> Times(Gpu& gpu, int width, int height, float share, bool snapshot) {
+std::pair<double, double> Times(Gpu& gpu, int width, int height, float share, bool snapshot, bool later) {
   constexpr uint32_t kRuns = 41;
   Frame frame(gpu, width, height, DXGI_FORMAT_R11G11B10_FLOAT);
   if (!frame.ok) return {-1, -1};
@@ -814,6 +920,7 @@ std::pair<double, double> Times(Gpu& gpu, int width, int height, float share, bo
   settings.snapshot = snapshot;
   UINT64 frequency = 1;
   gpu.queue->GetTimestampFrequency(&frequency);
+  settings.later = later;
   std::vector<double> clears, passes;
   for (uint32_t run = 0; run < kRuns; ++run) {
     gpu.cmd->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0);
@@ -835,6 +942,7 @@ std::pair<double, double> Times(Gpu& gpu, int width, int height, float share, bo
     clears.push_back(took());
     gpu.cmd->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0);
     frame.Composite(settings);
+    frame.Finish();
     gpu.cmd->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 1);
     gpu.cmd->ResolveQueryData(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, readback, 0);
     gpu.Submit();
@@ -853,11 +961,13 @@ int Time() {
   Gpu gpu(device);
   for (const auto& [width, height] : {std::pair{1920, 1080}, std::pair{2560, 1440}, std::pair{3840, 2160}})
     for (const float share : {0.0f, 0.03f, 0.3f, 0.9f}) {
-      const auto [clear, alone] = Times(gpu, width, height, share, false);
-      const auto [again, both] = Times(gpu, width, height, share, true);
+      const auto [clear, alone] = Times(gpu, width, height, share, false, false);
+      const auto [again, both] = Times(gpu, width, height, share, true, false);
+      const auto [once_more, finished] = Times(gpu, width, height, share, false, true);
       std::printf(
-          "%dx%d, hair over %2.0f%% of the height: clears %.3f ms, passes %.3f ms, with the colour before %.3f ms\n",
-          width, height, static_cast<double>(share) * 100, std::min(clear, again), alone, both);
+          "%dx%d, hair over %2.0f%% of the height: clears %.3f ms, passes %.3f ms, with the colour before %.3f ms, "
+          "finished later %.3f ms\n",
+          width, height, static_cast<double>(share) * 100, std::min({clear, again, once_more}), alone, both, finished);
     }
   return 0;
 }
@@ -892,6 +1002,7 @@ int main(int argc, char** argv) {
 
   Gpu gpu(device);
   int failures = CheckHalfStrand(gpu) + CheckKeptLight(gpu);
+  for (const float smoke : {0.0f, 0.3f}) failures += CheckGlass(gpu, false, smoke) + CheckGlass(gpu, true, smoke);
   failures += CheckRandomFrames(gpu);
 
   if (info != nullptr) {

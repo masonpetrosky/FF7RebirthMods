@@ -134,8 +134,8 @@ in the ini, 0 = none. They work while the game's window is in front and neither 
 - Soft edges cost about 0.2 ms a frame with only Cloud on screen, 0.6 ms with all seven of the party and 0.5 to
   0.8 ms in Kalm's crowded square (4K
   with DLSS Performance, RTX 5070 Ti): two extra draws per hair, fur or eyelash mesh and a few
-  compute passes at render resolution after the fog pass. They take about 270 MB of video memory
-  there, 560 MB at a render resolution of 3840x2160. They need the game's fog pass, which every area tested so
+  compute passes at render resolution, after the fog pass and once glass and smoke are drawn. They take about 300 MB of video memory
+  there, 1.2 GB at a render resolution of 3840x2160. They need the game's fog pass, which every area tested so
   far has; ReShade.log warns if hair is drawn for a while without one (the hair then shows the
   game's dithering).
 - First launch: dithered pipelines are patched in the background over the first seconds of play,

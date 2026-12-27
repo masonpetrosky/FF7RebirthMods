@@ -187,7 +187,11 @@ std::atomic<uint32_t> g_velocity_state{0};
 std::atomic<uint32_t> g_kept{0}, g_unkept{0};  // blends with the light kept from the frame before, and without
 std::atomic<uint32_t> g_no_velocity{0}, g_velocity_odd_state{0};  // of those without: no texture; its last state
 std::atomic<uint32_t> g_velocity_changes{0};                      // times the motion's texture was another
-std::atomic<uint32_t> g_unblended_no_compute{0};
+// The scene colour whose blend waits for what the game draws see-through (0: none), how many did and how many of those
+// were finished.
+std::atomic<uint64_t> g_unfinished{0};
+std::atomic<uint32_t> g_waited{0}, g_finished{0};
+std::atomic<bool> g_soft_later{true};
 std::atomic<uint32_t> g_blends_moved{0}, g_blend_moved_state{0};
 std::atomic<uint32_t> g_soft_debug{0};
 std::atomic<int> g_soft_shader{0};  // SoftEdgesShader at the last ReloadKey: 1 in use, -1 not usable
@@ -361,6 +365,7 @@ void LoadOptions() {
   if (float v[5]; swscanf_s(tune.c_str(), L"%f,%f,%f,%f,%f", &v[0], &v[1], &v[2], &v[3], &v[4]) == 5)
     for (int i = 0; i < 5; ++i) g_soft_tune[i] = v[i];
   g_soft_debug = static_cast<uint32_t>(std::clamp(ReadIniInt("SoftEdgesView", 0), 0, 3));
+  g_soft_later = ReadIniInt("SoftEdgesLater", 1) != 0;
 }
 
 void LoadConfig() {
@@ -1000,12 +1005,13 @@ bool SoftEdgesOn() {
          g_active.load(std::memory_order_relaxed);
 }
 
-// Puts the game's state back after the add-on's compute passes. Binding no tables for the game's compute root
-// signature makes ReShade set the game's descriptor heaps and that root signature again; then the compute arguments,
+// Puts the game's state back after the add-on's compute passes. Binding no tables makes ReShade set the game's
+// descriptor heaps again, and its compute root signature where it has set one; then the compute arguments,
 // the graphics descriptor tables (the heaps were switched) and the pipeline.
 void RestoreGameState(command_list* cmd_list, const CmdState& st) {
   auto* const native = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());
-  cmd_list->bind_descriptor_tables(shader_stage::all_compute, {st.compute_layout}, 0, 0, nullptr);
+  cmd_list->bind_descriptor_tables(st.compute_layout != 0 ? shader_stage::all_compute : static_cast<shader_stage>(0),
+                                   {st.compute_layout}, 0, 0, nullptr);
   for (uint32_t i = 0; i < st.compute.size(); ++i) {
     const auto& arg = st.compute[i];
     switch (arg.kind) {
@@ -1043,31 +1049,44 @@ void RunPendingComposite(command_list* cmd_list, CmdState* st) {
   st->pending = false;
   auto* const native = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());
   if (!SoftEdgesOn()) return;
-  if (st->compute_layout == 0) {
-    ++g_unblended_no_compute;
-  } else {
-    vegfix::SoftEdges::Settings settings;
-    for (uint32_t i = 0; i < settings.kTunes; ++i) settings.tune[i] = g_soft_tune[i].load();
-    settings.depth = reinterpret_cast<ID3D12Resource*>(g_layers_depth.load());
-    // (The motion only where the game has made it readable by compute shaders, as it does after the G-buffer pass.)
-    if ((g_velocity_state.load() & D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE) != 0)
-      settings.velocity = reinterpret_cast<ID3D12Resource*>(g_layers_velocity.load());
-    ++(settings.velocity != nullptr ? g_kept : g_unkept);
-    if (g_layers_velocity.load() == 0) ++g_no_velocity;
-    else if (settings.velocity == nullptr) g_velocity_odd_state = g_velocity_state.load();
-    settings.debug = g_soft_debug.load();
-    const uint64_t asked = g_snapshot_asked.load();
-    settings.present = g_presents.load();
-    settings.snapshot = asked != 0 && settings.present <= asked + kRetirePresents;
-    if (st->pending_state != D3D12_RESOURCE_STATE_RENDER_TARGET) {
-      g_blend_moved_state = st->pending_state;
-      ++g_blends_moved;
-    }
-    g_soft->Composite(native, reinterpret_cast<ID3D12Resource*>(st->pending_scene),
-                      static_cast<D3D12_RESOURCE_STATES>(st->pending_state), settings);
-    RestoreGameState(cmd_list, *st);
-    ++g_composites;
+  vegfix::SoftEdges::Settings settings;
+  for (uint32_t i = 0; i < settings.kTunes; ++i) settings.tune[i] = g_soft_tune[i].load();
+  settings.depth = reinterpret_cast<ID3D12Resource*>(g_layers_depth.load());
+  // (The motion only where the game has made it readable by compute shaders, as it does after the G-buffer pass.)
+  if ((g_velocity_state.load() & D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE) != 0)
+    settings.velocity = reinterpret_cast<ID3D12Resource*>(g_layers_velocity.load());
+  ++(settings.velocity != nullptr ? g_kept : g_unkept);
+  if (g_layers_velocity.load() == 0) ++g_no_velocity;
+  else if (settings.velocity == nullptr) g_velocity_odd_state = g_velocity_state.load();
+  settings.debug = g_soft_debug.load();
+  const uint64_t asked = g_snapshot_asked.load();
+  settings.present = g_presents.load();
+  settings.snapshot = asked != 0 && settings.present <= asked + kRetirePresents;
+  // Out of the render-target state nothing see-through is drawn into it any more.
+  settings.later = g_soft_later.load() && st->pending_state == D3D12_RESOURCE_STATE_RENDER_TARGET;
+  if (st->pending_state != D3D12_RESOURCE_STATE_RENDER_TARGET) {
+    g_blend_moved_state = st->pending_state;
+    ++g_blends_moved;
   }
+  g_soft->Composite(native, reinterpret_cast<ID3D12Resource*>(st->pending_scene),
+                    static_cast<D3D12_RESOURCE_STATES>(st->pending_state), settings);
+  g_unfinished = reinterpret_cast<uint64_t>(g_soft->unfinished());
+  if (g_unfinished.load() != 0) ++g_waited;
+  RestoreGameState(cmd_list, *st);
+  ++g_composites;
+}
+
+// The game takes the scene colour out of the render-target state: all that is see-through is drawn, and nothing can
+// have read the colour since the blend. Nearly always once a frame, for the depth of field or the upscaler. (Where low
+// resolution smoke comes back over it afterwards, that lies before the hair whole.) The rest of the blend is recorded
+// here, whatever the options say by now: until it is, half the hair is missing.
+void FinishBlend(command_list* cmd_list, const CmdState& st, uint64_t scene, uint32_t state) {
+  if (g_soft == nullptr || !g_unfinished.compare_exchange_strong(scene, 0)) return;
+  if (!g_soft->Finish(reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native()),
+                      reinterpret_cast<ID3D12Resource*>(scene), static_cast<D3D12_RESOURCE_STATES>(state)))
+    return;
+  RestoreGameState(cmd_list, st);
+  ++g_finished;
 }
 
 uint64_t PackSize(uint32_t width, uint32_t height) {
@@ -1160,7 +1179,7 @@ void DrawLayers(command_list* cmd_list, CmdState* st, Draw&& draw) {
 // others, ahead of it: near a frame's end they are partly the next one's.
 void CountFrame() {
   static std::mutex mutex;
-  static uint32_t draws_before = 0, blends_before = 0, window = 0, unblended = 0, lines = 0;
+  static uint32_t draws_before = 0, blends_before = 0, window = 0, unblended = 0, lines = 0, unfinished = 0;
   std::lock_guard lock(mutex);
   const uint32_t draws = g_layer_draws.load(), blends = g_composites.load();
   g_layer_draws_shown = draws - draws_before;
@@ -1169,14 +1188,16 @@ void CountFrame() {
   draws_before = draws;
   blends_before = blends;
   if (++window < 600) return;
-  const uint32_t no_compute = g_unblended_no_compute.exchange(0);
-  if ((unblended != 0 || no_compute != 0) && lines < 20) {
+  // (A blend may wait as this frame begins.)
+  const uint32_t missed = g_waited.load() - g_finished.load(),
+                 dropped = missed > unfinished + 1 ? missed - unfinished : 0;
+  if ((unblended != 0 || dropped != 0) && lines < 20) {
     ++lines;
-    g_part.Log(reshade::log::level::warning,
-               "Soft edges: " + std::to_string(unblended) + " of the last 600 frames had hair drawn and none " +
-                   "blended (" + std::to_string(no_compute) + " times the fog draw's command list had no compute " +
-                   "state to put back).");
+    g_part.Log(reshade::log::level::warning, "Soft edges: " + std::to_string(unblended) +
+                                                 " of the last 600 frames had hair drawn and none " + "blended, " +
+                                                 std::to_string(dropped) + " a blend that was not finished.");
   }
+  unfinished = missed;
   window = 0;
   unblended = 0;
 }
@@ -1436,7 +1457,7 @@ void OnPushConstants(command_list* cmd_list, shader_stage stages, pipeline_layou
 }
 
 // Follows the scene colour's state between the fog draw and the composite (the event comes after the barrier).
-void OnBarrier(command_list* cmd_list, uint32_t count, const resource* resources, const resource_usage*,
+void OnBarrier(command_list* cmd_list, uint32_t count, const resource* resources, const resource_usage* old_states,
                const resource_usage* new_states) {
   if (const uint64_t velocity = g_layers_velocity.load(std::memory_order_relaxed); velocity != 0) {
     for (uint32_t i = 0; i < count; ++i)
@@ -1445,11 +1466,26 @@ void OnBarrier(command_list* cmd_list, uint32_t count, const resource* resources
         g_velocity_state = state;
   }
   CmdState* const st = State(cmd_list);
-  if (st == nullptr || !st->pending) return;
-  for (uint32_t i = 0; i < count; ++i) {
-    if (resources[i].handle != st->pending_scene) continue;
+  if (st == nullptr) return;
+  const auto to_state = [&](uint32_t i) {
     const uint32_t state = static_cast<uint32_t>(new_states[i]);
-    st->pending_state = (state & 0x80000000u) != 0 ? 0 : state;  // ReShade's "general" is D3D12's COMMON
+    return (state & 0x80000000u) != 0 ? 0 : state;  // ReShade's "general" is D3D12's COMMON
+  };
+  if (st->pending) {
+    for (uint32_t i = 0; i < count; ++i)
+      if (resources[i].handle == st->pending_scene) st->pending_state = to_state(i);
+    return;
+  }
+  const uint64_t scene = g_unfinished.load(std::memory_order_relaxed);
+  if (scene == 0) return;
+  for (uint32_t i = 0; i < count; ++i) {
+    if (resources[i].handle != scene ||
+        (static_cast<uint32_t>(old_states[i]) & D3D12_RESOURCE_STATE_RENDER_TARGET) == 0)
+      continue;
+    if (const uint32_t state = to_state(i); (state & D3D12_RESOURCE_STATE_RENDER_TARGET) == 0) {
+      FinishBlend(cmd_list, *st, scene, state);
+      return;
+    }
   }
 }
 
@@ -1634,7 +1670,7 @@ void OnDestroyDevice(device* device) {
 // At each present: says when the blending starts, or that it does not, follows the main view's size, and releases
 // textures replaced by a resize.
 void SoftEdgesHousekeeping() {
-  static bool said_blend = false, said_moved = false, said_none = false, said_kept = false;
+  static bool said_blend = false, said_moved = false, said_none = false, said_kept = false, said_later = false;
   static uint32_t draws_before = 0, presents_without_blend = 0;
   const uint32_t draws = g_layer_draws.load();
   const bool blends = g_composites.load() != 0, drawn = draws != draws_before;
@@ -1652,6 +1688,11 @@ void SoftEdgesHousekeeping() {
     g_part.Log(reshade::log::level::info, "Soft edges: light kept along the hair's motion in " + std::to_string(kept) +
                                               " of " + std::to_string(kept + unkept) + " blends (motion in state " +
                                               state + ").");
+  }
+  if (const uint32_t waited = g_waited.load(); !said_later && waited >= 300) {
+    said_later = true;
+    g_part.Log(reshade::log::level::info, "Soft edges: " + std::to_string(g_finished.load()) + " of " +
+                                              std::to_string(waited) + " blends finished after what is see-through.");
   }
   // (Six presents a frame at the most: a hundred frames, or six hundred without frame generation.)
   if (!blends && drawn && ++presents_without_blend == 600 && !said_none) {

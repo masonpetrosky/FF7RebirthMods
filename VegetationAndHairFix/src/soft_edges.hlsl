@@ -21,6 +21,12 @@
 // What lies behind the hair is kept the same way, with how often it is seen: through deep hair one pixel in hundreds
 // shows it for one frame, and a bright room behind dark hair flashed up around each of them.
 //
+// What the game draws see-through (glass, smoke) comes after the fog and so after Resolve, tested against the depth of
+// the hair it shows at a pixel: a window tints its room between the strands only where the game left the room visible.
+// So where it did, Resolve leaves the room alone (g_later) and keeps the hair's part in g_mixed, and Finish, once all
+// that is drawn, puts the two together. Where the game shows hair, Finish takes what has become of the pixels round it
+// that show the room for what lies behind the hair there.
+//
 // Opacities count as shares of g_solid. Hair is painted 80 to 85% opaque where it is dense, and yet the game's picture
 // shows it solid there: in six captures the shown density is the opacity over 0.78 (docs/layered-hair.md).
 
@@ -36,7 +42,7 @@ cbuffer Params : register(b0) {
   float g_normal_power;    // how much alike two strands must lie
   float g_solid;           // a strand this opaque counts as solid
   float g_history;         // the most a kept light counts, in weights of one frame's (0: none is kept)
-  uint g_pad;
+  uint g_later;            // 1: Finish follows
 };
 
 static const uint kLevels = 6;
@@ -66,6 +72,9 @@ Texture2D<float4> g_kept_light[kKept] : register(t19);  // the frame before: lig
 Texture2D<float2> g_kept_depth : register(t21);
 Texture2D<float4> g_kept_back : register(t22);  // what is behind the hair times how often it is seen, and that
 Texture2D<float2> g_velocity : register(t23);  // the game's: this frame's clip position less the last one's, 0 = none
+// Resolve's for Finish. Where the game shows hair: the pixel put together, and what share of it lies behind the hair.
+// Elsewhere: the hair's part of the pixel, and that share (no hair: 0 and 1).
+Texture2D<float4> g_mixed : register(t24);
 RWTexture2D<float4> g_out : register(u0);
 RWTexture2D<float> g_out_id : register(u1);
 RWTexture2D<float4> g_before_packed : register(u2);
@@ -73,6 +82,7 @@ RWTexture2D<float4> g_before_wide : register(u3);
 RWTexture2D<float4> g_keep_light[kKept] : register(u4);
 RWTexture2D<float2> g_keep_depth : register(u6);
 RWTexture2D<float4> g_keep_back : register(u7);
+RWTexture2D<float4> g_out_mixed : register(u8);
 
 float Luminance(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
 
@@ -157,6 +167,7 @@ void Resolve(uint2 p : SV_DispatchThreadID) {
     return;
   }
   g_keep_depth[p] = 0.0;
+  if (g_later != 0) g_out_mixed[p] = own_id > 0.0 ? float4(scene.rgb, 0.0) : float4(0.0.xxx, 1.0);
   if (g_albedo.Load(p, 0).a <= 0.0) {  // no hair at all
     if (g_debug != 0) g_out[p] = float4(0.0.xxx, scene.a);
     return;
@@ -340,10 +351,80 @@ void Resolve(uint2 p : SV_DispatchThreadID) {
     g_out[p] = float4(light_sum / weight * 0.2, scene.a);
     return;
   }
-  if (back.a > 1e-5) {
-    const float shows = min(left, kBackMost * seen);
+  const float shows = back.a > 1e-5 ? min(left, kBackMost * seen) : 0.0;
+  if (g_later != 0 && own_id <= 0.0) {
+    g_out_mixed[p] = float4(color, shows) / (weight + shows);
+    return;
+  }
+  if (shows > 0.0) {
     color += shows * (own_id <= 0.0 ? scene.rgb : back.rgb / back.a);
     weight += shows;
   }
-  g_out[p] = float4(color / weight, scene.a);
+  color /= weight;
+  g_out[p] = float4(color, scene.a);
+  if (g_later != 0) g_out_mixed[p] = float4(color, shows / weight);
+}
+
+// Pixels farther off, for what glass does to what is behind the hair (and smoke to the hair) where none round a pixel
+// tells. Beside one that does they count for hardly anything.
+static const uint kFar = 16;
+static const int2 kFarOffsets[kFar] = {
+    int2(5, 0),  int2(-5, 0),  int2(0, 5),   int2(0, -5),   int2(4, 4),  int2(-4, 4), int2(4, -4), int2(-4, -4),
+    int2(12, 5), int2(-12, 5), int2(12, -5), int2(-12, -5), int2(5, 12), int2(-5, 12), int2(5, -12), int2(-5, -12)};
+
+// With everything see-through drawn: g_scene is the lit scene with it, t22 what Resolve took to be behind the hair (if
+// anything is kept).
+[numthreads(8, 8, 1)]
+void Finish(uint2 p : SV_DispatchThreadID) {
+  if (any(p >= g_size)) return;
+  const float4 mixed = g_mixed[p];
+  const bool hair = g_id[0][p] > 0.0;
+  if (hair ? mixed.a <= 0.0 : mixed.a >= 1.0) return;
+  const float4 scene = g_scene[p];
+  const float own_depth = g_light[0][p].a;
+  float4 front = 0.0;           // what was drawn before the hair round it
+  float3 before = 0.0, after = 0.0;  // what lies behind it, without and with what was drawn there
+  float behind = 0.0;
+  for (int y = -kReach; y <= kReach; ++y) {
+    for (int x = -kReach; x <= kReach; ++x) {
+      const int2 q = int2(p) + int2(x, y);
+      if (any(q < 0) || any(q >= int2(g_size))) continue;
+      const float w = exp(-0.7 * dot(float2(x, y), float2(x, y)));
+      const float4 there = g_light[0][q];
+      if (g_id[0][q] > 0.0) {
+        front += float4(g_scene[q].rgb - g_mixed[q].rgb, 1.0) * w;
+      } else if (there.a < own_depth) {
+        before += there.rgb * w;
+        after += g_scene[q].rgb * w;
+        behind += w;
+      }
+    }
+  }
+  for (uint i = 0; i < kFar; ++i) {
+    const int2 q = int2(p) + kFarOffsets[i];
+    if (any(q < 0) || any(q >= int2(g_size))) continue;
+    const float w = i < 8 ? 1e-3 : 1e-4;
+    const float4 there = g_light[0][q];
+    if (g_id[0][q] > 0.0) {
+      front += float4(g_scene[q].rgb - g_mixed[q].rgb, 1.0) * w;
+    } else if (there.a < own_depth) {
+      before += there.rgb * w;
+      after += g_scene[q].rgb * w;
+      behind += w;
+    }
+  }
+  if (!hair) {
+    const float3 before_hair = front.a > 0.0 ? front.rgb / front.a : 0.0;
+    g_out[p] = float4(max(mixed.rgb + mixed.a * scene.rgb + (1.0 - mixed.a) * before_hair, 0.0), scene.a);
+    return;
+  }
+  if (behind <= 0.0) return;
+  before /= behind;
+  // What was drawn before the hair is on this pixel whole already.
+  after = max(after / behind - (scene.rgb - mixed.rgb), 0.0);
+  const float4 kept = g_kept_back[p];
+  const float3 back = kept.a > 1e-5 ? kept.rgb / kept.a : before;
+  // As a tint where it takes light away, so that no more goes than there is; added where it gives some.
+  const float3 change = back * (min(after / max(before, 1e-6), 1.0) - 1.0) + max(after - before, 0.0);
+  g_out[p] = float4(max(scene.rgb + mixed.a * change, 0.0), scene.a);
 }
