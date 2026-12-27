@@ -96,13 +96,19 @@ The installed DLL, INI and saves are back as before.
 
 **Checked private build `086e22d`** passed all 14 unfilmed flights (`captures/compare/water_086e22d`).
 The guide, release notes and local drafts show its figures. The measured DLL is in
-`build/first-transition/086e22d/` and `dist/FF7RebirthMods-v0.3.0-086e22d-checked.zip`. `72f7b0f` stays
-installed. Compare the sets with `python tools/flight_table.py captures/compare/water_086e22d
+`build/first-transition/086e22d/`. Compare the sets with `python tools/flight_table.py captures/compare/water_086e22d
 --against captures/compare/inn_e309fe1 --check-rr --check-docs`. Performance, the default and lighting off are
 within 0.5 fps. Both Quality modes were 0.6 to 0.7 fps lower, see Open 1.
 
+**That build flickered in cutscenes, as every one since `060811f`.** The people were missing from our scene in 11-16% of the
+frames, which kept the game's light ([cause and fix](RayTracing/docs/recon.md#people-missing-from-every-second-frame-2026-12-26)).
+`086e22d`, `e309fe1`, `72f7b0f` and `ea89d84` must not ship, and their speeds and zips are out of date. The flight check
+now refuses them. Fixed on `main` and filmed (`captures/compare/flicker_fix`).
+
 ## Open
 
+0. **The speed table again,** 14 flights on the fixed build, then the guide, the release notes, the status and the local
+   drafts. Judge point 1 by those.
 1. **Quality, about half a millisecond.** [Some sessions](RayTracing/docs/recon.md#quality-half-a-millisecond-slower-in-some-sessions-2026-12-26)
    run the same ray passes a few percent slower. All five Quality runs of `086e22d` were on the slow side, though its
    shaders are those of `e309fe1` byte for byte. Next, alternate the two builds for four or more PT Quality

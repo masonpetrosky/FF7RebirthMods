@@ -175,6 +175,8 @@ def gpu_checks(root):
     )
     yield "kalm.ao", ao
     yield "kalm.ao_game", [*ao, "--game-radius"]
+    # Too little scratch for a frame's people at once: their builds take turns, none left out.
+    yield "kalm.little_scratch", [*ao, "--scratch", "16"]
 
     for scene, events in (("kalm", [3043, 3196, 3435]), ("street", [2697, 2954, 3077])):
         for event in events:

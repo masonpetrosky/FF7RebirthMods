@@ -53,6 +53,8 @@ class KalmScene {
 
   FakeFrames& frames() { return *frames_; }
 
+  uint32_t scratch_mb = 0;  // the pool for the BLAS builds' scratch, when not 0 (CheckBatches)
+
   // The device (`gbv`: GPU-based validation; `debug_layer` false: none, for GPU times as in the game), the fake game,
   // its draws (and the shadow passes' from `shadow_folder` when given), the frames with the scene depth (from
   // `depth_folder`) and the View (`view_file`), and the manager with `settings`; then frames until every group is
@@ -108,6 +110,7 @@ class KalmScene {
         budgets.max_instances = capture::Settings{}.max_instances;
     }
     if (blas_mb != 0) budgets.blas_mb = blas_mb;
+    if (scratch_mb != 0) budgets.scratch_mb = scratch_mb;
     if (!manager.Initialize(gpu.device, budgets, error)) {
       *error = "manager: " + *error;
       return false;
@@ -129,6 +132,18 @@ class KalmScene {
         },
         more_games.empty() ? 300 : 900, "the groups built");
     return true;
+  }
+
+  // No batch of characters and props was left out for want of room, however small the pool for their builds' scratch:
+  // with `scratch_mb` set, too small for all of a frame's people at once, the builds must have taken turns in it
+  // (accel::ScratchTurns). Until 2026-12-26 such a batch was dropped whole, and with it the people of Chapter 12's
+  // flight from our light, in one frame and not in the next.
+  void CheckBatches() {
+    const capture::Manager::Stats st = manager.stats();
+    std::printf("batches of characters and props left out %llu; their builds took turns in the scratch %llu times\n",
+                static_cast<unsigned long long>(st.batches_refused), static_cast<unsigned long long>(st.scratch_turns));
+    check(st.batches_refused == 0, "a batch of characters and props was left out for want of room");
+    check(scratch_mb == 0 || st.scratch_turns != 0, "the scratch had room for all: nothing tested");
   }
 
   // Frames until the environment's structures are all copied into the room they take, and what they had is free again:

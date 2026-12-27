@@ -6,6 +6,8 @@
 // form, alone and in a frame of its own. (Until 2026-11-21 these were tests/sun_shadow_test.cpp's, with --ao.)
 // ao_test <survey reference> <depth folder> <View cbuffer> <draws reference> <G-buffer A raw> <G-buffer B raw>
 //         <the game's AO, R8 raw> [--gbv] [--game-radius] [--bias-sweep] [--ao-images <prefix>] [--more <survey>]...
+//         [--scratch <MB>]
+//   --scratch: a small pool for the BLAS builds' scratch (KalmScene::CheckBatches).
 //   The raws are tools/rdc_textures.py's mip 0 of G-buffer A (R10G10B10A2) and B (B8G8R8A8) at the sun's draw 14481,
 //   and of the game's AO texture (ScreenSpaceAOTexture, R8) after its resolve.
 //   --ao-images: the AO as 8-bit grayscale raws (<prefix>_reference.raw, _one.raw, _mean16.raw), tools/ao_images.py.
@@ -43,7 +45,7 @@ int main(int argc, char** argv) {
     std::printf(
         "usage: ao_test <survey reference> <depth folder> <View cbuffer> <draws reference> <G-buffer A raw> "
         "<G-buffer B raw> <the game's AO, R8 raw> [--gbv] [--game-radius] [--bias-sweep] [--ao-images <prefix>] "
-        "[--more <survey>]...\n");
+        "[--more <survey>]... [--scratch <MB>]\n");
     return 2;
   }
   bool gbv = false, bias_sweep = false;
@@ -60,6 +62,7 @@ int main(int argc, char** argv) {
     if (std::string(argv[i]) == "--bias-sweep") bias_sweep = true;
     if (std::string(argv[i]) == "--gbv") gbv = true;
     if (std::string(argv[i]) == "--ao-images" && i + 1 < argc) ao_images = argv[++i];
+    if (std::string(argv[i]) == "--scratch" && i + 1 < argc) kalm.scratch_mb = std::stoul(argv[++i]);
   }
 
   std::string error;
@@ -589,6 +592,7 @@ int main(int argc, char** argv) {
       check(framed_worst <= kUnormTolerance, "the frame's TLAS gives another AO than the check's");
       check(ao_framed.draw_differs == 0, "the game's state after the framed AO pass");
       check(ao_ms > 0, "the AO pass's timing was not read back");
+      kalm.CheckBatches();
     }
   }
 

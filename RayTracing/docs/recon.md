@@ -2134,7 +2134,9 @@ characters are built for their rays now (`accel.hpp`, `kCharacterBlas`: `PREFER_
 | characters built for their rays | 9.6 | 3.1 | 3.9 | 4.9 |
 | and the light on what moves in cells | 6.9 | 2.7 | 3.0 | 4.3 |
 
-Refitting the people costs 0.06 to 0.13 ms more by it a frame, building all of them, as at a cut, 0.1 to 0.2.
+Refitting the people costs 0.06 to 0.13 ms more by it a frame, building all of them, as at a cut, 0.1 to 0.2. It also
+takes 40 bytes of scratch a triangle, which dropped them from every second frame until "People missing from every second
+frame" below.
 
 What made the cells' light that of each hit's own rays (`probes_player_arms_test.cpp`: the same view both ways, 48 frames,
 by what is lit and tile by tile):
@@ -2295,6 +2297,30 @@ In each of three PT flights and one full RT flight on the change, three shader p
 ready by the last report with zero refusals. There were eight early binds per run including
 loading. A bind need not produce a draw. The continuous-session check now requires all reported
 water pipelines to be ready by the last RT or PT flight report.
+
+## People missing from every second frame (2026-12-26)
+
+The user saw "a ton of flickering ... during cutscenes" while the Chapter 12 flights ran. It was ours, in every build from
+`060811f` (that morning) to `086e22d`, in the shadows and AO as much as in path tracing.
+
+- **Cause.** `kCharacterBlas` went from `PREFER_FAST_BUILD` to `PREFER_FAST_TRACE` for the bounced light's rays. The
+  driver's sizes (RTX 5070 Ti) for a structure of several geometries, as every character's is: a refit wanted no scratch
+  before, and **40 bytes a triangle** since (4 for one geometry). The people of the flight are 1.9 M triangles: 76 MB a
+  frame out of a pool of 128, held until the card is done with the frame. The next frame's batch found no room and was
+  dropped whole. With nobody in our scene, `scene_fit.hlsl` rightly said that it did not fit, and that frame kept the
+  game's light.
+- **What it looked like.** Frames that went one way in brightness, as a whole, and straight back (over 0.4 of 255, the
+  film at 60 a second): 10 in the game alone, 7 in our default of `7e192f0`, **511 in `086e22d`**, 5 with the
+  fix. In 70 s of path tracing: 0 in Performance on `7e192f0`, **391** in Quality on `086e22d`, 0 in Quality with the fix.
+  Films: `captures/compare/flicker_086` and `flicker_fix`.
+- **Fix.** The batches share one piece of the pool (`accel::ScratchTurns`, 32 MB), used in the order the queue runs them. A
+  build that would pass its end starts at its front again after a barrier. There is no range to run out of, and the
+  structures stay those built for rays. `kalm.little_scratch` (`tools/rdc/replay_capture_set.py`) runs with a pool too
+  small for all.
+- **Why 56 flights passed.** The fallback was counted and only printed. `check_lighting_session.py` now fails a flight
+  with more than 2% of its frames in the game's light (0.4 to 0.7% before the fault, 11 to 16% with it) or any batch left
+  out ("Batches left out for want of room", also in `check_place.py`).
+- **Figures.** Every speed of `ea89d84` to `086e22d` in Chapter 12 has a ninth to a sixth of its frames without our light.
 
 ## Quality, half a millisecond slower in some sessions (2026-12-26)
 

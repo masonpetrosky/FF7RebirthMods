@@ -510,6 +510,7 @@ int main(int argc, char** argv) {
     check(framed.differ == 0, "the frame's TLAS gives other shadows than the check's (or the game's .z or .w changed)");
     check(framed.draw_differs == 0, "the game's state after the framed pass");
     check(st.sections_refit != 0, "no character was refit");
+    kalm.CheckBatches();
     check(st.gpu_ns[ff7rt::capture::Manager::kSunPass] != 0 && st.gpu_ns[ff7rt::capture::Manager::kScene] != 0,
           "the scene's or the pass's timings were not read back");
 

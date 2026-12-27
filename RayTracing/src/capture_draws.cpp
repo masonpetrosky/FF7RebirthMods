@@ -732,7 +732,7 @@ bool Manager::Impl::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work,
       }
     }
     const uint64_t scratch = it.work == Work::kBuild ? info.ScratchDataSizeInBytes : info.UpdateScratchDataSizeInBytes;
-    if (scratch > scratch_bytes_) {
+    if (scratch > accel::ScratchTurns::Room(scratch_bytes_)) {
       ++stats_.draws_no_room;
       if (it.work == Work::kBuild) UndoCharacterBuild(c, it.fresh);
       it.skip = true;
@@ -902,7 +902,7 @@ bool Manager::Impl::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work,
       const D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO& info = s.prebuild;
       const uint64_t scratch =
           it.work == Work::kBuild ? info.ScratchDataSizeInBytes : info.UpdateScratchDataSizeInBytes;
-      if (scratch > scratch_bytes_) {
+      if (scratch > accel::ScratchTurns::Room(scratch_bytes_)) {
         ++stats_.draws_no_room;
         if (it.work == Work::kBuild) UndoBuild(s, it.fresh);  // built when there is room
         continue;
@@ -984,16 +984,11 @@ bool Manager::Impl::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work,
   const uint32_t counter_bytes = draws::kCounterBytes * geometry_items + draws::kGuardBytes;
   const uint32_t items_bytes = static_cast<uint32_t>(items.size() * sizeof(draws::InstanceItem));
   const uint32_t upload_bytes = items_bytes + draws::kCharacterRecordBytes * record_entries;
-  // The BLASes' scratch: one range for the batch, each its 256-byte aligned share (build 3 (5f): a range a BLAS kept
-  // the allocator's quarantine at hundreds of ranges, swept every present).
-  uint64_t scratch_total = 0;
-  for (const Item& it : items)
-    if (it.work != Work::kKeep) scratch_total += it.scratch.bytes;
-  Range counters, batch_scratch;
+  Range counters;
   uint32_t upload = 0;
-  if (items.empty() || ring_full || scratch_total > scratch_bytes_ || !work_alloc_.Allocate(counter_bytes, &counters) ||
-      !AllocateBatchUpload(upload_bytes, &upload) ||
-      (scratch_total != 0 && !scratch_alloc_.Allocate(static_cast<uint32_t>(scratch_total), &batch_scratch))) {
+  if (items.empty() || ring_full || !work_alloc_.Allocate(counter_bytes, &counters) ||
+      !AllocateBatchUpload(upload_bytes, &upload)) {
+    stats_.batches_refused += !items.empty();
     if (counters.bytes != 0) work_alloc_.FreeNow(counters);
     for (Item& it : items) {
       if (it.work == Work::kBuild) {  // its BLAS was not built: built again next time
@@ -1009,11 +1004,11 @@ bool Manager::Impl::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work,
     list4->Release();
     return false;
   }
-  uint32_t scratch_at = batch_scratch.offset;
-  for (Item& it : items) {  // each BLAS its share of the batch's scratch
+  accel::ScratchTurns turns{accel::ScratchTurns::Room(scratch_bytes_)};
+  for (Item& it : items) {  // each BLAS its share of the batches' scratch, the pool's front
     if (it.work == Work::kKeep) continue;
-    it.scratch.offset = scratch_at;
-    scratch_at += it.scratch.bytes;
+    it.scratch.offset = turns.Take(it.scratch.bytes, &it.scratch_turn);
+    stats_.scratch_turns += it.scratch_turn;
   }
   const uint32_t timing = BeginTiming(list);
   gpu_crash::Mark(list, gpu_crash::Marker::kDrawsSkin);
@@ -1086,8 +1081,10 @@ bool Manager::Impl::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work,
   // The BLASes: built, or refit in place.
   gpu_crash::Mark(list, gpu_crash::Marker::kDrawsBlas);
   Use(list, soup_, &work->soup, ListWork::State::kRead);
+  compute::UavBarrier(list);  // the batch before this one on the queue may still be using the scratch
   for (const Item& it : items) {
     if (it.work == Work::kKeep) continue;
+    if (it.scratch_turn) compute::UavBarrier(list);
     D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC desc = {};
     const Range& blas = it.c != nullptr ? (it.prior ? it.c->prior : it.c->blas) : (it.prior ? it.s->prior : it.s->blas);
     desc.DestAccelerationStructureData = blas_va + blas.offset;
@@ -1224,9 +1221,6 @@ bool Manager::Impl::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work,
                          any_record ? albedo_records_->GetGPUVirtualAddress() : 0, work_va,
                          counters.offset + draws::kCounterBytes * geometry_items);
   EndTiming(list, work, timing, kDraws);
-  // Only this batch uses its scratch. Retire it with the list, like the environment builds. Holding it for
-  // the geometry's full quarantine can exhaust the pool and discard a whole view's characters and props.
-  if (batch_scratch.bytes != 0) slots_[slot].scratch.push_back(batch_scratch);
   // Exactly the counters and the guard list: the allocation is rounded up to 256 bytes, and what lies past is stale.
   AddBulk(slot, Bulk::What::kDrawCounters, 0, 0, {counters.offset, counter_bytes});
   work_alloc_.Free(counters, frame_);

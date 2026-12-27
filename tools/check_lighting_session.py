@@ -59,6 +59,21 @@ def check_block(lines: str, totals: Counter[str], *, mode: str = "default", qual
         totals[name] += draws
 
 
+def check_fallback(text: str) -> None:
+    """A frame in the game's own light flickers beside ours. The flight has some 50 of them after its cuts, 0.6%.
+
+    On 2026-12-26 four builds left 11-16% of it to the game (the people of every second frame were missing from our
+    scene), and this check only counted them.
+    """
+    refused = sum(map(int, re.findall(r"Batches left out for want of room: (\d+)", text)))
+    if refused:
+        raise ValueError(f"{refused} frames' characters and props left out of our scene")
+    fits = re.findall(r"judged to fit (\d+) times this window, not to (\d+)", text)
+    missed, judged = sum(int(b) for _, b in fits), sum(int(a) + int(b) for a, b in fits)
+    if missed * 50 > judged:
+        raise ValueError(f"the game's light in {missed} of {judged} frames, where our scene did not fit the picture")
+
+
 def check_inputs(text: str, totals: Counter[str]) -> None:
     readings = [tuple(map(int, m.groups())) for m in INPUTS.finditer(text)]
     if len(readings) < 2:
@@ -218,6 +233,7 @@ def check_session(log: str, *, flight: bool = False, mode: str = "default", qual
     if flight:
         import check_cabin
 
+        check_fallback(text[blocks[1].start() :])  # past the block that straddles the scene's start
         if not check_cabin.find_shot(text, check_cabin.FIRST_SHOT):
             raise ValueError("missing the Chapter 12 flight camera sequence")
     return totals

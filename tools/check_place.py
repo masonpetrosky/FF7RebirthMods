@@ -296,6 +296,7 @@ def healthy(text, world, game_lighting=False):
         ("Late records", r"pending after \d+ presents (\d+)"),
         ("Oversized entries", r"entries sized past one meshlet, left unwritten, (\d+)"),
         ("Unchecked decodes", r"decodes taken as done without their counters (\d+)"),
+        ("Batches left out", r"Batches left out for want of room: (\d+)"),
     ):
         counts = re.findall(pattern, text)
         print(f"{label} {sum(map(int, counts)) if counts else 'unreported'}")

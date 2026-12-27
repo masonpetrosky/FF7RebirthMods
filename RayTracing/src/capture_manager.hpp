@@ -401,6 +401,9 @@ class Manager {
     uint64_t draws_shadow = 0, draws_repeated = 0, draws_noncasting_left_out = 0;
     uint64_t draws_kept = 0, batches_sun = 0, batches_present = 0, batches_check = 0, draw_lists_in_place = 0;
     uint64_t draws_kept_dropped = 0;
+    // Batches left out whole, so that the view's people and props miss from its scene; the times a batch's builds
+    // started over in their scratch (accel::ScratchTurns).
+    uint64_t batches_refused = 0, scratch_turns = 0;
     // Lists whose own draws before their light draw were staged and batched there; draws of such a list left for its
     // close because their descriptors are in another heap than the one bound at the light draw.
     uint64_t draw_lists_at_light = 0, draws_other_heap = 0;

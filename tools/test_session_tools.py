@@ -863,6 +863,7 @@ def test_place(root):
         "pending after 32 presents 0\n"
         "entries sized past one meshlet, left unwritten, 0\n"
         "decodes taken as done without their counters 0\n"
+        "Batches left out for want of room: 0\n"
     )
     with contextlib.redirect_stdout(io.StringIO()):
         assert check_place.healthy(report, 0)
@@ -870,6 +871,7 @@ def test_place(root):
         assert not check_place.healthy(report.replace("fit 98", "fit 0"), 0)
         assert not check_place.healthy(report.replace("presents 0", "presents 1"), 0)
         assert not check_place.healthy(report.replace("counters 0", "counters 1"), 0)
+        assert not check_place.healthy(report.replace("room: 0", "room: 1"), 0)
         assert not check_place.healthy(report.replace("unwritten, 0", "unwritten, 1") + report, len(report))
         assert not check_place.healthy(check_place.CRASH + report, 0)
         control = check_place.LIGHTING_OFF + "\nrecords read 300\n" + report.replace("fit 98", "fit 0")
@@ -1733,6 +1735,17 @@ Our scene fits the view: judged to fit 748 times this window, not to 2
     )
     totals = check_lighting_session.check_session(rt, flight=True, mode="rt")
     assert (totals["gi"], totals["reflections"], totals["water"], totals["unfit"]) == (750, 750, 751, 2)
+    # The game's light in every seventh frame, or a batch of people left out: the flicker of 2026-12-26.
+    for bad, reason in (
+        (rt.replace("fit 748 times this window, not to 2", "fit 640 times this window, not to 110"), "110 of 750"),
+        (rt + "Batches left out for want of room: 3; their builds took turns in the scratch 0 times.\n", "3 frames'"),
+    ):
+        try:
+            check_lighting_session.check_session(bad, flight=True, mode="rt")
+        except ValueError as error:
+            assert reason in str(error), error
+        else:
+            raise AssertionError(f"expected rejection for {reason}")
     assert totals["meshlet_triangles"] == 51211 and totals["sky_windows"] == 1
     current = rt.replace("list builds", "list decodes").replace(
         "lists over capacity", "views over capacity. Skipped for mixed views 0, allocation 0"

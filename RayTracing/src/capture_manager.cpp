@@ -421,7 +421,8 @@ bool Manager::Impl::Initialize(ID3D12Device* device, const Settings& settings, s
     for (const Range& r : pieces) soup_alloc_.FreeNow(r);
   }
   blas_alloc_.Reset(0, static_cast<uint32_t>(blas_bytes_));
-  scratch_alloc_.Reset(0, static_cast<uint32_t>(scratch_bytes_));
+  const uint32_t batches = accel::ScratchTurns::Room(scratch_bytes_);  // the pool's front: the batches' (RecordDraws)
+  scratch_alloc_.Reset(batches, static_cast<uint32_t>(scratch_bytes_ - batches));
   bulk_alloc_.Reset(0, kBulkBytes);
   copy_words_.Reset(kStatusBytes / 4);
   work_words_.Reset(kStatusBytes / 4);
@@ -2219,13 +2220,15 @@ std::vector<std::string> Manager::Impl::Report() {
              "Lists whose own draws before their light draw were staged and batched there %llu (draws left for the "
              "close, their descriptors in another heap %llu). "
              "Staged at the closes: %llu draws, %.1f MB; draws left out unstaged %llu; bone rows learned %llu times, "
-             "known for %zu sections.",
+             "known for %zu sections. Batches left out for want of room: %llu; their builds took turns in the "
+             "scratch %llu times.",
              d(n.draws_kept, o.draws_kept), d(n.batches_sun, o.batches_sun), d(n.batches_present, o.batches_present),
              d(n.batches_check, o.batches_check), d(n.draw_lists_in_place, o.draw_lists_in_place),
              d(n.draws_kept_dropped, o.draws_kept_dropped), d(n.draw_lists_at_light, o.draw_lists_at_light),
              d(n.draws_other_heap, o.draws_other_heap), d(n.draws_staged, o.draws_staged),
              (n.stage_bytes - o.stage_bytes) / 1048576.0, d(n.draws_unstaged, o.draws_unstaged),
-             d(n.bone_rows_learned, o.bone_rows_learned), bone_rows_.size());
+             d(n.bone_rows_learned, o.bone_rows_learned), bone_rows_.size(), d(n.batches_refused, o.batches_refused),
+             d(n.scratch_turns, o.scratch_turns));
     lines.push_back(line);
     snprintf(line, sizeof(line),
              "Guards (build 3 (7)): triangles none of their mesh's, left out: characters' %llu, props' %llu; "

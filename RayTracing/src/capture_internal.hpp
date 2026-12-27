@@ -1049,6 +1049,7 @@ struct Manager::Impl {
     bool body = false;   // a person's or a creature's (bodies_)
     uint64_t taken = 0;  // a character: its identity in the frame's taken set
     Range scratch;
+    bool scratch_turn = false;                 // its scratch is an earlier build's of the batch: a barrier before it
     D3D12_RAYTRACING_GEOMETRY_DESC desc = {};  // its one geometry (`inputs` points at it once the items stay put)
     D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs = {};
   };
