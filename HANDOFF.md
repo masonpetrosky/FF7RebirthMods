@@ -86,7 +86,7 @@ The paired water patch matched both independent outputs byte for byte. All 19 av
 tests passed, 30 lacked fixtures and the same six reports differed from the text baseline.
 The installed DLL, INI and saves are back as before.
 
-**The speed table (2026-12-27).** All 14 unfilmed flights of the installed `2727c41` passed
+**The speed table (2026-12-27).** (`edc8da8` is installed since: the mist, not flown yet.) All 14 unfilmed flights of `2727c41` passed
 (`captures/compare/fixed_2727c41`, both passes in opposite orders). The guide, release notes, status and local drafts show
 its figures. Check them with `python tools/flight_table.py captures/compare/fixed_2727c41 --check-rr --check-docs`.
 `private/first-flight/batch.ps1` flies such a set. The measured DLL is `build/scratch-turns/2727c41.addon64`, the private
