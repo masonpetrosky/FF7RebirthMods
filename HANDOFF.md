@@ -205,7 +205,7 @@ The root `CLAUDE.md` holds the rules; `tools/README.md` lists the tools.
 - The game takes input only while it is in front, from system input. Bring it forward once and never fight the user for the
   front. `tools/perf_session.py` refuses Esc while Claude's desktop app shows a window (it takes any Esc as its Stop).
 - Offline GPU tests (`bash RayTracing/tools/run_tests.sh --gbv`, about 3.5 minutes) and the replays
-  (`RayTracing/tools/rdc/replay_capture_set.py`, about 30) need the game closed and run one at a time. Never edit a shell
+  (`RayTracing/tools/rdc/replay_capture_set.py`, about 14) need the game closed. One set at a time: each runs four tests at once. Never edit a shell
   script while it runs.
 - Pushing `main` builds and tests every package and uploads none. Only a version tag publishes.
 - The PC's plain `python` has no numpy. The session tools and the replays switch to the shared one by themselves

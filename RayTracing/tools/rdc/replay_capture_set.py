@@ -13,6 +13,7 @@ import os
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from replay_scene import add_cut_options, check_cut_options
@@ -280,9 +281,17 @@ def check_gpu_idle():
             raise SystemExit(f"Close {task[0]} before offline GPU tests")
 
 
+# Two minutes each, most of it one processor thread (GPU validation's patching of our shaders, the reference light), where
+# the others take 1 to 20 s: these start first.
+LONG = ("*.ambient", "*.player", "*.own_rays", "*.stale", "*.cuts", "*.gi", "*.pt_reference", "*.probes_rr")
+
+
+def longest_first(names):
+    return sorted(names, key=lambda name: not any(fnmatch.fnmatchcase(name, p) for p in LONG))
+
+
 def run(log, name, params):
     start = time.monotonic()
-    print(name, flush=True, end=" ")
     with (log / f"{name}.txt").open("w", encoding="utf-8") as output:
         print(subprocess.list2cmdline(params), file=output, flush=True)
         try:
@@ -291,7 +300,7 @@ def run(log, name, params):
             print(error, file=output)
             status = 2
     elapsed = round(time.monotonic() - start, 1)
-    print("PASS" if not status else f"FAILED ({status})", f"{elapsed}s", flush=True)
+    print(f"{name} {f'FAILED ({status})' if status else 'PASS'} {elapsed}s", flush=True)
     return {"rc": status, "seconds": elapsed}
 
 
@@ -301,12 +310,15 @@ def main():
     parser.add_argument("--log", type=Path, default=BUILD / "capture_set")
     parser.add_argument("--list", action="store_true")
     parser.add_argument("--only", nargs="+", help="case names or wildcards, e.g. 'street.*'")
+    parser.add_argument("-j", "--jobs", type=int, default=4, help="cases at once (timings always run alone)")
     diagnostics = parser.add_mutually_exclusive_group()
     diagnostics.add_argument("--player-profile", action="store_true", help="only player timings, without GBV")
     diagnostics.add_argument("--player-noise", action="store_true", help="only player variance, with GBV")
     add_cut_options(parser, diagnostics)
     args = parser.parse_args()
     check_cut_options(parser, args)
+    if args.jobs < 1:
+        parser.error("--jobs needs a positive count")
     if args.player_profile and os.environ.get("FF7RT_REQUIRE_GBV") == "1":
         parser.error("Player timings require a separate run without GPU validation")
     root = args.captures.resolve()
@@ -356,9 +368,12 @@ def main():
         parser.error("Choose an empty log folder for a new replay")
     args.log.mkdir(parents=True, exist_ok=True)
     results = {}
-    for name, params in commands.items():
-        results[name] = run(args.log, name, params)
-        (args.log / "results.json").write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
+    with ThreadPoolExecutor(1 if args.player_profile else args.jobs) as pool:
+        cases = {pool.submit(run, args.log, name, commands[name]): name for name in longest_first(commands)}
+        for case in as_completed(cases):
+            results[cases[case]] = case.result()
+            ordered = {name: results[name] for name in commands if name in results}
+            (args.log / "results.json").write_text(json.dumps(ordered, indent=2) + "\n", encoding="utf-8")
     failed = [k for k, v in results.items() if v["rc"]]
     print(f"{len(results) - len(failed)} / {len(results)} passed", flush=True)
     if failed:

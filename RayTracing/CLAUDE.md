@@ -14,7 +14,7 @@ For status read `docs/state.md` and `git log -n 10 --oneline`. Update the snapsh
 - **Fast iteration (use while developing):**
   - Judge cabin lighting across the sequence with `../tools/cabin_sweep.py` (session 124). Include Barret's turn in cut 16, the fist bump, pullback and close-up. Compare skin, tattoo contrast and surroundings separately. Cut 20 alone missed the earlier cast.
   - For the cabin lining's unseen materials, screen three estimates and the current shader in one flight with `../tools/cabin_trial.py` (see `../tools/README.md`). Rotate squares, then confirm the best on uninterrupted frames. Run the full gate once on the final source before committing.
-  - `python tools/rdc/replay_capture_set.py ../captures/guided-rt --log <new folder> [--player-profile]` (~17 min): those tests on the frames of 2026-12-23, or the modes' times on them.
+  - `python tools/rdc/replay_capture_set.py ../captures/guided-rt --log <new folder> [--player-profile]` (~14 min): those tests on the frames of 2026-12-23, or the modes' times on them.
   - `python tools/time_variants.py SPEC.py NAME [SCENE...] [--light FRAMES]`: ideas for the bounced light's shaders as lists of edits, timed or judged against the build in one process (under a minute for the four scenes). First find what a part costs by leaving it out, then write its replacement.
   - `bash tools/run_perf_tests.sh`: static DXIL check (`check_shaders.py --fail-on-f64`).
   - `bash tools/run_tests.sh --only <name[,name...]> [--gbv]` (Git Bash): run just the relevant test(s); `--list` prints all names.
