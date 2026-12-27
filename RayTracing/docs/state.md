@@ -55,7 +55,7 @@ Ready for a release on the user's word. RTX 5070 Ti 16 GB, 4K HDR, DLSS Performa
   A canceled water draw cannot carry over to a later draw. The GPU report separates our own lists' recordings and
   covers their last step. `check_fast.ps1 -Build`, `gpu_crash_test.exe reached` and all 19 available tests in
   `run_tests.sh --gbv` passed. The other 30 lack their old inputs. All 63 saved-frame replays passed on
-  `3c2c28b`. The subsequent marker checks passed with separate NVIDIA and WARP devices.
+  `3c2c28b`. Later marker checks passed on NVIDIA and WARP.
 - **Live checks on `5efad7b`** Chapter 12 river RT Quality, 978/978 settled frames fit. Ship PT, 2x then 4x
   frame generation. Streamline 2.8 skips the 8-bit UI pass, tested separately on D3D12.
 - **In the game, 2026-12-26:** F2 gives the game its own DLSS back and runs nothing of ours (`tools/check_lighting_key.py`);
@@ -69,26 +69,28 @@ Ready for a release on the user's word. RTX 5070 Ti 16 GB, 4K HDR, DLSS Performa
 - **Also run:** frame generation, 1440p, every render size from Ultra Performance to DLAA, another upscaler (the game
   keeps its light), RR 310.3.0 (preset D), no RenoDX.
 
-Chapter 12, 3 to 146 s, FG off, RenoDX on. Two runs on `e309fe1` in opposite orders.
-`python tools/flight_table.py captures/compare/inn_e309fe1 --check-rr --check-docs`
+Chapter 12, 3 to 146 s, FG off, RenoDX on. Two runs on `086e22d` in opposite orders.
+`python tools/flight_table.py captures/compare/water_086e22d --check-rr --check-docs`
 
 | Mode | Average FPS | Slowest 1% |
 | --- | ---: | ---: |
-| Frame Limit alone (237 FPS cap) | 164.2 | 93.7 |
-| Mod on, lighting off (F2) | 160.3 | 92.0 |
-| Shadows and AO (default) | 78.0 | 39.2 |
-| Path tracing, Performance | 56.0 | 30.1 |
-| All four RT effects, Performance | 56.4 | 29.7 |
-| Path tracing, Quality | 47.4 | 24.3 |
-| All four RT effects, Quality | 47.2 | 22.9 |
+| Frame Limit alone (237 FPS cap) | 164.6 | 90.4 |
+| Mod on, lighting off (F2) | 159.9 | 89.7 |
+| Shadows and AO (default) | 78.3 | 39.5 |
+| Path tracing, Performance | 56.1 | 29.5 |
+| All four RT effects, Performance | 56.4 | 28.9 |
+| Path tracing, Quality | 46.9 | 23.9 |
+| All four RT effects, Quality | 46.6 | 22.8 |
+
+Quality is 0.6 to 0.7 fps below `e309fe1`, [cause open](recon.md#quality-half-a-millisecond-slower-in-some-sessions-2026-12-26).
 
 At rest in Kalm, where the processor sets the pace: 150 without us, 143 to 145 with the lighting off.
 
-Since `72f7b0f`, [Kalm replays](recon.md#weighing-the-first-lamp-samples-after-a-cut-2026-12-26) show
-less flicker. The hair flash at Chapter 2's sixth cut remains unexplained.
+Since `72f7b0f`, [Kalm](recon.md#weighing-the-first-lamp-samples-after-a-cut-2026-12-26) flickers
+less. Chapter 2's hair flash is unexplained.
 
 Not covered: a full playthrough, a card with less than 16 GB. SDR output had a shorter check: the ship's menu and
-Chapter 2's inn in every lighting, Chapter 12's cabin in PT. The game itself now and then crashes while it closes; the
+Chapter 2's inn in every lighting, Chapter 12's cabin in PT. The game itself sometimes crashes while it closes; the
 add-on ends what is left of it 45 s later (`docs/one-addon.md`, "The game that does not close").
 
 **For the launch** (on the user's word): `docs/one-addon.md`, step 5.

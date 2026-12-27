@@ -68,7 +68,7 @@ The user asked two things.
 - Recheck the results with `python tools/flight_table.py captures/compare/inn_72f7b0f --check-rr`. All 14
   unfilmed Chapter 12 flights passed. Two 143-second runs per mode, opposite orders, Frame Limit alone 164.2 fps,
   lighting off 160.3, default 77.7, full RT and PT about 56 on Performance or 47 on Quality. Every mean was
-  within 0.4 fps of `ea89d84` in `captures/compare/final_a`. The guide now uses `e309fe1` below.
+  within 0.4 fps of `ea89d84` in `captures/compare/final_a`. The guide now uses `086e22d` below.
   Repeat if the renderer or defaults change.
 - Rechecked RR Auto, D, E and F on 310.9.16 with `rr_test`. The pinned SDK fetch now verifies SHA-256,
   reuses matching files and retries after a transient failure. A local server tests recovery on CI.
@@ -92,17 +92,27 @@ For CPU samples and film timing see `private/first-flight/`. The underlying simu
 still runs unchanged. All four F2 presses in Kalm passed, starting with PT switched off.
 The paired water patch matched both independent outputs byte for byte. All 19 available GPU
 tests passed, 30 lacked fixtures and the same six reports differed from the text baseline.
-The installed DLL, INI and saves are back as before. Next, time the clean build through
-all 14 flights before updating the private package. The current table is for `e309fe1`.
+The installed DLL, INI and saves are back as before.
+
+**Checked private build `086e22d`** passed all 14 unfilmed flights (`captures/compare/water_086e22d`).
+The guide, release notes and local drafts show its figures. The measured DLL is in
+`build/first-transition/086e22d/` and `dist/FF7RebirthMods-v0.3.0-086e22d-checked.zip`. `72f7b0f` stays
+installed. Compare the sets with `python tools/flight_table.py captures/compare/water_086e22d
+--against captures/compare/inn_e309fe1 --check-rr --check-docs`. Performance, the default and lighting off are
+within 0.5 fps. Both Quality modes were 0.6 to 0.7 fps lower, see Open 1.
 
 ## Open
 
-1. **Flight spikes.** [Traced to Bonamik](StreamingFix/docs/recon.md#pre-roll-experiment-2026-12-26).
+1. **Quality, about half a millisecond.** [Some sessions](RayTracing/docs/recon.md#quality-half-a-millisecond-slower-in-some-sessions-2026-12-26)
+   run the same ray passes a few percent slower. All five Quality runs of `086e22d` were on the slow side, though its
+   shaders are those of `e309fe1` byte for byte. Next, alternate the two builds for four or more PT Quality
+   flights (`private/first-flight/any.ps1`) before looking for a cause in the build.
+2. **Flight spikes.** [Traced to Bonamik](StreamingFix/docs/recon.md#pre-roll-experiment-2026-12-26).
    Shorter simulation warm-up saves a few ms at the cuts but changes how clothing settles. Keep the
    stock count. Look for repeated work within the simulation if pursuing this. Recheck with
    `python tools/flight_hitches.py captures/engine-flight/check0A/profile`. The probe and 4K
    motion checks are local in `private/bonamik-study/`. Restored the exact installed build.
-2. **Chapter 2, fifth cut.** [Broad reflections](RayTracing/docs/recon.md#the-first-frame-in-the-inn-2026-12-26)
+3. **Chapter 2, fifth cut.** [Broad reflections](RayTracing/docs/recon.md#the-first-frame-in-the-inn-2026-12-26)
    now use all the diffuse samples. PT Quality went from 3,999 to 1,267 flashing floor pixels in the first frame.
    The brightest dots also faded in RT Quality, though more faint dots showed. Performance still uses one ray.
    Local crops, rejected trials and counts in `private/inn-cuts/`.
@@ -124,17 +134,17 @@ all 14 flights before updating the private package. The current table is for `e3
    Discarded an incomplete recording after a disk write timeout and captured a native-resolution crop.
    The rare pink flash did not recur. All six sessions closed and restored the DLL, settings and saves.
    **Checked private build `e309fe1`** passed 14 unfilmed Chapter 12 flights. The second pass reversed
-   the order. Every mean was within 0.26 FPS of the installed build. The guide, release notes and
-   local drafts now show this build. Restored and verified the installed `72f7b0f`, INI and saves.
+   the order. Every mean was within 0.26 FPS of the installed build. Its table is
+   superseded by `086e22d` above. Restored and verified the installed `72f7b0f`, INI and saves.
    The measured binary is in `build/inn-probes/e309fe1.addon64` and
    `dist/FF7RebirthMods-v0.3.0-e309fe1-checked.zip`. Keep the release private.
-   Compare the two sets with `python tools/flight_table.py captures/compare/inn_e309fe1 --against captures/compare/inn_72f7b0f --check-docs --check-rr`.
+   Compare the two sets with `python tools/flight_table.py captures/compare/inn_e309fe1 --against captures/compare/inn_72f7b0f --check-rr`.
    This verifies RR's loaded 310.9.16 runtime and Auto asking for F on both views. The driver can still
    override that request. Exact hashes and results in `private/inn-cuts/switch-tests.md`.
    **Next** for the occasional hair flash, replay the same probe sampling seed as a problematic
    game view frame and check indirect light and RR separately. Keep both the bright and normal examples.
-3. **Never tested:** a whole playthrough, a card with less than 16 GB, another PC.
-4. **Where more speed could come from:** rays through hair (in a close-up nearly all of the lamps' shadow cost; opacity
+4. **Never tested:** a whole playthrough, a card with less than 16 GB, another PC.
+5. **Where more speed could come from:** rays through hair (in a close-up nearly all of the lamps' shadow cost; opacity
    micromaps through NVAPI would answer them in hardware), building the ray structures on the async compute queue, and
    hooks of our own in place of ReShade's events for the work per draw. Tried and not worth it: `RayTracing/docs/recon.md`,
    "What a lamp costs in a close-up".

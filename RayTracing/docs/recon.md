@@ -2296,6 +2296,29 @@ ready by the last report with zero refusals. There were eight early binds per ru
 loading. A bind need not produce a draw. The continuous-session check now requires all reported
 water pipelines to be ready by the last RT or PT flight report.
 
+## Quality, half a millisecond slower in some sessions (2026-12-26)
+
+The 14 Chapter 12 flights of `086e22d` put both Quality modes 0.6 to 0.7 fps under `e309fe1`, in all four runs. The
+other modes stayed within 0.5 fps. The end of the flight is steady, so its frame time shows the difference best
+(PresentMon, seconds 100 to 143, PT Quality, a session each):
+
+| Build | GPU time of a frame (ms) |
+| --- | --- |
+| `72f7b0f` | 20.00 / 20.00 |
+| `e309fe1` | 20.00 / 19.72, later 19.65 |
+| `086e22d` | 20.48 / 20.47, later 20.06 |
+
+The two marked "later" were flown one after the other, the new build first: 47.6 fps against 47.9 for the whole flight.
+RT Quality was 18.84 / 18.64 against 18.31 / 18.17. PT and RT Performance did not move.
+
+- By the add-on's own timers it is the ray passes, above all our light at the pixels (6.48 to 6.63 ms against 6.05 to
+  6.33). The probes' blend, the sky, the reflections at the composite and the direct light are the same.
+- All 155 compiled shaders in the two DLLs are the same bytes in the same order. The reports of that minute agree on
+  the scene and on the work a frame. `086e22d` changes only when the water's pipelines are made.
+- So the work is the same and its speed is not. Where a session's buffers land in video memory could do that. Not
+  shown: the new build was the slower one every time, but in one pair flown together by only 0.4 ms, and sessions of
+  one build differ by as much. Alternate the builds for more flights before changing anything for it.
+
 ## Where the graphics card stopped (2026-12-26)
 
 `GpuCrashReport` was a tool for our tests: Direct3D's own record of every operation (DRED) costs 0.35 ms a frame in Kalm,
