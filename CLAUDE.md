@@ -3,10 +3,10 @@
 **Now (2026-12-27):** Combined 0.3.0 ships without the lighting (the user: "if the lighting isn't way better in
 exchange for a way lower frame rate, then what we're providing isn't useful"): five parts, finished and private; it goes
 public only on the user's word. `HANDOFF.md` has what is open and what lies only on this PC. For ReShade 6.9.1 with full
-add-on support. The lighting stays here as a development build (`FF7RebirthModsLighting`) and comes back only where it
-looks far better than the game's. In it the two mode switches are exclusive, both modes have one look (2026-12-24: the
-traced light, with a third of the artists' baked light under it) and rely on DLSS Ray Reconstruction. Keep
-`ExperimentalLighting=0`. Leave the public 0.1.0-exp1 experiment, the 0.1.0 draft and standalone listings alone. See the
+add-on support. The lighting is a development build (`FF7RebirthModsLighting`), wanted in a release after all (the same
+evening) under a new goal: the game as if designed around path tracing and ray tracing, not matched to the artists' bake
+(`HANDOFF.md`, Open, 0). As built, the two modes are exclusive, have one look (2026-12-24: the traced light, with a third
+of the artists' baked light under it) and rely on DLSS Ray Reconstruction. Keep `ExperimentalLighting=0`. Leave the public 0.1.0-exp1 experiment, the 0.1.0 draft and standalone listings alone. See the
 [installation guide](Combined/INSTALL.txt), [the lighting's](RayTracing/docs/setup.txt) and its [test notes](RayTracing/docs/state.md).
 
 All FINAL FANTASY VII REBIRTH mods in one repository. Each mod can ship standalone or as part of the combined add-on (`Combined/`). Project handoff: `HANDOFF.md`.

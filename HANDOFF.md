@@ -108,8 +108,17 @@ flights now, so `flight_table.py` no longer reads the older sets.
 
 ## Open
 
-0. **The lighting is out of the release** (2026-12-27). The user: "for someone to take such a performance hit, there has
-   to be a real benefit to how good the game looks". It comes back only if scenes turn up where a first-time viewer picks
+0. **The lighting has a new goal** (2026-12-27, evening). The user wants path tracing and ray tracing released after all:
+   "maybe we should just make the lighting accurate, not try to match the artist's bake", then "our goal: making the game
+   look like it was designed around path tracing / ray tracing". So every lamp, fire, window and glowing thing lights what
+   is near it, and how strong each one is becomes a choice of design; the artists' picture says what mood a place has, no
+   longer where its light falls. Mock-ups of the Mythril Mine and Kalm's inn, their checks and how they were made are in
+   `private/mockups/path-tracing-look/` (this PC only; `brief.md` first). They wait for the user's word: nothing is built.
+   What they show missing: the wall beside the mine's lamp is darker than the wall farther along, in the game and in our
+   path tracing alike (7.7 against 10.5, and 8.7 against 11.1, linear, in % of white; the haze and the gate's daylight
+   are part of that); a third of the light shown is still the bake's (`kFill`).
+   **It is out of the release until then.** The user, earlier that day: "for someone to take such a performance hit,
+   there has to be a real benefit to how good the game looks". It comes back only if scenes turn up where a first-time viewer picks
    ours at once, at a cost they would pay (the default runs at 76.5 of 161.5 FPS). Not looked at yet: play in the open,
    night, most interiors. [The wide sheen of Chapter 3's stones](RayTracing/docs/recon.md#the-games-mist-2026-12-27) and
    polish that only brings ours nearer to the game's are dropped.

@@ -2,7 +2,8 @@
 
 ## Combined 0.3.0 · 2026-12-26
 
-Not in the release since 2026-12-27: a development build (`FF7RebirthModsLighting`). [Setup](setup.txt), [settings](settings.md).
+Not in the release since 2026-12-27: a development build (`FF7RebirthModsLighting`). The user wants it released,
+under a new goal ([HANDOFF](../../HANDOFF.md), Open, 0). This is the build as it is. [Setup](setup.txt), [settings](settings.md).
 Nexus 2627 still has the old experimental renderer (0.1.0-exp1). The user plays it first and is not ready to launch
 (2026-12-25): nothing goes public before their word. The [0.2.0 snapshot](archive/state-20261220.md) has the shadows
 and AO build.

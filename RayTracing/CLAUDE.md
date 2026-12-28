@@ -38,9 +38,9 @@ For status read `docs/state.md` and `git log -n 10 --oneline`. Update the snapsh
 - **What the game does not show:** A camera ray "as the game shows" (`TraceSceneAsSeen`) starts at the game's near plane and passes cut-out surfaces, culled faces, characters and props nearer than the scene depth. At a fit drop read the manager's note first: it names what stood in the way and how far.
 - **What the game blurs before Ray Reconstruction** (skin's subsurface pass) needs RR's guide and more rays, not a filter of ours; a feature of an older pipeline (the glossy hold) is carried to the one that replaces it.
 - **The game's buffers are single-frame memory:** Read what a later step needs while the game has it bound (the environment's origin), and run a kept mesh pass survey before the game's next compute dispatch (its shadow batches refill one work list).
-- **The user's rulings:** One look, no raw mode beside a matched one: the traced light leads, pulled a little toward
-  the game's art so that it does not "look dumb" (2026-12-24; `kFill`, a third; recon.md, "One look").
-  DLSS Ray Reconstruction is the one denoiser, no denoiser of our own (2026-11-20). A feedback
+- **The user's rulings:** Goal since 2026-12-27: HANDOFF, Open, 0. As built: one look, the traced light leads, pulled a
+  little toward the game's art so it does not "look dumb" (2026-12-24; `kFill`, a third; recon.md, "One look").
+  DLSS Ray Reconstruction is the one denoiser, none of our own (2026-11-20). A feedback
   loop (reuse from frame to frame, as ReSTIR's) runs hundreds of frames offline before any in-game test, judged by its
   frames, not its counters.
 - **GPU faults:** `GpuCrashReport=1` (the default) names our step, 2 the very draw (0.35 ms; `src/gpu_crash.hpp`); the System log's `nvlddmkm` events 13 / 153 date them.

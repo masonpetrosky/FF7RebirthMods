@@ -2,8 +2,9 @@
 
 **Now (2026-12-27):** Combined 0.3.0 ships five parts, without the lighting, and is private. The user: "if the lighting
 isn't way better in exchange for a way lower frame rate, then what we're providing isn't useful", and "Yes" to the
-release without it. The target `FF7RebirthModsLighting` still builds all six. What is said below of a launch for ray
-tracing and path tracing is the plan before that. How it goes public, on the user's word, is step 5 below. Until then [Nexus 2627](https://www.nexusmods.com/finalfantasy7rebirth/mods/2627)
+release without it. The same evening they wanted the lighting released after all, under a new goal
+([HANDOFF](../HANDOFF.md), Open, 0); until it is there this stands. The target `FF7RebirthModsLighting` still builds
+all six. What is said below of a launch for ray tracing and path tracing is the plan before that. How it goes public, on the user's word, is step 5 below. Until then [Nexus 2627](https://www.nexusmods.com/finalfantasy7rebirth/mods/2627)
 keeps the unfinished experiment 0.1.0-exp1 of 2026-12-14, which nobody should play with; that experiment, the 0.1.0
 GitHub draft and the standalone listings stay as they are. See [the installation guide](../Combined/INSTALL.txt) and
 [the lighting's status](../RayTracing/docs/state.md).
