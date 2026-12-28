@@ -70,8 +70,8 @@ takes the material's AO alone (an eye's is 1).
 - **Offline** `fit_seen` makes the places by hand. `bake_light` holds the rule for the day at
   each of them, `probe_memory` how fast the probes forget and that a held cave stays held,
   `light_shape` the sheen against brute force, `shown_light` the artists' part under ours,
-  `lamp_draws` that the lamps drawn by lot add up to all of them, `player_lighting` both
-  modes whole. `bake_grid` holds our reading of the game's bake
+  `lamp_draws` that the lamps drawn by lot add up to all of them, also where they are held
+  to what people may have, `player_lighting` both modes whole. `bake_grid` holds our reading of the game's bake
   against SampleGI's own output.
 
 ## Chapter openings, and a level that streams in
@@ -332,9 +332,11 @@ the game, for the ambient light alone. It lights a saved frame (`kalm`, `ship`,
 `street` or `face`, the cabin of Chapter 12) with the player's own passes, runs
 the patched composite on it (`composite_test --shown`) and writes the game's
 picture beside ours. It prints our light over the game's for skin, hair and
-cloth. After a change to a shader, build the tests and add `--again`. `--option`
-passes the tests' own, for other strengths: `--lamp-lift`, `--glow-lift`,
-`--day-raise`, `--fill`.
+cloth, and how much of the skin is burnt out in each picture. After a change to
+a shader, build the tests and add `--again`. `--option` passes the tests' own,
+for other strengths: `--lamp-lift`, `--glow-lift`, `--day-raise`, `--fill`. And
+`--option=--more-lamps=FILE` sets a fire beside somebody: a line each with its
+place, its reach, its colour and the size of its source (`probes_test.cpp`).
 
 `RayTracing/tools/rdc/room_view.py` looks at a saved frame's room from any
 other camera, by our scene and our light alone. It is for places that a saved

@@ -46,14 +46,18 @@ bool GlowLightsAt(uint2 id, uint2 rect_size) {
 // How many lamps a pixel weighs for the light that they have beside their own (lamps.hlsli, AddedLight), and its ray to
 // the one it takes: traced as often as `most` times that light is of the game's own at the pixel (`bake`, nits; 0: none
 // known), `least` of the times at the least, and what it brings then by so much more.
+//   `held` (nits, by its strongest colour; 0: as it is): for this surface a lamp is no stronger than brings one that faces
+// it so much. For people that is kPeopleMost of the picture's white. A room needs a fire as strong as it looks, and that
+// burns out whoever is within 3 m of it: 65% of Cloud's skin at 1 m, none of it so (the saved inn, 2026-12-28).
 static const uint kAddedPicks = 4;
+static const float kPeopleMost = 0.8;
 bool LampsLiftedHere() { return (probe_flags & kLampsLifted) != 0; }
 float3 AddedHere(float3 surface, float3 normal, float3 origin, uint mask, float bake, float most, float least,
-                 inout uint state) {
+                 float held, inout uint state) {
   const float3 pre = ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
   uint lamp;
   float3 added;
-  if (!AddedLight(surface, normal, pre, kAddedPicks, state, lamp, added)) return 0;
+  if (!AddedLight(surface, normal, pre, kAddedPicks, held, state, lamp, added)) return 0;
   const float keep = bake > 0.0 ? clamp(most * Luminance(added) / bake, least, 1.0) : 1.0;
   return Random(state) < keep && AddedSeen(lamp, origin, pre, mask, state) ? added / keep : 0;
 }
@@ -787,7 +791,7 @@ static const uint kBrightBoost = BRIGHT_BOOST;  // a power of two: white cloth's
   // what is left of a few bright pixels is patches.)
   if (LampsLiftedHere())
     diff_rad += AddedHere(s.surface, s.normal, ray_origin, trace_mask, BakeAt(EnvironmentIrradianceB[pixel]), 4.0, 0.125,
-                          state);
+                          kPeopleMost / max(pre_exposure, 1e-9), state);
   // What stands near by the rays, the rest at once: what of it falls on the surface, and what that mirrors.
   float3 mirrored = diff_rad;
   if (at_once && ways.open != 0u) {
@@ -874,7 +878,7 @@ void GlowSeenAdd(uint light, uint which, uint2 id) {
     }
   }
   if (LampsLiftedHere())
-    comes += AddedHere(surface, normal, origin, trace_mask, bake, kGlowKeep, kGlowKeepLeast, state);
+    comes += AddedHere(surface, normal, origin, trace_mask, bake, kGlowKeep, kGlowKeepLeast, 0.0, state);
   if (any(comes > 0)) {  // (into the base pass's: ShownDiffuse)
     const float4 was = EnvironmentIrradianceB[pixel];
     EnvironmentIrradianceB[pixel] = float4(min(was.rgb + comes * (pre_exposure * BouncedLevel()), 60000.0), was.a);

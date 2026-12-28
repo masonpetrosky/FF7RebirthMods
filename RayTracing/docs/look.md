@@ -40,7 +40,9 @@ White is what the camera shows as white, 1 / pre-exposure. A lamp's strength is 
    as well, 8 times as strongly as they shine at the most. Nothing is weaker than the game has it. Studio lights, fill
    lights and spots stay as they are.
 4. **A source is never much brighter than white.** What rule 3 adds comes from a source of 45 cm, a fire's from one of
-   90, so that the wall right behind a lamp and the back of a fireplace do not burn out.
+   90, so that the wall right behind a lamp and the back of a fireplace do not burn out. Nor does anybody beside one: on
+   people it is held to what brings a surface that faces the lamp 0.8 of white, by its strongest colour. The room round
+   them has all of it.
 5. **The haze and the fog stay the game's.** No new lamps, no added glow.
 
 ## It passes when
@@ -52,15 +54,11 @@ White is what the camera shows as white, 1 / pre-exposure. A lamp's strength is 
 | 3. No more pure black (under 1% of white) than the game's picture has plus 3% of it | The inn passes: 5.6% of the picture, the game 5.3%. **The hall does not:** 12.5% and 5.3% (33.2% before) |
 | 4. In the open by day nothing changes: the street, the beach and the river within 3% of the build before | The street is the same to 0.1%. The others in the game |
 | 5. A camera cut's first frame is as bright as those after it (5%), and a lamp does not pulse while the camera's exposure moves | **Not quite:** the inn's first frame is 7% under those after it, much as before (7.5%). The rest in the game |
-| 6. Faces: none burnt out that the game does not have burnt out, the skin's median 0.7 to 1.5 times the game's | The inn 1.36, the street 0.96, the cabin 0.97. **Cloud in the hall does not pass:** 0.36 (0.30 before). **Nor does a face near a fire** (Open) |
+| 6. Faces: none burnt out that the game does not have burnt out, the skin's median 0.7 to 1.5 times the game's | The inn 1.36, the street 0.96, the cabin 0.97. With a fire like the inn's hearth 0.5 to 3 m from Cloud, none of his skin is burnt out (30 to 70% without rule 4's limit). **Cloud in the hall does not pass:** 0.36 (0.30 before) |
 | 7. No frame costs more than 0.5 ms over the build before in the saved frames | **Not everywhere.** Path tracing's Performance costs 0.4 to 0.55 ms more, its Quality 0.65 to 0.95, ray tracing's Performance 0.4 to 0.75, its Quality 0.5 to 0.75 ([the table](recon.md#a-room-made-for-our-light-2026-12-28)). Four other ways to ask for a pixel's room saved nothing that shows over the noise |
 | 8. Ray tracing has the same look as path tracing | Passes: within 0.06 of each other in both rooms |
 
 ## Open
-
-- People near a fire burn out. With one like the inn's hearth set 2 m before Cloud's face in the saved inn, 71% of the
-  face is over white in its strongest colour, 65% with it 3 m off, none in the game's picture. A room needs a fire that
-  strong, a person beside it does not.
 
 To be seen in the game, for which the user's screen is needed:
 
@@ -69,6 +67,8 @@ To be seen in the game, for which the user's screen is needed:
   stands behind the camera, and the add-on remembers the lamps it has seen. If he stays too dark, the net can go by
   direction for people.
 - The darker shots of the flight in Chapter 12: Barret's arm, Cid and Tifa.
+- People beside a real fire: the campfires of Cosmo Canyon, the torches in the Cave of the Gi. And beside a thing that
+  glows, for which people have no limit.
 - The few oil lamps as orange as a fire, which get a fire's light: the one on the inn's piano, two more in Kalm, five
   on the ship's lower deck.
 - Rides that move while the artists' light is at its full, such as the gondola or the buggy: our probes know the place

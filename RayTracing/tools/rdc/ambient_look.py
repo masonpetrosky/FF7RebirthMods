@@ -51,7 +51,9 @@ class Frame:
         h, w = self.height, self.width
         d = texels("GBufferDTexture")[: h * w * 4].reshape(h, w, 4)[..., [2, 1, 0]] / 255.0 * 2 - 1
         self.model = texels("GBufferBTexture")[: h * w * 4].reshape(h, w, 4)[..., 3] & 15
-        self.shade = texels("GBufferCTexture")[: h * w * 4].reshape(h, w, 4)[..., 3] / 255.0
+        c = texels("GBufferCTexture")[: h * w * 4].reshape(h, w, 4) / 255.0
+        self.shade = c[..., 3]
+        self.colour = np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)[..., [2, 1, 0]]
         view = np.fromfile(self.folder / "cb_Compute_View.bin", np.float32)
         self.pre_exposure = float(view[2628 // 4])
         clip = view[768 // 4 : 768 // 4 + 16].reshape(4, 4)
@@ -63,6 +65,10 @@ class Frame:
         out = d / np.maximum(np.linalg.norm(d, axis=-1, keepdims=True), 1e-6)
         self.out_of_head = (out * to).sum(-1)  # hair: 1 where the way out of the head is toward the eye
         self.across = (a * to).sum(-1)
+
+    def coloured(self, rgb):
+        """A composite's picture with the skin's own colour: the game puts that on after it, before DLSS."""
+        return np.where(np.isin(self.model, MODELS["skin"])[..., None], rgb * self.colour, rgb)
 
 
 def replay(root, scene, name, bits, again, options=()):
@@ -94,6 +100,18 @@ def compose(frame, log, scene, mode):
     return [read_pfm(f"{out}_{part}.pfm") for part in ("before", "game", "ours")]
 
 
+def by_squares(rgb, at, side=4):
+    """The mean of the pixels `at` in each square of the picture that is at least half of them."""
+    h, w = (n // side for n in at.shape)
+
+    def total(x):
+        return x[: h * side, : w * side].reshape(h, side, w, side, -1).sum((1, 3))
+
+    count = total(at)[..., 0]
+    full = 2 * count >= side * side
+    return total(rgb * at[..., None])[full] / count[full][:, None]
+
+
 def numbers(frame, before, game, ours, title):
     a, b = np.maximum(game - before, 0), np.maximum(ours - before, 0)
     print(title)
@@ -115,6 +133,15 @@ def numbers(frame, before, game, ours, title):
             rgb = " ".join(f"{x:.2f}" for x in o / np.maximum(g, 1e-9))
             text.append(f"{row} {o @ LUMINANCE / (g @ LUMINANCE):.2f} ({rgb}; {g @ LUMINANCE:.0f} nits)")
         print(f"  {label:9s} {int(at.sum()):7d} px, ours over the game's: " + ", ".join(text))
+        if label == "skin":
+            # (By squares: Ray Reconstruction takes out our light's noise, and a pixel that the noise alone lifts over
+            # white is not burnt out.)
+            most = [by_squares(frame.coloured(x), at).max(-1) * frame.pre_exposure for x in (game, ours)]
+            text = [
+                f"{100 * (x > 1).mean():.1f}% (its brightest tenth from {np.percentile(x, 90):.2f} of white)"
+                for x in most
+            ]
+            print(f"  {'':9s} burnt out, by the strongest colour: {text[0]} in the game's, {text[1]} in ours")
 
 
 def shown(rgb, scale):
@@ -145,9 +172,9 @@ def main():
             before, game, ours = compose(frame, log, args.scene, mode)
             numbers(frame, before, game, ours, f"{args.scene}, {name}, {mode}:")
             if first:
-                columns.append(("the game", game))
+                columns.append(("the game", frame.coloured(game)))
                 first = False
-            columns.append((f"{name} {mode}", ours))
+            columns.append((f"{name} {mode}", frame.coloured(ours)))
     boxes = [[int(v) for v in box.split(",")] for box in args.box or [f"0,0,{frame.width},{frame.height}"]]
     rows = []
     for x0, y0, x1, y1 in boxes:

@@ -76,7 +76,10 @@ def through(root, scene, frame, arm, exe, args):
     colors = sorted(frames.glob("color_*.bin"))
     mean = np.zeros((1080, 1920, 3), np.float32)
     for file in colors:
-        mean += np.fromfile(file, np.float16).reshape(1080, 1920, 4)[..., :3].astype(np.float32)
+        light = np.fromfile(file, np.float16).reshape(1080, 1920, 4)
+        light[..., :3] = frame.coloured(light[..., :3].astype(np.float32))
+        light.tofile(file)
+        mean += light[..., :3]
     mean /= len(colors)
     save = (
         [k for k in range(args.history, args.frames + 1, args.history)][-LAST:]

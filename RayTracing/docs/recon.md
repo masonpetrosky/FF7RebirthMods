@@ -1710,6 +1710,22 @@ wall where it has 33. A third of the bake under that hid the holes and made one 
    of that colour and reach. What burns at 2,200 K stays a lamp (181 flames of the Temple of the Ancients), for the lamps
    of the ship's deck are at 2,300. A few oil lamps count as fires. Of the 453 small point lights drawn in the saved
    frames those are three of Kalm's, one of them on the inn's piano, and five of the ship's lower deck.
+   *For people both are weaker* (`src/path_indirect.hlsl`, `kPeopleMost`; `src/lamps.hlsli`, `HeldTo`). A room needs a
+   fire as strong as it looks, and that burns out whoever stands beside it. So in the pass that lights people a lamp's
+   second light brings a surface that faces it at the most 0.8 of white by its strongest colour: half of that as it
+   comes, of the rest ever less. Measured on Cloud's skin in the saved inn, which shows his arms from behind, with a fire
+   like its hearth set beside him (`ambient_look.py --option=--more-lamps=FILE`), in % of the skin that is over white in
+   its strongest colour (in the game's picture, without that fire, none):
+
+   | The fire's distance | 0.5 m | 1 m | 1.5 m | 2 m | 3 m |
+   |---|---|---|---|---|---|
+   | without the limit | 70 | 65 | 65 | 59 | 30 |
+   | with it | 0.1 | 0 | 0 | 0 | 0 |
+
+   The limit is on the lamp, before the angle. Put on the light that arrives it gave every part of the arm that saw the
+   fire at all the same light, and the arm was a flat orange shape. With 1.0 of white 3% of the skin is over white at
+   1 m, with 1.2 18%. People in the four saved scenes have the light they had (their skin within 1%), and it costs
+   nothing that shows over three rounds by turns.
 3. *What glows is a lamp too* (`src/glow.hpp`, `Lift`). The ship's hall has four chandeliers with no lamp of the game's
    in them, their light is in the bake alone. Warm glowing props light the room with up to 8 times their glow, less what
    the game's own lamps within 50 cm of them give. Seen itself a prop stays as the game draws it.

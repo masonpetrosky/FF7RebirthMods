@@ -22,6 +22,7 @@ cbuffer Constants : register(b0) {
   uint lamp_count;
   float3 pre;  // translated = world + pre
   uint picks;
+  float most;  // what a lamp's light beside its own brings a surface that faces it at the most (nits; 0: as it comes)
 };
 
 uint Pcg(inout uint state) {
@@ -58,16 +59,18 @@ void Add(inout float4 sum, float3 light) { sum += float4(light, Luminance(light)
     Add(marking, LampsOverPiStochastic(at, n, kBias, kEverything, pre, state, marks, true));
     uint lamp;
     float3 light;
-    if (AddedLight(at, n, pre, picks, state, lamp, light) && AddedSeen(lamp, at + n * kBias, pre, kEverything, state))
+    if (AddedLight(at, n, pre, picks, most, state, lamp, light) &&
+        AddedSeen(lamp, at + n * kBias, pre, kEverything, state))
       Add(added, light);
   }
   for (uint j = 0; j < lamp_count; ++j) {
     float3 colour;
-    const float share = AddedShare(j * 64, at, n, pre, colour);
+    const float share = AddedShare(j * 64, at, n, pre, most, colour);
     if (!(share > 0)) continue;
     uint seen = 0;
     for (uint i = 0; i < kDraws; ++i) seen += AddedSeen(j * 64, at + n * kBias, pre, kEverything, state);
     all_added.rgb += colour * (share * float(seen) / 3.14159265);
+    all_added.w = max(all_added.w, share * max(colour.r, max(colour.g, colour.b)) / 3.14159265);  // (the strongest lamp's)
   }
   const uint answer = (group.x * kLanes + lane) * kAnswers;
   Answers[answer] = float4(LampsOverPi(at, n, kBias, kEverything, pre, marked), 0);

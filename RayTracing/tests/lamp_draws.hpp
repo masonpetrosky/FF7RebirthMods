@@ -2,7 +2,8 @@
 // a ray's hit takes, with and without asking for the lamps' marks, and what a pixel takes of the light that some have
 // beside their own (src/lamp_lift.hpp). On a wall with a sheet 1.8 m before a part of it: 48 lamps before the sheet and
 // behind it, every third with such a light, some spots, one gone, their grid as BuildGrid makes it. The mean of
-// thousands of draws is the sum at every point, within the noise, and over all points together within 1%.
+// thousands of draws is the sum at every point, within the noise, and over all points together within 1%. So it is
+// where such a light is held to so many nits, as on people, and then no lamp brings more than those.
 // SPDX-License-Identifier: MIT
 
 #pragma once
@@ -70,7 +71,7 @@ inline void CheckLampDraws(Gpu& gpu, Checks& check, ID3D12Resource* view, D3D12_
        compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 5), compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 6),
        compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 12), compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 13),
        compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 0), compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 1),
-       compute::RootConstants(0, 0, 8)},
+       compute::RootConstants(0, 0, 9)},
       "the lamps drawn at random", &error));
   ComPtr<ID3D12PipelineState> pso;
   if (root)
@@ -87,7 +88,13 @@ inline void CheckLampDraws(Gpu& gpu, Checks& check, ID3D12Resource* view, D3D12_
     return;
   }
   // (Four at a pixel, as path_indirect.hlsl's kAddedPicks; and so many that a cell's are weighed all.)
-  for (const uint32_t picks : {4u, 64u}) {
+  struct Way {
+    uint32_t picks;
+    float most;  // nits; 0: no limit
+  };
+  float strongest_free = 0;
+  for (const Way way : {Way{4, 0}, Way{64, 0}, Way{4, 2}, Way{64, 2}}) {
+    const uint32_t picks = way.picks;
     gpu.Run([&](ID3D12GraphicsCommandList* list) {
       list->SetComputeRootSignature(root.Get());
       list->SetPipelineState(pso.Get());
@@ -97,9 +104,10 @@ inline void CheckLampDraws(Gpu& gpu, Checks& check, ID3D12Resource* view, D3D12_
       list->SetComputeRootShaderResourceView(5, asked->GetGPUVirtualAddress());
       list->SetComputeRootUnorderedAccessView(6, out->GetGPUVirtualAddress());
       list->SetComputeRootConstantBufferView(7, view->GetGPUVirtualAddress());
-      uint32_t constants[8] = {0, 0, 0, kLamps, 0, 0, 0, picks};
+      uint32_t constants[9] = {0, 0, 0, kLamps, 0, 0, 0, picks};
       std::memcpy(&constants[4], pre, sizeof(pre));
-      list->SetComputeRoot32BitConstants(8, 8, constants, 0);
+      std::memcpy(&constants[8], &way.most, sizeof(way.most));
+      list->SetComputeRoot32BitConstants(8, 9, constants, 0);
       list->Dispatch(kPoints, 1, 1);
     });
     const auto answers = gpu.ReadArray<float>(out.Get(), floats);
@@ -114,7 +122,9 @@ inline void CheckLampDraws(Gpu& gpu, Checks& check, ID3D12Resource* view, D3D12_
       double sum = 0, of = 0, noise = 0;
       uint32_t off = 0, lit = 0;
     } kinds[] = {{"a hit's", 1, 0}, {"a hit's with the marks", 2, 0}, {"a pixel's beside the lamps' own", 4, 3}};
+    float strongest = 0;  // what one lamp's light beside its own brings at the most, by its strongest colour
     for (uint32_t p = 0; p < kPoints; ++p) {
+      strongest = std::max(strongest, answers[(size_t{p} * kLanes * kAnswers + 3) * 4 + 3]);
       double sums[kAnswers][4] = {};
       for (uint32_t lane = 0; lane < kLanes; ++lane)
         for (uint32_t a = 0; a < kAnswers; ++a)
@@ -139,12 +149,16 @@ inline void CheckLampDraws(Gpu& gpu, Checks& check, ID3D12Resource* view, D3D12_
     }
     for (const auto& kind : kinds) {
       std::printf(
-          "Lamps by one at random, %u weighed at a pixel, %s: x%.4f of the sum over all, %u of %u points off, one draw "
-          "spreads by %.2f of its light\n",
-          picks, kind.name, kind.sum / kind.of, kind.off, kind.lit, kind.noise / std::max(kind.lit, 1u));
+          "Lamps by one at random, %u weighed at a pixel, held to %.0f nits, %s: x%.4f of the sum over all, %u of %u "
+          "points off, one draw spreads by %.2f of its light\n",
+          picks, way.most, kind.name, kind.sum / kind.of, kind.off, kind.lit, kind.noise / std::max(kind.lit, 1u));
       check(kind.lit > kPoints / 2 && kind.off == 0 && std::fabs(kind.sum / kind.of - 1) < 0.01,
             std::string("the lamps' light by one at random is not that of them all: ") + kind.name);
     }
+    if (way.most == 0) strongest_free = std::max(strongest_free, strongest);
+    std::printf("  one lamp's light beside its own brings %.2f nits at the most (held to %.0f)\n", strongest, way.most);
+    check(way.most == 0 || (strongest <= way.most && strongest > 0.8f * way.most && strongest_free > 2 * way.most),
+          "a lamp's light beside its own is not held to what a person may have of it");
   }
   std::printf("  (%u lamps, cells of %.0f cm, at most %u of their own light and %u of another in one)\n", kLamps,
               grid.cell, grid.most_own, grid.most_lifted);

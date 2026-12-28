@@ -105,16 +105,29 @@ bool LampCutSince(uint mark, uint shots, uint since) {
   return (mark & FF7RT_LAMP_CUT) != 0 && ((shots - (mark >> FF7RT_LAMP_SHOT_SHIFT)) & 255u) < since;
 }
 
+// What is left of so many nits held to `most`: half of `most` as it comes, of the rest ever less, never more than `most`.
+float HeldTo(float nits, float most) {
+  const float knee = 0.5 * most;
+  return nits > knee ? most - knee * exp(1 - nits / knee) : nits;
+}
+
 // What the light a lamp has beside its own (`at` its record) brings a surface at `hit` (translated world) that faces
-// `n`, were nothing in its way, for each unit of its colour; `colour` that.
-float AddedShare(uint at, float3 hit, float3 n, float3 pre, out float3 colour) {
+// `n`, were nothing in its way, for each unit of its colour; `colour` that. `most`: the lamp is as much weaker for this
+// surface as it must be to bring one that faces it no more than this, by its strongest colour (nits over pi; 0: as it
+// is). So what stands near it is shaded as round as anything.
+float AddedShare(uint at, float3 hit, float3 n, float3 pre, float most, out float3 colour) {
   colour = 0;
   const float4 a = asfloat(LampsIn.Load4(at));
   const float3 to = TranslateLight(a.xyz, pre) - hit;
   const float d2 = dot(to, to), nol = dot(n, to) * rsqrt(max(d2, 1e-4));
   if (!(d2 * a.w * a.w < 1) || !(nol > 0)) return 0;
   colour = asfloat(LampsIn.Load3(at + 16));
-  return LampAdded(d2, asfloat(LampsIn.Load4(at + 32)), asfloat(LampsIn.Load(at + 48)), a.w) * nol;
+  float share = LampAdded(d2, asfloat(LampsIn.Load4(at + 32)), asfloat(LampsIn.Load(at + 48)), a.w);
+  if (most > 0) {
+    const float strongest = max(max(colour.r, max(colour.g, colour.b)) / 3.14159265, 1e-20);
+    share = HeldTo(share * strongest, most) / strongest;
+  }
+  return share * nol;
 }
 
 // Stochastic 1-lamp RIS importance sampling for Monte Carlo ray hits (GatherRayAt, BounceUpdate & ProbeTrace):
@@ -182,7 +195,7 @@ float3 LampsOverPiStochastic(float3 hit, float3 n, float bias, uint mask, float3
     float chance;
     const uint at = LiftedOfCell(cell, (float(j) + Random(state)) / kAddedAtHit, chance) * 64;
     float3 colour;
-    const float share = AddedShare(at, hit, n, pre, colour);
+    const float share = AddedShare(at, hit, n, pre, 0, colour);
     const float w = share * dot(colour, float3(0.2126, 0.7152, 0.0722)) / (chance * kAddedAtHit);
     if (!(w > 0)) continue;
     w_sum += w;
@@ -220,8 +233,9 @@ float3 LampsOverPiStochastic(float3 hit, float3 n, float bias, uint mask, float3
 
 // The light that a surface at `hit` (translated world, facing `n`) has of one of the lamps beside their own, over pi, were
 // nothing in its way; `at` its record, AddedSeen whether it comes. Drawn from `picks` that the cell gives as often as they
-// light it, by what each brings here; where the cell has no more than so many, from them all.
-bool AddedLight(float3 hit, float3 n, float3 pre, uint picks, inout uint state, out uint at, out float3 light) {
+// light it, by what each brings here; where the cell has no more than so many, from them all. `most`: AddedShare.
+bool AddedLight(float3 hit, float3 n, float3 pre, uint picks, float most, inout uint state, out uint at,
+                out float3 light) {
   at = 0;
   light = 0;
   LampLists cell;
@@ -239,7 +253,7 @@ bool AddedLight(float3 hit, float3 n, float3 pre, uint picks, inout uint state, 
       chance *= picks;
     }
     float3 its;
-    const float share = AddedShare(one, hit, n, pre, its);
+    const float share = AddedShare(one, hit, n, pre, most, its);
     const float w = share * dot(its, float3(0.2126, 0.7152, 0.0722)) / chance;
     if (!(w > 0)) continue;
     sum += w;
