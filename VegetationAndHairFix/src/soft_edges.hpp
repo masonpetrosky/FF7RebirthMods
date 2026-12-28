@@ -37,6 +37,8 @@ class SoftEdges {
     float tune[kTunes] = {1.0f, 0.001f, 32.0f, 0.78f, 24.0f};
     ID3D12Resource* depth = nullptr;     // the scene's, readable by compute shaders
     ID3D12Resource* velocity = nullptr;  // the game's (R16G16_UNORM), readable by compute shaders; null: none is kept
+    // The camera's jitter of the frame before less this frame's, in pixels (right and down): the motion leaves it out.
+    float jitter_back[2] = {};
     // Ray Reconstruction needs the colour before transparency. Its format is known only after the blend.
     bool snapshot = false;
     uint64_t present = 0;  // the present count, for what the blend replaces (ReleaseRetired)

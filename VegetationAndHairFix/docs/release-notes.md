@@ -4,7 +4,7 @@ is held, as in our other add-ons (before, a key pressed in another window switch
 edges in every frame: the blend was left out in frames where the game takes its scene colour out of the render-target
 state right after its fog pass (single frames in camera turns). (3) Hair and fur are blended in layers: every see-through
 strand as fine as it is painted, no grain; the Solid above and Edge softness settings (SoftEdgeSoftness) are gone. New docs/hair-comparison.png. The hair's light is
-kept steady from frame to frame (300 MB of video memory at 1920x1080 inside, 1.2 GB at 3840x2160). -->
+kept steady from frame to frame (300 MB of video memory at 1920x1080 inside, 1.2 GB at 3840x2160), and sunlight on moving hair is smooth. -->
 Removes the grainy, screen-door dithering on trees, grass and other foliage in FINAL FANTASY VII REBIRTH when using DLSS, DLAA or FSR, and gives hair and fur soft edges.
 
 **New in 0.3.1:**

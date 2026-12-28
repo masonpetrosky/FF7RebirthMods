@@ -691,7 +691,12 @@ int CheckKeptLight(Gpu& gpu) {
   constexpr int kMiddle = kW / 2, kFrames = 12;
   for (int i = 0; i < kFrames; ++i) run(2, 2, kMiddle, 0, 0.05f);
   const float most = settings.tune[4];
-  check("a change", run(1, 1, kMiddle, 0, 0.05f)[kMiddle], (most * 2 + once) / (most + once));
+  // Shown is twice that and the light kept round the pixel until then, which was 2.
+  float round = 0;
+  for (int y = -1; y <= 1; ++y)
+    for (int x = -1; x <= 1; ++x) round += std::exp(-0.5f * static_cast<float>(x * x + y * y));
+  check("a change", run(1, 1, kMiddle, 0, 0.05f)[kMiddle],
+        (2 * (most * 2 + once) / (most + once) + round * 2) / (2 + round));
   check("another depth", run(3, 3, kMiddle, 0, 0.07f)[kMiddle], 3);
   run(1, 3, 60, 0, 0.05f);
   int edge = 60;
@@ -699,6 +704,16 @@ int CheckKeptLight(Gpu& gpu) {
   const auto row = run(1, 3, edge += kStep, kStep, 0.05f);
   check("left of a moving edge", row[static_cast<size_t>(edge - 5)], 1);
   check("right of a moving edge", row[static_cast<size_t>(edge + 4)], 3);
+  // The same moved by the camera's jitter alone, which the motion leaves out.
+  settings.present += 100;
+  edge = 60;
+  run(1, 3, edge, 0, 0.05f);
+  settings.jitter_back[0] = -kStep;
+  for (int i = 0; i < kFrames; ++i) run(1, 3, edge += kStep, 0, 0.05f);
+  const auto jittered = run(1, 3, edge += kStep, 0, 0.05f);
+  check("left of an edge moved by the jitter", jittered[static_cast<size_t>(edge - 5)], 1);
+  check("right of an edge moved by the jitter", jittered[static_cast<size_t>(edge + 4)], 3);
+  settings.jitter_back[0] = 0;
   // Hair painted 60% opaque before a bright wall, with one pixel in one frame that shows the wall: no flash round it.
   settings.present += 100;
   const auto hole = [&](bool shows) {
@@ -894,7 +909,7 @@ int CheckRandomFrames(Gpu& gpu) {
 
 // The clears' and the passes' own time (GPU timestamps): the medians of 41, `share` of the picture's height a head of
 // hair three strands deep.
-std::pair<double, double> Times(Gpu& gpu, int width, int height, float share, bool snapshot, bool later) {
+std::pair<double, double> Times(Gpu& gpu, int width, int height, float share, bool snapshot, bool later, bool keep) {
   constexpr uint32_t kRuns = 41;
   Frame frame(gpu, width, height, DXGI_FORMAT_R11G11B10_FLOAT);
   if (!frame.ok) return {-1, -1};
@@ -921,6 +936,15 @@ std::pair<double, double> Times(Gpu& gpu, int width, int height, float share, bo
   UINT64 frequency = 1;
   gpu.queue->GetTimestampFrequency(&frequency);
   settings.later = later;
+  if (keep) {  // (the light of the frames before, of hair that stands still)
+    D3D12_CPU_DESCRIPTOR_HANDLE rtv = {};
+    settings.velocity = CreateScene(gpu.device, width, height, DXGI_FORMAT_R16G16_UNORM, &rtv);
+    if (settings.velocity == nullptr) return {-1, -1};
+    const float still[4] = {32767.0f / 65535.0f, 32767.0f / 65535.0f, 0, 0};
+    gpu.cmd->ClearRenderTargetView(rtv, still, 0, nullptr);
+    const auto readable = Transition(settings.velocity, kTarget, kRead);
+    gpu.cmd->ResourceBarrier(1, &readable);
+  }
   std::vector<double> clears, passes;
   for (uint32_t run = 0; run < kRuns; ++run) {
     gpu.cmd->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, 0);
@@ -961,13 +985,15 @@ int Time() {
   Gpu gpu(device);
   for (const auto& [width, height] : {std::pair{1920, 1080}, std::pair{2560, 1440}, std::pair{3840, 2160}})
     for (const float share : {0.0f, 0.03f, 0.3f, 0.9f}) {
-      const auto [clear, alone] = Times(gpu, width, height, share, false, false);
-      const auto [again, both] = Times(gpu, width, height, share, true, false);
-      const auto [once_more, finished] = Times(gpu, width, height, share, false, true);
+      const auto [clear, alone] = Times(gpu, width, height, share, false, false, false);
+      const auto [again, both] = Times(gpu, width, height, share, true, false, false);
+      const auto [once_more, finished] = Times(gpu, width, height, share, false, true, false);
+      const auto [and_again, all] = Times(gpu, width, height, share, true, true, true);
       std::printf(
           "%dx%d, hair over %2.0f%% of the height: clears %.3f ms, passes %.3f ms, with the colour before %.3f ms, "
-          "finished later %.3f ms\n",
-          width, height, static_cast<double>(share) * 100, std::min({clear, again, once_more}), alone, both, finished);
+          "finished later %.3f ms, all of it with the light kept %.3f ms\n",
+          width, height, static_cast<double>(share) * 100, std::min({clear, again, once_more, and_again}), alone, both,
+          finished, all);
     }
   return 0;
 }

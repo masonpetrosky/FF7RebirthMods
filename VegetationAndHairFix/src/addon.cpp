@@ -33,6 +33,7 @@
 
 #include "common/addon.hpp"
 #include "common/crc32.hpp"
+#include "common/layouts.hpp"
 #include "common/links.hpp"
 #include "common/pipeline_recipe.hpp"
 #include "common/recent.hpp"
@@ -158,7 +159,15 @@ using LayerPipelines = std::array<uint64_t, 2>;
 std::unordered_map<uint32_t, ShaderCode> g_layer_shaders;        // the worker's alone, as is the next
 std::unordered_set<uint32_t> g_layer_unusable;                   // shaders that have no layers' variant
 std::unordered_map<uint64_t, LayerPipelines> g_layer_pipelines;  // by the original pipeline (g_pipeline_mutex)
-std::unordered_set<uint64_t> g_fog_pipelines;                    // the fog pass (g_pipeline_mutex)
+// Where the fog pass's pixel shader finds the camera's jitter, this frame's and the last's: in the engine's View
+// buffer. That draw's own View is the frame's that the blend after it belongs to; one read at another draw, on
+// another thread, may be the next frame's. Unknown until the worker has looked into the shader.
+struct FogView {
+  ff7r::Binding view;
+  uint32_t jitter = 0;  // View_TemporalAAJitter: byte offset
+  bool known = false;
+};
+std::unordered_map<uint64_t, FogView> g_fog_pipelines;  // the fog pass (g_pipeline_mutex)
 std::atomic<size_t> g_fog_count{0};
 std::atomic<size_t> g_layer_count{0};
 // What the three maps say of a pipeline, as each thread knows it. (Who changes one of them says so before letting go of
@@ -167,6 +176,7 @@ struct Bound {
   uint64_t clone = 0;
   LayerPipelines layers = {};
   bool fog = false;
+  FogView fog_view;
 };
 using Binds = ff7r::Recent<struct PipelineMaps, Bound>;
 std::atomic<size_t> g_layer_failures{0};
@@ -192,6 +202,18 @@ std::atomic<uint32_t> g_velocity_changes{0};                      // times the m
 std::atomic<uint64_t> g_unfinished{0};
 std::atomic<uint32_t> g_waited{0}, g_finished{0};
 std::atomic<bool> g_soft_later{true};
+std::atomic<bool> g_soft_jitter{true};   // SoftEdgesJitter=0 (development): the kept light ignores the jitter
+std::atomic<uint32_t> g_jitter_read{0};  // blends that knew the camera's jitter, since the last reload
+// Why the latest did not, for the log.
+enum class JitterMiss : uint32_t { kNone, kOff, kShader, kRegister, kUnbound, kUnmapped, kRange };
+constexpr const char* kJitterMisses[] = {"",
+                                         "switched off",
+                                         "the fog shader not looked into",
+                                         "View in no root parameter",
+                                         "View not bound",
+                                         "View not readable",
+                                         "out of range"};
+std::atomic<JitterMiss> g_jitter_miss{JitterMiss::kNone};
 std::atomic<uint32_t> g_blends_moved{0}, g_blend_moved_state{0};
 std::atomic<uint32_t> g_soft_debug{0};
 std::atomic<int> g_soft_shader{0};  // SoftEdgesShader at the last ReloadKey: 1 in use, -1 not usable
@@ -366,6 +388,7 @@ void LoadOptions() {
     for (int i = 0; i < 5; ++i) g_soft_tune[i] = v[i];
   g_soft_debug = static_cast<uint32_t>(std::clamp(ReadIniInt("SoftEdgesView", 0), 0, 3));
   g_soft_later = ReadIniInt("SoftEdgesLater", 1) != 0;
+  g_soft_jitter = ReadIniInt("SoftEdgesJitter", 1) != 0;
 }
 
 void LoadConfig() {
@@ -851,6 +874,27 @@ void ProcessJob(Job& job) {
   if (stale) EnqueueJob(job);
 }
 
+// Worker thread only: where a fog pipeline's shader finds the camera's jitter.
+void FindFogView(const Job& job) {
+  {
+    std::shared_lock lock(g_pipeline_mutex);
+    if (g_fog_pipelines.count(job.pipeline) == 0) return;
+  }
+  std::call_once(g_patcher_once, InitPatcher);
+  if (!g_patcher->initialized()) return;
+  FogView found;
+  found.known = g_patcher->dxc().FindConstant(job.original_code, job.original_size, "View", "View_TemporalAAJitter",
+                                              &found.view, &found.jitter);
+  if (!found.known) {
+    g_part.Log(reshade::log::level::warning,
+               "Soft edges: the fog pass (" + HashName(job.ps_hash) + ") does not name the camera's jitter.");
+    return;
+  }
+  std::unique_lock lock(g_pipeline_mutex);
+  if (auto it = g_fog_pipelines.find(job.pipeline); it != g_fog_pipelines.end()) it->second = found;
+  Binds::Changed();
+}
+
 // The worker's thread. It returns, never ends itself: the C runtime holds this DLL while a std::thread runs and lets
 // go of it when the thread's function returns. Ending in FreeLibraryAndExitThread skipped that, and the DLL stayed
 // loaded through ReShade's unload during the game's start (docs/one-addon.md, 3c's check 5).
@@ -882,6 +926,7 @@ void WorkerMain() {
       g_queue_size = g_jobs.size();
       g_job_device = job.dev;
     }
+    FindFogView(job);
     ProcessJob(job);
     {
       std::lock_guard lock(g_job_mutex);
@@ -953,6 +998,7 @@ struct __declspec(uuid("3b8f1f2e-5d0c-4a7e-9c61-2f7e8d4b6a15")) CmdState {
   uint64_t bound = 0;          // the pipeline actually bound: a patched clone or the original
   LayerPipelines layers = {};  // its layer pipelines, if any
   bool fog = false;            // it is the fog pass
+  FogView fog_view;
   uint32_t rtv_count = 0;
   uint64_t rtvs[8] = {};
   uint64_t dsv = 0;
@@ -969,11 +1015,13 @@ struct __declspec(uuid("3b8f1f2e-5d0c-4a7e-9c61-2f7e8d4b6a15")) CmdState {
   std::vector<RootArg> compute;
   uint64_t graphics_layout = 0;
   std::vector<uint64_t> graphics_tables;
+  std::vector<buffer_range> graphics_buffers;  // constant buffers bound as root descriptors
 
   // Set at the fog draw: the composite runs before the next command on this list.
   bool pending = false;
   uint64_t pending_scene = 0;
-  uint32_t pending_state = 0;  // D3D12_RESOURCE_STATES
+  uint32_t pending_state = 0;    // D3D12_RESOURCE_STATES
+  float pending_jitter[2] = {};  // SoftEdges::Settings::jitter_back
 
   RootArg& ComputeArg(uint64_t layout, uint32_t index) {
     if (layout != compute_layout) {  // a new root signature: earlier arguments are gone
@@ -984,15 +1032,26 @@ struct __declspec(uuid("3b8f1f2e-5d0c-4a7e-9c61-2f7e8d4b6a15")) CmdState {
     return compute[index];
   }
 
+  // A new graphics root signature: earlier arguments are gone.
+  void GraphicsLayout(uint64_t layout) {
+    if (layout == graphics_layout) return;
+    graphics_layout = layout;
+    graphics_tables.clear();
+    graphics_buffers.clear();
+  }
+
   // As a list begins. (What the vectors hold stays allocated: the game begins lists many times a frame.)
   void Reset() {
     std::vector<RootArg> args = std::move(compute);
     std::vector<uint64_t> tables = std::move(graphics_tables);
+    std::vector<buffer_range> buffers = std::move(graphics_buffers);
     *this = CmdState();
     for (RootArg& arg : args) arg.kind = RootArg::kNone;
     tables.clear();
+    buffers.clear();
     compute = std::move(args);
     graphics_tables = std::move(tables);
+    graphics_buffers = std::move(buffers);
   }
 };
 
@@ -1058,6 +1117,7 @@ void RunPendingComposite(command_list* cmd_list, CmdState* st) {
   ++(settings.velocity != nullptr ? g_kept : g_unkept);
   if (g_layers_velocity.load() == 0) ++g_no_velocity;
   else if (settings.velocity == nullptr) g_velocity_odd_state = g_velocity_state.load();
+  std::copy_n(st->pending_jitter, 2, settings.jitter_back);
   settings.debug = g_soft_debug.load();
   const uint64_t asked = g_snapshot_asked.load();
   settings.present = g_presents.load();
@@ -1212,6 +1272,40 @@ void BeginFrame(command_list* cmd_list) {
   CountFrame();
 }
 
+// The camera's jitter of the frame before less this frame's, in pixels, from the View buffer of the fog draw about to
+// be recorded. False: it cannot be read (the kept light then keeps to the pixels, as before 2026-12-27).
+bool ReadJitterBack(command_list* cmd_list, const CmdState& st, uint64_t size, float (&back)[2]) {
+  const auto miss = [](JitterMiss why) {
+    g_jitter_miss = why;
+    return false;
+  };
+  if (!g_soft_jitter.load(std::memory_order_relaxed)) return miss(JitterMiss::kOff);
+  if (!st.fog_view.known) return miss(JitterMiss::kShader);
+  device* const dev = cmd_list->get_device();
+  const ff7r::Layouts* const layouts = ff7r::Layouts::Of(dev);
+  uint32_t param = 0;
+  if (layouts == nullptr || !layouts->LocateRootConstantBuffer({st.graphics_layout}, shader_stage::pixel,
+                                                               st.fog_view.view.reg, st.fog_view.view.space, &param))
+    return miss(JitterMiss::kRegister);
+  if (param >= st.graphics_buffers.size() || st.graphics_buffers[param].buffer == 0) return miss(JitterMiss::kUnbound);
+  const buffer_range& range = st.graphics_buffers[param];
+  float jitter[4];  // this frame's and the last's, in clip units (y up)
+  void* mapped = nullptr;
+  if (!dev->map_buffer_region(range.buffer, range.offset + st.fog_view.jitter, sizeof(jitter), map_access::read_only,
+                              &mapped) ||
+      mapped == nullptr)
+    return miss(JitterMiss::kUnmapped);
+  memcpy(jitter, mapped, sizeof(jitter));
+  dev->unmap_buffer_region(range.buffer);
+  const float x = (jitter[2] - jitter[0]) * 0.5f * static_cast<float>(size >> 32);
+  const float y = (jitter[1] - jitter[3]) * 0.5f * static_cast<float>(static_cast<uint32_t>(size));
+  if (!(std::abs(x) <= 1.01f && std::abs(y) <= 1.01f))
+    return miss(JitterMiss::kRange);  // (each is within half a pixel)
+  back[0] = x;
+  back[1] = y;
+  return true;
+}
+
 // The fog draw: the composite runs right after it, so the hair takes its light from fogged pixels.
 void CheckFog(command_list* cmd_list, CmdState* st) {
   if (st == nullptr || !st->fog || !SoftEdgesOn()) return;
@@ -1223,6 +1317,8 @@ void CheckFog(command_list* cmd_list, CmdState* st) {
   st->pending = true;
   st->pending_scene = scene.handle;
   st->pending_state = D3D12_RESOURCE_STATE_RENDER_TARGET;
+  st->pending_jitter[0] = st->pending_jitter[1] = 0.0f;
+  if (ReadJitterBack(cmd_list, *st, size, st->pending_jitter)) ++g_jitter_read;
 }
 
 void OnInitPipeline(device* device, pipeline_layout layout, uint32_t subobject_count,
@@ -1268,12 +1364,13 @@ void OnInitPipeline(device* device, pipeline_layout layout, uint32_t subobject_c
     info.serial = g_next_serial++;
     g_pipelines[pipeline.handle] = info;
     if (fog) {
-      g_fog_pipelines.insert(pipeline.handle);
+      g_fog_pipelines[pipeline.handle] = {};
       g_fog_count = g_fog_pipelines.size();
       Binds::Changed();
     }
   }
-  {
+  // (The fog pass's shader, which needs no patch, goes to the worker all the same: FindFogView.)
+  if (!fog) {
     std::lock_guard lock(g_patch_mutex);
     if (g_unpatchable.count(info.ps_hash)) return;
   }
@@ -1338,12 +1435,16 @@ void OnBindPipeline(command_list* cmd_list, pipeline_stage stages, pipeline pipe
     std::shared_lock lock(g_pipeline_mutex);
     if (auto it = g_clones.find(pipeline.handle); it != g_clones.end()) found.clone = it->second.handle;
     if (auto it = g_layer_pipelines.find(pipeline.handle); it != g_layer_pipelines.end()) found.layers = it->second;
-    found.fog = g_fog_pipelines.count(pipeline.handle) != 0;
+    if (auto it = g_fog_pipelines.find(pipeline.handle); it != g_fog_pipelines.end()) {
+      found.fog = true;
+      found.fog_view = it->second;
+    }
     return found;
   });
   if (st != nullptr) {
     st->layers = known.layers;
     st->fog = known.fog;
+    st->fog_view = known.fog_view;
   }
   if (known.clone != 0 && g_active.load(std::memory_order_relaxed)) {
     cmd_list->bind_pipeline(stages, reshade::api::pipeline{known.clone});
@@ -1396,10 +1497,7 @@ void OnBindDescriptorTables(command_list* cmd_list, shader_stage stages, pipelin
     }
   }
   if ((stages & shader_stage::all_graphics) != 0) {
-    if (layout.handle != st->graphics_layout) {
-      st->graphics_layout = layout.handle;
-      st->graphics_tables.clear();
-    }
+    st->GraphicsLayout(layout.handle);
     if (count != 0 && st->graphics_tables.size() < first + count) st->graphics_tables.resize(first + count);
     for (uint32_t i = 0; i < count; ++i) st->graphics_tables[first + i] = tables[i].handle;
   }
@@ -1407,9 +1505,15 @@ void OnBindDescriptorTables(command_list* cmd_list, shader_stage stages, pipelin
 
 void OnPushDescriptors(command_list* cmd_list, shader_stage stages, pipeline_layout layout, uint32_t param,
                        const descriptor_table_update& update) {
-  if ((stages & shader_stage::all_compute) == 0 || update.count == 0 || update.descriptors == nullptr) return;
+  if (update.count == 0 || update.descriptors == nullptr) return;
   CmdState* const st = State(cmd_list);
   if (st == nullptr) return;
+  if ((stages & shader_stage::all_graphics) != 0 && update.type == descriptor_type::constant_buffer) {
+    st->GraphicsLayout(layout.handle);
+    if (st->graphics_buffers.size() <= param) st->graphics_buffers.resize(param + 1);
+    st->graphics_buffers[param] = static_cast<const buffer_range*>(update.descriptors)[0];
+  }
+  if ((stages & shader_stage::all_compute) == 0) return;
   auto& arg = st->ComputeArg(layout.handle, param);
   arg.kind = CmdState::RootArg::kNone;
   // Root descriptors, as ReShade 6.8 reports them: constant buffers as a buffer range, shader resources and unordered
@@ -1667,6 +1771,12 @@ void OnDestroyDevice(device* device) {
   g_soft = nullptr;
 }
 
+// Why the latest blend without the camera's jitter had none, in brackets, or nothing. (Once told, forgotten.)
+std::string JitterMissed() {
+  const JitterMiss why = g_jitter_miss.exchange(JitterMiss::kNone);
+  return why == JitterMiss::kNone ? "" : std::string(" (") + kJitterMisses[static_cast<uint32_t>(why)] + ")";
+}
+
 // At each present: says when the blending starts, or that it does not, follows the main view's size, and releases
 // textures replaced by a resize.
 void SoftEdgesHousekeeping() {
@@ -1687,7 +1797,8 @@ void SoftEdgesHousekeeping() {
     snprintf(state, sizeof(state), "0x%X", g_velocity_state.load());
     g_part.Log(reshade::log::level::info, "Soft edges: light kept along the hair's motion in " + std::to_string(kept) +
                                               " of " + std::to_string(kept + unkept) + " blends (motion in state " +
-                                              state + ").");
+                                              state + "), with the camera's jitter in " +
+                                              std::to_string(g_jitter_read.load()) + JitterMissed() + ".");
   }
   if (const uint32_t waited = g_waited.load(); !said_later && waited >= 300) {
     said_later = true;
@@ -1741,12 +1852,14 @@ void OnPresent(command_queue*, swapchain*, const rect*, const rect*, uint32_t, c
   // For comparisons of settings in one session (tools/drive.py's ini= step).
   if (KeyPressed(g_config.reload_key, reload_down)) {
     if (g_soft != nullptr) {
-      char line[256];
+      char line[384];
       snprintf(line, sizeof(line),
-               "Soft edges since the last reload: %u blends with motion (%u used what was kept), %u without (%u had no "
+               "Soft edges since the last reload: %u blends with motion (%u used what was kept, %u knew the camera's "
+               "jitter%s), %u without (%u had no "
                "motion target; its last other state 0x%X), %u changes of the motion target.",
-               g_kept.exchange(0), g_soft->TakeHistoryUsed(), g_unkept.exchange(0), g_no_velocity.exchange(0),
-               g_velocity_odd_state.exchange(0), g_velocity_changes.exchange(0));
+               g_kept.exchange(0), g_soft->TakeHistoryUsed(), g_jitter_read.exchange(0), JitterMissed().c_str(),
+               g_unkept.exchange(0), g_no_velocity.exchange(0), g_velocity_odd_state.exchange(0),
+               g_velocity_changes.exchange(0));
       g_part.Log(reshade::log::level::info, line);
     }
     LoadOptions();
@@ -1950,6 +2063,7 @@ namespace {
 
 void Load(HMODULE) {
   Initialize();
+  ff7r::Layouts::RegisterEvents();
   reshade::register_event<reshade::addon_event::init_device>(OnInitDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(OnDestroyDevice);
   reshade::register_event<reshade::addon_event::init_pipeline>(OnInitPipeline);
@@ -1982,6 +2096,10 @@ void Load(HMODULE) {
   reshade::register_event<reshade::addon_event::present>(OnPresent);
 }
 
+void Unload() {
+  ff7r::Layouts::UnregisterEvents();
+}
+
 // In the combined add-on, NPC Motion's call for the colour before the soft edges comes here directly.
 void Link() {
   ff7r::links::ColorBeforeSoftEdges().fn = &FF7VH_ColorBeforeSoftEdges;
@@ -1989,5 +2107,9 @@ void Link() {
 
 }  // namespace
 
-constinit const ff7r::PartEntry ff7r::parts::kVegetationAndHairFix{
-    .part = &g_part, .title = "Vegetation and Hair Fix", .load = Load, .overlay = OnOverlay, .link = Link};
+constinit const ff7r::PartEntry ff7r::parts::kVegetationAndHairFix{.part = &g_part,
+                                                                   .title = "Vegetation and Hair Fix",
+                                                                   .load = Load,
+                                                                   .unload = Unload,
+                                                                   .overlay = OnOverlay,
+                                                                   .link = Link};

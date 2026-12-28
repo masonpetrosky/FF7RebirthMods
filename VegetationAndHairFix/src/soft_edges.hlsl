@@ -18,6 +18,8 @@
 // from one frame alone flickers in blots as large as it is spread. So it is a running mean: each pixel keeps the light
 // of two surfaces (the first and the last that show), how much light went into it and their depths. The next frame
 // takes it along the hair's motion, for surfaces at the same depth, and adds its own by how much it knows.
+// The camera's jitter counts as motion too (the game's motion leaves it out). Without it the light keeps to the pixels
+// instead of the hair, and the upscaler, which goes by the jitter, shows each of them as a square.
 // What lies behind the hair is kept the same way, with how often it is seen: through deep hair one pixel in hundreds
 // shows it for one frame, and a bright room behind dark hair flashed up around each of them.
 //
@@ -43,6 +45,7 @@ cbuffer Params : register(b0) {
   float g_solid;           // a strand this opaque counts as solid
   float g_history;         // the most a kept light counts, in weights of one frame's (0: none is kept)
   uint g_later;            // 1: Finish follows
+  float2 g_jitter_back;    // the camera's jitter of the frame before less this one's, in pixels
 };
 
 static const uint kLevels = 6;
@@ -57,6 +60,12 @@ static const float kBackMost = 2.0;     // it shows at most this many times as m
 static const float kKeptDepth = 0.001;
 static const float kKeptDepthMoved = 0.002;  // more of it for each pixel moved
 static const float kKeptDepthMost = 0.006;
+// The light a strand is shown with is the mean of its own and those kept round it, at most about this far apart in depth.
+// What is kept stays as sharp as it was: mixed there, it would spread farther with every frame. (Sunlight reaches single
+// strands between others, so a pixel's own light alone is a crumb: a moving strand's is hardly known for long.)
+static const float kRoundDepth = 0.004;
+static const float kRoundKnown = 4.0;  // one kept round it counts whole from here
+static const float kRoundOwn = 2.0;    // what its own counts, against 1 for the one kept where it was
 static const float kKnownWell = 0.15;  // a strand's light counts whole from here (a pixel that shows it: 1)
 
 Texture2DMS<float4> g_albedo : register(t0);     // base colour, opacity
@@ -237,8 +246,9 @@ void Resolve(uint2 p : SV_DispatchThreadID) {
   float kept_depth[4 * kKept], kept_near[4 * kKept];
   float4 kept_back = 0.0;
   float kept_back_near = 0.0;
-  const float2 before = Before(nearest, float2(p) + 0.5) - 0.5;
-  const float same_depth = min(kKeptDepth + kKeptDepthMoved * length(before - float2(p)), kKeptDepthMost);
+  const float2 unmoved = Before(nearest, float2(p) + 0.5) - 0.5;
+  const float same_depth = min(kKeptDepth + kKeptDepthMoved * length(unmoved - float2(p)), kKeptDepthMost);
+  const float2 before = unmoved + g_jitter_back;
   const bool keeping = g_history > 0.0 && nearest_far < 1e9;
   [unroll] for (uint i = 0; i < 4; ++i) {
     const int2 corner = int2(floor(before)) + int2(i & 1, i >> 1);
@@ -253,6 +263,28 @@ void Resolve(uint2 p : SV_DispatchThreadID) {
       kept[i * kKept + k] = in_view ? g_kept_light[k][corner] : 0.0;
       kept_depth[i * kKept + k] = depths[k];
       kept_near[i * kKept + k] = share.x * share.y;
+    }
+  }
+  // And of those round it, for the light it is shown with.
+  float4 round_light[kLayers];
+  [unroll] for (k = 0; k < kLayers; ++k) round_light[k] = 0.0;
+  if (keeping) {
+    const int2 was = int2(floor(before + 0.5));
+    [loop] for (y = -1; y <= 1; ++y) {
+      [loop] for (x = -1; x <= 1; ++x) {
+        const int2 q = was + int2(x, y);
+        if (any(q < 0) || any(q >= int2(g_size))) continue;
+        const float2 depths = g_kept_depth[q];
+        const float near = exp(-0.5 * dot(float2(x, y), float2(x, y)));
+        [unroll] for (uint j = 0; j < kKept; ++j) {
+          if (depths[j] <= 0.0) continue;
+          const float4 there = g_kept_light[j][q];
+          const float counts = near * min(there.a / kRoundKnown, 1.0);
+          [unroll] for (k = 0; k < kLayers; ++k) {
+            round_light[k] += float4(there.rgb, 1.0) * (counts * exp(-Apart(depths[j], depth[k]) / kRoundDepth));
+          }
+        }
+      }
     }
   }
   float4 keep[kKept];
@@ -289,9 +321,11 @@ void Resolve(uint2 p : SV_DispatchThreadID) {
     keep[slot] = float4(l, min(sum, g_history));
     if (slot == 0) keep_depth.x = depth[k];
     else keep_depth.y = depth[k];
-    const float trust = saturate(sum / kKnownWell);
-    color += share * trust * Divisor(albedo[k].rgb) * l;
-    light_sum += share * trust * l;
+    const float own = kRoundOwn * saturate(sum / kKnownWell);
+    const float3 shown_light = (l * own + round_light[k].rgb) / max(own + round_light[k].a, 1e-6);
+    const float trust = saturate((sum + round_light[k].a) / kKnownWell);
+    color += share * trust * Divisor(albedo[k].rgb) * shown_light;
+    light_sum += share * trust * shown_light;
     weight += share * trust;
     if (trust < 1.0) {
       unknown += share * (1.0 - trust) * Divisor(albedo[k].rgb);

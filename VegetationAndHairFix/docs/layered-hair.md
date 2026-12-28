@@ -31,6 +31,7 @@ transparency between the strands, and its edges were heavier than painted.
   is seen. Two surfaces a pixel are kept with their depths and followed along the game's own motion (the G-buffer pass's
   seventh target). A kept light counts for a surface at the same depth: within 0.001 of it where the hair stands still,
   up to 0.006 where it moves.
+- A strand is shown with the mean of its light and of that kept round it ([why](#sunlight-on-moving-hair-2026-12-27)).
 - A strand whose light is hardly known (`kKnownWell`) is lit as the other strands at its pixel are.
 - `Finish` runs once the game has drawn what is see-through (glass, smoke). The game draws that after the fog, straight
   into the lit scene and tested against its depth, so a window tints the room between the strands only where the game
@@ -155,18 +156,51 @@ old picture.
 The other heads are as steady as in the table above, filmed once more in the playing cutscene: jump from the 12th frame
 Aerith 6.4, Cloud 4.4, Tifa 2.1 before the window and 2.8 out of focus, Cid 6.3.
 
-## Open: sunlight on moving hair
+## Sunlight on moving hair (2026-12-27)
 
-2026-12-27, the user: the back of Cloud's hair "looks kind of pixelly" in the view `costa_promenade.sav` opens on. Filmed
-there in low sun, live and with the clock frozen, soft edges on and off by turns:
+The user: the back of Cloud's hair "looks kind of pixelly" in the view `costa_promenade.sav` opens on, in low sun. The
+opacity was smooth; the crumbs were in the light (`SoftEdgesView=2`): dark specks inside a sunlit patch and a jagged
+border to the shade, a render pixel wide. With the clock frozen most of them average out, so they are judged live.
 
-- The opacity (`SoftEdgesView=1`) is smooth, live too. The crumbs are in the light (`SoftEdgesView=2`): dark specks inside a
-  sunlit patch and a jagged border to the shade, a render pixel wide. The game's own hair has them worse.
-- With the clock frozen most of them average out. While he breathes and turns his head they stay: judge this one live.
-- `SoftEdgesTune=2,0.006,4,0.78,24` (light from farther off, less strict about depth and lie) clears most specks inside
-  the patch and not the border. A 7x7 reach (spread 3) did no better. No kept light (last number 0) did not cure it.
-- Head poses differ from film to film, so the numbers of these short films rank nothing. A capture of `Resolve`'s
-  inputs over several frames in this view would let versions be compared on the same frames.
+**Cause 1: crumbs.** Light was hardly kept on a head that moves a little: worth 3 to 7 pixels' light where the cap is 24.
+A strand's place in the pixel, and so its depth, changes with every jittered frame, and the match within 0.001 of the
+depth fails. *Cure:* a strand is shown with the mean of its own light (weight 2) and of the light kept round it (3x3
+pixels, about 0.004 of the depth, `kRound*` in `soft_edges.hlsl`). What is *kept* stays as it was: a looser match of the
+kept light clears the specks as well, but mixes strands anew in every frame, and the light spreads.
+
+**Cause 2: squares.** The kept light was fetched along the game's motion, which leaves out the camera's jitter. So it kept
+to the render pixels instead of the hair, and DLSS, which goes by the jitter, drew each of them as a square of 2x2 screen
+pixels. *Cure:* the jitter of the frame before less this frame's is added (`g_jitter_back`). It is read from the fog draw's
+own View buffer (`View_TemporalAAJitter`), the draw the blend follows on the same command list: a View read at another
+draw may be the next frame's. The log's "light kept along the hair's motion" line says in how many blends it was known, and
+why not. `SoftEdgesJitter=0` (development) leaves it out.
+
+A private build wrote all that `Resolve` reads for 64 frames in a row, three times, and versions were compared on the same
+frames (specks: a pixel against the median of the 3x3 round it, 1000 = white; the game's hair 78 to 87):
+
+| Version | Specks | Light off the game's |
+|---|---|---|
+| Before | 32, 33 | -3, -5 |
+| Light from farther off (spread 2, normal power 4) | 29, 29 | -6, -8 |
+| Kept light matched within 0.003 | 21, 21 | -10, -13 |
+| With the jitter alone | 27, 28 | |
+| **With the jitter, shown with the light round it** | 22, 23 | -4, -7 |
+| All light smoothed (what is left is painted detail) | 18 to 22 | |
+
+In the game, one frozen pose, 16 frames each. Grid: the steps between render pixels against the steps inside them, down and
+across, 1 = none; the wall behind him 1.05 to 1.12.
+
+| Version | Grid | Specks | Fine contrast |
+|---|---|---|---|
+| Before | 1.33, 1.26 | 76 | 1 |
+| **Now** | 1.15, 1.04 | 65 | 0.91 |
+| The jitter's vertical sign turned round (a check) | 1.38, 1.06 | 68 | 0.92 |
+
+The price: 9% less fine contrast in the hair (some of it was specks and squares), and a change of the light shows a frame
+later. All passes at 1920x1080 inside: hair over 30% of the height 0.19 ms, a close-up over 90% 0.73 to 0.84 ms (at
+3840x2160 inside 3.05 to 3.45 ms).
+
+Single dark pixels that stay in place are mostly the shaded undersides of strands seen through a gap; the game has them.
 
 ## Traps
 

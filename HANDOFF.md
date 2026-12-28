@@ -19,7 +19,8 @@ this page, then `CLAUDE.md` (build, checks, rules for the game), `RayTracing/CLA
   against a grainless reference in the game's lighting and in both of ours. Its light is
   kept steady from frame to frame since the same day (the user saw it flicker). Open: a little more flicker than the
   game's in the dark, 0.5 to 0.8 ms in a crowd, and a few flecks of the ribbon's colour in Aerith's hair. The pale rim
-  on hair in front of glass is gone (`Finish`; installed 2026-12-27).
+  on hair in front of glass is gone (`Finish`; installed 2026-12-27). Sunlight on moving
+  hair is no longer crumbly or in squares: built, tested and pushed, **not installed yet**.
 - **Combined 0.3.0 is private.** "I'm not ready to launch yet" (2026-12-25). Until the user says so nothing goes
   public: no version tag, no Nexus edit, no post. The steps for that day
   are in [docs/one-addon.md](docs/one-addon.md), step 5.
