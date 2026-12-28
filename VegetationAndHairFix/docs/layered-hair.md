@@ -155,6 +155,19 @@ old picture.
 The other heads are as steady as in the table above, filmed once more in the playing cutscene: jump from the 12th frame
 Aerith 6.4, Cloud 4.4, Tifa 2.1 before the window and 2.8 out of focus, Cid 6.3.
 
+## Open: sunlight on moving hair
+
+2026-12-27, the user: the back of Cloud's hair "looks kind of pixelly" in the view `costa_promenade.sav` opens on. Filmed
+there in low sun, live and with the clock frozen, soft edges on and off by turns:
+
+- The opacity (`SoftEdgesView=1`) is smooth, live too. The crumbs are in the light (`SoftEdgesView=2`): dark specks inside a
+  sunlit patch and a jagged border to the shade, a render pixel wide. The game's own hair has them worse.
+- With the clock frozen most of them average out. While he breathes and turns his head they stay: judge this one live.
+- `SoftEdgesTune=2,0.006,4,0.78,24` (light from farther off, less strict about depth and lie) clears most specks inside
+  the patch and not the border. A 7x7 reach (spread 3) did no better. No kept light (last number 0) did not cure it.
+- Head poses differ from film to film, so the numbers of these short films rank nothing. A capture of `Resolve`'s
+  inputs over several frames in this view would let versions be compared on the same frames.
+
 ## Traps
 
 - "Behind" must never be hair of the same lock a hair deeper: beads of grain at the tips. Only pixels that show no hair

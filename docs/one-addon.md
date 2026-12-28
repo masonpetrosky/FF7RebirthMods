@@ -320,9 +320,13 @@ The pair was in ten saved dumps. Some also had other exceptions, so keep the ful
    - Nexus 2627 is the path tracing experiment's page. Five fixes need a page of their own, or that one rewritten. The
      drafts in `dist/nexus/` and `dist/launch-0.3.0/` describe the lighting and are out of date.
    - Pictures of the fixes themselves: foliage, hair, a crowd in motion, a floor. Foliage and hair are taken (2026-12-27,
-     the release build in Kalm: `build/release/pictures/`, made by `compose.py` from `captures/photos/`). The floor, the
-     crowd and the loading times need restarts: anisotropic filtering and the interpolated characters apply at the
-     game's start, so F7 alone shows no difference in a still.
+     the release build in Kalm: `build/release/pictures/`, made by `compose.py` from `captures/photos/`), and so are the
+     floor and the loading times, in Costa del Sol from `build/test_saves/costa_promenade.sav` (`build/release/round2.py`,
+     `loading.py`). Loading, the same 28 s run through the town, two runs each by turns: the slowest frame 259 and 70 ms
+     before, 37 and 24 ms after; frames of 10 ms or more over the median 509 and 138 ms before, 76 and 49 ms after. Two
+     runs a side are few, and "before" had anisotropic filtering off too. The crowd is not taken: the people by the bus
+     move as smoothly with NPC Motion not loaded. (What jumped on every eighth frame of that film was the whole picture,
+     Cloud and the paving included.) It needs people farther off, or walking.
    - `../package.ps1 Combined`, then the tag `Combined-v0.3.0`, which publishes `../Combined/docs/release-notes.md`.
 
    **The launch with the lighting, as it stood (2026-12-26):** 0.3.0 is ready and held. The user plays it first and said "I'm not
