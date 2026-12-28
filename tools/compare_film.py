@@ -2,6 +2,8 @@
 (shared analysis Python).
 
 tools/compare_film.py record FOLDER MODE flight|CHAPTER [--seconds S] [--gain 1] [--unfilmed] [--ini KEY=VALUE ...]
+tools/compare_film.py hold FOLDER CHAPTER SHOT AFTER --light NAME:TOGGLES ... [--seconds S] [--settle 1200]
+tools/compare_film.py stills FOLDER
 tools/compare_film.py fps FOLDER [FROM TO] [--check]
 
 record  one session: the Chapter 12 flight (its save opens on it) or the opening of CHAPTER through Chapter Selection,
@@ -14,6 +16,12 @@ record  one session: the Chapter 12 flight (its save opens on it) or the opening
         scene. Half a GB for three minutes: delete them once the videos are made. --unfilmed only times it: the
         film costs the game a little speed, so the figures to quote come from here. --ini: ray tracing settings of
         the session's own, what they dump in FOLDER (LampLog=3 for lamps_replay).
+hold    one moment of CHAPTER's opening in several lights: filmed with path tracing as record does (--seconds of it), and
+        AFTER seconds into its shot number SHOT (the first is 1) the game's clock is held. There each --light, by the
+        frame capturer's toggles ("fire2:path_traced=1,gi=1,reflections=1,fire_times=200"), has --settle presents to
+        come to rest and is taken once. The exposure is held with the clock. Ends with the stills.
+stills  the first frame of each of a session's captures (hold's, or a drive.py session's film= steps) as the film shows
+        it: FOLDER/NAME-4k.png.
 fps     frames a second between two seconds of the film (all of it without them): mean, median, the slowest 1%, and
         how long the graphics card and the processor worked on a frame. --check requires a complete FROM TO segment
         of independent flips, as used by tools/time_arms.sh.
@@ -22,8 +30,10 @@ fps     frames a second between two seconds of the film (all of it without them)
 import argparse
 import csv
 import os
+import re
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -42,9 +52,12 @@ import chapter_tour
 import check_cabin
 import check_place
 import drive
+import film as captured
 import game
+import game_clock
 import noise_session
 import perf_session as perf
+from PIL import Image
 
 ROOT = check_cabin.ROOT
 PARTS = (
@@ -58,6 +71,8 @@ PARTS = (
 MODES = ("original", "uncapped", "fixes", "game", "default", "rt", "pt")
 SIZE = "3840x2160"
 RATE = 60
+CUTS = re.compile(r"^(\d\d):(\d\d):(\d\d):(\d{3}).*" + re.escape(check_cabin.CUT), re.M)
+LOADED = 2.5  # seconds without a cut: a chapter's load is over (shots_of)
 
 
 def settings_of(mode):
@@ -124,6 +139,72 @@ def record(args):
     done = check_place.replay(args.folder, save, run, settings | dict(pair.split("=", 1) for pair in args.ini))
     print(f"{args.folder.name}: {'done' if done else 'FAILED'} in {time.time() - began:.0f} s")
     return done
+
+
+def shots_of(text, since):
+    """When the shots of a chapter's opening began, by a log's camera cuts after `since` (seconds of the day). The load
+    makes a few cuts of its own within a second; the first shot comes after seconds of black."""
+    cuts = [int(h) * 3600 + int(m) * 60 + int(s) + int(ms) / 1000 for h, m, s, ms in CUTS.findall(text)]
+    cuts = [at for at in cuts if at >= since]
+    first = next((i for i in range(1, len(cuts)) if cuts[i] - cuts[i - 1] >= LOADED), len(cuts))
+    return cuts[first:]
+
+
+def hold(args):
+    if not perf.monitor_on():
+        sys.exit(perf.NO_MONITOR)
+    lights = dict(light.split(":", 1) for light in args.light)
+    settings = settings_of("pt") | {"CaptureKey": str(drive.CAPTURE_KEY), "DumpFolder": str(args.folder)}
+    settings |= {"CaptureSequence": "none:1:1"} | dict(pair.split("=", 1) for pair in args.ini)
+
+    def until_moment(started, since):
+        end = time.monotonic() + args.seconds + 60
+        while time.monotonic() < end:
+            shots = shots_of(game.log_since(started), since)
+            if len(shots) >= args.shot:
+                time.sleep(max(shots[args.shot - 1] + args.after - drive.day_second(), 0))
+                late = drive.day_second() - shots[args.shot - 1] - args.after
+                began = ", ".join(f"{at - shots[0]:.2f}" for at in shots)
+                print(
+                    f"{game.now()} held in shot {args.shot}, {late:.2f} s late; the shots began at {began}", flush=True
+                )
+                return True
+            time.sleep(0.05)
+        print(f"{game.now()} no shot {args.shot}: {shots_of(game.log_since(started), since)}", flush=True)
+        return False
+
+    def run(started):
+        since = 0.0
+        for name, steps in chapter_tour.to_chapter(args.chapter).items():
+            since = drive.day_second()
+            drive.carry_out(started, args.folder, name, steps)
+        filmed = []
+        camera = threading.Thread(target=lambda: filmed.append(film(args.folder, args.seconds, 1)))
+        camera.start()
+        try:
+            if not until_moment(started, since):
+                return False
+            game_clock.set_step(game_clock.FROZEN)
+        finally:
+            camera.join()
+        drive.still(args.folder, "held", True)
+        drive.capture(started, ";".join(f"{name}:1:{args.settle}:{toggles}" for name, toggles in lights.items()))
+        game_clock.set_step(None)
+        return filmed == [True] and game.game_in_front() and check_place.CRASH not in game.log_since(started)
+
+    began = time.time()
+    done = check_place.replay(args.folder, chapter_tour.SAVE, run, settings)
+    print(f"{args.folder.name}: {'done' if done else 'FAILED'} in {time.time() - began:.0f} s")
+    return stills(args.folder) == sorted(lights) and done
+
+
+def stills(folder):
+    names = sorted(raw.stem for raw in folder.glob("*.raw") if raw.with_suffix(".json").exists())
+    for name in names:
+        picture = noise_session.to_sdr(captured.frame(*captured.load(folder, name)[:3], 0))
+        Image.fromarray(picture).save(folder / f"{name}-4k.png")
+    print(f"{folder.name}: stills of {', '.join(names) or 'nothing'}")
+    return names
 
 
 def times_of(folder):
@@ -193,13 +274,25 @@ def main():
     one.add_argument("--gain", type=float, default=1)
     one.add_argument("--unfilmed", action="store_true")
     one.add_argument("--ini", nargs="*", action="extend", default=[], metavar="KEY=VALUE")
+    one = commands.add_parser("hold")
+    one.add_argument("folder", type=lambda p: Path(p).resolve())
+    one.add_argument("chapter", type=int, choices=range(1, chapter_tour.CHAPTERS + 1), metavar="CHAPTER")
+    one.add_argument("shot", type=int)
+    one.add_argument("after", type=float)
+    one.add_argument("--light", nargs="+", action="extend", required=True, metavar="NAME:TOGGLES")
+    one.add_argument("--seconds", type=float, default=40)
+    one.add_argument("--settle", type=int, default=1200)
+    one.add_argument("--ini", nargs="*", action="extend", default=[], metavar="KEY=VALUE")
+    commands.add_parser("stills").add_argument("folder", type=Path)
     one = commands.add_parser("fps")
     one.add_argument("folder", type=Path)
     one.add_argument("span", type=float, nargs="*")
     one.add_argument("--check", action="store_true")
     args = parser.parse_args()
-    if args.command == "record":
-        return 0 if record(args) else 1
+    if args.command in ("record", "hold"):
+        return 0 if {"record": record, "hold": hold}[args.command](args) else 1
+    if args.command == "stills":
+        return 0 if stills(args.folder) else 1
     if (args.check or args.span) and (len(args.span) != 2 or not 0 <= args.span[0] < args.span[1]):
         parser.error("Give a timing interval FROM TO with 0 <= FROM < TO")
     try:

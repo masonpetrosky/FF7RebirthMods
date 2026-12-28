@@ -125,10 +125,16 @@ def cameras(text):
     ]
 
 
+def day_second():
+    """Now as a log's lines have it: seconds of the day."""
+    at = time.time()
+    now = time.localtime(at)
+    return now.tm_hour * 3600 + now.tm_min * 60 + now.tm_sec + at % 1
+
+
 def looks(started, after=0.4):
     """The camera in the first of those lines written `after` seconds from now or later (once a second in a session)."""
-    now = time.localtime()
-    wanted = now.tm_hour * 3600 + now.tm_min * 60 + now.tm_sec + time.time() % 1 + after
+    wanted = day_second() + after
 
     def late():
         return [c for c in cameras(game.log_since(started)[-60000:]) if c[0] >= wanted]

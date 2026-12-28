@@ -6,6 +6,7 @@ route_ab.py  an arm's addon=FILE change on a made-up game folder (made, undone, 
              over a file something else wrote); an arm's fresh=PATH (the kept file away for the run and back after
              it, the run's own deleted, after a killed batch too); a run PresentMon recorded nothing of, listed by the
              ray tracing's Frame spikes lines; an arm's toggles
+compare_film.py  where a chapter's opening begins in a log full of cuts
 """
 
 import contextlib
@@ -24,6 +25,7 @@ import check_cabin
 import check_lighting_modes as modes
 import check_lighting_session
 import check_place
+import compare_film
 import drive
 import frame_spikes
 import game
@@ -861,6 +863,23 @@ def test_steps():
             assert str(error).startswith(f"walk: {wrong}: "), error
         else:
             raise AssertionError(f"{wrong} passed for a step")
+
+
+def test_shots():
+    """The shots of a chapter's opening by the log's cuts: the menus' and the load's own are none (Chapter 2 and 3,
+    2026-12-25)."""
+
+    def log(*clocks):
+        return "\n".join(f"{at} [ 5116] | INFO  | Ray Reconstruction{check_cabin.CUT} the view" for at in clocks)
+
+    load = ["19:20:27:807", "19:20:28:162", "19:20:28:240", "19:20:28:398"]
+    text = log("19:19:50:589", *load, "19:20:34:637", "19:20:40:391", "19:20:42:958", "19:20:46:750", "19:20:48:664")
+    shots = compare_film.shots_of(text, 19 * 3600 + 20 * 60 + 27.0)
+    assert [round(at - 69600, 3) for at in shots] == [34.637, 40.391, 42.958, 46.75, 48.664], shots
+    load = ["19:45:19:561", "19:45:19:928", "19:45:20:008", "19:45:20:166"]
+    shots = compare_film.shots_of(log(*load, "19:45:24:225", "19:45:26:669"), 19 * 3600 + 45 * 60 + 19.0)
+    assert [round(at - 71100, 3) for at in shots] == [24.225, 26.669], shots
+    assert not compare_film.shots_of(log(*load), 19 * 3600 + 45 * 60 + 19.0)
 
 
 def test_place(root):
@@ -1926,6 +1945,7 @@ def main():
         test_cabin_trial()
         test_steam_launches()
         test_steps()
+        test_shots()
         test_place(root)
         test_replay_settings(root)
         test_prune_backups(root)

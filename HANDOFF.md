@@ -118,7 +118,9 @@ flights now, so `flight_table.py` no longer reads the older sets.
    it is): [the look](RayTracing/docs/look.md) has the rules, the checks and what each came to,
    [recon](RayTracing/docs/recon.md#a-room-made-for-our-light-2026-12-28) how it is made. The game has not run with it.
    Next: both rooms in the game at the mock-ups' moments, and the points under look.md's "Open", in one session on the
-   user's screen (ask first).
+   user's screen (ask first). It is prepared and rehearsed: `private/rooms-session/run.py` (this PC only, some 20
+   minutes; `--check` first) puts the lighting's build in, films both openings up to those moments, takes each held
+   moment in nine lights, then the ship's hall and the flight, and puts everything back.
    **It is out of the release until then.** The user, earlier that day: "for someone to take such a performance hit,
    there has to be a real benefit to how good the game looks". It comes back only if scenes turn up where a first-time viewer picks
    ours at once, at a cost they would pay (the default runs at 76.5 of 161.5 FPS). Not looked at yet: play in the open,
