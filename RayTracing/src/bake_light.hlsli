@@ -16,13 +16,17 @@
 // goes over into the other. The day's light comes in by way of other surfaces too (`DayThrough`): each light we keep
 // says how much of it began as the sun's or the sky's.
 //
-// The bake's word goes the other way too. A room in this game has more of the day than its windows let in: Kalm's inn
-// looks out from under a deep roof on dark walls and machines, 50 nits of light, and has 25 to 80 in the room, where our
-// rays bring 1 to its far wall. So within, the day that comes in from a brighter place and the lamps' light there are
-// together no less than kDayLess (bake_grid.hpp) times what the bake has from there (`DayLift`): the rays say through
-// which opening the day comes and where it falls, the bake how much it is. It is raised on the way in alone, from a place
-// the bake has several times brighter, so that light never raises itself from wall to wall; and not for a mirror, which
-// shows the window itself.
+// The bake's word goes the other way too, for what is shown alone. A room in this game has more of the day than its
+// windows let in: Kalm's inn looks out from under a deep roof on dark walls and machines, 50 nits of light, and has 25 to
+// 80 in the room, where our rays bring 1 to its far wall. So on a surface within, the day is raised to what the bake has
+// on that side, all that falls there by one factor, and by kDayRaise (bake_grid.hpp) times at the most (`RaiseOf`). The
+// bake has the room's lamps in it too: what the room has of light that is not the day's is taken off that first, or a
+// room with its lamps on by day would have the artists' light twice over. The rays say through which window the day comes
+// and what stands in its way; as far from the windows as the factor ends, it falls off as they say, and what lights the
+// room there is its lamps. It is raised where it is shown and never on its way: light would raise itself from wall to
+// wall. A mirror shows the window as it is, and a wall as the eye sees it there (fill_light.hlsli, SeenLight). And where
+// the bake has next to nothing of the light in the open, in a cave, nothing is raised: what our scene brings there may
+// come in by a hole.
 //
 // Of the sun on a surface within, what that gives back is held to kSunGives times what the bake has from that side
 // (`DaySun`). And a region may have no sun at all by the artists' word, as the Mythril Mine (sun_scale.hlsli). Its gate
@@ -46,8 +50,8 @@ static const float kSunGives = 64;
 // shut and an open place's shares.
 float4 DayHeader() { return asfloat(SkyLevelIn.Load4(kGridHeaderAt)); }
 bool DayGrid() { return SkyLevelIn.Load(kGridHeaderAt + 4) != 0; }
-// How much of what the bake has the day is at the least that comes into a place within (0: any).
-float DayLeast() { return asfloat(SkyLevelIn.Load(kGridLeastAt)); }
+// How many times the day is raised at the most where it is shown (1: never), and up to how many times the bake's level.
+float2 DayMostRaise() { return asfloat(SkyLevelIn.Load2(kGridRaiseAt)); }
 
 // A place: its cell of the bake (0 outside of every place the game lit, and without a grid), where it is (translated
 // world) and the random numbers that picked the cell, for the probes' answer (DayBrings).
@@ -56,18 +60,21 @@ struct DayAt {
   float3 at, near;
 };
 
-// How bright our scene makes a surface at a place that faces `d` (nits; probes_common.hlsli): x with the daylight it
-// brings there, before any is held back, y with all other light.
-float2 DayBrings(DayAt place, float3 d);
+// How bright a surface at a place that faces `d` is by the daylight our scene brings there, before any is held back
+// (nits; probes_common.hlsli).
+float DayBrings(DayAt place, float3 d);
 // A ray's light is taken for that of a 64th of its side at the least, for an opening that no probe round the place has
 // seen.
 static const float kDayRare = 1.0 / 64;
-// The day is raised by so many times at the most (stops), and comes in from a place that the bake has so many times
-// brighter (stops: from the first on, whole from the second).
-static const float kDayLift = 5, kEnters = 2, kEntersWhole = 4;
+// Where the day is raised, by a place's share of the light in the open from its brightest side (stops): none under the
+// first, all from the second on.
+static const float kDeep = -13, kWithin = -10;
 // How far a ray brings what it met as the eye sees it there: 0 light on its way to a surface, 1 a mirror's (glossy.hlsli,
 // water_reflect.hlsl). A mirror shows the window as it is, and its light takes none of that raise.
 static float g_mirror = 0;
+// What the day's part of a surface's light is raised by, for the rays that bring what the surface shows
+// (room_cells.hlsli, DayShow). 1 for all light on its way: the probes' rays and the cells'.
+static float g_day_shown = 1;
 
 // A cell's word, if the grid holds that cell now.
 bool DayWord(uint level, int3 cell, inout uint2 word) {
@@ -148,28 +155,24 @@ float DayHeld(float open, float most, float nits) {
   return open < 1 && nits > most ? exp2((1 - open) * log2(max(most, 1e-9) / nits)) : 1.0;
 }
 
-// How many stops the day is raised by that comes into a place from the side of `d`, where our scene `brings` so much of
-// it from there and the bake has `level`: by what is wanting beside the lamps' light, `other`, which the bake has in it
-// too. `from`: how bright the bake has the place it comes from (DayBright).
-float DayLift(DayAt place, float open, float level, float brings, float other, float from) {
-  const float enters = smoothstep(kEnters, kEntersWhole, from - DayBright(place.cell));
-  return (1 - g_mirror) * enters * (1 - open) *
-         clamp(log2(max(DayLeast() * level - other, 1e-9) / max(brings, 1e-9)), 0.0, kDayLift);
-}
-
 // The share it takes of the day's light, `nits`, along a ray that goes `d`: by all the daylight that comes from that
 // side in our scene, so that a gate and half a cave not there yet bring the same; but a ray as dim as the place itself
-// (the day off a wall or a body beside it, held there already) comes whole. Over 1 where the day comes in too dim
-// (DayLift), from a place as bright as `from`.
-float DayShare(DayAt place, float3 d, float nits, float from) {
+// (the day off a wall or a body beside it, held there already) comes whole.
+float DayShare(DayAt place, float3 d, float nits) {
   const float level = DayLevel(place, d), open = DayOpenness(level), most = DayHeader().y * level;
-  if (open >= 1) return 1;
-  const bool enters = DayLeast() > 0 && from - DayBright(place.cell) > kEnters;
-  if (nits <= most && !enters) return 1;
-  const float2 all = DayBrings(place, d);
-  const float brings = max(all.x, kDayRare * nits), held = min(brings, nits);
-  if (held > most) return DayHeld(open, most, held);
-  return enters ? exp2(DayLift(place, open, level, brings, all.y, from)) : 1.0;
+  if (open >= 1 || nits <= most) return 1;
+  return DayHeld(open, most, min(max(DayBrings(place, d), kDayRare * nits), nits));
+}
+
+// How far the day is raised, 0 to 1, where the bake has `level` in a place that bright (DayBright); and what it is raised
+// by there, where our scene brings that much of it and the room has `rest` of the bake's level by other light.
+float RaisedWithin(float level, float bright) {
+  return (1 - DayOpenness(level)) * smoothstep(kDeep, kWithin, bright);
+}
+float RaiseOf(float level, float brings, float rest, float within) {
+  const float2 most = DayMostRaise();
+  if (!(most.x > 1)) return 1;
+  return exp2(within * clamp(log2(max(most.y - rest, 1e-6) * level / max(brings, 1e-9)), 0.0, log2(most.x)));
 }
 
 // What is left of a light, `day` of it the day's, of which a share `on` is let through. (A test's picture shows one of
@@ -179,7 +182,7 @@ float DayKeeps(float day, float on) { return (DayPart() == 1 ? 0 : 1 - day) + (D
 // The share a place takes of the sky's light along a ray from it. `on`, here and below: what the places a path came by
 // before this one let through of the day.
 float DaySky(DayAt place, float on, float3 direction, float3 sky) {
-  return DayKeeps(1, on * (DayBaked(place) ? DayShare(place, direction, Luminance(sky), 0) : 1.0));
+  return DayKeeps(1, on * (DayBaked(place) ? DayShare(place, direction, Luminance(sky)) : 1.0));
 }
 
 // What the artists' region leaves of the sun at a place (kSunRegionAt: the share it takes off): all of it in the open.
@@ -204,9 +207,8 @@ float DayGives(DayAt there, float3 normal, float reflects) {
 
 // What a place takes of the light (`nits`) that comes to it along a ray from another place: all but the day's, `day` of
 // it, and that as its own daylight.
-float DayThrough(DayAt place, float on, float3 direction, DayAt there, float nits, float day) {
-  return DayKeeps(day,
-                  day > 0 && DayBaked(place) ? on * DayShare(place, direction, nits * day, DayBright(there.cell)) : on);
+float DayThrough(DayAt place, float on, float3 direction, float nits, float day) {
+  return DayKeeps(day, day > 0 && DayBaked(place) ? on * DayShare(place, direction, nits * day) : on);
 }
 // The share a place takes of the day where all of it that comes from the side of `d` is known: `nits` on a surface that
 // faces there.
@@ -219,9 +221,9 @@ float DayShareOfAll(DayAt place, float3 d, float nits) {
 float DayThroughFar(DayAt place, float on, float3 direction, float nits, float day) {
   return DayKeeps(day, on * DayShareOfAll(place, direction, nits * day));
 }
-// The path goes on from there, likely to bring `nits` by the bake.
-void DayGoesOn(DayAt place, float3 direction, DayAt there, float nits, inout float on) {
-  if (DayBaked(place)) on *= DayShare(place, direction, DayHeader().y * nits, DayBright(there.cell));
+// The path goes on from the next place, likely to bring `nits` by the bake.
+void DayGoesOn(DayAt place, float3 direction, float nits, inout float on) {
+  if (DayBaked(place)) on *= DayShare(place, direction, DayHeader().y * nits);
 }
 
 #endif

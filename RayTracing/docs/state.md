@@ -25,20 +25,20 @@ does not fit the picture, the game lights itself. Leave `ExperimentalLighting=0`
 
 ### What runs
 
-- **One look** (the user's ruling, 2026-12-24; [recon](recon.md), "One look"). Where our bounced light runs (PT, GI,
-  reflections) a surface gets the light the rays bring, over a third of the artists' baked light (`kFill`), which
-  counts where the rays find the place open. No bounds by the bake, no raw mode beside it.
+- **One look, made for our light** ([its rules](look.md); recon.md, "A room made for our light"; not seen in the game
+  yet). PT, GI and reflections show what the rays bring. Lamps, fires and the day within are as strong as they look. A
+  room that lacks light of its own has part of the artists' (`kFill`).
 - **Daylight within** a cave or a house: the bake says how much gets in, the rays where it falls. The artists' own
   dimmers of the sun and of the ambient light hold on what they marked.
-- **Reflections** see the traced scene, off screen too. The rougher a surface, the more of the third it has, as its
+- **Reflections** see the traced scene, off screen too. The rougher a surface, the more of that part it has, as its
   diffuse light does. Water uses the colour on the screen where the hit is seen there.
 - **Skin, eyes, hair and brows** keep no light from frame to frame and take more rays. A layer of hair lets part of a
   light past. What characters get and mirror of the light from afar is read off the probes' shape of it.
 - **RR keeps the view before a camera cut** for the way back (`RayReconstructionKeepView`).
 - **A camera cut that changes the lamps** begins the kept bounced light again within their reach, in its first frame
-  (recon.md, "The last shot's light after a cut"; 4 ms of GPU time, once). The probes that the people in the picture
-  take their light from get updates of their own ("People's light after a cut"; in the inn 0.5 ms in that frame, 0.16 ms
-  in the 15 after). With GI on, every lamp near the camera has its traced shadow in that frame too (1 ms).
+  (recon.md, "The last shot's light after a cut"; 4 ms of GPU time, once). The probes that all in the picture takes its
+  light from get updates of their own ("A room made for our light"; in the inn 1 ms in that frame, 0.36 ms in the 15
+  after). With GI on, every lamp near the camera has its traced shadow in that frame too (1 ms).
 - **The scene** is what the game has drawn since the load: environment groups, characters, foliage masks, materials
   and opaque meshlets. Direct light in PT replaces the game's only after a composite went well.
 - **Frame generation**: ReShade reports generated frames too, so nothing of a frame is counted by presents (recon.md).
@@ -48,7 +48,7 @@ does not fit the picture, the game lights itself. Leave `ExperimentalLighting=0`
 
 ### Where it stands
 
-**Out of the release** (2026-12-27): the look does not earn its cost. The way back: [open work](../../HANDOFF.md#open).
+**Out of the release** since 2026-12-27, for the look did not earn its cost. The way back: [open work](../../HANDOFF.md#open).
 RTX 5070 Ti 16 GB, 4K HDR, DLSS Performance, RR 310.9.16 unless said otherwise.
 
 - [Mirrors have the game's mist](recon.md#the-games-mist-2026-12-27).

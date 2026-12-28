@@ -35,9 +35,11 @@
 //   - the lamps' world grid (lamps::BuildGrid; docs/plan.md, stage 6, "Every lamp, through a grid", check 1): on the
 //     lamps of Kalm's, the market's and capture 9367's folders (every draw's uniforms that make a lamp, once), at
 //     points through every lamp's sphere and round it, a point's cell lists every lamp that lights it (its window and
-//     spot above 0), and the grid keeps within its caps; build 45: each cell's live lamps first and counted, with
+//     spot above 0), and the grid keeps within its caps; build 45: each cell's lists in their order and counted, with
 //     9367's lamps and as many gone beside them, and 9367's lamps four times over, twice as large, a grid coarsened to
-//     fit (no longer none);
+//     fit (no longer none); the same with the light that lamps are given beside their own (lamp_lift.hpp): listed
+//     wherever it reaches, no lamp among those of a cell's own light that does not light it by that, and drawn about as
+//     often as it lights a point (the spread of one lamp drawn so, against one drawn as often as any other);
 //   - stage 7 item 6, the glowing props' kept list (glow::KeptSettings: following, two reads to come, a settled prop
 //     kept whatever the view), on props at points surely in Kalm's view: one found once never given, one found in two
 //     reads given whole (a first view); its glow and reach moving keep it; a coarser mesh 10 cm off with another
@@ -67,6 +69,7 @@
 #include <initializer_list>
 #include <iterator>
 #include <map>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <string>
@@ -75,6 +78,8 @@
 
 #include "game_passes.hpp"
 #include "glow.hpp"
+#include "lamp_lift.hpp"
+#include "lamp_marks.h"
 #include "survey.hpp"
 #include "view_layout.h"
 
@@ -290,8 +295,10 @@ void GlowChecks(const float clip[16], const float pre[3], const float camera[3],
   glow::Lights lights;
   lights.Update(pieces, gs, clip, pre, camera, 0.0);
   const size_t lights_first = lights.given().size();
+  const uint32_t arrived = lights.arrival().props;
   lights.Update(pieces, gs, clip, pre, camera, 0.05);
   const size_t lights_second = lights.given().size();
+  const uint32_t arrived_again = lights.arrival().props;
   // Prop A cut anew into 5 (the same centre).
   std::vector<glow::Piece> recut = {piece(9, 0, 12, 0, 0, 796)};
   for (int k = -2; k <= 2; ++k) recut.push_back(piece(8, 15.0f * k, 39, k + 2, 1, 214));
@@ -299,12 +306,39 @@ void GlowChecks(const float clip[16], const float pre[3], const float camera[3],
   uint32_t a_pieces = 0;
   for (const lamps::Lamp& l : lights.given()) a_pieces += (l.key - 1) >> 6 == 39;
   std::printf(
-      "glow::Lights: %zu given after one read, %zu after two; prop A cut into 5: %u of its pieces given "
+      "glow::Lights: %zu given after a new view's first read, %zu after two; prop A cut into 5: %u of its pieces given "
       "(%zu in all, %zu props)\n",
       lights_first, lights_second, a_pieces, lights.given().size(), lights.props().size());
-  Check(lights_first == 0 && lights_second == 4 && a_pieces == 5 && lights.given().size() == 6 &&
-            lights.props().size() == 2,
-        "glow::Lights: a prop's pieces not given after two reads, or a prop cut anew given old pieces beside new");
+  Check(
+      lights_first == 4 && lights_second == 4 && a_pieces == 5 && lights.given().size() == 6 &&
+          lights.props().size() == 2,
+      "glow::Lights: a prop's pieces not given at a new view's first read, or a prop cut anew given old pieces beside "
+      "new");
+  Check(arrived == 2 && arrived_again == 0, "glow::Lights: the props that a new view brought are not told once");
+  // A third prop in play: found in two reads; at a cut a fourth at the first.
+  {
+    std::vector<glow::Piece> more = recut;
+    more.push_back(piece(7, 0, 55, 0, 2, 300));
+    size_t given[4];
+    for (int k = 0; k < 2; ++k) {
+      lights.Update(more, gs, clip, pre, camera, 0.15 + 0.05 * k);
+      given[k] = lights.props().size();
+    }
+    more.push_back(piece(6, 0, 56, 0, 3, 300));
+    lights.NewView();
+    lights.Update(more, gs, clip, pre, camera, 0.25);
+    given[2] = lights.props().size();
+    const auto& came = lights.arrival();
+    std::printf(
+        "glow::Lights: a prop more in play: %zu props after one read, %zu after two; another at a cut: %zu after "
+        "one (%u told, %.0f cm wide)\n",
+        given[0], given[1], given[2], came.props, came.high[0] - came.low[0]);
+    Check(given[0] == 2 && given[1] == 3 && given[2] == 4 && came.props == 1 && came.high[0] > came.low[0],
+          "glow::Lights: a prop is not given at its second read, or at a cut's first");
+    // (Gone again: not found within a second of their coming.)
+    for (int u = 0; u < 12; ++u) lights.Update(recut, gs, clip, pre, camera, 0.3 + 0.05 * u);
+    Check(lights.props().size() == 2, "glow::Lights: props found for a moment are kept");
+  }
   // Prop B not found (settled): its last pieces given; then its light going, faded.
   for (int u = 0; u < 40; ++u) lights.Update({recut.begin() + 1, recut.end()}, gs, clip, pre, camera, 2.0 + 0.05 * u);
   float b_colour = -1;
@@ -1872,10 +1906,12 @@ int main(int argc, char** argv) {
                 hall.given().size());
   }
 
-  // The lamps' world grid, check 1: every lamp that lights a point in the point's cell's list. Build 45: each cell's
-  // live lamps (a colour) first and counted in its count's high 16 bits; a grid past kGridMaxEntries coarsened, not
-  // dropped. `coarse`: the grid must have been coarsened (and kept).
-  const auto check_grid = [&](const std::string& name, const std::vector<ff7rt::lamps::Lamp>& lamps, bool coarse) {
+  // The lamps' world grid, check 1: every lamp that lights a point in the point's cell's list, its own light among
+  // those that the direct light reads and the light it has beside that among those drawn from. Build 45: each cell's
+  // lists in their order and counted (lamp_marks.h); a grid past kGridMaxEntries coarsened, not dropped. `coarse`:
+  // whether the grid must have been coarsened (and kept).
+  const auto check_grid = [&](const std::string& name, const std::vector<ff7rt::lamps::Lamp>& lamps,
+                              std::optional<bool> coarse) {
     std::vector<uint8_t> grid;
     ff7rt::lamps::GridStats stats;
     ff7rt::lamps::BuildGrid(lamps.data(), static_cast<uint32_t>(lamps.size()), &grid, &stats);
@@ -1887,44 +1923,71 @@ int main(int argc, char** argv) {
     memcpy(&entries_at, grid.data() + 28, 4);
     const uint32_t cells = dims[0] * dims[1] * dims[2];
     const size_t entries = cells == 0 ? 0 : (grid.size() - entries_at) / 4;
-    const auto live = [&](uint32_t i) {
-      return lamps[i].color[0] > 0 || lamps[i].color[1] > 0 || lamps[i].color[2] > 0;
+    const auto live = [](const ff7rt::lamps::Lamp& l) { return l.color[0] > 0 || l.color[1] > 0 || l.color[2] > 0; };
+    const auto lifted = [](const ff7rt::lamps::Lamp& l) { return !(l.spot_cos > -2) && l.spot_scale > 0; };
+    struct Cell {
+      uint32_t first = 0, own = 0, plain = 0, lifted = 0, gone = 0;
     };
-    // Every cell: its live lamps first, as many as its high bits say, then the gone ones; the counts sum to the
-    // entries.
-    uint32_t bad_order = 0, most = 0, most_live = 0;
+    const auto cell_at = [&](size_t k) {
+      uint32_t w[2] = {};
+      memcpy(w, grid.data() + 32 + k * 8, 8);
+      return Cell{w[0] & 0xFFFF, w[0] >> FF7RT_LAMP_CELL_OWN_SHIFT, w[1] & FF7RT_LAMP_CELL_MOST,
+                  w[1] >> FF7RT_LAMP_CELL_LIFTED_SHIFT & FF7RT_LAMP_CELL_MOST, w[1] >> FF7RT_LAMP_CELL_GONE_SHIFT};
+    };
+    const auto entry = [&](size_t k) {
+      uint32_t e = 0;
+      memcpy(&e, grid.data() + entries_at + k * 4, 4);
+      return e;
+    };
+    // Every cell: the lamps with one light, those with another beside it, the gone ones; the chances of the second,
+    // summed up, rise to 1; the counts sum to the entries.
+    uint32_t bad_order = 0, bad_chance = 0, most = 0, most_own = 0, most_lifted = 0;
     size_t summed = 0;
     for (uint32_t k = 0; k < cells; ++k) {
-      uint32_t first = 0, packed = 0;
-      memcpy(&first, grid.data() + 32 + size_t{k} * 8, 4);
-      memcpy(&packed, grid.data() + 32 + size_t{k} * 8 + 4, 4);
-      const uint32_t count = packed & 0xFFFF, lit = packed >> 16;
-      summed += count;
-      most = std::max(most, count);
-      most_live = std::max(most_live, lit);
-      for (uint32_t k2 = 0; k2 < count; ++k2) {
-        uint32_t idx = 0;
-        memcpy(&idx, grid.data() + entries_at + (size_t{first} + k2) * 4, 4);
-        bad_order += idx >= lamps.size() || live(idx) != (k2 < lit);
+      const Cell c = cell_at(k);
+      const uint32_t all = c.plain + c.lifted + c.gone;
+      summed += all;
+      most = std::max(most, all);
+      most_own = std::max(most_own, c.own);
+      most_lifted = std::max(most_lifted, c.lifted);
+      bad_order += c.own < c.plain || c.own > c.plain + c.lifted;
+      uint32_t before = 0;
+      for (uint32_t k2 = 0; k2 < all; ++k2) {
+        const uint32_t e = entry(size_t{c.first} + k2), idx = e & 0xFFFF, sum = e >> 16;
+        const bool drawn = k2 >= c.plain && k2 < c.plain + c.lifted;
+        bad_order += idx >= lamps.size() || live(lamps[idx]) != (k2 < c.plain + c.lifted) ||
+                     (live(lamps[idx]) && lifted(lamps[idx]) != drawn);
+        // (In the lamps' order within each list, so that nothing moves from one frame to the next.)
+        if (k2 != 0 && k2 != c.plain && k2 != c.own && k2 != c.plain + c.lifted)
+          bad_order += idx <= (entry(size_t{c.first} + k2 - 1) & 0xFFFF);
+        bad_chance += drawn ? sum <= before || (k2 + 1 == c.plain + c.lifted && sum != 65535) : sum != 0;
+        if (drawn) before = sum;
       }
     }
-    // Whether a lamp lights world point p (lamps.hlsli's tests before the shadow ray: its window, the source sphere, a
-    // spot's cone; whatever the surface's facing).
-    const auto lights = [&](const ff7rt::lamps::Lamp& l, const float p[3]) {
+    // What a lamp brings world point p, for each unit of its colour (lamps.hlsli's tests before the shadow ray: its
+    // window, the source sphere, a spot's cone; whatever the surface's facing): by its own light, and by that beside
+    // it.
+    const auto lights = [&](const ff7rt::lamps::Lamp& l, const float p[3], float* added) {
+      *added = 0;
       float to[3], d2 = 0;
       for (int a = 0; a < 3; ++a) {
         to[a] = l.position[a] - p[a];
         d2 += to[a] * to[a];
       }
-      const float x = d2 * l.inv_radius * l.inv_radius;
-      if (!(x < 1) || d2 < l.source_radius * l.source_radius || !(d2 > 1e-4f)) return false;
+      const auto window = [&](float inv_radius) {
+        const float x = d2 * inv_radius * inv_radius, w = x < 1 ? 1 - x * x : 0;
+        return w * w;
+      };
+      if (d2 < l.source_radius * l.source_radius || !(d2 > 1e-4f)) return false;
+      if (lifted(l)) *added = l.spot_scale * window(l.inv_radius) / (d2 + l.direction[1]);
+      if (!(window(lifted(l) ? l.direction[0] : l.inv_radius) > 0)) return false;
       if (!(l.spot_cos > -2)) return true;
       const float r = 1 / std::sqrt(d2);
       const float c = (to[0] * l.direction[0] + to[1] * l.direction[1] + to[2] * l.direction[2]) * r;
       return (c - l.spot_cos) * l.spot_scale > 0;
     };
-    uint32_t points = 0, lit_pairs = 0, missing = 0, outside_lit = 0;
-    size_t listed = 0;
+    uint32_t points = 0, lit_pairs = 0, missing = 0, outside_lit = 0, drawn_points = 0;
+    double listed = 0, listed_own = 0, spread = 0, spread_even = 0, spread_most = 0;
     uint32_t seed = 12345;
     const auto random = [&]() {
       seed = seed * 1664525u + 1013904223u;
@@ -1937,58 +2000,95 @@ int main(int argc, char** argv) {
         for (int a = 0; a < 3; ++a) p[a] = l.position[a] + (random() * 2 - 1) * r * 1.2f;
         ++points;
         bool in_grid = cells != 0;
-        uint32_t first = 0, count = static_cast<uint32_t>(lamps.size());
-        if (cells != 0) {
-          int cell[3];
-          for (int a = 0; a < 3; ++a) {
-            cell[a] = static_cast<int>(std::floor((p[a] - origin[a]) * inv_cell));
-            in_grid = in_grid && cell[a] >= 0 && cell[a] < static_cast<int>(dims[a]);
-          }
-          if (in_grid) {
-            const size_t at =
-                32 + ((size_t{static_cast<uint32_t>(cell[2])} * dims[1] + cell[1]) * dims[0] + cell[0]) * 8;
-            memcpy(&first, grid.data() + at, 4);
-            memcpy(&count, grid.data() + at + 4, 4);
-            count &= 0xFFFF;
-          }
+        Cell c;
+        int cell[3] = {};
+        for (int a = 0; a < 3 && cells != 0; ++a) {
+          cell[a] = static_cast<int>(std::floor((p[a] - origin[a]) * inv_cell));
+          in_grid = in_grid && cell[a] >= 0 && cell[a] < static_cast<int>(dims[a]);
         }
+        if (in_grid) c = cell_at((size_t{static_cast<uint32_t>(cell[2])} * dims[1] + cell[1]) * dims[0] + cell[0]);
+        const auto find = [&](uint32_t i, uint32_t from, uint32_t to) {
+          for (uint32_t k2 = from; k2 < to; ++k2)
+            if ((entry(size_t{c.first} + k2) & 0xFFFF) == i) return static_cast<int>(k2);
+          return -1;
+        };
+        double sum = 0, by_chance = 0, squares = 0;
         for (uint32_t i = 0; i < lamps.size(); ++i) {
-          if (!lights(lamps[i], p)) continue;
+          float added = 0;
+          const bool own = lights(lamps[i], p, &added);
+          if (!own && !(added > 0)) continue;
           ++lit_pairs;
           if (cells != 0 && !in_grid) {
             ++outside_lit;
             continue;
           }
-          bool found = cells == 0;
-          for (uint32_t k2 = 0; k2 < count && !found; ++k2) {
-            uint32_t idx = 0;
-            memcpy(&idx, grid.data() + entries_at + (size_t{first} + k2) * 4, 4);
-            found = idx == i;
-          }
-          missing += !found;
+          if (cells == 0) continue;
+          missing += own && find(i, live(lamps[i]) ? 0 : c.plain + c.lifted,
+                                 live(lamps[i]) ? c.own : c.plain + c.lifted + c.gone) < 0;
+          if (!(added > 0) || !live(lamps[i])) continue;
+          const int at = find(i, c.plain, c.plain + c.lifted);
+          missing += at < 0;
+          if (at < 0) continue;
+          const uint32_t before = at > static_cast<int>(c.plain) ? entry(size_t{c.first} + at - 1) >> 16 : 0;
+          const double chance = ((entry(size_t{c.first} + at) >> 16) - before) / 65535.0;
+          const double light = added * ff7rt::lamps::Candela(lamps[i]);
+          sum += light;
+          squares += light * light;
+          by_chance += light * light / chance;
         }
-        listed += in_grid ? count : 0;
+        if (sum * 1e4 / 3.14159265 >= 1) {  // (a nit at the least: at the ends of their reach a ratio says nothing)
+          // One lamp drawn, its light over its chance: the square's mean over the mean's square, 1 for the best there
+          // is.
+          const double one = by_chance / (sum * sum);
+          spread += one;
+          spread_even += squares * c.lifted / (sum * sum);
+          spread_most = std::max(spread_most, one);
+          ++drawn_points;
+        }
+        listed += in_grid ? c.plain + c.lifted + c.gone : 0;
+        listed_own += in_grid ? c.own : 0;
       }
     }
-    const size_t live_lamps = static_cast<size_t>(std::count_if(
-        lamps.begin(), lamps.end(), [](const auto& l) { return l.color[0] > 0 || l.color[1] > 0 || l.color[2] > 0; }));
+    const size_t live_lamps = static_cast<size_t>(std::count_if(lamps.begin(), lamps.end(), live));
     std::printf(
         "%s's grid: %zu lamps (%zu live), %u x %u x %u cells of %.0f cm (coarsened %u times), %zu entries (%zu "
-        "bytes), at most %u lamps in a cell (%u live); at %u points through the lamps' spheres a cell lists "
-        "%.2f lamps on average; %u lamp-point pairs lit, %u not in the point's cell's list, %u outside the "
-        "grid; %u entries out of their order\n",
+        "bytes), at most %u lamps in a cell (%u by their own light, %u by the light beside it); at %u points through "
+        "the lamps' spheres a cell lists %.2f lamps on average, %.2f of them by their own light; %u lamp-point pairs "
+        "lit, %u not in the point's cell's list, %u outside the grid; %u entries out of their order, %u chances "
+        "wrong\n",
         name.c_str(), lamps.size(), live_lamps, dims[0], dims[1], dims[2], cells != 0 ? 1 / inv_cell : 0.0f,
-        stats.coarsened, entries, grid.size(), most, most_live, points,
-        points != 0 ? static_cast<double>(listed) / points : 0.0, lit_pairs, missing, outside_lit, bad_order);
+        stats.coarsened, entries, grid.size(), most, most_own, most_lifted, points, points != 0 ? listed / points : 0.0,
+        points != 0 ? listed_own / points : 0.0, lit_pairs, missing, outside_lit, bad_order, bad_chance);
     Check(cells != 0 && cells <= ff7rt::lamps::kGridMaxCells && entries <= ff7rt::lamps::kGridMaxEntries &&
               grid.size() <= ff7rt::lamps::kGridMaxBytes,
           name + ": the grid is not made or past its caps");
     Check(missing == 0 && outside_lit == 0, name + ": a lamp that lights a point is not in its cell");
-    Check(bad_order == 0 && summed == entries, name + ": a cell's live lamps not first or not counted");
-    Check(stats.entries == entries && stats.most == most && stats.most_live == most_live && stats.dims[0] == dims[0] &&
-              stats.dims[1] == dims[1] && stats.dims[2] == dims[2],
+    Check(bad_order == 0 && summed == entries, name + ": a cell's lists out of their order or not counted");
+    Check(bad_chance == 0, name + ": the chances of a cell's lamps do not sum up to 1");
+    Check(stats.entries == entries && stats.most == most && stats.most_own == most_own &&
+              stats.most_lifted == most_lifted && stats.dims[0] == dims[0] && stats.dims[1] == dims[1] &&
+              stats.dims[2] == dims[2],
           name + ": the grid's stats are not what it holds");
-    Check(coarse == (stats.coarsened != 0), name + (coarse ? ": not coarsened" : ": coarsened"));
+    if (coarse) Check(*coarse == (stats.coarsened != 0), name + (*coarse ? ": not coarsened" : ": coarsened"));
+    if (drawn_points == 0) return;
+    spread /= drawn_points, spread_even /= drawn_points;
+    std::printf(
+        "  one of the lamps with a light beside their own drawn at %u points: its square's mean %.2f of the best "
+        "there is (at most %.1f), %.2f for one drawn as often as any other\n",
+        drawn_points, spread, spread_most, spread_even);
+    // (The saved frames' own: 1.5 in Kalm's inn, 2.3 in the ship's hall with its 529 lamps, 2.9 beside as many gone.
+    // The cells of a grid coarsened again and again, by more lamps than any level has, are wider than a lamp's light
+    // reaches: there it is still to be well better than any lamp as often as another.)
+    Check(spread < (stats.coarsened > 1 ? spread_even * 0.8 : 3) && spread <= spread_even * 1.05,
+          name + ": the lamps are not drawn as they light a cell");
+  };
+  // The same lamps with the light that they are given beside their own, in a picture as bright as Kalm's inn.
+  const auto lift = [](std::vector<ff7rt::lamps::Lamp> lamps) {
+    const ff7rt::lamps::LiftSettings rule;
+    std::vector<ff7rt::lamps::Lift> lifts;
+    ff7rt::lamps::LiftsFor(lamps, 128, rule, &lifts);
+    for (size_t i = 0; i < lamps.size(); ++i) ff7rt::lamps::GiveLift(lifts[i], rule, &lamps[i]);
+    return lamps;
   };
   std::vector<ff7rt::lamps::Lamp> lamps_9367;
   for (const auto& fixture : frames) {
@@ -2006,6 +2106,7 @@ int main(int argc, char** argv) {
         lamps.push_back(lamp);
     }
     check_grid(frame, lamps, false);
+    check_grid(std::string(frame) + ", lifted", lift(lamps), {});
     if (&fixture == &frames.back()) lamps_9367 = lamps;
   }
   // (Kalm's lamps where the captures are not here, a third of their reach, as a bar's: in rows, as a replay's few.)
@@ -2036,6 +2137,7 @@ int main(int argc, char** argv) {
       lamps.push_back(gone);
     }
     check_grid("lights_f9367 and as many gone", lamps, false);
+    check_grid("lights_f9367 and as many gone, lifted", lift(lamps), {});
     std::vector<ff7rt::lamps::Lamp> crowd;
     for (int copy = 0; copy < 4; ++copy)
       for (const auto& l : lamps_9367) {
@@ -2049,6 +2151,7 @@ int main(int argc, char** argv) {
         crowd.push_back(big);
       }
     check_grid("lights_f9367 four times over, twice as large", crowd, true);
+    check_grid("lights_f9367 four times over, twice as large, lifted", lift(crowd), true);
   }
   GlowChecks(clip, pre, camera, translated_camera);
   TreeChecks();

@@ -164,6 +164,7 @@
 #include "kReflectTrace.h"
 #include "kReflectTrace2.h"
 #include "kSectionFinalize.h"
+#include "lamp_lift.hpp"
 #include "lamps.hpp"
 #include "probes_test.hpp"
 #include "reflections.hpp"
@@ -195,7 +196,8 @@ int main(int argc, char** argv) {
   }
   bool gbv = false;
   bool player_lighting = false, player_profile = false, player_noise = false;
-  bool moving_set = false;  // --moving-set: characters and props are all the view shows, in a set that flies
+  uint32_t update_times = 0;  // --update-profile
+  bool moving_set = false;    // --moving-set: characters and props are all the view shows, in a set that flies
   uint32_t player_stale = 0, player_cuts = 0, player_own_rays = 0;
   using ff7rt::probes_test::CutCase;
   CutCase cut_case = CutCase::kAll;
@@ -218,6 +220,18 @@ int main(int argc, char** argv) {
   // them (the nearest lamps::kMaxLamps), the probes', the reflections' and the references' (docs/plan.md, stage 6,
   // "Reflections indoors": capture 9367's lamp-lit room); without it the day has no lamps.
   std::string day_lamps_dir;
+  // --more-lamps <file>: point lights beside them, a line each: where it stands (cm), its reach (cm), its colour
+  // (the game's), the size of its source (cm). --view <camera> [...]: the scene from there (RunRoomViews).
+  std::string more_lamps;
+  std::vector<std::string> views;
+  // --lamp-lift <times>[,most[,a nit[,reach[,soft[,fire[,its soft]]]]]]: how the player's light lifts the lamps
+  // (LiftSettings; 1: not). --day-raise <times>[,up to]: and how it raises the day where that is shown (bake_grid.hpp;
+  // 1: not).
+  // --fill <share>: the least light of a room, of what the artists give it (bake_grid.hpp, kFill; 0: none of theirs).
+  ff7rt::lamps::LiftSettings lift_rule;
+  ff7rt::glow::Lift glow_lift;
+  float day_raise = ff7rt::bake_grid::kDayRaise, day_up_to = ff7rt::bake_grid::kDayUpTo;
+  float fill = ff7rt::bake_grid::kFill;
   uint32_t lamp_copies = 1;  // --lamp-copies <k>: check 4's cost with the lamps given k times (at most 64)
   // --gone-lamps <k> (build 45): the day's lamps given with k copies of each gone beside them (no colour, marked, 3 m
   // over), as the kept list gives the lamps lately gone (session 79: 180 beside 219 after a short walk at The Hold's
@@ -298,6 +312,9 @@ int main(int argc, char** argv) {
   bool rr_profile = false;  // --rr-profile: interleaved GPU cost breakdown of RR PixelLight & Reflections (ends after)
   std::string rr_frames;  // --rr-frames <folder> <frames>: Ray Reconstruction's input a frame (the header; ends after)
   uint32_t rr_frame_count = 0;
+  // --rr-form pt|ptq|rt|rtq: those frames as one of the player's four has them (with --player-lighting: its lamps, day
+  // and rooms too; tools/rdc/rr_look.py).
+  std::string rr_form;
   bool pt_frames = false;  // --pt-frames: run live PathIndirect + ReflectRrOut instead of Hybrid PixelLight + ReflectRr
   uint32_t pt_test_bits = 0;    // --pt-test-bits <n>: PathIndirect's test bits (the add-on's pt_debug, addon_state.hpp)
   uint32_t pt_since_cut = 255;  // --pt-since-cut <n>: every frame as the n-th after a camera cut (0: a cut's first)
@@ -357,6 +374,15 @@ int main(int argc, char** argv) {
     }
     if (std::string(argv[i]) == "--lamps" && i + 1 < argc) lamps_dir = argv[++i];
     if (std::string(argv[i]) == "--day-lamps" && i + 1 < argc) day_lamps_dir = argv[++i];
+    if (std::string(argv[i]) == "--more-lamps" && i + 1 < argc) more_lamps = argv[++i];
+    if (std::string(argv[i]) == "--view" && i + 1 < argc) views.push_back(argv[++i]);
+    if (std::string(argv[i]) == "--lamp-lift" && i + 1 < argc)
+      std::sscanf(argv[++i], "%f,%f,%f,%f,%f,%f,%f", &lift_rule.times, &lift_rule.most, &lift_rule.a_nit,
+                  &lift_rule.reach, &lift_rule.soft, &lift_rule.fire, &lift_rule.fire_soft);
+    if (std::string(argv[i]) == "--glow-lift" && i + 1 < argc)
+      std::sscanf(argv[++i], "%f,%f,%f,%f", &glow_lift.whites, &glow_lift.times, &glow_lift.most, &glow_lift.a_nit);
+    if (std::string(argv[i]) == "--fill" && i + 1 < argc) fill = std::strtof(argv[++i], nullptr);
+    if (std::string(argv[i]) == "--day-raise" && i + 1 < argc) std::sscanf(argv[++i], "%f,%f", &day_raise, &day_up_to);
     // --lamps-system-memory (build 46): the lamps' ring in system memory, as before build 46, for its cost;
     // --lamps-copied (build 65): copied into video memory, as on a PC without a GPU upload heap.
     if (std::string(argv[i]) == "--lamps-system-memory")
@@ -381,6 +407,10 @@ int main(int argc, char** argv) {
       rr_frame_count = static_cast<uint32_t>(std::atoi(argv[++i]));
     }
     if (std::string(argv[i]) == "--pt-frames") pt_frames = true;
+    if (std::string(argv[i]) == "--rr-form" && i + 1 < argc) {
+      rr_form = argv[++i];
+      pt_frames = true;
+    }
     if (std::string(argv[i]) == "--pt-test-bits" && i + 1 < argc)
       pt_test_bits = static_cast<uint32_t>(std::atoi(argv[++i]));
     if (std::string(argv[i]) == "--pt-since-cut" && i + 1 < argc)
@@ -457,6 +487,10 @@ int main(int argc, char** argv) {
     if (std::string(argv[i]) == "--rr-only") rr_only = true;
     if (std::string(argv[i]) == "--player-noise") player_noise = true;
     if (std::string(argv[i]) == "--player-profile") player_profile = true;
+    if (std::string(argv[i]) == "--update-profile" && i + 1 < argc) {
+      update_times = static_cast<uint32_t>(std::max(0, std::atoi(argv[++i])));
+      player_profile = player_lighting = rr_only = true;
+    }
     if (std::string(argv[i]) == "--player-lighting") player_lighting = rr_only = true;
     if (std::string(argv[i]) == "--moving-set") moving_set = true;
     if (std::string(argv[i]) == "--player-stale" && i + 1 < argc) {
@@ -579,17 +613,31 @@ int main(int argc, char** argv) {
   // A frame of the sky's pass after SampleGI, as the add-on's block runs it (the calibration and the level). The
   // player's sky is voted at the composite, by the light the game shows (gi.hpp, RecordVotes).
   bool as_shown = player_lighting;
+  ff7rt::bake_grid::Inputs bakes;  // (what of the day gets where, by the bake: the player's light alone goes by it)
+  if (player_lighting && !scene.BakesBound(&bakes, &error)) {
+    check(false, "no grid of the bake: " + error);
+    return 1;
+  }
+  ff7rt::gi::LevelSettings run_level;
+  run_level.room_bake = player_lighting;
+  run_level.fill = player_lighting ? fill : 0.0f;
+  run_level.fill_dim = scene.ambient_left;
+  if (player_lighting) {
+    run_level.ByTheGrid();
+    run_level.day_raise = day_raise;
+    run_level.day_up_to = day_up_to;
+  }
   const auto sky_frame = [&](uint32_t f, bool afresh = false) {
     game_in.frame = f;
     if (!sample.Run(sample.shader(), nullptr, &error,
                     [&](ID3D12GraphicsCommandList* list) {
                       ff7rt::gi::LightInputs block = game_in;
-                      ff7rt::gi::LevelSettings level;
-                      level.room_bake = player_lighting;
-                      level.fill = player_lighting ? ff7rt::bake_grid::kFill : 0.0f;
+                      ff7rt::gi::LevelSettings level = run_level;
                       level.votes_at_composite = as_shown;
                       level.forget = afresh;
-                      ff7rt::gi::RecordSky(list, block, level);
+                      bakes.frame = f;
+                      bakes.flags = f == 0 ? ff7rt::bake_grid::kGridWholeGrid : 0;
+                      ff7rt::gi::RecordSky(list, block, level, player_lighting ? &bakes : nullptr);
                       ff7rt::gi::RecordEnd(list, block);
                     }) ||
         (as_shown && !scene.CastVotes(&error))) {
@@ -802,6 +850,19 @@ int main(int argc, char** argv) {
   std::vector<ff7rt::lamps::Lamp> day_lamps;
   if (!day_lamps_dir.empty()) {
     day_lamps = load_lamps(day_lamps_dir);
+    if (std::ifstream more(more_lamps); !more_lamps.empty()) {
+      float v[8];
+      while (more >> v[0] >> v[1] >> v[2] >> v[3] >> v[4] >> v[5] >> v[6] >> v[7]) {
+        ff7rt::lamps::GameUniforms u = {};
+        std::copy_n(v, 3, u.position);
+        u.inv_radius = 1 / v[3];
+        std::copy_n(v + 4, 3, u.color);
+        u.source_radius = v[7];
+        u.spot_angles[0] = -2;
+        ff7rt::lamps::Lamp lamp;
+        if (ff7rt::lamps::FromUniforms(u, &lamp)) day_lamps.push_back(lamp);
+      }
+    }
     const auto nearness = [&](const ff7rt::lamps::Lamp& l) {
       double d = 0;
       for (int a = 0; a < 3; ++a) d += (l.position[a] - camera[a]) * (l.position[a] - camera[a]);
@@ -812,6 +873,20 @@ int main(int argc, char** argv) {
     const size_t all = day_lamps.size();
     if (day_lamps.size() > ff7rt::lamps::kMaxLamps) day_lamps.resize(ff7rt::lamps::kMaxLamps);
     std::printf("the day's lamps: the nearest %zu of %zu from %s\n", day_lamps.size(), all, day_lamps_dir.c_str());
+    if (player_lighting) {
+      std::vector<ff7rt::lamps::Lift> lifts;
+      ff7rt::lamps::LiftsFor(day_lamps, 1 / scene.pre_exposure, lift_rule, &lifts);
+      uint32_t lifted = 0;
+      float most = 0;
+      for (size_t i = 0; i < day_lamps.size(); ++i) {
+        if (!(lifts[i].times > 0)) continue;
+        ++lifted;
+        most = std::max(most, ff7rt::lamps::Candela(day_lamps[i]) * (1 + lifts[i].times));
+        ff7rt::lamps::GiveLift(lifts[i], lift_rule, &day_lamps[i]);
+      }
+      std::printf("  %u of them lifted at a white of %.4g nits, the strongest to %.0f cd\n", lifted,
+                  1 / scene.pre_exposure, most);
+    }
     const size_t live = day_lamps.size();
     for (uint32_t copy = 1; copy <= gone_lamps; ++copy)
       for (size_t i = 0; i < live && day_lamps.size() < ff7rt::lamps::kMaxGiven; ++i) {
@@ -1537,7 +1612,7 @@ int main(int argc, char** argv) {
       ff7rt::probes_test::GlowCensus(gpu, scene, check, in, pre);
       return finish();
     }
-    if (pt_reference > 0 || !rr_frames.empty()) {
+    if (pt_reference > 0 || !rr_frames.empty() || player_lighting) {
       // Stage 7 item 6: ours with the glow lights (the lamps' slot given again with them after the lamps), one
       // update of the probes to take them (with --no-glow-lights too: the same probes in both).
       if (!no_glow_lights) {
@@ -1548,8 +1623,12 @@ int main(int argc, char** argv) {
         learn.floor = glow_learn_floor;
         learn.power = glow_learn_power;
         glow_learning.lights.SetLearning(learn);
+        if (player_lighting) {  // (as in play: probes_player_test.cpp's settings)
+          glow_learning.settings.white = 1 / scene.pre_exposure;
+          glow_learning.settings.lift = glow_lift;
+        }
         lamp_address = ff7rt::probes_test::GiveGlowLights(gpu, scene, check, in, view, camera, day_lamps, &glow_count,
-                                                          !gbv, &glow_learning);
+                                                          !gbv && views.empty() && rr_frames.empty(), &glow_learning);
         lamp_count = lamp_address != 0 ? static_cast<uint32_t>(day_lamps.size()) : 0u;
         ref_lamp_address = lamp_address;
         ref_lamp_count = lamp_count;
@@ -1942,25 +2021,29 @@ int main(int argc, char** argv) {
   ctx.glow_lights = glow_count != 0;
   ctx.moving_set = moving_set;
   ctx.variants = player_variants;
+  ctx.update_times = update_times;
   ctx.glow_only = glow_only;
   ctx.diffuse_median = diffuse_median;
   ctx.diffuse_tails = diffuse_tails;
   ctx.glow_learning = glow_count != 0 ? &glow_learning : nullptr;
   ctx.pt_seed = pt_seed;
   const uint32_t glow_given = glow_count;
+  ctx.level = run_level;
   ctx.give_glow = [&, glow_given](bool on) {
     glow_count = on ? glow_given : 0u;
     update(game_schedule, 1, camera);
   };
-  if (player_lighting) {
+  ctx.rr_form = rr_form;
+  if (player_lighting && rr_frames.empty()) {
     if (player_stale != 0) ff7rt::probes_test::RunStaleLighting(ctx, player_stale);
+    else if (!views.empty()) ff7rt::probes_test::RunRoomViews(ctx, views);
     else if (player_cuts != 0) ff7rt::probes_test::RunPlayerCuts(ctx, player_cuts, cut_case);
     else ff7rt::probes_test::RunPlayerLighting(ctx, player_profile, player_noise, player_own_rays);
     return finish();
   }
   ff7rt::probes_test::RunProbesPixelChecks(ctx);
   if (pt_reference > 0) ff7rt::probes_test::RunProbesPtReference(ctx);
-  if (rr_only || pt_reference > 0) return finish();
+  if ((rr_only && rr_frames.empty()) || pt_reference > 0) return finish();
   // reference: h1 and h2 (a ray a pixel a frame, one or two traced hits, over 256 frames: the ratio of sums), along
   // (the cascades along the reflection), screen (the screen probes along it, 64 frames), and each pixel's own rays at a
   // rate by roughness, their sums kept over frames, as the game runs them (src/reflections.hpp), each over 256 frames,

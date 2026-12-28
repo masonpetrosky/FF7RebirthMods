@@ -167,6 +167,8 @@ struct Context {
   bool glow_lights = false;
   // --moving-set: characters and props are all the view shows, in a set that flies (the Chapter 12 cabin).
   bool moving_set = false;
+  std::string rr_form;        // --rr-form
+  uint32_t update_times = 0;  // --update-profile: the probes' update alone, timed so many times
   // --player-variants: a folder of tools/shader_variants.py, whose code is compared or timed.
   std::string variants;
   // --glow-only: the glow lights' suite check alone (tools/run_tests.sh's pt_glow), ours with and without them.
@@ -181,6 +183,8 @@ struct Context {
   // first frame of the suite's runs (another seed for their random numbers).
   struct GlowLearning* glow_learning = nullptr;
   uint32_t pt_seed = 0;
+  // How the sky's pass was told to show the light (gi::RecordSky): what a check sets otherwise it puts back.
+  ff7rt::gi::LevelSettings level;
 };
 
 // R4 (docs/plan.md, tests): the glow lights' learning between frames as the add-on runs it (glow::Lights::Learn):
@@ -191,6 +195,7 @@ struct Context {
 // (--no-glow-learning: the tree as before R4).
 struct GlowLearning {
   ff7rt::glow::Lights lights;
+  ff7rt::glow::Settings settings;
   std::vector<ff7rt::lamps::Lamp> lamps;  // before them in the slot
   D3D12_GPU_VIRTUAL_ADDRESS* address = nullptr;
   const uint32_t* count = nullptr;
@@ -229,6 +234,7 @@ D3D12_GPU_VIRTUAL_ADDRESS GiveGlowLights(ff7rt::test::Gpu& gpu, ff7rt::test::GiS
 // pixel's own; with ctx.variants theirs, or with `profile` their times.
 void RunPlayerLighting(Context& ctx, bool profile, bool noise, uint32_t own_rays);
 void RunStaleLighting(Context& ctx, uint32_t coarser);
+void RunRoomViews(Context& ctx, const std::vector<std::string>& views);  // tests/probes_view_test.cpp
 // --player-cuts: the same view cut to so many times, its light in the second after held to the settled one
 // (tests/probes_player_cuts_test.cpp).
 // --place-cuts, --lamp-cuts or --night-cuts: one PT case with a tile recording for cut_light.py.

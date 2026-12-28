@@ -26,9 +26,10 @@
 //      the sky's votes go: the composite's probe light on all but 0.1% of the texels but the eyes', within 2%.
 //   3d. The artists' part of the light on what we light (src/fill_mark.h): B's alpha alone asking for a third of the
 //      game's bake, by its brightness as SampleGI stores it, the output is the one with a third of the composite's own
-//      probe light in B: within 5% on all but 0.1% of the texels, and within 2% on all but 1%. With the other two
-//      thirds in B it is the one with all of that light. (The bake in the colour it is stored in, for what it is
-//      worth.)
+//      probe light in B: within 5% on all but 0.1% of the texels, and within 2% on all but 1%. With two thirds in B it
+//      is the one with all of that light, with a sixth the one with half. Where the artists dim their light for the
+//      shot (Chapter 12's cabin) that third is the least there is: two thirds stay two thirds, and a sixth becomes a
+//      third. (The bake in the colour it is stored in, for what it is worth.)
 //   4. B zero with our marker: no diffuse left, so the output's alpha (the diffuse's luminance added to what it held)
 //      bit for bit as before the dispatch, its colour nowhere above the game's, and below it where the game had
 //      diffuse.
@@ -65,6 +66,7 @@
 #include "gpu.hpp"
 #include "kBakeShownExact.h"
 #include "pfm.hpp"
+#include "view_layout.h"
 
 namespace {
 
@@ -317,19 +319,19 @@ int main(int argc, char** argv) {
       put(&b, t, &light[t * 3], pre_exposure, 2.0f);
       const uint16_t mark = ff7rt::fill_mark::MarkOf(artists[t * 3] * pre_exposure, artists[t * 3 + 1]);
       memcpy(b.data() + t * 8 + 6, &mark, 2);
-      // The artists' share of what is mirrored, as reflections.hlsl's ReflectRrOut has it (less its rule for a screen's
-      // part out of all proportion): whole on hair, skin and what has no rays of its own (glossy.hlsli, OwnReflection
-      // at the Performance tier), else as rough as the surface is.
+      // The artists' share of what is mirrored, about as reflections.hlsl's ReflectRrOut has it (that of the diffuse
+      // light, which goes by how open the surface is too; less its rule for a screen's part out of all proportion):
+      // whole on hair, skin and what has no rays of its own (glossy.hlsli, OwnReflection at the Performance tier), else
+      // as rough as the surface is.
       const uint32_t model = surface[t * 4 + 3] & 15u;
       const float rough = surface[t * 4] / 255.0f, metal = surface[t * 4 + 2] / 255.0f;
       const bool own = model != 2 && model != 3 && model != 5 && model != 7 && (metal >= 0.10f || rough < 0.20f);
       const float x = std::clamp((rough - 0.10f) / 0.52f, 0.0f, 1.0f);
-      const float fill = ff7rt::bake_grid::kFill * (own ? x * x * (3 - 2 * x) : 1.0f);
+      const float fill = std::max(artists[t * 3 + 1], 0.0f) * (own ? x * x * (3 - 2 * x) : 1.0f);
       const float open = 1 - std::clamp(Channel(screen, t, 3), 0.0f, 1.0f);
       float rgb[3];
       for (int c = 0; c < 3; ++c)
-        rgb[c] = mirrored[t * 3 + c] * pre_exposure * (1 - fill) +
-                 std::max(Channel(screen, t, c), 0.0f) * (1 - open * open) * fill;
+        rgb[c] = mirrored[t * 3 + c] * pre_exposure + std::max(Channel(screen, t, c), 0.0f) * (1 - open * open) * fill;
       put(&ssr, t, rgb, 1.0f, 2.0f + fill * open * open);
     }
     if (!composite.SetTexture(composite.TextureAt(0, 14), b, &error) ||
@@ -676,21 +678,31 @@ int main(int argc, char** argv) {
                 compared, unlike);
     check(compared > game_texels / 4 && unlike * 1000 <= compared, "our reading of the light the composite shows");
 
-    // 3d. A third of the bake asked for by the mark alone, and with two thirds of the light the composite makes of the
-    // bake in B, against a third of that light and all of it. And a third of the bake as it is stored in B.
+    // 3d. A third of the bake asked for by the mark alone, over two thirds of the light the composite makes of the bake
+    // and over a sixth of it: against a third of that light, all of it and half. Where the artists dim theirs for the
+    // shot (the View's modifier under 1, on what is marked for it: Chapter 12's cabin), that third is no addition but
+    // the least there is: against two thirds and a third. And a third of the bake as it is stored in B.
     constexpr float kPart = 1.0f / 3;
-    enum Given { kMarkAlone, kThird, kMarkOverB, kAll, kStored, kGiven };
+    enum Given { kMarkAlone, kThird, kMarkOverMuch, kMuch, kMarkOverLittle, kLittle, kStored, kGiven };
+    float left = 1;
+    if (composite_view.size() >= FF7RT_VIEW_AMBIENT_MODIFIER + sizeof(left))
+      memcpy(&left, composite_view.data() + FF7RT_VIEW_AMBIENT_MODIFIER, sizeof(left));
+    size_t dimmed_texels = 0;
     std::vector<uint8_t> given[kGiven], outputs[kGiven];
     for (auto& texels : given) texels.assign(game_texels * 8, 0);
     for (size_t t = 0; t < game_texels; ++t) {
-      const bool baked = Channel(sample_gi, t, 3) != 0;
+      const bool baked = Channel(sample_gi, t, 3) != 0,
+                 dimmed = left < 1 && t * 4 + 3 < gbuffer_b.size() && (gbuffer_b[t * 4 + 3] & 16) != 0;
+      dimmed_texels += dimmed;
       double y = 0;
       for (int c = 0; c < 3; ++c) {
         constexpr double kLuminance[] = {0.2126, 0.7152, 0.0722};
         const float as_stored = baked ? Channel(sample_gi, t, c) : 0.0f,
                     probe = baked ? Channel(probe_light, t, c) : 0.0f;
         y += kLuminance[c] * as_stored;
-        const float of[kGiven] = {0, probe * kPart, probe * (1 - kPart), probe, as_stored * kPart};
+        const float third = probe * kPart, much = 2 * third, little = third / 2, laid = dimmed ? 0 : third;
+        const float of[kGiven] = {
+            0, third, much, much + laid, little, dimmed ? third : little + laid, as_stored * kPart};
         for (int i = 0; i < kGiven; ++i) {
           const uint16_t half = FloatToHalf(of[i]);
           memcpy(given[i].data() + t * 8 + c * 2, &half, 2);
@@ -699,7 +711,8 @@ int main(int argc, char** argv) {
       const uint16_t mark = ff7rt::fill_mark::MarkOf(static_cast<float>(y) * kPart, baked ? kPart : 0.0f);
       const uint16_t none = ff7rt::fill_mark::kMarkOurs;
       for (int i = 0; i < kGiven; ++i)
-        memcpy(given[i].data() + t * 8 + 6, i == kMarkAlone || i == kMarkOverB ? &mark : &none, 2);
+        memcpy(given[i].data() + t * 8 + 6,
+               i == kMarkAlone || i == kMarkOverMuch || i == kMarkOverLittle ? &mark : &none, 2);
     }
     for (int i = 0; i < kGiven; ++i) {
       if (!composite.SetTexture(b_id, given[i], &error)) return 1;
@@ -723,18 +736,20 @@ int main(int argc, char** argv) {
       }
       return d;
     };
-    const Apart alone = apart(outputs[kMarkAlone], outputs[kThird]), over = apart(outputs[kMarkOverB], outputs[kAll]),
+    const Apart alone = apart(outputs[kMarkAlone], outputs[kThird]),
+                over = apart(outputs[kMarkOverMuch], outputs[kMuch]),
+                little = apart(outputs[kMarkOverLittle], outputs[kLittle]),
                 plain = apart(outputs[kStored], outputs[kThird]);
     std::printf(
         "a third of the bake by the mark, against a third of the light it is shown as: more than 2%% off on %zu texels "
-        "of "
-        "%zu, more than 5%% on %zu, at most by %.3f; with the other two thirds in B %zu, %zu, %.3f; in the colour it "
-        "is "
-        "stored in %zu, %zu, %.3f\n",
-        alone.near_by, game_texels, alone.far_off, alone.most, over.near_by, over.far_off, over.most, plain.near_by,
-        plain.far_off, plain.most);
+        "of %zu, more than 5%% on %zu, at most by %.3f; over two thirds of that light in B %zu, %zu, %.3f, over a "
+        "sixth %zu, %zu, %.3f (the least there is on the %zu whose light the artists dim, to %.3f; added on the "
+        "others); in the colour it is stored in %zu, %zu, %.3f\n",
+        alone.near_by, game_texels, alone.far_off, alone.most, over.near_by, over.far_off, over.most, little.near_by,
+        little.far_off, little.most, dimmed_texels, left, plain.near_by, plain.far_off, plain.most);
     check(alone.near_by * 100 <= game_texels && alone.far_off * 1000 <= game_texels &&
-              over.near_by * 1000 <= game_texels && over.far_off * 10000 <= game_texels,
+              over.near_by * 1000 <= game_texels && over.far_off * 10000 <= game_texels &&
+              little.near_by * 100 <= game_texels && little.far_off * 1000 <= game_texels,
           "the artists' part of the light is not what the game shows of it");
   }
 

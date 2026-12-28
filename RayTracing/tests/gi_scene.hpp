@@ -30,6 +30,7 @@
 #include "kalm_scene.hpp"
 #include "scene_fit.hpp"
 #include "textures.hpp"
+#include "view_layout.h"
 
 namespace ff7rt::test {
 
@@ -45,6 +46,7 @@ class GiScene {
   ID3D12DescriptorHeap* heap = nullptr;
   capture::CheckResult traced;  // the check whose TLAS our rays trace
   float pre_exposure = 0;       // the composite's View_PreExposure
+  float ambient_left = 1;       // and what the shot leaves of the artists' ambient light on what is marked for it
   float sun_rows[28] = {};      // the sun's DeferredLightUniforms
   gi::LightInputs in;
   uint32_t width = 0, height = 0;
@@ -208,7 +210,7 @@ class GiScene {
     // The game's composite and SampleGI of the same frame.
     const std::filesystem::path dirs[] = {paths[9]};
     if (!dxc.Initialize(dirs, 1, &error) || !composite.Load(gpu, paths[6], &error) ||
-        !sample.Load(gpu, paths[7], &error)) {
+        !sample.Load(gpu, paths[7], &error, false, bake_grid::kMostEnvironments)) {
       std::printf("%s\n", error.c_str());
       return 2;
     }
@@ -221,6 +223,8 @@ class GiScene {
     const std::vector<uint8_t> composite_view =
         ReadFile(std::filesystem::path(paths[6]).parent_path() / "cb_Compute_View.bin");
     if (composite_view.size() >= 2632) memcpy(&pre_exposure, composite_view.data() + 2628, 4);
+    if (composite_view.size() >= FF7RT_VIEW_AMBIENT_MODIFIER + 4)
+      memcpy(&ambient_left, composite_view.data() + FF7RT_VIEW_AMBIENT_MODIFIER, 4);
     memcpy(sun_rows, sun.data(), sizeof(sun_rows));
     memcpy(in.sun_color, sun.data() + 32, 12);
     float to_sun[3];
@@ -278,6 +282,26 @@ class GiScene {
     in.height = height;
     in.out_pitch = width;
     return 0;
+  }
+
+  // The game's bakes as its SampleGI has them bound (addon_passes_gi.cpp, BakesAt). False, with why, without them.
+  bool BakesBound(bake_grid::Inputs* to, std::string* why) {
+    bake_grid::Bindings bindings;
+    if (!bake_grid::Describe(dxc, sample.shader().data(), sample.shader().size(), bake_grid::Reader::kSampleGi,
+                             &bindings, why))
+      return false;
+    for (uint32_t t = 0; t < bake_grid::kTables; ++t) {
+      uint32_t param = 0, slot = 0;
+      if (!sample.SlotOf("srv", bindings.tables[t].reg, bindings.tables[t].space, &param, &slot)) {
+        *why = "a table of SampleGI's bakes is not in the dump";
+        return false;
+      }
+      to->tables[t] = sample.SlotHandle(param, slot);
+    }
+    to->globals = sample.CbvAddress(bindings.globals.reg, bindings.globals.space);
+    to->scene_info = sample.CbvAddress(bindings.scene_info.reg, bindings.scene_info.space);
+    *why = "SampleGI's constants are not in the dump";
+    return to->globals != 0 && to->scene_info != 0;
   }
 
   // The sky's votes that the frame's gi::RecordSky left for the composite (gi::LevelSettings::votes_at_composite), cast

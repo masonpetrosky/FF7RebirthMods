@@ -12,8 +12,8 @@
 //       negative (the probe is in geometry); a masked surface's back is a front (two-sided foliage); a miss: the sky
 //       (gi.hlsl's Level). Then kFixedRays rays of a set that never turns, their signed distance alone: the probe's
 //       state's (RTXGI's fixed rays; session 38: decided from the turned rays, a probe at the market switched itself off
-//       and on from update to update, and the light round it pulsed). Into Rays: 16 bytes a ray (RayRecord), rays +
-//       kFixedRays a probe.
+//       and on from update to update, and the light round it pulsed); and with some of them what the lamps give the probe
+//       itself (StraightLight). Into Rays: 16 bytes a ray (RayRecord), rays + kFixedRays a probe.
 //   Blend (PROBE_BLEND): a thread group an updated probe. Its 6 x 6 irradiance texels: the rays' radiance weighted by
 //       the cosine to the texel's direction (the cosine-weighted mean radiance: irradiance over pi), its 14 x 14
 //       distance texels: the distance and its square (in spacings, at most kDistanceCap) weighted by the cosine to the
@@ -47,7 +47,11 @@
 #include "probes_common.hlsli"
 #include "game_surface.hlsli"
 
+static const uint kStraightSample = 0x80000000u;  // (a fixed ray's record: it has such a sample)
+
 #if PROBE_TRACE
+
+static const float kMostOfGlow = 400;  // nits: the most that a sample of what glows brings (as a lamp's, lamps.hlsli)
 
 // The bake's cell for a probe: one of the eight round it by their nearness, but none whose middle lies behind a wall by
 // the probe's own distance map (a house's walls are thinner than a cell, and behind them is the day): the one across
@@ -61,6 +65,16 @@ DayAt ProbeDay(uint p, float spacing, float3 at, bool fresh, inout uint state) {
   const float far = length(to);
   if (far > 1 && SampleDistance(p, to / far).x * spacing < far) DayWord(0, 2 * low + 1 - cell, place.cell);
   return place;
+}
+
+// The light of the lamps and of what glows on a surface at a probe that faces `way` (over pi, nits), and which lamps
+// changed there (lamps.hlsli's marks, over kStraightSample). The fixed rays go as much to every side as to any other: the
+// mean over them is that light from all round.
+uint2 StraightLight(float3 at, float3 way, float3 pre, uint shots, uint since, inout uint state) {
+  uint marks;
+  float light = Luminance(LampsOverPiStochastic(at, way, 0.0, kStatic, pre, state, marks, true, shots, since));
+  light += Luminance(GlowsOverPi(at, way, at, kStatic, pre, true, state));
+  return uint2(asuint(isfinite(light) ? light : 0.0), kStraightSample | marks);
 }
 
 // A row of thread groups an updated probe (k), its rays along the row (a dispatch's groups are at most 65,535 each way:
@@ -78,6 +92,8 @@ DayAt ProbeDay(uint p, float spacing, float3 at, bool fresh, inout uint state) {
   const bool fresh = any(s.cell != cell) || (s.flags & kLit) == 0;
   if (!fresh && !InPart(c, cell)) return;  // (Blend the same)
   const uint shots = responsive >> kShotShift, since = fresh ? 0 : (shots - (s.flags >> kSeenShotShift)) & kSeenShots;
+  // What glows is found on the GPU, and comes a few frames after the cut that brought it (glow.hpp): as other lamps do.
+  const bool glows_came = since != 0 && (responsive & kGlowsChanged) != 0, all_glows = fresh || glows_came;
   const float3 pre = ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;  // translated world = world + this
   RayDesc ray;
   ray.Origin = float3(cell) * c.spacing + (fresh ? 0 : s.offset) + pre;
@@ -120,7 +136,13 @@ DayAt ProbeDay(uint p, float spacing, float3 at, bool fresh, inout uint state) {
       float3 sun = SunToward(there, normal);
       if (any(sun > 0) && !SunSeen(hit, normal, bias, kStatic)) sun = 0;
       if (any(sun > 0)) sun *= DaySun(there, normal, Luminance(albedo * sun));
-      const float3 lamps = LampsOverPiStochastic(hit, normal, bias, kStatic, pre, p_state, marks, true, shots, since);
+      float3 lamps = LampsOverPiStochastic(hit, normal, bias, kStatic, pre, p_state, marks, true, shots, since);
+      // (What glows: at one ray's end of four, for all of them.)
+      if (all_glows || (r & 3u) == (s.updates & 3u)) {
+        const float3 glows = GlowsOverPi(hit, normal, hit + normal * bias, kStatic, pre, true, p_state);
+        lamps += glows * min(all_glows ? 1.0 : 4.0, kMostOfGlow / max(Luminance(glows), 1e-9));
+        if (glows_came && any(glows > 0)) marks |= FF7RT_LAMP_CUT;
+      }
       if ((marks & FF7RT_LAMP_MARKED) != 0) State.InterlockedOr(p * kStateBytes + 12, kLampMarked);  // (its flags)
       float3 bounced = 0;
       if ((probe_flags & kOneBounce) == 0)
@@ -130,7 +152,7 @@ DayAt ProbeDay(uint p, float spacing, float3 at, bool fresh, inout uint state) {
       found.day = albedo * (sun + bounced * bounced_day);
       found.rest = albedo * (lamps + bounced * (1 - bounced_day)) * DayKeeps(0, 1);
       found.met = Luminance(found.day);
-      if (found.met > 0) found.day *= DayThrough(here, 1, ray.Direction, there, found.met, 1);
+      if (found.met > 0) found.day *= DayThrough(here, 1, ray.Direction, found.met, 1);
       found.cut = (marks & FF7RT_LAMP_CUT) != 0;
     }
   } else if (sky_on != 0 && !fixed) {
@@ -141,7 +163,14 @@ DayAt ProbeDay(uint p, float spacing, float3 at, bool fresh, inout uint state) {
   // (A degenerate hit: a NaN would stay.)
   if (!all(isfinite(found.day + found.rest)) || !isfinite(found.met)) found.day = found.rest = found.met = 0;
   uint4 record = RayRecord(found);
-  if (fixed) record.w = asuint(found.distance);
+  if (fixed) {  // (all of them in a probe's first update and after a cut, else an eighth, another each time)
+    const uint f = r - rays;
+    const bool asks = (FillLeast() > 0 || DayMostRaise().x > 1) &&
+                      (fresh || since != 0 || (f & 7u) == (s.updates & 7u));
+    record.xy = asks ? StraightLight(ray.Origin, FixedRayDirection(f), pre, shots, since, p_state) : 0;
+    if (glows_came) record.y |= FF7RT_LAMP_CUT;
+    record.w = asuint(found.distance);
+  }
   Rays.Store4((k * RayStride() + r) * 16, record);
 }
 
@@ -152,6 +181,7 @@ groupshared float3 g_rest[kMaxRays];        // the light that is not the day's
 groupshared float2 g_met[kMaxRays];         // the daylight they met (nits), and 1 where a cut changed the lamps
 groupshared float3 g_directions[kMaxRays];  // and their directions
 groupshared float g_fixed[kFixedRays];      // its fixed rays' signed distances (the state's)
+groupshared uint2 g_straight[kFixedRays];   // and what the lamps give the probe itself (StraightLight; 0: not asked)
 groupshared float4 g_irradiance[kIrradianceInside * kIrradianceInside];  // and what of it is not the day's
 groupshared float g_brings[kIrradianceInside * kIrradianceInside];       // the daylight our scene brings (DayBrings)
 groupshared float2 g_distance[kDistanceInside * kDistanceInside];
@@ -163,10 +193,9 @@ struct TexelMean {
   float3 day, rest;
   float brings, w, u, n, n_rest, n_brings;
 };
-static const uint kMeanBringsAt = 24;
 TexelMean LoadMean(uint at) {
   const uint4 a = Irradiance.Load4(at), b = Irradiance.Load4(at + 16);
-  const uint counts = Irradiance.Load(at + 32);
+  const uint counts = Irradiance.Load(at + kMeanCountsAt);
   TexelMean m;
   m.day = asfloat(a.xyz);
   m.rest = asfloat(uint3(a.w, b.xy));
@@ -181,13 +210,16 @@ TexelMean LoadMean(uint at) {
 void StoreMean(uint at, TexelMean m) {
   Irradiance.Store4(at, uint4(asuint(m.day), asuint(m.rest.r)));
   Irradiance.Store4(at + 16, uint4(asuint(m.rest.gb), asuint(m.brings), f32tof16(m.w) | f32tof16(min(m.u, 60000.0)) << 16));
-  Irradiance.Store(at + 32, uint(m.n) | uint(m.n_rest) << 12 | uint(m.n_brings) << 24);
+  Irradiance.Store(at + kMeanCountsAt, uint(m.n) | uint(m.n_rest) << 12 | uint(m.n_brings) << 24);
 }
 
 static const uint kDistanceTexels = kDistanceInside * kDistanceInside;        // threads 0-195
 static const uint kIrradianceTexels = kIrradianceInside * kIrradianceInside;  // threads 196-231
 static const uint kIrradianceBorderFirst = 64;  // the distance map's 60 border texels on threads 0-59, these after
-static const uint kShapeThread = 128, kStateThread = 255;
+// The shape's thread, and the state's. Threads run in waves of 32 and more, and a wave with two parts' threads in it does
+// one after the other: next to those of the irradiance the state's thread held up its whole group, and the pass took a
+// fifth longer (2026-12-28). So each has a wave that the others leave alone.
+static const uint kShapeThread = 128, kStateThread = 160;
 
 // A border texel's source inside the map of `side` texels (octahedral: an edge mirrored about its middle, a corner from
 // the opposite corner).
@@ -256,6 +288,46 @@ float BringsRound(Cascade c, int3 cell, uint i, float bright) {
   return max(g_brings[i], sum / weights);
 }
 
+// The light a probe has straight from the lamps and from what glows, from all round (nits): the mean of the last
+// kStraightMost samples of it (StraightLight), begun again where a cut brought other lamps, and soon another where one of
+// them comes, goes or changes. It is kept behind the shape of the probe's light, with how many samples it is made of.
+// It is asked whether that is as much as a part of the artists' light there, `bake`: a sample counts for no more than
+// kStraightCap times that, for one rare bright one would take the room's whole fill away for a second.
+static const uint kStraightAt = 40;
+static const float kStraightMost = 128, kStraightTold = 16, kStraightCap = 16;
+float StraightMean(uint p, bool fresh, float bake) {
+  const uint at = kLightShapes + p * kShapeBytes + kStraightAt;
+  float2 mean = fresh ? 0 : asfloat(Irradiance.Load2(at));
+  float sum = 0, samples = 0;
+  uint marks = 0;
+  for (uint f = 0; f < kFixedRays; ++f) {
+    if (g_straight[f].y == 0) continue;
+    sum += min(asfloat(g_straight[f].x), kStraightCap * bake);
+    samples += 1;
+    marks |= g_straight[f].y;
+  }
+  if ((marks & FF7RT_LAMP_MARKED) != 0) mean.y = min(mean.y, kStraightTold);
+  if ((marks & FF7RT_LAMP_CUT) != 0) mean.y = 0;
+  samples += mean.y;
+  mean = samples > 0 ? float2((mean.x * mean.y + sum) / samples, min(samples, kStraightMost)) : 0;
+  Irradiance.Store2(at, asuint(mean));
+  return mean.x;
+}
+// What the room round a probe has of light that is not the day's, as a share of the bake in its cell (x): what its lamps
+// give it straight and what comes off the walls. And what it lacks, the day as it is shown counted too (y;
+// fill_light.hlsli, RoomLacks). What comes off the walls and the day are by the probe's texels.
+float2 ProbeRoom(uint p, bool fresh, uint2 baked) {
+  if (!GridBaked(baked)) return 0;
+  float4 light = 0;  // (.w: what is not the day's)
+  for (uint i = 0; i < kIrradianceTexels; ++i)
+    light += g_irradiance[i] *
+             ShapeWeight(TexelDirection(uint2(i % kIrradianceInside, i / kIrradianceInside), kIrradianceInside));
+  const float bake = GridMean(baked), day = max(Luminance(light.rgb) - light.w, 0);
+  const float rest = StraightMean(p, fresh, bake) + light.w, of_bake = rest / max(bake, 1e-9);
+  const float raised = day * RaiseOf(bake, day, of_bake, RaisedWithin(bake, DayBright(baked)));
+  return float2(of_bake, RoomLacks(rest + raised, bake));
+}
+
 // The share of a mean of `n` updates that the next takes, one that is `worth` as many: kLearnBy / (n + kLearnBy) for
 // each of them at first, and never less than 1 - `keeps`.
 // `rounds` counts actual passes in this cell. More samples than that mean the probe got extra rays.
@@ -319,6 +391,7 @@ void TakeIn(inout TexelMean m, float3 day, float3 rest, bool begins, bool sun_mo
 // memory with their directions.
 [numthreads(256, 1, 1)] void Blend(uint3 group : SV_GroupID, uint flat : SV_GroupIndex) {
   if (!ProbesWork()) return;  // the whole group alike
+  float few = 0;              // how rough a texel's daylight is yet: its spread's square, a share of its own
   const uint k = group.x;
   uint ci, p;
   int3 cell;
@@ -334,7 +407,11 @@ void TakeIn(inout TexelMean m, float3 day, float3 rest, bool begins, bool sun_mo
     g_met[r] = float2(ray.met, ray.cut ? 1.0 : 0.0);
     g_directions[r] = ProbeRayDirection(r);
   }
-  if (flat < kFixedRays) g_fixed[flat] = asfloat(Rays.Load((k * RayStride() + rays + flat) * 16 + 12));
+  if (flat < kFixedRays) {
+    const uint4 v = Rays.Load4((k * RayStride() + rays + flat) * 16);
+    g_fixed[flat] = asfloat(v.w);
+    g_straight[flat] = v.xy;
+  }
   GroupMemoryBarrierWithGroupSync();
   // The running mean's share, n / (n + 1) after n updates in its cell, up to the hysteresis (the first update whole):
   // each update carries one more bounce, which the 0.97 alone took about 33 updates to let in (session 40: the light
@@ -371,16 +448,19 @@ void TakeIn(inout TexelMean m, float3 day, float3 rest, bool begins, bool sun_mo
     const float3 d = TexelDirection(t, kIrradianceInside);
     float3 day = 0, rest = 0;
     float brings = 0, cut = 0, weights = 0;  // the daylight they met, and what of them met other lamps than before a cut
+    float squares = 0;
     for (uint r = 0; r < rays; ++r) {
       const float w = dot(d, g_directions[r]);
       if (g_rays[r].w < 0 || w <= 0) continue;
       day += w * g_rays[r].rgb;
       rest += w * g_rest[r];
       brings += w * g_met[r].x;
+      squares += w * g_met[r].x * w * g_met[r].x;
       cut += w * g_met[r].y;
       weights += w;
     }
     const float over = weights > 0 ? 1 / weights : 0;
+    const float spread = brings > 0 ? squares / (brings * brings) : 1;  // (1: all of it by one ray)
     day *= over;
     rest *= over;
     brings *= over;
@@ -402,8 +482,10 @@ void TakeIn(inout TexelMean m, float3 day, float3 rest, bool begins, bool sun_mo
         if (other_light) m.n_brings = 0;
       }
       TakeIn(m, day, rest, begins, sun_moves, lamps_change, s.updates);
-      brings = m.brings = lerp(brings, m.brings, m.n_brings / (m.n_brings + 1));
-      m.n_brings = min(m.n_brings + 1, kDayUpdates);
+      const float worth = max(float(rays) / kUpdateRays, 1);  // (as in TakeIn)
+      brings = m.brings = lerp(brings, m.brings, m.n_brings / (m.n_brings + worth));
+      m.n_brings = min(m.n_brings + worth, kDayUpdates);
+      few = spread * worth / m.n_brings;
       StoreMean(at, m);
       result = float4(m.day + m.rest, Luminance(m.rest));
     } else if (!fresh) {
@@ -427,6 +509,8 @@ void TakeIn(inout TexelMean m, float3 day, float3 rest, bool begins, bool sun_mo
     if ((probe_flags & kAdaptive) != 0) {
       const float3 stands = float3(cell) * c.spacing + (fresh ? 0 : s.offset);
       brings = BringsRound(c, cell, i, DayBrightAt(stands + ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz, 0));
+      brings *= 1 + kDayFew * few;
+      g_brings[i] = brings;  // (for the border)
     }
     Irradiance.Store2(p * kIrradianceBytes + (texel.y * kIrradianceSide + texel.x) * 8, TexelPack(g_irradiance[i], brings));
   }
@@ -436,11 +520,6 @@ void TakeIn(inout TexelMean m, float3 day, float3 rest, bool begins, bool sun_mo
     const uint2 from = BorderSource(b, kDistanceSide) - 1;
     const float2 v = g_distance[from.y * kDistanceInside + from.x];
     Distance.Store(p * kDistanceBytes + (b.y * kDistanceSide + b.x) * 4, f32tof16(v.x) | (f32tof16(v.y) << 16));
-  } else if (flat >= kIrradianceBorderFirst && flat < kIrradianceBorderFirst + 4 * (kIrradianceSide - 1)) {
-    const uint2 b = BorderTexel(flat - kIrradianceBorderFirst, kIrradianceSide);
-    const uint2 from = BorderSource(b, kIrradianceSide) - 1;
-    Irradiance.Store2(p * kIrradianceBytes + (b.y * kIrradianceSide + b.x) * 8,
-                      TexelPack(g_irradiance[from.y * kIrradianceInside + from.x], 0));
   }
   // The shape of its light, read off the same texels: for what characters take and mirror of it (far_light.hlsli).
   if (flat == kShapeThread) {
@@ -502,24 +581,209 @@ void TakeIn(inout TexelMean m, float3 day, float3 rest, bool begins, bool sun_mo
     // started: a probe that relocation moves clear is on from its next update; one that cannot leave stays off.
     const bool near_surface = nearest_front < too_near;
     const float3 stands = float3(cell) * c.spacing + n.offset + ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
-    const uint bright = BrightCode(DayBright(CellRound(stands, c.spacing))) << kBrightShift;
+    const uint2 baked = CellRound(stands, c.spacing);
+    const uint bright = BrightCode(DayBright(baked)) << kBrightShift;
     const bool active = !inside && !near_surface;
     n.flags = kLit | (active ? kActive : 0) | (told ? kTold : 0) | (lights << kLightShift) | bright | grown << kGrownShift |
               ((responsive >> kShotShift) & kSeenShots) << kSeenShotShift;
     n.cell = cell;
     n.updates = n.updates + 1;
+    const float2 room = ProbeRoom(p, fresh, baked);
+    n.rest = room.x;
+    n.lacks = room.y;
     StoreState(p, n);
   }
+  // The irradiance map's borders wait for its texels' daylight, and nothing else does: whatever comes after the wait makes
+  // the pass longer (the shape and the room's sums shared and put there, by 5%).
+  GroupMemoryBarrierWithGroupSync();
+  if (flat >= kIrradianceBorderFirst && flat < kIrradianceBorderFirst + 4 * (kIrradianceSide - 1)) {
+    const uint2 b = BorderTexel(flat - kIrradianceBorderFirst, kIrradianceSide);
+    const uint2 from = BorderSource(b, kIrradianceSide) - 1;
+    Irradiance.Store2(p * kIrradianceBytes + (b.y * kIrradianceSide + b.x) * 8,
+                      TexelPack(g_irradiance[from.y * kIrradianceInside + from.x],
+                                g_brings[from.y * kIrradianceInside + from.x]));
+  }
+}
+
+#elif PROBE_ROOMS
+
+// What the cells between the probes keep of them (room_cells.hlsli).
+
+// The daylight our scene brings to a probe's six sides, along the axes and against them: half way between the texels next
+// to each, as SampleIrradiance would find it. (Upward is the map's middle, downward its four corners.) By the probe's own
+// mean: what DayBrings goes by, no less than its neighbours' say, is too much as long as they are young, and a room came
+// up for a second after a cut.
+float BringsTexel(uint p, uint x, uint y) {
+  const uint i = (y - 1) * kIrradianceInside + x - 1;
+  return asfloat(Irradiance.Load(kTexelMoments + p * kMomentsBytes + i * kTexelMeanBytes + kMeanBringsAt));
+}
+void BringsSides(uint p, out float3 along, out float3 against) {
+  const uint a = kIrradianceInside / 2, b = a + 1, last = kIrradianceInside;
+  const float up = BringsTexel(p, a, a) + BringsTexel(p, b, a) + BringsTexel(p, a, b) + BringsTexel(p, b, b);
+  const float down =
+      BringsTexel(p, 1, 1) + BringsTexel(p, last, 1) + BringsTexel(p, 1, last) + BringsTexel(p, last, last);
+  along = 0.5 * float3(BringsTexel(p, last, a) + BringsTexel(p, last, b),
+                       BringsTexel(p, a, last) + BringsTexel(p, b, last), 0.5 * up);
+  against =
+      0.5 * float3(BringsTexel(p, 1, a) + BringsTexel(p, 1, b), BringsTexel(p, a, 1) + BringsTexel(p, b, 1), 0.5 * down);
+}
+
+// What the eight probes of cascade `ci` round a point (world, cm) in a place that bright know of it, in the mean, each by
+// its nearness and by what it sees of the point. One in a much brighter place stands behind a wall, whatever it sees: of
+// the daylight here it knows nothing, of the rest it speaks where no other does. The daylight to a side is that of the four
+// probes behind it (kRoomBehind for the others, where those are in the rock): the surface that faces so lies there, and
+// the floor under a window sees less of the sky than the air a metre above it.
+static const float kRoomBehind = 0.05;
+struct RoomMean {
+  float3 along, against;  // the daylight to the sides that face along the axes and against them (nits)
+  float rest, lacks;      // what the room has of other light, and what it lacks (ProbeState)
+  float updates;          // how many that daylight is the mean of, up to kDayOld
+  bool day;               // whether any probe knows of it
+};
+static const float kDayOld = 32;
+RoomMean RoomOfProbes(uint ci, float3 world, float bright) {
+  RoomMean mean = (RoomMean)0;
+  const Cascade c = cascades[ci];
+  const float3 lattice = world / c.spacing - float3(c.origin);
+  const int3 base = int3(floor(lattice));
+  const float3 g = lattice - float3(base);
+  float3 along_by = 0, against_by = 0;
+  float lit = 0, all = 0;
+  [loop] for (uint i = 0; i < 8; ++i) {
+    const int3 corner = int3(i & 1, (i >> 1) & 1, i >> 2);
+    const int3 cell = c.origin + clamp(base + corner, int3(0, 0, 0), kDims - 1);
+    const uint index = IndexOfCell(c, cell);
+    const ProbeState s = LoadState(index);
+    if ((s.flags & (kActive | kLit)) != (kActive | kLit) || any(s.cell != cell)) continue;
+    const float3 near = select(corner == 1, g, 1 - g), to = world - (float3(cell) * c.spacing + s.offset);
+    const float distance = length(to);
+    const float sees = ProbeSees(SampleDistance(index, to / max(distance, 1e-4)), distance / c.spacing, 0.05);
+    float weight = (near.x * near.y * near.z + 1e-4) * CrushWeight(sees);
+    const uint made_of = Irradiance.Load(kTexelMoments + index * kMomentsBytes + kMeanCountsAt) >> 24;
+    if (made_of == 0 || ProbeOutside(s.flags, bright)) {  // (0: it keeps no mean, kAdaptive off)
+      weight *= kLastResort;
+    } else {
+      float3 along, against;
+      BringsSides(index, along, against);
+      const float3 along_weight = weight * select(corner == 0, 1.0, kRoomBehind),
+                   against_weight = weight * select(corner == 1, 1.0, kRoomBehind);
+      mean.along += along_weight * along;
+      mean.against += against_weight * against;
+      along_by += along_weight;
+      against_by += against_weight;
+      mean.updates += weight * min(float(made_of), kDayOld);
+      lit += weight;
+    }
+    mean.rest += weight * s.rest;
+    mean.lacks += weight * s.lacks;
+    all += weight;
+  }
+  mean.day = lit > 0;
+  if (mean.day) {
+    mean.along /= along_by;
+    mean.against /= against_by;
+    mean.updates /= lit;
+  }
+  if (all > 0) {
+    mean.rest /= all;
+    mean.lacks /= all;
+  }
+  return mean;
+}
+
+// For every probe updated just now the cell whose low corner it stands at. What a room lacks is by the room, so the finest
+// ring too has it from the second cascade, whose probes stand as far apart as a room is wide. And while a cell's probes
+// are young, kDayYoung updates, their daylight counts with that of the next cascade's there, each by how many updates it
+// is made of: right after a cut a few rays say how much comes in. And what they say scatters. The raise goes by one over
+// it, which is too much in the mean, by about as much as it scatters (kDayScatter; Kalm's inn was a tenth too bright in
+// the frames after a cut, 2026-12-28).
+//   The first two cascades' cells are the bake's grid's too (bake_grid.h). One of the third takes the mean of eight of
+// the coarse ones in it.
+static const float kDayScatter = 0.4;
+
+[numthreads(64, 1, 1)] void Rooms(uint3 id : SV_DispatchThreadID) {
+  if (id.x >= updated || !ProbesWork()) return;
+  uint ci, p;
+  int3 cell;
+  if (!UpdatedProbe(id.x, ci, p, cell)) return;
+  const uint at = kRoomsAt + p * kRoomBytes;
+  const float3 middle = (float3(cell) + 0.5) * cascades[ci].spacing;
+  const float bright = DayBrightAt(middle + ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz, 0);
+  const RoomMean own = RoomOfProbes(ci, middle, bright);
+  if (!own.day) {  // (all of it in the rock, or none known yet: the cells next to it know, or the next ring's)
+    State.Store4(at, uint4(0u, 0u, 0u, 0u));
+    return;
+  }
+  float3 along = own.along, against = own.against;
+  float rest = own.rest;
+  RoomCell room = (RoomCell)0;
+  room.lacks = own.lacks;
+  const float young = saturate(1 - own.updates / kDayYoung);
+  float made_of = max(own.updates, 1);
+  if (ci + 1 < kCascades && (ci == 0 || young > 0.01)) {
+    const RoomMean wide = RoomOfProbes(ci + 1, middle, bright);
+    if (wide.day) {
+      const float more = young > 0.01 ? clamp(wide.updates, 1.0, kDayYoung) * young : 0;
+      const float by = more / (made_of + more);
+      made_of += more;
+      along = lerp(along, wide.along, by);
+      against = lerp(against, wide.against, by);
+      rest = lerp(rest, wide.rest, by);
+      if (ci == 0) room.lacks = wide.lacks;
+    }
+  }
+  const float scatters = 1 + kDayScatter / (made_of + 1);
+  room.comes_along = along * scatters;
+  room.comes_against = against * scatters;
+  const uint points = ci < kGridLevels ? 1 : 8;
+  [loop] for (uint i = 0; i < points; ++i) {
+    const float3 off = points > 1 ? 0.5 * float3(i & 1, (i >> 1) & 1, i >> 2) - 0.25 : 0;
+    uint2 word = 0;
+    for (uint level = min(ci, kGridLevels - 1); level < kGridLevels; ++level)
+      if (DayWord(level, int3(floor((middle + off * cascades[ci].spacing) / GridCellCm(level))), word)) break;
+    RoomRaise(word, rest, 1.0 / float(points), room);
+  }
+  State.Store4(at, RoomPack(room, cell));
 }
 
 #elif PROBE_ASKED
 
-// The probes that the people in the picture take their light from, for updates of their own after a cut
-// (RecordUpdateAsked). A character's rays end after a metre (kCharReach), and what comes from past that the few probes
-// there tell, for a whole arm or a door the same (far_light.hlsli): a cut that begins their light again leaves them with
-// what their first rays happened to meet, and the leg was twice too bright for a third of a second. A pixel of every
-// 8 x 8, another in each frame, asks the eight probes round the place where its open rays end or one of them does; each
-// that was not asked yet is listed. With `updated` 0: the marks and the count cleared, 16 bytes a thread.
+// The probes that the picture needs known at once, for updates of their own after a cut (RecordUpdateAsked). A pixel of
+// every 8 x 8, another in each frame, asks for eight of them; each that was not asked yet is listed.
+//   The people in it take their light from some. A character's rays end after a metre (kCharReach), and what comes from
+// past that the few probes there tell, for a whole arm or a door the same (far_light.hlsli): a cut that begins their light
+// again leaves them with what their first rays happened to meet, and the leg was twice too bright for a third of a second.
+// They ask for the probes round the place where a pixel's open rays end or one of them does.
+//   And every surface in a room has the day raised by what the probes round its cells know of it (room_cells.hlsli). A
+// cut's one update has a ray or two to a window from there, and for half a second patches of the walls were one and a
+// half times too bright or too dark. Those are asked for until they know the day by kDaySure updates.
+//   With `updated` 0: the marks and the count cleared, 16 bytes a thread.
+static const uint kDaySure = 64;
+void AskFor(Cascade c, int3 base, uint sure) {
+  [loop] for (uint i = 0; i < 8; ++i) {
+    const int3 corner = int3(i & 1, (i >> 1) & 1, i >> 2);
+    const uint p = IndexOfCell(c, c.origin + clamp(base + corner, int3(0, 0, 0), kDims - 1)), bit = 1u << (p & 31);
+    if ((Irradiance.Load(kTexelMoments + p * kMomentsBytes + kMeanCountsAt) >> 24) >= sure) continue;
+    uint was, n;
+    State.InterlockedOr(kAskedMarksAt + (p >> 5) * 4, bit, was);
+    if ((was & bit) != 0) continue;
+    const ProbeState probe = LoadState(p);
+    if ((probe.flags & kActive) == 0 && probe.updates >= kRelocateUpdates) continue;  // in geometry, and stays there
+    State.InterlockedAdd(kAskedAt, 1u, n);
+    if (n < kAskedMost) State.Store(kAskedListAt + n * 4, p);
+  }
+}
+void AskForRoom(float3 world, float3 normal, uint state) {
+  uint ring = 0;
+  while (ring < kGridLevels && !(RoomReach(ring, world) > 0.5)) ++ring;
+  if (ring == kGridLevels || !DayGrid() || !(DayMostRaise().x > 1)) return;
+  const float x = Random(state), y = Random(state), z = Random(state);
+  const int3 cell = RoomCellAt(ring, world, normal, float3(x, y, z));
+  uint2 word = 0;
+  if (!DayWord(ring, cell, word) || !GridBaked(word)) return;
+  if (!(RaisedWithin(GridLevel(word, normal), DayBright(word)) > 0.01)) return;
+  AskFor(cascades[ring], cell - cascades[ring].origin, kDaySure);
+}
 [numthreads(8, 8, 1)] void Asked(uint3 id : SV_DispatchThreadID) {
   if (updated == 0) {
     const uint at = kAskedAt + (id.x * 8 + id.y) * 16;
@@ -535,25 +799,15 @@ void TakeIn(inout TexelMean m, float3 day, float3 rest, bool begins, bool sun_mo
   const float device_z = Depth.Load(int3(pixel, 0));
   if (!(device_z > 0)) return;
   const SurfaceRays s = SurfaceRaysAt(pixel, device_z, normal_bias, normal_scale);
+  const float3 pre = ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
+  AskForRoom(s.surface - pre, s.normal, h);
   if (!IsBody(uint(round(GBufferB.Load(int3(pixel, 0)).a * 255.0)) & 15u) && DynamicSurfaceKind(s.surface) != 2u) return;
   const float3 way = (h & 64u) != 0 ? s.normal * (2.0 / 3.0) : RayDirectionWhite(s, pixel, frame, 0u);
-  const float3 world = s.surface + way * kCharReach - ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
+  const float3 world = s.surface + way * kCharReach - pre;
   uint ci = 0;
   while (ci < kCascades && CascadeEdge(cascades[ci], world) < 0.5) ++ci;
   if (ci == kCascades) return;
-  const Cascade c = cascades[ci];
-  const int3 base = int3(floor(world / c.spacing)) - c.origin;
-  [loop] for (uint i = 0; i < 8; ++i) {
-    const int3 corner = int3(i & 1, (i >> 1) & 1, i >> 2);
-    const uint p = IndexOfCell(c, c.origin + clamp(base + corner, int3(0, 0, 0), kDims - 1)), bit = 1u << (p & 31);
-    uint was, n;
-    State.InterlockedOr(kAskedMarksAt + (p >> 5) * 4, bit, was);
-    if ((was & bit) != 0) continue;
-    const ProbeState probe = LoadState(p);
-    if ((probe.flags & kActive) == 0 && probe.updates >= kRelocateUpdates) continue;  // in geometry, and stays there
-    State.InterlockedAdd(kAskedAt, 1u, n);
-    if (n < kAskedMost) State.Store(kAskedListAt + n * 4, p);
-  }
+  AskFor(cascades[ci], int3(floor(world / cascades[ci].spacing)) - cascades[ci].origin, ~0u);
 }
 
 #elif PROBE_SAMPLE
@@ -782,6 +1036,8 @@ uint PixelSurfaceKind(SurfaceRays s) {
 #else
   const float emissive_cap = 8;  // nits, as path_indirect.hlsl's
 #endif
+  const RoomAt room = RoomRound(s.surface, s.normal);
+  DayShow(room);
   float3 sum = 0;
   float fill_open = 0;
   for (uint i = 0; i < rays; ++i) {
@@ -813,8 +1069,9 @@ uint PixelSurfaceKind(SurfaceRays s) {
   const uint at = (id.y * out_pitch + id.x) * 16;
   Out.Store4(at, asuint(asfloat(Out.Load4(at)) + float4(irradiance, 1)));
 #else
-  EnvironmentIrradianceB[pixel] = ShownDiffuse(EnvironmentIrradianceB[pixel], irradiance * pre_exposure,
-                                               fill_open / rays, GBufferB.Load(int3(pixel, 0)).a, pixel, frame);
+  EnvironmentIrradianceB[pixel] =
+      ShownDiffuse(EnvironmentIrradianceB[pixel], irradiance * pre_exposure, room, fill_open / rays,
+                   GBufferB.Load(int3(pixel, 0)).a, pixel, frame);
 #endif
 }
 
@@ -900,6 +1157,8 @@ uint PixelSurfaceKind(SurfaceRays s) {
   float3 irradiance = 0;
   float fill_open = 0;  // the mean of FillOpen over the pixel's directions
   const float material = GBufferB.Load(int3(pixel, 0)).a;
+  const RoomAt room = RoomRound(s.surface, s.normal);
+  DayShow(room);
 #if GATHER_CACHED
   // Trace the actual open and blocked directions in one pass. Use the path
   // integrator's cache for static hits. A moving wall can stand beyond the
@@ -1029,7 +1288,7 @@ uint PixelSurfaceKind(SurfaceRays s) {
   }
 #endif
   EnvironmentIrradianceB[pixel] =
-      ShownDiffuse(EnvironmentIrradianceB[pixel], irradiance * pre_exposure, fill_open, material, pixel, frame);
+      ShownDiffuse(EnvironmentIrradianceB[pixel], irradiance * pre_exposure, room, fill_open, material, pixel, frame);
 }
 
 #elif MOVING_UPDATE
@@ -1072,7 +1331,7 @@ float3 MovingOnward(float3 origin, float3 direction, DayAt here, float3 pre, ino
   light *= (albedo + base * (metal * 0.65)) * (env_hit ? 1.0 : kHemmedIn);
   glow = ClampEmissive(glow, kMovingGlow);
   free = Luminance(light) * (1 - day) + Luminance(glow);
-  return light * DayThrough(here, 1, direction, there, Luminance(light), day) + glow;
+  return light * DayThrough(here, 1, direction, Luminance(light), day) + glow;
 }
 
 [numthreads(64, 1, 1)] void MovingUpdate(uint id : SV_DispatchThreadID) {

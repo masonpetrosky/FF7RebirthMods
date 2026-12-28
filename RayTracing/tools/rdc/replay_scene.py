@@ -192,6 +192,54 @@ class Scene:
                 params.append("--shadows-only")
         return params
 
+    def player_arguments(self):
+        """The player's light: what is asked of it, and how the lamps, the day and the rooms are to be."""
+        args = self.args
+        params = ["--player-lighting", "--day-lamps", self.lights]
+        if args.environment:
+            params.append("--moving-set")
+        if args.player_noise:
+            params.append("--player-noise")
+        if args.player_profile:
+            params.append("--player-profile")
+        if args.player_images:
+            params += ["--images", args.log / "player"]
+        if args.rr_frames:
+            params += ["--rr-frames", args.log / "frames", str(args.rr_frames), "--rr-form", args.rr_form or "pt"]
+        if args.pt_test_bits:
+            params += ["--pt-test-bits", str(args.pt_test_bits)]
+        if args.player_stale:
+            params += ["--player-stale", str(args.player_stale), "--images", args.log / "player"]
+        if args.player_cuts:
+            params += ["--player-cuts", str(args.player_cuts)]
+        if args.player_view:
+            params += [a for view in args.player_view for a in ("--view", view)]
+            params += ["--images", args.log / "player"]
+        if args.more_lamps:
+            params += ["--more-lamps", args.more_lamps.resolve()]
+        if args.lamp_lift:
+            params += ["--lamp-lift", args.lamp_lift]
+        if args.day_raise:
+            params += ["--day-raise", args.day_raise]
+        if args.glow:
+            params += ["--glow", "--emissive", self.before_lamps()]
+        if args.fill is not None:
+            params += ["--fill", str(args.fill)]
+        if args.glow_lift:
+            params += ["--glow-lift", args.glow_lift]
+        if args.cut_option:
+            params += [args.cut_option, str(args.cut_count), "--images", args.log / "player"]
+            params += ["--pt-seed", str(args.cut_seed)]
+        if args.player_own_rays:
+            params += ["--player-own-rays", str(args.player_own_rays), "--images", args.log / "player"]
+        if args.player_variants:
+            params += ["--player-variants", args.player_variants.resolve(), "--rr-form", args.rr_form or "rt"]
+        if args.bounce_test is not None:
+            params += ["--bounce-test", str(args.bounce_test)]
+        if args.sky:
+            params += ["--sky", *map(str, args.sky)]
+        return params
+
     def sun_arguments(self, test):
         args = self.args
         if len(self.suns) != 1:
@@ -212,32 +260,7 @@ class Scene:
         if test != "gi":
             params += self.chain
         if test == "player":
-            params += ["--player-lighting", "--day-lamps", self.lights]
-            if args.environment:
-                params.append("--moving-set")
-            if args.player_noise:
-                params.append("--player-noise")
-            if args.player_profile:
-                params.append("--player-profile")
-            if args.player_images:
-                params += ["--images", args.log / "player"]
-            if args.pt_test_bits:
-                params += ["--pt-test-bits", str(args.pt_test_bits)]
-            if args.player_stale:
-                params += ["--player-stale", str(args.player_stale), "--images", args.log / "player"]
-            if args.player_cuts:
-                params += ["--player-cuts", str(args.player_cuts)]
-            if args.cut_option:
-                params += [args.cut_option, str(args.cut_count), "--images", args.log / "player"]
-                params += ["--pt-seed", str(args.cut_seed)]
-            if args.player_own_rays:
-                params += ["--player-own-rays", str(args.player_own_rays), "--images", args.log / "player"]
-            if args.player_variants:
-                params += ["--player-variants", args.player_variants.resolve()]
-            if args.bounce_test is not None:
-                params += ["--bounce-test", str(args.bounce_test)]
-            if args.sky:
-                params += ["--sky", *map(str, args.sky)]
+            params += self.player_arguments()
         elif test == "probes_rr":
             params += [
                 "--rr-only",
@@ -271,9 +294,13 @@ class Scene:
                 "64",
                 "--glow-only",
                 "--emissive",
-                self.units / f"target_{self.radial[0]['eid']}_before.bin",
+                self.before_lamps(),
             ]
         return params
+
+    def before_lamps(self):
+        """The scene's colour before its first lamp is drawn: what glows in it."""
+        return self.units / f"target_{self.radial[0]['eid']}_before.bin"
 
     def arguments(self, test):
         args = self.args
@@ -287,7 +314,8 @@ class Scene:
                 args.log / "direct",
             ]
         exe = "probes" if test in {"pt_reference", "probes_rr", "pt_lamps", "pt_glow", "player"} else test
-        params = [ROOT / "build" / f"{exe}_test.exe", *self.base]
+        kept = os.environ.get("PROBES_TEST") if exe == "probes" else None  # (another build's, to compare)
+        params = [Path(kept).resolve() if kept else ROOT / "build" / f"{exe}_test.exe", *self.base]
         if test == "keep":
             params = [*params[:5], *self.chain]
         elif test in {"environment", "compact"}:
@@ -363,7 +391,30 @@ def main():
     player.add_argument("--player-stale", type=int, help="light the view with our scene that many mips behind")
     player.add_argument("--player-images", action="store_true", help="keep the light for tools/ambient_look.py")
     player.add_argument("--player-cuts", type=int, help="cut to the view that often: its light in the second after")
+    player.add_argument(
+        "--player-view", nargs="+", help="the scene from other cameras: x,y,z,yaw,pitch,degrees across[,w,h[,frames]]"
+    )
+    player.add_argument(
+        "--rr-frames", type=int, help="keep so many frames for Ray Reconstruction (tools/rdc/rr_look.py)"
+    )
+    parser.add_argument(
+        "--rr-form",
+        choices=("pt", "ptq", "rt", "rtq"),
+        help="those frames, or the variants, in which of the four modes",
+    )
     add_cut_options(parser, player)
+    parser.add_argument(
+        "--more-lamps", type=Path, help="point lights beside the frame's, a line each (probes_test.cpp)"
+    )
+    parser.add_argument(
+        "--lamp-lift", help="how the lamps are lifted: times[,most[,a nit[,reach[,soft[,fire[,its soft]]]]]] (1: not)"
+    )
+    parser.add_argument("--day-raise", help="how the day is raised where it is shown: times[,up to] (1: not)")
+    parser.add_argument(
+        "--fill", type=float, help="the least light of a room, of what the artists give it (0: none of theirs)"
+    )
+    parser.add_argument("--glow-lift", help="how they are lifted: whites[,times[,most[,a nit]]] (0: not)")
+    parser.add_argument("--glow", action="store_true", help="the player's light with the props that glow as lights")
     player.add_argument("--player-own-rays", type=int, help="against rays of each hit's and pixel's own: frames")
     parser.add_argument(
         "--player-variants",

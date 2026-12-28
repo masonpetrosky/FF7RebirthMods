@@ -360,10 +360,6 @@ cbuffer GridConstants : register(b0, space99) {
 
 #include "bake_cells.hlsli"
 
-uint Code(float nits) {
-  return uint(clamp(round((log2(max(nits, 1e-9)) + kGridFloor) * (254.0 / kGridStops)), 0.0, 254.0)) + 1u;
-}
-
 // The bake along the camera's view, level, for the log (bake_grid.h, kGridAheadAt), from the cells as they are.
 void Ahead(float3 camera) {
   const uint m = FF7RT_ROW_CLIP_TO_TRANSLATED_WORLD;
@@ -405,8 +401,9 @@ void Ahead(float3 camera) {
   const Bake bake = BakeAt((float3(cell) + 0.5) * size);
   uint2 word = uint2(0, tag << 16);
   if (bake.found) {
-    word.x = Code(bake.plus.x) | Code(bake.plus.y) << 8 | Code(bake.plus.z) << 16 | Code(bake.minus.x) << 24;
-    word.y |= Code(bake.minus.y) | Code(bake.minus.z) << 8;
+    const uint3 plus = GridCode(bake.plus), minus = GridCode(bake.minus);
+    word.x = plus.x | plus.y << 8 | plus.z << 16 | minus.x << 24;
+    word.y |= minus.y | minus.z << 8;
   }
   Grid.Store2(at, word);
 }

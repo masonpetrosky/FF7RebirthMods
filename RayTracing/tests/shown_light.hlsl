@@ -15,10 +15,12 @@ struct Case {
   float level;     // the player's lift
   float roughness;
   float distance;  // a ray's
+  float lacks;     // what the room round it lacks of the least
 };
 ByteAddressBuffer SkyLevelIn : register(t0);
 StructuredBuffer<Case> Cases : register(t1);
-RWStructuredBuffer<float4> Answers : register(u0);  // the light shown; the lobe, how open a ray is, the numbers right
+RWStructuredBuffer<float4> Answers : register(u0);  // the light shown; the lobe, how open a ray is, the numbers right,
+                                                    // what a room with `open` nits lacks where the bake has `level`
 
 static const float3 to_sun = float3(0, 0, 1);
 static float4 ViewRows[FF7RT_VIEW_ROWS];
@@ -28,9 +30,13 @@ float BouncedLevel() { return g_level; }
 float Random(inout uint state) { return 0; }
 
 #include "bake_light.hlsli"
+#include "room_cells.hlsli"
 float AmbientLeftAt(float3 hit, bool moving) { return 1; }
 #include "fill_light.hlsli"
-float2 DayBrings(DayAt place, float3 d) { return 0; }
+float DayBrings(DayAt place, float3 d) { return 0; }
+float RoomCellCm(uint ring) { return 100; }
+float RoomReach(uint ring, float3 world) { return 0; }
+uint4 RoomRecord(uint ring, int3 cell) { return 0; }
 
 [numthreads(64, 1, 1)] void Main(uint id : SV_DispatchThreadID) {
   const Case c = Cases[id];
@@ -41,6 +47,9 @@ float2 DayBrings(DayAt place, float3 d) { return 0; }
   [loop] for (uint bit = 1u, v = 0x80000000u; bit != 0; bit <<= 1, v ^= v >> 1) {
     if ((index & bit) != 0) reference ^= v;
   }
-  Answers[id * 2] = ShownDiffuse(c.bake, c.ours, c.open, c.material, uint2(id & 63u, id >> 6), 7);
-  Answers[id * 2 + 1] = float4(BroadLobe(c.roughness), FillOpen(c.distance), SobolSecond(index) == reference, 0);
+  RoomAt room = NoRoom();
+  room.lacks = c.lacks;
+  Answers[id * 2] = ShownDiffuse(c.bake, c.ours, room, c.open, c.material, uint2(id & 63u, id >> 6), 7);
+  Answers[id * 2 + 1] = float4(BroadLobe(c.roughness), FillOpen(c.distance), SobolSecond(index) == reference,
+                               RoomLacks(c.open, c.level));
 }

@@ -1,6 +1,6 @@
 // Stage 7 item 6 (docs/plan.md): light from what glows. The props whose section glows (stage 4's learned glow) are
 // found on the GPU at every kFindFrames-th ambient light's dispatch and cut into pieces, each with the shape of what it
-// covers (glow.hlsl, glow.cpp); read back kReadFrames frames later, each prop is kept across frames as the lamps are
+// covers (glow.hlsl, glow.cpp); read back once the GPU has done it, each prop is kept across frames as the lamps are
 // kept (Lights, glow_lights.cpp) and its pieces are sent as glow lights after the lamps in their upload slot
 // (probes::UploadLamps) for the path-traced mode's diffuse light and the bounce cache's update (glow_lights.hlsli).
 // A glow light as a lamps::Lamp:
@@ -39,10 +39,10 @@ constexpr uint32_t kMaxGiven = FF7RT_GLOW_MAX_LIGHTS;
 // The given lights' room (Lights::given): the props given whole by their importance fill kMaxGiven less
 // kRoomForGoing pieces, which the props going for want of room take while they fade out.
 constexpr uint32_t kRoomForGoing = 128;
-// A find every kFindFrames-th frame (and at a camera cut), each read kReadFrames frames on (ReadPieces), the kept
-// list's update and the lights' tree with it. Session 110 in the ship's hall: a find each frame met 185 glowing props
-// (0.16 ms of GPU with the probes' rays), and the update with the tree at each upload took the lamps' step from 0.11 to
-// 0.40 ms of the render thread.
+// A find every kFindFrames-th frame (and at a camera cut), each read once the GPU has done it, kReadFrames frames on at
+// the latest (ReadPieces), the kept list's update and the lights' tree with it. Session 110 in the ship's hall: a find
+// each frame met 185 glowing props (0.16 ms of GPU with the probes' rays), and the update with the tree at each upload
+// took the lamps' step from 0.11 to 0.40 ms of the render thread.
 constexpr uint32_t kFindFrames = 4;
 constexpr uint32_t kReadFrames = 8;
 // A prop with room keeps it against one up to this many times as important (lamps::Settings::keep_margin's rule: the
@@ -87,6 +87,23 @@ struct Piece {
 };
 static_assert(sizeof(Piece) == FF7RT_GLOW_PIECE_BYTES, "glow_shared.h's piece");
 
+// What lights a room with no lamp of the game's in it (docs/look.md, rule 3): the ship's hall has four chandeliers
+// whose light is in the artists' bake alone, and what their glass gives as it glows is a tenth of that. So a fixture's
+// glass lights the room as if it had `whites` times the picture's white, but at the most `times` its own glow, and the
+// whole prop `most` cd and `a_nit` cd for each nit of the white, its own lamps' light taken off that: those that hang
+// in it or within `own` cm of it. (Seen itself it is as the game draws it: far over white with the one or the other.)
+// Only what burns warm to white, as the lamps (lamp_lift.hpp). At eight times the hall has three quarters of the light
+// the game's picture has there, at four times half of it (2026-12-27).
+struct Lift {
+  float whites = 200, times = 8, most = 3000, a_nit = 60;
+  float own = 50;
+  // The same rule at another strength.
+  Lift At(float strength) const {
+    const float by = strength / times;
+    return {whites * by, strength, most * by, a_nit * by, own};
+  }
+};
+
 struct Settings {
   float min_nits = FF7RT_GLOW_MIN_NITS;  // a section glows from this luminance on (absolute nits; the rays' rule too)
   float floor_nits = 0.001f;  // a prop reaches as far as its light over pi, the way it shines most, is above this
@@ -95,9 +112,11 @@ struct Settings {
   float piece_size = 50;      // cm: the least side of the cells a larger one is cut by
   float min_share = 0.001f;   // a piece with less of its prop's area is left out
   float max_radius = 1000;    // cm: a larger piece is a measure gone wrong
+  Lift lift;
+  float white = 0;  // the picture's white (nits); 0, not known: no lift
 };
 
-// The view a find was made in, kept with it for the frame that reads its pieces kReadFrames frames on: the kept
+// The view a find was made in, kept with it for the frame that reads its pieces some frames on: the kept
 // list judges them by it (lamps::KeptList::Update's view), not by the reading frame's.
 struct FindView {
   float clip[16] = {};   // the View's TranslatedWorldToClip
@@ -118,11 +137,11 @@ bool ready();
 void RecordFind(ID3D12GraphicsCommandList* list, const FindInputs& in, uint32_t frame, const Settings& settings = {},
                 const FindView& view = {}, ID3D12QueryHeap* steps = nullptr);
 
-// The pieces of the oldest find not read, once it is kReadFrames frames old at `frame` (RecordFind's stamps; done on
-// the GPU long since, as the sky's readback has it; ~0u, the frame unknown: none), or with `latest` the last one (the
-// tests', the GPU idle). False when there is none to read yet or its stamp is not the one recorded. `found`: the props
-// it found, `made` the pieces it made (either may be more than it kept: FF7RT_GLOW_MAX_FOUND, FF7RT_GLOW_MAX_PIECES);
-// `view` its view.
+// The pieces of the oldest find not read, once the GPU has done all of it (a mark it writes last says so) or it is
+// kReadFrames frames old at `frame` (RecordFind's stamps; done long since; ~0u, the frame unknown: none), or with
+// `latest` the last one (the tests', the GPU idle). False when there is none to read yet or its stamp is not the one
+// recorded. `found`: the props it found, `made` the pieces it made (either may be more than it kept:
+// FF7RT_GLOW_MAX_FOUND, FF7RT_GLOW_MAX_PIECES); `view` its view.
 bool ReadPieces(bool latest, std::vector<Piece>* out, uint32_t* found = nullptr, uint32_t* made = nullptr,
                 FindView* view = nullptr, uint32_t frame = 0);
 
@@ -184,10 +203,10 @@ void BuildTree(const lamps::Lamp* lights, uint32_t count, std::vector<uint8_t>* 
 void RefitTree(const lamps::Lamp* lights, uint32_t count, const float* scale, std::vector<uint8_t>* tree);
 
 // The kept list's settings for the glowing props (lamps::Settings::follow): kept 300 s as the lamps are; one found
-// in two reads in a row before it is given; never dropped for being in view and not found (the game culls a prop
-// hidden behind a wall) unless it came or moved within a second; no marks (the probes do not light by them); their
-// light in and out over a quarter second where the view did not bring them (a prop the game began or stopped drawing
-// in view).
+// in two reads in a row before it is given (in a new view's first at once: Lights); never dropped for being in view and
+// not found (the game culls a prop hidden behind a wall) unless it came or moved within a second; no marks (the probes
+// do not light by them); their light in and out over a quarter second where the view did not bring them (a prop the
+// game began or stopped drawing in view).
 lamps::Settings KeptSettings();
 
 // The glowing props across frames: a lamps::KeptList of their own keeps one lamp a prop (at the area centroid of its
@@ -196,9 +215,10 @@ lamps::Settings KeptSettings();
 // may draw another of its meshes, cut otherwise).
 class Lights {
  public:
-  // A read's pieces, the view they are for (lamps::KeptList::Update's) and the time (s).
+  // A read's pieces, the view they are for (lamps::KeptList::Update's) and the time (s). `lamps`: the game's, as they
+  // are given (Settings::lift).
   void Update(const std::vector<Piece>& pieces, const Settings& settings, const float clip[16], const float pre[3],
-              const float camera[3], double now);
+              const float camera[3], double now, const std::vector<lamps::Lamp>& lamps = {});
   // The kept props' pieces as glow lights (and those of the props going), each with its prop's share of its light
   // (its fade). Whole props, by their importance at the camera (their light, the sum of BuildTree's leaves', times
   // their share over their distance squared, at least their radius squared): the most important while their pieces
@@ -224,6 +244,18 @@ class Lights {
   // The props kept (lamps::KeptList::lamps: one a prop, as above).
   const std::vector<lamps::Lamp>& props() const { return kept_.lamps(); }
   const lamps::Stats& stats() const { return kept_.stats(); }
+  // What the first update of a new view brought: the props there at once (0: none new to the list), and the box within
+  // which one of them, or of the others given, lights a white surface by a hundredth of the picture's white or more
+  // (world, cm). The probes take that for another shot's light (probes::NewShot).
+  struct Arrival {
+    uint32_t props = 0;
+    float low[3] = {1e30f, 1e30f, 1e30f}, high[3] = {-1e30f, -1e30f, -1e30f};
+  };
+  const Arrival& arrival() const { return arrival_; }
+  // The props of the last update that were given more light than they glow with, and the strongest one's light (cd, the
+  // mean of all ways).
+  uint32_t lifted() const { return lifted_; }
+  float strongest() const { return strongest_; }
   void NewView() {
     kept_.NewView();
     new_view_ = true;
@@ -294,6 +326,7 @@ class Lights {
   struct Set {
     float glow[3] = {};
     double light = 0;                 // its lights' light (BuildTree's leaves', summed)
+    float cd = 0;                     // and as a lamp's: the mean of all ways
     uint64_t update = 0;              // the update that made it
     std::vector<lamps::Lamp> lights;  // empty: free
     std::vector<Box> boxes;           // their pieces'
@@ -311,6 +344,16 @@ class Lights {
   double last_now_ = 0;
   bool new_view_ = true;
   RoomStats room_;
+  // The game's lamps along x, for what hangs in a prop.
+  struct Hung {
+    float at[3];
+    float cd;
+  };
+  float LiftOf(const lamps::Lamp& prop, const Set& set, const Settings& settings) const;
+  std::vector<Hung> hung_;
+  uint32_t lifted_ = 0;
+  float strongest_ = 0;
+  Arrival arrival_;
 };
 
 }  // namespace ff7rt::glow

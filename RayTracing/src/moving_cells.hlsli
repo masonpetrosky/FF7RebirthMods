@@ -74,20 +74,20 @@ struct MovingPlace {
 };
 
 template <typename Query>
-MovingPlace MovingPlaceOf(inout Query query, float distance) {
+MovingPlace MovingPlaceOf(inout Query query, float3 normal, float distance) {
   MovingPlace p;
   const float t = query.CommittedRayT();
   // (The ray's direction in the thing's space is as many of its units long as a cm has.)
   const float3 way = query.CommittedObjectRayDirection();
   const float units = length(way), full = ceil(log2(max(distance * (1.0 / 32), kMovingLeast) * units));
   p.at = query.CommittedObjectRayOrigin() + way * t;
-  p.n = way / -units;
+  const float3x4 m = query.CommittedObjectToWorld3x4();
+  p.n = normalize(mul(normal, (float3x3)m));
   Basis(p.n, p.tangent, p.bitangent);
   p.level = clamp(floor(log2(max(t, 1e-3) * units)), full - kMovingFiner, full);
   p.wide = full + kMovingWider;
   p.of = query.CommittedInstanceID() + query.CommittedGeometryIndex();
   if ((query.CommittedInstanceContributionToHitGroupIndex() & 1u) == 0) {  // a prop's
-    const float3x4 m = query.CommittedObjectToWorld3x4();
     const int3 metre = int3(floor((float3(m[0].w, m[1].w, m[2].w) - ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz) * 0.01));
     p.of ^= Hash(asuint(metre.x) ^ Hash(asuint(metre.y) ^ Hash(asuint(metre.z))));
   }
@@ -139,7 +139,7 @@ bool MovingLight(inout Query query, float3 hit, float3 normal, bool strand, floa
   light = 0;
   if ((bounce_flags & (kBounceOn | kMovingOff)) != kBounceOn) return false;
   if ((query.CommittedInstanceID() & kAlphaNoRecord) != 0) return false;  // (nothing to know it by)
-  const MovingPlace place = MovingPlaceOf(query, distance);
+  const MovingPlace place = MovingPlaceOf(query, normal, distance);
   const float2 jitter = float2(Random(state), Random(state));
   const uint clock = BounceClock();
   bool found = false;

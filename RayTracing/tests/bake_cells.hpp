@@ -54,12 +54,14 @@ inline BakeCell ReadBakeCell(const std::vector<uint8_t>& bytes, uint32_t level, 
 // A grid round the world's origin, `bake(level, centre in cm, how bright from each side)` said of each of its cells:
 // all zeros where there is no bake. `in_open` nits, `cap`, and the shares of a shut and an open place: its header.
 template <typename Bake>
-std::vector<uint8_t> MakeBakeGrid(float in_open, float cap, float shut, float open, Bake&& bake, float least = 0) {
+std::vector<uint8_t> MakeBakeGrid(float in_open, float cap, float shut, float open, Bake&& bake, float raise = 1,
+                                  float up_to = 1) {
   using namespace bake_grid;
   std::vector<uint8_t> bytes(kGridEnd, 0);
   const float header[4] = {in_open, cap, std::log2(shut), std::log2(open)};
   memcpy(bytes.data() + kGridHeaderAt, header, sizeof(header));
-  memcpy(bytes.data() + kGridLeastAt, &least, sizeof(least));
+  const float raises[2] = {raise, up_to};
+  memcpy(bytes.data() + kGridRaiseAt, raises, sizeof(raises));
   const int wide = static_cast<int>(kGridWide / 2), high = static_cast<int>(kGridHigh / 2);
   for (uint32_t level = 0; level < kGridLevels; ++level) {
     const float size = static_cast<float>(level == 0 ? kGridFineCm : kGridCoarseCm);

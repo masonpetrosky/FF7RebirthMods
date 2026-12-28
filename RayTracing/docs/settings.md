@@ -29,18 +29,21 @@ light is attached to the camera or player. Both renderers use RR.
 ## What lights a place
 
 The rays lead. Indirect light is what they bring, and every surface takes its reflection
-from them. In PT, characters also cast shadows from the broad fill lights that the game
+from them. Lamps, fires and glowing things light what is near them as strongly as they
+look. In PT, characters also cast shadows from the broad fill lights that the game
 leaves without any. Light and shade are more distinct than in the game, colours bounce
 further and some rooms are darker.
 
-A third of the light the game's artists placed by hand lies under that. They lit many
-rooms with lamps that stand nowhere in them, and without it the corners of such a room
-turn black. The rays shade that third too, so it stays out from under a table. Where the
-artists dim their light on the cast in a scene, it is dimmed here as well.
+The game's artists lit many rooms with lamps that stand nowhere in them. Where the lamps
+and windows of a room bring it less than half of that light, the missing part comes from
+theirs, so that it does not turn black. The rays shade that part too, so it stays out from
+under a table. A room with its lamps on has none of it. In a scene where the artists dim
+their light on the cast, nobody has less than half of what they leave.
 
 For daylight inside a cave or a house the rays say where it falls, and the game's own
 baked light says about how much gets in. A gap in the geometry cannot turn a cave wall
-into a window.
+into a window. Near a window a room is as bright as the artists had it, and farther in the
+light falls off.
 
 If a place is too dark for you, raise **Bounced light**. The sun, the lamps and glowing
 things keep their level.
@@ -56,8 +59,8 @@ eight for lamps. The first two frames of a shot take more. Both reflection prese
 moving objects and water. The Quality preset spends extra samples on glossy
 surfaces. With GI and reflections on together, broad reflections on rough
 nonmetals use all the diffuse samples on that surface. Path tracing does the
-same. A broad sheen keeps a third of the game's own reflection, and
-a sharp mirror takes the whole ray. On water, a ray hitting a visible
+same. In a room that lacks light a broad sheen has part of the game's own
+reflection, a sharp mirror none. On water, a ray hitting a visible
 surface can reuse its lit detail after a depth check. Off-screen hits use
 the traced colour. A miss keeps the game's reflection.
 
@@ -121,7 +124,8 @@ reference](archive/settings-20261220.md) for historical names.
   resolutions RR, lighting history and the game's textures also consume VRAM.
 * A film step with `cuts=N` keeps only the first N frames after each camera cut.
   `tools/cut_film.py` uses it. In such a step `bounced` is `BouncedLight` in percent, `fill_percent`
-  the share of the artists' light (0 the rays alone, -1 as in play), `sun_scaled=0`
+  the least light a room has, as a share of the artists' (what its own falls short of that is
+  theirs; 0 the rays alone, -1 as in play), `sun_scaled=0`
   path tracing without the game's own dimmers of the sun, `hair_lets=0..100` the share a layer
   of hair lets past, `hair_start` the `HairBias` in hundredths of a centimetre and `skin_rays=0..3` the doublings of skin's
   samples. `hair_pairs` says who takes more than one ray to a lamp: 0 none, 1 eyes, hair
@@ -130,10 +134,15 @@ reference](archive/settings-20261220.md) for historical names.
   pixel's strongest lamp.
 * The daylight within a cave or a room: `day=-1` by the bake (as in play),
   0 every place shut off from it, 1 every place open, 2 the day's light alone, 3 all but the
-  day's. `day_cap` is how many times the bake's level it may be, `day_least` how much of that
-  level it is raised to in percent (-1 as in play), `day_shut` the share of the light in the
-  open under which a place is shut, in 1e-5. 0 in `day_cap` and `day_shut` is the build's own.
-  Give the light 1,500 presents after a change of these.
+  day's. `day_cap` is how many times the bake's level it may be on its way, `day_shut` the share
+  of the light in the open under which a place is shut, in 1e-5; 0 is the build's own. Give the
+  light 1,500 presents after a change of these. Where the day is shown it is raised, `day_raise`
+  times at the most and up to `day_up_to` times the bake's level, both in percent (100 not at
+  all, -1 as in play); a change shows within a second.
+* The light that lamps and glowing things are given beside their own ([the look](look.md), rule 3):
+  `lamp_times` is how many times its own strength a lamp may have with it, in percent (100 none),
+  `lamp_most` how many candelas, `fire_times` how many times a lamp's light a fire has, in percent
+  too (100 as a lamp), `glow_times` the first of these for what glows. -1 as in play.
 * `mist=0` shows what mirrors have without the game's mist before it (1 as in play).
 * What our scene lacks or has out of date: `sun_map=0` does without the game's shadow map of the
   whole level (buildings not seen yet then let the sun through), 2 asks it at every distance and 3 shows

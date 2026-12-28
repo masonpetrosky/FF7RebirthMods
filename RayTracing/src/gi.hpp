@@ -69,10 +69,12 @@ struct LevelSettings {
   // the view is judged as one (gi.hlsl, OpenToDay), by the two smaller shares here: a room by day counts as open, for
   // nothing would raise its day to the bake's level again.
   float day_shut = 1e-4f, day_open = 1e-3f, day_cap = 0.0f;
-  float day_least = 0.0f;  // and how many times that level it is at the least (bake_grid::kDayLess)
-  bool forget = false;     // a load has led to another place: as at the start, nothing is known of its light
-  bool arriving = false;   // the view has come from far off a moment ago, by that or by a cut: a sky unlike the known
-                           // one is another, where no sun tells
+  // And how many times it is raised at the most where it is shown, and up to how many times that level
+  // (bake_grid::kDayRaise, kDayUpTo).
+  float day_raise = 1.0f, day_up_to = 1.0f;
+  bool forget = false;    // a load has led to another place: as at the start, nothing is known of its light
+  bool arriving = false;  // the view has come from far off a moment ago, by that or by a cut: a sky unlike the known
+                          // one is another, where no sun tells
   // How much of its sun the game takes off the characters and props marked for it in this shot, 0 to 1: a ray that
   // meets one finds as much of it as the picture shows there (probes_common.hlsli, SunOnMoving).
   float sun_taken = 0;
@@ -85,6 +87,9 @@ struct LevelSettings {
   // they go by the bake as SampleGI has it, whose colour is not what the picture has (bake_grid.hlsl).
   bool votes_at_composite = false;
   bool mist = false;  // the game's mist is known round the camera (mist.h), for what our mirrors show
+
+  // The day by the bake's grid, which this frame has: as the build is.
+  void ByTheGrid();
 };
 
 // Our persistent buffers (made by Initialize, in the COMMON state between our blocks): the sky's votes, the sky.

@@ -57,7 +57,7 @@ std::vector<ID3D12Resource*> g_retired_samples;
 constexpr D3D12_DESCRIPTOR_RANGE_FLAGS kVolatile =
     D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE;
 constexpr uint32_t kCalibrationStep = 16;  // sky_level.hlsli's
-constexpr uint32_t kLevelConstants = 19;   // gi.hlsl's LevelConstants
+constexpr uint32_t kLevelConstants = 20;   // gi.hlsl's LevelConstants
 
 uint32_t Bits(float f) {
   uint32_t u;
@@ -296,7 +296,8 @@ void RecordLevel(ID3D12GraphicsCommandList* list, D3D12_GPU_VIRTUAL_ADDRESS hist
                                                Bits(settings.day_cap),
                                                Bits(std::log2(settings.day_shut)),
                                                Bits(std::log2(settings.day_open)),
-                                               Bits(settings.day_least),
+                                               Bits(settings.day_raise),
+                                               Bits(settings.day_up_to),
                                                settings.forget ? 1u : 0u,
                                                Bits(settings.sun_taken),
                                                Bits(settings.sun_region),
@@ -330,6 +331,14 @@ void RecordReuse(ID3D12GraphicsCommandList* list, const LightInputs& in) {
   list->SetComputeRootUnorderedAccessView(kParamSamples, in.samples);
   list->SetPipelineState(g_reuse);
   list->Dispatch((in.width + 7) / 8, (in.height + 7) / 8, 1);
+}
+
+void LevelSettings::ByTheGrid() {
+  day_shut = bake_grid::kDayShut;
+  day_open = 10 * day_shut;
+  day_cap = bake_grid::kDayMore;
+  day_raise = bake_grid::kDayRaise;
+  day_up_to = bake_grid::kDayUpTo;
 }
 
 void SeedSky(const float rgb[3]) {

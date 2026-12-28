@@ -7,6 +7,7 @@
 
 #include "common/key_name.hpp"
 #include "frame_clock.hpp"
+#include "lamp_lift_checks.hpp"
 #include "lamps.hpp"
 #include "whereabouts.hpp"
 
@@ -86,6 +87,10 @@ int main() {
       }
     }
   }
+  ff7rt::test::CheckLampLift([&](bool ok, const std::string& what) {
+    if (!ok) std::printf("FAILED: %s\n", what.c_str());
+    check(ok);
+  });
   // The game's frames among the presents: with so many shown for each, every fifth frame a present late, one counts for
   // each. A loading screen's count again after a while, and the next frame's first at once.
   for (const int shown : {1, 2, 3, 4, 6}) {

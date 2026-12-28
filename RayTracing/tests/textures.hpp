@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -40,6 +41,11 @@ inline ID3D12Resource* UploadTextureArray(
   if (FAILED(gpu.device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST,
                                                  nullptr, IID_PPV_ARGS(&texture))))
     return nullptr;
+  // (For GPU-based validation's messages. A caller that knows more gives a better one.)
+  static std::atomic<uint32_t> uploaded = 0;
+  texture->SetName((L"uploaded texture " + std::to_wstring(uploaded++) + L": " + std::to_wstring(width) + L" x " +
+                    std::to_wstring(height) + L", format " + std::to_wstring(format))
+                       .c_str());
   std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> footprints(count);
   std::vector<UINT> rows(count);
   std::vector<UINT64> row_bytes(count);

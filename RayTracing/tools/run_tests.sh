@@ -309,7 +309,7 @@ r pass_times ./build/pass_times_test.exe
 r frame_capture ./build/frame_capture_test.exe "$@"
 # Its long parts are tests of their own, side by side (four minutes in one).
 S=./build/fit_seen_test.exe
-r fit_seen $S --part fit,bake_light,shown_light,light_shape,sun_on_cast,body_marks,ray_lift "$@"
+r fit_seen $S --part fit,bake_light,shown_light,light_shape,sun_on_cast,lamp_draws,body_marks,ray_lift "$@"
 r probe_memory $S --part probe_memory "$@"
 r shot_lights $S --part shot_lights "$@"
 r seen_light $S --part lighting "$@"

@@ -65,7 +65,8 @@ cbuffer LevelConstants : register(b0) {
   float day_cap;     // what the bake's grid gives its readers (bake_grid.h, its header): 0 no grid this frame
   float day_shut;    // log2
   float day_open;    // log2
-  float day_least;   // (kGridLeastAt)
+  float day_raise;   // (kGridRaiseAt)
+  float day_up_to;
   uint forget;       // a load has led to another place: nothing is known of its sky or its rooms
   float sun_taken;   // (kSunTakenAt)
   float sun_region;  // (kSunRegionAt)
@@ -215,7 +216,7 @@ float3 MedianLevel(uint start, uint total) {
     const float sky_gain = TowardLog(saturate(16 * bright / max(Luminance(sky), 1e-6)), 1, day).x;
     SkyLevel.Store4(20, asuint(float4(bright, sun_gain, sky_gain, in_open)));
     SkyLevel.Store4(kGridHeaderAt, asuint(float4(in_open, day_cap, day_shut, day_open)));
-    SkyLevel.Store(kGridLeastAt, asuint(day_least));
+    SkyLevel.Store2(kGridRaiseAt, asuint(float2(day_raise, day_up_to)));
   }
   SkyLevel.Store3(0, asuint(sky));
   SkyLevel.Store(16, asuint(elapsed));

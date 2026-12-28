@@ -8,8 +8,8 @@
 // The game leaves 1 in B's alpha where it has a bake and 0 elsewhere. Ours is 2 where nothing comes of the artists',
 // and above that a number in the bits of the half float: the low five say how large a part of the bake's light theirs
 // is, the others how bright that is (its luminance as the bake has it, pre-exposed), both in steps of log2. The first
-// in quarters of a stop, of which a third is one, what it is in the open; it only tells how bright the bake was. The
-// second in steps of 3%, which pixels and frames share out between them (MarkBetween).
+// in quarters of a stop, of which a third is one; it only tells how bright the bake was. The second in steps of 3%,
+// which pixels and frames share out between them (MarkBetween).
 //
 // SPDX-License-Identifier: MIT
 

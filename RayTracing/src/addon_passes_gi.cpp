@@ -245,15 +245,17 @@ void ForgetWaterInputs() {
 
 // Daylight by the bake at each place, or as a test asks for it (g_day and beside it).
 void SetDaylight(ff7rt::gi::LevelSettings* level) {
-  const int cap = g_day_cap.load(std::memory_order_relaxed);
-  level->day_cap = cap > 0 ? static_cast<float>(cap) : bake_grid::kDayMore;
-  const int shut = g_day_shut.load(std::memory_order_relaxed);
-  level->day_shut = shut > 0 ? static_cast<float>(shut) * 1e-5f : bake_grid::kDayShut;
+  level->ByTheGrid();
+  if (const int cap = g_day_cap.load(std::memory_order_relaxed); cap > 0) level->day_cap = static_cast<float>(cap);
+  if (const int shut = g_day_shut.load(std::memory_order_relaxed); shut > 0)
+    level->day_shut = static_cast<float>(shut) * 1e-5f;
   if (const int day = g_day.load(std::memory_order_relaxed); day == 0 || day == 1)
     level->day_shut = day == 0 ? 1e9f : 1e-30f;
   level->day_open = level->day_shut * 10;
-  const int least = g_day_least.load(std::memory_order_relaxed);
-  level->day_least = least >= 0 ? static_cast<float>(least) * 0.01f : bake_grid::kDayLess;
+  if (const int raise = g_day_raise.load(std::memory_order_relaxed); raise >= 0)
+    level->day_raise = static_cast<float>(raise) * 0.01f;
+  if (const int up_to = g_day_up_to.load(std::memory_order_relaxed); up_to >= 0)
+    level->day_up_to = static_cast<float>(up_to) * 0.01f;
 }
 
 // What the artists leave of the game's ambient light on the surfaces marked for it, by SampleGI's View; 1 where it is
@@ -722,8 +724,7 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
     const uint64_t rule =
         !by_place ? 1
                   : (uint64_t{std::bit_cast<uint32_t>(level.day_cap)} << 32 | std::bit_cast<uint32_t>(level.day_shut)) +
-                        static_cast<uint64_t>(g_day.load(std::memory_order_relaxed) + 1) +
-                        (uint64_t{std::bit_cast<uint32_t>(level.day_least)} << 16);
+                        static_cast<uint64_t>(g_day.load(std::memory_order_relaxed) + 1);
     static std::atomic<uint64_t> rule_before{0};
     static std::atomic<bool> cache_stale{false};
     if (rule_before.exchange(rule, std::memory_order_relaxed) != rule || loaded) {
@@ -754,8 +755,8 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
     steps.Done(kGiProbes);
     const AmbientEngine engine = ActiveAmbientEngine();
     // Stage 7 item 6: glowing props as lights, in the path-traced mode: an earlier find given with the lamps, and
-    // every glow::kFindFrames-th frame's (a camera cut's at once) recorded, read glow::kReadFrames frames on with
-    // its frame's view.
+    // every glow::kFindFrames-th frame's (a camera cut's at once) recorded, read once the GPU has done it, with its
+    // frame's view.
     GlowFrame glow;
     glow.on = g_glow_ready && engine == AmbientEngine::kPathIndirect && g_glow_lights.load(std::memory_order_relaxed) &&
               scene.instances != 0;

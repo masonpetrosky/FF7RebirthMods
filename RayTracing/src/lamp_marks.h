@@ -1,6 +1,6 @@
-// The bits of a game lamp's mark (lamps::Lamp::marked, the 14th word of its record), for lamps.cpp and the shaders
-// that read the records. 0, a record no kept list made: lit in full, and nothing known of the frame before.
-// SPDX-License-Identifier: MIT
+// The bits of a game lamp's mark (lamps::Lamp::marked, the 14th word of its record) and of its grid's cells, for
+// lamps.cpp and the shaders that read the records. 0, a record no kept list made: lit in full, and nothing known of the
+// frame before. SPDX-License-Identifier: MIT
 
 #ifndef FF7RT_LAMP_MARKS_H
 #define FF7RT_LAMP_MARKS_H
@@ -17,5 +17,14 @@
 // Bits 16-31: the share of its colour the record holds while its bounced light comes in, in 65535ths; 0: all of it.
 #define FF7RT_LAMP_SHARE_SHIFT 16
 #define FF7RT_LAMP_SHARE_WHOLE 65535
+
+// The two words of a cell in the lamps' grid (lamps.hpp, BuildGrid): its first entry, and over it how many lamps' own
+// light reaches it; then how many of those have no other light, how many lamps' light beside their own reaches it, and
+// how many are gone (so many or more).
+#define FF7RT_LAMP_CELL_OWN_SHIFT 16
+#define FF7RT_LAMP_CELL_LIFTED_SHIFT 11
+#define FF7RT_LAMP_CELL_GONE_SHIFT 22
+#define FF7RT_LAMP_CELL_MOST 2047u
+#define FF7RT_LAMP_CELL_MOST_GONE 1023u
 
 #endif

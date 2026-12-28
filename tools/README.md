@@ -191,4 +191,4 @@ through reconstruction. Confirm a promising change on uninterrupted full frames 
 
 ## Game Executable & UE Asset Analysis
 - `tools/disasm.py`, `tools/xref.py`, `tools/xref_addr.py`, `tools/callers.py`, `tools/cvar_refs.py`, `tools/memread.py` — Disassemble `ff7rebirth_.exe`, trace string/RVA xrefs and callers, locate CVars, and read live memory (read-only).
-- `tools/ue_export/` (`Program.cs`), `tools/level_lights.py`, `tools/augment_lamps.py` — Export unversioned UE assets (using `gamedata/usmap`) and cross-check/augment off-screen level lights.
+- `tools/ue_export/` (`Program.cs`), `tools/level_lights.py`, `tools/augment_lamps.py` — Export unversioned UE assets (using `gamedata/usmap`) and cross-check/augment off-screen level lights. `ue_export ... --list <regular expression>` prints the packages' paths.

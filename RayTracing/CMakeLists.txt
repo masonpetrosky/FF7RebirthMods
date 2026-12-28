@@ -184,6 +184,8 @@ test_shader(kBakeLight ../tests/bake_light.hlsl cs_6_0 Main)
 test_shader(kLightShape ../tests/light_shape.hlsl cs_6_0 Main)
 test_shader(kBounceAsk ../tests/bounce_ask.hlsl cs_6_5 Main BOUNCE_CACHE=1)
 test_shader(kSunOnCast ../tests/sun_on_cast.hlsl cs_6_5 Main)
+test_shader(kLampDraws ../tests/lamp_draws.hlsl cs_6_5 Main)
+test_shader(kRoomView ../tests/room_view.hlsl cs_6_5 Main PATH_INDIRECT_BASE=1 NO_REACH=1)
 test_shader(kWaterDetailPS ../tests/water_detail.hlsl ps_6_6 Shade)
 test_shader(kWaterDetailCS ../tests/water_detail.hlsl cs_6_0 Cast)
 test_shader(kSunVisibilityDetail sun_shadow.hlsl cs_6_5 Visibility DETAIL=1)  # the test's diagnosis
@@ -270,6 +272,7 @@ test_shader(kGiReuseCount gi.hlsl cs_6_5 Reuse LIGHT=1 REUSE=1 ACCUMULATE=1 COUN
 # Stage 5's probes (src/probes.cpp): their rays, their blend, each pixel's light from them (and its tests' form).
 shader(kProbeTrace probes.hlsl cs_6_5 Trace PROBE_TRACE=1)
 shader(kProbeBlend probes.hlsl cs_6_5 Blend PROBE_BLEND=1)
+shader(kProbeRooms probes.hlsl cs_6_5 Rooms PROBE_ROOMS=1)
 shader(kProbeAsked probes.hlsl cs_6_5 Asked PROBE_ASKED=1)
 shader(kProbeSample probes.hlsl cs_6_5 Sample PROBE_SAMPLE=1)
 test_shader(kProbeSampleAccumulate probes.hlsl cs_6_5 Sample PROBE_SAMPLE=1 ACCUMULATE=1)
@@ -352,7 +355,7 @@ add_library(RayTracingPart OBJECT src/addon.cpp src/addon_pipelines.cpp src/addo
             src/addon_overlay.cpp src/frame_capture.cpp
             src/draw_pipelines.cpp src/dxil_names.cpp src/composite_patch.cpp src/gi.cpp src/bake_grid.cpp src/mist.cpp src/sun_map.cpp src/probes.cpp
             src/game_passes.cpp src/survey.cpp src/capture.cpp ${CAPTURE_MANAGER_SOURCES} src/compute.cpp src/accel.cpp
-            src/draws.cpp src/screen_pass.cpp src/scene_fit.cpp src/gpu_crash.cpp src/lamps.cpp src/glow.cpp src/glow_lights.cpp
+            src/draws.cpp src/screen_pass.cpp src/scene_fit.cpp src/gpu_crash.cpp src/lamps.cpp src/lamp_lift.cpp src/glow.cpp src/glow_lights.cpp
             src/reflections.cpp src/direct_light.cpp src/water.cpp src/water_patch.cpp src/sss_guide.cpp
             ${SHADER_HEADERS})
 target_include_directories(RayTracingPart PRIVATE src PUBLIC .. PRIVATE ${SHADER_DIR} ${CMAKE_CURRENT_BINARY_DIR}
@@ -383,7 +386,7 @@ target_link_options(FF7RebirthRayTracing PRIVATE "$<$<NOT:$<CONFIG:Debug>>:/DEBU
 # The batch's per-frame hash table against std::unordered_map (tests/flat_table_test.cpp).
 add_executable(flat_table_test tests/flat_table_test.cpp)
 target_include_directories(flat_table_test PRIVATE src)
-add_executable(lighting_profile_test tests/lighting_profile_test.cpp src/lamps.cpp)
+add_executable(lighting_profile_test tests/lighting_profile_test.cpp src/lamps.cpp src/lamp_lift.cpp)
 target_include_directories(lighting_profile_test PRIVATE src ..)
 
 # The sun's pass's times and spikes on given times (tests/pass_times_test.cpp).
@@ -460,13 +463,13 @@ target_link_libraries(pass_test PRIVATE ff7r_common)
 
 # Offline check of stage 5's lamps on the CPU (tests/lamps_test.cpp): the game's light draws recognized and read as
 # RenderDoc reads them, the kept list's rules (the folders from tools/rdc_lights.py).
-add_executable(lamps_test tests/lamps_test.cpp src/lamps.cpp src/glow_lights.cpp src/game_passes.cpp
+add_executable(lamps_test tests/lamps_test.cpp src/lamps.cpp src/lamp_lift.cpp src/glow_lights.cpp src/game_passes.cpp
                           src/dxil_names.cpp)
 target_include_directories(lamps_test PRIVATE src)
 target_link_libraries(lamps_test PRIVATE ff7r_common)
 
 # Not a check: a session's lamps (LampLog=3) played back through the kept list (tests/lamps_replay.cpp).
-add_executable(lamps_replay tests/lamps_replay.cpp src/lamps.cpp)
+add_executable(lamps_replay tests/lamps_replay.cpp src/lamps.cpp src/lamp_lift.cpp)
 target_include_directories(lamps_replay PRIVATE src)
 
 # Offline check of the View members our code reads (src/view_layout.h) in the game's shaders (tests/view_layout_test.cpp).
@@ -541,9 +544,9 @@ gpu_test(sun_shadow_test tests/sun_shadow_test.cpp ${MANAGER_TEST_SOURCES} src/s
 
 # Offline check of ray-traced local-light shadows on frame 9367 (The Hold, tests/local_shadow_test.cpp): Tier 1
 # shadowed local lights, soft area-light RR sampling, and Tier 2 unshadowed local-light compositing.
-gpu_test(local_shadow_test tests/local_shadow_test.cpp ${MANAGER_TEST_SOURCES} src/screen_pass.cpp src/lamps.cpp)
+gpu_test(local_shadow_test tests/local_shadow_test.cpp ${MANAGER_TEST_SOURCES} src/screen_pass.cpp src/lamps.cpp src/lamp_lift.cpp)
 # Stage 7's direct light (build 66), ReSTIR DI (build 67) and in-game direct_light pass (item 3) on frame 9367.
-gpu_test(direct_light_test tests/direct_light_test.cpp ${MANAGER_TEST_SOURCES} src/screen_pass.cpp src/lamps.cpp
+gpu_test(direct_light_test tests/direct_light_test.cpp ${MANAGER_TEST_SOURCES} src/screen_pass.cpp src/lamps.cpp src/lamp_lift.cpp
          src/direct_light.cpp)
 
 # Offline check of the ray-traced AO on the Kalm frame against a reference of many rays and the game's AO
@@ -561,10 +564,10 @@ gpu_test(albedo_test tests/albedo_test.cpp ${MANAGER_TEST_SOURCES} src/screen_pa
 gpu_test(gi_test tests/gi_test.cpp ${MANAGER_TEST_SOURCES} src/composite_patch.cpp src/dxil_names.cpp src/gi.cpp src/bake_grid.cpp src/mist.cpp)
 gpu_test(probes_test tests/probes_test.cpp tests/probes_lamps_test.cpp tests/probes_rr_test.cpp
          tests/probes_pixel_test.cpp tests/probes_player_test.cpp tests/probes_player_direct_test.cpp
-         tests/probes_player_cuts_test.cpp tests/probes_player_arms_test.cpp
+         tests/probes_player_cuts_test.cpp tests/probes_player_arms_test.cpp tests/probes_view_test.cpp
          tests/probes_pt_reference_test.cpp tests/probes_glow_test.cpp
          ${MANAGER_TEST_SOURCES} src/composite_patch.cpp src/dxil_names.cpp
-         src/gi.cpp src/bake_grid.cpp src/mist.cpp src/probes.cpp src/screen_pass.cpp src/lamps.cpp src/reflections.cpp
+         src/gi.cpp src/bake_grid.cpp src/mist.cpp src/probes.cpp src/screen_pass.cpp src/lamps.cpp src/lamp_lift.cpp src/reflections.cpp
          src/direct_light.cpp src/glow.cpp src/glow_lights.cpp)
 
 # Offline GPU check of the native swapchain A/B frame capturer (tests/frame_capture_test.cpp).
@@ -573,7 +576,7 @@ gpu_test(frame_capture_test tests/frame_capture_test.cpp src/frame_capture.cpp)
 # Offline GPU check of the fit judgement seeing as the game's rasterizer sees, on a scene made in the test
 # (tests/fit_seen_test.cpp: the camera inside a mesh's shell).
 gpu_test(fit_seen_test tests/fit_seen_test.cpp src/scene_fit.cpp src/accel.cpp src/compute.cpp src/screen_pass.cpp
-         src/gi.cpp src/bake_grid.cpp src/mist.cpp src/probes.cpp src/reflections.cpp src/direct_light.cpp src/lamps.cpp)
+         src/gi.cpp src/bake_grid.cpp src/mist.cpp src/probes.cpp src/reflections.cpp src/direct_light.cpp src/lamps.cpp src/lamp_lift.cpp)
 
 # Offline GPU check of Ray Reconstruction's subsurface guide on capture 8760's subsurface recombine draw
 # (tests/sss_guide_test.cpp).

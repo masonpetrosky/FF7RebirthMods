@@ -239,7 +239,7 @@ void RunPlayerCuts(Context& ctx, uint32_t cuts, CutCase which) {
   // CUT2 is a row-major grid of (Y, R, G, B) doubles per frame. Keep CUT1's per-pixel luminance calculation
   // for direct comparisons. The first kLooks shots are uncut controls.
   lamps::KeptList kept;
-  std::vector<double> asked_probes;
+  std::vector<double> asked_probes, asked_later;
   // One frame of the view, `since` a cut (0: its first): each tile's light. None: it could not be recorded.
   const auto frame = [&](const Arm& arm, Series& target, uint32_t since, bool save = true) {
     auto& recording = target.recording;
@@ -314,7 +314,7 @@ void RunPlayerCuts(Context& ctx, uint32_t cuts, CutCase which) {
       own.Read();
       uint32_t count = 0;
       std::memcpy(&count, ctx.gpu.Read(probes::StateBuffer(), 16, probes::kAskedAt).data(), sizeof(count));
-      asked_probes.push_back(count);
+      (since == 0 ? asked_probes : asked_later).push_back(count);
     }
     const std::vector<uint8_t> output = sample.UavTexels(slot);
     if (output.size() < size_t{sample.width()} * ctx.height * 8) return tiles;
@@ -423,8 +423,10 @@ void RunPlayerCuts(Context& ctx, uint32_t cuts, CutCase which) {
     }
   }
   std::printf(
-      "A cut's update at once %.2f ms, the %.0f asked probes' own %.2f ms with it and %.2f ms a frame after it\n",
-      update.Middle(), Percentile(asked_probes, 0.5), asked.Middle(), asked_after.Middle());
+      "A cut's update at once %.2f ms, the %.0f asked probes' own (at most %.0f) %.2f ms with it, and %.0f a frame "
+      "after it %.2f ms\n",
+      update.Middle(), Percentile(asked_probes, 0.5), Percentile(asked_probes, 1.0), asked.Middle(),
+      Percentile(asked_later, 0.5), asked_after.Middle());
   ctx.game_schedule.day_part = 0;
   probes::SetBounceCache(false);
   reflections::Shutdown();

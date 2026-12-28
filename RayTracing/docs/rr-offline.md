@@ -8,6 +8,9 @@ Test what the player sees of our light through DLSS Ray Reconstruction without l
 2. Run NPC Motion's RR binary: `../build/NpcMotion/rr_frames.exe`, with NPC Motion's own Ray Reconstruction code and the library the game runs, its Streamline folder's `nvngx_dlssd.dll` (before 2026-12-13 the driver's own 310.9.0, which NGX took with the DLSS folder alone: within the runs' spread of 310.9.16); `--dlssd <folder>` takes another library, `--preset D` another model, and `rr_offline.sh`'s `RR_ALSO="DIR2 ARGS"` runs the same frames through each for the verifier (the game's 310.3.0 against ours, `docs/plan.md` stage 8 item 2) (`--frames-dir`, or `--color` for a single frame; `--save 16,17,...,32` for converged temporal sequences, or `--reset-every 1` for zero-history worst-case motion). Camera is static (zero motion vectors, capture jitter).
 3. Compare outputs with `tools/verify_pt_offline.py --dir <folder>` (zero external dependencies; drives `build/rr_verify.exe` across `8760`, `9367`, outdoor `8775`, and sunset `7739`: the level against the game's own picture (PT/Van) and against the hybrid form (PT/Hyb) for the whole view, the 64 px tiles and by class (`CHAR METAL` with the sword's contrast, `CHAR SKIN`, `CHAR OTHER` for the characters' and props' other pixels, `ENV GLOSSY`, `ENV ROUGH`), 4K fireflies, the 64 px tiles' pulsing, the characters' jitter, and ACES+sRGB comparison PNGs) or `tools/rr_compare.py` (whole view, away from edges, 64 px tiles, box, metal contrast; `--png`).
 
+`tools/rdc/rr_look.py` does the same for the frames in `../captures/guided-rt` (`probes_test --player-lighting --rr-frames
+<folder> <frames> --rr-form pt|ptq|rt|rtq`: the player's own passes in any of the four modes), and prints the flicker.
+
 ## Capture Inputs
 | Input | Capture 9367 (Hold deck) | Capture 8760 (Hold bar) |
 |---|---|---|

@@ -374,7 +374,7 @@ D3D12_GPU_VIRTUAL_ADDRESS GiveGlowLights(ff7rt::test::Gpu& gpu, ff7rt::test::GiS
   f.alpha_records = in.alpha_limits[0];
   f.section_slots = in.section_slots;
   f.soup_triangles = in.soup_triangles;
-  const glow::Settings settings;
+  const glow::Settings& settings = learning->settings;
   // The find, its pieces' openness and its readback: their GPU time and each step's (the clear, GlowFind, GlowPieces,
   // GlowOpen, the readback's copy), the medians of 8 after a first.
   ID3D12QueryHeap* queries = nullptr;
@@ -415,7 +415,7 @@ D3D12_GPU_VIRTUAL_ADDRESS GiveGlowLights(ff7rt::test::Gpu& gpu, ff7rt::test::GiS
   glow::Lights& lights = learning->lights;
   lights.Clear();
   learning->lamps = lamps;
-  for (int k = 0; k < 3; ++k) lights.Update(pieces, settings, clip, pre, camera, k);
+  for (int k = 0; k < 3; ++k) lights.Update(pieces, settings, clip, pre, camera, k, lamps);
   const std::vector<lamps::Lamp>& given = lights.given();
   // The kept list's update with its tree on the CPU, a find's (every glow::kFindFrames-th frame), and the tree alone
   // again for its part: the median of 20 (on a copy, kept on).
@@ -426,7 +426,7 @@ D3D12_GPU_VIRTUAL_ADDRESS GiveGlowLights(ff7rt::test::Gpu& gpu, ff7rt::test::GiS
     using Clock = std::chrono::steady_clock;
     for (int k = 0; k < 20; ++k) {
       const Clock::time_point t0 = Clock::now();
-      timed.Update(pieces, settings, clip, pre, camera, 3 + k);
+      timed.Update(pieces, settings, clip, pre, camera, 3 + k, lamps);
       const Clock::time_point t1 = Clock::now();
       tree_bytes.clear();
       glow::BuildTree(timed.given().data(), static_cast<uint32_t>(timed.given().size()), &tree_bytes);
@@ -481,10 +481,10 @@ D3D12_GPU_VIRTUAL_ADDRESS GiveGlowLights(ff7rt::test::Gpu& gpu, ff7rt::test::GiS
   std::printf(
       "--glow: the glow lights: %u props found, %u pieces made (%u of them a twin's: a prop drawn twice in one place); "
       "%zu props kept, %zu lights given, their power %.4f of the pieces'; their tree %u nodes, %u steps from its root "
-      "to a light\n",
+      "to a light; %u props lifted by a white of %.1f nits, the strongest %.0f cd\n",
       found, made, twins, lights.props().size(), given.size(), power_pieces > 0 ? power_given / power_pieces : 0.0,
-      tree.nodes, tree.depth);
-  check(given.empty() || std::fabs(power_given / power_pieces - 1) <= 1e-3,
+      tree.nodes, tree.depth, lights.lifted(), settings.white, lights.strongest());
+  check(given.empty() || lights.lifted() != 0 || std::fabs(power_given / power_pieces - 1) <= 1e-3,
         "--glow: the glow lights given are not the pieces whole after three updates");
   return address;
 }

@@ -14,14 +14,20 @@
 
 namespace ff7rt::bake_grid {
 
-// How many times the bake's own level all the daylight from one side may be in a place shut off from the day, and how
-// much of it it is at the least where any comes in (bake_light.hlsli).
-constexpr float kDayMore = 2.0f, kDayLess = 1.0f;
+// How many times the bake's own level all the daylight from one side may be in a place shut off from the day.
+constexpr float kDayMore = 2.0f;
+// How many times it is raised at the most on a surface there that is shown, and up to how many times that level, the
+// room's other light counted with it (bake_light.hlsli). Of what comes to the probes round a floor its boards get some
+// five sixths, the rest is lost on what stands on it. (Kalm's inn, 2026-12-28: at 1.2 the floor by its windows has 0.85
+// to 1.05 times the game's light, the picture 1.27 and Cloud's skin 1.38; at 1.35 he is over docs/look.md's 1.5.)
+constexpr float kDayRaise = 6.0f, kDayUpTo = 1.2f;
 // The share of the light in the open at and under which a place is shut off from the day; from ten times it on it is
 // open.
 constexpr float kDayShut = 1e-2f;
-// How much of the bounced light that is shown is the artists' own (fill_light.hlsli).
-constexpr float kFill = 1.0f / 3;
+// The least light a room has, as a share of the artists': what its own falls short of that is theirs (fill_light.hlsli;
+// docs/look.md, rule 1). At half the ship's hall reads as one lit by its own chandeliers and Cloud in it is seen; at
+// three quarters it is the artists' even light again (2026-12-27).
+constexpr float kFill = 0.5f;
 
 // Which of the game's shaders has the bakes bound: SampleGI, or the composite, with the pictures of the surroundings
 // in the place of the probes' light (bake_grid.hlsl, SHOWN).

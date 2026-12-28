@@ -740,7 +740,7 @@ int main(int argc, char** argv) {
       const double discrepancy = total_error / std::max(energy, 1e-9);
       std::printf("ReSTIR DI (%zu lamps, grid %ux%ux%u %.0f cm, most live %u): summed angular image error %.6f%%\n",
                   all_lamps.size(), ring_stats.dims[0], ring_stats.dims[1], ring_stats.dims[2], ring_stats.cell,
-                  ring_stats.most_live, 100.0 * discrepancy);
+                  ring_stats.most_own, 100.0 * discrepancy);
       check(discrepancy < 0.0001, "captured image differs from direct texture lookup");
 
       std::vector<double> di_tile_ref(size_t{tiles_x} * tiles_y, 0.0);
@@ -1156,7 +1156,7 @@ int main(int argc, char** argv) {
                 kNoiseFrames, preset.c_str(), ratio, np50, np90, nmean, changed, bad);
             check(bad == 0, "invalid first-frame light");
             // (Where every place has few lamps, each is asked by a ray of its own in either preset.)
-            check((changed != 0) == (ring_stats.most_live > kFewLamps),
+            check((changed != 0) == (ring_stats.most_own > kFewLamps),
                   "the direct-light presets differ where no place has lamps to choose from, or nowhere at all");
             check(std::abs(ratio - 1) <= 0.02, "first-frame light off by over 2%");
             check(np50 <= 0.10 && np90 <= 0.50, "excessive first-frame noise");
@@ -1402,7 +1402,7 @@ int main(int argc, char** argv) {
           std::printf(
               "ReSTIR DI timing [%s] (1920x1080, median of 16): %zu lamps %.3f ms (init %.3f + shade %.3f); "
               "crowd %zu lamps (most live %u) %.3f ms (init %.3f + shade %.3f, %.2fx)\n",
-              label, all_lamps.size(), ms130, i130, s130, crowd.size(), crowd_stats.most_live, ms520, i520, s520,
+              label, all_lamps.size(), ms130, i130, s130, crowd.size(), crowd_stats.most_own, ms520, i520, s520,
               ms130 > 0 ? ms520 / ms130 : 0.0);
           return std::pair<double, double>{ms130, ms520};
         };

@@ -97,7 +97,12 @@ class Way {
   std::vector<std::pair<ID3D12PipelineState**, Microsoft::WRL::ComPtr<ID3D12PipelineState>>> passes_;
 };
 
+// A frame of the player's mode that --rr-form names, ray tracing's Performance without it.
 bool Frame(Context& ctx, uint32_t number, Timings* timings = nullptr) {
+  const bool path = ctx.rr_form.starts_with("pt"), high = ctx.rr_form.ends_with("q");
+  const auto mode = path   ? probes::IndirectMode::kPath
+                    : high ? probes::IndirectMode::kRtGlossyQuality
+                           : probes::IndirectMode::kRt;
   auto& sample = ctx.scene.sample;
   ctx.update(ctx.game_schedule, 1, ctx.camera);
   gi::LightInputs in = ctx.game_in;
@@ -108,8 +113,8 @@ bool Frame(Context& ctx, uint32_t number, Timings* timings = nullptr) {
     if (timings != nullptr) timings->Begin(list);
     probes::RecordBounceCache(list, in, false);
     if (timings != nullptr) timings->Mark();
-    recorded = probes::RecordPathIndirect(list, in, 1, reflections::Buffer()->GetGPUVirtualAddress(), true, true, 0,
-                                          true, 1, ctx.pt_test_bits, 100, probes::IndirectMode::kRt,
+    recorded = probes::RecordPathIndirect(list, in, high ? 2 : 1, reflections::Buffer()->GetGPUVirtualAddress(), true,
+                                          true, 0, true, high ? 2 : 1, ctx.pt_test_bits, 100, mode,
                                           timings != nullptr ? &Timings::Extra : nullptr, timings);
     if (timings != nullptr) timings->Mark();
     probes::RecordEnd(list);

@@ -113,10 +113,12 @@ flights now, so `flight_table.py` no longer reads the older sets.
    look like it was designed around path tracing / ray tracing". So every lamp, fire, window and glowing thing lights what
    is near it, and how strong each one is becomes a choice of design; the artists' picture says what mood a place has, no
    longer where its light falls. Mock-ups of the Mythril Mine and Kalm's inn, their checks and how they were made are in
-   `private/mockups/path-tracing-look/` (this PC only; `brief.md` first). They wait for the user's word: nothing is built.
-   What they show missing: the wall beside the mine's lamp is darker than the wall farther along, in the game and in our
-   path tracing alike (7.7 against 10.5, and 8.7 against 11.1, linear, in % of white; the haze and the gate's daylight
-   are part of that); a third of the light shown is still the bake's (`kFill`).
+   `private/mockups/path-tracing-look/` (this PC only; `brief.md` first).
+   **Built offline on 2026-12-28, in the lighting's own build** (the user: "Build both rooms", with the installed game as
+   it is): [the look](RayTracing/docs/look.md) has the rules, the checks and what each came to,
+   [recon](RayTracing/docs/recon.md#a-room-made-for-our-light-2026-12-28) how it is made. The game has not run with it.
+   Next: both rooms in the game at the mock-ups' moments, and the points under look.md's "Open", in one session on the
+   user's screen (ask first).
    **It is out of the release until then.** The user, earlier that day: "for someone to take such a performance hit,
    there has to be a real benefit to how good the game looks". It comes back only if scenes turn up where a first-time viewer picks
    ours at once, at a cost they would pay (the default runs at 76.5 of 161.5 FPS). Not looked at yet: play in the open,

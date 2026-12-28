@@ -1015,6 +1015,13 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
           "least %.4g\n",
           static_cast<unsigned long long>(st.records), st.lights, scale.size(), low, floor, least);
     };
+    // --rr-form: one of the player's four (probes_player_test.cpp, CheckPlayer); without it as the older scenes have
+    // it.
+    const bool form_high = ctx.rr_form.empty() || ctx.rr_form.ends_with("q");
+    const uint32_t form_hits = !ctx.rr_form.empty() && form_high ? 2 : 1, form_quality = form_high ? 2 : 1;
+    const auto form_mode = !ctx.rr_form.starts_with("rt") ? ff7rt::probes::IndirectMode::kPath
+                           : form_high                    ? ff7rt::probes::IndirectMode::kRtGlossyQuality
+                                                          : ff7rt::probes::IndirectMode::kRt;
     double change = 0;  // the clone's output less the game's, luminance a pixel, summed over the frames written
     for (uint32_t f = 0; f < kWarm + rr_frame_count; ++f) {
       const uint32_t view_frame = (30000 + f) & 0xFFFFu;
@@ -1031,8 +1038,8 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
                                              f == 0 || (ctx.rr_cut_cache && f >= kWarm && f - kWarm == ctx.rr_cut_at));
             if (ctx.pt_frames) {
               const bool recorded = ff7rt::probes::RecordPathIndirect(
-                  list, pixel_in, 1, ff7rt::reflections::Buffer()->GetGPUVirtualAddress(), true, !emissive_bin.empty(),
-                  0, true, 2, ctx.pt_test_bits, since_cut);
+                  list, pixel_in, form_hits, ff7rt::reflections::Buffer()->GetGPUVirtualAddress(), true,
+                  !emissive_bin.empty(), 0, true, form_quality, ctx.pt_test_bits, since_cut, form_mode);
               if (recorded && ctx.rr_glow_learning && ctx.glow_learning != nullptr)
                 ctx.glow_learning->After(list, pixel_in.frame);
             } else {

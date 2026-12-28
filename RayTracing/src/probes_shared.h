@@ -37,14 +37,17 @@ FF7RT_PR_CONST kIrradianceBytes = kIrradianceSide * kIrradianceSide * 8u;
 FF7RT_PR_CONST kDistanceBytes = kDistanceSide * kDistanceSide * 4u;
 FF7RT_PR_CONST kStateBytes = 32u;
 FF7RT_PR_CONST kTexelMeanBytes = 36u;  // what a texel of the irradiance maps keeps of its updates (probes.hlsl, Blend)
+FF7RT_PR_CONST kMeanBringsAt = 24u;    // in it, the daylight our scene brings to that side
+FF7RT_PR_CONST kMeanCountsAt = 32u;    // and of how many updates that is the mean, in the top byte
 FF7RT_PR_CONST kMomentsBytes = 6u * 6u * kTexelMeanBytes;
-FF7RT_PR_CONST kShapeBytes = 40u;  // a probe's LightShape (light_shape.hlsli), 20 halves
+// A probe's LightShape (light_shape.hlsli), 20 halves; then the mean of its lamps' own light and its samples (Blend).
+FF7RT_PR_CONST kShapeBytes = 48u;
 FF7RT_PR_CONST kMaxRays = 256u;
 FF7RT_PR_CONST kFixedRays = 32u;
 FF7RT_PR_CONST kUpdateRays = 64u;  // what an update has in play: one of more counts for more (probes.hlsl, TakeIn)
-// The probes that the people in the picture take their light from (probes.hlsl, Asked): as many as this at the most
-// have updates of their own after a cut (RecordUpdateAsked). A view asks 150 to 320.
-FF7RT_PR_CONST kAskedMost = 512u;
+// The probes that the picture needs known at once after a cut (probes.hlsl, Asked): as many as this at the most have
+// updates of their own (RecordUpdateAsked). The people in it ask 150 to 320, a room by day some 500 more.
+FF7RT_PR_CONST kAskedMost = 1024u;
 
 // Reflections reuse the signed depth of the surface identified at SampleGI.
 // Hit distance occupies the same word once the specular ray has run. This
@@ -66,6 +69,7 @@ FF7RT_PR_CONST kAdaptive = 16u;
 FF7RT_PR_CONST kLevelMap = 32u;          // the level's shadow map is there (sun_map.hlsli)
 FF7RT_PR_CONST kCaptureTestsShift = 6u;  // six bits: capture_tests.hlsli
 FF7RT_PR_CONST kAskedAlone = 4096u;      // the update is for the probes that Asked listed (kAskedMost)
+FF7RT_PR_CONST kLampsLifted = 1u << 21;  // some lamps have a light beside their own (lamp_light.hlsli)
 // Bits 13-20: the share of the light one card of a character's hair lets past (hair_light.hpp), in 255ths.
 FF7RT_PR_CONST kHairLetsShift = 13u;
 FF7RT_PR_CONST kDayPartShift = 22u;  // two bits: DayPart
@@ -73,14 +77,19 @@ FF7RT_PR_CONST kDayPartShift = 22u;  // two bits: DayPart
 // 1/32.
 FF7RT_PR_CONST kBouncedLevelShift = 24u;
 FF7RT_PR_CONST kBouncedLevelSteps = 32u;
-// ProbeConstants::responsive: bit 0 the light changes just now, the second byte the count of its changes, the third
-// that of the scene's growths, the fourth that of the shots (probes::NewShot).
+// ProbeConstants::responsive: bit 0 the light changes just now, bit 1 the last shot's change was of what glows, the
+// second byte the count of the light's changes, the third that of the scene's growths, the fourth that of the shots
+// (probes::NewShot).
+FF7RT_PR_CONST kGlowsChanged = 2u;
 FF7RT_PR_CONST kShotShift = 24u;
 
 // SHaRC bounce cache slots (State buffer tail).
 FF7RT_PR_CONST kBounceSlots = 1u << 20;
-// The slots of the light on what moves (moving_cells.hlsli).
+// The slots of the light on what moves (moving_cells.hlsli), and what they and their count take.
 FF7RT_PR_CONST kMovingSlots = 1u << 18;
+FF7RT_PR_CONST kMovingBytes = 16u + kMovingSlots * (4u + 4u + 16u + 8u + 4u);
+// A cell between the probes, as many as those (room_cells.hlsli).
+FF7RT_PR_CONST kRoomBytes = 16u;
 
 // Thread groups a row of a dispatch over the pixels' lists (pixel_lists.hlsli, probes.cpp).
 FF7RT_PR_CONST kPixelExtraGroupsWide = 1024u;

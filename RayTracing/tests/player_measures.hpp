@@ -82,9 +82,12 @@ class Timings {
   }
 
   bool Report(Context& ctx, bool path, bool high) const {
+    return Report(ctx, path ? (high ? "PT Quality" : "PT Performance") : (high ? "RT Quality" : "RT Performance"));
+  }
+  bool Report(Context& ctx, const char* what) const {
     const std::vector<double> ms = Steps(ctx);
     if (ms.empty()) return false;
-    std::printf("Player timing %s %s", path ? "PT" : "RT", high ? "Quality" : "Performance");
+    std::printf("Player timing %s", what);
     for (size_t i = 0; i < steps_.size(); ++i) std::printf(" %s %.4f", steps_[i], ms[i]);
     if (steps_.size() > 1) std::printf(" total %.4f", ms.back());
     std::printf(" ms\n");

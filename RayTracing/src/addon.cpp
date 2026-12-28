@@ -316,8 +316,18 @@ bool CaptureGetToggle(const std::string& name, int* out) {
     *out = g_day_cap.load(std::memory_order_relaxed);
   } else if (name == "day_shut") {
     *out = g_day_shut.load(std::memory_order_relaxed);
-  } else if (name == "day_least") {
-    *out = g_day_least.load(std::memory_order_relaxed);
+  } else if (name == "day_raise") {
+    *out = g_day_raise.load(std::memory_order_relaxed);
+  } else if (name == "day_up_to") {
+    *out = g_day_up_to.load(std::memory_order_relaxed);
+  } else if (name == "lamp_times") {
+    *out = g_lamp_times.load(std::memory_order_relaxed);
+  } else if (name == "lamp_most") {
+    *out = g_lamp_most.load(std::memory_order_relaxed);
+  } else if (name == "fire_times") {
+    *out = g_fire_times.load(std::memory_order_relaxed);
+  } else if (name == "glow_times") {
+    *out = g_glow_times.load(std::memory_order_relaxed);
   } else if (name == "mist") {
     *out = g_mist.load(std::memory_order_relaxed) ? 1 : 0;
   } else if (name == "fill_percent") {
@@ -459,8 +469,18 @@ bool CaptureSetToggle(const std::string& name, int value) {
     g_day_cap = std::clamp(value, 0, 100000);
   } else if (name == "day_shut") {
     g_day_shut = std::clamp(value, 0, 10000);
-  } else if (name == "day_least") {
-    g_day_least = std::clamp(value, -1, 400);
+  } else if (name == "day_raise") {
+    g_day_raise = std::clamp(value, -1, 10000);
+  } else if (name == "day_up_to") {
+    g_day_up_to = std::clamp(value, -1, 1000);
+  } else if (name == "lamp_times") {
+    g_lamp_times = std::clamp(value, -1, 100000);
+  } else if (name == "lamp_most") {
+    g_lamp_most = std::clamp(value, -1, 1000000);
+  } else if (name == "fire_times") {
+    g_fire_times = std::clamp(value, -1, 100000);
+  } else if (name == "glow_times") {
+    g_glow_times = std::clamp(value, -1, 100000);
   } else if (name == "mist") {
     g_mist = value != 0;
   } else if (name == "fill_percent") {
@@ -1370,7 +1390,7 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
   if (seconds < g_log_seconds) return;
   SaveLastSky();  // the fitted sky into the ini, when it has moved
   const double n = static_cast<double>(frames - last_frames);
-  char line[768];
+  char line[1024];
   std::string text;
   snprintf(line, sizeof(line), "%.0f frames in %.1f s. Per frame:", n, seconds);
   text = line;
@@ -1988,23 +2008,26 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
       }
       const uint64_t draws = g_lamp_draws.load(), failed = g_lamp_reads_failed.load();
       if (draws != last_lamp_draws || w.updates != 0) {
-        snprintf(line, sizeof(line),
-                 "Lamps (%s): local light draws %llu (uniforms not read %llu), at %u SampleGIs at most %u drawn and "
-                 "%u kept, %u of them marked, %u gone still given; at most %u fading in and %u fading out; %u came, "
-                 "%u of them at once with the view (%u new views), %u moved; dropped in "
-                 "view %u, with their shot %u, beyond the reach %u, after %.0f s %u, past the most %u; no frustum %u; "
-                 "%zu lamps seen. "
-                 "Their grid: at most %u entries, %u lamps in a "
-                 "cell (%u live), cells up to %.0f cm; coarsened to fit at %u updates, none at %u (every lamp tested). "
-                 "Pipelines: local lights %u, their layouts not understood %u.",
-                 g_probes_lamps ? "at the probes' hits" : "logged only",
-                 static_cast<unsigned long long>(draws - last_lamp_draws),
-                 static_cast<unsigned long long>(failed - last_failed), w.updates, w.most_drawn, w.most_kept,
-                 w.most_marked, w.most_gone, w.most_fading_in, w.most_fading_out, w.came, w.came_at_once, w.new_views,
-                 w.moved, w.dropped_in_view, w.dropped_shot, w.dropped_far, ff7rt::lamps::Settings{}.keep_seconds,
-                 w.dropped_old, w.over, w.no_frustum, logged, w.grid_entries, w.grid_most, w.grid_most_live,
-                 w.grid_cell, w.grid_coarsened, w.grid_none, g_known_local_lights.load(),
-                 g_local_light_layouts_unknown.load());
+        snprintf(
+            line, sizeof(line),
+            "Lamps (%s): local light draws %llu (uniforms not read %llu), at %u SampleGIs at most %u drawn and "
+            "%u kept, %u of them marked, %u gone still given; at most %u fading in and %u fading out; %u came, "
+            "%u of them at once with the view (%u new views), %u moved; dropped in "
+            "view %u, with their shot %u, beyond the reach %u, after %.0f s %u, past the most %u; no frustum %u; "
+            "%zu lamps seen. At most %u given light beside their own, the strongest %.0f cd with it, at a white of "
+            "%.4g nits. "
+            "Their grid: at most %u entries, %u lamps in a "
+            "cell (%u by their own light, %u by the light beside it), cells up to %.0f cm; coarsened to fit at %u "
+            "updates, none at %u (every lamp tested). "
+            "Pipelines: local lights %u, their layouts not understood %u.",
+            g_probes_lamps ? "at the probes' hits" : "logged only",
+            static_cast<unsigned long long>(draws - last_lamp_draws),
+            static_cast<unsigned long long>(failed - last_failed), w.updates, w.most_drawn, w.most_kept, w.most_marked,
+            w.most_gone, w.most_fading_in, w.most_fading_out, w.came, w.came_at_once, w.new_views, w.moved,
+            w.dropped_in_view, w.dropped_shot, w.dropped_far, ff7rt::lamps::Settings{}.keep_seconds, w.dropped_old,
+            w.over, w.no_frustum, logged, w.most_lifted, w.strongest, w.white, w.grid_entries, w.grid_most,
+            w.grid_most_own, w.grid_most_lifted, w.grid_cell, w.grid_coarsened, w.grid_none,
+            g_known_local_lights.load(), g_local_light_layouts_unknown.load());
         g_part.Log(reshade::log::level::info, line);
       }
       last_lamp_draws = draws;
@@ -2025,11 +2048,11 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
                  "dropped in view %u, beyond the reach %u, after %.0f s %u, past the most %u; past the lights' "
                  "room at most %u props (%u of them going), %u cut at once; finds older than a second %u, without a "
                  "frustum %u. Their tree: at most %u nodes, %u steps from its root to a light. The brightest light "
-                 "given: %.0f nits.",
+                 "given: %.0f nits. At most %u props given more light than they glow with, the strongest %.0f cd.",
                  gw.updates, gw.most_found, gw.most_made, gw.most_props, gw.most_given, gw.most_pending, gw.came,
                  gw.came_at_once, gw.new_views, gw.followed, gw.dropped_in_view, gw.dropped_far,
                  ff7rt::glow::KeptSettings().keep_seconds, gw.dropped_old, gw.over, gw.most_past, gw.most_going, gw.cut,
-                 gw.stale, gw.no_view, gw.tree_nodes, gw.tree_depth, gw.brightest);
+                 gw.stale, gw.no_view, gw.tree_nodes, gw.tree_depth, gw.brightest, gw.most_lifted, gw.strongest);
         g_part.Log(reshade::log::level::info, line);
       }
     }

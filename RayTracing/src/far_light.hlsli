@@ -148,7 +148,7 @@ void FarLightOn(SurfaceRays s, uint2 pixel, uint frame, bool net, float3 origin,
 #endif
   float4 share, share_seen;
   OpenShares(far_light.shape, s, pixel, frame, net, ways, sees, share, share_seen);
-  const float on = DayOfShape(far_light.shape, origin, s.normal, state);
+  const float on = g_day_shown * DayOfShape(far_light.shape, origin, s.normal, state);
   falls = WithDay(far_light.falls * share, on);
   mirrored = WithDay(seen * share_seen, on);
   if (!all(isfinite(falls))) falls = 0;

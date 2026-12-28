@@ -5,7 +5,8 @@
 // (probes_common.hlsli, ProbeOutside). And the daylight, held to what the game's bake has in the room however much of
 // it lies open in our scene (bake_light.hlsli, DayBrings): the sky's and the sun's, straight in or off what stands in a
 // brighter place, and none of the sun's where the artists take it off the region (SunWithin); a lamp's light passes
-// whole. SPDX-License-Identifier: MIT
+// whole. And what the room lacks of the least light it should have (ProbeLacks), by the lamps in it.
+// SPDX-License-Identifier: MIT
 
 #pragma once
 
@@ -20,6 +21,7 @@
 
 #include "bake_cells.hpp"
 #include "gpu.hpp"
+#include "lamp_marks.h"
 #include "lamps.hpp"
 #include "probes.hpp"
 #include "scene_fit.hpp"
@@ -244,6 +246,7 @@ inline void CheckProbeMemory(Gpu& gpu, Checks& check, ID3D12Resource* view, cons
   // The room without a window or outer faces: the probes behind its walls stand in the open. The game's bake says which
   // those are.
   float region = 0;  // the share of the sun that the artists take off the region
+  float least = 0;   // the least light of a room, as a share of the artists'
   float sky_nits = 1000;
   const auto grid = [&](float inside, float at_the_end = 0) {  // (at_the_end: the far end's own, 0 the same)
     auto made = MakeBakeGrid(4000, bake_grid::kDayMore, bake_grid::kDayShut, 10 * bake_grid::kDayShut,
@@ -253,7 +256,7 @@ inline void CheckProbeMemory(Gpu& gpu, Checks& check, ID3D12Resource* view, cons
                                for (int i = 0; i < 6; ++i)
                                  nits[i] = !within ? 4000 : at_the_end > 0 && at[0] < -100 ? at_the_end : inside;
                              });
-    const float level[12] = {sky_nits, sky_nits, sky_nits, 1, 0, 0, 0, 0, 0, 0, 0, region};
+    const float level[13] = {sky_nits, sky_nits, sky_nits, 1, 0, 0, 0, 0, 0, 0, 0, region, least};
     std::memcpy(made.data(), level, sizeof(level));
     return UploadSky(gpu, made);
   };
@@ -396,6 +399,109 @@ inline void CheckProbeMemory(Gpu& gpu, Checks& check, ID3D12Resource* view, cons
   }
   std::printf("A lamp in the room adds %.4g nits, and %.4g where the bake has %.3g\n", added[0], added[1], kInside);
   check(added[0] > 1 && std::abs(added[1] / added[0] - 1) < 0.1, "the bake holds back a lamp's light");
+  // What the room lacks (fill_light.hlsli, RoomLacks), without a window and with a sky that gives it nothing: all of it
+  // in the dark, by a dim lamp what its light, straight and off the walls, falls short of the least, and nothing by a
+  // bright one. The same at once in the first frame after a cut that took the lamp or brought it, and soon where it
+  // goes out or comes on in play.
+  {
+    constexpr float kHas = 20, kLeast = 0.5f;
+    constexpr uint8_t kNone = 0;
+    least = kLeast;
+    sky_nits = 1e-3f;
+    for (float& c : in.sun_color) c = 0;
+    ComPtr<ID3D12Resource> bake;
+    bake.Attach(grid(kHas));
+    in.sky_level = bake->GetGPUVirtualAddress();
+    const auto lacks = [&] {
+      const auto state = gpu.Read(probes::StateBuffer(), size_t{probes::kProbesPerCascade} * probes::kStateBytes);
+      std::vector<double> values;
+      for (const uint32_t p : room) values.push_back(state[size_t{p} * probes::kStateBytes + 31] / 255.0);
+      return values;
+    };
+    // The lamp's light on every side of a probe (its own mean over the sides a quarter of what it is straight at it),
+    // and what the probes have off the walls.
+    const auto right_of = [&](double candela) {
+      const auto texels = light();
+      std::vector<double> values;
+      for (size_t i = 0; i < room.size(); ++i) {
+        const double d2 =
+            std::max(stands[i][0] * stands[i][0] + stands[i][1] * stands[i][1] + stands[i][2] * stands[i][2], 1.0);
+        const double window = std::pow(std::max(1 - std::pow(d2 / (1600.0 * 1600.0), 2), 0.0), 2);
+        double off_walls = 0;
+        for (size_t t = 0; t < kTexels; ++t) off_walls += double{texels[i * kTexels + t]} / kTexels;
+        const double own = candela * 1e4 / d2 * window / (4 * 3.14159265) + off_walls;
+        values.push_back(d2 < 100 * 100 ? -1 : std::clamp(1 - own / (kLeast * kHas), 0.0, 1.0));
+      }
+      return values;
+    };
+    const auto lit_by = [&](double candela, uint32_t marked) {
+      for (float& c : lamp.color) c = static_cast<float>(candela * 1e4);  // (0: one gone, its mark alone)
+      lamp.marked = marked;
+      lamps = probes::UploadLamps(&lamp, 1), lamp_count = 1;
+    };
+    // [the mean of what they lack, the mean distance from what is right]
+    const auto judge = [&](double candela) {
+      const auto have = lacks(), right = right_of(candela);
+      double sum = 0, off = 0, count = 0;
+      for (size_t i = 0; i < have.size(); ++i) {
+        if (right[i] < 0) continue;
+        sum += have[i];
+        off += std::abs(have[i] - right[i]);
+        ++count;
+      }
+      return std::pair{sum / std::max(count, 1.0), off / std::max(count, 1.0)};
+    };
+    lamps = 0, lamp_count = kNone;
+    probes::LightChanged();
+    run(scenes.thin, 200);
+    const auto [dark_lacks, dark_off] = judge(0);
+    constexpr double kDimLamp = 500, kBrightLamp = 20000;  // cd
+    lit_by(kDimLamp, 0);
+    run(scenes.thin, 200);
+    const auto [dim_lacks, dim_off] = judge(kDimLamp);
+    lit_by(kBrightLamp, 0);
+    run(scenes.thin, 200);
+    const double bright_lacks = judge(kBrightLamp).first;
+    std::printf(
+        "What a room lacks of half the artists' %.3g nits: %.3f of it in the dark, %.3f (%.3f off) by a lamp of %.0f "
+        "cd, "
+        "%.3f by one of %.0f\n",
+        kHas, dark_lacks, dim_lacks, dim_off, kDimLamp, bright_lacks, kBrightLamp);
+    check(dark_lacks > 0.98 && dark_off < 0.02, "a dark room does not lack all of its light");
+    check(dim_lacks > 0.2 && dim_lacks < 0.8 && dim_off < 0.08, "a dimly lit room lacks something else than it does");
+    check(bright_lacks < 0.01, "a bright room lacks light");
+    // The lamp goes out, and comes on.
+    // (What it lacks then goes by what the walls still give by the probes: the lamp's own light is out of it.)
+    lit_by(0, FF7RT_LAMP_MARKED);
+    run(scenes.thin, 40);
+    const auto [soon, soon_off] = judge(0);
+    run(scenes.thin, 120);
+    const double gone = judge(0).first;
+    lit_by(kBrightLamp, FF7RT_LAMP_MARKED);
+    run(scenes.thin, 40);
+    const double back = judge(kBrightLamp).first;
+    std::printf("  40 updates after the lamp goes out %.3f (%.3f off), after 160 %.3f; 40 after it comes on %.3f\n",
+                soon, soon_off, gone, back);
+    check(soon_off < 0.05 && gone > 0.8 && back < 0.05, "a room is slow to lack what a lamp gave it");
+    // The same by a cut, in its first frame.
+    const float low[3] = {-1600, -1600, -1600}, high[3] = {1600, 1600, 1600};
+    double cut[2];
+    for (const bool on : {false, true}) {
+      const uint32_t shot = static_cast<uint32_t>(probes::NextShot());
+      lit_by(on ? kBrightLamp : 0, FF7RT_LAMP_MARKED | FF7RT_LAMP_CUT | shot << FF7RT_LAMP_SHOT_SHIFT);
+      probes::NewShot(low, high);
+      in.frame = ++frame;
+      gpu.Run([&](ID3D12GraphicsCommandList* list) {
+        probes::RecordBegin(list);
+        probes::RecordUpdateAtOnce(list, in, camera, frame, settings, lamps, lamp_count);
+        probes::RecordEnd(list);
+      });
+      cut[on] = judge(on ? kBrightLamp : 0).first;
+    }
+    std::printf("  in the first frame of a shot without the lamp %.3f, of one with it %.3f\n", cut[0], cut[1]);
+    check(cut[0] > 0.9 && cut[1] < 0.05, "a cut's first frame has the last shot's room");
+    lamps = 0, lamp_count = kNone;
+  }
   probes::Shutdown();
 }
 

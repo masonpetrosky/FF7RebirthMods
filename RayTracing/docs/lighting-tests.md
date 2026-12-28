@@ -69,8 +69,9 @@ takes the material's AO alone (an eye's is 1).
   colour drop out.
 - **Offline** `fit_seen` makes the places by hand. `bake_light` holds the rule for the day at
   each of them, `probe_memory` how fast the probes forget and that a held cave stays held,
-  `light_shape` the sheen against brute force, `shown_light` the artists' third under ours,
-  `player_lighting` both modes whole. `bake_grid` holds our reading of the game's bake
+  `light_shape` the sheen against brute force, `shown_light` the artists' part under ours,
+  `lamp_draws` that the lamps drawn by lot add up to all of them, `player_lighting` both
+  modes whole. `bake_grid` holds our reading of the game's bake
   against SampleGI's own output.
 
 ## Chapter openings, and a level that streams in
@@ -317,8 +318,9 @@ With ours (marked, `src/fill_mark.h`) it takes the irradiance times the shade
 the game gives for the AO painted on the surface, without the screen's. That
 includes the light it puts back for the bounces in a crease. The rest of the
 shader stays as it is. What the mark asks for of the artists' light has to be
-that share of what the composite itself makes of their bake, and our own
-reading of it (for the sky) has to agree with that. This checks placement and
+that share of what the composite itself makes of their bake, laid on ours, or
+where they dim it for the shot (the cabin) the least there is. Our own reading
+of it (for the sky) has to agree with that. This checks placement and
 arithmetic. The live tests above are needed to judge the choice of light.
 
 `composite_test DXC_FOLDER MANIFEST --lights PREFIX` writes the ambient light
@@ -326,11 +328,22 @@ as the game shows it and as its bake is stored, in nits, for a frame's boxes
 to be compared with a film's.
 
 `RayTracing/tools/rdc/ambient_look.py FOLDER SCENE OUT.png` does that without
-the game, for the ambient light alone. It lights a saved frame (`kalm`, `ship`
-or `street`) with the player's own passes, runs the patched composite on it
-(`composite_test --shown`) and writes the game's picture beside ours. It prints
-our light over the game's for skin, hair and cloth. After a change to a
-shader, build the tests and add `--again`.
+the game, for the ambient light alone. It lights a saved frame (`kalm`, `ship`,
+`street` or `face`, the cabin of Chapter 12) with the player's own passes, runs
+the patched composite on it (`composite_test --shown`) and writes the game's
+picture beside ours. It prints our light over the game's for skin, hair and
+cloth. After a change to a shader, build the tests and add `--again`. `--option`
+passes the tests' own, for other strengths: `--lamp-lift`, `--glow-lift`,
+`--day-raise`, `--fill`.
+
+`RayTracing/tools/rdc/room_view.py` looks at a saved frame's room from any
+other camera, by our scene and our light alone. It is for places that a saved
+frame does not show, such as the redrawn still of the inn.
+
+`RayTracing/tools/rdc/rr_look.py` puts the saved frames through DLSS Ray
+Reconstruction, with the library the game runs, in all four modes, and prints
+how much the picture flickers. The camera stands still in them. `--history 8`
+has the model forget every 8 frames, which stands for motion.
 
 ## Projected lamp light
 
@@ -599,13 +612,27 @@ independent. A single scene says little about other rooms.
 For kernel timings only, add `--player-profile` to the capture set
 command. It runs only the four `player` scenes, using the same materials
 and geometry without GPU validation. The timestamps separate path
-tracing's direct light, the cache update, base sampling, and character
-and glossy work. `face.player` is the Chapter 12 cabin, a moving set with
-six faces close up and the dearest view we know.
+tracing's direct light, the cache update, base sampling, character
+and glossy work, and our part at the composite. `face.player` is the
+Chapter 12 cabin, a moving set with six faces close up and the dearest
+view we know. `--update-profile N` (`probes_test`) times the probes'
+update alone, N times: its rays, their blend and the rooms' cells.
 To try other code for these passes without a build of each, write the
 edits down as `tools/shader_variants.py` takes them and run
 `tools/time_variants.py`: the build and the variants by turns in one
-process, their times or with `--light` their light.
+process, their times or with `--light` their light, in ray tracing's
+Performance or in what `--form` names (`pt`, `ptq`, `rt`, `rtq`). A variant that names
+no `passes` has only three compiled from its edits (scenery in pairs,
+characters, the moving cells). The probes, the reflections and scenery
+with a ray a pixel stay the build's until they are named. `pass_edits`
+gives one pass edits of its own.
+The glossy, the characters' and the glow passes run side by side and
+hide each other's cost: what one costs shows with the others on their
+old code. And time a change of the characters' pass even if it takes
+work away: the driver can make another program of it. With both halves
+of one loaded word kept across its rays the pass took 1.2 ms more in the
+cabin, by the same compiled shader but for that load (2026-12-28). Read
+at the start and again at the end the word costs nothing.
 Discard 32 frames and take the median of eight 12-frame averages. Each
 column has its own median. Use unfilmed game sessions for player frame rates.
 
@@ -622,7 +649,8 @@ but look much worse in a large patch of the picture. The same numbers
 come for skin, eyes, hair, fur and the rest, also of the means of eight
 frames in a row: noise that stays from frame to frame hardly shrinks
 there, and Ray Reconstruction shows it. For these
-static views, flag a ratio above 1.15 at either scale. Real moving
+static views, flag a ratio above 1.15 at either scale (1.63 for ray
+tracing's Performance, where two pixels share a ray). Real moving
 cameras need a separate comparison after reconstruction.
 
 ## Smaller cards

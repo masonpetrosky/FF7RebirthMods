@@ -33,6 +33,25 @@ double LightOf(const lamps::Lamp& l) {
   return Luminance(l.color) * std::max(toward, std::max(against, across)) * open;
 }
 
+// The mean of what it shows all ways (Shows) times its glow: a lamp's strength (cd).
+double MeanCandela(const lamps::Lamp& l) {
+  const double total = std::hypot(l.direction[0], l.direction[1], l.direction[2]);
+  const double toward = std::max(0.0f, l.spot_scale), against = std::max(0.0f, l.extra);
+  const double across = std::max(0.0, total - toward - against);
+  double shown = 0;
+  for (const double c : {0.125, 0.375, 0.625, 0.875}) {
+    const double side = across * across * (1 - c * c);
+    shown += std::sqrt(toward * toward * c * c + side) + std::sqrt(against * against * c * c + side);
+  }
+  return Luminance(l.color) * shown / 8 * 1e-4;
+}
+
+// A lamp's of the game's with what it is given beside its own light: a spot's spread all round.
+float LampCandela(const lamps::Lamp& l) {
+  const float cd = Luminance(l.color) * 1e-4f;
+  return l.spot_cos > -2 ? cd * (1 - l.spot_cos) / 2 : cd * (1 + std::max(l.spot_scale, 0.0f));
+}
+
 }  // namespace
 
 float Most(const Piece& p) {
@@ -114,10 +133,32 @@ void Lights::Clear() {
   last_now_ = 0;
   new_view_ = true;
   room_ = RoomStats{};
+  arrival_ = Arrival{};
+}
+
+float Lights::LiftOf(const lamps::Lamp& prop, const Set& set, const Settings& settings) const {
+  constexpr float kSlack = 1.05f;
+  const Lift& l = settings.lift;
+  const float glow = Luminance(set.glow);
+  if (!(settings.white > 0) || !(set.cd > 0) || !(set.glow[0] > 0) || set.glow[1] > kSlack * set.glow[0] ||
+      set.glow[2] > kSlack * set.glow[1])
+    return 1;
+  const float times =
+      std::min({l.whites * settings.white / glow, l.times, l.most / set.cd, l.a_nit * settings.white / set.cd});
+  if (!(times > 1)) return 1;
+  const float within = prop.source_radius + l.own;
+  float own = 0;
+  for (auto h = std::lower_bound(hung_.begin(), hung_.end(), prop.position[0] - within,
+                                 [](const Hung& a, float x) { return a.at[0] < x; });
+       h != hung_.end() && h->at[0] <= prop.position[0] + within; ++h) {
+    const float dx = h->at[0] - prop.position[0], dy = h->at[1] - prop.position[1], dz = h->at[2] - prop.position[2];
+    if (dx * dx + dy * dy + dz * dz <= within * within) own += h->cd;
+  }
+  return std::max(times - own / set.cd, 1.0f);
 }
 
 void Lights::Update(const std::vector<Piece>& pieces, const Settings& settings, const float clip[16],
-                    const float pre[3], const float camera[3], double now) {
+                    const float pre[3], const float camera[3], double now, const std::vector<lamps::Lamp>& lamps) {
   ++updates_;
   found_.clear();
   // The pieces by prop (the find writes them in no order).
@@ -140,6 +181,7 @@ void Lights::Update(const std::vector<Piece>& pieces, const Settings& settings, 
       set.lights.push_back(light);
       set.boxes.push_back(p.box);
       set.light += LightOf(light);
+      set.cd += static_cast<float>(MeanCandela(light));
       area += p.area;
       for (int a = 0; a < 3; ++a) centre[a] += double{p.area} * p.centre[a];
     }
@@ -174,7 +216,10 @@ void Lights::Update(const std::vector<Piece>& pieces, const Settings& settings, 
     prop.extra = static_cast<float>(index);
     found_.push_back(prop);
   }
-  const lamps::Settings kept_settings = KeptSettings();
+  lamps::Settings kept_settings = KeptSettings();
+  // (A cut's first find lights its shot: there is no picture before it that a prop found once by mistake would flash
+  // in.)
+  if (new_view_) kept_settings.confirm_updates = 1;
   kept_.Update(found_, clip, pre, camera, now, kept_settings);
   // Their pieces, each prop's light faded as the kept list fades it (its colour over its glow) and as it gains or
   // loses its room (given()'s comment).
@@ -182,6 +227,12 @@ void Lights::Update(const std::vector<Piece>& pieces, const Settings& settings, 
   given_boxes_.clear();
   given_prop_.clear();
   room_ = RoomStats{};
+  hung_.clear();
+  if (settings.white > 0)
+    for (const lamps::Lamp& l : lamps) hung_.push_back({{l.position[0], l.position[1], l.position[2]}, LampCandela(l)});
+  std::sort(hung_.begin(), hung_.end(), [](const Hung& a, const Hung& b) { return a.at[0] < b.at[0]; });
+  lifted_ = 0;
+  strongest_ = 0;
   const std::vector<lamps::Lamp>& props = kept_.given();
   std::vector<float> fade(props.size(), -1.0f);
   const std::vector<uint32_t>& remap = kept_.remap();
@@ -191,6 +242,7 @@ void Lights::Update(const std::vector<Piece>& pieces, const Settings& settings, 
     double importance;
     uint32_t prop, set;
     float share;  // the kept list's
+    float lift;
   };
   std::vector<Want> wants;
   std::vector<uint8_t> used(sets_.size(), 0), wanted(props.size(), 0);
@@ -206,7 +258,10 @@ void Lights::Update(const std::vector<Piece>& pieces, const Settings& settings, 
     double d2 = 0;
     for (int a = 0; a < 3; ++a) d2 += (double{prop.position[a]} - camera[a]) * (double{prop.position[a]} - camera[a]);
     d2 = std::max({d2, double{prop.source_radius} * prop.source_radius, 1.0});
-    wants.push_back({set.light * share / d2 * (fade[k] > 0 ? kRoomKeep : 1.0), k, index, share});
+    const float lift = LiftOf(prop, set, settings);
+    lifted_ += lift > 1;
+    strongest_ = std::max(strongest_, set.cd * lift);
+    wants.push_back({set.light * share * lift / d2 * (fade[k] > 0 ? kRoomKeep : 1.0), k, index, share, lift});
     wanted[k] = 1;
   }
   std::stable_sort(wants.begin(), wants.end(),
@@ -218,6 +273,21 @@ void Lights::Update(const std::vector<Piece>& pieces, const Settings& settings, 
     if (pieces_of > room) continue;
     in[w.prop] = 1;
     room -= pieces_of;
+  }
+  arrival_ = Arrival{};
+  if (new_view_ && kept_.stats().came_at_once != 0) {
+    arrival_.props = kept_.stats().came_at_once;
+    for (const Want& w : wants) {
+      if (in[w.prop] == 0) continue;
+      const float cd = sets_[w.set].cd * w.lift * w.share;
+      const float reach =
+          settings.white > 0 ? std::sqrt(cd * 1e4f / (kPi * 0.01f * settings.white)) : settings.max_reach;
+      for (int a = 0; a < 3; ++a) {
+        const float at = props[w.prop].position[a], by = std::min(reach, settings.max_reach);
+        arrival_.low[a] = std::min(arrival_.low[a], at - by);
+        arrival_.high[a] = std::max(arrival_.high[a], at + by);
+      }
+    }
   }
   const float step = new_view_ || !(kept_settings.fade_seconds > 0)
                          ? 1.0f
@@ -241,7 +311,7 @@ void Lights::Update(const std::vector<Piece>& pieces, const Settings& settings, 
         ++room_.cut;
         continue;
       }
-      const float share = w.share * lamps::FadeShare(fade[w.prop]);
+      const float share = w.share * w.lift * lamps::FadeShare(fade[w.prop]);
       for (size_t i = 0; i < set.lights.size(); ++i) {
         lamps::Lamp light = set.lights[i];
         for (float& x : light.color) x *= share;

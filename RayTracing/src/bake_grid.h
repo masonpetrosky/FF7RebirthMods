@@ -42,9 +42,9 @@ FF7RT_BG_CONST kGridHeaderBytes = 16u;
 // height, a float each: for the log.
 FF7RT_BG_CONST kGridAheadAt = 80u;
 FF7RT_BG_CONST kGridAhead = 8u;
-// And, with the header, how much of the bake's own level the daylight is at the least that comes into such a place (0:
-// any): a float.
-FF7RT_BG_CONST kGridLeastAt = 112u;
+// And, with the header, how many times the daylight is raised at the most in such a place, where it is shown (1:
+// never), and up to how many times the bake's own level there: two floats.
+FF7RT_BG_CONST kGridRaiseAt = 112u;
 FF7RT_BG_CONST kGridCellsAt = 128u;
 FF7RT_BG_CONST kGridEnd = kGridCellsAt + kGridLevels * kGridCells * kGridCellBytes;
 

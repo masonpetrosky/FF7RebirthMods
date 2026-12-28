@@ -168,12 +168,17 @@ inline std::atomic<float> g_bounced_light{1.0f};
 // Tests of the daylight by the bake at each place (bake_light.hlsli). day: -1 by the bake, 0 every place shut off from
 // it, 1 every place open to it; 2 the day's light alone, 3 all but the day's. day_cap: how many times the bake's level
 // it may be in one shut off. day_shut: the share of the light in the open under which a place is shut off, in 1e-5
-// (from ten times it on it is open). 0: the build's own (bake_grid.hpp). day_least: how much of the bake's level it is
-// at the least, in percent (0 any, -1 the build's own).
-inline std::atomic<int> g_day{-1}, g_day_cap{0}, g_day_shut{0}, g_day_least{-1};
+// (from ten times it on it is open). 0: the build's own (bake_grid.hpp). day_raise: how many times it is raised at the
+// most where it is shown, in percent (100 never), day_up_to: up to how many times the bake's level (-1 the build's
+// own).
+inline std::atomic<int> g_day{-1}, g_day_cap{0}, g_day_shut{0}, g_day_raise{-1}, g_day_up_to{-1};
+// Tests of the light the lamps are given beside their own (lamp_lift.hpp): how many times its own strength a lamp has
+// with it at the most, in percent (100: none), and how many cd. fire_times: how many times a lamp's a fire has, in
+// percent. glow_times: the first of these for what glows (glow::Lift). -1: the build's own.
+inline std::atomic<int> g_lamp_times{-1}, g_lamp_most{-1}, g_fire_times{-1}, g_glow_times{-1};
 // The game's mist in what our mirrors show (mist.hlsli; tests, CaptureSequence toggle mist=0: without it).
 inline std::atomic<bool> g_mist{true};
-// A test of how much of what is shown is the artists' light (fill_light.hlsli), in percent (-1 the build's own).
+// A test of the least light a room has, as a share of the artists' (fill_light.hlsli), in percent (-1 the build's own).
 inline std::atomic<int> g_fill{-1};
 inline float g_ao_normal_bias = ff7rt::screen::kDefaultAoBias, g_ao_normal_scale = ff7rt::screen::kDefaultAoScale,
              g_ao_power = 1.0f;
@@ -1142,15 +1147,19 @@ struct LampWindow {
   // lamps::Settings::sure_share: the lamps that came, those of them at once with the view, and the new views;
   // move_near's found moved, and studio_radius's let go with their shot.
   uint32_t came = 0, came_at_once = 0, new_views = 0, moved = 0, dropped_shot = 0;
-  // Build 45: their grid (lamps::GridStats): the most entries, the most lamps in a cell and live ones, the updates
-  // whose grid was coarsened to fit and those with none (every lamp tested at every hit), the largest cell (cm).
-  uint32_t grid_entries = 0, grid_most = 0, grid_most_live = 0, grid_coarsened = 0, grid_none = 0;
+  // Build 45: their grid (lamps::GridStats): the most entries, the most lamps in a cell, whose own light reaches one
+  // and that bring one light beside it, the updates whose grid was coarsened to fit and those with none (every lamp
+  // tested at every hit), the largest cell (cm).
+  uint32_t grid_entries = 0, grid_most = 0, grid_most_own = 0, grid_most_lifted = 0, grid_coarsened = 0, grid_none = 0;
   float grid_cell = 0;
+  // lamps::Settings::lift: the most lamps given light beside their own, the strongest of them (cd), the last white.
+  uint32_t most_lifted = 0;
+  float strongest = 0, white = 0;
 };
 inline LampWindow g_lamp_window;
 // Stage 7 item 6 (docs/plan.md): glowing props as lights in the path-traced mode (the ini's GlowLights, the console's
-// "glow"): found on the GPU every glow::kFindFrames-th frame (glow.hpp), read back glow::kReadFrames frames later and
-// kept in g_glow under g_lamps_mutex, their pieces given in the lamps' slot (UpdateLamps); the window's counts for
+// "glow"): found on the GPU every glow::kFindFrames-th frame (glow.hpp), read back once the GPU has done it and kept
+// in g_glow under g_lamps_mutex, their pieces given in the lamps' slot (UpdateLamps); the window's counts for
 // the log.
 inline std::atomic<bool> g_glow_lights{true};
 inline std::atomic<bool> g_glow_ready{false};  // glow::Initialize done
@@ -1162,6 +1171,9 @@ struct GlowWindow {
   uint32_t most_past = 0, most_going = 0, cut = 0;  // glow::Lights::RoomStats: the most in an update, cut summed
   uint32_t tree_nodes = 0, tree_depth = 0;
   float brightest = 0;  // the brightest light given, its glow's luminance (nits)
+  // glow::Lift: the most props given more light than they glow with, and the strongest one's (cd).
+  uint32_t most_lifted = 0;
+  float strongest = 0;
 };
 inline GlowWindow g_glow_window;
 // The bounce cache's health (probes::Health; 2026-12-11, a hall run whose environment whitened): the window's frames

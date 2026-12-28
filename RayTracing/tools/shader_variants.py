@@ -7,12 +7,14 @@ A spec is a Python file with a dict VARIANTS, a variant each:
         "least4": {"defines": ["MOVING_LEAST=4"], "passes": ["PathIndirectChar", "MovingUpdate"]},
         "own_rays": {"bounce_test": 1024, "passes": []},
         "each_its_ray": {"pairs": 0, "passes": []},
+        "old_but_glow": {"edits": OLD, "pass_edits": {"PathGlow": []}, "passes": ["PathIndirectChar", "PathGlow"]},
     }
 
 `edits`: (file of src, text in it once, what takes its place); `defines`; `passes`: the compute passes to compile (the
-shader() lines of CMakeLists.txt, without the k), PASSES by default; `bounce_test`: probes::SetBounceTest's bits;
-`pairs`: probes::SetSceneryPairs. The sources stay as they are: each variant is compiled from a copy. Then, with the game
-closed:
+shader() lines of CMakeLists.txt, without the k), PASSES by default; `pass_edits`: those of a pass in the place of
+`edits`; `bounce_test`: probes::SetBounceTest's bits; `pairs`: probes::SetSceneryPairs. The sources stay as they are:
+each variant is compiled from a copy. Passes that run side by side hide each other's cost: what one costs shows when the
+rest is as it was (docs/lighting-tests.md). Then, with the game closed:
 
     python tools/shader_variants.py SPEC.py OUT
     python tools/rdc/replay_scene.py ../captures/guided-rt/kalm player --player-variants OUT --log LOG ... [--more ...]
@@ -86,13 +88,18 @@ def build(spec, out, only=()):
         for name, variant in variants.items():
             source = Path(temp) / name / "src"
             copy_with(variant.get("edits", ()), source)
+            sources = {}
+            for wanted, edits in variant.get("pass_edits", {}).items():
+                sources[wanted] = Path(temp) / name / wanted
+                copy_with(edits, sources[wanted])
             (out / name).mkdir()
             for number in ("bounce_test", "pairs"):
                 if number in variant:
                     (out / name / f"{number}.txt").write_text(str(variant[number]), "utf-8")
             for wanted in variant.get("passes", PASSES):
                 target = out / name / f"{wanted}.dxil"
-                job = pool.submit(compile_pass, dxc, source, known[wanted], variant.get("defines", ()), target)
+                own = sources.get(wanted, source)
+                job = pool.submit(compile_pass, dxc, own, known[wanted], variant.get("defines", ()), target)
                 jobs.append((name, wanted, job))
         for name, wanted, job in jobs:
             code, said = job.result()

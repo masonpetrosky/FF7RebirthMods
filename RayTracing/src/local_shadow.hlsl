@@ -503,6 +503,7 @@ float3 GameThinFilm(float2 uv) {
 
 #include "direct_light.hlsli"
 #include "lamp_grid.hlsli"
+#include "lamp_light.hlsli"
 
 // The surface DirectLight and ReSTIR DI light at a pixel (its point in translated world); false on the sky.
 bool DirectSurfaceAt(uint2 pixel, out GameSurface s, out float3 surface) {
@@ -641,7 +642,7 @@ void LampToRows(uint i, out float4 rows[7]) {
   const float4 c = asfloat(LampsIn.Load4(at + 32));
   const float4 d = asfloat(LampsIn.Load4(at + 48));
   rows[0] = float4(d.w, 0, 0, 0);  // DirectLight's reference form puts the same fill marker here
-  rows[1] = a;
+  rows[1] = float4(a.xyz, LampOwnReach(c, d.x, a.w));
   rows[2] = float4(b.xyz, 0);
   rows[3] = float4(c.xyz, 0);
   rows[4] = 0;
@@ -688,15 +689,16 @@ bool DiSameSurface(GameSurface a, float3 pos_a, float dist_a, GameSurface b, flo
   DiReservoir mine = EmptyDiReservoir();
   mine.M = 1.0;
   float mine_target = 0.0;
-  uint first, count, entries;
-  if (LampCell(surface - pre, true, first, count, entries) && count > 0) {
+  LampLists cell;
+  if (LampCell(surface - pre, cell) && cell.own > 0) {
+    const uint count = cell.own;
     const uint n_cand = max(di_candidates, 1u);
     const bool all_in_cell = count <= n_cand;
     const uint iters = all_in_cell ? count : n_cand;
     const float inv_pdf = all_in_cell ? 1.0 : float(count) / float(n_cand);
     [loop] for (uint k = 0; k < iters; ++k) {
       const uint idx = all_in_cell ? k : min(uint(Random(state) * float(count)), count - 1u);
-      const uint lamp_i = LampOfCell(entries, first, idx);
+      const uint lamp_i = LampOfCell(cell, idx);
       const float target = DiTarget(s, surface, pre, lamp_i);
       const float w = target * inv_pdf;
       mine.w_sum += w;

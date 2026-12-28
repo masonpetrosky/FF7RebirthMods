@@ -94,7 +94,8 @@ inline void CheckPlayerLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_
   fit.Attach(gpu.Uav(scene_fit::BufferBytes(width, height)));
   wrong.Attach(gpu.Uav(scene_fit::BufferBytes(width, height), 1));
   // The sky's level (sky_level.hlsli): 4 nits all over; of the sun `taken` off the marked cast and `region` off all
-  // within the region; a share `fill` of the artists' light under ours, `dim` of it left on marked surfaces.
+  // within the region; the least light of a room a share `fill` of the artists', `dim` of theirs left on marked
+  // surfaces.
   const auto level_words = [](float fill, float taken = 0, float region = 0, float dim = 1) {
     return std::vector<float>{4, 4, 4, 1, 0, 0, 0, 0, 0, 0, taken, region, fill, dim, 0, 0};
   };
@@ -434,6 +435,8 @@ inline void CheckPlayerLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_
     std::memcpy(made.data(), words.data(), words.size() * sizeof(float));
     return UploadSky(gpu, made);
   };
+  // And the artists' light under ours, as far as the place lacks light: in the cave our rays bring as much as it has,
+  // and in the open next to nothing of the 1000 nits.
   enum Bake : uint8_t { kNoWord, kCave, kOpenPlace, kBakes };
   constexpr float kUnder = bake_grid::kFill;
   // How open the wall is with the sheet 30 cm before it, by rays that count from 1 m on as open, a ray by its cosine to
@@ -468,7 +471,7 @@ inline void CheckPlayerLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_
       EffectTest effect;
       float level = 1.0f;   // the player's lift of the bounced light
       Bake bake = kNoWord;  // by which grid
-      bool under = false;   // the artists' light under ours
+      bool under = false;   // the artists' light under ours, where the place lacks light
     };
     for (const Run& run :
          {Run{EffectTest::kMirror}, Run{EffectTest::kBounce}, Run{EffectTest::kPath}, Run{EffectTest::kSeparate},
@@ -476,10 +479,11 @@ inline void CheckPlayerLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_
           Run{EffectTest::kMirror}, Run{EffectTest::kJoint, 2.0f}, Run{EffectTest::kPath, 1, kCave},
           Run{EffectTest::kPath, 1, kOpenPlace}, Run{EffectTest::kSeparate, 1, kCave},
           Run{EffectTest::kJoint, 1, kCave}, Run{EffectTest::kPath, 1, kCave, true},
-          Run{EffectTest::kSeparate, 1, kNoWord, true}, Run{EffectTest::kJoint, 2.0f, kNoWord, true},
-          Run{EffectTest::kPath}}) {
+          Run{EffectTest::kPath, 1, kOpenPlace, true}, Run{EffectTest::kSeparate, 1, kOpenPlace, true},
+          Run{EffectTest::kJoint, 2.0f, kOpenPlace, true}, Run{EffectTest::kPath}}) {
       const auto effect = run.effect;
       const float day = run.bake == kCave ? kCaveDay : 1;  // what the bake there lets through of the sky
+      const double under = run.under && run.bake == kOpenPlace ? kUnder : 0;
       settings.bounced_level = run.level;
       in.sky_level = levels[run.bake][run.under]->GetGPUVirtualAddress();
       if (run.bake != bake_before) {
@@ -670,15 +674,15 @@ inline void CheckPlayerLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_
           }
           // What is shown is what the rays find: the open sky's light with nothing before the wall (4, and half of it
           // from below the horizon), also where the bake is black, and hardly any with the sheet there. And where the
-          // artists' light lies under it, that share of the bake's 2, less than half of it behind the sheet.
+          // artists' light lies under it, over that a share of the bake's 2, less than half of it behind the sheet.
           if (gi_on && valid && k >= 9) {
             if (k == 9 && phase < 2)
               std::printf(
                   "The player's light (%s) x%.0f, the day x%.2f, %.2f of it the artists', effect %d, %s: %.3f, and "
                   "%.3f where the bake is black\n",
-                  moving ? "moving" : "static", run.level, day, run.under ? kUnder : 0.0f, static_cast<int>(effect),
+                  moving ? "moving" : "static", run.level, day, under, static_cast<int>(effect),
                   occluded ? "blocked" : "clear", light, unlit);
-            const double under = run.under ? kUnder : 0, ours = (1 - under) * run.level * day;
+            const double ours = run.level * day;
             const double artists = under * run.level * 2 * 15 / 16 * (occluded && !moving ? kOpenBehind : 1);
             const double least = occluded ? 0 : 2.4 * ours, most = (occluded ? 1.2 : day < 1 ? 3.8 : 3.2) * ours;
             // (Where the bake is black the picture has the game's light too: none. It is a narrow strip, by few rays.)
@@ -920,16 +924,35 @@ inline void CheckPlayerLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_
     check(variance(0) > 0 && variance(1) < 0.45 * variance(0), "rough reflections still use one ray of four");
   }
 
-  // The artists' light under ours. All of what is shown: the bake's 2, as far as a surface is open near by
-  // (kOpenBehind), a quarter of it on the marked surfaces where the shot leaves them a
-  // quarter; none where the bake is black. A share of it: the mean of the two by that share, at each pixel. Of a
-  // reflection, the share as far as the surface is no mirror (or has no rays of its own for it), and of the game's part
-  // the captures by the square of what its screen-space one leaves open.
+  // The artists' light under ours, where the place has next to none of its own for what they have there: the probes ask
+  // under a grid of kBright nits. (The pictures then have one near what the screen reflects.) As much of it
+  // as they have: the bake's 2, as far as a surface is open near by (kOpenBehind), a quarter of
+  // it on the marked surfaces where the shot leaves them a quarter; none where the bake is black. The least a room has
+  // of it: that share, over ours whole, at each pixel. Of a reflection, the same as far as the surface is no mirror (or
+  // has no rays of its own for it), and of the game's part the captures by the square of what its screen-space one
+  // leaves open. And none at all where the bake has no word of the place.
   {
-    constexpr float kLeft = 0.25f;
-    ComPtr<ID3D12Resource> alone, under;
-    alone.Attach(make_level(level_words(1, 0, 0, kLeft)));
-    under.Attach(make_level(level_words(kUnder, 0, 0, kLeft)));
+    constexpr float kLeft = 0.25f, kBright = 2e6f;
+    const float near_nits = 2 / in.pre_exposure;
+    ComPtr<ID3D12Resource> bright, alone, under, none, unknown;
+    bright.Attach(make_grid(kBright, level_words(kUnder)));
+    alone.Attach(make_grid(near_nits, level_words(1, 0, 0, kLeft)));
+    under.Attach(make_grid(near_nits, level_words(kUnder, 0, 0, kLeft)));
+    none.Attach(make_grid(near_nits, level_words(0, 0, 0, kLeft)));
+    unknown.Attach(make_level(level_words(1, 0, 0, kLeft)));
+    // (What a place lacks is the probes' word: all of them have to have been asked under the level.)
+    const auto measured_by = [&](ID3D12Resource* level) {
+      in.sky_level = level->GetGPUVirtualAddress();
+      update(2 * *std::max_element(std::begin(settings.periods), std::end(settings.periods)));
+    };
+    measured_by(unknown.Get());
+    {
+      const Picture shown = picture(true, unknown.Get(), false, 0);
+      double most = 0;
+      for (size_t i = 0; i < n; ++i) most = std::max(most, static_cast<double>(theirs_at(shown.diffuse, i)));
+      check(most == 0, "the artists' light in a place that the bake has no word of");
+    }
+    measured_by(bright.Get());
     const auto step = [](float edge) {
       const float t = std::clamp((edge - 0.10f) / 0.52f, 0.0f, 1.0f);
       return t * t * (3 - 2 * t);
@@ -937,13 +960,14 @@ inline void CheckPlayerLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_
     for (const bool path : {true, false}) {
       for (const bool marked : {false, true}) {
         double all[2] = {}, counts[2] = {}, hair = 0, most_black = 0;  // [bodies, not their hair]
+        double mirrored = 0, mirrored_right = 0;
         size_t off = 0, glossy_off = 0;
         for (uint32_t k = 0; k < 4; ++k) {
-          const Picture ours = picture(path, sky.Get(), marked, k), theirs = picture(path, alone.Get(), marked, k),
+          const Picture ours = picture(path, none.Get(), marked, k), theirs = picture(path, alone.Get(), marked, k),
                         both = picture(path, under.Get(), marked, k);
           for (size_t i = 0; i < n; ++i) {
             const size_t x = i % width;
-            const float shown = shown_at(theirs.diffuse, i, 1);
+            const float shown = theirs_at(theirs.diffuse, i);
             if (x < width / 16) {
               most_black = std::max(most_black, static_cast<double>(shown));
             } else if (x >= 7 * width / 8) {
@@ -954,47 +978,53 @@ inline void CheckPlayerLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_
             }
             for (int j = 0; j < 3; ++j) {
               // (Where the bake is black there is the artists' light too: none. A mark has steps of 3%.)
-              const float share = shown_at(theirs.diffuse, i, j) * kUnder,
-                          right = shown_at(ours.diffuse, i, j) * (1 - kUnder) + share;
+              const float share = shown * kUnder, right = shown_at(ours.diffuse, i, j) + share;
               off += std::fabs(shown_at(both.diffuse, i, j) - right) > 0.003f * right + 0.03f * share + 1e-4f;
             }
             if (!path && x >= 7 * width / 8) continue;
             const float rough = static_cast<float>(b[4 * i + 2]) / 255 * (b[4 * i + 3] == 3 ? 0.93655f : 1);
             // (Path tracing's rough surfaces reflect what their diffuse rays find: they have the whole share here.)
             const float broad = x >= 7 * width / 8 || (path && rough >= 0.35f) ? 1 : step(rough);
-            const float share = 1 - broad * kUnder, captures = 0.75f * 0.75f;
+            const float share = broad * kUnder, captures = 0.75f * 0.75f;
+            // (As far as it is a mirror it shows the grey sheet as the eye sees it there: with as much of their light
+            // over ours as the shot leaves on a thing with the mark. fill_light.hlsli, SeenLight. None in a frame that
+            // has no ray for the pixel; and a ray counts for more or less than their mean, so a pixel has some slack.)
+            const float sheet = half_at(ours.reflection, i, 0) > 0 ? (1 - broad) * 0.35f * 2 * kLeft * kUnder : 0;
             for (int j = 0; j < 4; ++j) {
               const float game_part = j == 3 ? captures : 0.5f * (1 - captures);
               const float was = half_at(ours.reflection, i, j) - (j == 3 ? 2.0f : 0.0f);
               const float now = half_at(both.reflection, i, j) - (j == 3 ? 2.0f : 0.0f);
-              const float right = game_part * (1 - share) + was * share;
-              glossy_off += std::fabs(now - right) > 0.004f * right + 2e-3f;
+              const float part = j == 3 ? 0 : sheet, right = game_part * share + was + part;
+              glossy_off += std::fabs(now - right) > 0.004f * right + 2e-3f + 0.7f * part;
+              if (part > 0) mirrored += now - was - game_part * share, mirrored_right += part;
             }
           }
         }
         for (int body = 0; body < 2; ++body) all[body] /= std::max(counts[body], 1.0);
         std::printf(
-            "The artists' light alone, %s, %s: %.3f on the wall, %.3f on skin and eyes, %.3f on hair, at most %.3f "
-            "where the bake is black; as a share of what is shown %zu and %zu values wrong\n",
+            "All of the artists' light, %s, %s: %.3f on the wall, %.3f on skin and eyes, %.3f on hair, at most %.3f "
+            "where the bake is black; the least a room has of it, %zu and %zu values wrong, a mirror's x%.3f\n",
             path ? "path tracing" : "ray tracing", marked ? "marked" : "unmarked", all[0], all[1], hair, most_black,
-            off, glossy_off);
+            off, glossy_off, mirrored / mirrored_right);
         const double right = 2 * kOpenBehind * (marked ? kLeft : 1.0f),
                      of_bodies = right * kOpenBehindBodies / kOpenBehind;
         check(std::abs(all[0] / right - 1) < 0.04 && std::abs(all[1] / of_bodies - 1) < 0.04,
               "the artists' light is not the bake's as far as a surface is open");
         check(hair > 0.5 * right && hair < 2 * right, "the artists' light on hair");
         check(most_black == 0, "the artists' light where they have none");
-        check(off < n / 200, "their share of the light is not a mean of the two");
-        check(glossy_off < n / 200, "their share of a reflection is not a mean of the two");
+        check(off < n / 200, "the light shown is not ours and the artists' share of theirs");
+        check(glossy_off < n / 200, "a reflection is not ours and the artists' share of theirs");
+        check(std::abs(mirrored / mirrored_right - 1) < 0.03, "what a mirror shows of the artists' light on a thing");
       }
     }
     // Where the bake has the place far darker or far brighter than what the screen reflects there: the game's part as
     // its mean of logarithms has it with captures as bright as the bake (reflections.hlsl, GameReflection).
     for (const float nits : {0.1f, 1000.0f}) {
-      ComPtr<ID3D12Resource> none, share;
-      none.Attach(make_grid(nits, level_words(0)));
+      // (No update of the probes in between: the place lacks light as before.)
+      ComPtr<ID3D12Resource> without, share;
+      without.Attach(make_grid(nits, level_words(0)));
       share.Attach(make_grid(nits, level_words(kUnder)));
-      const Picture ours = picture(true, none.Get(), false, 0), both = picture(true, share.Get(), false, 0);
+      const Picture ours = picture(true, without.Get(), false, 0), both = picture(true, share.Get(), false, 0);
       const float over = std::log2(0.5f / (nits * in.pre_exposure)), open = 0.75f;
       const float screen = 0.5f * (1 - open * open) * std::exp2(-open * std::max(over, 0.0f)),
                   captures = open * open * std::exp2((1 - open) * std::min(over + 5, 0.0f));
@@ -1006,9 +1036,9 @@ inline void CheckPlayerLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_
         for (int j = 0; j < 4; ++j) {
           const float marker = j == 3 ? 2.0f : 0.0f;
           const float was = half_at(ours.reflection, i, j) - marker, now = half_at(both.reflection, i, j) - marker;
-          const float right = was * (1 - kUnder) + (j == 3 ? captures : screen) * kUnder;
+          const float right = was + (j == 3 ? captures : screen) * kUnder;
           off += std::fabs(now - right) > 0.05f * right + 2e-3f;
-          parts[j == 3] += (now - was * (1 - kUnder)) / kUnder / (j == 3 ? 1.0 : 3.0);
+          parts[j == 3] += (now - was) / kUnder / (j == 3 ? 1.0 : 3.0);
           ++values;
         }
       }
@@ -1019,6 +1049,7 @@ inline void CheckPlayerLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_
           nits, parts[0] / pixels, parts[1] / pixels, screen, captures, off, values);
       check(values > n && off < values / 100, "the game's reflection where the screen and the bake differ");
     }
+    measured_by(sky.Get());
   }
 
   // A low sun shines in between the wall and the sheet, onto the sheet. The wall's polish mirrors it, and skin, eyes

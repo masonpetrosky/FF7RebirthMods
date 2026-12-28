@@ -53,6 +53,7 @@
 #include "direct_history.hpp"
 #include "draws.hpp"
 #include "gpu.hpp"
+#include "lamp_draws.hpp"
 #include "light_shape.hpp"
 #include "player_lighting.hpp"
 #include "probe_memory.hpp"
@@ -431,6 +432,7 @@ int main(int argc, char** argv) {
   if (wanted("shown_light")) ff7rt::test::CheckShownLight(gpu, check);
   if (wanted("light_shape")) ff7rt::test::CheckLightShape(gpu, check);
   if (wanted("sun_on_cast")) ff7rt::test::CheckSunOnCast(gpu, check, view, kNearPlane, kTanX, kTanY);
+  if (wanted("lamp_draws")) ff7rt::test::CheckLampDraws(gpu, check, view_buffer, blocker(180, 4000 - 125), kWall);
   const ff7rt::test::MemoryScenes rooms = {scene({{kWideRoom}, {kRoomOutside}}),
                                            scene({{kNarrowRoom}, {kRoomOutside}}),
                                            scene({{kThinRoom}}),

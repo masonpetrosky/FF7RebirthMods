@@ -78,6 +78,7 @@ float3 GameThinFilm(float2 uv) {
 
 #include "direct_light.hlsli"
 #include "lamp_grid.hlsli"
+#include "lamp_light.hlsli"
 #include "sun_map.hlsli"
 #include "sun_scale.hlsli"
 
@@ -272,6 +273,8 @@ float DrawnShare(uint marks) {
   return share == 0 ? 1.0 : float(FF7RT_LAMP_SHARE_WHOLE) / float(share);
 }
 
+// A record as the game's own rows of a light. (What it may have beside the game's light is not the direct light's:
+// lamp_light.hlsli.)
 void LampToRows(uint i, out float4 rows[7]) {
   const uint at = i * 64;
   const float4 a = asfloat(LampsIn.Load4(at));
@@ -279,7 +282,7 @@ void LampToRows(uint i, out float4 rows[7]) {
   const float4 c = asfloat(LampsIn.Load4(at + 32));
   const float4 d = asfloat(LampsIn.Load4(at + 48));
   rows[0] = float4(0, 0, 0, d.w);  // lamps::FromUniforms marks fill in the spare component
-  rows[1] = a;
+  rows[1] = float4(a.xyz, LampOwnReach(c, d.x, a.w));
   rows[2] = float4(b.xyz * DrawnShare(asuint(d.y)), 0);
   rows[3] = float4(c.xyz, 0);
   rows[4] = 0;
@@ -329,9 +332,9 @@ float DiTargetIn(ByteAddressBuffer lamps, GameSurface s, float3 surface, float3 
     nol = GameWrapNoL(nol_raw, b.w, falloff);
     if (!(nol > 0.0) && !(omni > 0.0)) return 0.0;
   }
-  float mask = 1.0 - q * q;
-  mask *= mask;
   const float4 c = asfloat(lamps.Load4(at + 32));
+  float mask = LampWindow(dist_sqr, LampOwnReach(c, asfloat(spot_and_marks.x), a.w));
+  if (!(mask > 0.0)) return 0.0;
   if (c.w > -2.0) {
     const float spot_cos = dot(l, c.xyz) - c.w;
     if (!(spot_cos > 0.0)) return 0.0;
@@ -741,8 +744,9 @@ static const float kWeakLamp = 0.05;  // less than this share of the place's lig
     // every pixel of it is one newly in view, as a pixel whose history does not agree is. (A cut's went on being read
     // until 2026-12-24: a wall or a seat that both shots showed kept twenty frames' worth of samples of lamps that
     // were gone, and the new shot's own came in over half a second.)
-    uint first, count, entries;
-    const bool has_lamps = LampCell(surface - pre, true, first, count, entries) && count > 0;
+    LampLists cell;
+    const bool has_lamps = LampCell(surface - pre, cell) && cell.own > 0;
+    const uint count = cell.own;
     const bool few = !body && has_lamps && count <= kFewLamps;
     const bool chosen = !body && !few;  // its lamp is chosen among many, with those of the frame before
     const bool moves = (flags & kFlagVelocity) != 0 && Velocity.Load(int3(pixel, 0)).x != 0.0;
@@ -911,7 +915,7 @@ static const float kWeakLamp = 0.05;  // less than this share of the place's lig
       DiReservoir tail = EmptyDiReservoir();
       float tail_target = 0.0;
       [loop] for (uint k = 0; k < count; ++k) {
-        const uint lamp_i = LampOfCell(entries, first, k);
+        const uint lamp_i = LampOfCell(cell, k);
         const float target = DiTarget(s, surface, pre, lamp_i);
         if (!(target > 0.0)) continue;
         uint ev_lamp = lamp_i;
@@ -1033,7 +1037,7 @@ static const float kWeakLamp = 0.05;  // less than this share of the place's lig
         if (two_samples) extra.M = 1.0;
         [loop] for (uint k = 0; k < iters; ++k) {
           const uint idx = all_in_cell ? k : min(uint(Random(state) * float(count)), count - 1u);
-          const uint lamp_i = LampOfCell(entries, first, idx);
+          const uint lamp_i = LampOfCell(cell, idx);
           const float target = DiTarget(s, surface, pre, lamp_i);
           const float w = target * inv_pdf;
           mine.w_sum += w;
@@ -1054,7 +1058,7 @@ static const float kWeakLamp = 0.05;  // less than this share of the place's lig
         if (two_samples && !all_in_cell) {
           [loop] for (uint k = 0; k < iters; ++k) {
             const uint idx = min(uint(Random(state) * float(count)), count - 1u);
-            const uint lamp_i = LampOfCell(entries, first, idx);
+            const uint lamp_i = LampOfCell(cell, idx);
             const float target = DiTarget(s, surface, pre, lamp_i);
             const float w = target * inv_pdf;
             extra.w_sum += w;
@@ -1309,11 +1313,12 @@ static const float kWeakLamp = 0.05;  // less than this share of the place's lig
     total_light = body ? (IsBody(s.model) ? 0.1 : 0.3) / max(pre_exposure, 1e-6) : 0.0;
     total_diffuse = 0;
   } else if ((test_bits & 96u) != 0) {
-    uint first, count, entries, strongest = ~0u;
+    LampLists cell;
+    uint strongest = ~0u;
     float best = 0.0;
-    if (LampCell(surface - pre, true, first, count, entries))
-      for (uint k = 0; k < min(count, 256u); ++k) {
-        const uint lamp_i = LampOfCell(entries, first, k);
+    if (LampCell(surface - pre, cell))
+      for (uint k = 0; k < min(cell.own, 256u); ++k) {
+        const uint lamp_i = LampOfCell(cell, k);
         const float target_i = DiTarget(s, surface, pre, lamp_i);
         if (target_i > best) {
           best = target_i;

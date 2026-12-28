@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <vector>
 
+#include "lamp_lift.hpp"
 #include "lamp_marks.h"
 #include "lamp_pattern.h"
 
@@ -57,7 +58,8 @@ struct Lamp {
   float source_radius;
   float direction[3];
   float spot_cos;  // -2: a point light
-  float spot_scale;
+  float
+      spot_scale;  // (a point light's direction and scale: 0, or what it is given beside its own light: lamp_lift.hpp)
   // The kept list's marks (lamp_marks.h). FF7RT_LAMP_MARKED, lamps build 4: its coming, going or a change of its colour
   // is recent: a probe whose rays meet its reach then follows its light at the base hysteresis (probes.hlsl). A lamp
   // gone is given on that long with no colour, its mark alone. The others are for path tracing's direct light, which
@@ -209,6 +211,17 @@ struct Settings {
   // fixtures of the towns have at most 25) or it was drawn in this one shot alone, for less than shot_seconds.
   float studio_radius = 25;
   double shot_seconds = 15;
+  // The light the lamps are given beside their own (lamp_lift.hpp), by the picture's white (nits: 1 over the frame's
+  // pre-exposure; 0: the last one known, and while none is no lamp is given any). With a lamp new in play it comes in
+  // over fade_seconds, whether or not that came with the view: it reaches farther than the lamp the game draws, into
+  // what the last picture showed without it. A change of the white is followed over white_seconds. At a cut all of it
+  // is there at once; and the engine may know a cut's own white some updates late (white_late), which makes it a cut
+  // again: `next_shot` its number then (as NewView's).
+  LiftSettings lift;
+  float white = 0;
+  double white_seconds = 0.5;
+  uint32_t white_late = 8;
+  int next_shot = -1;
   // Stage 7 item 6, the glowing props (glow.hpp): lights we find, not the game's, that may move (the prop moved) or
   // change their key (the game drew another of the prop's meshes, a coarser one far off). Following, a kept light
   // that is not the same light as one found (SameLight) is the nearest found within follow_near cm, or follow_share
@@ -239,6 +252,9 @@ struct Stats {
   bool new_view = false;
   uint32_t cut = 0;       // the lamps a camera cut brought, took or gave another light (KeptList::NewView's `shot`)
   uint32_t pending = 0;   // Settings::confirm_updates: new lamps not yet kept
+  uint32_t lifted = 0;    // Settings::lift: the kept lamps given light beside their own,
+  float strongest = 0;    // the most one has with it (cd),
+  float white = 0;        // and the white they go by (nits)
   uint32_t followed = 0;  // Settings::follow and move_near: kept lamps found moved (or with another key)
   // The box round twice the reach of `cut`'s lamps (world, cm; none: its low side over its high): past it a lamp's
   // light comes off what it lights alone, seen small.
@@ -299,9 +315,14 @@ class KeptList {
     uint32_t shots = 1, last_shot = 0;
     // The count of the shots (NewView's) as a cut brought it, took it or gave it another light; -1: none did.
     int cut = -1;
+    // Settings::lift: what it is given now, how far that is in (0-1, linear in time) and what it was at its last mark.
+    Lift lift;
+    float lift_in = 0, lift_marked = 0;
   };
   static uint32_t ChangeMarks(const Entry& e);
   Lamp Given(const Entry& e) const;
+  // Follows the white (Settings::white). Whether it is a cut's own that has come only now.
+  bool SeeWhite(const Settings& settings, double dt, bool new_view);
   double last_now_ = -1;                         // the last update's time (s); below 0, none
   float last_clip_[16] = {}, last_pre_[3] = {};  // the last update's view (Settings::sure_share)
   bool have_last_view_ = false;
@@ -313,6 +334,11 @@ class KeptList {
   std::vector<Entry> pending_;  // new lamps not yet found Settings::confirm_updates times in a row
   std::vector<Lamp> lamps_, given_;
   std::vector<uint32_t> remap_, before_;
+  float white_ = 0;
+  uint32_t white_late_ = 0;  // updates left in which a jump of it is a cut's
+  LiftSettings lift_;
+  std::vector<Lamp> own_;  // (for LiftsFor: the kept lamps as the game has them)
+  std::vector<Lift> lifts_;
   Stats stats_;
 };
 
@@ -336,9 +362,12 @@ float FadeShare(float f);
 // upload slot, so that a hit tests only the lamps whose cull sphere meets its cell (lamps.hlsli, LampsOverPi; capture
 // 9367: at most 6 of 125 lamps reach a point). Its bytes, in words: origin (world, cm, float3), 1 / the cell's size
 // (float); the cells along x, y, z (uint3; 0: no grid, every lamp tested), the entries' start in bytes from the grid's
-// start (uint); then a uint2 a cell (its first entry; its count in the low 16 bits, and in the high 16 how many of them
-// are live, a colour above 0, listed first), x fastest; then the entries (a lamp's index, uint). Build 45: a ray's hit
-// (LampsOverPiStochastic) reads a cell's live lamps alone; only the probes' marks (LampsOverPi) read the gone ones.
+// start (uint); then a uint2 a cell, x fastest: lamp_marks.h's words of what it lists; then the entries, a uint each: a
+// lamp's index in the low 16 bits. A cell lists first the lamps that have no light but the game's, then of those with
+// one beside it (lamp_lift.hpp) those whose own light reaches the cell and then the rest, each in the lamps' order;
+// last the gone ones (no colour: there for their marks). So the direct light reads the lamps that the game would light
+// the cell by, and no more for the light that others have been given. Of those with such a light the high 16 bits of an
+// entry say how much of it there is theirs, summed up to and with each, in 65535ths: by that a surface draws one.
 constexpr uint32_t kGridHeaderBytes = 32;
 constexpr uint32_t kGridMaxCells = 4096;
 constexpr uint32_t kGridMaxEntries = 16384;
@@ -349,8 +378,9 @@ struct GridStats {
   uint32_t dims[3] = {};  // 0: no cells, every lamp tested at every hit
   float cell = 0;         // cm
   uint32_t entries = 0;
-  uint32_t most = 0, most_live = 0;  // the most lamps a cell lists, and the most live ones
-  uint32_t coarsened = 0;            // times its cells were grown to keep within kGridMaxEntries
+  // The most lamps a cell lists; the most whose own light reaches one, and the most that bring it one beside that.
+  uint32_t most = 0, most_own = 0, most_lifted = 0;
+  uint32_t coarsened = 0;  // times its cells were grown to keep within kGridMaxEntries
 };
 // The grid over `count` lamps' cull spheres (a gone lamp's too: its mark reaches as far), cubic cells of at least
 // kGridMinCell, as many as kGridMaxCells allow; past kGridMaxEntries, cells 1.25 times larger until they fit (build 45:

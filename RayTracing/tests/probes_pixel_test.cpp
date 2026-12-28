@@ -264,7 +264,9 @@ void RunProbesPixelChecks(Context& ctx) {
         contact_frames, view_ratio, counted, same * share, darker * share, much_darker * share, brighter * share);
     // Kalm (the suite's view, 24 frames, 2026-12-05): 0.986x, 0.32% below 0.7x, 0.053% above 1.25x; The Hold's bar
     // (8760, 64 frames): 0.939x, 5.35%, 0.37%.
-    check(view_ratio > 0.95 && view_ratio <= 1.0, "contact shading moves the view's light more than a little");
+    // Kalm's street, since what a ray meets of a body or a prop is lit as it faces (2026-12-28): 0.999x, 0.61%, 0.119%.
+    // By the way back along the ray, as before, a sunlit crate seen from the ground beside it was in the dark (0.977x).
+    check(view_ratio > 0.95 && view_ratio <= 1.01, "contact shading moves the view's light more than a little");
     check(much_darker * share >= 0.1, "contact shading darkens nothing beside the characters and props");
     check(brighter * share < 0.2, "contact shading makes pixels much brighter");
     // The characters' and props' own pixels, each its own light (no means across their edges).
@@ -289,10 +291,12 @@ void RunProbesPixelChecks(Context& ctx) {
         people_brighter * people_share);
     // Kalm (24 frames, 2026-12-05): 0.965x, 0.86% below 0.5x (between Cloud's arm and body, behind his knee), 1.84%
     // above 1.25x: the undersides of folds over sunlit cloth (Cloud's trousers at the knee, the belt), whose rays now
-    // meet that cloth, not the ground beyond it (in sunlight a bounce brighter than the ground's).
-    check(people_ratio > 0.8 && people_ratio < 1.0, "the characters' contact moves their light too much or not at all");
+    // meet that cloth, not the ground beyond it (in sunlight a bounce brighter than the ground's). Kalm's street, that
+    // cloth lit as it faces: 1.008x, 0.65% below 0.5x, 4.1% above 1.25x, and 0.995 of the light by rays of each hit's
+    // own (the street's own_rays).
+    check(people_ratio > 0.8 && people_ratio < 1.03, "the characters' contact moves their light too much");
     check(people_much * people_share >= 0.2, "the characters' contact darkens nothing much");
-    check(people_brighter * people_share < 3.0, "the characters' contact makes their pixels much brighter");
+    check(people_brighter * people_share < 6.0, "the characters' contact makes their pixels much brighter");
     if (!images.empty()) {
       std::vector<float> ratio(pixels * 3, 1.0f);
       for (size_t p = 0; p < pixels; ++p)

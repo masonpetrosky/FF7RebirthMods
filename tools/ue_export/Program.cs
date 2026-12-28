@@ -2,6 +2,7 @@
 // are unversioned, so it needs the property map UE4SS dumped: gamedata/usmap). Game-wide investigation tool
 // (the ray tracing's lights: RayTracing/docs/plan.md, "The bake's light").
 // Usage: ue_export <Paks dir> <usmap> <oo2core_9_win64.dll> <out dir> <package path> [<package path> ...]
+//        ue_export <Paks dir> <usmap> <oo2core_9_win64.dll> --list <regular expression>   (the packages' paths)
 //        ue_export --games   (CUE4Parse's game versions that name Final Fantasy)
 // A package path as the game names it, e.g. End/Content/Level/Game/Field/1360-FERRY/Layout/1360-FERRY_Light.umap.
 using CUE4Parse.Compression;
@@ -33,6 +34,11 @@ provider.Initialize();
 provider.SubmitKey(new FGuid(), new FAesKey("0x0000000000000000000000000000000000000000000000000000000000000000"));
 provider.PostMount();
 Console.WriteLine($"{provider.Files.Count} files");
+if (args[3] == "--list") {
+  var wanted = new System.Text.RegularExpressions.Regex(args[4], System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+  foreach (var name in provider.Files.Keys.Where(k => wanted.IsMatch(k)).Order()) Console.WriteLine(name);
+  return 0;
+}
 Directory.CreateDirectory(args[3]);
 for (var i = 4; i < args.Length; ++i) {
   var path = args[i];

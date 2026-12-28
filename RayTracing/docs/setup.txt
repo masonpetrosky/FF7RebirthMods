@@ -71,10 +71,12 @@ Choosing lighting
   and lamps, bounced light, reflections and occlusion together. It keeps
   your ray tracing choices for when you switch back.
 * With path tracing, global illumination or reflections on, bounced
-  light comes from the rays, over a third of the light the game's
-  artists placed by hand. Light and shade are more distinct than in
-  the game and some rooms are darker. If a place is too dark for you,
-  raise Bounced light. The sun and the lamps keep their level.
+  light comes from the rays, and lamps and fires light what is near
+  them as strongly as they look. Light and shade are more distinct
+  than in the game and some rooms are darker. A room without lamps or
+  windows of its own keeps part of the light the game's artists gave
+  it. If a place is too dark for you, raise Bounced light. The sun
+  and the lamps keep their level.
 * Each effect and path tracing start on Performance. Try Quality one
   setting at a time if you have GPU headroom. AO settings also let you
   adjust strength and radius. Reset restores 0.80, 90 cm and Performance.

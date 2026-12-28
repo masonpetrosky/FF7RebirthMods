@@ -346,11 +346,11 @@ std::string Literal(float value) {
 }
 
 // The artists' part of the light on what we light, as the game shows it (composite_patch.hpp, kOurs). `b` and
-// `b_scaled` are B's channels as loaded and in the composite's units; `steered` what the composite makes of B; `lit`
-// our light with their part added, for the lines from `first_use` on.
+// `b_scaled` are B's channels as loaded and in the composite's units; `steered` what the composite makes of B, and
+// `dimmer` its m; `lit` our light with their part added, for the lines from `first_use` on.
 bool PatchFill(const Ir& ir, const std::string b[4], const std::string b_scaled[3], const std::string steered[3],
-               size_t first_use, std::vector<std::string>& lines, std::map<size_t, std::vector<std::string>>& before,
-               std::string lit[3], std::string* why) {
+               const std::string& dimmer, size_t first_use, std::vector<std::string>& lines,
+               std::map<size_t, std::vector<std::string>>& before, std::string lit[3], std::string* why) {
   using namespace ff7rt::fill_mark;
   std::string a[4], a_scaled[3];
   if (!LoadChannels(ir, "EnvironmentIrradianceATexture", 3, a, why)) return false;
@@ -408,9 +408,30 @@ bool PatchFill(const Ir& ir, const std::string b[4], const std::string b_scaled[
     for (const size_t i : uses->second)
       if (i <= to || i >= first_use || !ReplaceOperand(lines[i], b_scaled[c], was))
         return Fail(why, "B's channel " + n + " is read elsewhere than in the steering");
+  }
+  // Their part, whole; where m is under 1 only as much of it as ours falls short of it by.
+  std::vector<std::string>& add = before[first_use];
+  for (int c = 0; c < 3; ++c)
+    add.push_back("  %ff7rt.theirs." + std::to_string(c) + " = fmul fast float " + steered[c] + ", %ff7rt.part");
+  const auto luminance = [&](const std::string& r, const std::string& g, const std::string& blue) {
+    return "call float @dx.op.dot3.f32(i32 55, float " + r + ", float " + g + ", float " + blue + ", " + luma + ")";
+  };
+  for (const std::string& line : {
+           "own.l = " + luminance(b_scaled[0], b_scaled[1], b_scaled[2]),
+           "theirs.l = " + luminance("%ff7rt.theirs.0", "%ff7rt.theirs.1", "%ff7rt.theirs.2"),
+           std::string("short.l = fsub fast float %ff7rt.theirs.l, %ff7rt.own.l"),
+           std::string("short.is = fcmp fast ogt float %ff7rt.short.l, 0.000000e+00"),
+           std::string("short.by = fdiv fast float %ff7rt.short.l, %ff7rt.theirs.l"),
+           std::string("short = select i1 %ff7rt.short.is, float %ff7rt.short.by, float 0.000000e+00"),
+           "dimmed = fcmp fast olt float " + dimmer + ", 1.000000e+00",
+           std::string("add = select i1 %ff7rt.dimmed, float %ff7rt.short, float 1.000000e+00"),
+       })
+    add.push_back("  %ff7rt." + line);
+  for (int c = 0; c < 3; ++c) {
+    const std::string n = std::to_string(c);
     lit[c] = "%ff7rt.lit." + n;
-    before[first_use].push_back("  %ff7rt.theirs." + n + " = fmul fast float " + steered[c] + ", %ff7rt.part");
-    before[first_use].push_back("  " + lit[c] + " = fadd fast float " + b_scaled[c] + ", %ff7rt.theirs." + n);
+    add.push_back("  %ff7rt.added." + n + " = fmul fast float %ff7rt.theirs." + n + ", %ff7rt.add");
+    add.push_back("  " + lit[c] + " = fadd fast float " + b_scaled[c] + ", %ff7rt.added." + n);
   }
   return true;
 }
@@ -482,7 +503,7 @@ bool PatchText(std::string& text, Mode mode, std::string* why, bool reflections)
     // walls our rays have met. AmbiguousLightB, a light of the game's own, stays as it was.
     std::string lit[3];
     if (mode == Mode::kOurs) {
-      if (!PatchFill(ir, b, b_scaled, probe_light, diffuse_line[0], lines, before, lit, why)) return false;
+      if (!PatchFill(ir, b, b_scaled, probe_light, m, diffuse_line[0], lines, before, lit, why)) return false;
     } else {
       before[diffuse_line[0]].push_back("  %ff7rt.ours = fcmp fast ogt float " + b[3] + ", 1.500000e+00");
     }

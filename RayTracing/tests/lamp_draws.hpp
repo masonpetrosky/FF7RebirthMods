@@ -1,0 +1,153 @@
+// The lamps' light by one drawn at random against the sum over all of them (src/lamps.hlsli, src/lamp_grid.hlsli): what
+// a ray's hit takes, with and without asking for the lamps' marks, and what a pixel takes of the light that some have
+// beside their own (src/lamp_lift.hpp). On a wall with a sheet 1.8 m before a part of it: 48 lamps before the sheet and
+// behind it, every third with such a light, some spots, one gone, their grid as BuildGrid makes it. The mean of
+// thousands of draws is the sum at every point, within the noise, and over all points together within 1%.
+// SPDX-License-Identifier: MIT
+
+#pragma once
+
+#include <wrl/client.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <random>
+#include <string>
+#include <vector>
+
+#include "compute.hpp"
+#include "gpu.hpp"
+#include "kLampDraws.h"
+#include "lamp_lift.hpp"
+#include "lamps.hpp"
+
+namespace ff7rt::test {
+
+// `tlas`: a wall across x, `wall` cm ahead, and the sheet before it from `sheet_from` cm to the side on.
+inline void CheckLampDraws(Gpu& gpu, Checks& check, ID3D12Resource* view, D3D12_GPU_VIRTUAL_ADDRESS tlas, float wall) {
+  using Microsoft::WRL::ComPtr;
+  constexpr uint32_t kLamps = 48, kPoints = 96, kLanes = 64, kDraws = 128, kAnswers = 5;  // (lamp_draws.hlsl)
+  const float pre[3] = {-61500, 104400, -12450};
+  std::mt19937 random(5);
+  const auto between = [&](float lo, float hi) {
+    return lo + (hi - lo) * static_cast<float>(random() >> 8) / static_cast<float>(1u << 24);
+  };
+  std::vector<lamps::Lamp> lamps(kLamps);
+  const lamps::LiftSettings rule;
+  for (uint32_t i = 0; i < kLamps; ++i) {
+    lamps::Lamp& l = lamps[i];
+    l = {};
+    const float at[3] = {between(0, wall - 70), between(-600, 600), between(-300, 300)};
+    const float hue[3] = {1, between(0.3f, 1), between(0.05f, 1)}, cd = i == 7 ? 0 : between(1, 8);
+    const float lum = 0.2126f * hue[0] + 0.7152f * hue[1] + 0.0722f * hue[2];
+    for (int k = 0; k < 3; ++k) l.position[k] = at[k] - pre[k], l.color[k] = hue[k] * cd * 1e4f / lum;
+    l.inv_radius = 1 / between(150, 450);
+    l.source_radius = i % 2 != 0 ? 5.0f : 0.0f;
+    l.spot_cos = -2;
+    l.key = i + 1;
+    if (i % 7 == 3) {  // a spot at the wall; `direction` leads back to the lamp
+      l.direction[0] = -1;
+      l.spot_cos = 0.3f, l.spot_scale = 1 / (0.8f - 0.3f);
+    } else if (i % 3 == 0 && cd > 0) {
+      GiveLift({between(2, 15), between(300, 800)}, rule, &l);
+    }
+  }
+  std::vector<uint8_t> bytes(kLamps * sizeof(lamps::Lamp));
+  std::memcpy(bytes.data(), lamps.data(), bytes.size());
+  lamps::GridStats grid;
+  lamps::BuildGrid(lamps.data(), kLamps, &bytes, &grid);
+  std::vector<float> points;
+  for (uint32_t i = 0; i < kPoints; ++i)
+    points.insert(points.end(), {wall, between(-450, 450), between(-250, 250), 0, -1, 0, 0, 0});
+
+  std::string error;
+  ComPtr<ID3D12RootSignature> root;
+  root.Attach(compute::MakeRootSignature(
+      gpu.device,
+      {compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 3), compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 4),
+       compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 5), compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 6),
+       compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 12), compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 13),
+       compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 0), compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 1),
+       compute::RootConstants(0, 0, 8)},
+      "the lamps drawn at random", &error));
+  ComPtr<ID3D12PipelineState> pso;
+  if (root)
+    pso.Attach(compute::MakePipeline(gpu.device, root.Get(), kLampDraws, sizeof(kLampDraws),
+                                     "the lamps drawn at random", &error));
+  ComPtr<ID3D12Resource> given, asked, none, out;
+  given.Attach(gpu.Upload(bytes));
+  asked.Attach(gpu.Upload(points));
+  none.Attach(gpu.Upload(std::vector<uint32_t>(64)));
+  const size_t floats = size_t{kPoints} * kLanes * kAnswers * 4;
+  out.Attach(gpu.Uav(floats * 4));
+  if (!pso || !given || !asked || !none || !out) {
+    check(false, "the lamps drawn at random: " + error);
+    return;
+  }
+  // (Four at a pixel, as path_indirect.hlsl's kAddedPicks; and so many that a cell's are weighed all.)
+  for (const uint32_t picks : {4u, 64u}) {
+    gpu.Run([&](ID3D12GraphicsCommandList* list) {
+      list->SetComputeRootSignature(root.Get());
+      list->SetPipelineState(pso.Get());
+      list->SetComputeRootShaderResourceView(0, tlas);
+      for (UINT i = 1; i <= 3; ++i) list->SetComputeRootShaderResourceView(i, none->GetGPUVirtualAddress());
+      list->SetComputeRootShaderResourceView(4, given->GetGPUVirtualAddress());
+      list->SetComputeRootShaderResourceView(5, asked->GetGPUVirtualAddress());
+      list->SetComputeRootUnorderedAccessView(6, out->GetGPUVirtualAddress());
+      list->SetComputeRootConstantBufferView(7, view->GetGPUVirtualAddress());
+      uint32_t constants[8] = {0, 0, 0, kLamps, 0, 0, 0, picks};
+      std::memcpy(&constants[4], pre, sizeof(pre));
+      list->SetComputeRoot32BitConstants(8, 8, constants, 0);
+      list->Dispatch(kPoints, 1, 1);
+    });
+    const auto answers = gpu.ReadArray<float>(out.Get(), floats);
+    if (answers.size() != floats) {
+      check(false, "the lamps drawn at random: readback");
+      return;
+    }
+    constexpr double kAll = double{kLanes} * kDraws;
+    struct {
+      const char* name;
+      int drawn, right;  // which answers
+      double sum = 0, of = 0, noise = 0;
+      uint32_t off = 0, lit = 0;
+    } kinds[] = {{"a hit's", 1, 0}, {"a hit's with the marks", 2, 0}, {"a pixel's beside the lamps' own", 4, 3}};
+    for (uint32_t p = 0; p < kPoints; ++p) {
+      double sums[kAnswers][4] = {};
+      for (uint32_t lane = 0; lane < kLanes; ++lane)
+        for (uint32_t a = 0; a < kAnswers; ++a)
+          for (int k = 0; k < 4; ++k) sums[a][k] += answers[((size_t{p} * kLanes + lane) * kAnswers + a) * 4 + k];
+      for (auto& kind : kinds) {
+        const double of = kind.right == 0 ? kLanes : kAll;  // (the sum over all lamps is one a lane)
+        const double weights[3] = {0.2126, 0.7152, 0.0722};
+        double got = 0, right = 0;
+        for (int k = 0; k < 3; ++k)
+          got += weights[k] * sums[kind.drawn][k] / kAll, right += weights[k] * sums[kind.right][k] / of;
+        const double spread = std::sqrt(std::max(sums[kind.drawn][3] / kAll - got * got, 0.0));
+        kind.sum += got, kind.of += right;
+        if (right > 0) ++kind.lit, kind.noise += spread / right;
+        // (Each colour, not the brightness alone.)
+        bool ok = true;
+        for (int k = 0; k < 3; ++k) {
+          const double mine = sums[kind.drawn][k] / kAll, its = sums[kind.right][k] / of;
+          ok = ok && std::fabs(mine - its) <= 5 * spread * (its + 1e-9) / (right + 1e-9) / std::sqrt(kAll) + 0.01 * its;
+        }
+        kind.off += !ok;
+      }
+    }
+    for (const auto& kind : kinds) {
+      std::printf(
+          "Lamps by one at random, %u weighed at a pixel, %s: x%.4f of the sum over all, %u of %u points off, one draw "
+          "spreads by %.2f of its light\n",
+          picks, kind.name, kind.sum / kind.of, kind.off, kind.lit, kind.noise / std::max(kind.lit, 1u));
+      check(kind.lit > kPoints / 2 && kind.off == 0 && std::fabs(kind.sum / kind.of - 1) < 0.01,
+            std::string("the lamps' light by one at random is not that of them all: ") + kind.name);
+    }
+  }
+  std::printf("  (%u lamps, cells of %.0f cm, at most %u of their own light and %u of another in one)\n", kLamps,
+              grid.cell, grid.most_own, grid.most_lifted);
+}
+
+}  // namespace ff7rt::test

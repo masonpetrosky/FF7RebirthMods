@@ -28,23 +28,28 @@ static const float kGroundShare = 0.5;  // the sky's radiance a ray sees below t
 // The sky's radiance in direction `d` at level 1 (the sky's colour times this is the radiance).
 float SkyShare(float3 d) { return d.z >= 0 ? 1.0 : kGroundShare; }
 
-// A committed hit's normal, translated world, facing back along the ray `direction`.
+// A committed hit's normal, translated world, facing back along the ray `direction`: its triangle's, of the scenery,
+// the props and the characters alike (until 2026-12-27 of the scenery alone: the carpet of the ship's hall is a prop, and
+// a ray from the wall lit it as if it stood upright). Toward the ray's start where the triangle is not known, and on
+// a character's strands: their cards lie any way.
 template <typename Query>
 float3 HitNormal(inout Query query, float3 direction) {
   float3 n = -direction;
-  if (query.CommittedInstanceIndex() < environment_instances) {
-    const uint instance_id = query.CommittedInstanceID(), geometry = query.CommittedGeometryIndex();
-    const uint index = instance_id + geometry, primitive = query.CommittedPrimitiveIndex();
-    if ((instance_id & kAlphaNoRecord) == 0 && index < alpha_records && index >= instance_id) {
-      const uint slot = Records.Load(index * 8) + primitive;
-      if (slot < soup_triangles && slot >= primitive) {
-        const float3x4 m = query.CommittedObjectToWorld3x4();
-        const float3 v0 = mul(m, float4(asfloat(Soup.Load3(slot * 36)), 1));
-        const float3 v1 = mul(m, float4(asfloat(Soup.Load3(slot * 36 + 12)), 1));
-        const float3 v2 = mul(m, float4(asfloat(Soup.Load3(slot * 36 + 24)), 1));
-        const float3 c = cross(v1 - v0, v2 - v0);
-        if (dot(c, c) > 1e-20) n = normalize(c);
-      }
+  const uint instance_id = query.CommittedInstanceID(), geometry = query.CommittedGeometryIndex();
+  const uint index = instance_id + geometry, primitive = query.CommittedPrimitiveIndex();
+  if ((instance_id & kAlphaNoRecord) == 0 && index < alpha_records && index >= instance_id) {
+    const uint2 record = Records.Load2(index * 8);
+    const uint slot = (record.x & kAlphaSoupSlot) + primitive;
+    const bool strands = (record.y >> 30) == 3 && (record.x & kAlphaClothes) == 0 &&
+                         query.CommittedInstanceIndex() >= environment_instances &&
+                         (query.CommittedInstanceContributionToHitGroupIndex() & 1u) != 0;
+    if (slot < soup_triangles && slot >= primitive && !strands) {
+      const float3x4 m = query.CommittedObjectToWorld3x4();
+      const float3 v0 = mul(m, float4(asfloat(Soup.Load3(slot * 36)), 1));
+      const float3 v1 = mul(m, float4(asfloat(Soup.Load3(slot * 36 + 12)), 1));
+      const float3 v2 = mul(m, float4(asfloat(Soup.Load3(slot * 36 + 24)), 1));
+      const float3 c = cross(v1 - v0, v2 - v0);
+      if (dot(c, c) > 1e-20) n = normalize(c);
     }
   }
   return dot(n, direction) > 0 ? -n : n;

@@ -2,7 +2,7 @@
 
     ambient_look.py FOLDER SCENE OUT.png [--arm NAME[:BITS] ...] [--mode pt|ptq|rt|rtq ...] [--box X0,Y0,X1,Y1 ...]
 
-SCENE is kalm, ship or street, FOLDER the captures (replay_capture_set.py's). Each arm replays the player's lighting on
+SCENE is kalm, ship, street or face, FOLDER the captures (replay_capture_set.py's). Each arm replays the player's lighting on
 the frame (probes_test's --images) with those test bits of path_indirect.hlsl and lets the player's clone of the game's
 composite put it on the picture (composite_test's --shown); an arm whose pictures stand already is not replayed again
 (--again). OUT.png has a row a box and a column a picture: the game's, then each arm's modes.
@@ -65,14 +65,16 @@ class Frame:
         self.across = (a * to).sum(-1)
 
 
-def replay(root, scene, name, bits, again):
+def replay(root, scene, name, bits, again, options=()):
     log = ROOT / "build" / "ambient_look" / f"{scene}-{name}"
     if not again and (log / f"{scene}.player" / "player_pt_artists.pfm").exists():
         return log
     log.mkdir(parents=True, exist_ok=True)
-    key, cmd = scene_test(root, log, scene, "player", "player")
+    # (The Chapter 12 cabin: no mesh shader draws its props, and nothing else in view belongs to the level.)
+    level = ("--environment", root / "kalm") if scene == "face" else ()
+    key, cmd = scene_test(root, log, scene, "player", "player", *level)
     (log / key).mkdir(exist_ok=True)
-    cmd = [str(c) for c in cmd if c != "--gbv"] + ["--player-images", "--pt-test-bits", str(bits)]
+    cmd = [str(c) for c in cmd if c != "--gbv"] + ["--player-images", "--pt-test-bits", str(bits), *options]
     done = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, errors="replace")
     (log / "run.txt").write_text(done.stdout + done.stderr, encoding="utf-8")
     print(f"{scene} {name}: the replay ended with {done.returncode} ({log / 'run.txt'})")
@@ -124,7 +126,7 @@ def shown(rgb, scale):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("folder", type=Path)
-    parser.add_argument("scene", choices=("kalm", "ship", "street"))
+    parser.add_argument("scene", choices=("kalm", "ship", "street", "face"))
     parser.add_argument("out", type=Path)
     parser.add_argument("--arm", action="append", metavar="NAME[:BITS]")
     parser.add_argument("--mode", action="append", choices=("pt", "ptq", "rt", "rtq"))
@@ -132,12 +134,13 @@ def main():
     parser.add_argument("--gain", type=float, default=1.0)
     parser.add_argument("--height", type=int, default=480, help="of a row, in the picture's pixels")
     parser.add_argument("--again", action="store_true")
+    parser.add_argument("--option", action="append", default=[], help="for replay_scene.py: --option=--day-raise=6,1.2")
     args = parser.parse_args()
     frame = Frame(args.folder.resolve() / f"{args.scene}-ambient")
     columns, first = [], True
     for arm in args.arm or ["now"]:
         name, _, bits = arm.partition(":")
-        log = replay(args.folder.resolve(), args.scene, name, int(bits or 0), args.again)
+        log = replay(args.folder.resolve(), args.scene, name, int(bits or 0), args.again, args.option)
         for mode in args.mode or ["pt"]:
             before, game, ours = compose(frame, log, args.scene, mode)
             numbers(frame, before, game, ours, f"{args.scene}, {name}, {mode}:")

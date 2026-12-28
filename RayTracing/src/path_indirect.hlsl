@@ -4,8 +4,9 @@
 //   Pass 2a (PATH_INDIRECT_SPEC): compacted glossy/metallic specular (exact GGX VNDF + direct sun/RIS lamps +
 //     DDGI far-field + 2nd-bounce metallic continuation + fractional sky handoff to Composite).
 //   Pass 2b (PATH_INDIRECT_CHAR): character diffuse (more rays on skin, rough-spec reuse).
-//   Pass 3 (PATH_GLOW, R4): the glow lights' sample at each of the base pass's pixels, its ray kept by a roulette on
-//     its light against the bake's (beside 2a and 2b: the pixels it writes are the base pass's alone).
+//   Pass 3 (PATH_GLOW, R4): at each of the base pass's pixels a sample of the glow lights and one of the light that the
+//     lamps have beside their own (lamp_light.hlsli), each one's ray kept by a roulette on its light against the
+//     bake's (beside 2a and 2b: the pixels it writes are the base pass's alone).
 // What they write is what the picture shows: our light with the artists' share under it (fill_light.hlsli).
 // SPDX-License-Identifier: MIT
 
@@ -41,6 +42,30 @@ bool GlowLightsAt(uint2 id, uint2 rect_size) {
   const uint which = ((samples_pitch >> 5) & 1u) | ((samples_pitch >> 14) & 2u);  // 1 even, 2 odd, 3 none
   if (which == 0u) return true;
   return which != 3u && GlowSquare(id, rect_size) == which - 1u;
+}
+// How many lamps a pixel weighs for the light that they have beside their own (lamps.hlsli, AddedLight), and its ray to
+// the one it takes: traced as often as `most` times that light is of the game's own at the pixel (`bake`, nits; 0: none
+// known), `least` of the times at the least, and what it brings then by so much more.
+static const uint kAddedPicks = 4;
+bool LampsLiftedHere() { return (probe_flags & kLampsLifted) != 0; }
+float3 AddedHere(float3 surface, float3 normal, float3 origin, uint mask, float bake, float most, float least,
+                 inout uint state) {
+  const float3 pre = ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
+  uint lamp;
+  float3 added;
+  if (!AddedLight(surface, normal, pre, kAddedPicks, state, lamp, added)) return 0;
+  const float keep = bake > 0.0 ? clamp(most * Luminance(added) / bake, least, 1.0) : 1.0;
+  return Random(state) < keep && AddedSeen(lamp, origin, pre, mask, state) ? added / keep : 0;
+}
+#if !PATH_GLOW
+// Each pixel's room (RoomRound), which the first pass keeps for those after it and for the composite's (reflections.hlsl,
+// ReflectRrOut): a word a pixel, where the game form has its list of them.
+void KeepRoom(uint idx, RoomAt room) { Out.Store(kSpecListOffset + idx * 4u, RoomWord(room)); }
+RoomAt KeptRoom(uint idx) { return RoomOfWord(Out.Load(kSpecListOffset + idx * 4u)); }
+#endif
+// The game's light at a pixel (nits), 0 where it has none.
+float BakeAt(float4 bake) {
+  return GameBake(bake) && pre_exposure > 0.0 ? clamp(Luminance(max(bake.rgb, 0.0)) / pre_exposure, 1e-5, 60000.0) : 0.0;
 }
 // Whether the glow lights' samples at the pixel `id` take their light's box's way too (glow_lights.hlsli, GlowSample).
 // Tests (the add-on's pt_debug 524288, 1048576, here samples_pitch's bits 21, 22): the cone alone on one colour of
@@ -190,6 +215,8 @@ struct SceneryPixel {
   uint kind;  // DynamicSurfaceKind's
   bool ray, need_spec, reuse_rough_spec;
   float roughness, f0;
+  float3 surface, normal;  // as SurfaceRaysAt's
+  RoomAt room;
 };
 
 // What the pixel `id` of the view takes, put into the lists of the passes after this one where they light it.
@@ -199,7 +226,7 @@ SceneryPixel SceneryPixelAt(uint2 id, uint2 rect_size) {
   const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + id;
   const uint idx = id.y * rect_size.x + id.x;
   // R4: the glow pass's start for the pixel (GlowStartAt), none until it takes a glow sample.
-  if (in_rect && glow_count != 0) WorkBuf.Store2(GlowStartAt(n_pixels, idx), uint2(0u, 0u));
+  if (in_rect && (glow_count != 0 || LampsLiftedHere())) WorkBuf.Store2(GlowStartAt(n_pixels, idx), uint2(0u, 0u));
 
   SceneryPixel at;
   at.id = id;
@@ -207,6 +234,8 @@ SceneryPixel SceneryPixelAt(uint2 id, uint2 rect_size) {
   at.need_spec = at.reuse_rough_spec = false;
   at.roughness = 1.0;
   at.f0 = 0.04;
+  at.surface = at.normal = 0;
+  at.room = NoRoom();
   float device_z = 0.0;
   bool valid = false;
   if (in_rect) {
@@ -222,14 +251,16 @@ SceneryPixel SceneryPixelAt(uint2 id, uint2 rect_size) {
   bool is_metal = false;
   bool more_rays = false;  // skin and eyes, and what is bright (PathIndirectChar)
   if (valid) {
+    at.surface = SurfaceAt(int2(pixel), device_z);
+    at.normal = SeenNormal(normalize(GBufferA.Load(int3(pixel, 0)).xyz * 2 - 1),
+                           normalize(ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz - at.surface));
     const float4 gb = GBufferB.Load(int3(pixel, 0));
     const uint model = uint(round(gb.a * 255.0)) & 15u;
     const float metallic = GameMetallic(gb.r, model);
     at.roughness = max(0.04, GameRoughness(gb.b, model));
     const bool is_skin = GameSkin(model) || model == 2u;
     more_rays = FineDiffuse(model) || BrightPixel(int2(pixel));
-    at.kind =
-        (FineDiffuse(model) || model == kGameHair) ? 2u : DynamicSurfaceKind(SurfaceAt(int2(pixel), device_z));
+    at.kind = (FineDiffuse(model) || model == kGameHair) ? 2u : DynamicSurfaceKind(at.surface);
     is_metal = model != kGameHair && model != 0u && !is_skin && metallic >= 0.99;
     // Where the game owns the reflection, devote the sample entirely to diffuse light.
     const bool trace = TakesReflection(model);
@@ -268,6 +299,10 @@ SceneryPixel SceneryPixelAt(uint2 id, uint2 rect_size) {
   e_base = WaveReadLaneFirst(e_base);
   if (extra) WorkBuf.Store(kPixelListAt + (2u * n_pixels - 1u - (e_base + e_before)) * 4, packed_char);
 
+  if (valid) {
+    at.room = RoomRound(at.surface, at.normal);
+    KeepRoom(idx, at.room);
+  }
   at.ray = valid && !is_char && !is_metal;
   return at;
 }
@@ -287,17 +322,14 @@ void KeepReflection(uint2 id, uint2 rect_size, float3 light, float sky, float fi
 
 // Where the glow pass's ray starts at the pixel `id` (`off` from its surface), and how bright the game's bake is there.
 void KeepGlowStart(uint2 id, uint2 rect_size, float3 off, float4 bake) {
-  const float light =
-      GameBake(bake) && pre_exposure > 0.0 ? clamp(Luminance(max(bake.rgb, 0.0)) / pre_exposure, 1e-5, 60000.0) : 0.0;
   WorkBuf.Store2(
       GlowStartAt(rect_size.x * rect_size.y, id.y * rect_size.x + id.x),
-      uint2(f32tof16(off.x) | (f32tof16(off.y) << 16), f32tof16(off.z) | ((f32tof16(light) | 0x8000u) << 16)));
+      uint2(f32tof16(off.x) | (f32tof16(off.y) << 16), f32tof16(off.z) | ((f32tof16(BakeAt(bake)) | 0x8000u) << 16)));
 }
 
 // The other pixel of a pair, where the pair's ray is for both.
 struct Beside {
   SceneryPixel at;
-  float3 normal;
   bool shares;
 };
 
@@ -320,35 +352,34 @@ void PairAt(uint2 pair, uint frame, out uint2 first, out uint2 second) {
 
 // The pixel `at` of a pair whose ray starts at `s`: it shares it where both lie on one surface.
 Beside BesideOf(SceneryPixel at, SceneryPixel own, SurfaceRays s) {
-  const uint2 pixel = PixelOf(at.id);
-  const float3 surface = SurfaceAt(int2(pixel), Depth.Load(int3(pixel, 0)));
   Beside b;
   b.at = at;
-  b.normal = SeenNormal(normalize(GBufferA.Load(int3(pixel, 0)).xyz * 2 - 1),
-                        normalize(ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz - surface));
-  b.shares = dot(b.normal, s.normal) > 0.95 && at.reuse_rough_spec == own.reuse_rough_spec &&
-             abs(dot(surface - s.surface, s.normal)) < 0.003 * s.distance + 0.1;
+  b.shares = dot(at.normal, s.normal) > 0.95 && at.reuse_rough_spec == own.reuse_rough_spec &&
+             abs(dot(at.surface - s.surface, s.normal)) < 0.003 * s.distance + 0.1;
   return b;
 }
 
 // The light of a ray at the pair's other pixel than it was drawn for (from `s`, along `direction`, by the density
-// `density`): it counts there by how often a ray of that pixel's own had gone this way.
+// `density`): it counts there by how often a ray of that pixel's own had gone this way. How `open` the place is, is this
+// pixel's.
 void LightBeside(Beside b, SurfaceRays s, float3 origin, float3 direction, float density, float3 diffuse, float open,
                  float3 mirrored, bool mirrors, bool to_sky, float first_t, uint2 rect_size, uint frame) {
   const uint2 pixel = PixelOf(b.at.id);
   const float4 bake = EnvironmentIrradianceB[pixel];
   // (What it sees under the other's horizon no ray of the other's finds: the rest makes up for it.)
-  const float cosine = saturate(dot(direction, b.normal)) / kPi, whole = 2 / (1 + dot(b.normal, s.normal));
-  EnvironmentIrradianceB[pixel] = ShownDiffuse(bake, diffuse * (min(cosine * whole / density, 4) * pre_exposure), open,
-                                               GBufferB.Load(int3(pixel, 0)).a, pixel, frame);
+  const float cosine = saturate(dot(direction, b.at.normal)) / kPi, whole = 2 / (1 + dot(b.at.normal, s.normal));
+  EnvironmentIrradianceB[pixel] =
+      ShownDiffuse(bake, diffuse * (min(cosine * whole / density, 4) * pre_exposure), b.at.room, open,
+                   GBufferB.Load(int3(pixel, 0)).a, pixel, frame);
   if (!b.at.need_spec) {
     const bool rough = b.at.reuse_rough_spec;
-    const float weight = rough && mirrors ? RoughLobe(b.normal, s.surface, direction, b.at.roughness, b.at.f0, density)
-                                          : 0;
+    const float weight =
+        rough && mirrors ? RoughLobe(b.at.normal, s.surface, direction, b.at.roughness, b.at.f0, density) : 0;
     KeepReflection(b.at.id, rect_size, to_sky ? 0 : mirrored * weight, rough && to_sky ? weight : -1,
                    rough ? first_t : -1);
   }
-  if (GlowLightsAt(b.at.id, rect_size)) KeepGlowStart(b.at.id, rect_size, origin - s.surface, bake);
+  if (GlowLightsAt(b.at.id, rect_size) || LampsLiftedHere())
+    KeepGlowStart(b.at.id, rect_size, origin - s.surface, bake);
 }
 #endif
 
@@ -364,6 +395,8 @@ void LightScenery(SceneryPixel own, SurfaceRays s, Beside beside, uint2 rect_siz
   const float3 sky = BounceSky();
   const float diff_em_cap = emissive_on ? 8.0 : 0.0;
   uint state = Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash(frame * 0xCB1AB31Fu ^ 0x9E37u)));
+  const RoomAt room = own.room;
+  DayShow(room);
   float diff_first_t = -1.0;
   bool start_checked;
   float3 ray_origin = OpenRayOrigin(s, start_checked);
@@ -477,7 +510,7 @@ void LightScenery(SceneryPixel own, SurfaceRays s, Beside beside, uint2 rect_siz
   if (picture == 11u) irradiance = 0;  // (the bake alone: the composite has it, by the mark)
   if (picture == 13u || picture == 14u) {
     const DayAt place = DayPlace(s.surface, 0.75 * s.normal, state);
-    irradiance = picture == 13u ? DayBrings(place, s.normal).x : DayMost(place);
+    irradiance = picture == 13u ? DayBrings(place, s.normal) : DayMost(place);
   }
   if (picture == 8u) {
     float3 cell, glow;
@@ -486,9 +519,9 @@ void LightScenery(SceneryPixel own, SurfaceRays s, Beside beside, uint2 rect_siz
   EnvironmentIrradianceB[pixel] =
       picture > 1u ? float4(min(irradiance * pre_exposure, 60000.0),
                             picture == 11u && GameBake(bake) ? MarkOf(Luminance(max(bake.rgb, 0)), 1, 0.5) : 2.0)
-                    : ShownDiffuse(bake, irradiance * pre_exposure, fill_open, GBufferB.Load(int3(pixel, 0)).a, pixel,
-                                   frame);
-  if (glow_here) KeepGlowStart(id, rect_size, ray_origin - s.surface, bake);
+                    : ShownDiffuse(bake, irradiance * pre_exposure, room, fill_open, GBufferB.Load(int3(pixel, 0)).a,
+                                   pixel, frame);
+  if (glow_here || LampsLiftedHere()) KeepGlowStart(id, rect_size, ray_origin - s.surface, bake);
 
   if (!own.need_spec) {
     if (own.reuse_rough_spec) {
@@ -597,9 +630,10 @@ void LightScenery(SceneryPixel own, SurfaceRays s, Beside beside, uint2 rect_siz
   const uint old_squares = (samples_pitch >> 23) & 3u;
   const bool static_only = (old_squares & (1u << GlowSquare(id, rect_size))) != 0;
 
+  const RoomAt room = KeptRoom(p_idx);
   float hit;
-  const float4 glossy = GlossySample(s, pixel, frame, v, nov, f0, roughness, alpha, trace_mask, s_rays, emissive_cap,
-                                     sky_to_composite, static_only, (samples_pitch & 2048u) != 0, hit);
+  const float4 glossy = GlossySample(s, room, pixel, frame, v, nov, f0, roughness, alpha, trace_mask, s_rays,
+                                     emissive_cap, sky_to_composite, static_only, (samples_pitch & 2048u) != 0, hit);
   const float3 rad = glossy.rgb;
   const float w_out = glossy.w;
   const uint2 sample = uint2(f32tof16(min(rad.r, 60000.0)) | (f32tof16(min(rad.g, 60000.0)) << 16),
@@ -613,7 +647,8 @@ void LightScenery(SceneryPixel own, SurfaceRays s, Beside beside, uint2 rect_siz
   if (held) Out.Store2(kSpecListOffset + n_pixels * 12u + p_idx * 8u, sample);
   Out.Store(hit_at, asuint(hit) | (held ? 0x80000000u : 0u));
   // (A metal has no diffuse colour to speak of: no rays for that light.)
-  if (is_metal) EnvironmentIrradianceB[pixel] = ShownDiffuse(EnvironmentIrradianceB[pixel], 0, 1, gb.a, pixel, frame);
+  if (is_metal)
+    EnvironmentIrradianceB[pixel] = ShownDiffuse(EnvironmentIrradianceB[pixel], 0, room, 1, gb.a, pixel, frame);
 }
 
 #elif PATH_INDIRECT_CHAR
@@ -656,6 +691,9 @@ static const uint kBrightBoost = BRIGHT_BOOST;  // a power of two: white cloth's
   const uint trace_mask = (samples_pitch & 0x4000000u) != 0 ? (kStatic | kDynamic) : kStatic;
 
   uint state = Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash(frame * 0xCB1AB31Fu ^ 0x9E37u)));
+  // (Read here for what the day is raised by, and again at the end for what the room lacks. With both kept from here on
+  // NVIDIA's driver makes another program of this pass, a sixth slower: docs/lighting-tests.md.)
+  DayShow(KeptRoom(p_idx));
   const float3 sky = BounceSky();
   const float3 ray_origin = SafeRayOrigin(s);
 
@@ -745,6 +783,11 @@ static const uint kBrightBoost = BRIGHT_BOOST;  // a power of two: white cloth's
   if (glow_here)
     diff_rad += GlowsOverPi(s.surface, s.normal, ray_origin, trace_mask, ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz,
                             GlowBoxAt(id, rect_size), state);
+  // And of the lamps' light beside their own. (More of its rays than on the scenery: the game blurs a skin's light, and
+  // what is left of a few bright pixels is patches.)
+  if (LampsLiftedHere())
+    diff_rad += AddedHere(s.surface, s.normal, ray_origin, trace_mask, BakeAt(EnvironmentIrradianceB[pixel]), 4.0, 0.125,
+                          state);
   // What stands near by the rays, the rest at once: what of it falls on the surface, and what that mirrors.
   float3 mirrored = diff_rad;
   if (at_once && ways.open != 0u) {
@@ -755,7 +798,8 @@ static const uint kBrightBoost = BRIGHT_BOOST;  // a power of two: white cloth's
   }
   if ((test_bits & 2u) != 0) diff_rad = 0;
   EnvironmentIrradianceB[pixel] =
-      ShownDiffuse(EnvironmentIrradianceB[pixel], diff_rad * pre_exposure, fill_open * inv_d, material, pixel, frame);
+      ShownDiffuse(EnvironmentIrradianceB[pixel], diff_rad * pre_exposure, KeptRoom(p_idx), fill_open * inv_d, material,
+                   pixel, frame);
 
   if (!has_spec) {
     if (mirrors) {
@@ -805,32 +849,35 @@ void GlowSeenAdd(uint light, uint which, uint2 id) {
   const float3 origin = surface + float3(f16tof32(start.x), f16tof32(start.x >> 16), f16tof32(start.y));
   const float bake = f16tof32((start.y >> 16) & 0x7FFFu);
 
+  const uint trace_mask = (samples_pitch & 0x4000000u) != 0 ? (kStatic | kDynamic) : kStatic;
   const bool counted = (id.x & 3u) == (frame & 3u) && (id.y & 3u) == ((frame >> 2) & 3u);
   uint state = Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash(frame * 0xCB1AB31Fu ^ 0x61C8u)));
+  float3 comes = 0;
   uint light;
   float3 dir, glow;
   float t_in, t_out;
   bool met = false;
-  if (GlowSample(surface, normal, origin, pre, GlowBoxAt(id, rect_size), state, light, dir, t_in, t_out, glow)) {
+  if (GlowLightsAt(id, rect_size) &&
+      GlowSample(surface, normal, origin, pre, GlowBoxAt(id, rect_size), state, light, dir, t_in, t_out, glow)) {
     if (counted) GlowSeenAdd(light, 0u, id);
     const float shown = asfloat(LampsIn.Load(FF7RT_GLOW_LIGHTS_AT + light * 64 + 12));  // (its learned factor)
     const float keep =
         bake > 0.0 ? clamp(kGlowKeep * Luminance(glow) * shown / bake, kGlowKeepLeast, 1.0) : 1.0;
     if (GlowRandom(state) < keep) {
       glow /= keep;
-      const uint trace_mask = (samples_pitch & 0x4000000u) != 0 ? (kStatic | kDynamic) : kStatic;
       met = GlowMeets(FF7RT_GLOW_LIGHTS_AT + light * 64, origin, dir, t_in, t_out, trace_mask);
       if (counted) {
         GlowSeenAdd(light, 1u, id);
         if (met) GlowSeenAdd(light, 2u, id);
       }
-      if (met) {
-        // (Into the base pass's, which is our part of the light already: ShownDiffuse.)
-        const float ours = (bake > 0 ? 1 - FillShare() : 1) * BouncedLevel();
-        const float4 was = EnvironmentIrradianceB[pixel];
-        EnvironmentIrradianceB[pixel] = float4(min(was.rgb + glow * (pre_exposure * ours), 60000.0), was.a);
-      }
+      if (met) comes = glow;
     }
+  }
+  if (LampsLiftedHere())
+    comes += AddedHere(surface, normal, origin, trace_mask, bake, kGlowKeep, kGlowKeepLeast, state);
+  if (any(comes > 0)) {  // (into the base pass's: ShownDiffuse)
+    const float4 was = EnvironmentIrradianceB[pixel];
+    EnvironmentIrradianceB[pixel] = float4(min(was.rgb + comes * (pre_exposure * BouncedLevel()), 60000.0), was.a);
   }
   if (counted) {
     HealthCount(kHealthGlowBright, met && Luminance(glow) > 8 * bake + 1);

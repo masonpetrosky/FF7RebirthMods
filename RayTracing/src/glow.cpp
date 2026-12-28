@@ -4,6 +4,7 @@
 #include "glow.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 
 #include "capture_manager.hpp"
@@ -17,10 +18,12 @@ namespace ff7rt::glow {
 
 namespace {
 
-// The readback ring: a slot a find, each read once kReadFrames frames old (done on the GPU long since: the sky's
-// readback, gi.cpp, reads its ring so), its stamp checked against the one recorded. A find a frame at most fills
-// kReadFrames slots before its first is read.
+// The readback ring: a slot a find, each read once the GPU has written its mark (the header's last word: the stamp and
+// one, after all the work before it) or it is kReadFrames frames old (done long since: the sky's readback, gi.cpp,
+// reads its ring so), its stamp checked against the one recorded. A find a frame at most fills kReadFrames slots before
+// its first is read.
 constexpr uint32_t kReadbackSlots = kReadFrames;
+constexpr uint32_t kMarkAt = 12;
 constexpr uint32_t kConstants = 12;
 enum Param : UINT { kInstances = 0, kRecords, kAlbedoRecords, kSections, kSoup, kWork, kView, kConstantsParam, kScene };
 
@@ -183,6 +186,14 @@ void RecordFind(ID3D12GraphicsCommandList* list, const FindInputs& in, uint32_t 
   list->CopyBufferRegion(g_readback, at + 16, g_work, FF7RT_GLOW_OUT_AT,
                          uint64_t{FF7RT_GLOW_MAX_PIECES} * FF7RT_GLOW_PIECE_BYTES);
   compute::Transition(list, g_work, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
+  // (The header's copy left a 0 there.)
+  ID3D12GraphicsCommandList2* writes = nullptr;
+  if (SUCCEEDED(list->QueryInterface(IID_PPV_ARGS(&writes)))) {
+    const D3D12_WRITEBUFFERIMMEDIATE_PARAMETER mark = {g_readback->GetGPUVirtualAddress() + at + kMarkAt, frame + 1};
+    const D3D12_WRITEBUFFERIMMEDIATE_MODE after = D3D12_WRITEBUFFERIMMEDIATE_MODE_MARKER_OUT;
+    writes->WriteBufferImmediate(1, &mark, &after);
+    writes->Release();
+  }
   g_stamps[slot] = frame;
   g_views[slot] = view;
   ++g_finds;
@@ -198,8 +209,11 @@ bool ReadPieces(bool latest, std::vector<Piece>* out, uint32_t* found, uint32_t*
     g_read = std::max(g_read, g_finds - std::min<uint64_t>(g_finds, kReadbackSlots));  // (none overwritten unread)
     if (g_read == g_finds) return false;                                               // (each find read once)
     slot = static_cast<uint32_t>(g_read % kReadbackSlots);
-    // (Not yet done on the GPU for sure; the frame unknown, ~0u: its age too.)
-    if (frame == ~0u || frame - g_stamps[slot] < kReadFrames) return false;
+    const auto* mark =
+        reinterpret_cast<const volatile uint32_t*>(g_mapped + uint64_t{slot} * FF7RT_GLOW_SLOT_BYTES + kMarkAt);
+    const bool done = *mark == g_stamps[slot] + 1;
+    std::atomic_thread_fence(std::memory_order_acquire);
+    if (frame == ~0u || (!done && frame - g_stamps[slot] < kReadFrames)) return false;
     ++g_read;
   }
   const uint8_t* bytes = g_mapped + uint64_t{slot} * FF7RT_GLOW_SLOT_BYTES;

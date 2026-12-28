@@ -3,17 +3,18 @@
 // as the game's radial light pixel shader lights a pixel (docs/recon.md, "The game's lights", decompiled): with d the
 // distance to the light (cm), window = saturate(1 - (d^2 / r^2)^2)^2 and nothing inside the source sphere; a spot's
 // saturate((dot(L, Direction) - cos outer) x scale)^2; N.L wrapped over the source sphere's horizon (Unreal's
-// SphereHorizonCosWrap); irradiance = Color x window x spot x N.L / max(1, d^2). Seen through one shadow ray from the
-// hit toward the light, stopped kLampClearance short of its source sphere where the game leaves the lamp unshadowed (a
-// bulb inside a fitting of the environment's geometry would otherwise light nothing), and at the sphere where it does
-// not (light_origin.hlsli, LampStop). A hit tests only the lamps its cell of the lamps' world grid lists
-// (lamp_grid.hlsli), in the lamps' order, so its sum is the sum over every lamp.
+// SphereHorizonCosWrap); irradiance = Color x window x spot x N.L / max(1, d^2), and what a lamp has been given beside
+// its own light (lamp_light.hlsli). Seen through one shadow ray from the hit toward the light, stopped kLampClearance
+// short of its source sphere where the game leaves the lamp unshadowed (a bulb inside a fitting of the environment's
+// geometry would otherwise light nothing), and at the sphere where it does not (light_origin.hlsli, LampStop). A hit
+// tests only the lamps its cell of the lamps' world grid lists (lamp_grid.hlsli).
 // Include after scene_rays.hlsli; the includer declares, before including:
 //   ByteAddressBuffer LampsIn;  // lamps::Lamp records, 64 bytes each, then their grid
 //   uint lamp_count;            // how many
 // SPDX-License-Identifier: MIT
 
 #include "lamp_grid.hlsli"
+#include "lamp_light.hlsli"
 #include "light_origin.hlsli"
 #ifndef FF7RT_FILL_MASK  // (the includer's: what of `mask` shades a broad fill light; probes_common.hlsli)
 #define FF7RT_FILL_MASK(mask) (mask)
@@ -41,25 +42,26 @@ float3 LampsOverPi(float3 hit, float3 n, float bias, uint mask, float3 pre, inou
   g_tag_lamp_d = 0;
 #endif
   // The hit's cell: every lamp it lists, the gone ones' marks too.
-  uint first, count, entries;
-  if (!LampCell(hit - pre, false, first, count, entries)) return 0;
-  for (uint k = 0; k < count; ++k) {
-    const uint i = LampOfCell(entries, first, k);
-    const uint at = i * 64;
+  LampLists cell;
+  if (!LampCell(hit - pre, cell)) return 0;
+  for (uint k = 0; k < cell.all; ++k) {
+    const uint at = LampOfCell(cell, k) * 64;
     const float4 a = asfloat(LampsIn.Load4(at));  // position (world), inverse radius
     const float3 to = TranslateLight(a.xyz, pre) - hit;
     const float d2 = dot(to, to);
     const float x = d2 * a.w * a.w;
     if (!(x < 1)) continue;  // outside its radius: the rest of its record not read (lamps build 4)
-    float window = saturate(1 - x * x);
-    window *= window;
     const float4 b = asfloat(LampsIn.Load4(at + 16));  // colour, source radius
-    if (!(window > 0) || d2 < b.w * b.w || !(d2 > 1e-4)) continue;
+    if (d2 < b.w * b.w || !(d2 > 1e-4)) continue;
     const float4 c = asfloat(LampsIn.Load4(at + 32));  // direction (a spot's, toward the light), the outer cosine
+    const float scale = asfloat(LampsIn.Load(at + 48));
+    const float light =
+        LampWindow(d2, LampOwnReach(c, scale, a.w)) / max(1.0, d2) + LampAdded(d2, c, scale, a.w);
+    if (!(light > 0)) continue;
     const float3 l = to * rsqrt(d2);
     float spot = 1;
     if (c.w > -2) {
-      spot = saturate((dot(l, c.xyz) - c.w) * asfloat(LampsIn.Load(at + 48)));
+      spot = saturate((dot(l, c.xyz) - c.w) * scale);
       spot *= spot;
       if (!(spot > 0)) continue;
     }
@@ -86,9 +88,9 @@ float3 LampsOverPi(float3 hit, float3 n, float bias, uint mask, float3 pre, inou
       if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) continue;
     }
     const float3 emission = b.xyz * AngularEmission(LampsIn.Load(at + 56), l);
-    sum += emission * (window * spot * nol / max(1.0, d2));
+    sum += emission * (light * spot * nol);
 #if GATHER_TAG
-    const float share = dot(emission, float3(0.2126, 0.7152, 0.0722)) * (window * spot * nol / max(1.0, d2));
+    const float share = dot(emission, float3(0.2126, 0.7152, 0.0722)) * (light * spot * nol);
     if (share > g_tag_lamp_best) {
       g_tag_lamp_best = share;
       g_tag_lamp_d = d;
@@ -103,18 +105,32 @@ bool LampCutSince(uint mark, uint shots, uint since) {
   return (mark & FF7RT_LAMP_CUT) != 0 && ((shots - (mark >> FF7RT_LAMP_SHOT_SHIFT)) & 255u) < since;
 }
 
+// What the light a lamp has beside its own (`at` its record) brings a surface at `hit` (translated world) that faces
+// `n`, were nothing in its way, for each unit of its colour; `colour` that.
+float AddedShare(uint at, float3 hit, float3 n, float3 pre, out float3 colour) {
+  colour = 0;
+  const float4 a = asfloat(LampsIn.Load4(at));
+  const float3 to = TranslateLight(a.xyz, pre) - hit;
+  const float d2 = dot(to, to), nol = dot(n, to) * rsqrt(max(d2, 1e-4));
+  if (!(d2 * a.w * a.w < 1) || !(nol > 0)) return 0;
+  colour = asfloat(LampsIn.Load3(at + 16));
+  return LampAdded(d2, asfloat(LampsIn.Load4(at + 32)), asfloat(LampsIn.Load(at + 48)), a.w) * nol;
+}
+
 // Stochastic 1-lamp RIS importance sampling for Monte Carlo ray hits (GatherRayAt, BounceUpdate & ProbeTrace):
 // evaluates up to 16 cell lamps ordered by 32 B L1 sectors (early range + back-face reject before touching sector 2),
 // picks one lamp proportional to luminance, then traces at most ONE shadow ray.
 // Mathematically unbiased: since contrib = colour * S and w = dot(colour, luma) * S, S cancels in contrib / w.
+// Those are the lamps' own light; beside them kAddedAtHit of the lamps with another, drawn as the cell has them.
 // `marks` with `check_marks`: FF7RT_LAMP_MARKED where the hit is within the reach of a lamp that has it, FF7RT_LAMP_CUT
 // where one came, went or changed at a cut among the last `since` of the `shots` so far.
 float3 LampsOverPiStochastic(float3 hit, float3 n, float bias, uint mask, float3 pre, inout uint state,
                              out uint marks, bool check_marks = false, uint shots = 0, uint since = 0) {
   marks = 0;
-  uint first, count, entries;
-  if (!LampCell(hit - pre, !check_marks, first, count, entries) || count == 0) return 0;
-  static const uint kMaxStochasticLamps = 16u;
+  LampLists cell;
+  if (!LampCell(hit - pre, cell) || cell.all == 0) return 0;
+  const uint count = check_marks ? cell.all : cell.own;
+  static const uint kMaxStochasticLamps = 16u, kAddedAtHit = 1u;
   const bool all_in_cell = count <= kMaxStochasticLamps;
   const uint iters = all_in_cell ? count : kMaxStochasticLamps;
   const float inv_pdf = all_in_cell ? 1.0 : float(count) * (1.0 / float(kMaxStochasticLamps));
@@ -122,8 +138,7 @@ float3 LampsOverPiStochastic(float3 hit, float3 n, float bias, uint mask, float3
   float w_sum = 0;
   [loop] for (uint k = 0; k < iters; ++k) {
     const uint idx = all_in_cell ? k : min(uint(Random(state) * float(count)), count - 1u);
-    const uint i = LampOfCell(entries, first, idx);
-    const uint at = i * 64;
+    const uint at = LampOfCell(cell, idx) * 64;
     // Load first 32 B L1 sector (a: pos+inv_r, b: color+source_radius) and reject range/back-face before touching c/d.
     const float4 a = asfloat(LampsIn.Load4(at));
     const float3 to = TranslateLight(a.xyz, pre) - hit;
@@ -148,22 +163,31 @@ float3 LampsOverPiStochastic(float3 hit, float3 n, float bias, uint mask, float3
       }
     }
     if (!(nol > 0)) continue;
-    float window = saturate(1 - x * x);
-    window *= window;
-    if (!(window > 0)) continue;
     const float4 c = asfloat(LampsIn.Load4(at + 32));
+    const float scale = asfloat(LampsIn.Load(at + 48));
+    const float window = LampWindow(d2, LampOwnReach(c, scale, a.w));
+    if (!(window > 0)) continue;
     float spot = 1;
     if (c.w > -2) {
-      spot = saturate((dot(l, c.xyz) - c.w) * asfloat(LampsIn.Load(at + 48)));
+      spot = saturate((dot(l, c.xyz) - c.w) * scale);
       spot *= spot;
       if (!(spot > 0)) continue;
     }
     const float eff_d2 = max(d2, max(100.0, b.w * b.w * 2.25));
-    const float w = lum * (window * spot * nol / eff_d2);
+    const float w = lum * (window * spot * nol / eff_d2) * inv_pdf;
     w_sum += w;
     if (Random(state) * w_sum < w) pick_at = at;
   }
-  w_sum *= inv_pdf;
+  [loop] for (uint j = 0; j < kAddedAtHit && cell.lifted != 0; ++j) {
+    float chance;
+    const uint at = LiftedOfCell(cell, (float(j) + Random(state)) / kAddedAtHit, chance) * 64;
+    float3 colour;
+    const float share = AddedShare(at, hit, n, pre, colour);
+    const float w = share * dot(colour, float3(0.2126, 0.7152, 0.0722)) / (chance * kAddedAtHit);
+    if (!(w > 0)) continue;
+    w_sum += w;
+    if (Random(state) * w_sum < w) pick_at = at;
+  }
   if (!(w_sum > 0)) return 0;
   const float4 a = asfloat(LampsIn.Load4(pick_at));
   const float4 b = asfloat(LampsIn.Load4(pick_at + 16));
@@ -192,4 +216,64 @@ float3 LampsOverPiStochastic(float3 hit, float3 n, float bias, uint mask, float3
 float3 LampsOverPiStochastic(float3 hit, float3 n, float bias, uint mask, float3 pre, inout uint state) {
   uint no_marks;
   return LampsOverPiStochastic(hit, n, bias, mask, pre, state, no_marks);
+}
+
+// The light that a surface at `hit` (translated world, facing `n`) has of one of the lamps beside their own, over pi, were
+// nothing in its way; `at` its record, AddedSeen whether it comes. Drawn from `picks` that the cell gives as often as they
+// light it, by what each brings here; where the cell has no more than so many, from them all.
+bool AddedLight(float3 hit, float3 n, float3 pre, uint picks, inout uint state, out uint at, out float3 light) {
+  at = 0;
+  light = 0;
+  LampLists cell;
+  if (!LampCell(hit - pre, cell) || cell.lifted == 0) return false;
+  const bool all = cell.lifted <= picks;
+  float sum = 0;
+  float3 colour = 0;
+  [loop] for (uint k = 0; k < (all ? cell.lifted : picks); ++k) {
+    float chance = 1;
+    uint one;
+    if (all) {
+      one = LampOfCell(cell, cell.plain + k) * 64;
+    } else {
+      one = LiftedOfCell(cell, (float(k) + Random(state)) / picks, chance) * 64;
+      chance *= picks;
+    }
+    float3 its;
+    const float share = AddedShare(one, hit, n, pre, its);
+    const float w = share * dot(its, float3(0.2126, 0.7152, 0.0722)) / chance;
+    if (!(w > 0)) continue;
+    sum += w;
+    if (Random(state) * sum < w) {
+      at = one;
+      colour = its;
+    }
+  }
+  if (!(sum > 0)) return false;
+  const float3 to = TranslateLight(asfloat(LampsIn.Load3(at)), pre) - hit;
+  light = colour * AngularEmission(LampsIn.Load(at + 56), normalize(to)) *
+          (sum / (3.14159265 * max(dot(colour, float3(0.2126, 0.7152, 0.0722)), 1e-20)));
+  return true;
+}
+
+// Whether a ray from `origin` reaches that lamp: a point of its glass, a disc of this radius (cm), so that the shadows
+// that its light throws have an edge as soft as a lantern's.
+static const float kAddedDisc = 12;
+bool AddedSeen(uint at, float3 origin, float3 pre, uint mask, inout uint state) {
+  const float3 to = TranslateLight(asfloat(LampsIn.Load3(at)), pre) - origin;
+  const float3 l = to * rsqrt(max(dot(to, to), 1e-4));
+  float3 t, b;
+  Basis(l, t, b);
+  const float r = kAddedDisc * sqrt(Random(state)), turn = 6.2831853 * Random(state);
+  const float3 target = to + r * (cos(turn) * t + sin(turn) * b);
+  const float d = length(target), reach = d - max(LampStopOf(at, asfloat(LampsIn.Load(at + 28))), kAddedDisc);
+  const uint blocks = asfloat(LampsIn.Load(at + 60)) > 0 ? FF7RT_FILL_MASK(mask) : mask;
+  if (!(reach > 0) || blocks == 0) return true;
+  RayDesc shadow;
+  shadow.Origin = origin;
+  shadow.Direction = target / d;
+  shadow.TMin = 0;
+  shadow.TMax = reach;
+  RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
+  TraceScene(query, shadow, blocks);
+  return query.CommittedStatus() != COMMITTED_TRIANGLE_HIT;
 }
