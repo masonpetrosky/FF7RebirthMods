@@ -1,7 +1,7 @@
 <!-- The workflow publishes this text with the tag Combined-v<version>. A tag is a public step: only on the user's word
-(docs/one-addon.md, step 5). Figures: two runs each of the release build, 2026-12-27; repeat them if a part or a
-default changes. Add the comparison pictures before publishing. The lighting's draft notes are in
-RayTracing/docs/release-notes-draft.md, 0.1.0's text in 8a5bfaf. -->
+(docs/one-addon.md, step 5). Figures: two runs each, 2026-12-27, before hair was blended in layers: time the three
+rows with the fixes again before publishing, and whenever a part or a default changes. Add the comparison pictures
+before publishing. The lighting's draft notes are in RayTracing/docs/release-notes-draft.md, 0.1.0's text in 8a5bfaf. -->
 **Five fixes for FINAL FANTASY VII REBIRTH in one ReShade add-on.** They clean up foliage, hair, moving characters, distant floors and loading stutter. The game's own lighting stays as it is.
 
 <!-- The comparison pictures go here. -->

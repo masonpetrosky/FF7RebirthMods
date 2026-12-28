@@ -327,6 +327,10 @@ The pair was in ten saved dumps. Some also had other exceptions, so keep the ful
      runs a side are few, and "before" had anisotropic filtering off too. The crowd is not taken: the people by the bus
      move as smoothly with NPC Motion not loaded. (What jumped on every eighth frame of that film was the whole picture,
      Cloud and the paving included.) It needs people farther off, or walking.
+     Take the hair in Kalm again in that session: its light is smoother since `a78e48a`.
+   - The speeds in `../Combined/docs/release-notes.md`, `../Combined/INSTALL.txt` and `../NpcMotion/docs/dlss-models.md`
+     were timed on 2026-12-27 at noon, before hair was blended in layers. Time the three rows with the fixes again, two
+     flights each (`ch12_bronco_start.sav`, as in `captures/compare/no_lighting`).
    - `../package.ps1 Combined`, then the tag `Combined-v0.3.0`, which publishes `../Combined/docs/release-notes.md`.
 
    **The launch with the lighting, as it stood (2026-12-26):** 0.3.0 is ready and held. The user plays it first and said "I'm not

@@ -19,8 +19,8 @@ this page, then `CLAUDE.md` (build, checks, rules for the game), `RayTracing/CLA
   against a grainless reference in the game's lighting and in both of ours. Its light is
   kept steady from frame to frame since the same day (the user saw it flicker). Open: a little more flicker than the
   game's in the dark, 0.5 to 0.8 ms in a crowd, and a few flecks of the ribbon's colour in Aerith's hair. The pale rim
-  on hair in front of glass is gone (`Finish`; installed 2026-12-27). Sunlight on moving
-  hair is no longer crumbly or in squares: built, tested and pushed, **not installed yet**.
+  on hair in front of glass is gone (`Finish`), and sunlight on moving hair is no longer crumbly or in squares.
+  Installed 2026-12-27 (`a78e48a`).
 - **Combined 0.3.0 is private.** "I'm not ready to launch yet" (2026-12-25). Until the user says so nothing goes
   public: no version tag, no Nexus edit, no post. The steps for that day
   are in [docs/one-addon.md](docs/one-addon.md), step 5.
@@ -119,8 +119,8 @@ flights now, so `flight_table.py` no longer reads the older sets.
    guide recommends NVIDIA's newest files, Streamline too (the user, 2026-12-27: "we should adapt to the newest
    version"): with it generated pictures no longer tear the scene around the HUD, and our opacity pass now makes up for
    the way it mixes HDR menus ([DLSS models](NpcMotion/docs/dlss-models.md)). Not looked at with it: battle, SDR, more
-   than 2x. Left before a launch: pictures of the fixes, and which
-   Nexus page it gets ([step 5](docs/one-addon.md)).
+   than 2x. Left before a launch: these speeds again (they were timed
+   before hair was blended in layers), a picture of a crowd in motion, and which Nexus page it gets ([step 5](docs/one-addon.md)).
    **Looked at** (2026-12-27, films of 2026-12-25, 32 matched stills of those four openings, `captures/compare/verdict/`):
    no still is far better than the game's. Path tracing is a little better by the inn's lamp and on some skin and hair,
    worse on the mine's puddles, and hard to tell apart in daylight. (Matched by likeness, stills only, cutscenes mostly.)
@@ -186,9 +186,9 @@ All of it is git-ignored or outside this folder, because the repository is publi
 - RTX 5070 Ti (16 GB), a 4K 240 Hz HDR OLED, Windows HDR on. With the monitor off, PresentMon and screen grabs record
   nothing (the timing scripts say so and stop).
 - **In the game's folder** (`End\Binaries\Win64`): ReShade 6.9.1 with full add-on support, the dedicated RenoDX HDR add-on
-  (game and UI white 203 nits, peak 1000, film grain off) and, since 2026-12-27, the release build of 0.3.0 (`dccf2a8`,
-  no lighting) with the user's own INI (limit 237, `SuperResolutionPreset=-1`). All of `StreamlineSubset` is NVIDIA's
-  2.14.16 with DLSS 310.9.16. The way back to the lighting build and Streamline 2.8:
+  (game and UI white 203 nits, peak 1000, film grain off) and, since 2026-12-27, the release build of 0.3.0 (`a78e48a`,
+  no lighting; `dist\FF7RebirthMods-v0.3.0.zip` holds the same file) with the user's own INI (limit 237,
+  `SuperResolutionPreset=-1`). All of `StreamlineSubset` is NVIDIA's 2.14.16 with DLSS 310.9.16. The way back to the lighting build and Streamline 2.8:
   `Backups\FF7Rebirth\2026-12-27-before-release-0.3.0-and-streamline-2.14.16\UNDO.txt`. Lighting tests install with
   `-Lighting` and put the release build back.
   SCSKiller, Shader Injector and the texture pack are not installed.
