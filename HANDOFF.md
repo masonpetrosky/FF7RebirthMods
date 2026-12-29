@@ -118,8 +118,9 @@ flights now, so `flight_table.py` no longer reads the older sets.
    made by `private/rooms-session/run.py` (this PC only; `--check` first): it puts the lighting's build in, films the
    rooms, the flight, the buggy and the mine in several lights and puts everything back. With `tour2` to `tour14` it does
    the same to a chapter's opening. All thirteen were filmed on 2026-12-28: no crash, and both modes look alike. **Next**
-   for the look: people beside real fires (the campfires of Cosmo Canyon, the Cave of the Gi), night and rain in play,
-   battle; then its cost.
+   for the look: the sparks along hair, the patches of light that come and go and the fires that light nothing, all three
+   found in Cosmo Canyon's inn on 2026-12-29 ([Open](RayTracing/docs/look.md#open)). The place is
+   `build/test_saves/cosmo_inn.sav` (this PC only; the user made it). Then a campfire by night, rain, battle; then its cost.
    **All lamps in one pass** (the user's idea, after Unreal's MegaLights; 2026-12-28): ray tracing uses path tracing's
    pass now, and both pick lamps by lists of those seen a moment ago. In Chapter 11's forest, the costliest place filmed,
    ray tracing went from 34.5 to 31.5 ms a frame with the same light; with many lamps the grain is far less;
