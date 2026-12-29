@@ -2,6 +2,9 @@
 
 Completed Stages 0–6 (builds 1–64) are archived in [archive/plan-stages-0-6.md](archive/plan-stages-0-6.md).
 
+**Withdrawn since 2026-12-28:** wherever this page takes the brightness, a floor or a limit from the game's bake. Nothing of
+ours goes by it any more ([the look's rules](look.md)).
+
 **Stage 7: path-traced mode** (ReSTIR direct and indirect light), denoised by RR.
 
 *Stage 7's plan (2026-12-07).* Today's light is a hybrid: the game's light draws give the sun's and the lamps' direct

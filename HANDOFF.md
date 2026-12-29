@@ -21,7 +21,9 @@ what a video shows and a still hides.
 - "I don't think it makes sense to do a bunch of different switching between different lighting modes in a cutscene
   because you're not comparing like for like frames". So: one whole run with path tracing, one with ray tracing.
 
-**What the films show.** They are in `captures/rooms/real/` (this PC only; raw 4K HDR frames, read by `tools/film.py`).
+**What the films show.** They are in `captures/rooms/real/` (this PC only; raw 4K HDR frames).
+`private/rooms-session/look_at_film.py` finds the moment (`overview`), cuts a piece at full size (`piece`) and measures the
+grain (`strays`, the percentages below); its head has the exact boxes.
 
 | Film | How it was made | What is in it |
 |---|---|---|
@@ -58,6 +60,18 @@ the other chapters the same way.
 light, `gi=1,reflections=0` adds the bounce (`tools/chapter_tour.py opening FOLDER 14 pt --set gi=0 --set reflections=0`,
 as a session of `run.py`, which puts the build in; the switches are in `RayTracing/docs/settings.md`). Reproduce it offline before changing a shader, if a saved scene shows it. After a cure: the GPU
 suite with validation, the replays, then the same videos again.
+
+**The user's standing words that bear on this,** said to Claude and kept in its own notes until now:
+- On the screen: "Yes, you never have to ask. I deliberately leave my computer and screen unused while you're working."
+  (2026-12-28.) Check first that no game of theirs runs and that nobody has just used the mouse or keyboard. The game that
+  you start, you close: "If you want it closed, close it yourself." A run that is stopped halfway leaves the test build in:
+  `run.py --restore`.
+- On the light: a source may be stronger than the game's value if a real one would be, nothing is lit without a physical
+  reason, and the artists' bake is used for nothing. **Older pages say otherwise** (`RayTracing/docs/plan.md`, parts of
+  `recon.md` before 2026-12-27, the trail in `private/claude-notes/`): "the bake for level" is withdrawn.
+- On faults: one that the user finds first gets a check of its own, so that it cannot pass again.
+- On reports: in the chat, in plain words, one recommendation, and never one that sends them to play or compare.
+- No Esc from a script while Claude's desktop app is open: it takes any Esc as its Stop and ends its session.
 
 **Traps of the last day.**
 - `tools/chapter_tour.py grain` and `dots` score single pictures and passed `heli2`. Neither sees noise that moves. A
