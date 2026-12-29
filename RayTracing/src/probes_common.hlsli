@@ -90,15 +90,16 @@ static const int3 kDims = int3(32, 32, 16);
 static const uint kTexelMoments = kCascades * uint(kDims.x * kDims.y * kDims.z) * kIrradianceBytes;
 // And after those the shape of each probe's light (light_shape.hlsli; Blend writes it).
 static const uint kLightShapes = kTexelMoments + kCascades * uint(kDims.x * kDims.y * kDims.z) * kMomentsBytes;
-// The bounce cache's health block (128 B after its cells' emissive light: probes.hpp's kBounceBytes, probes::Health):
+// The bounce cache's health block (128 B after its cells' watches: probes.hpp's kBounceBytes, probes::Health):
 // a frame's counts of what feeds the environment's light, stamped and cleared by BounceBegin and copied back at the
 // next frame's RecordBounceCache, so a run whose environment whitens names the source in the log (2026-12-11: a
 // hall run's environment rose 1.17x a frame to the display's peak, its characters as they were; docs/recon.md).
-static const uint kHealthAt = kCascades * uint(kDims.x * kDims.y * kDims.z) * kStateBytes + kBounceSlots * 52 + 16;
+static const uint kHealthAt = kCascades * uint(kDims.x * kDims.y * kDims.z) * kStateBytes + kBounceSlots * 64 + 16;
 static const uint kHealthStamp = 0, kHealthCells = 1, kHealthCellsJumped = 2, kHealthCellMost = 3,
                   kHealthDirectMost = 4, kHealthBouncedMost = 5, kHealthUnfinite = 6, kHealthVisited = 7,
                   kHealthInjected = 8, kHealthInjectedCapped = 9, kHealthPixels = 10, kHealthPixelsBright = 11,
                   kHealthMoving = 12,  // the cells of what moves that were lit
+                  kHealthTold = 14, kHealthFound = 15,  // cells whose light changes (bounce_watch.hlsli)
                   kHealthPixelMost = 13, kHealthEmissionMost = 19,
                   kHealthPreExposure = 20, kHealthPixelSum = 21, kHealthLampsMost = 25,
                   kHealthEye = 26,  // three words (EyeSettle)

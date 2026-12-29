@@ -16,10 +16,10 @@
 //   scene does not fit it lists nothing. BounceUpdate takes the sun and the lamps at each listed cell's
 //   point (its claiming ray's hit, then that of one in 32 of the rays that ask for it: kBouncePointShare) and traces
 //   one cosine ray from it, its hit with the cache's light there (the cascades where it has none:
-//   further bounces come in through the cache), and mixes the sum into the cell's next light at 1/n, at least
-//   1/kBounceMaxSamples. The update's rays only read the cache: they neither claim cells nor keep them (claiming,
-//   they spread it over every surface their rays reach, each new cell's rays claiming more: 9367 filled the table,
-//   521,655 cells).
+//   further bounces come in through the cache), and mixes the sum into the cell's next light: a mean of up to
+//   kBounceMaxSamples, of 32 while the light changes (bounce_watch.hlsli). The update's rays only read the cache: they
+//   neither claim cells nor keep them (claiming, they spread it over every surface their rays reach, each new cell's
+//   rays claiming more: 9367 filled the table, 521,655 cells).
 //   At a camera cut that changes the lamps the cells they reach begin again. The game's cutscenes light each shot by
 //   lamps of its own, and a mean over 32 frames went on giving the last shot's for a second: a wall of Kalm's inn glowed
 //   with the key light of the shot before (2026-12-25). BounceBegin finds the count of the shots another, BounceList lets
@@ -42,16 +42,18 @@ static const uint kBounceClockAt = kBounceCountAt + 4;                   // uint
 static const uint kBounceShotAt = kBounceCountAt + 8;                    // uint: the count of the shots it is lit for
 static const uint kBounceAnewAt = kBounceCountAt + 12;                   // uint: 1 in the first frame of another shot
 static const uint kBounceEmissiveAt = kBounceCountAt + 16;               // half4: outgoing emissive nits, samples
+static const uint kBounceWatchAt = kBounceEmissiveAt + kBounceSlots * 8;  // BounceWatchCode's (bounce_watch.hlsli)
 static const uint kBounceOn = 1;                                         // bounce_flags
 static const uint kBounceAgeByFrame = 2;  // bounce_flags (tests): the clock the game's frame count (build 61's rule)
 static const uint kBounceMissCascades = 4;  // bounce_flags (tests): a miss takes the cascades (the build before's way)
 static const uint kBounceForgetSoon = 8;  // bounce_flags (tests): a cell unasked kBounceKeepFrames freed (the same)
 static const uint kBounceUpdateMissCascades = 16;  // bounce_flags (tests): the update's misses alone the cascades'
 static const uint kBounceHopNoLamps = 64;          // bounce_flags (tests): the update's hop without the lamps
+static const uint kBounceShortMean = 8192;  // bounce_flags (tests, bounce_test 2048): a cell's light the mean of 32 frames
 static const uint kBouncePointFixed = 256;  // bounce_flags (tests, bounce_test 64): a cell's point its first ray's
 // The share of the rays asking for a cell that make their hit its point (BounceLight).
 static const float kBouncePointShare = 1.0 / 32;
-static const float kBounceMaxSamples = 32;
+static const float kBounceMaxSamples = 1024;
 static const uint kBounceAnewSamples = 4;  // rays a cell where a cut has it begin again (2 save 0.4 ms, 8 cost 1.3)
 static const uint kBounceKeepFrames = 64;
 static const uint kBounceForgetFrames = 4096;  // (under the 16-bit clock's turn)
@@ -80,7 +82,7 @@ float3 BounceUnoct(uint u) {
   return normalize(n);
 }
 
-// A cell's light: three halves (rgb), then its samples in 6 bits (at most kBounceMaxSamples) and in 10 the share of it
+// A cell's light: three halves (rgb), then its samples in 6 bits (63: so many or more) and in 10 the share of it
 // that is not the day's (probes_common.hlsli, FreeCode). `dither`, 0 to 1: a mean's small steps are less than the
 // code's, and rounded all one way they would not count.
 static const uint kBounceFreeSteps = 1023;
@@ -89,13 +91,18 @@ float4 BounceUnpack(uint2 h, out float free) {
   return float4(f16tof32(h.x), f16tof32(h.x >> 16), f16tof32(h.y), float((h.y >> 16) & 63u));
 }
 
+// `x` as the half under or over it, by `u` (0 to 1), so that its mean is `x`.
+uint HalfOf(float x, float u) { return f32tof16(asfloat((asuint(max(x, 0.0)) + uint(u * 8192.0)) & ~8191u)); }
+
 uint2 BouncePack(float4 v, float free, float dither) {
   uint code = 0;
   if (free > 0) {
     const float x = (log2(free / max(1 - free, 1e-9)) - kFreeFrom) / kFreeStops * kBounceFreeSteps;
     code = uint(clamp(floor(x + dither), 1.0, float(kBounceFreeSteps)));
   }
-  return uint2(f32tof16(v.r) | (f32tof16(v.g) << 16), f32tof16(v.b) | (uint(v.a) << 16) | (code << 22));
+  const float other = frac(dither * 4096);
+  return uint2(HalfOf(v.r, other) | (HalfOf(v.g, other) << 16),
+               HalfOf(v.b, other) | (min(uint(v.a), 63u) << 16) | (code << 22));
 }
 
 float BounceCellSize(float distance) {

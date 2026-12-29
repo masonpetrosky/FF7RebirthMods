@@ -1218,6 +1218,8 @@ float3 MovingOnward(float3 origin, float3 direction, float3 pre, inout uint stat
 
 #elif BOUNCE_LIST
 
+#include "bounce_watch.hlsli"
+
 // Each slot: its last update taken as its light and the slot listed for this frame's where a ray asked for it in
 // kBounceKeepFrames of the cache's clock; kept as it is, unlisted, until kBounceForgetFrames, and freed (with its
 // light) after. In the first frame of another shot the light goes of every cell that the lamps it changed can reach (by
@@ -1236,6 +1238,7 @@ float3 MovingOnward(float3 origin, float3 direction, float3 pre, inout uint stat
       State.Store2(kBounceEmissiveAt + id * 8, uint2(0, 0));
     } else {
       live = idle <= kBounceKeepFrames;
+      if (idle == kWatchAsleep) BounceTell(id);
       const Cascade wide = cascades[kCascades - 1];
       if (State.Load(kBounceAnewAt) != 0 &&
           InPart(wide, int3(floor(asfloat(State.Load3(kBouncePointsAt + id * 16)) / wide.spacing)))) {
@@ -1254,6 +1257,8 @@ float3 MovingOnward(float3 origin, float3 direction, float3 pre, inout uint stat
 }
 
 #elif BOUNCE_UPDATE
+
+#include "bounce_watch.hlsli"
 
 // A listed cell's ray: from its point over its normal's hemisphere by the cosine, one traced hit with the sun, the
 // lamps and the cache's light there (this frame's lookups read the light BounceList took, never what this pass
@@ -1280,6 +1285,8 @@ float3 MovingOnward(float3 origin, float3 direction, float3 pre, inout uint stat
   const float3 pre = ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
   float before_free;
   const float4 before = BounceUnpack(State.Load2(kBounceLightAt + slot * 8), before_free);
+  BounceWatch watch = BounceWatchOf(State.Load3(kBounceWatchAt + slot * 12));
+  if (!(before.w > 0)) watch.n = 0;
   const uint samples = before.w > 0 || State.Load(kBounceAnewAt) == 0 ? 1 : kBounceAnewSamples;
   float3 estimate = 0, direct, lamps, bounced;
   float free = 0;  // what is not the day's
@@ -1312,13 +1319,16 @@ float3 MovingOnward(float3 origin, float3 direction, float3 pre, inout uint stat
   }
   estimate /= samples;
   free /= samples;
-  const float n = min(max(before.w, 0) + samples, kBounceMaxSamples), share = samples / n;
+  const bool told = (responsive & kCellsTold) != 0 || (g_lamp_marks & FF7RT_LAMP_TELLS) != 0;
+  const float share = BounceShare(watch, Luminance(before.rgb), Luminance(estimate), samples, told);
   const float3 light = clamp(lerp(before.rgb, estimate, share), 0, 60000);
   const float whole = Luminance(light);
   free = lerp(before_free * Luminance(before.rgb), free, share) / max(whole, 1e-9);
   const bool sound = all(isfinite(light)) && isfinite(free);
-  const uint2 packed = BouncePack(float4(sound ? light : before.rgb, n), sound ? saturate(free) : before_free, Random(state));
+  const uint2 packed = BouncePack(float4(sound ? light : before.rgb, watch.n), sound ? saturate(free) : before_free, Random(state));
   HealthCount(kHealthCells, true);
+  HealthCount(kHealthTold, watch.told != 0);
+  HealthCount(kHealthFound, watch.told == 0 && watch.found);
   HealthCount(kHealthUnfinite, !all(isfinite(estimate)));
   HealthCount(kHealthCellsJumped, before.w > 0 && Luminance(light) > 8 * Luminance(before.rgb) + 1);
   HealthMost(kHealthCellMost, Luminance(light));
@@ -1326,6 +1336,7 @@ float3 MovingOnward(float3 origin, float3 direction, float3 pre, inout uint stat
   HealthMost(kHealthLampsMost, Luminance(lamps));
   HealthMost(kHealthBouncedMost, Luminance(bounced));
   State.Store2(kBounceNextAt + slot * 8, packed);
+  if (sound) State.Store3(kBounceWatchAt + slot * 12, BounceWatchCode(watch, Random(state)));
   if (!(before.w > 0)) State.Store2(kBounceLightAt + slot * 8, packed);
 }
 

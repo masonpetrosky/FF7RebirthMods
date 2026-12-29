@@ -955,6 +955,8 @@ bool UpdateLamps(CommandListData& data, const buffer_range& view, D3D12_GPU_VIRT
       settings.lift.gleam = static_cast<float>(gleam) * 0.01f;
     if (const int fire = g_fire_times.load(std::memory_order_relaxed); fire >= 0)
       settings.lift.fire = static_cast<float>(fire) * 0.01f;
+    if (const int candle = g_candle_share.load(std::memory_order_relaxed); candle > 0)
+      settings.lift.candle = static_cast<float>(candle) * 0.001f;
     if (camera_cut) g_kept_lamps.NewView(settings.next_shot);
     if (frustum && g_lamp_log > 2 && g_lamps_recorded.size() < kLampsRecordedMost) {
       ff7rt::lamps::Recorded r{seconds, {}, {}, {}, camera_cut, static_cast<uint32_t>(data.drawn_lamps.size())};

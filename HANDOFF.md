@@ -117,11 +117,13 @@ flights now, so `flight_table.py` no longer reads the older sets.
    [recon](RayTracing/docs/recon.md#light-from-real-sources-alone-2026-12-28) says how it is made. The films behind it are
    made by `private/rooms-session/run.py` (this PC only; `--check` first): it puts the lighting's build in, films the
    rooms, the flight, the buggy and the mine in several lights and puts everything back. With `tour2` to `tour14` it does
-   the same to a chapter's opening. All thirteen were filmed on 2026-12-28: no crash, and both modes look alike. **Next**
-   for the look: the patches of light that come and go and the fires that light nothing, both found in Cosmo Canyon's inn
-   on 2026-12-29 ([Open](RayTracing/docs/look.md#open)); the sparks along hair there are cured
-   ([how](VegetationAndHairFix/docs/layered-hair.md#sparks-before-ray-traced-light-2026-12-29); not installed). The place is
-   `build/test_saves/cosmo_inn.sav` (this PC only; the user made it). Then a campfire by night, rain, battle; then its cost.
+   the same to a chapter's opening. All thirteen were filmed on 2026-12-28: no crash, and both modes look alike. The user
+   found unsteady light in Cosmo Canyon's inn on 2026-12-29 (`build/test_saves/cosmo_inn.sav`, this PC only; the user made
+   it). Cured the same night, in the development build alone: the
+   [patches of light that came and went](RayTracing/docs/recon.md#light-that-came-and-went-2026-12-29), the candles that lit
+   the rocks like lamps ([rule 2](RayTracing/docs/look.md)), the specks on shaded stone in ray tracing, and the
+   [sparks along hair](VegetationAndHairFix/docs/layered-hair.md#sparks-before-ray-traced-light-2026-12-29) (not installed).
+   **Next** for the look: a campfire by night, rain, battle ([Open](RayTracing/docs/look.md#open)); then its cost.
    **All lamps in one pass** (the user's idea, after Unreal's MegaLights; 2026-12-28): ray tracing uses path tracing's
    pass now, and both pick lamps by lists of those seen a moment ago. In Chapter 11's forest, the costliest place filmed,
    ray tracing went from 34.5 to 31.5 ms a frame with the same light; with many lamps the grain is far less;

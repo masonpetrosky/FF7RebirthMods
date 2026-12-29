@@ -179,6 +179,11 @@ struct Settings {
   // kResponsiveFrames), so the 4 m and 16 m probes, every 8th frame, get their 75 updates at the base hysteresis.
   uint32_t mark_updates = 640;
   float colour_change = 0.02f;
+  // 2026-12-29. The bounce cache's cells hear only of a lamp that comes, goes, moves or gives another light: more than
+  // tell_change of it new or gone since it last told (a flame flickers by a tenth or two, and what it lights is its
+  // mean), and for this many updates: four of the memories they then have (FF7RT_LAMP_TELLS).
+  uint32_t tell_updates = 160;
+  float tell_change = 0.3f;
   // Build 47 (session 81: lamps' light switched on and off as the user ran round The Hold's bar): a lamp's light comes
   // and goes over fade_seconds, a smoothstep in time (0: at once, the rule before); past the cap a kept lamp yields
   // only to a new one keep_margin cm nearer, so the lamps at the list's edge do not flip as the camera moves a step.
@@ -228,6 +233,7 @@ struct Settings {
 struct Stats {
   uint32_t drawn = 0;                                   // this update's lamps, once each
   uint32_t kept = 0;                                    // after it
+  uint32_t telling = 0;                                 // of the given ones, with FF7RT_LAMP_TELLS
   uint32_t dropped_in_view = 0;                         // in view and not drawn
   uint32_t dropped_far = 0, dropped_old = 0, over = 0;  // out of reach, kept too long, past max_kept
   uint32_t dropped_shot = 0;                            // the last shot's own (Settings::studio_radius)
@@ -300,6 +306,9 @@ class KeptList {
     // Settings::lift: what it is given now, how far that is in (0-1, linear in time) and what it was at its last mark.
     Lift lift;
     float lift_in = 0, lift_marked = 0;
+    // Settings::tell_updates: how many it still tells for, and its light when it last began to.
+    uint32_t tell_left = 0;
+    float told[3] = {};
   };
   static uint32_t ChangeMarks(const Entry& e);
   Lamp Given(const Entry& e) const;

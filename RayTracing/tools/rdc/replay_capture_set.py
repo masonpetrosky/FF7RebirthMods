@@ -203,12 +203,14 @@ SCENE_CHAINS = {
 }
 
 
-def scene_test(root, log, scene, case, name, *params, also=None):
+def scene_test(root, log, scene, case, name, *params, also=None, gbv=True):
     key = f"{scene}.{case}"
     cmd = [sys.executable, HERE / "replay_scene.py", root / scene, name]
     if also:
         cmd.append(also)
-    cmd.extend(["--log", log / key, "--gbv"])
+    cmd.extend(["--log", log / key])
+    if gbv:
+        cmd.append("--gbv")
     for chain in SCENE_CHAINS.get(scene, []):
         cmd.extend(["--more", root / f"{scene}-g{chain}"])
     if scene not in ("kalm", "face"):  # (whose props no mesh shader draws)
@@ -228,7 +230,10 @@ def scene_checks(root, log):
     # What stands for more rays, against them: the cells that go with what moves (the cabin) and the ray that two
     # pixels of scenery share (the street).
     own_rays = ("--player-own-rays", "32")
-    yield scene_test(root, log, "face", "own_rays", "player", "--environment", root / "kalm", *own_rays)
+    # (The cabin's light finds the sun by few rays: over 32 frames hair came out anywhere from 5 to 8% off, over 128 at
+    # 5.0 and 5.8% for two builds. So more frames, and none of the validation that face.player has already.)
+    many = ("--player-own-rays", "128")
+    yield scene_test(root, log, "face", "own_rays", "player", "--environment", root / "kalm", *many, gbv=False)
     yield scene_test(root, log, "street", "own_rays", "player", *own_rays)
     # Our scene five mips behind the game's: the rays' starts over our coarser copy (ray_lift.hlsl) keep the light.
     yield scene_test(root, log, "street", "stale", "player", "--player-stale", "5")

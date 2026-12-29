@@ -505,6 +505,38 @@ int main(int argc, char** argv) {
   std::printf("a lamp gone and drawn again: given %u time(s), %s, %s\n", copies,
               back_coloured ? "coloured" : "NO COLOUR", back_marked ? "marked" : "NOT MARKED");
   Check(copies == 1 && back_coloured && back_marked, "a lamp gone and drawn again is not given once, coloured, marked");
+  // What the bounce cache hears of (FF7RT_LAMP_TELLS): a new lamp, for tell_updates; no flame's flicker; a light that
+  // creeps to another; a lamp gone.
+  const auto telling = [&](const std::vector<ff7rt::lamps::Lamp>& in, uint32_t updates) {
+    for (uint32_t i = 0; i < updates; ++i) list.Update(in, clip, pre, camera, 0.0, settings);
+    return list.stats().telling;
+  };
+  list.Clear();
+  const uint32_t tells_new = telling(kalm_lamps, settings.tell_updates), tells_after = telling(kalm_lamps, 1);
+  std::vector<ff7rt::lamps::Lamp> flame = kalm_lamps;
+  uint32_t tells_flicker = 0;
+  for (int i = 0; i < 60; ++i) {
+    for (int c = 0; c < 3; ++c) flame[1].color[c] = kalm_lamps[1].color[c] * (i % 2 != 0 ? 0.85f : 1.1f);
+    tells_flicker += telling(flame, 1);
+  }
+  uint32_t crept = 0;
+  flame = kalm_lamps;
+  while (crept < 60 && telling(flame, 1) == 0) {
+    ++crept;
+    for (float& c : flame[1].color) c *= 0.985f;
+  }
+  telling(flame, settings.tell_updates + 1);
+  std::vector<ff7rt::lamps::Lamp> without(flame.begin() + 1, flame.end());
+  const uint32_t tells_gone = telling(without, 2), tells_long_gone = telling(without, settings.tell_updates);
+  std::printf(
+      "told of: %u of 7 new lamps for %u updates, then %u; %u by a flicker; by a light creeping down after %u "
+      "updates; %u gone, then %u\n",
+      tells_new, settings.tell_updates, tells_after, tells_flicker, crept, tells_gone, tells_long_gone);
+  Check(tells_new == 7 && tells_after == 0 && tells_flicker == 0 && crept > 15 && crept < 35 && tells_gone == 1 &&
+            tells_long_gone == 0,
+        "the bounce cache is told of a flicker, or not of a lamp that comes, goes or gives another light");
+  list.Clear();
+  list.Update(kalm_lamps, clip, pre, camera, 0.0, settings);
   // A change of colour: past 2% marks it again, within it not.
   for (uint32_t i = 0; i <= settings.mark_updates; ++i) list.Update(kalm_lamps, clip, pre, camera, 0.0, settings);
   std::vector<ff7rt::lamps::Lamp> dimmer = kalm_lamps;

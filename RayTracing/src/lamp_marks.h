@@ -7,7 +7,9 @@
 
 // Its coming, its going or a change of its colour is recent: the probes its light reaches follow it faster.
 #define FF7RT_LAMP_MARKED 1u
-// (2 is free.)
+// It came, went, moved or gives another light a moment ago, by more than a flame's flicker: the bounce cache's cells it
+// reaches forget sooner (bounce_watch.hlsli). A shorter while than the mark above.
+#define FF7RT_LAMP_TELLS 2u
 // The game did not draw it this frame: kept for the bounced light alone.
 #define FF7RT_LAMP_NOT_DRAWN 4u
 // A camera cut brought it, took it or gave it another light: bits 8-15 the count of the shots then (probes::NewShot).

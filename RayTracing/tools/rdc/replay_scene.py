@@ -207,6 +207,7 @@ class Scene:
             params += ["--images", args.log / "player"]
         if args.rr_frames:
             params += ["--rr-frames", args.log / "frames", str(args.rr_frames), "--rr-form", args.rr_form or "pt"]
+            params += ["--rr-pairs", str(args.rr_pairs)]
         if args.pt_test_bits:
             params += ["--pt-test-bits", str(args.pt_test_bits)]
         if args.player_stale:
@@ -216,6 +217,10 @@ class Scene:
         if args.player_view:
             params += [a for view in args.player_view for a in ("--view", view)]
             params += ["--images", args.log / "player"]
+            if args.view_drift:
+                params += ["--view-drift", str(args.view_drift)]
+            if args.view_change:
+                params += ["--view-change", args.view_change]
         if args.more_lamps:
             params += ["--more-lamps", args.more_lamps.resolve()]
         if args.lamp_lift:
@@ -387,6 +392,7 @@ def main():
     player.add_argument(
         "--rr-frames", type=int, help="keep so many frames for Ray Reconstruction (tools/rdc/rr_look.py)"
     )
+    parser.add_argument("--rr-pairs", type=int, default=1, help="those frames with SceneryPairs at this")
     parser.add_argument(
         "--rr-form",
         choices=("pt", "ptq", "rt", "rtq"),
@@ -400,6 +406,8 @@ def main():
         "--lamp-lift", help="how the lamps are lifted: times[,most[,a nit[,reach[,soft[,fire[,its soft]]]]]] (1: not)"
     )
     parser.add_argument("--eye", type=float, help="how many times the day is shown (1: as it is)")
+    parser.add_argument("--view-change", help="with --player-view: lamps, hidden or sun, =TIMES: how soon it follows")
+    parser.add_argument("--view-drift", type=int, help="with --player-view: how far its bounced light wanders")
     player.add_argument("--player-own-rays", type=int, help="against rays of each hit's and pixel's own: frames")
     parser.add_argument(
         "--player-variants",
@@ -415,8 +423,8 @@ def main():
     check_cut_options(parser, args)
     if (wanted or args.cut_option or args.player_cuts) and "player" not in args.tests:
         parser.error("player diagnostics require the player test")
-    if args.bounce_test is not None and not 0 <= args.bounce_test <= 2047:
-        parser.error("--bounce-test must be in 0..2047")
+    if args.bounce_test is not None and not 0 <= args.bounce_test <= 4095:
+        parser.error("--bounce-test must be in 0..4095")
     args.log = args.log.resolve()
     args.log.mkdir(exist_ok=True, parents=True)
     if args.preset and (args.shadows_only or "direct_light" not in args.tests):

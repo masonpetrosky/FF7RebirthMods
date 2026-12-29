@@ -45,10 +45,11 @@ inline void CascadesForAo(float spacings[kCascades], float reach[3], float z_shi
 }
 constexpr uint32_t kRayBytes = 16;
 // Existing offsets kBounceKeysAt..kBounceClockAt stay at [0 .. slots*44+16); kBounceEmissiveAt (+slots*8 = +8 MB)
-// sits right after for screen-to-world emissive GI & reflection injection, then the health block (kHealthBytes).
+// sits right after for screen-to-world emissive GI & reflection injection, then the cells' watches (12 B each,
+// bounce_watch.hlsli) and the health block (kHealthBytes).
 constexpr uint64_t kHealthBytes = 128;
 constexpr uint64_t kBounceBytes =
-    uint64_t{kBounceSlots} * (4 + 4 + 16 + 8 + 8 + 4) + 16 + uint64_t{kBounceSlots} * 8 + kHealthBytes;
+    uint64_t{kBounceSlots} * (4 + 4 + 16 + 8 + 8 + 4) + 16 + uint64_t{kBounceSlots} * (8 + 12) + kHealthBytes;
 // And the probes that the people in the picture ask (probes_common.hlsli): how many they were, the marks, the list.
 constexpr uint64_t kAskedAt = uint64_t{kProbes} * kStateBytes + kBounceBytes;
 constexpr uint64_t kAskedBytes = 16 + kProbes / 8 + uint64_t{kAskedMost} * 4;
@@ -161,7 +162,7 @@ void SetBounceCache(bool on, bool now = false, bool age_by_frame = false);
 // unasked for 64 frames freed in place of kept (probes.hlsl, BounceList); 4 the update's misses alone the cascades';
 // 16 the update's hop without the lamps; 64 a cell's point the first ray's for its life, never moved by the rays that
 // ask for it (bounce_cache.hlsli, BounceLight); 1024 every hit on something that moves lit by rays of its own
-// (moving_cells.hlsli).
+// (moving_cells.hlsli); 2048 a cell's light the mean of 32 frames alone.
 void SetBounceTest(uint32_t bits);
 // The environment's rays a pixel in RecordPathIndirect, 1 to 8 (tests: the capture toggle path_rays, probes_test's
 // --path-rays); 0, as at the start, by the quality (one at low and medium, four at high, eight at ultra).
@@ -186,8 +187,9 @@ uint64_t BounceCountOffset();
 struct Health {
   uint32_t frame = 0, frames = 0;
   uint32_t cells = 0, cells_jumped = 0;  // the cells updated; of them, their light past 8x its last + 1
-  float cell_most = 0, direct_most = 0, bounced_most = 0;   // the brightest cell, update's own light, its ray's
-  uint32_t unfinite = 0;                                    // the update's estimates not finite (dropped)
+  float cell_most = 0, direct_most = 0, bounced_most = 0;  // the brightest cell, update's own light, its ray's
+  uint32_t told = 0, found = 0;  // the cells whose light changes: told so, and by their own samples alone
+  uint32_t unfinite = 0;         // the update's estimates not finite (dropped)
   uint32_t visited = 0, injected = 0, injected_capped = 0;  // the emissive injection's pixels: read, taken, past 80
   // Of the environment's pixels some in every frame: of them, where ours is past 16 times the picture's white.
   uint32_t pixels = 0, pixels_bright = 0;
@@ -317,6 +319,8 @@ inline float EyeShare(uint32_t since_cut, double seconds) {
 // the day in): the probes take their light in faster for a while, and learn anew how wide each place is open to the
 // day.
 void SceneGrew();
+// The frames so far in which every cell of the bounce cache was told that its light changes (the sun's, or SceneGrew).
+uint32_t CellsToldFrames();
 
 // A frame's lamps for RecordTrace (src/lamps.hpp; at most lamps::kMaxGiven): the address of a slot of an upload ring
 // that holds them and their grid after them (lamps::BuildGrid; `grid` false: none, every lamp tested at a hit, for the

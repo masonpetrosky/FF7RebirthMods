@@ -173,8 +173,8 @@ inline std::atomic<int> g_day{-1}, g_eye{-1};
 // lamp_nit: how many cd for each nit of the picture's white, in percent. lamp_gleam: how much of a lamp's added light
 // shows in what shines, in percent. found_times: how many times what it shows a lamp gives that the game has no light
 // for (found_lamps.hpp), in percent (0: none is given). found_copies: whether the copies of such a lamp are lamps too.
-inline std::atomic<int> g_lamp_times{-1}, g_lamp_most{-1}, g_fire_times{-1}, g_lamp_nit{-1}, g_lamp_gleam{-1},
-    g_found_times{-1};
+inline std::atomic<int> g_lamp_times{-1}, g_lamp_most{-1}, g_fire_times{-1}, g_candle_share{-1}, g_lamp_nit{-1},
+    g_lamp_gleam{-1}, g_found_times{-1};
 inline std::atomic<bool> g_found_copies{true};
 // The game's mist in what our mirrors show (mist.hlsli; tests, CaptureSequence toggle mist=0: without it).
 inline std::atomic<bool> g_mist{true};
@@ -282,7 +282,7 @@ inline std::atomic<uint32_t> g_bounce_test{0};
 // More of its bits, the add-on's own: the caches keep the last shot's light over a camera cut, as they did until
 // 2026-12-25; no update of the probes at once in a cut's first frame; and none of their own then for the probes that
 // the people in the picture ask (probes::RecordUpdateAsked).
-inline constexpr uint32_t kKeepLastShot = 128, kNoUpdateAtOnce = 256, kNoUpdateAsked = 512, kBounceTestBits = 2047;
+inline constexpr uint32_t kKeepLastShot = 128, kNoUpdateAtOnce = 256, kNoUpdateAsked = 512, kBounceTestBits = 4095;
 // The environment's rays a pixel in the path-traced mode (probes::SetPathRays: 0 by the quality; tests,
 // CaptureSequence toggle path_rays=0..8).
 inline std::atomic<uint32_t> g_path_rays{0};
@@ -1173,6 +1173,7 @@ inline LampWindow g_lamp_window;
 struct HealthWindow {
   uint32_t frames = 0, runs = 0;  // runs: of a line a frame, begun at a jump of our light
   uint64_t pixels = 0, pixels_bright = 0, cells_jumped = 0, unfinite = 0, injected_capped = 0;
+  uint64_t cells = 0, told = 0, found = 0;  // (the cells whose light changes: bounce_watch.hlsli)
   double pixel_sum = 0, white_sum = 0, ratio_most = 0;
   float eye = 1, eye_open = 1, eye_sees = 0, eye_least = 1e9f, eye_most = 0;
   float pixel_most = 0, cell_most = 0, direct_most = 0, bounced_most = 0, emission_most = 0, lamps_most = 0;

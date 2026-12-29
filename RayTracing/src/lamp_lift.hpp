@@ -25,6 +25,10 @@ struct LiftSettings {
   // A fire has so many times all three: burning wood is as bright as many bulbs, and the artists gave the inn's hearth
   // less than its wall lamps. (By the same picture.)
   float fire = 4;
+  // A candle has at the most so much of `most` and `a_nit`, each by itself whatever burns beside it: one candela, where
+  // a bulb has some 65. (With a lamp's the 144 candles of Cosmo Canyon's inn gave more light than all its lamps.) Its
+  // light's source is the smaller too (cm): it lights the table it stands on.
+  float candle = 1.0f / 65, candle_soft = 12;
   // All of that where the game's own light ends within `cut_short` (cm), none where it reaches `far_enough`.
   float cut_short = 300, far_enough = 500;
   // The light added reaches as far as a white surface there would have this share of the picture's white by it, but no
@@ -72,5 +76,8 @@ float Candela(const Lamp& lamp);
 // 173 are called fire or torch (of 189 of that colour and reach). A few oil lamps are among the others: nothing in
 // their light tells them from a fire (2026-12-28).
 float Fire(const Lamp& lamp);
+
+// ... and how much of a candle: a fire's colour, and a light that ends where a candle's does.
+float Candle(const Lamp& lamp);
 
 }  // namespace ff7rt::lamps

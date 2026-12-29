@@ -56,14 +56,28 @@ Lift LiftForFound(const Lamp& l, float there, float white, const LiftSettings& s
           std::max(s.soft, 100 * std::sqrt(left / (s.glare * white)))};
 }
 
+float FromTo(float x, float none, float all) {
+  return std::clamp((x - none) / (all - none), 0.0f, 1.0f);
+}
+
+// How far a light is of a flame's colour. (Green over red: 0.25 for 1,800 K, 0.31 for 2,000, 0.39 the ship's lamps. Red
+// alone is an alarm's.)
+float Flame(const Lamp& l) {
+  const float red = std::max(l.color[0], 1e-20f), green = l.color[1] / red, blue = l.color[2] / red;
+  return FromTo(green, 0.38f, 0.33f) * FromTo(green, 0.05f, 0.1f) * FromTo(blue, 0.04f, 0.01f);
+}
+
 // What a lamp of the game's is given, one of a kind that has `together` cd round it, itself with them.
 Lift LiftFor(const Lamp& l, float together, float white, const LiftSettings& s) {
+  const float candle = Candle(l);
+  together += (Candela(l) - together) * candle;
   if (!(together > 0) || !(s.times > 1)) return {};
   const float own = 1 / l.inv_radius, fire = 1 + (s.fire - 1) * Fire(l);
   const float cut = std::clamp((s.far_enough - own) / std::max(s.far_enough - s.cut_short, 1.0f), 0.0f, 1.0f);
   const float times = 1 + (s.times * fire - 1) * cut * cut * (3 - 2 * cut);
   // What they have together with it:
-  const float all = std::min({times * together, s.most * fire, s.a_nit * fire * white});
+  const float share = fire * std::pow(s.candle, candle);
+  const float all = std::min({times * together, s.most * share, s.a_nit * share * white});
   if (!(all > together)) return {};
   return {all / together - 1, ReachOf(Candela(l) * all / together, white, own, s.reach, s)};
 }
@@ -75,11 +89,11 @@ float Candela(const Lamp& l) {
 }
 
 float Fire(const Lamp& l) {
-  // (Green over red: 0.25 for 1,800 K, 0.31 for 2,000, 0.39 the ship's lamps. Red alone is an alarm's.)
-  const float red = std::max(l.color[0], 1e-20f), green = l.color[1] / red, blue = l.color[2] / red;
-  const auto from_to = [](float x, float none, float all) { return std::clamp((x - none) / (all - none), 0.0f, 1.0f); };
-  return from_to(green, 0.38f, 0.33f) * from_to(green, 0.05f, 0.1f) * from_to(blue, 0.04f, 0.01f) *
-         from_to(1 / l.inv_radius, 60, 75) * from_to(l.source_radius, 2, 3);
+  return Flame(l) * FromTo(1 / l.inv_radius, 60, 75) * FromTo(l.source_radius, 2, 3);
+}
+
+float Candle(const Lamp& l) {
+  return Flame(l) * FromTo(1 / l.inv_radius, 75, 60);
 }
 
 void LiftsFor(const std::vector<Lamp>& lamps, float white, const LiftSettings& settings, std::vector<Lift>* lifts) {
@@ -125,7 +139,9 @@ void LiftsFor(const std::vector<Lamp>& lamps, float white, const LiftSettings& s
 
 void GiveLift(const Lift& lift, const LiftSettings& settings, Lamp* lamp) {
   if (!(lift.times > 0) || lamp->spot_cos > -2) return;
-  const float soft = lift.soft > 0 ? lift.soft : settings.soft + (settings.fire_soft - settings.soft) * Fire(*lamp);
+  const float soft = lift.soft > 0 ? lift.soft
+                                   : settings.soft + (settings.fire_soft - settings.soft) * Fire(*lamp) +
+                                         (settings.candle_soft - settings.soft) * Candle(*lamp);
   lamp->direction[0] = lamp->inv_radius;
   lamp->direction[1] = soft * soft;
   lamp->direction[2] = settings.gleam;

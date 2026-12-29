@@ -2,7 +2,7 @@
 // lamps_replay.exe FOLDER [--every]. For each shot, the last shot's lamps it does not draw and what became of them;
 // then how well the engine's own bound of a light (GameSphere) tells the lamps the game draws. --every: every shot,
 // not only those with a lamp kept. lamps_replay.exe --cuts FOLDER: what each cut changed, in its first frame and its
-// second.
+// second. --tells FOLDER: which lamps tell the bounce cache of a change (FF7RT_LAMP_TELLS), and how long.
 // SPDX-License-Identifier: MIT
 
 #include <algorithm>
@@ -135,10 +135,51 @@ int Cuts(const std::vector<Update>& all) {
   return 0;
 }
 
+// The lamps that tell the bounce cache of a change, by how many updates each did so for.
+int Tells(const std::vector<Update>& all) {
+  KeptList list;
+  const Settings settings;
+  struct Teller {
+    Lamp lamp;
+    uint32_t updates = 0, begun = 0;
+    float least = 1e9f, most = 0;
+    bool telling = false;
+  };
+  std::vector<Teller> tellers;
+  uint32_t any = 0, shot = 0;
+  for (const Update& u : all) {
+    if (u.head.cut) list.NewView(static_cast<int>(++shot & 255u));
+    list.Update(u.drawn, u.head.clip, u.head.pre, u.head.camera, u.head.seconds, settings);
+    any += list.stats().telling > 0;
+    for (const Lamp& l : list.given()) {
+      auto t = std::find_if(tellers.begin(), tellers.end(), [&](const Teller& k) { return SameLight(k.lamp, l); });
+      const bool tells = (l.marked & FF7RT_LAMP_TELLS) != 0;
+      if (t == tellers.end()) {
+        if (!tells) continue;
+        t = tellers.insert(tellers.end(), Teller{l});
+      }
+      t->updates += tells;
+      t->begun += tells && !t->telling;
+      t->telling = tells;
+      t->least = std::min(t->least, Bright(l)), t->most = std::max(t->most, Bright(l));
+    }
+  }
+  std::sort(tellers.begin(), tellers.end(), [](const Teller& a, const Teller& b) { return a.updates > b.updates; });
+  printf("%zu updates, a lamp telling in %u; %zu lamps ever did\n", all.size(), any, tellers.size());
+  for (size_t i = 0; i < std::min<size_t>(tellers.size(), 12); ++i) {
+    const Teller& t = tellers[i];
+    printf("  %u updates, begun %u times: %s at %.0f %.0f %.0f, reach %.1f m, %.2f to %.2f cd\n", t.updates, t.begun,
+           t.lamp.spot_cos > -2 ? "spot" : "point", t.lamp.position[0], t.lamp.position[1], t.lamp.position[2],
+           0.01f / t.lamp.inv_radius, t.least, t.most);
+  }
+  return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc < 2) return printf("usage: lamps_replay.exe FOLDER [--every], or --cuts FOLDER\n"), 2;
+  if (argc < 2) return printf("usage: lamps_replay.exe FOLDER [--every], or --cuts FOLDER, --tells FOLDER\n"), 2;
+  if (argc > 2 && std::strcmp(argv[1], "--tells") == 0) return Tells(Read(argv[2]));
   if (argc > 2 && std::strcmp(argv[1], "--cuts") == 0) return Cuts(Read(argv[2]));
   const std::vector<Update> all = Read(argv[1]);
   const bool every = argc > 2 && std::strcmp(argv[2], "--every") == 0;

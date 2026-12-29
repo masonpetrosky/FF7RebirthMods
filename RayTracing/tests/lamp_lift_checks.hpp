@@ -72,9 +72,21 @@ void CheckLampLift(Check&& check) {
   check(about(Fire(warm), 0.5f) && about(1 + lifts({warm}, kInn)[0].times, 0.5f * (1 + rule.fire) * rule.times),
         "a light between the two is not a fire by half");
   bool lamps_all = true;
-  for (const Lamp& none_of_it : {alarm, candle, deck, plate})
+  for (const Lamp& none_of_it : {alarm, deck, plate})
     lamps_all = lamps_all && about(1 + lifts({none_of_it}, kInn)[0].times, rule.times);
-  check(lamps_all, "a red alarm, a candle, a lamp of the ship's or a lit plate is a fire");
+  check(lamps_all, "a red alarm, a lamp of the ship's or a lit plate is a fire");
+  // Candles: each held to a candle's light, however many stand together; and that of a small source.
+  std::vector<Lamp> stand;
+  for (int i = 0; i < 8; ++i) stand.push_back(lamp(12.0f * i, 1.87f, 50, 2, 0, 0.31f));
+  bool as_candles = Fire(candle) == 0 && Candle(candle) == 1 && Candle(torch) == 0 && Candle(deck) == 0;
+  for (const Lift& one : lifts(stand, kInn))
+    as_candles = as_candles && about(1.87f * (1 + one.times), rule.candle * rule.a_nit * kInn);
+  Lamp lit = stand[0];
+  GiveLift(lifts(stand, kInn)[0], rule, &lit);
+  std::printf("a candle of 1.87 cd in the inn: %.1f cd, %.0f cm far\n", Candela(lit) * (1 + lit.spot_scale),
+              1 / lit.inv_radius);
+  check(as_candles && about(lit.direction[1], rule.candle_soft * rule.candle_soft) && lifts(stand, kMine)[0].times < 1,
+        "a stand of candles gives more than candles do");
   // Bounds: by the picture's white, and what those of a kind have together.
   check(about(1 + lifts({wall}, kMine)[0].times, rule.a_nit * kMine / 46.9f) &&
             about(1 + lifts({lamp(0, 2.4f, 250)}, kMine)[0].times, rule.times),

@@ -104,6 +104,37 @@ float PathEmissiveCap(bool emissive_on, uint model, uint emissive_code, float al
 #define ROUGH_ALBEDO 0.3
 #endif
 static const float kRoughLobeLeast = 0.1, kRoughLobeMost = 0.6;
+static const uint kPairBlock = 4u * kPairEvery;  // (PairAt)
+
+// What the rays of a rough pixel are drawn by and count for (RoughRay): `v` to the camera and the ray `l`, both with the
+// surface's normal as z. Gives the density RoughRay draws `l` by, over directions.
+struct RoughLobes {
+  float alpha, f0, mean_weight, share;
+};
+
+RoughLobes RoughLobesOf(float roughness, float f0, float nov) {
+  RoughLobes r;
+  r.alpha = max(roughness * roughness, 1e-4);
+  r.f0 = f0;
+  float e, bias;
+  GameDfgFit(roughness, nov, e, bias);
+  r.mean_weight = max(f0 * (e - bias) + bias, 1e-4);
+  const float factor = saturate((1 + f0 * ((1 - e) / e)) * r.mean_weight);
+  r.share = clamp(factor / (ROUGH_ALBEDO + factor), kRoughLobeLeast, kRoughLobeMost);
+  return r;
+}
+
+// `cosine`: the diffuse light's own density there; `gleam`: the specular light's, over the lobe's mean weight.
+float RoughDensity(RoughLobes r, float3 v, float3 l, out float cosine, out float gleam) {
+  // The lobe's density at l: its own, and that of the reflection below the plane that mirrors onto l (a visible
+  // normal gives it while the half vector of v and that reflection is above the plane).
+  const float3 half_vector = normalize(v + l);
+  float lobe = GgxVndfPdf(half_vector.z, v.z, r.alpha);
+  if (v.z > l.z) lobe += GgxVndfPdf(normalize(float3(v.xy + l.xy, v.z - l.z)).z, v.z, r.alpha);
+  cosine = l.z / kPi;
+  gleam = GgxBrdfCos(r.f0, r.alpha, v.z, l.z, half_vector.z, dot(v, half_vector)).x / r.mean_weight;
+  return r.share * lobe + (1 - r.share) * cosine;
+}
 
 // Each ray on a rough dielectric samples both its diffuse and its specular light. Choose from the GGX lobe's
 // visible normals for a share of the rays (a reflection below the shading plane mirrored above it), otherwise
@@ -120,15 +151,10 @@ float3 RoughRay(SurfaceRays s, uint2 pixel, uint frame, float roughness, float f
   const float3 to_camera = normalize(ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz - s.surface);
   const float nov = max(1e-5, abs(dot(s.normal, to_camera)));
   const float3 v = float3(dot(to_camera, s.tangent), dot(to_camera, s.bitangent), nov);
-  const float alpha = max(roughness * roughness, 1e-4);
-  float e, bias;
-  GameDfgFit(roughness, nov, e, bias);
-  const float mean_weight = max(f0 * (e - bias) + bias, 1e-4);
-  const float factor = saturate((1 + f0 * ((1 - e) / e)) * mean_weight);
-  const float share = clamp(factor / (ROUGH_ALBEDO + factor), kRoughLobeLeast, kRoughLobeMost);
+  const RoughLobes lobes = RoughLobesOf(roughness, f0, nov);
   float3 l;
-  if (float(h2 >> 8) * (1.0 / 16777216.0) < share) {
-    const float3 m = SampleGgxVndf(v, alpha, u);
+  if (float(h2 >> 8) * (1.0 / 16777216.0) < lobes.share) {
+    const float3 m = SampleGgxVndf(v, lobes.alpha, u);
     l = 2.0 * dot(v, m) * m - v;
     l.z = abs(l.z);
   } else {
@@ -137,15 +163,10 @@ float3 RoughRay(SurfaceRays s, uint2 pixel, uint frame, float roughness, float f
   }
   l.z = max(l.z, 1e-4);
   l = normalize(l);
-  // The lobe's density at l: its own, and that of the reflection below the plane that mirrors onto l (a visible
-  // normal gives it while the half vector of v and that reflection is above the plane).
-  const float3 half_vector = normalize(v + l);
-  float lobe = GgxVndfPdf(half_vector.z, nov, alpha);
-  if (v.z > l.z) lobe += GgxVndfPdf(normalize(float3(v.xy + l.xy, v.z - l.z)).z, nov, alpha);
-  const float cosine = l.z / kPi;
-  const float density = share * lobe + (1 - share) * cosine;
+  float cosine, gleam;
+  const float density = RoughDensity(lobes, v, l, cosine, gleam);
   diff_weight = cosine / density;
-  spec_weight = GgxBrdfCos(f0, alpha, nov, l.z, half_vector.z, dot(v, half_vector)).x / (density * mean_weight);
+  spec_weight = gleam / density;
   float3 direction = normalize(l.x * s.tangent + l.y * s.bitangent + l.z * s.normal);
   // Under the geometric surface (a normal map's tilt): mirrored above it for the diffuse light, as RayDirectionOf's;
   // no specular light from there, as PathIndirectSpec's rays and the reference's have none (the surface's own
@@ -157,24 +178,6 @@ float3 RoughRay(SurfaceRays s, uint2 pixel, uint frame, float roughness, float f
   }
   return direction;
 }
-
-#if PAIRS
-// What a ray that was drawn by the density `density` counts for in the reflection of a rough surface: RoughRay's
-// `spec_weight`, for a ray that was drawn for the pixel beside it.
-float RoughLobe(float3 normal, float3 surface, float3 direction, float roughness, float f0, float density) {
-  const float3 to_camera = normalize(ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz - surface);
-  const float nov = max(1e-5, abs(dot(normal, to_camera))), nol = dot(normal, direction);
-  if (!(nol > 0)) return 0;
-  const float alpha = max(roughness * roughness, 1e-4);
-  float e, bias;
-  GameDfgFit(roughness, nov, e, bias);
-  const float3 half_vector = normalize(to_camera + direction);
-  const float lobe =
-      GgxBrdfCos(f0, alpha, nov, nol, saturate(dot(normal, half_vector)), saturate(dot(to_camera, half_vector))).x;
-  // (No more than the least share of the frames gives a ray of its own.)
-  return min(lobe / (density * max(f0 * (e - bias) + bias, 1e-4)), 1 / kRoughLobeLeast);
-}
-#endif
 
 // Cosine sampling for two and four rays a pixel. Visit the same half (two rays)
 // or quadrant of the azimuth/radius-squared square (four rays) at a time
@@ -337,10 +340,12 @@ struct Beside {
 
 #if PAIRS
 // The two pixels of the pair `pair` (half as many columns as the picture has), the first the one whose ray it is.
-// They stand two pixels apart and never touch, each block of 4 x 4 in a way of its own that is drawn anew in every
-// frame: Ray Reconstruction takes one bright pixel for noise, but two that touch for something in the scene
-// (docs/recon.md, "Two pixels, one ray").
+// They stand 2 * kPairEvery pixels apart, each block in a way of its own that is drawn anew in every frame: Ray
+// Reconstruction takes one bright pixel for noise, but two near each other for something in the scene (docs/recon.md,
+// "Two pixels, one ray"). (Blocks of 4 x 4 of every kPairEvery-th pixel.)
 void PairAt(uint2 pair, uint frame, out uint2 first, out uint2 second) {
+  const uint2 within = pair % kPairEvery;
+  pair /= kPairEvery;
   static const uint2 kApart[5] = {uint2(2, 0), uint2(2, 1), uint2(2, 2), uint2(0, 2), uint2(1, 2)};
   const uint2 block = uint2(pair.x >> 1, pair.y >> 2);
   const uint drawn = Hash((block.x | (block.y << 16)) ^ Hash(frame ^ 0x2C7E9D41u));
@@ -350,6 +355,8 @@ void PairAt(uint2 pair, uint frame, out uint2 first, out uint2 second) {
   const bool turned = ((drawn >> (at.y * 4u + at.x)) & 1u) != 0;
   first = block * 4u + (turned ? at ^ apart : at);
   second = block * 4u + (turned ? at : at ^ apart);
+  first = first * kPairEvery + within;
+  second = second * kPairEvery + within;
 }
 
 // The pixel `at` of a pair whose ray starts at `s`: it shares it where both lie on one surface.
@@ -361,23 +368,46 @@ Beside BesideOf(SceneryPixel at, SceneryPixel own, SurfaceRays s) {
   return b;
 }
 
-// The light of a ray at the pair's other pixel than it was drawn for (from `s`, along `direction`, by the density
-// `density`): it counts there by how often a ray of that pixel's own had gone this way.
-void LightBeside(Beside b, SurfaceRays s, float3 origin, float3 direction, float density, float3 diffuse, float3 mirrored,
-                 bool mirrors, bool to_sky, float first_t, uint2 rect_size) {
-  const uint2 pixel = PixelOf(b.at.id);
-  // (What it sees under the other's horizon no ray of the other's finds: the rest makes up for it.)
-  const float cosine = saturate(dot(direction, b.at.normal)) / kPi, whole = 2 / (1 + dot(b.at.normal, s.normal));
-  const float3 falls = diffuse * min(cosine * whole / density, 4);
-  EnvironmentIrradianceB[pixel] = ShownDiffuse(falls * pre_exposure);
+// How the pair's one ray counts at both its pixels. Each of the two is the one it is drawn for in half the frames, so each
+// has two kinds of rays: drawn by its own density and by the other's. Both kinds are weighed by the mean of the two
+// densities (Veach's balance heuristic), so that a direction which one of the pixels hardly ever draws, and the other
+// has great use for, counts for no more than twice what a ray of its own had. (Weighed by the density it was drawn by
+// alone, such a ray came to ten times that and more.)
+// `drawn`: the density `direction` was drawn by, at `s`. Gives the factor of the first pixel's own weights; `falls` and
+// `gleams` are the other's, for its diffuse and its reflected light.
+float WeighPair(Beside b, float3 direction, float drawn, out float falls, out float gleams) {
+  falls = gleams = 0;
+  float other = 0;
+  const float3 normal = b.at.normal;
+  const float nol = dot(normal, direction);
+  if (nol > 1e-4) {
+    float cosine = nol / kPi, gleam = 0;
+    other = cosine;
+    if (b.at.reuse_rough_spec) {
+      const float3 to_camera = normalize(ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz - b.at.surface);
+      const float nov = max(1e-5, abs(dot(normal, to_camera)));
+      float3 t, u;
+      Basis(normal, t, u);
+      other = RoughDensity(RoughLobesOf(b.at.roughness, b.at.f0, nov), float3(dot(to_camera, t), dot(to_camera, u), nov),
+                           float3(dot(direction, t), dot(direction, u), nol), cosine, gleam);
+    }
+    falls = 2 * cosine / (drawn + other);
+    gleams = 2 * gleam / (drawn + other);
+  }
+  return 2 * drawn / (drawn + other);
+}
+
+// The light of the pair's ray at its other pixel, by WeighPair's weights. The ray left `s` from `origin`.
+void LightBeside(Beside b, SurfaceRays s, float3 origin, float3 diffuse, float falls, float3 mirrored, float gleams,
+                 bool to_sky, float first_t, uint2 rect_size) {
+  const float3 light = diffuse * falls;
+  EnvironmentIrradianceB[PixelOf(b.at.id)] = ShownDiffuse(light * pre_exposure);
   if (!b.at.need_spec) {
     const bool rough = b.at.reuse_rough_spec;
-    const float weight =
-        rough && mirrors ? RoughLobe(b.at.normal, s.surface, direction, b.at.roughness, b.at.f0, density) : 0;
-    KeepReflection(b.at.id, rect_size, to_sky ? 0 : mirrored * weight, rough && to_sky ? weight : -1,
+    KeepReflection(b.at.id, rect_size, to_sky ? 0 : mirrored * gleams, rough && to_sky ? gleams : -1,
                    rough ? first_t : -1);
   }
-  if (LampsLiftedHere()) KeepAddedStart(b.at.id, rect_size, origin - s.surface, falls);
+  if (LampsLiftedHere()) KeepAddedStart(b.at.id, rect_size, origin - s.surface, light);
 }
 #endif
 
@@ -410,6 +440,15 @@ void LightScenery(SceneryPixel own, SurfaceRays s, Beside beside, uint2 rect_siz
     direction = rays > 1u ? SectorRay(s, pixel, frame, 0u, rays) : RayDirectionWhite(s, pixel, frame, 0u);
     spec_weight = 1.0;  // (tests' bit 2048: the cosine ray's light unweighted, as until stage 7 item 5)
   }
+#if PAIRS
+  float falls = 0, gleams = 0;
+  if (beside.shares) {
+    const float mine = WeighPair(beside, direction, max(dot(direction, s.normal), 1e-4) / (kPi * diff_weight), falls, gleams);
+    if (rough && !(spec_weight > 0)) gleams = 0;  // (under the surface's own shape)
+    diff_weight *= mine;
+    spec_weight *= mine;
+  }
+#endif
   const uint picture = Picture();
   if (picture == 3u) direction = to_sun;
   if (picture == 9u) {
@@ -468,11 +507,8 @@ void LightScenery(SceneryPixel own, SurfaceRays s, Beside beside, uint2 rect_siz
     diff_rad /= float(rays);
   }
 #if PAIRS
-  if (beside.shares) {
-    const float density = max(dot(direction, s.normal), 0.05) / (kPi * diff_weight);
-    LightBeside(beside, s, ray_origin, direction, density, ray_rad, mirrored, spec_weight > 0, to_sky, diff_first_t,
-                rect_size);
-  }
+  if (beside.shares)
+    LightBeside(beside, s, ray_origin, ray_rad, falls, mirrored, gleams, to_sky, diff_first_t, rect_size);
 #endif
 
   float3 irradiance = diff_rad;
@@ -524,7 +560,7 @@ void LightScenery(SceneryPixel own, SurfaceRays s, Beside beside, uint2 rect_siz
   const uint2 rect_size = uint2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy);
   // A film's comparison: the pairs on the even squares of the picture, a ray a pixel on the odd ones.
   if ((rays_and_frame & 0x8000u) != 0 &&
-      TestSquare(uint2(PAIRS ? tid.x * 2u : tid.x, tid.y) & ~3u, rect_size) != (PAIRS ? 0u : 1u))
+      TestSquare(uint2(PAIRS ? tid.x * 2u : tid.x, tid.y) / kPairBlock * kPairBlock, rect_size) != (PAIRS ? 0u : 1u))
     return;
   Beside beside = (Beside)0;
 #if PAIRS

@@ -170,7 +170,9 @@ struct Context {
   // --diffuse-only <median> <tails>: the environment's diffuse light alone, judged by these marks (a lamp-lit scene's
   // guard in the suite, tools/run_tests.sh's pt_lamps); 0: item 5's whole check.
   float diffuse_median = 0, diffuse_tails = 0;
-  uint32_t pt_seed = 0;  // --pt-seed: added to the first frame of the suite's runs (another seed for their numbers)
+  uint32_t view_drift = 0;  // --view-drift: with --view, how far the bounced light wanders over so many stretches
+  std::string view_change;  // --view-change: with --view, how soon the bounced light follows a change (RunChange)
+  uint32_t pt_seed = 0;     // --pt-seed: added to the first frame of the suite's runs (another seed for their numbers)
 };
 
 // Split modules (linked into probes_test.exe).

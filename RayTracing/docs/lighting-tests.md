@@ -76,6 +76,9 @@ takes the material's AO alone (an eye's is 1).
   others of its kind with it, `player_lighting` both modes whole and how far the eye adjusts.
 - **A saved room from any camera** without the game: `tools/rdc/room_view.py`, on the left the
   day as it is, on the right as an eye used to the room sees it.
+- **How still that room's light stands, and how soon it follows:** `probes_test --view-drift` (how far the bounce cache's
+  cells and the picture wander while nothing changes) and `--view-change lamps=0.2`, `hidden=0.2` (the same, nothing told
+  of it) or `sun=0.1` (the light still to come after 8 to 512 frames). `replay_scene.py` passes both on.
 
 ## Chapter openings, and a level that streams in
 
@@ -507,7 +510,9 @@ light (`tests/probes_player_cuts_test.cpp`).
 `face.own_rays` and `street.own_rays` light the cabin and the street as
 the build does, with each hit's own rays on what moves, and with a ray
 of each pixel's own on the scenery, and hold the build to both
-(`tests/probes_player_arms_test.cpp`).
+(`tests/probes_player_arms_test.cpp`). The cabin's takes 128 frames,
+for few of its rays find the sun, and no GPU-based validation, which
+`face.player` has.
 These cases supplement the original offline suite. They cannot recover
 the exact frames that were lost on December 14.
 

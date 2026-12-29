@@ -74,14 +74,17 @@ FF7RT_PR_CONST kDayPartShift = 22u;  // two bits: DayPart
 // 1/32.
 FF7RT_PR_CONST kBouncedLevelShift = 24u;
 FF7RT_PR_CONST kBouncedLevelSteps = 32u;
-// ProbeConstants::responsive: bit 0 the light changes just now, the second byte the count of the light's changes, the
-// fourth that of the shots (probes::NewShot).
+// ProbeConstants::responsive: bit 0 the light changes just now, bit 1 it changed a moment ago (kCellsTold), the second
+// byte the count of the light's changes, the fourth that of the shots (probes::NewShot).
 FF7RT_PR_CONST kShotShift = 24u;
+FF7RT_PR_CONST kCellsTold = 2u;
 
 // SHaRC bounce cache slots (State buffer tail).
 FF7RT_PR_CONST kBounceSlots = 1u << 20;
 // The slots of the light on what moves (moving_cells.hlsli), and what they and their count take.
 FF7RT_PR_CONST kMovingSlots = 1u << 18;
+// Two pixels of scenery that share a ray stand twice so many pixels apart (path_indirect.hlsl, PairAt).
+FF7RT_PR_CONST kPairEvery = 3;
 FF7RT_PR_CONST kMovingBytes = 16u + kMovingSlots * (4u + 4u + 16u + 8u + 4u);
 // How far the eye has adjusted to the place, and the sums of the rays that tell it (probes.hlsl, Eye).
 FF7RT_PR_CONST kEyeBytes = 16u + 128u;

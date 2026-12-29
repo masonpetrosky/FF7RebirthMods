@@ -34,6 +34,7 @@ Evergreen renderer findings from RenderDoc captures and DXIL analysis. Chronolog
 - Our light where Ray Reconstruction has no history (2026-12-11)
 - The picture gone white: a section's running mean past its cap (2026-12-11)
 - Light that comes back with the view (2026-12-12)
+- Light that came and went (2026-12-29)
 - Bruises after a cut (2026-12-24)
 - Bruises where skin meets skin (2026-12-25)
 - The last shot's light after a cut (2026-12-25)
@@ -2280,7 +2281,7 @@ the same (`fit_seen`), 0.33 to 0.49 ms are 0.20 to 0.31.
 
 With the light on what moves in cells, scenery is the dearest part of ray tracing's bounced light: a ray a pixel, 1.4 ms in
 Kalm, 3.0 on the street. In Performance two pixels on one surface now share theirs (`path_indirect.hlsl`, `PAIRS`; the
-INI's `SceneryPairs`). They stand two pixels apart, in a way that every block of 4 x 4 draws anew in every frame, and the
+INI's `SceneryPairs`). They stand some pixels apart, in a way that every block draws anew in every frame, and the
 ray starts at one of them. It lights both, at each by how often a ray of that pixel's own had gone that way, so the light
 stays what it was.
 
@@ -2308,6 +2309,28 @@ hall of Chapter 5.
 
 - **The occlusion gained nothing.** Two neighbours with one ray of ambient occlusion saved 0.05 ms in the hall and 0.1
   by the river: most of its time are people's pixels, four rays each. It keeps a ray a pixel.
+
+- **Six apart, not two (2026-12-29).** On Costa del Sol's promenade, the clock held, shaded stone that faces sunlit paving
+  had points of 40 to 130 nits, each for one frame: some 200 in 60 frames, 1 with a ray a pixel, 1 in path tracing. Each
+  half of a shared ray made them by itself, on dark joints, where a pixel shines more by what it mirrors than by its
+  colour. Not the colour nor the weights were at fault: drawn for dark stone (0.05) the rays gave 208 for 257. The distance
+  was. Ray Reconstruction lets a bright pixel pass when one like it is near:
+
+  | the two pixels apart | 2 | 4 | 6 | 8 | a ray each |
+  |---|---|---|---|---|---|
+  | points in 40 frames | 165 to 257 | 17 | 5 | 5 | 0 |
+
+  So a block is 12 x 12 pixels now, a 4 x 4 of every third (`kPairEvery`): the same view then had 1 point in 60 frames.
+  On a walk through the ship's hall, pairs on every other square, those have 0.42 specks to 10,000 pixels a frame, the
+  rest 0.44. `street.own_rays` fails where a pixel strays together with one within 4 of it. It costs 0.05 ms on the
+  street and 0.1 in Kalm of the 0.9 and 0.4 saved. And the picture is no softer: through Ray Reconstruction its worst
+  hundredth is 13% off that of a ray a pixel on the street (16% two apart), 22% in Kalm (28%).
+- **Both pixels' chances, not one's (2026-12-29).** The ray counted at the other pixel by the density it was drawn by at
+  the first: one that the first hardly ever draws and the other has great use for came to 10 times its light, where a cap
+  held it. Each pixel of a pair is the first in half the frames, so both of its kinds of rays are now weighed by the mean
+  of the two densities (`WeighPair`; Veach's balance heuristic). None counts for more than twice a ray of the pixel's own,
+  no cap is needed, and the light is that of a ray a pixel (1.0000 of it on the street, 0.9996 before) with 0.4% less
+  noise.
 
 `street.own_rays` of the saved frames holds the light to that of a ray a pixel.
 
@@ -2690,6 +2713,51 @@ in Chapter 4 the big ship's hull had false sun on its pipes, tank rims and edges
   where the map is sure of it. Every sun ray of ours that ends in the open asks it, in all modes.
 - **Its limits.** A static thing that the game has taken away since keeps its shade past the cascades, in the game as in
   ours. And the even shade the game has on far walls that the sun grazes is its 40 cm map shading itself: ours has them lit.
+
+## Light that came and went (2026-12-29)
+
+In the hall of Cosmo Canyon's inn patches of light came and went on the far ceiling, the floor and the railing, the clock
+held and nobody near. The user saw it in play. A cell of the bounce cache has one ray a frame, and the hall's day comes in
+by one opening: one ray in some hundreds finds the sun on the floor, a thousand times as bright as the rest. The mean of 32
+such frames is dark, jumps at each find and fades again, and the pixels round it go with it. Offline, on Kalm's inn by day
+(`room_view.py`'s frame, `probes_test --view-drift`), half of the cells wandered by 31% or more.
+
+So a cell keeps the mean of up to 1024 samples (`kBounceMaxSamples`), as many as its samples' spread asks for, and forgets
+quickly only where its light changes (`bounce_watch.hlsli`, 12 bytes a cell):
+
+- **Told by what changes.** The sun and a scene that grows tell every cell for two seconds; a lamp whose light changes by
+  a third, comes or goes tells the cells in its reach (`FF7RT_LAMP_TELLS`).
+- **Found by its own samples**, for what tells of nothing: a door, a lamp behind a corner. The mean place of the last 33
+  samples against that of the last 500. This is a guess, wrong in one cell in 5,000 at a time, so it shortens the memory
+  to 128 samples and not to 32.
+- **Not passed on by the cells' rays.** Each cell told the next one, and the hall was told 99.8% of the time: cells not in
+  use kept what they were told last and gave it back. Without that, 1 to 3% are told while one stands.
+
+| offline, in the inn of Kalm | 32 samples | now |
+| --- | --- | --- |
+| a cell's light wanders by (median), the room | 31% | 8.7% |
+| the same, by the door | 23.5% | 5.7% |
+| the picture's mean | 36.9 nits | 36.8 nits |
+| lamps down to a fifth, told: still to come after 64 frames | 0.20 | 0.20 |
+| the sun down to a tenth or up five times: still to come | | as before |
+| lamps down to a fifth, told nothing: still to come after 64, 128 and 256 frames | 0.20 after 64 | 0.86, 0.73, 0.55 |
+
+The last row is the price: a change that nothing tells of takes some seconds. It is rare, for what gives light in the game
+is a lamp or the sun.
+
+In the hall itself (films of 90 pictures over 360 presents, the clock held, before and after; the share of the
+picture, in blocks of 32 x 32 pixels, whose light swings by more than that):
+
+| | by over 20%, before | after | by over 5%, before | after |
+| --- | --- | --- | --- | --- |
+| path tracing | 9.4% | 1.7% | 43.8% | 25.7% |
+| ray tracing | 10.9% | 2.5% | 57.4% | 32.1% |
+
+The picture is as bright as before (30.96 and 30.99 nits). What is left is mostly the noise of the pixels' own rays: from
+another spot of the hall path tracing had 2.9% and 27.3% with the cells' memory, 0.8% and 18.5% without the cache. The memory costs 12 MB and no time that shows (0.0 to 0.1 ms on the street).
+
+`tools/rdc/room_view.py`'s frame gives the first numbers again: `probes_test --view-drift`, and `--view-change
+lamps=0.2`, `hidden=0.2` or `sun=0.1` for the changes. The log's cache line says how many cells are told and how many find.
 
 ## A place first seen (2026-12-12)
 

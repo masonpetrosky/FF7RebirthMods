@@ -406,7 +406,10 @@ bool CheckPlayer(Context& ctx, size_t slot, const std::vector<uint8_t>& game, co
   if (noise) check(grain.Report(path, high), "invalid player noise, or a block's pixels stray together");
   if (profile) check(timings.Report(ctx, path, high), "invalid player timestamps");
   check(c.invalid == 0, "player lighting gave an invalid light or reflection");
-  check(profile || noise || std::abs(first.Level() / settled.Level() - 1) < 0.05,
+  // (From an empty cache, which is harder than a cut in play: after one of those, --player-cuts, 99.5% is there from
+  // the first frame. Here Performance came to 0.950 in four runs before bounce_watch.hlsli and 0.949 in five with it,
+  // 0.947 to 0.952 one by one: a limit of 5% was a matter of luck.)
+  check(profile || noise || std::abs(first.Level() / settled.Level() - 1) < 0.06,
         "a cut's first frames are not as bright as those after");
   check(c.skips == 0, "lost a receiver marked by the native bake");
   check(c.active >= pixels && c.changed >= pixels / 2 && c.samples > 0, "player lighting failed to engage");

@@ -24,6 +24,9 @@ Their rulings on how (2026-12-28):
      m. A fire gets four times what a lamp gets, for burning wood is as bright as many bulbs. What it adds comes from a
      source of 45 cm (a fire's 90), so that the wall behind it does not burn out, and on people it is held to 0.8 of
      white.
+   - A candle is a candle: a 65th of a lamp's most, for a real one gives one candela and a bulb 65. It is told by a
+     flame's colour and a light that ends within 60 cm. (Until 2026-12-29 a candle was a lamp: two of them flooded the
+     daylit rocks of Cosmo Canyon's inn with orange.)
    - What shines in the picture and has no lamp of the game's is found there and is one too, with its copies elsewhere.
    - The sky is as bright as a clear sky under that sun (`src/sky.hpp`). Without a sun it is what the picture shows of
      it (`src/shown_sky.cpp`), and as long as that has not been seen, it is dark.
@@ -67,17 +70,16 @@ White is what the camera shows as white, 1 / pre-exposure. A lamp's strength is 
 ## Open
 
 - The line of sun in the aircraft's cabin (check 4), and specks of the same light on the fur of Barret's collar.
-- **Patches of light that come and go** on the far ceiling, the floor and the railing of the same hall (the user, the
-  same day): in 15% of that part of the picture the light moves by more than 5% within 40 frames, the clock held; 1%
-  with the bounced light off, 3% without the sun. So it is mostly the sun's bounced light, through one small opening.
-  Once all the hair in view grew some 40% brighter between two films a minute apart, the clock held as well.
-- **Specks on shaded stone in ray tracing** (Costa del Sol's promenade, 2026-12-29, the clock held): some 240 to 360
-  faint points of up to 100 nits in 60 frames, on walls and paving in the shade. Path tracing has 3 to 5 there.
-- **Fires whose light the game made a point.** The brazier by Cosmo Canyon's weapon shop burns and lights nothing, in the
-  game's light as in ours: its lamp has 5 cd, reaches 1.5 m and is as orange as a fire, but its source is 1 cm, and the
-  fire rule (`Fire`, `lamp_lift.cpp`) wants more than 2. The inn's torches (3 cm) pass and look right: beside one, Tifa's
-  face has 33 nits, 67 at its brightest, in either mode. By the same rule the inn's candles (2 cd) get 32 times theirs,
-  some 60 cd, where a real one has about 1.
+- Once all the hair in view of Cosmo Canyon's inn grew some 40% brighter between two films a minute apart, the clock
+  held. (The patches of light that came and went there are cured:
+  [how](recon.md#light-that-came-and-went-2026-12-29). So are the specks on shaded stone in ray tracing:
+  [how](recon.md#two-pixels-one-ray-2026-12-26), "Six apart".)
+- **Fires whose light the game made a point** get a lamp's light, not a fire's: seven of Cosmo Canyon's, the brazier by
+  the weapon shop among them (5.6 cd, 1.5 m, a source of 1 cm; `Fire` in `lamp_lift.cpp` wants more than 2). By size they
+  cannot be told from 26 lamps of the same colour elsewhere, nor by a flicker: in play the game's flames hold still. By
+  day it makes no difference. The white there is 7,200 nits, as under a real sky, and a wood fire's 700 cd put 1% of that
+  on a wall a metre off. At night it would. The inn's torches (3 cm) are fires and look right: beside one, Tifa's face
+  has 33 nits, 67 at its brightest, in either mode.
 - People at a campfire by night: Cosmo Canyon's evening comes later in Chapter 10. The torches in the Cave of the Gi.
 - The few oil lamps as orange as a fire, which get a fire's light: the one on the inn's piano, two more in Kalm, five on
   the ship's lower deck.

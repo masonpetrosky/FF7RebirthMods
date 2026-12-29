@@ -331,6 +331,8 @@ bool CaptureGetToggle(const std::string& name, int* out) {
     *out = g_found_copies.load(std::memory_order_relaxed) ? 1 : 0;
   } else if (name == "fire_times") {
     *out = g_fire_times.load(std::memory_order_relaxed);
+  } else if (name == "candle_share") {
+    *out = g_candle_share.load(std::memory_order_relaxed);
   } else if (name == "mist") {
     *out = g_mist.load(std::memory_order_relaxed) ? 1 : 0;
   } else if (name == "gi") {
@@ -480,6 +482,8 @@ bool CaptureSetToggle(const std::string& name, int value) {
     g_found_copies = value != 0;
   } else if (name == "fire_times") {
     g_fire_times = std::clamp(value, -1, 100000);
+  } else if (name == "candle_share") {
+    g_candle_share = std::clamp(value, -1, 1000);
   } else if (name == "mist") {
     g_mist = value != 0;
   } else if (name == "gi") {
@@ -1960,18 +1964,25 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
         g_health_window = HealthWindow{};
       }
       if (hw.frames != 0) {
+        static uint32_t all_told = 0;
         const double px = hw.pixels > 0 ? static_cast<double>(hw.pixels) : 1.0;
         snprintf(
             line, sizeof(line),
             "Health: %u frames; at the sampled pixels ours %.2f a pixel, %.3fx the white (a frame's most %.2fx); past "
-            "16x the white %llu of %llu; the brightest %.0f; cells past 8x their last %llu, not finite %llu, the "
+            "16x the white %llu of %llu; the brightest %.0f; cells %.0f a frame, told of a change of light %.1f%% (all "
+            "of them "
+            "in %u frames), finding one %.1f%%; past 8x their last %llu, not finite %llu, the "
             "brightest %.0f (an update's own %.0f: lamps %.0f; its ray's %.0f); emission past 80 %llu, the brightest "
             "read %.0f; runs of lines %u. The eye: the day shown x%.2f (%.2f to %.2f), the place %.2f stops from the "
             "white, open %.2f.",
             hw.frames, hw.pixel_sum / px, hw.white_sum > 0 ? hw.pixel_sum / hw.white_sum : 0.0, hw.ratio_most,
             static_cast<unsigned long long>(hw.pixels_bright), static_cast<unsigned long long>(hw.pixels),
-            hw.pixel_most, static_cast<unsigned long long>(hw.cells_jumped),
-            static_cast<unsigned long long>(hw.unfinite), hw.cell_most, hw.direct_most, hw.lamps_most, hw.bounced_most,
+            hw.pixel_most, static_cast<double>(hw.cells) / hw.frames,
+            100.0 * static_cast<double>(hw.told) / std::max<double>(1.0, static_cast<double>(hw.cells)),
+            ff7rt::probes::CellsToldFrames() - std::exchange(all_told, ff7rt::probes::CellsToldFrames()),
+            100.0 * static_cast<double>(hw.found) / std::max<double>(1.0, static_cast<double>(hw.cells)),
+            static_cast<unsigned long long>(hw.cells_jumped), static_cast<unsigned long long>(hw.unfinite),
+            hw.cell_most, hw.direct_most, hw.lamps_most, hw.bounced_most,
             static_cast<unsigned long long>(hw.injected_capped), hw.emission_most, hw.runs, hw.eye,
             std::min(hw.eye_least, hw.eye_most), hw.eye_most, hw.eye_sees, hw.eye_open);
         g_part.Log(reshade::log::level::info, line);

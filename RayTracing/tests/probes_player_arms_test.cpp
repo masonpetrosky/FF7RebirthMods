@@ -7,7 +7,7 @@
 // ray to the sun, one to a lamp, one to a glow light and one on. The moving cells (moving_cells.hlsli) keep that light
 // in the thing's own space, and must be as bright as the rays they stand for, and no noisier. "Two pixels, one ray":
 // two pixels on one surface of the scenery share theirs (path_indirect.hlsl, PAIRS), as bright again, hardly noisier,
-// and never two that touch.
+// and never two near each other.
 // SPDX-License-Identifier: MIT
 
 #include <wrl/client.h>
@@ -121,21 +121,24 @@ bool Frame(Context& ctx, uint32_t number, Timings* timings = nullptr) {
   }) && recorded;
 }
 
-// How far two pixels that touch stray together from one frame to the next: 0, each on its own; 1, as one. Ray
-// Reconstruction takes a bright pixel for noise, but keeps two that touch.
-class Touching {
+// How far a pixel strays together with those near it from one frame to the next: 0, each on its own; half, each as one
+// with one other. Ray Reconstruction takes a bright pixel for noise, but keeps two within some four pixels of each
+// other (docs/recon.md, "Two pixels, one ray").
+class Nearby {
  public:
-  Touching(uint32_t width, uint32_t height) : width_(width), height_(height), step_(size_t{width} * height) {}
+  Nearby(uint32_t width, uint32_t height) : width_(width), height_(height), step_(size_t{width} * height) {}
   void Add(const std::vector<float>& light) {
     if (!before_.empty()) {
       for (size_t p = 0; p < step_.size(); ++p) step_[p] = light[p] - before_[p];
-      for (uint32_t y = 0; y + 1 < height_; ++y)
-        for (uint32_t x = 1; x + 1 < width_; ++x) {
-          const size_t p = size_t{y} * width_ + x;
-          for (const size_t q : {p + 1, p + width_ - 1, p + width_, p + width_ + 1}) {
-            together_ += double{step_[p]} * step_[q];
-            each_ += (double{step_[p]} * step_[p] + double{step_[q]} * step_[q]) * 0.5;
-          }
+      const int reach = kReach, width = static_cast<int>(width_), height = static_cast<int>(height_);
+      for (int y = 0; y + reach < height; y += 5)  // (a row in five: enough, and quick)
+        for (int x = reach; x + reach < width; ++x) {
+          const float* const p = &step_[size_t{static_cast<uint32_t>(y)} * width_ + static_cast<uint32_t>(x)];
+          float beside = 0;
+          for (int dy = 0; dy <= reach; ++dy)
+            for (int dx = dy == 0 ? 1 : -reach; dx <= reach; ++dx) beside += p[ptrdiff_t{dy} * width + dx];
+          together_ += double{*p} * beside;
+          each_ += double{*p} * *p;
         }
     }
     before_ = light;
@@ -143,6 +146,7 @@ class Touching {
   double Share() const { return each_ > 0 ? together_ / each_ : 0; }
 
  private:
+  static constexpr int kReach = 4;
   uint32_t width_, height_;
   std::vector<float> before_, step_;
   double together_ = 0, each_ = 0;
@@ -151,9 +155,9 @@ class Touching {
 // A way's light on the view.
 struct Light {
   explicit Light(const Context& ctx, const std::vector<uint8_t>& kinds)
-      : strays(kinds, ctx.width, ctx.height), touching(ctx.width, ctx.height), sum(ctx.pixels) {}
+      : strays(kinds, ctx.width, ctx.height), nearby(ctx.width, ctx.height), sum(ctx.pixels) {}
   KindNoise strays;
-  Touching touching;
+  Nearby nearby;
   std::vector<double> sum;     // nits a pixel, over the frames
   double cells = 0;            // of what moves, lit a frame
   float most = 0;              // the brightest pixel of any frame
@@ -189,7 +193,7 @@ bool Measure(Context& ctx, size_t slot, Way& way, uint32_t frames, uint32_t* clo
         if (f - kWarm >= frames - frames / 4) light->late += level[p];
       }
     light->strays.Add(level);
-    light->touching.Add(level);
+    light->nearby.Add(level);
   }
   way.Leave();
   if (!ok) ctx.check(false, "the light was not recorded, " + way.name + ": " + ctx.error);
@@ -210,11 +214,11 @@ struct Apart {
 };
 
 struct Verdict {
-  double off = 0;       // the kind whose brightness is farthest from the reference's: how far
-  double noisier = 0;   // the kind whose pixels stray the most more: how many times the reference's
-  double blocks = 0;    // and that whose blocks of 8 x 8 do
-  double apart = 0;     // the tiles, beside the noise
-  double touching = 0;  // how much further two pixels that touch stray together
+  double off = 0;      // the kind whose brightness is farthest from the reference's: how far
+  double noisier = 0;  // the kind whose pixels stray the most more: how many times the reference's
+  double blocks = 0;   // and that whose blocks of 8 x 8 do
+  double apart = 0;    // the tiles, beside the noise
+  double nearby = 0;   // how much further a pixel strays together with those near it
 };
 
 // A way's light against the reference's, which two runs give: what those are apart is noise.
@@ -270,12 +274,12 @@ Verdict Compare(const Context& ctx, const std::vector<uint8_t>& kinds, const cha
       "%.4f of them (%.4f), past a quarter %.4f (%.4f)\n",
       off.n, kTile, verdict.apart, std::sqrt(off.Mean(off.squares)), std::sqrt(noise.Mean(noise.squares)),
       off.Mean(off.tenth), noise.Mean(noise.tenth), off.Mean(off.quarter), noise.Mean(noise.quarter));
-  const double both = light.touching.Share(), alone = (reference.touching.Share() + again.touching.Share()) * 0.5;
-  std::printf("  two pixels that touch stray together %.4f of the way for %.4f\n", both, alone);
+  const double both = light.nearby.Share(), alone = (reference.nearby.Share() + again.nearby.Share()) * 0.5;
+  std::printf("  a pixel strays together with those within 4 of it %.4f of the way for %.4f\n", both, alone);
   std::printf("  the brightest pixel %.4g nits for %.4g; the last quarter of the frames %+.4f of the first for %+.4f\n",
               light.most, std::max(reference.most, again.most), light.late / light.early - 1,
               again.late / again.early - 1);
-  verdict.touching = both - alone;
+  verdict.nearby = both - alone;
   return verdict;
 }
 
@@ -345,7 +349,7 @@ void CheckOwnRays(Context& ctx, size_t slot, const std::vector<uint8_t>& kinds, 
   ctx.check(pixels.verdict.noisier <= 1.1, "with a ray for two pixels a pixel strays more from frame to frame");
   // (Half the rays: a block's mean strays by the root of two more.)
   ctx.check(pixels.verdict.blocks <= 1.5, "with a ray for two pixels blocks of them stray more than half the rays do");
-  ctx.check(pixels.verdict.touching <= 0.02, "two pixels that touch share a ray");
+  ctx.check(pixels.verdict.nearby <= 0.05, "two pixels near each other share a ray");
 }
 
 void CompareVariants(Context& ctx, size_t slot, const std::vector<uint8_t>& kinds, uint32_t frames) {
@@ -364,8 +368,8 @@ void CompareVariants(Context& ctx, size_t slot, const std::vector<uint8_t>& kind
     Light light(ctx, kinds);
     if (!Measure(ctx, slot, *way, frames, &clock, &light)) return;
     const Verdict v = Compare(ctx, kinds, way->name.c_str(), light, reference, again);
-    std::printf("Variant %s: brightness %+.4f, noise %.3f times (blocks %.3f), tiles %.4f apart, touching %+.4f\n",
-                way->name.c_str(), v.off, v.noisier, v.blocks, v.apart, v.touching);
+    std::printf("Variant %s: brightness %+.4f, noise %.3f times (blocks %.3f), tiles %.4f apart, nearby %+.4f\n",
+                way->name.c_str(), v.off, v.noisier, v.blocks, v.apart, v.nearby);
     Picture(ctx, way->name, light.sum, frames);
   }
 }

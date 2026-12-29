@@ -101,9 +101,9 @@ ID3D12PipelineState* g_bounce_begin = nullptr;
 ID3D12PipelineState* g_bounce_list = nullptr;
 ID3D12PipelineState* g_bounce_update = nullptr;
 ID3D12PipelineState* g_bounce_emissive = nullptr;
-ID3D12PipelineState* g_moving_update = nullptr;     // the light on what moves (moving_cells.hlsli)
-uint32_t g_bounce_flags = 0;                        // the next RecordTrace's bounce_flags
-constexpr uint32_t kBounceTestBits = 127u | 1024u;  // SetBounceTest's: bounce_flags bits 2-8 and 12
+ID3D12PipelineState* g_moving_update = nullptr;             // the light on what moves (moving_cells.hlsli)
+uint32_t g_bounce_flags = 0;                                // the next RecordTrace's bounce_flags
+constexpr uint32_t kBounceTestBits = 127u | 1024u | 2048u;  // SetBounceTest's: bounce_flags bits 2-8, 12 and 13
 uint32_t g_bounce_test = 0;
 uint32_t g_path_rays = 0;                           // tests: the environment's rays a pixel, 0 by the quality
 uint32_t g_scenery_pairs = 1;                       // SetSceneryPairs
@@ -195,6 +195,11 @@ constexpr uint32_t kGrownFrames = 320;  // the same after new parts of the scene
 bool g_sun_noted = false;
 float g_sun_color[3] = {}, g_to_sun[3] = {};
 uint32_t g_responsive_left = 0;
+// The same for the bounce cache's cells, one ray a frame each (bounce_watch.hlsli): four times the 32 frames of their
+// short memory see a change through.
+constexpr uint32_t kCellsToldFrames = 120;
+uint32_t g_cells_told_left = 0;
+std::atomic<uint32_t> g_cells_told_frames{0};
 // What the probes' light is made by (kLightBy), and how often it changed, or LightChanged said so: each probe then
 // starts its means again (probes.hlsl).
 constexpr uint32_t kLightBy = kOneBounce;
@@ -442,7 +447,7 @@ bool Initialize(ID3D12Device* device, uint32_t max_updated, uint32_t max_rays, s
   g_updated_last = g_rays_last = 0;
   g_asked_left = kAskedFrames + 1;
   g_sun_noted = false;
-  g_responsive_left = 0;
+  g_responsive_left = g_cells_told_left = 0;
   g_light_by = g_light_changes = 0;
   g_rays->SetName(L"FF7RT probe rays");
   g_irradiance->SetName(L"FF7RT probe irradiance");
@@ -521,8 +526,13 @@ void NewShot(const float low[3], const float high[3]) {
   memcpy(g_part.high, high, sizeof(g_part.high));
 }
 
+uint32_t CellsToldFrames() {
+  return g_cells_told_frames.load(std::memory_order_relaxed);
+}
+
 void SceneGrew() {
   g_responsive_left = std::max(g_responsive_left, kGrownFrames);
+  g_cells_told_left = kCellsToldFrames;
 }
 
 D3D12_GPU_VIRTUAL_ADDRESS UploadLamps(const lamps::Lamp* lamps, uint32_t count, bool grid, lamps::GridStats* stats,
@@ -707,7 +717,7 @@ void RecordTrace(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, con
         color_change = std::max(color_change, std::fabs(sun[i] - g_sun_color[i]) / std::max(before, 1e-3f));
       const float facing = in.to_sun[0] * g_to_sun[0] + in.to_sun[1] * g_to_sun[1] + in.to_sun[2] * g_to_sun[2];
       if (color_change > 0.02f || std::fabs(now - before) > 0.02f * std::max(before, 1e-3f) || facing < 0.99996f)
-        g_responsive_left = kResponsiveFrames;
+        g_responsive_left = kResponsiveFrames, g_cells_told_left = kCellsToldFrames;
       if (color_change > kOtherSun || facing < kOtherSunFacing) LightChanged();
     }
     if (!g_sun_noted || g_responsive_left == kResponsiveFrames) {
@@ -717,8 +727,13 @@ void RecordTrace(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, con
     }
     if ((k.probe_flags & kLightBy) != g_light_by) LightChanged();
     g_light_by = k.probe_flags & kLightBy;
-    k.responsive = (g_responsive_left > 0 ? 1u : 0u) | (g_light_changes & 255u) << 8 | (g_shots & 255u) << kShotShift;
+    k.responsive = (g_responsive_left > 0 ? 1u : 0u) | (g_cells_told_left > 0 ? kCellsTold : 0u) |
+                   (g_light_changes & 255u) << 8 | (g_shots & 255u) << kShotShift;
     if (g_responsive_left > 0) --g_responsive_left;
+    if (g_cells_told_left > 0) {
+      --g_cells_told_left;
+      g_cells_told_frames.fetch_add(1, std::memory_order_relaxed);
+    }
   }
   g_lamps_last = lamps != 0 ? CopiedLamps(list, lamps) : 0;  // build 65: its copy, where the lamps are copied
   g_lamps_count_last = k.lamp_count;
@@ -759,7 +774,7 @@ void SetSceneryPairs(uint32_t pairs) {
 }
 
 // bounce_cache.hlsli's kBounceCountAt: after the probes' states, the slots' keys, frames, points, lights, next lights
-// and list (44 B per slot; kBounceEmissiveAt sits after the 16 B count/clock header).
+// and list (44 B per slot; kBounceEmissiveAt and kBounceWatchAt sit after the 16 B count/clock header).
 uint64_t BounceCountOffset() {
   return uint64_t{kProbes} * kStateBytes + uint64_t{kBounceSlots} * 44;
 }
@@ -796,6 +811,8 @@ bool ReadHealth(Health* out) {
   h.pixels = u[10];
   h.pixels_bright = u[11];
   h.pixel_most = f(13);
+  h.told = u[14];
+  h.found = u[15];
   h.emission_most = f(19);
   h.pre_exposure = f(20);
   h.pixel_sum = u[21] / 2.0;
@@ -837,7 +854,7 @@ void RecordBounceCache(ID3D12GraphicsCommandList* list, const gi::LightInputs& i
     const uint32_t slot = static_cast<uint32_t>(g_health_records % kHealthSlots);
     compute::Transition(list, g_state, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
     list->CopyBufferRegion(g_health, uint64_t{slot} * kHealthBytes, g_state,
-                           BounceCountOffset() + 16 + uint64_t{kBounceSlots} * 8, kHealthBytes);
+                           BounceCountOffset() + 16 + uint64_t{kBounceSlots} * (8 + 12), kHealthBytes);
     compute::Transition(list, g_state, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     g_health_frames[slot] = g_health_stamped & 0xFFFFu;
     g_health_spans[slot] = (in.frame - g_health_stamped) & 0xFFFFu;
@@ -1131,7 +1148,11 @@ bool RecordPathIndirect(ID3D12GraphicsCommandList* list, const gi::LightInputs& 
   }
   if (pairs != 0) {
     list->SetPipelineState(g_path_pairs);
-    list->Dispatch(((in.width + 1) / 2 + 7) / 8, (in.height + 7) / 8, 1);
+    // (Whole blocks of the pairs, PairAt's: a pixel at the view's edge may be the partner of one past it.)
+    constexpr uint32_t kBlock = 4 * kPairEvery;
+    const uint32_t across = (in.width + kBlock - 1) / kBlock * kBlock / 2,
+                   down = (in.height + kBlock - 1) / kBlock * kBlock;
+    list->Dispatch((across + 7) / 8, (down + 7) / 8, 1);
   }
   compute::UavBarrier(list);
   if (before_extra) before_extra(context);

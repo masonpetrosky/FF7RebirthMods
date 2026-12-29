@@ -224,6 +224,8 @@ int main(int argc, char** argv) {
   // (the game's), the size of its source (cm). --view <camera> [...]: the scene from there (RunRoomViews).
   std::string more_lamps;
   std::vector<std::string> views;
+  uint32_t view_drift = 0;  // --view-drift N (Context::view_drift)
+  std::string view_change;  // --view-change WHAT=TIMES (Context::view_change)
   // --lamp-lift <times>[,most[,a nit[,reach[,soft[,fire[,its soft]]]]]]: how the player's light lifts the lamps
   // (LiftSettings; 1: not).
   ff7rt::lamps::LiftSettings lift_rule;
@@ -353,6 +355,9 @@ int main(int argc, char** argv) {
     if (std::string(argv[i]) == "--day-lamps" && i + 1 < argc) day_lamps_dir = argv[++i];
     if (std::string(argv[i]) == "--more-lamps" && i + 1 < argc) more_lamps = argv[++i];
     if (std::string(argv[i]) == "--view" && i + 1 < argc) views.push_back(argv[++i]);
+    if (std::string(argv[i]) == "--view-change" && i + 1 < argc) view_change = argv[++i];
+    if (std::string(argv[i]) == "--view-drift" && i + 1 < argc)
+      view_drift = static_cast<uint32_t>(std::max(std::atoi(argv[++i]), 0));
     if (std::string(argv[i]) == "--lamp-lift" && i + 1 < argc)
       std::sscanf(argv[++i], "%f,%f,%f,%f,%f,%f,%f", &lift_rule.times, &lift_rule.most, &lift_rule.a_nit,
                   &lift_rule.reach, &lift_rule.soft, &lift_rule.fire, &lift_rule.fire_soft);
@@ -380,6 +385,10 @@ int main(int argc, char** argv) {
       rr_frame_count = static_cast<uint32_t>(std::atoi(argv[++i]));
     }
     if (std::string(argv[i]) == "--pt-frames") pt_frames = true;
+    if (std::string(argv[i]) == "--rr-pairs" && i + 1 < argc) {  // SetSceneryPairs' way for --rr-frames
+      ff7rt::probes::SetSceneryPairs(static_cast<uint32_t>(std::atoi(argv[++i])));
+      continue;
+    }
     if (std::string(argv[i]) == "--rr-form" && i + 1 < argc) {
       rr_form = argv[++i];
       pt_frames = true;
@@ -1877,6 +1886,8 @@ int main(int argc, char** argv) {
   ctx.moving_set = moving_set;
   ctx.variants = player_variants;
   ctx.update_times = update_times;
+  ctx.view_drift = view_drift;
+  ctx.view_change = view_change;
   ctx.direct_only = direct_only;
   ctx.diffuse_median = diffuse_median;
   ctx.diffuse_tails = diffuse_tails;

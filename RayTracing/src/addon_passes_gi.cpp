@@ -61,6 +61,9 @@ void NoteHealth() {
       w.pixels += h.pixels;
       w.pixels_bright += h.pixels_bright;
       w.cells_jumped += h.cells_jumped;
+      w.cells += h.cells;
+      w.told += h.told;
+      w.found += h.found;
       w.unfinite += h.unfinite;
       w.injected_capped += h.injected_capped;
       w.pixel_sum += h.pixel_sum;

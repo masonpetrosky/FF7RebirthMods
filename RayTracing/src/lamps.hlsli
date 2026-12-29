@@ -177,11 +177,18 @@ float GleamOf(Shine s, float3 n, AddedAt a) {
 // Those are the lamps' own light; beside them kAddedAtHit of the lamps with another, drawn as the cell has them.
 // `marks` with `check_marks`: FF7RT_LAMP_MARKED where the hit is within the reach of a lamp that has it, FF7RT_LAMP_CUT
 // where one came, went or changed at a cut among the last `since` of the `shots` so far.
+#if BOUNCE_UPDATE
+static uint g_lamp_marks = 0;  // of the lamps that reached the points asked for (bounce_watch.hlsli)
+#endif
 float3 LampsOverPiStochastic(float3 hit, float3 n, float bias, uint mask, float3 pre, inout uint state,
                              out uint marks, bool check_marks = false, uint shots = 0, uint since = 0) {
   marks = 0;
   LampLists cell;
   if (!LampCell(hit - pre, cell) || cell.all == 0) return 0;
+#if BOUNCE_UPDATE
+  if (cell.all > cell.plain + cell.lifted)  // (some are gone: one of them)
+    g_lamp_marks |= LampsIn.Load(LampOfCell(cell, cell.all - 1) * 64 + 52);
+#endif
   const uint count = check_marks ? cell.all : cell.own;
   static const uint kMaxStochasticLamps = 16u, kAddedAtHit = 1u;
   const bool all_in_cell = count <= kMaxStochasticLamps;
@@ -200,6 +207,9 @@ float3 LampsOverPiStochastic(float3 hit, float3 n, float bias, uint mask, float3
     if (!(x < 1)) continue;
     const float4 b = asfloat(LampsIn.Load4(at + 16));
     if (d2 < b.w * b.w || !(d2 > 1e-4)) continue;
+#if BOUNCE_UPDATE
+    g_lamp_marks |= LampsIn.Load(at + 52);
+#endif
     if (check_marks) {
       const uint mark = LampsIn.Load(at + 52);
       marks |= (mark & FF7RT_LAMP_MARKED) | (LampCutSince(mark, shots, since) ? FF7RT_LAMP_CUT : 0u);
@@ -238,6 +248,9 @@ float3 LampsOverPiStochastic(float3 hit, float3 n, float bias, uint mask, float3
     const AddedAt a = AddedFrom(at, hit, n, pre, 0);
     const float w = a.share * a.nol * dot(a.colour, float3(0.2126, 0.7152, 0.0722)) / (chance * kAddedAtHit);
     if (!(w > 0)) continue;
+#if BOUNCE_UPDATE
+    g_lamp_marks |= LampsIn.Load(at + 52);
+#endif
     w_sum += w;
     if (Random(state) * w_sum < w) pick_at = at;
   }

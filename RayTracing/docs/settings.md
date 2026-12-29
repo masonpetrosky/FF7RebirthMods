@@ -133,7 +133,8 @@ reference](archive/settings-20261220.md) for historical names.
 * The light that lamps are given beside their own ([the look](look.md), rule 2): `lamp_times` is how
   many times its own strength a lamp may have with it, in percent (100 none), `lamp_most` how many
   candelas, `lamp_nit` how many for each nit of the picture's white, in percent, `fire_times` how
-  many times a lamp's light a fire has, in percent too (100 as a lamp), `lamp_gleam` how much of it
+  many times a lamp's light a fire has, in percent too (100 as a lamp), `candle_share` how much of a
+  lamp's most a candle may give, in thousandths (1000 as a lamp), `lamp_gleam` how much of the light
   shows in what shines (100 all, 0 none). -1 as in play.
 * The lamps found in the picture (the same rule): `found_times` is how many times what it shows a small one
   gives, in percent (0 none of them is a lamp, -1 as in play), `found_copies=0` does without the

@@ -76,17 +76,17 @@ bool ColourChanged(const Lamp& before, const Lamp& now, float limit) {
   return false;
 }
 
-// Whether a lamp gives another light: more than half of what it gives or gave is new or gone. (A flame's flicker is
+// Whether a lamp gives another light: more than `share` of what it gives or gave is new or gone. (A flame's flicker is
 // less: from one frame of a cut to the next the lamps of Kalm's inn moved by a tenth, 2026-12-25.)
-bool OtherLight(const Lamp& before, const Lamp& now) {
+bool OtherLight(const float before[3], const float now[3], float share) {
   constexpr float kWeights[3] = {0.2126f, 0.7152f, 0.0722f};
   float change = 0, was = 0, is = 0;
   for (int i = 0; i < 3; ++i) {
-    change += kWeights[i] * std::fabs(now.color[i] - before.color[i]);
-    was += kWeights[i] * before.color[i];
-    is += kWeights[i] * now.color[i];
+    change += kWeights[i] * std::fabs(now[i] - before[i]);
+    was += kWeights[i] * before[i];
+    is += kWeights[i] * now[i];
   }
-  return change > 0.5f * std::max(was, is);
+  return change > share * std::max(was, is);
 }
 
 }  // namespace
@@ -287,9 +287,10 @@ float FadeShare(float f) {
 
 // The marks of a recent change (lamp_marks.h), and of the cut that made it.
 uint32_t KeptList::ChangeMarks(const Entry& e) {
-  if (e.mark_left == 0) return 0;
+  const uint32_t tells = e.tell_left != 0 ? FF7RT_LAMP_TELLS : 0;
+  if (e.mark_left == 0) return tells;
   const uint32_t cut = e.cut < 0 ? 0 : FF7RT_LAMP_CUT | (static_cast<uint32_t>(e.cut) & 255u) << FF7RT_LAMP_SHOT_SHIFT;
-  return FF7RT_LAMP_MARKED | cut;
+  return FF7RT_LAMP_MARKED | tells | cut;
 }
 
 // An entry as the shaders read it: its colour times its fade, its marks beside it (lamp_marks.h).
@@ -451,10 +452,15 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
     cut_reaches(before, e.lift.reach);
     cut_reaches(e.lamp, e.lift.reach);
   };
+  const auto tells = [&](Entry& e) {
+    e.tell_left = settings.tell_updates;
+    memcpy(e.told, e.lamp.color, sizeof(e.told));
+  };
   // A lamp starts going: marked, its fade falling from this update (at once with fade_seconds 0).
   const auto go = [&](Entry e) {
     e.leaving = true;
     e.mark_left = settings.mark_updates;
+    tells(e);
     with_cut(e, e.lamp);
     e.fade -= step;
     if (e.fade > 0) leaving.push_back(e);
@@ -464,6 +470,7 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
     Entry e = entries_[k];
     if (e.mark_left > 0) --e.mark_left;
     if (e.mark_left == 0) e.cut = -1;
+    if (e.tell_left > 0) --e.tell_left;
     e.drawn = false;
     const size_t m = match[k];
     if (m < drawn.size()) {  // drawn again: the game's values of this frame, marked anew if its colour moved
@@ -482,7 +489,8 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
       kept.last_drawn = now;
       kept.missed = 0;
       kept.mark_left = changed ? settings.mark_updates : e.mark_left;
-      if (e.leaving || !same || OtherLight(e.lamp, drawn[m])) with_cut(kept, e.lamp);
+      if (e.leaving || !same || OtherLight(e.lamp.color, drawn[m].color, 0.5f)) with_cut(kept, e.lamp);
+      if (e.leaving || !same || OtherLight(e.told, drawn[m].color, settings.tell_change)) tells(kept);
       kept.was_kept = true;
       kept.fade = fade;
       kept.leaving = false;
@@ -543,6 +551,7 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
     stats_.came_at_once += at_once;
     Entry e{drawn[i], now, 0, settings.mark_updates, false, at_once ? 1.0f : 0.0f, false, ~0u};
     with_cut(e, e.lamp);
+    tells(e);
     e.drawn = true;
     e.last_shot = shot_;
     e.came = now;
@@ -607,6 +616,7 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
     if (std::fabs(std::log2((1 + e.lift.times) / (1 + e.lift_marked))) > 0.585f) {
       e.lift_marked = e.lift.times;
       e.mark_left = settings.mark_updates;
+      tells(e);
       if (lift_cut >= 0 && e.cut != lift_cut) {
         e.cut = lift_cut;
         ++stats_.cut;
@@ -623,11 +633,13 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
   for (Entry g : gone_)
     if (g.mark_left > 1) {
       --g.mark_left;
+      if (g.tell_left > 0) --g.tell_left;
       gone.push_back(g);
     }
   for (Entry g : gone_now) {  // (none with no marks: mark_updates 0)
     if (settings.mark_updates == 0) break;
     g.mark_left = settings.mark_updates;
+    tells(g);
     gone.push_back(g);
   }
   gone_ = std::move(gone);
@@ -665,6 +677,7 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
     given_.push_back(l);
   }
   stats_.gone = static_cast<uint32_t>(gone_.size());
+  for (const Lamp& l : given_) stats_.telling += (l.marked & FF7RT_LAMP_TELLS) != 0;
 }
 
 namespace {
