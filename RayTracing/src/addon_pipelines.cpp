@@ -10,6 +10,7 @@
 #include "addon_state.hpp"
 #include "common/background.hpp"
 #include "common/pipeline_recipe.hpp"
+#include "motion_blur.hpp"
 
 namespace ff7rt::addon {
 
@@ -664,16 +665,48 @@ void OnInitPipeline(device* dev, pipeline_layout layout, uint32_t count, const p
           NoteLayout("The subsurface recombine's inputs, for Ray Reconstruction's guide", "not all declared");
         }
       }
+      // The game's motion blur (20426: 8225 and 8232), whose first draw reads the colour that no blur has touched yet
+      // when no depth of field came before it: kept to be blurred after Ray Reconstruction (motion_blur.hpp), or for
+      // its guide (blur_guide.hpp).
+      if (ps_has("VelocityFlatTexture") && ps_has("VelocityTileTexture")) {
+        const char* names[3] = {"ColorTexture", "VelocityFlatTexture", "VelocityTileTexture"};
+        ff7r::ResourceInfo infos[3];
+        if (g_reflection.DescribeResources(ps->code, ps->code_size, names, 3, infos)) {
+          info.blur = Blur::motion;
+          info.blur_reads = infos[0].binding;
+          info.blur_flat = infos[1].binding;
+          info.blur_tile = infos[2].binding;
+          const char* context[1] = {"MotionBlurContext"};
+          ff7r::Binding globals{0xFF, 0};
+          uint32_t at[1] = {};
+          if (g_reflection.FindConstants(ps->code, ps->code_size, "$Globals", context, 1, &globals, at) &&
+              at[0] == ff7rt::motion_blur::kContextAt)
+            info.blur_globals = globals;
+          else NoteLayout("The motion blur's constants, for ours after Ray Reconstruction", "not as expected");
+          ++g_known_blurs[1];
+        }
+      }
     } else if (cs != nullptr && ff7rt::ContainsName(cs->code, cs->code_size, "AmbientOcclusionTexture")) {
       info.ao_reader = true;  // our pass cannot run at a dispatch: the game's AO stays when it reads first
       ++g_known_ao_readers;
+    } else if (cs != nullptr && ff7rt::ContainsName(cs->code, cs->code_size, "SourceColor") &&
+               ff7rt::ContainsName(cs->code, cs->code_size, "SourceDepth")) {
+      // A cutscene's depth of field, its first pass (20426: 8124): the finished scene colour and its depth in, the
+      // colour with how far out of focus it is out, whole and at half resolution.
+      const char* names[2] = {"SourceColor", "SourceDepth"};
+      ff7r::ResourceInfo infos[2];
+      if (g_reflection.DescribeResources(cs->code, cs->code_size, names, 2, infos)) {
+        info.blur = Blur::depth_of_field;
+        info.blur_reads = infos[0].binding;
+        ++g_known_blurs[0];
+      }
     }
     if (cs != nullptr) ClassifyAmbient(dev, layout, *cs, &info);
   }
   if (info.pass == ff7rt::PassKind::kNone && info.draw == Draw::none && !info.meshlet_prop && !info.shadow_depth &&
       !info.sun_projection && !info.local_projection && !info.sun_light && !info.ao_resolve && !info.ao_reader &&
       !info.composite && !info.sample_gi && !info.mist && !info.local_light && !info.ssr && !info.ao_main &&
-      !info.ao_blur && !water_shader && !info.subsurface)
+      !info.ao_blur && !water_shader && !info.subsurface && info.blur == Blur::none)
     return;
   if (info.shadow_depth) ++g_known_shadow_depth;
   if (info.draw != Draw::none) {

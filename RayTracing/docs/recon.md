@@ -792,6 +792,44 @@ The user's note: "Noisy on people's skin, more so on camera cuts but even just n
   `cut=N`), the `sss_guide` test, `probes_test --rr-frames`' `--pt-since-cut` and `--rr-cut-at`
   (`docs/rr-offline.md`).
 
+## What the game blurs before the upscaler (2026-12-29)
+
+Traced in `ff7r_frame20426.rdc` (Chapter 12's cabin) and seen in the running game (Chapter 10's cockpit: a motion blur
+in 5275 of 5601 frames, a depth of field in 330). In this order, at the render size, before DLSS's input:
+
+- **Depth of field** (a cutscene's): a compute pass on the RGBA16F scene colour (dispatch 8124).
+- **Motion blur**, Unreal's: the velocities flattened (dispatch 8206: VelocityFlat, RGBA16F, a render pixel: x the
+  motion's length, y its angle, z the depth) and gathered in tiles of 16 pixels (8213: VelocityTile, RGBA16F: xy the
+  shortest motion, zw the longest), then two draws (8225, 8232) into an R11G11B10_FLOAT, the upscaler's input. Their
+  `$Globals` is 368 bytes: the extents and corners of the colour, the flat and the tile texture at 0, 112 and 224, the
+  colour's places to the velocity's at 336, and `MotionBlurContext` at 352 = (half the render width, the same, 0, the
+  pass). x turns a velocity into render pixels, y times 0.036 is the longest length the weights know. Four samples a
+  side in each pass, at random places of their steps; the first pass's steps are 0.0125 of the motion, the second's
+  0.1125. A motion under half a pixel changes nothing; where the tile's longest is under 1.4 times its shortest the
+  samples are a plain mean; else depth and speed weigh them.
+- **Hair Fix's soft edges** are in the RGBA16F colour before both.
+
+*What it did to our light.* One sample's noise, blurred, is streaks (along the motion) and soft spots (depth of field)
+which Ray Reconstruction keeps as picture. Unreal itself blurs after its upscaler. *What we do:* the motion blur after
+Ray Reconstruction (`src/motion_blur.*`), the depth of field before it with RR's guide (`src/blur_guide.*`);
+`../../NpcMotion/docs/ray-reconstruction.md`, "The blur guide" and "The motion blur after it". Ours is held to the
+game's own two shaders on made-up scenes (`motion_blur_test --game`): 8 to 13% of the blur's change apart, their
+samples' grain; from the true mean along an even motion 0.2%, the game's 3.1%. 0.8 to 0.95 ms at 4K with everything
+moving, 0.3 ms with nothing.
+
+*Where it is not the game's.* The game weighs a pixel's samples by its motion over the longest one near it and gives the
+rest to the pixel itself: what moves at a third of that stays two thirds sharp, and its short pass, cut to a third too,
+does not reach from one sample of the long one to the next. Under the game's grain nobody sees it; without the grain it
+was fine lines, 4 pixels apart, in Cloud's hair as he turned (seen 2026-12-29 at full size, after I had called it
+invisible), and the game's choice of a tile by dice was a hatching. Ours blurs each surface over its own motion, in two
+layers (what passes over the pixel, and its own surface with what that uncovers), and turns evenly from tile to tile.
+Against things drawn at 128 moments of the frame (`motion_blur_test`, `AgainstTruth`): hair at two speeds 3.8% from the
+true mean (the game's weights 7.9%), a slow surface beside a fast one 2.2% (9.3%), a turning disc 1.2% (5.8%); from one
+pixel to the next 0.6 to 1.1% (1.7 to 3.6%). In the plane again (40 pictures of both
+modes scored, the fastest moments looked at in full size): his turn, Yuffie's arm and hair and the sword passing the
+camera have neither lines nor hatching. Left: a surface is blurred along the longest motion's direction near it, not its
+own (VelocityFlat's y has that).
+
 ## Camera cuts (2026-12-09)
 
 `View_CameraCut` (a float at 2812 of the View; `view_layout.h`) is not 0 in the first frame after a cut, read on the
@@ -1832,7 +1870,7 @@ as a bound and as a sign of what is indoors: "Get that out of your damn head." I
    the game does not draw and what our scene lacks. In the game the hall stayed dark with it.
 
 3. *The sky is as bright as one under that sun is* (`src/sky.hpp`). How bright follows from the sun's height (the
-   Illuminating Engineering Society's formulas of 1984, a sky with some clouds), and from how strong the game's sun is
+   Illuminating Engineering Society's formulas of 1984, a clear sky with a few clouds), and from how strong the game's sun is
    beside a real one of that height. Against the skies that the game draws in eleven chapters it is within a factor of
    1.5 in the mean. *Without a sun*, by night and in the rain, it is what the picture shows (`src/shown_sky.cpp`): 64 x
    40 points of the finished picture just before Ray Reconstruction, those with nothing before the sky, the mean of
@@ -2727,6 +2765,64 @@ in Chapter 4 the big ship's hull had false sun on its pipes, tank rims and edges
   where the map is sure of it. Every sun ray of ours that ends in the open asks it, in all modes.
 - **Its limits.** A static thing that the game has taken away since keeps its shade past the cascades, in the game as in
   ours. And the even shade the game has on far walls that the sun grazes is its 40 cm map shading itself: ours has them lit.
+
+## Daylight against a real sky (2026-12-29)
+
+The look's check for the open by day held our picture's mean to 0.75 to 1.35 times the game's, a made-up range against a
+picture with the bake in it. In its place: how much light has open level ground in the shade beside the same ground in the
+sun. The handbook's clear sky (`src/sky.hpp`) gives 0.36 at a sun 15 degrees high, 0.21 at 30, 0.18 at 40.
+
+*What was wrong.* We paired the handbook's whole sun with its part-clouded sky, which belongs to a sun that is behind
+clouds half the time. By that the shade had 0.44, 0.34 and 0.32 of the sun's light. The skies that the game draws, read off
+the picture by what a clear sky has at each point, over a clear sky's light:
+
+| Chapter | 4 | 6 | 7 | 9 | 10 | 11 | 12 | 13 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| The sky one sees (median of the opening) | 1.49 | 1.38 | 1.10 | 1.46 | 1.45 | 1.29 | 1.40 | 1.40 |
+| Ours before | 1.59 | 1.94 | 2.21 | 2.21 | 2.21 | 2.21 | 2.21 | 2.21 |
+| Ours now | 1.3 | 1.3 | 1.3 | 1.3 | 1.3 | 1.3 | 1.3 | 1.3 |
+
+(Chapter 2's is seen through an inn's windows and Chapter 3's from inside a mine: neither tells.) It stays one number and does
+not follow the picture: the reading moves by a third as the camera turns, and the light would with it. Over the films of
+those chapters, some twenty shots each, it is the same to the last digit. Clouds before the sun are told as before, by a
+sky over 1.74 times the part-clouded one.
+
+*Under clouds, by night and in the rain* the sky is what the picture shows, and that did follow the camera: from 816 to 1,111
+nits within half a minute of Chapter 5. A sky belongs to the place. So it is now measured by its parts (`SkyPartOf`: eight
+round the horizon by three upward), each part is kept for as long as one stays there, and the light is the mean of all the
+parts that were seen. A new part comes in over ten seconds. To and fro between two sides, one twice as bright as the other,
+the light holds to 0.8% (`fit_seen_test --part shown_sky`).
+
+*How it lies.* A clear sky is bright round the sun and dark opposite it: a wall that faces away from the sun gets 0.96 of what
+an even sky gives it at 15 degrees, 0.84 at 30, 0.79 at 40. Tried with the CIE's own shape in every ray: right, but the
+patch by the sun is four to nine times the mean, and a pixel's light strays 0.57 of itself from frame to frame for 0.41.
+Capping the patch at twice the mean still leaves most of that. So the sky leans: 1 plus a slope along the way to the sun,
+set so that the wall that faces away has the clear sky's light to 3%. Level ground keeps its light, and the noise is 0.409. What
+it leaves out: walls across the sun's way get up to a fifth less than they should at 15 degrees, and those that face it 1.04 to
+1.2 for 2.5 to 1.9, but these have the sun itself.
+
+*The ground beyond our scene* sent back half the sky's light whatever the sun did. It is a fifth of the light on it now, the
+sun's with it: 0.47 of the sky at 15 degrees, 0.9 at 40, 0.2 without a sun.
+
+*In Costa del Sol* (the saved promenade, sun at 30 degrees, linear light): its floor in the shade has 0.166 of the light in the
+sun for 0.228, 2.6 stops under it for 2.1. Photographers count two to three for open shade.
+
+## The light on what a reflection shows (2026-12-29)
+
+With the real sky the street's sharp reflections stood +0.152 over the reference at the 90th percentile of its tiles, the mark
+being 0.15 (+0.145 before; the median +0.031). The sun, the lamps and the shadows at a reflection's hit are traced; the
+bounced light there came from the cascades, which hold the light in the open air before a wall: 1.2 (Kalm) to 1.8 times (the
+market) what reaches it. That was known since stage 7 and left, since the reflections came out no brighter than the game's,
+which counts for nothing now. More frames do not help (+0.157 at 256), nor the bounce cache's switches 1 and 64.
+
+Now one cosine ray from the hit finds it (`HitBounce`, probes_common.hlsli): what stands within 100 cm gives on the cache's
+light there, past that the cascades' light at the ray's end counts. +0.098 at the 90th percentile, +0.016 at the median, the
+sums 1.022 for 1.038, metals 1.040 for 1.070. It costs 0.13 to 0.23 ms in path tracing (Kalm, the ship's hall).
+`pt_debug` 32 has it as before.
+
+That one ray also showed a fault that had always been there: 21 to 49 reflections in 20 million were below zero, by a
+ten-thousandth of a nit. The metalness of an albedo tile, 255 of 255, comes to 1.0000001, and 1 minus that times the
+light is a negative light (`albedo.hlsli`, now held at 0). Beside the sun and lamps of a first hit nothing showed it.
 
 ## Light that came and went (2026-12-29)
 

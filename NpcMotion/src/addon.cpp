@@ -1568,7 +1568,7 @@ void OnOverlay(effect_runtime*) {
       int guide = npcmotion::rr::guide_view();
       if (ImGui::Combo(
               "Show a guide (development)", &guide,
-              "Off\0Diffuse albedo\0Specular albedo\0Normals\0Roughness\0Transparency\0Subsurface\0Colour in\0"))
+              "Off\0Diffuse albedo\0Specular albedo\0Normals\0Roughness\0Transparency\0Subsurface\0Colour in\0Blurs\0"))
         npcmotion::rr::SetGuideView(guide);
     }
     ImGui::TreePop();
@@ -1609,6 +1609,8 @@ void Initialize() {
   npcmotion::rr::SetKeepView(g_part.ReadIniInt(L"RayReconstructionKeepView", 1) != 0);
   npcmotion::rr::SetTransparencyGuide(g_part.ReadIniInt(L"RayReconstructionTransparencyGuide", 1) != 0);
   npcmotion::rr::SetSubsurfaceGuide(g_part.ReadIniInt(L"RayReconstructionSubsurfaceGuide", 1) != 0);
+  npcmotion::rr::SetBlurGuide(g_part.ReadIniInt(L"RayReconstructionBlurGuide", 1) != 0);
+  npcmotion::rr::SetMotionBlurAfter(g_part.ReadIniInt(L"RayReconstructionMotionBlurAfter", 1) != 0);
   g_rr_transparency_key = g_part.ReadIniInt(L"RayReconstructionTransparencyGuideKey", 0);
   {
     std::string preset;

@@ -112,19 +112,17 @@ class Recorder {
 
  private:
   static constexpr uint32_t kSlots = 3;
-  // Allow a crop or a reduced recording to ride out a short burst of writes
-  // during streaming. Preserve room for six large frames even above 4K.
+  // What waits for the writer, at most: steps write in bursts (cuts=N 40 frames of 4K, 1.3 GB in three quarters of a
+  // second; a tour a few a picture) with seconds between them, and the game streams from the same drive. Room for six
+  // large frames even above 4K.
   static constexpr size_t kBaseQueuedFrames = 6;
-  static constexpr size_t kQueuedBytes = kBaseQueuedFrames * 3840 * 2160 * 4;
+  static constexpr size_t kQueuedBytes = size_t{1} << 30;
   static constexpr size_t kMaxQueuedFrames = 96;
-  // A step with cuts=N writes in bursts (40 frames of 4K are 1.3 GB in three quarters of a second), with the
-  // seconds between two cuts to empty the queue in.
-  static constexpr size_t kCutsQueuedBytes = size_t{1} << 30;
   // A present waits for the writer's queue when it is full, so a film holds every frame; but a drive that falls far
   // behind (a full SSD cache writes a frame a second) would hold each present that long, Windows would call the
-  // game hung, and its window then takes no key, the capture's own included. A frame that waits this long ends
-  // the capture instead.
-  static constexpr uint32_t kWriterWaitMs = 500;
+  // game hung (after 5 s), and its window then takes no key, the capture's own included. A frame that waits this long
+  // ends the capture instead. (500 ms and 200 MB until 2026-12-29: a tour's five pictures a load into Chapter 10.)
+  static constexpr uint32_t kWriterWaitMs = 2000;
   static constexpr uint32_t kFreeSpaceCheckFrames = 32;
   static constexpr uint32_t kMinOverlayHideSettle = 2;
 

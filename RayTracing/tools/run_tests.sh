@@ -10,7 +10,7 @@
 #   -h | --help           show usage and exit
 # A full run writes run.txt (mode and failure count) at the end, which tools/test_baseline.py save|diff reads.
 
-ALL_TESTS="probes probes_rr pt_reference pt_lamps composite manager sun local_shadow direct_light local_shadow_f7739 ao albedo shadow_group masked_scene masked_scene_lists keep flat_group rt draws survey masks cut cut_flat decode flat_table pass_times frame_capture fit_seen probe_memory shot_lights seen_light seen_player direct_history direct_history_crowd sun_map mist water_detail meshlet_props prop_masks prop_masks_f19959 strands lighting_profile sss_guide view_layout lamps draw_pipelines pass direct_light_hlsl"
+ALL_TESTS="probes probes_rr pt_reference pt_lamps composite manager sun local_shadow direct_light local_shadow_f7739 ao albedo shadow_group masked_scene masked_scene_lists keep flat_group rt draws survey masks cut cut_flat decode flat_table pass_times frame_capture fit_seen probe_memory shot_lights seen_light seen_player direct_history direct_history_crowd sun_map mist water_detail meshlet_props prop_masks prop_masks_f19959 strands lighting_profile sss_guide blur_guide motion_blur view_layout lamps draw_pipelines pass direct_light_hlsl"
 
 jobs=${JOBS:-4}
 only=""
@@ -320,6 +320,13 @@ r prop_masks_f19959 ./build/prop_masks_test.exe $G/props-f19959 "$@"
 r strands ./build/strands_test.exe $G/fur-f20426 "$@"
 r lighting_profile ./build/lighting_profile_test.exe
 r sss_guide ./build/sss_guide_test.exe $C/subsurface_f8760 "$@"
+r blur_guide ./build/blur_guide_test.exe "$@"
+# With the game's own two blur shaders, where they are on this PC (docs/recon.md, "What the game blurs").
+if [ -s ../captures/motion_blur/game/long_ps.bin ]; then
+  r motion_blur ./build/motion_blur_test.exe --game ../captures/motion_blur/game "$@"
+else
+  r motion_blur ./build/motion_blur_test.exe "$@"
+fi
 r_on $C/meshdispatch_f8775_11450 view_layout ./build/view_layout_test.exe "$D" $C
 # Stage 5's lamps on the CPU (tools/rdc_lights.py's folders of Kalm and the market): the light draws recognized and read
 # as RenderDoc reads them, the kept list's rules. (The probes' lamp checks, probes_test --lamps captures/lights_f8775,

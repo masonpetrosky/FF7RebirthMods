@@ -16,6 +16,25 @@ namespace ff7rt::compute {
 ID3D12Resource* MakeBuffer(ID3D12Device* device, D3D12_HEAP_TYPE type, uint64_t bytes, D3D12_RESOURCE_FLAGS flags,
                            D3D12_RESOURCE_STATES state);
 
+// A committed 2D texture of one mip that compute shaders write. Null on failure.
+ID3D12Resource* MakeTexture(ID3D12Device* device, uint32_t width, uint32_t height, DXGI_FORMAT format,
+                            D3D12_RESOURCE_STATES state, const wchar_t* name);
+
+// What another size replaced, let go once no frame in flight can read it. The caller counts (its pictures).
+class Retired {
+ public:
+  void Take(ID3D12Resource** resource, uint64_t now);  // *resource is null after it; null is fine
+  void Release(uint64_t now, uint64_t after);          // those taken `after` counts ago or longer
+  void Clear();                                        // all of them
+
+ private:
+  struct One {
+    ID3D12Resource* resource;
+    uint64_t at;
+  };
+  std::vector<One> all_;
+};
+
 // Root parameters, visible to every stage unless given: a root CBV, SRV or UAV; 32-bit constants; a descriptor table
 // of one range (which must outlive MakeRootSignature).
 D3D12_ROOT_PARAMETER1 RootView(D3D12_ROOT_PARAMETER_TYPE type, UINT reg, UINT space = 0,

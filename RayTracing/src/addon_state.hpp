@@ -501,6 +501,7 @@ inline std::atomic<uint32_t> g_rr_diag_pass{0};
 //   4     a glossy ray's hit is a diffuse surface alone, as the hits of the tests' reference are: no reflection off a
 //         metal on from it, none of a metal's colour in what it gives back (probes_common.hlsli, GatherRayDirectSpec)
 //   16    eight diffuse rays on characters (path_indirect.hlsl)
+//   32    the cascades' light at a glossy ray's first hit, as before 2026-12-29 (GatherRayDirectSpec, HitBounce)
 //   64    no bounced light at a glossy ray's first hit (GatherRayDirectSpec; with 0 and the tests' reference, the
 //         measure of the cascades' light there: probes_test --pt-reference)
 //   128   the game's velocity shown as our direct light: black where a pixel does not move on its own, a grey that
@@ -758,6 +759,9 @@ struct LightLayout {
   }
 };
 
+// Which of the game's blurs before its upscaler a pipeline starts (blur_guide.hpp).
+enum class Blur : uint8_t { none, depth_of_field, motion };
+
 struct PipelineInfo {
   std::array<uint64_t, 2> mesh_digest{};
   uint32_t uv_sets = 0;  // verified half2 entries per vertex for this mesh shader
@@ -838,6 +842,11 @@ struct PipelineInfo {
   // the pass (SubsurfaceInput0) and G-buffers B and C, which our pass reads right after the draw.
   bool subsurface = false;
   ff7r::Binding subsurface_before{0xFF, 0}, subsurface_gbuffer_b{0xFF, 0}, subsurface_gbuffer_c{0xFF, 0};
+  // The first pass of one of the game's blurs before its upscaler (blur_guide.hpp), and the colour it reads: a
+  // cutscene's depth of field (20426: the dispatch 8124) or the motion blur (its two draws 8225 and 8232).
+  // The motion blur's other textures and its constants: what motion_blur.hpp makes it of again.
+  Blur blur = Blur::none;
+  ff7r::Binding blur_reads{0xFF, 0}, blur_flat{0xFF, 0}, blur_tile{0xFF, 0}, blur_globals{0xFF, 0};
 };
 
 inline std::shared_mutex g_pipelines_mutex;
@@ -1251,8 +1260,20 @@ inline std::atomic<uint32_t> g_known_subsurface{0};
 inline std::atomic<uint64_t> g_sss_draws{0}, g_sss_passes{0}, g_sss_skipped{0};
 inline std::atomic<uint64_t> g_sss_asked_at{~uint64_t{0}};
 constexpr uint64_t kSssAskedDraws = 8;
+// Ray Reconstruction's guide for the game's blurs before it (blur_guide.hpp): what they start from is kept while NPC
+// Motion asks for the guide at each evaluation (FF7RT_BlurGuide). The capture toggle blur_guide (tests) switches it.
+inline std::atomic<bool> g_blur_ready{false};
+inline std::atomic<bool> g_blur_guide{true};
+inline std::atomic<uint32_t> g_known_blurs[2];  // the depth of field's and the motion blur's pipelines
+inline std::atomic<uint64_t> g_blurs_kept[2], g_blur_guides{0}, g_blur_skipped{0};
+// The game's motion blur after Ray Reconstruction instead of before it (motion_blur.hpp): kept at the game's draw, made
+// again where NPC Motion asks (FF7RT_BeforeMotionBlur, FF7RT_MotionBlur). The capture toggle blur_after (tests)
+// switches it.
+inline std::atomic<bool> g_motion_blur_ready{false};
+inline std::atomic<bool> g_blur_after{true};
+inline std::atomic<uint64_t> g_motion_blurs{0};
 inline std::mutex g_sss_mutex;
-inline std::string g_sss_skip_why;
+inline std::string g_sss_skip_why, g_blur_skip_why;
 
 // In addon_pipelines.cpp.
 void OnInitPipelineLayout(device* dev, uint32_t count, const pipeline_layout_param* params, pipeline_layout layout);

@@ -5,8 +5,10 @@
 #include <wrl/client.h>
 
 #include "addon_passes_internal.hpp"
+#include "blur_guide.hpp"
 #include "compute.hpp"
 #include "gpu_crash.hpp"
+#include "motion_blur.hpp"
 #include "scene_fit.hpp"
 #include "sss_guide.hpp"
 #include "sun_map.hpp"
@@ -913,6 +915,61 @@ bool AtSubsurfaceDrawImpl(command_list* cmd_list, CommandListData& data, void (*
   }
   Mark(list, Marker::kBackToGame);
   return true;
+}
+
+void AtBlur(command_list* cmd_list, CommandListData& data) {
+  const uint64_t present = g_presents.load(std::memory_order_relaxed);
+  const PipelineInfo& p = data.current;
+  const bool draw = p.blur == Blur::motion;
+  // The motion blur comes after Ray Reconstruction where it can: its colour is then not one that a blur has touched.
+  const bool after = draw && g_motion_blur_ready.load(std::memory_order_relaxed) &&
+                     g_blur_after.load(std::memory_order_relaxed) && p.blur_globals.reg != 0xFF &&
+                     ff7rt::motion_blur::Asked(present);
+  if (after) {
+    ff7rt::motion_blur::DrawnInto(data.rtv_count == 0 ? nullptr : PlainTarget(cmd_list->get_device(), data.rtvs[0]));
+    if (!ff7rt::motion_blur::Wanted(present)) return;
+  } else if (!g_blur_ready.load(std::memory_order_relaxed) || !g_blur_guide.load(std::memory_order_relaxed) ||
+             !ff7rt::blur_guide::Wanted(present)) {
+    return;
+  }
+  const auto skip = [&](std::string why) {
+    ++g_blur_skipped;
+    std::lock_guard lock(g_sss_mutex);
+    g_blur_skip_why = std::move(why);
+  };
+  if (!data.usable || data.in_render_pass) return skip("its list's state is not known");
+  device* dev = cmd_list->get_device();
+  const auto* layouts = ff7r::Layouts::Of(dev);
+  if (layouts == nullptr) return skip("no descriptor tracking");
+  std::string why;
+  const bool compute_set = data.compute.layout != 0;
+  if (compute_set && !CanRestore(*layouts, data.compute, &why)) return skip(why);
+  D3D12_GPU_DESCRIPTOR_HANDLE sharp = {};
+  if (!BoundEntry(dev, *layouts, draw ? data.graphics : data.compute,
+                  draw ? shader_stage::pixel : shader_stage::compute, p.blur_reads, false, &sharp))
+    return skip("its colour is in no bound table (" +
+                layouts->Describe(draw ? data.graphics.layout : data.compute.layout) + ")");
+  ff7rt::motion_blur::Inputs in;
+  if (after) {
+    in.color = sharp;
+    const buffer_range* globals = PixelConstants(data, layouts, p.blur_globals);
+    if (globals == nullptr ||
+        !BoundEntry(dev, *layouts, data.graphics, shader_stage::pixel, p.blur_flat, false, &in.velocity_flat) ||
+        !BoundEntry(dev, *layouts, data.graphics, shader_stage::pixel, p.blur_tile, false, &in.velocity_tile))
+      return skip("the motion blur's velocities or constants are not bound as expected (" +
+                  layouts->Describe(data.graphics.layout) + ")");
+    in.globals = reinterpret_cast<ID3D12Resource*>(globals->buffer.handle)->GetGPUVirtualAddress() + globals->offset;
+  }
+  auto* list = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());
+  Mark(list, after ? Marker::kMotionBlur : Marker::kBlurGuide);
+  if (after ? ff7rt::motion_blur::Keep(list, in, present, &why) : ff7rt::blur_guide::Keep(list, sharp, present, &why)) {
+    if (compute_set) RestoreCompute(list, data.compute);
+    list->SetPipelineState(reinterpret_cast<ID3D12PipelineState*>(data.current_pipeline));
+    ++g_blurs_kept[draw ? 1 : 0];
+  } else {
+    skip(why);  // (nothing of ours was recorded)
+  }
+  Mark(list, Marker::kBackToGame);
 }
 
 // kept lamps for the probes' rays (*address, *count), else none. `camera_cut`: this frame's view is another shot's,

@@ -58,4 +58,8 @@ inline bool AtSubsurfaceDraw(command_list* cmd_list, CommandListData& data, Issu
   return AtSubsurfaceDrawImpl(cmd_list, data, fn, &issue_draw);
 }
 
+// Before the first pass of one of the game's blurs (PipelineInfo::blur), a draw or a dispatch: the colour it is about
+// to read kept for Ray Reconstruction's guide (blur_guide.hpp), where that is wanted. The game's own call goes on.
+void AtBlur(command_list* cmd_list, CommandListData& data);
+
 }  // namespace ff7rt::addon

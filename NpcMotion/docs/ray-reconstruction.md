@@ -319,7 +319,7 @@ colour before transparency differ, grey by the relative difference (white: 25% o
 frame is black but for every character's hair fringe, the game's glows (the floor lights, the neon strip, a sign),
 and the player character's body and NPCs' arms while they move, in a fine speckle on textured cloth and solid on a
 fast arm; standing still the player's body is black. So the game does something to moving characters between the
-fog pass and its upscaler input (a motion blur would fit; not traced). Over the whole frame in three rounds of the
+fog pass and its upscaler input (its motion blur, traced 2026-12-29: "The blur guide" below). Over the whole frame in three rounds of the
 guide on and off (32 frames each, 4K tiles of 240 x 216), no tile flickered more with it in every round and the
 level is unchanged (median ratio 1.000; the two tiles past 5% in every round were a moving arm and the player
 turning). The man's hair: lonely specks 0.53, 0.33, 0.77 a frame with the guide against 1.57, 0.87, 1.13 without (the
@@ -362,7 +362,40 @@ Guide view 7 (`RayReconstructionGuide=7`) shows the colour itself as Ray Reconst
 noise and jitter included. Filmed beside the ordinary picture it tells a fault of the lighting (in both) from one
 Ray Reconstruction makes (in the picture alone).
 
+Guide view 8 (`RayReconstructionGuide=8`) shows the blur guide the same way as view 6 shows this one.
+
 Measured with the ray tracing's own changes for skin (its docs/recon.md has the table): the blotch on the player
 character's skin in a cut's first frame, 2.41 thousandths of PQ with the build before, 1.53 with the guide alone,
 0.66 with the ray tracing's more rays for skin beside it; the game's own lighting 0.44, and for the skin's
 brightness ours is then at the game's level.
+
+## The blur guide (2026-12-29)
+
+The game blurs its picture before the upscaler: a cutscene's depth of field, then the motion blur (RayTracing's
+docs/recon.md, "What the game blurs before the upscaler"). With our ray tracing the picture there is one sample's noise
+a pixel, and a blur makes streaks and soft spots of it, which Ray Reconstruction keeps as picture: the grain on Cloud
+in the cockpit of Chapter 10 (the user's note of 2026-12-29). NVIDIA's guide for it is the one for depth of field
+(DLSS-RR Integration Guide 3.4.13): luminance(colour after the blurs - colour before them), its luminance
+(r + 2 g + b) / 4, one FP16 channel of the input's size, exactly 0 where they changed nothing.
+
+`RayReconstructionBlurGuide` (default 1) gives the ray tracing's texture (its export `FF7RT_BlurGuide`,
+`common/links.hpp`): the colour is kept before the frame's first blur and compared with what the upscaler is given.
+Only a guide made in this frame is given; the log says when it starts and stops being given.
+
+It helps and is not enough: in the same scene filmed with it and without it the grainy share of the worst picture went
+from 40% to 7%, but fast turns still left streaks on Cloud's collar and sword. So the motion blur moved:
+
+## The motion blur after it (2026-12-29)
+
+`RayReconstructionMotionBlurAfter` (default 1): Ray Reconstruction is given the colour from before the game's motion
+blur, and the blur is made on its output, at the size of the screen. That is the order NVIDIA recommends for post
+processing, and Unreal's own. The ray tracing does both (`FF7RT_BeforeMotionBlur`, `FF7RT_MotionBlur`;
+`RayTracing/src/motion_blur.hpp`), from the game's own velocity textures and length limit, so what is blurred and how
+far stays the game's; its samples lie at even steps, as nothing after it would average the grain of random ones, and each
+pixel has the motion of the nearest surface beside it, or the tips of moving hair keep sharp dots. The
+depth of field stays before Ray Reconstruction, with the guide above: made after it, the sharp edges in front of a
+blurred ground would shake with the upscaler's jitter.
+
+A frame whose motion blur was not found, or drew into another picture than the upscaler's input, is given as the game
+made it. While a guide view is shown the blur is left out. Transparency's guide and the blur guide are made against
+the colour that is given, so with this on the blur guide holds the depth of field alone.

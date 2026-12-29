@@ -578,6 +578,8 @@ int main(int argc, char** argv) {
   ff7rt::gi::LevelSettings run_level;
   if (sky_from_args) std::copy(std::begin(sky_given), std::end(sky_given), run_level.sky);
   else ff7rt::SkyUnderSun(in.sun_color, in.to_sun, run_level.sky);
+  run_level.spread = ff7rt::SpreadOf(in.sun_color, in.to_sun, ff7rt::LuminanceOf(run_level.sky), 0,
+                                     ff7rt::ClearSkyBehind(in.to_sun[2]));
   const auto sky_frame = [&]() {
     gpu.Run([&](ID3D12GraphicsCommandList* list) {
       ff7rt::gi::LightInputs block = game_in;
@@ -620,7 +622,8 @@ int main(int argc, char** argv) {
   for (UINT t = 3; t <= 10; ++t) params.push_back(ff7rt::compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, t, 0, none));
   params.push_back(ff7rt::compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 1, 0, none));
   params.push_back(ff7rt::compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 1, 0, none));
-  constexpr UINT kTestConstants = ff7rt::gi::kLightConstants + 7;  // ... + 6: lamp_count (PATHS)
+  constexpr UINT kTestConstants =
+      ff7rt::gi::kLightConstants + 10;  // ... + 6: lamp_count (PATHS), + 7: how the sky lies
   params.push_back(ff7rt::compute::RootConstants(0, 99, kTestConstants));
   params.push_back(ff7rt::compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 12, 0, none));  // the lamps (PATHS)
   params.push_back(ff7rt::compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 13, 0, none));  // G-buffer C (SPECULAR)
@@ -686,6 +689,7 @@ int main(int argc, char** argv) {
     constants[ff7rt::gi::kLightConstants + 2] = seed;
     memcpy(&constants[ff7rt::gi::kLightConstants + 3], sky_words != nullptr ? sky_words : sky, 12);
     constants[ff7rt::gi::kLightConstants + 6] = ref_lamp_address != 0 ? ref_lamp_count : 0;
+    memcpy(&constants[ff7rt::gi::kLightConstants + 7], &run_level.spread, 12);
     list->SetComputeRoot32BitConstants(11, kTestConstants, constants, 0);
     list->SetComputeRootShaderResourceView(12, ref_lamp_address != 0 ? ref_lamp_address : li.records);
     list->SetComputeRootShaderResourceView(13, gbuffer_c_address != 0 ? gbuffer_c_address : li.records);

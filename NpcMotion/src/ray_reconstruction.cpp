@@ -291,6 +291,8 @@ bool g_one_view = false;                       // no second feature for the game
 uint64_t g_card_mb = 0;                        // the card's own video memory (0 not asked yet)
 std::atomic<bool> g_transparency_guide{true};  // the ini's RayReconstructionTransparencyGuide
 std::atomic<bool> g_subsurface_guide{true};    // the ini's RayReconstructionSubsurfaceGuide
+std::atomic<bool> g_blur_guide{true};          // the ini's RayReconstructionBlurGuide
+std::atomic<bool> g_motion_blur_after{true};   // the ini's RayReconstructionMotionBlurAfter
 bool g_in_cut = false;                         // the last evaluation was in a run of the game's resets
 bool g_cut_away = false;  // that run began in another view than the one kept (a view kept at an earlier cut)
 bool g_pending = false;   // that run is over, its decision waiting for a camera read that frame
@@ -341,7 +343,7 @@ struct GuideConstants {
   uint32_t size[2];           // the render size
   uint32_t output_size[2];    // ShowGuide: the output size
   uint32_t guide;             // ShowGuide: which guide
-  uint32_t given;             // ShowGuide 6: a subsurface guide is given
+  uint32_t given;             // ShowGuide 6 and 8: a guide is given
 };
 static_assert(sizeof(GuideConstants) == 20 * 4);
 constexpr uint32_t kSetSize = 12;  // t0-t5, u0-u3, t6-t7 (rr_guides.hlsl)
@@ -891,10 +893,11 @@ bool RunGuides(ID3D12GraphicsCommandList* list, ID3D12Resource* output, uint32_t
   return true;
 }
 
-// Development: one guide over DLSS's output (after Ray Reconstruction wrote it). 5 to 7 read `color`, 5 also `before`
-// (the colour before transparency; null: none given), in NON_PIXEL_SHADER_RESOURCE as DLSS reads them.
+// Development: one guide over DLSS's output (after Ray Reconstruction wrote it). 5 to 8 read `color`, 5 also `before`
+// (the colour before transparency; null: none given), 6 and 8 `change` (the subsurface and the blur guide), in
+// NON_PIXEL_SHADER_RESOURCE as DLSS reads them.
 void ShowGuide(ID3D12GraphicsCommandList* list, ID3D12Resource* output, uint32_t set, uint32_t width, uint32_t height,
-               int guide, ID3D12Resource* color, ID3D12Resource* before, ID3D12Resource* subsurface) {
+               int guide, ID3D12Resource* color, ID3D12Resource* before, ID3D12Resource* change) {
   if (output == nullptr || TypedFormat(output->GetDesc().Format) == DXGI_FORMAT_UNKNOWN) return;
   if (guide >= 5) {
     const SIZE_T base =
@@ -905,9 +908,9 @@ void ShowGuide(ID3D12GraphicsCommandList* list, ID3D12Resource* output, uint32_t
     v.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
     v.Texture2D.MipLevels = 1;
     g_pass.device->CreateShaderResourceView(color, &v, {base + 10 * SIZE_T(g_pass.increment)});
-    if (guide == 6) v.Format = DXGI_FORMAT_R16_FLOAT;
-    g_pass.device->CreateShaderResourceView(guide == 6 ? subsurface : before, &v,
-                                            {base + 11 * SIZE_T(g_pass.increment)});
+    const bool changes = guide == 6 || guide == 8;
+    if (changes) v.Format = DXGI_FORMAT_R16_FLOAT;
+    g_pass.device->CreateShaderResourceView(changes ? change : before, &v, {base + 11 * SIZE_T(g_pass.increment)});
   }
   const D3D12_RESOURCE_DESC d = output->GetDesc();
   GuideConstants c = {};
@@ -916,7 +919,7 @@ void ShowGuide(ID3D12GraphicsCommandList* list, ID3D12Resource* output, uint32_t
   c.output_size[0] = static_cast<uint32_t>(d.Width);
   c.output_size[1] = d.Height;
   c.guide = static_cast<uint32_t>(guide);
-  c.given = guide == 6 && subsurface != nullptr ? 1 : 0;
+  c.given = (guide == 6 || guide == 8) && change != nullptr ? 1 : 0;
   D3D12_RESOURCE_BARRIER uav = {};
   uav.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
   uav.UAV.pResource = output;
@@ -955,6 +958,14 @@ bool transparency_guide() {
 
 void SetSubsurfaceGuide(bool on) {
   g_subsurface_guide = on;
+}
+
+void SetMotionBlurAfter(bool on) {
+  g_motion_blur_after = on;
+}
+
+void SetBlurGuide(bool on) {
+  g_blur_guide = on;
 }
 
 void SetKeepView(bool on) {
@@ -1008,7 +1019,7 @@ bool OneSize() {
 }
 
 void SetGuideView(int guide) {
-  g_guide_view = guide < 0 || guide > 7 ? 0 : guide;
+  g_guide_view = guide < 0 || guide > 8 ? 0 : guide;
 }
 
 int guide_view() {
@@ -1165,7 +1176,7 @@ bool Evaluate(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* game, float 
   }
   if (matrices == nullptr) return Fallback("no View matrices read yet");
 
-  ID3D12Resource* const color = GetR(game, NVSDK_NGX_Parameter_Color);
+  ID3D12Resource* color = GetR(game, NVSDK_NGX_Parameter_Color);
   ID3D12Resource* const output = GetR(game, NVSDK_NGX_Parameter_Output);
   ID3D12Resource* const depth = GetR(game, NVSDK_NGX_Parameter_Depth);
   ID3D12Resource* const motion = GetR(game, NVSDK_NGX_Parameter_MotionVectors);
@@ -1244,6 +1255,27 @@ bool Evaluate(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* game, float 
   if (!RunGuides(list, output, static_cast<uint32_t>(color_desc.Width), color_desc.Height, width, height, *matrices,
                  &set, &why))
     return Fallback(why);
+  // The colour before the game's motion blur, where there was one: that blur is made of the picture below instead. It
+  // draws our ray tracing's noise out into streaks, which Ray Reconstruction would keep as picture.
+  bool blur_after = false;
+  if (auto& link = ff7r::links::BeforeMotionBlur();
+      g_motion_blur_after.load() && color_desc.Width == width && color_desc.Height == height &&
+      eval.InOutputSubrectBase.X == 0 && eval.InOutputSubrectBase.Y == 0 && link.Find() == ff7r::links::Found::kYes) {
+    auto* const sharp = static_cast<ID3D12Resource*>(link.fn(list, color));
+    blur_after = sharp != nullptr;
+    if (blur_after) color = sharp;
+  }
+  {
+    static int lines = 0;
+    static bool given = false;
+    if (blur_after != given && lines < 12) {
+      ++lines;
+      Log(0, blur_after ? "Ray Reconstruction: the colour before the game's motion blur, that blur after it "
+                          "(FF7RebirthRayTracing)."
+                        : "Ray Reconstruction: the game's own colour (no motion blur this frame).");
+    }
+    given = blur_after;
+  }
   // (After the guides, which Ray Reconstruction's own state follows: this call leaves the list with another.)
   if (auto& shown = ff7r::links::SceneShown();
       eval.InDepthSubrectBase.X == 0 && eval.InDepthSubrectBase.Y == 0 && shown.Find() == ff7r::links::Found::kYes)
@@ -1336,11 +1368,31 @@ bool Evaluate(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* game, float 
     }
     given = subsurface != nullptr;
   }
+  // What the game's own blurs changed of each pixel (RayReconstructionBlurGuide; NVIDIA's guide, 3.4.13): a cutscene's
+  // depth of field and the motion blur (where it is not made after it, above) come before this evaluation and spread
+  // our ray tracing's noise in shapes that Ray Reconstruction would keep as picture (docs/ray-reconstruction.md, "The
+  // blur guide").
+  ID3D12Resource* blur = nullptr;
+  if (auto& link = ff7r::links::BlurGuide(); g_blur_guide.load() && link.Find() == ff7r::links::Found::kYes)
+    blur = static_cast<ID3D12Resource*>(link.fn(list, color));
+  eval.pInDepthOfFieldGuide = blur;
+  {
+    static int lines = 0;
+    static bool given = false;
+    if ((blur != nullptr) != given && lines < 12) {
+      ++lines;
+      Log(0, blur != nullptr ? "Ray Reconstruction: the blur guide from FF7RebirthRayTracing (what the game's depth of "
+                               "field and motion blur changed)."
+                             : "Ray Reconstruction: no blur guide (no blur this frame).");
+    }
+    given = blur != nullptr;
+  }
   const NVSDK_NGX_Result result = NGX_D3D12_EVALUATE_DLSSD_EXT(list, view.feature, g_params, &eval);
   if (NVSDK_NGX_FAILED(result)) return Fallback("Ray Reconstruction's evaluation failed " + Hex(result));
 
   const int guide = g_guide_view;
-  if (guide != 0) ShowGuide(list, output, set, width, height, guide, color, before, subsurface);
+  if (guide != 0) ShowGuide(list, output, set, width, height, guide, color, before, guide == 8 ? blur : subsurface);
+  else if (blur_after) ff7r::links::MotionBlur().fn(list, output, key.out_width, key.out_height);
   if (g_ran++ == 0) {
     char line[280];
     snprintf(line, sizeof(line),

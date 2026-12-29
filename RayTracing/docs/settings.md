@@ -69,7 +69,7 @@ and light sources. Start with Performance and use the game camera to judge a
 change on a surface where it matters. F2 also works in path tracing.
 
 After a load the bounced light builds up over the first second. The sky is as bright as
-a clear sky under the game's sun, and under clouds or at night as the picture shows it. The game supplies
+a clear sky with a few clouds under the game's sun, and under clouds or at night as the picture shows it. The game supplies
 lighting during startup and when the captured scene fails its depth check. Turn on
 **Show lighting status** for diagnosis.
 
@@ -133,6 +133,8 @@ reference](archive/settings-20261220.md) for historical names.
   percent (0 none, the way before 2026-12-29).
 * The sky under clouds: `sky_clouds=0` has every sky with a sun as bright as a clear one, the way before
   2026-12-29.
+* The game's blurs and Ray Reconstruction: `blur_after=0` has the game's motion blur before it again, `blur_guide=0`
+  leaves out the guide that tells it where the depth of field has blurred, both the way before 2026-12-29.
 * The light that lamps are given beside their own ([the look](look.md), rule 2): `lamp_times` is how
   many times its own strength a lamp may have with it, in percent (100 none), `lamp_most` how many
   candelas, `lamp_nit` how many for each nit of the picture's white, in percent, `fire_times` how

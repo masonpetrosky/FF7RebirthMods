@@ -73,6 +73,7 @@ cbuffer Constants : register(b0, space99) {
 #if PATHS || SPECULAR
   uint lamp_count;       // lamps.hlsli's
 #endif
+  float3 sky_spread;     // how the sky's light lies (gi_light.hlsli; its own row)
 };
 
 #include "alpha.hlsli"

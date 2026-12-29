@@ -24,7 +24,7 @@ ID3D12Resource* g_level_buffer = nullptr;
 // The game's descriptors, written into its own heap for each dispatch: volatile.
 constexpr D3D12_DESCRIPTOR_RANGE_FLAGS kVolatile =
     D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE;
-constexpr uint32_t kLevelConstants = 5;  // gi.hlsl's LevelConstants
+constexpr uint32_t kLevelConstants = 7;  // gi.hlsl's LevelConstants
 
 uint32_t Bits(float f) {
   uint32_t u;
@@ -114,8 +114,10 @@ void RecordLevel(ID3D12GraphicsCommandList* list, D3D12_GPU_VIRTUAL_ADDRESS leve
   if (g_level == nullptr) return;
   list->SetComputeRootSignature(g_level_root);
   list->SetComputeRootUnorderedAccessView(0, level);
-  const uint32_t constants[kLevelConstants] = {Bits(settings.sky[0]), Bits(settings.sky[1]), Bits(settings.sky[2]),
-                                               settings.mist ? 1u : 0u};
+  const uint32_t constants[kLevelConstants] = {Bits(settings.sky[0]),         Bits(settings.sky[1]),
+                                               Bits(settings.sky[2]),         settings.mist ? 1u : 0u,
+                                               Bits(settings.spread.lean[0]), Bits(settings.spread.lean[1]),
+                                               Bits(settings.spread.ground)};
   list->SetComputeRoot32BitConstants(1, kLevelConstants, constants, 0);
   list->SetPipelineState(g_level);
   list->Dispatch(1, 1, 1);

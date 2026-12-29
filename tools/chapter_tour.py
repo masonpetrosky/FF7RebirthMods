@@ -1,15 +1,18 @@
 """The opening of a chapter under every lighting, the same moments side by side (shared analysis Python).
 
-tools/chapter_tour.py record FOLDER CHAPTER [--rounds 20] [--settle 40] [--wait 2] [--cuts 40] [--quality]
+tools/chapter_tour.py record FOLDER CHAPTER [--rounds 20] [--frames 1] [--settle 40] [--wait 2] [--cuts 40] [--quality]
                              [--modes game,pt] [--also NAME:TOGGLES ...] [--ini KEY=VALUE ...]
 tools/chapter_tour.py opening FOLDER CHAPTER game|default|rt|pt [--cuts 6] [--frames 4] [--quality] [--set TOGGLE=VALUE]
 tools/chapter_tour.py specks FOLDER... --cut N [--step cuts] [--box X0,Y0,X1,Y1] [--squares SIZE]
+tools/chapter_tour.py grain FOLDER... --out OUT.png [--worst 6]
+tools/chapter_tour.py dots FOLDER... --out OUT.png [--worst 6] [--game]
+tools/chapter_tour.py faces FOLDER... --out OUT.png [--worst 10] [--first 0] [--count 16]
 tools/chapter_tour.py sheet FOLDER OUT.png [--rounds 0-5] [--box X0,Y0,X1,Y1] [--width 480] [--gain 1]
 tools/chapter_tour.py cuts FOLDER OUT.png [pt|rt] [--first 0] [--count 8] [--box X0,Y0,X1,Y1] [--width 480] [--gain 1]
 
 record  starts the cleared game's save (build/test_saves/cleared_ship.sav), goes from its main menu through Chapter
-        Selection into CHAPTER (its quest data kept, Easy) and films from its first shot on: --rounds times one 4K
-        frame in each of MODES, --settle presents after each switch (40 are half a second), then the first two frames
+        Selection into CHAPTER (its quest data kept, Easy) and films from its first shot on: --rounds times --frames
+        4K frames on end in each of MODES, --settle presents after each switch (40 are half a second), then the first two frames
         after each of the next --cuts camera cuts with path tracing and as many with ray tracing. A round is 165 MB, a
         cut 66 MB: delete a tour once it is judged. The log is the session's (FOLDER/ReShade.log), and how our scene did
         by it is printed last (scene_log.py). --modes films fewer of MODES, --also a mode of its own by the capturer's
@@ -20,6 +23,17 @@ opening  one lighting from the load, including the first frame of each shot. Abo
 specks   bright spots on one present missing from the next, by film.py's rule (over 0.05 PQ). --squares in output
          pixels also counts the two sets of squares away from their rims. The pixel count includes large flashes.
          Brightness and peak difference are in PQ x 1000. Check the same view in cuts first.
+grain   what a small sheet hides: noise in hair and cloth, which the game's motion blur draws out into streaks across the
+        strands (Cloud and Aerith turning in Chapter 10's plane, 2026-12-29: 28 and 23%, where clean pictures have 4 to
+        16). In every 64-pixel square, the way its finest detail runs against that of the shapes round it; a picture's
+        score is the share of its textured squares where the two lie over 30 degrees apart. Prints the worst pictures and
+        writes the worst place of each at full size, lit alike: look at them before calling a film good. Stairs, water and
+        letters score too.
+dots    lone bright dots, as a ray's rare find leaves them: a pixel or two over twice as bright as all that lies three to
+        five pixels off. By mode, the game's own pictures being the measure (stars, sparks and rivets are dots too), and
+        the thickest places of the worst pictures at twice their size; --game shows the game's own among them.
+faces   every face over 150 pixels high (OpenCV's YuNet, Documents/Tools/Python/models): how light its skin is, how much
+        of it is past twice the picture's white, one side against the other. Writes them brightest first, all lit alike.
 sheet   the rounds down, the modes across, in colour, with each picture's mean luminance (x 1000, 1 = 203 nits).
 cuts    the frames of a cut's film: the cut's own frame, then the one after it.
 
@@ -90,7 +104,7 @@ def record(args):
     )
     settings.update(dict(pair.split("=", 1) for pair in args.ini))
     rounds = [
-        ";".join(f"r{i:02d}_{mode}:1:{args.settle}:{toggles}" for mode, toggles in modes.items())
+        ";".join(f"r{i:02d}_{mode}:{args.frames}:{args.settle}:{toggles}" for mode, toggles in modes.items())
         for i in range(args.rounds)
     ]
 
@@ -289,6 +303,191 @@ def sheet(args):
     return True
 
 
+def runs(picture, over, first=0.0):
+    """The way a picture's shapes run at each point (radians), and how clearly (0 to 1), as a mean over `over` pixels."""
+    if first:
+        picture = cv2.GaussianBlur(picture, (0, 0), first)
+    across, down = cv2.Sobel(picture, cv2.CV_32F, 1, 0), cv2.Sobel(picture, cv2.CV_32F, 0, 1)
+    xx, yy, xy = (cv2.GaussianBlur(a, (0, 0), over) for a in (across * across, down * down, across * down))
+    return 0.5 * np.arctan2(2 * xy, xx - yy), np.sqrt((xx - yy) ** 2 + 4 * xy**2) / (xx + yy + 1e-9)
+
+
+def grain_of(rgb):
+    """The share of a picture's textured squares whose finest detail runs across its shapes, and where most of them are."""
+    light = np.log2(rgb[..., :3].astype(np.float32) @ LUMINANCE * 203 + 0.05)
+    fine, clear = runs(light, 16)
+    shape, _ = runs(light, 32, 8)
+    apart = np.abs((fine - shape + np.pi / 2) % np.pi - np.pi / 2)
+    detail = light - cv2.GaussianBlur(light, (0, 0), 2)
+    detail = np.sqrt(cv2.GaussianBlur(detail * detail, (0, 0), 16))
+    at = np.s_[32::64, 32::64]
+    textured = (detail[at] > 0.03) & (light[at] > np.log2(0.35))
+    odd = textured & (apart[at] > np.radians(30)) & (clear[at] > 0.45)
+    thick = cv2.blur(odd.astype(np.float32), (15, 9), borderType=cv2.BORDER_CONSTANT)
+    row, column = np.unravel_index(int(np.argmax(thick)), thick.shape)
+    return odd.sum() / max(int(textured.sum()), 1), (int(column) * 64 + 32, int(row) * 64 + 32)
+
+
+def grain_in(place):
+    meta, raw, size, _ = film.load(*place)
+    rgb = film.frame(meta, raw, size, 0)
+    share, (x, y) = grain_of(rgb)
+    height, width = rgb.shape[:2]
+    x0, y0 = min(max(x - 480, 0), max(width - 960, 0)), min(max(y - 288, 0), max(height - 576, 0))
+    part = rgb[y0 : y0 + 576, x0 : x0 + 960].astype(np.float32)
+    gain = 0.5 / max(float(np.percentile(part @ LUMINANCE, 90)), 1e-4)
+    name = f"{place[0].name} {place[1]}  {100 * share:.0f}%"
+    return share, name, (x, y), cell(part, (0, 0, part.shape[1], part.shape[0]), 960, gain, name)
+
+
+def grain(args):
+    from concurrent.futures import ThreadPoolExecutor
+
+    places = [(folder, path.stem) for folder in args.folders for path in sorted(folder.glob("r[0-9][0-9]_*.json"))]
+    if not places:
+        raise ValueError("No rounds in these folders")
+    with ThreadPoolExecutor(4) as pool:
+        found = sorted(pool.map(grain_in, places), key=lambda one: -one[0])
+    for _, name, at, _ in found[: args.worst]:
+        print(f"  {name} round {at}")
+    shares = [100 * one[0] for one in found]
+    print(f"{len(found)} pictures: median {np.median(shares):.1f}%, worst {shares[0]:.1f}%")
+    shown = [one[3] for one in found[: args.worst]]
+    shown += [np.zeros_like(shown[0])] * (len(shown) % 2)
+    if not cv2.imwrite(str(args.out), np.vstack([np.hstack(shown[i : i + 2]) for i in range(0, len(shown), 2)])):
+        raise OSError(f"Could not write {args.out}")
+    print(args.out)
+    return True
+
+
+def dots_of(rgb):
+    """The lone bright dots of a picture (over 2 nits and twice all that lies three to five pixels off): (x, y) of each."""
+    nits = rgb[..., :3].astype(np.float32) @ LUMINANCE * 203
+    ring = np.ones((11, 11), np.uint8)
+    ring[3:8, 3:8] = 0
+    apart = (nits > 2) & (nits > 2 * cv2.dilate(nits, ring)) & (nits >= cv2.dilate(nits, np.ones((5, 5), np.uint8)))
+    rows, columns = np.nonzero(apart)
+    return np.stack([columns, rows], axis=1)
+
+
+def dots_in(place):
+    meta, raw, size, _ = film.load(*place)
+    rgb = film.frame(meta, raw, size, 0)
+    found = dots_of(rgb)
+    height, width = rgb.shape[:2]
+    many = np.zeros((height // 64 + 1, width // 64 + 1), np.float32)
+    np.add.at(many, (found[:, 1] // 64, found[:, 0] // 64), 1)
+    thick = cv2.blur(many, (7, 5), borderType=cv2.BORDER_CONSTANT)
+    row, column = np.unravel_index(int(np.argmax(thick)), thick.shape)
+    x, y = int(column) * 64 + 32, int(row) * 64 + 32
+    x0, y0 = min(max(x - 240, 0), width - 480), min(max(y - 144, 0), height - 288)
+    part = rgb[y0 : y0 + 288, x0 : x0 + 480].astype(np.float32)
+    gain = 0.5 / max(float(np.percentile(part @ LUMINANCE, 95)), 1e-4)
+    name = f"{place[0].name} {place[1]}  {len(found)} dots"
+    return len(found), name, (x, y), cell(part, (0, 0, 480, 288), 960, gain, name)
+
+
+def dots(args):
+    from concurrent.futures import ThreadPoolExecutor
+
+    places = [(folder, path.stem) for folder in args.folders for path in sorted(folder.glob("r[0-9][0-9]_*.json"))]
+    if not places:
+        raise ValueError("No rounds in these folders")
+    with ThreadPoolExecutor(4) as pool:
+        found = sorted(pool.map(dots_in, places), key=lambda one: -one[0])
+    for mode in sorted({name.split()[1].partition("_")[2] for _, name, *_ in found}):
+        some = [one[0] for one in found if one[1].split()[1].partition("_")[2] == mode]
+        print(f"{mode}: {len(some)} pictures, median {np.median(some):.0f} dots, the most {max(some)}")
+    ours = [one for one in found if args.game or not one[1].split()[1].endswith("_game")]
+    for _, name, at, _ in ours[: args.worst]:
+        print(f"  {name} round {at}")
+    shown = [one[3] for one in ours[: args.worst]]
+    shown += [np.zeros_like(shown[0])] * (len(shown) % 2)
+    if not cv2.imwrite(str(args.out), np.vstack([np.hstack(shown[i : i + 2]) for i in range(0, len(shown), 2)])):
+        raise OSError(f"Could not write {args.out}")
+    print(args.out)
+    return True
+
+
+FACES = Path(__file__).resolve().parents[3] / "Tools" / "Python" / "models" / "face_detection_yunet_2023mar.onnx"
+BRIGHT = 2 * 203  # nits: twice the picture's white, where skin starts to lose its drawing
+
+
+def faces_in(place):
+    """Every face of a picture: how light its skin is in nits, how much of it is past BRIGHT, how far its sides are apart."""
+    meta, raw, size, _ = film.load(*place)
+    rgb = film.frame(meta, raw, size, 0).astype(np.float32)[..., :3]
+    height, width = rgb.shape[:2]
+    small = cv2.resize(rgb, (width // 3, height // 3), interpolation=cv2.INTER_AREA)
+    boxes = []
+    for part in (
+        50,
+        85,
+        97,
+    ):  # a dark face in a bright picture and the other way round: found at one of these exposures
+        shown = np.clip(small * 0.5 / max(float(np.percentile(small @ LUMINANCE, part)), 1e-4), 0, 1) ** (1 / 2.2)
+        finder = cv2.FaceDetectorYN.create(str(FACES), "", (width // 3, height // 3), 0.75)
+        _, rows = finder.detect((255 * shown[..., ::-1]).astype(np.uint8).copy())
+        boxes += [tuple(3 * float(v) for v in row[:4]) for row in (rows if rows is not None else [])]
+    found = []
+    for x, y, w, h in boxes:
+        if h < 150 or any(abs(x - o[0]) < w / 2 and abs(y - o[1]) < h / 2 for o, *_ in found):
+            continue
+        x0, x1 = int(max(x + 0.2 * w, 0.0)), int(min(x + 0.8 * w, width))
+        y0, y1 = int(max(y + 0.2 * h, 0.0)), int(min(y + 0.85 * h, height))
+        if x1 - x0 < 40 or y1 - y0 < 40:
+            continue
+        nits = rgb[y0:y1, x0:x1] @ LUMINANCE * 203
+        sides = np.sort([float(np.median(half)) for half in np.array_split(nits, 2, axis=1)])
+        reach = int(0.85 * h)
+        cx = min(max(int(x + w / 2), reach), max(width - reach, reach))
+        cy = min(max(int(y + h / 2), reach), max(height - reach, reach))
+        part = rgb[max(cy - reach, 0) : cy + reach, max(cx - reach, 0) : cx + reach]
+        name = f"{place[0].name} {place[1]} {np.median(nits):.0f} nits, {100 * np.mean(nits > BRIGHT):.0f}% bright"
+        shown = cv2.resize(part, (480, 480), interpolation=cv2.INTER_AREA)
+        # What is left of the skin's drawing where it is brightest: its detail against its level, 1 = as elsewhere on it
+        level = cv2.GaussianBlur(nits, (0, 0), 6)
+        drawing = np.abs(nits - level) / np.maximum(level, 0.01)
+        top = level > np.percentile(level, 80)
+        kept = float(np.median(drawing[top]) / max(np.median(drawing[~top]), 1e-6))
+        apart = sides[1] / max(sides[0], 0.01)
+        most = float(np.percentile(nits, 95))
+        words = (
+            f"the brightest twentieth past {most:.0f}; one side {apart:.1f} times the other; drawing there {kept:.2f}"
+        )
+        found.append(((x, y), float(np.median(nits)), float(np.mean(nits > BRIGHT)), words, name, shown))
+    return found
+
+
+def faces(args):
+    from concurrent.futures import ThreadPoolExecutor
+
+    cv2.utils.logging.setLogLevel(cv2.utils.logging.LOG_LEVEL_ERROR)
+    places = [(folder, path.stem) for folder in args.folders for path in sorted(folder.glob("r[0-9][0-9]_*.json"))]
+    with ThreadPoolExecutor(4) as pool:
+        found = [one for some in pool.map(faces_in, places) for one in some]
+    if not found:
+        raise ValueError("No faces in these folders")
+    found.sort(key=lambda one: (-one[2], -one[1]))
+    print(f"{len(found)} faces in {len(places)} pictures")
+    for mode in sorted({one[4].split()[1].partition("_")[2] for one in found}):
+        some = [one for one in found if one[4].split()[1].partition("_")[2] == mode]
+        light = [one[1] for one in some]
+        print(
+            f"  {mode}: {len(some)} faces, median {np.median(light):.0f} nits, {min(light):.1f} to {max(light):.0f}; more than"
+            f" a tenth of the skin past {BRIGHT} nits on {sum(one[2] > 0.1 for one in some)}"
+        )
+    for *_, words, name, _ in found[: args.worst]:
+        print(f"  {name}; {words}")
+    # All lit alike, white at BRIGHT: what is white here has lost its drawing on the screen as well
+    cells = [cell(one[5], (0, 0, 480, 480), 480, 0.5, one[4]) for one in found[args.first : args.first + args.count]]
+    cells += [np.zeros_like(cells[0])] * (-len(cells) % 4)
+    if not cv2.imwrite(str(args.out), np.vstack([np.hstack(cells[i : i + 4]) for i in range(0, len(cells), 4)])):
+        raise OSError(f"Could not write {args.out}")
+    print(args.out)
+    return True
+
+
 def cuts(args):
     step = f"cuts_{args.mode}" if args.mode else "cuts"
     meta, raw, size, _ = film.load(args.folder, step)
@@ -320,6 +519,7 @@ def main():
     one.add_argument("folder", type=Path)
     one.add_argument("chapter", type=int)
     one.add_argument("--rounds", type=int, default=20)
+    one.add_argument("--frames", type=int, default=1)
     one.add_argument("--settle", type=int, default=40)
     one.add_argument("--wait", type=float, default=2.0)
     one.add_argument("--cuts", type=int, default=40)
@@ -357,12 +557,33 @@ def main():
         one.add_argument("--box", default="")
         one.add_argument("--width", type=int, default=480)
         one.add_argument("--gain", type=float, default=1.0)
+    one = commands.add_parser("grain")
+    one.add_argument("folders", type=Path, nargs="+")
+    one.add_argument("--out", type=Path, required=True)
+    one.add_argument("--worst", type=int, default=6)
+    one = commands.add_parser("dots")
+    one.add_argument("folders", type=Path, nargs="+")
+    one.add_argument("--out", type=Path, required=True)
+    one.add_argument("--worst", type=int, default=6)
+    one.add_argument("--game", action="store_true")
+    one = commands.add_parser("faces")
+    one.add_argument("folders", type=Path, nargs="+")
+    one.add_argument("--out", type=Path, required=True)
+    one.add_argument("--worst", type=int, default=10)
+    one.add_argument("--first", type=int, default=0)
+    one.add_argument("--count", type=int, default=16)
     args = parser.parse_args()
-    return (
-        0
-        if {"record": record, "opening": opening, "specks": specks, "sheet": sheet, "cuts": cuts}[args.command](args)
-        else 1
-    )
+    does = {
+        "record": record,
+        "opening": opening,
+        "specks": specks,
+        "grain": grain,
+        "dots": dots,
+        "faces": faces,
+        "sheet": sheet,
+        "cuts": cuts,
+    }
+    return 0 if does[args.command](args) else 1
 
 
 if __name__ == "__main__":

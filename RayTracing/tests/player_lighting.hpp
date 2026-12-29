@@ -158,6 +158,7 @@ inline void CheckPlayerLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_
   {
     gi::LevelSettings level;
     level.sky[0] = 3, level.sky[1] = 5, level.sky[2] = 7, level.mist = true;
+    level.spread = {{0.5f, 0.25f}, 0.75f};
     gi::LightInputs given = in;
     gpu.Run([&](ID3D12GraphicsCommandList* list) {
       gi::RecordSky(list, given, level);
@@ -166,7 +167,8 @@ inline void CheckPlayerLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_
     const auto words = gpu.ReadArray<float>(gi::LevelBuffer(), 11);
     uint32_t known = 0;
     if (words.size() == 11) std::memcpy(&known, &words[3], 4);
-    check(words.size() == 11 && words[0] == 3 && words[1] == 5 && words[2] == 7 && known == 1 && words[10] == 0,
+    check(words.size() == 11 && words[0] == 3 && words[1] == 5 && words[2] == 7 && known == 1 && words[4] == 0.5f &&
+              words[5] == 0.25f && words[6] == 0.75f && words[10] == 0,
           "the words that the passes share are not what they were given");
   }
   gi::Shutdown();

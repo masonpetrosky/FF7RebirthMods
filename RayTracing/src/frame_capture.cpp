@@ -727,10 +727,9 @@ void Recorder::AtPresent(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12
 bool Recorder::EnqueueWrite(WriteJob job) {
   std::unique_lock lock(writer_mutex_);
   const bool sentinel = job.total_frames == 0;
-  const size_t most_bytes = job.cuts != 0 ? kCutsQueuedBytes : kQueuedBytes;
   const auto has_room = [&] {
     return writer_stopping_ || writer_queue_.size() < kBaseQueuedFrames ||
-           (writer_queue_.size() < kMaxQueuedFrames && queued_bytes_ + job.pixels.size() <= most_bytes);
+           (writer_queue_.size() < kMaxQueuedFrames && queued_bytes_ + job.pixels.size() <= kQueuedBytes);
   };
   if (!sentinel && !writer_cv_.wait_for(lock, std::chrono::milliseconds(kWriterWaitMs), has_room)) return false;
   if (writer_stopping_) return true;

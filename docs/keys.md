@@ -28,7 +28,7 @@ These are temporary assignments used in diagnostics. The table in
 `tools/perf_session.py` includes old, individual shortcuts. Match them to the
 INI staged for a given test. Leave them out of a player installation.
 
-- **F13 / F15**: NPC Motion Ray Reconstruction test keys (F15 = 126 steps guide views; view 5 = pre-transparency diff, view 6 = the subsurface guide)
+- **F13 / F15**: NPC Motion Ray Reconstruction test keys (F15 = 126 steps guide views; view 5 = pre-transparency diff, view 6 = the subsurface guide, view 7 = the colour in, view 8 = the blur guide)
 - **233**: NPC Motion `RayReconstructionTransparencyGuideKey` (pre-transparency colour on/off)
 - **F14**: Frame Limit Reflex test key
 - **F16** toggles `SunShadowsKey` in the 0.2.0 isolation test only.

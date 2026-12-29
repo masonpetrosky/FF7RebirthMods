@@ -981,7 +981,7 @@ float3 OpenRayOrigin(SurfaceRays s, out bool asked) {
   return origin;
 }
 
-#if !NO_REACH
+#if !NO_REACH || PATH_INDIRECT_SPEC || SHARED_GLOSSY
 // The far field a ray from `origin` along `direction` takes when it meets nothing within `reach` (GatherRayAt's
 // first_reach): the cascades' light at its end with the ray's direction as the normal, exactly (8 probes, Chebyshev
 // weighted); false and 0 where no cascade holds that point (the ray then traced on). One function for GatherRayAt and
@@ -1331,6 +1331,39 @@ float3 MovingBounce(float3 hit, float3 normal, float bias, float3 pre, uint mask
   return open_light;
 }
 
+// The bounced light at a reflection's hit on the environment, by one cosine ray from it: what a surface within
+// kHitBounceReach gives on, by the cache's light there, else what arrives from the ray's direction at its end, by the
+// cascades. The cascades' light at the hit itself is the light in the open air in front of it: 1.2 to 1.8 times what
+// reaches a wall between others, and a sharp reflection showed each of them so (`probes_test --pt-reference`).
+// The ray only reads the cache. Its own random numbers, as MovingBounce's. g_day: of the light given.
+static const float kHitBounceReach = 100.0;  // cm
+float3 HitBounce(float3 hit, float3 normal, float bias, float3 pre, uint state) {
+  float3 tangent, bitangent;
+  Basis(normal, tangent, bitangent);
+  const float u = Random(state), phi = 2.0 * kPi * Random(state);
+  RayDesc ray;
+  ray.Origin = WallSafeOrigin(hit, normal, bias);
+  ray.Direction = normalize(sqrt(u) * cos(phi) * tangent + sqrt(u) * sin(phi) * bitangent +
+                            sqrt(max(0.0, 1.0 - u)) * normal);
+  ray.TMin = 0;
+  ray.TMax = min(max_distance, kHitBounceReach);
+  RayQuery<RAY_FLAG_NONE> q;
+  TraceScene(q, ray, kStatic);
+  float3 light;
+  if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT) {
+    if (!FarFieldAt(ray.Origin, ray.Direction, ray.TMax, light))
+      ProbesIrradianceFast(hit - pre, normal, normal, state, light);
+    return light;
+  }
+  const float3 p = ray.Origin + ray.Direction * q.CommittedRayT();
+  const float3 n = HitNormal(q, ray.Direction);
+  float3 emissive;
+  if (!BounceCacheOn() || !BounceLight(p, n, state, light, emissive, false))
+    ProbesIrradianceFast(p - pre, n, -ray.Direction, state, light);
+  return light * HitAlbedoFast(q.CommittedInstanceID(), q.CommittedGeometryIndex(), q.CommittedPrimitiveIndex(),
+                               q.CommittedTriangleBarycentrics());
+}
+
 // Glossy reflections. Keep the static field on the environment and the metallic continuation.
 float3 GatherRayDirectSpec(float3 origin, float3 direction, float3 sky, inout uint state, out float first_t,
                            uint first_mask, bool first_sky, float emissive_cap, bool static_only) {
@@ -1341,12 +1374,13 @@ float3 GatherRayDirectSpec(float3 origin, float3 direction, float3 sky, inout ui
   uint max_hops = 1;
   // Tests (the add-on's pt_debug, addon_state.hpp): 4 a hit is a diffuse surface alone, as the tests' references'
   // hits are (no reflection off a metal on from it, none of a metal's colour in what it gives back); 64 no bounced
-  // light at the first hit (with 0 and the reference, the measure of the note at the first hop below).
+  // light at the first hit; 32 the cascades' there, as it was before 2026-12-29 (HitBounce).
 #if PATH_INDIRECT_SPEC
   const bool lambert_hits = (samples_pitch & 4u) != 0;
   const bool omit_bounce = (samples_pitch & 64u) != 0;
+  const bool open_bounce = (samples_pitch & 32u) != 0;
 #else
-  const bool lambert_hits = false, omit_bounce = false;
+  const bool lambert_hits = false, omit_bounce = false, open_bounce = false;
 #endif
   const float on = g_day_shown;  // how strong the day's part is shown
   g_first_face = 0;
@@ -1409,19 +1443,17 @@ float3 GatherRayDirectSpec(float3 origin, float3 direction, float3 sky, inout ui
     float3 sun = SunToward(normal);
     if (any(sun > 0) && !SunSeen(hit, normal, bias, shadow_mask)) sun = 0;
     const float3 lamps = LampsOverPiStochastic(hit, normal, bias, shadow_mask, pre, state);
-    // The cascades' light read on a surface is the light in the open air in front of it: at these hits 1.2 times
-    // (Kalm), 1.4 times (The Hold's bar and deck) and 1.8 times (the market) the bounced light of the tests'
-    // reference, the reflections 4% to 15% over it (docs/plan.md, stage 7 item 5). Left so: the reference's hits are
-    // diffuse surfaces alone, and against the game's own picture our reflections are no brighter for it (through Ray
-    // Reconstruction the bar's glossy surfaces 0.96 of the game's, the deck's 0.92, Kalm's 1.02); by 0.7 they matched
-    // the reference within 2% and took Cloud's sword in the bar from 0.70 of the game's to 0.51. The cache holds the
-    // right amount and pulses in a reflection (commit 620e1dc); one more ray from the hit (100 cm: the cache where it
-    // ends, the cascades in the open past it) came within 5% for 0.3 ms a frame.
+    // (Their light: the cascades' on a thing that moves, HitBounce's on the environment. The cache's own at the hit has
+    // the right amount too, but it moves as its samples come in, and a reflection shows that as pulsing: 620e1dc.)
     float3 bounced = 0;
     float bounced_day = 0;
     if ((probe_flags & kOneBounce) == 0 && !omit_bounce) {
-      if (ProbesIrradianceFast(hit - pre, normal, -ray.Direction, state, bounced))
-        bounced_day = g_day;
+      g_day = 0;
+      if (env_hit && !open_bounce)
+        bounced = HitBounce(hit, normal, bias, pre, Hash(state ^ 0x19B53A91u));
+      else
+        ProbesIrradianceFast(hit - pre, normal, -ray.Direction, state, bounced);
+      bounced_day = g_day;
       if (moving) bounced = MovingBounce(hit, normal, bias, pre, first_mask, Hash(state ^ 0x19B53A91u), bounced);
     }
     const float3 bounce_alb = env_hit || lambert_hits ? albedo : (albedo + hit_base * (hit_metal * 0.65));

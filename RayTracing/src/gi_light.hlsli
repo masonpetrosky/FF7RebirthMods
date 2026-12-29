@@ -1,7 +1,7 @@
 // The light where a ray ends, shared by our passes and the tests' path tracer (tests/gi_reference.hlsl):
-//   - the sky: a uniform radiance over the upper hemisphere (its colour and level sky.hpp's: the game has no
-//     sky light of its own, and its fallback environment cube is a capture of the town, not the sky); a ray that escapes the scene below the horizon sees kGroundShare of it (distant ground; rare where the
-//     scene is whole);
+//   - the sky: its colour, its level and how it leans toward the sun are sky.hpp's (the game has no sky light of its own,
+//     and its fallback environment cube is a capture of the town, not the sky); a ray that
+//     escapes the scene below the horizon sees distant ground in that light (rare where the scene is whole);
 //   - a hit's normal: an environment triangle's own from its three positions in the soup (36 bytes a triangle at its
 //     UV slot: the soup and the UV soup run in step, capture_manager.cpp), turned by the instance's object-to-world; a
 //     character's or prop's (not in the soup) the face toward the ray, until their geometry is read;
@@ -15,16 +15,21 @@
 //   float3 to_sun;                 // its Direction (toward the sun), normalized
 // SPDX-License-Identifier: MIT
 
-#ifndef FF7RT_PROBES_COMMON_HLSLI
+#ifdef FF7RT_PROBES_COMMON_HLSLI
+float3 HowSkyLies() { return asfloat(SkyLevelIn.Load3(16)); }  // (sky_level.hlsli)
+#else
 // (The tests' path tracer.)
 float3 BounceSun() { return sun_color; }
+float3 HowSkyLies() { return sky_spread; }
 #endif
 
 static const uint kGiCasters = 0x01;  // InstanceMask bit of what casts shadows (draws.hpp)
-static const float kGroundShare = 0.5;  // the sky's radiance a ray sees below the horizon
 
 // The sky's radiance in direction `d` at level 1 (the sky's colour times this is the radiance).
-float SkyShare(float3 d) { return d.z >= 0 ? 1.0 : kGroundShare; }
+float SkyShare(float3 d) {
+  const float3 lies = HowSkyLies();
+  return d.z >= 0 ? 1 + dot(d.xy, lies.xy) : lies.z;
+}
 
 // A committed hit's normal, translated world, facing back along the ray `direction`: its triangle's, of the scenery,
 // the props and the characters alike (until 2026-12-27 of the scenery alone: the carpet of the ship's hall is a prop, and

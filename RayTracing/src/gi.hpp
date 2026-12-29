@@ -11,6 +11,8 @@
 #include <cstdint>
 #include <string>
 
+#include "sky.hpp"
+
 namespace ff7rt::mist {
 struct Inputs;
 }  // namespace ff7rt::mist
@@ -34,11 +36,12 @@ bool ready();
 // it. Nothing for another mode.
 void Record(ID3D12GraphicsCommandList* list, Mode mode, D3D12_GPU_DESCRIPTOR_HANDLE b, uint32_t width, uint32_t height);
 
-// The words our passes share (gi.hlsl, Level; sky_level.hlsli): the sky, a uniform radiance over the upper hemisphere
+// The words our passes share (gi.hlsl, Level; sky_level.hlsli): the sky and how its light lies
 // (nits; sky.hpp). Behind it in the same buffer lie the level's shadow map and the mist (sun_map.h, mist.h).
 constexpr uint64_t kLevelBytes = 56;
 struct LevelSettings {
   float sky[3] = {4100.0f, 4600.0f, 6400.0f};
+  SkySpread spread;
   bool mist = false;  // the game's mist is known round the camera (mist.h), for what our mirrors show
 };
 

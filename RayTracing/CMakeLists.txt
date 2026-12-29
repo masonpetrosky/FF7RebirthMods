@@ -230,6 +230,14 @@ test_shader(kLocalVisibilityMarks local_shadow.hlsl cs_6_5 Visibility MARKS=1)
 test_shader(kAoTraceMarks ao.hlsl cs_6_5 Trace MARKS=1)
 # DLSS Ray Reconstruction's subsurface guide, made at the game's subsurface recombine draw (src/sss_guide.cpp).
 shader(kSssGuide sss_guide.hlsl cs_6_0 Main)
+# Its guide for the game's blurs before it: the colour kept before the first, the difference (src/blur_guide.cpp).
+shader(kBlurKeep blur_guide.hlsl cs_6_0 Keep KEEP=1)
+shader(kBlurGuide blur_guide.hlsl cs_6_0 Guide)
+# The game's motion blur after it instead of before: what it reads kept at its draw, unpacked, drawn (src/motion_blur.cpp).
+shader(kMotionKeep motion_blur.hlsl cs_6_0 Keep KEEP=1)
+shader(kMotionUnpack motion_blur.hlsl cs_6_0 Unpack UNPACK=1)
+shader(kMotionBlur motion_blur.hlsl cs_6_0 Blur)
+test_shader(kBlurRectangle ../tests/motion_blur.hlsl vs_6_0 Main)
 # Characters and props: what the game's descriptors hold, staged at a list's close; a section's geometry (skinned or
 # not) and its instances.
 shader(kDrawStageBones draw_geometry.hlsl cs_6_0 StageBones)
@@ -349,7 +357,7 @@ add_library(RayTracingPart OBJECT src/addon.cpp src/addon_pipelines.cpp src/addo
             src/draws.cpp src/screen_pass.cpp src/scene_fit.cpp src/gpu_crash.cpp src/lamps.cpp src/lamp_lift.cpp
             src/lamp_scan.cpp src/found_lamps.cpp
             src/reflections.cpp src/direct_light.cpp src/water.cpp src/water_patch.cpp src/sss_guide.cpp src/shown_sky.cpp
-            ${SHADER_HEADERS})
+            src/blur_guide.cpp src/motion_blur.cpp ${SHADER_HEADERS})
 target_include_directories(RayTracingPart PRIVATE src PUBLIC .. PRIVATE ${SHADER_DIR} ${CMAKE_CURRENT_BINARY_DIR}
                            PUBLIC ../third_party/reshade ../third_party/imgui)
 # build_info.h: the commit the add-on is built from, for its log (cmake/build_info.cmake, run at every build).
@@ -566,6 +574,11 @@ gpu_test(fit_seen_test tests/fit_seen_test.cpp src/shown_sky.cpp src/scene_fit.c
 # Offline GPU check of Ray Reconstruction's subsurface guide on capture 8760's subsurface recombine draw
 # (tests/sss_guide_test.cpp).
 gpu_test(sss_guide_test tests/sss_guide_test.cpp src/sss_guide.cpp src/compute.cpp)
+
+# Offline GPU check of its guide for the game's blurs, on a picture made in the test (tests/blur_guide_test.cpp).
+gpu_test(blur_guide_test tests/blur_guide_test.cpp src/blur_guide.cpp src/compute.cpp)
+# And of the game's motion blur made after it (tests/motion_blur_test.cpp).
+gpu_test(motion_blur_test tests/motion_blur_test.cpp src/motion_blur.cpp src/compute.cpp)
 
 # No test: holds video memory beside the game, so that it runs as on a smaller card (tests/vram_hog.cpp).
 add_executable(vram_hog tests/vram_hog.cpp)

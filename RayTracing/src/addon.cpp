@@ -32,6 +32,7 @@
 #include <imgui.h>
 
 #include "addon_state.hpp"
+#include "blur_guide.hpp"
 #include "build_info.h"
 #include "common/adapter.hpp"
 #include "common/addon.hpp"
@@ -39,6 +40,7 @@
 #include "frame_clock.hpp"
 #include "frame_spikes.hpp"
 #include "gpu_crash.hpp"
+#include "motion_blur.hpp"
 #include "scene_fit.hpp"
 #include "shown_sky.hpp"
 #include "sss_guide.hpp"
@@ -417,6 +419,10 @@ bool CaptureGetToggle(const std::string& name, int* out) {
     *out = ff7rt::probes::SubsurfaceRaysSet();
   } else if (name == "sss_guide") {
     *out = g_sss_guide.load(std::memory_order_relaxed) ? 1 : 0;
+  } else if (name == "blur_guide") {
+    *out = g_blur_guide.load(std::memory_order_relaxed) ? 1 : 0;
+  } else if (name == "blur_after") {
+    *out = g_blur_after.load(std::memory_order_relaxed) ? 1 : 0;
   } else if (name == "cut") {
     *out = 0;  // one frame's: nothing to put back
   } else {
@@ -540,6 +546,10 @@ bool CaptureSetToggle(const std::string& name, int value) {
     ff7rt::probes::SetSubsurfaceRays(value);
   } else if (name == "sss_guide") {
     g_sss_guide = value != 0;
+  } else if (name == "blur_guide") {
+    g_blur_guide = value != 0;
+  } else if (name == "blur_after") {
+    g_blur_after = value != 0;
   } else if (name == "cut") {
     if (value > 0) g_test_cut_in = value;
   } else if (name == "skip_ssr") {
@@ -759,6 +769,18 @@ void StartOurs(ID3D12Device* native, std::string& text) {
     if (ff7rt::sss_guide::Initialize(native, &sss_error)) g_sss_ready = true;
     else text += "; no subsurface guide for Ray Reconstruction: " + sss_error;
   }
+  // And its guide for the game's blurs before it (blur_guide.hpp).
+  if (!g_blur_ready) {
+    std::string blur_error;
+    if (ff7rt::blur_guide::Initialize(native, &blur_error)) g_blur_ready = true;
+    else text += "; no blur guide for Ray Reconstruction: " + blur_error;
+  }
+  // And the game's motion blur made after it (motion_blur.hpp).
+  if (!g_motion_blur_ready) {
+    std::string blur_error;
+    if (ff7rt::motion_blur::Initialize(native, &blur_error)) g_motion_blur_ready = true;
+    else text += "; the motion blur stays before Ray Reconstruction: " + blur_error;
+  }
 }
 
 // Ours start on a thread of their own (a second of the GPU's resources and pipelines made: no long frame of the
@@ -845,6 +867,10 @@ void OnDestroyDevice(device* dev) {
   ff7rt::scene_fit::Shutdown();
   g_sss_ready = false;
   ff7rt::sss_guide::Shutdown();
+  g_blur_ready = false;
+  ff7rt::blur_guide::Shutdown();
+  g_motion_blur_ready = false;
+  ff7rt::motion_blur::Shutdown();
   g_file_writer.Stop();
 }
 
@@ -1697,6 +1723,27 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
       last_sskip = ss;
       for (int k = 0; k < 4; ++k) last_cuts[k] = cuts[k];
     }
+    if (g_known_blurs[0].load() + g_known_blurs[1].load() > 0) {
+      static uint64_t last_blurs[5] = {};
+      std::string b_why;
+      {
+        std::lock_guard lock(g_sss_mutex);
+        b_why = g_blur_skip_why;
+      }
+      const uint64_t blurs[5] = {g_blurs_kept[0].load(), g_blurs_kept[1].load(), g_blur_guides.load(),
+                                 g_blur_skipped.load(), g_motion_blurs.load()};
+      snprintf(line, sizeof(line),
+               "Blur guide for Ray Reconstruction: made %llu; the motion blur after it: %llu; the colour kept before "
+               "the depth of field %llu, before the motion blur %llu, skipped %llu",
+               static_cast<unsigned long long>(blurs[2] - last_blurs[2]),
+               static_cast<unsigned long long>(blurs[4] - last_blurs[4]),
+               static_cast<unsigned long long>(blurs[0] - last_blurs[0]),
+               static_cast<unsigned long long>(blurs[1] - last_blurs[1]),
+               static_cast<unsigned long long>(blurs[3] - last_blurs[3]));
+      g_part.Log(reshade::log::level::info,
+                 line + (blurs[3] != last_blurs[3] && !b_why.empty() ? " (last: " + b_why + ")." : std::string(".")));
+      std::copy(blurs, blurs + 5, last_blurs);
+    }
     if (g_known_water.load() > 0) {
       static uint64_t last_wdraws = 0, last_wpasses = 0, last_wskip = 0;
       std::string w_why, w_skip_why;
@@ -2296,6 +2343,48 @@ extern "C" __declspec(dllexport) int FF7RT_SubsurfaceGuide(void** texture, unsig
 }
 static_assert(std::is_same_v<decltype(&FF7RT_SubsurfaceGuide), ff7r::links::SubsurfaceGuideFn>);
 
+// For NPC Motion's Ray Reconstruction, at each evaluation: its guide for what the game blurred before it
+// (blur_guide.hpp), made on `list` from `color`, the upscaler's input. Null for a frame without a blur.
+extern "C" __declspec(dllexport) void* FF7RT_BlurGuide(void* list, void* color) {
+  if (!g_blur_ready.load(std::memory_order_acquire) || !g_blur_guide.load(std::memory_order_relaxed) ||
+      !g_ours_live.load(std::memory_order_acquire))
+    return nullptr;
+  std::string why;
+  ID3D12Resource* const guide =
+      ff7rt::blur_guide::Make(static_cast<ID3D12GraphicsCommandList*>(list), static_cast<ID3D12Resource*>(color),
+                              g_presents.load(std::memory_order_relaxed), &why);
+  if (guide != nullptr) ++g_blur_guides;
+  return guide;
+}
+static_assert(std::is_same_v<decltype(&FF7RT_BlurGuide), ff7r::links::BlurGuideFn>);
+
+// For NPC Motion's Ray Reconstruction, at each evaluation: the colour before the game's motion blur in place of
+// `color`, the upscaler's input (motion_blur.hpp), and after it that blur, made of its output. Null, false: a frame
+// without one.
+extern "C" __declspec(dllexport) void* FF7RT_BeforeMotionBlur(void* list, void* color) {
+  if (!g_motion_blur_ready.load(std::memory_order_acquire) || !g_blur_after.load(std::memory_order_relaxed) ||
+      !g_ours_live.load(std::memory_order_acquire))
+    return nullptr;
+  std::string why;
+  return ff7rt::motion_blur::Sharp(static_cast<ID3D12GraphicsCommandList*>(list), static_cast<ID3D12Resource*>(color),
+                                   g_presents.load(std::memory_order_relaxed), &why);
+}
+static_assert(std::is_same_v<decltype(&FF7RT_BeforeMotionBlur), ff7r::links::BeforeMotionBlurFn>);
+
+extern "C" __declspec(dllexport) bool FF7RT_MotionBlur(void* list, void* picture, unsigned width, unsigned height) {
+  std::string why;
+  if (!ff7rt::motion_blur::Blur(static_cast<ID3D12GraphicsCommandList*>(list), static_cast<ID3D12Resource*>(picture),
+                                width, height, &why)) {
+    ++g_blur_skipped;
+    std::lock_guard lock(g_sss_mutex);
+    g_blur_skip_why = std::move(why);
+    return false;
+  }
+  ++g_motion_blurs;
+  return true;
+}
+static_assert(std::is_same_v<decltype(&FF7RT_MotionBlur), ff7r::links::MotionBlurFn>);
+
 // The finished colour and the scene's depth, for the light of a sky without a sun (shown_sky.hpp).
 extern "C" __declspec(dllexport) void FF7RT_SceneShown(void* list, void* color, void* depth, unsigned width,
                                                        unsigned height, float pre_exposure) {
@@ -2503,6 +2592,9 @@ void Link() {
   ff7r::links::SpecularHitDistance().fn = &FF7RT_SpecularHitDistance;
   ff7r::links::SubsurfaceGuide().fn = &FF7RT_SubsurfaceGuide;
   ff7r::links::SceneShown().fn = &FF7RT_SceneShown;
+  ff7r::links::BlurGuide().fn = &FF7RT_BlurGuide;
+  ff7r::links::BeforeMotionBlur().fn = &FF7RT_BeforeMotionBlur;
+  ff7r::links::MotionBlur().fn = &FF7RT_MotionBlur;
 }
 
 }  // namespace

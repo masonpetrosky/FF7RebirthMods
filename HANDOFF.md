@@ -125,6 +125,10 @@ flights now, so `flight_table.py` no longer reads the older sets.
    [sparks along hair](VegetationAndHairFix/docs/layered-hair.md#sparks-before-ray-traced-light-2026-12-29) (not installed).
    The same night: caves and halls lit by lamps are shown as an eye used to them sees them, a sky behind clouds has its
    real light, and rain, a night drive and a battle in Chapter 1 were filmed, in both modes, and look right.
+   Later on 2026-12-29: outdoor shade is as dark as under a real sky, twice as dark as before
+   ([how](RayTracing/docs/recon.md#daylight-against-a-real-sky-2026-12-29)); the grain on people who move, which the user saw on
+   Cloud in Chapter 10's plane, is gone (the game's motion blur runs after Ray Reconstruction now); reflections show things
+   lit as they are. `tools/chapter_tour.py grain` and `faces` check whole films at full size.
    **Next** for the look: a campfire by night ([Open](RayTracing/docs/look.md#open)); then its cost.
    **All lamps in one pass** (the user's idea, after Unreal's MegaLights; 2026-12-28): ray tracing uses path tracing's
    pass now, and both pick lamps by lists of those seen a moment ago. In Chapter 11's forest, the costliest place filmed,

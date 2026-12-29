@@ -592,6 +592,7 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
       const auto by = sky.Step(in.sun_color, in.to_sun, arrival, static_cast<float>(std::clamp(since, 0.0, 1.0)),
                                ff7rt::shown_sky::Read(), level.sky, g_sky_clouds.load(std::memory_order_relaxed));
       g_sky_by.store(static_cast<int>(by), std::memory_order_relaxed);
+      level.spread = sky.spread();
       const auto seen = sky.seen();
       g_sky_shown[0].store(seen.part, std::memory_order_relaxed);
       g_sky_shown[1].store(seen.clear, std::memory_order_relaxed);

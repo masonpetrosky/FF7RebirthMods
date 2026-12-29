@@ -580,6 +580,10 @@ bool OnDispatch(command_list* cmd_list, uint32_t x, uint32_t y, uint32_t z) {
     NoteMist(cmd_list, *data);
     return false;
   }
+  if (data->current.blur != Blur::none) {
+    AtBlur(cmd_list, *data);
+    return false;
+  }
   if (data->current.sample_gi) return AtSampleGi(cmd_list, *data, x, y, z);
   if (data->current.composite && (data->reflections_pending || data->direct_pending || data->material_pending)) {
     if (data->reflections_pending) AtComposite(cmd_list, *data);

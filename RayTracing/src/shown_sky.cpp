@@ -20,7 +20,7 @@ constexpr D3D12_DESCRIPTOR_RANGE_FLAGS kVolatile =
 constexpr uint32_t kSlots = 8;                // looks on their way back: more than the frames in flight
 constexpr uint32_t kLeastPixels = 4;          // of 2,560: a van's window
 constexpr float kLowest = -20, kSteps = 256;  // shown_sky.hlsl's
-constexpr uint64_t kSums = 20;                // shown_sky.hlsl's
+constexpr uint64_t kSums = 20 * kSkyParts;    // shown_sky.hlsl's
 constexpr uint32_t kViewConstants = 16;       // four of four, after the other four
 
 std::mutex g_mutex;
@@ -187,16 +187,22 @@ ShownSky Read() {
   std::lock_guard lock(g_mutex);
   static ShownSky last;
   if (g_mapped == nullptr || g_looks < kSlots) return last;
-  uint32_t sums[kSums / 4];
+  uint32_t sums[kSkyParts][5], all[5] = {};
   std::memcpy(sums, g_mapped + (g_looks % kSlots) * kSums, sizeof(sums));  // (the oldest)
-  if (sums[0] < kLeastPixels || g_looks == last.look) return last;
+  for (const auto& part : sums)
+    for (int i = 0; i < 5; ++i) all[i] += part[i];
+  if (all[0] < kLeastPixels || g_looks == last.look) return last;
   last.look = g_looks;
-  last.points = sums[0];
-  const auto mean = [&sums](int at) {
-    return std::exp2(static_cast<float>(sums[at]) / (kSteps * static_cast<float>(sums[0])) + kLowest);
+  last.points = all[0];
+  const auto mean = [](const uint32_t* of, int at) {
+    return static_cast<float>(of[at]) / (kSteps * static_cast<float>(of[0])) + kLowest;
   };
-  for (int c = 0; c < 3; ++c) last.rgb[c] = mean(1 + c);
-  last.clear = mean(4);
+  for (int c = 0; c < 3; ++c) last.rgb[c] = std::exp2(mean(all, 1 + c));
+  last.clear = std::exp2(mean(all, 4));
+  for (int i = 0; i < kSkyParts; ++i) {
+    last.parts[i].points = sums[i][0];
+    for (int c = 0; c < 3 && sums[i][0] > 0; ++c) last.parts[i].stops[c] = mean(sums[i], 1 + c);
+  }
   return last;
 }
 

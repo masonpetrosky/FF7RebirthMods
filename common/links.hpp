@@ -45,6 +45,18 @@ using SpecularHitDistanceFn = int (*)(void** texture, unsigned long long* stamp)
 // the count of its writes; nonzero while it has one. A call also asks for the next frames' guides (none is made
 // unasked). NPC Motion gives it to Ray Reconstruction when the count has moved on since its last evaluation.
 using SubsurfaceGuideFn = int (*)(void** texture, unsigned long long* stamp);
+// Ray Tracing: Ray Reconstruction's guide for what the game blurred before it (a cutscene's depth of field, the motion
+// blur), made on `list` from `color`, the upscaler's input as the evaluation gets it; null for a frame without a blur
+// or before it was asked for once. NPC Motion calls it just before each evaluation of Ray Reconstruction. The list's
+// heap and compute state are others after it.
+using BlurGuideFn = void* (*)(void* list, void* color);
+// Ray Tracing: the colour as it was before the game's motion blur, in place of `color`, the upscaler's input: a texture
+// of its size, readable by a compute shader; null where that input is not a motion blur's. NPC Motion gives it to Ray
+// Reconstruction, and then has the same blur made of its picture by MotionBlurFn: `picture`, the whole of a texture, in
+// place, in UNORDERED_ACCESS before and after; false where it was not made. The list's heap and compute state are
+// others after both.
+using BeforeMotionBlurFn = void* (*)(void* list, void* color);
+using MotionBlurFn = bool (*)(void* list, void* picture, unsigned width, unsigned height);
 // Ray Tracing: a look at the finished scene colour, its light times `pre_exposure`, and the scene's depth (both
 // readable by a compute shader, width x height from their corner), for the light of a sky that no sun tells of. NPC
 // Motion calls it on the command list just before each evaluation of Ray Reconstruction. The list's compute state is
@@ -123,6 +135,21 @@ inline Link<SubsurfaceGuideFn>& SubsurfaceGuide() {
 
 inline Link<SceneShownFn>& SceneShown() {
   static Link<SceneShownFn> link{L"FF7RebirthRayTracing.addon64", "FF7RT_SceneShown"};
+  return link;
+}
+
+inline Link<BlurGuideFn>& BlurGuide() {
+  static Link<BlurGuideFn> link{L"FF7RebirthRayTracing.addon64", "FF7RT_BlurGuide"};
+  return link;
+}
+
+inline Link<BeforeMotionBlurFn>& BeforeMotionBlur() {
+  static Link<BeforeMotionBlurFn> link{L"FF7RebirthRayTracing.addon64", "FF7RT_BeforeMotionBlur"};
+  return link;
+}
+
+inline Link<MotionBlurFn>& MotionBlur() {
+  static Link<MotionBlurFn> link{L"FF7RebirthRayTracing.addon64", "FF7RT_MotionBlur"};
   return link;
 }
 

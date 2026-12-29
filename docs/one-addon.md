@@ -20,6 +20,8 @@ file name:
 | `FF7RT_LightingWanted` | Ray Tracing | NPC Motion | whether our lighting is on: Ray Reconstruction runs while it is |
 | `FF7RT_SpecularHitDistance` | Ray Tracing | NPC Motion | Ray Reconstruction's specular hit distance guide |
 | `FF7RT_SubsurfaceGuide` | Ray Tracing | NPC Motion | Ray Reconstruction's screen-space subsurface scattering guide (the game's skin blur) |
+| `FF7RT_BlurGuide` | Ray Tracing | NPC Motion | Ray Reconstruction's depth of field guide (what the game's blurs changed) |
+| `FF7RT_BeforeMotionBlur`, `FF7RT_MotionBlur` | Ray Tracing | NPC Motion | the colour from before the game's motion blur, and that blur made after Ray Reconstruction |
 | `FF7VH_ColorBeforeSoftEdges` | Vegetation and Hair Fix | NPC Motion | Ray Reconstruction's colour before transparency |
 
 Each also loads its own `dxcompiler.dll`, reads its own ini, draws its own overlay tab and takes its own keys, and

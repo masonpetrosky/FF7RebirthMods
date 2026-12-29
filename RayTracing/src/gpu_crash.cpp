@@ -280,6 +280,10 @@ const char* MarkerName(uint32_t run) {
       return "the recording was discarded";
     case 35:
       return "the depth check's scene";
+    case 36:
+      return "our copy of the colour before the game's blurs, or their guide";
+    case 37:
+      return "the game's motion blur after Ray Reconstruction";
     default:
       return "";
   }

@@ -76,6 +76,8 @@ enum class Marker : uint8_t {
   kEnds = 33,             // the GPU finished our last step in this list
   kDiscarded = 34,        // CPU only: this recording will never be submitted
   kCheckScene = 35,       // the depth check builds a scene of its own
+  kBlurGuide = 36,        // the colour before the game's blurs kept for Ray Reconstruction (blur_guide.hpp)
+  kMotionBlur = 37,       // what the game's motion blur reads kept, to be drawn after it (motion_blur.hpp)
 };
 
 // The markers that the GPU writes itself: each has a number of its own, written to the marker's slot once all that its

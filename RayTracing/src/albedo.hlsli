@@ -60,7 +60,7 @@ float3 HitAlbedo(uint instance_id, uint geometry, uint primitive, float2 bary) {
   const float4 a = lerp(AlbedoTexel(index, t), AlbedoTexel(index, t + uint2(1, 0)), w.x);
   const float4 b = lerp(AlbedoTexel(index, t + uint2(0, 1)), AlbedoTexel(index, t + uint2(1, 1)), w.x);
   const float4 texel = lerp(a, b, w.y);
-  return texel.rgb * (1 - texel.a);
+  return texel.rgb * saturate(1 - texel.a);  // (255 of 255 comes to a hair over 1)
 }
 
 // Fast 1-tap nearest material fetch returning diffuse albedo, linear base_color, and metallic (zero extra loads
@@ -92,7 +92,7 @@ float3 HitMaterialFast(uint instance_id, uint geometry, uint primitive, float2 b
   const float4 q = float4(v & 255u, (v >> 8) & 255u, (v >> 16) & 255u, v >> 24) * (1.0 / 255.0);
   base_color = q.rgb * (q.rgb * (0.305306011 * q.rgb + 0.682171111) + 0.012522878);
   metallic = q.a;
-  return base_color * (1.0 - metallic);
+  return base_color * saturate(1.0 - metallic);  // (255 of 255 comes to a hair over 1: light below 0)
 }
 
 float3 HitMaterialFast(uint instance_id, uint geometry, uint primitive, float2 bary, out float3 base_color,

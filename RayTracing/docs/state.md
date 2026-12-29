@@ -27,8 +27,10 @@ does not fit the picture, the game lights itself. Leave `ExperimentalLighting=0`
 
 - **Light from real sources alone** ([its rules](look.md); recon.md, the section of that name). PT, GI and reflections
   show what the rays bring from the sun, the sky, lamps, fires and what glows, each as strong as it looks. What comes
-  off a wall indoors is shown as an eye used to the place sees it. Under clouds and by night the sky is as bright as the
-  picture shows it. Where no light reaches, it is dark. The game's bake is not read.
+  off a wall indoors is shown as an eye used to the place sees it. By day the sky is a real one's under that sun,
+  under clouds and by night what the picture has shown of it there. Where no light reaches, it is dark. The game's bake is not read.
+- **What the game blurs.** Its motion blur runs after RR, in our own pass; the depth of field stays before it, with a
+  guide for RR (recon.md, "What the game blurs before the upscaler").
 - **Reflections** see the traced scene, off screen too. The rougher a surface, the more of that part it has, as its
   diffuse light does. Water uses the colour on the screen where the hit is seen there.
 - **Skin, eyes, hair and brows** keep no light from frame to frame and take more rays. A layer of hair lets part of a
@@ -83,9 +85,6 @@ faster: they [dropped people](recon.md#people-missing-from-every-second-frame-20
 | All four RT effects, Quality | 44.9 | 22.1 |
 
 At rest in Kalm, where the processor sets the pace: 150 without us, 143 to 145 with the lighting off.
-
-Since `72f7b0f`, [Kalm](recon.md#weighing-the-first-lamp-samples-after-a-cut-2026-12-26) flickers
-less. Chapter 2's hair flash is unexplained.
 
 Not covered: a full playthrough, a card with less than 16 GB. SDR output had a shorter check: the ship's menu and
 Chapter 2's inn in every lighting, Chapter 12's cabin in PT. The game itself sometimes crashes while it closes; the

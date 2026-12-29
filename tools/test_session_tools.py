@@ -212,6 +212,33 @@ def test_rig_exit(root):
             assert ("FRigVMMemoryContainer" in output.getvalue()) == known
 
 
+def test_grain():
+    import chapter_tour as tour
+    import numpy as np
+
+    y, x = np.mgrid[0:512, 0:768].astype(np.float32)
+    shapes = 0.02 * (1 + 0.6 * np.sin(x / 10))
+    weave = shapes * (1 + 0.2 * np.sin(x * 1.3))  # its finest detail along its shapes
+    streaks = np.where(x < 384, shapes * (1 + 0.4 * np.sin(y * 1.3)), weave)  # and across them, on the left
+    clean, _ = tour.grain_of(np.repeat(weave[..., None], 3, axis=2))
+    share, (at, _) = tour.grain_of(np.repeat(streaks[..., None], 3, axis=2))
+    assert clean < 0.02, clean
+    assert share > 0.25, share
+    assert at < 384, at
+
+
+def test_dots():
+    import chapter_tour as tour
+    import numpy as np
+
+    y, x = np.mgrid[0:256, 0:384].astype(np.float32)
+    rgb = np.repeat((0.05 * (1 + 0.5 * np.sin(x / 5) * np.sin(y / 5)))[..., None], 3, axis=2)
+    assert len(tour.dots_of(rgb)) == 0
+    rgb[60, 100] = rgb[200, 301] = 0.4
+    rgb[100:140, 200:240] = 0.4  # (a lit thing is no dot)
+    assert sorted(map(tuple, tour.dots_of(rgb).tolist())) == [(100, 60), (301, 200)]
+
+
 def test_opening(root):
     import chapter_tour as tour
     import numpy as np
@@ -1951,6 +1978,8 @@ def main():
         test_world_clock()
         test_engine_crash(root)
         test_rig_exit(root)
+        test_grain()
+        test_dots()
         test_opening(root)
         test_cabin_cut()
         test_lighting_session()

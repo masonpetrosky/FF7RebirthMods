@@ -127,10 +127,18 @@ struct Coverage {
   double Level() const { return traced / std::max(game, 1e-8); }
 };
 
-void Measure(const Colour& before, const Colour& after, const Colour& reflection, bool skin, Coverage* c) {
+// The first few that are no light, by name and number.
+void Invalid(const char* what, const Colour& light, size_t pixel, Coverage* c) {
+  if (c->invalid++ < 6)
+    std::printf("  no light: %s %g %g %g, marked %g, at pixel %zu\n", what, static_cast<double>(light.r),
+                static_cast<double>(light.g), static_cast<double>(light.b), static_cast<double>(light.marker), pixel);
+}
+
+void Measure(const Colour& before, const Colour& after, const Colour& reflection, bool skin, size_t pixel,
+             Coverage* c) {
   if (reflection.marker != 0) {
     ++c->samples;
-    c->invalid += !reflection.Valid() || !std::isfinite(reflection.marker);
+    if (!reflection.Valid() || !std::isfinite(reflection.marker)) Invalid("a reflection's", reflection, pixel, c);
   }
   const bool baked = before.marker > 0 && before.marker < 1.5f;
   if (!after.Ours()) {
@@ -138,7 +146,7 @@ void Measure(const Colour& before, const Colour& after, const Colour& reflection
     return;
   }
   if (!after.Valid() || !before.Valid()) {
-    ++c->invalid;
+    Invalid(after.Valid() ? "the game's" : "the bounced", after.Valid() ? before : after, pixel, c);
     return;
   }
   if (!baked) {
@@ -374,7 +382,7 @@ bool CheckPlayer(Context& ctx, size_t slot, const std::vector<uint8_t>& game, co
         const size_t at = (size_t{y} * pitch + x) * 8;
         const Colour light = ReadHalf(output.data() + at), mirrored = ReadHalf(glossy.data() + 72 + pixels + 2 * p);
         for (Coverage* of : {&c, f < 2 ? &first : &settled})
-          Measure(ReadHalf(game.data() + at), light, mirrored, kinds[p] == kSkin, of);
+          Measure(ReadHalf(game.data() + at), light, mirrored, kinds[p] == kSkin, p, of);
         if (noise) level[p] = light.Ours() && light.Valid() ? static_cast<float>(light.Level() / ctx.pre_exposure) : 0;
         if (!picture) continue;
         const Colour* of[2] = {&light, &mirrored};
@@ -408,8 +416,10 @@ bool CheckPlayer(Context& ctx, size_t slot, const std::vector<uint8_t>& game, co
   check(c.invalid == 0, "player lighting gave an invalid light or reflection");
   // (From an empty cache, which is harder than a cut in play: after one of those, --player-cuts, 99.5% is there from
   // the first frame. Here Performance came to 0.950 in four runs before bounce_watch.hlsli and 0.949 in five with it,
-  // 0.947 to 0.952 one by one: a limit of 5% was a matter of luck.)
-  check(profile || noise || std::abs(first.Level() / settled.Level() - 1) < 0.06,
+  // 0.947 to 0.952 one by one: a limit of 5% was a matter of luck. Since 2026-12-29 the sky is a real one's, in Kalm
+  // two thirds of what it was, and it is 0.938 to 0.941; the same build under the old sky: 0.950. Until the cache has
+  // light the cascades stand in for it, and what they give too much in the open is mostly the sky's.)
+  check(profile || noise || std::abs(first.Level() / settled.Level() - 1) < 0.07,
         "a cut's first frames are not as bright as those after");
   check(c.skips == 0, "lost a receiver marked by the native bake");
   check(c.active >= pixels && c.changed >= pixels / 2 && c.samples > 0, "player lighting failed to engage");

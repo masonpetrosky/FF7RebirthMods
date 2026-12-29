@@ -223,7 +223,8 @@ the cuts' compares +0.06).
 baseline but `manager`'s (its F) and three reported lines of `probes_rr` within their run-to-run spread;
 `check_fast` and the session tools' tests pass.
 
-Left, recorded, none of it a first-time viewer's: the cascades' light at the glossy rays' hits (check 3: glossy
+Left, recorded, none of it a first-time viewer's: the cascades' light at the glossy rays' hits (cured 2026-12-29:
+recon.md, "The light on what a reflection shows"; check 3 then: glossy
 dielectrics +0.08 to +0.15 at the median tile off Kalm, metals +0.19 to +0.26); the deck's whole view 0.88 of the
 game's own through Ray Reconstruction (its rough surfaces 0.80); the tails with the floor (the bar's 90th percentile
 tile +0.60 over the bake, Kalm's 10th -0.30: a pixel whose rays are closed gets no floor); 0.6-0.9% of the

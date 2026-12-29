@@ -22,9 +22,9 @@ ID3D12Resource* UploadSky(const Gpu& gpu, const std::vector<T>& words) {
   return gpu.Upload(bytes);
 }
 
-// A sky of `nits` all over.
+// A sky of `nits` all over, that leans nowhere, and half of it from below the horizon (sky.hpp, SkySpread).
 inline std::vector<float> SkyWords(float nits) {
-  return {nits, nits, nits, 1};
+  return {nits, nits, nits, 1, 0, 0, 0.5f};
 }
 
 }  // namespace ff7rt::test

@@ -23,6 +23,45 @@ ID3D12Resource* MakeBuffer(ID3D12Device* device, D3D12_HEAP_TYPE type, uint64_t 
   return r;
 }
 
+ID3D12Resource* MakeTexture(ID3D12Device* device, uint32_t width, uint32_t height, DXGI_FORMAT format,
+                            D3D12_RESOURCE_STATES state, const wchar_t* name) {
+  D3D12_HEAP_PROPERTIES heap = {};
+  heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+  D3D12_RESOURCE_DESC desc = {};
+  desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+  desc.Width = width;
+  desc.Height = height;
+  desc.DepthOrArraySize = 1;
+  desc.MipLevels = 1;
+  desc.Format = format;
+  desc.SampleDesc.Count = 1;
+  desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+  ID3D12Resource* r = nullptr;
+  if (FAILED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr, IID_PPV_ARGS(&r))))
+    return nullptr;
+  r->SetName(name);
+  return r;
+}
+
+void Retired::Take(ID3D12Resource** resource, uint64_t now) {
+  if (*resource != nullptr) all_.push_back({*resource, now});
+  *resource = nullptr;
+}
+
+void Retired::Release(uint64_t now, uint64_t after) {
+  size_t still = 0;
+  for (const One& one : all_) {
+    if (now - one.at >= after) one.resource->Release();
+    else all_[still++] = one;
+  }
+  all_.resize(still);
+}
+
+void Retired::Clear() {
+  for (const One& one : all_) one.resource->Release();
+  all_.clear();
+}
+
 D3D12_ROOT_PARAMETER1 RootView(D3D12_ROOT_PARAMETER_TYPE type, UINT reg, UINT space, D3D12_ROOT_DESCRIPTOR_FLAGS flags,
                                D3D12_SHADER_VISIBILITY visibility) {
   D3D12_ROOT_PARAMETER1 p = {};
@@ -83,7 +122,8 @@ ID3D12RootSignature* MakeRoot(ID3D12Device* device, UINT srvs, UINT uavs, UINT c
                               std::string* error) {
   std::vector<D3D12_ROOT_PARAMETER1> params;
   for (UINT i = 0; i < srvs; ++i)
-    params.push_back(RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, i, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE));
+    params.push_back(
+        RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, i, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE));
   for (UINT i = 0; i < uavs; ++i) params.push_back(RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, i));
   if (constants != 0) params.push_back(RootConstants(0, 0, constants));
   return MakeRootSignature(device, params, name, error);

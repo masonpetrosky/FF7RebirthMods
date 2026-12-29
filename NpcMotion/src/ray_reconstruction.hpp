@@ -59,6 +59,13 @@ bool transparency_guide();
 // Reconstruction as its screen-space subsurface scattering guide (NVIDIA's DLSS-RR Integration Guide, 3.4.12), so
 // that the noise that pass blurs into blotches on skin is denoised; off, none is given.
 void SetSubsurfaceGuide(bool on);
+// The ini's RayReconstructionBlurGuide (docs/ray-reconstruction.md, "The blur guide"): what the game's depth of field
+// and motion blur changed at each pixel, from FF7RebirthRayTracing (its FF7RT_BlurGuide), given to Ray Reconstruction.
+void SetBlurGuide(bool on);
+// The ini's RayReconstructionMotionBlurAfter (docs/ray-reconstruction.md, "The motion blur after it"): Ray
+// Reconstruction gets the colour before the game's motion blur, and FF7RebirthRayTracing makes that blur of its
+// picture.
+void SetMotionBlurAfter(bool on);
 // Development: shows one guide over DLSS's output (0 off, 1 diffuse albedo, 2 specular albedo, 3 normals, 4 roughness,
 // 5 the transparencies: where the colour and the colour before transparency differ, 6 the subsurface guide, 7 the
 // colour as Ray Reconstruction gets it); 0 for any other.

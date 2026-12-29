@@ -285,6 +285,7 @@ bool OnDraw(command_list* cmd_list, uint32_t vertex_count, uint32_t instance_cou
                     [&] { list->DrawInstanced(vertex_count, instance_count, first_vertex, first_instance); }))
       return true;
   }
+  if (data->current.blur != Blur::none) AtBlur(cmd_list, *data);
   if (data->current.subsurface) {
     auto* list = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());
     if (AtSubsurfaceDraw(cmd_list, *data,
@@ -309,6 +310,7 @@ bool OnDrawIndexed(command_list* cmd_list, uint32_t index_count, uint32_t instan
         }))
       return true;
   }
+  if (data->current.blur != Blur::none) AtBlur(cmd_list, *data);
   if (data->current.subsurface) {
     auto* list = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());
     if (AtSubsurfaceDraw(cmd_list, *data, [&] {
