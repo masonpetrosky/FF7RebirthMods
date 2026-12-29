@@ -769,3 +769,40 @@ lighting. The ship lamp and outdoor sun visibility comparisons in
 [Shadow origins and occluders](#shadow-origins-and-occluders) remain
 separate diagnostics. The new checks cannot establish a bit-for-bit
 match to the missing scenes.
+
+## Costa water trial (2026-12-29)
+
+Private experiment only. The play profile has RT shadows and AO, no RtReflections.
+AtWaterDrawImpl leaves this water to the game. The translucent shader samples
+several material maps, traces against hierarchical depth and blends the result
+with reflection captures in log space. With reflections enabled, both clones
+still use the material normal. A traced miss keeps the game blend.
+
+At the Costa promenade both a96ecf96 (beach dump 14504) and be5a6f09
+(river dump 5774) were loaded. Changing just the first was inconclusive.
+Changing the second gave visible ripple detail even in the sky reflection.
+Do not infer the material from the location. The second shader also serves
+the river. The ship deck, moving cameras, nearby water and frame cost remain
+untested with this change. Keep 0.1.2 installed.
+
+For a disposable checkout, redirect the output of RayTracing/tools/ocean_trial.py
+to a temporary file, then substitute it for RayTracing/src/water_patch.cpp
+in that checkout only. Build water_patch_test and FF7RebirthModsLighting.
+The generator targets one shader hash and the local DXC numbering, unsuitable
+for shipping. Check against guided-rt/river-water/eid_5774/shader_Pixel.bin
+with DXC validation. The two outputs measured 44836 and 46820 bytes, both
+matching the independent patches. The trial applies twelve dispersive waves
+to the world normal, filtered by projected phase width, before normalization
+in both clones. No displacement or foam. It requires RT reflections or PT.
+
+Local captures under captures/costa-control and captures/costa-cross use
+costa_promenade, wait 10 s, water_motion.turn(-12,100), wait 3 s. AO 150 cm,
+GI off. Capture 64 frames per step after 180 presents each, 4K HDR crop
+(880,480)-(3520,1280), reflections off, on, debug 16384, off, on.
+Align the cliff by template matching (+22 px X in the trial). In open water
+(3260,664)-(3480,932) the mean absolute difference between adjacent rows
+in log2(nits + 0.05) was 0.049/0.045 for the play profile, 0.071/0.064
+with reflections and 0.106/0.101 with the trial. No pixel rose half a stop
+above both adjacent frames in either reflections pair there. Each take
+lasts only about half a second with frame generation. This measures detail,
+not overall quality. See comparison.png and motion.mp4 in costa-cross.
