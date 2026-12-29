@@ -22,8 +22,15 @@ defaults are unchanged. The mod never edits driver profiles.
 | Local capture | Requested target / Reflex limit | Driver VSync | Mean rendered FPS | Mean displayed FPS |
 | --- | --- | --- | ---: | ---: |
 | `auto120cap226` | 120 / 226 | Off | 107.3 | 125.9 |
+| `auto192cap226` | 192 / 226 | Off | 88.8 | 183.9 |
 | `auto240driverOff` | 240 / 240 | Off | 75.8 | 230.1 |
 | `auto240driverOn` | 240 / 240 | On | 61.3 | 218.7 |
+
+The 192 FPS target (80% of refresh) spent 84% of the flight at 2×, 13% at 3× and 3% at 1×.
+It returned to 2× after about six seconds at 3×. Displayed FPS peaked at 223 over one second
+and 240 over 100 ms. In the same stretch that held 120 FPS at 1× with the 120 target, the 192
+target gave 95 rendered and 190 displayed. The local `plot_target_192.py` and
+`compare_target_rates.py` align runs by GPU work at five cuts.
 
 [Streamline](https://github.com/NVIDIA-RTX/Streamline/blob/v2.14.16/docs/ProgrammingGuideDLSS_G.md#63-enabling-dynamic-multi-frame-generation)
 chooses its own target near refresh with VSync. The driver confirmed VSync in the last run.
