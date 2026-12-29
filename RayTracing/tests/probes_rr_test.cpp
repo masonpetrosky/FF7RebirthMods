@@ -999,22 +999,6 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
     }
     ff7rt::probes::SetBounceCache(true, true);
     std::vector<float> watch_peak, watch_last;  // --bounce-watch: each slot's brightest light since the cut, its last
-    const auto learned = [&]() {
-      if (!ctx.rr_glow_learning || ctx.glow_learning == nullptr) return;
-      const auto& st = ctx.glow_learning->lights.seen_stats();
-      const std::vector<float>& scale = ctx.glow_learning->lights.given_scale();
-      size_t low = 0, floor = 0;
-      float least = 1;
-      for (float s : scale) {
-        low += s < 0.1f;
-        floor += s <= 1.0f / 255;
-        least = std::min(least, s);
-      }
-      std::printf(
-          "glow learning: %llu records, %u lights counted; %zu factors, %zu under 0.1, %zu at the floor, "
-          "least %.4g\n",
-          static_cast<unsigned long long>(st.records), st.lights, scale.size(), low, floor, least);
-    };
     // --rr-form: one of the player's four (probes_player_test.cpp, CheckPlayer); without it as the older scenes have
     // it.
     const bool form_high = ctx.rr_form.empty() || ctx.rr_form.ends_with("q");
@@ -1033,15 +1017,12 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
                                      : ctx.pt_since_cut;
       if (!sample.Run(sample.shader(), nullptr, &error, [&](ID3D12GraphicsCommandList* list) {
             ff7rt::probes::RecordBegin(list);
-            if (ctx.rr_glow_learning && ctx.glow_learning != nullptr) ctx.glow_learning->Before(list);
             ff7rt::probes::RecordBounceCache(list, pixel_in,
                                              f == 0 || (ctx.rr_cut_cache && f >= kWarm && f - kWarm == ctx.rr_cut_at));
             if (ctx.pt_frames) {
-              const bool recorded = ff7rt::probes::RecordPathIndirect(
+              ff7rt::probes::RecordPathIndirect(
                   list, pixel_in, form_hits, ff7rt::reflections::Buffer()->GetGPUVirtualAddress(), true,
                   !emissive_bin.empty(), 0, true, form_quality, ctx.pt_test_bits, since_cut, form_mode);
-              if (recorded && ctx.rr_glow_learning && ctx.glow_learning != nullptr)
-                ctx.glow_learning->After(list, pixel_in.frame);
             } else {
               ff7rt::probes::RecordPixelLight(list, pixel_in, 1, 1, 0, 3, 3, kDetails, nullptr, nullptr, 2, true);
             }
@@ -1087,8 +1068,6 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
         *exit_code = 1;
         return true;
       }
-      if (ctx.rr_glow_learning && ctx.glow_learning != nullptr) ctx.glow_learning->Learn();
-      if (f + 1 == kWarm || f + 1 == kWarm + rr_frame_count) learned();
       if (f < kWarm) continue;
       if (ctx.bounce_watch && ff7rt::probes::StateBuffer() != nullptr) {
         // The live cells' light (keys, then light as half4: rgb and its samples), as probes_pixel_test's reads.

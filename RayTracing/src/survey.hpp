@@ -16,6 +16,7 @@
 namespace ff7rt::survey {
 
 constexpr uint32_t kElements = 64;
+constexpr uint32_t kBatchGroups = 128;  // the most groups the game's tables take for one batch (its constants' size)
 constexpr uint32_t kMaxRequests = 32;
 constexpr uint32_t kUvTile = 131072;  // triangles per temporary UV buffer, at most 1.5 MiB per pending decode
 constexpr uint32_t kRangesAt = 64 + kElements * 64 + kMaxRequests * 32;
@@ -71,6 +72,9 @@ struct GameBindings {
                                                 // culling pass's too: the groups' origins)
   uint32_t uv_sets = 0;  // half2 entries per vertex at the original draw. Zero for unknown or unbound.
   D3D12_GPU_VIRTUAL_ADDRESS pixel_globals = 0;  // masked prepass and albedo: the pixel shader's own $Globals
+  // The groups the game's tables hold for this batch, drawn or not, by its own constants (0: not known, those its work
+  // list references alone). Every element below it is read: never more than the game says.
+  uint32_t held = 0;
 };
 
 // Our side: the survey buffer (UAV) and this dispatch's record in it, the arena (UAV) and the requests (kRequestBytes
@@ -216,7 +220,8 @@ constexpr uint32_t SectionEmissiveCell(uint32_t n) {
 constexpr uint32_t kNoSampleCell = 0xFFFFFFFFu;
 
 struct ElementInfo {
-  bool referenced = false;
+  bool held = false;        // described: in the batch (GameBindings::held), or referenced
+  bool referenced = false;  // by the dispatch's work list: the game draws it (or it has passed so far)
   uint64_t fingerprint = 0;
   uint32_t count[5] = {}, stride[5] = {};  // per array, control points first
   uint64_t mips_hash = 0;                  // culling pass: the resident mips

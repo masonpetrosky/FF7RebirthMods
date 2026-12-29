@@ -39,18 +39,7 @@
 //     9367's lamps and as many gone beside them, and 9367's lamps four times over, twice as large, a grid coarsened to
 //     fit (no longer none); the same with the light that lamps are given beside their own (lamp_lift.hpp): listed
 //     wherever it reaches, no lamp among those of a cell's own light that does not light it by that, and drawn about as
-//     often as it lights a point (the spread of one lamp drawn so, against one drawn as often as any other);
-//   - stage 7 item 6, the glowing props' kept list (glow::KeptSettings: following, two reads to come, a settled prop
-//     kept whatever the view), on props at points surely in Kalm's view: one found once never given, one found in two
-//     reads given whole (a first view); its glow and reach moving keep it; a coarser mesh 10 cm off with another
-//     section followed; in a row of the same bulbs one leaving and another coming 30 cm off trade nothing; a settled
-//     prop in view and not found kept 30 s; one come within a second dropped after 8 such updates, kept out of view;
-//     a lamp of the game's and a glow light at one place not the same light; glow::Lights: a prop's pieces given
-//     after two reads, a prop cut anew into more pieces given its new ones alone, a prop not found given its last
-//     ones, one going faded; the given lights' room (200 props of 8 pieces and a bright one far off): whole props,
-//     the most important first within kMaxGiven less kRoomForGoing; on a walk past them none switches or goes cut,
-//     and a camera cut ends the room's fades; glow::Shows on a sphere, a slab and a one-sided sheet against their
-//     projected areas; the glow lights' tree (glow::BuildTree, TreeChecks).
+//     often as it lights a point (the spread of one lamp drawn so, against one drawn as often as any other).
 // The draws and the grid on a whole capture's lamps need its dump; without one they are named as not checked, and the
 // rest runs on Kalm's numbers (KalmLamps). lamps_test <dxcompiler folder> <captures folder>. Exit code 0 when all of
 // what was checked holds.
@@ -60,6 +49,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -77,7 +67,6 @@
 #include <vector>
 
 #include "game_passes.hpp"
-#include "glow.hpp"
 #include "lamp_lift.hpp"
 #include "lamp_marks.h"
 #include "survey.hpp"
@@ -154,577 +143,6 @@ std::vector<ff7rt::lamps::Lamp> KalmLamps() {
   return lamps;
 }
 
-// Stage 7 item 6: the glowing props' kept list and glow::Lights (the header's list).
-void GlowChecks(const float clip[16], const float pre[3], const float camera[3], const float translated_camera[3]) {
-  namespace lamps = ff7rt::lamps;
-  namespace glow = ff7rt::glow;
-  // Points 4 m from the camera surely in its view (a 40 cm sphere inside the frustum), and the view turned away.
-  std::vector<std::array<float, 3>> points;
-  for (int i = 0; i < 400 && points.size() < 12; ++i) {
-    const double z = 1 - (i + 0.5) * 2 / 400, s = std::sqrt(std::max(0.0, 1 - z * z)), phi = i * 2.39996322972865332;
-    const std::array<float, 3> p = {camera[0] + static_cast<float>(400 * s * std::cos(phi)),
-                                    camera[1] + static_cast<float>(400 * s * std::sin(phi)),
-                                    camera[2] + static_cast<float>(400 * z)};
-    if (lamps::SphereInView(clip, pre, p.data(), 40)) points.push_back(p);
-  }
-  std::printf("glow: %zu points 4 m off surely in Kalm's view\n", points.size());
-  Check(points.size() >= 10, "glow: too few points in Kalm's view for the glow checks");
-  if (points.size() < 10) return;
-  float behind[16];
-  Turned(clip, translated_camera, 180, behind);
-  const lamps::Settings settings = glow::KeptSettings();
-  const auto prop = [&](size_t i, uint32_t slot) {
-    lamps::Lamp l{};
-    memcpy(l.position, points[i].data(), 12);
-    l.inv_radius = 1 / 800.0f;
-    for (float& c : l.color) c = 200;
-    l.source_radius = 20;
-    l.spot_cos = -2;
-    l.key = slot + 1;
-    return l;
-  };
-  const auto colour_of = [](const lamps::KeptList& list, const lamps::Lamp& l) {
-    float c = -1;
-    for (const lamps::Lamp& g : list.given())
-      if (lamps::SameLight(g, l)) c = g.color[0];
-    return c;
-  };
-  // Five props of one section (a row of bulbs) at points 0-4.
-  std::vector<lamps::Lamp> row;
-  for (size_t i = 0; i < 5; ++i) row.push_back(prop(i, 21));
-  lamps::KeptList list;
-  double now = 0;
-  list.Update(row, clip, pre, camera, now, settings);
-  const size_t given_first = list.given().size();
-  const uint32_t pending_first = list.stats().pending;
-  list.Update(row, clip, pre, camera, now += 0.05, settings);
-  const bool whole = colour_of(list, row[0]) == 200 && colour_of(list, row[4]) == 200;
-  std::printf("glow: after one read %zu given, %u pending; after two %zu given (came %u, at once %u), whole %d\n",
-              given_first, pending_first, list.given().size(), list.stats().came, list.stats().came_at_once, whole);
-  Check(given_first == 0 && pending_first == 5 && list.given().size() == 5 && list.stats().came == 5 && whole,
-        "glow: props found in two reads are not given whole, or one read gives them");
-  // One found once, never again: never given.
-  std::vector<lamps::Lamp> with_one = row;
-  with_one.push_back(prop(5, 30));
-  list.Update(with_one, clip, pre, camera, now += 0.05, settings);
-  const uint32_t one_pending = list.stats().pending;
-  list.Update(row, clip, pre, camera, now += 0.05, settings);
-  Check(one_pending == 1 && list.stats().pending == 0 && list.given().size() == 5 && list.stats().came == 0,
-        "glow: a prop found in one read alone is given or kept pending");
-  // Their glow and reach moving: the same props.
-  std::vector<lamps::Lamp> drift = row;
-  for (lamps::Lamp& l : drift) {
-    for (float& c : l.color) c *= 1.5f;
-    l.inv_radius /= 0.8f;
-  }
-  list.Update(drift, clip, pre, camera, now += 0.05, settings);
-  Check(list.given().size() == 5 && list.stats().came == 0 && list.stats().followed == 0 &&
-            colour_of(list, row[2]) == 300,
-        "glow: a prop whose glow and reach move is not kept as the same prop");
-  // A coarser mesh 10 cm off, another section's: followed.
-  std::vector<lamps::Lamp> lod = drift;
-  lod[1].position[2] += 10;
-  lod[1].key = 77;
-  list.Update(lod, clip, pre, camera, now += 0.05, settings);
-  const bool moved_to = colour_of(list, lod[1]) == 300 && colour_of(list, drift[1]) < 0;
-  std::printf("glow: a coarser mesh 10 cm off: followed %u, came %u, pending %u\n", list.stats().followed,
-              list.stats().came, list.stats().pending);
-  Check(list.given().size() == 5 && list.stats().followed == 1 && list.stats().came == 0 && list.stats().pending == 0 &&
-            moved_to,
-        "glow: a prop the game draws by another mesh 10 cm off is not followed");
-  // The row: bulb 3 not found, one of the same section new 30 cm from it: nothing traded.
-  std::vector<lamps::Lamp> traded = lod;
-  traded[3].position[0] += 30;
-  list.Update(traded, clip, pre, camera, now += 0.05, settings);
-  Check(list.stats().followed == 0 && list.stats().pending == 1 && colour_of(list, lod[3]) == 300,
-        "glow: a bulb of a row not found takes the light of another 30 cm off");
-  list.Update(traded, clip, pre, camera, now += 0.05, settings);
-  Check(list.given().size() == 6 && colour_of(list, lod[3]) == 300,
-        "glow: a settled bulb not found is not kept beside the new one");
-  // Settled props in view not found for 30 s: kept.
-  now += 2;
-  std::vector<lamps::Lamp> few(lod.begin(), lod.begin() + 2);
-  for (int u = 0; u < 600; ++u) list.Update(few, clip, pre, camera, now += 0.05, settings);
-  std::printf("glow: settled props in view not found for 30 s: %zu kept\n", list.lamps().size());
-  Check(list.lamps().size() == 6 && list.stats().dropped_in_view == 0,
-        "glow: a settled prop in view the game does not draw is dropped (the game culls what walls hide)");
-  // One come within a second, then not found in view: dropped after 8 updates; out of view: kept.
-  lamps::KeptList young;
-  std::vector<lamps::Lamp> two = {prop(6, 40), prop(7, 41)};
-  young.Update(two, clip, pre, camera, 0.0, settings);
-  young.Update(two, clip, pre, camera, 0.05, settings);
-  uint32_t kept_7 = 0, kept_8 = 0;
-  for (int u = 1; u <= 8; ++u) {
-    young.Update({}, clip, pre, camera, 0.05 + 0.05 * u, settings);
-    if (u == 7) kept_7 = static_cast<uint32_t>(young.lamps().size());
-    if (u == 8) kept_8 = static_cast<uint32_t>(young.lamps().size());
-  }
-  lamps::KeptList young_out;
-  young_out.Update(two, clip, pre, camera, 0.0, settings);
-  young_out.Update(two, clip, pre, camera, 0.05, settings);
-  for (int u = 1; u <= 12; ++u) young_out.Update({}, behind, pre, camera, 0.05 + 0.05 * u, settings);
-  std::printf(
-      "glow: props come within a second, not found in view: %u kept after 7 updates, %u after 8; out of "
-      "view %zu kept\n",
-      kept_7, kept_8, young_out.lamps().size());
-  Check(kept_7 == 2 && kept_8 == 0 && young_out.lamps().size() == 2,
-        "glow: a prop come within a second is not dropped after 8 updates in view, or is dropped out of view");
-  // A lamp of the game's and a glow light at one place.
-  lamps::Lamp game = prop(0, 0);
-  game.key = 0;
-  Check(!lamps::SameLight(game, prop(0, 21)), "glow: a lamp of the game's and a glow light at one place are one");
-
-  // glow::Lights: prop A cut into 3 pieces, prop B one.
-  const auto piece = [&](size_t point, float dx, uint32_t slot, uint32_t cell, uint32_t found, float glow_nits) {
-    glow::Piece p{};
-    memcpy(p.centre, points[point].data(), 12);
-    p.centre[0] += dx;
-    p.radius = 15;
-    for (float& c : p.glow) c = glow_nits;
-    p.area = 1000;
-    p.axis[2] = 1;
-    p.toward = p.against = 300;
-    p.across = 200;
-    p.key = slot << 6 | cell;
-    p.found = found;
-    return p;
-  };
-  const glow::Settings gs;
-  std::vector<glow::Piece> pieces = {piece(8, -30, 39, 0, 0, 214), piece(9, 0, 12, 0, 1, 796),
-                                     piece(8, 0, 39, 1, 0, 214), piece(8, 30, 39, 2, 0, 214)};
-  glow::Lights lights;
-  lights.Update(pieces, gs, clip, pre, camera, 0.0);
-  const size_t lights_first = lights.given().size();
-  const uint32_t arrived = lights.arrival().props;
-  lights.Update(pieces, gs, clip, pre, camera, 0.05);
-  const size_t lights_second = lights.given().size();
-  const uint32_t arrived_again = lights.arrival().props;
-  // Prop A cut anew into 5 (the same centre).
-  std::vector<glow::Piece> recut = {piece(9, 0, 12, 0, 0, 796)};
-  for (int k = -2; k <= 2; ++k) recut.push_back(piece(8, 15.0f * k, 39, k + 2, 1, 214));
-  lights.Update(recut, gs, clip, pre, camera, 0.1);
-  uint32_t a_pieces = 0;
-  for (const lamps::Lamp& l : lights.given()) a_pieces += (l.key - 1) >> 6 == 39;
-  std::printf(
-      "glow::Lights: %zu given after a new view's first read, %zu after two; prop A cut into 5: %u of its pieces given "
-      "(%zu in all, %zu props)\n",
-      lights_first, lights_second, a_pieces, lights.given().size(), lights.props().size());
-  Check(
-      lights_first == 4 && lights_second == 4 && a_pieces == 5 && lights.given().size() == 6 &&
-          lights.props().size() == 2,
-      "glow::Lights: a prop's pieces not given at a new view's first read, or a prop cut anew given old pieces beside "
-      "new");
-  Check(arrived == 2 && arrived_again == 0, "glow::Lights: the props that a new view brought are not told once");
-  // A third prop in play: found in two reads; at a cut a fourth at the first.
-  {
-    std::vector<glow::Piece> more = recut;
-    more.push_back(piece(7, 0, 55, 0, 2, 300));
-    size_t given[4];
-    for (int k = 0; k < 2; ++k) {
-      lights.Update(more, gs, clip, pre, camera, 0.15 + 0.05 * k);
-      given[k] = lights.props().size();
-    }
-    more.push_back(piece(6, 0, 56, 0, 3, 300));
-    lights.NewView();
-    lights.Update(more, gs, clip, pre, camera, 0.25);
-    given[2] = lights.props().size();
-    const auto& came = lights.arrival();
-    std::printf(
-        "glow::Lights: a prop more in play: %zu props after one read, %zu after two; another at a cut: %zu after "
-        "one (%u told, %.0f cm wide)\n",
-        given[0], given[1], given[2], came.props, came.high[0] - came.low[0]);
-    Check(given[0] == 2 && given[1] == 3 && given[2] == 4 && came.props == 1 && came.high[0] > came.low[0],
-          "glow::Lights: a prop is not given at its second read, or at a cut's first");
-    // (Gone again: not found within a second of their coming.)
-    for (int u = 0; u < 12; ++u) lights.Update(recut, gs, clip, pre, camera, 0.3 + 0.05 * u);
-    Check(lights.props().size() == 2, "glow::Lights: props found for a moment are kept");
-  }
-  // Prop B not found (settled): its last pieces given; then its light going, faded.
-  for (int u = 0; u < 40; ++u) lights.Update({recut.begin() + 1, recut.end()}, gs, clip, pre, camera, 2.0 + 0.05 * u);
-  float b_colour = -1;
-  for (const lamps::Lamp& l : lights.given())
-    if ((l.key - 1) >> 6 == 12) b_colour = l.color[0];
-  Check(b_colour == 796, "glow::Lights: a settled prop not found is not given its last pieces whole");
-  // Props come within a second, then not found in view for 8 updates: going, their pieces given fading out.
-  lights.Clear();
-  lights.Update(pieces, gs, clip, pre, camera, 10.0);
-  lights.Update(pieces, gs, clip, pre, camera, 10.05);
-  for (int u = 1; u <= 8; ++u) lights.Update({}, gs, clip, pre, camera, 10.05 + 0.05 * u);
-  float a_fading = -1;
-  for (const lamps::Lamp& l : lights.given())
-    if ((l.key - 1) >> 6 == 39) a_fading = l.color[0];
-  std::printf("glow::Lights: props going: %zu pieces given, prop A's at %.1f of 214 nits\n", lights.given().size(),
-              a_fading);
-  Check(lights.given().size() == 4 && a_fading > 0 && a_fading < 214 && lights.props().empty(),
-        "glow::Lights: a prop going is not given its pieces fading");
-  // Many props (200 of 8 pieces, one section's at 214 nits, and one 9x as bright 20 m off, near the brightest a
-  // section's glow can be: survey::kEmissiveMaxSample): whole props given, the most important first (light over
-  // distance squared: the bright far one, then the nearest) while their pieces fit in kMaxGiven less kRoomForGoing.
-  std::vector<glow::Piece> many;
-  for (uint32_t f = 0; f < 200; ++f)
-    for (uint32_t c = 0; c < 8; ++c) {
-      glow::Piece p = piece(f % points.size(), 100.0f * (f / points.size()) + 10.0f * c, 39, c, f, 214);
-      p.centre[1] += 3.0f * f;
-      many.push_back(p);
-    }
-  for (uint32_t c = 0; c < 8; ++c) many.push_back(piece(0, 2000.0f + 10.0f * c, 39, c, 200, 214 * 9));
-  const uint32_t many_props = 201;
-  // Each prop's share of its light given (-1: a prop part given, or its pieces at more than one share), by its
-  // pieces' centres (each piece's own).
-  std::map<std::array<float, 3>, uint32_t> piece_at;
-  for (size_t i = 0; i < many.size(); ++i)
-    piece_at[{many[i].centre[0], many[i].centre[1], many[i].centre[2]}] = static_cast<uint32_t>(i);
-  const auto shares_of = [&](const glow::Lights& l) {
-    std::vector<float> share(many_props, 0.0f);
-    std::vector<int> count(many_props, 0);
-    for (const lamps::Lamp& g : l.given()) {
-      const auto it = piece_at.find({g.position[0], g.position[1], g.position[2]});
-      if (it == piece_at.end()) continue;
-      const glow::Piece& p = many[it->second];
-      const float s = g.color[0] / p.glow[0];
-      if (count[p.found]++ != 0 && std::fabs(s - share[p.found]) > 1e-5f) share[p.found] = -1;
-      if (count[p.found] == 1) share[p.found] = s;
-    }
-    for (uint32_t f = 0; f < many_props; ++f)
-      if (count[f] != 0 && count[f] != 8) share[f] = -1;
-    return share;
-  };
-  const auto distance_of = [&](uint32_t f, const float from[3]) {
-    double c[3] = {};
-    for (const glow::Piece& p : many)
-      if (p.found == f)
-        for (int a = 0; a < 3; ++a) c[a] += p.centre[a] / 8.0;
-    return std::sqrt((c[0] - from[0]) * (c[0] - from[0]) + (c[1] - from[1]) * (c[1] - from[1]) +
-                     (c[2] - from[2]) * (c[2] - from[2]));
-  };
-  lights.Clear();
-  lights.Update(many, gs, clip, pre, camera, 20.0);
-  lights.Update(many, gs, clip, pre, camera, 20.05);
-  std::vector<float> share = shares_of(lights);
-  bool props_whole = true;
-  uint32_t given_props = 0;
-  double farthest_given = 0, nearest_not = 1e30;
-  for (uint32_t f = 0; f < 200; ++f) {
-    props_whole = props_whole && (share[f] == 0 || share[f] == 1);
-    given_props += share[f] == 1;
-    if (share[f] == 1) farthest_given = std::max(farthest_given, distance_of(f, camera));
-    else nearest_not = std::min(nearest_not, distance_of(f, camera));
-  }
-  const glow::Lights::RoomStats first_room = lights.room_stats();
-  std::printf(
-      "glow::Lights: 200 props of 8 pieces and a bright one 20 m off: %zu lights given (kMaxGiven %u less %u), the "
-      "bright one's share %.2f, %u of the 200 whole (the farthest %.0f cm off, the nearest left out %.0f); past the "
-      "room %u, going %u, cut %u\n",
-      lights.given().size(), glow::kMaxGiven, glow::kRoomForGoing, share[200], given_props, farthest_given, nearest_not,
-      first_room.past, first_room.going, first_room.cut);
-  Check(lights.given().size() == glow::kMaxGiven - glow::kRoomForGoing && share[200] == 1 && props_whole &&
-            given_props == (glow::kMaxGiven - glow::kRoomForGoing) / 8 - 1 && farthest_given <= nearest_not &&
-            first_room.past == many_props - given_props - 1 && first_room.going == 0 && first_room.cut == 0,
-        "glow::Lights: not whole props, the most important first, within kMaxGiven less kRoomForGoing");
-  {
-    // A glow past the brightest a section's can be (a sample's most, survey::kEmissiveMaxSample, which a running mean
-    // never passes) is no glow of the game's: refused; one just under it given (2026-12-11: a section's mean that ran
-    // away to 10^20 was the glow lights' light).
-    const float most = ff7rt::survey::kEmissiveMaxSample;
-    size_t given[2] = {};
-    for (int past = 0; past < 2; ++past) {
-      glow::Lights bound;
-      const std::vector<glow::Piece> one = {piece(8, 0, 39, 0, 0, most * (past != 0 ? 1.01f : 0.99f))};
-      bound.Update(one, gs, clip, pre, camera, 30.0);
-      bound.Update(one, gs, clip, pre, camera, 30.05);
-      given[past] = bound.given().size();
-    }
-    std::printf(
-        "glow::Lights: a piece at %.0f nits given %zu light, one at %.0f %zu (the most a section's glow can "
-        "be %.0f)\n",
-        most * 0.99f, given[0], most * 1.01f, given[1], most);
-    Check(given[0] == 1 && given[1] == 0,
-          "glow::Lights: a glow past the brightest a section's can be given, or one under it not");
-  }
-  // A walk past them, 2 m/s along x for 10 s (an update each find, every glow::kFindFrames-th frame at the ship's
-  // hall's 50 frames a second: 80 ms): props trade their room as the camera moves, and none switches (its share moves
-  // at most a fade step's worth an update: the smoothstep's slope 1.5 times the update's 80 ms over the quarter
-  // second), none goes cut, the list within kMaxGiven.
-  const double step_s = glow::kFindFrames / 50.0;
-  float at[3] = {camera[0], camera[1], camera[2]};
-  double t = 30.0;
-  lights.Clear();
-  lights.Update(many, gs, clip, pre, at, t);
-  lights.Update(many, gs, clip, pre, at, t += step_s);
-  share = shares_of(lights);
-  float worst_step = 0;
-  uint32_t began_going = 0, began_coming = 0, cut = 0, most_going = 0;
-  size_t most_given = 0;
-  bool walk_whole = true;
-  for (int u = 0; u < static_cast<int>(10.0 / step_s); ++u) {
-    at[0] += static_cast<float>(200.0 * step_s);
-    lights.Update(many, gs, clip, pre, at, t += step_s);
-    const std::vector<float> now_share = shares_of(lights);
-    for (uint32_t f = 0; f < many_props; ++f) {
-      walk_whole = walk_whole && now_share[f] >= 0;
-      worst_step = std::max(worst_step, std::fabs(now_share[f] - share[f]));
-      began_going += share[f] == 1 && now_share[f] < 1;
-      began_coming += share[f] == 0 && now_share[f] > 0;
-    }
-    share = now_share;
-    cut += lights.room_stats().cut;
-    most_going = std::max(most_going, lights.room_stats().going);
-    most_given = std::max(most_given, lights.given().size());
-  }
-  std::printf(
-      "glow::Lights: a walk past them, 20 m in 10 s: %u props began to go and %u to come for their room (at most %u "
-      "going at once), %u cut at once; a prop's share moved at most %.3f an update; at most %zu lights given\n",
-      began_going, began_coming, most_going, cut, worst_step, most_given);
-  Check(walk_whole && began_going > 0 && cut == 0 && worst_step <= static_cast<float>(1.5 * step_s / 0.25) + 1e-3f &&
-            most_given <= glow::kMaxGiven,
-        "glow::Lights: on a walk a prop's light switches at the room's edge, goes cut, or passes kMaxGiven");
-  // A camera cut (NewView) 15 m on (every prop within its reach still): each prop's share at once, none part faded.
-  lights.NewView();
-  at[0] += 1500.0f;
-  lights.Update(many, gs, clip, pre, at, t += 0.05);
-  share = shares_of(lights);
-  bool at_once = true;
-  for (uint32_t f = 0; f < many_props; ++f) at_once = at_once && (share[f] == 0 || share[f] == 1);
-  Check(at_once, "glow::Lights: a camera cut leaves props' room fading");
-  // glow::Shows: a sphere of radius r (pi r^2 every way), a slab (A |c| two-sided), a one-sided sheet (A max(c, 0)).
-  const auto shows = [](float toward, float against, float across, float c) {
-    lamps::Lamp l{};
-    l.direction[2] = toward + against + across;
-    l.spot_scale = toward;
-    l.extra = against;
-    const float s = std::sqrt(std::max(0.0f, 1 - c * c));
-    const float dir[3] = {s, 0, c};
-    return glow::Shows(l, dir);
-  };
-  const float pi = 3.14159265f, r = 10, a = 1000;
-  float worst = 0;
-  for (float c = -1; c <= 1.0001f; c += 0.125f) {
-    worst = std::max(worst, std::fabs(shows(pi * r * r, pi * r * r, pi * r * r, c) - pi * r * r) / (pi * r * r));
-    worst = std::max(worst, std::fabs(shows(a, a, 0, c) - a * std::fabs(c)) / a);
-    worst = std::max(worst, std::fabs(shows(a, 0, 0, c) - a * std::max(c, 0.0f)) / a);
-  }
-  Check(worst < 1e-4f, "glow::Shows: a sphere, a slab or a one-sided sheet not shown as its projected area");
-}
-
-// Stage 7 item 6, the glow lights' tree (glow::BuildTree, glow_shared.h's nodes), and its walk as
-// glow_lights.hlsli's GlowImportance has it.
-struct TreeNode {
-  float centre[3];
-  float radius;
-  float light;
-  uint32_t axis;
-  float cone;
-  uint32_t child;
-};
-
-void AxisDecode(uint32_t v, float d[3]) {
-  for (int a = 0; a < 3; ++a) d[a] = static_cast<float>((v >> (10 * a)) & 0x3FFu) / 511.5f - 1;
-}
-
-// The axis made unit (for angles: acos of a dot 0.3% short of 1 is 77 mrad).
-void UnitAxis(uint32_t v, float d[3]) {
-  AxisDecode(v, d);
-  const float length = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
-  for (int a = 0; a < 3; ++a) d[a] /= length;
-}
-
-// A cone's half angle from its term (glow::BuildTree's ConeTerm, less the axis's 3e-3 margin).
-float TermSpread(float cone) {
-  const float t = cone - 3e-3f;
-  return t <= 1 ? std::asin(std::max(t, 0.0f)) : 1.57079633f * t;
-}
-
-float Importance(const TreeNode& node, const float p[3], const float n[3]) {
-  const float to[3] = {node.centre[0] - p[0], node.centre[1] - p[1], node.centre[2] - p[2]};
-  const float d2 = to[0] * to[0] + to[1] * to[1] + to[2] * to[2], r2 = node.radius * node.radius;
-  if (!(d2 > r2)) return node.light / std::max(r2, 1.0f);
-  const float inv_d = 1 / std::sqrt(d2), sin_b = node.radius * inv_d;
-  float axis[3];
-  AxisDecode(node.axis, axis);
-  float cos_w = -(axis[0] * to[0] + axis[1] * to[1] + axis[2] * to[2]) * inv_d;
-  if ((node.child & FF7RT_GLOW_TWO_SIDED) != 0) cos_w = std::fabs(cos_w);
-  const float near_i = std::clamp((n[0] * to[0] + n[1] * to[1] + n[2] * to[2]) * inv_d + sin_b, 0.0f, 1.0f);
-  const float near_o = std::clamp(cos_w + node.cone + sin_b, 0.0f, 1.0f);
-  return node.light * near_i * near_o / d2;
-}
-
-// The tree over lights of each form (a flat one-sided disc, a flat two-sided sheet, one-sided with sides, every way)
-// at random places, sizes and axes: every light one leaf; a node's sphere round its children's, its light their sum,
-// its cone round theirs (within the axes' rounding, 1.7 mrad each: the cone's term carries a margin for it); at random
-// points and normals, a node whose child has an importance has one too and every light with an importance is walked
-// to at a chance above 0 (nothing that may light the point is cut off), and a light that shows any of itself toward a
-// point far off along a direction (glow::Shows) is not cut off by its own cone. Reported: the walks' mean chance of
-// ending where both children's importance is 0 (no light: a sample spent on nothing).
-void TreeChecks() {
-  namespace lamps = ff7rt::lamps;
-  namespace glow = ff7rt::glow;
-  uint32_t seed = 12345;
-  const auto random = [&]() {
-    seed = seed * 1664525u + 1013904223u;
-    return (seed >> 8) * (1.0f / 16777216.0f);
-  };
-  const auto unit = [&](float d[3]) {
-    for (;;) {
-      for (int a = 0; a < 3; ++a) d[a] = 2 * random() - 1;
-      const float length = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
-      if (length > 0.1f && length <= 1) {
-        for (int a = 0; a < 3; ++a) d[a] /= length;
-        return;
-      }
-    }
-  };
-  for (const uint32_t count : {1u, 2u, 3u, 300u, glow::kMaxGiven}) {
-    std::vector<lamps::Lamp> lights(count);
-    for (uint32_t i = 0; i < count; ++i) {
-      lamps::Lamp& l = lights[i];
-      for (int a = 0; a < 3; ++a) l.position[a] = 4000 * random() - 2000;
-      l.source_radius = 2 + 100 * random();
-      for (int a = 0; a < 3; ++a) l.color[a] = 5 + 1000 * random();
-      float axis[3];
-      unit(axis);
-      const float area = 3.14159265f * l.source_radius * l.source_radius;
-      const int form = static_cast<int>(i % 4);
-      const float toward = area, against = form == 1 || form == 3 ? area * (0.2f + random()) : 0.0f,
-                  across = form >= 2 ? area * (0.05f + random()) : 0.0f;
-      for (int a = 0; a < 3; ++a) l.direction[a] = axis[a] * (toward + against + across);
-      l.spot_scale = toward;
-      l.extra = against;
-      l.spot_cos = -2;
-      l.key = i + 1;
-      for (int s = 0; s < 3; ++s) l.marked |= static_cast<uint32_t>(1023 * random()) << (10 * s);
-    }
-    std::vector<uint8_t> bytes;
-    glow::TreeStats stats;
-    glow::BuildTree(lights.data(), count, &bytes, &stats);
-    const size_t nodes = bytes.size() / sizeof(TreeNode);
-    std::vector<TreeNode> tree(nodes);
-    if (nodes != 0) memcpy(tree.data(), bytes.data(), nodes * sizeof(TreeNode));
-    Check(nodes == size_t{2} * count - 1 && stats.nodes == nodes && stats.lights == count,
-          "glow::BuildTree: not 2 n - 1 nodes for " + std::to_string(count) + " lights");
-    if (nodes != size_t{2} * count - 1) continue;
-    // Each light one leaf, each node reached once; the bounds round their children's.
-    std::vector<int> leaf_of(count, 0), reached(nodes, 0);
-    std::vector<uint32_t> stack = {0};
-    float worst_sphere = 0, worst_light = 0, worst_cone = 0;
-    bool sides = true;
-    while (!stack.empty()) {
-      const uint32_t k = stack.back();
-      stack.pop_back();
-      if (k >= nodes || reached[k]++ != 0) continue;
-      const TreeNode& node = tree[k];
-      if ((node.child & FF7RT_GLOW_LEAF) != 0) {
-        const uint32_t i = node.child & FF7RT_GLOW_INDEX;
-        if (i < count) ++leaf_of[i];
-        continue;
-      }
-      const uint32_t c = node.child & FF7RT_GLOW_INDEX;
-      if (c + 1 >= nodes) {
-        Check(false, "glow::BuildTree: a child past the nodes");
-        continue;
-      }
-      stack.push_back(c);
-      stack.push_back(c + 1);
-      float axis[3];
-      UnitAxis(node.axis, axis);
-      const float spread = TermSpread(node.cone);
-      for (const uint32_t ck : {c, c + 1}) {
-        const TreeNode& ch = tree[ck];
-        float d2 = 0;
-        for (int a = 0; a < 3; ++a) d2 += (ch.centre[a] - node.centre[a]) * (ch.centre[a] - node.centre[a]);
-        worst_sphere = std::max(worst_sphere, std::sqrt(d2) + ch.radius - node.radius);
-        if ((ch.child & FF7RT_GLOW_TWO_SIDED) != 0 && (node.child & FF7RT_GLOW_TWO_SIDED) == 0) sides = false;
-        if (spread < 3.13f) {
-          float ch_axis[3];
-          UnitAxis(ch.axis, ch_axis);
-          const float cosine =
-              std::clamp(axis[0] * ch_axis[0] + axis[1] * ch_axis[1] + axis[2] * ch_axis[2], -1.0f, 1.0f);
-          const float ch_spread = TermSpread(ch.cone);
-          worst_cone = std::max(worst_cone, std::acos(cosine) + ch_spread - spread);
-        }
-      }
-      worst_light = std::max(worst_light, std::fabs(tree[c].light + tree[c + 1].light - node.light) / node.light);
-    }
-    bool once = std::all_of(reached.begin(), reached.end(), [](int r) { return r == 1; });
-    for (uint32_t i = 0; i < count; ++i) once = once && leaf_of[i] == 1;
-    std::printf(
-        "glow::BuildTree: %u lights, %zu nodes, %u steps deep; children's spheres past their node's at most "
-        "%.4f cm, cones %.5f rad, light sums off %.2e\n",
-        count, nodes, stats.depth, worst_sphere, worst_cone, worst_light);
-    Check(once, "glow::BuildTree: a light not one leaf, or a node not reached once");
-    Check(worst_sphere <= 0.01f && worst_cone <= 4e-3f && worst_light <= 1e-5f && sides,
-          "glow::BuildTree: a node's bounds not round its children's");
-    // At random points: no child with an importance under a node with none; every light with one walked to.
-    int cut_off = 0, unwalked = 0, lit = 0;
-    double dead_sum = 0, dead_most = 0;
-    for (int trial = 0; trial < 2000; ++trial) {
-      float p[3], n[3];
-      for (int a = 0; a < 3; ++a) p[a] = 6000 * random() - 3000;
-      if (trial % 4 == 0 && count > 0) {  // (near a light: within twice its radius)
-        const lamps::Lamp& l = lights[static_cast<uint32_t>(random() * count) % count];
-        float d[3];
-        unit(d);
-        for (int a = 0; a < 3; ++a) p[a] = l.position[a] + d[a] * l.source_radius * 2 * random();
-      }
-      unit(n);
-      for (size_t k = 0; k < nodes; ++k) {
-        if ((tree[k].child & FF7RT_GLOW_LEAF) != 0) continue;
-        const uint32_t c = tree[k].child & FF7RT_GLOW_INDEX;
-        if ((Importance(tree[c], p, n) > 0 || Importance(tree[c + 1], p, n) > 0) && !(Importance(tree[k], p, n) > 0))
-          ++cut_off;
-      }
-      if (!(Importance(tree[0], p, n) > 0)) continue;
-      ++lit;
-      double dead = 0;
-      std::vector<double> chance_of(nodes, 0.0);
-      std::vector<std::pair<uint32_t, double>> walk = {{0u, 1.0}};
-      while (!walk.empty()) {
-        const auto [k, chance] = walk.back();
-        walk.pop_back();
-        chance_of[k] = chance;
-        if ((tree[k].child & FF7RT_GLOW_LEAF) != 0) continue;
-        const uint32_t c = tree[k].child & FF7RT_GLOW_INDEX;
-        const double ia = Importance(tree[c], p, n), ib = Importance(tree[c + 1], p, n);
-        if (!(ia + ib > 0)) {
-          dead += chance;
-          continue;
-        }
-        if (ia > 0) walk.push_back({c, chance * ia / (ia + ib)});
-        if (ib > 0) walk.push_back({c + 1, chance * ib / (ia + ib)});
-      }
-      for (size_t k = 0; k < nodes; ++k)
-        if ((tree[k].child & FF7RT_GLOW_LEAF) != 0 && Importance(tree[k], p, n) > 0 && !(chance_of[k] > 0)) ++unwalked;
-      dead_sum += dead;
-      dead_most = std::max(dead_most, dead);
-    }
-    // A light toward a point far off along a direction it shows: not cut off by its leaf's cone.
-    int shown_cut = 0;
-    for (size_t k = 0; k < nodes; ++k) {
-      if ((tree[k].child & FF7RT_GLOW_LEAF) == 0) continue;
-      const lamps::Lamp& l = lights[tree[k].child & FF7RT_GLOW_INDEX];
-      const float most = std::max(
-          l.spot_scale, std::max(l.extra, std::sqrt(l.direction[0] * l.direction[0] + l.direction[1] * l.direction[1] +
-                                                    l.direction[2] * l.direction[2]) -
-                                              l.spot_scale - l.extra));
-      for (int j = 0; j < 64; ++j) {
-        float dir[3];
-        unit(dir);
-        if (!(glow::Shows(l, dir) > 1e-3f * most)) continue;
-        const float p[3] = {l.position[0] + dir[0] * 1e5f, l.position[1] + dir[1] * 1e5f,
-                            l.position[2] + dir[2] * 1e5f};
-        const float n[3] = {-dir[0], -dir[1], -dir[2]};
-        if (!(Importance(tree[k], p, n) > 0)) ++shown_cut;
-      }
-    }
-    std::printf(
-        "glow::BuildTree: at 2000 points (%d lit), %d nodes cut off over a child with an importance, %d "
-        "lights with an importance not walked to; %d directions a light shows cut off by its cone; a walk ends "
-        "on no light at a chance of %.3f on average, %.3f at most\n",
-        lit, cut_off, unwalked, shown_cut, lit > 0 ? dead_sum / lit : 0.0, dead_most);
-    Check(cut_off == 0 && unwalked == 0 && shown_cut == 0,
-          "glow::BuildTree: the walk cuts off a light that may light a point");
-  }
-}
-
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -752,7 +170,7 @@ int main(int argc, char** argv) {
     Check(ff7rt::lamps::SameLight(stamped, l), "giving a pattern to a light changed its identity");
     float centre[3]{}, radius = 0;
     ff7rt::lamps::ViewSphere(stamped, centre, &radius);
-    Check(radius == 200, "patterned lamp uses glow prop bound");
+    Check(radius == 200, "a patterned lamp has a found lamp's bound");
     for (uint32_t i = 1; i < FF7RT_PATTERN_SLOTS; ++i) {
       l.position[0] += 2;
       const auto next = slots.Take(l, 1);
@@ -1662,7 +1080,7 @@ int main(int argc, char** argv) {
       whole &= l != nullptr && l->color[0] == 5000 && !steady(l) && steady(find(still));
       one &= list.lamps().size() == 2;
       came += list.stats().came;
-      moved_count += list.stats().followed;
+      moved_count += list.stats().moved;
     }
     std::printf("a lamp carried 14 updates past another: found moved %u times, %u came anew, %s\n", moved_count, came,
                 whole ? "its light whole" : "ITS LIGHT NOT WHOLE");
@@ -1910,17 +1328,18 @@ int main(int argc, char** argv) {
   // those that the direct light reads and the light it has beside that among those drawn from. Build 45: each cell's
   // lists in their order and counted (lamp_marks.h); a grid past kGridMaxEntries coarsened, not dropped. `coarse`:
   // whether the grid must have been coarsened (and kept).
-  const auto check_grid = [&](const std::string& name, const std::vector<ff7rt::lamps::Lamp>& lamps,
-                              std::optional<bool> coarse) {
+  const auto check_one = [&](const std::string& name, const std::vector<ff7rt::lamps::Lamp>& lamps,
+                             std::optional<bool> coarse, const float* eye) {
     std::vector<uint8_t> grid;
     ff7rt::lamps::GridStats stats;
-    ff7rt::lamps::BuildGrid(lamps.data(), static_cast<uint32_t>(lamps.size()), &grid, &stats);
+    ff7rt::lamps::BuildGrid(lamps.data(), static_cast<uint32_t>(lamps.size()), &grid, &stats, eye);
+    const uint32_t head = eye != nullptr ? 32 : 0;  // the near grid's header, or the wide one's
     float origin[3], inv_cell;
     uint32_t dims[3], entries_at;
-    memcpy(origin, grid.data(), 12);
-    memcpy(&inv_cell, grid.data() + 12, 4);
-    memcpy(dims, grid.data() + 16, 12);
-    memcpy(&entries_at, grid.data() + 28, 4);
+    memcpy(origin, grid.data() + head, 12);
+    memcpy(&inv_cell, grid.data() + head + 12, 4);
+    memcpy(dims, grid.data() + head + 16, 12);
+    memcpy(&entries_at, grid.data() + head + 28, 4);
     const uint32_t cells = dims[0] * dims[1] * dims[2];
     const size_t entries = cells == 0 ? 0 : (grid.size() - entries_at) / 4;
     const auto live = [](const ff7rt::lamps::Lamp& l) { return l.color[0] > 0 || l.color[1] > 0 || l.color[2] > 0; };
@@ -1930,7 +1349,7 @@ int main(int argc, char** argv) {
     };
     const auto cell_at = [&](size_t k) {
       uint32_t w[2] = {};
-      memcpy(w, grid.data() + 32 + k * 8, 8);
+      memcpy(w, grid.data() + entries_at - (cells - k) * 8, 8);
       return Cell{w[0] & 0xFFFF, w[0] >> FF7RT_LAMP_CELL_OWN_SHIFT, w[1] & FF7RT_LAMP_CELL_MOST,
                   w[1] >> FF7RT_LAMP_CELL_LIFTED_SHIFT & FF7RT_LAMP_CELL_MOST, w[1] >> FF7RT_LAMP_CELL_GONE_SHIFT};
     };
@@ -2019,7 +1438,7 @@ int main(int argc, char** argv) {
           if (!own && !(added > 0)) continue;
           ++lit_pairs;
           if (cells != 0 && !in_grid) {
-            ++outside_lit;
+            outside_lit += eye == nullptr;  // (past the near one the wide one answers)
             continue;
           }
           if (cells == 0) continue;
@@ -2059,15 +1478,18 @@ int main(int argc, char** argv) {
         name.c_str(), lamps.size(), live_lamps, dims[0], dims[1], dims[2], cells != 0 ? 1 / inv_cell : 0.0f,
         stats.coarsened, entries, grid.size(), most, most_own, most_lifted, points, points != 0 ? listed / points : 0.0,
         points != 0 ? listed_own / points : 0.0, lit_pairs, missing, outside_lit, bad_order, bad_chance);
-    Check(cells != 0 && cells <= ff7rt::lamps::kGridMaxCells && entries <= ff7rt::lamps::kGridMaxEntries &&
+    Check(cells != 0 && cells <= (eye != nullptr ? 8000 : ff7rt::lamps::kGridMaxCells) &&
+              entries <= (eye != nullptr ? ff7rt::lamps::kNearGridMaxEntries : ff7rt::lamps::kGridMaxEntries) &&
               grid.size() <= ff7rt::lamps::kGridMaxBytes,
           name + ": the grid is not made or past its caps");
     Check(missing == 0 && outside_lit == 0, name + ": a lamp that lights a point is not in its cell");
     Check(bad_order == 0 && summed == entries, name + ": a cell's lists out of their order or not counted");
     Check(bad_chance == 0, name + ": the chances of a cell's lamps do not sum up to 1");
-    Check(stats.entries == entries && stats.most == most && stats.most_own == most_own &&
-              stats.most_lifted == most_lifted && stats.dims[0] == dims[0] && stats.dims[1] == dims[1] &&
-              stats.dims[2] == dims[2],
+    Check(eye != nullptr
+              ? stats.near_entries == entries && stats.near_own == most_own && stats.near_lifted == most_lifted
+              : stats.entries == entries && stats.most == most && stats.most_own == most_own &&
+                    stats.most_lifted == most_lifted && stats.dims[0] == dims[0] && stats.dims[1] == dims[1] &&
+                    stats.dims[2] == dims[2],
           name + ": the grid's stats are not what it holds");
     if (coarse) Check(*coarse == (stats.coarsened != 0), name + (*coarse ? ": not coarsened" : ": coarsened"));
     if (drawn_points == 0) return;
@@ -2081,6 +1503,22 @@ int main(int argc, char** argv) {
     // reaches: there it is still to be well better than any lamp as often as another.)
     Check(spread < (stats.coarsened > 1 ? spread_even * 0.8 : 3) && spread <= spread_even * 1.05,
           name + ": the lamps are not drawn as they light a cell");
+  };
+  // The wide grid; then, with the camera at the first lamp, the near one where there is one.
+  const auto check_grid = [&](const std::string& name, const std::vector<ff7rt::lamps::Lamp>& lamps,
+                              std::optional<bool> coarse) {
+    check_one(name, lamps, coarse, nullptr);
+    std::vector<uint8_t> bytes;
+    ff7rt::lamps::GridStats made;
+    const auto start = std::chrono::steady_clock::now();
+    for (int k = 0; k < 20; ++k) {
+      bytes.clear();
+      ff7rt::lamps::BuildGrid(lamps.data(), static_cast<uint32_t>(lamps.size()), &bytes, &made, lamps[0].position);
+    }
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count() / 20;
+    std::printf("  both grids made in %.2f ms, %zu bytes; the wide one's cells %.0f cm, the near one %s\n", ms,
+                bytes.size(), made.cell, made.near_entries != 0 ? "there" : "left out");
+    if (made.near_entries != 0) check_one(name + ", near", lamps, {}, lamps[0].position);
   };
   // The same lamps with the light that they are given beside their own, in a picture as bright as Kalm's inn.
   const auto lift = [](std::vector<ff7rt::lamps::Lamp> lamps) {
@@ -2153,8 +1591,6 @@ int main(int argc, char** argv) {
     check_grid("lights_f9367 four times over, twice as large", crowd, true);
     check_grid("lights_f9367 four times over, twice as large, lifted", lift(crowd), true);
   }
-  GlowChecks(clip, pre, camera, translated_camera);
-  TreeChecks();
   if (g_failures == 0) std::printf("PASS\n");
   return g_failures == 0 ? 0 : 1;
 }

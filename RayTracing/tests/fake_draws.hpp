@@ -400,6 +400,7 @@ class FakeDraws {
     r.shadow = shadow_;
     r.casts = shadow_ || f.casts;
     r.section = Section(f);
+    r.one_sided = !shadow_ && !f.masked();  // (the captures do not say)
     if (f.skinned() && f.model != 0) {
       using Cut = capture::DrawRecord::Cut;
       r.cut = f.model == DrawLayout::kHairModel ? Cut::kHair : Cut::kOther;

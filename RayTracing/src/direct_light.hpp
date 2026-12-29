@@ -74,7 +74,6 @@ struct Inputs {
   bool no_glossy_ris = false;
   bool check_prev_fit = false;  // in-game: sync with AtLightingDraw's previous Fit verdict (scene_fit::kPrevVerdictAt)
   bool cut = false;             // a camera cut's first frame (kFlagCut)
-  bool fills_cast = false;      // characters shade the game's broad fill lights (kFlagFills)
   uint32_t test_bits = 0;       // tests: the add-on's g_pt_debug
   uint32_t di_candidates = 8;
   float di_m_cap = 20.0f;

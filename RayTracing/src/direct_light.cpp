@@ -330,16 +330,15 @@ bool Record(ID3D12GraphicsCommandList* list, const Inputs& in, std::string* why)
   c.alpha_records = in.alpha_limits[0];
   c.alpha_uv_slots = in.alpha_limits[1];
   c.alpha_mask_slots = in.alpha_limits[2];
-  c.flags = (in.soft_lamp ? kFlagSoftLamp : 0u) | (in.soft_sun ? kFlagSoftSun : 0u) |
-            (in.temporal ? kFlagTemporal : 0u) | (in.velocity.ptr != 0 ? kFlagVelocity : 0u) |
-            (in.lamp_remap != 0 && in.prev_lamp_count > 0 ? kFlagRemap : 0u) | (in.has_sun ? kFlagHasSun : 0u) |
-            (in.fresh ? kFlagFresh : 0u) | (in.no_permute ? kFlagNoPermute : 0u) | (in.sun_only ? kFlagSunOnly : 0u) |
-            (in.no_ssao ? kFlagNoSsao : 0u) | (in.no_glossy_ris ? kFlagNoGlossyRis : 0u) |
-            (in.check_prev_fit ? kFlagCheckPrevFit : 0u) | (in.cut ? kFlagCut : 0u) |
-            (in.fills_cast ? kFlagFills : 0u) | (in.sun_scaled ? kFlagSunScaled : 0u) |
-            (in.lamp_remap != 0 && in.prev_lamp_count > 0 && in.lamps_then != 0 ? kFlagThen : 0u) |
-            ((in.test_bits & 0xFFu) << kTestBitsShift) | (std::min(in.pairs, 3u) << kPairsShift) |
-            (in.level_map != nullptr ? kFlagLevelMap : 0u);
+  c.flags =
+      (in.soft_lamp ? kFlagSoftLamp : 0u) | (in.soft_sun ? kFlagSoftSun : 0u) | (in.temporal ? kFlagTemporal : 0u) |
+      (in.velocity.ptr != 0 ? kFlagVelocity : 0u) | (in.lamp_remap != 0 && in.prev_lamp_count > 0 ? kFlagRemap : 0u) |
+      (in.has_sun ? kFlagHasSun : 0u) | (in.fresh ? kFlagFresh : 0u) | (in.no_permute ? kFlagNoPermute : 0u) |
+      (in.sun_only ? kFlagSunOnly : 0u) | (in.no_ssao ? kFlagNoSsao : 0u) | (in.no_glossy_ris ? kFlagNoGlossyRis : 0u) |
+      (in.check_prev_fit ? kFlagCheckPrevFit : 0u) | (in.cut ? kFlagCut : 0u) | (in.sun_scaled ? kFlagSunScaled : 0u) |
+      (in.lamp_remap != 0 && in.prev_lamp_count > 0 && in.lamps_then != 0 ? kFlagThen : 0u) |
+      ((in.test_bits & 0xFFu) << kTestBitsShift) | (std::min(in.pairs, 3u) << kPairsShift) |
+      (in.level_map != nullptr ? kFlagLevelMap : 0u);
   c.frame = in.frame;
   c.lamp_count = in.lamps != 0 ? in.lamp_count : 0u;
   c.di_candidates = in.di_candidates;

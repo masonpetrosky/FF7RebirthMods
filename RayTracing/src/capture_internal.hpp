@@ -370,6 +370,7 @@ struct Manager::Impl {
     // the albedo keep theirs in masks and albedo). The stuck line gives them: a group out of the main view is found
     // by the shadow mesh passes alone (session 34).
     uint64_t found_frame[kPassKinds] = {};
+    uint64_t drawn_frame = 0;  // and of the last one of a mesh pass whose work list drew it, not only its batch held it
     uint32_t counts[kPassKinds][5] = {};
     float origin[3] = {};
     bool has_origin = false, logged = false;
@@ -669,7 +670,8 @@ struct Manager::Impl {
                                   uint32_t first);
   bool RecordMeshletProps(ID3D12GraphicsCommandList* list, ListWork* work);
   static void StageDrawsRecord(ID3D12GraphicsCommandList* list, ListWork* work, ID3D12Resource* stage_res,
-                               ID3D12Resource* masks_res, ID3D12DescriptorHeap* bound = nullptr);
+                               ID3D12Resource* masks_res, ID3D12Resource* places_res,
+                               ID3D12DescriptorHeap* bound = nullptr);
   bool AllocateStage(uint32_t bytes, uint32_t* offset);  // in the staging ring; false when it went round too soon
   void DropSections();  // sections not drawn in the last kSectionUnseenFrames draw frames
   // The captures of the groups' materials (Group::Capture): masks at the masked prepass, albedo at the base pass.
@@ -850,6 +852,12 @@ struct Manager::Impl {
   static constexpr uint32_t kStageBytes = 96u << 20;
   static constexpr uint64_t kStageLapPresents = 2 * kDrawBlockPresents;
   ID3D12Resource* stage_ = nullptr;
+  // The game's table of its props (scene_places.h): whether a new copy is wanted, and the present the last is of. One
+  // so many presents old is of another place, as likely as not.
+  static constexpr uint32_t kPlacesPresents = 240;
+  ID3D12Resource* places_ = nullptr;
+  std::atomic<bool> places_wanted_{false};
+  uint64_t places_frame_ = kNoFrame;
   uint32_t stage_next_ = 0;
   uint64_t stage_lap_ = 0;    // the frame the ring last wrapped in
   uint32_t stage_stamp_ = 0;  // the last list's stamp (never 0: a slot never written holds 0)
@@ -916,6 +924,17 @@ struct Manager::Impl {
   // of that light from the people inside it: their faces had a sixth of the game's light (2026-12-25).
   std::unordered_map<uint64_t, uint64_t> bodies_;
   static constexpr uint64_t kBodyUnseenFrames = 18000;
+  // The mesh sections that a base pass draws from their front alone (DrawRecord::one_sided), as bodies_: a set's or a
+  // prop's. Seen from behind the game does not show them, and no light of ours meets them there either
+  // (scene_rays.hlsli, kAsDrawn): the portholes of Chapter 12's aircraft are holes in the cabin's lining alone, with
+  // the hull's skin whole behind them, and out of the cabin the game shows the land through it (2026-12-28).
+  std::unordered_map<uint64_t, uint64_t> one_sided_;
+  bool OneSided(uint64_t section) {
+    const auto it = one_sided_.find(section);
+    if (it == one_sided_.end()) return false;
+    it->second = draw_frames_;
+    return true;
+  }
   // Whether a section is one of them, drawn in this frame.
   bool TakeBody(uint64_t section) {
     const auto it = bodies_.find(section);
@@ -1042,12 +1061,13 @@ struct Manager::Impl {
     DrawWork work = DrawWork::kKeep;
     uint32_t triangles = 0, instance_first = 0;
     CutOutSection cut;
-    StagedUvs uvs;       // a cut-out prop's build: its UVs' slot (stamp 0: none, those in the soup stay)
-    bool prior = false;  // refits or places the section's prior BLAS (its last build's list is not submitted)
-    bool opaque = true;  // its BLAS's opacity: its instance's ID names a mesh record when it is not
-    bool fresh = false;  // its BLAS range was allocated in this list (never used by the GPU yet)
-    bool body = false;   // a person's or a creature's (bodies_)
-    uint64_t taken = 0;  // a character: its identity in the frame's taken set
+    StagedUvs uvs;           // a cut-out prop's build: its UVs' slot (stamp 0: none, those in the soup stay)
+    bool prior = false;      // refits or places the section's prior BLAS (its last build's list is not submitted)
+    bool opaque = true;      // its BLAS's opacity: its instance's ID names a mesh record when it is not
+    bool fresh = false;      // its BLAS range was allocated in this list (never used by the GPU yet)
+    bool body = false;       // a person's or a creature's (bodies_)
+    bool one_sided = false;  // all of it (one_sided_), and no body
+    uint64_t taken = 0;      // a character: its identity in the frame's taken set
     Range scratch;
     bool scratch_turn = false;                 // its scratch is an earlier build's of the batch: a barrier before it
     D3D12_RAYTRACING_GEOMETRY_DESC desc = {};  // its one geometry (`inputs` points at it once the items stay put)
@@ -1070,6 +1090,7 @@ struct Manager::Impl {
   };
   std::vector<DrawMember> draw_members_;
   std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> draw_geometries_;  // the characters' BLASes' geometries
+  FlatTable draw_people_;           // the Primitive buffers with a person or creature (bodies_), within the batch
   FlatTable draw_character_items_;  // a batch's characters: Primitive buffer -> its item + 1 (within the batch only)
   // A batch's cut-out props by the section their mesh has when drawn solid (DrawRecord::over): the first item of that
   // section + 1, and per item the next one of its section + 1 (empty in a batch with no cut-out prop).

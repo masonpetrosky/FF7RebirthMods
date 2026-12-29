@@ -28,17 +28,17 @@ import perf_session
 CROP = (2368, 535, 3840, 1263)
 TAKES = {
     "game_a": "enabled=0",
-    "old": "bake_test=8192",
+    "old": "capture_test=8192",
     "rt": "quality_mask=0",
     "pt": "path_traced=1",
     "rtq": "quality_mask=31",
     "ptq": "path_traced=1,quality_mask=32",
-    "rt_debug": "bake_test=16384",
+    "rt_debug": "capture_test=16384",
     "game_b": "enabled=0",
 }
 REPEAT = {
     "pt": TAKES["pt"],
-    "old_pt": "path_traced=1,bake_test=8192",
+    "old_pt": "path_traced=1,capture_test=8192",
     "old": TAKES["old"],
     "rt": TAKES["rt"],
     "old_again": TAKES["old"],

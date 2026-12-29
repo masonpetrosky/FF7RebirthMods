@@ -22,7 +22,8 @@ cbuffer Constants : register(b0) {
   uint lamp_count;
   float3 pre;  // translated = world + pre
   uint picks;
-  float most;  // what a lamp's light beside its own brings a surface that faces it at the most (nits; 0: as it comes)
+  float most;   // what a lamp's light beside its own brings a surface that faces it at the most (nits; 0: as it comes)
+  float alpha;  // the wall's roughness, squared: it shines for an eye 4 m before it
 };
 
 uint Pcg(inout uint state) {
@@ -40,7 +41,7 @@ void Basis(float3 n, out float3 t, out float3 b) {
 #include "../src/scene_rays.hlsli"
 #include "../src/lamps.hlsli"
 
-static const uint kLanes = 64, kDraws = 128, kAnswers = 5, kEverything = 0xFF;
+static const uint kLanes = 64, kDraws = 128, kAnswers = 7, kEverything = 0xFF;
 static const float kBias = 1;  // cm off the surface
 
 float Luminance(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
@@ -52,25 +53,34 @@ void Add(inout float4 sum, float3 light) { sum += float4(light, Luminance(light)
   uint state = (group.x * kLanes + lane + 1) * 0x9E3779B9u;
   Pcg(state);
   bool marked = false;
-  float4 one = 0, marking = 0, added = 0, all_added = 0;
+  float4 one = 0, marking = 0, added = 0, all_added = 0, gleamed = 0, all_gleamed = 0;
+  Shine shine;
+  shine.v = normalize(400 * n + float3(0, 130 - at.y, 60 - at.z));
+  shine.nov = dot(n, shine.v);
+  shine.f0 = 0.04;
+  shine.alpha = alpha;
+  shine.matt = 0.3;
   for (uint i = 0; i < kDraws; ++i) {
     uint marks;
     Add(one, LampsOverPiStochastic(at, n, kBias, kEverything, pre, state));
     Add(marking, LampsOverPiStochastic(at, n, kBias, kEverything, pre, state, marks, true));
     uint lamp;
-    float3 light;
-    if (AddedLight(at, n, pre, picks, most, state, lamp, light) &&
-        AddedSeen(lamp, at + n * kBias, pre, kEverything, state))
+    float3 light, gleam;
+    if (AddedLight(at, n, pre, picks, most, shine, state, lamp, light, gleam) &&
+        AddedSeen(lamp, at + n * kBias, pre, kEverything, state)) {
       Add(added, light);
+      Add(gleamed, gleam);
+    }
   }
   for (uint j = 0; j < lamp_count; ++j) {
-    float3 colour;
-    const float share = AddedShare(j * 64, at, n, pre, most, colour);
-    if (!(share > 0)) continue;
+    const AddedAt a = AddedFrom(j * 64, at, n, pre, most);
+    if (!(a.share > 0)) continue;
     uint seen = 0;
     for (uint i = 0; i < kDraws; ++i) seen += AddedSeen(j * 64, at + n * kBias, pre, kEverything, state);
-    all_added.rgb += colour * (share * float(seen) / 3.14159265);
-    all_added.w = max(all_added.w, share * max(colour.r, max(colour.g, colour.b)) / 3.14159265);  // (the strongest lamp's)
+    all_added.rgb += a.colour * (a.share * a.nol * float(seen) / 3.14159265);
+    all_gleamed.rgb += a.colour * (a.share * GleamOf(shine, n, a) * float(seen));
+    // (The strongest lamp's.)
+    all_added.w = max(all_added.w, a.share * a.nol * max(a.colour.r, max(a.colour.g, a.colour.b)) / 3.14159265);
   }
   const uint answer = (group.x * kLanes + lane) * kAnswers;
   Answers[answer] = float4(LampsOverPi(at, n, kBias, kEverything, pre, marked), 0);
@@ -78,4 +88,6 @@ void Add(inout float4 sum, float3 light) { sum += float4(light, Luminance(light)
   Answers[answer + 2] = marking;
   Answers[answer + 3] = all_added;
   Answers[answer + 4] = added;
+  Answers[answer + 5] = all_gleamed;
+  Answers[answer + 6] = gleamed;
 }

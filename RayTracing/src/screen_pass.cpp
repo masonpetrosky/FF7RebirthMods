@@ -98,9 +98,10 @@ DXGI_FORMAT TargetFormat(DXGI_FORMAT format) {
   }
 }
 
-// Bit 5 of the sun's and the lamps' flags: G-buffer D is bound.
-static uint32_t HairSideBit(const Inputs& in) {
-  return in.gbuffer_d.ptr != 0 ? 1u << 5 : 0u;
+// Bits 5 and 13 of the sun's and the lamps' flags: G-buffer D is bound; hair's highlight is ours, with C bound too
+// (hair_gleam.hlsli).
+static uint32_t HairBits(const Inputs& in) {
+  return in.gbuffer_d.ptr == 0 ? 0u : in.gbuffer_c.ptr == 0 || !in.hair_gleam ? 1u << 5 : 1u << 5 | 1u << 13;
 }
 
 // Bits 8-12 of the sun's and the lamps' flags and of the AO's trace mask (surface_rays.hlsli, PassRaysOf).
@@ -115,7 +116,7 @@ void PackConstants(const Inputs& in, uint32_t constants[kConstants]) {
     memcpy(constants, biases, sizeof(biases));
     constants[3] = HairWord(in.hair_bias, in.hair_lets);
     constants[8] = (in.sun_disc ? (in.shadow_pair ? 5u : 1u) : 0u) | (in.sun_scaled ? 2u : 0u) |
-                   (in.level_map != nullptr ? (in.level_alone ? 24u : 8u) : 0u) | HairSideBit(in) | BodyBits(in);
+                   (in.level_map != nullptr ? (in.level_alone ? 24u : 8u) : 0u) | HairBits(in) | BodyBits(in);
     constants[9] = in.sun_frame;
     constants[10] = in.sample_cell;
     constants[11] = in.section_slots;
@@ -123,8 +124,7 @@ void PackConstants(const Inputs& in, uint32_t constants[kConstants]) {
     const float biases[3] = {in.normal_bias, in.normal_scale, in.light_bias};
     memcpy(constants, biases, sizeof(biases));
     constants[3] = HairWord(in.hair_bias, in.hair_lets);
-    constants[8] = (in.local_soft ? (in.shadow_pair ? 5u : 1u) : 0u) | (in.bodies_alone ? 8u : 0u) | HairSideBit(in) |
-                   BodyBits(in);
+    constants[8] = (in.local_soft ? (in.shadow_pair ? 5u : 1u) : 0u) | HairBits(in) | BodyBits(in);
     constants[9] = in.local_frame;
     memcpy(constants + 10, &in.local_clearance, 4);
     memcpy(constants + 15, &in.local_sure_light, 4);
@@ -376,7 +376,8 @@ ID3D12Resource* Pass::LocalRowsFor(uint64_t bytes) {
 }
 
 bool Pass::RecordEmissive(ID3D12GraphicsCommandList* list, const Inputs& in, ID3D12Resource* scene_color,
-                          D3D12_RESOURCE_STATES scene_color_state, float inv_pre_exposure, uint32_t emissive_cell) {
+                          D3D12_RESOURCE_STATES scene_color_state, float inv_pre_exposure, uint32_t emissive_cell,
+                          const ReadsRows& also) {
   if (emissive_root_ == nullptr || emissive_pso_ == nullptr || scene_color == nullptr || in.depth.ptr == 0 ||
       in.tlas == 0 || in.records == 0 || in.uv_soup == 0 || in.masks == 0 || in.albedo_records == 0 ||
       in.sections == 0 || in.fit == 0 || in.view == 0 || in.section_slots == 0 || !(inv_pre_exposure > 0.0f) ||
@@ -449,6 +450,7 @@ bool Pass::RecordEmissive(ID3D12GraphicsCommandList* list, const Inputs& in, ID3
   const uint32_t gw = (width + 3) / 4, gh = (height + 3) / 4;
   list->Dispatch((gw + 7) / 8, (gh + 7) / 8, 1);
   compute::UavBarrier(list);
+  if (also) also(rows->GetGPUVirtualAddress(), pitch, width, height);
   compute::Transition(list, rows, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
   return true;
 }
@@ -637,7 +639,7 @@ bool Pass::Record(ID3D12GraphicsCommandList* list, const Inputs& in, const GameS
   const bool sampling = section_pass && in.gbuffer_c.ptr != 0 && in.albedo_records != 0 && in.sections != 0;
   if (section_pass && !sampling) constants[10] = 0xFFFFFFFFu;
   list->SetGraphicsRoot32BitConstants(9, kConstants, constants, 0);
-  list->SetGraphicsRootDescriptorTable(10, sampling ? in.gbuffer_c : in.gbuffer_b);
+  list->SetGraphicsRootDescriptorTable(10, in.gbuffer_c.ptr != 0 ? in.gbuffer_c : in.gbuffer_b);
   list->SetGraphicsRootShaderResourceView(11, in.records);  // the composite's rows: none read here
   list->SetGraphicsRootUnorderedAccessView(12, sampling ? in.sections : in.fit);
   list->SetGraphicsRootUnorderedAccessView(13, in.fit);
@@ -775,7 +777,7 @@ bool Pass::RecordLocalUnshadowed(ID3D12GraphicsCommandList* list, const Inputs& 
   constants[13] = box_w;
   constants[14] = box_h;
   list->SetGraphicsRoot32BitConstants(9, kConstants, constants, 0);
-  list->SetGraphicsRootDescriptorTable(10, in.gbuffer_b);
+  list->SetGraphicsRootDescriptorTable(10, in.gbuffer_c.ptr != 0 ? in.gbuffer_c : in.gbuffer_b);
   list->SetGraphicsRootShaderResourceView(11, rows->GetGPUVirtualAddress());
   list->SetGraphicsRootUnorderedAccessView(12, in.fit);
   list->SetGraphicsRootUnorderedAccessView(13, in.fit);

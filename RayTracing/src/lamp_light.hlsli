@@ -1,8 +1,8 @@
 // How a lamp's light falls off with the distance, for every shader that lights by the lamps' records (src/lamps.hpp):
 // the game's window over the square law, and the light a lamp is given beside its own (src/lamp_lift.hpp).
 //   That light is none of the game's. A surface has it as it has the light round it, with the bounced light's passes, in
-// ray tracing as in path tracing (path_indirect.hlsl, PathGlow); the lamp's own is the direct light's, with the
-// highlights that the artists gave it. A ray's hit takes both (lamps.hlsli).
+// ray tracing as in path tracing, and what shines has its gleam with the reflections (path_indirect.hlsl); the lamp's own
+// is the direct light's, with the highlights that the artists gave it. A ray's hit takes both (lamps.hlsli).
 // SPDX-License-Identifier: MIT
 
 #ifndef FF7RT_LAMP_LIGHT_HLSLI

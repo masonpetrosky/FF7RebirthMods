@@ -24,9 +24,7 @@ JUDGED = re.compile(
     r"within 1% (\d+), nearer (\d+), farther (\d+), no hit (\d+)"
 )
 POOLS = re.compile(r"soup (\d+) of (\d+) MB, BLAS memory (\d+) of (\d+) MB")
-SKY = re.compile(
-    r"The sky (\S+) (\S+) (\S+) nits( \(none seen yet[^)]*\)|, updated \d+ times)?( by the bake as it is stored)?"
-)
+SKY = re.compile(r"The sky (\S+) (\S+) (\S+) nits( \([^)]*\))?")
 
 
 @dataclass
@@ -77,7 +75,7 @@ def read(log):
                 s.groups = max(s.groups, number(r"\), (\d+) in use", line))
             if "The sky " in line and (found := SKY.search(line)):
                 s.sky = "sky " + " ".join(f"{float(nits):,.0f}" for nits in found.groups()[:3]) + " nits"
-                s.sky += "".join(part or "" for part in found.groups()[3:])
+                s.sky += found[4] or ""
     return s
 
 

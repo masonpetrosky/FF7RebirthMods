@@ -6,8 +6,9 @@
 //   - a camera cut, a lamp switched on, off, brighter or moved, and a shadow that comes or goes are whole in their
 //     first frame;
 //   - a moving shadow leaves no trail behind it.
-// Then what stands in a lamp's way: hair's cards before hair, skin and eyes, a character before the game's broad fills.
-// Last the sun: what the game's own shader leaves of it on each surface (sun_scale.hlsli), against the game's rule.
+// Then what stands in a lamp's way: hair's cards before hair, skin and eyes.
+// Last the sun: what the game's own shader leaves of it by its fog regions (sun_scale.hlsli), against the game's rule,
+// and all of it on the cast that the artists take it off.
 // Before 2026-12-24 a cut's light came in over some forty frames where both shots showed the same thing
 // (docs/recon.md, "Bruises after a cut"). `Rules` takes each cure out again, for the size of it in the printout.
 // SPDX-License-Identifier: MIT
@@ -43,13 +44,15 @@ struct HistoryScene {
 
 // The wall 5 m ahead alone; and with a sheet 1 m before it over the picture's rows above the middle, `down` cm lower
 // (its shadow's edge as much lower and more, by the lamp's place), as scenery or as something that moves. `cards` and
-// `body`: a sheet of a character's cut-out cards there, over the whole picture, and a character's solid one.
+// `body`: a sheet of a character's cut-out cards there, over the whole picture, and a character's solid one; `near_`
+// the same 2 cm before the wall.
 using HistoryScenes = std::function<HistoryScene(bool sheet, bool moves, float down)>;
 
 inline void CheckDirectHistory(Gpu& gpu, Checks& check, uint32_t width, uint32_t height, ID3D12Resource* depth,
                                const std::vector<float>& view_values, float tan_x, float tan_y, float near_plane,
                                float wall_distance, const HistoryScenes& scenes, const HistoryScene& cards,
-                               const HistoryScene& body) {
+                               const HistoryScene& body, const HistoryScene& near_cards,
+                               const HistoryScene& near_body) {
   using Microsoft::WRL::ComPtr;
   constexpr auto kBytes = DXGI_FORMAT_R8G8B8A8_UNORM;
   const size_t n = size_t{width} * height;
@@ -414,10 +417,8 @@ inline void CheckDirectHistory(Gpu& gpu, Checks& check, uint32_t width, uint32_t
 
   // 4. What stands in a lamp's way. Hair, skin and eyes behind a sheet of a character's cut-out cards have the share
   // they let past (hair_light.hlsli), and so has what is marked as drawn on the skin (body_marks.hlsl; here a part of
-  // the plain band by hand), every other surface nothing. The game's broad fills shine through everything, as the game
-  // draws them; with our bounced light (`fills_cast`) characters shade them, and nothing else does. And what stands
-  // within `lamp_clearance` of a lamp is let off where the game leaves the lamp unshadowed (its own fitting), never
-  // where it shadows it (LampStop: light_origin.hlsli).
+  // the plain band by hand), every other surface nothing. And what stands within `lamp_clearance` of a lamp is let off
+  // where the game leaves the lamp unshadowed (its own fitting), never where it shadows it (LampStop, there too).
   {
     const Band brow = {"brow", 40, 56, 1, 220, false}, beside = {"beside the brow", 56, 72, 1, 220, false};
     ComPtr<ID3D12Resource> marked;
@@ -433,8 +434,6 @@ inline void CheckDirectHistory(Gpu& gpu, Checks& check, uint32_t width, uint32_t
       return;
     }
     in.fit = marked->GetGPUVirtualAddress();
-    auto broad = key;
-    broad.extra = 1;
     const lamps::Lamp near_lamp = lamp_at(wall_distance - 118, 0, 0, 90000, 10);  // 18 cm beyond the sheet
     auto near_shadowed = near_lamp;
     near_shadowed.extra = -1;
@@ -444,26 +443,18 @@ inline void CheckDirectHistory(Gpu& gpu, Checks& check, uint32_t width, uint32_t
       const char* what;
       const HistoryScene& scene;
       const lamps::Lamp& lamp;
-      bool cast;
       double body, others;
       float clearance = 25;
     };
-    for (const Way& way : {Way{"a lamp behind a sheet of hair cards", cards, key, false, lets, 0},
-                           Way{"a lamp behind a character", body, key, false, 0, 0},
-                           Way{"a broad fill behind the set's wall", sheet, broad, true, 1, 1},
-                           Way{"a broad fill behind a character", body, broad, true, 0, 0},
-                           Way{"a broad fill behind a sheet of hair cards", cards, broad, true, lets, 0},
-                           Way{"a lamp behind the set's wall", sheet, key, true, 0, 0},
-                           Way{"the game's way: a broad fill behind a character", body, broad, false, 1, 1},
-                           Way{"the game's way: a broad fill behind the set's wall", sheet, broad, false, 1, 1},
-                           Way{"a lamp the game shadows, close behind a hood", body, near_shadowed, false, 0, 0, 200},
-                           Way{"one it leaves unshadowed there", body, near_lamp, false, 1, 1, 200}}) {
+    for (const Way& way :
+         {Way{"a lamp behind a sheet of hair cards", cards, key, lets, 0},
+          Way{"a lamp behind a character", body, key, 0, 0}, Way{"a lamp behind the set's wall", sheet, key, 0, 0},
+          Way{"a lamp the game shadows, close behind a hood", body, near_shadowed, 0, 0, 200},
+          Way{"one it leaves unshadowed there", body, near_lamp, 1, 1, 200}}) {
       const auto open = reference(clear, {way.lamp}, 64);
-      in.fills_cast = way.cast;
       const float clearance = std::exchange(in.lamp_clearance, way.clearance);
       const auto got = reference(way.scene, {way.lamp}, 64);
       in.lamp_clearance = clearance;
-      in.fills_cast = false;
       say(way.what, got, open, 0, all_rows);
       for (const Band& band : bands) {
         const bool of_body = band.model == 3 || band.model == 5 || band.model == 7 || band.model == 9;
@@ -479,7 +470,7 @@ inline void CheckDirectHistory(Gpu& gpu, Checks& check, uint32_t width, uint32_t
     in.fit = fit->GetGPUVirtualAddress();
     // The contact shadow the game gives eyes, whatever the lamp: what the picture shows nearer beside a pixel, on the
     // way to the light, hides its highlight (all the light this eye has), and only an eye's.
-    for (const auto& [lamp, what] : {std::pair{key, "a lamp"}, std::pair{broad, "a broad fill"}}) {
+    for (const auto& [lamp, what] : {std::pair{key, "a lamp"}}) {
       const auto open = reference(clear, {lamp}, 64);
       in.depth = handle(6);
       const auto got = reference(clear, {lamp}, 64);
@@ -513,10 +504,9 @@ inline void CheckDirectHistory(Gpu& gpu, Checks& check, uint32_t width, uint32_t
                                       {{300, 100, -50}, 900, 1.5f},
                                       {{2000, 0, 0}, 500, 5},  // (the camera is not in it)
                                       {{0, 0, 0}, 1000, 9}};   // (past the three that count)
-    const auto game = [&](const std::vector<Fog>& fog, int count, float marked, const double d[3], bool mark) {
-      const double dimmer = mark ? marked : 1;
-      if (count == 1) return dimmer * fog[0].light;
-      if (count < 1) return dimmer;
+    const auto game = [&](const std::vector<Fog>& fog, int count, const double d[3]) {
+      if (count == 1) return double{fog[0].light};
+      if (count < 1) return 1.0;
       double ways[4] = {}, all = 0;
       for (int i = 0; i < std::min(count, 4); ++i) {
         // The ray to the pixel cuts the sphere round the camera at t and t'; the nearer of the two ways out, whichever
@@ -545,7 +535,7 @@ inline void CheckDirectHistory(Gpu& gpu, Checks& check, uint32_t width, uint32_t
         }
         sum += light;
       }
-      return dimmer * sum / kNoise;
+      return sum / kNoise;
     };
     std::memset(in.sun_rows, 0, sizeof(in.sun_rows));
     for (int i = 8; i < 11; ++i) in.sun_rows[i] = 1000;
@@ -600,20 +590,20 @@ inline void CheckDirectHistory(Gpu& gpu, Checks& check, uint32_t width, uint32_t
         double d[3];
         direction(static_cast<double>(i % width) + 0.5, static_cast<double>(i / width) + 0.5, d);
         const bool mark = i >= n / 2;
-        const double right = way.scaled ? game(way.fog, way.count, way.marked, d, mark) : 1, is = got[i] / open[i];
+        const double right = way.scaled ? game(way.fog, way.count, d) : 1, is = got[i] / open[i];
         worst = std::max(worst, std::fabs(is - right));
         sums[mark][0] += is / static_cast<double>(n / 2);
         sums[mark][1] += right / static_cast<double>(n / 2);
         least = std::min(least, is);
         most = std::max(most, is);
         const float f[3] = {static_cast<float>(d[0]), static_cast<float>(d[1]), static_cast<float>(d[2])};
-        if (way.scaled) on_cpu = std::max(on_cpu, std::fabs(kept.Region(f) * (mark ? way.marked : 1) - right));
+        if (way.scaled) on_cpu = std::max(on_cpu, std::fabs(kept.Region(f) - right));
       }
       constexpr int kDirections = 2000;
       for (int i = 0; i < kDirections; ++i) {
         const double z = 1 - (2.0 * i + 1) / kDirections, phi = 2.39996322972865 * i, s = std::sqrt(1 - z * z);
         const double d[3] = {s * std::cos(phi), s * std::sin(phi), z};
-        all_round += game(way.fog, way.count, way.marked, d, false) / kDirections;
+        all_round += game(way.fog, way.count, d) / kDirections;
       }
       std::printf(
           "  The sun, %s: %.3f and on the marked half %.3f (the game %.3f, %.3f), %.3f to %.3f, a pixel at most"

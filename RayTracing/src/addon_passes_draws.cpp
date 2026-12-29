@@ -120,6 +120,7 @@ void RecordDraw(command_list* cmd_list, CommandListData& data, uint32_t index_co
     r.cut = l.model == DrawLayout::kHairModel ? ff7rt::capture::DrawRecord::Cut::kHair
                                               : ff7rt::capture::DrawRecord::Cut::kOther;
   r.body = l.of_body();
+  r.one_sided = l.one_sided;
   r.material = data.current.material;
   r.casts = shadow || Casts(mesh);
   if (!g_manager.TakesDraw(r.casts, r.skinned)) {

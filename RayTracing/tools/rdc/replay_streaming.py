@@ -64,6 +64,8 @@ def main():
     if args.rays:
         tests.append(("rt", [rays]))
     tests.append(("manager", manager))
+    # The same groups held by the game and not drawn: built all the same (docs/recon.md, "The level at once").
+    tests.append(("manager", [*manager, "--held"]))
     for name, params in tests:
         print(f"Replaying {name} on {ids}", flush=True)
         result = subprocess.run([ROOT / "build" / f"{name}_test.exe", *params, *options], cwd=ROOT)

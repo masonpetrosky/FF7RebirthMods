@@ -19,8 +19,9 @@ struct Lamp;
 
 struct LiftSettings {
   // With the light added a lamp has at the most so many times its own strength (1: none is added), so many cd, and so
-  // many cd for each nit of the picture's white. (By docs/look.md's picture of Kalm's inn.)
-  float times = 16, most = 800, a_nit = 6;
+  // many cd for each nit of the picture's white. (By docs/look.md's pictures of Kalm's inn and the Mythril Mine, in the
+  // game: 2026-12-28.)
+  float times = 32, most = 1600, a_nit = 12;
   // A fire has so many times all three: burning wood is as bright as many bulbs, and the artists gave the inn's hearth
   // less than its wall lamps. (By the same picture.)
   float fire = 4;
@@ -32,24 +33,33 @@ struct LiftSettings {
   // It is that of a source this large (cm): a lamp's shade and the wall behind it are no point, and a fire is its logs,
   // its flames and its hearth. Near it the game's own light is the stronger.
   float soft = 45, fire_soft = 90;
+  // How much of it shows as a gleam in what shines: boards, wet stone, metal (1: all of it, as light does).
+  float gleam = 1;
   // Lamps of one kind this near to each other (cm) share it: a chandelier's, a string's.
   float alike = 250;
+  // A lamp found in the picture (found_lamps.hpp) comes as strong as it looks, whatever `most` and `a_nit` are. The
+  // game's lights this near to it (cm), of any kind, are the same one's, and it has what they lack of that.
+  float beside = 120;
+  // It reaches as far as its light is seen, `farther` times `reach` at the most: a hall is lit by a few chandeliers
+  // high up. The source of a strong one is larger, so that nothing right beside it has more than so many lux for each
+  // nit of white.
+  float farther = 2, glare = 60;
   // Larger sources (cm) are no lamps: the lights of the game's cutscenes, and what fills a hall.
   float widest = 25;
 };
 
-// The light a lamp is given beside its own: how many times the lamp's own strength it has (0: none) and how far it
-// reaches (cm).
+// The light a lamp is given beside its own: how many times the lamp's own strength it has (0: none), how far it reaches
+// and how large its source is (cm; 0: LiftSettings::soft, or a fire's).
 struct Lift {
-  float times = 0, reach = 0;
+  float times = 0, reach = 0, soft = 0;
 };
 
 // What each of `lamps`, as the game has them, is given in a picture of that white (nits; 0, not known: nothing).
 void LiftsFor(const std::vector<Lamp>& lamps, float white, const LiftSettings& settings, std::vector<Lift>* lifts);
 
 // Writes it into the record of a point light, as lamp_light.hlsli reads it: `inv_radius` by the added light's reach,
-// `spot_scale` its strength in the lamp's own, `direction` the own reach's inverse and `soft` squared. (A point light
-// as the game has it: all of these 0 but the first, FromUniforms.)
+// `spot_scale` its strength in the lamp's own, `direction` the own reach's inverse, `soft` squared and `gleam`. (A
+// point light as the game has it: all of these 0 but the first, FromUniforms.)
 void GiveLift(const Lift& lift, const LiftSettings& settings, Lamp* lamp);
 
 // A lamp's own strength (cd; its colour is its irradiance at 1 cm).

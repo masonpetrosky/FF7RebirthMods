@@ -3,8 +3,8 @@
 // stood in that frame. This shows our light on the rest of it: the fire behind the camera, the lamps by the door.
 //
 // The light is the shipped passes': the sun and every lamp on that surface with a shadow ray each, the bounced light by a
-// cosine ray as path_indirect.hlsl's LightScenery asks for it. Beside it the bake's level there, for what the game would
-// show. Reflections are left out, and so is what the picture alone knows (G-buffers, the glow of windows and flames).
+// cosine ray as path_indirect.hlsl's LightScenery asks for it, the day in it as the eye sees it there. Reflections are left
+// out, and so is what the picture alone knows (G-buffers, the glow of windows and flames).
 // Props and people stand where the capture has them.
 // SPDX-License-Identifier: MIT
 
@@ -16,15 +16,11 @@ static const uint kPixelsAt = 64;
 static const uint kColour = 0;  // the surface's diffuse colour; the rays
 static const uint kSun = 1;     // the sun's light on it (E / pi, nits); the hits
 static const uint kLamps = 2;   // the lamps'; how much of a metal it is
-static const uint kRest = 3;    // the bounced light that is not the day's; the light its rays met a glow by
+static const uint kRest = 3;    // the bounced light that is not the day's
 static const uint kDay = 4;     // and the day's, before it is raised for what is shown
-static const uint kBake = 5;    // the bake's level there, how much daylight our scene brings, what the day is raised by
+static const uint kEye = 5;     // what the day's is raised by there, and how far the eye has adjusted
 static const uint kWhere = 6;   // the point (world, cm)
-static const uint kGlow = 7;    // what glows (the glow lights', where the test gives them)
-static const uint kRoom = 8;    // the share of the bake's light that is shown over ours (the passes' `fill`), how much
-                                // of its least light the room lacks, and how open the surface is near by
-static const uint kSelf = 9;    // the surface's own glow, as the glow lights take it; what glows on its back alone
-static const uint kParts = 10;
+static const uint kParts = 7;
 
 void Add(uint2 id, uint2 size, uint part, float4 value) {
   const uint at = kPixelsAt + ((id.y * size.x + id.x) * kParts + part) * 16;
@@ -54,8 +50,6 @@ void Add(uint2 id, uint2 size, uint part, float4 value) {
   const bool drawn = query.CommittedInstanceIndex() >= environment_instances;
   const float3 hit = ray.Origin + ray.Direction * query.CommittedRayT();
   const float3 normal = HitNormal(query, ray.Direction);
-  const float3 glow = drawn ? HitEmissive(query.CommittedInstanceID(), query.CommittedGeometryIndex()) : 0;
-  const bool front = query.CommittedTriangleFrontFace();
   float3 base;
   float metal;
   const float3 colour = HitMaterialFast(query.CommittedInstanceID(), query.CommittedGeometryIndex(),
@@ -63,12 +57,10 @@ void Add(uint2 id, uint2 size, uint part, float4 value) {
                                         metal);
   const float bias = HitLift(hit, ray.Origin, drawn);
   const float3 over = drawn ? hit + normal * bias : WallSafeOrigin(hit, normal, bias);
-  const DayAt place = DayPlace(hit, 0.75 * normal, state);
-  float3 sun = SunToward(place, normal);
+  float3 sun = SunToward(normal);
   if (any(sun > 0) && !SunSeen(over, normal, 0.0, mask)) sun = 0;
   bool marked = false;
   const float3 lamps = LampsOverPi(hit, normal, dot(over - hit, normal), mask, pre, marked);
-  const float3 glows = GlowsOverPi(hit, normal, over, mask, pre, true, state);
   float3 tangent, bitangent;
   Basis(normal, tangent, bitangent);
   const float u = Random(state), v = 2 * kPi * Random(state);
@@ -76,26 +68,19 @@ void Add(uint2 id, uint2 size, uint part, float4 value) {
       normalize(sqrt(u) * (cos(v) * tangent + sin(v) * bitangent) + sqrt(max(0.0, 1 - u)) * normal);
   // The same ray twice, without the day's light and with it.
   float3 bounced[2];
-  float open = 1;
   const uint start = state;
   [loop] for (uint i = 0; i < 2; ++i) {
     float t;
     state = start;
     g_day_shown = i;
-    bounced[i] = GatherRaySharcFast(over, direction, BounceSky(), state, t, mask, true, 8.0, false) - g_first_glow;
-    open = FillOpen(t);
+    bounced[i] = GatherRaySharcFast(over, direction, BounceSky(), state, t, mask, true, 8.0, false);
   }
-  const RoomAt room = RoomRound(hit, normal);
-  const bool baked = DayBaked(place);
+  const float raise = EyeRaise(hit, normal, drawn, Hash(start));
   Add(id.xy, size, kColour, float4(colour, 1));
   Add(id.xy, size, kSun, float4(sun, 1));
   Add(id.xy, size, kLamps, float4(lamps, metal));
-  Add(id.xy, size, kRest, float4(bounced[0], Luminance(g_first_glow)));
+  Add(id.xy, size, kRest, float4(bounced[0], 0));
   Add(id.xy, size, kDay, float4(max(bounced[1] - bounced[0], 0), 0));
-  Add(id.xy, size, kBake,
-      float4(baked ? DayLevel(place, normal) : 0, DayBrings(place, normal), room.raise, baked));
+  Add(id.xy, size, kEye, float4(raise, EyeAdjusted(), 0, 0));
   Add(id.xy, size, kWhere, float4(hit - pre, 0));
-  Add(id.xy, size, kGlow, float4(glows, 0));
-  Add(id.xy, size, kSelf, float4(front ? glow : 0, front ? 0 : Luminance(glow)));
-  Add(id.xy, size, kRoom, float4(FillShare(room) * open, room.lacks, open, 0));
 }

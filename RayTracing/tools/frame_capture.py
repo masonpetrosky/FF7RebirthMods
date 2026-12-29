@@ -12,12 +12,16 @@ FF7RebirthMods/tools/noise_session.py) and ST.2084 PQ luminance, and writes per-
 Usage:
   python tools/frame_capture.py captures/session60 [step1 step2 ...]
 """
+
 import json
 import os
 import sys
 
 import numpy as np
 from PIL import Image
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "tools"))
+from sdr_picture import to_sdr
 
 DXGI_R16G16B16A16_FLOAT = 10
 DXGI_R10G10B10A2_UNORM = 24
@@ -64,16 +68,6 @@ def bt2020_to_bt709(rgb2020):
 
 def srgb_to_linear(v):
     return np.where(v <= 0.04045, v / 12.92, np.power((v + 0.055) / 1.055, 2.4))
-
-
-def to_sdr(rgb_scrgb):
-    """scRGB (1.0 = 80 nits) to SDR sRGB: white 203 nits, extended Reinhard to 1000 nits."""
-    nits = np.maximum(rgb_scrgb, 0.0) * 80.0
-    x = nits / 203.0
-    white = 1000.0 / 203.0
-    mapped = np.clip(x * (1.0 + x / (white * white)) / (1.0 + x), 0.0, 1.0)
-    srgb = np.where(mapped <= 0.0031308, 12.92 * mapped, 1.055 * np.power(mapped, 1.0 / 2.4) - 0.055)
-    return (np.clip(srgb, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8)
 
 
 def gray(values, white):

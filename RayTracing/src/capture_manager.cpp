@@ -31,6 +31,7 @@
 #include "kSectionFinalize.h"
 #include "kSectionReset.h"
 #include "lamp_pattern.h"
+#include "scene_places.h"
 
 namespace ff7rt::capture {
 using namespace internal;
@@ -260,13 +261,15 @@ bool Manager::Impl::Initialize(ID3D12Device* device, const Settings& settings, s
   draw_instances_ =
       compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{kDrawRing} * 64, uav, D3D12_RESOURCE_STATE_COMMON);
   stage_ = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, kStageBytes, uav, D3D12_RESOURCE_STATE_COMMON);
+  places_ = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, FF7RT_PLACES_BYTES, uav, D3D12_RESOURCE_STATE_COMMON);
   batch_upload_ = compute::MakeBuffer(device, D3D12_HEAP_TYPE_UPLOAD, kBatchUploadBytes, D3D12_RESOURCE_FLAG_NONE,
                                       D3D12_RESOURCE_STATE_GENERIC_READ);
   ring_info_.assign(kDrawRing, RingInfo{});
   if (copies_ == nullptr || work_ == nullptr || soup_ == nullptr || soup_uv_ == nullptr || masks_ == nullptr ||
       albedo_ == nullptr || albedo_records_ == nullptr || section_albedo_ == nullptr || records_ == nullptr ||
       blas_ == nullptr || scratch_ == nullptr || survey_ == nullptr || readback_ == nullptr || bulk_ == nullptr ||
-      upload_ == nullptr || draw_instances_ == nullptr || stage_ == nullptr || batch_upload_ == nullptr) {
+      upload_ == nullptr || draw_instances_ == nullptr || stage_ == nullptr || places_ == nullptr ||
+      batch_upload_ == nullptr) {
     *error = "the capture's buffers could not be created";
     return false;
   }
@@ -474,6 +477,7 @@ void Manager::Impl::Shutdown() {
                       static_cast<IUnknown*>(check_frame_),
                       static_cast<IUnknown*>(draw_instances_),
                       static_cast<IUnknown*>(stage_),
+                      static_cast<IUnknown*>(places_),
                       static_cast<IUnknown*>(batch_upload_),
                       static_cast<IUnknown*>(scene_instances_),
                       static_cast<IUnknown*>(scene_tables_),
@@ -541,6 +545,7 @@ void Manager::Impl::Shutdown() {
   occurrence_views_.clear();
   draw_masks_.clear();
   bodies_.clear();
+  one_sided_.clear();
   staged_uvs_.clear();
   copies_ = work_ = soup_ = soup_uv_ = masks_ = albedo_ = albedo_records_ = section_albedo_ = records_ = blas_ =
       scratch_ = survey_ = readback_ = bulk_ = upload_ = nullptr;
@@ -554,7 +559,8 @@ void Manager::Impl::Shutdown() {
   check_sample_ = nullptr;
   check_frame_ = nullptr;
   draw_instances_ = nullptr;
-  stage_ = nullptr;
+  stage_ = places_ = nullptr;
+  places_frame_ = kNoFrame;
   batch_upload_ = nullptr;
   batch_upload_bytes_ = nullptr;
   draws::Shutdown();
@@ -1121,6 +1127,7 @@ void Manager::Impl::AtClose(ID3D12GraphicsCommandList* list, ListWork* work) {
   if (readback_bytes_ == nullptr) return;
   ID3D12Resource* stage_res = stage_;
   ID3D12Resource* masks_res = masks_;
+  ID3D12Resource* places_res = places_;
   {
     const CpuTimer cpu(&stats_.cpu_ns[kCpuClose]);
     // 1. The surveys and captures of the mesh pass dispatches still kept (those before a compute dispatch of the
@@ -1165,7 +1172,7 @@ void Manager::Impl::AtClose(ID3D12GraphicsCommandList* list, ListWork* work) {
   if (!work->draws.empty() || !work->stage_masks.empty() || !work->stage_uvs.empty()) {
     lock.unlock();
     gpu_crash::Mark(list, gpu_crash::Marker::kCloseStage);
-    StageDrawsRecord(list, work, stage_res, masks_res);
+    StageDrawsRecord(list, work, stage_res, masks_res, places_res);
     lock.lock();
     if (readback_bytes_ == nullptr) return;
   }
@@ -1278,7 +1285,8 @@ void Manager::Impl::ReturnToCommon(ID3D12GraphicsCommandList* list, ListWork* wo
                                                                   {section_albedo_, &work->sections},
                                                                   {scene_instances_, &work->scene_instances},
                                                                   {draw_instances_, &work->draw_instances},
-                                                                  {stage_, &work->stage}};
+                                                                  {stage_, &work->stage},
+                                                                  {places_, &work->places}};
   D3D12_RESOURCE_BARRIER barriers[std::size(tracked)] = {};
   UINT count = 0;
   for (const auto& [resource, state] : tracked) {
@@ -2120,7 +2128,7 @@ std::vector<std::string> Manager::Impl::Report() {
            "by their strands too %llu; masks copied %llu, given back %llu, left opaque for want of room "
            "%llu; cut-out props' UVs "
            "copied %llu, not there in time %llu; cut out by the mask of another draw of theirs %llu, left out as built "
-           "otherwise in their batch %llu; of a mesh drawn solid too %llu).",
+           "otherwise in their batch %llu; of a mesh drawn solid too %llu; met from their front alone %llu).",
            d(n.first_builds, o.first_builds), d(n.rebuilds, o.rebuilds), d(n.rebuilds_done, o.rebuilds_done),
            d(n.rebuilds_unchanged, o.rebuilds_unchanged), d(n.rebuilds_held, o.rebuilds_held),
            d(n.coarsenings, o.coarsenings), d(n.meshes_finer, o.meshes_finer), d(n.meshes_coarser, o.meshes_coarser),
@@ -2133,7 +2141,7 @@ std::vector<std::string> Manager::Impl::Report() {
            d(n.draw_masks_dropped, o.draw_masks_dropped), d(n.draw_masks_no_room, o.draw_masks_no_room),
            d(n.prop_uvs_staged, o.prop_uvs_staged), d(n.prop_uvs_missed, o.prop_uvs_missed),
            d(n.draws_mask_lent, o.draws_mask_lent), d(n.sections_at_odds, o.sections_at_odds),
-           d(n.draws_layers, o.draws_layers));
+           d(n.draws_layers, o.draws_layers), d(n.draws_one_sided, o.draws_one_sided));
   lines.push_back(line);
   if (n.same_revisited != o.same_revisited || n.coarser_revisited != o.coarser_revisited) {
     snprintf(line, sizeof(line), "Streaming revisits this window: same cut %llu, coarser %llu.",
@@ -2445,6 +2453,9 @@ void Manager::AtPresent() {
 }
 void Manager::RequestCheck() {
   impl_->check_wanted_ = true;
+}
+void Manager::WantPlaces() {
+  impl_->places_wanted_ = true;
 }
 void Manager::AlphaLimits(uint32_t limits[3]) const {
   impl_->AlphaLimits(limits);

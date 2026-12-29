@@ -18,10 +18,10 @@ namespace ff7rt::draws {
 // docs/recon.md, "What casts the game's shadows") is in the TLAS without kCasters. kStatic: the environment's alone
 // (characters and props move): stage 5's probes trace it, so what walks past a probe does not make it flicker.
 // kDynamic: characters and props alone (cleared on environment instances) so camera character checks skip static BVHs.
-// kBodies: what casts of the people and creatures alone: what stands in the way of a light that shines on its cast from
-// beyond the set's walls (direct_light.hlsl's and local_shadow.hlsl's fill lights). A skinned mesh without skin, hair,
-// fur or eyes is part of the set, as an aircraft's hull is (capture_internal.hpp, bodies_).
-constexpr uint32_t kCasters = 0x01, kStatic = 0x02, kDynamic = 0x04, kBodies = 0x08, kAllInstances = 0xFF;
+// kBodies: what casts of the people and creatures alone, on whom the lamps' scan finds none (lamp_scan.hlsl). A skinned
+// mesh without skin, hair, fur or eyes is part of the set, as an aircraft's hull is (capture_internal.hpp, bodies_).
+constexpr uint32_t kCasters = 0x01, kStatic = 0x02, kDynamic = 0x04, kBodies = 0x08, kOneSided = 0x80,
+                   kAllInstances = 0xFF;
 
 // A masked section's mask in the mask pool: the material's mask texture resampled to kMaskGrid x kMaskGrid bits
 // (a slot of survey::kMaskSlotBytes), so its record is known without reading the texture's size.
@@ -165,8 +165,7 @@ struct InstanceItem {
   // record, albedo record) triples at byte record_table of the items' buffer.
   uint32_t record_table = 0, record_count = 0;
   uint32_t albedo_record = 0;
-  // Stage 7 item 6: a prop section's triangles, in its instances' contribution to the hit group index over bit 0
-  // (glow.hlsl measures a glowing one's sphere from them).
+  // A prop section's triangles, in its instances' contribution to the hit group index over bit 0 (no pass reads it).
   uint32_t triangles = 0;
   // Of a cut-out prop whose mesh the batch has drawn solid too (kItemLayer): the first item of those + 1; of a solid
   // one the next of its section + 1. 0: none. An instance of the layer where one of them stands is left out.
@@ -174,7 +173,7 @@ struct InstanceItem {
   uint32_t unused = 0;
 };
 static_assert(sizeof(InstanceItem) == 64, "draw_geometry.hlsl kItemBytes");
-constexpr uint32_t kItemCharacter = 1, kItemRecord = 2, kItemLayer = 4;
+constexpr uint32_t kItemCharacter = 1, kItemRecord = 2, kItemLayer = 4, kItemOneSided = 8;
 constexpr uint32_t kCharacterRecordBytes = 12;  // a character's record table entry
 
 bool Initialize(ID3D12Device* device, std::string* error);
@@ -198,6 +197,10 @@ struct StageBatch {
 };
 void RecordStageBonesBatched(ID3D12GraphicsCommandList* list, StageBatch* batch, D3D12_GPU_DESCRIPTOR_HANDLE bones,
                              D3D12_GPU_VIRTUAL_ADDRESS primitive, D3D12_GPU_VIRTUAL_ADDRESS view, const Stage& stage);
+// The whole of the game's table of its props, by the descriptor that one of its draws has for it (SceneDraw::scene),
+// into `places` (scene_places.h, FF7RT_PLACES_BYTES, writable).
+void RecordScenePlacesBatched(ID3D12GraphicsCommandList* list, StageBatch* batch, D3D12_GPU_DESCRIPTOR_HANDLE scene,
+                              D3D12_GPU_VIRTUAL_ADDRESS places);
 void RecordStageSceneBatched(ID3D12GraphicsCommandList* list, StageBatch* batch, const SceneDraw& draw,
                              const Stage& stage);
 // A cut-out prop's first UVs, a triangle at a time by the indices of `g`, into a slot of UvSlotBytes.

@@ -17,7 +17,6 @@
 #include "ao_trace.hpp"
 #include "gi.hpp"
 #include "gi_scene.hpp"
-#include "glow.hpp"
 #include "lamps.hpp"
 #include "pfm.hpp"
 #include "probes.hpp"
@@ -110,7 +109,6 @@ struct Context {
   bool rr_cut_cache = false;
   bool rr_dump_b = false;
   bool bounce_watch = false;
-  bool rr_glow_learning = false;
   std::string rr_upscaler;
   std::string emissive_bin;
   uint32_t rr_reflect_reach = 3;
@@ -161,49 +159,16 @@ struct Context {
   std::function<std::vector<float>()> specular_light;
   std::function<int()> finish;
 
-  // Stage 7 item 6 (--glow with --pt-reference): the reference without what glows, beside ctx.ref with it (the
-  // glow's tiles), and whether ours has the glow lights (not with --no-glow-lights).
-  std::vector<float> ref_plain;
-  bool glow_lights = false;
   // --moving-set: characters and props are all the view shows, in a set that flies (the Chapter 12 cabin).
   bool moving_set = false;
   std::string rr_form;        // --rr-form
   uint32_t update_times = 0;  // --update-profile: the probes' update alone, timed so many times
   // --player-variants: a folder of tools/shader_variants.py, whose code is compared or timed.
   std::string variants;
-  // --glow-only: the glow lights' suite check alone (tools/run_tests.sh's pt_glow), ours with and without them.
-  bool glow_only = false;
   // --diffuse-only <median> <tails>: the environment's diffuse light alone, judged by these marks (a lamp-lit scene's
   // guard in the suite, tools/run_tests.sh's pt_lamps); 0: item 5's whole check.
   float diffuse_median = 0, diffuse_tails = 0;
-  // Check 4: an update of the probes with the glow lights (true) or without them (their count 0), the passes after it
-  // reading its constants.
-  std::function<void(bool)> give_glow;
-  // R4: the glow lights' learning between the frames (GlowLearning; null: none given), and --pt-seed's offset to the
-  // first frame of the suite's runs (another seed for their random numbers).
-  struct GlowLearning* glow_learning = nullptr;
-  uint32_t pt_seed = 0;
-  // How the sky's pass was told to show the light (gi::RecordSky): what a check sets otherwise it puts back.
-  ff7rt::gi::LevelSettings level;
-};
-
-// R4 (docs/plan.md, tests): the glow lights' learning between frames as the add-on runs it (glow::Lights::Learn):
-// Before in a frame's list ahead of its pixel pass (a probes block: the last learned tree's slot for the passes
-// after), After behind it (its counts copied: glow::RecordSeen), Learn with the GPU idle after the frame's list (the
-// counts read and learned, the lights given again with the tree refitted: probes::UploadLamps, *address kept to it
-// for the probes' updates). Nothing while *count (the glow lights the probes' constants give) is 0 or `on` is false
-// (--no-glow-learning: the tree as before R4).
-struct GlowLearning {
-  ff7rt::glow::Lights lights;
-  ff7rt::glow::Settings settings;
-  std::vector<ff7rt::lamps::Lamp> lamps;  // before them in the slot
-  D3D12_GPU_VIRTUAL_ADDRESS* address = nullptr;
-  const uint32_t* count = nullptr;
-  D3D12_GPU_VIRTUAL_ADDRESS fresh = 0;  // uploaded since the last Before
-  bool on = true;
-  void Before(ID3D12GraphicsCommandList* list);
-  void After(ID3D12GraphicsCommandList* list, uint32_t frame);
-  void Learn();
+  uint32_t pt_seed = 0;  // --pt-seed: added to the first frame of the suite's runs (another seed for their numbers)
 };
 
 // Split modules (linked into probes_test.exe).
@@ -216,20 +181,6 @@ bool LearnEmissive(ff7rt::test::Gpu& gpu, ff7rt::test::GiScene& scene, ff7rt::te
                    const ff7rt::gi::LightInputs& in, uint32_t width, uint32_t height, const std::string& bin,
                    ID3D12QueryHeap* queries, ID3D12Resource* stamps, UINT64 ticks, std::vector<double>* ms);
 void RunProbesPixelChecks(Context& ctx);
-// Stage 7 item 6 (--glow-census, after LearnEmissive): the glow lights' find on this scene, each light against the
-// same measured on the CPU from the scene's triangles (tests/probes_glow_test.cpp).
-void GlowCensus(ff7rt::test::Gpu& gpu, ff7rt::test::GiScene& scene, ff7rt::test::Checks& check,
-                const ff7rt::gi::LightInputs& in, const float pre[3]);
-// Stage 7 item 6 (--glow with --pt-reference): the glow lights as the add-on gives them, from the find on this scene
-// in the View `view` (its bytes) seen from `camera` (world): kept over three updates a second apart (a new prop is
-// confirmed at the second and faded in by the third), uploaded after `lamps` (probes::UploadLamps). Returns the
-// slot (0: none), the glow lights in it in *glow_count. Check 4: the find's GPU time and the kept list's and its
-// grid's CPU time, judged with `judge_time` (not under GPU-based validation).
-// `learning`: its lights and lamps kept there (R4's learning between the frames).
-D3D12_GPU_VIRTUAL_ADDRESS GiveGlowLights(ff7rt::test::Gpu& gpu, ff7rt::test::GiScene& scene, ff7rt::test::Checks& check,
-                                         const ff7rt::gi::LightInputs& in, const std::vector<uint8_t>& view,
-                                         const float camera[3], const std::vector<ff7rt::lamps::Lamp>& lamps,
-                                         uint32_t* glow_count, bool judge_time, GlowLearning* learning);
 // `own_rays` (--player-own-rays): only the bounced light, over that many frames, against rays of each hit's and each
 // pixel's own; with ctx.variants theirs, or with `profile` their times.
 void RunPlayerLighting(Context& ctx, bool profile, bool noise, uint32_t own_rays);

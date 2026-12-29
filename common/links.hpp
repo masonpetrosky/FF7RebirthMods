@@ -45,6 +45,12 @@ using SpecularHitDistanceFn = int (*)(void** texture, unsigned long long* stamp)
 // the count of its writes; nonzero while it has one. A call also asks for the next frames' guides (none is made
 // unasked). NPC Motion gives it to Ray Reconstruction when the count has moved on since its last evaluation.
 using SubsurfaceGuideFn = int (*)(void** texture, unsigned long long* stamp);
+// Ray Tracing: a look at the finished scene colour, its light times `pre_exposure`, and the scene's depth (both
+// readable by a compute shader, width x height from their corner), for the light of a sky that no sun tells of. NPC
+// Motion calls it on the command list just before each evaluation of Ray Reconstruction. The list's compute state is
+// another after it.
+using SceneShownFn = void (*)(void* list, void* color, void* depth, unsigned width, unsigned height,
+                              float pre_exposure);
 // Vegetation and Hair Fix: its copy of the scene colour before this frame's soft edges, made in the DXGI format asked
 // for, and the scene colour it copied; nonzero when a copy was taken since the last call. NPC Motion gives it to Ray
 // Reconstruction as the colour before transparency, once at each evaluation.
@@ -112,6 +118,11 @@ inline Link<SpecularHitDistanceFn>& SpecularHitDistance() {
 
 inline Link<SubsurfaceGuideFn>& SubsurfaceGuide() {
   static Link<SubsurfaceGuideFn> link{L"FF7RebirthRayTracing.addon64", "FF7RT_SubsurfaceGuide"};
+  return link;
+}
+
+inline Link<SceneShownFn>& SceneShown() {
+  static Link<SceneShownFn> link{L"FF7RebirthRayTracing.addon64", "FF7RT_SceneShown"};
   return link;
 }
 

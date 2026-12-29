@@ -137,7 +137,7 @@ void CullSphere(const Lamp& lamp, float centre[3], float* radius) {
 }
 
 void ViewSphere(const Lamp& lamp, float centre[3], float* radius) {
-  if (lamp.GlowKey() == 0) {
+  if (lamp.FoundKey() == 0) {
     CullSphere(lamp, centre, radius);
     return;
   }
@@ -233,7 +233,7 @@ void NearestPick::EndFrame(uint32_t count, float budget) {
 }
 
 bool SameLight(const Lamp& a, const Lamp& b) {
-  if (a.GlowKey() != b.GlowKey()) return false;
+  if (a.FoundKey() != b.FoundKey()) return false;
   const float dx = a.position[0] - b.position[0];
   if (std::fabs(dx) > 1.0f) return false;
   const float dy = a.position[1] - b.position[1];
@@ -241,7 +241,7 @@ bool SameLight(const Lamp& a, const Lamp& b) {
   const float dz = a.position[2] - b.position[2];
   if (std::fabs(dz) > 1.0f) return false;
   return dx * dx + dy * dy + dz * dz <= 1.0f &&
-         (a.GlowKey() != 0 || std::fabs(a.inv_radius - b.inv_radius) <= 0.001f * std::max(a.inv_radius, b.inv_radius));
+         (a.FoundKey() != 0 || std::fabs(a.inv_radius - b.inv_radius) <= 0.001f * std::max(a.inv_radius, b.inv_radius));
 }
 
 uint32_t PatternSlots::Take(const Lamp& lamp, uint64_t frame) {
@@ -271,7 +271,6 @@ uint32_t PatternSlots::Take(const Lamp& lamp, uint64_t frame) {
 void KeptList::Clear() {
   entries_.clear();
   gone_.clear();
-  pending_.clear();
   lamps_.clear();
   given_.clear();
   remap_.clear();
@@ -325,11 +324,11 @@ Lamp KeptList::Given(const Entry& e) const {
 }
 
 bool KeptList::SeeWhite(const Settings& settings, double dt, bool new_view) {
-  white_late_ = new_view ? settings.white_late : white_late_ - (white_late_ > 0);
+  late_ = new_view ? settings.late : late_ - (late_ > 0);
   if (!(settings.white > 0) || !std::isfinite(settings.white)) return false;
   const float last = std::exchange(white_, settings.white);
   if (!(last > 0) || new_view) return false;
-  if (white_late_ > 0) return std::fabs(std::log2(white_ / last)) > 0.2f;
+  if (late_ > 0) return std::fabs(std::log2(white_ / last)) > 0.2f;
   if (settings.white_seconds > 0)
     white_ = last * std::pow(white_ / last, static_cast<float>(1 - std::exp(-dt / settings.white_seconds)));
   return false;
@@ -411,36 +410,8 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
     ViewSphere(l, centre, &radius);
     return !last_view.Contains(centre, sure * radius);
   };
-  // Each entry's lamp drawn now (drawn.size(): none): the same light, in the entries' order; then, following
-  // (Settings::follow), the nearest within a move's reach, the nearest pairs first.
-  const auto distance2 = [](const Lamp& a, const Lamp& b) {
-    const float dx = a.position[0] - b.position[0], dy = a.position[1] - b.position[1],
-                dz = a.position[2] - b.position[2];
-    return dx * dx + dy * dy + dz * dz;
-  };
-  // Pairs of `from` (their match[] none) and drawn lamps not matched that `near(from, drawn, d2)` takes, nearest first.
-  const auto pair_up = [&](const std::vector<Entry>& from, std::vector<size_t>* match, auto near) {
-    std::vector<std::tuple<float, size_t, size_t>> pairs;
-    for (size_t k = 0; k < from.size(); ++k) {
-      if ((*match)[k] != drawn.size()) continue;
-      for (size_t i = 0; i < drawn.size(); ++i) {
-        if (matched[i]) continue;
-        const float d2 = distance2(from[k].lamp, drawn[i]);
-        if (near(from[k], drawn[i], d2)) pairs.emplace_back(d2, k, i);
-      }
-    }
-    std::sort(pairs.begin(), pairs.end());
-    for (const auto& [d2, k, i] : pairs) {
-      if ((*match)[k] != drawn.size() || matched[i]) continue;
-      (*match)[k] = i;
-      matched[i] = 1;
-    }
-  };
-  const auto within_near = [&](const Entry& e, const Lamp& l, float d2) {
-    const float reach =
-        std::max(settings.follow_near, settings.follow_share * std::max(e.lamp.source_radius, l.source_radius));
-    return d2 <= reach * reach;
-  };
+  // Each entry's lamp drawn now (drawn.size(): none): the same light, in the entries' order; then, of those that moved
+  // (Settings::move_near), the nearest of its kind, the nearest pairs first.
   std::vector<size_t> match(entries_.size(), drawn.size());
   for (size_t k = 0; k < entries_.size(); ++k) {
     const size_t i = find_draw(entries_[k].lamp, matched.data());
@@ -452,14 +423,28 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
     ViewSphere(l, centre, &radius);
     return frustum.Contains(centre, sure * radius);
   };
-  // A game lamp that moved, or whose reach changed (Settings::move_near): the nearest of its kind.
   const auto moved_near = [&](const Entry& e, const Lamp& l, float d2) {
     return e.drawn && d2 <= settings.move_near * settings.move_near && (e.lamp.spot_cos > -2) == (l.spot_cos > -2) &&
            std::fabs(e.lamp.source_radius - l.source_radius) <= 1 + 0.1f * e.lamp.source_radius &&
            l.inv_radius < 2 * e.lamp.inv_radius && e.lamp.inv_radius < 2 * l.inv_radius && surely_in_view(e.lamp);
   };
-  if (settings.follow) pair_up(entries_, &match, within_near);
-  else if (settings.move_near > 0 && !new_view) pair_up(entries_, &match, moved_near);
+  if (settings.move_near > 0 && !new_view) {
+    std::vector<std::tuple<float, size_t, size_t>> pairs;
+    for (size_t k = 0; k < entries_.size(); ++k) {
+      if (match[k] != drawn.size()) continue;
+      for (size_t i = 0; i < drawn.size(); ++i) {
+        if (matched[i]) continue;
+        const float d2 = DistanceSq(entries_[k].lamp.position, drawn[i].position);
+        if (moved_near(entries_[k], drawn[i], d2)) pairs.emplace_back(d2, k, i);
+      }
+    }
+    std::sort(pairs.begin(), pairs.end());
+    for (const auto& [d2, k, i] : pairs) {
+      if (match[k] != drawn.size() || matched[i]) continue;
+      match[k] = i;
+      matched[i] = 1;
+    }
+  }
   // What a cut changed: counted and marked with its shot, and where its light is or was (Stats::cut_low).
   const auto cut_reaches = [&](const Lamp& l, float lift_reach) {
     float centre[3], radius = 0;
@@ -497,15 +482,11 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
       // Build 47: one going comes back from where its fade is, marked (its light changes again); its fade rises below,
       // once the cap has had its say (one drawn past the cap goes on falling, never stuck half-way).
       const bool same = SameLight(e.lamp, drawn[m]);
-      const bool changed =
-          e.leaving || ColourChanged(e.lamp, drawn[m], settings.colour_change) || (!settings.follow && !same);
+      const bool changed = e.leaving || !same || ColourChanged(e.lamp, drawn[m], settings.colour_change);
       // (One going that the view has turned back to: there at once, as a new one.)
       const float fade = e.leaving && entered(drawn[m]) ? 1.0f : e.fade;
       Entry kept = e;
-      if (!same) {  // followed (Settings::follow, move_near)
-        kept.moved = now;
-        ++stats_.followed;
-      }
+      stats_.moved += !same;
       kept.drawn = true;
       kept.steady = was_drawn && Alike(e.lamp, drawn[m]);
       kept.shots += e.last_shot != shot_;
@@ -529,14 +510,11 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
     }
     float centre[3], radius = 0;
     CullSphere(e.lamp, centre, &radius);
-    // (Following: a light long still is kept whatever the view; one that came or moved lately goes as a lamp does.)
     // An in-view lamp absent across a cut belonged to the previous shot.
     // Its replacement arrives at full power, so even one frame of grace
     // doubles key lights. Keep the grace period during normal motion and
     // keep out-of-view lamps for bounce and reflection rays in either case.
-    const uint32_t missed_frames = !settings.follow ? (new_view ? 1u : settings.missed_frames)
-                                   : now - std::max(e.came, e.moved) < settings.settle_seconds ? settings.settle_missed
-                                                                                               : 0xFFFFFFFFu;
+    const uint32_t missed_frames = new_view ? 1u : settings.missed_frames;
     if (surely_in_view(e.lamp)) {
       if (++e.missed >= missed_frames) {  // the view surely holds it and the game no longer draws it
         ++stats_.dropped_in_view;
@@ -546,7 +524,7 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
     } else {
       e.missed = 0;
       // The last shot's own (Settings::studio_radius).
-      if (new_shot && !settings.follow &&
+      if (new_shot &&
           (e.lamp.source_radius > settings.studio_radius || (e.shots < 2 && now - e.came < settings.shot_seconds))) {
         ++stats_.dropped_shot;
         go(e);
@@ -569,50 +547,20 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
   // A new lamp, marked; its light there at once where it came with the view, else coming in from nothing (at once
   // with fade_seconds 0).
   stats_.new_view = new_view;
-  // ... once found confirm_updates times in a row (Settings::confirm_updates): the pending ones found again (the
-  // same light, or following the nearest within a move's reach), the rest dropped; a lamp found anew is pending.
-  const auto come = [&](Entry e) {
-    ++stats_.came;
-    stats_.came_at_once += e.at_once;
-    e.last_drawn = now;
-    e.missed = 0;
-    e.mark_left = settings.mark_updates;
-    e.cut = -1;
-    with_cut(e, e.lamp);
-    e.was_kept = false;
-    e.fade = e.at_once ? 1.0f : 0.0f;
-    e.leaving = false;
-    e.drawn = true;
-    e.last_shot = shot_;
-    e.prev_given_index = ~0u;
-    e.came = now;
-    next.push_back(e);
-  };
-  std::vector<size_t> pending_match(pending_.size(), drawn.size());
-  for (size_t k = 0; k < pending_.size(); ++k) {
-    const size_t i = find_draw(pending_[k].lamp, matched.data());
-    pending_match[k] = i;
-    if (i < drawn.size()) matched[i] = 1;
-  }
-  if (settings.follow) pair_up(pending_, &pending_match, within_near);
-  std::vector<Entry> pending;
-  for (size_t k = 0; k < pending_.size(); ++k) {
-    if (pending_match[k] == drawn.size()) continue;  // not found in a row: never kept
-    Entry e = pending_[k];
-    e.lamp = drawn[pending_match[k]];
-    if (++e.seen >= settings.confirm_updates) come(e);
-    else pending.push_back(e);
-  }
+  // (Found in a cut's picture, some frames after it: with the view too.)
+  const auto cuts_late = [&](const Lamp& l) { return l.FoundKey() != 0 && !new_view && late_ > 0; };
   for (size_t i = 0; i < drawn.size(); ++i) {
     if (matched[i]) continue;
-    Entry e{drawn[i], now, 0, settings.mark_updates, false, 0.0f, false, ~0u};
-    e.seen = 1;
-    e.at_once = entered(drawn[i]);
-    if (e.seen >= settings.confirm_updates) come(e);
-    else pending.push_back(e);
+    const bool at_once = entered(drawn[i]) || cuts_late(drawn[i]);
+    ++stats_.came;
+    stats_.came_at_once += at_once;
+    Entry e{drawn[i], now, 0, settings.mark_updates, false, at_once ? 1.0f : 0.0f, false, ~0u};
+    with_cut(e, e.lamp);
+    e.drawn = true;
+    e.last_shot = shot_;
+    e.came = now;
+    next.push_back(e);
   }
-  pending_ = std::move(pending);
-  stats_.pending = static_cast<uint32_t>(pending_.size());
   memcpy(last_clip_, clip, sizeof(last_clip_));
   memcpy(last_pre_, pre, sizeof(last_pre_));
   have_last_view_ = true;
@@ -661,13 +609,15 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
   own_.clear();
   for (const Entry& e : entries_) own_.push_back(e.lamp);
   LiftsFor(own_, white_, lift_, &lifts_);
-  const int lift_cut = cut >= 0 ? cut : late_white ? settings.next_shot : -1;
   for (size_t i = 0; i < entries_.size(); ++i) {
     Entry& e = entries_[i];
     const Lift was = e.lift;
-    e.lift_in = late_white ? 1.0f : std::min(1.0f, e.lift_in + step);
-    e.lift = {lifts_[i].times * FadeShare(e.lift_in), lifts_[i].reach};
-    e.steady = e.steady && e.lift.times == was.times && e.lift.reach == was.reach;
+    const bool late = late_white || (e.came == now && cuts_late(e.lamp));
+    const int lift_cut = cut >= 0 ? cut : late ? settings.next_shot : -1;
+    e.lift_in = late ? 1.0f : std::min(1.0f, e.lift_in + step);
+    e.lift = lifts_[i];
+    e.lift.times *= FadeShare(e.lift_in);
+    e.steady = e.steady && e.lift.times == was.times && e.lift.reach == was.reach && e.lift.soft == was.soft;
     if (std::fabs(std::log2((1 + e.lift.times) / (1 + e.lift_marked))) > 0.585f) {
       e.lift_marked = e.lift.times;
       e.mark_left = settings.mark_updates;
@@ -731,21 +681,138 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
   stats_.gone = static_cast<uint32_t>(gone_.size());
 }
 
-void BuildGrid(const Lamp* lamps, uint32_t count, std::vector<uint8_t>* out, GridStats* stats) {
+namespace {
+// What a cell lists a lamp as, in this order.
+enum Kind { kPlain, kOwnToo, kAddedAlone, kGone, kKinds };
+struct Placed {
+  float centre[3], r2;  // its cull sphere
+  float own2;           // how far its own light goes, squared, where it has another beside it
+  float added, soft;    // that one: its strength (cd), its source's size squared
+  bool gone;
+  int first[3], last[3];  // the cells round its sphere
+};
+Kind KindOf(const Placed& p, float d2) {
+  return p.gone ? kGone : !(p.added > 0) ? kPlain : d2 <= p.own2 ? kOwnToo : kAddedAlone;
+}
+
+struct GridHeader {
+  float origin[3];
+  float inv_cell;
+  uint32_t dims[3];
+  uint32_t entries_at;
+};
+static_assert(sizeof(GridHeader) * 2 == kGridHeaderBytes, "the grids' headers");
+
+// One grid of cubic cells and its lists, after what `out` holds; its header at `header_at`, its places counted from
+// `start`. False (and nothing written) where it would hold more than `max_entries`.
+bool OneGrid(std::vector<Placed>& placed, const float lo[3], const uint32_t dims[3], float cell, uint32_t max_entries,
+             size_t start, size_t header_at, std::vector<uint8_t>* out, GridStats* made) {
+  constexpr uint32_t kMostCells = std::max(kGridMaxCells, kNearGridSide * kNearGridSide * kNearGridSide);
+  static_assert(kGridMaxEntries <= 0xFFFF && kNearGridMaxEntries <= 0xFFFF);
+  const uint32_t cells = dims[0] * dims[1] * dims[2];
+  const float inv = 1.0f / cell;
+  // Every cell that a lamp's sphere meets, with the square of how far the lamp is from the cell's box.
+  const auto each_cell = [&](const Placed& p, auto&& take) {
+    for (int z = p.first[2]; z <= p.last[2]; ++z) {
+      const float zlo = lo[2] + z * cell, dz = p.centre[2] - std::clamp(p.centre[2], zlo, zlo + cell), dz2 = dz * dz;
+      if (dz2 > p.r2) continue;
+      for (int y = p.first[1]; y <= p.last[1]; ++y) {
+        const float ylo = lo[1] + y * cell, dy = p.centre[1] - std::clamp(p.centre[1], ylo, ylo + cell);
+        const float dyz2 = dz2 + dy * dy;
+        if (dyz2 > p.r2) continue;
+        const uint32_t row = (static_cast<uint32_t>(z) * dims[1] + y) * dims[0];
+        for (int x = p.first[0]; x <= p.last[0]; ++x) {
+          const float xlo = lo[0] + x * cell, dx = p.centre[0] - std::clamp(p.centre[0], xlo, xlo + cell);
+          if (dyz2 + dx * dx <= p.r2) take(row + x, dyz2 + dx * dx);
+        }
+      }
+    }
+  };
+  // A counting sort: the cells' counts first.
+  uint16_t counts[kMostCells][kKinds];
+  memset(counts, 0, cells * sizeof(counts[0]));
+  size_t entries = 0;
+  for (Placed& p : placed) {
+    const float r = std::sqrt(p.r2);
+    for (int a = 0; a < 3; ++a) {
+      const int most = static_cast<int>(dims[a]) - 1;
+      p.first[a] = std::clamp(static_cast<int>(std::floor((p.centre[a] - r - lo[a]) * inv)), 0, most);
+      p.last[a] = std::clamp(static_cast<int>(std::floor((p.centre[a] + r - lo[a]) * inv)), 0, most);
+    }
+    each_cell(p, [&](uint32_t at, float d2) {
+      ++counts[at][KindOf(p, d2)];
+      ++entries;
+    });
+    if (entries > max_entries) return false;
+  }
+  const size_t table_at = out->size();
+  out->resize(table_at + size_t{cells} * 8 + entries * 4);
+  const GridHeader header = {
+      {lo[0], lo[1], lo[2]}, inv, {dims[0], dims[1], dims[2]}, static_cast<uint32_t>(table_at - start) + cells * 8};
+  memcpy(out->data() + header_at, &header, sizeof(header));
+  uint32_t* table = reinterpret_cast<uint32_t*>(out->data() + table_at);
+  uint32_t* list = table + size_t{cells} * 2;
+  uint16_t write_at[kMostCells][kKinds];
+  uint32_t next = 0;
+  for (uint32_t k = 0; k < cells; ++k) {
+    const uint16_t (&n)[kKinds] = counts[k];
+    const uint32_t own = n[kPlain] + n[kOwnToo], lifted = n[kOwnToo] + n[kAddedAlone];
+    const uint32_t gone = std::min<uint32_t>(n[kGone], FF7RT_LAMP_CELL_MOST_GONE);
+    table[k * 2] = (own + lifted + gone != 0 ? next : 0) | own << FF7RT_LAMP_CELL_OWN_SHIFT;
+    table[k * 2 + 1] = std::min<uint32_t>(n[kPlain], FF7RT_LAMP_CELL_MOST) |
+                       std::min(lifted, FF7RT_LAMP_CELL_MOST) << FF7RT_LAMP_CELL_LIFTED_SHIFT |
+                       gone << FF7RT_LAMP_CELL_GONE_SHIFT;
+    for (int q = 0; q < kKinds; ++q) {
+      write_at[k][q] = static_cast<uint16_t>(next);
+      next += n[q];
+    }
+    made->most = std::max<uint32_t>(made->most, n[kPlain] + lifted + n[kGone]);
+    made->most_own = std::max(made->most_own, own);
+    made->most_lifted = std::max(made->most_lifted, lifted);
+  }
+  for (int a = 0; a < 3; ++a) made->dims[a] = dims[a];
+  made->cell = cell;
+  made->entries = static_cast<uint32_t>(entries);
+  // How much light a lamp adds somewhere in the cell: as at the cell's nearest point, the nearer half of a large cell
+  // taken together (at its very middle a lamp would be all that a cell of 3 m has).
+  const float within = 0.3f * cell;
+  std::vector<float> adds(made->most_lifted != 0 ? entries : 0);
+  for (uint32_t i = 0; i < placed.size(); ++i) {
+    const Placed& p = placed[i];
+    each_cell(p, [&](uint32_t at, float d2) {
+      const Kind as = KindOf(p, d2);
+      const uint32_t entry = write_at[at][as]++;
+      list[entry] = i;
+      if (as != kOwnToo && as != kAddedAlone) return;
+      const float x = d2 / p.r2, window = 1 - x * x;
+      adds[entry] = p.added * window * window / (d2 + p.soft + within * within);
+    });
+  }
+  if (made->most_lifted == 0) return true;
+  for (uint32_t k = 0; k < cells; ++k) {
+    const uint32_t lifted = counts[k][kOwnToo] + counts[k][kAddedAlone];
+    if (lifted == 0) continue;
+    const uint32_t first = write_at[k][kOwnToo] - counts[k][kOwnToo];
+    float all = 0;
+    for (uint32_t j = 0; j < lifted; ++j) all += adds[first + j];
+    // (A step at the least for each: none that lights the cell is never drawn.)
+    const float steps = all > 0 ? static_cast<float>(65535 - lifted) / all : 0;
+    uint32_t sum = 0;
+    for (uint32_t j = 0; j < lifted; ++j) {
+      sum = std::min(sum + 1 + static_cast<uint32_t>(adds[first + j] * steps), 65535 - (lifted - 1 - j));
+      list[first + j] |= (j + 1 == lifted ? 65535u : sum) << 16;
+    }
+  }
+  return true;
+}
+}  // namespace
+
+void BuildGrid(const Lamp* lamps, uint32_t count, std::vector<uint8_t>* out, GridStats* stats, const float* eye) {
   const size_t start = out->size();
   out->resize(start + kGridHeaderBytes, 0);
   GridStats made;
   if (stats != nullptr) *stats = made;
   if (lamps == nullptr || count == 0) return;
-  // What a cell lists a lamp as, in this order.
-  enum Kind { kPlain, kOwnToo, kAddedAlone, kGone, kKinds };
-  struct Placed {
-    float centre[3], r2;  // its cull sphere
-    float own2;           // how far its own light goes, squared, where it has another beside it
-    float added, soft;    // that one: its strength (cd), its source's size squared
-    bool gone;
-    int first[3], last[3];  // the cells round its sphere
-  };
   std::vector<Placed> placed(count);
   float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
   for (uint32_t i = 0; i < count; ++i) {
@@ -764,38 +831,14 @@ void BuildGrid(const Lamp* lamps, uint32_t count, std::vector<uint8_t>* out, Gri
       hi[a] = std::max(hi[a], p.centre[a] + r);
     }
   }
-  // The cell: the cube root of the box's volume over the cells allowed, at least kGridMinCell, grown until the cells
-  // along each axis multiply to at most kGridMaxCells.
+  // The wide grid's cell: the cube root of the box's volume over the cells allowed, at least kGridMinCell, grown until
+  // the cells along each axis multiply to at most kGridMaxCells, then 1.25 times while the entries are past
+  // kGridMaxEntries (build 45).
   float extent[3];
   for (int a = 0; a < 3; ++a) extent[a] = std::max(hi[a] - lo[a], 1.0f);
   float cell = std::max(kGridMinCell, std::cbrt(extent[0] * extent[1] * extent[2] / kGridMaxCells));
-  uint32_t dims[3], cells = 0;
-  // Every cell that a lamp's sphere meets, with the square of how far the lamp is from the cell's box.
-  const auto each_cell = [&](const Placed& p, auto&& take) {
-    for (int z = p.first[2]; z <= p.last[2]; ++z) {
-      const float zlo = lo[2] + z * cell, dz = p.centre[2] - std::clamp(p.centre[2], zlo, zlo + cell), dz2 = dz * dz;
-      if (dz2 > p.r2) continue;
-      for (int y = p.first[1]; y <= p.last[1]; ++y) {
-        const float ylo = lo[1] + y * cell, dy = p.centre[1] - std::clamp(p.centre[1], ylo, ylo + cell);
-        const float dyz2 = dz2 + dy * dy;
-        if (dyz2 > p.r2) continue;
-        const uint32_t row = (static_cast<uint32_t>(z) * dims[1] + y) * dims[0];
-        for (int x = p.first[0]; x <= p.last[0]; ++x) {
-          const float xlo = lo[0] + x * cell, dx = p.centre[0] - std::clamp(p.centre[0], xlo, xlo + cell);
-          if (dyz2 + dx * dx <= p.r2) take(row + x, dyz2 + dx * dx);
-        }
-      }
-    }
-  };
-  const auto kind = [](const Placed& p, float d2) {
-    return p.gone ? kGone : !(p.added > 0) ? kPlain : d2 <= p.own2 ? kOwnToo : kAddedAlone;
-  };
-  // A counting sort into `out`: the cells' counts first, at cells grown 1.25 times while the entries are past
-  // kGridMaxEntries (build 45).
-  static_assert(kGridMaxEntries <= 0xFFFF);
-  uint16_t counts[kGridMaxCells][kKinds];
-  size_t entries = 0;
   for (;;) {
+    uint32_t dims[3];
     for (;;) {
       uint64_t n = 1;
       for (int a = 0; a < 3; ++a) {
@@ -805,92 +848,35 @@ void BuildGrid(const Lamp* lamps, uint32_t count, std::vector<uint8_t>* out, Gri
       if (n <= kGridMaxCells) break;
       cell *= 1.05f;
     }
-    cells = dims[0] * dims[1] * dims[2];
-    const float inv = 1.0f / cell;
-    memset(counts, 0, cells * sizeof(counts[0]));
-    entries = 0;
-    for (uint32_t i = 0; i < count && entries <= kGridMaxEntries; ++i) {
-      Placed& p = placed[i];
-      const float r = std::sqrt(p.r2);
-      for (int a = 0; a < 3; ++a) {
-        const int most = static_cast<int>(dims[a]) - 1;
-        p.first[a] = std::clamp(static_cast<int>(std::floor((p.centre[a] - r - lo[a]) * inv)), 0, most);
-        p.last[a] = std::clamp(static_cast<int>(std::floor((p.centre[a] + r - lo[a]) * inv)), 0, most);
-      }
-      each_cell(p, [&](uint32_t at, float d2) {
-        ++counts[at][kind(p, d2)];
-        ++entries;
-      });
-    }
-    if (entries <= kGridMaxEntries) break;
-    if (cells == 1) return;  // every lamp in one cell is past the entries: the header alone, every lamp tested
+    if (OneGrid(placed, lo, dims, cell, kGridMaxEntries, start, start, out, &made)) break;
+    // Every lamp in one cell is past the entries: the headers alone, every lamp tested.
+    if (dims[0] * dims[1] * dims[2] == 1) return;
     cell *= 1.25f;
     ++made.coarsened;
   }
-  const float inv_cell = 1.0f / cell;
-  struct Header {
-    float origin[3];
-    float inv_cell;
-    uint32_t dims[3];
-    uint32_t entries_at;
-  } header = {{lo[0], lo[1], lo[2]}, inv_cell, {dims[0], dims[1], dims[2]}, kGridHeaderBytes + cells * 8};
-  static_assert(sizeof(Header) == kGridHeaderBytes, "the grid's header");
-  out->resize(start + kGridHeaderBytes + size_t{cells} * 8 + entries * 4);
-  memcpy(out->data() + start, &header, sizeof(header));
-  uint32_t* table = reinterpret_cast<uint32_t*>(out->data() + start + kGridHeaderBytes);
-  uint32_t* list = reinterpret_cast<uint32_t*>(out->data() + start + header.entries_at);
-  uint16_t write_at[kGridMaxCells][kKinds];
-  uint32_t next = 0;
-  for (uint32_t k = 0; k < cells; ++k) {
-    const uint16_t (&n)[kKinds] = counts[k];
-    const uint32_t own = n[kPlain] + n[kOwnToo], lifted = n[kOwnToo] + n[kAddedAlone];
-    const uint32_t gone = std::min<uint32_t>(n[kGone], FF7RT_LAMP_CELL_MOST_GONE);
-    table[k * 2] = (own + lifted + gone != 0 ? next : 0) | own << FF7RT_LAMP_CELL_OWN_SHIFT;
-    table[k * 2 + 1] = std::min<uint32_t>(n[kPlain], FF7RT_LAMP_CELL_MOST) |
-                       std::min(lifted, FF7RT_LAMP_CELL_MOST) << FF7RT_LAMP_CELL_LIFTED_SHIFT |
-                       gone << FF7RT_LAMP_CELL_GONE_SHIFT;
-    for (int q = 0; q < kKinds; ++q) {
-      write_at[k][q] = static_cast<uint16_t>(next);
-      next += n[q];
-    }
-    made.most = std::max<uint32_t>(made.most, n[kPlain] + lifted + n[kGone]);
-    made.most_own = std::max(made.most_own, own);
-    made.most_lifted = std::max(made.most_lifted, lifted);
+  // The near one: its cells stand still in the world while the camera moves, so that a place's list does not change
+  // with every step. None where they are no finer than the wide one's. Fewer cells a side where its lists would not
+  // fit: in the ship's hall in play, with 923 lamps known by then, 20 a side were past them all the time.
+  if (eye == nullptr || !(made.cell > kNearGridCell * 1.25f)) {
+    if (stats != nullptr) *stats = made;
+    return;
   }
-  for (int a = 0; a < 3; ++a) made.dims[a] = dims[a];
-  made.cell = cell;
-  made.entries = static_cast<uint32_t>(entries);
+  for (uint32_t side = kNearGridSide; side >= 8; side -= 4) {
+    const uint32_t dims[3] = {side, side, side};
+    float near_lo[3];
+    for (int a = 0; a < 3; ++a)
+      near_lo[a] = (std::floor(eye[a] / kNearGridCell + 0.5f) - static_cast<float>(side / 2)) * kNearGridCell;
+    GridStats close;
+    if (!OneGrid(placed, near_lo, dims, kNearGridCell, kNearGridMaxEntries, start, start + sizeof(GridHeader), out,
+                 &close))
+      continue;
+    made.near_side = side;
+    made.near_entries = close.entries;
+    made.near_own = close.most_own;
+    made.near_lifted = close.most_lifted;
+    break;
+  }
   if (stats != nullptr) *stats = made;
-  // How much light a lamp adds somewhere in the cell: as at the cell's nearest point, the nearer half of a large cell
-  // taken together (at its very middle a lamp would be all that a cell of 3 m has).
-  const float within = 0.3f * cell;
-  std::vector<float> adds(made.most_lifted != 0 ? entries : 0);
-  for (uint32_t i = 0; i < count; ++i) {
-    const Placed& p = placed[i];
-    each_cell(p, [&](uint32_t at, float d2) {
-      const Kind as = kind(p, d2);
-      const uint32_t entry = write_at[at][as]++;
-      list[entry] = i;
-      if (as != kOwnToo && as != kAddedAlone) return;
-      const float x = d2 / p.r2, window = 1 - x * x;
-      adds[entry] = p.added * window * window / (d2 + p.soft + within * within);
-    });
-  }
-  if (made.most_lifted == 0) return;
-  for (uint32_t k = 0; k < cells; ++k) {
-    const uint32_t lifted = counts[k][kOwnToo] + counts[k][kAddedAlone];
-    if (lifted == 0) continue;
-    const uint32_t first = write_at[k][kOwnToo] - counts[k][kOwnToo];
-    float all = 0;
-    for (uint32_t j = 0; j < lifted; ++j) all += adds[first + j];
-    // (A step at the least for each: none that lights the cell is never drawn.)
-    const float steps = all > 0 ? static_cast<float>(65535 - lifted) / all : 0;
-    uint32_t sum = 0;
-    for (uint32_t j = 0; j < lifted; ++j) {
-      sum = std::min(sum + 1 + static_cast<uint32_t>(adds[first + j] * steps), 65535 - (lifted - 1 - j));
-      list[first + j] |= (j + 1 == lifted ? 65535u : sum) << 16;
-    }
-  }
 }
 
 }  // namespace ff7rt::lamps

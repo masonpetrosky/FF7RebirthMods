@@ -20,20 +20,21 @@
 #include "kBounceList.h"
 #include "kBounceUpdate.h"
 #include "kMovingUpdate.h"
-#include "kPathGlow.h"
+#include "kPathAdded.h"
 #include "kPathIndirectBase.h"
 #include "kPathIndirectChar.h"
 #include "kPathIndirectPairs.h"
 #include "kPathIndirectSpec.h"
 #include "kProbeAsked.h"
 #include "kProbeBlend.h"
+#include "kProbeEye.h"
+#include "kProbeEyeSettle.h"
 #include "kProbePixel.h"
 #include "kProbePixel1.h"
 #include "kProbePixelBegin.h"
 #include "kProbePixelCached.h"
 #include "kProbePixelExtra.h"
 #include "kProbePixelExtra1.h"
-#include "kProbeRooms.h"
 #include "kProbeSample.h"
 #include "kProbeTrace.h"
 #ifdef FF7RT_TEST_SHADERS
@@ -57,7 +58,7 @@ struct ProbeConstants {
 static_assert(sizeof(ProbeConstants) == 256, "probes_shared.h's ProbeConstants (a 256-byte slot)");
 static_assert(offsetof(ProbeConstants, probe_max_distance) == 208, "probes_shared.h's probe_max_distance");
 static_assert(offsetof(ProbeConstants, bounce_flags) == 248, "probes_shared.h's bounce_flags");
-static_assert(offsetof(ProbeConstants, glow_count) == 252, "probes_shared.h's glow_count");
+static_assert(offsetof(ProbeConstants, bounce_flags) == 248, "probes_shared.h's bounce_flags");
 constexpr uint32_t kConstantSlots = 256;  // a ring of 256-byte slots, mapped for good (frames in flight use a few)
 
 // The root signature's parameters (probes.hlsl's registers).
@@ -92,7 +93,8 @@ enum Param : UINT {
 ID3D12RootSignature* g_root = nullptr;
 ID3D12PipelineState* g_trace = nullptr;
 ID3D12PipelineState* g_blend = nullptr;
-ID3D12PipelineState* g_rooms = nullptr;
+ID3D12PipelineState* g_eye = nullptr;  // how far the eye has adjusted (probes.hlsl, Eye), and what comes of its rays
+ID3D12PipelineState* g_eye_settle = nullptr;
 ID3D12PipelineState* g_sample = nullptr;
 ID3D12PipelineState* g_bounce_clear = nullptr;  // the bounce cache's passes (probes.hlsl)
 ID3D12PipelineState* g_bounce_begin = nullptr;
@@ -118,10 +120,9 @@ ID3D12PipelineState* g_path_base = nullptr;   // Software-SER pass 1: full-res S
 ID3D12PipelineState* g_path_pairs = nullptr;  // the same with one ray for two pixels (SetSceneryPairs)
 ID3D12PipelineState* g_path_spec = nullptr;   // Software-SER pass 2a: compacted direct-lit glossy/mirror specular
 ID3D12PipelineState* g_path_char = nullptr;   // Software-SER pass 2b: compacted characters (2 diff + 1-2 spec)
-ID3D12PipelineState* g_path_glow = nullptr;   // pass 3 (R4): the glow lights' samples (PathGlow), a pixel a lane
+ID3D12PipelineState* g_path_added = nullptr;  // pass 3: the lamps' light beside their own (PathAdded), a pixel a lane
 ID3D12PipelineState* g_pixel_tag = nullptr;   // tests only (RecordPixelTag)
-// The pixel passes' lists (pixel_lists.hlsli): their counts (16 bytes), the glow samples' counts (R4), then room for
-// g_lists_pixels words.
+// The pixel passes' lists (pixel_lists.hlsli): their counts (16 bytes), then room for g_lists_pixels words.
 std::mutex g_lists_mutex;
 ID3D12Resource* g_lists = nullptr;
 struct RetiredLists {
@@ -132,7 +133,7 @@ std::vector<RetiredLists> g_lists_old;
 uint64_t g_lists_tick = 0;
 constexpr uint64_t kListsRetireTicks = 32;
 uint64_t g_lists_pixels = 0;
-constexpr uint64_t kGlowSeenOffset = 16, kPixelListOffset = kGlowSeenOffset + FF7RT_GLOW_SEEN_BYTES;
+constexpr uint64_t kPixelListOffset = 16;
 
 void DrainRetiredListsLocked() {
   size_t keep = 0;
@@ -166,20 +167,14 @@ LampsMemory g_lamps_asked = LampsMemory::kAuto;  // SetLampsMemory
 uint8_t* g_lamps_mapped = nullptr;
 uint32_t g_lamps_next = 0;
 constexpr uint32_t kLampSlots = 128;
-// Stage 7 item 6: the glow lights' boxes after them, from FF7RT_GLOW_BOXES_AT, then the glow lights from
-// FF7RT_GLOW_LIGHTS_AT and their tree (its pairs of children 64-byte aligned: glow_shared.h).
-static_assert(FF7RT_GLOW_BOXES_AT == uint64_t{lamps::kMaxGiven} * sizeof(lamps::Lamp) + lamps::kGridMaxBytes,
-              "glow_shared.h's FF7RT_GLOW_BOXES_AT");
-static_assert(FF7RT_GLOW_BOXES_AT % 16 == 0 && FF7RT_GLOW_LIGHTS_AT % 64 == 32, "glow_shared.h's offsets");
-constexpr uint64_t kLampSlotBytes =
-    FF7RT_GLOW_LIGHTS_AT + uint64_t{FF7RT_GLOW_MAX_LIGHTS} * sizeof(lamps::Lamp) + FF7RT_GLOW_TREE_MAX_BYTES;
+constexpr uint64_t kLampSlotBytes =  // (each slot's lamps 256-byte aligned)
+    (uint64_t{lamps::kMaxGiven} * sizeof(lamps::Lamp) + lamps::kGridMaxBytes + 255) / 256 * 256;
 ID3D12Resource* g_lamps_video = nullptr;    // the copies (a default heap; COMMON between blocks)
 uint64_t g_lamps_pending[kLampSlots] = {};  // the bytes UploadLamps wrote into a slot since its copy (0: none)
 bool g_lamps_lifted[kLampSlots] = {};       // whether some of a slot's have a light beside their own (lamp_light.hlsli)
 std::vector<uint8_t> g_grid;                // UploadLamps's grid, built here first
 uint32_t g_constants_next = 0;
 D3D12_GPU_VIRTUAL_ADDRESS g_constants_last = 0;  // the last update's constants (the blend's and the sampling's)
-uint32_t g_glow_count_last = 0;                  // their glow lights (the glow pass runs where there are some)
 D3D12_GPU_VIRTUAL_ADDRESS g_lamps_last = 0;      // ... and its lamps (lamps::Upload's; 0: none)
 uint32_t g_lamps_count_last = 0;
 uint32_t g_updated_last = 0, g_rays_last = 0;  // the last update's probes and rays a probe (the blend's)
@@ -204,14 +199,13 @@ uint32_t g_responsive_left = 0;
 // starts its means again (probes.hlsl).
 constexpr uint32_t kLightBy = kOneBounce;
 uint32_t g_light_by = 0, g_light_changes = 0;
-uint32_t g_growths = 0;     // how often more of the scene came (SceneGrew)
 uint32_t g_shots = 0;       // the camera's cuts so far that changed the lamps (NewShot)
 int g_origin_last[3] = {};  // the last RecordTrace's nearest cascade
 // The part of the world that a cut's first frame is for (NewShot; none: its low side over its high), and whether the
 // updates being recorded are that frame's (RecordUpdateAtOnce).
 struct Part {
   float low[3] = {1, 1, 1}, high[3] = {};
-  bool only = false, glows = false;
+  bool only = false;
 } g_part;
 
 constexpr D3D12_DESCRIPTOR_RANGE_FLAGS kVolatile =
@@ -316,9 +310,11 @@ bool Initialize(ID3D12Device* device, uint32_t max_updated, uint32_t max_rays, s
   if (g_trace == nullptr) return false;
   g_blend = compute::MakePipeline(device, g_root, kProbeBlend, sizeof(kProbeBlend), "the probes' blend", error);
   if (g_blend == nullptr) return false;
-  g_rooms =
-      compute::MakePipeline(device, g_root, kProbeRooms, sizeof(kProbeRooms), "the cells between the probes", error);
-  if (g_rooms == nullptr) return false;
+  g_eye = compute::MakePipeline(device, g_root, kProbeEye, sizeof(kProbeEye), "the eye's rays", error);
+  if (g_eye == nullptr) return false;
+  g_eye_settle =
+      compute::MakePipeline(device, g_root, kProbeEyeSettle, sizeof(kProbeEyeSettle), "the eye's adjustment", error);
+  if (g_eye_settle == nullptr) return false;
   g_asked =
       compute::MakePipeline(device, g_root, kProbeAsked, sizeof(kProbeAsked), "the probes the picture asks", error);
   if (g_asked == nullptr) return false;
@@ -373,10 +369,10 @@ bool Initialize(ID3D12Device* device, uint32_t max_updated, uint32_t max_rays, s
                                       "path-traced indirect direct-lit glossy/mirror specular", error);
   g_path_char = compute::MakePipeline(device, g_root, kPathIndirectChar, sizeof(kPathIndirectChar),
                                       "path-traced indirect characters", error);
-  g_path_glow =
-      compute::MakePipeline(device, g_root, kPathGlow, sizeof(kPathGlow), "path-traced glow lights' samples", error);
+  g_path_added = compute::MakePipeline(device, g_root, kPathAdded, sizeof(kPathAdded),
+                                       "path-traced light of the lamps beside their own", error);
   if (g_path_base == nullptr || g_path_pairs == nullptr || g_path_spec == nullptr || g_path_char == nullptr ||
-      g_path_glow == nullptr)
+      g_path_added == nullptr)
     return false;
   g_max_updated = max_updated;
   g_max_rays = std::min(max_rays, kMaxRays);
@@ -392,8 +388,7 @@ bool Initialize(ID3D12Device* device, uint32_t max_updated, uint32_t max_rays, s
   g_distance = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{kProbes} * kDistanceBytes, uav,
                                    D3D12_RESOURCE_STATE_COMMON);
   // The probes' states, then the bounce cache (bounce_cache.hlsli) and the rest that probes.hpp names.
-  g_state = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, kRoomsAt + uint64_t{kProbes} * kRoomBytes, uav,
-                                D3D12_RESOURCE_STATE_COMMON);
+  g_state = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, kEyeAt + kEyeBytes, uav, D3D12_RESOURCE_STATE_COMMON);
   g_bounce_cleared = false;
   g_health = compute::MakeBuffer(device, D3D12_HEAP_TYPE_READBACK, uint64_t{kHealthSlots} * kHealthBytes,
                                  D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
@@ -442,7 +437,6 @@ bool Initialize(ID3D12Device* device, uint32_t max_updated, uint32_t max_rays, s
   g_lamps_next = 0;
   g_constants_next = 0;
   g_constants_last = 0;
-  g_glow_count_last = 0;
   g_lamps_last = 0;
   g_lamps_count_last = 0;
   g_updated_last = g_rays_last = 0;
@@ -472,17 +466,17 @@ void Shutdown() {
                       static_cast<IUnknown*>(g_pixel_cached), static_cast<IUnknown*>(g_pixel_extra1),
                       static_cast<IUnknown*>(g_path_base),    static_cast<IUnknown*>(g_path_pairs),
                       static_cast<IUnknown*>(g_path_spec),    static_cast<IUnknown*>(g_path_char),
-                      static_cast<IUnknown*>(g_path_glow),    static_cast<IUnknown*>(g_root),
+                      static_cast<IUnknown*>(g_path_added),   static_cast<IUnknown*>(g_root),
                       static_cast<IUnknown*>(g_rays),         static_cast<IUnknown*>(g_irradiance),
                       static_cast<IUnknown*>(g_distance),     static_cast<IUnknown*>(g_state),
                       static_cast<IUnknown*>(g_constants),    static_cast<IUnknown*>(g_lamps),
                       static_cast<IUnknown*>(g_lamps_video),  static_cast<IUnknown*>(g_asked),
-                      static_cast<IUnknown*>(g_rooms)})
+                      static_cast<IUnknown*>(g_eye),          static_cast<IUnknown*>(g_eye_settle)})
     compute::Release(p);
-  g_asked = g_rooms = nullptr;
+  g_asked = g_eye = g_eye_settle = nullptr;
   g_trace = g_blend = g_sample = g_sample_accumulate = g_pixel = g_pixel_accumulate = g_pixel1 = g_pixel1_accumulate =
       g_pixel_begin = g_pixel_extra = g_pixel_extra1 = g_pixel_cached = g_path_base = g_path_pairs = g_path_spec =
-          g_path_char = g_path_glow = nullptr;
+          g_path_char = g_path_added = nullptr;
   compute::Release(g_pixel_tag);
   g_pixel_tag = nullptr;
   for (IUnknown* p : {static_cast<IUnknown*>(g_bounce_clear), static_cast<IUnknown*>(g_bounce_begin),
@@ -521,58 +515,36 @@ void LightChanged() {
 int NextShot() {
   return static_cast<int>((g_shots + 1) & 255u);
 }
-void NewShot(const float low[3], const float high[3], bool glows) {
+void NewShot(const float low[3], const float high[3]) {
   ++g_shots;
-  g_part.glows = glows;
   memcpy(g_part.low, low, sizeof(g_part.low));
   memcpy(g_part.high, high, sizeof(g_part.high));
 }
 
 void SceneGrew() {
   g_responsive_left = std::max(g_responsive_left, kGrownFrames);
-  ++g_growths;
 }
 
 D3D12_GPU_VIRTUAL_ADDRESS UploadLamps(const lamps::Lamp* lamps, uint32_t count, bool grid, lamps::GridStats* stats,
-                                      const lamps::Lamp* glow, uint32_t glow_count, const void* glow_boxes,
-                                      const std::vector<uint8_t>* glow_tree, uint32_t* glow_written,
-                                      const float* glow_scale) {
-  if (glow_written != nullptr) *glow_written = 0;
-  if (lamps == nullptr) count = 0;
-  // (A tree over other lights than these, or more than the slot holds: none given.)
-  if (glow_count == 0 || glow == nullptr || glow_boxes == nullptr || glow_tree == nullptr ||
-      glow_count > FF7RT_GLOW_MAX_LIGHTS || glow_tree->size() != (2 * size_t{glow_count} - 1) * FF7RT_GLOW_NODE_BYTES)
-    glow_count = 0;
+                                      const float* eye) {
   if (stats != nullptr) *stats = lamps::GridStats{};
-  if (g_lamps_mapped == nullptr || (count == 0 && glow_count == 0)) return 0;
+  if (g_lamps_mapped == nullptr || lamps == nullptr || count == 0) return 0;
   lamps::GridStats made;
   const uint32_t slot = g_lamps_next;
   g_lamps_next = (g_lamps_next + 1) % kLampSlots;
   count = std::min(count, lamps::kMaxGiven);
   uint8_t* at = g_lamps_mapped + slot * kLampSlotBytes;
-  if (count != 0) memcpy(at, lamps, count * sizeof(lamps::Lamp));
+  memcpy(at, lamps, count * sizeof(lamps::Lamp));
   g_grid.clear();
   if (grid) {
-    lamps::BuildGrid(lamps, count, &g_grid, &made);
+    lamps::BuildGrid(lamps, count, &g_grid, &made, eye);
   } else {
     g_grid.resize(lamps::kGridHeaderBytes, 0);  // no cells: every lamp tested
   }
   memcpy(at + count * sizeof(lamps::Lamp), g_grid.data(), g_grid.size());
   g_lamps_lifted[slot] = made.most_lifted != 0;
-  uint64_t written = count * sizeof(lamps::Lamp) + g_grid.size();
-  if (glow_count != 0) {
-    memcpy(at + FF7RT_GLOW_BOXES_AT, glow_boxes, size_t{glow_count} * FF7RT_GLOW_BOX_BYTES);
-    memcpy(at + FF7RT_GLOW_LIGHTS_AT, glow, glow_count * sizeof(lamps::Lamp));
-    for (uint32_t i = 0; i < glow_count; ++i) {  // (the learned factor over the reach: glow_shared.h)
-      const float scale = glow_scale != nullptr ? glow_scale[i] : 1.0f;
-      memcpy(at + FF7RT_GLOW_LIGHTS_AT + i * sizeof(lamps::Lamp) + offsetof(lamps::Lamp, inv_radius), &scale, 4);
-    }
-    memcpy(at + FF7RT_GLOW_LIGHTS_AT + glow_count * sizeof(lamps::Lamp), glow_tree->data(), glow_tree->size());
-    written = FF7RT_GLOW_LIGHTS_AT + glow_count * sizeof(lamps::Lamp) + glow_tree->size();
-    if (glow_written != nullptr) *glow_written = glow_count;
-  }
   if (stats != nullptr) *stats = made;
-  if (g_lamps_video != nullptr) g_lamps_pending[slot] = written;
+  if (g_lamps_video != nullptr) g_lamps_pending[slot] = count * sizeof(lamps::Lamp) + g_grid.size();
   return g_lamps->GetGPUVirtualAddress() + slot * kLampSlotBytes;
 }
 
@@ -682,7 +654,7 @@ static D3D12_GPU_VIRTUAL_ADDRESS PutConstants(const ProbeConstants& k) {
 }
 
 void RecordTrace(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const float camera[3], uint32_t frame,
-                 const Settings& settings, D3D12_GPU_VIRTUAL_ADDRESS lamps, uint32_t lamp_count, uint32_t glow_count) {
+                 const Settings& settings, D3D12_GPU_VIRTUAL_ADDRESS lamps, uint32_t lamp_count) {
   if (!ready() || in.fit == 0) return;
   ProbeConstants k = {};
   int origins[kCascades][3];
@@ -721,14 +693,13 @@ void RecordTrace(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, con
   k.normal_lift = settings.normal_lift;
   k.view_lift = settings.view_lift;
   k.lamp_count = lamps != 0 ? std::min(lamp_count, lamps::kMaxGiven) : 0;
-  k.glow_count = lamps != 0 ? std::min<uint32_t>(glow_count, FF7RT_GLOW_MAX_LIGHTS) : 0;
   k.too_near = settings.too_near;
   k.behind_margin = settings.behind_margin;
   k.bounce_flags = g_bounce_flags;
+  k.eye_share = settings.eye_fixed > 0 ? -settings.eye_fixed : std::clamp(settings.eye_share, 0.0f, 1.0f);
   {
     const auto luminance = [](const float c[3]) { return 0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2]; };
-    float sun[3];
-    for (int i = 0; i < 3; ++i) sun[i] = in.sun_color[i] * settings.sun_within;
+    const float* const sun = in.sun_color;
     if (g_sun_noted) {
       const float before = luminance(g_sun_color), now = luminance(sun);
       float color_change = 0;
@@ -746,15 +717,13 @@ void RecordTrace(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, con
     }
     if ((k.probe_flags & kLightBy) != g_light_by) LightChanged();
     g_light_by = k.probe_flags & kLightBy;
-    k.responsive = (g_responsive_left > 0 ? 1u : 0u) | (g_part.only && g_part.glows ? kGlowsChanged : 0u) |
-                   (g_light_changes & 255u) << 8 | (g_growths & 255u) << 16 | (g_shots & 255u) << kShotShift;
+    k.responsive = (g_responsive_left > 0 ? 1u : 0u) | (g_light_changes & 255u) << 8 | (g_shots & 255u) << kShotShift;
     if (g_responsive_left > 0) --g_responsive_left;
   }
   g_lamps_last = lamps != 0 ? CopiedLamps(list, lamps) : 0;  // build 65: its copy, where the lamps are copied
   g_lamps_count_last = k.lamp_count;
   g_constants_last = PutConstants(k);
   g_constants_kept = k;
-  g_glow_count_last = k.glow_count;
   g_updated_last = k.updated;
   g_rays_last = k.rays;
   if (k.updated == 0 || k.rays == 0) return;
@@ -827,17 +796,13 @@ bool ReadHealth(Health* out) {
   h.pixels = u[10];
   h.pixels_bright = u[11];
   h.pixel_most = f(13);
-  h.glow_bright = u[14];
-  h.pixels_ours = u[16];
-  h.bake_most = f(17);
-  h.glow_most = f(18);
   h.emission_most = f(19);
   h.pre_exposure = f(20);
   h.pixel_sum = u[21] / 2.0;
-  h.bake_sum = u[22] / 2.0;
-  h.glow_sum = u[24] / 2.0;
   h.lamps_most = f(25);
-  h.glows_most = f(26);
+  h.eye = f(26);
+  h.eye_open = f(27);
+  h.eye_sees = f(28);
   *out = h;
   ++g_health_read;
   return true;
@@ -890,28 +855,29 @@ void RecordBounceCache(ID3D12GraphicsCommandList* list, const gi::LightInputs& i
   compute::UavBarrier(list);
 }
 
-// What the cells between the probes keep of them, for `count` probes updated just now (probes.hlsl, Rooms), with those
-// probes' constants bound.
-static void RecordRooms(ID3D12GraphicsCommandList* list, uint32_t count) {
-  list->SetPipelineState(g_rooms);
-  list->Dispatch((count + 63) / 64, 1, 1);
+// How far the eye has adjusted, with the last update's constants bound (probes.hlsl, Eye).
+static void RecordEye(ID3D12GraphicsCommandList* list) {
+  list->SetPipelineState(g_eye);
+  list->Dispatch(kEyeRays / 64, 1, 1);
+  compute::UavBarrier(list);
+  list->SetPipelineState(g_eye_settle);
+  list->Dispatch(1, 1, 1);
   compute::UavBarrier(list);
 }
 
-void RecordBlend(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, void (*before_rooms)(void*),
-                 void* context) {
+void RecordBlend(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, void (*before_eye)(void*), void* context) {
   if (!ready() || in.fit == 0 || g_constants_last == 0 || g_updated_last == 0 || g_rays_last == 0) return;
   Bind(list, in, g_constants_last, 0);
   list->SetPipelineState(g_blend);
   list->Dispatch(g_updated_last, 1, 1);
   compute::UavBarrier(list);
-  if (before_rooms != nullptr) before_rooms(context);
-  if (!g_part.only) RecordRooms(list, g_updated_last);
+  if (before_eye != nullptr) before_eye(context);
+  if (!g_part.only) RecordEye(list);
 }
 
 void RecordUpdate(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const float camera[3], uint32_t frame,
-                  const Settings& settings, D3D12_GPU_VIRTUAL_ADDRESS lamps, uint32_t lamp_count, uint32_t glow_count) {
-  RecordTrace(list, in, camera, frame, settings, lamps, lamp_count, glow_count);
+                  const Settings& settings, D3D12_GPU_VIRTUAL_ADDRESS lamps, uint32_t lamp_count) {
+  RecordTrace(list, in, camera, frame, settings, lamps, lamp_count);
   RecordBlend(list, in);
 }
 
@@ -924,26 +890,17 @@ bool Elsewhere(const float camera[3]) {
 }
 
 void RecordUpdateAtOnce(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const float camera[3],
-                        uint32_t frame, Settings settings, D3D12_GPU_VIRTUAL_ADDRESS lamps, uint32_t lamp_count,
-                        uint32_t glow_count) {
+                        uint32_t frame, Settings settings, D3D12_GPU_VIRTUAL_ADDRESS lamps, uint32_t lamp_count) {
   constexpr uint32_t kRounds = 8, kApart = 8191;  // (one less than a multiple of kRounds: each round the next eighth)
   std::fill(std::begin(settings.periods), std::end(settings.periods), kRounds);
   g_part.only = true;
   for (uint32_t round = kRounds; round-- > 0;)
-    RecordUpdate(list, in, camera, frame + round * kApart, settings, lamps, lamp_count, glow_count);
+    RecordUpdate(list, in, camera, frame + round * kApart, settings, lamps, lamp_count);
   g_part = {};
   g_asked_left = kAskedFrames + 1;
   if (!ready() || in.fit == 0 || g_constants_last == 0) return;
-  ProbeConstants every = g_constants_kept;  // (the cells once, all of them, now that the last eighth is there too)
-  for (uint32_t c = 0; c < kCascades; ++c) {
-    CascadeConstants& cc = every.cascades[c];
-    cc.update_first = c * kProbesPerCascade, cc.update_count = kProbesPerCascade;
-    cc.period = 1, cc.phase = 0;
-    cc.part_first = 0, cc.part_last = 0x00FFFFFF;
-  }
-  every.updated = kProbes;
-  Bind(list, in, PutConstants(every), 0);
-  RecordRooms(list, kProbes);
+  Bind(list, in, g_constants_last, 0);
+  RecordEye(list);
 }
 
 void RecordUpdateAsked(ID3D12GraphicsCommandList* list, const gi::LightInputs& in) {
@@ -993,7 +950,6 @@ void RecordUpdateAsked(ID3D12GraphicsCommandList* list, const gi::LightInputs& i
     list->Dispatch(k.updated, 1, 1);
     compute::UavBarrier(list);
   }
-  RecordRooms(list, k.updated);
 }
 
 void RecordSample(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, D3D12_GPU_VIRTUAL_ADDRESS out) {
@@ -1144,8 +1100,8 @@ bool RecordPathIndirect(ID3D12GraphicsCommandList* list, const gi::LightInputs& 
     return false;
   const uint64_t pixels = uint64_t{in.width} * in.height;
   // Two non-overlapping worklists in g_lists: [0..pixels) = all glossy/metal specular (env + char);
-  // [pixels..2*pixels) = character diffuse (100% disjoint writes, zero collision even at 100% overlap); then the glow
-  // pass's starts (2 words a pixel: pixel_lists.hlsli's GlowStartAt).
+  // [pixels..2*pixels) = character diffuse (100% disjoint writes, zero collision even at 100% overlap); then where the
+  // third pass's rays start (2 words a pixel: pixel_lists.hlsli's AddedStartAt).
   if (pixels > UINT32_MAX / 16 || !MakeLists(list, pixels * 4)) return false;
   gi::LightInputs p = in;
   const uint32_t ek = emissive_k >= 63u ? 31u : std::min(emissive_k, 30u);
@@ -1188,9 +1144,8 @@ bool RecordPathIndirect(ID3D12GraphicsCommandList* list, const gi::LightInputs& 
   list->Dispatch(gx, gy, 1);
   list->SetPipelineState(g_path_char);
   list->Dispatch(gx, gy, 1);
-  // (The base pass left the starts: none where the constants give neither.)
-  if (g_glow_count_last != 0 || (g_constants_kept.probe_flags & kLampsLifted) != 0) {
-    list->SetPipelineState(g_path_glow);
+  if ((g_constants_kept.probe_flags & kLampsLifted) != 0) {  // (the base pass left the starts then)
+    list->SetPipelineState(g_path_added);
     list->Dispatch((in.width + 7) / 8, (in.height + 7) / 8, 1);
   }
   compute::UavBarrier(list);
@@ -1203,15 +1158,11 @@ bool RecordPathIndirect(ID3D12GraphicsCommandList* list, const gi::LightInputs& 
   return true;
 }
 
-uint64_t GlowSeenAt() {
-  return kGlowSeenOffset;
-}
-
 #ifdef FF7RT_TEST_SHADERS
 ID3D12PipelineState** PassPipeline(const std::string& symbol) {
   const std::pair<const char*, ID3D12PipelineState**> passes[] = {
       {"PathIndirectBase", &g_path_base}, {"PathIndirectPairs", &g_path_pairs}, {"PathIndirectSpec", &g_path_spec},
-      {"PathIndirectChar", &g_path_char}, {"PathGlow", &g_path_glow},           {"MovingUpdate", &g_moving_update},
+      {"PathIndirectChar", &g_path_char}, {"PathAdded", &g_path_added},         {"MovingUpdate", &g_moving_update},
       {"BounceList", &g_bounce_list},     {"BounceUpdate", &g_bounce_update},
   };
   for (const auto& [name, pipeline] : passes)

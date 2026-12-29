@@ -1,12 +1,11 @@
-// The scene stage 5's offline tests share (tests/gi_test.cpp, tests/probes_test.cpp): Kalm's (tests/kalm_scene.hpp)
-// with stage 4's albedo captured and a check's TLAS (the characters and props in it); the game's composite and
-// SampleGI of the same frame (their dumps, tests/dispatch_harness.hpp); the sun's DeferredLightUniforms; our heap of
-// the scene depth and SampleGI's own G-buffers A and B (the sun's draw's differ from them on a few distant texels: a
-// replay's noise); and `in`, the gi::LightInputs of our passes' tests' form (those heap slots, the scene's buffers,
-// the View, the sun, PreExposure, our sky's buffer, the verdict on the scene's fit (scene_fit.hpp, made here), the
-// view rect).
-// Open takes the tests' first ten arguments: <survey reference> <depth folder> <View cbuffer> <draws reference>
-// <G-buffer A raw> <G-buffer B raw> <composite manifest> <SampleGI manifest> <sun's DeferredLightUniforms>
+// The scene stage 5's offline tests share (tests/probes_test.cpp, tests/probes_player_direct_test.cpp): Kalm's
+// (tests/kalm_scene.hpp) with stage 4's albedo captured and a check's TLAS (the characters and props in it); the game's
+// composite and SampleGI of the same frame (their dumps, tests/dispatch_harness.hpp); the sun's DeferredLightUniforms;
+// our heap of the scene depth and SampleGI's own G-buffers A and B (the sun's draw's differ from them on a few distant
+// texels: a replay's noise); and `in`, the gi::LightInputs of our passes' tests' form (those heap slots, the scene's
+// buffers, the View, the sun, PreExposure, our sky's buffer, the verdict on the scene's fit (scene_fit.hpp, made here),
+// the view rect). Open takes the tests' first ten arguments: <survey reference> <depth folder> <View cbuffer> <draws
+// reference> <G-buffer A raw> <G-buffer B raw> <composite manifest> <SampleGI manifest> <sun's DeferredLightUniforms>
 // <dxc folder>.
 // SPDX-License-Identifier: MIT
 
@@ -22,9 +21,7 @@
 #include <string>
 #include <vector>
 
-#include "bake_grid.hpp"
 #include "common/dxc.hpp"
-#include "composite_bakes.hpp"
 #include "dispatch_harness.hpp"
 #include "gi.hpp"
 #include "kalm_scene.hpp"
@@ -36,6 +33,7 @@ namespace ff7rt::test {
 
 class GiScene {
  public:
+  static constexpr uint32_t kMostCaptures = 256;  // of the reflection captures that a SampleGI has bound
   KalmScene kalm;
   ff7r::Dxc dxc;
   DispatchHarness composite, sample;
@@ -46,7 +44,6 @@ class GiScene {
   ID3D12DescriptorHeap* heap = nullptr;
   capture::CheckResult traced;  // the check whose TLAS our rays trace
   float pre_exposure = 0;       // the composite's View_PreExposure
-  float ambient_left = 1;       // and what the shot leaves of the artists' ambient light on what is marked for it
   float sun_rows[28] = {};      // the sun's DeferredLightUniforms
   gi::LightInputs in;
   uint32_t width = 0, height = 0;
@@ -210,12 +207,11 @@ class GiScene {
     // The game's composite and SampleGI of the same frame.
     const std::filesystem::path dirs[] = {paths[9]};
     if (!dxc.Initialize(dirs, 1, &error) || !composite.Load(gpu, paths[6], &error) ||
-        !sample.Load(gpu, paths[7], &error, false, bake_grid::kMostEnvironments)) {
+        !sample.Load(gpu, paths[7], &error, false, kMostCaptures)) {
       std::printf("%s\n", error.c_str());
       return 2;
     }
-    if (!gi::Initialize(gpu.device, &error) || !bake_grid::Initialize(gpu.device, &error) ||
-        !scene_fit::Initialize(gpu.device, &error)) {
+    if (!gi::Initialize(gpu.device, &error) || !scene_fit::Initialize(gpu.device, &error)) {
       std::printf("our passes: %s\n", error.c_str());
       return 2;
     }
@@ -223,8 +219,6 @@ class GiScene {
     const std::vector<uint8_t> composite_view =
         ReadFile(std::filesystem::path(paths[6]).parent_path() / "cb_Compute_View.bin");
     if (composite_view.size() >= 2632) memcpy(&pre_exposure, composite_view.data() + 2628, 4);
-    if (composite_view.size() >= FF7RT_VIEW_AMBIENT_MODIFIER + 4)
-      memcpy(&ambient_left, composite_view.data() + FF7RT_VIEW_AMBIENT_MODIFIER, 4);
     memcpy(sun_rows, sun.data(), sizeof(sun_rows));
     memcpy(in.sun_color, sun.data() + 32, 12);
     float to_sun[3];
@@ -282,35 +276,6 @@ class GiScene {
     in.height = height;
     in.out_pitch = width;
     return 0;
-  }
-
-  // The game's bakes as its SampleGI has them bound (addon_passes_gi.cpp, BakesAt). False, with why, without them.
-  bool BakesBound(bake_grid::Inputs* to, std::string* why) {
-    bake_grid::Bindings bindings;
-    if (!bake_grid::Describe(dxc, sample.shader().data(), sample.shader().size(), bake_grid::Reader::kSampleGi,
-                             &bindings, why))
-      return false;
-    for (uint32_t t = 0; t < bake_grid::kTables; ++t) {
-      uint32_t param = 0, slot = 0;
-      if (!sample.SlotOf("srv", bindings.tables[t].reg, bindings.tables[t].space, &param, &slot)) {
-        *why = "a table of SampleGI's bakes is not in the dump";
-        return false;
-      }
-      to->tables[t] = sample.SlotHandle(param, slot);
-    }
-    to->globals = sample.CbvAddress(bindings.globals.reg, bindings.globals.space);
-    to->scene_info = sample.CbvAddress(bindings.scene_info.reg, bindings.scene_info.space);
-    *why = "SampleGI's constants are not in the dump";
-    return to->globals != 0 && to->scene_info != 0;
-  }
-
-  // The sky's votes that the frame's gi::RecordSky left for the composite (gi::LevelSettings::votes_at_composite), cast
-  // at the game's of the same frame, as the add-on does it (addon_passes_gi.cpp, AtCompositeVotes).
-  bool CastVotes(std::string* error) {
-    bake_grid::VoteInputs votes;
-    return BoundAtComposite(dxc, composite, &votes, error) &&
-           composite.Run(composite.shader(), nullptr, error,
-                         [&](ID3D12GraphicsCommandList* list) { gi::RecordVotes(list, votes, in.width, in.height); });
   }
 
  private:

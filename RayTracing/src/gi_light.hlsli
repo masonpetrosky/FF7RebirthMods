@@ -1,8 +1,6 @@
-// Stage 5's light where a ray ends (docs/plan.md, stage 5, "Step 2"), shared by our pass (gi.hlsl, Light and Calibrate)
-// and the tests' reference (tests/gi_reference.hlsl):
-//   - the sky: a uniform radiance over the upper hemisphere (its colour and level the bake's, gi.hlsl's Calibrate and
-//     Level: the game has no sky light of its own, and its fallback environment cube is a capture of the town, not the
-//     sky); a ray that escapes the scene below the horizon sees kGroundShare of it (distant ground; rare where the
+// The light where a ray ends, shared by our passes and the tests' path tracer (tests/gi_reference.hlsl):
+//   - the sky: a uniform radiance over the upper hemisphere (its colour and level sky.hpp's: the game has no
+//     sky light of its own, and its fallback environment cube is a capture of the town, not the sky); a ray that escapes the scene below the horizon sees kGroundShare of it (distant ground; rare where the
 //     scene is whole);
 //   - a hit's normal: an environment triangle's own from its three positions in the soup (36 bytes a triangle at its
 //     UV slot: the soup and the UV soup run in step, capture_manager.cpp), turned by the instance's object-to-world; a
@@ -18,12 +16,12 @@
 // SPDX-License-Identifier: MIT
 
 #ifndef FF7RT_PROBES_COMMON_HLSLI
-// Sky calibration and the reference integrator need the unmodified physical input.
+// (The tests' path tracer.)
 float3 BounceSun() { return sun_color; }
 #endif
 
 static const uint kGiCasters = 0x01;  // InstanceMask bit of what casts shadows (draws.hpp)
-static const float kGroundShare = 0.5;  // the sky's radiance a ray sees below the horizon (Kalm's bake: about 0.7)
+static const float kGroundShare = 0.5;  // the sky's radiance a ray sees below the horizon
 
 // The sky's radiance in direction `d` at level 1 (the sky's colour times this is the radiance).
 float SkyShare(float3 d) { return d.z >= 0 ? 1.0 : kGroundShare; }
@@ -69,7 +67,7 @@ bool SunSeen(float3 hit, float3 n, float bias, uint mask) {
   shadow.TMax = 1e7;  // 100 km
   RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> sun;
   TraceScene(sun, shadow, mask);
-  return sun.CommittedStatus() != COMMITTED_TRIANGLE_HIT;
+  return sun.CommittedStatus() != COMMITTED_TRIANGLE_HIT && !ThroughCrack(shadow, mask);
 }
 
 // The radiance leaving a committed hit toward the ray's start (nits): its albedo x the sun's irradiance there / pi.

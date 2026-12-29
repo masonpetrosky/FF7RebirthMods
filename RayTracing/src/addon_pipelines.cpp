@@ -360,15 +360,6 @@ void ClassifyAmbient(device* dev, pipeline_layout layout, const shader_desc& cs,
       info->composite_direct.ao = direct_infos[6].binding;
       info->composite_direct.thin_film = direct_infos[7].binding;
     }
-    std::string bakes_why;
-    if (ff7rt::bake_grid::Describe(g_reflection, cs.code, cs.code_size, ff7rt::bake_grid::Reader::kComposite,
-                                   &info->composite_bakes, &bakes_why)) {
-      g_votes_known.store(true, std::memory_order_relaxed);
-    } else {
-      NoteLayout("the composite's bakes, for the sky's colour", bakes_why);
-      std::lock_guard lock(g_gi_mutex);
-      g_votes_why = bakes_why;
-    }
     // The overlay can enable either renderer after the game's pipeline cache has loaded.
     info->clone = MakeCompositeClone(dev, layout, cs, ff7rt::composite::Mode::kProbes, &info->clone_reflects);
     info->clone_ours = MakeCompositeClone(dev, layout, cs, ff7rt::composite::Mode::kOurs, &info->clone_ours_reflects);
@@ -422,14 +413,6 @@ void ClassifyAmbient(device* dev, pipeline_layout layout, const shader_desc& cs,
         std::string cut_why;
         info->view_cut = ff7rt::ViewLayoutMatches(g_reflection, cs.code, cs.code_size, ff7rt::kViewCameraCut, &cut_why);
         if (!info->view_cut) NoteLayout("SampleGI's View, for the camera cuts", cut_why);
-        std::string dim_why;
-        info->ambient_scaled =
-            ff7rt::ViewLayoutMatches(g_reflection, cs.code, cs.code_size, ff7rt::kViewAmbientScale, &dim_why);
-        if (!info->ambient_scaled) NoteLayout("SampleGI's View, for the artists' ambient dimmer", dim_why);
-        std::string bakes_why;
-        if (!ff7rt::bake_grid::Describe(g_reflection, cs.code, cs.code_size, ff7rt::bake_grid::Reader::kSampleGi,
-                                        &info->gi_bakes, &bakes_why))
-          NoteLayout("SampleGI's bakes, for the daylight at each place", bakes_why);
       } else {
         NoteLayout("SampleGI's pipeline, for our first light", why);
       }

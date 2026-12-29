@@ -62,17 +62,20 @@ takes the material's AO alone (an eye's is 1).
   the room is too bright. `tools/drive.py` has `face=HEADING` and `tilt=PITCH` for views that
   come back exactly.
 - **Give it time.** The probes take 1,500 presents to settle after a switch of the mode. A change
-  of `fill_percent` or `bounced` alone is there at once.
+  of `bounced` or `eye` alone is there at once.
 - **Compare in nits, not on the picture.** Film `pt_debug` 201326592 (no light), 167772160 (an
-  even 300 nits), 184549376 (the bake), then the light in question. In a box on a surface the
+  even 300 nits), then the light in question. In a box on a surface the
   light is 300 x (picture - none) / (even - none). Haze, dirty panes and the surface's own
   colour drop out.
-- **Offline** `fit_seen` makes the places by hand. `bake_light` holds the rule for the day at
-  each of them, `probe_memory` how fast the probes forget and that a held cave stays held,
-  `light_shape` the sheen against brute force, `shown_light` the artists' part under ours,
-  `lamp_draws` that the lamps drawn by lot add up to all of them, also where they are held
-  to what people may have, `player_lighting` both modes whole. `bake_grid` holds our reading of the game's bake
-  against SampleGI's own output.
+- **Offline** `fit_seen` makes the places by hand. `probe_memory` holds how fast the probes
+  forget and that they know which part of their light is the day's, `shown_sky` the sky under a
+  sun and as the picture shows it, `light_shape` the sheen against brute force, `shown_light`
+  what a surface shows of our light, `lamp_draws` that the lamps drawn by lot add up to all of
+  them, also where they are held to what people may have, and that they gleam as brute force
+  says, `lamp_scan` that what glows in a picture is found at its place and strength, and the
+  others of its kind with it, `player_lighting` both modes whole and how far the eye adjusts.
+- **A saved room from any camera** without the game: `tools/rdc/room_view.py`, on the left the
+  day as it is, on the right as an eye used to the room sees it.
 
 ## Chapter openings, and a level that streams in
 
@@ -145,7 +148,7 @@ original ray result lost its silhouette. At each ray hit, project
 the 3D intersection back through the View. Reuse light from the
 water shader's own scene copy only on a depth match. Fade the
 weight toward the edge. On misses keep the original confidence as
-well as the colour. Use `bake_test=16384` to see accepted hits
+well as the colour. Use `capture_test=16384` to see accepted hits
 and `8192` for the previous, traced-only hit colour.
 
 For a measure of the large shapes, smooth log2(0.05 + nits) with
@@ -314,27 +317,20 @@ Replay each ambient capture with
 Kalm, the ship, the mine carts and bridge, the river, Costa del Sol, the
 cabin and the airstrip each have 2,073,600 pixels. With the game's own
 irradiance the patched composite gives the original output at every pixel.
-With ours (marked, `src/fill_mark.h`) it takes the irradiance times the shade
+With ours (marked by its alpha of 2) it takes the irradiance times the shade
 the game gives for the AO painted on the surface, without the screen's. That
 includes the light it puts back for the bounces in a crease. The rest of the
-shader stays as it is. What the mark asks for of the artists' light has to be
-that share of what the composite itself makes of their bake, laid on ours, or
-where they dim it for the shot (the cabin) the least there is. Our own reading
-of it (for the sky) has to agree with that. This checks placement and
+shader stays as it is. This checks placement and
 arithmetic. The live tests above are needed to judge the choice of light.
 
-`composite_test DXC_FOLDER MANIFEST --lights PREFIX` writes the ambient light
-as the game shows it and as its bake is stored, in nits, for a frame's boxes
-to be compared with a film's.
-
-`RayTracing/tools/rdc/ambient_look.py FOLDER SCENE OUT.png` does that without
-the game, for the ambient light alone. It lights a saved frame (`kalm`, `ship`,
+`RayTracing/tools/rdc/ambient_look.py FOLDER SCENE OUT.png` looks at
+the ambient light alone, without the game. It lights a saved frame (`kalm`, `ship`,
 `street` or `face`, the cabin of Chapter 12) with the player's own passes, runs
 the patched composite on it (`composite_test --shown`) and writes the game's
 picture beside ours. It prints our light over the game's for skin, hair and
 cloth, and how much of the skin is burnt out in each picture. After a change to
 a shader, build the tests and add `--again`. `--option` passes the tests' own,
-for other strengths: `--lamp-lift`, `--glow-lift`, `--day-raise`, `--fill`. And
+for other strengths: `--lamp-lift`, `--day-raise`, `--fill`. And
 `--option=--more-lamps=FILE` sets a fire beside somebody: a line each with its
 place, its reach, its colour and the size of its source (`probes_test.cpp`).
 
@@ -628,7 +624,7 @@ no `passes` has only three compiled from its edits (scenery in pairs,
 characters, the moving cells). The probes, the reflections and scenery
 with a ray a pixel stay the build's until they are named. `pass_edits`
 gives one pass edits of its own.
-The glossy, the characters' and the glow passes run side by side and
+The glossy, the characters' and the lamps' passes run side by side and
 hide each other's cost: what one costs shows with the others on their
 old code. And time a change of the characters' pass even if it takes
 work away: the driver can make another program of it. With both halves

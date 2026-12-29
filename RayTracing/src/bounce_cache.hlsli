@@ -47,7 +47,6 @@ static const uint kBounceAgeByFrame = 2;  // bounce_flags (tests): the clock the
 static const uint kBounceMissCascades = 4;  // bounce_flags (tests): a miss takes the cascades (the build before's way)
 static const uint kBounceForgetSoon = 8;  // bounce_flags (tests): a cell unasked kBounceKeepFrames freed (the same)
 static const uint kBounceUpdateMissCascades = 16;  // bounce_flags (tests): the update's misses alone the cascades'
-static const uint kBounceHopNoGlows = 32;          // bounce_flags (tests): the update's hop without the glow lights
 static const uint kBounceHopNoLamps = 64;          // bounce_flags (tests): the update's hop without the lamps
 static const uint kBouncePointFixed = 256;  // bounce_flags (tests, bounce_test 64): a cell's point its first ray's
 // The share of the rays asking for a cell that make their hit its point (BounceLight).

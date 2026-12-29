@@ -73,7 +73,7 @@ class Frame:
 
 def replay(root, scene, name, bits, again, options=()):
     log = ROOT / "build" / "ambient_look" / f"{scene}-{name}"
-    if not again and (log / f"{scene}.player" / "player_pt_artists.pfm").exists():
+    if not again and (log / f"{scene}.player" / "player_pt_mirrored.pfm").exists():
         return log
     log.mkdir(parents=True, exist_ok=True)
     # (The Chapter 12 cabin: no mesh shader draws its props, and nothing else in view belongs to the level.)
@@ -93,7 +93,7 @@ def compose(frame, log, scene, mode):
     light = log / f"{scene}.player" / f"player_{mode}_light.pfm"
     dxc = next(s for s in (ROOT / "build" / "CMakeCache.txt").read_text().splitlines() if s.startswith("DXC_EXE:"))
     cmd = [ROOT / "build" / "composite_test.exe", Path(dxc.split("=", 1)[1]).parent, frame.folder / "manifest.txt"]
-    cmd += ["--shown", light, *(light.with_name(f"player_{mode}_{part}.pfm") for part in ("mirrored", "artists")), out]
+    cmd += ["--shown", light, light.with_name(f"player_{mode}_mirrored.pfm"), out]
     done = subprocess.run([str(c) for c in cmd], cwd=ROOT, capture_output=True, text=True, errors="replace")
     if done.returncode != 0:
         raise SystemExit(f"composite_test: {done.stdout}{done.stderr}")
@@ -161,7 +161,7 @@ def main():
     parser.add_argument("--gain", type=float, default=1.0)
     parser.add_argument("--height", type=int, default=480, help="of a row, in the picture's pixels")
     parser.add_argument("--again", action="store_true")
-    parser.add_argument("--option", action="append", default=[], help="for replay_scene.py: --option=--day-raise=6,1.2")
+    parser.add_argument("--option", action="append", default=[], help="for replay_scene.py: --option=--eye=4")
     args = parser.parse_args()
     frame = Frame(args.folder.resolve() / f"{args.scene}-ambient")
     columns, first = [], True

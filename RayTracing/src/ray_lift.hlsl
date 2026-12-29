@@ -129,11 +129,9 @@ uint LiftOf(int2 pixel) {
   bool front = met.CommittedTriangleFrontFace();
   if (!front) {  // (a face the game culls: the back of a wall the camera looks through may hide the copy itself)
     seen.TMin = met.CommittedRayT();
-    RayQuery<RAY_FLAG_CULL_NON_OPAQUE | RAY_FLAG_CULL_BACK_FACING_TRIANGLES> copy;
-    copy.TraceRayInline(Scene, RAY_FLAG_CULL_NON_OPAQUE | RAY_FLAG_CULL_BACK_FACING_TRIANGLES, kStatic, seen);
-    copy.Proceed();
-    if (copy.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
-      toward = d.reach - copy.CommittedRayT();
+    float copy;
+    if (FrontFaceOn(seen, copy)) {
+      toward = d.reach - copy;
       front = true;
     }
   }

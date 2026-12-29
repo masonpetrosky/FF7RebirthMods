@@ -3,10 +3,11 @@
 Our lighting traces the scene the game streams in. It is not in [the release](../Combined)
 (2026-12-27: it did not look better enough for what it costs) and is being made into
 [a look of its own](docs/look.md), as if the game had been designed for path tracing.
-Bounced light comes from the sky, the surfaces and the game's own lamps and glowing things,
-also from those just outside the camera's view. Lamps and fires light what is near them as
-strongly as they look. A room without lamps or windows of its own keeps part of the light
-the game's artists baked in, so that it doesn't turn black.
+Every light has a source that is really there: the sun, the sky, lamps, fires and things that
+glow, also those just outside the camera's view. Lamps and fires light what is near them as
+strongly as they look, and daylight in a room is as bright as it is to eyes used to the room.
+Where no light reaches, it is dark. Nothing of the light that the game's artists baked in is
+used.
 
 Open **ReShade → Add-ons → FF7 Rebirth Mods → Ray Tracing and Path Tracing**.
 Enable **Ray tracing** to switch global illumination, reflections, shadows and ambient

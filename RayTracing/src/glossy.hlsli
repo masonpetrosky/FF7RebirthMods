@@ -29,16 +29,15 @@ float GgxMeanWeight(float f0, float roughness, float nov) {
 static const float kSkyShareMax = 16.0;
 
 #if PATH_INDIRECT_SPEC || SHARED_GLOSSY
-// What a reflection's surface takes of its room: none where it is a mirror, for that shows a wall as the eye sees it there
-// (SeenLight).
-RoomAt RoomOfReflection(SurfaceRays s, float roughness) {
-  if (BroadLobe(roughness) > 0) return RoomRound(s.surface, s.normal);
-  return NoRoom();
+// What the day is raised by for a reflection's surface: nothing where it is a mirror, for that shows a wall as the eye sees
+// it there (SeenLight).
+float RaiseOfReflection(SurfaceRays s, float roughness, uint seed) {
+  return BroadLobe(roughness) > 0 ? EyeRaise(s.surface, s.normal, DynamicSurfaceKind(s.surface) != 0u, seed) : 1;
 }
 
 // Use the same first-hit material, moving occluders and BRDF normalization
 // for independent RT reflections and joint PT.
-float4 GlossySample(SurfaceRays s, RoomAt room, uint2 pixel, uint frame, float3 v, float nov, float f0, float roughness,
+float4 GlossySample(SurfaceRays s, float raise, uint2 pixel, uint frame, float3 v, float nov, float f0, float roughness,
                     float alpha, uint trace_mask, uint s_rays, float emissive_cap, bool sky_to_composite,
                     bool static_only, bool normalize_here, out float hit) {
   float3 t, b;
@@ -47,8 +46,8 @@ float4 GlossySample(SurfaceRays s, RoomAt room, uint2 pixel, uint frame, float3 
   uint state = Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash(frame * 0xCB1AB31Fu ^ 0x7A21u)));
 
   const float3 sky = BounceSky();
-  g_mirror = 1 - BroadLobe(roughness);  // (bake_light.hlsli, fill_light.hlsli)
-  DayShow(room);
+  g_mirror = 1 - BroadLobe(roughness);  // (day_light.hlsli, shown_light.hlsli)
+  DayShow(raise);
   bool start_checked;  // SeenThroughOrigin asked for this pixel (once: here, or by the first ray that ends over it)
   float3 ray_origin = OpenRayOrigin(s, start_checked);
   float3 sum_rgb = 0;

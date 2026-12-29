@@ -1,4 +1,4 @@
-// The sky's buffer as the tests make it up (src/sky_level.hlsli, src/bake_grid.h and what lies behind them).
+// The words that our passes share, as the tests make them up (src/sky_level.hlsli, and what lies behind them).
 // SPDX-License-Identifier: MIT
 
 #pragma once
@@ -20,6 +20,11 @@ ID3D12Resource* UploadSky(const Gpu& gpu, const std::vector<T>& words) {
   std::vector<uint8_t> bytes(mist::kMistEnd, 0);
   memcpy(bytes.data(), words.data(), std::min(words.size() * sizeof(T), bytes.size()));
   return gpu.Upload(bytes);
+}
+
+// A sky of `nits` all over.
+inline std::vector<float> SkyWords(float nits) {
+  return {nits, nits, nits, 1};
 }
 
 }  // namespace ff7rt::test

@@ -4,6 +4,7 @@
 // the static vertex, index and skin data in default-heap buffers (COMMON between submissions) at their offsets modulo
 // 256, the bones, Primitive and View constants and the instance IDs in upload buffers, BoneMatrices and the GPU scene
 // through descriptors.
+//   0. The game's whole table of its props is copied as it is (scene_places.h).
 //   1. Every section's geometry pass into one soup, a BLAS per section (characters allow updates), every instance,
 //      the TLAS.
 //   2. Every section's triangles through its instance's transform and View_TranslatedWorldToClip equal RenderDoc's
@@ -36,6 +37,7 @@
 #include "fake_draws.hpp"
 #include "gpu.hpp"
 #include "ray_passes.hpp"
+#include "scene_places.h"
 
 namespace {
 
@@ -290,6 +292,33 @@ int main(int argc, char** argv) {
     ff7rt::test::RecordRayTest(list, tlas->GetGPUVirtualAddress(), rays->GetGPUVirtualAddress(), ray_count,
                                hits->GetGPUVirtualAddress());
   };
+
+  // The game's whole table of its props, as the search for a lamp's copies asks it (scene_places.h): to the last bit.
+  {
+    ID3D12Resource* places = gpu.Uav(FF7RT_PLACES_BYTES, 0xCD);
+    gpu.Run([&](ID3D12GraphicsCommandList* list) {
+      ID3D12DescriptorHeap* heaps[] = {heap};
+      list->SetDescriptorHeaps(1, heaps);
+      ff7rt::draws::StageBatch batch;
+      ff7rt::draws::RecordScenePlacesBatched(list, &batch, scene_srv, places->GetGPUVirtualAddress());
+    });
+    const std::vector<uint32_t> got = gpu.ReadArray<uint32_t>(places, FF7RT_PLACES_BYTES / 4);
+    const size_t entries = scene.size() / 4 / FF7RT_PRIMITIVE_ROWS;
+    size_t wrong = 0, props = 0;
+    for (size_t i = 0; i < std::min<size_t>(entries, FF7RT_PLACES_MOST); ++i) {
+      const float* row = scene.data() + i * FF7RT_PRIMITIVE_ROWS * 4;
+      const float* box = row + size_t{FF7RT_PRIMITIVE_BOX} * 4;
+      const float want[FF7RT_PLACE_BYTES / 4] = {row[0], row[1],  row[2], row[12], row[4],  row[5],
+                                                 row[6], row[13], row[8], row[9],  row[10], row[14],
+                                                 box[0], box[1],  box[2], box[4],  box[5],  box[6]};
+      wrong += memcmp(want, got.data() + (FF7RT_PLACES_AT + i * FF7RT_PLACE_BYTES) / 4, sizeof(want)) != 0;
+      props += box[4] > box[0] && box[5] > box[1] && box[6] > box[2];
+    }
+    std::printf("The game's table of its props: %zu entries, %zu with a box, %zu copied wrong\n", entries, props,
+                wrong);
+    check(got[0] == std::min<size_t>(entries, FF7RT_PLACES_MOST) && wrong == 0 && props != 0,
+          "the game's table of its props is not copied as it is");
+  }
 
   // Rays from the camera through up to 16 triangles of each section, at their centroids (CPU reference); `bones`
   // per draw (characters). Returns the rays, and per ray its draw, triangle and the centroid's distance.

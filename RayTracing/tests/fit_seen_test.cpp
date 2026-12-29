@@ -47,13 +47,13 @@
 #include <vector>
 
 #include "accel.hpp"
-#include "bake_light.hpp"
 #include "body_marks.hpp"
 #include "capture_manager.hpp"
 #include "direct_history.hpp"
 #include "draws.hpp"
 #include "gpu.hpp"
 #include "lamp_draws.hpp"
+#include "lamp_scan_checks.hpp"
 #include "light_shape.hpp"
 #include "player_lighting.hpp"
 #include "probe_memory.hpp"
@@ -61,7 +61,7 @@
 #include "scene_fit.hpp"
 #include "shot_lights.hpp"
 #include "shown_light.hpp"
-#include "sun_on_cast.hpp"
+#include "shown_sky_checks.hpp"
 #include "textures.hpp"
 #include "view_layout.h"
 
@@ -299,6 +299,7 @@ int main(int argc, char** argv) {
     float y = 0;
     bool skinned = false;
     float z = 0;
+    bool one_sided = false;  // drawn from its front alone
   };
   std::vector<ID3D12Resource*> kept;
   const auto scene = [&](const std::vector<Placed>& placed) {
@@ -317,6 +318,10 @@ int main(int argc, char** argv) {
                                       : ff7rt::draws::kAllInstances & ~ff7rt::draws::kDynamic;
       if (!placed[i].skinned) d.InstanceMask &= ~ff7rt::draws::kBodies;
       d.Flags = D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_FRONT_COUNTERCLOCKWISE;  // draw_geometry.hlsl, BatchInstances
+      if (!placed[i].one_sided) {
+        d.Flags |= D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE;
+        d.InstanceMask &= ~ff7rt::draws::kOneSided;
+      }
       d.AccelerationStructure = blases[placed[i].mesh].buffer->GetGPUVirtualAddress();
     }
     ID3D12Resource* instances = gpu.Upload(descs);
@@ -410,6 +415,11 @@ int main(int argc, char** argv) {
   using ff7rt::test::kCardGaps;
   const auto card = [&](float gap) { return Placed{kCutSheet, kWall - gap, true, 0, true}; };
   const auto solid = [&](float gap, bool skinned) { return Placed{kSheet, kWall - gap, true, 0, skinned}; };
+  // A cabin's skin with its back to the wall, and its lining before that, half on each side of an opening.
+  const Placed hull = {kWallMesh, -90, true, 0, false, 0, true};
+  const auto lining = [&](float opening, float side) {
+    return Placed{kSheet, kWall - 50, true, side * (4000 + opening / 2), false, 0, true};
+  };
   const ff7rt::test::LightingScenes lighting = {
       alone,
       blocker(30),
@@ -427,12 +437,22 @@ int main(int argc, char** argv) {
       scene({{kWallMesh, -ff7rt::test::kLiftStale}}),
       scene({{kWallMesh}, card(5)}),
       scene({{kWallMesh}, card(1)}),
-      scene({{kWallMesh}, card(2)})};
-  if (wanted("bake_light")) ff7rt::test::CheckBakeLight(gpu, check);
+      scene({{kWallMesh}, card(2)}),
+      scene({{kWallMesh}, solid(2, true)}),
+      scene({{kWallMesh}, solid(90, true)}),
+      scene({{kWallMesh}, hull}),
+      scene({{kWallMesh}, {kWallMesh, -90, true}}),
+      scene({{kWallMesh}, lining(100, 1), lining(100, -1)}),
+      scene({{kWallMesh}, lining(100, 1), lining(100, -1), hull}),
+      scene({{kWallMesh}, lining(7, 1), lining(7, -1)}),
+      scene({{kWallMesh}, lining(7, 1), lining(7, -1), hull})};
+  if (wanted("shown_sky")) ff7rt::test::CheckShownSky(gpu, check);
   if (wanted("shown_light")) ff7rt::test::CheckShownLight(gpu, check);
   if (wanted("light_shape")) ff7rt::test::CheckLightShape(gpu, check);
-  if (wanted("sun_on_cast")) ff7rt::test::CheckSunOnCast(gpu, check, view, kNearPlane, kTanX, kTanY);
   if (wanted("lamp_draws")) ff7rt::test::CheckLampDraws(gpu, check, view_buffer, blocker(180, 4000 - 125), kWall);
+  if (wanted("lamp_scan"))
+    ff7rt::test::CheckLampScan(gpu, check, kWidth, kHeight, depth_textures[kWallDepth], view, kNearPlane, kTanX, kTanY,
+                               scene({{kWallMesh}, {kOutwardBox, kWall + kBox, true, 250, true}}), kWall);
   const ff7rt::test::MemoryScenes rooms = {scene({{kWideRoom}, {kRoomOutside}}),
                                            scene({{kNarrowRoom}, {kRoomOutside}}),
                                            scene({{kThinRoom}}),
@@ -466,7 +486,8 @@ int main(int argc, char** argv) {
   if (wanted("direct_history"))
     ff7rt::test::CheckDirectHistory(gpu, check, kWidth, kHeight, depth_textures[kWallDepth], view, kTanX, kTanY,
                                     kNearPlane, kWall, history_scene, {scene({{kWallMesh}, card(100)}), 1},
-                                    {scene({{kWallMesh}, solid(100, true)}), 1});
+                                    {scene({{kWallMesh}, solid(100, true)}), 1}, {scene({{kWallMesh}, card(2)}), 1},
+                                    {scene({{kWallMesh}, solid(2, true)}), 1});
   if (wanted("body_marks")) {
     constexpr float kGap = kWall - ff7rt::test::kMarksCard;
     ff7rt::test::CheckBodyMarks(

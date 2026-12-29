@@ -63,6 +63,7 @@ void OnResetCommandList(command_list* cmd_list) {
   data->current_pipeline = 0;
   data->heap_cache_count = 0;
   data->upload_cache_count = 0;
+  data->batch_held = 0;
   for (auto& e : data->draw_bind_cache) e.pipeline = 0;
   data->draw_bind_next = 0;
   data->lamp_bind_pipeline = 0;
@@ -97,7 +98,6 @@ void OnResetCommandList(command_list* cmd_list) {
   data->direct_pending = false;
   data->direct_sized = false;
   data->material_pending = false;
-  data->votes_pending = false;
   data->direct_has_sun = false;
   data->direct_remap = 0;
   data->direct_prev_lamps = 0;

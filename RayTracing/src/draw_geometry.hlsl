@@ -12,6 +12,8 @@
 //                     id_stride) and that primitive's LocalToWorld from the GPU scene (rows 28 id .. 28 id + 3, through
 //                     the game's descriptor; NaN rows for an ID out of range); the first thread the header and the
 //                     translation.
+//   ScenePlaces       a thread per entry of the GPU scene, drawn or not: where it stands and its mesh's box, into a
+//                     buffer of its own (scene_places.h).
 //   StageUvs          a thread per triangle of a cut-out prop: its three first UVs, which the game's vertex shader
 //                     fetches for itself (LocalVF_VertexFetch_TexCoordBuffer, through the game's descriptor, by the
 //                     draw's LocalVF constants) and no vertex stream holds. Into a slot of its own: a header {stamp,
@@ -55,6 +57,7 @@
 // compiled twice: SKINNED 1 for characters, 0 for props (which then never refer to the skin or the bones).
 // SPDX-License-Identifier: MIT
 
+#include "scene_places.h"
 #include "view_layout.h"
 
 ByteAddressBuffer IndexData : register(t0);     // the game's index buffer, from a 4-byte aligned address
@@ -125,7 +128,7 @@ static const uint kSlotUvs = 16;  // a StageUvs slot's: after its header, 12 byt
 // An item of Instances (draws.hpp InstanceItem): its first instance in the block, its instances, BLAS (low, high),
 // InstanceID and mask, staging slot and stamp, flags (kItemCharacter, kItemRecord, kItemLayer), mask record, first soup
 // triangle, a character's record table and count, the albedo record, the triangles, the solid item (kItemSolidAt).
-static const uint kItemBytes = 64, kItemCharacter = 1, kItemRecord = 2, kItemLayer = 4, kCharacterRecordBytes = 12;
+static const uint kItemBytes = 64, kItemCharacter = 1, kItemRecord = 2, kItemLayer = 4, kItemOneSided = 8, kCharacterRecordBytes = 12;
 static const uint kItemSolidAt = 56;
 static const uint kMaxCharacterRecords = 256;  // a character's sections in one BLAS, at most (its records)
 // Build 3 (7), after session 20's fault: what no character or prop has. Geometry (mesh space, cm): a character's
@@ -351,6 +354,9 @@ float3 Skin(uint vertex, float3 p, uint bone_count, inout uint bones_out) {
 // D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_FRONT_COUNTERCLOCKWISE: the game's meshes wind their front faces counter-
 // clockwise (group_instances.hlsl; tests/probes_test.cpp counts the faces the camera sees, characters' too).
 static const uint kFrontCounterClockwise = 0x2;
+// D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE: met from behind too, by rays that pass such faces
+// (scene_rays.hlsli, kAsDrawn). All but what the game draws from its front alone, people excepted.
+static const uint kBothSides = 0x1;
 
 // Whether one of the batch's solid draws of a layer's mesh, from item `solid` - 1 on (each names the next, further on),
 // has an instance placed by the same rows: the same primitive, drawn solid and once more cut out.
@@ -425,10 +431,10 @@ bool SolidThere(uint solid, float4 rows[4]) {
                      asuint(float4(rows[0][r], rows[1][r], rows[2][r], rows[3][r] + translation[r])));
   Instances.Store(index * 64 + 48, ok ? id_mask : 0);  // InstanceID, InstanceMask (0: never hit)
   // The game's winding; the contribution to the hit group index (no ray here uses hit groups) 1 on a character's
-  // instance (scene_rays.hlsli, DynamicSurfaceKind), on a prop's its section's triangles over bit 0 (stage 7 item 6:
-  // glow.hlsl measures a glowing one by them).
+  // instance (scene_rays.hlsli, DynamicSurfaceKind), on a prop's its section's triangles over bit 0.
   Instances.Store(index * 64 + 52,
-                  (kFrontCounterClockwise << 24) | (character ? 1u : min(item_triangles, 0x7FFFFFu) << 1));
+                  ((kFrontCounterClockwise | ((flags & kItemOneSided) != 0 ? 0 : kBothSides)) << 24) |
+                      (character ? 1u : min(item_triangles, 0x7FFFFFu) << 1));
   Instances.Store2(index * 64 + 56, ok ? a.zw : uint2(0, 0));  // the BLAS (none: DXR leaves the instance out)
   // A section's mesh record, at its InstanceID: its first triangle's UV soup slot and its mask's record (0: opaque);
   // and its albedo record beside it (stage 4).
@@ -473,11 +479,25 @@ bool SolidThere(uint solid, float4 rows[4]) {
   const uint at = i * id_stride;
   const uint id = skin_bytes >= 4 && at <= skin_bytes - 4 ? SkinData.Load(at) : 0xFFFFFFFFu;
   const uint to = stage_offset + kSlotPropRows + 64 * i;
-  if (id < scene_rows / 28) {
-    [unroll] for (uint r = 0; r < 4; ++r) StageOut.Store4(to + 16 * r, asuint(Scene[28 * id + r]));
+  if (id < scene_rows / FF7RT_PRIMITIVE_ROWS) {
+    [unroll] for (uint r = 0; r < 4; ++r)
+      StageOut.Store4(to + 16 * r, asuint(Scene[FF7RT_PRIMITIVE_ROWS * id + r]));
   } else {
     [unroll] for (uint r = 0; r < 4; ++r) StageOut.Store4(to + 16 * r, uint4(kNaN, kNaN, kNaN, kNaN));
   }
+}
+
+[numthreads(64, 1, 1)] void ScenePlaces(uint3 thread : SV_DispatchThreadID) {
+  uint rows, stride;
+  Scene.GetDimensions(rows, stride);
+  const uint count = min(rows / FF7RT_PRIMITIVE_ROWS, FF7RT_PLACES_MOST), id = thread.x;
+  if (id == 0) StageOut.Store(0, count);
+  if (id >= count) return;
+  const uint from = FF7RT_PRIMITIVE_ROWS * id, to = FF7RT_PLACES_AT + FF7RT_PLACE_BYTES * id;
+  const float3 place = Scene[from + 3].xyz;
+  [unroll] for (uint r = 0; r < 3; ++r) StageOut.Store4(to + 16 * r, asuint(float4(Scene[from + r].xyz, place[r])));
+  StageOut.Store3(to + 48, asuint(Scene[from + FF7RT_PRIMITIVE_BOX].xyz));
+  StageOut.Store3(to + 60, asuint(Scene[from + FF7RT_PRIMITIVE_BOX + 1].xyz));
 }
 
 // The vertex's first UV as the game's vertex shader fetches it (Unreal's LocalVF): the index alone names the vertex

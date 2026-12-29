@@ -12,7 +12,6 @@
 #include <utility>
 
 #include "dxil_names.hpp"
-#include "fill_mark.h"
 
 namespace ff7rt::composite {
 namespace {
@@ -337,105 +336,6 @@ bool PatchSpecular(const Ir& ir, const std::string& material_ao, std::vector<std
   return true;
 }
 
-// A float constant as the disassembly writes one that has no short decimal form: a double's bits.
-std::string Literal(float value) {
-  char text[24];
-  snprintf(text, sizeof(text), "0x%016llX",
-           static_cast<unsigned long long>(std::bit_cast<uint64_t>(static_cast<double>(value))));
-  return text;
-}
-
-// The artists' part of the light on what we light, as the game shows it (composite_patch.hpp, kOurs). `b` and
-// `b_scaled` are B's channels as loaded and in the composite's units; `steered` what the composite makes of B, and
-// `dimmer` its m; `lit` our light with their part added, for the lines from `first_use` on.
-bool PatchFill(const Ir& ir, const std::string b[4], const std::string b_scaled[3], const std::string steered[3],
-               const std::string& dimmer, size_t first_use, std::vector<std::string>& lines,
-               std::map<size_t, std::vector<std::string>>& before, std::string lit[3], std::string* why) {
-  using namespace ff7rt::fill_mark;
-  std::string a[4], a_scaled[3];
-  if (!LoadChannels(ir, "EnvironmentIrradianceATexture", 3, a, why)) return false;
-  size_t from = ir.def.at(b[3]), to = from;
-  for (int c = 0; c < 3; ++c) {
-    if (!Scaled(ir, a[c], &a_scaled[c], why)) return false;
-    for (const std::string& value : {a_scaled[c], b_scaled[c]}) {
-      from = std::min(from, ir.def.at(value));
-      to = std::max(to, ir.def.at(value));
-    }
-  }
-  for (size_t i = from; i <= to; ++i)
-    if (ir.lines[i].find("<label>:") != std::string::npos || ir.lines[i].rfind("  br ", 0) == 0)
-      return Fail(why, "the two irradiances are not loaded in one block");
-  // Behind both: the bake's light as it was, by B's alpha and A's colour, where B is ours.
-  const std::string exposure = BinaryUses(ir, b[0], "fmul", 1)[0].other;
-  const std::string luma = "float " + Literal(0.2126f) + ", float " + Literal(0.7152f) + ", float " + Literal(0.0722f);
-  constexpr int kNone = (127 + 1) << (23 - 13);  // the float 2 without a half's unused bits
-  std::vector<std::string>& decode = before[to + 1];
-  for (const std::string& line : {
-           "ours = fcmp fast ogt float " + b[3] + ", 1.500000e+00",
-           "bits = bitcast float " + b[3] + " to i32",
-           std::string("code = lshr i32 %ff7rt.bits, 13"),
-           "none = icmp eq i32 %ff7rt.code, " + std::to_string(kNone),
-           "part.i = and i32 %ff7rt.code, " + std::to_string(kMarkParts - 1),
-           "level.h = lshr i32 %ff7rt.code, " + std::to_string(std::countr_zero(kMarkParts)),
-           "level.i = add i32 %ff7rt.level.h, " + std::to_string(-kNone / static_cast<int>(kMarkParts)),
-           std::string("part.f = sitofp i32 %ff7rt.part.i to float"),
-           std::string("level.f = sitofp i32 %ff7rt.level.i to float"),
-           "part.s = fmul fast float %ff7rt.part.f, " + Literal(1 / kMarkPartSteps),
-           "level.s = fmul fast float %ff7rt.level.f, " + Literal(1 / kMarkLevelSteps),
-           "part.l = fadd fast float %ff7rt.part.s, " + Literal(-kMarkPartFloor),
-           "level.l = fadd fast float %ff7rt.level.s, " + Literal(-kMarkLevelFloor),
-           std::string("bake.l = fsub fast float %ff7rt.level.l, %ff7rt.part.l"),
-           std::string("bake.e = call float @dx.op.unary.f32(i32 21, float %ff7rt.bake.l)"),  // Exp
-           "bake = fmul fast float %ff7rt.bake.e, " + exposure,
-           std::string("part.e = call float @dx.op.unary.f32(i32 21, float %ff7rt.part.l)"),
-           std::string("part = select i1 %ff7rt.none, float 0.000000e+00, float %ff7rt.part.e"),
-           "a = call float @dx.op.dot3.f32(i32 55, float " + a_scaled[0] + ", float " + a_scaled[1] + ", float " +
-               a_scaled[2] + ", " + luma + ")",
-           std::string("a.lit = fcmp fast ogt float %ff7rt.a, 0.000000e+00"),
-           std::string("a.by = fdiv fast float %ff7rt.bake, %ff7rt.a"),
-       })
-    decode.push_back("  %ff7rt." + line);
-  for (int c = 0; c < 3; ++c) {
-    const std::string n = std::to_string(c), was = "%ff7rt.was." + n;
-    // (Grey where A has no light, which goes by its own direction.)
-    decode.push_back("  %ff7rt.a." + n + " = fmul fast float " + a_scaled[c] + ", %ff7rt.a.by");
-    decode.push_back("  %ff7rt.back." + n + " = select i1 %ff7rt.a.lit, float %ff7rt.a." + n + ", float %ff7rt.bake");
-    decode.push_back("  " + was + " = select i1 %ff7rt.ours, float %ff7rt.back." + n + ", float " + b_scaled[c]);
-    // The steering reads B twice: for its luminance and for its colour.
-    const auto uses = ir.uses.find(b_scaled[c]);
-    if (uses == ir.uses.end() || uses->second.size() != 2)
-      return Fail(why, "B's channel " + n + " is not read twice by the steering");
-    for (const size_t i : uses->second)
-      if (i <= to || i >= first_use || !ReplaceOperand(lines[i], b_scaled[c], was))
-        return Fail(why, "B's channel " + n + " is read elsewhere than in the steering");
-  }
-  // Their part, whole; where m is under 1 only as much of it as ours falls short of it by.
-  std::vector<std::string>& add = before[first_use];
-  for (int c = 0; c < 3; ++c)
-    add.push_back("  %ff7rt.theirs." + std::to_string(c) + " = fmul fast float " + steered[c] + ", %ff7rt.part");
-  const auto luminance = [&](const std::string& r, const std::string& g, const std::string& blue) {
-    return "call float @dx.op.dot3.f32(i32 55, float " + r + ", float " + g + ", float " + blue + ", " + luma + ")";
-  };
-  for (const std::string& line : {
-           "own.l = " + luminance(b_scaled[0], b_scaled[1], b_scaled[2]),
-           "theirs.l = " + luminance("%ff7rt.theirs.0", "%ff7rt.theirs.1", "%ff7rt.theirs.2"),
-           std::string("short.l = fsub fast float %ff7rt.theirs.l, %ff7rt.own.l"),
-           std::string("short.is = fcmp fast ogt float %ff7rt.short.l, 0.000000e+00"),
-           std::string("short.by = fdiv fast float %ff7rt.short.l, %ff7rt.theirs.l"),
-           std::string("short = select i1 %ff7rt.short.is, float %ff7rt.short.by, float 0.000000e+00"),
-           "dimmed = fcmp fast olt float " + dimmer + ", 1.000000e+00",
-           std::string("add = select i1 %ff7rt.dimmed, float %ff7rt.short, float 1.000000e+00"),
-       })
-    add.push_back("  %ff7rt." + line);
-  for (int c = 0; c < 3; ++c) {
-    const std::string n = std::to_string(c);
-    lit[c] = "%ff7rt.lit." + n;
-    add.push_back("  %ff7rt.added." + n + " = fmul fast float %ff7rt.theirs." + n + ", %ff7rt.add");
-    add.push_back("  " + lit[c] + " = fadd fast float " + b_scaled[c] + ", %ff7rt.added." + n);
-  }
-  return true;
-}
-
 std::string Join(const std::vector<std::string>& lines) {
   std::string out;
   for (const std::string& l : lines) out += l + "\n";
@@ -501,12 +401,7 @@ bool PatchText(std::string& text, Mode mode, std::string* why, bool reflections)
     // Our mark is on our irradiance, its visibility traced (or the debug probe output). m has no part in it: with m the
     // artists dim the probes' daylight on the cast inside a moving set (to a twentieth in Chapter 12's cabin), whose
     // walls our rays have met. AmbiguousLightB, a light of the game's own, stays as it was.
-    std::string lit[3];
-    if (mode == Mode::kOurs) {
-      if (!PatchFill(ir, b, b_scaled, probe_light, m, diffuse_line[0], lines, before, lit, why)) return false;
-    } else {
-      before[diffuse_line[0]].push_back("  %ff7rt.ours = fcmp fast ogt float " + b[3] + ", 1.500000e+00");
-    }
+    before[diffuse_line[0]].push_back("  %ff7rt.ours = fcmp fast ogt float " + b[3] + ", 1.500000e+00");
     for (int c = 0; c < 3; ++c) {
       const std::string n = std::to_string(c);
       const std::string irr = "%ff7rt.irr." + n, kept = "%ff7rt.kept." + n, diffuse = "%ff7rt.diffuse." + n;
@@ -520,7 +415,7 @@ bool PatchText(std::string& text, Mode mode, std::string* why, bool reflections)
         if (painted == factors[c] || shade.size() > 8)
           return Fail(why, "the bounce within the material's AO of channel " + n + " is not computed as it was");
         for (std::string& line : shade) before[diffuse_line[c]].push_back(std::move(line));
-        before[diffuse_line[c]].push_back("  " + irr + " = fmul fast float " + lit[c] + ", " + painted);
+        before[diffuse_line[c]].push_back("  " + irr + " = fmul fast float " + b_scaled[c] + ", " + painted);
         before[diffuse_line[c]].push_back("  " + own + " = fmul fast float " + factors[c] + ", " + amb_scaled[c]);
         before[diffuse_line[c]].push_back("  " + kept + " = fadd fast float " + irr + ", " + own);
       } else {

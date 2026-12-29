@@ -41,10 +41,9 @@ Evergreen renderer findings from RenderDoc captures and DXIL analysis. Chronolog
 - The first frame in the inn (2026-12-26)
 - The lamps' shadows in a cut's first frame (2026-12-25)
 - Hair under our lights (2026-12-24)
-- A room made for our light (2026-12-28)
-- One look (2026-12-24)
+- Light from real sources alone (2026-12-28)
+- What the cast is lit by (2026-12-24)
 - The sun's dimmers (2026-12-24)
-- Daylight within, by the bake (2026-12-24)
 - The game's bake (2026-12-24)
 - The probes' memory (2026-12-24)
 - The light round a character (2026-12-24)
@@ -1468,7 +1467,7 @@ in the raw file. The second completed. On the next pair of frames they had zero 
 For the game control, start the recorder with RR running and turn off the lighting for the capture step.
 With lighting off from launch the recorder's key is inactive.
 
-With `--set bake_test=18` the even squares kept the game's reflections and the odd squares
+With `--set capture_test=18` the even squares kept the game's reflections and the odd squares
 ours. Leaving out six output pixels at each edge, there were 0 and 82 spots on the floor, 41 and 36 on the right.
 With `--set path_rays=8` the extra diffuse rays helped mainly on the right. A rough surface's reflection still
 used just the first ray.
@@ -1489,7 +1488,7 @@ together (two). Performance with one sample on the floor still has the issue.
 In `fit_seen_test --part player`, a rough wall facing open sky, 9,360 pixels, the mean weight of the reflected sky
 went from 1.0090 to 1.0181 and its variance from 1.1893 to 0.2996. The diffuse image matched bit for bit there.
 
-In the inn, use `--set bake_test=8` for the old first-ray calculation, 24 for it on even squares alone or 40
+In the inn, use `--set capture_test=8` for the old first-ray calculation, 24 for it on even squares alone or 40
 on odd squares alone. Leave it unset for the new calculation. First compare within the same frame in PT with
 `--set path_rays=4`, swapping sides on a repeat. Then use `--quality` with no ray override, across the full frame
 in PT and with 24 in RT. Each pair below goes from the first ray alone to all rays. Leave out six pixels at
@@ -1673,31 +1672,29 @@ Barret's eye glowed white in the dark of the cabin, and Cloud's had a second hig
 `EyeContactShadow` (`src/direct_light.hlsl`) is that march. Rays do not replace it: the lids are thinner than the
 offset a ray needs to leave the eyeball.
 
-## A room made for our light (2026-12-28)
+## Light from real sources alone (2026-12-28)
 
 The user's goal since 2026-12-27: a game that looks as if it had been designed around path tracing. [The look](look.md)
-has its rules, the two redrawn stills it aims at and its checks. This is how the rules are built and what was found on
-the way, all of it on saved frames: the game has not run with it yet. It is in the lighting's own build alone.
+has its rules, the user's rulings and its checks. This is how they are built and what was found on the way. It is in the
+lighting's own build alone.
 
-**What was wrong.** The artists lit their rooms by the bake, which comes from everywhere at once, and gave the lamps in
+**What was wrong.** The artists lit their rooms by a bake, which comes from everywhere at once, and gave the lamps in
 them what a real-time renderer can afford. In Kalm's inn, where the picture's white is 128 nits, a wall lamp has 47 cd
-and ends after 1.5 m, and our rays brought 15 nits to the floor by the windows where the bake has 78, and 0.5 to the far
-wall where it has 33. A third of the bake under that hid the holes and made one wall as flat as the next.
+and ends after 1.5 m. A third of the bake lay under our light at first, then what a room lacked of half of it (`fb5aecf`
+and before). Both made up light that nothing in the place gives. The user on the inside of Chapter 9's buggy, which that
+light had filled: "not to make a part of a buggy that should be black be not black". Then on what was left of the bake,
+as a bound and as a sign of what is indoors: "Get that out of your damn head." It is out of the code: nothing reads it.
 
-**What changed**, the same in path tracing and in ray tracing:
+**What gives light now**, the same in path tracing and in ray tracing:
 
-1. *The day within is raised where it is shown* (`src/bake_light.hlsli`, `RaiseOf`). All the daylight that comes to one
-   side of a surface takes one factor, 6 at the most (`kDayRaise`), until it and the room's other light together are 1.2
-   times what the bake has on that side (`kDayUpTo`). Near a window a room is then as bright as the artists had it, and
-   farther in the light falls off as the rays find it. Light on its way is held as before and never raised, so nothing
-   feeds on itself. Where the bake has next to none of the light in the open, in a cave, nothing is raised either: what
-   our scene brings there may have come in by a hole.
-2. *A lamp is as strong as the camera makes it look* (`src/lamp_lift.hpp`). It has a second light of its own colour
-   beside the game's. Both together have up to 16 times the game's strength, but no more than 800 cd and 6 cd for each
-   nit of the picture's white. The second light reaches as far as it would give a white surface 1.5% of white, 8 m at
-   the most, and comes from a source of 45 cm, so that the wall right behind the lamp does not burn out. It is diffuse
-   and comes with the bounced light (`src/path_indirect.hlsl`, `AddedHere`: four lamps weighed a pixel, a ray to one).
-   The direct light and the highlights in it stay the game's.
+1. *A lamp is as strong as the camera makes it look* (`src/lamp_lift.hpp`). It has a second light of its own colour
+   beside the game's. Both together have up to 32 times the game's strength, but no more than 1,600 cd and 12 cd for
+   each nit of the picture's white. The second light reaches as far as it would give a white surface 1.5% of white, 8 m
+   at the most, and comes from a source of 45 cm, so that the wall right behind the lamp does not burn out. It comes
+   with the bounced light (`src/path_indirect.hlsl`, `AddedHere`: four lamps weighed a pixel, a ray to one). The direct
+   light and the highlights in it stay the game's.
+   *It gleams* (`src/lamps.hlsli`, `AddedSeen`): what of it shines in wet stone, boards and metal comes with the
+   reflections, by the same ray, from a source as large. Without it the floor of the mine lay matt before its lantern.
    *Which lamps:* point lights from warm to white and no larger than a fixture (25 cm), all of it where their own light
    ends within 3 m, none from 5 m on. In the game's levels the lights that hang on a fixture's mesh reach 2.5 m at the
    most, those placed by hand to light a room 2.4 to 7.5 m. Lamps of one kind within 2.5 m of each other share the
@@ -1707,15 +1704,15 @@ wall where it has 33. A third of the bake under that hid the holes and made one 
    what it is. So a fire is told by a colour with no blue in it, by a reach over 60 cm, where a candle's light ends, and
    by a source of 3 cm or more, for bulbs and lit plates are given as points. Of the small point lights in the game's
    lighting levels (193, read with `tools/ue_export`) that finds 202. 173 of them are called fire or torch, out of 189
-   of that colour and reach. What burns at 2,200 K stays a lamp (181 flames of the Temple of the Ancients), for the lamps
-   of the ship's deck are at 2,300. A few oil lamps count as fires. Of the 453 small point lights drawn in the saved
-   frames those are three of Kalm's, one of them on the inn's piano, and five of the ship's lower deck.
+   of that colour and reach. What burns at 2,200 K stays a lamp (181 flames of the Temple of the Ancients), for the
+   lamps of the ship's deck are at 2,300. A few oil lamps count as fires. Of the 453 small point lights drawn in the
+   saved frames those are three of Kalm's, one of them on the inn's piano, and five of the ship's lower deck.
    *For people both are weaker* (`src/path_indirect.hlsl`, `kPeopleMost`; `src/lamps.hlsli`, `HeldTo`). A room needs a
    fire as strong as it looks, and that burns out whoever stands beside it. So in the pass that lights people a lamp's
    second light brings a surface that faces it at the most 0.8 of white by its strongest colour: half of that as it
-   comes, of the rest ever less. Measured on Cloud's skin in the saved inn, which shows his arms from behind, with a fire
-   like its hearth set beside him (`ambient_look.py --option=--more-lamps=FILE`), in % of the skin that is over white in
-   its strongest colour (in the game's picture, without that fire, none):
+   comes, of the rest ever less. Measured on Cloud's skin in the saved inn, which shows his arms from behind, with a
+   fire like its hearth at half of today's strength set beside him (`ambient_look.py --option=--more-lamps=FILE`), in %
+   of the skin that is over white in its strongest colour (in the game's picture, without that fire, none):
 
    | The fire's distance | 0.5 m | 1 m | 1.5 m | 2 m | 3 m |
    |---|---|---|---|---|---|
@@ -1726,93 +1723,140 @@ wall where it has 33. A third of the bake under that hid the holes and made one 
    fire at all the same light, and the arm was a flat orange shape. With 1.0 of white 3% of the skin is over white at
    1 m, with 1.2 18%. People in the four saved scenes have the light they had (their skin within 1%), and it costs
    nothing that shows over three rounds by turns.
-3. *What glows is a lamp too* (`src/glow.hpp`, `Lift`). The ship's hall has four chandeliers with no lamp of the game's
-   in them, their light is in the bake alone. Warm glowing props light the room with up to 8 times their glow, less what
-   the game's own lamps within 50 cm of them give. Seen itself a prop stays as the game draws it.
-4. *The artists' light is a net, by the room* (`src/fill_light.hlsli`). The even third of it is gone. The probes know
-   what light a room has from everything we can see. Where that is less than half of what the bake has there (`kFill`),
-   the missing part comes from the bake, shaded by our rays as before. A room with its lamps on has none of it, and its
-   dark corners stay dark. Going by the surface instead lit every shadow. In the inn nothing lacks, in the ship's hall
-   the net is what is left at its dark end.
-5. *Where they dim their light for a shot it is the least there is* (`ShownDiffuse`; `src/composite_patch.cpp`,
-   `PatchFill`). That is so in the flying cabin of Chapter 12 alone, as far as we know. The cabin moves, the probes in
-   it have the daylight outside, and by them it lacks nothing. So there every surface goes by its own light: none of
-   those the artists marked has less than half of what they leave of theirs, m x their light, open as our rays find it.
-   Only the composite can tell, for it knows how bright the game shows that light (here 4.8 times what the bake stores).
+2. *What shines in the picture is a lamp, also where the game has none for it* (`src/lamp_scan.hlsl`,
+   `src/found_lamps.hpp`). The ship's hall has twelve chandeliers, the brightest things in it, and no lamp of the game's
+   in them: their light is in the bake alone.
+   *Finding them.* After the base pass and before the first lamp the game's picture holds what glows by itself and
+   nothing else. So each frame a pass goes over a quarter of its pixels and adds the light of all that is over half of
+   white, 5 nits at the least, to its cell of the world (50 cm). A few frames later the CPU has the cells. Those within
+   a metre of each other are one lamp. It counts once it has stood still for eight scans, two after a cut: what glows in
+   a hand or on a cart is no lamp of the room. It is forgotten when the camera has seen its place dark twelve times in a
+   row, not when somebody walks before it (`Look` asks 16 points of it what stands in the way).
+   *As strong as it looks.* A lamp's glass is a few times as bright in the picture as white is, a real one hundreds of
+   times. So it has 24 times what it shows, if it is as small as a shade (350 cm2 or less). A larger one has more, but
+   by its width alone, up to a chandelier's 0.6 m2, and from there on ever less: at 4 m2, a window's size, what it
+   shows. It reaches as far as its light is seen, 16 m at the most, for a hall is lit by a few chandeliers high up. The
+   source of a strong one is as large as keeps what is right beside it to 60 lux for each nit of white.
+   *What the game's own lamps in its place give* comes off, all its lights within 120 cm, spots too. In the Mythril Mine
+   a lantern's lamp hangs 49 cm beside its glass, others of its kind up to 66 cm.
+   *The others of its kind.* A place hangs up one lamp many times, and the one over Cloud's head is in no picture. So
+   the GPU names what most of a lamp's bright pixels lie on, and every other piece of that mesh is a lamp as strong,
+   though nobody has seen it lit. For a piece of the environment those are the scene's instances of one mesh. The
+   chandeliers are props, and our scene has a prop only while the game draws it. But the game's own table of its props
+   has them all (`View_PrimitiveSceneData`; rows 0 to 3 of an entry's 28 are its place, the xyz of 23 and 24 the box of
+   its mesh). A copy of what is needed of it is taken twice a second (`src/draw_geometry.hlsl`, `ScenePlaces`), and
+   props of one box are of one mesh.
+   *Wrong ones.* Where our scene lacks the lamp itself, something close behind it was taken for it: in the mine a
+   lantern 29 m away gave its name to a piece of the wall, and 18 bricks were lamps for a while. So what a lamp is named
+   by has to have at least half of its bright pixels at their very depth, 1.5 cm and 0.05% of the way. And the first
+   copy that the camera sees dark takes all those with it that nobody has seen lit. Before this, warm glowing props lit
+   the room with up to 8 times the glow we had learned of them (glow lights, out of the code since). That missed what
+   the game does not draw and what our scene lacks. In the game the hall stayed dark with it.
 
-The inn from the redrawn still's camera, in % of white (linear). The saved frame was taken elsewhere in the room: Cloud
-stands before the fire in it, and the fireplace was behind the camera and is not there. So this was drawn without him and
-with seven boxes where the still shows the fireplace. It has no reflections, and the redrawn floor mirrors the fire from
-2 m on.
+3. *The sky is as bright as one under that sun is* (`src/sky.hpp`). How bright follows from the sun's height (the
+   Illuminating Engineering Society's formulas of 1984, a sky with some clouds), and from how strong the game's sun is
+   beside a real one of that height. Against the skies that the game draws in eleven chapters it is within a factor of
+   1.5 in the mean. *Without a sun*, by night and in the rain, it is what the picture shows (`src/shown_sky.cpp`): 64 x
+   40 points of the finished picture just before Ray Reconstruction, those with nothing before the sky, the mean of
+   their logarithms. It is forgotten at a load, at a cut to another place and under another sun, and as long as none has
+   been seen it is dark. NPC Motion hands us the picture (`ff7r::links::SceneShown`). Its list and that list's device
+   are ReShade's own, not the game's: a heap made by the game's device ended the game at its title.
+4. *Daylight indoors is shown as an eye used to the place sees it* (`src/probes.hlsl`, `Eye` and `EyeSettle`;
+   `src/day_light.hlsli`). A room by day has a hundredth of the light outside, and to someone in it it looks lit. A
+   picture has one exposure and cannot do that. So the day's light that has come in by the sky or by a wall is shown up
+   to 8 times as strong, by one number for the whole view:
+   - *What it goes by.* Rays from the camera all round, each with our own light where it ends. So a turn of the camera
+     changes nothing. The number is the least that brings the mean of their stops to 0.18 of white in the open by day,
+     and in a dimmer place to as much less as eyes and photographers leave it dimmer (Krawczyk and others 2005: a mean
+     of 1 nit to a third or so of that).
+   - *What it leaves alone.* The sun's own light, the sky itself, lamps, fires. What already lies bright in the day is
+     hardly raised (`EyeRaiseOf`: the raise goes out toward a quarter of white), so the ground outside a cave's gate
+     does not burn out. A mirror shows what it shows raised as that place is. No light on its way is raised, so nothing
+     feeds on itself. For that the probes and the cells keep apart how much of their light is the day's.
+   - *In time* it follows within a second, and after a cut it is there at once.
+   - *It closes too*, to an eighth. Right after a load the mine's gate was a washed-out picture: the game held its white
+     at 6 nits there and the daylight that our rays brought in lay above that. Open country lies 2 to 3 stops round
+     white by the game's own exposure, a room or a cave with daylight 5 to 12 above it: from 3 stops of the sky over
+     white it may close, from 6 as far as it goes.
+   - *In a closed ride* whose walls move with it the probes have the day outside. How much of the day comes past what
+     moves tells that (`EyeEnclosed`).
+5. *Light passes the back of what the game draws from its front alone.* The portholes of Chapter 12's aircraft are holes
+   in the lining of its cabin. The hull's skin is whole 10 to 15 cm behind them, and the game leaves out faces seen from
+   behind. Our rays stopped there, so no daylight got in at all: without the artists' fill lights nine tenths of the
+   picture was black. A draw's record says now whether its pipeline culls (`DrawRecord::one_sided`), its instance is met
+   from both sides unless it does (`kBothSides`), and light's rays pass backs (`kAsDrawn` in `scene_rays.hlsli`). A
+   set's one-sided sections get an instance of their own. People stay closed, or light leaks into their eyes and mouths,
+   and the level does, where a back means that the ray began inside something. The hardware does it at no cost.
+   - *A crack is no window.* Under the cabin's ceiling a pipe then lay in full sun (561 nits; the game's picture has
+     none) by the gap between lining and hull, and claws and boot soles shone where they touch the floor, for just under
+     that nothing shut the daylight out. So from where a ray crosses the hull four rays go back beside it, 18 cm to each
+     side (`ThroughCrack`). Where they come upon the lining's or a floor's outside there is no opening, and shut on two
+     opposite sides it was a crack, which brings no light. These rays meet one-sided things alone (an instance mask bit,
+     `kOneSided`). A plain distance did not do: a back nearer than 40 cm shut out most of a porthole's light as well
+     (the cabin's median 1.3 nits in place of 24 to 58), and at the cabin's rear the hull is farther off than that.
+   - *In a cut's first frames* no cell of the cabin has its light yet, and the wall that a ray's wall sees had none: the
+     cabin was 12% too dark for two frames. Up to four walls in a row pay for themselves then (`kMovingFirst`): 4%.
+6. *The artists' lights and dimmers for a shot are not followed.* Beside the cast of a cutscene stand broad spots that
+   no lamp in the room gives and that cast no shadow (`lamps::Lamp::FromNowhere`): our light leaves them out. They also
+   take the sun off their cast for a shot ("The sun's dimmers"): in ours it shines on whom it reaches. In ray tracing
+   the game draws the sun itself and dims it by a number in its View, so that draw is recorded with a copy of the View
+   in which the number is 1 (`DrawWholeSun`), where our scene fits the view.
+7. *Hair's highlight is a strand's* (`HairGleam` in `src/direct_light.hlsli`; the masks of ray tracing:
+   `src/hair_gleam.hlsli`).
+   **Black hair in the sun** is grey in play and near blond at sunset, once the sun is whole on the cast in cutscenes
+   too (Chapters 4 and 7). The game has it so in play: Yuffie's and Tifa's hair is grey in Costa del Sol's sun. Part of
+   that is its highlight, a lacquered card's. Beside a physical fibre (Chiang et al. 2016, its energy checked at 0.986),
+   light and eye on one side, base colour 0.019, in % of what a white card gives back that faces the light:
 
-| Place | The game | Ours | The target |
-|---|---|---|---|
-| the floor 1.5, 2, 2.5, 3, 4 and 6 m from the fire, toward the camera | 12.8, 16.1, 13.4, 15.6, 12.7, 12.0 | 41.5, 42.8, 30.5, 28.8, 18.5, 17.0 | 37.9, 44.7, 40.5, 42.5, 27.2, 21.8 |
-| 1 m to the left of that, at 1.5 and 2.5 m | 14.5, 16.3 | 43.6, 30.4 | 11.4, 18.9 |
-| 1 m to the right, the same | 2.7, 3.7 | 9.3, 8.3 | 4.6, 8.1 |
-| the wall by a lamp, and 40 and 80 cm farther down | 5.5, 4.3, 2.6 | 23.0, 12.0, 5.4 | 37.8, 15.0, 4.2 |
-| the wall on the fireplace's far side | 1.7 | 0.5 | 1.8 |
-| the floor by the windows, three points | 2.9, 10.0, 13.4 | 2.8, 11.5, 14.6 | 6.7, 10.7, 14.2 |
-| the corners | 4.7, 3.9 | 4.6, 0.7 | 3.2, 1.5 |
-| the rug | 11.1 | 12.8 | 16.2 |
-| the picture's mean over the game's | 1 | 1.33 | 1.31 |
+   | Roughness | The game's mean, brightest 1% | Fibre | With the highlight levelled off at 12% |
+   | --- | --- | --- | --- |
+   | 0.42 | 2.9, 29.5 | 2.4, 9.6 | 2.1, 10.7 |
+   | 0.50 | 2.9, 18.6 | 2.4, 9.6 | 2.3, 9.3 |
+   | 0.55 | 2.8, 14.2 | 2.4, 9.6 | 2.3, 8.3 |
+   | 0.80 | 2.3, 5.3 | 2.4, 9.6 | 2.1, 4.7 |
 
-(Until the last day the note had 27, 17, 16 and 13% for "the floor before the fire". Those points were on Cloud's body.)
+   So the highlight h becomes h / (1 + h / 12%). Blond hair is mostly its scattered light and stays nearly as it was. A
+   fibre with the light behind it is far brighter than the game's hair, which gets nothing from there; that is left
+   alone. Ray tracing's sun and shadowed lamps are drawn by the game, so its masks take the share that is left. In the
+   game this darkens the band of the highlight by about a third and nothing else. The rest of the pale look is the
+   hair's own colour, a middle brown that dim light hides, and stays. Nor is the shot exposed too high: sunlit skin has
+   140 to 217 nits there, and 277 in the game's own picture in play.
+8. *Reflections show our own sky* where a ray meets nothing. It was the game's reflection captures, which are baked too.
+   Rough surfaces have a quarter of the noise they had with those (a variance of 3.6 for 13.3).
 
-The finished pictures over the game's, by their mean luminance and by the median of the skin, and the share of each that
-is darker than 1% of white (after a mean over 15 x 15 pixels):
+**The level at once.** Our scene used to have only what the game had drawn. Right after a load in the Mythril Mine that
+was 13 of 25 groups, and the day outside came in where a wall was missing: the picture's mean was 355 nits, far over the
+game's. With the bake no longer there to hold it back, the copy itself had to be whole. The game keeps every group of
+the loaded level in the batches that its culling pass goes through, drawn or not
+(`CullMassiveEnvironmentControlPointsCS`). How many a batch holds is in that pass's `$Globals`, in one of five rows from
+byte 432 on, by the variant of the shader (`ff7rt::kHeldFrom`, `HeldGroups`). So the survey (`src/game_survey.hlsl`) now
+takes all groups of a batch, not those that the culling left. The mine has 44 to 58 nits right after the load.
 
-| Frame | Mean before | Now | Skin before | Now | Dark, the game | Before | Now |
-|---|---|---|---|---|---|---|---|
-| The inn, toward the door | 1.05 | 1.28 | 1.01 | 1.36 | 5.3% | 9.3% | 5.6% |
-| The ship's hall | 0.80 | 1.01 | 0.30 | 0.36 | 5.3% | 33.2% | 12.5% |
-| The street | 0.98 | 0.98 | 0.95 | 0.96 | 0.8% | 1.3% | 1.6% |
-| The flying cabin | 1.00 | 1.08 | 0.78 | 0.97 | 15.7% | 10.8% | 7.9% |
+**In the game** (2026-12-28, 4K, DLSS Performance; mean and median in nits, then the share under 0.25 nits):
 
-**The hall's open point** is Cloud, who stands with his back to its dark end: 0.36 of the game's light on his skin (0.30
-before). The people farther off stand in the light, and the mean of the bounced light on skin is 0.56 of the game's. The
-saved frame holds no lamp and no glowing thing behind the camera, for the game draws only what is in view, while the
-add-on remembers those it has seen. 45 lamps mirrored behind the camera changed little (0.39). To be judged in the game
-after one turn of the camera. If he is still too dark, the net can go by direction for people: a room's cell has 22 bits
-to spare.
+| Place | Game | Path tracing | Ray tracing |
+| --- | --- | --- | --- |
+| Kalm's inn, the cutscene | 12.2, 5.47, 2.5% | 14.1, 2.76, 7.3% | 14.9, 3.03, 7.0% |
+| The mine's gate, the cutscene | 13.4, 5.25, 3.8% | 39.4, 8.85, 2.3% | 40.0, 8.75, 2.2% |
+| The buggy's cabin | 20.0, 4.27, 7.6% | 24.2, 4.94, 18.5% | 24.0, 4.88, 18.5% |
+| The buggy from outside | 56.6, 27.7, 1.2% | 64.1, 36.2, 1.7% | 63.6, 35.3, 1.7% |
+| The aircraft's cabin | 4.6, 1.50, 1.7% | 7.0, 0.80, 18.6% | |
+| The ship's hall, Cloud from behind | 12.4, 4.72 | 16.3, 6.28 | 16.3, 6.29 |
 
-**The flying cabin** (`face`), the bounced light alone, by its mean over the game's:
+The openings of Chapters 2 to 14 ran through without a crash, eight moments each in each mode. A chapter's mean light
+is 0.95 to 1.46 times the game's but for Chapter 2 (1.27 and 0.78: the two modes caught other moments), 13 (0.96, 0.87)
+and 3 (2.45, 2.12: the mine, where the day through the gate gets as far as rock that the game leaves black).
 
-| | Skin | Hair | Cloth | The rest |
-|---|---|---|---|---|
-| Before | 0.67 | 1.20 | 0.87 | 1.11 |
-| Now | 0.96 | 1.35 | 0.99 | 1.21 |
+**What still leaks:** a line of sun along a pipe under the rear of the aircraft's roof. The canvas there ends as far
+from the wall as a small porthole is wide, so a rule that shut it would shut portholes too.
 
-Before, a third of our own light was taken away there for a third of a twentieth of theirs. The rule under 5 hardly
-shows in this frame, for our light is over half of theirs nearly everywhere in it. It is for the flight's darker shots,
-where the game has two to five times our light (the table of the faces under "One look"). Until 2026-12-28 the offline
-tests lit this frame without the artists' dimmer, which made the build before look 6.5 times too bright on skin. They
-read it from the frame's View now.
-
-**What a room knows of itself** (`src/room_cells.hlsli`; `src/probes.hlsl`, `Rooms`). The raise asks how much of the day
-our scene brings to a place, the net how much light of its own the room has. The probes know both, but for a pixel to
-ask the eight round it twice cost 0.6 ms. So cells between the probes, each as large as these stand apart, keep the
-answers in 16 bytes: the raise on six sides, how much of the day comes to each, and what the room lacks. They are worked
-out with their probes. A surface takes them from the cells round it, each side and cell by how much of the day comes to
-it. By their plain mean Cloud's arms before the window were twice as bright as they should be: half of an arm faces the
-ceiling, which gets next to nothing of the day and is raised by 6 for it. The first pass asks once for each pixel and
-leaves the answer in a word for the passes after it and for the composite's (`src/path_indirect.hlsl`, `KeepRoom`).
-
-**After a cut** one update of 64 rays has a ray or two to a window, and for half a second tiles of the walls were half
-again too bright or too dark. So the probes that the surfaces in the picture stand on get what people's have had since
-2026-12-26: 1,024 rays more in the cut's frame and 256 in each of 15 frames after it. While they are young their word is
-mixed with that of the next cascade. One divides by it, so what scatters makes the raise too large in the mean, and that
-is taken off (`kDayScatter`). Kalm's inn after a cut to another place, the level against the settled light:
-
-| Frames after the cut | 0 | 1-3 | 4-11 | 12-27 | 28-59 |
-|---|---|---|---|---|---|
-| Before | 0.931 | 1.003 | 1.007 | 1.006 | 1.006 |
-| Now | 0.946 | 1.012 | 1.015 | 1.018 | 1.018 |
-| Tiles over 1.5 and under 1 / 1.5 of it, of 1,980, before | 84, 472 | 33, 103 | 2.1, 6.0 | 0, 0.1 | 0, 0 |
-| Now | 118, 408 | 66, 101 | 8.5, 9.9 | 1.1, 0.9 | 0.5, 0.2 |
-
-It costs 1.0 ms in the cut's frame, beside 7.2 ms for all probes at once (0.5 and 6.5 before), and 0.35 ms in each of
-the 15 after it (0.16 before).
+**What it costs** (the saved frames by turns, against `b97381d`, ms): the inn 0.5 to 0.6 in path tracing and 0.4 to 0.5
+in ray tracing, the ship's hall 0.6 to 0.7 and 0.4 to 0.8. Path tracing's direct light in the hall cost 0.3 to 0.4 more
+until the lamps got a second grid round the camera (`BuildGrid`: 20 cells of 1.5 m a side, looked in first; the wide
+one's cells are 5.3 m there and list 75 lamps with a light beside their own, the near one's 44). Both take 0.1 to 0.3 ms
+of the processor. A trial of the near grid alone looked twice as good, for it left out every lamp past 15 m. In play the
+hall comes to 923 known lamps, not the saved frame's 529, and the near grid's lists ran over: it takes 16 cells a side
+then, or fewer, and is not left out.
 
 **What a ray meets of a body is lit as it faces.** A hit on a character or a prop used to count as facing the ray. The
 hall's carpet is a prop, and a ray from the wall lit it as if it stood upright. It has its triangle's facing now
@@ -1822,49 +1866,6 @@ light without, and 4.1% of their pixels are over 1.25 times as bright, 0.8% befo
 light is 0.995 to 1.000, so the new facing is right, and the test's limits were set anew
 (`tests/probes_pixel_test.cpp`).
 
-**The game shows less than its bake.** Its composite darkens the bake by the occlusion on the screen and by what is
-painted on a surface: to 0.85 of it in the inn, 0.86 in the hall, 0.85 in the street, 0.71 on the face, for skin takes
-it twice. Judge ours by the light the game shows, `ambient_look.py` and `composite_test --shown`, not by the bake's
-numbers.
-
-**The grain.** The even third had none, so without it there is more in the inn: from frame to frame a pixel of scenery
-strays from its mean by 8.1 times the level there (7.4 before, path tracing's Performance), one of skin by 0.43 (0.44).
-In the hall there is far less than before, 2.2 (14.5) and 1.0 (16.7), for there is light to divide by now. What Ray
-Reconstruction makes of the frames (`tools/rdc/rr_look.py`: the game's own library, a still view, its memory cut to 8
-frames to stand for motion) flickers by this much, in % of the level, and means over 64 x 64 pixels by what is in
-brackets:
-
-| Frame | Before | Now |
-|---|---|---|
-| The inn, path tracing | 6.3 (4.0) | 7.7 (5.8) |
-| The inn, ray tracing | 10.5 (6.3) | 11.9 (8.3) |
-| The ship's hall, path tracing | 2.6 (1.2) | 3.5 (1.9) |
-| The street, path tracing | 2.5 (0.35) | 2.8 (0.45) |
-
-With its whole memory the inn has 0.2 (0.1). By eye all of them are clean, at full size too. What flickers in the inn is
-its daylight, which a ray finds through a few small windows. The raise and the lamps' second light are no part of it:
-the scenery has 8.1 with both, 8.5 without the lamps', 7.7 without the raise, 8.3 with neither. Should it boil in motion
-in the game, send rays toward the windows more often. No filter of ours.
-
-**The cost** of our light in a frame, in the build before and in this one (medians of three rounds by turns, RTX 5070
-Ti, 1920 x 1080, ms):
-
-| Frame | Path tracing, Performance | Path tracing, Quality | Ray tracing, Performance | Ray tracing, Quality |
-|---|---|---|---|---|
-| The inn | 5.1 -> 5.6 (+0.54) | 8.2 -> 9.0 (+0.80) | 4.0 -> 4.7 (+0.71) | 6.4 -> 7.1 (+0.77) |
-| The ship's hall | 5.2 -> 5.7 (+0.48) | 8.8 -> 9.4 (+0.66) | 4.1 -> 4.5 (+0.38) | 6.8 -> 7.3 (+0.49) |
-| The street | 7.3 -> 7.7 (+0.42) | 14.4 -> 15.4 (+0.94) | 5.3 -> 6.1 (+0.74) | 9.5 -> 10.2 (+0.68) |
-| The flying cabin | 12.1 -> 12.6 (+0.40) | 15.7 -> 16.4 (+0.65) | 7.7 -> 8.2 (+0.52) | 13.3 -> 13.9 (+0.69) |
-
-The first pass's part of it is the question to the room's cells, 0.1 to 0.4 ms for the picture (`shader_variants.py`,
-with `RoomRound` answering at once). To mask in place of dividing, to store what needs less unpacking, to ask once for a
-pair or later in the pass saved nothing that shows over the noise: the loads are what it waits for. The characters' and
-the glossy pass pay for the lamps' second light and for each hit's share of the day. The probes' update has 0.045 for
-the cells and the rest for the rays' second sum. It was twice that at first, and not by the work: threads run in waves
-of 32 and more, and a wave that holds two parts' threads does one part after the other. The thread that keeps a probe's
-state (`src/probes.hlsl`, `Blend`) shared one with the irradiance's, and the whole group waited for it. On a wave of its
-own, and with all that needs no waiting before the last wait, it takes 0.12 to 0.15 ms less.
-
 **The colour of a lamp.** 4,073 of the 8,209 small point lights in the levels have neither a temperature nor a colour of
 their own written there, those of the ship's deck among them, so what they are can be read from a drawn frame alone. The
 game's colours for a temperature, green and blue over the red, as its lamps are drawn: 1,800 K 0.25 and 0, 3,000 K 0.58
@@ -1873,129 +1874,36 @@ The temperature counts even where the export does not list `bUseTemperature`.
 
 **Tried and dropped:**
 
-- *Raising every pixel's light to the bake's level.* It is the bake again: no wall is brighter near a lamp.
-- *A fire as strong as a lamp.* The floor 1.5 and 2 m before the inn's hearth has 22 and 24% of white then, the redrawn
-  one 37 and 44. At twice a lamp's light it has 31 and 30, at three times 39 and 37. That was from a lamp's source of 45
-  cm, which leaves the floor right before the fire a third over the redrawn one (18.6 and 14.0). From 90 cm three times
-  give 35 and 34, four times 42 and 40.
-- *A fire by its colour alone, up to 2,200 K.* By the levels nine in ten of those are flames (1,758 of 1,949, most of them
-  candles). But 151 of the 307 small point lights drawn in the ship's hall are nearly as orange. They are lamps, and the
-  levels do not give their colour.
+- *The bake as a net*: what a room's own light lacks of half of the artists', from their bake (`fb5aecf`). It lights
+  what no light reaches. The inn's floor under its beds was as bright as the bed.
+- *The bake as a bound on the day* (2026-12-24 to 28). It held back daylight that came in by holes in our copy of the
+  level. The holes were ours to close ("The level at once").
+- *A fire as strong as a lamp.* On the saved frame, at half of today's strengths, the floor 1.5 and 2 m before the inn's
+  hearth has 22 and 24% of white then, the redrawn one 37 and 44.
+- *A fire by its colour alone, up to 2,200 K.* By the levels nine in ten of those are flames (1,758 of 1,949, most of
+  them candles). But 151 of the 307 small point lights drawn in the ship's hall are nearly as orange. They are lamps,
+  and the levels do not give their colour.
 - *Raising the day on its way from wall to wall*, as the rule of 2026-12-24 did. Light raises itself.
-- *A strength for each lamp, solved from the bake.* The bake holds light that no lamp of the game's makes, the hall's
-  chandeliers above all.
+- *The day raised by one fixed factor*, 3 to 24 times. Six looked most like a room by day in the inn, and it is far too
+  much in the open.
 - *The lamps' second light in the direct light.* Ray tracing leaves that to the game, so the two modes would differ, and
   it would have highlights that the artists never gave it.
-- *One cell drawn at random for each pixel*, as light on its way does. Every pixel flickers by a factor, and a floor
-  shows its planks.
-- *Other strengths.* With the day up to 1.35 times the bake Cloud's skin before the window is 1.51 of the game's, over
-  the look's limit. Up to 1.0 the floor by the windows has 0.64 to 0.89 of the game's light (0.85 to 1.05 at 1.2). A net
-  of three quarters is the even light again. Chandeliers at 4 times their glow give the hall half of the light the
-  game's picture has there, at 8 three quarters.
 
-## One look (2026-12-24)
+## What the cast is lit by (2026-12-24)
 
-The user's ruling: not a raw mode beside a matched one, but one look, nearer to the traced light than to the game's art.
-Path tracing and ray tracing both have it. `src/fill_light.hlsli` holds its rule.
+The user's ruling of that day: not a raw mode beside a matched one, but one look, and both modes have it. What lay under
+our light then, a third of the game's, is gone ("Light from real sources alone").
 
-**Ours.** The bounced light is what our rays bring. The bake bounds one thing in it, how much of the day gets into a cave
-or a room ("Daylight within, by the bake"). Every surface mirrors what our rays find: a ray of its own, or for the rough
-parts of a character and its hair the light round it ("The light round a character"). In RT with GI alone those keep the
-game's reflections.
-
-**The fill.** An even third of the bounced light shown was the game's own at first. Since 2026-12-28 it is what a room
-lacks ("A room made for our light", 4): `ours + bake x open x m x share`, the share half of what is missing.
-
-- *Why.* The artists lit rooms with lights that stand nowhere in them. In Kalm's inn our light alone, before its lamps
-  were as strong as they look, left black holes under the sills and behind the stove, a hundredth of what the picture was
-  made for.
-- *open* is the mean over the surface's rays of their length over a metre, 1 at the most. The bake knows no table and no
-  coat, so the rays shade the fill as they shade our light.
-- *m* is the artists' dimmer of the ambient light (`View_LightModifierEnvironmentLight`, View +3008) on the surfaces
-  marked for it (16 in G-buffer B's alpha byte): 0.05 in the flying cabin of Chapter 12, 1 in every other frame we have.
-  Where it is under 1 the fill is no addition but the least there is ("A room made for our light", 5).
-- *Where.* On what is shown, never on light that goes on: a room must not feed on it. A mirror shows it on what it shows
-  (`SeenLight`), dimmed by *m* where the picture has the mark there (`AmbientLeftAt`; a hidden character goes by the
-  pixel's own).
-- *Its colour* is the one the game shows its bake in, not the one it stores ("The game's bake"). Only the composite can
-  tell. So B holds our light, its alpha what is to be added (`src/fill_mark.h`: 2, and from there on how bright the
-  artists' part is and how large a part of their bake's), and the patched composite adds it (`src/composite_patch.cpp`,
-  `PatchFill`): it gives the bake's light back to the game's own steps and takes the share of what comes out. The mark
-  has room for steps of 3%. Pixels and frames share out the two that a brightness lies between (`MarkBetween`), or a wall
-  whose light falls off slowly would show them as contour lines.
-
-The whole picture's mean luminance (x1000) by the even share of 2026-12-24, in the inn at noon and in the mine:
-
-| View | The game | 0 | 30% (mine 33) | 50% |
-|---|---|---|---|---|
-| Inn, the windows | 523 | 392 | 431 | 450 |
-| Inn, the sunlit corner | 402 | 291 | 309 | 324 |
-| Inn, the fireplace | 195 | 106 | 122 | 132 |
-| Inn, the bed | 91 | 40 | 51 | 64 |
-| Mine, the hall | 46 | 62 | 60 | 53 |
-| Mine, the gate | 168 | 164 | 165 | 165 |
-
-At a third nothing is black in any view and the light still comes from somewhere. At half the rooms go flat.
-
-**What the game had in a reflection.** A rough surface of ours shows our reflection and, where its room lacks light, the
-same share of what the game has there (`ReflectRrOut`, `BroadLobe` from 0.10 to 0.62), a mirror ours alone. Skin and what is rougher than
-the tier's cut show what their diffuse rays found, which has no fill in it, and take the whole share (`OwnReflection`).
-
-The game's composite blends the captures D and the screen-space hits S by their logarithms: S^a x D^(1 - a), a how much
-of the pixel S covers. Only the composite knows D, so our pass gives it S (1 - o^2) and how much of D to add, o^2, with
-o = 1 - a. It goes wrong where S and D are far apart: a black S takes nearly all of D out of the game's blend, and a
-bright one that covers little hardly counts. So where S is brighter than the bake's light at the place, or 5 stops
-darker, the two weights are those of the game's blend with captures as bright as the bake (`GameReflection`). Over six
-saved frames the sum at the pixels S covers in part is 0.92 to 1.12 times the game's (1.02 to 1.31 without that), and
-those that stand out went from 0.33% to 0.01% in the worst.
-
-**A mirror shows no more fill than there is round itself** (`SeenLight`): the bake's light on a mirrored surface counts
-up to what the bake has at the mirror from its brightest side. A bucket deep in the Mythril Mine had a dot like a lamp on
-it, 30 pixels wide and 0.4 bright where the game has 0.01. It mirrored a place toward the gate behind the camera, dark in
-our light and far brighter by the bake than the mine round the bucket. With the cap it has 0.01. Two other cures left it
-as it was: that light held back as the day's (a mirror's ray may bring 128 times the bake), and none of it on places open
-to the day (that place is not one, by the bake).
-
-- **Fill lights.** The broad unshadowed spots that light a face can stand behind a wall. Ours pass every wall for them,
-  as the game does, but people and creatures stop them (`kBodies`), at a bounce as in the direct light (`FillMask`). With
-  the walls in the way too, the faces in the cabin lost their key light. They lost it a second time (2026-12-25): the
-  hull of that plane is itself a skinned mesh, 127,024 triangles, and every skinned mesh stopped a fill light. Now one
-  does if any of its sections is skin, hair or an eye to the game (shading models 3, 5, 7, 9) or has strands, as fur has
-  (`DrawLayout::of_body`). A hat or a bag with a mesh of its own lets the light pass, as in the game.
-- **Moving sets.** The probes and the bounce cache know nothing of what moves. Inside a flying cabin they hold the
-  daylight outside, on every wall. The first hit on a moving thing therefore takes its own sun, lamp and glow rays and
-  one more hop. A second moving hit in a row takes 0.4 of the probes' light (`kHemmedIn`), as it stands among moving
-  things. This costs most where the whole set moves: the cabin's ambient light 4.2 -> 7.9 ms.
-- **By how much.** `BouncedLight` (0.5 to 4) multiplies what is shown, ours and the fill, and what a mirror shows of it.
-  The sun, the lamps and what glows keep their level.
-- **Without a bake** (SampleGI's alpha 0) there is no fill: ours alone.
+- **By how much.** `BouncedLight` (0.5 to 4) multiplies what is shown and what a mirror shows of it. The sun, the lamps and
+  what glows keep their level.
 - **The game's second ambient light** (`AmbiguousLightA` and `B`, added in the composite) stays as the game has it. It is
-  a 1x1 dummy in most frames. In two of ours it is a picture: a soft orange light on Red XIII, from his tail's flame.
-
-**Why the cabin is dark in our light.** Three explanations were checked. The hold on the day is no part of it (x1). The
-hits' colours are the game's own. The light at a second hit is, if anything, generous (0.4 of the outdoor field). What is
-left is geometry: the windows fill 1 to 3% of what most surfaces in there see, on dark leather and wood, and the artists'
-5% of the outdoor ambient stands for the light a camera crew would have brought in.
-
-The faces there, with the fill lights back (the skin's median in nits, 300 ms after each cut, `tools/cut_film.py`):
-
-| Shot | The game | Hull in the way | PT | RT | RT, the game's reflections |
-|---|---|---|---|---|---|
-| 15, Cid | 32 | 30 | 35 | 34 | 35 |
-| 16, Barret's arm | 7.2 | 1.2 | 2.1 | 2.0 | 2.8 |
-| 17, Cloud | 61 | 16 | 45 | 45 | 46 |
-| 19, Cid and Tifa | 24 | 4.1 | 11 | 9.9 | 11 |
-| 21, Cid from the front | 34 | 6.0 | 18 | 19 | 19 |
-| 24, Barret | 11 | 2.5 | 7.9 | 8.3 | 9.0 |
-| 25, Aerith | 86 | 77 | 78 | 77 | 76 |
-
-What they still have less of is that 5%. In the saved frame of this cabin (20426) it gives skin 0.8 to 5 times what the
-sun and the lamps give it. A third of it lay under ours in this table, where the rays find the place open; since
-2026-12-28 a face there has no less than half of it.
+  a 1x1 dummy in most frames. In two of ours it is a picture: a soft orange light on Red XIII, from his tail's flame, so
+  it has a source.
 
 ## The sun's dimmers (2026-12-24)
 
-Path tracing draws the sun in the place of the game's light shader, and that dims it twice (`src/sun_scale.hlsli`):
+The game's light shader dims its sun twice (`src/sun_scale.hlsli`). Path tracing, which draws the sun in its place,
+follows the second:
 
 - **On marked surfaces** (32 in G-buffer B's alpha byte) by `View_LightModifierDirectionalLight` (View +3012): the
   artists take the sun off the cast in a shot, shot by shot. Chapter 4's opening has 0.50, 1.00, 0.00, 0.65, 0.80, 0.60
@@ -2004,148 +1912,20 @@ Path tracing draws the sun in the place of the game's light shader, and that dim
   view's. Of several, spheres round the camera, the game draws one a pixel by its blue noise, each as likely as
   `min(|b - root|, |b + root|)`. Ours is the mean of that draw.
 
-Without them a face in Chapter 4 had 2.5 times the game's light (738 against 294 with them, x1000). RT keeps the game's
-own draw of the sun, so it had them all along. Both are 1 in our captures but for the mine's region.
+The first is an artist's hand on the light and no thing in the place, so since 2026-12-28 neither mode follows it ("Light
+from real sources alone", point 6). A face in Chapter 4 has 2.5 times the game's light then (738 against 294 with it,
+x1000). The second says where the camera is, inside a mountain.
 
-The bounced light goes by them too. A character that a ray meets has the sun's share the artists left it
-(`SunOnMoving`). The region counts within: at a place shut off from the day by the bake there is as much sun as the
-region has, and in the open all of it (`SunWithin`). With the region's 0 everywhere, the ground outside the mine's gate
-lay in the light of a blue sky alone, and so the hall behind it was lit blue.
+The bounced light takes neither. The region says nothing about the place the ray meets. With its 0 everywhere, the
+ground outside the mine's gate lay in the light of a blue sky alone, and so the hall behind it was lit blue.
 `sun_scaled=0` in a capture sequence leaves all of this out. The add-on's log names the values as they change.
-
-## Daylight within, by the bake (2026-12-24)
-
-Our rays bring the light as they find it, and by day that failed indoors both ways (`src/bake_light.hlsli`):
-
-**Too much, in a cave.** Our scene is what the game has drawn. Right after a load in the Mythril Mine it held 13 of 25
-groups of meshes, and the sun and the sky came in where the rest of the mountain was missing: the near floor 944-993
-where the game has 32-50 (luminance x1000 on screen), Red XIII's back 727-941 against 46. The mine's gate is a true
-opening, 0.05 sr as seen from 24 m in, so nothing about one ray tells the right day from the wrong.
-
-**Too little, in a room.** Kalm's inn looks out from under a deep roof on dark walls, timber and machines. The light out
-there is the game's own in our scene (nits, the bake / what our cache holds: a wheel 999 / 726, a bush 1,020 / 842, a
-pipe 1,217 / 1,082), and so are the colours (0.04 to 0.24, as in the G-buffer). But such walls give back 10 to 150 nits
-and the roof hides the sky. The bake has 25 to 80 nits in the room; our rays brought its far wall 0.3 to 0.7. The lighters
-let in more of the day than the windows do.
-
-**The rule.** The bake was made from the whole level. It says how much light a place has from each of six sides, but not
-through which opening. So the rays say where the day falls, and the bake how much of it there is:
-- Each light we carry or keep (a ray, a probe's texel, a cell of the bounce cache) says how much of it began as the
-  sun's or the sky's. Lamps, fires and glowing things pass freely.
-- A place is open where the bake has a tenth or more of the light in the open there (the sun's lux / pi and the sky),
-  and shut under a hundredth. In the open the rays count as they are. Between the two one goes over into the other.
-- The probes keep how much of the day our scene brings them from each side, before anything is held (`DayBrings`). In a
-  shut place all of the day from one side takes one factor, down until it is no more than twice what the bake has from
-  there (`kDayMore`).
-- Light on its way is never raised. (Until 2026-12-28 the day on its way in was, 32 times at the most, and what a surface
-  showed of it was as bright as the way had made it.) What is shown is, by a rule of its own ("A room made for our
-  light", 1). A mirror's rays are not raised at all (by roughness, 0.10 to 0.62): a varnished table shows the window as
-  the eye sees it.
-- A patch of sun within is the sun's own, up to 64 times what the bake has from that floor (`kSunGives`). The bake's
-  probes stand metres apart and know little of a patch. At 3 times the inn's sunlit corner lay in the dark.
-- A ray counts for a 64th of its side at the least (`kDayRare`), for a hole that no probe has seen.
-- Where the game's bakes cannot be read there is no grid. Then the whole view counts as shut or open by its own pixels
-  (`gi.hlsl`, `OpenToDay`).
-
-In the mine, luminance x1000 on Red XIII's back / the near floor: right after the load 103-119 / 133-147, settled 30-41 /
-44, the game 46-50 / 32-50. In the inn, nits, our light alone, as the rule of 2026-12-24 raised it:
-
-| Place | The bake | Not raised | Raised on its way |
-|---|---|---|---|
-| the floor before the windows | 78 | 15 | 28 |
-| the round rug | 63 | 8 | 17 |
-| the west wall, far from them | 24-42 | 0.3-0.7 | 5-15 |
-| the floor there | 14 | 0.5 | 2 |
-
-What was tried before: one judgement for the whole view by the bake on screen (a room kept 13% of its day, and a gate in
-view opened the cave behind the camera); a ceiling for each ray alone (too low for a gate, too high for a hundred holes);
-holding light from places outside only (it came in by way of the walls within). Raising from places once or twice as
-bright on, too, changes the inn by less than a tenth.
-
-**The sky's own level** is measured by the rays that reach it (`gi::RecordSky`). After a load, or under another sun, that
-starts from a clear sky by the sun's light (`kSkyOfSun`: 0.060, 0.070, 0.105 of its lux). "Another place after ... s" in
-the log is such a start.
-
-A cut can lead from the day into a night too, with no load between. Chapter 11 goes from an airfield in the sun (46,000
-nits in the open) to a night in the rain 2.3 km away and back eleven seconds later. The game draws no sun there, so
-nothing said that the sky was another. It darkened by its slow votes, a stop a second. All that time the hills beyond
-the bake's grid lay in the light of the day, ten times the picture's white, and back at the airfield the sky was the
-night's. Near by one saw nothing of it, for there the bake holds the day. So now a view without a sun is asked by its
-bake: under an 8,192nd of the light in the open on four fifths of the screen, that day is not here (`kNoDay`; the night
-has a 200,000th, a room by day a thousandth). And for 120 frames after a cut of 500 m or more the votes of such a view
-count at once (`src/whereabouts.hpp`; "Another place by a cut" in the log). The sun of the frame before a cut lights
-nothing after it. Filmed in the night ten seconds after the cut (the picture's mean luminance x1000): the game 106, path
-tracing 229 before and 95 now, ray tracing 206 before and 94 now.
-
-**To look at it** the picture numbers of `pt_debug` show one light alone on every surface, without the direct light and the
-reflections (`src/path_indirect.hlsl`, before `RayEnd`): an even 300 nits, none, the bake, what the cache holds, what a
-ray sees of a surface, how much of the day our scene brings. Less the picture without light, and over the even one, each
-is in nits. Without that a window misleads: its dirty panes add 60 to 170 nits of haze that no ray meets.
 
 ## The game's bake (2026-12-24)
 
-`SampleGI` (`RenderQuantizedPrecomputedLightCS`) lights every pixel from a bake of light probes. `src/bake_grid.hlsl`
-reads it as the game does, and `tests/bake_grid_test.cpp` holds that against the game's own output on six saved frames:
-0.05% off at the median pixel, 0.5% at the worst thousandth, a bake for both or for neither at every pixel.
-
-- **What there is.** A list of up to 256 bakes ("precomputed light environments"), coarse and fine ones mixed. The first
-  that has probes at a place lights it, and a coarse one answers "none" where a finer one covers it. Kalm has 11 (the
-  finest in 1 m units), the bridge and the carts 13, the ship one. They stand still in the world: in six frames of
-  seven at its origin, and the flying cabin of Chapter 12 uses the bake of the country it flies over.
-- **A bake** is a grid of blocks. A block is one cube of eight probes (Kalm: mostly 2 to 16 m wide) or a table of
-  smaller ones. **A probe** is a colour and six levels: how bright a surface there is that faces +x, +y, +z, -x, -y and
-  -z. A surface takes the three it faces by the squares of its normal. Between the eight probes the levels go by
-  their logarithm. A few cubes (3 to 4%) carry triangles, and a probe behind one counts for nothing at the point.
-- **Its output** is the colour at the level's luminance, times the pre-exposure, alpha 1. Alpha 0 where there is no
-  bake. A `TextureCubeArray` for the distance seen from each probe is bound and no probe of those frames has one.
-- **Its colour is not the picture's (2026-12-25).** A probe has one colour for all sides, the mean of the light round it.
-  Under a blue sky the ground has the red of the sunlit sand in it, and so has the shade. The composite puts that right.
-  It finds the same probes again, mixes the pictures of their surroundings by logarithms (`ReflectionCubemaps`; the index
-  at byte 20 of a probe's record, its scale in `PLESceneInfo_ReflectionProperties`) and takes X, the picture round the
-  surface's normal as a matt surface sees it (LOD 4), and Y, the same with everything blurred together (LOD 8). With B
-  the bake as `SampleGI` wrote it, r = lum(B) / lum(Y) and w = (r - 1)^2 / ((r - 1)^2 + 0.25), what counts as the light
-  is `D = lerp(X, lum(X) B / lum(B), w) r`. So the colour is that of the pictures, side by side, where the bake is
-  about as bright as they are, and the bake's own where it is not.
-  In the mine D can be a 65th of B, in the open it is about as bright. Median pixels of eight frames, D against B:
-
-  | Frame | Luminance | Red, green, blue at the same luminance |
-  |---|---|---|
-  | Kalm's inn | 0.85 | 0.92, 1.01, 1.24 |
-  | The passenger ship | 0.81 | 0.97, 1.01, 1.12 |
-  | The mine, carts and bridge | 1.12, 1.06 | 0.99, 1.00, 1.01 and 1.06, 0.99, 0.98 |
-  | The river of Chapter 12 | 1.15 | 1.01, 1.00, 0.97 |
-  | Costa del Sol's promenade | 1.04 | 0.89, 1.02, 1.14 |
-  | The cabin of Chapter 12 | 1.08 | 1.12, 1.00, 0.92 |
-  | Chapter 10's airstrip | 1.06 | 0.62, 1.10, 1.45 |
-
-- **What it did to our light.** Our sky is what the bake has in the open, less what our rays bring from the ground. By the
-  bake as it is stored the sky over the airstrip was as red as the sand, and with it all our light there: the open sand
-  had 633, 283, 127 nits where the game has 540, 300, 166. The third of the artists' light was as wrong. So the sky's
-  votes now go by D. They are taken at `SampleGI`, before our light stands in B, and cast at the composite, where the
-  pictures are bound (`sky_level.hlsli`, `VoteAt`; `bake_grid.hlsl`, `SHOWN`: D as the composite has it, within 2% on all
-  but 31 of the 2 million pixels of the worst of eight frames). The promenade's sky went from 7,080, 6,526, 6,128 nits to
-  5,728, 7,427, 10,963. Where the composite's shader is not as we know it, the votes go by the stored bake as before, and
-  the log's line on the sky says so. In the game (nits, red, green, blue; the airstrip in play):
-
-  | | the game | path tracing before | path tracing | ray tracing |
-  |---|---|---|---|---|
-  | the open sand | 544, 301, 166 | 635, 283, 126 | 556, 298, 156 | 547, 294, 155 |
-  | the rock wall | 238, 108, 71 | 270, 100, 56 | 246, 104, 64 | 240, 102, 63 |
-  | the sky's fit | | 17,300, 13,400, 16,200 | 10,800, 16,400, 26,300 | the same |
-- **Why B does not hold the artists' part.** It did at first, in the stored colour, for the composite to take out and put
-  back as D has it. In the mine that is a small difference of two large numbers, and the 1.5% to which the mark is good
-  made up to two thirds of the light there. With their part in the mark alone the light is within 2% everywhere.
-- **Where the shader keeps it:** eight unbounded tables, `$Globals` (`NumPrecomputedLightEnvironments` at 16) and
-  `PLESceneInfo` (the cubes of each bake at 4096, where it stands at 12288, w's bits -2 for one that is gone).
-  `bake_grid::Describe` checks all of it by name, size and offset before anything is read.
-
-**Our grid of it** (`src/bake_grid.h`): how bright the bake is from each of the six sides, in cells of 1 m as far as
-64 m from the camera (32 m up and down) and of 4 m four times as far, 16.8 MB. It is filled at SampleGI while the game
-has its tables bound, one block in 16 a frame, and only cells the camera has come to are worked out; the rest is done
-anew every 256 frames. All of it at once at a cut, and when the list of bakes changes (a level streamed in or out). The
-whole grid takes 0.13 to 0.21 ms, a frame's part 0.01 ms. In the 1 m cells a pixel's own bake is met within 2 to 10%
-at the median, in the 4 m ones within 2 to 60%. All our rays read it (`src/bake_light.hlsli`), as a brightness: a cell
-has no colour. The fill has the bake itself, at the pixel.
+`SampleGI` (`RenderQuantizedPrecomputedLightCS`) lights every pixel from a bake of light probes: up to 256 grids of
+blocks of eight probes, each a colour and how bright a surface there is that faces +x, +y, +z, -x, -y and -z. Our light
+takes its place in the picture and reads nothing of it. How it is stored, and our reader of it that was right to 0.05%
+of the game's, are in the history (`git show fb5aecf:RayTracing/docs/recon.md`, `fb5aecf:RayTracing/src/bake_grid.hlsl`).
 
 ## The probes' memory (2026-12-24)
 
@@ -2182,9 +1962,7 @@ Light that is gone asks for more proof than light that came: where one update in
 are no news.
 
 **Probes behind a wall.** A room is a shell one face thick, and the probes behind it stand in the open. At the shell's
-corners some of their light came through (0.5% of the sky in a room without a window, `tests/fit_seen_test.cpp`). A probe
-whose place the bake has more than five stops brighter than a point's own lights that point only where there is no other
-(`ProbeOutside`).
+corners some of their light comes through: 0.5% of the sky in a room without a window (`tests/fit_seen_test.cpp`).
 
 ## The light round a character (2026-12-24)
 
@@ -2464,9 +2242,8 @@ quarter of a millisecond of every frame that nobody sees (its AO chain 0.14 ms, 
 that they still run where it does not fit the picture. In the 300,000 frames of the logs we kept there is none in which
 the game drew its sun or its occlusion and ours did not run.
 
-Three stay. Its reflections: a rough surface keeps a share of them (`fill_light.hlsli`). Its occlusion in ray tracing with
-bounced light: its lamps and its sun read it ("Ambient occlusion beside our bounced light"). Its shadow maps: the haze and
-what is seen through are lit from them.
+Two stay. Its occlusion in ray tracing with bounced light: its lamps and its sun read it ("Ambient occlusion beside our
+bounced light"). Its shadow maps: the haze and what is seen through are lit from them.
 
 ## Water at the first flight transition (2026-12-26)
 
@@ -2556,7 +2333,7 @@ which has its mist. Diffuse rays leave the mist out: the light it throws into a 
 
 `mist=0` in a film step does without it.
 
-**Tried, off: a third of the game's reflection in a mirror too** (`bake_test=6`), as rough stones had it everywhere at the
+**Tried, off: a third of the game's reflection in a mirror too** (`capture_test=6`), as rough stones had it everywhere at the
 time. At the gate it brought the wide sheen back over the puddles and kept the sharp doorway that our rays show in them
 (`captures/gate-shine/share1`; a half showed more of the game's and less of the doorway). Since 2026-12-28 the share goes
 by what a room lacks (`ReflectRrOut`), and the test gives mirrors as much.
@@ -3032,7 +2809,7 @@ The notes are in [the archive](archive/recon-202612.md). What stands:
   and our replay. A trace of the transfers cannot tell mapping or residency.
 - **White tiles.** A material whose whole tile is white with no metal is a placeholder: the mesh takes the colour learned
   from the G-buffer (`CopyAlbedo`). Before that the river's cliff shone in the water at six times the game's light.
-- **Inside a moving set** the probes and the cache know only the world outside it ("One look", moving sets).
+- **Inside a moving set** the probes and the cache know only the world outside it ("The light on what moves").
 
 ## Streamed opacity and water inputs, 2026-12-23
 

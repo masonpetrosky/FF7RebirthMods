@@ -20,6 +20,7 @@ void CheckLampLift(Check&& check) {
   using namespace lamps;
   constexpr float kInn = 128, kMine = 16;  // two places' whites (nits)
   const LiftSettings rule;
+  const float all_of_it = rule.times - 1;  // what a lamp the rule's other bounds leave alone gets beside its own light
   // A lamp of that strength and reach as the game's uniforms have it, warm as the inn's wall lamps.
   const auto lamp = [](float x, float cd, float reach, float source = 5, float blue = 0.09f, float green = 0.45f) {
     GameUniforms u = {};
@@ -49,11 +50,11 @@ void CheckLampLift(Check&& check) {
   spot.spot_cos = 0.5f;
   Lift l = lifts({wall}, kInn)[0];
   std::printf("a wall lamp of 47 cd in the inn: %.1f times its light beside it, %.0f cm far\n", l.times, l.reach);
-  check(about(l.times, rule.times - 1) && l.reach == rule.reach, "the inn's wall lamp is not lifted by the rule");
+  check(about(l.times, all_of_it) && l.reach == rule.reach, "the inn's wall lamp is not lifted by the rule");
   const auto none = lifts({spot, blue, hall, studio}, kInn);
   check(std::all_of(none.begin(), none.end(), [](const Lift& n) { return n.times == 0; }),
         "a spot, a blue light, one that lights a hall or a studio's is lifted");
-  check(about(lifts({lamp(0, 10, 400)}, kInn)[0].times, 0.5f * (rule.times - 1)),
+  check(about(lifts({lamp(0, 10, 400)}, kInn)[0].times, 0.5f * all_of_it),
         "a lamp half-way between the two kinds is not lifted half");
   // The inn's hearth, 1,800 K, and a torch in the dark, 2,000. A light between those and a lamp is a fire by half, and
   // a lamp of the ship's deck, a red alarm, a candle and a lit plate of the temple's are none.
@@ -78,7 +79,7 @@ void CheckLampLift(Check&& check) {
   check(about(1 + lifts({wall}, kMine)[0].times, rule.a_nit * kMine / 46.9f) &&
             about(1 + lifts({lamp(0, 2.4f, 250)}, kMine)[0].times, rule.times),
         "in the dark mine a lamp is not held to its picture's white");
-  check(lifts({wall}, 0)[0].times == 0 && lifts({wall}, 8192)[0].reach == 150,
+  check(lifts({wall}, 0)[0].times == 0 && lifts({wall}, 32768)[0].reach == 150,
         "a lamp is lifted by no white, or farther by day than it is seen");
   std::vector<Lamp> string;
   for (int i = 0; i < 5; ++i) string.push_back(lamp(60.0f * i, i % 2 ? 50.0f : 30.0f, 200));
@@ -132,7 +133,7 @@ void CheckLampLift(Check&& check) {
   // there. (Another kind of lamp, by its reach, or the two would share one lamp's light.)
   const Lamp later = lamp(60, 20, 130);
   update({wall});
-  check(about(lift_of(list, wall).spot_scale, 15) && list.stats().lifted == 1 && list.stats().white == kInn,
+  check(about(lift_of(list, wall).spot_scale, all_of_it) && list.stats().lifted == 1 && list.stats().white == kInn,
         "a lamp in the first view is not lifted at once");
   float before = 0;
   bool rises = true, steady_early = false;
@@ -142,7 +143,7 @@ void CheckLampLift(Check&& check) {
     const Lamp g = lift_of(list, later);
     rises = rises && g.spot_scale >= before && g.spot_scale - before < 1;
     before = g.spot_scale;
-    if (about(before, 15)) break;
+    if (about(before, all_of_it)) break;
     steady_early = steady_early || (g.marked & FF7RT_LAMP_STEADY) != 0;
   }
   for (int i = 0; i < 10; ++i) update({wall, later});
@@ -155,7 +156,7 @@ void CheckLampLift(Check&& check) {
   update({wall, later, aside});
   for (int i = 0; i < 90; ++i) update({wall, later});
   const Lamp unseen = lift_of(list, aside);
-  check(about(unseen.spot_scale, 15) && (unseen.marked & FF7RT_LAMP_NOT_DRAWN) == 0,
+  check(about(unseen.spot_scale, all_of_it) && (unseen.marked & FF7RT_LAMP_NOT_DRAWN) == 0,
         "a kept lamp out of view does not light the view");
   // A cut that takes one lamp and brings another: both marked with its shot, and boxed by all the light they had.
   const Lamp other = lamp(-60, 46.9f, 180);
@@ -163,7 +164,7 @@ void CheckLampLift(Check&& check) {
   list.NewView(7);
   update({wall, other});
   const Lamp gone = lift_of(list, later), brought = lift_of(list, other);
-  check(about(brought.spot_scale, 15) && cut_marks(brought, 7) && boxed(list, other, rule.reach),
+  check(about(brought.spot_scale, all_of_it) && cut_marks(brought, 7) && boxed(list, other, rule.reach),
         "a lamp a cut brings is not lifted at once, or not marked as far as it lights");
   check(gone.color[0] == 0 && cut_marks(gone, 7) && about(1 / gone.inv_radius, lifts({later}, kInn)[0].reach) &&
             boxed(list, later, 1 / gone.inv_radius),
@@ -203,7 +204,7 @@ void CheckLampLift(Check&& check) {
     cut = cut || list.stats().cut != 0;
     marked = marked || (lift_of(list, wall).marked & FF7RT_LAMP_MARKED) != 0;
   }
-  check(first < 2 && about(lift_of(list, wall).spot_scale, 15) && marked && !cut,
+  check(first < 0.2f * all_of_it && about(lift_of(list, wall).spot_scale, all_of_it) && marked && !cut,
         "a change of the white in play is not followed, or is a cut's");
 }
 

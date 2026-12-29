@@ -295,6 +295,8 @@ DrawLayout DrawLayoutOf(const ff7r::Dxc& reflection, Draw draw, uint32_t count, 
       elements = static_cast<const input_element*>(subobjects[i].data);
       element_count = subobjects[i].count;
     }
+    if (subobjects[i].type == pipeline_subobject_type::rasterizer_state && subobjects[i].data != nullptr)
+      l.one_sided = static_cast<const rasterizer_desc*>(subobjects[i].data)->cull_mode != cull_mode::none;
   }
   if (vs == nullptr || elements == nullptr) {
     *why = vs == nullptr ? "no vertex shader" : "no input layout";

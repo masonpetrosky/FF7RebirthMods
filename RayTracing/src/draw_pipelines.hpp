@@ -48,6 +48,8 @@ struct DrawLayout {
   // Whether what it draws is a person's or a creature's own: skin, hair or eyes, or fur (Cait Sith's moogle has nothing
   // else).
   bool of_body() const;
+  // Its rasterizer leaves out faces seen from behind.
+  bool one_sided = false;
 };
 
 // The shading models of a person's or a creature's own surfaces: skin (3, and 5 with a subsurface profile), hair (7)

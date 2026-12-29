@@ -1028,7 +1028,7 @@ int main(int argc, char** argv) {
     // The sections' running means never step past their frame's mean (section_albedo.hlsl's Finalize; 2026-12-11: a
     // glowing prop near the camera gave its section more emissive samples in a frame than twice the weight's cap, and
     // its glow, stepped at n / weight past its own mean, grew 2x a frame with the sign turning, to 10^20 in a hall
-    // run: the glow lights' light). Two slots finalized twice from the same frame sums: one past both caps (40000
+    // run that went white). Two slots finalized twice from the same frame sums: one past both caps (40000
     // albedo samples of 0.25 on 0.5 at its cap, 20000 emissive samples of 200 nits on 100 at its cap: the blend
     // before gave -0.110 and 588, then 0.770 and -1308), at its frame's means at once and held there; one within
     // them (100 samples of 0.25 and of 20 nits on 0.5 and 10 at a weight of 100): the plain means of all.

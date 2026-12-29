@@ -36,6 +36,13 @@ struct LightingScenes {
   // A card 5 cm before the wall, and two that lie on it as a brow does: 1 cm before skin, and 2 before hair, whose rays
   // to a light start 1.3 to 1.8 cm out at this distance from the camera (HairRayOrigin).
   D3D12_GPU_VIRTUAL_ADDRESS near_card, skin_card, hair_card;
+  D3D12_GPU_VIRTUAL_ADDRESS near_body, far_body;  // a character's solid sheet 2 cm before the wall, and 90
+  // A prop's face 90 cm before the wall with its back to it, as a hull's skin stands behind a cabin's porthole: drawn
+  // from its front alone, and drawn from both sides.
+  D3D12_GPU_VIRTUAL_ADDRESS skin, skin_shut;
+  // A lining 50 cm before the wall with an opening of 1 m, and one of 7 cm: without that hull and with it
+  // (scene_rays.hlsli, ThroughCrack).
+  D3D12_GPU_VIRTUAL_ADDRESS window, window_hull, crack, crack_hull;
   D3D12_GPU_VIRTUAL_ADDRESS no_actor;  // of the moving scenes: without the one that moves
 };
 // What the rays read of a character's cut-out section that the game does not shade as hair (alpha.hlsli,
@@ -304,14 +311,8 @@ inline void CheckLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_t heig
         on = kPlain;
         if (kind == Kind::kSun) run(scenes.touching, "behind a sheet within its start", 1, 0);
         if (kind == Kind::kLocal) {
-          // A fill light beyond the set's walls: characters alone stand in its way.
           run(scenes.body, "behind a character", 0, 0);
           run(scenes.prop, "behind a prop", 0, 0);
-          in.bodies_alone = true;
-          run(scenes.blocked, "a fill, behind a sheet", 1, 0);
-          run(scenes.prop, "a fill, behind a prop", 1, 0);
-          run(scenes.body, "a fill, behind a character", 0, 0);
-          in.bodies_alone = false;
         }
         if (soft) {
           auto area = rows;

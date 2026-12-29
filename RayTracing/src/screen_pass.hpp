@@ -19,6 +19,7 @@
 #include <d3d12.h>
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -81,8 +82,6 @@ struct Inputs {
   float normal_bias = 2.0f, normal_scale = 0.002f, light_bias = 1.0f;
   // Every kind: hair_light.hpp's HairWord, where a hair pixel's rays start and what hair lets past (kAo: that alone).
   float hair_bias = kHairStart, hair_lets = kHairLets;
-  // kLocal/kLocalComposite: characters alone stand in the light's way (a fill light beyond the set's walls).
-  bool bodies_alone = false;
   // kSun, the RR form ("Every effect as NVIDIA intends", docs/plan.md): each pixel's ray at a random point of the sun's
   // disc (its SourceRadius in the light's uniforms), white noise a pixel and `sun_frame`; else at its centre.
   bool shadow_pair = false;  // second independent area sample for the sun and shadowed lamps
@@ -133,6 +132,8 @@ struct Inputs {
   // binds none, any of its descriptors, never read) through AlbedoRecords into `sections` (`section_slots` of them,
   // writable); both ours.
   D3D12_GPU_DESCRIPTOR_HANDLE gbuffer_c = {};
+  // The sun and the lamps: hair's highlight as a strand's (hair_gleam.hlsli). Off where the light is the game's look.
+  bool hair_gleam = false;
   D3D12_GPU_VIRTUAL_ADDRESS albedo_records = 0, sections = 0;
   uint32_t sample_cell = 0xFFFFFFFFu, section_slots = 0;
   // Whether our scene fits the view (scene_fit.hpp's buffer, in UNORDERED_ACCESS or COMMON; a word of 0 at its start
@@ -191,9 +192,13 @@ class Pass {
   bool Record(ID3D12GraphicsCommandList* list, const Inputs& in, const GameState& game, std::string* why);
   // Samples pre-lamp SceneColor (base-pass emissive only) on a 4x4 grid into SectionAlbedo (+48..+63) using the game's
   // already-bound descriptor heap (in.depth) and a placed-footprint copy of `scene_color` (no SetDescriptorHeaps call).
-  // Leaves `scene_color` in `scene_color_state`. Caller restores compute state if needed.
+  // Leaves `scene_color` in `scene_color_state`. Caller restores compute state if needed. `also`: another pass that
+  // reads the copy, recorded while it is readable (its rows `pitch` bytes apart, a half4 a pixel).
+  using ReadsRows =
+      std::function<void(D3D12_GPU_VIRTUAL_ADDRESS rows, uint32_t pitch, uint32_t width, uint32_t height)>;
   bool RecordEmissive(ID3D12GraphicsCommandList* list, const Inputs& in, ID3D12Resource* scene_color,
-                      D3D12_RESOURCE_STATES scene_color_state, float inv_pre_exposure, uint32_t emissive_cell);
+                      D3D12_RESOURCE_STATES scene_color_state, float inv_pre_exposure, uint32_t emissive_cell,
+                      const ReadsRows& also = {});
   // Zero-copy PathTraced variant run at AtCompositeDirect right before DirectLightPT: reads OutTextureColor UAV and
   // GBufferB/C directly from the bound heap (no CopyTextureRegion, no SceneColor barriers). Caller transitions
   // SectionAlbedo into/out of UNORDERED_ACCESS and restores compute state after.

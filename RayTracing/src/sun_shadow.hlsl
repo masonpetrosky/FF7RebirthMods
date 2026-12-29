@@ -101,6 +101,9 @@ cbuffer Constants : register(b0, space99) {
 #if PIXEL
 #include "section_albedo.hlsli"
 #include "sun_map.hlsli"
+float3 GameThinFilm(float2 uv) { return 0; }  // (hair has none)
+#include "direct_light.hlsli"
+#include "hair_gleam.hlsli"
 #endif
 
 static const uint kVisible = 255, kShadowed = 0, kFacingAway = 2, kSky = 3, kNoSun = 4;
@@ -145,7 +148,7 @@ uint SunRayStart(uint2 pixel, float3 to_sun, out float3 origin, out PassRays ray
   const float distance = length(surface - ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz);
   const float material = GBufferB.Load(int3(pixel, 0)).a;
   if ((sun_flags & 2u) != 0 &&
-      SunScale(material, (surface - ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz) / max(distance, 1e-3)) <= 0)
+      SunScale((surface - ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz) / max(distance, 1e-3)) <= 0)
     return kNoSun;
   const uint model = uint(round(material * 255)) & 15u;
   const float3 normal = normalize(GBufferA.Load(int3(pixel, 0)).xyz * 2 - 1);
@@ -206,7 +209,7 @@ float SunLight(uint2 pixel, out uint code, out uint4 detail0, out uint4 detail1)
     RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
     TraceScene(query, ray, kCasters);
     if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) {
-      open += 1;
+      open += ThroughCrack(ray, kCasters) ? 0 : 1;
 #if DETAIL
     } else if (i == 0) {
       const float t = query.CommittedRayT();
@@ -234,7 +237,12 @@ float4 SunPS(float4 position : SV_Position) : SV_Target {
   SampleSection(uint2(position.xy));
   uint code;
   uint4 detail0, detail1;
-  const float visibility = SunLight(uint2(position.xy), code, detail0, detail1);
+  float visibility = SunLight(uint2(position.xy), code, detail0, detail1);
+  const int3 at = int3(position.xy, 0);
+  if ((sun_flags & kHairSeen) != 0 && visibility > 0 && Depth.Load(at) > 0 &&
+      (uint(round(GBufferB.Load(at).a * 255)) & 15u) == kHair)
+    visibility *= HairKeeps(at.xy, normalize(ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz -
+                                             SurfaceAt(at.xy, Depth.Load(at))), normalize(LightRows[3].xyz));
   return float4(visibility, visibility, 1, 1);  // the pipeline writes .x and .y only
 }
 

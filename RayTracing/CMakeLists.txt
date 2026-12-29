@@ -180,10 +180,8 @@ shader(kMeshRecords mesh_records.hlsl cs_6_0 Main)
 # Stage 2: the sun's visibility by ray tracing (offline form).
 test_shader(kSunVisibility sun_shadow.hlsl cs_6_5 Visibility)
 test_shader(kShownLight ../tests/shown_light.hlsl cs_6_0 Main)
-test_shader(kBakeLight ../tests/bake_light.hlsl cs_6_0 Main)
 test_shader(kLightShape ../tests/light_shape.hlsl cs_6_0 Main)
 test_shader(kBounceAsk ../tests/bounce_ask.hlsl cs_6_5 Main BOUNCE_CACHE=1)
-test_shader(kSunOnCast ../tests/sun_on_cast.hlsl cs_6_5 Main)
 test_shader(kLampDraws ../tests/lamp_draws.hlsl cs_6_5 Main)
 test_shader(kRoomView ../tests/room_view.hlsl cs_6_5 Main PATH_INDIRECT_BASE=1 NO_REACH=1)
 test_shader(kWaterDetailPS ../tests/water_detail.hlsl ps_6_6 Shade)
@@ -235,6 +233,7 @@ shader(kSssGuide sss_guide.hlsl cs_6_0 Main)
 # not) and its instances.
 shader(kDrawStageBones draw_geometry.hlsl cs_6_0 StageBones)
 shader(kDrawStageScene draw_geometry.hlsl cs_6_0 StageScene)
+shader(kDrawScenePlaces draw_geometry.hlsl cs_6_0 ScenePlaces)
 shader(kDrawStageUvs draw_geometry.hlsl cs_6_0 StageUvs)
 shader(kMeshletClear draw_meshlets.hlsl cs_6_0 Clear)
 shader(kMeshletDecode draw_meshlets.hlsl cs_6_0 Decode)
@@ -246,33 +245,22 @@ shader(kDrawCopyMask draw_geometry.hlsl cs_6_0 CopyMask)
 shader(kDrawGeometrySkinned draw_geometry.hlsl cs_6_0 Geometry SKINNED=1)
 shader(kDrawBatchInstances draw_geometry.hlsl cs_6_0 BatchInstances)
 shader(kDrawClearCounters draw_geometry.hlsl cs_6_0 ClearCounters)
-# Stage 5's sky calibration (src/gi.cpp src/bake_grid.cpp) and offline test passes (gi_test, composite_test).
+# The words our passes share (src/gi.cpp) and an offline test's (composite_test).
 test_shader(kGiMarker gi.hlsl cs_6_0 Marker)
-test_shader(kGiLight gi.hlsl cs_6_5 Light LIGHT=1)
-test_shader(kGiLightAccumulate gi.hlsl cs_6_5 Light LIGHT=1 ACCUMULATE=1)  # the tests' form
-shader(kGiCalibrate gi.hlsl cs_6_5 Calibrate LIGHT=1 CALIBRATE=1)  # the sky from the bake
 shader(kGiLevel gi.hlsl cs_6_0 Level LEVEL=1)
-# The game's own bake round the camera (src/bake_grid.cpp), and SampleGI's output by it (tests).
-shader(kBakeGridFill bake_grid.hlsl cs_6_5 Fill)
-test_shader(kBakeGridExact bake_grid.hlsl cs_6_5 Exact EXACT=1)
-# And as its composite shows it: the sky's votes by that, and that light itself (tests).
-shader(kBakeShownVote bake_grid.hlsl cs_6_5 Vote SHOWN=1)
-test_shader(kBakeShownExact bake_grid.hlsl cs_6_5 ShownExact SHOWN=1 EXACT=1)
+# The sky that the picture shows, for the light of one without a sun (src/shown_sky.cpp).
+shader(kShownSky shown_sky.hlsl cs_6_0 Main)
 # The game's mist round the camera, for what our mirrors show (src/mist.cpp).
 shader(kMistFill mist.hlsl cs_6_0 Fill)
 test_shader(kMistLook ../tests/mist.hlsl cs_6_0 Look)
 # The game's shadow map of the whole level, copied round the camera (src/sun_map.cpp).
 shader(kSunMapFill sun_map.hlsl cs_6_0 Fill)
 test_shader(kSunMapLook ../tests/sun_map.hlsl cs_6_0 Look)
-test_shader(kGiTrace gi.hlsl cs_6_5 Trace LIGHT=1 TRACE=1)  # build 2: the rays into our records (tests)
-test_shader(kGiReuse gi.hlsl cs_6_5 Reuse LIGHT=1 REUSE=1)  # build 2: the records into B, reused (tests)
-test_shader(kGiTraceTests gi.hlsl cs_6_5 Trace LIGHT=1 TRACE=1 ACCUMULATE=1)  # the tests' forms
-test_shader(kGiReuseAccumulate gi.hlsl cs_6_5 Reuse LIGHT=1 REUSE=1 ACCUMULATE=1)
-test_shader(kGiReuseCount gi.hlsl cs_6_5 Reuse LIGHT=1 REUSE=1 ACCUMULATE=1 COUNT=1)
 # Stage 5's probes (src/probes.cpp): their rays, their blend, each pixel's light from them (and its tests' form).
 shader(kProbeTrace probes.hlsl cs_6_5 Trace PROBE_TRACE=1)
 shader(kProbeBlend probes.hlsl cs_6_5 Blend PROBE_BLEND=1)
-shader(kProbeRooms probes.hlsl cs_6_5 Rooms PROBE_ROOMS=1)
+shader(kProbeEye probes.hlsl cs_6_5 Eye PROBE_EYE=1)
+shader(kProbeEyeSettle probes.hlsl cs_6_5 EyeSettle PROBE_EYE=1 EYE_SETTLE=1)
 shader(kProbeAsked probes.hlsl cs_6_5 Asked PROBE_ASKED=1)
 shader(kProbeSample probes.hlsl cs_6_5 Sample PROBE_SAMPLE=1)
 test_shader(kProbeSampleAccumulate probes.hlsl cs_6_5 Sample PROBE_SAMPLE=1 ACCUMULATE=1)
@@ -298,12 +286,17 @@ shader(kPathIndirectBase path_indirect.hlsl cs_6_5 PathIndirectBase PATH_INDIREC
 shader(kPathIndirectPairs path_indirect.hlsl cs_6_5 PathIndirectBase PATH_INDIRECT_BASE=1 NO_REACH=1 PAIRS=1)  # one ray for two pixels
 shader(kPathIndirectSpec path_indirect.hlsl cs_6_5 PathIndirectSpec PATH_INDIRECT_SPEC=1 NO_REACH=1)
 shader(kPathIndirectChar path_indirect.hlsl cs_6_5 PathIndirectChar PATH_INDIRECT_CHAR=1 GATHER_HITS=1)
-shader(kPathGlow path_indirect.hlsl cs_6_5 PathGlow PATH_GLOW=1 NO_REACH=1)  # R4: the glow samples' pass
-# Stage 7 item 6: light from what glows (src/glow.hlsl: the glowing props of a frame's scene found, cut into pieces).
-shader(kGlowClear glow.hlsl cs_6_0 Clear)
-shader(kGlowFind glow.hlsl cs_6_0 GlowFind)
-shader(kGlowPieces glow.hlsl cs_6_0 GlowPieces)
-shader(kGlowOpen glow_open.hlsl cs_6_5 GlowOpen)
+shader(kPathAdded path_indirect.hlsl cs_6_5 PathAdded PATH_ADDED=1 NO_REACH=1)  # the lamps' light beside their own
+# What glows in the picture, for the lamps the game has no light for (src/lamp_scan.hlsl).
+shader(kLampScanClear lamp_scan.hlsl cs_6_5 Clear)
+shader(kLampScanFind lamp_scan.hlsl cs_6_5 Find)
+shader(kLampScanFindUav lamp_scan.hlsl cs_6_5 Find PICTURE_UAV=1)
+shader(kLampScanLook lamp_scan.hlsl cs_6_5 Look)
+shader(kLampScanName lamp_scan.hlsl cs_6_5 Name)
+shader(kLampScanNameUav lamp_scan.hlsl cs_6_5 Name PICTURE_UAV=1)
+shader(kLampScanCopies lamp_scan.hlsl cs_6_5 Copies)
+shader(kLampScanMatch lamp_scan.hlsl cs_6_5 Match)
+shader(kLampScanPropCopies lamp_scan.hlsl cs_6_5 PropCopies)
 # Stage 6, our reflections (src/reflections.hlsl). The tests' own: a ray a pixel (one or two traced hits), and the
 # cascades along the reflection.
 test_shader(kReflectTrace reflections.hlsl cs_6_5 Trace REFLECT_TRACE=1 REFLECT_HITS=1 ACCUMULATE=1)
@@ -327,11 +320,8 @@ shader(kReflectRrChar reflections.hlsl cs_6_5 ReflectRrChar REFLECT_RR_CHAR=1)  
 shader(kReflectHold reflections.hlsl cs_6_5 ReflectHold REFLECT_HOLD=1)  # path tracing: moving glossy parts held
 shader(kReflectRrOut reflections.hlsl cs_6_5 ReflectRrOut REFLECT_RR_OUT=1)  # direct RR output (SSR + hit distance)
 test_shader(kReflectRrOutTests reflections.hlsl cs_6_5 ReflectRrOut REFLECT_RR_OUT=1 ACCUMULATE=1)  # ... tests' form
-# tests/gi_test.cpp's own passes: the reference and the hit normals.
-test_shader(kGiReference ../tests/gi_reference.hlsl cs_6_5 Reference REFERENCE=1)
-test_shader(kGiNormals ../tests/gi_reference.hlsl cs_6_5 Normals NORMALS=1)
+# The tests' path tracer (tests/gi_reference.hlsl).
 test_shader(kGiPaths ../tests/gi_reference.hlsl cs_6_5 Paths PATHS=1)  # every bounce: the probes' reference
-test_shader(kGiPathsGlow ../tests/gi_reference.hlsl cs_6_5 Paths PATHS=1 PATH_GLOW=1)  # and what glows (--glow)
 test_shader(kGiPathsLong ../tests/gi_reference.hlsl cs_6_5 Paths PATHS=1 PATH_HITS=16)  # past the sixth bounce
 test_shader(kGiPathsOne ../tests/gi_reference.hlsl cs_6_5 Paths PATHS=1 PATH_HITS=1)  # one bounce: the probes' with it
 test_shader(kGiSpecular ../tests/gi_reference.hlsl cs_6_5 Specular SPECULAR=1)  # the specular reference (stage 6)
@@ -353,10 +343,11 @@ endif()
 add_library(RayTracingPart OBJECT src/addon.cpp src/addon_pipelines.cpp src/addon_lists.cpp
             src/addon_passes_env.cpp src/addon_passes_gi.cpp src/addon_passes_draws.cpp src/addon_passes_lights.cpp
             src/addon_overlay.cpp src/frame_capture.cpp
-            src/draw_pipelines.cpp src/dxil_names.cpp src/composite_patch.cpp src/gi.cpp src/bake_grid.cpp src/mist.cpp src/sun_map.cpp src/probes.cpp
+            src/draw_pipelines.cpp src/dxil_names.cpp src/composite_patch.cpp src/gi.cpp src/mist.cpp src/sun_map.cpp src/probes.cpp
             src/game_passes.cpp src/survey.cpp src/capture.cpp ${CAPTURE_MANAGER_SOURCES} src/compute.cpp src/accel.cpp
-            src/draws.cpp src/screen_pass.cpp src/scene_fit.cpp src/gpu_crash.cpp src/lamps.cpp src/lamp_lift.cpp src/glow.cpp src/glow_lights.cpp
-            src/reflections.cpp src/direct_light.cpp src/water.cpp src/water_patch.cpp src/sss_guide.cpp
+            src/draws.cpp src/screen_pass.cpp src/scene_fit.cpp src/gpu_crash.cpp src/lamps.cpp src/lamp_lift.cpp
+            src/lamp_scan.cpp src/found_lamps.cpp
+            src/reflections.cpp src/direct_light.cpp src/water.cpp src/water_patch.cpp src/sss_guide.cpp src/shown_sky.cpp
             ${SHADER_HEADERS})
 target_include_directories(RayTracingPart PRIVATE src PUBLIC .. PRIVATE ${SHADER_DIR} ${CMAKE_CURRENT_BINARY_DIR}
                            PUBLIC ../third_party/reshade ../third_party/imgui)
@@ -386,7 +377,7 @@ target_link_options(FF7RebirthRayTracing PRIVATE "$<$<NOT:$<CONFIG:Debug>>:/DEBU
 # The batch's per-frame hash table against std::unordered_map (tests/flat_table_test.cpp).
 add_executable(flat_table_test tests/flat_table_test.cpp)
 target_include_directories(flat_table_test PRIVATE src)
-add_executable(lighting_profile_test tests/lighting_profile_test.cpp src/lamps.cpp src/lamp_lift.cpp)
+add_executable(lighting_profile_test tests/lighting_profile_test.cpp src/lamps.cpp src/lamp_lift.cpp src/found_lamps.cpp)
 target_include_directories(lighting_profile_test PRIVATE src ..)
 
 # The sun's pass's times and spikes on given times (tests/pass_times_test.cpp).
@@ -428,11 +419,7 @@ gpu_test(water_detail_test tests/water_detail_test.cpp src/water_patch.cpp src/d
 
 # Stage 5's way into the game's ambient composite (tests/composite_test.cpp): Kalm's composite 14568 run offline from
 # its dumped inputs (tests/dispatch_harness.hpp, tools/export_dispatch_reference.py).
-gpu_test(composite_test tests/composite_test.cpp src/composite_patch.cpp src/dxil_names.cpp src/gi.cpp src/bake_grid.cpp src/mist.cpp src/compute.cpp)
-
-# The game's bake read as its SampleGI reads it, on its dumped inputs, and the grid raw lighting asks
-# (tests/bake_grid_test.cpp).
-gpu_test(bake_grid_test tests/bake_grid_test.cpp src/bake_grid.cpp src/compute.cpp)
+gpu_test(composite_test tests/composite_test.cpp src/composite_patch.cpp src/dxil_names.cpp src/gi.cpp src/mist.cpp src/compute.cpp)
 
 # The game's shadow map of the whole level on the buffers its own pass had, and on made-up ones (tests/sun_map_test.cpp).
 gpu_test(sun_map_test tests/sun_map_test.cpp src/sun_map.cpp src/compute.cpp)
@@ -463,7 +450,7 @@ target_link_libraries(pass_test PRIVATE ff7r_common)
 
 # Offline check of stage 5's lamps on the CPU (tests/lamps_test.cpp): the game's light draws recognized and read as
 # RenderDoc reads them, the kept list's rules (the folders from tools/rdc_lights.py).
-add_executable(lamps_test tests/lamps_test.cpp src/lamps.cpp src/lamp_lift.cpp src/glow_lights.cpp src/game_passes.cpp
+add_executable(lamps_test tests/lamps_test.cpp src/lamps.cpp src/lamp_lift.cpp src/game_passes.cpp
                           src/dxil_names.cpp)
 target_include_directories(lamps_test PRIVATE src)
 target_link_libraries(lamps_test PRIVATE ff7r_common)
@@ -558,25 +545,22 @@ gpu_test(ao_test tests/ao_test.cpp ${MANAGER_TEST_SOURCES} src/screen_pass.cpp)
 # G-buffer's.
 gpu_test(albedo_test tests/albedo_test.cpp ${MANAGER_TEST_SOURCES} src/screen_pass.cpp)
 
-# Offline check of stage 5 step 2a, our first light, on the Kalm frame (tests/gi_test.cpp): the sky map against the
-# game's cube, hit normals against the G-buffer, ours against an independent reference (no bias), against the game's
-# light before its AO (units), and the pass in game form after SampleGI.
-gpu_test(gi_test tests/gi_test.cpp ${MANAGER_TEST_SOURCES} src/composite_patch.cpp src/dxil_names.cpp src/gi.cpp src/bake_grid.cpp src/mist.cpp)
 gpu_test(probes_test tests/probes_test.cpp tests/probes_lamps_test.cpp tests/probes_rr_test.cpp
          tests/probes_pixel_test.cpp tests/probes_player_test.cpp tests/probes_player_direct_test.cpp
          tests/probes_player_cuts_test.cpp tests/probes_player_arms_test.cpp tests/probes_view_test.cpp
-         tests/probes_pt_reference_test.cpp tests/probes_glow_test.cpp
+         tests/probes_pt_reference_test.cpp
          ${MANAGER_TEST_SOURCES} src/composite_patch.cpp src/dxil_names.cpp
-         src/gi.cpp src/bake_grid.cpp src/mist.cpp src/probes.cpp src/screen_pass.cpp src/lamps.cpp src/lamp_lift.cpp src/reflections.cpp
-         src/direct_light.cpp src/glow.cpp src/glow_lights.cpp)
+         src/gi.cpp src/mist.cpp src/probes.cpp src/screen_pass.cpp src/lamps.cpp src/lamp_lift.cpp src/reflections.cpp
+         src/direct_light.cpp)
 
 # Offline GPU check of the native swapchain A/B frame capturer (tests/frame_capture_test.cpp).
 gpu_test(frame_capture_test tests/frame_capture_test.cpp src/frame_capture.cpp)
 
 # Offline GPU check of the fit judgement seeing as the game's rasterizer sees, on a scene made in the test
 # (tests/fit_seen_test.cpp: the camera inside a mesh's shell).
-gpu_test(fit_seen_test tests/fit_seen_test.cpp src/scene_fit.cpp src/accel.cpp src/compute.cpp src/screen_pass.cpp
-         src/gi.cpp src/bake_grid.cpp src/mist.cpp src/probes.cpp src/reflections.cpp src/direct_light.cpp src/lamps.cpp src/lamp_lift.cpp)
+gpu_test(fit_seen_test tests/fit_seen_test.cpp src/shown_sky.cpp src/scene_fit.cpp src/accel.cpp src/compute.cpp src/screen_pass.cpp
+         src/gi.cpp src/mist.cpp src/probes.cpp src/reflections.cpp src/direct_light.cpp src/lamps.cpp src/lamp_lift.cpp
+         src/lamp_scan.cpp src/found_lamps.cpp)
 
 # Offline GPU check of Ray Reconstruction's subsurface guide on capture 8760's subsurface recombine draw
 # (tests/sss_guide_test.cpp).

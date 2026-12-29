@@ -42,4 +42,5 @@ bool LitFromBehind(uint model) { return model == 2u || model == 6u || model == 9
 float LampStop(float source_radius, float extra, float clearance) {
   return max(extra < 0 ? 0.0 : max(0.0, clearance), source_radius * 1.2);
 }
+
 #endif

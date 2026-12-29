@@ -181,6 +181,9 @@ int main(int argc, char** argv) {
         if (!ps.empty()) subobjects.push_back({pipeline_subobject_type::pixel_shader, 1, &ps_desc});
         subobjects.push_back(
             {pipeline_subobject_type::input_layout, static_cast<uint32_t>(elements.size()), elements.data()});
+        rasterizer_desc raster;
+        raster.cull_mode = checked % 2 != 0 ? cull_mode::back : cull_mode::none;
+        subobjects.push_back({pipeline_subobject_type::rasterizer_state, 1, &raster});
         l = ff7rt::DrawLayoutOf(reflection, shader.draw, static_cast<uint32_t>(subobjects.size()), subobjects.data(),
                                 &why);
         // The streams RenderDoc reads for its draws, with DrawLayoutOf's rule for four influences (the second four's
@@ -190,6 +193,8 @@ int main(int argc, char** argv) {
         char detail[200];
         if (!l.ok) {
           problem = "its layout is not one our passes read: " + why;
+        } else if (l.one_sided != (checked % 2 != 0)) {
+          problem = "whether its faces are met from behind is not its rasterizer's";
         } else if (l.pos_slot != pos || l.uv_slot != Slot(uv)) {
           snprintf(detail, sizeof(detail), "positions slot %u (RenderDoc %u), UV slot %u (%u)", l.pos_slot, pos,
                    l.uv_slot, Slot(uv));

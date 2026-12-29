@@ -139,7 +139,7 @@ int main(int argc, char** argv) {
   if (argc < 6) {
     std::printf(
         "usage: manager_test <survey reference> <cut reference> <chain reference> <depth folder> "
-        "<View cbuffer> [--gbv] [--verbose] [--image <file>] [--hair <GBufferB>]\n");
+        "<View cbuffer> [--gbv] [--verbose] [--held] [--image <file>] [--hair <GBufferB>]\n");
     return 2;
   }
   setvbuf(stdout, nullptr, _IONBF, 0);
@@ -148,10 +148,12 @@ int main(int argc, char** argv) {
   bool lists_bench = false;                           // --lists-bench (with --draws): build 3's (5a), then exit
   std::string image_path, draws_path, hair_path;
   uint32_t break_soup = 0;
+  bool held = false;  // --held: the game holds the groups and draws none of them; they are to be built all the same
   for (int i = 6; i < argc; ++i) {
     if (std::string(argv[i]) == "--gbv") gbv = true;
     if (std::string(argv[i]) == "--timing") timing = true;
     if (std::string(argv[i]) == "--verbose") verbose = true;
+    if (std::string(argv[i]) == "--held") held = true;
     if (std::string(argv[i]) == "--lists-bench") lists_bench = timing = true;
     if (std::string(argv[i]) == "--hair" && i + 1 < argc) hair_path = argv[++i];
     if (std::string(argv[i]) == "--image" && i + 1 < argc) image_path = argv[++i];
@@ -170,6 +172,10 @@ int main(int argc, char** argv) {
   ff7rt::test::FakeDraws fake_draws;
   if (!game.Build(gpu, argv[1], &error)) {
     std::printf("fake game: %s\n", error.c_str());
+    return 2;
+  }
+  if (held && !game.HoldAll(gpu)) {
+    std::printf("fake game: a pass without groups to hold\n");
     return 2;
   }
   if (!draws_path.empty() && !fake_draws.Load(gpu, draws_path, &error, &shared_primitives, false, &game.arena)) {

@@ -12,6 +12,7 @@
 #include "kDrawCopyMask.h"
 #include "kDrawGeometry.h"
 #include "kDrawGeometrySkinned.h"
+#include "kDrawScenePlaces.h"
 #include "kDrawStageBones.h"
 #include "kDrawStageScene.h"
 #include "kDrawStageUvs.h"
@@ -20,6 +21,7 @@
 #include "kMeshletGather.h"
 #include "kMeshletPlace.h"
 #include "kMeshletStart.h"
+#include "scene_places.h"
 
 namespace ff7rt::draws {
 namespace {
@@ -32,6 +34,7 @@ ID3D12PipelineState* g_clear = nullptr;
 ID3D12PipelineState* g_copy_mask = nullptr;
 ID3D12PipelineState* g_stage_bones = nullptr;
 ID3D12PipelineState* g_stage_scene = nullptr;
+ID3D12PipelineState* g_scene_places = nullptr;
 ID3D12PipelineState* g_stage_uvs = nullptr;
 
 ID3D12RootSignature* g_meshlet_root = nullptr;
@@ -141,6 +144,8 @@ bool Initialize(ID3D12Device* device, std::string* error) {
       compute::MakePipeline(device, g_root, kDrawStageBones, sizeof(kDrawStageBones), "bones staging", error);
   g_stage_scene =
       compute::MakePipeline(device, g_root, kDrawStageScene, sizeof(kDrawStageScene), "GPU scene staging", error);
+  g_scene_places =
+      compute::MakePipeline(device, g_root, kDrawScenePlaces, sizeof(kDrawScenePlaces), "GPU scene places", error);
   g_stage_uvs = compute::MakePipeline(device, g_root, kDrawStageUvs, sizeof(kDrawStageUvs), "prop UV staging", error);
   const D3D12_DESCRIPTOR_RANGE1 table = {
       D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
@@ -344,6 +349,24 @@ void RecordStageSceneBatched(ID3D12GraphicsCommandList* list, StageBatch* batch,
   const uint32_t c1[2] = {stage.offset, stage.stamp};
   list->SetComputeRoot32BitConstants(kConsts, 2, c1, kStageOffset);
   list->Dispatch((std::max(draw.count, 1u) + 63) / 64, 1, 1);  // one thread at least: the header
+}
+
+void RecordScenePlacesBatched(ID3D12GraphicsCommandList* list, StageBatch* batch, D3D12_GPU_DESCRIPTOR_HANDLE scene,
+                              D3D12_GPU_VIRTUAL_ADDRESS places) {
+  if (!batch->root_set) {
+    list->SetComputeRootSignature(g_root);
+    batch->root_set = true;
+  }
+  if (batch->stage_out != places) {
+    list->SetComputeRootUnorderedAccessView(kStageOut, places);
+    batch->stage_out = places;
+  }
+  if (batch->pso != g_scene_places) {
+    list->SetPipelineState(g_scene_places);
+    batch->pso = g_scene_places;
+  }
+  list->SetComputeRootDescriptorTable(kScene, scene);
+  list->Dispatch(FF7RT_PLACES_MOST / 64, 1, 1);
 }
 
 void RecordStageUvsBatched(ID3D12GraphicsCommandList* list, StageBatch* batch, const UvFetch& fetch, const Geometry& g,

@@ -52,7 +52,7 @@ cbuffer Constants : register(b0, space99) {
   FF7RT_DIRECT_LIGHT_CONSTANTS_FIELDS
 };
 
-static const uint kCasters = 0x01, kBodies = 0x08;  // InstanceMask bits (draws.hpp)
+static const uint kCasters = 0x01;  // InstanceMask bits (draws.hpp)
 
 #include "alpha.hlsli"
 #include "scene_rays.hlsli"
@@ -281,7 +281,7 @@ void LampToRows(uint i, out float4 rows[7]) {
   const float4 b = asfloat(LampsIn.Load4(at + 16));
   const float4 c = asfloat(LampsIn.Load4(at + 32));
   const float4 d = asfloat(LampsIn.Load4(at + 48));
-  rows[0] = float4(0, 0, 0, d.w);  // lamps::FromUniforms marks fill in the spare component
+  rows[0] = float4(0, 0, 0, d.w);  // (lamps::Lamp's `extra`)
   rows[1] = float4(a.xyz, LampOwnReach(c, d.x, a.w));
   rows[2] = float4(b.xyz * DrawnShare(asuint(d.y)), 0);
   rows[3] = float4(c.xyz, 0);
@@ -527,15 +527,6 @@ uint LampRay(float4 rows[7], float3 surface, float cam_dist, GameSurface s, floa
     const float axis_len2 = dot(axis_raw, axis_raw);
     if (axis_len2 > 1e-6 && dot(l_dir, axis_raw * rsqrt(axis_len2)) <= spot_cos) return kUnlit;
   }
-  // The game's broad unshadowed spots are authored fills. They can sit outside an
-  // enclosed set and shine through its walls, whether those meshes move or not.
-  // Keep their original attenuation for direct light only. Bounced rays still
-  // check visibility. All fixtures and shadowed spots take the ordinary ray. With
-  // kFlagFills people and creatures shade the fills, and nothing else: stopped by the walls or
-  // the hull they stand behind, they would light no one (a face in the cabin lost its whole key
-  // light).
-  const bool fill = rows[0].w > 0, fill_as_drawn = fill && (flags & kFlagFills) == 0;
-  if (fill_as_drawn) return kSeen;
   float3 origin;
   if (s.model == kGameHair) {
     if (BehindHead(s.gd.rgb, l_dir)) return kUnlit;
@@ -568,7 +559,6 @@ uint LampRay(float4 rows[7], float3 surface, float cam_dist, GameSurface s, floa
   ray.Direction = to_target / target_d;
   ray.TMin = 0;
   ray.TMax = tmax;
-  if (fill) blocks = kBodies;
   return kHidden;
 }
 
@@ -589,7 +579,7 @@ uint LampVisibility(float4 rows[7], float3 surface, float cam_dist, GameSurface 
   }
   RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
   TraceScene(query, ray, blocks);
-  if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return kSeen;
+  if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return ThroughCrack(ray, blocks) ? kHidden : kSeen;
   return query.CommittedInstanceIndex() >= first_mover ? kHiddenByMover : kHidden;
 }
 
@@ -680,7 +670,7 @@ float SunVisibility(uint2 pixel, float3 surface, float cam_dist, GameSurface s, 
     }
     RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
     TraceScene(query, ray, kCasters);
-    if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) vis += 1.0;
+    if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT && !ThroughCrack(ray, kCasters)) vis += 1.0;
   }
   return level * vis / float(n);
 }
@@ -1291,7 +1281,7 @@ static const float kWeakLamp = 0.05;  // less than this share of the place's lig
 
   // --- Sun direct light (1 soft-disc shadow ray, a body's 2; 4 stratified rays on fast-moving/disoccluded pixels and
   // in a cut's first frame) ---
-  const float sun_scale = (flags & kFlagSunScaled) != 0 ? SunScale(s.gb.a, -s.v) : 1.0;
+  const float sun_scale = (flags & kFlagSunScaled) != 0 ? SunScale(-s.v) : 1.0;
   if ((flags & kFlagHasSun) != 0 && sun_scale > 0 && any(sun_rows[2].xyz > 0)) {
     const uint sun_rays = fast_moving ? 4u : (body ? 2u : 1u);
     const float sun_vis = sun_scale * SunVisibility(pixel, surface, dist_p, s, sun_rays, unshadowed_fallback);

@@ -1,8 +1,9 @@
-"""PFM pictures (tests/gi_test.cpp's --images) as PNGs to look at: pfm_png.py <in.pfm> <out.png> [--scale S] [--gray]
+"""PFM pictures (the tests' --images) as PNGs to look at: pfm_png.py <in.pfm> <out.png> [--scale S] [--gray]
 Linear RGB times --scale (default: 1 over the 99th percentile's luminance, so most of the picture is below white),
 then Reinhard's x / (1 + x) per channel and sRGB. --gray: the luminance alone (to judge by brightness alone).
 Run with Documents\\Tools\\Python\\analysis (numpy, Pillow).
 """
+
 import argparse
 
 import numpy as np

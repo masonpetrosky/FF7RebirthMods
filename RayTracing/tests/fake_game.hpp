@@ -100,7 +100,8 @@ class FakeGame {
       if (k.kind == PassKind::kBase || k.kind == PassKind::kShadowMesh) game.uv_sets = 1;  // single-set fixtures
       uint32_t texture_slots = survey::kElements;
       for (const FakeTexture& t : textures[ki]) texture_slots = std::max(texture_slots, t.slot + 1);
-      std::vector<uint32_t> start(count);
+      std::vector<uint32_t>& start = starts_[ki];
+      start.resize(count);
       for (size_t r = 0; r < count; ++r) {
         start[r] = next;
         next += !resources[r].array ? 1 : resources[r].pixel ? texture_slots : survey::kElements;
@@ -159,6 +160,46 @@ class FakeGame {
       }
     }
     arena = {heap, increment, next, desc.NumDescriptors};
+    return true;
+  }
+
+  // The culling chain and the base pass as they are for groups the game holds and does not draw: nothing in their work
+  // lists, and the count of the groups in their batches (GameBindings::held). A slot below it that the dump has no
+  // group for is a null view, which reads as empty.
+  bool HoldAll(Gpu& gpu) {
+    ID3D12Resource* none = gpu.Upload(std::vector<uint32_t>(4096));
+    keep_.push_back(none);
+    for (const PassKind kind : {PassKind::kCulling, PassKind::kLod, PassKind::kMeshlet, PassKind::kBase}) {
+      const int ki = static_cast<int>(kind);
+      if (!has[ki]) continue;
+      if (expected[ki].elements.empty()) return false;
+      size_t count = 0;
+      const PassResource* resources = PassResources(kind, &count);
+      const uint32_t held = expected[ki].elements.rbegin()->first + 1;
+      std::set<std::pair<uint32_t, uint32_t>> there;
+      for (const FakeView& v : views[ki]) there.insert({v.resource, v.element});
+      for (uint32_t r = 0; r < count; ++r) {
+        const PassResource& resource = resources[r];
+        const std::string name = resource.name;
+        const bool counts = name.find("InstanceCount") != std::string::npos || name.rfind("Num", 0) == 0;
+        if (!resource.array && !counts) continue;
+        D3D12_SHADER_RESOURCE_VIEW_DESC srv = {};
+        srv.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+        srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        srv.Format = resource.stride != 0                            ? DXGI_FORMAT_UNKNOWN
+                     : resource.return_type == D3D_RETURN_TYPE_FLOAT ? DXGI_FORMAT_R32_FLOAT
+                                                                     : DXGI_FORMAT_R32_UINT;
+        srv.Buffer.NumElements = 4096;
+        srv.Buffer.StructureByteStride = resource.stride;
+        for (uint32_t e = 0; e < (counts ? 1u : held); ++e) {
+          if (!counts && there.count({r, e}) != 0) continue;
+          D3D12_CPU_DESCRIPTOR_HANDLE cpu = heap->GetCPUDescriptorHandleForHeapStart();
+          cpu.ptr += size_t{starts_[ki][r] + e} * arena.increment;
+          gpu.device->CreateShaderResourceView(counts ? none : nullptr, &srv, cpu);
+        }
+      }
+      bindings[ki].held = held;
+    }
     return true;
   }
 
@@ -330,6 +371,7 @@ class FakeGame {
 
   std::map<std::string, ID3D12Resource*> buffers_;
   std::vector<ID3D12Resource*> keep_;
+  std::vector<uint32_t> starts_[kPassKinds];        // per resource of the kind, its table's first descriptor
   std::vector<uint8_t> globals_bytes_[kPassKinds];  // per pass kind its $Globals as uploaded last
 };
 

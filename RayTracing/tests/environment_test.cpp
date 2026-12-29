@@ -198,8 +198,8 @@ int main(int argc, char** argv) {
     const auto same = [&](const D3D12_RAYTRACING_INSTANCE_DESC& d, const Point& p) {
       for (int k = 0; k < 12; ++k)
         if (!(std::abs(d.Transform[k / 4][k % 4] - p.transform[k]) <= (k % 4 == 3 ? 0.1f : 1e-5f))) return false;
-      return d.AccelerationStructure == p.blas && d.InstanceID == (p.record & 0xFFFFFFu) && d.InstanceMask == 0xF3 &&
-             d.InstanceContributionToHitGroupIndex == 0 && d.Flags == (p.opaque ? 6u : 2u);
+      return d.AccelerationStructure == p.blas && d.InstanceID == (p.record & 0xFFFFFFu) && d.InstanceMask == 0x73 &&
+             d.InstanceContributionToHitGroupIndex == 0 && d.Flags == (p.opaque ? 7u : 3u);
     };
     for (size_t i = 0; i < points.size(); ++i) {
       begins.emplace(points[i].group, at);

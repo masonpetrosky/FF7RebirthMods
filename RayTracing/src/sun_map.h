@@ -5,13 +5,10 @@
 #ifndef FF7RT_SUN_MAP_H
 #define FF7RT_SUN_MAP_H
 
-#include "bake_grid.h"
-
 #ifdef __cplusplus
 #include <cstdint>
 #define FF7RT_SM_CONST constexpr uint32_t
 namespace ff7rt::sun_map {
-using bake_grid::kGridEnd;
 #else
 #define FF7RT_SM_CONST static const uint
 #endif
@@ -28,13 +25,13 @@ FF7RT_SM_CONST kSunMapWide = 1024u;
 FF7RT_SM_CONST kSunMapBlock = 16u;
 FF7RT_SM_CONST kSunMapBlocks = kSunMapWide / kSunMapBlock;  // a level's side
 
-// Behind the bake's grid, in the buffer every pass of ours already reads: the header,
+// Behind the sky's words (gi.hpp, kLevelBytes), in the buffer every pass of ours already reads: the header,
 //   float4 x 3  what takes a place of the world (cm) to the finest level's texels, x and y, and to how far along the
 //               light's way it is (cm)
 //   int2        the block of the finest level the camera is in
 //   float2      how far from the camera the map begins to count (cm), and one over the way until it counts in full
 // then the texels, a float each: how far along its way the light may come there (cm; kSunMapOpen: nothing in the way).
-FF7RT_SM_CONST kSunMapAt = kGridEnd;
+FF7RT_SM_CONST kSunMapAt = 128u;
 FF7RT_SM_CONST kSunMapTexelsAt = kSunMapAt + 64u;
 FF7RT_SM_CONST kSunMapEnd = kSunMapTexelsAt + kSunMapLevels * kSunMapWide * kSunMapWide * 4u;
 

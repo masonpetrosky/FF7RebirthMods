@@ -37,7 +37,7 @@ template <typename Query>
 float TraceThroughHair(inout Query query, RayDesc ray, uint mask, float lets, float reach, out float farthest) {
   float share = 1.0;
   farthest = 0.0;
-  query.TraceRayInline(Scene, RAY_FLAG_NONE, mask, ray);
+  query.TraceRayInline(Scene, reach > 0 ? 0u : kAsDrawn, mask, ray);  // (occlusion: ao.hlsl)
   while (query.Proceed()) {
     bool cloth = false;
     if (query.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE ||
@@ -64,7 +64,7 @@ float LightThroughHair(RayDesc ray, uint mask, float lets) {
   RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
   float farthest;
   const float share = TraceThroughHair(query, ray, mask, lets, 0.0, farthest);
-  return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? 0.0 : share;
+  return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT || (share > 0 && ThroughCrack(ray, mask)) ? 0.0 : share;
 }
 
 // How open the way is that the ambient occlusion's ray goes from a pixel of a body, `reach` cm at the most: what is

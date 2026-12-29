@@ -36,12 +36,6 @@ enum class Mode {
   // (its texture's: detail no ray of ours sees; an eye's is 1) with the game's multi-bounce factor for it, which is as
   // the game has it where its screen-space AO is open; with no m and no AO texture (our rays have that visibility); and
   // AmbiguousLightB with the game's factors. Elsewhere the game's, unchanged.
-  //   To B comes what its alpha says of the artists' light (fill_mark.h), as the game shows that: their bake has one
-  // colour for all sides, and the picture has that of the surroundings' pictures, between which and the bake the game
-  // steers. So there the steering gets the bake's light back as SampleGI had it (in the colour of
-  // EnvironmentIrradianceATexture, which has the same one), and the part of it that is meant goes to B's as it comes
-  // out. Where m is under 1 (what the artists dim for a shot) it is not laid on ours: it is the least there is
-  // (fill_light.hlsli, ShownDiffuse).
   kOurs,
   // Where B's alpha is our mark, B (times OneOverPreExposure) takes the place of the steered probe light D_B alone:
   // AO x multi-bounce x (AmbiguousLightB + m B), the AO the game's shaped one of the AO texture and the material's AO

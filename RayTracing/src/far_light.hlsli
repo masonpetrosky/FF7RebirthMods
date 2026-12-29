@@ -107,23 +107,14 @@ void OpenShares(LightShape light, SurfaceRays s, uint2 pixel, uint frame, bool n
   mirrored = open_seen / all_seen;
 }
 
-// How much of the day in that light a place takes, by what the bake has from the side it comes from.
-float DayOfShape(LightShape light, float3 origin, float3 normal, inout uint state) {
-  const float3 weights = float3(0.2126, 0.7152, 0.0722) * light.mean.rgb;
-  const float3 side = float3(dot(weights, light.x.rgb), dot(weights, light.y.rgb), dot(weights, light.z.rgb)) -
-                      light.mean.a * float3(light.x.a, light.y.a, light.z.a);
-  const float3 from = any(side != 0) ? normalize(side) : normal;
-  const float4 falls = ShapeOnSurface(light, from);
-  return DayShareOfAll(DayPlace(origin, DayFrom(from), state), from, Luminance(falls.rgb) - falls.a);
-}
 float3 WithDay(float4 light, float on) {
   const float all = Luminance(light.rgb);
   return light.rgb * DayKeeps(all > 0 ? 1 - saturate(light.a / all) : 0, on);
 }
 
-// The light from afar on the pixel (its rays started at `origin`), and what the surface mirrors of it if it is asked for.
-void FarLightOn(SurfaceRays s, uint2 pixel, uint frame, bool net, float3 origin, FarLight far_light, OpenWays ways,
-                bool mirrors, uint model, inout uint state, out float3 falls, out float3 mirrored) {
+// The light from afar on the pixel, and what the surface mirrors of it if it is asked for.
+void FarLightOn(SurfaceRays s, uint2 pixel, uint frame, bool net, FarLight far_light, OpenWays ways,
+                bool mirrors, uint model, out float3 falls, out float3 mirrored) {
   SeenWays sees;
   sees.middle = s.normal;
   sees.cosine = 0;
@@ -148,9 +139,8 @@ void FarLightOn(SurfaceRays s, uint2 pixel, uint frame, bool net, float3 origin,
 #endif
   float4 share, share_seen;
   OpenShares(far_light.shape, s, pixel, frame, net, ways, sees, share, share_seen);
-  const float on = g_day_shown * DayOfShape(far_light.shape, origin, s.normal, state);
-  falls = WithDay(far_light.falls * share, on);
-  mirrored = WithDay(seen * share_seen, on);
+  falls = WithDay(far_light.falls * share, g_day_shown);
+  mirrored = WithDay(seen * share_seen, g_day_shown);
   if (!all(isfinite(falls))) falls = 0;
   if (!all(isfinite(mirrored))) mirrored = 0;
 }

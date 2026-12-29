@@ -19,13 +19,12 @@ Lines that differ from run to run of one build (a difference within these is not
 - pt_reference: ours against the reference up to +-0.02 at a percentile (+-0.03 at the 90th of the third rough
   dielectrics' specular line, three runs on 2026-12-10), +-0.04 on the characters' 49 tiles (two runs of one build
   and the baseline, 2026-12-09).
-- pt_glow: +-0.02 at a percentile and +-0.8 points in its sparkle shares, the control's as much (eleven runs of R4's
-  shaders, 2026-12-10).
 - albedo: the learned colours against the G-buffer at the median 0.0230-0.0257 (four runs of one build, 2026-12-13),
   0.0241-0.0295 (four runs of 79040f7's, 2026-12-13; the 90th percentile 0.0604-0.0629).
   Session 116, four runs (one full, three alone): 0.0237-0.0241 at the median, 0.0628-0.0659 at the 90th.
   Session 117, four runs (one full, three alone) gave medians of 0.0239-0.0256 and 0.0605-0.0663 at the 90th.
 """
+
 import difflib
 import pathlib
 import re
@@ -37,10 +36,11 @@ OUTPUT = ROOT / "build" / "test_output"
 BASELINES = ROOT / "build" / "test_baseline"
 TIME = re.compile(r"\d+(?:\.\d+)?\s?(?:ms|us)\b")
 BLOCKS = re.compile(r"\(\d+ blocks timed\)")
-# Lines that report a run's times (gi_test's parts are printed without units: "the rays 0.630 and the reuse 0.521";
-# probes_test's cost lines name the unit once for two times: "1.000 and 0.977 ms").
-TIMED_LINE = re.compile(r"GPU time of our work|GPU time on Kalm's scene|CPU under the capture's lock|the manager's calls|"
-                        r"the cost \(the mean of 16 frames")
+# Lines that report a run's times (probes_test's cost lines name the unit once for two times: "1.000 and 0.977 ms").
+TIMED_LINE = re.compile(
+    r"GPU time of our work|GPU time on Kalm's scene|CPU under the capture's lock|the manager's calls|"
+    r"the cost \(the mean of 16 frames"
+)
 # The add-on's log windows in the manager test ("frame N: ...") and the sun test's whole-run counters: when a readback
 # comes back moves their numbers from one frame to the next, so only their wording is compared (the tests' own checks
 # and result lines hold the numbers that must not move). So too the keep test's phase E (build 61): which instances the

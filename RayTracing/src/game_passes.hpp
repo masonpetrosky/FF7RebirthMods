@@ -56,6 +56,17 @@ bool ShadowMeshLayout(const ff7r::Dxc& reflection, const void* code, size_t size
 
 // Classifies a mesh or compute shader container. `why` says what differed when the entry names say it is one of the
 // kinds but a declaration does not match.
+// The count of the groups in a batch, drawn or not. The pass over its control points, just before the culling pass, has
+// it in NumMassiveEnvironmentData: the points, the groups, 1 << 20 and the batch's index. The culling pass declares
+// that constant too, elsewhere, and never has it filled; but the game writes one block of constants for both, and what
+// the pass before put there is still in it: in one of the kHeldRows rows from kHeldFrom on (the shadow views' has its
+// own), known by the last two words.
+constexpr uint32_t kHeldFrom = 432, kHeldRows = 5, kHeldMark = 1u << 20;
+// And in the pixel shader's $Globals of a base pass (kAlbedo's, checked by MatchesAlbedo): one less than it. The LOD
+// and meshlet passes have no such count: they work on the batch of the culling pass before them, by the index at these
+// offsets of theirs.
+constexpr uint32_t kBaseLastGroupAt = 32, kChainBatchAt = 412, kMeshletBatchAt = 416;
+
 PassKind ClassifyPass(const ff7r::Dxc& reflection, const void* code, size_t size, std::string* why);
 
 // Whether a pipeline's pixel shader declares the kind's pixel shader resources (kMasked: the masks).
@@ -87,9 +98,8 @@ enum ViewMember : uint32_t {
   kViewPreExposure = 1u << 6,            // stage 5: SampleGI's View, read on the CPU for our ambient light
   kViewTranslatedWorldToClip = 1u << 7,  // stage 5's lamps: SampleGI's View, its frustum read on the CPU
   kViewCameraCut = 1u << 9,              // SampleGI's View, read on the CPU: a camera cut's first frame
-  kViewSunScale = 1u << 10,      // the sun's light pixel shader's: what the game scales its sun by (sun_scale.hlsli)
-  kViewMist = 1u << 12,          // its fog pass's: where a point of the view lies in its volume of mist (mist.hlsl)
-  kViewAmbientScale = 1u << 11,  // SampleGI's View, read on the CPU: what it scales the marked surfaces' ambient by
+  kViewSunScale = 1u << 10,  // the sun's light pixel shader's: what the game scales its sun by (sun_scale.hlsli)
+  kViewMist = 1u << 12,      // its fog pass's: where a point of the view lies in its volume of mist (mist.hlsl)
 };
 // Whether a game shader's View constant buffer holds `members` at view_layout.h's offsets (one parse). False, with
 // the first that is missing or elsewhere in why.

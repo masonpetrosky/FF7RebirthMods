@@ -19,9 +19,8 @@ namespace {
 
 void RunRoomView(Context& ctx, const std::string& view, size_t which) {
   using Microsoft::WRL::ComPtr;
-  constexpr uint32_t kParts = 10, kWarm = 160;
-  constexpr const char* kNames[kParts] = {"colour", "sun",   "lamps", "rest", "day",
-                                          "bake",   "where", "glow",  "room", "self"};
+  constexpr uint32_t kParts = 7, kWarm = 160;
+  constexpr const char* kNames[kParts] = {"colour", "sun", "lamps", "rest", "day", "eye", "where"};
   float at[3] = {}, yaw = 0, pitch = 0, across = 0;  // cm; degrees
   uint32_t width = 836, height = 470, frames = 256;
   if (std::sscanf(view.c_str(), "%f,%f,%f,%f,%f,%f,%u,%u,%u", &at[0], &at[1], &at[2], &yaw, &pitch, &across, &width,
@@ -83,7 +82,6 @@ void RunRoomView(Context& ctx, const std::string& view, size_t which) {
       const float hits = std::max(of[7], 1.0f);
       met += part == 0 && of[7] > 0;
       for (size_t c = 0; c < 3; ++c) image[p * 3 + c] = of[part * 4 + c] / hits;
-      if (part == 9 && of[part * 4 + 3] > 0) image[p * 3] = -of[part * 4 + 3] / hits;  // (kSelf: a glowing back)
     }
     if (!ctx.images.empty())
       WritePfm(ctx.images + "_view" + std::to_string(which) + "_" + kNames[part] + ".pfm", width, height, image);

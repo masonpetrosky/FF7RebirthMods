@@ -30,20 +30,17 @@ light is attached to the camera or player. Both renderers use RR.
 
 The rays lead. Indirect light is what they bring, and every surface takes its reflection
 from them. Lamps, fires and glowing things light what is near them as strongly as they
-look. In PT, characters also cast shadows from the broad fill lights that the game
-leaves without any. Light and shade are more distinct than in the game, colours bounce
+look. The lights that the game puts beside a face for a scene, with no lamp there to
+give them, are left out, and the sun shines on people as on all else. Light and shade are more distinct than in the game, colours bounce
 further and some rooms are darker.
 
-The game's artists lit many rooms with lamps that stand nowhere in them. Where the lamps
-and windows of a room bring it less than half of that light, the missing part comes from
-theirs, so that it does not turn black. The rays shade that part too, so it stays out from
-under a table. A room with its lamps on has none of it. In a scene where the artists dim
-their light on the cast, nobody has less than half of what they leave.
+Every light has a source that is really there: the sun, the sky, lamps, fires and things
+that glow. The light that the game's artists painted into rooms is not used at all. So a
+corner that no light reaches is dark.
 
-For daylight inside a cave or a house the rays say where it falls, and the game's own
-baked light says about how much gets in. A gap in the geometry cannot turn a cave wall
-into a window. Near a window a room is as bright as the artists had it, and farther in the
-light falls off.
+Daylight in a cave or a house is what comes in through its openings, raised as much as
+your eyes would get used to the place: up to eight times, for the whole view alike, within
+a second. A dim room still looks dimmer than a bright one.
 
 If a place is too dark for you, raise **Bounced light**. The sun, the lamps and glowing
 things keep their level.
@@ -71,9 +68,9 @@ sample counts as their corresponding GI preset. The presets keep the same exposu
 and light sources. Start with Performance and use the game camera to judge a
 change on a surface where it matters. F2 also works in path tracing.
 
-After a load the bounced light builds up over the first seconds, from a clear
-sky for the sun's light and from what the rays find. The game supplies lighting
-during startup and when the captured scene fails its depth check. Turn on
+After a load the bounced light builds up over the first second. The sky is as bright as
+a clear sky under the game's sun, and at night as the picture shows it. The game supplies
+lighting during startup and when the captured scene fails its depth check. Turn on
 **Show lighting status** for diagnosis.
 
 ## Developer controls
@@ -123,26 +120,24 @@ reference](archive/settings-20261220.md) for historical names.
   384 and 512 from 11 GB, else 256 and 384. At high render
   resolutions RR, lighting history and the game's textures also consume VRAM.
 * A film step with `cuts=N` keeps only the first N frames after each camera cut.
-  `tools/cut_film.py` uses it. In such a step `bounced` is `BouncedLight` in percent, `fill_percent`
-  the least light a room has, as a share of the artists' (what its own falls short of that is
-  theirs; 0 the rays alone, -1 as in play), `sun_scaled=0`
-  path tracing without the game's own dimmers of the sun, `hair_lets=0..100` the share a layer
+  `tools/cut_film.py` uses it. In such a step `bounced` is `BouncedLight` in percent, `sun_scaled=0`
+  path tracing without the fog regions' part in the sun, `hair_lets=0..100` the share a layer
   of hair lets past, `hair_start` the `HairBias` in hundredths of a centimetre and `skin_rays=0..3` the doublings of skin's
   samples. `hair_pairs` says who takes more than one ray to a lamp: 0 none, 1 eyes, hair
   and brows, 2 skin too, -1 as in play. With path tracing `blockers=3` shows the pixels
   lit as skin or hair (what is drawn on the skin white), 1 and 2 what stands before each
   pixel's strongest lamp.
-* The daylight within a cave or a room: `day=-1` by the bake (as in play),
-  0 every place shut off from it, 1 every place open, 2 the day's light alone, 3 all but the
-  day's. `day_cap` is how many times the bake's level it may be on its way, `day_shut` the share
-  of the light in the open under which a place is shut, in 1e-5; 0 is the build's own. Give the
-  light 1,500 presents after a change of these. Where the day is shown it is raised, `day_raise`
-  times at the most and up to `day_up_to` times the bake's level, both in percent (100 not at
-  all, -1 as in play); a change shows within a second.
-* The light that lamps and glowing things are given beside their own ([the look](look.md), rule 3):
-  `lamp_times` is how many times its own strength a lamp may have with it, in percent (100 none),
-  `lamp_most` how many candelas, `fire_times` how many times a lamp's light a fire has, in percent
-  too (100 as a lamp), `glow_times` the first of these for what glows. -1 as in play.
+* The day's light: `day=2` shows it alone, `day=3` all but it, -1 as in play. `eye` is how many times the
+  day is raised for an eye used to the place, in percent (100 not at all, less than that dims it, -1 as in
+  play: measured, 12 to 800).
+* The light that lamps are given beside their own ([the look](look.md), rule 2): `lamp_times` is how
+  many times its own strength a lamp may have with it, in percent (100 none), `lamp_most` how many
+  candelas, `lamp_nit` how many for each nit of the picture's white, in percent, `fire_times` how
+  many times a lamp's light a fire has, in percent too (100 as a lamp), `lamp_gleam` how much of it
+  shows in what shines (100 all, 0 none). -1 as in play.
+* The lamps found in the picture (the same rule): `found_times` is how many times what it shows a small one
+  gives, in percent (0 none of them is a lamp, -1 as in play), `found_copies=0` does without the
+  others of their kind that the camera has not seen.
 * `mist=0` shows what mirrors have without the game's mist before it (1 as in play).
 * What our scene lacks or has out of date: `sun_map=0` does without the game's shadow map of the
   whole level (buildings not seen yet then let the sun through), 2 asks it at every distance and 3 shows
@@ -151,8 +146,7 @@ reference](archive/settings-20261220.md) for historical names.
   holds, in percent of the game's own rule (100 as in play, 0 everything there is room for).
 * `pt_debug` in steps of 16777216 shows one light alone on every surface, with neither the
   direct light nor the reflections: 8 what the bounce cache holds there, 9 what a ray sees of
-  the surface, 10 an even 300 nits, 11 the bake, 12 none, 13 how much of the day our scene
-  brings, 14 how bright the bake has the place. A picture less 12, over 10 less 12, is in
+  the surface, 10 an even 300 nits, 12 none. A picture less 12, over 10 less 12, is in
   units of 300 nits. 2 to 4 show where the rays of the bounced light end, and 1 lights
   characters as before 2026-12-24.
 * `rr_diag` leaves parts out of path tracing's light, as bits: 1 the sun, 2 the lamps, 4 the
@@ -162,8 +156,8 @@ reference](archive/settings-20261220.md) for historical names.
   passes. In `quality_mask` set bits 1 and 2 together for shadows, 4 for AO,
   8 for GI, 16 for reflections and 32 for PT. Use 0 for all Performance,
   31 for all RT Quality, or 32 for PT Quality.
-* `bake_test` is a capture control. Use 2 to keep the game's reflections and
-  4 for the local reflection capture alone, 6 to give mirrors the artists' share of the game's reflection too,
+* `capture_test` is a capture control. Use 2 to keep the game's reflections and
+  4 for the local reflection capture alone,
   or 8 to use only the first diffuse ray in a rough reflection.
   Adding 16 or 32 limits these tests to alternate 64-pixel squares.
   Use 64 to disable the fast character lookup (RT only),

@@ -378,11 +378,14 @@ void Manager::Impl::PlanRebuilds() {
     return memory_short == 1;
   };
   const uint64_t drawn_within = uint64_t{settings_.survey_every} + kSurveyReadFrames;
-  const auto drawn = [&](const Group& g) { return Found(g, kB) || Found(g, kS); };
+  const auto drawn = [&](const Group& g) {
+    return DecodeBatches::Recent(frame_, g.drawn_frame, settings_.survey_every, kSurveyReadFrames);
+  };
+  const auto held = [&](const Group& g) { return Found(g, kB) || Found(g, kS); };
   const auto moves = [&](const Group& g) {
     const Generation& n = g.next;
     if (n.stage == Stage::kCut || n.stage == Stage::kBuild) return true;  // they need no pass
-    return frame_ - n.since < settings_.stuck_frames && (n.stage == Stage::kCopying ? Found(g, kC) : drawn(g));
+    return frame_ - n.since < settings_.stuck_frames && (n.stage == Stage::kCopying ? Found(g, kC) : held(g));
   };
   std::vector<Group*> parked;
   const auto coarsen_due = [&](const Group& g) {
@@ -438,7 +441,7 @@ void Manager::Impl::PlanRebuilds() {
   size_t most_parked = kMostParked * size_t{settings_.max_rebuilding}, unseen = 0;
   std::sort(parked.begin(), parked.end(), [](const Group* x, const Group* y) { return x->next.since > y->next.since; });
   for (Group* g : parked) {
-    const bool away = frame_ - std::max(g->found_frame[kB], g->found_frame[kS]) > kGlanceFrames;
+    const bool away = frame_ - g->drawn_frame > kGlanceFrames;
     if (unseen < most_parked && !(away && short_of_memory())) {
       ++unseen;
       continue;
@@ -453,8 +456,10 @@ void Manager::Impl::PlanRebuilds() {
   std::sort(waiting.begin(), waiting.end(), [&](const Group* x, const Group* y) { return order(x) < order(y); });
   for (Group* g : waiting) {
     if (rebuilding >= settings_.max_rebuilding) break;
-    if (!drawn(*g) && (unseen++ >= most_parked || short_of_memory())) break;  // (those left are not drawn either)
     const bool take = coarsen_due(*g);
+    // One whose batch no pass brings waits, so only some do. One the game holds and does not draw is built like any
+    // other (that its new mips are only coarser, which frees memory, its cut has to say first).
+    if (!held(*g) && (unseen++ >= most_parked || short_of_memory())) continue;
     if (g->mips_hash == g->cuts.considered && !g->redo_copy && (!take || coarsening != 0)) continue;
     if (!PlanCopy(*g, PassKind::kCulling, kMipsMask)) break;  // no room: later
     g->copied_mips_hash = g->mips_hash;
@@ -1128,7 +1133,7 @@ void Manager::Impl::ProcessSurvey(Slot& s, const survey::SurveyRecord& record) {
     surveyed_[surveyed_next_++ % kSurveyedFrames] = s.frame;
   for (uint32_t e = 0; e < survey::kElements; ++e) {
     const survey::ElementInfo& info = record.elements[e];
-    if (!info.referenced || info.fingerprint == 0) continue;
+    if (!info.held || info.fingerprint == 0) continue;
     // A shadow mesh pass decodes groups the main view's chain made (its own views' chains are not ours: a group only
     // they know could never be copied; session 32).
     if (s.kind == PassKind::kShadowMesh && groups_.count(info.fingerprint) == 0) continue;
@@ -1166,6 +1171,8 @@ void Manager::Impl::ProcessSurvey(Slot& s, const survey::SurveyRecord& record) {
     }
     for (uint32_t a = 0; a <= arrays; ++a) g.counts[k][a] = info.count[a];
     g.found_frame[k] = frame_;
+    const bool drawn = info.referenced;  // (else the batch only holds it: out of view, or hidden)
+    if (drawn && (s.kind == PassKind::kBase || s.kind == PassKind::kShadowMesh)) g.drawn_frame = frame_;
     // The global slot: the group seen there before it has been replaced.
     uint32_t global = 0xFFFFFFFFu;
     // The origin from the main view's passes alone (the base pass's rendering groups, the culling pass's culling
@@ -1174,11 +1181,12 @@ void Manager::Impl::ProcessSurvey(Slot& s, const survey::SurveyRecord& record) {
       memcpy(g.origin, info.origin, sizeof(g.origin));
       g.has_origin = true;
     }
-    if (s.kind == PassKind::kBase &&
+    if (s.kind == PassKind::kBase && drawn &&
         g.drawn_at[(g.drawn_next + Group::kDrawnFrames - 1) % Group::kDrawnFrames] != s.frame)
       g.drawn_at[g.drawn_next++ % Group::kDrawnFrames] =
           s.frame;  // build 61: drawn in the frame the survey was recorded
-    if (s.kind == PassKind::kBase && g.absent && s.frame >= g.absent_from) {  // build 61: the game draws it again
+    if (s.kind == PassKind::kBase && drawn && g.absent &&
+        s.frame >= g.absent_from) {  // build 61: the game draws it again
       g.absent = false;
       ++stats_.groups_back;
       Note("Group " + Hex(g.fingerprint) + " back in our scene: the game draws it again.");
@@ -1718,7 +1726,7 @@ void Manager::Impl::NoteFit(const FitJudgement& j) {
     uint64_t drawn = 0;
     for (const uint64_t f : g.drawn_at) drawn = std::max(drawn, f);
     if (g.named_judged <= drawn) continue;
-    const uint64_t b = g.found_frame[kB];
+    const uint64_t b = g.drawn_frame;
     if (b != 0 && frame_ - b <= kAbsentFrames) continue;
     g.absent = true;
     g.absent_from = 0;

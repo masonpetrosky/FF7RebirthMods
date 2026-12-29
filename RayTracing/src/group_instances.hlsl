@@ -53,7 +53,10 @@ static const uint kForceOpaque = 0x4;  // D3D12_RAYTRACING_INSTANCE_FLAG_FORCE_O
 // clockwise, DXR's default clockwise (on Kalm the default called none of the faces the camera sees a front,
 // tests/probes_test.cpp); the probes tell inside from outside by the faces their rays meet (probes.hlsl, Trace).
 static const uint kFrontCounterClockwise = 0x2;
-static const uint kMask = 0xF3;        // all bits except kDynamic and kBodies (draws.hpp)
+// D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE: every ray meets the level's faces from behind too: one that
+// does started inside something, and finds no light (scene_rays.hlsli, kAsDrawn).
+static const uint kBothSides = 0x1;
+static const uint kMask = 0x73;        // all bits except kDynamic, kBodies and kOneSided (draws.hpp)
 static const uint kMostMeshes = 256;   // a prefab with more is never forced opaque
 static const float kMaxPosition = 1e8;  // cm: 1,000 km
 
@@ -232,7 +235,7 @@ bool Opaque(uint first_record, uint meshes) {
   Descs.Store4(desc, asuint(float4(1 - 2 * (yy + zz), 2 * (xy - wz), 2 * (xz + wy), p.t.x)));
   Descs.Store4(desc + 16, asuint(float4(2 * (xy + wz), 1 - 2 * (xx + zz), 2 * (yz - wx), p.t.y)));
   Descs.Store4(desc + 32, asuint(float4(2 * (xz - wy), 2 * (yz + wx), 1 - 2 * (xx + yy), p.t.z)));
-  const uint flags = kFrontCounterClockwise | (Opaque(p.prefab.z, p.prefab.w) ? kForceOpaque : 0);
+  const uint flags = kFrontCounterClockwise | kBothSides | (Opaque(p.prefab.z, p.prefab.w) ? kForceOpaque : 0);
   Descs.Store4(desc + 48, uint4((p.prefab.z & 0xFFFFFFu) | (kMask << 24), flags << 24, p.prefab.xy));
 }
 

@@ -66,8 +66,6 @@ def through(root, scene, frame, arm, exe, args):
     log.mkdir(parents=True, exist_ok=True)
     key, cmd = scene_test(root, log, scene, "player", "player")
     cmd = [str(c) for c in cmd if c != "--gbv"] + ["--rr-frames", str(args.frames), "--rr-form", args.form]
-    if not args.no_glow:
-        cmd.append("--glow")
     env = dict(os.environ)
     if exe:
         env["PROBES_TEST"] = exe
@@ -149,7 +147,6 @@ def main():
     )
     parser.add_argument("--height", type=int, default=720, help="of a picture")
     parser.add_argument("--gain", type=float, default=1.0)
-    parser.add_argument("--no-glow", action="store_true", help="without the props that glow as lights")
     parser.add_argument("--option", action="append", default=[], help="for replay_scene.py: --option=--fill=0")
     args = parser.parse_args()
     root = args.folder.resolve()

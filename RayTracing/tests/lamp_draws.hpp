@@ -29,7 +29,7 @@ namespace ff7rt::test {
 // `tlas`: a wall across x, `wall` cm ahead, and the sheet before it from `sheet_from` cm to the side on.
 inline void CheckLampDraws(Gpu& gpu, Checks& check, ID3D12Resource* view, D3D12_GPU_VIRTUAL_ADDRESS tlas, float wall) {
   using Microsoft::WRL::ComPtr;
-  constexpr uint32_t kLamps = 48, kPoints = 96, kLanes = 64, kDraws = 128, kAnswers = 5;  // (lamp_draws.hlsl)
+  constexpr uint32_t kLamps = 48, kPoints = 96, kLanes = 64, kDraws = 128, kAnswers = 7;  // (lamp_draws.hlsl)
   const float pre[3] = {-61500, 104400, -12450};
   std::mt19937 random(5);
   const auto between = [&](float lo, float hi) {
@@ -71,7 +71,7 @@ inline void CheckLampDraws(Gpu& gpu, Checks& check, ID3D12Resource* view, D3D12_
        compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 5), compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 6),
        compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 12), compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 13),
        compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 0), compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 1),
-       compute::RootConstants(0, 0, 9)},
+       compute::RootConstants(0, 0, 10)},
       "the lamps drawn at random", &error));
   ComPtr<ID3D12PipelineState> pso;
   if (root)
@@ -87,13 +87,15 @@ inline void CheckLampDraws(Gpu& gpu, Checks& check, ID3D12Resource* view, D3D12_
     check(false, "the lamps drawn at random: " + error);
     return;
   }
-  // (Four at a pixel, as path_indirect.hlsl's kAddedPicks; and so many that a cell's are weighed all.)
+  // (Four at a pixel, eight where they gleam, as path_indirect.hlsl's kAddedPicks and kGleamPicks; and so many that a
+  // cell's are weighed all.)
   struct Way {
     uint32_t picks;
     float most;  // nits; 0: no limit
+    float roughness;
   };
   float strongest_free = 0;
-  for (const Way way : {Way{4, 0}, Way{64, 0}, Way{4, 2}, Way{64, 2}}) {
+  for (const Way way : {Way{4, 0, 0.7f}, Way{64, 0, 0.5f}, Way{8, 2, 0.5f}, Way{8, 0, 0.3f}, Way{64, 2, 0.3f}}) {
     const uint32_t picks = way.picks;
     gpu.Run([&](ID3D12GraphicsCommandList* list) {
       list->SetComputeRootSignature(root.Get());
@@ -104,10 +106,12 @@ inline void CheckLampDraws(Gpu& gpu, Checks& check, ID3D12Resource* view, D3D12_
       list->SetComputeRootShaderResourceView(5, asked->GetGPUVirtualAddress());
       list->SetComputeRootUnorderedAccessView(6, out->GetGPUVirtualAddress());
       list->SetComputeRootConstantBufferView(7, view->GetGPUVirtualAddress());
-      uint32_t constants[9] = {0, 0, 0, kLamps, 0, 0, 0, picks};
+      const float alpha = way.roughness * way.roughness;
+      uint32_t constants[10] = {0, 0, 0, kLamps, 0, 0, 0, picks};
       std::memcpy(&constants[4], pre, sizeof(pre));
       std::memcpy(&constants[8], &way.most, sizeof(way.most));
-      list->SetComputeRoot32BitConstants(8, 9, constants, 0);
+      std::memcpy(&constants[9], &alpha, sizeof(alpha));
+      list->SetComputeRoot32BitConstants(8, 10, constants, 0);
       list->Dispatch(kPoints, 1, 1);
     });
     const auto answers = gpu.ReadArray<float>(out.Get(), floats);
@@ -121,7 +125,10 @@ inline void CheckLampDraws(Gpu& gpu, Checks& check, ID3D12Resource* view, D3D12_
       int drawn, right;  // which answers
       double sum = 0, of = 0, noise = 0;
       uint32_t off = 0, lit = 0;
-    } kinds[] = {{"a hit's", 1, 0}, {"a hit's with the marks", 2, 0}, {"a pixel's beside the lamps' own", 4, 3}};
+    } kinds[] = {{"a hit's", 1, 0},
+                 {"a hit's with the marks", 2, 0},
+                 {"a pixel's beside the lamps' own", 4, 3},
+                 {"its gleam", 6, 5}};
     float strongest = 0;  // what one lamp's light beside its own brings at the most, by its strongest colour
     for (uint32_t p = 0; p < kPoints; ++p) {
       strongest = std::max(strongest, answers[(size_t{p} * kLanes * kAnswers + 3) * 4 + 3]);
@@ -149,9 +156,10 @@ inline void CheckLampDraws(Gpu& gpu, Checks& check, ID3D12Resource* view, D3D12_
     }
     for (const auto& kind : kinds) {
       std::printf(
-          "Lamps by one at random, %u weighed at a pixel, held to %.0f nits, %s: x%.4f of the sum over all, %u of %u "
-          "points off, one draw spreads by %.2f of its light\n",
-          picks, way.most, kind.name, kind.sum / kind.of, kind.off, kind.lit, kind.noise / std::max(kind.lit, 1u));
+          "Lamps by one at random, %u weighed at a pixel, held to %.0f nits, roughness %.1f, %s: x%.4f of the sum over "
+          "all, %u of %u points off, one draw spreads by %.2f of its light\n",
+          picks, way.most, way.roughness, kind.name, kind.sum / kind.of, kind.off, kind.lit,
+          kind.noise / std::max(kind.lit, 1u));
       check(kind.lit > kPoints / 2 && kind.off == 0 && std::fabs(kind.sum / kind.of - 1) < 0.01,
             std::string("the lamps' light by one at random is not that of them all: ") + kind.name);
     }

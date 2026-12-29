@@ -880,6 +880,12 @@ def test_shots():
     shots = compare_film.shots_of(log(*load, "19:45:24:225", "19:45:26:669"), 19 * 3600 + 45 * 60 + 19.0)
     assert [round(at - 71100, 3) for at in shots] == [24.225, 26.669], shots
     assert not compare_film.shots_of(log(*load), 19 * 3600 + 45 * 60 + 19.0)
+    assert compare_film.held_step("pt:gi=1,sun=0", 1200) == ("pt", "pt:1:1200:gi=1,sun=0")
+    assert compare_film.held_step("pt@300:gi=1", 1200) == ("pt", "pt:1:300:gi=1")
+    assert compare_film.held_step("pt@300:gi=1", 1200, 2) == ("pt_2", "pt_2:1:300:gi=1")
+    later = compare_film.cuts_of(log(*load, "19:45:24:225", "19:45:26:669"), 19 * 3600 + 45 * 60 + 24.0)
+    assert [round(at - 71100, 3) for at in later] == [24.225, 26.669], later
+    assert compare_film.scene_of("flight")[0] is None and compare_film.scene_of("12")[0] == 12
 
 
 def test_place(root):
@@ -1371,6 +1377,19 @@ def test_lamp_switch(root):
             raise AssertionError("accepted a mismatched switch test")
 
 
+def test_sdr_picture():
+    import numpy as np
+    from sdr_picture import to_sdr
+
+    # (A fire of three strengths, the middle one over white; white; what an HDR screen can no more than show.)
+    nits = np.array([[40, 11, 1], [600, 165, 15], [990, 272, 25], [203, 203, 203], [1000, 1000, 1000], [-5, 0, 0]])
+    levels = to_sdr(nits / 80.0).astype(float)
+    linear = np.where(levels <= 10, levels / 255 / 12.92, ((levels / 255 + 0.055) / 1.055) ** 2.4)
+    assert np.all(np.abs(linear[:3, 1] / linear[:3, 0] - 0.275) < 0.01), "a fire changes its colour in our pictures"
+    assert linear[0, 0] < linear[1, 0] < linear[2, 0] and np.all(levels[4] == 255) and np.all(levels[5] == 0)
+    assert abs(linear[3, 0] - 0.52) < 0.01
+
+
 def test_lighting_compare(root):
     import numpy as np
 
@@ -1754,7 +1773,7 @@ Ray Reconstruction: transparency inputs in 7200 evaluations: packed 2805, RGBA16
     )
     rt = (
         beside
-        + """Ambient light ours (RR per-pixel indirect): SampleGI's dispatches 750, our passes 750, skipped 0; the composite's clone bound 750 times. The sky 4100 4600 6400 nits, updated 12 times.
+        + """Ambient light ours (RR per-pixel indirect): SampleGI's dispatches 750, our passes 750, skipped 0; the composite's clone bound 750 times. The sky 4100 4600 6400 nits (by the sun).
 Opaque LocalVF meshlets this window: 270 sections, 64 list builds, 0 skipped, 51211 visible triangles, 0 lists over capacity.
 Health: 750 frames; not finite 0
 Reflections (stage 6) ours (emissive on, 750 passes): the game's SSR draws 750, our rays 750, ours into its SSR texture 750, skipped 0.
@@ -1834,8 +1853,8 @@ Our scene fits the view: judged to fit 748 times this window, not to 2
             continue
         raise AssertionError(changed)
     room = rt.replace(
-        "The sky 4100 4600 6400 nits, updated 12 times",
-        "The sky 4.2e+03 4.9e+03 7.35e+03 nits (none seen yet: by the sun, or by the room)",
+        "The sky 4100 4600 6400 nits (by the sun)",
+        "The sky 4.2e+03 4.9e+03 7.35e+03 nits (no sun, and none seen yet)",
     )
     assert check_lighting_session.check_session(room, mode="rt")["room_windows"] == 1
     pt = rt.replace("RR per-pixel indirect", "PathIndirect (Software-SER 3-pass)").replace("our rays 750", "our rays 0")
@@ -1849,7 +1868,7 @@ Our scene fits the view: judged to fit 748 times this window, not to 2
     totals = check_lighting_session.check_session(pt, flight=True, mode="pt")
     assert (totals["direct"], totals["lamps"], totals["reflections"]) == (750, 1484, 750)
     for old, new in (
-        ("updated 12 times", "updated 0 times"),
+        ("(by the sun)", "(unknown)"),
         ("0 skipped", "1 skipped"),
         ("0 lists over capacity", "1 lists over capacity"),
         ("not finite 0", "not finite 2"),
@@ -1906,19 +1925,19 @@ def test_scene_log(root):
         "room {0}), 38 in use, 0 building; in use: copies 0.0 of 128 MB, soup {1} of 511 MB, BLAS memory 413 of 1024 "
         "MB, status words 0; copy requests 26, done 5 (sizes differ 0, no room {2}, no status word 0)\n"
     )
-    ambient = "Ambient light ours. The sky {} 1.24e+04 1.96e+04 nits, updated 12 times{} (over the window 1-2)\n"
+    ambient = "Ambient light ours. The sky {} 1.24e+04 1.96e+04 nits{} (over the window 1-2)\n"
     os.makedirs(root)
     log = os.path.join(root, "tour.log")
     with open(log, "w", encoding="utf-8") as out:
         out.write(judged.format("does not fit", 0, 10, 2000, 1000, 0, 1000, 0) + pools.format(1, 200, 3))
         out.write(judged.format("fits", 90, 0, 1000, 990, 10, 0, 0) + pools.format(2, 262, 4))
         out.write("video memory: budget 15227 MB, in use 12664 MB\nvideo memory: budget 15227 MB, in use 9000 MB\n")
-        out.write(ambient.format("900", "") + ambient.format("8.36e+03", " by the bake as it is stored"))
+        out.write(ambient.format("900", "") + ambient.format("8.36e+03", " (as the picture shows it)"))
     s = scene_log.read(log)
     assert (s.fit, s.unfit, s.soup, s.blas, s.sizes) == (90, 10, 262, 413, ("511", "1024")), s
     assert (s.dropped, s.no_room, s.groups, s.video) == (3, 7, 38, 12664), s
     assert (max(s.farther), max(s.nearer), max(s.missed)) == (0.5, 0.01, 0.0), s
-    assert s.sky == "sky 8,360 12,400 19,600 nits, updated 12 times by the bake as it is stored", s.sky
+    assert s.sky == "sky 8,360 12,400 19,600 nits (as the picture shows it)", s.sky
     assert "90.0%" in scene_log.describe("tour", s)
 
 
@@ -1938,6 +1957,7 @@ def main():
         test_flight_table(root)
         test_flight_hitches(root)
         test_cpu_hitches(root)
+        test_sdr_picture()
         test_lighting_compare(root)
         test_cut_light(root)
         test_lamp_switch(root)

@@ -23,10 +23,51 @@ void NoteSkip(std::atomic<uint64_t>& counter, const std::string& why) {
   g_skip_why = why;
 }
 
+// A few words at `offset` of the $Globals (b0) a dispatch reads at `stage`: false when they cannot be read here.
+bool ReadGlobals(const ff7r::Layouts& layouts, CommandListData& data, const Bound& bound, shader_stage stage,
+                 uint32_t offset, size_t size, void* out) {
+  uint32_t param = 0;
+  if (!layouts.LocateRootConstantBuffer(bound.layout, stage, 0, 0, &param) || param >= bound.buffers.size() ||
+      bound.buffers[param].type != descriptor_type::constant_buffer)
+    return false;
+  buffer_range range = bound.buffers[param].range;
+  range.offset += offset;
+  return ReadUploaded(data, range, size, out);
+}
+
+// How many groups the batch of a culling-chain dispatch holds, drawn or not (survey::GameBindings::held). The culling
+// pass has it in its $Globals (kHeldFrom); the LOD and meshlet passes after it only name the batch. 0: not known, or
+// not the same batch.
+uint32_t HeldGroups(const ff7r::Layouts& layouts, CommandListData& data, ff7rt::PassKind kind) {
+  uint32_t index = 0;
+  const auto unread = [&](uint32_t step, uint32_t value) {
+    g_batch_unread.store(uint64_t{value} << 32 | static_cast<uint32_t>(kind) << 8 | step, std::memory_order_relaxed);
+    return 0u;
+  };
+  const uint32_t at = kind == ff7rt::PassKind::kMeshlet ? ff7rt::kMeshletBatchAt : ff7rt::kChainBatchAt;
+  if (!ReadGlobals(layouts, data, data.compute, shader_stage::compute, at, sizeof(index), &index)) index = ~0u;
+  if (kind != ff7rt::PassKind::kCulling)
+    return index != data.batch_index ? unread(1, index) : data.batch_held != 0 ? data.batch_held : unread(2, index);
+  data.batch_index = index;
+  data.batch_held = 0;
+  if (index == ~0u) return unread(3, 0);
+  uint32_t counts[ff7rt::kHeldRows][4] = {};
+  if (!ReadGlobals(layouts, data, data.compute, shader_stage::compute, ff7rt::kHeldFrom, sizeof(counts), counts))
+    return unread(4, index);
+  for (const auto& row : counts)
+    if (row[2] == ff7rt::kHeldMark && row[3] == index && row[1] != 0 && row[1] <= ff7rt::survey::kBatchGroups)
+      return data.batch_held = row[1];
+  return unread(5, index);
+}
+
 // Just before a culling-chain dispatch: our survey, then the game's compute state back for its dispatch.
 void AtChainDispatch(command_list* cmd_list, CommandListData& data) {
   const ff7rt::PassKind kind = data.current.pass;
   ++g_runs[static_cast<int>(kind)];
+  if (!g_manager_ready || !data.usable) return;
+  uint32_t held = 0;
+  if (const auto* known = ff7r::Layouts::Of(cmd_list->get_device()); known != nullptr)
+    held = HeldGroups(*known, data, kind);  // (every culling pass: the passes after it may be surveyed when it is not)
   if (!g_manager_ready || !data.usable || !g_manager.Wants(kind)) return;
   device* dev = cmd_list->get_device();
   const auto* layouts = ff7r::Layouts::Of(dev);
@@ -42,6 +83,8 @@ void AtChainDispatch(command_list* cmd_list, CommandListData& data) {
     NoteSkip(g_skipped_bindings, why);
     return;
   }
+  game.held = held;
+  ++(held != 0 ? g_batches_held : g_batches_drawn);
   auto* list = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());
   Mark(list, Marker::kSurvey);
   if (!g_manager.AtChainDispatch(list, &data.work, game)) return Mark(list, Marker::kBackToGame);
@@ -114,6 +157,13 @@ void AtBaseDispatch(command_list* cmd_list, CommandListData& data) {
     NoteSkip(g_skipped_bindings, why);
     return;
   }
+  // The groups the batch holds, drawn or not, by the pixel shader's clamp on them.
+  uint32_t last = 0;
+  if (data.current.albedo &&
+      ReadGlobals(*layouts, data, data.graphics, shader_stage::pixel, ff7rt::kBaseLastGroupAt, sizeof(last), &last) &&
+      last < ff7rt::survey::kBatchGroups)
+    game.held = last + 1;
+  ++(game.held != 0 ? g_batches_held : g_batches_drawn);
   // The scene depth and the View for the check: the depth plane is read through an SRV of the view's format.
   ff7rt::capture::DepthInfo depth;
   if (data.dsv != 0) {
@@ -464,8 +514,8 @@ bool AtWaterDrawImpl(command_list* cmd_list, CommandListData& data, void (*issue
   issue_draw(ctx);
 
   // Pass 2: WaterReflectCS -> trace 1 coherent ray per water pixel against our TLAS + sun/lamps/cascades/emissives.
-  const uint32_t bake_test = g_bake_test.load(std::memory_order_relaxed);
-  const uint32_t water_test = ((bake_test >> 13) & 7u) | (bake_test & 48u);
+  const uint32_t capture_test = g_capture_test.load(std::memory_order_relaxed);
+  const uint32_t water_test = ((capture_test >> 13) & 7u) | (capture_test & 48u);
   ff7rt::water::RecordTrace(list, water_target, water_in, g_emissive_reflections.load(std::memory_order_relaxed),
                             water_test);
 
@@ -531,9 +581,7 @@ bool OnDispatch(command_list* cmd_list, uint32_t x, uint32_t y, uint32_t z) {
     return false;
   }
   if (data->current.sample_gi) return AtSampleGi(cmd_list, *data, x, y, z);
-  if (data->current.composite &&
-      (data->reflections_pending || data->direct_pending || data->material_pending || data->votes_pending)) {
-    if (data->votes_pending) AtCompositeVotes(cmd_list, *data);
+  if (data->current.composite && (data->reflections_pending || data->direct_pending || data->material_pending)) {
     if (data->reflections_pending) AtComposite(cmd_list, *data);
     if (data->direct_pending || data->material_pending) AtCompositeDirect(cmd_list, *data);
     return false;  // the game's composite, our clone bound

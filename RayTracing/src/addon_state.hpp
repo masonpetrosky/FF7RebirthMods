@@ -23,7 +23,6 @@
 #include <unordered_set>
 #include <vector>
 
-#include "bake_grid.hpp"
 #include "capture_manager.hpp"
 #include "common/dxc.hpp"
 #include "common/layouts.hpp"
@@ -36,8 +35,8 @@
 #include "frame_capture.hpp"
 #include "game_passes.hpp"
 #include "gi.hpp"
-#include "glow.hpp"
 #include "hair_light.hpp"
+#include "lamp_scan.hpp"
 #include "lamps.hpp"
 #include "lighting_profile.hpp"
 #include "mist.hpp"
@@ -117,7 +116,7 @@ inline bool g_diagnostics = false;
 // the earlier RT character integrator, 128 keeps native direct lighting,
 // 256 isolates sun bounce. 512 through 4096 select reference paths for profiling.
 // 8192 through 32768 compare visible water reflection hits. See docs/settings.md.
-inline std::atomic<uint32_t> g_bake_test{0};
+inline std::atomic<uint32_t> g_capture_test{0};
 inline const char* LightingName() {
   return Profile().Path() ? "Path tracing" : "Ray tracing";
 }
@@ -165,21 +164,20 @@ inline std::atomic<float> g_ao_radius{kDefaultAoRadius}, g_ao_strength{kDefaultA
 // BouncedLight: what the bounced light is multiplied by where it is shown.
 inline constexpr float kLeastBounced = 0.5f, kMostBounced = 4.0f;
 inline std::atomic<float> g_bounced_light{1.0f};
-// Tests of the daylight by the bake at each place (bake_light.hlsli). day: -1 by the bake, 0 every place shut off from
-// it, 1 every place open to it; 2 the day's light alone, 3 all but the day's. day_cap: how many times the bake's level
-// it may be in one shut off. day_shut: the share of the light in the open under which a place is shut off, in 1e-5
-// (from ten times it on it is open). 0: the build's own (bake_grid.hpp). day_raise: how many times it is raised at the
-// most where it is shown, in percent (100 never), day_up_to: up to how many times the bake's level (-1 the build's
-// own).
-inline std::atomic<int> g_day{-1}, g_day_cap{0}, g_day_shut{0}, g_day_raise{-1}, g_day_up_to{-1};
+// Tests of the day's light (day_light.hlsli). day: 2 it alone, 3 all but it (else -1). eye: how many times it is shown,
+// in percent (100: as it is; -1 by how far the eye has adjusted).
+inline std::atomic<int> g_day{-1}, g_eye{-1};
 // Tests of the light the lamps are given beside their own (lamp_lift.hpp): how many times its own strength a lamp has
 // with it at the most, in percent (100: none), and how many cd. fire_times: how many times a lamp's a fire has, in
-// percent. glow_times: the first of these for what glows (glow::Lift). -1: the build's own.
-inline std::atomic<int> g_lamp_times{-1}, g_lamp_most{-1}, g_fire_times{-1}, g_glow_times{-1};
+// percent. -1: the build's own.
+// lamp_nit: how many cd for each nit of the picture's white, in percent. lamp_gleam: how much of a lamp's added light
+// shows in what shines, in percent. found_times: how many times what it shows a lamp gives that the game has no light
+// for (found_lamps.hpp), in percent (0: none is given). found_copies: whether the copies of such a lamp are lamps too.
+inline std::atomic<int> g_lamp_times{-1}, g_lamp_most{-1}, g_fire_times{-1}, g_lamp_nit{-1}, g_lamp_gleam{-1},
+    g_found_times{-1};
+inline std::atomic<bool> g_found_copies{true};
 // The game's mist in what our mirrors show (mist.hlsli; tests, CaptureSequence toggle mist=0: without it).
 inline std::atomic<bool> g_mist{true};
-// A test of the least light a room has, as a share of the artists' (fill_light.hlsli), in percent (-1 the build's own).
-inline std::atomic<int> g_fill{-1};
 inline float g_ao_normal_bias = ff7rt::screen::kDefaultAoBias, g_ao_normal_scale = ff7rt::screen::kDefaultAoScale,
              g_ao_power = 1.0f;
 
@@ -201,11 +199,10 @@ inline float g_probes_ao_spacing = 1.0f;
 // AO and ambient passes need its verdict (without it they do not run).
 inline std::atomic<bool> g_fit_ready{false};
 
-// The sky as its readback last showed it after an update (gi.hpp, ReadSky; set at the present): whether it has had one
-// (the probes light nothing before it: probes.hlsl, ProbesWork), and its colour (nits), which the ini keeps as LastSky.
-inline std::atomic<bool> g_sky_fitted{false};
-
-inline float g_fitted_sky[3] = {};  // the present thread's (and the device's end, after the last present)
+// The sky that our rays have found since the light first ran (sky.hpp; the log's).
+inline std::atomic<bool> g_sky_known{false};
+inline std::atomic<float> g_sky_nits[3];
+inline std::atomic<int> g_sky_by{0};  // ff7rt::Sky::By
 
 // Ambient & Path Tracing quality preset (AmbientQuality; AmbientQualityKey cycles it when ShowDebugState=1):
 //   low:    DDGI probes only (composite kProbes with AO)
@@ -326,17 +323,16 @@ inline const char* GlossyFormName(int form) {
                      : "by their own motion, held (build 59)";
 }
 // The game's passes ours replace (docs/plan.md, "The game's passes ours replace" and "..., as the default"): its AO
-// chain (the main draw, the blurs, the resolve) and the sun's shadow projections, on with SkipGamePasses in the ini (1
-// at the start), and its SSR draw, for a test (our reflections have a share of it: fill_light.hlsli). The capture
-// toggles skip_ssr, skip_ao and skip_sunproj switch them one by one. Where one is on, ours are on and ran lately
-// (OursRanLately; 300,000 frames of logs hold none in which the game's ran and ours did not), the add-on records the
-// game's draw under our scene's fit predicate (scene_fit::BeginPredicate), so that it runs only where our scene does
-// not fit the view, and what stands in for it under the other: SSR's texture cleared to no reflection (ours written
-// over it at the composite), the AO texture cleared to unoccluded (ours over it at the first reader); the sun's
-// attenuation starts the frame at 1 and ours write it. skip_shadows (a test only: 1 every map, 2 the sun's atlas, 3 the
-// lamps') skips the shadow maps' depth drawing outright (our scene still records each draw first). The counts: the
-// game's draws recorded under the predicate, the shadow draws and dispatches skipped.
-inline std::atomic<bool> g_skip_ssr{false}, g_skip_ao{true}, g_skip_sun_projection{true};
+// chain (the main draw, the blurs, the resolve), its SSR draw and the sun's shadow projections, on with SkipGamePasses
+// in the ini (1 at the start). The capture toggles skip_ssr, skip_ao and skip_sunproj switch them one by one. Where one
+// is on, ours are on and ran lately (OursRanLately; 300,000 frames of logs hold none in which the game's ran and ours
+// did not), the add-on records the game's draw under our scene's fit predicate (scene_fit::BeginPredicate), so that it
+// runs only where our scene does not fit the view, and what stands in for it under the other: SSR's texture cleared to
+// no reflection (ours written over it at the composite), the AO texture cleared to unoccluded (ours over it at the
+// first reader); the sun's attenuation starts the frame at 1 and ours write it. skip_shadows (a test only: 1 every map,
+// 2 the sun's atlas, 3 the lamps') skips the shadow maps' depth drawing outright (our scene still records each draw
+// first). The counts: the game's draws recorded under the predicate, the shadow draws and dispatches skipped.
+inline std::atomic<bool> g_skip_ssr{true}, g_skip_ao{true}, g_skip_sun_projection{true};
 inline std::atomic<uint32_t> g_skip_shadows{0};
 inline std::atomic<uint64_t> g_skipped_ssr{0}, g_skipped_ao_draws{0}, g_skipped_ao_resolves{0},
     g_skipped_sun_projections{0}, g_skipped_shadow_draws{0}, g_skipped_shadow_dispatches{0};
@@ -478,8 +474,8 @@ inline std::atomic<uint32_t> g_rr_detail_rays{2};
 inline std::atomic<bool> g_rr_detail_view{false};
 inline int g_rr_detail_view_key = 0;
 // PixelLight term-isolation diagnostics (tests, CaptureSequence toggle rr_diag=0..63): bit 0 no sun, 1 no lamps (these
-// two also in path tracing's direct light), 2 no sky, 3 no cascades, 4 copy bake through Mode::kOurs, 5 zero light
-// through Mode::kOurs.
+// two also in path tracing's direct light), 2 no sky, 3 no cascades, 4 the game's own light through Mode::kOurs, 5 zero
+// light through Mode::kOurs.
 inline std::atomic<uint32_t> g_rr_diag{0};
 // Which of the RR form's two passes g_rr_diag acts in (tests, CaptureSequence toggle diag_pass): 0 both, 1 the
 // environment's alone (PixelLight), 2 the characters' alone (PixelLightExtra); the hair sparkles of 2026-12-06.
@@ -491,8 +487,6 @@ inline std::atomic<uint32_t> g_rr_diag_pass{0};
 //   4     a glossy ray's hit is a diffuse surface alone, as the hits of the tests' reference are: no reflection off a
 //         metal on from it, none of a metal's colour in what it gives back (probes_common.hlsli, GatherRayDirectSpec)
 //   16    eight diffuse rays on characters (path_indirect.hlsl)
-//   32, 32768  the glow lights on one colour of squares only, the even ones or the odd, the others as without them
-//         (path_indirect.hlsl, GlowLightsAt): both forms in every frame of a film, for tools/film.py --squares
 //   64    no bounced light at a glossy ray's first hit (GatherRayDirectSpec; with 0 and the tests' reference, the
 //         measure of the cascades' light there: probes_test --pt-reference)
 //   128   the game's velocity shown as our direct light: black where a pixel does not move on its own, a grey that
@@ -507,13 +501,8 @@ inline std::atomic<uint32_t> g_rr_diag_pass{0};
 //   4096, 8192  the characters' glossy hold shown on one colour of squares only, or on the other (reflections.hlsl,
 //         ReflectHold, Settings::held_test): both forms in every frame of a film, for tools/film.py --squares
 //   16384 the hold's mean does not step with the light's level (the same)
-//   65536, 131072  the characters as without the glow lights on one colour of squares only, the even ones or the
-//         odd, the environment's kept (path_indirect.hlsl, PathIndirectChar; probes.cpp passes these two bits on)
 //   262144 the hold's share of a frame fixed as before session 112, not raised where the light trends
 //         (reflections.hlsl, HeldShare; Settings::held_test's bit 3)
-//   524288, 1048576  the glow lights' samples by the cone of a light's sphere alone, as before session 112, on one
-//         colour of squares only, the even ones or the odd; both bits, everywhere (glow_lights.hlsli, GlowSample; the
-//         bounce cache's samples take the box's way too whatever the bits)
 //   2097152, 4194304  glossy hits lit by the static scene alone on even or odd squares, both everywhere
 //   8388608  omit moving hits from character diffuse rays on even squares (cut 20 flash test)
 //   16777216  each of the characters' diffuse rays takes the light at its own end, as before 2026-12-24, and what their
@@ -522,8 +511,7 @@ inline std::atomic<uint32_t> g_rr_diag_pass{0};
 //   Picture): 33554432 where its diffuse rays end; 50331648 whether the bounce cache's ray to the sun gets there and
 //         what stops it; 67108864 the light of the rays that end far off alone; 134217728 the light the bounce cache
 //         has at each pixel's own surface; 150994944 the surface as a ray of our light sees it; 167772160 a light of
-//         300 nits; 184549376 the game's bake; 201326592 none; 218103808 how much of the day our scene brings there;
-//         234881024 how bright the bake has the place
+//         300 nits; 201326592 none
 inline std::atomic<uint32_t> g_pt_debug{0};
 // What stops the light of each pixel's strongest lamp, shown as path tracing's direct light (tests, CaptureSequence
 // toggle blockers): 1 what it is and how far along the way, 2 whether the lamp's own middle sees the point of its
@@ -620,7 +608,7 @@ inline bool CompositeUsesOursClone() {
 
 // True when DDGI probes light the picture directly (AO adapts its radius to the active cascade spacing).
 inline bool ProbesLight() {
-  return ActiveAmbientEngine() == AmbientEngine::kProbesOnly && g_sky_fitted.load(std::memory_order_relaxed);
+  return ActiveAmbientEngine() == AmbientEngine::kProbesOnly && g_sky_known.load(std::memory_order_relaxed);
 }
 
 // The sun our light shines (step 2a): its DeferredLightUniforms' Color (lux) and Direction (toward it), read on the CPU
@@ -650,8 +638,9 @@ inline std::string SunScaleLine(const ff7rt::SunScale& s) {
   return line;
 }
 
-// Our sun goes by the game's own scales of it (sun_scale.hlsli); 0, the toggle sun_scaled: as if they were 1.
+// Our sun goes by the game's fog regions (sun_scale.hlsli); 0, the toggle sun_scaled: as if there were none.
 inline std::atomic<bool> g_sun_scaled{true};
+inline std::atomic<uint64_t> g_whole_suns{0};  // the game's sun draws without the artists' dimmer (DrawWholeSun)
 
 inline uint64_t Now() {
   LARGE_INTEGER value;
@@ -685,8 +674,6 @@ inline std::atomic<uint64_t> g_light_ticks[kLightParts];
 // and the direct light's buffers made, the game's state put back).
 enum GiStep : int { kGiSetup, kGiScene, kGiFit, kGiLamps, kGiProbes, kGiPixels, kGiRest, kGiSteps };
 inline std::atomic<uint64_t> g_gi_step_ticks[kGiSteps];
-// In the lamps' step, the glow lights' learning: the newest counts read and learned (glow::ReadSeen, Lights::Learn).
-inline std::atomic<uint64_t> g_glow_learn_ticks{0};
 
 // A frame's values for the frame-time spikes (frame_spikes.hpp; OnPresent): 0 our callbacks' time (ms), then each
 // kind's, then the capture's work in the frame.
@@ -715,7 +702,6 @@ enum SpikeValue : int {
   kSpikeParseMs,
   kSpikeSearches,
   kSpikeSearchMs,
-  kSpikeGlowLearn,  // in the lamps' step, the glow lights' learning (g_glow_learn_ticks, ms)
   kSpikeValues
 };
 inline std::atomic<uint64_t> g_pipelines_made{0};
@@ -795,9 +781,8 @@ struct PipelineInfo {
   bool composite = false;
   ff7r::Binding composite_out{0xFF, 0};  // OutTextureColor UAV (stage 7: direct_light writes SceneColor directly)
   LightLayout composite_direct;  // Composite's own Depth/GBufferA-E/AO/ThinFilm SRVs (same heap as OutTextureColor)
-  ff7rt::bake_grid::Bindings composite_bakes;  // the bakes it reads and their pictures, for the sky's votes
-  uint64_t clone = 0;                          // Mode::kProbes: DDGI probes alone (keeps composite AO)
-  uint64_t clone_ours = 0;  // Mode::kOurs: PathIndirect / RR-form per-pixel indirect (occlusion already traced)
+  uint64_t clone = 0;            // Mode::kProbes: DDGI probes alone (keeps composite AO)
+  uint64_t clone_ours = 0;       // Mode::kOurs: PathIndirect / RR-form per-pixel indirect (occlusion already traced)
   // Stage 6: each clone patched for the specular path too (composite_patch.hpp: SSR's alpha above 1.5 ours, taken
   // whole).
   bool clone_reflects = false, clone_ours_reflects = false;
@@ -815,14 +800,12 @@ struct PipelineInfo {
   ff7r::Binding gi_depth{0xFF, 0}, gi_gbuffer_a{0xFF, 0}, gi_gbuffer_b{0xFF, 0}, gi_view{0xFF, 0};
   ff7r::Binding gi_gbuffer_d{0xFF, 0};  // for hair, which does without if it is not there
   bool gi_light = false;
-  ff7rt::bake_grid::Bindings gi_bakes;  // the bakes it reads, for our grid of them
   // The game's pass that adds its mist up along the view, whose volumes our mirrors' mist is taken from (mist.hpp).
   bool mist = false;
   ff7rt::mist::Bindings mist_at;
   bool gi_view_clip = false;  // its View holds View_TranslatedWorldToClip at +0 (the lamps' frustum)
   // SampleGI's View, or a light draw's (lighting), holds View_CameraCut where view_layout.h has it (FramesSinceCut).
   bool view_cut = false;
-  bool ambient_scaled = false;  // and SampleGI's what the artists leave of the ambient light on the surfaces marked
   // Stage 5's lamps (docs/plan.md, "Lamps"): a local light's draw (game_passes.hpp, MatchesLocalLight), the register
   // of its DeferredLightUniforms, and whether its pixel shader bindings (Depth, GBufferA/B, View,
   // DeferredLightUniforms) are known for our local-light shadow passes (lighting).
@@ -927,6 +910,9 @@ struct __declspec(uuid("3f8c2b6e-91d4-4a7e-b5c0-6e2d8a4f1c97")) CommandListData 
   };
   UploadCacheEntry upload_cache[4] = {};
   uint32_t upload_cache_count = 0;
+  // The batch of the list's last culling dispatch: its index and the groups it holds (0: not known). The LOD and
+  // meshlet passes after it work on the same.
+  uint32_t batch_index = 0, batch_held = 0;
   // Per-list resolved draw-binding cache keyed by (pipeline, layout) (avoids layout scans per draw).
   struct DrawBindCache {
     uint64_t pipeline = 0, layout = 0;
@@ -1025,7 +1011,6 @@ struct __declspec(uuid("3f8c2b6e-91d4-4a7e-b5c0-6e2d8a4f1c97")) CommandListData 
   bool direct_pending = false;
   bool direct_sized = false;
   bool material_pending = false;  // learn surface colours even with sun and AO disabled
-  bool votes_pending = false;     // the sky's votes of this list's SampleGI (AtCompositeVotes; its view is direct_in's)
   bool direct_has_sun = false;
   float direct_sun_rows[28] = {};
   bool direct_sun_scaled = false;  // PipelineInfo::sun_scaled of its draw
@@ -1050,6 +1035,10 @@ inline std::atomic<uint64_t> g_restores{0};
 // Replays of kept mesh pass surveys before a compute dispatch of the game's (ReplayKept, addon_passes_env.cpp) that
 // recorded work and put the game's compute state back.
 inline std::atomic<uint64_t> g_replays{0};
+// Surveyed batches whose count of groups was read (all of them are taken), and those it was not (the drawn ones alone).
+inline std::atomic<uint64_t> g_batches_held{0}, g_batches_drawn{0};
+// The last batch whose count was not read (HeldGroups): the pass and the step that failed, its number.
+inline std::atomic<uint64_t> g_batch_unread{0};
 
 inline std::atomic<uint64_t> g_skipped_restore{0};
 
@@ -1139,6 +1128,9 @@ inline std::atomic<uint64_t> g_patterns_saved{0}, g_patterns_failed{0};
 inline ff7rt::lamps::PatternSlots g_lamp_patterns;  // under g_screen_mutex
 inline std::mutex g_lamps_mutex;
 inline ff7rt::lamps::KeptList g_kept_lamps;
+inline ff7rt::lamp_scan::FoundLamps g_found_lamps;  // what glows in the picture and has no lamp of the game's
+inline std::atomic<bool> g_scan_ready{false};
+inline std::atomic<uint64_t> g_lamp_scans{0};
 struct LampWindow {
   uint32_t updates = 0, most_drawn = 0, most_kept = 0, dropped_in_view = 0, dropped_far = 0, dropped_old = 0, over = 0,
            no_frustum = 0;
@@ -1150,40 +1142,28 @@ struct LampWindow {
   // Build 45: their grid (lamps::GridStats): the most entries, the most lamps in a cell, whose own light reaches one
   // and that bring one light beside it, the updates whose grid was coarsened to fit and those with none (every lamp
   // tested at every hit), the largest cell (cm).
+  // The finer one round the camera: its entries, the most in a cell, the fewest cells a side (0: once it was left out).
+  uint32_t grid_near = 0, grid_near_lifted = 0, grid_near_side = ~0u;
   uint32_t grid_entries = 0, grid_most = 0, grid_most_own = 0, grid_most_lifted = 0, grid_coarsened = 0, grid_none = 0;
   float grid_cell = 0;
   // lamps::Settings::lift: the most lamps given light beside their own, the strongest of them (cd), the last white.
   uint32_t most_lifted = 0;
   float strongest = 0, white = 0;
+  // The scans read, the most lamps given of what they found, and the most of those that are only copies of one.
+  uint32_t scans = 0, most_cells = 0, most_found = 0, most_copies = 0;
+  // The lamps asked for their copies, those of them that are the environment's or a prop we know, and those that have
+  // any.
+  uint32_t asked = 0, environments = 0, props = 0, with_copies = 0;
 };
 inline LampWindow g_lamp_window;
-// Stage 7 item 6 (docs/plan.md): glowing props as lights in the path-traced mode (the ini's GlowLights, the console's
-// "glow"): found on the GPU every glow::kFindFrames-th frame (glow.hpp), read back once the GPU has done it and kept
-// in g_glow under g_lamps_mutex, their pieces given in the lamps' slot (UpdateLamps); the window's counts for
-// the log.
-inline std::atomic<bool> g_glow_lights{true};
-inline std::atomic<bool> g_glow_ready{false};  // glow::Initialize done
-inline ff7rt::glow::Lights g_glow;
-struct GlowWindow {
-  uint32_t updates = 0, stale = 0, no_view = 0, most_found = 0, most_made = 0, most_props = 0, most_given = 0;
-  uint32_t came = 0, came_at_once = 0, followed = 0, most_pending = 0, dropped_in_view = 0, dropped_far = 0,
-           dropped_old = 0, over = 0, new_views = 0;
-  uint32_t most_past = 0, most_going = 0, cut = 0;  // glow::Lights::RoomStats: the most in an update, cut summed
-  uint32_t tree_nodes = 0, tree_depth = 0;
-  float brightest = 0;  // the brightest light given, its glow's luminance (nits)
-  // glow::Lift: the most props given more light than they glow with, and the strongest one's (cd).
-  uint32_t most_lifted = 0;
-  float strongest = 0;
-};
-inline GlowWindow g_glow_window;
 // The bounce cache's health (probes::Health; 2026-12-11, a hall run whose environment whitened): the window's frames
 // the GPU finished, summed for the log's line (NoteHealth, addon_passes_gi.cpp; under g_health_mutex).
 struct HealthWindow {
-  uint32_t frames = 0, runs = 0;  // runs: of a line a frame, begun at a jump of our light against the bake
-  uint64_t pixels = 0, pixels_bright = 0, pixels_ours = 0, cells_jumped = 0, unfinite = 0, injected_capped = 0;
-  double pixel_sum = 0, bake_sum = 0, glow_sum = 0, ratio_most = 0;
-  float pixel_most = 0, bake_most = 0, glow_most = 0, cell_most = 0, direct_most = 0, bounced_most = 0,
-        emission_most = 0, lamps_most = 0, glows_most = 0;
+  uint32_t frames = 0, runs = 0;  // runs: of a line a frame, begun at a jump of our light
+  uint64_t pixels = 0, pixels_bright = 0, cells_jumped = 0, unfinite = 0, injected_capped = 0;
+  double pixel_sum = 0, white_sum = 0, ratio_most = 0;
+  float eye = 1, eye_open = 1, eye_sees = 0, eye_least = 1e9f, eye_most = 0;
+  float pixel_most = 0, cell_most = 0, direct_most = 0, bounced_most = 0, emission_most = 0, lamps_most = 0;
 };
 inline std::mutex g_health_mutex;
 inline HealthWindow g_health_window;
@@ -1201,19 +1181,9 @@ inline int g_lamps_memory = 0;  // the ini's LampsMemory (build 65): 0 the devic
 inline std::mutex g_gi_mutex;
 
 inline std::string g_composite_why, g_gi_skip_why;
-// Our grid of the game's bakes (BakesAt): the frames it was filled in and the times it was made afresh since the last
-// log line, and why there was none (g_gi_mutex). And the last view's exposure, for the same line.
-inline std::atomic<uint32_t> g_bake_grid_fills{0}, g_bake_grid_afresh{0};
-inline std::string g_bake_grid_why;
 inline std::atomic<uint32_t> g_mist_fills{0};  // the frames whose mist our mirrors had, and why others had none
 inline std::string g_mist_why = "its pass has not been seen";
-// The sky's votes at the composite (AtCompositeVotes): whether one is known whose bakes we can read, how many times in
-// a row they were not where we could bind them, and why (g_gi_mutex). After kVotesTried of those the votes go by the
-// bake as SampleGI has it.
-constexpr uint32_t kVotesTried = 16;
-inline std::atomic<bool> g_votes_known{false};
-inline std::atomic<uint32_t> g_votes_missed{0};
-inline std::string g_votes_why;
+// The last view's exposure, for the log.
 inline std::atomic<float> g_view_exposure{0};
 // Where the last view's camera stood (world, cm) and looked, for the log: tools/drive.py turns it by that.
 inline std::atomic<float> g_view_camera[6];

@@ -145,7 +145,7 @@ float MetKind(bool hit, uint instance_id, uint geometry) {
   ray.TMax = 1e8;
   // Candidates come only from environment instances not forced opaque (a mesh with a mask): kept as its mask says.
   RayQuery<RAY_FLAG_NONE> query;
-  query.TraceRayInline(Scene, RAY_FLAG_NONE, 0xFF, ray);
+  query.TraceRayInline(Scene, kAsDrawn, 0xFF, ray);
   float masked_t = -1;  // TraceScene, with the masked hit remembered: a masked surface is two-sided
   while (query.Proceed()) {
     if (query.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE &&

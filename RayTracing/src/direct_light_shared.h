@@ -31,9 +31,9 @@ FF7RT_DL_CONST kFlagSunOnly = 1u << 8;
 FF7RT_DL_CONST kFlagNoSsao = 1u << 9;
 FF7RT_DL_CONST kFlagNoGlossyRis = 1u << 10;
 FF7RT_DL_CONST kFlagCheckPrevFit = 1u << 11;
-FF7RT_DL_CONST kFlagCut = 1u << 12;        // a new shot's first frame: no pixel reads its history
-FF7RT_DL_CONST kFlagThen = 1u << 13;       // the last frame's lamps are given too, and where in them each of these was
-FF7RT_DL_CONST kFlagFills = 1u << 14;      // characters shade the game's broad fill lights
+FF7RT_DL_CONST kFlagCut = 1u << 12;   // a new shot's first frame: no pixel reads its history
+FF7RT_DL_CONST kFlagThen = 1u << 13;  // the last frame's lamps are given too, and where in them each of these was
+// (Bit 14 is free.)
 FF7RT_DL_CONST kFlagSunScaled = 1u << 15;  // the View has what the game scales its sun by (sun_scale.hlsli)
 // Bits 16-23: path tracing's test switches (the add-on's g_pt_debug, 0 in play).
 FF7RT_DL_CONST kTestBitsShift = 16u;

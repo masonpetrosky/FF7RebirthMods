@@ -18,7 +18,7 @@ Test what the player sees of our light through DLSS Ray Reconstruction without l
 | Pre-lamp `SceneColor` (`--emissive`) | `captures/lampunits_f9367/target_21783_before.bin` | `captures/lampunits_f8760/target_30997_before.bin` |
 | View / Depth / GBuffer A, B (`captures/composite_f*`) | `eid_24334`: depth `tex2268`, A `tex2293`, B `tex2298` | `eid_36165`: depth `tex3015`, A `tex3040`, B `tex3045` |
 | GBuffer C (second dispatch) | `eid_24365`: `tex2295` | `eid_36196`: `tex3042` |
-| Indoor `--sky` (`LastSky` from ini) | `991.9 588.5 501.5` | `1555.6 928.1 814.6` |
+| Indoor `--sky` (as measured by the builds of then) | `991.9 588.5 501.5` | `1555.6 928.1 814.6` |
 
 Kalm's (8775, no lamps) and the market's (7739, `--day-lamps captures/lights_f7739`) are in `tools/rr_offline.sh`.
 

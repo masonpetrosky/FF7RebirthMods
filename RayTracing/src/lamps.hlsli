@@ -14,11 +14,9 @@
 // SPDX-License-Identifier: MIT
 
 #include "lamp_grid.hlsli"
+#include "ggx.hlsli"
 #include "lamp_light.hlsli"
 #include "light_origin.hlsli"
-#ifndef FF7RT_FILL_MASK  // (the includer's: what of `mask` shades a broad fill light; probes_common.hlsli)
-#define FF7RT_FILL_MASK(mask) (mask)
-#endif
 
 static const float kLampClearance = 25;  // cm
 
@@ -85,7 +83,7 @@ float3 LampsOverPi(float3 hit, float3 n, float bias, uint mask, float3 pre, inou
     if (shadow.TMax > 0) {
       RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
       TraceScene(query, shadow, mask);
-      if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) continue;
+      if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT || ThroughCrack(shadow, mask)) continue;
     }
     const float3 emission = b.xyz * AngularEmission(LampsIn.Load(at + 56), l);
     sum += emission * (light * spot * nol);
@@ -111,23 +109,65 @@ float HeldTo(float nits, float most) {
   return nits > knee ? most - knee * exp(1 - nits / knee) : nits;
 }
 
-// What the light a lamp has beside its own (`at` its record) brings a surface at `hit` (translated world) that faces
-// `n`, were nothing in its way, for each unit of its colour; `colour` that. `most`: the lamp is as much weaker for this
-// surface as it must be to bring one that faces it no more than this, by its strongest colour (nits over pi; 0: as it
-// is). So what stands near it is shaded as round as anything.
-float AddedShare(uint at, float3 hit, float3 n, float3 pre, float most, out float3 colour) {
-  colour = 0;
-  const float4 a = asfloat(LampsIn.Load4(at));
-  const float3 to = TranslateLight(a.xyz, pre) - hit;
-  const float d2 = dot(to, to), nol = dot(n, to) * rsqrt(max(d2, 1e-4));
-  if (!(d2 * a.w * a.w < 1) || !(nol > 0)) return 0;
-  colour = asfloat(LampsIn.Load3(at + 16));
-  float share = LampAdded(d2, asfloat(LampsIn.Load4(at + 32)), asfloat(LampsIn.Load(at + 48)), a.w);
+// The light a lamp has beside its own, at a surface.
+struct AddedAt {
+  float3 colour;  // the lamp's
+  float share;    // what a surface that faces it has for each unit of that, were nothing in its way (0: none)
+  float3 l;       // toward it
+  float nol;      // the surface's normal on that
+  float wide;     // the sine of half the angle its source takes up from here
+  float gleams;   // how much of it shows in what shines (1: all)
+};
+
+// Of the lamp whose record is `at`, on a surface at `hit` (translated world) that faces `n`. `most`: the lamp is as much
+// weaker for this surface as it must be to bring one that faces it no more than this, by its strongest colour (nits over
+// pi; 0: as it is). So what stands near it is shaded as round as anything.
+AddedAt AddedFrom(uint at, float3 hit, float3 n, float3 pre, float most) {
+  AddedAt a = (AddedAt)0;
+  const float4 place = asfloat(LampsIn.Load4(at));
+  const float3 to = TranslateLight(place.xyz, pre) - hit;
+  const float d2 = dot(to, to);
+  a.l = to * rsqrt(max(d2, 1e-4));
+  a.nol = dot(n, a.l);
+  if (!(d2 * place.w * place.w < 1) || !(a.nol > 0)) return a;
+  const float4 c = asfloat(LampsIn.Load4(at + 32));
+  a.colour = asfloat(LampsIn.Load3(at + 16));
+  a.share = LampAdded(d2, c, asfloat(LampsIn.Load(at + 48)), place.w);
+  a.wide = sqrt(saturate(c.y / max(d2 + c.y, 1e-4)));
+  a.gleams = c.z;
   if (most > 0) {
-    const float strongest = max(max(colour.r, max(colour.g, colour.b)) / 3.14159265, 1e-20);
-    share = HeldTo(share * strongest, most) / strongest;
+    const float strongest = max(max(a.colour.r, max(a.colour.g, a.colour.b)) / 3.14159265, 1e-20);
+    a.share = HeldTo(a.share * strongest, most) / strongest;
   }
-  return share * nol;
+  return a;
+}
+
+// How a surface shines (ggx.hlsli), for that light.
+struct Shine {
+  float3 v;    // toward the eye
+  float nov;   // the normal on that
+  float f0;
+  float alpha;  // its roughness squared; 0: it does not shine
+  float matt;   // how much of the light on it its own colour gives back
+};
+Shine NoShine() {
+  Shine s = (Shine)0;
+  s.matt = 1;
+  return s;
+}
+
+// What of that light a surface that faces `n` throws to the eye as a gleam, for each unit of what one that faces the lamp
+// has: GGX's lobe, wider by the angle the lamp's source takes up, so that a large lamp close by is a large soft gleam and
+// never a spark (the engine's own rule for its area lights; Karis, "Real Shading in Unreal Engine 4", and its New_a2).
+float GleamOf(Shine s, float3 n, AddedAt a) {
+  if (!(s.alpha > 0) || !(a.share > 0)) return 0;
+  const float3 h = normalize(s.v + a.l);
+  const float voh = saturate(dot(s.v, h));
+  const float wide = sqrt(s.alpha * s.alpha + 0.25 * a.wide * (3 * s.alpha + a.wide) / (voh + 1e-3));
+  const float m = 1 - voh, m2 = m * m;
+  const float fresnel = s.f0 + (1 - s.f0) * (m2 * m2 * m);
+  const float g2 = 1 / (1 + SmithLambda(s.nov, s.alpha) + SmithLambda(a.nol, s.alpha));
+  return a.gleams * fresnel * GgxD(saturate(dot(n, h)), min(wide, 1)) * g2 / (4 * s.nov);
 }
 
 // Stochastic 1-lamp RIS importance sampling for Monte Carlo ray hits (GatherRayAt, BounceUpdate & ProbeTrace):
@@ -193,10 +233,10 @@ float3 LampsOverPiStochastic(float3 hit, float3 n, float bias, uint mask, float3
   }
   [loop] for (uint j = 0; j < kAddedAtHit && cell.lifted != 0; ++j) {
     float chance;
-    const uint at = LiftedOfCell(cell, (float(j) + Random(state)) / kAddedAtHit, chance) * 64;
-    float3 colour;
-    const float share = AddedShare(at, hit, n, pre, 0, colour);
-    const float w = share * dot(colour, float3(0.2126, 0.7152, 0.0722)) / (chance * kAddedAtHit);
+    const uint k = LiftedOfCell(cell, (float(j) + Random(state)) / kAddedAtHit, chance);
+    const uint at = LampOfCell(cell, cell.plain + k) * 64;
+    const AddedAt a = AddedFrom(at, hit, n, pre, 0);
+    const float w = a.share * a.nol * dot(a.colour, float3(0.2126, 0.7152, 0.0722)) / (chance * kAddedAtHit);
     if (!(w > 0)) continue;
     w_sum += w;
     if (Random(state) * w_sum < w) pick_at = at;
@@ -207,16 +247,15 @@ float3 LampsOverPiStochastic(float3 hit, float3 n, float bias, uint mask, float3
   const float3 to = TranslateLight(a.xyz, pre) - hit;
   const float d = length(to);
   const float tmax = d - LampStopOf(pick_at, b.w);
-  const uint blocks = asfloat(LampsIn.Load(pick_at + 60)) > 0 ? FF7RT_FILL_MASK(mask) : mask;
-  if (tmax > 0 && blocks != 0) {
+  if (tmax > 0) {
     RayDesc shadow;
     shadow.Origin = hit + n * bias;
     shadow.Direction = to / max(d, 1e-4);
     shadow.TMin = 0;
     shadow.TMax = tmax;
     RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
-    TraceScene(query, shadow, blocks);
-    if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) return 0;
+    TraceScene(query, shadow, mask);
+    if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT || ThroughCrack(shadow, mask)) return 0;
   }
   const float lum = dot(b.xyz, float3(0.2126, 0.7152, 0.0722));
   // Hue-preserving firefly cap on secondary-bounce lamp hits so tiny 5-7 cm multi-million-candela bar/cabinet lamps
@@ -231,17 +270,20 @@ float3 LampsOverPiStochastic(float3 hit, float3 n, float bias, uint mask, float3
   return LampsOverPiStochastic(hit, n, bias, mask, pre, state, no_marks);
 }
 
-// The light that a surface at `hit` (translated world, facing `n`) has of one of the lamps beside their own, over pi, were
-// nothing in its way; `at` its record, AddedSeen whether it comes. Drawn from `picks` that the cell gives as often as they
-// light it, by what each brings here; where the cell has no more than so many, from them all. `most`: AddedShare.
-bool AddedLight(float3 hit, float3 n, float3 pre, uint picks, float most, inout uint state, out uint at,
-                out float3 light) {
+// The light that a surface at `hit` (translated world, facing `n`) has of one of the lamps beside their own, over pi, and
+// the `gleam` of it that the eye sees in the surface (nits), were nothing in its way; `at` its record, AddedSeen whether
+// it comes. Drawn from `picks` of the cell's by what each brings here; where the cell has no more than so many, from them
+// all. Half of the picks go as often to a lamp as it lights the cell, half to any: the lamp that gleams in a floor is the
+// one that stands behind it, and seldom the nearest. `most`: AddedFrom.
+bool AddedLight(float3 hit, float3 n, float3 pre, uint picks, float most, Shine shine, inout uint state, out uint at,
+                out float3 light, out float3 gleam) {
   at = 0;
-  light = 0;
+  light = gleam = 0;
   LampLists cell;
   if (!LampCell(hit - pre, cell) || cell.lifted == 0) return false;
   const bool all = cell.lifted <= picks;
-  float sum = 0;
+  const uint by_light = (picks + 1) / 2;
+  float sum = 0, its = 0, matt = 0, gleams = 0;
   float3 colour = 0;
   [loop] for (uint k = 0; k < (all ? cell.lifted : picks); ++k) {
     float chance = 1;
@@ -249,23 +291,36 @@ bool AddedLight(float3 hit, float3 n, float3 pre, uint picks, float most, inout 
     if (all) {
       one = LampOfCell(cell, cell.plain + k) * 64;
     } else {
-      one = LiftedOfCell(cell, (float(k) + Random(state)) / picks, chance) * 64;
-      chance *= picks;
+      uint entry;
+      if (k < by_light) {
+        entry = LiftedOfCell(cell, (float(k) + Random(state)) / by_light, chance);
+      } else {
+        entry = min(uint((float(k - by_light) + Random(state)) / (picks - by_light) * cell.lifted), cell.lifted - 1);
+        chance = LiftedShare(cell, entry);
+      }
+      // (How many of the picks go to this lamp in the mean, whichever way it came.)
+      chance = by_light * chance + float(picks - by_light) / cell.lifted;
+      one = LampOfCell(cell, cell.plain + entry) * 64;
     }
-    float3 its;
-    const float share = AddedShare(one, hit, n, pre, most, its);
-    const float w = share * dot(its, float3(0.2126, 0.7152, 0.0722)) / chance;
+    const AddedAt a = AddedFrom(one, hit, n, pre, most);
+    if (!(a.share > 0)) continue;
+    const float diffuse = a.share * a.nol / 3.14159265, shines = a.share * GleamOf(shine, n, a);
+    const float w = dot(a.colour, float3(0.2126, 0.7152, 0.0722)) * (shine.matt * diffuse + shines);
     if (!(w > 0)) continue;
-    sum += w;
-    if (Random(state) * sum < w) {
+    sum += w / chance;
+    if (Random(state) * sum < w / chance) {
       at = one;
-      colour = its;
+      its = w;
+      colour = a.colour;
+      matt = diffuse;
+      gleams = shines;
     }
   }
-  if (!(sum > 0)) return false;
+  if (!(its > 0)) return false;
   const float3 to = TranslateLight(asfloat(LampsIn.Load3(at)), pre) - hit;
-  light = colour * AngularEmission(LampsIn.Load(at + 56), normalize(to)) *
-          (sum / (3.14159265 * max(dot(colour, float3(0.2126, 0.7152, 0.0722)), 1e-20)));
+  colour *= AngularEmission(LampsIn.Load(at + 56), normalize(to)) * (sum / its);
+  light = colour * matt;
+  gleam = colour * gleams;
   return true;
 }
 
@@ -280,14 +335,13 @@ bool AddedSeen(uint at, float3 origin, float3 pre, uint mask, inout uint state) 
   const float r = kAddedDisc * sqrt(Random(state)), turn = 6.2831853 * Random(state);
   const float3 target = to + r * (cos(turn) * t + sin(turn) * b);
   const float d = length(target), reach = d - max(LampStopOf(at, asfloat(LampsIn.Load(at + 28))), kAddedDisc);
-  const uint blocks = asfloat(LampsIn.Load(at + 60)) > 0 ? FF7RT_FILL_MASK(mask) : mask;
-  if (!(reach > 0) || blocks == 0) return true;
+  if (!(reach > 0)) return true;
   RayDesc shadow;
   shadow.Origin = origin;
   shadow.Direction = target / d;
   shadow.TMin = 0;
   shadow.TMax = reach;
   RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
-  TraceScene(query, shadow, blocks);
-  return query.CommittedStatus() != COMMITTED_TRIANGLE_HIT;
+  TraceScene(query, shadow, mask);
+  return query.CommittedStatus() != COMMITTED_TRIANGLE_HIT && !ThroughCrack(shadow, mask);
 }

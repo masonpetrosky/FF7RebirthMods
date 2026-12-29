@@ -478,8 +478,13 @@ bool Manager::Impl::AtLightDraw(ID3D12GraphicsCommandList* list, ListWork* work,
   Use(list, records_, &work->records_state, ListWork::State::kReadPixel);
   Use(list, soup_uv_, &work->soup_uv, ListWork::State::kReadPixel);
   Use(list, masks_, &work->masks, ListWork::State::kReadPixel);
+  Use(list, scene_instances_, &work->scene_instances, ListWork::State::kRead);  // (the search for lamps' copies)
   scene->tlas = scene_tlas_[region]->GetGPUVirtualAddress();
   scene->instances = scene_instances_->GetGPUVirtualAddress() + uint64_t{region} * scene_capacity_ * 64;
+  if (places_ != nullptr && places_frame_ != kNoFrame && frame_ - places_frame_ <= kPlacesPresents) {
+    Use(list, places_, &work->places, ListWork::State::kRead);
+    scene->places = places_->GetGPUVirtualAddress();
+  }
   scene->records = records_->GetGPUVirtualAddress();
   scene->uv_soup = soup_uv_->GetGPUVirtualAddress();
   scene->masks = masks_->GetGPUVirtualAddress();
@@ -517,7 +522,6 @@ bool Manager::Impl::AtGiPass(ID3D12GraphicsCommandList* list, ListWork* work, D3
   // Our light reads the sections' albedo (AtLightDraw put it in the read state), the albedo tiles and the soup.
   Use(list, albedo_, &work->albedo, ListWork::State::kReadPixel);
   Use(list, soup_, &work->soup, ListWork::State::kReadPixel);
-  Use(list, scene_instances_, &work->scene_instances, ListWork::State::kRead);  // the glow lights' find
   scene->albedo_tiles = albedo_->GetGPUVirtualAddress();
   scene->albedo_tile_count = albedo_tiles_;
   scene->soup = soup_->GetGPUVirtualAddress();

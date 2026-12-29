@@ -17,6 +17,8 @@
 // addon_pipelines.cpp, addon_lists.cpp and addon_passes.cpp; addon_state.hpp holds what they share.
 // SPDX-License-Identifier: MIT
 
+#include <wrl/client.h>
+
 #include <cmath>
 #include <condition_variable>
 #include <deque>
@@ -38,6 +40,7 @@
 #include "frame_spikes.hpp"
 #include "gpu_crash.hpp"
 #include "scene_fit.hpp"
+#include "shown_sky.hpp"
 #include "sss_guide.hpp"
 
 namespace ff7rt::addon {
@@ -276,8 +279,8 @@ bool CaptureGetToggle(const std::string& name, int* out) {
     *out = p.enabled ? 1 : 0;
   } else if (name == "quality_mask") {
     *out = p.quality;
-  } else if (name == "bake_test") {
-    *out = g_bake_test.load(std::memory_order_relaxed);
+  } else if (name == "capture_test") {
+    *out = g_capture_test.load(std::memory_order_relaxed);
   } else if (name == "sun") {
     *out = p.Checked(lighting::kSun) ? 1 : 0;
   } else if (name == "local") {
@@ -312,26 +315,24 @@ bool CaptureGetToggle(const std::string& name, int* out) {
     *out = static_cast<int>(g_bounced_light.load(std::memory_order_relaxed) * 100.0f + 0.5f);
   } else if (name == "day") {
     *out = g_day.load(std::memory_order_relaxed);
-  } else if (name == "day_cap") {
-    *out = g_day_cap.load(std::memory_order_relaxed);
-  } else if (name == "day_shut") {
-    *out = g_day_shut.load(std::memory_order_relaxed);
-  } else if (name == "day_raise") {
-    *out = g_day_raise.load(std::memory_order_relaxed);
-  } else if (name == "day_up_to") {
-    *out = g_day_up_to.load(std::memory_order_relaxed);
+  } else if (name == "eye") {
+    *out = g_eye.load(std::memory_order_relaxed);
   } else if (name == "lamp_times") {
     *out = g_lamp_times.load(std::memory_order_relaxed);
   } else if (name == "lamp_most") {
     *out = g_lamp_most.load(std::memory_order_relaxed);
+  } else if (name == "lamp_nit") {
+    *out = g_lamp_nit.load(std::memory_order_relaxed);
+  } else if (name == "lamp_gleam") {
+    *out = g_lamp_gleam.load(std::memory_order_relaxed);
+  } else if (name == "found_times") {
+    *out = g_found_times.load(std::memory_order_relaxed);
+  } else if (name == "found_copies") {
+    *out = g_found_copies.load(std::memory_order_relaxed) ? 1 : 0;
   } else if (name == "fire_times") {
     *out = g_fire_times.load(std::memory_order_relaxed);
-  } else if (name == "glow_times") {
-    *out = g_glow_times.load(std::memory_order_relaxed);
   } else if (name == "mist") {
     *out = g_mist.load(std::memory_order_relaxed) ? 1 : 0;
-  } else if (name == "fill_percent") {
-    *out = g_fill.load(std::memory_order_relaxed);
   } else if (name == "gi") {
     *out = p.Checked(lighting::kGi) ? 1 : 0;
   } else if (name == "reflections") {
@@ -358,8 +359,6 @@ bool CaptureGetToggle(const std::string& name, int* out) {
     *out = g_rr_fresh.load(std::memory_order_relaxed) ? 1 : 0;
   } else if (name == "bounce") {
     *out = g_bounce_cache.load(std::memory_order_relaxed) ? 1 : 0;
-  } else if (name == "glow") {
-    *out = g_glow_lights.load(std::memory_order_relaxed) ? 1 : 0;
   } else if (name == "chr_hits") {
     *out = static_cast<int>(g_rr_character_hits.load(std::memory_order_relaxed));
   } else if (name == "props_env") {
@@ -426,8 +425,8 @@ bool CaptureSetToggle(const std::string& name, int value) {
     p.enabled = value != 0;
   } else if (name == "quality_mask") {
     p.quality = static_cast<uint8_t>(value & 63);
-  } else if (name == "bake_test") {
-    g_bake_test = static_cast<uint32_t>(value) & 0xffffu;
+  } else if (name == "capture_test") {
+    g_capture_test = static_cast<uint32_t>(value) & 0xffffu;
   } else if (name == "sun") {
     p.Check(lighting::kSun, value != 0);
   } else if (name == "local") {
@@ -465,26 +464,24 @@ bool CaptureSetToggle(const std::string& name, int value) {
     g_bounced_light = std::clamp(value * 0.01f, kLeastBounced, kMostBounced);
   } else if (name == "day") {
     g_day = std::clamp(value, -1, 3);
-  } else if (name == "day_cap") {
-    g_day_cap = std::clamp(value, 0, 100000);
-  } else if (name == "day_shut") {
-    g_day_shut = std::clamp(value, 0, 10000);
-  } else if (name == "day_raise") {
-    g_day_raise = std::clamp(value, -1, 10000);
-  } else if (name == "day_up_to") {
-    g_day_up_to = std::clamp(value, -1, 1000);
+  } else if (name == "eye") {
+    g_eye = std::clamp(value, -1, 10000);
   } else if (name == "lamp_times") {
     g_lamp_times = std::clamp(value, -1, 100000);
   } else if (name == "lamp_most") {
     g_lamp_most = std::clamp(value, -1, 1000000);
+  } else if (name == "lamp_nit") {
+    g_lamp_nit = std::clamp(value, -1, 100000);
+  } else if (name == "lamp_gleam") {
+    g_lamp_gleam = std::clamp(value, -1, 1000);
+  } else if (name == "found_times") {
+    g_found_times = std::clamp(value, -1, 100000);
+  } else if (name == "found_copies") {
+    g_found_copies = value != 0;
   } else if (name == "fire_times") {
     g_fire_times = std::clamp(value, -1, 100000);
-  } else if (name == "glow_times") {
-    g_glow_times = std::clamp(value, -1, 100000);
   } else if (name == "mist") {
     g_mist = value != 0;
-  } else if (name == "fill_percent") {
-    g_fill = std::clamp(value, -1, 100);
   } else if (name == "gi") {
     p.Check(lighting::kGi, value != 0);
   } else if (name == "reflections") {
@@ -511,8 +508,6 @@ bool CaptureSetToggle(const std::string& name, int value) {
     g_rr_fresh = value != 0;
   } else if (name == "bounce") {
     g_bounce_cache = value != 0;
-  } else if (name == "glow") {
-    g_glow_lights = value != 0;
   } else if (name == "chr_hits") {
     g_rr_character_hits = static_cast<uint32_t>(std::clamp(value, 1, 2));
   } else if (name == "props_env") {
@@ -573,35 +568,6 @@ bool CaptureSetToggle(const std::string& name, int value) {
   }
   g_requested = p;
   return true;
-}
-
-float g_saved_sky[3] = {};  // LastSky as read at the start or written since
-
-// LastSky in the ini: the fitted sky's three channels in nits, carried from one run of the game to the next
-// (docs/plan.md, "Build 3 of the probes"). False without three positive numbers.
-bool ReadLastSky(float rgb[3]) {
-  const std::wstring text = g_part.ReadIniString(L"LastSky", L"");
-  const wchar_t* at = text.c_str();
-  for (int c = 0; c < 3; ++c) {
-    wchar_t* end = nullptr;
-    rgb[c] = wcstof(at, &end);
-    if (end == at || !(rgb[c] > 0) || !(rgb[c] < 1e6f)) return false;
-    at = end;
-  }
-  return true;
-}
-
-// Writes the fitted sky as LastSky when it has moved by more than 2% in a channel since the one read or last written.
-void SaveLastSky() {
-  if (!g_diagnostics || !g_sky_fitted.load(std::memory_order_relaxed) || g_part.ini.empty()) return;
-  bool moved = false;
-  for (int c = 0; c < 3; ++c)
-    moved = moved || !(g_saved_sky[c] > 0) || std::fabs(g_fitted_sky[c] / g_saved_sky[c] - 1.0f) > 0.02f;
-  if (!moved) return;
-  wchar_t text[96];
-  swprintf_s(text, L"%.1f %.1f %.1f", g_fitted_sky[0], g_fitted_sky[1], g_fitted_sky[2]);
-  g_part.SaveIniString(L"LastSky", text);  // (not in this thread, the present's: the write took 6 ms of a frame)
-  for (int c = 0; c < 3; ++c) g_saved_sky[c] = g_fitted_sky[c];
 }
 
 double Frequency() {
@@ -727,22 +693,11 @@ void StartOurs(ID3D12Device* native, std::string& text) {
     std::string gi_error;
     if (ff7rt::gi::Initialize(native, &gi_error)) {
       g_gi_ready = true;
-      if (std::string grid_error; !ff7rt::bake_grid::Initialize(native, &grid_error))
-        text += "; the daylight by the view's bake alone: " + grid_error;
       if (std::string mist_error; !ff7rt::mist::Initialize(native, &mist_error))
         text += "; no mist in our mirrors: " + mist_error;
       std::string map_error;
       g_level_shadow_ready = ff7rt::sun_map::Initialize(native, &map_error);
       if (!g_level_shadow_ready) text += "; no shade from what has not been seen: " + map_error;
-      // The player's start measures the room at hand. Another chapter's sky can be thousands
-      // of times brighter. Keep the legacy seed for the diagnostic comparisons only.
-      if (g_diagnostics && ReadLastSky(g_saved_sky)) {
-        ff7rt::gi::SeedSky(g_saved_sky);
-        char seeded[128];
-        snprintf(seeded, sizeof(seeded), "; the sky carried over from LastSky (%.0f %.0f %.0f nits)", g_saved_sky[0],
-                 g_saved_sky[1], g_saved_sky[2]);
-        text += seeded;
-      }
     } else {
       text += "; the ambient light's pass not available: " + gi_error;
     }
@@ -752,10 +707,10 @@ void StartOurs(ID3D12Device* native, std::string& text) {
     if (ff7rt::probes::Initialize(native, ff7rt::probes::UpdatedCount(g_probe_settings), g_probe_settings.rays,
                                   &probes_error)) {
       g_probes_ready = true;
-      if (!g_glow_ready) {
-        std::string glow_error;
-        if (ff7rt::glow::Initialize(native, &glow_error)) g_glow_ready = true;
-        else text += "; glowing props as lights not available: " + glow_error;
+      if (!g_scan_ready) {
+        std::string scan_error;
+        if (ff7rt::lamp_scan::Initialize(native, &scan_error)) g_scan_ready = true;
+        else text += "; no light from the lamps the game has none for: " + scan_error;
       }
       if (!g_water_ready) {
         std::string water_error;
@@ -831,7 +786,6 @@ void OnDestroyDevice(device* dev) {
   }
   g_ours_live = false;
   g_start_state = kStartNone;
-  SaveLastSky();  // the last fitted sky, for the next run
   if (g_watcher != nullptr) {
     g_watcher->Stop();
     delete g_watcher;
@@ -857,7 +811,7 @@ void OnDestroyDevice(device* dev) {
   g_level_shadow_ready = false;
   g_level_shadow_ran_at = 0;
   ff7rt::gi::Shutdown();
-  ff7rt::bake_grid::Shutdown();
+  ff7rt::shown_sky::Shutdown();
   ff7rt::sun_map::Shutdown();
   ff7rt::mist::Shutdown();
   g_reflections_ready = false;  // before the probes: their passes are on the probes' root signature
@@ -869,11 +823,11 @@ void OnDestroyDevice(device* dev) {
   ff7rt::direct_light::Shutdown();
   g_probes_ready = false;
   ff7rt::probes::Shutdown();
-  g_glow_ready = false;
-  ff7rt::glow::Shutdown();
+  g_scan_ready = false;
+  ff7rt::lamp_scan::Shutdown();
   {
     std::lock_guard lock(g_lamps_mutex);
-    g_glow.Clear();
+    g_found_lamps.Clear();
   }
   g_fit_ready = false;
   ff7rt::scene_fit::Shutdown();
@@ -1129,10 +1083,6 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
         v[kSpikeGiStep + k] = 1e3 * static_cast<double>(ticks - last_step[k]) / ticks_a_second;
         last_step[k] = ticks;
       }
-      static uint64_t last_learn = 0;
-      const uint64_t learn = g_glow_learn_ticks.load(std::memory_order_relaxed);
-      v[kSpikeGlowLearn] = 1e3 * static_cast<double>(learn - last_learn) / ticks_a_second;
-      last_learn = learn;
     }
     {
       static uint64_t last_made = 0;
@@ -1261,18 +1211,6 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
   static uint64_t last_kind_ticks[kCbKinds] = {};
   static const double frequency = Frequency();
   ++frames;
-  static SkyRange sky_range;
-  if (g_gi_ready) {
-    float rgb[3];
-    uint32_t updates = 0;
-    // The fitted sky only: before its first update Level holds first_sky, which nothing of ours lights with now (the
-    // probes wait for the first update: probes.hlsl, ProbesWork). A LastSky seed counts as fitted (update count 1).
-    if (ff7rt::gi::ReadSky(rgb, &updates) && updates > 0) {
-      sky_range.Add(rgb);
-      for (int c = 0; c < 3; ++c) g_fitted_sky[c] = rgb[c];
-      g_sky_fitted = true;
-    }
-  }
   // Build 50: each time our scene stops or starts fitting the view (scene_fit.hpp; session 82's doors: the window's
   // counts alone did not say what failed), a line with that judgement's points, at most 20 a log window.
   static uint32_t fit_logged = 0, fit_flips = 0;  // the verdict last logged; lines this window
@@ -1388,9 +1326,8 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
   const uint64_t now = Now();
   const double seconds = (now - window_start) / frequency;
   if (seconds < g_log_seconds) return;
-  SaveLastSky();  // the fitted sky into the ini, when it has moved
   const double n = static_cast<double>(frames - last_frames);
-  char line[1024];
+  char line[2048];
   std::string text;
   snprintf(line, sizeof(line), "%.0f frames in %.1f s. Per frame:", n, seconds);
   text = line;
@@ -1436,8 +1373,7 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
                "draws staged %.0f (%.2f MB); the light draws: SampleGI %.2f, composites %.2f, sun %.2f, local lights "
                "%.2f, AO reader %.2f; in them the capture's scene: waiting for its lock %.2f, own draws %.2f, the "
                "batch %.2f, the scene %.2f; SampleGI's steps: bindings and the game's dispatch %.2f, the scene %.2f, "
-               "the fit %.2f, lamps %.2f (the glow lights' learning %.3f), the sky and the probes %.2f, the pixels "
-               "%.2f, the rest %.2f",
+               "the fit %.2f, lamps %.2f, the sky and the probes %.2f, the pixels %.2f, the rest %.2f",
                v[0], v[1 + kCbPipeline], v[1 + kCbChain], v[1 + kCbEnvironment], v[1 + kCbDraw], v[1 + kCbLight],
                v[1 + kCbClose], v[1 + kCbSubmit], v[1 + kCbPresent], v[kSpikePipelines], v[kSpikeParses],
                v[kSpikeParseMs], v[kSpikeSearches], v[kSpikeSearchMs], v[kSpikeBlas], v[kSpikeBlasTriangles] / 1e3,
@@ -1449,8 +1385,8 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
                v[kSpikeSceneWait], v[kSpikeSceneOwn], v[kSpikeSceneBatch], v[kSpikeSceneBuild],
                v[static_cast<size_t>(kSpikeGiStep) + kGiSetup], v[static_cast<size_t>(kSpikeGiStep) + kGiScene],
                v[static_cast<size_t>(kSpikeGiStep) + kGiFit], v[static_cast<size_t>(kSpikeGiStep) + kGiLamps],
-               v[kSpikeGlowLearn], v[static_cast<size_t>(kSpikeGiStep) + kGiProbes],
-               v[static_cast<size_t>(kSpikeGiStep) + kGiPixels], v[static_cast<size_t>(kSpikeGiStep) + kGiRest]);
+               v[static_cast<size_t>(kSpikeGiStep) + kGiProbes], v[static_cast<size_t>(kSpikeGiStep) + kGiPixels],
+               v[static_cast<size_t>(kSpikeGiStep) + kGiRest]);
       return std::string(part);
     };
     snprintf(line, sizeof(line),
@@ -1519,6 +1455,19 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
       last_dropped = st.replays_dropped;
     }
     {
+      static uint64_t last_held = 0, last_drawn = 0;
+      const uint64_t held = g_batches_held.load(), drawn = g_batches_drawn.load();
+      snprintf(line, sizeof(line),
+               "The level at once: batches surveyed with all the groups they hold, drawn or not: %llu; whose count was "
+               "not read, with the drawn ones alone: %llu (the last: pass %u, step %u, number %u).",
+               static_cast<unsigned long long>(held - last_held), static_cast<unsigned long long>(drawn - last_drawn),
+               static_cast<uint32_t>(g_batch_unread.load() >> 8 & 0xFF),
+               static_cast<uint32_t>(g_batch_unread.load() & 0xFF), static_cast<uint32_t>(g_batch_unread.load() >> 32));
+      if (held != last_held || drawn != last_drawn) g_part.Log(reshade::log::level::info, line);
+      last_held = held;
+      last_drawn = drawn;
+    }
+    {
       static uint64_t last_recorded = 0, last_skipped = 0, last_not_casting = 0, last_caster_draws = 0, last_masked = 0,
                       last_shadow = 0, last_left_out = 0, last_shadow_other = 0;
       std::string draw_why;
@@ -1583,6 +1532,10 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
                g_known_sun_projections.load(), g_sun_layouts_unknown.load(),
                static_cast<unsigned long long>(g_view_frames_unread.load()));
       std::string sun_line = line;
+      static uint64_t last_whole_suns = 0;
+      if (const uint64_t suns = g_whole_suns.load(); suns != last_whole_suns)
+        sun_line += " Drawn whole on the cast that the artists take it off: " +
+                    std::to_string(suns - std::exchange(last_whole_suns, suns)) + ".";
       static uint64_t last_copies = 0, last_whole = 0, last_uncopied = 0;
       const uint64_t copies = g_level_shadow_copies.load(), whole = g_level_shadow_whole.load(),
                      uncopied = g_level_shadow_skipped.load();
@@ -1802,73 +1755,31 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
                g_composite_clones.load(), g_composite_refused.load(), refused_why.empty() ? "" : ": ",
                refused_why.c_str(), g_known_sample_gi.load());
       std::string gi_line = line;
-      // The sky (gi.hpp, ReadSky): its colour in nits as the Level pass fitted it to the bake.
-      float sky[3] = {};
-      uint32_t sky_updates = 0;
-      bool room = false;
-      float guidance[4] = {}, ahead[ff7rt::bake_grid::kGridAhead] = {};
-      if (g_gi_ready && ff7rt::gi::ReadSky(sky, &sky_updates, &room, guidance, ahead)) {
-        if (room)
-          snprintf(line, sizeof(line), " The sky %.3g %.3g %.3g nits (none seen yet: by the sun, or by the room)",
-                   sky[0], sky[1], sky[2]);
-        else
-          snprintf(line, sizeof(line), " The sky %.3g %.3g %.3g nits, updated %u times", sky[0], sky[1], sky[2],
-                   sky_updates);
+      // The sky our rays find (sky.hpp), and the view.
+      if (g_gi_ready && g_sky_known.load(std::memory_order_relaxed)) {
+        const auto by = static_cast<ff7rt::Sky::By>(g_sky_by.load(std::memory_order_relaxed));
+        snprintf(line, sizeof(line), " The sky %.3g %.3g %.3g nits (%s); pre-exposure %.3g.",
+                 g_sky_nits[0].load(std::memory_order_relaxed), g_sky_nits[1].load(std::memory_order_relaxed),
+                 g_sky_nits[2].load(std::memory_order_relaxed),
+                 by == ff7rt::Sky::By::kSun       ? "by the sun"
+                 : by == ff7rt::Sky::By::kPicture ? "as the picture shows it"
+                                                  : "no sun, and none seen yet",
+                 g_view_exposure.load(std::memory_order_relaxed));
         gi_line += line;
-        if (!g_votes_known.load(std::memory_order_relaxed) ||
-            g_votes_missed.load(std::memory_order_relaxed) >= kVotesTried) {
+        float eye[6];
+        for (int i = 0; i < 6; ++i) eye[i] = g_view_camera[i].load(std::memory_order_relaxed);
+        constexpr float kDegrees = 57.29578f;
+        snprintf(line, sizeof(line), " Camera at %.0f %.0f %.0f, heading %.1f, pitch %.1f.", eye[0], eye[1], eye[2],
+                 std::atan2(eye[4], eye[3]) * kDegrees, std::atan2(eye[5], std::hypot(eye[3], eye[4])) * kDegrees);
+        gi_line += line;
+        if (const uint32_t misty = g_mist_fills.exchange(0, std::memory_order_relaxed); misty > 0) {
+          snprintf(line, sizeof(line), " The game's mist in our mirrors (%u frames).", misty);
+          gi_line += line;
+        } else {
           std::lock_guard lock(g_gi_mutex);
-          gi_line += " by the bake as it is stored" + (g_votes_why.empty() ? "" : " (" + g_votes_why + ")");
-        }
-        if (sky_range.any) {
-          snprintf(line, sizeof(line), " (over the window %.3g-%.3g, %.3g-%.3g, %.3g-%.3g)", sky_range.low[0],
-                   sky_range.high[0], sky_range.low[1], sky_range.high[1], sky_range.low[2], sky_range.high[2]);
-          gi_line += line;
-        }
-        gi_line += ".";
-        if (guidance[0] > 0) {
-          snprintf(line, sizeof(line), " Local bake P80 %.4g nits, secondary sun x%.5g, sky x%.5g; pre-exposure %.3g.",
-                   guidance[0], guidance[1], guidance[2], g_view_exposure.load(std::memory_order_relaxed));
-          gi_line += line;
-          float eye[6];
-          for (int i = 0; i < 6; ++i) eye[i] = g_view_camera[i].load(std::memory_order_relaxed);
-          constexpr float kDegrees = 57.29578f;
-          snprintf(line, sizeof(line), " Camera at %.0f %.0f %.0f, heading %.1f, pitch %.1f.", eye[0], eye[1], eye[2],
-                   std::atan2(eye[4], eye[3]) * kDegrees, std::atan2(eye[5], std::hypot(eye[3], eye[4])) * kDegrees);
-          gi_line += line;
-          if (guidance[3] > 0) {
-            snprintf(line, sizeof(line), " In the open %.4g nits.", guidance[3]);
-            gi_line += line;
-          }
-          const uint32_t fills = g_bake_grid_fills.exchange(0, std::memory_order_relaxed);
-          const uint32_t afresh = g_bake_grid_afresh.exchange(0, std::memory_order_relaxed);
-          if (fills > 0) {
-            snprintf(line, sizeof(line), " The day by the bake at each place (%u frames, made afresh %u times).", fills,
-                     afresh);
-            gi_line += line;
-            gi_line += " The bake from ahead, 0 to 64 m on:";
-            for (const float nits : ahead) {
-              if (nits < 0) snprintf(line, sizeof(line), " none");
-              else snprintf(line, sizeof(line), " %.3g", nits);
-              gi_line += line;
-            }
-            gi_line += " nits.";
-          } else {
-            std::lock_guard lock(g_gi_mutex);
-            gi_line += " The day by the view's bake alone";
-            if (!g_bake_grid_why.empty()) gi_line += ": " + g_bake_grid_why;
-            gi_line += ".";
-          }
-          if (const uint32_t misty = g_mist_fills.exchange(0, std::memory_order_relaxed); misty > 0) {
-            snprintf(line, sizeof(line), " The game's mist in our mirrors (%u frames).", misty);
-            gi_line += line;
-          } else {
-            std::lock_guard lock(g_gi_mutex);
-            gi_line += " No mist in our mirrors: " + g_mist_why + ".";
-          }
+          gi_line += " No mist in our mirrors: " + g_mist_why + ".";
         }
       }
-      sky_range = SkyRange{};
       // The sun it shines, as read at the sun's light draw (DeferredLightUniforms' Color and Direction).
       SunLight sun;
       {
@@ -2015,9 +1926,13 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
             "%u of them at once with the view (%u new views), %u moved; dropped in "
             "view %u, with their shot %u, beyond the reach %u, after %.0f s %u, past the most %u; no frustum %u; "
             "%zu lamps seen. At most %u given light beside their own, the strongest %.0f cd with it, at a white of "
-            "%.4g nits. "
+            "%.4g nits. Found in the picture: at most %u (%u of them unseen copies), by %u scans (at most %u cells "
+            "that glow); "
+            "%u asked for copies: %u the environment's, %u props, %u of them with copies. "
             "Their grid: at most %u entries, %u lamps in a "
-            "cell (%u by their own light, %u by the light beside it), cells up to %.0f cm; coarsened to fit at %u "
+            "cell (%u by their own light, %u by the light beside it), cells up to %.0f cm; the finer one round the "
+            "camera at most %u entries, %u lamps in a cell by the light beside it, at least %d cells a side; coarsened "
+            "to fit at %u "
             "updates, none at %u (every lamp tested). "
             "Pipelines: local lights %u, their layouts not understood %u.",
             g_probes_lamps ? "at the probes' hits" : "logged only",
@@ -2025,36 +1940,14 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
             static_cast<unsigned long long>(failed - last_failed), w.updates, w.most_drawn, w.most_kept, w.most_marked,
             w.most_gone, w.most_fading_in, w.most_fading_out, w.came, w.came_at_once, w.new_views, w.moved,
             w.dropped_in_view, w.dropped_shot, w.dropped_far, ff7rt::lamps::Settings{}.keep_seconds, w.dropped_old,
-            w.over, w.no_frustum, logged, w.most_lifted, w.strongest, w.white, w.grid_entries, w.grid_most,
-            w.grid_most_own, w.grid_most_lifted, w.grid_cell, w.grid_coarsened, w.grid_none,
-            g_known_local_lights.load(), g_local_light_layouts_unknown.load());
+            w.over, w.no_frustum, logged, w.most_lifted, w.strongest, w.white, w.most_found, w.most_copies, w.scans,
+            w.most_cells, w.asked, w.environments, w.props, w.with_copies, w.grid_entries, w.grid_most, w.grid_most_own,
+            w.grid_most_lifted, w.grid_cell, w.grid_near, w.grid_near_lifted, static_cast<int>(w.grid_near_side),
+            w.grid_coarsened, w.grid_none, g_known_local_lights.load(), g_local_light_layouts_unknown.load());
         g_part.Log(reshade::log::level::info, line);
       }
       last_lamp_draws = draws;
       last_failed = failed;
-    }
-    {
-      // Stage 7 item 6: the glowing props kept as lights (the path-traced mode).
-      GlowWindow gw;
-      {
-        std::lock_guard lock(g_lamps_mutex);
-        gw = g_glow_window;
-        g_glow_window = GlowWindow{};
-      }
-      if (gw.updates != 0 || gw.stale != 0 || gw.no_view != 0) {
-        snprintf(line, sizeof(line),
-                 "Glow lights: at %u updates at most %u glowing props found and %u pieces made, %u props kept and %u "
-                 "lights given (%u pending); %u came, %u of them at once with the view (%u new views), %u followed; "
-                 "dropped in view %u, beyond the reach %u, after %.0f s %u, past the most %u; past the lights' "
-                 "room at most %u props (%u of them going), %u cut at once; finds older than a second %u, without a "
-                 "frustum %u. Their tree: at most %u nodes, %u steps from its root to a light. The brightest light "
-                 "given: %.0f nits. At most %u props given more light than they glow with, the strongest %.0f cd.",
-                 gw.updates, gw.most_found, gw.most_made, gw.most_props, gw.most_given, gw.most_pending, gw.came,
-                 gw.came_at_once, gw.new_views, gw.followed, gw.dropped_in_view, gw.dropped_far,
-                 ff7rt::glow::KeptSettings().keep_seconds, gw.dropped_old, gw.over, gw.most_past, gw.most_going, gw.cut,
-                 gw.stale, gw.no_view, gw.tree_nodes, gw.tree_depth, gw.brightest, gw.most_lifted, gw.strongest);
-        g_part.Log(reshade::log::level::info, line);
-      }
     }
     {
       // The bounce cache's health (probes::Health): the window's frames the GPU finished.
@@ -2066,18 +1959,19 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
       }
       if (hw.frames != 0) {
         const double px = hw.pixels > 0 ? static_cast<double>(hw.pixels) : 1.0;
-        snprintf(line, sizeof(line),
-                 "Health: %u frames; at the sampled pixels ours %.2f a pixel against the bake's %.2f (a frame's most "
-                 "%.2fx it), the glow pass's %.2f; ours past 16x the bake %llu of %llu, the bake ours %llu; the "
-                 "brightest ours %.0f, bake %.0f, glow %.0f; cells past 8x their last %llu, not finite %llu, the "
-                 "brightest %.0f (an update's own %.0f: lamps %.0f, glow lights %.0f; its ray's %.0f); emission past "
-                 "80 %llu, the brightest read %.0f; runs of lines %u.",
-                 hw.frames, hw.pixel_sum / px, hw.bake_sum / px, hw.ratio_most, hw.glow_sum / px,
-                 static_cast<unsigned long long>(hw.pixels_bright), static_cast<unsigned long long>(hw.pixels),
-                 static_cast<unsigned long long>(hw.pixels_ours), hw.pixel_most, hw.bake_most, hw.glow_most,
-                 static_cast<unsigned long long>(hw.cells_jumped), static_cast<unsigned long long>(hw.unfinite),
-                 hw.cell_most, hw.direct_most, hw.lamps_most, hw.glows_most, hw.bounced_most,
-                 static_cast<unsigned long long>(hw.injected_capped), hw.emission_most, hw.runs);
+        snprintf(
+            line, sizeof(line),
+            "Health: %u frames; at the sampled pixels ours %.2f a pixel, %.3fx the white (a frame's most %.2fx); past "
+            "16x the white %llu of %llu; the brightest %.0f; cells past 8x their last %llu, not finite %llu, the "
+            "brightest %.0f (an update's own %.0f: lamps %.0f; its ray's %.0f); emission past 80 %llu, the brightest "
+            "read %.0f; runs of lines %u. The eye: the day shown x%.2f (%.2f to %.2f), the place %.2f stops from the "
+            "white, open %.2f.",
+            hw.frames, hw.pixel_sum / px, hw.white_sum > 0 ? hw.pixel_sum / hw.white_sum : 0.0, hw.ratio_most,
+            static_cast<unsigned long long>(hw.pixels_bright), static_cast<unsigned long long>(hw.pixels),
+            hw.pixel_most, static_cast<unsigned long long>(hw.cells_jumped),
+            static_cast<unsigned long long>(hw.unfinite), hw.cell_most, hw.direct_most, hw.lamps_most, hw.bounced_most,
+            static_cast<unsigned long long>(hw.injected_capped), hw.emission_most, hw.runs, hw.eye,
+            std::min(hw.eye_least, hw.eye_most), hw.eye_most, hw.eye_sees, hw.eye_open);
         g_part.Log(reshade::log::level::info, line);
       }
     }
@@ -2228,9 +2122,7 @@ void Initialize() {
   g_show_state = g_part.ReadIniInt(L"ShowState", 0) != 0;
   g_glossy_motion_log = g_part.ReadIniInt(L"GlossyMotionLog", 0) != 0;
   // The game's passes that ours replace, under our scene's fit predicate where ours run; 0, the game's always drawn.
-  // Not its reflections: a rough surface keeps a share of them (fill_light.hlsli).
-  g_skip_ssr = false;
-  g_skip_ao = g_skip_sun_projection = g_part.ReadIniInt(L"SkipGamePasses", 1) != 0;
+  g_skip_ssr = g_skip_ao = g_skip_sun_projection = g_part.ReadIniInt(L"SkipGamePasses", 1) != 0;
   g_reflections_key = std::clamp(g_part.ReadIniInt(L"ReflectionsKey", 0), 0, 255);
   // Old shadow-only INIs had RrFormEffects=3. GI and reflections always need their RR variants.
   g_rr_effects = g_diagnostics ? static_cast<uint32_t>(g_part.ReadIniInt(L"RrFormEffects", kRrAll)) & kRrAll : kRrAll;
@@ -2238,7 +2130,6 @@ void Initialize() {
   g_rr_form_key = std::clamp(g_part.ReadIniInt(L"RrFormKey", 0), 0, 255);
   g_rr_hits = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"RrFormHits", 1), 1, 2));
   g_bounce_cache = g_part.ReadIniInt(L"BounceCache", 1) != 0;
-  g_glow_lights = g_diagnostics && g_part.ReadIniInt(L"GlowLights", 0) != 0;
   g_rr_character_hits = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"RrCharacterHits", 2), 1, 2));
   g_bounce_cache_key = std::clamp(g_part.ReadIniInt(L"BounceCacheKey", 0), 0, 255);
   g_props_as_environment = g_part.ReadIniInt(L"PropsAsEnvironment", 1) != 0;
@@ -2379,6 +2270,28 @@ extern "C" __declspec(dllexport) int FF7RT_SubsurfaceGuide(void** texture, unsig
   return 1;
 }
 static_assert(std::is_same_v<decltype(&FF7RT_SubsurfaceGuide), ff7r::links::SubsurfaceGuideFn>);
+
+// The finished colour and the scene's depth, for the light of a sky without a sun (shown_sky.hpp).
+extern "C" __declspec(dllexport) void FF7RT_SceneShown(void* list, void* color, void* depth, unsigned width,
+                                                       unsigned height, float pre_exposure) {
+  if (!GiOn() || !g_gi_ready) return;
+  auto* const commands = static_cast<ID3D12GraphicsCommandList*>(list);
+  if (!ff7rt::shown_sky::ready()) {
+    // Made by the list's own device: both are ReShade's here, which takes a heap for one of its own (our other passes'
+    // list and device are the game's; with the wrong one of the two the game ended at its title, 2026-12-28).
+    static std::atomic<bool> failed{false};
+    Microsoft::WRL::ComPtr<ID3D12Device> device;
+    if (failed || FAILED(commands->GetDevice(IID_PPV_ARGS(&device)))) return;
+    if (std::string error; !ff7rt::shown_sky::Initialize(device.Get(), &error)) {
+      failed = true;
+      g_part.Log(reshade::log::level::warning, "No light of a sky without a sun: " + error);
+      return;
+    }
+  }
+  ff7rt::shown_sky::Record(commands, static_cast<ID3D12Resource*>(color), static_cast<ID3D12Resource*>(depth), width,
+                           height, pre_exposure);
+}
+static_assert(std::is_same_v<decltype(&FF7RT_SceneShown), ff7r::links::SceneShownFn>);
 
 namespace ff7rt::addon {
 namespace {
@@ -2564,6 +2477,7 @@ void Link() {
   ff7r::links::LightingWanted().fn = &FF7RT_LightingWanted;
   ff7r::links::SpecularHitDistance().fn = &FF7RT_SpecularHitDistance;
   ff7r::links::SubsurfaceGuide().fn = &FF7RT_SubsurfaceGuide;
+  ff7r::links::SceneShown().fn = &FF7RT_SceneShown;
 }
 
 }  // namespace

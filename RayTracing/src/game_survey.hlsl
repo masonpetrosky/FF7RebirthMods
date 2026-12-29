@@ -4,9 +4,10 @@
 // Compiled once per pass kind (KIND). Our own resources live in register space 99.
 //   Clear:    zeroes this dispatch's survey record.
 //   Mark:     the dispatch's work list, read exactly as the game's shader reads it, marks the array elements (rendering
-//             groups) it references. Only marked elements are ever read below: an element the dispatch does not
-//             reference may be a stale descriptor, and reading one can hang the GPU. Elements past 63 are counted,
-//             never marked.
+//             groups) it references, and all the elements the game says the batch has (held_groups), drawn or not: a
+//             group out of view or hidden is a wall to our rays all the same (docs/recon.md, "The level at once").
+//             Only marked elements are ever read below: one past the batch's count may be a stale descriptor, and
+//             reading one can hang the GPU. Elements past 63 are counted, never marked.
 //   Describe: per marked element its fingerprint (a hash of its control points: their count, stride and first 64
 //             records; the same in every pass of the group) and its arrays' sizes (GetDimensions).
 //   Copy:     for each copy request (a fingerprint and destinations in our arena), the arrays of the marked element
@@ -177,7 +178,7 @@ cbuffer Ours : register(b0, space99) {
   uint soup_total;      // base pass: the soup buffer's size in triangles: every write is checked against it
   uint copies_bytes;    // base pass decode: our copies' size (Copies): every read is checked against it
   uint uv_sets;         // half2 entries per vertex in this draw, zero when unavailable
-  uint decode_request;  // zero-based slot in the mixed batch
+  uint decode_request;  // zero-based slot in the mixed batch (Mark: the groups the batch holds, held_groups)
   uint groups_x;        // groups per row of this request's decode dispatch
   uint residency_offset, residency_bytes, watch_count;
 };
@@ -192,9 +193,9 @@ static const uint kNotFound = 0xFFFFFFFFu;
 
 // Survey record (survey_offset + ...):
 //   header  +0 kind, +4 work count as the game reads it, +8 entries scanned, +12 entries past element 63,
-//           +16 referenced mask (two words), +24 the dispatch's group base (base pass: Counts.x; meshlet pass:
+//           +16 marked mask (two words), +24 the dispatch's group base (base pass: Counts.x; meshlet pass:
 //           BatchableCountsParameters.y; global group = base + element; culling, LOD: 0), +28 Counts.y (base pass)
-//           or BatchableCountsParameters' count index (chains)
+//           or BatchableCountsParameters' count index (chains), +40 the mask of those the work list references alone
 //   element e at +64 + 64 e: fingerprint (two words), control point count and stride, then per array its element
 //           count and stride (structured; typed buffers: stride 0); culling pass: +40 a hash of the resident mips;
 //           culling, base and shadow mesh passes: +48 the group's origin (three floats; the CPU takes the culling
@@ -227,9 +228,10 @@ static const uint kSurveyBytes = kRangesAt + kRequestSlots * 20;
 
 void MarkElement(uint element) {
   uint previous;
-  if (element < kElements)
+  if (element < kElements) {
     Survey.InterlockedOr(survey_offset + 16 + (element / 32) * 4, 1u << (element % 32), previous);
-  else
+    Survey.InterlockedOr(survey_offset + 40 + (element / 32) * 4, 1u << (element % 32), previous);
+  } else
     Survey.InterlockedAdd(survey_offset + 12, 1, previous);
 }
 
@@ -287,6 +289,12 @@ uint EntryElement(uint i) {
 [numthreads(64, 1, 1)] void Mark(uint3 thread : SV_DispatchThreadID) {
   const uint count = WorkCount();
   const uint scanned = min(count, list_capacity);
+  // (A thread an element: the dispatch is 64 groups of 64.)
+  const uint held_groups = decode_request;  // the game's own count of the batch's groups (survey.hpp, held)
+  if (thread.x < min(held_groups, kElements)) {
+    uint previous;
+    Survey.InterlockedOr(survey_offset + 16 + (thread.x / 32) * 4, 1u << (thread.x % 32), previous);
+  }
   if (thread.x == 0) {
 #if KIND == KIND_CULLING
     const uint raw = NumCulledControlPointsSRV[BatchableCountsParameters.w * 4], index = BatchableCountsParameters.w;

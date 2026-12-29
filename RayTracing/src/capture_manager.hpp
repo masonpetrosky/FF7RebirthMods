@@ -111,8 +111,9 @@ struct DrawRecord {
   // hair, or something else (alpha.hlsli, kAlphaClothes). A shadow pass's draw does not say.
   enum class Cut : uint8_t { kUnsaid, kHair, kOther };
   Cut cut = Cut::kUnsaid;
-  bool body = false;      // its base pass draws it as skin, hair, fur or eyes (DrawLayout::of_body)
-  uint64_t material = 0;  // its pixel shader's digest, the first half
+  bool body = false;       // its base pass draws it as skin, hair, fur or eyes (DrawLayout::of_body)
+  bool one_sided = false;  // its pipeline leaves out faces seen from behind (a shadow pass's draw does not say)
+  uint64_t material = 0;   // its pixel shader's digest, the first half
   D3D12_GPU_DESCRIPTOR_HANDLE mask = {};
   // ... and of one that a second texture cuts out too (draw_pipelines.hpp, DrawLayout::strands): that texture, the one
   // that says where it does, and how far behind a vertex's first UVs those for it are.
@@ -188,7 +189,12 @@ struct ListWork {
   State survey = State::kCommon, copies = State::kCommon, work = State::kCommon, soup = State::kCommon,
         soup_uv = State::kCommon, masks = State::kCommon, records_state = State::kCommon,
         scene_instances = State::kCommon, draw_instances = State::kCommon, stage = State::kCommon,
-        albedo = State::kCommon, albedo_records = State::kCommon, sections = State::kCommon;
+        albedo = State::kCommon, albedo_records = State::kCommon, sections = State::kCommon, places = State::kCommon;
+  // One of its props, whose descriptor the game's table of all of them is copied through at its close (WantPlaces).
+  struct {
+    ID3D12DescriptorHeap* heap = nullptr;
+    D3D12_GPU_DESCRIPTOR_HANDLE scene = {};
+  } places_from;
   // Reset fields while keeping vector capacities so steady-state frames avoid RHI-thread allocations.
   void Clear() {
     ListWork fresh;
@@ -332,10 +338,15 @@ class Manager {
     uint32_t serial = 0, frame = 0;
     D3D12_GPU_VIRTUAL_ADDRESS albedo_tiles = 0, soup = 0;
     uint32_t albedo_tile_count = 0;
-    // Stage 7 item 6: its instance descriptions, from its first (the environment's, then kSceneDrawSlots of
-    // characters and props); readable at AtGiPass (glow.hpp's find).
+    // Its instance descriptions, readable, from its first (the environment's, then kSceneDrawSlots of characters and
+    // props): lamp_scan.hpp's copies.
     D3D12_GPU_VIRTUAL_ADDRESS instances = 0;
+    // The game's table of its props as last copied (scene_places.h), readable; 0 while nobody has wanted it for a
+    // while.
+    D3D12_GPU_VIRTUAL_ADDRESS places = 0;
   };
+  // Has the game's table of its props copied, at the close of the next list that draws one (SceneView::places).
+  void WantPlaces();
   void AlphaLimits(uint32_t limits[3]) const;
   // `bound_heap`: the shader-visible view heap the game has bound in `list` here, when the caller knows it. The list's
   // own characters and props of the view, drawn before this point with descriptors in that heap, then join the scene
@@ -388,7 +399,7 @@ class Manager {
     uint64_t prop_uvs_staged = 0, prop_uvs_missed = 0;  // cut-out props' UVs copied; not there when a build wanted them
     // A prop's draws that name no mask, cut out by the one another draw of their section named; those left out because
     // their batch built the section otherwise; and cut-out ones of a mesh that their batch has drawn solid too.
-    uint64_t draws_mask_lent = 0, sections_at_odds = 0, draws_layers = 0;
+    uint64_t draws_mask_lent = 0, sections_at_odds = 0, draws_layers = 0, draws_one_sided = 0;
     uint64_t sections_built = 0, sections_refit = 0, sections_kept = 0, sections_waiting = 0, sections_dropped = 0;
     uint64_t scene_environments = 0, scene_tlases = 0, scene_no_globals = 0, scene_no_tables = 0, late_draw_lists = 0;
     uint64_t scene_draws_over = 0, scene_copies = 0, scenes_counted = 0, scene_groups_left_out = 0;

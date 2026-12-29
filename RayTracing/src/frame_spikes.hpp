@@ -5,8 +5,8 @@
 // slowest present, each value's mean over all its presents (what a frame of ours costs when nothing spikes) and its
 // kWorst worst spikes by how much later than the median they came, and its slowest present with its values where
 // that was no spike (session 112: frames 10 ms over a 19.5 ms median at a sprint's end, 1.53x it, came and went
-// with the glow lights, and the window showed only that our callbacks took 7 ms in one of its presents). Of a long
-// slow stretch only the first kRecent / 2 + 1 presents are spikes (the median follows it then): a stretch is a
+// with lights we have no more, and the window showed only that our callbacks took 7 ms in one of its presents). Of a
+// long slow stretch only the first kRecent / 2 + 1 presents are spikes (the median follows it then): a stretch is a
 // lower frame rate, not a spike.
 // SPDX-License-Identifier: MIT
 

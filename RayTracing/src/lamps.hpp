@@ -64,16 +64,17 @@ struct Lamp {
   // is recent: a probe whose rays meet its reach then follows its light at the base hysteresis (probes.hlsl). A lamp
   // gone is given on that long with no colour, its mark alone. The others are for path tracing's direct light, which
   // takes the place of the game's light draws: it lights by the lamps the game drew this frame, each at the game's own
-  // brightness, whatever the fade `color` is in for the bounced light. A glow light's: how open its sides are
-  // (glow.hpp).
+  // brightness, whatever the fade `color` is in for the bounced light.
   uint32_t marked;
-  // A game light uses zero or a stamped index into its angular image pool.
-  // Glow lights use the section and cell without the high bit.
+  // A game light uses zero or a stamped index into its angular image pool, a lamp found in the picture its number
+  // there, without the high bit (found_lamps.hpp).
   uint32_t key;
-  uint32_t GlowKey() const { return (key & FF7RT_PATTERN_BIT) != 0 ? 0 : key; }
-  // Game lamps: 1 for a broad unshadowed spot, -1 for a lamp the game shadows, else 0. Glow: area against axis
-  // (glow.hpp).
+  uint32_t FoundKey() const { return (key & FF7RT_PATTERN_BIT) != 0 ? 0 : key; }
+  // 1 for a broad unshadowed spot, -1 for a lamp the game shadows, else 0.
   float extra;
+  // The artists put such spots beside a face for a shot, often behind the set's walls. Nothing in the scene shines
+  // there, so our light has none of them (docs/look.md, rule 1).
+  bool FromNowhere() const { return extra > 0; }
 };
 static_assert(sizeof(Lamp) == 64, "lamps.hlsli's Lamp");
 
@@ -99,9 +100,8 @@ bool FromUniforms(const GameUniforms& u, Lamp* lamp);
 // FMath::ComputeBoundingSphereForCone), world, cm.
 void CullSphere(const Lamp& lamp, float centre[3], float* radius);
 
-// The sphere whose view says whether the game would draw the light's source (the kept list's in-view rules): a
-// lamp's cull sphere; a glow light's (Lamp::key) the piece of its prop, at its centre with its source radius (the
-// game draws a prop while its own bound meets the view, whatever its light reaches).
+// The sphere whose view says whether the game would draw the light's source (the kept list's in-view rules): a lamp's
+// cull sphere; that of one found in the picture (Lamp::FoundKey) what glows itself, at its middle and as large.
 void ViewSphere(const Lamp& lamp, float centre[3], float* radius);
 
 // Whether a sphere (world, cm) meets the view's frustum: `clip` the View's TranslatedWorldToClip (row-major as the game
@@ -215,27 +215,14 @@ struct Settings {
   // pre-exposure; 0: the last one known, and while none is no lamp is given any). With a lamp new in play it comes in
   // over fade_seconds, whether or not that came with the view: it reaches farther than the lamp the game draws, into
   // what the last picture showed without it. A change of the white is followed over white_seconds. At a cut all of it
-  // is there at once; and the engine may know a cut's own white some updates late (white_late), which makes it a cut
-  // again: `next_shot` its number then (as NewView's).
+  // is there at once. Two things of a cut's may come `late` updates after it: its own white, and the lamps found in its
+  // picture (found_lamps.hpp). They are there at once too and make it a cut again: `next_shot` its number then (as
+  // NewView's).
   LiftSettings lift;
   float white = 0;
   double white_seconds = 0.5;
-  uint32_t white_late = 8;
+  uint32_t late = 8;
   int next_shot = -1;
-  // Stage 7 item 6, the glowing props (glow.hpp): lights we find, not the game's, that may move (the prop moved) or
-  // change their key (the game drew another of the prop's meshes, a coarser one far off). Following, a kept light
-  // that is not the same light as one found (SameLight) is the nearest found within follow_near cm, or follow_share
-  // of the larger source radius, whatever its key (the nearest pairs first). Nothing farther: a row of the same
-  // bulbs would trade lights as one left the view and another came into it. One in view and not found is gone
-  // after settle_missed updates if it came or moved within settle_seconds; else never for that (the game culls a
-  // prop hidden behind a wall), only out of reach or keep_seconds on.
-  bool follow = false;
-  float follow_near = 25, follow_share = 0.5f;
-  double settle_seconds = 1.0;
-  uint32_t settle_missed = 8;
-  // A new lamp is kept once found in this many updates in a row (1: at once); till then it is pending, given
-  // nothing. Whether it came with the view is judged by the view before it was first found.
-  uint32_t confirm_updates = 1;
 };
 
 struct Stats {
@@ -250,12 +237,11 @@ struct Stats {
   // whether the update's view was a new one (the first, or a camera cut's).
   uint32_t came = 0, came_at_once = 0;
   bool new_view = false;
-  uint32_t cut = 0;       // the lamps a camera cut brought, took or gave another light (KeptList::NewView's `shot`)
-  uint32_t pending = 0;   // Settings::confirm_updates: new lamps not yet kept
-  uint32_t lifted = 0;    // Settings::lift: the kept lamps given light beside their own,
-  float strongest = 0;    // the most one has with it (cd),
-  float white = 0;        // and the white they go by (nits)
-  uint32_t followed = 0;  // Settings::follow and move_near: kept lamps found moved (or with another key)
+  uint32_t cut = 0;     // the lamps a camera cut brought, took or gave another light (KeptList::NewView's `shot`)
+  uint32_t lifted = 0;  // Settings::lift: the kept lamps given light beside their own,
+  float strongest = 0;  // the most one has with it (cd),
+  float white = 0;      // and the white they go by (nits)
+  uint32_t moved = 0;   // Settings::move_near: kept lamps found moved
   // The box round twice the reach of `cut`'s lamps (world, cm; none: its low side over its high): past it a lamp's
   // light comes off what it lights alone, seen small.
   float cut_low[3] = {1e30f, 1e30f, 1e30f}, cut_high[3] = {-1e30f, -1e30f, -1e30f};
@@ -304,11 +290,7 @@ class KeptList {
     float fade;
     bool leaving;
     uint32_t prev_given_index = ~0u;
-    // Settings::follow: when it came and when it last moved (s); Settings::confirm_updates: the updates in a row a
-    // pending lamp was found, and whether it came with the view (judged at its first).
-    double came = 0, moved = -1e30;
-    uint32_t seen = 0;
-    bool at_once = false;
+    double came = 0;  // when (s)
     // The direct light's (Lamp::marked): the game drew it this update; and drew the very same lamp the update before.
     bool drawn = false, steady = false;
     // The shots (NewView starts one) it was drawn in, and the last of them.
@@ -330,12 +312,11 @@ class KeptList {
   uint32_t shot_ = 0;
   int view_shot_ = -1;  // NewView's `shot` for the next update
   std::vector<Entry> entries_;
-  std::vector<Entry> gone_;     // lamps gone, their marks running out
-  std::vector<Entry> pending_;  // new lamps not yet found Settings::confirm_updates times in a row
+  std::vector<Entry> gone_;  // lamps gone, their marks running out
   std::vector<Lamp> lamps_, given_;
   std::vector<uint32_t> remap_, before_;
   float white_ = 0;
-  uint32_t white_late_ = 0;  // updates left in which a jump of it is a cut's
+  uint32_t late_ = 0;  // updates left in which a jump of it, or a lamp found, is a cut's
   LiftSettings lift_;
   std::vector<Lamp> own_;  // (for LiftsFor: the kept lamps as the game has them)
   std::vector<Lift> lifts_;
@@ -360,20 +341,29 @@ float FadeShare(float f);
 
 // The lamps' world grid (docs/plan.md, stage 6, "Every lamp, through a grid"): written after a frame's lamps in their
 // upload slot, so that a hit tests only the lamps whose cull sphere meets its cell (lamps.hlsli, LampsOverPi; capture
-// 9367: at most 6 of 125 lamps reach a point). Its bytes, in words: origin (world, cm, float3), 1 / the cell's size
-// (float); the cells along x, y, z (uint3; 0: no grid, every lamp tested), the entries' start in bytes from the grid's
-// start (uint); then a uint2 a cell, x fastest: lamp_marks.h's words of what it lists; then the entries, a uint each: a
+// 9367: at most 6 of 125 lamps reach a point). Two grids: a wide one over every lamp's sphere, and near the camera one
+// of finer cells, read first (the ship's hall with its 529 lamps: a cell of the wide one, 5.3 m, lists 75 that bring a
+// light beside their own, one of 1.5 m at most 44: path tracing's direct light 0.3 to 0.4 ms a frame less). Their
+// headers, in words: origin (world, cm, float3), 1 / the cell's size (float); the cells along x, y, z (uint3; 0: no
+// such grid; without the wide one every lamp is tested), the entries' start in bytes from the headers' start (uint);
+// then for each grid a uint2 a cell, x fastest: lamp_marks.h's words of what it lists; then the entries, a uint each: a
 // lamp's index in the low 16 bits. A cell lists first the lamps that have no light but the game's, then of those with
 // one beside it (lamp_lift.hpp) those whose own light reaches the cell and then the rest, each in the lamps' order;
 // last the gone ones (no colour: there for their marks). So the direct light reads the lamps that the game would light
 // the cell by, and no more for the light that others have been given. Of those with such a light the high 16 bits of an
 // entry say how much of it there is theirs, summed up to and with each, in 65535ths: by that a surface draws one.
-constexpr uint32_t kGridHeaderBytes = 32;
+constexpr uint32_t kGridHeaderBytes = 64;
 constexpr uint32_t kGridMaxCells = 4096;
 constexpr uint32_t kGridMaxEntries = 16384;
 constexpr float kGridMinCell = 50;  // cm
-constexpr uint64_t kGridMaxBytes = kGridHeaderBytes + uint64_t{kGridMaxCells} * 8 + uint64_t{kGridMaxEntries} * 4;
-// What BuildGrid made, for the log and the tests.
+// The near one: 30 m a side, the camera in its middle; less (12 at the least) where the lists would not fit.
+constexpr uint32_t kNearGridSide = 20;
+constexpr float kNearGridCell = 150;  // cm
+constexpr uint32_t kNearGridMaxEntries = 65535;
+constexpr uint64_t kGridMaxBytes = kGridHeaderBytes +
+                                   (uint64_t{kGridMaxCells} + kNearGridSide * kNearGridSide * kNearGridSide) * 8 +
+                                   (uint64_t{kGridMaxEntries} + kNearGridMaxEntries) * 4;
+// What BuildGrid made, for the log and the tests: the wide grid.
 struct GridStats {
   uint32_t dims[3] = {};  // 0: no cells, every lamp tested at every hit
   float cell = 0;         // cm
@@ -381,12 +371,17 @@ struct GridStats {
   // The most lamps a cell lists; the most whose own light reaches one, and the most that bring it one beside that.
   uint32_t most = 0, most_own = 0, most_lifted = 0;
   uint32_t coarsened = 0;  // times its cells were grown to keep within kGridMaxEntries
+  // The near one: its entries (0: none), the most by their own light in a cell and by one beside it.
+  uint32_t near_side = 0;  // cells
+  uint32_t near_entries = 0, near_own = 0, near_lifted = 0;
 };
 // The grid over `count` lamps' cull spheres (a gone lamp's too: its mark reaches as far), cubic cells of at least
 // kGridMinCell, as many as kGridMaxCells allow; past kGridMaxEntries, cells 1.25 times larger until they fit (build 45:
 // before, the header alone, every lamp tested at every hit; session 79, a short walk at The Hold's bar: 400 lamps given
 // and the ambient light's pixel pass 1.2 ms slower until the 180 gone ones left). The header alone only when every lamp
-// in one cell is past kGridMaxEntries. Appends its bytes to `out`; `stats`, if given, what it made.
-void BuildGrid(const Lamp* lamps, uint32_t count, std::vector<uint8_t>* out, GridStats* stats = nullptr);
+// in one cell is past kGridMaxEntries. `eye`: the camera (world, cm), for the near one; none without it. Appends its
+// bytes to `out`; `stats`, if given, what it made.
+void BuildGrid(const Lamp* lamps, uint32_t count, std::vector<uint8_t>* out, GridStats* stats = nullptr,
+               const float* eye = nullptr);
 
 }  // namespace ff7rt::lamps

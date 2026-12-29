@@ -2,7 +2,8 @@
 (shared analysis Python).
 
 tools/compare_film.py record FOLDER MODE flight|CHAPTER [--seconds S] [--gain 1] [--unfilmed] [--ini KEY=VALUE ...]
-tools/compare_film.py hold FOLDER CHAPTER SHOT AFTER --light NAME:TOGGLES ... [--seconds S] [--settle 1200]
+tools/compare_film.py hold FOLDER flight|CHAPTER SHOT AFTER [--also SHOT AFTER ...] --light NAME[@SETTLE]:TOGGLES ...
+                           [--seconds S] [--settle 1200]
 tools/compare_film.py stills FOLDER
 tools/compare_film.py fps FOLDER [FROM TO] [--check]
 
@@ -19,7 +20,10 @@ record  one session: the Chapter 12 flight (its save opens on it) or the opening
 hold    one moment of CHAPTER's opening in several lights: filmed with path tracing as record does (--seconds of it), and
         AFTER seconds into its shot number SHOT (the first is 1) the game's clock is held. There each --light, by the
         frame capturer's toggles ("fire2:path_traced=1,gi=1,reflections=1,fire_times=200"), has --settle presents to
-        come to rest and is taken once. The exposure is held with the clock. Ends with the stills.
+        come to rest, or its own number of them ("fire2@300:..."), and is taken once. The exposure is held with the clock.
+        --also: then the game goes on to a later moment, SHOT counted from the one before, for stills named NAME_2 (_3).
+        The flight's shots are counted from its first one 2.5 s or more after a cut. --seconds 0 films nothing. Ends
+        with the stills.
 stills  the first frame of each of a session's captures (hold's, or a drive.py session's film= steps) as the film shows
         it: FOLDER/NAME-4k.png.
 fps     frames a second between two seconds of the film (all of it without them): mean, median, the slowest 1%, and
@@ -120,11 +124,19 @@ def film(folder, seconds, gain):
     return codes == (0, 0, 0)
 
 
+def scene_of(name):
+    """The chapter of a scene's name (None: the flight), and the save to open it from."""
+    if name == "flight":
+        return None, ROOT / "build/test_saves/ch12_bronco_start.sav"
+    if not 1 <= int(name) <= chapter_tour.CHAPTERS:
+        raise ValueError(f"Chapters run from 1 to {chapter_tour.CHAPTERS}")
+    return int(name), chapter_tour.SAVE
+
+
 def record(args):
     if not perf.monitor_on():
         sys.exit(perf.NO_MONITOR)
-    chapter = None if args.scene == "flight" else int(args.scene)
-    save = chapter_tour.SAVE if chapter else ROOT / "build/test_saves/ch12_bronco_start.sav"
+    chapter, save = scene_of(args.scene)
 
     def run(started):
         if chapter:
@@ -141,61 +153,82 @@ def record(args):
     return done
 
 
-def shots_of(text, since):
-    """When the shots of a chapter's opening began, by a log's camera cuts after `since` (seconds of the day). The load
-    makes a few cuts of its own within a second; the first shot comes after seconds of black."""
+def cuts_of(text, since):
+    """When a log's camera cuts after `since` came (seconds of the day)."""
     cuts = [int(h) * 3600 + int(m) * 60 + int(s) + int(ms) / 1000 for h, m, s, ms in CUTS.findall(text)]
-    cuts = [at for at in cuts if at >= since]
+    return [at for at in cuts if at >= since]
+
+
+def shots_of(text, since):
+    """When the shots of a chapter's opening began, by those cuts. The load makes a few cuts of its own within a second;
+    the first shot comes after seconds of black."""
+    cuts = cuts_of(text, since)
     first = next((i for i in range(1, len(cuts)) if cuts[i] - cuts[i - 1] >= LOADED), len(cuts))
     return cuts[first:]
+
+
+def held_step(light, settle, moment=1):
+    """A light's name and its step of the frame capturer's sequence: NAME[@SETTLE]:TOGGLES."""
+    name, toggles = light.split(":", 1)
+    name, _, own = name.partition("@")
+    name += f"_{moment}" if moment > 1 else ""
+    return name, f"{name}:1:{int(own or settle)}:{toggles}"
 
 
 def hold(args):
     if not perf.monitor_on():
         sys.exit(perf.NO_MONITOR)
-    lights = dict(light.split(":", 1) for light in args.light)
+    moments = [(args.shot, args.after), *((int(shot), float(after)) for shot, after in args.also)]
+    lights = [dict(held_step(light, args.settle, i) for light in args.light) for i in range(1, len(moments) + 1)]
+    chapter, save = scene_of(args.scene)
     settings = settings_of("pt") | {"CaptureKey": str(drive.CAPTURE_KEY), "DumpFolder": str(args.folder)}
     settings |= {"CaptureSequence": "none:1:1"} | dict(pair.split("=", 1) for pair in args.ini)
 
-    def until_moment(started, since):
-        end = time.monotonic() + args.seconds + 60
+    def until_moment(started, since, shot, after, shots_in):
+        end = time.monotonic() + args.seconds + 120
         while time.monotonic() < end:
-            shots = shots_of(game.log_since(started), since)
-            if len(shots) >= args.shot:
-                time.sleep(max(shots[args.shot - 1] + args.after - drive.day_second(), 0))
-                late = drive.day_second() - shots[args.shot - 1] - args.after
+            shots = shots_in(game.log_since(started), since)
+            if len(shots) >= shot:
+                time.sleep(max(shots[shot - 1] + after - drive.day_second(), 0))
+                late = drive.day_second() - shots[shot - 1] - after
                 began = ", ".join(f"{at - shots[0]:.2f}" for at in shots)
-                print(
-                    f"{game.now()} held in shot {args.shot}, {late:.2f} s late; the shots began at {began}", flush=True
-                )
+                print(f"{game.now()} held in shot {shot}, {late:.2f} s late; the shots began at {began}", flush=True)
                 return True
             time.sleep(0.05)
-        print(f"{game.now()} no shot {args.shot}: {shots_of(game.log_since(started), since)}", flush=True)
+        print(f"{game.now()} no shot {shot}: {shots_in(game.log_since(started), since)}", flush=True)
         return False
 
     def run(started):
-        since = 0.0
-        for name, steps in chapter_tour.to_chapter(args.chapter).items():
+        since = drive.day_second()
+        for name, steps in chapter_tour.to_chapter(chapter).items() if chapter else ():
             since = drive.day_second()
             drive.carry_out(started, args.folder, name, steps)
-        filmed = []
+        filmed = [] if args.seconds else [True]
         camera = threading.Thread(target=lambda: filmed.append(film(args.folder, args.seconds, 1)))
-        camera.start()
+        if args.seconds:
+            camera.start()
         try:
-            if not until_moment(started, since):
+            if not until_moment(started, since, *moments[0], shots_of):
                 return False
             game_clock.set_step(game_clock.FROZEN)
         finally:
-            camera.join()
+            if args.seconds:
+                camera.join()
         drive.still(args.folder, "held", True)
-        drive.capture(started, ";".join(f"{name}:1:{args.settle}:{toggles}" for name, toggles in lights.items()))
+        drive.capture(started, ";".join(lights[0].values()))
+        for (shot, after), steps in zip(moments[1:], lights[1:], strict=True):
+            game_clock.set_step(None)
+            if not until_moment(started, drive.day_second() + 0.3, shot, after, cuts_of):
+                return False
+            game_clock.set_step(game_clock.FROZEN)
+            drive.capture(started, ";".join(steps.values()))
         game_clock.set_step(None)
         return filmed == [True] and game.game_in_front() and check_place.CRASH not in game.log_since(started)
 
     began = time.time()
-    done = check_place.replay(args.folder, chapter_tour.SAVE, run, settings)
+    done = check_place.replay(args.folder, save, run, settings)
     print(f"{args.folder.name}: {'done' if done else 'FAILED'} in {time.time() - began:.0f} s")
-    return stills(args.folder) == sorted(lights) and done
+    return stills(args.folder) == sorted(name for steps in lights for name in steps) and done
 
 
 def stills(folder):
@@ -276,10 +309,11 @@ def main():
     one.add_argument("--ini", nargs="*", action="extend", default=[], metavar="KEY=VALUE")
     one = commands.add_parser("hold")
     one.add_argument("folder", type=lambda p: Path(p).resolve())
-    one.add_argument("chapter", type=int, choices=range(1, chapter_tour.CHAPTERS + 1), metavar="CHAPTER")
+    one.add_argument("scene")
     one.add_argument("shot", type=int)
     one.add_argument("after", type=float)
-    one.add_argument("--light", nargs="+", action="extend", required=True, metavar="NAME:TOGGLES")
+    one.add_argument("--also", nargs=2, action="append", default=[], metavar=("SHOT", "AFTER"))
+    one.add_argument("--light", nargs="+", action="extend", required=True, metavar="NAME[@SETTLE]:TOGGLES")
     one.add_argument("--seconds", type=float, default=40)
     one.add_argument("--settle", type=int, default=1200)
     one.add_argument("--ini", nargs="*", action="extend", default=[], metavar="KEY=VALUE")

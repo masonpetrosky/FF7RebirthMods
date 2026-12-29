@@ -15,9 +15,9 @@ end's by NCC or more; then that share split into the darker and the brighter, an
 moved. In a still view the pattern-held share reads 0.2-0.6% (the hall's start view), the game's own light 0.3-0.7%
 1 s after its turns (batch V of session 112). --map writes the ratio maps side by side (mid grey: 1; black: half or
 less; white: double or more; a fine check: a still tile whose pattern changed). --squares even|odd: a film of the
-paired test (a change shown on one colour of squares of --square picture pixels, film.py --squares: pt_debug 32 /
-32768 the glow lights), the table for the tiles wholly inside a square of that colour and then for those inside the
-others, each against its own median: both forms through the same turn in the same frames."""
+paired test (a change shown on one colour of squares of --square picture pixels, film.py --squares), the table for the
+tiles wholly inside a square of that colour and then for those inside the others, each against its own median: both forms
+through the same turn in the same frames."""
 
 import json
 import os

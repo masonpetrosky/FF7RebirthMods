@@ -199,9 +199,10 @@ void Append(uint2 key, uint2 address) {
     Out.Store4(at + r * 16, asuint(float4(axes[0][r], axes[1][r], axes[2][r], axes[3][r])));
   // A moving opaque prop. No UV record. Its transform can be mirrored and DXR
   // applies the front-face convention in object space, so match the raster winding.
-  // Its mask: all bits but kStatic and kBodies (draws.hpp).
-  const uint idMask = (0xf5u << 24) | 0x900000u | index;
-  Out.Store4(at + 48, uint4(idMask, (2u << 24) | (mesh.z << 1), address));
+  // Rays meet it from both sides (draw_geometry.hlsl, kBothSides).
+  // Its mask: all bits but kStatic, kBodies and kOneSided (draws.hpp).
+  const uint idMask = (0x75u << 24) | 0x900000u | index;
+  Out.Store4(at + 48, uint4(idMask, (3u << 24) | (mesh.z << 1), address));
 }
 
 groupshared uint sum_keys, xor_keys, invalid;

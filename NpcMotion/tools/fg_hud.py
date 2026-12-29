@@ -28,6 +28,9 @@ import numpy as np
 from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+from sdr_picture import to_sdr  # noqa: E402
+
 SHOWN = ROOT / "build/shown"
 STILL = 2.0  # levels of 255 a HUD pixel may differ through the game's own pictures (the scene's light shows through)
 CLOSE = 0.002  # seconds between the two of a pair
@@ -112,15 +115,12 @@ def measured(folder, box):
 
 
 def shown(packed):
-    """HDR10 as SDR colour: white 203 nits, extended Reinhard to 1000 nits (tools/noise_session.py's to_sdr)."""
+    """HDR10 as SDR colour."""
     m1, m2, c1, c2, c3 = 0.1593017578125, 78.84375, 0.8359375, 18.8515625, 18.6875
     e = colours(packed) ** (1 / m2)
     nits = 10000 * (np.maximum(e - c1, 0) / (c2 - c3 * e)) ** (1 / m1)
     to_709 = np.array([[1.6605, -0.5876, -0.0728], [-0.1246, 1.1329, -0.0083], [-0.0182, -0.1006, 1.1187]], np.float32)
-    x = np.maximum(nits @ to_709.T, 0) / 203
-    white = 1000 / 203
-    m = np.clip(x * (1 + x / (white * white)) / (1 + x), 0, 1)
-    return (np.where(m <= 0.0031308, 12.92 * m, 1.055 * m ** (1 / 2.4) - 0.055) * 255 + 0.5).astype(np.uint8)
+    return to_sdr(nits @ to_709.T / 80)
 
 
 def picture(args):

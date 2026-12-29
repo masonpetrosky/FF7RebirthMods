@@ -25,8 +25,6 @@ REST = [
     "GI", "composites", "sun", "local", "AO", "lock_wait", "own", "batch", "scene",
     "gi_setup", "gi_scene", "gi_fit", "gi_lamps", "gi_probes", "gi_pixels", "gi_rest",
 ]  # fmt: skip
-# From session 112 on (R4): the glow lights' learning, after the lamps.
-LEARN_AFTER = "gi_lamps"
 COUNTS = {"made", "parses", "searches", "env_blas", "env_ktri", "swaps", "drawn", "built", "refit", "chars", "staged",
           "staged_mb"}  # fmt: skip
 
@@ -34,8 +32,6 @@ COUNTS = {"made", "parses", "searches", "env_blas", "env_ktri", "swaps", "drawn"
 def values(text: str) -> dict[str, float]:
     """The numbers of one "callbacks ... the rest" stretch, by name."""
     names = HEAD + (MADE if "pipelines made" in text else []) + REST
-    if "glow lights' learning" in text:
-        names.insert(names.index(LEARN_AFTER) + 1, "gi_learn")
     numbers = [float(x) for x in re.findall(r"-?\d+\.?\d*", text)]
     return dict(zip(names, numbers, strict=False))
 

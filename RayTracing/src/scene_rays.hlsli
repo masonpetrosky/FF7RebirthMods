@@ -6,18 +6,88 @@
 
 #include "view_point.hlsli"
 
+// How our rays meet the scene: faces as the game draws them. What it draws from the front alone it does not show from
+// behind, and light passes there too: a cabin's portholes are holes in its lining, with the hull's one-sided skin whole
+// behind them. Instances say which (draw_geometry.hlsl, kBothSides): sets and props, never the level or people.
+static const uint kAsDrawn = RAY_FLAG_CULL_BACK_FACING_TRIANGLES;
+
 // Traces `ray` in the scene's instances that `mask` selects with `query` (its flags say what it keeps: the nearest hit,
 // or the first for a shadow ray); a candidate on a masked surface is committed where its mask keeps it. The query's
 // committed hit is then the result.
 template <typename Query>
-void TraceScene(inout Query query, RayDesc ray, uint mask) {
-  query.TraceRayInline(Scene, RAY_FLAG_NONE, mask, ray);
+void TraceScene(inout Query query, RayDesc ray, uint mask, uint faces = kAsDrawn) {
+  query.TraceRayInline(Scene, faces, mask, ray);
   while (query.Proceed()) {
     if (query.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE &&
         EnvironmentKeeps(query.CandidateInstanceID(), query.CandidateGeometryIndex(), query.CandidatePrimitiveIndex(),
                          query.CandidateTriangleBarycentrics()))
       query.CommitNonOpaqueTriangleHit();
   }
+}
+
+// Whether a light's ray that met nothing nearer than `met` (cm) left by the back of a one-sided face, and not through a
+// window before it but a crack: then it brings no light. Under the ceiling of Chapter 12's aircraft a pipe lay in full sun
+// by the gap between lining and hull, and claws and soles shone where they touch its floor, for just under that nothing
+// shut the daylight out. So from where the ray crosses the hull four rays go back beside it, kOpening to each side. What
+// they come upon first is the lining's outside, or a floor's, where there is no opening. Shut on two opposite sides it is
+// a crack: a slit narrower than 13 to 18 cm, a spot under a floor.
+static const uint kOneSided = 0x80;  // InstanceMask bit of what is met from its front alone (draws.hpp)
+static const float kOpening = 18, kLiningWithin = 60, kHullWithin = 600;  // cm
+
+bool ShutBeside(float3 at, float3 back, float reach) {
+  RayDesc r;
+  r.Origin = at;
+  r.Direction = back;
+  r.TMin = 0;
+  r.TMax = min(reach, kLiningWithin);
+  // Near the hull what is drawn from both sides is lining too, or cut out: a canvas under the roof.
+  RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> lining;
+  lining.TraceRayInline(Scene, RAY_FLAG_CULL_FRONT_FACING_TRIANGLES, 0x04u, r);  // kDynamic
+  lining.Proceed();
+  if (lining.CommittedStatus() == COMMITTED_TRIANGLE_HIT) return true;
+  r.TMax = reach;
+  // (Where the hull curves the ray may start outside it, and meets its front first.)
+  [loop] for (uint i = 0; i < 2; ++i) {
+    RayQuery<RAY_FLAG_CULL_NON_OPAQUE> q;
+    q.TraceRayInline(Scene, RAY_FLAG_NONE, kOneSided, r);
+    q.Proceed();
+    if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return false;
+    if (!q.CommittedTriangleFrontFace()) return true;
+    if (q.CommittedRayT() > 2 * kOpening) return false;
+    r.TMin = q.CommittedRayT() + 0.01;
+  }
+  return false;
+}
+
+bool ThroughCrack(RayDesc ray, uint mask, float met = 1e30) {
+  ray.TMax = min(min(ray.TMax, met - 0.01), kHullWithin);
+  if (mask == 0x02u || !(ray.TMax > ray.TMin)) return false;  // (kStatic: the level is met from both sides)
+  RayQuery<RAY_FLAG_CULL_NON_OPAQUE> q;
+  q.TraceRayInline(Scene, RAY_FLAG_CULL_FRONT_FACING_TRIANGLES, kOneSided, ray);
+  q.Proceed();
+  if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return false;
+  const float t = q.CommittedRayT();
+  const float3 d = ray.Direction, at = ray.Origin + d * (t - 0.5);
+  const float3 a = normalize(cross(d, abs(d.z) < 0.7 ? float3(0, 0, 1) : float3(1, 0, 0))) * kOpening, b = cross(d, a);
+  const float reach = t + 4;  // a little past the start: a floor's underside just over it
+  return (ShutBeside(at + a, -d, reach) && ShutBeside(at - a, -d, reach)) ||
+         (ShutBeside(at + b, -d, reach) && ShutBeside(at - b, -d, reach));
+}
+
+// The nearest opaque face of the level that `ray` meets from its front; false where there is none. (Its instances are met
+// from both sides whatever a ray's flags say: past a back the ray goes on.)
+bool FrontFaceOn(RayDesc ray, out float t) {
+  t = 0;
+  [loop] for (uint pass = 0; pass < 4 && ray.TMin < ray.TMax; ++pass) {
+    RayQuery<RAY_FLAG_CULL_NON_OPAQUE> q;
+    q.TraceRayInline(Scene, RAY_FLAG_CULL_NON_OPAQUE, 0x02u, ray);  // kStatic
+    q.Proceed();
+    if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return false;
+    t = q.CommittedRayT();
+    if (q.CommittedTriangleFrontFace()) return true;
+    ray.TMin = t;
+  }
+  return false;
 }
 
 // A camera ray as the game shows along it. The scene depth is what the game's camera sees; nearer than it our scene

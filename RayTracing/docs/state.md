@@ -25,11 +25,9 @@ does not fit the picture, the game lights itself. Leave `ExperimentalLighting=0`
 
 ### What runs
 
-- **One look, made for our light** ([its rules](look.md); recon.md, "A room made for our light"; not seen in the game
-  yet). PT, GI and reflections show what the rays bring. Lamps, fires and the day within are as strong as they look. A
-  room that lacks light of its own has part of the artists' (`kFill`).
-- **Daylight within** a cave or a house: the bake says how much gets in, the rays where it falls. The artists' own
-  dimmers of the sun and of the ambient light hold on what they marked.
+- **Light from real sources alone** ([its rules](look.md); recon.md, the section of that name). PT, GI and reflections
+  show what the rays bring from the sun, the sky, lamps, fires and what glows, each as strong as it looks. Daylight
+  indoors is shown as an eye used to the place sees it. Where no light reaches, it is dark. The game's bake is not read.
 - **Reflections** see the traced scene, off screen too. The rougher a surface, the more of that part it has, as its
   diffuse light does. Water uses the colour on the screen where the hit is seen there.
 - **Skin, eyes, hair and brows** keep no light from frame to frame and take more rays. A layer of hair lets part of a
@@ -37,7 +35,7 @@ does not fit the picture, the game lights itself. Leave `ExperimentalLighting=0`
 - **RR keeps the view before a camera cut** for the way back (`RayReconstructionKeepView`).
 - **A camera cut that changes the lamps** begins the kept bounced light again within their reach, in its first frame
   (recon.md, "The last shot's light after a cut"; 4 ms of GPU time, once). The probes that all in the picture takes its
-  light from get updates of their own ("A room made for our light"; in the inn 1 ms in that frame, 0.36 ms in the 15
+  light from get updates of their own (the same section; in the inn 1 ms in that frame, 0.36 ms in the 15
   after). With GI on, every lamp near the camera has its traced shadow in that frame too (1 ms).
 - **The scene** is what the game has drawn since the load: environment groups, characters, foliage masks, materials
   and opaque meshlets. Direct light in PT replaces the game's only after a composite went well.

@@ -58,6 +58,7 @@ from scipy.ndimage import grey_opening, label
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from perf_session import NO_MONITOR, game_in_front, game_running, monitor_on, tap
+from sdr_picture import to_sdr
 
 FFMPEG = glob.glob(
     os.path.join(
@@ -135,16 +136,6 @@ def pq(nits):
     m1, m2, c1, c2, c3 = 0.1593017578125, 78.84375, 0.8359375, 18.8515625, 18.6875
     yp = np.power(y, m1)
     return np.power((c1 + c2 * yp) / (1.0 + c3 * yp), m2)
-
-
-def to_sdr(rgb_scrgb):
-    """scRGB (1.0 = 80 nits) to an SDR sRGB image: white 203 nits, extended Reinhard to 1000 nits."""
-    nits = np.maximum(rgb_scrgb, 0.0) * 80.0
-    x = nits / 203.0
-    white = 1000.0 / 203.0
-    mapped = np.clip(x * (1.0 + x / (white * white)) / (1.0 + x), 0.0, 1.0)
-    srgb = np.where(mapped <= 0.0031308, 12.92 * mapped, 1.055 * np.power(mapped, 1 / 2.4) - 0.055)
-    return (np.clip(srgb, 0, 1) * 255 + 0.5).astype(np.uint8)
 
 
 def gray(values, white):

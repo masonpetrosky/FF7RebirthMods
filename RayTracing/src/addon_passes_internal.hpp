@@ -33,7 +33,6 @@ inline bool AtWaterDraw(command_list* cmd_list, CommandListData& data, IssueDraw
 // In addon_passes_gi.cpp.
 uint32_t FramesSinceCut(CommandListData& data, const buffer_range& view);
 bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint32_t y, uint32_t z);
-void AtCompositeVotes(command_list* cmd_list, CommandListData& data);
 void AtCompositeDirect(command_list* cmd_list, CommandListData& data);
 void AtComposite(command_list* cmd_list, CommandListData& data);
 // The game's mist, where it is bound now (mist.hpp), for the ambient pass of the same view and frame.
@@ -41,19 +40,11 @@ void NoteMist(command_list* cmd_list, CommandListData& data);
 
 // In addon_passes_lights.cpp.
 void AtAoReader(command_list* cmd_list, CommandListData& data, bool dispatch);
-// Stage 7 item 6: the glow lights' part of a frame's lamps (UpdateLamps). In: whether they are on (the path-traced
-// mode and GlowLights; off, the kept props are let go). Out: how many it gave (in the lamps' slot, after them:
-// probes::UploadLamps), their list's generation (R4: glow::RecordSeen's, after the pixel pass) and this frame's view,
-// for its find (glow::RecordFind).
-struct GlowFrame {
-  bool on = false;
-  uint32_t count = 0;
-  uint64_t generation = 0;
-  ff7rt::glow::FindView view;
-};
+// Looks for what glows in the picture as the base pass left it (lamp_scan.hpp). `in` without its frame and camera.
+void ScanForLamps(ID3D12GraphicsCommandList* list, const CommandListData& data, ff7rt::lamp_scan::Inputs in);
 bool UpdateLamps(CommandListData& data, const buffer_range& view, D3D12_GPU_VIRTUAL_ADDRESS* address, uint32_t* count,
                  D3D12_GPU_VIRTUAL_ADDRESS* remap_address = nullptr, uint32_t* prev_count = nullptr,
-                 bool camera_cut = false, GlowFrame* glow = nullptr);
+                 bool camera_cut = false);
 bool AtLightingDraw(command_list* cmd_list, CommandListData& data, const ff7rt::screen::DrawCall& draw,
                     bool* suppress_draw);
 bool SkipShadow(command_list* cmd_list, CommandListData& data);

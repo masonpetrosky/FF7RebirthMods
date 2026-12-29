@@ -74,6 +74,10 @@ void Manager::Impl::StageDrawsPrep(ListWork* work) {
     }
     if (d.geometry.index_count / 3 == 0 || (!d.skinned && d.instance_count == 0)) continue;
     if (d.skinned && d.body) bodies_[d.section] = draw_frames_;
+    if (!d.shadow) {
+      if (d.one_sided) one_sided_[d.section] = draw_frames_;
+      else one_sided_.erase(d.section);
+    }
     // Plan a masked section's mask copy before dropping repeated character draws so no first-frame mask is missed.
     if (d.masked) {
       const uint32_t slots = d.strands.there() ? draws::kStrandsSlots : 1;
@@ -161,6 +165,10 @@ void Manager::Impl::StageDrawsPrep(ListWork* work) {
       }
     }
     if (d.skinned && d.primitive != 0) stage_seen_.Insert(character_key(d));
+    if (!d.skinned && places_wanted_.load(std::memory_order_relaxed) && places_wanted_.exchange(false)) {
+      work->places_from = {d.heap, d.scene};
+      places_frame_ = frame_;
+    }
     if (out != i) work->draws[out] = d;
     ++out;
   }
@@ -188,7 +196,8 @@ void Manager::Impl::StagePropUvs(ListWork* work, const DrawRecord& d, uint32_t s
 }
 
 void Manager::Impl::StageDrawsRecord(ID3D12GraphicsCommandList* list, ListWork* work, ID3D12Resource* stage_res,
-                                     ID3D12Resource* masks_res, ID3D12DescriptorHeap* bound) {
+                                     ID3D12Resource* masks_res, ID3D12Resource* places_res,
+                                     ID3D12DescriptorHeap* bound) {
   if (stage_res == nullptr || (work->draws.empty() && work->stage_masks.empty() && work->stage_uvs.empty())) return;
   const D3D12_GPU_VIRTUAL_ADDRESS stage_va = stage_res->GetGPUVirtualAddress();
   const auto bind = [&](ID3D12DescriptorHeap* heap) {
@@ -219,6 +228,12 @@ void Manager::Impl::StageDrawsRecord(ID3D12GraphicsCommandList* list, ListWork* 
       in.scene = d.scene;
       draws::RecordStageSceneBatched(list, &batch, in, stage);
     }
+  }
+  if (work->places_from.heap != nullptr && places_res != nullptr) {
+    Use(list, places_res, &work->places, ListWork::State::kUav);
+    bind(work->places_from.heap);
+    draws::RecordScenePlacesBatched(list, &batch, work->places_from.scene, places_res->GetGPUVirtualAddress());
+    work->places_from = {};
   }
   if (!work->stage_uvs.empty()) {
     if (!used_stage) Use(list, stage_res, &work->stage, ListWork::State::kUav);
@@ -288,7 +303,7 @@ void Manager::Impl::KeepOwnDraws(ID3D12GraphicsCommandList* list, ListWork* work
   work->draws.resize(out);
   if (!work->draws.empty()) {
     StageDrawsPrep(work);
-    StageDrawsRecord(list, work, stage_, masks_, bound_heap);
+    StageDrawsRecord(list, work, stage_, masks_, places_, bound_heap);
     if (!work->draws.empty()) {  // (none: every one a character an earlier list of the view staged)
       KeepDraws(work, true);
       ++stats_.draw_lists_at_light;
@@ -475,6 +490,10 @@ bool Manager::Impl::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work,
   members.reserve(records.size());
   draw_character_items_.Clear();
   const D3D12_GPU_VIRTUAL_ADDRESS soup_va = soup_->GetGPUVirtualAddress(), blas_va = blas_->GetGPUVirtualAddress();
+  // A set's sections go into two instances, those drawn from their front alone apart; a person's stay together.
+  draw_people_.Clear();
+  for (const DrawRecord& d : records)
+    if (d.skinned && d.primitive != 0 && bodies_.count(d.section) != 0) draw_people_[d.primitive] = 1;
   // 1. Each record. A character's section drawn with its Primitive buffer, as a caster, goes to its character's item
   // (build 3 (5d): one BLAS per primitive for compatible lists, decided in 2). Every other
   // record is a section of its own, decided last: a prop's, a non-caster's (taken for a check), a character's with no
@@ -533,12 +552,15 @@ bool Manager::Impl::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work,
       stats_.draws_mask_lent += there && !d.masked;
     }
     if (d.skinned && d.primitive != 0 && d.casts) {
-      uint32_t& index = draw_character_items_[d.primitive];  // its character's item + 1 (0: none yet in this batch)
+      const bool apart = draw_people_[d.primitive] == 0 && OneSided(d.section);
+      // Its character's item + 1 (0: none yet in this batch).
+      uint32_t& index = draw_character_items_[d.primitive ^ (apart ? 1ull << 63 : 0)];
       if (index == 0 && list_instances + 1 <= kMaxDrawInstances) {
         Item it;
         it.d = &d;
         it.serial = serial_of(d);
         it.work = Work::kRefit;  // decided in 2, with its identity (its BLAS: it.c)
+        it.one_sided = apart;
         items.push_back(std::move(it));
         index = static_cast<uint32_t>(items.size());
         list_instances += 1;  // its one instance (the block's room)
@@ -781,6 +803,7 @@ bool Manager::Impl::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work,
       key = (d.section ^ (0x9E3779B97F4A7C15ull * (uint64_t{before} + 1))) * 0xBF58476D1CE4E5B9ull;
     }
     it.body = d.skinned && TakeBody(d.section);
+    it.one_sided = !it.body && OneSided(d.section);
     Section& s = sections_[key];
     s.last = draw_frames_;
     (d.shadow ? s.last_shadow : s.last_base) = draw_frames_;
@@ -1176,10 +1199,13 @@ bool Manager::Impl::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work,
     uint32_t mask = draws::kAllInstances & ~draws::kStatic;
     if (!CastsNow(d.casts, d.skinned)) mask &= ~(draws::kCasters | draws::kBodies);
     if (!it.body) mask &= ~draws::kBodies;
+    if (it.body || !it.one_sided) mask &= ~draws::kOneSided;
     e.id_mask = (id & 0xFFFFFFu) | (mask << 24);
     e.stage_offset = d.stage;
     e.stage_stamp = d.stage_stamp;
-    e.flags = (d.skinned ? draws::kItemCharacter : 0) | record_flag;
+    e.flags =
+        (d.skinned ? draws::kItemCharacter : 0) | record_flag | (it.one_sided && !it.body ? draws::kItemOneSided : 0);
+    stats_.draws_one_sided += it.one_sided && !it.body;
     if (it.c == nullptr && !draw_next_solid_.empty()) {
       const bool layer = d.over != 0;
       e.solid = layer ? draw_solids_[d.over] : draw_next_solid_[k];
@@ -1309,6 +1335,8 @@ void Manager::Impl::DropSections() {
     it = frame_ - it->second.frame > kDrawBlockPresents ? staged_uvs_.erase(it) : std::next(it);
   for (auto it = bodies_.begin(); it != bodies_.end();)
     it = draw_frames_ - it->second > kBodyUnseenFrames ? bodies_.erase(it) : std::next(it);
+  for (auto it = one_sided_.begin(); it != one_sided_.end();)
+    it = draw_frames_ - it->second > kBodyUnseenFrames ? one_sided_.erase(it) : std::next(it);
   for (auto it = sections_.begin(); it != sections_.end();) {
     Section& s = it->second;
     const bool seen = s.caster ? draw_frames_ - s.last <= kSectionUnseenFrames

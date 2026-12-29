@@ -20,12 +20,6 @@ bool IsBody(uint model) { return FineDiffuse(model) || model == kGameHair; }
 // A character's strands that are of another model: brows, lashes and stubble are drawn as any surface is, fur as cloth
 // (body_marks.hlsl finds which pixels are theirs; none is unlit).
 bool MayBeStrands(uint model) { return !IsBody(model) && model != 0; }
-// The surfaces whose sun the artists dim for a shot (sun_scale.hlsli): a bit of G-buffer B's alpha byte. And those
-// whose ambient light they dim (the View's environment light modifier: fill_light.hlsli).
-static const uint kSunDimmed = 32, kAmbientDimmed = 16;
-uint MaterialByte(float material) { return uint(round(saturate(material) * 255)); }
-bool SunDimmed(float material) { return (MaterialByte(material) & kSunDimmed) != 0; }
-bool AmbientDimmed(float material) { return (MaterialByte(material) & kAmbientDimmed) != 0; }
 
 // The roughness the composite shades with: G-buffer B's blue; skin's x 0.93655, hair's 0.48.
 float GameRoughness(float gbuffer_b_blue, uint model) {

@@ -151,7 +151,7 @@ float AmbientOcclusion(uint2 pixel) {
       open = OpenThroughHair(ray, met, HairLets(trace_mask), r);
     } else {
       RayQuery<RAY_FLAG_NONE> query;  // the nearest hit: its distance weighs the occlusion
-      TraceScene(query, ray, met);
+      TraceScene(query, ray, met, 0);  // from either side: near things shut the place in, whatever is drawn of them
       if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
         const float t = query.CommittedRayT() / r;
         open = saturate(t * t);
@@ -200,7 +200,7 @@ uint4 SurfaceDetail(uint2 pixel) {
     ray.TMin = 0;
     ray.TMax = 10;
     RayQuery<RAY_FLAG_FORCE_NON_OPAQUE> query;
-    query.TraceRayInline(Scene, RAY_FLAG_NONE, 0xFF, ray);
+    query.TraceRayInline(Scene, kAsDrawn, 0xFF, ray);
     while (query.Proceed())
       if (query.CandidateInstanceIndex() >= first_draw_instance) query.CommitNonOpaqueTriangleHit();
     if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) flags |= kNearDrawFlag;

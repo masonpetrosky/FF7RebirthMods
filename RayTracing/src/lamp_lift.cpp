@@ -12,36 +12,60 @@
 namespace ff7rt::lamps {
 namespace {
 
-// A lamp as a room has them: it shines all round, is no larger than a fixture and burns as a flame or a bulb does, warm
-// to white. (What is blue in this game is Mako, a screen or a sign, and as strong as it was meant to be.)
-bool Fixture(const Lamp& l, const LiftSettings& s) {
-  constexpr float kSlack = 1.05f;
-  return !(l.spot_cos > -2) && l.source_radius <= s.widest && l.inv_radius * s.far_enough > 1 && l.color[0] > 0 &&
-         l.color[1] <= kSlack * l.color[0] && l.color[2] <= kSlack * l.color[1];
+// Whether we found it in the picture: the game gives no light there (found_lamps.hpp).
+bool Found(const Lamp& l) {
+  return l.FoundKey() != 0;
 }
 
-// Whether two of them are of one kind, whatever each one's flame does.
-bool Kin(const Lamp& a, const Lamp& b, float within) {
+// A lamp as a room has them: it shines all round, is no larger than a fixture and burns as a flame or a bulb does, warm
+// to white. (What is blue in this game is Mako, a screen or a sign, and as strong as it was meant to be. A tube's white
+// is a cool one, and only the picture tells of that.)
+bool Fixture(const Lamp& l, const LiftSettings& s) {
+  const float slack = Found(l) ? 1.15f : 1.05f;
+  return !(l.spot_cos > -2) && l.source_radius <= s.widest && l.inv_radius * s.far_enough > 1 && l.color[0] > 0 &&
+         l.color[1] <= slack * l.color[0] && l.color[2] <= slack * l.color[1];
+}
+
+float Distance2(const Lamp& a, const Lamp& b) {
   float d2 = 0;
   for (int i = 0; i < 3; ++i) d2 += (a.position[i] - b.position[i]) * (a.position[i] - b.position[i]);
+  return d2;
+}
+
+// Whether two of the game's are of one kind, whatever each one's flame does.
+bool Kin(const Lamp& a, const Lamp& b, float within) {
+  if (Found(a) || Found(b)) return false;
   const auto near = [](float x, float y) { return std::fabs(x - y) <= 0.05f; };
-  return d2 <= within * within && near(a.inv_radius / b.inv_radius, 1) &&
+  return Distance2(a, b) <= within * within && near(a.inv_radius / b.inv_radius, 1) &&
          near(a.color[1] / a.color[0], b.color[1] / b.color[0]) &&
          near(a.color[2] / a.color[0], b.color[2] / b.color[0]);
 }
 
-// What a lamp is given, one of a kind that has `together` cd round it, itself with them.
+// How far the light of so many cd is seen (cm), where the lamp's own ends after `own`; no farther than `most`.
+float ReachOf(float cd, float white, float own, float most, const LiftSettings& s) {
+  const float reach = 100 * std::sqrt(cd / (3.14159265f * std::max(s.seen * white, 1e-6f)));
+  return std::clamp(reach, own, std::max(own, most));
+}
+
+// What a found lamp is given: all the light it has (its own ends at its glass) but the `there` cd that the game's lamps
+// in its place give.
+Lift LiftForFound(const Lamp& l, float there, float white, const LiftSettings& s) {
+  const float cd = Candela(l), left = cd - there;
+  if (!(left > 0.05f * cd)) return {};
+  return {left / cd, ReachOf(left, white, 1 / l.inv_radius, s.farther * s.reach, s),
+          std::max(s.soft, 100 * std::sqrt(left / (s.glare * white)))};
+}
+
+// What a lamp of the game's is given, one of a kind that has `together` cd round it, itself with them.
 Lift LiftFor(const Lamp& l, float together, float white, const LiftSettings& s) {
-  if (!(together > 0)) return {};
+  if (!(together > 0) || !(s.times > 1)) return {};
   const float own = 1 / l.inv_radius, fire = 1 + (s.fire - 1) * Fire(l);
   const float cut = std::clamp((s.far_enough - own) / std::max(s.far_enough - s.cut_short, 1.0f), 0.0f, 1.0f);
   const float times = 1 + (s.times * fire - 1) * cut * cut * (3 - 2 * cut);
   // What they have together with it:
   const float all = std::min({times * together, s.most * fire, s.a_nit * fire * white});
   if (!(all > together)) return {};
-  const float cd = Candela(l) * all / together;
-  const float reach = 100 * std::sqrt(cd / (3.14159265f * std::max(s.seen * white, 1e-6f)));
-  return {all / together - 1, std::clamp(reach, own, std::max(own, s.reach))};
+  return {all / together - 1, ReachOf(Candela(l) * all / together, white, own, s.reach, s)};
 }
 
 }  // namespace
@@ -60,33 +84,51 @@ float Fire(const Lamp& l) {
 
 void LiftsFor(const std::vector<Lamp>& lamps, float white, const LiftSettings& settings, std::vector<Lift>* lifts) {
   lifts->assign(lamps.size(), Lift{});
-  if (!(settings.times > 1) || !(white > 0)) return;
-  std::vector<uint32_t> order;
-  for (uint32_t i = 0; i < lamps.size(); ++i)
-    if (Fixture(lamps[i], settings)) order.push_back(i);
+  if (!(white > 0)) return;
+  std::vector<uint32_t> order(lamps.size());
+  for (uint32_t i = 0; i < order.size(); ++i) order[i] = i;
   // (Neighbours along x first.)
   std::sort(order.begin(), order.end(),
             [&](uint32_t a, uint32_t b) { return lamps[a].position[0] < lamps[b].position[0]; });
+  const auto pairs_within = [&](float within, auto take) {
+    for (size_t i = 0; i < order.size(); ++i)
+      for (size_t j = i + 1; j < order.size() && lamps[order[j]].position[0] - lamps[order[i]].position[0] <= within;
+           ++j)
+        take(i, j, lamps[order[i]], lamps[order[j]]);
+  };
+  std::vector<uint8_t> fixture(order.size());
   std::vector<float> together(order.size());
-  for (size_t i = 0; i < order.size(); ++i) together[i] = Candela(lamps[order[i]]);
   for (size_t i = 0; i < order.size(); ++i) {
-    const Lamp& a = lamps[order[i]];
-    for (size_t j = i + 1; j < order.size() && lamps[order[j]].position[0] - a.position[0] <= settings.alike; ++j) {
-      const Lamp& b = lamps[order[j]];
-      if (!Kin(a, b, settings.alike)) continue;
-      together[i] += Candela(b);
-      together[j] += Candela(a);
-    }
+    fixture[i] = Fixture(lamps[order[i]], settings);
+    together[i] = Candela(lamps[order[i]]);
   }
-  for (size_t i = 0; i < order.size(); ++i) (*lifts)[order[i]] = LiftFor(lamps[order[i]], together[i], white, settings);
+  pairs_within(settings.alike, [&](size_t i, size_t j, const Lamp& a, const Lamp& b) {
+    if (!fixture[i] || !fixture[j] || !Kin(a, b, settings.alike)) return;
+    together[i] += Candela(b);
+    together[j] += Candela(a);
+  });
+  for (size_t i = 0; i < order.size(); ++i)
+    if (const Lamp& l = lamps[order[i]]; fixture[i] && !Found(l))
+      (*lifts)[order[i]] = LiftFor(l, together[i], white, settings);
+  // (Then what those lack that we found. Any light of the game's right at a lamp's glass is that lamp's, a spot too:
+  // the lantern of the Mythril Mine's gate has one.)
+  std::vector<float> there(order.size());
+  pairs_within(settings.beside, [&](size_t i, size_t j, const Lamp& a, const Lamp& b) {
+    if (Found(a) == Found(b) || Distance2(a, b) > settings.beside * settings.beside) return;
+    const size_t found = Found(a) ? i : j, game = Found(a) ? j : i;
+    there[found] += Candela(lamps[order[game]]) * (1 + (*lifts)[order[game]].times);
+  });
+  for (size_t i = 0; i < order.size(); ++i)
+    if (const Lamp& l = lamps[order[i]]; fixture[i] && Found(l))
+      (*lifts)[order[i]] = LiftForFound(l, there[i], white, settings);
 }
 
 void GiveLift(const Lift& lift, const LiftSettings& settings, Lamp* lamp) {
   if (!(lift.times > 0) || lamp->spot_cos > -2) return;
-  const float soft = settings.soft + (settings.fire_soft - settings.soft) * Fire(*lamp);
+  const float soft = lift.soft > 0 ? lift.soft : settings.soft + (settings.fire_soft - settings.soft) * Fire(*lamp);
   lamp->direction[0] = lamp->inv_radius;
   lamp->direction[1] = soft * soft;
-  lamp->direction[2] = 0;
+  lamp->direction[2] = settings.gleam;
   lamp->spot_scale = lift.times;
   lamp->inv_radius = std::min(lamp->inv_radius, 1 / lift.reach);
 }

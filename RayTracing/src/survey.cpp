@@ -414,7 +414,9 @@ void Record(ID3D12GraphicsCommandList* list, const GameBindings& game, const Out
   list->Dispatch((kRecordBytes / 4 + 63) / 64, 1, 1);
   compute::UavBarrier(list);
   list->SetPipelineState(k.mark);
+  list->SetComputeRoot32BitConstant(param, game.held, 7);
   list->Dispatch(64, 1, 1);
+  list->SetComputeRoot32BitConstant(param, 0, 7);
   compute::UavBarrier(list);
   list->SetPipelineState(k.describe);
   list->Dispatch(kElements, 1, 1);
@@ -614,10 +616,11 @@ bool Parse(const void* bytes, uint32_t request_count, SurveyRecord* record) {
     memcpy(&least, w + 8, 4);
     if (least > 1e-9f && least < 1e-1f) record->least_size = least;  // (else other constants stand there)
   }
-  const uint64_t mask = uint64_t{w[4]} | uint64_t{w[5]} << 32;
+  const uint64_t mask = uint64_t{w[4]} | uint64_t{w[5]} << 32, drawn = uint64_t{w[10]} | uint64_t{w[11]} << 32;
   for (uint32_t e = 0; e < kElements; ++e) {
     ElementInfo& info = record->elements[e];
-    info.referenced = (mask >> e & 1) != 0;
+    info.held = (mask >> e & 1) != 0;
+    info.referenced = (drawn >> e & 1) != 0;
     const uint32_t* r = w + (64 + e * 64) / 4;
     info.fingerprint = uint64_t{r[0]} | uint64_t{r[1]} << 32;
     info.count[0] = r[2];

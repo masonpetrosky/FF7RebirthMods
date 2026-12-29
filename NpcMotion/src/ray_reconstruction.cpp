@@ -1244,6 +1244,10 @@ bool Evaluate(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* game, float 
   if (!RunGuides(list, output, static_cast<uint32_t>(color_desc.Width), color_desc.Height, width, height, *matrices,
                  &set, &why))
     return Fallback(why);
+  // (After the guides, which Ray Reconstruction's own state follows: this call leaves the list with another.)
+  if (auto& shown = ff7r::links::SceneShown();
+      eval.InDepthSubrectBase.X == 0 && eval.InDepthSubrectBase.Y == 0 && shown.Find() == ff7r::links::Found::kYes)
+    shown.fn(list, color, depth, width, height, pre_exposure);
 
   float world_to_view[16], view_to_clip[16];
   memcpy(world_to_view, matrices->world_to_view, sizeof(world_to_view));

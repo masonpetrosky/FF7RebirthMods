@@ -111,20 +111,18 @@ flights now, so `flight_table.py` no longer reads the older sets.
 0. **The lighting has a new goal** (2026-12-27, evening). The user wants path tracing and ray tracing released after all:
    "maybe we should just make the lighting accurate, not try to match the artist's bake", then "our goal: making the game
    look like it was designed around path tracing / ray tracing". So every lamp, fire, window and glowing thing lights what
-   is near it, and how strong each one is becomes a choice of design; the artists' picture says what mood a place has, no
-   longer where its light falls. Mock-ups of the Mythril Mine and Kalm's inn, their checks and how they were made are in
-   `private/mockups/path-tracing-look/` (this PC only; `brief.md` first).
-   **Built offline on 2026-12-28, in the lighting's own build** (the user: "Build both rooms", with the installed game as
-   it is): [the look](RayTracing/docs/look.md) has the rules, the checks and what each came to,
-   [recon](RayTracing/docs/recon.md#a-room-made-for-our-light-2026-12-28) how it is made. The game has not run with it.
-   Next: both rooms in the game at the mock-ups' moments, and the points under look.md's "Open", in one session on the
-   user's screen (ask first). It is prepared and rehearsed: `private/rooms-session/run.py` (this PC only, some 20
-   minutes; `--check` first) puts the lighting's build in, films both openings up to those moments, takes each held
-   moment in nine lights, then the ship's hall and the flight, and puts everything back.
+   is near it, as strongly as it really would. The user's rulings of 2026-12-28 stand at the top of
+   [the look](RayTracing/docs/look.md): no light without a source, and nothing by the artists' bake. That page has the
+   rules, the checks and what each came to in the game, and what is open;
+   [recon](RayTracing/docs/recon.md#light-from-real-sources-alone-2026-12-28) says how it is made. The films behind it are
+   made by `private/rooms-session/run.py` (this PC only; `--check` first): it puts the lighting's build in, films the
+   rooms, the flight, the buggy and the mine in several lights and puts everything back. With `tour2` to `tour14` it does
+   the same to a chapter's opening. All thirteen were filmed on 2026-12-28: no crash, and both modes look alike. **Next**
+   for the look: people beside real fires (the campfires of Cosmo Canyon, the Cave of the Gi), night and rain in play,
+   battle; then its cost.
    **It is out of the release until then.** The user, earlier that day: "for someone to take such a performance hit,
    there has to be a real benefit to how good the game looks". It comes back only if scenes turn up where a first-time viewer picks
-   ours at once, at a cost they would pay (the default runs at 76.5 of 161.5 FPS). Not looked at yet: play in the open,
-   night, most interiors. [The wide sheen of Chapter 3's stones](RayTracing/docs/recon.md#the-games-mist-2026-12-27) and
+   ours at once, at a cost they would pay (the default runs at 76.5 of 161.5 FPS). [The wide sheen of Chapter 3's stones](RayTracing/docs/recon.md#the-games-mist-2026-12-27) and
    polish that only brings ours nearer to the game's are dropped.
    **The release without it** (`captures/compare/no_lighting`, the Chapter 12 flight, two runs each): 164.8 FPS with the
    Frame Limit alone, 160.9 with the five fixes and the game's DLSS model E, 141.5 with K, 130.3 as they come (M). The

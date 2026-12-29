@@ -103,14 +103,13 @@ def check_renderer(block: str, totals: Counter[str], frames: int, path: bool) ->
     )
     if diffuse != (frames, frames, 0, frames):
         raise ValueError(f"missing indirect light in {frames} frames: {diffuse}")
-    # A recorded dispatch can still leave every pixel to the game when no lighting
-    # level was fitted. A room seen from the start goes by a sky nobody has seen yet.
-    if re.search(r"The sky [\d.e+ -]+ nits \(none seen yet", block):
-        totals["room_windows"] += 1
-    elif re.search(r"The sky [\d.e+ -]+ nits, updated [1-9]\d* times", block):
+    # A place whose sun we know and one lit by the sky the picture shows have a sky; a room without either has none.
+    if re.search(r"The sky [\d.e+ -]+ nits \((by the sun|as the picture shows it)\)", block):
         totals["sky_windows"] += 1
+    elif re.search(r"The sky [\d.e+ -]+ nits \(no sun, and none seen yet\)", block):
+        totals["room_windows"] += 1
     else:
-        raise ValueError("indirect lighting never calibrated against the room or sky")
+        raise ValueError("no line on the sky that lights the place")
     if re.search(r"Health: .*?not finite [1-9]\d*", block):
         raise ValueError("non-finite probe light")
     totals["gi"] += diffuse[1]

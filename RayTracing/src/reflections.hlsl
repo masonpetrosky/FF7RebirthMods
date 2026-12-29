@@ -812,7 +812,6 @@ float3 NearPoint(int2 offset) { return SurfaceAt(int2(ViewRows[FF7RT_ROW_RECT_MI
       const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + id.xy;
       const float4 gb_b = GBufferB.Load(int3(pixel, 0));
       const uint model = uint(round(saturate(gb_b.a) * 255)) & 15u;
-      NoteMarks(gb_b.a, IsBody(model));
       const float metallic = GameMetallic(gb_b.r, model);
       if (!TakesReflection(model)) {
         StoreSample(id.xy, 0);
@@ -860,8 +859,8 @@ float3 NearPoint(int2 offset) { return SurfaceAt(int2(ViewRows[FF7RT_ROW_RECT_MI
   // another independent VNDF direction, not another bounce on the first one.
   const uint mask = Characters() ? kStatic | kDynamic : kStatic;
   float hit;
-  const float4 value = GlossySample(s, RoomOfReflection(s, roughness), pixel, frame, v, nov, f0, roughness, alpha, mask,
-                                    hits, emissive_cap, single_sky_out, false, false, hit);
+  const float4 value = GlossySample(s, RaiseOfReflection(s, roughness, pixel.x * 0x8DA6B343u ^ pixel.y ^ rays_and_frame), pixel, frame, v, nov,
+                                    f0, roughness, alpha, mask, hits, emissive_cap, single_sky_out, false, false, hit);
 #else
   const float3 sky = BounceSky();
   const float3 ray_origin = SafeRayOrigin(s);
@@ -925,12 +924,11 @@ static const uint kRayGroupsWide = 1024;
   uint model;
   const float f0 = ReflectF0(offset, model);
   const bool moving = (packed & 0x8000u) == 0;
-  NoteMarks(GBufferB.Load(int3(pixel, 0)).a, moving);
   const float cap = ReflectEmissiveCap(alpha, model, moving);
   const uint mask = Characters() ? kStatic | kDynamic : kStatic;
   float hit;
-  float4 value = GlossySample(s, RoomOfReflection(s, roughness), pixel, frame, v, nov, f0, roughness, alpha, mask,
-                              moving ? rays : hits, cap, SkyToComposite(), false, false, hit);
+  float4 value = GlossySample(s, RaiseOfReflection(s, roughness, pixel.x * 0x8DA6B343u ^ pixel.y ^ rays_and_frame), pixel, frame, v, nov, f0, roughness, alpha,
+                              mask, moving ? rays : hits, cap, SkyToComposite(), false, false, hit);
   value = all(isfinite(value)) ? clamp(value, -60000, 60000) : 0;
   const uint idx = ReflectIndex(offset);
   const uint2 sample = uint2(f32tof16(value.x) | (f32tof16(value.y) << 16),
@@ -1322,35 +1320,11 @@ float HeldShare(uint frames, float trend) {
 
 #if !ACCUMULATE
 RWByteAddressBuffer Output : register(u1);  // the game's SSR texture, half4 a pixel: its own values until we write ours
-
-// What the game reflects at a pixel: its screen-space reflection, and (in alpha) how much of its captures to add to it.
-// Its composite takes a mean of the two by their logarithms, so that hardly anything of a bright capture is left where
-// the screen's part is black, and hardly anything of a bright thing on the screen that covers little of the pixel. The
-// captures' light is not known here. They count by the square of what the screen leaves open, which comes close to that
-// mean where the two are about alike. Where the screen's part is out of all proportion to the light round there by the
-// bake, brighter or kScreenDark stops darker, the mean is taken with captures as bright as the bake.
-static const float kScreenDark = 5;
-float4 GameReflection(float4 ssr, uint2 pixel) {
-  const float covers = saturate(ssr.a), open = 1 - covers;
-  float4 r = float4(max(ssr.rgb, 0) * (1 - open * open), open * open);
-  if (!(covers > 0 && covers < 1)) return r;
-  const float3 normal = normalize(GBufferA.Load(int3(pixel, 0)).xyz * 2 - 1);
-  uint state = Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash((rays_and_frame >> 16) * 0xCB1AB31Fu)));
-  const DayAt place = DayPlace(SurfaceAt(int2(pixel), Depth.Load(int3(pixel, 0))), 0.75 * normal, state);
-  if (!DayBaked(place)) return r;
-  const float over = log2(max(Luminance(max(ssr.rgb, 0)), 1e-9)) -
-                     log2(max(DayLevel(place, normal) * pre_exposure, 1e-9));  // (stops)
-  return r * exp2(float4((-open * max(over, 0)).xxx, covers * min(over + kScreenDark, 0)));
-}
 #endif
 
 // A pixel's reflection for the game's composite: our rays' light and what of the game's captures is to be added to it,
-// `alpha` - 2 of them (composite_patch.cpp, PatchSpecular): the sky our rays saw is in those already.
-//   A mirror shows what the rays found. The rougher a surface, the more it shows the light round it, as its diffuse
-// colour does. So where a room lacks light of its own (fill_light.hlsli, FillShare), that much of the reflection the game
-// has there lies under ours here too.
-//   A surface that reflects what its diffuse rays found (OwnReflection) shows light on its way, however smooth it is: it
-// has the whole of that share here, as hair has.
+// `alpha` - 2 of them (composite_patch.cpp, PatchSpecular): none, for they are baked. (Of a comparison's, the sky our
+// rays saw.)
 [numthreads(8, 8, 1)] void ReflectRrOut(uint3 id : SV_DispatchThreadID) {
   const uint2 rect = RectSize();
   if (any(id.xy >= rect)) return;
@@ -1358,10 +1332,10 @@ float4 GameReflection(float4 ssr, uint2 pixel) {
   const bool worked = Worked();
 #if !ACCUMULATE
   const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + id.xy;
-  float theirs = 0.0, level = 1.0;  // how much of the game's own lies under ours, and what the player lifts both by
+  float level = 1.0;  // what the player lifts it by
   bool capture_only = false, game_only = false;
   const uint hit_word = worked ? WorkBuf.Load(HitAt() + idx * 4) : asuint(kNoHit);
-  if (worked && SkyToComposite()) {
+  if (worked) {
     const float4 b = GBufferB.Load(int3(pixel, 0));
     const uint model = uint(round(saturate(b.a) * 255)) & 15u;
     const uint test = SquareTest(probe_flags >> kCaptureTestsShift, pixel) & 6u;
@@ -1370,14 +1344,6 @@ float4 GameReflection(float4 ssr, uint2 pixel) {
     const bool shares = model == kGameHair ||
                         (tier != 0 && !OwnReflection(model, GameMetallic(b.r, model), roughness, tier - 1));
     const float broad = shares ? 1.0 : BroadLobe(roughness);
-    // (Test 6: a mirror too has the artists' share of the reflection the game has there.)
-    theirs = test == 6 ? 1.0 : broad;
-    if (!(FillLeast() > 0)) theirs = 0;
-    else if (theirs > 0 && tier != 0)  // (path_indirect.hlsl, KeepRoom)
-      theirs *= FillShare(RoomOfWord(WorkBuf.Load(kListAt + idx * 4)));
-    else if (theirs > 0)
-      theirs *= FillShare(RoomRound(SurfaceAt(int2(pixel), Depth.Load(int3(pixel, 0))),
-                                    normalize(GBufferA.Load(int3(pixel, 0)).xyz * 2 - 1)));
     game_only = test == 2;
     // (What a mirror shows is lifted already where it stands: SeenLight.)
     level = exp2(broad * log2(max(BouncedLevel(), 1e-3)));
@@ -1414,11 +1380,6 @@ float4 GameReflection(float4 ssr, uint2 pixel) {
   if (!all(isfinite(r)) || pixel.x >= pitch || pixel.y >= rows) return;
   const uint at = (pixel.y * pitch + pixel.x) * 8;
   float4 ours = float4(max(r, 0) * pre_exposure, SkyToComposite() ? f : 0.0);  // the light, and of the captures
-  if (theirs > 0) {
-    const uint2 game = Output.Load2(at);
-    const float4 ssr = float4(f16tof32(game.x), f16tof32(game.x >> 16), f16tof32(game.y), f16tof32(game.y >> 16));
-    ours += theirs * GameReflection(ssr, pixel);
-  }
   ours *= level;
   if (capture_only) ours = float4(0, 0, 0, 1);
   Output.Store2(at, uint2(f32tof16(min(ours.r, 60000)) | (f32tof16(min(ours.g, 60000)) << 16),

@@ -9,12 +9,12 @@
 
 #include <d3d12.h>
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <string>
 
 #include "gi.hpp"
-#include "glow.hpp"
-#include "glow_shared.h"
 #include "hair_light.hpp"
 #include "lamps.hpp"
 #include "probes_shared.h"
@@ -56,9 +56,9 @@ constexpr uint64_t kAskedBytes = 16 + kProbes / 8 + uint64_t{kAskedMost} * 4;
 // and the frame's list.
 constexpr uint64_t kMovingAt = kAskedAt + kAskedBytes;
 static_assert(kMovingAt % 16 == 0);
-// And what the cells between the probes keep of them (room_cells.hlsli).
-constexpr uint64_t kRoomsAt = kMovingAt + kMovingBytes;
-static_assert(kRoomsAt % 16 == 0);
+// And how far the eye has adjusted to the place (probes.hlsl, Eye).
+constexpr uint64_t kEyeAt = kMovingAt + kMovingBytes;
+static_assert(kEyeAt % 16 == 0);
 
 // The defaults are tests/probes_test.cpp's on Kalm (docs/plan.md, stage 5, "The probes offline"): 64 rays pass every
 // check at 0.81 ms (128: 1.31 ms, the same light, less noise that nothing needed); the lift mostly along the normal
@@ -75,9 +75,9 @@ struct Settings {
   // A point's lift off its surface before its probes' visibility is tested (DDGI's surface bias), in its cascade's
   // spacings: along its normal, and toward the camera (or the ray's start, at a probe ray's hit).
   float normal_lift = 0.09f, view_lift = 0.045f;
-  float bounced_level = 1.0f;  // the player's: what the bounced light is multiplied by where it is shown (0 to 7.9)
-  float sun_within =
-      1.0f;  // how much of the sun the region round the camera has (gi.hpp, sun_region): to see it change
+  float eye_fixed = 0.0f;       // a test's: how many times the day is shown (0: by the eye)
+  float bounced_level = 1.0f;   // the player's: what the bounced light is multiplied by where it is shown (0 to 7.9)
+  float eye_share = 1.0f;       // of what the eye sees now, in how far it has adjusted (1: at once, after a cut)
   float hair_lets = kHairLets;  // the share of a body's rays one card of hair lets past (kHairLetsShift)
   uint32_t day_part = 0;        // a test's picture of our light by where it began (probes_common.hlsli, DayPart)
   uint32_t capture_tests = 0;   // tests: capture_tests.hlsli's bits
@@ -127,23 +127,19 @@ void RecordEnd(ID3D12GraphicsCommandList* list);
 // two parts for the add-on's timing: RecordTrace (this frame's constants and the rays), RecordBlend (the last
 // RecordTrace's probes). On the GPU they do nothing where the verdict says our scene does not fit the view, or before
 // the sky's first update (probes.hlsl, ProbesWork).
-// `lamps` the game's lamps at their hits (UploadLamps's address, `lamp_count` of them; 0: none), and in its slot
-// `glow_count` glow lights (stage 7 item 6: UploadLamps's `glow`; the path-traced passes and the bounce cache's update
-// light by them, glow_lights.hlsli).
+// `lamps` the game's lamps at their hits (UploadLamps's address, `lamp_count` of them; 0: none).
 void RecordTrace(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const float camera[3], uint32_t frame,
-                 const Settings& settings, D3D12_GPU_VIRTUAL_ADDRESS lamps = 0, uint32_t lamp_count = 0,
-                 uint32_t glow_count = 0);
-void RecordBlend(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, void (*before_rooms)(void*) = nullptr,
+                 const Settings& settings, D3D12_GPU_VIRTUAL_ADDRESS lamps = 0, uint32_t lamp_count = 0);
+void RecordBlend(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, void (*before_eye)(void*) = nullptr,
                  void* context = nullptr);
 void RecordUpdate(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const float camera[3], uint32_t frame,
-                  const Settings& settings, D3D12_GPU_VIRTUAL_ADDRESS lamps = 0, uint32_t lamp_count = 0,
-                  uint32_t glow_count = 0);
+                  const Settings& settings, D3D12_GPU_VIRTUAL_ADDRESS lamps = 0, uint32_t lamp_count = 0);
 // A cut's first frame: the update at once of every probe that is new to its cell or stands where NewShot said the light
 // is another, an eighth of each cascade after another (settings.periods taken as 8). All of them cost about twelve
 // times a settled frame's, the lamps of a room about four.
 void RecordUpdateAtOnce(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const float camera[3],
-                        uint32_t frame, Settings settings, D3D12_GPU_VIRTUAL_ADDRESS lamps = 0, uint32_t lamp_count = 0,
-                        uint32_t glow_count = 0);
+                        uint32_t frame, Settings settings, D3D12_GPU_VIRTUAL_ADDRESS lamps = 0,
+                        uint32_t lamp_count = 0);
 
 // After either, in every frame and with the pixels' bindings in `in`: where all the probes just began again
 // (RecordUpdateAtOnce, LightChanged, the start), those that the people in the picture take their light from, and those
@@ -163,9 +159,9 @@ void SetBounceCache(bool on, bool now = false, bool age_by_frame = false);
 // Tests: the build before's ways, a bit each (bounce_flags bits 2-8): 1 a ray's hit with no cell's light takes the
 // cascades' in place of being lit and traced on (probes_common.hlsli, GatherRaySharcFast and GatherRayAt); 2 a cell
 // unasked for 64 frames freed in place of kept (probes.hlsl, BounceList); 4 the update's misses alone the cascades';
-// 8 and 16 the update's hop without the glow lights and without the lamps; 64 a cell's point the first ray's for its
-// life, never moved by the rays that ask for it (bounce_cache.hlsli, BounceLight); 1024 every hit on something that
-// moves lit by rays of its own (moving_cells.hlsli).
+// 16 the update's hop without the lamps; 64 a cell's point the first ray's for its life, never moved by the rays that
+// ask for it (bounce_cache.hlsli, BounceLight); 1024 every hit on something that moves lit by rays of its own
+// (moving_cells.hlsli).
 void SetBounceTest(uint32_t bits);
 // The environment's rays a pixel in RecordPathIndirect, 1 to 8 (tests: the capture toggle path_rays, probes_test's
 // --path-rays); 0, as at the start, by the quality (one at low and medium, four at high, eight at ultra).
@@ -193,15 +189,16 @@ struct Health {
   float cell_most = 0, direct_most = 0, bounced_most = 0;   // the brightest cell, update's own light, its ray's
   uint32_t unfinite = 0;                                    // the update's estimates not finite (dropped)
   uint32_t visited = 0, injected = 0, injected_capped = 0;  // the emissive injection's pixels: read, taken, past 80
-  // Of the environment's pixels some in every frame, those with a bake: of them, where ours is past 16x it + 1.
+  // Of the environment's pixels some in every frame: of them, where ours is past 16 times the picture's white.
   uint32_t pixels = 0, pixels_bright = 0;
-  float pixel_most = 0;                                   // the brightest ours
-  uint32_t glow_bright = 0;                               // those where the glow pass added past 8x the bake + 1
-  uint32_t pixels_ours = 0;                               // those whose bake was our own output (its alpha ours)
-  float bake_most = 0, glow_most = 0, emission_most = 0;  // the brightest bake, glow added, emission read
+  float pixel_most = 0;     // the brightest ours
+  float emission_most = 0;  // the brightest emission read
   float pre_exposure = 0;
-  double pixel_sum = 0, bake_sum = 0, glow_sum = 0;  // of those pixels, each at most 4096: ours, the bake, the glow
-  float lamps_most = 0, glows_most = 0;              // of the update's own light, its lamps' term and its glow lights'
+  double pixel_sum = 0;  // of those pixels, each at most 4096
+  // How far the eye has adjusted (probes.hlsl, Eye): how many times the day is shown, how open the camera's place is
+  // past what moves, and how bright it is over the picture's white (stops).
+  float eye = 1, eye_open = 1, eye_sees = 0;
+  float lamps_most = 0;  // of the update's own light, its lamps' term
 };
 // The oldest frame's health not read before that the GPU has finished (a frame or more late; frames older than the
 // ring are skipped): call until false for each in turn.
@@ -251,11 +248,9 @@ enum class IndirectMode : uint32_t { kPath = 0, kRt = 1, kRtGlossyQuality = 3 };
 // False where nothing was recorded (not ready, no fit, no buffer).
 bool RecordPathIndirect(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, uint32_t hits,
                         D3D12_GPU_VIRTUAL_ADDRESS reflect_buffer, bool contact, bool emissive, uint32_t emissive_k,
-                        bool sky_to_composite = true, uint32_t quality = 2, uint32_t test_bits = 0,
+                        bool sky_to_composite = false, uint32_t quality = 2, uint32_t test_bits = 0,
                         uint32_t since_cut = 255, IndirectMode mode = IndirectMode::kPath,
                         void (*before_extra)(void*) = nullptr, void* context = nullptr);
-// R4: where in ListBuffer() a RecordPathIndirect leaves its glow samples' counts (glow_shared.h; glow::RecordSeen).
-uint64_t GlowSeenAt();
 // Tests: the lamps' slot `lamps` (UploadLamps's; its copy where they are copied, made in `list`, a probes block) for
 // the passes after, in place of the last RecordTrace's (the same counts: its constants stay).
 void UseLamps(ID3D12GraphicsCommandList* list, D3D12_GPU_VIRTUAL_ADDRESS lamps);
@@ -298,18 +293,26 @@ void RecordWithProbes(ID3D12GraphicsCommandList* list, const gi::LightInputs& in
 void RecordGather(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, ID3D12PipelineState* gather,
                   D3D12_GPU_VIRTUAL_ADDRESS out, uint32_t step);
 
-// The light changed at once and everywhere, in a way RecordTrace sees neither from the sun nor from the settings (the
-// daylight the game's bake lets in): every probe's means start again.
+// The light changed at once and everywhere, in a way RecordTrace sees neither from the sun nor from the settings (a
+// load, tests): every probe's means start again.
 void LightChanged();
 // The next RecordUpdateAtOnce's view is another shot's, lit by other lamps than the last (a camera cut that changed
 // them), whose light is or was within the box `low` to `high` (world, cm; lamps::Stats::cut_low): the bounce cache's
-// cells there begin their light again, and the probes where a lamp's mark tells of this cut, or, with `glows`, wherever
-// what glows gives its light: that comes some frames after its cut (glow::Lights::arrival). NextShot: the count of the
+// cells there begin their light again, and the probes where a lamp's mark tells of this cut. NextShot: the count of the
 // shots NewShot will make it, 0 to 255, for those marks (lamps::KeptList::NewView).
 int NextShot();
-void NewShot(const float low[3], const float high[3], bool glows = false);
+void NewShot(const float low[3], const float high[3]);
 // Whether most of the probes near `camera` are others than the last RecordTrace's.
 bool Elsewhere(const float camera[3]);
+// How fast the eye adjusts, Settings::eye_share: at once at a cut, whose first frames each know more of the place, else
+// in half a second. `since_cut` frames after one, `seconds` after the frame before.
+inline float EyeShare(uint32_t since_cut, double seconds) {
+  constexpr uint32_t kLearns = 8;
+  constexpr double kSeconds = 0.5;
+  return since_cut < kLearns ? 1.0f / static_cast<float>(since_cut + 1)
+                             : static_cast<float>(1 - std::exp(-std::max(seconds, 0.0) / kSeconds));
+}
+
 // The scene holds more than before, or less (the game draws only what the camera saw, and a hole where a wall is lets
 // the day in): the probes take their light in faster for a while, and learn anew how wide each place is open to the
 // day.
@@ -320,18 +323,9 @@ void SceneGrew();
 // tests' check that the grid changes no light), 128 slots (frames in flight use a few), or 0 with none. Where the
 // lamps are copied (LampsWhere kCopied), RecordTrace reads the slot's copy, made in its list unless made since the
 // slot was written; anything else may read the address as it is (system memory, the tests' reference).
-// `stats`, if given: the grid's (lamps::GridStats). Stage 7 item 6: `glow`, `glow_count` of them (at most
-// FF7RT_GLOW_MAX_LIGHTS), the glow lights (glow.hpp's form), written from FF7RT_GLOW_LIGHTS_AT in the slot with their
-// tree `glow_tree` after them (glow::BuildTree's over these lights, whatever `grid`: glow::Lights::tree), and their
-// pieces' boxes `glow_boxes` (FF7RT_GLOW_BOX_BYTES each, glow.hpp's Box) from FF7RT_GLOW_BOXES_AT (no tree or boxes:
-// no glow lights); a slot is made for them with no lamps too (RecordTrace's lamp_count 0 then). `glow_written`: the
-// glow lights written (0 with none, or a tree not 2 glow_count - 1 nodes). `glow_scale`: each glow light's learned
-// factor (R4: glow::Lights::given_scale; none: 1), written over its inv_radius in the slot (glow_shared.h).
+// `stats`, if given: the grid's (lamps::GridStats). `eye`: the camera's world point, for the finer grid round it.
 D3D12_GPU_VIRTUAL_ADDRESS UploadLamps(const lamps::Lamp* lamps, uint32_t count, bool grid = true,
-                                      lamps::GridStats* stats = nullptr, const lamps::Lamp* glow = nullptr,
-                                      uint32_t glow_count = 0, const void* glow_boxes = nullptr,
-                                      const std::vector<uint8_t>* glow_tree = nullptr, uint32_t* glow_written = nullptr,
-                                      const float* glow_scale = nullptr);
+                                      lamps::GridStats* stats = nullptr, const float* eye = nullptr);
 // Stage 7 (ReSTIR DI): the lamp buffer + grid address (copied into video memory where LampsWhere() is kCopied) and lamp
 // count from the last RecordTrace.
 D3D12_GPU_VIRTUAL_ADDRESS LastLamps(uint32_t* count = nullptr);

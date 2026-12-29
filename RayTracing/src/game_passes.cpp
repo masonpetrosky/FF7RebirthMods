@@ -314,7 +314,6 @@ bool ViewLayoutMatches(const ff7r::Dxc& reflection, const void* code, size_t siz
       {kViewPreExposure, "View_PreExposure", FF7RT_VIEW_PRE_EXPOSURE},
       {kViewTranslatedWorldToClip, "View_TranslatedWorldToClip", FF7RT_VIEW_TRANSLATED_WORLD_TO_CLIP},
       {kViewCameraCut, "View_CameraCut", FF7RT_VIEW_CAMERA_CUT},
-      {kViewAmbientScale, "View_LightModifierEnvironmentLight", FF7RT_VIEW_AMBIENT_MODIFIER},
       {kViewSunScale, "View_WorldCameraOrigin", FF7RT_VIEW_WORLD_CAMERA_ORIGIN},
       {kViewSunScale, "View_LightModifierDirectionalLight", FF7RT_VIEW_SUN_MODIFIER},
       {kViewSunScale, "View_NumberOfFogContext", FF7RT_VIEW_FOG_CONTEXTS},

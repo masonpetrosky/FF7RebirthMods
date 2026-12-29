@@ -39,7 +39,6 @@ PASSES = (
     "direct_light_hlsl",
     "keep",
     "pt_lamps",
-    "pt_glow",
     "player",
 )
 
@@ -219,14 +218,8 @@ class Scene:
             params += ["--more-lamps", args.more_lamps.resolve()]
         if args.lamp_lift:
             params += ["--lamp-lift", args.lamp_lift]
-        if args.day_raise:
-            params += ["--day-raise", args.day_raise]
-        if args.glow:
-            params += ["--glow", "--emissive", self.before_lamps()]
-        if args.fill is not None:
-            params += ["--fill", str(args.fill)]
-        if args.glow_lift:
-            params += ["--glow-lift", args.glow_lift]
+        if args.eye:
+            params += ["--eye", str(args.eye)]
         if args.cut_option:
             params += [args.cut_option, str(args.cut_count), "--images", args.log / "player"]
             params += ["--pt-seed", str(args.cut_seed)]
@@ -288,14 +281,6 @@ class Scene:
                 "0.045",
                 "0.16",
             ]
-        elif test == "pt_glow":
-            params += [
-                "--pt-reference",
-                "64",
-                "--glow-only",
-                "--emissive",
-                self.before_lamps(),
-            ]
         return params
 
     def before_lamps(self):
@@ -313,7 +298,7 @@ class Scene:
                 "--hlsl",
                 args.log / "direct",
             ]
-        exe = "probes" if test in {"pt_reference", "probes_rr", "pt_lamps", "pt_glow", "player"} else test
+        exe = "probes" if test in {"pt_reference", "probes_rr", "pt_lamps", "player"} else test
         kept = os.environ.get("PROBES_TEST") if exe == "probes" else None  # (another build's, to compare)
         params = [Path(kept).resolve() if kept else ROOT / "build" / f"{exe}_test.exe", *self.base]
         if test == "keep":
@@ -409,12 +394,7 @@ def main():
     parser.add_argument(
         "--lamp-lift", help="how the lamps are lifted: times[,most[,a nit[,reach[,soft[,fire[,its soft]]]]]] (1: not)"
     )
-    parser.add_argument("--day-raise", help="how the day is raised where it is shown: times[,up to] (1: not)")
-    parser.add_argument(
-        "--fill", type=float, help="the least light of a room, of what the artists give it (0: none of theirs)"
-    )
-    parser.add_argument("--glow-lift", help="how they are lifted: whites[,times[,most[,a nit]]] (0: not)")
-    parser.add_argument("--glow", action="store_true", help="the player's light with the props that glow as lights")
+    parser.add_argument("--eye", type=float, help="how many times the day is shown (1: as it is)")
     player.add_argument("--player-own-rays", type=int, help="against rays of each hit's and pixel's own: frames")
     parser.add_argument(
         "--player-variants",

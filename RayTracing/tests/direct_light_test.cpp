@@ -619,7 +619,7 @@ int main(int argc, char** argv) {
           ff7rt::lamps::GameUniforms u = {};
           memcpy(&u, bytes.data(), sizeof(u));
           ff7rt::lamps::Lamp lp = {};
-          if (ff7rt::lamps::FromUniforms(u, &lp)) {
+          if (ff7rt::lamps::FromUniforms(u, &lp) && !lp.FromNowhere()) {
             lp.key = pattern_keys[l.eid];
             all_lamps.push_back(lp);
           }
@@ -631,7 +631,7 @@ int main(int argc, char** argv) {
           ff7rt::lamps::GameUniforms u = {};
           memcpy(&u, bytes.data(), sizeof(u));
           ff7rt::lamps::Lamp lp = {};
-          if (ff7rt::lamps::FromUniforms(u, &lp)) all_lamps.push_back(lp);
+          if (ff7rt::lamps::FromUniforms(u, &lp) && !lp.FromNowhere()) all_lamps.push_back(lp);
         }
       }
       const auto lamp_to_uniforms = [](const ff7rt::lamps::Lamp& lp) {
@@ -643,7 +643,7 @@ int main(int argc, char** argv) {
         u.spot_angles[0] = lp.spot_cos;
         u.spot_angles[1] = lp.spot_scale;
         u.source_radius = lp.source_radius;
-        u.distance_fade_mad[0] = lp.extra;  // fill marker in the rebuilt reference CB
+        u.distance_fade_mad[0] = lp.extra;  // for the rebuilt reference CB
         memcpy(&u.padding0, &lp.key, sizeof(lp.key));
         return u;
       };

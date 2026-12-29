@@ -72,8 +72,8 @@ static const float kEmissiveMaxSample = 2000;   // survey.hpp kEmissiveMaxSample
 // share fades past it), and the step at most the whole way to the frame's mean. Without that bound a frame with more
 // samples than the cap stepped past its own mean, and past twice the cap overshot it by more than the gap, the sign
 // turning each frame: a glowing prop near the camera, over more than 8192 of a frame's emissive samples (the grid takes
-// a pixel in 16: some 4-6% of the view), had its glow grow 2x a frame to 10^20, and the glow lights took it as their
-// light (2026-12-11: hall runs that went white, docs/recon.md).
+// a pixel in 16: some 4-6% of the view), had its glow grow 2x a frame to 10^20 (2026-12-11: hall runs that went white,
+// docs/recon.md).
 [numthreads(64, 1, 1)] void Finalize(uint3 thread : SV_DispatchThreadID) {
   const uint slot = thread.x;
   if (slot >= section_slots) return;

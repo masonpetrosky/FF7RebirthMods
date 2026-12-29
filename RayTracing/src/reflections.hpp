@@ -33,11 +33,10 @@ struct Settings {
   uint32_t smooth_frames = 48, rough_frames = 96;  // the history's length: its sums decay by 1 - 1 / it (0: none)
   bool fresh = false;  // no history taken this frame (the add-on's first frame after frames without ours)
   // "Reflections in motion" (docs/plan.md): characters and props in the rays' first hit, and the sky a first ray
-  // reaches left to the composite's reflection captures (the game's; the tests' references see the environment alone
-  // under our sky, so their accuracy runs turn both off); the filter's target, the rays a history holds before its
-  // pixel stands alone (0: no filter; a multiple of 4, at most 28). `velocity`: in.velocity holds the game's motion
-  // vectors (the add-on's, at the composite), which a moving object's history follows.
-  bool characters = true, sky_to_composite = true, velocity = false;
+  // reaches left out of ours and its share kept (a test's: the add-on never asks for it); the filter's target, the rays
+  // a history holds before its pixel stands alone (0: no filter; a multiple of 4, at most 28). `velocity`: in.velocity
+  // holds the game's motion vectors (the add-on's, at the composite), which a moving object's history follows.
+  bool characters = true, sky_to_composite = false, velocity = false;
   uint32_t filter_target = 8;
   // The RR form's specular hit distance ("Every effect as NVIDIA intends", docs/plan.md, stage 6): RecordResolve also
   // writes each pixel's first hit distance this frame into HitDistance() (R32_FLOAT, cm, 65504 at the sky), the texture

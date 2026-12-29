@@ -2,6 +2,8 @@
 // recombine's (Ray Reconstruction's subsurface guide).
 // SPDX-License-Identifier: MIT
 
+#include <wrl/client.h>
+
 #include "addon_passes_internal.hpp"
 #include "compute.hpp"
 #include "gpu_crash.hpp"
@@ -267,6 +269,7 @@ bool PrepareLightPass(command_list* cmd_list, CommandListData& data, ff7rt::scre
   }
   // Stage 4: G-buffer C for the sections' albedo when the draw binds it (without it the pass samples nothing).
   if (l.gbuffer_c.reg == 0xFF || !table_entry(l.gbuffer_c, &in.gbuffer_c)) in.gbuffer_c = {};
+  in.hair_gleam = BouncedOn();
   if (l.gbuffer_d.reg == 0xFF || !table_entry(l.gbuffer_d, &in.gbuffer_d)) in.gbuffer_d = {};
   const buffer_range* view = PixelConstants(data, layouts, l.view);
   const buffer_range* light = PixelConstants(data, layouts, l.light);
@@ -329,10 +332,26 @@ bool PrepareLightPass(command_list* cmd_list, CommandListData& data, ff7rt::scre
           ff7rt::survey::SectionEmissiveCell(emissive_samplings.fetch_add(1, std::memory_order_relaxed));
       list->OMSetRenderTargets(0, nullptr, FALSE, nullptr);
       bool sampled = false;
+      const auto scan = [&](D3D12_GPU_VIRTUAL_ADDRESS rows, uint32_t pitch, uint32_t width, uint32_t height) {
+        ff7rt::lamp_scan::Inputs scan_in;
+        scan_in.depth = in.depth;
+        scan_in.rows = rows;
+        scan_in.rows_pitch = pitch;
+        scan_in.width = width;
+        scan_in.height = height;
+        scan_in.pre_exposure = data.view_pre_exposure;
+        scan_in.view = in.view;
+        scan_in.tlas = in.tlas;
+        scan_in.fit = in.fit;
+        scan_in.instances = scene.instances;
+        scan_in.instance_count = scene.environment_instances;
+        scan_in.places = scene.places;
+        ScanForLamps(list, data, scan_in);
+      };
       {
         std::lock_guard lock(g_screen_mutex);
         sampled = g_screen_pass.RecordEmissive(list, in, scene_color, D3D12_RESOURCE_STATE_RENDER_TARGET,
-                                               1.0f / data.view_pre_exposure, cell);
+                                               1.0f / data.view_pre_exposure, cell, scan);
       }
       if (sampled) ++g_emissive_passes;
       list->OMSetRenderTargets(game.render_target_count, game.render_target_count != 0 ? game.render_targets : nullptr,
@@ -341,6 +360,47 @@ bool PrepareLightPass(command_list* cmd_list, CommandListData& data, ff7rt::scre
   }
   if (compute_set) RestoreCompute(list, data.compute);
   return true;
+}
+
+// What glows in the picture and has no lamp of the game's (found_lamps.hpp): the scans the GPU is done with, and what
+// they found among the lamps of this frame. Under g_lamps_mutex.
+void GiveFoundLamps(CommandListData& data, bool camera_cut) {
+  if (!g_scan_ready) return;
+  ff7rt::lamp_scan::FoundLamps::Settings settings;
+  if (const int times = g_found_times.load(std::memory_order_relaxed); times >= 0)
+    settings.times = static_cast<float>(times) * 0.01f;
+  settings.copies = g_found_copies.load(std::memory_order_relaxed);
+  static uint32_t shot = 0;        // (both under the mutex)
+  static bool shot_ahead = false;  // the first scan of the last cut's picture is still to come
+  if (camera_cut) shot = data.view_frame, shot_ahead = true;
+  ff7rt::lamp_scan::Scan scan;
+  LampWindow& w = g_lamp_window;
+  while (ff7rt::lamp_scan::Read(data.view_frame, &scan)) {
+    scan.cut = shot_ahead && static_cast<int32_t>(scan.frame - shot) >= 0;
+    if (scan.cut) shot_ahead = false;
+    g_found_lamps.Take(scan, settings);
+    ++w.scans;
+    w.most_cells = std::max(w.most_cells, static_cast<uint32_t>(scan.cells.size()));
+    w.asked += scan.asked != 0;
+    w.environments += scan.named && !scan.prop;
+    w.props += scan.named && scan.prop;
+    w.with_copies += scan.all_copies != 0;
+  }
+  // The game's table of its props has to be there when a lamp's copies are asked for: anew with every shot, and twice a
+  // second while there are lamps.
+  static uint32_t places_of = 0;
+  if (settings.copies && (camera_cut || (g_found_lamps.size() != 0 && data.view_frame - places_of >= 30))) {
+    places_of = data.view_frame;
+    g_manager.WantPlaces();
+  }
+  std::vector<ff7rt::lamp_scan::Look> looks;
+  std::vector<uint32_t> ids;
+  g_found_lamps.Looks(&looks, &ids);
+  ff7rt::lamp_scan::LookAt(looks, ids, g_found_lamps.Asks(settings));
+  const size_t before = data.drawn_lamps.size();
+  g_found_lamps.Give(settings, &data.drawn_lamps);
+  w.most_found = std::max(w.most_found, static_cast<uint32_t>(data.drawn_lamps.size() - before));
+  w.most_copies = std::max(w.most_copies, static_cast<uint32_t>(g_found_lamps.copies()));
 }
 
 // Our pass of `in.kind` at a light draw (AO, sun, or Tier 1 local shadow), with the bindings of the draw's pipeline:
@@ -618,8 +678,7 @@ bool AtLocalLight(command_list* cmd_list, CommandListData& data, bool have_lamp,
     return false;
   }
 
-  // Tier 2: ray-traced shadows for large nearby unshadowed room lights, beside our bounced light (or in a test). The
-  // broad fills among them stand beyond the set's walls and light its cast through them: characters alone shade those.
+  // Tier 2: ray-traced shadows for large nearby unshadowed room lights, beside our bounced light (or in a test).
   const bool ours = BouncedOn();
   if (indexed_draw == nullptr || !have_lamp || !LocalOn() || !(ours || g_local_unshadowed) || !g_screen_ready ||
       !g_manager_ready || !data.usable || !data.current.local_layout)
@@ -656,7 +715,6 @@ bool AtLocalLight(command_list* cmd_list, CommandListData& data, bool have_lamp,
   in.light_bias = g_light_bias;
   in.hair_bias = g_hair_bias.load(std::memory_order_relaxed);
   in.hair_lets = g_hair_lets.load(std::memory_order_relaxed);
-  in.bodies_alone = ours && lamp.extra > 0;
   in.local_soft = LocalSoftEnabled();
   in.local_frame = data.view_frame;
   in.local_clearance = g_local_unshadowed_clearance;
@@ -735,7 +793,83 @@ bool ReplaceWhereFits(command_list* cmd_list, const CommandListData& data, const
   return true;
 }
 
+// The game's sun drawn by it with ours for its shadow, on their cast too. The artists take the sun off it for some
+// shots (sun_scale.hlsli), and the game's own shader follows that by a number in the View. So where our scene fits the
+// view the draw is recorded with a copy of the View in which the number is 1. True: the original is to be suppressed.
+bool DrawWholeSun(command_list* cmd_list, const CommandListData& data, const ff7rt::screen::DrawCall& draw) {
+  constexpr uint64_t kBytes = 16384, kFrom = FF7RT_VIEW_SUN_MODIFIER;
+  static_assert(kFrom + 4 < kBytes);
+  const float dimmer = data.list_sun.scale.marked;
+  if (!data.list_sun.scale.known || dimmer == 1 || data.in_render_pass || !g_fit_ready.load(std::memory_order_relaxed))
+    return false;
+  const buffer_range* view =
+      PixelConstants(data, ff7r::Layouts::Of(cmd_list->get_device()), data.current.lighting.view);
+  if (view == nullptr || view->buffer.handle == 0) return false;
+  UINT param = 0;
+  while (&data.graphics.buffers[param].range != view) ++param;
+  auto* from = reinterpret_cast<ID3D12Resource*>(view->buffer.handle);
+  const uint64_t width = from->GetDesc().Width;
+  if (view->offset + kFrom + 4 >= width) return false;
+  const uint64_t bytes = std::min(kBytes, width - view->offset) & ~uint64_t{15};
+  auto* list = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());
+  Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList2> list2;
+  if (FAILED(list->QueryInterface(IID_PPV_ARGS(&list2)))) return false;
+  // One buffer for good, in COMMON between its uses: lists take their turns with it on the game's one queue.
+  static std::mutex mutex;
+  static Microsoft::WRL::ComPtr<ID3D12Resource> copy;
+  static Microsoft::WRL::ComPtr<ID3D12Device> of;
+  {
+    Microsoft::WRL::ComPtr<ID3D12Device> now;
+    if (FAILED(from->GetDevice(IID_PPV_ARGS(&now)))) return false;
+    std::lock_guard lock(mutex);
+    if (of != now) {
+      copy.Attach(ff7rt::compute::MakeBuffer(now.Get(), D3D12_HEAP_TYPE_DEFAULT, kBytes, D3D12_RESOURCE_FLAG_NONE,
+                                             D3D12_RESOURCE_STATE_COMMON));
+      of = copy ? now : nullptr;
+    }
+    if (!copy) return false;
+  }
+  const auto turn = [&](D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after) {
+    D3D12_RESOURCE_BARRIER b = {};
+    b.Transition = {copy.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, before, after};
+    list->ResourceBarrier(1, &b);
+  };
+  turn(D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
+  list->CopyBufferRegion(copy.Get(), 0, from, view->offset, kFrom);
+  list->CopyBufferRegion(copy.Get(), kFrom + 4, from, view->offset + kFrom + 4, bytes - kFrom - 4);
+  const D3D12_WRITEBUFFERIMMEDIATE_PARAMETER whole = {copy->GetGPUVirtualAddress() + kFrom, 0x3F800000u};  // 1.0f
+  list2->WriteBufferImmediate(1, &whole, nullptr);
+  turn(D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER);
+  const auto record = [&] {
+    if (draw.indexed)
+      list->DrawIndexedInstanced(draw.index_count, draw.instance_count, draw.first_index, draw.vertex_offset,
+                                 draw.first_instance);
+    else list->DrawInstanced(draw.index_count, draw.instance_count, draw.first_index, draw.first_instance);
+  };
+  ff7rt::scene_fit::BeginPredicate(list, ff7rt::scene_fit::Run::kWhereNotFits);
+  record();
+  ff7rt::scene_fit::Predicate(list, ff7rt::scene_fit::Run::kWhereFits);
+  list->SetGraphicsRootConstantBufferView(param, copy->GetGPUVirtualAddress());
+  record();
+  ff7rt::scene_fit::EndPredicate(list);
+  list->SetGraphicsRootConstantBufferView(param, from->GetGPUVirtualAddress() + view->offset);
+  turn(D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER, D3D12_RESOURCE_STATE_COMMON);
+  ++g_whole_suns;
+  return true;
+}
+
 }  // namespace
+
+void ScanForLamps(ID3D12GraphicsCommandList* list, const CommandListData& data, ff7rt::lamp_scan::Inputs in) {
+  if (!g_scan_ready || !g_probes_lamps) return;
+  LARGE_INTEGER now = {}, frequency = {};
+  QueryPerformanceCounter(&now);
+  QueryPerformanceFrequency(&frequency);
+  in.frame = data.view_frame;
+  memcpy(in.camera, data.view_camera, sizeof(in.camera));
+  in.seconds = static_cast<double>(now.QuadPart) / static_cast<double>(frequency.QuadPart);
+  if (ff7rt::lamp_scan::Record(list, in)) ++g_lamp_scans;
+}
 
 bool AtSubsurfaceDrawImpl(command_list* cmd_list, CommandListData& data, void (*issue_draw)(void*), void* ctx) {
   const uint64_t draw = g_sss_draws.fetch_add(1, std::memory_order_relaxed);
@@ -785,10 +919,9 @@ bool AtSubsurfaceDrawImpl(command_list* cmd_list, CommandListData& data, void (*
 // so the lamps it brings were not switched on, and come at once (lamps::KeptList::NewView). Whether it brought or took
 // any: the caches' light of the last shot goes then (probes::NewShot).
 bool UpdateLamps(CommandListData& data, const buffer_range& view, D3D12_GPU_VIRTUAL_ADDRESS* address, uint32_t* count,
-                 D3D12_GPU_VIRTUAL_ADDRESS* remap_address, uint32_t* prev_count, bool camera_cut, GlowFrame* glow) {
+                 D3D12_GPU_VIRTUAL_ADDRESS* remap_address, uint32_t* prev_count, bool camera_cut) {
   *address = 0;
   *count = 0;
-  if (glow != nullptr) glow->count = 0;
   if (remap_address != nullptr) *remap_address = 0;
   if (prev_count != nullptr) *prev_count = 0;
   static_assert(FF7RT_VIEW_TRANSLATED_WORLD_TO_CLIP == 0, "the View is read from its start");
@@ -803,22 +936,11 @@ bool UpdateLamps(CommandListData& data, const buffer_range& view, D3D12_GPU_VIRT
   QueryPerformanceCounter(&now);
   QueryPerformanceFrequency(&frequency);
   const double seconds = static_cast<double>(now.QuadPart) / static_cast<double>(frequency.QuadPart);
-  if (glow != nullptr) {
-    ff7rt::glow::FindView& v = glow->view;
-    v = ff7rt::glow::FindView{};
-    if (frustum) {
-      memcpy(v.clip, clip, sizeof(v.clip));
-      memcpy(v.pre, pre, sizeof(v.pre));
-    }
-    memcpy(v.camera, data.view_camera, sizeof(v.camera));
-    v.seconds = seconds;
-    v.valid = frustum;
-    v.cut = camera_cut;
-  }
   std::vector<std::string> lines;
   bool other_lamps = false;
   {
     std::lock_guard lock(g_lamps_mutex);
+    if (frustum) GiveFoundLamps(data, camera_cut);
     const bool keep = (g_bounce_test.load(std::memory_order_relaxed) & kKeepLastShot) != 0;
     ff7rt::lamps::Settings settings;
     settings.next_shot = keep ? -1 : ff7rt::probes::NextShot();
@@ -827,6 +949,10 @@ bool UpdateLamps(CommandListData& data, const buffer_range& view, D3D12_GPU_VIRT
       settings.lift.times = static_cast<float>(times) * 0.01f;
     if (const int most = g_lamp_most.load(std::memory_order_relaxed); most >= 0)
       settings.lift.most = static_cast<float>(most);
+    if (const int nit = g_lamp_nit.load(std::memory_order_relaxed); nit >= 0)
+      settings.lift.a_nit = static_cast<float>(nit) * 0.01f;
+    if (const int gleam = g_lamp_gleam.load(std::memory_order_relaxed); gleam >= 0)
+      settings.lift.gleam = static_cast<float>(gleam) * 0.01f;
     if (const int fire = g_fire_times.load(std::memory_order_relaxed); fire >= 0)
       settings.lift.fire = static_cast<float>(fire) * 0.01f;
     if (camera_cut) g_kept_lamps.NewView(settings.next_shot);
@@ -870,7 +996,7 @@ bool UpdateLamps(CommandListData& data, const buffer_range& view, D3D12_GPU_VIRT
     w.dropped_far += s.dropped_far;
     w.dropped_old += s.dropped_old;
     w.dropped_shot += s.dropped_shot;
-    w.moved += s.followed;
+    w.moved += s.moved;
     w.over += s.over;
     w.most_lifted = std::max(w.most_lifted, s.lifted);
     w.strongest = std::max(w.strongest, s.strongest);
@@ -883,8 +1009,12 @@ bool UpdateLamps(CommandListData& data, const buffer_range& view, D3D12_GPU_VIRT
       snprintf(line, sizeof(line),
                "%s: %s at %.0f %.0f %.0f cm (world), %.1f m from the camera, radius %.0f cm, colour %.0f %.0f %.0f, "
                "source %.0f cm%s.%s%s",
-               what.c_str(), l.spot_cos > -2 ? "a spot" : "a point light", l.position[0], l.position[1], l.position[2],
-               std::sqrt(d) / 100, 1 / l.inv_radius, l.color[0], l.color[1], l.color[2], l.source_radius,
+               what.c_str(),
+               l.spot_cos > -2     ? "a spot"
+               : l.FoundKey() != 0 ? "found in the picture"
+                                   : "a point light",
+               l.position[0], l.position[1], l.position[2], std::sqrt(d) / 100, 1 / l.inv_radius, l.color[0],
+               l.color[1], l.color[2], l.source_radius,
                l.spot_cos > -2 ? (", cone " + std::to_string(cone) + " degrees").c_str() : "",
                l.extra > 0   ? " Broad, unshadowed."
                : l.extra < 0 ? " Shadowed."
@@ -912,95 +1042,19 @@ bool UpdateLamps(CommandListData& data, const buffer_range& view, D3D12_GPU_VIRT
       for (const ff7rt::lamps::Lamp& l : g_kept_lamps.lamps())
         log_lamp((l.marked & FF7RT_LAMP_NOT_DRAWN) != 0 ? "  kept" : "  drawn", l);
     }
-    // Stage 7 item 6: the glowing props of the last find the GPU has done (in the view it was made in), kept.
-    // A find older than a second was made before a pause of finds (the mode off, a load): its props may have gone.
-    const bool glow_on = glow != nullptr && glow->on;
-    if (glow_on) {
-      // R4: the counts of the newest frame the GPU has finished, learned before the upload (a camera cut forgets what
-      // was learned: today's tree until the next count).
-      static ff7rt::glow::SeenRecord seen;  // (one SampleGI a frame: no other thread here)
-      const uint64_t learn_start = Now();
-      if (camera_cut) g_glow.Forget();
-      if (ff7rt::glow::ReadSeen(&seen)) g_glow.Learn(seen);
-      g_glow_learn_ticks.fetch_add(Now() - learn_start, std::memory_order_relaxed);
-      static std::vector<ff7rt::glow::Piece> pieces;
-      uint32_t found = 0, made = 0;
-      ff7rt::glow::FindView v;
-      if (ff7rt::glow::ReadPieces(false, &pieces, &found, &made, &v, data.view_frame)) {
-        GlowWindow& gw = g_glow_window;
-        if (!(seconds - v.seconds <= 1.0)) {
-          ++gw.stale;
-        } else if (!v.valid) {
-          ++gw.no_view;
-        } else {
-          if (v.cut) g_glow.NewView();
-          ff7rt::glow::Settings glow_settings;
-          glow_settings.white = s.white;
-          if (const int times = g_glow_times.load(std::memory_order_relaxed); times > 0)
-            glow_settings.lift = glow_settings.lift.At(static_cast<float>(times) * 0.01f);
-          g_glow.Update(pieces, glow_settings, v.clip, v.pre, v.camera, v.seconds, g_kept_lamps.given());
-          // Another shot's, some frames after its cut: for the probes a cut that changed the lamps.
-          if (const auto& came = g_glow.arrival(); came.props != 0) {
-            float low[3], high[3];
-            for (int a = 0; a < 3; ++a) {
-              low[a] = std::min(came.low[a], s.cut_low[a]);
-              high[a] = std::max(came.high[a], s.cut_high[a]);
-            }
-            ff7rt::probes::NewShot(low, high, true);
-            other_lamps = true;
-          }
-          const ff7rt::lamps::Stats& gs = g_glow.stats();
-          ++gw.updates;
-          gw.most_found = std::max(gw.most_found, found);
-          gw.most_made = std::max(gw.most_made, made);
-          gw.most_props = std::max(gw.most_props, gs.kept);
-          gw.most_given = std::max(gw.most_given, static_cast<uint32_t>(g_glow.given().size()));
-          for (const ff7rt::lamps::Lamp& l : g_glow.given())
-            gw.brightest = std::max(gw.brightest, 0.2126f * l.color[0] + 0.7152f * l.color[1] + 0.0722f * l.color[2]);
-          gw.most_lifted = std::max(gw.most_lifted, g_glow.lifted());
-          gw.strongest = std::max(gw.strongest, g_glow.strongest());
-          gw.came += gs.came;
-          gw.came_at_once += gs.came_at_once;
-          gw.followed += gs.followed;
-          gw.most_pending = std::max(gw.most_pending, gs.pending);
-          gw.dropped_in_view += gs.dropped_in_view;
-          gw.dropped_far += gs.dropped_far;
-          gw.dropped_old += gs.dropped_old;
-          gw.over += gs.over;
-          gw.new_views += gs.new_view;
-          const ff7rt::glow::Lights::RoomStats& room = g_glow.room_stats();
-          gw.most_past = std::max(gw.most_past, room.past);
-          gw.most_going = std::max(gw.most_going, room.going);
-          gw.cut += room.cut;
-        }
-      }
-    } else if (!g_glow.props().empty()) {
-      g_glow.Clear();  // (off: let go, so the next time on begins from what is there then)
-    }
-    const uint32_t glow_given = glow_on ? static_cast<uint32_t>(g_glow.given().size()) : 0u;
     // The kept lamps and those lately gone (lamps build 4: their marks let the probes follow a lamp's coming and
-    // going), and the glow lights after them.
-    const bool lamps_given = g_probes_lamps && !g_kept_lamps.given().empty();
-    if (lamps_given || glow_given != 0) {
-      *count = lamps_given ? static_cast<uint32_t>(g_kept_lamps.given().size()) : 0u;
+    // going).
+    if (g_probes_lamps && !g_kept_lamps.given().empty()) {
+      *count = static_cast<uint32_t>(g_kept_lamps.given().size());
       ff7rt::lamps::GridStats grid;
-      uint32_t glow_written = 0;
-      *address = ff7rt::probes::UploadLamps(
-          lamps_given ? g_kept_lamps.given().data() : nullptr, *count, true, &grid,
-          glow_given != 0 ? g_glow.given().data() : nullptr, glow_given,
-          glow_given != 0 ? g_glow.given_boxes().data() : nullptr, &g_glow.tree(), &glow_written,
-          g_glow.given_scale().size() == glow_given ? g_glow.given_scale().data() : nullptr);
+      *address = ff7rt::probes::UploadLamps(g_kept_lamps.given().data(), *count, true, &grid, data.view_camera);
       if (*address == 0) *count = 0;
-      if (*address != 0 && glow_written != 0) {
-        glow->count = glow_written;
-        glow->generation = g_glow.generation();
-        GlowWindow& gw = g_glow_window;
-        gw.tree_nodes = std::max(gw.tree_nodes, g_glow.tree_stats().nodes);
-        gw.tree_depth = std::max(gw.tree_depth, g_glow.tree_stats().depth);
-      }
       if (*count != 0) {  // under g_lamps_mutex, in the window above
         w.grid_entries = std::max(w.grid_entries, grid.entries);
         w.grid_most = std::max(w.grid_most, grid.most);
+        w.grid_near = std::max(w.grid_near, grid.near_entries);
+        w.grid_near_side = std::min(w.grid_near_side, grid.near_side);
+        w.grid_near_lifted = std::max(w.grid_near_lifted, grid.near_lifted);
         w.grid_most_own = std::max(w.grid_most_own, grid.most_own);
         w.grid_most_lifted = std::max(w.grid_most_lifted, grid.most_lifted);
         w.grid_coarsened += grid.coarsened != 0;
@@ -1130,7 +1184,7 @@ bool AtLightingDraw(command_list* cmd_list, CommandListData& data, const ff7rt::
     data.direct_view_asked = true;
     data.direct_view = g_direct_view.load();
     if (!PathTracedActive() || !g_direct_ready.load(std::memory_order_relaxed) ||
-        (g_bake_test.load(std::memory_order_relaxed) & 128u) ||
+        (g_capture_test.load(std::memory_order_relaxed) & 128u) ||
         !data.direct_view.Lately(g_presents.load(std::memory_order_relaxed)))
       data.direct_view = {};
   }
@@ -1204,6 +1258,11 @@ bool AtLightingDraw(command_list* cmd_list, CommandListData& data, const ff7rt::
   if (data.current.local_light) have_lamp = NoteLamp(cmd_list, data, &lamp_uniforms, &lamp);
   if (data.current.ao_reader && data.ao_pending) AtAoReader(cmd_list, data, false);
   if (data.current.local_light) {
+    if (have_lamp && lamp.FromNowhere() && BouncedOn()) {
+      data.drawn_lamps.pop_back();
+      suppress = ReplaceWhereFits(cmd_list, data, draw, -1.0f);
+      return true;
+    }
     // An unreadable light is absent from our sampling list. Keep the game draw.
     if (pt_skip && have_lamp && ReplaceWhereFits(cmd_list, data, draw, -1.0f)) {
       data.direct_skipped_lights = true;
@@ -1233,6 +1292,7 @@ bool AtLightingDraw(command_list* cmd_list, CommandListData& data, const ff7rt::
       return true;
     }
     AtSunDraw(cmd_list, data);
+    if (have_sun && BouncedOn() && DrawWholeSun(cmd_list, data, draw)) suppress = true;
   }
   return data.current.sun_light;
 }

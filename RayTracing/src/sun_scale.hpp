@@ -1,7 +1,6 @@
 // What the game leaves of its sun's light (sun_scale.hlsli has the rule), as the View has it on the CPU: for the log,
-// and for the sun our bounced light meets. Within the region it is the mean of the fog regions' scales over every
-// direction, for a bounce comes from everywhere, and in the open the whole sun (bake_light.hlsli, SunWithin); on the
-// characters it goes by the artists' other scale (probes_common.hlsli, SunOnMoving).
+// and for the sun our bounced light meets. It is the mean of the fog regions' scales over every
+// direction, for a bounce comes from everywhere.
 // SPDX-License-Identifier: MIT
 
 #pragma once
@@ -17,7 +16,7 @@ namespace ff7rt {
 
 struct SunScale {
   bool known = false;  // read from a View whose layout is view_layout.h's
-  float marked = 1;    // the artists' dimmer, on the surfaces marked for it
+  float marked = 1;    // the artists' dimmer, on the surfaces marked for it (undone in our light: DrawWholeSun)
   int regions = 0;
   float camera[3] = {};
   float region[4][4] = {};  // centre in the world and radius (cm)
@@ -33,7 +32,7 @@ struct SunScale {
     std::memcpy(light, rows + 4, sizeof(light));
   }
 
-  // By the fog regions, for a surface seen from the camera along `direction` (sun_scale.hlsli's SunRegionScale).
+  // By the fog regions, for a surface seen from the camera along `direction` (sun_scale.hlsli).
   float Region(const float direction[3]) const {
     if (!known || regions < 1) return 1;
     if (regions == 1) return light[0][0];

@@ -1,8 +1,8 @@
 // The light on what moves (docs/recon.md, "The light on what moves"): at a ray's hit on a character, a prop or the set
-// of a ride, all the light arriving there, over pi (the sun's, the lamps', the glow lights' and a bounce more), kept in
-// cells that go with the thing. Neither the bounce cache nor the probes know anything of what moves, so each such hit
-// used to pay for itself: a ray to the sun, one to a lamp, one to a glow light and one on. In the flying cabin of Chapter
-// 12 every ray of two million pixels meets such a thing, in some 130,000 cells.
+// of a ride, all the light arriving there, over pi (the sun's, the lamps' and a bounce more), kept in cells that go with
+// the thing. Neither the bounce cache nor the probes know anything of what moves, so each such hit used to pay for
+// itself: a ray to the sun, one to a lamp and one on. In the flying cabin of Chapter 12 every ray of two million pixels
+// meets such a thing, in some 130,000 cells.
 //   Cells: in the thing's own space (the ray's in it: a character's or a cabin's component, whatever way it goes), 2^k of
 //   its units, k by 1/32 of the distance from the camera as the bounce cache's and kMovingLeast cm at the least; where the
 //   ray was shorter than that by its length, down to a quarter: a crease has its own light, not that of the skin round
@@ -14,10 +14,11 @@
 //   the rays that ask, one drawn by lot gives the cell its point (the first alone gave the cabin's light a tenth less, the
 //   last 5% more: they are the picture's top and bottom); there MovingUpdate (probes.hlsl), after the pixels' passes and
 //   still in their scene, takes the light with kMovingRays rays of each kind, as the hit itself would
-//   (GatherRaySharcFast's own_rays), into the cell's mean of kMovingSamples; the next frame's rays read it. A cell that has
-//   none yet, or that nobody asked for in kMovingKeep frames, begins with the wide one's. Only where that has none either,
-//   on a thing first seen, the ray pays as before. (While some did in every frame, one of a wave's 32 was enough to keep it
-//   waiting: a tenth of the pass in the cabin.)
+//   (GatherRaySharcFast's own_rays), into the cell's mean of kMovingSamples; the next frame's rays read it. Where a ray
+//   from a cell meets something that moves it takes the light the cells there have (MovingKept), and so the light goes on
+//   from wall to wall of a cabin. A cell that has none yet, or that nobody asked for in kMovingKeep frames, begins with the
+//   wide one's. Only where that has none either, on a thing first seen, the ray pays as before. (While some did in every
+//   frame, one of a wave's 32 was enough to keep it waiting: a tenth of the pass in the cabin.)
 // Included by probes_common.hlsli where MOVING_CELLS is set; in State, after the asked probes (probes.hpp, kMovingAt).
 // SPDX-License-Identifier: MIT
 
@@ -29,7 +30,10 @@ static const uint kMovingAskedAt = kMovingKeysAt + kMovingSlots * 4;     // uint
 static const uint kMovingPointsAt = kMovingAskedAt + kMovingSlots * 4;   // float3 this frame's hit, uint MovingSide's
 static const uint kMovingLightAt = kMovingPointsAt + kMovingSlots * 16;  // BouncePack's: the light, its samples
 static const uint kMovingListAt = kMovingLightAt + kMovingSlots * 8;     // uint: the slots listed this frame
-static const uint kMovingOff = 4096;  // bounce_flags (tests, bounce_test 1024): every hit pays for itself
+// bounce_flags (tests, bounce_test 1024): the cells' reference. Every hit pays for itself, and so do those its ray meets
+// from there on, up to this many in a row.
+static const uint kMovingOff = 4096, kMovingBounces = 6;
+static const uint kMovingFirst = 4;  // and in play, where the first of them has no cell's light yet
 #ifndef MOVING_LEAST
 #define MOVING_LEAST 32.0
 #endif
@@ -51,20 +55,16 @@ static const uint kMovingMost = 65536;           // cells lit a frame; of more a
 static const float kMovingSamples = 32;          // the mean's
 static const uint kMovingKeep = 8;               // frames of the cache's clock
 
-// The side a cell is seen from (14 bits a coordinate, octahedral), whether it is a strand's (HitLift), and the marks of
-// the pixel whose ray listed it (g_pixel_marks: SunOnMoving's).
+// The side a cell is seen from (14 bits a coordinate, octahedral), whether it is a strand's (HitLift),
 uint MovingSide(float3 n, bool strand) {
   const uint u = BounceOct(n);
-  const uint marks = ((g_pixel_marks & kSunDimmed) != 0 ? 1u : 0u) | ((g_pixel_marks & kAmbientDimmed) != 0 ? 2u : 0u);
-  return ((u & 0xFFFFu) >> 2) | ((u >> 18) << 14) | (strand ? 1u << 28 : 0u) | marks << 29;
+  return ((u & 0xFFFFu) >> 2) | ((u >> 18) << 14) | (strand ? 1u << 28 : 0u);
 }
 float3 MovingSideOf(uint v, out bool strand) {
   strand = (v >> 28 & 1u) != 0;
-  g_pixel_marks = ((v >> 29 & 1u) != 0 ? kSunDimmed : 0u) | ((v >> 30 & 1u) != 0 ? kAmbientDimmed : 0u);
   return BounceUnoct((v & 0x3FFFu) << 2 | (v >> 14 & 0x3FFFu) << 18);
 }
 
-#if !MOVING_UPDATE
 // Where a ray met something that moves, in that thing's space, in its units.
 struct MovingPlace {
   float3 at, n, tangent, bitangent;
@@ -108,6 +108,36 @@ uint MovingKey(MovingPlace p, float level, float2 jitter, out uint bucket) {
   return Hash(h ^ 0x9E3779B9u) | 1u;
 }
 
+#if MOVING_UPDATE || PROBE_EYE
+// The light where a ray from a cell meets something that moves: what the cells there have by now. It asks for none, so
+// where no ray of the picture went there may be none. The cell of that ray's length, else a larger one, the wide one
+// last. `free`: the share of it that is not the day's.
+template <typename Query>
+bool MovingKept(inout Query query, float3 normal, float distance, inout uint state, out float3 light,
+                out float free) {
+  light = 0;
+  free = 0;
+  if ((query.CommittedInstanceID() & kAlphaNoRecord) != 0) return false;
+  const MovingPlace place = MovingPlaceOf(query, normal, distance);
+  const float2 jitter = float2(Random(state), Random(state));
+  const uint clock = BounceClock();
+  [loop] for (float level = place.level; level <= place.wide; ++level) {
+    uint bucket, slot = ~0u;
+    const uint key = MovingKey(place, level, jitter, bucket), first = bucket * kMovingWays;
+    const uint4 a = State.Load4(kMovingKeysAt + first * 4), b = State.Load4(kMovingKeysAt + first * 4 + 16);
+    [unroll] for (uint i = 0; i < 4; ++i) {
+      if (a[i] == key) slot = first + i;
+      if (b[i] == key) slot = first + 4 + i;
+    }
+    if (slot == ~0u || ((clock - (State.Load(kMovingAskedAt + slot * 4) >> 16)) & 0xFFFFu) > kMovingKeep) continue;
+    const float4 kept = BounceUnpack(State.Load2(kMovingLightAt + slot * 8), free);
+    if (!(kept.w > 0)) continue;
+    light = kept.rgb;
+    return true;
+  }
+  return false;
+}
+#else
 // The slot of the cell `key` in `bucket`, claimed for it where it has none, its light 0 then; ~0 where all are in use.
 uint MovingSlot(uint bucket, uint key, uint clock) {
   const uint first = bucket * kMovingWays;

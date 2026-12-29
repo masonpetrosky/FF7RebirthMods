@@ -65,6 +65,7 @@ ByteAddressBuffer Masks : register(t6);
 ByteAddressBuffer LocalRows : register(t8);   // sub-rect copy of scratch R16G16B16A16_FLOAT RT (8 bytes/pixel)
 #endif
 #if PIXEL || COMPOSITE
+Texture2D<float4> GBufferC : register(t7);    // hair's colour (local_flags' bit 13: it is there, and D)
 Texture2D<float4> GBufferD : register(t10);   // hair's: the way out of the head (local_flags' bit 5: it is there)
 RWByteAddressBuffer Fit : register(u3);       // scene_fit.hlsl's verdict: word 0 == 0 when our scene fits the view
 #else
@@ -103,10 +104,8 @@ cbuffer Constants : register(b0, space99) {
   uint alpha_mask_slots;   // [7]
   uint local_flags;        // [8] bit 0: RR soft area-light disc/capsule sampling; bit 1: rays stopped `clearance`
                            //     short of the source sphere, as the GI's lamps (lamps.hlsli; offline reference only);
-                           //     bit 2: two rays opposite each other (DIRECT: the fill lights unshadowed); bit 3:
-                           //     only people and creatures stand in the light's way (kBodies); bit 5: G-buffer D
-                           //     is bound (the pixel forms); bits 8-12: a body's rays (surface_rays.hlsli,
-                           //     PassRaysOf)
+                           //     bit 2: two rays opposite each other; bit 5: G-buffer D is bound (the pixel
+                           //     forms); bits 8-12: a body's rays (surface_rays.hlsli, PassRaysOf)
   uint local_frame;        // [9] View_StateFrameIndex for white noise
   float clearance;         // [10] cm stopped short of the light's source point (avoids fixture self-shadowing)
   uint box_min_x;          // [11] COMPOSITE: sub-rect left (pixels); Reference: the rays a pixel
@@ -137,7 +136,7 @@ cbuffer Constants : register(b0, space99) {
 static const uint kVisible = 255, kShadowed = 0, kFacingAway = 2, kSky = 3, kOutside = 4;
 // The offline tests' code for a share of a pixel's rays (sun_shadow.hlsl's).
 uint ShareCode(float share) { return share >= 1 ? kVisible : share <= 0 ? kShadowed : 100u + uint(round(share * 100)); }
-static const uint kCasters = 0x01, kBodies = 0x08;  // InstanceMask bits (draws.hpp)
+static const uint kCasters = 0x01;  // InstanceMask bits (draws.hpp)
 #if DETAIL
 static uint4 g_detail[8];  // LocalVisibility's diagnosis for Visibility (one pixel a thread)
 #endif
@@ -208,10 +207,6 @@ uint LocalVisibilityOf(float4 rows[7], uint2 pixel, bool force_facing, uint fram
   const float source_radius = max(0.0, rows[6].x);
   const float source_length = max(0.0, rows[6].y);
   if (d <= source_radius) return kVisible;
-#if DIRECT
-  // The compact reference CB has lamps::Lamp's `extra` in the unused fade: above 0 a fill.
-  if ((local_flags & 4u) && rows[0].x > 0) return kVisible;
-#endif
   const float spot_cos = rows[5].x;
   if (spot_cos > -2.0) {
     const float3 axis_raw = rows[3].xyz;
@@ -259,13 +254,12 @@ uint LocalVisibilityOf(float4 rows[7], uint2 pixel, bool force_facing, uint fram
   ray.Direction = to_target / target_d;
   ray.TMin = 0;
   ray.TMax = tmax;
-  const uint blocks = (local_flags & 8u) != 0 ? kBodies : kCasters;
   if (rays.body) {
-    share = LightThroughHair(ray, blocks, HairLets(hair));
+    share = LightThroughHair(ray, kCasters, HairLets(hair));
     return share > 0 ? kVisible : kShadowed;
   }
   RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
-  TraceScene(query, ray, blocks);
+  TraceScene(query, ray, kCasters);
 #if DETAIL
   if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
     const float t = query.CommittedRayT();
@@ -307,7 +301,7 @@ uint LocalVisibilityOf(float4 rows[7], uint2 pixel, bool force_facing, uint fram
                         asuint(dot(normal, l_dir)), 0);
   }
 #endif
-  return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? kShadowed : kVisible;
+  return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT || ThroughCrack(ray, kCasters) ? kShadowed : kVisible;
 }
 
 uint LocalVisibility(uint2 pixel, bool force_facing, uint frame, PassRays rays, uint i, out float share) {
@@ -334,7 +328,7 @@ PassRays OneRay(bool body) {
 // offline test.
 float LocalLight(uint2 pixel, bool force_facing, out uint code) {
   // A point source, or the form without the disc: one ray at its centre.
-  const bool area = (local_flags & 1u) != 0 && any(LightRows[6].xy > 0);
+  const bool area = (local_flags & 1u) != 0 && (any(LightRows[6].xy > 0) || (local_flags & 8u) != 0);
   PassRays rays = PassRaysOf(int2(pixel), ShadingModel(pixel), (local_flags >> 2) & 1u, local_flags);
   if (!area) rays = OneRay(rays.body);
   float open = 0;
@@ -407,6 +401,19 @@ bool GoesOut(uint2 pixel, float odds) {
 }
 #endif
 
+#if PIXEL || COMPOSITE
+float3 GameThinFilm(float2 uv) { return 0; }  // (hair has none)
+#include "direct_light.hlsli"
+#include "hair_gleam.hlsli"
+
+float LampOnHair(uint2 pixel) {
+  if ((local_flags & kHairSeen) == 0 || ShadingModel(pixel) != kHair) return 1;
+  const float3 surface = SurfaceAt(int2(pixel), Depth.Load(int3(pixel, 0)));
+  const float3 to = TranslateLight(LightRows[1].xyz, ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz) - surface;
+  return HairKeeps(pixel, normalize(ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz - surface), normalize(to));
+}
+#endif
+
 #if PIXEL
 
 float4 LocalShadowPS(float4 position : SV_Position) : SV_Target {
@@ -419,6 +426,7 @@ float4 LocalShadowPS(float4 position : SV_Position) : SV_Target {
   if (goes) {
     uint code;
     vis = LocalLight(pixel, false, code);
+    if (vis > 0) vis *= LampOnHair(pixel);
   }
   if (!goes) discard;
   // Write (1, 1, vis, vis) with RGBA mask so shader5101's `.x * .z == vis` cleanly replaces both static and dynamic
@@ -447,6 +455,7 @@ float4 LocalCompositePS(float4 position : SV_Position) : SV_Target {
         if (fits && GoesOut(pixel, odds)) {
           uint code;
           share = LocalLight(pixel, true, code) / odds;
+          if (share > 0) share *= LampOnHair(pixel);
         }
       }
     }
@@ -538,6 +547,7 @@ bool DirectSurfaceAt(uint2 pixel, out GameSurface s, out float3 surface) {
   [unroll] for (uint k = 0; k < 7; ++k) rows[k] = LightRows[k];
   const float3 pre = ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
   float3 diffuse, specular, l;
+  g_as_game = true;
   if (box_min_y & 8u) {  // the sun, unshadowed (planes 0 and 1 only)
     GameSunRadiance(s, rows, 1.0, diffuse, specular);
     const uint at = (id.y * out_pitch + id.x) * 16, plane = out_pitch * rect_size.y * 16;
@@ -564,7 +574,9 @@ bool DirectSurfaceAt(uint2 pixel, out GameSurface s, out float3 surface) {
     GameAoTerms(1.0, s.model == kGameEye ? 1.0 : s.gc.a, s.aoc, s.sqrt_one_minus_ao);
     s.eye_sqrt_one_minus_ao = 0;
     float3 d, spec;
+    g_as_game = false;
     GameLampRadiance(s, surface, pre, rows, 1.0, d, spec, l);
+    g_as_game = true;
     light = (d + spec) * tint;
   }
   if (!any(light > 0) && !any(diffuse + specular > 0)) return;
@@ -641,7 +653,7 @@ void LampToRows(uint i, out float4 rows[7]) {
   const float4 b = asfloat(LampsIn.Load4(at + 16));
   const float4 c = asfloat(LampsIn.Load4(at + 32));
   const float4 d = asfloat(LampsIn.Load4(at + 48));
-  rows[0] = float4(d.w, 0, 0, 0);  // DirectLight's reference form puts the same fill marker here
+  rows[0] = float4(d.w, 0, 0, 0);  // (lamps::Lamp's `extra`)
   rows[1] = float4(a.xyz, LampOwnReach(c, d.x, a.w));
   rows[2] = float4(b.xyz, 0);
   rows[3] = float4(c.xyz, 0);

@@ -7,7 +7,7 @@ A spec is a Python file with a dict VARIANTS, a variant each:
         "least4": {"defines": ["MOVING_LEAST=4"], "passes": ["PathIndirectChar", "MovingUpdate"]},
         "own_rays": {"bounce_test": 1024, "passes": []},
         "each_its_ray": {"pairs": 0, "passes": []},
-        "old_but_glow": {"edits": OLD, "pass_edits": {"PathGlow": []}, "passes": ["PathIndirectChar", "PathGlow"]},
+        "old_but_added": {"edits": OLD, "pass_edits": {"PathAdded": []}, "passes": ["PathIndirectChar", "PathAdded"]},
     }
 
 `edits`: (file of src, text in it once, what takes its place); `defines`; `passes`: the compute passes to compile (the

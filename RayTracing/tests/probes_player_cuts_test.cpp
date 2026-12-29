@@ -250,7 +250,7 @@ void RunPlayerCuts(Context& ctx, uint32_t cuts, CutCase which) {
         probes::RecordBegin(list);
         if (span != nullptr) span->Begin(list);
         probes::RecordUpdateAtOnce(list, ctx.in, camera, ctx.frame++, ctx.game_schedule, ctx.lamp_address,
-                                   ctx.lamp_count, 0);
+                                   ctx.lamp_count);
         if (span != nullptr) span->End(list);
         probes::RecordEnd(list);
       });
@@ -270,6 +270,7 @@ void RunPlayerCuts(Context& ctx, uint32_t cuts, CutCase which) {
         return tiles;
       }
     }
+    ctx.game_schedule.eye_share = probes::EyeShare(since, 1.0 / 60);
     // The scene checks before this replay lit the probes with daylight. Start each reference from
     // empty cells and an empty bounce cache. Preserve both across all recorded lamp switches.
     const bool elsewhere = arm.elsewhere || (switching && !save);
@@ -305,7 +306,7 @@ void RunPlayerCuts(Context& ctx, uint32_t cuts, CutCase which) {
                       own.End(list);
                       probes::RecordBounceCache(list, in, since == 0 && elsewhere);
                       recorded = probes::RecordPathIndirect(list, in, 1, reflections::Buffer()->GetGPUVirtualAddress(),
-                                                            true, true, 0, true, 1, ctx.pt_test_bits, since, arm.mode);
+                                                            true, true, 0, false, 1, ctx.pt_test_bits, since, arm.mode);
                       probes::RecordEnd(list);
                     }) ||
         !recorded)
@@ -428,6 +429,7 @@ void RunPlayerCuts(Context& ctx, uint32_t cuts, CutCase which) {
       update.Middle(), Percentile(asked_probes, 0.5), Percentile(asked_probes, 1.0), asked.Middle(),
       Percentile(asked_later, 0.5), asked_after.Middle());
   ctx.game_schedule.day_part = 0;
+  ctx.game_schedule.eye_share = probes::EyeShare(1000, 1.0 / 60);
   probes::SetBounceCache(false);
   reflections::Shutdown();
 }

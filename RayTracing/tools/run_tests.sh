@@ -10,7 +10,7 @@
 #   -h | --help           show usage and exit
 # A full run writes run.txt (mode and failure count) at the end, which tools/test_baseline.py save|diff reads.
 
-ALL_TESTS="probes probes_rr pt_reference pt_lamps pt_glow gi composite manager sun local_shadow direct_light local_shadow_f7739 ao albedo shadow_group masked_scene masked_scene_lists keep flat_group rt draws survey masks cut cut_flat decode flat_table pass_times frame_capture fit_seen probe_memory shot_lights seen_light seen_player direct_history bake_grid sun_map mist water_detail meshlet_props prop_masks prop_masks_f19959 strands lighting_profile sss_guide view_layout lamps draw_pipelines pass direct_light_hlsl"
+ALL_TESTS="probes probes_rr pt_reference pt_lamps composite manager sun local_shadow direct_light local_shadow_f7739 ao albedo shadow_group masked_scene masked_scene_lists keep flat_group rt draws survey masks cut cut_flat decode flat_table pass_times frame_capture fit_seen probe_memory shot_lights seen_light seen_player direct_history sun_map mist water_detail meshlet_props prop_masks prop_masks_f19959 strands lighting_profile sss_guide view_layout lamps draw_pipelines pass direct_light_hlsl"
 
 jobs=${JOBS:-4}
 only=""
@@ -83,6 +83,7 @@ fi
 . "$(dirname "$0")/inputs_gone.sh"
 cd "$(dirname "$0")/.." || exit 2
 C=captures
+G=../captures/guided-rt
 O=build/test_output
 if [ ! -f build/CMakeCache.txt ]; then
   echo "build/CMakeCache.txt not found: run .\\build.ps1 in RayTracing\\ first" >&2
@@ -233,16 +234,6 @@ r_on $C/survey_reference_f8775 pt_reference sh tools/run_f8775.sh --pt-reference
 # no lamps, and the deck's drifted 5% over the reference without a test seeing it.
 r pt_lamps sh tools/run_f9367.sh --day-lamps $C/lights_f9367 --sky 991.9 588.5 501.5 --pt-reference 192 \
   --diffuse-only 0.045 0.16 "$@"
-# Stage 7 item 6: the glow lights (the deck's 45 glowing props as lights, where a ray took 8 nits off them before), ours
-# with them against the tests' path tracer with what glows beside ours without them against it without (the
-# environment's fit and its sparkles no worse with them), their cost, and the find's own checks (probes_glow_test.cpp:
-# the props' pieces, their power, the light tree, the find's time).
-r pt_glow sh tools/run_f9367.sh --pt-reference 64 --glow-only --emissive $C/lampunits_f9367/target_21783_before.bin "$@"
-# Stage 5 step 2a, our first light on Kalm's scene (SampleGI's own G-buffers, its sun's DeferredLightUniforms).
-r gi ./build/gi_test.exe $C/survey_reference_f8775 $C/depth_f8775 $C/meshdispatch_f8775_11450/eid_11450/cb_Mesh_View.bin \
-  $C/draws_f8775 $C/composite_f8775/eid_14538/tex2315_s0_m0.bin $C/composite_f8775/eid_14538/tex2320_s0_m0.bin \
-  $C/composite_f8775/eid_14568/manifest.txt $C/composite_f8775/eid_14538/manifest.txt \
-  $C/lighting_f8775/eid_14481/cb_Pixel_DeferredLightUniforms.bin "$D" "$@"
 # Stage 5: Kalm's ambient composite run offline from its dumped inputs (rdc_meshdispatch.py with RDC_SAVETEX, then
 # export_dispatch_reference.py).
 r composite ./build/composite_test.exe "$D" $C/composite_f8775/eid_14568/manifest.txt "$@"
@@ -309,19 +300,12 @@ r pass_times ./build/pass_times_test.exe
 r frame_capture ./build/frame_capture_test.exe "$@"
 # Its long parts are tests of their own, side by side (four minutes in one).
 S=./build/fit_seen_test.exe
-r fit_seen $S --part fit,bake_light,shown_light,light_shape,sun_on_cast,lamp_draws,body_marks,ray_lift "$@"
+r fit_seen $S --part fit,shown_sky,shown_light,light_shape,lamp_draws,lamp_scan,body_marks,ray_lift "$@"
 r probe_memory $S --part probe_memory "$@"
 r shot_lights $S --part shot_lights "$@"
 r seen_light $S --part lighting "$@"
 r seen_player $S --part player "$@"
 r direct_history $S --part direct_history "$@"
-# Our reading of the game's bake against SampleGI's own output in six frames (rdc_meshdispatch.py with RDC_EIDS=ambient,
-# then tools/export_dispatch_reference.py).
-G=../captures/guided-rt
-r bake_grid ./build/bake_grid_test.exe "$D" $G/kalm-ambient/eid_11332/manifest.txt \
-  $G/ship-ambient/eid_19283/manifest.txt $G/bridge-ambient/eid_13586/manifest.txt \
-  $G/carts-ambient/eid_13991/manifest.txt $G/river-ambient/eid_5650/manifest.txt \
-  $G/street-ambient/eid_17487/manifest.txt "$@"
 # The game's shadow map of the whole level: on a level made there, and on two frames' (tools/rdc/rdc_static_shadow.py).
 r sun_map ./build/sun_map_test.exe "$D" ../captures/sun-map/street ../captures/sun-map/beach "$@"
 # The game's mist as our rays find it, on its fog pass's volumes at the Mythril Mine's gate.

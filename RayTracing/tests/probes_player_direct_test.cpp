@@ -48,7 +48,7 @@ bool Bound(Context& ctx, direct_light::Inputs* in, std::string* why) {
   in->width = ctx.width;
   in->height = ctx.height;
   in->pre_exposure = ctx.pre_exposure;
-  in->no_ssao = in->fills_cast = true;
+  in->no_ssao = true;
   return true;
 }
 

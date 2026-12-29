@@ -1,6 +1,6 @@
 // Offline test of stage 5's probes (src/probes.hlsl, src/probes.cpp; docs/plan.md, stage 5, "Step 2, revised after
-// session 37") on Kalm's scene (tests/gi_scene.hpp: the scene, SampleGI's dispatch, the sun), the sky fitted to the
-// bake first as the add-on fits it (64 frames of gi::RecordSky). Checked first, before the probes: the faces the camera
+// session 37") on Kalm's scene (tests/gi_scene.hpp: the scene, SampleGI's dispatch, the sun), under
+// the sky that goes with that sun (sky.hpp). Checked first, before the probes: the faces the camera
 // sees of our environment (an outside each, tests/gi_reference.hlsl's Facing) are fronts by DXR's flag at least 90% of
 // the time (the probes tell inside from outside by the faces their rays meet; the game winds its fronts
 // counter-clockwise, docs/recon.md). Then, as the probes' brief's checks:
@@ -144,7 +144,6 @@
 #include <vector>
 
 #include "ao_trace.hpp"
-#include "bake_grid.hpp"
 #include "composite_patch.hpp"
 #include "compute.hpp"
 #include "gi.hpp"
@@ -154,7 +153,6 @@
 #include "kGiFurnace.h"
 #include "kGiOurDepth.h"
 #include "kGiPaths.h"
-#include "kGiPathsGlow.h"
 #include "kGiPathsLong.h"
 #include "kGiPathsOne.h"
 #include "kGiSpecular.h"
@@ -169,6 +167,7 @@
 #include "probes_test.hpp"
 #include "reflections.hpp"
 #include "screen_pass.hpp"
+#include "sky.hpp"
 #include "view_layout.h"
 
 namespace {
@@ -225,13 +224,8 @@ int main(int argc, char** argv) {
   std::string more_lamps;
   std::vector<std::string> views;
   // --lamp-lift <times>[,most[,a nit[,reach[,soft[,fire[,its soft]]]]]]: how the player's light lifts the lamps
-  // (LiftSettings; 1: not). --day-raise <times>[,up to]: and how it raises the day where that is shown (bake_grid.hpp;
-  // 1: not).
-  // --fill <share>: the least light of a room, of what the artists give it (bake_grid.hpp, kFill; 0: none of theirs).
+  // (LiftSettings; 1: not).
   ff7rt::lamps::LiftSettings lift_rule;
-  ff7rt::glow::Lift glow_lift;
-  float day_raise = ff7rt::bake_grid::kDayRaise, day_up_to = ff7rt::bake_grid::kDayUpTo;
-  float fill = ff7rt::bake_grid::kFill;
   uint32_t lamp_copies = 1;  // --lamp-copies <k>: check 4's cost with the lamps given k times (at most 64)
   // --gone-lamps <k> (build 45): the day's lamps given with k copies of each gone beside them (no colour, marked, 3 m
   // over), as the kept list gives the lamps lately gone (session 79: 180 beside 219 after a short walk at The Hold's
@@ -277,29 +271,10 @@ int main(int argc, char** argv) {
   // per 64 px tile at the reference's pixels: what light the bake holds that the reference's scene does not (session
   // 50: 3.60x in the lamp-lit hall; the lamps off screen, docs/plan.md, stage 6, "The lamps off screen").
   bool bake = false;
-  // --glow (with --emissive <the pre-lamp SceneColor>): the reference of every bounce with what glows along its rays
-  // (path_trace.hlsli, PATH_GLOW: the characters' and props' emitted radiance as build 37 learns it from that
-  // picture); with --bake, how much of the bake's extra light indoors the glow could be; with --pt-reference or
-  // --rr-frames, ours with stage 7 item 6's glow lights too (tools/rr_offline.sh DIR SCENE --glow: its check 5).
-  bool glow = false;
-  // --glow-census (with --glow): stage 7 item 6's find on this scene, each glowing prop it measures against the CPU's
-  // measure and the area it shows from every side (tests/probes_glow_test.cpp); ends after.
-  bool glow_census = false;
-  // --no-glow-lights (with --glow and --pt-reference): ours without stage 7 item 6's glow lights (the control).
-  bool no_glow_lights = false;
-  // --glow-only (with --pt-reference; --glow implied): stage 7 item 6's suite check alone, ours with the glow lights
-  // and the control without them against the references with and without what glows, and their cost
-  // (probes_pt_reference_test.cpp; tools/run_tests.sh's pt_glow).
-  bool glow_only = false;
   // --diffuse-only <median> <tails> (with --pt-reference): the environment's diffuse light alone against the
   // reference, judged by these marks (tools/run_tests.sh's pt_lamps, the deck: session 114's drift went unseen).
   float diffuse_median = 0, diffuse_tails = 0;
-  // --no-glow-learning (with the glow lights): their tree as before R4, nothing learned between the frames;
-  // --glow-learn-floor <f> and --glow-learn-power <p>: the learning's least factor and power (glow::Lights::Learning).
-  bool no_glow_learning = false;
-  float glow_learn_floor = ff7rt::glow::Lights::Learning{}.floor,
-        glow_learn_power = ff7rt::glow::Lights::Learning{}.power;
-  // --pt-seed <n>: the suite's runs from n frames later (another seed for their random numbers: the glow's bias).
+  // --pt-seed <n>: the suite's runs from n frames later (another seed for their random numbers).
   uint32_t pt_seed = 0;
   uint32_t contact_frames = 0;     // --contact N (above)
   uint32_t character_rays = 4;     // --character-rays N: rays on the characters
@@ -319,20 +294,20 @@ int main(int argc, char** argv) {
   uint32_t pt_test_bits = 0;    // --pt-test-bits <n>: PathIndirect's test bits (the add-on's pt_debug, addon_state.hpp)
   uint32_t pt_since_cut = 255;  // --pt-since-cut <n>: every frame as the n-th after a camera cut (0: a cut's first)
   uint32_t rr_cut_at = 0xFFFFFFFFu;  // --rr-cut-at <n>: our reflections start afresh in the written frame n (a cut)
-  bool rr_cut_cache = false;      // --rr-cut-cache: the bounce cache emptied at that cut too (every cell learned anew)
-  bool bounce_watch = false;      // --bounce-watch: the bounce cache's cells' light after each written frame
-  uint32_t albedo_form = 0;       // --albedo-flat (1) / --albedo-grey (2): tests/gi_scene.hpp's albedo_form
-  bool rr_glow_learning = false;  // --rr-glow-learning: the RR frames learn the glow lights' visibility (R4)
-  bool rr_dump_b = false;   // --rr-dump-b: each written frame's B too (b_NNN.bin, R16G16B16A16_FLOAT: our irradiance)
-  std::string rr_upscaler;  // --rr-upscaler <file>: the capture's upscaler input, our light's change added to it
+  bool rr_cut_cache = false;  // --rr-cut-cache: the bounce cache emptied at that cut too (every cell learned anew)
+  bool bounce_watch = false;  // --bounce-watch: the bounce cache's cells' light after each written frame
+  uint32_t albedo_form = 0;   // --albedo-flat (1) / --albedo-grey (2): tests/gi_scene.hpp's albedo_form
+  bool rr_dump_b = false;     // --rr-dump-b: each written frame's B too (b_NNN.bin, R16G16B16A16_FLOAT: our irradiance)
+  std::string rr_upscaler;    // --rr-upscaler <file>: the capture's upscaler input, our light's change added to it
   uint32_t rr_reflect_reach = 3;  // --rr-reach <code>: the reflections' character_reach there (0: all the way)
   uint32_t rr_reflect_rays = 3;   // --rr-rays <n>: their character_rays
   uint32_t rr_glossy_form = 0;    // --rr-glossy-form <n> (--rr-glossy-far: 1, build 55's form): the glossy parts' form
   // --rr-fake-motion <pixels>[:<frames>][,<pixels>:<frames>...]: motion vectors bound, every pixel moving that far, for
   // that many written frames in turn (the warming and the frames past the schedule's end: its last entry)
   std::vector<std::pair<float, uint32_t>> rr_fake_motion;
-  // --sky <r> <g> <b>: the sky (nits) seeded in place of the calibration's, e.g. one the add-on fitted to the bake in
-  // game (its ini's LastSky): the views' calibration finds no votes, and the default first sky is midday's.
+  // --sky <r> <g> <b>: the sky (nits), in place of the one under the frame's sun (sky.hpp). --eye <times>: how many
+  // times the day is shown (else the player's light by the eye, the others' as it is).
+  float eye = 0;
   float sky_given[3] = {};
   bool sky_from_args = false;
   std::string light_only;  // --light-only <prefix>: the converged probes' light and buffers written, no checks
@@ -373,16 +348,13 @@ int main(int argc, char** argv) {
       i += 8;
     }
     if (std::string(argv[i]) == "--lamps" && i + 1 < argc) lamps_dir = argv[++i];
+    if (std::string(argv[i]) == "--eye" && i + 1 < argc) eye = std::strtof(argv[++i], nullptr);
     if (std::string(argv[i]) == "--day-lamps" && i + 1 < argc) day_lamps_dir = argv[++i];
     if (std::string(argv[i]) == "--more-lamps" && i + 1 < argc) more_lamps = argv[++i];
     if (std::string(argv[i]) == "--view" && i + 1 < argc) views.push_back(argv[++i]);
     if (std::string(argv[i]) == "--lamp-lift" && i + 1 < argc)
       std::sscanf(argv[++i], "%f,%f,%f,%f,%f,%f,%f", &lift_rule.times, &lift_rule.most, &lift_rule.a_nit,
                   &lift_rule.reach, &lift_rule.soft, &lift_rule.fire, &lift_rule.fire_soft);
-    if (std::string(argv[i]) == "--glow-lift" && i + 1 < argc)
-      std::sscanf(argv[++i], "%f,%f,%f,%f", &glow_lift.whites, &glow_lift.times, &glow_lift.most, &glow_lift.a_nit);
-    if (std::string(argv[i]) == "--fill" && i + 1 < argc) fill = std::strtof(argv[++i], nullptr);
-    if (std::string(argv[i]) == "--day-raise" && i + 1 < argc) std::sscanf(argv[++i], "%f,%f", &day_raise, &day_up_to);
     // --lamps-system-memory (build 46): the lamps' ring in system memory, as before build 46, for its cost;
     // --lamps-copied (build 65): copied into video memory, as on a PC without a GPU upload heap.
     if (std::string(argv[i]) == "--lamps-system-memory")
@@ -420,7 +392,6 @@ int main(int argc, char** argv) {
     if (std::string(argv[i]) == "--bounce-watch") bounce_watch = true;
     if (std::string(argv[i]) == "--albedo-flat") albedo_form = 1;
     if (std::string(argv[i]) == "--albedo-grey") albedo_form = 2;
-    if (std::string(argv[i]) == "--rr-glow-learning") rr_glow_learning = true;
     if (std::string(argv[i]) == "--bounce-test" && i + 1 < argc)  // <bits>: probes::SetBounceTest
       ff7rt::probes::SetBounceTest(static_cast<uint32_t>(std::atoi(argv[++i])));
     if (std::string(argv[i]) == "--path-rays" && i + 1 < argc)  // <1-8>: probes::SetPathRays (0: by the quality)
@@ -453,20 +424,11 @@ int main(int argc, char** argv) {
     if (std::string(argv[i]) == "--character-rays" && i + 1 < argc)
       character_rays = static_cast<uint32_t>(std::clamp(std::atoi(argv[++i]), 1, 127));
     if (std::string(argv[i]) == "--bake") bake = true;
-    if (std::string(argv[i]) == "--glow") glow = true;
-    if (std::string(argv[i]) == "--glow-census") glow = glow_census = true;
-    if (std::string(argv[i]) == "--no-glow-lights") no_glow_lights = true;
-    if (std::string(argv[i]) == "--glow-only") glow = glow_only = true;
     if (std::string(argv[i]) == "--diffuse-only" && i + 2 < argc) {
       diffuse_median = static_cast<float>(std::atof(argv[i + 1]));
       diffuse_tails = static_cast<float>(std::atof(argv[i + 2]));
       i += 2;
     }
-    if (std::string(argv[i]) == "--no-glow-learning") no_glow_learning = true;
-    if (std::string(argv[i]) == "--glow-learn-floor" && i + 1 < argc)
-      glow_learn_floor = static_cast<float>(std::atof(argv[++i]));
-    if (std::string(argv[i]) == "--glow-learn-power" && i + 1 < argc)
-      glow_learn_power = static_cast<float>(std::atof(argv[++i]));
     if (std::string(argv[i]) == "--pt-seed" && i + 1 < argc) pt_seed = static_cast<uint32_t>(std::atoi(argv[++i]));
     // --contact N: the RR form's light over N frames with and without it (build 48's contact shading).
     if (std::string(argv[i]) == "--contact" && i + 1 < argc)
@@ -561,21 +523,14 @@ int main(int argc, char** argv) {
     return 2;
   }
   // (2026-12-11: a cold cut's run without --rr-cut-at was a warm one, and its numbers were taken for the cold.)
-  if ((rr_cut_cache || bounce_watch || rr_glow_learning) && rr_frames.empty()) {
-    std::fprintf(stderr, "--rr-cut-cache, --bounce-watch and --rr-glow-learning need --rr-frames\n");
+  if ((rr_cut_cache || bounce_watch) && rr_frames.empty()) {
+    std::fprintf(stderr, "--rr-cut-cache and --bounce-watch need --rr-frames\n");
     return 2;
   }
   if (rr_cut_cache && rr_cut_at == 0xFFFFFFFFu) {
     std::fprintf(stderr, "--rr-cut-cache needs --rr-cut-at <n>: the cache is emptied at that cut\n");
     return 2;
   }
-  if (rr_glow_learning && !glow) {
-    std::fprintf(stderr, "--rr-glow-learning needs --glow: without it the RR frames have no glow lights\n");
-    return 2;
-  }
-  // The game's path-traced frames have the glow lights (stage 7 item 6); these only with --glow.
-  if (!rr_frames.empty() && pt_frames && !glow)
-    std::printf("the RR frames: no glow lights (--glow gives them, as the game has them)\n");
   ff7rt::test::GiScene scene;
   scene.more_surveys = more_chains;
   scene.shadow_draws = shadow_draws;
@@ -593,7 +548,7 @@ int main(int argc, char** argv) {
   in.gbuffer_b = scene.Slot(2);
   std::string error;
 
-  // The sky as the add-on fits it to the bake: 64 frames of its calibration and level after SampleGI.
+  // The sky as the add-on has it under the frame's sun.
   uint32_t pd = 0, sd = 0, pa = 0, sa = 0, pb = 0, sb = 0, pu = 0, su = 0;
   const bool found = sample.SlotOf("srv", 3, 0, &pd, &sd) && sample.SlotOf("srv", 0, 0, &pa, &sa) &&
                      sample.SlotOf("srv", 1, 0, &pb, &sb) && sample.SlotOf("uav", 1, 0, &pu, &su) &&
@@ -608,80 +563,24 @@ int main(int argc, char** argv) {
   if (sample.SlotOf("srv", 2, 0, &ph, &sh)) game_in.gbuffer_d = sample.SlotHandle(ph, sh);
   game_in.b = sample.SlotHandle(pu, su);
   game_in.view = sample.CbvAddress(1, 0);
-  game_in.dt = 1.0f / 60;
   game_in.rays = 1;
-  // A frame of the sky's pass after SampleGI, as the add-on's block runs it (the calibration and the level). The
-  // player's sky is voted at the composite, by the light the game shows (gi.hpp, RecordVotes).
-  bool as_shown = player_lighting;
-  ff7rt::bake_grid::Inputs bakes;  // (what of the day gets where, by the bake: the player's light alone goes by it)
-  if (player_lighting && !scene.BakesBound(&bakes, &error)) {
-    check(false, "no grid of the bake: " + error);
+  ff7rt::gi::LevelSettings run_level;
+  if (sky_from_args) std::copy(std::begin(sky_given), std::end(sky_given), run_level.sky);
+  else ff7rt::SkyUnderSun(in.sun_color, in.to_sun, run_level.sky);
+  const auto sky_frame = [&]() {
+    gpu.Run([&](ID3D12GraphicsCommandList* list) {
+      ff7rt::gi::LightInputs block = game_in;
+      ff7rt::gi::RecordSky(list, block, run_level);
+      ff7rt::gi::RecordEnd(list);
+    });
+  };
+  if (!sample.Run(sample.shader(), nullptr, &error)) {
+    std::printf("SampleGI: %s\n", error.c_str());
     return 1;
   }
-  ff7rt::gi::LevelSettings run_level;
-  run_level.room_bake = player_lighting;
-  run_level.fill = player_lighting ? fill : 0.0f;
-  run_level.fill_dim = scene.ambient_left;
-  if (player_lighting) {
-    run_level.ByTheGrid();
-    run_level.day_raise = day_raise;
-    run_level.day_up_to = day_up_to;
-  }
-  const auto sky_frame = [&](uint32_t f, bool afresh = false) {
-    game_in.frame = f;
-    if (!sample.Run(sample.shader(), nullptr, &error,
-                    [&](ID3D12GraphicsCommandList* list) {
-                      ff7rt::gi::LightInputs block = game_in;
-                      ff7rt::gi::LevelSettings level = run_level;
-                      level.votes_at_composite = as_shown;
-                      level.forget = afresh;
-                      bakes.frame = f;
-                      bakes.flags = f == 0 ? ff7rt::bake_grid::kGridWholeGrid : 0;
-                      ff7rt::gi::RecordSky(list, block, level, player_lighting ? &bakes : nullptr);
-                      ff7rt::gi::RecordEnd(list, block);
-                    }) ||
-        (as_shown && !scene.CastVotes(&error))) {
-      std::printf("SampleGI and the sky: %s\n", error.c_str());
-      return false;
-    }
-    return true;
-  };
-  const auto fit_sky = [&]() {
-    for (uint32_t f = 0; f < 64; ++f)
-      if (!sky_frame(f, player_lighting && f == 0)) return false;
-    return true;
-  };
-  if (player_lighting) {  // what it would be by the bake as that is stored
-    as_shown = false;
-    if (!fit_sky()) return 1;
-    const std::vector<float> stored = gpu.ReadArray<float>(ff7rt::gi::LevelBuffer(), 3);
-    std::printf("the sky by the bake as stored: %.0f %.0f %.0f nits\n", stored[0], stored[1], stored[2]);
-    as_shown = true;
-  }
-  // An enclosed view gives the calibration no votes (gi.hlsl: a vote needs 80% of its rays to see the sky; Kalm's whole
-  // view, --more-chains, has no such pixel): the sky is then seeded as the add-on seeds it from the ini's LastSky, here
-  // with the level it holds (its default first sky), update count 1. The probes and the references share it.
-  bool sky_seeded = false;
-  const auto seed_if_unfitted = [&]() {
-    const std::vector<uint32_t> w = gpu.ReadArray<uint32_t>(ff7rt::gi::LevelBuffer(), 4);
-    if (w[3] != 0) return true;
-    float rgb[3];
-    memcpy(rgb, w.data(), 12);
-    ff7rt::gi::SeedSky(rgb);
-    sky_seeded = true;
-    return sky_frame(0);
-  };
-  if (!fit_sky() || !seed_if_unfitted()) return 1;
-  if (sky_from_args) {
-    ff7rt::gi::SeedSky(sky_given);
-    if (!sky_frame(0)) return 1;
-  }
-  const std::vector<float> sky_words = gpu.ReadArray<float>(ff7rt::gi::LevelBuffer(), 3);
-  const float sky[3] = {sky_words[0], sky_words[1], sky_words[2]};
-  std::printf("the sky: %.0f %.0f %.0f nits%s\n", sky[0], sky[1], sky[2],
-              sky_from_args ? " (given by --sky)"
-              : sky_seeded  ? " (the calibration found no votes in 64 frames: seeded with it, as LastSky seeds it)"
-                            : "");
+  sky_frame();
+  const float* const sky = run_level.sky;
+  std::printf("the sky: %.0f %.0f %.0f nits%s\n", sky[0], sky[1], sky[2], sky_from_args ? " (given by --sky)" : "");
 
   // The camera's world point: the View's translated world camera origin less its PreViewTranslation.
   const std::vector<uint8_t> view = ff7rt::test::ReadFile(argv[3]);
@@ -720,8 +619,7 @@ int main(int argc, char** argv) {
     return test_root == nullptr ? nullptr
                                 : ff7rt::compute::MakePipeline(gpu.device, test_root, code, size, name, &error);
   };
-  ID3D12PipelineState* paths_pso = glow ? pso(kGiPathsGlow, sizeof(kGiPathsGlow), "the reference with what glows")
-                                        : pso(kGiPaths, sizeof(kGiPaths), "the reference of every bounce");
+  ID3D12PipelineState* paths_pso = pso(kGiPaths, sizeof(kGiPaths), "the reference of every bounce");
   ID3D12PipelineState* paths_long_pso = pso(kGiPathsLong, sizeof(kGiPathsLong), "the reference to 16 hits");
   ID3D12PipelineState* paths_one_pso = pso(kGiPathsOne, sizeof(kGiPathsOne), "the reference of one bounce");
   ID3D12PipelineState* facing_pso = pso(kGiFacing, sizeof(kGiFacing), "the faces the camera sees");
@@ -738,8 +636,6 @@ int main(int argc, char** argv) {
   // The specular reference's G-buffer C and E's table (none: placeholders).
   D3D12_GPU_VIRTUAL_ADDRESS gbuffer_c_address = 0, e_table_address = 0;
   uint32_t lamp_count = 0, ref_lamp_count = 0;
-  uint32_t glow_count = 0;  // stage 7 item 6: the glow lights after the lamps in lamp_address's slot (--glow)
-  ff7rt::probes_test::GlowLearning glow_learning;  // R4: their learning between frames (GiveGlowLights' lights)
   // The lamps of a folder of tools/rdc_lights.py's: every light draw's that makes a lamp, once (the translucency
   // volume's draws repeat the radial draws' lights; the sun's makes none).
   const auto load_lamps = [](const std::string& dir) {
@@ -751,7 +647,7 @@ int main(int argc, char** argv) {
       ff7rt::lamps::Lamp lamp;
       if (bytes.size() != sizeof(u)) continue;
       memcpy(&u, bytes.data(), sizeof(u));
-      if (!ff7rt::lamps::FromUniforms(u, &lamp)) continue;
+      if (!ff7rt::lamps::FromUniforms(u, &lamp) || lamp.FromNowhere()) continue;
       if (std::none_of(lamps.begin(), lamps.end(), [&](const auto& l) { return ff7rt::lamps::SameLight(l, lamp); }))
         lamps.push_back(lamp);
     }
@@ -903,7 +799,12 @@ int main(int argc, char** argv) {
   const auto give_day_lamps = [&]() {
     if (day_lamps.empty()) return;
     lamp_count = static_cast<uint32_t>(day_lamps.size());
-    lamp_address = ff7rt::probes::UploadLamps(day_lamps.data(), lamp_count);
+    ff7rt::lamps::GridStats made;
+    lamp_address = ff7rt::probes::UploadLamps(day_lamps.data(), lamp_count, true, &made, camera);
+    std::printf(
+        "The lamps' grid: %u x %u x %u cells of %.0f cm, %u entries, at most %u own and %u beside; near %u, %u, %u\n",
+        made.dims[0], made.dims[1], made.dims[2], made.cell, made.entries, made.most_own, made.most_lifted,
+        made.near_entries, made.near_own, made.near_lifted);
     ref_lamp_address = lamp_address;
     ref_lamp_count = lamp_count;
   };
@@ -918,7 +819,9 @@ int main(int argc, char** argv) {
   every.adaptive_hysteresis = adaptive;
   every.too_near = build8.too_near;
   every.behind_margin = build8.behind_margin;
-  ff7rt::probes::Settings game_schedule = every;  // the add-on's
+  every.eye_fixed = eye > 0 ? eye : player_lighting ? 0.0f : 1.0f;  // (the references know nothing of an eye)
+  ff7rt::probes::Settings game_schedule = every;                    // the add-on's
+  game_schedule.eye_share = ff7rt::probes::EyeShare(1000, 1.0 / 60);
   for (uint32_t c = 0; c < ff7rt::probes::kCascades; ++c)
     game_schedule.periods[c] = ff7rt::probes::Settings{}.periods[c];
   std::printf(
@@ -933,7 +836,7 @@ int main(int argc, char** argv) {
         list->SetDescriptorHeaps(1, &scene.heap);
         ff7rt::probes::RecordBegin(list);
         for (uint32_t g = f; g < std::min(f + 8, frames_count); ++g)
-          ff7rt::probes::RecordUpdate(list, in, at, frame++, s, lamp_address, lamp_count, glow_count);
+          ff7rt::probes::RecordUpdate(list, in, at, frame++, s, lamp_address, lamp_count);
         ff7rt::probes::RecordEnd(list);
       });
   };
@@ -947,7 +850,6 @@ int main(int argc, char** argv) {
                         static_cast<IUnknown*>(above_pso), static_cast<IUnknown*>(test_root)})
       r->Release();
     ff7rt::probes::Shutdown();
-    ff7rt::glow::Shutdown();
     ff7rt::gi::Shutdown();
     ff7rt::scene_fit::Shutdown();
     scene.kalm.manager.Shutdown();
@@ -1601,41 +1503,6 @@ int main(int argc, char** argv) {
   };
   const auto gather_light = [&]() { return place_gathered(gather_raw()); };
   ID3D12Resource* screen_out = gpu.Uav(pixels * 16);
-  if (glow) {  // what glows learned before the reference reads it
-    if (emissive_bin.empty() || !ff7rt::probes_test::LearnEmissive(gpu, scene, check, in, width, height, emissive_bin,
-                                                                   nullptr, nullptr, 1, nullptr)) {
-      std::printf("--glow: needs --emissive <a %u x %u R16G16B16A16_FLOAT pre-lamp SceneColor>\n", width, height);
-      return 2;
-    }
-    std::printf("--glow: what glows learned from %s\n", emissive_bin.c_str());
-    if (glow_census) {
-      ff7rt::probes_test::GlowCensus(gpu, scene, check, in, pre);
-      return finish();
-    }
-    if (pt_reference > 0 || !rr_frames.empty() || player_lighting) {
-      // Stage 7 item 6: ours with the glow lights (the lamps' slot given again with them after the lamps), one
-      // update of the probes to take them (with --no-glow-lights too: the same probes in both).
-      if (!no_glow_lights) {
-        glow_learning.address = &lamp_address;
-        glow_learning.count = &glow_count;
-        glow_learning.on = !no_glow_learning;
-        ff7rt::glow::Lights::Learning learn;
-        learn.floor = glow_learn_floor;
-        learn.power = glow_learn_power;
-        glow_learning.lights.SetLearning(learn);
-        if (player_lighting) {  // (as in play: probes_player_test.cpp's settings)
-          glow_learning.settings.white = 1 / scene.pre_exposure;
-          glow_learning.settings.lift = glow_lift;
-        }
-        lamp_address = ff7rt::probes_test::GiveGlowLights(gpu, scene, check, in, view, camera, day_lamps, &glow_count,
-                                                          !gbv && views.empty() && rr_frames.empty(), &glow_learning);
-        lamp_count = lamp_address != 0 ? static_cast<uint32_t>(day_lamps.size()) : 0u;
-        ref_lamp_address = lamp_address;
-        ref_lamp_count = lamp_count;
-      }
-      update(game_schedule, 1, camera);
-    }
-  }
   const bool skip_ref = lamp_checks || diag_only;
   std::vector<float> ref, ref_long, ref_one;
   if (!skip_ref) {
@@ -1644,17 +1511,6 @@ int main(int argc, char** argv) {
     ref_one = run_reference(paths_one_pso);
   } else if (rr_only || pt_reference > 0) {
     ref = run_reference(paths_pso);
-  }
-  // Stage 7 item 6: with --glow, the reference without what glows too (where the glow is in the reference's light).
-  std::vector<float> ref_plain;
-  if (glow && pt_reference > 0) {
-    ID3D12PipelineState* plain_pso = pso(kGiPaths, sizeof(kGiPaths), "the reference of every bounce");
-    if (plain_pso == nullptr) {
-      std::printf("%s\n", error.c_str());
-      return 2;
-    }
-    ref_plain = run_reference(plain_pso);
-    plain_pso->Release();
   }
   if (bake && !ref.empty()) {
     const std::vector<uint8_t>& b = sample.expected(1);  // B: SampleGI's u1 (its u0 another bake)
@@ -1975,7 +1831,6 @@ int main(int argc, char** argv) {
                                   rr_cut_cache,
                                   rr_dump_b,
                                   bounce_watch,
-                                  rr_glow_learning,
                                   rr_upscaler,
                                   emissive_bin,
                                   rr_reflect_reach,
@@ -2017,22 +1872,12 @@ int main(int argc, char** argv) {
                                   bind_test,
                                   specular_light,
                                   finish};
-  ctx.ref_plain = std::move(ref_plain);
-  ctx.glow_lights = glow_count != 0;
   ctx.moving_set = moving_set;
   ctx.variants = player_variants;
   ctx.update_times = update_times;
-  ctx.glow_only = glow_only;
   ctx.diffuse_median = diffuse_median;
   ctx.diffuse_tails = diffuse_tails;
-  ctx.glow_learning = glow_count != 0 ? &glow_learning : nullptr;
   ctx.pt_seed = pt_seed;
-  const uint32_t glow_given = glow_count;
-  ctx.level = run_level;
-  ctx.give_glow = [&, glow_given](bool on) {
-    glow_count = on ? glow_given : 0u;
-    update(game_schedule, 1, camera);
-  };
   ctx.rr_form = rr_form;
   if (player_lighting && rr_frames.empty()) {
     if (player_stale != 0) ff7rt::probes_test::RunStaleLighting(ctx, player_stale);
@@ -2483,10 +2328,8 @@ int main(int argc, char** argv) {
     stamps->Release();
   }
 
-  // Build 2's check 3, no light before the sky: the sky made again (its update count 0, so gi.hlsl's Level holds
-  // first_sky, a default several times the fitted sky, until 32 votes: session 38's first press) and the probes made
-  // again: 8 frames of the add-on's schedule change no probe and light no pixel; after the sky's 64 frames of
-  // calibration (its first updates) the same 8 frames do.
+  // Build 2's check 3, no light before the sky: our passes made again (their words zeros): 8 frames of the add-on's
+  // schedule change no probe and light no pixel; with the sky's words written the same 8 frames do.
   {
     ff7rt::gi::Shutdown();
     ff7rt::probes::Shutdown();
@@ -2512,56 +2355,20 @@ int main(int argc, char** argv) {
     update(game_schedule, 8, camera);
     const uint32_t touched_before = touched();
     const size_t lit_before = lit(sample_light());
-    if (!fit_sky() || !seed_if_unfitted()) return 1;
-    const std::vector<uint32_t> updates = gpu.ReadArray<uint32_t>(ff7rt::gi::LevelBuffer(), 4);
+    sky_frame();
     update(game_schedule, 8, camera);
     const uint32_t touched_after = touched();
     const size_t lit_after = lit(sample_light());
     std::printf(
-        "no light before the sky: with its update count 0, 8 frames of the probes touched %u probes and lit "
-        "%zu pixels; after the sky's calibration (%u updates%s) the same touched %u and lit %zu\n",
-        touched_before, lit_before, updates[3], sky_seeded ? ", seeded: no votes" : "", touched_after, lit_after);
-    check(touched_before == 0 && lit_before == 0, "before the sky's first update the probes traced or lit");
-    check(updates[3] > 0 && touched_after > 0 && lit_after > pixels / 4,
-          "after the sky's first update the probes did not light the picture");
-
-    // Build 3's check 2, the sky carried over (gi::SeedSky; the ini's LastSky in game): the sky and the probes made
-    // again, the sky seeded with twice the fitted sky; after one frame of the sky's pass (the seed written, the
-    // calibration's first votes) 8 frames of the probes touch probes and light at least a quarter of the pixels, and
-    // the sky has moved at most 9.5% of the way (in log2) from the seed toward the fitted sky.
-    ff7rt::gi::Shutdown();
-    ff7rt::probes::Shutdown();
-    if (!ff7rt::gi::Initialize(gpu.device, &error) ||
-        !ff7rt::probes::Initialize(gpu.device, ff7rt::probes::kProbes, ff7rt::probes::kMaxRays, &error)) {
-      std::printf("our passes made again: %s\n", error.c_str());
-      return 2;
-    }
-    give_day_lamps();  // the probes' upload ring made again: --day-lamps's lamps in it again
-    in.sky_level = ff7rt::gi::LevelBuffer()->GetGPUVirtualAddress();
-    const float seed[3] = {2 * sky[0], 2 * sky[1], 2 * sky[2]};
-    ff7rt::gi::SeedSky(seed);
-    if (!sky_frame(0)) return 1;
-    const std::vector<float> seeded = gpu.ReadArray<float>(ff7rt::gi::LevelBuffer(), 4);
-    uint32_t seeded_updates = 0;
-    memcpy(&seeded_updates, &seeded[3], 4);
-    update(game_schedule, 8, camera);
-    const uint32_t touched_seeded = touched();
-    const size_t lit_seeded = lit(sample_light());
-    double least_left = 1;  // per channel log2(sky / fitted) over log2(seed / fitted) = 1: the share of the way left
-    for (int c = 0; c < 3; ++c) least_left = std::min(least_left, std::log2(double{seeded[c]} / sky[c]));
-    std::printf(
-        "the sky carried over: seeded with %.0f %.0f %.0f nits (twice the fitted), after one frame of the "
-        "sky's pass %.0f %.0f %.0f (update count %u; of the way to the fitted sky in log2 at least %.3f "
-        "left); 8 frames of the probes touched %u probes and lit %zu pixels\n",
-        seed[0], seed[1], seed[2], seeded[0], seeded[1], seeded[2], seeded_updates, least_left, touched_seeded,
-        lit_seeded);
-    check(seeded_updates >= 1 && touched_seeded > 0 && lit_seeded > pixels / 4,
-          "with a sky carried over the probes did not light from the first frames");
-    check(least_left >= 1 - 0.095, "the first votes after a carried-over sky moved it more than 9.5% of the way");
+        "no light before the sky: without it 8 frames of the probes touched %u probes and lit %zu pixels; with it %u "
+        "and %zu\n",
+        touched_before, lit_before, touched_after, lit_after);
+    check(touched_before == 0 && lit_before == 0, "without a sky the probes traced or lit");
+    check(touched_after > 0 && lit_after > pixels / 4, "with the sky the probes did not light the picture");
   }
 
   // The drift (session 41: indoors the light drifted in slow waves, "like a gradual wave"; the probes' build 6): the
-  // sky seeded back to the one the checks above used, the probes made again and converged as for check 1, then 256
+  // probes made again and converged as for check 1, then 256
   // frames of the add-on's schedule with the view still, the light sampled every 8th (32 samples, about 4 s at the
   // game's rate); per pixel the std of its luminance over the samples over their mean, on the pixels the tests' scene
   // holds: at the median and the 90th percentile, and at the median in the darkest tenth's tiles (by the reference: the
@@ -2569,8 +2376,7 @@ int main(int argc, char** argv) {
   // the darkest tenth's tiles (build 5, with the hysteresis dropped for a big change: 0.96% and 2.4%; session 41's
   // bar).
   {
-    ff7rt::gi::SeedSky(sky);
-    if (!sky_frame(0)) return 1;
+    sky_frame();
     ff7rt::probes::Shutdown();
     if (!ff7rt::probes::Initialize(gpu.device, ff7rt::probes::kProbes, ff7rt::probes::kMaxRays, &error)) {
       std::printf("the probes made again: %s\n", error.c_str());

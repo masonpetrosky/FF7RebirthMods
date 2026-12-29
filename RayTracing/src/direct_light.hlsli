@@ -241,6 +241,14 @@ void GameEyeTerms(GameSurface s, float3 l, float falloff, float inv_dist, float 
   diffuse = s.diffuse_color * (falloff * diff_scale * diff_nol * kDirectInvPi * kd_s * min(shadow, min(d_ms, diff_occ)));
 }
 
+// The game's highlight on hair is a lacquered card's: on smooth dark hair 18 to 30% of what a white card there gives back.
+// A strand of any colour mirrors 5% and spreads it all round itself: over a head at most 10% (Chiang et al. 2016, "A
+// Practical and Controllable Hair and Fur Model", beside it in docs/recon.md, "Black hair in the sun"). So its highlight
+// levels off toward this much here, with the same light in all over the head.
+static const float kHairGleamMost = 0.12 * kDirectInvPi;
+static bool g_as_game = false;  // the game's own terms, for the tests against its picture
+float HairGleam(float spec) { return g_as_game ? spec : spec / (1 + spec / kHairGleamMost); }
+
 void GameHairTerms(GameSurface s, float3 l, float falloff, float inv_dist, float sr, float shadow,
                    out float3 diffuse, out float3 specular) {
   const float r = max(0.0399999991, s.gb.b);
@@ -298,7 +306,7 @@ void GameHairTerms(GameSurface s, float3 l, float falloff, float inv_dist, float
   const float3 c1 = pow(dc, k), c2 = pow(dc, k * 0.5);
   const float n1 = dot(dc, kDirectLum) / max(9.99999975e-05, dot(c1, kDirectLum));
   const float n2 = dot(dc, kDirectLum) / max(9.99999975e-05, dot(c2, kDirectLum));
-  const float spec_r = a2 * 0.253852129 * nol * self_shadow * vis / (s1 * s1) * f * energy * wn;
+  const float spec_r = HairGleam(a2 * 0.253852129 * nol * self_shadow * vis / (s1 * s1) * f * energy * wn);
   const float wd3 = wn * d3;
   const float lobe_t = self_shadow * nol * kd * (((wn * d2) - (wd3 - (tt * 0.5) * wd3)) * 0.150000006 +
                                                  (wd3 - (tt * 0.5) * wd3));

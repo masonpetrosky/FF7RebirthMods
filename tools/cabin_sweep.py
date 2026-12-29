@@ -101,7 +101,7 @@ def replay(
     compact=False,
     full_batch=False,
     approach=False,
-    bake_test=0,
+    capture_test=0,
 ):
     if control and (rt or quality or streaming):
         raise ValueError("Choose game lighting or traced lighting")
@@ -130,11 +130,11 @@ def replay(
         interval = 7 if control else 3 if quality else 4
         settings["CaptureSequence"] = f"sweep:{frames}:1:scale=4,every={interval}"
 
-    if bake_test:
-        if control or flashes or not 0 <= bake_test <= 65535:
-            raise ValueError("bake_test must be a 16-bit capture setting on a traced sweep")
-        settings["CaptureSequence"] += f",bake_test={bake_test}"
-        print(f"Capture control bake_test={bake_test}", flush=True)
+    if capture_test:
+        if control or flashes or not 0 <= capture_test <= 65535:
+            raise ValueError("capture_test must be a 16-bit capture setting on a traced sweep")
+        settings["CaptureSequence"] += f",capture_test={capture_test}"
+        print(f"Capture control capture_test={capture_test}", flush=True)
 
     def record(started):
         initial = game.log_since(started)
@@ -628,7 +628,7 @@ if __name__ == "__main__":
     action.add_argument("--check-streaming", action="store_true", help="recheck the river and every cabin frame")
     parser.add_argument("--compact", action="store_true", help="960x540 film to reduce disk traffic")
     parser.add_argument(
-        "--bake-test", type=int, default=0, help="apply a bake_test comparison during an RT or PT sweep"
+        "--capture-test", type=int, default=0, help="apply a capture_test comparison during an RT or PT sweep"
     )
     action.add_argument("--check-flashes", action="store_true", help="recheck an every-frame flash replay")
     action.add_argument("--compare", type=Path, metavar="GAME_FOLDER")
@@ -642,8 +642,8 @@ if __name__ == "__main__":
         parser.error("--compact requires a game, rt or pt replay")
     if args.quality and (not args.replay or args.replay == "game"):
         parser.error("--quality requires a traced replay")
-    if args.bake_test and (args.replay not in ("rt", "pt") or not 0 <= args.bake_test <= 65535):
-        parser.error("--bake-test requires an rt or pt replay and a value in 0..65535")
+    if args.capture_test and (args.replay not in ("rt", "pt") or not 0 <= args.capture_test <= 65535):
+        parser.error("--capture-test requires an rt or pt replay and a value in 0..65535")
     if args.approach and not (args.check_streaming or (args.replay and args.replay.endswith("streaming"))):
         parser.error("--approach requires a streaming replay or --check-streaming")
     if args.full_batch and not (args.check_streaming or (args.replay and args.replay.endswith("streaming"))):
@@ -667,7 +667,7 @@ if __name__ == "__main__":
             compact=args.compact,
             full_batch=args.full_batch,
             approach=args.approach,
-            bake_test=args.bake_test,
+            capture_test=args.capture_test,
             streaming=args.replay.endswith("streaming"),
         )
         sys.exit(0 if ok else 1)
