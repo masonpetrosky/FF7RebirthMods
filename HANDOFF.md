@@ -39,6 +39,20 @@ then rendered 56 FPS. PresentMon cannot confirm visible tearing. Both per-game p
 restored and checked after the approved comparison. See [the profile lookup note](docs/harness-issues.md).
 The chart and its script are `vsync-flight.png` and `plot_vsync.py` in the local capture folder below.
 
+**How to judge generation.** The player counts generated frames that replace lost renders as waste.
+If 100 FPS becomes 72 rendered plus 72 generated, 28 of the 144 displayed frames (19.4%) replace
+lost renders. Compare the gain in displayed FPS alongside that share. In each aligned half second
+count the shortfall from 1×, bounded between zero and the generated count. Sum those counts and
+divide by total displayed frames. Check refresh headroom separately. PresentMon cannot identify
+which generated frames the player missed.
+
+Against `game100` at 1× over 46 shared seconds, the estimated shares were 3.0% at 120, 12.6% at
+144 (`auto144cap226`), 12.3% at 192, 15.6% at 240 and 22.8% at 240 with driver VSync. The first
+three used a 226 FPS Reflex limit. The ordering held against `native` (FG off, 39 shared seconds)
+and with 250 ms and 1 s bins. Treat 144 and 192 as close given one run each. Local analysis
+`replacement_share.py` sits beside the captures. The 5× and 6× tracing samples have different
+limits or little time in common, so they cannot isolate the cost of the sixth frame.
+
 Local Chapter 12 runs are in `captures/rooms/real/dynamic/`. For a repeat, stage
 `build/test_saves/fg_2x.device` as in `NpcMotion/tools/nvidia_files_session.py` with the game closed,
 keeping a backup. Use the combined lighting build with `tools/compare_film.py record OUT pt flight
