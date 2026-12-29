@@ -20,7 +20,7 @@ this page, then `CLAUDE.md` (build, checks, rules for the game), `RayTracing/CLA
   kept steady from frame to frame since the same day (the user saw it flicker). Open: a little more flicker than the
   game's in the dark, 0.5 to 0.8 ms in a crowd, and a few flecks of the ribbon's colour in Aerith's hair. The pale rim
   on hair in front of glass is gone (`Finish`), and sunlight on moving hair is no longer crumbly or in squares.
-  Installed 2026-12-27 (`a78e48a`).
+  Installed 2026-12-29 (`cde2964`: `a78e48a` and the crash fix).
 - **Combined 0.3.0 is private.** "I'm not ready to launch yet" (2026-12-25). Until the user says so nothing goes
   public: no version tag, no Nexus edit, no post. The steps for that day
   are in [docs/one-addon.md](docs/one-addon.md), step 5.
@@ -128,7 +128,7 @@ flights now, so `flight_table.py` no longer reads the older sets.
    PT with NVIDIA's settings for Ray Reconstruction, hundreds of frames offline first.
    **The rare crash at the start is found and fixed** (2026-12-28): a fault of the engine's own, not Streaming Fix's,
    which prevents it now (`QueueListFix`; [the evidence](StreamingFix/docs/recon.md#the-crash-at-the-start-2026-12-28)).
-   In the release's build; the installed one is from before it.
+   In the release's build, installed 2026-12-29 (`cde2964`).
    **It is out of the release until then.** The user, earlier that day: "for someone to take such a performance hit,
    there has to be a real benefit to how good the game looks". It comes back only if scenes turn up where a first-time viewer picks
    ours at once, at a cost they would pay (the default runs at 76.5 of 161.5 FPS). [The wide sheen of Chapter 3's stones](RayTracing/docs/recon.md#the-games-mist-2026-12-27) and
