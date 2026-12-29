@@ -1939,6 +1939,15 @@ Our scene fits the view: judged to fit 748 times this window, not to 2
     assert check_lighting_session.check_session(room, mode="rt")["room_windows"] == 1
     clouds = rt.replace("(by the sun)", "(by the clouds before the sun), the picture's 4.9e+03")
     assert check_lighting_session.check_session(clouds, mode="rt")["sky_windows"] == 1
+    earlier = rt.replace("nits (by the sun)", "nits, updated 34 times (over the window 4100-4101, 4600-4601, 6400-6401)")
+    assert check_lighting_session.check_session(earlier, mode="rt")["sky_windows"] == 1
+    for invalid in (earlier.replace("updated 34", "updated 0"), rt.replace("(by the sun)", "(unknown)")):
+        try:
+            check_lighting_session.check_session(invalid, mode="rt")
+        except ValueError as error:
+            assert "no line on the sky" in str(error)
+        else:
+            raise AssertionError("unverified sky lighting")
     pt = rt.replace("RR per-pixel indirect", "PathIndirect (Software-SER 3-pass)").replace("our rays 750", "our rays 0")
     for label in ("Sun shadows", "Local shadows", "AO"):
         pt = pt.replace(label + " ours", label + " the game's")

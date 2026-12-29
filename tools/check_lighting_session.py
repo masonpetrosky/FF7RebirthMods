@@ -106,7 +106,8 @@ def check_renderer(block: str, totals: Counter[str], frames: int, path: bool) ->
     # A place whose sun we know and one lit by the sky the picture shows have a sky; a room without either has none.
     if re.search(
         r"The sky [\d.e+ -]+ nits \((by the sun|by the clouds before the sun|as the picture shows it)\)", block
-    ):
+    ) or re.search(r"The sky [\d.e+ -]+ nits, updated [1-9]\d* times \(over the window ", block):
+        # The earlier Chapter 12 benchmark recorded a positive update count instead of a source.
         totals["sky_windows"] += 1
     elif re.search(r"The sky [\d.e+ -]+ nits \(no sun, and none seen yet\)", block):
         totals["room_windows"] += 1
