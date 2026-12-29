@@ -201,6 +201,8 @@ class Scene:
             params.append("--player-noise")
         if args.player_profile:
             params.append("--player-profile")
+        if args.direct_only:
+            params.append("--direct-only")
         if args.player_images:
             params += ["--images", args.log / "player"]
         if args.rr_frames:
@@ -370,6 +372,9 @@ def main():
     parser.add_argument("--textured", type=int, help="event id of a lamp with a source texture")
     parser.add_argument("--sky", type=float, nargs=3, help="measured sky RGB to use in pt_lamps")
     parser.add_argument("--log", type=Path, required=True)
+    parser.add_argument(
+        "--direct-only", action="store_true", help="of the noise or the times, the direct light's alone"
+    )
     player = parser.add_mutually_exclusive_group()
     player.add_argument("--player-noise", action="store_true", help="measure pixel and block variance before RR")
     player.add_argument("--player-profile", action="store_true", help="time the player kernels on the GPU")

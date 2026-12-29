@@ -614,6 +614,11 @@ void RunPlayerLighting(Context& ctx, bool profile, bool noise, uint32_t own_rays
     reflections::Shutdown();
     return;
   }
+  if (ctx.direct_only) {
+    RunPlayerDirect(ctx, kinds, profile, noise);
+    reflections::Shutdown();
+    return;
+  }
   for (uint32_t t = 0; profile && t < std::max(ctx.update_times, 1u); ++t)
     ctx.check(TimeUpdates(ctx), "invalid timestamps of the probes' update");
   if (ctx.update_times != 0) {

@@ -120,6 +120,12 @@ flights now, so `flight_table.py` no longer reads the older sets.
    the same to a chapter's opening. All thirteen were filmed on 2026-12-28: no crash, and both modes look alike. **Next**
    for the look: people beside real fires (the campfires of Cosmo Canyon, the Cave of the Gi), night and rain in play,
    battle; then its cost.
+   **All lamps in one pass** (the user's idea, after Unreal's MegaLights; 2026-12-28): ray tracing uses path tracing's
+   pass now, and both pick lamps by lists of those seen a moment ago. Offline that is faster with many lamps and far less
+   grainy; [the numbers](RayTracing/docs/recon.md#one-pass-for-all-lamps-by-lists-of-those-seen-2026-12-28). **To do:**
+   Chapter 11's forest in the game (`private/rooms-session/run.py lamps_forest`, then `lamps_times.py forest`), and drop the way that
+   loses (`ray_direct`, `direct_guided`). After that, if the bounced light is still the noisiest part: ReSTIR PT with
+   NVIDIA's settings for Ray Reconstruction.
    **It is out of the release until then.** The user, earlier that day: "for someone to take such a performance hit,
    there has to be a real benefit to how good the game looks". It comes back only if scenes turn up where a first-time viewer picks
    ours at once, at a cost they would pay (the default runs at 76.5 of 161.5 FPS). [The wide sheen of Chapter 3's stones](RayTracing/docs/recon.md#the-games-mist-2026-12-27) and

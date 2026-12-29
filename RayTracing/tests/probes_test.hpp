@@ -163,6 +163,8 @@ struct Context {
   bool moving_set = false;
   std::string rr_form;        // --rr-form
   uint32_t update_times = 0;  // --update-profile: the probes' update alone, timed so many times
+  bool direct_only =
+      false;  // --direct-only: of --player-noise or --player-profile the lamps' and the sun's light alone
   // --player-variants: a folder of tools/shader_variants.py, whose code is compared or timed.
   std::string variants;
   // --diffuse-only <median> <tails>: the environment's diffuse light alone, judged by these marks (a lamp-lit scene's

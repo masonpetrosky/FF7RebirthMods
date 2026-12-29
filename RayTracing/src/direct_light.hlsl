@@ -679,6 +679,9 @@ float SunVisibility(uint2 pixel, float3 surface, float cam_dist, GameSurface s, 
 // costs no more than choosing one of them and asking about it, the frame before's and a neighbour's, with the rays that
 // find out what those could see and what has opened since; and it is sure of every lamp in every frame
 // (docs/recon.md, "Few lamps: a ray each").
+#if DIRECT_GUIDED
+#include "direct_guide.hlsli"
+#endif
 static const float kWeakLamp = 0.05;  // less than this share of the place's light: drawn by lot among the weak
 
 [numthreads(8, 8, 1)] void DirectLightPT(uint3 id : SV_DispatchThreadID) {
@@ -702,8 +705,12 @@ static const float kWeakLamp = 0.05;  // less than this share of the place's lig
   GameSurface s;
   float3 surface;
   if (!DirectTargetSurfaceAt(pixel, s, surface)) {
+#if DIRECT_GUIDED
+    StoreSeen(at);
+#else
     StoreHistoryEntry(write_base + at * kHistoryEntryBytes, EmptyDiReservoir(), NoneHidden(), 0.0, float3(0, 0, 1),
                       0u);
+#endif
 #if TEST_OUT
     if (test_accumulate == 0) TestOut.Store4(at * 16, 0u);
 #endif
@@ -737,10 +744,22 @@ static const float kWeakLamp = 0.05;  // less than this share of the place's lig
     LampLists cell;
     const bool has_lamps = LampCell(surface - pre, cell) && cell.own > 0;
     const uint count = cell.own;
+#if DIRECT_GUIDED
+    // By the tile's list (direct_guide.hlsli). (A cell with more lamps than a pixel goes through draws one, unguided.)
+    const bool few = !body && has_lamps && count <= 256u;
+    const uint slots = body || count <= kFewLamps ? 4u : GUIDE_SLOTS;
+    Guide guide = (Guide)0;
+    if (has_lamps && count <= 256u && count > slots) guide = LoadGuide(surface - pre, rect_size, parity);
+#else
     const bool few = !body && has_lamps && count <= kFewLamps;
+#endif
     const bool chosen = !body && !few;  // its lamp is chosen among many, with those of the frame before
     const bool moves = (flags & kFlagVelocity) != 0 && Velocity.Load(int3(pixel, 0)).x != 0.0;
+#if DIRECT_GUIDED
+    const bool keeps_history = false;
+#else
     const bool keeps_history = !unshadowed_fallback && (flags & kFlagTemporal) != 0 && di_m_cap > 0;
+#endif
     const bool try_temporal = keeps_history && (flags & (kFlagFresh | kFlagCut)) == 0;
     bool got0 = false;
     bool got1 = false;
@@ -904,10 +923,55 @@ static const float kWeakLamp = 0.05;  // less than this share of the place's lig
       float t0 = 0.0, t1 = 0.0, t2 = 0.0, t3 = 0.0;
       DiReservoir tail = EmptyDiReservoir();
       float tail_target = 0.0;
-      [loop] for (uint k = 0; k < count; ++k) {
+#if DIRECT_GUIDED
+      DiReservoir others = EmptyDiReservoir();  // those not on the list
+      float others_target = 0.0;
+#endif
+#if DIRECT_GUIDED
+      // Where the cell has many, the listed ones and GUIDE_TRIES of all by lot, each for its part of the cell; a lamp of
+      // the list that does not reach here has no target. (A body's pixel goes through them all: the game blurs its light into
+      // patches.)
+      const bool by_lot = !body && guide.known && count > GUIDE_WALK;
+      const uint walk = by_lot ? kGuideEntries + GUIDE_TRIES : count;
+      const float part = by_lot ? float(count) / GUIDE_TRIES : 1.0;
+#else
+      const uint walk = count;
+#endif
+      [loop] for (uint k = 0; k < walk; ++k) {
+#if DIRECT_GUIDED
+        uint lamp_i;
+        if (!by_lot) {
+          lamp_i = LampOfCell(cell, k);
+        } else if (k < kGuideEntries) {
+          lamp_i = ListedLamp(guide, k);
+          if (lamp_i == ~0u) continue;
+        } else {
+          lamp_i = LampOfCell(cell, min(uint((k - kGuideEntries + Random(state)) * part), count - 1u));
+          if (Listed(guide, lamp_i, false)) continue;
+        }
+#else
         const uint lamp_i = LampOfCell(cell, k);
-        const float target = DiTarget(s, surface, pre, lamp_i);
+#endif
+        float target = DiTarget(s, surface, pre, lamp_i);
         if (!(target > 0.0)) continue;
+        // (What an eye's cornea and this skin mirror is far from the target's one lobe: a lamp found by lot would come out
+        // tens of times too bright, in one frame of many.)
+        if (s.model == kGameEye || s.model == kGamePreintegratedSkin) {
+          float4 its_rows[7];
+          float3 d_l, s_l;
+          DiRadianceSplit(s, surface, pre, lamp_i, its_rows, d_l, s_l);
+          target = max(dot(d_l + s_l, kDirectLum), 0.01 * target);
+        }
+#if DIRECT_GUIDED
+        if (by_lot ? k >= kGuideEntries : guide.known && !Listed(guide, lamp_i, true)) {
+          others.w_sum += target * part;
+          if (Random(state) * others.w_sum < target * part) {
+            others.lamp = lamp_i;
+            others_target = target;
+          }
+          continue;
+        }
+#endif
         uint ev_lamp = lamp_i;
         float ev_t = target;
         if (ev_t > t0) {
@@ -920,11 +984,17 @@ static const float kWeakLamp = 0.05;  // less than this share of the place's lig
           top1 = ev_lamp; t1 = ev_t;
           ev_lamp = tmp_l; ev_t = tmp_t;
         }
+#if DIRECT_GUIDED
+        if (slots > 2u)
+#endif
         if (ev_t > t2) {
           uint tmp_l = top2; float tmp_t = t2;
           top2 = ev_lamp; t2 = ev_t;
           ev_lamp = tmp_l; ev_t = tmp_t;
         }
+#if DIRECT_GUIDED
+        if (slots > 2u)
+#endif
         if (ev_t > t3) {
           uint tmp_l = top3; float tmp_t = t3;
           top3 = ev_lamp; t3 = ev_t;
@@ -955,6 +1025,27 @@ static const float kWeakLamp = 0.05;  // less than this share of the place's lig
         }
       }
       tail.W = tail.lamp != ~0u && tail_target > 0.0 ? tail.w_sum / tail_target : 0.0;
+#if DIRECT_GUIDED
+      // The weak ones and those off the list share a ray, a body's pixel always, another as they are worth it. The latter
+      // are asked as often as their share of the light says, but for no more than GUIDE_HIDDEN_SHARE of what is seen.
+      if (others.w_sum > 0.0) {
+        const float shown = t0 + t1 + t2 + t3 + tail.w_sum;
+        const float most = max(GUIDE_HIDDEN_SHARE * shown, kGuideDim / max(pre_exposure, 1e-6));
+        const float as = min(others.w_sum, most);
+        const float range = max(tail.w_sum + as, body ? 0.0 : GUIDE_ASK * shown);
+        const float u = Random(state) * range;
+        if (u < as) {
+          tail.lamp = others.lamp;
+          tail_target = others_target;
+          tail.W = (others.w_sum / others_target) * (range / as);
+        } else if (u < as + tail.w_sum) {
+          tail.W *= range / tail.w_sum;
+        } else {
+          tail.lamp = ~0u;
+          tail.W = 0.0;
+        }
+      }
+#endif
 
       mine = EmptyDiReservoir();
       mine.M = 1.0;
@@ -998,6 +1089,9 @@ static const float kWeakLamp = 0.05;  // less than this share of the place's lig
           hidden.seed = l_seed;
         }
         if (seen == kSeen) {
+#if DIRECT_GUIDED
+          NoteSeen(l_idx);
+#endif
           total_diffuse += d_l * (l_w * lets);
           total_light += (d_l + s_l) * (l_w * lets);
           const float rw = l_t * l_w;
@@ -1276,8 +1370,12 @@ static const float kWeakLamp = 0.05;  // less than this share of the place's lig
     mine = EmptyDiReservoir();
     hidden = NoneHidden();
   }
+#if DIRECT_GUIDED
+  StoreSeen(at);
+#else
   StoreHistoryEntry(write_base + at * kHistoryEntryBytes, mine, hidden, unshadowed_fallback ? 0.0 : dist_p, s.n,
                     s.model);
+#endif
 
   // --- Sun direct light (1 soft-disc shadow ray, a body's 2; 4 stratified rays on fast-moving/disoccluded pixels and
   // in a cut's first frame) ---
@@ -1379,6 +1477,86 @@ static const float kWeakLamp = 0.05;  // less than this share of the place's lig
   }
 #endif
 }
+
+#if DIRECT_GUIDED
+// A tile's list for the next frame: what the pixels of the 16 x 16 round its middle saw, every other one, then what was on
+// it before and has frames left; of too many, those seen last by the most. A table of 32 by the lamp's index.
+static const uint kGuideTable = 32u;
+groupshared uint g_table_lamp[kGuideTable];
+groupshared uint g_table_life[kGuideTable];
+groupshared uint g_table_votes[kGuideTable];
+
+void GuidePut(uint lamp, uint life) {
+  if (lamp >= lamp_count || lamp >= 0xFFFFu) return;
+  const uint first = (lamp * 0x9E3779B1u) >> 27;
+  [loop] for (uint i = 0; i < 8u; ++i) {
+    const uint slot = (first + i) & (kGuideTable - 1u);
+    uint had;
+    InterlockedCompareExchange(g_table_lamp[slot], 0u, lamp + 1u, had);
+    if (had == 0u || had == lamp + 1u) {
+      InterlockedMax(g_table_life[slot], life);
+      if (life == kGuideLife) InterlockedAdd(g_table_votes[slot], 1u);
+      return;
+    }
+  }
+}
+
+[numthreads(8, 8, 1)] void DirectLightGuide(uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
+  if (index < kGuideTable) {
+    g_table_lamp[index] = 0u;
+    g_table_life[index] = 0u;
+    g_table_votes[index] = 0u;
+  }
+  GroupMemoryBarrierWithGroupSync();
+  const int2 rect = int2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy);
+  const uint parity = State.Load(96) & 1u;
+  const uint2 tiles = GuideTiles();
+  [unroll] for (uint half = 0; half < 2u; ++half) {
+    const uint2 of = uint2((index & 7u) * 2u, (index >> 3) + half * 8u);
+    const int2 at = int2(group.xy * 8u + of) - 4 + int2((of.y + frame) & 1u, 0);
+    if (any(at < 0) || any(at >= rect)) continue;
+    const uint2 seen = State.Load2(128u + (uint(at.y) * width + uint(at.x)) * 8u);
+    GuidePut(seen.x & 0xFFFFu, kGuideLife);
+    GuidePut(seen.x >> 16, kGuideLife);
+    GuidePut(seen.y & 0xFFFFu, kGuideLife);
+    GuidePut(seen.y >> 16, kGuideLife);
+  }
+  if (index < kGuideEntries && (flags & (kFlagFresh | kFlagCut)) == 0) {
+    const uint2 middle = min(group.xy * 8u + 4u, uint2(rect - 1));
+    float3 place, n;
+    uint model;
+    float2 last;
+    float expected;
+    if (DirectGeomAt(uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + middle, place, n, model) &&
+        LastViewPixel(place - ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz, uint2(rect), last, expected)) {
+      const int2 q = int2(floor(last + 0.5));
+      if (all(q >= 0) && all(q < rect)) {
+        const uint entry = State.Load(GuideListAt(parity, uint2(q) >> 3) + index * 4u);
+        if ((entry >> 16) > 1u) {
+          uint lamp = entry & 0xFFFFu;
+          if ((flags & kFlagRemap) != 0) lamp = lamp < prev_lamp_count ? LampRemap.Load(lamp * 4) : ~0u;
+          GuidePut(lamp, (entry >> 16) - 1u);
+        }
+      }
+    }
+  }
+  GroupMemoryBarrierWithGroupSync();
+  if (index >= kGuideTable) return;
+  // Each its own place: after those with a greater rank.
+  const uint to = GuideListAt(parity ^ 1u, group.xy);
+  const uint mine = (g_table_life[index] << 16) | g_table_votes[index];
+  uint before = 0, all_of = 0;
+  [loop] for (uint slot = 0; slot < kGuideTable; ++slot) {
+    const uint rank = (g_table_life[slot] << 16) | g_table_votes[slot];
+    if (rank == 0u) continue;
+    ++all_of;
+    if (rank > mine || (rank == mine && slot < index)) ++before;
+  }
+  if (mine != 0u && before < kGuideEntries)
+    State.Store(to + before * 4u, (g_table_lamp[index] - 1u) | (g_table_life[index] << 16));
+  if (index < kGuideEntries && index >= all_of) State.Store(to + index * 4u, 0u);
+}
+#endif
 
 // Updates PrevView at State[0..127] and flips history parity for the next frame.
 [numthreads(1, 1, 1)] void DirectLightFinish(uint3 id : SV_DispatchThreadID) {

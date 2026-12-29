@@ -43,6 +43,10 @@ FF7RT_DL_CONST kFlagLevelMap = 1u << 26;  // the level's shadow map is there (su
 
 // A pixel's history (LoadHistoryEntry and StoreHistoryEntry in direct_light.hlsl).
 FF7RT_DL_CONST kHistoryEntryBytes = 20u;
+// A tile's list of the lamps seen from it (direct_guide.hlsli).
+FF7RT_DL_CONST kGuideEntries = 16u;
+FF7RT_DL_CONST kGuideTileBytes = kGuideEntries * 4u;
+FF7RT_DL_CONST kGuideLife = 8u;            // the frames an entry stays on after it was last seen
 FF7RT_DL_CONST kFitPrevVerdictWord = 52u;  // matches scene_fit::kPrevVerdictAt
 
 // Constant buffer layout (192 bytes; sun_rows starts at byte 80, 16-byte aligned in both C++ and HLSL).

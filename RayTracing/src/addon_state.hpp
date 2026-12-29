@@ -427,12 +427,29 @@ inline bool BouncedOn() {
   return !g_diagnostics && NeedsProbes();
 }
 
+// What our direct light needs, in either mode.
+inline bool DirectPossible() {
+  return GiOn() && g_gi_ready.load(std::memory_order_relaxed) && g_probes_ready.load(std::memory_order_relaxed) &&
+         g_composite_clones.load(std::memory_order_relaxed) > 0 && g_manager_ready.load(std::memory_order_relaxed) &&
+         g_fit_ready.load(std::memory_order_relaxed) && !g_direct_failed.load(std::memory_order_relaxed);
+}
 inline bool PathTracedActive() {
-  return Profile().Path() && GiOn() && g_gi_ready.load(std::memory_order_relaxed) &&
-         g_probes_ready.load(std::memory_order_relaxed) && g_composite_clones.load(std::memory_order_relaxed) > 0 &&
-         g_manager_ready.load(std::memory_order_relaxed) && g_fit_ready.load(std::memory_order_relaxed) &&
-         !g_direct_failed.load(std::memory_order_relaxed) && !g_reflections_failed.load(std::memory_order_relaxed) &&
+  return Profile().Path() && DirectPossible() && !g_reflections_failed.load(std::memory_order_relaxed) &&
          g_specular_clones.load(std::memory_order_relaxed) > 0;
+}
+// Ray tracing's lamps, and its sun, by that one pass too in place of the game's draw and a shadow of ours for each (the
+// toggle ray_direct: 0 none, 1 the lamps, 2 the sun as well). With its global illumination and its shadows alone:
+// without either the game's lights stay.
+inline std::atomic<uint32_t> g_ray_direct{2};
+// Its rays to the lamps by the lists of those seen a moment ago (direct_guide.hlsli), or by reservoirs a pixel keeps
+// (the toggle direct_guided).
+inline std::atomic<bool> g_direct_guided{true};
+enum DirectLights : uint32_t { kDirectLamps = 1, kDirectSun = 2 };
+inline uint32_t DirectLightsWanted() {
+  if (PathTracedActive()) return kDirectLamps | kDirectSun;
+  const uint32_t asked = g_ray_direct.load(std::memory_order_relaxed);
+  if (asked == 0 || g_diagnostics || Profile().Path() || !DirectPossible()) return 0;
+  return (LocalOn() ? kDirectLamps : 0u) | (asked > 1 && SunOn() ? kDirectSun : 0u);
 }
 inline std::atomic<bool> g_rr_rough_one_hit{true};
 inline std::atomic<uint32_t> g_rr_ao_rays{0};  // test override, zero follows the profile
@@ -1006,6 +1023,7 @@ struct __declspec(uuid("3f8c2b6e-91d4-4a7e-b5c0-6e2d8a4f1c97")) CommandListData 
   // between two of them moves the clock.
   bool direct_view_asked = false;
   lighting::DirectView direct_view;
+  uint32_t direct_lights = 0;  // which of them (DirectLights)
   // Our scene judged against the view before the first of them (JudgeForLights): asked, and done.
   bool direct_judge_asked = false, direct_judged = false;
   bool direct_pending = false;

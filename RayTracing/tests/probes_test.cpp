@@ -196,7 +196,8 @@ int main(int argc, char** argv) {
   bool gbv = false;
   bool player_lighting = false, player_profile = false, player_noise = false;
   uint32_t update_times = 0;  // --update-profile
-  bool moving_set = false;    // --moving-set: characters and props are all the view shows, in a set that flies
+  bool direct_only = false;
+  bool moving_set = false;  // --moving-set: characters and props are all the view shows, in a set that flies
   uint32_t player_stale = 0, player_cuts = 0, player_own_rays = 0;
   using ff7rt::probes_test::CutCase;
   CutCase cut_case = CutCase::kAll;
@@ -448,6 +449,7 @@ int main(int argc, char** argv) {
     if (std::string(argv[i]) == "--gbv") gbv = true;
     if (std::string(argv[i]) == "--rr-only") rr_only = true;
     if (std::string(argv[i]) == "--player-noise") player_noise = true;
+    if (std::string(argv[i]) == "--direct-only") direct_only = true;
     if (std::string(argv[i]) == "--player-profile") player_profile = true;
     if (std::string(argv[i]) == "--update-profile" && i + 1 < argc) {
       update_times = static_cast<uint32_t>(std::max(0, std::atoi(argv[++i])));
@@ -1875,6 +1877,7 @@ int main(int argc, char** argv) {
   ctx.moving_set = moving_set;
   ctx.variants = player_variants;
   ctx.update_times = update_times;
+  ctx.direct_only = direct_only;
   ctx.diffuse_median = diffuse_median;
   ctx.diffuse_tails = diffuse_tails;
   ctx.pt_seed = pt_seed;

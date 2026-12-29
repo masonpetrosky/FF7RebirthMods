@@ -763,7 +763,7 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
     }
     // Stage 7 (PathTraced): initialize direct_light at SampleGI's view size; if we skipped the game's light draws in
     // this list, schedule DirectLightPT for AtComposite (after SSR provides motion vectors).
-    data.direct_sized = PathTracedActive() && Made(g_direct_made, dev, width, height);
+    data.direct_sized = DirectLightsWanted() != 0 && Made(g_direct_made, dev, width, height);
     if (data.direct_sized && data.direct_skipped_lights) {
       data.direct_pending = true;
       data.direct_remap = lamp_remap;
@@ -793,6 +793,8 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
 // ReSTIR DI lamps + soft-disc sun additively into OutTextureColor UAV (where Fit == 0) before the composite runs.
 void AtCompositeDirect(command_list* cmd_list, CommandListData& data) {
   const bool trace_direct = data.direct_pending, judged_first = data.direct_judged;
+  // What glows is still alone in the picture: path tracing's. (Ray tracing looks before the first light: AtAoReader.)
+  const bool unlit = trace_direct && Profile().Path();
   data.direct_pending = data.material_pending = false;
   data.direct_view_asked = data.direct_judge_asked = data.direct_judged =
       false;  // (another view in this list asks again)
@@ -870,7 +872,8 @@ void AtCompositeDirect(command_list* cmd_list, CommandListData& data) {
   din.soft_lamp = true;
   din.soft_sun = RrForm(kRrSun);
   din.no_ssao = true;  // PathTraced traces exact ray visibility for lamps & sun; material AO (GBufferC.a) is kept
-  din.no_glossy_ris = ActiveQuality() <= kQualityMedium;
+  din.guided = g_direct_guided.load(std::memory_order_relaxed);
+  din.no_glossy_ris = Profile().Path() ? ActiveQuality() <= kQualityMedium : !Profile().UsesQuality(lighting::kShadows);
   // The game's lights went by this frame's verdict, or by the one before it where that came too late for them.
   din.check_prev_fit = !judged_first;
   din.cut = trace_direct && (g_test_cut.exchange(false, std::memory_order_relaxed) || data.direct_cut);
@@ -944,7 +947,7 @@ void AtCompositeDirect(command_list* cmd_list, CommandListData& data) {
       ein.inv_pre_exposure = 1.0f / din.pre_exposure;
       ein.emissive_cell = ff7rt::survey::SectionEmissiveCell(n);
       ein.albedo_subcell = ((n >> 4) & 3u) | (((n >> 6) & 3u) << 8);
-      ein.sample_emissive = trace_direct && g_emissive_reflections.load(std::memory_order_relaxed);
+      ein.sample_emissive = unlit && g_emissive_reflections.load(std::memory_order_relaxed);
       ein.sample_albedo = true;
       ff7rt::compute::Transition(list, sections_res, sec_state, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
       if (records_res != nullptr && rec_state != D3D12_RESOURCE_STATE_UNORDERED_ACCESS)
@@ -976,7 +979,7 @@ void AtCompositeDirect(command_list* cmd_list, CommandListData& data) {
   // neon signs, floor puck lights, Mako pools, and bar lights emit real colored multi-bounce GI and reflections.
   // Predicated on prev_verdict == 0 (alongside Fit[0] == 0 inside the shader) so 1->0 Fit transitions never sample
   // game-lit SceneColor as emissive.
-  if (g_emissive_reflections.load(std::memory_order_relaxed) && ff7rt::probes::BounceCacheOn() &&
+  if (unlit && g_emissive_reflections.load(std::memory_order_relaxed) && ff7rt::probes::BounceCacheOn() &&
       din.pre_exposure > 0.0f) {
     ff7rt::gi::LightInputs ein_b = data.direct_in;
     ein_b.depth = din.depth;
@@ -990,20 +993,22 @@ void AtCompositeDirect(command_list* cmd_list, CommandListData& data) {
     ff7rt::probes::RecordBounceEmissive(list, ein_b);
     ff7rt::scene_fit::EndPrevPredicate(list);
   }
-  ff7rt::lamp_scan::Inputs scan;
-  scan.depth = din.depth;
-  scan.picture = din.scene_color;
-  scan.width = din.width;
-  scan.height = din.height;
-  scan.pre_exposure = din.pre_exposure;
-  scan.view = din.view;
-  scan.tlas = din.tlas;
-  scan.fit = din.fit;
-  scan.prev_fits = true;
-  scan.instances = data.direct_in.instances;
-  scan.instance_count = data.direct_in.environment_instances;
-  scan.places = data.direct_in.places;
-  ScanForLamps(list, data, scan);
+  if (unlit) {
+    ff7rt::lamp_scan::Inputs scan;
+    scan.depth = din.depth;
+    scan.picture = din.scene_color;
+    scan.width = din.width;
+    scan.height = din.height;
+    scan.pre_exposure = din.pre_exposure;
+    scan.view = din.view;
+    scan.tlas = din.tlas;
+    scan.fit = din.fit;
+    scan.prev_fits = true;
+    scan.instances = data.direct_in.instances;
+    scan.instance_count = data.direct_in.environment_instances;
+    scan.places = data.direct_in.places;
+    ScanForLamps(list, data, scan);
+  }
   const bool done = ff7rt::direct_light::Record(list, din, &why);
   ff7rt::probes::RecordEnd(list);
   g_manager.AtPassDone(list, &data.work);

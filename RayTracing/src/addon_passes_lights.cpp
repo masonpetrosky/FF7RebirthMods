@@ -1183,14 +1183,19 @@ bool AtLightingDraw(command_list* cmd_list, CommandListData& data, const ff7rt::
   if (lights && !data.direct_view_asked) {
     data.direct_view_asked = true;
     data.direct_view = g_direct_view.load();
-    if (!PathTracedActive() || !g_direct_ready.load(std::memory_order_relaxed) ||
+    data.direct_lights = DirectLightsWanted();
+    if (data.direct_lights == 0 || !g_direct_ready.load(std::memory_order_relaxed) ||
         (g_capture_test.load(std::memory_order_relaxed) & 128u) ||
         !data.direct_view.Lately(g_presents.load(std::memory_order_relaxed)))
       data.direct_view = {};
   }
-  const bool pt_skip =
-      lights && data.viewport_count && data.direct_view.Covers(data.viewports[0].Width, data.viewports[0].Height);
-  if (pt_skip && !data.direct_judge_asked && !data.in_render_pass) JudgeForLights(cmd_list, data);
+  // Which of the game's lights our one pass gives in place of its draws, in this view.
+  const uint32_t skip =
+      lights && data.viewport_count && data.direct_view.Covers(data.viewports[0].Width, data.viewports[0].Height)
+          ? data.direct_lights
+          : 0u;
+  const bool skip_lamps = (skip & kDirectLamps) != 0, skip_sun = (skip & kDirectSun) != 0;
+  if (skip != 0 && !data.direct_judge_asked && !data.in_render_pass) JudgeForLights(cmd_list, data);
   if ((data.current.local_light || data.current.sun_light) && PathTracedActive()) NoteColour(cmd_list, data);
   if (data.current.sun_projection) {
     NoteAttenuation(cmd_list, data);
@@ -1199,7 +1204,7 @@ bool AtLightingDraw(command_list* cmd_list, CommandListData& data, const ff7rt::
       NoteCascade(data, PixelConstants(data, ff7r::Layouts::Of(cmd_list->get_device()), data.current.cascade_globals));
     // Where ours replace it, the texture starts the frame at 1 (docs/recon.md) until ours write it.
     if (((g_skip_sun_projection.load(std::memory_order_relaxed) && SunOn() && OursRanLately(g_sun_ran_at)) ||
-         pt_skip) &&
+         skip_sun) &&
         ReplaceWhereFits(cmd_list, data, draw, -1.0f)) {
       ++g_skipped_sun_projections;
       suppress = true;
@@ -1208,7 +1213,7 @@ bool AtLightingDraw(command_list* cmd_list, CommandListData& data, const ff7rt::
   }
   if (data.current.local_projection) {
     NoteLocalProjection(cmd_list, data);
-    if (pt_skip && ReplaceWhereFits(cmd_list, data, draw, -1.0f)) {
+    if (skip_lamps && ReplaceWhereFits(cmd_list, data, draw, -1.0f)) {
       ++g_skipped_local_projections;
       suppress = true;
     }
@@ -1264,7 +1269,7 @@ bool AtLightingDraw(command_list* cmd_list, CommandListData& data, const ff7rt::
       return true;
     }
     // An unreadable light is absent from our sampling list. Keep the game draw.
-    if (pt_skip && have_lamp && ReplaceWhereFits(cmd_list, data, draw, -1.0f)) {
+    if (skip_lamps && have_lamp && ReplaceWhereFits(cmd_list, data, draw, -1.0f)) {
       data.direct_skipped_lights = true;
       data.local_attenuation_pending = false;
       ++g_skipped_local_lights;
@@ -1278,7 +1283,7 @@ bool AtLightingDraw(command_list* cmd_list, CommandListData& data, const ff7rt::
   }
   if (data.current.sun_light) {
     const bool have_sun = NeedsProbes() && NoteSunLight(cmd_list, data);
-    if (pt_skip && have_sun && ReplaceWhereFits(cmd_list, data, draw, -1.0f)) {
+    if (skip_sun && have_sun && ReplaceWhereFits(cmd_list, data, draw, -1.0f)) {
       // A recent sun from another list may light probes, but may never
       // replace a direct draw we did not actually suppress.
       data.direct_has_sun = true;

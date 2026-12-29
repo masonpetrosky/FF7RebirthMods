@@ -48,11 +48,13 @@ struct HistoryScene {
 // the same 2 cm before the wall.
 using HistoryScenes = std::function<HistoryScene(bool sheet, bool moves, float down)>;
 
+// `guided`: by the tiles' lists of lamps, else by the pixels' reservoirs. `crowd`: with sixty more lamps about, half of
+// them behind the wall, so that a pixel can ask only some; then the light over time alone.
 inline void CheckDirectHistory(Gpu& gpu, Checks& check, uint32_t width, uint32_t height, ID3D12Resource* depth,
                                const std::vector<float>& view_values, float tan_x, float tan_y, float near_plane,
                                float wall_distance, const HistoryScenes& scenes, const HistoryScene& cards,
-                               const HistoryScene& body, const HistoryScene& near_cards,
-                               const HistoryScene& near_body) {
+                               const HistoryScene& body, const HistoryScene& near_cards, const HistoryScene& near_body,
+                               bool guided, bool crowd) {
   using Microsoft::WRL::ComPtr;
   constexpr auto kBytes = DXGI_FORMAT_R8G8B8A8_UNORM;
   const size_t n = size_t{width} * height;
@@ -163,6 +165,7 @@ inline void CheckDirectHistory(Gpu& gpu, Checks& check, uint32_t width, uint32_t
   in.records = in.uv_soup = in.masks = dummy->GetGPUVirtualAddress();
   in.fit = fit->GetGPUVirtualAddress();
   in.no_ssao = true;
+  in.guided = guided;
   in.test_out = out->GetGPUVirtualAddress();
 
   // Which of the cures are in: all of them in play.
@@ -176,9 +179,10 @@ inline void CheckDirectHistory(Gpu& gpu, Checks& check, uint32_t width, uint32_t
   D3D12_GPU_VIRTUAL_ADDRESS last_lamps = 0;
   bool first = true;
   Rules rules;
+  std::vector<lamps::Lamp> about;  // the crowd
   // One frame of the game: its lamps drawn, the kept list, the uploads and the pass, its light left in `out`.
-  const auto step = [&](const HistoryScene& scene, const std::vector<lamps::Lamp>& drawn, bool cut = false,
-                        bool add = false) {
+  const auto step = [&](const HistoryScene& scene, std::vector<lamps::Lamp> drawn, bool cut = false, bool add = false) {
+    drawn.insert(drawn.end(), about.begin(), about.end());
     if (cut) list.NewView();
     list.Update(drawn, clip, origin, origin, now, lamps::Settings{});
     now += 1.0 / 60;
@@ -270,6 +274,11 @@ inline void CheckDirectHistory(Gpu& gpu, Checks& check, uint32_t width, uint32_t
   // The key lights the picture from 3 m before the wall, its shadow's edge soft; a fill beside it, fainter.
   const lamps::Lamp key = lamp_at(200, 0, 0, 300000, 30), fill = lamp_at(150, -200, 60, 90000, 10),
                     other = lamp_at(180, 150, -40, 250000, 20), third = lamp_at(120, 60, 100, 60000, 20);
+  for (int i = 0; crowd && i < 60; ++i) {
+    const bool behind = i % 2 != 0;
+    const float across = static_cast<float>(i % 10) * 60 - 270, up = static_cast<float>(i / 10) * 60 - 150;
+    about.push_back(lamp_at(behind ? wall_distance + 60 : 100, across, up, behind ? 100000.0f : 3000.0f, 10));
+  }
   const HistoryScene clear = scenes(false, false, 0), wall = scenes(true, false, 0), mover = scenes(true, true, 0);
   const uint32_t all_rows = height;
   std::printf("Direct light over time, each band's light against the reference:\n  %-58s", "");
@@ -357,11 +366,23 @@ inline void CheckDirectHistory(Gpu& gpu, Checks& check, uint32_t width, uint32_t
       return std::max(at_once, after);
     };
     const double off = run(Rules{}, change.what);
-    check(off < change.most, std::string("not whole in its first frames: ") + change.what);
+    // (Among many lamps a new one is found by lot for a frame: whole in the mean, with that frame's grain.)
+    check(off < change.most + (crowd ? 0.03 : 0.0), std::string("not whole in its first frames: ") + change.what);
     if (change.cut || change.what == std::string("a lamp switched on") ||
         change.what == std::string("something that moves out of the light"))
       run({false, false, false}, "  (as it was)");
   }
+
+  // (Among many lamps a frame of the narrowest band is grain: the mean of a few goes there.)
+  const auto mean_of = [&](const auto& go) {
+    const int goes = crowd ? 6 : 1;
+    std::vector<float> sum(n, 0.0f);
+    for (int g = 0; g < goes; ++g) {
+      const auto one = go();
+      for (size_t i = 0; i < n; ++i) sum[i] += one[i] / static_cast<float>(goes);
+    }
+    return sum;
+  };
 
   // 3. A lamp carried along, 6 cm a frame, and a shadow that moves 8 cm a frame: no light lost, no trail.
   {
@@ -381,7 +402,7 @@ inline void CheckDirectHistory(Gpu& gpu, Checks& check, uint32_t width, uint32_t
     };
     double worst = 0;
     for (const int frames : {1, 8, 24}) {
-      const auto got = carry(Rules{}, frames);
+      const auto got = mean_of([&] { return carry(Rules{}, frames); });
       const auto want = reference(clear, {carried(frames), fill}, 256);
       worst =
           std::max(worst, say("a lamp carried 6 cm a frame, frame " + std::to_string(frames), got, want, 0, all_rows));
@@ -404,7 +425,7 @@ inline void CheckDirectHistory(Gpu& gpu, Checks& check, uint32_t width, uint32_t
     for (const bool down : {true, false}) {
       const auto want = reference(down ? path.back() : path.front(), {key, fill}, 256);
       const std::string what = down ? "a shadow come 2 m down in 24 frames" : "and gone back up";
-      const auto got = go(Rules{}, down);
+      const auto got = mean_of([&] { return go(Rules{}, down); });
       trail = std::max(trail, say(what, got, want, 0, all_rows));
       if (!down)
         for (const Band& band : bands) profile(got, want, band);
@@ -413,6 +434,11 @@ inline void CheckDirectHistory(Gpu& gpu, Checks& check, uint32_t width, uint32_t
       if (!down) profile(was, want, bands[0]);
     }
     check(trail < 0.06, "a moving shadow leaves a trail");
+  }
+
+  if (crowd) {
+    direct_light::Shutdown();
+    return;
   }
 
   // 4. What stands in a lamp's way. Hair, skin and eyes behind a sheet of a character's cut-out cards have the share

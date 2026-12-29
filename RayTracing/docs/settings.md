@@ -120,7 +120,9 @@ reference](archive/settings-20261220.md) for historical names.
   384 and 512 from 11 GB, else 256 and 384. At high render
   resolutions RR, lighting history and the game's textures also consume VRAM.
 * A film step with `cuts=N` keeps only the first N frames after each camera cut.
-  `tools/cut_film.py` uses it. In such a step `bounced` is `BouncedLight` in percent, `sun_scaled=0`
+  `tools/cut_film.py` uses it. `ray_direct` is which lights ray tracing gives by path tracing's one pass (0 none, 1 the
+  lamps, 2 the sun as well), `direct_guided=0` that pass's rays by each pixel's reservoirs in place of the tiles' lists
+  of the lamps seen a moment ago. In such a step `bounced` is `BouncedLight` in percent, `sun_scaled=0`
   path tracing without the fog regions' part in the sun, `hair_lets=0..100` the share a layer
   of hair lets past, `hair_start` the `HairBias` in hundredths of a centimetre and `skin_rays=0..3` the doublings of skin's
   samples. `hair_pairs` says who takes more than one ray to a lamp: 0 none, 1 eyes, hair

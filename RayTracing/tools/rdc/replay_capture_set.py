@@ -314,6 +314,7 @@ def main():
     diagnostics = parser.add_mutually_exclusive_group()
     diagnostics.add_argument("--player-profile", action="store_true", help="only player timings, without GBV")
     diagnostics.add_argument("--player-noise", action="store_true", help="only player variance, with GBV")
+    parser.add_argument("--direct-only", action="store_true", help="of either, the direct light's alone")
     add_cut_options(parser, diagnostics)
     args = parser.parse_args()
     check_cut_options(parser, args)
@@ -347,6 +348,8 @@ def main():
                 cmd.append("--player-profile")
             else:
                 cmd.append("--player-noise")
+            if args.direct_only:
+                cmd.append("--direct-only")
     if args.only:
         selected = set()
         for pattern in args.only:

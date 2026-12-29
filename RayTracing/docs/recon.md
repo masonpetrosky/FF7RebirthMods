@@ -1148,6 +1148,42 @@ person still at the end may have walked there 1 s in), the share more than 10% o
   (against 9.1%), mostly darker, as a cut with the camera still leaves them on four rays. The first look's input still
   starts too bright: 7.4% at 0.1 s, 3.7% at 1 s, 2.0% at 2 s (the game's own 0.2, 0.1, 0.1).
 
+## One pass for all lamps, by lists of those seen (2026-12-28)
+
+After Epic's MegaLights (the user's idea) and the comparison with Unreal 5.9 and NVIDIA's branch. Ray tracing draws the
+game's lamps one by one and gives each a shadow; path tracing asks all of them in one pass. `ray_direct` (default 2) has
+ray tracing use that pass too, 1 for the lamps alone, 0 as before. `direct_guided` (default 1) says how the pass picks.
+
+**What the others do.** MegaLights: one ray a pixel, a list per 8x8 tile of the lamps seen a moment ago, the others for
+at most a fifth of the draw, no ReSTIR, for its hanging samples hurt the denoiser. NVIDIA's RTXPT: lists per tile fed by
+the last frame (NEE-AT); ReSTIR DI and GI "only as a fallback" without Ray Reconstruction. Its settings for Ray
+Reconstruction exist for ReSTIR PT alone. Epic recommends virtual shadow maps beside MegaLights for the simplified far
+scene; we read the game's own level shadow map there (`src/sun_map.hlsli`).
+
+**What ours does** (`src/direct_guide.hlsli`): each pixel notes up to four lamps it saw; `DirectLightGuide` makes each
+tile's list of 16 from the 16x16 pixels round it, by how recently and by how many they were seen, and an entry stays
+eight frames. In a cell of over 24 lamps a pixel weighs the listed ones and eight by lot, and gives the two strongest a
+ray each; the rest share one, those off the list for at most a quarter of the light. A lamp off the list counts in full,
+by a rarer ray. Skin, eyes and hair go through every lamp, four with a ray each. No reservoir is kept.
+
+| Offline, 1080p (`--player-profile`, `--player-noise`, `--direct-only`) | Reservoirs | Lists |
+|---|---|---|
+| The scenes' own lamps, ms: ship, Kalm, street, face | 0.72, 0.72, 1.25, 2.34 | 0.59, 0.65, 1.02, 2.32 |
+| 300 lamps put about, ms: ship, Kalm, street, face | 2.43, 2.98, 2.38, 4.63 | 2.07, 2.76, 1.74, 2.71 |
+| 300 lamps, how far a pixel of scenery strays: ship, Kalm, street, face | 1.23, 3.05, 0.41, 2.06 | 0.52, 0.50, 0.30, 0.84 |
+| 300 lamps, 32x32 tiles over the reference, 10% to 90%, the ship | 0.988 to 1.013 | 0.995 to 1.005 |
+
+- Which lamps stay when more than 16 were seen decides the grain: by the table's order the street strayed 1.08, by how
+  many pixels saw them 0.30.
+- An eye and skin of model 3 mirror far more than the target's one lobe says. A lamp found by lot came out tens of times
+  too bright: their target is the lamp's whole light (`DiRadianceSplit`), and the mean over an eye, up to 14% off seven frames after a change, came to about 1%.
+- With only a few lamps in a cell each has its ray, and no list is read.
+
+**In the game**, before the lists (GPU ms a frame; one by one, lamps in one pass, sun too, path tracing): the ship's hall
+17.1, 17.5, 17.45, 18.8; the mine 19.3, 19.0, 18.85, 19.85. The light is the same (tiles 0.998 to 1.006). There all direct
+light is 0.6 to 1.3 ms, so no picker can win much; Chapter 11's forest had 6.5 ms of it with path tracing and 11.5 ms
+of lamp shadows with ray tracing. **Still to time there**, then one of the two ways of picking goes.
+
 ## Bruises after a cut (2026-12-24)
 
 The user's report: dark patches on skin "that almost look like bruising, mostly after camera cuts". Measured in the

@@ -72,6 +72,7 @@ struct Inputs {
   bool sun_only = false;
   bool no_ssao = false;
   bool no_glossy_ris = false;
+  bool guided = false;          // the rays by the tiles' lists (direct_guide.hlsli), no reservoirs
   bool check_prev_fit = false;  // in-game: sync with AtLightingDraw's previous Fit verdict (scene_fit::kPrevVerdictAt)
   bool cut = false;             // a camera cut's first frame (kFlagCut)
   uint32_t test_bits = 0;       // tests: the add-on's g_pt_debug

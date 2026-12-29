@@ -201,9 +201,9 @@ void ApplyProfile() {
   const auto p = g_requested.load();
   const auto before = g_active.exchange(p);
   if (before == p) return;
-  // A preset changes sample counts, not bindings. Keep PT armed across
+  // A preset changes sample counts, not bindings. Keep our direct light armed across
   // Performance/Quality switches to avoid one frame of game lamps.
-  if (!before.Selected(lighting::Mode::kPath) || !p.Selected(lighting::Mode::kPath)) g_direct_view.store({});
+  if (!before.enabled || !p.enabled || before.mode != p.mode) g_direct_view.store({});
   SceneOnForOursImpl();
   g_part.Log(reshade::log::level::info, "Lighting: " + LightingDescription(p) + ".");
 }
@@ -295,6 +295,10 @@ bool CaptureGetToggle(const std::string& name, int* out) {
     *out = static_cast<int>(g_hair_bias.load(std::memory_order_relaxed) * 100.0f + 0.5f);
   } else if (name == "hair_pairs") {
     *out = g_hair_pairs.load(std::memory_order_relaxed);
+  } else if (name == "ray_direct") {
+    *out = static_cast<int>(g_ray_direct.load(std::memory_order_relaxed));
+  } else if (name == "direct_guided") {
+    *out = g_direct_guided.load(std::memory_order_relaxed) ? 1 : 0;
   } else if (name == "sun_scaled") {
     *out = g_sun_scaled.load(std::memory_order_relaxed) ? 1 : 0;
   } else if (name == "ray_lift") {
@@ -442,6 +446,10 @@ bool CaptureSetToggle(const std::string& name, int value) {
     g_hair_bias = std::clamp(value * 0.01f, 0.0f, ff7rt::kHairMost);
   } else if (name == "hair_pairs") {
     g_hair_pairs = std::clamp(value, -1, 2);
+  } else if (name == "ray_direct") {
+    g_ray_direct = static_cast<uint32_t>(std::clamp(value, 0, 2));
+  } else if (name == "direct_guided") {
+    g_direct_guided = value != 0;
   } else if (name == "sun_scaled") {
     g_sun_scaled = value != 0;
   } else if (name == "ray_lift") {
@@ -1816,12 +1824,14 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
       }
       if (ds == last_dir_s) dir_why.clear();
       snprintf(line, sizeof(line),
-               "PathTraced direct light (stage 7) %s: our passes %llu, skipped %llu%s%s; game draws skipped: local "
+               "Direct light in one pass %s: our passes %llu, skipped %llu%s%s; game draws skipped: local "
                "lights %llu, local projections %llu, sun %llu; our scene judged after them %llu times%s, before them "
                "%llu in all; %llu of %llu views marked with their base colour.",
-               g_direct_failed.load() ? "not available"
-               : PathTracedActive()   ? "on"
-                                      : "off",
+               g_direct_failed.load()       ? "not available"
+               : PathTracedActive()         ? "on"
+               : DirectLightsWanted() == 0u ? "off"
+               : DirectLightsWanted() == 1u ? "on for ray tracing's lamps"
+                                            : "on for ray tracing's lamps and sun",
                dp - last_dir_p, ds - last_dir_s, dir_why.empty() ? "" : " — ", dir_why.c_str(), sll - last_sk_ll,
                slp - last_sk_lp, ssl - last_sk_sl, late - last_late, late_why.c_str(), g_direct_judged_first.load(),
                g_marks_coloured.load(), g_marks.load());

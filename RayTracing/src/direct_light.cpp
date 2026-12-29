@@ -12,8 +12,11 @@
 #include "compute.hpp"
 #include "direct_light_shared.h"
 #include "kDirectLightFinish.h"
+#include "kDirectLightGuide.h"
+#include "kDirectLightGuided.h"
 #include "kDirectLightPT.h"
 #ifdef FF7RT_TEST_SHADERS
+#include "kDirectLightGuidedTest.h"
 #include "kDirectLightTest.h"
 #endif
 #include "lamps.hpp"
@@ -41,6 +44,11 @@ ID3D12RootSignature* g_root = nullptr;
 ID3D12PipelineState* g_pt_pso = nullptr;
 ID3D12PipelineState* g_test_pso = nullptr;
 ID3D12PipelineState* g_finish_pso = nullptr;
+// The rays by the tiles' lists (direct_guide.hlsli): the light, its test form, and what makes the lists.
+ID3D12PipelineState* g_guided_pso = nullptr;
+ID3D12PipelineState* g_guided_test_pso = nullptr;
+ID3D12PipelineState* g_guide_pso = nullptr;
+std::atomic<bool> g_last_guided{false};
 ID3D12Resource* g_state = nullptr;
 ID3D12Resource* g_constants = nullptr;
 uint8_t* g_constants_mapped = nullptr;
@@ -162,6 +170,12 @@ void Transition(ID3D12GraphicsCommandList* list, ID3D12Resource* res, D3D12_RESO
   list->ResourceBarrier(1, &b);
 }
 
+// The view's last matrices, two histories a pixel, and two lists a tile (as many as the pixels have in any shape).
+uint64_t StateBytes(uint64_t pixels, uint32_t stride) {
+  const uint64_t tiles = pixels / 64 + (kMaxDimW + kMaxDimH) / 8 + 1;
+  return 128u + uint64_t{stride} * 2u + tiles * kGuideTileBytes * 2u;
+}
+
 }  // namespace
 
 bool Initialize(ID3D12Device* device, uint32_t max_width, uint32_t max_height, std::string* error) {
@@ -176,11 +190,15 @@ bool Initialize(ID3D12Device* device, uint32_t max_width, uint32_t max_height, s
   g_pt_pso = MakePso(device, kDirectLightPT, sizeof(kDirectLightPT), "DirectLightPT", error);
 #ifdef FF7RT_TEST_SHADERS
   g_test_pso = MakePso(device, kDirectLightTest, sizeof(kDirectLightTest), "DirectLightTest", error);
+  g_guided_test_pso =
+      MakePso(device, kDirectLightGuidedTest, sizeof(kDirectLightGuidedTest), "DirectLightGuidedTest", error);
 #endif
   g_finish_pso = MakePso(device, kDirectLightFinish, sizeof(kDirectLightFinish), "DirectLightFinish", error);
-  if (g_pt_pso == nullptr || g_finish_pso == nullptr
+  g_guided_pso = MakePso(device, kDirectLightGuided, sizeof(kDirectLightGuided), "DirectLightGuided", error);
+  g_guide_pso = MakePso(device, kDirectLightGuide, sizeof(kDirectLightGuide), "DirectLightGuide", error);
+  if (g_pt_pso == nullptr || g_finish_pso == nullptr || g_guided_pso == nullptr || g_guide_pso == nullptr
 #ifdef FF7RT_TEST_SHADERS
-      || g_test_pso == nullptr
+      || g_test_pso == nullptr || g_guided_test_pso == nullptr
 #endif
   ) {
     Shutdown();
@@ -188,7 +206,7 @@ bool Initialize(ID3D12Device* device, uint32_t max_width, uint32_t max_height, s
   }
   g_max_pixels = uint64_t{max_width} * max_height;
   g_history_stride = static_cast<uint32_t>((g_max_pixels * kHistoryEntryBytes + 15u) & ~15u);
-  const uint64_t state_bytes = 128u + uint64_t{g_history_stride} * 2u;
+  const uint64_t state_bytes = StateBytes(g_max_pixels, g_history_stride);
   g_state = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, state_bytes,
                                 D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
   g_constants = compute::MakeBuffer(device, D3D12_HEAP_TYPE_UPLOAD, uint64_t{kConstantSlots} * 256u,
@@ -223,7 +241,7 @@ bool EnsureSize(ID3D12Device* device, uint32_t width, uint32_t height, std::stri
   const uint64_t pixels = uint64_t{width} * height;
   if (g_state != nullptr && pixels <= g_max_pixels) return true;
   const uint32_t stride = static_cast<uint32_t>((pixels * kHistoryEntryBytes + 15u) & ~15u);
-  const uint64_t state_bytes = 128u + uint64_t{stride} * 2u;
+  const uint64_t state_bytes = StateBytes(pixels, stride);
   ID3D12Resource* made = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, state_bytes,
                                              D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
   if (made == nullptr) {
@@ -261,6 +279,10 @@ void Shutdown() {
   if (g_pt_pso != nullptr) g_pt_pso->Release();
   if (g_test_pso != nullptr) g_test_pso->Release();
   if (g_finish_pso != nullptr) g_finish_pso->Release();
+  for (ID3D12PipelineState** pso : {&g_guided_pso, &g_guided_test_pso, &g_guide_pso}) {
+    if (*pso != nullptr) (*pso)->Release();
+    *pso = nullptr;
+  }
   if (g_root != nullptr) g_root->Release();
   g_constants = g_remap = g_state = nullptr;
   g_constants_mapped = g_remap_mapped = nullptr;
@@ -339,6 +361,8 @@ bool Record(ID3D12GraphicsCommandList* list, const Inputs& in, std::string* why)
       (in.lamp_remap != 0 && in.prev_lamp_count > 0 && in.lamps_then != 0 ? kFlagThen : 0u) |
       ((in.test_bits & 0xFFu) << kTestBitsShift) | (std::min(in.pairs, 3u) << kPairsShift) |
       (in.level_map != nullptr ? kFlagLevelMap : 0u);
+  // (What the other way of the two left in the state is not for this one.)
+  if (g_last_guided.exchange(in.guided, std::memory_order_relaxed) != in.guided) c.flags |= kFlagFresh;
   c.frame = in.frame;
   c.lamp_count = in.lamps != 0 ? in.lamp_count : 0u;
   c.di_candidates = in.di_candidates;
@@ -390,10 +414,16 @@ bool Record(ID3D12GraphicsCommandList* list, const Inputs& in, std::string* why)
   list->SetComputeRootShaderResourceView(22,
                                          in.level_map != nullptr ? in.level_map->GetGPUVirtualAddress() : dummy_srv);
 
-  list->SetPipelineState(test_mode ? g_test_pso : g_pt_pso);
+  if (in.guided) list->SetPipelineState(test_mode ? g_guided_test_pso : g_guided_pso);
+  else list->SetPipelineState(test_mode ? g_test_pso : g_pt_pso);
   list->Dispatch((in.width + 7u) / 8u, (in.height + 7u) / 8u, 1u);
   compute::UavBarrier(list);
 
+  if (in.guided) {
+    list->SetPipelineState(g_guide_pso);
+    list->Dispatch((in.width + 7u) / 8u, (in.height + 7u) / 8u, 1u);
+    compute::UavBarrier(list);
+  }
   list->SetPipelineState(g_finish_pso);
   list->Dispatch(1u, 1u, 1u);
   compute::UavBarrier(list);
