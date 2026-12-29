@@ -1,6 +1,6 @@
 // The lamps' world grid (lamps::BuildGrid, src/lamps.hpp: docs/plan.md, stage 6, "Every lamp, through a grid"): the
 // lamps a point's cell lists, read by lamps.hlsli (the rays' hits, and the light beside their own at the pixels) and by
-// ReSTIR DI (the pixels: direct_light.hlsl). The grid follows the lamps' records in LampsIn: a near one of fine cells
+// the direct light (the pixels: direct_light.hlsl). The grid follows the lamps' records in LampsIn: a near one of fine cells
 // round the camera, looked in first, and a wide one over every lamp; with no wide one every lamp is listed, in order. The includer declares, before including:
 //   ByteAddressBuffer LampsIn;  // lamps::Lamp records, 64 bytes each, then their grid
 //   uint lamp_count;            // how many

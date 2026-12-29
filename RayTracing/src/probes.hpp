@@ -326,8 +326,8 @@ void SceneGrew();
 // `stats`, if given: the grid's (lamps::GridStats). `eye`: the camera's world point, for the finer grid round it.
 D3D12_GPU_VIRTUAL_ADDRESS UploadLamps(const lamps::Lamp* lamps, uint32_t count, bool grid = true,
                                       lamps::GridStats* stats = nullptr, const float* eye = nullptr);
-// Stage 7 (ReSTIR DI): the lamp buffer + grid address (copied into video memory where LampsWhere() is kCopied) and lamp
-// count from the last RecordTrace.
+// For the direct light: the lamp buffer + grid address (copied into video memory where LampsWhere() is kCopied) and
+// lamp count from the last RecordTrace.
 D3D12_GPU_VIRTUAL_ADDRESS LastLamps(uint32_t* count = nullptr);
 
 #ifdef FF7RT_TEST_SHADERS

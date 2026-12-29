@@ -790,7 +790,7 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
 }
 
 // Stage 7 item 3 (PathTraced): runs DirectLightPT + DirectLightFinish at the composite's dispatch, writing our
-// ReSTIR DI lamps + soft-disc sun additively into OutTextureColor UAV (where Fit == 0) before the composite runs.
+// lamps + soft-disc sun additively into OutTextureColor UAV (where Fit == 0) before the composite runs.
 void AtCompositeDirect(command_list* cmd_list, CommandListData& data) {
   const bool trace_direct = data.direct_pending, judged_first = data.direct_judged;
   // What glows is still alone in the picture: path tracing's. (Ray tracing looks before the first light: AtAoReader.)
@@ -872,8 +872,6 @@ void AtCompositeDirect(command_list* cmd_list, CommandListData& data) {
   din.soft_lamp = true;
   din.soft_sun = RrForm(kRrSun);
   din.no_ssao = true;  // PathTraced traces exact ray visibility for lamps & sun; material AO (GBufferC.a) is kept
-  din.guided = g_direct_guided.load(std::memory_order_relaxed);
-  din.no_glossy_ris = Profile().Path() ? ActiveQuality() <= kQualityMedium : !Profile().UsesQuality(lighting::kShadows);
   // The game's lights went by this frame's verdict, or by the one before it where that came too late for them.
   din.check_prev_fit = !judged_first;
   din.cut = trace_direct && (g_test_cut.exchange(false, std::memory_order_relaxed) || data.direct_cut);
@@ -883,15 +881,10 @@ void AtCompositeDirect(command_list* cmd_list, CommandListData& data) {
   din.test_bits = (tests & 128u) | (((tests >> 24) & 15u) > 1 ? 1u : 0u) | kBlockerBits[std::min(blockers, 3u)];
   static std::atomic<uint32_t> last_direct_frame{0xFFFFFFFFu};
   din.fresh = trace_direct && last_direct_frame.exchange(data.direct_frame) + 1 != data.direct_frame;
-  // The last frame's lamps, by which its samples were drawn: this pass's own, where the remap counts as many.
-  static std::atomic<D3D12_GPU_VIRTUAL_ADDRESS> last_lamps{0};
+  // (The remap is of the lamps the lists are of: this pass's own last frame's, where it counts as many.)
   static std::atomic<uint32_t> last_lamp_count{0};
-  if (trace_direct) {
-    const D3D12_GPU_VIRTUAL_ADDRESS then = last_lamps.exchange(din.lamps, std::memory_order_relaxed);
-    const uint32_t then_count = last_lamp_count.exchange(din.lamp_count, std::memory_order_relaxed);
-    if (then_count != din.prev_lamp_count) din.fresh = true;  // (the remap is of other lamps than the samples')
-    if (!din.fresh) din.lamps_then = then;
-  }
+  if (trace_direct && last_lamp_count.exchange(din.lamp_count, std::memory_order_relaxed) != din.prev_lamp_count)
+    din.fresh = true;
   const auto arm_next_view = [&] {
     if (data.direct_sized && din.tlas && din.fit && din.view && din.width <= UINT16_MAX && din.height <= UINT16_MAX)
       g_direct_view.store({static_cast<uint32_t>(g_presents.load()), static_cast<uint16_t>(din.width),

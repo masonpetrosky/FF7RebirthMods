@@ -142,7 +142,7 @@ void OnReshadeOverlay(effect_runtime*) {
         ImGui::TextUnformatted(("RR form: off (today's)   " + KeyName(g_rr_form_key)).c_str());
       }
       if (Profile().Path() || g_path_traced_key != 0) {
-        std::string pt = std::string("PathTraced direct: ") + (PathTracedActive() ? "ON (ReSTIR DI + sun)" : "OFF");
+        std::string pt = std::string("PathTraced direct: ") + (PathTracedActive() ? "ON (lamps + sun)" : "OFF");
         if (g_path_traced_key != 0) pt += "   " + KeyName(g_path_traced_key);
         pt += std::string("   |   Preset: ") + kPresetNames[ActiveQuality()];
         if (g_quality_key != 0) pt += " [" + KeyName(g_quality_key) + "]";

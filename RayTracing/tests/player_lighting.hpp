@@ -280,7 +280,6 @@ inline void CheckPlayerLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_
         in.fit = sun.fit = (valid ? fit : wrong)->GetGPUVirtualAddress();
         in.tlas = sun.tlas = occluded ? scenes.blocked : scenes.clear;
         if (!moving && phase % 2 == 1) probes::SceneGrew();  // (the add-on's word that the environment is another)
-        sun.no_glossy_ris = !quality;
         const bool glossy_quality = effect == EffectTest::kMixed ? !quality : quality;
         using probes::IndirectMode;
         const auto mode = !joint           ? IndirectMode::kPath

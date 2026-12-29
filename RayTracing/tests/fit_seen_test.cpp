@@ -481,17 +481,13 @@ int main(int argc, char** argv) {
   const auto history_scene = [&](bool sheet_there, bool moves, float down) {
     std::vector<Placed> placed = {{kWallMesh}};
     if (sheet_there) placed.push_back({kSheet, kWall - 100, moves, 0, false, 4000 - down});
-    return ff7rt::test::HistoryScene{scene(placed), !sheet_there || moves ? 1u : 2u};
+    return scene(placed);
   };
-  const std::pair<const char*, std::pair<bool, bool>> forms[] = {{"direct_history", {true, false}},
-                                                                 {"direct_history_crowd", {true, true}},
-                                                                 {"direct_history_reservoirs", {false, false}}};
-  for (const auto& [part, form] : forms) {
+  for (const auto& [part, crowd] : {std::pair{"direct_history", false}, std::pair{"direct_history_crowd", true}}) {
     if (!wanted(part)) continue;
     ff7rt::test::CheckDirectHistory(gpu, check, kWidth, kHeight, depth_textures[kWallDepth], view, kTanX, kTanY,
-                                    kNearPlane, kWall, history_scene, {scene({{kWallMesh}, card(100)}), 1},
-                                    {scene({{kWallMesh}, solid(100, true)}), 1}, {scene({{kWallMesh}, card(2)}), 1},
-                                    {scene({{kWallMesh}, solid(2, true)}), 1}, form.first, form.second);
+                                    kNearPlane, kWall, history_scene, scene({{kWallMesh}, card(100)}),
+                                    scene({{kWallMesh}, solid(100, true)}), crowd);
   }
   if (wanted("body_marks")) {
     constexpr float kGap = kWall - ff7rt::test::kMarksCard;

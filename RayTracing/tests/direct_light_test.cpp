@@ -855,7 +855,7 @@ int main(int argc, char** argv) {
       double base_p50 = 0, base_p90 = 0, base_mean = 0, base_cr = 0, base_cb = 0, base_cn = 0;
       measure_noise(base_seq, &base_p50, &base_p90, &base_mean, &base_cr, &base_cb, &base_cn);
       std::printf(
-          "ReSTIR DI baseline (1 ray/lamp, %u frames): noise 50/90%%/mean %.4f %.4f %.4f; corr right %.3f "
+          "Baseline (1 ray/lamp, %u frames): noise 50/90%%/mean %.4f %.4f %.4f; corr right %.3f "
           "below %.3f next %.3f\n",
           kNoiseFrames, base_p50, base_p90, base_mean, base_cr, base_cb, base_cn);
 
@@ -1007,7 +1007,7 @@ int main(int argc, char** argv) {
         run_di("B: shuffled lamps", 1u, 8u, 20.0f, 16.0f, true, 32u, true);
       }
 
-      // Stage 7 item 3: fused direct_light module (DirectLightPT + DirectLightFinish, 0 B alloca, PrevView motion).
+      // Stage 7 item 3: fused direct_light module (DirectLightPT, DirectLightGuide, DirectLightFinish).
       {
         std::string pt_err;
         check(ff7rt::direct_light::Initialize(gpu.device, width, height, &pt_err),
@@ -1042,7 +1042,6 @@ int main(int argc, char** argv) {
           pt_in.height = height;
           pt_in.lamp_clearance = clearance;
           pt_in.no_ssao = player;
-          pt_in.no_glossy_ris = preset == "performance";
           pt_in.normal_bias = local_constants.normal_bias;
           pt_in.normal_scale = local_constants.normal_scale;
           pt_in.light_bias = local_constants.light_bias;
@@ -1108,21 +1107,22 @@ int main(int argc, char** argv) {
           double np50 = 0, np90 = 0, nmean = 0, cr = 0, cb = 0, cn = 0;
           measure_noise(pt_seq, &np50, &np90, &nmean, &cr, &cb, &cn);
           std::printf(
-              "DirectLightPT (fused Form B): %u-frame tiles 10/25/50/75/90%% %.4f %.4f %.4f %.4f %.4f, "
+              "DirectLightPT: %u-frame tiles 10/25/50/75/90%% %.4f %.4f %.4f %.4f %.4f, "
               "view %.4f; noise 50/90%%/mean %.4f %.4f %.4f; corr right %.3f below %.3f next %.3f\n",
               kDiAvgFrames, rp[0], rp[1], rp[2], rp[3], rp[4], overall, np50, np90, nmean, cr, cb, cn);
           check(std::abs(rp[2] - 1.0) <= 0.02, "DirectLightPT: median tile off by more than 2%");
           check(std::abs(rp[0] - 1.0) <= 0.05 && std::abs(rp[4] - 1.0) <= 0.05,
                 "DirectLightPT: 10th or 90th tile off by more than 5%");
           check(std::abs(overall - 1.0) <= 0.01, "DirectLightPT: view total off by more than 1%");
-          check(np50 <= 0.10 && np90 <= 0.50, "DirectLightPT: noise exceeds 0.10 median or 0.50 at 90th");
-          check(std::abs(cr) <= 0.1 && std::abs(cb) <= 0.1 && std::abs(cn) <= 0.1,
-                "DirectLightPT: noise correlation exceeds 0.1");
+          // As fine as a ray to every lamp, whose own grain is the soft edges of their shadows. And no pixel strays
+          // with its neighbour or with its own frame before (against its neighbour is by design: they share a disc
+          // out).
+          const auto fine = [&] { return np50 <= base_p50 + 0.02 && np90 <= 1.05 * base_p90 + 0.02; };
+          check(fine(), "DirectLightPT: grainier than a ray to every lamp");
+          check(cr <= 0.1 && cb <= 0.1 && cn <= 0.1, "DirectLightPT: noise that hangs together");
 
           if (player) {
-            // On a settled view both presets can reuse exactly the same history. Each
-            // of these samples is the first frame of a shot. Disoccluded glossy
-            // surfaces take different direct-light paths in Performance and Quality.
+            // Each of these samples is the first frame of a shot: no list to go by.
             auto first = pt_in;
             first.cut = true;
             first.test_accumulate = false;
@@ -1134,7 +1134,7 @@ int main(int argc, char** argv) {
               return gpu.ReadArray<float>(di_out, n * 4);
             };
             double cut_sum = 0;
-            size_t bad = 0, changed = 0;
+            size_t bad = 0;
             for (uint32_t f = 0; f < kNoiseFrames; ++f) {
               first.frame = 63000u + f;
               const auto values = shoot();
@@ -1145,21 +1145,13 @@ int main(int argc, char** argv) {
                 bad += !std::isfinite(value) || value < 0;
               }
             }
-            first.no_glossy_ris = !first.no_glossy_ris;
-            const auto other = shoot();
-            for (size_t i = 0; i < n; ++i) changed += std::abs(other[i * 4 + 3] - pt_seq.back()[i]) > 1e-6f;
             measure_noise(pt_seq, &np50, &np90, &nmean, &cr, &cb, &cn);
             const double ratio = sum_ref > 0 ? cut_sum / (kNoiseFrames * sum_ref) : 0;
-            std::printf(
-                "DirectLightPT (%u cuts, %s): view %.4f; noise 50/90%%/mean %.4f %.4f %.4f; "
-                "%zu changed with the other preset, %zu invalid\n",
-                kNoiseFrames, preset.c_str(), ratio, np50, np90, nmean, changed, bad);
+            std::printf("DirectLightPT (%u cuts): view %.4f; noise 50/90%%/mean %.4f %.4f %.4f; %zu invalid\n",
+                        kNoiseFrames, ratio, np50, np90, nmean, bad);
             check(bad == 0, "invalid first-frame light");
-            // (Where every place has few lamps, each is asked by a ray of its own in either preset.)
-            check((changed != 0) == (ring_stats.most_own > kFewLamps),
-                  "the direct-light presets differ where no place has lamps to choose from, or nowhere at all");
             check(std::abs(ratio - 1) <= 0.02, "first-frame light off by over 2%");
-            check(np50 <= 0.10 && np90 <= 0.50, "excessive first-frame noise");
+            check(fine(), "a first frame grainier than a ray to every lamp");
           }
 
           // 2. Sun indoor occlusion + finite check (9367 is below decks: ceiling blocks overhead sun, 0 NaNs).

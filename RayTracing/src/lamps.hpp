@@ -261,7 +261,8 @@ class KeptList {
   // out, marked), then the lamps gone within mark_updates, no colour, marked (a probe that took their light lets it go
   // at the base hysteresis).
   const std::vector<Lamp>& given() const { return given_; }
-  // Stage 7 (ReSTIR DI): each lamp's index in the previous Update's given() -> its index in this Update's given()
+  // For the direct light's lists: each lamp's index in the previous Update's given() -> its index in this Update's
+  // given()
   // (~0u if gone or dropped); and the other way, each of this Update's in the previous one's (~0u if it was not there).
   const std::vector<uint32_t>& remap() const { return remap_; }
   const std::vector<uint32_t>& before() const { return before_; }
@@ -290,9 +291,8 @@ class KeptList {
     float fade;
     bool leaving;
     uint32_t prev_given_index = ~0u;
-    double came = 0;  // when (s)
-    // The direct light's (Lamp::marked): the game drew it this update; and drew the very same lamp the update before.
-    bool drawn = false, steady = false;
+    double came = 0;     // when (s)
+    bool drawn = false;  // the game drew it this update (Lamp::marked)
     // The shots (NewView starts one) it was drawn in, and the last of them.
     uint32_t shots = 1, last_shot = 0;
     // The count of the shots (NewView's) as a cut brought it, took it or gave it another light; -1: none did.

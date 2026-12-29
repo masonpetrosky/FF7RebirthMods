@@ -1,9 +1,9 @@
-// Which lamps the places round a pixel saw a moment ago (direct_light.hlsl with DIRECT_GUIDED): the rays go to those, and
+// Which lamps the places round a pixel saw a moment ago (direct_light.hlsl): the rays go to those, and
 // all the others share one, by which a lamp that comes into view is found. A tile of 8 x 8 pixels keeps a short list,
 // made after each frame's light from what the pixels in and round it saw (DirectLightGuide). It only says where the rays
 // go: a lamp that is not on it counts as much as ever, by a rarer ray that weighs more.
-// After Epic's MegaLights (Narkowicz and Costa, SIGGRAPH 2025) and NVIDIA's NEE-AT (RTXPT). In place of a reservoir that a
-// pixel carries over (ReSTIR), whose samples hang together from frame to frame.
+// After Epic's MegaLights (Narkowicz and Costa, SIGGRAPH 2025) and NVIDIA's NEE-AT (RTXPT). In place of
+// the reservoir a pixel carried over until 2026-12-28 (ReSTIR), whose samples hang together from frame to frame.
 // SPDX-License-Identifier: MIT
 
 #ifndef FF7RT_DIRECT_GUIDE_HLSLI
@@ -24,12 +24,13 @@
 #ifndef GUIDE_TRIES
 #define GUIDE_TRIES 8  // so many by lot
 #endif
+static const uint kGuideWalkMost = 256u;  // nor is one with more than this where there is no list to go by
 static const float kGuideDim = 0.02;  // of white: a place no brighter than this asks the others as they come
 
 uint2 GuideTiles() { return uint2((width + 7u) / 8u, (height + 7u) / 8u); }
 uint GuideListAt(uint parity, uint2 tile) {
   const uint2 tiles = GuideTiles();
-  return 128u + 2u * history_stride_bytes + ((parity * tiles.y + tile.y) * tiles.x + tile.x) * kGuideTileBytes;
+  return kStateView + kStatePlanes * plane_bytes + ((parity * tiles.y + tile.y) * tiles.x + tile.x) * kGuideTileBytes;
 }
 
 // An entry: the lamp's index in the frame it was made (16 bits), the frames it has left (above); 0 none.
@@ -91,6 +92,7 @@ void NoteSeen(uint lamp) {
   else g_seen_lamps.y = word;
   ++g_seen_count;
 }
-void StoreSeen(uint index) { State.Store2(128u + index * 8u, g_seen_lamps); }
+uint SeenAt(uint index) { return kStateView + kSeenPlane * plane_bytes + index * 8u; }
+void StoreSeen(uint index) { State.Store2(SeenAt(index), g_seen_lamps); }
 
 #endif

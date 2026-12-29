@@ -295,10 +295,6 @@ bool CaptureGetToggle(const std::string& name, int* out) {
     *out = static_cast<int>(g_hair_bias.load(std::memory_order_relaxed) * 100.0f + 0.5f);
   } else if (name == "hair_pairs") {
     *out = g_hair_pairs.load(std::memory_order_relaxed);
-  } else if (name == "ray_direct") {
-    *out = static_cast<int>(g_ray_direct.load(std::memory_order_relaxed));
-  } else if (name == "direct_guided") {
-    *out = g_direct_guided.load(std::memory_order_relaxed) ? 1 : 0;
   } else if (name == "sun_scaled") {
     *out = g_sun_scaled.load(std::memory_order_relaxed) ? 1 : 0;
   } else if (name == "ray_lift") {
@@ -446,10 +442,6 @@ bool CaptureSetToggle(const std::string& name, int value) {
     g_hair_bias = std::clamp(value * 0.01f, 0.0f, ff7rt::kHairMost);
   } else if (name == "hair_pairs") {
     g_hair_pairs = std::clamp(value, -1, 2);
-  } else if (name == "ray_direct") {
-    g_ray_direct = static_cast<uint32_t>(std::clamp(value, 0, 2));
-  } else if (name == "direct_guided") {
-    g_direct_guided = value != 0;
   } else if (name == "sun_scaled") {
     g_sun_scaled = value != 0;
   } else if (name == "ray_lift") {

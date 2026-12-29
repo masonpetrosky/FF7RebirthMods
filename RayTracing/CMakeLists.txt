@@ -207,9 +207,7 @@ shader(kLocalCompositePS local_shadow.hlsl ps_6_5 LocalCompositePS COMPOSITE=1)
 # Stage 7 item 3: in-game path-traced direct light (ReSTIR DI Form B + soft-disc sun -> OutTextureColor UAV).
 shader(kDirectLightPT direct_light.hlsl cs_6_5 DirectLightPT)
 test_shader(kDirectLightTest direct_light.hlsl cs_6_5 DirectLightPT TEST_OUT=1)
-shader(kDirectLightGuided direct_light.hlsl cs_6_5 DirectLightPT DIRECT_GUIDED=1)
-test_shader(kDirectLightGuidedTest direct_light.hlsl cs_6_5 DirectLightPT DIRECT_GUIDED=1 TEST_OUT=1)
-shader(kDirectLightGuide direct_light.hlsl cs_6_5 DirectLightGuide DIRECT_GUIDED=1)
+shader(kDirectLightGuide direct_light.hlsl cs_6_5 DirectLightGuide)
 shader(kDirectLightFinish direct_light.hlsl cs_6_5 DirectLightFinish)
 # The offline test's stand-in for the game's sun draw (tests/fake_sun.hlsl) and unshadowed local light draw.
 test_shader(kFakeSunVS ../tests/fake_sun.hlsl vs_6_0 FakeVS)

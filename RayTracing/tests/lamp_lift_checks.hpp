@@ -129,14 +129,14 @@ void CheckLampLift(Check&& check) {
   const auto update = [&](const std::vector<Lamp>& drawn) {
     list.Update(drawn, clip, zero, zero, now += kTick, in_play);
   };
-  // There with the first view; one switched on later comes in over a second, and is steady only when all of it is
-  // there. (Another kind of lamp, by its reach, or the two would share one lamp's light.)
+  // There with the first view; one switched on later comes in over a second. (Another kind of lamp, by its reach, or
+  // the two would share one lamp's light.)
   const Lamp later = lamp(60, 20, 130);
   update({wall});
   check(about(lift_of(list, wall).spot_scale, all_of_it) && list.stats().lifted == 1 && list.stats().white == kInn,
         "a lamp in the first view is not lifted at once");
   float before = 0;
-  bool rises = true, steady_early = false;
+  bool rises = true;
   int updates = 0;
   for (; updates < 200; ++updates) {
     update({wall, later});
@@ -144,12 +144,10 @@ void CheckLampLift(Check&& check) {
     rises = rises && g.spot_scale >= before && g.spot_scale - before < 1;
     before = g.spot_scale;
     if (about(before, all_of_it)) break;
-    steady_early = steady_early || (g.marked & FF7RT_LAMP_STEADY) != 0;
   }
   for (int i = 0; i < 10; ++i) update({wall, later});
   std::printf("a lamp switched on: its light beside it whole after %d updates\n", updates);
-  check(rises && !steady_early && updates >= 55 && updates <= 65 &&
-            (lift_of(list, later).marked & FF7RT_LAMP_STEADY) != 0 && list.stats().came == 0,
+  check(rises && updates >= 55 && updates <= 65 && list.stats().came == 0,
         "a lamp switched on does not bring the light beside its own over a second");
   // Not drawn, for its own light ends out of view: the light beside it may reach into it.
   const Lamp aside = lamp(170, 46.9f, 75);

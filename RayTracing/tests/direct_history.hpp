@@ -1,7 +1,7 @@
-// Path tracing's direct light over sequences of frames (src/direct_light.hlsl), on fit_seen_test's wall: what a pixel
-// remembers of the lamps' light must not show when the light changes. The in-game chain runs whole: the kept lamp list
-// with its marks (lamps::KeptList), its upload and remap, the shader's history. Every picture is judged against the
-// same place lit without any history, over many frames (the reference).
+// The direct light over sequences of frames (src/direct_light.hlsl), on fit_seen_test's wall: what the pass keeps of
+// the lamps seen (direct_guide.hlsli) must not show when the light changes. The in-game chain runs whole: the kept lamp
+// list with its marks (lamps::KeptList), its upload and remap, the shader's lists. Every picture is judged against the
+// same place lit without any list, over many frames (the reference).
 //   - standing still, a shadow's soft edge keeps its light, whether what casts it is scenery or something that moves;
 //   - a camera cut, a lamp switched on, off, brighter or moved, and a shadow that comes or goes are whole in their
 //     first frame;
@@ -9,8 +9,6 @@
 // Then what stands in a lamp's way: hair's cards before hair, skin and eyes.
 // Last the sun: what the game's own shader leaves of it by its fog regions (sun_scale.hlsli), against the game's rule,
 // and all of it on the cast that the artists take it off.
-// Before 2026-12-24 a cut's light came in over some forty frames where both shots showed the same thing
-// (docs/recon.md, "Bruises after a cut"). `Rules` takes each cure out again, for the size of it in the printout.
 // SPDX-License-Identifier: MIT
 
 #pragma once
@@ -36,25 +34,20 @@
 
 namespace ff7rt::test {
 
-// A scene for the history's checks: its TLAS and its first instance that may move.
-struct HistoryScene {
-  D3D12_GPU_VIRTUAL_ADDRESS tlas = 0;
-  uint32_t first_mover = 0;
-};
+// A scene for these checks: its TLAS.
+using HistoryScene = D3D12_GPU_VIRTUAL_ADDRESS;
 
 // The wall 5 m ahead alone; and with a sheet 1 m before it over the picture's rows above the middle, `down` cm lower
 // (its shadow's edge as much lower and more, by the lamp's place), as scenery or as something that moves. `cards` and
-// `body`: a sheet of a character's cut-out cards there, over the whole picture, and a character's solid one; `near_`
-// the same 2 cm before the wall.
+// `body`: a sheet of a character's cut-out cards there, over the whole picture, and a character's solid one.
 using HistoryScenes = std::function<HistoryScene(bool sheet, bool moves, float down)>;
 
-// `guided`: by the tiles' lists of lamps, else by the pixels' reservoirs. `crowd`: with sixty more lamps about, half of
-// them behind the wall, so that a pixel can ask only some; then the light over time alone.
+// `crowd`: with sixty more lamps about, half of them behind the wall, so that a pixel can ask only some; then the light
+// over time alone.
 inline void CheckDirectHistory(Gpu& gpu, Checks& check, uint32_t width, uint32_t height, ID3D12Resource* depth,
                                const std::vector<float>& view_values, float tan_x, float tan_y, float near_plane,
                                float wall_distance, const HistoryScenes& scenes, const HistoryScene& cards,
-                               const HistoryScene& body, const HistoryScene& near_cards, const HistoryScene& near_body,
-                               bool guided, bool crowd) {
+                               const HistoryScene& body, bool crowd) {
   using Microsoft::WRL::ComPtr;
   constexpr auto kBytes = DXGI_FORMAT_R8G8B8A8_UNORM;
   const size_t n = size_t{width} * height;
@@ -75,7 +68,8 @@ inline void CheckDirectHistory(Gpu& gpu, Checks& check, uint32_t width, uint32_t
                         {"cloth", 200, 216, 8, 200, false},
                         {"plain, moving", 216, 240, 1, 220, true},
                         {"polished, moving", 240, 256, 1, 76, true}};
-  std::vector<uint8_t> a(4 * n), b(4 * n), c(4 * n, 255), zero(4 * n), motion(4 * n), striped(4 * n), dimmed;
+  std::vector<uint8_t> a(4 * n), b(4 * n), c(4 * n, 255), zero(4 * n), motion(4 * n), striped(4 * n), dimmed,
+      runs(4 * n), stepped(4 * n);
   for (size_t i = 0; i < n; ++i) {
     a[i * 4 + 1] = a[i * 4 + 2] = a[i * 4 + 3] = 128;  // facing -x, a dielectric
     for (const Band& band : bands) {
@@ -95,7 +89,16 @@ inline void CheckDirectHistory(Gpu& gpu, Checks& check, uint32_t width, uint32_t
   // And the surfaces of the picture's lower half marked for the artists' dimmer of the sun (sun_scale.hlsli).
   dimmed = b;
   for (size_t i = n / 2; i < n; ++i) dimmed[i * 4 + 3] |= 32;
-  ComPtr<ID3D12Resource> normal, material, base, empty, velocity, stripes, marked_low, dummy, fit, out;
+  // The lower half's surfaces on the move, some 6 pixels a frame; and 60 cm nearer than the wall.
+  for (size_t i = 0; i < n; ++i) {
+    const bool low = i >= n / 2;
+    const uint16_t across = low ? static_cast<uint16_t>(32768 + 65535 * (12.0 / width) / 4.0) : 0, up = low ? 32768 : 0;
+    std::memcpy(&runs[i * 4], &across, 2);
+    std::memcpy(&runs[i * 4 + 2], &up, 2);
+    const float device = near_plane / (low ? wall_distance - 60 : wall_distance);
+    std::memcpy(&stepped[i * 4], &device, 4);
+  }
+  ComPtr<ID3D12Resource> normal, material, base, empty, velocity, stripes, marked_low, running, steps, dummy, fit, out;
   normal.Attach(PixelTexture(gpu, a, width, height, kBytes));
   material.Attach(PixelTexture(gpu, b, width, height, kBytes));
   base.Attach(PixelTexture(gpu, c, width, height, kBytes));
@@ -103,6 +106,8 @@ inline void CheckDirectHistory(Gpu& gpu, Checks& check, uint32_t width, uint32_t
   velocity.Attach(PixelTexture(gpu, motion, width, height, DXGI_FORMAT_R16G16_UNORM));
   stripes.Attach(PixelTexture(gpu, striped, width, height, DXGI_FORMAT_R32_FLOAT));
   marked_low.Attach(PixelTexture(gpu, dimmed, width, height, kBytes));
+  running.Attach(PixelTexture(gpu, runs, width, height, DXGI_FORMAT_R16G16_UNORM));
+  steps.Attach(PixelTexture(gpu, stepped, width, height, DXGI_FORMAT_R32_FLOAT));
   dummy.Attach(gpu.Upload(std::vector<uint32_t>(1024, 0)));
   fit.Attach(gpu.Uav(scene_fit::BufferBytes(width, height)));
   out.Attach(gpu.Uav(16 * n));
@@ -116,18 +121,18 @@ inline void CheckDirectHistory(Gpu& gpu, Checks& check, uint32_t width, uint32_t
   std::memcpy(view.data() + FF7RT_VIEW_TRANSLATED_WORLD_TO_CLIP / 4, clip, sizeof(clip));
   ComPtr<ID3D12Resource> view_buffer;
   view_buffer.Attach(gpu.Upload(view));
-  D3D12_DESCRIPTOR_HEAP_DESC hd = {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 8,
+  D3D12_DESCRIPTOR_HEAP_DESC hd = {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 10,
                                    D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
   ComPtr<ID3D12DescriptorHeap> heap;
-  if (!normal || !material || !base || !empty || !velocity || !stripes || !marked_low || !dummy || !fit || !out ||
-      !view_buffer || FAILED(gpu.device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&heap)))) {
+  if (!normal || !material || !base || !empty || !velocity || !stripes || !marked_low || !running || !steps || !dummy ||
+      !fit || !out || !view_buffer || FAILED(gpu.device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&heap)))) {
     check(false, "the direct light's history: textures");
     return;
   }
   auto cpu = heap->GetCPUDescriptorHandleForHeapStart();
   const auto stride = gpu.device->GetDescriptorHandleIncrementSize(hd.Type);
   for (auto* resource : {depth, normal.Get(), material.Get(), base.Get(), empty.Get(), velocity.Get(), stripes.Get(),
-                         marked_low.Get()}) {
+                         marked_low.Get(), running.Get(), steps.Get()}) {
     gpu.device->CreateShaderResourceView(resource, nullptr, cpu);
     cpu.ptr += stride;
   }
@@ -165,21 +170,14 @@ inline void CheckDirectHistory(Gpu& gpu, Checks& check, uint32_t width, uint32_t
   in.records = in.uv_soup = in.masks = dummy->GetGPUVirtualAddress();
   in.fit = fit->GetGPUVirtualAddress();
   in.no_ssao = true;
-  in.guided = guided;
   in.test_out = out->GetGPUVirtualAddress();
 
-  // Which of the cures are in: all of them in play.
-  struct Rules {
-    bool cut = true, then = true, hidden = true;
-  };
   const float origin[3] = {};
   lamps::KeptList list;
   double now = 0;
   uint32_t frame = 1;
-  D3D12_GPU_VIRTUAL_ADDRESS last_lamps = 0;
-  bool first = true;
-  Rules rules;
-  std::vector<lamps::Lamp> about;  // the crowd
+  bool first = true, alone = false;  // (`alone`: by nothing the frame before left)
+  std::vector<lamps::Lamp> about;    // the crowd
   // One frame of the game: its lamps drawn, the kept list, the uploads and the pass, its light left in `out`.
   const auto step = [&](const HistoryScene& scene, std::vector<lamps::Lamp> drawn, bool cut = false, bool add = false) {
     drawn.insert(drawn.end(), about.begin(), about.end());
@@ -187,18 +185,15 @@ inline void CheckDirectHistory(Gpu& gpu, Checks& check, uint32_t width, uint32_t
     list.Update(drawn, clip, origin, origin, now, lamps::Settings{});
     now += 1.0 / 60;
     const auto& given = list.given();
-    in.tlas = scene.tlas;
-    in.first_mover = rules.hidden ? scene.first_mover : 0xFFFFFFFFu;
+    in.tlas = scene;
     in.lamp_count = static_cast<uint32_t>(given.size());
     in.lamps = probes::UploadLamps(given.data(), in.lamp_count);
     in.prev_lamp_count = static_cast<uint32_t>(list.remap().size());
     in.lamp_remap = direct_light::UploadRemap(list.remap().data(), in.prev_lamp_count, list.before().data(),
                                               static_cast<uint32_t>(list.before().size()));
-    in.lamps_then = rules.then ? last_lamps : 0;
-    last_lamps = in.lamps;
-    in.fresh = first;
+    in.fresh = first || alone;
     first = false;
-    in.cut = cut && rules.cut;
+    in.cut = cut;
     in.frame = frame++;
     in.test_accumulate = add;
     bool ok = false;
@@ -216,11 +211,11 @@ inline void CheckDirectHistory(Gpu& gpu, Checks& check, uint32_t width, uint32_t
       l[i] = (0.2126f * values[4 * i] + 0.7152f * values[4 * i + 1] + 0.0722f * values[4 * i + 2]) * share;
     return l;
   };
-  // A place's light without any history: the mean of `frames` frames, each from its own rays alone.
+  // A place's light without any list: the mean of `frames` frames, each from its own rays alone.
   const auto reference = [&](const HistoryScene& scene, const std::vector<lamps::Lamp>& drawn, int frames = 512) {
-    in.temporal = false;
+    alone = true;
     for (int i = 0; i < frames; ++i) step(scene, drawn, i == 0, i > 0);
-    in.temporal = true;
+    alone = false;
     first = true;
     return picture(1.0f / static_cast<float>(frames));
   };
@@ -286,7 +281,7 @@ inline void CheckDirectHistory(Gpu& gpu, Checks& check, uint32_t width, uint32_t
   std::printf("\n");
 
   // 1. Standing still for 320 frames, in the key's soft edge: the light kept whole, by a wall and by something that
-  // moves (whose hidden points are asked again every frame).
+  // moves.
   for (const bool moves : {false, true}) {
     const HistoryScene& scene = moves ? mover : wall;
     const auto want = reference(scene, {key, fill}, 1024);
@@ -320,7 +315,7 @@ inline void CheckDirectHistory(Gpu& gpu, Checks& check, uint32_t width, uint32_t
     check(edge < 0.03 && whole < 0.015, "a still picture's light is not the reference's (a shadow of " + by + ")");
   }
 
-  // 2. The changes that show at once: the first frame after each, whole. `Rules` without a cure: the light before it.
+  // 2. The changes that show at once: the first frame after each, whole.
   struct Change {
     const char* what;
     HistoryScene from, to;
@@ -346,9 +341,8 @@ inline void CheckDirectHistory(Gpu& gpu, Checks& check, uint32_t width, uint32_t
   };
   for (const Change& change : changes) {
     const auto want = reference(change.to, change.lamps_to, 256);
-    const auto run = [&](const Rules& with, const std::string& name) {
-      // The mean of eight goes (a frame has one or two rays a pixel).
-      rules = with;
+    double off = 0;
+    {  // The mean of eight goes (a frame has one or two rays a pixel).
       std::vector<float> got(n, 0.0f), later(n, 0.0f);
       for (int go = 0; go < 8; ++go) {
         list.Clear();
@@ -360,22 +354,17 @@ inline void CheckDirectHistory(Gpu& gpu, Checks& check, uint32_t width, uint32_t
         const auto m = picture(1.0f / 8);
         for (size_t i = 0; i < n; ++i) got[i] += l[i], later[i] += m[i];
       }
-      rules = Rules{};
-      const double at_once = say(name, got, want, 0, all_rows);
+      const double at_once = say(change.what, got, want, 0, all_rows);
       const double after = say("  ... 7 frames on", later, want, 0, all_rows);
-      return std::max(at_once, after);
-    };
-    const double off = run(Rules{}, change.what);
+      off = std::max(at_once, after);
+    }
     // (Among many lamps a new one is found by lot for a frame: whole in the mean, with that frame's grain.)
     check(off < change.most + (crowd ? 0.03 : 0.0), std::string("not whole in its first frames: ") + change.what);
-    if (change.cut || change.what == std::string("a lamp switched on") ||
-        change.what == std::string("something that moves out of the light"))
-      run({false, false, false}, "  (as it was)");
   }
 
   // (Among many lamps a frame of the narrowest band is grain: the mean of a few goes there.)
   const auto mean_of = [&](const auto& go) {
-    const int goes = crowd ? 6 : 1;
+    const int goes = crowd ? 24 : 1;
     std::vector<float> sum(n, 0.0f);
     for (int g = 0; g < goes; ++g) {
       const auto one = go();
@@ -391,18 +380,16 @@ inline void CheckDirectHistory(Gpu& gpu, Checks& check, uint32_t width, uint32_t
       l.position[1] += 6.0f * static_cast<float>(i);
       return l;
     };
-    const auto carry = [&](const Rules& with, int frames) {
-      rules = with;
+    const auto carry = [&](int frames) {
       list.Clear();
       first = true;
       settle(clear, {key, fill}, 40);
       for (int i = 1; i <= frames; ++i) step(clear, {carried(i), fill});
-      rules = Rules{};
       return picture();
     };
     double worst = 0;
     for (const int frames : {1, 8, 24}) {
-      const auto got = mean_of([&] { return carry(Rules{}, frames); });
+      const auto got = mean_of([&] { return carry(frames); });
       const auto want = reference(clear, {carried(frames), fill}, 256);
       worst =
           std::max(worst, say("a lamp carried 6 cm a frame, frame " + std::to_string(frames), got, want, 0, all_rows));
@@ -412,26 +399,21 @@ inline void CheckDirectHistory(Gpu& gpu, Checks& check, uint32_t width, uint32_t
   {
     std::vector<HistoryScene> path;
     for (int i = 0; i <= 24; ++i) path.push_back(scenes(true, true, 8.0f * static_cast<float>(i) - 100));
-    const auto go = [&](const Rules& with, bool down) {
-      rules = with;
+    const auto go = [&](bool down) {
       list.Clear();
       first = true;
       settle(down ? path.front() : path.back(), {key, fill}, 40);
       for (size_t i = 1; i < path.size(); ++i) step(down ? path[i] : path[path.size() - 1 - i], {key, fill});
-      rules = Rules{};
       return picture();
     };
     double trail = 0;
     for (const bool down : {true, false}) {
       const auto want = reference(down ? path.back() : path.front(), {key, fill}, 256);
       const std::string what = down ? "a shadow come 2 m down in 24 frames" : "and gone back up";
-      const auto got = mean_of([&] { return go(Rules{}, down); });
+      const auto got = mean_of([&] { return go(down); });
       trail = std::max(trail, say(what, got, want, 0, all_rows));
       if (!down)
         for (const Band& band : bands) profile(got, want, band);
-      const auto was = go({true, true, false}, down);
-      say("  (as it was)", was, want, 0, all_rows);
-      if (!down) profile(was, want, bands[0]);
     }
     check(trail < 0.06, "a moving shadow leaves a trail");
   }
@@ -639,8 +621,47 @@ inline void CheckDirectHistory(Gpu& gpu, Checks& check, uint32_t width, uint32_t
       check(on_cpu < 0.004 && std::fabs(kept.Mean() - all_round) < 0.02,
             std::string("the bounced light's sun is not the game's: ") + way.what);
     }
-    in.has_sun = false;
     in.gbuffer_b = handle(2);
+    // Its rays, in the soft edge of the sheet's shadow under a sun as wide as a sixth of the sky's height: one a pixel,
+    // which sees it whole or not at all, and four where the picture has not held the pixel for long: a cut's first
+    // frame, what moves over the picture on its own, and what has come nearer since the frame before.
+    in.sun_rows[24] = 0.15f;
+    const auto lit = reference(clear, {}, 1);
+    const auto parted = [&](bool low) {  // of the plain and the polished bands' pixels, how many see a part of it
+      const auto got = picture();
+      int parts = 0;
+      for (size_t i = low ? n / 2 : 0; i < (low ? n : n / 2); ++i) {
+        if (i % width >= bands[1].to) continue;
+        const float share = got[i] / lit[i];
+        parts += share > 0.05f && share < 0.95f;
+      }
+      return parts;
+    };
+    const HistoryScene edge = scenes(true, false, 60);
+    settle(edge, {}, 4);
+    const int still_up = parted(false), still_low = parted(true);
+    step(edge, {}, true);
+    const int cut_up = parted(false), cut_low = parted(true);
+    settle(edge, {}, 4);
+    in.velocity = handle(8);
+    step(edge, {});
+    const int run_up = parted(false), run_low = parted(true);
+    in.velocity = handle(5);
+    settle(edge, {}, 4);
+    in.depth = handle(9);
+    step(edge, {});
+    const int near_up = parted(false), near_low = parted(true);
+    in.depth = handle(0);
+    std::printf(
+        "  The sun's soft edge, pixels with a part of it (upper half, lower): still %d %d, a cut's first frame %d %d, "
+        "the "
+        "lower half moving %d %d, come nearer %d %d\n",
+        still_up, still_low, cut_up, cut_low, run_up, run_low, near_up, near_low);
+    check(still_up + still_low == 0 && cut_low > 100,
+          "the sun's rays: one a pixel at rest, four in a cut's first frame");
+    check(run_up == 0 && run_low > 100 && near_up == 0 && near_low > 50,
+          "the sun's rays: four on what moves or has come into view, and nowhere else");
+    in.has_sun = false;
   }
 }
 

@@ -1,14 +1,13 @@
 // The bits of a game lamp's mark (lamps::Lamp::marked, the 14th word of its record) and of its grid's cells, for
-// lamps.cpp and the shaders that read the records. 0, a record no kept list made: lit in full, and nothing known of the
-// frame before. SPDX-License-Identifier: MIT
+// lamps.cpp and the shaders that read the records. 0, a record no kept list made: lit in full. SPDX-License-Identifier:
+// MIT
 
 #ifndef FF7RT_LAMP_MARKS_H
 #define FF7RT_LAMP_MARKS_H
 
 // Its coming, its going or a change of its colour is recent: the probes its light reaches follow it faster.
 #define FF7RT_LAMP_MARKED 1u
-// The game drew it the frame before too, and it has not changed since.
-#define FF7RT_LAMP_STEADY 2u
+// (2 is free.)
 // The game did not draw it this frame: kept for the bounced light alone.
 #define FF7RT_LAMP_NOT_DRAWN 4u
 // A camera cut brought it, took it or gave it another light: bits 8-15 the count of the shots then (probes::NewShot).

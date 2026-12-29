@@ -121,11 +121,15 @@ flights now, so `flight_table.py` no longer reads the older sets.
    for the look: people beside real fires (the campfires of Cosmo Canyon, the Cave of the Gi), night and rain in play,
    battle; then its cost.
    **All lamps in one pass** (the user's idea, after Unreal's MegaLights; 2026-12-28): ray tracing uses path tracing's
-   pass now, and both pick lamps by lists of those seen a moment ago. Offline that is faster with many lamps and far less
-   grainy; [the numbers](RayTracing/docs/recon.md#one-pass-for-all-lamps-by-lists-of-those-seen-2026-12-28). **To do:**
-   Chapter 11's forest in the game (`private/rooms-session/run.py lamps_forest`, then `lamps_times.py forest`), and drop the way that
-   loses (`ray_direct`, `direct_guided`). After that, if the bounced light is still the noisiest part: ReSTIR PT with
-   NVIDIA's settings for Ray Reconstruction.
+   pass now, and both pick lamps by lists of those seen a moment ago. In Chapter 11's forest, the costliest place filmed,
+   ray tracing went from 34.5 to 31.5 ms a frame with the same light; with many lamps the grain is far less;
+   [the numbers](RayTracing/docs/recon.md#one-pass-for-all-lamps-by-lists-of-those-seen-2026-12-28). The old ways are gone.
+   **Next:** the bounced light is now by far the noisiest part (ten times the direct light's grain and more): try ReSTIR
+   PT with NVIDIA's settings for Ray Reconstruction, hundreds of frames offline first.
+   **A rare crash at the start** (the game's own thread `CreateBufferThreadPool`, a null entry in its list, nothing of
+   ours on the stack): 2026-12-26 12:33 and 2026-12-28 22:33, some ten seconds after launch, before any lighting ran.
+   Open: whether Streaming Fix, which changes how many upload pages the game keeps, has any part in it (a run of starts
+   with and without it would tell; it is in the release).
    **It is out of the release until then.** The user, earlier that day: "for someone to take such a performance hit,
    there has to be a real benefit to how good the game looks". It comes back only if scenes turn up where a first-time viewer picks
    ours at once, at a cost they would pay (the default runs at 76.5 of 161.5 FPS). [The wide sheen of Chapter 3's stones](RayTracing/docs/recon.md#the-games-mist-2026-12-27) and

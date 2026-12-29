@@ -285,17 +285,6 @@ float FadeShare(float f) {
   return f * f * (3 - 2 * f);
 }
 
-// Whether the game draws two lamps alike, as far as what they light goes.
-static bool Alike(const Lamp& a, const Lamp& b) {
-  const auto near = [](float x, float y) { return std::fabs(x - y) <= 0.002f * std::max(std::fabs(x), std::fabs(y)); };
-  for (int i = 0; i < 3; ++i)
-    if (std::fabs(a.position[i] - b.position[i]) > 0.1f || !near(a.color[i], b.color[i]) ||
-        std::fabs(a.direction[i] - b.direction[i]) > 0.0002f)
-      return false;
-  return near(a.inv_radius, b.inv_radius) && near(a.source_radius, b.source_radius) && near(a.spot_cos, b.spot_cos) &&
-         near(a.spot_scale, b.spot_scale) && a.key == b.key && a.extra == b.extra;
-}
-
 // The marks of a recent change (lamp_marks.h), and of the cut that made it.
 uint32_t KeptList::ChangeMarks(const Entry& e) {
   if (e.mark_left == 0) return 0;
@@ -307,7 +296,7 @@ uint32_t KeptList::ChangeMarks(const Entry& e) {
 Lamp KeptList::Given(const Entry& e) const {
   Lamp l = e.lamp;
   float share = FadeShare(e.fade);
-  l.marked = ChangeMarks(e) | (e.steady ? FF7RT_LAMP_STEADY : 0u) | (e.drawn ? 0u : FF7RT_LAMP_NOT_DRAWN);
+  l.marked = ChangeMarks(e) | (e.drawn ? 0u : FF7RT_LAMP_NOT_DRAWN);
   if (e.drawn && share < 1) {
     // The direct light divides by the share: held as exactly as the mark holds it, and never nothing.
     const long held = std::clamp(std::lround(share * FF7RT_LAMP_SHARE_WHOLE), 1l, FF7RT_LAMP_SHARE_WHOLE - 1l);
@@ -475,8 +464,7 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
     Entry e = entries_[k];
     if (e.mark_left > 0) --e.mark_left;
     if (e.mark_left == 0) e.cut = -1;
-    const bool was_drawn = e.drawn;
-    e.drawn = e.steady = false;
+    e.drawn = false;
     const size_t m = match[k];
     if (m < drawn.size()) {  // drawn again: the game's values of this frame, marked anew if its colour moved
       // Build 47: one going comes back from where its fade is, marked (its light changes again); its fade rises below,
@@ -488,7 +476,6 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
       Entry kept = e;
       stats_.moved += !same;
       kept.drawn = true;
-      kept.steady = was_drawn && Alike(e.lamp, drawn[m]);
       kept.shots += e.last_shot != shot_;
       kept.last_shot = shot_;
       kept.lamp = drawn[m];
@@ -617,7 +604,6 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
     e.lift_in = late ? 1.0f : std::min(1.0f, e.lift_in + step);
     e.lift = lifts_[i];
     e.lift.times *= FadeShare(e.lift_in);
-    e.steady = e.steady && e.lift.times == was.times && e.lift.reach == was.reach && e.lift.soft == was.soft;
     if (std::fabs(std::log2((1 + e.lift.times) / (1 + e.lift_marked))) > 0.585f) {
       e.lift_marked = e.lift.times;
       e.mark_left = settings.mark_updates;

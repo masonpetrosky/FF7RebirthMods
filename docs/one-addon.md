@@ -81,6 +81,10 @@ address varies. `game.py close` now names this pair only when the instructions a
 match on separate threads of the game's executable. It ignores guessed stack entries and still returns 3.
 The pair was in ten saved dumps. Some also had other exceptions, so keep the full dump for review.
 
+One of 2026-12-28 (23:21, a Chapter 11 session) began in another of the game's objects: reading 0x160 at exe+0x4fdc887,
+called from exe+0xac974e, then the same second fault at exe+0x1070587. No frame of ours in the two threads that faulted.
+`game.py close` does not name it, for its first fault is not the rig's.
+
 ## Order of work, each step's checks
 
 1. **Ray Tracing joins this repository** as `RayTracing/`, its history kept (as the five repositories were brought in

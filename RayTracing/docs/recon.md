@@ -1150,9 +1150,10 @@ person still at the end may have walked there 1 s in), the share more than 10% o
 
 ## One pass for all lamps, by lists of those seen (2026-12-28)
 
-After Epic's MegaLights (the user's idea) and the comparison with Unreal 5.9 and NVIDIA's branch. Ray tracing draws the
-game's lamps one by one and gives each a shadow; path tracing asks all of them in one pass. `ray_direct` (default 2) has
-ray tracing use that pass too, 1 for the lamps alone, 0 as before. `direct_guided` (default 1) says how the pass picks.
+After Epic's MegaLights (the user's idea) and the comparison with Unreal 5.9 and NVIDIA's branch. Until then ray tracing
+drew the game's lamps one by one and gave each a shadow; path tracing asked all of them in one pass, by a reservoir a
+pixel (ReSTIR). Now both use that pass, for the sun too, and it goes by lists. The shadows alone (no traced bounced
+light) still have the game's lamps one by one.
 
 **What the others do.** MegaLights: one ray a pixel, a list per 8x8 tile of the lamps seen a moment ago, the others for
 at most a fifth of the draw, no ReSTIR, for its hanging samples hurt the denoiser. NVIDIA's RTXPT: lists per tile fed by
@@ -1164,7 +1165,9 @@ scene; we read the game's own level shadow map there (`src/sun_map.hlsli`).
 tile's list of 16 from the 16x16 pixels round it, by how recently and by how many they were seen, and an entry stays
 eight frames. In a cell of over 24 lamps a pixel weighs the listed ones and eight by lot, and gives the two strongest a
 ray each; the rest share one, those off the list for at most a quarter of the light. A lamp off the list counts in full,
-by a rarer ray. Skin, eyes and hair go through every lamp, four with a ray each. No reservoir is kept.
+by a rarer ray. Skin, eyes and hair go through every lamp, four with a ray each. No light is kept from frame to frame,
+only which lamps were seen and how far each pixel was. By that distance a pixel newly in view has four rays to the sun
+(`NewlySeen`), as in a cut's first frame and on what moves over the picture; every other has one, a body's two.
 
 | Offline, 1080p (`--player-profile`, `--player-noise`, `--direct-only`) | Reservoirs | Lists |
 |---|---|---|
@@ -1177,12 +1180,19 @@ by a rarer ray. Skin, eyes and hair go through every lamp, four with a ray each.
   many pixels saw them 0.30.
 - An eye and skin of model 3 mirror far more than the target's one lobe says. A lamp found by lot came out tens of times
   too bright: their target is the lamp's whole light (`DiRadianceSplit`), and the mean over an eye, up to 14% off seven frames after a change, came to about 1%.
-- With only a few lamps in a cell each has its ray, and no list is read.
+- With only a few lamps in a cell each has its ray, and no list is read. On the ship and in Kalm the pass is then as fine
+  as a ray to every lamp (a pixel's stray at the 90th of 100: 0.768 both, 0.286 and 0.281): what is left is the soft edge
+  of the lamps' own shadows. `tests/direct_light_test.cpp` judges by that baseline.
+- **What is grainy now is the bounced light**, before Ray Reconstruction (a pixel's stray in nits, scenery, Performance and
+  direct): the ship 8.3 and 0.06, Kalm 509 and 0.003, the street 3078 and 306, a face's scene 4337 and 30.
 
-**In the game**, before the lists (GPU ms a frame; one by one, lamps in one pass, sun too, path tracing): the ship's hall
-17.1, 17.5, 17.45, 18.8; the mine 19.3, 19.0, 18.85, 19.85. The light is the same (tiles 0.998 to 1.006). There all direct
-light is 0.6 to 1.3 ms, so no picker can win much; Chapter 11's forest had 6.5 ms of it with path tracing and 11.5 ms
-of lamp shadows with ray tracing. **Still to time there**, then one of the two ways of picking goes.
+**In the game**, GPU ms a frame at 4K, DLSS Performance (one by one, lamps in one pass, sun too, path tracing): the ship's
+hall 17.1, 17.5, 17.45, 18.8; the mine 19.3, 19.0, 18.85, 19.85; Chapter 11's opening in the forest, the costliest shot of
+the thirteen chapters, 34.5, 31.6, 31.5, 32.7, and the shot after it 19.0, 18.55, 18.2, 18.6. In the forest lists and
+reservoirs cost the same (31.5 and 31.6; path tracing 32.7 and 32.8), for a pixel there has few lamps. The light is the
+same: views 0.999 to 1.011 of one another, where the same light twice gives 1.002 to 1.005. So the one pass stayed for the
+lamps and the sun, and the reservoirs went (2026-12-28), with what they needed: the hidden points, the last frame's lamps
+(`DiTargetThen`), the preset's glossy samples, the toggles `ray_direct` and `direct_guided`.
 
 ## Bruises after a cut (2026-12-24)
 
@@ -1194,7 +1204,8 @@ of small boxes on skin, the game's own lighting as the control). Two causes, one
 went on reading the last shot's samples wherever depth and normal agreed, and gave this shot's lamps the weight of
 newcomers: Cid's cheek 37, 42, 47 at 0, 12 and 40 ms where the game has 192, 196, 216, all of it back after half a
 second. Now 188, 208, 221. The game blurs the light on skin before Ray Reconstruction sees it, so a reservoir's noise
-and lag become patches as wide as the blur. What holds now (`src/direct_light.hlsl`, `tests/direct_history.hpp`):
+and lag become patches as wide as the blur. What held then (`src/direct_light.hlsl`, `tests/direct_history.hpp`; since
+2026-12-28 no pixel keeps any light, "One pass for all lamps" above):
 - Skin, eyes and hair keep no history. Each of their four strongest lamps has a ray of its own every frame, and a
   fifth stands for the rest (+0.2 ms in a close-up).
 - Elsewhere a cut ends the history (`kFlagCut`); a lamp switched on, turned or moved is weighed by what it was the

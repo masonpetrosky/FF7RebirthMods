@@ -87,8 +87,8 @@ void MarkBright(Context& ctx) {
 }
 
 // Three hundred lamps round the camera, where chance puts them: in the open, behind walls and in them. What a pixel
-// does where it cannot ask every lamp, today's reservoirs and the tiles' lists (direct_guide.hlsli), against a lamp
-// drawn anew each frame over many of them. Printed; the light alone is judged.
+// does where it cannot ask every lamp, by the tiles' lists (direct_guide.hlsli), against the same without them over
+// many frames. Printed; the light alone is judged.
 void RunCrowd(Context& ctx, direct_light::Inputs in, const std::vector<uint8_t>& kinds, bool profile) {
   test::DispatchHarness& composite = ctx.scene.composite;
   std::mt19937 random(7);
@@ -113,12 +113,9 @@ void RunCrowd(Context& ctx, direct_light::Inputs in, const std::vector<uint8_t>&
     ctx.check(ran, "the crowd's light was not recorded: " + ctx.error);
     return ran;
   };
-  constexpr const char* kForms[] = {"reference", "today's, Performance", "today's, Quality", "by the lists"};
   std::vector<double> reference;
-  for (int form = profile ? 1 : 0; form < 4; ++form) {
-    in.no_glossy_ris = form != 2;
-    in.guided = form == 3;
-    in.temporal = form != 0;
+  for (const bool lists : {false, true}) {
+    if (profile && !lists) continue;
     in.test_out = 0;
     if (profile) {
       Timings timings;
@@ -132,32 +129,32 @@ void RunCrowd(Context& ctx, direct_light::Inputs in, const std::vector<uint8_t>&
           if (f >= Timings::kWarm) timings.Mark();
         });
       }
-      std::printf("crowd %s: ", kForms[form]);
-      ctx.check(ok && timings.Report(ctx, true, form == 2), "invalid times of the crowd's light");
+      std::printf("crowd: ");
+      ctx.check(ok && timings.Report(ctx, true, true), "invalid times of the crowd's light");
       continue;
     }
     ID3D12Resource* out = ctx.gpu.Uav(ctx.pixels * 16);
     in.test_out = out->GetGPUVirtualAddress();
-    const uint32_t warm = form == 0 ? 0 : 32, frames = form == 0 ? 400 : 64;
+    const uint32_t warm = lists ? 32 : 0, frames = lists ? 64 : 400;
     KindNoise grain(kinds, ctx.width, ctx.height);
     std::vector<double> sum(ctx.pixels);
     uint64_t invalid = 0;
     for (uint32_t f = 0; f < warm + frames; ++f) {
-      in.frame = 64000 + f + form * 1000;
-      in.fresh = f == 0;
+      in.frame = 64000 + f + (lists ? 1000 : 0);
+      in.fresh = !lists || f == 0;
       if (!frame([&](ID3D12GraphicsCommandList* list) { direct_light::Record(list, in); })) break;
       if (f < warm) continue;
       const std::vector<float> light = Light(ctx, out, nullptr, &invalid);
       for (size_t p = 0; p < ctx.pixels; ++p) sum[p] += light[p] / frames;
-      if (form != 0) grain.Add(light);
+      if (lists) grain.Add(light);
     }
     out->Release();
     ctx.check(invalid == 0, "the crowd's light gave invalid pixels");
-    if (form == 0) {
+    if (!lists) {
       reference = sum;
       continue;
     }
-    grain.Report((std::string("crowd ") + kForms[form] + ", nits").c_str());
+    grain.Report("crowd, nits");
     // Each tile of 32 x 32 against the reference, and the whole view.
     std::vector<double> ratios;
     double whole = 0, want_whole = 0;
@@ -175,7 +172,7 @@ void RunCrowd(Context& ctx, direct_light::Inputs in, const std::vector<uint8_t>&
     std::sort(ratios.begin(), ratios.end());
     if (ratios.empty()) continue;
     const auto at = [&](double q) { return ratios[static_cast<size_t>(q * static_cast<double>(ratios.size() - 1))]; };
-    std::printf("crowd %s over the reference: view %.4f, tiles %.4f %.4f %.4f (10%%, the median, 90%%)\n", kForms[form],
+    std::printf("crowd over the reference: view %.4f, tiles %.4f %.4f %.4f (10%%, the median, 90%%)\n",
                 whole / want_whole, at(0.1), at(0.5), at(0.9));
     ctx.check(std::fabs(whole / want_whole - 1) < 0.02, "the crowd's light is not the reference's");
   }
@@ -194,28 +191,20 @@ void RunPlayerDirect(Context& ctx, const std::vector<uint8_t>& kinds, bool profi
     return ran;
   };
   const auto shown = std::count_if(kinds.begin(), kinds.end(), OfBody);
-  // As it is in play in either preset, then by the tiles' lists (direct_guide.hlsli).
-  for (int form : {0, 1, 2}) {
-    const bool high = form == 1;
-    in.no_glossy_ris = !high;
-    in.guided = form == 2;
-    if (in.guided) std::printf("by the tiles' lists:\n");
-    in.test_out = 0;
-    if (profile) {
-      Timings timings;
-      bool ok = timings.Init(ctx, {"direct"});
-      for (uint32_t f = 0; ok && f < Timings::kWarm + Timings::kCount; ++f) {
-        in.frame = 61000 + f;
-        in.fresh = f == 0;
-        ok = frame([&](ID3D12GraphicsCommandList* list) {
-          if (f >= Timings::kWarm) timings.Begin(list);
-          direct_light::Record(list, in);
-          if (f >= Timings::kWarm) timings.Mark();
-        });
-      }
-      ctx.check(ok && timings.Report(ctx, true, high), "invalid times of the direct light");
-      continue;
+  if (profile) {
+    Timings timings;
+    bool ok = timings.Init(ctx, {"direct"});
+    for (uint32_t f = 0; ok && f < Timings::kWarm + Timings::kCount; ++f) {
+      in.frame = 61000 + f;
+      in.fresh = f == 0;
+      ok = frame([&](ID3D12GraphicsCommandList* list) {
+        if (f >= Timings::kWarm) timings.Begin(list);
+        direct_light::Record(list, in);
+        if (f >= Timings::kWarm) timings.Mark();
+      });
     }
+    ctx.check(ok && timings.Report(ctx, true, true), "invalid times of the direct light");
+  } else {
     ID3D12Resource* out = ctx.gpu.Uav(ctx.pixels * 16);
     in.test_out = out->GetGPUVirtualAddress();
     const uint32_t warm = noise ? 32 : 24, frames = noise ? 64 : 16;
@@ -235,18 +224,10 @@ void RunPlayerDirect(Context& ctx, const std::vector<uint8_t>& kinds, bool profi
       if (f >= warm && noise) grain.Add(light);
     }
     out->Release();
-    if (noise)
-      grain.Report(in.guided ? "direct, by the lists, nits"
-                   : high    ? "direct, PT Quality, nits"
-                             : "direct, PT Performance, nits");
+    if (noise) grain.Report("direct, nits");
     if (noise && !ctx.images.empty()) {
       for (float& v : mean) v /= static_cast<float>(frames);
-      WritePfm(ctx.images +
-                   (in.guided ? "_guided"
-                    : high    ? "_ptq"
-                              : "_pt") +
-                   "_direct.pfm",
-               ctx.width, ctx.height, mean);
+      WritePfm(ctx.images + "_direct.pfm", ctx.width, ctx.height, mean);
     }
     ctx.check(invalid == 0, "the direct light gave " + std::to_string(invalid) + " invalid pixels");
     // (Kalm's inn and the ship's hold have next to none there, in the game's own frame either.)

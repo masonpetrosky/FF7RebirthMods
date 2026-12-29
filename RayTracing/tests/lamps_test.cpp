@@ -1012,7 +1012,6 @@ int main(int argc, char** argv) {
       const uint32_t share = l->marked >> FF7RT_LAMP_SHARE_SHIFT;
       return share == 0 ? l->color[0] : l->color[0] * (static_cast<float>(FF7RT_LAMP_SHARE_WHOLE) / share);
     };
-    const auto steady = [](const Lamp* l) { return l != nullptr && (l->marked & FF7RT_LAMP_STEADY) != 0; };
     bool linked = true;
     std::vector<Lamp> last;
     const auto update = [&](const std::vector<Lamp>& now_drawn, double at) {
@@ -1027,44 +1026,39 @@ int main(int argc, char** argv) {
     const Lamp still = lamp_at(-300, 10), switched = lamp_at(300, 10);
     list.Clear();
     update({still}, 0);
-    const bool new_whole = direct(find(still)) == 5000 && !steady(find(still));
+    const bool new_whole = direct(find(still)) == 5000;
     update({still}, tick);
-    const bool then_steady = direct(find(still)) == 5000 && steady(find(still));
+    const bool then_whole = direct(find(still)) == 5000;
     // Switched on in view: its bounced light comes in over a second, its direct light is the game's from the first.
     float least = 1e9f, most = 0, share_at_first = 0;
-    bool first_steady = true, later_steady = true;
     int coming_in = 0;
     for (int i = 0; i < 60; ++i) {
       update({still, switched}, (2 + i) * tick);
       const Lamp* l = find(switched);
       least = std::min(least, direct(l));
       most = std::max(most, direct(l));
-      if (i == 0) share_at_first = l != nullptr ? l->color[0] / 5000 : -1.0f, first_steady = steady(l);
-      else later_steady &= steady(l);
+      if (i == 0) share_at_first = l != nullptr ? l->color[0] / 5000 : -1.0f;
       coming_in += l != nullptr && l->color[0] < 4999;
     }
     std::printf(
         "the direct light's lamps: one switched on %.1f to %.1f of its 5000 over the %d updates its bounced light "
         "came in (from %.5f)\n",
         least, most, coming_in, share_at_first);
-    Check(new_whole && then_steady && least > 4990 && most < 5010 && coming_in >= 30 && share_at_first < 0.01f &&
-              !first_steady && later_steady,
-          "the lamps drawn this update are not given at the game's brightness, or not known as new and steady");
-    // A little dimmer: not steady that once. Off: not drawn from that very update, while its bounced light goes.
+    Check(new_whole && then_whole && least > 4990 && most < 5010 && coming_in >= 30 && share_at_first < 0.01f,
+          "the lamps drawn this update are not given at the game's brightness");
+    // A little dimmer: at once. Off: not drawn from that very update, while its bounced light goes.
     auto dimmed = still;
     for (float& v : dimmed.color) v *= 0.9f;
     update({dimmed, switched}, 70 * tick);
-    const bool dim_seen = !steady(find(still)) && std::fabs(direct(find(still)) - 4500) < 1 && steady(find(switched));
-    update({dimmed, switched}, 71 * tick);
-    const bool dim_steady = steady(find(still));
+    const bool dim_seen = std::fabs(direct(find(still)) - 4500) < 1;
     bool dark = true, bounced = false;
     for (int i = 0; i < 20; ++i) {
       update({dimmed}, (72 + i) * tick);
       dark &= direct(find(switched)) == 0;
       bounced |= i > 5 && find(switched) != nullptr && find(switched)->color[0] > 500;
     }
-    Check(dim_seen && dim_steady && dark && bounced,
-          "a dimmer lamp counts as steady, or one switched off still lights directly");
+    Check(dim_seen && dark && bounced,
+          "a dimmer lamp is not dimmer at once, or one switched off still lights directly");
     // Carried along, 40 cm an update past a lamp that stands: the same lamp all the way, whole, never coming in anew.
     list.Clear();
     update({still, switched}, 0);
@@ -1077,7 +1071,7 @@ int main(int argc, char** argv) {
       carried.position[1] += 40 * clip[3] * far_enough / 1500;
       update({still, carried}, (2 + i) * tick);
       const Lamp* l = find(carried);
-      whole &= l != nullptr && l->color[0] == 5000 && !steady(l) && steady(find(still));
+      whole &= l != nullptr && l->color[0] == 5000;
       one &= list.lamps().size() == 2;
       came += list.stats().came;
       moved_count += list.stats().moved;

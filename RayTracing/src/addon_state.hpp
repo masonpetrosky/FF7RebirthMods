@@ -206,8 +206,8 @@ inline std::atomic<int> g_sky_by{0};  // ff7rt::Sky::By
 
 // Ambient & Path Tracing quality preset (AmbientQuality; AmbientQualityKey cycles it when ShowDebugState=1):
 //   low:    DDGI probes only (composite kProbes with AO)
-//   medium: 1-ray indirect, lower glossy cutoff, no glossy RIS in DirectLightPT
-//   high:   default Path Tracing quality (full glossy RIS, 2 char rays)
+//   medium: 1-ray indirect, lower glossy cutoff
+//   high:   default Path Tracing quality (2 char rays)
 //   ultra:  2-hit indirect / 4 char rays
 enum AmbientQuality : uint32_t { kQualityLow = 0, kQualityMedium, kQualityHigh, kQualityUltra, kQualities };
 inline int g_quality_key = 0;
@@ -343,7 +343,7 @@ inline std::atomic<uint64_t> g_skipped_ssr{0}, g_skipped_ao_draws{0}, g_skipped_
 inline std::atomic<uint64_t> g_presents{1}, g_sun_ran_at{0}, g_ao_ran_at{0}, g_reflections_ran_at{0},
     g_direct_ran_at{0}, g_gi_ran_at{0}, g_local_ran_at{0};
 // Stage 7 item 3 (docs/plan.md, "PathTraced"): the game's lit light draws (local lights + sun) skipped where our scene
-// fits and replaced by our direct_light pass (ReSTIR DI Form B + soft-disc sun -> OutTextureColor UAV at AtComposite).
+// fits and replaced by our direct_light pass (lamps + soft-disc sun -> OutTextureColor UAV at AtComposite).
 inline std::atomic<bool> g_path_indirect{true};  // Stage 7 item 4: unified 1-path indirect while PathTraced=1
 inline int g_path_traced_key = 0;
 inline std::atomic<bool> g_direct_ready{false}, g_direct_failed{false};
@@ -437,19 +437,13 @@ inline bool PathTracedActive() {
   return Profile().Path() && DirectPossible() && !g_reflections_failed.load(std::memory_order_relaxed) &&
          g_specular_clones.load(std::memory_order_relaxed) > 0;
 }
-// Ray tracing's lamps, and its sun, by that one pass too in place of the game's draw and a shadow of ours for each (the
-// toggle ray_direct: 0 none, 1 the lamps, 2 the sun as well). With its global illumination and its shadows alone:
-// without either the game's lights stay.
-inline std::atomic<uint32_t> g_ray_direct{2};
-// Its rays to the lamps by the lists of those seen a moment ago (direct_guide.hlsli), or by reservoirs a pixel keeps
-// (the toggle direct_guided).
-inline std::atomic<bool> g_direct_guided{true};
+// Ray tracing's lamps and sun by that one pass too, in place of the game's draw and a shadow of ours for each: with its
+// global illumination and its shadows alone (without either the game's lights stay).
 enum DirectLights : uint32_t { kDirectLamps = 1, kDirectSun = 2 };
 inline uint32_t DirectLightsWanted() {
   if (PathTracedActive()) return kDirectLamps | kDirectSun;
-  const uint32_t asked = g_ray_direct.load(std::memory_order_relaxed);
-  if (asked == 0 || g_diagnostics || Profile().Path() || !DirectPossible()) return 0;
-  return (LocalOn() ? kDirectLamps : 0u) | (asked > 1 && SunOn() ? kDirectSun : 0u);
+  if (g_diagnostics || Profile().Path() || !DirectPossible()) return 0;
+  return (LocalOn() ? kDirectLamps : 0u) | (SunOn() ? kDirectSun : 0u);
 }
 inline std::atomic<bool> g_rr_rough_one_hit{true};
 inline std::atomic<uint32_t> g_rr_ao_rays{0};  // test override, zero follows the profile
