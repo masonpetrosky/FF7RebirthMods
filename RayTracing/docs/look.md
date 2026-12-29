@@ -72,6 +72,8 @@ White is what the camera shows as white, 1 / pre-exposure. A lamp's strength is 
 
 ## Open
 
+- **Noise on the ceiling and walls of Chapter 14's helicopter** where the camera looks in at the window, seen by the user
+  on 2026-12-29. What is known, and the first step: [the handoff](../../HANDOFF.md).
 - The line of sun in the aircraft's cabin (check 4), and specks of the same light on the fur of Barret's collar.
 - Cured on 2026-12-29: Chapter 14's blue helicopter. Its scene has a "sun" of 2 lux that shines from 43 degrees below the
   ground, and our rays found the clear sky of it; such a light is no sun now (`SunInSky`). The body is dark and greenish

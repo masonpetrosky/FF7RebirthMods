@@ -1,8 +1,80 @@
 # Handoff
 
-Where things stood on **2026-12-26**, when Claude (Opus 5.6) passed this repository to ChatGPT at the user's wish. Read
-this page, then `CLAUDE.md` (build, checks, rules for the game), `RayTracing/CLAUDE.md` and
-[the lighting's status](RayTracing/docs/state.md). Those are kept current; this page will age.
+**2026-12-29, from Claude (Opus 5.6) to GPT-6.3 Astra**, at the user's wish: "It has native video capabilities which I
+think are important for this." The next section is the open job. After it, read `CLAUDE.md` (build, checks, rules for the
+game), `RayTracing/CLAUDE.md` and [the look's rules](RayTracing/docs/look.md). The rest of this page is mostly from
+2026-12-26 and has aged where a later date does not say otherwise.
+
+## Start here: noise in Chapter 14's helicopter (2026-12-29)
+
+**What the user saw,** watching my test films run: "There was noise inside the helicopter on the ceiling/walls", then "I
+think the noise was mostly bad when the camera was looking into the window". They sent the frame: the helicopter from
+outside, the camera closing in on Rufus behind the window, coarse bright grain over the cabin's ceiling round its two
+lamps. **Not cured, and its cause is not known.**
+
+**Why I kept missing it.** I judged stills. My first film had one frame a moment and passed. The next two single-mode runs
+ended 12 seconds in, before the camera reaches the window. Grain that moves, or lasts a fifth of a second after a cut, is
+what a video shows and a still hides.
+
+**How the user wants it checked** (the same day):
+- "Can you check everything, not just faces and cloth please": the whole picture, at full size.
+- "I don't think it makes sense to do a bunch of different switching between different lighting modes in a cutscene
+  because you're not comparing like for like frames". So: one whole run with path tracing, one with ray tracing.
+
+**What the films show.** They are in `captures/rooms/real/` (this PC only; raw 4K HDR frames, read by `tools/film.py`).
+
+| Film | How it was made | What is in it |
+|---|---|---|
+| `heli3`, `r05_pt` | game, PT and RT by turns, 60 presents after each switch | the user's frame: the ceiling strays 30 to 34% from pixel to pixel, no less in the sixth frame than in the first |
+| `heli3`, `r06_pt` | the same | Rufus's face after the cut: sparks along hair and eyebrow, blotches on the wall behind him |
+| `heli3_cuts`, cut 6 (frames 60 to 71) | PT alone, nothing switched | the same cut: the hair is far calmer, but the dark wall has blotches that go within 12 frames (0.24 s); its light falls from 0.04 to 0.001 nits meanwhile |
+| `heli_rt`, `r18` to `r23` | RT alone, nothing switched | the way in to the window. Clean where I looked (one frame each of r18, r19, r20 and r22); that ceiling strays 6% |
+| `heli2` | by turns, 90 presents after each switch, single frames | the window from nearer, PT: clean |
+
+**Not known:** whether path tracing alone, with nothing switched, has the grain at the window. That run broke off once (the
+disk) and was stopped once, both times before it got there. So the 31% against 6% mixes two things, the mode and the
+switch. If it stays with PT alone, look at the bounced light and the reflections first: the lamps' own light goes through
+one pass in both modes
+([how](RayTracing/docs/recon.md#one-pass-for-all-lamps-by-lists-of-those-seen-2026-12-28)). If it goes, it is what a switch
+or a cut leaves behind (kept bounced light, lamp lists, Ray Reconstruction's own past), which a player meets at every
+camera cut: cut 6 above has some of it. Both are guesses, neither was tested.
+
+**First step.** With no game of the user's running:
+
+```powershell
+python private/rooms-session/run.py heli_video_pt heli_video_rt heli_video_game
+```
+
+It puts the lighting's development build in, films Chapter 14's opening once in each mode as video, from the menu on, and
+puts the installed add-on, settings and saves back. About two minutes a mode. The films are
+`captures/rooms/real/heli_video/<mode>/film.mkv`: 4K, 60 pictures a second, HDR mapped to SDR, the light times 3 because the
+scene is dark. `--check` passed; the runs themselves were never made. After a kill: `run.py --restore`. A model that takes
+video at less than 4K loses this grain, so cut boxes out at full size, for instance
+`ffmpeg -ss 20 -t 12 -i film.mkv -vf crop=1280:960:1500:450 -c:v libx264 -crf 12 window.mp4`. The window comes 15 to
+20 seconds after the first shot, which comes some 8 seconds into the film. Then watch the rest of the opening too, and
+the other chapters the same way.
+
+**Then take the light apart,** one run for each part: `path_traced=1,gi=0,reflections=0` is the lamps' and the sun's own
+light, `gi=1,reflections=0` adds the bounce (`tools/chapter_tour.py opening FOLDER 14 pt --set gi=0 --set reflections=0`,
+as a session of `run.py`, which puts the build in; the switches are in `RayTracing/docs/settings.md`). Reproduce it offline before changing a shader, if a saved scene shows it. After a cure: the GPU
+suite with validation, the replays, then the same videos again.
+
+**Traps of the last day.**
+- `tools/chapter_tour.py grain` and `dots` score single pictures and passed `heli2`. Neither sees noise that moves. A
+  score for that (each frame against the next, moved along by its motion) does not exist yet.
+- Three raw 4K frames a moment for 44 moments once broke off: "the drive did not keep up". Two a moment, or video.
+- `captures/rooms/real/` has tens of GB of raw films. Those of a scene that is done can go.
+
+**Done and pushed on 2026-12-29:** daylight as under a real sky; the game's motion blur after Ray Reconstruction, with
+weights of our own (Cloud's noise in Chapter 10); the helicopter's blue light gone; an add-on that ends the game when it
+crashes in its own shutdown. All 22 GPU tests passed on it; the 64 saved frames passed just before the helicopter's change,
+which touches only suns below the ground. **Not checked:** the closing fix in the game itself (no crash has come since); Chapter 1's
+opening and night skies under the new sky, offline only; a screen without HDR; and one frame of Chapter 9 (`last/09`,
+`r05_pt`) has short stripes at the edge of a windscreen that rushes past the camera.
+
+**The installed game** is the release build without the lighting (add-on `71bab16ae356e3bd`, INI `d6525ede1108c68b`, the first
+16 digits of their SHA-256), verified after the last stop. The lighting's development build is
+`build/CombinedLighting/FF7RebirthMods.addon64` (`37875ce1e1f044fa`), built from `3c49722`'s sources.
 
 ## The short version
 
@@ -26,7 +98,7 @@ this page, then `CLAUDE.md` (build, checks, rules for the game), `RayTracing/CLA
   are in [docs/one-addon.md](docs/one-addon.md), step 5.
 - **Everything is on `main` and pushed.** No other branch, no stash. Three shelved experiments are patches in
   `docs/shelved/` (`docs/history.md` says how to bring one back).
-- **Nothing is half done.** The open points below are known, and none was seen to bite in play.
+- **Half done:** the helicopter's noise, above. The other open points are known, and none was seen to bite in play.
 
 ## What the last night changed (2026-12-26)
 
@@ -258,8 +330,8 @@ The root `CLAUDE.md` holds the rules; `tools/README.md` lists the tools.
 ## How the user likes to work
 
 - **Judge it yourself**, from recordings, captures and logs. Don't end a report by asking the user to play, look or
-  compare. Shape is judged against the path-traced reference, the level against the game's own light; the traced light
-  leads and is pulled a little toward the game's art (2026-12-24).
+  compare. The light is judged by the path-traced reference and by what is physically so. The artists' bake is used for
+  nothing (2026-12-28).
 - **Describe what is seen** by brightness, contrast, shape or pattern, never by colour. Check `docs/keys.md` before binding
   a key.
 - **Report in the chat, in plain words:** what changed, what was not checked, one recommendation. No summary pages.
