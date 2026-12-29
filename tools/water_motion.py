@@ -26,9 +26,18 @@ import orbit_session
 import perf_session
 
 CROP = (2368, 535, 3840, 1263)
+PREVIEW = {
+    "rt": "path_traced=0,capture_test=40960",
+    "rtnew": "path_traced=0,capture_test=0",
+    "old": "path_traced=1,capture_test=40960",
+    "new": "path_traced=1,capture_test=0",
+    "detail": "path_traced=1,capture_test=8192",
+    "again": "path_traced=1,capture_test=0",
+    "debug": "path_traced=1,capture_test=16384",
+}
 TAKES = {
     "game_a": "enabled=0",
-    "old": "capture_test=8192",
+    "old": "capture_test=40960",
     "rt": "quality_mask=0",
     "pt": "path_traced=1",
     "rtq": "quality_mask=31",
@@ -38,7 +47,7 @@ TAKES = {
 }
 REPEAT = {
     "pt": TAKES["pt"],
-    "old_pt": "path_traced=1,capture_test=8192",
+    "old_pt": "path_traced=1,capture_test=40960",
     "old": TAKES["old"],
     "rt": TAKES["rt"],
     "old_again": TAKES["old"],
@@ -48,7 +57,9 @@ REPEAT = {
 }
 
 
-def counts(name):
+def counts(name, preview=False):
+    if preview:
+        return 244, 1
     if name.startswith("game"):
         return 163, 2
     return (148 if name.endswith("q") else 174), 1
@@ -58,9 +69,9 @@ def sequence(takes):
     box = ",".join(f"{name}={x}" for name, x in zip(("x0", "y0", "x1", "y1"), CROP, strict=True))
     steps = []
     for name, settings in takes.items():
-        count, interval = counts(name)
+        count, interval = counts(name, takes is PREVIEW)
         # Turn back in the next settling interval. Allow 2.5 s even in the game controls.
-        settle = 440 if interval == 2 else 258
+        settle = 340 if takes is PREVIEW else 440 if interval == 2 else 258
         steps += [f"hold_{name}:2:{settle}:{box},{settings}", f"{name}:{count}:2:every={interval},{box},{settings}"]
     return ";".join(steps)
 
@@ -79,6 +90,8 @@ def replay(folder, takes):
     if not save.is_file():
         raise ValueError(f"Missing {save}")
     settings = cabin_sweep.lighting_settings("rt")
+    if takes is PREVIEW:
+        settings.update({"FrameLimit/DynamicFG": "0", "FrameLimit/Limit": "0"})
     settings.update(CaptureKey="220", CaptureSequence=sequence(takes), DumpFolder=str(folder.resolve()))
 
     def record(started):
@@ -121,9 +134,9 @@ def replay(folder, takes):
     return check_place.replay(folder, save, record, settings)
 
 
-def images(folder, name):
+def images(folder, name, preview=False):
     meta, raw, size, times = film.load(folder, name)
-    count, every = counts(name)
+    count, every = counts(name, preview)
     width, height = CROP[2] - CROP[0], CROP[3] - CROP[1]
     if (
         meta["crop"] != list(CROP)
@@ -210,17 +223,19 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path)
     parser.add_argument("--replay", action="store_true", help="start a new Steam session and capture the route")
-    parser.add_argument("--repeat", action="store_true", help="use the interleaved comparison with PT control")
+    order = parser.add_mutually_exclusive_group()
+    order.add_argument("--repeat", action="store_true", help="use the interleaved comparison with PT control")
+    order.add_argument("--preview", action="store_true", help="compare traced water with 0.1.3 and isolate hit detail")
     args = parser.parse_args()
-    takes = REPEAT if args.repeat else TAKES
+    takes = PREVIEW if args.preview else REPEAT if args.repeat else TAKES
     if args.replay and not replay(args.folder, takes):
         return 1
     cv2.setNumThreads(1)
-    reference = features(images(args.folder, "rt")[5])
+    reference = features(images(args.folder, "rt", args.preview)[5])
     results = {}
     for name in takes:
         print(name)
-        results[name] = measure(reference, images(args.folder, name))
+        results[name] = measure(reference, images(args.folder, name, args.preview))
         report(results[name])
     (args.folder / "reflection-motion.json").write_text(json.dumps(results), encoding="utf-8")
     return 0

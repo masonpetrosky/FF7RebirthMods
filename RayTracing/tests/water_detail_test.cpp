@@ -129,14 +129,15 @@ bool Run(Gpu& gpu, const std::vector<uint8_t>& shader, std::string& error) {
       const float edge =
           std::min((std::min(x, kWidth - x - 1) + .5f) / kWidth, (std::min(y, kHeight - y - 1) + .5f) / kHeight);
       const float t = std::clamp(edge / .045f, 0.f, 1.f);
-      const float strength = sample == 6 ? 52.f : 63.f;
+      const float strength = sample == 7 && x < 128 ? 0.f : sample == 6 ? 52.f : 63.f;
       const float w = std::round(strength * t * t * (3 - 2 * t)) / 64;
       const float weight = sample == 5 ? w * (2 - 256 * (6.0f / 1030)) : sample >= 6 ? w : 0;
       constexpr float ray[] = {0.25f, 0.5f, 1.5f};
       for (int c = 0; c < 3; ++c) {
         const float value = 4 * Source(260 - x, 66 - y, c);
-        const float expected =
-            !sample ? std::sqrt((2 + c) * Source(x, y, c) / 1024) : ray[c] + (value - ray[c]) * weight;
+        const float expected = sample    ? ray[c] + (value - ray[c]) * weight
+                               : x < 128 ? std::sqrt((2 + c) * Source(x, y, c) / 1024)
+                                         : (2 + c) / 1024.f;
         float actual;
         std::memcpy(&actual, data.data() + 16 * (y * kWidth + x) + 4 * c, 4);
         const float delta = std::abs(expected - actual);
@@ -146,8 +147,8 @@ bool Run(Gpu& gpu, const std::vector<uint8_t>& shader, std::string& error) {
       }
     }
   }
-  std::printf("Water reflection: %u pixels, 8 cases, worst error %.7f, %u failed components\n", kWidth * kHeight, worst,
-              wrong);
+  std::printf("Water reflection: %u pixels, 10 cases, worst error %.7f, %u failed components\n", kWidth * kHeight,
+              worst, wrong);
   return wrong == 0;
 }
 

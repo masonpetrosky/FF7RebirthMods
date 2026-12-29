@@ -614,8 +614,8 @@ bool PatchReflectText(const Ir& ir, std::string& text, std::string* why) {
   if (!FindSsrBlend(ir, &blend, why)) return false;
 
   std::vector<std::string> lines = ir.lines;
-  // A miss can be a gap in the streamed scene. Keep the game's inline SSR colour AND confidence
-  // in that case. Zero confidence would force the cubemap even where SSR sees a cliff.
+  // Negative status means the ray escaped. Select the cubemap with zero SSR confidence.
+  // Zero status is reserved for fallback, including an invalid scene fit.
   // Select at the original uses: the shader need not define all four values before the first FMax.
   const char* rt_rgb[3] = {"%ff7rt_wr_r", "%ff7rt_wr_g", "%ff7rt_wr_b"};
   for (int c = 0; c < 3; ++c) {
@@ -629,7 +629,13 @@ bool PatchReflectText(const Ir& ir, std::string& text, std::string* why) {
       return Fail(why, "failed to replace SSR alpha operand " + std::to_string(c));
   }
   std::string& alpha = lines[std::min({blend.fmul_line[0], blend.fmul_line[1], blend.fmul_line[2]})];
-  alpha = "  %ff7rt_wr_confidence = select i1 %ff7rt_wr_hit, float 1.000000e+00, float " + blend.ssr_a + "\n" + alpha;
+  alpha =
+      "  %ff7rt_wr_escape = fcmp olt float %ff7rt_wr_a, 0.000000e+00\n"
+      "  %ff7rt_wr_fallback = select i1 %ff7rt_wr_escape, float 0.000000e+00, float " +
+      blend.ssr_a +
+      "\n"
+      "  %ff7rt_wr_confidence = select i1 %ff7rt_wr_hit, float 1.000000e+00, float %ff7rt_wr_fallback\n" +
+      alpha;
 
   // Insert the WaterReflect ByteAddressBuffer load right before the earliest FMax line (after any PHIs in that block).
   const size_t insert_at = std::min({blend.fmax_line[0], blend.fmax_line[1], blend.fmax_line[2]});

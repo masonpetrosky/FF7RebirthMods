@@ -143,7 +143,40 @@ camera depth. On clear paths the median losses were 0.049 and 0.033
 stop. This supports keeping the occlusion. A single camera depth
 cannot prove every hit or rule out geometry behind it.
 
-## River in motion
+## Water without screen reflections (2026-12-29)
+
+Run `tools/water_motion.py FOLDER --preview --replay` with the analysis Python.
+Omit --replay to remeasure. The 4K river crop follows the same outcrop as
+below. Each turn starts after 340 presents and records 244 frames, dynamic
+frame generation off, frame limit off. In captures/trace-preview with add-on
+9b19282ec614e117 the largest changes in mean log brightness were
+
+| Water reflection | Interior (stops) | Edge (stops) |
+| --- | ---: | ---: |
+| RT, 0.1.3 behaviour | 0.031 | 0.038 |
+| RT, no screen colour | 0.074 | 0.064 |
+| PT, 0.1.3 behaviour | 0.035 | 0.036 |
+| PT, no screen colour | 0.117 | 0.086 |
+| PT, projected detail only on depth matches | 0.030 | 0.037 |
+| PT, no screen colour, repeat | 0.088 | 0.076 |
+
+Dropping SSR on misses alone preserved the detail and stability here.
+Dropping projection on hits too left flatter facets and larger steps. In
+earlier trials an eight-probe blend and a second ray for local occlusion
+didn't reliably recover them. At Costa the environment capture kept cloud
+patterns that a sky estimate lost. The preview uses the original hit
+lighting with no projection, and the capture on misses. An invalid trace
+keeps the original water shader in control. Its inline SSR can still run
+even when its weight is zero. No performance claim.
+
+The ten synthetic cases include an occluder on each side of the expected
+depth, a matching depth with zero screen weight, a miss and an unavailable
+trace. The replay tests camera motion and the screen edge. A foreground
+object crossing the same reflected subject still needs a matched replay.
+
+## River in motion through 0.1.3 (historical capture flags)
+
+For current flags see [settings](settings.md). The old comparison below used the opposite meaning of 8192.
 
 Turn left from the Chapter 12 river save. In the 4K crop (3342,943)
 to (3693,1138), the small outcrop is visible in the water. The

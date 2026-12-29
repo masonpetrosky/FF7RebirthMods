@@ -3,6 +3,20 @@
 Start with `CLAUDE.md`, `RayTracing/CLAUDE.md` and [the look's rules](RayTracing/docs/look.md). The rest of
 this page is mostly from 2026-12-26 unless dated later.
 
+## Private traced water preview (2026-12-29)
+
+The working tree after 0.1.3 drops both inline SSR on water misses and projected
+screen colour on ray hits while tracing works. The old paths remain for captures.
+The [river replay](RayTracing/docs/lighting-tests.md#water-without-screen-reflections-2026-12-29)
+found a loss of detail and larger brightness changes when removing projected
+colour. For release, try keeping only depth-checked hit detail (capture_test 8192)
+against a foreground occluder before choosing. Keep the preview private.
+
+`dist/FF7RebirthModsLighting-v0.1.3-traced-water-local.zip` (69722b0243f01415)
+contains the tested add-on 9b19282ec614e117. See captures/trace-preview for
+comparison.mp4, rock460.png and rock1180.png. Restored the installed 0.1.2,
+personal settings and saves after testing.
+
 ## Path tracing by default (2026-12-29)
 
 **Private lighting 0.1.3** starts in Path tracing, Performance. The user wants RT water

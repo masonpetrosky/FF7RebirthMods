@@ -35,7 +35,7 @@ does not fit the picture, the game lights itself. Leave `ExperimentalLighting=0`
 - **What the game blurs.** Its motion blur runs after RR, in our own pass; the depth of field stays before it, with a
   guide for RR (recon.md, "What the game blurs before the upscaler").
 - **Reflections** see the traced scene, off screen too. The rougher a surface, the more of that part it has, as its
-  diffuse light does. Water uses the colour on the screen where the hit is seen there.
+  diffuse light does. Water uses traced hits and environment captures on misses.
 - **Skin, eyes, hair and brows** keep no light from frame to frame and take more rays. For sunlight on skin and eyes,
   each lock of hair casts a shadow according to its opacity. Other rays use a fixed share per layer. What characters
   get and mirror of the light from afar is read off the probes' shape of it.

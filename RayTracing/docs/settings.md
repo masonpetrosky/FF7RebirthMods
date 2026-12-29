@@ -178,7 +178,8 @@ reference](archive/settings-20261220.md) for historical names.
   compacted reflection work, 1024 to retrace the primary hit for a reflection,
   2048 for the full probe update rate in Performance, or 4096 to run the
   separate GI and reflection passes when both RT effects are enabled.
-  For water use 8192 to ignore scene colour at traced hits, 16384 for
-  the depth match display or 32768 to raise the maximum visible share
-  to 63/64. The 16 and 32 tile flags apply to the two comparisons.
+  Water normally uses only traced hit light and the environment capture on a miss.
+  Use 8192 to restore the old projected colour on hits, 16384 to show its depth
+  matches, or 32768 to restore inline SSR on misses. 40960 restores both old
+  paths. The 16 and 32 tile flags select alternate squares.
   Return to zero after the test.

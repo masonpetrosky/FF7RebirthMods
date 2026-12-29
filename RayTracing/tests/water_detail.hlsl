@@ -30,8 +30,11 @@ void Cast(uint3 id : SV_DispatchThreadID) {
   if (test == 4) clip.z *= 2;
   if (test == 5) clip.z *= 1 + 6.0 / 1024;
   float z;
-  const uint at = WaterProjection(clip * 32, uint2(5, 3), uint2(256, 64), test == 6 ? 52 : 63, z);
+  // A valid projected point with varying scene colour must still yield the ray alone in normal play.
+  const float strength = test == 7 && id.x < 128 ? 0 : test == 6 ? 52 : 63;
+  const uint at = WaterProjection(clip * 32, uint2(5, 3), uint2(256, 64), strength, z);
   const uint lo = f32tof16(0.25) | (f32tof16(0.5) << 16);
   const uint hi = f32tof16(1.5) | (f32tof16(z) << 16);
-  Reflected.Store3(off, test == 0 ? uint3(0,0,0) : uint3(lo,hi,at));
+  const uint status = id.x < 128 ? 0 : f32tof16(-1.0) << 16;
+  Reflected.Store3(off, test == 0 ? uint3(0,status,0) : uint3(lo,hi,at));
 }
