@@ -17,7 +17,22 @@ the build directory was rebuilt. ReShade shows the shared
 Combined version 0.3.0. [Build and check the lighting ZIP](tools/README.md) with `-Lighting`.
 Offline loads of the extracted ZIP checked all six parts, an old profile with no FG keys,
 the shipping defaults, NVIDIA Dynamic and Adaptive with default and custom weights. No INI
-rewrites. The normal five-part package and the installed game remain separate.
+rewrites. The normal five-part archive remains separate.
+
+**Installed for play on 2026-12-29.** The game now uses the lighting ZIP above (add-on
+`1ca4d3cd8307c036`, personal INI `31b954e50eb6516e`). Keep this installation after tests.
+DLSS Frame Generation is on in the game's graphics options. The personal profile selects
+Adaptive at 25% without a VSync request. It retains the 237 limit (216 with Adaptive at 240 Hz),
+shadows and AO at 150 cm, RR Auto and the player's key bindings. The five-part build, INI
+and graphics settings are backed up with instructions in
+`Backups/FF7Rebirth/2026-12-29-before-lighting-v0.1-adaptive/UNDO.txt`.
+For FG-off comparisons, temporarily stage that backup's `Graphics/ff7rebirthdevice.sav` with
+the game closed and restore the player's current device settings afterward.
+
+The Chapter 12 installation check used the actual playing profile. Frame Limit counted 3×,
+4×, 5× and 6×, with brief 1× periods at cuts. RR ran at 4K Performance and Reflex reported
+G-SYNC active. The game closed normally and the post-install file and save hashes matched.
+Local log in `captures/rooms/real/dynamic/installed-20261229-161856/`.
 
 **Adaptive** (`DynamicFG=2`) compares 1× through the maximum the driver reports, up to 6×.
 `GeneratedFrameWeight=25` is the starting preference, adjustable in the overlay. The controller
@@ -213,8 +228,8 @@ crashes in its own shutdown. **Not checked:** the closing fix in the game itself
 opening and night skies under the new sky, offline only; a screen without HDR; and one frame of Chapter 9 (`last/09`,
 `r05_pt`) has short stripes at the edge of a windscreen that rushes past the camera.
 
-**The installed game** is the release build without the lighting (add-on `71bab16ae356e3bd`, INI `d6525ede1108c68b`, the first
-16 digits of their SHA-256), verified after the last stop. At this earlier checkpoint the lighting build was
+**Before the v0.1 install** the game used the five-part build (add-on `71bab16ae356e3bd`, INI `d6525ede1108c68b`, the first
+16 digits of their SHA-256). At this earlier checkpoint the lighting build was
 `build/CombinedLighting/FF7RebirthMods.addon64` (`c15157652005a51d`, built from `0b3a893`).
 The final recordings used `2be82c9ff56b1a1b` before the C++ formatter ran. The embedded shader bytecode
 matches across the filmed, timed and rebuilt four-ray versions.
@@ -432,11 +447,10 @@ All of it is git-ignored or outside this folder, because the repository is publi
 - RTX 5070 Ti (16 GB), a 4K 240 Hz HDR OLED, Windows HDR on. With the monitor off, PresentMon and screen grabs record
   nothing (the timing scripts say so and stop).
 - **In the game's folder** (`End\Binaries\Win64`): ReShade 6.9.1 with full add-on support, the dedicated RenoDX HDR add-on
-  (game and UI white 203 nits, peak 1000, film grain off) and, since 2026-12-27, the release build of 0.3.0 (`a78e48a`,
-  no lighting; `dist\FF7RebirthMods-v0.3.0.zip` holds the same file) with the user's own INI (limit 237,
-  `SuperResolutionPreset=-1`). All of `StreamlineSubset` is NVIDIA's 2.14.16 with DLSS 310.9.16. The way back to the lighting build and Streamline 2.8:
-  `Backups\FF7Rebirth\2026-12-27-before-release-0.3.0-and-streamline-2.14.16\UNDO.txt`. Lighting tests install with
-  `-Lighting` and put the release build back.
+  (game and UI white 203 nits, peak 1000, film grain off) and the [lighting v0.1 installation](#dynamic-dlss-frame-generation-2026-12-29)
+  with the personal INI (`SuperResolutionPreset=-1`). All of `StreamlineSubset` is NVIDIA's 2.14.16 with DLSS 310.9.16.
+  The older rollback to Streamline 2.8 is in
+  `Backups\FF7Rebirth\2026-12-27-before-release-0.3.0-and-streamline-2.14.16\UNDO.txt`.
   SCSKiller, Shader Injector and the texture pack are not installed.
 - **Saves:** under `Documents\My Games\FINAL FANTASY VII REBIRTH\Steam\<SteamID>\` (OneDrive syncs Documents). All
   installed saves are the player's, slot 27 (Chapter 5) too. A test save goes in and out through `tools/game.py`.

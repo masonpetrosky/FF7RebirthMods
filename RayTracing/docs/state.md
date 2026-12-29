@@ -94,6 +94,6 @@ add-on ends it then (`docs/one-addon.md`, "The game that does not close").
 
 ### Installed and how to undo it
 
-Builds go in through `tools/install.ps1 -Lighting`, which keeps the one before under `Backups\FF7Rebirth\` and writes
-`install-log.txt` there. The user's INI is still their shadows and AO profile (radius 150 cm; the package's default is
-90). Before all of 0.3.0: `Backups\FF7Rebirth\2026-12-23-before-guided-lighting\UNDO.txt`.
+Installed lighting v0.1 through `tools/install.ps1 -Lighting` with Adaptive FG at 25%, shadows and AO
+(radius 150 cm, package default 90). To restore the five-part build and graphics settings, see
+`Backups\FF7Rebirth\2026-12-29-before-lighting-v0.1-adaptive\UNDO.txt`.
