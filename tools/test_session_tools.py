@@ -242,6 +242,42 @@ def test_grain():
     assert at < 384, at
 
 
+def test_moving_grain():
+    import cv2
+    import moving_grain as grain
+    import numpy as np
+
+    # Slide textured scenery by one motion cell. A patch in the top left changes independently of the pan.
+    rng = np.random.default_rng(42)
+    scene = cv2.resize(rng.integers(32, 192, (60, 96), dtype=np.uint8), (768, 480))
+    moving = np.roll(scene, 8, axis=1)
+    noisy = moving.copy()
+    noisy[48:240, 48:240] = rng.integers(32, 192, (192, 192), dtype=np.uint8)
+    pictures = [(0, 0, scene), (1, 1 / 60, moving), (2, 2 / 60, noisy)]
+    clean, dirty = grain.measure(pictures, (48, 48, 192, 192), wall=(336, 48, 96, 96))
+    assert clean["change"] < 2, clean
+    assert dirty["change"] > 20 and dirty["peak"] > 20 and dirty["x"] < 240 and dirty["y"] < 240, dirty
+    assert dirty["wall_change"] < 2, dirty
+    cut = 1440
+    rows = [
+        dict(frame=i, seconds=i / 60, step=20 if i == cut else 1, luma=70, wall_luma=40) for i in range(1200, cut + 30)
+    ]
+    assert [r["frame"] for r in grain.panel(rows)] == list(range(1260, 1296))
+    assert [r["frame"] for r in grain.panel(rows, wall=True)] == list(range(1293, 1314))
+    for missing in (
+        rows[:200],  # no cut
+        rows[72:],  # missed the beginning of the ceiling
+        rows[:75] + rows[83:],  # froze in the middle
+        [dict(row, luma=16) for row in rows],
+        [*rows, rows[240]],
+    ):
+        try:
+            grain.panel(missing)
+        except ValueError:
+            continue
+        raise AssertionError("Scored a film without a visible panel and one unique cut")
+
+
 def test_dots():
     import chapter_tour as tour
     import numpy as np
@@ -1994,6 +2030,7 @@ def main():
         test_engine_crash(root)
         test_rig_exit(root)
         test_grain()
+        test_moving_grain()
         test_dots()
         test_opening(root)
         test_cabin_cut()
