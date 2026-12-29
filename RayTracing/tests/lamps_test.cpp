@@ -1376,8 +1376,9 @@ int main(int argc, char** argv) {
     const auto cell_at = [&](size_t k) {
       uint32_t w[2] = {};
       memcpy(w, grid.data() + entries_at - (cells - k) * 8, 8);
-      return Cell{w[0] & 0xFFFF, w[0] >> FF7RT_LAMP_CELL_OWN_SHIFT, w[1] & FF7RT_LAMP_CELL_MOST,
-                  w[1] >> FF7RT_LAMP_CELL_LIFTED_SHIFT & FF7RT_LAMP_CELL_MOST, w[1] >> FF7RT_LAMP_CELL_GONE_SHIFT};
+      return Cell{w[0] & 0xFFFF, (w[0] & ~FF7RT_LAMP_CELL_BROAD) >> FF7RT_LAMP_CELL_OWN_SHIFT,
+                  w[1] & FF7RT_LAMP_CELL_MOST, w[1] >> FF7RT_LAMP_CELL_LIFTED_SHIFT & FF7RT_LAMP_CELL_MOST,
+                  w[1] >> FF7RT_LAMP_CELL_GONE_SHIFT};
     };
     const auto entry = [&](size_t k) {
       uint32_t e = 0;

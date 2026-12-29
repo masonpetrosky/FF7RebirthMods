@@ -1370,6 +1370,31 @@ and checks that a pan, a cut or different motion does not merge two lights.
 193 to 48, in the rain recording from 1,509 to 343. Counts in the inn, mine, battle and Chapter 12 flight
 recordings stayed the same. These counts diagnose tracking. They say nothing about noise in the picture.
 
+### Grain through the helicopter window (2026-12-29)
+
+In Chapter 14, about three seconds before the cut to Rufus, the camera looks through a window at the cabin
+ceiling. A separate path tracing run reproduced the moving speckles. With lamp tracking fixed they grew worse
+in both modes. In a diagnostic build, adjacent tiles of the same frame showed the direct light, the diffuse
+bounce, reflections and the complete picture. The patches came from the diffuse bounce on moving surfaces.
+Tracing fresh paths in place of reading the moving cells left them visible. So did tracing just one bounce
+and looking at the picture before depth of field. Tagging the hits by the intensity of the selected lamp
+pointed to the broad exterior spotlight, whose source radius is five metres.
+
+`LampsOverPiStochastic` had traced toward the centre even when only a sliver of the lamp could be seen.
+For a moving hit the shadow ray now samples the projected disc of the source, with squared distance from
+the centre uniform between zero and radius squared. Its length ends on the existing clearance sphere.
+The angular emission, cone and total power stay the same. Static probes keep their centre rays.
+`fit_seen_test --part lamp_draws --gbv` puts a sheet across the middle of a source. The old shader saw
+100% of it. The new one saw 50.6% over 8,192 draws. Fully open and fully blocked points check both ends.
+
+That fixed the ceiling. Over the rear window the moving grain still measured 2.65 luma levels at the
+95th percentile. A few directions account for most of the reflected light there. `PathIndirectChar`
+now uses at least four directions for moving surfaces other than skin, eyes and strands in affected
+cells. `BuildGrid` marks the cells while a drawn light is changing (`FF7RT_LAMP_TELLS`) if its source
+radius is at least one metre and a tenth of its reach, and it would give at least one lux at that
+distance before falloff. These thresholds control work only. The renderer still uses the game's focus
+and DLSS Ray Reconstruction. The shader has no chapter, vehicle or camera coordinates.
+
 ## People's light after a cut (2026-12-26)
 
 With the last shot's light gone, one panel of a door in Chapter 2's opening turned bright some seven pictures after the

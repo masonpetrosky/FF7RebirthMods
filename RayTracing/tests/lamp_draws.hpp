@@ -29,7 +29,8 @@ namespace ff7rt::test {
 // `tlas`: a wall across x, `wall` cm ahead, and the sheet before it from `sheet_from` cm to the side on.
 inline void CheckLampDraws(Gpu& gpu, Checks& check, ID3D12Resource* view, D3D12_GPU_VIRTUAL_ADDRESS tlas, float wall) {
   using Microsoft::WRL::ComPtr;
-  constexpr uint32_t kLamps = 48, kPoints = 96, kLanes = 64, kDraws = 128, kAnswers = 7;  // (lamp_draws.hlsl)
+  constexpr uint32_t kLamps = 49, kPoints = 96, kLanes = 64, kDraws = 128, kAnswers = 7;  // (lamp_draws.hlsl)
+  constexpr uint32_t kAsked = kPoints + 3;
   const float pre[3] = {-61500, 104400, -12450};
   std::mt19937 random(5);
   const auto between = [&](float lo, float hi) {
@@ -37,7 +38,7 @@ inline void CheckLampDraws(Gpu& gpu, Checks& check, ID3D12Resource* view, D3D12_
   };
   std::vector<lamps::Lamp> lamps(kLamps);
   const lamps::LiftSettings rule;
-  for (uint32_t i = 0; i < kLamps; ++i) {
+  for (uint32_t i = 0; i < kLamps - 1; ++i) {
     lamps::Lamp& l = lamps[i];
     l = {};
     const float at[3] = {between(0, wall - 70), between(-600, 600), between(-300, 300)};
@@ -55,6 +56,17 @@ inline void CheckLampDraws(Gpu& gpu, Checks& check, ID3D12Resource* view, D3D12_
       GiveLift({between(2, 15), between(300, 800)}, rule, &l);
     }
   }
+  // A broad source apart from the others. The sheet (fit_seen_test.cpp) ends at y = -125, right across
+  // the middle of the source for a hit there. A shadow ray to the centre alone gives all or nothing.
+  auto& broad = lamps.back();
+  broad.position[0] = wall - 400 - pre[0];
+  broad.position[1] = -125 - pre[1];
+  broad.position[2] = 1900 - pre[2];
+  broad.source_radius = 120;
+  broad.inv_radius = 1.0f / 700;
+  broad.spot_cos = -2;
+  broad.extra = -1;
+  for (float& c : broad.color) c = 1e6f;
   std::vector<uint8_t> bytes(kLamps * sizeof(lamps::Lamp));
   std::memcpy(bytes.data(), lamps.data(), bytes.size());
   lamps::GridStats grid;
@@ -62,6 +74,7 @@ inline void CheckLampDraws(Gpu& gpu, Checks& check, ID3D12Resource* view, D3D12_
   std::vector<float> points;
   for (uint32_t i = 0; i < kPoints; ++i)
     points.insert(points.end(), {wall, between(-450, 450), between(-250, 250), 0, -1, 0, 0, 0});
+  for (float y : {-275.f, -125.f, 25.f}) points.insert(points.end(), {wall, y, 1900, 1, -1, 0, 0, 0});
 
   std::string error;
   ComPtr<ID3D12RootSignature> root;
@@ -81,7 +94,7 @@ inline void CheckLampDraws(Gpu& gpu, Checks& check, ID3D12Resource* view, D3D12_
   given.Attach(gpu.Upload(bytes));
   asked.Attach(gpu.Upload(points));
   none.Attach(gpu.Upload(std::vector<uint32_t>(64)));
-  const size_t floats = size_t{kPoints} * kLanes * kAnswers * 4;
+  const size_t floats = size_t{kAsked} * kLanes * kAnswers * 4;
   out.Attach(gpu.Uav(floats * 4));
   if (!pso || !given || !asked || !none || !out) {
     check(false, "the lamps drawn at random: " + error);
@@ -112,7 +125,7 @@ inline void CheckLampDraws(Gpu& gpu, Checks& check, ID3D12Resource* view, D3D12_
       std::memcpy(&constants[8], &way.most, sizeof(way.most));
       std::memcpy(&constants[9], &alpha, sizeof(alpha));
       list->SetComputeRoot32BitConstants(8, 10, constants, 0);
-      list->Dispatch(kPoints, 1, 1);
+      list->Dispatch(kAsked, 1, 1);
     });
     const auto answers = gpu.ReadArray<float>(out.Get(), floats);
     if (answers.size() != floats) {
@@ -130,12 +143,21 @@ inline void CheckLampDraws(Gpu& gpu, Checks& check, ID3D12Resource* view, D3D12_
                  {"a pixel's beside the lamps' own", 4, 3},
                  {"its gleam", 6, 5}};
     float strongest = 0;  // what one lamp's light beside its own brings at the most, by its strongest colour
-    for (uint32_t p = 0; p < kPoints; ++p) {
+    for (uint32_t p = 0; p < kAsked; ++p) {
       strongest = std::max(strongest, answers[(size_t{p} * kLanes * kAnswers + 3) * 4 + 3]);
       double sums[kAnswers][4] = {};
       for (uint32_t lane = 0; lane < kLanes; ++lane)
         for (uint32_t a = 0; a < kAnswers; ++a)
           for (int k = 0; k < 4; ++k) sums[a][k] += answers[((size_t{p} * kLanes + lane) * kAnswers + a) * 4 + k];
+      if (p >= kPoints) {
+        const float y = points[p * 8 + 1] + 125;
+        const double d2 = 400 * 400 + y * y, x = d2 / (700 * 700), window = 1 - x * x;
+        const double full = 1e6 * window * window * (400 / std::sqrt(d2)) / (d2 * 3.14159265);
+        const double seen = sums[1][0] / (kAll * full);
+        check(std::fabs(seen - (y < 0 ? 1 : y == 0 ? 0.5 : 0)) < 0.02, "bounced light across a wide source");
+        if (y == 0 && picks == 4) std::printf("  broad source half covered, %.1f%% seen\n", 100 * seen);
+        continue;
+      }
       for (auto& kind : kinds) {
         const double of = kind.right == 0 ? kLanes : kAll;  // (the sum over all lamps is one a lane)
         const double weights[3] = {0.2126, 0.7152, 0.0722};

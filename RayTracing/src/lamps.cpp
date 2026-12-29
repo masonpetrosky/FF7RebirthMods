@@ -718,7 +718,7 @@ struct Placed {
   float centre[3], r2;  // its cull sphere
   float own2;           // how far its own light goes, squared, where it has another beside it
   float added, soft;    // that one: its strength (cd), its source's size squared
-  bool gone;
+  bool gone, broad;
   int first[3], last[3];  // the cells round its sphere
 };
 Kind KindOf(const Placed& p, float d2) {
@@ -738,7 +738,8 @@ static_assert(sizeof(GridHeader) * 2 == kGridHeaderBytes, "the grids' headers");
 bool OneGrid(std::vector<Placed>& placed, const float lo[3], const uint32_t dims[3], float cell, uint32_t max_entries,
              size_t start, size_t header_at, std::vector<uint8_t>* out, GridStats* made) {
   constexpr uint32_t kMostCells = std::max(kGridMaxCells, kNearGridSide * kNearGridSide * kNearGridSide);
-  static_assert(kGridMaxEntries <= 0xFFFF && kNearGridMaxEntries <= 0xFFFF);
+  static_assert(kGridMaxEntries < (FF7RT_LAMP_CELL_BROAD >> FF7RT_LAMP_CELL_OWN_SHIFT) &&
+                kNearGridMaxEntries <= 0xFFFF);
   const uint32_t cells = dims[0] * dims[1] * dims[2];
   const float inv = 1.0f / cell;
   // Every cell that a lamp's sphere meets, with the square of how far the lamp is from the cell's box.
@@ -813,6 +814,7 @@ bool OneGrid(std::vector<Placed>& placed, const float lo[3], const uint32_t dims
       const Kind as = KindOf(p, d2);
       const uint32_t entry = write_at[at][as]++;
       list[entry] = i;
+      if (p.broad && (as == kPlain || as == kOwnToo)) table[at * 2] |= FF7RT_LAMP_CELL_BROAD;
       if (as != kOwnToo && as != kAddedAlone) return;
       const float x = d2 / p.r2, window = 1 - x * x;
       adds[entry] = p.added * window * window / (d2 + p.soft + within * within);
@@ -852,6 +854,11 @@ void BuildGrid(const Lamp* lamps, uint32_t count, std::vector<uint8_t>* out, Gri
     CullSphere(l, p.centre, &r);
     p.r2 = r * r;
     p.gone = !(l.color[0] > 0 || l.color[1] > 0 || l.color[2] > 0);
+    // A moving pool of light on the scale of a room can dominate the next bounce. Spend extra samples
+    // while it changes. A metre or more in radius, at least a tenth of its reach and bright enough for
+    // a lux at that distance before the game's falloff. This changes only the sample budget.
+    p.broad = (l.marked & (FF7RT_LAMP_TELLS | FF7RT_LAMP_NOT_DRAWN)) == FF7RT_LAMP_TELLS && l.source_radius >= 100 &&
+              l.source_radius * l.inv_radius >= 0.1f && Candela(l) * 1e4f * l.inv_radius * l.inv_radius >= 1;
     const bool lifted = !(l.spot_cos > -2) && l.spot_scale > 0;
     p.own2 = lifted ? 1 / (l.direction[0] * l.direction[0]) : p.r2;
     p.added = lifted ? l.spot_scale * Candela(l) : 0;

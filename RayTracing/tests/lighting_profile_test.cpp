@@ -2,6 +2,7 @@
 #include "lighting_profile.hpp"
 
 #include <cstdio>
+#include <cstring>
 #include <map>
 #include <string>
 #include <vector>
@@ -136,6 +137,32 @@ int main() {
     other.spot_cos = 0.9f;
     check(follow(30, other) == 1);
     check(follow(30, spot(30, 65), true) == 2);
+
+    // Budget extra rays only in cells that list a changing, broad, bright source. The count in the
+    // same word must still mean exactly one lamp, even in a cell with the high bit set.
+    const auto check_cells = [&](float source, float intensity, uint32_t mark, bool broad) {
+      Lamp light = spot(0, 0);
+      light.inv_radius = 1.0f / 2000;
+      light.source_radius = source;
+      light.color[1] = intensity;
+      light.marked = mark;
+      std::vector<uint8_t> bytes;
+      GridStats grid;
+      BuildGrid(&light, 1, &bytes, &grid);
+      uint32_t listed = 0, boosted = 0;
+      for (size_t k = 0; k < grid.dims[0] * grid.dims[1] * grid.dims[2]; ++k) {
+        uint32_t word;
+        std::memcpy(&word, bytes.data() + kGridHeaderBytes + 8 * k, sizeof(word));
+        listed += (word & ~FF7RT_LAMP_CELL_BROAD) >> FF7RT_LAMP_CELL_OWN_SHIFT;
+        boosted += (word & FF7RT_LAMP_CELL_BROAD) != 0;
+      }
+      check(listed > 0 && listed == grid.entries && boosted == (broad ? listed : 0u));
+    };
+    check_cells(500, 2e7f, FF7RT_LAMP_TELLS, true);
+    check_cells(500, 2e7f, 0, false);
+    check_cells(500, 2e7f, FF7RT_LAMP_TELLS | FF7RT_LAMP_NOT_DRAWN, false);
+    check_cells(25, 2e7f, FF7RT_LAMP_TELLS, false);
+    check_cells(500, 2e5f, FF7RT_LAMP_TELLS, false);
   }
   const auto check_named = [&](bool ok, const std::string& what) {
     if (!ok) std::printf("FAILED: %s\n", what.c_str());

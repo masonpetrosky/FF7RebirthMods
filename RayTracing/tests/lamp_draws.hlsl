@@ -41,7 +41,7 @@ void Basis(float3 n, out float3 t, out float3 b) {
 #include "../src/scene_rays.hlsli"
 #include "../src/lamps.hlsli"
 
-static const uint kLanes = 64, kDraws = 128, kAnswers = 7, kEverything = 0xFF;
+static const uint kLanes = 64, kDraws = 128, kAnswers = 7, kEverything = 0xFF, kStatic = 0x02;
 static const float kBias = 1;  // cm off the surface
 
 float Luminance(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
@@ -50,6 +50,8 @@ void Add(inout float4 sum, float3 light) { sum += float4(light, Luminance(light)
 
 [numthreads(kLanes, 1, 1)] void Main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
   const float3 at = Points[group.x * 2].xyz, n = Points[group.x * 2 + 1].xyz;
+  // Static probes compare with the exact centre-ray sum. The last three points ask as moving surfaces do.
+  const uint mask = Points[group.x * 2].w > 0 ? kEverything : kStatic;
   uint state = (group.x * kLanes + lane + 1) * 0x9E3779B9u;
   Pcg(state);
   bool marked = false;
@@ -62,8 +64,8 @@ void Add(inout float4 sum, float3 light) { sum += float4(light, Luminance(light)
   shine.matt = 0.3;
   for (uint i = 0; i < kDraws; ++i) {
     uint marks;
-    Add(one, LampsOverPiStochastic(at, n, kBias, kEverything, pre, state));
-    Add(marking, LampsOverPiStochastic(at, n, kBias, kEverything, pre, state, marks, true));
+    Add(one, LampsOverPiStochastic(at, n, kBias, mask, pre, state));
+    Add(marking, LampsOverPiStochastic(at, n, kBias, mask, pre, state, marks, true));
     uint lamp;
     float3 light, gleam;
     if (AddedLight(at, n, pre, picks, most, shine, state, lamp, light, gleam) &&

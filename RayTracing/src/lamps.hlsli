@@ -6,7 +6,8 @@
 // SphereHorizonCosWrap); irradiance = Color x window x spot x N.L / max(1, d^2), and what a lamp has been given beside
 // its own light (lamp_light.hlsli). Seen through one shadow ray from the hit toward the light, stopped kLampClearance
 // short of its source sphere where the game leaves the lamp unshadowed (a bulb inside a fitting of the environment's
-// geometry would otherwise light nothing), and at the sphere where it does not (light_origin.hlsli, LampStop). A hit
+// geometry would otherwise light nothing), and at the sphere where it does not (light_origin.hlsli, LampStop).
+// Hits on moving surfaces sample the projected source for visibility (LampsOverPiStochastic). A hit
 // tests only the lamps its cell of the lamps' world grid lists (lamp_grid.hlsli).
 // Include after scene_rays.hlsli; the includer declares, before including:
 //   ByteAddressBuffer LampsIn;  // lamps::Lamp records, 64 bytes each, then their grid
@@ -259,11 +260,26 @@ float3 LampsOverPiStochastic(float3 hit, float3 n, float bias, uint mask, float3
   const float4 b = asfloat(LampsIn.Load4(pick_at + 16));
   const float3 to = TranslateLight(a.xyz, pre) - hit;
   const float d = length(to);
-  const float tmax = d - LampStopOf(pick_at, b.w);
+  const float stop = LampStopOf(pick_at, b.w);
+  float tmax = d - stop;
   if (tmax > 0) {
     RayDesc shadow;
     shadow.Origin = hit + n * bias;
-    shadow.Direction = to / max(d, 1e-4);
+    shadow.Direction = to / d;
+    // Moving hits (draws::kDynamic in the shadow mask) can see a sliver of a broad lamp through a window.
+    // A ray to its centre gave them the whole lamp or none. In Chapter 14 the few hits that saw it lit
+    // the helicopter ceiling in moving patches. Keep the lamp's power and cone. Sample visibility once
+    // over its projected disc, uniformly in area, and stop at the same clearance sphere on every ray.
+    if ((mask & 0x04u) != 0 && b.w > 0) {
+      float3 t, bitangent;
+      Basis(shadow.Direction, t, bitangent);
+      const float r2 = Random(state) * b.w * b.w;
+      const float phi = 2 * 3.14159265 * Random(state);
+      // The perpendicular distance from the sampled ray to the lamp centre is sqrt(r2).
+      const float along = sqrt(max(0, d * d - r2));
+      shadow.Direction = (along * shadow.Direction + sqrt(r2) * (cos(phi) * t + sin(phi) * bitangent)) / d;
+      tmax = along - sqrt(max(0, stop * stop - r2));
+    }
     shadow.TMin = 0;
     shadow.TMax = tmax;
     RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;

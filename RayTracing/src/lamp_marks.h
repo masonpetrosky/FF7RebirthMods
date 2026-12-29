@@ -23,6 +23,8 @@
 // light reaches it; then how many of those have no other light, how many lamps' light beside their own reaches it, and
 // how many are gone (so many or more).
 #define FF7RT_LAMP_CELL_OWN_SHIFT 16
+// Top bit of the first word. A broad, bright lamp is changing here (PathIndirectChar).
+#define FF7RT_LAMP_CELL_BROAD 0x80000000u
 #define FF7RT_LAMP_CELL_LIFTED_SHIFT 11
 #define FF7RT_LAMP_CELL_GONE_SHIFT 22
 #define FF7RT_LAMP_CELL_MOST 2047u

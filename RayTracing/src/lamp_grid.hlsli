@@ -21,6 +21,7 @@ struct LampLists {
   uint plain;    // so many of them have no other
   uint lifted;   // the lamps whose light beside their own does, from the `plain`-th on
   uint all;
+  bool broad;  // a broad, bright lamp is changing here
 };
 
 // The cell of `world` (cm). False where no lamp reaches: no lamps, or past every lamp's sphere.
@@ -46,7 +47,8 @@ bool LampCell(float3 world, out LampLists c) {
   const uint at = (uint(cell.z) * dims.y + uint(cell.y)) * dims.x + uint(cell.x);
   const uint2 list = LampsIn.Load2(c.entries - (dims.x * dims.y * dims.z - at) * 8);
   c.first = list.x & 0xFFFFu;
-  c.own = list.x >> FF7RT_LAMP_CELL_OWN_SHIFT;
+  c.own = (list.x & ~FF7RT_LAMP_CELL_BROAD) >> FF7RT_LAMP_CELL_OWN_SHIFT;
+  c.broad = (list.x & FF7RT_LAMP_CELL_BROAD) != 0;
   c.plain = list.y & FF7RT_LAMP_CELL_MOST;
   c.lifted = (list.y >> FF7RT_LAMP_CELL_LIFTED_SHIFT) & FF7RT_LAMP_CELL_MOST;
   c.all = c.plain + c.lifted + (list.y >> FF7RT_LAMP_CELL_GONE_SHIFT);

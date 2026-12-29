@@ -257,6 +257,7 @@ SceneryPixel SceneryPixelAt(uint2 id, uint2 rect_size) {
 
   bool is_metal = false;
   bool more_rays = false;  // skin and eyes, and what is bright (PathIndirectChar)
+  bool broad = false;
   if (valid) {
     at.surface = SurfaceAt(int2(pixel), device_z);
     at.normal = SeenNormal(normalize(GBufferA.Load(int3(pixel, 0)).xyz * 2 - 1),
@@ -268,6 +269,11 @@ SceneryPixel SceneryPixelAt(uint2 id, uint2 rect_size) {
     const bool is_skin = GameSkin(model) || model == 2u;
     more_rays = FineDiffuse(model) || BrightPixel(int2(pixel));
     at.kind = (FineDiffuse(model) || model == kGameHair) ? 2u : DynamicSurfaceKind(at.surface);
+    if (at.kind == 2u && !BodyPixel(int2(pixel), model)) {
+      LampLists cell;
+      broad = LampCell(at.surface - ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz, cell) && cell.broad;
+      more_rays = more_rays || broad;
+    }
     at.raise = EyeRaise(at.surface, at.normal, at.kind != 0u, idx ^ rays_and_frame);
     is_metal = model != kGameHair && model != 0u && !is_skin && metallic >= 0.99;
     // Where the game owns the reflection, devote the sample entirely to diffuse light.
@@ -285,7 +291,7 @@ SceneryPixel SceneryPixelAt(uint2 id, uint2 rect_size) {
   const bool defer_spec = valid && at.need_spec;
   const bool defer_char = valid && is_char && !is_metal;
   const uint packed_spec = id.x | (id.y << 15) | (is_char ? 0x40000000u : 0u) | (is_metal ? 0x80000000u : 0u);
-  const uint packed_char = id.x | (id.y << 15) | (at.need_spec ? 0x40000000u : 0u);
+  const uint packed_char = id.x | (id.y << 15) | (at.need_spec ? 0x40000000u : 0u) | (broad ? 0x80000000u : 0u);
 
   const uint s_lanes = WaveActiveCountBits(defer_spec), s_before = WavePrefixCountBits(defer_spec);
   uint s_base = 0;
@@ -722,8 +728,11 @@ static const uint kBrightBoost = BRIGHT_BOOST;  // a power of two: white cloth's
   const uint boost = subsurface ? (samples_pitch >> 16) & 3u : 0u;
   const uint more = subsurface ? min(1u, boost) : BrightPixel(int2(pixel)) ? kBrightBoost - min(1u, quality >> 1) : 0u;
   const uint normal = quality >= 2u ? 2u : 1u;
-  const uint d_rays =
-      (test_bits & 16u) != 0 ? 8u << boost : normal << max(more, min(1u, more) + (warming ? 1u : 0u));
+  // On the cabin wall a few directions see most of the light. While the lamp moves, use at least
+  // four directions from the same net as white cloth. The samples still carry the full light.
+  const uint least = (packed & 0x80000000u) != 0 ? 4u : 1u;
+  const uint d_rays = max(least,
+      (test_bits & 16u) != 0 ? 8u << boost : normal << max(more, min(1u, more) + (warming ? 1u : 0u)));
   const bool net = (test_bits & 256u) == 0;
   float3 diff_rad = 0;
   float diff_first_t = -1.0;
