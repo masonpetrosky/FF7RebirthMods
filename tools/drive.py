@@ -11,8 +11,9 @@ open  starts the game with that save and that lighting (cabin_sweep.lighting_set
 send  carries out the steps in the open session and prints the picture taken after them, FOLDER/NAME.jpg.
 
 Steps: a key by its name, *N to repeat it (enter, up, down, left, right, space, tab, back, shift, f2, home, a letter or
-a number); hold=KEYS,SECONDS (letters held together); face=HEADING (the camera turned until it looks that way, to a
-degree or two: what the add-on's log calls its heading, printed with every step while our GI is on); tilt=PITCH (the
+a number, and f15, f16, f17 and k233 for what --ini binds to them); hold=KEYS,SECONDS (letters held together);
+face=HEADING (the camera turned until it looks that way, to a degree or two: what the add-on's log calls its heading,
+printed with every step while our GI is on); tilt=PITCH (the
 same up and down, + up, as far as the game lets it); turn=SPEED,SECONDS (turned blindly, pixels every 1/100 s, - to the
 left: a slow frame loses some of it); move=X,Y (the pointer, in the pixels of the pictures this makes, 1280 x 720: home
 opens ReShade's window, and what is clicked there goes back with the settings at the close); click, rightclick;
@@ -51,6 +52,8 @@ from PIL import Image
 KEYS = {
     "enter": 0x0D, "space": 0x20, "back": 0x08, "tab": 0x09, "shift": 0x10, "up": 0x26, "down": 0x28, "left": 0x25,
     "right": 0x27, "home": 0x24, "f2": 0x71, "f6": 0x75, "f8": 0x77, "f9": 0x78,
+    # Test keys, for what the session's --ini gives them (docs/keys.md): no keyboard here has them.
+    "f15": 0x7E, "f16": 0x7F, "f17": 0x80, "k233": 233,
     **{c: ord(c.upper()) for c in "abcdefghijklmnopqrstuvwxyz0123456789"},
 }  # fmt: skip
 EXTENDED = ("up", "down", "left", "right", "home")

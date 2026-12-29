@@ -22,6 +22,11 @@
 // instead of the hair, and the upscaler, which goes by the jitter, shows each of them as a square.
 // What lies behind the hair is kept the same way, with how often it is seen: through deep hair one pixel in hundreds
 // shows it for one frame, and a bright room behind dark hair flashed up around each of them.
+// Ray-traced light comes here as noise that Ray Reconstruction cleans afterwards: a wall is dark but for single pixels a
+// hundred times as bright. Averaged, each of those was a round spot at the hair's edge for some ten frames, no noise any
+// more but a light, and stayed in the picture as a spark (docs/layered-hair.md, "Sparks before ray-traced light"). So
+// with g_noise only the usual light behind the hair is averaged. What is over it goes on as it came, to single pixels,
+// as often as the hair lets it through.
 //
 // What the game draws see-through (glass, smoke) comes after the fog and so after Resolve, tested against the depth of
 // the hair it shows at a pixel: a window tints its room between the strands only where the game left the room visible.
@@ -46,6 +51,7 @@ cbuffer Params : register(b0) {
   float g_history;         // the most a kept light counts, in weights of one frame's (0: none is kept)
   uint g_later;            // 1: Finish follows
   float2 g_jitter_back;    // the camera's jitter of the frame before less this one's, in pixels
+  uint g_noise;            // the scene is ray tracing's noise, still to be cleaned: a number of this frame's own. 0: not
 };
 
 static const uint kLevels = 6;
@@ -54,6 +60,10 @@ static const int kReach = 2;
 static const uint kKept = 2;
 static const float kBackShare = 0.125;  // what one frame counts in what is kept of the back
 static const float kBackMost = 2.0;     // it shows at most this many times as much as it is seen round the pixel
+// With g_noise: what lies behind counts as usual up to this many times the square of its mean root (which one pixel of
+// many hardly moves), with what is kept as half of the pixels round it.
+static const float kUsual = 2.0;
+static const float kUsualKept = 0.5;
 // The relative depth difference at which a kept light counts 1/e: strands lie millimetres apart, and a wide one mixes
 // their light (a tenth of the fine detail at 0.004); but a strand that moves on the screen moves in depth too, about
 // 0.0006 for a pixel (its size against the distance), and a tight one then drops the light.
@@ -162,6 +172,21 @@ float2 Before(int2 q, float2 center) {
   if (all(stored <= 0.0)) return center;
   const float2 moved = (stored - 32767.0 / 65535.0) / (0.499 * 0.5);
   return center - moved * float2(0.5, -0.5) * float2(g_size);
+}
+
+// How much of a light is no more than `most`.
+float Within(float3 light, float most) { return min(1.0, most / max(Luminance(light), 1e-6)); }
+
+// Two numbers of this pixel's in this frame, 0 to 1 (pcg3d; Jarzynski and Olano, "Hash Functions for GPU Rendering").
+float2 Random(uint2 p) {
+  uint3 v = uint3(p, g_noise) * 1664525u + 1013904223u;
+  v.x += v.y * v.z;
+  v.y += v.z * v.x;
+  v.z += v.x * v.y;
+  v ^= v >> 16;
+  v.x += v.y * v.z;
+  v.y += v.z * v.x;
+  return float2(v.xy >> 8) / 16777216.0;
 }
 
 [numthreads(8, 8, 1)]
@@ -347,10 +372,44 @@ void Resolve(uint2 p : SV_DispatchThreadID) {
   // What lies behind the hair, at the pixel itself and those round it, and how much of them show it.
   float4 back = 0.0;
   float seen = 0.0;
+  // Of one pixel round it, what is over the usual; and how many of them show what lies behind. (One bright pixel among
+  // deep hair must not go to all round it: those copies are a spot again.)
+  float4 single = 0.0;
+  const float2 random = Random(p);
   const float left = 1.0 - covered;
   if (left > 0.002) {
     const float farther = last * (1.0 - 1e-5);
-    float all_round = 0.0;
+    float all_round = 0.0, most = 1e30;
+    if (g_noise != 0) {
+      const bool known_before = kept_back_near > 0.01 && kept_back.a > 1e-5;
+      float roots = 0.0, there_all = 0.0, draw = random.x;
+      [loop] for (y = -kReach; y <= kReach; ++y) {
+        [loop] for (x = -kReach; x <= kReach; ++x) {
+          const int2 q = int2(p) + int2(x, y);
+          if (any(q < 0) || any(q >= int2(g_size))) continue;
+          const float w = exp(-0.7 * dot(float2(x, y), float2(x, y)));
+          all_round += w;
+          if (g_depth[q] >= farther || g_id[0][q] > 0.0) continue;
+          const float3 there = g_light[0][q].rgb;
+          there_all += w;
+          roots += w * sqrt(max(Luminance(there), 0.0));
+          // One of them, each as likely as it counts.
+          const float takes = w / there_all;
+          if (draw < takes) {
+            single.rgb = there;
+            draw /= takes;
+          } else {
+            draw = (draw - takes) / max(1.0 - takes, 1e-6);
+          }
+        }
+      }
+      const float before_counts = kUsualKept * all_round;
+      if (known_before) roots += before_counts * sqrt(max(Luminance(kept_back.rgb / kept_back.a), 0.0));
+      roots /= there_all + before_counts;
+      most = kUsual * roots * roots;
+      single = float4(single.rgb * (1.0 - Within(single.rgb, most)), there_all / max(all_round - 1.0, 1e-3));
+      all_round = 0.0;
+    }
     [loop] for (y = -kReach; y <= kReach; ++y) {
       [loop] for (x = -kReach; x <= kReach; ++x) {
         const int2 q = int2(p) + int2(x, y);
@@ -358,7 +417,9 @@ void Resolve(uint2 p : SV_DispatchThreadID) {
         const float w = exp(-0.7 * dot(float2(x, y), float2(x, y)));
         all_round += w;
         // (Hair round it is none of what lies behind: any at this pixel is in its layers.)
-        if (g_depth[q] < farther && g_id[0][q] <= 0.0) back += float4(g_light[0][q].rgb, 1.0) * w;
+        if (g_depth[q] >= farther || g_id[0][q] > 0.0) continue;
+        const float3 there = g_light[0][q].rgb;
+        back += float4(there * Within(there, most), 1.0) * w;
       }
     }
     back /= all_round;
@@ -395,6 +456,7 @@ void Resolve(uint2 p : SV_DispatchThreadID) {
     weight += shows;
   }
   color /= weight;
+  if (own_id > 0.0 && random.y < min(shows / weight, single.a)) color += single.rgb;
   g_out[p] = float4(color, scene.a);
   if (g_later != 0) g_out_mixed[p] = float4(color, shows / weight);
 }

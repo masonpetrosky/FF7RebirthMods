@@ -1122,6 +1122,8 @@ void RunPendingComposite(command_list* cmd_list, CmdState* st) {
   const uint64_t asked = g_snapshot_asked.load();
   settings.present = g_presents.load();
   settings.snapshot = asked != 0 && settings.present <= asked + kRetirePresents;
+  // (Ray Reconstruction alone asks for the colour before, and it runs where the light is ray-traced. NPC Motion.)
+  settings.noise = settings.snapshot ? static_cast<uint32_t>(settings.present) | 0x80000000u : 0;
   // Out of the render-target state nothing see-through is drawn into it any more.
   settings.later = g_soft_later.load() && st->pending_state == D3D12_RESOURCE_STATE_RENDER_TARGET;
   if (st->pending_state != D3D12_RESOURCE_STATE_RENDER_TARGET) {

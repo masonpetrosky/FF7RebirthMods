@@ -740,6 +740,83 @@ int CheckKeptLight(Gpu& gpu) {
   return failures;
 }
 
+// Ray tracing's noise behind thin hair: a wall dark but for one pixel in fifty, two hundred times as bright and another
+// one every frame. As noise it must come out with the same light, and not as spots that stay from frame to frame.
+int CheckNoise(Gpu& gpu) {
+  constexpr int kW = 96, kH = 48, kFrames = 48, kEdge = 4;
+  constexpr float kBright = 40;
+  const Strand strand = MakeStrand(100, 100, 0, 0, 0.05f);
+  D3D12_CPU_DESCRIPTOR_HANDLE rtv = {};
+  ID3D12Resource* const velocity = CreateScene(gpu.device, kW, kH, DXGI_FORMAT_R16G16_UNORM, &rtv);
+  if (velocity == nullptr) return 1;
+  const float still[4] = {32767.0f / 65535.0f, 32767.0f / 65535.0f, 0, 0};
+  gpu.cmd->ClearRenderTargetView(rtv, still, 0, nullptr);
+  const auto readable = Transition(velocity, kTarget, kRead);
+  gpu.cmd->ResourceBarrier(1, &readable);
+  struct Seen {
+    double light = 0, lit = 0, stay = 0;  // the mean; pixels of hair with a spot; those with one the frame before too
+    double wall = 0;                      // the mean of the wall as painted
+  };
+  const auto run = [&](bool noise) {
+    Frame frame(gpu, kW, kH, DXGI_FORMAT_R16G16B16A16_FLOAT);
+    SoftEdges::Settings settings;
+    settings.velocity = velocity;
+    std::mt19937 random(7);
+    std::vector<bool> before(static_cast<size_t>(kW) * kH);
+    Seen seen;
+    double walls = 0, shown = 0;
+    for (int n = 0; n < kFrames; ++n) {
+      std::vector<D3D12_RECT> wall, bright;
+      std::vector<bool> hair(before.size(), true);
+      for (LONG y = 0; y < kH; ++y)
+        for (LONG x = 0; x < kW; ++x) {
+          if (static_cast<float>(random() % 1000) < 1000 * strand.albedo.c[3] / settings.tune[3]) continue;
+          const bool spike = random() % 50 == 0;
+          (spike ? bright : wall).push_back({x, y, x + 1, y + 1});
+          walls += spike ? kBright : 0.2;
+          ++shown;
+          hair[static_cast<size_t>(y) * kW + static_cast<size_t>(x)] = false;
+        }
+      frame.soft.Clear(gpu.cmd);
+      frame.Paint(Draw({strand}, 0.01f, {{0.2f, 0.2f, 0.2f, 1}}, 0.1f, 1), {{0, 0, kW, kH}}, false);
+      frame.Paint(Draw({strand}, 0.01f, {{0.2f, 0.2f, 0.2f, 1}}, 0.95f, 1), wall);
+      frame.Paint(Draw({strand}, 0.01f, {{kBright, kBright, kBright, 1}}, 0.95f, 1), bright);
+      ++settings.present;
+      settings.noise = noise ? static_cast<uint32_t>(n) + 1 : 0;
+      frame.Composite(settings);
+      const auto texels = frame.Read(frame.scene, kTarget, 8);
+      if (n < 8) continue;
+      std::vector<bool> now(before.size());
+      for (int y = kEdge; y < kH - kEdge; ++y)
+        for (int x = kEdge; x < kW - kEdge; ++x) {
+          const auto* half = reinterpret_cast<const uint16_t*>(texels.data() + static_cast<size_t>(y) * frame.Pitch(8));
+          const float value = FromHalf(half[static_cast<size_t>(x) * 4]);
+          const size_t at = static_cast<size_t>(y) * kW + static_cast<size_t>(x);
+          seen.light += value;
+          // (The wall's own bright pixels count for the next frame alone: none is there in both but by chance.)
+          now[at] = hair[at] && value > 0.8f;
+          seen.lit += now[at];
+          seen.stay += now[at] && before[at];
+        }
+      before = now;
+    }
+    const double pixels = static_cast<double>(kFrames - 8) * (kW - 2 * kEdge) * (kH - 2 * kEdge);
+    return Seen{seen.light / pixels, seen.lit / pixels, seen.stay / pixels, walls / shown};
+  };
+  const Seen averaged = run(false), noise = run(true);
+  velocity->Release();
+  const double share = std::min(strand.albedo.c[3] / SoftEdges::Settings().tune[3], 1.0f);
+  const double want = share * strand.albedo.c[0] + (1 - share) * noise.wall;
+  const bool ok = std::fabs(noise.light / want - 1) < 0.04 && noise.stay < 0.1 * averaged.stay && averaged.stay > 0.01;
+  std::printf(
+      "noise behind thin hair: light %.4f, averaged %.4f, expected %.4f; hair with a bright spot %.2f%%, averaged "
+      "%.2f%%; the frame "
+      "before too %.3f%%, averaged %.3f%%%s\n",
+      noise.light, averaged.light, want, noise.lit * 100, averaged.lit * 100, noise.stay * 100, averaged.stay * 100,
+      ok ? "" : "  <-- FAIL");
+  return !ok;
+}
+
 // Glass between the hair and the wall, drawn after the hair's blend and only where the game shows the wall, and smoke
 // before both: as if the wall had been tinted from the start and the smoke added last. With the light kept and without.
 int CheckGlass(Gpu& gpu, bool kept, float smoke) {
@@ -909,7 +986,8 @@ int CheckRandomFrames(Gpu& gpu) {
 
 // The clears' and the passes' own time (GPU timestamps): the medians of 41, `share` of the picture's height a head of
 // hair three strands deep.
-std::pair<double, double> Times(Gpu& gpu, int width, int height, float share, bool snapshot, bool later, bool keep) {
+std::pair<double, double> Times(Gpu& gpu, int width, int height, float share, bool snapshot, bool later, bool keep,
+                                bool noise = false) {
   constexpr uint32_t kRuns = 41;
   Frame frame(gpu, width, height, DXGI_FORMAT_R11G11B10_FLOAT);
   if (!frame.ok) return {-1, -1};
@@ -933,6 +1011,7 @@ std::pair<double, double> Times(Gpu& gpu, int width, int height, float share, bo
   const Color wall = {{0.25f, 0.25f, 0.25f, 1.0f}};
   SoftEdges::Settings settings;
   settings.snapshot = snapshot;
+  settings.noise = noise;
   UINT64 frequency = 1;
   gpu.queue->GetTimestampFrequency(&frequency);
   settings.later = later;
@@ -989,11 +1068,12 @@ int Time() {
       const auto [again, both] = Times(gpu, width, height, share, true, false, false);
       const auto [once_more, finished] = Times(gpu, width, height, share, false, true, false);
       const auto [and_again, all] = Times(gpu, width, height, share, true, true, true);
+      const double noisy = Times(gpu, width, height, share, true, true, true, true).second;
       std::printf(
           "%dx%d, hair over %2.0f%% of the height: clears %.3f ms, passes %.3f ms, with the colour before %.3f ms, "
-          "finished later %.3f ms, all of it with the light kept %.3f ms\n",
+          "finished later %.3f ms, all of it with the light kept %.3f ms, before ray-traced light %.3f ms\n",
           width, height, static_cast<double>(share) * 100, std::min({clear, again, once_more, and_again}), alone, both,
-          finished, all);
+          finished, all, noisy);
     }
   return 0;
 }
@@ -1027,7 +1107,7 @@ int main(int argc, char** argv) {
   }
 
   Gpu gpu(device);
-  int failures = CheckHalfStrand(gpu) + CheckKeptLight(gpu);
+  int failures = CheckHalfStrand(gpu) + CheckKeptLight(gpu) + CheckNoise(gpu);
   for (const float smoke : {0.0f, 0.3f}) failures += CheckGlass(gpu, false, smoke) + CheckGlass(gpu, true, smoke);
   failures += CheckRandomFrames(gpu);
 

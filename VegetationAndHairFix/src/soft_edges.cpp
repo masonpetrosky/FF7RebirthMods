@@ -47,8 +47,9 @@ struct Params {
   float tune[SoftEdges::Settings::kTunes];
   uint32_t later;
   float jitter_back[2];
+  uint32_t noise;
 };
-static_assert(sizeof(Params) == 56);
+static_assert(sizeof(Params) == 60);
 
 template <typename T>
 void Release(T*& p) {
@@ -451,6 +452,7 @@ void SoftEdges::Composite(ID3D12GraphicsCommandList* cmd, ID3D12Resource* scene,
   params.debug = settings.debug;
   std::copy_n(settings.tune, Settings::kTunes, params.tune);
   std::copy_n(settings.jitter_back, 2, params.jitter_back);
+  params.noise = settings.noise;
   const auto layers = [&](const Table& table) {  // (and the scene's depth)
     for (uint32_t i = 0; i < kTargets; ++i) {
       WriteLayersSrv(table, i, targets_[i], kTargetFormats[i]);

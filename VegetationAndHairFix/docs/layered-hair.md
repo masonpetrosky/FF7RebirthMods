@@ -202,6 +202,37 @@ later. All passes at 1920x1080 inside: hair over 30% of the height 0.19 ms, a cl
 
 Single dark pixels that stay in place are mostly the shaded undersides of strands seen through a gap; the game has them.
 
+## Sparks before ray-traced light (2026-12-29)
+
+The user, in Cosmo Canyon's inn with the lighting on: "Tifa's hair. There are little flashes around the edges." Points on
+the outline jumped to 300 to 750 nits before a wall of 10 to 55 and faded over some ten frames.
+
+**Cause:** `Resolve`, not the lighting. Ray-traced light is noise until Ray Reconstruction has cleaned it: a wall is dark
+but for single pixels a hundred times as bright. What lies behind the hair was the mean of 5x5 such pixels, kept for some
+eight frames. So each bright one became a round spot that stayed: no noise any more, but a light, and Ray Reconstruction
+kept it. (Seen in its input, guide view 7. With `SoftEdges=0` the sparks are gone.)
+
+**Cure** (`g_noise`, on while Ray Reconstruction asks for the colour before the hair; the picture without it is what it
+was): what lies behind is split. Up to twice its usual light (the square of the mean root, which one pixel of many hardly
+moves) it is averaged as before. What is over that goes on raw, to single pixels: one of the 5x5, drawn at random, as
+often as the hair lets it through and never oftener than the wall is seen round the pixel.
+
+Frozen, 60 frames at 4K, sparks over 8 nits and over 100, path tracing and ray tracing:
+
+| Version | Path tracing | Ray tracing |
+|---|---|---|
+| Before | 33, 6 | 35, 7 |
+| **Now** (path tracing twice) | 16 and 7, 0 | 20, 0 |
+| The game's hair | 1, 0 | |
+
+In play, over 100 nits: 0.06 a frame, before 0.57. Strands over skin are as smooth as before, and the light where hair is
+thin is the same (1.06 times the game's, before 1.05). Costa del Sol in full sun: no sparks before or now. It takes
+0.01 ms, at most 0.10 ms (thin hair over 90% of the height at 1920x1080 inside).
+
+Tried and left: everything raw (7 to 10 sparks, but grain on strands over skin); no mean over frames (13 sparks); raw light
+without the last limit (3 over 100 nits: one bright pixel seen deep in the hair went to all round it, a spot again).
+`softedges_test` has the case ("noise behind thin hair"): the right light within 4%, and no spot that stays.
+
 ## Traps
 
 - "Behind" must never be hair of the same lock a hair deeper: beads of grain at the tips. Only pixels that show no hair

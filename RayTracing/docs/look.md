@@ -67,15 +67,12 @@ White is what the camera shows as white, 1 / pre-exposure. A lamp's strength is 
 ## Open
 
 - The line of sun in the aircraft's cabin (check 4), and specks of the same light on the fur of Barret's collar.
-- **Sparks along hair** (the user saw them in Cosmo Canyon's inn, 2026-12-29; both modes): single points on the hair's
-  outline before a bright wall jump to 300 to 750 nits, where the wall has 10 to 55, and fade over some ten frames, the
-  game's clock held too. They stay without the sun, without the lamps, without the sky, without all three, without the
-  characters' bounced light, and with either of the bounced light and the reflections alone. They are gone with the
-  shadows and ambient occlusion alone. So no one light makes them. To be looked at first: a pixel at the edge that has
-  the wall's light with the hair's guides for Ray Reconstruction, or the other way round.
 - **Patches of light that come and go** on the far ceiling, the floor and the railing of the same hall (the user, the
   same day): in 15% of that part of the picture the light moves by more than 5% within 40 frames, the clock held; 1%
   with the bounced light off, 3% without the sun. So it is mostly the sun's bounced light, through one small opening.
+  Once all the hair in view grew some 40% brighter between two films a minute apart, the clock held as well.
+- **Specks on shaded stone in ray tracing** (Costa del Sol's promenade, 2026-12-29, the clock held): some 240 to 360
+  faint points of up to 100 nits in 60 frames, on walls and paving in the shade. Path tracing has 3 to 5 there.
 - **Fires whose light the game made a point.** The brazier by Cosmo Canyon's weapon shop burns and lights nothing, in the
   game's light as in ours: its lamp has 5 cd, reaches 1.5 m and is as orange as a fire, but its source is 1 cm, and the
   fire rule (`Fire`, `lamp_lift.cpp`) wants more than 2. The inn's torches (3 cm) pass and look right: beside one, Tifa's

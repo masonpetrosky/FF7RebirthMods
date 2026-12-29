@@ -41,6 +41,9 @@ class SoftEdges {
     float jitter_back[2] = {};
     // Ray Reconstruction needs the colour before transparency. Its format is known only after the blend.
     bool snapshot = false;
+    // `scene` is ray tracing's noise, which Ray Reconstruction cleans after the blend: another number, over 0, every
+    // frame. 0: it is not.
+    uint32_t noise = 0;
     uint64_t present = 0;  // the present count, for what the blend replaces (ReleaseRetired)
     // Finish follows once the game has drawn what is see-through. Until then `scene` shows no hair where the game's own
     // draw left what lies behind it.
