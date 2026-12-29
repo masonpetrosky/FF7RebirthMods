@@ -13,7 +13,24 @@ In the Chapter 12 flight with the game's lighting this gave 112.7 FPS at 1× (`p
 117.1 with FG off (`native`) and 72 rendered at the old 144 target (`light`). The trial log in
 `prefer` prints only the Reflex limit. Later builds print both values.
 Keep VSync a separate choice. The local runtime reported dynamic support but no application VSync
-support. Driver profiles were left alone. See [the hooks and tests](NpcMotion/docs/dlss-models.md#dynamic-frame-generation-2026-12-29).
+support. See [the hooks and tests](NpcMotion/docs/dlss-models.md#dynamic-frame-generation-2026-12-29).
+
+**240 Hz comparison, original game lighting.** These were temporary test builds. Each row is one
+47-second Chapter 12 flight at 4K HDR, DLSS Performance, RTX 5070 Ti, G-SYNC active. The mod's
+defaults are unchanged. The mod never edits driver profiles.
+
+| Local capture | Requested target / Reflex limit | Driver VSync | Mean rendered FPS | Mean displayed FPS |
+| --- | --- | --- | ---: | ---: |
+| `auto120cap226` | 120 / 226 | Off | 107.3 | 125.9 |
+| `auto240driverOff` | 240 / 240 | Off | 75.8 | 230.1 |
+| `auto240driverOn` | 240 / 240 | On | 61.3 | 218.7 |
+
+[Streamline](https://github.com/NVIDIA-RTX/Streamline/blob/v2.14.16/docs/ProgrammingGuideDLSS_G.md#63-enabling-dynamic-multi-frame-generation)
+chooses its own target near refresh with VSync. The driver confirmed VSync in the last run.
+Output usually settled near 225 FPS, with 4× for 69% of the run. A shot that ran at 120 FPS at 1×
+then rendered 56 FPS. PresentMon cannot confirm visible tearing. Both per-game profiles were
+restored and checked after the approved comparison. See [the profile lookup note](docs/harness-issues.md).
+The chart and its script are `vsync-flight.png` and `plot_vsync.py` in the local capture folder below.
 
 Local Chapter 12 runs are in `captures/rooms/real/dynamic/`. For a repeat, stage
 `build/test_saves/fg_2x.device` as in `NpcMotion/tools/nvidia_files_session.py` with the game closed,
