@@ -14,8 +14,8 @@ analyse tells the two kinds apart by the clock: a generated picture and the game
         over those pixels (of the box), how far each kind is from it, and the worst picture of each.
 picture puts the same part of several pictures one above the other, as SDR colour (PICTURE: a number, or "game" or
         "generated" for the worst of that kind).
-Each preset (DlssFgPresetB=0 or 1) needs a session of its own: the game sends its Frame Generation options once. What came
-of it on 2026-12-27: docs/dlss-models.md.
+Use a separate session for each preset (DlssFgPresetB=0 or 1). Leave DynamicFG=0 for the fixed 2x comparison.
+See docs/dlss-models.md for the 2026-12-27 results.
 """
 
 import argparse

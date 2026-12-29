@@ -56,6 +56,11 @@
 
 using namespace reshade::api;
 
+extern "C" __declspec(dllexport) int FF7NM_DynamicFg(int target, bool* vsync) {
+  return npcmotion::dlss_fg::DynamicFg(target, vsync);
+}
+static_assert(std::is_same_v<decltype(&FF7NM_DynamicFg), ff7r::links::DynamicFgFn>);
+
 extern "C" __declspec(dllexport) void FF7NM_MeshViews(void* api_device, unsigned long long table, unsigned count,
                                                       unsigned long long* views) {
   auto* dev = static_cast<device*>(api_device);
@@ -1680,6 +1685,7 @@ void Unloaded(bool process_ending) {
 
 // In the combined add-on, Ray Tracing's calls for the camera cuts (dlss_probe.cpp) come here directly.
 void Link() {
+  ff7r::links::DynamicFg().fn = &FF7NM_DynamicFg;
   ff7r::links::CameraCuts().fn = &FF7NM_CameraCuts;
   ff7r::links::InCameraCut().fn = &FF7NM_InCameraCut;
   ff7r::links::TestCut().fn = &FF7NM_TestCut;

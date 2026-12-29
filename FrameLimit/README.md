@@ -25,7 +25,7 @@ still had 119.88 from its options).
 It points the engine's one read of `t.MaxFPS` (in `UEngine::GetMaxTickRate`) at a value of its own: `Limit` divided by
 the number of frames the display shows per rendered frame. It counts that number: generated frames pass through
 ReShade's swap chain, so ReShade sees every shown frame, and a small routine in the Streamline handler's vtable counts
-the engine's calls, one per game frame. It takes the nearest whole number of presents per game frame (1 to 4) once two
+the engine's calls, one per game frame. It takes the nearest whole number of presents per game frame (1 to 6) once two
 quarter-second windows in a row agree. With `Limit=237`:
 
 | Frame generation | Shown per rendered frame | Rendered frames limited to | Shown frames limited to |
@@ -43,6 +43,46 @@ VSync waits for one refresh, not two. (With frame generation on, the game turns 
 
 Without the Streamline handler (another GPU vendor, or a game version where it is not found), the shown frames per
 rendered frame follow the game's frame generation setting (`r.FrameGeneration.Method`): 2 when it is on.
+
+## Dynamic DLSS Frame Generation
+
+Enable DLSS Frame Generation in the game's graphics options. In ReShade open **Add-ons → FF7 Rebirth Mods →
+Frame Limit**. Leave the limiter enabled and check **Dynamic DLSS Frame Generation**. The choice is saved.
+The overlay shows the display rate, target, current shown and rendered FPS, and the recent multiplier.
+
+The target is **75% of refresh up to 144 FPS**, or your lower positive frame limit. That gives 90 FPS at
+120 Hz, 108 at 144 Hz and 144 at 240 Hz. Even with `Limit=0` this mode leaves room for bursts.
+NVIDIA chooses how many frames to generate as the scene changes. Reflex handles pacing while dynamic mode
+is active. The usual engine limiter would divide by a multiplier measured several frames ago.
+
+Use the combined add-on or matching Frame Limit and NPC Motion builds with Streamline 2.14 or later,
+a supported RTX 50 series or newer GPU and a compatible driver. The game's original Streamline 2.8
+keeps regular FG. If the runtime declines the request, the usual limiter and FG settings remain in use.
+The mod never enables FG on its own or changes a driver profile.
+
+The optional VSync request appears only when Streamline reports support. Leave it off for the lower
+generation target. [NVIDIA documents](https://github.com/NVIDIA-RTX/Streamline/blob/v2.14.16/docs/ProgrammingGuideDLSS_G.md#63-enabling-dynamic-multi-frame-generation)
+that VSync can replace this target with one near refresh. Driver settings take precedence. A target
+can be exceeded briefly and cannot guarantee tear-free output.
+
+### Chapter 12 flight with dynamic generation
+
+About 40 seconds per run on an RTX 5070 Ti, 4K HDR, DLSS Performance and Ray Reconstruction,
+240 Hz G-SYNC, Streamline 2.14.16 and DLSS-G 310.9.16. The driver reported no forced VSync.
+Streamline accepted Dynamic FG and reported application VSync unavailable, even with the VSync request enabled.
+
+| Run | Mean displayed FPS | Estimated rendered FPS | Highest displayed FPS over 100 ms |
+| --- | ---: | ---: | ---: |
+| PT, initial 180 target without Reflex cap | 178.0 | 35.6 | 260 |
+| PT, 144 target without Reflex cap | 151.0 | 37.3 | 190 |
+| PT, 144 with Reflex cap | 134.8 | 38.0 | 180 |
+| RT, 144 with Reflex cap | 134.9 | 38.3 | 180 |
+
+PresentMon showed Hardware Independent Flip. Count displays by adding the display delay to each present
+timestamp. Estimate rendered frames by counting the groups of presents separated by over 7 ms.
+Moving that threshold to 5 or 9 ms changed the count by at most one. The first trial also had extra logging.
+The final runs both peaked at 158 FPS over one second. Around 1.8% of individual display intervals in those
+runs were shorter than one refresh. These timings cannot establish whether any frame tore.
 
 ## NVIDIA Reflex without frame generation
 
@@ -122,6 +162,8 @@ Extract the zip into `...\FINAL FANTASY VII REBIRTH\End\Binaries\Win64`, next to
 | --- | --- | --- |
 | `Limit` | -1 | Frames per second the display shows, generated frames included. -1 = 3 below the refresh rate of the display the game is on; 0 = no limit. |
 | `Enabled` | 1 | 1 = use `Limit`, 0 = the game's own frame-rate option. |
+| `DynamicFG` | 0 | Use NVIDIA's dynamic multiplier with the limiter enabled and in-game DLSS Frame Generation on. |
+| `DynamicVSync` | 0 | Also request VSync when Dynamic FG is active and Streamline reports support. |
 | `ToggleKey` | 0 | Virtual-key code that switches between `Limit` and the game's own limit for the session (33 = Page Up). |
 | `TestLimit` | 0 | Testing: a second limit that `ToggleKey` also switches to (`Limit`, `TestLimit`, the game's). |
 | `LogStats` | 0 | 1 = write the measured frame rates and the limit in use to `ReShade.log` every 5 seconds. |

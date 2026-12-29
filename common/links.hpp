@@ -15,6 +15,11 @@
 
 namespace ff7r::links {
 
+// Frame Limit supplies the requested displayed FPS (0 leaves the game's FG options alone).
+// NPC Motion returns the target accepted by Streamline and its VSync capability.
+using DynamicFgFn = int (*)(int target, bool* vsync);
+constexpr int kFgUnavailable = -1, kFgDeclined = -2, kFgWaiting = -3;
+
 // NPC Motion: how many camera cuts the game has made (runs of DLSS evaluations with its history reset, counted at each
 // run's first: the pause menu's opening and its close one each), and whether the latest evaluation had its history
 // reset (the cut's run goes on). Ray Tracing reads both each present.
@@ -87,6 +92,11 @@ struct Link {
     return fn != nullptr ? Found::kYes : Found::kNoExport;
   }
 };
+
+inline Link<DynamicFgFn>& DynamicFg() {
+  static Link<DynamicFgFn> link{L"FF7RebirthNpcMotion.addon64", "FF7NM_DynamicFg"};
+  return link;
+}
 
 inline Link<CameraCutsFn>& CameraCuts() {
   static Link<CameraCutsFn> link{L"FF7RebirthNpcMotion.addon64", "FF7NM_CameraCuts"};

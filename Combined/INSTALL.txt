@@ -35,6 +35,11 @@ Settings
 * The default frame limit is three FPS below the monitor's refresh rate
   including generated frames. Set Limit=0 under [FrameLimit] for no cap,
   or Enabled=0 for the game's own option.
+* With DLSS Frame Generation on in the game, Frame Limit offers
+  Dynamic DLSS Frame Generation. It needs NPC Motion, Streamline
+  2.14+ and a compatible RTX 50 series or newer GPU and driver.
+  Leave the limit enabled. It targets 75% of refresh up to 144 FPS
+  or your lower limit. VSync can override the generation target.
 * F7 switches the character fix off and on for this session, F5 the DLSS
   jitter, F4 the DLSS pre-exposure. Set a key to 0 in the INI to free it.
 

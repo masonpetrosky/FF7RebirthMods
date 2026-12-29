@@ -40,6 +40,8 @@
 
 #include "common/addon.hpp"
 #include "common/key_name.hpp"
+#include "common/links.hpp"
+#include "dynamic_fg.hpp"
 #include "game_code.hpp"
 
 using namespace reshade::api;
@@ -54,6 +56,9 @@ int g_limit = -1;      // shown frames per second; 0 = no limit; below 0 = 3 bel
 int g_test_limit = 0;  // a second limit the toggle key also switches to; 0 = none
 int g_toggle_key = 0;  // virtual-key code, 0 = none
 bool g_log_stats = false;
+bool g_dynamic = false, g_dynamic_sync = false;
+int g_target = 0, g_dynamic_status = 0;
+bool g_sync_supported = false;
 bool g_reflex_setting = true;  // Reflex in the ini: 1 = NVIDIA Reflex on also without frame generation
 int g_reflex_key = 0;          // virtual-key code that switches that for the session, 0 = none
 
@@ -138,8 +143,8 @@ void UpdateRefreshRate(HWND window, int64_t now) {
   if (now - g_monitor_checked < g_qpf) return;
   g_monitor_checked = now;
   const HMONITOR monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
-  const bool follows = g_limit < 0;
-  if (monitor == g_monitor && !(follows && now - g_refresh_queried > 30 * g_qpf)) return;
+  const bool follows = g_limit < 0 || g_dynamic;
+  if (monitor == g_monitor && !(follows && now - g_refresh_queried > (g_dynamic ? 3 : 30) * g_qpf)) return;
   const int refresh = RefreshRate(monitor);
   if (refresh != g_refresh) g_part.Log(reshade::log::level::info, Format("The game's display runs at %d Hz.", refresh));
   g_monitor = monitor;
@@ -187,17 +192,21 @@ void WriteInt(int32_t* const* variable, int32_t value) {
 
 // While the add-on's limit is on, a VSync interval of more than one refresh (the game's own limit with VSync)
 // becomes 1.
-void ApplySyncInterval(bool ours) {
+void ApplySyncInterval(bool ours, bool dynamic_sync) {
   if (g_sync == nullptr || *g_sync == nullptr) return;
   const int32_t now = ReadInt(g_sync);
-  if (ours && now > 1) {
+  if (dynamic_sync && now == 0) {
+    g_game_sync = now;
+    WriteInt(g_sync, 1);
+    g_part.Log(reshade::log::level::info, "Dynamic FG requested VSync.");
+  } else if (ours && now > 1) {
     g_part.Log(reshade::log::level::info,
                Format("rhi.SyncInterval: the game's %d (VSync every %d refreshes) lowered to 1 while "
                       "the limit is on.",
                       now, now));
     g_game_sync = now;
     WriteInt(g_sync, 1);
-  } else if (!ours && g_game_sync > 1) {
+  } else if ((!ours && g_game_sync > 1) || (!dynamic_sync && g_game_sync == 0)) {
     if (now == 1) {
       WriteInt(g_sync, g_game_sync);
       g_part.Log(reshade::log::level::info, Format("rhi.SyncInterval: back to the game's %d.", g_game_sync));
@@ -213,18 +222,25 @@ void Apply() {
     g_part.Log(reshade::log::level::info, Format("The game's frame-rate limit (t.MaxFPS): %.2f.", game));
   }
   const Mode mode = g_mode.load();
+  const int limit = ShownLimit(mode);
+  const bool update = g_target > 0;
+  g_target = framelimit::DynamicTarget(g_dynamic && mode != Mode::game, g_refresh, limit);
+  auto& fg = ff7r::links::DynamicFg();
+  if (g_target || update || g_dynamic_status > 0)
+    g_dynamic_status =
+        fg.Find() == ff7r::links::Found::kYes ? fg.fn(g_target, &g_sync_supported) : ff7r::links::kFgUnavailable;
   float rendered = game;
   if (mode != Mode::game) {
-    const int shown = ShownLimit(mode);
+    const int shown = g_dynamic_status > 0 ? 0 : limit;
     rendered = shown > 0 ? static_cast<float>(shown) / static_cast<float>(g_per_frame) : 0.0f;
   }
   if (rendered != g_value.Get()) g_value.Set(rendered);
   g_rendered_limit = rendered;
-  ApplySyncInterval(mode != Mode::game);
+  ApplySyncInterval(mode != Mode::game, g_dynamic_sync && g_sync_supported && g_dynamic_status > 0);
 }
 
 // Counts presents and game frames over the last quarter second: the shown frames per rendered frame are the nearest
-// whole number of presents per game frame (1 to 4), taken when two windows in a row agree. Without counted game frames
+// whole number of presents per game frame (1 to 6), taken when two windows in a row agree. Without counted game frames
 // (no Streamline handler) they come from the frame generation setting: 2 when it is on.
 void Measure(int64_t now) {
   const uint64_t presents = g_presents.load(std::memory_order_relaxed);
@@ -242,7 +258,7 @@ void Measure(int64_t now) {
   int candidate;
   bool counted;
   if (df >= 4) {
-    candidate = std::clamp(static_cast<int>(std::lround(static_cast<double>(dp) / static_cast<double>(df))), 1, 4);
+    candidate = framelimit::Multiplier(static_cast<double>(dp), static_cast<double>(df));
     counted = true;
   } else if (df == 0 && dp >= 4) {
     candidate = ReadInt(g_frame_gen) > 0 ? 2 : 1;
@@ -264,10 +280,11 @@ void Measure(int64_t now) {
   g_part.Log(reshade::log::level::info,
              Format("%d shown frame%s per rendered frame (%s)%s.", candidate, candidate == 1 ? "" : "s",
                     counted ? "counted" : "from the frame generation setting",
-                    shown > 0 ? Format(": rendered frames limited to %.2f per second for %d shown",
-                                       float(shown) / candidate, shown)
-                                    .c_str()
-                              : ""));
+                    g_dynamic_status > 0 ? " with Dynamic FG"
+                    : shown > 0          ? Format(": rendered frames limited to %.2f per second for %d shown",
+                                                  float(shown) / candidate, shown)
+                                               .c_str()
+                                         : ""));
 }
 
 std::string ReflexNow();  // below, with the rest of Reflex
@@ -282,8 +299,11 @@ void LogStats(int64_t now) {
       Format("Shown %.1f fps, rendered %.1f fps, %d per rendered frame (%s); limit: %s, rendered %.2f; the game's "
              "t.MaxFPS %.2f; rhi.SyncInterval %d; r.FrameGeneration.Method %d; Reflex %s; driver: %s.",
              g_shown_fps, g_rendered_fps, g_per_frame, g_counted ? "counted" : "setting",
-             mode == Mode::game ? "the game's" : ShownLimitText(mode).c_str(), g_rendered_limit, g_game_value,
-             ReadInt(g_sync), ReadInt(g_frame_gen), ReflexNow().c_str(), DriverText().c_str()));
+             g_dynamic_status > 0 ? Format("Dynamic FG %d via Reflex", g_dynamic_status).c_str()
+             : mode == Mode::game ? "the game's"
+                                  : ShownLimitText(mode).c_str(),
+             g_rendered_limit, g_game_value, ReadInt(g_sync), ReadInt(g_frame_gen), ReflexNow().c_str(),
+             DriverText().c_str()));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -455,16 +475,44 @@ void OnOverlay(effect_runtime*) {
       g_part.WriteIniInt(L"Limit", g_limit);
       g_part.Log(reshade::log::level::info, "Limit set to " + ShownLimitText(Mode::limit) + ".");
     }
-    ImGui::SetItemTooltip("Saved as Limit in the ini. 0 = no limit.");
+    ImGui::SetItemTooltip("Saved as Limit in the ini. 0 removes the fixed limit. Dynamic FG still leaves headroom.");
+  }
+  ImGui::Spacing();
+  if (ImGui::Checkbox("Dynamic DLSS Frame Generation", &g_dynamic)) g_part.WriteIniInt(L"DynamicFG", g_dynamic ? 1 : 0);
+  ImGui::SetItemTooltip(
+      "Enable DLSS Frame Generation in the game. Requires NPC Motion, RTX 50 series or newer,\n"
+      "Streamline 2.14+ and driver support. Targets 75%% of refresh, up to 144 FPS or your lower limit.\n"
+      "Reflex paces the output. Short bursts above the target are possible.");
+  if (g_dynamic) {
+    if (!on) ImGui::TextUnformatted("Enable the frame limit above to use Dynamic FG.");
+    else if (!g_refresh) ImGui::TextUnformatted("Dynamic FG unavailable until the display refresh rate is known.");
+    else if (ff7r::links::DynamicFg().fn == nullptr)
+      ImGui::TextUnformatted("Dynamic FG needs a matching NPC Motion add-on.");
+    else if (g_dynamic_status < 0) {
+      ImGui::TextWrapped("Dynamic FG unavailable. %s Using regular frame generation.",
+                         g_dynamic_status == ff7r::links::kFgWaiting    ? "Check Streamline 2.14+ and Reflex."
+                         : g_dynamic_status == ff7r::links::kFgDeclined ? "The driver declined the request."
+                                                                        : "Streamline did not report support.");
+    } else if (!g_dynamic_status) ImGui::TextUnformatted("Waiting for DLSS Frame Generation in the game.");
+    else {
+      if (g_sync_supported && g_sync) {
+        if (ImGui::Checkbox("Request VSync with Dynamic FG", &g_dynamic_sync))
+          g_part.WriteIniInt(L"DynamicVSync", g_dynamic_sync ? 1 : 0);
+        ImGui::SetItemTooltip(
+            "VSync can override the generation target and increase latency. Driver settings take precedence.");
+      } else ImGui::TextUnformatted("Game-controlled VSync unavailable with Dynamic FG.");
+      if (g_driver_vsync == 1 || ReadInt(g_sync) > 0)
+        ImGui::TextWrapped("VSync can override the generation target and aim closer to refresh.");
+    }
   }
   ImGui::Spacing();
   ImGui::Text("Now: %.1f frames shown and %.1f rendered per second", g_shown_fps, g_rendered_fps);
   ImGui::TextWrapped("Shown per rendered frame: %d (%s)", g_per_frame,
                      g_counted ? "counted" : "from the frame generation setting: no game frames counted");
-  ImGui::SetItemTooltip(
-      "1 without frame generation, 2 with DLSS Frame Generation, 3 or 4 with NVIDIA's multi frame\n"
-      "generation override.");
+  ImGui::SetItemTooltip("Rounded over recent frames. Dynamic FG can vary between 1x and 6x.");
   if (mode == Mode::game) ImGui::Text("Rendered frames: the game's limit (%.2f per second)", g_rendered_limit);
+  else if (g_dynamic_status > 0)
+    ImGui::Text("Dynamic FG + Reflex target: %d FPS on %d Hz", g_dynamic_status, g_refresh);
   else if (g_rendered_limit > 0.0f)
     ImGui::Text("Limit: %s, so %.2f rendered", ShownLimitText(mode).c_str(), g_rendered_limit);
   else ImGui::Text("Limit: none");
@@ -487,6 +535,8 @@ void OnOverlay(effect_runtime*) {
 
 void Initialize() {
   g_limit = g_part.ReadIniInt(L"Limit", -1);
+  g_dynamic = g_part.ReadIniInt(L"DynamicFG", 0) != 0;
+  g_dynamic_sync = g_part.ReadIniInt(L"DynamicVSync", 0) != 0;
   g_test_limit = std::max(0, g_part.ReadIniInt(L"TestLimit", 0));
   g_toggle_key = g_part.ReadIniInt(L"ToggleKey", 0);
   g_log_stats = g_part.ReadIniInt(L"LogStats", 0) != 0;
@@ -580,7 +630,7 @@ void Restore() {
   g_handler_slot = nullptr;
   if (g_limiter_load != nullptr) code::WriteDisplacement(g_limiter_load, code::kLimiterLoadSize, g_limiter_disp);
   g_limiter_load = nullptr;
-  if (g_game_sync > 1 && ReadInt(g_sync) == 1) WriteInt(g_sync, g_game_sync);
+  if (g_game_sync >= 0 && ReadInt(g_sync) == 1) WriteInt(g_sync, g_game_sync);
   g_game_sync = -1;
   g_active = false;
 }

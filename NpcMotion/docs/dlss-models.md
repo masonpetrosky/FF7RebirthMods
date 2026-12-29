@@ -146,9 +146,23 @@ The pass takes 0.13 ms a rendered frame at 4K on an RTX 5070 Ti (0.06 before; `f
 Preset A gets no converted opacity: the tag is only sent once recomposition is accepted. Not tested: battle, other
 menus, more than 2x, SDR (the pass runs on HDR10 tags only). Hence the guide: the newest files for everyone.
 
-The game sends its Frame Generation options once: the overlay's switch changes nothing until Frame Generation is turned
-off and on in the game's menu (its tooltip says so). A comparison needs a session for each preset, checked by `UIR=` in
-the log.
+Keep separate runs for each HUD preset, checked by `UIR=` in the log. The options log only prints changes.
+Counting calls on 2026-12-29 showed that the game repeats its FG options while FG is on. Reflex settings
+arrive separately on mode changes and can precede FG by many frames.
+
+### Dynamic Frame Generation (2026-12-29)
+
+[Frame Limit](../../FrameLimit/README.md#dynamic-dlss-frame-generation) supplies a target in displayed FPS.
+On the game's FG options thread, check the v4 state once on entry. Asking again each frame would consume
+the presented frame count another client may need. Upgrade the game's v3 options to v5 for dynamic mode,
+keeping the independent HUD request. A refused request falls back to the normal HUD and FG path.
+When FG is disabled the game's own mode always wins.
+
+The simulation thread keeps the last unchained v1 Reflex settings and applies the new interval before
+Reflex sleep when the target changes. It restores the original interval when leaving dynamic mode.
+The [Streamline guide](https://github.com/NVIDIA-RTX/Streamline/blob/v2.14.16/docs/ProgrammingGuideDLSS_G.md#63-enabling-dynamic-multi-frame-generation)
+describes this pairing and the VSync override. `dynamic_fg_test` exercises both hooks with stubbed driver
+calls, including rejection, older and unknown versions, retargeting, VSync support and turning FG off.
 
 ### Command list lifetime and HDR opacity (2026-12-26)
 

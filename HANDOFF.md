@@ -3,6 +3,22 @@
 Start with `CLAUDE.md`, `RayTracing/CLAUDE.md` and [the look's rules](RayTracing/docs/look.md). The rest of
 this page is mostly from 2026-12-26 unless dated later.
 
+## Dynamic DLSS Frame Generation (2026-12-29)
+
+For the lighting's v0.1, describe a playable release with known issues. No release has been published.
+The new [Frame Limit option](FrameLimit/README.md#dynamic-dlss-frame-generation) is opt-in. Keep
+the multiplier under Streamline's control with a conservative target and use Reflex to pace it.
+Keep VSync a separate choice. The local runtime reported dynamic support but no application VSync
+support. Driver profiles were left alone. See [the hooks and tests](NpcMotion/docs/dlss-models.md#dynamic-frame-generation-2026-12-29).
+
+Local Chapter 12 runs are in `captures/rooms/real/dynamic/`. For a repeat, stage
+`build/test_saves/fg_2x.device` as in `NpcMotion/tools/nvidia_files_session.py` with the game closed,
+keeping a backup. Use the combined lighting build with `tools/compare_film.py record OUT pt flight
+--seconds 39 --unfilmed --ini LampLog=0 FrameLimit/DynamicFG=1 FrameLimit/LogStats=1 FrameLimit/Limit=237`.
+Repeat separately for RT. Restore the device file after each close along with the rest of the session.
+Use PresentMon display times (QPC plus MsUntilDisplayed). Presents come in groups with generation.
+The earlier `reflex` trial hit the documented Chapter 12 shutdown fault at exe+0xb58879 after recording.
+
 ## Chapter 14 helicopter window (2026-12-29)
 
 The user pointed out coarse moving grain on the ceiling and walls as the camera approaches Rufus. A straight

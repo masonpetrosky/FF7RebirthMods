@@ -16,6 +16,8 @@
 #include <thread>
 #include <vector>
 
+#include "dynamic_fg.hpp"
+
 namespace code = framelimit::game_code;
 
 namespace {
@@ -62,6 +64,18 @@ double Ms(LARGE_INTEGER a, LARGE_INTEGER b, LARGE_INTEGER f) {
 }  // namespace
 
 int main(int argc, char** argv) {
+  using framelimit::DynamicTarget;
+  Expect(DynamicTarget(true, 240, 237) == 144 && DynamicTarget(true, 360, 0) == 144,
+         "Dynamic FG leaves headroom even with no fixed limit");
+  Expect(
+      DynamicTarget(true, 144, 141) == 108 && DynamicTarget(true, 120, 117) == 90 && DynamicTarget(true, 60, 57) == 45,
+      "Dynamic FG follows a slower display");
+  Expect(DynamicTarget(true, 240, 100) == 100, "Dynamic FG respects a lower limit");
+  Expect(!DynamicTarget(false, 240, 237) && !DynamicTarget(true, 0, 237),
+         "no Dynamic FG on unknown displays or when disabled");
+  Expect(
+      framelimit::Multiplier(51, 10) == 5 && framelimit::Multiplier(58, 10) == 6 && framelimit::Multiplier(90, 10) == 6,
+      "counts up to six shown frames per rendered frame");
   const char* path = argc > 1 ? argv[1]
                               : "C:\\Program Files (x86)\\Steam\\steamapps\\common\\FINAL FANTASY VII "
                                 "REBIRTH\\End\\Binaries\\Win64\\ff7rebirth_.exe";

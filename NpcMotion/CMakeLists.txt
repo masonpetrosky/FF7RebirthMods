@@ -87,6 +87,10 @@ set_target_properties(FF7RebirthNpcMotion PROPERTIES SUFFIX ".addon64")
 add_executable(rr_preset_test tests/rr_preset_test.cpp)
 target_include_directories(rr_preset_test PRIVATE src ..)
 
+add_executable(dynamic_fg_test tests/dynamic_fg_test.cpp ${SHADER_DIR}/kFgExtractUIAlpha.h)
+target_include_directories(dynamic_fg_test PRIVATE src .. ${SHADER_DIR})
+target_link_libraries(dynamic_fg_test PRIVATE d3d12 dxgi dxguid)
+
 # The HDR UI pass with real command lists and synthetic textures, independent of the game's Streamline version.
 add_executable(fg_ui_alpha_test tests/fg_ui_alpha_test.cpp ${SHADER_DIR}/kFgExtractUIAlpha.h)
 target_include_directories(fg_ui_alpha_test PRIVATE src ${SHADER_DIR})

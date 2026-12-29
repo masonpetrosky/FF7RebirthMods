@@ -13,6 +13,7 @@
 #include <mutex>
 #include <string>
 
+#include "common/links.hpp"
 #include "fg_ui_alpha.hpp"
 #include "library_version.hpp"
 
@@ -20,7 +21,7 @@ namespace npcmotion::dlss_fg {
 namespace {
 
 // Minimal ABI-exact Streamline 2.8–2.14+ definitions (from NVIDIA-RTX/Streamline include/sl_struct.h,
-// sl_core_types.h, sl_consts.h, sl_dlss_g.h). Kept self-contained so no Streamline SDK download is needed.
+// sl_core_types.h, sl_consts.h, sl_dlss_g.h, sl_reflex.h). No Streamline SDK download needed.
 namespace sl {
 
 struct StructType {
@@ -50,6 +51,7 @@ enum class Result : uint32_t { eOk = 0 };
 
 using Feature = uint32_t;
 constexpr Feature kFeatureDLSS_G = 1000;
+constexpr Feature kFeatureReflex = 3;
 
 using BufferType = uint32_t;
 constexpr BufferType kBufferTypeDepth = 0;
@@ -146,6 +148,29 @@ struct DLSSGOptions : public BaseStructure {
   float dynamicTargetFrameRate{};
 };
 
+struct DLSSGState : public BaseStructure {
+  uint64_t estimatedVRAMUsageInBytes{};
+  uint32_t status{}, minWidthOrHeight{}, numFramesActuallyPresented{}, numFramesToGenerateMax{};
+  Boolean bReserved4{}, bIsVsyncSupportAvailable{};
+  void* inputsProcessingCompletionFence{};
+  uint64_t lastPresentInputsProcessingCompletionFenceValue{};
+  Boolean bIsDynamicMFGSupported{};
+
+  DLSSGState()
+      : BaseStructure{
+            nullptr, {0xcc8ac8e1, 0xa179, 0x44f5, {0x97, 0xfa, 0xe7, 0x41, 0x12, 0xf9, 0xbc, 0x61}}, kStructVersion4} {}
+};
+
+struct ReflexOptions : public BaseStructure {
+  uint32_t mode{}, frameLimitUs{};
+  bool useMarkersToOptimize{};
+  uint16_t virtualKey{};
+  uint32_t idThread{};
+};
+static_assert(sizeof(DLSSGState) == 88 && offsetof(DLSSGState, bIsVsyncSupportAvailable) == 57 &&
+              offsetof(DLSSGState, bIsDynamicMFGSupported) == 80);
+static_assert(sizeof(ReflexOptions) == 48 && offsetof(ReflexOptions, frameLimitUs) == 36);
+
 constexpr size_t kOptionsSizeV1 = offsetof(DLSSGOptions, bReserved15);
 constexpr size_t kOptionsSizeV2 = offsetof(DLSSGOptions, queueParallelismMode);
 constexpr size_t kOptionsSizeV3 = offsetof(DLSSGOptions, enableUserInterfaceRecomposition);
@@ -161,6 +186,9 @@ using PFun_slSetTag = Result (*)(const ViewportHandle&, const ResourceTag*, uint
 using PFun_slSetTagForFrame = Result (*)(const FrameToken&, const ViewportHandle&, const ResourceTag*, uint32_t, void*);
 using PFun_slGetFeatureFunction = Result (*)(Feature, const char*, void*&);
 using PFun_slDLSSGSetOptions = Result (*)(const ViewportHandle&, const DLSSGOptions&);
+using PFun_slDLSSGGetState = Result (*)(const ViewportHandle&, DLSSGState&, const DLSSGOptions*);
+using PFun_slReflexSetOptions = Result (*)(const ReflexOptions&);
+using PFun_slReflexSleep = Result (*)(const FrameToken&);
 
 }  // namespace sl
 
@@ -175,6 +203,11 @@ sl::PFun_slSetTag g_orig_set_tag = nullptr;
 sl::PFun_slSetTagForFrame g_orig_set_tag_for_frame = nullptr;
 sl::PFun_slGetFeatureFunction g_orig_get_feature_fn = nullptr;
 sl::PFun_slDLSSGSetOptions g_orig_dlssg_set_options = nullptr;
+std::atomic<sl::PFun_slReflexSetOptions> g_orig_reflex_set_options{};
+std::atomic<sl::PFun_slReflexSleep> g_orig_reflex_sleep{};
+std::atomic<bool> g_dynamic_runtime{}, g_vsync_supported{};
+std::atomic<int> g_requested{}, g_dynamic{};
+std::atomic<bool> g_reflex_ready{}, g_reflex_declined{};
 
 // Loaded DLL versions (major, minor, build, rev).
 uint64_t g_ver_interposer = 0, g_ver_dlss_g = 0, g_ver_nvngx_dlssg = 0;  // 0 = not loaded yet
@@ -242,6 +275,8 @@ void RefreshVersions() {
   g_ver_interposer = interposer;
   g_ver_dlss_g = plugin;
   g_ver_nvngx_dlssg = runtime;
+  constexpr auto with_dynamic_sync = PackVersion(2, 14, 0, 0);
+  g_dynamic_runtime = interposer >= with_dynamic_sync && plugin >= with_dynamic_sync;
   g_uir_supported = interposer >= kStreamlineWithUi && plugin >= kStreamlineWithUi && runtime >= kRuntimeWithUi;
   g_missing_versions = interposer == 0 || runtime == 0 || plugin == 0;
 }
@@ -522,11 +557,62 @@ sl::Result SetTagForFrameHook(const sl::FrameToken& frame, const sl::ViewportHan
   return g_orig_set_tag_for_frame(frame, vp, tags, num_tags, cmd_buf);
 }
 
+// The game sends Reflex options on mode changes, then calls Sleep once per simulation frame.
+// Reapply only on that same thread. Never retain a caller-owned options chain.
+thread_local sl::ReflexOptions t_reflex{};
+thread_local int t_reflex_fps{};
+
+sl::Result ReflexSetOptionsHook(const sl::ReflexOptions& in) {
+  if (in.structVersion == sl::kStructVersion1 && !in.next) t_reflex = in;
+  else {
+    t_reflex = {};
+    g_reflex_ready = false;
+  }
+  const auto set = g_orig_reflex_set_options.load();
+  const int fps = g_dynamic.load();
+  if (fps > 0 && t_reflex.structVersion && !g_reflex_declined) {
+    auto opt = in;
+    opt.frameLimitUs = std::max(in.frameLimitUs, (1000000u + fps - 1) / fps);
+    if (set(opt) == sl::Result::eOk) {
+      if (t_reflex_fps != fps) Log(0, "Dynamic FG Reflex interval " + std::to_string(opt.frameLimitUs) + " us");
+      t_reflex_fps = fps;
+      return sl::Result::eOk;
+    }
+    g_reflex_declined = true;
+    Log(1, "Reflex declined the Dynamic FG cap. Restoring game options.");
+  }
+  t_reflex_fps = 0;
+  return set(in);
+}
+
+sl::Result ReflexSleepHook(const sl::FrameToken& token) {
+  if (t_reflex.structVersion) {
+    if (!g_reflex_ready.load()) g_reflex_ready = true;
+    if (std::max(0, g_dynamic.load()) != t_reflex_fps) ReflexSetOptionsHook(t_reflex);
+  }
+  return g_orig_reflex_sleep.load()(token);
+}
+
+// Ask only on the game's own options call. GetState consumes the presented-frame counter.
+bool SupportsDynamic(const sl::ViewportHandle& vp) {
+  void* fn = nullptr;
+  if (g_orig_get_feature_fn(sl::kFeatureDLSS_G, "slDLSSGGetState", fn) != sl::Result::eOk || !fn) return false;
+  sl::DLSSGState state;
+  const auto result = reinterpret_cast<sl::PFun_slDLSSGGetState>(fn)(vp, state, nullptr);
+  g_vsync_supported = result == sl::Result::eOk && state.bIsVsyncSupportAvailable == sl::eTrue;
+  Log(0, "Dynamic FG capability " + std::to_string(state.bIsDynamicMFGSupported) + ", VSync " +
+             std::to_string(state.bIsVsyncSupportAvailable) + ", max generated " +
+             std::to_string(state.numFramesToGenerateMax) + ", result " +
+             std::to_string(static_cast<unsigned>(result)));
+  return result == sl::Result::eOk && state.bIsDynamicMFGSupported == sl::eTrue;
+}
+
 sl::Result DLSSGSetOptionsHook(const sl::ViewportHandle& vp, const sl::DLSSGOptions& in_opt) {
   const bool want_preset_b = g_preset_b.load();
   // Never truncate a future options structure or alter a version we cannot interpret.
   if (in_opt.structVersion < sl::kStructVersion1 || in_opt.structVersion > sl::kStructVersion5) {
     g_last_uir_sent = false;
+    g_dynamic = ff7r::links::kFgUnavailable;
     return g_orig_dlssg_set_options(vp, in_opt);
   }
 
@@ -544,7 +630,37 @@ sl::Result DLSSGSetOptionsHook(const sl::ViewportHandle& vp, const sl::DLSSGOpti
     opt.enableUserInterfaceRecomposition = sl::Boolean::eTrue;
     opt.flags |= (1u << 4);  // sl::DLSSGFlags::eEnableFullscreenMenuDetection
   }
-  sl::Result result = g_orig_dlssg_set_options(vp, modify ? opt : in_opt);
+  const int target = opt.mode == sl::DLSSGMode::eOn ? g_requested.load() : 0;
+  const int previous = g_dynamic.load();
+  int dynamic = 0;
+  // The game repeats its FG options each frame while enabled. Probe once on entry and
+  // latch failures until the player switches FG or the dynamic request off.
+  if (!target) {
+    g_reflex_declined = false;
+  } else if (!g_dynamic_runtime || !g_reflex_ready) {
+    dynamic = ff7r::links::kFgWaiting;
+  } else if (g_reflex_declined || previous == ff7r::links::kFgDeclined) {
+    dynamic = ff7r::links::kFgDeclined;
+  } else if (previous == ff7r::links::kFgUnavailable || (previous <= 0 && !SupportsDynamic(vp))) {
+    dynamic = ff7r::links::kFgUnavailable;
+  } else {
+    auto request = opt;
+    request.structVersion = sl::kStructVersion5;
+    request.mode = sl::DLSSGMode::eDynamic;
+    request.dynamicTargetFrameRate = static_cast<float>(target);
+    if (g_orig_dlssg_set_options(vp, request) == sl::Result::eOk) {
+      dynamic = target;
+      opt = request;
+    } else {
+      dynamic = ff7r::links::kFgDeclined;
+    }
+  }
+  if (previous != dynamic) {
+    g_dynamic = dynamic;
+    if (dynamic > 0) Log(0, "Dynamic FG target " + std::to_string(dynamic) + " fps");
+    else if (dynamic < 0) Log(1, "Dynamic FG unavailable, retaining game FG options.");
+  }
+  sl::Result result = dynamic > 0 ? sl::Result::eOk : g_orig_dlssg_set_options(vp, modify ? opt : in_opt);
   const bool rejected = modify && result != sl::Result::eOk;
   if (rejected) {
     // Preserve the game's FG mode if this driver declines the extra options.
@@ -588,6 +704,15 @@ sl::Result DLSSGSetOptionsHook(const sl::ViewportHandle& vp, const sl::DLSSGOpti
 
 sl::Result GetFeatureFunctionHook(sl::Feature feature, const char* name, void*& fn) {
   const sl::Result r = g_orig_get_feature_fn(feature, name, fn);
+  if (r == sl::Result::eOk && feature == sl::kFeatureReflex && name && std::strcmp(name, "slReflexSleep") == 0 && fn) {
+    g_orig_reflex_sleep = reinterpret_cast<sl::PFun_slReflexSleep>(fn);
+    fn = reinterpret_cast<void*>(&ReflexSleepHook);
+  }
+  if (r == sl::Result::eOk && feature == sl::kFeatureReflex && name && std::strcmp(name, "slReflexSetOptions") == 0 &&
+      fn) {
+    g_orig_reflex_set_options = reinterpret_cast<sl::PFun_slReflexSetOptions>(fn);
+    fn = reinterpret_cast<void*>(&ReflexSetOptionsHook);
+  }
   if (r == sl::Result::eOk && feature == sl::kFeatureDLSS_G && name && std::strcmp(name, "slDLSSGSetOptions") == 0 &&
       fn != nullptr) {
     g_orig_dlssg_set_options = reinterpret_cast<sl::PFun_slDLSSGSetOptions>(fn);
@@ -633,7 +758,18 @@ void Initialize(bool enable_preset_b, bool enable_hdr_ui_alpha, bool log_tags) {
   g_log_tags = log_tags;
 }
 
+int DynamicFg(int target, bool* vsync) {
+  g_requested = target;
+  const int active = g_dynamic.load();
+  *vsync = active > 0 && g_vsync_supported.load();
+  return active;
+}
+
 void Shutdown() {
+  if (auto original = g_orig_reflex_sleep.load())
+    SwapPointers(reinterpret_cast<void*>(&ReflexSleepHook), reinterpret_cast<void*>(original));
+  if (auto original = g_orig_reflex_set_options.load())
+    SwapPointers(reinterpret_cast<void*>(&ReflexSetOptionsHook), reinterpret_cast<void*>(original));
   if (g_orig_set_tag) SwapPointers(reinterpret_cast<void*>(&SetTagHook), reinterpret_cast<void*>(g_orig_set_tag));
   if (g_orig_set_tag_for_frame)
     SwapPointers(reinterpret_cast<void*>(&SetTagForFrameHook), reinterpret_cast<void*>(g_orig_set_tag_for_frame));
@@ -756,6 +892,16 @@ void OnPresent(uint64_t frame) {
   if (p_get_feat) {
     g_orig_get_feature_fn = reinterpret_cast<sl::PFun_slGetFeatureFunction>(p_get_feat);
     n_feat = SwapPointers(p_get_feat, reinterpret_cast<void*>(&GetFeatureFunctionHook));
+    void* reflex = nullptr;
+    if (g_orig_get_feature_fn(sl::kFeatureReflex, "slReflexSetOptions", reflex) == sl::Result::eOk && reflex) {
+      g_orig_reflex_set_options = reinterpret_cast<sl::PFun_slReflexSetOptions>(reflex);
+      SwapPointers(reflex, reinterpret_cast<void*>(&ReflexSetOptionsHook));
+    }
+    void* sleep = nullptr;
+    if (g_orig_get_feature_fn(sl::kFeatureReflex, "slReflexSleep", sleep) == sl::Result::eOk && sleep) {
+      g_orig_reflex_sleep = reinterpret_cast<sl::PFun_slReflexSleep>(sleep);
+      SwapPointers(sleep, reinterpret_cast<void*>(&ReflexSleepHook));
+    }
     void* p_dlssg_opt = nullptr;
     if (g_orig_get_feature_fn(sl::kFeatureDLSS_G, "slDLSSGSetOptions", p_dlssg_opt) == sl::Result::eOk && p_dlssg_opt) {
       g_orig_dlssg_set_options = reinterpret_cast<sl::PFun_slDLSSGSetOptions>(p_dlssg_opt);
