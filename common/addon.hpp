@@ -16,6 +16,8 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdint>
+#include <cstdio>
 #include <filesystem>
 #include <initializer_list>
 #include <iterator>
@@ -23,6 +25,7 @@
 #include <system_error>
 #include <vector>
 
+#include "common/closing_fault.hpp"
 #include "common/part.hpp"
 
 namespace ff7r {
@@ -47,7 +50,8 @@ inline void Register() {
 // 3 s later it is gone. Now and then it crashes there in its own code (its characters' rigs, closed in a scene that
 // streams), and the crash handler, which runs the program's exit once more, crashes too and waits for itself: no
 // window, all its memory kept, and Steam shows the game as running until someone ends it by hand
-// (docs/one-addon.md, "The game that does not close"). So: no swap chain and no window for this long is an end.
+// (docs/one-addon.md, "The game that does not close"). So the crash itself ends the game (common/closing_fault.hpp),
+// and where that did not see it, no swap chain and no window for this long is an end.
 namespace stuck_exit {
 inline constexpr std::chrono::seconds kWait{45};
 inline std::atomic<int> g_runtimes{0};   // ReShade has one for each swap chain
@@ -66,12 +70,25 @@ inline bool HasWindow() {
       reinterpret_cast<LPARAM>(&found));
   return found;
 }
+// The game has run. (As it starts it makes a device only to drop it again, and has no window then either.)
+inline constexpr std::chrono::seconds kRun{30};
+inline std::atomic<bool> g_ran{false};
+inline std::atomic<std::chrono::steady_clock::time_point> g_since{};
+inline bool Closed() {
+  return g_ran.load() && g_runtimes.load() == 0 && !HasWindow();
+}
+inline void SayFault(uint32_t at) {
+  char line[96];
+  std::snprintf(line, sizeof(line), "The game crashed while closing, at exe+0x%x. Ending it.", at);
+  g_speaker->Log(reshade::log::level::warning, line);
+}
 inline void OnInitRuntime(reshade::api::effect_runtime*) {
-  ++g_runtimes;
+  if (g_runtimes++ == 0) g_since = std::chrono::steady_clock::now();
   Background().CancelAlarm();
 }
 inline void OnDestroyRuntime(reshade::api::effect_runtime*) {
   if (--g_runtimes > 0) return;
+  if (std::chrono::steady_clock::now() - g_since.load() > kRun) g_ran = true;
   Background().SetAlarm(kWait, [] {
     if (g_runtimes.load() > 0 || HasWindow()) return;
     g_speaker->Log(reshade::log::level::warning,
@@ -81,6 +98,7 @@ inline void OnDestroyRuntime(reshade::api::effect_runtime*) {
 }
 inline void Register(const Part& speaker) {
   g_speaker = &speaker;
+  closing_fault::Register({Closed, SayFault});
   reshade::register_event<reshade::addon_event::init_effect_runtime>(OnInitRuntime);
   reshade::register_event<reshade::addon_event::destroy_effect_runtime>(OnDestroyRuntime);
 }
@@ -127,6 +145,7 @@ inline BOOL PartsMain(HMODULE module, DWORD reason, LPVOID reserved, std::initia
       }
       break;
     case DLL_PROCESS_DETACH:
+      closing_fault::Remove();
       if (reserved != nullptr) Background().Abandon();
       for (auto entry = std::rbegin(parts); entry != std::rend(parts); ++entry) {
         if ((*entry)->overlay != nullptr) reshade::unregister_overlay(nullptr, (*entry)->overlay);
@@ -248,6 +267,7 @@ inline BOOL CombinedMain(HMODULE module, DWORD reason, LPVOID reserved, Part& ow
       break;
     }
     case DLL_PROCESS_DETACH:
+      closing_fault::Remove();
       if (reserved != nullptr) Background().Abandon();
       reshade::unregister_overlay(nullptr, combined::DrawOverlay);
       for (auto slot = slots.rbegin(); slot != slots.rend(); ++slot)

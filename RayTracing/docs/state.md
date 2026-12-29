@@ -88,7 +88,7 @@ At rest in Kalm, where the processor sets the pace: 150 without us, 143 to 145 w
 
 Not covered: a full playthrough, a card with less than 16 GB. SDR output had a shorter check: the ship's menu and
 Chapter 2's inn in every lighting, Chapter 12's cabin in PT. The game itself sometimes crashes while it closes; the
-add-on ends what is left of it 45 s later (`docs/one-addon.md`, "The game that does not close").
+add-on ends it then (`docs/one-addon.md`, "The game that does not close").
 
 ### Installed and how to undo it
 

@@ -280,6 +280,9 @@ def frames(modules, thread, most):
     return out
 
 
+RIG_FAULTS = (0xB5880C, 0xB58879)  # in the executable: the rigs' memory, freed at the exit
+
+
 def rig_exit(stacks):
     """Find the pair of faults in docs/one-addon.md, even if other threads also faulted."""
     # The bad read address varies. Match each exception's instruction and both callers, on two threads.
@@ -296,7 +299,7 @@ def rig_exit(stacks):
             sites = tuple(addr - m.base for m, addr in following)
             if (
                 line.startswith("exception 0xc0000005, reading ")
-                and sites[0] in (0xB5880C, 0xB58879)
+                and sites[0] in RIG_FAULTS
                 and sites[1:] == (0x924C9A, 0x923991)
             ):
                 rig.add(thread)

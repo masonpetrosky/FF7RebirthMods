@@ -87,6 +87,17 @@ One of 2026-12-28 (23:21, a Chapter 11 session) began in another of the game's o
 called from exe+0xac974e, then the same second fault at exe+0x1070587. No frame of ours in the two threads that faulted.
 `game.py close` does not name it, for its first fault is not the rig's.
 
+The same evening's 23:44 close went one step further: a first fault at exe+0xae3921 (reading 0x1e7010002, called from
+exe+0x792f93), and the crash handler's second exit then freed memory twice, which Windows recorded as heap corruption
+in ntdll. All of 2026-12-29's three dumps are the rig's again. So the first fault varies, and what follows it is always
+the handler's second exit.
+
+**Since 2026-12-29 the add-on ends the game at the first fault** (`common/closing_fault.hpp`): once the game has run,
+its last swap chain is gone and it has no window, an access violation in the game's executable is logged with its place
+("The game crashed while closing, at exe+0x...") and the process ends 3 s later, before the crash handler sees it. A
+fault in any other module, or while the game still has a window, goes on as before, and `stuck_exit` stays for what this
+does not see. `closing_fault_test` holds the five cases; `game.py close` reads the line and still returns 3.
+
 ## Order of work, each step's checks
 
 1. **Ray Tracing joins this repository** as `RayTracing/`, its history kept (as the five repositories were brought in

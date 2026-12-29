@@ -78,6 +78,7 @@ PLAIN_DEVICE_LINE = "Redirecting D3D12CreateDevice"  # ReShade's own, 3 s before
 # The ray tracing off for the session (Ray Reconstruction cannot run, known at its load): no line of its follows.
 SESSION_OFF_LINE = "tracing stays off this session"
 STUCK_EXIT_LINE = "crashed while closing and left its process behind"  # common/addon.hpp, stuck_exit
+CLOSING_FAULT = re.compile(r"crashed while closing, at exe\+0x([0-9a-f]+)")  # and its SayFault
 # With Capture=0 the manager never starts, even when the ray tracing part and Ray Reconstruction load.
 CAPTURE_OFF_LINE = re.compile(r"Ray Tracing: Loaded, built from commit .*; capture off, survey every ")
 # The lighting-only profile never needs the experimental probes' lamp survey.
@@ -662,7 +663,15 @@ def close(args):
         if not game_running():
             print(f"{now()} the game closed")
             settle_saves()
-            if STUCK_EXIT_LINE in log_since(asked):
+            log = log_since(asked)
+            fault = CLOSING_FAULT.search(log)
+            if fault:
+                known = int(fault[1], 16) in hang_dump.RIG_FAULTS
+                print(f"{now()} THE GAME CRASHED WHILE CLOSING, at exe+0x{fault[1]}; the add-on ended it")
+                if known:
+                    print(f"{now()} Its FRigVMMemoryContainer shutdown fault (docs/one-addon.md).")
+                return 3
+            if STUCK_EXIT_LINE in log:
                 print(f"{now()} THE GAME CRASHED WHILE CLOSING; the add-on ended it (its threads: {dump})")
                 if hang_dump.rig_exit_in(dump):
                     print(f"{now()} Found FRigVMMemoryContainer shutdown faults in the dump (docs/one-addon.md).")

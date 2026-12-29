@@ -211,6 +211,21 @@ def test_rig_exit(root):
             check.assert_called_once_with(path)
             assert ("FRigVMMemoryContainer" in output.getvalue()) == known
 
+    # The add-on ends the game at the crash itself: no dump, but the line says where.
+    for at, known in [("b58879", True), ("ae3921", False)]:
+        with (
+            patch.object(game, "session_process", return_value=(42, 0)),
+            patch.object(game, "game_windows", return_value=[]),
+            patch.object(game, "game_running", side_effect=[True, False]),
+            patch.object(game, "settle_saves") as settle,
+            patch.object(game, "log_since", return_value=f"The game crashed while closing, at exe+0x{at}. Ending"),
+            contextlib.redirect_stdout(io.StringIO()) as output,
+        ):
+            assert game.close(game.argparse.Namespace(force=True)) == 3
+            settle.assert_called_once()
+            assert at in output.getvalue()
+            assert ("FRigVMMemoryContainer" in output.getvalue()) == known
+
 
 def test_grain():
     import chapter_tour as tour

@@ -19,6 +19,11 @@ add_executable(background_test tests/background_test.cpp background.hpp)
 target_include_directories(background_test PRIVATE ..)
 target_compile_options(background_test PRIVATE /W4 /permissive- /utf-8)
 
+# A game that crashes while it closes ends by itself (closing_fault.hpp).
+add_executable(closing_fault_test tests/closing_fault_test.cpp closing_fault.hpp)
+target_include_directories(closing_fault_test PRIVATE ..)
+target_compile_options(closing_fault_test PRIVATE /W4 /permissive- /utf-8)
+
 # Pipeline copies must still be valid after the callback returns and the worker runs.
 add_executable(pipeline_recipe_test tests/pipeline_recipe_test.cpp)
 target_link_libraries(pipeline_recipe_test PRIVATE ff7r_common)
@@ -44,6 +49,6 @@ add_executable(shader_memory_test tests/shader_memory_test.cpp)
 target_link_libraries(shader_memory_test PRIVATE ff7r_common)
 target_compile_options(shader_memory_test PRIVATE /W4 /permissive- /utf-8)
 
-set_target_properties(dxilhash ff7r_common background_test pipeline_recipe_test recent_test method_hook_test method_hook_fixture shader_memory_test PROPERTIES
+set_target_properties(dxilhash ff7r_common background_test closing_fault_test pipeline_recipe_test recent_test method_hook_test method_hook_fixture shader_memory_test PROPERTIES
                       CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON
                       MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
