@@ -288,7 +288,7 @@ void OnBindPipeline(command_list* cmd_list, pipeline_stage stages, pipeline pipe
   }
   // While our ambient light is on, bind the composite clone matching ActiveAmbientEngine(): kOurs for PathIndirect and
   // HybridRr (occlusion already in B), or kProbes for DDGI probes alone.
-  if (data->current.clone != 0 && data->usable && data->live && NeedsProbes()) {
+  if (data->current.clone != 0 && data->usable && data->live && OpaqueLightingOn()) {
     const uint64_t clone =
         data->current.clone_ours != 0 && CompositeUsesOursClone() ? data->current.clone_ours : data->current.clone;
     cmd_list->bind_pipeline(stages, reshade::api::pipeline{clone});

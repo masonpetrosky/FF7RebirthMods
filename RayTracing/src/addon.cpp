@@ -190,6 +190,7 @@ std::string LightingDescription(lighting::Profile p) {
   };
   add(kGi, "GI");
   add(kReflections, "reflections");
+  if (p.WaterOnly()) result += ", water reflections only";
   if (p.Checked(kSun) != p.Checked(kLocal)) {
     add(kSun, "sun shadows");
     add(kLocal, "local shadows");
@@ -343,6 +344,8 @@ bool CaptureGetToggle(const std::string& name, int* out) {
     *out = g_mist.load(std::memory_order_relaxed) ? 1 : 0;
   } else if (name == "gi") {
     *out = p.Checked(lighting::kGi) ? 1 : 0;
+  } else if (name == "water") {
+    *out = p.Checked(lighting::kWater);
   } else if (name == "reflections") {
     *out = p.Checked(lighting::kReflections) ? 1 : 0;
   } else if (name == "rr_form") {
@@ -502,6 +505,8 @@ bool CaptureSetToggle(const std::string& name, int value) {
     g_mist = value != 0;
   } else if (name == "gi") {
     p.Check(lighting::kGi, value != 0);
+  } else if (name == "water") {
+    p.Check(lighting::kWater, value != 0);
   } else if (name == "reflections") {
     p.Check(lighting::kReflections, value != 0);
   } else if (name == "rr_form") {
@@ -826,6 +831,8 @@ void OnDestroyDevice(device* dev) {
     g_watcher = nullptr;
   }
   g_water_ready = false;
+  g_water_active = false;
+  g_water_seen = g_water_ran_at = 0;
   ff7rt::water::Shutdown();
   {
     std::lock_guard lock(g_water_mutex);
@@ -988,7 +995,8 @@ void FollowRayReconstruction(uint64_t frame) {
       g_direct_ran_at.load(std::memory_order_relaxed) == frame ||
       g_gi_ran_at.load(std::memory_order_relaxed) == frame || g_local_ran_at.load(std::memory_order_relaxed) == frame ||
       g_sun_ran_at.load(std::memory_order_relaxed) == frame || g_ao_ran_at.load(std::memory_order_relaxed) == frame ||
-      g_reflections_ran_at.load(std::memory_order_relaxed) == frame;
+      g_reflections_ran_at.load(std::memory_order_relaxed) == frame ||
+      g_water_ran_at.load(std::memory_order_relaxed) == frame;
   if (!ours_ran) return;
   if (++without == 1) dlss_seen = dlss;
   if (wanted && without < kOffAfter) return;
@@ -1238,6 +1246,8 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
   if (p != before_keys) g_requested.compare_exchange_strong(before_keys, p);
   CaptureKeyAtPresent();
   ApplyProfile();
+  const bool water = Profile().WaterOnly() && LightingOn() && OursRanLately(g_water_seen);
+  if (g_water_active.exchange(water) != water) SceneOnForOursImpl();
   {
     const Timer timer(kCbPresent);
     if (g_manager_ready) g_manager.AtPresent();

@@ -3,6 +3,14 @@
 Start with `CLAUDE.md`, `RayTracing/CLAUDE.md` and [the look's rules](RayTracing/docs/look.md). The rest of
 this page is mostly from 2026-12-26 unless dated later.
 
+## Water reflections preview (2026-12-29)
+
+Private [water-only preview](RayTracing/docs/lighting-tests.md#water-reflections-without-opaque-reflections-2026-12-29)
+in `dist/FF7RebirthModsLighting-v0.1.2-water-local.zip` (SHA-256 prefix `400ed85015e00e94`).
+Use **Water reflections only** under Ray tracing or `RtWater=1` with `RtReflections=0`.
+It defaults off. Full reflections and PT still include water. This preview leaves wave
+animation alone. Tested at Costa del Sol. Keep 0.1.2 and the personal INI installed.
+
 ## Main menu lighting (2026-12-29)
 
 **Installed for play.** Keep the private lighting 0.1.2 add-on (`346cdd07886a8f79`) and the

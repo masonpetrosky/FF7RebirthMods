@@ -234,7 +234,7 @@ inline const char* QualityName(uint32_t quality) {
 //   kPathIndirect: Stage 7 Software-SER 3-pass indirect (writes B + reflections buffer; composite uses kOurs)
 //   kHybridRr:     Stage 6 RR-form per-pixel indirect (RecordPixelLight -> B; composite uses kOurs)
 //   kProbesOnly:   DDGI probe cascades alone (Low quality or RrForm=0; composite uses kProbes with AO)
-enum class AmbientEngine : uint8_t { kOff = 0, kPathIndirect, kHybridRr, kProbesOnly, kReflectionsOnly };
+enum class AmbientEngine : uint8_t { kOff = 0, kPathIndirect, kHybridRr, kProbesOnly, kReflectionsOnly, kWaterOnly };
 
 inline const char* AmbientEngineName(AmbientEngine engine) {
   switch (engine) {
@@ -244,6 +244,8 @@ inline const char* AmbientEngineName(AmbientEngine engine) {
       return "RR per-pixel indirect";
     case AmbientEngine::kProbesOnly:
       return "DDGI probes";
+    case AmbientEngine::kWaterOnly:
+      return "water lighting only";
     case AmbientEngine::kReflectionsOnly:
       return "reflection lighting only";
     default:
@@ -420,14 +422,24 @@ inline bool AmbientTraced() {
 inline bool AoOn() {
   return LightingOn() && Profile().Uses(lighting::kAo) && !AmbientTraced();
 }
-inline bool NeedsProbes() {
+// Latch demand at present, after the translucent draw. Keep the game's opaque
+// composite, lamp selection and shadows when only water needs probe lighting.
+inline std::atomic<uint64_t> g_water_seen{0}, g_water_ran_at{0};
+inline std::atomic<bool> g_water_active{false};
+inline bool WaterOnlyActive() {
+  return g_water_active.load(std::memory_order_relaxed) && LightingOn() && Profile().WaterOnly();
+}
+inline bool OpaqueLightingOn() {
   return GiOn() || ReflectionsOn();
+}
+inline bool NeedsProbes() {
+  return OpaqueLightingOn() || WaterOnlyActive();
 }
 // The bounced light is ours, as the player has it. The lamps that the game shadows by nothing then cast shadows too,
 // for what they light would stand out from it. (The developer's paths, g_diagnostics, have settings of their own for
 // this.)
 inline bool BouncedOn() {
-  return !g_diagnostics && NeedsProbes();
+  return !g_diagnostics && OpaqueLightingOn();
 }
 
 // What our direct light needs, in either mode.
@@ -608,6 +620,7 @@ inline bool ReflectionsWanted() {
 inline AmbientEngine ActiveAmbientEngine() {
   if (!NeedsProbes() || !g_gi_ready.load(std::memory_order_relaxed) || !g_probes_ready.load(std::memory_order_relaxed))
     return AmbientEngine::kOff;
+  if (!GiOn() && WaterOnlyActive()) return AmbientEngine::kWaterOnly;
   if (!GiOn()) return ReflectionsWanted() ? AmbientEngine::kReflectionsOnly : AmbientEngine::kOff;
   if (!RrForm(kRrAmbient) || ActiveQuality() < kQualityMedium) return AmbientEngine::kProbesOnly;
   if (PathTracedActive() && g_path_indirect.load(std::memory_order_relaxed) && ReflectionsWanted())

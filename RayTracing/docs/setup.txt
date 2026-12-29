@@ -9,7 +9,12 @@ The package also includes NPC Motion, DLSS adjustments, Reflex, a display
 frame limiter, 16x anisotropic filtering, Streaming Fix, and Vegetation
 and Hair Fix.
 
-What's new in lighting 0.1.2
+Water reflections preview
+Water reflections only keeps the game's reflections on other surfaces.
+It is off by default. Path tracing and full reflections already include
+water, so those settings need no changes.
+
+Also included from lighting 0.1.2
 Fixed a bright ring with a dark centre that could appear on Cloud's
 clothes in the main menu with path tracing. His sword still glows.
 
@@ -96,8 +101,10 @@ Choosing lighting
 * Ray tracing lets you mix global illumination, reflections, shadows
   and ambient occlusion (AO). Start with shadows and AO, the defaults.
   Shadows cover the sun and local lights that cast shadows in the game.
-  Add reflections for water and glossy surfaces, or global illumination
-  for bounced light. Any mix works. With global illumination and
+  Choose Water reflections only to keep the game's reflections on
+  other surfaces. It starts after a water draw and can cost frame time
+  even when the water is hidden. Use Reflections for water and glossy
+  surfaces. Add global illumination for bounced light. With GI and
   reflections both on, their rays shade creases by themselves and the
   AO setting has no effect.
 * Path tracing has its own preset. It traces light from the game's sun

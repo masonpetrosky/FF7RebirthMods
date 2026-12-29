@@ -806,3 +806,49 @@ with reflections and 0.106/0.101 with the trial. No pixel rose half a stop
 above both adjacent frames in either reflections pair there. Each take
 lasts only about half a second with frame generation. This measures detail,
 not overall quality. See comparison.png and motion.mp4 in costa-cross.
+
+## Water reflections without opaque reflections (2026-12-29)
+
+`RtWater=1` is a separate saved RT choice, off by default. Full reflections and PT
+keep their own path. In the independent mode a supported water draw arms lighting
+at the following present. The eight-present grace period follows the rendered
+frame clock. A submitted water draw does not prove that any of its pixels are
+visible. The game can submit two such draws per frame at Costa.
+
+Keep the opaque composite and the direct lighting choices separate from the
+need to gather probe inputs. SampleGI can prepare sky, scene fit, lamp and probe
+data and share its inputs with the translucent draw without scheduling reflection
+rays at the opaque composite. No change to the wave normals. This is independent
+of the [earlier material trial](#costa-water-trial-2026-12-29).
+
+Local evidence in `captures/water-only` uses lighting build `95dbbac3d027cbe4`,
+the Costa promenade save, 150 cm AO and the stationary view from the trial.
+Turn with `water_motion.turn(-12,100)` ten seconds after the replay starts, then
+wait three seconds. Capture 64 frames at 4K, crop (880,480)-(3520,1280),
+settle 180 per step. Base, water, water debug (capture_test=16384), base,
+water, full reflections. See comparison.png and motion.mp4 (slowed).
+The water patch (2010,664)-(2970,932) measured 0.577 and 0.634 stop contrast
+without tracing, 0.802 and 0.824 with water alone and 0.801 with full reflections.
+Measure standard deviation of log2(0.05 + nits) every fourth frame over all pixels
+and sampled frames. Wave phases differ. Median brightness on the cliff
+(1230,520)-(1730,750) was 190.1 and 190.5 nits in controls and 190.0 and 190.5
+with water alone. This covers the captured area and short motion only.
+
+For timing use `captures/water-fixed/ReShade.log`. The adaptive run
+(`water-timing`) switched multipliers. Repeat with DynamicFG and Limit zero,
+the game requesting one generated frame, same 4K view. Three rotations
+of base, water, full in one launch, 700 settling presents per step and
+one 144 by 112 sample at the end outside the timed windows. Use whole
+one-second frame reports ending 1.4 s after step start or later and
+at least 80 ms before the next step. Weight mean frame time by rendered
+frames in each report. Medians across three steps were 16.13, 18.03 and
+24.66 ms respectively. These are in-game estimates at one view with FG,
+not isolated GPU costs. The water steps covered 1680/1680 draws with no
+opaque reflection rays. Additional checks with water alone, water plus
+GI and PT covered 232, 198 and 280 draws respectively in complete windows.
+
+All 22 runnable GBV tests passed, 28 missing fixtures. Water detail matched
+the saved baseline. The lighting profile test now exercises 91,063 checks.
+The baseline comparison also reports two newer blur tests and differences
+in fit_seen, direct_history_crowd, seen_player and shot_lights. See
+`RayTracing/build/water-baseline.log`.

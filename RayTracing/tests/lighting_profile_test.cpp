@@ -201,7 +201,7 @@ int main() {
   check(ReadProfile(old).Checked(kSun) && !ReadProfile(old).Checked(kLocal));
   old.keys[L"Enabled"] = 0;
   check(!ReadProfile(old).enabled);
-  for (int mask = 0; mask < 64; ++mask) {
+  for (int mask = 0; mask < 128; ++mask) {
     if (mask & kPathTracing) continue;
     for (int presets = 0; presets < 32; ++presets) {
       Profile p;
@@ -209,7 +209,8 @@ int main() {
       int i = 0;
       for (auto bit : {kGi, kReflections, kShadows, kAo, kPathTracing}) p.SetQuality(bit, presets & (1 << i++));
       const auto initial = p;
-      for (auto bit : {kSun, kLocal, kGi, kReflections, kAo}) check(p.Uses(bit) == ((mask & bit) != 0));
+      for (auto bit : {kSun, kLocal, kGi, kReflections, kAo, kWater}) check(p.Uses(bit) == ((mask & bit) != 0));
+      check(p.WaterOnly() == ((mask & kWater) && !(mask & kReflections)));
       check(p.AnyEffect() == (mask != 0));
       check(!p.Uses(kPathTracing));
       i = 0;
@@ -228,13 +229,14 @@ int main() {
       round_trip();
       p.Select(Mode::kPath, true);
       check(!p.Selected(Mode::kRay) && p.Selected(Mode::kPath));
+      check(!p.WaterOnly());
       check(p.Uses(kPathTracing) && p.Uses(kGi) && p.Uses(kReflections));
       for (auto bit : {kGi, kReflections, kPathTracing}) check(p.UsesQuality(bit) == ((presets & 16) != 0));
       check(!p.UsesQuality(kShadows) && !p.UsesQuality(kAo));
       check(!p.Uses(kSun) && !p.Uses(kLocal) && !p.Uses(kAo));
       round_trip();
       p.Select(Mode::kPath, false);
-      check(!p.enabled && p.Path());
+      check(!p.enabled && p.Path() && !p.WaterOnly());
       for (auto bit : {kSun, kLocal, kGi, kReflections, kAo, kPathTracing}) check(!p.Uses(bit) && !p.UsesQuality(bit));
       round_trip();
       p.enabled = true;  // F2 resumes the last renderer.

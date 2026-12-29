@@ -29,7 +29,7 @@ if ($Lighting) {
   $expected.FrameLimit += @{ DynamicFG = 0; GeneratedFrameWeight = 25; DynamicVSync = 0 }
   $expected.FF7RebirthRayTracing = @{
     Load = 1; Enabled = 1; LightingMode = 1; ToggleKey = 113; RequireRayReconstruction = 1
-    RtGi = 0; RtReflections = 0; SunShadows = 1; LocalShadows = 1; RtAo = 1
+    RtGi = 0; RtReflections = 0; RtWater = 0; SunShadows = 1; LocalShadows = 1; RtAo = 1
     ShadowQuality = 0; AoQuality = 0; PathQuality = 0
   }
 }

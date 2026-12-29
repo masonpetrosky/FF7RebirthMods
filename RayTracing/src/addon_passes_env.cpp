@@ -449,10 +449,15 @@ bool BoundEntry(device* dev, const ff7r::Layouts& layouts, const Bound& bound, s
 bool AtWaterDrawImpl(command_list* cmd_list, CommandListData& data, void (*issue_draw)(void*), void* ctx) {
   if (t_in_water_draw) return false;
   ++g_water_draws;
-  if (!g_water_ready.load(std::memory_order_relaxed) || !ReflectionsWanted() || ActiveQuality() == kQualityLow)
-    return false;
+  if (!g_water_ready.load(std::memory_order_relaxed) || ActiveQuality() == kQualityLow) return false;
   if (data.current.water_gbuf_pso == 0 || data.current.water_reflect_pso == 0 || data.current.water_reflect_layout == 0)
     return false;
+  if (LightingOn() && Profile().WaterOnly()) {
+    g_water_seen.store(g_presents.load(std::memory_order_relaxed), std::memory_order_relaxed);
+    if (!WaterOnlyActive()) return false;
+  } else if (!ReflectionsWanted()) {
+    return false;
+  }
   auto skip = [&](std::string why) {
     ++g_water_skipped;
     std::lock_guard lock(g_water_mutex);
@@ -545,6 +550,7 @@ bool AtWaterDrawImpl(command_list* cmd_list, CommandListData& data, void (*issue
   Mark(list, Marker::kBackToGame);
 
   t_in_water_draw = false;
+  g_water_ran_at.store(g_presents.load(std::memory_order_relaxed), std::memory_order_relaxed);
   ++g_water_passes;
   return true;
 }
