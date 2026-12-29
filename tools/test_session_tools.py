@@ -1545,7 +1545,6 @@ def test_lighting_timing(root):
         assert settings["LightingMode"] == ("2" if mode == "pt" else "1")
         assert settings["AoRadius"] == "90" and settings["AoStrength"] == "0.80"
         assert settings["RtGi"] == settings["RtReflections"] == ("1" if mode == "rt" else "0")
-        assert settings["RtWater"] == "0"
         assert settings["BouncedLight"] == "1.00"
         assert all(v == str(int(high)) for k, v in settings.items() if k.endswith("Quality"))
 

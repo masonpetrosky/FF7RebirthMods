@@ -75,7 +75,6 @@ def lighting_settings(mode, quality=False):
         "LightingMode": "2" if mode == "pt" else "1",
         "RtGi": extra,
         "RtReflections": extra,
-        "RtWater": "0",
         "BouncedLight": "1.00",
         "SunShadows": "1",
         "LocalShadows": "1",

@@ -218,11 +218,6 @@ void DrawSettings(effect_runtime*) {
          "Quality doubles the diffuse samples to two on scenery and four on skin and eyes.");
   option(kReflections, "Reflections", "Trace opaque surfaces and water, including objects outside the picture.",
          "Quality takes two independent samples on smooth scenery and four on glossy characters.");
-  ImGui::BeginDisabled(p.Checked(kReflections));
-  bool water = p.Checked(kWater) || p.Checked(kReflections);
-  if (ImGui::Checkbox("Water reflections only", &water)) p.Check(kWater, water);
-  ImGui::SetItemTooltip("Trace water while keeping the game's reflections on other surfaces. Included in Reflections.");
-  ImGui::EndDisabled();
   const auto shadows = p.Checked(kSun) == p.Checked(kLocal) ? "Shadows"
                        : p.Checked(kSun)                    ? "Shadows (sun only)"
                                                             : "Shadows (local only)";

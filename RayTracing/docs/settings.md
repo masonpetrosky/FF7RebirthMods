@@ -11,10 +11,9 @@ and [the default profile](../FF7RebirthRayTracing.ini).
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `Enabled` | 1 | Turn the selected mode on at startup. 0 keeps both off. |
-| `LightingMode` | 1 | 1 for ray tracing (RT), 2 for path tracing (PT) |
-| `RtGi`, `RtReflections` | 0 | Two independent RT effects. Reflections include water. |
+| `LightingMode` | 2 | 2 for path tracing (PT), 1 for ray tracing (RT). A missing mode selects PT. |
+| `RtGi`, `RtReflections` | 0 | Two independent RT effects. With Reflections off, water keeps the game’s reflections. |
 | `SunShadows`, `LocalShadows` | 1 | The Shadows switch sets both. An older split is kept until you change it. |
-| `RtWater` | 0 | Water reflections only. When RT reflections are off, prepare lighting after a supported water draw and stop after eight rendered presents without another. A draw can be hidden. Full reflections and PT already include water. |
 | `RtAo` | 1 | RT ambient occlusion. With this off, the game provides AO even with GI on. GI and reflections together shade what is close by themselves, so with both on this has no effect. |
 | `GiQuality`, `ReflectionQuality`, `ShadowQuality`, `AoQuality` | 0 | 0 for Performance, 1 for Quality, independently for each RT effect |
 | `PathQuality` | 0 | Same two presets for the whole path tracer |
@@ -165,7 +164,7 @@ reference](archive/settings-20261220.md) for historical names.
 * `rr_diag` leaves parts out of path tracing's light, as bits: 1 the sun, 2 the lamps, 4 the
   sky, 8 the light the probes hold.
 * In a capture sequence, `path_traced` selects the renderer, `enabled` turns
-  it on or off, and `gi`, `reflections`, `water`, `sun`, `local` and `ao` select RT
+  it on or off, and `gi`, `reflections`, `sun`, `local` and `ao` select RT
   passes. In `quality_mask` set bits 1 and 2 together for shadows, 4 for AO,
   8 for GI, 16 for reflections and 32 for PT. Use 0 for all Performance,
   31 for all RT Quality, or 32 for PT Quality.

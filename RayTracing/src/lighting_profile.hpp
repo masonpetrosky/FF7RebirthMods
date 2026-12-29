@@ -15,13 +15,12 @@ enum Effect : uint8_t {
   kGi = 8,
   kReflections = 16,
   kPathTracing = 32,
-  kWater = 64,
 };
 
 // One renderer, including while temporarily suspended with F2. A single atomic snapshot keeps a
 // switch to path tracing from briefly enabling both pipelines or overwriting the RT checkboxes.
 struct Profile {
-  Mode mode = Mode::kRay;
+  Mode mode = Mode::kPath;
   bool enabled = true;
   uint8_t effects = kShadows | kAo;
   uint8_t quality = 0;
@@ -41,8 +40,7 @@ struct Profile {
     if (Path()) return effect == kPathTracing || effect == kGi || effect == kReflections;
     return effect != kPathTracing && Checked(effect);
   }
-  constexpr bool WaterOnly() const { return Uses(kWater) && !Uses(kReflections); }
-  constexpr bool AnyEffect() const { return (effects & (kShadows | kAo | kGi | kReflections | kWater)) != 0; }
+  constexpr bool AnyEffect() const { return (effects & (kShadows | kAo | kGi | kReflections)) != 0; }
   constexpr bool Quality(Effect effect) const { return (quality & effect) != 0; }
   // The overlay remembers every choice. A disabled effect cannot spend
   // rays or raise the refresh rate of a cache shared by other effects.
@@ -78,13 +76,12 @@ template <class Ini>
 Profile ReadProfile(const Ini& ini) {
   Profile p;
   p.enabled = ini.ReadIniInt(L"Enabled", 1) != 0;
-  p.mode = ini.ReadIniInt(L"LightingMode", 1) == 2 ? Mode::kPath : Mode::kRay;
+  p.mode = ini.ReadIniInt(L"LightingMode", 2) == 1 ? Mode::kRay : Mode::kPath;
   p.Check(kSun, ini.ReadIniInt(L"SunShadows", 1) != 0);
   p.Check(kLocal, ini.ReadIniInt(L"LocalShadows", 1) != 0);
   p.Check(kAo, ini.ReadIniInt(L"RtAo", 1) != 0);
   p.Check(kGi, ini.ReadIniInt(L"RtGi", 0) == 1);
   p.Check(kReflections, ini.ReadIniInt(L"RtReflections", 0) == 1);
-  p.Check(kWater, ini.ReadIniInt(L"RtWater", 0) == 1);
   p.SetQuality(kGi, ini.ReadIniInt(L"GiQuality", 0) == 1);
   p.SetQuality(kReflections, ini.ReadIniInt(L"ReflectionQuality", 0) == 1);
   p.SetQuality(kShadows, ini.ReadIniInt(L"ShadowQuality", 0) == 1);
@@ -100,7 +97,6 @@ void SaveChanges(Profile before, Profile p, Save save) {
   const auto effect = [&](Effect bit, const wchar_t* key) {
     if (before.Checked(bit) != p.Checked(bit)) save(key, p.Checked(bit));
   };
-  effect(kWater, L"RtWater");
   effect(kGi, L"RtGi");
   effect(kReflections, L"RtReflections");
   effect(kSun, L"SunShadows");

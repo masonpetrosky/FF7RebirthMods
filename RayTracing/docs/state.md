@@ -6,9 +6,8 @@ The [helicopter window](../../HANDOFF.md#chapter-14-helicopter-window-2026-12-29
 with vehicle lamp tracking and area sampling for bounced light. The change costs about 2 ms a frame
 at the window in both modes. The performance target remains open.
 
-Private [lighting 0.1.2](../../HANDOFF.md#main-menu-lighting-2026-12-29) fixes the circle beside
-Cloud's sword and includes the hair shadows from 0.1.1. It keeps 0.1.0 settings, including opt-in
-Adaptive FG at 25%.
+[Lighting 0.1.3](../../HANDOFF.md#path-tracing-by-default-2026-12-29) keeps 0.1.2's sword and hair fixes.
+In RT, Reflections controls water too. Adaptive FG remains opt-in at 25%.
 Nexus 2627 still has 0.1.0-exp1. [Setup](setup.txt), [settings](settings.md),
 [0.2.0 shadows and AO](archive/state-20261220.md).
 
@@ -19,8 +18,8 @@ time, changes are saved. **F2** suspends the choice for the session, and Ray Rec
 its own lighting and its own DLSS then. **Show lighting status** names the mode and any fallback over the game.
 
 - **Ray tracing**: global illumination (GI), reflections, shadows and ambient occlusion (AO), each on its own, each
-  with Performance and Quality. Shadows and AO are the default.
-- **Path tracing**: one preset for direct light, bounce and reflections. It keeps the RT choices for the way back.
+  with Performance and Quality. Shadows and AO are preselected when switching to RT.
+- **Path tracing** (default, Performance): one preset for direct light, bounce and reflections. It keeps the RT choices for the way back.
 - **Bounced light** (0.5 to 4) for PT, GI and reflections: how strong the light the rays bring is. The sun and the
   lamps keep their level.
 
@@ -82,8 +81,8 @@ faster: they [dropped people](recon.md#people-missing-from-every-second-frame-20
 | --- | ---: | ---: |
 | Frame Limit alone (237 FPS cap) | 165.4 | 89.7 |
 | Mod on, lighting off (F2) | 161.5 | 95.1 |
-| Shadows and AO (default) | 76.5 | 39.5 |
-| Path tracing, Performance | 53.8 | 28.8 |
+| Shadows and AO | 76.5 | 39.5 |
+| Path tracing, Performance (default) | 53.8 | 28.8 |
 | All four RT effects, Performance | 54.5 | 28.7 |
 | Path tracing, Quality | 45.1 | 23.0 |
 | All four RT effects, Quality | 44.9 | 22.1 |

@@ -3,13 +3,24 @@
 Start with `CLAUDE.md`, `RayTracing/CLAUDE.md` and [the look's rules](RayTracing/docs/look.md). The rest of
 this page is mostly from 2026-12-26 unless dated later.
 
-## Water reflections preview (2026-12-29)
+## Path tracing by default (2026-12-29)
 
-Private [water-only preview](RayTracing/docs/lighting-tests.md#water-reflections-without-opaque-reflections-2026-12-29)
-in `dist/FF7RebirthModsLighting-v0.1.2-water-local.zip` (SHA-256 prefix `400ed85015e00e94`).
-Use **Water reflections only** under Ray tracing or `RtWater=1` with `RtReflections=0`.
-It defaults off. Full reflections and PT still include water. This preview leaves wave
-animation alone. Tested at Costa del Sol. Keep 0.1.2 and the personal INI installed.
+**Private lighting 0.1.3** starts in Path tracing, Performance. The user wants RT water
+only with Reflections. The independent water preview is retired. Its `RtWater` key
+is ignored. PT includes water. Switching to RT starts with shadows and AO unless
+the player has other saved choices.
+
+`dist/FF7RebirthModsLighting-v0.1.3-local.zip` (SHA-256 prefix `49e89e531fd69152`)
+contains the tested add-on `b7509cf7189f9ed0`. Compared with 0.1.2 only the add-on,
+guide and INI changed. The sole INI change is `LightingMode=2`. Existing explicit
+modes, presets and Enabled remain in effect. A missing mode, including in the
+personal INI, now selects PT. To stay in RT set `LightingMode=1`.
+
+The Costa promenade replay in `captures/pt-default` started in PT Performance
+with no mode key. In complete reporting intervals the two RT checks with
+Reflections off traced 0/82 and 0/82 water draws. Reflections on traced 72/72.
+Restoring the original mode returned to PT. Game closed, saves verified and
+the personal INI and installed 0.1.2 add-on restored. No public release.
 
 ## Main menu lighting (2026-12-29)
 

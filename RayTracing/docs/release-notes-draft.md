@@ -15,15 +15,15 @@ RTX 5070 Ti (16 GB), 4K HDR, DLSS Performance, frame generation off. We timed th
 | --- | ---: | ---: |
 | Frame Limit alone (237 FPS cap) | 165.4 | 89.7 |
 | Mod on, lighting off (F2) | 161.5 | 95.1 |
-| Shadows and AO (default) | 76.5 | 39.5 |
-| Path tracing, Performance | 53.8 | 28.8 |
+| Shadows and AO | 76.5 | 39.5 |
+| Path tracing, Performance (default) | 53.8 | 28.8 |
 | All four RT effects, Performance | 54.5 | 28.7 |
 | Path tracing, Quality | 45.1 | 23.0 |
 | All four RT effects, Quality | 44.9 | 22.1 |
 
 Other places are heavier. We measured these four openings on an earlier build while recording the videos. Recording itself costs about 10%.
 
-| First minute of | Original (held to 120) | Default | Path tracing |
+| First minute of | Original (held to 120) | Shadows and AO | Path tracing |
 |---|---:|---:|---:|
 | Kalm (Chapter 2) | 118 | 59 | 42 |
 | Mythril Mine (Chapter 3) | 120 | 51 | 39 |
@@ -32,12 +32,12 @@ Other places are heavier. We measured these four openings on an earlier build wh
 
 - Expect short drops at camera cuts and after loads.
 - **F2** shows what the lighting costs: it switches the lighting off, and Ray Reconstruction with it, so the game runs its own DLSS as it does without the mod. For the other fixes alone, set `Load=0` under `[FF7RebirthRayTracing]` in `FF7RebirthMods.ini`: the lighting then takes no video memory either.
-- Video memory: the game takes about 10.4 GB in 4K on this card. The default adds about 1.5 GB, path tracing and full ray tracing about 2 GB; the most we saw was 13.3 GB.
+- Video memory: the game takes about 10.4 GB in 4K on this card. Shadows and AO add about 1.5 GB, path tracing and full ray tracing about 2 GB; the most we saw was 13.3 GB.
 
 ## Two lighting modes, one at a time
 
-- **Ray tracing**: shadows, ambient occlusion, reflections and global illumination, each with its own switch and its own Performance and Quality setting. Shadows and ambient occlusion are on to start with. Global illumination and reflections together shade creases by themselves, without the ambient occlusion setting.
-- **Path tracing**: the sun, the lamps, bounced light and reflections traced together.
+- **Ray tracing**: shadows, ambient occlusion, reflections and global illumination, each with its own switch and its own Performance and Quality setting. A fresh profile has shadows and ambient occlusion ready when you switch to ray tracing. Global illumination and reflections together shade creases by themselves, without the ambient occlusion setting.
+- **Path tracing** (default, Performance): the sun, the lamps, bounced light and reflections traced together.
 
 With path tracing, reflections or global illumination on, bounced light comes from the rays, and lamps and fires light what is near them as strongly as they look. A room without lamps or windows of its own keeps part of the light the game's artists gave it. Light and shade are more distinct than in the game and some rooms are darker. **Bounced light** in the settings brightens them. In open daylight the difference can be small; rooms, vehicles, caves, faces and water change the most.
 

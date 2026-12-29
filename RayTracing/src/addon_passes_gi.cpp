@@ -765,10 +765,8 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
       // last shot's.
       if (g_new_shot.load(std::memory_order_relaxed)) reflect.fresh = true;
       data.reflections_pending = true;
-      data.reflections_settings = reflect;
-    }
-    if (reflections_ready || WaterOnlyActive()) {
       data.reflections_in = in;
+      data.reflections_settings = reflect;
       {
         std::lock_guard lock(g_water_mutex);
         g_water_last_in = in;

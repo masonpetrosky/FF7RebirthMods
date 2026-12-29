@@ -192,6 +192,14 @@ int main() {
   check(!ready.Covers(0, 1080) && !ready.Covers(1920, -1));
   check(ready.Lately(101) && ready.Lately(105) && ready.Lately(108) && !ready.Lately(109));
   check(DirectView{0xFFFFFFFFu, 1920, 1080}.Lately(0x100000001ull));
+  const auto fresh = ReadProfile(Ini{});
+  check(fresh == Profile{} && fresh.Selected(Mode::kPath));
+  check(!fresh.UsesQuality(kPathTracing) && fresh.Uses(kReflections));
+  check(fresh.effects == (kShadows | kAo));
+  Ini preview{{{L"LightingMode", 1}, {L"RtWater", 1}, {L"RtReflections", 0}}};
+  check(ReadProfile(preview).Selected(Mode::kRay) && !ReadProfile(preview).Uses(kReflections));
+  preview.keys[L"RtReflections"] = 1;
+  check(ReadProfile(preview).Uses(kReflections));
   Ini old{{{L"Gi", 1}, {L"GiOn", 1}, {L"Reflections", 1}, {L"PathTraced", 1}, {L"ExperimentalLighting", 1}}};
   check(ReadProfile(old) == Profile{});
   old.keys[L"LightingMode"] = 9;
@@ -201,16 +209,16 @@ int main() {
   check(ReadProfile(old).Checked(kSun) && !ReadProfile(old).Checked(kLocal));
   old.keys[L"Enabled"] = 0;
   check(!ReadProfile(old).enabled);
-  for (int mask = 0; mask < 128; ++mask) {
+  for (int mask = 0; mask < 64; ++mask) {
     if (mask & kPathTracing) continue;
     for (int presets = 0; presets < 32; ++presets) {
       Profile p;
+      p.mode = Mode::kRay;
       p.effects = static_cast<uint8_t>(mask);
       int i = 0;
       for (auto bit : {kGi, kReflections, kShadows, kAo, kPathTracing}) p.SetQuality(bit, presets & (1 << i++));
       const auto initial = p;
-      for (auto bit : {kSun, kLocal, kGi, kReflections, kAo, kWater}) check(p.Uses(bit) == ((mask & bit) != 0));
-      check(p.WaterOnly() == ((mask & kWater) && !(mask & kReflections)));
+      for (auto bit : {kSun, kLocal, kGi, kReflections, kAo}) check(p.Uses(bit) == ((mask & bit) != 0));
       check(p.AnyEffect() == (mask != 0));
       check(!p.Uses(kPathTracing));
       i = 0;
@@ -229,14 +237,13 @@ int main() {
       round_trip();
       p.Select(Mode::kPath, true);
       check(!p.Selected(Mode::kRay) && p.Selected(Mode::kPath));
-      check(!p.WaterOnly());
       check(p.Uses(kPathTracing) && p.Uses(kGi) && p.Uses(kReflections));
       for (auto bit : {kGi, kReflections, kPathTracing}) check(p.UsesQuality(bit) == ((presets & 16) != 0));
       check(!p.UsesQuality(kShadows) && !p.UsesQuality(kAo));
       check(!p.Uses(kSun) && !p.Uses(kLocal) && !p.Uses(kAo));
       round_trip();
       p.Select(Mode::kPath, false);
-      check(!p.enabled && p.Path() && !p.WaterOnly());
+      check(!p.enabled && p.Path());
       for (auto bit : {kSun, kLocal, kGi, kReflections, kAo, kPathTracing}) check(!p.Uses(bit) && !p.UsesQuality(bit));
       round_trip();
       p.enabled = true;  // F2 resumes the last renderer.
