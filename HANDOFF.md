@@ -126,10 +126,9 @@ flights now, so `flight_table.py` no longer reads the older sets.
    [the numbers](RayTracing/docs/recon.md#one-pass-for-all-lamps-by-lists-of-those-seen-2026-12-28). The old ways are gone.
    **Next:** the bounced light is now by far the noisiest part (ten times the direct light's grain and more): try ReSTIR
    PT with NVIDIA's settings for Ray Reconstruction, hundreds of frames offline first.
-   **A rare crash at the start** (the game's own thread `CreateBufferThreadPool`, a null entry in its list, nothing of
-   ours on the stack): 2026-12-26 12:33 and 2026-12-28 22:33, some ten seconds after launch, before any lighting ran.
-   Open: whether Streaming Fix, which changes how many upload pages the game keeps, has any part in it (a run of starts
-   with and without it would tell; it is in the release).
+   **The rare crash at the start is found and fixed** (2026-12-28): a fault of the engine's own, not Streaming Fix's,
+   which prevents it now (`QueueListFix`; [the evidence](StreamingFix/docs/recon.md#the-crash-at-the-start-2026-12-28)).
+   In the release's build; the installed one is from before it.
    **It is out of the release until then.** The user, earlier that day: "for someone to take such a performance hit,
    there has to be a real benefit to how good the game looks". It comes back only if scenes turn up where a first-time viewer picks
    ours at once, at a cost they would pay (the default runs at 76.5 of 161.5 FPS). [The wide sheen of Chapter 3's stones](RayTracing/docs/recon.md#the-games-mist-2026-12-27) and

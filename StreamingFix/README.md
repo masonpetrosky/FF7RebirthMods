@@ -2,8 +2,9 @@
 
 A [ReShade](https://reshade.me) add-on for **FINAL FANTASY VII REBIRTH** (PC) that ends two kinds of long frames
 while the game streams a new area in: the engine creating its upload memory again at every burst of streaming, and a
-log line of any add-on waiting for the disk on one of the game's threads. It changes no file: one number in the
-running game's memory and the mode of ReShade's open log file, both put back when the add-on unloads.
+log line of any add-on waiting for the disk on one of the game's threads. It also prevents a rare crash of the game's
+own at the start. It changes no file: a number and one byte of code in the running game's memory and the mode of
+ReShade's open log file, all put back when the add-on unloads.
 
 ## The problem
 
@@ -22,7 +23,12 @@ moment holds that thread for as long. RenoDX, for one, logs two lines whenever t
 has not created before, and the engine creates root signatures while it holds a lock that every other rendering task
 needs: a frame of 30 to 55 ms the first time the camera turns to materials not seen yet in the session.
 
-[docs/recon.md](docs/recon.md) has the evidence and the engine's code for both.
+**3. A crash at the start.** About one start in 200 on our PC crashed some ten seconds in. The engine keeps a list of the
+GPU queues it uses. A queue joins that list without the lock under which another thread takes memory for one entry a
+queue and fills it, so a queue that joins in between is written past the end of that memory. It happens without any
+add-on too.
+
+[docs/recon.md](docs/recon.md) has the evidence and the engine's code for all three.
 
 ## What the add-on does
 
@@ -36,6 +42,10 @@ needs: a frame of 30 to 55 ms the first time the camera turns to materials not s
   second later. A crash of the game still loses no line, because the cache is Windows'; only a crash of Windows
   itself or a power cut could lose that last second. ReShade's own files are not touched, and the mode is put back
   when the add-on unloads.
+- **`QueueListFix`** (1): the engine takes room for four GPU queues more than it counted, so a queue that joins late is
+  written into memory of its own. One byte of the game's code in memory, put back when the add-on unloads. In starts
+  where we forced the moment, the game without it wrote past the end every time and often crashed or froze; with it,
+  never.
 
 ## Measured
 
@@ -79,8 +89,9 @@ Extract the zip into `...\FINAL FANTASY VII REBIRTH\End\Binaries\Win64`, next to
 | --- | --- | --- |
 | `UploadPagesKept` | 64 | Unused 4 MB upload pages the engine keeps (up to 1024; the overlay offers 32, 64, 128 and 256). 0 = the game's own 5. |
 | `CachedLog` | 1 | 1 = `ReShade.log` goes through Windows' file cache while the add-on is loaded. 0 = as ReShade opens it. |
+| `QueueListFix` | 1 | 1 = the engine's rare crash at the start cannot happen. 0 = as the game has it. Read when the game starts. |
 
-The overlay's Add-ons tab changes both at once and shows how many upload pages are alive and how many the game
+The overlay's Add-ons tab changes the first two at once and shows how many upload pages are alive and how many the game
 created and released in the last half minute; `ReShade.log` gets that line every 30 seconds in which pages were
 created or released.
 

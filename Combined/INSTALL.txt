@@ -12,7 +12,8 @@ Five fixes in one ReShade add-on. The game's own lighting stays as it is.
   roads stay sharp further away.
 * Frame Limit: one limit on the frames your display shows, in place of
   the game's 120 FPS cap. Keeps NVIDIA Reflex on.
-* Streaming Fix: fewer long frames while the game loads new areas.
+* Streaming Fix: fewer long frames while the game loads new areas, and
+  no more of a rare crash of the game's own just after the start.
 
 Before you start
 1. Close the game. In Steam, choose Manage > Browse local files and open

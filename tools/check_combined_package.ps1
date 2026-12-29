@@ -21,7 +21,7 @@ $expected = @{
     Load = 1; Enabled = 1; RayReconstruction = -1; RayReconstructionPreset = 'Auto'; SuperResolutionPreset = -1
     DlssPreExposure = 1; JitterPhases = 32; DlssProbe = 0; DlssFgPresetB = 1; DlssFgHdrUiAlpha = 1
   }
-  StreamingFix = @{ Load = 1; CachedLog = 1; UploadPagesKept = 64 }
+  StreamingFix = @{ Load = 1; CachedLog = 1; QueueListFix = 1; UploadPagesKept = 64 }
   VegetationAndHairFix = @{ Load = 1; Enabled = 1; ImportedOldSettings = 1; DumpShaders = 0 }
 }
 

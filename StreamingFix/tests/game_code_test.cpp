@@ -1,7 +1,8 @@
 // Checks the Streaming Fix add-on's search (src/game_code.hpp) on the game's executable, mapped as an image the way
 // Windows maps it for the game (none of its code runs): the engine's count of upload pages to keep is found from its
 // console variable's registration, holds Unreal's 5, and is read by exactly one trim of the page pool; a variable no
-// trim reads is refused.
+// trim reads is refused. The residency manager's room for GPU queues is found once, with the game's value, changed and
+// put back.
 // usage: streaming_fix_test.exe [path to ff7rebirth_.exe]
 // SPDX-License-Identifier: MIT
 
@@ -63,6 +64,19 @@ int main(int argc, char** argv) {
 
   // A variable that no trim reads (the integer next to it) is not taken for the engine's.
   Expect(code::FindTrims(image, pages + 1).empty(), "no trim reads the integer after it");
+
+  uint8_t* const room = code::FindQueueRoom(image);
+  Expect(room != nullptr && *room == code::kGameQueueRoom, "the room for GPU queues found, as the game has it");
+  if (room != nullptr) {
+    std::printf("      room at rva 0x%X\n", image.Rva(room));
+    Expect(room[8] == 0xE8, "the call of the allocator follows");
+    Expect(code::WriteCode(room, &code::kSafeQueueRoom, 1) && code::FindQueueRoom(image) == room,
+           "ours is found again");
+    Expect(code::WriteCode(room, &code::kGameQueueRoom, 1) && *room == code::kGameQueueRoom, "and put back");
+    const uint8_t other = 9;
+    code::WriteCode(room, &other, 1);
+    Expect(code::FindQueueRoom(image) == nullptr, "another value is not taken for the game's");
+  }
 
   std::printf("%s\n", g_failures == 0 ? "all checks passed" : "CHECKS FAILED");
   return g_failures == 0 ? 0 : 1;

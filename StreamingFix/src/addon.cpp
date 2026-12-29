@@ -1,6 +1,7 @@
 // FF7 Rebirth Streaming Fix
 // ReShade add-on that ends two kinds of long frames FINAL FANTASY VII REBIRTH has while it streams in what comes into
-// view: running into a new area, turning the camera (docs/recon.md has the traces of both).
+// view: running into a new area, turning the camera (docs/recon.md has the traces of both), and a rare crash at the
+// start that is the engine's own.
 //
 // 1. The engine's upload pages. Unreal Engine 4.26 copies a streamed texture's data to the GPU through upload memory
 // it takes in 4 MB pages (the D3D12 device's FD3D12FastAllocator). A page is a committed upload buffer of its own;
@@ -19,6 +20,12 @@
 // returns, 5 to 30 ms while the game streams, and an add-on that logs from one of the game's threads holds the frame
 // for it. While this add-on is loaded the log goes through Windows' file cache instead: a line costs microseconds
 // and is on the disk about a second later.
+//
+// 3. The crash at the start (QueueListFix). A GPU queue joins the engine's list of queues at its first command list,
+// without the lock under which another thread takes memory for one entry a queue and then fills it by that list. A
+// queue that joins in between is written past the end, over the memory beside it: about one start of 200 crashed ten
+// seconds in. The add-on has the engine take room for four queues more: one byte of the game's code in memory, put
+// back when the add-on unloads.
 // SPDX-License-Identifier: MIT
 
 #include <windows.h>
@@ -74,6 +81,10 @@ uint32_t g_present_created = 0;                        // the total at the prese
 uint32_t g_window_burst = 0;                           // the most created between two presents, this window
 std::atomic<uint32_t> g_most_burst{0};                 // the same, since the add-on loaded
 
+uint8_t* g_queue_room = nullptr;      // the byte of the game's code that says how much room; null: not found
+std::atomic<bool> g_queue_fix{true};  // QueueListFix
+std::string g_queue_status = "not loaded";
+
 // ReShade's log file (the add-on's load and unload, and a click in its overlay: never two at a time).
 std::atomic<bool> g_cached_log{true};  // CachedLog
 HANDLE g_log_file = nullptr;           // ReShade's handle to it, once found; null: not looked for, or not found
@@ -98,6 +109,21 @@ void Apply() {
   if (g_variable == nullptr) return;
   const int pages = g_pages.load();
   std::atomic_ref<int32_t>(*g_variable).store(pages > 0 ? pages : g_game_pages);
+}
+
+// The room for GPU queues as QueueListFix says, from here on. A single byte: no thread can read half of the change.
+void ApplyQueueRoom() {
+  if (g_queue_room == nullptr) return;
+  const bool on = g_queue_fix.load();
+  const uint8_t room = on ? code::kSafeQueueRoom : code::kGameQueueRoom;
+  const bool written = *g_queue_room == room || code::WriteCode(g_queue_room, &room, 1);
+  g_queue_status = !written
+                       ? "Windows did not let the engine's list of GPU queues be changed: a rare crash at the start "
+                         "stays possible."
+                   : on ? "The engine takes room for a GPU queue that joins its list late: its rare crash at the start "
+                          "cannot happen."
+                        : "QueueListFix=0: the engine's list of GPU queues is as the game has it.";
+  g_part.Log(written ? reshade::log::level::info : reshade::log::level::warning, g_queue_status);
 }
 
 // The log file's name, for a log line and the overlay.
@@ -231,6 +257,9 @@ void OnOverlay(effect_runtime*) {
       "about a second later; a crash of the game still loses none.\n"
       "Saved as CachedLog in the ini and in effect at once.");
   ImGui::TextWrapped("%s", g_log_status.c_str());
+
+  ImGui::Spacing();
+  ImGui::TextWrapped("%s", g_queue_status.c_str());  // (it matters in the first seconds: a key of the ini alone)
 }
 
 void InitializePages() {
@@ -273,7 +302,18 @@ void InitializeLog() {
   ApplyLog();
 }
 
+void InitializeQueueRoom() {
+  g_queue_fix = g_part.ReadIniInt(L"QueueListFix", 1) != 0;
+  g_queue_room = code::FindQueueRoom(code::GameImage());
+  if (g_queue_room != nullptr) return ApplyQueueRoom();
+  g_queue_status =
+      "The engine's list of GPU queues was not found in the game's executable as the add-on knows it (another game "
+      "version?): nothing is changed there.";
+  g_part.Log(reshade::log::level::warning, g_queue_status);
+}
+
 void Load(HMODULE) {
+  InitializeQueueRoom();
   InitializePages();
   InitializeLog();
   reshade::register_event<reshade::addon_event::init_resource>(OnInitResource);
@@ -294,6 +334,9 @@ void Unloaded(bool process_ending) {
   if (g_log_changed) log_file::SetWriteThrough(g_log_file, true);
   g_log_changed = false;
   g_log_file = nullptr;
+  if (g_queue_room != nullptr && *g_queue_room == code::kSafeQueueRoom)
+    code::WriteCode(g_queue_room, &code::kGameQueueRoom, 1);
+  g_queue_room = nullptr;
   if (g_variable == nullptr) return;
   std::atomic_ref<int32_t>(*g_variable).store(g_game_pages);
   g_variable = nullptr;

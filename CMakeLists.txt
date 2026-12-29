@@ -63,3 +63,11 @@ target_compile_definitions(FF7RebirthShownFrames PRIVATE UNICODE _UNICODE
   SHOWN_FRAMES_FOLDER="${CMAKE_BINARY_DIR}/shown")
 target_compile_options(FF7RebirthShownFrames PRIVATE /W4 /permissive- /utf-8)
 target_include_directories(FF7RebirthShownFrames PRIVATE third_party/reshade)
+
+# Development add-on (not shipped): forces or watches the game's rare crash at the start (see the file's header).
+add_library(FF7RebirthQueueRace SHARED tools/queue_race.cpp)
+set_target_properties(FF7RebirthQueueRace PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON SUFFIX ".addon64"
+  MSVC_RUNTIME_LIBRARY "MultiThreaded")
+target_compile_definitions(FF7RebirthQueueRace PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_compile_options(FF7RebirthQueueRace PRIVATE /W4 /permissive- /utf-8)
+target_include_directories(FF7RebirthQueueRace PRIVATE . third_party/reshade)

@@ -19,7 +19,7 @@ All FINAL FANTASY VII REBIRTH mods in one repository. Each mod can ship standalo
 | `NpcMotion/` | ReShade add-on: NPC motion vectors, DLSS, DLSS-G Preset B & Ray Reconstruction (`docs/recon.md` = main renderer log) |
 | `Anisotropic/` | ReShade add-on: 16x anisotropic filtering |
 | `FrameLimit/` | ReShade add-on: unified display-frame limiter (including frame gen) |
-| `StreamingFix/` | ReShade add-on: the engine keeps its upload pages and ReShade's log goes through the file cache, so no long frames while the game streams (`docs/recon.md` = how the stalls were found) |
+| `StreamingFix/` | ReShade add-on: the engine keeps its upload pages and ReShade's log goes through the file cache, so no long frames while the game streams; no rare crash at the start (`docs/recon.md` = how each was found) |
 | `TextureUpscaler/` | Python: AI texture upscaling into a `~mods` IoStore package |
 | `RayTracing/` | ReShade add-on: ray-traced & path-traced lighting for DLSS RR — read `RayTracing/CLAUDE.md` then `RayTracing/docs/state.md` |
 | `Combined/` | Combined add-on `FF7RebirthMods.addon64` bundling five ReShade parts, and a development build with `RayTracing/` too (`docs/one-addon.md`) |

@@ -267,6 +267,45 @@ the motion it is there to settle. The limit applies across the game. The probe s
 add-on. A useful next test would preserve the number of simulation steps and measure the work
 repeated inside them.
 
+## The crash at the start (2026-12-28)
+
+Two of some 440 starts since 2026-12-26 crashed about ten seconds in, on the game's own thread `CreateBufferThreadPool`
+with nothing of ours on the stack: 12-26 12:33 at exe+0xae3859, writing at the first byte after a 4 MB region, and 12-28
+22:33 at ntdll+0x1ceed, writing 0x98 (a critical section of a null object), called from exe+0xae0d92. **Both are one
+fault of the engine's.** Streaming Fix has no part in it.
+
+**The code** is Unreal 4.26's D3D12 residency manager (D3DX12Residency), run at every `ExecuteCommandLists` (87c930).
+- The manager keeps a list of the GPU queues it has seen (+0x68) and their count (+0x78). A queue joins at its first
+  command list (252aa1e, then `lock add` at 252aa22) **without a lock**.
+- `EnqueueSyncPoint` (ae37ac) takes the lock at +0x28, reads the count (ae37e2), takes memory for that many entries of
+  16 bytes behind a head of 32 (ae37fc), and then writes one entry for each queue **in the list** (ae3859). A queue that
+  joined in between is written past the end: the pointer to its fence, then its fence value less one, 0 for a new queue.
+- First crash: count 2, the third entry at 0x40 of a block of 0x40 at the end of its region. Second crash: the block
+  beside it is an array of command list handles, 16 bytes each with the pointer second. Handle 0's pointer was read
+  before the call (ae1005), was null after it (ae0d7d), and 0 is what the overrun writes there.
+
+**Forced** (`tools/queue_race.cpp` holds the walk between the count and the memory until a queue joins;
+`tools/startup_test.py` runs the starts by turns). Starts where the third queue joined inside the walk, and what followed:
+
+| Build | Joined inside | Written past the end | Afterwards |
+| --- | --- | --- | --- |
+| the release, with Streaming Fix | 4 of 5 | 4 | 3 crashes at ntdll+0x1ceed with the same callers as 22:33, 1 ran on |
+| the release, Streaming Fix off | 2 of 4 | 2 | 1 crash elsewhere in the game, 1 ran on |
+| the game without our add-on | 1 of 3 | 1 | ran on |
+| with `QueueListFix=1` | 5 of 8 | 0 | all ran on (one closed 9 s later by our own time cap) |
+
+With the second queue forced instead (one start each), the game froze with Streaming Fix and without it, and ran on with
+the fix. What an overrun breaks depends on the block beside it, so more starts have one than crash.
+
+**Ordinary starts, only watched** (seven each, by turns): the third queue came 4.8 to 5.2 s after the add-ons, and the
+next walk began 0.04 to 0.69 ms after the one before it in both (medians 0.20 ms with Streaming Fix, 0.55 without; the
+spread is as wide as the difference). No overrun in the fourteen: at one in 200, starts alone would need thousands.
+
+**The change** (`QueueListFix`, 1): the byte at exe+0xae37f4, `add rsi, 3` to `add rsi, 7`: room for four more queues than
+were counted. The block's own count stays, so a queue that joined late simply counts from the next sync point on. The
+part takes the place only when exactly one in the game's code reads like it, and puts the byte back when it unloads.
+What it leaves: two queues joining at the same instant could lose one of the list's links; never seen.
+
 ## Looked at and left
 
 - The engine has settings that spread texture uploads over frames (`r.Streaming.MaxNumTexturesToStreamPerFrame`,
