@@ -1,20 +1,26 @@
 # Builds the add-ons and assembles one mod's release zip in dist\, e.g. .\package.ps1 NpcMotion. .\package.ps1 Combined
 # makes FF7RebirthMods-v<version>.zip, the combined add-on (docs/one-addon.md, step 4), whose FF7RebirthMods.ini is
-# its five parts' shipped inis, all loaded, with automatic migration of old experimental settings disabled. The lighting
-# is not in it (the target FF7RebirthModsLighting is for work on it and has no package).
-# The version defaults to the one in <Mod>\CMakeLists.txt.
+# its five parts' shipped inis, all loaded, with automatic migration of old experimental settings disabled.
+# Combined -Lighting -Version 0.1.0-local packages all six as FF7RebirthModsLighting-v0.1.0-local.zip.
+# The regular packages use the version in <Mod>\CMakeLists.txt unless overridden.
 # For a measured build supply -TestedAddonSha256 with the digest recorded before the tests. This packages
 # the same binary even when documentation changed since the tests. Normal builds still compile from source.
 param(
   [Parameter(Mandatory)][ValidateSet('Anisotropic', 'FrameLimit', 'NpcMotion', 'StreamingFix', 'VegetationAndHairFix', 'Combined')]
   [string]$Mod,
   [string]$Version = '',
-  [ValidatePattern('\A[0-9a-fA-F]{64}\z')][string]$TestedAddonSha256)
+  [ValidatePattern('\A[0-9a-fA-F]{64}\z')][string]$TestedAddonSha256,
+  [switch]$Lighting)
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 
 $combined = $Mod -eq 'Combined'
+if ($Lighting -and (-not $combined -or -not $Version)) {
+  throw 'Use Combined -Lighting with a separate lighting version, e.g. -Version 0.1.0-local.'
+}
 $name = if ($combined) { 'FF7RebirthMods' } else { "FF7Rebirth$Mod" }
+$target = if ($Lighting) { 'FF7RebirthModsLighting' } else { $name }
+$buildDir = if ($Lighting) { 'CombinedLighting' } else { $Mod }
 if (-not $Version) {
   $Version = (Select-String -Path "$Mod\CMakeLists.txt" -Pattern 'project\(\S+ VERSION ([0-9.]+)').Matches[0].Groups[1].Value
 }
@@ -23,9 +29,9 @@ if ($Version -notmatch '^[0-9]+(?:\.[0-9]+){1,3}(?:-[a-z0-9.-]+)?$') { throw 'In
 # common/dxc.cpp also carry DxilHash from the DirectX Shader Compiler's sources.
 $shipsDxc = $Mod -in 'NpcMotion', 'VegetationAndHairFix', 'Combined'
 
-$binary = "build\$Mod\$name.addon64"
+$binary = "build\$buildDir\$name.addon64"
 if (-not $TestedAddonSha256) {
-  & "$PSScriptRoot\build.ps1" -Target $name | Out-Null
+  & "$PSScriptRoot\build.ps1" -Target $target | Out-Null
   $TestedAddonSha256 = (Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash
 } elseif ((Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash -ne $TestedAddonSha256) {
   throw "The built $name.addon64 differs from the measured build."
@@ -69,6 +75,7 @@ try {
       StreamingFix = 'StreamingFix\config\FF7RebirthStreamingFix.ini'
       VegetationAndHairFix = 'VegetationAndHairFix\config\FF7RebirthVegetationAndHairFix.ini'
     }
+    if ($Lighting) { $parts['RayTracing'] = 'RayTracing\FF7RebirthRayTracing.ini' }
     foreach ($part in $parts.Keys) {
       $lines = [IO.File]::ReadAllLines((Join-Path $PSScriptRoot $parts[$part]))
       if ($lines[0] -notmatch '^\[.+\]$') { throw "$($parts[$part]) does not start with its section." }
@@ -78,7 +85,8 @@ try {
       $text += $lines[1..($lines.Count - 1)]
       $text += ''
     }
-    Copy-Item -LiteralPath 'Combined\INSTALL.txt' -Destination "$stage\$name\INSTALL.txt"
+    $guide = if ($Lighting) { 'RayTracing\docs\setup.txt' } else { 'Combined\INSTALL.txt' }
+    Copy-Item -LiteralPath $guide -Destination "$stage\$name\INSTALL.txt"
     [IO.File]::WriteAllText("$stage\$name.ini", ($text -join "`r`n"), [Text.Encoding]::ASCII)
   } else {
     Copy-Item "$Mod\config\$name.ini" $stage
@@ -100,10 +108,10 @@ try {
     Copy-Item third_party\dlss\LICENSE.txt "$licenses\dlss-sdk-LICENSE.txt"
   }
 
-  $zip = Join-Path $dist "$name-v$Version.zip"
+  $zip = Join-Path $dist "$target-v$Version.zip"
   [IO.Compression.ZipFile]::CreateFromDirectory($stage, $pending)
   if ($combined) {
-    & "$PSScriptRoot\tools\check_combined_package.ps1" -Archive $pending -AddonSha256 $TestedAddonSha256
+    & "$PSScriptRoot\tools\check_combined_package.ps1" -Archive $pending -AddonSha256 $TestedAddonSha256 -Lighting:$Lighting
   }
   [IO.File]::Move($pending, $zip, $true)
   Get-Item -LiteralPath $zip

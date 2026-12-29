@@ -1,8 +1,9 @@
-# Validate the actual Combined ZIP: its files, defaults and hotkeys, and that the lighting is not in it.
+# Validate the files, binary variant, defaults and hotkeys inside the actual Combined ZIP.
 [CmdletBinding()]
 param(
   [Parameter(Mandatory)][string]$Archive,
-  [ValidatePattern('\A[0-9a-fA-F]{64}\z')][string]$AddonSha256
+  [ValidatePattern('\A[0-9a-fA-F]{64}\z')][string]$AddonSha256,
+  [switch]$Lighting
 )
 $ErrorActionPreference = 'Stop'
 
@@ -23,6 +24,14 @@ $expected = @{
   }
   StreamingFix = @{ Load = 1; CachedLog = 1; QueueListFix = 1; UploadPagesKept = 64 }
   VegetationAndHairFix = @{ Load = 1; Enabled = 1; ImportedOldSettings = 1; DumpShaders = 0 }
+}
+if ($Lighting) {
+  $expected.FrameLimit += @{ DynamicFG = 0; GeneratedFrameWeight = 25; DynamicVSync = 0 }
+  $expected.FF7RebirthRayTracing = @{
+    Load = 1; Enabled = 1; LightingMode = 1; ToggleKey = 113; RequireRayReconstruction = 1
+    RtGi = 0; RtReflections = 0; SunShadows = 1; LocalShadows = 1; RtAo = 1
+    ShadowQuality = 0; AoQuality = 0; PathQuality = 0
+  }
 }
 
 $zip = [IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $Archive).Path)
@@ -51,8 +60,11 @@ try {
     $memory = [IO.MemoryStream]::new()
     $stream.CopyTo($memory)
     $text = [Text.Encoding]::Latin1.GetString($memory.ToArray())
-    if (-not $text.Contains('NPC Motion') -or $text.Contains('Ray Tracing and Path Tracing')) {
-      throw 'The add-on in the Combined ZIP is not the release build (FF7RebirthMods, without the lighting).'
+    if (-not $text.Contains('NPC Motion') -or $text.Contains('Ray Tracing and Path Tracing') -ne $Lighting.IsPresent) {
+      throw 'The Combined ZIP contains the wrong add-on variant. Check the -Lighting switch.'
+    }
+    if ($Lighting -and -not $text.Contains('Generated frame value')) {
+      throw 'The lighting add-on lacks the Adaptive frame generation control.'
     }
   } finally { $stream.Dispose() }
 

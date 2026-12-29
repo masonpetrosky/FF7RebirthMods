@@ -1,5 +1,6 @@
-FF7 Rebirth Mods with the lighting (FF7RebirthModsLighting)
-Development build, not released: build it, then tools\install.ps1 -Lighting
+FF7 Rebirth Mods with ray tracing and path tracing
+The ZIP version identifies the lighting release. ReShade shows the
+version of the combined add-on shared with the other fixes.
 
 Choose individual ray-traced effects or trace direct and indirect light
 together. Neither mode adds a light that follows the player.
@@ -54,15 +55,23 @@ Recommended DLSS setup
   a complete Streamline 2.14.16 set with DLSS-G 310.9.16. This is
   optional. Avoid mixing individual Streamline files from different
   versions. The driver selects the actual model.
-* On supported RTX 50 series setups with Streamline 2.14 or later,
-  enable DLSS Frame Generation in the game. In ReShade under Frame
-  Limit, leave the limiter on and choose Adaptive or NVIDIA Dynamic.
-  Adaptive varies the multiplier and leaves about 10% below refresh.
-  Start at 25% generated frame value. Lower it for faster response
-  or raise it for smoother motion. NVIDIA Dynamic targets 100 FPS
-  up to 75% of refresh or 144 FPS. Both respect a lower frame limit.
-  Check shown and rendered rates there. VSync can override NVIDIA's
-  target. Its switch appears only if supported.
+
+Optional automatic frame generation
+* The default, Game setting, leaves frame generation under game control.
+  On supported RTX 50 series setups with Streamline 2.14 or later, turn
+  DLSS Frame Generation on in the game. Open Add-ons > FF7 Rebirth Mods
+  > Frame Limit in ReShade. Leave the limiter on and choose a mode
+  under DLSS Frame Generation. Your choice is saved.
+* Adaptive chooses between 1x and the supported maximum, up to 6x.
+  Generated frame value starts at 25%. That values four generated
+  frames as much as one rendered frame. Lower it for faster response
+  or raise it for smoother motion. The output limit leaves about 10%
+  below refresh (216 FPS at 240 Hz). Brief bursts can still reach the
+  refresh rate and tearing is possible.
+* NVIDIA Dynamic lets NVIDIA choose the multiplier. It targets 100 FPS
+  with an output limit of 75% of refresh up to 144 FPS. VSync can
+  override NVIDIA's target. Its switch appears only if supported.
+  Both modes respect a lower positive frame limit.
 
 Choosing lighting
 * With the game running, press Home. Open Add-ons > FF7 Rebirth Mods
@@ -82,10 +91,9 @@ Choosing lighting
 * With path tracing, global illumination or reflections on, bounced
   light comes from the rays, and lamps and fires light what is near
   them as strongly as they look. Light and shade are more distinct
-  than in the game and some rooms are darker. A room without lamps or
-  windows of its own keeps part of the light the game's artists gave
-  it. If a place is too dark for you, raise Bounced light. The sun
-  and the lamps keep their level.
+  than in the game and some rooms are darker. If a place is too dark,
+  raise Bounced light. This strengthens indirect light without changing
+  the sun or lamps. Where no light reaches, surfaces stay dark.
 * Each effect and path tracing start on Performance. Try Quality one
   setting at a time if you have GPU headroom. AO settings also let you
   adjust strength and radius. Reset restores 0.80, 90 cm and Performance.
@@ -101,7 +109,8 @@ Choosing lighting
 
 Other settings
 * The default frame limit is three FPS below the monitor's refresh rate
-  including generated frames. Set Limit=0 under [FrameLimit] for no cap.
+  including generated frames. Limit=0 under [FrameLimit] removes this
+  fixed cap. Automatic frame generation still leaves headroom.
 * For optional HDR, install the dedicated renodx-ff7rebirth.addon64
   separately from https://github.com/clshortfuse/renodx/releases/tag/snapshot
   with Windows HDR on. Avoid stacking HDR conversions. Our test display
@@ -109,10 +118,15 @@ Other settings
   Match the peak to your own display. To eliminate added film grain,
   set Film Grain to zero in RenoDX (FXFilmGrain=0).
 
-Limitations and removal
-This is a test build, tried on one PC. Please report what you find (see
-below).
-We timed the same Chapter 12 flight twice per mode, 143 seconds each,
+Performance and known issues
+We tested on one PC. With Adaptive at 25% on a 240 Hz display, path
+tracing averaged 34 rendered and 188 displayed FPS in a 47-second
+Chapter 12 flight at 4K HDR with DLSS Performance on an RTX 5070 Ti.
+The displayed rate includes interpolated frames. We did not measure
+input latency in this flight.
+
+The following table is from an earlier build (2727c41), before the
+latest lighting changes. We timed 143 seconds of the flight twice per mode
 on an RTX 5070 Ti at 4K HDR with DLSS Performance and Frame Generation
 off. ReShade and RenoDX ran throughout. These are the mean rates across
 the two runs. The last column uses each run's slowest 1% of frames.
@@ -135,14 +149,16 @@ before a camera cut. The game alone takes about 10 GB in 4K.
 Loading, unusual cutscenes and missing geometry may use game lighting.
 Tested in the openings of Chapters 2 to 14 on a 16 GB RTX 5070 Ti in HDR,
 with a shorter check in SDR.
-Not tested: a full playthrough, cards with less memory.
+We have yet to test a full playthrough or cards with less memory.
+After some camera cuts, light on dark walls can briefly change as the
+new view settles.
 If the game crashes while closing, the add-on ends what is left of it after
 45 seconds. To undo the install, close the game, remove the
 three items from step 3 and restore your backup. Keep any shared ReShade
 or RenoDX files used by other mods. No save changes are required.
 
 Reporting a problem
-Post on the mod's Nexus page or open an issue at
+Open an issue at
 https://github.com/masonpetrosky/FF7RebirthMods/issues
 Say where you were (chapter and place), which mode and settings, and your
 graphics card, resolution and DLSS setting. A screenshot helps, with a

@@ -5,10 +5,19 @@ this page is mostly from 2026-12-26 unless dated later.
 
 ## Dynamic DLSS Frame Generation (2026-12-29)
 
-For the lighting's v0.1, describe a playable release with known issues. No release has been published.
-The [Frame Limit options](FrameLimit/README.md#dynamic-dlss-frame-generation) are opt-in.
-Keep the game's FG switch and the limiter on for either automatic mode. The default remains
-`DynamicFG=0`. Existing `DynamicFG=1` entries still select NVIDIA Dynamic.
+**Approved for lighting v0.1** (2026-12-29). Include Adaptive as an opt-in [Frame Limit
+option](FrameLimit/README.md#dynamic-dlss-frame-generation) with a 25% generated frame value.
+Keep the game's FG switch and the limiter on for either automatic mode. Fresh installs use
+`DynamicFG=0` (Game setting) and `DynamicVSync=0`. Existing `DynamicFG=1` selects NVIDIA Dynamic.
+Describe v0.1 as playable with known issues. The package remains private.
+
+The local candidate is `dist/FF7RebirthModsLighting-v0.1.0-local.zip` (SHA-256 prefix
+`aa15d8c3de4190a6`). The ZIP preserves the exact add-on from the flights below even after
+the build directory was rebuilt. ReShade shows the shared
+Combined version 0.3.0. [Build and check the lighting ZIP](tools/README.md) with `-Lighting`.
+Offline loads of the extracted ZIP checked all six parts, an old profile with no FG keys,
+the shipping defaults, NVIDIA Dynamic and Adaptive with default and custom weights. No INI
+rewrites. The normal five-part package and the installed game remain separate.
 
 **Adaptive** (`DynamicFG=2`) compares 1× through the maximum the driver reports, up to 6×.
 `GeneratedFrameWeight=25` is the starting preference, adjustable in the overlay. The controller

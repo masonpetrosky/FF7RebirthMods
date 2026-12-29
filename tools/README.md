@@ -9,6 +9,10 @@
   `./package.ps1 Combined -Version 0.3.0-local -TestedAddonSha256 HASH`. This verifies the same DLL through install
   and packaging and lets the guide change without recompiling. Recheck independently with
   `./tools/check_combined_package.ps1 -Archive ZIP -AddonSha256 HASH`. Normal packaging still rebuilds.
+- For the private lighting candidate, take the hash from `build/CombinedLighting/FF7RebirthMods.addon64`.
+  Run `./package.ps1 Combined -Lighting -Version 0.1.0-local -TestedAddonSha256 HASH` and
+  `./tools/check_combined_package.ps1 -Lighting -Archive dist/FF7RebirthModsLighting-v0.1.0-local.zip -AddonSha256 HASH`.
+  The separate ZIP includes the lighting profile and guide. Its version names the lighting release.
 - `tools/test_load_trace.py` — Automated load/unload/INI-migration/coexistence contract suite driven by `tools/load_trace.cpp` + `tools/load_trace_reshade.cpp`.
 - `tools/fetch_dlss_sdk.ps1` — Fetch the pinned DLSS SDK into `third_party/dlss`. Reuses files with matching SHA-256 and verifies all downloads before replacing any. `-BuildOnly` skips the two PDF guides. An explicit override for another version downloads fresh files without pinned hashes.
 - `python tools/test_fetch_dlss_sdk.py` — Exercise retries, interrupted downloads, corrupt responses and selective repair against a loopback server made from the pinned SDK.

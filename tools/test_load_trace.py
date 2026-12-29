@@ -101,6 +101,9 @@ def test_combined_all_enabled(load_trace: Path, combined_src: Path, lighting: bo
         ):
             assert_contains(lines, f"ini int {section}", "combined_all")
         (assert_contains if lighting else assert_not_contains)(lines, "[FF7RebirthRayTracing]", "combined_all")
+        # Existing INIs without the new keys keep game-controlled FG until the player opts in.
+        for key, default in (("DynamicFG", 0), ("GeneratedFrameWeight", 25), ("DynamicVSync", 0)):
+            assert_contains(lines, f"ini int [FrameLimit] {key} (fallback {default}) = {default} in ", "combined_all")
         assert_not_contains(lines, "ini write ", "combined_all")
 
 
