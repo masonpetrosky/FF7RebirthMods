@@ -166,7 +166,8 @@ inline constexpr float kLeastBounced = 0.5f, kMostBounced = 4.0f;
 inline std::atomic<float> g_bounced_light{1.0f};
 // Tests of the day's light (day_light.hlsli). day: 2 it alone, 3 all but it (else -1). eye: how many times it is shown,
 // in percent (100: as it is; -1 by how far the eye has adjusted).
-inline std::atomic<int> g_day{-1}, g_eye{-1};
+// eye_lamps: how much of the lamps' bounced light is shown so too, in percent (-1: the build's own).
+inline std::atomic<int> g_day{-1}, g_eye{-1}, g_eye_lamps{-1};
 // Tests of the light the lamps are given beside their own (lamp_lift.hpp): how many times its own strength a lamp has
 // with it at the most, in percent (100: none), and how many cd. fire_times: how many times a lamp's a fire has, in
 // percent. -1: the build's own.
@@ -202,7 +203,9 @@ inline std::atomic<bool> g_fit_ready{false};
 // The sky that our rays have found since the light first ran (sky.hpp; the log's).
 inline std::atomic<bool> g_sky_known{false};
 inline std::atomic<float> g_sky_nits[3];
-inline std::atomic<int> g_sky_by{0};  // ff7rt::Sky::By
+inline std::atomic<int> g_sky_by{0};          // ff7rt::Sky::By
+inline std::atomic<float> g_sky_shown[2];     // what the picture has shown of it here (ff7rt::Sky::Seen)
+inline std::atomic<bool> g_sky_clouds{true};  // that counts under a sun too (sky_clouds, a film's switch)
 
 // Ambient & Path Tracing quality preset (AmbientQuality; AmbientQualityKey cycles it when ShowDebugState=1):
 //   low:    DDGI probes only (composite kProbes with AO)

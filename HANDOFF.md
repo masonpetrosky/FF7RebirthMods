@@ -123,7 +123,9 @@ flights now, so `flight_table.py` no longer reads the older sets.
    [patches of light that came and went](RayTracing/docs/recon.md#light-that-came-and-went-2026-12-29), the candles that lit
    the rocks like lamps ([rule 2](RayTracing/docs/look.md)), the specks on shaded stone in ray tracing, and the
    [sparks along hair](VegetationAndHairFix/docs/layered-hair.md#sparks-before-ray-traced-light-2026-12-29) (not installed).
-   **Next** for the look: a campfire by night, rain, battle ([Open](RayTracing/docs/look.md#open)); then its cost.
+   The same night: caves and halls lit by lamps are shown as an eye used to them sees them, a sky behind clouds has its
+   real light, and rain, a night drive and a battle in Chapter 1 were filmed, in both modes, and look right.
+   **Next** for the look: a campfire by night ([Open](RayTracing/docs/look.md#open)); then its cost.
    **All lamps in one pass** (the user's idea, after Unreal's MegaLights; 2026-12-28): ray tracing uses path tracing's
    pass now, and both pick lamps by lists of those seen a moment ago. In Chapter 11's forest, the costliest place filmed,
    ray tracing went from 34.5 to 31.5 ms a frame with the same light; with many lamps the grain is far less;

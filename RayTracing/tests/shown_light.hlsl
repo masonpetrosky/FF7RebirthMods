@@ -13,6 +13,7 @@ struct Case {
   float roughness;
   float mirror;    // how far the ray that brings it is a mirror's
   float adjusted;  // the eye
+  float lamps;     // how much of what is not the day's it raises too
 };
 StructuredBuffer<Case> Cases : register(t0);
 RWStructuredBuffer<float4> Answers : register(u0);  // ShownDiffuse's; the lobe, the raise, the numbers right, the ray's
@@ -22,6 +23,8 @@ cbuffer Constants : register(b0) { float pre_exposure; };
 static float g_level, g_adjusted;
 static float4 ViewRows[FF7RT_VIEW_ROWS];
 static float g_day;
+static uint bounce_flags;
+static const uint kEyeLampsShift = 16;
 uint Hash(uint x) { return x; }
 uint DayPart() { return 0; }
 float BouncedLevel() { return g_level; }
@@ -38,13 +41,14 @@ bool ProbesIrradianceFast(float3 p, float3 n, float3 way, inout uint state, out 
   const Case c = Cases[id];
   g_level = c.level;
   g_adjusted = c.adjusted;
+  bounce_flags = uint(c.lamps * 255 + 0.5) << kEyeLampsShift;
   // Every direction number, and mixed indices.
   const uint index = id < 32 ? 1u << id : id * 0x9E3779B9u;
   uint reference = 0;
   [loop] for (uint bit = 1u, v = 0x80000000u; bit != 0; bit <<= 1, v ^= v >> 1) {
     if ((index & bit) != 0) reference ^= v;
   }
-  const float raise = EyeRaiseOf(Luminance(c.light) * c.day, c.adjusted);
+  const float raise = EyeRaiseOf(Luminance(c.light) * Raised(c.day, false), c.adjusted);
   g_mirror = c.mirror;
   DayShow(raise);
   float day = c.day;

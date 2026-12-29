@@ -102,6 +102,7 @@ ID3D12PipelineState* g_bounce_list = nullptr;
 ID3D12PipelineState* g_bounce_update = nullptr;
 ID3D12PipelineState* g_bounce_emissive = nullptr;
 ID3D12PipelineState* g_moving_update = nullptr;             // the light on what moves (moving_cells.hlsli)
+uint32_t g_eye_lamps = 0;                                   // and of it Settings::eye_lamps
 uint32_t g_bounce_flags = 0;                                // the next RecordTrace's bounce_flags
 constexpr uint32_t kBounceTestBits = 127u | 1024u | 2048u;  // SetBounceTest's: bounce_flags bits 2-8, 12 and 13
 uint32_t g_bounce_test = 0;
@@ -705,7 +706,8 @@ void RecordTrace(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, con
   k.lamp_count = lamps != 0 ? std::min(lamp_count, lamps::kMaxGiven) : 0;
   k.too_near = settings.too_near;
   k.behind_margin = settings.behind_margin;
-  k.bounce_flags = g_bounce_flags;
+  g_eye_lamps = static_cast<uint32_t>(std::clamp(settings.eye_lamps, 0.0f, 1.0f) * 255.0f + 0.5f) << kEyeLampsShift;
+  k.bounce_flags = g_bounce_flags | g_eye_lamps;
   k.eye_share = settings.eye_fixed > 0 ? -settings.eye_fixed : std::clamp(settings.eye_share, 0.0f, 1.0f);
   {
     const auto luminance = [](const float c[3]) { return 0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2]; };
@@ -752,7 +754,8 @@ void SetBounceCache(bool on, bool now, bool age_by_frame) {
   g_bounce_flags = on ? (1u | (age_by_frame ? 2u : 0u) | (g_bounce_test << 2)) : 0u;
   if (now && g_constants_last != 0 && g_constants_mapped != nullptr) {
     const uint64_t slot = (g_constants_last - g_constants->GetGPUVirtualAddress()) / 256;
-    memcpy(g_constants_mapped + slot * 256 + offsetof(ProbeConstants, bounce_flags), &g_bounce_flags, 4);
+    const uint32_t flags = g_bounce_flags | g_eye_lamps;
+    memcpy(g_constants_mapped + slot * 256 + offsetof(ProbeConstants, bounce_flags), &flags, 4);
   }
 }
 

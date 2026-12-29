@@ -38,9 +38,9 @@ Every light has a source that is really there: the sun, the sky, lamps, fires an
 that glow. The light that the game's artists painted into rooms is not used at all. So a
 corner that no light reaches is dark.
 
-Daylight in a cave or a house is what comes in through its openings, raised as much as
-your eyes would get used to the place: up to eight times, for the whole view alike, within
-a second. A dim room still looks dimmer than a bright one.
+In a cave or a house the light that comes off its walls, the day's and the lamps', is
+raised as much as your eyes would get used to the place: up to eight times, for the whole
+view alike, within a second. A dim room still looks dimmer than a bright one.
 
 If a place is too dark for you, raise **Bounced light**. The sun, the lamps and glowing
 things keep their level.
@@ -69,7 +69,7 @@ and light sources. Start with Performance and use the game camera to judge a
 change on a surface where it matters. F2 also works in path tracing.
 
 After a load the bounced light builds up over the first second. The sky is as bright as
-a clear sky under the game's sun, and at night as the picture shows it. The game supplies
+a clear sky under the game's sun, and under clouds or at night as the picture shows it. The game supplies
 lighting during startup and when the captured scene fails its depth check. Turn on
 **Show lighting status** for diagnosis.
 
@@ -129,7 +129,10 @@ reference](archive/settings-20261220.md) for historical names.
   pixel's strongest lamp.
 * The day's light: `day=2` shows it alone, `day=3` all but it, -1 as in play. `eye` is how many times the
   day is raised for an eye used to the place, in percent (100 not at all, less than that dims it, -1 as in
-  play: measured, 12 to 800).
+  play: measured, 12 to 800). `eye_lamps` is how much of the lamps' bounced light is raised with it, in
+  percent (0 none, the way before 2026-12-29).
+* The sky under clouds: `sky_clouds=0` has every sky with a sun as bright as a clear one, the way before
+  2026-12-29.
 * The light that lamps are given beside their own ([the look](look.md), rule 2): `lamp_times` is how
   many times its own strength a lamp may have with it, in percent (100 none), `lamp_most` how many
   candelas, `lamp_nit` how many for each nit of the picture's white, in percent, `fire_times` how

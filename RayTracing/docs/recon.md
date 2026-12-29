@@ -1836,8 +1836,14 @@ as a bound and as a sign of what is indoors: "Get that out of your damn head." I
    beside a real one of that height. Against the skies that the game draws in eleven chapters it is within a factor of
    1.5 in the mean. *Without a sun*, by night and in the rain, it is what the picture shows (`src/shown_sky.cpp`): 64 x
    40 points of the finished picture just before Ray Reconstruction, those with nothing before the sky, the mean of
-   their logarithms. It is forgotten at a load, at a cut to another place and under another sun, and as long as none has
-   been seen it is dark. NPC Motion hands us the picture (`ff7r::links::SceneShown`). Its list and that list's device
+   their logarithms. *With clouds before the sun* that is the sky too (since 2026-12-29): the sun of Chapter 1's
+   outskirts has an eighth to a fifth of its strength and the sky almost all of its own, so ours had less than half its
+   light. What tells clouds from a clear evening is where one looks. By the sun a clear sky is up to five times its mean,
+   away from it half of it, so each point is weighed by what the CIE's clear sky has there (`src/sky_shape.h`). By that
+   the game's clear skies come to 0.5 to 1.7 times what their sun gives (eight chapters), its clouded ones to 2.4 on
+   Chapter 5's ship and 8 in the outskirts, seen away from the sun. Clouds count from 1.74 times on and wholly from 2.4,
+   by the most that any view of the place has shown. What the picture showed is forgotten at a load, at a cut to another
+   place and under another sun, and as long as none has been seen it is dark. NPC Motion hands us the picture (`ff7r::links::SceneShown`). Its list and that list's device
    are ReShade's own, not the game's: a heap made by the game's device ended the game at its title.
 4. *Daylight indoors is shown as an eye used to the place sees it* (`src/probes.hlsl`, `Eye` and `EyeSettle`;
    `src/day_light.hlsli`). A room by day has a hundredth of the light outside, and to someone in it it looks lit. A
@@ -1847,7 +1853,7 @@ as a bound and as a sign of what is indoors: "Get that out of your damn head." I
      changes nothing. The number is the least that brings the mean of their stops to 0.18 of white in the open by day,
      and in a dimmer place to as much less as eyes and photographers leave it dimmer (Krawczyk and others 2005: a mean
      of 1 nit to a third or so of that).
-   - *What it leaves alone.* The sun's own light, the sky itself, lamps, fires. What already lies bright in the day is
+   - *What it leaves alone.* The sun's own light, the sky itself, lamps, fires and what they light. What already lies bright in the day is
      hardly raised (`EyeRaiseOf`: the raise goes out toward a quarter of white), so the ground outside a cave's gate
      does not burn out. A mirror shows what it shows raised as that place is. No light on its way is raised, so nothing
      feeds on itself. For that the probes and the cells keep apart how much of their light is the day's.
@@ -1856,6 +1862,14 @@ as a bound and as a sign of what is indoors: "Get that out of your damn head." I
      at 6 nits there and the daylight that our rays brought in lay above that. Open country lies 2 to 3 stops round
      white by the game's own exposure, a room or a cave with daylight 5 to 12 above it: from 3 stops of the sky over
      white it may close, from 6 as far as it goes.
+   - *The lamps' bounced light too* (`EyeLamps`, 2026-12-29). Only the day's was raised, for a room by day was the case
+     at hand. Deep in the Mythril Mine, with a lamp at every turn, people stood black before black walls, the eye wide
+     open (8 times) to a day that was not there. With all that comes off a wall raised it opens 1.2 to 3 times there.
+     What lies under 0.25 nits goes from 16 to 11% of the picture, 11 to 5% and 17 to 10% in three views, the brightest
+     hundredth stays (125 and 126 nits). The ship's hall goes from 6.1 to 8.9 nits at the median (5 to 7 times), Kalm's
+     inn from 3.7 to 4.8 at its darkest, and Costa del Sol by day stays as it was to 0.1%. Both modes agree (19.0 and
+     19.1 nits in the hall, 15.1 and 15.1 before), and the dark is as steady as it was: 0.2% from frame to frame. An eye
+     that closes closes to the day alone.
    - *In a closed ride* whose walls move with it the probes have the day outside. How much of the day comes past what
      moves tells that (`EyeEnclosed`).
 5. *Light passes the back of what the game draws from its front alone.* The portholes of Chapter 12's aircraft are holes

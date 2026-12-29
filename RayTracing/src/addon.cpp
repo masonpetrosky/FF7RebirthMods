@@ -317,6 +317,10 @@ bool CaptureGetToggle(const std::string& name, int* out) {
     *out = g_day.load(std::memory_order_relaxed);
   } else if (name == "eye") {
     *out = g_eye.load(std::memory_order_relaxed);
+  } else if (name == "eye_lamps") {
+    *out = g_eye_lamps.load(std::memory_order_relaxed);
+  } else if (name == "sky_clouds") {
+    *out = g_sky_clouds.load(std::memory_order_relaxed) ? 1 : 0;
   } else if (name == "lamp_times") {
     *out = g_lamp_times.load(std::memory_order_relaxed);
   } else if (name == "lamp_most") {
@@ -468,6 +472,10 @@ bool CaptureSetToggle(const std::string& name, int value) {
     g_day = std::clamp(value, -1, 3);
   } else if (name == "eye") {
     g_eye = std::clamp(value, -1, 10000);
+  } else if (name == "eye_lamps") {
+    g_eye_lamps = std::clamp(value, -1, 100);
+  } else if (name == "sky_clouds") {
+    g_sky_clouds = value != 0;
   } else if (name == "lamp_times") {
     g_lamp_times = std::clamp(value, -1, 100000);
   } else if (name == "lamp_most") {
@@ -1762,12 +1770,15 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
       // The sky our rays find (sky.hpp), and the view.
       if (g_gi_ready && g_sky_known.load(std::memory_order_relaxed)) {
         const auto by = static_cast<ff7rt::Sky::By>(g_sky_by.load(std::memory_order_relaxed));
-        snprintf(line, sizeof(line), " The sky %.3g %.3g %.3g nits (%s); pre-exposure %.3g.",
+        snprintf(line, sizeof(line),
+                 " The sky %.3g %.3g %.3g nits (%s), the picture's %.3g (if clear %.3g); pre-exposure %.3g.",
                  g_sky_nits[0].load(std::memory_order_relaxed), g_sky_nits[1].load(std::memory_order_relaxed),
                  g_sky_nits[2].load(std::memory_order_relaxed),
                  by == ff7rt::Sky::By::kSun       ? "by the sun"
+                 : by == ff7rt::Sky::By::kClouds  ? "by the clouds before the sun"
                  : by == ff7rt::Sky::By::kPicture ? "as the picture shows it"
                                                   : "no sun, and none seen yet",
+                 g_sky_shown[0].load(std::memory_order_relaxed), g_sky_shown[1].load(std::memory_order_relaxed),
                  g_view_exposure.load(std::memory_order_relaxed));
         gi_line += line;
         float eye[6];
@@ -1973,7 +1984,8 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
             "of them "
             "in %u frames), finding one %.1f%%; past 8x their last %llu, not finite %llu, the "
             "brightest %.0f (an update's own %.0f: lamps %.0f; its ray's %.0f); emission past 80 %llu, the brightest "
-            "read %.0f; runs of lines %u. The eye: the day shown x%.2f (%.2f to %.2f), the place %.2f stops from the "
+            "read %.0f; runs of lines %u. The eye: bounced light shown x%.2f (%.2f to %.2f), the place %.2f stops from "
+            "the "
             "white, open %.2f.",
             hw.frames, hw.pixel_sum / px, hw.white_sum > 0 ? hw.pixel_sum / hw.white_sum : 0.0, hw.ratio_most,
             static_cast<unsigned long long>(hw.pixels_bright), static_cast<unsigned long long>(hw.pixels),

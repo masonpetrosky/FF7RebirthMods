@@ -69,7 +69,7 @@ takes the material's AO alone (an eye's is 1).
   colour drop out.
 - **Offline** `fit_seen` makes the places by hand. `probe_memory` holds how fast the probes
   forget and that they know which part of their light is the day's, `shown_sky` the sky under a
-  sun and as the picture shows it, `light_shape` the sheen against brute force, `shown_light`
+  sun, under clouds and as the picture shows it, `light_shape` the sheen against brute force, `shown_light`
   what a surface shows of our light, `lamp_draws` that the lamps drawn by lot add up to all of
   them, also where they are held to what people may have, and that they gleam as brute force
   says, `lamp_scan` that what glows in a picture is found at its place and strength, and the

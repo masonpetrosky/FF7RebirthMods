@@ -23,7 +23,7 @@ namespace ff7rt::test {
 inline void CheckShownLight(Gpu& gpu, Checks& check) {
   using Microsoft::WRL::ComPtr;
   struct Case {
-    float light[3], day, level, roughness, mirror, adjusted;
+    float light[3], day, level, roughness, mirror, adjusted, lamps;
   };
   constexpr size_t kCases = 4096;
   constexpr float kFull = 0.25f;  // (kEyeFull)
@@ -39,6 +39,7 @@ inline void CheckShownLight(Gpu& gpu, Checks& check) {
     c.roughness = static_cast<float>(i) / (kCases - 1);
     c.mirror = i % 3 == 0 ? 0.0f : i % 3 == 1 ? 1.0f : draw(0, 1);
     c.adjusted = i % 4 == 0 ? 1.0f : i % 4 == 1 ? draw(0.125f, 1) : draw(1, 8);
+    c.lamps = i % 11 < 5 ? 0.0f : 1.0f;
   }
   cases[4].light[2] = 5e7f;
   std::string error;
@@ -77,14 +78,16 @@ inline void CheckShownLight(Gpu& gpu, Checks& check) {
       const Case& c = cases[i];
       const float* const got = &answers[i * 12];
       const auto near_to = [](double value, double right) { return std::fabs(value - right) <= 2e-4 * right + 1e-6; };
-      const double day = c.day * (0.2126 * c.light[0] + 0.7152 * c.light[1] + 0.0722 * c.light[2]);
+      // (An eye that opens raises the lamps' light as well, one that closes dims the day's alone.)
+      const double share = c.day + (1 - c.day) * c.lamps, part = c.adjusted > 1 ? share : c.day;
+      const double day = share * (0.2126 * c.light[0] + 0.7152 * c.light[1] + 0.0722 * c.light[2]);
       const double more = c.adjusted - 1;
       const double raise = more > 0 ? 1 + more / (1 + more * day * exposure / kFull) : c.adjusted;
       for (int k = 0; k < 3; ++k) {
         strange += !std::isfinite(got[k]) || !std::isfinite(got[8 + k]);
         wrong += !near_to(got[k], std::min(double{c.light[k]} * c.level, 60000.0));
-        // (By whatever ray it comes, the day's part has the whole raise in the end.)
-        apart += !near_to(got[8 + k], c.light[k] * (1 - c.day + c.day * raise));
+        // (By whatever ray it comes, that part has the whole raise in the end.)
+        apart += !near_to(got[8 + k], c.light[k] * (1 - part + part * raise));
       }
       wrong += got[3] != 2;
       const double t = std::clamp((c.roughness - 0.10) / 0.52, 0.0, 1.0);

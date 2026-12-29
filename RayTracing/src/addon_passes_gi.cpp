@@ -586,9 +586,15 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
     static ff7rt::Sky sky;
     {
       std::lock_guard lock(sky_mutex);
+      const float none[3] = {};
+      const bool sunny = ff7rt::LuminanceOf(in.sun_color) > 0;
+      ff7rt::shown_sky::SetView(data.view_clip_valid ? data.view_clip : nullptr, sunny ? in.to_sun : none);
       const auto by = sky.Step(in.sun_color, in.to_sun, arrival, static_cast<float>(std::clamp(since, 0.0, 1.0)),
-                               ff7rt::shown_sky::Read(), level.sky);
+                               ff7rt::shown_sky::Read(), level.sky, g_sky_clouds.load(std::memory_order_relaxed));
       g_sky_by.store(static_cast<int>(by), std::memory_order_relaxed);
+      const auto seen = sky.seen();
+      g_sky_shown[0].store(seen.part, std::memory_order_relaxed);
+      g_sky_shown[1].store(seen.clear, std::memory_order_relaxed);
     }
     for (int c = 0; c < 3; ++c) g_sky_nits[c].store(level.sky[c], std::memory_order_relaxed);
     g_sky_known.store(true, std::memory_order_relaxed);
@@ -622,6 +628,8 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
     settings.eye_share = ff7rt::probes::EyeShare(since_cut, since);
     const int eye = g_eye.load(std::memory_order_relaxed);
     settings.eye_fixed = eye > 0 ? static_cast<float>(eye) * 0.01f : 0.0f;
+    if (const int share = g_eye_lamps.load(std::memory_order_relaxed); share >= 0)
+      settings.eye_lamps = static_cast<float>(share) * 0.01f;
     settings.hair_lets = g_hair_lets.load(std::memory_order_relaxed);
     settings.capture_tests = tests & 63u;
     settings.day_part = static_cast<uint32_t>(std::max(g_day.load(std::memory_order_relaxed) - 1, 0));

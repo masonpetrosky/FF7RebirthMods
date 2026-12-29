@@ -1857,6 +1857,8 @@ Our scene fits the view: judged to fit 748 times this window, not to 2
         "The sky 4.2e+03 4.9e+03 7.35e+03 nits (no sun, and none seen yet)",
     )
     assert check_lighting_session.check_session(room, mode="rt")["room_windows"] == 1
+    clouds = rt.replace("(by the sun)", "(by the clouds before the sun), the picture's 4.9e+03")
+    assert check_lighting_session.check_session(clouds, mode="rt")["sky_windows"] == 1
     pt = rt.replace("RR per-pixel indirect", "PathIndirect (Software-SER 3-pass)").replace("our rays 750", "our rays 0")
     for label in ("Sun shadows", "Local shadows", "AO"):
         pt = pt.replace(label + " ours", label + " the game's")

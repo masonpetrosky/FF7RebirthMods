@@ -78,6 +78,9 @@ FF7RT_PR_CONST kBouncedLevelSteps = 32u;
 // byte the count of the light's changes, the fourth that of the shots (probes::NewShot).
 FF7RT_PR_CONST kShotShift = 24u;
 FF7RT_PR_CONST kCellsTold = 2u;
+// ProbeConstants::bounce_flags, the third byte: how much of the light that began at a lamp the eye raises as it does
+// the day's, in 255ths (day_light.hlsli, EyeLamps).
+FF7RT_PR_CONST kEyeLampsShift = 16u;
 
 // SHaRC bounce cache slots (State buffer tail).
 FF7RT_PR_CONST kBounceSlots = 1u << 20;

@@ -2,6 +2,7 @@
 
 #include "shown_sky.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <iterator>
@@ -9,6 +10,7 @@
 
 #include "compute.hpp"
 #include "kShownSky.h"
+#include "sky_shape.h"
 
 namespace ff7rt::shown_sky {
 namespace {
@@ -16,9 +18,10 @@ namespace {
 constexpr D3D12_DESCRIPTOR_RANGE_FLAGS kVolatile =
     D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE;
 constexpr uint32_t kSlots = 8;                // looks on their way back: more than the frames in flight
-constexpr uint32_t kLeastPixels = 26;         // of 2,560: one in a hundred
+constexpr uint32_t kLeastPixels = 4;          // of 2,560: a van's window
 constexpr float kLowest = -20, kSteps = 256;  // shown_sky.hlsl's
-constexpr uint64_t kSums = 16;
+constexpr uint64_t kSums = 20;                // shown_sky.hlsl's
+constexpr uint32_t kViewConstants = 16;       // four of four, after the other four
 
 std::mutex g_mutex;
 ID3D12RootSignature* g_root = nullptr;
@@ -29,6 +32,7 @@ ID3D12Resource* g_readback = nullptr;
 const uint8_t* g_mapped = nullptr;
 UINT g_step = 0;
 uint64_t g_looks = 0;  // recorded so far
+float g_view[kViewConstants] = {};
 
 DXGI_FORMAT DepthView(DXGI_FORMAT format) {
   switch (format) {
@@ -75,7 +79,7 @@ bool Initialize(ID3D12Device* device, std::string* error) {
   static const D3D12_DESCRIPTOR_RANGE1 range = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 2, 0, 0, kVolatile, 0};
   g_root = compute::MakeRootSignature(device,
                                       {compute::RootTable(&range), compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 0),
-                                       compute::RootConstants(0, 0, 4)},
+                                       compute::RootConstants(0, 0, 4 + kViewConstants)},
                                       "the shown sky's", error);
   if (g_root == nullptr) return false;
   g_pipeline = compute::MakePipeline(device, g_root, kShownSky, sizeof(kShownSky), "the shown sky", error);
@@ -114,6 +118,27 @@ bool ready() {
   return g_mapped != nullptr;
 }
 
+void SetView(const float to_clip[16], const float to_sun[3]) {
+  float view[kViewConstants] = {};  // the way of a point (x, y) of the screen is ahead + across x + up y
+  if (to_clip != nullptr) {
+    for (int column = 0; column < 2; ++column) {
+      float square = 0;
+      for (int a = 0; a < 3; ++a) square += to_clip[a * 4 + column] * to_clip[a * 4 + column];
+      for (int a = 0; a < 3; ++a) view[4 * column + a] = to_clip[a * 4 + column] / std::max(square, 1e-12f);
+    }
+    for (int a = 0; a < 3; ++a) view[8 + a] = to_clip[a * 4 + 3];
+  }
+  std::copy(to_sun, to_sun + 3, view + 12);
+  static float height = -2, mean = 1;  // (its sum takes some 10 us)
+  std::lock_guard lock(g_mutex);
+  if (std::fabs(to_sun[2] - height) > 1e-3f) {
+    height = to_sun[2];
+    mean = ClearSkyMean(height);
+  }
+  view[15] = 1 / mean;
+  std::copy(view, view + kViewConstants, g_view);
+}
+
 void Record(ID3D12GraphicsCommandList* list, ID3D12Resource* color, ID3D12Resource* depth, uint32_t width,
             uint32_t height, float pre_exposure) {
   std::lock_guard lock(g_mutex);
@@ -146,6 +171,7 @@ void Record(ID3D12GraphicsCommandList* list, ID3D12Resource* color, ID3D12Resour
   uint32_t constants[4] = {width, height, 0, 1};
   std::memcpy(&constants[2], &pre_exposure, 4);
   list->SetComputeRoot32BitConstants(2, 4, constants, 0);
+  list->SetComputeRoot32BitConstants(2, kViewConstants, g_view, 4);
   list->Dispatch(1, 1, 1);
   compute::UavBarrier(list);
   constants[3] = 0;
@@ -161,12 +187,16 @@ ShownSky Read() {
   std::lock_guard lock(g_mutex);
   static ShownSky last;
   if (g_mapped == nullptr || g_looks < kSlots) return last;
-  uint32_t sums[4];
+  uint32_t sums[kSums / 4];
   std::memcpy(sums, g_mapped + (g_looks % kSlots) * kSums, sizeof(sums));  // (the oldest)
   if (sums[0] < kLeastPixels || g_looks == last.look) return last;
   last.look = g_looks;
-  for (int c = 0; c < 3; ++c)
-    last.rgb[c] = std::exp2(static_cast<float>(sums[1 + c]) / (kSteps * static_cast<float>(sums[0])) + kLowest);
+  last.points = sums[0];
+  const auto mean = [&sums](int at) {
+    return std::exp2(static_cast<float>(sums[at]) / (kSteps * static_cast<float>(sums[0])) + kLowest);
+  };
+  for (int c = 0; c < 3; ++c) last.rgb[c] = mean(1 + c);
+  last.clear = mean(4);
   return last;
 }
 

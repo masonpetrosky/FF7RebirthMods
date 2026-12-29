@@ -77,6 +77,7 @@ struct Settings {
   // spacings: along its normal, and toward the camera (or the ray's start, at a probe ray's hit).
   float normal_lift = 0.09f, view_lift = 0.045f;
   float eye_fixed = 0.0f;       // a test's: how many times the day is shown (0: by the eye)
+  float eye_lamps = 1.0f;       // how much of the lamps' bounced light the eye raises as it does the day's
   float bounced_level = 1.0f;   // the player's: what the bounced light is multiplied by where it is shown (0 to 7.9)
   float eye_share = 1.0f;       // of what the eye sees now, in how far it has adjusted (1: at once, after a cut)
   float hair_lets = kHairLets;  // the share of a body's rays one card of hair lets past (kHairLetsShift)

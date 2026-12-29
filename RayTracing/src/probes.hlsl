@@ -502,7 +502,7 @@ uint EyeStops(float shown) {
 
 struct EyeSees {
   float day, bounced, rest;  // over the picture's white: the day's light, that part of it which came by a wall, the rest
-  float falls;               // nits: that second part as it falls on the surface (EyeRaiseOf)
+  float raised, falls;       // of all that came by a wall what the eye raises (Raised), and as it falls there (nits)
   bool any, moving;
 };
 EyeSees EyeLook(float3 origin, float3 direction, uint mask, float3 pre, inout uint state) {
@@ -547,8 +547,9 @@ EyeSees EyeLook(float3 origin, float3 direction, uint mask, float3 pre, inout ui
     if (sees.moving) bounced *= HemmedIn();
   }
   const float comes = Luminance(bounced);
-  sees.falls = comes * g_day;
-  sees.bounced = shows * sees.falls;
+  sees.falls = comes * Raised(g_day, false);
+  sees.raised = shows * sees.falls;
+  sees.bounced = shows * comes * g_day;
   sees.day = shows * Luminance(sun) + sees.bounced;
   sees.rest = shows * (Luminance(lights) + comes * (1 - g_day));
   return sees;
@@ -575,7 +576,7 @@ EyeSees EyeLook(float3 origin, float3 direction, uint mask, float3 pre, inout ui
     if (!sees.moving) State.InterlockedAdd(kEyeSumsAt + 8, day, ignored);
   }
   [unroll] for (uint k = 0; k < kEyeSteps; ++k) {
-    const float shown = sees.rest + sees.day + sees.bounced * (EyeRaiseOf(sees.falls, exp2(k * kEyeStep)) - 1);
+    const float shown = sees.rest + sees.day + sees.raised * (EyeRaiseOf(sees.falls, exp2(k * kEyeStep)) - 1);
     State.InterlockedAdd(kEyeSumsAt + 12 + k * 4,
                          EyeStops(shown), ignored);
     State.InterlockedAdd(kEyeSumsAt + 12 + (kEyeSteps + k) * 4,

@@ -24,6 +24,8 @@ float EyeRaiseOf(float day, float adjusted) {
   const float more = adjusted - 1;
   return more > 0 ? 1 + more / (1 + more * day * pre_exposure / kEyeFull) : adjusted;  // (closed: all alike)
 }
+// How much of a surface's light is raised, `day` of it the day's.
+float Raised(float day, bool moving) { return day * (moving ? EyeEnclosed() : 1) + (1 - day) * EyeLamps(); }
 // And on one at `p` (translated world) that faces `normal`, by the light the probes have there. Inside something that
 // moves, a cabin, they stand in the day outside: `moving` takes as much of it as the eye found in there (EyeEnclosed).
 float EyeRaise(float3 p, float3 normal, bool moving, uint seed) {
@@ -31,7 +33,7 @@ float EyeRaise(float3 p, float3 normal, bool moving, uint seed) {
   float3 light;
   uint state = Hash(seed);
   if (!ProbesIrradianceFast(p - ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz, normal, normal, state, light)) return 1;
-  return EyeRaiseOf(Luminance(light) * g_day * (moving ? EyeEnclosed() : 1), EyeAdjusted());
+  return EyeRaiseOf(Luminance(light) * Raised(g_day, moving), EyeAdjusted());
 }
 
 // The rays traced from here on bring the light that a surface shows, as far as it is no mirror; `raise` of its day.
@@ -43,8 +45,9 @@ void DayShow(float raise) { g_day_shown = g_mirror < 1 ? exp2((1 - g_mirror) * l
 // day's.
 float3 SeenLight(float3 light, bool moving, inout float day) {
   if (!(g_mirror > 0) || EyeAdjusted() == 1) return light;
-  const float raise = EyeRaiseOf(Luminance(light) * day * (moving ? EyeEnclosed() : 1), EyeAdjusted());
-  const float shown = exp2(g_mirror * log2(raise)), all = 1 + day * (shown - 1);
+  const float raise = EyeRaiseOf(Luminance(light) * Raised(day, moving), EyeAdjusted());
+  const float shown = exp2(g_mirror * log2(raise)), rest = shown > 1 ? 1 + (shown - 1) * EyeLamps() : 1;
+  const float all = day * shown + (1 - day) * rest;
   day *= shown / all;
   return light * all;
 }

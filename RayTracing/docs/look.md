@@ -28,13 +28,15 @@ Their rulings on how (2026-12-28):
      flame's colour and a light that ends within 60 cm. (Until 2026-12-29 a candle was a lamp: two of them flooded the
      daylit rocks of Cosmo Canyon's inn with orange.)
    - What shines in the picture and has no lamp of the game's is found there and is one too, with its copies elsewhere.
-   - The sky is as bright as a clear sky under that sun (`src/sky.hpp`). Without a sun it is what the picture shows of
-     it (`src/shown_sky.cpp`), and as long as that has not been seen, it is dark.
-3. **Daylight indoors is what our rays bring in, as an eye used to the room sees it** (`PROBE_EYE` in
+   - The sky is as bright as one under that sun (`src/sky.hpp`). Clouds take most of the sun's light and little of the
+     sky's: where the picture shows a sky too bright to be a clear one under that sun, ours is as bright as that
+     (`src/shown_sky.cpp`). Without a sun it is what the picture shows, and as long as that has not been seen, it is dark.
+3. **Bounced light indoors is what our rays bring, as an eye used to the room sees it** (`PROBE_EYE` in
    `src/probes.hlsl`). One number for the whole view, 1/8 to 8: it closes as well, never in open country. It goes by how
    bright the view is, by our own rays alone, and it leaves a dim room dimmer than a bright one. It changes within a
-   second, and after a cut it is there at once. It raises daylight that has bounced or that falls in from the sky. The
-   sun's own patch on a floor and the sky in the window stay as they are.
+   second, and after a cut it is there at once. It raises daylight that has bounced or that falls in from the sky, and
+   since 2026-12-29 what lamps, fires and glowing things throw on walls. The sun's own patch on a floor, the sky in the
+   window, a lamp and what it lights stay as they are.
 4. **Where no light reaches, it is dark.** But light passes wherever the game lets one look through, such as the back of
    a hull that it draws from outside alone: a porthole lets the day in. A crack in the lining does not. The artists'
    lights beside a face that no lamp gives, and their dimmer of the sun on it, are not followed.
@@ -59,7 +61,7 @@ White is what the camera shows as white, 1 / pre-exposure. A lamp's strength is 
 | Check | Where it stands |
 | --- | --- |
 | 1. In the inn, the floor before the fire at least 1.5 times the floor 2 m farther on, the wall by a lamp at least twice the wall three lamp sizes away | The wall passes: 6.4 times. The fire lights the floor evenly out to 4 m, as in the redrawn picture, so 1.5 times comes only at 6 m |
-| 2. In the open by day, the picture's mean 0.75 to 1.35 times the game's | Passes in play: Costa del Sol 1.15, Corel's desert 1.10 to 1.15, Cosmo Canyon's airstrip 0.98, Chapter 11's airfield 1.04 |
+| 2. In the open by day, the picture's mean 0.75 to 1.35 times the game's | Passes in play: Costa del Sol 1.15, Corel's desert 1.10 to 1.15, Cosmo Canyon's airstrip 0.98, Chapter 11's airfield 1.04, Midgar's outskirts under clouds 1.34 (1.08 with a clear sky's light) |
 | 3. Indoors and in vehicles nothing is held to the game's level. Black (under 0.25 nits) has a reason that one can name | Passes. The inn 7%, game 2.5%: its far corners. The buggy 18.5%, game 7.6%: its floor and seats under the roof. The aircraft's cabin 18.6%, game 1.7%: far from the portholes. The Mythril Mine in play 0.7%, game 31%: the day through its gate gets as far as the rock |
 | 4. No light through what is shut | **Not wholly:** a line of sun along a pipe under the cabin's rear roof, where the gap in the lining is as wide as a small porthole |
 | 5. A cut's first frames within 5% of those after them | Passes on the saved cut: 3.4 to 4.3% |
@@ -70,10 +72,10 @@ White is what the camera shows as white, 1 / pre-exposure. A lamp's strength is 
 ## Open
 
 - The line of sun in the aircraft's cabin (check 4), and specks of the same light on the fur of Barret's collar.
-- Once all the hair in view of Cosmo Canyon's inn grew some 40% brighter between two films a minute apart, the clock
-  held. (The patches of light that came and went there are cured:
-  [how](recon.md#light-that-came-and-went-2026-12-29). So are the specks on shaded stone in ray tracing:
-  [how](recon.md#two-pixels-one-ray-2026-12-26), "Six apart".)
+- Cured on 2026-12-29: the patches of light that came and went in Cosmo Canyon's inn
+  ([how](recon.md#light-that-came-and-went-2026-12-29)) and the specks on shaded stone in ray tracing
+  ([how](recon.md#two-pixels-one-ray-2026-12-26), "Six apart"). The hair there had once grown some 40% brighter between
+  two films a minute apart; in twelve films over two minutes with the cure it stays within 2 to 6%, the view within 0.3%.
 - **Fires whose light the game made a point** get a lamp's light, not a fire's: seven of Cosmo Canyon's, the brazier by
   the weapon shop among them (5.6 cd, 1.5 m, a source of 1 cm; `Fire` in `lamp_lift.cpp` wants more than 2). By size they
   cannot be told from 26 lamps of the same colour elsewhere, nor by a flicker: in play the game's flames hold still. By

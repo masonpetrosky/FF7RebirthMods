@@ -26,8 +26,9 @@ does not fit the picture, the game lights itself. Leave `ExperimentalLighting=0`
 ### What runs
 
 - **Light from real sources alone** ([its rules](look.md); recon.md, the section of that name). PT, GI and reflections
-  show what the rays bring from the sun, the sky, lamps, fires and what glows, each as strong as it looks. Daylight
-  indoors is shown as an eye used to the place sees it. Where no light reaches, it is dark. The game's bake is not read.
+  show what the rays bring from the sun, the sky, lamps, fires and what glows, each as strong as it looks. What comes
+  off a wall indoors is shown as an eye used to the place sees it. Under clouds and by night the sky is as bright as the
+  picture shows it. Where no light reaches, it is dark. The game's bake is not read.
 - **Reflections** see the traced scene, off screen too. The rougher a surface, the more of that part it has, as its
   diffuse light does. Water uses the colour on the screen where the hit is seen there.
 - **Skin, eyes, hair and brows** keep no light from frame to frame and take more rays. A layer of hair lets part of a
