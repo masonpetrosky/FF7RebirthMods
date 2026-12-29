@@ -509,7 +509,7 @@ uint32_t RecordCopyMask(ID3D12GraphicsCommandList* list, D3D12_GPU_DESCRIPTOR_HA
 }
 
 uint32_t RecordCopyMaskBatched(ID3D12GraphicsCommandList* list, StageBatch* batch, D3D12_GPU_DESCRIPTOR_HANDLE mask,
-                               D3D12_GPU_VIRTUAL_ADDRESS masks, uint32_t slot) {
+                               D3D12_GPU_VIRTUAL_ADDRESS masks, uint32_t slot, bool hair) {
   if (!batch->root_set) {
     list->SetComputeRootSignature(g_root);
     batch->root_set = true;
@@ -520,7 +520,8 @@ uint32_t RecordCopyMaskBatched(ID3D12GraphicsCommandList* list, StageBatch* batc
   }
   list->SetComputeRootDescriptorTable(kMaskTexture, mask);
   list->SetComputeRootUnorderedAccessView(kMasks, masks);
-  list->SetComputeRoot32BitConstants(kConsts, 1, &slot, kMaskSlot);
+  const uint32_t target = slot | (hair ? 0x80000000u : 0u);  // CopyMask: keep coverage beside the mask
+  list->SetComputeRoot32BitConstants(kConsts, 1, &target, kMaskSlot);
   list->Dispatch(kMaskGrid * kMaskGrid / 32 / 64, 1, 1);
   return 0xC0000000u | (kMaskGrid - 1) << 21 | (kMaskGrid - 1) << 12 | (slot & 0xFFFu);
 }

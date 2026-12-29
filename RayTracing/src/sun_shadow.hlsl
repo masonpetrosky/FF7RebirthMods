@@ -13,10 +13,8 @@
 //   - hair (7): Unreal lights hair from every side (its whole sun term is "transmission", scaled by .y), so hair gets a
 //     ray whatever it faces, from hair_light.hlsli's HairRayOrigin, and each card of hair on its
 //     way takes a share of the light instead of all of it (hair_light.hlsli);
-//   - preintegrated skin (3), subsurface (2), subsurface profile (5) and eye (9): lit past the terminator too (the
-//     skin's wrap term at dot(N, L) * 0.5 + 0.5, scaled by .y), so they get a ray when facing away as well, offset
-//     along their normal as above: just past the terminator the offset carries the ray clear of its own surface (the
-//     lit band the game's shadow map bias gives), further around it crosses it;
+//   - skin (3, 5) and eyes (9): start close enough to see the fringe, taking the opacity at each hair hit.
+//     Subsurface (2) and eyes take rays even when facing away (light_origin.hlsli);
 //   - two-sided foliage (6): lit through the leaf from behind, so a leaf facing away starts on its sun side (the normal
 //     offset reversed) and does not shadow itself.
 // The game writes the same visibility into the light attenuation texture's .x and .y (Kalm: identical on every pixel
@@ -138,7 +136,8 @@ static const uint kTwoSidedFoliage = 6;  // and surface_rays.hlsli's kHair
 // Where the rays toward the sun start at a pixel of the view rect, and how many and what kind they are: kVisible; or
 // kFacingAway, kSky, kNoSun (the game scales its sun to nothing there) or kShadowed, which take none. `level`: how much
 // of the sun what our scene may not have seen lets come there.
-uint SunRayStart(uint2 pixel, float3 to_sun, out float3 origin, out PassRays rays, out float level) {
+uint SunRayStart(uint2 pixel, float3 to_sun, out float3 origin, out PassRays rays, out float level, out bool face) {
+  face = false;
   origin = 0;
   rays = (PassRays)0;
   level = 1;
@@ -151,6 +150,7 @@ uint SunRayStart(uint2 pixel, float3 to_sun, out float3 origin, out PassRays ray
       SunScale((surface - ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz) / max(distance, 1e-3)) <= 0)
     return kNoSun;
   const uint model = uint(round(material * 255)) & 15u;
+  face = FineDiffuse(model);
   const float3 normal = normalize(GBufferA.Load(int3(pixel, 0)).xyz * 2 - 1);
 #if PIXEL
   if (model == kHair && (sun_flags & 32u) != 0 && BehindHead(GBufferD.Load(int3(pixel, 0)).rgb, to_sun))
@@ -188,7 +188,8 @@ float SunLight(uint2 pixel, out uint code, out uint4 detail0, out uint4 detail1)
   float3 origin;
   PassRays rays;
   float level;
-  code = SunRayStart(pixel, to_sun, origin, rays, level);
+  bool face;
+  code = SunRayStart(pixel, to_sun, origin, rays, level, face);
   // (kNoSun: 1, as the game's own shadow pass has it.)
   if (code != kVisible) return code == kFacingAway || code == kShadowed ? 0.0 : 1.0;
   if ((sun_flags & 16u) != 0) return level;
@@ -203,7 +204,7 @@ float SunLight(uint2 pixel, out uint code, out uint4 detail0, out uint4 detail1)
     ray.TMin = 0;
     ray.TMax = 1e7;  // 100 km
     if (rays.body) {
-      open += LightThroughHair(ray, kCasters, HairLets(hair));
+      open += LightThroughHair(ray, kCasters, HairLets(hair), face);
       continue;
     }
     RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;

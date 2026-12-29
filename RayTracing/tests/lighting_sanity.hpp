@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "compute.hpp"
+#include "draws.hpp"
 #include "gpu.hpp"
 #include "kAoTrace.h"
 #include "kLocalVisibility.h"
@@ -74,7 +75,7 @@ inline void CheckLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_t heig
   // GBufferA: the wall's normal points towards the camera (-X). GBufferB: default lit.
   std::vector<uint8_t> bytes(4 * pixels);
   for (size_t i = 0; i < pixels; ++i) bytes[4 * i + 1] = bytes[4 * i + 2] = 128;
-  ComPtr<ID3D12Resource> normal, material, skin, hair, dummy, clothes, cloth, strand, light;
+  ComPtr<ID3D12Resource> normal, material, skin, hair, eye, dummy, clothes, cloth, strand, light;
   normal.Attach(PixelTexture(gpu, bytes, width, height, DXGI_FORMAT_R8G8B8A8_UNORM));
   for (size_t i = 0; i < pixels; ++i) bytes[4 * i + 3] = 1;
   material.Attach(PixelTexture(gpu, bytes, width, height, DXGI_FORMAT_R8G8B8A8_UNORM));
@@ -82,6 +83,8 @@ inline void CheckLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_t heig
   skin.Attach(PixelTexture(gpu, bytes, width, height, DXGI_FORMAT_R8G8B8A8_UNORM));
   for (size_t i = 0; i < pixels; ++i) bytes[4 * i + 3] = 7;  // hair
   hair.Attach(PixelTexture(gpu, bytes, width, height, DXGI_FORMAT_R8G8B8A8_UNORM));
+  for (size_t i = 0; i < pixels; ++i) bytes[4 * i + 3] = 9;  // eye
+  eye.Attach(PixelTexture(gpu, bytes, width, height, DXGI_FORMAT_R8G8B8A8_UNORM));
   // The meshes are opaque. Bind valid storage for the unused cut-out geometry tables.
   dummy.Attach(gpu.Upload(std::vector<uint32_t>(64)));
   clothes.Attach(gpu.Upload(ClothesRecords(1)));
@@ -92,20 +95,21 @@ inline void CheckLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_t heig
   rows[12] = -1;          // a sun in the -X direction
   rows[20] = -2;          // no spot cone
   light.Attach(gpu.Upload(rows));
-  D3D12_DESCRIPTOR_HEAP_DESC hd = {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 9,
+  D3D12_DESCRIPTOR_HEAP_DESC hd = {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 13,
                                    D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
   ComPtr<ID3D12DescriptorHeap> heap;
-  if (!normal || !material || !skin || !hair || !light || !dummy || !clothes || !cloth || !strand ||
+  if (!normal || !material || !skin || !hair || !eye || !light || !dummy || !clothes || !cloth || !strand ||
       FAILED(gpu.device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&heap)))) {
     check(false, "lighting test resources");
     return;
   }
   auto cpu = heap->GetCPUDescriptorHandleForHeapStart();
   const auto increment = gpu.device->GetDescriptorHandleIncrementSize(hd.Type);
-  enum Surface : uint32_t { kPlain, kSkin, kHair };  // a table of three each
+  enum Surface : uint32_t { kPlain, kSkin, kHair, kEye };  // a table of three each
   static constexpr Surface kBodies[] = {kHair, kSkin};
-  for (auto* texture :
-       {depth, normal.Get(), material.Get(), depth, normal.Get(), skin.Get(), depth, normal.Get(), hair.Get()}) {
+  static constexpr Surface kReceivers[] = {kSkin, kEye, kHair};
+  for (auto* texture : {depth, normal.Get(), material.Get(), depth, normal.Get(), skin.Get(), depth, normal.Get(),
+                        hair.Get(), depth, normal.Get(), eye.Get()}) {
     gpu.device->CreateShaderResourceView(texture, nullptr, cpu);
     cpu.ptr += increment;
   }
@@ -125,6 +129,36 @@ inline void CheckLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_t heig
     check(false, error);
     return;
   }
+  // Copy real samples through CopyMask. UV (0,0) lies between the four corners, including the last word of
+  // the last slot. Rays at their centres also test each side of the old half-opacity cutoff. Leave slot zero free.
+  constexpr uint32_t grid = draws::kMaskGrid, slots = 1 + draws::kHairMaskSlots;
+  std::vector<uint8_t> alpha(grid * grid, 0);
+  alpha[0] = 204;
+  alpha[grid - 1] = 51;
+  alpha.back() = 255;
+  ComPtr<ID3D12Resource> texture, layers, records;
+  texture.Attach(UploadTexture(gpu, DXGI_FORMAT_R8_UNORM, grid, grid, {alpha}));
+  layers.Attach(gpu.Uav(size_t{slots} * grid * grid / 8));
+  if (!texture || !layers || !draws::Initialize(gpu.device, &error)) {
+    check(false, "hair mask: " + error);
+    return;
+  }
+  gpu.device->CreateShaderResourceView(texture.Get(), nullptr, cpu);
+  std::vector<uint32_t> sections(kClothesLimits[0] * 2, 0);
+  gpu.Run([&](ID3D12GraphicsCommandList* list) {
+    ID3D12DescriptorHeap* heaps[] = {heap.Get()};
+    list->SetDescriptorHeaps(1, heaps);
+    auto srv = heap->GetGPUDescriptorHandleForHeapStart();
+    srv.ptr += 12 * increment;
+    draws::StageBatch batch;
+    const uint32_t card = draws::RecordCopyMaskBatched(list, &batch, srv, layers->GetGPUVirtualAddress(), 1, true);
+    for (int id = 1; id <= 3; ++id) {
+      sections[2 * id] = 0x20000000u;  // kAlphaHair
+      sections[2 * id + 1] = card;
+    }
+  });
+  draws::Shutdown();
+  records.Attach(gpu.Upload(sections));
   const auto test = [&](Kind kind, const auto& shader, const char* name) {
     ComPtr<ID3D12PipelineState> pso;
     pso.Attach(compute::MakePipeline(gpu.device, root.Get(), shader, sizeof(shader), name, &error));
@@ -144,6 +178,7 @@ inline void CheckLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_t heig
       ID3D12Resource* seen = view;
       // The card is of another section than hair, with this mask (null: of hair).
       ID3D12Resource* mask = nullptr;
+      ComPtr<ID3D12Resource> uv;
       const auto section = [&](ID3D12Resource* of) {
         mask = of;
         for (int i = 0; i < 3; ++i) in.alpha_limits[i] = of != nullptr ? kClothesLimits[i] : 0;
@@ -171,7 +206,8 @@ inline void CheckLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_t heig
           list->SetComputeRootShaderResourceView(1, tlas);
           for (UINT i = 2; i <= 4; ++i) list->SetComputeRootShaderResourceView(i, dummy->GetGPUVirtualAddress());
           if (mask != nullptr) {
-            list->SetComputeRootShaderResourceView(2, clothes->GetGPUVirtualAddress());
+            list->SetComputeRootShaderResourceView(2, (uv ? records : clothes)->GetGPUVirtualAddress());
+            if (uv) list->SetComputeRootShaderResourceView(3, uv->GetGPUVirtualAddress());
             list->SetComputeRootShaderResourceView(4, mask->GetGPUVirtualAddress());
           }
           list->SetComputeRootUnorderedAccessView(5, out->GetGPUVirtualAddress());
@@ -308,6 +344,35 @@ inline void CheckLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_t heig
           run(brow, (what + " under cut-out cloth that lies on it").c_str(), 0, 0);
           section(nullptr);
         }
+        // Only sunlight reaching skin and eyes takes coverage. Lamps and hair itself still take the binary mask
+        // and the old per-layer scattering approximation. Each UV is constant across both triangles.
+        const uint32_t before_coverage = frame;  // keep the existing noise measurements on the same samples
+        section(layers.Get());
+        in.alpha_limits[2] = slots;
+        const auto through = [&](uint32_t half2, double transmission, bool kept) {
+          uv.Attach(gpu.Upload(std::vector<uint32_t>(3 * kClothesLimits[1], half2)));
+          for (const Surface body : kReceivers) {
+            on = body;
+            const bool measured = kind == Kind::kSun && on != kHair;
+            const double one = measured ? transmission : kept ? in.hair_lets : 1;
+            run(scenes.card, "hair coverage", one, 0.0051);
+            const double three = std::pow(one, 3);
+            run(scenes.cards, "three hair layers", three < 1.0 / 32 ? 0 : three, 0.0051);
+            run(scenes.card_and_sheet, "hair and solid sheet", 0, 0);
+          }
+        };
+        // +/- half a texel in half precision: 0x1400, 0x9400.
+        through(0x14001400u, 0.2, true);
+        through(0x14009400u, 0.8, false);
+        through(0x94009400u, 0, true);
+        through(0x94001400u, 1, false);
+        through(0, 0.5, true);
+        in.alpha_limits[2] = slots - 1;
+        on = kSkin;
+        run(scenes.card, "short coverage pool uses the binary mask", in.hair_lets, 0.005);
+        uv.Reset();
+        section(nullptr);
+        frame = before_coverage;
         on = kPlain;
         if (kind == Kind::kSun) run(scenes.touching, "behind a sheet within its start", 1, 0);
         if (kind == Kind::kLocal) {

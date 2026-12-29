@@ -3,6 +3,15 @@
 Start with `CLAUDE.md`, `RayTracing/CLAUDE.md` and [the look's rules](RayTracing/docs/look.md). The rest of
 this page is mostly from 2026-12-26 unless dated later.
 
+## Hair shadows in sunlight (2026-12-29)
+
+The [hair shadow change](RayTracing/docs/recon.md#hair-under-our-lights-2026-12-24) is in source and the
+separate private `dist/FF7RebirthModsLighting-v0.1.0-hair-local.zip` (`bac185653f7a0936`, filmed add-on
+`818389ae3f8c060b`). The v0.1 ZIP and play installation below are unchanged. Sunlight on skin and eyes
+now follows the opacity of the hair it crosses. The difference in Chapter 7 was clear with path tracing
+and small with shadows and AO. No new settings. The 4K comparison clips, debug run and local analysis
+are under `captures/hair/suncheck/`. Frame generation was off for the comparisons.
+
 ## Dynamic DLSS Frame Generation (2026-12-29)
 
 **Approved for lighting v0.1** (2026-12-29). Include Adaptive as an opt-in [Frame Limit

@@ -484,7 +484,7 @@ float SunVisibility(uint2 pixel, float3 surface, float cam_dist, GameSurface s, 
     ray.TMin = 0;
     ray.TMax = 1e7;
     if (s.body) {
-      vis += LightThroughHair(ray, kCasters, HairLets(hair));
+      vis += LightThroughHair(ray, kCasters, HairLets(hair), FineDiffuse(s.model));
       continue;
     }
     RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;

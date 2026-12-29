@@ -2,7 +2,8 @@
 // of strands on each. A shadow ray from hair that stops at the first card turns the strands black or lit one by one,
 // and a start far enough out to miss the cards round it (8 cm until 2026-12-24) loses all the shade a head of hair
 // casts on itself. Here each card on the way takes a share of the light and the ray goes on, so hair darkens with its
-// depth, and the skin and the eyes under it with the strands over them; anything else in the way blocks it whole. Of a
+// depth. For direct sun reaching skin or eyes, use the lock's actual coverage instead: the holes pass all light,
+// the dense parts little and fine strands in between their own fraction. Other solid hits stop the ray. Of a
 // character's other cut-out sections fur, brows, lashes and stubble are strands too, and cloth (a hood, a coat with a
 // frayed hem) is solid: alpha.hlsli's StrandsAt.
 // Include after alpha.hlsli and scene_rays.hlsli. For the pixels of a body (surface_rays.hlsli's BodyPixel).
@@ -34,23 +35,24 @@ static const float kHairDark = 1.0 / 32.0;  // less light than this left: none, 
 // solid. `reach`: the ambient occlusion's, whose occluders count the less the farther they are (cm; 0: a light's, whose
 // don't).
 template <typename Query>
-float TraceThroughHair(inout Query query, RayDesc ray, uint mask, float lets, float reach, out float farthest) {
+float TraceThroughHair(inout Query query, RayDesc ray, uint mask, float lets, float reach, out float farthest,
+                       bool coverage = false) {
   float share = 1.0;
   farthest = 0.0;
   query.TraceRayInline(Scene, reach > 0 ? 0u : kAsDrawn, mask, ray);  // (occlusion: ao.hlsl)
   while (query.Proceed()) {
-    bool cloth = false;
-    if (query.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE ||
-        !EnvironmentKeeps(query.CandidateInstanceID(), query.CandidateGeometryIndex(), query.CandidatePrimitiveIndex(),
-                          query.CandidateTriangleBarycentrics(), cloth))
-      continue;
-    if (!StrandsAt(query.CandidateInstanceContributionToHitGroupIndex(), cloth)) {
+    if (query.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE) continue;
+    const CutOut cut = CutOutAt(query.CandidateInstanceID(), query.CandidateGeometryIndex(),
+                                query.CandidatePrimitiveIndex(), query.CandidateTriangleBarycentrics(), coverage);
+    if (!cut.texel.kept) continue;
+    if (!StrandsAt(query.CandidateInstanceContributionToHitGroupIndex(), cut.clothes && cut.texel.whole)) {
       query.CommitNonOpaqueTriangleHit();  // (a hood, leaves, a prop: draw_geometry.hlsl)
       continue;
     }
     farthest = max(farthest, query.CandidateTriangleRayT());
     const float t = reach > 0 ? query.CandidateTriangleRayT() / reach : 0.0;
-    share *= 1.0 - (1.0 - lets) * saturate(1.0 - t * t);
+    const float opacity = cut.hair_opacity >= 0 ? cut.hair_opacity : 1.0 - lets;
+    share *= 1.0 - opacity * saturate(1.0 - t * t);
     if (share < kHairDark) {
       share = 0.0;
       if (!(reach > 0)) query.Abort();  // (occlusion: something solid may yet be found before these cards)
@@ -60,10 +62,10 @@ float TraceThroughHair(inout Query query, RayDesc ray, uint mask, float lets, fl
 }
 
 // The share of a light's light that `ray` brings to a pixel of a body.
-float LightThroughHair(RayDesc ray, uint mask, float lets) {
+float LightThroughHair(RayDesc ray, uint mask, float lets, bool coverage = false) {
   RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
   float farthest;
-  const float share = TraceThroughHair(query, ray, mask, lets, 0.0, farthest);
+  const float share = TraceThroughHair(query, ray, mask, lets, 0.0, farthest, coverage);
   return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT || (share > 0 && ThroughCrack(ray, mask)) ? 0.0 : share;
 }
 

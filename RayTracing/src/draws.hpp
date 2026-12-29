@@ -27,6 +27,10 @@ constexpr uint32_t kCasters = 0x01, kStatic = 0x02, kDynamic = 0x04, kBodies = 0
 // (a slot of survey::kMaskSlotBytes), so its record is known without reading the texture's size.
 constexpr uint32_t kMaskGrid = 512;
 
+// Hair keeps its one-bit mask for all ordinary queries. Four more slots hold the same samples at four bits each
+// for sunlight on skin and eyes (alpha.hlsli). All five are allocated and retired together.
+constexpr uint32_t kHairMaskSlots = 5;
+
 // A section with strands (draw_pipelines.hpp, DrawLayout::strands) has three such slots one after the other: its mask,
 // where its strands are, and the atlas they are in (alpha.hlsli). kNoStrands: one cut out by its mask alone.
 constexpr uint32_t kNoStrands = 0xFFFFFFFFu, kStrandsSlots = 3;
@@ -207,7 +211,7 @@ void RecordStageSceneBatched(ID3D12GraphicsCommandList* list, StageBatch* batch,
 void RecordStageUvsBatched(ID3D12GraphicsCommandList* list, StageBatch* batch, const UvFetch& fetch, const Geometry& g,
                            const Stage& stage);
 uint32_t RecordCopyMaskBatched(ID3D12GraphicsCommandList* list, StageBatch* batch, D3D12_GPU_DESCRIPTOR_HANDLE mask,
-                               D3D12_GPU_VIRTUAL_ADDRESS masks, uint32_t slot);
+                               D3D12_GPU_VIRTUAL_ADDRESS masks, uint32_t slot, bool hair = false);
 
 // A character's slot: its bones (BoneMatrices' descriptor), as many rows as its view holds up to `stage.rows`, its
 // Primitive's LocalToWorld (0: none, NaN rows: never hit) and its View's translation.

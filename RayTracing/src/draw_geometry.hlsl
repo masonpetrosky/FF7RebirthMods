@@ -53,6 +53,7 @@
 //                     descriptor, at its list's close) on a kMaskGrid x kMaskGrid grid, a texel kept where the red
 //                     sampled bilinearly at the cell's centre, at the mip nearest kMaskGrid texels across, is at least
 //                     one half, as the game's shadow pass keeps it (docs/recon.md, "What casts the game's shadows").
+//                     Bit 31 of mask_slot also requests four-bit coverage in the next four slots (alpha.hlsli).
 // Instances are D3D12_RAYTRACING_INSTANCE_DESCs (64 bytes) written to Instances at instance_first. Geometry is
 // compiled twice: SKINNED 1 for characters, 0 for props (which then never refer to the skin or the bones).
 // SPDX-License-Identifier: MIT
@@ -533,10 +534,16 @@ float2 FetchUv(uint index) {
   MaskTexture.GetDimensions(0, width, height, mips);
   const float lod = max(log2(float(max(max(width, height), 1u)) / kMaskGrid), 0.0);
   const uint y = word / (kMaskGrid / 32), x0 = word % (kMaskGrid / 32) * 32;
+  const uint slot = mask_slot & 0xFFFu;
+  const bool hair = (mask_slot & 0x80000000u) != 0;
   uint bits = 0;
+  uint4 coverage = 0;
   for (uint k = 0; k < 32; ++k) {
     const float2 uv = (float2(x0 + k, y) + 0.5) / kMaskGrid;
-    if (MaskTexture.SampleLevel(MaskSampler, uv, lod).x >= 0.5) bits |= 1u << k;
+    const float opacity = MaskTexture.SampleLevel(MaskSampler, uv, lod).x;
+    if (opacity >= 0.5) bits |= 1u << k;
+    if (hair) coverage[k >> 3] |= uint(round(saturate(opacity) * 15)) << ((k & 7u) * 4);
   }
-  Masks.Store(mask_slot * kMaskSlotBytes + word * 4, bits);
+  Masks.Store(slot * kMaskSlotBytes + word * 4, bits);
+  if (hair) Masks.Store4((slot + 1) * kMaskSlotBytes + word * 16, coverage);
 }

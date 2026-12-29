@@ -1754,6 +1754,51 @@ stop the light whole. The bounced light's rays from skin, eyes, hair and brows p
 occlusion ray counts only the cards before the nearest solid thing. A ray query meets things in no order, so where it
 counted a card beyond that thing it goes again as far as the thing alone (`OpenThroughHair`).
 
+**Sunlight through hair onto skin and eyes** (2026-12-29). The rule above gave one thin strand and the middle
+of a dense lock the same 60% transmission. Below half opacity the whole texel passed the sun. Changing 60% to
+another constant leaves those holes and still gives all the other texels the same shade.
+
+A check on the 23 December face capture used the skinned character meshes marked as casters, with the captured
+red channel of each model 7 hair mask sampled bilinearly. For each of six hypothetical light directions the
+test traced 20 cm from skin and eye pixels facing the light, excluding rays blocked by solid character geometry.
+Of 349,882 such rays, 8,233 lost over 2% of the light to hair. Of those, 1,405 passed every old mask. The product
+of the uncovered fractions at the hits gives a reference for retaining the artist's opacity. Across those 8,233
+rays, the old rule passed 40.4% on average, a fixed 35% per layer passed 27.3%, and the textures gave 16.35%.
+Four bits per texel with bilinear filtering gave 16.24% and cut the mean absolute error from 24.0 to 0.6
+percentage points, including the existing stop below 1/32.
+
+`CopyMask` keeps the usual binary mask and packs those four bits into the next four 32 KiB slots of the same
+pool in the same dispatch. Only a skinned section identified as hair in the base pass gets those slots. If a
+shadow draw came first, its ordinary mask still works until the base pass and space are available. A sun ray
+from skin (3, 5) or an eye (9) in both the separate shadow pass and path tracing multiplies the light by one
+minus the filtered opacity at each such hit. An uncovered spot passes everything. Lamps, the hair's own light,
+bounced light, AO, cloth, brows as casters and the separate strand atlas keep their previous rules.
+`fit_seen_test --part lighting` exercises the copy, wrapping, interpolation, one and three layers, empty and
+solid texels, a solid blocker beyond the hair, a short pool, lamps and the hair's own shade on the GPU.
+
+Six separate 52 s runs from Chapter 7's opening, 4K with RR, frame generation off. In one second of Yuffie's
+close-up, track the eye and headband and take the median of a patch's mean video luma over distinct frames.
+The values below are 8-bit video levels after the recorder's tone mapping at gain 0.75.
+
+| Lighting | Frames | Temple under hair | Under fringe at brow | Exposed cheek | Hair |
+|---|---:|---:|---:|---:|---:|
+| Path tracing, old | 30 | 126.9 | 130.3 | 189.4 | 82.5 |
+| Path tracing, old again | 29 | 128.1 | 130.4 | 189.4 | 82.9 |
+| Path tracing, new | 30 | 99.0 | 105.6 | 189.3 | 82.6 |
+| Shadows and AO, old | 43 | 69.4 | 89.1 | 155.2 | 33.0 |
+| Shadows and AO, new | 42 | 67.1 | 87.9 | 155.2 | 32.7 |
+
+A sixth run marked where the two rules differed by over 0.04 of the scaled sun on the **same** path-tracing
+rays. It picked out the locks across the eye and nose and left the exposed cheek clear. The changed builds
+peaked at 1,309 mask slots in path tracing and 1,601 in shadows and AO, of 2,048. No sections were logged
+as left opaque for lack of space. Shadows and AO used a 150 cm radius.
+
+`tools/moving_grain.py` measured changes in fine detail after accounting for motion, at full resolution on
+the five unmarked films. The largest changes away from cuts were on moving cloth. In the second around the
+matched picture, the mean change in the tiles across the brow was 2.39 and 2.38 video levels in the two
+old path-traced runs and 2.20 with the change. Shadows and AO went from 1.37 to 1.35. The local recordings,
+probe and frame numbers are in `captures/hair/suncheck/`. These runs measure the look in this scene only.
+
 **Cut-out cloth is no hair** (2026-12-25). In Chapter 14's helicopter a hooded man's lining shone, 15 to 22 nits where
 the game has 1.5: the hood's edge is frayed, so its section is drawn cut out by a mask, and every such card of a
 character let 60% of a light past. What a section is the game says in its base pass: the shading model its pixel shader

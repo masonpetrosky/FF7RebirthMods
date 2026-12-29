@@ -92,9 +92,11 @@ reference](archive/settings-20261220.md) for historical names.
   1 names the step of ours it was in, or that it was in none, and costs nothing that can be
   measured. 2 names the very draw or dispatch, the game's own too, and costs about 0.35 ms a
   frame in Kalm. 0 says nothing.
-* Hair under our sun, lamps, AO and bounced light (RT and PT). `HairLayerLight` is the
-  share of the light that one layer of hair lets past to the hair, brows, skin and eyes
-  behind it, 0.6 by default. 0 makes each strand card solid, 1 lets all light through.
+* Hair under our sun, lamps, AO and bounced light (RT and PT). For sunlight reaching skin
+  and eyes through hair, each lock's opacity sets how much light passes. This is independent
+  of `HairLayerLight`. For other rays and for sections without that opacity, `HairLayerLight`
+  sets the share of light each layer passes, 0.6 by default. There, 0 makes each remaining
+  strand card solid and 1 lets all light through.
   `HairBias` is where a ray leaves a strand, in centimetres toward the light, 0.3 by
   default and 12.75 at most. A larger value skips the hair next to it.
 * `LampLog=1` writes a line for each lamp the game draws. `LampLog=2` adds the list at
@@ -124,9 +126,10 @@ reference](archive/settings-20261220.md) for historical names.
   resolutions RR, lighting history and the game's textures also consume VRAM.
 * A film step with `cuts=N` keeps only the first N frames after each camera cut.
   `tools/cut_film.py` uses it. In such a step `bounced` is `BouncedLight` in percent, `sun_scaled=0`
-  path tracing without the fog regions' part in the sun, `hair_lets=0..100` the share a layer
-  of hair lets past, `hair_start` the `HairBias` in hundredths of a centimetre and `skin_rays=0..3` the doublings of skin's
-  samples. `hair_pairs` says who takes more than one ray to a lamp: 0 none, 1 eyes, hair
+  path tracing without the fog regions' part in the sun, `hair_lets=0..100` the
+  `HairLayerLight` percentage (same exception for sunlight on skin and eyes), `hair_start` the
+  `HairBias` in hundredths of a centimetre and `skin_rays=0..3` the doublings of skin's samples.
+  `hair_pairs` says who takes more than one ray to a lamp: 0 none, 1 eyes, hair
   and brows, 2 skin too, -1 as in play. With path tracing `blockers=3` shows the pixels
   lit as skin or hair (what is drawn on the skin white), 1 and 2 what stands before each
   pixel's strongest lamp.

@@ -80,14 +80,18 @@ void Manager::Impl::StageDrawsPrep(ListWork* work) {
     }
     // Plan a masked section's mask copy before dropping repeated character draws so no first-frame mask is missed.
     if (d.masked) {
-      const uint32_t slots = d.strands.there() ? draws::kStrandsSlots : 1;
+      // Only the base pass identifies hair. A shadow draw can arrive first, with the same mask and no model.
+      // Keep the single slot if the pool has no room for coverage, and try again on a later base draw.
+      const bool hair = d.skinned && d.cut == DrawRecord::Cut::kHair && !d.strands.there();
+      const uint32_t slots = d.strands.there() ? draws::kStrandsSlots : hair ? draws::kHairMaskSlots : 1;
       Range pool;
       auto m = draw_masks_.find(d.section);
       if (m == draw_masks_.end()) {
-        if (draw_masks_.size() < kMaxDrawMasks && mask_alloc_.Allocate(256 * slots, &pool))
-          m = draw_masks_.emplace(d.section, DrawMask{pool.offset / 256, slots, 0, draw_frames_}).first;
-      } else if (m->second.slots < slots && copies < kDrawMaskCopiesPerList &&
-                 mask_alloc_.Allocate(256 * slots, &pool)) {  // the first of its draws that names its strands
+        if (draw_masks_.size() < kMaxDrawMasks &&
+            (mask_alloc_.Allocate(256 * slots, &pool) || (hair && mask_alloc_.Allocate(256, &pool))))
+          m = draw_masks_.emplace(d.section, DrawMask{pool.offset / 256, pool.bytes / 256, 0, draw_frames_}).first;
+      } else if (m->second.slots == 1 && slots > 1 && copies < kDrawMaskCopiesPerList &&
+                 mask_alloc_.Allocate(256 * slots, &pool)) {  // the first draw that names its strands or hair
         mask_alloc_.Free({m->second.slot * 256, 256 * m->second.slots}, frame_);
         m->second.slot = pool.offset / 256;
         m->second.slots = slots;
@@ -101,17 +105,19 @@ void Manager::Impl::StageDrawsPrep(ListWork* work) {
         mask.last = draw_frames_;
         if (d.cut != DrawRecord::Cut::kUnsaid) mask.clothes = d.cut == DrawRecord::Cut::kOther;
         // (Copied from a draw that names all of its textures.)
-        if ((mask.copied == 0 || frame_ - mask.copied >= kDrawMaskRefresh) && mask.slots <= slots &&
-            copies < kDrawMaskCopiesPerList) {
+        if ((mask.copied == 0 || frame_ - mask.copied >= kDrawMaskRefresh) &&
+            (mask.slots == 1 || mask.slots == slots) && copies < kDrawMaskCopiesPerList) {
           mask.copied = frame_;
-          copies += mask.slots;
-          work->stage_masks.push_back({d.heap, d.mask, mask.slot});
-          if (mask.slots != 1) {
+          const bool coverage = mask.slots == draws::kHairMaskSlots;
+          const uint32_t textures = coverage ? 1 : mask.slots;  // one dispatch reads the texture once for both forms
+          copies += textures;
+          work->stage_masks.push_back({d.heap, d.mask, mask.slot, coverage});
+          if (mask.slots == draws::kStrandsSlots) {
             mask.strands_at = d.strands.at;
             work->stage_masks.push_back({d.heap, d.strands.where, mask.slot + 1});
             work->stage_masks.push_back({d.heap, d.strands.atlas, mask.slot + 2});
           }
-          stats_.draw_masks_copied += mask.slots;
+          stats_.draw_masks_copied += textures;
         }
         if (d.uv_fetch.buffer.ptr != 0 && mask.copied != 0) StagePropUvs(work, d, stamp);
       }
@@ -248,7 +254,7 @@ void Manager::Impl::StageDrawsRecord(ID3D12GraphicsCommandList* list, ListWork* 
     const D3D12_GPU_VIRTUAL_ADDRESS masks_va = masks_res->GetGPUVirtualAddress();
     for (const ListWork::StageMask& sm : work->stage_masks) {
       bind(sm.heap);
-      draws::RecordCopyMaskBatched(list, &batch, sm.mask, masks_va, sm.slot);
+      draws::RecordCopyMaskBatched(list, &batch, sm.mask, masks_va, sm.slot, sm.hair);
     }
     work->stage_masks.clear();
   }
@@ -539,6 +545,7 @@ bool Manager::Impl::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work,
           cut.strands_at = mask.strands_at;
           cut.flags =
               (mask.clothes ? kClothesSection : 0) | (mask.strands_at != draws::kNoStrands ? kStrandsSection : 0);
+          if (mask.slots == draws::kHairMaskSlots && !mask.clothes) cut.flags |= kHairSection;
           // (Judged once the list that copied the mask has surely run.)
           cut.mask_slot = mask.slot;
           if (mask.clothes && mask.judged != mask.copied && frame_ - mask.copied >= kDrawBlockPresents)

@@ -10,7 +10,7 @@
 // An environment instance's ID is its prefab's first mesh record (group_instances.hlsl); its BLAS has one geometry per
 // mesh, the mesh's triangles in soup order. Records: 0 not captured, kMaskOpaque, kMaskTransparent, a claim in flight
 // (taken as not captured), or kMaskMasked | (height - 1) << 21 | (width - 1) << 12 | slot (survey.hpp). The first word's
-// top two bits are a character's alone (kAlphaClothes, kAlphaStrands); a soup has far fewer slots.
+// top three bits are a character's alone (kAlphaClothes, kAlphaStrands, kAlphaHair); a soup has far fewer slots.
 // SPDX-License-Identifier: MIT
 
 static const uint kAlphaSlotBytes = 32768;
@@ -69,16 +69,36 @@ static const uint kAlphaClothes = 0x80000000u;
 // material (draw_pipelines.hpp, CutOut). Its opacity is mask * lerp(1, strands, where). It has three masks in slots one
 // after the other, the mask, where the strands are and the atlas they are in, and two UV slots a triangle, the first UVs
 // and the atlas's (draw_geometry.hlsl).
-static const uint kAlphaStrands = 0x40000000u, kAlphaSoupSlot = 0x3FFFFFFFu;
+static const uint kAlphaStrands = 0x40000000u, kAlphaSoupSlot = 0x1FFFFFFFu;
+
+// A hair section with four more slots after its ordinary mask. CopyMask stores 512 x 512 four-bit opacities,
+// eight per word. Sample across texel boundaries so a moving lock doesn't project the grid onto the skin.
+static const uint kAlphaHair = 0x20000000u;
+float HairTexel(uint base, int2 cell) {
+  const uint2 p = uint2(cell) & 511u;
+  const uint word = Masks.Load(base + p.y * 256 + (p.x >> 3) * 4);
+  return float((word >> ((p.x & 7u) * 4)) & 15u) * (1.0 / 15.0);
+}
+
+float HairOpacity(uint slot, float2 uv) {
+  const uint base = (slot + 1) * kAlphaSlotBytes;
+  const float2 pos = frac(uv) * 512 - 0.5;
+  const int2 cell = int2(floor(pos));
+  const float2 f = frac(pos);
+  return lerp(lerp(HairTexel(base, cell), HairTexel(base, cell + int2(1, 0)), f.x),
+              lerp(HairTexel(base, cell + int2(0, 1)), HairTexel(base, cell + int2(1, 1)), f.x), f.y);
+}
 
 // An instance's candidate triangle where a ray meets it.
 struct CutOut {
   MaskTexel texel;  // its mask's (an instance with no record: all there)
   bool clothes;     // kAlphaClothes
+  float hair_opacity;  // negative unless this ray asks for coverage and the section supplies it
 };
 
-CutOut CutOutAt(uint instance_id, uint geometry, uint primitive, float2 bary) {
+CutOut CutOutAt(uint instance_id, uint geometry, uint primitive, float2 bary, bool coverage = false) {
   CutOut cut;
+  cut.hair_opacity = -1;
   cut.texel.kept = cut.texel.whole = true;
   cut.texel.bare = cut.clothes = false;
   if ((instance_id & kAlphaNoRecord) != 0) return cut;
@@ -100,6 +120,15 @@ CutOut CutOutAt(uint instance_id, uint geometry, uint primitive, float2 bary) {
     return cut;
   }
   const float2 uv = CandidateUv(soup_slot, bary);
+  if (coverage && (record.x & kAlphaHair) != 0) {
+    const uint slot = record.y & 0xFFFu;
+    if (slot + 4 < alpha_mask_slots) {
+      cut.hair_opacity = HairOpacity(slot, uv);
+      cut.texel.kept = cut.hair_opacity > 0;
+      return cut;
+    }
+    ALPHA_OUT_OF_RANGE();  // fall back to the ordinary mask
+  }
   cut.texel = MaskAt(record.y, uv);
   if (has_strands) {
     const MaskTexel where = MaskAt(record.y + 1, uv), strands = MaskAt(record.y + 2, CandidateUv(soup_slot + 1, bary));

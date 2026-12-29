@@ -893,12 +893,12 @@ struct Manager::Impl {
     uint64_t judged = 0;
     uint32_t whole = 0, of = 0;
   };
-  // In a record's first word, over the section's place in the soup: alpha.hlsli's kAlphaClothes and kAlphaStrands.
-  static constexpr uint32_t kClothesSection = 0x80000000u, kStrandsSection = 0x40000000u;
+  // Above the soup slot (at most 4000 MiB / 36 bytes): alpha.hlsli's kAlphaClothes, kAlphaStrands and kAlphaHair.
+  static constexpr uint32_t kClothesSection = 0x80000000u, kStrandsSection = 0x40000000u, kHairSection = 0x20000000u;
   // A cut-out section's record and how its UVs lie in the soup.
   struct CutOutSection {
     uint32_t mask_record = 0;  // its mask's record (its mask copied at a list's close: StageDraws); 0: opaque
-    uint32_t flags = 0;        // a character's: kClothesSection, kStrandsSection
+    uint32_t flags = 0;        // a character's: kClothesSection, kStrandsSection, kHairSection
     uint32_t strands_at = draws::kNoStrands;
     // Clothes whose triangles are mostly without a hole (kSplitShare) are two geometries of a character's BLAS, those
     // triangles opaque and the others not (draw_geometry.hlsl, kSplit), clothes without any hole one, opaque: no ray

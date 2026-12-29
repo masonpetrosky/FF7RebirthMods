@@ -567,7 +567,7 @@ gpu_test(frame_capture_test tests/frame_capture_test.cpp src/frame_capture.cpp)
 
 # Offline GPU check of the fit judgement seeing as the game's rasterizer sees, on a scene made in the test
 # (tests/fit_seen_test.cpp: the camera inside a mesh's shell).
-gpu_test(fit_seen_test tests/fit_seen_test.cpp src/shown_sky.cpp src/scene_fit.cpp src/accel.cpp src/compute.cpp src/screen_pass.cpp
+gpu_test(fit_seen_test tests/fit_seen_test.cpp src/draws.cpp src/shown_sky.cpp src/scene_fit.cpp src/accel.cpp src/compute.cpp src/screen_pass.cpp
          src/gi.cpp src/mist.cpp src/probes.cpp src/reflections.cpp src/direct_light.cpp src/lamps.cpp src/lamp_lift.cpp
          src/lamp_scan.cpp src/found_lamps.cpp)
 

@@ -151,6 +151,7 @@ struct ListWork {
     ID3D12DescriptorHeap* heap = nullptr;
     D3D12_GPU_DESCRIPTOR_HANDLE mask = {};
     uint32_t slot = 0;
+    bool hair = false;  // CopyMask writes kHairMaskSlots from this slot
   };
   // A cut-out prop's UVs to copy out of the game's vertex fetch buffer: its section's indices, and their slot in the
   // staging ring.
