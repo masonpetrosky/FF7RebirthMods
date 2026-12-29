@@ -6,8 +6,9 @@ The [helicopter window](../../HANDOFF.md#chapter-14-helicopter-window-2026-12-29
 with vehicle lamp tracking and area sampling for bounced light. The change costs about 2 ms a frame
 at the window in both modes. The performance target remains open.
 
-Private [lighting 0.1.1](../../HANDOFF.md#hair-shadows-in-sunlight-2026-12-29) adds hair shadows by
-opacity and keeps 0.1.0 settings, including opt-in Adaptive FG at 25%.
+Private [lighting 0.1.2](../../HANDOFF.md#main-menu-lighting-2026-12-29) fixes the circle beside
+Cloud's sword and includes the hair shadows from 0.1.1. It keeps 0.1.0 settings, including opt-in
+Adaptive FG at 25%.
 Nexus 2627 still has 0.1.0-exp1. [Setup](setup.txt), [settings](settings.md),
 [0.2.0 shadows and AO](archive/state-20261220.md).
 

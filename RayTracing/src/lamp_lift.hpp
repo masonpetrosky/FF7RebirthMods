@@ -62,8 +62,8 @@ struct Lift {
 void LiftsFor(const std::vector<Lamp>& lamps, float white, const LiftSettings& settings, std::vector<Lift>* lifts);
 
 // Writes it into the record of a point light, as lamp_light.hlsli reads it: `inv_radius` by the added light's reach,
-// `spot_scale` its strength in the lamp's own, `direction` the own reach's inverse, `soft` squared and `gleam`. (A
-// point light as the game has it: all of these 0 but the first, FromUniforms.)
+// `spot_scale` its strength in the lamp's own, `direction` the own reach's inverse, `soft` squared and `gleam`.
+// A lamp found in the picture has no light of its own (inverse 0), and no colour at all without a lift.
 void GiveLift(const Lift& lift, const LiftSettings& settings, Lamp* lamp);
 
 // A lamp's own strength (cd; its colour is its irradiance at 1 cm).

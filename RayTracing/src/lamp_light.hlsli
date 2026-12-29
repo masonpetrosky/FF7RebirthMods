@@ -8,10 +8,10 @@
 #ifndef FF7RT_LAMP_LIGHT_HLSLI
 #define FF7RT_LAMP_LIGHT_HLSLI
 
-// The game's window: 1 near a lamp, 0 from its reach on.
+// The game's window: 1 near a lamp, 0 from its reach on. Zero inverse marks an absent light.
 float LampWindow(float d2, float inv_radius) {
   const float x = d2 * inv_radius * inv_radius, w = saturate(1 - x * x);
-  return w * w;
+  return inv_radius > 0 ? w * w : 0;
 }
 
 // Whether a lamp has a light beside its own: `c` its record's direction and outer cosine, `scale` the word after them.

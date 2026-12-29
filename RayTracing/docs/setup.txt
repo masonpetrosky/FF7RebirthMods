@@ -9,12 +9,16 @@ The package also includes NPC Motion, DLSS adjustments, Reflex, a display
 frame limiter, 16x anisotropic filtering, Streaming Fix, and Vegetation
 and Hair Fix.
 
-What's new in lighting 0.1.1
+What's new in lighting 0.1.2
+Fixed a bright ring with a dark centre that could appear on Cloud's
+clothes in the main menu with path tracing. His sword still glows.
+
+Also included from lighting 0.1.1
 In direct sunlight, hair now casts shadows on skin and eyes according to
 its opacity. Dense locks cast a deeper shadow and gaps let light through.
 This works automatically with ray-traced sun shadows or path tracing.
 
-Upgrading from the lighting 0.1.0 ZIP
+Upgrading from lighting 0.1.0 or 0.1.1
 Close the game and back up FF7RebirthMods.addon64 in End\Binaries\Win64.
 Replace that file with the one from this ZIP. Keep your existing
 FF7RebirthMods.ini and FF7RebirthMods folder. No settings have changed.

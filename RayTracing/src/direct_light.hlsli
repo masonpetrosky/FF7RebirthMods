@@ -366,7 +366,7 @@ void GameLampRadiance(GameSurface s, float3 surface, float3 pre, float4 rows[7],
   diffuse = 0;
   specular = 0;
   l = 0;
-  if (!(shadow > 0)) return;
+  if (!(shadow > 0 && rows[1].w > 0)) return;  // zero inverse reach for a lamp with only soft light
   const float3 to = TranslateLight(rows[1].xyz, pre) - surface;
   const float dist_sqr = dot(to, to);
   const float sr = rows[6].x, inv_r = rows[1].w;

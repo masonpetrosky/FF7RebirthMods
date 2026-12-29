@@ -1078,8 +1078,9 @@ bool UpdateLamps(CommandListData& data, const buffer_range& view, D3D12_GPU_VIRT
                l.extra > 0   ? " Broad, unshadowed."
                : l.extra < 0 ? " Shadowed."
                              : "",
-               l.spot_cos > -2 || !(l.spot_scale > 0)
-                   ? ""
+               l.spot_cos > -2 || !(l.spot_scale > 0) ? ""
+               : l.direction[0] == 0
+                   ? (" Given " + std::to_string(l.spot_scale) + " times its light as soft light only.").c_str()
                    : (" Given " + std::to_string(l.spot_scale) + " times its light beside it, its own ending after " +
                       std::to_string(static_cast<int>(1 / l.direction[0])) + " cm.")
                          .c_str());

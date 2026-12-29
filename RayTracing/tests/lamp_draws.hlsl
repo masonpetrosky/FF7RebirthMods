@@ -50,7 +50,7 @@ void Add(inout float4 sum, float3 light) { sum += float4(light, Luminance(light)
 
 [numthreads(kLanes, 1, 1)] void Main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
   const float3 at = Points[group.x * 2].xyz, n = Points[group.x * 2 + 1].xyz;
-  // Static probes compare with the exact centre-ray sum. The last three points ask as moving surfaces do.
+  // Static probes compare with the exact centre-ray sum. The broad source's points ask as moving surfaces do.
   const uint mask = Points[group.x * 2].w > 0 ? kEverything : kStatic;
   uint state = (group.x * kLanes + lane + 1) * 0x9E3779B9u;
   Pcg(state);

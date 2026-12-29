@@ -47,8 +47,7 @@ float ReachOf(float cd, float white, float own, float most, const LiftSettings& 
   return std::clamp(reach, own, std::max(own, most));
 }
 
-// What a found lamp is given: all the light it has (its own ends at its glass) but the `there` cd that the game's lamps
-// in its place give.
+// A found lamp supplies only the light left after the game's lamps in its place give `there` cd.
 Lift LiftForFound(const Lamp& l, float there, float white, const LiftSettings& s) {
   const float cd = Candela(l), left = cd - there;
   if (!(left > 0.05f * cd)) return {};
@@ -138,11 +137,18 @@ void LiftsFor(const std::vector<Lamp>& lamps, float white, const LiftSettings& s
 }
 
 void GiveLift(const Lift& lift, const LiftSettings& settings, Lamp* lamp) {
-  if (!(lift.times > 0) || lamp->spot_cos > -2) return;
+  // A scan measures a glow. Its colour sets the scale of the soft light only. With no lift even a
+  // surface inside the scan's bounds must get nothing (e.g. Cloud's trousers beside his sword).
+  const bool found = Found(*lamp);
+  if (!(lift.times > 0) || lamp->spot_cos > -2) {
+    if (found)
+      for (float& c : lamp->color) c = 0;
+    return;
+  }
   const float soft = lift.soft > 0 ? lift.soft
                                    : settings.soft + (settings.fire_soft - settings.soft) * Fire(*lamp) +
                                          (settings.candle_soft - settings.soft) * Candle(*lamp);
-  lamp->direction[0] = lamp->inv_radius;
+  lamp->direction[0] = found ? 0 : lamp->inv_radius;
   lamp->direction[1] = soft * soft;
   lamp->direction[2] = settings.gleam;
   lamp->spot_scale = lift.times;

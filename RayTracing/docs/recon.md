@@ -3289,3 +3289,30 @@ depth. All 5,578 decoded triangles matched their mesh outputs
 within 0.0022 cm. Without these props the opaque card can produce
 a coincidental depth match. Use `export_meshlet_draws.py` for a
 separate replay with these surfaces present.
+
+### The circle beside Cloud's sword in the main menu, 2026-12-29
+
+With path tracing, the blade held still long enough for a scan to find a small source. Its colour
+already ruled it out as a fixture. Even so, the kept list sent its measured colour and 10 cm tracking
+bounds to the shaders as a game light. The game's light falls off with distance and stops inside the
+source sphere. A source with a radius of about 4 cm left a hard dark oval inside a bright patch on
+the trousers. With a different idle pose the light fell on the wrist instead. Turning off just the
+found lamps removed the patch, which returned when they came back.
+
+Only the game supplies a lamp's own light. A scan can supply the soft light computed by
+`LiftsFor`, after accounting for fixtures the game already lights. With none left the uploaded
+record has no colour. With some left its own inverse reach is zero. Both grids exclude it from
+the game lights, as do the direct pass and the ray hits that visit every lamp for change marks.
+`lighting_profile_test` checks the blade, a fixture and a fixture covered by a game light.
+`fit_seen_test --part lamp_draws` checks the exact sum and both stochastic paths at 3, 6 and 11 cm
+from a found fixture of radius 4.62 cm.
+
+Local check under `captures/hip-light/` with `cleared_ship.sav`, 3840×2160 HDR, frame generation
+off. Compare `repeat_pt` and `check_pt`, opening frame 218. Each film has 240 native samples of
+the 940×620 area from (2250, 1540). In the last 120 of each the raw lamp log still places the
+sword light on the hip. In rows 275–594, 68–245 pixels left of the bright blade, the median number
+of pixels with the blade's spill fell from 12,777 to zero (10-bit PQ, G ≥ 235, G − R > 55 and
+G − B > 6). Replaying the same `repeat_pt` inputs through the kept list with the menu's 2048 nit
+white gave a direct light from the blade in 1,752 of 1,752 updates containing it before the fix and
+zero after. The game light stayed on in every one. The other control, `start_pt`, caught the wrist.
+Verify the startup log precedes capture. A cold shader cache can take longer than the menu load.

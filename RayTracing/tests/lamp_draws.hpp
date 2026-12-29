@@ -29,8 +29,8 @@ namespace ff7rt::test {
 // `tlas`: a wall across x, `wall` cm ahead, and the sheet before it from `sheet_from` cm to the side on.
 inline void CheckLampDraws(Gpu& gpu, Checks& check, ID3D12Resource* view, D3D12_GPU_VIRTUAL_ADDRESS tlas, float wall) {
   using Microsoft::WRL::ComPtr;
-  constexpr uint32_t kLamps = 49, kPoints = 96, kLanes = 64, kDraws = 128, kAnswers = 7;  // (lamp_draws.hlsl)
-  constexpr uint32_t kAsked = kPoints + 3;
+  constexpr uint32_t kLamps = 50, kPoints = 96, kLanes = 64, kDraws = 128, kAnswers = 7;  // (lamp_draws.hlsl)
+  constexpr uint32_t kAsked = kPoints + 6;
   const float pre[3] = {-61500, 104400, -12450};
   std::mt19937 random(5);
   const auto between = [&](float lo, float hi) {
@@ -38,7 +38,7 @@ inline void CheckLampDraws(Gpu& gpu, Checks& check, ID3D12Resource* view, D3D12_
   };
   std::vector<lamps::Lamp> lamps(kLamps);
   const lamps::LiftSettings rule;
-  for (uint32_t i = 0; i < kLamps - 1; ++i) {
+  for (uint32_t i = 0; i < kLamps - 2; ++i) {
     lamps::Lamp& l = lamps[i];
     l = {};
     const float at[3] = {between(0, wall - 70), between(-600, 600), between(-300, 300)};
@@ -48,7 +48,6 @@ inline void CheckLampDraws(Gpu& gpu, Checks& check, ID3D12Resource* view, D3D12_
     l.inv_radius = 1 / between(150, 450);
     l.source_radius = i % 2 != 0 ? 5.0f : 0.0f;
     l.spot_cos = -2;
-    l.key = i + 1;
     if (i % 7 == 3) {  // a spot at the wall; `direction` leads back to the lamp
       l.direction[0] = -1;
       l.spot_cos = 0.3f, l.spot_scale = 1 / (0.8f - 0.3f);
@@ -58,7 +57,7 @@ inline void CheckLampDraws(Gpu& gpu, Checks& check, ID3D12Resource* view, D3D12_
   }
   // A broad source apart from the others. The sheet (fit_seen_test.cpp) ends at y = -125, right across
   // the middle of the source for a hit there. A shadow ray to the centre alone gives all or nothing.
-  auto& broad = lamps.back();
+  auto& broad = lamps[kLamps - 2];
   broad.position[0] = wall - 400 - pre[0];
   broad.position[1] = -125 - pre[1];
   broad.position[2] = 1900 - pre[2];
@@ -67,6 +66,18 @@ inline void CheckLampDraws(Gpu& gpu, Checks& check, ID3D12Resource* view, D3D12_
   broad.spot_cos = -2;
   broad.extra = -1;
   for (float& c : broad.color) c = 1e6f;
+  // A small, warm fixture found in the picture. The scan's 10 cm bounds must never turn into
+  // a second point light between the edge of the source and the edge of those bounds.
+  auto& found = lamps.back();
+  found.position[0] = wall - 12 - pre[0];
+  found.position[1] = -pre[1];
+  found.position[2] = 3100 - pre[2];
+  found.source_radius = 4.62f;
+  found.inv_radius = 0.1f;
+  found.spot_cos = -2;
+  found.key = 1;
+  for (float& c : found.color) c = 2e6f;
+  GiveLift({1, 400, 45}, rule, &found);
   std::vector<uint8_t> bytes(kLamps * sizeof(lamps::Lamp));
   std::memcpy(bytes.data(), lamps.data(), bytes.size());
   lamps::GridStats grid;
@@ -75,6 +86,7 @@ inline void CheckLampDraws(Gpu& gpu, Checks& check, ID3D12Resource* view, D3D12_
   for (uint32_t i = 0; i < kPoints; ++i)
     points.insert(points.end(), {wall, between(-450, 450), between(-250, 250), 0, -1, 0, 0, 0});
   for (float y : {-275.f, -125.f, 25.f}) points.insert(points.end(), {wall, y, 1900, 1, -1, 0, 0, 0});
+  for (float d : {3.f, 6.f, 11.f}) points.insert(points.end(), {wall - 12 + d, 0, 3100, 0, -1, 0, 0, 0});
 
   std::string error;
   ComPtr<ID3D12RootSignature> root;
@@ -149,6 +161,14 @@ inline void CheckLampDraws(Gpu& gpu, Checks& check, ID3D12Resource* view, D3D12_
       for (uint32_t lane = 0; lane < kLanes; ++lane)
         for (uint32_t a = 0; a < kAnswers; ++a)
           for (int k = 0; k < 4; ++k) sums[a][k] += answers[((size_t{p} * kLanes + lane) * kAnswers + a) * 4 + k];
+      if (p >= kPoints + 3) {
+        const double d = points[p * 8] - (wall - 12), x = d * d / (400 * 400), window = 1 - x * x;
+        const double soft = 2e6 * window * window / ((d * d + 45 * 45) * 3.14159265);
+        for (int a : {0, 1, 2})
+          check(std::fabs(sums[a][0] / (a == 0 ? kLanes : kAll) / soft - 1) < 0.001,
+                "a found fixture must give soft light alone across its source boundary");
+        continue;
+      }
       if (p >= kPoints) {
         const float y = points[p * 8 + 1] + 125;
         const double d2 = 400 * 400 + y * y, x = d2 / (700 * 700), window = 1 - x * x;

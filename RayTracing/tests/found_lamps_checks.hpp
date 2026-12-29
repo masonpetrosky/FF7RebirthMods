@@ -403,6 +403,35 @@ void CheckFoundLamps(Check&& check) {
   const float clip[16] = {0.01f, 0, 0, 0, 0, 0.01f, 0, 0, 0, 0, 0.01f, 0, 0, 0, 0, 1}, zero[3] = {};
   lamps::Settings kept;
   kept.white = kShip;
+  // Cloud's sword in the menu. A surface 6 cm from this glow used to get a point light, while one
+  // inside the 4.6 cm source got nothing. A scan can supply soft light only, and this colour fails Fixture.
+  {
+    Lamp blade = found(0, 1, 1);
+    blade.source_radius = 4.62f;
+    blade.color[0] = 66e4f, blade.color[1] = 304e4f, blade.color[2] = 192e4f;
+    lamps::KeptList list;
+    list.Update({blade, found(50, 200, 2)}, clip, zero, zero, 1, kept);
+    const auto& given = list.given();
+    check(given.size() == 2 && lamps::Candela(given[0]) == 0 && given[0].spot_scale == 0 &&
+              (given[0].marked & FF7RT_LAMP_NOT_DRAWN),
+          "the sword's glow lights a ring around its source");
+    check(given.size() == 2 && about(lamps::Candela(given[1]) * given[1].spot_scale, 200) &&
+              (given[1].marked & FF7RT_LAMP_NOT_DRAWN) && about(list.stats().strongest, 200),
+          "a found fixture should give only its soft light");
+    lamps::GridStats grid;
+    std::vector<uint8_t> bytes;
+    lamps::BuildGrid(given.data(), static_cast<uint32_t>(given.size()), &bytes, &grid, zero);
+    check(grid.most_own == 0 && grid.most_lifted == 1 && grid.near_own == 0,
+          "a lamp found in the picture enters a cell's list of game lights");
+
+    lamps::KeptList covered;
+    games.key = FF7RT_PATTERN_BIT | 1;
+    covered.Update({found(0, 200, 1), games}, clip, zero, zero, 1, kept);
+    const auto& pair = covered.given();
+    check(pair.size() == 2 && pair[0].key == games.key && !(pair[0].marked & FF7RT_LAMP_NOT_DRAWN) &&
+              about(lamps::Candela(pair[0]) * (1 + pair[0].spot_scale), there) && lamps::Candela(pair[1]) == 0,
+          "a fixture already lit by the game gives a second light");
+  }
   for (const int updates : {4, 30}) {
     lamps::KeptList list;
     double now = 1;

@@ -51,11 +51,12 @@ float3 LampsOverPi(float3 hit, float3 n, float bias, uint mask, float3 pre, inou
     const float x = d2 * a.w * a.w;
     if (!(x < 1)) continue;  // outside its radius: the rest of its record not read (lamps build 4)
     const float4 b = asfloat(LampsIn.Load4(at + 16));  // colour, source radius
-    if (d2 < b.w * b.w || !(d2 > 1e-4)) continue;
     const float4 c = asfloat(LampsIn.Load4(at + 32));  // direction (a spot's, toward the light), the outer cosine
     const float scale = asfloat(LampsIn.Load(at + 48));
-    const float light =
-        LampWindow(d2, LampOwnReach(c, scale, a.w)) / max(1.0, d2) + LampAdded(d2, c, scale, a.w);
+    // A found fixture gives only the soft light, even inside its measured source (as in AddedFrom).
+    const float own = LampOwnReach(c, scale, a.w);
+    if ((own > 0 && d2 < b.w * b.w) || !(d2 > 1e-4)) continue;
+    const float light = LampWindow(d2, own) / max(1.0, d2) + LampAdded(d2, c, scale, a.w);
     if (!(light > 0)) continue;
     const float3 l = to * rsqrt(d2);
     float spot = 1;
@@ -67,7 +68,7 @@ float3 LampsOverPi(float3 hit, float3 n, float bias, uint mask, float3 pre, inou
     if ((LampsIn.Load(at + 52) & FF7RT_LAMP_MARKED) != 0) marked = true;
     if (!any(b.xyz > 0)) continue;  // gone: its mark alone
     float nol = dot(n, l);
-    if (b.w > 0) {  // the source sphere's horizon
+    if (own > 0 && b.w > 0) {  // the source sphere's horizon
       const float sin_a = sqrt(saturate(b.w * b.w / max(1.0, d2)));
       if (sin_a > max(1e-5, nol)) {
         const float wrap = max(-sin_a, nol) + sin_a;

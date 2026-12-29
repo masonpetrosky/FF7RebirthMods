@@ -3,9 +3,25 @@
 Start with `CLAUDE.md`, `RayTracing/CLAUDE.md` and [the look's rules](RayTracing/docs/look.md). The rest of
 this page is mostly from 2026-12-26 unless dated later.
 
+## Main menu lighting (2026-12-29)
+
+**Installed for play.** Keep the private lighting 0.1.2 add-on (`346cdd07886a8f79`) and the
+existing personal INI (`31b954e50eb6516e`) after tests. This build includes the 0.1.1 hair shadows.
+It fixes the [bright ring on Cloud's clothes](RayTracing/docs/recon.md#the-circle-beside-clouds-sword-in-the-main-menu-2026-12-29)
+when path tracing mistook a glow on the blade for a point light. The 4K comparisons, lamp logs
+and installed profile check are in `captures/hip-light/`. Use `repeat_pt` and `check_pt` for the
+comparison. The first cold run (`fixed_pt`) finished capture before startup and was excluded.
+The final launch (`installed`) used the unchanged playing profile with Adaptive FG, shadows and
+150 cm AO. The game closed with the INI, graphics settings and saves identical to the originals.
+
+`dist/FF7RebirthModsLighting-v0.1.2-local.zip` (`c90d114cfa280f01`, SHA-256 prefixes throughout)
+differs from both previous lighting ZIPs only in the add-on and install guide. The 0.1.0 rollback
+copy and instructions are in `Backups/FF7Rebirth/2026-12-29-before-lighting-v0.1.2-menu/`.
+Keep the existing frame generation settings described below. No public release.
+
 ## Hair shadows in sunlight (2026-12-29)
 
-**Approved for the next private lighting build.** Use `dist/FF7RebirthModsLighting-v0.1.1-local.zip`
+**Included in 0.1.2.** The previous package was `dist/FF7RebirthModsLighting-v0.1.1-local.zip`
 (SHA-256 prefix `8ff8d1f88f55dd70`). It includes the [hair shadow change](RayTracing/docs/recon.md#hair-under-our-lights-2026-12-24)
 in `df21021`. Sunlight on skin and eyes now follows the opacity of the hair it crosses. The difference
 in Chapter 7 was clear with path tracing and small with shadows and AO. The 4K comparisons and debug
@@ -39,8 +55,8 @@ Offline loads of the extracted ZIP checked all six parts, an old profile with no
 the shipping defaults, NVIDIA Dynamic and Adaptive with default and custom weights. No INI
 rewrites. The normal five-part archive remains separate.
 
-**Installed for play on 2026-12-29.** The game now uses the lighting ZIP above (add-on
-`1ca4d3cd8307c036`, personal INI `31b954e50eb6516e`). Keep this installation after tests.
+**Previous installation on 2026-12-29.** Lighting 0.1.0 used add-on `1ca4d3cd8307c036`
+and personal INI `31b954e50eb6516e`. The settings carry over to 0.1.2.
 DLSS Frame Generation is on in the game's graphics options. The personal profile selects
 Adaptive at 25% without a VSync request. It retains the 237 limit (216 with Adaptive at 240 Hz),
 shadows and AO at 150 cm, RR Auto and the player's key bindings. The five-part build, INI

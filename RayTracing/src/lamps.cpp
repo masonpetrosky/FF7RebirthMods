@@ -308,19 +308,18 @@ uint32_t KeptList::ChangeMarks(const Entry& e) {
 Lamp KeptList::Given(const Entry& e) const {
   Lamp l = e.lamp;
   float share = FadeShare(e.fade);
-  l.marked = ChangeMarks(e) | (e.drawn ? 0u : FF7RT_LAMP_NOT_DRAWN);
-  if (e.drawn && share < 1) {
+  // A game lamp's lift can reach into view even when the game culls the lamp. A glow found in
+  // the picture never has a game draw to reconstruct, even on the frame we found it.
+  const bool direct = l.FoundKey() == 0 && (e.drawn || (e.lift.times > 0 && !e.leaving));
+  l.marked = ChangeMarks(e) | (direct ? 0u : FF7RT_LAMP_NOT_DRAWN);
+  if (direct && e.drawn && share < 1) {
     // The direct light divides by the share: held as exactly as the mark holds it, and never nothing.
     const long held = std::clamp(std::lround(share * FF7RT_LAMP_SHARE_WHOLE), 1l, FF7RT_LAMP_SHARE_WHOLE - 1l);
     share = static_cast<float>(held) / FF7RT_LAMP_SHARE_WHOLE;
     l.marked |= static_cast<uint32_t>(held) << FF7RT_LAMP_SHARE_SHIFT;
   }
   for (float& c : l.color) c *= share;
-  if (e.lift.times > 0) {
-    GiveLift(e.lift, lift_, &l);
-    // (That light may reach into the view where the lamp's own ends before it and the game does not draw it.)
-    if (!e.leaving) l.marked &= ~static_cast<uint32_t>(FF7RT_LAMP_NOT_DRAWN);
-  }
+  GiveLift(e.lift, lift_, &l);
   return l;
 }
 
@@ -656,7 +655,8 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
     if (lift_cut >= 0 && e.cut == lift_cut) cut_reaches(e.lamp, std::max(was.reach, e.lift.reach));
     if (!(e.lift.times > 0)) continue;
     ++stats_.lifted;
-    stats_.strongest = std::max(stats_.strongest, Candela(e.lamp) * (1 + e.lift.times));
+    const float own = e.lamp.FoundKey() == 0 ? 1.0f : 0.0f;
+    stats_.strongest = std::max(stats_.strongest, Candela(e.lamp) * (own + e.lift.times));
   }
   stats_.white = white_;
   // The lamps gone: the earlier ones' marks run down, this update's start theirs.
@@ -860,7 +860,8 @@ void BuildGrid(const Lamp* lamps, uint32_t count, std::vector<uint8_t>* out, Gri
     p.broad = (l.marked & (FF7RT_LAMP_TELLS | FF7RT_LAMP_NOT_DRAWN)) == FF7RT_LAMP_TELLS && l.source_radius >= 100 &&
               l.source_radius * l.inv_radius >= 0.1f && Candela(l) * 1e4f * l.inv_radius * l.inv_radius >= 1;
     const bool lifted = !(l.spot_cos > -2) && l.spot_scale > 0;
-    p.own2 = lifted ? 1 / (l.direction[0] * l.direction[0]) : p.r2;
+    // No own light means no cell, including the one containing the source (d2 == 0).
+    p.own2 = !lifted ? p.r2 : l.direction[0] > 0 ? 1 / (l.direction[0] * l.direction[0]) : -1;
     p.added = lifted ? l.spot_scale * Candela(l) : 0;
     p.soft = lifted ? l.direction[1] : 0;
     for (int a = 0; a < 3; ++a) {

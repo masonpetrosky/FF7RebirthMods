@@ -11,9 +11,8 @@
 namespace ff7rt::lamp_scan {
 namespace {
 
-// Where a lamp's own light ends (cm): at its glass, which the picture shows as bright as it is. All that it gives the
-// room is what lamp_lift.hpp makes of it.
-constexpr float kOwnReach = 10;
+// Initial bounds for tracking a scan and computing its lift (cm). It has no game light, even inside this sphere.
+constexpr float kScanRadius = 10;
 
 float Luminance(const float c[3]) {
   return 0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2];
@@ -315,7 +314,7 @@ void FoundLamps::Give(const Settings& s, std::vector<lamps::Lamp>* lamps) const 
       l.position[k] = e.place[k] + (facing > 0.1f ? s.before * e.facing[k] / facing : 0);
       l.color[k] = e.cd[k] * times * 1e4f;
     }
-    l.inv_radius = 1 / kOwnReach;
+    l.inv_radius = 1 / kScanRadius;
     l.source_radius = std::clamp(std::max(e.spread, 100 * std::sqrt(e.area / 3.14159265f)), 2.0f, 25.0f);
     l.spot_cos = -2;
     l.key = e.id;
