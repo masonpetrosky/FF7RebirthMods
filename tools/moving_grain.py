@@ -25,6 +25,8 @@ TILE = 48
 SCALE = 8
 CEILING = (1710, 680, 145, 60)
 WALL = (1560, 800, 150, 42)
+# Four rays gave 0.51 to 0.55 in both panels. Two left a visible moving patch over the window at 1.48.
+CABIN_LIMIT = 1.0
 
 
 def tiles(picture):
@@ -192,10 +194,10 @@ def main():
         label = name if args.helicopter else "box"
         print(f"{label} {box}, {len(region)} pairs from {region[0]['seconds']:.3f} s")
         print(f"Change median {np.median(changes):.2f}, p95 {p95:.2f}, peak {max(changes):.2f}")
-        if args.helicopter and p95 > 2:
+        if args.helicopter and p95 > CABIN_LIMIT:
             failed.append(name)
     if failed:
-        raise SystemExit(f"Moving grain on the helicopter {' and '.join(failed)} (95th percentile over 2 luma codes)")
+        raise SystemExit(f"Moving grain on the helicopter {' and '.join(failed)} (95th percentile over {CABIN_LIMIT:g})")
 
 
 if __name__ == "__main__":

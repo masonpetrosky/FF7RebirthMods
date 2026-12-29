@@ -255,9 +255,11 @@ def test_moving_grain():
     noisy[48:240, 48:240] = rng.integers(32, 192, (192, 192), dtype=np.uint8)
     pictures = [(0, 0, scene), (1, 1 / 60, moving), (2, 2 / 60, noisy)]
     clean, dirty = grain.measure(pictures, (48, 48, 192, 192), wall=(336, 48, 96, 96))
-    assert clean["change"] < 2, clean
+    assert clean["change"] < grain.CABIN_LIMIT, clean
     assert dirty["change"] > 20 and dirty["peak"] > 20 and dirty["x"] < 240 and dirty["y"] < 240, dirty
-    assert dirty["wall_change"] < 2, dirty
+    assert dirty["wall_change"] < grain.CABIN_LIMIT, dirty
+    # Bracket the limit with the four-ray wall and the visibly noisy two-ray wall in Chapter 14.
+    assert 0.55 <= grain.CABIN_LIMIT < 1.48
     cut = 1440
     rows = [
         dict(frame=i, seconds=i / 60, step=20 if i == cut else 1, luma=70, wall_luma=40) for i in range(1200, cut + 30)

@@ -1,12 +1,14 @@
 # Rebirth lighting status
 
-## Combined 0.3.0 · 2026-12-26
+## Lighting development build · 2026-12-29
 
-Not in the release since 2026-12-27: a development build (`FF7RebirthModsLighting`). The user wants it released,
-under a new goal ([HANDOFF](../../HANDOFF.md), Open, 0). This is the build as it is. [Setup](setup.txt), [settings](settings.md).
-Nexus 2627 still has the old experimental renderer (0.1.0-exp1). The user plays it first and is not ready to launch
-(2026-12-25): nothing goes public before their word. The [0.2.0 snapshot](archive/state-20261220.md) has the shadows
-and AO build.
+The [helicopter window](../../HANDOFF.md#chapter-14-helicopter-window-2026-12-29) passes both 4K motion checks
+with vehicle lamp tracking and area sampling for bounced light. The change costs about 2 ms a frame
+at the window in both modes. The performance target remains open.
+
+`FF7RebirthModsLighting` stays separate from Combined 0.3.0 pending the [new goal](look.md) and the user's
+release approval. Nexus 2627 still has 0.1.0-exp1. [Setup](setup.txt), [settings](settings.md),
+[0.2.0 shadows and AO](archive/state-20261220.md).
 
 ### Player controls
 
@@ -49,16 +51,15 @@ does not fit the picture, the game lights itself. Leave `ExperimentalLighting=0`
 
 ### Where it stands
 
-**Out of the release** since 2026-12-27, for the look did not earn its cost. The way back: [open work](../../HANDOFF.md#open).
+Lighting left the release on 2026-12-27 over cost. [Open work](../../HANDOFF.md#open).
 RTX 5070 Ti 16 GB, 4K HDR, DLSS Performance, RR 310.9.16 unless said otherwise.
 
 - [Mirrors have the game's mist](recon.md#the-games-mist-2026-12-27).
 - [Water shaders compile during the fade](recon.md#water-at-the-first-flight-transition-2026-12-26).
-- **Command list fixes (2026-12-26)** Frame generation checks that the recording thread's last list is still alive.
-  A canceled water draw cannot carry over to a later draw. The GPU report separates our own lists' recordings and
-  covers their last step. `gpu_crash_test.exe reached` and later marker checks passed on NVIDIA and WARP.
-- **Live checks on `5efad7b`** Chapter 12 river RT Quality, 978/978 settled frames fit. Ship PT, 2x then 4x
-  frame generation. Streamline 2.8 skips the 8-bit UI pass, tested separately on D3D12.
+- **Command lists (2026-12-26)** Fixed lifetime checks for frame generation and cancelled water draws.
+  GPU markers cover the last step of each recording, tested on NVIDIA and WARP.
+- **Live on `5efad7b`** Chapter 12 river RT Quality, 978/978 settled frames fit. Ship PT, 2x and 4x frame
+  generation. Streamline 2.8 skips the 8-bit UI pass, tested separately on D3D12.
 - **In the game, 2026-12-26:** F2 gives the game its own DLSS back and runs nothing of ours (`tools/check_lighting_key.py`);
   the river and Kalm with the game's hidden passes left out (`SkipGamePasses`) look as with them drawn.
 - **Settings** (2026-12-25): all 81 RT combinations and both PT presets run exactly their passes
