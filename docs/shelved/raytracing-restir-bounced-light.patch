@@ -1,0 +1,1019 @@
+diff --git a/RayTracing/CMakeLists.txt b/RayTracing/CMakeLists.txt
+index 7f5f50c..63caae1 100644
+--- a/RayTracing/CMakeLists.txt
++++ b/RayTracing/CMakeLists.txt
+@@ -287,6 +287,9 @@ shader(kPathIndirectBase path_indirect.hlsl cs_6_5 PathIndirectBase PATH_INDIREC
+ shader(kPathIndirectPairs path_indirect.hlsl cs_6_5 PathIndirectBase PATH_INDIRECT_BASE=1 NO_REACH=1 PAIRS=1)  # one ray for two pixels
+ shader(kPathIndirectSpec path_indirect.hlsl cs_6_5 PathIndirectSpec PATH_INDIRECT_SPEC=1 NO_REACH=1)
+ shader(kPathIndirectChar path_indirect.hlsl cs_6_5 PathIndirectChar PATH_INDIRECT_CHAR=1 GATHER_HITS=1)
++shader(kPathRestirBase path_indirect.hlsl cs_6_5 PathIndirectBase PATH_INDIRECT_BASE=1 NO_REACH=1 RESTIR=1)
++shader(kPathRestirChar path_indirect.hlsl cs_6_5 PathIndirectChar PATH_INDIRECT_CHAR=1 GATHER_HITS=1 RESTIR=1)
++shader(kPathRestir path_restir.hlsl cs_6_5 PathRestir)
+ shader(kPathAdded path_indirect.hlsl cs_6_5 PathAdded PATH_ADDED=1 NO_REACH=1)  # the lamps' light beside their own
+ # What glows in the picture, for the lamps the game has no light for (src/lamp_scan.hlsl).
+ shader(kLampScanClear lamp_scan.hlsl cs_6_5 Clear)
+diff --git a/RayTracing/src/path_indirect.hlsl b/RayTracing/src/path_indirect.hlsl
+index 28eea4a..7b4c039 100644
+--- a/RayTracing/src/path_indirect.hlsl
++++ b/RayTracing/src/path_indirect.hlsl
+@@ -19,6 +19,9 @@
+ #include "capture_tests.hlsli"
+ #include "game_surface.hlsli"
+ #include "ggx.hlsli"
++#if RESTIR
++#include "path_restir.hlsli"
++#endif
+ 
+ // Independent RT presets share the indirect dispatch only while both effects are enabled.
+ bool JointRt() { return (rays_and_frame & 64u) != 0; }
+@@ -111,6 +114,31 @@ static const float kRoughLobeLeast = 0.1, kRoughLobeMost = 0.6;
+ // composite's factor and a diffuse albedo of ROUGH_ALBEDO. This makes the combined weight nearly independent
+ // of direction. Each weight is its lobe's density over the mixture density, with spec_weight also divided by
+ // the mean weight of the specular lobe (GgxMeanWeight).
++#if RESTIR
++// How likely RoughRay goes along `d` over the surface's own shape: by its two lobes, and by its rays from under that shape.
++float RoughDensity(SurfaceRays s, float roughness, float f0, float3 d) {
++  const float3 to_camera = normalize(ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz - s.surface);
++  const float nov = max(1e-5, abs(dot(s.normal, to_camera)));
++  const float3 v = float3(dot(to_camera, s.tangent), dot(to_camera, s.bitangent), nov);
++  const float alpha = max(roughness * roughness, 1e-4);
++  float e, bias;
++  GameDfgFit(roughness, nov, e, bias);
++  const float mean_weight = max(f0 * (e - bias) + bias, 1e-4);
++  const float factor = saturate((1 + f0 * ((1 - e) / e)) * mean_weight);
++  const float share = clamp(factor / (ROUGH_ALBEDO + factor), kRoughLobeLeast, kRoughLobeMost);
++  float density = 0;
++  [unroll] for (uint side = 0; side < 2; ++side) {
++    const float3 w = side == 0 ? d : d - 2 * dot(d, s.geometric) * s.geometric;
++    const float3 l = float3(dot(w, s.tangent), dot(w, s.bitangent), dot(w, s.normal));
++    if (!(l.z > 0)) continue;
++    float lobe = GgxVndfPdf(normalize(v + l).z, nov, alpha);
++    if (v.z > l.z) lobe += GgxVndfPdf(normalize(float3(v.xy + l.xy, v.z - l.z)).z, nov, alpha);
++    density += share * lobe + (1 - share) * l.z / kPi;
++  }
++  return density;
++}
++#endif
++
+ float3 RoughRay(SurfaceRays s, uint2 pixel, uint frame, float roughness, float f0, out float diff_weight,
+                 out float spec_weight, uint i = 0) {
+   const uint h0 =
+@@ -428,6 +456,48 @@ void LightScenery(SceneryPixel own, SurfaceRays s, Beside beside, uint2 rect_siz
+       break;
+     ray_origin = open_origin;
+   }
++#if RESTIR
++  {
++    // The pixel's own sample for path_restir.hlsl, which lights the pixel: one of its rays, drawn by what each brings.
++    const uint n_pixels = rect_size.x * rect_size.y, idx = id.y * rect_size.x + id.x;
++    const float3 pre = ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
++    RestirSurface surface;
++    surface.origin = ray_origin - pre;
++    surface.normal = s.normal;
++    surface.geometric = s.geometric;
++    surface.kind = rough ? kSceneryRough : kSceneryMatt;
++    KeepSurface(SurfaceSlot(n_pixels, frame & 1u, idx), surface);
++    RestirSample sample = NoSample();
++    float sum = 0;
++    float3 d = direction, l = ray_rad;
++    float t = diff_first_t;
++    [loop] for (uint r = 0u;;) {
++      const float falls = DiffuseFalls(s.normal, s.geometric, d);
++      const float density = rough ? RoughDensity(s, own.roughness, own.f0, d) : falls;
++      const float brings = density > 0 ? Luminance(l) / density : 0;
++      sum += brings;
++      if (brings > 0 && Random(state) * sum < brings) {
++        sample.sky = t < 0;
++        sample.at = t < 0 ? d : ray_origin + d * t - pre;
++        sample.normal = g_first_normal;
++        sample.light = l;
++      }
++      if (++r >= rays) break;
++      float w = 1.0, sw = 0;
++      d = rough ? RoughRay(s, pixel, frame, own.roughness, own.f0, w, sw, r) : SectorRay(s, pixel, frame, r, rays);
++      l = GatherRaySharcFast(ray_origin, d, sky, state, t, trace_mask, true, diff_em_cap, false);
++    }
++    const float light = Luminance(sample.light);
++    sample.weight = light > 0 ? sum / (light * float(rays)) : 0;
++    sample.count = 1;
++    sample.id = Hash(idx ^ Hash(frame));
++    KeepSample(OwnSlot(n_pixels, idx), sample);
++    EnvironmentIrradianceB[pixel] = ShownDiffuse(0);
++    if (LampsLiftedHere()) KeepAddedStart(id, rect_size, ray_origin - s.surface, ray_rad * diff_weight);
++    if (!own.need_spec) KeepReflection(id, rect_size, 0, -1, own.reuse_rough_spec ? diff_first_t : -1);
++    return;
++  }
++#endif
+   float3 diff_rad = ray_rad * diff_weight;
+   float3 ends = RayEnd(diff_first_t);
+   if (picture == 4u && !(ends.x + ends.y > 0)) diff_rad = 0;
+@@ -709,6 +779,11 @@ static const uint kBrightBoost = BRIGHT_BOOST;  // a power of two: white cloth's
+   bool at_once = d_rays <= 32u && (samples_pitch & 0x10000000u) == 0;
+   OpenWays ways = NoWays(d_rays);
+   FarLight far_light = (FarLight)0;
++#if RESTIR
++  const float3 pre = ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
++  RestirSample sample = NoSample();
++  float picks = 0;
++#endif
+   const uint start = state;
+   [loop] for (uint look = 0u; look < 2u; ++look) {
+     [loop] for (uint r = 0u; r < d_rays; ++r) {
+@@ -726,11 +801,25 @@ static const uint kBrightBoost = BRIGHT_BOOST;  // a power of two: white cloth's
+           unlearned += g_first_material;
+       }
+       if (r == 0u) diff_first_t = first_t;
++#if RESTIR
++      const float brings = Luminance(rad);  // (over the density, which is what a cosine ray counts for)
++      picks += brings;
++      if (brings > 0 && Random(state) * picks < brings) {
++        sample.sky = first_t < 0;
++        sample.at = first_t < 0 ? direction : ray_origin + direction * first_t - pre;
++        sample.normal = g_first_normal;
++        sample.light = rad;
++      }
++#endif
+     }
+     if (!at_once || ways.open == 0u || FarLightAt(s, ray_origin, kCharReach, ways, far_light)) break;
+     // No probe there knows it yet: the rays once more, each on to what it meets.
+     at_once = false;
+     state = start;
++#if RESTIR
++    sample = NoSample();
++    picks = 0;
++#endif
+     diff_rad = unlearned = 0;
+     known = 0;
+   }
+@@ -751,6 +840,9 @@ static const uint kBrightBoost = BRIGHT_BOOST;  // a power of two: white cloth's
+   // is left of a few bright pixels is patches.)
+   // What stands near by the rays, the rest at once: what of it falls on the surface, and what that mirrors.
+   float3 mirrored = diff_rad;
++#if RESTIR
++  float3 restir_added = 0;
++#endif
+   if (LampsLiftedHere()) {
+     const float ours = AddedAgainst(diff_rad);
+     const bool gleams = mirrors && model != kGameHair;
+@@ -767,6 +859,9 @@ static const uint kBrightBoost = BRIGHT_BOOST;  // a power of two: white cloth's
+     const float3 added = AddedHere(s.surface, s.normal, ray_origin, trace_mask, 0.25 * shine.matt * ours, 0.125,
+                                    kPeopleMost / max(pre_exposure, 1e-9), shine, mean_weight, state, gleam);
+     diff_rad += added;
++#if RESTIR
++    restir_added = added;
++#endif
+     mirrored += gleams ? gleam : added;  // (hair's reflection is off its lobe: strands thinner than a pixel)
+   }
+   if (at_once && ways.open != 0u) {
+@@ -775,6 +870,43 @@ static const uint kBrightBoost = BRIGHT_BOOST;  // a power of two: white cloth's
+     diff_rad += far;
+     mirrored += far_mirrored;
+   }
++#if RESTIR
++  // What the rays bring is path_restir.hlsl's to show, the light from afar as samples of its open rays: only the lamps'
++  // other light is left here. (`mirrored` as it is.)
++  {
++    if (at_once && ways.open != 0u) {
++      const float3 falls = WithDay(far_light.falls, g_day_shown);
++      const uint open = countbits(ways.open);
++      const float brings = Luminance(falls) * float(open);
++      picks += brings;
++      if (brings > 0 && Random(state) * picks < brings) {
++        // (All of them bring the same: any one, each as likely.)
++        uint left = ways.open;
++        [loop] for (uint skip = min(uint(Random(state) * float(open)), open - 1u); skip > 0u; --skip) left &= left - 1u;
++        const uint r = firstbitlow(left);
++        sample.sky = true;
++        sample.at = net ? RayDirectionNet(s, pixel, frame, r, firstbithigh(d_rays))
++                        : RayDirectionStratified(s, pixel, frame, r, d_rays);
++        sample.light = falls;
++      }
++    }
++    RestirSurface surface;
++    surface.origin = ray_origin - pre;
++    surface.normal = s.normal;
++    surface.geometric = s.geometric;
++    surface.kind = own_hair > 0 ? kPeoplesHair : kPeople;
++    KeepSurface(SurfaceSlot(n_pixels, frame & 1u, p_idx), surface);
++    float wide = 0;
++    float3 d = sample.at;
++    if (!sample.sky && picks > 0) d = normalize(sample.at - surface.origin);
++    const float density = DiffuseFalls(s.normal, s.geometric, d), light = Luminance(sample.light);
++    sample.weight = picks > 0 && density > 0 && light > 0 ? picks / (light * float(d_rays) * density) : 0;
++    sample.count = 1;
++    sample.id = Hash(p_idx ^ Hash(frame));
++    KeepSample(OwnSlot(n_pixels, p_idx), sample);
++    diff_rad = restir_added;
++  }
++#endif
+   if ((test_bits & 2u) != 0) diff_rad = 0;
+   EnvironmentIrradianceB[pixel] = ShownDiffuse(diff_rad * pre_exposure);
+ 
+diff --git a/RayTracing/src/path_restir.hlsl b/RayTracing/src/path_restir.hlsl
+new file mode 100644
+index 0000000..75a54aa
+--- /dev/null
++++ b/RayTracing/src/path_restir.hlsl
+@@ -0,0 +1,301 @@
++// The bounced light's samples resampled and shown: ReSTIR PT with NVIDIA's ways for Ray Reconstruction (path_restir.hlsli
++// says what of it our paths need). After the passes of path_indirect.hlsl with RESTIR=1, and after PathAdded, which writes
++// the same pixels.
++//   PathRestir: each pixel's own sample, one that it or a neighbour kept in the frame before (motion vectors: not yet, the
++//     tests' camera stands still) and neighbours', weighed by how each falls on this surface; one ray for each but the
++//     first says who sees the one that wins, so that the light stays right on average (RTXDI's ray-traced bias correction).
++//     Then the pixel's light from it, or from the pixel's own sample where that is to break up what stays too long.
++// SPDX-License-Identifier: MIT
++
++#define PATH_ADDED 1  // (the bindings: the light's texture and the reflections' records)
++#include "probes_common.hlsli"
++#include "pixel_lists.hlsli"
++#include "game_surface.hlsli"
++#include "ggx.hlsli"
++#include "glossy.hlsli"
++#include "path_restir.hlsli"
++
++// Frames a sample is kept without a new one. RTXDI's 30 makes the light too bright where it comes from few places (Kalm
++// 2%): a pixel whose rays found nothing for so long starts again, and those that go on are the lucky ones.
++#ifndef RESTIR_AGE
++#define RESTIR_AGE 254
++#endif
++static const uint kAgeMost = RESTIR_AGE;
++static const float kSameNormal = 0.9;   // the cosine between the normals of two pixels that may share
++static const uint kSources = 4;         // the pixel's own, the last frame's, two neighbours'
++
++// How the pixel weighs a way the light comes: its own colour's share, and the gleam of a rough surface.
++struct Lobes {
++  float3 normal, geometric, v;
++  float nov, alpha, f0, mean_weight;
++  bool rough;
++};
++float GleamOf(Lobes l, float3 normal, float3 d) {
++  const float nol = dot(normal, d);
++  if (!l.rough || !(nol > 0)) return 0;
++  const float3 h = normalize(l.v + d);
++  return GgxBrdfCos(l.f0, l.alpha, l.nov, nol, saturate(dot(normal, h)), saturate(dot(l.v, h))).x;
++}
++float Counts(Lobes l, RestirSurface s, float3 d) {
++  const float falls = DiffuseFalls(s.normal, s.geometric, d);
++  return falls > 0 || dot(d, s.geometric) > 0 ? kMatt * falls + GleamOf(l, s.normal, d) : 0;
++}
++
++// The way from a surface to a sample, and how wide the sample stands there: the steradians over those of an area of one.
++float3 WayTo(RestirSurface s, RestirSample r, out float wide, out float distance) {
++  wide = 1;
++  distance = r.sky ? max_distance : 0;
++  if (r.sky) return r.at;
++  const float3 to = r.at - s.origin;
++  const float squared = max(dot(to, to), 1e-4);
++  distance = sqrt(squared);
++  const float3 d = to / distance;
++  wide = max(-dot(d, r.normal), 0) / squared;
++  return d;
++}
++
++// How the surface `s` counts a sample, in the steradians it has seen from a surface where it is `wide` and counts `mine`.
++// 0 where the two are too far apart in it for either to draw it for the other: a sample that is rare there and stands for
++// twenty frames would be a flare here. What the others cannot draw the pixel's own rays bring.
++#ifndef RESTIR_APART
++#define RESTIR_APART 2.0
++#endif
++float CountsFrom(Lobes l, RestirSurface s, RestirSample r, float wide, float mine) {
++  float theirs, distance;
++  const float3 d = WayTo(s, r, theirs, distance);
++  const float p = Counts(l, s, d) * (r.sky ? 1 : wide > 0 ? theirs / wide : 0);
++  return p * RESTIR_APART > mine && p < mine * RESTIR_APART ? p : 0;
++}
++
++// Whether the surface sees the sample.
++bool Sees(RestirSurface s, RestirSample r, inout uint state) {
++  float wide, distance;
++  RayDesc ray;
++  ray.Origin = s.origin + ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
++  ray.Direction = WayTo(s, r, wide, distance);
++  ray.TMin = 0;
++  const bool body = s.kind >= kPeople;
++  ray.TMax = r.sky ? (body ? kCharReach : max_distance) : distance * 0.999 - 0.2;
++  if (!(ray.TMax > 0)) return true;
++  const float own_hair = s.kind == kPeoplesHair ? 20.0 : 0.0;  // (far_light.hlsli's kOwnHair)
++  const float hair_lets = body ? float((probe_flags >> kHairLetsShift) & 0xFFu) * (1.0 / 255.0) : 0.0;
++  const uint mask = kStatic | kDynamic;
++  RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
++  q.TraceRayInline(Scene, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | kAsDrawn, mask, ray);
++  while (q.Proceed()) {
++    bool cloth = false;
++    if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE &&
++        EnvironmentKeeps(q.CandidateInstanceID(), q.CandidateGeometryIndex(), q.CandidatePrimitiveIndex(),
++                         q.CandidateTriangleBarycentrics(), cloth)) {
++      if (hair_lets > 0 && StrandsAt(q.CandidateInstanceContributionToHitGroupIndex(), cloth) &&
++          (q.CandidateTriangleRayT() < own_hair || Random(state) < hair_lets))
++        continue;
++      q.CommitNonOpaqueTriangleHit();
++    }
++  }
++  return q.CommittedStatus() != COMMITTED_TRIANGLE_HIT && !ThroughCrack(ray, mask);
++}
++
++// The same spot of the same surface, a frame ago: what one sees the other does. A ray to say so would only bring its own
++// chances (a strand let through or not, a graze), and each time the two differ the sample counts for twenty.
++bool SamePlace(RestirSurface a, RestirSurface b) {
++  const float3 apart = b.origin - a.origin;
++  return dot(apart, apart) < 1 && dot(a.normal, b.normal) > 0.99;
++}
++
++bool Alike(RestirSurface a, RestirSurface b, float distance) {
++  return b.kind != 0 && max(a.kind, 2u) == max(b.kind, 2u) && dot(a.normal, b.normal) > kSameNormal &&
++         abs(dot(b.origin - a.origin, a.geometric)) < 0.01 * distance + 0.5;
++}
++
++uint2 Beside(uint2 id, uint2 size, float radius, inout uint state) {
++  const float r = radius * sqrt(Random(state)), phi = 2 * kPi * Random(state);
++  const int2 at = int2(id) + int2(round(float2(cos(phi), sin(phi)) * r));
++  const int2 most = int2(size) - 1;
++  return uint2(clamp(select(at < 0, -at, select(at > most, 2 * most - at, at)), 0, most));  // (turned back at the edge)
++}
++
++float LightOf(float3 light) { return max(Luminance(light), 0); }
++
++groupshared float g_shown[64];
++
++[numthreads(8, 8, 1)] void PathRestir(uint3 thread : SV_DispatchThreadID, uint lane : SV_GroupIndex) {
++  const uint2 size = uint2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy), id = thread.xy;
++  const uint n = size.x * size.y, i = id.y * size.x + id.x;
++  const uint frame = rays_and_frame >> 16, turn = frame & 1u;
++#ifdef RESTIR_SKIP
++  return;
++#endif
++  const bool inside = all(id < size) && ProbesWork();
++  g_shown[lane] = 0;
++
++  RestirSurface own = (RestirSurface)0;
++  RestirSample picked = NoSample(), first = NoSample();
++  Lobes lobes = (Lobes)0;
++  uint state = Hash(id.x * 0x8DA6B343u ^ Hash(id.y * 0xD8163841u ^ Hash(frame * 0xCB1AB31Fu ^ 0x7E57u)));
++  const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + id;
++  const float3 pre = ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
++  float stale = 0;
++  if (inside) own = SurfaceKept(SurfaceSlot(n, turn, i));
++  if (inside && own.kind != 0) {
++    const float4 gb = GBufferB.Load(int3(pixel, 0));
++    const uint model = uint(round(gb.a * 255.0)) & 15u;
++    const float roughness = max(0.04, GameRoughness(gb.b, model));
++    const float3 to_camera =
++        ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz - SurfaceAt(int2(pixel), Depth.Load(int3(pixel, 0)));
++    const float distance = length(to_camera);
++    lobes.normal = own.normal;
++    lobes.geometric = own.geometric;
++    lobes.v = to_camera / distance;
++    lobes.nov = max(1e-5, abs(dot(own.normal, lobes.v)));
++    lobes.alpha = max(roughness * roughness, 1e-4);
++    lobes.f0 = GameF0(GBufferA.Load(int3(pixel, 0)).a, GameMetallic(gb.r, model), model, 0.7).x;
++    lobes.rough = own.kind == kSceneryRough;
++    lobes.mean_weight = GgxMeanWeight(lobes.f0, roughness, lobes.nov);
++
++    // What there is to pick from: a slot and whose surface it was drawn for.
++    RestirSurface whose[kSources];
++    RestirSample has[kSources];
++    float count[kSources];
++    uint sources = 1, from = 0;
++    first = SampleKept(OwnSlot(n, i));
++    whose[0] = own;
++    has[0] = first;
++    count[0] = first.count;
++    picked = first;
++    float wide, way;
++    float3 d;
++    float sum = 0, all = first.count;
++
++    const uint before = FreshStart() ? 0u : FromBefore(), now = FromNow();
++    const uint tries = (FreshStart() || HistoryMost() == 0 ? 0u : 1u) + before + now;
++    // How long the samples round here had been kept (NVIDIA's stagnancy), as of the last frame, smoothed over 5 x 5
++    // pixels and the frames before: taken from what is shown now it would make the picture darker.
++    if (!FreshStart() && (Swaps() || ThinsCopies())) {
++      float old = 0, copies = 0;
++      const uint mine = WorkBuf.Load(KeptSlot(n, turn ^ 1u, i) + 28);
++      [loop] for (uint k = 0; k < 9; ++k) {
++        const int2 at = clamp(int2(id) + (int2(k % 3, k / 3) - 1) * 2, 0, int2(size) - 1);
++        const uint slot = KeptSlot(n, turn ^ 1u, at.y * size.x + at.x);
++        old += float(WorkBuf.Load(slot + 20) >> 24);
++      }
++      const float was = asfloat(WorkBuf.Load(StaleSlot(n, turn ^ 1u, i)));
++      stale = lerp(was, saturate(old / (9.0 * max(HistoryMost(), 1u))), 0.2);
++    }
++    [loop] for (uint k = 0; k < tries; ++k) {
++      const bool same = k == 0 && tries > before + now;
++      const bool kept = same || k < tries - now;
++      uint2 at = id;
++      if (same && Permutes()) {
++        // RTXDI's permutation: pixels change places within blocks of four, another way every frame.
++        const uint r = Hash(frame ^ 0x3E17u);
++        const int2 shift = int2(r & 3u, (r >> 2) & 3u);
++        at = uint2(clamp(((int2(id) + shift) ^ 3) - shift, 0, int2(size) - 1));
++      } else if (!same) at = Beside(id, size, ReuseRadius(), state);
++      const uint j = at.y * size.x + at.x;
++      RestirSurface s = SurfaceKept(SurfaceSlot(n, kept ? turn ^ 1u : turn, j));
++      if (!Alike(own, s, distance)) {
++        if (!same || !Permutes()) continue;
++        s = SurfaceKept(SurfaceSlot(n, turn ^ 1u, i));
++        if (!Alike(own, s, distance)) continue;
++        at = id;
++      }
++      const uint slot = at.y * size.x + at.x;
++      const RestirSample r = SampleKept(kept ? KeptSlot(n, turn ^ 1u, slot) : OwnSlot(n, slot));
++      if (!(r.count > 0) || (kept && r.age >= kAgeMost)) continue;
++      const float most = ThinsCopies() ? lerp(float(HistoryMost()), 1.0, sqrt(saturate(stale))) : float(HistoryMost());
++      const float m = kept ? min(r.count, max(most, 1.0)) : r.count;
++      whose[sources] = s;
++      has[sources] = r;
++      count[sources] = m;
++      all += m;
++      if (++sources == kSources) break;
++    }
++
++    // Each one's light here, shared out among all that could have drawn it, were nothing in the way (the generalized
++    // balance heuristic).
++    [loop] for (uint k = 0; k < sources; ++k) {
++      const RestirSample r = has[k];
++      if (!(r.weight > 0)) continue;
++      d = WayTo(own, r, wide, way);
++      const float mine = Counts(lobes, own, d);
++      if (!(mine > 0)) continue;
++      float able = mine * count[0], drew = able;
++      [loop] for (uint j = 1; j < sources; ++j) {
++        const float p = CountsFrom(lobes, whose[j], r, wide, mine) * count[j];
++        able += p;
++        if (j == k) drew = p;
++      }
++      // (Its weight is per steradian there: here the sample is `turned` times as wide.)
++      float theirs, their_way;
++      WayTo(whose[k], r, theirs, their_way);
++      const float turned = k == 0 || r.sky ? 1 : theirs > 0 ? wide / theirs : 0;
++      const float weighs = drew / able * LightOf(r.light) * mine * turned * r.weight;
++      if (!(weighs > 0)) continue;
++      sum += weighs;
++      if (Random(state) * sum < weighs) {
++        picked = r;
++        from = k;
++      }
++    }
++
++    // Something may be in the way of some of them: then the one that won is shared out among those alone that see it.
++    d = WayTo(own, picked, wide, way);
++    const float here = LightOf(picked.light) * Counts(lobes, own, d);
++    float weight = 0;
++    if (sum > 0 && here > 0 && (from == 0 || SamePlace(own, whose[from]) || Sees(own, picked, state))) {
++      const float mine = Counts(lobes, own, d);
++      float able = 0, see = 0;
++      [loop] for (uint k = 0; k < sources; ++k) {
++        const float p = (k == 0 ? mine : CountsFrom(lobes, whose[k], picked, wide, mine)) * count[k];
++        able += p;
++        if (p > 0 && (k == 0 || k == from || SamePlace(own, whose[k]) || Sees(whose[k], picked, state))) see += p;
++      }
++      weight = see > 0 ? sum / here * (able / see) : 0;
++    }
++    picked.weight = weight;
++    picked.count = min(all, 255.0);
++    picked.age = from == 0 ? 0 : min(picked.age + 1, 255u);
++    if (!(weight < 1e10)) picked.weight = 0;
++    KeepSample(KeptSlot(n, turn, i), picked);
++    WorkBuf.Store(StaleSlot(n, turn, i), asuint(stale));
++    g_shown[lane] = here * picked.weight;
++  } else if (inside) {
++    KeepSample(KeptSlot(n, turn, i), NoSample());
++    WorkBuf.Store(StaleSlot(n, turn, i), 0);
++  }
++  GroupMemoryBarrierWithGroupSync();
++  if (!inside || own.kind == 0) return;
++
++  // Which one is shown.
++  RestirSample shown = picked;
++  bool swapped = Swaps() && Random(state) < SwapShare() * sqrt(saturate(stale));
++  if (ReplacesFireflies()) {  // (RTXDI's boiling filter at 0.7: past 10 / 0.7 - 9 times the mean of the group's)
++    float lit = 0, bright = 0;
++    [unroll] for (uint k = 0; k < 64; ++k) {
++      bright += g_shown[k];
++      lit += g_shown[k] > 0 ? 1 : 0;
++    }
++    if (g_shown[lane] > 5.29 * bright / max(lit, 1)) {
++      swapped = true;
++      float wide, way;
++      const float3 d = WayTo(own, first, wide, way);
++      const float mine = LightOf(first.light) * Counts(lobes, own, d) * first.weight;
++      if (picked.age == 0 && mine > g_shown[lane]) first.weight *= g_shown[lane] / mine;
++    }
++  }
++  if (swapped) shown = first;
++  float wide, way;
++  const float3 d = WayTo(own, shown, wide, way);
++  const float3 falls = shown.light * (DiffuseFalls(own.normal, own.geometric, d) * shown.weight);
++  const float4 was = EnvironmentIrradianceB[pixel];
++  EnvironmentIrradianceB[pixel] = float4(min(was.rgb + ShownDiffuse(falls * pre_exposure).rgb, 60000.0), was.a);
++  if (own.kind != kSceneryRough) return;
++  const float gleam = GleamOf(lobes, own.normal, d) * shown.weight / lobes.mean_weight;
++  const float3 mirrored =
++      gleam > 0 ? ThroughMist(own.origin + pre, d, MistWay(shown.sky ? -1 : way, 0), shown.light, state) * gleam : 0;
++  const uint at = kSpecListOffset + n * 4u + i * 8u;
++  const uint2 had = Out.Load2(at);
++  const float3 both = min(float3(f16tof32(had.x), f16tof32(had.x >> 16), f16tof32(had.y)) + mirrored, 60000.0);
++  Out.Store2(at, uint2(f32tof16(both.r) | (f32tof16(both.g) << 16), f32tof16(both.b) | (had.y & 0xFFFF0000u)));
++}
+diff --git a/RayTracing/src/path_restir.hlsli b/RayTracing/src/path_restir.hlsli
+new file mode 100644
+index 0000000..cb23e01
+--- /dev/null
++++ b/RayTracing/src/path_restir.hlsli
+@@ -0,0 +1,121 @@
++// Samples of the bounced light reused from pixel to pixel and from frame to frame: ReSTIR PT (Lin et al., "Generalized
++// Resampled Importance Sampling", 2022) with NVIDIA's ways for Ray Reconstruction (RTXDI's RestirPT.md). Our paths end at
++// what their first ray meets, lit by the bounce cache, so a path is one point (or a direction, where the ray met nothing)
++// and is given to another pixel by joining it to that point: RTXDI's reconnection at the second vertex. docs/plan.md,
++// "ReSTIR PT, offline".
++//
++// The passes of path_indirect.hlsl with RESTIR=1 leave each pixel's own sample; path_restir.hlsl resamples and shows it.
++// All of it lies in the pixel lists' buffer after what those passes keep there (pixel_lists.hlsli).
++// SPDX-License-Identifier: MIT
++
++#ifndef FF7RT_PATH_RESTIR_HLSLI
++#define FF7RT_PATH_RESTIR_HLSLI
++
++// The settings (probes.hpp's SetRestir), in out_pitch, which those passes have no other use for.
++uint HistoryMost() { return (out_pitch >> 1) & 31u; }             // how many frames' worth a kept sample weighs at most
++bool Permutes() { return (out_pitch & 0x40u) != 0; }              // the kept sample from a pixel beside, drawn anew
++uint FromBefore() { return (out_pitch >> 7) & 3u; }               // so many neighbours' kept samples
++uint FromNow() { return (out_pitch >> 9) & 3u; }                  // so many neighbours' samples of this frame
++bool Swaps() { return (out_pitch & 0x800u) != 0; }                // some pixels show their own sample (decorrelation)
++float SwapShare() { return float((out_pitch >> 12) & 15u) / 15; }
++bool ReplacesFireflies() { return (out_pitch & 0x10000u) != 0; }
++float ReuseRadius() { return float((out_pitch >> 17) & 63u); }    // pixels
++bool ThinsCopies() { return (out_pitch & 0x800000u) != 0; }       // less history where many pixels have one sample
++bool FreshStart() { return (out_pitch >> 31) != 0; }              // nothing is kept from a frame before
++
++// What of a surface a ray's light is weighed by here: its own colour's share, for the passes do not read it.
++static const float kMatt = 0.3;
++
++// A pixel's surface as its rays had it; `kind` 0 none.
++static const uint kSceneryMatt = 1, kSceneryRough = 2, kPeople = 3, kPeoplesHair = 4;
++struct RestirSurface {
++  float3 origin;  // the rays' start (world, not the camera's)
++  float3 normal, geometric;
++  uint kind;
++};
++
++// A sample with its weight (W, RTXDI's: one over how likely it was drawn) and how many it stands for.
++struct RestirSample {
++  float3 at;      // the point (world); a direction where `sky`
++  float3 normal;  // the point's, to the side the light left by
++  float3 light;   // nits, toward whoever sees it
++  float weight;
++  float count;
++  uint age;       // frames
++  uint id;
++  bool sky;
++};
++
++static const uint kSurfaceBytes = 24, kSampleBytes = 32, kStaleBytes = 4;
++static const uint kRestirBytes = 2 * kSurfaceBytes + 3 * kSampleBytes + 2 * kStaleBytes;  // a pixel (probes.cpp's)
++
++uint RestirAt(uint n_pixels) { return kPixelListAt + n_pixels * 16u; }
++// `turn`: the frame's parity; what the last frame left is the other's.
++uint SurfaceSlot(uint n, uint turn, uint i) { return RestirAt(n) + (n * turn + i) * kSurfaceBytes; }
++uint OwnSlot(uint n, uint i) { return RestirAt(n) + n * 2 * kSurfaceBytes + i * kSampleBytes; }
++uint KeptSlot(uint n, uint turn, uint i) { return OwnSlot(n, n * (1 + turn) + i); }
++uint StaleSlot(uint n, uint turn, uint i) { return OwnSlot(n, n * 3) + (n * turn + i) * kStaleBytes; }
++
++uint PackUnit(float3 v) {
++  v /= abs(v.x) + abs(v.y) + abs(v.z);
++  const float2 o = v.z >= 0 ? v.xy : (1 - abs(v.yx)) * select(v.xy >= 0, 1.0, -1.0);
++  const uint2 q = uint2(round(saturate(o * 0.5 + 0.5) * 65534));  // (never all ones: a sky's mark)
++  return q.x | (q.y << 16);
++}
++float3 UnpackUnit(uint p) {
++  const float2 o = float2(p & 0xFFFFu, p >> 16) / 65534 * 2 - 1;
++  float3 v = float3(o, 1 - abs(o.x) - abs(o.y));
++  if (v.z < 0) v.xy = (1 - abs(v.yx)) * select(v.xy >= 0, 1.0, -1.0);
++  return normalize(v);
++}
++
++void KeepSurface(uint slot, RestirSurface s) {
++  WorkBuf.Store4(slot, uint4(asuint(s.origin), PackUnit(s.normal)));
++  WorkBuf.Store2(slot + 16, uint2(PackUnit(s.geometric), s.kind));
++}
++RestirSurface SurfaceKept(uint slot) {
++  const uint4 a = WorkBuf.Load4(slot);
++  const uint2 b = WorkBuf.Load2(slot + 16);
++  RestirSurface s;
++  s.origin = asfloat(a.xyz);
++  s.normal = UnpackUnit(a.w);
++  s.geometric = UnpackUnit(b.x);
++  s.kind = b.y;
++  return s;
++}
++
++RestirSample NoSample() {
++  RestirSample r = (RestirSample)0;
++  r.normal = float3(0, 0, 1);
++  return r;
++}
++void KeepSample(uint slot, RestirSample r) {
++  WorkBuf.Store4(slot, uint4(asuint(r.at), r.sky ? 0xFFFFFFFFu : PackUnit(r.normal)));
++  const float3 light = min(r.light, 60000.0);
++  WorkBuf.Store4(slot + 16, uint4(f32tof16(light.r) | (f32tof16(light.g) << 16),
++                                  f32tof16(light.b) | (uint(min(r.count, 255.0)) << 16) | (min(r.age, 255u) << 24),
++                                  asuint(r.weight), r.id));
++}
++RestirSample SampleKept(uint slot) {
++  const uint4 a = WorkBuf.Load4(slot), b = WorkBuf.Load4(slot + 16);
++  RestirSample r;
++  r.at = asfloat(a.xyz);
++  r.sky = a.w == 0xFFFFFFFFu;
++  r.normal = r.sky ? float3(0, 0, 1) : UnpackUnit(a.w);
++  r.light = float3(f16tof32(b.x), f16tof32(b.x >> 16), f16tof32(b.y));
++  r.count = float((b.y >> 16) & 0xFFu);
++  r.age = b.y >> 24;
++  r.weight = asfloat(b.z);
++  r.id = b.w;
++  return r;
++}
++
++// How often a diffuse ray of the surface goes along `d` (a steradian): the cosine, and what is mirrored there of the rays
++// that would have gone under the surface's own shape (surface_rays.hlsli, RayDirectionOf).
++float DiffuseFalls(float3 normal, float3 geometric, float3 d) {
++  const float over = dot(d, geometric);
++  if (!(over > 0)) return 0;
++  return (max(dot(d, normal), 0) + max(dot(d - 2 * over * geometric, normal), 0)) / kPi;
++}
++
++#endif
+diff --git a/RayTracing/src/probes.cpp b/RayTracing/src/probes.cpp
+index e3440fa..b3f86e3 100644
+--- a/RayTracing/src/probes.cpp
++++ b/RayTracing/src/probes.cpp
+@@ -25,6 +25,9 @@
+ #include "kPathIndirectChar.h"
+ #include "kPathIndirectPairs.h"
+ #include "kPathIndirectSpec.h"
++#include "kPathRestir.h"
++#include "kPathRestirBase.h"
++#include "kPathRestirChar.h"
+ #include "kProbeAsked.h"
+ #include "kProbeBlend.h"
+ #include "kProbeEye.h"
+@@ -120,6 +123,11 @@ ID3D12PipelineState* g_path_base = nullptr;   // Software-SER pass 1: full-res S
+ ID3D12PipelineState* g_path_pairs = nullptr;  // the same with one ray for two pixels (SetSceneryPairs)
+ ID3D12PipelineState* g_path_spec = nullptr;   // Software-SER pass 2a: compacted direct-lit glossy/mirror specular
+ ID3D12PipelineState* g_path_char = nullptr;   // Software-SER pass 2b: compacted characters (2 diff + 1-2 spec)
++ID3D12PipelineState* g_path_restir = nullptr;       // reused samples (SetRestir): path_restir.hlsl's pass, and
++ID3D12PipelineState* g_path_restir_base = nullptr;  // the base's and the characters' that leave it theirs
++ID3D12PipelineState* g_path_restir_char = nullptr;
++uint32_t g_restir = 0, g_restir_frame = ~0u;  // SetRestir; the last frame that kept samples
++const void* g_restir_lists = nullptr;         // and the buffer it kept them in
+ ID3D12PipelineState* g_path_added = nullptr;  // pass 3: the lamps' light beside their own (PathAdded), a pixel a lane
+ ID3D12PipelineState* g_pixel_tag = nullptr;   // tests only (RecordPixelTag)
+ // The pixel passes' lists (pixel_lists.hlsli): their counts (16 bytes), then room for g_lists_pixels words.
+@@ -371,6 +379,13 @@ bool Initialize(ID3D12Device* device, uint32_t max_updated, uint32_t max_rays, s
+                                       "path-traced indirect characters", error);
+   g_path_added = compute::MakePipeline(device, g_root, kPathAdded, sizeof(kPathAdded),
+                                        "path-traced light of the lamps beside their own", error);
++  g_path_restir = compute::MakePipeline(device, g_root, kPathRestir, sizeof(kPathRestir),
++                                        "path-traced indirect samples reused", error);
++  g_path_restir_base = compute::MakePipeline(device, g_root, kPathRestirBase, sizeof(kPathRestirBase),
++                                             "path-traced indirect base, for reuse", error);
++  g_path_restir_char = compute::MakePipeline(device, g_root, kPathRestirChar, sizeof(kPathRestirChar),
++                                             "path-traced indirect characters, for reuse", error);
++  if (g_path_restir == nullptr || g_path_restir_base == nullptr || g_path_restir_char == nullptr) return false;
+   if (g_path_base == nullptr || g_path_pairs == nullptr || g_path_spec == nullptr || g_path_char == nullptr ||
+       g_path_added == nullptr)
+     return false;
+@@ -466,7 +481,9 @@ void Shutdown() {
+                       static_cast<IUnknown*>(g_pixel_cached), static_cast<IUnknown*>(g_pixel_extra1),
+                       static_cast<IUnknown*>(g_path_base),    static_cast<IUnknown*>(g_path_pairs),
+                       static_cast<IUnknown*>(g_path_spec),    static_cast<IUnknown*>(g_path_char),
+-                      static_cast<IUnknown*>(g_path_added),   static_cast<IUnknown*>(g_root),
++                      static_cast<IUnknown*>(g_path_added),   static_cast<IUnknown*>(g_path_restir),
++                      static_cast<IUnknown*>(g_path_restir_base), static_cast<IUnknown*>(g_path_restir_char),
++                      static_cast<IUnknown*>(g_root),
+                       static_cast<IUnknown*>(g_rays),         static_cast<IUnknown*>(g_irradiance),
+                       static_cast<IUnknown*>(g_distance),     static_cast<IUnknown*>(g_state),
+                       static_cast<IUnknown*>(g_constants),    static_cast<IUnknown*>(g_lamps),
+@@ -476,7 +493,7 @@ void Shutdown() {
+   g_asked = g_eye = g_eye_settle = nullptr;
+   g_trace = g_blend = g_sample = g_sample_accumulate = g_pixel = g_pixel_accumulate = g_pixel1 = g_pixel1_accumulate =
+       g_pixel_begin = g_pixel_extra = g_pixel_extra1 = g_pixel_cached = g_path_base = g_path_pairs = g_path_spec =
+-          g_path_char = g_path_added = nullptr;
++          g_path_char = g_path_added = g_path_restir = g_path_restir_base = g_path_restir_char = nullptr;
+   compute::Release(g_pixel_tag);
+   g_pixel_tag = nullptr;
+   for (IUnknown* p : {static_cast<IUnknown*>(g_bounce_clear), static_cast<IUnknown*>(g_bounce_begin),
+@@ -754,6 +771,10 @@ void SetPathRays(uint32_t rays) {
+   g_path_rays = std::min(rays, 8u);
+ }
+ 
++void SetRestir(uint32_t settings) {
++  g_restir = settings;
++}
++
+ void SetSceneryPairs(uint32_t pairs) {
+   g_scenery_pairs = std::min(pairs, 2u);
+ }
+@@ -1102,7 +1123,10 @@ bool RecordPathIndirect(ID3D12GraphicsCommandList* list, const gi::LightInputs&
+   // Two non-overlapping worklists in g_lists: [0..pixels) = all glossy/metal specular (env + char);
+   // [pixels..2*pixels) = character diffuse (100% disjoint writes, zero collision even at 100% overlap); then where the
+   // third pass's rays start (2 words a pixel: pixel_lists.hlsli's AddedStartAt).
+-  if (pixels > UINT32_MAX / 16 || !MakeLists(list, pixels * 4)) return false;
++  // (Then what path_restir.hlsl keeps, kRestirBytes a pixel.)
++  const bool restir = g_restir != 0 && !sky_to_composite;
++  constexpr uint32_t kRestirWords = (2 * 24 + 3 * 32 + 2 * 4) / 4;
++  if (pixels > UINT32_MAX / 256 || !MakeLists(list, pixels * (restir ? 4 + kRestirWords : 4))) return false;
+   gi::LightInputs p = in;
+   const uint32_t ek = emissive_k >= 63u ? 31u : std::min(emissive_k, 30u);
+   // Bits 1-3 are the scenery's ray count less one. RT and PT have different diffuse budgets.
+@@ -1110,7 +1134,7 @@ bool RecordPathIndirect(ID3D12GraphicsCommandList* list, const gi::LightInputs&
+   // One ray for two pixels of a surface in RT Performance, but for the frames in which Ray Reconstruction has no
+   // history and the tests' pictures. Bit 15: on the even squares alone, each of the two passes its own.
+   const uint32_t pairs =
+-      mode != IndirectMode::kPath && quality < 2u && since_cut >= 2 && (test_bits >> 24) == 0 ? g_scenery_pairs : 0u;
++      !restir && mode != IndirectMode::kPath && quality < 2u && since_cut >= 2 && (test_bits >> 24) == 0 ? g_scenery_pairs : 0u;
+   const bool squares = pairs == 2;
+   p.rays = 1u | ((rays - 1u) << 1) | ((quality & 3u) << 4) | (static_cast<uint32_t>(mode) << 6) | (ek << 8) |
+            (sky_to_composite ? 0x2000u : 0u) | (emissive ? 0x4000u : 0u) | (squares ? 0x8000u : 0u);
+@@ -1121,12 +1145,18 @@ bool RecordPathIndirect(ID3D12GraphicsCommandList* list, const gi::LightInputs&
+   p.samples_pitch = (contact ? 0x4000000u : 0u) | (warming ? 0x8000000u : 0u) |
+                     (SubsurfaceRaysShift(since_cut, quality, test_bits) << 16) | (test_bits & 0xFFFFu) |
+                     (((test_bits >> 16) & 0xFFu) << 18) | (((test_bits >> 24) & 15u) << 28);
++  if (restir) {
++    const bool kept = g_restir_lists == g_lists && ((g_restir_frame + 1) & 0xFFFFu) == (in.frame & 0xFFFFu);
++    p.out_pitch = g_restir | (kept ? 0u : 0x80000000u);
++    g_restir_lists = g_lists;
++    g_restir_frame = in.frame & 0xFFFFu;
++  }
+   Bind(list, p, g_constants_last, reflect_buffer, g_lists->GetGPUVirtualAddress());
+   list->SetPipelineState(g_pixel_begin);
+   list->Dispatch(1, 1, 1);
+   compute::UavBarrier(list);
+   if (pairs == 0 || squares) {
+-    list->SetPipelineState(g_path_base);
++    list->SetPipelineState(restir ? g_path_restir_base : g_path_base);
+     list->Dispatch((in.width + 7) / 8, (in.height + 7) / 8, 1);
+   }
+   if (pairs != 0) {
+@@ -1142,13 +1172,18 @@ bool RecordPathIndirect(ID3D12GraphicsCommandList* list, const gi::LightInputs&
+   const uint32_t gy = (groups + kPixelExtraGroupsWide - 1) / kPixelExtraGroupsWide;
+   list->SetPipelineState(g_path_spec);
+   list->Dispatch(gx, gy, 1);
+-  list->SetPipelineState(g_path_char);
++  list->SetPipelineState(restir ? g_path_restir_char : g_path_char);
+   list->Dispatch(gx, gy, 1);
+   if ((g_constants_kept.probe_flags & kLampsLifted) != 0) {  // (the base pass left the starts then)
+     list->SetPipelineState(g_path_added);
+     list->Dispatch((in.width + 7) / 8, (in.height + 7) / 8, 1);
+   }
+   compute::UavBarrier(list);
++  if (restir) {
++    list->SetPipelineState(g_path_restir);
++    list->Dispatch((in.width + 7) / 8, (in.height + 7) / 8, 1);
++    compute::UavBarrier(list);
++  }
+   // The light where their rays met what moves, for the next frame's.
+   if ((g_bounce_flags & 1u) != 0 && (g_bounce_test & 1024u) == 0) {
+     list->SetPipelineState(g_moving_update);
+@@ -1163,6 +1198,7 @@ ID3D12PipelineState** PassPipeline(const std::string& symbol) {
+   const std::pair<const char*, ID3D12PipelineState**> passes[] = {
+       {"PathIndirectBase", &g_path_base}, {"PathIndirectPairs", &g_path_pairs}, {"PathIndirectSpec", &g_path_spec},
+       {"PathIndirectChar", &g_path_char}, {"PathAdded", &g_path_added},         {"MovingUpdate", &g_moving_update},
++      {"PathRestir", &g_path_restir},     {"PathRestirBase", &g_path_restir_base}, {"PathRestirChar", &g_path_restir_char},
+       {"BounceList", &g_bounce_list},     {"BounceUpdate", &g_bounce_update},
+   };
+   for (const auto& [name, pipeline] : passes)
+diff --git a/RayTracing/src/probes.hpp b/RayTracing/src/probes.hpp
+index 1404c3a..72b1609 100644
+--- a/RayTracing/src/probes.hpp
++++ b/RayTracing/src/probes.hpp
+@@ -170,6 +170,9 @@ void SetPathRays(uint32_t rays);
+ // tracing's Performance (path_indirect.hlsl, PAIRS): 1, as at the start, they do (not in the first two frames after a
+ // camera cut); 0 each has its own; 2, for a film, they do on the picture's even squares alone.
+ void SetSceneryPairs(uint32_t pairs);
++// Tests: the bounced light's samples reused from pixel to pixel and frame to frame (path_restir.hlsli has what the bits
++// say; bit 0 on). 0, as at the start: each pixel's own rays alone.
++void SetRestir(uint32_t settings);
+ bool BounceCacheOn();
+ // Its frame, after RecordTrace and before the RR form's rays: its cells nobody asked for lately freed, the others' last
+ // update taken, a ray from each into its next light (`in.frame` the frame: the same as the rays'). Nothing while it is
+diff --git a/RayTracing/src/probes_common.hlsli b/RayTracing/src/probes_common.hlsli
+index 451a29f..84f44af 100644
+--- a/RayTracing/src/probes_common.hlsli
++++ b/RayTracing/src/probes_common.hlsli
+@@ -1024,6 +1024,9 @@ static bool g_first_dynamic = false;
+ // light so it can substitute a local estimate for just the neutral reflectance.
+ static bool g_first_learned = false;
+ static float3 g_first_material = 0;
++#if RESTIR
++static float3 g_first_normal = 0;  // of the first hit, to the ray's side
++#endif
+ 
+ // Whether the sun is seen from `hit` past what `mask` holds within `within` cm (the characters' own shadows on
+ // themselves at the contact's hits, build 49).
+@@ -1205,6 +1208,9 @@ float3 GatherRaySharcFast(float3 origin, float3 direction, float3 sky, inout uin
+     if (!query.CommittedTriangleFrontFace() && t != masked_t && env_hit) break;
+     const float3 hit = ray.Origin + ray.Direction * t;
+     const float3 normal = HitNormal(query, ray.Direction);
++#if RESTIR
++    if (h == 0) g_first_normal = normal;
++#endif
+     float3 hit_base;
+     float hit_metal;
+     bool learned;
+diff --git a/RayTracing/tests/probes_player_arms_test.cpp b/RayTracing/tests/probes_player_arms_test.cpp
+index 012fe5c..396bcf4 100644
+--- a/RayTracing/tests/probes_player_arms_test.cpp
++++ b/RayTracing/tests/probes_player_arms_test.cpp
+@@ -50,10 +50,12 @@ class Way {
+   explicit Way(std::string name, uint32_t bounce_test = 0, uint32_t pairs = test::kPairs)
+       : name(std::move(name)), bounce_test_(bounce_test), pairs_(pairs) {}
+ 
+-  // A folder of tools/shader_variants.py: <a pass's symbol>.dxil each, bounce_test.txt and pairs.txt.
++  // A folder of tools/shader_variants.py: <a pass's symbol>.dxil each, bounce_test.txt, pairs.txt and
++  // restir.txt.
+   bool Load(Context& ctx, const std::filesystem::path& folder) {
+     bounce_test_ = NumberIn(folder / "bounce_test.txt", bounce_test_);
+     pairs_ = NumberIn(folder / "pairs.txt", pairs_);
++    restir_ = NumberIn(folder / "restir.txt", restir_);
+     for (const auto& file : std::filesystem::directory_iterator(folder)) {
+       if (file.path().extension() != ".dxil") continue;
+       const std::string pass = file.path().stem().string();
+@@ -76,12 +78,14 @@ class Way {
+   void Take() {
+     probes::SetBounceTest(bounce_test_);
+     probes::SetSceneryPairs(pairs_);
++    probes::SetRestir(restir_);
+     Swap();
+   }
+   void Leave() {
+     Swap();
+     probes::SetBounceTest(0);
+     probes::SetSceneryPairs(test::kPairs);
++    probes::SetRestir(0);
+   }
+ 
+   std::string name;
+@@ -93,7 +97,7 @@ class Way {
+       mine.Attach(theirs);
+     }
+   }
+-  uint32_t bounce_test_, pairs_;
++  uint32_t bounce_test_, pairs_, restir_ = 0;
+   std::vector<std::pair<ID3D12PipelineState**, Microsoft::WRL::ComPtr<ID3D12PipelineState>>> passes_;
+ };
+ 
+@@ -154,9 +158,9 @@ struct Light {
+       : strays(kinds, ctx.width, ctx.height), touching(ctx.width, ctx.height), sum(ctx.pixels) {}
+   KindNoise strays;
+   Touching touching;
+-  std::vector<double> sum;     // nits a pixel, over the frames
+-  double cells = 0;            // of what moves, lit a frame
+-  float most = 0;              // the brightest pixel of any frame
++  std::vector<double> sum;  // nits a pixel, over the frames
++  double cells = 0;         // of what moves, lit a frame
++  float most = 0;           // the brightest pixel of any frame
+   double early = 0, late = 0;  // the picture's light over the first and the last quarter of the frames: kept samples
+                                // that feed on themselves drift
+ };
+@@ -241,8 +245,8 @@ Verdict Compare(const Context& ctx, const std::vector<uint8_t>& kinds, const cha
+     std::printf(
+         "  %s (%zu pixels): %.4f of the reference's (whose two runs are %+.4f apart); a pixel strays %.4f from frame "
+         "to frame for %.4f, 8x8 of them %.4f for %.4f; over 8 frames %.4f for %.4f, %.4f for %.4f\n",
+-        kNames[k], n, with / without, between / without, b.pixel, a.pixel, b.block, a.block, b.run_pixel, a.run_pixel,
+-        b.run_block, a.run_block);
++        kNames[k], n, with / without, between / without, b.pixel, a.pixel, b.block, a.block, b.run_pixel,
++        a.run_pixel, b.run_block, a.run_block);
+     if (std::abs(with / without - 1) > std::abs(verdict.off)) verdict.off = with / without - 1;
+     verdict.noisier = std::max(verdict.noisier, b.pixel / a.pixel);
+     verdict.blocks = std::max(verdict.blocks, b.block / a.block);
+diff --git a/RayTracing/tests/probes_rr_test.cpp b/RayTracing/tests/probes_rr_test.cpp
+index b1e7790..18e017d 100644
+--- a/RayTracing/tests/probes_rr_test.cpp
++++ b/RayTracing/tests/probes_rr_test.cpp
+@@ -1008,6 +1008,10 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
+                                                           : ff7rt::probes::IndirectMode::kRt;
+     double change = 0;  // the clone's output less the game's, luminance a pixel, summed over the frames written
+     for (uint32_t f = 0; f < kWarm + rr_frame_count; ++f) {
++      // (With --restir-forgets K what the pixels keep goes every K frames, as Ray Reconstruction's memory does with
++      // rr_frames.exe's --reset-every K: a place newly seen is new to both.)
++      if (ctx.restir != 0 && ctx.restir_forgets != 0)
++        ff7rt::probes::SetRestir(ctx.restir | (f % ctx.restir_forgets == kWarm % ctx.restir_forgets ? 1u << 31 : 0u));
+       const uint32_t view_frame = (30000 + f) & 0xFFFFu;
+       ff7rt::gi::LightInputs pixel_in = game_in;
+       pixel_in.frame = view_frame;
+diff --git a/RayTracing/tests/probes_test.cpp b/RayTracing/tests/probes_test.cpp
+index 31f65ae..28a9420 100644
+--- a/RayTracing/tests/probes_test.cpp
++++ b/RayTracing/tests/probes_test.cpp
+@@ -291,6 +291,7 @@ int main(int argc, char** argv) {
+   // --rr-form pt|ptq|rt|rtq: those frames as one of the player's four has them (with --player-lighting: its lamps, day
+   // and rooms too; tools/rdc/rr_look.py).
+   std::string rr_form;
++  uint32_t restir = 0, restir_forgets = 0;
+   bool pt_frames = false;  // --pt-frames: run live PathIndirect + ReflectRrOut instead of Hybrid PixelLight + ReflectRr
+   uint32_t pt_test_bits = 0;    // --pt-test-bits <n>: PathIndirect's test bits (the add-on's pt_debug, addon_state.hpp)
+   uint32_t pt_since_cut = 255;  // --pt-since-cut <n>: every frame as the n-th after a camera cut (0: a cut's first)
+@@ -397,6 +398,10 @@ int main(int argc, char** argv) {
+       ff7rt::probes::SetBounceTest(static_cast<uint32_t>(std::atoi(argv[++i])));
+     if (std::string(argv[i]) == "--path-rays" && i + 1 < argc)  // <1-8>: probes::SetPathRays (0: by the quality)
+       ff7rt::probes::SetPathRays(static_cast<uint32_t>(std::atoi(argv[++i])));
++    if (std::string(argv[i]) == "--restir" && i + 1 < argc)  // <bits>: probes::SetRestir
++      ff7rt::probes::SetRestir(restir = static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 0)));
++    if (std::string(argv[i]) == "--restir-forgets" && i + 1 < argc)  // <K>: what it keeps goes every K written frames
++      restir_forgets = static_cast<uint32_t>(std::atoi(argv[++i]));
+     if (std::string(argv[i]) == "--rr-dump-b") rr_dump_b = true;
+     if (std::string(argv[i]) == "--rr-upscaler" && i + 1 < argc) rr_upscaler = argv[++i];
+     if (std::string(argv[i]) == "--rr-reach" && i + 1 < argc)
+@@ -1882,6 +1887,8 @@ int main(int argc, char** argv) {
+   ctx.diffuse_tails = diffuse_tails;
+   ctx.pt_seed = pt_seed;
+   ctx.rr_form = rr_form;
++  ctx.restir = restir;
++  ctx.restir_forgets = restir_forgets;
+   if (player_lighting && rr_frames.empty()) {
+     if (player_stale != 0) ff7rt::probes_test::RunStaleLighting(ctx, player_stale);
+     else if (!views.empty()) ff7rt::probes_test::RunRoomViews(ctx, views);
+diff --git a/RayTracing/tests/probes_test.hpp b/RayTracing/tests/probes_test.hpp
+index f82cd6c..a4b7679 100644
+--- a/RayTracing/tests/probes_test.hpp
++++ b/RayTracing/tests/probes_test.hpp
+@@ -162,6 +162,7 @@ struct Context {
+   // --moving-set: characters and props are all the view shows, in a set that flies (the Chapter 12 cabin).
+   bool moving_set = false;
+   std::string rr_form;        // --rr-form
++  uint32_t restir = 0, restir_forgets = 0;  // --restir, --restir-forgets
+   uint32_t update_times = 0;  // --update-profile: the probes' update alone, timed so many times
+   bool direct_only =
+       false;  // --direct-only: of --player-noise or --player-profile the lamps' and the sun's light alone
+diff --git a/RayTracing/tools/rdc/replay_scene.py b/RayTracing/tools/rdc/replay_scene.py
+index 7633498..f9a3e4b 100644
+--- a/RayTracing/tools/rdc/replay_scene.py
++++ b/RayTracing/tools/rdc/replay_scene.py
+@@ -197,6 +197,10 @@ class Scene:
+         params = ["--player-lighting", "--day-lamps", self.lights]
+         if args.environment:
+             params.append("--moving-set")
++        if args.restir:
++            params += ["--restir", args.restir]
++        if args.restir_forgets:
++            params += ["--restir-forgets", str(args.restir_forgets)]
+         if args.player_noise:
+             params.append("--player-noise")
+         if args.player_profile:
+@@ -408,6 +412,8 @@ def main():
+     )
+     parser.add_argument("--bounce-test", type=int, help="probes_test cache diagnostic bit mask on player replays")
+     parser.add_argument("--pt-test-bits", type=int, default=0, help="path_indirect.hlsl's test bits on player replays")
++    parser.add_argument("--restir", help="probes::SetRestir's bits on player replays")
++    parser.add_argument("--restir-forgets", type=int, help="what it keeps goes every so many written frames")
+     args = parser.parse_args()
+     if args.player_profile and (args.gbv or os.environ.get("FF7RT_REQUIRE_GBV") == "1"):
+         parser.error("run timing separately from GPU validation")
+diff --git a/RayTracing/tools/rdc/rr_look.py b/RayTracing/tools/rdc/rr_look.py
+index 766a197..6b4f007 100644
+--- a/RayTracing/tools/rdc/rr_look.py
++++ b/RayTracing/tools/rdc/rr_look.py
+@@ -15,9 +15,6 @@ Printed for each kind of surface:
+   blotches  how far 64 x 64 pixels are off that mean, less the level
+   off       with --truth: how far each frame's squares of 8, 32 and 64 pixels are off a long run's light, less the level.
+             Light that is kept from frame to frame flickers little and may still be wrong: this says how wrong.
+-A light of ours that keeps something from frame to frame has to forget it on the same frames as --history has Ray
+-Reconstruction forget: a place newly seen is new to both. Where ours alone remembered, reused samples looked 35-50%
+-calmer than plain rays; where both forgot they were worse (docs/recon.md, "Reused samples of the bounced light").
+ --keep-mean FILE.npy writes the mean of what went in, for a --truth: many frames of the plain rays.
+ Run with Documents\\Tools\\Python\\analysis (numpy, OpenCV, Pillow), the game closed.
+ """
+@@ -121,9 +118,7 @@ def off_truth(light, truth, at, side):
+     part &= want > np.percentile(want, 2)
+     if part.sum() < 12:
+         return None
+-    logs = [
+-        np.log(np.maximum(blocks(f, side)[: part.shape[0], : part.shape[1]][part], 1e-6) / want[part]) for f in light
+-    ]
++    logs = [np.log(np.maximum(blocks(f, side)[: part.shape[0], : part.shape[1]][part], 1e-6) / want[part]) for f in light]
+     logs = np.stack(logs)
+     return 100 * np.sqrt(np.mean(np.clip(logs - np.median(logs), -1, 1) ** 2))
+ 
+diff --git a/RayTracing/tools/shader_variants.py b/RayTracing/tools/shader_variants.py
+index 376b335..99887fe 100644
+--- a/RayTracing/tools/shader_variants.py
++++ b/RayTracing/tools/shader_variants.py
+@@ -12,7 +12,7 @@ A spec is a Python file with a dict VARIANTS, a variant each:
+ 
+ `edits`: (file of src, text in it once, what takes its place); `defines`; `passes`: the compute passes to compile (the
+ shader() lines of CMakeLists.txt, without the k), PASSES by default; `pass_edits`: those of a pass in the place of
+-`edits`; `bounce_test`: probes::SetBounceTest's bits; `pairs`: probes::SetSceneryPairs. The sources stay as they are:
++`edits`; `bounce_test`: probes::SetBounceTest's bits; `pairs`: probes::SetSceneryPairs; `restir`: probes::SetRestir. The sources stay as they are:
+ each variant is compiled from a copy. Passes that run side by side hide each other's cost: what one costs shows when the
+ rest is as it was (docs/lighting-tests.md). Then, with the game closed:
+ 
+@@ -93,7 +93,7 @@ def build(spec, out, only=()):
+                 sources[wanted] = Path(temp) / name / wanted
+                 copy_with(edits, sources[wanted])
+             (out / name).mkdir()
+-            for number in ("bounce_test", "pairs"):
++            for number in ("bounce_test", "pairs", "restir"):
+                 if number in variant:
+                     (out / name / f"{number}.txt").write_text(str(variant[number]), "utf-8")
+             for wanted in variant.get("passes", PASSES):

@@ -1022,7 +1022,7 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
             if (ctx.pt_frames) {
               ff7rt::probes::RecordPathIndirect(
                   list, pixel_in, form_hits, ff7rt::reflections::Buffer()->GetGPUVirtualAddress(), true,
-                  !emissive_bin.empty(), 0, true, form_quality, ctx.pt_test_bits, since_cut, form_mode);
+                  !emissive_bin.empty(), 0, ctx.rr_form.empty(), form_quality, ctx.pt_test_bits, since_cut, form_mode);
             } else {
               ff7rt::probes::RecordPixelLight(list, pixel_in, 1, 1, 0, 3, 3, kDetails, nullptr, nullptr, 2, true);
             }

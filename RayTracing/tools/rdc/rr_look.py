@@ -13,6 +13,12 @@ Printed for each kind of surface:
   flickers  how far a pixel of the 4K picture strays from one frame to the next, of its light: the median, and of
             64 x 64 pixels together (what one sees as boiling)
   blotches  how far 64 x 64 pixels are off that mean, less the level
+  off       with --truth: how far each frame's squares of 8, 32 and 64 pixels are off a long run's light, less the level.
+            Light that is kept from frame to frame flickers little and may still be wrong: this says how wrong.
+A light of ours that keeps something from frame to frame has to forget it on the same frames as --history has Ray
+Reconstruction forget: a place newly seen is new to both. Where ours alone remembered, reused samples looked 35-50%
+calmer than plain rays; where both forgot they were worse (docs/recon.md, "Reused samples of the bounced light").
+--keep-mean FILE.npy writes the mean of what went in, for a --truth: many frames of the plain rays.
 Run with Documents\\Tools\\Python\\analysis (numpy, OpenCV, Pillow), the game closed.
 """
 
@@ -108,7 +114,21 @@ def blocks(image, side):
     return cv2.resize(image[:h, :w], (w // side, h // side), interpolation=cv2.INTER_AREA)
 
 
-def numbers(frame, given, mean, title):
+def off_truth(light, truth, at, side):
+    """How far squares of `side` pixels of the frames `light` are off `truth` where `at` has them, less the level."""
+    part = blocks(at.astype(np.float32), side // 2) > 0.9
+    want = blocks(truth, side // 2)
+    part &= want > np.percentile(want, 2)
+    if part.sum() < 12:
+        return None
+    logs = [
+        np.log(np.maximum(blocks(f, side)[: part.shape[0], : part.shape[1]][part], 1e-6) / want[part]) for f in light
+    ]
+    logs = np.stack(logs)
+    return 100 * np.sqrt(np.mean(np.clip(logs - np.median(logs), -1, 1) ** 2))
+
+
+def numbers(frame, given, mean, title, truth=None):
     light = np.stack([g @ LUMINANCE.astype(np.float32) for g in given])
     went_in = mean @ LUMINANCE.astype(np.float32)
     level, step = light.mean(0), np.abs(np.diff(light, axis=0)).mean(0)
@@ -130,6 +150,9 @@ def numbers(frame, given, mean, title):
             off = np.log(np.maximum(mid, 1e-6) / np.maximum(coarse_in[part], 1e-6))
             text += f"; 64 x 64 {100 * np.median(boil):.2f}% (worst tenth {100 * np.percentile(boil, 90):.2f}%)"
             text += f"  blotches {100 * np.std(np.clip(off - np.median(off), -1, 1)):.1f}%"
+        if truth is not None:
+            offs = [off_truth(light, truth, at, side) for side in (8, 32, 64)]
+            text += "  off " + ", ".join("-" if o is None else f"{o:.1f}%" for o in offs)
         print(text)
 
 
@@ -147,6 +170,8 @@ def main():
     )
     parser.add_argument("--height", type=int, default=720, help="of a picture")
     parser.add_argument("--gain", type=float, default=1.0)
+    parser.add_argument("--keep-mean", type=Path, metavar="FILE.npy", help="write the mean of what the last arm put in")
+    parser.add_argument("--truth", type=Path, metavar="FILE.npy", help="such a mean to judge the frames against")
     parser.add_argument("--option", action="append", default=[], help="for replay_scene.py: --option=--fill=0")
     args = parser.parse_args()
     root = args.folder.resolve()
@@ -156,7 +181,10 @@ def main():
     for arm in args.arm or ["now"]:
         name, _, exe = arm.partition("=")
         given, mean = through(root, args.scene, frame, name, exe, args)
-        numbers(frame, given, mean, f"{args.scene}, {name}, {args.form}, {args.frames} frames:")
+        truth = np.load(args.truth) @ LUMINANCE.astype(np.float32) if args.truth else None
+        numbers(frame, given, mean, f"{args.scene}, {name}, {args.form}, {args.frames} frames:", truth)
+        if args.keep_mean:
+            np.save(args.keep_mean, mean)
         column = []
         for rgb, by, title in (
             (given[-1], 2, f"{name}, through Ray Reconstruction"),

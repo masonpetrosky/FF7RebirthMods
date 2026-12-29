@@ -154,8 +154,11 @@ struct Light {
       : strays(kinds, ctx.width, ctx.height), touching(ctx.width, ctx.height), sum(ctx.pixels) {}
   KindNoise strays;
   Touching touching;
-  std::vector<double> sum;  // nits a pixel, over the frames
-  double cells = 0;         // of what moves, lit a frame
+  std::vector<double> sum;     // nits a pixel, over the frames
+  double cells = 0;            // of what moves, lit a frame
+  float most = 0;              // the brightest pixel of any frame
+  double early = 0, late = 0;  // the picture's light over the first and the last quarter of the frames: kept samples
+                               // that feed on themselves drift
 };
 
 bool Measure(Context& ctx, size_t slot, Way& way, uint32_t frames, uint32_t* clock, Light* light) {
@@ -181,6 +184,9 @@ bool Measure(Context& ctx, size_t slot, Way& way, uint32_t frames, uint32_t* clo
         const size_t p = size_t{y} * ctx.width + x;
         level[p] = std::isfinite(nits) ? static_cast<float>(nits) : 0.0f;
         light->sum[p] += level[p];
+        light->most = std::max(light->most, level[p]);
+        if (f - kWarm < frames / 4) light->early += level[p];
+        if (f - kWarm >= frames - frames / 4) light->late += level[p];
       }
     light->strays.Add(level);
     light->touching.Add(level);
@@ -234,8 +240,9 @@ Verdict Compare(const Context& ctx, const std::vector<uint8_t>& kinds, const cha
     const KindNoise::Strays a = reference.strays.Of(k), b = light.strays.Of(k);
     std::printf(
         "  %s (%zu pixels): %.4f of the reference's (whose two runs are %+.4f apart); a pixel strays %.4f from frame "
-        "to frame for %.4f, 8x8 of them %.4f for %.4f\n",
-        kNames[k], n, with / without, between / without, b.pixel, a.pixel, b.block, a.block);
+        "to frame for %.4f, 8x8 of them %.4f for %.4f; over 8 frames %.4f for %.4f, %.4f for %.4f\n",
+        kNames[k], n, with / without, between / without, b.pixel, a.pixel, b.block, a.block, b.run_pixel, a.run_pixel,
+        b.run_block, a.run_block);
     if (std::abs(with / without - 1) > std::abs(verdict.off)) verdict.off = with / without - 1;
     verdict.noisier = std::max(verdict.noisier, b.pixel / a.pixel);
     verdict.blocks = std::max(verdict.blocks, b.block / a.block);
@@ -265,6 +272,9 @@ Verdict Compare(const Context& ctx, const std::vector<uint8_t>& kinds, const cha
       off.Mean(off.tenth), noise.Mean(noise.tenth), off.Mean(off.quarter), noise.Mean(noise.quarter));
   const double both = light.touching.Share(), alone = (reference.touching.Share() + again.touching.Share()) * 0.5;
   std::printf("  two pixels that touch stray together %.4f of the way for %.4f\n", both, alone);
+  std::printf("  the brightest pixel %.4g nits for %.4g; the last quarter of the frames %+.4f of the first for %+.4f\n",
+              light.most, std::max(reference.most, again.most), light.late / light.early - 1,
+              again.late / again.early - 1);
   verdict.touching = both - alone;
   return verdict;
 }

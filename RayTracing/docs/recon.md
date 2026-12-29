@@ -1194,6 +1194,36 @@ same: views 0.999 to 1.011 of one another, where the same light twice gives 1.00
 lamps and the sun, and the reservoirs went (2026-12-28), with what they needed: the hidden points, the last frame's lamps
 (`DiTargetThen`), the preset's glossy samples, the toggles `ray_direct` and `direct_guided`.
 
+## Reused samples of the bounced light (2026-12-29)
+
+Tried on the saved scenes and dropped: ReSTIR PT with NVIDIA's settings for Ray Reconstruction (RTXDI: history 20, a
+pixel's own sample shown where it has kept one long, fireflies replaced). It is `docs/shelved/raytracing-restir-bounced-light.patch`.
+Our path ends at its first hit, lit by the bounce cache, so a sample is a point with its light, joined to another pixel by
+a straight line. All figures are path tracing, Performance, 4K, 48 frames through the game's own Ray Reconstruction.
+- **The fair test decided it.** With Ray Reconstruction forgetting every 8 frames, the stand-in for a place newly seen,
+  the scenery flickers from frame to frame by (median, Kalm / ship / street; skin and hair go the same way or worse):
+
+  | | Kalm | ship | street |
+  |---|---|---|---|
+  | plain rays | 7.4% | 3.8% | 3.1% |
+  | the pixel's own past, which forgets nothing | 2.7% | 3.9% | 1.5% |
+  | the same, forgetting on the same frames | 9.0% | 5.0% | 4.1% |
+  | the past and two neighbours, forgetting | 12.6% | 5.4% | 4.1% |
+  | three neighbours of the same frame | 10.4% | 4.1% | 3.0% |
+  | NVIDIA's whole set, forgetting | 7.4% | 4.1% | 3.3% |
+  | Quality's rays (2.5 to 6 ms more) | 5.8% | 3.5% | 2.4% |
+
+  Shared samples are alike, and the denoiser takes what is alike for the picture. **A test in which ours remembers and
+  the denoiser does not proves nothing**: it showed 35-50% less flicker.
+- **With the camera still there is nothing to win:** plain rays flicker by 0.2% there, reused ones by 0.1-0.3%.
+- **What it cost:** 0.8 to 0.9 ms for the past alone, 2.6 ms on a face; a neighbour 0.6 to 1.8 ms more.
+- Found on the way, for whoever tries again. A cap on a sample's age (RTXDI's 30 frames) makes the light too bright where
+  it comes from few places (Kalm 2%): pixels whose rays found nothing start again, the lucky go on. A visibility ray for
+  the pixel's own past multiplies by up to 21 whenever it differs by chance (a strand, a graze): specks 45 times the
+  brightest. The first hit's normal costs a face 1.8 ms. Most of the ship's scenery light (89%) is not bounced.
+- The one thing left that lowers the bounced light's noise at a place newly seen is more rays, and four times as many buy
+  a tenth to a quarter.
+
 ## Bruises after a cut (2026-12-24)
 
 The user's report: dark patches on skin "that almost look like bruising, mostly after camera cuts". Measured in the

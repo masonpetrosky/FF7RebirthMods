@@ -24,7 +24,7 @@ this page, then `CLAUDE.md` (build, checks, rules for the game), `RayTracing/CLA
 - **Combined 0.3.0 is private.** "I'm not ready to launch yet" (2026-12-25). Until the user says so nothing goes
   public: no version tag, no Nexus edit, no post. The steps for that day
   are in [docs/one-addon.md](docs/one-addon.md), step 5.
-- **Everything is on `main` and pushed.** No other branch, no stash. Two shelved experiments are patches in
+- **Everything is on `main` and pushed.** No other branch, no stash. Three shelved experiments are patches in
   `docs/shelved/` (`docs/history.md` says how to bring one back).
 - **Nothing is half done.** The open points below are known, and none was seen to bite in play.
 
@@ -124,8 +124,9 @@ flights now, so `flight_table.py` no longer reads the older sets.
    pass now, and both pick lamps by lists of those seen a moment ago. In Chapter 11's forest, the costliest place filmed,
    ray tracing went from 34.5 to 31.5 ms a frame with the same light; with many lamps the grain is far less;
    [the numbers](RayTracing/docs/recon.md#one-pass-for-all-lamps-by-lists-of-those-seen-2026-12-28). The old ways are gone.
-   **Next:** the bounced light is now by far the noisiest part (ten times the direct light's grain and more): try ReSTIR
-   PT with NVIDIA's settings for Ray Reconstruction, hundreds of frames offline first.
+   **Bounced light reused between pixels and frames** (ReSTIR PT with NVIDIA's settings; 2026-12-29): tried on the saved
+   scenes and dropped. At places newly seen, where noise shows, it flickers as much as plain rays or more, and with the
+   camera still there is nothing to win ([the numbers](RayTracing/docs/recon.md#reused-samples-of-the-bounced-light-2026-12-29)).
    **The rare crash at the start is found and fixed** (2026-12-28): a fault of the engine's own, not Streaming Fix's,
    which prevents it now (`QueueListFix`; [the evidence](StreamingFix/docs/recon.md#the-crash-at-the-start-2026-12-28)).
    In the release's build, installed 2026-12-29 (`cde2964`).
