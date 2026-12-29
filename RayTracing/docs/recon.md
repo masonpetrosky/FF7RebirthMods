@@ -1351,6 +1351,25 @@ A cut changes its lamps in its first frame, 18 to 76 of them in this opening. In
 everything begin again a second time. `lamps_replay.exe --cuts FOLDER` lists this from a session with `LampLog=3`; the
 test is `shot_lights`.
 
+### Lamps on a moving vehicle (2026-12-29)
+
+Chapter 14's helicopter carries a spotlight whose cone clips the view. The game's draw reaches the camera,
+but the smaller sphere used by `KeptList` to decide when a lamp must be visible misses it. Each step of the
+vehicle created a new light and left the last one shining. A stationary lamp on the edge of the screen still
+needs to stay lit when the game culls it.
+
+First pair the lights that were clearly in view. At the edge, require an unchanged shape, emission pattern
+and shadow setting, plus a separate pair in view travelling in the same direction (within six degrees) at
+half to twice the speed. Edge pairs cannot vouch for other pairs. The first frame of a new shot starts over.
+Two consecutive cut flags start only one shot. `lighting_profile_test` follows a synthetic pair for 120 frames
+and checks that a pan, a cut or different motion does not merge two lights.
+
+`lamps_replay.exe --motion` on the Chapter 14 `heli_rt` lamp log, in the shot approaching the window, gave
+544 arrivals and 2,873 moves before, 9 and 3,408 after. At the peak, 165 undrawn lights were still emitting
+(including lights fading out). Now the peak is three. Across the full buggy recording the peak fell from
+193 to 48, in the rain recording from 1,509 to 343. Counts in the inn, mine, battle and Chapter 12 flight
+recordings stayed the same. These counts diagnose tracking. They say nothing about noise in the picture.
+
 ## People's light after a cut (2026-12-26)
 
 With the last shot's light gone, one panel of a door in Chapter 2's opening turned bright some seven pictures after the

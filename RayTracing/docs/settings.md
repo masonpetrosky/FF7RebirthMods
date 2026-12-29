@@ -102,6 +102,9 @@ reference](archive/settings-20261220.md) for historical names.
   updates use the low 16 bits of that frame to seed the first rotation when they
   start on the cut. `LampLog=3` also writes every frame's lamps and view to `DumpFolder`
   (`*.lamps`), which `build/lamps_replay.exe FOLDER` plays back through the kept list.
+  Run `build/lamps_replay.exe --motion FOLDER` to check for lamps left behind a moving vehicle.
+  Each shot gives the number of new and moved lamps, the peak number of undrawn lamps still
+  emitting light (including fades), and the brightest of those at that moment.
 * `BounceTest` (0) holds the light caches to an earlier build's ways for a whole session, a
   bit each (`SetBounceTest` in `src/probes.hpp`, `kKeepLastShot` in `src/addon_state.hpp`):
   `128` keeps the last shot's light over a camera cut, `256` leaves the probes to their usual

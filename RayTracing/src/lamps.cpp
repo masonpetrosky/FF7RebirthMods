@@ -26,6 +26,17 @@ float Distance(const float a[3], const float b[3]) {
   return std::sqrt(DistanceSq(a, b));
 }
 
+// At the edge of the view a missing lamp may just have been culled. Look for independent evidence of motion:
+// another light followed in view, travelling in the same direction (within six degrees) at a comparable speed.
+// Two vehicles can be flying in formation at different speeds. A change of radius alone is not movement.
+bool MovesWith(const Lamp& a, const Lamp& b, const Lamp& other, const Lamp& now) {
+  const float d2 = DistanceSq(a.position, b.position), other2 = DistanceSq(other.position, now.position);
+  if (std::min(d2, other2) <= 1 || std::max(d2, other2) > 4 * std::min(d2, other2)) return false;
+  float dot = 0;
+  for (int k = 0; k < 3; ++k) dot += (b.position[k] - a.position[k]) * (now.position[k] - other.position[k]);
+  return dot > 0 && dot * dot >= 0.99f * d2 * other2;
+}
+
 // Five normalized frustum planes (left, right, bottom, top, near) from clip = (translated, 1) x M.
 struct Frustum {
   float planes[5][4];
@@ -416,23 +427,43 @@ void KeptList::Update(const std::vector<Lamp>& drawn_in, const float clip[16], c
   const auto moved_near = [&](const Entry& e, const Lamp& l, float d2) {
     return e.drawn && d2 <= settings.move_near * settings.move_near && (e.lamp.spot_cos > -2) == (l.spot_cos > -2) &&
            std::fabs(e.lamp.source_radius - l.source_radius) <= 1 + 0.1f * e.lamp.source_radius &&
-           l.inv_radius < 2 * e.lamp.inv_radius && e.lamp.inv_radius < 2 * l.inv_radius && surely_in_view(e.lamp);
+           l.inv_radius < 2 * e.lamp.inv_radius && e.lamp.inv_radius < 2 * l.inv_radius;
   };
-  if (settings.move_near > 0 && !new_view) {
-    std::vector<std::tuple<float, size_t, size_t>> pairs;
+  if (settings.move_near > 0 && !new_shot) {
+    std::vector<std::tuple<float, size_t, size_t>> pairs, edge;
     for (size_t k = 0; k < entries_.size(); ++k) {
       if (match[k] != drawn.size()) continue;
       for (size_t i = 0; i < drawn.size(); ++i) {
         if (matched[i]) continue;
         const float d2 = DistanceSq(entries_[k].lamp.position, drawn[i].position);
-        if (moved_near(entries_[k], drawn[i], d2)) pairs.emplace_back(d2, k, i);
+        if (!moved_near(entries_[k], drawn[i], d2)) continue;
+        const Lamp& old = entries_[k].lamp;
+        if (surely_in_view(old)) pairs.emplace_back(d2, k, i);
+        else if (old.key == drawn[i].key && old.inv_radius == drawn[i].inv_radius &&
+                 old.source_radius == drawn[i].source_radius && old.spot_cos == drawn[i].spot_cos &&
+                 old.spot_scale == drawn[i].spot_scale && old.extra == drawn[i].extra)
+          edge.emplace_back(d2, k, i);
       }
     }
     std::sort(pairs.begin(), pairs.end());
+    std::vector<size_t> moving;
     for (const auto& [d2, k, i] : pairs) {
       if (match[k] != drawn.size() || matched[i]) continue;
       match[k] = i;
       matched[i] = 1;
+      if (!edge.empty() && d2 > 1) moving.push_back(k);
+    }
+    // A searchlight that clips the view otherwise leaves a bright copy at each previous position (Chapter 14).
+    // Don't use edge matches as evidence for further matches.
+    std::sort(edge.begin(), edge.end());
+    for (const auto& [d2, k, i] : edge) {
+      if (match[k] != drawn.size() || matched[i]) continue;
+      for (const size_t other : moving) {
+        if (!MovesWith(entries_[k].lamp, drawn[i], entries_[other].lamp, drawn[match[other]])) continue;
+        match[k] = i;
+        matched[i] = 1;
+        break;
+      }
     }
   }
   // What a cut changed: counted and marked with its shot, and where its light is or was (Stats::cut_low).

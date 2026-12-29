@@ -3,6 +3,7 @@
 // then how well the engine's own bound of a light (GameSphere) tells the lamps the game draws. --every: every shot,
 // not only those with a lamp kept. lamps_replay.exe --cuts FOLDER: what each cut changed, in its first frame and its
 // second. --tells FOLDER: which lamps tell the bounce cache of a change (FF7RT_LAMP_TELLS), and how long.
+// --motion FOLDER: the most undrawn lamps still giving light in each shot, and the brightest of them.
 // SPDX-License-Identifier: MIT
 
 #include <algorithm>
@@ -175,10 +176,54 @@ int Tells(const std::vector<Update>& all) {
   return 0;
 }
 
+int Motion(const std::vector<Update>& all) {
+  if (all.empty()) return 1;
+  KeptList list;
+  const Settings settings;
+  size_t peak = 0, at = 0;
+  uint32_t came = 0, moved = 0;
+  Lamp brightest{};
+  const auto report = [&] {
+    const auto& v = all[at].head;
+    printf("%7.2f s: %5u arrivals, %5u moves, peak %zu undrawn with %u drawn at %.3f s\n",
+           all[at].head.seconds - all.front().head.seconds, came, moved, peak, v.count, v.seconds);
+    if (peak) Print("brightest", v, brightest, "");
+  };
+  for (size_t i = 0; i < all.size(); ++i) {
+    const auto& v = all[i].head;
+    if (v.cut) {
+      list.NewView();
+      if (i && !all[i - 1].head.cut) {
+        report();
+        at = i;
+        peak = came = moved = 0;
+      }
+    }
+    list.Update(all[i].drawn, v.clip, v.pre, v.camera, v.seconds, settings);
+    came += list.stats().came;
+    moved += list.stats().moved;
+    size_t off = 0;
+    Lamp best{};
+    for (const Lamp& l : list.given()) {
+      if (!(l.marked & FF7RT_LAMP_NOT_DRAWN) || !(Bright(l) > 0)) continue;
+      ++off;
+      if (Bright(l) > Bright(best)) best = l;
+    }
+    if (off > peak) {
+      peak = off;
+      at = i;
+      brightest = best;
+    }
+  }
+  report();
+  return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc < 2) return printf("usage: lamps_replay.exe FOLDER [--every], or --cuts FOLDER, --tells FOLDER\n"), 2;
+  if (argc < 2) return printf("usage: lamps_replay.exe FOLDER [--every], or --cuts|--tells|--motion FOLDER\n"), 2;
+  if (argc > 2 && std::strcmp(argv[1], "--motion") == 0) return Motion(Read(argv[2]));
   if (argc > 2 && std::strcmp(argv[1], "--tells") == 0) return Tells(Read(argv[2]));
   if (argc > 2 && std::strcmp(argv[1], "--cuts") == 0) return Cuts(Read(argv[2]));
   const std::vector<Update> all = Read(argv[1]);

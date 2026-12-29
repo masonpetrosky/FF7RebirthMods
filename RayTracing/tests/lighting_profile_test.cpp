@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <map>
 #include <string>
+#include <vector>
 
 #include "common/key_name.hpp"
 #include "found_lamps_checks.hpp"
@@ -87,6 +88,54 @@ int main() {
         check(list.stats().came == 0);
       }
     }
+  }
+  // Chapter 14: the camera follows a vehicle. A spotlight's cone clips the view but the smaller sphere used
+  // to decide whether the game must draw it does not. Its old positions must not keep lighting the vehicle.
+  {
+    using namespace ff7rt::lamps;
+    const float clip[16] = {0.01f, 0, 0, 0, 0, 0.01f, 0, 0, 0, 0, 0.01f, 0, 0, 0, 0, 1};
+    const Settings settings;
+    const auto spot = [](float x, float y) {
+      Lamp l{};
+      l.position[0] = x;
+      l.position[1] = y;
+      l.inv_radius = 0.005f;
+      l.source_radius = 25;
+      l.spot_cos = 0.8f;
+      l.direction[1] = -1;
+      l.color[1] = 100000;
+      return l;
+    };
+    KeptList list;
+    for (int frame = 0; frame < 120; ++frame) {
+      const float x = 35.0f * frame;
+      const float pre[3] = {-x, 0, 0}, camera[3] = {x, 0, 0};
+      if (frame < 2) list.NewView();
+      list.Update({spot(x, -125), spot(x, 65)}, clip, pre, camera, frame / 60.0, settings);
+      check(list.given().size() == 2 && list.stats().came == (frame ? 0u : 2u));
+      if (frame)
+        check(list.stats().moved == 2 && list.remap().size() == 2 && list.remap()[0] == 0 && list.remap()[1] == 1);
+    }
+    // Turning past two similar fixtures must keep both. One moving lamp elsewhere is evidence only if the
+    // displacements agree and the edge light has the same shape. A cut cannot establish motion.
+    const float zero[3] = {};
+    const auto follow = [&](float travel, Lamp next, bool cut = false) {
+      list.Clear();
+      list.Update({spot(0, -125), spot(0, 65)}, clip, zero, zero, 0.0, settings);
+      list.Update({spot(0, -125), spot(0, 65)}, clip, zero, zero, 0.02, settings);
+      if (cut) list.NewView();
+      list.Update({spot(travel, -125), next}, clip, zero, zero, 0.04, settings);
+      return list.stats().came;
+    };
+    check(follow(30, spot(42, 65)) == 0);
+    check(follow(0, spot(30, 65)) == 1);
+    check(follow(30, spot(-30, 65)) == 1);
+    check(follow(30, spot(0, 95)) == 1);
+    check(follow(30, spot(100, 65)) == 1);
+    Lamp other = spot(30, 65);
+    other.spot_cos = 0.9f;
+    check(follow(30, other) == 1);
+    check(follow(30, spot(30, 65), true) == 2);
   }
   const auto check_named = [&](bool ok, const std::string& what) {
     if (!ok) std::printf("FAILED: %s\n", what.c_str());

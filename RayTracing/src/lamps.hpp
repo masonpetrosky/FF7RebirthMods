@@ -208,7 +208,8 @@ struct Settings {
   float sure_share = 0.5f;
   // 2026-12-24. A game lamp that moves (a spell's, a lantern in a hand) or whose reach changes is the same lamp: one
   // drawn the update before, surely in view and not drawn now is the nearest new one of its kind within this many cm
-  // (0: none is). Before, it was a new lamp every frame, each time coming in from nothing over fade_seconds.
+  // (0: none is). At the edge we also require the same shape and matching motion from a lamp in view. This applies
+  // within a shot, including the second frame when both of its first two frames are marked as cuts.
   float move_near = 150;
   // 2026-12-24. The game's cutscenes light every shot by lamps of its own, a metre or two from the faces and gone with
   // the shot. The next shot's view may not hold them, so the rule above kept them lit. At a cut a lamp the new shot
