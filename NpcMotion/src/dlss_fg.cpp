@@ -206,7 +206,12 @@ sl::PFun_slDLSSGSetOptions g_orig_dlssg_set_options = nullptr;
 std::atomic<sl::PFun_slReflexSetOptions> g_orig_reflex_set_options{};
 std::atomic<sl::PFun_slReflexSleep> g_orig_reflex_sleep{};
 std::atomic<bool> g_dynamic_runtime{}, g_vsync_supported{};
-std::atomic<int> g_requested{}, g_dynamic{};
+// A present may overlap a game options call. Publish the ceiling and ratio as one request.
+struct FgRequest {
+  int ceiling, multiplier;  // zero multiplier asks Streamline to choose
+};
+std::atomic<FgRequest> g_requested{};
+std::atomic<int> g_dynamic{}, g_max_multiplier{}, g_applied{};
 std::atomic<bool> g_reflex_ready{}, g_reflex_declined{};
 
 // Loaded DLL versions (major, minor, build, rev).
@@ -600,6 +605,7 @@ bool SupportsDynamic(const sl::ViewportHandle& vp) {
   sl::DLSSGState state;
   const auto result = reinterpret_cast<sl::PFun_slDLSSGGetState>(fn)(vp, state, nullptr);
   g_vsync_supported = result == sl::Result::eOk && state.bIsVsyncSupportAvailable == sl::eTrue;
+  g_max_multiplier = result == sl::Result::eOk ? 1 + static_cast<int>(std::min(5u, state.numFramesToGenerateMax)) : 0;
   Log(0, "Dynamic FG capability " + std::to_string(state.bIsDynamicMFGSupported) + ", VSync " +
              std::to_string(state.bIsVsyncSupportAvailable) + ", max generated " +
              std::to_string(state.numFramesToGenerateMax) + ", result " +
@@ -612,6 +618,7 @@ sl::Result DLSSGSetOptionsHook(const sl::ViewportHandle& vp, const sl::DLSSGOpti
   // Never truncate a future options structure or alter a version we cannot interpret.
   if (in_opt.structVersion < sl::kStructVersion1 || in_opt.structVersion > sl::kStructVersion5) {
     g_last_uir_sent = false;
+    g_applied = 0;
     g_dynamic = ff7r::links::kFgUnavailable;
     return g_orig_dlssg_set_options(vp, in_opt);
   }
@@ -630,9 +637,10 @@ sl::Result DLSSGSetOptionsHook(const sl::ViewportHandle& vp, const sl::DLSSGOpti
     opt.enableUserInterfaceRecomposition = sl::Boolean::eTrue;
     opt.flags |= (1u << 4);  // sl::DLSSGFlags::eEnableFullscreenMenuDetection
   }
-  const int ceiling = opt.mode == sl::DLSSGMode::eOn ? g_requested.load() : 0;
+  const auto wanted = opt.mode == sl::DLSSGMode::eOn ? g_requested.load() : FgRequest{};
+  const int ceiling = wanted.ceiling;
   const int previous = g_dynamic.load();
-  int dynamic = 0;
+  int dynamic = 0, applied = 0;
   // The game repeats its FG options each frame while enabled. Probe once on entry and
   // latch failures until the player switches FG or the dynamic request off.
   if (!ceiling) {
@@ -641,23 +649,38 @@ sl::Result DLSSGSetOptionsHook(const sl::ViewportHandle& vp, const sl::DLSSGOpti
     dynamic = ff7r::links::kFgWaiting;
   } else if (g_reflex_declined || previous == ff7r::links::kFgDeclined) {
     dynamic = ff7r::links::kFgDeclined;
-  } else if (previous == ff7r::links::kFgUnavailable || (previous <= 0 && !SupportsDynamic(vp))) {
+  } else if (previous == ff7r::links::kFgUnavailable || (previous <= 0 && !SupportsDynamic(vp)) ||
+             (wanted.multiplier && g_max_multiplier < 2)) {
     dynamic = ff7r::links::kFgUnavailable;
   } else {
     auto request = opt;
     request.structVersion = sl::kStructVersion5;
-    request.mode = sl::DLSSGMode::eDynamic;
-    request.dynamicTargetFrameRate = static_cast<float>(ff7r::links::GenerationTarget(ceiling));
+    const int multiplier = std::min(wanted.multiplier, g_max_multiplier.load());
+    if (multiplier == 0) {
+      request.mode = sl::DLSSGMode::eDynamic;
+      request.dynamicTargetFrameRate = static_cast<float>(ff7r::links::GenerationTarget(ceiling));
+    } else if (multiplier == 1) {
+      // Temporary 1x while the game still wants FG. A real game-off call keeps the game's own flags.
+      request.mode = sl::DLSSGMode::eOff;
+      request.flags |= 1u << 3;  // sl::DLSSGFlags::eRetainResourcesWhenOff
+    } else {
+      request.mode = sl::DLSSGMode::eOn;
+      request.numFramesToGenerate = static_cast<uint32_t>(multiplier - 1);
+    }
     if (g_orig_dlssg_set_options(vp, request) == sl::Result::eOk) {
       dynamic = ceiling;
+      applied = multiplier;
       opt = request;
     } else {
       dynamic = ff7r::links::kFgDeclined;
     }
   }
-  if (previous != dynamic) {
+  if (previous != dynamic || g_applied != applied) {
+    g_applied = applied;
     g_dynamic = dynamic;
-    if (dynamic > 0)
+    if (applied > 0)
+      Log(0, "Adaptive FG " + std::to_string(applied) + "x, Reflex limit " + std::to_string(dynamic) + " fps");
+    else if (dynamic > 0)
       Log(0, "Dynamic FG target " + std::to_string(ff7r::links::GenerationTarget(dynamic)) + " fps, Reflex limit " +
                  std::to_string(dynamic) + " fps");
     else if (dynamic < 0) Log(1, "Dynamic FG unavailable, retaining game FG options.");
@@ -761,8 +784,15 @@ void Initialize(bool enable_preset_b, bool enable_hdr_ui_alpha, bool log_tags) {
 }
 
 int DynamicFg(int target, bool* vsync) {
-  g_requested = target;
+  int maximum, applied;
+  return AdaptiveFg(target, 0, &maximum, &applied, vsync);
+}
+
+int AdaptiveFg(int ceiling, int multiplier, int* maximum, int* applied, bool* vsync) {
+  g_requested.store({ceiling, std::clamp(multiplier, 0, 6)});
   const int active = g_dynamic.load();
+  *maximum = active > 0 ? g_max_multiplier.load() : 0;
+  *applied = active > 0 ? g_applied.load() : 0;
   *vsync = active > 0 && g_vsync_supported.load();
   return active;
 }

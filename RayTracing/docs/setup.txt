@@ -55,12 +55,14 @@ Recommended DLSS setup
   optional. Avoid mixing individual Streamline files from different
   versions. The driver selects the actual model.
 * On supported RTX 50 series setups with Streamline 2.14 or later,
-  enable DLSS Frame Generation in the game, then turn on Dynamic DLSS
-  Frame Generation in ReShade under Frame Limit. Leave the limiter on.
-  Generation aims for 100 FPS. Faster scenes can render at 1x up to
-  75% of refresh, at most 144 FPS or your lower frame limit.
-  Check the shown and rendered rates there. VSync can override the
-  generation target. Its switch appears only if supported.
+  enable DLSS Frame Generation in the game. In ReShade under Frame
+  Limit, leave the limiter on and choose Adaptive or NVIDIA Dynamic.
+  Adaptive varies the multiplier and leaves about 10% below refresh.
+  Start at 25% generated frame value. Lower it for faster response
+  or raise it for smoother motion. NVIDIA Dynamic targets 100 FPS
+  up to 75% of refresh or 144 FPS. Both respect a lower frame limit.
+  Check shown and rendered rates there. VSync can override NVIDIA's
+  target. Its switch appears only if supported.
 
 Choosing lighting
 * With the game running, press Home. Open Add-ons > FF7 Rebirth Mods

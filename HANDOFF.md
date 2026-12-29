@@ -6,9 +6,48 @@ this page is mostly from 2026-12-26 unless dated later.
 ## Dynamic DLSS Frame Generation (2026-12-29)
 
 For the lighting's v0.1, describe a playable release with known issues. No release has been published.
-The new [Frame Limit option](FrameLimit/README.md#dynamic-dlss-frame-generation) is opt-in. Keep
-the multiplier under Streamline's control. The player prefers 100 rendered FPS over 72 rendered plus
-72 generated. Ask for 100 FPS and use a separate Reflex limit of 75% of refresh up to 144 FPS.
+The [Frame Limit options](FrameLimit/README.md#dynamic-dlss-frame-generation) are opt-in.
+Keep the game's FG switch and the limiter on for either automatic mode. The default remains
+`DynamicFG=0`. Existing `DynamicFG=1` entries still select NVIDIA Dynamic.
+
+**Adaptive** (`DynamicFG=2`) compares 1× through the maximum the driver reports, up to 6×.
+`GeneratedFrameWeight=25` is the starting preference, adjustable in the overlay. The controller
+in `FrameLimit/src/adaptive_fg.hpp` estimates the cost of each multiplier and scores rendered
+frames plus a fraction of the extra displayed frames. It uses NVAPI GPU and interpolation times
+where available to see past the limiter. After a change it skips one window. A gain below 0.5%
+normally keeps the current multiplier, below 2.5% needs four quarter-second votes, and larger
+gains need two. The game lighting, RT and PT share this policy. In the first flight the 3× to
+2× switch reversed within a second. Correcting the estimate during pacing and waiting on close
+calls addressed this. A 226 FPS ceiling in RT still put 24 display intervals into 99.77 ms.
+Reflex now leaves 10% headroom in Adaptive (216 at 240 Hz), subject to a lower user limit.
+
+To repeat a run with a new output folder, use the test harness below with `DynamicFG=2`,
+`Limit=237` and `--seconds 46`. The local harness accepts e.g.
+`python captures/rooms/real/dynamic/replay-tools/longer.py NEW_NAME 0 game 237 2` for one
+whole run. Substitute `rt` or `pt` for `game`. It backs up and stages the FG device setting and
+restores the original installation, settings and saves. With `LogStats=1` the Frame Limit log
+includes observations and the pending vote. Only the DLSS-FG lines report accepted requests.
+The in-game setting still has to be on. No driver override is needed.
+
+**Final Adaptive runs.** The same lighting build (`1ca4d3cd8307c036`) ran three separate
+47-second flights with the 25% weight and a 216 FPS Reflex limit. The local captures are
+`adaptiveGame216`, `adaptiveRt216` and `adaptivePt216`. From the repository root run
+`python captures/rooms/real/dynamic/verify_adaptive.py adaptiveGame216 adaptiveRt216 adaptivePt216`.
+See [the measurements](FrameLimit/README.md#chapter-12-flight-with-dynamic-generation) and
+`adaptive-flights.png` from `plot_adaptive.py` beside the captures. These tests used INI settings
+and PresentMon. They did not check the slider by hand or capture video. The harness restored
+the installed non-lighting build, settings and saves after each flight.
+
+For the original lighting, compare the first 46 aligned seconds with `game100` using
+`replacement_share.py` as described below. With Adaptive, generated frames replacing lost
+renders accounted for 7.7% of displayed frames, down from 12.3% with the 192 target. Mean
+rendered / displayed FPS went from 88.9 / 184.3 to 101.2 / 160.3. The 25% score rose from
+112.8 to 116.0 against 111.8 at 1×. With FG fully off (`native`, 39 shared seconds) the score
+was 117.7 against Adaptive's 117.1. Treat that small difference as inconclusive.
+
+**NVIDIA Dynamic** leaves the multiplier under Streamline's control. The player prefers 100 rendered
+FPS over 72 rendered plus 72 generated. This mode asks for 100 FPS and uses a separate Reflex limit
+of 75% of refresh up to 144 FPS.
 In the Chapter 12 flight with the game's lighting this gave 112.7 FPS at 1× (`prefer`), against
 117.1 with FG off (`native`) and 72 rendered at the old 144 target (`light`). The trial log in
 `prefer` prints only the Reflex limit. Later builds print both values.
@@ -43,12 +82,12 @@ The chart and its script are `vsync-flight.png` and `plot_vsync.py` in the local
 generated frame to a repeated image. Both lost renders and missed opportunities for smoothness
 matter. Keep refresh headroom as a separate constraint.
 
-One possible way to compare runs is to score each new rendered frame at 1, a generated frame
-at 0.25 and a repeated image at 0. This is a trial weight, not a setting or a measured quality
-ratio. Do not deduct lost renders again. In the local `frame_value.py` comparison of 1× with
+The default Adaptive score gives each new rendered frame 1, a generated frame 0.25 and a repeated
+image 0. The weight reflects a preference. Do not deduct lost renders again.
+In the local `frame_value.py` comparison of 1× with
 the 192 target, 2× wins above a weight of 0.226 in the 113.5 FPS shot, but needs 0.263 in
 the 120.1 FPS shot. At 0.25 the 120 and 192 targets score within one point per second across
-46 seconds. Avoid switching for a narrow advantage. No multiplier policy has changed.
+46 seconds. Avoid switching for a narrow advantage.
 
 The player counts generated frames that replace lost renders as waste.
 If 100 FPS becomes 72 rendered plus 72 generated, 28 of the 144 displayed frames (19.4%) replace
@@ -166,7 +205,7 @@ opening and night skies under the new sky, offline only; a screen without HDR; a
 `r05_pt`) has short stripes at the edge of a windscreen that rushes past the camera.
 
 **The installed game** is the release build without the lighting (add-on `71bab16ae356e3bd`, INI `d6525ede1108c68b`, the first
-16 digits of their SHA-256), verified after the last stop. The lighting's development build is
+16 digits of their SHA-256), verified after the last stop. At this earlier checkpoint the lighting build was
 `build/CombinedLighting/FF7RebirthMods.addon64` (`c15157652005a51d`, built from `0b3a893`).
 The final recordings used `2be82c9ff56b1a1b` before the C++ formatter ran. The embedded shader bytecode
 matches across the filmed, timed and rebuilt four-ray versions.

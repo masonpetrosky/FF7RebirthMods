@@ -7,6 +7,7 @@ namespace {
 sl::DLSSGOptions received;
 sl::ReflexOptions pacing;
 bool supported = true, vsync = false, reject_fg = false, reject_limit = false;
+uint32_t max_generated = 5;
 int failures = 0, probes = 0, requests = 0, updates = 0;
 constexpr auto error = static_cast<sl::Result>(1);
 
@@ -22,6 +23,7 @@ sl::Result State(const sl::ViewportHandle&, sl::DLSSGState& state, const sl::DLS
   Check(state.structVersion == 4, "query v4 support");
   state.bIsDynamicMFGSupported = supported ? sl::eTrue : sl::eFalse;
   state.bIsVsyncSupportAvailable = vsync ? sl::eTrue : sl::eFalse;
+  state.numFramesToGenerateMax = max_generated;
   return sl::Result::eOk;
 }
 
@@ -36,6 +38,7 @@ sl::Result Options(const sl::ViewportHandle&, const sl::DLSSGOptions& opt) {
     ++requests;
     if (reject_fg) return error;
   }
+  if (reject_fg && opt.structVersion == 5) return error;
   received = opt;
   return sl::Result::eOk;
 }
@@ -107,6 +110,47 @@ int TestDynamicFg() {
   tick(0);
   reject_limit = false;
   Check(tick(144) == 144 && sync, "report VSync only with runtime support");
+  int maximum = 0, applied = 0;
+  auto adapt = [&](int multiplier) {
+    AdaptiveFg(226, multiplier, &maximum, &applied, &sync);
+    Check(DLSSGSetOptionsHook({}, game) == sl::Result::eOk, "adaptive options or original accepted");
+    ReflexSleepHook({});
+    return AdaptiveFg(226, multiplier, &maximum, &applied, &sync);
+  };
+  const int before_adapt = probes;
+  Check(adapt(1) == 226 && maximum == 6 && applied == 1 && received.mode == eOff && received.flags == (18 | 8) &&
+            pacing.frameLimitUs == 4425,
+        "1x retains FG resources and maintains the independent Reflex ceiling");
+  const int cap_changes = updates;
+  for (int i = 2; i <= 6; ++i) {
+    Check(adapt(i) == 226 && received.mode == eOn && applied == i &&
+              received.numFramesToGenerate == static_cast<uint32_t>(i - 1) && received.flags == 18 &&
+              received.enableUserInterfaceRecomposition == sl::eTrue,
+          "use fixed Streamline ratios while retaining game flags and Preset B");
+  }
+  Check(probes == before_adapt && updates == cap_changes, "switches need no new probe or cap change");
+  Check(tick(144) == 144 && received.mode == eDynamic && received.dynamicTargetFrameRate == 100,
+        "resume NVIDIA Dynamic without bouncing FG");
+  adapt(1);
+  game.mode = eOff;
+  Check(
+      adapt(3) == 0 && !applied && !maximum && received.mode == eOff && received.flags == 2 && pacing.frameLimitUs == 0,
+      "game off wins even after retained 1x");
+  game.mode = eOn;
+  max_generated = 2;
+  Check(adapt(6) == 226 && maximum == 3 && applied == 3 && received.numFramesToGenerate == 2,
+        "clamp to device capability");
+  reject_fg = true;
+  Check(adapt(2) < 0 && !applied && received.structVersion == 4 && received.numFramesToGenerate == 1 &&
+            pacing.frameLimitUs == 0,
+        "rejected switch restores game options and limiter");
+  reject_fg = false;
+  tick(0);
+  max_generated = 0;
+  Check(adapt(2) < 0 && received.structVersion == 4, "do not assume a maximum");
+  tick(0);
+  max_generated = 5;
+  adapt(2);
   game.mode = eOff;
   Check(tick(144) == 0 && pacing.frameLimitUs == 0 && !sync, "restore game pacing when FG turns off");
   game.structVersion = 6;

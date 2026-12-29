@@ -159,8 +159,16 @@ the presented frame count another client may need. Upgrade the game's v3 options
 keeping the independent HUD request. A refused request falls back to the normal HUD and FG path.
 When FG is disabled the game's own mode always wins.
 
+Adaptive uses a separate `FF7NM_AdaptiveFg` link so existing standalone callers keep the original
+`FF7NM_DynamicFg` signature. The render thread sees the requested multiplier and Reflex ceiling in
+one atomic load. It checks the reported maximum, then uses Streamline's
+[fixed multiplier](https://github.com/NVIDIA-RTX/Streamline/blob/v2.14.16/docs/ProgrammingGuideDLSS_G.md#62-enabling-multi-frame-generation)
+with one fewer generated frame than the ratio. For a temporary 1×, suspend generation with
+`eOff` and `eRetainResourcesWhenOff`. Never add that flag when the game itself switches FG off.
+An accepted ratio is a request. The Frame Limit overlay reports the measured ratio separately.
+
 The simulation thread keeps the last unchained v1 Reflex settings and applies the new interval before
-Reflex sleep when the target changes. It restores the original interval when leaving dynamic mode.
+Reflex sleep when the ceiling changes. It restores the original interval when leaving automatic modes.
 The [Streamline guide](https://github.com/NVIDIA-RTX/Streamline/blob/v2.14.16/docs/ProgrammingGuideDLSS_G.md#63-enabling-dynamic-multi-frame-generation)
 describes this pairing and the VSync override. `dynamic_fg_test` exercises both hooks with stubbed driver
 calls, including rejection, older and unknown versions, retargeting, VSync support and turning FG off.

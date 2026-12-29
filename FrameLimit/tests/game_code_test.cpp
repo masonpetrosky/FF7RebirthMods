@@ -16,6 +16,7 @@
 #include <thread>
 #include <vector>
 
+#include "adaptive_fg.hpp"
 #include "dynamic_fg.hpp"
 
 namespace code = framelimit::game_code;
@@ -27,6 +28,55 @@ int g_failures = 0;
 void Expect(bool ok, const char* what) {
   std::printf("%s: %s\n", ok ? "ok  " : "FAIL", what);
   if (!ok) ++g_failures;
+}
+
+void TestAdaptive() {
+  using namespace framelimit;
+  Expect(AdaptiveCeiling(240, 237) == 216 && AdaptiveCeiling(144, 0) == 130 && AdaptiveCeiling(60, 50) == 50 &&
+             AdaptiveCeiling(0, 0) == 0,
+         "Adaptive FG leaves refresh headroom and honors a tighter limit");
+  const auto capped = Predict(5, 1, 2, 144, 25);
+  Expect(capped.rendered == 72 && capped.displayed == 144 && capped.score == 90 &&
+             Predict(10, 1, 1, 144, 25).score > capped.score,
+         "prefer 100 real frames to 72 real plus 72 generated");
+  AdaptiveFg controller;
+  auto sample = [&](double native, int weight = 25, int maximum = 6) {
+    const auto frame = Predict(1000 / native, 1, controller.multiplier, 216, weight);
+    controller.Sample(frame.displayed, frame.rendered, 1000 / native + GenerationMs(controller.multiplier, 1) - .4, 1,
+                      maximum, 216, weight);
+  };
+  auto hold = [&](double fps, int weight = 25, int maximum = 6) {
+    for (int i = 0; i < 18; ++i) sample(fps, weight, maximum);
+    return controller.multiplier;
+  };
+  Expect(hold(125) == 1, "leave fast scenes at 1x");
+  Expect(hold(113) == 2, "generate at 113 real FPS on 240 Hz");
+  for (int i = 0; i < 18; ++i) sample(i % 2 ? 113 : 121);
+  Expect(controller.multiplier == 2 && hold(121) == 1, "ignore rapid crossings, return to 1x on sustained 121 FPS");
+  sample(40);
+  Expect(controller.multiplier == 1, "no change on one slow window");
+  Expect(hold(90) == 3, "more useful frames at 3x than 2x or a capped 4x");
+  Expect(hold(35) == 6 && hold(125) == 1, "recover from a ceiling-limited high multiplier");
+  Expect(hold(35, 25, 2) == 2, "respect a lower driver maximum");
+  Expect(hold(60, 0) == 1 && hold(60, 100) > 1, "responsiveness and smoothness endpoints");
+  const int before = controller.multiplier;
+  for (int i = 0; i < 6; ++i) controller.Sample(120, 120, 0, 1, 6, 216, 25);
+  Expect(controller.multiplier == before, "ignore reports while interpolation is suppressed");
+  AdaptiveFg paced;
+  paced.multiplier = 3;
+  for (int i = 0; i < 8; ++i) paced.Sample(226, 75.3, 12.1, 1, 6, 226, 25, 3.45);
+  Expect(paced.multiplier == 3, "don't bounce down when GPU timing excludes the submission gap");
+  for (int i = 0; i < 6; ++i) paced.Sample(226, 75.3, 10.6, 1, 6, 226, 25, 3.4);
+  Expect(paced.multiplier == 1, "use fresh GPU reports to leave a capped 3x");
+  AdaptiveFg blind;
+  blind.multiplier = 6;
+  for (int i = 0; i < 6; ++i) blind.Sample(216, 216. / 6, 0, 1, 6, 216, 25);
+  Expect(blind.multiplier < 6, "a missing timing report cannot trap the controller at a capped 6x");
+  for (int i = 0; i < 28; ++i) {
+    const auto frame = Predict(7, 1, blind.multiplier, 216, 25);
+    blind.Sample(frame.displayed, frame.rendered, 0, 1, 6, 216, 25);
+  }
+  Expect(blind.multiplier == 1, "recover without driver timings");
 }
 
 std::string Hex(const uint8_t* p, size_t n) {
@@ -64,6 +114,7 @@ double Ms(LARGE_INTEGER a, LARGE_INTEGER b, LARGE_INTEGER f) {
 }  // namespace
 
 int main(int argc, char** argv) {
+  TestAdaptive();
   using framelimit::DynamicTarget;
   Expect(DynamicTarget(true, 240, 237) == 144 && DynamicTarget(true, 360, 0) == 144,
          "Dynamic FG leaves headroom even with no fixed limit");

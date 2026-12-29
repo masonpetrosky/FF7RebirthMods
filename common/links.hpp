@@ -18,6 +18,9 @@ namespace ff7r::links {
 // Frame Limit supplies the Reflex ceiling (0 leaves the game's FG options alone).
 // NPC Motion returns the active ceiling and Streamline's VSync capability.
 using DynamicFgFn = int (*)(int ceiling, bool* vsync);
+// Separate export so older standalone add-ons keep their original calling convention.
+// 1 suspends interpolation. 2..6 request fixed ratios. The options thread reports what it accepted.
+using AdaptiveFgFn = int (*)(int ceiling, int multiplier, int* maximum, int* applied, bool* vsync);
 constexpr int kFgUnavailable = -1, kFgDeclined = -2, kFgWaiting = -3;
 
 // Let fast scenes render past the generation target at 1x. Asking for the full ceiling
@@ -101,6 +104,11 @@ struct Link {
 
 inline Link<DynamicFgFn>& DynamicFg() {
   static Link<DynamicFgFn> link{L"FF7RebirthNpcMotion.addon64", "FF7NM_DynamicFg"};
+  return link;
+}
+
+inline Link<AdaptiveFgFn>& AdaptiveFg() {
+  static Link<AdaptiveFgFn> link{L"FF7RebirthNpcMotion.addon64", "FF7NM_AdaptiveFg"};
   return link;
 }
 

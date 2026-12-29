@@ -47,15 +47,30 @@ rendered frame follow the game's frame generation setting (`r.FrameGeneration.Me
 ## Dynamic DLSS Frame Generation
 
 Enable DLSS Frame Generation in the game's graphics options. In ReShade open **Add-ons → FF7 Rebirth Mods →
-Frame Limit**. Leave the limiter enabled and check **Dynamic DLSS Frame Generation**. The choice is saved.
+Frame Limit**. Leave the limiter enabled. Under **DLSS Frame Generation** choose **Game setting** (default),
+**NVIDIA Dynamic** or **Adaptive**. The choice is saved.
 The overlay shows the display rate, target, current shown and rendered FPS, and the recent multiplier.
 
-**Generation aims for 100 FPS.** This lets a scene running at 115 FPS stay at 1×. NVIDIA decides when to
+**Adaptive** chooses 1× through the maximum supported by the driver (up to 6×). Start with
+**Generated frame value** at 25%. Slide left to keep more real frames, or right for smoother motion.
+At 25% each new rendered frame is worth four generated frames. A repeated image adds nothing.
+For example, 72 rendered plus 72 generated scores 90, so 100 rendered wins. At 0% it stays at 1×.
+Reflex limits output to about 90% of refresh (216 FPS on 240 Hz) or your lower positive limit.
+
+Every quarter second Adaptive estimates the time to render a frame without generation. It uses
+the game's render counter, the number of presents and, when available, NVIDIA Reflex timings for
+GPU work and interpolation. The initial cost estimates come from 4K flight tests and scale with
+output size. Each candidate pays for interpolation and for real frames lost to the output limit.
+Small differences favor the current multiplier. A clear lead needs two consecutive samples and
+a close one needs four. Menus and cuts can briefly suppress generation. At 1× the add-on keeps
+interpolation resources allocated for the next switch. Turn FG off in the game to disable it completely.
+
+**NVIDIA Dynamic** aims for 100 FPS. This lets a scene running at 115 FPS stay at 1×. NVIDIA decides when to
 change the multiplier and may stay at 1× below the target. The separate Reflex limit is
 **75% of refresh up to 144 FPS**, or your lower positive frame limit. That gives 90 FPS at
 120 Hz, 108 at 144 Hz and 144 at 240 Hz. A limit below 100 lowers the generation target too.
 Even with `Limit=0` this mode leaves room for bursts.
-Reflex handles pacing while dynamic mode is active. The usual engine limiter would divide by a
+Reflex handles pacing in both automatic modes. The usual engine limiter would divide by a
 multiplier measured several frames ago.
 
 Use the combined add-on or matching Frame Limit and NPC Motion builds with Streamline 2.14 or later,
@@ -65,13 +80,30 @@ The mod never enables FG on its own or changes a driver profile.
 
 The optional VSync request appears only when Streamline reports support. Leave it off for the lower
 generation target. [NVIDIA documents](https://github.com/NVIDIA-RTX/Streamline/blob/v2.14.16/docs/ProgrammingGuideDLSS_G.md#63-enabling-dynamic-multi-frame-generation)
-that VSync can replace this target with one near refresh. Driver settings take precedence. A target
+that VSync can replace NVIDIA Dynamic's target with one near refresh. Driver settings take precedence. A target
 can be exceeded briefly and cannot guarantee tear-free output.
 
 ### Chapter 12 flight with dynamic generation
 
-About 40 seconds per run on an RTX 5070 Ti, 4K HDR, DLSS Performance, Ray Reconstruction for RT and PT,
-240 Hz G-SYNC, Streamline 2.14.16 and DLSS-G 310.9.16. The driver reported no forced VSync.
+**Adaptive at 25%** with a 216 FPS Reflex limit. Each row covers a separate 47-second run on
+an RTX 5070 Ti at 4K HDR, DLSS Performance, 240 Hz G-SYNC and no forced VSync. Both tracing
+modes used Ray Reconstruction. PresentMon supplied display times. We estimated rendered FPS
+from GPU work with the original lighting and from the spacing of presents with tracing.
+
+| Lighting | Mean rendered FPS | Mean displayed FPS | Highest over 1 s | Highest over 100 ms |
+| --- | ---: | ---: | ---: | ---: |
+| Original | 100.8 | 160.7 | 218 | 230 |
+| Ray tracing | 34.0 | 186.7 | 218 | 240 |
+| Path tracing | 34.0 | 187.6 | 219 | 240 |
+
+With original lighting Adaptive spent 49% of the flight at 1×, 23% at 2× and 27% at 3×.
+In a shot that ran at 120 FPS in the 1× comparison, Adaptive held 1× at 124 FPS. In a shot
+that ran at 113.5 FPS it chose 2×, rendering 92 FPS and displaying 185. Interpolation takes GPU
+time, so doubling the multiplier rarely doubles the original frame rate. The two peak columns
+count displayed frames in rolling windows. These timings cannot establish whether any frame tore.
+
+**Earlier NVIDIA Dynamic tests.** About 40 seconds per run with the same display and graphics
+settings, Streamline 2.14.16 and DLSS-G 310.9.16. The driver reported no forced VSync.
 Streamline accepted Dynamic FG and reported application VSync unavailable, even with the VSync request enabled.
 
 **Why separate the target and limit?** With the game's lighting, asking NVIDIA to reach the full
@@ -181,7 +213,8 @@ Extract the zip into `...\FINAL FANTASY VII REBIRTH\End\Binaries\Win64`, next to
 | --- | --- | --- |
 | `Limit` | -1 | Frames per second the display shows, generated frames included. -1 = 3 below the refresh rate of the display the game is on; 0 = no limit. |
 | `Enabled` | 1 | 1 = use `Limit`, 0 = the game's own frame-rate option. |
-| `DynamicFG` | 0 | Use NVIDIA's dynamic multiplier with the limiter enabled and in-game DLSS Frame Generation on. |
+| `DynamicFG` | 0 | 0 = game setting, 1 = NVIDIA Dynamic, 2 = Adaptive. Both automatic modes require the limiter and in-game DLSS Frame Generation. |
+| `GeneratedFrameWeight` | 25 | Adaptive only. Value of a generated frame as a percentage of a rendered frame (0–100). |
 | `DynamicVSync` | 0 | Also request VSync when Dynamic FG is active and Streamline reports support. |
 | `ToggleKey` | 0 | Virtual-key code that switches between `Limit` and the game's own limit for the session (33 = Page Up). |
 | `TestLimit` | 0 | Testing: a second limit that `ToggleKey` also switches to (`Limit`, `TestLimit`, the game's). |
