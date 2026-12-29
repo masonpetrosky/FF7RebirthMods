@@ -630,12 +630,12 @@ sl::Result DLSSGSetOptionsHook(const sl::ViewportHandle& vp, const sl::DLSSGOpti
     opt.enableUserInterfaceRecomposition = sl::Boolean::eTrue;
     opt.flags |= (1u << 4);  // sl::DLSSGFlags::eEnableFullscreenMenuDetection
   }
-  const int target = opt.mode == sl::DLSSGMode::eOn ? g_requested.load() : 0;
+  const int ceiling = opt.mode == sl::DLSSGMode::eOn ? g_requested.load() : 0;
   const int previous = g_dynamic.load();
   int dynamic = 0;
   // The game repeats its FG options each frame while enabled. Probe once on entry and
   // latch failures until the player switches FG or the dynamic request off.
-  if (!target) {
+  if (!ceiling) {
     g_reflex_declined = false;
   } else if (!g_dynamic_runtime || !g_reflex_ready) {
     dynamic = ff7r::links::kFgWaiting;
@@ -647,9 +647,9 @@ sl::Result DLSSGSetOptionsHook(const sl::ViewportHandle& vp, const sl::DLSSGOpti
     auto request = opt;
     request.structVersion = sl::kStructVersion5;
     request.mode = sl::DLSSGMode::eDynamic;
-    request.dynamicTargetFrameRate = static_cast<float>(target);
+    request.dynamicTargetFrameRate = static_cast<float>(ff7r::links::GenerationTarget(ceiling));
     if (g_orig_dlssg_set_options(vp, request) == sl::Result::eOk) {
-      dynamic = target;
+      dynamic = ceiling;
       opt = request;
     } else {
       dynamic = ff7r::links::kFgDeclined;
@@ -657,7 +657,9 @@ sl::Result DLSSGSetOptionsHook(const sl::ViewportHandle& vp, const sl::DLSSGOpti
   }
   if (previous != dynamic) {
     g_dynamic = dynamic;
-    if (dynamic > 0) Log(0, "Dynamic FG target " + std::to_string(dynamic) + " fps");
+    if (dynamic > 0)
+      Log(0, "Dynamic FG target " + std::to_string(ff7r::links::GenerationTarget(dynamic)) + " fps, Reflex limit " +
+                 std::to_string(dynamic) + " fps");
     else if (dynamic < 0) Log(1, "Dynamic FG unavailable, retaining game FG options.");
   }
   sl::Result result = dynamic > 0 ? sl::Result::eOk : g_orig_dlssg_set_options(vp, modify ? opt : in_opt);

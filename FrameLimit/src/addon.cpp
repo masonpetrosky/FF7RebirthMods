@@ -299,7 +299,9 @@ void LogStats(int64_t now) {
       Format("Shown %.1f fps, rendered %.1f fps, %d per rendered frame (%s); limit: %s, rendered %.2f; the game's "
              "t.MaxFPS %.2f; rhi.SyncInterval %d; r.FrameGeneration.Method %d; Reflex %s; driver: %s.",
              g_shown_fps, g_rendered_fps, g_per_frame, g_counted ? "counted" : "setting",
-             g_dynamic_status > 0 ? Format("Dynamic FG %d via Reflex", g_dynamic_status).c_str()
+             g_dynamic_status > 0
+                 ? Format("Dynamic FG %d, Reflex %d", ff7r::links::GenerationTarget(g_dynamic_status), g_dynamic_status)
+                       .c_str()
              : mode == Mode::game ? "the game's"
                                   : ShownLimitText(mode).c_str(),
              g_rendered_limit, g_game_value, ReadInt(g_sync), ReadInt(g_frame_gen), ReflexNow().c_str(),
@@ -481,8 +483,8 @@ void OnOverlay(effect_runtime*) {
   if (ImGui::Checkbox("Dynamic DLSS Frame Generation", &g_dynamic)) g_part.WriteIniInt(L"DynamicFG", g_dynamic ? 1 : 0);
   ImGui::SetItemTooltip(
       "Enable DLSS Frame Generation in the game. Requires NPC Motion, RTX 50 series or newer,\n"
-      "Streamline 2.14+ and driver support. Targets 75%% of refresh, up to 144 FPS or your lower limit.\n"
-      "Reflex paces the output. Short bursts above the target are possible.");
+      "Streamline 2.14+ and driver support. Aim for 100 FPS with generation. Faster scenes can run at 1x.\n"
+      "Reflex limits output to 75%% of refresh, up to 144 FPS or your lower limit. Brief bursts are possible.");
   if (g_dynamic) {
     if (!on) ImGui::TextUnformatted("Enable the frame limit above to use Dynamic FG.");
     else if (!g_refresh) ImGui::TextUnformatted("Dynamic FG unavailable until the display refresh rate is known.");
@@ -512,7 +514,8 @@ void OnOverlay(effect_runtime*) {
   ImGui::SetItemTooltip("Rounded over recent frames. Dynamic FG can vary between 1x and 6x.");
   if (mode == Mode::game) ImGui::Text("Rendered frames: the game's limit (%.2f per second)", g_rendered_limit);
   else if (g_dynamic_status > 0)
-    ImGui::Text("Dynamic FG + Reflex target: %d FPS on %d Hz", g_dynamic_status, g_refresh);
+    ImGui::Text("Generation target: %d FPS   Reflex limit: %d FPS on %d Hz",
+                ff7r::links::GenerationTarget(g_dynamic_status), g_dynamic_status, g_refresh);
   else if (g_rendered_limit > 0.0f)
     ImGui::Text("Limit: %s, so %.2f rendered", ShownLimitText(mode).c_str(), g_rendered_limit);
   else ImGui::Text("Limit: none");

@@ -152,7 +152,8 @@ arrive separately on mode changes and can precede FG by many frames.
 
 ### Dynamic Frame Generation (2026-12-29)
 
-[Frame Limit](../../FrameLimit/README.md#dynamic-dlss-frame-generation) supplies a target in displayed FPS.
+[Frame Limit](../../FrameLimit/README.md#dynamic-dlss-frame-generation) supplies a Reflex limit in displayed FPS.
+For Streamline's multiplier selection use the lower of 100 FPS and this limit. This gives 1× room to run faster.
 On the game's FG options thread, check the v4 state once on entry. Asking again each frame would consume
 the presented frame count another client may need. Upgrade the game's v3 options to v5 for dynamic mode,
 keeping the independent HUD request. A refused request falls back to the normal HUD and FG path.

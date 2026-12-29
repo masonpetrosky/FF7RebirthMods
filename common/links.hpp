@@ -15,10 +15,16 @@
 
 namespace ff7r::links {
 
-// Frame Limit supplies the requested displayed FPS (0 leaves the game's FG options alone).
-// NPC Motion returns the target accepted by Streamline and its VSync capability.
-using DynamicFgFn = int (*)(int target, bool* vsync);
+// Frame Limit supplies the Reflex ceiling (0 leaves the game's FG options alone).
+// NPC Motion returns the active ceiling and Streamline's VSync capability.
+using DynamicFgFn = int (*)(int ceiling, bool* vsync);
 constexpr int kFgUnavailable = -1, kFgDeclined = -2, kFgWaiting = -3;
+
+// Let fast scenes render past the generation target at 1x. Asking for the full ceiling
+// can make Streamline choose 2x and Reflex cut the simulation rate in half.
+constexpr int GenerationTarget(int ceiling) {
+  return ceiling > 100 ? 100 : ceiling;
+}
 
 // NPC Motion: how many camera cuts the game has made (runs of DLSS evaluations with its history reset, counted at each
 // run's first: the pause menu's opening and its close one each), and whether the latest evaluation had its history

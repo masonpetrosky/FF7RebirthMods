@@ -7,7 +7,11 @@ this page is mostly from 2026-12-26 unless dated later.
 
 For the lighting's v0.1, describe a playable release with known issues. No release has been published.
 The new [Frame Limit option](FrameLimit/README.md#dynamic-dlss-frame-generation) is opt-in. Keep
-the multiplier under Streamline's control with a conservative target and use Reflex to pace it.
+the multiplier under Streamline's control. The player prefers 100 rendered FPS over 72 rendered plus
+72 generated. Ask for 100 FPS and use a separate Reflex limit of 75% of refresh up to 144 FPS.
+In the Chapter 12 flight with the game's lighting this gave 112.7 FPS at 1× (`prefer`), against
+117.1 with FG off (`native`) and 72 rendered at the old 144 target (`light`). The trial log in
+`prefer` prints only the Reflex limit. Later builds print both values.
 Keep VSync a separate choice. The local runtime reported dynamic support but no application VSync
 support. Driver profiles were left alone. See [the hooks and tests](NpcMotion/docs/dlss-models.md#dynamic-frame-generation-2026-12-29).
 
@@ -17,7 +21,9 @@ keeping a backup. Use the combined lighting build with `tools/compare_film.py re
 --seconds 39 --unfilmed --ini LampLog=0 FrameLimit/DynamicFG=1 FrameLimit/LogStats=1 FrameLimit/Limit=237`.
 Repeat separately for RT. Restore the device file after each close along with the rest of the session.
 Use PresentMon display times (QPC plus MsUntilDisplayed). Presents come in groups with generation.
-The earlier `reflex` trial hit the documented Chapter 12 shutdown fault at exe+0xb58879 after recording.
+The `reflex`, `light` and `prefer` trials hit the documented Chapter 12 shutdown fault after recording
+(exe+0xb58879 or exe+0xb5880c). The harness restored and checked saves and installed files each time.
+For longer trials use `--seconds 46` to close at a different point in the scene.
 
 ## Chapter 14 helicopter window (2026-12-29)
 

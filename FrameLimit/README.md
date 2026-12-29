@@ -50,10 +50,13 @@ Enable DLSS Frame Generation in the game's graphics options. In ReShade open **A
 Frame Limit**. Leave the limiter enabled and check **Dynamic DLSS Frame Generation**. The choice is saved.
 The overlay shows the display rate, target, current shown and rendered FPS, and the recent multiplier.
 
-The target is **75% of refresh up to 144 FPS**, or your lower positive frame limit. That gives 90 FPS at
-120 Hz, 108 at 144 Hz and 144 at 240 Hz. Even with `Limit=0` this mode leaves room for bursts.
-NVIDIA chooses how many frames to generate as the scene changes. Reflex handles pacing while dynamic mode
-is active. The usual engine limiter would divide by a multiplier measured several frames ago.
+**Generation aims for 100 FPS.** This lets a scene running at 115 FPS stay at 1×. NVIDIA decides when to
+change the multiplier and may stay at 1× below the target. The separate Reflex limit is
+**75% of refresh up to 144 FPS**, or your lower positive frame limit. That gives 90 FPS at
+120 Hz, 108 at 144 Hz and 144 at 240 Hz. A limit below 100 lowers the generation target too.
+Even with `Limit=0` this mode leaves room for bursts.
+Reflex handles pacing while dynamic mode is active. The usual engine limiter would divide by a
+multiplier measured several frames ago.
 
 Use the combined add-on or matching Frame Limit and NPC Motion builds with Streamline 2.14 or later,
 a supported RTX 50 series or newer GPU and a compatible driver. The game's original Streamline 2.8
@@ -67,9 +70,25 @@ can be exceeded briefly and cannot guarantee tear-free output.
 
 ### Chapter 12 flight with dynamic generation
 
-About 40 seconds per run on an RTX 5070 Ti, 4K HDR, DLSS Performance and Ray Reconstruction,
+About 40 seconds per run on an RTX 5070 Ti, 4K HDR, DLSS Performance, Ray Reconstruction for RT and PT,
 240 Hz G-SYNC, Streamline 2.14.16 and DLSS-G 310.9.16. The driver reported no forced VSync.
 Streamline accepted Dynamic FG and reported application VSync unavailable, even with the VSync request enabled.
+
+**Why separate the target and limit?** With the game's lighting, asking NVIDIA to reach the full
+144 FPS limit traded away about 45 rendered frames a second. With a 100 FPS target the measured
+flight stayed at 1×, including shots in the 90s. Keeping FG available still cost about 4 FPS.
+
+| Game lighting | Rendered FPS | Displayed FPS |
+| --- | ---: | ---: |
+| FG off | 117.1 | 117.1 |
+| 144 target, 144 Reflex limit | 72.0 | 141.5 |
+| **100 target, 144 Reflex limit** | **112.7** | **112.7** |
+
+PresentMon reported hardware composed independent flip at 1× and hardware independent flip with
+generation. Each rendered frame took over 7 ms of GPU work in the 1× runs. With generation, counting
+frames with over 4 ms of GPU work matched the game's rendered frame counter to within 1 FPS.
+
+**Earlier target tests with tracing.** These used higher generation targets than the current setting.
 
 | Run | Mean displayed FPS | Estimated rendered FPS | Highest displayed FPS over 100 ms |
 | --- | ---: | ---: | ---: |
@@ -81,7 +100,7 @@ Streamline accepted Dynamic FG and reported application VSync unavailable, even 
 PresentMon showed Hardware Independent Flip. Count displays by adding the display delay to each present
 timestamp. Estimate rendered frames by counting the groups of presents separated by over 7 ms.
 Moving that threshold to 5 or 9 ms changed the count by at most one. The first trial also had extra logging.
-The final runs both peaked at 158 FPS over one second. Around 1.8% of individual display intervals in those
+The two 144 FPS capped runs both peaked at 158 FPS over one second. Around 1.8% of individual display intervals in those
 runs were shorter than one refresh. These timings cannot establish whether any frame tore.
 
 ## NVIDIA Reflex without frame generation

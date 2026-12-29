@@ -78,12 +78,13 @@ int TestDynamicFg() {
   Check(tick(144) < 0 && received.structVersion == 3 && !probes, "stock runtime retains game options");
   g_dynamic_runtime = g_uir_supported = true;
   Check(tick(144) == 144 && !sync && received.mode == eDynamic && received.structVersion == 5 &&
-            received.dynamicTargetFrameRate == 144 && received.enableUserInterfaceRecomposition == sl::eTrue &&
+            received.dynamicTargetFrameRate == 100 && received.enableUserInterfaceRecomposition == sl::eTrue &&
             received.flags == 18,
-        "dynamic target and Preset B without VSync");
+        "target 100 with room to render faster at 1x, retaining Preset B without VSync");
   Check(pacing.frameLimitUs == 6945 && pacing.mode == 1 && pacing.virtualKey == 124, "keep Reflex options");
   Check(tick(144) == 144 && probes == 1 && updates == 2, "steady state avoids new probes and cap changes");
-  Check(tick(100) == 100 && pacing.frameLimitUs == 10000 && received.dynamicTargetFrameRate == 100, "retarget");
+  Check(tick(90) == 90 && pacing.frameLimitUs == 11112 && received.dynamicTargetFrameRate == 90,
+        "a lower ceiling also lowers the generation target");
   reflex.frameLimitUs = 12000;
   ReflexSetOptionsHook(reflex);
   Check(pacing.frameLimitUs == 12000, "preserve stricter Reflex limit");

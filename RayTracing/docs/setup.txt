@@ -57,7 +57,8 @@ Recommended DLSS setup
 * On supported RTX 50 series setups with Streamline 2.14 or later,
   enable DLSS Frame Generation in the game, then turn on Dynamic DLSS
   Frame Generation in ReShade under Frame Limit. Leave the limiter on.
-  It aims for 75% of refresh up to 144 FPS, or your lower frame limit.
+  Generation aims for 100 FPS. Faster scenes can render at 1x up to
+  75% of refresh, at most 144 FPS or your lower frame limit.
   Check the shown and rendered rates there. VSync can override the
   generation target. Its switch appears only if supported.
 

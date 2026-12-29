@@ -38,8 +38,9 @@ Settings
 * With DLSS Frame Generation on in the game, Frame Limit offers
   Dynamic DLSS Frame Generation. It needs NPC Motion, Streamline
   2.14+ and a compatible RTX 50 series or newer GPU and driver.
-  Leave the limit enabled. It targets 75% of refresh up to 144 FPS
-  or your lower limit. VSync can override the generation target.
+  Leave the limit enabled. Generation aims for 100 FPS. Faster scenes
+  can run at 1x up to the Reflex limit of 75% of refresh, at most
+  144 FPS or your lower limit. VSync can override the generation target.
 * F7 switches the character fix off and on for this session, F5 the DLSS
   jitter, F4 the DLSS pre-exposure. Set a key to 0 in the INI to free it.
 
