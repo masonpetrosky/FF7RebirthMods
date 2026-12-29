@@ -587,7 +587,7 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
     {
       std::lock_guard lock(sky_mutex);
       const float none[3] = {};
-      const bool sunny = ff7rt::LuminanceOf(in.sun_color) > 0;
+      const bool sunny = ff7rt::SunInSky(in.sun_color, in.to_sun);
       ff7rt::shown_sky::SetView(data.view_clip_valid ? data.view_clip : nullptr, sunny ? in.to_sun : none);
       const auto by = sky.Step(in.sun_color, in.to_sun, arrival, static_cast<float>(std::clamp(since, 0.0, 1.0)),
                                ff7rt::shown_sky::Read(), level.sky, g_sky_clouds.load(std::memory_order_relaxed));

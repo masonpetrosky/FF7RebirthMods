@@ -1881,7 +1881,7 @@ as a bound and as a sign of what is indoors: "Get that out of your damn head." I
    the game's clear skies come to 0.5 to 1.7 times what their sun gives (eight chapters), its clouded ones to 2.4 on
    Chapter 5's ship and 8 in the outskirts, seen away from the sun. Clouds count from 1.74 times on and wholly from 2.4,
    by the most that any view of the place has shown. What the picture showed is forgotten at a load, at a cut to another
-   place and under another sun, and as long as none has been seen it is dark. NPC Motion hands us the picture (`ff7r::links::SceneShown`). Its list and that list's device
+   place and under another sun, and as long as none has been seen it is dark. A light from below the ground is no sun. NPC Motion hands us the picture (`ff7r::links::SceneShown`). Its list and that list's device
    are ReShade's own, not the game's: a heap made by the game's device ended the game at its title.
 4. *Daylight indoors is shown as an eye used to the place sees it* (`src/probes.hlsl`, `Eye` and `EyeSettle`;
    `src/day_light.hlsli`). A room by day has a hundredth of the light outside, and to someone in it it looks lit. A

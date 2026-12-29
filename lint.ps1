@@ -63,11 +63,10 @@ try {
       & ruff @ruffArgs
       if ($LASTEXITCODE -ne 0) { $failed++ }
 
-      if ($Fix) {
+      # Only files that were named: the check does not ask for ruff's layout, and over all of them it rewrites 80.
+      if ($Fix -and $pyFiles.Count -gt 0) {
         Write-Host '=== ruff format ===' -ForegroundColor Cyan
-        $fmtArgs = @('format')
-        if ($pyFiles.Count -gt 0) { $fmtArgs += $pyFiles }
-        & ruff @fmtArgs
+        & ruff format @pyFiles
         if ($LASTEXITCODE -ne 0) { $failed++ }
       }
 

@@ -230,6 +230,11 @@ inline void CheckShownSky(Gpu& gpu, Checks& check) {
   check(step(day, lux, up, stays, 1000, grey, rgb) == Sky::By::kSun && LuminanceOf(rgb) == clear, "a darker one shown");
   grey.clear = 0.75f;
   for (float& c : grey.rgb) c = 0.75f * std::exp2(0.801f) * BrightestSky(up) * OfARealSun(lux, up);
+  const float below[3] = {0.73f, 0, -0.68f};
+  Sky cave;
+  check(cave.Step(lux, below, stays, 0.02f, ShownSky{}, rgb) == Sky::By::kNothing && LuminanceOf(rgb) == 0 &&
+            cave.spread().lean[0] == 0,
+        "a light from below the ground");
   Sky some;
   step(some, lux, up, stays, 0.02f, ShownSky{}, rgb);
   check(step(some, lux, up, stays, 0.02f, grey, rgb) == Sky::By::kClouds, "a few clouds");

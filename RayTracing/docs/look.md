@@ -73,13 +73,11 @@ White is what the camera shows as white, 1 / pre-exposure. A lamp's strength is 
 ## Open
 
 - The line of sun in the aircraft's cabin (check 4), and specks of the same light on the fur of Barret's collar.
-- **Chapter 14's helicopter is blue.** Its scene has a "sun" of 2 lux that shines from 43 degrees below the ground, and
-  our rays find the clear sky of it, 0.24 nits. The game's body is dark and greenish. No other opening has such a light.
-  Without that sky (`docs/shelved/chapter14-light-from-below.patch`) the blue is gone, but in four of its 28 pictures
-  with our light the metal has sparks, 28 to 177 to 10,000 pixels (the game and the films before: 0 to 4), with path
-  tracing's direct light alone too. Not known yet: whether they come of the dark sky or of that film's shorter waits
-  after a switch (40 presents for 90). Film it with 90 first.
-- Cured on 2026-12-29: the patches of light that came and went in Cosmo Canyon's inn
+- Cured on 2026-12-29: Chapter 14's blue helicopter. Its scene has a "sun" of 2 lux that shines from 43 degrees below the
+  ground, and our rays found the clear sky of it; such a light is no sun now (`SunInSky`). The body is dark and greenish
+  like the game's. The sparks on its metal in the first film were of that film's short waits after a switch: with 90
+  presents its 16 pictures of ours have 0 to 5 lone dots, and 14 and 29 in the weave of a tie.
+- Cured the same day: the patches of light that came and went in Cosmo Canyon's inn
   ([how](recon.md#light-that-came-and-went-2026-12-29)) and the specks on shaded stone in ray tracing
   ([how](recon.md#two-pixels-one-ray-2026-12-26), "Six apart"). The hair there had once grown some 40% brighter between
   two films a minute apart; in twelve films over two minutes with the cure it stays within 2 to 6%, the view within 0.3%.

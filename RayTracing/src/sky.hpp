@@ -33,6 +33,12 @@ inline float LuminanceOf(const float c[3]) {
 
 constexpr float kLowestSun = 0.08f;  // (at the horizon the air between tells nothing of a sun that is drawn as strong)
 
+// Whether the sky has its light from that sun. A stage light from below the ground (Chapter 14's opening) is none: 6
+// degrees below the horizon ends the twilight that one can read by.
+inline bool SunInSky(const float lux[3], const float to_sun[3]) {
+  return LuminanceOf(lux) > 0 && to_sun[2] > -0.1f;
+}
+
 constexpr float kFewClouds = 1.3f;  // a clear sky with the few clouds of the game's, over one with none
 
 // A part-clouded sky under the whole of a sun at that height: no sky is brighter (nits).
@@ -51,7 +57,7 @@ inline void SkyUnderSun(const float lux[3], const float to_sun[3], float rgb[3])
   // A clear sky's blue, 15,000 K, of luminance 1; what is not that is cloud in the sun's own light.
   constexpr float kClear[3] = {0.785f, 0.993f, 1.706f};
   const float s = std::clamp(to_sun[2], kLowestSun, 1.0f), sun = LuminanceOf(lux);
-  if (!(sun > 0)) {
+  if (!SunInSky(lux, to_sun)) {
     rgb[0] = rgb[1] = rgb[2] = 0;
     return;
   }
@@ -74,7 +80,7 @@ struct SkySpread {
 inline SkySpread SpreadOf(const float lux[3], const float to_sun[3], float nits, float cloud, float behind) {
   constexpr float kGround = 0.2f, kWall = 2.0f / 3;  // (the mean way that a wall's light comes by, along its normal)
   SkySpread spread;
-  const float sun = LuminanceOf(lux), clear = sun > 0 ? (1 - cloud) / kFewClouds : 0;
+  const float sun = SunInSky(lux, to_sun) ? LuminanceOf(lux) : 0, clear = sun > 0 ? (1 - cloud) / kFewClouds : 0;
   // (A sun near the zenith is on no side.)
   const float flat = std::max(std::hypot(to_sun[0], to_sun[1]), 0.5f),
               lean = clear * std::max(1 - behind, 0.0f) / kWall;
@@ -106,7 +112,7 @@ class Sky {
   By Step(const float lux[3], const float to_sun[3], const Arrival& arrival, float seconds, const ShownSky& shown,
           float rgb[3], bool clouds = true) {
     // At another place, or another time of day, the last one's sky holds no more, nor does a look from before.
-    const bool sun = LuminanceOf(lux) > 0;
+    const bool sun = SunInSky(lux, to_sun);
     if (arrival.way != Arrival::Way::kOn || arrival.other_sun || sun != sun_) {
       seen_ = false;
       last_ = shown.look + kLate;
