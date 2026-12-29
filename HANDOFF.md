@@ -39,11 +39,22 @@ then rendered 56 FPS. PresentMon cannot confirm visible tearing. Both per-game p
 restored and checked after the approved comparison. See [the profile lookup note](docs/harness-issues.md).
 The chart and its script are `vsync-flight.png` and `plot_vsync.py` in the local capture folder below.
 
-**How to judge generation.** The player counts generated frames that replace lost renders as waste.
+**How to judge generation.** The player prefers a new real frame to a generated one, and a
+generated frame to a repeated image. Both lost renders and missed opportunities for smoothness
+matter. Keep refresh headroom as a separate constraint.
+
+One possible way to compare runs is to score each new rendered frame at 1, a generated frame
+at 0.25 and a repeated image at 0. This is a trial weight, not a setting or a measured quality
+ratio. Do not deduct lost renders again. In the local `frame_value.py` comparison of 1× with
+the 192 target, 2× wins above a weight of 0.226 in the 113.5 FPS shot, but needs 0.263 in
+the 120.1 FPS shot. At 0.25 the 120 and 192 targets score within one point per second across
+46 seconds. Avoid switching for a narrow advantage. No multiplier policy has changed.
+
+The player counts generated frames that replace lost renders as waste.
 If 100 FPS becomes 72 rendered plus 72 generated, 28 of the 144 displayed frames (19.4%) replace
 lost renders. Compare the gain in displayed FPS alongside that share. In each aligned half second
 count the shortfall from 1×, bounded between zero and the generated count. Sum those counts and
-divide by total displayed frames. Check refresh headroom separately. PresentMon cannot identify
+divide by total displayed frames. PresentMon cannot identify
 which generated frames the player missed.
 
 Against `game100` at 1× over 46 shared seconds, the estimated shares were 3.0% at 120, 12.6% at
