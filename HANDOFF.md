@@ -5,12 +5,23 @@ this page is mostly from 2026-12-26 unless dated later.
 
 ## Hair shadows in sunlight (2026-12-29)
 
-The [hair shadow change](RayTracing/docs/recon.md#hair-under-our-lights-2026-12-24) is in source and the
-separate private `dist/FF7RebirthModsLighting-v0.1.0-hair-local.zip` (`bac185653f7a0936`, filmed add-on
-`818389ae3f8c060b`). The v0.1 ZIP and play installation below are unchanged. Sunlight on skin and eyes
-now follows the opacity of the hair it crosses. The difference in Chapter 7 was clear with path tracing
-and small with shadows and AO. No new settings. The 4K comparison clips, debug run and local analysis
-are under `captures/hair/suncheck/`. Frame generation was off for the comparisons.
+**Approved for the next private lighting build.** Use `dist/FF7RebirthModsLighting-v0.1.1-local.zip`
+(SHA-256 prefix `8ff8d1f88f55dd70`). It includes the [hair shadow change](RayTracing/docs/recon.md#hair-under-our-lights-2026-12-24)
+in `df21021`. Sunlight on skin and eyes now follows the opacity of the hair it crosses. The difference
+in Chapter 7 was clear with path tracing and small with shadows and AO. The 4K comparisons and debug
+run under `captures/hair/suncheck/` used frame generation off.
+
+The [0.1.1 package](tools/README.md#build-verification--deployment) uses the exact filmed add-on
+(`818389ae3f8c060b`) from the trial ZIP `FF7RebirthModsLighting-v0.1.0-hair-local.zip`. Only the add-on
+and [install guide](RayTracing/docs/setup.txt) differ from lighting 0.1.0. When upgrading from that ZIP,
+keep the existing INI and support folder. The archive passed the package check and offline loads with
+the shipped, previous, personal and pre-Adaptive profiles. No INI writes.
+
+A Chapter 12 check with the extracted add-on and the playing profile ran 4K Ray Reconstruction and
+Adaptive FG. All ten multiplier requests succeeded, with all 1,482 reported sun draws covered. No
+errors or new warning types compared with 0.1.0. The game closed normally. The original 0.1.0
+installation, INI and saves matched their pre-test hashes. This was a compatibility check only.
+Log in `captures/hair/suncheck/lighting-0.1.1/ReShade.log`.
 
 ## Dynamic DLSS Frame Generation (2026-12-29)
 
@@ -20,7 +31,7 @@ Keep the game's FG switch and the limiter on for either automatic mode. Fresh in
 `DynamicFG=0` (Game setting) and `DynamicVSync=0`. Existing `DynamicFG=1` selects NVIDIA Dynamic.
 Describe v0.1 as playable with known issues. The package remains private.
 
-The local candidate is `dist/FF7RebirthModsLighting-v0.1.0-local.zip` (SHA-256 prefix
+The 0.1.0 package is `dist/FF7RebirthModsLighting-v0.1.0-local.zip` (SHA-256 prefix
 `aa15d8c3de4190a6`). The ZIP preserves the exact add-on from the flights below even after
 the build directory was rebuilt. ReShade shows the shared
 Combined version 0.3.0. [Build and check the lighting ZIP](tools/README.md) with `-Lighting`.

@@ -9,7 +9,18 @@ The package also includes NPC Motion, DLSS adjustments, Reflex, a display
 frame limiter, 16x anisotropic filtering, Streaming Fix, and Vegetation
 and Hair Fix.
 
-Before you start
+What's new in lighting 0.1.1
+In direct sunlight, hair now casts shadows on skin and eyes according to
+its opacity. Dense locks cast a deeper shadow and gaps let light through.
+This works automatically with ray-traced sun shadows or path tracing.
+
+Upgrading from the lighting 0.1.0 ZIP
+Close the game and back up FF7RebirthMods.addon64 in End\Binaries\Win64.
+Replace that file with the one from this ZIP. Keep your existing
+FF7RebirthMods.ini and FF7RebirthMods folder. No settings have changed.
+To go back, close the game and restore the previous add-on.
+
+New installs and upgrades from other versions
 1. Close the game. In Steam, choose Manage > Browse local files and open
    End\Binaries\Win64. Back up the files and folder you plan to replace.
    Move any older standalone versions of these six add-ons out of Win64.
@@ -119,9 +130,10 @@ Other settings
   set Film Grain to zero in RenoDX (FXFilmGrain=0).
 
 Performance and known issues
-We tested on one PC. With Adaptive at 25% on a 240 Hz display, path
-tracing averaged 34 rendered and 188 displayed FPS in a 47-second
-Chapter 12 flight at 4K HDR with DLSS Performance on an RTX 5070 Ti.
+We tested on one PC. In lighting 0.1.0 with Adaptive at 25% on a 240 Hz
+display, path tracing averaged 34 rendered and 188 displayed FPS in a
+47-second Chapter 12 flight at 4K HDR with DLSS Performance on an
+RTX 5070 Ti.
 The displayed rate includes interpolated frames. We did not measure
 input latency in this flight.
 
