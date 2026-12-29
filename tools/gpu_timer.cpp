@@ -8,9 +8,8 @@
 // QueryPerformanceCounter times of that second (tools/perf_session.py's timeline uses the same clock).
 //
 // Install for a test only (game closed): copy FF7RebirthGpuTimer.addon64 next to ReShade, delete it afterwards.
-// Written 2026-10-31 and built, but not yet run in game: check its ReShade.log lines ("Recognises N modded and M vanilla
-// shaders", one "Pipeline for ..." per pass) on its first use.
-// SPDX-License-Identifier: MIT
+// Written 2026-10-31 and built, but not yet run in game: check its ReShade.log lines ("Recognises N modded and M
+// vanilla shaders", one "Pipeline for ..." per pass) on its first use. SPDX-License-Identifier: MIT
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -18,7 +17,6 @@
 
 #define ImTextureID ImU64
 #include <imgui.h>
-#include <reshade.hpp>
 
 #include <array>
 #include <atomic>
@@ -28,6 +26,7 @@
 #include <fstream>
 #include <map>
 #include <mutex>
+#include <reshade.hpp>
 #include <shared_mutex>
 #include <string>
 #include <unordered_map>
@@ -45,11 +44,16 @@ namespace fs = std::filesystem;
 
 // Target hash -> pass (the injector's ShaderTargets folders and ModifiedShaders packages of game version 1.005).
 const std::map<std::string, std::string> kTargets = {
-    {"F6B2E1B7C2560BAB", "ReflectionEnvironment"}, {"397D5B24B450F2A8", "SampleGI"},
-    {"FF134B6B13E4E273", "DirectionalLight"},      {"C9B3269F5B403EE2", "LocalLight"},
-    {"7266F6A00F286803", "LocalLightIES"},         {"128C0B5CBA1423C7", "SSR"},
-    {"2DE9C0E469AC800C", "PostProcessFog"},        {"2CF9A4ABDBE155F7", "OceanA"},
-    {"8C15EA09D669BE2A", "WaterA"},                {"95E7477DDFFD2F8E", "WaterB"},
+    {"F6B2E1B7C2560BAB", "ReflectionEnvironment"},
+    {"397D5B24B450F2A8", "SampleGI"},
+    {"FF134B6B13E4E273", "DirectionalLight"},
+    {"C9B3269F5B403EE2", "LocalLight"},
+    {"7266F6A00F286803", "LocalLightIES"},
+    {"128C0B5CBA1423C7", "SSR"},
+    {"2DE9C0E469AC800C", "PostProcessFog"},
+    {"2CF9A4ABDBE155F7", "OceanA"},
+    {"8C15EA09D669BE2A", "WaterA"},
+    {"95E7477DDFFD2F8E", "WaterB"},
 };
 
 constexpr uint32_t kSlots = 16;           // frames in flight in the ring of query slots
@@ -57,7 +61,7 @@ constexpr uint32_t kSlotDelay = 8;        // a slot is read this many frames aft
 constexpr uint32_t kPairsPerSlot = 2048;  // timed draws per frame
 constexpr uint32_t kMaxLabels = 64;
 
-std::vector<std::string> g_labels;  // "modded SSR", "vanilla SSR", ...
+std::vector<std::string> g_labels;               // "modded SSR", "vanilla SSR", ...
 std::unordered_map<uint64_t, uint32_t> g_known;  // (shader length << 32 ^ FNV-1a) -> label
 
 std::shared_mutex g_pipelines_mutex;
@@ -68,7 +72,7 @@ query_heap g_heap = {0};
 resource g_readback = {0};  // every timestamp is copied here right after it is written
 uint64_t g_frequency = 0;
 std::atomic<uint32_t> g_frame{0};
-std::array<std::atomic<uint32_t>, kSlots> g_pairs{};                   // pairs allocated per slot
+std::array<std::atomic<uint32_t>, kSlots> g_pairs{};                    // pairs allocated per slot
 std::array<std::array<uint8_t, kPairsPerSlot>, kSlots> g_pair_label{};  // the label of each pair
 std::vector<uint64_t> g_results;
 
@@ -125,8 +129,8 @@ void LoadShaders(const fs::path& dir) {
     const std::string package = "GameVersion1005_" + pass;
     modded += AddShader(injector / "ModifiedShaders" / package / (package + "_Compiled.blob"), "modded " + pass);
   }
-  reshade::log::message(reshade::log::level::info, ("[GpuTimer] Recognises " + std::to_string(modded) +
-                                                    " modded and " + std::to_string(vanilla) + " vanilla shaders.")
+  reshade::log::message(reshade::log::level::info, ("[GpuTimer] Recognises " + std::to_string(modded) + " modded and " +
+                                                    std::to_string(vanilla) + " vanilla shaders.")
                                                        .c_str());
 }
 
@@ -181,8 +185,12 @@ void OnDestroyPipeline(device*, pipeline pipeline) {
   g_pipelines.erase(pipeline.handle);
 }
 
-void OnInitCommandList(command_list* cmd) { cmd->create_private_data<CmdState>(); }
-void OnDestroyCommandList(command_list* cmd) { cmd->destroy_private_data<CmdState>(); }
+void OnInitCommandList(command_list* cmd) {
+  cmd->create_private_data<CmdState>();
+}
+void OnDestroyCommandList(command_list* cmd) {
+  cmd->destroy_private_data<CmdState>();
+}
 void OnResetCommandList(command_list* cmd) {
   if (auto* st = cmd->get_private_data<CmdState>()) st->label = UINT32_MAX;
 }
@@ -240,8 +248,9 @@ void WriteSecond(int64_t now) {
     const std::string& label = g_labels[i];
     const size_t space = label.find(' ');
     const double ms = g_ms[i] / g_frames_read;
-    std::fprintf(f, "%lld,%lld,%u,%s,%s,%.4f,%.2f\n", g_second_start, now, g_frames_read, label.substr(space + 1).c_str(),
-                 label.substr(0, space).c_str(), ms, static_cast<double>(g_draws[i]) / g_frames_read);
+    std::fprintf(f, "%lld,%lld,%u,%s,%s,%.4f,%.2f\n", g_second_start, now, g_frames_read,
+                 label.substr(space + 1).c_str(), label.substr(0, space).c_str(), ms,
+                 static_cast<double>(g_draws[i]) / g_frames_read);
     char part[96];
     std::snprintf(part, sizeof(part), "%s %.2f ms  ", label.c_str(), ms);
     line += part;

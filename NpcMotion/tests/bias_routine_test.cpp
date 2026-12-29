@@ -17,8 +17,8 @@ extern "C" const void* BiasRoutineReturnAddress();
 
 int main() {
   namespace bias = npcmotion::texture_bias;
-  auto* const routine = static_cast<uint8_t*>(
-      VirtualAlloc(nullptr, 2 * bias::kConstantOffset, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+  auto* const routine =
+      static_cast<uint8_t*>(VirtualAlloc(nullptr, 2 * bias::kConstantOffset, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
   if (routine == nullptr) return 1;
   memcpy(routine, bias::kRoutine, sizeof(bias::kRoutine));
   const uint64_t back = reinterpret_cast<uint64_t>(BiasRoutineReturnAddress());

@@ -25,7 +25,7 @@ inline constexpr int32_t kSteps[5] = {33, 50, 58, 66, 100};
 struct Sites {
   size_t upper_begin = 0, upper_end = 0, lower_begin = 0, lower_end = 0;
 };
-inline constexpr size_t kLeaSize = 7;    // the displacement is the last 4 bytes
+inline constexpr size_t kLeaSize = 7;        // the displacement is the last 4 bytes
 inline constexpr size_t kLoopReach = 0x400;  // a loop's end load follows its begin load within this many bytes
 inline constexpr uint8_t kBeginLoad[3] = {0x4C, 0x8D, 0x35};
 inline constexpr uint8_t kEndLoad[3] = {0x48, 0x8D, 0x05};

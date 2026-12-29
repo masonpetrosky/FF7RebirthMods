@@ -11,11 +11,10 @@
 #include <windows.h>
 
 #define RESHADE_API_LIBRARY_EXPORT
-#include <reshade.hpp>
-
 #include <cstdio>
 #include <cstring>
 #include <mutex>
+#include <reshade.hpp>
 #include <string>
 
 namespace {
@@ -58,12 +57,14 @@ void Record(const std::string& line) {
   fflush(g_out);
 }
 
-std::string Quoted(const wchar_t* text) { return text == nullptr ? "(null)" : "\"" + Utf8(text) + "\""; }
+std::string Quoted(const wchar_t* text) {
+  return text == nullptr ? "(null)" : "\"" + Utf8(text) + "\"";
+}
 
 UINT WINAPI TraceGetPrivateProfileIntW(LPCWSTR section, LPCWSTR key, INT fallback, LPCWSTR file) {
   const UINT value = GetPrivateProfileIntW(section, key, fallback, file);
-  Record("ini int [" + Utf8(section) + "] " + Utf8(key) + " (fallback " + std::to_string(fallback) + ") = " +
-         std::to_string(static_cast<int>(value)) + " in " + Utf8(file));
+  Record("ini int [" + Utf8(section) + "] " + Utf8(key) + " (fallback " + std::to_string(fallback) +
+         ") = " + std::to_string(static_cast<int>(value)) + " in " + Utf8(file));
   return value;
 }
 
@@ -92,12 +93,13 @@ void* Replacement(const char* name) {
 // Points the module's imports of the private-profile functions at the ones above.
 void Redirect(HMODULE module) {
   auto* const base = reinterpret_cast<uint8_t*>(module);
-  const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + reinterpret_cast<IMAGE_DOS_HEADER*>(base)->e_lfanew);
+  const auto* nt =
+      reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + reinterpret_cast<IMAGE_DOS_HEADER*>(base)->e_lfanew);
   const IMAGE_DATA_DIRECTORY& imports = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
   if (imports.Size == 0) return;
   for (auto* d = reinterpret_cast<IMAGE_IMPORT_DESCRIPTOR*>(base + imports.VirtualAddress); d->Name != 0; ++d) {
-    const auto* names =
-        reinterpret_cast<const IMAGE_THUNK_DATA64*>(base + (d->OriginalFirstThunk ? d->OriginalFirstThunk : d->FirstThunk));
+    const auto* names = reinterpret_cast<const IMAGE_THUNK_DATA64*>(
+        base + (d->OriginalFirstThunk ? d->OriginalFirstThunk : d->FirstThunk));
     auto* slots = reinterpret_cast<IMAGE_THUNK_DATA64*>(base + d->FirstThunk);
     for (; names->u1.AddressOfData != 0; ++names, ++slots) {
       if (IMAGE_SNAP_BY_ORDINAL64(names->u1.Ordinal)) continue;
@@ -119,9 +121,13 @@ std::string FileName(void* module) {
   return Utf8(slash != nullptr ? slash + 1 : path);
 }
 
-std::string Event(reshade::addon_event ev) { return std::to_string(static_cast<uint32_t>(ev)); }
+std::string Event(reshade::addon_event ev) {
+  return std::to_string(static_cast<uint32_t>(ev));
+}
 
-std::string Title(const char* title) { return title == nullptr ? "(none)" : "\"" + std::string(title) + "\""; }
+std::string Title(const char* title) {
+  return title == nullptr ? "(none)" : "\"" + std::string(title) + "\"";
+}
 
 }  // namespace
 
@@ -133,7 +139,9 @@ extern "C" __declspec(dllexport) bool LoadTraceOpen(const wchar_t* path) {
 }
 
 // A line of the loader's own.
-extern "C" __declspec(dllexport) void LoadTraceNote(const char* line) { Record(line); }
+extern "C" __declspec(dllexport) void LoadTraceNote(const char* line) {
+  Record(line);
+}
 
 extern "C" __declspec(dllexport) void LoadTraceClose() {
   std::lock_guard lock(g_mutex);
@@ -154,7 +162,9 @@ bool ReShadeRegisterAddon(void* module, uint32_t api_version) {
   return true;
 }
 
-void ReShadeUnregisterAddon(void* module) { Record("unregister_addon " + FileName(module)); }
+void ReShadeUnregisterAddon(void* module) {
+  Record("unregister_addon " + FileName(module));
+}
 
 extern "C" __declspec(dllexport) const void* ReShadeGetImGuiFunctionTable(uint32_t version) {
   Record("imgui functions (version " + std::to_string(version) + ")");
@@ -166,11 +176,15 @@ void ReShadeLogMessage(void*, int level, const char* message) {
   Record("log " + std::to_string(level) + " " + (message != nullptr ? message : "(null)"));
 }
 
-void ReShadeRegisterEvent(reshade::addon_event ev, void*) { Record("register_event " + Event(ev)); }
+void ReShadeRegisterEvent(reshade::addon_event ev, void*) {
+  Record("register_event " + Event(ev));
+}
 void ReShadeRegisterEventForAddon(void* module, reshade::addon_event ev, void*) {
   Record("register_event " + Event(ev) + " for " + FileName(module));
 }
-void ReShadeUnregisterEvent(reshade::addon_event ev, void*) { Record("unregister_event " + Event(ev)); }
+void ReShadeUnregisterEvent(reshade::addon_event ev, void*) {
+  Record("unregister_event " + Event(ev));
+}
 void ReShadeUnregisterEventForAddon(void* module, reshade::addon_event ev, void*) {
   Record("unregister_event " + Event(ev) + " for " + FileName(module));
 }
@@ -201,7 +215,8 @@ bool ReShadeGetConfigValue(void*, reshade::api::effect_runtime*, const char* sec
   return false;
 }
 
-void ReShadeSetConfigValue(void*, reshade::api::effect_runtime*, const char* section, const char* key, const char* value) {
+void ReShadeSetConfigValue(void*, reshade::api::effect_runtime*, const char* section, const char* key,
+                           const char* value) {
   Record(std::string("set_config_value [") + (section ? section : "") + "] " + (key ? key : "") + " = " +
          (value ? value : "(null)"));
 }

@@ -5,7 +5,6 @@
 #include <algorithm>
 
 #include "compute.hpp"
-
 #include "kCaptureClearCounters.h"
 #include "kCaptureCut.h"
 #include "kCaptureDecode.h"
@@ -47,9 +46,9 @@ void BindDecode(ID3D12GraphicsCommandList* list, const DecodeInputs& in, const D
   list->SetComputeRootUnorderedAccessView(10, out.soup != 0 ? out.soup : out.mesh_triangles);
   list->SetComputeRootUnorderedAccessView(11, out.counters);
   const uint32_t cull_count = in.cull_data != 0 ? in.cull_count : 0;
-  const uint32_t constants[kDecodeConstants] = {in.entry_count,  in.meshlet_count, in.uvi_count,
-                                                in.prim_count,   in.vertex_count,  in.mesh_count,
-                                                out.soup_triangles, groups_x,     cull_count};
+  const uint32_t constants[kDecodeConstants] = {in.entry_count,     in.meshlet_count, in.uvi_count,
+                                                in.prim_count,      in.vertex_count,  in.mesh_count,
+                                                out.soup_triangles, groups_x,         cull_count};
   list->SetComputeRoot32BitConstants(12, kDecodeConstants, constants, 0);
 }
 
@@ -69,21 +68,27 @@ bool Initialize(ID3D12Device* device, std::string* error) {
          g_decode != nullptr;
 }
 
-bool ready() { return g_cut != nullptr && g_decode != nullptr; }
+bool ready() {
+  return g_cut != nullptr && g_decode != nullptr;
+}
 
 void RecordCut(ID3D12GraphicsCommandList* list, const CutInputs& in, const CutOutputs& out) {
   list->SetComputeRootSignature(g_cut_root);
   const uint32_t prefab_count = in.primitive_infos != 0 ? in.prefab_count : 0;
-  const D3D12_GPU_VIRTUAL_ADDRESS srvs[7] = {in.mesh_infos,    in.current_mips, in.nodes,
-                                             in.lod_groups,    in.group_indices, in.cull_data,
+  const D3D12_GPU_VIRTUAL_ADDRESS srvs[7] = {in.mesh_infos,
+                                             in.current_mips,
+                                             in.nodes,
+                                             in.lod_groups,
+                                             in.group_indices,
+                                             in.cull_data,
                                              prefab_count != 0 ? in.primitive_infos : in.mesh_infos};
   for (UINT i = 0; i < 7; ++i) list->SetComputeRootShaderResourceView(i, srvs[i]);
   list->SetComputeRootUnorderedAccessView(7, out.meshes);
   list->SetComputeRootUnorderedAccessView(8, out.meshlets);
   list->SetComputeRootUnorderedAccessView(9, out.counters);
-  const uint32_t constants[kConstants] = {in.mesh_count,    in.mip_count,     in.node_count,
+  const uint32_t constants[kConstants] = {in.mesh_count,      in.mip_count,   in.node_count,
                                           in.lod_group_count, in.index_count, in.meshlet_count,
-                                          out.capacity,     out.marker,      prefab_count};
+                                          out.capacity,       out.marker,     prefab_count};
   list->SetComputeRoot32BitConstants(10, kConstants, constants, 0);
   list->SetPipelineState(g_clear);
   list->Dispatch(1, 1, 1);
@@ -110,9 +115,10 @@ void RecordDecode(ID3D12GraphicsCommandList* list, const DecodeInputs& in, const
 }
 
 void Shutdown() {
-  for (IUnknown* p : {static_cast<IUnknown*>(g_decode), static_cast<IUnknown*>(g_size),
-                      static_cast<IUnknown*>(g_decode_clear), static_cast<IUnknown*>(g_decode_root),
-                      static_cast<IUnknown*>(g_cut), static_cast<IUnknown*>(g_clear), static_cast<IUnknown*>(g_cut_root)})
+  for (IUnknown* p :
+       {static_cast<IUnknown*>(g_decode), static_cast<IUnknown*>(g_size), static_cast<IUnknown*>(g_decode_clear),
+        static_cast<IUnknown*>(g_decode_root), static_cast<IUnknown*>(g_cut), static_cast<IUnknown*>(g_clear),
+        static_cast<IUnknown*>(g_cut_root)})
     if (p != nullptr) p->Release();
   g_decode = g_size = g_decode_clear = g_cut = g_clear = nullptr;
   g_decode_root = g_cut_root = nullptr;

@@ -26,7 +26,7 @@ class AoTrace {
     ID3D12DescriptorHeap* heap = nullptr;    // holds the table; bound for the pass
     D3D12_GPU_DESCRIPTOR_HANDLE table = {};  // three descriptors: the scene depth, G-buffers A and B
     D3D12_GPU_VIRTUAL_ADDRESS tlas = 0, records = 0, uv_soup = 0, masks = 0, view = 0;
-    uint32_t width = 0, height = 0;          // the view rect's (and Out's pitch: a float a pixel)
+    uint32_t width = 0, height = 0;  // the view rect's (and Out's pitch: a float a pixel)
   };
 
   AoTrace() = default;
@@ -39,8 +39,8 @@ class AoTrace {
   }
 
   bool Initialize(Gpu& gpu, std::string* error) {
-    D3D12_DESCRIPTOR_RANGE1 range = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 3, 0, 0,
-                                     D3D12_DESCRIPTOR_RANGE_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE, 0};
+    D3D12_DESCRIPTOR_RANGE1 range = {
+        D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 3, 0, 0, D3D12_DESCRIPTOR_RANGE_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE, 0};
     const auto none = D3D12_ROOT_DESCRIPTOR_FLAG_NONE;
     std::vector<D3D12_ROOT_PARAMETER1> params = {compute::RootTable(&range)};
     for (UINT i = 1; i <= 4; ++i) params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, i + 2, 0, none));

@@ -36,8 +36,8 @@ int main(int argc, char** argv) {
     const bool bytes = ff7rt::ContainsBytes(code.data(), code.size(), argv[i]);
     ff7r::Binding first, second;
     const bool reflected = reflection.FindPair(code.data(), code.size(), argv[3], argv[i], &first, &second);
-    std::printf("  %-30s name search %-3s  byte search %-3s  reflection %s t%u space%u\n", argv[i], names ? "yes" : "NO",
-                bytes ? "yes" : "no", reflected ? "yes" : "NO", second.reg, second.space);
+    std::printf("  %-30s name search %-3s  byte search %-3s  reflection %s t%u space%u\n", argv[i],
+                names ? "yes" : "NO", bytes ? "yes" : "no", reflected ? "yes" : "NO", second.reg, second.space);
     if (!names || !reflected) ++failures;
   }
   // One parse for all the names: what the add-on pays when the game creates a pipeline.

@@ -2,11 +2,11 @@
 // that collide in their low bits and keys that differ only in their high bits, and a generation count wrapped.
 // SPDX-License-Identifier: MIT
 
+#include "flat_table.hpp"
+
 #include <cstdio>
 #include <random>
 #include <unordered_map>
-
-#include "flat_table.hpp"
 
 int main() {
   std::mt19937_64 random(20261115);
@@ -15,10 +15,14 @@ int main() {
   uint64_t wrong = 0, operations = 0;
   const auto key = [&]() -> uint64_t {
     switch (random() % 4) {
-      case 0: return random() % 64;                                // small keys: many collisions
-      case 1: return (random() % 64) << 56;                        // high bits only
-      case 2: return 0x5EC7000000000000ull | (random() % 2000);    // the tests' section ids
-      default: return random();
+      case 0:
+        return random() % 64;  // small keys: many collisions
+      case 1:
+        return (random() % 64) << 56;  // high bits only
+      case 2:
+        return 0x5EC7000000000000ull | (random() % 2000);  // the tests' section ids
+      default:
+        return random();
     }
   };
   for (int round = 0; round < 200; ++round) {

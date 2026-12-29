@@ -89,8 +89,8 @@ int main() {
   const HANDLE other = Open(other_path, 0);
   Expect(log != INVALID_HANDLE_VALUE && other != INVALID_HANDLE_VALUE, "two files to write to");
   if (log == INVALID_HANDLE_VALUE || other == INVALID_HANDLE_VALUE) return 1;
-  const std::string marked = "12:34:56:789 [12345] | INFO  | [Add-on] [StreamingFix] " + std::string(log_file::kMarker) +
-                             " (and more).\r\n";
+  const std::string marked =
+      "12:34:56:789 [12345] | INFO  | [Add-on] [StreamingFix] " + std::string(log_file::kMarker) + " (and more).\r\n";
   const std::string plain = "12:34:56:789 [12345] | INFO  | a line of somebody else's\r\n";
   HANDLE found = log_file::WrittenTo(self, [&] {
     Write(other, plain);
@@ -149,7 +149,8 @@ int main() {
   const HANDLE event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
   Expect(!log_file::WriteThrough(event).has_value() && !log_file::SetWriteThrough(event, false),
          "an event has no such mode: refused");
-  Expect(!log_file::WriteThrough(GetCurrentProcess()).has_value() && !log_file::SetWriteThrough(GetCurrentProcess(), false),
+  Expect(!log_file::WriteThrough(GetCurrentProcess()).has_value() &&
+             !log_file::SetWriteThrough(GetCurrentProcess(), false),
          "nor has a process");
   Expect(log_file::PathOf(event).empty(), "nor a path");
 

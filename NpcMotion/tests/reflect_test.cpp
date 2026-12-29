@@ -26,8 +26,8 @@ int wmain(int argc, wchar_t** argv) {
     std::ifstream file(argv[i], std::ios::binary);
     const std::vector<char> code((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
     ff7r::Binding current, previous;
-    const bool ok = reflection.FindPair(code.data(), code.size(), "BoneMatrices", "PreviousBoneMatrices", &current,
-                                        &previous);
+    const bool ok =
+        reflection.FindPair(code.data(), code.size(), "BoneMatrices", "PreviousBoneMatrices", &current, &previous);
     ff7r::Binding view;
     uint32_t jitter_offset = 0;
     const bool has_view =
@@ -36,8 +36,7 @@ int wmain(int argc, wchar_t** argv) {
       wprintf(L"%s: BoneMatrices t%u space%u, PreviousBoneMatrices t%u space%u, View %s b%u space%u, jitter at %u\n",
               argv[i], current.reg, current.space, previous.reg, previous.space, has_view ? L"found" : L"missing",
               view.reg, view.space, jitter_offset);
-    else
-      wprintf(L"%s: not found\n", argv[i]);
+    else wprintf(L"%s: not found\n", argv[i]);
     failures += ok ? 0 : 1;
   }
   return failures;

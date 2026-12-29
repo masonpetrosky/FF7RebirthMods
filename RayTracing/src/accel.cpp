@@ -18,9 +18,9 @@ D3D12_RAYTRACING_GEOMETRY_DESC SoupDesc(const SoupGeometry& geometry, D3D12_RAYT
   return d;
 }
 
-D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS BottomLevel(D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAGS flags,
-                                                                 const D3D12_RAYTRACING_GEOMETRY_DESC* descs,
-                                                                 size_t count) {
+D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS BottomLevel(
+    D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAGS flags, const D3D12_RAYTRACING_GEOMETRY_DESC* descs,
+    size_t count) {
   D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs = {};
   inputs.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;
   inputs.Flags = flags;

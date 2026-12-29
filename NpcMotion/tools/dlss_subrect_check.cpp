@@ -19,7 +19,6 @@
 #include <windows.h>
 #include <d3d12.h>
 #include <dxgi1_6.h>
-
 #include <nvsdk_ngx.h>
 #include <nvsdk_ngx_helpers.h>
 
@@ -249,7 +248,8 @@ Result Run(NVSDK_NGX_Parameter* params, Upload& up, ID3D12Resource* output, ID3D
   Submit();
 
   const auto srv = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-  ID3D12Resource* color = Texture(c.render_w, c.render_h, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D12_RESOURCE_FLAG_NONE, srv);
+  ID3D12Resource* color =
+      Texture(c.render_w, c.render_h, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D12_RESOURCE_FLAG_NONE, srv);
   ID3D12Resource* depth = Texture(c.render_w, c.render_h, DXGI_FORMAT_R32_FLOAT, D3D12_RESOURCE_FLAG_NONE, srv);
   ID3D12Resource* motion = Texture(c.render_w, c.render_h, DXGI_FORMAT_R16G16_FLOAT, D3D12_RESOURCE_FLAG_NONE, srv);
   FillTexture(up, depth, c.render_w, c.render_h, srv, [&](UINT, uint8_t* row) {
@@ -257,7 +257,8 @@ Result Run(NVSDK_NGX_Parameter* params, Upload& up, ID3D12Resource* output, ID3D
     for (UINT x = 0; x < c.render_w; ++x) std::memcpy(row + 4 * x, &d, 4);
   });
   Submit();
-  FillTexture(up, motion, c.render_w, c.render_h, srv, [&](UINT, uint8_t* row) { std::memset(row, 0, 4 * c.render_w); });
+  FillTexture(up, motion, c.render_w, c.render_h, srv,
+              [&](UINT, uint8_t* row) { std::memset(row, 0, 4 * c.render_w); });
   Submit();
 
   for (int i = 0; i < frames; ++i) {
@@ -307,7 +308,8 @@ Result Run(NVSDK_NGX_Parameter* params, Upload& up, ID3D12Resource* output, ID3D
   std::vector<double> rows(kOutH), right_rows(kOutH), blocks(static_cast<size_t>(bx_n) * by_n, 0.0);
   std::vector<double> block_rows(static_cast<size_t>(kOutH) * bx_n, 0.0);
   ParallelRows(kOutH, [&](UINT y) {
-    const auto* px = reinterpret_cast<const uint16_t*>(mapped + out_fp.Offset + static_cast<size_t>(y) * out_fp.Footprint.RowPitch);
+    const auto* px =
+        reinterpret_cast<const uint16_t*>(mapped + out_fp.Offset + static_cast<size_t>(y) * out_fp.Footprint.RowPitch);
     double sum = 0, right = 0;
     for (UINT x = 0; x < kOutW; ++x) {
       const double e = std::fabs(FromHalf(px[4 * x]) - g_truth[static_cast<size_t>(y) * kOutW + x]);
@@ -340,12 +342,18 @@ Result Run(NVSDK_NGX_Parameter* params, Upload& up, ID3D12Resource* output, ID3D
 
 const char* QualityName(NVSDK_NGX_PerfQuality_Value q) {
   switch (q) {
-    case NVSDK_NGX_PerfQuality_Value_MaxPerf: return "Performance";
-    case NVSDK_NGX_PerfQuality_Value_Balanced: return "Balanced";
-    case NVSDK_NGX_PerfQuality_Value_MaxQuality: return "Quality";
-    case NVSDK_NGX_PerfQuality_Value_UltraPerformance: return "UltraPerf";
-    case NVSDK_NGX_PerfQuality_Value_UltraQuality: return "UltraQuality";
-    case NVSDK_NGX_PerfQuality_Value_DLAA: return "DLAA";
+    case NVSDK_NGX_PerfQuality_Value_MaxPerf:
+      return "Performance";
+    case NVSDK_NGX_PerfQuality_Value_Balanced:
+      return "Balanced";
+    case NVSDK_NGX_PerfQuality_Value_MaxQuality:
+      return "Quality";
+    case NVSDK_NGX_PerfQuality_Value_UltraPerformance:
+      return "UltraPerf";
+    case NVSDK_NGX_PerfQuality_Value_UltraQuality:
+      return "UltraQuality";
+    case NVSDK_NGX_PerfQuality_Value_DLAA:
+      return "DLAA";
   }
   return "?";
 }
@@ -404,8 +412,8 @@ int main(int argc, char** argv) {
   // What NGX reports per quality mode: the optimal render size the game creates the feature for, and the range.
   const NVSDK_NGX_PerfQuality_Value modes[] = {
       NVSDK_NGX_PerfQuality_Value_UltraPerformance, NVSDK_NGX_PerfQuality_Value_MaxPerf,
-      NVSDK_NGX_PerfQuality_Value_Balanced, NVSDK_NGX_PerfQuality_Value_MaxQuality,
-      NVSDK_NGX_PerfQuality_Value_UltraQuality, NVSDK_NGX_PerfQuality_Value_DLAA};
+      NVSDK_NGX_PerfQuality_Value_Balanced,         NVSDK_NGX_PerfQuality_Value_MaxQuality,
+      NVSDK_NGX_PerfQuality_Value_UltraQuality,     NVSDK_NGX_PerfQuality_Value_DLAA};
   const unsigned outputs[][2] = {{3840, 2160}, {2560, 1440}, {1920, 1080}};
   for (const auto& o : outputs) {
     std::printf("optimal settings at %ux%u\n", o[0], o[1]);
@@ -479,9 +487,8 @@ int main(int argc, char** argv) {
     for (const Case& c : cases) {
       const Result r = Run(params, up, output, readback, out_fp, c, preset, frames, sign);
       std::printf("%-32s %-6s %4ux%-6u %4ux%-6u 0x%08x  0x%08x  %8.5f %8.5f %8.5f %8.5f\n", c.name,
-                  preset_names[preset], c.create_w, c.create_h, c.render_w, c.render_h,
-                  static_cast<unsigned>(r.create), static_cast<unsigned>(r.evaluate), r.mae, r.right, r.bottom,
-                  r.worst_block);
+                  preset_names[preset], c.create_w, c.create_h, c.render_w, c.render_h, static_cast<unsigned>(r.create),
+                  static_cast<unsigned>(r.evaluate), r.mae, r.right, r.bottom, r.worst_block);
       std::fflush(stdout);
     }
   }

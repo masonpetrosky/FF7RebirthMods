@@ -20,10 +20,10 @@
 #include <vector>
 
 #include "accel.hpp"
-#include "ray_passes.hpp"
 #include "capture.hpp"
 #include "compute.hpp"
 #include "gpu.hpp"
+#include "ray_passes.hpp"
 
 namespace {
 
@@ -33,11 +33,21 @@ using ff7rt::test::ReadArray;
 struct Vec {
   double x, y, z;
 };
-Vec operator+(Vec a, Vec b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
-Vec operator-(Vec a, Vec b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
-Vec operator*(double s, Vec a) { return {s * a.x, s * a.y, s * a.z}; }
-Vec Cross(Vec a, Vec b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
-double Dot(Vec a, Vec b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+Vec operator+(Vec a, Vec b) {
+  return {a.x + b.x, a.y + b.y, a.z + b.z};
+}
+Vec operator-(Vec a, Vec b) {
+  return {a.x - b.x, a.y - b.y, a.z - b.z};
+}
+Vec operator*(double s, Vec a) {
+  return {s * a.x, s * a.y, s * a.z};
+}
+Vec Cross(Vec a, Vec b) {
+  return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+}
+double Dot(Vec a, Vec b) {
+  return a.x * b.x + a.y * b.y + a.z * b.z;
+}
 
 struct Tri {
   Vec v0, e1, e2;
@@ -85,7 +95,9 @@ std::vector<Hit> TraceAll(const std::vector<Tri>& tris, const std::vector<float>
   return hits;
 }
 
-Tri MakeTri(Vec a, Vec b, Vec c, uint32_t instance, uint32_t primitive) { return {a, b - a, c - a, instance, primitive}; }
+Tri MakeTri(Vec a, Vec b, Vec c, uint32_t instance, uint32_t primitive) {
+  return {a, b - a, c - a, instance, primitive};
+}
 
 // The game's mesh shader: rotate(q, p) = p + w t + q x t with t = 2 q x p.
 Vec Rotate(const float q[4], Vec p) {
@@ -123,9 +135,10 @@ Compare CompareHits(const std::vector<uint32_t>& gpu, const std::vector<Hit>& re
 
 bool Report(const char* label, const Compare& c, bool ids) {
   const bool pass = c.hit_disagree * 1000 <= c.rays && c.t_off * 1000 <= c.both_hit;
-  std::printf("  %-22s %6zu rays: %6zu hit by both, %4zu disagree on hit or miss, %4zu off in distance (worst %.2g "
-              "relative)",
-              label, c.rays, c.both_hit, c.hit_disagree, c.t_off, c.worst);
+  std::printf(
+      "  %-22s %6zu rays: %6zu hit by both, %4zu disagree on hit or miss, %4zu off in distance (worst %.2g "
+      "relative)",
+      label, c.rays, c.both_hit, c.hit_disagree, c.t_off, c.worst);
   if (ids) std::printf(", %4zu other triangle", c.id_off);
   std::printf(": %s\n", pass ? "ok" : "WRONG");
   return pass;
@@ -188,8 +201,8 @@ bool Decode(Gpu& gpu, Group& g) {
   g.soup = gpu.ReadArray<float>(g.soup_buffer, size_t{total} * 9);
   const std::vector<uint32_t> c = gpu.ReadArray<uint32_t>(counters, 4);
   for (ID3D12Resource* r : keep) r->Release();
-  std::printf("group %u: %u meshes, %u entries, %u triangles; decode counters %u %u %u %u\n", g.element,
-              in.mesh_count, in.entry_count, total, c[0], c[1], c[2], c[3]);
+  std::printf("group %u: %u meshes, %u entries, %u triangles; decode counters %u %u %u %u\n", g.element, in.mesh_count,
+              in.entry_count, total, c[0], c[1], c[2], c[3]);
   return c[0] == 0 && c[1] == 0 && c[2] == total && c[3] == 0;
 }
 
@@ -260,7 +273,8 @@ int main(int argc, char** argv) {
   for (const Group& g : groups) {
     for (size_t m = 0; m < g.mesh_triangles.size(); ++m) {
       Blas b;
-      b.geometries.push_back({g.soup_buffer->GetGPUVirtualAddress() + UINT64{g.mesh_base[m]} * 36, g.mesh_triangles[m]});
+      b.geometries.push_back(
+          {g.soup_buffer->GetGPUVirtualAddress() + UINT64{g.mesh_base[m]} * 36, g.mesh_triangles[m]});
       b.inputs = ff7rt::accel::BlasInputs(b.geometries, &b.descs);
       D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info = {};
       device5->GetRaytracingAccelerationStructurePrebuildInfo(&b.inputs, &info);
@@ -273,7 +287,8 @@ int main(int argc, char** argv) {
   }
   for (Blas& b : blases) b.inputs.pGeometryDescs = b.descs.data();  // the vector moved
   ID3D12Resource* blas_buffer = gpu.Accel(blas_bytes);
-  ID3D12Resource* scratch = gpu.Buffer(D3D12_HEAP_TYPE_DEFAULT, scratch_bytes, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+  ID3D12Resource* scratch =
+      gpu.Buffer(D3D12_HEAP_TYPE_DEFAULT, scratch_bytes, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
   gpu.Run([&](ID3D12GraphicsCommandList* list) {
     ID3D12GraphicsCommandList4* list4 = nullptr;
     list->QueryInterface(IID_PPV_ARGS(&list4));
@@ -314,19 +329,19 @@ int main(int argc, char** argv) {
   in.group_count = static_cast<uint32_t>(groups.size());
   std::copy(scene.begin(), scene.begin() + 3, in.environment_origin);
   std::copy(scene.begin() + 3, scene.begin() + 6, in.pre_view_translation);
-  ID3D12Resource* descs = gpu.Buffer(D3D12_HEAP_TYPE_DEFAULT, size_t{instance_count} * 64,
-                                     D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+  ID3D12Resource* descs =
+      gpu.Buffer(D3D12_HEAP_TYPE_DEFAULT, size_t{instance_count} * 64, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
   const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS tlas_inputs =
       ff7rt::accel::TlasInputs(descs->GetGPUVirtualAddress(), instance_count);
   D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO tlas_info = {};
   device5->GetRaytracingAccelerationStructurePrebuildInfo(&tlas_inputs, &tlas_info);
   ID3D12Resource* tlas = gpu.Accel(tlas_info.ResultDataMaxSizeInBytes);
-  ID3D12Resource* tlas_scratch = gpu.Buffer(D3D12_HEAP_TYPE_DEFAULT, tlas_info.ScratchDataSizeInBytes,
-                                            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+  ID3D12Resource* tlas_scratch =
+      gpu.Buffer(D3D12_HEAP_TYPE_DEFAULT, tlas_info.ScratchDataSizeInBytes, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
   const uint32_t ray_count = static_cast<uint32_t>(rays.size() / 8);
   ID3D12Resource* ray_buffer = gpu.Upload(rays);
-  ID3D12Resource* hits = gpu.Buffer(D3D12_HEAP_TYPE_DEFAULT, size_t{ray_count} * 16,
-                                    D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+  ID3D12Resource* hits =
+      gpu.Buffer(D3D12_HEAP_TYPE_DEFAULT, size_t{ray_count} * 16, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
   gpu.Run([&](ID3D12GraphicsCommandList* list) {
     ID3D12GraphicsCommandList4* list4 = nullptr;
     list->QueryInterface(IID_PPV_ARGS(&list4));
@@ -340,7 +355,7 @@ int main(int argc, char** argv) {
     list4->BuildRaytracingAccelerationStructure(&desc, 0, nullptr);
     ff7rt::compute::UavBarrier(list);  // the TLAS is read next
     ff7rt::test::RecordRayTest(list, tlas->GetGPUVirtualAddress(), ray_buffer->GetGPUVirtualAddress(), ray_count,
-                                hits->GetGPUVirtualAddress());
+                               hits->GetGPUVirtualAddress());
     list4->Release();
   });
   const std::vector<uint32_t> gpu_hits = gpu.ReadArray<uint32_t>(hits, size_t{ray_count} * 4);
@@ -355,11 +370,13 @@ int main(int argc, char** argv) {
     const float* q = cp + 4;
     const float* origin = groups[instance_table[i * 4 + 1]].origin;
     float t[3];
-    for (int k = 0; k < 3; ++k) t[k] = in.pre_view_translation[k] + ((cp[1 + k] + origin[k]) + in.environment_origin[k]);
+    for (int k = 0; k < 3; ++k)
+      t[k] = in.pre_view_translation[k] + ((cp[1 + k] + origin[k]) + in.environment_origin[k]);
     const float* d = reinterpret_cast<const float*>(&got_descs[size_t{i} * 16]);
-    const float rot[3][3] = {{1 - 2 * (q[1] * q[1] + q[2] * q[2]), 2 * (q[0] * q[1] - q[3] * q[2]), 2 * (q[0] * q[2] + q[3] * q[1])},
-                             {2 * (q[0] * q[1] + q[3] * q[2]), 1 - 2 * (q[0] * q[0] + q[2] * q[2]), 2 * (q[1] * q[2] - q[3] * q[0])},
-                             {2 * (q[0] * q[2] - q[3] * q[1]), 2 * (q[1] * q[2] + q[3] * q[0]), 1 - 2 * (q[0] * q[0] + q[1] * q[1])}};
+    const float rot[3][3] = {
+        {1 - 2 * (q[1] * q[1] + q[2] * q[2]), 2 * (q[0] * q[1] - q[3] * q[2]), 2 * (q[0] * q[2] + q[3] * q[1])},
+        {2 * (q[0] * q[1] + q[3] * q[2]), 1 - 2 * (q[0] * q[0] + q[2] * q[2]), 2 * (q[1] * q[2] - q[3] * q[0])},
+        {2 * (q[0] * q[2] - q[3] * q[1]), 2 * (q[1] * q[2] + q[3] * q[0]), 1 - 2 * (q[0] * q[0] + q[1] * q[1])}};
     // Hit group contribution 0; flags TRIANGLE_FRONT_COUNTERCLOCKWISE (0x2: the game's winding, docs/recon.md).
     bool ok = got_descs[i * 16 + 12] == (i | 0xFF000000u) && got_descs[i * 16 + 13] == 0x02000000u &&
               (UINT64{got_descs[i * 16 + 15]} << 32 | got_descs[i * 16 + 14]) == blas_table[i];

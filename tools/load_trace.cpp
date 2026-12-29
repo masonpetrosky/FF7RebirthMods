@@ -37,7 +37,9 @@ std::wstring FileName(const std::wstring& path) {
   return slash == std::wstring::npos ? path : path.substr(slash + 1);
 }
 
-void Note(const std::string& line) { g_note(("loader: " + line).c_str()); }
+void Note(const std::string& line) {
+  g_note(("loader: " + line).c_str());
+}
 
 // The text an exported `const char* NAME` points to, or "(none)".
 std::string ExportedText(HMODULE module, const char* name) {

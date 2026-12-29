@@ -8,11 +8,10 @@
 
 #pragma once
 
-#include <reshade.hpp>
-
 #include <concurrent_unordered_map.h>
 
 #include <cstdint>
+#include <reshade.hpp>
 #include <string>
 #include <vector>
 
@@ -38,8 +37,8 @@ class Layouts {
     uint32_t binding = 0;
   };
   bool LocateShaderResource(reshade::api::pipeline_layout layout,
-                            const std::vector<reshade::api::descriptor_table>& tables,
-                            reshade::api::shader_stage stage, uint32_t reg, uint32_t space, Slot* slot) const {
+                            const std::vector<reshade::api::descriptor_table>& tables, reshade::api::shader_stage stage,
+                            uint32_t reg, uint32_t space, Slot* slot) const {
     return Locate(layout, tables, stage, reg, space, false, slot);
   }
   // The same for the unordered access view of register u`reg` (Ray Tracing's stage 5 writes SampleGI's B through it).

@@ -52,14 +52,22 @@ bool IsPush(pipeline_layout_param_type type) {
 
 const char* TypeName(descriptor_type type) {
   switch (type) {
-    case descriptor_type::sampler: return "sampler";
-    case descriptor_type::sampler_with_resource_view: return "sampler+srv";
-    case descriptor_type::shader_resource_view: return "srv";
-    case descriptor_type::unordered_access_view: return "uav";
-    case descriptor_type::buffer_shader_resource_view: return "buffer-srv";
-    case descriptor_type::buffer_unordered_access_view: return "buffer-uav";
-    case descriptor_type::constant_buffer: return "cbv";
-    default: return "other";
+    case descriptor_type::sampler:
+      return "sampler";
+    case descriptor_type::sampler_with_resource_view:
+      return "sampler+srv";
+    case descriptor_type::shader_resource_view:
+      return "srv";
+    case descriptor_type::unordered_access_view:
+      return "uav";
+    case descriptor_type::buffer_shader_resource_view:
+      return "buffer-srv";
+    case descriptor_type::buffer_unordered_access_view:
+      return "buffer-uav";
+    case descriptor_type::constant_buffer:
+      return "cbv";
+    default:
+      return "other";
   }
 }
 
@@ -92,7 +100,9 @@ void Layouts::UnregisterEvents() {
   reshade::unregister_event<reshade::addon_event::destroy_pipeline_layout>(OnDestroyPipelineLayout);
 }
 
-const Layouts* Layouts::Of(device* device) { return Find(device); }
+const Layouts* Layouts::Of(device* device) {
+  return Find(device);
+}
 
 Layouts* Layouts::Find(device* device) {
   uint64_t data = 0;

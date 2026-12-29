@@ -1,5 +1,6 @@
 // Offline check of game_passes.hpp on shader containers dumped from a capture:
-// pass_test <dxcompiler folder> <container> <expected: culling|LOD|meshlet|base|masked|shadow|none> [<container> <expected>
+// pass_test <dxcompiler folder> <container> <expected: culling|LOD|meshlet|base|masked|shadow|none> [<container>
+// <expected>
 // ...] (shadow: the environment's shadow depth mesh passes)
 // A mesh shader the masked prepass's declarations match counts as the masked prepass only with a pixel shader that
 // reads the masks: shader_Pixel.bin beside the container (as the add-on decides per pipeline).
