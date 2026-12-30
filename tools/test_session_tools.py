@@ -511,10 +511,10 @@ def test_opening(root):
     panel = np.full((80, 270), 2.0)
     panel[:, 193] = 0.1
     panel[:, 211:225] = 3.0
-    assert tour.door_panel(panel, 190) == (193, 3.0)
+    assert tour.door_panel(panel, 190) == (193, 3.0, 2.0)
     panel[:, 193] = 2.0
     panel[:, 194] = 0.1
-    assert tour.door_panel(panel, 193) == (194, 3.0)
+    assert tour.door_panel(panel, 193) == (194, 3.0, 2.0)
     # Median channel shares, not mean brightness or a ratio taken before the median.
     hair = np.array([[[1.0, 2.0, 1.0], [1.0, 2.0, 1.0], [1.0, 30.0, 1.0]]])
     np.testing.assert_allclose(tour.hair_sample(hair), (80 * 1.7152, 50))

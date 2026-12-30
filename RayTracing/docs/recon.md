@@ -3602,3 +3602,8 @@ No sudden late jump in either run. The gradual fall leaves the first panel sampl
 78% above the late mean, well outside 5%. Compare the same moving view with game lighting
 before attributing this to our probes. Both starts had warm hair without an isolated pink
 frame. Report the fixed hair box only through frame three. By frame 14 it shows the wall.
+
+The neighbouring panel 36–23 pixels left of the groove fell too. Its first sample exceeded
+the late mean by 30% and 74%. Divide the right-to-left ratio each frame by the ratio of
+the two late means. It stayed within 5% of one in both films. Look for a shared change
+before treating the right panel in isolation.

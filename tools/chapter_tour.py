@@ -295,12 +295,13 @@ def door_panel(light, previous):
     if previous < 12 or previous + 12 >= len(cols):
         raise ValueError("Door search outside strip")
     groove = int(np.argmin(cols[previous - 12 : previous + 13])) + previous - 12
-    if abs(groove - previous) == 12 or groove + 32 > len(cols):
+    if abs(groove - previous) == 12 or groove < 36 or groove + 32 > len(cols):
         raise ValueError("Lost the door groove at the edge of the search")
     panel = float(np.median(light[:, groove + 18 : groove + 32]))
     if not 0 <= cols[groove] < 0.7 * panel:
         raise ValueError("No distinct groove beside the panel")
-    return groove, panel
+    left = float(np.median(light[:, groove - 36 : groove - 22]))
+    return groove, panel, left
 
 
 def hair_sample(rgb):
@@ -318,14 +319,14 @@ def inn(args):
         door = []
         for i in frames:
             light = luminance_nits(film.frame(m, raw, size, i, strip))
-            groove, panel = door_panel(light, groove)
-            door.append((groove + 3570, panel))
+            groove, panel, left = door_panel(light, groove)
+            door.append((groove + 3570, panel, left))
         m, raw, size, _, frames = burst(folder, "cuts", 6)
         patch = inn_patch(m, (2400, 943, 2770, 1144))
         print(f"{folder}  shot 5 door            shot 6 fixed hair box")
-        print("frame   groove x   panel nits    median nits   green share")
-        for n, ((x, nits), i) in enumerate(zip(door, frames, strict=True)):
-            line = f"{n:5} {x:10} {nits:12.3f}"
+        print("frame   groove x   right nits   left nits    median nits   green share")
+        for n, ((x, nits, left), i) in enumerate(zip(door, frames, strict=True)):
+            line = f"{n:5} {x:10} {nits:12.3f} {left:11.3f}"
             if n < 4:
                 med, green = hair_sample(film.frame(m, raw, size, i, patch))
                 line += f" {med:14.2f} {green:12.2f}%"
