@@ -658,11 +658,11 @@ int CheckKeptLight(Gpu& gpu) {
   SoftEdges::Settings settings;
   settings.velocity = velocity;
   // One frame: the light left of `edge` and right of it, the card moved by `step` pixels since the frame before.
-  const auto run = [&](float left, float right, int edge, int step, float depth) {
+  const auto run = [&](float left, float right, int edge, int step, float depth, int opacity = 255) {
     const float moved = static_cast<float>(step) / kW / 0.5f * (0.499f * 0.5f) + 32767.0f / 65535.0f;
     const float motion[4] = {moved, 32767.0f / 65535.0f, 0, 0};
     gpu.cmd->ClearRenderTargetView(rtv, motion, 0, nullptr);
-    const Strand strand = MakeStrand(188, 255, 0, 0, depth);
+    const Strand strand = MakeStrand(188, opacity, 0, 0, depth);
     const Color wall = {{0.25f, 0.25f, 0.25f, 1.0f}};
     frame.soft.Clear(gpu.cmd);
     frame.Paint(Draw({strand}, 0.01f, wall, 0.1f, left), {{0, 0, edge, kH}}, false);
@@ -722,6 +722,17 @@ int CheckKeptLight(Gpu& gpu) {
   settings.present += 12;
   check("a long pause", run(1, 1, kMiddle, 0, 0.05f)[kMiddle], 1);
   check("another depth", run(3, 3, kMiddle, 0, 0.07f)[kMiddle], 3);
+  // Reconstruction needs the raw noise on opaque scenery drawn by the same shaders as hair.
+  settings.noise = 1;
+  warm();
+  const auto raw = run(1, 3, kMiddle, 0, 0.05f);
+  check("opaque, dark side", raw[kMiddle - 1], 1);
+  check("opaque, bright side", raw[kMiddle], 3);
+  settings.present += 100;
+  for (int i = 0; i < kFrames; ++i) run(2, 2, kMiddle, 0, 0.05f, 254);
+  check("nearly opaque still keeps light", run(1, 1, kMiddle, 0, 0.05f, 254)[kMiddle], change);
+  settings.noise = 0;
+  settings.present += 100;
   run(1, 3, 60, 0, 0.05f);
   int edge = 60;
   for (int i = 0; i < kFrames; ++i) run(1, 3, edge += kStep, kStep, 0.05f);

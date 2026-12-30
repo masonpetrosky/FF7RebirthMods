@@ -258,6 +258,21 @@ still rejects individual samples by depth and motion.
 presents (expected 1). Previously five and six gave 0.998 and the skipped
 blend gave 1.937.
 
+## Opaque surfaces
+
+The game's dither shaders also draw [solid cabin panels](../../RayTracing/docs/recon.md#opaque-cabin-surfaces).
+When the scene contains ray noise, Resolve leaves the original pixel
+for Ray Reconstruction if the first layer has full opacity throughout
+its 3×3 neighbourhood and its draw ID matches the fully opaque visible
+surface at the centre. Check the stored opacity before scaling. At that
+point the pre-blend snapshot is already written, the kept depth is zero
+and Finish has no work for this pixel. Debug views still show the layers.
+
+In `softedges_test`, a solid card lit at 2 suddenly changes to 1 on one
+side and 3 on the other. The adjacent pixels used to give 1.973 and
+2.020. With noise enabled they give 0.999 and 2.998. Opacity 254/255
+still blends over time (1.937 on a uniform change from 2 to 1).
+
 ## Traps
 
 - "Behind" must never be hair of the same lock a hair deeper: beads of grain at the tips. Only pixels that show no hair

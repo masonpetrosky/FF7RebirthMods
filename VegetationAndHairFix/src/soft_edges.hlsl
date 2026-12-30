@@ -189,6 +189,20 @@ float2 Random(uint2 p) {
   return float2(v.xy >> 8) / 16777216.0;
 }
 
+// Some character draws cover solid scenery too (the helicopter cabin). Inside a fully opaque
+// patch there is no dithering to undo. Spreading single rays here would turn their noise into
+// moving blotches before Ray Reconstruction sees it. Keep the usual blend at strand edges.
+bool OpaquePatch(int2 p, float visible) {
+  if (any(p < 1) || any(p + 1 >= int2(g_size))) return false;
+  if (visible <= 0.0 || g_visible_albedo[p].a != 1.0 || g_normal.Load(p, 0).a != visible) return false;
+  [unroll] for (int y = -1; y <= 1; ++y) {
+    [unroll] for (int x = -1; x <= 1; ++x) {
+      if (g_albedo.Load(p + int2(x, y), 0).a != 1.0) return false;
+    }
+  }
+  return true;
+}
+
 [numthreads(8, 8, 1)]
 void Resolve(uint2 p : SV_DispatchThreadID) {
   if (any(p >= g_size)) return;
@@ -206,6 +220,8 @@ void Resolve(uint2 p : SV_DispatchThreadID) {
     if (g_debug != 0) g_out[p] = float4(0.0.xxx, scene.a);
     return;
   }
+
+  if (g_noise != 0 && g_debug == 0 && OpaquePatch(p, own_id)) return;
 
   float4 albedo[kLayers];
   float3 normal[kLayers];

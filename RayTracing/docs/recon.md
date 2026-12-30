@@ -1544,6 +1544,27 @@ keep the original ceiling and wall checks unchanged.
 | Earlier fixed 2× (pt-fixed) | .98 | |
 | Earlier FG off (pt-native) | 1.24 | |
 
+### Opaque cabin surfaces
+
+In `pt-rawalpha` a private diagnostic Resolve marked first-layer opacity
+exactly 1 with a visible draw separately from lower opacity and from
+hidden surfaces. The cabin panels and the background behind Rufus were
+in the first group. His strands were in the lower opacity group.
+
+On the noisy input to Ray Reconstruction, leave the scene alone inside
+fully opaque patches. The soft edge light filter was spreading individual
+ray samples into moving spots. The ordinary blend still handles edges and
+partly transparent strands. See [layered hair](../../VegetationAndHairFix/docs/layered-hair.md#opaque-surfaces).
+
+Separate 4K films on f6de3d8d7d45cbeb, same tests, gain 3. All three
+panels came under 1.0. The rail dimming after the cut remains.
+
+| Take | Mode | Cut (s) | Ceiling p95 | Wall p95 | Beam p95 | Tracked rail |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| pt-opaque | PT Adaptive 6× | 25.75 | .46 | .48 | .63 | 42.27 → 28.38 |
+| rt-opaque | RT Performance Adaptive 6× | 25.82 | .51 | .51 | .77 | 42.61 → 30.38 |
+| pt-opaque2 | PT fixed 2× | 24.38 | .36 | .49 | .62 | 41.56 → 28.11 |
+
 ## Rufus close-up (2026-12-30)
 
 On the same separate 4K, gain 3 films in `captures/rooms/real/heli_video`,
