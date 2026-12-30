@@ -88,6 +88,10 @@ Recommended DLSS setup
   a complete Streamline 2.14.16 set with DLSS-G 310.9.16. This is
   optional. Avoid mixing individual Streamline files from different
   versions. The driver selects the actual model.
+* While turning the camera, the diamond over a collectible or its thin
+  vertical line can briefly appear double on generated frames. This can
+  happen even with separate HUD processing. If it distracts you, turn
+  off DLSS Frame Generation in the game.
 
 Optional automatic frame generation
 * The default, Game setting, leaves frame generation under game control.
