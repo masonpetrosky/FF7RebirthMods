@@ -5,6 +5,7 @@ tools/chapter_tour.py record FOLDER CHAPTER [--rounds 20] [--frames 1] [--settle
 tools/chapter_tour.py opening FOLDER CHAPTER game|default|rt|pt [--cuts 6] [--frames 4] [--quality] [--set TOGGLE=VALUE]
                              [--addon BUILD] [--device-profile FILE]
 tools/chapter_tour.py specks FOLDER... --cut N [--step cuts] [--box X0,Y0,X1,Y1] [--squares SIZE]
+tools/chapter_tour.py inn FOLDER...
 tools/chapter_tour.py grain FOLDER... --out OUT.png [--worst 6]
 tools/chapter_tour.py dots FOLDER... --out OUT.png [--worst 6] [--game]
 tools/chapter_tour.py faces FOLDER... --out OUT.png [--worst 10] [--first 0] [--count 16]
@@ -22,6 +23,9 @@ opening  one lighting from the load, including the first frame of each shot. Abo
          Use --ini SECTION/KEY=VALUE for other parts of the add-on. As with record, the original settings go back.
          opening_request.json records the requested changes, add-on hash and optional device profile hash.
          Check the log for what actually ran.
+inn      Chapter 2 at 4K HDR. Follow the door groove in shot 5 and sample the hair in shot 6. Check framing
+         with cuts first. For 32 presents per shot, opening --frames 32 --set x0=2304 --set y0=630 --set y1=1200
+         saves just the area around both. Only compare the first four hair samples before the head leaves the box.
 specks   bright spots on one present missing from the next, by film.py's rule (over 0.05 PQ). --squares in output
          pixels also counts the two sets of squares away from their rims. The pixel count includes large flashes.
          Brightness and peak difference are in PQ x 1000. Check the same view in cuts first.
@@ -272,6 +276,60 @@ def specks(args):
                     + "".join(f"{n:8}" for n in scores)
                 )
             last = current
+    return True
+
+
+def inn_patch(meta, box):
+    x, y, right, bottom = meta.get("crop") or (0, 0, meta["width"], meta["height"])
+    if (right - x, bottom - y) != (meta["width"], meta["height"]) or meta["color_space"] != "hdr10_pq":
+        raise ValueError("Expected native HDR10 pixels")
+    a, b, c, d = box
+    if not (x <= a < c <= right == 3840 and y <= b < d <= bottom <= 2160):
+        raise ValueError(f"Expected a 4K capture including {box} and the right edge")
+    return a - x, b - y, c - x, d - y
+
+
+def door_panel(light, previous):
+    """Find the dark vertical groove again and sample the panel to its right, away from the title."""
+    cols = np.median(light, axis=0)
+    if previous < 12 or previous + 12 >= len(cols):
+        raise ValueError("Door search outside strip")
+    groove = int(np.argmin(cols[previous - 12 : previous + 13])) + previous - 12
+    if abs(groove - previous) == 12 or groove + 32 > len(cols):
+        raise ValueError("Lost the door groove at the edge of the search")
+    panel = float(np.median(light[:, groove + 18 : groove + 32]))
+    if not 0 <= cols[groove] < 0.7 * panel:
+        raise ValueError("No distinct groove beside the panel")
+    return groove, panel
+
+
+def hair_sample(rgb):
+    channels = np.median(rgb, axis=(0, 1))
+    if not channels.sum() > 0:
+        raise ValueError("No light in the hair sample")
+    return float(np.median(luminance_nits(rgb))), float(100 * channels[1] / channels.sum())
+
+
+def inn(args):
+    for folder in args.folders:
+        m, raw, size, _, frames = burst(folder, "cuts", 5)
+        strip = inn_patch(m, (3570, 680, 3840, 760))
+        groove = 3760 - 3570
+        door = []
+        for i in frames:
+            light = luminance_nits(film.frame(m, raw, size, i, strip))
+            groove, panel = door_panel(light, groove)
+            door.append((groove + 3570, panel))
+        m, raw, size, _, frames = burst(folder, "cuts", 6)
+        patch = inn_patch(m, (2400, 943, 2770, 1144))
+        print(f"{folder}  shot 5 door            shot 6 fixed hair box")
+        print("frame   groove x   panel nits    median nits   green share")
+        for n, ((x, nits), i) in enumerate(zip(door, frames, strict=True)):
+            line = f"{n:5} {x:10} {nits:12.3f}"
+            if n < 4:
+                med, green = hair_sample(film.frame(m, raw, size, i, patch))
+                line += f" {med:14.2f} {green:12.2f}%"
+            print(line)
     return True
 
 
@@ -553,6 +611,8 @@ def main():
     one.add_argument("--minutes", type=float, default=1.5)
     one.add_argument("--set", action="append", default=[], metavar="TOGGLE=VALUE")
     one.add_argument("--ini", action="append", default=[], metavar="KEY=VALUE")
+    one = commands.add_parser("inn")
+    one.add_argument("folders", type=Path, nargs="+")
     one = commands.add_parser("specks")
     one.add_argument("folders", type=Path, nargs="+")
     one.add_argument("--step", default="cuts")
@@ -591,6 +651,7 @@ def main():
     does = {
         "record": record,
         "opening": opening,
+        "inn": inn,
         "specks": specks,
         "grain": grain,
         "dots": dots,

@@ -3576,3 +3576,29 @@ only four on both second frames but also left 221 and 190 distinct first-frame s
 Mean floor light on that first frame exceeded frame four by 22% and 21%, against 15% and
 18% in the controls. Keep the normal budget. Hair in cut six stayed warm across all seven
 starts. Five frames cannot rule out the later door jump.
+
+### Tracking the door and hair in Kalm (2026-12-30)
+
+Use the same PT Performance settings with the ordinary build. To keep all 32 presents per
+shot at native resolution without recording the entire screen, use a new folder per run.
+
+```
+python tools/chapter_tour.py opening captures/door 2 pt --cuts 6 --frames 32 --set x0=2304 --set y0=630 --set y1=1200 --ini LampLog=3 --ini FrameLimit/DynamicFG=0 --ini FrameLimit/Limit=0
+python tools/chapter_tour.py cuts captures/door build/door.png --first 4 --count 2 --gain 2
+python tools/chapter_tour.py inn captures/door
+```
+
+Check that the two shots match before scoring. Track the darkest column by median over
+rows 680–759 from x 3760, searching 12 pixels either side each time. Reject a groove on
+the search boundary or one at least 70% as bright as the panel. Checking all 64 strips
+at native size showed the sample remained on the panel, 18–31 pixels right of the groove.
+
+| Run | Door first → mean of 28–31, nits | Largest step after frame 4 | First hair median, nits | Green share |
+|---|---:|---:|---:|---:|
+| A | 1.330 → 0.993 | 3.0% | 11.54 | 20.89% |
+| B | 1.267 → 0.714 | 2.8% | 10.11 | 20.31% |
+
+No sudden late jump in either run. The gradual fall leaves the first panel sample 34% and
+78% above the late mean, well outside 5%. Compare the same moving view with game lighting
+before attributing this to our probes. Both starts had warm hair without an isolated pink
+frame. Report the fixed hair box only through frame three. By frame 14 it shows the wall.

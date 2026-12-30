@@ -505,6 +505,28 @@ def test_opening(root):
     dots[8, 8] = 1.5 / 80
     dots[20, 20] = 2.5 / 80
     np.testing.assert_array_equal(tour.dots_of(dots), [[20, 20]])
+    region = dict(meta, width=1536, height=570, crop=[2304, 630, 3840, 1200])
+    hair_box = (2400, 943, 2770, 1144)
+    assert tour.inn_patch(region, hair_box) == (96, 313, 466, 514)
+    panel = np.full((80, 270), 2.0)
+    panel[:, 193] = 0.1
+    panel[:, 211:225] = 3.0
+    assert tour.door_panel(panel, 190) == (193, 3.0)
+    panel[:, 193] = 2.0
+    panel[:, 194] = 0.1
+    assert tour.door_panel(panel, 193) == (194, 3.0)
+    # Median channel shares, not mean brightness or a ratio taken before the median.
+    hair = np.array([[[1.0, 2.0, 1.0], [1.0, 2.0, 1.0], [1.0, 30.0, 1.0]]])
+    np.testing.assert_allclose(tour.hair_sample(hair), (80 * 1.7152, 50))
+    for fn, values in (
+        (tour.door_panel, (np.ones_like(panel), 193)),
+        (tour.door_panel, (panel, 182)),
+        (tour.hair_sample, (np.zeros_like(hair),)),
+        (tour.inn_patch, (dict(region, color_space="srgb"), hair_box)),
+        (tour.inn_patch, (region, (100, 943, 2770, 1144))),
+    ):
+        with np.testing.assert_raises(ValueError):
+            fn(*values)
     times = folder / "cuts.times.txt"
     valid = "0 100 a 1\n1 101 b 1\n2 102 c 2\n3 103 d 2\n"
     times.write_text(valid, encoding="utf-8")
