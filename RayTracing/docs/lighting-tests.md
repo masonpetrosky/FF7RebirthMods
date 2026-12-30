@@ -1838,3 +1838,56 @@ on the street and 2.508 ms on return. The earlier single-pose wall
 hold measured 1.071 ms in five retained windows. These figures include
 other scene work and diagnostic overhead. Rebuilding four BLASes every
 scene is expensive even for one prefab. Test refits before expanding.
+
+### Refitting the shared poses
+
+`InspectMeshViews=12` keeps the placement and vertex calculations of
+mode 11. It builds each region with update support and reserves the
+larger of build and update scratch. Both meshes have fixed triangle
+counts, vertex formats and geometry flags. Refit each BLAS in place
+only after the GPU fence for a full build of this region and generation
+has passed. A discarded list cannot grant permission to update. The
+first frames can rebuild more than once while waiting. The scratch
+barrier between poses remains necessary.
+
+Repeat the mode 11 route at `LogSeconds=1`. Compare the two logs.
+
+```text
+python RayTracing/tools/rdc/check_wind_log.py captures/veg-verify/base/eid_12588 captures/veg-shared/ReShade.log --pose --holds
+python RayTracing/tools/rdc/check_wind_log.py captures/veg-verify/base/eid_12588 captures/veg-shared-refit/ReShade.log --refit --holds
+```
+
+The second command also checks completed batches of four BLASes in
+each region. Each full build, the first refit and every sixtieth refit
+are logged. Counts can end below the final number of completed updates.
+The timing report takes consecutive fixed-camera log windows outside
+the recording. It removes the first two and last window from each
+hold and requires at least four remaining. It checks that the last
+environment readback in each retained window placed all eligible
+points. The percentiles describe windows, not individual frames.
+
+On December 30 both modes kept all eligible control points in the
+retained readbacks. The two scene regions in mode 12 completed two
+and three full builds respectively, then at least 2,640 refit batches
+each across two generations. The route exercised both a camera turn
+away from the wall and a return. All times below are medians in ms.
+
+| View | Scene, rebuild | Scene, refit | Mean present, rebuild | Mean present, refit |
+|---|---:|---:|---:|---:|
+| Start | 2.369 | 0.874 | 22.68 | 21.52 |
+| Wall | 2.518 | 1.053 | 24.68 | 23.05 |
+| Street | 2.460 | 1.068 | 22.02 | 20.44 |
+| Return | 2.508 | 1.074 | 24.69 | 23.18 |
+
+The starting camera matched exactly with 58,032 placements. The wall
+headings differed by 0.2 degrees. The street holds differed by 0.5
+degrees and held 92,530 and 107,836 placements respectively. Treat
+these as diagnostic runs. The 1.495 ms reduction at the start is for
+the scene work of these four poses, relative to rebuilding them.
+
+For mode 12 the wall registered at −37,0 with correlation 0.988.
+Shadow p95 amplitude measured 0.738, 3.236 and 0.889 in PT, game and
+repeat PT. The adjacent control measured 0.037, 0.022 and 0.041.
+Refitting preserves measurable motion but leaves the shared-strength
+and history limitations unresolved. Keep the experiment disabled by
+default.

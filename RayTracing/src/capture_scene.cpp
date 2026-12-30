@@ -173,15 +173,25 @@ uint32_t Manager::Impl::RecordEnvironment(ID3D12GraphicsCommandList* list, ListW
     Use(list, soup_, &work->soup, ListWork::State::kRead);
     std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> parts;
     D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC build{};
+    const bool refit = settings_.wind_refit && a.serial != 0 && target.completed_generation == a.serial;
     build.ScratchAccelerationStructureData = scratch_->GetGPUVirtualAddress() + target.scratch.offset;
     for (UINT i = 0; i < (target.stride ? wind_pose::kShared : 1); ++i) {
       const UINT64 triangle = target.soup.offset + i * wind_pose::kTriangles;
-      build.Inputs = wind_pose::Inputs(soup_->GetGPUVirtualAddress() + triangle * 36, &parts);
+      build.Inputs = wind_pose::Inputs(soup_->GetGPUVirtualAddress() + triangle * 36, &parts, settings_.wind_refit);
       build.DestAccelerationStructureData = address + i * target.stride;
+      if (refit) {
+        build.Inputs.Flags |= D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PERFORM_UPDATE;
+        build.SourceAccelerationStructureData = build.DestAccelerationStructureData;
+      }
       rt->BuildRaytracingAccelerationStructure(&build, 0, nullptr);
       compute::UavBarrier(list);  // scratch is shared, then the scene reads all finished BLASes
     }
     rt->Release();
+    if (settings_.wind_refit) {
+      s.pose_region = region;
+      s.pose_generation = a.serial;
+      s.pose_refit = refit;
+    }
     override_pose[0] = palm_group;
     override_pose[1] = params.placements_out;
     if (!pose_report_ || frame_ >= pose_report_ + 120) {

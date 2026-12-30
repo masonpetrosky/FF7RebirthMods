@@ -22,6 +22,69 @@ MAP = re.compile(
 )
 WALL_CHECKS = (0x73100871, 0xADF275F1, 0x7E2C7C80, 0x87CF80CA)
 POSE = re.compile(r"Wind pose recorded at present (\d+) generation (\d+) region (\d+)\.")
+COMPLETED = re.compile(r"Wind completed region (\d+) generation (\d+) builds (\d+) refits (\d+)\.")
+TIMES = re.compile(r"GPU time of our work: ([\d.]+) ms a present .*?scenes at the light draws ([\d.]+),")
+PRESENT = re.compile(r"the slowest present ([\d.]+) ms, the mean ([\d.]+)\)")
+PLACED = re.compile(r"The environment in the scenes: the last read back held (\d+) of the (\d+) control points")
+
+
+def check_refits(log):
+    """Check completed batches, independent of command lists that were merely recorded."""
+    rows = COMPLETED.findall(log)
+    if not rows or len(rows) != log.count("Wind completed region "):
+        raise ValueError("missing or malformed wind completions")
+    previous = {}
+    seen = set()
+    for row in rows:
+        region, generation, builds, refits = map(int, row)
+        old_generation, old_builds, old_refits = previous.get(region, (0, 0, 0))
+        if region >= 2 or not generation or not builds or not 0 <= refits - old_refits <= 60:
+            raise ValueError(f"inconsistent completion {row}")
+        if builds == old_builds:
+            if generation != old_generation or refits == old_refits or (refits != 1 and refits % 60):
+                raise ValueError(f"refit without a corresponding build or invalid count {row}")
+            seen.add(region)
+        elif builds != old_builds + 1 or (not old_builds and refits):
+            raise ValueError(f"missing full build {row}")
+        previous[region] = generation, builds, refits
+    if seen != {0, 1}:
+        raise ValueError("expected completed updates of both scene regions")
+    for region, (_, builds, refits) in sorted(previous.items()):
+        print(f"Region {region}, {builds} full builds, at least {refits} refits of four poses")
+
+
+def stationary(log):
+    """Keep consecutive fixed-camera windows outside the wall film, with settling margins."""
+    before, start, rest = log.partition("Frame capture started:")
+    _, done, after = rest.partition("Capture done:")
+    if not start or not done or "Frame capture started:" in rest:
+        raise ValueError("expected exactly one complete wall film")
+    for section in (before, after):
+        windows = []
+        for window in section.split("Frame spikes: ")[1:]:
+            camera, gpu = CAMERA.search(window), TIMES.search(window)
+            present, placed = PRESENT.search(window), PLACED.search(window)
+            if camera and gpu and present and placed:
+                times = [float(x) for x in (gpu[2], gpu[1], present[2], present[1])]
+                windows.append((camera[1], times, int(placed[1]), int(placed[2])))
+            else:
+                windows.append((None, [], 0, 0))
+        for camera, run in groupby(windows, key=lambda w: w[0]):
+            rows = list(run)[2:-1]
+            if camera and len(rows) >= 4:
+                if any(kept != wanted or not wanted for _, _, kept, wanted in rows):
+                    raise ValueError(f"incomplete environment at {camera}")
+                yield camera, np.array([r[1] for r in rows]), [r[2] for r in rows]
+
+
+def scene_times(log):
+    samples = list(stationary(log))
+    if not samples:
+        raise ValueError("no complete stationary lighting windows")
+    print("Milliseconds per window, scene / total GPU work from the add-on / mean present / slowest present")
+    for camera, times, counts in samples:
+        print(f"{camera}, {len(times)} windows, {min(counts)} to {max(counts)} placements")
+        print(f"  median {np.median(times, axis=0).round(3)}, p95 {np.percentile(times, 95, axis=0).round(3)}")
 
 
 def mix(x):
@@ -179,18 +242,23 @@ def check(log, limit):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path, help="base pass event 12588")
-    parser.add_argument("log", type=Path, help="ReShade.log for one mode 5 run")
+    parser.add_argument("log", type=Path, help="ReShade.log from one wind diagnostic session")
     parser.add_argument("--holds", action="store_true", help="summarize repeated logged camera positions")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--cache", action="store_true", help="check mode 7 staging instead of mode 5 samples")
     mode.add_argument("--map", action="store_true", help="check mode 8 clip retention and decoded indices")
-    mode.add_argument("--pose", action="store_true", help="also require repeated mode 9 build recordings")
+    mode.add_argument("--pose", action="store_true", help="also require repeated pose recordings in modes 9 to 12")
+    mode.add_argument("--refit", action="store_true", help="require completed mode 12 builds and refits")
     args = parser.parse_args()
     text = args.log.read_text(encoding="utf-8-sig", errors="replace")
-    if args.cache or args.map or args.pose:
+    if args.cache or args.map or args.pose or args.refit:
         check_cache(text, cache_sums(args.folder))
-        if args.map or args.pose:
-            check_map(text, pose=args.pose)
+        if not args.cache:
+            check_map(text, pose=args.pose or args.refit)
+        if args.refit:
+            check_refits(text)
+        if args.holds:
+            scene_times(text)
     else:
         check(text, peak_limit(args.folder))
         if args.holds:

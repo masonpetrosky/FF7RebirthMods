@@ -122,6 +122,9 @@ reference](archive/settings-20261220.md) for historical names.
   across the 52 placements of the same Costa prefab. It preserves the
   visibility decision and rounds each wind strength to the nearest
   quarter. Watch for steps in the silhouette as the camera turns.
+  Mode 12 uses the same poses and [refits the four structures in
+  place](lighting-tests.md#refitting-the-shared-poses) after a full
+  build completes for that region and geometry generation.
   Leave inspection off for timing.
 * `GpuCrashReport` (1) has the log say where the graphics card stopped when the game loses it.
   1 names the step of ours it was in, or that it was in none, and costs nothing that can be

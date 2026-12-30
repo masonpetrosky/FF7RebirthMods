@@ -440,19 +440,19 @@ bool Manager::Impl::Initialize(ID3D12Device* device, const Settings& settings, s
   if (settings.wind_pose) {
     if (!wind_pose::Initialize(device, &pose_root_, &pose_pso_, error)) return false;
     std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> parts;
-    const auto inputs = wind_pose::Inputs(soup_->GetGPUVirtualAddress(), &parts);
+    const auto inputs = wind_pose::Inputs(soup_->GetGPUVirtualAddress(), &parts, settings.wind_refit);
     D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info{};
     device5_->GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &info);
     const UINT count = settings.wind_shared ? wind_pose::kShared : 1;
+    const UINT64 scratch = std::max(info.ScratchDataSizeInBytes, info.UpdateScratchDataSizeInBytes);
     const UINT64 stride = (info.ResultDataMaxSizeInBytes + 255) & ~UINT64{255};
     for (auto& p : palm_) {
       if (!info.ResultDataMaxSizeInBytes || !info.ScratchDataSizeInBytes || !stride || stride > blas_bytes_ / count ||
-          info.ScratchDataSizeInBytes > scratch_bytes_ ||
-          !work_alloc_.Allocate(16 * wind_pose::kPoints, &p.placements) ||
+          scratch > scratch_bytes_ || !work_alloc_.Allocate(16 * wind_pose::kPoints, &p.placements) ||
           !soup_alloc_.Allocate(count * wind_pose::kTriangles, &p.soup) ||
           !records_alloc_.Allocate(count * 16, &p.records) ||
           !blas_alloc_.Allocate(static_cast<uint32_t>(stride * count), &p.blas) ||
-          !scratch_alloc_.Allocate(static_cast<uint32_t>(info.ScratchDataSizeInBytes), &p.scratch)) {
+          !scratch_alloc_.Allocate(static_cast<uint32_t>(scratch), &p.scratch)) {
         *error = "no room for the diagnostic palm geometry";
         return false;
       }
@@ -538,6 +538,7 @@ void Manager::Impl::Shutdown() {
   scene_instances_ = scene_tables_ = scene_tlas_scratch_ = scene_blocks_ = nullptr;
   scene_tables_bytes_ = nullptr;
   for (Scene& sc : scenes_) sc = Scene{};
+  for (PalmRegion& p : palm_) p = PalmRegion{};
   scene_next_ = 0;
   free_table_regions_.clear();
   mesh_addresses_.clear();
@@ -1618,6 +1619,21 @@ void Manager::Impl::Process(uint32_t slot) {
       break;
     case Purpose::kScene:
       if (s.table_region != kNoWord) free_table_regions_.push_back(s.table_region);
+      // Only a completed build can make a region eligible for in-place updates.
+      // A discarded recording never reaches this path. Keep the newest submission.
+      if (s.pose_region < kSceneRegions) {
+        auto& p = palm_[s.pose_region];
+        if (s.submit_order >= p.completed_order) {
+          p.completed_order = s.submit_order;
+          p.completed_generation = s.pose_generation;
+        }
+        if (s.pose_refit) ++p.refits;
+        else ++p.builds;
+        if (!s.pose_refit || p.refits == 1 || p.refits % 60 == 0)
+          decode_notes_.push_back("Wind completed region " + std::to_string(s.pose_region) + " generation " +
+                                  std::to_string(s.pose_generation) + " builds " + std::to_string(p.builds) +
+                                  " refits " + std::to_string(p.refits) + ".");
+      }
       for (const Bulk& b : s.bulk) {
         if (b.what == Bulk::What::kMeshlets) {
           ReadMeshletRequests(s, b);

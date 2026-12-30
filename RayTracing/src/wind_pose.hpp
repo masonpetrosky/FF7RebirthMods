@@ -48,9 +48,11 @@ inline void Record(ID3D12GraphicsCommandList* list, ID3D12RootSignature* root, I
 }
 
 inline D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS Inputs(UINT64 soup,
-                                                                   std::vector<D3D12_RAYTRACING_GEOMETRY_DESC>* descs) {
-  return accel::BlasInputs({{soup, kFirst}, {soup + kFirst * 36, kSecond}}, descs,
-                           D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE,
-                           D3D12_RAYTRACING_GEOMETRY_FLAG_NONE);
+                                                                   std::vector<D3D12_RAYTRACING_GEOMETRY_DESC>* descs,
+                                                                   bool updatable) {
+  return accel::BlasInputs(
+      {{soup, kFirst}, {soup + kFirst * 36, kSecond}}, descs,
+      updatable ? accel::kCharacterBlas : D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE,
+      D3D12_RAYTRACING_GEOMETRY_FLAG_NONE);
 }
 }  // namespace ff7rt::wind_pose

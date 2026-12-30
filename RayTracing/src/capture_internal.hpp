@@ -517,6 +517,8 @@ struct Manager::Impl {
     // the scene's serial and the shot it was built in (ReadEnvironment).
     std::vector<uint64_t> scene_groups;
     uint32_t scene_points = 0, scene_room = 0, scene_serial = 0, scene_shot = 0;
+    uint32_t pose_region = 0xFFFFFFFFu, pose_generation = 0;
+    bool pose_refit = false;
     // Check slots (build 3 (7)): what the scene it traced holds, to name the instances behind a failed check: its
     // serial (its layout in layouts_), then per character and prop slot what the draw ring held.
     uint32_t check_serial = 0;
@@ -1132,6 +1134,8 @@ struct Manager::Impl {
   struct PalmRegion {
     Range soup, records, blas, scratch, placements;
     uint32_t stride = 0;
+    uint32_t completed_generation = 0;
+    uint64_t completed_order = 0, builds = 0, refits = 0;
   };
   PalmRegion palm_[kSceneRegions]{};
   ID3D12RootSignature* pose_root_ = nullptr;
