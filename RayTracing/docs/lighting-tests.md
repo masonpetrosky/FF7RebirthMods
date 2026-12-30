@@ -2151,3 +2151,31 @@ repeat PT. The adjacent control measured 0.037, 0.022 and 0.041.
 Refitting preserves measurable motion but leaves the shared-strength
 and history limitations unresolved. Keep the experiment disabled by
 default.
+
+### Chapter 11 forest timing
+
+The opening starts at the airfield. The forest is a short sequence
+between airfield shots, including several camera cuts. Identify it by
+the camera in the ambient light log, 35500 < X < 37000 and
+−20000 < Y < −18000 cm. This is a repeatable timing route. It does
+not give control of the camera for a gameplay traversal.
+
+Use `compare_film.py record FOLDER pt 11 --seconds 48 --unfilmed`
+with the backed-up FG-off device profile, `--ini LogSeconds=1
+FrameLimit/DynamicFG=0 FrameLimit/Limit=0` and the combined lighting
+build. Check mode 0 in slDLSSGSetOptions. Discard the first two and
+last one-second log windows in the forest to separate the switches
+between locations. Compare the placement and scene fit counts as well
+as the timings. Report the switches separately.
+
+In `veg-forest-pt1` (54d13f0891e5ef41), nine retained windows had
+57,188 to 67,607 eligible control points. The last readback of each
+placed all of them and the scene fit every judgement. Peak reported
+usage was 12,881 MB. Median window means in ms were 33.24 per present,
+21.069 on the GPU for the tracing add-on, 0.486 for scenes at light
+draws and 4.767 for direct light. At (36643, −19780, 688) direct light
+reached 9.810 ms with 16 lights drawn and 18 kept. The slowest present
+in the retained windows took 55.2 ms. In the second entry window four
+of 31 scene checks failed and the slowest present took 59.8 ms. Inspect
+the transition before treating the interior figures as representative
+of the whole sequence.
