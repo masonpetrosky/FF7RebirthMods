@@ -188,6 +188,37 @@ A separate compositor would need clean scene pictures, the marker layer removed
 before generation, and a way to draw it at each intermediate position. First test
 tracking on UI-only frames offline, including overlapping markers and disappearances.
 
+#### Offline marker tracking (Corel, 2026-12-29)
+
+`NpcMotion/tools/marker_motion.py captures/road-traced/swing/clip.npz --preview preview.png`
+uses only Slate transmittance for detection. The local clips contain 80 consecutive
+BGRA8 crops of CompositeSDRTexture at 4K, x=1536..3455 and y=672..1375. The other
+clip from this session is `base` (F2 off). Five more are in `captures/road-first`.
+The temporary readback instrumentation was removed after testing.
+
+Find the cap of a narrow stem and check for a diamond above it. This still works
+when two diamond outlines merge. Match unambiguous endpoints first. Use their
+common displacement to resolve close pairs, rejecting missing or uncertain matches.
+For every interior frame, predict the midpoint from its neighbours and compare
+against a unique detection within 14 pixels. The midpoint assumes equal spacing
+and tests position only. The preview blends shifted image patches from the endpoints.
+Its plain blend is a simple control, not DLSS-G output.
+
+| Clip | Middle detections | Predictions | Matched | Median error, hold / tracked (px) | Tracked p95 (px) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Path tracing, swing | 186 | 185 | 184 | 6 / 0.50 | 0.71 |
+| F2 off, base | 230 | 227 | 225 | 0 / 0 | 0.50 |
+| First session, walk | 234 | 226 | 226 | 0 / 0 | 2.05 |
+| First session, rest | 234 | 234 | 234 | 0 / 0 | 0 |
+
+Three markers over 78 middle frames give 234 possible positions. Merged stems
+cost coverage in the traced pan. Errors are conditional on matching. The same
+detector provides the reference, so these figures cannot rule out identity swaps.
+The missing-marker check is synthetic (`NpcMotion/tools/test_marker_motion.py`).
+No test here removes markers from the game, draws on generated frames or changes
+Streamline. Before trying live composition, verify that we can isolate the correct
+draws and obtain clean generated backgrounds and the subframe index at presentation.
+
 ### Dynamic Frame Generation (2026-12-29)
 
 [Frame Limit](../../FrameLimit/README.md#dynamic-dlss-frame-generation) supplies a Reflex limit in displayed FPS.
