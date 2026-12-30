@@ -1564,6 +1564,15 @@ panels came under 1.0. The rail dimming after the cut remains.
 | pt-opaque | PT Adaptive 6× | 25.75 | .46 | .48 | .63 | 42.27 → 28.38 |
 | rt-opaque | RT Performance Adaptive 6× | 25.82 | .51 | .51 | .77 | 42.61 → 30.38 |
 | pt-opaque2 | PT fixed 2× | 24.38 | .36 | .49 | .62 | 41.56 → 28.11 |
+| pt-opaqueoff | PT FG off | 24.05 | .44 | .50 | .67 | 42.47 → 27.51 |
+
+The FG-off run used the same backed-up device profile as pt-native.
+Streamline reported mode 0. In the next session Adaptive returned to
+six shown per render. For a check on the strands in the close-up,
+compare the box (2440,360,430,280) from 0.18 to 0.98 seconds after
+the cut. Motion-compensated detail change at p95 went from 1.29 to
+1.32 in PT and 1.51 to 1.43 in RT Performance. PT with soft edges
+off measured 1.81. The cabin's 1.0 limit does not apply to moving hair.
 
 ## Rufus close-up (2026-12-30)
 

@@ -295,6 +295,20 @@ def test_moving_grain():
     assert clean["change"] < grain.CABIN_LIMIT, clean
     assert dirty["change"] > 20 and dirty["peak"] > 20 and dirty["x"] < 240 and dirty["y"] < 240, dirty
     assert dirty["wall_change"] < grain.CABIN_LIMIT, dirty
+    portraits = [dict(frame=i, step=1, luma=70, detail=4, change=2) for i in range(1, 90)]
+    assert grain.portrait_metrics(portraits, 0) == [70, 4, 2, 2]
+    for bad in (
+        portraits[::3],
+        portraits[:24] + portraits[30:],
+        [dict(r, change=0) for r in portraits],
+        [dict(r, luma=16) for r in portraits],
+        [*portraits[:-1], dict(portraits[-1], step=20)],
+    ):
+        try:
+            grain.portrait_metrics(bad, 0)
+        except ValueError:
+            continue
+        raise AssertionError("Scored a missing or interrupted portrait")
     # Bracket the limit with the four-ray wall and the visibly noisy two-ray wall in Chapter 14.
     assert 0.55 <= grain.CABIN_LIMIT < 1.48
     cut = 1440
@@ -1770,8 +1784,24 @@ def test_flight_fps(root):
             raise AssertionError("Started a flight with no monitor")
         play.assert_not_called()
 
+    assert compare_film.PARTY_STEPS[0] == (4, ("down*2", "enter"))
+    assert compare_film.PARTY_STEPS[1:] == tuple((t, ("e",)) for t in (10, 15, 20, 25, 30, 35))
+    with (
+        patch.object(sys, "argv", ["compare_film.py", "record", str(folder), "pt", "party", "--seconds", "39"]),
+        patch.object(compare_film.perf, "monitor_on", return_value=True),
+        patch.object(check_place, "replay") as play,
+    ):
+        try:
+            compare_film.main()
+        except ValueError as why:
+            assert "40 seconds" in str(why)
+        else:
+            raise AssertionError("Started a partial party film")
+        play.assert_not_called()
+
     for command in (
         ["record", str(folder), "pt", "14"],
+        ["record", str(folder), "pt", "party", "--seconds", "40", "--gain", "2"],
         ["hold", str(folder), "14", "3", "0.1", "--light", "lit:gi=1"],
     ):
         for extra in ([], ["--addon", "trial.addon64"]):
@@ -1785,6 +1815,8 @@ def test_flight_fps(root):
                 assert compare_film.main() == 0
                 assert play.call_args.kwargs["addon"] == (Path("trial.addon64") if extra else None)
                 assert play.call_args.args[3]["LampLog"] == "3"
+                if "party" in command:
+                    assert play.call_args.args[1] == compare_film.chapter_tour.SAVE
 
     path = folder / "presents.csv"
     header = "TimeInQPC,MsBetweenPresents,SwapChainAddress,PresentMode,MsGPUBusy,MsCPUBusy\n"

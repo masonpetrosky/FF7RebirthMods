@@ -1,7 +1,7 @@
 """The same moments of the game under each lighting, filmed at the screen's own rate for comparison videos and pictures
 (shared analysis Python).
 
-tools/compare_film.py record FOLDER MODE flight|CHAPTER [--seconds S] [--gain 1] [--unfilmed] [--ini KEY=VALUE ...]
+tools/compare_film.py record FOLDER MODE flight|party|CHAPTER [--seconds S] [--gain 1] [--unfilmed] [--ini KEY=VALUE ...]
                              [--addon BUILD] [--device-profile FILE]
 tools/compare_film.py hold FOLDER flight|CHAPTER SHOT AFTER [--also SHOT AFTER ...] --light NAME[@SETTLE]:TOGGLES ...
                            [--seconds S] [--settle 1200] [--addon BUILD]
@@ -18,6 +18,7 @@ record  one session: the Chapter 12 flight (its save opens on it) or the opening
         scene. Half a GB for three minutes: delete them once the videos are made. --unfilmed only times it: the
         film costs the game a little speed, so the figures to quote come from here. --ini: ray tracing settings of
         the session's own, what they dump in FOLDER (LampLog=3 for lamps_replay).
+        party: use --seconds 40 --gain 2. From the cleared ship save's menu visit each portrait in Combat Settings.
 hold    one moment of CHAPTER's opening in several lights: filmed with path tracing as record does (--seconds of it), and
         AFTER seconds into its shot number SHOT (the first is 1) the game's clock is held. There each --light, by the
         frame capturer's toggles ("fire2:path_traced=1,gi=1,reflections=1,fire_times=200"), has --settle presents to
@@ -134,17 +135,52 @@ def scene_of(name):
     return int(name), chapter_tour.SAVE
 
 
+PARTY_STEPS = ((4, ("down*2", "enter")), *((second, ("e",)) for second in range(10, 36, 5)))
+
+
+def party_film(started, folder, seconds, gain):
+    time.sleep(8)
+    drive.in_front()
+    filmed = []
+    camera = threading.Thread(target=lambda: filmed.append(film(folder, seconds, gain)))
+    zero = time.monotonic()
+    camera.start()
+    try:
+        for at, steps in PARTY_STEPS:
+            time.sleep(max(0, zero + at - time.monotonic()))
+            if (
+                not camera.is_alive()
+                or time.monotonic() - zero > at + 1
+                or check_place.CRASH in game.log_since(started)
+            ):
+                return False
+            for action in drive.actions_of("party", steps):
+                action(started)
+    finally:
+        camera.join()
+    return filmed == [True]
+
+
 def record(args):
     if not perf.monitor_on():
         sys.exit(perf.NO_MONITOR)
-    chapter, save = scene_of(args.scene)
+    if args.scene == "party":
+        if args.seconds < 40:
+            raise ValueError("The party portraits need at least 40 seconds")
+        chapter, save = None, chapter_tour.SAVE
+    else:
+        chapter, save = scene_of(args.scene)
 
     def run(started):
         if chapter:
             for name, steps in chapter_tour.to_chapter(chapter).items():
                 drive.carry_out(started, args.folder, name, steps)
         print(game.now(), args.mode, args.scene, flush=True)
-        done = film(args.folder, args.seconds, 0 if args.unfilmed else args.gain)
+        gain = 0 if args.unfilmed else args.gain
+        if args.scene == "party":
+            done = party_film(started, args.folder, args.seconds, gain)
+        else:
+            done = film(args.folder, args.seconds, gain)
         return done and game.game_in_front() and check_place.CRASH not in game.log_since(started)
 
     began = time.time()

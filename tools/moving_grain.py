@@ -3,6 +3,7 @@
     python tools/moving_grain.py FOLDER [--start S --end S] [--box X,Y,W,H] [--csv FILE] [--map FILE.npz]
     python tools/moving_grain.py FOLDER --helicopter [--start 20 --end 26]
     python tools/moving_grain.py FOLDER --beam --start 22 --end 27 --cut-near 25.8
+    python tools/moving_grain.py FOLDER --party
     python tools/moving_grain.py FOLDER --rufus --start 23 --end 26
 
 Each score is a mean absolute change in 8-bit video luma codes after motion compensation
@@ -11,6 +12,7 @@ tiles, by its median tile. Inspect the reported places at full size. Disocclusio
 fine moving textures and independently moving layers can change detail too. The CSV and map include
 camera cuts. --helicopter checks Chapter 14's ceiling and rear wall in a 4K compare_film.py recording with --gain 3.
 --beam separately measures the strip above the lamp that crosses the ceiling sample's lower edge.
+--party reports hair and fur in a 40-second compare_film party run with --gain 2. Check framing in the film.
 """
 
 import argparse
@@ -34,6 +36,17 @@ RAIL = (3140, 835, 360, 100)
 EDGE = (3750, 820, 80, 600)
 # Four rays gave 0.51 to 0.55 in both panels. Two left a visible moving patch over the window at 1.48.
 CABIN_LIMIT = 1.0
+
+# Combat Settings, after each turn settles. Leave the glowing party selector outside the boxes.
+PORTRAITS = (
+    ("Cloud", (790, 410, 425, 305)),
+    ("Barret", (995, 700, 440, 394)),
+    ("Tifa", (920, 125, 550, 390)),
+    ("Aerith", (1060, 265, 320, 384)),
+    ("Red XIII", (610, 925, 270, 600)),
+    ("Yuffie", (740, 117, 380, 470)),
+    ("Cait Sith", (930, 385, 305, 342)),
+)
 
 
 def tiles(picture):
@@ -198,6 +211,30 @@ def panel(rows, wall=False, near=24, *, beam=False):
     return region
 
 
+def portrait_metrics(rows, first):
+    ticks = [first, *(r["frame"] for r in rows), first + 90]
+    gaps = np.diff(ticks)
+    if len(rows) < 45 or min(gaps) <= 0 or max(gaps) > 4 or any(r["step"] > 15 for r in rows):
+        raise ValueError("Need a continuous portrait without a cut")
+    changes = [r["change"] for r in rows]
+    if np.median(changes) <= 0 or np.median([r["luma"] for r in rows]) <= 20:
+        raise ValueError("Frozen or dark portrait")
+    return [np.median([r[k] for r in rows]) for k in ("luma", "detail", "change")] + [np.percentile(changes, 95)]
+
+
+def party_report(folder):
+    print("Portrait   Pairs   Median luma   Detail   Change   Change p95")
+    for i, (name, (x, y, w, h)) in enumerate(PORTRAITS):
+        start = 7 + i * 5
+        # Estimate motion with context around the patch. Keep all measured pixels at 4K resolution.
+        left, top = x - 96, y - 96
+        pictures = frames(folder, start, start + 1.5)
+        crops = ((k, t, p[top : top + 816, left : left + 816]) for k, t, p in pictures)
+        rows = list(measure(crops, (96, 96, w, h)))
+        stats = portrait_metrics(rows, start * 60)
+        print(f"{name:10} {len(rows):4}    " + " ".join(f"{v:8.2f}" for v in stats))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path)
@@ -207,6 +244,7 @@ def main():
     area.add_argument("--box", type=lambda s: tuple(map(int, s.split(","))))
     area.add_argument("--helicopter", action="store_true")
     area.add_argument("--beam", action="store_true")
+    area.add_argument("--party", action="store_true")
     area.add_argument("--rufus", action="store_true", help="Report first-second wall brightness and grain separately")
     parser.add_argument(
         "--cut-near", type=float, default=24, help="Centre of the two-second Rufus cut search (seconds)"
@@ -214,6 +252,11 @@ def main():
     parser.add_argument("--csv", type=Path)
     parser.add_argument("--map", type=Path, help="Save every tile and frame index in an .npz file")
     args = parser.parse_args()
+    if args.party:
+        if args.csv or args.map or args.start or args.end is not None:
+            parser.error("--party uses its own intervals and prints a summary only")
+        cv2.setNumThreads(8)
+        return party_report(args.folder)
     if args.helicopter:
         args.box = CEILING
     if args.beam:

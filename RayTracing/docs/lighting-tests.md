@@ -53,6 +53,52 @@ takes the material's AO alone (an eye's is 1).
   (`path_traced`, `gi`, `reflections`), or a step that names one
   toggle shows the session's mode with that toggle.
 
+### Party portraits
+
+For a repeatable hair and fur comparison run the shared analysis Python
+from the repository root, once per build. Keep one lighting mode for
+the whole recording.
+
+```
+python tools/compare_film.py record FOLDER pt party --seconds 40 --gain 2 --addon BUILD
+python tools/moving_grain.py FOLDER --party
+```
+
+The cleared ship save starts in the menu. At four seconds the route
+selects Combat Settings, then advances with E every five seconds from
+second ten. Verify the portrait order in each film before comparing
+numbers. A missed input would put a different character in the box.
+Check the selection flare, head turns, light changes and individual
+strands at full resolution. A different head angle can affect the
+measurements even when the same character is in view.
+
+Each sample starts at second 7, 12, 17, 22, 27, 32 or 37 and lasts
+1.5 seconds. The boxes in `moving_grain.PORTRAITS` use native 4K pixels.
+Motion estimation uses an 816×816 crop around each box. The report
+shows median brightness, median fine detail and the median and p95
+change of that detail after following motion. Require at least 45
+distinct pairs, no gap over four ticks and no cut. Reject black or
+frozen samples. Compare against repeated runs of the same build before
+attributing changes to a shader.
+
+PT Adaptive, 2026-12-30, local `heli-1230/party-*` runs in B, A, A2,
+B2 order. A uses Resolve from 8c29392 and B includes the opaque patch
+change in 3c13854. All four films showed the expected party in order.
+
+| Portrait | A p95 | A2 | B | B2 |
+| --- | ---: | ---: | ---: | ---: |
+| Cloud | 1.14 | 1.31 | 1.03 | 1.22 |
+| Barret | .72 | .60 | .66 | .83 |
+| Tifa | 1.82 | 1.93 | 1.71 | 2.17 |
+| Aerith | 1.40 | 1.42 | 2.14 | 1.34 |
+| Red XIII | .76 | 1.25 | 1.19 | 1.30 |
+| Yuffie | 1.40 | 1.32 | 1.32 | 1.37 |
+| Cait Sith | 1.76 | 1.78 | 1.80 | 1.71 |
+
+The high readings on Tifa and Aerith did not repeat. Inspect their
+motion, Red XIII's coat and Cait Sith's lower detail before signing
+off. These poses vary between sessions.
+
 ## Rooms and caves by day
 
 - **Two saves for the two ways it can go wrong.** `ch3_mine.sav`: a cave whose gate lets in
