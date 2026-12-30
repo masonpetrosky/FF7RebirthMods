@@ -12,7 +12,10 @@ reuse recent samples. No screen colour or inline SSR required while tracing.
 See [the turns](RayTracing/docs/lighting-tests.md#water-reflection-stability-2026-12-29),
 captures/water-plane/comparison.mp4 and captures/water-coverage/coverage.png.
 Improved the worst cliff jump across two PT runs. The difference varies
-with the turn. Check thin shore geometry and longer crossings before release.
+with the turn. [Costa shallows](RayTracing/docs/lighting-tests.md#costa-shallows-2026-12-29)
+checked on the beach in Chapter 7. The hard boundary also appears under
+original lighting. Local captures/costa-sand/shoreline.mp4 and waterline.png.
+Consider a separate depth fade trial. Longer crossings remain open.
 The drive stalled on long recordings. Use the short coverage sequence.
 
 ## Water material preview (2026-12-29, superseded)

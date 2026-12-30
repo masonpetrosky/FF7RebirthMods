@@ -143,6 +143,45 @@ camera depth. On clear paths the median losses were 0.049 and 0.033
 stop. This supports keeping the occlusion. A single camera depth
 cannot prove every hit or rule out geometry behind it.
 
+## Costa shallows (2026-12-29)
+
+Add-on aa745b9fbbf49dea, 4K HDR, PT Performance. The local Chapter 6
+promenade save stops at the beachwear check. Its view through the arch
+is in captures/costa-shore. For access use drive.py with cleared_ship,
+chapter_tour.to_chapter(7), and return through the town to the beach
+stairs. First approach heading -25.5, pitch -27.5. Turn back near the
+swimmers, heading -149, pitch -13 for the reflected palms. Return to
+the sand and turn along the beach. Match camera (224407,-116270,394),
+heading -78.9, pitch -22.1. The shots below use drive.py freeze, film,
+run. Let the clock run between the two sequences. Keep the captures local.
+
+Use the analysis Python with `tools/shoreline.py captures/costa-sand`.
+See fixed.png for the first sequence, waterline.png for the second.
+Check framing before scoring. The tool reports geometric mean nits and
+the largest step in mean log brightness of three patches. At the same
+camera within each sequence the wave boundary stays in place.
+
+- First crop (140,390)-(1600,1095), 10 frames every other present after
+  112 settling presents each. Use flive, fdark, fsupport, fagain in PT
+  (capture_test 0, 24576, 49152, 0), then foff and frt in RT with
+  reflections off and on. Dry sand was 92.06 / 91.50 nits in PT and
+  91.79 with reflection blacked out. Shallows were 109.24 / 102.55 and
+  83.88. Local material coverage there was low. Do not attribute all
+  variation to reflections. The PT repeats differ on water.
+- Second crop (100,360)-(1750,1260), 10 consecutive frames after 125
+  settling presents per take. Use native (enabled=0), trace (PT), rtplain
+  and rton (RT without and with reflections), native2 (enabled=0).
+  Largest patch step below .005 stop. The sharp sand boundary is present
+  in both original controls. Tracing adds the dark vertical reflection
+  up to the boundary. See palms.png for a second angle.
+- shoreline.mp4 contains five separate moving PT crops at recorded speed.
+  Each covers 104 samples every third present. Wading, swimming, the
+  transition to standing and walking along the edge retain the submerged
+  body, sand, shadows and splashes where visible. The shore edge is still
+  abrupt. Test a depth fade separately, checking the scene depth before
+  refraction and rejecting foreground objects. No shoreline shader change
+  in this check.
+
 ## Water reflection stability (2026-12-29)
 
 Private add-on aa745b9fbbf49dea. The old coverage film (water-finish/support,
