@@ -75,6 +75,8 @@ int main() {
       gate.wait();
     });
     entered.get_future().wait();
+    std::atomic<int> saved{0};
+    q.Save(L"quality", [&] { saved = 1; });
     auto stop = std::async(std::launch::async, [&] { q.Stop(); });
     const auto deadline = Clock::now() + milliseconds(3000);
     std::atomic<bool> inline_job{false};
@@ -83,6 +85,7 @@ int main() {
       std::this_thread::yield();
     }
     check(inline_job, "last Stop switched to synchronous posting");
+    q.Save(L"quality", [&] { saved = 2; });
     auto flush = std::async(std::launch::async, [&] { q.Flush(); });
     check(flush.wait_for(milliseconds(100)) == std::future_status::timeout, "Flush waits during the final drain");
     auto restart = std::async(std::launch::async, [&] {
@@ -99,6 +102,7 @@ int main() {
       std::_Exit(1);
     }
     stop.get();
+    check(saved == 2, "a save during shutdown supersedes the queued value");
     restart.get();
     check(waited, "new worker waits for the old worker to exit");
     std::thread::id ran;
@@ -262,6 +266,19 @@ int main() {
     q.Start();
     std::this_thread::sleep_for(milliseconds(20));
     check(rang == 1 && stopped < 1000, "Stop does not wait for an alarm, and the next thread knows nothing of it");
+  }
+
+  {
+    ff7r::BackgroundQueue q;
+    q.Start();
+    int batches = 0, alarm_batch = -1;
+    ff7r::BackgroundQueue::Job post_again = [&] {
+      if (++batches == 1) q.SetAlarm(milliseconds(0), [&] { alarm_batch = batches; });
+      if (batches < 100) q.Post(post_again);
+    };
+    q.Post(post_again);
+    q.Flush();
+    check(batches == 100 && alarm_batch == 1, "a due alarm runs before the next continuously replenished batch");
   }
 
   {

@@ -67,7 +67,9 @@ class BackgroundQueue {
   void Save(std::wstring key, Job job) {
     if (running_.load(std::memory_order_acquire)) {
       std::unique_lock lock(mutex_);
-      if (!stopping_) {
+      // Keep joining the drain until the worker closes it under this lock.
+      // An inline write could otherwise overtake an older batch of settings.
+      if (running_.load(std::memory_order_relaxed)) {
         auto& slot = pending_[std::move(key)];
         if (slot) {
           *slot = std::move(job);
@@ -126,7 +128,6 @@ class BackgroundQueue {
     }
     wake_.notify_all();
     if (thread.joinable()) thread.join();
-    running_.store(false, std::memory_order_release);
   }
 
   // Every queued job has finished when it returns (a crash report's lines, before the process may die).
@@ -166,11 +167,18 @@ class BackgroundQueue {
           } else if (Clock::now() < alarm_at_) {
             wake_.wait_until(lock, alarm_at_);
           } else {
-            jobs_.push_back(std::move(alarm_));
-            alarm_ = nullptr;
+            break;
           }
         }
-        if (jobs_.empty()) return;  // stopping, and everything done
+        // Check at every batch boundary, even under continuous diagnostic traffic.
+        if (!stopping_ && alarm_ && Clock::now() >= alarm_at_) {
+          jobs_.push_front(std::move(alarm_));
+          alarm_ = nullptr;
+        }
+        if (jobs_.empty()) {
+          running_.store(false, std::memory_order_release);
+          return;
+        }
         pending_.clear();
         batch.swap(jobs_);
         busy_ = true;
