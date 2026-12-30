@@ -244,8 +244,25 @@ def test_grain():
 
 def test_moving_grain():
     import cv2
+    import helicopter_fg as fg
     import moving_grain as grain
     import numpy as np
+
+    log = (
+        "23:59:54:000 A new shot: 3 lamps drawn, 3 kept, 3 of the last shot\n"
+        "00:00:03:740 A new shot: 2 lamps drawn, 2 kept\n"
+    )
+    assert fg.cut_time(log) == 3740
+    clock = np.concatenate([30 * i + np.arange(rate) * 2 for i, rate in enumerate([4, 4, 4, 6, 6, 6, 6])])
+    groups = fg.bursts(clock, clock, 0, 200)
+    assert len(groups[4]) == 2 and len(groups[6]) == 3
+    np.testing.assert_array_equal(groups[6][0], np.arange(12, 18))
+    for invalid in (clock[::-1], np.delete(clock, [4, 5, 6]), clock[5:10]):
+        try:
+            fg.bursts(invalid, invalid, 0, 200)
+        except ValueError:
+            continue
+        raise AssertionError("Accepted interrupted burst capture")
 
     # Slide textured scenery by one motion cell. A patch in the top left changes independently of the pan.
     rng = np.random.default_rng(42)

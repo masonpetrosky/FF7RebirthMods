@@ -1428,6 +1428,42 @@ Inspect consecutive rendered and generated pictures before changing the
 lamp sampler or frame generation policy. The later rail dimming persists
 even with frame generation off.
 
+### Consecutive presents
+
+Run the same opening separately for each control. With LampLog=3, wait
+6.2 seconds from the shot with three drawn, three kept and three released
+lamps. Capture `window:520:1:x0=1500,y0=600,x1=1930,y1=880` without a
+freeze. Check that the next shot has the two spots, around 9.74 seconds
+after the three. Run the analysis Python with `tools/helicopter_fg.py FOLDER`.
+
+At this load the presentation callbacks arrive in bursts separated by
+more than 12 ms. Check against Frame Limit's multiplier log. The timing
+locates positions within a burst, **not** which frame the game rendered.
+The development pickup phase stamp was absent from the captured crop.
+The test uses the same two boxes as the screen test, with shorter time
+windows to keep away from the edges. For each picture take the mean
+absolute difference from an 11×11 local average in log2(nits + .05).
+This is spatial detail in stops. Keep the moving-grain test as the gate.
+
+| PT Performance, ceiling | Complete bursts | Median detail in presentation order |
+| --- | ---: | --- |
+| Adaptive, 5× portion | 12 | .071 .115 .077 .052 .056 |
+| Adaptive, 5× portion, UI recomposition off | 14 | .065 .108 .076 .052 .050 |
+| Diagnostic 6× | 14 | .045 .056 .092 .071 .047 .042 |
+| Diagnostic 4× | 16 | .015 .009 .007 .007 |
+| Diagnostic 2× | 18 | .008 .013 |
+
+In each five-picture burst the second picture has the most detail.
+Switching off UI recomposition alone left the effect. At six the third
+picture peaks in all 14 ceiling bursts and all seven rear wall bursts.
+With four the ceiling has much less detail but the wall still peaks
+in the first picture of all nine bursts (.049 .040 .037 .036).
+The diagnostic runs hold Adaptive's requested multiplier constant through
+the normal driver call. They include the development pickup trial.
+These are different builds and workloads from the screen films. Check
+the render input and actual presented images before attributing the
+change to any one lighting pass or picking a multiplier limit.
+
 ## Rufus close-up (2026-12-30)
 
 On the same separate 4K, gain 3 films in `captures/rooms/real/heli_video`,
