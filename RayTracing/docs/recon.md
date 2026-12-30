@@ -3564,9 +3564,15 @@ overhead. It is a warning about stalls, not an isolated GPU measurement.
 | Four throughout | 562 / 0 | 777 / 56 | .091 | 80 ms |
 | Four on the cut only | 622 / 74 | 973 / 202 | .169 | 79 ms |
 | One, repeat | 8028 / 508 | 1882 / 721 | .206 | 33 ms |
+| Four on the cut, repeat | 550 / 12 | 763 / 112 | .109 | 86 ms |
+| Two on the cut | 4215 / 255 | 1668 / 494 | .226 | 37 ms |
+| Two on the cut, repeat | 4738 / 160 | 1413 / 466 | .170 | 38 ms |
 
 In RecordPathIndirect the private trial raised one to four only for PT with since_cut zero
 and no test override. It reduced bright dots but left a broader change on the next frame
 (1044 floor pixels over 0.05 PQ against 16 and 47). Mean floor light fell from 4.40 to
-3.75 nits in five frames. Keep the normal budget pending cheaper tests. Hair in cut six
-stayed warm across all four starts. Five frames cannot rule out the later door jump.
+3.75 nits in five frames. On repeat the second frame had 95 such pixels. Two rays left
+only four on both second frames but also left 221 and 190 distinct first-frame spots.
+Mean floor light on that first frame exceeded frame four by 22% and 21%, against 15% and
+18% in the controls. Keep the normal budget. Hair in cut six stayed warm across all seven
+starts. Five frames cannot rule out the later door jump.
