@@ -6,6 +6,7 @@ before interpreting a new take. Reflection controls share the same wave
 within each sequence. The two sequences can have different wave phases.
 """
 
+import re
 import sys
 from pathlib import Path
 
@@ -35,6 +36,59 @@ def load_frames(folder, name, crop, every, count):
     ):
         raise ValueError(f"{name}: expected {count} complete frames of the fixed 4K HDR view")
     return np.memmap(raw, dtype="<u4", mode="r", shape=(count, height, width))
+
+
+TOGGLES = ("rt0", "rt1", "pt0", "pt1", "back0")
+PROBES = {"plain": 0, "dark": 24576, "lit": 16384}
+
+
+def toggle_sequence():
+    return ";".join(
+        f"{mode}{probe}:8:380:x0=790,y0=700,x1=1510,y1=1160,"
+        f"path_traced={int(mode.startswith('pt'))},reflections={mode[-1]},capture_test={value}"
+        for mode in TOGGLES
+        for probe, value in PROBES.items()
+    )
+
+
+def check_toggle_log(log):
+    steps = re.split(r"Frame capture step (?=\d+/)", log)
+    if len(steps) != 16 or steps[-1].count("Capture done: 120 frames (15 steps)") != 1:
+        raise ValueError("expected one complete water toggle sequence")
+    for i, (step, spec) in enumerate(zip(steps[1:], toggle_sequence().split(";"), strict=True), 1):
+        name = spec.split(":")[0]
+        if not step.startswith(f"{i}/15: {name} (8 frames, settle 380)"):
+            raise ValueError(f"expected {name} at step {i}")
+        # The first one-second window may include work from the preceding setting.
+        body = step.split("Capture done:")[0]
+        modes = re.findall(r"Ambient light ours \((\w+)", body)[1:]
+        work = re.findall(r"Water reflections: draws (\d+), passes (\d+), skipped (\d+)", body)[1:]
+        expected = "PathIndirect" if name.startswith("pt") else "RR"
+        enabled = name.startswith(("rt1", "pt"))
+        if not modes or any(mode != expected for mode in modes):
+            raise ValueError(f"{name}: wrong or missing lighting mode")
+        if not work or any(int(d) == 0 or p != (d if enabled else "0") or s != "0" for d, p, s in work):
+            raise ValueError(f"{name}: missing or unexpected water passes")
+
+
+def toggle_report(folder):
+    check_toggle_log((folder / "ReShade.log").read_text(encoding="utf-8", errors="replace"))
+    print("Median absolute stops vs dark: normal water, marked water, worst rock control")
+    for mode in TOGGLES:
+        plain, dark, lit = (
+            np.mean(
+                [water.brightness(f) for f in load_frames(folder, mode + probe, [790, 700, 1510, 1160], 1, 8)[2:]],
+                axis=0,
+            )
+            for probe in PROBES
+        )
+        delta = np.abs(np.stack([plain, lit]) - dark)
+        normal, marked = np.median(delta[:, 244:350, 220:440], axis=(1, 2))
+        dry = np.median(delta[:, 50:125, 250:420], axis=(1, 2)).max()
+        print(f"{mode:6} {normal:.3f} {marked:.3f} {dry:.3f}")
+        active = mode in ("rt1", "pt0", "pt1")
+        if dry > 0.1 or not (normal > 0.3 and marked > 1 if active else max(normal, marked) < 0.1):
+            raise ValueError(f"{mode}: check framing and reflection response")
 
 
 def measure(folder, name, crop, every, patches):
@@ -175,6 +229,12 @@ if __name__ == "__main__":
     if len(sys.argv) != 2:
         sys.exit("usage: shoreline.py CAPTURE_FOLDER (original controls, fade trial or Chapter 12 river)")
     root = Path(sys.argv[1])
+    if sys.argv[1] == "--toggle-sequence":
+        print(toggle_sequence())
+        sys.exit(0)
+    if (root / "rt0plain.json").is_file():
+        toggle_report(root)
+        sys.exit(0)
     if (root / "pt0.json").is_file():
         pontoon_report(root)
         sys.exit(0)

@@ -337,6 +337,34 @@ camera within each sequence the wave boundary stays in place.
   refraction and rejecting foreground objects. No shoreline shader change
   in this check.
 
+## Water settings (2026-12-30)
+
+Chapter 12 river, initial heading −105°, pitch −10°, looking across the
+water at the sunlit rocks. Build ea68399d7d5c0fb0, RT with GI, fixed 2× FG,
+4K HDR. Wait 13 s after loading. Use the output of the analysis Python
+`tools/shoreline.py --toggle-sequence` for FILM in the drive step
+`matrix freeze wait=1 film=FILM run`. Run `tools/shoreline.py captures/river-toggle`
+on the resulting folder with its ReShade.log. Verify the framing first.
+
+Each setting gets normal, reflected light suppressed and support marked,
+380 settling frames each. Average log brightness over the last six of
+eight frames per probe, then take the median absolute change from suppressed
+in a 220×106 reflection patch and a 170×75 dry rock patch, in stops.
+
+| Mode and Reflections | Normal | Marked | Larger rock change |
+| --- | ---: | ---: | ---: |
+| RT off | .020 | .012 | .015 |
+| RT on | .776 | 3.171 | .030 |
+| PT off | .769 | 3.158 | .024 |
+| PT on | .775 | 3.162 | .030 |
+| Return to RT off | .019 | .012 | .013 |
+
+After excluding the first telemetry window per step, all water draws
+ran the pass in PT and RT with Reflections on. Both RT off controls
+ran zero. Require less than .1 stop in inactive water and at most .1
+on rock, over .3 normal and over 1 marked on active water. This tests
+settled settings in one view. Loading and transition frames need separate checks.
+
 ## Replacing a water reflection surface (2026-12-30)
 
 The material table previously renewed a record even when the incoming

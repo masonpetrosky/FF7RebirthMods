@@ -53,7 +53,8 @@ The [existing scenery patch](../../VegetationAndHairFix/README.md) removes dithe
 - [ ] Test the 16 cm shoreline fade at Costa, river banks, steep rocks and shallow pools. Preserve submerged legs, sand, shadows, splashes, refraction and deeper reflections.
 - [ ] Repeat long crossings, turns and foreground occlusions. Compare live and frozen material history when cliffs, buildings and plants leave and re-enter view. Check unseen surfaces and mesh changes.
 - [ ] Check the moving Tiny Bronco, cruise ship deck, open sea and Mythril Mine puddles. Review screen edges, off-screen detail and misses.
-- [ ] Confirm PT includes water and RT water follows Reflections. Check loads and fast travel for shader stalls or transient fallback.
+- [x] Confirm PT includes water and RT water follows Reflections. [Chapter 12 toggle test](lighting-tests.md#water-settings-2026-12-30) checks the return to RT as well.
+- [ ] Check loads and fast travel for shader stalls or transient fallback.
 - [x] Measure the final fade and 32 MiB material cache together and separately. [Two river runs](lighting-tests.md#river-frame-times-with-the-fade-and-material-cache) cover RT and PT at fixed 2× generation.
 
 ### Characters and motion

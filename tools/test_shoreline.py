@@ -13,6 +13,33 @@ import water_motion
 
 
 class ShorelineTest(unittest.TestCase):
+    def test_toggle_windows(self):
+        lines = []
+        for i, step in enumerate(shoreline.toggle_sequence().split(";"), 1):
+            name = step.split(":")[0]
+            mode = "PathIndirect" if "path_traced=1" in step else "RR"
+            passes = 51 if mode == "PathIndirect" or "reflections=1" in step else 0
+            lines.extend(
+                [
+                    f"Frame capture step {i}/15: {name} (8 frames, settle 380)",
+                    "Ambient light ours (RR)",
+                    "Water reflections: draws 50, passes 21, skipped 0",
+                    "Frame capture step written: previous",
+                    f"Ambient light ours ({mode})",
+                    f"Water reflections: draws 51, passes {passes}, skipped 0",
+                ]
+            )
+        log = "\n".join([*lines, "Capture done: 120 frames (15 steps)"])
+        shoreline.check_toggle_log(log)
+        for bad in (
+            log.replace("PathIndirect", "RR"),
+            log.replace("passes 51", "passes 0"),
+            log.replace("back0lit", "rt0lit"),
+            log.replace("draws 51", "draws 0"),
+        ):
+            with self.assertRaises(ValueError):
+                shoreline.check_toggle_log(bad)
+
     def test_cliff_travel(self):
         x = np.arange(630, 1180, 16)
         np.testing.assert_allclose(water_motion.matched_steps(x, x * 0.001), np.full(26, 0.02))
