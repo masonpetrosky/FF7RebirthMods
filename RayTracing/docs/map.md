@@ -1,5 +1,20 @@
 # RayTracing Code & Tool Map
 
+## Probe shader and device settings
+
+[Scene memory](../src/capture/scene_memory.hpp) resolves automatic budgets from each new adapter and the original INI settings.
+[Probe bindings](../src/indirect/probes_common.hlsli) include the following sections in dependency order.
+
+| Section | Responsibility |
+|---|---|
+| [Diagnostics](../src/indirect/probe_diagnostics.hlsli) | Wave counters, lamp changes and update flags |
+| [Storage](../src/indirect/probe_storage.hlsli) | Light packing, state and map interpolation |
+| [Cascades](../src/indirect/probe_cascades.hlsli) | Visibility, weights and irradiance lookups |
+| [Sampling](../src/indirect/probe_sampling.hlsli) | Directions, history and update selection |
+| [Ray helpers](../src/indirect/probe_ray_helpers.hlsli) | Origins, visibility and hit bias |
+| [Cached gather](../src/indirect/probe_cached_gather.hlsli) | Cached static lighting and metallic continuation |
+| [Gather](../src/indirect/probe_gather.hlsli) | Moving hits and multi-bounce ray evaluation |
+
 ## Source directories
 
 Use paths relative to `src/` for C++ and HLSL includes. Test shaders can also include files through

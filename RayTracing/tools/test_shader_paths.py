@@ -1,5 +1,8 @@
 """Exercise current shader paths and old experiment specs without requiring DXC."""
 
+import os
+import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -22,6 +25,37 @@ class ShaderPaths(unittest.TestCase):
                 with self.subTest(name=name), self.assertRaises(SystemExit):
                     variants.edit_path(folder, name)
             self.assertEqual(variants.edit_path(folder, path.relative_to(folder)), path)
+
+    def test_legacy_probe_edit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "src"
+            variants.copy_with([("probes_common.hlsli", "kAfreshUpdates = 4", "kAfreshUpdates = 8")], folder)
+            self.assertIn("kAfreshUpdates = 8", (folder / "indirect/probe_diagnostics.hlsli").read_text("utf-8"))
+
+    def test_dxc_reconfiguration(self):
+        cmake = shutil.which("cmake")
+        cache = variants.ROOT.parent / "build/CMakeCache.txt"
+        if not cmake and cache.is_file():
+            cmake = next(
+                (l.split("=", 1)[1] for l in cache.read_text().splitlines() if l.startswith("CMAKE_COMMAND:")), None
+            )
+        if not cmake:
+            self.skipTest("CMake unavailable")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            build = root / "build"
+            select = variants.ROOT / "cmake/select_dxc.cmake"
+            (root / "CMakeLists.txt").write_text(
+                f'cmake_minimum_required(VERSION 3.24)\nproject(selection NONE)\ninclude("{select.as_posix()}")\n'
+            )
+            for folder in ("first", "second release"):
+                location = root / folder
+                location.mkdir()
+                exe = location / ("dxc.exe" if os.name == "nt" else "dxc")
+                exe.touch()
+                exe.chmod(0o755)
+                subprocess.run([cmake, "-S", root, "-B", build, f"-DDXC_DIR={location.as_posix()}"], check=True)
+                self.assertIn(f"DXC_EXE:FILEPATH={exe.as_posix()}", (build / "CMakeCache.txt").read_text())
 
     def test_recipes(self):
         recipes = variants.recipes()

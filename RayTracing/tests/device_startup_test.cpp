@@ -7,8 +7,20 @@
 
 #include "addon/lighting_activity.hpp"
 #include "addon/pass_history.hpp"
+#include "capture/scene_memory.hpp"
 
 int main() {
+  using ff7rt::capture::ResolveSceneMemory;
+  constexpr ff7rt::capture::SceneMemory automatic{0, 0};
+  for (auto card : {15922, 8188, 15922}) {
+    const auto budget = ResolveSceneMemory(card, automatic);
+    const bool small = card == 8188;
+    if (budget.soup_mb != (small ? 256u : 512u) || budget.blas_mb != (small ? 384u : 768u)) return 41;
+    const auto custom = ResolveSceneMemory(card, {321, 1});
+    if (custom.soup_mb != 321 || custom.blas_mb != 16) return 42;
+  }
+  static_assert(ResolveSceneMemory(0, automatic).blas_mb == 768);
+  static_assert(ResolveSceneMemory(8188, {0, 512}).soup_mb == 256);
   ff7rt::addon::DeviceStartup<int> startup;
   int device = 0, other = 0;
   using namespace ff7rt::addon;

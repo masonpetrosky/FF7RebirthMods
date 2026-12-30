@@ -127,7 +127,13 @@ void LogCutsWithoutRayReconstruction() {
   runs_seen = ran;
 }
 
-IDXGIAdapter3* g_adapter = nullptr;
+std::mutex g_adapter_mutex;
+Microsoft::WRL::ComPtr<IDXGIAdapter3> g_adapter;
+
+Microsoft::WRL::ComPtr<IDXGIAdapter3> CurrentAdapter() {
+  std::lock_guard lock(g_adapter_mutex);
+  return g_adapter;
+}
 
 // Before the game makes a device: DRED on, once (its settings hold for the devices made after).
 bool OnCreateDevice(device_api api, uint32_t&) {
@@ -169,7 +175,11 @@ void OnInitDevice(device* dev) {
     text += "ray tracing tier " + std::to_string(options5.RaytracingTier / 10) + "." +
             std::to_string(options5.RaytracingTier % 10);
   g_srv_increment = native->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-  if (g_adapter == nullptr) g_adapter = ff7r::AdapterOf(native).Detach();
+  {
+    auto adapter = ff7r::AdapterOf(native);
+    std::lock_guard lock(g_adapter_mutex);
+    g_adapter = std::move(adapter);
+  }
   if (!g_require_rr) {
     g_startup.Begin([&](ID3D12Device* device) { StartOurs(device, text); }, false);
     g_ours_live = true;
@@ -179,23 +189,18 @@ void OnInitDevice(device* dev) {
   g_part.Log(reshade::log::level::info, "Device: " + text + ".");
 }
 
-// The scene's memory where the INI leaves it to us, by the card's own.
-void SizeScene() {
-  const uint64_t card_mb = ff7r::CardMemoryMb(g_adapter);
-  const auto fits = card_mb != 0 ? ff7rt::capture::SceneMemoryFor(card_mb) : ff7rt::capture::SceneMemory{};
-  if (g_runtime.capture.soup_mb == 0) g_runtime.capture.soup_mb = fits.soup_mb;
-  if (g_runtime.capture.blas_mb == 0) g_runtime.capture.blas_mb = fits.blas_mb;
-  g_runtime.capture.soup_mb = std::max(g_runtime.capture.soup_mb, 16u);
-  g_runtime.capture.blas_mb = std::max(g_runtime.capture.blas_mb, 16u);
-}
-
 // Ours: the capture and its GPU crash watch, our passes' resources, the subsurface guide. `text` gets what started
 // and what did not, for the log.
 void StartOurs(ID3D12Device* native, std::string& text) {
   if (g_runtime.capture_enabled && !g_manager_ready) {
     std::string error;
-    SizeScene();
-    if (g_manager.Initialize(native, g_runtime.capture, &error)) {
+    // Resolve a fresh copy for each device. Zero in the configuration always means automatic.
+    auto capture = g_runtime.capture;
+    const auto budget = ff7rt::capture::ResolveSceneMemory(ff7r::CardMemoryMb(CurrentAdapter().Get()),
+                                                           {capture.soup_mb, capture.blas_mb});
+    capture.soup_mb = budget.soup_mb;
+    capture.blas_mb = budget.blas_mb;
+    if (g_manager.Initialize(native, capture, &error)) {
       g_manager_ready = true;
       SceneOnForOurs();
       if (g_runtime.capture.frame_scene) {
@@ -222,9 +227,8 @@ void StartOurs(ID3D12Device* native, std::string& text) {
       }
       if (!g_gpu_crash_state.empty()) text += "; GPU crash report " + g_gpu_crash_state;
       text += "; capture ready (copies " + std::to_string(g_runtime.capture.copies_mb) + " MB, soup " +
-              std::to_string(g_runtime.capture.soup_mb) + " MB and its UVs " +
-              std::to_string(g_runtime.capture.soup_mb / 3) + " MB, BLASes " +
-              std::to_string(g_runtime.capture.blas_mb) + " MB, albedo tiles " +
+              std::to_string(capture.soup_mb) + " MB and its UVs " + std::to_string(capture.soup_mb / 3) +
+              " MB, BLASes " + std::to_string(capture.blas_mb) + " MB, albedo tiles " +
               std::to_string(g_runtime.capture.albedo_tiles) + ", section albedo slots " +
               std::to_string(g_runtime.capture.albedo_sections) + ")";
     } else {
@@ -320,6 +324,10 @@ void BeginStart() {
 void OnDestroyDevice(device* dev) {
   auto* native = reinterpret_cast<ID3D12Device*>(dev->get_native());
   g_startup.Stop(native, [dev](bool started) {
+    {
+      std::lock_guard lock(g_adapter_mutex);
+      g_adapter.Reset();
+    }
     ShutdownWaterPipelines(dev);
     g_frame_capture.Shutdown();
     if (!started) {
@@ -679,7 +687,7 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
         g_manager.RequestCheck();
     }
   }
-  ReportFrame(shown, frame_spikes, g_runtime, g_file_writer, g_adapter, SceneNeeded());
+  ReportFrame(shown, frame_spikes, g_runtime, g_file_writer, CurrentAdapter().Get(), SceneNeeded());
 }
 
 }  // namespace
@@ -980,7 +988,7 @@ void Unloaded(bool process_ending) {
   } else {
     UnhookExecuteIndirect();
   }
-  if (g_adapter != nullptr) g_adapter->Release();
+  g_adapter.Reset();
 }
 
 // In the combined add-on, NPC Motion's calls for the specular hit distance and the subsurface guide come here

@@ -3,7 +3,7 @@
 A spec is a Python file with a dict VARIANTS, a variant each:
 
     VARIANTS = {
-        "solid": {"edits": [("indirect/probes_common.hlsli", "RAY_FLAG_NONE, first", "RAY_FLAG_FORCE_OPAQUE, first")]},
+        "updates": {"edits": [("indirect/probe_diagnostics.hlsli", "kAfreshUpdates = 4", "kAfreshUpdates = 8")]},
         "least4": {"defines": ["MOVING_LEAST=4"], "passes": ["PathIndirectChar", "MovingUpdate"]},
         "own_rays": {"bounce_test": 1024, "passes": []},
         "each_its_ray": {"pairs": 0, "passes": []},
@@ -78,6 +78,15 @@ def copy_with(edits, folder):
     for name, old, new in edits:
         path = edit_path(folder, name)
         text = path.read_text("utf-8").replace("\r\n", "\n")
+        # Older experiments named the umbrella before its implementation was split.
+        if path.name == "probes_common.hlsli" and old not in text:
+            sections = re.findall(r'^#include "(indirect/probe_\w+\.hlsli)"', text, re.M)
+            candidates = [edit_path(folder, section) for section in sections]
+            matches = [p for p in candidates if old in p.read_text("utf-8")]
+            if len(matches) != 1:
+                raise SystemExit(f"{name}: expected one matching probe section, found {len(matches)}")
+            path = matches[0]
+            text = path.read_text("utf-8")
         if text.count(old) != 1:
             raise SystemExit(f"{name}: the text to replace is there {text.count(old)} times, not once: {old[:80]!r}")
         path.write_text(text.replace(old, new), "utf-8", newline="\n")
