@@ -109,7 +109,8 @@ function(test_shader symbol file profile entry)
 endfunction()
 # The capture manager's sources (capture_manager.hpp): its bookkeeping, the environment, the characters and props, the
 # scenes and the depth check.
-set(CAPTURE_MANAGER_SOURCES src/capture_manager.cpp src/capture_environment.cpp src/capture_draws.cpp src/capture_meshlets.cpp
+set(CAPTURE_MANAGER_SOURCES src/capture_allocation.cpp src/capture_resources.cpp src/capture_diagnostics.cpp
+                            src/capture_submission.cpp src/capture_manager.cpp src/capture_environment.cpp src/capture_draws.cpp src/capture_meshlets.cpp
     src/capture_scene.cpp)
 shader(kCaptureClearCounters capture_cut.hlsl cs_6_0 ClearCounters)
 shader(kWindProbe wind_probe.hlsl cs_6_0 Main)

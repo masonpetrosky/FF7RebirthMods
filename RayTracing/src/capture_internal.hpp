@@ -1,5 +1,4 @@
-// What the capture manager's source files share (capture_manager.cpp, capture_environment.cpp, capture_draws.cpp,
-// capture_scene.cpp): small helpers and constants. Not for other files.
+// Helpers and constants private to the capture manager implementation files.
 // SPDX-License-Identifier: MIT
 
 #pragma once

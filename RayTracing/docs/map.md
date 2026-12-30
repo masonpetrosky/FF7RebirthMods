@@ -2,6 +2,10 @@
 
 ## Runtime ownership
 
+The capture API and present loop live in `src/capture_manager.cpp`. Follow resource creation and teardown in
+`src/capture_resources.cpp`, deferred reuse in `src/capture_allocation.cpp`, list submission and draw retention
+in `src/capture_submission.cpp`, and timings, DRED and reporting in `src/capture_diagnostics.cpp`.
+
 | Responsibility | Entry point |
 |---|---|
 | Device selection, frame dispatch and callback registration | `src/addon.cpp` |
