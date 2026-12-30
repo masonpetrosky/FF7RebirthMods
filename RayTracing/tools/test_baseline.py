@@ -3,6 +3,8 @@
   test_baseline.py save   keep build/test_output, a complete run of tools/run_tests.sh with every test passed, as the
                           baseline of its mode (with --gbv or without: GPU-based validation moves the fake frames'
                           counts) in build/test_baseline/<mode>/
+  test_baseline.py repeat RUN1 RUN2 [RUN3 ...]  compare completed run folders without changing the baseline.
+                          Report the observed range of each varying decimal field. Any difference still fails.
   test_baseline.py diff   compare build/test_output with the baseline of its mode, test by test: the same lines but
                           the measured times (a number with ms or us, the timed blocks' count, every number on the
                           lines that report a run's times), else the lines that differ
@@ -31,6 +33,7 @@ import re
 import shutil
 import sys
 import tempfile
+from decimal import Decimal
 
 INVENTORY = pathlib.Path(__file__).with_name("gpu_cases.txt")
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -151,7 +154,58 @@ def save_baseline(baseline, outputs):
             shutil.rmtree(previous)
 
 
+# Decimal measurements only. Integral counters, labels and structural changes
+# stay visible as text differences, never as a numeric noise allowance.
+MEASUREMENT = re.compile(r"[-+]?\d+(?:\.\d+(?:[eE][+-]?\d+)?|[eE][+-]?\d+)")
+
+
+def repeat_report(folders):
+    if len(folders) < 2 or len({p.resolve() for p in folders}) != len(folders):
+        raise ValueError("supply at least two distinct finished run directories")
+    run = run_of(folders[0])
+    names = None
+    for folder in folders:
+        if run is None or run[1] or run_of(folder) != run:
+            raise ValueError(f"need successful runs of the same mode: {folder}")
+        validate_inventory(folder)
+        cases = set((folder / "executed.list").read_text().splitlines())
+        if names is not None and cases != names:
+            raise ValueError(f"case lists differ: {sorted(cases ^ names)}")
+        names = cases
+    assert names is not None
+    different = 0
+    for name in sorted(names):
+        runs = [normal_lines((folder / f"{name}.txt").read_text()) for folder in folders]
+        if all(lines == runs[0] for lines in runs[1:]):
+            continue
+        different += 1
+        if len({len(lines) for lines in runs}) != 1:
+            print(f"{name}: line counts changed")
+            continue
+        for row, lines in enumerate(zip(*runs, strict=True), 1):
+            if len(set(lines)) == 1:
+                continue
+            label = f"{name}:{row}"
+            if len({MEASUREMENT.sub("#", line) for line in lines}) > 1:
+                print(f"{label} changed text or counters: {lines!r}")
+                continue
+            values = [MEASUREMENT.findall(line) for line in lines]
+            for column, field in enumerate(zip(*values, strict=True), 1):
+                if len(set(field)) == 1:
+                    continue
+                low, high = min(map(Decimal, field)), max(map(Decimal, field))
+                print(f"{label} decimal {column}: {low}..{high} (spread {high - low})")
+    print(f"{len(folders)} runs: {len(names) - different}/{len(names)} normalized outputs identical")
+    return int(bool(different))
+
+
 def main():
+    if sys.argv[1:2] == ["repeat"]:
+        try:
+            return repeat_report([pathlib.Path(p) for p in sys.argv[2:]])
+        except (OSError, ValueError) as error:
+            print(f"invalid repeats: {error}")
+            return 2
     if len(sys.argv) != 2 or sys.argv[1] not in ("save", "diff"):
         print(__doc__)
         return 2

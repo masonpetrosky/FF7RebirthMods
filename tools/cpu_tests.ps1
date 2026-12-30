@@ -1,6 +1,7 @@
 # Shared by local preflight and Windows CI. Return executable paths relative to the repo.
 # Tests requiring game files stay in check_fast.ps1.
 @(
+  'build\Anisotropic\sampler_stats_test.exe',
   'build\VegetationAndHairFix\patch_worker_test.exe',
   'build\command_list_test.exe',
   'build\NpcMotion\rr_completion_test.exe',

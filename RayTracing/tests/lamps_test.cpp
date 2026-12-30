@@ -221,6 +221,50 @@ int main(int argc, char** argv) {
     Check(taken(102, true, 40) == std::pair(5, 11), "near lamps have no limit at a cut");
     Check(taken(103, false, 40) == std::pair(0, 4), "the budget is not kept a frame after a cut");
   }
+  // A synthetic 112-byte constant buffer. Write by byte offset independently
+  // of GameUniforms so a padding or field-order regression changes the result.
+  {
+    std::array<uint8_t, 112> bytes{};
+    const auto put = [&](size_t offset, auto value) {
+      static_assert(sizeof(value) == 4);
+      memcpy(bytes.data() + offset, &value, sizeof(value));
+    };
+    put(8, 0x20000u);
+    put(16, 11.0f);
+    put(20, -7.0f);
+    put(24, 31.0f);
+    put(28, 0.0625f);
+    put(32, 3.0f);
+    put(36, 8.0f);
+    put(40, 5.0f);
+    put(48, 3.0f);
+    put(56, 4.0f);
+    put(80, 0.75f);
+    put(84, 8.0f);
+    put(96, 40.0f);
+    ff7rt::lamps::Lamp lamp{};
+    const auto parse = [&] {
+      ff7rt::lamps::GameUniforms uniforms{};
+      memcpy(&uniforms, bytes.data(), bytes.size());
+      return ff7rt::lamps::FromUniforms(uniforms, &lamp);
+    };
+    Check(parse() && lamp.position[0] == 11 && lamp.position[1] == -7 && lamp.position[2] == 31 &&
+              lamp.inv_radius == 0.0625f && lamp.color[0] == 3 && lamp.color[1] == 8 && lamp.color[2] == 5 &&
+              lamp.direction[0] == 0.6f && lamp.direction[1] == 0 && lamp.direction[2] == 0.8f &&
+              lamp.spot_cos == 0.75f && lamp.spot_scale == 8 && lamp.source_radius == 40 && lamp.extra == -1,
+          "generated shadowed spot: unexpected uniform layout or conversion");
+    put(48, 0.0f);
+    put(56, 0.0f);
+    Check(!parse(), "accepted a spot with no direction");
+    put(80, -2.0f);
+    Check(parse() && lamp.spot_scale == 0, "point lamp retained its spot falloff");
+    put(28, 0.0f);
+    Check(!parse(), "sun entered the local lamp list");
+    put(28, 0.0625f);
+    put(32, 0x7fc00000u);
+    Check(!parse(), "accepted a nonfinite lamp colour");
+  }
+
   // The two spot types in the cabin use the same cone and differ in the game's shadow bit.
   {
     ff7rt::lamps::GameUniforms u{};

@@ -419,6 +419,27 @@ inline void CheckDirectHistory(Gpu& gpu, Checks& check, uint32_t width, uint32_t
   }
 
   if (crowd) {
+    // Replay identical frame indices after clearing both histories. Compare every
+    // output word, including low-energy pixels that disappear in the band means.
+    const auto replay = [&] {
+      list.Clear();
+      first = true;
+      now = 0;
+      frame = 1;
+      std::vector<uint32_t> samples;
+      for (unsigned i = 0; i < 16; ++i) {
+        step(i < 8 ? wall : clear, {key, fill}, i == 0);
+        if (i == 0) check(in.lamp_count == 62, "crowded replay must exercise the 62-lamp guide");
+        if (i == 7 || i == 8 || i == 15) {
+          const auto image = gpu.ReadArray<uint32_t>(out.Get(), 4 * n);
+          check(image.size() == 4 * n, "incomplete crowded light readback");
+          samples.insert(samples.end(), image.begin(), image.end());
+        }
+      }
+      return samples;
+    };
+    const auto original = replay();
+    check(!original.empty() && original == replay(), "identical crowded light replays produced different pixels");
     direct_light::Shutdown();
     return;
   }

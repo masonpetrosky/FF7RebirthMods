@@ -9,8 +9,8 @@ SDK downloads, game assets and private releases outside Git.
 | If you are changing | Start here | Check |
 |---|---|---|
 | One add-on | Its `src`, `config` and `CMakeLists.txt` | Standalone and Combined builds, load and unload |
-| Anisotropic | [Sampler changes](../Anisotropic/src/addon.cpp) | Standalone and Combined load checks, sampler overlay |
-| FrameLimit | [Engine matching](../FrameLimit/src/game_code.hpp) | `frame_limit_test` with the game executable |
+| Anisotropic | [Sampler changes](../Anisotropic/src/addon.cpp), [diagnostics](../Anisotropic/src/sampler_stats.hpp) | `sampler_stats_test` for concurrent updates, overflow, snapshots and device replacement |
+| FrameLimit | [Pacing and overlay](../FrameLimit/src/addon.cpp), [engine hooks and restoration](../FrameLimit/src/engine.cpp), [engine matching](../FrameLimit/src/game_code.hpp) | `frame_limit_test` with the game executable |
 | StreamingFix | [Streaming controls](../StreamingFix/src/addon.cpp) | `streaming_fix_test` with the game executable |
 | Shared settings or lifecycle | [Part](../common/part.hpp), [queue](../common/background.hpp), [registration](../common/addon.hpp) | Background queue, migration and lifecycle tests |
 | Lighting | [Pass map](../RayTracing/docs/map.md), [appearance rules](../RayTracing/docs/look.md), [current status](../RayTracing/docs/state.md) | Offline lighting, then the affected scene |
@@ -151,6 +151,40 @@ lighting profile checks. The changed sky and lamp samples also appear in the pre
 The numeric samples in `direct_history_crowd` and `seen_player` varied despite passing assertions.
 Inspect their diff, including the eye and face measurements, before accepting changes. No tolerance
 or exclusion was added. Historical missing captures do not count as passes.
+
+### Compare repeated lighting runs
+
+From `RayTracing/` in Git Bash, build once and keep the game closed. Use an empty directory for each experiment.
+Run the suite twice with the same adapter, driver, fixtures, build and validation mode. Allow about six minutes on the development PC.
+
+```bash
+pair=$(mktemp -d build/repeats.XXXXXX) || exit 1
+for run in a b; do
+  bash tools/run_tests.sh --gbv || exit 1
+  cp -R build/test_output "$pair/$run" || exit 1
+done
+python tools/test_baseline.py repeat "$pair/a" "$pair/b"
+```
+
+The report uses the same timing normalization as `diff`. It identifies the test, normalized line and decimal field (both one-based), minimum, maximum and spread. Exit 0 means identical normalized output, 1 means differences, and 2 means invalid inputs. Repeat reports leave the saved baseline alone. Retain the original logs to inspect units and material names. Never pool different builds to infer a tolerance.
+
+The lamp test writes a synthetic 112-byte uniform block by byte offset to check the CPU decoder, spotlight direction, point-light falloff and sun rejection. The historical captures still supply the separate shader-identification and real-scene grid comparisons.
+
+#### Crowded direct light on 2026-12-30
+
+Two full GBV runs on the RTX 5070 Ti before the guide change differed in 119 decimal fields of
+`direct_history_crowd`. The fourth eye sample was 1.16 and 1.24. A tile used to break ties by
+hash slot, and colliding lamps could claim those slots in different thread orders. With one
+slot per lamp for lists up to 64 and ties resolved by lamp ID, that report matched byte for
+byte in two full GBV runs. Larger lists retain bounded hash insertion, so collisions can still
+affect admission there. The synthetic crowded test repeats a 62-lamp sequence from fresh
+history and compares raw output at frames 8, 9 and 16.
+
+All four runs passed 25 cases and skipped 28 missing historical cases. In the revised pair,
+23 normalized reports matched. `shot_lights` differed by 0.001 in two fields. `seen_player` varied
+in 22 fields, including a hull control (3.99e+08 to 4e+08), the two-sided bounced-light control (575.670 to 577.996) and
+blocked-light samples (spread up to 0.003). The pair measures variation on one machine.
+These ranges are diagnostic observations and do not set acceptance thresholds.
 
 ### Recreate the five required scene cases
 

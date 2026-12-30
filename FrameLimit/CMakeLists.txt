@@ -10,7 +10,7 @@ add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/W4;/permissive-;/utf-8>")
 
 # The add-on's code as a part (docs/one-addon.md, step 3b): an object library, every object kept, for this add-on and
 # the combined one; what links it gets the shared headers.
-add_library(FrameLimitPart OBJECT src/addon.cpp)
+add_library(FrameLimitPart OBJECT src/addon.cpp src/engine.cpp)
 target_include_directories(FrameLimitPart PRIVATE src PUBLIC .. ../third_party/reshade ../third_party/imgui)
 
 # The ReShade add-on on its own: the part and its DllMain, with a version resource for ReShade's add-on list.

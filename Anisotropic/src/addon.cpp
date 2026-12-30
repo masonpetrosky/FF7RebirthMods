@@ -19,15 +19,11 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
-#include <map>
-#include <mutex>
 #include <reshade.hpp>
 #include <string>
-#include <tuple>
-#include <utility>
-#include <vector>
 
 #include "common/addon.hpp"
+#include "sampler_stats.hpp"
 
 using namespace reshade::api;
 
@@ -39,21 +35,11 @@ constexpr int kLevels[] = {0, 2, 4, 8, 16};  // offered by the overlay; 0 = leav
 int g_level = kDefaultLevel;       // MaxAnisotropy when the add-on loaded: in effect this session
 int g_next_level = kDefaultLevel;  // MaxAnisotropy in the ini now; the overlay changes it for the next start
 
-// An anisotropic sampler as the game asked for it.
-struct SamplerKey {
-  uint32_t filter, address_u, address_v, address_w, compare;
-  float max_anisotropy, mip_lod_bias, min_lod, max_lod;
-
-  auto Tie() const {
-    return std::tie(filter, address_u, address_v, address_w, compare, max_anisotropy, mip_lod_bias, min_lod, max_lod);
-  }
-  bool operator<(const SamplerKey& other) const { return Tie() < other.Tie(); }
-};
-std::mutex g_samplers_mutex;
-std::map<SamplerKey, uint32_t> g_anisotropic;  // creations per description, descriptor heaps and root signatures
-std::atomic<uint32_t> g_changed{0};            // anisotropic samplers given the add-on's level
-std::atomic<uint32_t> g_other{0};              // samplers without anisotropic filtering, left alone
-std::atomic<uint32_t> g_static{0};             // anisotropic static samplers in the root signatures created
+using anisotropic::SamplerKey;
+anisotropic::SamplerStats g_samplers;
+std::atomic<uint32_t> g_changed{0};  // anisotropic samplers given the add-on's level
+std::atomic<uint32_t> g_other{0};    // samplers without anisotropic filtering, left alone
+std::atomic<uint32_t> g_static{0};   // anisotropic static samplers in the root signatures created
 
 ff7r::Part g_part("Anisotropic");  // its log lines and settings
 
@@ -104,11 +90,7 @@ bool OnCreateSampler(device*, sampler_desc& desc) {
                        desc.mip_lod_bias,
                        desc.min_lod,
                        desc.max_lod};
-  bool first;
-  {
-    std::lock_guard lock(g_samplers_mutex);
-    first = g_anisotropic[key]++ == 0;
-  }
+  const bool first = g_samplers.Record(key);
   // At 1x the game has turned anisotropic filtering off for the sampler.
   const bool change = g_level > 0 && desc.max_anisotropy >= 2.0f && desc.max_anisotropy != static_cast<float>(g_level);
   if (first)
@@ -157,14 +139,14 @@ void OnOverlay(effect_runtime*) {
   if (g_next_level != g_level) ImGui::Text("Restart the game to switch to %s.", LevelName(g_next_level).c_str());
 
   ImGui::Spacing();
-  std::vector<std::pair<SamplerKey, uint32_t>> samplers;
-  {
-    std::lock_guard lock(g_samplers_mutex);
-    samplers.assign(g_anisotropic.begin(), g_anisotropic.end());
-  }
+  const auto snapshot = g_samplers.Read();
+  const auto& samplers = snapshot->descriptions;
   ImGui::Text("Anisotropic samplers the game asked for (%u created with %s):", g_changed.load(),
               g_level > 0 ? LevelName(g_level).c_str() : "a level of their own");
-  for (const auto& [key, count] : samplers) ImGui::BulletText("%s (created %u times)", Describe(key).c_str(), count);
+  for (const auto& [key, count] : samplers) ImGui::BulletText("%s (created %llu times)", Describe(key).c_str(), count);
+  if (snapshot->omitted)
+    ImGui::Text("Additional creations outside the first %zu descriptions: %llu", anisotropic::SamplerStats::kLimit,
+                snapshot->omitted);
   if (samplers.empty()) ImGui::BulletText("none yet");
   if (g_static != 0) ImGui::Text("Of them static samplers in root signatures: %u", g_static.load());
   ImGui::Text("Other samplers, left alone: %u", g_other.load());
@@ -179,8 +161,22 @@ void Initialize() {
                                             : "MaxAnisotropy=0: leaving the game's samplers alone.");
 }
 
+void OnInitDevice(device*) {
+  g_samplers.Attach();
+}
+
+void OnDestroyDevice(device*) {
+  if (g_samplers.Detach()) {
+    g_changed = 0;
+    g_other = 0;
+    g_static = 0;
+  }
+}
+
 void Load(HMODULE) {
   Initialize();
+  reshade::register_event<reshade::addon_event::init_device>(OnInitDevice);
+  reshade::register_event<reshade::addon_event::destroy_device>(OnDestroyDevice);
   reshade::register_event<reshade::addon_event::create_sampler>(OnCreateSampler);
   reshade::register_event<reshade::addon_event::init_pipeline_layout>(OnInitPipelineLayout);
 }

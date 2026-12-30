@@ -18,3 +18,6 @@ configure_file(src/version.rc.in version.rc @ONLY)
 add_library(FF7RebirthAnisotropic SHARED src/dll_main.cpp ${CMAKE_CURRENT_BINARY_DIR}/version.rc)
 target_link_libraries(FF7RebirthAnisotropic PRIVATE AnisotropicPart)
 set_target_properties(FF7RebirthAnisotropic PROPERTIES SUFFIX ".addon64")
+
+add_executable(sampler_stats_test tests/sampler_stats_test.cpp)
+target_include_directories(sampler_stats_test PRIVATE src)

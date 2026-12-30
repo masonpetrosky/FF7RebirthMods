@@ -21,12 +21,14 @@ default) instead. Samplers the game creates at 1x (anisotropic filtering off) an
 filtering are left alone, and the mip bias, addressing and LOD range stay as the game set them.
 
 The add-on reads the level when the game starts, and Unreal reuses each sampler it has created for the rest of the
-session, so a new level applies from the next start. `ReShade.log` lists each anisotropic sampler the first time the
-game creates it, for example
+session, so a new level applies from the next start. `ReShade.log` lists the first 64 distinct anisotropic sampler descriptions as the game creates them, for example
 
     [Anisotropic] The game asked for 4x, wrap/wrap/wrap, mip bias +0.00, filter 0x55; set to 16x.
 
-and the overlay's Add-ons tab lists them with the number of times each was created.
+The Add-ons tab shows the creation count for each retained description and a combined count of
+creations outside that set. Filtering still applies to every eligible sampler. Simultaneous devices
+share the counters, which reset when the last device goes away. The overlay reuses its snapshot
+until a sampler is recorded or the counters reset.
 
 Tested with ReShade 6.8.0 alongside [RenoDX](https://github.com/clshortfuse/renodx)'s FF7 Rebirth add-on, the
 [FF7 Rebirth Vegetation and Hair Fix](../VegetationAndHairFix) and

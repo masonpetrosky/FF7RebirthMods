@@ -230,6 +230,10 @@ for Reflex (for the session) and a slider for `Limit`, which saves it.
 
 Visual Studio 2022 or newer with the C++ x64 tools. In the repository root, `.\build.ps1` builds every add-on (this one
 is `build\FrameLimit\FF7RebirthFrameLimit.addon64`), and `.\package.ps1 FrameLimit` also assembles a zip in `dist\`.
+[Engine access](src/engine.cpp) owns the executable searches, frame counter, limiter and Reflex
+changes, and their restoration. [Presentation and settings](src/addon.cpp) reads those results
+through [the engine interface](src/engine.hpp) and applies the selected pacing policy.
+
 `build\FrameLimit\frame_limit_test.exe` runs the add-on's searches and changes on the installed game's executable,
 mapped as an image (none of its code runs), and tests the call counter.
 

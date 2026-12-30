@@ -10,6 +10,42 @@ import test_baseline as baseline
 
 
 class BaselineStatus(unittest.TestCase):
+    def test_measurement_fields(self):
+        self.assertEqual(
+            baseline.MEASUREMENT.findall("frame 2 ratio -0.5 radiance 4e+08 3.99e+08"), ["-0.5", "4e+08", "3.99e+08"]
+        )
+
+    def test_repeat_report(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            inventory = root / "cases"
+            inventory.write_text("case required synthetic\nextra archived\n")
+            dirs = [root / name for name in ("a", "b", "c")]
+            for folder in dirs:
+                folder.mkdir()
+                (folder / "executed.list").write_text("case\n")
+                (folder / "run.txt").write_text("mode gbv\nfailed 0\n")
+                (folder / "case.txt").write_text("eye 0.80\nerrors 0\n")
+            with patch.object(baseline, "INVENTORY", inventory):
+                self.assertEqual(baseline.repeat_report(dirs), 0)
+                (dirs[1] / "case.txt").write_text("eye 1.16\nerrors 0\n")
+                with patch("builtins.print") as report:
+                    self.assertEqual(baseline.repeat_report(dirs), 1)
+                    report.assert_any_call("case:1 decimal 1: 0.80..1.16 (spread 0.36)")
+                (dirs[1] / "case.txt").write_text("eye 0.80\nerrors 1\n")
+                self.assertEqual(baseline.repeat_report(dirs), 1)
+                with self.assertRaises(ValueError):
+                    baseline.repeat_report([dirs[0], dirs[0]])
+                for marker in ("mode plain\nfailed 0\n", "mode gbv\nfailed 1\n"):
+                    (dirs[1] / "run.txt").write_text(marker)
+                    with self.assertRaises(ValueError):
+                        baseline.repeat_report(dirs)
+                (dirs[1] / "run.txt").write_text("mode gbv\nfailed 0\n")
+                (dirs[1] / "executed.list").write_text("case\nextra\n")
+                (dirs[1] / "extra.txt").write_text("more\n")
+                with self.assertRaises(ValueError):
+                    baseline.repeat_report(dirs)
+
     def test_identical_output(self):
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp) / "output"

@@ -775,14 +775,24 @@ static const float kWeakLamp = 0.05;  // less than this share of the place's lig
 }
 
 // A tile's list for the next frame: what the pixels of the 16 x 16 round its middle saw, every other one, then what was on
-// it before and has frames left; of too many, those seen last by the most. A table of 32 by the lamp's index.
+// it before and has frames left; of too many, those seen last by the most.
+// When the lamps fit in the 64 lanes, each lamp owns its slot. This removes
+// insertion races and probe exhaustion in the crowded temporal-lighting test.
+// Larger lists retain the bounded hash search. Compare lamp IDs on a tie so
+// the winner does not depend on which lane first claimed a colliding slot.
 static const uint kGuideTable = 32u;
+static const uint kGuideLanes = 64u;
 groupshared uint g_table_lamp[kGuideTable];
-groupshared uint g_table_life[kGuideTable];
-groupshared uint g_table_votes[kGuideTable];
+groupshared uint g_table_life[kGuideLanes];
+groupshared uint g_table_votes[kGuideLanes];
 
 void GuidePut(uint lamp, uint life) {
   if (lamp >= lamp_count || lamp >= 0xFFFFu) return;
+  if (lamp_count <= kGuideLanes) {
+    InterlockedMax(g_table_life[lamp], life);
+    if (life == kGuideLife) InterlockedAdd(g_table_votes[lamp], 1u);
+    return;
+  }
   const uint first = (lamp * 0x9E3779B1u) >> 27;
   [loop] for (uint i = 0; i < 8u; ++i) {
     const uint slot = (first + i) & (kGuideTable - 1u);
@@ -797,11 +807,11 @@ void GuidePut(uint lamp, uint life) {
 }
 
 [numthreads(8, 8, 1)] void DirectLightGuide(uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
-  if (index < kGuideTable) {
-    g_table_lamp[index] = 0u;
-    g_table_life[index] = 0u;
-    g_table_votes[index] = 0u;
-  }
+  const bool dense = lamp_count <= kGuideLanes;
+  const uint slots = dense ? max(kGuideEntries, lamp_count) : kGuideTable;
+  if (index < kGuideTable) g_table_lamp[index] = 0u;
+  g_table_life[index] = 0u;
+  g_table_votes[index] = 0u;
   GroupMemoryBarrierWithGroupSync();
   const int2 rect = int2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy);
   const uint parity = State.Load(96) & 1u;
@@ -836,19 +846,21 @@ void GuidePut(uint lamp, uint life) {
     }
   }
   GroupMemoryBarrierWithGroupSync();
-  if (index >= kGuideTable) return;
+  if (index >= slots) return;
   // Each its own place: after those with a greater rank.
   const uint to = GuideListAt(parity ^ 1u, group.xy);
+  const uint lamp = dense ? index : g_table_lamp[index & (kGuideTable - 1u)] - 1u;
   const uint mine = (g_table_life[index] << 16) | g_table_votes[index];
   uint before = 0, all_of = 0;
-  [loop] for (uint slot = 0; slot < kGuideTable; ++slot) {
+  [loop] for (uint slot = 0; slot < slots; ++slot) {
     const uint rank = (g_table_life[slot] << 16) | g_table_votes[slot];
     if (rank == 0u) continue;
     ++all_of;
-    if (rank > mine || (rank == mine && slot < index)) ++before;
+    const uint other = dense ? slot : g_table_lamp[slot & (kGuideTable - 1u)] - 1u;
+    if (rank > mine || (rank == mine && other < lamp)) ++before;
   }
   if (mine != 0u && before < kGuideEntries)
-    State.Store(to + before * 4u, (g_table_lamp[index] - 1u) | (g_table_life[index] << 16));
+    State.Store(to + before * 4u, lamp | (g_table_life[index] << 16));
   if (index < kGuideEntries && index >= all_of) State.Store(to + index * 4u, 0u);
 }
 
