@@ -7,7 +7,7 @@
                           the measured times (a number with ms or us, the timed blocks' count, every number on the
                           lines that report a run's times), else the lines that differ
 A run that was cut short (tools/run_tests.sh writes run.txt only at its end) is refused either way.
-Exit code 0 when saved, or when every test prints what its baseline printed.
+Exit code 0 when saved, or when the run passed and every test prints what its baseline printed.
 
 Lines that differ from run to run of one build (a difference within these is not a change):
 - probes: two bounce-cache lines, +-0.001 at a percentile, +-0.03% on tiles.
@@ -146,7 +146,9 @@ def main():
         if len(lines) > 22:
             print(f"  ... {len(lines) - 22} more")
     print(f"{mode}: {len(names) - differ} of {len(names)} tests print what the baseline printed")
-    return 1 if differ else 0
+    if failed:
+        print(f"the run has {failed} failed tests")
+    return 1 if failed or differ else 0
 
 
 if __name__ == "__main__":  # importable for its normal_lines (a whole test's diff)

@@ -7,6 +7,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SUITES = (
     ("tools/test_session_tools.py",),
+    ("RayTracing/tools/test_baseline_status.py",),
     ("-m", "unittest", "discover", "-s", "RayTracing/tools/rdc"),
     ("tools/test_vegetation.py",),
     ("tools/test_shoreline.py",),

@@ -11,7 +11,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import dds, iostore_writer
+from . import dds, iostore_writer, mip_cache
 from .cityhash import ue_hash
 from .game import Game, TexturePackage, file_path_from_package
 from .iostore import BULK_DATA, EXPORT_BUNDLE_DATA, chunk_id
@@ -86,6 +86,7 @@ class Pipeline:
         self.cached_only = cached_only
         self.probe = probe
         self.model_path = model_path
+        self.model_id = mip_cache.model_id(Path(model_path))
         self.work_dir = Path(work_dir)
         self.srgb = srgb
         self.color_fix = color_fix
@@ -103,10 +104,11 @@ class Pipeline:
     def _cache_path(self, tp: TexturePackage, factor: int = 2) -> Path:
         digest = hashlib.sha1(tp.mip_data(0)).hexdigest()[:16]
         normal = tp.texture.pixel_format in NORMAL_FORMATS
-        variant = Path(self.model_path).stem + ("-normal" if normal else "-cf" if self.color_fix else "")
-        # 2x colour results keep their original names, so earlier caches stay valid
+        variant = mip_cache.variant(self.model_id, self.srgb, self.color_fix, normal)
+        tex = tp.texture
         level = "" if factor == 2 else f"_x{factor}"
-        return self.work_dir / "cache" / variant / f"{tp.package_path.rsplit('/', 1)[1]}_{digest}{level}.bin"
+        name = f"{tp.package_path.rsplit('/', 1)[1]}_{digest}{level}.bin"
+        return self.work_dir / "cache" / variant / f"{tex.pixel_format}-{tex.width}x{tex.height}-{name}"
 
     def process(self, package_path: str, factor: int = 2) -> tuple[Result, ResizedTexture | None]:
         """Adds log2(factor) new top mips (factor 2: one mip at 2x; factor 4: mips at 4x and 2x)."""
@@ -120,15 +122,21 @@ class Pipeline:
         factors = [f for f in (4, 2) if f <= factor]
         sizes = [(tex.width * f, tex.height * f) for f in factors]
         cache = self._cache_path(tp, factor)
-        for found in (cache, self.fallback_cache / cache.name if self.fallback_cache else None):
-            if found is not None and found.exists():
-                blob, mips, pos = found.read_bytes(), [], 0
-                for w, h in sizes:
-                    n = texture_mip_size(tex.pixel_format, w, h)
-                    data = probe_payload(tex.pixel_format, w, h) if self.probe else blob[pos:pos + n]
-                    mips.append((data, w, h))
-                    pos += n
-                return Result(package_path, "cached", time.time() - start), add_top_mips(tp, mips)
+        expected = sum(texture_mip_size(tex.pixel_format, w, h) for w, h in sizes)
+        blob = mip_cache.read_entry(cache, expected)
+        if blob is None and self.fallback_cache:
+            blob = mip_cache.read_entry(self.fallback_cache / cache.name, expected)
+            if blob is None:
+                # Legacy names lack format and dimensions. Only trust a user-selected fallback.
+                blob = mip_cache.read_entry(self.fallback_cache / cache.name.split("-", 2)[2], expected)
+        if blob is not None:
+            mips, pos = [], 0
+            for w, h in sizes:
+                n = texture_mip_size(tex.pixel_format, w, h)
+                data = probe_payload(tex.pixel_format, w, h) if self.probe else blob[pos:pos + n]
+                mips.append((data, w, h))
+                pos += n
+            return Result(package_path, "cached", time.time() - start), add_top_mips(tp, mips)
         if self.cached_only:
             return Result(package_path, "skipped: not upscaled yet"), None
 
@@ -164,8 +172,7 @@ class Pipeline:
                         out[..., 3] = 255
                     images.append(out)
             payloads = [encode_mip(image, tex.pixel_format, tmp) for image in images]
-        cache.parent.mkdir(parents=True, exist_ok=True)
-        cache.write_bytes(b"".join(payloads))
+        mip_cache.write_entry(cache, b"".join(payloads), expected)
         if self.probe:
             payloads = [probe_payload(tex.pixel_format, w, h) for w, h in sizes]
         mips = [(data, w, h) for data, (w, h) in zip(payloads, sizes)]

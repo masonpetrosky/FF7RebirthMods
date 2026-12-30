@@ -4,10 +4,12 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from rebirthtex.__main__ import main
 from rebirthtex.iostore_writer import write_container
 
 
@@ -24,6 +26,35 @@ class PublicationTests(unittest.TestCase):
 
     def snapshot(self):
         return {p.name: p.read_bytes() for p in self.root.iterdir()}
+
+    def test_build_publication_gate(self):
+        # Stand in for the GPU pipeline so this also runs without NumPy on CI.
+        cached = (SimpleNamespace(status="cached", seconds=0), object())
+        skipped = (SimpleNamespace(status="skipped: flat", seconds=0), None)
+        for first, second, error in (
+            (OSError("broken texture"), cached, "Texture failures: 1"),
+            (skipped, skipped, "No textures to pack"),
+            (skipped, cached, None),
+        ):
+            pipeline = Mock()
+            process = pipeline.Pipeline.return_value.process
+            process.side_effect = [first, second, cached]
+            argv = ["build", "--paks", "unused", "--model", "test", "--inventory", "unused", "--out", str(self.root)]
+            with (
+                self.subTest(error=error),
+                patch.dict(sys.modules, {"rebirthtex.pipeline": pipeline}),
+                patch("rebirthtex.game.Game"),
+                patch("rebirthtex.__main__.select", return_value=["a", "b"]),
+            ):
+                if error:
+                    with self.assertRaisesRegex(SystemExit, error):
+                        main(argv)
+                    pipeline.write_mod.assert_not_called()
+                else:
+                    main(argv)
+                    pipeline.write_mod.assert_called_once()
+                    self.assertEqual(list(pipeline.write_mod.call_args.args[2]), [("b", cached[1])])
+                self.assertEqual(self.before, self.snapshot())
 
     def test_interrupted_stream(self):
         def broken():

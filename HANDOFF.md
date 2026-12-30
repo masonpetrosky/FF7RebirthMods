@@ -17,12 +17,15 @@ device startup have CPU-only tests on Windows and Linux.
 The shared queue preserves pending settings under log pressure. Local and CI CPU checks use the same inventory.
 The light and indirect passes own their histories. Device shutdown clears pending guide requests, lamp lists,
 camera history, sky estimates and water inputs. Diagnostics read copies of pass data.
+Texture builds retain cached progress on failure and leave existing packs intact. See the [cache migration
+instructions](TextureUpscaler/docs/batch.md) for older caches.
+
 The GPU suite requires 24 cases, including 19 that run without captures with `--synthetic`. Its other 28 cases use historical captures. Compare the results with the saved
 baseline before updating it. The latest water, blur and lighting tests extend what that baseline measured.
 
-## Lighting preview handoff (2026-12-30)
+## Historical lighting preview through `69e8059` (2026-12-30)
 
-Work through `69e8059` is committed. Keep the installed 0.1.2 and private builds separate.
+The test counts below describe that build. Keep the installed 0.1.2 and private builds separate.
 The ZIPs below predate these changes. On this PC read the **last entry first** in
 `private/overnight-1230.md` for local paths, recovery state and trial builds. The overnight
 run ended. Its earlier instructions and time limits are historical.
@@ -52,7 +55,7 @@ run ended. Its earlier instructions and time limits are historical.
   [Cold F2 activation](RayTracing/docs/lighting-tests.md#f2-cold-start-2026-12-30)
   fell from 6.59–6.85 s to 3.40–3.73 s in RT. Kalm door flashes, forest entry fallback
   and performance remain open. See the roadmap for release criteria.
-- Local preflight passed. The final GPU validation passed 22 available tests, with 28
+- Local preflight passed. The preview GPU validation passed 22 available tests, with 28
   missing captures skipped. Retain the crowded-light eye test threshold and follow up
   the intermittent miss. One forest film hit the known rig fault on exit at
   `exe+0xb58879`. Recovery restored saves and settings. See [shutdown notes](docs/one-addon.md#the-game-that-does-not-close-2026-12-24).

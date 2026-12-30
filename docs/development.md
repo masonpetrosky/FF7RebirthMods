@@ -69,7 +69,7 @@ into its `FF7RebirthMods` subfolder if backed up. Remove only files confirmed ne
 ## Offline lighting
 
 With the game closed, build in `RayTracing` using `./build.ps1`. From that folder in Git Bash run
-`bash tools/run_tests.sh --gbv`, then `python tools/test_baseline.py diff`. Review differences
+`bash tools/run_tests.sh --gbv && python tools/test_baseline.py diff`. Review differences
 against the prior build before replacing any baseline. Use `--only name` for iteration.
 A pass establishes the assertions in those cases. Renderer startup, frame pacing, image quality
 and exit still need live checks.

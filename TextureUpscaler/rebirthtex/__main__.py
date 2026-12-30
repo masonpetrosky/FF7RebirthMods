@@ -75,6 +75,10 @@ def cmd_build(args: argparse.Namespace) -> None:
         per_item = sum(recent) / len(recent) if recent else (time.time() - start) / i
         eta = per_item * (len(packages) - i) / 3600
         print(f"[{i}/{len(packages)}] {result.status:9s} {result.seconds:5.1f}s eta {eta:4.1f}h {path}", flush=True)
+    if counts.get("failed"):
+        raise SystemExit(f"Texture failures: {counts['failed']}. No container written. Retry with the same cache.")
+    if not done:
+        raise SystemExit("No textures to pack. Existing output left unchanged.")
     print(f"processed in {(time.time() - start) / 60:.1f} min: {counts}; writing container...", flush=True)
     # Results are re-created from the on-disk cache so they never all sit in memory at once.
     utoc = write_mod(Path(args.out), args.mod_name, ((path, pipe.process(path, factors.get(path, 2))[1]) for path in done))

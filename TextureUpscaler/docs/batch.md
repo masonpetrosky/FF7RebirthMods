@@ -1,8 +1,14 @@
 # Running long batches
 
-Upscaled mips are cached in `work\cache\<model>-cf\` (`work\cache\<model>\` with `--no-color-fix`),
-so a build can be stopped at any time and restarted with the same command; finished textures are
-reused instantly. To reuse results made with other settings - for example a cache from before the
+A processing exception or an empty result stops publication and returns a failure. The previous
+pack stays in place. Fix the reported problem and rerun with the same cache. Expected skips
+such as flat textures and cache misses in `--cached-only` mode still allow a nonempty pack.
+
+Upscaled mips use `work\cache\v2-<model digest>-<settings>\`. Keep the model file available
+even for cached builds. Restarting the same command reuses finished entries. A changed model
+or colour setting generates a new cache. If a size check fails, move the reported file aside
+and restart. Old cache folders are used only with an explicit fallback.
+To reuse results made with other settings - for example a cache from before the
 colour fix existed - add `--fallback-cache work\cache\<folder>`: textures found there are packed as
 they are, everything else is upscaled with the current settings. `--exclude <file>` keeps the listed
 package paths (one per line, `#` comments allowed) at their original size, e.g. textures where the
