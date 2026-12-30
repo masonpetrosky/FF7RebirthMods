@@ -2219,3 +2219,31 @@ before treating a brightness change as a lighting error. The recorder
 finished all 2,880 ticks. The run failed during shutdown at the known
 rig exit address `exe+0xb58879` after runtime destruction. Keep the
 film for diagnosis and exclude the run from timing and clean exits.
+
+### Kalm lighting switches (2026-12-30)
+
+Private Combined Lighting build SHA-256 prefix `d4e54f4bb67471de`, Kalm inn save,
+1920 × 1080 input, 4K HDR output. Frame generation reported mode 0 throughout
+the four launches. Use [the three mode sweeps](../../tools/README.md) with the same
+device profile and add-on. The checker now reads the shared direct pass used in
+RT with both shadows and GI, and the guide shutdown when returning to game lighting.
+
+| Sweep | Complete windows | Frames | Successful scene checks | Packed RR evaluations between reports |
+|---|---:|---:|---:|---:|
+| 1 | 118 | 6250 | 5558 | 5400 |
+| 2 | 119 | 6170 | 5821 | 5400 |
+| 3 repeat | 119 | 6178 | 5829 | 5400 |
+
+All 81 distinct RT combinations, both PT presets and both game controls per sweep
+passed across these three runs. No failed scene judgments in those windows. This
+checks which passes ran. It says nothing about the image quality of each combination.
+
+**First attempt at part 3 failed the strict count.** The switch from rt_xqqp to PT
+Performance coincided with a report to the millisecond. The following window had
+51 frames with 51 GI passes, 51 reflection resolves and 51 successful scene checks.
+The game drew the sun and local projection once, the combined pass replaced each
+50 times, with no skipped or late passes. ApplyProfile clears g_direct_view on a
+mode change. AtLightingDraw retains the game's lights until arm_next_view has
+validated the new view. The counts match that one-frame handover. We left the
+strict test in place and repeated all 31 steps successfully. Keep checking the
+actual switch frame for a visible change.

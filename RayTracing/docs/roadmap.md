@@ -100,7 +100,8 @@ These are proposed engineering targets for the Chapter 12 flight on an RTX 5070 
 - [ ] Exercise combat, bosses, groups, summons, limit breaks, synergy abilities, particles, chocobos, buggy, sailing, Photo Mode, benches, weather, shops, materia, Queen's Blood and other minigames.
 - [ ] Complete separate multi-hour sessions with PT and with RT shadows and AO. Verify normal close, saves, graphics settings and unrelated configuration.
 - [ ] Film one complete run per mode. Review the entire image at native size in motion, including walls and ceilings. Label comparisons, use debug views and repeat controls for small differences.
-- [ ] Repeat all 81 RT combinations and both PT presets, fast checks, GPU validation and guided replays. Explain baseline differences and identify gaps from skipped fixtures.
+- [x] Repeat all 81 RT combinations and both PT presets. [Kalm sweeps](lighting-tests.md#kalm-lighting-switches-2026-12-30) passed after repeating part three. Inspect the first frame when switching between modes.
+- [ ] Repeat fast checks, GPU validation and guided replays on the candidate. Explain baseline differences and identify gaps from skipped fixtures.
 - [ ] Test stock and updated NVIDIA libraries, SDR, HDR with RenoDX, operation without RenoDX, 1080p through 4K, all DLSS scales including DLAA, and fallback without usable RR.
 - [ ] Test F2, preset changes, restarts, alt-tab, display and resolution changes. Isolate shutdown faults, verify crash diagnostics and check clean recovery.
 
