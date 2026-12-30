@@ -147,6 +147,21 @@ def test_save_recovery(root):
             assert game.save_files() == {str(first): game.digest(first)}
 
         first.write_bytes(b"A")
+        # An external write before close looks like session output. Keep it across
+        # successive launches, including when the same revision arrives again.
+        for update in (b"cloud progress", b"cloud progress", b"newer progress"):
+            game.write_marker({"saves": game.keep_saves()})
+            first.write_bytes(update)
+            revision = game.digest(first)
+            game.settle_saves()
+            assert first.read_bytes() == b"A"
+            game.keep_saves()
+            assert (root / "save_history" / revision / first.name).read_bytes() == update
+        assert {p.read_bytes() for p in (root / "save_history").glob("*/" + first.name)} >= {
+            b"cloud progress",
+            b"newer progress",
+        }
+
         # A write during staging must survive recovery and a second attempt.
         game.write_marker({"saves": game.keep_saves()})
         first.write_bytes(b"session")

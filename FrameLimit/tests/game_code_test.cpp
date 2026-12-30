@@ -30,6 +30,22 @@ void Expect(bool ok, const char* what) {
   if (!ok) ++g_failures;
 }
 
+template <size_t Size>
+void TestRedirect() {
+  uint8_t instruction[Size]{};
+  code::Redirect<Size> redirect;
+  Expect(redirect.Install(instruction, 123), "redirect installed");
+  instruction[0] ^= 1;
+  Expect(!redirect.Restore() && instruction[0] == 1, "another opcode survives unload");
+  instruction[0] ^= 1;
+  instruction[Size - 1] = 42;
+  Expect(!redirect.Restore() && instruction[Size - 1] == 42, "another displacement survives unload");
+  instruction[Size - 1] = 0;
+  Expect(!redirect.Restore([](uint8_t*, size_t, int32_t) { return false; }) && redirect.site == instruction,
+         "failed restore retains the original displacement and site");
+  Expect(redirect.Restore() && !redirect.site && instruction[Size - 4] == 0, "restore retries successfully");
+}
+
 void TestAdaptive() {
   using namespace framelimit;
   Expect(AdaptiveCeiling(240, 237) == 216 && AdaptiveCeiling(144, 0) == 130 && AdaptiveCeiling(60, 50) == 50 &&
@@ -114,6 +130,8 @@ double Ms(LARGE_INTEGER a, LARGE_INTEGER b, LARGE_INTEGER f) {
 }  // namespace
 
 int main(int argc, char** argv) {
+  TestRedirect<code::kCallSize>();
+  TestRedirect<code::kLimiterLoadSize>();
   TestAdaptive();
   using framelimit::DynamicTarget;
   Expect(DynamicTarget(true, 240, 237) == 144 && DynamicTarget(true, 360, 0) == 144,

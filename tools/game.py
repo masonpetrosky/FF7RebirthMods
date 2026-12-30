@@ -64,6 +64,7 @@ from ctypes import wintypes
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from cpu_tools import crash_offset, hang_dump
 from perf_session import GAME, GAME_DIR, bring_game_to_front, game_in_front, game_running, game_windows, tap
+from session.save_history import archive_session_copies, digest, keep_session_copy
 from session.steam import ASKED_FROM, ASKED_TO, LAUNCH_GRACE, held_for_answer, held_note, requested_launches, steam_note
 from session.steam import steam_launches as steam_launches
 
@@ -263,11 +264,6 @@ def require_one_profile(paths):
         raise RuntimeError("Multiple Steam save profiles. Cannot safely select a profile for automated replay.")
 
 
-def digest(path):
-    with open(path, "rb") as source:
-        return hashlib.sha256(source.read()).hexdigest()
-
-
 def save_files():
     """The save files, {path: their bytes' SHA-256}: every slot and the system files, and last the window's settings."""
     for root in SAVE_FOLDERS:
@@ -287,6 +283,7 @@ def keep_saves():
     saves = save_files()
     if read_marker().get("saves"):
         raise RuntimeError("Previous session still needs its backup")
+    archive_session_copies(SAVES_KEPT)
     shutil.rmtree(SAVES_KEPT, ignore_errors=True)
     os.makedirs(SAVES_KEPT)
     for path, expected in saves.items():
@@ -396,23 +393,6 @@ def exchange_save(path, expected, replacement=None, *, identity=None):
         os.remove(held)
 
 
-def keep_session_copy(path, written):
-    aside = os.path.join(SAVES_KEPT, "session-" + os.path.basename(path))
-    if not os.path.exists(aside):
-        with tempfile.NamedTemporaryFile(dir=SAVES_KEPT, delete=False) as tmp:
-            staged = tmp.name
-        try:
-            shutil.copy2(path, staged)
-            if digest(staged) != written:
-                raise RuntimeError("Save changed while copying. Preserving the session marker.")
-            os.rename(staged, aside)
-        finally:
-            if os.path.exists(staged):
-                os.remove(staged)
-    if digest(aside) != written:
-        raise RuntimeError(f"Save changed since the previous restore attempt. Inspect {aside} and {path}.")
-
-
 def put_back_saves(kept, staged_slot=None):
     """close, the game closed: the save files as they were at start (what the session wrote kept aside)."""
     if not kept:
@@ -444,7 +424,7 @@ def put_back_saves(kept, staged_slot=None):
             print(f"{now()} {name}: unexpected or changed slot preserved in the profile")
             continue
         if written is not None:
-            keep_session_copy(path, written)
+            keep_session_copy(SAVES_KEPT, path, written)
         if path in kept:
             backup = os.path.join(SAVES_KEPT, name)
             staged = tempfile.NamedTemporaryFile(dir=os.path.dirname(path), delete=False)

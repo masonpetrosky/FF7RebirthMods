@@ -76,16 +76,14 @@ code::Image g_image;
 float* const* g_max_fps = nullptr;      // t.MaxFPS: the pointer to its values (game thread, render thread)
 int32_t* const* g_frame_gen = nullptr;  // r.FrameGeneration.Method: 0 = off
 int32_t* const* g_sync = nullptr;       // rhi.SyncInterval
-uint8_t* g_limiter_load = nullptr;      // the engine limiter's load of t.MaxFPS, pointed at g_value
-int32_t g_limiter_disp = 0;             // its own displacement
-code::LimitValue g_value;               // what the engine waits for
-void** g_handler_slot = nullptr;        // FStreamlineMaxTickRateHandler::HandleMaxTickRate, counted by g_frames
-void* g_handler_function = nullptr;     // the game's function in that slot
+code::Redirect<code::kLimiterLoadSize> g_limiter_load;
+code::LimitValue g_value;            // what the engine waits for
+void** g_handler_slot = nullptr;     // FStreamlineMaxTickRateHandler::HandleMaxTickRate, counted by g_frames
+void* g_handler_function = nullptr;  // the game's function in that slot
 code::CallCounter g_frames;
-code::ReflexSite g_reflex_site;    // Reflex's mode: the call in HandleMaxTickRate and the game's check
-code::ReflexSwitch g_reflex;       // where that call goes instead
-uint8_t* g_reflex_call = nullptr;  // the call, while redirected
-int32_t g_reflex_disp = 0;         // its own displacement
+code::ReflexSite g_reflex_site;  // Reflex's mode: the call in HandleMaxTickRate and the game's check
+code::ReflexSwitch g_reflex;     // where that call goes instead
+code::Redirect<code::kCallSize> g_reflex_call;
 std::string g_reflex_status = "not set up";
 bool g_active = false;  // the engine's limiter reads g_value
 std::string g_status;   // what happened at startup, for the overlay
@@ -347,7 +345,7 @@ bool Flag(const uint8_t* flag) {
 
 // What Reflex runs as now: the game gives it Low Latency only while DLSS frame generation is available and on.
 std::string ReflexNow() {
-  if (g_reflex_call == nullptr) return g_reflex_status;
+  if (g_reflex_call.site == nullptr) return g_reflex_status;
   if (!Flag(g_reflex_site.available)) return "not available (needs an NVIDIA GPU and driver with Reflex)";
   if (g_reflex.Get()) return "on (kept on by the add-on)";
   return Flag(g_reflex_site.enabled) ? "on (frame generation is on)"
@@ -451,7 +449,7 @@ void SampleAdaptive(swapchain* chain) {
 }
 
 void SetReflex(bool on) {
-  if (g_reflex_call == nullptr) return;
+  if (g_reflex_call.site == nullptr) return;
   g_reflex.Set(on);
   g_part.Log(reshade::log::level::info, on ? "NVIDIA Reflex kept on, also without frame generation."
                                            : "NVIDIA Reflex as the game has it: on only with frame generation.");
@@ -472,15 +470,13 @@ void InstallReflex(const uint8_t* handle_max_tick_rate) {
     g_part.Log(reshade::log::level::warning, "NVIDIA Reflex: no memory within reach of its code; the game's.");
     return;
   }
-  memcpy(&g_reflex_disp, g_reflex_site.call + 1, 4);
-  if (!code::WriteDisplacement(g_reflex_site.call, code::kCallSize, disp)) {
+  if (!g_reflex_call.Install(g_reflex_site.call, disp)) {
     g_reflex_status = "the game's (its code could not be changed)";
     return;
   }
-  g_reflex_call = g_reflex_site.call;
   g_part.Log(
       reshade::log::level::info,
-      Format("NVIDIA Reflex's mode (call at rva 0x%X) goes through the add-on: %s.", g_image.Rva(g_reflex_call),
+      Format("NVIDIA Reflex's mode (call at rva 0x%X) goes through the add-on: %s.", g_image.Rva(g_reflex_call.site),
              g_reflex_setting ? "on, also without frame generation" : "the game's, on only with frame generation"));
 }
 
@@ -494,7 +490,7 @@ void SetMode(Mode mode) {
 // Every present, generated frames included (frame generation may present them from another thread).
 void OnPresent(command_queue*, swapchain* swapchain, const rect*, const rect*, uint32_t, const rect*) {
   g_presents.fetch_add(1, std::memory_order_relaxed);
-  if (!g_active && g_reflex_call == nullptr) return;
+  if (!g_active && g_reflex_call.site == nullptr) return;
   std::unique_lock lock(g_mutex, std::try_to_lock);
   if (!lock.owns_lock()) return;
   if (KeyPressed(g_reflex_key, g_reflex_down)) SetReflex(!g_reflex.Get());
@@ -518,7 +514,7 @@ void OnPresent(command_queue*, swapchain* swapchain, const rect*, const rect*, u
 
 void OnOverlay(effect_runtime*) {
   std::unique_lock lock(g_mutex);
-  if (g_reflex_call != nullptr) {
+  if (g_reflex_call.site != nullptr) {
     bool reflex = g_reflex.Get();
     if (ImGui::Checkbox("NVIDIA Reflex also without frame generation", &reflex)) SetReflex(reflex);
     ImGui::SetItemTooltip(
@@ -701,13 +697,11 @@ void Initialize() {
     g_part.Log(reshade::log::level::warning, g_status);
     return;
   }
-  memcpy(&g_limiter_disp, site + code::kLimiterLoadSize - 4, 4);
-  if (!code::WriteDisplacement(site, code::kLimiterLoadSize, disp)) {
+  if (!g_limiter_load.Install(site, disp)) {
     g_status = "the engine's frame-rate limiter could not be changed; the game keeps its own limit.";
     g_part.Log(reshade::log::level::warning, g_status);
     return;
   }
-  g_limiter_load = site;
   g_active = true;
 
   const double ms = 1000.0 * static_cast<double>(Qpc() - start) / static_cast<double>(g_qpf);
@@ -724,12 +718,10 @@ void Initialize() {
 // Puts back what was changed in the game's code and values. The routine and the value page stay: a thread may still be
 // in them.
 void Restore() {
-  if (g_reflex_call != nullptr) code::WriteDisplacement(g_reflex_call, code::kCallSize, g_reflex_disp);
-  g_reflex_call = nullptr;
+  if (!g_reflex_call.Restore()) OutputDebugStringA("FrameLimit: Reflex call changed or unwritable during unload.\n");
   if (g_handler_slot != nullptr) code::ReplacePointer(g_handler_slot, g_frames.code, g_handler_function);
   g_handler_slot = nullptr;
-  if (g_limiter_load != nullptr) code::WriteDisplacement(g_limiter_load, code::kLimiterLoadSize, g_limiter_disp);
-  g_limiter_load = nullptr;
+  if (!g_limiter_load.Restore()) OutputDebugStringA("FrameLimit: limiter load changed or unwritable during unload.\n");
   if (g_game_sync >= 0 && ReadInt(g_sync) == 1) WriteInt(g_sync, g_game_sync);
   g_game_sync = -1;
   g_active = false;

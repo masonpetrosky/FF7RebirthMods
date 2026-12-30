@@ -176,6 +176,14 @@ def main():
     if run_of(baseline) is None:
         print(f"no {mode} baseline in {baseline}: test_baseline.py save after a run")
         return 2
+    try:
+        if run_of(baseline) != (mode, 0):
+            raise ValueError(f"expected a successful {mode} baseline")
+        for folder in (OUTPUT, baseline):
+            validate_inventory(folder)
+    except (OSError, ValueError) as error:
+        print(f"invalid comparison: {error}")
+        return 1
     differ = 0
     names = sorted({p.name for p in outputs} | {p.name for p in baseline.glob("*.txt") if kept(p)})
     for name in names:

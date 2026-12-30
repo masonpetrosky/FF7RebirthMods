@@ -14,16 +14,28 @@ class BaselineStatus(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp) / "output"
             saved = Path(tmp) / "saved"
+            inventory = Path(tmp) / "cases"
+            inventory.write_text("case required synthetic\n")
             for folder in (output, saved / "gbv"):
                 folder.mkdir(parents=True)
+                (folder / "executed.list").write_text("case\n")
                 (folder / "case.txt").write_text("same text")
                 (folder / "run.txt").write_text("mode gbv\nfailed 0\n")
             with (
                 patch.object(baseline, "OUTPUT", output),
+                patch.object(baseline, "INVENTORY", inventory),
                 patch.object(baseline, "BASELINES", saved),
                 patch.object(sys, "argv", ["test_baseline.py", "diff"]),
             ):
                 self.assertEqual(baseline.main(), 0)
+                for marker in ("mode plain\nfailed 0\n", "mode gbv\nfailed 1\n"):
+                    (saved / "gbv/run.txt").write_text(marker)
+                    self.assertEqual(baseline.main(), 1)
+                (saved / "gbv/run.txt").write_text("mode gbv\nfailed 0\n")
+                for folder in (output, saved / "gbv"):
+                    (folder / "executed.list").write_text("")
+                    self.assertEqual(baseline.main(), 1)
+                    (folder / "executed.list").write_text("case\n")
                 (output / "run.txt").write_text("mode gbv\nfailed 1\n")
                 self.assertEqual(baseline.main(), 1)
 

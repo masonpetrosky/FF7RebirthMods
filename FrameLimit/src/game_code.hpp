@@ -25,6 +25,33 @@ namespace framelimit::game_code {
 
 using namespace ff7r::game_code;
 
+// Check the entire instruction at unload, including its opcode. A later mod may
+// have replaced either part. This assumes serialized code changes during unload.
+template <size_t Size>
+struct Redirect {
+  static_assert(Size >= sizeof(int32_t));
+  uint8_t* site = nullptr;
+  uint8_t installed[Size]{};
+  int32_t original = 0;
+
+  bool Install(uint8_t* at, int32_t displacement) {
+    if (site) return false;
+    memcpy(installed, at, Size);
+    memcpy(&original, at + Size - sizeof(original), sizeof(original));
+    memcpy(installed + Size - sizeof(displacement), &displacement, sizeof(displacement));
+    if (!WriteDisplacement(at, Size, displacement)) return false;
+    site = at;
+    return true;
+  }
+
+  bool Restore(bool (*write)(uint8_t*, size_t, int32_t) = WriteDisplacement) {
+    if (!site) return true;
+    if (memcmp(site, installed, Size) != 0 || !write(site, Size, original)) return false;
+    site = nullptr;
+    return true;
+  }
+};
+
 // ---------------------------------------------------------------------------------------------
 // The limiter
 
