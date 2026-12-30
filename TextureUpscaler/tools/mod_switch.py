@@ -5,10 +5,12 @@ Usage: mod_switch.py on|off|status [mod name]
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 PAKS = Path(r"C:\Program Files (x86)\Steam\steamapps\common\FINAL FANTASY VII REBIRTH\End\Content\Paks")
@@ -18,6 +20,26 @@ DISABLED = PAKS / "~mods_disabled"
 
 def pack(folder, name):
     return [folder / (name + suffix) for suffix in (".ucas", ".pak", ".utoc")]
+
+
+def identity(file):
+    stat = file.stat(follow_symlinks=False)
+    if file.is_symlink() or not file.is_file() or not stat.st_ino:
+        raise ValueError(f"cannot identify pack file {file}")
+    return [stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns]
+
+
+def begin_switch(journal, files):
+    # Publish the complete receipt before any move. A partial write has no authority.
+    pending = tempfile.NamedTemporaryFile(dir=journal.parent, mode="w", delete=False)
+    try:
+        with pending:
+            json.dump({file.suffix: identity(file) for file in files}, pending)
+            pending.flush()
+            os.fsync(pending.fileno())
+        os.link(pending.name, journal)
+    finally:
+        os.unlink(pending.name)
 
 
 def switch(action, name):
@@ -33,26 +55,46 @@ def switch(action, name):
 
     src, dst = (DISABLED, ENABLED) if action == "on" else (ENABLED, DISABLED)
     files, targets = pack(src, name), pack(dst, name)
-    if all(p.is_file() for p in targets) and not any(os.path.lexists(p) for p in files):
-        return
-    if any(os.path.lexists(p) for p in targets):
-        raise FileExistsError(f"conflicting pack in {dst}")
-    if not all(p.is_file() and not p.is_symlink() for p in files):
-        raise FileNotFoundError(f"missing or incomplete pack in {src}")
+    journal = DISABLED / f".{name}.switch.json"
+    if not journal.exists():
+        if all(p.is_file() for p in targets) and not any(os.path.lexists(p) for p in files):
+            return
+        if any(os.path.lexists(p) for p in targets):
+            raise FileExistsError(f"conflicting pack in {dst}")
+        if not all(p.is_file() and not p.is_symlink() for p in files):
+            raise FileNotFoundError(f"missing or incomplete pack in {src}")
+        dst.mkdir(exist_ok=True)
+        begin_switch(journal, files)
 
-    dst.mkdir(exist_ok=True)
-    moves = list(zip(files, targets))
+    # A retry in either direction is safe only if each original still exists exactly once.
+    receipt = json.loads(journal.read_text())
+    if not isinstance(receipt, dict) or set(receipt) != {file.suffix for file in files}:
+        raise ValueError("invalid texture switch receipt")
+    moves = []
+    for source, target in zip(files, targets):
+        present = [p for p in (source, target) if os.path.lexists(p)]
+        if len(present) != 1 or identity(present[0]) != receipt[source.suffix]:
+            raise RuntimeError(f"pack changed during switch, inspect {journal}")
+        if present[0] == source:
+            moves.append((source, target))
     if action == "off":
         moves.reverse()  # Hide the TOC first. Enable it last, including during rollback.
     moved = []
     try:
         for source, target in moves:
-            source.rename(target)  # Windows refuses a competing destination, with no copy fallback.
+            source.rename(target)  # Windows refuses a competing destination.
             moved.append((source, target))
+        if any(identity(p) != receipt[p.suffix] for p in targets):
+            raise RuntimeError("pack changed during switch")
     except BaseException:
         for source, target in reversed(moved):
+            if identity(target) != receipt[target.suffix]:
+                raise RuntimeError(f"rollback stopped at changed file {target}") from None
             target.rename(source)
+        if all(p.is_file() and identity(p) == receipt[p.suffix] for p in files):
+            journal.unlink()
         raise
+    journal.unlink()
 
 
 def main(action: str, mod_name: str = "FF7RebirthTextureUpscaler_P") -> None:
@@ -60,6 +102,8 @@ def main(action: str, mod_name: str = "FF7RebirthTextureUpscaler_P") -> None:
         switch(action, mod_name)
     except (OSError, ValueError, RuntimeError) as error:
         raise SystemExit(f"Switch failed. Check both pack folders before launching: {error}") from error
+    if (DISABLED / f".{mod_name}.switch.json").exists():
+        print("Interrupted switch. Keep the game closed and retry on or off to finish.")
     for label, folder in (("enabled", ENABLED), ("disabled", DISABLED)):
         print(f"{label}: {sorted(p.name for p in pack(folder, mod_name) if p.is_file()) or 'none'}")
 

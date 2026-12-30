@@ -142,7 +142,9 @@ def process_ids(image):
     if not result.stdout.strip():
         raise RuntimeError(f"Could not verify process list for {image}")
     return sorted(
-        int(line.split('","')[1]) for line in result.stdout.splitlines() if line.lower().startswith(f'"{image.lower()}"')
+        int(line.split('","')[1])
+        for line in result.stdout.splitlines()
+        if line.lower().startswith(f'"{image.lower()}"')
     )
 
 
@@ -378,22 +380,44 @@ def bring_save(path):
         return None
     folder = os.path.dirname(next(name for name in saves if name.lower().endswith(".sav")))
     expected = digest(path)
-    for slot in range(28, 100):
-        target = os.path.join(folder, f"ff7rebirth{slot:03d}.sav")
-        # Reserve the slot exclusively, even if cloud sync writes it between enumeration and copy.
-        with open(path, "rb") as src:
+    # Only a verified file may ever have a .sav name. Keep the file identity across
+    # Windows rename so even a competing cloud save with identical bytes is safe.
+    with tempfile.NamedTemporaryFile(dir=folder, prefix="ff7stage-", suffix=".tmp", delete=False) as staged:
+        temporary = staged.name
+    try:
+        identity = os.stat(temporary).st_ino
+        if not identity:
+            os.remove(temporary)
+            raise RuntimeError("Cannot verify staged file identity")
+        marker["pending_copy"] = {"name": os.path.basename(temporary), "identity": identity}
+        write_marker(marker)
+        shutil.copyfile(path, temporary)
+        if digest(temporary) != expected:
+            raise RuntimeError("Test save changed while staging")
+        for slot in range(28, 100):
+            target = os.path.join(folder, f"ff7rebirth{slot:03d}.sav")
+            if os.path.lexists(target):
+                continue
+            marker["staged_slot"] = {"path": target, "digest": expected, "identity": identity}
+            write_marker(marker)
             try:
-                dest = open(target, "xb")
+                os.rename(temporary, target)
             except FileExistsError:
                 continue
-            with dest:
-                shutil.copyfileobj(src, dest)
-        if digest(target) != expected:
-            raise RuntimeError("Staged slot changed during copy. Preserving it for inspection.")
-        marker["staged_slot"] = {"path": target, "digest": expected}
-        write_marker(marker)
-        return os.path.basename(target)
-    return None
+            marker.pop("pending_copy")
+            write_marker(marker)
+            return os.path.basename(target)
+        return None
+    finally:
+        discard_pending_copy(folder, marker.get("pending_copy"))
+
+
+def discard_pending_copy(folder, pending):
+    if not pending or not re.fullmatch(r"ff7stage-[\w-]+\.tmp", pending["name"]):
+        return
+    path = os.path.join(folder, pending["name"])
+    if os.path.lexists(path) and os.stat(path, follow_symlinks=False).st_ino == pending["identity"]:
+        os.remove(path)
 
 
 def save_time(path):
@@ -483,7 +507,11 @@ def put_back_saves(kept, staged_slot=None):
         if written == kept.get(path):
             continue
         # Exclusive creation can skip a new cloud slot. Its presence alone never proves ownership.
-        if path not in kept and (path != staged_slot.get("path") or written != staged_slot.get("digest")):
+        if path not in kept and (
+            path != staged_slot.get("path")
+            or written != staged_slot.get("digest")
+            or ("identity" in staged_slot and os.stat(path, follow_symlinks=False).st_ino != staged_slot["identity"])
+        ):
             print(f"{now()} {name}: unexpected or changed slot preserved in the profile")
             continue
         if written is not None:
@@ -833,6 +861,10 @@ def settle_saves():
         return False
     kept = marker.pop("saves", None)
     if kept is not None:
+        pending = marker.pop("pending_copy", None)
+        if pending and kept:
+            folder = os.path.dirname(next(name for name in kept if name.lower().endswith(".sav")))
+            discard_pending_copy(folder, pending)
         staged_slot = marker.pop("staged_slot", None)
         put_back_saves(kept, staged_slot)
         restored = save_files()

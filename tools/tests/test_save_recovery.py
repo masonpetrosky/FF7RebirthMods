@@ -189,6 +189,51 @@ def test_save_recovery(root):
         game.settle_saves()
 
         game.write_marker({"saves": game.keep_saves()})
+        # Kill-like exceptions before, during and immediately after publication.
+        target = first.with_name("ff7rebirth028.sav")
+
+        def partial_copy(src, dest):
+            Path(dest).write_bytes(b"truncated")
+            raise OSError("copy interrupted")
+
+        with (
+            patch.object(game.shutil, "copyfile", partial_copy),
+            patch.object(game, "discard_pending_copy"),
+            raises(OSError),
+        ):
+            game.bring_save(source)
+        assert not target.exists() and list(first.parent.glob("ff7stage-*.tmp"))
+        assert game.settle_saves() and not list(first.parent.glob("ff7stage-*.tmp"))
+        for published in (False, True):
+            game.write_marker({"saves": game.keep_saves()})
+
+            def interrupt(src, dest, published=published):
+                if published:
+                    rename(src, dest)
+                raise KeyboardInterrupt
+
+            with (
+                patch.object(game.os, "rename", interrupt),
+                patch.object(game, "discard_pending_copy"),
+                raises(KeyboardInterrupt),
+            ):
+                game.bring_save(source)
+            assert target.exists() == published
+            if published:
+                assert target.read_bytes() == source.read_bytes()
+            assert game.settle_saves() and not target.exists() and not list(first.parent.glob("ff7stage-*.tmp"))
+
+        game.write_marker({"saves": game.keep_saves()})
+
+        def arrival(src, dest):
+            Path(dest).write_bytes(source.read_bytes())
+            raise KeyboardInterrupt
+
+        with patch.object(game.os, "rename", arrival), raises(KeyboardInterrupt):
+            game.bring_save(source)
+        assert game.settle_saves() and target.read_bytes() == source.read_bytes()
+        target.unlink()
+        game.write_marker({"saves": game.keep_saves()})
         slot_name = game.bring_save(source)
         assert slot_name is not None
         test_slot = first.with_name(slot_name)

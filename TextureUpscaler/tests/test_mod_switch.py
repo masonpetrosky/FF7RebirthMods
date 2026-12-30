@@ -54,12 +54,43 @@ class SwitchTest(unittest.TestCase):
             mod.switch("off", "Test")
         self.assertFalse(list(self.off.iterdir()))
 
+    def test_resume_after_interruption(self):
+        for action, src, dst in (("off", self.on, self.off), ("on", self.off, self.on)):
+            for count in range(4):
+                files = mod.pack(src, "Test")
+                mod.begin_switch(self.off / ".Test.switch.json", files)
+                if action == "off":
+                    files.reverse()
+                for file in files[:count]:
+                    file.rename(dst / file.name)
+                mod.switch(action, "Test")
+                self.assert_pack(dst)
+                if count != 3:
+                    mod.switch("on" if action == "off" else "off", "Test")
+
+    def test_reverse_interrupted_disable(self):
+        files = mod.pack(self.on, "Test")
+        mod.begin_switch(self.off / ".Test.switch.json", files)
+        for file in reversed(files[1:]):
+            file.rename(self.off / file.name)
+        mod.switch("on", "Test")
+        self.assert_pack(self.on)
+
+    def test_resume_rejects_replacement(self):
+        files = mod.pack(self.on, "Test")
+        mod.begin_switch(self.off / ".Test.switch.json", files)
+        files[-1].rename(self.off / files[-1].name)
+        files[0].write_text("new file")
+        with self.assertRaises(RuntimeError):
+            mod.switch("off", "Test")
+        self.assertEqual(files[0].read_text(), "new file")
+        self.assertTrue(files[1].is_file())
+
     def test_failure_at_each_move(self):
         rename = Path.rename
         for action, src, dst in (("off", self.on, self.off), ("on", self.off, self.on)):
             for failure in range(3):
                 calls = []
-
 
                 def move(path, target, calls=calls, failure=failure):
                     calls.append(path.suffix)
