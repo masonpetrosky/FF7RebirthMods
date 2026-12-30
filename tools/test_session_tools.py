@@ -919,6 +919,12 @@ def test_save_rows(root):
 
 def test_steps():
     """A session's steps are read before the game starts: what each needs, and what cannot be."""
+    # Repeated --ini groups used to discard the requested FG settings.
+    settings = ["FrameLimit/DynamicFG=0", "FrameLimit/Limit=0", "LogSeconds=1"]
+    with patch.object(drive, "open_session", return_value=True) as opening:
+        args = ["open", "capture", "pt", "--save", "test.sav", "--ini", *settings[:2], "--ini", settings[2]]
+        assert drive.main(args) == 0
+        assert opening.call_args.args[0].ini == settings
     done = []
     with (
         patch.object(drive, "hold", lambda *a: done.append(("hold", *a))),

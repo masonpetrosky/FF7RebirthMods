@@ -369,7 +369,7 @@ def send(args):
     return said == "ok"
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
     opening = commands.add_parser("open")
@@ -380,12 +380,12 @@ def main():
     opening.add_argument("--minutes", type=float, default=8.0)
     opening.add_argument("--steps", type=Path)
     opening.add_argument("--addon", type=Path, help="temporarily swap the combined add-on for this session")
-    opening.add_argument("--ini", nargs="*", default=[])
+    opening.add_argument("--ini", action="extend", nargs="*", default=[])
     sending = commands.add_parser("send")
     sending.add_argument("folder", type=Path)
     sending.add_argument("name")
     sending.add_argument("step", nargs="*")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     return 0 if (open_session if args.command == "open" else send)(args) else 1
 
 
