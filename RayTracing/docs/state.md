@@ -1,5 +1,7 @@
 # Rebirth lighting status
 
+[Lighting roadmap for 0.1 and 1.0](roadmap.md) · Vegetation is a release priority for 0.1.
+
 ## Lighting development build · 2026-12-29
 
 The [helicopter window](../../HANDOFF.md#chapter-14-helicopter-window-2026-12-29) passes both 4K motion checks

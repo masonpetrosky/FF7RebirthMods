@@ -1,5 +1,7 @@
 # Handoff
 
+[Lighting roadmap for 0.1 and 1.0](RayTracing/docs/roadmap.md) · Vegetation is a release priority for 0.1.
+
 Start with `CLAUDE.md`, `RayTracing/CLAUDE.md` and [the look's rules](RayTracing/docs/look.md). The rest of
 this page is mostly from 2026-12-26 unless dated later.
 
