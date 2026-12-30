@@ -515,6 +515,12 @@ def test_opening(root):
     panel[:, 193] = 2.0
     panel[:, 194] = 0.1
     assert tour.door_panel(panel, 193) == (194, 3.0, 2.0)
+    # A delayed jump at the jamb missed the old panel comparison. Ignore the trim just beyond it.
+    panel[:, 114:124] = 10.0
+    assert tour.jamb_light(panel, 194) == 2.0
+    panel[:, 124:134] = 6.0
+    assert tour.jamb_light(panel, 194) == 6.0
+    assert tour.door_panel(panel, 193) == (194, 3.0, 2.0)
     # The game lights the recess. The darker patch on the opposite side of the bevel is a false match.
     shallow = np.ones_like(panel)
     shallow[:, 180] = 0.81
@@ -527,6 +533,7 @@ def test_opening(root):
     for fn, values in (
         (tour.door_panel, (np.ones_like(panel), 193)),
         (tour.door_panel, (panel, 182)),
+        (tour.jamb_light, (panel, 69)),
         (tour.door_panel, (shallow, 190)),
         (tour.door_panel, (np.ones_like(panel), 190, True)),
         (tour.hair_sample, (np.zeros_like(hair),)),

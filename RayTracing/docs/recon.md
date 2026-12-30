@@ -3607,3 +3607,31 @@ The neighbouring panel 36–23 pixels left of the groove fell too. Its first sam
 the late mean by 30% and 74%. Divide the right-to-left ratio each frame by the ratio of
 the two late means. It stayed within 5% of one in both films. Look for a shared change
 before treating the right panel in isolation.
+
+### Door edge flash in RT (2026-12-30)
+
+**Caught once.** The earlier right panel check misses the strongest change. With the same crop,
+record RT Performance, frame generation off. In shot five, track the median 61–70 pixels left
+of the groove across rows 680–759 (`chapter_tour.py inn`, edge column). Another ten pixels
+left mixes in the trim. At 100 ms a bright band appeared along the jamb. It was still visible
+at 753 ms. The right panel changed only 2.5% at the onset. The left centre rose by 22%.
+
+| Run | Edge at frame 2 → 3 | Frame 7 | Near 330 ms | Last, nits |
+|---|---:|---:|---:|---:|
+| Game, 32 frames | .482 → .477 | .474 | .466 | .466 |
+| Game, 64 frames | .477 → .482 | .474 | .469 | .463 |
+| RT, view 7776 | .828 → 2.551 | 3.299 | 2.850 | 1.488 |
+| RT, view 7725 | .863 → .809 | .763 | .733 | .635 |
+| RT, rotation trial | 1.108 → 1.095 | .989 | .805 | .685 |
+
+Use `inn --bevel` with game lighting. The bright lip 8–16 pixels before the shallow groove
+distinguishes it from a similar dark strip. The game reached 346 and 649 ms. Its right panel
+went from .569 and .565 nits to .556 and .557 near 330 ms. The much larger drift seen in
+both PT films also appears in both normal RT films, separately from the flash.
+
+All three RT starts drew 52 lamps and kept 63, with 56 changes. For the private trial only,
+set g_asked_frame to 7776 in RecordUpdateAsked on each cut. The actual view was 7652.
+Reusing the rotation alone did not reproduce the flash. Per-pass light choices, ordinary
+probe updates, earlier lighting, geometry and reconstruction history remain uncontrolled.
+Next replay the failing view's light selections too and compare the input before reconstruction.
+Keep the timing and edge sample in regression checks even if the panel centres pass.

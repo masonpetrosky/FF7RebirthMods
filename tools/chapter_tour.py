@@ -28,6 +28,7 @@ inn      Chapter 2 at 4K HDR. Follow the door groove in shot 5 and sample the ha
          saves just the area around both. Only compare the first four hair samples before the head leaves the box.
          With game lighting use --bevel to follow the bright lip next to the shallow groove. Compare the door at
          matching elapsed times. At the game's higher frame rate use --frames 64 to cover the same camera move.
+         The edge column measures the left panel near its jamb, where a flash can miss both panel samples.
 specks   bright spots on one present missing from the next, by film.py's rule (over 0.05 PQ). --squares in output
          pixels also counts the two sets of squares away from their rims. The pixel count includes large flashes.
          Brightness and peak difference are in PQ x 1000. Check the same view in cuts first.
@@ -317,6 +318,13 @@ def door_panel(light, previous, bevel=False):
     return groove, panel, left
 
 
+def jamb_light(light, groove):
+    """Stay inside the left panel, 61–70 pixels from the groove. The next ten can include the trim."""
+    if groove < 70 or groove >= light.shape[1]:
+        raise ValueError("Jamb outside door strip")
+    return float(np.median(light[:, groove - 70 : groove - 60]))
+
+
 def hair_sample(rgb):
     channels = np.median(rgb, axis=(0, 1))
     if not channels.sum() > 0:
@@ -334,13 +342,13 @@ def inn(args):
             light = luminance_nits(film.frame(m, raw, size, i, strip))
             groove, panel, left = door_panel(light, groove, args.bevel)
             elapsed = (times[i][0] - times[frames[0]][0]) * 1000 / m["qpc_frequency"]
-            door.append((elapsed, groove + 3570, panel, left))
+            door.append((elapsed, groove + 3570, panel, left, jamb_light(light, groove)))
         m, raw, size, _, frames = burst(folder, "cuts", 6)
         patch = inn_patch(m, (2400, 943, 2770, 1144))
         print(f"{folder}  shot 5 door            shot 6 fixed hair box")
-        print("frame  door ms   groove x   right nits   left nits    median nits   green share")
-        for n, ((ms, x, nits, left), i) in enumerate(zip(door, frames, strict=True)):
-            line = f"{n:5} {ms:8.1f} {x:10} {nits:12.3f} {left:11.3f}"
+        print("frame  door ms   groove x   right nits   left nits   edge nits    hair nits   green share")
+        for n, ((ms, x, nits, left, edge), i) in enumerate(zip(door, frames, strict=True)):
+            line = f"{n:5} {ms:8.1f} {x:10} {nits:12.3f} {left:11.3f} {edge:11.3f}"
             if n < 4:
                 med, green = hair_sample(film.frame(m, raw, size, i, patch))
                 line += f" {med:14.2f} {green:12.2f}%"
