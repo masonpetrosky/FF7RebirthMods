@@ -62,6 +62,18 @@ def test_save_recovery(root):
             game.keep_saves()
         assert backup.read_bytes() == b"previous"
         second.unlink()
+        other = root / "cloud" / "Steam" / "one" / first.name
+        other.parent.mkdir(parents=True)
+        other.write_bytes(b"A")  # Even identical account names and data cannot prove identity.
+        for roots in ([str(steam), str(other.parent.parent)], [str(other.parent.parent), str(steam)]):
+            with patch.object(game, "SAVE_FOLDERS", roots), raises(RuntimeError):
+                game.keep_saves()
+            assert backup.read_bytes() == b"previous" and first.read_bytes() == other.read_bytes() == b"A"
+        alias = str(steam / "one" / "..")
+        with patch.object(game, "SAVE_FOLDERS", [str(steam), alias]):
+            assert game.save_files() == {str(first): game.digest(first)}
+        with patch.object(game, "SAVE_FOLDERS", [str(root / "missing"), str(steam)]):
+            assert game.save_files() == {str(first): game.digest(first)}
         marker.write_text("{")
         with raises(ValueError):
             game.keep_saves()

@@ -66,11 +66,15 @@ Use the [engineering review rubric](review-rubric.md) for a consistent, clean-co
 
 [Combined/parts.csv](../Combined/parts.csv) lists standalone parts in registration order with INI paths, build profiles and DXC and DLSS packaging flags.
 Both CMake entry points, packaging and CI use it. The `release` parts ship individually and in Combined.
+Tagged release notes include the SHA-256 of the load-tested add-on. Compare it with the extracted
+`.addon64` file using `Get-FileHash`.
 The `lighting` parts join only the development variant of Combined and build standalone for testing.
 When adding a part, update its registration, package allowlist and independent load expectations.
 Run `python tools/check_contracts.py` to check these against the inventory.
 
 ## Session recovery
+
+Discovery checks both local and OneDrive save roots. Paths to the same directory count once. Distinct populated profiles block staging and recovery, even for the same account.
 
 Start, close and recovery share a Windows mutex keyed by the profile roots. A competing runner stops
 before staging. The replay and RenderDoc wrappers hold the mutex throughout their session.

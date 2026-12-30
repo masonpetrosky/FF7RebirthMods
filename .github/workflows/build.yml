@@ -129,4 +129,7 @@ jobs:
           python tools/tests/test_load_trace.py --build-dir build
           if ($LASTEXITCODE) { throw 'Release load tests failed' }
           ./package.ps1 -Mod $mod -Version $version -TestedAddonSha256 $hash
-          gh release create $env:GITHUB_REF_NAME "dist/$name-v$version.zip" --title "$name v$version" --notes-file "$mod/docs/release-notes.md"
+          $notes = Join-Path $env:RUNNER_TEMP 'verified-release.md'
+          Copy-Item -LiteralPath "$mod/docs/release-notes.md" -Destination $notes
+          Add-Content -LiteralPath $notes -Encoding utf8 -Value @('', '## Tested binary', '', "$name.addon64 SHA-256", '', "    $hash")
+          gh release create $env:GITHUB_REF_NAME "dist/$name-v$version.zip" --title "$name v$version" --notes-file $notes

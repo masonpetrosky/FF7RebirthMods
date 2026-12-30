@@ -121,9 +121,19 @@ def validate_inventory(folder):
     if ran != actual:
         raise ValueError(f"outputs disagree with executed.list: {sorted(ran ^ actual)}")
 
+    return ran, {row[0] for row in cases if row[1] == "archived"}
+
+
+def coverage(ran, archived):
+    missing = sorted(archived - ran)
+    summary = f"GPU coverage: {len(ran - archived)} required ran, {len(archived & ran)}/{len(archived)} archived ran"
+    if missing:
+        summary += f"\nArchived cases absent from this run ({len(missing)}): {', '.join(missing)}"
+    return summary
+
 
 def save_baseline(baseline, outputs):
-    validate_inventory(OUTPUT)
+    report = coverage(*validate_inventory(OUTPUT))
     previous = baseline.with_suffix(".previous")
     BASELINES.mkdir(parents=True, exist_ok=True)
     if previous.exists():
@@ -152,6 +162,7 @@ def save_baseline(baseline, outputs):
             raise
         if had_baseline:
             shutil.rmtree(previous)
+    return report
 
 
 # Decimal measurements only. Integral counters, labels and structural changes
@@ -167,8 +178,9 @@ def repeat_report(folders):
     for folder in folders:
         if run is None or run[1] or run_of(folder) != run:
             raise ValueError(f"need successful runs of the same mode: {folder}")
-        validate_inventory(folder)
-        cases = set((folder / "executed.list").read_text().splitlines())
+        cases, archived = validate_inventory(folder)
+        if names is None:
+            print(coverage(cases, archived))
         if names is not None and cases != names:
             raise ValueError(f"case lists differ: {sorted(cases ^ names)}")
         names = cases
@@ -221,7 +233,7 @@ def main():
             print(f"the run has {failed} failed tests: not kept as a baseline")
             return 1
         try:
-            save_baseline(baseline, outputs)
+            print(save_baseline(baseline, outputs))
         except (OSError, ValueError) as error:
             print(f"baseline save failed: {error}")
             return 1
@@ -233,8 +245,8 @@ def main():
     try:
         if run_of(baseline) != (mode, 0):
             raise ValueError(f"expected a successful {mode} baseline")
-        for folder in (OUTPUT, baseline):
-            validate_inventory(folder)
+        validate_inventory(baseline)
+        print(coverage(*validate_inventory(OUTPUT)))
     except (OSError, ValueError) as error:
         print(f"invalid comparison: {error}")
         return 1

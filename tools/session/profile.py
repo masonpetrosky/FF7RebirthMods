@@ -1,31 +1,49 @@
 """Enumerate the active save profile and restore only verified files after a replay."""
 
-import glob
+import fnmatch
 import os
 import shutil
 import tempfile
 
 from .save_history import digest, keep_session_copy
 
+MULTIPLE_PROFILES = "Multiple Steam save profiles. Cannot safely select a profile for automated replay."
+
 
 def require_one_profile(paths):
     folders = {os.path.dirname(path) for path in paths if path.lower().endswith(".sav")}
     if len(folders) > 1:
-        raise RuntimeError("Multiple Steam save profiles. Cannot safely select a profile for automated replay.")
+        raise RuntimeError(MULTIPLE_PROFILES)
 
 
 def save_files(roots, window_settings):
-    """The save files, {path: their bytes' SHA-256}: every slot and the system files, and last the window's settings."""
+    """Inspect every supported root before selecting a profile or touching backups."""
+    selected = None
+    paths = []
     for root in roots:
-        paths = glob.glob(os.path.join(root, "*", "ff7rebirth*.sav"))
-        window = os.path.join(os.path.dirname(root), window_settings)
-        if paths and os.path.exists(window):
-            paths.append(window)
-        require_one_profile(paths)
-        found = {path: digest(path) for path in paths}
-        if found:
-            return found
-    return {}
+        try:
+            accounts = os.listdir(root)
+        except FileNotFoundError:
+            continue
+        for account in accounts:
+            folder = os.path.join(root, account)
+            try:
+                names = os.listdir(folder)
+            except NotADirectoryError:
+                continue
+            slots = [os.path.join(folder, name) for name in fnmatch.filter(names, "ff7rebirth*.sav")]
+            if not slots:
+                continue
+            if selected is not None:
+                if os.path.samefile(selected, folder):
+                    continue
+                raise RuntimeError(MULTIPLE_PROFILES)
+            selected = folder
+            paths = slots
+            window = os.path.join(os.path.dirname(root), window_settings)
+            if os.path.exists(window):
+                paths.append(window)
+    return {path: digest(path) for path in paths}
 
 
 def exchange_save(path, expected, replacement=None, *, identity=None):

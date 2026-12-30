@@ -151,6 +151,12 @@ class BaselineReplacement(unittest.TestCase):
         self.assertEqual((self.saved / "case.txt").read_text(), "old")
         self.assertEqual(list(self.saved.parent.iterdir()), [self.saved])
 
+    def test_coverage(self):
+        report = baseline.coverage(*baseline.validate_inventory(self.output))
+        self.assertIn("1 required ran, 0/1 archived ran", report)
+        self.assertIn("absent from this run (1): extra", report)
+        self.assertNotIn("absent", baseline.coverage({"case", "extra"}, {"extra"}))
+
     def test_incomplete(self):
         self.executed.unlink()
         self.assert_preserved()

@@ -10,7 +10,7 @@ artists' bake**, no level, no limit, no sign of what is indoors (the user, 2026-
 Reconstruction. Keep `ExperimentalLighting=0`. Leave the public 0.1.0-exp1 experiment, the 0.1.0 draft and standalone listings alone. See the
 [installation guide](Combined/INSTALL.txt), [the lighting's](RayTracing/docs/setup.txt) and its [test notes](RayTracing/docs/state.md).
 
-All FINAL FANTASY VII REBIRTH mods in one repository. Each mod can ship standalone or as part of the combined add-on (`Combined/`). Project handoff: `HANDOFF.md`.
+All FINAL FANTASY VII REBIRTH mods in one repository. Release parts ship standalone and in Combined. RayTracing is specific to Combined Lighting. See [the part inventory](Combined/parts.csv). Project handoff: `HANDOFF.md`.
 
 ## Layout
 | Folder | What it is |
