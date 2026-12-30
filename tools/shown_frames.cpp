@@ -42,7 +42,14 @@ constexpr uint64_t kMemory = 2600ull << 20;
 enum class State { kIdle, kAsked, kCopying, kCopied };
 std::atomic<State> g_state{State::kIdle};
 std::atomic<bool> g_quit{false};
-std::thread g_worker;
+// Process teardown can skip AddonUninit. As in BackgroundQueue, avoid std::terminate
+// in that case. A normal unload still stops and joins the worker.
+struct Worker {
+  std::thread thread;
+  ~Worker() {
+    if (thread.joinable()) thread.detach();
+  }
+} g_worker;
 
 struct Picture {
   resource buffer{0};
@@ -237,14 +244,14 @@ extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon, HMODULE reshade_m
   reshade::register_event<reshade::addon_event::present>(OnPresent);
   reshade::register_event<reshade::addon_event::barrier>(OnBarrier);
   reshade::register_event<reshade::addon_event::destroy_resource>(OnDestroyResource);
-  g_worker = std::thread(Work);
+  g_worker.thread = std::thread(Work);
   Log("[ShownFrames] waits for its file");
   return true;
 }
 
 extern "C" __declspec(dllexport) void AddonUninit(HMODULE addon, HMODULE reshade_module) {
   g_quit.store(true);
-  if (g_worker.joinable()) g_worker.join();
+  if (g_worker.thread.joinable()) g_worker.thread.join();
   reshade::unregister_event<reshade::addon_event::destroy_resource>(OnDestroyResource);
   reshade::unregister_event<reshade::addon_event::barrier>(OnBarrier);
   reshade::unregister_event<reshade::addon_event::present>(OnPresent);
