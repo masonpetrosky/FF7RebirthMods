@@ -339,7 +339,9 @@ struct Manager::Impl {
     bool moved = false;                  // the resident mips changed since its copy, with nothing lost that it takes
     survey::DecodeRequest size, decode;  // mode 0: not planned; status_word kNoWord once done
     Range mesh_triangles, entry_offsets, mesh_base, uv_stage;  // in work_
-    std::vector<uint32_t> triangles, bases;                    // per mesh (read back) and their prefix sums
+    Range wind_indices;  // three compact vertex indices per triangle, in this generation's BLAS order
+    bool wind_mapped = false;
+    std::vector<uint32_t> triangles, bases;  // per mesh (read back) and their prefix sums
     std::vector<Range> soup;           // in soup_, in triangles: the pieces of decode.soup, which says what lies where
     uint32_t decode_counters[6] = {};  // decode_core.hlsli's, of the dispatch that ran the decode
     bool planned = false;              // the prefab states below are set
@@ -749,6 +751,7 @@ struct Manager::Impl {
   ID3D12PipelineState* wind_pso_ = nullptr;
   ID3D12PipelineState* wind_publish_ = nullptr;
   Range wind_cache_{};
+  bool wind_cached_ = false;  // published clip confirmed by readback, independent of the mesh generation
   Settings settings_;
   ID3D12Resource* copies_ = nullptr;
   ID3D12Resource* work_ = nullptr;

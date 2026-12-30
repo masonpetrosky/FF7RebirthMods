@@ -30,6 +30,7 @@
 #include "kSurveyBasePublish.h"
 #include "kSurveyBaseSize.h"
 #include "kSurveyBaseUvs.h"
+#include "kSurveyBaseWindMap.h"
 #include "kSurveyCullingClear.h"
 #include "kSurveyCullingCopy.h"
 #include "kSurveyCullingDescribe.h"
@@ -68,6 +69,7 @@
 #include "kSurveyShadowMeshPublish.h"
 #include "kSurveyShadowMeshSize.h"
 #include "kSurveyShadowMeshUvs.h"
+#include "kSurveyShadowMeshWindMap.h"
 
 namespace ff7rt::survey {
 namespace {
@@ -87,7 +89,7 @@ struct KindPasses {
   ID3D12PipelineState* size = nullptr;  // base pass: the decode through the game's tables
   ID3D12PipelineState* place = nullptr;
   ID3D12PipelineState* decode = nullptr;
-  ID3D12PipelineState* split[5] = {};
+  ID3D12PipelineState* split[6] = {};
   ID3D12PipelineState* owned[3] = {};  // gather, publish, finish
   ID3D12PipelineState* decode_finish = nullptr;
   ID3D12PipelineState* claim = nullptr;         // masked prepass: the masks; albedo: the materials
@@ -261,7 +263,7 @@ bool OwnedUvsInVideoMemory() {
   return g_video;
 }
 
-bool Initialize(ID3D12Device* device, std::string* error, bool owned_uv) {
+bool Initialize(ID3D12Device* device, std::string* error, bool owned_uv, bool wind_map) {
   if (owned_uv && !MakeOwnedUvs(device, error)) {
     if (error->empty()) *error = "Could not allocate the private UV control buffer or heap";
     return false;
@@ -327,6 +329,12 @@ bool Initialize(ID3D12Device* device, std::string* error, bool owned_uv) {
                          "inspect vertex ranges", "owned UV control", "owned UV finish"};
   for (int variant = 0; variant < 2; ++variant) {
     KindPasses& k = variant == 0 ? base : shadow;
+    if (wind_map) {
+      const Code maps[] = {CODE(kSurveyBaseWindMap), CODE(kSurveyShadowMeshWindMap)};
+      const auto& code = maps[variant];
+      k.split[5] = compute::MakePipeline(device, k.root, code.bytes, code.size, "wind corner map", error);
+      if (!k.split[5]) return false;
+    }
     for (int i = 0; i < 5; ++i) {
       const Code& code = steps[variant][i];
       k.split[i] = compute::MakePipeline(device, k.root, code.bytes, code.size, names[i], error);
@@ -462,6 +470,15 @@ void Record(ID3D12GraphicsCommandList* list, const GameBindings& game, const Out
         }
       }
       if (split) {
+        if (k.split[5] && !out.inspect_views && !out.owned_uv) {
+          for (uint32_t i = 0; i < request_count; ++i) {
+            if (!out.wind_map[i] || !out.decode_entries[i]) continue;
+            compute::UavBarrier(list);
+            list->SetPipelineState(k.split[5]);
+            list->SetComputeRoot32BitConstant(param, i, 7);
+            list->Dispatch((59935 + 63) / 64, 1, 1);
+          }
+        }
         // Preserve the GPU verdict before any texture load. The normal final readback supersedes it.
         if (out.checkpoint_source && out.checkpoint_target) {
           compute::Transition(list, out.checkpoint_source, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
@@ -527,6 +544,8 @@ void AddDecodeRequest(void* requests, Outputs& out, const DecodeRequest& r) {
     out.decode_entries[index] = r.entry_count;
     out.decode_triangles[index] = r.soup_triangles;
     out.uv_stage[index] = r.uv_stage;
+    out.wind_map[index] = r.wind_map != 0;
+    if (r.wind_map) out.split_decode = true;
   }
   auto* destination = static_cast<uint8_t*>(requests) + index * kRequestBytes;
   const uint32_t words[16] = {static_cast<uint32_t>(r.fingerprint),
@@ -538,7 +557,7 @@ void AddDecodeRequest(void* requests, Outputs& out, const DecodeRequest& r) {
                               r.mesh_triangles,
                               r.entry_offsets,
                               r.mesh_base,
-                              0,
+                              r.wind_map,
                               r.soup_triangles,
                               r.mesh_count,
                               r.entry_count,

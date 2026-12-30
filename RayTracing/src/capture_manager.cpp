@@ -208,7 +208,7 @@ bool Manager::Impl::Initialize(ID3D12Device* device, const Settings& settings, s
     *error = "no ID3D12Device5 (ray tracing)";
     return false;
   }
-  if (!survey::Initialize(device, error, settings.owned_uv) || !capture::Initialize(device, error) ||
+  if (!survey::Initialize(device, error, settings.owned_uv, settings.wind_map) || !capture::Initialize(device, error) ||
       !draws::Initialize(device, error))
     return false;
   if ((settings.wind_probe || settings.wind_cache) &&
@@ -451,6 +451,7 @@ void Manager::Impl::Shutdown() {
   compute::Release(wind_publish_);
   wind_publish_ = nullptr;
   wind_cache_ = {};
+  wind_cached_ = false;
   compute::Release(wind_root_);
   wind_pso_ = nullptr;
   wind_root_ = nullptr;
@@ -1099,7 +1100,8 @@ bool Manager::Impl::RecordKept(ID3D12GraphicsCommandList* list, ListWork* work, 
       out.copies_bytes = copies_bytes_;
     }
     survey::Record(list, base.game, out);
-    if (wind_pso_ && settings_.wind_views && !shadow && !out.owned_uv && base.views && base.views->wind) {
+    if (wind_pso_ && !wind_cached_ && settings_.wind_views && !shadow && !out.owned_uv && base.views &&
+        base.views->wind) {
       const auto& wind = *base.views->wind;
       const UINT increment = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
       for (UINT e = 0; e < survey::kElements; ++e) {

@@ -13,7 +13,7 @@ import tempfile
 from pathlib import Path
 
 import numpy as np
-from check_wind_log import cache_data
+from check_wind_log import WALL_CHECKS, cache_data, corner_sums
 from export_masks_reference import fingerprint, mask_mip, pack
 from foliage_offsets import dispatch, offsets
 from verify_foliage import expand, fade, rotate
@@ -189,6 +189,8 @@ def verify_wall_cache(parts, ids, xyz, cached_ids):
     """Check every decoded corner against the mode 7 compact index layout before tracing."""
     if len(parts) != 2 or len(xyz) != 12 * 10257 * 2 or len(cached_ids) != 54484:
         raise ValueError("unexpected wall clip sizes")
+    if corner_sums(parts) != WALL_CHECKS:
+        raise ValueError("triangle winding or membership differs from the wall cut")
     offset = 0
     for part, start, end in zip(parts, (93731, 177560), (142833, 182942), strict=True):
         if not np.array_equal(np.unique(part), np.arange(start, end)):
@@ -298,6 +300,14 @@ def run(args, tmp):
     if args.cut and args.costa_wall:
         xyz, cached_ids = cache_data(read, uints)
         verify_wall_cache(parts, full_ids, xyz, cached_ids)
+        if args.map_test:
+            # Vary triangle order without changing winding or the mesh record boundaries.
+            for reverse in (False, True):
+                order = -1 if reverse else 1
+                np.concatenate([part.reshape(-1, 3)[::order] for part in parts]).astype("<u4").tofile(
+                    tmp / "corners.bin"
+                )
+                subprocess.run([args.map_test.resolve(), "corners.bin"], cwd=tmp, check=True, timeout=60)
         raw = np.frombuffer(wind, "<u2").reshape(-1, 8)[:, :3]
         if not np.array_equal(raw, xyz.view("<u2").reshape(-1, 4)[:, :3]):
             raise ValueError("compact clip disagrees with the original XYZ deltas")
@@ -333,6 +343,9 @@ if __name__ == "__main__":
     parser.add_argument(
         "--time", action="store_true", help="time updates and ray queries separately without validation"
     )
+    parser.add_argument("--map-test", type=Path, help="also verify the GPU wind map on the wall cut")
     options = parser.parse_args()
+    if options.map_test and not (options.costa_wall and options.cut):
+        parser.error("--map-test requires --costa-wall and --cut")
     with tempfile.TemporaryDirectory(dir=options.folder) as work:
         run(options, Path(work))

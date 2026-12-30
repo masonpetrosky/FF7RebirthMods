@@ -107,7 +107,11 @@ reference](archive/settings-20261220.md) for historical names.
   Mode 7 checks whether the animation for the Costa wall caster can be
   retained when the camera turns away. It requires tiled resources tier 2,
   uses about 2.3 MiB of the work buffer and logs `Wind cache` entries.
-  Modes 4 to 7 leave shadow geometry unchanged. Leave inspection off for timing.
+  Mode 8 stops staging after the first confirmed clip and additionally
+  [maps the decoded triangles to the clip](lighting-tests.md#matching-the-clip-to-the-live-triangles).
+  It keeps about 703 KiB of vertex indices per matching generation and
+  reserves UV scratch space for split decoding. Modes 4 to 8 leave shadow
+  geometry unchanged. Leave inspection off for timing.
 * `GpuCrashReport` (1) has the log say where the graphics card stopped when the game loses it.
   1 names the step of ours it was in, or that it was in none, and costs nothing that can be
   measured. 2 names the very draw or dispatch, the game's own too, and costs about 0.35 ms a

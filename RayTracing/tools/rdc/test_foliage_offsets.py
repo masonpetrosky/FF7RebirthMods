@@ -5,12 +5,39 @@ import unittest
 from pathlib import Path
 
 import numpy as np
+from check_wind_log import check_map, corner_sums
 from foliage_offsets import offsets
 from foliage_refit import corners, cut_selection, orthographic, sunlight
 from verify_foliage import fade, rotate
 
 
 class OffsetTest(unittest.TestCase):
+    def test_corner_order(self):
+        part = np.array([[7, 15, 8], [41, 3, 14]], dtype="<u4")
+        checks = corner_sums([part])
+        self.assertEqual(checks, corner_sums([part[::-1]]))
+        self.assertNotEqual(checks, corner_sums([part[:, ::-1]]))
+        self.assertNotEqual(checks, corner_sums([part[:1], part[1:]]))
+        self.assertNotEqual(checks, corner_sums([part[[1, 1]]]))
+
+    def test_map_log_requires_both_inputs(self):
+        log = (
+            "Wind map at present 32 via base pass triangles 59935 checks 73100871 adf275f1 7e2c7c80 87cf80ca verified.\n"
+            "Wind cache at present 51 state 2 sums 6851c445 80fac276 8b7e2135 triangles 50344 9591\n"
+            "Wind clip retained at present 51."
+        )
+        check_map(log)
+        for wrong in (
+            log.replace("59935", "59934"),
+            log.replace("adf275f1", "adf275f2"),
+            log.replace("verified", "rejected"),
+            log.replace("state 2", "state 1"),
+            log.replace("retained at present 51", "retained at present 52"),
+            log.split("\n", 1)[1],
+        ):
+            with self.assertRaises(ValueError):
+                check_map(wrong)
+
     def test_complete_cut(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)

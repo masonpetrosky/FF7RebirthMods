@@ -102,6 +102,7 @@ struct Outputs {
   uint32_t soup_triangles = 0;            // their size
   uint32_t max_meshes = 0;                // largest Size
   uint32_t decode_triangles[kMaxRequests] = {}, uv_stage[kMaxRequests] = {};
+  bool wind_map[kMaxRequests] = {};
   uint32_t decode_entries[kMaxRequests] = {};  // per request, zero for Size
   // Base pass decode (build 3 (7c)): our copies, read for the requests' cull data (a root SRV: set with the soup).
   D3D12_GPU_VIRTUAL_ADDRESS copies = 0;
@@ -109,7 +110,7 @@ struct Outputs {
 };
 
 constexpr uint32_t kOwnedUvCount = 8175616;  // Chapter 12, group 356869a438b3cbf8
-bool Initialize(ID3D12Device* device, std::string* error, bool owned_uv = false);
+bool Initialize(ID3D12Device* device, std::string* error, bool owned_uv = false, bool wind_map = false);
 bool ready();
 bool OwnedUvsInVideoMemory();
 
@@ -136,6 +137,7 @@ struct DecodeRequest {
   SoupMap soup;
   uint32_t soup_triangles = 0, mesh_count = 0, entry_count = 0;
   uint32_t uv_stage = 0;                   // split only: offset in the arena for min(soup_triangles, kUvTile) triples
+  uint32_t wind_map = 0;                   // optional generation-owned compact index triples in the arena
   uint32_t cull_data = 0, cull_count = 0;  // in our copies: offset, meshlets
 };
 // Append to the mapped request region (kDecodeRequestBytes) and its dispatch plan together. The caller reserves one
@@ -233,11 +235,16 @@ struct ElementInfo {
 
 struct VertexRange {
   uint32_t inverted_first = 0, first_end = 0, end = 0, first_hash = 0, verified_uvs = 0;
+  // WindMap uses these five words instead of the mutually exclusive UV diagnostic.
+  bool WallMapMatches() const {
+    return inverted_first == 59935 && first_end == 0x73100871 && end == 0xadf275f1 && first_hash == 0x7e2c7c80 &&
+           verified_uvs == 0x87cf80ca;
+  }
 };
 static_assert(kRecordBytes == kRangesAt + sizeof(VertexRange) * kMaxRequests && kRecordBytes <= kRecordStride);
 
 struct SurveyRecord {
-  uint32_t wind[4] = {};  // base pass header +48: indexed, resident, invalid, max shift in 0.001 cm
+  uint32_t wind[4] = {};  // +48: sample statistics (mode 5) or three checksums and publication state (7/8)
   VertexRange vertices[kMaxRequests];
   PassKind kind = PassKind::kNone;
   uint32_t work_count = 0, scanned = 0, past_elements = 0, group_base = 0, count_index = 0;

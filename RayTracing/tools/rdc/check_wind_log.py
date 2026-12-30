@@ -1,4 +1,4 @@
-"""Cross-check InspectMeshViews=5 on the Costa street route against the base pass dump."""
+"""Cross-check the Costa wind diagnostics against the captured base pass."""
 
 import argparse
 import math
@@ -16,6 +16,44 @@ CAMERA = re.compile(r"Camera at (-?\d+ -?\d+ -?\d+, heading -?[\d.]+, pitch -?\d
 CACHE = re.compile(
     r"Wind cache at present (\d+) state (\d+) sums ([0-9a-f]+) ([0-9a-f]+) ([0-9a-f]+) triangles (pending|\d+ \d+)"
 )
+MAP = re.compile(
+    r"Wind map at present (\d+) via (.+?) triangles (\d+) checks "
+    r"([0-9a-f]+) ([0-9a-f]+) ([0-9a-f]+) ([0-9a-f]+) (verified|rejected)"
+)
+WALL_CHECKS = (0x73100871, 0xADF275F1, 0x7E2C7C80, 0x87CF80CA)
+
+
+def mix(x):
+    x = x.copy()
+    x ^= x >> 16
+    x *= np.uint32(0x7FEB352D)
+    x ^= x >> 15
+    x *= np.uint32(0x846CA68B)
+    return x ^ (x >> 16)
+
+
+def corner_sums(parts):
+    """Keep winding and mesh boundaries, allow a different order of meshlets."""
+    result = []
+    for part in parts:
+        a, b, c = part.reshape(-1, 3).astype("<u4").T
+        h = mix(mix(mix(a) ^ b) ^ c)
+        result.extend((int(h.sum(dtype=np.uint32)), int(np.bitwise_xor.reduce(h))))
+    return tuple(result)
+
+
+def check_map(log):
+    reports = MAP.findall(log)
+    if not reports or len(reports) != log.count("Wind map at present "):
+        raise ValueError("missing or malformed wind map reports")
+    for frame, source, count, a, b, c, d, verdict in reports:
+        sums = tuple(int(v, 16) for v in (a, b, c, d))
+        if int(count) != 59935 or sums != WALL_CHECKS or verdict != "verified":
+            raise ValueError(f"unverified wind map at present {frame} via {source}")
+        print(f"Verified {count} triangles at present {frame} via {source}")
+    retained = re.findall(r"Wind clip retained at present (\d+)", log)
+    if len(retained) != 1 or not any(frame == retained[0] and state == "2" for frame, state, *_ in CACHE.findall(log)):
+        raise ValueError("expected one confirmed publication of the wind clip")
 
 
 def cache_data(read, uints):
@@ -30,14 +68,6 @@ def cache_data(read, uints):
 def cache_sums(folder):
     """Match the checksums of the two compacted arrays in wind_probe.hlsl."""
     _, read, uints, *_ = dispatch(folder)
-
-    def mix(x):
-        x = x.copy()
-        x ^= x >> 16
-        x *= np.uint32(0x7FEB352D)
-        x ^= x >> 15
-        x *= np.uint32(0x846CA68B)
-        return x ^ (x >> 16)
 
     xyz, both = cache_data(read, uints)
     r = mix(xyz ^ mix(np.arange(xyz.size, dtype=np.uint32)))
@@ -136,11 +166,15 @@ if __name__ == "__main__":
     parser.add_argument("folder", type=Path, help="base pass event 12588")
     parser.add_argument("log", type=Path, help="ReShade.log for one mode 5 run")
     parser.add_argument("--holds", action="store_true", help="summarize repeated logged camera positions")
-    parser.add_argument("--cache", action="store_true", help="check mode 7 staging instead of mode 5 samples")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--cache", action="store_true", help="check mode 7 staging instead of mode 5 samples")
+    mode.add_argument("--map", action="store_true", help="check mode 8 clip retention and decoded indices")
     args = parser.parse_args()
     text = args.log.read_text(encoding="utf-8-sig", errors="replace")
-    if args.cache:
+    if args.cache or args.map:
         check_cache(text, cache_sums(args.folder))
+        if args.map:
+            check_map(text)
     else:
         check(text, peak_limit(args.folder))
         if args.holds:

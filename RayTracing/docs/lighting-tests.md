@@ -1559,3 +1559,44 @@ The last report preceded the settled wall view, so a renderer must
 keep the verified clip and advance it with the current view's clock.
 Repeating the copy for every observation was intentional in this
 diagnostic. A runtime implementation can stop after validation.
+
+### Matching the clip to the live triangles
+
+In `InspectMeshViews=8`, the verified clip stays in the work buffer
+after the first successful readback with stable descriptors. The index
+map belongs to a particular geometry generation and is retired with it.
+The order of meshlets may change between builds. Once the position pass
+has checked the triangles and before the UV pass reuses the index storage,
+`WindMap` converts the three source vertex indices of each triangle to
+indices into the two adjacent runs in the cache. This adds 719,220 bytes
+to each matching generation. The GPU reports the count and two checksums
+per mesh. The checksums preserve winding and allow a different order of
+triangles within the same mesh. A stale decode or failed check leaves
+the map unverified. The normal UV and mask records stay in use.
+
+Build `wind_map_test` and add `--map-test RayTracing/build/wind_map_test.exe`
+to the complete cut command above. The GPU test puts the two meshes
+in separate pieces in reverse memory order, with a nonzero group prefix
+and a nonzero request slot. It compares all 179,805 indices with the CPU
+reference, checks the untouched UV input and surrounding memory and
+repeats with the triangles reversed inside each mesh. Both the base and
+shadow shaders passed with GPU validation, including a stale decode,
+wrong fingerprint, invalid destination and out-of-range source vertex.
+
+For a mode 8 session use the same route as mode 7 and run
+`python RayTracing/tools/rdc/check_wind_log.py captures/veg-verify/base/eid_12588 path/to/ReShade.log --map`.
+This requires the matching clip publication and a verified triangle
+map. These tests check the inputs to an animated build. They do not
+measure shadow motion on the wall.
+
+On December 30 the PT run verified all 59,935 triangles at present
+2,414. After 44 skipped cache reports, the GPU published the clip at
+2,420, with zero rejections. When the geometry was decoded again at
+4,693 as the camera turned toward the wall, the replacement map
+matched both pairs of checksums. There was no second clip publication.
+
+In RT, turning directly to the wall after 12 seconds, the two maps
+verified at 2,362 and 3,914. The GPU published identical clips at
+2,367 and 2,368. Recording stops when the CPU sees the first successful
+readback, so another copy can already be in flight. The settled camera
+was at 219137 −113687 1267, heading 156.9, pitch −10.0.

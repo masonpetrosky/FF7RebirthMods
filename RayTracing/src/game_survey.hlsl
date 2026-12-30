@@ -790,6 +790,33 @@ uint SetUpRequest(uint r, uint mode, out DecodeSizes s, bool placed = false) {
   if (e < s.entry_count) DecodeEntry(s, e, thread.x, DECODE_STEP);
 }
 
+// Mode 8. Positions validated the vertex triples in UvSoup. Capture them in the
+// exact primitive order of this generation before the UV pass replaces them.
+// Only these two meshes of the verified mip-zero cut have the cached ID runs.
+[numthreads(64, 1, 1)] void WindMap(uint3 thread : SV_DispatchThreadID) {
+  const uint i = thread.x, r = decode_request;
+  if (i >= 59935 || r >= request_count || r >= kRequestSlots) return;
+  const uint at = r * kRequestRecord;
+  const uint status = RequestStatusAt(r);
+  if (Survey.Load(status + 4) != 1 || Survey.Load(status + 24) != 0 ||
+      any(Requests.Load2(at) != uint2(0xfd778f3e, 0xa5196a80)) || Requests.Load(at + 8) != 2) return;
+  const uint bases = Requests.Load(at + 32), dst = Requests.Load(at + 36), total = Requests.Load(at + 40);
+  if (Requests.Load(at + 44) != 12 || !Fits(bases, 12, 4) || !dst || !Fits(dst, 59935, 12) ||
+      !LoadSoupMap(r, total)) return;
+  const uint3 run = Arena.Load3(bases + 8);
+  if (run.x > total || total - run.x < 59935 || run.y != run.x + 50344 || run.z != run.x + 59935) return;
+  const uint3 v = LoadTriangleIndices(run.x + i);
+  const bool second = i >= 50344;
+  const uint start = second ? 177560 : 93731;
+  if (any(v < start) || any(v >= (second ? 182942 : 142833))) return;
+  Arena.Store3(dst + i * 12, (v - start) + (second ? 49102 : 0));
+  const uint h = Hash(Hash(Hash(v.x) ^ v.y) ^ v.z);
+  const uint report = survey_offset + kRangesAt + r * 20;
+  Survey.InterlockedAdd(report, 1);
+  Survey.InterlockedAdd(report + (second ? 12 : 4), h);
+  Survey.InterlockedXor(report + (second ? 16 : 8), h);
+}
+
 [numthreads(64, 1, 1)] void DecodeFinish(uint3 thread : SV_DispatchThreadID) {
   const uint r = thread.x;
   if (r >= request_count) return;

@@ -155,6 +155,7 @@ foreach(kind Base=4 ShadowMesh=7)
   string(REPLACE "=" ";" parts ${kind})
   list(GET parts 0 name)
   list(GET parts 1 number)
+  shader(kSurvey${name}WindMap game_survey.hlsl cs_6_0 WindMap KIND=${number})
   foreach(step Indices Positions Uvs Publish Inspect Owned)
     shader(kSurvey${name}${step} game_survey.hlsl cs_6_0 DecodeFromGame KIND=${number} DECODE_STEP=k${step})
   endforeach()
@@ -438,6 +439,7 @@ gpu_test(water_detail_test tests/water_detail_test.cpp src/water_patch.cpp src/d
 gpu_test(foliage_test tests/foliage_test.cpp src/compute.cpp)
 gpu_test(foliage_refit tests/foliage_refit.cpp tests/ray_passes.cpp src/compute.cpp src/accel.cpp)
 gpu_test(wind_probe_test tests/wind_probe_test.cpp src/compute.cpp)
+gpu_test(wind_map_test tests/wind_map_test.cpp src/compute.cpp)
 
 # Stage 5's way into the game's ambient composite (tests/composite_test.cpp): Kalm's composite 14568 run offline from
 # its dumped inputs (tests/dispatch_harness.hpp, tools/export_dispatch_reference.py).

@@ -41,6 +41,7 @@ struct Settings {
   mesh_views::Registry* wind_views = nullptr;     // InspectMeshViews=4, CPU metadata only, normal decode
   bool wind_probe = false;                        // InspectMeshViews=5, diagnostic only
   bool wind_cache = false;                        // InspectMeshViews=7, verify and stage the wall palm clip
+  bool wind_map = false;                          // InspectMeshViews=8, retain the matching triangle indices too
   uint32_t copies_mb = 256, work_mb = 256, soup_mb = 512, blas_mb = 768, scratch_mb = 256;
   // Frames between surveys of every dispatch: they find the groups that come into view (to build, with their masks
   // and albedo) and those the shadow passes alone draw (off screen, casting into it). Every 60 frames until session

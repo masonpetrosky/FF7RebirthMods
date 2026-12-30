@@ -72,7 +72,8 @@ void Manager::Impl::StartGeneration(Group& g) {
 }
 
 void Manager::Impl::FreeGeneration(Generation& n) {
-  for (Range* r : {&n.runs, &n.entries, &n.mesh_triangles, &n.entry_offsets, &n.mesh_base, &n.uv_stage})
+  for (Range* r :
+       {&n.runs, &n.entries, &n.mesh_triangles, &n.entry_offsets, &n.mesh_base, &n.uv_stage, &n.wind_indices})
     work_alloc_.Free(*r, frame_);
   records_alloc_.Free(n.records, frame_);
   for (const Range& r : n.soup) soup_alloc_.Free(r, frame_);
@@ -264,7 +265,8 @@ void Manager::Impl::Advance(Group& g) {
       // Keep the UV tile private to this request until its readback, including delayed submissions.
       const auto tile = std::min(static_cast<uint32_t>(total), survey::kUvTile);
       if (!work_alloc_.Allocate(4 * meshes, &base) ||
-          ((gpu_crash::DredOn() || settings_.inspect_views) && !work_alloc_.Allocate(12 * tile, &stage))) {
+          ((gpu_crash::DredOn() || settings_.inspect_views || settings_.wind_map) &&
+           !work_alloc_.Allocate(12 * tile, &stage))) {
         if (base.bytes != 0) work_alloc_.FreeNow(base);
         give_back();
         NoRoom("work", uint64_t{4} * meshes + uint64_t{12} * tile, work_bytes_);
@@ -287,6 +289,11 @@ void Manager::Impl::Advance(Group& g) {
       n.decode.ticket = Ticket();
       n.decode.mesh_base = base.offset;
       n.decode.uv_stage = stage.offset;
+      if (settings_.wind_map && g.fingerprint == 0xa5196a80fd778f3eull && meshes == 12 && n.triangles[2] == 50344 &&
+          n.triangles[3] == 9591) {
+        if (work_alloc_.Allocate(59935 * 12, &n.wind_indices)) n.decode.wind_map = n.wind_indices.offset;
+        else Note("Wind map skipped: no workspace for the decoded indices.");
+      }
       n.decode.soup = map;
       n.decode.soup_triangles = static_cast<uint32_t>(total);
     }
@@ -1147,7 +1154,14 @@ void Manager::Impl::ProcessSurvey(Slot& s, const survey::SurveyRecord& record) {
     if (settings_.wind_views && s.kind == PassKind::kBase && info.referenced && s.views && s.views->wind) {
       const auto& wind = *s.views->wind;
       const uint32_t stable = wind.Stable(e);
-      if (settings_.wind_cache && info.fingerprint == 0xa5196a80fd778f3eull && decode_notes_.size() < 1024) {
+      if (settings_.wind_map && !wind_cached_ && info.fingerprint == 0xa5196a80fd778f3eull && record.wind[3] == 2 &&
+          stable == 7) {
+        wind_cached_ = true;
+        // These one-time results arrive during streaming when the group note limit is often reached.
+        decode_notes_.push_back("Wind clip retained at present " + std::to_string(s.frame) + ".");
+      }
+      if (settings_.wind_cache && info.fingerprint == 0xa5196a80fd778f3eull && decode_notes_.size() < 1024 &&
+          (!wind_cached_ || record.wind[3] != 0)) {
         const auto& t = g.active.triangles;
         decode_notes_.push_back("Wind cache at present " + std::to_string(s.frame) + " state " +
                                 std::to_string(record.wind[3]) + " sums " + Hex(record.wind[0]) + " " +
@@ -1308,6 +1322,14 @@ void Manager::Impl::ProcessSurvey(Slot& s, const survey::SurveyRecord& record) {
     if (status == 1) {
       n.uv_less = !s.texcoords;
       memcpy(n.decode_counters, record.request_counters[i], sizeof(n.decode_counters));
+      if (n.decode.wind_map) {
+        const auto& v = record.vertices[i];
+        n.wind_mapped = v.WallMapMatches() && !n.decode_counters[4] && !n.decode_counters[5];
+        decode_notes_.push_back("Wind map at present " + std::to_string(s.frame) + " via " + PassName(s.kind) +
+                                " triangles " + std::to_string(v.inverted_first) + " checks " + Hex(v.first_end) + " " +
+                                Hex(v.end) + " " + Hex(v.first_hash) + " " + Hex(v.verified_uvs) +
+                                (n.wind_mapped ? " verified." : " rejected."));
+      }
       if (settings_.inspect_views) {
         const uint32_t element = record.request_element[i];
         const auto info = s.views && element < survey::kElements
