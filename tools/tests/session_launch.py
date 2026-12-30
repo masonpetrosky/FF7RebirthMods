@@ -410,8 +410,18 @@ def test_saves(root):
     write("ff7rebirth002.sav", b"a slot the session made")
     write("ff7rebirth027.sav", b"a session save")
     printed = io.StringIO()
-    with contextlib.redirect_stdout(printed):
-        game.settle_saves()
+    log = Path(root) / "console_log.txt"
+    with (
+        contextlib.redirect_stdout(printed),
+        patch.object(game, "steam_log", return_value=str(log)),
+        patch.object(game, "steam_started", return_value=None),
+    ):
+        # An expired request still needs a readable log before a profile can be released.
+        assert not game.settle_saves()
+        assert read("ff7rebirth000.sav") == b"the session's autosave"
+        assert game.read_marker()["saves"] == saves
+        log.touch()
+        assert game.settle_saves()
     assert read("ff7rebirth000.sav") == b"user's ff7rebirth000.sav", printed.getvalue()
     assert read("ff7rebirth001.sav") == b"user's ff7rebirth001.sav"
     assert read("ff7rebirth027.sav") == b"a player save"
