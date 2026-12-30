@@ -25,6 +25,7 @@ Usage:
 
 from __future__ import annotations
 
+import csv
 import re
 import sys
 from pathlib import Path
@@ -33,18 +34,33 @@ import frame_spikes
 
 ROOT = Path(__file__).resolve().parents[1]
 
-MODS: list[tuple[str, str, str]] = [
-    ("Anisotropic", "Anisotropic/src", "Anisotropic/config/FF7RebirthAnisotropic.ini"),
-    ("FrameLimit", "FrameLimit/src", "FrameLimit/config/FF7RebirthFrameLimit.ini"),
-    ("NpcMotion", "NpcMotion/src", "NpcMotion/config/FF7RebirthNpcMotion.ini"),
-    (
-        "VegetationAndHairFix",
-        "VegetationAndHairFix/src",
-        "VegetationAndHairFix/config/FF7RebirthVegetationAndHairFix.ini",
-    ),
-    ("RayTracing", "RayTracing/src", "RayTracing/FF7RebirthRayTracing.ini"),
-    ("StreamingFix", "StreamingFix/src", "StreamingFix/config/FF7RebirthStreamingFix.ini"),
-]
+with (ROOT / "Combined/parts.csv").open(encoding="utf-8", newline="") as manifest:
+    PARTS = list(csv.DictReader(manifest))
+MODS = [(row["Name"], row["Name"] + "/src", row["Ini"]) for row in PARTS]
+
+
+def check_parts() -> list[str]:
+    """Keep the hand-written registration order and independent test expectations in sync."""
+    names = [part["Name"] for part in PARTS]
+    shipping = [part["Name"] for part in PARTS if part["Profile"] == "release"]
+    errors = []
+    if len(names) != len(set(names)) or not shipping or any(p["Profile"] not in {"release", "lighting"} for p in PARTS):
+        errors.append("Combined/parts.csv: duplicate part or invalid profile")
+    source = (ROOT / "Combined/src/dll_main.cpp").read_text(encoding="utf-8")
+    release = re.sub(r"#ifdef FF7R_LIGHTING.*?#endif", "", source, flags=re.S)
+    for code, expected in ((source, names), (release, shipping)):
+        if re.findall(r"&ff7r::parts::k(\w+)", code) != expected:
+            errors.append(f"Combined registration disagrees with parts.csv, expected {expected}")
+    package = (ROOT / "package.ps1").read_text(encoding="utf-8")
+    allowed = re.search(r"ValidateSet\(([^)]+)\)", package)
+    if not allowed or re.findall(r"'(\w+)'", allowed[1]) != [*shipping, "Combined"]:
+        errors.append("package.ps1 release allowlist disagrees with parts.csv")
+    tests = (ROOT / "tools/tests/test_load_trace.py").read_text(encoding="utf-8")
+    expected_files = [(name, f"FF7Rebirth{name}.addon64") for name in names]
+    if re.findall(r'^\s*\("(\w+)", "(FF7Rebirth\w+\.addon64)"\),', tests, re.M) != expected_files:
+        errors.append("load_trace standalone expectations disagree with parts.csv")
+    return errors
+
 
 # Reserved by Windows, Steam, game, ReShade, or dropped by perf_session.py (docs/keys.md).
 FORBIDDEN_VK: dict[int, str] = {
@@ -491,6 +507,7 @@ def check_inventories() -> list[str]:
 
 def main() -> int:
     checks = [
+        ("combined part inventory", check_parts),
         ("include boundaries", check_include_boundaries),
         ("shipped INI & key registry", check_ini_and_keys),
         ("shipped INI values are the code's defaults", check_ini_defaults),

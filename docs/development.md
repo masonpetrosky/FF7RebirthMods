@@ -53,6 +53,14 @@ See the [runtime ownership table](../RayTracing/docs/map.md#runtime-ownership) b
 shared state. Keep writable counters in the pass that records them. A reporting function
 reads each counter independently, so a set of readings can span concurrent draw calls.
 
+## Add-on inventory
+
+[Combined/parts.csv](../Combined/parts.csv) lists standalone parts in registration order and their INI paths.
+Both CMake entry points, packaging and CI use it. The `release` parts ship individually and in Combined.
+The `lighting` parts join only the development variant of Combined and build standalone for testing.
+When adding a part, update its registration, package allowlist and independent load expectations.
+Run `python tools/check_contracts.py` to check these against the inventory.
+
 ## Session recovery
 
 The Windows runner keeps original saves and session copies separately. A conflicting write or interrupted

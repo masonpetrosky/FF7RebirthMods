@@ -68,14 +68,12 @@ try {
       '[FF7RebirthMods]'
       'ImportedOldInis=1'
       '')
-    $parts = [ordered]@{
-      Anisotropic = 'Anisotropic\config\FF7RebirthAnisotropic.ini'
-      FrameLimit = 'FrameLimit\config\FF7RebirthFrameLimit.ini'
-      NpcMotion = 'NpcMotion\config\FF7RebirthNpcMotion.ini'
-      StreamingFix = 'StreamingFix\config\FF7RebirthStreamingFix.ini'
-      VegetationAndHairFix = 'VegetationAndHairFix\config\FF7RebirthVegetationAndHairFix.ini'
+    $parts = [ordered]@{}
+    foreach ($entry in (Import-Csv -LiteralPath Combined/parts.csv)) {
+      if ($entry.Profile -eq 'release' -or ($Lighting -and $entry.Profile -eq 'lighting')) {
+        $parts.Add($entry.Name, $entry.Ini)
+      }
     }
-    if ($Lighting) { $parts['RayTracing'] = 'RayTracing\FF7RebirthRayTracing.ini' }
     foreach ($part in $parts.Keys) {
       $lines = [IO.File]::ReadAllLines((Join-Path $PSScriptRoot $parts[$part]))
       if ($lines[0] -notmatch '^\[.+\]$') { throw "$($parts[$part]) does not start with its section." }

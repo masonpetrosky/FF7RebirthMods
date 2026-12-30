@@ -74,7 +74,7 @@ jobs:
         shell: pwsh
         run: |
           $hashes = @{}
-          $mods = 'Anisotropic', 'FrameLimit', 'NpcMotion', 'StreamingFix', 'VegetationAndHairFix', 'Combined'
+          $mods = @((Import-Csv Combined/parts.csv | Where-Object Profile -eq 'release').Name) + 'Combined'
           foreach ($mod in $mods) {
             $name = if ($mod -eq 'Combined') { 'FF7RebirthMods' } else { "FF7Rebirth$mod" }
             $hashes[$mod] = (Get-FileHash -LiteralPath "build/$mod/$name.addon64").Hash

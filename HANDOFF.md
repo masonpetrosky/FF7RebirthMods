@@ -6,6 +6,10 @@ Start with `CLAUDE.md`, `RayTracing/CLAUDE.md` and [the look's rules](RayTracing
 
 ## Engineering changes
 
+The [part inventory](Combined/parts.csv) drives CMake, Combined settings assembly and CI packaging.
+See [the renderer map](RayTracing/docs/map.md#probe-shader-and-device-settings) for the probe shader split
+and per-device memory settings. Texture pack switches require a complete pack and a closed game.
+
 The [developer guide](docs/development.md#session-recovery) covers interrupted save swaps and GPU baseline replacement.
 NpcMotion's RR guide pass now owns its GPU resources in `rr_guides.cpp`. The camera history thresholds
 in `rr_camera.hpp` have CPU coverage in local checks and CI.

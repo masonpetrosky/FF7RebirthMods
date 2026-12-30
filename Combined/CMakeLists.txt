@@ -6,7 +6,8 @@ project(FF7RebirthModsCombined VERSION 0.3.0 LANGUAGES CXX)
 #   FF7RebirthModsLighting  those and Ray Tracing, for work on the lighting: build\CombinedLighting\
 # Both files are called FF7RebirthMods.addon64 and share one ini. In the root build the parts come from their folders'
 # builds; built alone (cmake -S Combined) it adds those folders itself.
-foreach(mod Anisotropic FrameLimit NpcMotion RayTracing StreamingFix VegetationAndHairFix)
+include(parts.cmake)
+foreach(mod IN LISTS all_parts)
   if(NOT TARGET ${mod}Part)
     add_subdirectory(../${mod} ${CMAKE_BINARY_DIR}/${mod})
   endif()
@@ -16,8 +17,7 @@ endforeach()
 configure_file(src/version.rc.in version.rc @ONLY)
 foreach(addon FF7RebirthMods FF7RebirthModsLighting)
   add_library(${addon} MODULE src/dll_main.cpp ${CMAKE_CURRENT_BINARY_DIR}/version.rc)
-  target_link_libraries(${addon} PRIVATE AnisotropicPart FrameLimitPart NpcMotionPart StreamingFixPart
-                        VegetationAndHairFixPart)
+  target_link_libraries(${addon} PRIVATE ${release_targets})
   set_target_properties(${addon} PROPERTIES SUFFIX ".addon64" CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON
                         MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
   target_compile_definitions(${addon} PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
@@ -28,7 +28,7 @@ foreach(addon FF7RebirthMods FF7RebirthModsLighting)
   target_compile_options(${addon} PRIVATE "$<$<NOT:$<CONFIG:Debug>>:/Z7>")
   target_link_options(${addon} PRIVATE "$<$<NOT:$<CONFIG:Debug>>:/DEBUG;/PDBALTPATH:%_PDB%;/OPT:REF;/OPT:ICF>")
 endforeach()
-target_link_libraries(FF7RebirthModsLighting PRIVATE RayTracingPart)
+target_link_libraries(FF7RebirthModsLighting PRIVATE ${lighting_targets})
 target_compile_definitions(FF7RebirthModsLighting PRIVATE FF7R_LIGHTING)
 set(lighting_dir ${CMAKE_CURRENT_BINARY_DIR}/../CombinedLighting)
 set_target_properties(FF7RebirthModsLighting PROPERTIES OUTPUT_NAME FF7RebirthMods

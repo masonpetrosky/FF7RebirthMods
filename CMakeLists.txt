@@ -7,12 +7,10 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 # also builds on its own (cmake -S <Mod>); the ray tracing's offline tests only there. TextureUpscaler is Python and
 # has no build.
 add_subdirectory(common)  # what several add-ons use (docs/one-addon.md, step 3c)
-add_subdirectory(Anisotropic)
-add_subdirectory(FrameLimit)
-add_subdirectory(NpcMotion)
-add_subdirectory(RayTracing)
-add_subdirectory(StreamingFix)
-add_subdirectory(VegetationAndHairFix)
+include(Combined/parts.cmake)
+foreach(mod IN LISTS all_parts)
+  add_subdirectory(${mod})
+endforeach()
 add_subdirectory(Combined)
 
 # State passed from ReShade to the frame generation and indirect water hooks.
