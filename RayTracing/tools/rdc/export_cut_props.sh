@@ -18,12 +18,13 @@ for spec in 22745:8225,8231,11080 19959:9728,11610,11616; do
   awk '{print $1, 1, 1}' "$out/masks.txt" > "$out/casters.txt"
   echo "$out: $(wc -l < "$out/masks.txt") cut-out props, left out: $(cat "$out/masks_left_out.txt")"
 done
-# The shops' character and prop pipelines, the base pass's cut-out props' among them, for tests/draw_pipelines_test.cpp
-# (the promenade's are in street-pipelines).
-out=captures/guided-rt/shops-pipelines
-for script in rdc_shadow_draws rdc_draw_pipelines; do
-  RDC_FILE=$(cygpath -w "$PWD/captures/ff7r_frame22745.rdc") RDC_OUT=$(cygpath -w "$PWD/$out") \
-    RDC_DRAWS=$(cygpath -w "$PWD/$out/draws.json") \
-    timeout 280 sh tools/rdc.sh "RayTracing/tools/rdc/$script.py" < /dev/null
+# Pipeline classification requires both scenes, even on a fresh checkout.
+for scene in street:19959 shops:22745; do
+  out=captures/guided-rt/${scene%:*}-pipelines
+  for script in rdc_shadow_draws rdc_draw_pipelines; do
+    RDC_FILE=$(cygpath -w "$PWD/captures/ff7r_frame${scene#*:}.rdc") RDC_OUT=$(cygpath -w "$PWD/$out") \
+      RDC_DRAWS=$(cygpath -w "$PWD/$out/draws.json") \
+      timeout 280 sh tools/rdc.sh "RayTracing/tools/rdc/$script.py" < /dev/null
+  done
+  echo "$out: $(wc -l < "$out/pipelines.txt") pipelines"
 done
-echo "$out: $(wc -l < "$out/pipelines.txt") pipelines"

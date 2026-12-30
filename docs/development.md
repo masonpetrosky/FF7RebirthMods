@@ -73,6 +73,10 @@ If Steam is still starting or a launch has just completed, recovery keeps the ma
 Let the launch resolve, then retry `python tools/game.py close --put-back` only if the session is yours
 and nobody has played since. An unlogged request can keep recovery pending for 90 seconds.
 
+A staged test save is copied to a non-slot temporary name, verified and recorded with its file
+identity before Windows publishes it without replacing an existing slot. Recovery removes an
+interrupted copy only if its identity still matches the pending record.
+
 The Windows runner keeps original saves and session copies separately. A conflicting write or interrupted
 swap can leave a `.ff7restore` file beside a save. Keep the game closed and copy both versions and the
 session backup somewhere safe before resolving the conflict. Check the session marker and compare hashes
@@ -129,6 +133,60 @@ Preserve these current fixture families when cleaning local capture storage.
 
 [Extraction scripts](../RayTracing/tools/rdc) and [test commands](../RayTracing/tools/run_tests.sh)
 give the exact arguments. Recreate missing inputs from local recordings. Do not distribute game data.
+
+### Baseline review on 2026-12-30
+
+Both local modes were refreshed from successful 25-case runs on the RTX 5070 Ti. The previous
+directories remain in `RayTracing/build/review-comparisons/{plain,gbv}-before-refresh` on the test PC.
+The old plain run used historical draw and lamp captures. The current run checks Costa draw layouts
+and skips missing optional lamp comparisons. GBV now includes the generated cut, mesh decode and
+subsurface checks, both blur checks, 13 water reflection cases, 512 water update frames and 42,940
+lighting profile checks. The changed sky and lamp samples also appear in the pre-change run of
+`ee99d98`. Both that GBV comparison and a repeat plain run matched 23 of 25 normalized outputs.
+The numeric samples in `direct_history_crowd` and `seen_player` varied despite passing assertions.
+Inspect their diff, including the eye and face measurements, before accepting changes. No tolerance
+or exclusion was added. Historical missing captures do not count as passes.
+
+### Recreate the five required scene cases
+
+Run these from the repository root in Git Bash with the game closed. Preserve any existing
+`captures/guided-rt` exports before regenerating. Use the original local RenderDoc files
+`captures/ff7r_frame19959.rdc` (Costa promenade), `ff7r_frame22745.rdc` (shops) and
+`ff7r_frame20426.rdc` (Chapter 12 cabin). Event IDs identify draws in those recordings only.
+
+```sh
+sh RayTracing/tools/rdc/export_cut_props.sh
+sh RayTracing/tools/rdc/export_strands.sh
+```
+
+The first script exports both prop mask scenes and both pipeline inventories. The second exports
+the cabin fur masks. For new recordings inspect the draw events first, then update the event lists
+in the exporters and the test expectations together. See [the lighting test notes](../RayTracing/docs/lighting-tests.md).
+
+For `mist`, use the Mythril Mine gate capture at frame 15016, dispatch 11598. With a new
+capture select the fog integration dispatch by its bindings, since resource numbers can change.
+Export the compute shader container and the 65,536-byte View constant buffer at b1.
+Save mip zero of each 128 × 80 × 128 RGBA16F volume as raw tightly packed halves
+(10,485,760 bytes each). Use the two SRVs and the post-dispatch UAVs.
+The original intermediate dumps can recreate the fixture directly:
+
+```sh
+(
+  set -e
+  cd captures/gate-shine
+  mkdir -p mist
+  cp dispatch/eid_11598/shader_Compute.bin mist/shader.bin
+  cp dispatch/eid_11598/cb_Compute_View.bin mist/view.bin
+  cp fogpass/eid_11598/tex6572.bin mist/light.bin       # LightScatteringA, t0
+  cp fogpass/eid_11598/tex6574.bin mist/takes.bin       # LightScatteringB, t1
+  cp fogpass/eid_11598/tex6252.bin mist/sum_light.bin   # RWIntegratedScatteringVolumeA
+  cp fogpass/eid_11598/tex6253.bin mist/sum_through.bin # RWIntegratedScatteringVolumeB
+)
+cd RayTracing
+bash tools/run_tests.sh --only mist,prop_masks,prop_masks_f19959,strands,draw_pipelines --gbv
+```
+
+A filtered test run clears the full-run marker. Repeat the full suite before saving a baseline.
 
 ## Maintaining the project
 

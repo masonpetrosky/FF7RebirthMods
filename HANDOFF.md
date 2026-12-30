@@ -6,6 +6,11 @@ Start with `CLAUDE.md`, `RayTracing/CLAUDE.md` and [the look's rules](RayTracing
 
 ## Engineering changes
 
+Test saves publish only after verification and recording the pending file identity. Texture switches
+can [resume in either direction](TextureUpscaler/docs/perf-testing.md#interrupted-switches).
+Ray Reconstruction [tracks command list completion](NpcMotion/docs/ray-reconstruction.md#command-list-completion-2026-12-30).
+The vegetation patch queue now limits pending jobs and retained payload.
+
 Session tools now [serialize save changes and defer recovery during Steam launches](docs/development.md#session-recovery).
 The [engineering review rubric](docs/review-rubric.md) fixes the criteria and weights for future assessments.
 
@@ -40,7 +45,7 @@ Texture builds retain cached progress on failure and leave existing packs intact
 instructions](TextureUpscaler/docs/batch.md) for older caches.
 
 The GPU suite requires 25 cases, including 20 that run without captures with `--synthetic`. Its other 28 cases use historical captures. Compare the results with the saved
-baseline before updating it. The latest water, blur and lighting tests extend what that baseline measured.
+baseline before updating it. Both local baselines were refreshed on 2026-12-30. See [fixture recreation](docs/development.md#recreate-the-five-required-scene-cases).
 
 <a id="lighting-preview-handoff-2026-12-30"></a>
 
