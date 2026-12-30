@@ -90,6 +90,7 @@ class SoftEdges {
   // game's state back, as after Composite. False: there was nothing to finish in it, and nothing is recorded.
   bool Finish(ID3D12GraphicsCommandList* cmd, ID3D12Resource* scene, D3D12_RESOURCE_STATES scene_state);
   // Clears the layers for a frame (they are in the RENDER_TARGET and DEPTH_WRITE states between passes).
+  // Null when disabled for this frame. Forget the previous blend without recording any GPU work.
   void Clear(ID3D12GraphicsCommandList* cmd);
   // The colour before the last blend in the requested upscaler format (UNKNOWN means the scene format).
   // Returns null for an unavailable format, a missed blend or after DropSnapshot. Borrowed in

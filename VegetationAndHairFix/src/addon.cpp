@@ -1269,7 +1269,10 @@ void CountFrame() {
 // pass to blend after left its hair in it. (Until 2026-12-25 it was cleared at the present, on the queue ReShade
 // names there. Frame generation presents from another queue, in the middle of the next frame.)
 void BeginFrame(command_list* cmd_list) {
-  if (!SoftEdgesOn()) return;
+  if (!SoftEdgesOn()) {
+    if (g_soft != nullptr) g_soft->Clear(nullptr);
+    return;
+  }
   g_soft->Clear(reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native()));
   CountFrame();
 }

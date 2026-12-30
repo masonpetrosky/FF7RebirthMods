@@ -27,8 +27,9 @@ constexpr uint32_t kSrvSlots = kMixedSlot + 1;
 constexpr uint32_t kKeepSlot = 4;  // (of the UAVs)
 constexpr uint32_t kMixedUav = kKeepSlot + kKeptTextures;
 constexpr uint32_t kUavSlots = kMixedUav + 1;
-constexpr uint64_t kHistoryPresents =
-    4;  // a blend longer ago than this is another scene's (Frame Generation: 4 a frame)
+// Clear detects a missing blend. Keep a backstop for long gaps without a scene depth clear.
+// Up to six presents per render, on another queue, so allow two bursts across a recording boundary.
+constexpr uint64_t kHistoryPresents = 12;
 constexpr uint32_t kTableSize = kSrvSlots + kUavSlots;
 constexpr uint32_t kTables = 128;  // per frame: 1 + (kLevels - 1) + 2 tables; enough for many frames in flight
 constexpr DXGI_FORMAT kLevelFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
@@ -405,6 +406,12 @@ void SoftEdges::CentreSamples(ID3D12GraphicsCommandList* cmd, bool centre) {
 void SoftEdges::Clear(ID3D12GraphicsCommandList* cmd) {
   std::lock_guard lock(mutex_);
   if (targets_[0] == nullptr) return;
+  // Motion points back just one render. A second clear means the last render never blended.
+  if (cleared_ || cmd == nullptr) history_valid_ = false;
+  if (cmd == nullptr) {
+    cleared_ = false;
+    return;
+  }
   for (uint32_t i = 0; i < 2 * kTargets; ++i)
     cmd->ClearRenderTargetView({rtvs_.ptr + static_cast<SIZE_T>(i) * rtv_increment_}, kClearColor, 0, nullptr);
   CentreSamples(cmd, true);

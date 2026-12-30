@@ -689,14 +689,38 @@ int CheckKeptLight(Gpu& gpu) {
     failures += !ok;
   };
   constexpr int kMiddle = kW / 2, kFrames = 12;
-  for (int i = 0; i < kFrames; ++i) run(2, 2, kMiddle, 0, 0.05f);
+  const auto warm = [&] {
+    settings.present += 100;  // start each case without residual light from the previous change
+    for (int i = 0; i < kFrames; ++i) run(2, 2, kMiddle, 0, 0.05f);
+  };
+  warm();
   const float most = settings.tune[4];
   // Shown is twice that and the light kept round the pixel until then, which was 2.
   float round = 0;
   for (int y = -1; y <= 1; ++y)
     for (int x = -1; x <= 1; ++x) round += std::exp(-0.5f * static_cast<float>(x * x + y * y));
-  check("a change", run(1, 1, kMiddle, 0, 0.05f)[kMiddle],
-        (2 * (most * 2 + once) / (most + once) + round * 2) / (2 + round));
+  const float change = (2 * (most * 2 + once) / (most + once) + round * 2) / (2 + round);
+  check("a change", run(1, 1, kMiddle, 0, 0.05f)[kMiddle], change);
+  warm();
+  settings.present += 4;  // run adds one more
+  check("five presents", run(1, 1, kMiddle, 0, 0.05f)[kMiddle], change);
+  warm();
+  settings.present += 5;
+  check("six presents", run(1, 1, kMiddle, 0, 0.05f)[kMiddle], change);
+  warm();
+  settings.present += 11;
+  check("two bursts", run(1, 1, kMiddle, 0, 0.05f)[kMiddle], change);
+  warm();
+  frame.soft.Clear(nullptr);
+  ++settings.present;
+  check("disabled for a render", run(1, 1, kMiddle, 0, 0.05f)[kMiddle], 1);
+  warm();
+  frame.soft.Clear(gpu.cmd);
+  ++settings.present;
+  check("a render without a blend", run(1, 1, kMiddle, 0, 0.05f)[kMiddle], 1);
+  warm();
+  settings.present += 12;
+  check("a long pause", run(1, 1, kMiddle, 0, 0.05f)[kMiddle], 1);
   check("another depth", run(3, 3, kMiddle, 0, 0.07f)[kMiddle], 3);
   run(1, 3, 60, 0, 0.05f);
   int edge = 60;

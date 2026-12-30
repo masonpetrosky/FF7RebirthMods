@@ -233,6 +233,31 @@ Tried and left: everything raw (7 to 10 sparks, but grain on strands over skin);
 without the last limit (3 over 100 nits: one bright pixel seen deep in the hair went to all round it, a spot again).
 `softedges_test` has the case ("noise behind thin hair"): the right light within 4%, and no spot that stays.
 
+## Keeping light with frame generation (2026-12-30)
+
+Motion points to the previous rendered frame. The main depth clear starts
+the next one. If another clear comes before a blend, or soft edges were
+off for a frame, discard the old light. Where no main depth clear comes
+at all, allow at most twelve presents between blends. Frame generation
+can show six pictures per render on a separate queue, with two bursts
+straddling the recording of a frame. The old limit of four discarded
+light even on consecutive renders.
+
+For a check, run the Chapter 14 opening in PT at 6×. Use the development
+`ReloadKey` with unchanged settings five seconds after the three-lamp
+cut, then again after the helicopter capture and four seconds later.
+Read the last two soft edge summaries. In `captures/heli-1230/pt-hair6`
+only 4 of 194 and 2 of 163 blends with motion used history. In
+`pt-haffix6` all 193 and 162 did. Every blend had jitter and motion
+in both runs. These counts measure history availability. The shader
+still rejects individual samples by depth and motion.
+
+`softedges_test` checks the actual light on a card. After a change from
+2 to 1 it measured 1.937 at one, five, six and twelve presents (expected
+1.941), and 0.998 after a skipped blend, a disabled frame or thirteen
+presents (expected 1). Previously five and six gave 0.998 and the skipped
+blend gave 1.937.
+
 ## Traps
 
 - "Behind" must never be hair of the same lock a hair deeper: beads of grain at the tips. Only pixels that show no hair
