@@ -3,14 +3,16 @@
 ReShade add-on removing foliage dithering (clean alpha-test DXIL patch) and blending hair/fur in layers (soft edges). Ships standalone or inside `Combined/`.
 
 ## Layout
-- `src/`: `addon.cpp` (ReShade hooks, pipeline classification, background patch worker, disk cache, overlay), `dxil_patcher.cpp/.hpp` (DXIL patching + re-hashing via `common/dxc.hpp`), `soft_edges.cpp/.hpp` + `soft_edges.hlsl` (the hair's layers and the passes `Light`, `Downsample`, `Resolve` and, once glass and smoke are drawn, `Finish`, with both copies of the colour before written during `Resolve`).
+- `src/`: `addon.cpp` (configuration, registration, overlay and device lifetime), `patches.cpp` (pipeline classification, clones and retirement), `patch_worker.hpp` (queue, first-present delay and device drain), `shader_cache.cpp` (settings generation, disk cache and patcher lifetime), `composition.cpp` (draw hooks, layer routing and the colour export). `runtime.hpp` declares the interfaces between them.
+- Shader code in `dxil_patcher.cpp/.hpp` (DXIL patching + re-hashing via `common/dxc.hpp`), `soft_edges.cpp/.hpp` + `soft_edges.hlsl` (the hair's layers and the passes `Light`, `Downsample`, `Resolve` and, once glass and smoke are drawn, `Finish`, with both copies of the colour before written during `Resolve`).
 - `../common/` holds `pipeline_recipe.cpp/.hpp` (PSO cloning, also used for water reflections) and `crc32.hpp`.
 - `config/`: `FF7RebirthVegetationAndHairFix.ini` (`[VegetationAndHairFix]`).
-- `tools/`: `dxilpatch.cpp` (offline DXIL patcher CLI), `softedges_test.cpp` (D3D12 debug-layer test for `soft_edges.hlsl`: random frames against the passes worked out on the CPU; `--time`: what they take).
+- The negative shader cache uses `not_dithered.txt`. Older indexes mixed in failed patches, so the worker rechecks those entries on first use. Compiled shaders still use the same paths.
+- `tools/`: `patch_worker_test.cpp` (CPU queue and teardown tests), `dxilpatch.cpp` (offline DXIL patcher CLI), `softedges_test.cpp` (D3D12 debug-layer test for `soft_edges.hlsl`: random frames against the passes worked out on the CPU; `--time`: what they take).
 - Dev ini keys: `ReloadKey` (a virtual-key code: rereads the options in the game), `SoftEdgesView` (1-3, the debug views), `SoftEdgesJitter=0` (the kept light ignores the camera's jitter), `SoftEdgesTune` (spread, depth tolerance, normal power, the opacity that counts as solid, how much light is kept from the frames before: 0 = none), `SoftEdgesLater` (0: no `Finish`), `SoftEdgesShader` (a compiled `Resolve` to try).
 - `docs/`: `layered-hair.md` (how the hair is judged and what it scored), `release-notes.md`, comparison PNGs.
 
 ## Build, Test & Invariants
-- Build: `..\build.ps1 FF7RebirthVegetationAndHairFix dxilpatch softedges_test` (or `FF7RebirthMods` for Combined).
+- Build: `..\build.ps1 FF7RebirthVegetationAndHairFix dxilpatch softedges_test patch_worker_test` (or `FF7RebirthMods` for Combined).
 - Verify: `..\tools\check_fast.ps1` (contracts, `load_trace`, and `check_shaders.py --all --shader-dir build\VegetationAndHairFix\shaders --fail-on-f64`); run `build\VegetationAndHairFix\softedges_test.exe` after editing `soft_edges.*`.
 - Contracts: shaders compile with pinned `third_party/dxc/release` (SDK fallback); `..\package.ps1 VegetationAndHairFix` bundles `dxcompiler.dll`; check `..\docs\keys.md` before changing default hotkeys.

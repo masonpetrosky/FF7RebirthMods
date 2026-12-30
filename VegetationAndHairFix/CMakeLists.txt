@@ -44,7 +44,8 @@ shader(kSoftFinish src/soft_edges.hlsl cs_6_0 Finish)
 
 # The add-on's code as a part (docs/one-addon.md, step 3b): an object library, every object kept, for this add-on and
 # the combined one; what links it gets the shared headers.
-add_library(VegetationAndHairFixPart OBJECT src/addon.cpp src/dxil_patcher.cpp src/soft_edges.cpp
+add_library(VegetationAndHairFixPart OBJECT src/addon.cpp src/composition.cpp src/patches.cpp src/shader_cache.cpp
+  src/dxil_patcher.cpp src/soft_edges.cpp
   ${SHADER_HEADERS})
 target_include_directories(VegetationAndHairFixPart PRIVATE src PUBLIC .. PRIVATE ${SHADER_DIR}
   PUBLIC ../third_party/reshade ../third_party/imgui)
@@ -67,6 +68,9 @@ target_link_libraries(dxilpatch PRIVATE ff7r_common)
 # Offline test of the soft-edge composite with the D3D12 debug layer.
 shader(kTestStrandVertex tools/softedges_test.hlsl vs_6_0 StrandVertex)
 shader(kTestStrandPixel tools/softedges_test.hlsl ps_6_0 StrandPixel)
+add_executable(patch_worker_test tools/patch_worker_test.cpp)
+target_include_directories(patch_worker_test PRIVATE src)
+
 add_executable(softedges_test tools/softedges_test.cpp src/soft_edges.cpp ${SHADER_HEADERS})
 target_include_directories(softedges_test PRIVATE src ${SHADER_DIR})
 target_compile_options(softedges_test PRIVATE ${WARNINGS})

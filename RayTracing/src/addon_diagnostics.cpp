@@ -456,26 +456,18 @@ void ReportSun() {
              from, from + g_level_shadow_over.load() * 0.01f);
     sun_line += line;
     // Whose map it is: one of another light than the sun is asked by nothing (sun_map.hlsli).
-    float to_sun[3], along[3];
-    bool have_sun;
-    {
-      std::lock_guard lock(g_sun_light_mutex);
-      have_sun = g_sun_light.seen;
-      memcpy(to_sun, g_sun_light.to_sun, sizeof(to_sun));
-    }
-    {
-      std::lock_guard lock(g_level_shadow_mutex);
-      memcpy(along, g_level_shadow_along, sizeof(along));
-    }
-    if (have_sun) {
+    const auto sun = ReadSunLight();
+    const auto shadow = ReadShadowReport();
+    if (sun.seen) {
+      const auto& to_sun = sun.to_sun;
+      const auto& along = shadow.along;
       const float with = -(along[0] * to_sun[0] + along[1] * to_sun[1] + along[2] * to_sun[2]);
       snprintf(line, sizeof(line), " Its light is %.2f degrees from the sun.",
                std::acos(std::clamp(with, -1.0f, 1.0f)) * 57.29578f);
       sun_line += line;
     }
     if (uncopied != last_uncopied) {
-      std::lock_guard lock(g_level_shadow_mutex);
-      sun_line += " Not copied in " + std::to_string(uncopied - last_uncopied) + ": " + g_level_shadow_why + ".";
+      sun_line += " Not copied in " + std::to_string(uncopied - last_uncopied) + ": " + shadow.why + ".";
     }
   }
   last_copies = copies;
@@ -733,11 +725,7 @@ void ReportIndirectLight() {
     }
   }
   // The sun it shines, as read at the sun's light draw (DeferredLightUniforms' Color and Direction).
-  SunLight sun;
-  {
-    std::lock_guard lock(g_sun_light_mutex);
-    sun = g_sun_light;
-  }
+  const auto sun = ReadSunLight();
   const uint64_t now_present = g_presents.load(std::memory_order_relaxed);
   if (NeedsProbes() && sun.seen && now_present - sun.last_present <= lighting::kPresentsLately) {
     snprintf(line, sizeof(line), " The sun %.0f %.0f %.0f lux, toward %.3f %.3f %.3f.", sun.color[0], sun.color[1],
@@ -929,12 +917,7 @@ void ReportLamps() {
 void ReportProbeHealth() {
   char line[2048];
   // The bounce cache's health (probes::Health): the window's frames the GPU finished.
-  HealthWindow hw;
-  {
-    std::lock_guard lock(g_health_mutex);
-    hw = g_health_window;
-    g_health_window = HealthWindow{};
-  }
+  const auto hw = TakeHealthWindow();
   if (hw.frames != 0) {
     static uint32_t all_told = 0;
     const double px = hw.pixels > 0 ? static_cast<double>(hw.pixels) : 1.0;

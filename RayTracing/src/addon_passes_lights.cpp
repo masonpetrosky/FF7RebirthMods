@@ -17,6 +17,27 @@
 namespace ff7rt::addon {
 
 namespace {
+std::mutex g_local_pick_mutex;
+ff7rt::lamps::NearestPick g_local_pick;
+std::mutex g_sun_light_mutex;
+SunLight g_sun_light;
+ff7rt::lamps::KeptList g_kept_lamps;
+std::mutex g_level_shadow_mutex;
+std::string g_level_shadow_why;
+float g_level_shadow_along[3] = {};  // the way its light goes
+}  // namespace
+
+SunLight ReadSunLight() {
+  std::lock_guard lock(g_sun_light_mutex);
+  return g_sun_light;
+}
+
+ShadowReport ReadShadowReport() {
+  std::lock_guard lock(g_level_shadow_mutex);
+  return {{g_level_shadow_along[0], g_level_shadow_along[1], g_level_shadow_along[2]}, g_level_shadow_why};
+}
+
+namespace {
 LightingCounters g_lighting_counters;
 }  // namespace
 
@@ -876,7 +897,7 @@ void ScanForLamps(ID3D12GraphicsCommandList* list, const CommandListData& data, 
   in.frame = data.view_frame;
   memcpy(in.camera, data.view_camera, sizeof(in.camera));
   in.seconds = static_cast<double>(now.QuadPart) / static_cast<double>(frequency.QuadPart);
-  if (ff7rt::lamp_scan::Record(list, in)) ++g_lamp_scans;
+  (void)ff7rt::lamp_scan::Record(list, in);
 }
 
 bool AtSubsurfaceDrawImpl(command_list* cmd_list, CommandListData& data, void (*issue_draw)(void*), void* ctx) {

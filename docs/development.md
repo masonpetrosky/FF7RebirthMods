@@ -11,6 +11,7 @@ SDK downloads, game assets and private releases outside Git.
 | One add-on | Its `src`, `config` and `CMakeLists.txt` | Standalone and Combined builds, load and unload |
 | Shared settings or lifecycle | [Part](../common/part.hpp), [queue](../common/background.hpp), [registration](../common/addon.hpp) | Background queue, migration and lifecycle tests |
 | Lighting | [Pass map](../RayTracing/docs/map.md), [appearance rules](../RayTracing/docs/look.md), [current status](../RayTracing/docs/state.md) | Offline lighting, then the affected scene |
+| Vegetation and hair | [Source map](../VegetationAndHairFix/CLAUDE.md), [patch queue](../VegetationAndHairFix/src/patch_worker.hpp) | `patch_worker_test` for startup and retirement, `softedges_test` for GPU compositing |
 | Game sessions | [Shared tools](../tools/README.md), [session rules](../CLAUDE.md#working-on-the-game) | Session tool tests and restoration hashes |
 | Texture output | [Texture pipeline](../TextureUpscaler/README.md) | Format and rollback tests |
 | Packaging | [Combined release procedure](one-addon.md), [install guide](../Combined/INSTALL.txt) | Validate both ZIP variants |

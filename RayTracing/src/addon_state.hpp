@@ -109,8 +109,6 @@ inline float g_local_unshadowed_max_dist = 10000.0f;  // cm maximum distance fro
 // Tier 2's lamps a frame, the nearest (lamps::NearestPick): at most this many and their boxes this many screens.
 inline uint32_t g_local_unshadowed_max_count = 32;
 inline float g_local_unshadowed_max_screens = 8.0f;
-inline std::mutex g_local_pick_mutex;
-inline ff7rt::lamps::NearestPick g_local_pick;
 
 // These are development-only switches for the offline/diagnostic runs.
 inline bool g_diagnostics = false;
@@ -256,7 +254,6 @@ inline const char* AmbientEngineName(AmbientEngine engine) {
 // The reflection rays use the cascades past their hits even if diffuse GI is left to the game.
 inline int g_reflections_key = 0;
 inline std::atomic<bool> g_reflections_ready{false}, g_reflections_failed{false};
-inline uint32_t g_reflections_size[2] = {};  // the view rect they were made for
 // The game's SSR pipelines known, their draws, those of them whose shader reads no motion vectors (ours then have
 // none), our reflections' rays at SampleGI and their resolves at the composite, those skipped (the last reason), the
 // composite clones made with the specular path and those it was refused for (the last reason).
@@ -349,7 +346,6 @@ inline std::atomic<bool> g_path_indirect{true};  // Stage 7 item 4: unified 1-pa
 inline int g_path_traced_key = 0;
 inline std::atomic<bool> g_direct_ready{false}, g_direct_failed{false};
 inline std::atomic<lighting::DirectView> g_direct_view{};
-inline uint32_t g_direct_size[2] = {};
 
 inline std::mutex g_direct_mutex;
 inline std::string g_direct_skip_why, g_direct_judge_why;
@@ -376,16 +372,11 @@ inline bool LightingWanted() {
   return !g_session_off && p.enabled && (p.Path() || p.AnyEffect());
 }
 inline bool g_require_rr = true;
-inline std::mutex g_rr_missing_mutex;
-inline std::string g_rr_missing_why;  // for the overlay: why it does not run (empty: not known yet)
 inline bool LightingOn() {
   return Profile().enabled && !g_rr_missing.load(std::memory_order_relaxed) &&
          g_ours_live.load(std::memory_order_acquire);
 }
-inline std::string RrMissingWhy() {
-  std::lock_guard lock(g_rr_missing_mutex);
-  return g_rr_missing_why;
-}
+std::string RrMissingWhy();
 inline bool SunOn() {
   return LightingOn() && Profile().Uses(lighting::kSun);
 }
@@ -545,7 +536,6 @@ inline std::atomic<bool> g_rr_fresh{false};
 // where the first went unseen): what a pass kept of the last shot goes then, once.
 inline std::atomic<uint32_t> g_since_cut{255};
 inline std::atomic<bool> g_new_shot{false};
-inline std::atomic<uint32_t> g_cut_frame{0xFFFFFFFFu};
 inline std::atomic<int> g_test_cut_in{0};  // presents until it
 // Hair pixels (G-buffer B's shading model) where our scene's camera ray finds no character taken as a character's
 // (tests, CaptureSequence toggle hair_kind=1; RecordPixelLight's details bit 7).
@@ -629,9 +619,7 @@ struct SunLight {
   bool seen = false;
 };
 
-inline std::mutex g_sun_light_mutex;
-
-inline SunLight g_sun_light;
+SunLight ReadSunLight();
 
 // What the game leaves of its sun, for the log.
 inline std::string SunScaleLine(const ff7rt::SunScale& s) {
@@ -1025,10 +1013,8 @@ bool IsSampleGiPipeline(uint64_t handle);
 inline std::atomic<uint64_t> g_patterns_saved{0}, g_patterns_failed{0};
 inline ff7rt::lamps::PatternSlots g_lamp_patterns;  // under g_screen_mutex
 inline std::mutex g_lamps_mutex;
-inline ff7rt::lamps::KeptList g_kept_lamps;
 inline ff7rt::lamp_scan::FoundLamps g_found_lamps;  // what glows in the picture and has no lamp of the game's
 inline std::atomic<bool> g_scan_ready{false};
-inline std::atomic<uint64_t> g_lamp_scans{0};
 struct LampWindow {
   uint32_t updates = 0, most_drawn = 0, most_kept = 0, dropped_in_view = 0, dropped_far = 0, dropped_old = 0, over = 0,
            no_frustum = 0;
@@ -1055,7 +1041,7 @@ struct LampWindow {
 };
 inline LampWindow g_lamp_window;
 // The bounce cache's health (probes::Health; 2026-12-11, a hall run whose environment whitened): the window's frames
-// the GPU finished, summed for the log's line (NoteHealth, addon_passes_gi.cpp; under g_health_mutex).
+// the GPU finished, summed for the log's line (NoteHealth, addon_passes_gi.cpp).
 struct HealthWindow {
   uint32_t frames = 0, runs = 0;  // runs: of a line a frame, begun at a jump of our light
   uint64_t pixels = 0, pixels_bright = 0, cells_jumped = 0, unfinite = 0, injected_capped = 0;
@@ -1064,8 +1050,7 @@ struct HealthWindow {
   float eye = 1, eye_open = 1, eye_sees = 0, eye_least = 1e9f, eye_most = 0;
   float pixel_most = 0, cell_most = 0, direct_most = 0, bounced_most = 0, emission_most = 0, lamps_most = 0;
 };
-inline std::mutex g_health_mutex;
-inline HealthWindow g_health_window;
+HealthWindow TakeHealthWindow();
 inline std::vector<ff7rt::lamps::Lamp> g_lamps_logged;
 // LampLog: 1, a line for each lamp of g_lamps_logged as it comes (session 112: 210-220 at a route's first turn, read
 // by no tool; for test sessions); 2, also every lamp given at each new shot, whether the game draws it there; 3, also
@@ -1103,9 +1088,11 @@ inline std::atomic<int> g_level_shadow{1};
 inline std::atomic<bool> g_show_level_shadow{false};  // a test (sun_map 3): the sun's pass shows that map's shade alone
 inline std::atomic<uint64_t> g_level_shadow_ran_at{0};
 inline std::atomic<float> g_level_shadow_from{0}, g_level_shadow_over{0};
-inline std::mutex g_level_shadow_mutex;
-inline std::string g_level_shadow_why;
-inline float g_level_shadow_along[3] = {};  // the way its light goes
+struct ShadowReport {
+  float along[3];
+  std::string why;
+};
+ShadowReport ReadShadowReport();
 // The sky's buffer while that map is in it (COMMON between our passes); null: none lately.
 inline ID3D12Resource* LevelShadowMap() {
   return g_level_shadow_ready.load(std::memory_order_relaxed) && g_level_shadow.load(std::memory_order_relaxed) != 0 &&

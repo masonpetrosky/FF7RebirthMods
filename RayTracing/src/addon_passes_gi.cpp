@@ -15,6 +15,21 @@
 namespace ff7rt::addon {
 
 namespace {
+uint32_t g_reflections_size[2] = {};  // the view rect they were made for
+uint32_t g_direct_size[2] = {};
+std::atomic<uint32_t> g_cut_frame{0xFFFFFFFFu};
+std::mutex g_health_mutex;
+HealthWindow g_health_window;
+}  // namespace
+
+HealthWindow TakeHealthWindow() {
+  std::lock_guard lock(g_health_mutex);
+  HealthWindow result = g_health_window;
+  g_health_window = {};
+  return result;
+}
+
+namespace {
 IndirectCounters g_indirect_counters;
 }  // namespace
 
@@ -504,12 +519,12 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
         sun = data.list_sun;
       } else {
         // Drawn in another list, or lately; but never the one from before a cut (into a night, or a room without it).
-        std::lock_guard lock(g_sun_light_mutex);
+        const auto latest_sun = ReadSunLight();
         const uint64_t now_present = g_presents.load(std::memory_order_relaxed);
-        const bool before_cut = since_cut < 255 && g_sun_light.view_frame != 0xFFFFFFFFu &&
-                                data.view_frame - g_sun_light.view_frame > since_cut;
-        if (g_sun_light.seen && now_present - g_sun_light.last_present <= lighting::kPresentsLately && !before_cut)
-          sun = g_sun_light;
+        const bool before_cut = since_cut < 255 && latest_sun.view_frame != 0xFFFFFFFFu &&
+                                data.view_frame - latest_sun.view_frame > since_cut;
+        if (latest_sun.seen && now_present - latest_sun.last_present <= lighting::kPresentsLately && !before_cut)
+          sun = latest_sun;
       }
       if (data.view_key == 0 || !(data.view_pre_exposure > 0)) why = "SampleGI's View could not be read";
     }

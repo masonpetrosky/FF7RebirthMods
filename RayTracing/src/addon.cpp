@@ -32,6 +32,16 @@
 namespace ff7rt::addon {
 
 namespace {
+std::mutex g_rr_missing_mutex;
+std::string g_rr_missing_why;  // for the overlay: why it does not run (empty: not known yet)
+}  // namespace
+
+std::string RrMissingWhy() {
+  std::lock_guard lock(g_rr_missing_mutex);
+  return g_rr_missing_why;
+}
+
+namespace {
 
 using ff7r::KeyPressed;
 
@@ -665,10 +675,10 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
     if (g_manager_ready) {
       float direction[3] = {};
       if (g_runtime.capture.caster_image) {
-        std::lock_guard lock(g_sun_light_mutex);
-        if (g_sun_light.seen &&
-            g_presents.load(std::memory_order_relaxed) - g_sun_light.last_present <= lighting::kPresentsLately)
-          memcpy(direction, g_sun_light.to_sun, sizeof(direction));
+        const auto latest_sun = ReadSunLight();
+        if (latest_sun.seen &&
+            g_presents.load(std::memory_order_relaxed) - latest_sun.last_present <= lighting::kPresentsLately)
+          memcpy(direction, latest_sun.to_sun, sizeof(direction));
       }
       g_manager.AtPresent(direction);
       // One log window per second can alias the palm's two-second sway.
