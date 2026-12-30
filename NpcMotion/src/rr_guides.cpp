@@ -165,24 +165,13 @@ ID3D12Resource* Texture(unsigned index) {
   return g_pass.textures[index].Get();
 }
 
-// Writes this evaluation's descriptor set and records the guides pass; `set` is kept for the guide view.
-bool RunGuides(ID3D12GraphicsCommandList* list, ID3D12Resource* output, uint32_t color_width, uint32_t color_height,
-               uint32_t width, uint32_t height, const Matrices& m, const Inputs& inputs, uint32_t* set,
-               std::string* why) {
+// Reject unusable frames before recording NGX work or reserving a GPU ticket.
+bool ValidateInputs(const Inputs& inputs, uint32_t width, uint32_t height, std::string* why) {
   if (g_pass.failed) {
     *why = "the guides pass could not be made";
     return false;
   }
-  if (g_pass.device == nullptr) {
-    ComPtr<ID3D12Device> device;
-    if (FAILED(list->GetDevice(IID_PPV_ARGS(&device))) || !CreatePass(device.Get(), why)) {
-      g_pass.failed = true;
-      inputs.log(2, "Ray Reconstruction: " + *why);
-      return false;
-    }
-  }
   const auto& gbuffer = inputs.gbuffer;
-  const auto& formats = inputs.formats;
   const auto generation = inputs.generation;
   if (gbuffer[0] == nullptr || gbuffer[1] == nullptr || gbuffer[2] == nullptr) {
     *why = "no G-buffer seen";
@@ -199,6 +188,24 @@ bool RunGuides(ID3D12GraphicsCommandList* list, ID3D12Resource* output, uint32_t
       return false;
     }
   }
+  return true;
+}
+
+// Writes this evaluation's descriptor set and records the guides pass; `set` is kept for the guide view.
+bool RunGuides(ID3D12GraphicsCommandList* list, ID3D12Resource* output, uint32_t color_width, uint32_t color_height,
+               uint32_t width, uint32_t height, const Matrices& m, const Inputs& inputs, uint32_t* set,
+               std::string* why) {
+  if (g_pass.device == nullptr) {
+    ComPtr<ID3D12Device> device;
+    if (FAILED(list->GetDevice(IID_PPV_ARGS(&device))) || !CreatePass(device.Get(), why)) {
+      g_pass.failed = true;
+      inputs.log(2, "Ray Reconstruction: " + *why);
+      return false;
+    }
+  }
+  const auto& gbuffer = inputs.gbuffer;
+  const auto& formats = inputs.formats;
+  const auto generation = inputs.generation;
   if (!EnsureTextures(color_width, color_height, inputs.retire_at, why)) return false;
   g_used_generation = generation;
 

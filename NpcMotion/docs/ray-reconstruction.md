@@ -26,6 +26,10 @@ game's Win64 directory and a scratch directory for NGX logs, in that order, with
 
 ## Command list completion (2026-12-30)
 
+The evaluator checks for a fresh G-buffer of sufficient size before reserving a slot or
+recording NGX work. If the host discards a list after this input check fails, the evaluator
+has no ticket to wait for. Once recording starts, even a failed evaluation needs its marker.
+
 Each RR recording ends with a D3D12 WriteBufferImmediate MARKER_OUT to its own readback word.
 Each of eight descriptor sets stays reserved until its own marker arrives. A delayed or
 unsubmitted list pins its slot. Later recordings skip it and keep using the remaining sets.
@@ -40,6 +44,10 @@ shutdown still assumes the host has drained GPU work.
 `rr_completion_test` covers reversed completions, 10,000 recordings with a hole and counter
 exhaustion. `rr_test` holds the first D3D12 list across five laps of the other seven sets,
 then submits it and verifies that the reused word cannot falsely signal completion.
+It discards eight frames without a fresh base pass and verifies that all eight slots remain
+available. It then fills the ring, submits just the last recording and requires RR to resume
+on the same device while the other seven slots stay pinned.
+
 It also discards eight recorded evaluations without submitting them, checks that the next
 frame falls back because the ring is full, shuts down the evaluator and requires a fresh
 successful evaluation. This runs twice on the same D3D12 device with the game closed.

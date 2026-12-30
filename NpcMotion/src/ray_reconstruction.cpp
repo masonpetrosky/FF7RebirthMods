@@ -984,6 +984,17 @@ bool Evaluation::ReadInputs() {
 }
 
 bool Evaluation::PrepareGuides() {
+  // Hold references while recording. OnGBuffer can swap the targets from another thread.
+  {
+    std::lock_guard gbuffer_lock(g_gbuffer_mutex);
+    for (int i = 0; i < 3; ++i) {
+      inputs.gbuffer[i] = g_gbuffer[i];
+      inputs.formats[i] = g_gbuffer_format[i];
+    }
+    inputs.generation = g_generation.load();
+  }
+  std::string why;
+  if (!guides::ValidateInputs(inputs, width, height, &why)) return Fallback(why);
   if (!recording.Begin(g_markers, list)) {
     const auto& progress = g_markers.progress;
     if (!progress.Full()) return Fallback("GPU completion markers unavailable");
@@ -997,19 +1008,9 @@ bool Evaluation::PrepareGuides() {
                std::to_string(g_markers.progress.issued) + ", completed " +
                std::to_string(g_markers.progress.completed));
   if (!EnsureFeature(list, key)) return Fallback("no Ray Reconstruction feature");
-  std::string why;
   inputs.retire_at = g_markers.progress.issued;
   inputs.first_frame = g_ran == 0;
   inputs.log = Log;
-  // Hold references while recording. OnGBuffer can swap the targets from another thread.
-  {
-    std::lock_guard gbuffer_lock(g_gbuffer_mutex);
-    for (int i = 0; i < 3; ++i) {
-      inputs.gbuffer[i] = g_gbuffer[i];
-      inputs.formats[i] = g_gbuffer_format[i];
-    }
-    inputs.generation = g_generation.load();
-  }
   if (!guides::RunGuides(list, output, static_cast<uint32_t>(color_desc.Width), color_desc.Height, width, height,
                          *matrices, inputs, &set, &why))
     return Fallback(why);

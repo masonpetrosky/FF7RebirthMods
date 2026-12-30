@@ -326,7 +326,8 @@ int wmain(int argc, wchar_t** argv) {
   bool readable = false;   // the G-buffer's state: shader resource or render target
   float jitter = 1.0f;     // the jitter's scale (0: none, for an input pattern fixed to the render's pixels)
   bool camera_now = true;  // the matrices read this frame (false: an earlier frame's, as in the game's black frames)
-  auto frame = [&](int n, bool base_pass, bool late_event, int guide, bool abandon = false) {
+  enum class Finish { Submit, Discard, KeepOpen };
+  auto frame = [&](int n, bool base_pass, bool late_event, int guide, Finish finish = Finish::Submit) {
     if (base_pass) {
       if (readable)
         for (auto& r : gbuffer) Transition(g.list.Get(), r.Get(), kRead, D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -344,14 +345,14 @@ int wmain(int argc, wchar_t** argv) {
     const bool ran = npcmotion::rr::Evaluate(g.list.Get(), params, 1.0f, &matrices, camera_now, 14.25f);
     if (base_pass && late_event)
       for (auto& r : gbuffer) npcmotion::rr::OnBarrier(r.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, kRead);
-    if (abandon) {
+    if (finish == Finish::Discard) {
       // The list starts and ends with readable G-buffers. Discard it without
       // ever submitting its marker. Previous submitted work is already idle.
       if (FAILED(g.list->Close()) || FAILED(g.allocator->Reset()) ||
           FAILED(g.list->Reset(g.allocator.Get(), nullptr))) {
         throw std::runtime_error("could not discard RR recording");
       }
-    } else {
+    } else if (finish == Finish::Submit) {
       g.Submit();
     }
     return ran;
@@ -763,11 +764,30 @@ int wmain(int argc, wchar_t** argv) {
   NVSDK_NGX_Parameter_SetF(params, NVSDK_NGX_Parameter_FrameTimeDeltaInMsec, 16.7f);
   printf("Ray Reconstruction status: %s\n", npcmotion::rr::Status().c_str());
 
+  // A rejected input must leave no marker on a list the host may throw away.
+  constexpr auto slots = ff7r::gpu::Completion::kSlots;
+  for (uint32_t i = 0; i < slots; ++i)
+    Check(!frame(int(i), false, false, 0, Finish::Discard) &&
+              npcmotion::rr::WhyNot().find("no base pass") != std::string::npos,
+          "reject a discarded frame without fresh guides");
+  Check(frame(20, true, false, 0), "discarded input failures leave recording capacity available");
+
+  // Keep the eighth recording open. The next evaluation on the same list
+  // must fall back, then submitting that list frees exactly one set.
+  for (uint32_t i = 1; i < slots; ++i)
+    Check(frame(int(i), true, false, 0, Finish::Discard), "reserve a missing RR recording");
+  Check(frame(18, true, false, 0, Finish::KeepOpen), "hold the final RR slot");
+  Check(!frame(19, true, false, 0) && npcmotion::rr::WhyNot().find("GPU completion ring full") != std::string::npos,
+        "full ring waits for delayed submission");
+  Check(frame(20, true, false, 0), "one delayed completion restores RR without teardown");
+  npcmotion::rr::Shutdown();
+  npcmotion::rr::OnGameCreate();
+
   // No same-device timeout can prove that a list will never arrive. Exercise
   // the actual evaluator's teardown and restart twice with an exhausted ring.
   for (int cycle = 0; cycle < 2; ++cycle) {
     bool accepted = true;
-    for (uint32_t i = 0; i < ff7r::gpu::Completion::kSlots; ++i) accepted &= frame(int(i), true, false, 0, true);
+    for (uint32_t i = 0; i < slots; ++i) accepted &= frame(int(i), true, false, 0, Finish::Discard);
     Check(accepted, "record every RR slot without submission");
     Check(!frame(20, true, false, 0) && npcmotion::rr::WhyNot().find("GPU completion ring full") != std::string::npos,
           "abandoned RR recordings block unsafe slot reuse");

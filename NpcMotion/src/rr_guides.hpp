@@ -20,6 +20,7 @@ struct Inputs {
   void (*log)(int, const std::string&);
 };
 
+bool ValidateInputs(const Inputs& inputs, uint32_t width, uint32_t height, std::string* why);
 bool RunGuides(ID3D12GraphicsCommandList* list, ID3D12Resource* output, uint32_t color_width, uint32_t color_height,
                uint32_t width, uint32_t height, const Matrices& m, const Inputs& inputs, uint32_t* set,
                std::string* why);
