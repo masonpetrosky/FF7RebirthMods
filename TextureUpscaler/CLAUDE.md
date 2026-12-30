@@ -17,6 +17,6 @@ Python toolchain (`rebirthtex`) that AI-upscales FF7 Rebirth textures on the use
   want to spend 11 hours right now"): it runs only at their word.
 
 ## Verify & Invariants
-- Unit tests: `python -m unittest discover -s TextureUpscaler\tests` (also run by `..\tools\check_fast.ps1` and CI).
+- Unit tests from the module directory: `python -m unittest discover -s tests` (also run by `..\tools\check_fast.ps1` and CI).
 - Lint & types: `..\lint.ps1 -Changed -PythonOnly` (`ruff` + `pyrefly`).
 - Contracts: never commit game assets or git-ignored `.venv/`, `bin/`, `models/`, `work/`; keep original mips byte-for-byte intact in `resize.py` and re-parse rewritten packages.

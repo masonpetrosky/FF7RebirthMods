@@ -28,7 +28,16 @@ import test_lighting_checks
 
 
 def main():
-    with tempfile.TemporaryDirectory(prefix="session_owners_") as owners, patch.dict(os.environ, LOCALAPPDATA=owners):
+    # The Windows mutex is keyed by save roots, independently of LOCALAPPDATA.
+    # Keep even the earliest mocked close calls off the real profile's mutex.
+    with (
+        tempfile.TemporaryDirectory(prefix="session_owners_") as owners,
+        patch.dict(os.environ, LOCALAPPDATA=owners),
+        patch.object(game, "game_running", return_value=False),
+        patch.object(game, "SAVE_FOLDERS", [str(Path(owners) / "Steam")]),
+        patch.object(game, "MARKER", str(Path(owners) / "session.json")),
+        patch.object(game, "SAVES_KEPT", str(Path(owners) / "kept")),
+    ):
         run_checks()
 
 

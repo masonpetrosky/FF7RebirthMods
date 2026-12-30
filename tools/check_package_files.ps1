@@ -10,10 +10,12 @@ foreach ($entry in $Zip.Entries) {
   if (-not $remaining.Remove($name)) { throw "Unexpected or duplicate ZIP entry $name" }
   if (-not $entry.Length) { throw "Empty ZIP entry $name" }
   # Generated Combined settings and optional caller digests have separate semantic checks.
-  if (-not $Hashes[$name]) { continue }
+  # All packages ship the same pinned x64 compiler.
+  $expected = if ($name -clike '*/dxcompiler.dll') { '518CCA724267F5D89E1AB5610B70CDCB29311ED65BB9F20CE956F451E7245238' } else { $Hashes[$name] }
+  if (-not $expected) { continue }
   $stream = $entry.Open()
   try {
-    if ((Get-FileHash -InputStream $stream -Algorithm SHA256).Hash -ne $Hashes[$name]) {
+    if ((Get-FileHash -InputStream $stream -Algorithm SHA256).Hash -ne $expected) {
       throw "Unexpected SHA-256 for ZIP entry $name"
     }
   } finally { $stream.Dispose() }

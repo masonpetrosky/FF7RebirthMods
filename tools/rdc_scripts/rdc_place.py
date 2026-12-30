@@ -66,6 +66,25 @@ def restore(launcher):
     return not left
 
 
+def claim_renderdoc(launcher):
+    """RenderDoc bypasses Steam. Verify the live PowerShell -> renderdoccmd -> game chain."""
+    pids = game.game_pids()
+    if len(pids) != 1 or launcher.poll() is not None:
+        return False
+    pid = pids[0]
+    created = game.process_created(pid)
+    if created is None:
+        return False
+    check = f"""
+        $game = Get-CimInstance Win32_Process -Filter 'ProcessId={pid}'
+        $parent = Get-CimInstance Win32_Process -Filter "ProcessId=$($game.ParentProcessId)"
+        if ($parent.Name -ne 'renderdoccmd.exe' -or $parent.ParentProcessId -ne {launcher.pid} -or
+            $parent.CreationDate -gt $game.CreationDate) {{ exit 1 }}
+    """
+    result = subprocess.run(["pwsh", "-NoProfile", "-Command", check], timeout=10)
+    return result.returncode == 0 and launcher.poll() is None and game.record_process((pid, created))
+
+
 @game.session_lock()
 def run(args):
     marker = game.read_marker()
@@ -86,9 +105,12 @@ def run(args):
                 if launcher.poll() is not None or time.time() - started > 300:
                     raise RuntimeError("The game did not start: see launch.log")
                 time.sleep(1.0)
-            game.claim()
+            if not claim_renderdoc(launcher):
+                raise RuntimeError("Could not verify RenderDoc game ownership")
             print(game.now(), "the game's window is there", flush=True)
             time.sleep(5.0)
+            if not game.ours():
+                raise RuntimeError("RenderDoc game changed before input")
             perf_session.bring_game_to_front()
             ok = drive.follow(
                 started, args.folder, args.minutes, planned, [], {"frame": lambda n: frames(args.folder, n)}

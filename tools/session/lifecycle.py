@@ -46,7 +46,8 @@ class Session:
 @dataclass(frozen=True)
 class Launch(Session):
     wait_for_process: Callable[[float, float], bool]
-    claim: Callable[[], None]
+    claim: Callable[[], bool]
+    owns_process: Callable[[], bool]
     wait_for: Callable[[float, Callable[[str], bool], float, str], bool]
     bring_game_to_front: Callable[[], bool]
     tap: Callable[[int, bool, int], bool]
@@ -56,7 +57,6 @@ class Launch(Session):
 def enter_world(io: Launch, args, started: float) -> int:
     if not io.wait_for_process(started, args.launch_timeout):
         return 1
-    io.claim()
     device_line, said = (
         (PLAIN_DEVICE_LINE, "ReShade has the game's device")
         if args.plain
@@ -67,7 +67,8 @@ def enter_world(io: Launch, args, started: float) -> int:
     if not args.plain and SESSION_OFF_LINE in io.log_since(started):
         print(f"{io.now()} the ray tracing is off for the session: the world by the clock", flush=True)
         args.plain = True
-    io.claim()  # the launcher's process has made way for the game's own by now
+    if not io.claim():  # Wait for the final PID after the launcher hands off.
+        return 1
     if args.title:
         return 0
     time.sleep(19.0 if args.plain else 16.0)  # the logos, to the title's prompt
@@ -76,12 +77,14 @@ def enter_world(io: Launch, args, started: float) -> int:
     if not io.game_running():
         print(f"{io.now()} the game ended before the title")
         return 1
+    if not io.owns_process():
+        return 1
     if not io.bring_game_to_front():
         print(f"{io.now()} the game did not come in front", flush=True)
     inputs = title_inputs(args.load_row)
     for press, (vk, extended, delay) in enumerate(inputs, 1):
         key = {0x0D: "Enter", 0x26: "Up", 0x28: "Down"}[vk]
-        if not io.tap(vk, extended, 30):
+        if not io.owns_process() or not io.tap(vk, extended, 30):
             print(f"{io.now()} {key} {press} not sent: the game was not in front", flush=True)
             return 1
         print(f"{io.now()} {key} {press}", flush=True)
@@ -104,6 +107,8 @@ def enter_world(io: Launch, args, started: float) -> int:
     if args.settle > 0:
         print(f"{io.now()} in the world; {args.settle:.0f} s for its loading to settle", flush=True)
         time.sleep(args.settle)
+    if not io.owns_process():
+        return 1
     print(f"{io.now()} the game in front: {io.game_in_front()}", flush=True)
     return 0
 

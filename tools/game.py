@@ -59,7 +59,7 @@ from ctypes import wintypes
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from cpu_tools import crash_offset, hang_dump
 from perf_session import GAME, GAME_DIR, bring_game_to_front, game_in_front, game_running, game_windows, tap
-from session import journal, lifecycle, profile, replay
+from session import journal, lifecycle, profile, replay, steam
 from session.journal import SessionBusy
 from session.lifecycle import CAPTURE_OFF_LINE as CAPTURE_OFF_LINE
 from session.lifecycle import SESSION_OFF_LINE as SESSION_OFF_LINE
@@ -171,7 +171,7 @@ def steam_log():
     return os.path.normpath(os.path.join(root, "logs", "console_log.txt"))
 
 
-def launches_asked(marker):
+def launches_asked(marker, *, ownership=False):
     """Steam's launches of the game that this script asked for (the marker's requests), oldest first."""
     try:
         with open(steam_log(), "rb") as log:
@@ -180,6 +180,8 @@ def launches_asked(marker):
             text = log.read().decode("utf-8", errors="replace")
     except OSError:
         return []
+    if ownership:
+        return steam.ownership_launches(text, marker.get("asked", []))
     return requested_launches(text, marker.get("asked", []), steam_started())
 
 
@@ -260,21 +262,34 @@ def session_process():
     """Return one (pid, creation time) for our test, or None if ambiguous.
 
     Match the marker by both fields as Windows reuses process IDs. During
-    startup, use Steam's list or the time window before the ID appears.
+    startup, wait for Steam to report the PID for this request.
     """
-    return match_process(read_marker(), game_pids(), process_created, launches_asked)
+    return match_process(read_marker(), game_pids(), process_created, lambda m: launches_asked(m, ownership=True))
 
 
 def ours():
     return session_process() is not None
 
 
-def claim():
-    """The running game's processes into the marker: this script's from here on."""
+def record_process(process):
+    """Bind the verified instance only if it is still the sole running game."""
+    if process is None or game_pids() != [process[0]] or process_created(process[0]) != process[1]:
+        return False
     marker = read_marker()
-    marker["games"] = [[pid, created] for pid in game_pids() if (created := process_created(pid)) is not None]
+    marker["games"] = [list(process)]
     marker["started"] = time.strftime("%Y-%m-%d %H:%M:%S")
     write_marker(marker)
+    return True
+
+
+def claim():
+    # Steam can report the final game process a few seconds after the launcher.
+    for _ in range(12):
+        if record_process(session_process()):
+            return True
+        time.sleep(0.5)
+    print("Steam did not identify a single game for this request. Left it alone.")
+    return False
 
 
 def log_since(started):
@@ -316,7 +331,8 @@ def engine_crash(process):
 
 
 def session_crashed():
-    for process in read_marker().get("games", []):
+    marker = read_marker()
+    for process in marker.get("games", marker.get("last_games", [])):
         crash = engine_crash(process)
         if crash:
             print(f"{now()} Unreal recorded a fatal error for the test process {process[0]}: {crash}", flush=True)
@@ -403,14 +419,14 @@ def prepare_replay(args, previous):
     return saves
 
 
-def dispatch_replay(args, saves, previous):
+def dispatch_replay(args, saves):
     """Only a successful Steam dispatch can confer ownership of a later process."""
     if getattr(args, "device_profile", None):
         stage_device_profile(args.device_profile)
     wake_screen()
     if game_running():
         raise RuntimeError("Game started during staging. Left it alone and retained recovery data.")
-    return replay_journal().dispatch(saves, previous, bool(args.save), lambda: os.startfile(STEAM_URL))
+    return replay_journal().dispatch(saves, bool(args.save), lambda: os.startfile(STEAM_URL))
 
 
 @session_lock()
@@ -435,7 +451,7 @@ def start(args):
     saves = prepare_replay(args, previous)
     if saves is None:
         return 1
-    started = dispatch_replay(args, saves, previous)
+    started = dispatch_replay(args, saves)
     print(f"{now()} started through Steam", flush=True)
     launch = lifecycle.Launch(
         now=now,
@@ -444,6 +460,7 @@ def start(args):
         log_since=log_since,
         wait_for_process=wait_for_process,
         claim=claim,
+        owns_process=ours,
         wait_for=wait_for,
         bring_game_to_front=bring_game_to_front,
         tap=tap,

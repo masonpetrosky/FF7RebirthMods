@@ -398,14 +398,14 @@ def test_dispatch_interruption():
         raise InterruptedError("OS rejected launch")
 
     with TestCase().assertRaises(InterruptedError):
-        replay.dispatch(kept, previous, False, interrupt)
+        replay.dispatch(kept, False, interrupt)
     assert records[-1] == {"saves": kept}
 
     def crash():
         raise SystemExit(17)
 
     with TestCase().assertRaises(SystemExit):
-        replay.dispatch(kept, previous, False, crash)
+        replay.dispatch(kept, False, crash)
     pending = records[-1]
     assert set(pending) == {"saves", "dispatching"} and game.launch_pending(pending)
     with TestCase().assertRaises(RuntimeError):

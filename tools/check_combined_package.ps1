@@ -43,7 +43,6 @@ $zip = [IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $Archive).P
 try {
   $hashes = @{}
   foreach ($file in $files) { $hashes[$file] = $null }
-  $hashes['FF7RebirthMods/dxcompiler.dll'] = '518CCA724267F5D89E1AB5610B70CDCB29311ED65BB9F20CE956F451E7245238'
   $hashes['FF7RebirthMods.addon64'] = $AddonSha256
   $hashes['FF7RebirthMods/INSTALL.txt'] = $GuideSha256
   & "$PSScriptRoot/check_package_files.ps1" -Zip $zip -Hashes $hashes

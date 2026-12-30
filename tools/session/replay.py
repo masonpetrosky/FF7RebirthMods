@@ -79,7 +79,7 @@ class ReplayJournal:
         finally:
             discard_pending_copy(folder, marker.get("pending_copy"))
 
-    def dispatch(self, saves, previous, has_slot, launch_steam):
+    def dispatch(self, saves, has_slot, launch_steam):
         launch = {"saves": saves}
         if has_slot:
             launch["staged_slot"] = self.read()["staged_slot"]
@@ -92,7 +92,7 @@ class ReplayJournal:
         except OSError:
             self.publish(launch)
             raise
-        launch["asked"] = [t for t in previous.get("asked", []) if started - t < 86400.0] + [started]
+        launch["asked"] = [started]
         self.publish(launch)
         return started
 
@@ -109,5 +109,8 @@ class ReplayJournal:
             restored = save_files()
             if any(restored.get(path) != expected for path, expected in kept.items()):
                 raise RuntimeError("Save verification failed. Preserving the recovery marker.")
-            self.publish({key: value for key, value in marker.items() if key not in RECOVERY_FIELDS})
+            history = {key: value for key, value in marker.items() if key not in RECOVERY_FIELDS | {"games", "asked"}}
+            if "games" in marker:
+                history["last_games"] = marker["games"]
+            self.publish(history)
         return True

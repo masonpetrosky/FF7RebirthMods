@@ -13,7 +13,8 @@ function Test-ZipInventory([string[]]$Names, [string]$ExpectedFailure) {
     $zip = [IO.Compression.ZipArchive]::new($buffer, 'Read')
     try {
       $hashes = @{ file = 'CA978112CA1BBDCAFAC231B39A23DC4DA786EFF8147C4E72B9807785AFEE48BB' }
-      if ($ExpectedFailure -eq 'Unexpected SHA') { $hashes.file = '0' * 64 }
+      if ($Names -contains 'mod/dxcompiler.dll') { $hashes['mod/dxcompiler.dll'] = $null }
+      elseif ($ExpectedFailure -eq 'Unexpected SHA') { $hashes.file = '0' * 64 }
       if ($ExpectedFailure -eq 'Empty') { $hashes.empty = $null }
       & "$PSScriptRoot/../check_package_files.ps1" -Zip $zip -Hashes $hashes
     } catch {
@@ -30,6 +31,7 @@ Test-ZipInventory @('file','file') 'Unexpected or duplicate'
 Test-ZipInventory @('file','extra') 'Unexpected or duplicate'
 Test-ZipInventory @('file','empty') 'Empty'
 Test-ZipInventory @('file') 'Unexpected SHA'
+Test-ZipInventory @('file','mod/dxcompiler.dll') 'Unexpected SHA'
 
 $resolve = "$PSScriptRoot/../package_parts.ps1"
 foreach ($invalid in 'RayTracing','../NpcMotion','Combined','*') {

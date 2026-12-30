@@ -243,7 +243,7 @@ def test_whose_game(root):
         game.steam_started = lambda: steam
 
     # While Steam stands at the install script: under way for the first request, and for a marker with both; the
-    # second request alone has no launch (the marker keeps a day's requests, so the first is never missing).
+    # second request alone has no launch. Older markers can contain both requests.
     state(QUICK + SLOW_HELD, {"asked": [first]}, {})
     held, both = game.under_way(game.read_marker()), game.under_way({"asked": [first, second]})
     assert held is not None and held["task"] == "RunningInstallScript", held
@@ -277,6 +277,8 @@ def test_whose_game(root):
     assert not game.held_for_answer(passing, at("18:45:37")) and not game.held_for_answer(None)
     # A launch that is done is not under way.
     state(QUICK + SLOW_HELD + SLOW_DONE, {"asked": [first, second]}, {5940: at("18:45:36") + 0.3})
+    assert not game.ours()  # A historical request cannot assign this process to a later one.
+    state(QUICK + SLOW_HELD + SLOW_DONE, {"asked": [first]}, {5940: at("18:45:36") + 0.3})
     assert game.under_way(game.read_marker()) is None
     # The game Steam started two minutes after the request is this script's by Steam's log ...
     assert game.ours()
@@ -298,15 +300,26 @@ def test_whose_game(root):
     # ... a launch Steam has not finished may bring the game however long it stands ...
     state(QUICK + SLOW_HELD, {"asked": [first]}, {})
     assert game.coming(game.read_marker(), at("19:30:00"))
-    # ... and a game that began by then is this script's without its name, one that began minutes later is not.
+    # Timing alone never authorizes control, even within the launch grace period.
     state(done, {"asked": [first]}, {5940: at("18:45:36") + 0.8})
-    assert game.ours()
+    assert not game.ours()
+    with patch.object(game.time, "sleep"), contextlib.redirect_stdout(io.StringIO()):
+        assert not game.claim()
+    assert "games" not in game.read_marker()
+    state(QUICK, {"asked": [at("18:32:21")]}, {27740: at("19:32:24")})
+    assert not game.ours()  # A Steam PID reused an hour later.
+    state(QUICK[1:], {"asked": [at("18:32:21")]}, {27740: at("18:32:24")})
+    assert not game.ours()  # Manual Steam launch without the requested URL.
+    state(QUICK, {"asked": [at("18:32:21")]}, {234: at("18:32:24")})
+    assert not game.ours()
     state(done, {"asked": [first]}, {5940: at("18:50:00")})
     assert not game.ours()
     state(done, {"asked": [at("12:00:00")]}, {5940: at("18:45:36") + 0.8})
     assert not game.ours()
     # A process the marker names is this script's by its number and the time it began together.
     state(QUICK, {"games": [[27740, at("18:32:24") + 0.5]]}, {27740: at("18:32:24") + 0.6})
+    assert not game.ours()
+    state(QUICK, {"games": [[27740, at("18:32:24") + 0.5]]}, {27740: at("18:32:24") + 0.5})
     assert game.ours()
     state(QUICK, {"games": [[27740, at("18:32:24") + 0.5]]}, {27740: at("20:15:00")})
     assert not game.ours()
@@ -407,7 +420,7 @@ def test_saves(root):
     aside = sorted(os.listdir(game.SAVES_KEPT))
     for name in ("000", "028", "027"):
         assert f"session-ff7rebirth{name}.sav" in aside, aside
-    assert "saves" not in game.read_marker() and game.read_marker()["asked"] == [1.0]
+    assert "saves" not in game.read_marker() and "asked" not in game.read_marker()
     with contextlib.redirect_stdout(io.StringIO()):
         game.settle_saves()  # a second close: nothing kept, nothing done
     assert read("ff7rebirth000.sav") == b"user's ff7rebirth000.sav"

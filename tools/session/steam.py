@@ -19,7 +19,7 @@ STEAM_WAITING = re.compile(
 ASKED_FROM, ASKED_TO = -1.5, 90.0
 # The game's own process begins a second after Steam's last line of the launch, and Steam's log names it a second
 # after that. For this long after that line a start still waits for the process, and a game that began by then is
-# the launch's without its name (2026-12-09: a start gave up in that second, close took the game for the user's
+# still pending until Steam names it (2026-12-09: a start gave up in that second, close took the game for the user's
 # own, and it stayed open with a batch's build in place).
 LAUNCH_GRACE = 30.0
 # A launch that goes on passes Steam's "waiting for user response" within its second (CreatingProcess "" on
@@ -27,12 +27,19 @@ LAUNCH_GRACE = 30.0
 HELD_AFTER = 10.0
 
 
-def steam_launches(text):
+STEAM_URL = re.compile(r'^\[([\d-]+ [\d:]+)\] ExecuteSteamURL: "steam://rungameid/2909400"')
+
+
+def steam_launches(text, *, evidence=False):
     """The game's launches in Steam's console log, oldest first: when each began and last moved, its task now, the
     processes Steam named for it (a process line counts for the launch before it only within two minutes of that
     launch's last line: a game started without Steam's launch is none of its)."""
     launches = []
+    request = None
     for line in text.splitlines():
+        if evidence and (url := STEAM_URL.match(line)):
+            request = time.mktime(time.strptime(url.group(1), "%Y-%m-%d %H:%M:%S"))
+            continue
         task = STEAM_TASK.match(line)
         if task:
             when = time.mktime(time.strptime(task.group(1), "%Y-%m-%d %H:%M:%S"))
@@ -41,6 +48,9 @@ def steam_launches(text):
                 launches.append(
                     {"action": task.group(2), "asked": when, "moved": when, "task": task.group(3), "pids": []}
                 )
+                if evidence:
+                    launches[-1].update(request=request, reported={})
+                    request = None
             else:
                 last["task"], last["moved"] = task.group(3), when
                 last.pop("waiting", None)
@@ -54,8 +64,24 @@ def steam_launches(text):
         if process and launches:
             when = time.mktime(time.strptime(process.group(1), "%Y-%m-%d %H:%M:%S"))
             if when - launches[-1]["moved"] <= 120.0:
-                launches[-1]["pids"].append(int(process.group(2)))
+                pid = int(process.group(2))
+                launches[-1]["pids"].append(pid)
+                if evidence:
+                    launches[-1]["reported"].setdefault(pid, when)
     return launches
+
+
+def ownership_launches(text, asked):
+    """Require Steam to record the dispatched URL, its next action and the game PID."""
+    if not asked:
+        return []
+    return [
+        launch
+        for launch in steam_launches(text, evidence=True)
+        if launch["request"] is not None
+        and ASKED_FROM <= launch["request"] - asked[-1] <= 3.0
+        and 0 <= launch["asked"] - launch["request"] <= 3.0
+    ]
 
 
 def requested_launches(text, asked, since):
@@ -98,13 +124,14 @@ def match_process(marker, pids, created_at, launches):
     created = created_at(pid)
     if created is None:
         return None
-    for known, when in marker.get("games", []):
-        if known == pid:
-            # A reused PID must not fall through to the older Steam launch record.
-            return (pid, created) if abs(when - created) < 2.0 else None
-    for launch in launches(marker):
-        if created < launch["asked"] + ASKED_FROM:
-            continue
-        if pid in launch["pids"] or created <= launch["moved"] + LAUNCH_GRACE:
-            return pid, created
-    return None
+    known = marker.get("games", [])
+    if known:
+        return (pid, created) if known == [[pid, created]] else None
+    matches = launches(marker)
+    if len(matches) != 1:
+        return None
+    launch = matches[0]
+    reported = launch["reported"].get(pid)
+    if reported is None or not launch["asked"] + ASKED_FROM <= created <= launch["moved"] + LAUNCH_GRACE:
+        return None
+    return (pid, created) if ASKED_FROM <= reported - created <= 5.0 else None

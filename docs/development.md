@@ -94,6 +94,10 @@ sessions there before switching. The updated runner adopts an older local marker
 Graphics profile validation happens before dispatch. A pending `dispatching` timestamp delays recovery
 but grants no permission to close a process. Only a successful Steam dispatch publishes a new request.
 If Steam is still starting or a launch has just completed, recovery keeps the marker and backup.
+Steam ownership requires the dispatched URL, a matching action and an explicit process report
+near its creation time. The script waits for the final process after the launcher hands off.
+Before input or close, both the PID and its exact creation time must match. RenderDoc uses
+the live launcher and parent process chain instead. Restoring saves retires active ownership.
 Let the launch resolve, then retry `python tools/game.py close --put-back` only if the session is yours
 and nobody has played since. An unlogged request can keep recovery pending for 90 seconds.
 

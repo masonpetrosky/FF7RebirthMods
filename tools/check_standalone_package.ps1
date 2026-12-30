@@ -19,7 +19,7 @@ $files = @{
 $hashes = @{ "$name.addon64" = $AddonSha256 }
 if ($part.Dlss -eq '1') { $files["$licenses/dlss-sdk-LICENSE.txt"] = 'third_party/dlss/LICENSE.txt' }
 if ($part.Dxc -eq '1') {
-  $hashes["$name/dxcompiler.dll"] = '518CCA724267F5D89E1AB5610B70CDCB29311ED65BB9F20CE956F451E7245238'
+  $hashes["$name/dxcompiler.dll"] = $null  # Digest pinned in check_package_files.ps1
   $files["$licenses/dxc-LICENSE.txt"] = 'third_party/dxc/LICENSE.TXT'
   $files["$licenses/dxcompiler-LICENSE-LLVM.txt"] = 'third_party/dxc/release/LICENSE-LLVM.txt'
   $files["$licenses/dxcompiler-LICENSE-MIT.txt"] = 'third_party/dxc/release/LICENCE-MIT.txt'
