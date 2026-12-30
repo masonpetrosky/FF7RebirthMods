@@ -8,6 +8,7 @@ Only compare the same framing and settled scene. See depth_check.hlsl.
 
 import argparse
 import struct
+from collections import Counter
 from pathlib import Path
 
 import shared_python  # noqa: F401
@@ -29,7 +30,7 @@ def read_check(path):
     return values
 
 
-def counts(data):
+def counts(data, records=None):
     ours, game, caster, met = np.moveaxis(data, -1, 0)
     drawn = game > 0
     hit = ours > 0
@@ -38,6 +39,13 @@ def counts(data):
     near = both & (delta < -0.01 * game)
     far = both & (delta > 0.01 * game)
     match = both & ~near & ~far
+    if records is not None:
+        # This is the mesh the ray *did* meet. A far hit can be the rock behind
+        # an omitted plant. Record numbers are local to a scene, not asset IDs.
+        for label, selected in (("near", near), ("far", far), ("match", match), ("ray_only", ~drawn & hit)):
+            codes, number = np.unique(met[selected].astype(np.int64), return_counts=True)
+            for code, n in zip(codes, number, strict=True):
+                records.setdefault(int(code), Counter())[label] += int(n)
     masked = hit & ((met.astype(np.int64) & 7) == 6)
     casts = (caster > 0) & (np.abs(caster - ours) <= 0.01 * ours)
     return {
@@ -91,7 +99,7 @@ def depth_steps(previous, current):
     }
 
 
-def summarize(folder, first, last, box):
+def summarize(folder, first, last, box, records=None):
     if first < 1 or last < first:
         raise ValueError("expected an inclusive range of positive check numbers")
     shape = None
@@ -107,7 +115,7 @@ def summarize(folder, first, last, box):
         if not (0 <= left < right <= w and 0 <= top < bottom <= h):
             raise ValueError(f"invalid sample box {box} for {w} by {h}")
         current = data[top:bottom, left:right]
-        row = counts(current)
+        row = counts(current, records)
         if previous is not None:
             row.update(transitions(previous, current))
             row.update(depth_steps(previous, current))
@@ -122,8 +130,10 @@ def main():
     parser.add_argument("first", type=int)
     parser.add_argument("last", type=int)
     parser.add_argument("--box", type=int, nargs=4, metavar=("LEFT", "TOP", "RIGHT", "BOTTOM"))
+    parser.add_argument("--records", action="store_true", help="group hits by scene record, largest disagreement first")
     args = parser.parse_args()
-    totals = summarize(args.folder, args.first, args.last, args.box)
+    records: dict[int, Counter[str]] = {}
+    totals = summarize(args.folder, args.first, args.last, args.box, records if args.records else None)
     for key, value in totals.items():
         base = "masked" if key in ("masked_match", "masked_cast") else "samples"
         if key in ("pairs", "ray_flip", "game_flip", "together", "opposite"):
@@ -133,6 +143,13 @@ def main():
         n = totals[base]
         share = f"{100 * value / n:.2f}% of {base}" if n else f"no {base}"
         print(f"{key:15} {value:9d}  {share}")
+    if args.records:
+        print("Hit records (the object behind a missing leaf can be the far hit)")
+        print("  record kind      near       far  ray_only     match")
+        keys = ("near", "far", "ray_only", "match")
+        for code, row in sorted(records.items(), key=lambda item: (-sum(item[1][k] for k in keys[:3]), item[0])):
+            record = str(code // 8) if code >= 2 else "-"
+            print(f"{record:>8} {code % 8:4}", *(f"{row[k]:9}" for k in keys))
 
 
 if __name__ == "__main__":

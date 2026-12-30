@@ -1455,6 +1455,53 @@ Of 9,072 disagreements, 7,000 hit masked record 23904, prefab 0 of group
 `d39abe8c77625129` in this session. Check mask coverage before attributing
 this to wind.
 
+#### Corel mask thresholds (2026-12-30)
+
+Repeat with the same group, prefab and dry tuft. Freeze the game clock
+after framing. Keep scenery dithering at zero and character settings fixed.
+Use a temporary VegetationAndHairFix ReloadKey of 127. Wait 16 seconds at
+0.40, write SceneryThreshold 0.50 and press F16, wait 18 seconds and then
+another 15 seconds. Restore 0.40, press F16 and wait 18 seconds. Save a
+still after each wait. Require two logged rebuilds of the scenery pipelines.
+An initial attempt without the key assigned had none and was excluded.
+
+The three launches change only the environment ray mask cutoff in
+`CopyMasks` in game_survey.hlsl. The visible threshold changes within
+each launch. Compare checks three to twelve seconds before each still.
+Register on median game depth in checks 73–79, matching log cm by normalized
+correlation over the tuft plus 30 samples on each side in a ±10 sample
+search. Shifts agree with a five-sample border. Report percentages of
+all sites in the box, with the usual 1% distance tolerance.
+
+| Ray cutoff | Visible | Checks | Ray nearer | Ray farther | Match |
+| --- | --- | --- | ---: | ---: | ---: |
+| 0.50 | 0.40 | 72–80 | 6.15 | 16.42 | 77.43 |
+| 0.50 | 0.50 | 92–100 | 12.44 | 7.88 | 79.68 |
+| 0.50 | 0.50 | 109–116 | 13.73 | 7.56 | 78.71 |
+| 0.50 | 0.40 | 128–136 | 6.07 | 16.68 | 77.25 |
+| 0.45 | 0.40 | 71–79 | 10.44 | 9.76 | 79.80 |
+| 0.45 | 0.50 | 91–99 | 19.95 | 3.37 | 76.68 |
+| 0.45 | 0.50 | 107–115 | 19.58 | 3.64 | 76.78 |
+| 0.45 | 0.40 | 127–135 | 10.65 | 9.46 | 79.90 |
+| 0.40 | 0.40 | 73–80 | 14.71 | 5.26 | 80.04 |
+| 0.40 | 0.50 | 92–100 | 26.00 | 1.53 | 72.47 |
+| 0.40 | 0.50 | 109–117 | 27.40 | 1.18 | 71.42 |
+| 0.40 | 0.40 | 129–137 | 15.01 | 5.03 | 79.96 |
+
+Pass `--records` to vegetation_depth.py. At 0.50 use veg-threshold2,
+the original box and record 22304. For the 0.45 and 0.40 trials use
+veg-ray45 and veg-ray40, subtract three and one from both x limits
+respectively (correlations 0.965 and 0.970), and look for 22944 and 23840.
+All three identify the same prefab by the log. A far record can be the
+rock behind a blade. The check does not identify what the ray passed through.
+
+At the visible default, 0.45 balances near and far errors better than
+0.40. Both still disagree at one in five sites. At visible 0.50 both
+trials are worse than the current cutoff. The one-bit mask samples a
+single texel. Matching two threshold numbers cannot reproduce filtering,
+mesh detail or wind. Leave the shipping settings unchanged. Check the
+actual texture mip and UVs before trying to change coverage across assets.
+
 ### Stationary palm shadow on the promenade wall
 
 Same save and installed build. Force RR on, fixed game FG 2x. In PT use

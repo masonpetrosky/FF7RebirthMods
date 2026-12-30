@@ -58,12 +58,14 @@ class VegetationTest(unittest.TestCase):
             ],
             dtype=np.float32,
         )
-        row = depth.counts(data)
+        records = {}
+        row = depth.counts(data, records)
         for key in ("both_sky", "ray_only", "game_only", "near", "far", "match"):
             self.assertEqual(row[key], 1)
         self.assertEqual(row["masked"], 3)
         self.assertEqual(row["masked_match"], 1)
         self.assertEqual(row["masked_cast"], 2)
+        self.assertEqual(records, {14: {"ray_only": 1}, 22: {"near": 1}, 2: {"far": 1}, 6: {"match": 1}})
 
     def test_sky_crossings(self):
         old = np.array([[10, -1], [-1, -1], [10, 12], [10, 12]])
@@ -84,7 +86,9 @@ class VegetationTest(unittest.TestCase):
             for index in (1, 2, 3):
                 data = struct.pack("<II8f", 2, 1, 5, 5, 5, 2, 12, -1 if index == 2 else 12, 12, 14)
                 (root / f"check_{index}.bin").write_bytes(data)
-            stats = depth.summarize(root, 1, 3, (1, 0, 2, 1))
+            records = {}
+            stats = depth.summarize(root, 1, 3, (1, 0, 2, 1), records)
+            self.assertEqual(records, {14: {"match": 2, "ray_only": 1}})
             self.assertEqual(stats["samples"], 3)
             self.assertEqual(stats["pairs"], 2)
             self.assertEqual(stats["game_flip"], 2)
