@@ -7,6 +7,7 @@
 // Every slot free and its light + emissive 0 (the buffer's first use).
 [numthreads(64, 1, 1)] void BounceClear(uint id : SV_DispatchThreadID) {
   if (id >= kBounceSlots) return;
+  State.Store(kPointHeadsAt + id * 4, 0);
   State.Store(kBounceKeysAt + id * 4, 0);
   State.Store(kBounceAskedAt + id * 4, 0);
   State.Store2(kBounceLightAt + id * 8, uint2(0, 0));
@@ -48,6 +49,19 @@
 // update's rays would meet what the game shows there, the pause menu's stage; build 61's rule, the game's frame count,
 // kept for the tests, ran it there too).
 [numthreads(64, 1, 1)] void BounceList(uint id : SV_DispatchThreadID) {
+  if (id < kMovingSlots) {
+    State.Store(kPointHeadsAt + (kBounceSlots + id) * 4, 0);
+    // Retire old owners here, before any ray can claim the slot. A newly
+    // published key must never be evicted using its predecessor's timestamp.
+    const uint last = State.Load(kMovingAskedAt + id * 4) >> 16;
+    if (((BounceClock() - last) & 0xFFFFu) > kMovingKeep || (BounceClock() == 0 && last == 0)) {
+      State.Store(kMovingKeysAt + id * 4, 0);
+      State.Store(kMovingAskedAt + id * 4, BounceClock() == 0 ? 0xFFFF0000u : 0);
+      State.Store2(kMovingLightAt + id * 8, 0);
+    }
+    State.Store2(kMovingSnapshotAt + id * 8, State.Load2(kMovingLightAt + id * 8));
+  }
+  if (id < kBounceSlots) ResolvePoint(id, kBouncePointsAt + id * 16);
   bool live = false;
   const bool work = ProbesWork() || (bounce_flags & kBounceAgeByFrame) != 0;
   if (work && id < kBounceSlots && State.Load(kBounceKeysAt + id * 4) != 0) {
@@ -83,11 +97,9 @@
 
 // A listed cell's ray: from its point over its normal's hemisphere by the cosine, one traced hit with the sun, the
 // lamps and the cache's light there (this frame's lookups read the light BounceList took, never what this pass
-// writes, but a new cell's first); its light at that hit is an estimate of the cell's light (the cosine-weighted
+// writes); its light at that hit is an estimate of the cell's light (the cosine-weighted
 // mean radiance arriving: irradiance over pi, the cascades' `bounced`), mixed into the cell's next light. A new
-// cell's first light goes into its light too: the pixels meet it this frame, not the next (docs/plan.md, "Fresh
-// history": a cleared cache's pixels took the cascades two frames, and Ray Reconstruction kept them in its
-// history; another cell's ray this frame meets it or meets a cell not yet lit, either a cell's light). Where a cut had
+// cell's first light is visible to pixels via kBounceNextAt after the barrier. Where a cut had
 // it begin again, several rays: a second's worth of a mean is gone, and the pixels round a cell share its noise.
 [numthreads(64, 1, 1)] void BounceUpdate(uint id : SV_DispatchThreadID) {
   if (id >= State.Load(kBounceCountAt) || Fit.Load(0) != 0) return;
@@ -97,7 +109,9 @@
   const float3 at = asfloat(p.xyz) + ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;  // translated world
   const float3 camera = ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz;
   const float bias = normal_bias + normal_scale * length(at - camera);
-  uint state = Hash(slot * 0x9E3779B9u ^ Hash(BounceFrame() * 0x85EBCA6Bu ^ 0xB0C3u));
+  // A collision can change the physical slot without changing the sampled cell.
+  const uint key = State.Load(kBounceKeysAt + slot * 4);
+  uint state = Hash(key * 0x9E3779B9u ^ Hash(BounceFrame() * 0x85EBCA6Bu ^ 0xB0C3u));
   float3 t, b;
   Basis(normal, t, b);
   float first_t;
@@ -158,7 +172,6 @@
   HealthMost(kHealthBouncedMost, Luminance(bounced));
   State.Store2(kBounceNextAt + slot * 8, packed);
   if (sound) State.Store3(kBounceWatchAt + slot * 12, BounceWatchCode(watch, Random(state)));
-  if (!(before.w > 0)) State.Store2(kBounceLightAt + slot * 8, packed);
 }
 
 #elif BOUNCE_EMISSIVE

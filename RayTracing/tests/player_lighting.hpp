@@ -513,6 +513,9 @@ inline void CheckPlayerLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_
       reset(list, reflection.Get(), game.Get(), read);
       list->SetDescriptorHeaps(1, heap.GetAddressOf());
       probes::RecordBegin(list);
+      // Each fixture has its own scene. Reset the cache at its start and
+      // advance the request lists once per picture as the add-on does.
+      if (path) probes::RecordBounceCache(list, in, k == 0);
       auto reflect = reflections::RrForm({});
       reflect.shared_sample = reflect.velocity = reflect.smooth_one_hit = true;
       reflect.held = path || k == 0;

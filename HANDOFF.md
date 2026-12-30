@@ -45,7 +45,9 @@ Texture builds retain cached progress on failure and leave existing packs intact
 instructions](TextureUpscaler/docs/batch.md) for older caches.
 
 The GPU suite requires 25 cases, including 20 that run without captures with `--synthetic`. Its other 28 cases use historical captures. Compare the results with the saved
-baseline before updating it. Both local baselines were refreshed on 2026-12-30. See [fixture recreation](docs/development.md#recreate-the-five-required-scene-cases).
+baseline before updating it. The 2026-12-30 baselines predate the generated cut and lighting changes.
+See [fixture recreation](docs/development.md#recreate-the-five-required-scene-cases) and the
+[player and shot repeat check](docs/development.md#player-and-shot-lighting) for the cache changes and limits.
 
 <a id="lighting-preview-handoff-2026-12-30"></a>
 

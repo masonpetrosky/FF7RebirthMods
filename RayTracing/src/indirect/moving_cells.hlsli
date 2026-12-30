@@ -10,7 +10,7 @@
 //   the bounce cache's are. (By six the light was twice as far from the hits' own rays'; by cells of 8 cm in place of 32 no
 //   nearer.) A thing is known by its mesh record, its own for as long as our scene has it; the props of one record, which
 //   may be several, by the metre they stand in as well. Another shot or another light (`responsive`) are other cells.
-//   Each frame: the first ray that asks for a cell lists it, and asks for the one four times as wide there too. Of all
+//   Each frame: the first ray lists the cell. Misses and one hit in 16 also ask for a cell four times as wide. Of all
 //   the rays that ask, one drawn by lot gives the cell its point (the first alone gave the cabin's light a tenth less, the
 //   last 5% more: they are the picture's top and bottom); there MovingUpdate (probes.hlsl), after the pixels' passes and
 //   still in their scene, takes the light with kMovingRays rays of each kind, as the hit itself would
@@ -130,7 +130,7 @@ bool MovingKept(inout Query query, float3 normal, float distance, inout uint sta
       if (b[i] == key) slot = first + 4 + i;
     }
     if (slot == ~0u || ((clock - (State.Load(kMovingAskedAt + slot * 4) >> 16)) & 0xFFFFu) > kMovingKeep) continue;
-    const float4 kept = BounceUnpack(State.Load2(kMovingLightAt + slot * 8), free);
+    const float4 kept = BounceUnpack(State.Load2(kMovingSnapshotAt + slot * 8), free);
     if (!(kept.w > 0)) continue;
     light = kept.rgb;
     return true;
@@ -139,7 +139,7 @@ bool MovingKept(inout Query query, float3 normal, float distance, inout uint sta
 }
 #else
 // The slot of the cell `key` in `bucket`, claimed for it where it has none, its light 0 then; ~0 where all are in use.
-uint MovingSlot(uint bucket, uint key, uint clock) {
+uint MovingSlot(uint bucket, uint key) {
   const uint first = bucket * kMovingWays;
   const uint4 a = State.Load4(kMovingKeysAt + first * 4), b = State.Load4(kMovingKeysAt + first * 4 + 16);
   [unroll] for (uint i = 0; i < 4; ++i) {
@@ -147,15 +147,10 @@ uint MovingSlot(uint bucket, uint key, uint clock) {
     if (b[i] == key) return first + 4 + i;
   }
   [loop] for (uint j = 0; j < kMovingWays; ++j) {
-    const uint slot = first + j, was = State.Load(kMovingKeysAt + slot * 4);
-    if (was == key) return slot;
-    if (was != 0 && ((clock - (State.Load(kMovingAskedAt + slot * 4) >> 16)) & 0xFFFFu) <= kMovingKeep) continue;
-    // (Emptied before the key changes: nobody reads another cell's light under this one's key.)
-    State.Store2(kMovingLightAt + slot * 8, uint2(0, 0));
-    DeviceMemoryBarrier();
+    const uint slot = first + j;
     uint held;
-    State.InterlockedCompareExchange(kMovingKeysAt + slot * 4, was, key, held);
-    if (held == was || held == key) return slot;
+    State.InterlockedCompareExchange(kMovingKeysAt + slot * 4, 0, key, held);
+    if (held == 0 || held == key) return slot;
   }
   return ~0u;
 }
@@ -173,21 +168,25 @@ bool MovingLight(inout Query query, float3 hit, float3 normal, bool strand, floa
   const float2 jitter = float2(Random(state), Random(state));
   const uint clock = BounceClock();
   bool found = false;
-  uint empty = ~0u;  // the slot of its own cell where that has no light
+  const uint4 point_hit = uint4(asuint(hit), MovingSide(normal, strand));
+  uint offer = ~0u, wide = ~0u;
   // Its own cell, then the wide one: for its light where the first has none, and to have some when a new one needs it.
   [loop] for (uint i = 0; i < 2; ++i) {
     uint bucket;
-    const uint key = MovingKey(place, i == 0 ? place.level : place.wide, jitter, bucket), slot = MovingSlot(bucket, key, clock);
+    const uint key = MovingKey(place, i == 0 ? place.level : place.wide, jitter, bucket), slot = MovingSlot(bucket, key);
     if (slot == ~0u) continue;
-    const uint asked_at = kMovingAskedAt + slot * 4, lot = clock << 16 | Pcg(state) >> 16;
+    const uint asked_at = kMovingAskedAt + slot * 4, lot = clock << 16 | PointRank(point_hit, Hash(BounceFrame())) >> 16;
     uint was = State.Load(asked_at);
     bool wins = false;  // the highest lot of the frame so far
-    if (lot > was) {
+    // On clock wrap only one ray may replace the previous timestamp.
+    if (was >> 16 != clock && lot < was) {
+      const uint old = was;
+      State.InterlockedCompareExchange(asked_at, old, lot, was);
+      wins = was == old;
+    }
+    if (!wins && lot > was) {
       State.InterlockedMax(asked_at, lot, was);
       wins = lot > was;
-    } else if (was >> 16 != clock) {  // (the clock's 16 bits began again)
-      State.InterlockedExchange(asked_at, lot, was);
-      wins = true;
     }
     const bool lists = wins && was >> 16 != clock;  // the frame's first
     if (lists) {
@@ -195,12 +194,13 @@ bool MovingLight(inout Query query, float3 hit, float3 normal, bool strand, floa
       State.InterlockedAdd(kMovingCountAt, 1u, n);
       if (n < kMovingSlots) State.Store(kMovingListAt + n * 4, slot);
     }
-    if (wins) State.Store4(kMovingPointsAt + slot * 16, uint4(asuint(hit), MovingSide(normal, strand)));
-    uint2 kept = State.Load2(kMovingLightAt + slot * 8);
-    if (lists && ((clock - (was >> 16)) & 0xFFFFu) > kMovingKeep) {  // nobody's for a while: its light is of then
-      kept = 0;
-      State.Store2(kMovingLightAt + slot * 8, kept);
+    if (lists) State.Store4(kMovingPointsAt + slot * 16, point_hit);
+    if (i == 1) wide = slot;
+    if (wins || lot == was) {
+      if (i == 0) offer = slot;
+      else OfferPoint(kBounceSlots + slot, point_hit, ~0u);
     }
+    const uint2 kept = State.Load2(kMovingLightAt + slot * 8);
     if (!found) {
       float free;
       const float4 v = BounceUnpack(kept, free);
@@ -208,14 +208,12 @@ bool MovingLight(inout Query query, float3 hit, float3 normal, bool strand, floa
         found = true;
         light = v.rgb;
         g_day = 1 - free;
-        if (empty != ~0u)
-          State.Store2(kMovingLightAt + empty * 8, BouncePack(float4(v.rgb, min(v.w, kMovingPrior)), free, Random(state)));
-      } else if (i == 0) {
-        empty = slot;
       }
     }
-    if (found && !lists) break;
+    // Keep wide cells warm on a stable subset of hits, and always ask on a miss.
+    if (found && (lot & 15u) != 0) break;
   }
+  if (offer != ~0u) OfferPoint(kBounceSlots + offer, point_hit, wide);
   return found;
 }
 #endif

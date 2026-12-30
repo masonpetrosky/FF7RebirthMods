@@ -102,6 +102,8 @@ void NoteHealth() {
       HealthWindow& w = g_health_window;
       ++w.frames;
       w.runs += begins ? 1 : 0;
+      w.peak_points = std::max(w.peak_points, h.points);
+      w.point_limit += h.point_limit;
       w.pixels += h.pixels;
       w.pixels_bright += h.pixels_bright;
       w.cells_jumped += h.cells_jumped;

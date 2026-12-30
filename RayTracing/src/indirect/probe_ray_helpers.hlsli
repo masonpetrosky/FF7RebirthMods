@@ -229,7 +229,7 @@ uint NthSetBit(uint4 bits, uint k) {
 #include "indirect/bounce_cache.hlsli"
 #endif
 // And the light on what moves, where the pixels' rays meet it.
-#define MOVING_CELLS ((PROBE_EYE && !EYE_SETTLE) || PATH_INDIRECT_BASE || PATH_INDIRECT_CHAR || MOVING_UPDATE || BOUNCE_CLEAR || BOUNCE_BEGIN)
+#define MOVING_CELLS ((PROBE_EYE && !EYE_SETTLE) || PATH_INDIRECT_BASE || PATH_INDIRECT_CHAR || MOVING_UPDATE || BOUNCE_CLEAR || BOUNCE_BEGIN || BOUNCE_LIST)
 #if MOVING_CELLS
 #include "indirect/moving_cells.hlsli"
 #endif

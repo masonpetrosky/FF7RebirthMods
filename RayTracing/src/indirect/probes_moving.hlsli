@@ -52,10 +52,19 @@ float3 MovingOnward(float3 origin, float3 direction, float3 pre, inout uint stat
   const uint count = min(State.Load(kMovingCountAt), kMovingSlots);
   if (!ProbesWork() || id >= count) return;
   const uint slot = State.Load(kMovingListAt + id * 4);
+  const uint key = State.Load(kMovingKeysAt + slot * 4);
+  const uint wide = ResolvePoint(kBounceSlots + slot, kMovingPointsAt + slot * 16);
   float before_free;
-  const float4 before = BounceUnpack(State.Load2(kMovingLightAt + slot * 8), before_free);
+  float4 before = BounceUnpack(State.Load2(kMovingSnapshotAt + slot * 8), before_free);
+  // Only the selected ray seeds a new cell. Pixels always read the prior frame.
+  if (!(before.w > 0) && wide < kMovingSlots) {
+    before = BounceUnpack(State.Load2(kMovingSnapshotAt + wide * 8), before_free);
+    before.w = min(before.w, kMovingPrior);
+  }
   const uint parts = (count + kMovingMost - 1) / kMovingMost;
-  if (before.w > kMovingPrior && (slot + BounceClock()) % parts != 0) return;  // another frame's
+  // MovingKey forces bit zero on. Drop that bit so two or four parts still
+  // share the work across every frame.
+  if (before.w > kMovingPrior && ((key >> 1) + BounceClock()) % parts != 0) return;
   const uint4 p = State.Load4(kMovingPointsAt + slot * 16);
   const float3 hit = asfloat(p.xyz);  // (translated world: this frame's hit in this frame's scene)
   bool strand;
@@ -64,7 +73,7 @@ float3 MovingOnward(float3 origin, float3 direction, float3 pre, inout uint stat
   const float lift = HitLift(hit, ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz, !strand);
   const float3 at = hit + normal * lift;
   const uint mask = kStatic | kDynamic;
-  uint state = Hash(slot * 0x9E3779B9u ^ Hash(BounceFrame() * 0x85EBCA6Bu ^ 0x3D4Du));
+  uint state = Hash(key * 0x9E3779B9u ^ Hash(BounceFrame() * 0x85EBCA6Bu ^ 0x3D4Du));
   float3 t, b;
   Basis(normal, t, b);
   float3 sun = SunToward(normal);

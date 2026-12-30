@@ -763,6 +763,7 @@ std::vector<uint8_t> TakeRecordedLamps();
 // The bounce cache's health (probes::Health; 2026-12-11, a hall run whose environment whitened): the window's frames
 // the GPU finished, summed for the log's line (NoteHealth, addon_passes_gi.cpp).
 struct HealthWindow {
+  uint32_t peak_points = 0, point_limit = 0;
   uint32_t frames = 0, runs = 0;  // runs: of a line a frame, begun at a jump of our light
   uint64_t pixels = 0, pixels_bright = 0, cells_jumped = 0, unfinite = 0, injected_capped = 0;
   uint64_t cells = 0, told = 0, found = 0;  // (the cells whose light changes: bounce_watch.hlsli)

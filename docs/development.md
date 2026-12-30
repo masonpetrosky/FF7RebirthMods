@@ -186,6 +186,38 @@ in 22 fields, including a hull control (3.99e+08 to 4e+08), the two-sided bounce
 blocked-light samples (spread up to 0.003). The pair measures variation on one machine.
 These ranges are diagnostic observations and do not set acceptance thresholds.
 
+#### Player and shot lighting
+
+For a quick check after building `fit_seen_test`, run this in Git Bash from `RayTracing/` with the game closed.
+It needs no local captures. Keep both reports on failure. The assertions in each test check the lighting
+itself. The diffs also catch variations that stay within those assertions.
+
+```bash
+pair=$(mktemp -d build/lighting.XXXXXX) || exit 1
+for run in a b; do
+  bash tools/run_tests.sh --synthetic --only seen_player,shot_lights || exit 1
+  mkdir "$pair/$run" || exit 1
+  cp build/synthetic_output/{seen_player,shot_lights}.txt "$pair/$run/" || exit 1
+done
+diff -ru "$pair/a" "$pair/b"
+```
+
+Two full GPU-based validation runs on the RTX 5070 Ti on 2026-12-30 passed all 25 required cases and
+matched on all 25 normalized reports. Both skipped 28 missing historical captures. Four reports still
+differed from the older saved baseline (`cut_generated`, `direct_history_crowd`, `seen_player` and
+`shot_lights`). Keep this baseline for comparison.
+
+A cell's key seeds its rays. Its physical slot can depend on GPU scheduling. The static and moving caches
+select complete hits after a dispatch barrier and read prior light during updates. Each path-traced player
+fixture starts its own cache history. Moving cells ask for wider coverage on misses and on a sample of
+hits. Only the selected hit can seed the cell with that wider estimate.
+
+The shared scratch space costs 19 MiB per renderer. Check `Bounce point proposals peak` in the sampled
+health log. Above 524,288 proposals in a frame, additional offers are dropped. A cell with no accepted
+offer keeps its previous point or its first claimant's hit. A chain longer than 1,024 is truncated.
+Either limit or a full hash bucket can reintroduce order dependence. Matching reports only establish
+agreement at the printed precision for the runs compared.
+
 ### Recreate the five required scene cases
 
 Run these from the repository root in Git Bash with the game closed. Preserve any existing

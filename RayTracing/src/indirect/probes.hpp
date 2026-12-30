@@ -201,6 +201,7 @@ struct Health {
   // How far the eye has adjusted (probes.hlsl, Eye): how many times the day is shown, how open the camera's place is
   // past what moves, and how bright it is over the picture's white (stops).
   float eye = 1, eye_open = 1, eye_sees = 0;
+  uint32_t points = 0, point_limit = 0;
   float lamps_most = 0;  // of the update's own light, its lamps' term
 };
 // The oldest frame's health not read before that the GPU has finished (a frame or more late; frames older than the

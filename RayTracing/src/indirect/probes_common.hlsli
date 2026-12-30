@@ -103,6 +103,7 @@ static const uint kHealthStamp = 0, kHealthCells = 1, kHealthCellsJumped = 2, kH
                   kHealthPixelMost = 13, kHealthEmissionMost = 19,
                   kHealthPreExposure = 20, kHealthPixelSum = 21, kHealthLampsMost = 25,
                   kHealthEye = 26,  // three words (EyeSettle)
+                  kHealthPoints = 29, kHealthPointLimit = 30,
                   kHealthFields = 32;
 // After it the probes that Asked lists: how many, a bit for every probe there is, the list.
 static const uint kPerCascade = uint(kDims.x * kDims.y * kDims.z);

@@ -360,7 +360,8 @@ bool Initialize(ID3D12Device* device, uint32_t max_updated, uint32_t max_rays, s
   g_distance = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{kProbes} * kDistanceBytes, uav,
                                    D3D12_RESOURCE_STATE_COMMON);
   // The probes' states, then the bounce cache (bounce_cache.hlsli) and the rest that probes.hpp names.
-  g_state = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, kEyeAt + kEyeBytes, uav, D3D12_RESOURCE_STATE_COMMON);
+  g_state = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, kEyeAt + kEyeBytes + kPointBytes, uav,
+                                D3D12_RESOURCE_STATE_COMMON);
   g_bounce_cleared = false;
   g_health = compute::MakeBuffer(device, D3D12_HEAP_TYPE_READBACK, uint64_t{kHealthSlots} * kHealthBytes,
                                  D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
@@ -789,6 +790,8 @@ bool ReadHealth(Health* out) {
   h.eye = f(26);
   h.eye_open = f(27);
   h.eye_sees = f(28);
+  h.points = u[29];
+  h.point_limit = u[30];
   *out = h;
   ++g_health_read;
   return true;

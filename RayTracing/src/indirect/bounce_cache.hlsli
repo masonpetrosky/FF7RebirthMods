@@ -14,7 +14,7 @@
 //   unlisted, until a ray asks for it again (a look back finds its light: docs/plan.md, "Fresh history"), a new
 //   cell in its full bucket takes its slot (the one unasked longest), or kBounceForgetFrames pass; on a frame our
 //   scene does not fit it lists nothing. BounceUpdate takes the sun and the lamps at each listed cell's
-//   point (its claiming ray's hit, then that of one in 32 of the rays that ask for it: kBouncePointShare) and traces
+//   point (drawn from first hits, then refreshed by one ray in 32: kBouncePointShare) and traces
 //   one cosine ray from it, its hit with the cache's light there (the cascades where it has none:
 //   further bounces come in through the cache), and mixes the sum into the cell's next light: a mean of up to
 //   kBounceMaxSamples, of 32 while the light changes (bounce_watch.hlsli). The update's rays only read the cache: they
@@ -64,6 +64,12 @@ uint BounceFrame() { return rays_and_frame >> 16; }  // the game's frame (16 bit
 uint BounceClock() {
   return ((bounce_flags & kBounceAgeByFrame) != 0 ? BounceFrame() : State.Load(kBounceClockAt)) & 0xFFFFu;
 }
+
+// The health block also owns the allocator. BounceBegin resets its count,
+// then BounceList consumes the old chains before any new allocation.
+static const uint kPointHeadsAt = kEyeAt + kEyeBytes;
+static const uint kMovingSnapshotAt = kPointHeadsAt + (kBounceSlots + kMovingSlots) * 4;
+static const uint kPointPoolAt = kMovingSnapshotAt + kMovingSlots * 8;
 
 uint BounceOct(float3 n) {
   n /= abs(n.x) + abs(n.y) + abs(n.z);
@@ -178,6 +184,54 @@ uint BounceSlot(uint bucket, uint key, float3 world, float3 normal, out bool fou
   return first + stalest;
 }
 
+// Competing writes to a four-word point can mix coordinates from different
+// hits. Queue complete hits, then choose one after the dispatch barrier. Zero
+// terminates a chain. If the pool fills the cell keeps its valid prior point.
+uint PointRank(uint4 hit, uint seed) {
+  return Hash(seed ^ hit.x ^ Hash(hit.y ^ Hash(hit.z ^ Hash(hit.w))));
+}
+
+void OfferPoint(uint slot, uint4 hit, uint wide) {
+  const uint lanes = WaveActiveCountBits(true);
+  uint base = 0;
+  if (WaveIsFirstLane()) State.InterlockedAdd(kHealthAt + kHealthPoints * 4, lanes, base);
+  const uint index = WaveReadLaneFirst(base) + WavePrefixCountBits(true);
+  if (index >= kPointCapacity) return;
+  uint previous;
+  State.InterlockedExchange(kPointHeadsAt + slot * 4, index + 1, previous);
+  const uint at = kPointPoolAt + index * kPointStride;
+  State.Store4(at, hit);
+  State.Store2(at + 16, uint2(previous, wide));
+}
+
+// Use the same order-independent draw for a given set of candidate hits.
+// Keep a complete point with its own normal, including on a hash tie.
+uint ResolvePoint(uint slot, uint output_at) {
+  uint link = State.Load(kPointHeadsAt + slot * 4);
+  if (link == 0) return ~0u;
+  uint wide = ~0u;
+  State.Store(kPointHeadsAt + slot * 4, 0);
+  uint4 best = 0;
+  uint score = 0;
+  const uint seed = Hash(BounceFrame());
+  [loop] for (uint steps = 0; steps < 1024 && link != 0 && link <= kPointCapacity; ++steps) {
+    const uint at = kPointPoolAt + (link - 1) * kPointStride;
+    const uint4 hit = State.Load4(at);
+    const uint rank = PointRank(hit, seed);
+    const bool later = hit.x != best.x ? hit.x > best.x : hit.y != best.y ? hit.y > best.y :
+                       hit.z != best.z ? hit.z > best.z : hit.w > best.w;
+    if (rank > score || (rank == score && later)) {
+      best = hit;
+      score = rank;
+      wide = State.Load(at + 20);
+    }
+    link = State.Load(at + 16);
+  }
+  if (link != 0) State.InterlockedAdd(kHealthAt + kHealthPointLimit * 4, 1u);
+  State.Store4(output_at, best);
+  return wide;
+}
+
 // Unpacks kBounceEmissiveAt (half3 rgb + uint16 frame tag; tag == 0 means no emissive in this cell).
 float3 BounceUnpackEmissive(uint2 raw) {
   return (raw.y >> 16) != 0u ? float3(f16tof32(raw.x), f16tof32(raw.x >> 16), f16tof32(raw.y)) : 0;
@@ -223,15 +277,15 @@ bool BounceLight(float3 hit, float3 normal, inout uint state, out float3 light, 
 #if !BOUNCE_UPDATE
   if (claim) {
     bool found;
+    // Advance the ray's stream independently of who won the first claim.
+    const bool refresh = (bounce_flags & kBouncePointFixed) == 0 && Random(state) < kBouncePointShare;
     slot = BounceSlot(bucket, key, world, normal, found);
-    if (slot == ~0u || !found) return false;
+    if (slot == ~0u) return false;
+    if ((bounce_flags & kBouncePointFixed) == 0 && (refresh || (State.Load(kBounceLightAt + slot * 8 + 4) & 0x3F0000u) == 0))
+      OfferPoint(slot, uint4(asuint(world), BounceOct(normal)), ~0u);
+    if (!found) return false;
     const uint clock = BounceClock();
     if (State.Load(kBounceAskedAt + slot * 4) != clock) State.Store(kBounceAskedAt + slot * 4, clock);
-    // A share of the rays that ask for the cell make their hit its point: its updates then sample the light where rays
-    // meet it, their mean the cell's, not the light at the one point its first ray met for as long as it lives
-    // (session 114: a point by a lamp kept its cell's light high).
-    if ((bounce_flags & kBouncePointFixed) == 0 && Random(state) < kBouncePointShare)
-      State.Store4(kBouncePointsAt + slot * 16, uint4(asuint(world), BounceOct(normal)));
   } else
 #endif
   {
@@ -246,7 +300,12 @@ bool BounceLight(float3 hit, float3 normal, inout uint state, out float3 light, 
   }
   emissive = BounceUnpackEmissive(State.Load2(kBounceEmissiveAt + slot * 8));
   float free;
-  const float4 v = BounceUnpack(State.Load2(kBounceLightAt + slot * 8), free);
+  float4 v = BounceUnpack(State.Load2(kBounceLightAt + slot * 8), free);
+#if !BOUNCE_UPDATE
+  // First light is available to shading after the update's UAV barrier. During
+  // the update all rays see the same prior snapshot, including empty cells.
+  if (!(v.w > 0)) v = BounceUnpack(State.Load2(kBounceNextAt + slot * 8), free);
+#endif
   if (!(v.w > 0)) return false;
   light = v.rgb;
   g_day = 1 - free;
