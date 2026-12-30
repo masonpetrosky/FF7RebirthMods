@@ -5,6 +5,43 @@
 Start with `CLAUDE.md`, `RayTracing/CLAUDE.md` and [the look's rules](RayTracing/docs/look.md). The rest of
 this page is mostly from 2026-12-26 unless dated later.
 
+## Lighting preview handoff (2026-12-30)
+
+Work through `69e8059` is committed. Keep the installed 0.1.2 and private builds separate.
+The ZIPs below predate these changes. On this PC read the **last entry first** in
+`private/overnight-1230.md` for local paths, recovery state and trial builds. The overnight
+run ended. Its earlier instructions and time limits are historical.
+
+### Next session
+
+1. Check for two new manual saves before staging a replay. The requested views are a sunny
+   path into Gongaga jungle near the airstrip and a Grasslands meadow west of Bill's Ranch
+   with a chocobo available. Preserve the originals. Record camera and travel details,
+   then repeat a stationary hold, pan and traversal under the same lighting.
+2. Without new saves, continue on the [Corel tuft](RayTracing/docs/lighting-tests.md#corel-mask-thresholds-2026-12-30).
+   Group `d39abe8c77625129`, prefab 0, still disagrees with visible depth at about one in five
+   samples even with time stopped. Check UV and triangle alignment and opacity before
+   conversion to one bit. Threshold changes traded near errors for far errors. Bilinear
+   filtering of the bits helped by less than one percentage point at the visible default.
+   Keep the current cutoffs. The private veg-bilin dumps use a different channel layout.
+3. The [Costa palm refit](RayTracing/docs/lighting-tests.md#refitting-the-shared-poses)
+   restores some shadow motion. Keep it diagnostic until the weaker motion, jumps on
+   turns and cost across more plants are understood.
+
+### Changes and remaining risks
+
+- Fixed stale water samples, opaque cabin grain and hair history across generated frames.
+  [River measurements](RayTracing/docs/lighting-tests.md#river-frame-times-with-the-fade-and-material-cache)
+  supersede the cost task below. Keep pickup redraw disabled after collection and exit failures.
+- All 81 RT combinations and both PT presets passed the Kalm sweeps with a repeat.
+  [Cold F2 activation](RayTracing/docs/lighting-tests.md#f2-cold-start-2026-12-30)
+  fell from 6.59–6.85 s to 3.40–3.73 s in RT. Kalm door flashes, forest entry fallback
+  and performance remain open. See the roadmap for release criteria.
+- Local preflight passed. The final GPU validation passed 22 available tests, with 28
+  missing captures skipped. Retain the crowded-light eye test threshold and follow up
+  the intermittent miss. One forest film hit the known rig fault on exit at
+  `exe+0xb58879`. Recovery restored saves and settings. See [shutdown notes](docs/one-addon.md#the-game-that-does-not-close-2026-12-24).
+
 ## Shoreline fade preview (2026-12-29)
 
 Private ZIP `dist/FF7RebirthModsLighting-v0.1.3-shoreline-local.zip`

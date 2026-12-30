@@ -2,6 +2,10 @@
 
 [Roadmap](roadmap.md) · 0.1 prioritizes vegetation.
 
+See the [December 30 handoff](../../HANDOFF.md#lighting-preview-handoff-2026-12-30)
+for the latest fixes, validation limits and next vegetation routes. The December 29
+build notes below predate those changes.
+
 ## Lighting development build · 2026-12-29
 
 [Helicopter window](../../HANDOFF.md#chapter-14-helicopter-window-2026-12-29) passes both 4K motion checks
