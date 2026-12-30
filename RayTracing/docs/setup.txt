@@ -15,7 +15,9 @@ materials trace the mirror direction of the waves. The mod remembers
 the colour and surface orientation of stationary scenery and lights
 it again in the reflection, even after it leaves the picture. Unseen
 surfaces can look smoother. Misses use the environment capture.
-Water retains its original transparency, refraction and wave motion.
+Where traced water meets sand or another visible surface, the water
+colour fades smoothly over the last 16 cm along the camera ray.
+Deeper water retains the original transparency and refraction.
 The material cache uses 32 MiB after the first traced water draw.
 
 What's new in lighting 0.1.3

@@ -308,7 +308,7 @@ void RecordTrace(ID3D12GraphicsCommandList* list, const Target& target, const gi
   in.velocity = {0};
   in.out_pitch = target.width;
   in.samples_pitch = target.stamp;
-  in.rays = (in.rays & ~0xFFFFu) | (emissive ? 0x80u : 0u) | (detail_test & 55u);
+  in.rays = (in.rays & ~0xFFFFu) | (emissive ? 0x80u : 0u) | (detail_test & 63u);
 
   probes::RecordBegin(list);
   probes::RecordWithProbes(list, in, g_pso, target.reflect->GetGPUVirtualAddress(),

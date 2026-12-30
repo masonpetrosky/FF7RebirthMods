@@ -143,6 +143,42 @@ camera depth. On clear paths the median losses were 0.049 and 0.033
 stop. This supports keeping the occlusion. A single camera depth
 cannot prove every hit or rule out geometry behind it.
 
+## Shoreline fade (2026-12-29)
+
+Private add-on 7f466ef50ad50d97. The two inspected shaders provide an
+opaque depth texture and an exposed scene copy. For perspective reversed Z
+the separation along the camera ray is the distance to water times
+(water depth minus opaque depth) divided by opaque depth. The first clone
+stores that ratio in its free alpha. Reject missing and foreground depth.
+The trace sends a smooth contact weight in the unused fraction word on
+non-projected hits and escapes. The final clone uses the underlying RGB
+at contact and full water at 16 cm. This also softens refraction in that
+strip. Zero trace status, unknown shaders and the projection diagnostic
+do not use the fade. No new buffer or extra pass.
+
+Follow Costa shallows below. Camera (224352,-116194,395), heading -91.1,
+pitch -20.2. Freeze, then capture crop (1450,380)-(2800,940), 12 frames
+each after 90 settling presents. Set reflections=1 throughout. Prefix line,
+then suffix old, repeat, fade, again, rtold, rtnew. PT for the first four,
+RT for the last two. Use capture_test=1,1,0,0,1,0. Resume the clock.
+Run the analysis Python with `tools/shoreline.py captures/shore-fade`.
+Check the framing before scoring. The tool averages the last eight HDR frames,
+smooths log luminance with a two-pixel Gaussian and takes the strongest
+eight-pixel horizontal change across the boundary, median over 205 rows.
+
+| Shoreline contrast in stops | Previous | Fade |
+| --- | ---: | ---: |
+| PT | .148 / .150 | .109 / .109 |
+| RT | .135 | .111 |
+
+See before-after.png and line.png. The boundary softens and the sand
+texture stays visible. Repeat at heading -150.6 pitch -11.2 for palm.png
+and -91.1 pitch -20.2 in the water for legs.png. The reflections farther
+out, submerged legs, splash and shadow remain visible. shoreline.mp4
+shows separate wave phases and the walk, every third present replayed
+at recorded speed. No frame cost measurement for this change. Check
+other intersections including river banks before public release.
+
 ## Costa shallows (2026-12-29)
 
 Add-on aa745b9fbbf49dea, 4K HDR, PT Performance. The local Chapter 6

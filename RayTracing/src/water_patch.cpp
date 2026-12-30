@@ -569,17 +569,81 @@ bool IsWaterReflectionPS(const void* code, size_t size) {
 
 namespace {
 
+bool KnownWater(const Ir& ir) {
+  for (const auto& line : ir.lines)
+    if (line == "; shader hash: be5a6f09d4d8abae8e91817af59fd6d9" ||
+        line == "; shader hash: a96ecf9656f5b46dca6cecfd6e6ebf91")
+      return true;
+  return false;
+}
+
+// Read opaque depth at the unperturbed pixel. For these reversed-Z projections,
+// surface_z / opaque_z - 1 is the distance behind the water in units of
+// camera-to-surface distance. Subtract before rounding to half precision.
+bool ShoreDepth(const Ir& ir, int id, const std::string& z, std::vector<std::string>& lines) {
+  char kind = 0;
+  uint32_t depth = 0, space = 0;
+  if (!KnownWater(ir) || !Bind(ir, "TranslucentBasePass_SceneTextures_SceneDepthTexture", &kind, &depth, &space) ||
+      kind != 't')
+    return false;
+  std::vector<std::string> code;
+  BindWaterTexture(code, "%shore_d", depth, space);
+  for (int c = 0; c < 2; ++c) {
+    const auto pos = FindLoadInput(ir, id, c);
+    if (pos.empty()) return false;
+    code.push_back("  %shore_" + std::to_string(c) + " = fptoui float " + pos + " to i32");
+  }
+  code.push_back(
+      "  %shore_tex = call %dx.types.ResRet.f32 @dx.op.textureLoad.f32(i32 66, %dx.types.Handle %shore_d1, "
+      "i32 0, i32 %shore_0, i32 %shore_1, i32 undef, i32 undef, i32 undef, i32 undef)");
+  code.push_back("  %shore_scene = extractvalue %dx.types.ResRet.f32 %shore_tex, 0");
+  code.push_back("  %shore_valid = fcmp ogt float %shore_scene, 0.000000e+00");
+  code.push_back("  %shore_safe = select i1 %shore_valid, float %shore_scene, float 1.000000e+00");
+  code.push_back("  %shore_diff = fsub float " + z + ", %shore_scene");
+  code.push_back("  %shore_frac = fdiv float %shore_diff, %shore_safe");
+  code.push_back("  %shore_gap = select i1 %shore_valid, float %shore_frac, float -1.000000e+00");
+  for (auto& line : lines) {
+    if (line.find("call void @dx.op.storeOutput.f32") == std::string::npos) continue;
+    line = Join(code) + "\n" + line;
+    return true;
+  }
+  return false;
+}
+
+// Fade the completed RGB (including the environment on a miss) to the
+// exposed scene copy. No change to water opacity, other MRTs or fallback.
+bool ShoreColour(std::vector<std::string>& lines) {
+  int count = 0;
+  for (auto& line : lines) {
+    const auto start = line.find("call void @dx.op.storeOutput.f32(i32 5, i32 0, i32 0, i8 ");
+    if (start == std::string::npos) continue;
+    const int c = std::atoi(line.c_str() + line.find(", i8 ", start) + 5);
+    if (c >= 3) continue;
+    const auto value = line.find(", float ", start) + 8;
+    const auto original = line.substr(value, line.find(')', value) - value);
+    const std::string v = "%shore_c" + std::to_string(c);
+    line.replace(value, original.size(), v);
+    std::string prefix;
+    if (count++ == 0) {
+      prefix =
+          "  %shore_src = call %dx.types.ResRet.f32 @dx.op.textureLoad.f32(i32 66, %dx.types.Handle %ff7rt_wr_colour1, "
+          "i32 0, i32 %ff7rt_wr_px, i32 %ff7rt_wr_py, i32 undef, i32 undef, i32 undef, i32 undef)\n"
+          "  %shore_local = icmp eq i32 %ff7rt_wr_info, 0\n"
+          "  %shore_weight = select i1 %shore_local, float %ff7rt_wr_u, float 0.000000e+00\n";
+    }
+    line = prefix + "  " + v + "_dry = extractvalue %dx.types.ResRet.f32 %shore_src, " + std::to_string(c) + "\n  " +
+           v + "_delta = fsub float " + v + "_dry, " + original + "\n  " + v + "_part = fmul float " + v +
+           "_delta, %shore_weight\n  " + v + " = fadd float " + original + ", " + v + "_part\n" + line;
+  }
+  return count == 3;
+}
+
 // The two examined materials aim their cubemap at normalize(2*T + abs(N.V)*N)
 // before roughness adjustment. A ray must follow T + (N.V)*N instead.
 // Recover T = -V + (N.V)*N from the same dot used by the refraction path.
 // Restrict to the inspected shaders and check the data flow, not SSA numbers.
 void MirrorRay(const Ir& ir, std::vector<std::string>& lines, std::string ray[3]) {
-  bool known = false;
-  for (const auto& line : ir.lines)
-    if (line == "; shader hash: be5a6f09d4d8abae8e91817af59fd6d9" ||
-        line == "; shader hash: a96ecf9656f5b46dca6cecfd6e6ebf91")
-      known = true;
-  if (!known) return;
+  if (!KnownWater(ir)) return;
   for (const auto& line : ir.lines) {
     if (line.find("@dx.op.dot3.f32(i32 55, float ") == std::string::npos) continue;
     const auto names = Names(line);
@@ -630,6 +694,7 @@ bool PatchGbufText(const Ir& ir, std::string& text, std::string* why) {
   std::vector<std::string> lines = ir.lines;
   int replaced_t0 = 0, replaced_t1 = 0;
   MirrorRay(ir, lines, refl);
+  const bool shore = KnownWater(ir);
   for (size_t i = 0; i < lines.size(); ++i) {
     if (lines[i].find("call void @dx.op.storeOutput.f32(i32 5, i32 ") == std::string::npos) continue;
     const size_t sig_pos = lines[i].find("(i32 5, i32 ") + 12;
@@ -646,7 +711,7 @@ bool PatchGbufText(const Ir& ir, std::string& text, std::string* why) {
       if (col == 0) replacement = refl[0];
       else if (col == 1) replacement = refl[1];
       else if (col == 2) replacement = refl[2];
-      else if (col == 3) replacement = "1.000000e+00";
+      else if (col == 3) replacement = shore ? "%shore_gap" : "-1.000000e+00";
       else continue;
       ++replaced_t0;
     } else if (target == 1) {
@@ -660,6 +725,7 @@ bool PatchGbufText(const Ir& ir, std::string& text, std::string* why) {
     }
     lines[i].replace(val_pos + 8, val_end - (val_pos + 8), replacement);
   }
+  if (shore && !ShoreDepth(ir, sv_pos_id, sv_pos_z, lines)) return Fail(why, "missing shoreline depth");
   if (replaced_t0 < 4 || replaced_t1 < 4)
     return Fail(why, "expected 2 SV_Target outputs (4 channels each), found t0=" + std::to_string(replaced_t0) +
                          " t1=" + std::to_string(replaced_t1));
@@ -742,7 +808,7 @@ bool PatchReflectText(const Ir& ir, std::string& text, std::string* why) {
     // A shader variant without scene depth still gets its traced colour.
     for (std::string c : {"r", "g", "b"})
       load_ir.push_back("  %ff7rt_wr_" + c + " = fmul float %ff7rt_wr_" + c + "_base, 1.000000e+00");
-  }
+  } else if (KnownWater(ir) && !ShoreColour(lines)) return Fail(why, "missing water RGB output");
   lines.insert(lines.begin() + static_cast<ptrdiff_t>(insert_at), load_ir.begin(), load_ir.end());
 
   if (!AddWaterReflectSrvMetadata(lines, why)) return false;

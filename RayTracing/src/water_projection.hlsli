@@ -23,3 +23,8 @@ uint2 WaterProjection(float4 clip, uint2 offset, uint2 size, float strength, boo
   scaled_z = max(1.0 / 16384, (clip.z / clip.w) * 1024);
   return uint2(pixel.x | (pixel.y << 13) | (weight << 26), f32tof16(fraction.x) | (f32tof16(fraction.y) << 16));
 }
+
+// Camera-ray thickness in cm. A negative gap is foreground or missing depth.
+float ShoreWeight(float gap, float distanceCm) {
+  return gap >= 0 && distanceCm > 0 ? 1 - smoothstep(0, 16, gap * distanceCm) : 0;
+}

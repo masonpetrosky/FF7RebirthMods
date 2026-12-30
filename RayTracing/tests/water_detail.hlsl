@@ -7,6 +7,8 @@
 // A shadow ray must still start from the original face. Only the shading
 // normal and diffuse reflectance change, and only for a fresh matching cell.
 bool CheckMaterial(uint i) {
+  if (ShoreWeight(-0.01, 400) != 0 || ShoreWeight(0, 400) != 1 || ShoreWeight(0.02, 400) != .5 ||
+      ShoreWeight(.04, 400) != 0 || ShoreWeight(.1, 400) != 0) return false;
   const uint occupied = WaterStamp(0xfffffe, 0x11223344);
   const uint other = WaterStamp(1, 0x88223344);
   if (WaterAge(other, occupied) != 3 || WaterCanClaim(occupied, other, false) ||

@@ -2,10 +2,11 @@
 // FF7 Rebirth renders water after the deferred composite, in TranslucentBasePass, with its own inline HZB SSR blended
 // in log space over the reflection capture cubemaps. We clone each matched water pipeline twice:
 //   1. PatchGbuf: write the wave normal's mirror direction and reversed depth. For an unexamined variant
-//      keep its cubemap lookup direction. Preserve the original discard and coverage.
+//      keep its cubemap lookup direction. Known shaders also store a relative depth gap. Preserve the original discard
+//      and coverage.
 //   2. PatchReflect: add t0, space99. A traced hit uses relit material detail. Capture comparisons
 //      can add four depth-checked samples. Escaped rays use the environment capture. An unavailable trace
-//      keeps SSR. Refraction, absorption and the material's reflection response stay in the original shader.
+//      keeps SSR. Near contact, blend the completed colour with the unrefracted scene under the surface.
 // SPDX-License-Identifier: MIT
 
 #pragma once

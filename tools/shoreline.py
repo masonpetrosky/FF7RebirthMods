@@ -12,11 +12,12 @@ from pathlib import Path
 import shared_python  # noqa: F401
 
 # isort: split
+import cv2
 import numpy as np
 import water_motion as water
 
 
-def measure(folder, name, crop, every, patches):
+def load_frames(folder, name, crop, every, count):
     meta, raw, size, times = water.film.load(folder, name)
     x, y, right, bottom = crop
     width, height = right - x, bottom - y
@@ -28,12 +29,16 @@ def measure(folder, name, crop, every, patches):
         or meta["dxgi_format"] != 24
         or meta["cuts"]
         or size != width * height * 4
-        or Path(raw).stat().st_size != size * 10
-        or len(times) != 10
+        or Path(raw).stat().st_size != size * count
+        or len(times) != count
         or np.any(np.diff([t for t, _ in times]) <= 0)
     ):
-        raise ValueError(f"{name}: expected ten complete frames of the fixed 4K HDR view")
-    frames = np.memmap(raw, dtype="<u4", mode="r", shape=(10, height, width))
+        raise ValueError(f"{name}: expected {count} complete frames of the fixed 4K HDR view")
+    return np.memmap(raw, dtype="<u4", mode="r", shape=(count, height, width))
+
+
+def measure(folder, name, crop, every, patches):
+    frames = load_frames(folder, name, crop, every, 10)
     values = []
     for left, top, end, base in patches:
         v = np.array([water.brightness(frame[top:base, left:end]).mean() for frame in frames])
@@ -49,10 +54,34 @@ def report(folder, names, crop, every, patches):
         print(f"{name:12} " + " ".join(f"{n:8.2f}" for n in levels) + f"    {np.abs(np.diff(steps)).max():.4f}")
 
 
+def shoreline_contrast(folder):
+    """Measure the brightest local transitions including the wave, not just its previous location."""
+    rows = np.arange(155, 360)
+    columns = np.round(625 - 1.2 * rows).astype(int)[:, None] + np.arange(-100, 101)
+    print("Median strongest horizontal contrast over eight pixels (stops), 205 rows")
+    for suffix in ("old", "repeat", "fade", "again", "rtold", "rtnew"):
+        frames = load_frames(folder, "line" + suffix, [1450, 380, 2800, 940], 1, 12)
+        rgb = np.mean(
+            [water.frame_capture.decode_frame_to_scrgb(frame, 1350, 560, 24, "hdr10_pq") for frame in frames[4:]],
+            axis=0,
+        )
+        luminance = rgb @ np.float32([17.008, 57.216, 5.776])
+        log_blue_red = np.log2(np.maximum(rgb[:, :, 2], 1e-5) / np.maximum(rgb[:, :, 0], 1e-5))
+        values = []
+        for image in (np.log2(np.maximum(0, luminance) + 0.05), log_blue_red):
+            band = cv2.GaussianBlur(image, (9, 9), 2)[rows[:, None], columns]
+            contrast = np.abs(band[:, 8:] - band[:, :-8])
+            values.append(np.median(contrast.max(axis=1)))
+        print(f"{suffix:8} luminance {values[0]:.4f}   blue/red {values[1]:.4f}")
+
+
 if __name__ == "__main__":
     if len(sys.argv) != 2:
-        sys.exit("usage: shoreline.py CAPTURE_FOLDER")
+        sys.exit("usage: shoreline.py CAPTURE_FOLDER (original controls or fade trial)")
     root = Path(sys.argv[1])
+    if (root / "lineold.json").is_file():
+        shoreline_contrast(root)
+        sys.exit(0)
     print("Frozen shore, geometric mean nits")
     report(
         root,

@@ -178,6 +178,7 @@ reference](archive/settings-20261220.md) for historical names.
   compacted reflection work, 1024 to retrace the primary hit for a reflection,
   2048 for the full probe update rate in Performance, or 4096 to run the
   separate GI and reflection passes when both RT effects are enabled.
+  Add 1 to bypass the water contact fade across the whole view.
   Water normally shades ray hits with local material samples held in world
   space. Misses use the environment capture. For diagnostics choose one
   water mode. Use 8192 for the earlier mesh-indexed cache, 16384 for its

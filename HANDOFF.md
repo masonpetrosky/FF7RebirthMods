@@ -3,7 +3,16 @@
 Start with `CLAUDE.md`, `RayTracing/CLAUDE.md` and [the look's rules](RayTracing/docs/look.md). The rest of
 this page is mostly from 2026-12-26 unless dated later.
 
-## Water stability preview (2026-12-29)
+## Shoreline fade preview (2026-12-29)
+
+Private ZIP `dist/FF7RebirthModsLighting-v0.1.3-shoreline-local.zip`
+(8dfb8200577d87e4), tested add-on 7f466ef50ad50d97. Keep 0.1.2 installed.
+Traced water blends into the underlying scene over the last 16 cm along
+the view ray. See [matched Costa checks](RayTracing/docs/lighting-tests.md#shoreline-fade-2026-12-29)
+and local captures/shore-fade/before-after.png and shoreline.mp4.
+Test on river banks and measure cost before release.
+
+## Water stability preview (2026-12-29, superseded)
 
 Private `dist/FF7RebirthModsLighting-v0.1.3-water-stability-local.zip`
 (11cfe6c9f048a105), tested add-on aa745b9fbbf49dea. Leave 0.1.2 installed.

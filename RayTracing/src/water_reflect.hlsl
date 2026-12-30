@@ -1,6 +1,6 @@
 // Ray-traced water reflections (WaterReflectCS), on the probes' root signature:
 // Reads WaterDepth (t0, R32_FLOAT reversed-Z from WaterGbufPS) and WaterGbuf (t1, R16G16B16A16_FLOAT world-space
-// reflection vector R from WaterGbufPS), traces 1 coherent ray per water pixel against our TLAS (environment +
+// reflection vector R and relative depth gap in w from WaterGbufPS), traces 1 coherent ray per water pixel against our TLAS (environment +
 // characters/props) lit by sun, lamps, cascades and emissives, and writes radiance and a projected hit into Out.
 // Header: pitch, inverse exposure, debug intensity. At byte 16, 16 bytes per pixel:
 // half4(radiance, scaled depth or signed status) and WaterProjection's packed address, weight and subpixel position.
@@ -74,9 +74,11 @@
     Out.Store4(off, uint4(value | (value << 16), value | (f32tof16(1.0) << 16), 0, 0));
     return;
   }
+  // Without projected detail the last word carries a local shore weight.
+  const uint shore = (rays_and_frame & 8u) == 0 && comparison != 5u ? f32tof16(ShoreWeight(g.w, dist)) : 0;
   if (first_t < 0.0) {
     const uint status = f32tof16(-1.0) << 16;
-    Out.Store4(off, uint4(0, status, 0, 0));
+    Out.Store4(off, uint4(0, status, 0, shore));
     return;
   }
   const float3 rad = ThroughMist(origin, R, first_t, light, state);
@@ -93,5 +95,5 @@
   const float3 c = clamp(rad, 0.0, 65000.0);
   const uint lo = f32tof16(c.r) | (f32tof16(c.g) << 16);
   const uint hi = f32tof16(c.b) | (f32tof16(z) << 16);
-  Out.Store4(off, uint4(lo, hi, address));
+  Out.Store4(off, uint4(lo, hi, address.x, address.x ? address.y : shore));
 }
