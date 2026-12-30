@@ -67,6 +67,7 @@ import statistics
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import frame_spikes
@@ -297,10 +298,15 @@ def keep_loaded_lines(run_dir):
 
 
 def run_once(name, changes, run_dir, args):
-    """One run of an arm; False when the game was left open or never reached the world (the batch then stops)."""
-    os.makedirs(run_dir, exist_ok=True)
-    json.dump({"arm": name, "changes": [list(c) for c in changes]}, open(os.path.join(run_dir, "arm.json"), "w"))
+    """Only a complete route followed by a clean shutdown and restoration counts."""
+    folder = Path(run_dir)
+    folder.mkdir(parents=True, exist_ok=True)
     made = Changes(changes, run_dir)
+    if made.renamed or made.fresh or Path(made.ini_copy).exists():
+        raise RuntimeError(f"{folder} has pending changes. Restore the previous run first.")
+    arm = {"arm": name, "changes": [list(c) for c in changes], "complete": False}
+    write_bytes(folder / "arm.json", json.dumps(arm).encode())
+    route = None
     sampler = None
     try:
         made.apply()
@@ -344,18 +350,53 @@ def run_once(name, changes, run_dir, args):
         print(f"  close exit {closed}: {last_line(os.path.join(run_dir, 'close.log'))}", flush=True)
         if not game_running():
             keep_loaded_lines(run_dir)
-        return code == 0 and not game_running()
+        arm.update(start_exit=code, route_exit=route, close_exit=closed)
     finally:
         if args.watch == "all":
             subprocess.run([XPERF, "-stop", TRACE], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        if game_running():
-            print(
-                "  THE GAME STILL RUNS: the arm's changes stand; route_ab.py OUT_DIR --restore once it is closed",
-                flush=True,
-            )
+        running = game_running()
+        if running:
+            print("  GAME STILL RUNNING. Close it and run route_ab.py OUT_DIR --restore.", flush=True)
         else:
             for line in made.undo():
                 print("  " + line, flush=True)
+    restored = not running and not made.renamed and not Path(made.ini_copy).exists()
+    complete = code == route == closed == 0 and restored and usable_route(folder)
+    arm.update(complete=complete, restored=restored)
+    write_bytes(folder / "arm.json", json.dumps(arm).encode())
+    return complete
+
+
+def usable_route(folder):
+    """A partial route is written even when recording was interrupted or focus was lost."""
+    try:
+        route = json.loads((folder / "route.json").read_bytes())
+        if not route["steps"] or not isinstance(route["qpc_frequency"], int) or route["qpc_frequency"] <= 0:
+            return False
+        previous = 0
+        for step in route["steps"]:
+            start, end = step["qpc"]
+            if not isinstance(start, int) or not isinstance(end, int) or not previous <= start < end:
+                return False
+            if step.get("behind_seconds", 0) != 0:
+                return False
+            previous = end
+        return True
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return False
+
+
+def finished_run(folder):
+    if not usable_route(folder):
+        return False
+    try:
+        arm = json.loads((folder / "arm.json").read_bytes())
+    except FileNotFoundError:
+        return True  # standalone historical recordings
+    except (OSError, ValueError):
+        return False
+    # Historical arms lack exit codes. Reject recorded focus loss even for those.
+    return isinstance(arm, dict) and arm.get("complete", True) is True
 
 
 def restore(out_dir):
@@ -446,7 +487,7 @@ def report(out_dir, names):
         if not stem or not number.isdigit() or (names and stem not in names):
             continue
         run_dir = os.path.join(out_dir, entry)
-        if os.path.exists(os.path.join(run_dir, "route.json")):
+        if finished_run(Path(run_dir)):
             runs.setdefault(stem, []).append((int(number), run_dir))
     if not runs:
         print("no finished runs")

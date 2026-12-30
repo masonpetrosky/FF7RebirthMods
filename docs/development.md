@@ -37,7 +37,7 @@ analysis tests set `FF7REBIRTH_PYTHON` to an interpreter with NumPy, SciPy, Pill
 Windows CI uses the same native inventory. `python tools/tests/test_load_trace.py --targets` lists
 the harness, both Combined variants and all six standalone add-ons. Missing outputs or stale
 Ninja inputs fail the load checks. Rebuild with `./tools/check_fast.ps1 -Build`. Windows also
-runs installer rollback tests in a temporary directory. CI runs synthetic marker tests on Linux. Windows CI runs [all six analysis suites](../tools/tests/test_analysis.py) in an isolated Python environment.
+runs installer rollback tests in a temporary directory. CI runs synthetic marker tests on Linux. Windows CI runs [the analysis suites](../tools/tests/test_analysis.py) in an isolated Python environment.
 Release tags must pass both CI jobs before publication. The separate tag runner repeats the
 load tests on its own builds, keeps the selected binary's pre-test SHA-256 through packaging
 and publishes only the named tag ZIP.

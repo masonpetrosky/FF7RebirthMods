@@ -1,9 +1,13 @@
 """Interrupt the A/B runner at each point where recovery must be able to resume."""
 
+import io
+import json
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -63,6 +67,39 @@ class SessionFiles(unittest.TestCase):
         self.file.unlink()
         self.assertEqual(self.recover(), [])
         self.assertEqual(self.file.read_bytes(), b"original")
+
+    def test_measurements_require_success(self):
+        args = SimpleNamespace(settle=0, watch=None, film=None, route="mock")
+        for number, result in enumerate(((0, 2, 0), (0, 0, 1), (0, 0, 0))):
+            folder = self.root / f"mock-{number}"
+            folder.mkdir()
+            (folder / "route.json").write_text(
+                json.dumps({"qpc_frequency": 20, "steps": [{"qpc": [1, 4], "behind_seconds": 0}]})
+            )
+            with (
+                self.subTest(result=result),
+                patch.object(route_ab, "tool", side_effect=result),
+                patch.object(route_ab, "game_running", side_effect=[True, False, False]),
+                patch.object(route_ab, "keep_loaded_lines"),
+            ):
+                expected = not any(result)
+                self.assertEqual(route_ab.run_once("mock", [], folder, args), expected)
+                self.assertEqual(route_ab.finished_run(folder), expected)
+                self.assertEqual(json.loads((folder / "arm.json").read_bytes())["route_exit"], result[1])
+
+        with redirect_stdout(io.StringIO()), patch.object(route_ab, "route_frames", return_value=([], 0, 20)) as read:
+            route_ab.report(self.root, ["mock"])
+            read.assert_called_once_with(str(self.root / "mock-2"))
+
+    def test_incomplete_recordings(self):
+        path = self.root / "route.json"
+        for data in ("{", '{"steps":[]}', '{"qpc_frequency":10,"steps":[{"qpc":[0,2],"behind_seconds":0.1}]}'):
+            path.write_text(data)
+            self.assertFalse(route_ab.finished_run(self.root))
+        path.write_text('{"qpc_frequency":10,"steps":[{"qpc":[0,2],"behind_seconds":0}]}')
+        self.assertTrue(route_ab.finished_run(self.root))
+        (self.root / "arm.json").write_text('{"complete":false}')
+        self.assertFalse(route_ab.finished_run(self.root))
 
     def test_ini_edits_and_failed_publication(self):
         original = b"[Test]\r\n;\xff\nName=before\nLast=1"

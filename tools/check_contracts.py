@@ -446,7 +446,13 @@ def check_inventories() -> list[str]:
             ref = path.relative_to(base.parent).as_posix()
             if ref not in text:
                 errors.append(f"{folder}/{path.relative_to(base).as_posix()}: document in {index}")
-    toggles = toggles = (ROOT / "RayTracing/src/capture_toggles.cpp").read_text(encoding="utf-8")
+    renderer = ROOT / "RayTracing"
+    index_paths = set(MAP_PATH_RE.findall((renderer / "docs/map.md").read_text(encoding="utf-8")))
+    for shader in sorted((renderer / "src").rglob("*.hlsl")):
+        ref = shader.relative_to(renderer).as_posix()
+        if ref not in index_paths:
+            errors.append(f"{ref}: document the shader in RayTracing/docs/map.md")
+    toggles = (ROOT / "RayTracing/src/capture_toggles.cpp").read_text(encoding="utf-8")
     getter, separator, setter = toggles.partition("bool CaptureSetToggle(")
     reads, writes = [set(re.findall(r'name == "(\w+)"', block)) for block in (getter, setter)]
     if not separator or not reads or reads != writes:

@@ -32,6 +32,17 @@ Quick lookup for `RayTracing/src/` and active `RayTracing/tools/` scripts. Paths
 
 For player controls start with [settings](settings.md). The [lighting tests](lighting-tests.md) cover the comparison runs. Use `tools/lighting_compare.py` for still views and `tools/rdc/replay_ambient.py`, `tools/rdc/replay_lamps.py`, `tools/rdc/replay_scene.py` and `tools/rdc/replay_streaming.py` for fresh captures. `tools/rdc/replay_capture_set.py` runs the December 23 suite on those exports.
 
+## Renderer interfaces and shader includes
+
+| Subsystem | Files |
+|---|---|
+| Geometry and capture | `src/accel.hpp`, `src/capture.hpp`, `src/survey.hpp`, `src/mesh_views.hpp`, `src/rebuild_order.hpp` |
+| Pipeline and dispatch | `src/compute.hpp`, `src/draws.hpp`, `src/draw_pipelines.hpp`, `src/dxil_names.hpp`, `src/game_passes.hpp` |
+| Wind probes and poses | `src/wind_probe.hpp`, `src/wind_probe.hlsl`, `src/wind_pose.hpp`, `src/wind_pose.hlsl`, `src/wind_fade.hlsli` |
+| Lamp patterns and sampling | `src/lamp_pattern.h`, `src/lamp_pattern.hlsl`, `src/lamp_pattern.hlsli`, `src/light_origin.hlsli`, `src/sobol.hlsli` |
+| Water material and history | `src/water_indirect.hpp`, `src/water_learn.hlsl`, `src/water_material.hlsli`, `src/water_update.hlsli` |
+| Windows version metadata | `src/version.rc.in` |
+
 ## Pass & Subsystem Map
 
 | Subsystem | Hook / Entry | C++ Runner (`src/`) | HLSL / Shared (`src/`) | Offline Test (`--only`) | Key INI Settings |
