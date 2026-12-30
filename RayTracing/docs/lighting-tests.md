@@ -192,6 +192,76 @@ differences follow the lip above the water. Repeat with interleaved
 controls before attributing that change to shading. The motion of the
 boat and wake during crossings needs a separate test.
 
+### Interleaved pontoon repeat
+
+On the same build and save, wait 12 s, tilt to -30, wait 1 s, tilt to
+-14 and face -141.4. The repeat reached -140.8°, pitch -13.7°. Check
+that the float still crosses the guide and the subtitles stay below
+the band. Freeze for PT, resume, then freeze separately for RT with
+reflections enabled. Use the float crop above for eight steps per mode,
+named pt0–pt7 and rt0–rt7. Set capture_test to 1,0,0,1,0,1,1,0 in each.
+Run `tools/shoreline.py captures/river-float-abba`.
+
+Compare the mean of the four fade-on takes against the four off.
+The repeat control takes half the difference between the two blocks'
+on-minus-off results. The middle control compares the central four
+takes against the outer four. Both cancel the fade and linear drift.
+
+| Mode | Largest fitted displacement (px) | Fade p95 | Repeat p95 | Middle p95 |
+|---|---:|---:|---:|---:|
+| PT | .030 | .0094 | .0094 | .0123 |
+| RT | .119 | .0066 | .0069 | .0124 |
+
+The larger PT difference at the lip did not repeat above the control
+variation. Keep the current shading. These holds do not test a moving
+wake or eliminate other lighting changes between takes.
+
+### River frame times with the fade and material cache
+
+Use the analysis Python, a new folder and the Chapter 12 river save.
+The replay temporarily installs the specified build and starts the game.
+For an existing recording omit `--replay` and its argument.
+
+```
+python tools/water_cost.py captures/river-cost-repeat --replay build/CombinedLighting/FF7RebirthMods.addon64
+```
+
+Wait ten seconds, turn left with `water_motion.turn(-10,70)`, wait four
+seconds and check `view.jpg`. Keep the camera still, fixed 2× generation,
+uncapped, 4K HDR Performance. Run full RT then PT. Use PresentMon QPC
+times and the saved clock pair to match the capture log. Verify water
+draws, lighting and the present stream before scoring. Every step has
+610 settling presents and one 32 × 32 capture to mark the end. Drop the
+first 1.6 and final 0.1 seconds from each step.
+
+Use four blocks in order ABDC, BCAD, CDBA, DACB. Each configuration
+occupies each position once. A bypasses both features (32769), B keeps
+the fade only (32768), C keeps the material cache only (1) and D enables
+both (0). These controls leave the 32 MiB table allocated. The cache
+comparison includes learning and shading. The fade comparison changes
+the contact weight while keeping the patched shaders installed.
+
+Build 8772fcdcba0a2486, two fresh sessions (`river-factorial`,
+`river-cost-repeat`). Mean milliseconds between presents, equally
+weighted across four blocks. Each cell had 410–420 measured intervals
+per block. The final column is the paired change in each run.
+
+| Session | Neither | Fade only | Cache only | Both | Both minus neither |
+|---|---:|---:|---:|---:|---:|
+| RT 1 | 8.729 | 8.753 | 8.785 | 8.780 | +.051 |
+| RT 2 | 8.671 | 8.665 | 8.714 | 8.734 | +.063 |
+| PT 1 | 8.606 | 8.605 | 8.653 | 8.638 | +.032 |
+| PT 2 | 8.553 | 8.569 | 8.606 | 8.584 | +.032 |
+
+Averaging over both fade states, cache use added .041 and .056 ms
+per present in RT, .040 and .034 in PT. Fifteen of the sixteen paired
+block estimates were positive. The fade effect averaged over cache
+states was within .010 ms of zero in all four runs. The full range
+across repeats of an individual configuration reached .160 ms.
+Keep both features. These numbers describe the whole frame on this
+river view with generation active. They do not isolate shader time,
+VRAM allocation cost or frame delivery during fast travel.
+
 ## Shoreline fade (2026-12-29)
 
 Private add-on 7f466ef50ad50d97. The two inspected shaders provide an

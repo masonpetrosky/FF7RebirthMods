@@ -125,14 +125,43 @@ def translation(reference, sample):
     return matrix[:, 2]
 
 
+def river_take(folder, name, crop):
+    frames = load_frames(folder, name, crop, 1, 12)
+    mean = np.mean([water.brightness(f) for f in frames[4:]], axis=0)
+    return cv2.GaussianBlur(mean, (9, 9), 2)
+
+
+def interleaved_changes(samples):
+    """ABBA BAAB, then two balanced contrasts orthogonal to the fade and linear drift."""
+    if len(samples) != 8 or not np.isfinite(samples).all():
+        raise ValueError("need eight finite contact bands")
+    a, b, c, d, e, f, g, h = samples
+    forward = (b + c - a - d) / 2
+    reverse = (e + h - f - g) / 2
+    outer = (c + d + e + f - a - b - g - h) / 4
+    return (forward + reverse) / 2, (forward - reverse) / 2, outer
+
+
+def pontoon_report(folder):
+    crop, line = RIVER["float"]
+    for mode in ("pt", "rt"):
+        frames = [river_take(folder, mode + str(i), crop) for i in range(8)]
+        bands = [contact_band(frame, line) for frame in frames]
+        fields = [frame[340:530, 555:800].copy() for frame in frames]
+        shifts = [translation(fields[0], field) for field in fields[1:]]
+        print(mode, "maximum displacement (px)", f"{np.linalg.norm(shifts, axis=1).max():.3f}")
+        for name, delta in zip(("fade", "repeat", "middle"), interleaved_changes(bands), strict=True):
+            print(
+                f"  {name:6} absolute stops p95 {np.percentile(abs(delta), 95):.4f} p99 {np.percentile(abs(delta), 99):.4f}"
+            )
+
+
 def river_report(folder):
     print("Stops   p95 PT  A/A max  p95 RT   PT step off/on   RT step off/on")
     for prefix, (crop, line) in RIVER.items():
         bands, pontoon = [], []
         for suffix in ("old", "repeat", "fade", "again", "rtold", "rtnew"):
-            frames = load_frames(folder, prefix + suffix, crop, 1, 12)
-            mean = np.mean([water.brightness(f) for f in frames[4:]], axis=0)
-            blurred = cv2.GaussianBlur(mean, (9, 9), 2)
+            blurred = river_take(folder, prefix + suffix, crop)
             bands.append(contact_band(blurred, line))
             if prefix == "float" and not suffix.startswith("rt"):
                 pontoon.append(blurred[340:530, 555:800].copy())
@@ -146,6 +175,9 @@ if __name__ == "__main__":
     if len(sys.argv) != 2:
         sys.exit("usage: shoreline.py CAPTURE_FOLDER (original controls, fade trial or Chapter 12 river)")
     root = Path(sys.argv[1])
+    if (root / "pt0.json").is_file():
+        pontoon_report(root)
+        sys.exit(0)
     if (root / "rockold.json").is_file():
         river_report(root)
         sys.exit(0)

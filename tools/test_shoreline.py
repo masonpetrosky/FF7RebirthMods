@@ -8,9 +8,63 @@ import shared_python  # noqa: F401
 import cv2
 import numpy as np
 import shoreline
+import water_cost
 
 
 class ShorelineTest(unittest.TestCase):
+    def test_factorial_cost(self):
+        order = water_cost.ORDER
+        expected = set("abcd")
+        self.assertTrue(all(set(row) == expected for row in order))
+        self.assertTrue(all(set(column) == expected for column in zip(*order, strict=True)))
+        self.assertEqual(len({row[i : i + 2] for row in order for i in range(3)}), 12)
+        values = np.arange(4)[:, None] + np.array([10, 11, 13, 16])
+        for effect, expected_change in zip(water_cost.effects(values).values(), (2, 4, 6, 2), strict=True):
+            np.testing.assert_allclose(effect, expected_change)
+
+    def test_cost_log_across_midnight(self):
+        seq = water_cost.sequence("rt")
+        info = {
+            "start": {"seconds": 86399, "qpc": 100, "frequency": 1000},
+            "end": {"seconds": 56, "qpc": 57100},
+            "sequence": seq,
+        }
+        lines = [
+            f"00:00:{i * 3:02}:000 Frame capture step {i + 1}/16: {step.split(':')[0]} (1 frames, settle 610)"
+            for i, step in enumerate(seq.split(";"))
+        ]
+        lines.append("00:00:48:000 Capture done: 16 frames (16 steps)")
+        self.assertEqual(water_cost.bounds("\n".join(lines), "rt", info)[0], ("rt0a", 1, 4))
+        with self.assertRaises(ValueError):
+            water_cost.bounds("\n".join(lines[1:]), "rt", info)
+        with self.assertRaises(ValueError):
+            water_cost.bounds("\n".join(lines[:-1]), "rt", info)
+
+    def test_missing_water_work(self):
+        log = "2 shown frames per rendered frame (counted).\n"
+        for t in (15, 25):
+            log += f"00:00:{t}:000 Ambient light ours (PathIndirect)\n"
+            log += f"00:00:{t}:000 Water reflections: draws 540, passes 540, skipped 0.\n"
+        args = ("pt", {"seconds": 0}, [("pt0a", 0, 35)])
+        water_cost.validate_passes(log, *args)
+        for bad in (
+            log.replace("passes 540", "passes 539"),
+            log.replace("PathIndirect", "RR"),
+            log + "with Dynamic FG",
+        ):
+            with self.assertRaises(ValueError):
+                water_cost.validate_passes(bad, *args)
+
+    def test_interleaved_linear_drift(self):
+        fade = np.array([0, 1, 1, 0, 1, 0, 0, 1])
+        samples = 3 + np.arange(8) * 0.25 - 0.125 * fade
+        np.testing.assert_allclose(shoreline.interleaved_changes(samples), [-0.125, 0, 0])
+        with self.assertRaises(ValueError):
+            shoreline.interleaved_changes(samples[:-1])
+        samples[3] = np.nan
+        with self.assertRaises(ValueError):
+            shoreline.interleaved_changes(samples)
+
     def test_inclusive_guide(self):
         image = np.arange(100).reshape(10, 10)
         band = shoreline.contact_band(image, [(2, 4), (4, 6), (6, 4)], 1)
