@@ -1147,6 +1147,12 @@ void Manager::Impl::ProcessSurvey(Slot& s, const survey::SurveyRecord& record) {
     if (settings_.wind_views && s.kind == PassKind::kBase && info.referenced && s.views && s.views->wind) {
       const auto& wind = *s.views->wind;
       const uint32_t stable = wind.Stable(e);
+      if (settings_.wind_probe && info.fingerprint == 0xa5196a80fd778f3eull && decode_notes_.size() < 1024) {
+        decode_notes_.push_back("Wind probe at present " + std::to_string(s.frame) + " indexed " +
+                                std::to_string(record.wind[0]) + " sampled " + std::to_string(record.wind[1]) +
+                                " invalid " + std::to_string(record.wind[2]) + " max milli-cm " +
+                                std::to_string(record.wind[3]));
+      }
       if (!g.wind_report || s.frame >= g.wind_report + 120 || stable != g.wind_stable) {
         g.wind_report = s.frame;
         g.wind_stable = stable;

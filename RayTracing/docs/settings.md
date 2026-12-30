@@ -96,7 +96,12 @@ reference](archive/settings-20261220.md) for historical names.
   and 4 correspond to primitive information, animation data and deformation
   indices. A set bit means the draw and replay snapshots match and the
   view and buffer generation remain registered at submission. It gives no
-  guarantee that sparse pages are resident. Leave this off for timing.
+  guarantee that sparse pages are resident. Mode 5 adds a GPU probe for
+  prefab 3 of the Costa street palms. `Wind probe` counts indexed vertex
+  references, samples that passed the bounds and magnitude checks, failures
+  and the peak faded displacement in thousandths of a centimetre. A zero
+  count can mean the probe skipped the group. Neither mode changes the
+  shadow geometry. Leave inspection off for timing.
 * `GpuCrashReport` (1) has the log say where the graphics card stopped when the game loses it.
   1 names the step of ours it was in, or that it was in none, and costs nothing that can be
   measured. 2 names the very draw or dispatch, the game's own too, and costs about 0.35 ms a

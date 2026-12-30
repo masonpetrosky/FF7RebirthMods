@@ -745,6 +745,8 @@ struct Manager::Impl {
   mutable std::mutex mutex_;
   ID3D12Device* device_ = nullptr;
   ID3D12Device5* device5_ = nullptr;
+  ID3D12RootSignature* wind_root_ = nullptr;
+  ID3D12PipelineState* wind_pso_ = nullptr;
   Settings settings_;
   ID3D12Resource* copies_ = nullptr;
   ID3D12Resource* work_ = nullptr;

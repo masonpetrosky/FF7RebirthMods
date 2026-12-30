@@ -112,6 +112,7 @@ endfunction()
 set(CAPTURE_MANAGER_SOURCES src/capture_manager.cpp src/capture_environment.cpp src/capture_draws.cpp src/capture_meshlets.cpp
     src/capture_scene.cpp)
 shader(kCaptureClearCounters capture_cut.hlsl cs_6_0 ClearCounters)
+shader(kWindProbe wind_probe.hlsl cs_6_0 Main)
 shader(kCaptureCut capture_cut.hlsl cs_6_0 Cut)
 shader(kCaptureDecodeClear capture_decode.hlsl cs_6_0 ClearCounters)
 shader(kCaptureSize capture_decode.hlsl cs_6_0 Size)
@@ -434,6 +435,7 @@ gpu_test(water_detail_test tests/water_detail_test.cpp src/water_patch.cpp src/d
 # Wind in the environment mesh pass, compared with its emitted vertices by tools/rdc/verify_foliage.py.
 gpu_test(foliage_test tests/foliage_test.cpp src/compute.cpp)
 gpu_test(foliage_refit tests/foliage_refit.cpp tests/ray_passes.cpp src/compute.cpp src/accel.cpp)
+gpu_test(wind_probe_test tests/wind_probe_test.cpp src/compute.cpp)
 
 # Stage 5's way into the game's ambient composite (tests/composite_test.cpp): Kalm's composite 14568 run offline from
 # its dumped inputs (tests/dispatch_harness.hpp, tools/export_dispatch_reference.py).

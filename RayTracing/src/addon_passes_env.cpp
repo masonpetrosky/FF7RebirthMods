@@ -131,6 +131,10 @@ static void SnapshotViews(device* dev, CommandListData& data, capture::ListWork:
       const auto* layouts = ff7r::Layouts::Of(dev);
       if (!layouts) return;
       base.views->wind = std::make_shared<Wind>();
+      uint32_t param = 0;
+      if (layouts->LocateRootConstantBuffer(data.graphics.layout, shader_stage::mesh, 1, 0, &param) &&
+          param < data.graphics.buffers.size() && data.graphics.buffers[param].type == descriptor_type::constant_buffer)
+        base.views->wind->view = Address(data.graphics.buffers[param].range);
       for (uint32_t s = 0; s < Wind::streams; ++s) {
         D3D12_GPU_DESCRIPTOR_HANDLE table{};
         if (BoundEntry(dev, *layouts, data.graphics, shader_stage::mesh, {0, Wind::spaces[s]}, false, &table) &&

@@ -611,6 +611,7 @@ bool Parse(const void* bytes, uint32_t request_count, SurveyRecord* record) {
   record->past_elements = w[3];
   record->group_base = w[6];
   record->count_index = w[7];
+  if (record->kind == PassKind::kBase) memcpy(record->wind, w + 12, sizeof(record->wind));
   if (record->kind == PassKind::kCulling) {
     float least;
     memcpy(&least, w + 8, 4);

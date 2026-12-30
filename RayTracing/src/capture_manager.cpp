@@ -32,6 +32,7 @@
 #include "kSectionReset.h"
 #include "lamp_pattern.h"
 #include "scene_places.h"
+#include "wind_probe.hpp"
 
 namespace ff7rt::capture {
 using namespace internal;
@@ -210,6 +211,7 @@ bool Manager::Impl::Initialize(ID3D12Device* device, const Settings& settings, s
   if (!survey::Initialize(device, error, settings.owned_uv) || !capture::Initialize(device, error) ||
       !draws::Initialize(device, error))
     return false;
+  if (settings.wind_probe && !wind_probe::Initialize(device, &wind_root_, &wind_pso_, error)) return false;
   const auto mb = [](uint32_t m) { return static_cast<uint32_t>(std::min<uint64_t>(uint64_t{m} << 20, 4095u << 20)); };
   copies_bytes_ = mb(settings.copies_mb);
   work_bytes_ = mb(settings.work_mb);
@@ -439,6 +441,10 @@ bool Manager::Impl::Initialize(ID3D12Device* device, const Settings& settings, s
 
 void Manager::Impl::Shutdown() {
   std::lock_guard lock(mutex_);
+  compute::Release(wind_pso_);
+  compute::Release(wind_root_);
+  wind_pso_ = nullptr;
+  wind_root_ = nullptr;
   for (auto& [queue, q] : queues_) compute::Release(q.fence);
   queues_.clear();
   for (IUnknown* p : {static_cast<IUnknown*>(copies_),
@@ -1084,6 +1090,21 @@ bool Manager::Impl::RecordKept(ID3D12GraphicsCommandList* list, ListWork* work, 
       out.copies_bytes = copies_bytes_;
     }
     survey::Record(list, base.game, out);
+    if (wind_pso_ && settings_.wind_views && !shadow && !out.owned_uv && base.views && base.views->wind) {
+      const auto& wind = *base.views->wind;
+      const UINT increment = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+      for (UINT e = 0; e < survey::kElements; ++e) {
+        if (!settings_.wind_views->PalmAtReplay(wind, e)) continue;
+        // kBase table order in game_passes.cpp. Start each array at the selected descriptor.
+        const auto& game = base.game;
+        D3D12_GPU_DESCRIPTOR_HANDLE tables[8] = {game.tables[0], game.tables[1],   game.tables[3],   game.tables[4],
+                                                 game.tables[5], {wind.tables[0]}, {wind.tables[1]}, {wind.tables[2]}};
+        for (UINT i = 2; i < 8; ++i) tables[i].ptr += UINT64{e} * increment;
+        wind_probe::Record(list, wind_root_, wind_pso_, tables, out.survey + out.survey_offset, game.globals, wind.view,
+                           e);
+        break;
+      }
+    }
     if (out.owned_uv) bound = nullptr;  // the next survey must rebind its heap
     work->records.push_back(slot);
     ++stats_.surveys[Index(base.game.kind)];

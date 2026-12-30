@@ -100,6 +100,7 @@ struct Wind {
   using Views = std::array<View, kCount * streams>;
   using Slots = std::array<uint64_t, kCount * streams>;
   std::array<uint64_t, streams> tables{};
+  uint64_t view = 0;  // b1 of the draw, valid only on the original list
   Views draw{}, replay{};
   std::array<bool, kCount * streams> bound_at_submit{};
 
@@ -218,6 +219,23 @@ class Registry {
       const auto it = views_.find(handles[i]);
       out[i] = it == views_.end() ? View{handles[i]} : it->second;
     }
+  }
+  bool PalmAtReplay(const Wind& wind, uint32_t element) const {
+    if (element >= kCount || !wind.view || wind.view % 256) return false;
+    constexpr uint64_t raw[] = {(144ull << 32) | 6, 2211840, (4ull << 32) | 372433};
+    constexpr uint64_t bytes[] = {864, 8847360, 1489732};
+    std::lock_guard lock(mutex_);
+    for (uint32_t s = 0; s < Wind::streams; ++s) {
+      const uint32_t i = s * kCount + element;
+      const auto& v = wind.replay[i];
+      if (!wind.tables[s] || !v.generation || !v.handle || wind.draw[i] != v || v.offset || !Live(v) ||
+          v.format != uint32_t(s == 1 ? DXGI_FORMAT_R32_TYPELESS : DXGI_FORMAT_UNKNOWN) || v.capacity != bytes[s] ||
+          v.raw_size != raw[s])
+        return false;
+      const auto it = views_.find(v.handle);
+      if (it == views_.end() || it->second != v) return false;
+    }
+    return true;
   }
   void Submit(Trace& t) const {
     std::lock_guard lock(mutex_);

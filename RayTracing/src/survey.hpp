@@ -237,6 +237,7 @@ struct VertexRange {
 static_assert(kRecordBytes == kRangesAt + sizeof(VertexRange) * kMaxRequests && kRecordBytes <= kRecordStride);
 
 struct SurveyRecord {
+  uint32_t wind[4] = {};  // base pass header +48: indexed, resident, invalid, max shift in 0.001 cm
   VertexRange vertices[kMaxRequests];
   PassKind kind = PassKind::kNone;
   uint32_t work_count = 0, scanned = 0, past_elements = 0, group_base = 0, count_index = 0;

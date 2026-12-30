@@ -1368,3 +1368,34 @@ Registration alone cannot tell which pages have valid data. Check the
 game's actual references and residency before staging samples. This run
 verified descriptors only. The installed lighting build still casts
 static palm shadows.
+
+### Testing the palm samples at the base pass
+
+Build `wind_views_test` and `wind_probe_test` in the RayTracing build.
+Run the former directly, then from the repository root run
+`python RayTracing/tools/rdc/test_wind_probe.py captures/veg-verify/base/eid_12588`
+with the analysis Python. This uses the private Costa base pass dump.
+The Python side prepares the survey header and computes the expected
+answer from the captured meshlets, clock and view. The D3D12 test uses
+GPU validation and the same compute pass as `InspectMeshViews=5`. It also
+checks rejection of a different fingerprint, an unreferenced group and
+an invalid batch, and checks for writes outside the four output words.
+
+The reference has 7,292 indexed vertex occurrences after distance fade
+and a maximum displacement of 4.4113 cm. Repeated meshlet vertices count
+each time. The GPU returned 7,292 samples, zero failures and 4.411 cm.
+For live comparisons, expect the peak to vary with time and the counts
+to vary with visibility. The probe reads only the two current frame
+samples for active references. This measures the displacement available
+at that draw. It cannot establish sparse page residency. Tests with
+`CheckAccessFullyMapped` on the structured and raw loads lost counts
+even on fully allocated fixture buffers, so the probe does not use that
+signal. A zero from an unmapped page can still look like a valid sample.
+
+Check a single Costa mode 5 session with
+`python RayTracing/tools/rdc/check_wind_log.py captures/veg-verify/base/eid_12588 path/to/ReShade.log`.
+It checks descriptor stability, sample counts and the largest possible
+displacement across all twelve captured frames (70.326 cm including
+rounding tolerance). It also requires distinct peaks at a repeated
+reference count. Equal counts can come from different meshlets, so
+repeat this with a still camera before attributing changes to wind.

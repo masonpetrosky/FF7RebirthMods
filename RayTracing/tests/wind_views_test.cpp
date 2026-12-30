@@ -41,6 +41,22 @@ int main() {
   registry.Create(22, 4096);
   registry.Submit(trace);
   if (wind.Stable(element)) return 5;
+  constexpr uint64_t raw[] = {(144ull << 32) | 6, 2211840, (4ull << 32) | 372433};
+  constexpr uint64_t bytes[] = {864, 8847360, 1489732};
+  for (uint32_t s = 0; s < 3; ++s) {
+    registry.Create(20 + s, bytes[s]);
+    registry.Bind(10 + s, 20 + s, s == 1 ? DXGI_FORMAT_R32_TYPELESS : DXGI_FORMAT_UNKNOWN, 0, raw[s]);
+  }
+  registry.ReadWind(handles, wind.draw);
+  registry.ReadWind(handles, wind.replay);
+  if (registry.PalmAtReplay(wind, element)) return 6;
+  wind.view = 256;
+  if (!registry.PalmAtReplay(wind, element) || registry.PalmAtReplay(wind, 0)) return 7;
+  registry.Bind(11, 21, DXGI_FORMAT_R32_TYPELESS, 0, raw[1] - 1);
+  if (registry.PalmAtReplay(wind, element)) return 8;
+  registry.ReadWind(handles, wind.draw);
+  registry.ReadWind(handles, wind.replay);
+  if (registry.PalmAtReplay(wind, element)) return 9;
   std::puts("Wind view lifetime checks passed");
   return 0;
 }
