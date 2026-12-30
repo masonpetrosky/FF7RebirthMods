@@ -3635,3 +3635,22 @@ Reusing the rotation alone did not reproduce the flash. Per-pass light choices, 
 probe updates, earlier lighting, geometry and reconstruction history remain uncontrolled.
 Next replay the failing view's light selections too and compare the input before reconstruction.
 Keep the timing and edge sample in regression checks even if the panel centres pass.
+
+**Seed controls and regression test.** Run `chapter_tour.py inn FOLDER... --check-edge`
+with at least 32 presents. Use a separate invocation with `--bevel` for the game. This
+fails on a rise over 25% between adjacent edge samples. It flagged the failing film
+at frame three (3.079×) and no others in 12 recordings. The next largest rise was
+1.097×. This screen for abrupt changes does not test the 5% settling goal.
+
+| Private RT trial, inputs set from view 7776 | Actual cut views | Largest adjacent increase, ratio |
+|---|---|---|
+| Asked probes, fixed rotation and per-pass light selection seeds | 7733, 7750 | 1.015, 1.014 |
+| All probe passes, including ordinary update phases | 7653, 7717 | 1.050, 1.014 |
+| Pixel light passes alone, first 32 frames | 7687 | 1.020 |
+
+For asked probes use 7776 plus the update index in the per-round hash. For all probe
+passes use 7776 plus the probe update counter for the frame and rotation, restoring
+the original frame before the bounce cache. For pixel light alone set pixel_in.frame to
+7776 plus frames since cut. Each override applied at every cut in its own build.
+None forced the flash. This cannot exclude a particular earlier history, lamp list,
+ray hit or interaction between passes. Retain the unmodified sampling in the build.

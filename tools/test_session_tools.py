@@ -520,6 +520,11 @@ def test_opening(root):
     assert tour.jamb_light(panel, 194) == 2.0
     panel[:, 124:134] = 6.0
     assert tour.jamb_light(panel, 194) == 6.0
+    index, ratio = tour.edge_rise([0.907, 0.856, 0.828, 2.551, 3.173, 3.224])
+    assert index == 3 and 3.07 < ratio < 3.09
+    assert tour.edge_rise([0.863, 0.809, 0.763, 0.733])[1] <= 1.25
+    with np.testing.assert_raises(ValueError):
+        tour.edge_rise([0.0, 1.0])
     assert tour.door_panel(panel, 193) == (194, 3.0, 2.0)
     # The game lights the recess. The darker patch on the opposite side of the bevel is a false match.
     shallow = np.ones_like(panel)

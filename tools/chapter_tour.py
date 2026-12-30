@@ -5,7 +5,7 @@ tools/chapter_tour.py record FOLDER CHAPTER [--rounds 20] [--frames 1] [--settle
 tools/chapter_tour.py opening FOLDER CHAPTER game|default|rt|pt [--cuts 6] [--frames 4] [--quality] [--set TOGGLE=VALUE]
                              [--addon BUILD] [--device-profile FILE]
 tools/chapter_tour.py specks FOLDER... --cut N [--step cuts] [--box X0,Y0,X1,Y1] [--squares SIZE]
-tools/chapter_tour.py inn FOLDER... [--bevel]
+tools/chapter_tour.py inn FOLDER... [--bevel] [--check-edge]
 tools/chapter_tour.py grain FOLDER... --out OUT.png [--worst 6]
 tools/chapter_tour.py dots FOLDER... --out OUT.png [--worst 6] [--game]
 tools/chapter_tour.py faces FOLDER... --out OUT.png [--worst 10] [--first 0] [--count 16]
@@ -29,6 +29,8 @@ inn      Chapter 2 at 4K HDR. Follow the door groove in shot 5 and sample the ha
          With game lighting use --bevel to follow the bright lip next to the shallow groove. Compare the door at
          matching elapsed times. At the game's higher frame rate use --frames 64 to cover the same camera move.
          The edge column measures the left panel near its jamb, where a flash can miss both panel samples.
+         --check-edge requires at least 32 presents and fails for any adjacent edge rise over 25%.
+         This catches the delayed flash. Review gradual dimming and the hair separately.
 specks   bright spots on one present missing from the next, by film.py's rule (over 0.05 PQ). --squares in output
          pixels also counts the two sets of squares away from their rims. The pixel count includes large flashes.
          Brightness and peak difference are in PQ x 1000. Check the same view in cuts first.
@@ -332,7 +334,17 @@ def hair_sample(rgb):
     return float(np.median(luminance_nits(rgb))), float(100 * channels[1] / channels.sum())
 
 
+def edge_rise(values):
+    """Index and ratio of the greatest consecutive increase, independent of a slow change in exposure."""
+    if len(values) < 2 or not all(np.isfinite(x) and x > 0 for x in values):
+        raise ValueError("Need at least two lit edge samples")
+    ratios = [b / a for a, b in itertools.pairwise(values)]
+    i = int(np.argmax(ratios))
+    return i + 1, ratios[i]
+
+
 def inn(args):
+    ok = True
     for folder in args.folders:
         m, raw, size, times, frames = burst(folder, "cuts", 5)
         strip = inn_patch(m, (3570, 680, 3840, 760))
@@ -353,7 +365,14 @@ def inn(args):
                 med, green = hair_sample(film.frame(m, raw, size, i, patch))
                 line += f" {med:14.2f} {green:12.2f}%"
             print(line)
-    return True
+        if args.check_edge:
+            if len(door) < 32:
+                raise ValueError("Need at least 32 presents to check the jamb")
+            index, ratio = edge_rise([row[-1] for row in door])
+            passed = ratio <= 1.25
+            ok = ok and passed
+            print(f"{folder} jamb {'PASS' if passed else 'FAIL'}  peak ratio {ratio:.3f} at frame {index}")
+    return ok
 
 
 def box_of(args, meta):
@@ -637,6 +656,7 @@ def main():
     one = commands.add_parser("inn")
     one.add_argument("folders", type=Path, nargs="+")
     one.add_argument("--bevel", action="store_true")
+    one.add_argument("--check-edge", action="store_true")
     one = commands.add_parser("specks")
     one.add_argument("folders", type=Path, nargs="+")
     one.add_argument("--step", default="cuts")
