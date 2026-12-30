@@ -1,11 +1,12 @@
 """Enumerate the active save profile and restore only verified files after a replay."""
 
 import fnmatch
+import hashlib
 import os
 import shutil
 import tempfile
 
-from .save_history import digest, keep_session_copy
+from .save_history import archive_session_copies, digest, keep_session_copy
 
 MULTIPLE_PROFILES = "Multiple Steam save profiles. Cannot safely select a profile for automated replay."
 
@@ -119,3 +120,41 @@ def restore(kept, staged_slot, *, folder, current, game_running, now):
         else:
             exchange_save(path, written, identity=staged_slot.get("identity"))
             print(f"{now()} {name}: made in the session, moved to {folder}")
+
+
+def backup_saves(saves, folder):
+    """start: a copy of the save files in folder; their digests, for the marker."""
+    archive_session_copies(folder)
+    shutil.rmtree(folder, ignore_errors=True)
+    os.makedirs(folder)
+    for path, expected in saves.items():
+        backup = os.path.join(folder, os.path.basename(path))
+        shutil.copy2(path, backup)
+        if digest(backup) != expected:
+            raise RuntimeError("Save changed during backup. Nothing staged.")
+    return saves
+
+
+def stage_device_profile(profile, kept, folder, *, game_running, save_files):
+    """Use a backed-up graphics profile for this session only, under normal save recovery."""
+    name = "ff7rebirthdevice.sav"
+    targets = [path for path in kept if os.path.basename(path).lower() == name]
+    if len(targets) != 1 or os.path.basename(profile).lower() != name:
+        raise ValueError("Need one saved device file and a matching graphics profile")
+    target = targets[0]
+    backup = os.path.join(folder, os.path.basename(target))
+    with open(backup, "rb") as original, open(profile, "rb") as trial:
+        before, data = original.read(), trial.read()
+    if not data or len(data) != len(before) or hashlib.sha256(before).hexdigest() != kept[target]:
+        raise ValueError("Graphics profile size or session backup mismatch")
+    staged = tempfile.NamedTemporaryFile(dir=os.path.dirname(target), delete=False)
+    try:
+        with staged as out:
+            out.write(data)
+        if game_running() or save_files().get(target) != kept[target]:
+            raise RuntimeError("Game started or device settings changed before staging")
+        exchange_save(target, kept[target], staged.name)
+    finally:
+        if os.path.exists(staged.name):
+            os.remove(staged.name)
+    return hashlib.sha256(data).hexdigest()[:16]

@@ -309,10 +309,74 @@ def run(log, name, params):
     return {"rc": status, "seconds": elapsed}
 
 
+# These newer recordings exercise the same paths, not the historical frames.
+# None means there is no calibrated replacement in this capture set.
+ARCHIVE_REPLAYS = {
+    "probes": "street.probes",
+    "probes_rr": "street.probes_rr",
+    "pt_reference": "street.pt_reference",
+    "pt_lamps": None,
+    "composite": "kalm.ambient",
+    "manager": "kalm.manager",
+    "sun": "street.sun_shadow",
+    "local_shadow": "kalm.local_shadow",
+    "direct_light": "ship.direct_hlsl",
+    "local_shadow_f7739": "ship.local_shadow",
+    "ao": "kalm.ao",
+    "albedo": "kalm.albedo",
+    "shadow_group": "kalm.shadow_group",
+    "masked_scene": "street.masked_scene",
+    "masked_scene_lists": "street.masked_split",
+    "keep": None,
+    "flat_group": "street.flat",
+    "rt": "kalm.stream",
+    "draws": "kalm.draws",
+    "survey": "kalm.survey",
+    "masks": "kalm-g3043.masks",
+    "cut": "kalm.stream",
+    "cut_flat": "ship.cut",
+    "decode": "kalm.stream",
+    "sss_guide": "kalm.sss_guide",
+    "view_layout": "view_layout",
+    "pass": "pass",
+    "direct_light_hlsl": "ship.direct_hlsl",
+}
+
+
+def archive_commands(root, log, commands):
+    archived = {
+        name
+        for name, kind, *_ in (line.split() for line in (HERE.parent / "gpu_cases.txt").read_text().splitlines())
+        if kind == "archived"
+    }
+    if archived != ARCHIVE_REPLAYS.keys():
+        raise ValueError(f"Update archive mapping for {sorted(archived ^ ARCHIVE_REPLAYS.keys())}")
+    extra = dict(
+        [
+            scene_test(root, log, "street", "probes", "probes"),
+            scene_test(
+                root,
+                log,
+                "street",
+                "sun_shadow",
+                "sun_shadow",
+                "--compare-only",
+                "--shadow-draws",
+                root / "street-shadow-draws",
+            ),
+            scene_test(root, log, "ship", "local_shadow", "local_shadow", "--compare-only"),
+        ]
+    )
+    available = commands | extra
+    return {key: available[key] for key in ARCHIVE_REPLAYS.values() if key is not None}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("captures", type=Path)
     parser.add_argument("--log", type=Path, default=BUILD / "capture_set")
+    parser.add_argument("--archive-replays", action="store_true", help="run newer counterparts of archived tests")
+    parser.add_argument("--probe-diagnostics", action="store_true", help="compare probe convergence on two scenes")
     parser.add_argument("--list", action="store_true")
     parser.add_argument("--only", nargs="+", help="case names or wildcards, e.g. 'street.*'")
     parser.add_argument("-j", "--jobs", type=int, default=4, help="cases at once (timings always run alone)")
@@ -331,6 +395,22 @@ def main():
     cpu = dict(cpu_checks(root))
     gpu = dict(gpu_checks(root)) | dict(scene_checks(root, args.log.resolve()))
     commands = cpu | gpu
+    if args.probe_diagnostics:
+        if args.archive_replays or args.cut_option or args.player_profile or args.player_noise or args.direct_only:
+            parser.error("--probe-diagnostics requires a separate validation run")
+        commands = dict(
+            [
+                scene_test(root, args.log.resolve(), "street", "probes", "probes"),
+                scene_test(root, args.log.resolve(), "street", "probes_long", "probes", "--long-warmup"),
+                scene_test(root, args.log.resolve(), "kalm", "probes", "probes"),
+            ]
+        )
+        gpu.update(commands)
+    if args.archive_replays:
+        if args.cut_option or args.player_profile or args.player_noise or args.direct_only:
+            parser.error("--archive-replays requires a separate validation run")
+        commands = archive_commands(root, args.log.resolve(), commands)
+        print("No counterpart:", *(k for k, v in ARCHIVE_REPLAYS.items() if v is None))
     if args.cut_option:
         key, cmd = scene_test(
             root,
@@ -368,7 +448,7 @@ def main():
         return 0
     if not root.is_dir():
         parser.error(f"Capture directory missing: {root}")
-    if commands.keys() & gpu.keys():
+    if args.archive_replays or commands.keys() & gpu.keys():
         check_gpu_idle()
         if not args.player_profile:
             os.environ["FF7RT_REQUIRE_GBV"] = "1"
@@ -384,6 +464,17 @@ def main():
             (args.log / "results.json").write_text(json.dumps(ordered, indent=2) + "\n", encoding="utf-8")
     failed = [k for k, v in results.items() if v["rc"]]
     print(f"{len(results) - len(failed)} / {len(results)} passed", flush=True)
+    if args.archive_replays and not args.only:
+        coverage = {
+            case: {"replay": key, "rc": results[key]["rc"] if key else None} for case, key in ARCHIVE_REPLAYS.items()
+        }
+        (args.log / "archive.json").write_text(json.dumps(coverage, indent=2) + "\n", encoding="utf-8")
+        print(
+            sum(row["rc"] == 0 for row in coverage.values()),
+            "of",
+            len(coverage),
+            "archived paths covered by newer inputs",
+        )
     if failed:
         print("Failed", *failed)
     return int(bool(failed))

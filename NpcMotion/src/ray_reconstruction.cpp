@@ -144,6 +144,7 @@ struct WrittenTexture {
 // NON_PIXEL_SHADER_RESOURCE as DLSS reads its inputs. Given while that add-on's RR form of its reflections runs and its
 // count of writes moves on (a stale texture, after two evaluations with no new write, is not given).
 using TexturePins = ff7r::gpu::RecordingPins<ComPtr<ID3D12Resource>>;
+WrittenTexture g_hit_written, g_sss_written;
 TexturePins g_hit_uses, g_sss_uses, g_blur_uses, g_sharp_uses;
 
 ID3D12Resource* PinAcquired(TexturePins& pins, uint32_t ticket, void* texture) {
@@ -154,9 +155,8 @@ ID3D12Resource* PinAcquired(TexturePins& pins, uint32_t ticket, void* texture) {
 }
 
 ID3D12Resource* RayTracingHitDistance(uint32_t ticket) {
-  static WrittenTexture written;
   ComPtr<ID3D12Resource> owned;
-  auto* hit = written.Take(ff7r::links::AcquireHitDistance(), 2, owned);
+  auto* hit = g_hit_written.Take(ff7r::links::AcquireHitDistance(), 2, owned);
   if (hit) g_hit_uses.Pin(ticket, owned);
   return hit;
 }
@@ -166,9 +166,8 @@ ID3D12Resource* RayTracingHitDistance(uint32_t ticket) {
 // - colour before it), 0 off subsurface materials, written at that pass's last draw. Only this frame's is given: a
 // frame with no subsurface pixel on screen has no such pass, and the last frame's guide would be of another picture.
 ID3D12Resource* RayTracingSubsurfaceGuide(uint32_t ticket) {
-  static WrittenTexture written;
   ComPtr<ID3D12Resource> owned;
-  auto* guide = written.Take(ff7r::links::AcquireSubsurfaceGuide(), 0, owned);
+  auto* guide = g_sss_written.Take(ff7r::links::AcquireSubsurfaceGuide(), 0, owned);
   if (guide) g_sss_uses.Pin(ticket, owned);
   return guide;
 }
@@ -1280,6 +1279,26 @@ void Shutdown() {
   g_in_cut = false;
   if (g_params != nullptr && g_ngx.destroy != nullptr) g_ngx.destroy(g_params);
   g_params = nullptr;
+  // A subsequent device must reacquire NGX exports, capabilities and parameters.
+  // Keep user settings, but no decisions or completion tickets from the old device.
+  g_ngx = {};
+  g_initialized = g_unavailable = g_failed = false;
+  g_one_view = g_cut_away = false;
+  g_card_mb = 0;
+  g_view_setting = kPresetAuto;
+  g_preset = 0;
+  g_does_not_run = false;
+  g_game_recreated = false;
+  g_key = g_failed_key = {};
+  g_failed_at = g_evaluations = g_ran = g_fallbacks = 0;
+  g_timed = g_own_camera = g_before_packed = g_before_wide = 0;
+  g_pending = false;
+  g_pending_frames = g_new_width = g_new_height = g_new_frames = 0;
+  g_reset_next = true;
+  g_last_fallback.clear();
+  g_status = g_wanted ? "waiting for the game's DLSS" : "off";
+  g_hit_written = g_sss_written = {};
+  SetTestHitDistance(false, nullptr);
   guides::Shutdown();
   for (auto* pins : {&g_hit_uses, &g_sss_uses, &g_blur_uses, &g_sharp_uses}) *pins = {};
   g_markers = {};
@@ -1287,6 +1306,8 @@ void Shutdown() {
   for (int i = 0; i < 3; ++i) {
     if (g_gbuffer[i] != nullptr) g_gbuffer[i]->Release();
     g_gbuffer[i] = nullptr;
+    g_gbuffer_format[i] = DXGI_FORMAT_UNKNOWN;
+    g_state[i] = 0;
     g_tracked[i] = nullptr;
   }
 }

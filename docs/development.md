@@ -74,6 +74,12 @@ Run `python tools/check_contracts.py` to check these against the inventory.
 
 ## Session recovery
 
+[ReplayJournal](../tools/session/replay.py) owns the durable transitions. The caller holds the
+profile lock while staging a slot, requesting a launch or verifying restoration. Staging starts
+without process IDs from earlier launches. A pending dispatch delays recovery without authorizing
+a close. Only a successful launch records a new Steam request. A failed restore leaves the
+original journal available for another attempt.
+
 Discovery checks both local and OneDrive save roots. Paths to the same directory count once. Distinct populated profiles block staging and recovery, even for the same account.
 
 Start, close and recovery share a Windows mutex keyed by the profile roots. A competing runner stops
@@ -166,6 +172,8 @@ lighting profile checks. The changed sky and lamp samples also appear in the pre
 The numeric samples in `direct_history_crowd` and `seen_player` varied despite passing assertions.
 Inspect their diff, including the eye and face measurements, before accepting changes. No tolerance
 or exclusion was added. Historical missing captures do not count as passes.
+Run the [archived regression counterparts](../RayTracing/docs/lighting-tests.md#archived-regression-counterparts)
+separately on a machine with the private exports. The replay report preserves the original baseline gaps.
 
 ### Compare repeated lighting runs
 

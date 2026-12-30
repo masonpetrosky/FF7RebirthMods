@@ -194,6 +194,7 @@ through reconstruction. Confirm a promising change on uninterrupted full frames 
 ## In-Game Performance, Noise & Visual Sessions
 - `tools/tests/test_save_recovery.py` checks ambiguous profiles, interrupted staging, corrupted backups and marker recovery on Windows with synthetic files. Automated replay requires one Steam save profile. If verification fails, preserve `build/game_session.json` and `build/saves_kept/` together for recovery. Never clear a marker before checking the original hashes.
 - `tools/session/lifecycle.py` drives startup, title input, world readiness and exit checks under the caller’s profile lock.
+- `tools/session/replay.py` owns staging, cancellation, Steam dispatch and verified recovery transitions under the profile lock.
 - `tools/session/journal.py` owns the Windows profile mutex and atomic recovery marker. `tools/session/profile.py` discovers the save set and verifies file identity during restore.
 - `tools/session/save_history.py` retains displaced files across replays. Before the next backup, each `session-*` copy moves to `build/save_history/<SHA-256>/<original filename>`. Identical revisions share a copy. History stays local until manually removed.
 - `tools/session/steam.py` parses the Steam log and matches launches to session requests.

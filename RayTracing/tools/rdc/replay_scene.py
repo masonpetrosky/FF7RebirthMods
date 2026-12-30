@@ -59,6 +59,14 @@ def texture_reader(comp):
     return texture
 
 
+def check_sun_reference(attenuation):
+    """The native comparison needs >100,000 lit pixels even after shadow edges are excluded."""
+    # sun_shadow_test reads visibility from byte two of each four-byte texel.
+    lit = sum(value >= 250 for value in attenuation.read_bytes()[2::4])
+    if lit <= 100_000:
+        raise ValueError(f"{attenuation} has only {lit} fully lit pixels. Choose a sunlit capture.")
+
+
 class Scene:
     """Bound resources for one captured view, shared by its offline checks."""
 
@@ -246,6 +254,7 @@ class Scene:
             raise ValueError(f"Expected a single directional light, found {self.suns}")
         sun = self.suns[0]
         if test == "sun_shadow":
+            check_sun_reference(self.visibility(sun))
             params = [self.visibility(sun), self.uniforms(sun)]
             if args.compare_only:
                 params.append("--compare-only")
@@ -261,6 +270,8 @@ class Scene:
             params += self.chain
         if test == "player":
             params += self.player_arguments()
+        elif test == "probes" and args.long_warmup:
+            params.append("--long-warmup")
         elif test == "probes_rr":
             params += [
                 "--rr-only",
@@ -366,6 +377,7 @@ def main():
     parser.add_argument("--shadow-draws", type=Path)
     parser.add_argument("--draws", type=Path, help="override the base pass, for example with export_meshlet_draws")
     parser.add_argument("--environment", type=Path, help="the prefix of the frame that lends its environment")
+    parser.add_argument("--long-warmup", action="store_true", help="1024 full updates for the probes hysteresis check")
     parser.add_argument("--compare-only", action="store_true")
     parser.add_argument("--detail-sun", action="store_true", help="save the directional shadow hit records")
     parser.add_argument("--albedo-image", action="store_true", help="write primary-hit colour pairs and tile IDs")
@@ -417,6 +429,8 @@ def main():
     parser.add_argument("--bounce-test", type=int, help="probes_test cache diagnostic bit mask on player replays")
     parser.add_argument("--pt-test-bits", type=int, default=0, help="path_indirect.hlsl's test bits on player replays")
     args = parser.parse_args()
+    if args.long_warmup and "probes" not in args.tests:
+        parser.error("--long-warmup requires probes")
     if args.player_profile and (args.gbv or os.environ.get("FF7RT_REQUIRE_GBV") == "1"):
         parser.error("run timing separately from GPU validation")
     wanted = args.player_profile or args.player_noise or args.player_images or args.bounce_test is not None

@@ -254,7 +254,7 @@ def test_save_recovery(root):
             return result
 
         shutil_copy = shutil.copy2
-        with patch.object(game.shutil, "copy2", side_effect=cloud_during_copy), raises(RuntimeError):
+        with patch.object(shutil, "copy2", side_effect=cloud_during_copy), raises(RuntimeError):
             game.settle_saves()
         with raises(RuntimeError):
             game.settle_saves()
@@ -293,8 +293,8 @@ def test_save_recovery(root):
             raise OSError("copy interrupted")
 
         with (
-            patch.object(game.shutil, "copyfile", partial_copy),
-            patch.object(game, "discard_pending_copy"),
+            patch.object(shutil, "copyfile", partial_copy),
+            patch.object(game.replay, "discard_pending_copy"),
             raises(OSError),
         ):
             game.bring_save(source)
@@ -310,7 +310,7 @@ def test_save_recovery(root):
 
             with (
                 patch.object(game.os, "rename", interrupt),
-                patch.object(game, "discard_pending_copy"),
+                patch.object(game.replay, "discard_pending_copy"),
                 raises(KeyboardInterrupt),
             ):
                 game.bring_save(source)
@@ -385,6 +385,36 @@ def test_save_recovery(root):
         assert staged.read_bytes() == b"replaced by cloud" and cloud.read_bytes() == b"cloud slot"
 
 
+def test_dispatch_interruption():
+    """A crash between the OS call and confirmation grants no process ownership."""
+    previous = {"games": [[99, 1]], "asked": [game.time.time() - 100]}
+    kept = {"slot.sav": "original"}
+    records = [previous]
+    replay = game.replay.ReplayJournal(lambda: records[-1], records.append)
+    replay.reserve(kept)
+    assert records[-1] == {"saves": kept}
+
+    def interrupt():
+        raise InterruptedError("OS rejected launch")
+
+    with TestCase().assertRaises(InterruptedError):
+        replay.dispatch(kept, previous, False, interrupt)
+    assert records[-1] == {"saves": kept}
+
+    def crash():
+        raise SystemExit(17)
+
+    with TestCase().assertRaises(SystemExit):
+        replay.dispatch(kept, previous, False, crash)
+    pending = records[-1]
+    assert set(pending) == {"saves", "dispatching"} and game.launch_pending(pending)
+    with TestCase().assertRaises(RuntimeError):
+        replay.restore(pending, lambda *_: None, lambda: {})
+    assert records[-1] is pending and pending["saves"] == kept
+    assert replay.restore(pending, lambda *_: None, lambda: kept)
+    assert records[-1] == {}
+
+
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[2] == "--interrupt":
         interrupted_runner(Path(sys.argv[1]))
@@ -395,5 +425,6 @@ if __name__ == "__main__":
         tempfile.TemporaryDirectory(prefix="save_recovery_") as directory,
         patch.dict(os.environ, LOCALAPPDATA=directory),
     ):
+        test_dispatch_interruption()
         test_save_recovery(directory)
     print("Save recovery tests passed")

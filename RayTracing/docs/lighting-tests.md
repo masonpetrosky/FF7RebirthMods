@@ -1024,10 +1024,62 @@ each independent case with `--list` and accepts filters such as
 python RayTracing/tools/rdc/replay_capture_set.py captures/guided-rt --log RayTracing/build/dec23
 ```
 
-The suite runs the CPU recognizers and lamp replay first. The rest
-run serially with GPU validation. The two `direct_hlsl` cases write
+### Archived regression counterparts
+
+To exercise paths for which the older frame exports are missing, run this separate selection
+from the repository root with the same prerequisites and an empty output folder.
+
+```powershell
+python RayTracing/tools/rdc/replay_capture_set.py captures/guided-rt --archive-replays --log RayTracing/build/archive-check
+```
+
+Use `--list` to inspect the selection without running it. The runner checks its mapping
+against every archived entry in [the inventory](../tools/gpu_cases.txt). The 23 replay commands
+exercise 26 paths because Kalm streaming checks cut, decode and ray tracing together, and the
+ship lamp comparison runs both the shader and independent CPU reference. Each command
+must succeed. `results.json` reports execution and timing. `archive.json` maps each older case
+to its counterpart and exit code. Null entries identify gaps. Retain the per-case logs with both
+reports. The newer scenes have different pixels and cannot replace the original baselines.
+
+| Missing counterpart | Evidence still needed |
+|---|---|
+| `pt_lamps` | A lamp-lit deck capture with measured sky and independently calibrated diffuse thresholds |
+| `keep` | A capture with matching survey, depth, view and actor draws for the keep test |
+
+Only a complete selection writes `archive.json`. Use `--only` for diagnosis. The street sun
+case runs the shadow comparison with off-screen casters. It does not exercise the original
+Kalm frame scheduling sequence. The Kalm inn export has no fully lit pixels in the sun
+reference, so the runner rejects it before launching the sun comparison.
+
+For the experimental probe checks run `--probe-diagnostics` in place of `--archive-replays`
+with a new log folder. This compares Kalm and the street with the original 256-update
+warm-up and repeats the street check with 1,024 full updates for the hysteresis experiment.
+All thresholds stay fixed. Scene-dependent failures here require investigation before they
+can be attributed to a code change.
+
+#### First comparison on the local exports
+
+Across the initial run and targeted shadow reruns, 20 of the 23 selected commands passed.
+These runs exercise historical assertions on different scenes. They establish current failures
+on those inputs but cannot establish when a difference was introduced.
+
+- `street.probes` measured 1.30% median change in converged light against the fixed
+  hysteresis method (limit 1%). With 1,024 updates this was 1.31%. The separate Kalm
+  diagnostic also missed reference, scroll and drift checks.
+- `street.sun_shadow` reported 106,241 mask cells different from the decoded reference
+  and 34,507 false shadows among 644,870 shadowed pixels. Check the mask inputs and
+  caster lists before attributing a difference to the lighting shader.
+- `ship.local_shadow` found 1,229 pixels lit in the game among 6,831 shadowed pixels.
+  Inspect the light uniforms for draws 18825 and 19030 against the original capture.
+
+The three cases still return failure. The regular required suite and its saved baselines
+are independent of this comparison.
+
+### Full capture set
+
+The suite uses up to four workers by default. GPU cases run with validation. The two `direct_hlsl` cases write
 new lamp and sun planes with the captured lamp textures, then check
-them against the NumPy implementation. The six `ambient` cases test
+them against the NumPy implementation. The eight `ambient` cases test
 native diffuse and specular composition. `player` checks input coverage
 and diffuse bounds on the selected character and scenery kernels.
 `kalm.cuts` cuts to the inn's view again and again and holds the

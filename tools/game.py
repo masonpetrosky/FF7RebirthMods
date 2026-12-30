@@ -47,13 +47,10 @@ No Esc is ever sent (the Claude app takes a system-wide Esc as its Stop). Exit c
 import argparse
 import ctypes
 import glob
-import hashlib
 import os
 import re
-import shutil
 import subprocess
 import sys
-import tempfile
 import time
 import winreg
 import xml.etree.ElementTree as ET
@@ -62,15 +59,14 @@ from ctypes import wintypes
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from cpu_tools import crash_offset, hang_dump
 from perf_session import GAME, GAME_DIR, bring_game_to_front, game_in_front, game_running, game_windows, tap
-from session import journal, lifecycle, profile
+from session import journal, lifecycle, profile, replay
 from session.journal import SessionBusy
 from session.lifecycle import CAPTURE_OFF_LINE as CAPTURE_OFF_LINE
 from session.lifecycle import SESSION_OFF_LINE as SESSION_OFF_LINE
 from session.lifecycle import STUCK_EXIT_LINE as STUCK_EXIT_LINE
 from session.lifecycle import WORLD_LINE as WORLD_LINE
 from session.lifecycle import title_inputs as title_inputs
-from session.profile import exchange_save
-from session.save_history import archive_session_copies, digest
+from session.save_history import digest as digest
 from session.steam import (
     ASKED_TO,
     LAUNCH_GRACE,
@@ -217,69 +213,18 @@ def save_files():
     return profile.save_files(SAVE_FOLDERS, WINDOW_SETTINGS)
 
 
+def replay_journal():
+    return replay.ReplayJournal(read_marker, write_marker)
+
+
 def keep_saves():
-    """start: a copy of the save files in SAVES_KEPT; their digests, for the marker."""
-    saves = save_files()
     if "saves" in read_marker():
         raise RuntimeError("Previous session still needs its backup")
-    archive_session_copies(SAVES_KEPT)
-    shutil.rmtree(SAVES_KEPT, ignore_errors=True)
-    os.makedirs(SAVES_KEPT)
-    for path, expected in saves.items():
-        backup = os.path.join(SAVES_KEPT, os.path.basename(path))
-        shutil.copy2(path, backup)
-        if digest(backup) != expected:
-            raise RuntimeError("Save changed during backup. Nothing staged.")
-    return saves
+    return profile.backup_saves(save_files(), SAVES_KEPT)
 
 
 def bring_save(path):
-    """start --save: a test place's save (build/test_saves) into the first free slot from 28, after keep_saves, so close
-    takes it out again."""
-    marker = read_marker()
-    saves = marker.get("saves")
-    if not saves:
-        return None
-    folder = os.path.dirname(next(name for name in saves if name.lower().endswith(".sav")))
-    expected = digest(path)
-    # Only a verified file may ever have a .sav name. Keep the file identity across
-    # Windows rename so even a competing cloud save with identical bytes is safe.
-    with tempfile.NamedTemporaryFile(dir=folder, prefix="ff7stage-", suffix=".tmp", delete=False) as staged:
-        temporary = staged.name
-    try:
-        identity = os.stat(temporary).st_ino
-        if not identity:
-            os.remove(temporary)
-            raise RuntimeError("Cannot verify staged file identity")
-        marker["pending_copy"] = {"name": os.path.basename(temporary), "identity": identity}
-        write_marker(marker)
-        shutil.copyfile(path, temporary)
-        if digest(temporary) != expected:
-            raise RuntimeError("Test save changed while staging")
-        for slot in range(28, 100):
-            target = os.path.join(folder, f"ff7rebirth{slot:03d}.sav")
-            if os.path.lexists(target):
-                continue
-            marker["staged_slot"] = {"path": target, "digest": expected, "identity": identity}
-            write_marker(marker)
-            try:
-                os.rename(temporary, target)
-            except FileExistsError:
-                continue
-            marker.pop("pending_copy")
-            write_marker(marker)
-            return os.path.basename(target)
-        return None
-    finally:
-        discard_pending_copy(folder, marker.get("pending_copy"))
-
-
-def discard_pending_copy(folder, pending):
-    if not pending or not re.fullmatch(r"ff7stage-[\w-]+\.tmp", pending["name"]):
-        return
-    path = os.path.join(folder, pending["name"])
-    if os.path.lexists(path) and os.stat(path, follow_symlinks=False).st_ino == pending["identity"]:
-        os.remove(path)
+    return replay_journal().stage_slot(path)
 
 
 def save_time(path):
@@ -427,53 +372,31 @@ def wake_screen():
         time.sleep(0.05)
 
 
-def stage_device_profile(profile):
-    """Use a backed-up graphics profile for this session only, under normal save recovery."""
-    kept = read_marker().get("saves", {})
-    name = "ff7rebirthdevice.sav"
-    targets = [path for path in kept if os.path.basename(path).lower() == name]
-    if len(targets) != 1 or os.path.basename(profile).lower() != name:
-        raise ValueError("Need one saved device file and a matching graphics profile")
-    target = targets[0]
-    backup = os.path.join(SAVES_KEPT, os.path.basename(target))
-    with open(backup, "rb") as original, open(profile, "rb") as trial:
-        before, data = original.read(), trial.read()
-    if not data or len(data) != len(before) or hashlib.sha256(before).hexdigest() != kept[target]:
-        raise ValueError("Graphics profile size or session backup mismatch")
-    staged = tempfile.NamedTemporaryFile(dir=os.path.dirname(target), delete=False)
-    try:
-        with staged as out:
-            out.write(data)
-        if game_running() or save_files().get(target) != kept[target]:
-            raise RuntimeError("Game started or device settings changed before staging")
-        exchange_save(target, kept[target], staged.name)
-    finally:
-        if os.path.exists(staged.name):
-            os.remove(staged.name)
-    print(f"{now()} temporary graphics profile {hashlib.sha256(data).hexdigest()[:16]}", flush=True)
+def stage_device_profile(path):
+    fingerprint = profile.stage_device_profile(
+        path, read_marker().get("saves", {}), SAVES_KEPT, game_running=game_running, save_files=save_files
+    )
+    print(f"{now()} temporary graphics profile {fingerprint}", flush=True)
 
 
 def prepare_replay(args, previous):
     """Back up the profile and resolve a requested slot before any launch request."""
     saves = keep_saves()
     # A failed slot copy must be recoverable without attributing a launch to Steam.
-    if saves:
-        write_marker({**previous, "saves": saves})
+    transaction = replay_journal()
+    transaction.reserve(saves)
     if args.save:
         slot = bring_save(args.save)
         if slot is None:
             if saves:
-                write_marker(previous)
+                transaction.cancel(previous)
             print(f"{args.save}: no save folder or no free slot: nothing started")
             return None
         if args.load_row is None and not args.title:
             args.load_row = row_of(slot)
             if args.load_row is None:
                 # No game was launched. Leave any concurrent profile changes alone.
-                staged = read_marker()["staged_slot"]
-                if os.path.exists(staged["path"]) and digest(staged["path"]) == staged["digest"]:
-                    exchange_save(staged["path"], staged["digest"], identity=staged["identity"])
-                write_marker(previous)
+                transaction.cancel(previous)
                 print(f"{slot}: missing or ambiguous save timestamp. Nothing started.")
                 return None
         print(f"{now()} {os.path.basename(args.save)} in as {slot} for the session, row {args.load_row}", flush=True)
@@ -482,26 +405,12 @@ def prepare_replay(args, previous):
 
 def dispatch_replay(args, saves, previous):
     """Only a successful Steam dispatch can confer ownership of a later process."""
-    launch = {"saves": saves}
-    if args.save:
-        launch["staged_slot"] = read_marker()["staged_slot"]
     if getattr(args, "device_profile", None):
         stage_device_profile(args.device_profile)
     wake_screen()
     if game_running():
         raise RuntimeError("Game started during staging. Left it alone and retained recovery data.")
-    started = time.time()
-    # A crash during ShellExecute must delay recovery, but cannot authorize
-    # close. The owner record remains until the profile has been restored.
-    write_marker({**launch, "dispatching": started})
-    try:
-        os.startfile(STEAM_URL)
-    except OSError:
-        write_marker(launch)
-        raise
-    launch["asked"] = [t for t in previous.get("asked", []) if started - t < 86400.0] + [started]
-    write_marker(launch)
-    return started
+    return replay_journal().dispatch(saves, previous, bool(args.save), lambda: os.startfile(STEAM_URL))
 
 
 @session_lock()
@@ -575,20 +484,7 @@ def settle_saves():
     if launch_pending(marker) or game_running():
         print("Game running or Steam launch pending. Preserved the recovery marker and backup. Retry close later.")
         return False
-    kept = marker.pop("saves", None)
-    if kept is not None:
-        marker.pop("dispatching", None)
-        pending = marker.pop("pending_copy", None)
-        if pending and kept:
-            folder = os.path.dirname(next(name for name in kept if name.lower().endswith(".sav")))
-            discard_pending_copy(folder, pending)
-        staged_slot = marker.pop("staged_slot", None)
-        put_back_saves(kept, staged_slot)
-        restored = save_files()
-        if any(restored.get(path) != expected for path, expected in kept.items()):
-            raise RuntimeError("Save verification failed. Preserving the recovery marker.")
-        write_marker(marker)
-    return True
+    return replay_journal().restore(marker, put_back_saves, save_files)
 
 
 def write_dump(pid):

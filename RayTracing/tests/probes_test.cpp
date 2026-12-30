@@ -41,6 +41,7 @@
 //   the checks after it then start n - 1 frames later)]
 //   [--hysteresis <a texel's share of its previous value: probes::Settings's, 0.97; with each texel's own, the least>]
 //   [--fixed-hysteresis: build 6's, every texel at --hysteresis (probes build 7's own is the default)]
+//   [--long-warmup: use 1024 instead of 256 full probe updates for the hysteresis comparison]
 //   [--one-bounce-diagnosis: probes build 7's checks below with one bounce (a diagnosis, not a check)]
 //   [--more-chains <survey reference>[,<survey reference>...]: the frame's other environment chains
 //   (tools/export_chains_f8775.sh; tests/gi_scene.hpp's more_surveys), so that the tests' scene holds the whole view;
@@ -237,6 +238,7 @@ int main(int argc, char** argv) {
   uint32_t gone_lamps = 0;
   bool gone_live = false;
   bool adaptive = ff7rt::probes::Settings{}.adaptive_hysteresis;  // --fixed-hysteresis: build 6's
+  bool long_warmup = false;
   bool one_bounce_diagnosis = false;  // --one-bounce-diagnosis: probes build 7's checks with one bounce (a diagnosis)
   bool gather = false;                // --gather: step 1, reported beside the probes' own light
   int gather_hits = 1;                // --gather-hits 2: a bounce more traced before the probes take the rest
@@ -373,6 +375,7 @@ int main(int argc, char** argv) {
       gone_lamps = static_cast<uint32_t>(std::max(0, std::atoi(argv[++i])));
     if (std::string(argv[i]) == "--gone-live") gone_live = true;
     if (std::string(argv[i]) == "--fixed-hysteresis") adaptive = false;
+    if (std::string(argv[i]) == "--long-warmup") long_warmup = true;
     if (std::string(argv[i]) == "--one-bounce-diagnosis") one_bounce_diagnosis = true;
     if (std::string(argv[i]) == "--gather") gather = true;
     if (std::string(argv[i]) == "--specular-reference" && i + 1 < argc) specular_reference = argv[++i];
@@ -2462,11 +2465,12 @@ int main(int argc, char** argv) {
       every.one_bounce = game_schedule.one_bounce = fixed_every.one_bounce = fixed_schedule.one_bounce = true;
       std::printf("(probes build 7's checks below with one bounce: a diagnosis)\n");
     }
+    if (long_warmup) std::printf("Hysteresis check: 1024 full updates before the 64 scheduled frames\n");
     const auto converged = [&](const ff7rt::probes::Settings& e, const ff7rt::probes::Settings& g) {
       ff7rt::probes::Shutdown();
       if (!ff7rt::probes::Initialize(gpu.device, ff7rt::probes::kProbes, ff7rt::probes::kMaxRays, &error)) return false;
       give_day_lamps();
-      update(e, 256, camera);
+      update(e, long_warmup ? 1024 : 256, camera);
       update(g, 64, camera);
       return true;
     };

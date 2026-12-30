@@ -11,6 +11,9 @@ can [resume in either direction](TextureUpscaler/docs/perf-testing.md#interrupte
 Ray Reconstruction [tracks command list completion](NpcMotion/docs/ray-reconstruction.md#command-list-completion-2026-12-30).
 [Probe lists, direct light, water and reflections](RayTracing/docs/map.md#runtime-ownership) pin resources
 until their GPU markers complete. Ray Reconstruction holds independent references to hit distance, subsurface, blur and pre-blur color until its own list finishes.
+[Replay recovery](tools/session/replay.py) owns durable transitions under the profile lock.
+[Archived test counterparts](RayTracing/docs/lighting-tests.md#archived-regression-counterparts) use newer
+local recordings and keep their results separate from the original baselines.
 The vegetation patch queue now limits pending jobs and retained payload.
 
 Session tools now [reserve profiles across checkouts and defer recovery during Steam launches](docs/development.md#session-recovery).

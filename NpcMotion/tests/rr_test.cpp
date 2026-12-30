@@ -22,6 +22,7 @@
 #include <cmath>
 #include <cstdio>
 #include <limits>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -325,7 +326,7 @@ int wmain(int argc, wchar_t** argv) {
   bool readable = false;   // the G-buffer's state: shader resource or render target
   float jitter = 1.0f;     // the jitter's scale (0: none, for an input pattern fixed to the render's pixels)
   bool camera_now = true;  // the matrices read this frame (false: an earlier frame's, as in the game's black frames)
-  auto frame = [&](int n, bool base_pass, bool late_event, int guide) {
+  auto frame = [&](int n, bool base_pass, bool late_event, int guide, bool abandon = false) {
     if (base_pass) {
       if (readable)
         for (auto& r : gbuffer) Transition(g.list.Get(), r.Get(), kRead, D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -343,7 +344,16 @@ int wmain(int argc, wchar_t** argv) {
     const bool ran = npcmotion::rr::Evaluate(g.list.Get(), params, 1.0f, &matrices, camera_now, 14.25f);
     if (base_pass && late_event)
       for (auto& r : gbuffer) npcmotion::rr::OnBarrier(r.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, kRead);
-    g.Submit();
+    if (abandon) {
+      // The list starts and ends with readable G-buffers. Discard it without
+      // ever submitting its marker. Previous submitted work is already idle.
+      if (FAILED(g.list->Close()) || FAILED(g.allocator->Reset()) ||
+          FAILED(g.list->Reset(g.allocator.Get(), nullptr))) {
+        throw std::runtime_error("could not discard RR recording");
+      }
+    } else {
+      g.Submit();
+    }
     return ran;
   };
 
@@ -753,6 +763,19 @@ int wmain(int argc, wchar_t** argv) {
   NVSDK_NGX_Parameter_SetF(params, NVSDK_NGX_Parameter_FrameTimeDeltaInMsec, 16.7f);
   printf("Ray Reconstruction status: %s\n", npcmotion::rr::Status().c_str());
 
+  // No same-device timeout can prove that a list will never arrive. Exercise
+  // the actual evaluator's teardown and restart twice with an exhausted ring.
+  for (int cycle = 0; cycle < 2; ++cycle) {
+    bool accepted = true;
+    for (uint32_t i = 0; i < ff7r::gpu::Completion::kSlots; ++i) accepted &= frame(int(i), true, false, 0, true);
+    Check(accepted, "record every RR slot without submission");
+    Check(!frame(20, true, false, 0) && npcmotion::rr::WhyNot().find("GPU completion ring full") != std::string::npos,
+          "abandoned RR recordings block unsafe slot reuse");
+    npcmotion::rr::Shutdown();
+    Check(npcmotion::rr::WhyNot().find("no evaluation") != std::string::npos, "reset clears old RR failure state");
+    npcmotion::rr::OnGameCreate();
+    Check(frame(21, true, false, 0), "fresh RR evaluation after exhausted device state");
+  }
   npcmotion::rr::Shutdown();
   NVSDK_NGX_D3D12_ReleaseFeature(super_resolution);
   NVSDK_NGX_D3D12_DestroyParameters(params);

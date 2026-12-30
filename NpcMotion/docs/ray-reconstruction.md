@@ -35,6 +35,12 @@ shutdown still assumes the host has drained GPU work.
 `rr_completion_test` covers reversed completions, 10,000 recordings with a hole and counter
 exhaustion. `rr_test` holds the first D3D12 list across five laps of the other seven sets,
 then submits it and verifies that the reused word cannot falsely signal completion.
+It also discards eight recorded evaluations without submitting them, checks that the next
+frame falls back because the ring is full, shuts down the evaluator and requires a fresh
+successful evaluation. This runs twice on the same D3D12 device with the game closed.
+Shutdown clears the NGX parameters and initialization state together. Only teardown with
+the old lists discarded or idle can release outstanding slots. Never reclaim them on a timer.
+This test does not simulate a driver reset or physical device removal.
 The Chapter 12 measurement on this PC peaked at two outstanding recordings.
 
 ## Goal
