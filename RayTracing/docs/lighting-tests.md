@@ -1502,6 +1502,18 @@ single texel. Matching two threshold numbers cannot reproduce filtering,
 mesh detail or wind. Leave the shipping settings unchanged. Check the
 actual texture mip and UVs before trying to change coverage across assets.
 
+**Paired filter check.** A diagnostic build ran a second camera ray on the
+same samples in veg-bilin, heading −65.5, pitch −13.8. Interpolate the
+four neighbouring one-bit values around the texel centre with wrapping
+and keep at 0.50. At the default visible threshold the tuft improved
+from 78.41% to 78.88% and from 78.42% to 79.14% agreement. The two
+windows together recovered 375 sites and lost 255. All but six of
+16,026 masked tuft hits used 512 × 512 masks. At visible 0.50 the gain
+was 1.05 and 1.07 percentage points. This small change leaves most of
+the discrepancy. No production filter change. These private dumps replace
+caster distance with negative alternate distance and masked record IDs
+with packed mask sizes. Exclude them from ordinary caster and mesh tests.
+
 ### Stationary palm shadow on the promenade wall
 
 Same save and installed build. Force RR on, fixed game FG 2x. In PT use
