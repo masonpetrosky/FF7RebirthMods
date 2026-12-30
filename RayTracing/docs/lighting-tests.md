@@ -146,8 +146,8 @@ cannot prove every hit or rule out geometry behind it.
 ## Chapter 12 river contacts (2026-12-30)
 
 Private lighting build 8772fcdcba0a2486, 4K HDR, DLSS Performance.
-Use `tools/drive.py` with `ch12_bronco_river.sav`, PT and Frame Limit
-DynamicFG and Limit at zero. The local run is in `captures/river-contact`.
+Use `tools/drive.py` with `ch12_bronco_river.sav`, PT and the installed
+Adaptive FG settings (4× counted near the final stop). The local run is in `captures/river-contact`.
 Freeze separately at each stop, resume before moving. Confirm the camera
 from the log and the waterline visually before using these fixed guides.
 
