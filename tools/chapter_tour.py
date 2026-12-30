@@ -3,6 +3,7 @@
 tools/chapter_tour.py record FOLDER CHAPTER [--rounds 20] [--frames 1] [--settle 40] [--wait 2] [--cuts 40] [--quality]
                              [--modes game,pt] [--also NAME:TOGGLES ...] [--ini KEY=VALUE ...]
 tools/chapter_tour.py opening FOLDER CHAPTER game|default|rt|pt [--cuts 6] [--frames 4] [--quality] [--set TOGGLE=VALUE]
+                             [--addon BUILD] [--device-profile FILE]
 tools/chapter_tour.py specks FOLDER... --cut N [--step cuts] [--box X0,Y0,X1,Y1] [--squares SIZE]
 tools/chapter_tour.py grain FOLDER... --out OUT.png [--worst 6]
 tools/chapter_tour.py dots FOLDER... --out OUT.png [--worst 6] [--game]
@@ -19,7 +20,8 @@ record  starts the cleared game's save (build/test_saves/cleared_ship.sav), goes
         toggles ("whole:path_traced=1,gi=1,sun_scaled=0").
 opening  one lighting from the load, including the first frame of each shot. About 800 MB at 4K with the defaults.
          Use --ini SECTION/KEY=VALUE for other parts of the add-on. As with record, the original settings go back.
-         opening_request.json records the requested changes and add-on hash. Check the log for what actually ran.
+         opening_request.json records the requested changes, add-on hash and optional device profile hash.
+         Check the log for what actually ran.
 specks   bright spots on one present missing from the next, by film.py's rule (over 0.05 PQ). --squares in output
          pixels also counts the two sets of squares away from their rims. The pixel count includes large flashes.
          Brightness and peak difference are in PQ x 1000. Check the same view in cuts first.
@@ -168,6 +170,8 @@ def note_opening(args, sequence):
         sequence=sequence,
         addon_sha256=hashlib.sha256(addon.read_bytes()).hexdigest(),
     )
+    if args.device_profile:
+        request["device_profile_sha256"] = hashlib.sha256(args.device_profile.read_bytes()).hexdigest()
     with (args.folder / "opening_request.json").open("x", encoding="utf-8") as out:
         json.dump(request, out, indent=2)
         out.write("\n")
@@ -211,7 +215,7 @@ def opening(args):
             return check_place.healthy(text[: restored if restored >= 0 else None], first, game_lighting=True)
         return check_place.healthy(text, before)
 
-    if not check_place.replay(args.folder, SAVE, run, settings):
+    if not check_place.replay(args.folder, SAVE, run, settings, addon=args.addon, device_profile=args.device_profile):
         return False
     meta, _, _, times, _ = burst(args.folder, "cuts", args.cuts)
     print(f"{meta['width']}x{meta['height']} {meta['color_space']}, {len(times)} frames from {times[0][1]}")
@@ -529,6 +533,8 @@ def main():
     one.add_argument("--also", nargs="*", action="extend", default=[], metavar="NAME:TOGGLES")
     one.add_argument("--ini", nargs="*", action="extend", default=[], metavar="KEY=VALUE")
     one = commands.add_parser("opening")
+    one.add_argument("--device-profile", type=Path, help="Use a backup ff7rebirthdevice.sav for this recording only")
+    one.add_argument("--addon", type=Path, help="Temporarily use this build with replay backup and restoration")
     one.add_argument("folder", type=Path)
     one.add_argument("chapter", type=int)
     one.add_argument("mode", choices=("game", "default", "rt", "pt"))

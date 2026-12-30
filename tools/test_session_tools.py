@@ -10,6 +10,7 @@ compare_film.py  where a chapter's opening begins in a log full of cuts
 """
 
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -436,7 +437,32 @@ def test_opening(root):
     folder = Path(root) / "opening"
     folder.mkdir()
     (folder / "FF7RebirthMods.addon64").write_bytes(b"abc")
-    request = tour.argparse.Namespace(folder=folder, chapter=2, mode="pt", quality=False, ini=["PathQuality=0"])
+    profile = folder / "ff7rebirthdevice.sav"
+    profile.write_bytes(b"profile")
+    request = tour.argparse.Namespace(
+        folder=folder, chapter=2, mode="pt", quality=False, ini=["PathQuality=0"], device_profile=profile
+    )
+    addon = folder / "FF7RebirthMods.addon64"
+    with (
+        patch.object(
+            sys,
+            "argv",
+            [
+                "chapter_tour.py",
+                "opening",
+                str(folder),
+                "2",
+                "pt",
+                "--addon",
+                str(addon),
+                "--device-profile",
+                str(profile),
+            ],
+        ),
+        patch.object(tour.check_place, "replay", return_value=False) as replay,
+    ):
+        assert tour.main() == 1
+        assert replay.call_args.kwargs == dict(addon=addon, device_profile=profile)
     with patch.object(tour.game, "GAME_DIR", str(folder)):
         tour.note_opening(request, "cuts:4:1:cuts=2,pt_debug=2")
         try:
@@ -452,6 +478,7 @@ def test_opening(root):
         "ini": ["PathQuality=0"],
         "sequence": "cuts:4:1:cuts=2,pt_debug=2",
         "addon_sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        "device_profile_sha256": hashlib.sha256(b"profile").hexdigest(),
     }
     meta = dict(
         width=64,
