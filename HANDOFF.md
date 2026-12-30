@@ -6,6 +6,11 @@ Start with `CLAUDE.md`, `RayTracing/CLAUDE.md` and [the look's rules](RayTracing
 
 ## Engineering changes
 
+[Vegetation and hair recordings](VegetationAndHairFix/CLAUDE.md#recording-lifetime)
+hold replacement pipelines, blend resources and descriptor tables until their own GPU
+work completes. [Offline checks](docs/development.md#hair-and-frame-generation-checks)
+cover a resize with an older list submitted last.
+
 [Street and ship diagnostics](RayTracing/docs/lighting-tests.md#street-and-ship-follow-up)
 cover the shared character mask fix and outstanding shadow comparisons. Water reflection
 passes now have [separate shader includes](RayTracing/docs/map.md) with common CPU/GPU constants.

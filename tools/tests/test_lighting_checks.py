@@ -55,6 +55,14 @@ Our scene fits the view: judged to fit 748 times this window, not to 2
     assert (totals["gi"], totals["reflections"], totals["water"], totals["unfit"]) == (750, 750, 751, 2)
     # The game's light in every seventh frame, or a batch of people left out: the flicker of 2026-12-26.
     for bad, reason in (
+        (
+            rt + "GPU recordings: 42 completed, 1 pending, peak 5, skipped 1 bindings and 0 blends.",
+            "GPU recording unavailable",
+        ),
+        (
+            rt + "GPU recordings: 42 completed, 1 pending, peak 5, skipped 0 bindings and 1 blends.",
+            "GPU recording unavailable",
+        ),
         (rt + "masks copied 533, given back 0, left opaque for want of room 7214", "mask pool exhausted"),
         (rt.replace("fit 748 times this window, not to 2", "fit 640 times this window, not to 110"), "110 of 750"),
         (rt + "Batches left out for want of room: 3; their builds took turns in the scratch 0 times.\n", "3 frames'"),

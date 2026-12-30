@@ -222,6 +222,9 @@ def check_session(
     _, marker, text = log.partition(START)
     if not marker:
         raise ValueError("no soft-edge guide reached RR")
+    for bindings, blends in re.findall(r"GPU recordings: .*?skipped (\d+) bindings and (\d+) blends", text):
+        if int(bindings) or int(blends):
+            raise ValueError(f"GPU recording unavailable: {bindings} bindings and {blends} blends skipped")
     exhausted = sum(map(int, re.findall(r"left opaque for want of room (\d+)", text)))
     if exhausted:
         raise ValueError(f"mask pool exhausted: {exhausted} draws left opaque")

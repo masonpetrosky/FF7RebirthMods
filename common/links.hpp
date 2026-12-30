@@ -205,6 +205,13 @@ inline Link<MotionBlurFn>& MotionBlur() {
   return link;
 }
 
+// The caller owns one reference to the returned texture, never to the scene.
+inline Link<ColorBeforeSoftEdgesFn>& AcquireColorBeforeSoftEdges() {
+  static Link<ColorBeforeSoftEdgesFn> link{L"FF7RebirthVegetationAndHairFix.addon64",
+                                           "FF7VH_AcquireColorBeforeSoftEdges"};
+  return link;
+}
+
 inline Link<ColorBeforeSoftEdgesFn>& ColorBeforeSoftEdges() {
   static Link<ColorBeforeSoftEdgesFn> link{L"FF7RebirthVegetationAndHairFix.addon64", "FF7VH_ColorBeforeSoftEdges"};
   return link;

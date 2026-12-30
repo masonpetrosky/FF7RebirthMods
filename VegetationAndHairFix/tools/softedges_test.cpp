@@ -8,7 +8,9 @@
 // Then frames of random strands and walls, one after another in the same textures, against the same passes worked out
 // on the CPU (Reference), and the colour before them that Ray Reconstruction takes.
 
+#ifndef NOMINMAX
 #define NOMINMAX
+#endif
 #include <windows.h>
 #include <d3d12.h>
 #include <d3d12sdklayers.h>
@@ -292,7 +294,7 @@ struct Frame {
   Frame(Gpu& g, int w, int h, DXGI_FORMAT format) : gpu(g), width(w), height(h), strand_draw(g.device) {
     const auto uw = static_cast<uint32_t>(w), uh = static_cast<uint32_t>(h);
     std::string error;
-    ok = soft.Initialize(gpu.device, &error) && soft.EnsureSize(uw, uh, 0) && strand_draw.pipeline != nullptr;
+    ok = soft.Initialize(gpu.device, &error) && soft.EnsureSize(uw, uh) && strand_draw.pipeline != nullptr;
     if (!ok) std::printf("soft edges: %s\n", error.c_str());
     scene = CreateScene(gpu.device, uw, uh, format, &scene_rtv);
     depth = CreateDepth(gpu.device, uw, uh, &depth_dsv);
@@ -337,11 +339,11 @@ struct Frame {
       for (int y = r.top; y < r.bottom; ++y)
         for (int x = r.left; x < r.right; ++x) At(x, y) = value;
   }
-  void Composite(SoftEdges::Settings settings) {
+  void Composite(SoftEdges::Settings settings, vegfix::Recording* use = nullptr) {
     settings.depth = depth;
     const auto readable = Transition(depth, D3D12_RESOURCE_STATE_DEPTH_WRITE, kRead);
     gpu.cmd->ResourceBarrier(1, &readable);
-    soft.Composite(gpu.cmd, scene, kTarget, settings);
+    soft.Composite(gpu.cmd, scene, kTarget, settings, use);
     const auto back = Transition(depth, kRead, D3D12_RESOURCE_STATE_DEPTH_WRITE);
     gpu.cmd->ResourceBarrier(1, &back);
   }
@@ -1014,8 +1016,43 @@ int CheckRandomFrames(Gpu& gpu) {
     frame.Composite(settings);
     gpu.Submit();
   }
-  if (!frame.soft.EnsureSize(kW / 2, kH, settings.present)) ++failures;
-  frame.soft.ReleaseRetired(settings.present + 8, 8);
+  // Delay a complete blend across a resize. Submit a second recording first,
+  // then poll more often than the old 32-present retirement rule allowed.
+  vegfix::Recordings pool;
+  auto first = pool.Begin(gpu.cmd);
+  if (!first) return failures + 1;
+  frame.soft.Clear(gpu.cmd, first.get());
+  settings = {};
+  settings.snapshot = true;
+  settings.later = true;
+  frame.Composite(settings, first.get());
+  if (first->tables.empty() || !frame.soft.Finish(gpu.cmd, frame.scene, kTarget, first.get())) return failures + 1;
+  std::weak_ptr<void> table = first->tables.front();
+  ID3D12Resource* snapshot = frame.soft.snapshot(DXGI_FORMAT_UNKNOWN, &source, ff7r::gpu::TextureAccess::kAcquire);
+  if (!snapshot || source != frame.scene) return failures + 1;
+  first->Keep(frame.strand_draw.pipeline);
+  gpu.cmd->SetPipelineState(frame.strand_draw.pipeline);
+  frame.strand_draw.pipeline->Release();
+  frame.strand_draw.pipeline = nullptr;
+  first->Close(gpu.cmd);
+  first.reset();
+  if (!frame.soft.EnsureSize(kW / 2, kH)) ++failures;
+
+  Gpu later(gpu.device);
+  auto second = pool.Begin(later.cmd);
+  if (!second) return failures + 1;
+  std::weak_ptr<vegfix::Recording> newer = second;
+  frame.soft.Clear(later.cmd, second.get());
+  second->Close(later.cmd);
+  second.reset();
+  later.Submit();
+  for (unsigned poll = 0; poll < 64; ++poll) pool.Collect();
+  if (table.expired() || !newer.expired()) ++failures;
+  gpu.Submit();
+  pool.Collect();
+  if (!table.expired() || snapshot->GetDesc().Width != kW) ++failures;
+  snapshot->Release();
+  std::printf("delayed blend across resize and reverse submission: %s\n", failures ? "check failures" : "passed");
   return failures;
 }
 

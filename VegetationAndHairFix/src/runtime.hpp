@@ -17,6 +17,7 @@
 #include "common/addon.hpp"
 #include "common/layouts.hpp"
 #include "dxil_patcher.hpp"
+#include "recordings.hpp"
 #include "soft_edges.hpp"
 
 namespace vegfix::runtime {
@@ -27,7 +28,7 @@ using ShaderCode = std::shared_ptr<const std::vector<uint8_t>>;
 // separate settings.
 enum Group { kCharacters, kScenery, kGroupCount };
 constexpr const char* kGroupNames[kGroupCount] = {"character", "scenery"};
-constexpr uint64_t kRetirePresents = 32;
+constexpr uint64_t kSnapshotRequestPresents = 32;
 // The pipeline that fills the layers, and the one for what the pipeline's own draw leaves visible (0: none).
 using LayerPipelines = std::array<uint64_t, 2>;
 // Where the fog pass's pixel shader finds the camera's jitter, this frame's and the last's: in the engine's View
@@ -78,15 +79,17 @@ void ApplyOptions(Group group, const PatchOptions& options);
 void PresentPatches(bool request_trace);
 void RequestTrace();
 PatchStatus ReadPatchStatus();
+void PinPipelines(uint64_t original, Bound& known, Recording& use);
 Bound LookupPipeline(command_list* list, uint64_t handle, pipeline_stage stages);
 void CountTraceDraw(command_list* list);
 void RegisterComposition();
 void InitComposition(device* dev);
 void StopComposition(device* dev);
-void SoftEdgesHousekeeping();
+void SoftEdgesHousekeeping(device* dev);
 void ReportHistory();
 void ReloadResolve();
 SoftStatus ReadSoftStatus();
 }  // namespace vegfix::runtime
 
 extern "C" __declspec(dllexport) int FF7VH_ColorBeforeSoftEdges(int format, void** texture, void** scene);
+extern "C" __declspec(dllexport) int FF7VH_AcquireColorBeforeSoftEdges(int format, void** texture, void** scene);

@@ -198,12 +198,12 @@ void OnDestroyDevice(device* device) {
   StopComposition(device);
 }
 
-void OnPresent(command_queue*, swapchain*, const rect*, const rect*, uint32_t, const rect*) {
+void OnPresent(command_queue* queue, swapchain*, const rect*, const rect*, uint32_t, const rect*) {
   static bool toggle_down = false;
   static bool trace_down = false;
   static bool soft_down = false;
   static bool reload_down = false;
-  SoftEdgesHousekeeping();
+  SoftEdgesHousekeeping(queue->get_device());
   ++g_presents;
   if (KeyPressed(g_config.toggle_key, toggle_down)) g_active = !g_active;
   if (KeyPressed(g_config.soft_key, soft_down)) {
@@ -380,6 +380,7 @@ void Unload() {
 
 // In the combined add-on, NPC Motion's call for the colour before the soft edges comes here directly.
 void Link() {
+  ff7r::links::AcquireColorBeforeSoftEdges().fn = &FF7VH_AcquireColorBeforeSoftEdges;
   ff7r::links::ColorBeforeSoftEdges().fn = &FF7VH_ColorBeforeSoftEdges;
 }
 

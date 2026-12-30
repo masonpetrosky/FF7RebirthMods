@@ -9,6 +9,8 @@
 #include <string>
 #include <vector>
 
+#include "recordings.hpp"
+
 namespace vegfix {
 
 // The native D3D12 side of soft edges: the layers each hair draw goes into, and the compute passes that put the lit
@@ -44,7 +46,7 @@ class SoftEdges {
     // `scene` is ray tracing's noise, which Ray Reconstruction cleans after the blend: another number, over 0, every
     // frame. 0: it is not.
     uint32_t noise = 0;
-    uint64_t present = 0;  // the present count, for what the blend replaces (ReleaseRetired)
+    uint64_t present = 0;  // for motion history
     // Finish follows once the game has drawn what is see-through. Until then `scene` shows no hair where the game's own
     // draw left what lies behind it.
     bool later = false;
@@ -61,12 +63,20 @@ class SoftEdges {
   bool ReplaceResolve(const void* code, size_t size);
   bool initialized() const { return root_signature_ != nullptr; }
 
-  // Makes sure the targets and the lighting levels have this size. Textures replaced by a resize at `present` stay
-  // alive until ReleaseRetired. Returns false if they could not be created.
-  bool EnsureSize(uint32_t width, uint32_t height, uint64_t present);
+  // Replaced resources live through the final recording that referenced them.
+  bool EnsureSize(uint32_t width, uint32_t height);
   bool Matches(uint32_t width, uint32_t height) const;
-  uint32_t width() const { return width_; }  // 0 before the first EnsureSize
-  uint32_t height() const { return height_; }
+  uint32_t width() const {
+    std::lock_guard lock(mutex_);
+    return width_;
+  }
+  uint32_t height() const {
+    std::lock_guard lock(mutex_);
+    return height_;
+  }
+  // Keeps RTV and DSV handles stable through the native draw calls.
+  std::unique_lock<std::mutex> LockLayers(Recording& use, uint32_t width, uint32_t height);
+  uint32_t TakeMissedTables() { return missed_tables_.exchange(0); }
   uint32_t TakeHistoryUsed() {
     return history_used_.exchange(0);
   }  // blends that used the kept light, since the last call
@@ -83,26 +93,26 @@ class SoftEdges {
   // Leaves the add-on's descriptor heap, compute root signature and pipeline bound: the caller puts the game's back.
   // Nothing without a Clear since the last call: the layers are not this frame's.
   void Composite(ID3D12GraphicsCommandList* cmd, ID3D12Resource* scene, D3D12_RESOURCE_STATES scene_state,
-                 const Settings& settings);
+                 const Settings& settings, Recording* use = nullptr);
   // The scene colour whose blend waits for Finish, or null.
   ID3D12Resource* unfinished();
   // Records the last pass on `cmd`, over `scene` as it is now (in `scene_state`, left in it again). The caller puts the
   // game's state back, as after Composite. False: there was nothing to finish in it, and nothing is recorded.
-  bool Finish(ID3D12GraphicsCommandList* cmd, ID3D12Resource* scene, D3D12_RESOURCE_STATES scene_state);
+  bool Finish(ID3D12GraphicsCommandList* cmd, ID3D12Resource* scene, D3D12_RESOURCE_STATES scene_state,
+              Recording* use = nullptr);
   // Clears the layers for a frame (they are in the RENDER_TARGET and DEPTH_WRITE states between passes).
   // Null when disabled for this frame. Forget the previous blend without recording any GPU work.
-  void Clear(ID3D12GraphicsCommandList* cmd);
+  void Clear(ID3D12GraphicsCommandList* cmd, Recording* use = nullptr);
   // The colour before the last blend in the requested upscaler format (UNKNOWN means the scene format).
   // Returns null for an unavailable format, a missed blend or after DropSnapshot. Borrowed in
   // NON_PIXEL_SHADER_RESOURCE.
-  ID3D12Resource* snapshot(DXGI_FORMAT format, ID3D12Resource** scene);
+  ID3D12Resource* snapshot(DXGI_FORMAT format, ID3D12Resource** scene,
+                           ff7r::gpu::TextureAccess access = ff7r::gpu::TextureAccess::kTest);
   // The last blend's snapshot has served its frame: none until the next blend takes one.
   void DropSnapshot();
 
-  // Releases textures retired at least `presents` presents ago (all with presents = 0).
-  void ReleaseRetired(uint64_t present, uint64_t presents);
-
  private:
+  void KeepLayers(Recording& use);
   struct Table {
     D3D12_CPU_DESCRIPTOR_HANDLE cpu;
     D3D12_GPU_DESCRIPTOR_HANDLE gpu;
@@ -128,7 +138,7 @@ class SoftEdges {
   uint32_t rtv_increment_ = 0;
   uint32_t next_table_ = 0;
 
-  std::mutex mutex_;
+  mutable std::mutex mutex_;
   uint32_t width_ = 0, height_ = 0;
   ID3D12Resource* targets_[kTargets] = {};  // the layers
   ID3D12Resource* visible_[kTargets] = {};
@@ -158,11 +168,14 @@ class SoftEdges {
   DXGI_FORMAT snapshot_source_format_ = DXGI_FORMAT_UNKNOWN;
   bool snapshot_allocated_ = false;
   ID3D12Resource* snapshot_scene_ = nullptr;  // only compared, never used; null: no snapshot to give
-  struct Retired {
-    ID3D12Resource* resource;
-    uint64_t present;
-  };
-  std::vector<Retired> retired_;
+  ff7r::gpu::TextureExport exported_[kSnapshots];
+  // Six light levels, resolve and a possible finish on a different list.
+  static constexpr uint32_t kTablesPerBlend = kLevels + 2, kBlends = 16;
+  std::weak_ptr<void> busy_[kBlends];
+  std::shared_ptr<void> pending_finish_;
+  uint32_t finish_table_ = 0;
+  bool ReserveTables(Recording& use);
+  std::atomic<uint32_t> missed_tables_{0};
 };
 
 }  // namespace vegfix

@@ -72,6 +72,6 @@ add_executable(patch_worker_test tools/patch_worker_test.cpp)
 target_include_directories(patch_worker_test PRIVATE src)
 
 add_executable(softedges_test tools/softedges_test.cpp src/soft_edges.cpp ${SHADER_HEADERS})
-target_include_directories(softedges_test PRIVATE src ${SHADER_DIR})
+target_include_directories(softedges_test PRIVATE .. src ${SHADER_DIR})
 target_compile_options(softedges_test PRIVATE ${WARNINGS})
 target_link_libraries(softedges_test PRIVATE d3d12 dxgi)

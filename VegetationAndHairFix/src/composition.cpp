@@ -12,7 +12,7 @@ namespace vegfix::runtime {
 namespace {
 device* owner = nullptr;
 // The present count at NPC Motion's last call to FF7VH_ColorBeforeSoftEdges (0: never): the composite takes a snapshot
-// of the scene colour first while it asks (kRetirePresents presents).
+// of the scene colour first while it asks (kSnapshotRequestPresents presents).
 std::atomic<uint64_t> g_snapshot_asked{0};
 
 vegfix::SoftEdges* g_soft = nullptr;  // created with the device
@@ -56,6 +56,16 @@ uint32_t g_presents_smaller = 0;
 // What the game has bound on a command list: the layers' draws and the soft-edge passes record native commands in
 // the middle of the game's, and put this state back afterwards.
 struct __declspec(uuid("3b8f1f2e-5d0c-4a7e-9c61-2f7e8d4b6a15")) CmdState {
+  std::shared_ptr<Recording> use;
+
+  Recording* Track(command_list* list) {
+    if (!use) {
+      auto* pool = ff7r::OwnData<Recordings>::Of(list->get_device());
+      if (pool) use = pool->Begin(reinterpret_cast<ID3D12GraphicsCommandList*>(list->get_native()));
+    }
+    return use.get();
+  }
+
   uint64_t original = 0;       // the pipeline the game bound
   uint64_t bound = 0;          // the pipeline actually bound: a patched clone or the original
   LayerPipelines layers = {};  // its layer pipelines, if any
@@ -184,7 +194,7 @@ void RunPendingComposite(command_list* cmd_list, CmdState* st) {
   settings.debug = g_soft_debug.load();
   const uint64_t asked = g_snapshot_asked.load();
   settings.present = g_presents.load();
-  settings.snapshot = asked != 0 && settings.present <= asked + kRetirePresents;
+  settings.snapshot = asked != 0 && settings.present <= asked + kSnapshotRequestPresents;
   // (Ray Reconstruction alone asks for the colour before, and it runs where the light is ray-traced. NPC Motion.)
   settings.noise = settings.snapshot ? static_cast<uint32_t>(settings.present) | 0x80000000u : 0;
   // Out of the render-target state nothing see-through is drawn into it any more.
@@ -193,8 +203,9 @@ void RunPendingComposite(command_list* cmd_list, CmdState* st) {
     g_blend_moved_state = st->pending_state;
     ++g_blends_moved;
   }
+  if (!st->Track(cmd_list)) return;
   g_soft->Composite(native, reinterpret_cast<ID3D12Resource*>(st->pending_scene),
-                    static_cast<D3D12_RESOURCE_STATES>(st->pending_state), settings);
+                    static_cast<D3D12_RESOURCE_STATES>(st->pending_state), settings, st->use.get());
   g_unfinished = reinterpret_cast<uint64_t>(g_soft->unfinished());
   if (g_unfinished.load() != 0) ++g_waited;
   RestoreGameState(cmd_list, *st);
@@ -205,10 +216,12 @@ void RunPendingComposite(command_list* cmd_list, CmdState* st) {
 // have read the colour since the blend. Nearly always once a frame, for the depth of field or the upscaler. (Where low
 // resolution smoke comes back over it afterwards, that lies before the hair whole.) The rest of the blend is recorded
 // here, whatever the options say by now: until it is, half the hair is missing.
-void FinishBlend(command_list* cmd_list, const CmdState& st, uint64_t scene, uint32_t state) {
+void FinishBlend(command_list* cmd_list, CmdState& st, uint64_t scene, uint32_t state) {
   if (g_soft == nullptr || cmd_list->get_device() != owner || !g_unfinished.compare_exchange_strong(scene, 0)) return;
+  if (!st.Track(cmd_list)) return;
   if (!g_soft->Finish(reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native()),
-                      reinterpret_cast<ID3D12Resource*>(scene), static_cast<D3D12_RESOURCE_STATES>(state)))
+                      reinterpret_cast<ID3D12Resource*>(scene), static_cast<D3D12_RESOURCE_STATES>(state),
+                      st.use.get()))
     return;
   RestoreGameState(cmd_list, st);
   ++g_finished;
@@ -268,12 +281,14 @@ void DrawLayers(command_list* cmd_list, CmdState* st, Draw&& draw) {
     // Grow to a larger view at once. A smaller one is a scene capture, or the render resolution went down, which the
     // housekeeping at the presents follows.
     if (g_soft->width() != 0 && Pixels(size) <= Pixels(PackSize(g_soft->width(), g_soft->height()))) return;
-    if (!g_soft->EnsureSize(width, height, g_presents.load())) return;
+    if (!g_soft->EnsureSize(width, height)) return;
   }
   if (const uint64_t depth = cmd_list->get_device()->get_resource_from_view({st->dsv}).handle;
       depth != g_layers_depth.load(std::memory_order_relaxed))
     g_layers_depth = depth;
   FindVelocity(cmd_list, *st, size);
+  auto lock = g_soft->LockLayers(*st->use, width, height);
+  if (!lock) return;
 
   auto* const native = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());
   const D3D12_CPU_DESCRIPTOR_HANDLE dsv = {st->dsv};
@@ -337,7 +352,12 @@ void BeginFrame(command_list* cmd_list) {
     if (g_soft != nullptr) g_soft->Clear(nullptr);
     return;
   }
-  g_soft->Clear(reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native()));
+  auto* st = State(cmd_list);
+  if (!st || !st->Track(cmd_list)) {
+    g_soft->Clear(nullptr);
+    return;
+  }
+  g_soft->Clear(reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native()), st->use.get());
   CountFrame();
 }
 
@@ -391,8 +411,15 @@ void CheckFog(command_list* cmd_list, CmdState* st) {
 }
 
 void OnBindPipeline(command_list* cmd_list, pipeline_stage stages, pipeline pipeline) {
-  const Bound known = LookupPipeline(cmd_list, pipeline.handle, stages);
+  Bound known = LookupPipeline(cmd_list, pipeline.handle, stages);
   CmdState* const st = State(cmd_list);
+  if (known.clone || known.layers.back()) {
+    if (st && st->Track(cmd_list)) PinPipelines(pipeline.handle, known, *st->use);
+    else {
+      known.clone = 0;
+      known.layers = {};
+    }
+  }
   if (st != nullptr) {
     st->original = st->bound = pipeline.handle;
     st->layers = {};
@@ -422,7 +449,12 @@ void OnResetCommandList(command_list* cmd_list) {
 }
 
 void OnCloseCommandList(command_list* cmd_list) {
-  RunPendingComposite(cmd_list, State(cmd_list));
+  auto* st = State(cmd_list);
+  RunPendingComposite(cmd_list, st);
+  if (st && st->use) {
+    st->use->Close(reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native()));
+    st->use.reset();
+  }
 }
 
 void OnBindPipelineStates(command_list* cmd_list, uint32_t count, const dynamic_state* states, const uint32_t* values) {
@@ -676,6 +708,7 @@ void RegisterComposition() {
 }
 
 void InitComposition(device* device) {
+  if (device->get_api() == device_api::d3d12) ff7r::OwnData<Recordings>::Create(device);
   if (g_soft == nullptr && device->get_api() == device_api::d3d12) {
     auto* soft = new vegfix::SoftEdges();
     if (soft->Initialize(reinterpret_cast<ID3D12Device*>(device->get_native()), &g_soft_error)) {
@@ -690,6 +723,7 @@ void InitComposition(device* device) {
 }
 
 void StopComposition(device* device) {
+  if (device->get_api() == device_api::d3d12) ff7r::OwnData<Recordings>::Destroy(device);
   if (owner != device) return;
   delete g_soft;
   g_soft = nullptr;
@@ -725,7 +759,18 @@ void ReloadResolve() {
     g_soft_shader = code != nullptr && g_soft->ReplaceResolve(code->data(), code->size()) ? 1 : -1;
   }
 }
-void SoftEdgesHousekeeping() {
+void SoftEdgesHousekeeping(device* dev) {
+  if (auto* pool = ff7r::OwnData<Recordings>::Of(dev)) {
+    const auto stats = pool->Collect();
+    const auto missed = g_soft && dev == owner ? g_soft->TakeMissedTables() : 0;
+    if (stats.missed || missed || (stats.completed && g_presents.load() % 1200 == 0)) {
+      char line[192];
+      snprintf(line, sizeof(line),
+               "GPU recordings: %llu completed, %u pending, peak %u, skipped %u bindings and %u blends.",
+               stats.completed, stats.outstanding, stats.peak, stats.missed, missed);
+      g_part.Log(stats.missed || missed ? reshade::log::level::warning : reshade::log::level::info, line);
+    }
+  }
   if (!g_soft) return;
   static bool said_blend = false, said_moved = false, said_none = false, said_kept = false, said_later = false;
   static uint32_t draws_before = 0, presents_without_blend = 0;
@@ -767,7 +812,7 @@ void SoftEdgesHousekeeping() {
                std::string("Soft edges: blended with the scene colour in state ") + state +
                    " (the game had taken it out of the render-target state right after the fog draw).");
   }
-  const uint64_t largest = g_largest.exchange(0), present = g_presents.load();
+  const uint64_t largest = g_largest.exchange(0);
   if (g_soft == nullptr) return;
   // A smaller main view (a lower render resolution) at 120 presents that saw a G-buffer pass: shrink the coverage to
   // it. A present that saw none says nothing: a generated frame's.
@@ -777,10 +822,9 @@ void SoftEdgesHousekeeping() {
       g_presents_smaller = 0;
     } else if (++g_presents_smaller > 120) {
       g_presents_smaller = 0;
-      g_soft->EnsureSize(width, height, present);
+      g_soft->EnsureSize(width, height);
     }
   }
-  g_soft->ReleaseRetired(present, kRetirePresents);
 }
 
 }  // namespace vegfix::runtime
@@ -793,9 +837,9 @@ void SoftEdgesHousekeeping() {
 // Reconstruction's colour's; 0: the scene colour's). 1 with the snapshot (the scene colour's size, in
 // NON_PIXEL_SHADER_RESOURCE, in the current evaluation's format) and its source texture, when a blend was recorded
 // since the last call, else 0: the blend and the evaluation of a frame are recorded one after the other, and a frame
-// without a blend has no snapshot. The call asks for the snapshots: kRetirePresents presents without one, the composite
-// takes none.
-extern "C" __declspec(dllexport) int FF7VH_ColorBeforeSoftEdges(int format, void** texture, void** scene) {
+// without a blend has no snapshot. The call asks for the snapshots: kSnapshotRequestPresents presents without one, the
+// composite takes none.
+static int GetSnapshot(int format, void** texture, void** scene, ff7r::gpu::TextureAccess access) {
   if (texture == nullptr || scene == nullptr) return 0;
   using namespace vegfix::runtime;
   *texture = nullptr;
@@ -804,11 +848,17 @@ extern "C" __declspec(dllexport) int FF7VH_ColorBeforeSoftEdges(int format, void
   g_snapshot_asked = present != 0 ? present : 1;
   if (g_soft == nullptr || !SoftEdgesOn()) return 0;
   ID3D12Resource* copied = nullptr;
-  ID3D12Resource* const snapshot = g_soft->snapshot(static_cast<DXGI_FORMAT>(format), &copied);
-  g_soft->DropSnapshot();
+  ID3D12Resource* const snapshot = g_soft->snapshot(static_cast<DXGI_FORMAT>(format), &copied, access);
   if (snapshot == nullptr) return 0;
   *texture = snapshot;
   *scene = copied;
   return 1;
 }
+extern "C" __declspec(dllexport) int FF7VH_ColorBeforeSoftEdges(int format, void** texture, void** scene) {
+  return GetSnapshot(format, texture, scene, ff7r::gpu::TextureAccess::kLegacy);
+}
+extern "C" __declspec(dllexport) int FF7VH_AcquireColorBeforeSoftEdges(int format, void** texture, void** scene) {
+  return GetSnapshot(format, texture, scene, ff7r::gpu::TextureAccess::kAcquire);
+}
 static_assert(std::is_same_v<decltype(&FF7VH_ColorBeforeSoftEdges), ff7r::links::ColorBeforeSoftEdgesFn>);
+static_assert(std::is_same_v<decltype(&FF7VH_AcquireColorBeforeSoftEdges), ff7r::links::ColorBeforeSoftEdgesFn>);

@@ -8,6 +8,11 @@ guide inputs and completion marker. ReadInputs checks subrects and feature dimen
 reserves a ticket before creating features. The binding steps run in draw order. Only successful
 submission advances the view history and evaluation counters in NoteSuccess.
 
+For the hair transparency input, `FF7VH_AcquireColorBeforeSoftEdges` returns an owned
+reference under the soft-edge lock. The evaluation pins it through its own GPU marker.
+Legacy callers of the borrowing export get one retained generation per format.
+Older standalone hair producers supply a borrowed texture to which the evaluator adds a reference.
+
 The combined renderer acquires hit distance, subsurface, blur and pre-blur color through the
 `FF7RT_Acquire*` exports. Each export takes a COM reference under the producer lock.
 The producer and the NGX consumer
@@ -335,7 +340,7 @@ a man's curly hair at the bar, 0.40-1.97 lonely specks a frame against the game'
 answer is the colour before transparency (DLSS-RR Integration Guide 3.4.11, `pInColorBeforeTransparency`): the noisy
 colour before any transparency, in the colour's format, so that what a transparency adds is told apart from the
 surface below, whose history is kept. `RayReconstructionTransparencyGuide` (default 1) gives the hair fix's copy of
-the scene colour as it was right before its fringe (its export `FF7VH_ColorBeforeSoftEdges`, which NPC Motion calls
+the scene colour as it was right before its fringe (its export `FF7VH_AcquireColorBeforeSoftEdges`, which NPC Motion calls
 at each evaluation with its colour's DXGI format; the call asks for the copy, and the hair fix stops making it 32
 presents after the last call). The game can switch its upscaler input
 from R11G11B10_FLOAT to RGBA16F for a single frame at a camera cut. It chooses after the blend. Using the

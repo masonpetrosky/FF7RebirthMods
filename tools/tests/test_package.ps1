@@ -46,4 +46,14 @@ $lighting = @(& $resolve -Mod Combined -Lighting)
 if ($regular.Name -contains 'RayTracing' -or $lighting.Name -notcontains 'RayTracing' -or
     ($regular | Where-Object Dxc -eq '1').Name -join ',' -ne 'NpcMotion,VegetationAndHairFix' -or
     ($regular | Where-Object Dlss -eq '1').Name -join ',' -ne 'NpcMotion') { throw 'Unexpected package inputs.' }
+# Invalid tags must fail before starting a build or changing dist.
+foreach ($tag in '9999.1.0', '9999.1.0-rc1') {
+  Push-Location
+  try {
+    & "$PSScriptRoot/../../package.ps1" -Mod Combined -ReleaseTag -Version $tag -TestedAddonSha256 ('0' * 64)
+    throw 'Unexpected release tag accepted.'
+  } catch {
+    if ($_.Exception.Message -notlike 'Release tag version * disagrees with Combined project version *') { throw }
+  } finally { Pop-Location }
+}
 Write-Host 'ZIP validation and package selection tests passed'

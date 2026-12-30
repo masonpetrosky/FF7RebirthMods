@@ -50,16 +50,6 @@ std::atomic<size_t> g_source_count[kGroupCount];
 std::atomic<size_t> g_clone_count{0};
 std::atomic<size_t> g_clone_failures{0};
 
-// Replaced clones may still be referenced by command lists in flight, so they are destroyed some presents later rather
-// than immediately. (Presents, not frames: with frame generation ReShade's present comes for every shown frame, up to
-// six for one the game renders, and at any point of the next one's recording. BeginFrame tells the game's frames.)
-struct RetiredPipeline {
-  device* dev;
-  pipeline handle;
-  uint64_t present;
-};
-std::mutex g_retired_mutex;
-std::vector<RetiredPipeline> g_retired;
 // Soft edges. Character pipelines of the G-buffer pass get layer pipelines: the same draw with the layers' variant of
 // the pixel shader, into SoftEdges' layers. The hair is put together from them right after the fog pass.
 constexpr const char* kFogResourceName = "FogStruct_IntegratedScatteringVolumeATexture";
@@ -263,26 +253,6 @@ void WriteTrace() {
 // ---------------------------------------------------------------------------------------------
 // Worker
 
-void RetirePipeline(device* dev, pipeline handle) {
-  std::lock_guard lock(g_retired_mutex);
-  g_retired.push_back({dev, handle, g_presents.load()});
-}
-
-// Destroys the retired clones old enough to be out of use, or all of them; of every device, or only of `only`.
-void DestroyRetiredPipelines(bool all, device* only = nullptr) {
-  std::vector<RetiredPipeline> expired;
-  {
-    std::lock_guard lock(g_retired_mutex);
-    const uint64_t present = g_presents.load();
-    auto keep = std::partition(g_retired.begin(), g_retired.end(), [&](const RetiredPipeline& r) {
-      return (only != nullptr && r.dev != only) || (!all && present < r.present + kRetirePresents);
-    });
-    expired.assign(keep, g_retired.end());
-    g_retired.erase(keep, g_retired.end());
-  }
-  for (const auto& r : expired) r.dev->destroy_pipeline(r.handle);
-}
-
 void DestroyLayers(device* dev, const LayerPipelines& pipelines) {
   for (const uint64_t handle : pipelines)
     if (handle != 0) dev->destroy_pipeline({handle});
@@ -412,7 +382,7 @@ void ProcessJob(Job& job) {
     const Source source = {job.dev, job.serial, job.ps_hash, group, job.recipe, job.original_code, job.original_size};
     if (g_sources.insert_or_assign(job.pipeline, source).second) ++g_source_count[group];
   }
-  if (previous.handle != 0) RetirePipeline(job.dev, previous);
+  if (previous.handle != 0) job.dev->destroy_pipeline(previous);
 
   // Characters in the G-buffer pass (several render targets) also get their layer pipelines, once.
   if (group == kCharacters && rt_count >= 4) {
@@ -575,8 +545,7 @@ void OnDestroyPipeline(device* device, pipeline pipeline) {
     }
     if (g_fog_pipelines.size() + g_clones.size() + g_layer_pipelines.size() != before) Binds::Changed();
   }
-  // The game only destroys a pipeline once the GPU is done with it, which covers the clone bound in its place and the
-  // layers drawn with it.
+  // Submitted and open lists retain their own native references.
   if (clone.handle != 0) device->destroy_pipeline(clone);
   DestroyLayers(device, layers);
 }
@@ -616,7 +585,6 @@ void ForgetDevice(device* device) {
 
   Worker().Forget(device);
   for (auto clone : clones) device->destroy_pipeline(clone);
-  DestroyRetiredPipelines(true, device);
 }
 
 }  // namespace
@@ -645,7 +613,6 @@ void StopPatching(device* device, bool last) {
     Binds::Changed();
   }
   for (auto clone : clones) device->destroy_pipeline(clone);
-  DestroyRetiredPipelines(true);
 }
 
 void StartPatching() {
@@ -673,6 +640,18 @@ void ApplyOptions(Group group, const vegfix::PatchOptions& options) {
   }
   g_part.Log(reshade::log::level::info,
              "Rebuilding " + std::to_string(count) + " " + kGroupNames[group] + " pipelines with new settings.");
+}
+
+// A worker can swap the clone between a thread-local lookup and this bind.
+// Re-read the positive result and acquire every native reference under the map lock.
+void PinPipelines(uint64_t original, Bound& known, Recording& use) {
+  std::shared_lock lock(g_pipeline_mutex);
+  const auto clone = g_clones.find(original);
+  const auto layers = g_layer_pipelines.find(original);
+  known.clone = clone == g_clones.end() ? 0 : clone->second.handle;
+  known.layers = layers == g_layer_pipelines.end() ? LayerPipelines{} : layers->second;
+  use.Keep(reinterpret_cast<ID3D12PipelineState*>(known.clone));
+  for (auto handle : known.layers) use.Keep(reinterpret_cast<ID3D12PipelineState*>(handle));
 }
 
 Bound LookupPipeline(command_list* cmd_list, uint64_t handle, pipeline_stage stages) {
@@ -707,7 +686,6 @@ void RequestTrace() {
 void PresentPatches(bool request_trace) {
   Worker().FirstPresent();
   if (request_trace) RequestTrace();
-  DestroyRetiredPipelines(false);
 
   switch (g_trace_state.load()) {
     case TraceState::kArmed:

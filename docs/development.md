@@ -43,7 +43,25 @@ Ninja inputs fail the load checks. Rebuild with `./tools/check_fast.ps1 -Build`.
 runs installer rollback tests in a temporary directory. CI runs synthetic marker tests on Linux. Windows CI runs [the analysis suites](../tools/tests/test_analysis.py) in an isolated Python environment.
 Release tags must pass both CI jobs before publication. The separate tag runner repeats the
 load tests on its own builds, keeps the selected binary's pre-test SHA-256 through packaging
-and publishes only the named tag ZIP.
+and publishes only the named tag ZIP. The `-ReleaseTag` check compares the numeric tag
+version with the CMake project and the staged add-on's file and product versions.
+A prerelease suffix stays on the ZIP. Local `-Version` overrides remain available.
+
+### Hair and frame generation checks
+
+With the game closed and no other GPU tests running, use PowerShell at the repository root.
+Run each command separately and check for exit code zero.
+
+```powershell
+./build.ps1 softedges_test fg_ui_alpha_test
+./build/VegetationAndHairFix/softedges_test.exe
+./build/NpcMotion/fg_ui_alpha_test.exe
+```
+
+The hair test checks the composite against a CPU reference and delays a blend through
+resize and reverse submission. Look for `passed` and check that the D3D12 debug layer
+was available. The HDR UI test requires zero failures and zero D3D12 errors.
+See [recording lifetime](../VegetationAndHairFix/CLAUDE.md#recording-lifetime) for the live check.
 
 ### Renderer checks without the game
 

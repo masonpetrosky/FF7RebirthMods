@@ -145,7 +145,7 @@ struct WrittenTexture {
 // count of writes moves on (a stale texture, after two evaluations with no new write, is not given).
 using TexturePins = ff7r::gpu::RecordingPins<ComPtr<ID3D12Resource>>;
 WrittenTexture g_hit_written, g_sss_written;
-TexturePins g_hit_uses, g_sss_uses, g_blur_uses, g_sharp_uses;
+TexturePins g_hit_uses, g_sss_uses, g_blur_uses, g_sharp_uses, g_before_uses;
 
 ID3D12Resource* PinAcquired(TexturePins& pins, uint32_t ticket, void* texture) {
   ComPtr<ID3D12Resource> owned;
@@ -192,8 +192,10 @@ std::string Hex(unsigned value) {
 // any transparencies, in the colour's format). `color` is the game's upscaler input, another texture than the RGBA16F
 // scene colour the copy is of. It switches between R11G11B10_FLOAT and RGBA16F. Guide view 5 shows the two alike but
 // under the soft edges, the game's glows and characters as they move (docs/ray-reconstruction.md).
-ID3D12Resource* ColorBeforeSoftEdges(ID3D12Resource* color, const char** why) {
-  auto& link = ff7r::links::ColorBeforeSoftEdges();
+ID3D12Resource* ColorBeforeSoftEdges(ID3D12Resource* color, const char** why, uint32_t ticket) {
+  auto& acquire = ff7r::links::AcquireColorBeforeSoftEdges();
+  const bool owned = acquire.Find() == ff7r::links::Found::kYes;
+  auto& link = owned ? acquire : ff7r::links::ColorBeforeSoftEdges();
   switch (link.Find()) {
     case ff7r::links::Found::kNotLoaded:
       *why = "no Vegetation and Hair Fix";
@@ -211,6 +213,8 @@ ID3D12Resource* ColorBeforeSoftEdges(ID3D12Resource* color, const char** why) {
     return nullptr;
   }
   auto* const copy = static_cast<ID3D12Resource*>(texture);
+  if (!owned) copy->AddRef();  // Earlier add-ons return a borrowed texture.
+  PinAcquired(g_before_uses, ticket, copy);
   const D3D12_RESOURCE_DESC a = copy->GetDesc(), b = color->GetDesc();
   if (a.Format != b.Format || a.Width != b.Width || a.Height != b.Height) {
     static bool logged = false;
@@ -1081,7 +1085,7 @@ void Evaluation::BindTransparency() {
   // blend over the scene is then a transparency over a surface whose history Ray Reconstruction keeps. A line when it
   // starts or stops being given, with why (the first 60).
   const char* no_guide = "switched off";
-  before = g_transparency_guide.load() ? ColorBeforeSoftEdges(color, &no_guide) : nullptr;
+  before = g_transparency_guide.load() ? ColorBeforeSoftEdges(color, &no_guide, recording.stamp.Value) : nullptr;
   eval.pInColorBeforeTransparency = before;
   {
     static const char* said = nullptr;
@@ -1221,7 +1225,8 @@ bool Evaluate(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* game, float 
     TraceLine(what);
   }
   g_markers.Poll();
-  for (auto* pins : {&g_hit_uses, &g_sss_uses, &g_blur_uses, &g_sharp_uses}) pins->Collect(g_markers.progress);
+  for (auto* pins : {&g_hit_uses, &g_sss_uses, &g_blur_uses, &g_sharp_uses, &g_before_uses})
+    pins->Collect(g_markers.progress);
   ReleaseRetired(false);
   if (g_unavailable) return false;
   if (!g_initialized && !InitializeNgx()) {
@@ -1300,7 +1305,7 @@ void Shutdown() {
   g_hit_written = g_sss_written = {};
   SetTestHitDistance(false, nullptr);
   guides::Shutdown();
-  for (auto* pins : {&g_hit_uses, &g_sss_uses, &g_blur_uses, &g_sharp_uses}) *pins = {};
+  for (auto* pins : {&g_hit_uses, &g_sss_uses, &g_blur_uses, &g_sharp_uses, &g_before_uses}) *pins = {};
   g_markers = {};
   std::lock_guard gbuffer_lock(g_gbuffer_mutex);
   for (int i = 0; i < 3; ++i) {

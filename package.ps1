@@ -2,17 +2,21 @@
 # makes FF7RebirthMods-v<version>.zip, the combined add-on (docs/one-addon.md, step 4), whose FF7RebirthMods.ini is
 # its five parts' shipped inis, all loaded, with automatic migration of old experimental settings disabled.
 # Combined -Lighting -Version 0.1.0-local packages all six as FF7RebirthModsLighting-v0.1.0-local.zip.
-# The regular packages use the version in <Mod>\CMakeLists.txt unless overridden.
+# Explicit local versions are allowed. Release tags must match CMake and the staged binary.
 # For a measured build supply -TestedAddonSha256 with the digest recorded before the tests. This packages
 # the same binary even when documentation changed since the tests. Normal builds still compile from source.
 param(
   [Parameter(Mandatory)][string]$Mod,
   [string]$Version = '',
   [ValidatePattern('\A[0-9a-fA-F]{64}\z')][string]$TestedAddonSha256,
-  [switch]$Lighting)
+  [switch]$Lighting,
+  [switch]$ReleaseTag)
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 
+if ($ReleaseTag -and ($Lighting -or -not $Version)) {
+  throw 'Release tags require a version and a regular package.'
+}
 $combined = $Mod -eq 'Combined'
 if ($Lighting -and (-not $combined -or -not $Version)) {
   throw 'Use Combined -Lighting with a separate lighting version, e.g. -Version 0.1.0-local.'
@@ -22,10 +26,14 @@ $Mod = if ($combined) { 'Combined' } else { $parts[0].Name }
 $name = if ($combined) { 'FF7RebirthMods' } else { "FF7Rebirth$Mod" }
 $target = if ($Lighting) { 'FF7RebirthModsLighting' } else { $name }
 $buildDir = if ($Lighting) { 'CombinedLighting' } else { $Mod }
-if (-not $Version) {
-  $Version = (Select-String -Path "$Mod\CMakeLists.txt" -Pattern 'project\(\S+ VERSION ([0-9.]+)').Matches[0].Groups[1].Value
-}
+$projectVersion = (Select-String -Path "$Mod\CMakeLists.txt" -Pattern 'project\(\S+ VERSION ([0-9.]+)').Matches[0].Groups[1].Value
+$checkEmbedded = $ReleaseTag -or -not $Version
+if (-not $Version) { $Version = $projectVersion }
 if ($Version -notmatch '^[0-9]+(?:\.[0-9]+){1,3}(?:-[a-z0-9.-]+)?$') { throw 'Invalid release version.' }
+# A prerelease suffix labels the ZIP. Windows embeds the numeric version only.
+if ($ReleaseTag -and $Version.Split('-')[0] -cne $projectVersion) {
+  throw "Release tag version $Version disagrees with $Mod project version $projectVersion."
+}
 # Add-ons that read shader reflection or compile shaders at run time ship dxcompiler.dll; the ones built with
 # common/dxc.cpp also carry DxilHash from the DirectX Shader Compiler's sources.
 $shipsDxc = $parts.Dxc -contains '1'
@@ -61,6 +69,12 @@ try {
   Copy-Item -LiteralPath $binary -Destination $stage
   if ((Get-FileHash -LiteralPath "$stage\$name.addon64" -Algorithm SHA256).Hash -ne $TestedAddonSha256) {
     throw "The staged $name.addon64 differs from the selected build."
+  }
+  if ($checkEmbedded) {
+    $info = [Diagnostics.FileVersionInfo]::GetVersionInfo((Get-Item -LiteralPath "$stage\$name.addon64").FullName)
+    if ($info.FileVersion -cne $projectVersion -or $info.ProductVersion -cne $projectVersion) {
+      throw "$name.addon64 must embed $projectVersion. Found file $($info.FileVersion), product $($info.ProductVersion)."
+    }
   }
   if ($combined) {
     # FF7RebirthMods.ini: its own section, then each part's shipped ini as it is, with Load=1 after the section's name.
