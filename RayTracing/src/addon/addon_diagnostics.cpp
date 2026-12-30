@@ -457,9 +457,9 @@ void ReportSun() {
            "Sun shadows %s: sun draws %llu, our passes %llu, skipped %llu%s%s; shadow projection draws %llu. "
            "Pipelines: sun light %u, sun projections %u, sun light layouts not understood %u. Views whose frame "
            "index could not be read %llu.",
-           !g_screen_ready ? "not available"
-           : SunOn()       ? "ours"
-                           : "the game's",
+           !g_screen.Ready() ? "not available"
+           : SunOn()         ? "ours"
+                             : "the game's",
            static_cast<unsigned long long>(sun_draws - last_sun_draws),
            static_cast<unsigned long long>(passes - last_passes),
            static_cast<unsigned long long>(skipped - last_skipped),
@@ -522,9 +522,9 @@ void ReportLocalShadows() {
   snprintf(line, sizeof(line),
            "Local shadows %s (unshadowed %s): shadowed draws %llu, Tier 1 passes %llu, Tier 2 passes %llu, "
            "skipped %llu%s%s; local projection draws %llu. Pipelines: local projections %u.",
-           !g_screen_ready ? "not available"
-           : LocalOn()     ? "ours"
-                           : "the game's",
+           !g_screen.Ready() ? "not available"
+           : LocalOn()       ? "ours"
+                             : "the game's",
            g_local_unshadowed || BouncedOn() ? "on" : "off", static_cast<unsigned long long>(lshad - last_local_shad),
            static_cast<unsigned long long>(lpass - last_local_passes),
            static_cast<unsigned long long>(lunsh - last_local_unsh),
@@ -557,7 +557,7 @@ void ReportAmbientOcclusion() {
            "AO %s (%u rays a pixel, radius now %s, strength %.2f, power %.2f): the game's resolves %llu, "
            "first readers after them %llu, our passes %llu, skipped %llu%s%s. Pipelines: AO resolves %u, AO "
            "readers %u, their layouts not understood %u.",
-           !g_screen_ready   ? "not available"
+           !g_screen.Ready() ? "not available"
            : AoOn()          ? "ours"
            : AmbientTraced() ? "the game's beside our bounced light and reflections"
                              : "the game's",

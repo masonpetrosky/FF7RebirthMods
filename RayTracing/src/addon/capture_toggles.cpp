@@ -5,7 +5,7 @@
 namespace ff7rt::addon {
 
 bool CaptureGetToggle(const std::string& name, int* out) {
-  const auto p = g_requested.load();
+  const auto p = g_profiles.Requested();
   if (name == "lighting" || name == "enabled") {
     *out = p.enabled ? 1 : 0;
   } else if (name == "quality_mask") {
@@ -161,7 +161,8 @@ bool CaptureGetToggle(const std::string& name, int* out) {
 }
 
 bool CaptureSetToggle(const std::string& name, int value) {
-  auto p = g_requested.load();
+  const auto before = g_profiles.Requested();
+  auto p = before;
   if (name == "lighting" || name == "enabled") {
     p.enabled = value != 0;
   } else if (name == "quality_mask") {
@@ -317,8 +318,7 @@ bool CaptureSetToggle(const std::string& name, int value) {
   } else {
     return false;
   }
-  g_requested = p;
-  return true;
+  return p == before || g_profiles.Request(before, p);
 }
 
 }  // namespace ff7rt::addon

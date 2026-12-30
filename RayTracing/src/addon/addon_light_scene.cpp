@@ -185,11 +185,10 @@ bool PrepareLightPass(command_list* cmd_list, CommandListData& data, ff7rt::scre
         scan_in.places = scene.places;
         ScanForLamps(list, data, scan_in);
       };
-      {
-        std::lock_guard lock(g_screen_mutex);
-        sampled = g_screen_pass.RecordEmissive(list, in, scene_color, D3D12_RESOURCE_STATE_RENDER_TARGET,
-                                               1.0f / data.view_pre_exposure, cell, scan);
-      }
+      sampled = g_screen.Record([&](screen::Pass& pass) {
+        return pass.RecordEmissive(list, in, scene_color, D3D12_RESOURCE_STATE_RENDER_TARGET,
+                                   1.0f / data.view_pre_exposure, cell, scan);
+      });
       if (sampled) ++g_emissive_passes;
       list->OMSetRenderTargets(game.render_target_count, game.render_target_count != 0 ? game.render_targets : nullptr,
                                FALSE, game.depth_stencil.ptr != 0 ? &game.depth_stencil : nullptr);
@@ -208,10 +207,7 @@ bool PassAtLightDraw(command_list* cmd_list, CommandListData& data, ff7rt::scree
   auto* list = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());
   bool recorded = false;
   Mark(list, marker);
-  {
-    std::lock_guard lock(g_screen_mutex);
-    recorded = g_screen_pass.Record(list, in, game, why);
-  }
+  recorded = g_screen.Record([&](screen::Pass& pass) { return pass.Record(list, in, game, why); });
   g_manager.AtPassDone(list, &data.work);
   Mark(list, Marker::kBackToGame);
   if (!recorded)

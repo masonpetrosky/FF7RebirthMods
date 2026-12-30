@@ -87,7 +87,7 @@ bool AtLocalLight(command_list* cmd_list, CommandListData& data, bool have_lamp,
   data.local_attenuation_pending = false;
   if (is_shadowed) {
     ++counters.local_shadowed_draws;
-    if (!LocalOn() || !g_screen_ready || !g_manager_ready || !data.usable || !have_lamp) return false;
+    if (!LocalOn() || !g_screen.Ready() || !g_manager_ready || !data.usable || !have_lamp) return false;
     if ((uniforms.context_bits & 0x20000) == 0) return false;
     const Timer timer(kCbLight, kLightLocal);
     if (data.attenuation == nullptr) {
@@ -129,7 +129,7 @@ bool AtLocalLight(command_list* cmd_list, CommandListData& data, bool have_lamp,
 
   // Tier 2: ray-traced shadows for large nearby unshadowed room lights, beside our bounced light (or in a test).
   const bool ours = BouncedOn();
-  if (indexed_draw == nullptr || !have_lamp || !LocalOn() || !(ours || g_local_unshadowed) || !g_screen_ready ||
+  if (indexed_draw == nullptr || !have_lamp || !LocalOn() || !(ours || g_local_unshadowed) || !g_screen.Ready() ||
       !g_manager_ready || !data.usable || !data.current.local_layout)
     return false;
   const float radius = lamp.inv_radius > 0.0f ? 1.0f / lamp.inv_radius : 0.0f;
@@ -177,10 +177,9 @@ bool AtLocalLight(command_list* cmd_list, CommandListData& data, bool have_lamp,
   auto* list = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());
   bool recorded = false;
   Mark(list, Marker::kLocalPass);
-  {
-    std::lock_guard lock(g_screen_mutex);
-    recorded = g_screen_pass.RecordLocalUnshadowed(list, in, game, scene_color, box, *indexed_draw, &why);
-  }
+  recorded = g_screen.Record([&](screen::Pass& pass) {
+    return pass.RecordLocalUnshadowed(list, in, game, scene_color, box, *indexed_draw, &why);
+  });
   g_manager.AtPassDone(list, &data.work);
   Mark(list, Marker::kBackToGame);
   if (!recorded) {

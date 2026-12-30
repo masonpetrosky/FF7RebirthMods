@@ -1,5 +1,12 @@
 # RayTracing Code & Tool Map
 
+## Rendering callbacks
+
+`src/addon/screen_session.hpp` owns the screen pass, lamp slots and their device lock.
+`ProfileState` in `src/addon/lighting_profile.hpp` keeps requested changes separate from
+the active lighting snapshot until present. Mask and albedo capture share request validation,
+claim rollback and completion in `src/capture/game_survey.hlsl`.
+
 ## Bounce points
 
 `src/indirect/point_proposals.hlsli` ranks complete hits for static and moving cells.

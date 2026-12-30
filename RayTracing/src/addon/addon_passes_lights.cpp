@@ -249,7 +249,7 @@ void AtSunDraw(command_list* cmd_list, CommandListData& data) {
   ++counters.sun_draws;
   data.sun_drawn_in_list = true;
   data.local_attenuation_pending = false;
-  if (!SunOn() || !g_screen_ready || !g_manager_ready || !data.usable) return;
+  if (!SunOn() || !g_screen.Ready() || !g_manager_ready || !data.usable) return;
   const Timer timer(kCbLight, kLightSun);
   if (data.attenuation == nullptr) return SkipSun("no sun shadow projection before it in its command list");
   ff7rt::screen::Inputs in;
@@ -402,7 +402,7 @@ void AtAoReader(command_list* cmd_list, CommandListData& data, bool dispatch) {
   const bool ao = AoOn();
   // Capture emission before the first light even for reflections alone. PT samples the unlit
   // colour later, at its direct-light pass. Never replace the game's AO just to get at materials.
-  if (!g_screen_ready || !g_manager_ready || !data.usable || Profile().Path() || (!ao && !NeedsProbes())) return;
+  if (!g_screen.Ready() || !g_manager_ready || !data.usable || Profile().Path() || (!ao && !NeedsProbes())) return;
   const Timer timer(kCbLight, kLightAo);
   if (dispatch) return SkipAo("its first reader is a dispatch");
   if (!data.current.ao_layout) return SkipAo("its first reader's bindings are not the known ones");

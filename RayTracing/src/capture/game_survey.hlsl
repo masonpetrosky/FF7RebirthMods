@@ -863,35 +863,40 @@ uint SetUpRequest(uint r, uint mode, out DecodeSizes s, bool placed = false) {
 //                    copied count moved to its claims.
 // A record: 0 not captured (rays take it as opaque), kOpaque (every texel kept: the game's placeholder), kTransparent
 // (none kept), kClaimed (in this list's round), or kMasked | (height - 1) << 21 | (width - 1) << 12 | slot.
-#if KIND == KIND_MASKED
-RWByteAddressBuffer Masks : register(u2, space99);  // the pool: kSlotBytes per slot
-
+#if KIND == KIND_MASKED || KIND == KIND_ALBEDO
 static const uint kMaterials = 4096;  // material indices have 12 bits in the batched meshlets
 static const uint kClaims = 64;
 uint ReservedClaims(uint r) { return Requests.Load(r * kRequestRecord + 32); }
-static const uint kListBytes = 16 + kClaims * 16;
+static const bool kMaskCapture = KIND == KIND_MASKED;
+static const uint kListBytes = 16 + kClaims * (kMaskCapture ? 16 : 12);
+static const uint kRecordClaimed = 0x80000000u;
+
+#if KIND == KIND_MASKED
+RWByteAddressBuffer Masks : register(u2, space99);
 static const uint kSlotBytes = 32768;  // kMaskSide * kMaskSide bits
 static const uint kMaskSide = 512;
 static const uint kRecordOpaque = 0x40000000u;
 static const uint kRecordTransparent = 0x40000001u;
-static const uint kRecordClaimed = 0x80000000u;
 static const uint kRecordMasked = 0xC0000000u;
+#endif
 
 // Whether `count` items of `size` bytes fit in the arena from `offset` (no overflow).
 bool Fits(uint offset, uint count, uint size) { return offset <= arena_bytes && count <= (arena_bytes - offset) / size; }
 
 // The request's table and list when they and its status word lie in the arena, and its round fits the pool.
-bool MaskRequest(uint r, out uint table, out uint list, out uint first_slot) {
+bool MaterialRequest(uint r, out uint table, out uint list, out uint first_slot) {
   const uint at = r * kRequestRecord;
   table = Requests.Load(at + 16);
   list = Requests.Load(at + 20);
   first_slot = Requests.Load(at + 24);
   const uint slots = Requests.Load(at + 28);
   const uint reserved = ReservedClaims(r);
-  return reserved != 0 && reserved <= kClaims && Requests.Load(at + 8) == 3 && Fits(table, kMaterials, 8) && Fits(list, 1, kListBytes) &&
-         Fits(Requests.Load(at + 12), 1, 4) && first_slot <= slots && reserved <= slots - first_slot && slots <= 4096;
+  return reserved != 0 && reserved <= kClaims && Requests.Load(at + 8) == (kMaskCapture ? 3 : 4) &&
+         Fits(table, kMaterials, kMaskCapture ? 8 : 4) && Fits(list, 1, kListBytes) &&
+         Fits(Requests.Load(at + 12), 1, 4) && first_slot <= slots && reserved <= slots - first_slot && slots <= (kMaskCapture ? 4096u : 65536u);
 }
 
+#if KIND == KIND_MASKED
 // A material often first arrives at 64x64. Only grow the copy, including when the coarse level was
 // completely opaque or transparent. The second half of the table remembers the extent of all three sorts.
 uint3 MaskLevel(Texture2D<float4> mask) {
@@ -906,7 +911,9 @@ uint MaskIndex(uint element, uint material) {
   return min(RenderDataCounters[element].z + material, max(PixelCounts.x, 1u) - 1);
 }
 
-[numthreads(64, 1, 1)] void ClaimMasks(uint3 thread : SV_DispatchThreadID) {
+#endif
+
+void ClaimMaterials(uint3 thread) {
   const uint scanned = min(WorkCount(), list_capacity);
   const uint first = BatchFirst();
   for (uint i = thread.x; i < scanned; i += 64 * 64) {
@@ -919,10 +926,11 @@ uint MaskIndex(uint element, uint material) {
     const uint2 fingerprint = Survey.Load2(ElementAt(element));
     for (uint r = 0; r < request_count; ++r) {
       uint table, list, first_slot;
-      if (!MaskRequest(r, table, list, first_slot) || any(Requests.Load2(r * kRequestRecord) != fingerprint)) continue;
+      if (!MaterialRequest(r, table, list, first_slot) || any(Requests.Load2(r * kRequestRecord) != fingerprint)) continue;
       uint previous;
       const uint at = table + material * 4;
       Arena.InterlockedCompareExchange(at, 0, kRecordClaimed, previous);
+#if KIND == KIND_MASKED
       if (previous == kRecordClaimed) break;
       if (previous != 0) {
         const uint saved = Arena.Load(at + 4 * kMaterials);
@@ -935,11 +943,14 @@ uint MaskIndex(uint element, uint material) {
         Arena.InterlockedCompareExchange(at, previous, kRecordClaimed, found);
         if (found != previous) break;
       }
+#else
+      if (previous != 0) break;
+#endif
       uint index;
       Arena.InterlockedAdd(list, 1, index);
       if (index < ReservedClaims(r)) {
         Arena.Store2(list + 16 + index * 8, uint2(element, material));
-        Arena.Store(list + 16 + 12 * kClaims + index * 4, previous);
+        if (kMaskCapture) Arena.Store(list + 16 + 12 * kClaims + index * 4, previous);
       } else {
         uint ignored;
         Arena.InterlockedExchange(at, previous, ignored);
@@ -949,17 +960,42 @@ uint MaskIndex(uint element, uint material) {
   }
 }
 
+// Only consume this dispatch's claims. The decision must be uniform across the group.
+bool ReadClaim(uint r, uint i, out uint table, out uint list, out uint slot, out uint2 claim) {
+  table = list = slot = 0;
+  claim = 0;
+  uint first_slot;
+  if (r >= request_count || !MaterialRequest(r, table, list, first_slot)) return false;
+  if (i < Arena.Load(list + 4) || i >= min(Arena.Load(list), ReservedClaims(r))) return false;
+  claim = Arena.Load2(list + 16 + i * 8);
+  slot = first_slot + i;
+  return true;
+}
+
+void FinishMaterials(uint r) {
+  if (r >= request_count) return;
+  uint table, list, first_slot;
+  const uint element = MaterialRequest(r, table, list, first_slot) ? FindElement(Requests.Load2(r * kRequestRecord))
+                                                                : kNotFound;
+  Survey.Store2(RequestStatusAt(r), uint2(element, element != kNotFound ? 1 : 0));
+  if (element == kNotFound) return;
+  Arena.Store(Requests.Load(r * kRequestRecord + 12), Requests.Load(r * kRequestRecord + 60));
+  Arena.Store(list + 4, min(Arena.Load(list), ReservedClaims(r)));  // the next dispatch copies only its own claims
+  Arena.Store(list + 8, 1);
+}
+#endif
+
+#if KIND == KIND_MASKED
+[numthreads(64, 1, 1)] void ClaimMasks(uint3 thread : SV_DispatchThreadID) { ClaimMaterials(thread); }
+
 groupshared uint g_all;  // AND of the mask's bits
 groupshared uint g_any;  // OR
 
 [numthreads(256, 1, 1)] void CopyMasks(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
   const uint r = group.y, i = group.x;
-  uint table, list, first_slot;
-  // Uniform per group: every early return below depends on the group's request and claim alone.
-  if (r >= request_count || !MaskRequest(r, table, list, first_slot)) return;
-  if (i < Arena.Load(list + 4) || i >= min(Arena.Load(list), ReservedClaims(r))) return;  // an earlier dispatch's, or none
-  const uint2 claim = Arena.Load2(list + 16 + i * 8);  // element, material
-  const uint slot = first_slot + i;
+  uint table, list, slot;
+  uint2 claim;
+  if (!ReadClaim(r, i, table, list, slot, claim)) return;
   const uint index = MaskIndex(claim.x, claim.y);
   Texture2D<float4> mask = MaterialTextures[NonUniformResourceIndex(index)];
   const uint3 level = MaskLevel(mask);
@@ -997,18 +1033,7 @@ groupshared uint g_any;  // OR
   }
 }
 
-[numthreads(64, 1, 1)] void MasksFinish(uint3 thread : SV_DispatchThreadID) {
-  const uint r = thread.x;
-  if (r >= request_count) return;
-  uint table, list, first_slot;
-  const uint element = MaskRequest(r, table, list, first_slot) ? FindElement(Requests.Load2(r * kRequestRecord))
-                                                                : kNotFound;
-  Survey.Store2(RequestStatusAt(r), uint2(element, element != kNotFound ? 1 : 0));
-  if (element == kNotFound) return;
-  Arena.Store(Requests.Load(r * kRequestRecord + 12), Requests.Load(r * kRequestRecord + 60));
-  Arena.Store(list + 4, min(Arena.Load(list), ReservedClaims(r)));  // the next dispatch copies only its own claims
-  Arena.Store(list + 8, 1);
-}
+[numthreads(64, 1, 1)] void MasksFinish(uint3 thread : SV_DispatchThreadID) { FinishMaterials(thread.x); }
 #endif
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1031,59 +1056,12 @@ groupshared uint g_any;  // OR
 #if KIND == KIND_ALBEDO
 RWByteAddressBuffer Albedo : register(u2, space99);  // the tile pool: kTileBytes a tile
 
-static const uint kMaterials = 4096;  // material indices have 12 bits in the batched meshlets
-static const uint kClaims = 64;
-uint ReservedClaims(uint r) { return Requests.Load(r * kRequestRecord + 32); }
-static const uint kListBytes = 16 + kClaims * 12;
 static const uint kTileSide = 64;
 static const uint kTileBytes = kTileSide * kTileSide * 4;
-static const uint kRecordClaimed = 0x80000000u;
 static const uint kRecordTile = 0xC0000000u;
 static const uint kRecordNone = 0x40000000u;  // captured: missing or uniformly white non-metal tile
 
-// Whether `count` items of `size` bytes fit in the arena from `offset` (no overflow).
-bool Fits(uint offset, uint count, uint size) { return offset <= arena_bytes && count <= (arena_bytes - offset) / size; }
-
-// The request's table and list when they and its status word lie in the arena, and its round fits the pool.
-bool AlbedoRequest(uint r, out uint table, out uint list, out uint first_tile) {
-  const uint at = r * kRequestRecord;
-  table = Requests.Load(at + 16);
-  list = Requests.Load(at + 20);
-  first_tile = Requests.Load(at + 24);
-  const uint tiles = Requests.Load(at + 28);
-  const uint reserved = ReservedClaims(r);
-  return reserved != 0 && reserved <= kClaims && Requests.Load(at + 8) == 4 && Fits(table, kMaterials, 4) && Fits(list, 1, kListBytes) &&
-         Fits(Requests.Load(at + 12), 1, 4) && first_tile <= tiles && reserved <= tiles - first_tile &&
-         tiles <= 1u << 16;
-}
-
-[numthreads(64, 1, 1)] void ClaimAlbedo(uint3 thread : SV_DispatchThreadID) {
-  const uint scanned = min(WorkCount(), list_capacity);
-  const uint first = BatchFirst();
-  for (uint i = thread.x; i < scanned; i += 64 * 64) {
-    const uint2 entry = BatchedMeshletsSRV[first + i];
-    const uint global = entry.x >> 24;
-    if (global < MassiveEnvironmentCounts.x) continue;
-    const uint element = global - MassiveEnvironmentCounts.x;
-    if (element >= kElements || !Marked(element)) continue;
-    const uint material = entry.y >> 20;
-    const uint2 fingerprint = Survey.Load2(ElementAt(element));
-    for (uint r = 0; r < request_count; ++r) {
-      uint table, list, first_tile;
-      if (!AlbedoRequest(r, table, list, first_tile) || any(Requests.Load2(r * kRequestRecord) != fingerprint)) continue;
-      uint previous;
-      Arena.InterlockedCompareExchange(table + material * 4, 0, kRecordClaimed, previous);
-      if (previous != 0) break;  // captured, or claimed by another entry
-      uint index;
-      Arena.InterlockedAdd(list, 1, index);
-      if (index < ReservedClaims(r))
-        Arena.Store2(list + 16 + index * 8, uint2(element, material));
-      else
-        Arena.Store(table + material * 4, 0);  // the round is full: a later one
-      break;
-    }
-  }
-}
+[numthreads(64, 1, 1)] void ClaimAlbedo(uint3 thread : SV_DispatchThreadID) { ClaimMaterials(thread); }
 
 // A texture's level no larger than kTileSide (its last when every one is larger) and that level's size.
 uint3 TileLevel(Texture2D<float4> texture) {
@@ -1103,12 +1081,9 @@ groupshared uint has_colour_data;
 
 [numthreads(256, 1, 1)] void CopyAlbedo(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
   const uint r = group.y, i = group.x;
-  uint table, list, first_tile;
-  // Uniform per group: every early return below depends on the group's request and claim alone.
-  if (r >= request_count || !AlbedoRequest(r, table, list, first_tile)) return;
-  if (i < Arena.Load(list + 4) || i >= min(Arena.Load(list), ReservedClaims(r))) return;  // an earlier dispatch's, or none
-  const uint2 claim = Arena.Load2(list + 16 + i * 8);  // element, material
-  const uint tile = first_tile + i;
+  uint table, list, tile;
+  uint2 claim;
+  if (!ReadClaim(r, i, table, list, tile, claim)) return;
   // The material's record as the pixel shader reads it: the group clamped, then the record at the material.
   const uint group_index = min(claim.x, BatchedCounterLimits.x);
   const MeshInfo info = MaterialInfosSRVs[NonUniformResourceIndex(group_index)][claim.y];
@@ -1145,16 +1120,5 @@ groupshared uint has_colour_data;
   }
 }
 
-[numthreads(64, 1, 1)] void AlbedoFinish(uint3 thread : SV_DispatchThreadID) {
-  const uint r = thread.x;
-  if (r >= request_count) return;
-  uint table, list, first_tile;
-  const uint element = AlbedoRequest(r, table, list, first_tile) ? FindElement(Requests.Load2(r * kRequestRecord))
-                                                                  : kNotFound;
-  Survey.Store2(RequestStatusAt(r), uint2(element, element != kNotFound ? 1 : 0));
-  if (element == kNotFound) return;
-  Arena.Store(Requests.Load(r * kRequestRecord + 12), Requests.Load(r * kRequestRecord + 60));
-  Arena.Store(list + 4, min(Arena.Load(list), ReservedClaims(r)));  // the next dispatch copies only its own claims
-  Arena.Store(list + 8, 1);
-}
+[numthreads(64, 1, 1)] void AlbedoFinish(uint3 thread : SV_DispatchThreadID) { FinishMaterials(thread.x); }
 #endif

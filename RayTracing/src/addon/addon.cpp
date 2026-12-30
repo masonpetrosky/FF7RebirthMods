@@ -63,8 +63,8 @@ void SceneOnForOursImpl() {
 }
 
 void ApplyProfile() {
-  const auto p = g_requested.load();
-  const auto before = g_active.exchange(p);
+  lighting::Profile p;
+  const auto before = g_profiles.Publish(p);
   if (before == p) return;
   // A preset changes sample counts, not bindings. Keep our direct light armed across
   // Performance/Quality switches to avoid one frame of game lamps.
@@ -207,9 +207,7 @@ void StartOurs(ID3D12Device* native, std::string& text) {
         g_manager.SetWantNonCasterSkinned(true);  // build 42: every face in the scene (session 76)
         g_manager.SetNonCasterSkinnedCast(g_face_shadows.load(std::memory_order_relaxed));  // build 43
         std::string pass_error;
-        std::lock_guard lock(g_screen_mutex);
-        if (g_screen_pass.Initialize(native, &pass_error)) g_screen_ready = true;
-        else text += "; our sun and AO passes not available: " + pass_error;
+        if (!g_screen.Initialize(native, &pass_error)) text += "; our sun and AO passes not available: " + pass_error;
       }
       if (g_runtime.gpu_crash_report == 1) {
         std::string marks_error;
@@ -344,12 +342,7 @@ void OnDestroyDevice(device* dev) {
     ff7rt::water::Shutdown();
     ResetIndirectHistory();
     g_manager_ready = false;
-    g_screen_ready = false;
-    {
-      std::lock_guard lock(g_screen_mutex);
-      g_screen_pass.Shutdown();
-      g_lamp_patterns = {};
-    }
+    g_screen.Shutdown();
     g_manager.Shutdown();
     ResetDrawCasters();
     ff7rt::survey::Shutdown();
@@ -404,9 +397,7 @@ void SetRrMissingWhy(const std::string& why) {
 void ToggleKeyAtPresent() {
   static bool toggle_key_down = false;
   if (g_toggle_key == 0 || !KeyPressed(g_toggle_key, toggle_key_down)) return;
-  auto p = g_requested.load();
-  p.enabled = !p.enabled;
-  g_requested = p;
+  g_profiles.Toggle();
 }
 
 // Our lighting follows Ray Reconstruction (g_rr_missing): on at its first evaluation (the first: once ours have
@@ -553,7 +544,7 @@ void ApplyKeys() {
   // The keys first: the manager plans the next frame's work at the present.
   ToggleKeyAtPresent();
   static bool sun_key_down = false, local_key_down = false, ao_key_down = false, gi_key_down = false;
-  auto before_keys = g_requested.load();
+  auto before_keys = g_profiles.Requested();
   auto p = before_keys;
   const auto toggle = [&](int key, bool& down, lighting::Effect effect) {
     if (KeyPressed(key, down) && p.Selected(lighting::Mode::kRay)) p.Check(effect, !p.Checked(effect));
@@ -638,7 +629,7 @@ void ApplyKeys() {
   if (g_path_traced_key != 0 && KeyPressed(g_path_traced_key, path_traced_key_down)) {
     p.mode = p.Path() ? lighting::Mode::kRay : lighting::Mode::kPath;
   }
-  if (p != before_keys) g_requested.compare_exchange_strong(before_keys, p);
+  if (p != before_keys) g_profiles.Request(before_keys, p);
   CaptureKeyAtPresent();
   ApplyProfile();
 }

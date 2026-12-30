@@ -39,8 +39,7 @@ void RuntimeSettings::Initialize() {
   std::string reflection_error;
   const fs::path& dir = g_part.folder;
   const auto profile = lighting::ReadProfile(g_part);
-  g_active = profile;
-  g_requested = profile;
+  g_profiles.Initialize(profile);
   g_show_debug_state = g_part.ReadIniInt(L"ShowDebugState", 0) != 0;
   g_diagnostics = g_show_debug_state && g_part.ReadIniInt(L"ExperimentalLighting", 0) == 1;
   log_seconds = std::max(1, g_part.ReadIniInt(L"LogSeconds", 10));

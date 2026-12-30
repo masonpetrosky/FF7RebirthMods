@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 
 namespace ff7rt::lighting {
@@ -49,6 +50,35 @@ struct Profile {
     quality = static_cast<uint8_t>(high ? quality | effect : quality & ~effect);
   }
   constexpr bool operator==(const Profile&) const = default;
+};
+
+// UI and capture callbacks edit the requested snapshot. Only the present
+// thread publishes it to rendering callbacks after device initialization.
+class ProfileState {
+ public:
+  void Initialize(Profile value) {
+    requested_ = value;
+    active_ = value;
+  }
+  Profile Requested() const { return requested_.load(); }
+  Profile Active() const { return active_.load(std::memory_order_relaxed); }
+  bool Request(Profile before, Profile after) { return requested_.compare_exchange_strong(before, after); }
+  void Toggle() {
+    auto before = Requested();
+    for (;;) {
+      auto after = before;
+      after.enabled = !before.enabled;
+      if (requested_.compare_exchange_weak(before, after)) return;
+    }
+  }
+  Profile Publish(Profile& next) {
+    next = Requested();
+    return active_.exchange(next);
+  }
+
+ private:
+  static_assert(std::atomic<Profile>::is_always_lock_free);
+  std::atomic<Profile> requested_{}, active_{};
 };
 
 // How many frames ago the work of "the last frame" may have run. (Presents, as frame_clock.hpp counts them: the frames

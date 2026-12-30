@@ -46,7 +46,7 @@ void OnReshadeOverlay(effect_runtime*) {
       else if (!Profile().Path() && !Profile().AnyEffect()) line += " off (no effects selected)";
       else if (Profile().Path() && (!PathTracedActive() || !OursRanLately(LightingPass::Direct)))
         line += " waiting for direct light";
-      else if (!g_manager_ready || !g_screen_ready || !g_fit_ready || !ff7rt::scene_fit::Read(&fit) ||
+      else if (!g_manager_ready || !g_screen.Ready() || !g_fit_ready || !ff7rt::scene_fit::Read(&fit) ||
                fit.verdict != 0 || !fit.points)
         line += " waiting for matching geometry";
       else if (GiOn() && !OursRanLately(LightingPass::Gi)) line += " (game global illumination)";
@@ -58,12 +58,12 @@ void OnReshadeOverlay(effect_runtime*) {
       if (g_toggle_key != 0) line += " [" + KeyName(g_toggle_key) + "]";
       ImGui::TextUnformatted(line.c_str());
     } else if (show_debug) {
-      const char* sun = !g_screen_ready ? "not available" : SunOn() ? "ours" : "the game's";
-      const char* local = !g_screen_ready      ? "not available"
+      const char* sun = !g_screen.Ready() ? "not available" : SunOn() ? "ours" : "the game's";
+      const char* local = !g_screen.Ready()    ? "not available"
                           : !LocalOn()         ? "the game's"
                           : g_local_unshadowed ? "ours (all)"
                                                : "ours";
-      const char* ao = !g_screen_ready ? "not available" : AoOn() ? "ours" : "the game's";
+      const char* ao = !g_screen.Ready() ? "not available" : AoOn() ? "ours" : "the game's";
       static const char* const kQualityLabels[kQualities] = {"ours (low)", "ours (medium)", "ours (high)",
                                                              "ours (ultra)"};
       const AmbientEngine engine = ActiveAmbientEngine();
@@ -77,7 +77,7 @@ void OnReshadeOverlay(effect_runtime*) {
                                                                                               : "the game's";
       ff7rt::scene_fit::Counts fit;
       const bool unfit = g_fit_ready && ff7rt::scene_fit::Read(&fit) && fit.verdict != 0;
-      const bool any_ours = (g_screen_ready && (SunOn() || LocalOn() || AoOn())) || (g_gi_ready && NeedsProbes());
+      const bool any_ours = (g_screen.Ready() && (SunOn() || LocalOn() || AoOn())) || (g_gi_ready && NeedsProbes());
 
       ImGui::TextUnformatted(LightingOn()        ? "Ray tracing: ON"
                              : Profile().enabled ? "Ray tracing: waits for DLSS Ray Reconstruction"
@@ -158,7 +158,7 @@ void OnReshadeOverlay(effect_runtime*) {
 
 void DrawSettings(effect_runtime*) {
   using namespace lighting;
-  auto before = g_requested.load();
+  auto before = g_profiles.Requested();
   auto p = before;
   const float width = ImGui::GetContentRegionAvail().x;
   const float preset_width = ImGui::CalcTextSize("Performance").x + ImGui::GetFrameHeight() * 1.8f;
@@ -245,7 +245,7 @@ void DrawSettings(effect_runtime*) {
   }
   ImGui::EndDisabled();
   ImGui::EndDisabled();
-  if (before != p && g_requested.compare_exchange_strong(before, p)) {
+  if (before != p && g_profiles.Request(before, p)) {
     SaveChanges(before, p,
                 [](const wchar_t* key, int value) { g_part.WriteIniString(key, std::to_wstring(value).c_str()); });
   }

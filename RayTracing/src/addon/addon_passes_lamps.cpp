@@ -70,7 +70,7 @@ void GiveFoundLamps(CommandListData& data, bool camera_cut) {
 // pixel SRV while bound. Only our stamped copy may outlive this command list.
 bool CaptureLampPattern(command_list* cmd_list, CommandListData& data, const ff7rt::lamps::GameUniforms& uniforms,
                         ff7rt::lamps::Lamp* lamp) {
-  if (!g_manager_ready || !g_screen_ready || !data.usable || data.in_render_pass || data.viewport_count == 0 ||
+  if (!g_manager_ready || !g_screen.Ready() || !data.usable || data.in_render_pass || data.viewport_count == 0 ||
       data.scissor_count == 0 || !data.current_pipeline || data.topology == D3D_PRIMITIVE_TOPOLOGY_UNDEFINED)
     return false;
   for (float x : uniforms.tangent)
@@ -85,13 +85,13 @@ bool CaptureLampPattern(command_list* cmd_list, CommandListData& data, const ff7
   ff7rt::screen::GameState game;
   SaveLightGraphics(data, &game);
   auto* list = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());
-  std::lock_guard lock(g_screen_mutex);
-  const uint32_t key = g_lamp_patterns.Take(*lamp, g_presents.load(std::memory_order_relaxed));
-  const auto target = g_manager.WriteLampPattern(list, &data.work, key);
-  if (target == 0) return false;
-  g_screen_pass.RecordLampPattern(list, game, source, target, uniforms.direction, uniforms.tangent, key);
-  lamp->key = key;
-  return true;
+  return g_screen.Pattern(*lamp, g_presents.load(std::memory_order_relaxed), [&](screen::Pass& pass, uint32_t key) {
+    const auto target = g_manager.WriteLampPattern(list, &data.work, key);
+    if (target == 0) return false;
+    pass.RecordLampPattern(list, game, source, target, uniforms.direction, uniforms.tangent, key);
+    lamp->key = key;
+    return true;
+  });
 }
 
 }  // namespace

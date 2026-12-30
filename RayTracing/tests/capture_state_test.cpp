@@ -4,6 +4,7 @@
 #include <thread>
 #include <vector>
 
+#include "addon/lighting_profile.hpp"
 #include "addon/pipeline_registry.hpp"
 #include "addon/shadow_casters.hpp"
 #include "capture/capture_allocation.hpp"
@@ -19,6 +20,20 @@ int main() {
       std::fprintf(stderr, "FAIL: %s\n", message);
     }
   };
+
+  {
+    ff7rt::lighting::ProfileState profiles;
+    const auto initial = profiles.Active();
+    auto next = initial;
+    next.mode = ff7rt::lighting::Mode::kRay;
+    check(profiles.Request(initial, next) && profiles.Active() == initial, "edits wait for present");
+    profiles.Toggle();
+    check(!profiles.Request(initial, initial), "stale edits cannot overwrite newer settings");
+    ff7rt::lighting::Profile published;
+    const auto previous = profiles.Publish(published);
+    check(previous == initial && profiles.Active() == published && published.mode == next.mode && !published.enabled,
+          "present publishes the toggle with the pending mode");
+  }
 
   using ff7rt::capture::SceneHistory;
   using Result = SceneHistory::Result;

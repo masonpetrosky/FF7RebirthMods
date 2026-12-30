@@ -26,6 +26,7 @@
 #include "addon/lighting_activity.hpp"
 #include "addon/lighting_profile.hpp"
 #include "addon/pipeline_registry.hpp"
+#include "addon/screen_session.hpp"
 #include "atmosphere/mist.hpp"
 #include "capture/capture_manager.hpp"
 #include "capture/game_passes.hpp"
@@ -34,7 +35,6 @@
 #include "common/part.hpp"
 #include "common/recent.hpp"
 #include "direct/direct_light.hpp"
-#include "direct/screen_pass.hpp"
 #include "direct/sun_map.hpp"
 #include "direct/sun_scale.hpp"
 #include "geometry/draw_pipelines.hpp"
@@ -92,18 +92,10 @@ inline ff7rt::capture::Manager g_manager;
 
 inline std::atomic<bool> g_manager_ready{false};
 
-// Our passes into the game's textures at its light draws (screen_pass.hpp): ready once made at the device.
-inline ff7rt::screen::Pass g_screen_pass;
-
-inline std::mutex g_screen_mutex;  // the pass's pipelines and render target views
-
-inline std::atomic<bool> g_screen_ready{false};
-
-// UI edits are queued until a present. Only the present thread publishes choices to the renderer.
-static_assert(std::atomic<lighting::Profile>::is_always_lock_free);
-inline std::atomic<lighting::Profile> g_requested{}, g_active{};
+inline ScreenSession g_screen;
+inline lighting::ProfileState g_profiles;
 inline lighting::Profile Profile() {
-  return g_active.load(std::memory_order_relaxed);
+  return g_profiles.Active();
 }
 
 // Local-light shadows: Tier 1 replaces shadow-mapped local lights via LightAttenuationTexture (LocalShadows=1,
@@ -384,7 +376,7 @@ inline bool OursLive() {
 // What the player has on asks for light of ours, whether it runs yet or not (for the frames to come: what the key and
 // the overlay chose last).
 inline bool LightingWanted() {
-  const auto p = g_requested.load();
+  const auto p = g_profiles.Requested();
   return !g_session_off && p.enabled && (p.Path() || p.AnyEffect());
 }
 inline bool g_require_rr = true;
@@ -732,7 +724,6 @@ bool IsSampleGiPipeline(uint64_t handle);
 // most lamps drawn and kept, its drops; the lamps logged once each (at most kLampsLogged); whether the probes light by
 // them (the ini's ProbesLamps).
 inline std::atomic<uint64_t> g_patterns_saved{0}, g_patterns_failed{0};
-inline ff7rt::lamps::PatternSlots g_lamp_patterns;  // under g_screen_mutex
 inline std::atomic<bool> g_scan_ready{false};
 struct LampWindow {
   uint32_t updates = 0, most_drawn = 0, most_kept = 0, dropped_in_view = 0, dropped_far = 0, dropped_old = 0, over = 0,

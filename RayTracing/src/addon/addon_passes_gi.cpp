@@ -961,7 +961,7 @@ void AtCompositeDirect(command_list* cmd_list, CommandListData& data) {
   Mark(list, Marker::kDirectLightPass);
   // Sample pre-lamp OutTextureColor UAV (base-pass emissive only, since local/sun light draws were skipped under
   // ReplaceWhereFits where Fit == 0) + diffuse section albedo right before DirectLightPT adds direct light.
-  if (g_screen_ready.load(std::memory_order_relaxed) && din.pre_exposure > 0.0f && data.direct_in.section_slots > 0) {
+  if (g_screen.Ready() && din.pre_exposure > 0.0f && data.direct_in.section_slots > 0) {
     if (ID3D12Resource* sections_res = g_manager.section_albedo()) {
       const auto state_of = [](ff7rt::capture::ListWork::State s) {
         using S = ff7rt::capture::ListWork::State;
@@ -1013,10 +1013,7 @@ void AtCompositeDirect(command_list* cmd_list, CommandListData& data) {
         ff7rt::compute::Transition(list, records_res, rec_state, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
       ff7rt::scene_fit::BeginPrevPredicate(list, ff7rt::scene_fit::Run::kWhereFits);
       bool sampled = false;
-      {
-        std::lock_guard lock(g_screen_mutex);
-        sampled = g_screen_pass.RecordEmissiveUav(list, ein);
-      }
+      sampled = g_screen.Record([&](screen::Pass& pass) { return pass.RecordEmissiveUav(list, ein); });
       ff7rt::scene_fit::EndPrevPredicate(list);
       ff7rt::compute::Transition(list, sections_res, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, sec_state);
       if (records_res != nullptr && rec_state != D3D12_RESOURCE_STATE_UNORDERED_ACCESS)
