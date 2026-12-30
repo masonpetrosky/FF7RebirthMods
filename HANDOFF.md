@@ -9,7 +9,8 @@ Start with `CLAUDE.md`, `RayTracing/CLAUDE.md` and [the look's rules](RayTracing
 Test saves publish only after verification and recording the pending file identity. Texture switches
 can [resume in either direction](TextureUpscaler/docs/perf-testing.md#interrupted-switches).
 Ray Reconstruction [tracks command list completion](NpcMotion/docs/ray-reconstruction.md#command-list-completion-2026-12-30).
-Probe pixel lists and Ray Reconstruction use independent completion rings in `common/gpu_markers.hpp`.
+[Probe lists, direct light, water and reflections](RayTracing/docs/map.md#runtime-ownership) pin resources
+until their GPU markers complete. Ray Reconstruction holds an independent ticket for the hit texture.
 The vegetation patch queue now limits pending jobs and retained payload.
 
 Session tools now [reserve profiles across checkouts and defer recovery during Steam launches](docs/development.md#session-recovery).
@@ -46,7 +47,8 @@ Texture builds retain cached progress on failure and leave existing packs intact
 instructions](TextureUpscaler/docs/batch.md) for older caches.
 
 The GPU suite requires 25 cases, including 20 that run without captures with `--synthetic`. Its other 28 cases use historical captures. Compare the results with the saved
-baseline before updating it. The 2026-12-30 baselines predate the generated cut and lighting changes.
+baseline before updating it. Both local baselines include the generated cut and lighting changes.
+See the [comparison record](docs/development.md#baseline-review-on-2026-12-30).
 See [fixture recreation](docs/development.md#recreate-the-five-required-scene-cases) and the
 [player and shot repeat check](docs/development.md#player-and-shot-lighting) for the cache changes and limits.
 

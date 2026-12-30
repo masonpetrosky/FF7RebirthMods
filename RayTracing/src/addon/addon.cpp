@@ -705,18 +705,25 @@ using namespace ff7rt::addon;
 // pInSpecularHitDistance (R32_FLOAT, world cm from the primary surface to the reflection's first hit, 65504 at the sky;
 // in NON_PIXEL_SHADER_RESOURCE, as DLSS reads its inputs). 1 with the texture and the count of resolves that wrote it
 // (the caller takes it while that count moves on), 0 while the RR form's reflections are off: then none is given.
-extern "C" __declspec(dllexport) int FF7RT_SpecularHitDistance(void** texture, unsigned long long* stamp) {
+static int ExportHitDistance(void** texture, unsigned long long* stamp, bool acquire) {
   if (texture == nullptr || stamp == nullptr) return 0;
   *texture = nullptr;
   *stamp = 0;
   if (!RrForm(kRrReflections) || !ReflectionsWanted()) return 0;
   uint64_t s = 0;
-  ID3D12Resource* hit = ff7rt::reflections::HitDistance(&s);
+  ID3D12Resource* hit = ff7rt::reflections::ExportHit(&s, acquire);
   if (hit == nullptr) return 0;
   *texture = hit;
   *stamp = s;
   return 1;
 }
+extern "C" __declspec(dllexport) int FF7RT_SpecularHitDistance(void** texture, unsigned long long* stamp) {
+  return ExportHitDistance(texture, stamp, false);
+}
+extern "C" __declspec(dllexport) int FF7RT_AcquireHitDistance(void** texture, unsigned long long* stamp) {
+  return ExportHitDistance(texture, stamp, true);
+}
+static_assert(std::is_same_v<decltype(&FF7RT_AcquireHitDistance), ff7r::links::AcquireHitDistanceFn>);
 static_assert(std::is_same_v<decltype(&FF7RT_SpecularHitDistance), ff7r::links::SpecularHitDistanceFn>);
 
 // For NPC Motion, read each present: whether our lighting is on, so that Ray Reconstruction has something to do.
@@ -995,6 +1002,7 @@ void Unloaded(bool process_ending) {
 // directly.
 void Link() {
   ff7r::links::LightingWanted().fn = &FF7RT_LightingWanted;
+  ff7r::links::AcquireHitDistance().fn = &FF7RT_AcquireHitDistance;
   ff7r::links::SpecularHitDistance().fn = &FF7RT_SpecularHitDistance;
   ff7r::links::SubsurfaceGuide().fn = &FF7RT_SubsurfaceGuide;
   ff7r::links::SceneShown().fn = &FF7RT_SceneShown;

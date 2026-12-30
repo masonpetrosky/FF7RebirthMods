@@ -7,8 +7,8 @@
 #include <cstddef>
 #include <cstring>
 #include <mutex>
-#include <vector>
 
+#include "common/gpu_markers.hpp"
 #include "direct/direct_light_shared.h"
 #include "gpu/compute.hpp"
 #include "kDirectLightFinish.h"
@@ -26,7 +26,6 @@ namespace {
 constexpr uint32_t kConstantSlots = 128;
 constexpr uint32_t kRemapSlots = 64;
 constexpr uint32_t kRemapWords = 2 * lamps::kMaxGiven;
-constexpr uint64_t kRetireTicks = 32;
 constexpr uint32_t kMaxDimW = 7680, kMaxDimH = 4320;
 
 struct ConstantsData {
@@ -53,21 +52,7 @@ std::atomic<uint32_t> g_remap_next{0};
 std::mutex g_state_mutex;
 uint64_t g_max_pixels = 0;
 uint32_t g_plane_bytes = 0;
-uint64_t g_tick = 0;
-struct Retired {
-  ID3D12Resource* res;
-  uint64_t tick;
-};
-std::vector<Retired> g_retired;
-
-void DrainRetiredLocked() {
-  size_t keep = 0;
-  for (size_t i = 0; i < g_retired.size(); ++i) {
-    if (g_tick - g_retired[i].tick >= kRetireTicks) g_retired[i].res->Release();
-    else g_retired[keep++] = g_retired[i];
-  }
-  g_retired.resize(keep);
-}
+ff7r::gpu::ResourcePool<2> g_uses;
 
 ID3D12RootSignature* MakeRootSignature(ID3D12Device* device, std::string* error) {
   D3D12_DESCRIPTOR_RANGE ranges[10] = {};
@@ -225,18 +210,17 @@ bool EnsureSize(ID3D12Device* device, uint32_t width, uint32_t height, std::stri
     return false;
   }
   made->SetName(L"FF7RT direct light state");
-  if (g_state != nullptr) g_retired.push_back({g_state, g_tick});
+  if (g_state) g_state->Release();
   g_state = made;
   g_max_pixels = pixels;
   g_plane_bytes = PlaneBytes(pixels);
-  DrainRetiredLocked();
+  g_uses.Collect();
   return true;
 }
 
 void Tick() {
   std::lock_guard lock(g_state_mutex);
-  ++g_tick;
-  if (!g_retired.empty()) DrainRetiredLocked();
+  g_uses.Collect();
 }
 
 void Shutdown() {
@@ -250,8 +234,7 @@ void Shutdown() {
     g_remap->Release();
   }
   if (g_state != nullptr) g_state->Release();
-  for (const Retired& r : g_retired) r.res->Release();
-  g_retired.clear();
+  g_uses = {};
   if (g_pt_pso != nullptr) g_pt_pso->Release();
   if (g_test_pso != nullptr) g_test_pso->Release();
   if (g_finish_pso != nullptr) g_finish_pso->Release();
@@ -265,7 +248,6 @@ void Shutdown() {
   g_remap_next.store(0, std::memory_order_relaxed);
   g_max_pixels = 0;
   g_plane_bytes = 0;
-  g_tick = 0;
 }
 
 bool ready() {
@@ -286,13 +268,16 @@ D3D12_GPU_VIRTUAL_ADDRESS UploadRemap(const uint32_t* remap, uint32_t count, con
 }
 
 bool Record(ID3D12GraphicsCommandList* list, const Inputs& in, std::string* why) {
+  ff7r::gpu::MarkRecording recording;
   ID3D12Resource* state = nullptr;
   uint64_t max_pixels = 0;
   uint32_t plane_bytes = 0;
   {
     std::lock_guard lock(g_state_mutex);
-    ++g_tick;
-    if (!g_retired.empty()) DrainRetiredLocked();
+    if (!g_uses.Pin(recording, list, g_state)) {
+      if (why) *why = "direct light state or GPU completion slot unavailable";
+      return false;
+    }
     state = g_state;
     max_pixels = g_max_pixels;
     plane_bytes = g_plane_bytes;

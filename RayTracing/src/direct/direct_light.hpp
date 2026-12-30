@@ -77,7 +77,7 @@ struct Inputs {
 
 bool Initialize(ID3D12Device* device, uint32_t max_width, uint32_t max_height, std::string* error);
 bool EnsureSize(ID3D12Device* device, uint32_t width, uint32_t height, std::string* error = nullptr);
-void Tick();  // advances deferred-release clock for resized state buffers
+void Tick();  // collect completed recordings
 void Shutdown();
 bool ready();
 

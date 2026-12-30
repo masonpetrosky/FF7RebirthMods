@@ -1,5 +1,22 @@
 # DLSS Ray Reconstruction in place of Super Resolution (plan, 2026-11-08)
 
+## Evaluation ownership
+
+The [evaluator](../src/ray_reconstruction.cpp) holds one lock through evaluation. SelectHistory observes
+camera reset edges even before a complete view is available. Evaluation owns the frame's matrices,
+guide inputs and completion marker. ReadInputs checks subrects and feature dimensions. PrepareGuides
+reserves a ticket before creating features. The binding steps run in draw order. Only successful
+submission advances the view history and evaluation counters in NoteSuccess.
+
+The combined renderer uses `FF7RT_AcquireHitDistance`. The reflection producer and the NGX consumer
+each keep a reference until their own GPU work finishes. An older standalone producer without the
+acquire export supplies no hit-distance guide to this evaluator. An older consumer using the borrowing
+export receives the original texture until a resize, then no guide. Use matching builds for both parts.
+
+With the full DLSS SDK, `tools/check_fast.ps1 -Build` compiles both NGX harnesses. CI also compiles
+them. To exercise the evaluator on the supported GPU, run `build/NpcMotion/rr_test.exe` with the
+game's Win64 directory and a scratch directory for NGX logs, in that order, with the game closed.
+
 ## Command list completion (2026-12-30)
 
 Each RR recording ends with a D3D12 WriteBufferImmediate MARKER_OUT to its own readback word.

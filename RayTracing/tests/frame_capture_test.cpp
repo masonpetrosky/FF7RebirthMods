@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 
+#include "common/gpu_markers.hpp"
 #include "gpu.hpp"
 
 namespace fs = std::filesystem;
@@ -85,6 +86,46 @@ std::vector<uint8_t> MakePattern(uint32_t w, uint32_t h, uint32_t bpp, uint32_t 
   return out;
 }
 
+// Delay the original command list across a resize and two banks of newer
+// work. Only the pool keeps the original upload alive for the eventual copy.
+bool CheckDelayedSubmission(ff7rt::test::Gpu& gpu) {
+  using Microsoft::WRL::ComPtr;
+  ff7r::gpu::ResourcePool<2> pool;
+  ComPtr<ID3D12CommandAllocator> allocator;
+  ComPtr<ID3D12GraphicsCommandList> delayed;
+  gpu.NewList(&allocator, &delayed);
+  const uint32_t value = 0x12345678;
+  ComPtr<ID3D12Resource> current, readback;
+  current.Attach(gpu.Upload(&value, sizeof(value)));
+  readback.Attach(gpu.Buffer(D3D12_HEAP_TYPE_READBACK, sizeof(value), D3D12_RESOURCE_FLAG_NONE));
+  if (!delayed || !current || !readback) return false;
+  {
+    ff7r::gpu::MarkRecording recording;
+    if (!pool.Pin(recording, delayed.Get(), current.Get(), nullptr, nullptr, 3)) return false;
+    delayed->CopyBufferRegion(readback.Get(), 0, current.Get(), 0, sizeof(value));
+  }
+  if (FAILED(delayed->Close())) return false;
+  current.Attach(gpu.Buffer(D3D12_HEAP_TYPE_UPLOAD, 4096, D3D12_RESOURCE_FLAG_NONE));
+  bool ok = true;
+  gpu.Run([&](ID3D12GraphicsCommandList* list) {
+    for (uint32_t i = 1; i <= 2 * ff7r::gpu::Completion::kSlots; ++i) {
+      ff7r::gpu::MarkRecording recording;
+      const bool accepted = pool.Pin(recording, list, current.Get(), nullptr, nullptr, 4);
+      if (accepted != (i < 2 * ff7r::gpu::Completion::kSlots)) ok = false;
+    }
+  });
+  pool.Collect();
+  if (!ok || !pool.DescriptorBusy(3) || pool.DescriptorBusy(4)) return false;
+  ID3D12CommandList* lists[] = {delayed.Get()};
+  gpu.queue()->ExecuteCommandLists(1, lists);
+  gpu.WaitIdle();
+  pool.Collect();
+  void* bytes = nullptr;
+  if (FAILED(readback->Map(0, nullptr, &bytes))) return false;
+  const bool copied = std::memcmp(bytes, &value, sizeof(value)) == 0;
+  readback->Unmap(0, nullptr);
+  return copied && !pool.DescriptorBusy(3);
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -141,6 +182,7 @@ int main(int argc, char** argv) {
     return 1;
   }
 
+  check(CheckDelayedSubmission(gpu), "delayed GPU submission across resize");
   const fs::path tmp = fs::temp_directory_path() / "ff7rt_frame_capture_test";
   std::error_code ec;
   fs::remove_all(tmp, ec);

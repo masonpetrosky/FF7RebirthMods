@@ -54,6 +54,8 @@ using RayReconstructionWhyNotFn = void (*)(char* text, int size);
 using LightingWantedFn = bool (*)();
 // Ray Tracing: its reflections' specular hit distance texture and the count of its writes, nonzero while it has one.
 // NPC Motion gives it to Ray Reconstruction.
+// Successful acquire transfers one COM reference to the consumer.
+using AcquireHitDistanceFn = int (*)(void** texture, unsigned long long* stamp);
 using SpecularHitDistanceFn = int (*)(void** texture, unsigned long long* stamp);
 // Ray Tracing: Ray Reconstruction's screen-space subsurface scattering guide, made at the game's subsurface pass, and
 // the count of its writes; nonzero while it has one. A call also asks for the next frames' guides (none is made
@@ -144,6 +146,11 @@ inline Link<RayReconstructionWhyNotFn>& RayReconstructionWhyNot() {
 
 inline Link<LightingWantedFn>& LightingWanted() {
   static Link<LightingWantedFn> link{L"FF7RebirthRayTracing.addon64", "FF7RT_LightingWanted"};
+  return link;
+}
+
+inline Link<AcquireHitDistanceFn>& AcquireHitDistance() {
+  static Link<AcquireHitDistanceFn> link{L"FF7RebirthRayTracing.addon64", "FF7RT_AcquireHitDistance"};
   return link;
 }
 

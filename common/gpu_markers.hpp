@@ -70,4 +70,50 @@ struct MarkRecording {
   }
 };
 
+// The pass mutex protects each pool. Allocate readback banks lazily. A
+// completed ticket drops only its own references, even after a resize.
+template <uint32_t Banks = 1>
+class ResourcePool {
+  struct Use {
+    Microsoft::WRL::ComPtr<ID3D12Resource> first, second, third;
+    uint32_t descriptor = UINT32_MAX;
+  };
+  struct Bank {
+    Markers markers;
+    RecordingPins<Use> pins;
+
+    void Collect() {
+      if (!markers.progress.outstanding) return;
+      markers.Poll();
+      pins.Collect(markers.progress);
+    }
+  };
+  Bank banks[Banks];
+
+ public:
+  bool Pin(MarkRecording& recording, ID3D12GraphicsCommandList* list, ID3D12Resource* first,
+           ID3D12Resource* second = nullptr, ID3D12Resource* third = nullptr, uint32_t descriptor = UINT32_MAX) {
+    if (!list || !first) return false;
+    for (auto& bank : banks) {
+      bank.Collect();
+      if (bank.markers.progress.Full()) continue;
+      if (!recording.Begin(bank.markers, list)) return false;
+      bank.pins.Pin(recording.stamp.Value, {first, second, third, descriptor});
+      return true;
+    }
+    return false;
+  }
+
+  void Collect() {
+    for (auto& bank : banks) bank.Collect();
+  }
+
+  bool DescriptorBusy(uint32_t index) const {
+    for (const auto& bank : banks)
+      for (const auto& use : bank.pins.slots)
+        if (use.descriptor == index) return true;
+    return false;
+  }
+};
+
 }  // namespace ff7r::gpu

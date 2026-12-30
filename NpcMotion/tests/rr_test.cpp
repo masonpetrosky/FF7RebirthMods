@@ -26,9 +26,9 @@
 #include <vector>
 
 #include "common/adapter.hpp"
+#include "common/gpu_markers.hpp"
 #include "ray_reconstruction.hpp"
 #include "rr_harness.hpp"
-#include "rr_markers.hpp"
 
 using namespace rrtest;
 
@@ -159,7 +159,7 @@ void Expected(int guide, UINT x, UINT y, float out[3]) {
 
 // Submit the first list last. No amount of later work can authorize reuse of its slot.
 bool DelayedCompletion(Gpu& g) {
-  using namespace npcmotion::rr;
+  using namespace ff7r::gpu;
   Markers markers;
   ComPtr<ID3D12CommandAllocator> held;
   ComPtr<ID3D12GraphicsCommandList> first;

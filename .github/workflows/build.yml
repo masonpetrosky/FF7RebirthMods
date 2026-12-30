@@ -62,6 +62,8 @@ jobs:
           ./tools/tests/test_package.ps1
           $tests = & ./tools/cpu_tests.ps1
           $targets = @($tests | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) })
+          # Compile the NGX harnesses here. Running them needs a GPU and local game libraries.
+          $targets += @('rr_test', 'rr_frames')
           $targets += @(python tools/tests/test_load_trace.py --targets)
           if ($LASTEXITCODE) { throw 'Cannot read load test targets' }
           ./build.ps1 @targets

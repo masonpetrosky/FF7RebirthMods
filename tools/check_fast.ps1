@@ -57,6 +57,9 @@ try {
   if ($Build) {
     $targets = @($cpuTests | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) })
     $targets += @('frame_limit_test', 'streaming_fix_test', 'resolution_menu_test')
+    if (Test-Path -LiteralPath 'third_party/dlss/lib/nvsdk_ngx_s.lib') {
+      $targets += @('rr_test', 'rr_frames')
+    }
     $targets += @(python tools/tests/test_load_trace.py --targets)
     if ($LASTEXITCODE) { throw 'Cannot read load test targets' }
     if ($ShowOutput) {

@@ -212,7 +212,7 @@ diff -ru "$pair/a" "$pair/b"
 Two full GPU-based validation runs on the RTX 5070 Ti on 2026-12-30 passed all 25 required cases and
 matched on all 25 normalized reports. Both skipped 28 missing historical captures. Four reports still
 differed from the older saved baseline (`cut_generated`, `direct_history_crowd`, `seen_player` and
-`shot_lights`). Keep this baseline for comparison.
+`shot_lights`). The comparison below preserves those differences.
 
 A cell's key seeds its rays. Its physical slot can depend on GPU scheduling. The static and moving caches
 select complete hits after a dispatch barrier and read prior light during updates. Each path-traced player
@@ -235,6 +235,26 @@ windows check buffer use. They do not establish image quality or a bound on ever
 The filtered build passed all 25 required cases under GPU validation. Ranking static hits when offered
 instead of at the next update changed the player and shot reports relative to `e79cab8`. Two plain
 reruns of those cases matched the filtered build's GPU validation reports byte for byte.
+
+#### Baseline review on 2026-12-30
+
+On the RTX 5070 Ti, two plain runs and two GPU validation runs passed all 25 required cases.
+The 25 normalized reports matched within each mode. The first validation run also matched
+`5583224` across all 25 reports, before the remaining resource lifetime changes. The
+second included the new delayed submission test in `frame_capture`. That test submits a copy
+after newer work has exhausted both banks and checks descriptor retention and the copied bytes.
+The 28 missing historical cases remain outside this comparison.
+
+Only these reports changed from the older saved baselines. Both local references were refreshed
+after preserving the earlier copies under `RayTracing/build/resize/before/`. No numeric
+tolerances or normalization rules changed.
+
+| Report | Reason for accepting the difference |
+|---|---|
+| `cut_generated` | Added flat and capacity fixtures raised coverage from 1 group and 6 meshes to 3 groups and 8 meshes. Zero mesh mismatches and zero validation errors. |
+| `direct_history_crowd` | Stable lamp ordering changed the eye samples by up to 0.10. The fresh-history comparison and the checks against the reference both passed. |
+| `seen_player` | Isolating scenes and resolving complete hits changed blocked-light and bounced-light controls. The path-traced hull's window and crack bounce ratios were both 1.000. The visibility and occlusion assertions passed. |
+| `shot_lights` | The cache draw changed closed-room measurements by up to 0.01 nit. The cut, unchanged-lamp, distant-lamp and daylight checks passed. |
 
 ### Recreate the five required scene cases
 

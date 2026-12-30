@@ -4,8 +4,8 @@
 
 #include <algorithm>
 #include <mutex>
-#include <vector>
 
+#include "common/gpu_markers.hpp"
 #include "gpu/compute.hpp"
 #include "indirect/probes.hpp"
 #include "kWaterLearn.h"
@@ -15,7 +15,6 @@ namespace ff7rt::water {
 namespace {
 
 constexpr uint32_t kDescSlots = 16;  // ring of descriptor pairs so resizes never overwrite in-flight GPU descriptors
-constexpr uint64_t kRetireTicks = 32;
 constexpr uint32_t kMaxDimW = 7680, kMaxDimH = 4320;
 
 std::mutex g_mutex;
@@ -31,20 +30,8 @@ uint32_t g_desc_slot = kDescSlots - 1;
 Target g_target;
 uint64_t g_tick = 0;
 
-struct Retired {
-  ID3D12Resource* res;
-  uint64_t tick;
-};
-std::vector<Retired> g_retired;
-
-void DrainRetiredLocked() {
-  size_t keep = 0;
-  for (size_t i = 0; i < g_retired.size(); ++i) {
-    if (g_tick - g_retired[i].tick >= kRetireTicks) g_retired[i].res->Release();
-    else g_retired[keep++] = g_retired[i];
-  }
-  g_retired.resize(keep);
-}
+// One marker per water draw. The descriptor pair stays in use through shading.
+ff7r::gpu::ResourcePool<8> g_draws;
 
 ID3D12Resource* MakeTexture2D(ID3D12Device* device, uint32_t w, uint32_t h, DXGI_FORMAT fmt, const wchar_t* name) {
   D3D12_HEAP_PROPERTIES heap = {};
@@ -130,7 +117,7 @@ bool Initialize(ID3D12Device* device, std::string* error) {
 void Tick() {
   std::lock_guard lock(g_mutex);
   ++g_tick;
-  if (!g_retired.empty()) DrainRetiredLocked();
+  g_draws.Collect();
 }
 
 void Shutdown() {
@@ -147,8 +134,7 @@ void Shutdown() {
   if (g_target.depth != nullptr) g_target.depth->Release();
   if (g_target.reflect != nullptr) g_target.reflect->Release();
   g_target = {};
-  for (const Retired& r : g_retired) r.res->Release();
-  g_retired.clear();
+  g_draws = {};
   if (g_rtv_heap != nullptr) {
     g_rtv_heap->Release();
     g_rtv_heap = nullptr;
@@ -166,7 +152,8 @@ bool ready() {
   return g_pso != nullptr && g_rtv_heap != nullptr && g_srv_heap != nullptr;
 }
 
-bool EnsureSize(ID3D12Device* device, uint32_t width, uint32_t height, Target* out) {
+bool EnsureSize(ff7r::gpu::MarkRecording& recording, ID3D12GraphicsCommandList* list, ID3D12Device* device,
+                uint32_t width, uint32_t height, Target* out) {
   std::lock_guard lock(g_mutex);
   if (g_pso == nullptr || g_rtv_heap == nullptr || g_srv_heap == nullptr || device == nullptr || width == 0 ||
       height == 0 || width > kMaxDimW || height > kMaxDimH || out == nullptr)
@@ -181,13 +168,16 @@ bool EnsureSize(ID3D12Device* device, uint32_t width, uint32_t height, Target* o
     g_target.materials->SetName(L"FF7RT water surface materials");
   }
   g_target.stamp = static_cast<uint32_t>(g_tick);
-  if (!g_retired.empty()) DrainRetiredLocked();
+  g_draws.Collect();
   if (g_target.gbuf != nullptr && g_target.depth != nullptr && g_target.reflect != nullptr && width <= g_target.width &&
       height <= g_target.height) {
     *out = g_target;
-    return true;
+    return g_draws.Pin(recording, list, out->gbuf, out->depth, out->reflect, g_desc_slot);
   }
 
+  uint32_t slot = 0;
+  while (slot < kDescSlots && g_draws.DescriptorBusy(slot)) ++slot;
+  if (slot == kDescSlots) return false;
   const uint32_t alloc_w = std::max(width, g_target.width);
   const uint32_t alloc_h = std::max(height, g_target.height);
   ID3D12Resource* gbuf = MakeTexture2D(device, alloc_w, alloc_h, DXGI_FORMAT_R16G16B16A16_FLOAT, L"FF7RT water Gbuf");
@@ -203,11 +193,10 @@ bool EnsureSize(ID3D12Device* device, uint32_t width, uint32_t height, Target* o
   }
   reflect->SetName(L"FF7RT water Reflect");
 
-  if (g_target.gbuf != nullptr) g_retired.push_back({g_target.gbuf, g_tick});
-  if (g_target.depth != nullptr) g_retired.push_back({g_target.depth, g_tick});
-  if (g_target.reflect != nullptr) g_retired.push_back({g_target.reflect, g_tick});
-
-  g_desc_slot = (g_desc_slot + 1) % kDescSlots;
+  if (g_target.gbuf) g_target.gbuf->Release();
+  if (g_target.depth) g_target.depth->Release();
+  if (g_target.reflect) g_target.reflect->Release();
+  g_desc_slot = slot;
   const uint32_t pair_index = g_desc_slot * 2;
 
   // RTVs: [0] WaterGbuf, [1] WaterDepth in this ring slot (never overwriting in-flight descriptor slots).
@@ -236,7 +225,7 @@ bool EnsureSize(ID3D12Device* device, uint32_t width, uint32_t height, Target* o
 
   g_target = {gbuf, depth, reflect, g_target.materials, g_target.stamp, rtv_start, srv_start, alloc_w, alloc_h};
   *out = g_target;
-  return true;
+  return g_draws.Pin(recording, list, gbuf, depth, reflect, slot);
 }
 
 // Only after a recent water draw. The composite still owns all four G-buffer descriptors here.

@@ -748,7 +748,9 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
     bool diffuse = false;
     const uint32_t rr_hits = gi_quality || quality >= kQualityUltra ? 2u : g_rr_hits.load(std::memory_order_relaxed);
     const bool reflections_ready = ReflectionsWanted() && Made(g_reflections_made, dev, width, height);
-    ID3D12Resource* const reflection = reflections_ready ? ff7rt::reflections::Buffer() : nullptr;
+    ff7r::gpu::MarkRecording reflection_use;
+    ID3D12Resource* const reflection =
+        reflections_ready ? ff7rt::reflections::PinBuffer(reflection_use, list) : nullptr;
     // Count compacted character and glossy queues as detail work in either renderer.
     struct Between {
       ID3D12GraphicsCommandList* list;
@@ -1164,12 +1166,15 @@ void AtComposite(command_list* cmd_list, CommandListData& data) {
   g_manager.BeginPassTiming(
       list, &data.work, skip_rays ? ff7rt::capture::Manager::kReflectResolve : ff7rt::capture::Manager::kReflectRays);
   ff7rt::probes::RecordBegin(list);
+  bool rays_ready = skip_rays;
   if (!skip_rays) {
-    ff7rt::reflections::RecordRays(list, in, settings);
-    ++g_indirect_counters.reflection_rays;
+    rays_ready = ff7rt::reflections::RecordRays(list, in, settings);
+    if (rays_ready) ++g_indirect_counters.reflection_rays;
+    else why = "reflection ray buffer or completion slot unavailable";
     g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kReflectResolve);
   }
-  const bool done = ff7rt::reflections::RecordResolve(list, in, settings, data.ssr_texture, data.ssr_state, &why);
+  const bool done =
+      rays_ready && ff7rt::reflections::RecordResolve(list, in, settings, data.ssr_texture, data.ssr_state, &why);
   ff7rt::probes::RecordEnd(list);
   g_manager.AtPassDone(list, &data.work);
   RestoreCompute(list, data.compute);

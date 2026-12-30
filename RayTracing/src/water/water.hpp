@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <string>
 
+#include "common/gpu_markers.hpp"
 #include "indirect/gi.hpp"
 
 namespace ff7rt::water {
@@ -29,12 +30,13 @@ struct Target {
 
 bool Initialize(ID3D12Device* device, std::string* error);
 void Learn(ID3D12GraphicsCommandList* list, const gi::LightInputs& in);
-void Tick();  // advances deferred-release clock for resized water targets
+void Tick();  // collect completed recordings
 void Shutdown();
 bool ready();
 
 // Ensure resources are at least `(width, height)` (high-water-mark, ring-buffered descriptors, deferred release).
-bool EnsureSize(ID3D12Device* device, uint32_t width, uint32_t height, Target* out);
+bool EnsureSize(ff7r::gpu::MarkRecording& recording, ID3D12GraphicsCommandList* list, ID3D12Device* device,
+                uint32_t width, uint32_t height, Target* out);
 
 // Transition WaterGbuf + WaterDepth -> RENDER_TARGET and clear WaterDepth to 0 (no water).
 // Caller binds RTVs via target.rtv_start (2 contiguous descriptors: [0]=WaterGbuf, [1]=WaterDepth) + game's DSV.

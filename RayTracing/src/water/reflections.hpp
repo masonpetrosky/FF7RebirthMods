@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <string>
 
+#include "common/gpu_markers.hpp"
 #include "indirect/gi.hpp"
 
 namespace ff7rt::reflections {
@@ -20,7 +21,7 @@ namespace ff7rt::reflections {
 // 7680 x 4320); EnsureSize grows the working buffer cleanly if DRS or settings raise the render resolution.
 bool Initialize(ID3D12Device* device, uint32_t max_width, uint32_t max_height, std::string* error);
 bool EnsureSize(ID3D12Device* device, uint32_t width, uint32_t height, std::string* error = nullptr);
-void Tick();  // advances deferred-release clock for resized reflection buffers and hit-distance textures
+void Tick();  // collect completed recordings
 void Shutdown();
 
 // The rays' rates and the history (reflections.hlsl's samples_pitch). Each roughness class's rate: 0 every frame, 1
@@ -91,7 +92,7 @@ uint32_t Pack(const Settings& settings);
 // At SampleGI's dispatch in the game, after the probes' update (and the screen probes), between probes::RecordBegin and
 // RecordEnd, with in.fit the scene's fit: the list emptied, each pixel's history moved to this view, the pixels due
 // this frame listed and their rays traced.
-void RecordRays(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const Settings& settings);
+bool RecordRays(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const Settings& settings);
 
 // Later in the frame (the game: at the composite's dispatch), the same inputs: each pixel's sample into its history, R
 // written (filtered where the history holds few rays), this frame's view kept for the next.
@@ -107,6 +108,10 @@ void RecordResolveTests(ID3D12GraphicsCommandList* list, const gi::LightInputs& 
 
 // The buffer (the tests clear it and read the histories), and the output RecordResolve used last (the SSR texture's
 // rows, R16G16B16A16 at its row pitch, 256-byte aligned).
+ID3D12Resource* PinBuffer(ff7r::gpu::MarkRecording& recording, ID3D12GraphicsCommandList* list,
+                          uint64_t* pixels = nullptr);
+ID3D12Resource* ExportHit(uint64_t* stamp, bool acquire);
+// Borrowed views for synchronous offline tests.
 ID3D12Resource* Buffer();
 ID3D12Resource* Output();
 // The specular hit distance of the last RecordResolve with hit_distance (R32_FLOAT, the SSR texture's size, left in

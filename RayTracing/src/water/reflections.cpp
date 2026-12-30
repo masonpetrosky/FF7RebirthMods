@@ -7,8 +7,8 @@
 #include <cstdio>
 #include <cstring>
 #include <mutex>
-#include <vector>
 
+#include "common/gpu_markers.hpp"
 #include "gpu/compute.hpp"
 #include "kReflectAccumulate.h"
 #include "kReflectBegin.h"
@@ -42,16 +42,10 @@ static_assert(kListAt == probes::kSpecListOffset && kBytesPerPixel - 12 == probe
 // 4K's pixels are 129,600 groups).
 constexpr uint32_t kRayGroupsWide = 1024;
 constexpr uint32_t kMaxDimW = 7680, kMaxDimH = 4320;
-constexpr uint64_t kRetireTicks = 32;
-constexpr uint64_t kHitRetireTicks = 48;  // extra headroom while DLSS-RR reads previous frame's SpecularHitDistance
-struct Retired {
-  ID3D12Resource* res;
-  uint64_t tick;
-};
+ff7r::gpu::ResourcePool<4> g_buffer_uses;
+ff7r::gpu::ResourcePool<2> g_output_uses;
 std::mutex g_buffer_mutex;
 uint64_t g_max_pixels = 0;
-uint64_t g_tick = 0;
-std::vector<Retired> g_retired_buffers;
 
 ID3D12PipelineState* g_begin = nullptr;
 ID3D12PipelineState* g_classify = nullptr;
@@ -82,44 +76,26 @@ bool IsDirectRr(const Settings& s) {
 std::mutex g_output_mutex;
 ID3D12Resource* g_output = nullptr;
 uint64_t g_output_bytes = 0;
-std::vector<Retired> g_old_outputs;
-// The RR form's specular hit distance texture (R32_FLOAT) and those made before it for another size, retired after GPU
-// + DLSS-RR drain, and the count of resolves that wrote it.
 ID3D12Resource* g_hit = nullptr;
-std::vector<Retired> g_old_hits;
-std::atomic<uint64_t> g_hit_stamp{0};
-
-void Drain(std::vector<Retired>& retired, uint64_t now, uint64_t delay) {
-  size_t keep = 0;
-  for (size_t i = 0; i < retired.size(); ++i) {
-    if (now - retired[i].tick >= delay) compute::Release(retired[i].res);
-    else retired[keep++] = retired[i];
-  }
-  retired.resize(keep);
-}
+uint64_t g_hit_stamp = 0;
+bool g_hit_ready = false;
+// Legacy callers borrow a raw texture without a completion ticket. Keep
+// that generation until teardown and decline further resizes for them.
+Microsoft::WRL::ComPtr<ID3D12Resource> g_legacy_hit;
 
 bool FitsBuffer(const gi::LightInputs& in, ID3D12Resource* buf, uint64_t max_pixels) {
   return buf != nullptr && in.width != 0 && in.height != 0 && in.width <= kMaxDimW && in.height <= kMaxDimH &&
          uint64_t{in.width} * in.height <= max_pixels;
 }
 
-ID3D12Resource* SnapshotBuffer(uint64_t* max_pixels, uint64_t* tick = nullptr) {
-  std::lock_guard lock(g_buffer_mutex);
-  if (max_pixels != nullptr) *max_pixels = g_max_pixels;
-  if (tick != nullptr) *tick = g_tick;
-  return g_buffer;
-}
-
-// An output of at least `bytes` (made larger when a texture needs more).
-ID3D12Resource* OutputOf(ID3D12Device* device, uint64_t bytes, uint64_t now) {
-  std::lock_guard lock(g_output_mutex);
-  Drain(g_old_outputs, now, kRetireTicks);
+// Caller holds g_output_mutex until the complete resolve is recorded.
+ID3D12Resource* OutputOf(ID3D12Device* device, uint64_t bytes) {
   if (g_output != nullptr && bytes <= g_output_bytes) return g_output;
   ID3D12Resource* made = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, bytes,
                                              D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
   if (made == nullptr) return nullptr;
   made->SetName(L"FF7RT reflections output");
-  if (g_output != nullptr) g_old_outputs.push_back({g_output, now});
+  compute::Release(g_output);
   g_output = made;
   g_output_bytes = bytes;
   return made;
@@ -238,25 +214,16 @@ bool EnsureSize(ID3D12Device* device, uint32_t width, uint32_t height, std::stri
     return false;
   }
   made->SetName(L"FF7RT reflections");
-  if (g_buffer != nullptr) g_retired_buffers.push_back({g_buffer, g_tick});
+  compute::Release(g_buffer);
   g_buffer = made;
   g_max_pixels = pixels;
-  Drain(g_retired_buffers, g_tick, kRetireTicks);
   return true;
 }
 
 void Tick() {
-  uint64_t now = 0;
-  {
-    std::lock_guard lock(g_buffer_mutex);
-    now = ++g_tick;
-    if (!g_retired_buffers.empty()) Drain(g_retired_buffers, now, kRetireTicks);
-  }
-  {
-    std::lock_guard lock(g_output_mutex);
-    if (!g_old_outputs.empty()) Drain(g_old_outputs, now, kRetireTicks);
-    if (!g_old_hits.empty()) Drain(g_old_hits, now, kHitRetireTicks);
-  }
+  std::scoped_lock lock(g_buffer_mutex, g_output_mutex);
+  g_buffer_uses.Collect();
+  g_output_uses.Collect();
 }
 
 void Shutdown() {
@@ -271,9 +238,7 @@ void Shutdown() {
     compute::Release(g_buffer);
     g_buffer = nullptr;
     g_max_pixels = 0;
-    g_tick = 0;
-    for (const Retired& r : g_retired_buffers) compute::Release(r.res);
-    g_retired_buffers.clear();
+    g_buffer_uses = {};
   }
   if (g_motion_readback != nullptr && g_motion_mapped != nullptr) {
     const D3D12_RANGE none = {0, 0};
@@ -286,12 +251,18 @@ void Shutdown() {
   compute::Release(g_output);
   g_output = nullptr;
   g_output_bytes = 0;
-  for (const Retired& r : g_old_outputs) compute::Release(r.res);
-  g_old_outputs.clear();
+  g_output_uses = {};
+  g_legacy_hit.Reset();
   compute::Release(g_hit);
   g_hit = nullptr;
-  for (const Retired& r : g_old_hits) compute::Release(r.res);
-  g_old_hits.clear();
+  g_hit_ready = false;
+  g_hit_stamp = 0;
+}
+
+ID3D12Resource* PinBuffer(ff7r::gpu::MarkRecording& recording, ID3D12GraphicsCommandList* list, uint64_t* pixels) {
+  std::lock_guard lock(g_buffer_mutex);
+  if (pixels) *pixels = g_max_pixels;
+  return g_buffer_uses.Pin(recording, list, g_buffer) ? g_buffer : nullptr;
 }
 
 ID3D12Resource* Buffer() {
@@ -396,7 +367,20 @@ ID3D12Resource* Output() {
 
 ID3D12Resource* HitDistance(uint64_t* stamp) {
   std::lock_guard lock(g_output_mutex);
-  if (stamp != nullptr) *stamp = g_hit_stamp.load();
+  if (stamp) *stamp = g_hit_stamp;
+  return g_hit_ready ? g_hit : nullptr;
+}
+
+ID3D12Resource* ExportHit(uint64_t* stamp, bool acquire) {
+  std::lock_guard lock(g_output_mutex);
+  if (!g_hit_ready) return nullptr;
+  if (acquire) {
+    g_hit->AddRef();
+  } else {
+    if (!g_legacy_hit) g_legacy_hit = g_hit;
+    if (g_legacy_hit.Get() != g_hit) return nullptr;
+  }
+  *stamp = g_hit_stamp;
   return g_hit;
 }
 
@@ -410,10 +394,11 @@ void CopyMotion(ID3D12GraphicsCommandList* list, ID3D12Resource* buf) {
   compute::Transition(list, buf, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 }
 
-void RecordRays(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const Settings& settings) {
+bool RecordRays(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const Settings& settings) {
   uint64_t max_pixels = 0;
-  ID3D12Resource* buf = SnapshotBuffer(&max_pixels);
-  if (!FitsBuffer(in, buf, max_pixels)) return;
+  ff7r::gpu::MarkRecording recording;
+  ID3D12Resource* buf = PinBuffer(recording, list, &max_pixels);
+  if (!FitsBuffer(in, buf, max_pixels)) return false;
   gi::LightInputs k = in;
   k.samples_pitch = Pack(settings);
   k.out_pitch = settings.shared_sample && settings.shared_depth ? probes::kSharedDepth : 0;
@@ -438,7 +423,7 @@ void RecordRays(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, cons
       compute::UavBarrier(list);
       if (!settings.held) CopyMotion(list, buf);
     }
-    return;
+    return true;
   }
   probes::RecordWithProbes(list, k, g_classify, 0, buffer, (in.width + 7) / 8, (in.height + 7) / 8);
   compute::UavBarrier(list);
@@ -446,12 +431,14 @@ void RecordRays(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, cons
   probes::RecordWithProbes(list, k, g_rays, 0, buffer, std::min(groups, kRayGroupsWide),
                            (groups + kRayGroupsWide - 1) / kRayGroupsWide);
   compute::UavBarrier(list);
+  return true;
 }
 
 void RecordResolveTests(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const Settings& settings,
                         D3D12_GPU_VIRTUAL_ADDRESS out) {
   uint64_t max_pixels = 0;
-  ID3D12Resource* buf = SnapshotBuffer(&max_pixels);
+  ff7r::gpu::MarkRecording recording;
+  ID3D12Resource* buf = PinBuffer(recording, list, &max_pixels);
   if (!FitsBuffer(in, buf, max_pixels) || out == 0 || g_rr_out_tests == nullptr || g_filter_tests == nullptr) return;
   const gi::LightInputs k = ResolveInputs(in, settings);
   const D3D12_GPU_VIRTUAL_ADDRESS buffer = buf->GetGPUVirtualAddress();
@@ -472,15 +459,9 @@ void RecordResolveTests(ID3D12GraphicsCommandList* list, const gi::LightInputs& 
 
 bool RecordResolve(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const Settings& settings,
                    ID3D12Resource* ssr, D3D12_RESOURCE_STATES ssr_state, std::string* why) {
-  uint64_t max_pixels = 0, now = 0;
-  ID3D12Resource* buf = nullptr;
-  {
-    std::lock_guard lock(g_buffer_mutex);
-    now = ++g_tick;
-    if (!g_retired_buffers.empty()) Drain(g_retired_buffers, now, kRetireTicks);
-    buf = g_buffer;
-    max_pixels = g_max_pixels;
-  }
+  uint64_t max_pixels = 0;
+  ff7r::gpu::MarkRecording recording;
+  ID3D12Resource* buf = PinBuffer(recording, list, &max_pixels);
   if (!FitsBuffer(in, buf, max_pixels)) {
     *why = buf == nullptr ? "not made" : "the view is larger than they were made for";
     return false;
@@ -510,12 +491,12 @@ bool RecordResolve(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, c
   const uint64_t hit_at = (uint64_t{pitch} * height + 511) & ~uint64_t{511};
   const uint32_t hit_pitch =
       (width * 4 + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1) & ~(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1);
+  std::lock_guard output_lock(g_output_mutex);
+  ff7r::gpu::MarkRecording output_recording;
   ID3D12Resource* output =
-      OutputOf(device, settings.hit_distance ? hit_at + uint64_t{hit_pitch} * height : uint64_t{pitch} * height, now);
+      OutputOf(device, settings.hit_distance ? hit_at + uint64_t{hit_pitch} * height : uint64_t{pitch} * height);
   ID3D12Resource* hit = nullptr;
   if (settings.hit_distance) {
-    std::lock_guard lock(g_output_mutex);
-    Drain(g_old_hits, now, kHitRetireTicks);
     const D3D12_RESOURCE_DESC have = g_hit != nullptr ? g_hit->GetDesc() : D3D12_RESOURCE_DESC{};
     if (g_hit == nullptr || have.Width != width || have.Height != height) {
       D3D12_HEAP_PROPERTIES heap = {};
@@ -533,7 +514,8 @@ bool RecordResolve(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, c
                                                     D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, nullptr,
                                                     IID_PPV_ARGS(&made)))) {
         made->SetName(L"FF7RT specular hit distance");
-        if (g_hit != nullptr) g_old_hits.push_back({g_hit, now});
+        compute::Release(g_hit);
+        g_hit_ready = false;
         g_hit = made;
       }
     }
@@ -543,6 +525,10 @@ bool RecordResolve(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, c
   device->Release();
   if (output == nullptr) {
     *why = "the output buffer was not made";
+    return false;
+  }
+  if (!g_output_uses.Pin(output_recording, list, output, hit)) {
+    *why = "reflection output completion slot unavailable";
     return false;
   }
   D3D12_TEXTURE_COPY_LOCATION texture = {};
@@ -616,6 +602,7 @@ bool RecordResolve(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, c
     list->CopyTextureRegion(&hit_texture, 0, 0, 0, &hit_rows, nullptr);
     Barriers(list, hit, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, nullptr,
              D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COMMON);
+    g_hit_ready = true;
     ++g_hit_stamp;
   }
   Barriers(list, ssr, D3D12_RESOURCE_STATE_COPY_DEST, ssr_state, output, D3D12_RESOURCE_STATE_COPY_SOURCE,

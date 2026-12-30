@@ -122,11 +122,12 @@ struct WrittenTexture {
   int unchanged = 0;
 
   template <typename Link>
-  ID3D12Resource* Take(Link& link, int stale) {
+  ID3D12Resource* Take(Link& link, int stale, ComPtr<ID3D12Resource>* owned = nullptr) {
     if (link.Find() != ff7r::links::Found::kYes) return nullptr;
     void* texture = nullptr;
     unsigned long long stamp = 0;
     if (link.fn(&texture, &stamp) == 0 || texture == nullptr) return nullptr;
+    if (owned) owned->Attach(static_cast<ID3D12Resource*>(texture));
     if (stamp == last) {
       if (++unchanged > stale) return nullptr;
     } else {
@@ -137,14 +138,18 @@ struct WrittenTexture {
   }
 };
 
-// Our ray tracing's specular hit distance (FF7RebirthRayTracing's export FF7RT_SpecularHitDistance; its docs/plan.md,
+// Our ray tracing's specular hit distance (FF7RebirthRayTracing's export FF7RT_AcquireHitDistance; its docs/plan.md,
 // stage 6, "Every effect as NVIDIA intends"): the guide reflections need (NVIDIA's DLSS-RR Integration Guide, 3.4.9),
 // an R32_FLOAT texture of world cm from the primary surface to the reflection's first hit, 65504 at the sky, in
 // NON_PIXEL_SHADER_RESOURCE as DLSS reads its inputs. Given while that add-on's RR form of its reflections runs and its
 // count of writes moves on (a stale texture, after two evaluations with no new write, is not given).
-ID3D12Resource* RayTracingHitDistance() {
+ff7r::gpu::RecordingPins<ComPtr<ID3D12Resource>> g_hit_uses;
+ID3D12Resource* RayTracingHitDistance(uint32_t ticket) {
   static WrittenTexture written;
-  return written.Take(ff7r::links::SpecularHitDistance(), 2);
+  ComPtr<ID3D12Resource> owned;
+  auto* hit = written.Take(ff7r::links::AcquireHitDistance(), 2, &owned);
+  if (hit) g_hit_uses.Pin(ticket, owned);
+  return hit;
 }
 
 // The screen-space subsurface scattering guide (FF7RebirthRayTracing's export FF7RT_SubsurfaceGuide, its
@@ -755,34 +760,9 @@ void OnBarrier(const void* resource, uint32_t old_state, uint32_t new_state) {
   }
 }
 
-bool Evaluate(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* game, float pre_exposure, const Matrices* matrices,
-              bool camera_now, float measured_frame_ms) {
-  if (!g_wanted) return false;
-  std::lock_guard lock(g_mutex);
-  ++g_evaluations;
-  if (g_trace_lines.load(std::memory_order_relaxed) > 0) {
-    char what[96];
-    snprintf(what, sizeof(what), "DLSS evaluation; tracked states 0x%X/0x%X/0x%X", g_state[0].load(), g_state[1].load(),
-             g_state[2].load());
-    TraceLine(what);
-  }
-  g_markers.Poll();
-  ReleaseRetired(false);
-  if (g_unavailable) return false;
-  if (!g_initialized && !InitializeNgx()) {
-    g_unavailable = true;
-    g_does_not_run = true;
-    Log(2, "Ray Reconstruction " + g_status + "; the game's DLSS keeps running.");
-    return false;
-  }
-  if (list == nullptr || game == nullptr) return Fallback("no command list or NGX parameters");
-  if (matrices != nullptr) {
-    for (int i = 0; i < 16; ++i)
-      if (!std::isfinite(matrices->world_to_view[i]) || !std::isfinite(matrices->view_to_clip[i]))
-        return Fallback("non-finite View matrices");
-    if (!ValidView(*matrices)) return Fallback("invalid View basis or projection");
-  }
-  const bool game_reset = GetI(game, NVSDK_NGX_Parameter_Reset) != 0;
+namespace {
+// View selection must observe reset edges even when the camera read is late.
+void SelectHistory(bool game_reset, const Matrices* matrices, bool camera_now) {
   // A camera cut, a run of the game's resets (g_views): as it starts, the view with the longer history kept and the
   // run's frames on the other feature; at the first frame after it, a kept view with its camera resumes.
   const bool cut = game_reset && !g_in_cut, run_over = !game_reset && g_in_cut;
@@ -868,23 +848,66 @@ bool Evaluate(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* game, float 
     if (cut_lines++ < 80) Log(0, line);
     g_pending_frames = 0;
   }
+}
+
+// These references, matrix copies and the completion marker span the complete
+// evaluation, including NGX submission, debug output and early fallbacks.
+struct Evaluation {
+  ID3D12GraphicsCommandList* list;
+  NVSDK_NGX_Parameter* game;
+  const Matrices* matrices;
+  float pre_exposure;
+  bool camera_now;
+  float measured_frame_ms;
+  bool game_reset = false, blur_after = false;
+  float game_ms = 0;
+  unsigned width = 0, height = 0;
+  ID3D12Resource *color = nullptr, *output = nullptr, *depth = nullptr, *motion = nullptr;
+  ID3D12Resource *before = nullptr, *subsurface = nullptr, *blur = nullptr;
+  FeatureKey key{};
+  D3D12_RESOURCE_DESC color_desc{};
+  NVSDK_NGX_D3D12_DLSSD_Eval_Params eval{};
+  uint32_t set = 0;
+  guides::Inputs inputs{};
+  float world_to_view[16], view_to_clip[16];
+  ff7r::gpu::MarkRecording recording;
+
+  bool ReadInputs();
+  bool PrepareGuides();
+  void SelectColor();
+  void BindFrame(View& view);
+  void BindTransparency();
+  void BindSubsurface();
+  void BindBlur();
+  bool Submit(View& view);
+  void NoteSuccess(View& view);
+};
+
+bool Evaluation::ReadInputs() {
+  if (matrices != nullptr) {
+    for (int i = 0; i < 16; ++i)
+      if (!std::isfinite(matrices->world_to_view[i]) || !std::isfinite(matrices->view_to_clip[i]))
+        return Fallback("non-finite View matrices");
+    if (!ValidView(*matrices)) return Fallback("invalid View basis or projection");
+  }
+  game_reset = GetI(game, NVSDK_NGX_Parameter_Reset) != 0;
+  SelectHistory(game_reset, matrices, camera_now);
   if (matrices == nullptr) return Fallback("no View matrices read yet");
 
-  ID3D12Resource* color = GetR(game, NVSDK_NGX_Parameter_Color);
-  ID3D12Resource* const output = GetR(game, NVSDK_NGX_Parameter_Output);
-  ID3D12Resource* const depth = GetR(game, NVSDK_NGX_Parameter_Depth);
-  ID3D12Resource* const motion = GetR(game, NVSDK_NGX_Parameter_MotionVectors);
+  color = GetR(game, NVSDK_NGX_Parameter_Color);
+  output = GetR(game, NVSDK_NGX_Parameter_Output);
+  depth = GetR(game, NVSDK_NGX_Parameter_Depth);
+  motion = GetR(game, NVSDK_NGX_Parameter_MotionVectors);
   if (color == nullptr || output == nullptr || depth == nullptr || motion == nullptr)
     return Fallback("the game's evaluation lacks an input");
-  const unsigned width = GetU(game, NVSDK_NGX_Parameter_DLSS_Render_Subrect_Dimensions_Width);
-  const unsigned height = GetU(game, NVSDK_NGX_Parameter_DLSS_Render_Subrect_Dimensions_Height);
+  width = GetU(game, NVSDK_NGX_Parameter_DLSS_Render_Subrect_Dimensions_Width);
+  height = GetU(game, NVSDK_NGX_Parameter_DLSS_Render_Subrect_Dimensions_Height);
   if (width == 0 || height == 0) return Fallback("no render size in the game's evaluation");
   // The guides are written from the top-left corner; a view elsewhere in the textures would need offsets.
   if (GetU(game, NVSDK_NGX_Parameter_DLSS_Input_Color_Subrect_Base_X) != 0 ||
       GetU(game, NVSDK_NGX_Parameter_DLSS_Input_Color_Subrect_Base_Y) != 0)
     return Fallback("the game's colour is not at the textures' top-left corner");
 
-  FeatureKey key;
   key.width = GetU(game, NVSDK_NGX_Parameter_Width);
   key.height = GetU(game, NVSDK_NGX_Parameter_Height);
   key.out_width = GetU(game, NVSDK_NGX_Parameter_OutWidth);
@@ -910,8 +933,7 @@ bool Evaluate(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* game, float 
   key.width = width;
   key.height = height;
   if (width == key.out_width && height == key.out_height) key.quality = NVSDK_NGX_PerfQuality_Value_DLAA;
-  const D3D12_RESOURCE_DESC color_desc = color->GetDesc();
-  NVSDK_NGX_D3D12_DLSSD_Eval_Params eval = {};
+  color_desc = color->GetDesc();
   eval.InDepthSubrectBase = {GetU(game, NVSDK_NGX_Parameter_DLSS_Input_Depth_Subrect_Base_X),
                              GetU(game, NVSDK_NGX_Parameter_DLSS_Input_Depth_Subrect_Base_Y)};
   eval.InMVSubrectBase = {GetU(game, NVSDK_NGX_Parameter_DLSS_Input_MV_SubrectBase_X),
@@ -934,7 +956,7 @@ bool Evaluate(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* game, float 
   eval.InPreExposure = pre_exposure;
   eval.InExposureScale = 1.0f;  // RR takes pre-exposure only. Do not forward the SR exposure control.
   // Some builds leave this optional input at zero. NGX uses the time to turn velocity into speed.
-  const float game_ms = GetF(game, NVSDK_NGX_Parameter_FrameTimeDeltaInMsec, 0.0f);
+  game_ms = GetF(game, NVSDK_NGX_Parameter_FrameTimeDeltaInMsec, 0.0f);
   eval.InFrameTimeDeltaInMsec = game_ms == 0.0f ? measured_frame_ms : game_ms;
   if (!std::isfinite(eval.InMVScaleX) || !std::isfinite(eval.InMVScaleY) || eval.InMVScaleX == 0.0f ||
       eval.InMVScaleY == 0.0f || !(std::fabs(eval.InJitterOffsetX) <= 1.0f && std::fabs(eval.InJitterOffsetY) <= 1.0f))
@@ -943,7 +965,10 @@ bool Evaluate(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* game, float 
       eval.InFrameTimeDeltaInMsec < 0.0f)
     return Fallback("invalid scene exposure or frame time");
   if (!SizeStays(key)) return Fallback("the render size is changing");
-  ff7r::gpu::MarkRecording recording;
+  return true;
+}
+
+bool Evaluation::PrepareGuides() {
   if (!recording.Begin(g_markers, list)) {
     const auto& progress = g_markers.progress;
     if (!progress.Full()) return Fallback("GPU completion markers unavailable");
@@ -957,9 +982,7 @@ bool Evaluate(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* game, float 
                std::to_string(g_markers.progress.issued) + ", completed " +
                std::to_string(g_markers.progress.completed));
   if (!EnsureFeature(list, key)) return Fallback("no Ray Reconstruction feature");
-  uint32_t set = 0;
   std::string why;
-  guides::Inputs inputs{};
   inputs.retire_at = g_markers.progress.issued;
   inputs.first_frame = g_ran == 0;
   inputs.log = Log;
@@ -975,9 +998,12 @@ bool Evaluate(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* game, float 
   if (!guides::RunGuides(list, output, static_cast<uint32_t>(color_desc.Width), color_desc.Height, width, height,
                          *matrices, inputs, &set, &why))
     return Fallback(why);
+  return true;
+}
+
+void Evaluation::SelectColor() {
   // The colour before the game's motion blur, where there was one: that blur is made of the picture below instead. It
   // draws our ray tracing's noise out into streaks, which Ray Reconstruction would keep as picture.
-  bool blur_after = false;
   if (auto& link = ff7r::links::BeforeMotionBlur();
       g_motion_blur_after.load() && color_desc.Width == width && color_desc.Height == height &&
       eval.InOutputSubrectBase.X == 0 && eval.InOutputSubrectBase.Y == 0 && link.Find() == ff7r::links::Found::kYes) {
@@ -1000,8 +1026,9 @@ bool Evaluate(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* game, float 
   if (auto& shown = ff7r::links::SceneShown();
       eval.InDepthSubrectBase.X == 0 && eval.InDepthSubrectBase.Y == 0 && shown.Find() == ff7r::links::Found::kYes)
     shown.fn(list, color, depth, width, height, pre_exposure);
+}
 
-  float world_to_view[16], view_to_clip[16];
+void Evaluation::BindFrame(View& view) {
   memcpy(world_to_view, matrices->world_to_view, sizeof(world_to_view));
   memcpy(view_to_clip, matrices->view_to_clip, sizeof(view_to_clip));
   eval.pInDiffuseAlbedo = guides::Texture(0);
@@ -1012,7 +1039,6 @@ bool Evaluate(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* game, float 
   eval.pInDepth = depth;
   eval.pInMotionVectors = motion;
   eval.InRenderSubrectDimensions = {width, height};
-  View& view = g_views[g_view];
   eval.InReset = (game_reset || g_reset_next || view.reset) ? 1 : 0;
   {
     // Each history reset the game asks for (its camera cuts: rare), a line as a run of them starts and one as it ends
@@ -1029,7 +1055,7 @@ bool Evaluate(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* game, float 
   eval.pInViewToClipMatrix = view_to_clip;
   // The specular hit distance from our ray tracing's reflections, with the matrices above (NVIDIA's guide, 3.4.9).
   ID3D12Resource* const hit_distance =
-      g_test_hit_distance_used.load() ? g_test_hit_distance.load() : RayTracingHitDistance();
+      g_test_hit_distance_used.load() ? g_test_hit_distance.load() : RayTracingHitDistance(g_markers.progress.issued);
   eval.pInSpecularHitDistance = hit_distance;
   static bool hit_distance_given = false;
   if ((hit_distance != nullptr) != hit_distance_given) {
@@ -1037,11 +1063,14 @@ bool Evaluate(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* game, float 
     Log(0, hit_distance_given ? "Ray Reconstruction: the specular hit distance from FF7RebirthRayTracing's reflections."
                               : "Ray Reconstruction: no specular hit distance.");
   }
+}
+
+void Evaluation::BindTransparency() {
   // The colour before the soft edges as the colour before transparency (RayReconstructionTransparencyGuide): what they
   // blend over the scene is then a transparency over a surface whose history Ray Reconstruction keeps. A line when it
   // starts or stops being given, with why (the first 60).
   const char* no_guide = "switched off";
-  ID3D12Resource* const before = g_transparency_guide.load() ? ColorBeforeSoftEdges(color, &no_guide) : nullptr;
+  before = g_transparency_guide.load() ? ColorBeforeSoftEdges(color, &no_guide) : nullptr;
   eval.pInColorBeforeTransparency = before;
   {
     static const char* said = nullptr;
@@ -1057,12 +1086,15 @@ bool Evaluate(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* game, float 
     }
     said = now;
   }
+}
+
+void Evaluation::BindSubsurface() {
   // The game's subsurface pass's change of each pixel as the screen-space subsurface scattering guide
   // (RayReconstructionSubsurfaceGuide; NVIDIA's guide, 3.4.12): that pass blurs skin's light before this evaluation,
   // which turns the one-sample noise of our ray tracing there into soft blotches that Ray Reconstruction would keep as
   // picture (worst right after a camera cut, with no history to average them). A line when it starts or stops being
   // given (the first 20: it stops whenever no skin is on screen).
-  ID3D12Resource* subsurface = g_subsurface_guide.load() ? RayTracingSubsurfaceGuide() : nullptr;
+  subsurface = g_subsurface_guide.load() ? RayTracingSubsurfaceGuide() : nullptr;
   if (subsurface != nullptr) {
     const D3D12_RESOURCE_DESC guide_desc = subsurface->GetDesc();
     if (guide_desc.Width != color_desc.Width || guide_desc.Height != color_desc.Height) {
@@ -1088,11 +1120,13 @@ bool Evaluate(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* game, float 
     }
     given = subsurface != nullptr;
   }
+}
+
+void Evaluation::BindBlur() {
   // What the game's own blurs changed of each pixel (RayReconstructionBlurGuide; NVIDIA's guide, 3.4.13): a cutscene's
   // depth of field and the motion blur (where it is not made after it, above) come before this evaluation and spread
   // our ray tracing's noise in shapes that Ray Reconstruction would keep as picture (docs/ray-reconstruction.md, "The
   // blur guide").
-  ID3D12Resource* blur = nullptr;
   if (auto& link = ff7r::links::BlurGuide(); g_blur_guide.load() && link.Find() == ff7r::links::Found::kYes)
     blur = static_cast<ID3D12Resource*>(link.fn(list, color));
   eval.pInDepthOfFieldGuide = blur;
@@ -1107,6 +1141,9 @@ bool Evaluate(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* game, float 
     }
     given = blur != nullptr;
   }
+}
+
+bool Evaluation::Submit(View& view) {
   const NVSDK_NGX_Result result = NGX_D3D12_EVALUATE_DLSSD_EXT(list, view.feature, g_params, &eval);
   if (NVSDK_NGX_FAILED(result)) return Fallback("Ray Reconstruction's evaluation failed " + Hex(result));
 
@@ -1114,6 +1151,10 @@ bool Evaluate(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* game, float 
   if (guide != 0)
     guides::ShowGuide(list, output, set, width, height, guide, color, before, guide == 8 ? blur : subsurface);
   else if (blur_after) ff7r::links::MotionBlur().fn(list, output, key.out_width, key.out_height);
+  return true;
+}
+
+void Evaluation::NoteSuccess(View& view) {
   if (g_ran++ == 0) {
     char line[280];
     snprintf(line, sizeof(line),
@@ -1154,6 +1195,41 @@ bool Evaluate(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* game, float 
            static_cast<unsigned long long>(g_fallbacks));
   g_status = status;
   if (!g_last_fallback.empty()) g_status += " (last: " + g_last_fallback + ")";
+}
+}  // namespace
+
+bool Evaluate(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* game, float pre_exposure, const Matrices* matrices,
+              bool camera_now, float measured_frame_ms) {
+  if (!g_wanted) return false;
+  std::lock_guard lock(g_mutex);
+  ++g_evaluations;
+  if (g_trace_lines.load(std::memory_order_relaxed) > 0) {
+    char what[96];
+    snprintf(what, sizeof(what), "DLSS evaluation; tracked states 0x%X/0x%X/0x%X", g_state[0].load(), g_state[1].load(),
+             g_state[2].load());
+    TraceLine(what);
+  }
+  g_markers.Poll();
+  g_hit_uses.Collect(g_markers.progress);
+  ReleaseRetired(false);
+  if (g_unavailable) return false;
+  if (!g_initialized && !InitializeNgx()) {
+    g_unavailable = true;
+    g_does_not_run = true;
+    Log(2, "Ray Reconstruction " + g_status + "; the game's DLSS keeps running.");
+    return false;
+  }
+  if (list == nullptr || game == nullptr) return Fallback("no command list or NGX parameters");
+  Evaluation frame{list, game, matrices, pre_exposure, camera_now, measured_frame_ms};
+  if (!frame.ReadInputs() || !frame.PrepareGuides()) return false;
+  frame.SelectColor();
+  View& view = g_views[g_view];
+  frame.BindFrame(view);
+  frame.BindTransparency();
+  frame.BindSubsurface();
+  frame.BindBlur();
+  if (!frame.Submit(view)) return false;
+  frame.NoteSuccess(view);
   return true;
 }
 
@@ -1193,6 +1269,7 @@ void Shutdown() {
   if (g_params != nullptr && g_ngx.destroy != nullptr) g_ngx.destroy(g_params);
   g_params = nullptr;
   guides::Shutdown();
+  g_hit_uses = {};
   g_markers = {};
   std::lock_guard gbuffer_lock(g_gbuffer_mutex);
   for (int i = 0; i < 3; ++i) {

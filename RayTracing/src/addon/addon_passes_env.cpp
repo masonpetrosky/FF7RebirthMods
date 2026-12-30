@@ -517,9 +517,6 @@ bool AtWaterDrawImpl(command_list* cmd_list, CommandListData& data, void (*issue
   const uint32_t rt_w = static_cast<uint32_t>(rt_desc.Width);
   const uint32_t rt_h = rt_desc.Height;
   auto* d3d_dev = reinterpret_cast<ID3D12Device*>(dev->get_native());
-  ff7rt::water::Target water_target;
-  if (!ff7rt::water::EnsureSize(d3d_dev, rt_w, rt_h, &water_target)) return skip("water resource allocation failed");
-
   // Collect the game's active descriptor heaps (CBV_SRV_UAV and optional SAMPLER) so we can restore them after
   // WaterReflectCS binds our own 2-descriptor SRV heap.
   ID3D12DescriptorHeap* game_srv_heap = nullptr;
@@ -535,6 +532,10 @@ bool AtWaterDrawImpl(command_list* cmd_list, CommandListData& data, void (*issue
   if (game_srv_heap == nullptr) return skip("game SRV descriptor heap not found");
 
   auto* list = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());
+  ff7r::gpu::MarkRecording recording;
+  ff7rt::water::Target water_target;
+  if (!ff7rt::water::EnsureSize(recording, list, d3d_dev, rt_w, rt_h, &water_target))
+    return skip("water target or GPU completion slot unavailable");
   const D3D12_CPU_DESCRIPTOR_HANDLE dsv{data.dsv};
 
   Mark(list, Marker::kWaterPass);
