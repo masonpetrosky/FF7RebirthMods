@@ -1420,3 +1420,65 @@ return hold. The wall view lost the base pass reports entirely. A cache
 refreshed only when this group appears in the base pass would have no
 new poses there. A nonzero reference count alone also cannot establish
 motion, as the first view shows.
+
+### Identifying the sunlight blocker
+
+Use `InspectMeshViews=6` with `DumpFolder`, `CheckStep=4` and the Costa
+wall view above. Keep the sun and camera still. Each `caster_N.bin`
+has the check image's two little-endian uint32 dimensions, followed by
+four float32 values per sample in row order. XYZ is the world origin
+of the nearest blocking instance. The last value is the usual mesh tag
+(low three bits 6 for an environment mask), zero for a clear ray and
+−1 for sky or no recent sun. Match the file number to the check
+picture line and check the camera and sun in the log. The normal
+camera depth statistics still run.
+
+This diagnostic starts at the raster surface with a 1 cm minimum ray
+distance and traces one ray in the most recently observed sun direction.
+It uses the scene's caster mask, face culling and opacity tests. It can
+hit the receiver itself and does not reproduce the renderer's bias,
+soft shadow sampling or reconstruction. Use it to locate candidate
+casters in a steady view, then compare to the picture and an adjacent
+unshadowed area. A recorded origin can match more than one placement.
+
+Run `python RayTracing/tools/rdc/caster_placements.py captures/veg-verify/base/eid_12588 <caster-files>`.
+It lists the most frequent origins in the 4K wall box (940, 235)
+to (1290, 455) and all street group placements within 0.125 cm of
+each. Use `--box 1700 230 1910 415` for the plaster control. Adjust
+both boxes for camera drift. Use 1920 by 1080 internal resolution
+and a 480 by 270 grid for direct comparison.
+
+On December 29 the PT run held the camera at 219140 −113680 1267,
+heading 157.5, pitch −10. The logged direction toward the sun was
+(−0.038, 0.865, 0.500). Template matching against the earlier wall
+still put the shadow 18 pixels left at 4K (correlation 0.996), so the
+boxes were (922, 235, 1272, 455) and (1686, 230, 1896, 415).
+In checks 57–69 the shadow box had 446 to 452 blockers among 1,232
+samples each. **All 5,832 were masked hits on a single origin matching
+point 18, prefab 1** of street group `a5196a80fd778f3e`. All 7,774
+control samples were clear. The 442 always-blocked samples had a median
+8-bit grayscale level of 74 in the SDR still against 127 for the 773
+always-clear samples in the same box. This identifies the traced caster
+for the wall test. The earlier live wind probe measured prefab 3.
+
+Point 18 was absent from both street meshlet dumps used above. Two
+other placements of prefab 1, points 9 and 35, supplied triangles.
+Use the following to test a proxy for the caster in isolation.
+
+```text
+python RayTracing/tools/rdc/foliage_refit.py captures/veg-verify/post/eid_3848 captures/guided-rt/street-masks --prefab 1 --costa-wall
+```
+
+This uses point 18's rotation, fade estimated from the logged wall view
+(0.8563), and parallel rays toward the sun. The phase starts at the
+captured street clock. Of 147,456 rays, 991 to 1,122 changed hit state
+from rest at the four phases with the 34,479-triangle prepass union.
+Refit and fresh builds agreed on every hit, depth and ID, including
+the return to the initial phase. With `--time`, median refit cost was
+0.132–0.141 ms against 0.412–0.418 ms to rebuild on the RTX 5070 Ti.
+With `--base captures/veg-verify/base/eid_12588`, 15,038 triangles
+also passed. The ray grids fit each union independently. Neither proxy
+measures coverage of the complete caster or the cost of animating the
+scene. In particular, 45 of the group's 52 prefab 1 placements had
+positive fade at the wall. Updating all of them would include many
+that never shadow this view.

@@ -48,8 +48,9 @@ struct Settings {
   // comes back with the view").
   uint32_t survey_every = 5;
   uint32_t max_instances = 1u << 18;
-  uint32_t check_step = 4;   // depth check pixel stride in x and y
-  bool check_image = false;  // read depth-check distances back for an image
+  uint32_t check_step = 4;    // depth check pixel stride in x and y
+  bool check_image = false;   // read depth-check distances back for an image
+  bool caster_image = false;  // replace the distance dump with sunlight blocker origins
   // A group whose resident mips changed is rebuilt at most every rebuild_frames, max_rebuilding groups at a time. A
   // cut that is only coarser than the one in use (the game streamed mips out: the group out of view, or its residents
   // wavering at rest) is left until it has stood coarsen_frames, or memory runs short, and the base pass draws the
@@ -328,7 +329,7 @@ class Manager {
   void ReturnToCommon(ID3D12GraphicsCommandList* list, ListWork* work);
   void AtExecute(ID3D12CommandQueue* queue, ListWork* work);
   void AtReset(ListWork* work);
-  void AtPresent();
+  void AtPresent(const float* to_sun = nullptr);
   void RequestCheck();
 
   struct SceneView {

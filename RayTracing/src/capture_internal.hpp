@@ -140,7 +140,7 @@ struct Manager::Impl {
   void ReturnToCommon(ID3D12GraphicsCommandList* list, ListWork* work);
   void AtExecute(ID3D12CommandQueue* queue, ListWork* work);
   void AtReset(ListWork* work);
-  void AtPresent();
+  void AtPresent(const float* to_sun);
   void AlphaLimits(uint32_t limits[3]) const {
     limits[0] = kRecords;
     limits[1] = soup_triangles_;
@@ -688,7 +688,7 @@ struct Manager::Impl {
   // A round's list read back (`list` its bytes) or dropped (null): the slots of masked materials stay the group's.
   void EndRound(Group& g, CaptureKind kind, const uint8_t* list);
   void FreeCaptures(Group& g);  // the tables, the slots and the rounds in flight (after the quarantine)
-  void RecordCheckList(ID3D12CommandQueue* queue, uint32_t region);  // kSceneRegions: the check builds its own scene
+  void RecordCheckList(ID3D12CommandQueue* queue, uint32_t region, const float* to_sun);
   uint32_t RecordEnvironment(ID3D12GraphicsCommandList* list, ListWork* work, D3D12_GPU_VIRTUAL_ADDRESS view,
                              D3D12_GPU_VIRTUAL_ADDRESS globals, const float* origin, uint32_t region, uint32_t slot);
   uint32_t EnvironmentRoom(uint32_t points) const;

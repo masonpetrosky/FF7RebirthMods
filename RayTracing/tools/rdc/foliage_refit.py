@@ -13,7 +13,7 @@ import tempfile
 from pathlib import Path
 
 import numpy as np
-from export_masks_reference import mask_mip, pack
+from export_masks_reference import fingerprint, mask_mip, pack
 from foliage_offsets import dispatch, offsets
 from verify_foliage import expand, fade, rotate
 
@@ -40,6 +40,22 @@ def orthographic(positions, copies, side=384):
     rays[:, :, :, 2] = hi[2] + 256
     rays[:, :, :, 6] = -1
     rays[:, :, :, 7] = hi[2] - lo[2] + 512
+    return rays
+
+
+def sunlight(positions, quaternion, to_sun, side=384):
+    """An isolated placement seen from the receiver side, in its own BLAS coordinates."""
+    inverse = quaternion * np.array([-1, -1, -1, 1])
+    z = rotate(inverse[None, :], to_sun)[0]
+    z /= np.linalg.norm(z)
+    x = np.cross(z, [0, 0, 1] if abs(z[2]) < 0.9 else [0, 1, 0])
+    x /= np.linalg.norm(x)
+    basis = np.stack([x, np.cross(z, x), z])
+    rays = orthographic(positions @ basis.T, 1, side)
+    # orthographic starts above the geometry. Start below and trace toward the sun.
+    rays[..., 2] -= rays[..., 7]
+    rays[..., :3] = rays[..., :3] @ basis
+    rays[..., 4:7] = z
     return rays
 
 
@@ -144,9 +160,19 @@ def run(args, tmp):
     centre = instances[:, 1:4] + groups[256 + element, :3] + origin + rotate(instances[:, 4:], params[24:27])
     away = centre - view[300:303]
     forward = view[114:126:4]
+    if args.costa_wall:
+        if prefab != 1 or fingerprint(points.tobytes(), len(points), 32) != 0xA5196A80FD778F3E:
+            raise ValueError("expected Costa street prefab 1")
+        # Rounded log values from the mode 6 stationary wall view.
+        away = centre - [219140, -113680, 1267]
+        h, t = np.deg2rad([157.5, -10])
+        forward = np.array([np.cos(t) * np.cos(h), np.cos(t) * np.sin(h), np.sin(t)])
     weights = fade(away, forward, view[688], params[27], params[35])
     positive = weights > 0
     active = positive & np.isin(placements, drawn)
+    if args.costa_wall:
+        active = positive & (placements == 18)
+        print("point 18, replaying the meshlet union from other copies at the wall view's fade")
     behind = np.count_nonzero(positive & (away @ forward <= 0))
     print(f"group placements {len(placements)}, positive fade {positive.sum()} including {behind} behind camera")
     if args.base:
@@ -156,7 +182,7 @@ def run(args, tmp):
         if not use.any():
             raise ValueError("prefab absent from base pass")
         missing = np.setdiff1d(placements[active], y[use] & 0xFFFFF)
-        print(f"moving prepass placements absent from base pass {missing.tolist()}")
+        print(f"selected moving placements absent from base pass {missing.tolist()}")
     weights = weights[active].astype("<f4")
     if not 1 <= len(weights) <= 16:
         raise ValueError("need 1 to 16 moving placements")
@@ -199,7 +225,10 @@ def run(args, tmp):
     rest[:, :3] = positions[: positions.size // 3 * 3].reshape(-1, 3)[indices]
     rest.view("<u4")[:, 3] = uints("DeformContextIndicesSRVs", element, 1).ravel()[indices]
     rest.tofile(tmp / "rest.bin")
-    rays = orthographic(rest[:, :3], len(weights))
+    if args.costa_wall:
+        rays = sunlight(rest[:, :3], instances[active, 4:][0], np.array([-0.038, 0.865, 0.500]))
+    else:
+        rays = orthographic(rest[:, :3], len(weights))
     rays.tofile(tmp / "rays.bin")
     exe = args.exe.resolve()
     subprocess.run([exe, "--time"] if args.time else [exe], cwd=tmp, check=True, timeout=120)
@@ -214,6 +243,7 @@ if __name__ == "__main__":
     parser.add_argument("--exe", type=Path, default=Path("RayTracing/build/foliage_refit.exe"))
     parser.add_argument("--element", type=int, default=2)
     parser.add_argument("--prefab", type=int, default=3)
+    parser.add_argument("--costa-wall", action="store_true", help="trace the point 18 shadow proxy with --prefab 1")
     parser.add_argument("--base", type=Path, help="use the base pass meshlet union after verifying identical streams")
     parser.add_argument(
         "--time", action="store_true", help="time updates and ray queries separately without validation"

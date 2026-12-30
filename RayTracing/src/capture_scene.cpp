@@ -596,9 +596,9 @@ void Manager::Impl::RecordSample(ID3D12GraphicsCommandList* list, ListWork* work
   list->SetComputeRootConstantBufferView(4, work->depth.view);
   list->SetComputeRootUnorderedAccessView(7, check_frame_->GetGPUVirtualAddress());
   list->SetComputeRootConstantBufferView(8, work->depth.globals);
-  uint32_t constants[10] = {0, 0xFFFFFFFFu, step, samples_x, samples_y, 0, kFrameViewBytes};
+  uint32_t constants[15] = {0, 0xFFFFFFFFu, step, samples_x, samples_y, 0, kFrameViewBytes};
   AlphaLimits(constants + 7);
-  list->SetComputeRoot32BitConstants(5, 10, constants, 0);
+  list->SetComputeRoot32BitConstants(5, 15, constants, 0);
   list->SetPipelineState(check_sample_);
   list->Dispatch((samples_x + 7) / 8, (samples_y + 7) / 8, 1);
   EndTiming(list, work, timing, kCheck);
@@ -620,7 +620,7 @@ void Manager::Impl::RecordSample(ID3D12GraphicsCommandList* list, ListWork* work
 // the check measures the very TLAS the sun's pass traces); kSceneRegions when none came (the scene is off, or there was
 // no sun's draw for that view), and it is then built first in this list (RecordScene, with the sample's own copy of
 // the View rows and the origin), after the view's kept characters and props in a batch (build 3 (5b)).
-void Manager::Impl::RecordCheckList(ID3D12CommandQueue* queue, uint32_t region) {
+void Manager::Impl::RecordCheckList(ID3D12CommandQueue* queue, uint32_t region, const float* to_sun) {
   const PendingCheck pc = pending_check_;
   pending_check_ = PendingCheck{};
   check_recorded_ = false;  // unless recorded below
@@ -671,7 +671,7 @@ void Manager::Impl::RecordCheckList(ID3D12CommandQueue* queue, uint32_t region) 
   list->SetComputeRootUnorderedAccessView(3, work_->GetGPUVirtualAddress());
   list->SetComputeRootConstantBufferView(4, frame);
   list->SetComputeRootShaderResourceView(6, frame);
-  uint32_t constants[10] = {slot * survey::kRecordStride + 64,
+  uint32_t constants[15] = {slot * survey::kRecordStride + 64,
                             image.bytes != 0 ? image.offset : 0xFFFFFFFFu,
                             pc.step,
                             pc.samples_x,
@@ -679,7 +679,9 @@ void Manager::Impl::RecordCheckList(ID3D12CommandQueue* queue, uint32_t region) 
                             0xC4EC0000u | slot,
                             kFrameViewBytes};
   AlphaLimits(constants + 7);
-  list->SetComputeRoot32BitConstants(5, 10, constants, 0);
+  constants[10] = settings_.caster_image ? 1 : 0;
+  if (settings_.caster_image && to_sun) memcpy(constants + 12, to_sun, 3 * sizeof(float));
+  list->SetComputeRoot32BitConstants(5, 15, constants, 0);
   list->SetPipelineState(check_clear_);
   list->Dispatch(2, 1, 1);
   compute::UavBarrier(list);
@@ -815,7 +817,7 @@ void Manager::Impl::ProcessCheck(uint32_t slot, Slot& s, const uint8_t* bytes) {
       c.image.resize(b.readback.bytes / 4);
       memcpy(c.image.data(), bulk_bytes_ + b.readback.offset, b.readback.bytes);
     }
-  if (!c.image.empty()) NameBefore(c);
+  if (!c.image.empty() && !settings_.caster_image) NameBefore(c);
   ++stats_.checks;
   // The median |difference| among the hits, by bins.
   const uint32_t hits = c.within + c.farther + c.nearer;

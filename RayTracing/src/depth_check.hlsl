@@ -61,6 +61,9 @@ cbuffer Constants : register(b0, space99) {
   uint alpha_records;   // alpha.hlsli's limits (build 3 (8))
   uint alpha_uv_slots;
   uint alpha_mask_slots;
+  uint caster_image;
+  uint reserved;
+  float3 to_sun;
 };
 
 static const uint kSuspectsAt = 384, kSuspects = 255, kSuspectEvery = 512;  // capture_manager.hpp
@@ -204,6 +207,28 @@ float MetKind(bool hit, uint instance_id, uint geometry) {
     }
   }
   if (image_offset != 0xFFFFFFFFu) {
+    if (caster_image != 0) {
+      // One hard shadow ray from the raster surface. The committed instance's
+      // translation identifies its placement independently of mesh record reuse.
+      float4 blocker = float4(0, 0, 0, -1);
+      if (!sky && dot(to_sun, to_sun) > 0.99) {
+        g_count_alpha = false;
+        ray.Origin = surface;
+        ray.Direction = to_sun;
+        ray.TMin = 1.0;
+        RayQuery<RAY_FLAG_NONE> shadow;
+        TraceScene(shadow, ray, kCasters);
+        if (shadow.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
+          float3 world = mul(shadow.CommittedObjectToWorld3x4(), float4(0, 0, 0, 1)).xyz -
+                         ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
+          blocker = float4(world, MetKind(true, shadow.CommittedInstanceID(), shadow.CommittedGeometryIndex()));
+        } else {
+          blocker.w = 0;
+        }
+      }
+      Image.Store4(image_offset + (id.y * samples_x + id.x) * 16, asuint(blocker));
+      return;
+    }
     float t_casters = -1.0;  // what casts is a part of the scene: where the whole meets nothing, so does it
     if (hit) {
       g_count_alpha = false;

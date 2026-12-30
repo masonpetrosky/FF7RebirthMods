@@ -4,11 +4,21 @@ import unittest
 
 import numpy as np
 from foliage_offsets import offsets
-from foliage_refit import corners, orthographic
+from foliage_refit import corners, orthographic, sunlight
 from verify_foliage import fade, rotate
 
 
 class OffsetTest(unittest.TestCase):
+    def test_shadow_rays_from_receiver(self):
+        points = np.array([[-8, -3, -10], [1, 2, 4]], dtype=float)
+        q = np.array([0, 0, 1, 1], dtype=float) / np.sqrt(2)
+        for sun in (np.array([0, 1, 0]), np.array([0, 0, 1])):
+            ray = sunlight(points, q, sun, 5)[0, 2, 2]
+            direction = ray[4:7]
+            np.testing.assert_allclose(rotate(q[None, :], direction)[0], sun, atol=1e-6)
+            along = (points - ray[:3]) @ direction
+            self.assertTrue(np.all((along > 0) & (along < ray[7])))
+
     def setUp(self):
         self.samples = np.full((3, 2, 8), 100, dtype="<f2")
         self.samples[:, 1, :3] = [[0, 4, -2], [8, 2, 0], [4, 6, -4]]

@@ -358,7 +358,7 @@ bool Manager::Impl::Initialize(ID3D12Device* device, const Settings& settings, s
       {depth_table, compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 1, 0, srv_static),
        compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 0, 0, volatile_data),
        compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 1, 0, volatile_data),
-       compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 1, 0, volatile_data), compute::RootConstants(0, 99, 10),
+       compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 1, 0, volatile_data), compute::RootConstants(0, 99, 15),
        compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 2, 0, volatile_data),
        compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 2, 0, volatile_data),
        compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 0, 0, volatile_data),
@@ -1863,7 +1863,7 @@ void Manager::Impl::UpdateWants() {
   }
 }
 
-void Manager::Impl::AtPresent() {
+void Manager::Impl::AtPresent(const float* to_sun) {
   std::lock_guard lock(mutex_);
   const CpuTimer cpu(&stats_.cpu_ns[kCpuPresent]);
   if (readback_bytes_ == nullptr) return;
@@ -1887,7 +1887,7 @@ void Manager::Impl::AtPresent() {
                        static_cast<int32_t>(newest_view_frame_ - pc.view_frame) > 0) ||
                       (pc.queue != nullptr && frame_ - pc.submitted_frame >= kCheckOwnScenePresents);
     if (pc.queue != nullptr && (region != kSceneRegions || (past && !coming))) {
-      RecordCheckList(pc.queue, region);
+      RecordCheckList(pc.queue, region, to_sun);
     } else if (frame_ - pc.sampled_frame > kCheckWaitFrames) {
       ++stats_.checks_no_scene;
       pending_check_ = PendingCheck{};
@@ -2470,8 +2470,8 @@ void Manager::AtExecute(ID3D12CommandQueue* queue, ListWork* work) {
 void Manager::AtReset(ListWork* work) {
   impl_->AtReset(work);
 }
-void Manager::AtPresent() {
-  impl_->AtPresent();
+void Manager::AtPresent(const float* to_sun) {
+  impl_->AtPresent(to_sun);
 }
 void Manager::RequestCheck() {
   impl_->check_wanted_ = true;

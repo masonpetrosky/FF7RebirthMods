@@ -1240,7 +1240,16 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
   ApplyProfile();
   {
     const Timer timer(kCbPresent);
-    if (g_manager_ready) g_manager.AtPresent();
+    if (g_manager_ready) {
+      float direction[3] = {};
+      if (g_settings.caster_image) {
+        std::lock_guard lock(g_sun_light_mutex);
+        if (g_sun_light.seen &&
+            g_presents.load(std::memory_order_relaxed) - g_sun_light.last_present <= lighting::kPresentsLately)
+          memcpy(direction, g_sun_light.to_sun, sizeof(direction));
+      }
+      g_manager.AtPresent(direction);
+    }
   }
   static uint64_t window_start = Now();
   static uint64_t frames = 0, last_frames = 0, last_shown = shown;
@@ -2081,8 +2090,9 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
       std::vector<uint8_t> bytes(sizeof(header) + 4 * c.image.size());
       memcpy(bytes.data(), header, sizeof(header));
       memcpy(bytes.data() + sizeof(header), c.image.data(), 4 * c.image.size());
-      g_file_writer.Write(g_dump_folder / ("check_" + std::to_string(++dump_number) + ".bin"), std::move(bytes));
-      g_part.Log(reshade::log::level::info, "Check picture check_" + std::to_string(dump_number) +
+      const std::string prefix = g_settings.caster_image ? "caster_" : "check_";
+      g_file_writer.Write(g_dump_folder / (prefix + std::to_string(++dump_number) + ".bin"), std::move(bytes));
+      g_part.Log(reshade::log::level::info, "Check picture " + prefix + std::to_string(dump_number) +
                                                 ".bin: the check of capture frame " + std::to_string(c.frame) + " (" +
                                                 std::to_string(c.within) + " within 1%, " + std::to_string(c.farther) +
                                                 " farther, " + std::to_string(c.nearer) + " nearer, " +
@@ -2183,7 +2193,8 @@ void Initialize() {
       static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"CharacterRebuildFrames", 64), 1, 100000));
   g_gpu_crash_report = std::clamp(g_part.ReadIniInt(L"GpuCrashReport", 1), 0, 2);
   const auto inspect_mode = g_part.ReadIniInt(L"InspectMeshViews", 0);
-  g_inspect_views = inspect_mode != 0;
+  g_settings.caster_image = inspect_mode == 6;
+  g_inspect_views = inspect_mode != 0 && !g_settings.caster_image;
   g_settings.pause_when_off = !g_diagnostics && !g_inspect_views;
   g_settings.owned_uv = inspect_mode == 2;
   g_trace_transfers = inspect_mode == 3;
