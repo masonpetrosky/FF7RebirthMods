@@ -91,13 +91,23 @@ change in 3c13854. All four films showed the expected party in order.
 | Barret | .72 | .60 | .66 | .83 |
 | Tifa | 1.82 | 1.93 | 1.71 | 2.17 |
 | Aerith | 1.40 | 1.42 | 2.14 | 1.34 |
-| Red XIII | .76 | 1.25 | 1.19 | 1.30 |
+| Red XIII | .89 | .75 | .74 | .76 |
 | Yuffie | 1.40 | 1.32 | 1.32 | 1.37 |
-| Cait Sith | 1.76 | 1.78 | 1.80 | 1.71 |
+| Cait Sith | 1.10 | 1.04 | 1.05 | 1.18 |
 
-The high readings on Tifa and Aerith did not repeat. Inspect their
-motion, Red XIII's coat and Cait Sith's lower detail before signing
-off. These poses vary between sessions.
+At full size, Red XIII's tail flame crossed the old shoulder sample
+and Cait Sith's crown moved in and out of the old head sample. Measure
+the lower shoulder and cheek instead, using the same films. Red XIII's
+median detail was 5.86 and 5.81 before, 6.20 and 6.04 after. Cait
+Sith's was 3.09 and 2.94 before, 2.88 and 2.90 after. The high change
+readings on Tifa and Aerith did not repeat.
+
+In a separate diagnostic film (`party-debug`), replace the opacity
+view's output with white where `g_noise != 0 && OpaquePatch(p, own_id)`,
+blue at the covered fraction elsewhere. Aerith's ribbon and Yuffie's
+straps showed up white. No measured box had a luma code over 150 in
+this run. The visible hair and fur in these samples still took the
+ordinary blend. This checks the menu, not a sunlit traversal.
 
 ## Rooms and caves by day
 

@@ -43,9 +43,9 @@ PORTRAITS = (
     ("Barret", (995, 700, 440, 394)),
     ("Tifa", (920, 125, 550, 390)),
     ("Aerith", (1060, 265, 320, 384)),
-    ("Red XIII", (610, 925, 270, 600)),
+    ("Red XIII", (700, 1160, 188, 320)),  # shoulder, below the arc of the flame
     ("Yuffie", (740, 117, 380, 470)),
-    ("Cait Sith", (930, 385, 305, 342)),
+    ("Cait Sith", (960, 721, 315, 254)),  # cheek, clear of the crown
 )
 
 
