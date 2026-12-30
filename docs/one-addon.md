@@ -96,7 +96,9 @@ the handler's second exit.
 its last swap chain is gone and it has no window, an access violation in the game's executable is logged with its place
 ("The game crashed while closing, at exe+0x...") and the process ends 3 s later, before the crash handler sees it. A
 fault in any other module, or while the game still has a window, goes on as before, and `stuck_exit` stays for what this
-does not see. `closing_fault_test` holds the five cases; `game.py close` reads the line and still returns 3.
+does not see. The fallback arms after the last runtime closes. A new runtime invalidates any pending exit,
+including one queued behind logging. The final callback checks its lifetime and the window again.
+`background_test` simulates recovery during that delay. `closing_fault_test` holds the five cases; `game.py close` reads the line and still returns 3.
 
 ## Order of work, each step's checks
 

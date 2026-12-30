@@ -38,6 +38,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: astral-sh/setup-uv@v5
+      - name: Windows session safety and analysis tests
+        run: uv run --no-project --with numpy --with scipy --with opencv-python-headless --with pillow python tools/test_session_tools.py
+
       - name: Fetch NVIDIA's DLSS SDK headers (NPC Motion's Ray Reconstruction)
         shell: pwsh
         run: ./tools/fetch_dlss_sdk.ps1 -BuildOnly
@@ -104,7 +108,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Build, package and publish the tagged mod
+      - name: Build, load-test, package and publish the tagged mod
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -113,5 +117,13 @@ jobs:
           ./tools/fetch_dxc.ps1
           $mod, $version = $env:GITHUB_REF_NAME -split '-v', 2
           $name = if ($mod -eq 'Combined') { 'FF7RebirthMods' } else { "FF7Rebirth$mod" }
-          ./package.ps1 -Mod $mod -Version $version
-          gh release create $env:GITHUB_REF_NAME (Get-ChildItem dist/*.zip).FullName --title "$name v$version" --notes-file "$mod/docs/release-notes.md"
+          # This isolated runner has its own binaries. Test them before binding the tag ZIP to one hash.
+          $targets = @(python tools/test_load_trace.py --targets)
+          if ($LASTEXITCODE) { throw 'Cannot read load test targets' }
+          ./build.ps1 @targets
+          if ($LASTEXITCODE) { throw 'Release build failed' }
+          $hash = (Get-FileHash -LiteralPath "build/$mod/$name.addon64").Hash
+          python tools/test_load_trace.py --build-dir build
+          if ($LASTEXITCODE) { throw 'Release load tests failed' }
+          ./package.ps1 -Mod $mod -Version $version -TestedAddonSha256 $hash
+          gh release create $env:GITHUB_REF_NAME "dist/$name-v$version.zip" --title "$name v$version" --notes-file "$mod/docs/release-notes.md"

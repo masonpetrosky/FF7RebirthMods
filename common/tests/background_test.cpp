@@ -15,6 +15,8 @@
 #include <thread>
 #include <vector>
 
+#include "common/runtime_watch.hpp"
+
 int main() {
   using Clock = std::chrono::steady_clock;
   using std::chrono::milliseconds;
@@ -27,6 +29,40 @@ int main() {
     return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
   };
   const std::thread::id here = std::this_thread::get_id();
+
+  {
+    ff7r::RuntimeWatch watch;
+    const auto now = Clock::now();
+    const auto later = now + std::chrono::seconds(31);
+    watch.Attach(now);
+    check(!watch.Detach(now) && !watch.Armed(), "startup teardown cannot arm exit");
+    watch.Attach(now);
+    watch.Attach(now);
+    check(!watch.Detach(later), "a second swap chain still exists");
+    const auto original = watch.Detach(later);
+    check(watch.Current(original), "last long-running runtime arms exit");
+    int ends = 0;
+    bool visible = false;
+    auto finish = [&](uint64_t ticket) { watch.Finish(ticket, [&] { return visible; }, [&] { ++ends; }); };
+    watch.Attach(later);
+    finish(original);
+    const auto next = watch.Detach(later);
+    finish(original);
+    visible = true;
+    finish(next);
+    check(ends == 0, "restored runtime, later teardown and restored window cancel queued exit");
+    visible = false;
+    watch.Finish(
+        next,
+        [&] {
+          watch.Attach(later);
+          return false;
+        },
+        [&] { ++ends; });
+    check(ends == 0, "runtime restored during window enumeration cancels exit");
+    finish(watch.Detach(later));
+    check(ends == 1, "only the current closed runtime can finish");
+  }
 
   {
     // Hold the last device's worker inside a job until the next device attempts to start.

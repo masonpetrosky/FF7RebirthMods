@@ -21,12 +21,14 @@
 #include <filesystem>
 #include <initializer_list>
 #include <iterator>
+#include <mutex>
 #include <string>
 #include <system_error>
 #include <vector>
 
 #include "common/closing_fault.hpp"
 #include "common/part.hpp"
+#include "common/runtime_watch.hpp"
 
 namespace ff7r {
 
@@ -56,7 +58,9 @@ inline void Register() {
 // and where that did not see it, no swap chain and no window for this long is an end.
 namespace stuck_exit {
 inline constexpr std::chrono::seconds kWait{45};
-inline std::atomic<int> g_runtimes{0};   // ReShade has one for each swap chain
+inline RuntimeWatch g_watch;
+// Keep alarm scheduling in runtime order even if two swap chains change concurrently.
+inline std::mutex g_runtime_events;
 inline const Part* g_speaker = nullptr;  // whose log line says so
 
 inline bool HasWindow() {
@@ -72,12 +76,8 @@ inline bool HasWindow() {
       reinterpret_cast<LPARAM>(&found));
   return found;
 }
-// The game has run. (As it starts it makes a device only to drop it again, and has no window then either.)
-inline constexpr std::chrono::seconds kRun{30};
-inline std::atomic<bool> g_ran{false};
-inline std::atomic<std::chrono::steady_clock::time_point> g_since{};
 inline bool Closed() {
-  return g_ran.load() && g_runtimes.load() == 0 && !HasWindow();
+  return g_watch.Armed() && !HasWindow();
 }
 inline void SayFault(uint32_t at) {
   char line[96];
@@ -85,17 +85,21 @@ inline void SayFault(uint32_t at) {
   g_speaker->Log(reshade::log::level::warning, line);
 }
 inline void OnInitRuntime(reshade::api::effect_runtime*) {
-  if (g_runtimes++ == 0) g_since = std::chrono::steady_clock::now();
+  std::lock_guard lock(g_runtime_events);
+  g_watch.Attach();
   Background().CancelAlarm();
 }
 inline void OnDestroyRuntime(reshade::api::effect_runtime*) {
-  if (--g_runtimes > 0) return;
-  if (std::chrono::steady_clock::now() - g_since.load() > kRun) g_ran = true;
-  Background().SetAlarm(kWait, [] {
-    if (g_runtimes.load() > 0 || HasWindow()) return;
+  std::lock_guard lock(g_runtime_events);
+  const auto ticket = g_watch.Detach();
+  if (!ticket) return;
+  Background().SetAlarm(kWait, [ticket] {
+    if (!g_watch.Current(ticket) || HasWindow()) return;
     g_speaker->Log(reshade::log::level::warning,
                    "The game crashed while closing and left its process behind. Ending it.");
-    Background().Post([] { TerminateProcess(GetCurrentProcess(), 0); });  // after the line
+    // The log job can stall. Check the window and the same runtime lifetime again after it.
+    Background().Post(
+        [ticket] { g_watch.Finish(ticket, HasWindow, [] { TerminateProcess(GetCurrentProcess(), 0); }); });
   });
 }
 inline void Register(const Part& speaker) {
