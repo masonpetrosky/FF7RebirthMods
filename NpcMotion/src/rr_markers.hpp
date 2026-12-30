@@ -1,0 +1,69 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include <d3d12.h>
+#include <wrl/client.h>
+
+#include "rr_completion.hpp"
+
+namespace npcmotion::rr {
+
+struct Markers {
+  Completion progress;
+  Microsoft::WRL::ComPtr<ID3D12Resource> buffer;
+  const volatile uint32_t* words = nullptr;
+
+  bool Initialize(ID3D12GraphicsCommandList* list) {
+    if (words) return true;
+    Microsoft::WRL::ComPtr<ID3D12Device> device;
+    if (FAILED(list->GetDevice(IID_PPV_ARGS(&device)))) return false;
+    D3D12_FEATURE_DATA_D3D12_OPTIONS3 options{};
+    const auto flag = list->GetType() == D3D12_COMMAND_LIST_TYPE_DIRECT ? D3D12_COMMAND_LIST_SUPPORT_FLAG_DIRECT
+                                                                        : D3D12_COMMAND_LIST_SUPPORT_FLAG_COMPUTE;
+    if (FAILED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS3, &options, sizeof(options))) ||
+        !(options.WriteBufferImmediateSupportFlags & flag))
+      return false;
+    D3D12_HEAP_PROPERTIES heap{};
+    heap.Type = D3D12_HEAP_TYPE_READBACK;
+    D3D12_RESOURCE_DESC desc{};
+    desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    desc.Width = Completion::kSlots * sizeof(uint32_t);
+    desc.Height = desc.SampleDesc.Count = 1;
+    desc.DepthOrArraySize = desc.MipLevels = 1;
+    desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    void* data = nullptr;
+    if (FAILED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST,
+                                               nullptr, IID_PPV_ARGS(&buffer))) ||
+        FAILED(buffer->Map(0, nullptr, &data)))
+      return false;
+    words = static_cast<const volatile uint32_t*>(data);
+    return true;
+  }
+
+  void Poll() {
+    if (words) progress.Poll(words);
+  }
+};
+
+// This scope includes feature creation and debug views, even on an early return.
+struct MarkRecording {
+  Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList2> list;
+  D3D12_WRITEBUFFERIMMEDIATE_PARAMETER stamp{};
+
+  bool Begin(Markers& markers, ID3D12GraphicsCommandList* commands) {
+    if (FAILED(commands->QueryInterface(IID_PPV_ARGS(&list))) || !markers.Initialize(commands)) return false;
+    stamp.Value = markers.progress.Begin();
+    if (!stamp.Value) return false;
+    const auto slot = (stamp.Value - 1) % Completion::kSlots;
+    stamp.Dest = markers.buffer->GetGPUVirtualAddress() + sizeof(uint32_t) * slot;
+    return true;
+  }
+
+  ~MarkRecording() {
+    if (!stamp.Value) return;
+    const auto after = D3D12_WRITEBUFFERIMMEDIATE_MODE_MARKER_OUT;
+    list->WriteBufferImmediate(1, &stamp, &after);
+  }
+};
+
+}  // namespace npcmotion::rr

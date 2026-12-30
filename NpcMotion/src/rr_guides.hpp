@@ -25,7 +25,7 @@ bool RunGuides(ID3D12GraphicsCommandList* list, ID3D12Resource* output, uint32_t
 void ShowGuide(ID3D12GraphicsCommandList* list, ID3D12Resource* output, uint32_t set, uint32_t width, uint32_t height,
                int guide, ID3D12Resource* color, ID3D12Resource* before, ID3D12Resource* change);
 ID3D12Resource* Texture(unsigned index);
-void ReleaseRetired(uint64_t evaluations, bool all);
+void ReleaseRetired(uint64_t completed, bool all);
 void Shutdown();
 
 }  // namespace npcmotion::rr::guides

@@ -23,6 +23,7 @@
 #include "library_version.hpp"
 #include "rr_camera.hpp"
 #include "rr_guides.hpp"
+#include "rr_markers.hpp"
 #include "rr_preset.hpp"
 
 namespace npcmotion::rr {
@@ -318,8 +319,8 @@ uint64_t g_fallbacks = 0;
 std::string g_status = "off";
 std::string g_last_fallback;
 
-// Released a few evaluations later, when the GPU is done with the frames that used them.
-constexpr uint64_t kReleaseDelay = 8;
+// Retire only after every earlier command list has written its completion marker.
+Markers g_markers;
 constexpr uint64_t kFailedWait = 3600;  // from a creation that failed to the next try, at another size
 struct RetiredFeature {
   NVSDK_NGX_Handle* handle;
@@ -343,9 +344,9 @@ bool Fallback(const std::string& why) {
 }
 
 void ReleaseRetired(bool all) {
-  guides::ReleaseRetired(g_evaluations, all);
+  guides::ReleaseRetired(g_markers.progress.completed, all);
   for (size_t i = 0; i < g_retired_features.size();)
-    if (all || g_retired_features[i].at <= g_evaluations) {
+    if (all || g_retired_features[i].at <= g_markers.progress.completed) {
       if (g_ngx.release != nullptr) g_ngx.release(g_retired_features[i].handle);
       g_retired_features.erase(g_retired_features.begin() + static_cast<ptrdiff_t>(i));
     } else {
@@ -423,7 +424,7 @@ ID3D12Resource* GetR(const NVSDK_NGX_Parameter* p, const char* name) {
 // switched off).
 void DropViews() {
   for (View& v : g_views) {
-    if (v.feature != nullptr) g_retired_features.push_back({v.feature, g_evaluations + kReleaseDelay});
+    if (v.feature != nullptr) g_retired_features.push_back({v.feature, g_markers.progress.issued});
     v = View();
   }
   g_view = 0;
@@ -581,7 +582,7 @@ bool EnsureFeature(ID3D12GraphicsCommandList* list, const FeatureKey& key) {
     library = LoadedRayReconstruction();
     const uint32_t fits = PresetForLibrary(g_preset, library.version, &lacks);
     if (fits != g_preset) {  // loaded at this creation, without the model asked for: made again with one it has
-      g_retired_features.push_back({feature, g_evaluations + kReleaseDelay});
+      g_retired_features.push_back({feature, g_markers.progress.issued});
       feature = nullptr;
       g_preset = fits;
       SetPresetHints(g_preset);
@@ -763,6 +764,7 @@ bool Evaluate(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* game, float 
              g_state[2].load());
     TraceLine(what);
   }
+  g_markers.Poll();
   ReleaseRetired(false);
   if (g_unavailable) return false;
   if (!g_initialized && !InitializeNgx()) {
@@ -939,16 +941,22 @@ bool Evaluate(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* game, float 
       eval.InFrameTimeDeltaInMsec < 0.0f)
     return Fallback("invalid scene exposure or frame time");
   if (!SizeStays(key)) return Fallback("the render size is changing");
+  MarkRecording recording;
+  if (!recording.Begin(g_markers, list)) return Fallback("GPU completion marker unavailable or ring full");
+  if (g_markers.progress.issued % 600 == 0)
+    Log(0, "RR completion peak " + std::to_string(g_markers.progress.peak) + " outstanding, issued " +
+               std::to_string(g_markers.progress.issued) + ", completed " +
+               std::to_string(g_markers.progress.completed));
   if (!EnsureFeature(list, key)) return Fallback("no Ray Reconstruction feature");
   uint32_t set = 0;
   std::string why;
   guides::Inputs inputs{};
-  inputs.retire_at = g_evaluations + kReleaseDelay;
+  inputs.retire_at = g_markers.progress.issued;
   inputs.first_frame = g_ran == 0;
   inputs.log = Log;
   // Hold references while recording. OnGBuffer can swap the targets from another thread.
   {
-    std::lock_guard lock(g_gbuffer_mutex);
+    std::lock_guard gbuffer_lock(g_gbuffer_mutex);
     for (int i = 0; i < 3; ++i) {
       inputs.gbuffer[i] = g_gbuffer[i];
       inputs.formats[i] = g_gbuffer_format[i];
@@ -1176,6 +1184,7 @@ void Shutdown() {
   if (g_params != nullptr && g_ngx.destroy != nullptr) g_ngx.destroy(g_params);
   g_params = nullptr;
   guides::Shutdown();
+  g_markers = {};
   std::lock_guard gbuffer_lock(g_gbuffer_mutex);
   for (int i = 0; i < 3; ++i) {
     if (g_gbuffer[i] != nullptr) g_gbuffer[i]->Release();

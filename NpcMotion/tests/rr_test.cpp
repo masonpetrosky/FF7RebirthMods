@@ -28,6 +28,7 @@
 #include "common/adapter.hpp"
 #include "ray_reconstruction.hpp"
 #include "rr_harness.hpp"
+#include "rr_markers.hpp"
 
 using namespace rrtest;
 
@@ -156,6 +157,45 @@ void Expected(int guide, UINT x, UINT y, float out[3]) {
   }
 }
 
+// Submit the first list last. No amount of later work can authorize reuse of its slot.
+bool DelayedCompletion(Gpu& g) {
+  using namespace npcmotion::rr;
+  Markers markers;
+  ComPtr<ID3D12CommandAllocator> held;
+  ComPtr<ID3D12GraphicsCommandList> first;
+  if (FAILED(g.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&held))) ||
+      FAILED(g.device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, held.Get(), nullptr, IID_PPV_ARGS(&first))))
+    return false;
+  {
+    MarkRecording record;
+    if (!record.Begin(markers, first.Get())) return false;
+  }
+  if (FAILED(first->Close())) return false;
+  for (uint32_t i = 1; i < Completion::kSlots; ++i) {
+    MarkRecording record;
+    if (!record.Begin(markers, g.list.Get())) return false;
+  }
+  g.Submit();
+  markers.Poll();
+  if (markers.progress.completed || !markers.progress.Full()) return false;
+  for (uint32_t i = 1; i < Completion::kSlots; ++i)
+    if (markers.words[i] != i + 1) return false;
+  ID3D12CommandList* lists[] = {first.Get()};
+  g.queue->ExecuteCommandLists(1, lists);
+  g.Submit();
+  markers.Poll();
+  if (markers.progress.completed != Completion::kSlots) return false;
+  {
+    MarkRecording wrapped;
+    if (!wrapped.Begin(markers, g.list.Get())) return false;
+  }
+  markers.Poll();
+  if (markers.progress.completed != Completion::kSlots) return false;
+  g.Submit();
+  markers.Poll();
+  return markers.progress.completed == Completion::kSlots + 1 && !g.errors;
+}
+
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
@@ -175,6 +215,7 @@ int wmain(int argc, wchar_t** argv) {
     return 2;
   }
 
+  Check(DelayedCompletion(g), "out-of-order GPU completion and descriptor slot reuse");
   // NGX as the game initialises it.
   NVSDK_NGX_Result result = InitNgx(g, folders, 1, scratch);
   if (NVSDK_NGX_SUCCEED(result)) {

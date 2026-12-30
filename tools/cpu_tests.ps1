@@ -3,6 +3,7 @@
 @(
   'build\VegetationAndHairFix\patch_worker_test.exe',
   'build\command_list_test.exe',
+  'build\NpcMotion\rr_completion_test.exe',
   'build\NpcMotion\rr_camera_test.exe',
   'build\NpcMotion\rr_preset_test.exe',
   'build\NpcMotion\dynamic_fg_test.exe',

@@ -8,6 +8,7 @@
 
 #include "kRrGuides.h"
 #include "kRrShowGuide.h"
+#include "rr_completion.hpp"
 
 namespace npcmotion::rr::guides {
 namespace {
@@ -34,14 +35,12 @@ struct GuideConstants {
 };
 static_assert(sizeof(GuideConstants) == 20 * 4);
 constexpr uint32_t kSetSize = 12;  // t0-t5, u0-u3, t6-t7 (rr_guides.hlsl)
-constexpr uint32_t kSets = 8;      // a ring, so a set is not rewritten while the GPU may still read it
 struct Pass {
   ComPtr<ID3D12Device> device;
   ComPtr<ID3D12RootSignature> root;
   ComPtr<ID3D12PipelineState> guides, show;
   ComPtr<ID3D12DescriptorHeap> heap;
   UINT increment = 0;
-  uint32_t next_set = 0;
   ComPtr<ID3D12Resource> textures[3];  // diffuse albedo, specular albedo, normals and roughness
   uint32_t width = 0, height = 0;
   bool failed = false;
@@ -89,7 +88,7 @@ bool CreatePass(ID3D12Device* device, std::string* why) {
     *why = "the guide view's pipeline could not be made";
     return false;
   }
-  const D3D12_DESCRIPTOR_HEAP_DESC heap = {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kSetSize * kSets,
+  const D3D12_DESCRIPTOR_HEAP_DESC heap = {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kSetSize * Completion::kSlots,
                                            D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
   if (FAILED(device->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&g_pass.heap)))) {
     *why = "the guides pass's descriptor heap could not be made";
@@ -148,9 +147,9 @@ DXGI_FORMAT TypedFormat(DXGI_FORMAT format) {
 
 }  // namespace
 
-void ReleaseRetired(uint64_t evaluations, bool all) {
+void ReleaseRetired(uint64_t completed, bool all) {
   for (size_t i = 0; i < g_retired_resources.size();)
-    if (all || g_retired_resources[i].at <= evaluations)
+    if (all || g_retired_resources[i].at <= completed)
       g_retired_resources.erase(g_retired_resources.begin() + static_cast<ptrdiff_t>(i));
     else ++i;
 }
@@ -200,7 +199,9 @@ bool RunGuides(ID3D12GraphicsCommandList* list, ID3D12Resource* output, uint32_t
   if (!EnsureTextures(color_width, color_height, inputs.retire_at, why)) return false;
   g_used_generation = generation;
 
-  *set = g_pass.next_set++ % kSets;
+  // Even failed recordings consume a marker. Index by its ticket to keep descriptors
+  // paired with their last use until the GPU acknowledges the slot.
+  *set = static_cast<uint32_t>((inputs.retire_at - 1) % Completion::kSlots);
   const D3D12_CPU_DESCRIPTOR_HANDLE cpu_base = {g_pass.heap->GetCPUDescriptorHandleForHeapStart().ptr +
                                                 SIZE_T(*set) * kSetSize * g_pass.increment};
   auto at = [&](uint32_t i) { return D3D12_CPU_DESCRIPTOR_HANDLE{cpu_base.ptr + SIZE_T(i) * g_pass.increment}; };

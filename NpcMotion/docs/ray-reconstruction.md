@@ -1,5 +1,19 @@
 # DLSS Ray Reconstruction in place of Super Resolution (plan, 2026-11-08)
 
+## Command list completion (2026-12-30)
+
+Each RR recording ends with a D3D12 WriteBufferImmediate MARKER_OUT to its own readback word.
+The eight descriptor sets use the same ticket ring. The CPU advances only through contiguous
+completed tickets, including frames with a failed feature creation or a debug view. Old features
+and guide textures remain held until that point. If a list is never submitted, the ring eventually
+fills and subsequent frames use the game's DLSS. The same fallback applies if the command list
+cannot emit markers. Device shutdown still assumes the host has drained GPU work.
+
+`rr_completion_test` exercises out-of-order progress and ring wrap on CPU. `rr_test` holds
+the first D3D12 list unsubmitted until all seven later markers are visible. It checks that the
+first set stays reserved and that a reused word cannot falsely report completion.
+The Chapter 12 measurement on this PC peaked at two outstanding recordings.
+
 ## Goal
 
 Let NPC Motion run DLSS Ray Reconstruction (RR) instead of the game's DLSS Super Resolution (SR), switchable live, so
