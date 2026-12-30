@@ -61,7 +61,10 @@
     }
     State.Store2(kMovingSnapshotAt + id * 8, State.Load2(kMovingLightAt + id * 8));
   }
-  if (id < kBounceSlots) ResolvePoint(id, kBouncePointsAt + id * 16);
+  if (id < kBounceSlots) {
+    ResolvePoint(id, kBouncePointsAt + id * 16);
+    State.Store(kPointRanksAt + id * 4, 0);
+  }
   bool live = false;
   const bool work = ProbesWork() || (bounce_flags & kBounceAgeByFrame) != 0;
   if (work && id < kBounceSlots && State.Load(kBounceKeysAt + id * 4) != 0) {

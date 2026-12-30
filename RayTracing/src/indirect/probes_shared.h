@@ -92,10 +92,11 @@ FF7RT_PR_CONST kMovingBytes = 16u + kMovingSlots * (4u + 4u + 16u + 8u + 4u);
 // How far the eye has adjusted to the place, and the sums of the rays that tell it (probes.hlsl, Eye).
 FF7RT_PR_CONST kEyeBytes = 16u + 128u;
 FF7RT_PR_CONST kEyeRays = 1024u;
-// One list head per cache slot and a bounded pool of surface hits (point, normal, previous, wide slot).
+// A rank per static slot, a head per slot, prior moving light and bounded
+// surface hits (point, normal, previous, static rank or wide moving slot).
 FF7RT_PR_CONST kPointCapacity = 1u << 19;
 FF7RT_PR_CONST kPointStride = 24u;
-FF7RT_PR_CONST kPointBytes = kBounceSlots * 4u + kMovingSlots * 12u + kPointCapacity * kPointStride;
+FF7RT_PR_CONST kPointBytes = kBounceSlots * 8u + kMovingSlots * 12u + kPointCapacity * kPointStride;
 
 // Thread groups a row of a dispatch over the pixels' lists (pixel_lists.hlsli, probes.cpp).
 FF7RT_PR_CONST kPixelExtraGroupsWide = 1024u;

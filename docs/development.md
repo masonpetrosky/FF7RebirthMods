@@ -212,11 +212,22 @@ select complete hits after a dispatch barrier and read prior light during update
 fixture starts its own cache history. Moving cells ask for wider coverage on misses and on a sample of
 hits. Only the selected hit can seed the cell with that wider estimate.
 
-The shared scratch space costs 19 MiB per renderer. Check `Bounce point proposals peak` in the sampled
+Static cells discard lower-ranked proposals as they arrive. Equal ranks still go to the resolver,
+which breaks ties using all four words of the hit. Moving cells use the high bits of the same rank
+for admission. The shared scratch space costs 23 MiB per renderer. Check `Bounce point proposals peak` in the sampled
 health log. Above 524,288 proposals in a frame, additional offers are dropped. A cell with no accepted
 offer keeps its previous point or its first claimant's hit. A chain longer than 1,024 is truncated.
 Either limit or a full hash bucket can reintroduce order dependence. Matching reports only establish
 agreement at the printed precision for the runs compared.
+
+Two Chapter 12 path-traced replays on the RTX 5070 Ti each logged 24 health windows on 2026-12-30.
+Before filtering static contenders, two windows exceeded capacity (peak 1,118,255) and the resolver
+truncated 20 chains. With filtering the peak was 327,663 and no chains were truncated. Those sampled
+windows check buffer use. They do not establish image quality or a bound on every scene.
+
+The filtered build passed all 25 required cases under GPU validation. Ranking static hits when offered
+instead of at the next update changed the player and shot reports relative to `e79cab8`. Two plain
+reruns of those cases matched the filtered build's GPU validation reports byte for byte.
 
 ### Recreate the five required scene cases
 

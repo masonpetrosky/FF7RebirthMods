@@ -67,7 +67,8 @@ uint BounceClock() {
 
 // The health block also owns the allocator. BounceBegin resets its count,
 // then BounceList consumes the old chains before any new allocation.
-static const uint kPointHeadsAt = kEyeAt + kEyeBytes;
+static const uint kPointRanksAt = kEyeAt + kEyeBytes;
+static const uint kPointHeadsAt = kPointRanksAt + kBounceSlots * 4;
 static const uint kMovingSnapshotAt = kPointHeadsAt + (kBounceSlots + kMovingSlots) * 4;
 static const uint kPointPoolAt = kMovingSnapshotAt + kMovingSlots * 8;
 
@@ -191,7 +192,7 @@ uint PointRank(uint4 hit, uint seed) {
   return Hash(seed ^ hit.x ^ Hash(hit.y ^ Hash(hit.z ^ Hash(hit.w))));
 }
 
-void OfferPoint(uint slot, uint4 hit, uint wide) {
+void OfferPoint(uint slot, uint4 hit, uint detail) {
   const uint lanes = WaveActiveCountBits(true);
   uint base = 0;
   if (WaveIsFirstLane()) State.InterlockedAdd(kHealthAt + kHealthPoints * 4, lanes, base);
@@ -201,7 +202,7 @@ void OfferPoint(uint slot, uint4 hit, uint wide) {
   State.InterlockedExchange(kPointHeadsAt + slot * 4, index + 1, previous);
   const uint at = kPointPoolAt + index * kPointStride;
   State.Store4(at, hit);
-  State.Store2(at + 16, uint2(previous, wide));
+  State.Store2(at + 16, uint2(previous, detail));
 }
 
 // Use the same order-independent draw for a given set of candidate hits.
@@ -217,13 +218,14 @@ uint ResolvePoint(uint slot, uint output_at) {
   [loop] for (uint steps = 0; steps < 1024 && link != 0 && link <= kPointCapacity; ++steps) {
     const uint at = kPointPoolAt + (link - 1) * kPointStride;
     const uint4 hit = State.Load4(at);
-    const uint rank = PointRank(hit, seed);
+    const uint detail = State.Load(at + 20);
+    const uint rank = slot < kBounceSlots ? detail : PointRank(hit, seed);
     const bool later = hit.x != best.x ? hit.x > best.x : hit.y != best.y ? hit.y > best.y :
                        hit.z != best.z ? hit.z > best.z : hit.w > best.w;
     if (rank > score || (rank == score && later)) {
       best = hit;
       score = rank;
-      wide = State.Load(at + 20);
+      wide = detail;
     }
     link = State.Load(at + 16);
   }
@@ -281,8 +283,16 @@ bool BounceLight(float3 hit, float3 normal, inout uint state, out float3 light, 
     const bool refresh = (bounce_flags & kBouncePointFixed) == 0 && Random(state) < kBouncePointShare;
     slot = BounceSlot(bucket, key, world, normal, found);
     if (slot == ~0u) return false;
-    if ((bounce_flags & kBouncePointFixed) == 0 && (refresh || (State.Load(kBounceLightAt + slot * 8 + 4) & 0x3F0000u) == 0))
-      OfferPoint(slot, uint4(asuint(world), BounceOct(normal)), ~0u);
+    if ((bounce_flags & kBouncePointFixed) == 0 && (refresh || (State.Load(kBounceLightAt + slot * 8 + 4) & 0x3F0000u) == 0)) {
+      // Discard contenders already beaten at the time of the offer. On a
+      // cold cache thousands of pixels can ask for the same surface. Keep
+      // ties for ResolvePoint and carry the rank across the frame boundary.
+      const uint4 candidate = uint4(asuint(world), BounceOct(normal));
+      const uint rank = PointRank(candidate, Hash(BounceFrame()));
+      uint previous;
+      State.InterlockedMax(kPointRanksAt + slot * 4, rank, previous);
+      if (rank >= previous) OfferPoint(slot, candidate, rank);
+    }
     if (!found) return false;
     const uint clock = BounceClock();
     if (State.Load(kBounceAskedAt + slot * 4) != clock) State.Store(kBounceAskedAt + slot * 4, clock);
