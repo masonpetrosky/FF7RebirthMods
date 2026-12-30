@@ -316,6 +316,7 @@ r cut ./build/cut_test.exe $C/cut_reference_f8775 "$@"
 r cut_flat ./build/cut_test.exe $C/cut_reference_f7739_flat "$@"
 r decode ./build/decode_test.exe $C/decode_reference_f8775 --cull $C/cut_reference_chain12 "$@"
 r cut_generated ./build/cut_test.exe --generated "$@"
+r decode_generated ./build/decode_test.exe --generated "$@"
 r sss_generated ./build/sss_guide_test.exe --generated "$@"
 r flat_table ./build/flat_table_test.exe
 r pass_times ./build/pass_times_test.exe

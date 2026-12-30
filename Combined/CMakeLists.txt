@@ -22,7 +22,7 @@ foreach(addon FF7RebirthMods FF7RebirthModsLighting)
                         MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
   target_compile_definitions(${addon} PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
   target_compile_options(${addon} PRIVATE /W4 /permissive- /utf-8)
-  # Symbols for profiles of the installed build (tools/cpu_symbols.py), as Ray Tracing's: FF7RebirthMods.pdb beside it.
+  # Symbols for profiles of the installed build (tools/cpu_tools/cpu_symbols.py), as Ray Tracing's: FF7RebirthMods.pdb beside it.
   # The code is the same as without them (/OPT:REF and /OPT:ICF, which /DEBUG would turn off, kept), and the binary
   # names the PDB without its folder.
   target_compile_options(${addon} PRIVATE "$<$<NOT:$<CONFIG:Debug>>:/Z7>")

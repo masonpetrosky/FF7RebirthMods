@@ -70,7 +70,7 @@ the whole recording.
 
 ```
 python tools/compare_film.py record FOLDER pt party --seconds 40 --gain 2 --addon BUILD
-python tools/moving_grain.py FOLDER --party
+python tools/measurements/moving_grain.py FOLDER --party
 ```
 
 The cleared ship save starts in the menu. At four seconds the route
@@ -155,7 +155,7 @@ ordinary blend. This checks the menu, not a sunlit traversal.
   (`6 --rounds 12 --settle 24 --cuts 0`, two minutes; `--also "def:path_traced=0,gi=0,reflections=0"`
   adds the shadows and AO profile). Dark patches on walls that the game has none on are ours, but look
   first whether the game draws the wall whole yet.
-- **Whether our scene is whole** is in the log, and `tools/scene_log.py` puts it in a line (printed after each tour):
+- **Whether our scene is whole** is in the log, and `tools/measurements/scene_log.py` puts it in a line (printed after each tour):
   over 95% of the judgements against the picture should go well. The airstrip of Chapter 10 had 27% when its ground was
   missing, in a cutscene that looked right. So let a tour run on into the play that follows (`--wait`), and judge it by
   that line before the pictures.
@@ -225,12 +225,12 @@ from the log and the waterline visually before using these fixed guides.
 | touch | -42938 98253 1969 | 153.6, -41.4 | A 1.1 s, W 1.55 s, S 1 s, wait 1 s, W 1.1 s, tilt -41 |
 
 Use the six suffixes and settings below from the Costa fade test with
-the crop for each prefix in `tools/shoreline.py` (RIVER). Keep all 12
+the crop for each prefix in `tools/measurements/shoreline.py` (RIVER). Keep all 12
 frames after 90 settling presents per step. At touch add eight frames
 of PT geometry support, capture_test=16384. That view separates water
 from the rock and aircraft but does not measure the fade weight.
 
-Run `tools/shoreline.py captures/river-contact` with the analysis Python.
+Run `tools/measurements/shoreline.py captures/river-contact` with the analysis Python.
 Average the last eight frames in log luminance, blur at sigma 2 pixels,
 then sample ±48 pixels vertically around each guide. The PT change
 is the 95th percentile absolute difference between the two pair means.
@@ -265,7 +265,7 @@ that the float still crosses the guide and the subtitles stay below
 the band. Freeze for PT, resume, then freeze separately for RT with
 reflections enabled. Use the float crop above for eight steps per mode,
 named pt0–pt7 and rt0–rt7. Set capture_test to 1,0,0,1,0,1,1,0 in each.
-Run `tools/shoreline.py captures/river-float-abba`.
+Run `tools/measurements/shoreline.py captures/river-float-abba`.
 
 Compare the mean of the four fade-on takes against the four off.
 The repeat control takes half the difference between the two blocks'
@@ -288,7 +288,7 @@ The replay temporarily installs the specified build and starts the game.
 For an existing recording omit `--replay` and its argument.
 
 ```
-python tools/water_cost.py captures/river-cost-repeat --replay build/CombinedLighting/FF7RebirthMods.addon64
+python tools/measurements/water_cost.py captures/river-cost-repeat --replay build/CombinedLighting/FF7RebirthMods.addon64
 ```
 
 Wait ten seconds, turn left with `water_motion.turn(-10,70)`, wait four
@@ -345,7 +345,7 @@ pitch -20.2. Freeze, then capture crop (1450,380)-(2800,940), 12 frames
 each after 90 settling presents. Set reflections=1 throughout. Prefix line,
 then suffix old, repeat, fade, again, rtold, rtnew. PT for the first four,
 RT for the last two. Use capture_test=1,1,0,0,1,0. Resume the clock.
-Run the analysis Python with `tools/shoreline.py captures/shore-fade`.
+Run the analysis Python with `tools/measurements/shoreline.py captures/shore-fade`.
 Check the framing before scoring. The tool averages the last eight HDR frames,
 smooths log luminance with a two-pixel Gaussian and takes the strongest
 eight-pixel horizontal change across the boundary, median over 205 rows.
@@ -375,7 +375,7 @@ the sand and turn along the beach. Match camera (224407,-116270,394),
 heading -78.9, pitch -22.1. The shots below use drive.py freeze, film,
 run. Let the clock run between the two sequences. Keep the captures local.
 
-Use the analysis Python with `tools/shoreline.py captures/costa-sand`.
+Use the analysis Python with `tools/measurements/shoreline.py captures/costa-sand`.
 See fixed.png for the first sequence, waterline.png for the second.
 Check framing before scoring. The tool reports geometric mean nits and
 the largest step in mean log brightness of three patches. At the same
@@ -407,8 +407,8 @@ camera within each sequence the wave boundary stays in place.
 Chapter 12 river, initial heading −105°, pitch −10°, looking across the
 water at the sunlit rocks. Build ea68399d7d5c0fb0, RT with GI, fixed 2× FG,
 4K HDR. Wait 13 s after loading. Use the output of the analysis Python
-`tools/shoreline.py --toggle-sequence` for FILM in the drive step
-`matrix freeze wait=1 film=FILM run`. Run `tools/shoreline.py captures/river-toggle`
+`tools/measurements/shoreline.py --toggle-sequence` for FILM in the drive step
+`matrix freeze wait=1 film=FILM run`. Run `tools/measurements/shoreline.py captures/river-toggle`
 on the resulting folder with its ReShade.log. Verify the framing first.
 
 Each setting gets normal, reflected light suppressed and support marked,
@@ -458,7 +458,7 @@ changes on a particular route.
 For a short motion check use the analysis Python and a fresh directory:
 
 ```
-python tools/water_motion.py FOLDER --stability compact --replay --addon BUILD
+python tools/measurements/water_motion.py FOLDER --stability compact --replay --addon BUILD
 ```
 
 Omit both replay options to analyse an existing folder. Capture the
@@ -503,7 +503,7 @@ checks. Protect against most slot collisions for just 16 ticks using an
 reading. Blend compatible samples at up to 1/16 per update. Thin, similarly
 oriented surfaces close together within a cell can still share detail.
 
-Run the analysis Python with `tools/water_motion.py FOLDER --stability a --replay`,
+Run the analysis Python with `tools/measurements/water_motion.py FOLDER --stability a --replay`,
 then b in another folder. Omit --replay to score water-plane (a) and
 water-plane-b (b). The first longer recording stopped on a slow disk after
 the complete a takes. Discard the interrupted step. Each batch tracks its
@@ -539,7 +539,7 @@ a plausible explanation, not an observed record ID trace.
 
 ## Water material reuse (2026-12-29)
 
-Local add-on 5613f030926770c7. Run `tools/water_motion.py FOLDER --materials --replay`
+Local add-on 5613f030926770c7. Run `tools/measurements/water_motion.py FOLDER --materials --replay`
 with the analysis Python. Omit --replay to score captures/water-finish.
 The order is RT, plain PT, PT with materials, frozen after warmup, coverage,
 the previous depth-filtered projection, PT with materials, plain PT, RT.
@@ -587,7 +587,7 @@ ship. Keep that experiment out until there is a reliable ocean discriminator.
 
 ## Mirror rays on water (2026-12-29)
 
-Use `tools/water_motion.py FOLDER --optics --replay` with the analysis Python.
+Use `tools/measurements/water_motion.py FOLDER --optics --replay` with the analysis Python.
 Omit --replay for existing films. For the previous build use --preview on
 captures/trace-preview. Compare the same tracked outcrop and a patch on
 the cliff reflection to its left. The latter spans 178 by 86 output pixels
@@ -638,7 +638,7 @@ does not exclude loss of detail on hidden surfaces or thin occluders.
 
 ## Water without screen reflections (2026-12-29, historical preview 50990ee)
 
-At 50990ee run `tools/water_motion.py FOLDER --preview --replay` with the analysis Python.
+At 50990ee run `tools/measurements/water_motion.py FOLDER --preview --replay` with the analysis Python.
 Omit --replay to remeasure. The 4K river crop follows the same outcrop as
 below. Each turn starts after 340 presents and records 244 frames, dynamic
 frame generation off, frame limit off. In captures/trace-preview with add-on
@@ -689,7 +689,7 @@ first control and 15.3 in both RT and PT. The stronger 63/64
 reuse could take RT to 12.3 nits. Keep headroom for the original
 traced colour.
 
-Run `tools/water_motion.py FOLDER --replay` and again with
+Run `tools/measurements/water_motion.py FOLDER --replay` and again with
 `--repeat` in a new folder for a second order of comparisons.
 Track features on the rock, then sample a 106-pixel-high patch
 in its reflection 150 pixels down. Use a fresh process per run,
@@ -1188,11 +1188,11 @@ cameras need a separate comparison after reconstruction.
 tests) holds video memory at the highest priority, copies about in it and ends
 by itself: the game beside it has what a smaller card has. `SoupMB` and
 `BlasMB` in the INI set our scene's memory (0: by the card's). Read what was
-left out for room with `tools/scene_log.py`.
+left out for room with `tools/measurements/scene_log.py`.
 
 ## A frame of a place behind menus
 
-`tools/rdc_place.py FOLDER --save build/test_saves/cleared_ship.sav` runs the
+`tools/rdc_scripts/rdc_place.py FOLDER --save build/test_saves/cleared_ship.sav` runs the
 game under RenderDoc and takes the steps of `tools/drive.py send`, so that a
 chapter's opening can be reached and a frame captured with `frame=1`. Then
 export what a test needs (`RayTracing/tools/rdc/`).
@@ -1366,7 +1366,7 @@ in pitch and were excluded. Use the following step with each name in the table.
 Before stock1, set SceneryThreshold and SceneryDitherStrength in VegetationAndHairFix
 with the drive tool's ini steps to 0.50 and 1.00, then press F16 and wait five seconds.
 Before clean3 repeat with 0.40 and 0.00. Check both reloads in the log. Score with
-`python tools/vegetation_motion.py captures/veg-fixed --steps clean1 clean2 stock1 stock2 clean3`.
+`python tools/measurements/vegetation_motion.py captures/veg-fixed --steps clean1 clean2 stock1 stock2 clean3`.
 
 | Step | Frond change p95 | Frond detail median | Crown change p95 | Crown detail median |
 |---|---:|---:|---:|---:|
@@ -1394,7 +1394,7 @@ smoother fronds. Only the peaks and adjacent frames were inspected this way.
 same route to the fronds. Hold the camera still (heading -32.0, pitch 10.5).
 Wait 14 s, freeze the simulation for 16 s, run for 17 s, freeze for 16 s and
 resume. Jitter and rendering continue throughout. For the frond box run
-`python tools/vegetation_depth.py captures/veg-depth 65 75 --box 129 9 198 63`.
+`python tools/measurements/vegetation_depth.py captures/veg-depth 65 75 --box 129 9 198 63`.
 Use the ranges below from the log. Each covers eleven depth checks roughly a
 second apart. Each percentage counts grid positions changing between sky and
 a surface over ten consecutive pairs (37,260 comparisons per row).
@@ -1446,7 +1446,7 @@ Repeat the Corel control in PT with combined build `eb0b8bbd10eb7f7a`, fixed
 2× FG and one-second logs. After the tilt wait five seconds, then alternate
 14 s live, 16 s frozen, 17 s live and 16 s frozen, saving a still at each end.
 Camera (205438, −105694, 2524), heading −66.1 and pitch −13.8 throughout.
-Use `python tools/vegetation_depth.py captures/veg-tuft 67 75 --box 145 74 178 108`
+Use `python tools/measurements/vegetation_depth.py captures/veg-tuft 67 75 --box 145 74 178 108`
 and the other ranges below. Each range ends about three seconds before the
 still and covers 8,976 surface pairs. Repeat on the rock box above.
 
@@ -1533,7 +1533,7 @@ pt1, game (enabled=0) and pt2 in one sequence. Use 80 frames per step,
 240 settling presents, every=8, scale=1, x0=720, y0=90, x1=2020, y1=830.
 The camera held at 219137 -113686 1267. SampleGI confirmed the game control.
 
-Run `python tools/vegetation_motion.py captures/veg-wall --wall --steps pt1 game pt2`.
+Run `python tools/measurements/vegetation_motion.py captures/veg-wall --wall --steps pt1 game pt2`.
 After a Gaussian blur (sigma 2 pixels), measure each pixel's 95th minus 5th
 percentile over time in 8-bit PQ luma codes. On the 350 by 220 shadow patch,
 8,710 pixels varied by more than five codes with game lighting, zero in either
@@ -2037,8 +2037,8 @@ and `rt2`. Keep the same reconstruction, field of view, resolution,
 crop and settling times. Run modes 8 and 9 separately.
 
 ```text
-python tools/vegetation_motion.py captures/veg-rest-rt captures/veg-pose-rt --wall --align-wall captures/veg-wall --steps rt1 game rt2
-python tools/vegetation_motion.py captures/veg-wall captures/veg-pose --wall --align-wall captures/veg-wall --steps pt1 game pt2
+python tools/measurements/vegetation_motion.py captures/veg-rest-rt captures/veg-pose-rt --wall --align-wall captures/veg-wall --steps rt1 game rt2
+python tools/measurements/vegetation_motion.py captures/veg-wall captures/veg-pose --wall --align-wall captures/veg-wall --steps pt1 game pt2
 ```
 
 Register each run by translation using only its game control. Check
@@ -2277,7 +2277,7 @@ of 31 scene checks failed and the slowest present took 59.8 ms. Inspect
 the transition before treating the interior figures as representative
 of the whole sequence.
 
-Run `python tools/forest_log.py captures/veg-forest-pt1 captures/veg-forest-pt2 captures/veg-forest-rt1 captures/veg-forest-rt2`
+Run `python tools/measurements/forest_log.py captures/veg-forest-pt1 captures/veg-forest-pt2 captures/veg-forest-rt1 captures/veg-forest-rt2`
 with the shared analysis Python. The four unfilmed runs each retained
 nine interior windows. Times below are medians of one-second means in
 ms, except for the slowest present. GPU covers the add-on's timed

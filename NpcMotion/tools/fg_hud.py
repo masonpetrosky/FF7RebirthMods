@@ -5,7 +5,7 @@ analysis Python).
     fg_hud.py analyse OUT [OUT ...] [--box X0,Y0,X1,Y1]
     fg_hud.py picture FILE.png X0,Y0,X1,Y1 [--times N] OUT[:PICTURE] [OUT[:PICTURE] ...]
 
-record  asks tools/shown_frames.cpp's add-on, loaded in the running game, for its next 80 pictures: Frame Generation at
+record  asks tools/native/shown_frames.cpp's add-on, loaded in the running game, for its next 80 pictures: Frame Generation at
         2x, the camera turning behind a HUD that stands still, our Frame Limit low (Limit=48: 24 of the game's frames a
         second and 24 generated ones) so that the scene moves far between two. OUT gets frames.bin (33 MB a 4K picture:
         delete it afterwards) and frames.csv.

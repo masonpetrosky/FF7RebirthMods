@@ -2,7 +2,7 @@
 the start"): startup_test.py OUT_DIR ARM... [--runs N] [--hold MS ALL_MS QUEUES] [--seconds 30]
 
 An arm is NAME[:CHANGE+CHANGE...] with route_ab.py's changes (ini=SECTION:KEY=VALUE, addon=FILE, plain). Each run puts
-the queue race add-on in (tools/queue_race.cpp, `build.ps1 FF7RebirthQueueRace`; --hold 0 0 1, the default, only watches),
+the queue race add-on in (tools/native/queue_race.cpp, `build.ps1 FF7RebirthQueueRace`; --hold 0 0 1, the default, only watches),
 starts the game to its title, waits until it has run --seconds (or has stood still for 6 s: "stuck"), closes it and puts everything back: add-on, ini, saves.
 Runs go by turns. OUT_DIR/<arm>-<i>.txt is the add-on's own record, OUT_DIR/runs.csv has a line a run. Crash reports the
 runs made are moved into OUT_DIR (they hold personal data: keep them out of the repository). Refuses while the game runs.

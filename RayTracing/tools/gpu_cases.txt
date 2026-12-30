@@ -23,6 +23,7 @@ cut archived
 cut_flat archived
 decode archived
 cut_generated required synthetic
+decode_generated required synthetic
 sss_generated required synthetic
 flat_table required synthetic
 pass_times required synthetic

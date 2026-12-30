@@ -594,7 +594,7 @@ view"), so a lamp's direct light on what is seen is never missing, but the light
 bounces into the view or shows in a reflection, is missing until the camera has faced it once, after a load and after
 every cut. On the deck (9367), 243 of the 245 level lights near the camera that no drawn lamp matched were out of
 view; with them the reference rose some 9% (the bake over the reference 3.35x -> 3.08x at the median tile, session 55:
-`../tools/level_lights.py`, `../tools/augment_lamps.py`, `captures/lights_f9367_all`). The floor puts back the level,
+`../tools/measurements/level_lights.py`, `../tools/measurements/augment_lamps.py`, `captures/lights_f9367_all`). The floor puts back the level,
 not where the light comes from. Each step found out before it is built:
 1. **What it costs a player now (offline).** The deck (9367) and the market (7739), the ferry's level exported
    (`../gamedata/levels`): ours with the capture's drawn lamps against ours with the level's too
@@ -632,7 +632,7 @@ the drawn lamps' picture over all lamps' is 1.000 for the whole view, 99% of the
 5% darker (0.914 and 0.935, at the view's right edge), none 10%. What a player sees of the lamps the game has not drawn
 is a few percent at one edge: items 2-3 (reading the engine's memory off its threads, a search to keep working across
 the game's patches) are not built for a gain under the checks' resolution. Reopened if a view shows a tile 10% off
-through Ray Reconstruction with the level's lamps against the drawn ones (`../tools/augment_lamps.py`).
+through Ray Reconstruction with the level's lamps against the drawn ones (`../tools/measurements/augment_lamps.py`).
 
 *Found on the way: the deck's light over the reference, and the bounce cache's two causes (session 114).* The deck's
 environment diffuse light over the reference (no floor; the 10th, 50th and 90th percentile tile) was past item 5's

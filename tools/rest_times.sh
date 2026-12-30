@@ -5,7 +5,7 @@
 # FOLDER: a new one. SAVE: a name in build/test_saves (kalm_ch2_start). `game` has our lighting off. The game without
 # us: `game` with Anisotropic/Load=0 NpcMotion/Load=0 FF7RebirthRayTracing/Load=0 StreamingFix/Load=0
 # VegetationAndHairFix/Load=0 (the Frame Limit stays, or the game holds itself to 120).
-# PROFILE=15 samples the processor for so many seconds as well: tools/cpu_symbols.py names what it finds.
+# PROFILE=15 samples the processor for so many seconds as well: tools/cpu_tools/cpu_symbols.py names what it finds.
 cd "$(dirname "$0")/.." || exit 1
 py=../../Tools/Python/analysis/Scripts/python.exe
 folder=$1 save=$2 mode=$3

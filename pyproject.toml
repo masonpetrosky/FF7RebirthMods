@@ -57,7 +57,7 @@ project-excludes = [
     "**/models/**",
     "**/work/**",
 ]
-search-path = [".", "tools", "RayTracing/tools", "RayTracing/tools/rdc", "RayTracing/tools/archive", "NpcMotion/tools", "TextureUpscaler"]
+search-path = [".", "tools", "tools/tests", "RayTracing/tools", "RayTracing/tools/rdc", "RayTracing/tools/archive", "NpcMotion/tools", "TextureUpscaler"]
 ignore-missing-imports = [
     "renderdoc",
     "qrenderdoc",

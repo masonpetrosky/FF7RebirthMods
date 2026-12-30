@@ -86,6 +86,11 @@ class SceneHistory {
   bool CanCheckAbsence(uint64_t frame) const { return Watching(frame) && frame >= from_ + kAbsentFrames; }
   bool NamedDuringWatch(uint64_t frame) const { return frame && frame >= from_ && frame <= until_; }
 
+  // A dispatch can precede its survey by one frame. Keep that boundary inclusive.
+  static bool InEndingShot(uint64_t drawn, uint64_t since) {
+    return drawn != 0 && (drawn >= since || since - drawn == 1);
+  }
+
   // Return the start of the previous shot. Only an unfitted view calls for removal.
   bool Cut(uint64_t frame, uint64_t& since) {
     since = std::exchange(last_cut_, frame);

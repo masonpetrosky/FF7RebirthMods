@@ -110,8 +110,10 @@ endfunction()
 # The capture manager's sources (capture_manager.hpp): its bookkeeping, the environment, the characters and props, the
 # scenes and the depth check.
 set(CAPTURE_MANAGER_SOURCES src/capture_allocation.cpp src/capture_resources.cpp src/capture_diagnostics.cpp
-                            src/capture_submission.cpp src/capture_manager.cpp src/capture_environment.cpp src/capture_draws.cpp src/capture_meshlets.cpp
-    src/capture_scene.cpp)
+                            src/capture_submission.cpp src/capture_manager.cpp src/capture_generations.cpp
+                            src/capture_rebuilds.cpp src/capture_environment.cpp src/capture_readback.cpp
+                            src/capture_fit.cpp src/capture_draws.cpp src/capture_meshlets.cpp
+                            src/capture_scene.cpp)
 shader(kCaptureClearCounters capture_cut.hlsl cs_6_0 ClearCounters)
 shader(kWindProbe wind_probe.hlsl cs_6_0 Main)
 shader(kWindStage wind_probe.hlsl cs_6_0 Stage)
@@ -385,7 +387,7 @@ configure_file(src/version.rc.in version.rc @ONLY)
 add_library(FF7RebirthRayTracing MODULE src/dll_main.cpp ${CMAKE_CURRENT_BINARY_DIR}/version.rc)
 target_link_libraries(FF7RebirthRayTracing PRIVATE RayTracingPart)
 set_target_properties(FF7RebirthRayTracing PROPERTIES SUFFIX ".addon64")
-# Symbols for profiles of the installed build (FF7RebirthMods' tools/cpu_symbols.py): build\FF7RebirthRayTracing.pdb.
+# Symbols for profiles of the installed build (FF7RebirthMods' tools/cpu_tools/cpu_symbols.py): build\FF7RebirthRayTracing.pdb.
 # The code is the same as without them (/OPT:REF and /OPT:ICF, which /DEBUG would turn off, kept), and the binary names
 # the PDB without its folder.
 target_compile_options(RayTracingPart PRIVATE "$<$<NOT:$<CONFIG:Debug>>:/Z7>")
@@ -434,11 +436,16 @@ add_library(ff7rt_test_crash STATIC src/gpu_crash.cpp)
 target_include_directories(ff7rt_test_crash PUBLIC src)
 
 # An offline test on the GPU: its sources and the compiled shaders, our src/ and tests/ headers, Direct3D 12.
-function(gpu_test name)
-  add_executable(${name} ${ARGN} ${SHADER_HEADERS} ${TEST_SHADER_HEADERS})
+function(configure_gpu_test name)
+  target_sources(${name} PRIVATE ${SHADER_HEADERS} ${TEST_SHADER_HEADERS})
   target_compile_definitions(${name} PRIVATE FF7RT_TEST_SHADERS)
   target_include_directories(${name} PRIVATE src tests ${SHADER_DIR})
   target_link_libraries(${name} PRIVATE ff7rt_test_crash d3d12 ff7r_common)
+endfunction()
+
+function(gpu_test name)
+  add_executable(${name} ${ARGN})
+  configure_gpu_test(${name})
 endfunction()
 
 # Feed projected hits from the compute shader through a patched translucent pixel shader.
@@ -517,73 +524,77 @@ gpu_test(masks_test tests/masks_test.cpp src/survey.cpp src/game_passes.cpp src/
 gpu_test(draws_test tests/draws_test.cpp tests/ray_passes.cpp src/draws.cpp src/accel.cpp src/compute.cpp)
 
 # The tests of the whole capture, over simulated frames (tests/fake_frames.hpp), build on all of it.
-set(MANAGER_TEST_SOURCES ${CAPTURE_MANAGER_SOURCES} src/capture.cpp src/survey.cpp src/game_passes.cpp
+# Compile the common implementation once with the test shader definitions.
+add_library(ff7rt_test_capture OBJECT ${CAPTURE_MANAGER_SOURCES} src/capture.cpp src/survey.cpp src/game_passes.cpp
     src/compute.cpp src/accel.cpp src/draws.cpp src/scene_fit.cpp)
 
+configure_gpu_test(ff7rt_test_capture)
+set(MANAGER_TEST_OBJECTS $<TARGET_OBJECTS:ff7rt_test_capture>)
+
 # Opaque LocalVF prepass through the same batching, instance placement and TLAS as the game. No dumps needed.
-gpu_test(meshlet_props_test tests/meshlet_props_test.cpp ${MANAGER_TEST_SOURCES})
+gpu_test(meshlet_props_test tests/meshlet_props_test.cpp ${MANAGER_TEST_OBJECTS})
 
 # Offline check of the props' cut-outs on two frames of Costa del Sol (tests/prop_masks_test.cpp): the UVs their vertex
 # shaders fetch, and through the capture their holes for our rays.
-gpu_test(prop_masks_test tests/prop_masks_test.cpp tests/ray_passes.cpp ${MANAGER_TEST_SOURCES})
+gpu_test(prop_masks_test tests/prop_masks_test.cpp tests/ray_passes.cpp ${MANAGER_TEST_OBJECTS})
 
 # Offline check of the fur that a second texture cuts out (tests/strands_test.cpp): Red XIII's and Cait Sith's, and
 # Vincent's cloak of the same material, through the capture, ray by ray against the game's textures.
-gpu_test(strands_test tests/strands_test.cpp tests/ray_passes.cpp ${MANAGER_TEST_SOURCES})
+gpu_test(strands_test tests/strands_test.cpp tests/ray_passes.cpp ${MANAGER_TEST_OBJECTS})
 
 # Offline check of the capture manager over simulated frames on fake game tables (tests/manager_test.cpp): surveys,
 # copies, cuts and readbacks through its own fences, against the game's views and the Python cut.
-gpu_test(manager_test tests/manager_test.cpp ${MANAGER_TEST_SOURCES})
+gpu_test(manager_test tests/manager_test.cpp ${MANAGER_TEST_OBJECTS})
 
 # Offline check of what a scene holds of the environment against the CPU's own choice by the game's size test
 # (tests/environment_test.cpp), on a frame's whole view.
-gpu_test(environment_test tests/environment_test.cpp ${MANAGER_TEST_SOURCES})
+gpu_test(environment_test tests/environment_test.cpp ${MANAGER_TEST_OBJECTS})
 
 # Offline check of the environment's acceleration structures copied into the room they take (tests/compact_test.cpp):
 # every ray meets in them what it met in the ones they are copies of.
-gpu_test(compact_test tests/compact_test.cpp tests/ray_passes.cpp ${MANAGER_TEST_SOURCES})
+gpu_test(compact_test tests/compact_test.cpp tests/ray_passes.cpp ${MANAGER_TEST_OBJECTS})
 
 # Offline check of the masked surfaces end to end on the Kalm frame's masked group (tests/masked_scene_test.cpp): its
 # masks captured at its masked prepass, and the check against the frame's depth with and without them.
-gpu_test(masked_scene_test tests/masked_scene_test.cpp ${MANAGER_TEST_SOURCES})
+gpu_test(masked_scene_test tests/masked_scene_test.cpp ${MANAGER_TEST_OBJECTS})
 
 # Offline check of build 50 on The Hold's bar capture 8760 (tests/keep_test.cpp): a group out of view, its global slot
 # given to another group, stays in our scene (and goes when memory runs short or after keep_unseen_frames).
-gpu_test(keep_test tests/keep_test.cpp ${MANAGER_TEST_SOURCES})
+gpu_test(keep_test tests/keep_test.cpp ${MANAGER_TEST_OBJECTS})
 
 # Offline check of a group whose prefabs have no LOD hierarchy, built without the LOD pass (tests/flat_group_test.cpp,
 # session 31): the cruise ship's group from capture 7739, copied, cut flat, decoded and given its BLASes.
-gpu_test(flat_group_test tests/flat_group_test.cpp ${MANAGER_TEST_SOURCES})
+gpu_test(flat_group_test tests/flat_group_test.cpp ${MANAGER_TEST_OBJECTS})
 
 # Offline check of a group no base pass draws, decoded at a shadow mesh pass (tests/shadow_group_test.cpp): Kalm's
 # group 77104 at its shadow pass 9787, with and without the texture coordinates.
-gpu_test(shadow_group_test tests/shadow_group_test.cpp ${MANAGER_TEST_SOURCES})
+gpu_test(shadow_group_test tests/shadow_group_test.cpp ${MANAGER_TEST_OBJECTS})
 
 # Offline check of the sun's visibility by ray tracing on the Kalm frame against the game's shadows
 # (tests/sun_shadow_test.cpp): no false shadows where we find an occluder, no acne where the game is lit.
-gpu_test(sun_shadow_test tests/sun_shadow_test.cpp ${MANAGER_TEST_SOURCES} src/screen_pass.cpp)
+gpu_test(sun_shadow_test tests/sun_shadow_test.cpp ${MANAGER_TEST_OBJECTS} src/screen_pass.cpp)
 
 # Offline check of ray-traced local-light shadows on frame 9367 (The Hold, tests/local_shadow_test.cpp): Tier 1
 # shadowed local lights, soft area-light RR sampling, and Tier 2 unshadowed local-light compositing.
-gpu_test(local_shadow_test tests/local_shadow_test.cpp ${MANAGER_TEST_SOURCES} src/screen_pass.cpp src/lamps.cpp src/lamp_lift.cpp)
+gpu_test(local_shadow_test tests/local_shadow_test.cpp ${MANAGER_TEST_OBJECTS} src/screen_pass.cpp src/lamps.cpp src/lamp_lift.cpp)
 # Stage 7's direct light (build 66), ReSTIR DI (build 67) and in-game direct_light pass (item 3) on frame 9367.
-gpu_test(direct_light_test tests/direct_light_test.cpp ${MANAGER_TEST_SOURCES} src/screen_pass.cpp src/lamps.cpp src/lamp_lift.cpp
+gpu_test(direct_light_test tests/direct_light_test.cpp ${MANAGER_TEST_OBJECTS} src/screen_pass.cpp src/lamps.cpp src/lamp_lift.cpp
          src/direct_light.cpp)
 
 # Offline check of the ray-traced AO on the Kalm frame against a reference of many rays and the game's AO
 # (tests/ao_test.cpp, stage 3): convergence, the masked materials' holes, halos, contact, the pass in game form.
-gpu_test(ao_test tests/ao_test.cpp ${MANAGER_TEST_SOURCES} src/screen_pass.cpp)
+gpu_test(ao_test tests/ao_test.cpp ${MANAGER_TEST_OBJECTS} src/screen_pass.cpp)
 
 # Offline check of the materials at hit points on the Kalm frame (tests/albedo_test.cpp, stage 4): the base pass's
 # materials captured into tiles, each tile against its textures, and our albedo at primary rays' hits against the
 # G-buffer's.
-gpu_test(albedo_test tests/albedo_test.cpp ${MANAGER_TEST_SOURCES} src/screen_pass.cpp)
+gpu_test(albedo_test tests/albedo_test.cpp ${MANAGER_TEST_OBJECTS} src/screen_pass.cpp)
 
 gpu_test(probes_test tests/probes_test.cpp tests/probes_lamps_test.cpp tests/probes_rr_test.cpp
          tests/probes_pixel_test.cpp tests/probes_player_test.cpp tests/probes_player_direct_test.cpp
          tests/probes_player_cuts_test.cpp tests/probes_player_arms_test.cpp tests/probes_view_test.cpp
          tests/probes_pt_reference_test.cpp
-         ${MANAGER_TEST_SOURCES} src/composite_patch.cpp src/dxil_names.cpp
+         ${MANAGER_TEST_OBJECTS} src/composite_patch.cpp src/dxil_names.cpp
          src/gi.cpp src/mist.cpp src/probes.cpp src/screen_pass.cpp src/lamps.cpp src/lamp_lift.cpp src/reflections.cpp
          src/direct_light.cpp)
 

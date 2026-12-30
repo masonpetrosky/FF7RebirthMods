@@ -34,10 +34,10 @@ builds the shared [CPU inventory](../tools/cpu_tests.ps1), checks the add-ons ag
 stand-in ReShade and examines compiled shaders. It does not launch the game.
 The installed executable adds three read-only compatibility checks. For the session and
 analysis tests set `FF7REBIRTH_PYTHON` to an interpreter with NumPy, SciPy, Pillow and OpenCV.
-Windows CI uses the same native inventory. `python tools/test_load_trace.py --targets` lists
+Windows CI uses the same native inventory. `python tools/tests/test_load_trace.py --targets` lists
 the harness, both Combined variants and all six standalone add-ons. Missing outputs or stale
 Ninja inputs fail the load checks. Rebuild with `./tools/check_fast.ps1 -Build`. Windows also
-runs installer rollback tests in a temporary directory. CI runs synthetic marker tests on Linux. Windows CI runs [all six analysis suites](../tools/test_analysis.py) in an isolated Python environment.
+runs installer rollback tests in a temporary directory. CI runs synthetic marker tests on Linux. Windows CI runs [all six analysis suites](../tools/tests/test_analysis.py) in an isolated Python environment.
 Release tags must pass both CI jobs before publication. The separate tag runner repeats the
 load tests on its own builds, keeps the selected binary's pre-test SHA-256 through packaging
 and publishes only the named tag ZIP.
@@ -45,7 +45,7 @@ and publishes only the named tag ZIP.
 ### Renderer checks without the game
 
 On Windows, `./tools/check_fast.ps1 -Build` includes the native capture and device startup tests.
-On Linux, run `bash tools/test_portable.sh` for renderer, NPC bone history and patch worker tests from the repository root with a C++20
+On Linux, run `bash tools/tests/test_portable.sh` for renderer, NPC bone history and patch worker tests from the repository root with a C++20
 compiler and pthreads. Set `CXX` to select another compiler. These tests use synthetic keys,
 pipeline handles and frame numbers. The renderer test switches devices one present apart and checks that the second inherits no light source or pass timestamps. They need no SDK downloads or capture files.
 
@@ -57,7 +57,7 @@ reads each counter independently, so a set of readings can span concurrent draw 
 
 Use PowerShell 7 with the game closed. `tools/install.ps1 -WithDxc -WhatIf` previews the two
 targets. The real install stages each file beside its destination, verifies SHA-256 and saves
-each existing file before replacing either. `tools/test_install.ps1` exercises the same routine
+each existing file before replacing either. `tools/tests/test_install.ps1` exercises the same routine
 in a temporary directory. Successful installations record a backup directory or `none` in
 `install-log.txt` under `../../Backups/FF7Rebirth` relative to this repository.
 
@@ -75,7 +75,7 @@ A pass establishes the assertions in those cases. Renderer startup, frame pacing
 and exit still need live checks.
 
 For a checkout without game data, build as above and run `bash tools/run_tests.sh --synthetic --gbv`.
-Use `--synthetic --list` to see the 19 self-contained cases. They include generated mesh selection and
+Use `--synthetic --list` to see the 20 self-contained cases. They include generated mesh selection, mesh decoding with stale and corrupt inputs, and
 subsurface lighting with known answers. This mode skips optional scene comparisons for lamps, sun maps
 and motion blur. Logs go to `build/synthetic_output`, leaving the full baseline comparison intact.
 The full gate also requires mist, both prop mask scenes, strands and draw pipeline inputs.

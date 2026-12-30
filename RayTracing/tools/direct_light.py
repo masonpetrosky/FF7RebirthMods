@@ -42,7 +42,7 @@ W, H = 1920, 1080
 CAPTURES: dict[str, dict[str, Any]] = {
     # lights folder (tools/rdc_lights.py); the light draws' dumps (tools/rdc_meshdispatch.py with RDC_SAVETEX=1 on the
     # first lamp's draw and the sun's: G-buffers, View, attenuation, AO, HZB, blue noise, the thin-film table; and in
-    # source_textures/ the light texture, ../../tools/rdc_texdump.py with RDC_EXR=1); the scene colour dumps
+    # source_textures/ the light texture, ../../tools/rdc_scripts/rdc_texdump.py with RDC_EXR=1); the scene colour dumps
     # (tools/rdc_target_before.py); scene colour's first lamp draw and the sun's (only the lamps' pixel shaders and
     # the sun's write scene colour between them: tools/rdc_writers.py); the shader of the lamps with a light texture.
     "9367": dict(

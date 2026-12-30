@@ -20,7 +20,7 @@ switched back on, waiting up to 10 minutes for the game to come back to the fron
 The keys must match the installed ini files (see CLAUDE.md "Keys already taken").
 
 Writes OUT_DIR/presentmon.csv, gpu.csv, timeline.json and cpu_*.tsv (and gpu_timer.csv: this run's lines of the GPU
-timer add-on's log, if it is installed; see tools/gpu_timer.cpp), then prints tools/perf_report.py's table.
+timer add-on's log, if it is installed; see tools/native/gpu_timer.cpp), then prints tools/cpu_tools/perf_report.py's table.
 Needs PresentMon 2.6.1 in Documents\\Tools\\PresentMon (runs without elevation for the user's own game).
 """
 
@@ -431,7 +431,7 @@ def main():  # noqa: C901
                         print(f"WARNING: {name} is still OFF; press its key in the game")
         with open(os.path.join(args.out_dir, "timeline.json"), "w") as f:
             json.dump(timeline, f, indent=1)
-    # The GPU timer add-on's lines from this run, if it is installed (tools/gpu_timer.cpp).
+    # The GPU timer add-on's lines from this run, if it is installed (tools/native/gpu_timer.cpp).
     timer_csv = os.path.join(GAME_DIR, "FF7RebirthGpuTimer.csv")
     if os.path.exists(timer_csv) and timeline["segments"]:
         first, last = timeline["segments"][0]["start"], timeline["segments"][-1]["end"]
@@ -449,7 +449,9 @@ def main():  # noqa: C901
             "PresentMon recorded no presents (none of any program: is the monitor on?); no report. The ray "
             "tracing's log still has the frame time a window (RayTracing/tools/session_summary.py)."
         )
-    subprocess.run([sys.executable, os.path.join(ROOT, "tools", "perf_report.py"), args.out_dir], check=False)
+    subprocess.run(
+        [sys.executable, os.path.join(ROOT, "tools", "cpu_tools", "perf_report.py"), args.out_dir], check=False
+    )
 
 
 if __name__ == "__main__":

@@ -14,13 +14,13 @@ generation off, with ReShade 6.8, RenoDX and SCSKiller installed as the player h
 - **Arms by turns** (`tools/route_ab.py`): each arm three times or more, each run a fresh start of the game, nothing
   else running on the PC. One arm's stall totals spread 2-3x from run to run, so a single pair of runs proves nothing.
   A frame counts by how far it is over its own run's median: by 6..10 ms, by 10 ms or more.
-- **What a long frame's threads did** (`tools/cpu_sampler.cpp` with `--watch`, read by `tools/cpu_hitches.py
+- **What a long frame's threads did** (`tools/native/cpu_sampler.cpp` with `--watch`, read by `tools/cpu_tools/cpu_hitches.py
   --waits`): the stacks of the game's threads 500 times a second, the watched threads' also while they wait, with
-  the owner of a critical section a thread waits for. `tools/game_symbols.tsv` names the engine's functions that
-  showed up, each told from its disassembly (`tools/disasm.py`, `tools/callers.py`, `tools/xref_addr.py`).
+  the owner of a critical section a thread waits for. `tools/cpu_tools/game_symbols.tsv` names the engine's functions that
+  showed up, each told from its disassembly (`tools/inspection/disasm.py`, `tools/inspection/callers.py`, `tools/inspection/xref_addr.py`).
 - **What Windows did** (`route_ab.py --watch`): a trace of the graphics kernel's events (xperf, the DxgKrnl
   provider: `docs/harness-issues.md` has the commands), every allocation with its size and thread.
-- **What the log cost** (`tools/log_stalls.py`): ReShade stamps a line before it writes it, so the time from a line
+- **What the log cost** (`tools/cpu_tools/log_stalls.py`): ReShade stamps a line before it writes it, so the time from a line
   to the same thread's next one shows how long its write took.
 
 A long frame with nothing of ours in it is not "the game's own" until its threads have been read: both stalls below
@@ -207,7 +207,7 @@ wait went away. Never add the parallel workers' times to estimate the saving.
 | Streaming Fix | 5.942 | 29.14 | 9 | 6 | 3 |
 | Streaming Fix | 32.440 | 28.23 | 11 | 7 | 3 |
 
-To see it, use `python tools/cpu_hitches.py DIR/paired DIR --under cf232a --waits` with
+To see it, use `python tools/cpu_tools/cpu_hitches.py DIR/paired DIR --under cf232a --waits` with
 `DIR=captures/engine-flight/original1/profile`. For `stream1/profile` use prefix `cpu` instead of
 `paired`. Repeat with `--under a26dc6`. The per-frame counts include every sampled stack. The
 aggregate tables weight CPU time by how much of each interval the thread ran.
@@ -244,7 +244,7 @@ pre-roll is between the last two rows.
 | Streaming Fix | 29.27 / 30.10 | 29.13 / 29.60 | 28.27 / 28.92 | 30.35 / 29.43 | 69.71 / 69.40 |
 | Same, pre-roll at most 8 | 24.56 / 24.96 | 26.27 / 27.20 | 28.29 / 25.06 | 25.97 / 25.31 | 72.66 / 72.32 |
 
-Recheck with `python tools/flight_hitches.py captures/engine-flight/check8A/profile`.
+Recheck with `python tools/measurements/flight_hitches.py captures/engine-flight/check8A/profile`.
 The directories are `checkOffA`, `check0A`, `check8A` and their B runs. For 45 s use
 `roll0a`, `roll1a`, `roll1b`, `roll0b`. One frame with about 20 ms of GPU work near
 22.26 s lines up the clocks. The tool uses 90 ms either side of each expected peak. A 446 ms shift in one run
@@ -284,7 +284,7 @@ fault of the engine's.** Streaming Fix has no part in it.
   beside it is an array of command list handles, 16 bytes each with the pointer second. Handle 0's pointer was read
   before the call (ae1005), was null after it (ae0d7d), and 0 is what the overrun writes there.
 
-**Forced** (`tools/queue_race.cpp` holds the walk between the count and the memory until a queue joins;
+**Forced** (`tools/native/queue_race.cpp` holds the walk between the count and the memory until a queue joins;
 `tools/startup_test.py` runs the starts by turns). Starts where the third queue joined inside the walk, and what followed:
 
 | Build | Joined inside | Written past the end | Afterwards |

@@ -437,10 +437,16 @@ def check_inventories() -> list[str]:
     errors = []
     for folder, index in (("tools", "tools/README.md"), ("RayTracing/tools", "RayTracing/docs/map.md")):
         text = (ROOT / index).read_text(encoding="utf-8")
-        for path in sorted((ROOT / folder).iterdir()):
-            if path.suffix in {".cpp", ".py", ".sh", ".ps1"} and path.name not in text:
-                errors.append(f"{folder}/{path.name}: document in {index}")
-    toggles = (ROOT / "RayTracing/src/capture_toggles.cpp").read_text(encoding="utf-8")
+        base = ROOT / folder
+        # RenderDoc extractors and historical scripts have their own maps under RayTracing.
+        paths = base.glob("*/*") if folder == "tools" else ()
+        for path in sorted([*base.iterdir(), *paths]):
+            if path.suffix not in {".cpp", ".py", ".sh", ".ps1", ".tsv", ".json"} or not path.is_file():
+                continue
+            ref = path.relative_to(base.parent).as_posix()
+            if ref not in text:
+                errors.append(f"{folder}/{path.relative_to(base).as_posix()}: document in {index}")
+    toggles = toggles = (ROOT / "RayTracing/src/capture_toggles.cpp").read_text(encoding="utf-8")
     getter, separator, setter = toggles.partition("bool CaptureSetToggle(")
     reads, writes = [set(re.findall(r'name == "(\w+)"', block)) for block in (getter, setter)]
     if not separator or not reads or reads != writes:
@@ -453,6 +459,15 @@ def check_inventories() -> list[str]:
             errors.append(f"Bad or duplicate GPU inventory entry: {line}")
         else:
             cases.add(match[1])
+    entries = inventory.read_text(encoding="utf-8").splitlines()
+    required = sum(" required" in line for line in entries)
+    standalone = sum(line.endswith(" synthetic") for line in entries)
+    for doc, phrase in (
+        ("HANDOFF.md", f"requires {required} cases, including {standalone}"),
+        ("docs/development.md", f"{standalone} self-contained cases"),
+    ):
+        if phrase not in (ROOT / doc).read_text(encoding="utf-8"):
+            errors.append(f"{doc}: GPU case totals disagree with {inventory.name} ({phrase})")
     commands = (inventory.parent / "run_tests.sh").read_text(encoding="utf-8")
     invoked = set(re.findall(r"^\s*r(?:_on\s+\S+)?\s+(\w+)\s", commands, re.M))
     for name in sorted(cases ^ invoked):

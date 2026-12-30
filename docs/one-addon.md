@@ -64,7 +64,7 @@ fixes the order, and gives the player one file, one ini, one overlay and one lis
 ## The game that does not close (2026-12-24)
 
 Four of some 165 closes in our sessions left the process behind: no window, all its memory kept, and Steam showing the
-game as running. All four came in the Chapter 12 flight. A dump (`tools/hang_dump.py`) says what it is. `StaticExit`
+game as running. All four came in the Chapter 12 flight. A dump (`tools/cpu_tools/hang_dump.py`) says what it is. `StaticExit`
 purges the game's objects, and the destructor of a character rig's memory (`FRigVMMemoryContainer`) calls into a struct
 description that is already gone: an access violation at exe+0xb5880c or +0xb58879. The crash handler then runs the
 program's `exit()` once more, whose own destructors fault at exe+0x1070587, and it waits for itself for good.

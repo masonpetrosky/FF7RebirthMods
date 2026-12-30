@@ -11,8 +11,9 @@
 //   - the ground moves behind a still thing: the thing stays as sharp as it was;
 //   - against the true mean over the frame's time, of things drawn at 128 moments of it: strands before a still ground,
 //     hair at two speeds, a slow surface beside a fast one, a disc that turns. No grain, no lines, no edges of tiles.
-// With --game <folder> of the game's own two pixel shaders (short_ps.bin, long_ps.bin: tools/rdc_shaderdump.py on
-// 20426, 8225 and 8232; not in the repository), they draw things that move too, at the size of what was kept:
+// With --game <folder> of the game's own two pixel shaders (short_ps.bin, long_ps.bin:
+// tools/rdc_scripts/rdc_shaderdump.py on 20426, 8225 and 8232; not in the repository), they draw things that move too,
+// at the size of what was kept:
 //   - ours is what the game makes of them, but for the grain of its random samples; where all moves alike, ours is
 //     the nearer to the mean along the motion, by far; where a slow ground lies beside a fast thing, only the light is
 //     the same (the game leaves such a ground partly sharp).

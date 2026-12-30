@@ -64,7 +64,7 @@ RTX 5070 Ti 16 GB, 4K HDR, DLSS Performance, RR 310.9.16 unless said otherwise.
 [December 25–27 validation](archive/state-history.md#december-2527-validation) covers the chapter tour, frame generation, settings and command lists.
 
 Chapter 12, 3 to 146 s, FG off, RenoDX on. Two runs on `2727c41` in opposite orders.
-`python tools/flight_table.py captures/compare/fixed_2727c41 --check-rr --check-docs`. Builds of 12-26 looked 2 fps
+`python tools/measurements/flight_table.py captures/compare/fixed_2727c41 --check-rr --check-docs`. Builds of 12-26 looked 2 fps
 faster: they [dropped people](recon.md#people-missing-from-every-second-frame-2026-12-26).
 
 | Mode | Average FPS | Slowest 1% |

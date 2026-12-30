@@ -63,7 +63,6 @@ import filecmp
 import hashlib
 import json
 import os
-import shutil
 import statistics
 import subprocess
 import sys
@@ -71,9 +70,10 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import frame_spikes
-from installed_ini import RAY_TRACING
+from installed_ini import RAY_TRACING, set_key
 from perf_session import GAME, GAME_DIR, game_running, monitor_on
 from route_session import load_frames, parse_route
+from session_files import copy_file, write_bytes
 
 TOOLS = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(TOOLS)
@@ -158,25 +158,7 @@ def parse_arm(spec):
 
 
 def set_ini(section, key, value):
-    """The key set in the installed ini, every other byte kept (each line's own ending)."""
-    text = open(INI, encoding="utf-8", errors="replace", newline="").read()
-    eol = "\r\n" if "\r\n" in text else "\n"
-    lines = text.splitlines(keepends=True)
-    start = next((i for i, line in enumerate(lines) if line.strip() == f"[{section}]"), None)
-    if start is None:
-        if lines and not lines[-1].endswith("\n"):
-            lines[-1] += eol
-        lines += [f"[{section}]{eol}", f"{key}={value}{eol}"]
-    else:
-        end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("[")), len(lines))
-        at = next((i for i in range(start + 1, end) if lines[i].startswith(key + "=")), None)
-        if at is None:
-            while end > start + 1 and not lines[end - 1].strip():
-                end -= 1
-            lines.insert(end, f"{key}={value}{eol}")
-        else:
-            lines[at] = f"{key}={value}" + (eol if lines[at].endswith("\n") else "")
-    open(INI, "w", encoding="utf-8", newline="").write("".join(lines))
+    set_key(INI, section, key, value, create_section=True)
 
 
 def digest(path):
@@ -196,32 +178,40 @@ class Changes:
         self.renamed, self.swapped = [], {}
         self.fresh = []  # paths whose file the run writes is deleted when it ends (fresh=PATH)
         if os.path.exists(self.record):
-            kept = json.load(open(self.record, encoding="utf-8"))
+            with open(self.record, encoding="utf-8") as stream:
+                kept = json.load(stream)
             if isinstance(kept, list):
                 self.renamed = kept
             else:
                 self.renamed, self.swapped, self.fresh = kept["renamed"], kept["swapped"], kept.get("fresh", [])
 
     def save_record(self):
-        json.dump(
-            {"renamed": self.renamed, "swapped": self.swapped, "fresh": self.fresh},
-            open(self.record, "w", encoding="utf-8"),
-        )
+        record = {"renamed": self.renamed, "swapped": self.swapped, "fresh": self.fresh}
+        write_bytes(self.record, json.dumps(record).encode("utf-8"))
 
-    def rename_away(self, path, swapped_for=None):
+    def rename_away(self, path, swapped_for=None, *, fresh=False):
         if os.path.exists(path + OFF):
             raise RuntimeError(f"{path}{OFF} is there already: route_ab.py OUT_DIR --restore undoes a killed batch")
-        self.renamed.append(path)
+        exists = os.path.exists(path)
+        if not exists and not fresh:
+            raise FileNotFoundError(path)
         if swapped_for:
             self.swapped[path] = digest(swapped_for)
+        if exists:
+            self.renamed.append(path)
+        if fresh:
+            self.fresh.append(path)
+        # Journal both flags together. Recovery uses the presence of OFF to
+        # distinguish a completed rename from one interrupted before it ran.
         self.save_record()
-        os.rename(path, path + OFF)
+        if exists:
+            os.rename(path, path + OFF)
 
     def apply(self):
         for change in self.changes:
             if change[0] == "ini":
                 if not os.path.exists(self.ini_copy):
-                    shutil.copyfile(INI, self.ini_copy)
+                    copy_file(INI, self.ini_copy)
                 set_ini(*change[1:])
             elif change[0] == "off":
                 path = os.path.join(GAME_ROOT, change[1])
@@ -229,34 +219,34 @@ class Changes:
                     raise RuntimeError(f"{path} is not there to switch off")
                 self.rename_away(path)
             elif change[0] == "fresh":
-                path = os.path.join(GAME_ROOT, change[1])
-                self.fresh.append(path)
-                self.save_record()
-                if os.path.exists(path):
-                    self.rename_away(path)
+                self.rename_away(os.path.join(GAME_ROOT, change[1]), fresh=True)
             elif change[0] == "put":
                 path, source = os.path.join(GAME_ROOT, change[1]), change[2]
                 if not os.path.isfile(source):
                     raise RuntimeError(f"{source} is not there to put in")
-                self.fresh.append(path)
-                self.save_record()
-                if os.path.exists(path):
-                    self.rename_away(path)
-                shutil.copyfile(source, path)
+                self.rename_away(path, source, fresh=True)
+                copy_file(source, path)
             elif change[0] == "swap":
                 path, source = os.path.join(GAME_ROOT, change[1]), change[2]
                 if not (os.path.isfile(path) and os.path.isfile(source)):
                     raise RuntimeError(f"{path} and {source} are not both there to swap")
                 self.rename_away(path, source)
-                shutil.copyfile(source, path)
+                copy_file(source, path)
 
     def undo(self):
         """Everything put back; what there is to say about it."""
         said = []
         for path in self.fresh:
+            if path in self.renamed and not os.path.exists(path + OFF):
+                continue  # original never moved or already restored
+            if path in self.swapped and os.path.isfile(path) and digest(path) != self.swapped[path]:
+                if path not in self.renamed:
+                    said.append(f"{path} was changed by another writer and left in place")
+                continue
             if os.path.isfile(path):
                 os.remove(path)  # the run's own
         self.fresh = []
+        conflicts = []
         for path in reversed(self.renamed):
             if not os.path.exists(path + OFF):
                 continue  # recorded, and the rename never happened
@@ -269,12 +259,16 @@ class Changes:
                 os.remove(path + OFF)
                 said.append(f"{os.path.basename(path)} was already back (the same bytes)")
             else:
+                conflicts.append(path)
                 said.append(f"BOTH {path} AND ITS {OFF} COPY EXIST AND DIFFER: left as they are")
-        self.renamed, self.swapped = [], {}
-        if os.path.exists(self.record):
+        self.renamed = list(reversed(conflicts))
+        self.swapped = {path: self.swapped[path] for path in conflicts if path in self.swapped}
+        if conflicts:
+            self.save_record()
+        elif os.path.exists(self.record):
             os.remove(self.record)
         if os.path.exists(self.ini_copy):
-            shutil.copyfile(self.ini_copy, INI)
+            copy_file(self.ini_copy, INI)
             if filecmp.cmp(self.ini_copy, INI, shallow=False):
                 os.remove(self.ini_copy)
             else:

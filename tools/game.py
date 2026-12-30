@@ -61,8 +61,7 @@ import xml.etree.ElementTree as ET
 from ctypes import wintypes
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import crash_offset
-import hang_dump
+from cpu_tools import crash_offset, hang_dump
 from perf_session import GAME, GAME_DIR, bring_game_to_front, game_in_front, game_running, game_windows, tap
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -745,7 +744,7 @@ def force_close(process):
     if process is None or session_process() != process:
         print(f"{now()} the test process changed during close. Left the game and saves alone.")
         return 1
-    print(f"{now()} its threads (tools/hang_dump.py read): {write_dump(process[0])}")
+    print(f"{now()} its threads (tools/cpu_tools/hang_dump.py read): {write_dump(process[0])}")
     subprocess.run(["taskkill", "/F", "/PID", str(process[0])], capture_output=True)
     time.sleep(3.0)
     running = game_running()

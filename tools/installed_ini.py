@@ -11,15 +11,15 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from perf_session import GAME_DIR
+from session_files import write_bytes
 
 INI = os.path.join(GAME_DIR, "FF7RebirthMods.ini")
 RAY_TRACING = "FF7RebirthRayTracing"
 
 
-def _lines():
-    """The lines, each with its own line ending (a hand-edited file mixes them: on 2026-12-08 that made one "line" of
-    three), and the file's usual ending."""
-    text = open(INI, encoding="utf-8", errors="replace", newline="").read()
+def _lines(path):
+    with open(path, encoding="utf-8", errors="surrogateescape", newline="") as source:
+        text = source.read()
     return re.findall(r"[^\n]*\n|[^\n]+$", text), "\r\n" if "\r\n" in text else "\n"
 
 
@@ -31,7 +31,7 @@ def _section(lines, section):
 
 
 def value(section, name):
-    lines, _ = _lines()
+    lines, _ = _lines(INI)
     start, end = _section(lines, section)
     for line in lines[start + 1 : end]:
         if line.startswith(name + "="):
@@ -39,19 +39,35 @@ def value(section, name):
     return ""
 
 
-def set_value(section, name, new):
-    lines, newline = _lines()
-    start, end = _section(lines, section)
+def set_key(path, section, name, new, *, create_section=False):
+    """Preserve untouched bytes. A/B edits keep an unterminated last key."""
+    lines, newline = _lines(path)
+    try:
+        start, end = _section(lines, section)
+    except StopIteration:
+        if not create_section:
+            raise ValueError(f"Missing INI section [{section}]") from None
+        if lines and not lines[-1].endswith("\n"):
+            lines[-1] += newline
+        start = len(lines)
+        lines.append(f"[{section}]{newline}")
+        end = len(lines)
     for i in range(start + 1, end):
         if lines[i].startswith(name + "="):
-            lines[i] = f"{name}={new}{newline}"
+            # Use the file's preferred ending on edited keys, as in the replay runner.
+            ending = newline if lines[i].endswith("\n") or not create_section else ""
+            lines[i] = f"{name}={new}{ending}"
             break
     else:
-        last = max(i for i in range(start, end) if lines[i].strip())  # before the blank lines that end the section
+        last = max(i for i in range(start, end) if lines[i].strip())
         if not lines[last].endswith("\n"):
             lines[last] += newline
         lines.insert(last + 1, f"{name}={new}{newline}")
-    open(INI, "w", encoding="utf-8", newline="").write("".join(lines))
+    write_bytes(path, "".join(lines).encode("utf-8", errors="surrogateescape"))
+
+
+def set_value(section, name, new):
+    set_key(INI, section, name, new)
 
 
 if __name__ == "__main__":

@@ -13,7 +13,7 @@ import ctypes
 import struct
 import sys
 
-import memread
+from inspection import memread
 
 SWITCH_READ = 0x7942C3, bytes.fromhex("803d"), 7  # cmp byte ptr [rip + bUseFixedTimeStep], 0
 STEP_READ = 0x7942F9, bytes.fromhex("c5fb1005"), 8  # vmovsd xmm0, qword ptr [rip + FixedDeltaTime]

@@ -73,7 +73,7 @@ import check_place
 import drive
 import film
 import game
-import scene_log
+from measurements import scene_log
 
 MODES = {
     "game": "enabled=0",

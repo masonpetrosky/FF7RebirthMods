@@ -463,7 +463,7 @@ of each left out; then the game's 16 busiest threads sampled 15 s with ours on a
 - Frame rate (standing, no frame generation): ours 90.1-94.5 fps (10.57-11.06 ms), the game's 109.8-110.6 (9.00-9.04
   ms): 1.6-1.8 ms a frame. The game's own frame was much lighter than in session 20 (9.0 ms against 10.7, the GPU busy
   86% of it against 75-77%), so the two sessions' frame rates do not compare: here our ~1.0 ms of GPU work weighs more.
-- Our CPU on the game's RHI thread (FF7RebirthMods' `tools/cpu_symbols.py` with the build's PDB): 9.5% of its samples
+- Our CPU on the game's RHI thread (FF7RebirthMods' `tools/cpu_tools/cpu_symbols.py` with the build's PDB): 9.5% of its samples
   (session 20: 13.2%), the batch at the sun's draw 3.9% (8.1%): its BLAS calls 1.9%, its geometry passes 0.6%, its
   instance pass next to nothing. The log, standing: the sun's draw 510-560 us a frame (850-1,000) for about 612
   sections (684): about 0.85 us a section (1.3); the closes 1.06-1.24 ms (0.94-1.08: the slots' placement); our GPU

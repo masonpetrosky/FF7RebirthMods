@@ -1,0 +1,114 @@
+"""Windows filesystem tests for game.py recovery, without Steam or the analysis packages."""
+
+import sys
+import tempfile
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import TestCase
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import game
+
+
+def test_save_recovery(root):
+    """A second profile, failed staging or damaged recovery data must never cost a player a slot."""
+    root = Path(root)
+    steam = root / "Steam"
+    first, second = (steam / profile / "ff7rebirth000.sav" for profile in ("one", "two"))
+    first.parent.mkdir(parents=True)
+    second.parent.mkdir()
+    first.write_bytes(b"A")
+    second.write_bytes(b"B")
+    marker = root / "session.json"
+    backups = root / "kept"
+    backups.mkdir()
+    backup = backups / first.name
+    backup.write_bytes(b"previous")
+    raises = TestCase().assertRaises
+    with (
+        patch.object(game, "MARKER", str(marker)),
+        patch.object(game, "SAVE_FOLDERS", [str(steam)]),
+        patch.object(game, "SAVES_KEPT", str(backups)),
+        patch.object(game, "game_running", return_value=False),
+        patch.object(game, "under_way", return_value=None),
+    ):
+        with raises(RuntimeError):
+            game.keep_saves()
+        assert backup.read_bytes() == b"previous"
+        second.unlink()
+        marker.write_text("{")
+        with raises(ValueError):
+            game.keep_saves()
+        assert backup.read_bytes() == b"previous"
+        game.write_marker({"asked": []})
+        with patch.object(game.os, "replace", side_effect=PermissionError), raises(PermissionError):
+            game.write_marker({"asked": [1]})
+        assert game.read_marker() == {"asked": []}
+        with patch.object(game, "bring_save", side_effect=OSError), raises(OSError):
+            game.start(SimpleNamespace(save="test"))
+        kept = game.read_marker()["saves"]
+        assert kept == game.save_files()
+        first.write_bytes(b"session")
+        second.write_bytes(b"B")
+        with raises(RuntimeError):
+            game.settle_saves()
+        assert first.read_bytes() == b"session" and second.read_bytes() == b"B"
+        second.unlink()
+        backup.write_bytes(b"corrupt")
+        with raises(RuntimeError):
+            game.settle_saves()
+        assert first.read_bytes() == b"session" and game.read_marker()["saves"] == kept
+        backup.write_bytes(b"A")
+        with patch.object(game, "put_back_saves"), raises(RuntimeError):
+            game.settle_saves()
+        assert game.read_marker()["saves"] == kept
+        game.settle_saves()
+        assert first.read_bytes() == b"A" and "saves" not in game.read_marker()
+
+        source = root / "replay.sav"
+        ticks = b"x" * game.SAVE_TIME + (42).to_bytes(8, "little")
+        first.write_bytes(ticks)
+        args = SimpleNamespace(save=source, load_row=None, title=False)
+        with patch.object(game.os, "startfile", create=True) as launch, patch.object(game, "wake_screen") as wake:
+            for data in (b"short", bytes(game.SAVE_TIME + 8), ticks):
+                source.write_bytes(data)
+                assert game.start(args) == 1
+                assert game.save_files() == {str(first): game.digest(first)}
+                assert "saves" not in game.read_marker() and "staged_slot" not in game.read_marker()
+            launch.assert_not_called()
+            wake.assert_not_called()
+
+        source.write_bytes(b"x" * game.SAVE_TIME + (43).to_bytes(8, "little"))
+        args.launch_timeout = 1
+        with (
+            patch.object(game.os, "startfile", create=True) as launch,
+            patch.object(game, "wake_screen"),
+            patch.object(game, "wait_for_process", return_value=False),
+        ):
+            assert game.start(args) == 1  # A launch request that times out still needs full recovery.
+            launch.assert_called_once_with(game.STEAM_URL)
+            assert args.load_row == 1 and game.read_marker()["staged_slot"]["digest"] == game.digest(source)
+            game.settle_saves()
+            assert game.save_files() == {str(first): game.digest(first)}
+
+        game.write_marker({"saves": game.keep_saves()})
+        cloud = first.with_name("ff7rebirth028.sav")
+        cloud.write_bytes(b"cloud slot")
+        staged = game.bring_save(source)
+        assert staged == "ff7rebirth029.sav"
+        game.settle_saves()
+        assert not first.with_name(staged).exists() and cloud.read_bytes() == b"cloud slot"
+        game.write_marker({"saves": game.keep_saves()})
+        name = game.bring_save(source)
+        assert name is not None
+        staged = first.with_name(name)
+        staged.write_bytes(b"replaced by cloud")
+        game.settle_saves()
+        assert staged.read_bytes() == b"replaced by cloud" and cloud.read_bytes() == b"cloud slot"
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(prefix="save_recovery_") as directory:
+        test_save_recovery(directory)
+    print("Save recovery tests passed")

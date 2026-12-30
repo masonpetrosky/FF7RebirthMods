@@ -67,7 +67,7 @@ Programming Guide (31 March 2026) at 4K output in Performance mode (render 1920x
 - **Texture mip bias** (`ExtraMipBias`, off by default): the game samples textures with a bias of log2(render width /
   output width), -1 in Performance mode, and the guide asks for one level more: -2, i.e. `ExtraMipBias=-1`, which the
   add-on adds while the image is upscaled (not at DLAA). Screenshots of one spot in Kalm at -2, -1 and -2 again
-  (`tools/shot_bands.py`) showed no measurable gain in median texture detail: fine detail -2 against -1 had a median
+  (`tools/measurements/shot_bands.py`) showed no measurable gain in median texture detail: fine detail -2 against -1 had a median
   ratio of 1.000, against 0.994 between the two -2 shots. But about a tenth of the tiles had at least 5% more fine
   detail in both -2 shots, where 1.4% differ that much between the two, so some surfaces do get a little sharper; the
   test does not show which, or how they look in motion. With the
@@ -143,7 +143,7 @@ GitHub.
 `docs/recon.md` is the log: RenderDoc captures of Kalm (the game needs a small in-memory patch to run under RenderDoc,
 `tools/psopatch.py` in the repository root), the base pass velocity, the bone buffers across three consecutive frames,
 the engine code that binds them, and the in-game measurements. The repository's `tools/` folder holds the capture and
-analysis scripts that work for any FF7 Rebirth mod (`tools/decode_png16.ps1` and `tools/shot_bands.py` measure texture
+analysis scripts that work for any FF7 Rebirth mod (`tools/decode_png16.ps1` and `tools/measurements/shot_bands.py` measure texture
 detail in screenshots of one spot, ReShade's 16-bit HDR PNGs); `NpcMotion/tools/` holds the skinning ones.
 
 ## License

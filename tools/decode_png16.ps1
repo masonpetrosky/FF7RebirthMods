@@ -1,5 +1,5 @@
 # Decodes 16-bit PNG screenshots (ReShade saves HDR ones as 16-bit RGB, PQ / BT.2020) to raw little-endian RGB48 with
-# Windows' own decoder (WIC), without colour management, for tools/shot_bands.py. Pillow only reads the high byte of
+# Windows' own decoder (WIC), without colour management, for tools/measurements/shot_bands.py. Pillow only reads the high byte of
 # each 16-bit sample.
 #   decode_png16.ps1 <out dir> <png>...   writes <out dir>\<png name>.rgb48 and <png name>.rgb48.txt ("width height")
 # Paths are taken literally (no wildcards); for a folder: decode_png16.ps1 out (Get-ChildItem *.png).FullName

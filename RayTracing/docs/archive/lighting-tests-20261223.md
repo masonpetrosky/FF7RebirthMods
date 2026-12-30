@@ -172,7 +172,7 @@ first control and 15.3 in both RT and PT. The stronger 63/64
 reuse could take RT to 12.3 nits. Keep headroom for the original
 traced colour.
 
-Run `tools/water_motion.py FOLDER --replay` and again with
+Run `tools/measurements/water_motion.py FOLDER --replay` and again with
 `--repeat` in a new folder for a second order of comparisons.
 Track features on the rock, then sample a 106-pixel-high patch
 in its reflection 150 pixels down. Use a fresh process per run,

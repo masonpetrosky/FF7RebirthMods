@@ -29,7 +29,7 @@ jobs:
         run: python3 -m unittest discover -s TextureUpscaler/tests -v
 
       - name: Portable renderer, motion and patch worker tests
-        run: bash tools/test_portable.sh
+        run: bash tools/tests/test_portable.sh
       - name: Synthetic marker motion tests
         run: uv run --no-project --with numpy --with opencv-python-headless --with pillow python NpcMotion/tools/test_marker_motion.py
 
@@ -40,14 +40,14 @@ jobs:
 
       - uses: astral-sh/setup-uv@v5
       - name: Windows session safety and analysis tests
-        run: uv run --no-project --with numpy --with scipy --with opencv-python-headless --with pillow python tools/test_analysis.py
+        run: uv run --no-project --with numpy --with scipy --with opencv-python-headless --with pillow python tools/tests/test_analysis.py
 
       - name: Fetch NVIDIA's DLSS SDK headers (NPC Motion's Ray Reconstruction)
         shell: pwsh
         run: ./tools/fetch_dlss_sdk.ps1 -BuildOnly
 
       - name: Check DLSS downloads and recovery with a local server
-        run: python tools/test_fetch_dlss_sdk.py
+        run: python tools/tests/test_fetch_dlss_sdk.py
 
       - name: Fetch the pinned DirectX Shader Compiler release (the ray tracing's shaders, dxcompiler.dll)
         shell: pwsh
@@ -56,12 +56,12 @@ jobs:
       - name: Run the offline tests that need no GPU
         shell: pwsh
         run: |
-          python tools/test_save_recovery.py
+          python tools/tests/test_save_recovery.py
           if ($LASTEXITCODE) { throw 'Save recovery tests failed' }
-          ./tools/test_install.ps1
+          ./tools/tests/test_install.ps1
           $tests = & ./tools/cpu_tests.ps1
           $targets = @($tests | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) })
-          $targets += @(python tools/test_load_trace.py --targets)
+          $targets += @(python tools/tests/test_load_trace.py --targets)
           if ($LASTEXITCODE) { throw 'Cannot read load test targets' }
           ./build.ps1 @targets
           foreach ($exe in $tests) {
@@ -80,7 +80,7 @@ jobs:
             $hashes[$mod] = (Get-FileHash -LiteralPath "build/$mod/$name.addon64").Hash
           }
           $lighting = (Get-FileHash -LiteralPath build/CombinedLighting/FF7RebirthMods.addon64).Hash
-          python tools/test_load_trace.py --build-dir build
+          python tools/tests/test_load_trace.py --build-dir build
           if ($LASTEXITCODE) { throw 'load_trace contract tests failed' }
           foreach ($mod in $mods) {
             ./package.ps1 -Mod $mod -TestedAddonSha256 $hashes[$mod]
@@ -118,12 +118,12 @@ jobs:
           $mod, $version = $env:GITHUB_REF_NAME -split '-v', 2
           $name = if ($mod -eq 'Combined') { 'FF7RebirthMods' } else { "FF7Rebirth$mod" }
           # This isolated runner has its own binaries. Test them before binding the tag ZIP to one hash.
-          $targets = @(python tools/test_load_trace.py --targets)
+          $targets = @(python tools/tests/test_load_trace.py --targets)
           if ($LASTEXITCODE) { throw 'Cannot read load test targets' }
           ./build.ps1 @targets
           if ($LASTEXITCODE) { throw 'Release build failed' }
           $hash = (Get-FileHash -LiteralPath "build/$mod/$name.addon64").Hash
-          python tools/test_load_trace.py --build-dir build
+          python tools/tests/test_load_trace.py --build-dir build
           if ($LASTEXITCODE) { throw 'Release load tests failed' }
           ./package.ps1 -Mod $mod -Version $version -TestedAddonSha256 $hash
           gh release create $env:GITHUB_REF_NAME "dist/$name-v$version.zip" --title "$name v$version" --notes-file "$mod/docs/release-notes.md"

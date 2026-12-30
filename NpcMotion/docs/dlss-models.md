@@ -112,7 +112,7 @@ missed half the pictures: Windows' capture sees one of each two that Frame Gener
 
 ### What the generated pictures' HUD looks like (2026-12-27)
 
-`tools/fg_hud.py` with `../tools/shown_frames.cpp`'s add-on keeps every presented picture and tells the generated ones
+`tools/fg_hud.py` with `../tools/native/shown_frames.cpp`'s add-on keeps every presented picture and tells the generated ones
 from the game's own. Kalm's inn, 4K HDR, 2× at 48 shown frames a second, the Commands Menu open, the camera turning
 slowly, four turns of 38 generated pictures a session. The HUD is what stays the same in all the game's own pictures;
 the share of it more than 8 of 255 levels off in the generated ones, as the mean of each turn:

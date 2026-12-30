@@ -924,7 +924,7 @@ slows the game and writes to the disk, and the log's timestamps do not show a bl
   is: the answers kept on disk by digest between sessions, or the draw pipelines' layouts read on another thread.
 What remained on the route then was two or three late presents of 2,700 (27-62 ms) "with nothing of ours in them".
 They were not the game's own to live with, and not all of them without us. A sampling of the game's threads' stacks
-in those frames (`../tools/cpu_sampler.cpp --watch`, `../tools/cpu_hitches.py --waits`) named two causes, and the
+in those frames (`../tools/native/cpu_sampler.cpp --watch`, `../tools/cpu_tools/cpu_hitches.py --waits`) named two causes, and the
 Streaming Fix part ends both (`../StreamingFix/docs/recon.md` has the evidence and the engine's code):
 - **Running into a new area:** the engine keeps 5 of its 4 MB upload pages and creates the rest again at every burst
   of streaming, about 90 a route, each a wait of 2-4 ms under a lock the RHI thread needs (`UploadPagesKept=64`).
@@ -944,7 +944,7 @@ the three of six with them and none without before were chance). They are CPU-bo
 ms) and the game's: its game thread runs 20-25 ms of its frame against 9.6-9.9 in an ordinary one, waiting on its
 task graph and running the game's own tasks meanwhile, four of which run only in these frames (in `ff7rebirth_.exe`
 at 0xb38974 and 0xdb5f76 4-11 ms a slow frame, 0xf8ed6e 4-9, 0xbd6648 3-4, none in an ordinary frame:
-`../tools/cpu_hitches.py --game "thread #0"` on the three runs with such frames), while the render and RHI threads
+`../tools/cpu_tools/cpu_hitches.py --game "thread #0"` on the three runs with such frames), while the render and RHI threads
 wait for it; our callbacks in them are at their window's mean or 1.2 ms over it.
 Our callbacks at the game's new pipelines (session 112) run where the game makes them, on its task-graph threads
 (`TaskGraphThreadNP 0-9` in the sampler's stacks, never the render or RHI thread), and their time was dxcompiler's:
@@ -960,7 +960,7 @@ searched 0-5 names, at most 0.07-0.09 ms of our callbacks in a present against 7
 the runs' spread (median 19.45 ms both; stalls of 10 ms or more 0-23 ms a run kept, 18-65 fresh, three runs against
 five: not told apart).
 What the game's four functions are (session 112: `ff7rebirth_.exe` read with capstone, the sampler's stacks with
-`../tools/cpu_hitches.py --under RVA`). They are one chain on the game thread: a tick of the game's (`b38904`) hands the
+`../tools/cpu_tools/cpu_hitches.py --under RVA`). They are one chain on the game thread: a tick of the game's (`b38904`) hands the
 frame's time to managers of its field; one (`b38bf8`, returning at 0xb38974, to `db5cac`) takes one to three items a
 tick from a pending set (three, one where a flag at +0xa62 of a game object is set), looks up
 `EndNavSwitchingVolume`, `EndFieldActionNavLinkActor` and `EndEnvironmentStaticMeshActor` ("/Script/EndGame"), and
@@ -1406,7 +1406,7 @@ or 62. For FG off add `--device-profile FILE` with a backed-up
 slDLSSGSetOptions. The session saves and restores the current file.
 
 Loading time varied. Identify the close-up cut in the film, then run
-`tools/moving_grain.py FOLDER --helicopter --start 20 --end 27.5 --cut-near SECOND`
+`tools/measurements/moving_grain.py FOLDER --helicopter --start 20 --end 27.5 --cut-near SECOND`
 and repeat with --rufus and --end 28. The anchor still requires one cut
 within a second, with the same panel positions, sample counts and gap limits.
 The last column follows the rail for 55 screen ticks after the cut.
@@ -1436,7 +1436,7 @@ Run the same opening separately for each control. With LampLog=3, wait
 6.2 seconds from the shot with three drawn, three kept and three released
 lamps. Capture `window:520:1:x0=1500,y0=600,x1=1930,y1=880` without a
 freeze. Check that the next shot has the two spots, around 9.74 seconds
-after the three. Run the analysis Python with `tools/helicopter_fg.py FOLDER`.
+after the three. Run the analysis Python with `tools/measurements/helicopter_fg.py FOLDER`.
 
 At this load the presentation callbacks arrive in bursts separated by
 more than 12 ms. Check against Frame Limit's multiplier log. The timing
@@ -1476,7 +1476,7 @@ constant without the pickup trial. Capture 120 consecutive input frames
 at the same trigger as the 520 presents. Restore the original texture
 state after the copy and wait for the readback fence before exporting.
 
-With `source.bin` beside the capture, `tools/helicopter_fg.py` matches
+With `source.bin` beside the capture, `tools/measurements/helicopter_fg.py` matches
 the entire 430×280 RGB crop, ignoring the two alpha bits. The six-picture
 case matched exactly. At four, a handful of pixels differed by a single
 HDR10 code. Require at least 99.99% identical pixels, no larger error in
@@ -1530,7 +1530,7 @@ show the ceiling settle with history restored, but grain still moves on
 the narrow beam above the lamp. Without soft edges the beam is cleaner.
 The rail still darkens even then. Keep that as a separate investigation.
 
-Run `tools/moving_grain.py FOLDER --beam --start 20 --end 27 --cut-near SECOND`
+Run `tools/measurements/moving_grain.py FOLDER --beam --start 20 --end 27 --cut-near SECOND`
 for the extra check. It follows the same cut, using a 100×46 box at
 (1650,760) from 178 to 154 ticks before it. Use the same 1.0 limit and
 keep the original ceiling and wall checks unchanged.
@@ -1577,7 +1577,7 @@ off measured 1.81. The cabin's 1.0 limit does not apply to moving hair.
 ## Rufus close-up (2026-12-30)
 
 On the same separate 4K, gain 3 films in `captures/rooms/real/heli_video`,
-run the analysis Python with `tools/moving_grain.py FOLDER --rufus --start 23 --end 26`.
+run the analysis Python with `tools/measurements/moving_grain.py FOLDER --rufus --start 23 --end 26`.
 This measures the first second of the close-up. Keep the cut picture for
 brightness and exclude its cross-shot difference from the detail score.
 The original `--helicopter --start 20 --end 25` test still passes for
@@ -2008,7 +2008,7 @@ rays. It picked out the locks across the eye and nose and left the exposed cheek
 peaked at 1,309 mask slots in path tracing and 1,601 in shadows and AO, of 2,048. No sections were logged
 as left opaque for lack of space. Shadows and AO used a 150 cm radius.
 
-`tools/moving_grain.py` measured changes in fine detail after accounting for motion, at full resolution on
+`tools/measurements/moving_grain.py` measured changes in fine detail after accounting for motion, at full resolution on
 the five unmarked films. The largest changes away from cuts were on moving cloth. In the second around the
 matched picture, the mean change in the tiles across the brow was 2.39 and 2.38 video levels in the two
 old path-traced runs and 2.20 with the change. Shadows and AO went from 1.37 to 1.35. The local recordings,
@@ -2726,7 +2726,7 @@ produced byte-identical results for both variants against the separate patches.
 
 ### Timing the transition
 
-Use `tools/time_arms.sh` with `SECONDS_=32` and `tools/flight_hitches.py --opening DIR`.
+Use `tools/time_arms.sh` with `SECONDS_=32` and `tools/measurements/flight_hitches.py --opening DIR`.
 Measure one new game session per run with no film or CPU sampler. The table gives the slowest
 frame between 8.8 and 11.2 seconds in each run, including either side of the fade. The rates use
 seconds 3 to 30. 4K, DLSS Performance, frame generation off, RenoDX on. Each row alternates

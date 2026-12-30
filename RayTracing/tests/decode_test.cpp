@@ -69,6 +69,31 @@ Triangle Vertex3(const Case& c, uint32_t v) {
   return t;
 }
 
+// Two unit squares sharing vertices across meshlets. The second reverses the vertex
+// table. Repeat both in a separate mesh to check run placement and stale references.
+Case GeneratedCase(bool bounded) {
+  Case c;
+  constexpr uint32_t one = 0x3f800000u;
+  c.positions = {0, 0, 0, one, 0, 0, one, one, 0, 0, one, 0};
+  c.uvi = {0, 1, 2, 3, 3, 2, 1, 0};
+  c.prim = {Pack(0, 1, 2), Pack(0, 2, 3), Pack(3, 2, 0), Pack(2, 1, 0)};
+  c.meshlets = {4, 0, 2, 0, 4, 4, 2, 2};
+  c.entries = {0, 0, 0, 1, 1, 1, 1, 0};
+  c.runs = {2, 0, 0, 0, 2, 2, 0, 0};
+  c.run_bad.resize(2);
+  c.entry_skipped.resize(4);
+  const Triangle abc = {0, 0, 0, one, 0, 0, one, one, 0};
+  const Triangle acd = {0, 0, 0, one, one, 0, 0, one, 0};
+  const Triangle abd = {0, 0, 0, one, 0, 0, 0, one, 0};
+  const Triangle bcd = {one, 0, 0, one, one, 0, 0, one, 0};
+  c.triangles = {{abc, acd}, {abd, bcd}, {abd, bcd}, {abc, acd}};
+  if (bounded) {
+    c.cull.resize(34);
+    c.cull[3] = c.cull[20] = 0x40000000u;  // radius 2 at the origin
+  }
+  return c;
+}
+
 // The real group: the exported work list (mesh = i % 7) regrouped into runs, its triangles from the reference.
 bool LoadCase(const std::filesystem::path& folder, const std::filesystem::path& cull_folder, int g, Case* c) {
   const auto file = [&](const char* name) { return folder / ("g" + std::to_string(g) + "_" + name + ".bin"); };
@@ -400,9 +425,11 @@ int main(int argc, char** argv) {
     return 1;
   }
   int groups = 0, failed = 0;
-  for (int g = 0; g < 256; ++g) {
+  const bool generated = std::string(argv[1]) == "--generated";
+  for (int g = 0; g < (generated ? 2 : 256); ++g) {
     Case real;
-    if (!LoadCase(argv[1], cull_folder, g, &real)) continue;
+    if (generated) real = GeneratedCase(g == 1);
+    else if (!LoadCase(argv[1], cull_folder, g, &real)) continue;
     ++groups;
     const std::string name = "group " + std::to_string(g);
     const Case bad = Corrupt(real);

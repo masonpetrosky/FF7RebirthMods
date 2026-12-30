@@ -7,6 +7,7 @@
 #include "capture_allocation.hpp"
 #include "capture_history.hpp"
 #include "pipeline_registry.hpp"
+#include "rebuild_order.hpp"
 #include "shadow_casters.hpp"
 
 int main() {
@@ -21,6 +22,15 @@ int main() {
 
   using ff7rt::capture::SceneHistory;
   using Result = SceneHistory::Result;
+  using ff7rt::capture::RebuildOrder;
+  check(!SceneHistory::InEndingShot(0, 0) && !SceneHistory::InEndingShot(8, 10) && SceneHistory::InEndingShot(9, 10) &&
+            SceneHistory::InEndingShot(11, 10),
+        "camera cut survey boundary");
+  check(RebuildOrder(true, false, 0, 100) < RebuildOrder(false, true, 0, 0), "visible first");
+  check(RebuildOrder(true, false, UINT64_MAX, 0) < RebuildOrder(true, false, 0, 1), "changed before coarsening");
+  check(RebuildOrder(true, true, 0, 0) < RebuildOrder(true, false, 1, 0) &&
+            RebuildOrder(true, false, 0, 8) < RebuildOrder(true, false, 0, 9),
+        "retry and oldest first");
   SceneHistory history;
   check(!history.Find(0), "zero is not a scene");
   const auto serial = history.Begin(10);

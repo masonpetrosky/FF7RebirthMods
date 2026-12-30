@@ -52,7 +52,7 @@ try {
   if ($Build) {
     $targets = @($cpuTests | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) })
     $targets += @('frame_limit_test', 'streaming_fix_test', 'resolution_menu_test')
-    $targets += @(python tools/test_load_trace.py --targets)
+    $targets += @(python tools/tests/test_load_trace.py --targets)
     if ($LASTEXITCODE) { throw 'Cannot read load test targets' }
     if ($ShowOutput) {
       Invoke-Step 'build CPU test & Combined targets' { & "$root\build.ps1" @targets }
@@ -100,16 +100,16 @@ try {
     }
   }
 
-  Invoke-Step 'save recovery tests' { & python tools\test_save_recovery.py }
-  Invoke-Step 'installer rollback tests' { & ./tools/test_install.ps1 }
-  Invoke-Step 'load_trace add-on contract tests' { & python tools\test_load_trace.py --build-dir build }
+  Invoke-Step 'save recovery tests' { & python tools\tests\test_save_recovery.py }
+  Invoke-Step 'installer rollback tests' { & ./tools/tests/test_install.ps1 }
+  Invoke-Step 'load_trace add-on contract tests' { & python tools\tests\test_load_trace.py --build-dir build }
   # The session tools' own decisions (whose game game.py may close, route_ab.py's swap of the installed add-on): no
   # game and no Steam needed, but the packages the session tools import (numpy, Pillow, scipy, OpenCV): the shared analysis
   # Python in the Tools folder beside the Projects folder that holds this repository, as launch_rdc.ps1 finds it
   # (FF7REBIRTH_PYTHON overrides it). Windows CI runs the same inventory in an isolated environment.
   $sessionPython = $env:FF7REBIRTH_PYTHON ?? (Join-Path $root '..\..\Tools\Python\analysis\Scripts\python.exe')
   if (Test-Path $sessionPython) {
-    Invoke-Step 'session and image analysis tests' { & $sessionPython tools\test_analysis.py }
+    Invoke-Step 'session and image analysis tests' { & $sessionPython tools\tests\test_analysis.py }
   } else {
     Write-Host '[skip] Session and image analysis tests require FF7REBIRTH_PYTHON or the shared analysis environment.'
   }

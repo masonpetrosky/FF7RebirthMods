@@ -2945,7 +2945,7 @@ diffuse x the AO x the multi-bounce factor, and the reflections (baked cubemaps)
   skips the original call (and skips our pass, saying so, while no composite is patched). Step 1's pass (`gi.hlsl`
   `Marker`) only sets B's alpha to the marker where SampleGI's is valid, so the composite takes the bake as SampleGI
   evaluates it in place of its own diffuse. The marker reaches nothing else: in Kalm's frame B is written by SampleGI
-  and read by the composite alone (`tools/rdc_flow.py` over the whole frame), and the game's composite tests B's
+  and read by the composite alone (`tools/rdc_scripts/rdc_flow.py` over the whole frame), and the game's composite tests B's
   alpha only against 0, so a permutation the patch refused would take alpha 2 as the game's 1. Settings `Gi` (1 makes
   the clones and the pass), `GiOn` (ours at the start), `GiKey` (113, F2: the game binds F1 and F2 only in its debug
   configs, which a shipping build does not read) and `GiMode` (1 the marker, 0 nothing); a log line per window:
@@ -5343,8 +5343,8 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
   our path traced reference is correct?" The game's level files read at last: UE4SS v4.0.0 installed for one dump at
   the user's OK (`..\..\..\Backups\FF7Rebirth\2026-11-28-before-ue4ss`, removed after) wrote the property map
   (`..\gamedata\usmap`); `..\tools\ue_export` (CUE4Parse) exports a package's objects with
-  every property as JSON; `tools\level_lights.py` places a lighting sublevel's lights in the world;
-  `tools\augment_lamps.py` adds the undrawn ones to a capture's lamps. The cargo ship (`1360-FERRY`): its lights are
+  every property as JSON; `tools\measurements\level_lights.py` places a lighting sublevel's lights in the world;
+  `tools\measurements\augment_lamps.py` adds the undrawn ones to a capture's lamps. The cargo ship (`1360-FERRY`): its lights are
   in `Layout/1360-FERRY_Light` (1,235) and the time of day's `TimeSet_Sunset` (541) or `TimeSet_Night` (1,142);
   every one Stationary or Movable (none Static: nothing lit only through the bake). 129 of capture 9367's 130 drawn
   lamps sit within 20 cm of a level light (the spots' directions all minus the light's X axis; the radii equal).

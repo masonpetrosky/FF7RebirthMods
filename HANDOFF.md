@@ -8,6 +8,10 @@ Start with `CLAUDE.md`, `RayTracing/CLAUDE.md` and [the look's rules](RayTracing
 
 [Development guide](docs/development.md) · [Renderer ownership](RayTracing/docs/map.md#runtime-ownership)
 
+The [tools index](tools/README.md#directory-guide) maps commands to their new directories. Environment capture
+separates generation storage, rebuild scheduling, command recording, readbacks and fit feedback.
+A/B recovery journals temporary files before renaming them and preserves conflicts for a retry.
+
 NPC Motion keeps memory patches, shader reflection and draw callbacks in separate files. Its CPU test covers repeated poses across generated presents. Capture history rejects expired scene serials and resets its watch, verdict and cut state with the device.
 
 The startup worker belongs to the device. Capture toggles, diagnostics and settings have separate files.
@@ -20,7 +24,7 @@ camera history, sky estimates and water inputs. Diagnostics read copies of pass 
 Texture builds retain cached progress on failure and leave existing packs intact. See the [cache migration
 instructions](TextureUpscaler/docs/batch.md) for older caches.
 
-The GPU suite requires 24 cases, including 19 that run without captures with `--synthetic`. Its other 28 cases use historical captures. Compare the results with the saved
+The GPU suite requires 25 cases, including 20 that run without captures with `--synthetic`. Its other 28 cases use historical captures. Compare the results with the saved
 baseline before updating it. The latest water, blur and lighting tests extend what that baseline measured.
 
 ## Historical lighting preview through `69e8059` (2026-12-30)

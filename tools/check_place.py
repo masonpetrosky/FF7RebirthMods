@@ -17,7 +17,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import game
 import installed_ini
-import mesh_transfers
+import session_files
+from measurements import mesh_transfers
 
 WINDOW = "Ray Tracing: Stale decodes"
 CRASH = "Ray Tracing: GPU crash report"
@@ -322,7 +323,7 @@ def restore_sky(ini, original, staged=None):
     prefix = time.strftime("%Y-%m-%d-%H%M%S-before-check-place-restore-")
     backup = Path(tempfile.mkdtemp(prefix=prefix, dir=BACKUPS))
     (backup / ini.name).write_bytes(current)
-    ini.write_bytes(original)
+    session_files.write_bytes(ini, original)
     print(f"Restored session settings after close. Session INI in {backup}")
     return ini.read_bytes() == original
 

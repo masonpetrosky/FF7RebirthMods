@@ -4,7 +4,7 @@
 # relaunching it; all of it is undone when the game exits (or with -Restore after a crash of this script).
 # RenderDoc refuses D3D12 pipeline libraries and the game asserts on that, so psopatch.py turns the game's driver PSO
 # cache off in memory while RenderDoc holds the new process (--opt-delay-for-debugger); see psopatch.py.
-# Captures land in captures\ff7r_frame<N>.rdc at the repository root; F12 captures in game, tools\rdc_trigger.py
+# Captures land in captures\ff7r_frame<N>.rdc at the repository root; F12 captures in game, tools\rdc_scripts\rdc_trigger.py
 # remotely.
 param([switch]$Restore)
 $ErrorActionPreference = 'Stop'

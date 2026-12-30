@@ -6,7 +6,7 @@ Use export_draws_reference.py on the indexed base draws for PREFIX-draws, rdc_li
 for PREFIX-lights and rdc_attenuation.py on shadowed draws for PREFIX-attenuation.
 For the direct light tests use rdc_meshdispatch with RDC_SAVETEX=1 on the first lamp,
 a textured lamp (--textured) and the sun for PREFIX-lightdraws. Save the light texture
-with tools/rdc_texdump.py and RDC_EXR=1 under PREFIX-lightdraws/source_textures.
+with tools/rdc_scripts/rdc_texdump.py and RDC_EXR=1 under PREFIX-lightdraws/source_textures.
 A set that moves (a flying cabin) hides its environment from the light: --environment takes another frame's in its
 place, which stands far from it. PREFIX-stream then needs the depth alone (depth_EID.bin and .json, the composite's).
 Keep its .bin, .txt and .exr together. One representative draw for each unique

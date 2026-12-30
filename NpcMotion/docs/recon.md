@@ -35,7 +35,7 @@ because that game draws none for enemies (`EldenRingDLSS/src/skin_motion.*`).
   `PerBoneMotionBlur=1`, `Primitive_DrawsVelocity=1`, `Primitive_OutputVelocity=1`.
 - `NpcMotion/tools/velocity_view.py` (brightness only): every NPC, the dog, Cloud and the lamp posts are written; 6.6% of
   pixels; motion p99 0.88 px, max 1.65 px.
-- Pixel history (`tools/rdc_pixhist.py`): each NPC pixel's velocity comes from its own skinned base pass draw.
+- Pixel history (`tools/rdc_scripts/rdc_pixhist.py`): each NPC pixel's velocity comes from its own skinned base pass draw.
 - Bones (`NpcMotion/tools/rdc_bonerange.py`, over the bones each draw's vertices use): previous and current differ for the
   NPCs (up to 7.5 cm translation terms), so the previous pose is real, not a copy of the current one.
 - Per-vertex motion from the vertex shader's `CURRENT_`/`PREVIOUS_CLIP_SPACE_POSITION` outputs
@@ -147,7 +147,7 @@ mips for about 10,000 environment colour textures of 256-1024 px). Camera still,
 -2 (extra on), -1 (End: the game's) and -2 again, about 20 s apart; the add-on's log line `texture bias` (read from
 the View buffer the draws bind) confirmed each value.
 
-- Method (`tools/decode_png16.ps1`, `tools/shot_bands.py`): ReShade saves HDR screenshots as 16-bit PNGs (PQ,
+- Method (`tools/decode_png16.ps1`, `tools/measurements/shot_bands.py`): ReShade saves HDR screenshots as 16-bit PNGs (PQ,
   BT.2020), of which Pillow reads only the high byte, so WIC decodes them. PQ-encoded luminance, FFT octave bands,
   64-pixel tiles. Tiles that move between the two -2 shots (a 16-pixel block mean changes by 0.01 PQ or more) or touch
   the frame border are dropped, and the textured half of the rest is compared: 566 tiles.
@@ -195,7 +195,7 @@ Now a copy leaves only the handle it came from in its slot, eight bytes in an ar
 looked for when something asks for one, up to four copies back (`src/heap_views.hpp`). ReShade 6.9.1's handles name their
 heap and their place in it (`0xF000000`, the heap's index from bit 28 on, the offset below), so each thread knows the
 heaps it met last without a map. 2.3 ns a copy, 0.09 ms a frame; the old mirror took over a millisecond. It has 0.8% of the
-thread's samples, all of ours 8.4% (`tools/cpu_symbols.py`; the combined add-on's PDB names the code of every part now).
+thread's samples, all of ours 8.4% (`tools/cpu_tools/cpu_symbols.py`; the combined add-on's PDB names the code of every part now).
 Held against ReShade's own answer at each view asked for, in Kalm and on Chapter 12's flight: 1.28 million views, 258
 million copies, none apart. With the day's other changes Kalm runs at 143 to 145 fps, the GPU its limit. Of the 0.15 ms
 left, soft hair has 0.09; the rest is no more than two sessions differ by.

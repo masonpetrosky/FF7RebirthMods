@@ -115,7 +115,7 @@ target_include_directories(bone_history_test PRIVATE src)
 add_executable(heap_views_test tests/heap_views_test.cpp)
 target_include_directories(heap_views_test PRIVATE src)
 
-# Offline check of the bone register lookup against shaders saved from a capture (tools/rdc_shaderdump.py).
+# Offline check of the bone register lookup against shaders saved from a capture (tools/rdc_scripts/rdc_shaderdump.py).
 add_executable(reflect_test tests/reflect_test.cpp)
 target_link_libraries(reflect_test PRIVATE ff7r_common dxguid)
 
