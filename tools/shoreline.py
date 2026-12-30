@@ -1,6 +1,6 @@
-"""Score the Costa del Sol fixed-camera HDR controls described in lighting-tests.md.
+"""Score the Costa del Sol and Chapter 12 river HDR controls described in lighting-tests.md.
 
-Run with the analysis Python and a folder from the Chapter 7 beach route.
+Run with the analysis Python and a folder from either route.
 The patch coordinates are specific to that framing. Check the crops
 before interpreting a new take. Reflection controls share the same wave
 within each sequence. The two sequences can have different wave phases.
@@ -75,10 +75,80 @@ def shoreline_contrast(folder):
         print(f"{suffix:8} luminance {values[0]:.4f}   blue/red {values[1]:.4f}")
 
 
+# Full-resolution crop, then a polyline along the water in crop-local pixels.
+# Exclude subtitles, wing tips and nearby reflections outside the contact band.
+RIVER = {
+    "rock": ([480, 620, 1560, 1090], [(460, 255), (620, 250), (775, 255), (850, 250)]),
+    "float": ([1450, 1160, 2670, 1840], [(603, 455), (690, 478), (726, 518), (810, 495), (937, 391)]),
+    "bank": ([820, 410, 2300, 960], [(360, 377), (520, 390), (727, 354), (820, 343)]),
+    "cliff": ([0, 470, 1450, 1350], [(45, 600), (475, 604), (760, 552), (1220, 460), (1380, 374)]),
+    "touch": ([740, 300, 2700, 1090], [(130, 265), (593, 449), (840, 389), (1020, 439), (1620, 313)]),
+}
+
+
+def contact_band(image, line, radius=48):
+    """Sample columns across the boundary. Reject out-of-frame guides, never wrap."""
+    xs, ys = np.asarray(line).T
+    if np.any(np.diff(xs) <= 0) or xs[0] < 0 or xs[-1] >= image.shape[1]:
+        raise ValueError("expected increasing contact columns inside crop")
+    x = np.arange(xs[0], xs[-1] + 1)
+    y = np.rint(np.interp(x, xs, ys)).astype(int) + np.arange(-radius, radius + 1)[:, None]
+    if y.min() < 0 or y.max() >= image.shape[0]:
+        raise ValueError("contact band outside crop")
+    return image[y, x]
+
+
+def river_metrics(old, repeat, fade, again, rtold, rtnew):
+    """Absolute stop differences and median peak vertical eight-pixel step per column."""
+
+    def peak(band):
+        return np.median(np.abs(band[8:] - band[:-8]).max(axis=0))
+
+    before = (old + repeat) / 2
+    after = (fade + again) / 2
+    control = np.maximum(abs(old - repeat), abs(fade - again))
+    changes = [np.abs(after - before), control, np.abs(rtnew - rtold)]
+    return [np.percentile(d, 95) for d in changes] + [peak(b) for b in (before, after, rtold, rtnew)]
+
+
+def translation(reference, sample):
+    """Fit translation only. Do not resample the images used for the contrast test."""
+    quality, matrix = cv2.findTransformECC(
+        reference,
+        sample,
+        np.eye(2, 3, dtype=np.float32),
+        cv2.MOTION_TRANSLATION,
+        (cv2.TERM_CRITERIA_COUNT | cv2.TERM_CRITERIA_EPS, 100, 1e-6),
+    )
+    if quality < 0.98:
+        raise ValueError("pontoon registration failed; check framing")
+    return matrix[:, 2]
+
+
+def river_report(folder):
+    print("Stops   p95 PT  A/A max  p95 RT   PT step off/on   RT step off/on")
+    for prefix, (crop, line) in RIVER.items():
+        bands, pontoon = [], []
+        for suffix in ("old", "repeat", "fade", "again", "rtold", "rtnew"):
+            frames = load_frames(folder, prefix + suffix, crop, 1, 12)
+            mean = np.mean([water.brightness(f) for f in frames[4:]], axis=0)
+            blurred = cv2.GaussianBlur(mean, (9, 9), 2)
+            bands.append(contact_band(blurred, line))
+            if prefix == "float" and not suffix.startswith("rt"):
+                pontoon.append(blurred[340:530, 555:800].copy())
+        print(f"{prefix:6} " + " ".join(f"{v:7.4f}" for v in river_metrics(*bands)))
+        if pontoon:
+            shifts = [translation(pontoon[0], frame) for frame in pontoon[1:]]
+            print("  PT float shifts from first take (px):", " ".join(f"({x:.3f},{y:.3f})" for x, y in shifts))
+
+
 if __name__ == "__main__":
     if len(sys.argv) != 2:
-        sys.exit("usage: shoreline.py CAPTURE_FOLDER (original controls or fade trial)")
+        sys.exit("usage: shoreline.py CAPTURE_FOLDER (original controls, fade trial or Chapter 12 river)")
     root = Path(sys.argv[1])
+    if (root / "rockold.json").is_file():
+        river_report(root)
+        sys.exit(0)
     if (root / "lineold.json").is_file():
         shoreline_contrast(root)
         sys.exit(0)

@@ -128,6 +128,7 @@ try {
     Invoke-Step 'session tool tests' { & $sessionPython tools\test_session_tools.py }
     Invoke-Step 'wind, caster and mask analysis tests' { & $sessionPython -u -m unittest discover -s RayTracing\tools\rdc }
     Invoke-Step 'vegetation capture tests' { & $sessionPython tools\test_vegetation.py }
+    Invoke-Step 'river contact tests' { & $sessionPython tools\test_shoreline.py }
     Invoke-Step 'pickup switch capture tests' { & $sessionPython NpcMotion\tools\test_pickup_switch.py }
   }
 

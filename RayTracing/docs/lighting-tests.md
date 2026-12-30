@@ -143,6 +143,55 @@ camera depth. On clear paths the median losses were 0.049 and 0.033
 stop. This supports keeping the occlusion. A single camera depth
 cannot prove every hit or rule out geometry behind it.
 
+## Chapter 12 river contacts (2026-12-30)
+
+Private lighting build 8772fcdcba0a2486, 4K HDR, DLSS Performance.
+Use `tools/drive.py` with `ch12_bronco_river.sav`, PT and Frame Limit
+DynamicFG and Limit at zero. The local run is in `captures/river-contact`.
+Freeze separately at each stop, resume before moving. Confirm the camera
+from the log and the waterline visually before using these fixed guides.
+
+| Prefix | Camera | Heading, pitch | How to get there from the last stop |
+|---|---|---|---|
+| rock | -37607 112623 877 | -105, -10 | Initial view, leave the controls alone |
+| float | -36492 111866 994 | -141.4, -13 | Tilt down to -30, back to -14, turn -5 for 1.16 s |
+| bank | -39194 98965 1317 | 153.8, -22 | W 2 s, S 0.9 s, face -164, tilt -22, face 154 |
+| cliff | -41313 99407 1330 | -165.5, -22 | A 1.1 s, W 0.85 s, S 1 s |
+| touch | -42938 98253 1969 | 153.6, -41.4 | A 1.1 s, W 1.55 s, S 1 s, wait 1 s, W 1.1 s, tilt -41 |
+
+Use the six suffixes and settings below from the Costa fade test with
+the crop for each prefix in `tools/shoreline.py` (RIVER). Keep all 12
+frames after 90 settling presents per step. At touch add eight frames
+of PT geometry support, capture_test=16384. That view separates water
+from the rock and aircraft but does not measure the fade weight.
+
+Run `tools/shoreline.py captures/river-contact` with the analysis Python.
+Average the last eight frames in log luminance, blur at sigma 2 pixels,
+then sample ±48 pixels vertically around each guide. The PT change
+is the 95th percentile absolute difference between the two pair means.
+The repeat column takes the larger absolute A/A difference per pixel
+before taking the 95th percentile. RT has only one off/on pair. The
+step is the median over columns of the strongest eight-pixel vertical
+contrast in the band. All values are in stops.
+
+| View | PT change | PT repeat | RT change | PT step off → on | RT step off → on |
+|---|---:|---:|---:|---:|---:|
+| rock | .021 | .020 | .036 | 1.697 → 1.702 | 1.903 → 1.918 |
+| float | .064 | .041 | .026 | 1.510 → 1.507 | 1.212 → 1.194 |
+| bank | .019 | .019 | .033 | .562 → .562 | .551 → .560 |
+| cliff | .025 | .027 | .027 | .621 → .630 | .563 → .573 |
+| touch | .027 | .026 | .026 | .645 → .655 | .535 → .545 |
+
+PT changes at the four static rock contacts were close to repeat
+variation. The strongest step can also be a rock detail. There is
+no clear evidence of a softer boundary on these steep banks. Keep the
+16 cm setting for the sand benefit below. The float moved despite
+freezing the game clock. Translation fits to its nose drifted from
+(0,0) to (+0.247,-0.210) pixels across the four PT takes. The largest
+differences follow the lip above the water. Repeat with interleaved
+controls before attributing that change to shading. The motion of the
+boat and wake during crossings needs a separate test.
+
 ## Shoreline fade (2026-12-29)
 
 Private add-on 7f466ef50ad50d97. The two inspected shaders provide an
