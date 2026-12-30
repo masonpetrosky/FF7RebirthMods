@@ -1,4 +1,4 @@
-"""Noise on skin through a camera cut on demand, per capture step (src/frame_capture.hpp; the step toggle cut=N):
+"""Noise on skin through a camera cut on demand, per capture step (src/gpu/frame_capture.hpp; the step toggle cut=N):
 cut_noise.py FOLDER STEP[,STEP...] --region X0,Y0,X1,Y1 [--cut 4] [--out DIR] [--gain 3] [--all-pixels]
 
 Take the steps with the game's time slowed (the Commands Menu open: an idle animation moves a character by more per

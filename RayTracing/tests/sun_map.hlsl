@@ -1,8 +1,8 @@
-// How much of the sun our copy of the level's shadow map keeps from places given one by one (src/sun_map.hlsli), for
+// How much of the sun our copy of the level's shadow map keeps from places given one by one (src/direct/sun_map.hlsli), for
 // tests/sun_map_test.cpp.
 // SPDX-License-Identifier: MIT
 
-#include "../src/view_layout.h"
+#include "../src/gpu/view_layout.h"
 
 struct Point {
   float3 place;  // translated world, cm
@@ -20,7 +20,7 @@ cbuffer Constants : register(b0) {
   uint count;
 };
 
-#include "../src/sun_map.hlsli"
+#include "../src/direct/sun_map.hlsli"
 
 [numthreads(64, 1, 1)] void Look(uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
   const uint i = (group.y * 1024 + group.x) * 64 + lane;

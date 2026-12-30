@@ -6,9 +6,9 @@
 
 #include <numeric>
 
-#include "accel.hpp"
-#include "compute.hpp"
 #include "gpu.hpp"
+#include "gpu/accel.hpp"
+#include "gpu/compute.hpp"
 #include "kFoliageBend.h"
 #include "measure.hpp"
 #include "ray_passes.hpp"

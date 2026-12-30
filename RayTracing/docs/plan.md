@@ -12,7 +12,7 @@ light (its BRDF, our visibility: the sun's disc, Tier 2), our rays the rest (the
 bake's floor, the reflections, the AO). The path-traced mode makes every light ours, a pixel's light one estimate a
 frame for Ray Reconstruction (as NVIDIA's path-traced games feed it), switched against today's form:
 1. Build 66: the direct light ours, offline. The game's light shaders (9367's DXIL: 5101 the lamps, 165072 the lamps
-   with a light texture, 165067 the sun) transcribed into `src/direct_light.hlsli`, every shading model they have,
+   with a light texture, 165067 the sun) transcribed into `src/direct/direct_light.hlsli`, every shading model they have,
    evaluated at the pixels; checked against the game's own light draws.
 2. The lamps by ReSTIR DI: a pixel's lamp picked from its grid cell by its unshadowed light (RIS), reused from its
    last frame and its neighbours, one or two shadow rays a pixel a frame: every kept lamp (227 at the bar, 512 at
@@ -29,7 +29,7 @@ the scene colour (124 of shader 5101, 3 of 165072), every one with the white 1 x
 lamps with shadow maps (5101, 23996-24276), and nothing else writes it (`tools/rdc_writers.py`). The rest are each
 lamp's shadow projection (5119, 165038) and its injection into the translucency volume (165022, twice a lamp). Of
 `LightContextBitField` the shaders read only bit 0x20000, the attenuation (docs/recon.md, "The game's light shaders").
-*Build 66 (brief, 2026-12-07): the direct light ours, offline.* `src/direct_light.hlsli`: a light's radiance toward
+*Build 66 (brief, 2026-12-07): the direct light ours, offline.* `src/direct/direct_light.hlsli`: a light's radiance toward
 the camera at a pixel, unshadowed, as the game's light shader computes it from the G-buffer and the light's uniforms
 (its falloff, spot, source size, every shading model's BRDF and the context bits), and the sun's. First the same in
 numpy (`tools/direct_light.py`, from `tools/lamp_units.py`) to settle the transcription against the game's pixels;
@@ -44,7 +44,7 @@ shadows the game's maps and ours draw differently, shown. (5) The sun on Kalm (8
 sun's draw and its light attenuation dumped): where the game's attenuation is 1 and our disc fully lit, within 1% at
 the median pixel. (6) GBV clean, every other test as its baseline.
 
-*Build 66 (2026-12-07): passes all six.* `src/direct_light.hlsli` (with `src/game_surface.hlsli`: the shading models'
+*Build 66 (2026-12-07): passes all six.* `src/direct/direct_light.hlsli` (with `src/lighting/game_surface.hlsli`: the shading models'
 ids, F0 and the DFG fit, which the reference's paths share) gives the game's light shaders' light at a pixel, every
 shading model they light, the light texture and the sun; `tools/direct_light.py` is the same in numpy. The HLSL runs in
 `local_shadow_test --direct` rather than a probes_test pass (that test already holds 9367's shadowed lamps, their maps
@@ -93,8 +93,8 @@ cell) at most 20% more. (5) The lamps' order shuffled every frame, through the t
 camera's motion (the game's motion vectors, the last frame's depth) and the add-on's pass are item 3's.
 
 *Build 67 (2026-12-07, offline): PASSED.* Form B (RIS 8 + temporal reuse with 2x2 permutation, M cap 20, generalized
-balance heuristic, no spatial or visibility reuse) wins (`DiInitial` and `DiShade` in `src/local_shadow.hlsl`, shared
-grid lookup in `src/lamp_grid.hlsli`). On 9367's 132 lamps (grid 27x11x11, 388 cm, up to 18 live lamps a cell; the 3
+balance heuristic, no spatial or visibility reuse) wins (`DiInitial` and `DiShade` in `src/direct/local_shadow.hlsl`, shared
+grid lookup in `src/lamps/lamp_grid.hlsli`). On 9367's 132 lamps (grid 27x11x11, 388 cm, up to 18 live lamps a cell; the 3
 textured lamps' tint is 0.850% of the unshadowed light): (1) 256-frame tiles at 10/50/90% against the 64-ray reference:
 form A 0.9976 / 1.0000 / 1.0039 (view 1.0026), form B 0.9941 / 0.9999 / 1.0082 (view 1.0021), form C1 0.9887 / 1.0004 /
 1.0176 (view 1.0010), form C2 0.9800 / 0.9994 / 1.0127 (view 0.9966); visibility reuse biased the 10th-percentile tile
@@ -109,9 +109,9 @@ crowd saturates all 8 candidates and lights more of the view; A 0.357 / 0.858 ms
 ms). (5) Shuffled every frame through `LampRemap`: tiles 0.9924 / 0.9998 / 1.0091 (view 1.0000), noise 0.0825 / 0.4594 /
 0.2334, corr -0.076 / -0.075 / 0.089. (6) Full suite GBV clean (29 of 29 passed), every other test at its baseline.
 
-*Build 68 (2026-12-07, session 105, `025850d`): Stage 7 item 3 PASSED in game.* Fused single-pass `DirectLightPT` + `DirectLightFinish` (`src/direct_light.hlsl`, `direct_light.hpp/.cpp`, 0 B `alloca`, 0 `f64`) wired behind `PathTraced` / `PathTracedKey=231` / `path_traced=0|1`. Skips the game's local lights, local shadow projections, sun light, and sun projections under `ReplaceWhereFits` while keeping `NoteLamp`, `NoteSunLight`, and `AtAoReader`, then adds `(lamps + sun) * PreExposure` into `OutTextureColor` UAV at `AtComposite` using `KeptList::remap()`, `probes::LastLamps()`, `PrevView`, `PrevSurface`, and SSR's `GBufferVelocityTexture`. Offline on 9367: 256-frame tiles 0.9901 / 0.9998 / 1.0045 (view 0.9985), 32-frame noise 0.0805 / 0.4529, corr -0.075 / -0.074 / 0.097; 0.380 ms on 132 lamps and 0.860 ms on 528-lamp crowd (-11% vs 2-pass Build 67); GBV 31/31 clean. In game at The Hold's bar (session 105, 227 lamps, 4K HDR10, 2 interleaved rounds): total frame 22.01 vs 22.05 ms (our GPU 8.85 vs 9.22 ms: `direct light 0.700 ms` replacing `sun 0.155` + `local shadows 0.891`, -0.37 ms while shadowing all 227 lamps); `pt2/hybrid2` 64 px tiles 0.9557 / 0.9984 / 1.0244 (view 0.9846); PQ std median 0.00065 vs 0.00063, mean 0.00120–0.00156 vs 0.00163–0.00250, p99 0.0122–0.0218 vs 0.0263–0.0660; zero device removed. Build 68b reads all 8 G-buffer/AO/ThinFilm SRVs directly from `Composite`'s own bound descriptor table (same heap as `OutTextureColor`), eliminating the 1/228 descriptor-heap-wrap skip (727/727 passes, 0 skipped).
+*Build 68 (2026-12-07, session 105, `025850d`): Stage 7 item 3 PASSED in game.* Fused single-pass `DirectLightPT` + `DirectLightFinish` (`src/direct/direct_light.hlsl`, `direct_light.hpp/.cpp`, 0 B `alloca`, 0 `f64`) wired behind `PathTraced` / `PathTracedKey=231` / `path_traced=0|1`. Skips the game's local lights, local shadow projections, sun light, and sun projections under `ReplaceWhereFits` while keeping `NoteLamp`, `NoteSunLight`, and `AtAoReader`, then adds `(lamps + sun) * PreExposure` into `OutTextureColor` UAV at `AtComposite` using `KeptList::remap()`, `probes::LastLamps()`, `PrevView`, `PrevSurface`, and SSR's `GBufferVelocityTexture`. Offline on 9367: 256-frame tiles 0.9901 / 0.9998 / 1.0045 (view 0.9985), 32-frame noise 0.0805 / 0.4529, corr -0.075 / -0.074 / 0.097; 0.380 ms on 132 lamps and 0.860 ms on 528-lamp crowd (-11% vs 2-pass Build 67); GBV 31/31 clean. In game at The Hold's bar (session 105, 227 lamps, 4K HDR10, 2 interleaved rounds): total frame 22.01 vs 22.05 ms (our GPU 8.85 vs 9.22 ms: `direct light 0.700 ms` replacing `sun 0.155` + `local shadows 0.891`, -0.37 ms while shadowing all 227 lamps); `pt2/hybrid2` 64 px tiles 0.9557 / 0.9984 / 1.0244 (view 0.9846); PQ std median 0.00065 vs 0.00063, mean 0.00120–0.00156 vs 0.00163–0.00250, p99 0.0122–0.0218 vs 0.0263–0.0660; zero device removed. Build 68b reads all 8 G-buffer/AO/ThinFilm SRVs directly from `Composite`'s own bound descriptor table (same heap as `OutTextureColor`), eliminating the 1/228 descriptor-heap-wrap skip (727/727 passes, 0 skipped).
 
-*Build 69 (2026-12-07, session 106, `e6c7a0e`): Stage 7 item 4 PASSED in game.* Unified 1-path-per-pixel BRDF-sampled indirect (`PathIndirect` in `src/probes.hlsl`, `probes::RecordPathIndirect`, `kProbePathIndirect` 54.8 KB / 6,566 IR ops / 0 B `alloca` / 0 `f64`), replacing `PixelLight`, `PixelLightExtra`, `ReflectRr`, and `ReflectRrChar` when `PathTraced=1` (toggle `path_indirect=0|1`). Probabilistically picks GGX VNDF specular ($p_s$) vs cosine diffuse ($1-p_s$), writes diffuse (+ bake floor fit on raw conditional `rad`) to `EnvironmentIrradianceB` and specular + `SpecularHitDistance` to `reflections::Buffer()` for `ReflectRrOut`. In game at The Hold's bar (session 106, 227 lamps, 4K HDR10, DLSS RR): total frame 19.00–19.15 ms (52.6 fps) vs 22.05 ms (45.4 fps) hybrid (-3.05 ms / +7.2 fps / +16%), our GPU 5.86 vs 9.22 ms (-3.36 ms: `PathIndirect` 2.85, `DirectLightPT` 0.70, `ReflectRrOut` 0.11; 1,240/1,240 passes, 0 skipped); `pt_full2/hybrid2` 64 px tiles 0.9824 / 1.0422 / 1.1403 (view 1.0161); PQ std med 0.00063, mean 0.00119, p99 0.01277 (lowest of all 5 steps). Build 69b (session 107) fixed two motion-only artifacts found in active sprint + camera orbit (`captures/session107_motion`): diffuse rays now use `emissive_cap = 0.0` (matching `PixelLight`) and 1 m cascade reach (`char_reach = 100.0`) on characters (`kind == 2`), and rough dielectrics (`roughness >= 0.70 && metallic < 0.10`) reuse the weight-`1.0` cosine ray (`p_s = 0.0`, glossy clamped to `[0.25, 0.90]`), eliminating orange emissive dots on NPCs and bright specular specks on Cloud's dark pants (`captures/session107_motion3` verified clean). Build 69c (session 107) added an unbiased 2-sample 16-candidate RIS fallback on freshly disoccluded pixels (`!got_prev`) and relaxed `by_motion` surface agreement (`dot >= 0.75`) in `DirectLightPT`, cleaning up disoccluded-face blotchiness behind moving foliage (`captures/session107_motion5`, 31/31 GBV PASS).
+*Build 69 (2026-12-07, session 106, `e6c7a0e`): Stage 7 item 4 PASSED in game.* Unified 1-path-per-pixel BRDF-sampled indirect (`PathIndirect` in `src/indirect/probes.hlsl`, `probes::RecordPathIndirect`, `kProbePathIndirect` 54.8 KB / 6,566 IR ops / 0 B `alloca` / 0 `f64`), replacing `PixelLight`, `PixelLightExtra`, `ReflectRr`, and `ReflectRrChar` when `PathTraced=1` (toggle `path_indirect=0|1`). Probabilistically picks GGX VNDF specular ($p_s$) vs cosine diffuse ($1-p_s$), writes diffuse (+ bake floor fit on raw conditional `rad`) to `EnvironmentIrradianceB` and specular + `SpecularHitDistance` to `reflections::Buffer()` for `ReflectRrOut`. In game at The Hold's bar (session 106, 227 lamps, 4K HDR10, DLSS RR): total frame 19.00–19.15 ms (52.6 fps) vs 22.05 ms (45.4 fps) hybrid (-3.05 ms / +7.2 fps / +16%), our GPU 5.86 vs 9.22 ms (-3.36 ms: `PathIndirect` 2.85, `DirectLightPT` 0.70, `ReflectRrOut` 0.11; 1,240/1,240 passes, 0 skipped); `pt_full2/hybrid2` 64 px tiles 0.9824 / 1.0422 / 1.1403 (view 1.0161); PQ std med 0.00063, mean 0.00119, p99 0.01277 (lowest of all 5 steps). Build 69b (session 107) fixed two motion-only artifacts found in active sprint + camera orbit (`captures/session107_motion`): diffuse rays now use `emissive_cap = 0.0` (matching `PixelLight`) and 1 m cascade reach (`char_reach = 100.0`) on characters (`kind == 2`), and rough dielectrics (`roughness >= 0.70 && metallic < 0.10`) reuse the weight-`1.0` cosine ray (`p_s = 0.0`, glossy clamped to `[0.25, 0.90]`), eliminating orange emissive dots on NPCs and bright specular specks on Cloud's dark pants (`captures/session107_motion3` verified clean). Build 69c (session 107) added an unbiased 2-sample 16-candidate RIS fallback on freshly disoccluded pixels (`!got_prev`) and relaxed `by_motion` surface agreement (`dot >= 0.75`) in `DirectLightPT`, cleaning up disoccluded-face blotchiness behind moving foliage (`captures/session107_motion5`, 31/31 GBV PASS).
 
 *Stage 7 item 5 (brief, 2026-12-09): the path-traced mode against the reference.* What the default shows had not been
 compared with the tests' path tracer: build 69's tiles are against the hybrid form in game, `probes_rr`'s tile line is
@@ -147,7 +147,7 @@ close-out (2026-12-09). (8) GBV clean, every other test as its baseline; the new
 rough dielectric's cosine ray unweighted), the plain mean of the light where the lobe's weighted mean belongs: Kalm's
 dielectrics with GGX rays of their own stood +0.070 / +0.266 / +0.584 over the reference (10th, 50th, 90th
 percentile), the rough bands +0.31 to +0.52. The sample is now the ray's light times its weight over the weights'
-mean (`src/ggx.hlsli`, `GgxMeanWeight`), and a rough dielectric's one ray comes from a mixture of the two lobes for
+mean (`src/lighting/ggx.hlsli`, `GgxMeanWeight`), and a rough dielectric's one ray comes from a mixture of the two lobes for
 both lights (`RoughRay`). **What the camera sees through:** our scene holds things over a surface that the game's
 picture does not show there (a culled second sheet of Kalm's paving, plants and litter not drawn at that distance);
 the ground's rays started beneath them and all ended on them, a black band along Kalm's flower bed. Such a pixel's
@@ -247,7 +247,7 @@ waits for the base pass.
 *Stage 7 item 6: light from what glows (built 2026-12-09 to -12, sessions 110 to 112; taken out 2026-12-28).* Every glowing
 prop of our scene was a light: found on the GPU, cut into pieces, kept in a list with a light tree over it, and at every
 pixel one piece was drawn by a walk of that tree and one ray traced to it. Lamps found in the picture do that work now by
-the ways of the game's own lamps (`docs/look.md`, rule 4; `src/found_lamps.cpp`): they need no scene of ours, no tree and
+the ways of the game's own lamps (`docs/look.md`, rule 4; `src/lamps/found_lamps.cpp`): they need no scene of ours, no tree and
 no ray of their own. The code, the briefs and all numbers are in git (`fb5aecf`: `src/glow*`, this file). What is worth
 knowing before anybody samples glowing surfaces again:
 - *It was right.* On 9367 the environment came within -0.004 of the reference at the median tile, a lone lantern had 0.98
@@ -460,7 +460,7 @@ Ray Reconstruction's history anew at every present) drifted through the look too
   9.2 -> 1.0% at 1 s, the repeat look 9.9 -> 5.1, the first look 22.1 -> 13.9 (batch V; the game's own lighting 0.7,
   0.3, 0.4). Props' sections kept longer out of view (`SectionUnseenFrames` 3600) changed nothing.
 - *What first comes into view stood a second in the neutral grey.* A material whose albedo is not captured yet takes
-  0.35 (`src/albedo.hlsli`), brighter than most of the game's, and its group's capture rounds began once a survey had
+  0.35 (`src/lighting/albedo.hlsli`), brighter than most of the game's, and its group's capture rounds began once a survey had
   found the group, every 60 frames; the groups the shadow passes alone draw (off screen, casting into the view) waited
   for the same survey. Without the floor, the glow lights, the bounce cache or the lamps the first look was worse each
   time (batch X: not one light's), and its window's log named 158 materials captured. Every pass surveyed every 5
@@ -492,7 +492,7 @@ the floor (batch AO, our input alone: off 3.5%, held 4.5%, against 5.9%) and the
 AK) took the first look from 11.7% to 7.4% at 1 s, its too-bright tiles 7.1% -> 2.9%: the grey before a tile lands,
 0.35, brighter than most of the game's (its settled picture 1.16x ours at the median tile). Change: until its
 material's tile lands, an environment mesh's record learns its colour from the G-buffer where the sections' sampling
-meets it (`src/learned_albedo.hlsli`: sqrt-coded 9:9:9 in the record, an eighth a sample, the first whole; in the sun
+meets it (`src/geometry/learned_albedo.hlsli`: sqrt-coded 9:9:9 in the record, an eighth a sample, the first whole; in the sun
 shadow and AO pixel passes and the path-traced mode's sampler), kept through a capture's rewrite of the records while
 the table has no tile; offline (`albedo`) every environment pixel took its mesh's colour, 0.022 from the G-buffer's
 at the median pixel against the tiles' means' 0.028 and the grey's 0.28.
@@ -765,7 +765,7 @@ play it first"): what they note is fixed before anything here. Then, each found 
    `WorkMB` 128, `SoupMB` 512, `BlasMB` 1024, `ScratchMB` 128) beside the game's own at 4K; what we hold and the
    game's measured at the save's place, the bar and the deck (DXGI's budget and usage), the need stated in the README;
    below it the budgets smaller or the part left off with a log line.
-4. **The log.** `src/addon_passes_lights.cpp` writes a line for each lamp that comes (210 on a route in the play
+4. **The log.** `src/addon/addon_passes_lights.cpp` writes a line for each lamp that comes (210 on a route in the play
    notes): the lamps' news in the `LogSeconds` summary instead; Ray Tracing's lines counted on the route and at rest.
    NPC Motion's overlay shows Ray Reconstruction's model and library (D with the game's 310.3.0, and how to get F:
    item 2).

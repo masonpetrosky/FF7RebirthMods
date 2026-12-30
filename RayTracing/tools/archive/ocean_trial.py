@@ -83,4 +83,4 @@ def trial(source):
 
 if __name__ == "__main__":
     root = Path(__file__).resolve().parents[3]
-    print(trial((root / "RayTracing/src/water_patch.cpp").read_text()), end="")
+    print(trial((root / "RayTracing/src/water/water_patch.cpp").read_text()), end="")

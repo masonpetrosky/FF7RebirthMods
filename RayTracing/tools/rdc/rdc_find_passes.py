@@ -1,5 +1,5 @@
 """The events of a capture that a whole view for the offline tests needs, found by the names their shaders declare (as
-the add-on finds them: src/addon_pipelines.cpp), so a new capture's dump script can be written (RenderDoc's embedded
+the add-on finds them: src/addon/addon_pipelines.cpp), so a new capture's dump script can be written (RenderDoc's embedded
 Python). Written for capture 9367 (2026-11-27, the first indoor view).
 
 Run with ..\\tools\\rdc.sh tools/rdc_find_passes.py and:

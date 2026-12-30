@@ -50,7 +50,7 @@ def shader(source, cases, rotation):
 
 
 def replay(folder, cases, rotation):
-    source = (ROOT / "RayTracing/src/path_indirect.hlsl").read_text(encoding="utf-8")
+    source = (ROOT / "RayTracing/src/indirect/path_indirect.hlsl").read_text(encoding="utf-8")
     trial = shader(source, cases, rotation)
     folder.mkdir(parents=True)
     TREE.mkdir(exist_ok=True, parents=True)

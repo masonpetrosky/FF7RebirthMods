@@ -2,7 +2,7 @@
 // sides of a cube round the world's origin, each asked as a pixel's ray asks (its cell claimed, and kept).
 // SPDX-License-Identifier: MIT
 
-#include "probes_common.hlsli"
+#include "indirect/probes_common.hlsli"
 
 // samples_pitch: half the cube's side in cm, and kFront: the points before the origin alone (x over 0).
 // WorkBuf: float4 a point: the light's luminance (nits), 1 where the cell held any, the point's x, 0.

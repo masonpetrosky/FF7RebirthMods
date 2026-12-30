@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: MIT
 #include <wrl/client.h>
 
-#include "compute.hpp"
+#include "capture/survey.hpp"
 #include "gpu.hpp"
+#include "gpu/compute.hpp"
 #include "kSurveyBaseWindMap.h"
 #include "kSurveyShadowMeshWindMap.h"
-#include "survey.hpp"
 
 int main(int argc, char** argv) {
   using namespace ff7rt;

@@ -1,5 +1,5 @@
-// Offline check of stage 5's lamps on the CPU (src/lamps.cpp, src/game_passes.cpp's MatchesLocalLight; docs/plan.md,
-// stage 5, "Lamps", checks 3 and 5), on the light draws of Kalm's capture 8775 and the market's 7739
+// Offline check of stage 5's lamps on the CPU (src/lamps/lamps.cpp, src/capture/game_passes.cpp's MatchesLocalLight;
+// docs/plan.md, stage 5, "Lamps", checks 3 and 5), on the light draws of Kalm's capture 8775 and the market's 7739
 // (tools/rdc_lights.py: each light draw's DeferredLightUniforms bytes, its shaders, RenderDoc's reading in
 // expected.txt):
 //   - the draws: the radial light pixel shaders (8775's 3996, the market's 3990 and 80778) are taken, with their
@@ -45,7 +45,7 @@
 // what was checked holds.
 // SPDX-License-Identifier: MIT
 
-#include "lamps.hpp"
+#include "lamps/lamps.hpp"
 
 #include <algorithm>
 #include <array>
@@ -66,11 +66,11 @@
 #include <utility>
 #include <vector>
 
-#include "game_passes.hpp"
-#include "lamp_lift.hpp"
-#include "lamp_marks.h"
-#include "survey.hpp"
-#include "view_layout.h"
+#include "capture/game_passes.hpp"
+#include "capture/survey.hpp"
+#include "gpu/view_layout.h"
+#include "lamps/lamp_lift.hpp"
+#include "lamps/lamp_marks.h"
 
 namespace {
 
@@ -1162,12 +1162,12 @@ int main(int argc, char** argv) {
           look({lantern, old, studio}, 1, 254) == 1 && told(studio) == 254 && told(lantern) == -1 && told(old) == -1;
       const bool between =
           look({lantern, old, studio, bulb}, 1 + tick, kNoCut) == 0 && told(bulb) == -1 && told(studio) == 254;
-      auto dimmer = old;
-      for (float& v : dimmer.color) v *= 0.4f;
+      auto dimmed_at_cut = old;
+      for (float& v : dimmed_at_cut.color) v *= 0.4f;
       auto flicker = lantern;
       for (float& v : flicker.color) v *= 0.8f;
-      const bool changed = look({flicker, dimmer, bulb}, 20, 0) == 2 && told(studio) == 0 && told(dimmer) == 0 &&
-                           told(flicker) == -1 && told(bulb) == -1;
+      const bool changed = look({flicker, dimmed_at_cut, bulb}, 20, 0) == 2 && told(studio) == 0 &&
+                           told(dimmed_at_cut) == 0 && told(flicker) == -1 && told(bulb) == -1;
       const auto held = [&](const Lamp& lamp) {  // twice its reach, in the box of the last update
         float centre[3], radius = 0;
         CullSphere(lamp, centre, &radius);
@@ -1177,19 +1177,20 @@ int main(int argc, char** argv) {
           in = in && s.cut_low[a] <= centre[a] - 2 * radius && s.cut_high[a] >= centre[a] + 2 * radius;
         return in;
       };
-      const bool where = held(studio) && held(dimmer);
+      const bool where = held(studio) && held(dimmed_at_cut);
       const Lamp* gone = find(studio);
       const bool marked = gone != nullptr && gone->color[0] == 0 && (gone->marked & FF7RT_LAMP_MARKED) != 0;
-      const uint32_t none = look({lantern, dimmer, bulb}, 21, 1);
+      const uint32_t unchanged_count = look({lantern, dimmed_at_cut, bulb}, 21, 1);
       const bool nowhere = list.stats().cut_low[0] > list.stats().cut_high[0];
-      for (int i = 0; i < 640; ++i) look({lantern, dimmer, bulb}, 21 + (i + 1) * tick, kNoCut);
-      const bool over = told(dimmer) == -1 && told(studio) == -1;
+      for (int i = 0; i < 640; ++i) look({lantern, dimmed_at_cut, bulb}, 21 + (i + 1) * tick, kNoCut);
+      const bool over = told(dimmed_at_cut) == -1 && told(studio) == -1;
       std::printf(
           "a cut's marks: untold %s; a lamp brought %s; one between two cuts %s; one taken and one dimmed, by another "
           "that flickers, %s, their box %s; a cut that changes none, %u lamps; gone with the lamps' marks: %s\n",
           untold ? "none" : "SOME", brought ? "right" : "WRONG", between ? "none" : "ONE",
-          changed && marked ? "right" : "WRONG", where && nowhere ? "right" : "WRONG", none, over ? "yes" : "NO");
-      Check(untold && brought && between && changed && marked && where && nowhere && none == 0 && over,
+          changed && marked ? "right" : "WRONG", where && nowhere ? "right" : "WRONG", unchanged_count,
+          over ? "yes" : "NO");
+      Check(untold && brought && between && changed && marked && where && nowhere && unchanged_count == 0 && over,
             "the marks of a cut");
     }
     Check(linked, "the lamps' places then and now are not each other's inverse");

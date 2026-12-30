@@ -1,6 +1,6 @@
-// Where a pixel's rays start when our copy of its surface is not where the game draws it (src/ray_lift.hlsl;
-// src/surface_rays.hlsli, OverOurs), on fit_seen_test's camera, in a view that is only part of its textures and no
-// whole number of words wide:
+// Where a pixel's rays start when our copy of its surface is not where the game draws it (src/indirect/ray_lift.hlsl;
+// src/lighting/surface_rays.hlsli, OverOurs), on fit_seen_test's camera, in a view that is only part of its textures
+// and no whole number of words wide:
 //   - a wall 30 m off, ours before it, behind it, beyond reach, or another thing in its place: a prop, a cut-out, a
 //     face the game culls, that face with our copy behind it. The rays start just over our face or, as they were, over
 //     the drawn one;
@@ -30,16 +30,16 @@
 #include <string>
 #include <vector>
 
-#include "compute.hpp"
+#include "direct/screen_pass.hpp"
+#include "geometry/scene_fit.hpp"
 #include "gpu.hpp"
+#include "gpu/compute.hpp"
+#include "gpu/view_layout.h"
 #include "kAoTraceMarks.h"
 #include "kLocalVisibilityMarks.h"
 #include "kRayStart.h"
 #include "kSunVisibilityMarks.h"
-#include "scene_fit.hpp"
-#include "screen_pass.hpp"
 #include "textures.hpp"
-#include "view_layout.h"
 
 namespace ff7rt::test {
 

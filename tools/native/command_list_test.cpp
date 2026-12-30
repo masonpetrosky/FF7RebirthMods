@@ -5,7 +5,7 @@
 #include <thread>
 
 #include "NpcMotion/src/command_lists.hpp"
-#include "RayTracing/src/water_indirect.hpp"
+#include "RayTracing/src/water/water_indirect.hpp"
 #include "common/recent.hpp"
 
 namespace {

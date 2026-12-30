@@ -1,9 +1,9 @@
-// Offline test of stage 5's probes (src/probes.hlsl, src/probes.cpp; docs/plan.md, stage 5, "Step 2, revised after
-// session 37") on Kalm's scene (tests/gi_scene.hpp: the scene, SampleGI's dispatch, the sun), under
-// the sky that goes with that sun (sky.hpp). Checked first, before the probes: the faces the camera
-// sees of our environment (an outside each, tests/gi_reference.hlsl's Facing) are fronts by DXR's flag at least 90% of
-// the time (the probes tell inside from outside by the faces their rays meet; the game winds its fronts
-// counter-clockwise, docs/recon.md). Then, as the probes' brief's checks:
+// Offline test of stage 5's probes (src/indirect/probes.hlsl, src/indirect/probes.cpp; docs/plan.md, stage 5, "Step 2,
+// revised after session 37") on Kalm's scene (tests/gi_scene.hpp: the scene, SampleGI's dispatch, the sun), under the
+// sky that goes with that sun (sky.hpp). Checked first, before the probes: the faces the camera sees of our environment
+// (an outside each, tests/gi_reference.hlsl's Facing) are fronts by DXR's flag at least 90% of the time (the probes
+// tell inside from outside by the faces their rays meet; the game winds its fronts counter-clockwise, docs/recon.md).
+// Then, as the probes' brief's checks:
 //   1. Against every bounce: the probes converged (every probe updated 256 times, every frame) against the reference of
 //      every bounce (tests/gi_reference.hlsl, Paths: 1,024 paths a pixel at every fourth pixel each way); per 64 x 64
 //      tile with light, ours over the reference within 10% at the median and 25% at the 10th and 90th percentiles; in
@@ -30,7 +30,7 @@
 // Checks 1 and 3 hold on the pixels whose surface the tests' scene holds (the depth our scene gives within 1% of the
 // game's), every pixel's are reported: with one chain the tests' scene held a third of the view's surfaces (found at
 // the probes' build 4; --more-chains holds the whole view). Check 2 is reported on them too. Since the probes' build 5,
-// checks 1 and 3 measure the light as the composite shows it (src/composite_patch.hpp, kProbes): the probes' light
+// checks 1 and 3 measure the light as the composite shows it (src/gpu/composite_patch.hpp, kProbes): the probes' light
 // times the add-on's AO pass (the AO's radius the probes' spacing; the environment alone, as the reference) and the
 // composite's multi-bounce factor; the probes' own light is reported beside it (where the 4 m probes serve, covered
 // places a few metres deep are finer than they are: the AO holds that).
@@ -76,7 +76,7 @@
 //      90th percentiles, the darkest tenth at most 1.5x;
 //   3. the turn: the game's culling simulated (a lamp drawn while its culling sphere meets the view), the camera turned
 //      180 degrees over 30 frames and back over 30 on the add-on's schedule, the probes given the kept list
-//      (src/lamps.hpp): their light on those tiles within 2% of before the turn at the median (reported: the same
+//      (src/lamps/lamps.hpp): their light on those tiles within 2% of before the turn at the median (reported: the same
 //      given each frame's drawn lamps alone);
 //   4. the cost, by day with the sun and the sky: the probes' passes on the add-on's schedule with the 7 lamps at most
 //      0.10 ms more than with none (--lamp-copies <k>: with the lamps given k times over, at most 64).
@@ -88,8 +88,9 @@
 //   --images: <prefix>_night_probes.pfm (the probes' light at night as the composite shows it) and
 //   _night_reference.pfm (at every fourth pixel each way), linear, unscaled.
 // --gather (docs/plan.md, stage 5, "Screen probes", step 1; reported, no checks): the light gathered at the reference's
-//   pixels by rays of their own, the probes for every later bounce (src/probes.hlsl, Gather: 1,024 rays a pixel, the
-//   same rays every time), measured as the probes' own light is: by day on the pixels the tests' scene holds; with
+//   pixels by rays of their own, the probes for every later bounce (src/indirect/probes.hlsl, Gather: 1,024 rays a
+//   pixel, the same rays every time), measured as the probes' own light is: by day on the pixels the tests' scene
+//   holds; with
 //   --lamps at night on the lamp-lit tiles, as the eye takes it, and its drift (the probes' drift through it: the same
 //   rays at each sample, so its own noise drops out).
 //   _night_gathered.pfm with --images. --gather-hits 2: a bounce more traced before the probes take the rest.
@@ -131,7 +132,7 @@
 // Exit code 0 when all of it holds and the debug layer reports no errors.
 // SPDX-License-Identifier: MIT
 
-#include "probes.hpp"
+#include "indirect/probes.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -144,10 +145,13 @@
 #include <vector>
 
 #include "ao_trace.hpp"
-#include "composite_patch.hpp"
-#include "compute.hpp"
-#include "gi.hpp"
+#include "atmosphere/sky.hpp"
+#include "direct/screen_pass.hpp"
 #include "gi_scene.hpp"
+#include "gpu/composite_patch.hpp"
+#include "gpu/compute.hpp"
+#include "gpu/view_layout.h"
+#include "indirect/gi.hpp"
 #include "kGiAbove.h"
 #include "kGiFacing.h"
 #include "kGiFurnace.h"
@@ -162,13 +166,10 @@
 #include "kReflectTrace.h"
 #include "kReflectTrace2.h"
 #include "kSectionFinalize.h"
-#include "lamp_lift.hpp"
-#include "lamps.hpp"
+#include "lamps/lamp_lift.hpp"
+#include "lamps/lamps.hpp"
 #include "probes_test.hpp"
-#include "reflections.hpp"
-#include "screen_pass.hpp"
-#include "sky.hpp"
-#include "view_layout.h"
+#include "water/reflections.hpp"
 
 namespace {
 
@@ -359,8 +360,8 @@ int main(int argc, char** argv) {
     if (std::string(argv[i]) == "--view-drift" && i + 1 < argc)
       view_drift = static_cast<uint32_t>(std::max(std::atoi(argv[++i]), 0));
     if (std::string(argv[i]) == "--lamp-lift" && i + 1 < argc)
-      std::sscanf(argv[++i], "%f,%f,%f,%f,%f,%f,%f", &lift_rule.times, &lift_rule.most, &lift_rule.a_nit,
-                  &lift_rule.reach, &lift_rule.soft, &lift_rule.fire, &lift_rule.fire_soft);
+      sscanf_s(argv[++i], "%f,%f,%f,%f,%f,%f,%f", &lift_rule.times, &lift_rule.most, &lift_rule.a_nit, &lift_rule.reach,
+               &lift_rule.soft, &lift_rule.fire, &lift_rule.fire_soft);
     // --lamps-system-memory (build 46): the lamps' ring in system memory, as before build 46, for its cost;
     // --lamps-copied (build 65): copied into video memory, as on a PC without a GPU upload heap.
     if (std::string(argv[i]) == "--lamps-system-memory")
@@ -1060,7 +1061,7 @@ int main(int argc, char** argv) {
   }
 
   std::vector<float> our_depth;  // the depth our scene gives (OurDepth), kept for --images
-  // Build 2's check 2, the verdict on our scene's fit (src/scene_fit.cpp): the depth our scene gives
+  // Build 2's check 2, the verdict on our scene's fit (src/geometry/scene_fit.cpp): the depth our scene gives
   // (tests/gi_reference.hlsl, OurDepth) fits, judgement after judgement (the game's own depth of Kalm does not fit the
   // tests' scene, which holds only part of the town: reported); a wall 3 m in front of the camera (our surfaces farther
   // than it) and one 90 m away (ours nearer) do not, from their first judgement; with that verdict 8 frames of the
@@ -1909,16 +1910,16 @@ int main(int argc, char** argv) {
   if ((rr_only && rr_frames.empty()) || pt_reference > 0) return finish();
   // reference: h1 and h2 (a ray a pixel a frame, one or two traced hits, over 256 frames: the ratio of sums), along
   // (the cascades along the reflection), screen (the screen probes along it, 64 frames), and each pixel's own rays at a
-  // rate by roughness, their sums kept over frames, as the game runs them (src/reflections.hpp), each over 256 frames,
-  // with its noise over the next 32 frames and its cost; then "Reflections, the game form"'s check 2 (the game form
-  // into an R16G16B16A16 texture holding the game's SSR as captured, against the tests' form) and its cost.
+  // rate by roughness, their sums kept over frames, as the game runs them (src/water/reflections.hpp), each over 256
+  // frames, with its noise over the next 32 frames and its cost; then "Reflections, the game form"'s check 2 (the game
+  // form into an R16G16B16A16 texture holding the game's SSR as captured, against the tests' form) and its cost.
   {
     int rr_exit = 0;
     if (ff7rt::probes_test::RunProbesRrChecks(ctx, &rr_exit)) return rr_exit;
   }
-  // The probes' build 5 (docs/plan.md): the AO's radius follows the probes' spacing (src/ao.hlsl's RadiusAt), the
-  // add-on's own AO pass (tests/ao_trace.hpp) with it against the fixed 100 cm it took before. The light as the
-  // composite shows it (src/composite_patch.hpp, kProbes: AO x multi-bounce x (AmbiguousLightB + m B)): the probes'
+  // The probes' build 5 (docs/plan.md): the AO's radius follows the probes' spacing (src/direct/ao.hlsl's RadiusAt),
+  // the add-on's own AO pass (tests/ao_trace.hpp) with it against the fixed 100 cm it took before. The light as the
+  // composite shows it (src/gpu/composite_patch.hpp, kProbes: AO x multi-bounce x (AmbiguousLightB + m B)): the probes'
   // light times the AO converged and the composite's multi-bounce factor, max(1, (AO a + b) AO + c), Unreal's
   // AOMultiBounce over the AO (its DXIL, Kalm 14568: a = 2.0404 albedo - 0.3324, b = -4.7951 albedo + 0.6417, c =
   // 2.7552 albedo + 0.6903), the albedo G-buffer C's base colour (the composite's tex2317, read as sRGB; the

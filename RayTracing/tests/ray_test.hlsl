@@ -21,7 +21,7 @@ cbuffer Constants : register(b0) {
 ByteAddressBuffer Records : register(t2);
 ByteAddressBuffer UvSoup : register(t3);
 ByteAddressBuffer Masks : register(t4);
-#include "alpha.hlsli"
+#include "lighting/alpha.hlsli"
 #define RAY_FLAGS RAY_FLAG_NONE
 #else
 #define RAY_FLAGS RAY_FLAG_FORCE_OPAQUE

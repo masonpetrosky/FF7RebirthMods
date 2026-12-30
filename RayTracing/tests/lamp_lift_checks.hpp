@@ -1,6 +1,5 @@
-// The light the game's lamps are given beside their own (src/lamp_lift.hpp): which lamps and how much, and how the kept
-// list brings it in, lets it go and marks it.
-// SPDX-License-Identifier: MIT
+// The light the game's lamps are given beside their own (src/lamps/lamp_lift.hpp): which lamps and how much, and how
+// the kept list brings it in, lets it go and marks it. SPDX-License-Identifier: MIT
 
 #pragma once
 
@@ -10,7 +9,7 @@
 #include <string>
 #include <vector>
 
-#include "lamps.hpp"
+#include "lamps/lamps.hpp"
 
 namespace ff7rt::test {
 

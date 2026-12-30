@@ -39,7 +39,7 @@
 #include <string>
 #include <vector>
 
-#include "capture_manager.hpp"
+#include "capture/capture_manager.hpp"
 #include "fake_frames.hpp"
 #include "fake_game.hpp"
 #include "gpu.hpp"

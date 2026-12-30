@@ -1,7 +1,7 @@
-// What a scene holds of the environment (src/group_instances.hlsl) against the same worked out here in doubles, on a
-// frame's whole view: the control points the game's own size test keeps in this view, in the order of their groups,
-// each with its transform, its BLAS, its first mesh record and whether it is forced opaque; nothing else in the room
-// left over; and what is read back of it, down to where each group's instances begin.
+// What a scene holds of the environment (src/capture/group_instances.hlsl) against the same worked out here in doubles,
+// on a frame's whole view: the control points the game's own size test keeps in this view, in the order of their
+// groups, each with its transform, its BLAS, its first mesh record and whether it is forced opaque; nothing else in the
+// room left over; and what is read back of it, down to where each group's instances begin.
 //   - in a shot's first scene, which has room for every point as far as the table goes, with a least size that leaves
 //     out six points in ten;
 //   - in the next ones, whose room follows what the first was read back to need;
@@ -21,10 +21,10 @@
 #include <string>
 #include <vector>
 
-#include "group_instances.h"
+#include "capture/group_instances.h"
+#include "gpu/view_layout.h"
 #include "group_reference.hpp"
 #include "kalm_scene.hpp"
-#include "view_layout.h"
 
 namespace {
 

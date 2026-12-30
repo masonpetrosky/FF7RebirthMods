@@ -1,5 +1,5 @@
-// The words that our passes share, as the tests make them up (src/sky_level.hlsli, and what lies behind them).
-// SPDX-License-Identifier: MIT
+// The words that our passes share, as the tests make them up (src/atmosphere/sky_level.hlsli, and what lies behind
+// them). SPDX-License-Identifier: MIT
 
 #pragma once
 
@@ -8,8 +8,8 @@
 #include <cstring>
 #include <vector>
 
+#include "atmosphere/mist.h"
 #include "gpu.hpp"
-#include "mist.h"
 
 namespace ff7rt::test {
 

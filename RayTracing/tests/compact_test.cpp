@@ -1,6 +1,6 @@
 // The environment's acceleration structures copied into the room they really take (RecordCompaction,
-// src/capture_environment.cpp), on a frame's whole view. The scene as it was built and the compacted one have to give
-// every ray the same triangle at the same distance: rays from the camera, and from what those hit on in all
+// src/capture/capture_environment.cpp), on a frame's whole view. The scene as it was built and the compacted one have
+// to give every ray the same triangle at the same distance: rays from the camera, and from what those hit on in all
 // directions. Printed: what the structures take before and after, and how long the rays take in both.
 //   - Lists with copies in them that never run, as the game resets one it has no use for: the copies are made again.
 //   - The copies go on while groups are still being built, in a buffer too small for the scene as it was built.
@@ -21,11 +21,11 @@
 #include <utility>
 #include <vector>
 
-#include "compute.hpp"
+#include "gpu/compute.hpp"
+#include "gpu/view_layout.h"
 #include "group_reference.hpp"
 #include "kalm_scene.hpp"
 #include "ray_passes.hpp"
-#include "view_layout.h"
 
 namespace {
 

@@ -4,7 +4,7 @@
 
 #include <cstring>
 
-#include "compute.hpp"
+#include "gpu/compute.hpp"
 #include "kAccelInstances.h"
 #include "kRayTest.h"
 #include "kRayTestCutOut.h"

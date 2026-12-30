@@ -6,7 +6,7 @@ key), so a session takes differently named captures one after another without th
 
 Presses the capture key (CaptureKey, 220 = '\\' in the test sessions' ini) once the game is in front with no modifier
 held, then follows ReShade.log until the frame capturer logs "Capture done" (its steps written into the ini's
-DumpFolder, src/frame_capture.hpp), a rejection or a cancel, or the time runs out. Prints the capturer's lines and
+DumpFolder, src/gpu/frame_capture.hpp), a rejection or a cancel, or the time runs out. Prints the capturer's lines and
 exits 0 only when the capture is done without errors. `tools/frame_capture.py <DumpFolder's capture folder>` then
 decodes the steps. --press-at presses a key of the game's as a step starts (its "Frame capture step i/n: STEP" line;
 e.g. `--press-at menu_skips=0x1B`, Esc, the game's main menu and pause, for steps in the pause menu, session 93), and

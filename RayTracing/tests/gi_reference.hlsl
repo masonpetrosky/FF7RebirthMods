@@ -5,7 +5,7 @@
 //       off each hit's normal with its albedo as the path's weight, the sun's light through a shadow ray at every
 //       front-face hit and the game's lamps through one each (lamps.hlsli: `lamp_count` of LampsIn), the sky at a
 //       miss, ended at an opaque back face (inside geometry) or after kPathHits hits, Russian roulette from the third;
-//       every ray into the environment alone (as the probes'; the path itself src/path_trace.hlsli's AddPathLight).
+//       every ray into the environment alone (as the probes'; the path itself src/indirect/path_trace.hlsli's AddPathLight).
 //       `samples` paths a dispatch (rays_and_frame's low 16 bits), their light summed into Out.
 //   Specular (SPECULAR=1; tests/probes_test.cpp --specular-reference; docs/plan.md, stage 6, "The path tracer's first
 //       piece"): the specular light at the reference's pixels, the stage's reference: paths from the pixel's surface
@@ -34,7 +34,7 @@
 //       surface's, the hit normal's z (HitNormal), the instance index; or (set) the hit normal.
 // SPDX-License-Identifier: MIT
 
-#include "view_layout.h"
+#include "gpu/view_layout.h"
 
 Texture2D<float> Depth : register(t0);
 Texture2D<float4> GBufferA : register(t1);
@@ -63,8 +63,8 @@ cbuffer View : register(b1) {
   float4 ViewRows[FF7RT_VIEW_ROWS];
 };
 cbuffer Constants : register(b0, space99) {
-  // As gi.hlsl's Light (src/gi.cpp, LightInputs).
-#include "light_constants.hlsli"
+  // As gi.hlsl's Light (src/indirect/gi.cpp, LightInputs).
+#include "lighting/light_constants.hlsli"
   // The reference's own (its single words first: a float3 starts a new 16-byte row, tests/gi_scene.hpp packs to match).
   uint step;             // every step-th pixel each way
   uint ref_pitch;        // reference pixels per row in Out
@@ -76,16 +76,16 @@ cbuffer Constants : register(b0, space99) {
   float3 sky_spread;     // how the sky's light lies (gi_light.hlsli; its own row)
 };
 
-#include "alpha.hlsli"
-#include "albedo.hlsli"
-#include "scene_rays.hlsli"
-#include "surface_rays.hlsli"
-#include "gi_light.hlsli"
+#include "lighting/alpha.hlsli"
+#include "lighting/albedo.hlsli"
+#include "lighting/scene_rays.hlsli"
+#include "lighting/surface_rays.hlsli"
+#include "indirect/gi_light.hlsli"
 #if PATHS || SPECULAR
-#include "lamps.hlsli"
+#include "lamps/lamps.hlsli"
 #endif
 #if PATHS || SPECULAR || FURNACE || FACTOR
-#include "path_trace.hlsli"
+#include "indirect/path_trace.hlsli"
 #endif
 
 #if SPECULAR || FACTOR

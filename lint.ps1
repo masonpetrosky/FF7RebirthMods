@@ -4,7 +4,7 @@
 #   .\lint.ps1 -Changed                         # check only git-modified and untracked files (fast pre-commit)
 #   .\lint.ps1 -Changed -Fix                    # auto-fix modified/untracked files
 #   .\lint.ps1 -Changed -Tidy                   # include clang-tidy on modified .cpp files
-#   .\lint.ps1 -Tidy -Paths RayTracing\src\lamps.cpp
+#   .\lint.ps1 -Tidy -Paths RayTracing\src\lamps\lamps.cpp
 #   .\lint.ps1 -PythonOnly                      # run ruff + pyrefly only
 param(
   [switch]$Fix,

@@ -8,7 +8,7 @@
 // Props and people stand where the capture has them.
 // SPDX-License-Identifier: MIT
 
-#include "probes_common.hlsli"
+#include "indirect/probes_common.hlsli"
 
 // WorkBuf: where the camera stands (world, cm), its way ahead, to the right and up, a float4 each, the last two as long
 // as the tangents of half the picture; then each pixel's parts, a float4 each: sums over its rays.

@@ -180,7 +180,7 @@ are in `docs/recon.md` ("How the passes number the groups"): each pass's arrays 
 the same buffers in all its passes, and each pass's work list says which elements it reads.
 - *Group identity:* a fingerprint of an element's control points (the array's size and a hash of its first 64
   records), computed on the GPU in every pass. The CPU keeps one record per fingerprint.
-- *Survey and copies at the game's passes* (`src/game_survey.hlsl`, `src/survey.cpp`). For one dispatch of one of
+- *Survey and copies at the game's passes* (`src/capture/game_survey.hlsl`, `src/capture/survey.cpp`). For one dispatch of one of
   the four passes (culling 3988, LOD 4001, meshlets 4003, base pass 3944): a survey pass reads the dispatch's work
   list through the game's own tables exactly as the game's shader does, marks the referenced elements and writes
   each one's fingerprint and array sizes (`GetDimensions`) to a readback; then a copy pass copies what the CPU asked
@@ -221,7 +221,7 @@ the same buffers in all its passes, and each pass's work list says which element
   its list's close. A request's status word holds its ticket once done, so words are reused (after 32 frames) without
   being cleared. Buffers (ini): copies, work arrays, soup, BLASes and scratch, each its own buffer with its state
   followed per command list; groups past them wait and are counted.
-- *The check* (`src/depth_check.hlsl`): once per log window, its samples taken at a base pass close and its rays
+- *The check* (`src/direct/depth_check.hlsl`): once per log window, its samples taken at a base pass close and its rays
   traced at a present against the scene of its view. The scene depth is D32S8 and the
   base pass keeps its depth plane in DEPTH_READ | NON_PIXEL_SHADER_RESOURCE | PIXEL_SHADER_RESOURCE (Kalm, from the
   first environment dispatch to the last character draw: `tools/rdc_depth_state.py`), so it is read as it is, with no
@@ -408,7 +408,7 @@ compute work comes before it in that list.
   FrameLimit, measured), and Unreal 4.26 records base pass lists on worker threads, which can close frame F+1's lists
   before F is presented. So a frame and view is the View's own `View_StateFrameIndex` and `View_PreViewTranslation`
   (`ViewKey`, read by the CPU from the game's upload buffer once per list and View address; offsets in
-  `src/view_layout.h`, checked by reflection: `docs/recon.md`, "The View uniform buffer"). Each list's character and
+  `src/gpu/view_layout.h`, checked by reflection: `docs/recon.md`, "The View uniform buffer"). Each list's character and
   prop instances go into a block of a ring, keyed by its view, once the list is submitted (draws of another view in
   it are left out); at the sun's draw, the view's scene takes the environment's instances (with the sun's own View
   and the last submitted base pass's `$Globals` for `MassiveEnvironmentOrigin`) and the blocks of that view; a
@@ -642,7 +642,7 @@ compute work comes before it in that list.
   ring of ours (4 MB, the staging ring's lap rule), replacing `CharacterInstance` and `PropInstances`; the geometry
   passes are recorded with their root signature, shared views and pipeline set once a kind (`BeginGeometryBatch`,
   `SetGeometryKind`, `RecordBatchGeometry`); an item's geometry description is inline (`accel::BlasInput`), its
-  prebuild sizes kept in its section, the occurrence tables flat and reused (`src/flat_table.hpp`, its own test
+  prebuild sizes kept in its section, the occurrence tables flat and reused (`src/gpu/flat_table.hpp`, its own test
   against `std::unordered_map`), the kept lists' submission looked up once a list. One `ExecuteIndirect` for the
   geometry was tried first: no CPU at all, but the passes no longer overlap on the GPU, 0.09-0.12 ms for Kalm's 159
   character sections against 0.05-0.08 (`draws_test --timing`): about +0.15 ms of GPU at the deck for -0.13 of CPU,
@@ -769,7 +769,7 @@ compute work comes before it in that list.
   given records out of range counts them and the device stays; every other test's output as before under GPU-based
   validation. In game: `GpuCrashReport=1` in the session's ini, the cost with it measured once; if the fault comes
   back, its report names the buffer and the operation.
-  Built 2026-11-20, (8): (8a) `src/gpu_crash.cpp`: DRED on at ReShade's create_device (`GpuCrashReport=1`), a
+  Built 2026-11-20, (8): (8a) `src/gpu/gpu_crash.cpp`: DRED on at ReShade's create_device (`GpuCrashReport=1`), a
   watcher thread on a fence of ours that the runtime signals with the removal, the report to the log and to
   `gpu_crash_<time>.txt` in the DumpFolder, read under a structured exception guard (three tries); our buffers
   and own lists named (`Manager::NamedBuffers`, `DescribeAddress`: the buffer, its offset, a BLAS pool or soup
@@ -837,7 +837,7 @@ compute work comes before it in that list.
   instance (no BLAS, mask 0, a zero transform, so not in the TLAS's bounds either). A counter a group of the scene
   (in our work buffer, cleared before the pass, read back with the scene's slot) counts those that had a BLAS; the
   log names the group (a `Guard:` note) and the `Guards` line counts them a window. The sun's pass is timed a
-  present (`src/pass_times.hpp`; the log's new line a window: passes timed, median, slowest, over 1 ms); a pass over
+  present (`src/gpu/pass_times.hpp`; the log's new line a window: passes timed, median, slowest, over 1 ms); a pass over
   1 ms and four times the median of the 64 before it is a spike: noted (`Spike:`, at most four a window) with the
   capture's state then (groups in use and building, the last scene's instances), and it starts a check at once
   unless one is wanted or in flight or a spike started one in the last 600 frames. The timing comes back a few frames
@@ -923,7 +923,7 @@ compute work comes before it in that list.
   the scene's list.
   Built 2026-11-15, (2): a scene's characters and props are chosen as its list is submitted (`AtExecute`, which
   ReShade calls before `ExecuteCommandLists`): the blocks of the draw ring of the lists of its view submitted by then,
-  in a table the CPU writes then into the scene's upload region. In the list, a gather (`src/scene_gather.hlsl`)
+  in a table the CPU writes then into the scene's upload region. In the list, a gather (`src/geometry/scene_gather.hlsl`)
   copies them into kSceneDrawSlots (4,096) slots after the environment's instances and writes the rest inactive (no
   BLAS); the TLAS is built over all of them. Only a list submitted after its scene's list is late. Offline
   (`sun_shadow_test`): that frame's scene has the list's 104 instances (45,262) and the compute form's shadows on
@@ -944,7 +944,7 @@ compute work comes before it in that list.
   so their draws were never taken; so the cost above lacks those draws too.
 - *Stage 2 build 3b:* the characters' shadow pass pipelines known (by `BoneMatrices`, which every character's vertex
   shader binds, and no longer `PreviousBoneMatrices`, the base pass's alone), the recognition in a module of its own
-  (`src/draw_pipelines.cpp`) under a test on the captures' own shaders; the log counts the shadow depth draws of no
+  (`src/geometry/draw_pipelines.cpp`) under a test on the captures' own shaders; the log counts the shadow depth draws of no
   character's or prop's pipeline. Check: every base and shadow pass pipeline of the three captures known for what it
   draws, reading the streams RenderDoc reads; with the old rule the test fails.
   Built 2026-11-15: `tools/rdc_draw_pipelines.py` takes each capture's pipelines (one per vertex shader, pass and
@@ -1127,7 +1127,7 @@ and use it in some shading models' terms only; the composite occludes the sky an
 In game, Ray Reconstruction on: the flicker A/B at three spots (ours adds none beyond the floor), the user's eye by
 Insert, the cost check (ours with Ray Reconstruction against the game's AO with the game's DLSS: the whole price).
 
-*Built 2026-11-20 (the game hookup).* `src/screen_pass.cpp` (was `sun_pass.cpp`): one full-screen pass of two kinds,
+*Built 2026-11-20 (the game hookup).* `src/direct/screen_pass.cpp` (was `sun_pass.cpp`): one full-screen pass of two kinds,
 the sun's and the AO's (`ao.hlsl`'s `AoPS` with the sun's `SunVS`, write mask .x), the same root signature (ten root
 constants, `PackConstants`, which the offline compute forms use too). The add-on knows the game's AO resolve by its
 pixel shader's `NakedTexture` and `BlurredTexture` (and `DrawRectangleParameters`), takes its render target 0 (the AO
@@ -1184,7 +1184,7 @@ installed (build 37e is in the game).
   (23996, 24064, 24136, 24204, 24276; 23925 is the sun), each with a full-screen attenuation texture its shadow-map
   projections fill. The market (7739): 17 unshadowed, 1 shadowed spotlight (23776). Kalm: 7 unshadowed, none
   shadowed.
-- *What build 38 does (`src/local_shadow.hlsl`, `screen_pass.cpp` `Kind::kLocal` / `kLocalComposite`).* Tier 1
+- *What build 38 does (`src/direct/local_shadow.hlsl`, `screen_pass.cpp` `Kind::kLocal` / `kLocalComposite`).* Tier 1
   (`LocalShadows=1`, on by default): at a shadowed lamp's draw our pass writes the visibility of one ray to the light
   into the attenuation texture (`.z`, `.w`; the PS reads `.x * .z`), scissored to the light's projected sphere, the
   ray's end on the light's `SourceRadius` disc (and `SourceLength` segment) with per-pixel, per-frame white noise for
@@ -2726,7 +2726,7 @@ the textures; the environment's materials are plain enough to read directly, so 
 base pass dispatches whose pixel shader binds the materials, `game_passes.cpp` `MatchesAlbedo`), with rounds per group
 as the masks have (`capture_environment.cpp` `RecordCaptures`, `EndRound`: one code path for both); the mesh records
 pass writes each mesh's albedo record beside its mask record (`AlbedoRecords`, parallel to `Records`); hits read it
-through `src/albedo.hlsli` (`HitAlbedoTile`, `HitAlbedo`). The pool is `AlbedoTiles` in the ini (4,096 tiles, 64 MB).
+through `src/lighting/albedo.hlsli` (`HitAlbedoTile`, `HitAlbedo`). The pool is `AlbedoTiles` in the ini (4,096 tiles, 64 MB).
 Offline on Kalm (`tests/albedo_test.cpp`, the fake game's `albedo` folder from `tools/export_albedo_reference.py`;
 G-buffers B and C at the sun's draw 14481), all under GPU-based validation:
 - The 18 materials the base pass batch draws captured in 2 rounds (one a group), 18 tiles, and no other material.
@@ -2838,7 +2838,7 @@ above, before stage 3):
 - (9) One copy of the ray code the passes share: the pixel's surface point from the depth (5 copies of `Unproject`:
   sun, AO, depth check, sections' sampling, the albedo probe), the trace with the alpha test (6 copies of the
   candidate loop) and the camera's ray to the depth's surface with its 10 cm window (3 copies). Stage 5 would add
-  more. In `src/scene_rays.hlsli`, beside `alpha.hlsli`; each pass keeps only what is its own. Done 2026-11-21:
+  more. In `src/lighting/scene_rays.hlsli`, beside `alpha.hlsli`; each pass keeps only what is its own. Done 2026-11-21:
   `Unproject`, `SurfaceAt`, `TraceScene` (a template over the query type, so each query keeps its compile-time flags:
   the sun's first-hit query compiles as before) and `TraceCameraTo`; the sun, AO, depth check, sections' sampling and
   the albedo probe on them. Every test prints what it printed before.
@@ -2916,7 +2916,7 @@ diffuse x the AO x the multi-bounce factor, and the reflections (baked cubemaps)
   every input dumped (`tools/rdc_meshdispatch.py` with `RDC_SAVETEX`: every texture's slices and mips, the views, the
   samplers, the UAV as it was before; RenderDoc 1.47's root signature) and made a manifest
   (`tools/export_dispatch_reference.py`), which `tests/dispatch_harness.hpp` runs with the game's root signature;
-  the patch (`src/composite_patch.cpp`) on dxcompiler's disassembler and assembler (`ShaderReflection::Disassemble`
+  the patch (`src/gpu/composite_patch.cpp`) on dxcompiler's disassembler and assembler (`ShaderReflection::Disassemble`
   and `Assemble`, signed with the open-source DXIL hash, as the Vegetation and Hair Fix's `DxilPatcher` does it; one
   library `ff7rt_dxc` for the add-on and the tests). Checks offline (`tests/composite_test.cpp`, Kalm 14568, all under
   GPU-based validation, all passed): (1) the game's composite on its dumped inputs: two runs alike bit for bit, the dump
@@ -2939,7 +2939,7 @@ diffuse x the AO x the multi-bounce factor, and the reflections (baked cubemaps)
   pipeline the clone (so our passes put the clone back); the clone is destroyed with its original. B is written
   without its resource: SampleGI (Kalm 14538, recognized by `RWEnvironmentIrradianceBTexture` and
   `PrecomputedLightProbeSRVs`) binds A and B as UAVs (u0, u1), so at its dispatch the add-on issues the game's
-  dispatch itself, a UAV barrier, then our pass (`src/gi.cpp`: a root signature of one table, one UAV, pointed at the
+  dispatch itself, a UAV barrier, then our pass (`src/indirect/gi.cpp`: a root signature of one table, one UAV, pointed at the
   game's own descriptor of B in the bound heap; over the pixels SampleGI's groups cover, its thread group size read
   from its shader, 8 x 8 in Kalm), a UAV barrier, the game's compute state back (`RestoreCompute`), and
   skips the original call (and skips our pass, saying so, while no composite is patched). Step 1's pass (`gi.hlsl`
@@ -3033,8 +3033,8 @@ diffuse x the AO x the multi-bounce factor, and the reflections (baked cubemaps)
   6. In game (session 36): F2 against the bake outdoors and in the ship's lounge (the user's eye, `shadow_ab.py`), the
      flicker with RR against the A/A floor, the cost (budget 2 ms at 1080p for one ray a pixel; the AO's two short
      rays cost 0.45 ms).
-  Step 2a offline, built 2026-11-21 (`src/gi.hlsl` Calibrate, Level, Light; `src/gi_light.hlsli` the hits and the
-  sky; `src/surface_rays.hlsli` the rays' start and directions, moved out of `ao.hlsl` unchanged, the AO test printing
+  Step 2a offline, built 2026-11-21 (`src/indirect/gi.hlsl` Calibrate, Level, Light; `src/indirect/gi_light.hlsli` the hits and the
+  sky; `src/lighting/surface_rays.hlsli` the rays' start and directions, moved out of `ao.hlsl` unchanged, the AO test printing
   what it printed; `tests/gi_test.cpp` with `tests/gi_reference.hlsl`), all passed on Kalm: the hit triangles' normals
   2.48 degrees off G-buffer A's at the median where the surface is flat (4.65 at the 90th percentile); the sky after 8
   frames of the add-on's block (18 votes a frame, 2 updates) 3,471 3,952 5,856 nits, luminance 3,987 against the bake's
@@ -3447,7 +3447,7 @@ diffuse x the AO x the multi-bounce factor, and the reflections (baked cubemaps)
   picture, a pixel's AO radius is `ProbesAoSpacing` (default 1.0) times the spacing of the probe cascades that serve its
   point, blended over the cascades' fade as the probes' sampling blends their light (no seam where one hands over to
   the next): 1 m near the camera as today, 4 m beyond 14 m across or 6 m up, 16 m beyond 56 m and 24 m. The AO pass
-  gets the cascades' spacings and reach in its constants (src/probes.hpp's kSpacing and kDims, one source); the near
+  gets the cascades' spacings and reach in its constants (src/indirect/probes.hpp's kSpacing and kDims, one source); the near
   field stays exactly as it is. `ProbesAoRadius` goes.
   Checks, set before any data (offline):
   1. The near field unchanged: where the finest cascade alone serves a point, the AO is the fixed 100 cm one's to the
@@ -3561,8 +3561,8 @@ diffuse x the AO x the multi-bounce factor, and the reflections (baked cubemaps)
   6. GPU-based validation clean; every other test prints what it printed.
   In game: the log lists each place's lights (drawn, kept, the nearest); The Hold against the game's light (session
   41: 0.193 PQ ours, 0.226 the game's) and its drift; the cost at the market; the user's eye there and in the lounge.
-  Lamps build 1 built 2026-11-22 (offline): `src/lamps.hpp`/`.cpp` (the game's uniforms, a lamp, the sphere the
-  game culls by, the frustum test, the kept list), `src/lamps.hlsli` (the game's formula at a hit, a shadow ray a
+  Lamps build 1 built 2026-11-22 (offline): `src/lamps/lamps.hpp`/`.cpp` (the game's uniforms, a lamp, the sphere the
+  game culls by, the frustum test, the kept list), `src/lamps/lamps.hlsli` (the game's formula at a hit, a shadow ray a
   lamp), the probes' rays with them (`LampsIn` t12, `lamp_count` in the probes' constants, `probes::UploadLamps`), the
   reference's paths with them, `game_passes.cpp`'s `MatchesLocalLight`; in the add-on each local light draw's uniforms
   read on the CPU and the kept list updated at SampleGI (`ProbesLamps`, off by default: the lamps logged, not lit by).
@@ -4107,7 +4107,7 @@ diffuse x the AO x the multi-bounce factor, and the reflections (baked cubemaps)
      the passes at most 1.0 ms; with the second hit at most 1.5 ms (then the eye and the cost choose its default).
   6. GPU-based validation clean; every other test prints what its baseline printed.
   Stage A, built (2026-11-23; `src/screen_probes.hlsl`, `.cpp`; the cascades' shared part moved into
-  `src/probes_common.hlsli`, the per-ray light into its `GatherRay` for step 1's gather and these; the probes' root
+  `src/indirect/probes_common.hlsli`, the per-ray light into its `GatherRay` for step 1's gather and these; the probes' root
   signature gained the screen probes' buffer, u9, 63 of its 64 words) and measured (`probes_test --gather
   --gather-hits 2 --screen-probes 64`: 64 frames, each its own placing and rays, summed; `captures/screenprobesA`):
   - As first built (uniform probes alone, the filter on): against step 1's gather by day within the bounds (the
@@ -4435,7 +4435,7 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
 5. With our reflections off the composite's picture bit-identical to the game's; GPU-based validation clean; every
    other test prints what its baseline printed.
 - *The path tracer's first piece: the specular reference (brief, 2026-11-23).* The user wants a path-traced mode
-  (stage 7) anyway, so check 1's reference is built as its core: `src/path_trace.hlsli`, shared by the tests'
+  (stage 7) anyway, so check 1's reference is built as its core: `src/indirect/path_trace.hlsli`, shared by the tests'
   references now and the mode later.
   - The radiance arriving along a ray: the diffuse reference's path (tests/gi_reference.hlsl, Paths) moved there:
     into our environment, the sun through a shadow ray and the lamps at each front-face hit, onward cosine-weighted
@@ -4461,7 +4461,7 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
      90th percentiles.
   Then reported: the game's specular over the reference's on Kalm and the market by day, per 64 px tile, on the pixels
   below roughness 0.4, 0.6 and on all, at the 10th, 50th and 90th percentiles; the pictures side by side.
-  Built (2026-11-23): `src/path_trace.hlsli` (the path, the game's surface and environment BRDF, GGX); the tests'
+  Built (2026-11-23): `src/indirect/path_trace.hlsli` (the path, the game's surface and environment BRDF, GGX); the tests'
   Specular and Furnace passes (tests/gi_reference.hlsl; its Paths now through the core); `probes_test
   --specular-reference <prefix>` (the furnace, the reference twice, `<prefix>_specular.bin`; the test ends after) and
   `--sky <r> <g> <b>`; `composite_test --specular-out <file>` (the game's specular); `tools/specular_compare.py`. The
@@ -4494,7 +4494,7 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
   the sky uniform at the fitted level (no sunset gradient, no glow round the sun); the game's thin-film term left out.
   Next: our reflections offline (a ray a pixel below the roughness cutoff, its hit lit as the screen probes' rays),
   against this reference (check 1 of the stage's brief).
-- *Our reflections, offline (brief, 2026-11-23).* `src/reflections.hlsl` on the probes' root signature (the cascades
+- *Our reflections, offline (brief, 2026-11-23).* `src/water/reflections.hlsl` on the probes' root signature (the cascades
   for the light past the traced hits), stage A's way: offline, converged over many frames, before any temporal work.
   - Trace: a ray a pixel a frame from the GGX lobe's visible normals (path_trace.hlsli, the roughness the composite
     shades with), lit as the screen probes' rays (`GatherRay`: one or two traced hits, then the cascades' irradiance; a
@@ -4637,7 +4637,7 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
      gone, the deck's grazing reflections there), no flicker beyond RR's, no smear on smooth floors as the camera
      turns (or the hit's reprojection next), and the cost: at most 1.0 ms at the deck and in the market.
   Built (2026-11-25; `probes_test --reflections`, `captures/specular`, Kalm and the market by day):
-  - The game form (`src/reflections.hpp`): at SampleGI's dispatch, after the screen probes, Begin (the list emptied,
+  - The game form (`src/water/reflections.hpp`): at SampleGI's dispatch, after the screen probes, Begin (the list emptied,
     the frame's verdict kept for the passes after it, which then read neither the scene's fit nor the sky's level),
     Classify (each pixel's history moved to this view and decayed, written as this frame's, marked where the pixel
     traces) and ListRays (in rows of 1,024 groups: 4K's pixels are 129,600 groups of 64, past a dispatch's 65,535 a
@@ -5810,7 +5810,7 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
       and apply a conservative cap on characters (`ReflectRrChar`) where DLSS-RR temporal history is weak.
   - **Build 37b (2026-11-30) — Inverse GGX solid-angle emissive cap, hair exclusion, character ceiling & parallel test
     runner:**
-    - `src/reflections.hlsl`: replaced `ReflectEmissiveCap(alpha)` with `ReflectEmissiveCap(alpha, model, is_char)`:
+    - `src/water/reflections.hlsl`: replaced `ReflectEmissiveCap(alpha)` with `ReflectEmissiveCap(alpha, model, is_char)`:
       - `model == kGameHair` returns `0` (eliminates DLSS-RR black hair ringing speckles across all characters/NPCs).
       - Environment cap scales with inverse GGX lobe solid angle: `min(300 * scale, (0.16 * scale) / (alpha^2 + 0.0003))`
         where `scale = k / 16` (`k = 16` default: `300` nits at `r = 0.05`, `200` at `0.10`, `198` at `0.15`, `84` at
@@ -5862,7 +5862,7 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
          `ProbesIrradianceStochastic` skipped perceptual sqrt-blending beside bright wall-lantern/window probes,
          returning unblended bright probe spikes on low-probability rays that skin SSS (`model 3`) blurred into soft
          orange dots on Cloud's moving arm.
-    - `src/probes_common.hlsli` (`GatherRayAt`, inside `#if !NO_REACH`):
+    - `src/indirect/probes_common.hlsli` (`GatherRayAt`, inside `#if !NO_REACH`):
       1. Extended `reach` (`RrCharacterReach=3`, `100 cm`) to **all hops** (`h == 0` and `h == 1`, retry `h -= 1u` if
          no cascade covers the endpoint) so second bounces off nearby walls cannot escape out open indoor windows.
       2. Switched character/detail far-field (`!NO_REACH`, `reach > 0`) and final-hop cascade bounce (`first_reach > 0`)
@@ -5893,7 +5893,7 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
         outlier clipping, plus environment `channel = 0` floor double-dipping) and flagging flat background pixels
         behind foreground occluders (`abs(z - device_z)` in reverse-Z).
   - **Build 37d (2026-11-30) — Eliminate bright outlines around poles, rivets, and characters:**
-    - `src/probes.hlsl` (`DetailPixel`, `PixelLight`, `PixelLightExtra`):
+    - `src/indirect/probes.hlsl` (`DetailPixel`, `PixelLight`, `PixelLightExtra`):
       1. Restricted `reach` (`RrCharacterReach=3`, `100 cm` cascade far-field) to **moving characters only
          (`channel != 0`)**, so static detail pixels share the exact same `reach = 0` integrator and `channel = 0`
          floor as neighboring walls/floors (eliminating the `+33-73%` cascade bias and floor double-dipping on edges,
@@ -5929,7 +5929,7 @@ SSR textures as the composite reads them, `captures/reflections_f8775` and `_f77
         3. **`detail=0` vs fixed `detail=1`:** Visually identical across all 6 regions, with `run_b37d_det0` having
            slightly lower whole-frame temporal std (`0.3906` vs `0.3989`, close to `run_game`'s `0.3741`) while saving
            `~0.38 ms` at 1080p (`~0.5 ms` at 4K). Switched `RrFormDetail=0` as the default (Build 37e:
-           `src/addon_state.hpp`, `src/addon.cpp`, `FF7RebirthRayTracing.ini`; 25/25 `--gbv` exact baseline pass in
+           `src/addon/addon_state.hpp`, `src/addon/addon.cpp`, `FF7RebirthRayTracing.ini`; 25/25 `--gbv` exact baseline pass in
            217 s).
 - *Reflections' cost in motion (brief, 2026-11-27).* Running, our rays cost 1.0-1.14 ms a frame against 0.56 at rest,
   the resolve 0.39-0.44 against 0.24. Which pixels trace more is not known: a pixel traces at its rate, or every frame

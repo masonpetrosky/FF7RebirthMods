@@ -1,13 +1,12 @@
 // The light with no memory of what moves and no ray in common, for the tests that compare two pictures of the same
-// rays: a cell's light is the mean of the pictures before (src/moving_cells.hlsli), so the second would never be the
-// first's equal; and a pixel that shares another's ray shows that one's light.
-// SPDX-License-Identifier: MIT
+// rays: a cell's light is the mean of the pictures before (src/indirect/moving_cells.hlsli), so the second would never
+// be the first's equal; and a pixel that shares another's ray shows that one's light. SPDX-License-Identifier: MIT
 
 #pragma once
 
 #include <cstdint>
 
-#include "probes.hpp"
+#include "indirect/probes.hpp"
 
 namespace ff7rt::test {
 

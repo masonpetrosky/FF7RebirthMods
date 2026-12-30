@@ -1,17 +1,31 @@
 // SPDX-License-Identifier: MIT
-#include "device_startup.hpp"
+#include "addon/device_startup.hpp"
 
 #include <cstdio>
 #include <cstdlib>
 #include <future>
 
-#include "lighting_activity.hpp"
-#include "pass_history.hpp"
+#include "addon/lighting_activity.hpp"
+#include "addon/pass_history.hpp"
 
 int main() {
   ff7rt::addon::DeviceStartup<int> startup;
   int device = 0, other = 0;
   using namespace ff7rt::addon;
+  CascadeHistory cascades;
+  const auto initial = cascades.Take();
+  cascades.Observe({5000, 0.5f});
+  cascades.Observe({4000, 0.25f});
+  cascades.Observe({6000, 0});
+  cascades.Observe({1e6f, 1});
+  const auto observed = cascades.Take();
+  if (observed.from != 5000 || observed.by != 0.5f || cascades.Take().from != observed.from) return 28;
+  cascades.Observe({2000, 1});
+  if (cascades.Take().from != 2000) return 29;
+  cascades.Observe({3000, 1});
+  cascades.Reset();
+  const auto reset = cascades.Take();
+  if (reset.from != initial.from || reset.by != initial.by) return 30;
   GuideDemand guide;
   if (guide.NextDraw()) return 20;
   guide.Request();

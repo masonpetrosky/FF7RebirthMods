@@ -15,13 +15,13 @@
 #include <utility>
 #include <vector>
 
-#include "compute.hpp"
-#include "draws.hpp"
+#include "direct/screen_pass.hpp"
+#include "geometry/draws.hpp"
 #include "gpu.hpp"
+#include "gpu/compute.hpp"
 #include "kAoTrace.h"
 #include "kLocalVisibility.h"
 #include "kSunVisibility.h"
-#include "screen_pass.hpp"
 #include "textures.hpp"
 
 namespace ff7rt::test {

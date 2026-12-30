@@ -1,8 +1,8 @@
-// The AO pass's compute forms (src/ao.hlsl, Trace and its DETAIL variant) for the offline tests (tests/ao_test.cpp,
-// tests/probes_test.cpp): sun_shadow.hlsl's compute bindings without its light (the table t0-t2: the scene depth and
-// G-buffers A and B; t3-t6: the scene's TLAS, records, UV soup and masks; Out u0; the View b1; the constants b0
-// space99, as the game form's (src/screen_pass.cpp, PackConstants) with Out's pitch in [4]; Detail u1).
-// SPDX-License-Identifier: MIT
+// The AO pass's compute forms (src/direct/ao.hlsl, Trace and its DETAIL variant) for the offline tests
+// (tests/ao_test.cpp, tests/probes_test.cpp): sun_shadow.hlsl's compute bindings without its light (the table t0-t2:
+// the scene depth and G-buffers A and B; t3-t6: the scene's TLAS, records, UV soup and masks; Out u0; the View b1; the
+// constants b0 space99, as the game form's (src/direct/screen_pass.cpp, PackConstants) with Out's pitch in [4]; Detail
+// u1). SPDX-License-Identifier: MIT
 
 #pragma once
 
@@ -11,11 +11,11 @@
 #include <string>
 #include <vector>
 
-#include "compute.hpp"
+#include "direct/screen_pass.hpp"
 #include "gpu.hpp"
+#include "gpu/compute.hpp"
 #include "kAoTrace.h"
 #include "kAoTraceDetail.h"
-#include "screen_pass.hpp"
 
 namespace ff7rt::test {
 

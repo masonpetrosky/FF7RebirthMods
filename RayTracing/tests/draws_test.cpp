@@ -1,9 +1,9 @@
-// Offline test of the character and prop passes (src/draws.cpp, src/draw_geometry.hlsl) on the 177 draws of Kalm's
-// base pass (tools/export_draws_reference.py: each draw's inputs and RenderDoc's clip positions; the CPU reference
-// tools/check_draws_reference.py rebuilds them all within 1.9e-7). The inputs go into buffers as the game had them:
-// the static vertex, index and skin data in default-heap buffers (COMMON between submissions) at their offsets modulo
-// 256, the bones, Primitive and View constants and the instance IDs in upload buffers, BoneMatrices and the GPU scene
-// through descriptors.
+// Offline test of the character and prop passes (src/geometry/draws.cpp, src/geometry/draw_geometry.hlsl) on the 177
+// draws of Kalm's base pass (tools/export_draws_reference.py: each draw's inputs and RenderDoc's clip positions; the
+// CPU reference tools/check_draws_reference.py rebuilds them all within 1.9e-7). The inputs go into buffers as the game
+// had them: the static vertex, index and skin data in default-heap buffers (COMMON between submissions) at their
+// offsets modulo 256, the bones, Primitive and View constants and the instance IDs in upload buffers, BoneMatrices and
+// the GPU scene through descriptors.
 //   0. The game's whole table of its props is copied as it is (scene_places.h).
 //   1. Every section's geometry pass into one soup, a BLAS per section (characters allow updates), every instance,
 //      the TLAS.
@@ -21,7 +21,7 @@
 // Exit code 0 when all of it holds and the debug layer reports no errors.
 // SPDX-License-Identifier: MIT
 
-#include "draws.hpp"
+#include "geometry/draws.hpp"
 
 #include <algorithm>
 #include <array>
@@ -32,12 +32,12 @@
 #include <string>
 #include <vector>
 
-#include "accel.hpp"
-#include "compute.hpp"
 #include "fake_draws.hpp"
+#include "geometry/scene_places.h"
 #include "gpu.hpp"
+#include "gpu/accel.hpp"
+#include "gpu/compute.hpp"
 #include "ray_passes.hpp"
-#include "scene_places.h"
 
 namespace {
 

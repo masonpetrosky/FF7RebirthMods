@@ -1,7 +1,7 @@
-// The direct light over sequences of frames (src/direct_light.hlsl), on fit_seen_test's wall: what the pass keeps of
-// the lamps seen (direct_guide.hlsli) must not show when the light changes. The in-game chain runs whole: the kept lamp
-// list with its marks (lamps::KeptList), its upload and remap, the shader's lists. Every picture is judged against the
-// same place lit without any list, over many frames (the reference).
+// The direct light over sequences of frames (src/direct/direct_light.hlsl), on fit_seen_test's wall: what the pass
+// keeps of the lamps seen (direct_guide.hlsli) must not show when the light changes. The in-game chain runs whole: the
+// kept lamp list with its marks (lamps::KeptList), its upload and remap, the shader's lists. Every picture is judged
+// against the same place lit without any list, over many frames (the reference).
 //   - standing still, a shadow's soft edge keeps its light, whether what casts it is scenery or something that moves;
 //   - a camera cut, a lamp switched on, off, brighter or moved, and a shadow that comes or goes are whole in their
 //     first frame;
@@ -23,14 +23,14 @@
 #include <utility>
 #include <vector>
 
-#include "direct_light.hpp"
+#include "direct/direct_light.hpp"
+#include "direct/sun_scale.hpp"
+#include "geometry/scene_fit.hpp"
 #include "gpu.hpp"
-#include "lamps.hpp"
-#include "probes.hpp"
-#include "scene_fit.hpp"
-#include "sun_scale.hpp"
+#include "gpu/view_layout.h"
+#include "indirect/probes.hpp"
+#include "lamps/lamps.hpp"
 #include "textures.hpp"
-#include "view_layout.h"
 
 namespace ff7rt::test {
 

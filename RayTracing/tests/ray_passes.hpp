@@ -1,7 +1,7 @@
 // The offline tests' own passes over acceleration structures: TLAS instances from a list of control points
 // (tests/accel_instances.hlsl, an implementation of the game's transform of its own, independent of the add-on's
-// src/group_instances.hlsl) and closest-hit rays (tests/ray_test.hlsl), for tests/rt_test.cpp and tests/draws_test.cpp.
-// SPDX-License-Identifier: MIT
+// src/capture/group_instances.hlsl) and closest-hit rays (tests/ray_test.hlsl), for tests/rt_test.cpp and
+// tests/draws_test.cpp. SPDX-License-Identifier: MIT
 
 #pragma once
 

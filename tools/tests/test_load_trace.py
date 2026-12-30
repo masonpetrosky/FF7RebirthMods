@@ -51,7 +51,7 @@ def require_current(build_dir: Path) -> None:
         "output RayTracing/CMakeFiles/build_info doesn't exist",
         "RayTracing/build_info.h is dirty",
         *(
-            f"RayTracing/CMakeFiles/RayTracingPart.dir/src/{unit}.cpp.obj is dirty"
+            f"RayTracing/CMakeFiles/RayTracingPart.dir/src/addon/{unit}.cpp.obj is dirty"
             for unit in ("addon", "addon_diagnostics", "addon_settings")
         ),
     }

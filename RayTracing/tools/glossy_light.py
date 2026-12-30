@@ -1,6 +1,6 @@
 """glossy_light.py RESHADE_LOG [SETTLE_SECONDS]: the light ledger of the characters' glossy hold over a filmed run.
 
-Sums the add-on's "Glossy light" lines (each: 64 frames; src/reflections.hpp, LightSums) that lie within the log's
+Sums the add-on's "Glossy light" lines (each: 64 frames; src/water/reflections.hpp, LightSums) that lie within the log's
 last frame capture, from SETTLE_SECONDS (default 1.6) after its start (a line's frames end at its time): the traced
 level, the means kept against it (a hold that loses or invents light shows here: 1.000 keeps what the rays bring), the
 means' change a frame, and the rays' pixels / light by their brightness against the mean kept.

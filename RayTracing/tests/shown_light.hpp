@@ -1,7 +1,7 @@
-// What a surface shows of the bounced light (src/shown_light.hlsli): ours, whole, with the player's lift; and the day's
-// part of it as an eye sees it that has adjusted to the place: raised as much as that where it is dark, hardly where
-// the day lies bright, never less than it is, and as much whether a ray brings it as a mirror's, as a rough surface's
-// or as anything between. SPDX-License-Identifier: MIT
+// What a surface shows of the bounced light (src/lighting/shown_light.hlsli): ours, whole, with the player's lift; and
+// the day's part of it as an eye sees it that has adjusted to the place: raised as much as that where it is dark,
+// hardly where the day lies bright, never less than it is, and as much whether a ray brings it as a mirror's, as a
+// rough surface's or as anything between. SPDX-License-Identifier: MIT
 
 #pragma once
 
@@ -14,8 +14,8 @@
 #include <string>
 #include <vector>
 
-#include "compute.hpp"
 #include "gpu.hpp"
+#include "gpu/compute.hpp"
 #include "kShownLight.h"
 
 namespace ff7rt::test {

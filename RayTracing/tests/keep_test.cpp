@@ -36,8 +36,8 @@
 #include <string>
 #include <vector>
 
+#include "geometry/scene_fit.hpp"
 #include "kalm_scene.hpp"
-#include "scene_fit.hpp"
 
 namespace {
 

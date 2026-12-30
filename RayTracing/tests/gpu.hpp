@@ -23,7 +23,7 @@
 #include <string>
 #include <vector>
 
-#include "gpu_crash.hpp"
+#include "gpu/gpu_crash.hpp"
 
 namespace ff7rt::test {
 

@@ -1312,7 +1312,7 @@ the river. The ship deck, moving cameras, nearby water and frame cost remain
 untested with this change. Keep 0.1.2 installed.
 
 For a disposable checkout, redirect the output of RayTracing/tools/archive/ocean_trial.py
-to a temporary file, then substitute it for RayTracing/src/water_patch.cpp
+to a temporary file, then substitute it for RayTracing/src/water/water_patch.cpp
 in that checkout only. Build water_patch_test and FF7RebirthModsLighting.
 The generator targets one shader hash and the local DXC numbering, unsuitable
 for shipping. Check against guided-rt/river-water/eid_5774/shader_Pixel.bin

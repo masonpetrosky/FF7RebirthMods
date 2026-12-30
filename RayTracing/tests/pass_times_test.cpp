@@ -1,16 +1,16 @@
-// PassTimes (src/pass_times.hpp): spikes and a window's numbers on given times, as sessions 20 and 21 had them (the
+// PassTimes (src/gpu/pass_times.hpp): spikes and a window's numbers on given times, as sessions 20 and 21 had them (the
 // sun's pass about 0.32 ms a present, then a stretch averaging 2.7 ms).
 // SPDX-License-Identifier: MIT
 
-#include "pass_times.hpp"
+#include "gpu/pass_times.hpp"
 
 #include <cmath>
 #include <cstdio>
 #include <random>
 #include <string>
 
-#include "frame_clock.hpp"
-#include "frame_spikes.hpp"
+#include "gpu/frame_clock.hpp"
+#include "gpu/frame_spikes.hpp"
 
 int main() {
   int wrong = 0;
@@ -84,9 +84,9 @@ int main() {
   for (int i = 0; i < 10; ++i) early.Add(0.2);
   check(!early.Add(5.0), "a spike before kRecent passes are known");
 
-  // FrameSpikes (src/frame_spikes.hpp): presents of 11.6 ms +-10% with three late ones, each with the frame's values.
-  // Value 0 stands for our callbacks' time: 2 ms a frame, 9 ms in the first late one (ours), 2 ms in the others (the
-  // game's own).
+  // FrameSpikes (src/gpu/frame_spikes.hpp): presents of 11.6 ms +-10% with three late ones, each with the frame's
+  // values. Value 0 stands for our callbacks' time: 2 ms a frame, 9 ms in the first late one (ours), 2 ms in the others
+  // (the game's own).
   ff7rt::FrameSpikes frames;
   std::uniform_real_distribution<double> frame_jitter(0.9, 1.1);
   int frame_spikes = 0;

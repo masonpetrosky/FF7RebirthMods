@@ -1,4 +1,4 @@
-# The probes' pixel sampling (src/probes.hlsl: ProbesIrradiance, CascadeIrradiance, SampleDistance, SampleIrradiance)
+# The probes' pixel sampling (src/indirect/probes.hlsl: ProbesIrradiance, CascadeIrradiance, SampleDistance, SampleIrradiance)
 # on the CPU, from probes_test --light-only's dump, vectorised over points, with every probe's terms kept for a look
 # (docs/recon.md, "The deck's teeth offline": on the market's deck pixels the GPU's light to 1e-7 at the median,
 # tools/probes_validate.py). Keep it in step with probes.hlsl.

@@ -10,7 +10,7 @@ Checks structural invariants that are cheap to verify statically before building
      shipped one (RayTracing/docs/plan.md, stage 8 item 1).
   4. Shipping shader hygiene: every concrete shader() in RayTracing/CMakeLists.txt is #included by RayTracing/src/.
   5. Cross-addon links: every Link<*Fn> in common/links.hpp has a static_assert signature check in a mod.
-  6. DRED crash markers: every enum value in RayTracing/src/gpu_crash.hpp has a MarkerName() case in gpu_crash.cpp.
+  6. DRED crash markers: every enum value in RayTracing/src/gpu/gpu_crash.hpp has a MarkerName() case in gpu_crash.cpp.
   7. Context & map hygiene: CLAUDE.md files stay <= 60 lines and 9,000 bytes, RayTracing/docs/state.md <= 7,000
      bytes, and every path
      listed in RayTracing/docs/map.md and tools/README.md exists on disk.
@@ -325,21 +325,21 @@ def check_links() -> list[str]:
 
 def check_dred_markers() -> list[str]:
     errors: list[str] = []
-    hpp = (ROOT / "RayTracing" / "src" / "gpu_crash.hpp").read_text(encoding="utf-8", errors="ignore")
-    cpp = (ROOT / "RayTracing" / "src" / "gpu_crash.cpp").read_text(encoding="utf-8", errors="ignore")
+    hpp = (ROOT / "RayTracing" / "src" / "gpu" / "gpu_crash.hpp").read_text(encoding="utf-8", errors="ignore")
+    cpp = (ROOT / "RayTracing" / "src" / "gpu" / "gpu_crash.cpp").read_text(encoding="utf-8", errors="ignore")
     enum_match = re.search(r"enum\s+class\s+Marker\s*:\s*uint8_t\s*\{([^}]+)\}", hpp, re.S)
     if not enum_match:
-        return ["RayTracing/src/gpu_crash.hpp: could not locate enum class Marker"]
+        return ["RayTracing/src/gpu/gpu_crash.hpp: could not locate enum class Marker"]
     enum_vals = {int(val): name for name, val in re.findall(r"\b(k[A-Za-z0-9_]+)\s*=\s*(\d+)", enum_match.group(1))}
     switch_match = re.search(r"const\s+char\*\s+MarkerName\s*\([^)]*\)\s*\{([^}]+)\}", cpp, re.S)
     if not switch_match:
-        return ["RayTracing/src/gpu_crash.cpp: could not locate MarkerName()"]
+        return ["RayTracing/src/gpu/gpu_crash.cpp: could not locate MarkerName()"]
     case_vals = {int(v) for v in re.findall(r"\bcase\s+(\d+)\s*:", switch_match.group(1))}
     for val, name in sorted(enum_vals.items()):
         if val not in case_vals:
-            errors.append(f"RayTracing/src/gpu_crash.cpp: Marker::{name} ({val}) missing case in MarkerName()")
+            errors.append(f"RayTracing/src/gpu/gpu_crash.cpp: Marker::{name} ({val}) missing case in MarkerName()")
     for val in sorted(case_vals - set(enum_vals)):
-        errors.append(f"RayTracing/src/gpu_crash.cpp: MarkerName() has case {val} with no Marker enum entry")
+        errors.append(f"RayTracing/src/gpu/gpu_crash.cpp: MarkerName() has case {val} with no Marker enum entry")
     return errors
 
 
@@ -447,12 +447,16 @@ def check_inventories() -> list[str]:
             if ref not in text:
                 errors.append(f"{folder}/{path.relative_to(base).as_posix()}: document in {index}")
     renderer = ROOT / "RayTracing"
-    index_paths = set(MAP_PATH_RE.findall((renderer / "docs/map.md").read_text(encoding="utf-8")))
-    for shader in sorted((renderer / "src").rglob("*.hlsl")):
-        ref = shader.relative_to(renderer).as_posix()
+    source_map = (renderer / "docs/map.md").read_text(encoding="utf-8")
+    index_paths = set(MAP_PATH_RE.findall(source_map))
+    index_paths.update(re.findall(r"\]\(\.\./(src/[\w./-]+)\)", source_map))
+    for path in sorted((renderer / "src").rglob("*")):
+        if not path.is_file() or path.suffix not in {".h", ".hpp", ".cpp", ".hlsl", ".hlsli", ".in"}:
+            continue
+        ref = path.relative_to(renderer).as_posix()
         if ref not in index_paths:
-            errors.append(f"{ref}: document the shader in RayTracing/docs/map.md")
-    toggles = (ROOT / "RayTracing/src/capture_toggles.cpp").read_text(encoding="utf-8")
+            errors.append(f"{ref}: document the source in RayTracing/docs/map.md")
+    toggles = (ROOT / "RayTracing/src/addon/capture_toggles.cpp").read_text(encoding="utf-8")
     getter, separator, setter = toggles.partition("bool CaptureSetToggle(")
     reads, writes = [set(re.findall(r'name == "(\w+)"', block)) for block in (getter, setter)]
     if not separator or not reads or reads != writes:

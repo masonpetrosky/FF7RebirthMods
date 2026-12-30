@@ -1,10 +1,10 @@
-// Offline test of the GPU cut (src/capture_cut.hlsl) on real game data: the culling arrays of a chain's rendering
-// groups and the Python cut of every mesh (tools/export_cut_reference.py writes both into one folder): Kalm's (meshes
-// with the LOD hierarchy) and the cruise ship's capture 7739's groups whose prefabs have none (flat meshes, session
-// 31). The prefabs (g<g>_primitive_infos.bin) are given when the folder has them. cut_test <folder> [--gbv]: for each
-// group g<g>_*.bin found, runs the cut, reads it back and compares every mesh's meshlet set with g<g>_expected.bin
-// (every entry of a mesh's run must name that mesh), with the Direct3D 12 debug layer. Exit code 0 when every mesh
-// matches. SPDX-License-Identifier: MIT
+// Offline test of the GPU cut (src/capture/capture_cut.hlsl) on real game data: the culling arrays of a chain's
+// rendering groups and the Python cut of every mesh (tools/export_cut_reference.py writes both into one folder): Kalm's
+// (meshes with the LOD hierarchy) and the cruise ship's capture 7739's groups whose prefabs have none (flat meshes,
+// session 31). The prefabs (g<g>_primitive_infos.bin) are given when the folder has them. cut_test <folder> [--gbv]:
+// for each group g<g>_*.bin found, runs the cut, reads it back and compares every mesh's meshlet set with
+// g<g>_expected.bin (every entry of a mesh's run must name that mesh), with the Direct3D 12 debug layer. Exit code 0
+// when every mesh matches. SPDX-License-Identifier: MIT
 
 #include <algorithm>
 #include <cstdio>
@@ -13,7 +13,7 @@
 #include <string>
 #include <vector>
 
-#include "capture.hpp"
+#include "capture/capture.hpp"
 #include "gpu.hpp"
 
 namespace {

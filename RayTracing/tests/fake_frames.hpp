@@ -16,13 +16,13 @@
 #include <string>
 #include <vector>
 
-#include "capture_manager.hpp"
-#include "compute.hpp"
+#include "capture/capture_manager.hpp"
 #include "fake_draws.hpp"
 #include "fake_game.hpp"
 #include "gpu.hpp"
+#include "gpu/compute.hpp"
+#include "gpu/view_layout.h"
 #include "textures.hpp"
-#include "view_layout.h"
 
 namespace ff7rt::test {
 

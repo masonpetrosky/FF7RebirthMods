@@ -1,14 +1,14 @@
-// What src/light_shape.hlsli reads off a probe's texels and makes of it, for tests/light_shape.hpp's lights: four at a
+// What src/lighting/light_shape.hlsli reads off a probe's texels and makes of it, for tests/light_shape.hpp's lights: four at a
 // time, one in each channel.
 // SPDX-License-Identifier: MIT
 
-#include "view_layout.h"
+#include "gpu/view_layout.h"
 cbuffer View : register(b0) {
   float4 ViewRows[FF7RT_VIEW_ROWS];  // (nothing here reads them)
 };
-#include "octahedron.hlsli"
-#include "light_shape.hlsli"
-#include "view_point.hlsli"
+#include "lighting/octahedron.hlsli"
+#include "lighting/light_shape.hlsli"
+#include "gpu/view_point.hlsli"
 
 struct Query {
   float4 texels[36];  // the light on a surface facing each texel's way (nits)

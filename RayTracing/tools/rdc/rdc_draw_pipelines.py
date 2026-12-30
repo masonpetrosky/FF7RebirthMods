@@ -1,5 +1,5 @@
 """The game's character (skinned) and GPU scene draw pipelines in a capture, for tests/draw_pipelines_test.cpp: the
-add-on's own recognition (src/draw_pipelines.cpp) run on the very shaders and input layouts it meets in game
+add-on's own recognition (src/geometry/draw_pipelines.cpp) run on the very shaders and input layouts it meets in game
 (RenderDoc's embedded Python).
 
 Run with ..\\tools\\rdc.sh tools/rdc_draw_pipelines.py and:

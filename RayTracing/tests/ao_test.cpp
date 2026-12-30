@@ -1,9 +1,9 @@
-// Offline test of the ray-traced ambient occlusion (src/ao.hlsl; docs/plan.md, "Stage 3", its checks and results) on
-// the Kalm frame's scene (tests/kalm_scene.hpp: Kalm's groups 12-13 and its characters and props in the last check's
-// TLAS), against the game's AO texture of the same frame: our AO converged against 1,024 rays a pixel; the masked
-// materials' holes; no halos at silhouettes; contact with characters and props (none lost to the biases, darker than
-// open ground at least as much as the game's); the AO pass in game form (src/screen_pass.cpp) against the compute
-// form, alone and in a frame of its own. (Until 2026-11-21 these were tests/sun_shadow_test.cpp's, with --ao.)
+// Offline test of the ray-traced ambient occlusion (src/direct/ao.hlsl; docs/plan.md, "Stage 3", its checks and
+// results) on the Kalm frame's scene (tests/kalm_scene.hpp: Kalm's groups 12-13 and its characters and props in the
+// last check's TLAS), against the game's AO texture of the same frame: our AO converged against 1,024 rays a pixel; the
+// masked materials' holes; no halos at silhouettes; contact with characters and props (none lost to the biases, darker
+// than open ground at least as much as the game's); the AO pass in game form (src/direct/screen_pass.cpp) against the
+// compute form, alone and in a frame of its own. (Until 2026-11-21 these were tests/sun_shadow_test.cpp's, with --ao.)
 // ao_test <survey reference> <depth folder> <View cbuffer> <draws reference> <G-buffer A raw> <G-buffer B raw>
 //         <the game's AO, R8 raw> [--gbv] [--game-radius] [--bias-sweep] [--ao-images <prefix>] [--more <survey>]...
 //         [--scratch <MB>]
@@ -23,13 +23,13 @@
 #include <vector>
 
 #include "ao_trace.hpp"
-#include "capture_manager.hpp"
-#include "compute.hpp"
+#include "capture/capture_manager.hpp"
+#include "direct/screen_pass.hpp"
+#include "gpu/compute.hpp"
+#include "gpu/view_layout.h"
 #include "kalm_scene.hpp"
 #include "pixel_pass.hpp"
-#include "screen_pass.hpp"
 #include "textures.hpp"
-#include "view_layout.h"
 
 namespace {
 
@@ -479,12 +479,12 @@ int main(int argc, char** argv) {
     in.masks = manager.masks()->GetGPUVirtualAddress();
     manager.AlphaLimits(in.alpha_limits);
 
-    // The AO in game form (src/screen_pass.cpp, ao.hlsl's AoPS) against the compute form, traced again here: frame
-    // 0's 2 rays a pixel, mapped by a strength and a power other
-    // than 1 (the map's own code runs), into an R8 texture holding the game's AO, inside the stand-in for the game's
-    // light draw with its scissor 16 pixels inside the texture: our pass covers the resolve's viewport (the whole
-    // texture) and the game's scissor is back for its draw. Every texel within the GPU's rounding to 8 bits of the
-    // compute form's (the same rays: a ray that hit or missed in only one form moves a texel by more).
+    // The AO in game form (src/direct/screen_pass.cpp, ao.hlsl's AoPS) against the compute form, traced again here:
+    // frame 0's 2 rays a pixel, mapped by a strength and a power other than 1 (the map's own code runs), into an R8
+    // texture holding the game's AO, inside the stand-in for the game's light draw with its scissor 16 pixels inside
+    // the texture: our pass covers the resolve's viewport (the whole texture) and the game's scissor is back for its
+    // draw. Every texel within the GPU's rounding to 8 bits of the compute form's (the same rays: a ray that hit or
+    // missed in only one form moves a texel by more).
     if (ao_on) {
       const std::vector<float> ao_one = ao_trace(2, 0);
       ao_in = in;

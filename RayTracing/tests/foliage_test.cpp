@@ -4,8 +4,8 @@
 #include <cstdio>
 #include <fstream>
 
-#include "compute.hpp"
 #include "gpu.hpp"
+#include "gpu/compute.hpp"
 #include "kFoliageTest.h"
 
 int main() {

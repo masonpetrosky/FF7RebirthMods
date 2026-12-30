@@ -23,12 +23,12 @@
 #include <utility>
 #include <vector>
 
-#include "compute.hpp"
+#include "gpu/compute.hpp"
 #include "own_rays.hpp"
 #include "player_measures.hpp"
 #include "probes_test.hpp"
-#include "reflections.hpp"
 #include "textures.hpp"
+#include "water/reflections.hpp"
 
 namespace ff7rt::probes_test {
 namespace {

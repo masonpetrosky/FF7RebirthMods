@@ -17,7 +17,7 @@
 #include <utility>
 #include <vector>
 
-#include "lamps.hpp"
+#include "lamps/lamps.hpp"
 
 using namespace ff7rt::lamps;
 namespace fs = std::filesystem;

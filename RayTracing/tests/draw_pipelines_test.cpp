@@ -1,20 +1,19 @@
 // Offline check of the add-on's own recognition of the game's character (skinned) and GPU scene draw pipelines
-// (src/draw_pipelines.cpp: ClassifyDrawShader and DrawLayoutOf, as the add-on asks them at each pipeline's creation) on
-// the captures' own shaders and input layouts (tools/rdc_draw_pipelines.py): every pipeline of the base pass and of the
-// shadow passes must be recognized as what it draws, with the shadow pass flag right and a layout our passes can read
-// that names the very streams RenderDoc reads for its draws (what the offline tests of the capture use). The other
-// pipelines (the depth prepass and the like, never taken) are listed only. Session 16 found what the capture tests
-// could not: no character's shadow pass pipeline was recognized in game (their shaders bind no PreviousBoneMatrices).
-// Whether it cuts its draws out by their mask (DrawLayout::cut_out) must be what dxcompiler's disassembly of its
-// pixel shader says: it reads the mask and discards. And the buffer a prop's vertex shader fetches its UVs from with
-// the constants it fetches them by (DrawLayout::uv_fetch, vertex_factory) must be where the disassembly of that shader
-// has them, whenever its pixel shader reads a mask. And of a character's section the shading model its base pass
-// writes (DrawLayout::model) must be the one the disassembly has, found another way; and the second texture that cuts
-// fur out (DrawLayout::strands) the one the material's own names say.
-// draw_pipelines_test <dxcompiler folder> <pipelines folder>... Exit code 0 when every base and shadow pipeline is.
-// SPDX-License-Identifier: MIT
+// (src/geometry/draw_pipelines.cpp: ClassifyDrawShader and DrawLayoutOf, as the add-on asks them at each pipeline's
+// creation) on the captures' own shaders and input layouts (tools/rdc_draw_pipelines.py): every pipeline of the base
+// pass and of the shadow passes must be recognized as what it draws, with the shadow pass flag right and a layout our
+// passes can read that names the very streams RenderDoc reads for its draws (what the offline tests of the capture
+// use). The other pipelines (the depth prepass and the like, never taken) are listed only. Session 16 found what the
+// capture tests could not: no character's shadow pass pipeline was recognized in game (their shaders bind no
+// PreviousBoneMatrices). Whether it cuts its draws out by their mask (DrawLayout::cut_out) must be what dxcompiler's
+// disassembly of its pixel shader says: it reads the mask and discards. And the buffer a prop's vertex shader fetches
+// its UVs from with the constants it fetches them by (DrawLayout::uv_fetch, vertex_factory) must be where the
+// disassembly of that shader has them, whenever its pixel shader reads a mask. And of a character's section the shading
+// model its base pass writes (DrawLayout::model) must be the one the disassembly has, found another way; and the second
+// texture that cuts fur out (DrawLayout::strands) the one the material's own names say. draw_pipelines_test <dxcompiler
+// folder> <pipelines folder>... Exit code 0 when every base and shadow pipeline is. SPDX-License-Identifier: MIT
 
-#include "draw_pipelines.hpp"
+#include "geometry/draw_pipelines.hpp"
 
 #include <cstdint>
 #include <cstdio>

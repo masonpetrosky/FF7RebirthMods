@@ -1,6 +1,6 @@
-// The lamps found in the picture (src/found_lamps.hpp): when what glows becomes one, where it stands and how strong it
-// is, and when it goes; and what the kept list gives it (src/lamp_lift.hpp).
-// SPDX-License-Identifier: MIT
+// The lamps found in the picture (src/lamps/found_lamps.hpp): when what glows becomes one, where it stands and how
+// strong it is, and when it goes; and what the kept list gives it (src/lamps/lamp_lift.hpp). SPDX-License-Identifier:
+// MIT
 
 #pragma once
 
@@ -11,8 +11,8 @@
 #include <string>
 #include <vector>
 
-#include "found_lamps.hpp"
-#include "lamp_scan.h"
+#include "lamps/found_lamps.hpp"
+#include "lamps/lamp_scan.h"
 
 namespace ff7rt::test {
 
@@ -278,9 +278,9 @@ void CheckFoundLamps(Check&& check) {
   check(hung.given.size() == 3 && hung.lamps.copies() == 2 && asks == 1,
         "a lamp's copies are not lamps, or it is asked too often");
   if (hung.given.size() == 3) {
-    const Lamp *first = by(hung, 0), *second = by(hung, 885), *turned = by(hung, 1770);
-    check(first && second && about(lamps::Candela(*second), lamps::Candela(*first)) &&
-              std::fabs(first->position[2] - second->position[2]) < 0.1f && second->key != first->key,
+    const Lamp *original = by(hung, 0), *second = by(hung, 885), *turned = by(hung, 1770);
+    check(original && second && about(lamps::Candela(*second), lamps::Candela(*original)) &&
+              std::fabs(original->position[2] - second->position[2]) < 0.1f && second->key != original->key,
           "a copy is not as strong as its lamp, or not where that would be");
     check(turned && std::fabs(turned->position[0] - kHall[0] - 1770 - rule.before * std::sin(1.2f)) < 0.1f &&
               std::fabs(turned->position[2] - kHall[2] + rule.before * std::cos(1.2f)) < 0.1f,
@@ -297,8 +297,8 @@ void CheckFoundLamps(Check&& check) {
   for (int i = 0; i < 240; ++i) asked(hung, all_of_it);
   check(hung.given.size() == 2 && !by(hung, 885) && hung.lamps.copies() == 0,
         "a copy that is seen dark is still a lamp, or comes again by its kind");
-  if (const Lamp *first = by(hung, 0), *seen = by(hung, 1770); first && seen)
-    check(about(lamps::Candela(*seen), 0.5f * lamps::Candela(*first), 0.03f),
+  if (const Lamp *original = by(hung, 0), *seen = by(hung, 1770); original && seen)
+    check(about(lamps::Candela(*seen), 0.5f * lamps::Candela(*original), 0.03f),
           "a copy that is seen goes on by its kind");
   hung.glows.push_back(hangs(885, 20));
   for (int i = 0; i < 30; ++i) asked(hung, all_of_it);
@@ -374,8 +374,9 @@ void CheckFoundLamps(Check&& check) {
       one[0].times, one[0].reach, one[0].soft, strong[0].times, strong[0].reach, strong[0].soft);
   // (At the end of its reach a white surface has `seen` of the picture's white by it.)
   const double seen_at = 1e4 * 200 / (3.14159265 * one[0].reach * one[0].reach) / kShip;
-  check(one[0].times == 1 && about(seen_at, lift.seen) && one[0].soft == lift.soft && strong[0].times == 1 &&
-            strong[1].times == 1 && strong[0].reach == lift.farther * lift.reach && strong[0].soft > 2 * lift.soft,
+  check(one[0].times == 1 && about(static_cast<float>(seen_at), lift.seen) && one[0].soft == lift.soft &&
+            strong[0].times == 1 && strong[1].times == 1 && strong[0].reach == lift.farther * lift.reach &&
+            strong[0].soft > 2 * lift.soft,
         "a found lamp is not given its light as far as it is seen, or a strong one from no larger source");
   Lamp games = found(0, 20, 0), record = found(0, 2000, 1);
   games.inv_radius = 1.0f / 60;

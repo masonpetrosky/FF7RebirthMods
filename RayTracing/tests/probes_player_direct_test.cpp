@@ -1,7 +1,7 @@
-// Path tracing's direct light (src/direct_light.hpp) on a real frame as the add-on records it at the game's composite
-// (addon_passes_gi.cpp, AtCompositeDirect): by the composite's own bindings, with the frame's lamps, its sun and the
-// view's marks. Our scene is the whole frame's (tests/gi_scene.hpp). Times, noise by what is lit, and that a cut's
-// first frame is as bright as the frames after it. SPDX-License-Identifier: MIT
+// Path tracing's direct light (src/direct/direct_light.hpp) on a real frame as the add-on records it at the game's
+// composite (addon_passes_gi.cpp, AtCompositeDirect): by the composite's own bindings, with the frame's lamps, its sun
+// and the view's marks. Our scene is the whole frame's (tests/gi_scene.hpp). Times, noise by what is lit, and that a
+// cut's first frame is as bright as the frames after it. SPDX-License-Identifier: MIT
 
 #include <algorithm>
 #include <cmath>
@@ -12,10 +12,10 @@
 #include <string>
 #include <vector>
 
-#include "direct_light.hpp"
+#include "direct/direct_light.hpp"
+#include "geometry/scene_fit.hpp"
 #include "player_measures.hpp"
 #include "probes_test.hpp"
-#include "scene_fit.hpp"
 
 namespace ff7rt::probes_test {
 namespace {

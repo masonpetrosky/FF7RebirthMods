@@ -3,7 +3,7 @@
 A spec is a Python file with a dict VARIANTS, a variant each:
 
     VARIANTS = {
-        "solid": {"edits": [("probes_common.hlsli", "RAY_FLAG_NONE, first", "RAY_FLAG_FORCE_OPAQUE, first")]},
+        "solid": {"edits": [("indirect/probes_common.hlsli", "RAY_FLAG_NONE, first", "RAY_FLAG_FORCE_OPAQUE, first")]},
         "least4": {"defines": ["MOVING_LEAST=4"], "passes": ["PathIndirectChar", "MovingUpdate"]},
         "own_rays": {"bounce_test": 1024, "passes": []},
         "each_its_ray": {"pairs": 0, "passes": []},
@@ -57,10 +57,26 @@ def compiler():
     return found[1].strip()
 
 
+def edit_path(folder: Path, name: str | Path) -> Path:
+    """Resolve a subsystem path or an older unambiguous basename in the copied source tree."""
+    name = Path(name)
+    if name.is_absolute() or name.drive or ".." in name.parts:
+        raise SystemExit(f"{name}: expected a path relative to src/")
+    path = folder / name
+    if len(name.parts) == 1:
+        matches = [p for p in folder.rglob("*") if p.name == name.name and p.is_file()]
+        if len(matches) != 1:
+            raise SystemExit(f"{name}: specify a unique path relative to src/")
+        path = matches[0]
+    if not path.is_file() or not path.resolve().is_relative_to(folder.resolve()):
+        raise SystemExit(f"{name}: no such file in the source copy")
+    return path
+
+
 def copy_with(edits, folder):
     shutil.copytree(ROOT / "src", folder, ignore=shutil.ignore_patterns("*.cpp"))
     for name, old, new in edits:
-        path = folder / name
+        path = edit_path(folder, name)
         text = path.read_text("utf-8").replace("\r\n", "\n")
         if text.count(old) != 1:
             raise SystemExit(f"{name}: the text to replace is there {text.count(old)} times, not once: {old[:80]!r}")

@@ -146,7 +146,7 @@ reference](archive/settings-20261220.md) for historical names.
   Each shot gives the number of new and moved lamps, the peak number of undrawn lamps still
   emitting light (including fades), and the brightest of those at that moment.
 * `BounceTest` (0) holds the light caches to an earlier build's ways for a whole session, a
-  bit each (`SetBounceTest` in `src/probes.hpp`, `kKeepLastShot` in `src/addon_state.hpp`):
+  bit each (`SetBounceTest` in `src/indirect/probes.hpp`, `kKeepLastShot` in `src/addon/addon_state.hpp`):
   `128` keeps the last shot's light over a camera cut, `256` leaves the probes to their usual
   turns in a cut's first frame, `512` gives those round the people in the picture no updates
   of their own after it, `1024` has every ray that meets a character, a prop or a ride light

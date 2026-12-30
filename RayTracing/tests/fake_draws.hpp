@@ -17,9 +17,9 @@
 #include <utility>
 #include <vector>
 
-#include "capture_manager.hpp"
-#include "draw_pipelines.hpp"
-#include "draws.hpp"
+#include "capture/capture_manager.hpp"
+#include "geometry/draw_pipelines.hpp"
+#include "geometry/draws.hpp"
 #include "gpu.hpp"
 #include "textures.hpp"
 

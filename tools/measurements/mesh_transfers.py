@@ -7,7 +7,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import NamedTuple
 
-# Window and Event in RayTracing/src/mesh_views.hpp. Stamps increase across all lists.
+# Window and Event in RayTracing/src/geometry/mesh_views.hpp. Stamps increase across all lists.
 ROW = struct.Struct("<5Q2I")
 MAGIC = 0x3156554D
 BARRIER, READ, WRITE, SUBMIT, CREATE, DESTROY = range(1, 7)

@@ -1,19 +1,18 @@
-// Offline test of our passes at the game's environment passes (src/game_survey.hlsl, src/survey.cpp) on fake game
-// tables: the views of the Kalm chain 2570/2600/2622 and its base pass 11450, laid out in a shader-visible heap the
-// way the game's tables are (one table per resource; arrays one descriptor per rendering group), every descriptor past
-// the dumped groups left uninitialized so GPU-based validation reports any read of an element the dispatch does not
-// reference (tools/export_survey_reference.py writes the views and the expected answers).
-// survey_test <folder> [--gbv | --time]: per pass kind, the survey must find the referenced groups, their fingerprints
-// (the same in every kind), array sizes and (base pass) origins exactly as computed in Python; copy requests must copy
-// every array bit for bit and report found / not here / sizes differ / out of the arena exactly; a second run must
-// skip the done requests. Also replace one UV stream under unchanged mesh sizes and check which triangles consume it.
-// Exit code 0 when all of it holds and the debug layer reports no errors. --time (no debug
-// layer) also times each kind's survey without requests on the idle GPU, alone and ten in a row in one list: what a
-// survey costs by itself, against the GPU time the game's log gives a survey in game (its barriers wait for the game's
-// work before it).
+// Offline test of our passes at the game's environment passes (src/capture/game_survey.hlsl, src/capture/survey.cpp) on
+// fake game tables: the views of the Kalm chain 2570/2600/2622 and its base pass 11450, laid out in a shader-visible
+// heap the way the game's tables are (one table per resource; arrays one descriptor per rendering group), every
+// descriptor past the dumped groups left uninitialized so GPU-based validation reports any read of an element the
+// dispatch does not reference (tools/export_survey_reference.py writes the views and the expected answers). survey_test
+// <folder> [--gbv | --time]: per pass kind, the survey must find the referenced groups, their fingerprints (the same in
+// every kind), array sizes and (base pass) origins exactly as computed in Python; copy requests must copy every array
+// bit for bit and report found / not here / sizes differ / out of the arena exactly; a second run must skip the done
+// requests. Also replace one UV stream under unchanged mesh sizes and check which triangles consume it. Exit code 0
+// when all of it holds and the debug layer reports no errors. --time (no debug layer) also times each kind's survey
+// without requests on the idle GPU, alone and ten in a row in one list: what a survey costs by itself, against the GPU
+// time the game's log gives a survey in game (its barriers wait for the game's work before it).
 // SPDX-License-Identifier: MIT
 
-#include "survey.hpp"
+#include "capture/survey.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -25,8 +24,8 @@
 #include <string>
 #include <vector>
 
+#include "geometry/mesh_views.hpp"
 #include "gpu.hpp"
-#include "mesh_views.hpp"
 
 namespace {
 

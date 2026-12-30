@@ -135,7 +135,7 @@ void RunChange(Context& ctx, Drift drift, const Stretch& stretch) {
   constexpr uint32_t kBefore = 1200, kEach = 8, kLong = 32, kSettled = 8;
   char what[16] = {};
   float times = 1;
-  if (std::sscanf(ctx.view_change.c_str(), "%15[a-z]=%f", what, &times) != 2) {
+  if (sscanf_s(ctx.view_change.c_str(), "%15[a-z]=%f", what, static_cast<unsigned>(sizeof(what)), &times) != 2) {
     ctx.check(false, "--view-change lamps, hidden or sun, =TIMES");
     return;
   }
@@ -198,8 +198,8 @@ void RunRoomView(Context& ctx, const std::string& view, size_t which) {
   constexpr const char* kNames[kParts] = {"colour", "sun", "lamps", "rest", "day", "eye", "where"};
   float at[3] = {}, yaw = 0, pitch = 0, across = 0;  // cm; degrees
   uint32_t width = 836, height = 470, frames = 256;
-  if (std::sscanf(view.c_str(), "%f,%f,%f,%f,%f,%f,%u,%u,%u", &at[0], &at[1], &at[2], &yaw, &pitch, &across, &width,
-                  &height, &frames) < 6 ||
+  if (sscanf_s(view.c_str(), "%f,%f,%f,%f,%f,%f,%u,%u,%u", &at[0], &at[1], &at[2], &yaw, &pitch, &across, &width,
+               &height, &frames) < 6 ||
       !(across > 1 && across < 170) || width == 0 || height == 0 || width > 3840 || height > 2160 || frames == 0) {
     ctx.check(false, "--view needs x,y,z,yaw,pitch,degrees across[,width,height[,frames]]");
     return;

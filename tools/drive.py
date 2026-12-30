@@ -19,7 +19,7 @@ left: a slow frame loses some of it); move=X,Y (the pointer, in the pixels of th
 opens ReShade's window, and what is clicked there goes back with the settings at the close); click, rightclick;
 wait=SECONDS; freeze, step=FPS, run (the game's clock: tools/game_clock.py);
 ini=SECTION/KEY=VALUE (in the installed ini, for an add-on key that reads it again);
-film=SEQUENCE (the frame capturer's, "name:frames:settle:toggles;...", waited for: RayTracing/src/frame_capture.hpp has
+film=SEQUENCE (the frame capturer's, "name:frames:settle:toggles;...", waited for: RayTracing/src/gpu/frame_capture.hpp has
 its rules; every step of it starts from the session's own settings, so each names its whole lighting and its own crop);
 big (this step's picture at full size as well). Esc is not among them: the Claude app takes it as its Stop.
 

@@ -19,10 +19,10 @@
 #include <thread>
 #include <vector>
 
-#include "accel.hpp"
-#include "capture.hpp"
-#include "compute.hpp"
+#include "capture/capture.hpp"
 #include "gpu.hpp"
+#include "gpu/accel.hpp"
+#include "gpu/compute.hpp"
 #include "ray_passes.hpp"
 
 namespace {

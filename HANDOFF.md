@@ -8,6 +8,10 @@ Start with `CLAUDE.md`, `RayTracing/CLAUDE.md` and [the look's rules](RayTracing
 
 [Development guide](docs/development.md) · [Renderer ownership](RayTracing/docs/map.md#runtime-ownership)
 
+The [renderer source map](RayTracing/docs/map.md#source-directories) covers the subsystem directories.
+Lighting callbacks separate draw routing, scene preparation, local shadows, lamp collection and reconstruction.
+Shader variant specs may use subsystem paths or unambiguous historical filenames.
+
 The [tools index](tools/README.md#directory-guide) maps commands to their new directories. Environment capture
 separates generation storage, rebuild scheduling, command recording, readbacks and fit feedback.
 A/B recovery journals temporary files before renaming them and preserves conflicts for a retry.

@@ -14,7 +14,7 @@
 #include <vector>
 
 #include "common/dxc.hpp"
-#include "dxil_names.hpp"
+#include "gpu/dxil_names.hpp"
 
 int main(int argc, char** argv) {
   if (argc < 4) {

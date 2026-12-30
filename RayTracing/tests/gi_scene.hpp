@@ -23,11 +23,11 @@
 
 #include "common/dxc.hpp"
 #include "dispatch_harness.hpp"
-#include "gi.hpp"
+#include "geometry/scene_fit.hpp"
+#include "gpu/view_layout.h"
+#include "indirect/gi.hpp"
 #include "kalm_scene.hpp"
-#include "scene_fit.hpp"
 #include "textures.hpp"
-#include "view_layout.h"
 
 namespace ff7rt::test {
 

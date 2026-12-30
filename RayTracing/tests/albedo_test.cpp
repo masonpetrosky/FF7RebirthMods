@@ -13,11 +13,11 @@
 //    within 1/255 a channel of the source's, every texel within 1/255 of that decode or of NVIDIA's (whose GPUs
 //    interpolate BC1 colours and BC4 metallic with integer weights, see tests/textures.hpp).
 //  - primary rays from the camera (tests/albedo_probe.hlsl) through every pixel's surface point: on environment pixels
-//    (the hit an environment instance within 10 cm of the depth's surface), our albedo at the hit (src/albedo.hlsli)
-//    against the G-buffer's (C's colour, sRGB, x (1 - B's metallic), both linear), the largest of the three channels'
-//    differences: median at most 0.02, 90th percentile at most 0.08 (a 64-texel tile against the full texture's
-//    detail); and below the same numbers for each material's mean colour in place of its texels (so the UVs pick the
-//    right texels);
+//    (the hit an environment instance within 10 cm of the depth's surface), our albedo at the hit
+//    (src/lighting/albedo.hlsli) against the G-buffer's (C's colour, sRGB, x (1 - B's metallic), both linear), the
+//    largest of the three channels' differences: median at most 0.02, 90th percentile at most 0.08 (a 64-texel tile
+//    against the full texture's detail); and below the same numbers for each material's mean colour in place of its
+//    texels (so the UVs pick the right texels);
 //  - coverage: at least 99% of those environment hits have their material's tile;
 //  - the pool over later rounds: its tiles in use stay the groups' own.
 // Then the characters' and props' sections (docs/plan.md, "Design: the characters and props"):
@@ -52,21 +52,21 @@
 #include <string>
 #include <vector>
 
-#include "capture_manager.hpp"
-#include "compute.hpp"
+#include "capture/capture_manager.hpp"
+#include "capture/survey.hpp"
 #include "fake_draws.hpp"
 #include "fake_frames.hpp"
 #include "fake_game.hpp"
 #include "gpu.hpp"
+#include "gpu/compute.hpp"
+#include "gpu/view_layout.h"
 #include "kAlbedoProbe.h"
 #include "kSectionFinalize.h"
 #include "kSectionSample.h"
 #include "kSrgbTable.h"
 #include "kalm_scene.hpp"
 #include "pixel_pass.hpp"
-#include "survey.hpp"
 #include "textures.hpp"
-#include "view_layout.h"
 
 namespace {
 
@@ -846,11 +846,11 @@ int main(int argc, char** argv) {
             Quantile(per_section, 0.9f) < Quantile(per_grey, 0.9f),
         "the sections' averages no nearer the G-buffer than the neutral grey");
 
-  // Environment meshes whose material has no tile (src/learned_albedo.hlsli; docs/plan.md, "A place first seen"): with
-  // every tile taken from the records, as before a place's capture lands, 256 frames' sampling (every pixel once) learn
-  // each seen mesh's colour from the G-buffer; primary rays on the environment's pixels then take it: on 99% of them,
-  // nearer the G-buffer than the neutral grey, and about as near as each material's mean colour from its tile (the
-  // learned colour is a mesh's blend of samples, an eighth a sample). The records are given back after.
+  // Environment meshes whose material has no tile (src/geometry/learned_albedo.hlsli; docs/plan.md, "A place first
+  // seen"): with every tile taken from the records, as before a place's capture lands, 256 frames' sampling (every
+  // pixel once) learn each seen mesh's colour from the G-buffer; primary rays on the environment's pixels then take it:
+  // on 99% of them, nearer the G-buffer than the neutral grey, and about as near as each material's mean colour from
+  // its tile (the learned colour is a mesh's blend of samples, an eighth a sample). The records are given back after.
   {
     uint32_t limits[3] = {};
     manager.AlphaLimits(limits);
@@ -923,8 +923,8 @@ int main(int argc, char** argv) {
     write_records(saved);
   }
 
-  // The game form: the AO pass at its stand-in draw samples one cell (its pixel shader, src/screen_pass.cpp) and must
-  // add exactly what the compute form adds there, both against a new check's scene (its BLASes current).
+  // The game form: the AO pass at its stand-in draw samples one cell (its pixel shader, src/direct/screen_pass.cpp) and
+  // must add exactly what the compute form adds there, both against a new check's scene (its BLASes current).
   {
     frames.Check("a check for the game form");
     const uint32_t cell = ff7rt::survey::SectionSampleCell(0);

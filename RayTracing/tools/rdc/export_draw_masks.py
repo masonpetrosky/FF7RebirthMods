@@ -17,7 +17,7 @@ d<eid>_fetch.bin (the buffer's view), d<eid>_factory.bin (LocalVF, 256 bytes) an
 vertex shader wrote for each index, float2), and fetch.txt: per prop the event and the view's DXGI format.
 models.txt: per draw of the base pass, masked or not, the event, the shading model its pixel shader writes (0: not
 found) and whether it throws pixels away by such a mask: what tells hair from cloth and fur, and people from things
-(src/draw_pipelines.hpp, DrawLayout::model).
+(src/geometry/draw_pipelines.hpp, DrawLayout::model).
 strands.txt: per such character's draw that a second texture cuts out too (DrawLayout::strands; the texture by its name,
 as tests/draw_pipelines_test.cpp finds it): the event, how far behind a vertex's first UVs those for it are, and the two
 exported mips' widths and heights: d<eid>_where.bin, where the strands are, and d<eid>_strands.bin, the atlas.

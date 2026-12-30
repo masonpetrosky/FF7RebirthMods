@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "lighting_profile.hpp"
+#include "addon/lighting_profile.hpp"
 
 #include <cstdio>
 #include <cstring>
@@ -7,12 +7,12 @@
 #include <string>
 #include <vector>
 
+#include "atmosphere/whereabouts.hpp"
 #include "common/key_name.hpp"
 #include "found_lamps_checks.hpp"
-#include "frame_clock.hpp"
+#include "gpu/frame_clock.hpp"
 #include "lamp_lift_checks.hpp"
-#include "lamps.hpp"
-#include "whereabouts.hpp"
+#include "lamps/lamps.hpp"
 
 namespace {
 struct Ini {

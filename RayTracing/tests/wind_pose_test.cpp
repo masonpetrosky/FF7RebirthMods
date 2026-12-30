@@ -1,13 +1,13 @@
 // Validate the live pose pipeline on the complete two-mesh cut before installing the diagnostic.
 // SPDX-License-Identifier: MIT
-#include "wind_pose.hpp"
+#include "geometry/wind_pose.hpp"
 
 #include <wrl/client.h>
 
 #include <cmath>
 
+#include "capture/group_instances.h"
 #include "gpu.hpp"
-#include "group_instances.h"
 #include "kEnvironmentWindPlace.h"
 
 // Let the production Place pass consume the generated table. The two

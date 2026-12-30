@@ -1,9 +1,9 @@
-// Offline test of stage 7's direct light (build 66, src/direct_light.hlsli) and ReSTIR DI (build 67,
-// src/local_shadow.hlsl DiInitial/DiShade) on capture 9367 (The Hold, cruise ship).
+// Offline test of stage 7's direct light (build 66, src/direct/direct_light.hlsli) and ReSTIR DI (build 67,
+// src/direct/local_shadow.hlsl DiInitial/DiShade) on capture 9367 (The Hold, cruise ship).
 // Exit code 0 when all checks pass and the debug layer reports no errors.
 // SPDX-License-Identifier: MIT
 
-#include "direct_light.hpp"
+#include "direct/direct_light.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -18,20 +18,20 @@
 #include <string>
 #include <vector>
 
-#include "capture_manager.hpp"
-#include "compute.hpp"
-#include "direct_light_shared.h"
+#include "capture/capture_manager.hpp"
+#include "direct/direct_light_shared.h"
+#include "direct/screen_pass.hpp"
+#include "geometry/scene_fit.hpp"
+#include "gpu/compute.hpp"
+#include "gpu/view_layout.h"
 #include "kLocalDiInitial.h"
 #include "kLocalDiShade.h"
 #include "kLocalDirect.h"
 #include "kLocalSrgbTable.h"
 #include "kalm_scene.hpp"
-#include "lamps.hpp"
+#include "lamps/lamps.hpp"
 #include "pixel_pass.hpp"
-#include "scene_fit.hpp"
-#include "screen_pass.hpp"
 #include "textures.hpp"
-#include "view_layout.h"
 
 namespace {
 

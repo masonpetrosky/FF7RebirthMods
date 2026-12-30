@@ -527,7 +527,7 @@ def test_cabin_trial():
     import cabin_trial as trial
     import numpy as np
 
-    source = (trial.ROOT / "RayTracing/src/path_indirect.hlsl").read_text(encoding="utf-8")
+    source = (trial.ROOT / "RayTracing/src/indirect/path_indirect.hlsl").read_text(encoding="utf-8")
     cases = json.loads((trial.ROOT / "tools/cabin_trial.json").read_text())
     generated = trial.shader(source, cases, 3)
     assert generated.count(trial.ANCHOR.removeprefix("const ")) == 1 and "^ 3u" in generated

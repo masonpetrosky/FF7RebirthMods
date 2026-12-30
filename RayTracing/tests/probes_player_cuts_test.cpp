@@ -19,11 +19,11 @@
 #include <string>
 #include <vector>
 
-#include "compute.hpp"
-#include "lamp_marks.h"
+#include "gpu/compute.hpp"
+#include "lamps/lamp_marks.h"
 #include "probes_test.hpp"
-#include "reflections.hpp"
 #include "textures.hpp"
+#include "water/reflections.hpp"
 
 namespace ff7rt::probes_test {
 namespace {

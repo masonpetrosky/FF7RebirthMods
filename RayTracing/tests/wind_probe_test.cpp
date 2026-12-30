@@ -1,6 +1,6 @@
 // Run the live diagnostic on the base draw exported by tools/rdc/test_wind_probe.py.
 // SPDX-License-Identifier: MIT
-#include "wind_probe.hpp"
+#include "geometry/wind_probe.hpp"
 
 #include <wrl/client.h>
 

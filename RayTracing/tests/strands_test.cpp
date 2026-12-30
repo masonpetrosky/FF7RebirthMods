@@ -1,7 +1,7 @@
 // Offline test of the characters' sections that a second texture cuts out: fur, whose cards the mask leaves whole, and
-// cloth of the same material (src/draw_pipelines.hpp, CutOut; src/alpha.hlsli, kAlphaStrands). On six draws of the
-// Chapter 12 cabin (tools/rdc/export_strands.sh): Red XIII's coat, head and a tuft, a tuft of Cait Sith's moogle,
-// Vincent's cloak, whose atlas is plain white, and the moogle's body, which its mask alone cuts out.
+// cloth of the same material (src/geometry/draw_pipelines.hpp, CutOut; src/lighting/alpha.hlsli, kAlphaStrands). On six
+// draws of the Chapter 12 cabin (tools/rdc/export_strands.sh): Red XIII's coat, head and a tuft, a tuft of Cait Sith's
+// moogle, Vincent's cloak, whose atlas is plain white, and the moogle's body, which its mask alone cuts out.
 //   1. Through the capture, a ray across a card stops where the game's whole opacity keeps the point, by the CPU's
 //      reading of the three textures at the two UVs, and passes where not. (With the mask alone the cards were solid:
 //      Red XIII's coat turned black in patches in every mode, 2026-12-25.) The same once the clothes among them are
@@ -23,12 +23,12 @@
 #include <string>
 #include <vector>
 
-#include "capture_manager.hpp"
-#include "compute.hpp"
+#include "capture/capture_manager.hpp"
 #include "cut_outs.hpp"
-#include "draws.hpp"
 #include "fake_draws.hpp"
+#include "geometry/draws.hpp"
 #include "gpu.hpp"
+#include "gpu/compute.hpp"
 #include "ray_passes.hpp"
 
 namespace {

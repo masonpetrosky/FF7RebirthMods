@@ -6,7 +6,7 @@ camera cuts bound the same segment in every run. No film, screenshots or blanket
 
 --ini gives the run settings of its own (put back at its end). --hold keeps so much video memory from the game while it
 runs, in MiB (RayTracing/tests/vram_hog.cpp): on a 16 GB card 4096 leaves what one of 12 GB has. Its scene memory
-goes by the real card, so give that card's too: --ini SoupMB=384 BlasMB=512 (RayTracing/src/capture_manager.hpp).
+goes by the real card, so give that card's too: --ini SoupMB=384 BlasMB=512 (RayTracing/src/capture/capture_manager.hpp).
 """
 
 import argparse

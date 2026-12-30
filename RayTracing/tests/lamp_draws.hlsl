@@ -1,8 +1,8 @@
-// What the lamps bring to a point by one drawn at random (src/lamps.hlsli: LampsOverPiStochastic, for a ray's hit;
+// What the lamps bring to a point by one drawn at random (src/lamps/lamps.hlsli: LampsOverPiStochastic, for a ray's hit;
 // AddedLight and AddedSeen, for a pixel), for tests/lamp_draws.hpp: a lane's sums over its draws, and over every lamp.
 // SPDX-License-Identifier: MIT
 
-#include "../src/view_layout.h"
+#include "../src/gpu/view_layout.h"
 
 RaytracingAccelerationStructure Scene : register(t3);
 ByteAddressBuffer Records : register(t4);
@@ -37,9 +37,9 @@ void Basis(float3 n, out float3 t, out float3 b) {
   b = cross(n, t);
 }
 
-#include "../src/alpha.hlsli"
-#include "../src/scene_rays.hlsli"
-#include "../src/lamps.hlsli"
+#include "../src/lighting/alpha.hlsli"
+#include "../src/lighting/scene_rays.hlsli"
+#include "../src/lamps/lamps.hlsli"
 
 static const uint kLanes = 64, kDraws = 128, kAnswers = 7, kEverything = 0xFF, kStatic = 0x02;
 static const float kBias = 1;  // cm off the surface

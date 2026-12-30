@@ -1,6 +1,6 @@
 """health_lines.py LOG_OR_FOLDER [RUN...]: the add-on's "Health" lines of a log as tables (session 112 on).
 
-The bounce cache's health (src/probes.hlsl, src/path_indirect.hlsl, the add-on's NoteHealth): a line a window (at
+The bounce cache's health (src/indirect/probes.hlsl, src/indirect/path_indirect.hlsl, the add-on's NoteHealth): a line a window (at
 the sampled pixels our light a pixel, and that over the picture's white; the cells' updates: their brightest, their own direct
 light, the lamps' in it, their ray's bounce; the emission taken in), then each run of a line a frame around a jump of
 our light over the white: from 60 frames before it to 120 after the last. A term that runs away shows first in its
@@ -36,11 +36,11 @@ def format_of(source: str, start: str) -> re.Pattern[str]:
     joined = re.sub(r'"\s*\n\s*"', "", (SOURCES / source).read_text(encoding="utf-8"))
     found = re.search('"(' + re.escape(start) + '[^"]*)"', joined)
     if found is None:
-        raise ValueError(f"src/{source} writes no line that starts {start!r}")
+        raise ValueError(f"src/addon/{source} writes no line that starts {start!r}")
     return pattern(found.group(1))
 
 
-SOURCES = Path(__file__).resolve().parents[1] / "src"
+SOURCES = Path(__file__).resolve().parents[1] / "src" / "addon"
 WINDOW = format_of("addon_diagnostics.cpp", "Health: %u frames; ")
 RUN = format_of("addon_passes_gi.cpp", "Health: our light at the ")
 FRAME = format_of("addon_passes_gi.cpp", "Health, %s: frame ")

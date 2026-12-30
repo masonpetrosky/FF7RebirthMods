@@ -1,4 +1,4 @@
-"""A film of the frame capturer (a step with every=N,scale=N: src/frame_capture.hpp) looked through:
+"""A film of the frame capturer (a step with every=N,scale=N: src/gpu/frame_capture.hpp) looked through:
 film.py FOLDER STEP                       its length, and where the picture's brightness jumps (lighting that pops)
 film.py FOLDER STEP --frames 12,40-44     those frames as <step>_fNNNN.png (SDR: white 203 nits, as frame_capture.py)
 film.py FOLDER STEP --at 21:50:03:120     the frames around that local time (as ReShade.log writes it)

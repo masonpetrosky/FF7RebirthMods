@@ -9,7 +9,7 @@ cbuffer Limits : register(b0) {
   uint bytes;
 };
 
-#include "wind_fade.hlsli"
+#include "geometry/wind_fade.hlsli"
 #include "foliage_wind.hlsli"
 
 [numthreads(64, 1, 1)]

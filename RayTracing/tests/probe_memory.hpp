@@ -16,11 +16,11 @@
 #include <utility>
 #include <vector>
 
+#include "geometry/scene_fit.hpp"
 #include "gpu.hpp"
-#include "lamp_marks.h"
-#include "lamps.hpp"
-#include "probes.hpp"
-#include "scene_fit.hpp"
+#include "indirect/probes.hpp"
+#include "lamps/lamp_marks.h"
+#include "lamps/lamps.hpp"
 #include "sky_buffer.hpp"
 #include "textures.hpp"
 

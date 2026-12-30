@@ -1,7 +1,7 @@
-// The sky a picture shows, by the pass that reads it off Ray Reconstruction's inputs (src/shown_sky.cpp): the mean of
-// what lies behind everything, at its stops, over the exposure it was drawn with, and nothing of a picture without one.
-// And the sky our rays find (src/sky.hpp): by the sun where there is one, else that one, and none from another place.
-// SPDX-License-Identifier: MIT
+// The sky a picture shows, by the pass that reads it off Ray Reconstruction's inputs (src/atmosphere/shown_sky.cpp):
+// the mean of what lies behind everything, at its stops, over the exposure it was drawn with, and nothing of a picture
+// without one. And the sky our rays find (src/atmosphere/sky.hpp): by the sun where there is one, else that one, and
+// none from another place. SPDX-License-Identifier: MIT
 
 #pragma once
 
@@ -14,10 +14,10 @@
 #include <string>
 #include <vector>
 
+#include "atmosphere/shown_sky.hpp"
+#include "atmosphere/sky.hpp"
+#include "atmosphere/sky_shape.h"
 #include "gpu.hpp"
-#include "shown_sky.hpp"
-#include "sky.hpp"
-#include "sky_shape.h"
 #include "textures.hpp"
 
 namespace ff7rt::test {

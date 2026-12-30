@@ -1,7 +1,7 @@
-// What the game's mist does to light that comes along given rays (src/mist.hlsli), for tests/mist_test.cpp.
+// What the game's mist does to light that comes along given rays (src/atmosphere/mist.hlsli), for tests/mist_test.cpp.
 // SPDX-License-Identifier: MIT
 
-#include "../src/view_layout.h"
+#include "../src/gpu/view_layout.h"
 
 struct Ray {
   float3 origin;  // translated world, cm
@@ -28,7 +28,7 @@ uint Pcg(inout uint state) {
 }
 float Random(inout uint state) { return float(Pcg(state) >> 8) * (1.0 / 16777216.0); }
 
-#include "../src/mist.hlsli"
+#include "../src/atmosphere/mist.hlsli"
 
 [numthreads(64, 1, 1)] void Look(uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
   const uint i = group.x * 64 + lane;

@@ -1,6 +1,6 @@
-// Offline check of the game's mist as our rays find it (src/mist.hlsl, src/mist.hlsli), on the volumes its fog pass had
-// in a frame at the Mythril Mine's gate: a dark tunnel, and a wood in thick white mist beyond it.
-// mist_test <dxc folder> <folder with shader.bin, view.bin, light.bin, takes.bin, sum_light.bin, sum_through.bin>
+// Offline check of the game's mist as our rays find it (src/atmosphere/mist.hlsl, src/atmosphere/mist.hlsli), on the
+// volumes its fog pass had in a frame at the Mythril Mine's gate: a dark tunnel, and a wood in thick white mist beyond
+// it. mist_test <dxc folder> <folder with shader.bin, view.bin, light.bin, takes.bin, sum_light.bin, sum_through.bin>
 // [--gbv]
 //   1. The game's pass is recognized, and its volumes and View are where mist.hlsl reads them.
 //   2. Our sum of its volume along the view, on the CPU, is the game's own (its next pass's input): the units are
@@ -11,7 +11,7 @@
 // Exit code 0 when all holds and the debug layer reports no errors.
 // SPDX-License-Identifier: MIT
 
-#include "mist.hpp"
+#include "atmosphere/mist.hpp"
 
 #include <algorithm>
 #include <array>
@@ -25,11 +25,11 @@
 #include <vector>
 
 #include "common/dxc.hpp"
-#include "compute.hpp"
 #include "gpu.hpp"
+#include "gpu/compute.hpp"
+#include "gpu/view_layout.h"
 #include "kMistLook.h"
 #include "measure.hpp"
-#include "view_layout.h"
 
 namespace {
 

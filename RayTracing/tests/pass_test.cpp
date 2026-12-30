@@ -14,7 +14,7 @@
 #include <string>
 #include <vector>
 
-#include "game_passes.hpp"
+#include "capture/game_passes.hpp"
 
 int main(int argc, char** argv) {
   if (argc < 4 || (argc - 2) % 2 != 0) {

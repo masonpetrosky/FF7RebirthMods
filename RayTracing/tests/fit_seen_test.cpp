@@ -1,21 +1,20 @@
-// Offline check of the fit judgement seeing as the game shows (src/scene_fit.hlsl; src/scene_rays.hlsli,
-// TraceSceneAsSeen). Session 109: a slow camera turn on the ship's deck swung the camera into a parasol's canopy; the
-// game stops showing the parasol around its camera (it goes on drawing it), our camera rays met the canopy on 93% of
-// the view, and the frame was judged not to fit: the game's light for as long as the camera stood there. The
-// judgement now looks past what the game does not show nearer than its depth: the characters and props (it hides
-// them around its camera) and the one-sided faces met from behind (its rasterizer culls them); a face of the
-// environment met from the front stays in the way (scenery of another place).
-// Later in session 109: a run through the ship's hall brushed a palm's fronds past the camera; for one frame 1,722 of
-// 2,238 points met a frond 4-10 cm away, nearer than the game's near plane (10 cm), which its rasterizer clips, and
-// the frame was judged not to fit: the game's light flashed in for a frame, twice within 80 ms. And from 0.3-2 m every
-// point our scene was nearer at met a cut-out surface, where the game's own cut-out is open. The judgement now starts
-// at the game's near plane and looks past cut-out surfaces nearer than the game's depth.
-// A scene made here, no capture: the camera at the origin looking along +x (90 degrees wide), a wall across the view
-// 5 m away, which is what the depth shows; then around the camera a box of 1 m, wound outward (its inside all back
-// faces, as a mesh's shell seen from inside) or inward (its inside fronts), as an instance of the environment or as a
-// prop; and sheets across the view with their backs to the camera. Every instance carries the flag and the mask the
-// add-on gives its own (D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_FRONT_COUNTERCLOCKWISE; draws.hpp's mask bits).
-// fit_seen_test [--gbv]
+// Offline check of the fit judgement seeing as the game shows (src/geometry/scene_fit.hlsl;
+// src/lighting/scene_rays.hlsli, TraceSceneAsSeen). Session 109: a slow camera turn on the ship's deck swung the camera
+// into a parasol's canopy; the game stops showing the parasol around its camera (it goes on drawing it), our camera
+// rays met the canopy on 93% of the view, and the frame was judged not to fit: the game's light for as long as the
+// camera stood there. The judgement now looks past what the game does not show nearer than its depth: the characters
+// and props (it hides them around its camera) and the one-sided faces met from behind (its rasterizer culls them); a
+// face of the environment met from the front stays in the way (scenery of another place). Later in session 109: a run
+// through the ship's hall brushed a palm's fronds past the camera; for one frame 1,722 of 2,238 points met a frond 4-10
+// cm away, nearer than the game's near plane (10 cm), which its rasterizer clips, and the frame was judged not to fit:
+// the game's light flashed in for a frame, twice within 80 ms. And from 0.3-2 m every point our scene was nearer at met
+// a cut-out surface, where the game's own cut-out is open. The judgement now starts at the game's near plane and looks
+// past cut-out surfaces nearer than the game's depth. A scene made here, no capture: the camera at the origin looking
+// along +x (90 degrees wide), a wall across the view 5 m away, which is what the depth shows; then around the camera a
+// box of 1 m, wound outward (its inside all back faces, as a mesh's shell seen from inside) or inward (its inside
+// fronts), as an instance of the environment or as a prop; and sheets across the view with their backs to the camera.
+// Every instance carries the flag and the mask the add-on gives its own
+// (D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_FRONT_COUNTERCLOCKWISE; draws.hpp's mask bits). fit_seen_test [--gbv]
 //   - the wall alone fits; against a depth twice as far it is nearer at every point and counted so (an environment's
 //     front face is never passed), and fits again with its own depth;
 //   - the camera inside an outward box: still fits, every point within 1% and seen past it, the judgement counted as
@@ -46,24 +45,24 @@
 #include <string>
 #include <vector>
 
-#include "accel.hpp"
 #include "body_marks.hpp"
-#include "capture_manager.hpp"
+#include "capture/capture_manager.hpp"
 #include "direct_history.hpp"
-#include "draws.hpp"
+#include "geometry/draws.hpp"
+#include "geometry/scene_fit.hpp"
 #include "gpu.hpp"
+#include "gpu/accel.hpp"
+#include "gpu/view_layout.h"
 #include "lamp_draws.hpp"
 #include "lamp_scan_checks.hpp"
 #include "light_shape.hpp"
 #include "player_lighting.hpp"
 #include "probe_memory.hpp"
 #include "ray_lift.hpp"
-#include "scene_fit.hpp"
 #include "shot_lights.hpp"
 #include "shown_light.hpp"
 #include "shown_sky_checks.hpp"
 #include "textures.hpp"
-#include "view_layout.h"
 
 namespace {
 

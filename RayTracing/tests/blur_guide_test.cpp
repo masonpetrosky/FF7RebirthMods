@@ -1,7 +1,7 @@
-// Offline check of DLSS Ray Reconstruction's guide for the game's blurs (src/blur_guide.cpp, blur_guide.hlsl), on
-// pictures made here: noise a pixel, a part of it blurred along a line, the rest as the game's blur passes hand it on
-// (R16G16B16A16_FLOAT in, R11G11B10_FLOAT out, rounded down or to the nearest).
-// blur_guide_test [--gbv]
+// Offline check of DLSS Ray Reconstruction's guide for the game's blurs (src/reconstruction/blur_guide.cpp,
+// blur_guide.hlsl), on pictures made here: noise a pixel, a part of it blurred along a line, the rest as the game's
+// blur passes hand it on (R16G16B16A16_FLOAT in, R11G11B10_FLOAT out, rounded down or to the nearest). blur_guide_test
+// [--gbv]
 //   - nothing is wanted or made before the first Make; from then on one colour is kept a picture, the first blur's, and
 //     none once Make is no longer called;
 //   - the guide is luminance(after - before) where the picture was blurred, exactly 0 where it was only handed on, in
@@ -13,7 +13,7 @@
 // Exit code 0 when all of it holds and the debug layer reports no errors.
 // SPDX-License-Identifier: MIT
 
-#include "../src/blur_guide.hpp"
+#include "../src/reconstruction/blur_guide.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -23,7 +23,7 @@
 #include <string>
 #include <vector>
 
-#include "../src/compute.hpp"
+#include "../src/gpu/compute.hpp"
 #include "gpu.hpp"
 #include "textures.hpp"
 

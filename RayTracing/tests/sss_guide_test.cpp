@@ -1,7 +1,8 @@
-// Offline check of DLSS Ray Reconstruction's subsurface guide (src/sss_guide.cpp, sss_guide.hlsl) on capture 8760's
-// subsurface recombine draw 36259 (captures/subsurface_f8760, from tools/rdc_scripts/rdc_inspect.py with RDC_SAVE=1:
-// tex3099 the scene colour before the pass, tex8848 the draw's output, tex3045 and tex3042 G-buffers B and C, B8G8R8A8,
-// C read through an sRGB view; tex8841 the pass's blurred half resolution texture). sss_guide_test <folder|--generated>
+// Offline check of DLSS Ray Reconstruction's subsurface guide (src/reconstruction/sss_guide.cpp, sss_guide.hlsl) on
+// capture 8760's subsurface recombine draw 36259 (captures/subsurface_f8760, from tools/rdc_scripts/rdc_inspect.py with
+// RDC_SAVE=1: tex3099 the scene colour before the pass, tex8848 the draw's output, tex3045 and tex3042 G-buffers B and
+// C, B8G8R8A8, C read through an sRGB view; tex8841 the pass's blurred half resolution texture). sss_guide_test
+// <folder|--generated>
 // [--gbv]
 //   - the recombine as the pass's notes state it, worked out here from the capture's textures (the blurred texture
 //     bilinear at the pixel centres), is the draw's own output on the subsurface pixels: the colour before the pass is
@@ -15,7 +16,7 @@
 // Exit code 0 when all of it holds and the debug layer reports no errors.
 // SPDX-License-Identifier: MIT
 
-#include "../src/sss_guide.hpp"
+#include "../src/reconstruction/sss_guide.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -25,7 +26,7 @@
 #include <string>
 #include <vector>
 
-#include "../src/compute.hpp"
+#include "../src/gpu/compute.hpp"
 #include "gpu.hpp"
 #include "textures.hpp"
 

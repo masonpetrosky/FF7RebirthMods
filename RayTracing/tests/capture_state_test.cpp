@@ -4,11 +4,11 @@
 #include <thread>
 #include <vector>
 
-#include "capture_allocation.hpp"
-#include "capture_history.hpp"
-#include "pipeline_registry.hpp"
-#include "rebuild_order.hpp"
-#include "shadow_casters.hpp"
+#include "addon/pipeline_registry.hpp"
+#include "addon/shadow_casters.hpp"
+#include "capture/capture_allocation.hpp"
+#include "capture/capture_history.hpp"
+#include "capture/rebuild_order.hpp"
 
 int main() {
   using namespace ff7rt::capture::storage;

@@ -1,7 +1,7 @@
 // Offline check of the water reflection DXIL patcher (water_patch.hpp) on a dumped TranslucentBasePass water shader.
 // SPDX-License-Identifier: MIT
 
-#include "water_patch.hpp"
+#include "water/water_patch.hpp"
 
 #include <cstdio>
 #include <fstream>

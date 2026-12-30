@@ -1,9 +1,9 @@
-// Where the rays of a view's pixels start (src/surface_rays.hlsli, SurfaceRaysAt and OverOurs) once the view's lifts are
-// found (src/ray_lift.hlsl), for tests/ray_lift.hpp: of each pixel the drawn surface's point, the place its rays start
+// Where the rays of a view's pixels start (src/lighting/surface_rays.hlsli, SurfaceRaysAt and OverOurs) once the view's lifts are
+// found (src/indirect/ray_lift.hlsl), for tests/ray_lift.hpp: of each pixel the drawn surface's point, the place its rays start
 // over, and the one the sun's and the lamps' do, who have the G-buffer's normal at hand; twelve floats.
 // SPDX-License-Identifier: MIT
 
-#include "../src/view_layout.h"
+#include "../src/gpu/view_layout.h"
 
 Texture2D<float> Depth : register(t0);
 Texture2D<float4> GBufferA : register(t1);
@@ -24,10 +24,10 @@ cbuffer Constants : register(b0, space99) {
   uint alpha_mask_slots;
 };
 
-#include "../src/alpha.hlsli"
-#include "../src/scene_rays.hlsli"
+#include "../src/lighting/alpha.hlsli"
+#include "../src/lighting/scene_rays.hlsli"
 #define FF7RT_PIXEL_MARKS Fit
-#include "../src/surface_rays.hlsli"
+#include "../src/lighting/surface_rays.hlsli"
 
 [numthreads(8, 8, 1)] void Main(uint3 id : SV_DispatchThreadID) {
   const uint2 size = uint2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy);

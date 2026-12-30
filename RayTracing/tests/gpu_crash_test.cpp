@@ -1,17 +1,16 @@
-// The GPU crash report (src/gpu_crash.hpp, docs/plan.md build 3 (8)) on a device removed on purpose: a dispatch reads,
-// through a root view, a named buffer freed just before. The report must come from the watcher's thread and name the
-// page fault, the freed buffer (DRED's lately freed allocations, and our own description of the address), the marker
-// before the dispatch and the dispatch as the first operation not finished.
-// Run it alone with the game closed. No arguments runs the non-faulting 'reached' test.
-// With 'dred' (gpu_crash_test.exe dred [BEFORE AFTER]) the fault sits in a long list: BEFORE dispatches that read a
-// live buffer before it and AFTER after it, a UAV barrier between each two, as our surveys at a list's close are; the
-// report must still name the faulting dispatch itself (session 109: is a breadcrumb exact that deep in a list?).
-// With `markers` before them (gpu_crash_test.exe markers [BEFORE AFTER]) our markers alone are left, written by the GPU
-// itself (GpuCrashReport=1): the report must name the one before the fault as the last reached and the one after it as
-// not reached. With `reached` nothing faults: run, reuse and discard recordings and simulate a stop at a list's end.
-// SPDX-License-Identifier: MIT
+// The GPU crash report (src/gpu/gpu_crash.hpp, docs/plan.md build 3 (8)) on a device removed on purpose: a dispatch
+// reads, through a root view, a named buffer freed just before. The report must come from the watcher's thread and name
+// the page fault, the freed buffer (DRED's lately freed allocations, and our own description of the address), the
+// marker before the dispatch and the dispatch as the first operation not finished. Run it alone with the game closed.
+// No arguments runs the non-faulting 'reached' test. With 'dred' (gpu_crash_test.exe dred [BEFORE AFTER]) the fault
+// sits in a long list: BEFORE dispatches that read a live buffer before it and AFTER after it, a UAV barrier between
+// each two, as our surveys at a list's close are; the report must still name the faulting dispatch itself (session 109:
+// is a breadcrumb exact that deep in a list?). With `markers` before them (gpu_crash_test.exe markers [BEFORE AFTER])
+// our markers alone are left, written by the GPU itself (GpuCrashReport=1): the report must name the one before the
+// fault as the last reached and the one after it as not reached. With `reached` nothing faults: run, reuse and discard
+// recordings and simulate a stop at a list's end. SPDX-License-Identifier: MIT
 
-#include "gpu_crash.hpp"
+#include "gpu/gpu_crash.hpp"
 
 #include <windows.h>
 #include <d3d12.h>
@@ -23,7 +22,7 @@
 #include <string>
 #include <string_view>
 
-#include "compute.hpp"
+#include "gpu/compute.hpp"
 #include "kGpuCrashFault.h"
 
 namespace {

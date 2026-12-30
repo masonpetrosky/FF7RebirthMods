@@ -16,7 +16,7 @@
 #include <sstream>
 #include <string>
 
-#include "capture_manager.hpp"
+#include "capture/capture_manager.hpp"
 #include "fake_draws.hpp"
 #include "fake_frames.hpp"
 #include "fake_game.hpp"

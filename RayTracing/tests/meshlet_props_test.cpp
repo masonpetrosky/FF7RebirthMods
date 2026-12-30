@@ -8,14 +8,14 @@
 #include <string>
 #include <vector>
 
-#include "accel.hpp"
-#include "capture_manager.hpp"
-#include "compute.hpp"
-#include "cut_history.hpp"
-#include "decode_batches.hpp"
-#include "draws.hpp"
+#include "capture/capture_manager.hpp"
+#include "capture/cut_history.hpp"
+#include "capture/decode_batches.hpp"
+#include "geometry/draws.hpp"
 #include "gpu.hpp"
-#include "view_layout.h"
+#include "gpu/accel.hpp"
+#include "gpu/compute.hpp"
+#include "gpu/view_layout.h"
 
 namespace {
 using namespace ff7rt;

@@ -1,4 +1,4 @@
-"""Decodes and analyses native in-addon swapchain captures (src/frame_capture.hpp).
+"""Decodes and analyses native in-addon swapchain captures (src/gpu/frame_capture.hpp).
 
 Reads <step>.raw + <step>.json from a session folder (supporting R10G10B10A2_UNORM HDR10 PQ,
 R16G16B16A16_FLOAT scRGB, and 8-bit sRGB), converts to linear BT.709 scRGB (1.0 = 80 nits, matching

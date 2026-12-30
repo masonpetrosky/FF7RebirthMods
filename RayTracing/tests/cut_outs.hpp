@@ -11,10 +11,10 @@
 #include <string>
 #include <vector>
 
-#include "capture_manager.hpp"
-#include "draws.hpp"
+#include "capture/capture_manager.hpp"
 #include "fake_draws.hpp"
 #include "fake_frames.hpp"
+#include "geometry/draws.hpp"
 #include "gpu.hpp"
 #include "ray_passes.hpp"
 #include "textures.hpp"

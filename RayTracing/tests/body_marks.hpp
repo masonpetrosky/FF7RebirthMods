@@ -1,6 +1,6 @@
-// The marks of a character's strands (src/body_marks.hlsl), on fit_seen_test's camera: one cut-out card before the
-// wall, and a picture of things that lie on it, close behind it, farther behind and before it, of every shading model,
-// in a view that is only part of its textures and no whole number of words wide. SPDX-License-Identifier: MIT
+// The marks of a character's strands (src/geometry/body_marks.hlsl), on fit_seen_test's camera: one cut-out card before
+// the wall, and a picture of things that lie on it, close behind it, farther behind and before it, of every shading
+// model, in a view that is only part of its textures and no whole number of words wide. SPDX-License-Identifier: MIT
 
 #pragma once
 
@@ -12,12 +12,12 @@
 #include <string>
 #include <vector>
 
+#include "capture/survey.hpp"
+#include "geometry/scene_fit.hpp"
 #include "gpu.hpp"
+#include "gpu/view_layout.h"
 #include "lighting_sanity.hpp"
-#include "scene_fit.hpp"
-#include "survey.hpp"
 #include "textures.hpp"
-#include "view_layout.h"
 
 namespace ff7rt::test {
 

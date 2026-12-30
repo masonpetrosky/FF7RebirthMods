@@ -1,15 +1,14 @@
-// Offline check of the View members our code reads (src/view_layout.h) in the reflection of the game's shaders dumped
-// from the Kalm capture (tools/rdc_meshdispatch.py writes shader_<stage>.bin): the base pass's mesh shader and the
-// sun's light pixel shader with every member, a skinned and a GPU scene draw's vertex shader with the translation and
-// the frame index (ViewLayoutMatches, as the add-on asks at each pipeline), and a shader with no View, which must fail.
-// view_layout_test <dxcompiler folder> <captures folder> [--all]. Exit code 0 when every shader is as expected. --all
-// lists every dumped container instead (Kalm, 2026-11-15: every shader that declares a View has the six members at
-// these offsets; the others, such as the shadow projections' vertex shaders, have no View).
-// With --sources, supply six paths relative to <captures folder>, in order:
-// base mesh, sun pixel, SampleGI compute, skinned vertex, GPU scene vertex and a vertex shader with no View.
-// SPDX-License-Identifier: MIT
+// Offline check of the View members our code reads (src/gpu/view_layout.h) in the reflection of the game's shaders
+// dumped from the Kalm capture (tools/rdc_meshdispatch.py writes shader_<stage>.bin): the base pass's mesh shader and
+// the sun's light pixel shader with every member, a skinned and a GPU scene draw's vertex shader with the translation
+// and the frame index (ViewLayoutMatches, as the add-on asks at each pipeline), and a shader with no View, which must
+// fail. view_layout_test <dxcompiler folder> <captures folder> [--all]. Exit code 0 when every shader is as expected.
+// --all lists every dumped container instead (Kalm, 2026-11-15: every shader that declares a View has the six members
+// at these offsets; the others, such as the shadow projections' vertex shaders, have no View). With --sources, supply
+// six paths relative to <captures folder>, in order: base mesh, sun pixel, SampleGI compute, skinned vertex, GPU scene
+// vertex and a vertex shader with no View. SPDX-License-Identifier: MIT
 
-#include "view_layout.h"
+#include "gpu/view_layout.h"
 
 #include <cstdio>
 #include <filesystem>
@@ -18,8 +17,8 @@
 #include <string>
 #include <vector>
 
-#include "dxil_names.hpp"
-#include "game_passes.hpp"
+#include "capture/game_passes.hpp"
+#include "gpu/dxil_names.hpp"
 
 int main(int argc, char** argv) {
   if (argc < 3) {

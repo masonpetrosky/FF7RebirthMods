@@ -2,7 +2,7 @@
 
     step_pictures.py <session folder> --base base,base_again,base_end [--out <folder>] [step ...]
 
-Reads the frame capturer's HDR10 frames (<step>.raw, R10G10B10A2 PQ, 3840 x 2160; src/frame_capture.hpp) and compares
+Reads the frame capturer's HDR10 frames (<step>.raw, R10G10B10A2 PQ, 3840 x 2160; src/gpu/frame_capture.hpp) and compares
 them in PQ code values (10 bits, the HDR10 signal, about perceptually even; the largest channel). A pixel differs
 when it is more than 16 codes off every base frame while the base frames agree there within 8 (what moves on its own,
 people and RR's noise, is left out). The floor: each base frame against the others the same way (session 88: 0.9-3.2%

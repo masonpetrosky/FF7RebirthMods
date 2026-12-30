@@ -1,5 +1,5 @@
-// Offline test of ray-traced local-light shadows (src/local_shadow.hlsl, src/screen_pass.cpp) on frame 9367
-// (The Hold, cruise ship):
+// Offline test of ray-traced local-light shadows (src/direct/local_shadow.hlsl, src/direct/screen_pass.cpp) on frame
+// 9367 (The Hold, cruise ship):
 //   1. Compute form (kLocalVisibility) vs the game's LightAttenuationTexture .z (byte 0 of B8G8R8A8) for shadowed
 //      spotlight EID 24204: checks low acne/false-shadowing where the game is cleanly lit away from shadows, strong
 //      agreement with the game's shadows, and per-shading-model breakdown.
@@ -53,8 +53,10 @@
 #include <string>
 #include <vector>
 
-#include "capture_manager.hpp"
-#include "compute.hpp"
+#include "capture/capture_manager.hpp"
+#include "direct/screen_pass.hpp"
+#include "gpu/compute.hpp"
+#include "gpu/view_layout.h"
 #include "kFakeLocalAllPS.h"
 #include "kFakeLocalPS.h"
 #include "kLocalReference.h"
@@ -62,11 +64,9 @@
 #include "kLocalVisibilityDetail.h"
 #include "kSunVS.h"
 #include "kalm_scene.hpp"
-#include "lamps.hpp"
+#include "lamps/lamps.hpp"
 #include "pixel_pass.hpp"
-#include "screen_pass.hpp"
 #include "textures.hpp"
-#include "view_layout.h"
 
 namespace {
 
@@ -229,7 +229,8 @@ int main(int argc, char** argv) {
   scene.CaptureMasks();  // the environment's masked plants cut as the game cuts them (the bar's chains)
   scene.CheckWithDraws(8, true);
 
-  // Compute root signature & PSO for kLocalVisibility (matching src/local_shadow.hlsl non-PIXEL bindings): t0-t2.
+  // Compute root signature & PSO for kLocalVisibility (matching src/direct/local_shadow.hlsl non-PIXEL bindings):
+  // t0-t2.
   constexpr UINT kTable = 3;
   const auto data_static = D3D12_DESCRIPTOR_RANGE_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE;
   const D3D12_DESCRIPTOR_RANGE1 ranges[1] = {{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 3, 0, 0, data_static, 0}};

@@ -1,4 +1,4 @@
-"""The ray tracing's "Frame spikes" log line, read: RayTracing/src/addon_diagnostics.cpp writes one a ten-second window (its
+"""The ray tracing's "Frame spikes" log line, read: RayTracing/src/addon/addon_diagnostics.cpp writes one a ten-second window (its
 presents, those that came late, their time over the medians before them, the slowest, the mean). One reader for the
 tools that time a run by it (route_session.py, route_ab.py, RayTracing/tools/spike_lines.py); tools/check_contracts.py
 holds this reader and the add-on's wording together.
@@ -7,7 +7,7 @@ holds this reader and the add-on's wording together.
 import re
 
 # The line's fixed words as the source writes them (the format string, its literals joined).
-SOURCE = "RayTracing/src/addon_diagnostics.cpp"
+SOURCE = "RayTracing/src/addon/addon_diagnostics.cpp"
 WORDS = (
     "Frame spikes: %zu of %zu presents came later than ",
     "(their time over those medians %.0f ms in all; the slowest present %.1f ms, the mean %.2f)",

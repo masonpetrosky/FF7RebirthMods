@@ -7,16 +7,16 @@
 #include <cstring>
 #include <fstream>
 
-#include "composite_patch.hpp"
-#include "compute.hpp"
+#include "gpu/composite_patch.hpp"
+#include "gpu/compute.hpp"
+#include "gpu/view_layout.h"
 #include "kReflectAlong.h"
 #include "kReflectTrace.h"
 #include "kReflectTrace2.h"
 #include "kSectionFinalize.h"
 #include "probes_test.hpp"
-#include "reflections.hpp"
 #include "textures.hpp"
-#include "view_layout.h"
+#include "water/reflections.hpp"
 
 namespace ff7rt::probes_test {
 
@@ -318,8 +318,8 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
         ff7rt::compute::UavBarrier(list);
       };
     };
-    // Each pixel's own rays at a rate by roughness, as the game runs them (src/reflections.hpp), the tests' form: R w
-    // and w added into screen_out.
+    // Each pixel's own rays at a rate by roughness, as the game runs them (src/water/reflections.hpp), the tests' form:
+    // R w and w added into screen_out.
     const auto at_rate = [&](const ff7rt::reflections::Settings& settings) -> Frame {
       return [&, settings](ID3D12GraphicsCommandList* list, ff7rt::gi::LightInputs& li) {
         ff7rt::reflections::RecordRays(list, li, settings);
@@ -485,9 +485,10 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
             100.0 * below[1] / std::max<size_t>(1, surface_pixels));
       }
     }
-    // B and C, the module's passes (src/reflections.hpp; the rates and the history's length its Settings), each from a
-    // cleared buffer: 256 frames summed, then the noise of the 32 after, then the cost. "Reflections at budget" chose
-    // rate_h (the Settings' defaults) among six (docs/plan.md); every pixel every frame, its bound, stays beside it.
+    // B and C, the module's passes (src/water/reflections.hpp; the rates and the history's length its Settings), each
+    // from a cleared buffer: 256 frames summed, then the noise of the 32 after, then the cost. "Reflections at budget"
+    // chose rate_h (the Settings' defaults) among six (docs/plan.md); every pixel every frame, its bound, stays beside
+    // it.
     std::string reflect_error;
     const bool reflect_made = ff7rt::reflections::Initialize(gpu.device, width, height, &reflect_error);
     check(reflect_made, "our reflections' passes not made: " + reflect_error);
@@ -1631,9 +1632,9 @@ bool RunProbesRrChecks(Context& ctx, int* exit_code) {
     gpu.queue()->GetTimestampFrequency(&ticks);
 
     // 1. PixelLight ablations (exact game PSO via sample.Run, interleaved across 6 rounds, round 0 warm-up). The first
-    // case is the game's own (src/addon.cpp's defaults and DetailBits: two hits, the characters' 3 rays within 100 cm
-    // with the far field's 12 lookups and 24 open tests, the contact on both, no detail pixels); the environment's
-    // pass (PixelLight) and the characters' (PixelLightExtra) timed apart.
+    // case is the game's own (src/addon/addon.cpp's defaults and DetailBits: two hits, the characters' 3 rays within
+    // 100 cm with the far field's 12 lookups and 24 open tests, the contact on both, no detail pixels); the
+    // environment's pass (PixelLight) and the characters' (PixelLightExtra) timed apart.
     struct PlCase {
       const char* name;
       uint32_t hits, char_rays, reach;

@@ -364,7 +364,7 @@ if [ "$synthetic" -eq 1 ]; then
 else
   r lamps ./build/lamps_test.exe "$D" $C
 fi
-# Run build/gpu_crash_test.exe reached separately, with the game closed, after a change to src/gpu_crash.cpp.
+# Run build/gpu_crash_test.exe reached separately, with the game closed, after a change to src/gpu/gpu_crash.cpp.
 # Its markers and dred modes deliberately remove the device.
 # Every character and prop pipeline of two frames of Costa del Sol, recognized as the add-on does in game
 # (tools/rdc/rdc_draw_pipelines.py).
@@ -398,7 +398,7 @@ r pass ./build/pass_test.exe "$D" \
   $C/envpasses_f7739/e1665_cs.bin meshlet $C/envpasses_f7739/e11094_cs.bin none \
   $C/envpasses_f7739/e10985_cs.bin none
 # Stage 7, build 66's check 3, once direct_light has written the HLSL's light (--direct): the HLSL's direct light
-# (src/direct_light.hlsli) against the numpy transcription of the game's light shaders (tools/direct_light.py).
+# (src/direct/direct_light.hlsli) against the numpy transcription of the game's light shaders (tools/direct_light.py).
 if want direct_light_hlsl && inputs_gone $C/lights_f9367 > /dev/null; then
   skipped=$((skipped + 1))
   echo "direct_light_hlsl (skipped: no data in $C/lights_f9367)"

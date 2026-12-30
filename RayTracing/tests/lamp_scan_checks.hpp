@@ -1,12 +1,12 @@
-// What glows in a picture, as the GPU finds it (src/lamp_scan.hlsl) and the CPU reads it back (src/lamp_scan.hpp), by
-// our copy of the picture and by the game's own target. On a wall with a person against it: a patch that glows is found
-// with its strength toward the camera, its size, its middle and the way it faces, at each of the four turns the pixels
-// are gone over in; one on the person, one darker than a lamp and one that holds no number are not. A place on the wall
-// is seen, one behind it, one beside the picture and one behind the camera are not, and one in the air before it is.
-// Eight scans of it make a lamp of that strength (src/found_lamps.hpp), and none comes twice or before the GPU is done.
-// Asked for its copies the scan names what its glass is of and finds the others of that mesh, turned and moved as each
-// is: of a piece of the environment in our scene, of a prop in the game's own table of them (src/scene_places.h).
-// SPDX-License-Identifier: MIT
+// What glows in a picture, as the GPU finds it (src/lamps/lamp_scan.hlsl) and the CPU reads it back
+// (src/lamps/lamp_scan.hpp), by our copy of the picture and by the game's own target. On a wall with a person against
+// it: a patch that glows is found with its strength toward the camera, its size, its middle and the way it faces, at
+// each of the four turns the pixels are gone over in; one on the person, one darker than a lamp and one that holds no
+// number are not. A place on the wall is seen, one behind it, one beside the picture and one behind the camera are not,
+// and one in the air before it is. Eight scans of it make a lamp of that strength (src/lamps/found_lamps.hpp), and none
+// comes twice or before the GPU is done. Asked for its copies the scan names what its glass is of and finds the others
+// of that mesh, turned and moved as each is: of a piece of the environment in our scene, of a prop in the game's own
+// table of them (src/geometry/scene_places.h). SPDX-License-Identifier: MIT
 
 #pragma once
 
@@ -22,14 +22,14 @@
 #include <utility>
 #include <vector>
 
-#include "compute.hpp"
-#include "found_lamps.hpp"
+#include "geometry/scene_places.h"
 #include "gpu.hpp"
-#include "lamp_scan.h"
-#include "lamp_scan.hpp"
-#include "scene_places.h"
+#include "gpu/compute.hpp"
+#include "gpu/view_layout.h"
+#include "lamps/found_lamps.hpp"
+#include "lamps/lamp_scan.h"
+#include "lamps/lamp_scan.hpp"
 #include "textures.hpp"
-#include "view_layout.h"
 
 namespace ff7rt::test {
 

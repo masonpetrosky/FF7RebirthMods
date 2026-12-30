@@ -1,5 +1,5 @@
 // Offline check of the sun's shade from what our scene has not seen: the game's shadow map of the whole level copied
-// round the camera (src/sun_map.hlsl, sun_map.cpp) and asked (sun_map.hlsli).
+// round the camera (src/direct/sun_map.hlsl, sun_map.cpp) and asked (sun_map.hlsli).
 // sun_map_test <dxc folder> [<folder of tools/rdc/rdc_static_shadow.py>...] [--gbv]
 // On a level made here, four towers on a plain at 80 m to 2.2 km from the camera, whose shade is known:
 //   1. The game's constants give the map back that they were made from (FromGame).
@@ -16,7 +16,7 @@
 // Its times are printed. Exit code 0 when all holds and the debug layer reports no errors.
 // SPDX-License-Identifier: MIT
 
-#include "sun_map.hpp"
+#include "direct/sun_map.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -28,10 +28,10 @@
 #include <vector>
 
 #include "common/dxc.hpp"
-#include "compute.hpp"
 #include "gpu.hpp"
+#include "gpu/compute.hpp"
+#include "gpu/view_layout.h"
 #include "kSunMapLook.h"
-#include "view_layout.h"
 
 namespace {
 

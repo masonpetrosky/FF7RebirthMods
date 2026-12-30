@@ -1,8 +1,8 @@
-// Offline test of the masks (src/game_survey.hlsl "Masks", src/survey.cpp) on the Kalm frame's masked prepass dispatch
-// 4564 (tools/export_masks_reference.py from tools/rdc_meshdispatch.py's dump and tools/rdc_textures.py's masks): its
-// views laid out as the game's tables, MaterialTextures holding only the slots the frame read (the others left
-// uninitialized: GPU-based validation reports a read of any of them), its constant buffers as root constant buffers.
-// masks_test <reference folder> [--gbv]
+// Offline test of the masks (src/capture/game_survey.hlsl "Masks", src/capture/survey.cpp) on the Kalm frame's masked
+// prepass dispatch 4564 (tools/export_masks_reference.py from tools/rdc_meshdispatch.py's dump and
+// tools/rdc_textures.py's masks): its views laid out as the game's tables, MaterialTextures holding only the slots the
+// frame read (the others left uninitialized: GPU-based validation reports a read of any of them), its constant buffers
+// as root constant buffers. masks_test <reference folder> [--gbv]
 //   Round 1 (a request for the dispatch's group): the claims must be exactly the (element, material) pairs its batch
 //   draws; each claim's mask, at the first mip no larger than 512 and one bit a texel at least 0.5, equal to the BC4
 //   data decoded in Python (texels within six steps of 0.5 may differ: the hardware's BC4 decoding differs from the
@@ -19,8 +19,8 @@
 #include <string>
 #include <vector>
 
+#include "capture/survey.hpp"
 #include "gpu.hpp"
-#include "survey.hpp"
 #include "textures.hpp"
 
 namespace {

@@ -1,11 +1,11 @@
-// Offline test of the sun's visibility by ray tracing (src/sun_shadow.hlsl; docs/plan.md, "Stage 2 design") on the
-// Kalm frame: the capture builds Kalm's groups 12-13 and its characters and props (as tests/manager_test.cpp does), the
-// check's TLAS holds them, and one ray per pixel goes toward the sun (DeferredLightUniforms_Direction of the sun's
-// draw 14481) from the scene depth, with G-buffer A's normals and G-buffer B's shading models (src/sun_shadow.hlsl:
-// hair, skin and foliage get their own rays). Against the game's shadows (LightAttenuationTexture .x just before 14481:
-// its static shadow map and cascades, docs/recon.md "The sun's shadow texture"): our scene is only part of Kalm's, so a
-// shadow the game has and we lack says nothing here. What we check (docs/recon.md, "Our sun shadows against the
-// game's"):
+// Offline test of the sun's visibility by ray tracing (src/direct/sun_shadow.hlsl; docs/plan.md, "Stage 2 design") on
+// the Kalm frame: the capture builds Kalm's groups 12-13 and its characters and props (as tests/manager_test.cpp does),
+// the check's TLAS holds them, and one ray per pixel goes toward the sun (DeferredLightUniforms_Direction of the sun's
+// draw 14481) from the scene depth, with G-buffer A's normals and G-buffer B's shading models
+// (src/direct/sun_shadow.hlsl: hair, skin and foliage get their own rays). Against the game's shadows
+// (LightAttenuationTexture .x just before 14481: its static shadow map and cascades, docs/recon.md "The sun's shadow
+// texture"): our scene is only part of Kalm's, so a shadow the game has and we lack says nothing here. What we check
+// (docs/recon.md, "Our sun shadows against the game's"):
 //  - where the game is fully lit (.x >= 250) with no shadow of its own within 6 pixels, at least 99.8% of our pixels
 //    are lit: acne from our ray offsets or occluders the game does not cast with would show here (the rest is contact
 //    shadows the game's depth bias loses);
@@ -18,10 +18,10 @@
 // With the sun's shadow passes' draws (stage 2 build 3, casters out of view: docs/recon.md, "The sun's shadow passes'
 // draws"), the scene traced again with them: the pixels only they shadow, nearly all in the game's shadow too, and no
 // pixel lit that was shadowed; the rest of the test then traces with them.
-// The sun's pass in game form (src/screen_pass.cpp) against the compute form, in a stand-in for the game's draw, alone
-// and in frames of its own (several views, lists submitted late). (The AO's checks, stage 3, are tests/ao_test.cpp's
-// since 2026-11-21; both trace the scene of tests/kalm_scene.hpp.)
-// sun_shadow_test <survey reference> <depth folder> <View cbuffer> <draws reference> <G-buffer A raw>
+// The sun's pass in game form (src/direct/screen_pass.cpp) against the compute form, in a stand-in for the game's draw,
+// alone and in frames of its own (several views, lists submitted late). (The AO's checks, stage 3, are
+// tests/ao_test.cpp's since 2026-11-21; both trace the scene of tests/kalm_scene.hpp.) sun_shadow_test <survey
+// reference> <depth folder> <View cbuffer> <draws reference> <G-buffer A raw>
 //                 <G-buffer B raw> <light attenuation raw> <DeferredLightUniforms cbuffer> [--gbv] [--image <file>]
 //                 [--detail <file>] [--hair-bias <cm>] [--offset-scale <factor>] [--compare-only] [--shadow-draws
 //                 <shadow passes' draws reference>]
@@ -45,19 +45,19 @@
 #include <string>
 #include <vector>
 
-#include "capture_manager.hpp"
-#include "compute.hpp"
+#include "capture/capture_manager.hpp"
+#include "direct/screen_pass.hpp"
 #include "fake_draws.hpp"
 #include "fake_frames.hpp"
 #include "fake_game.hpp"
 #include "gpu.hpp"
+#include "gpu/compute.hpp"
+#include "gpu/view_layout.h"
 #include "kSunVisibility.h"
 #include "kSunVisibilityDetail.h"
 #include "kalm_scene.hpp"
 #include "pixel_pass.hpp"
-#include "screen_pass.hpp"
 #include "textures.hpp"
-#include "view_layout.h"
 
 namespace {
 
@@ -416,7 +416,8 @@ int main(int argc, char** argv) {
     file.write(reinterpret_cast<const char*>(descs.data()), descs.size());
   }
 
-  // The pass in game form (src/screen_pass.cpp) against the compute form, inside a stand-in for the game's sun draw.
+  // The pass in game form (src/direct/screen_pass.cpp) against the compute form, inside a stand-in for the game's sun
+  // draw.
   const std::vector<uint8_t> sun_expected = SunExpected(attenuation, ours);
   const PassTexture sun_texture = {DXGI_FORMAT_B8G8R8A8_UNORM, 4, &attenuation, &sun_expected};
   if (!compare_only) {

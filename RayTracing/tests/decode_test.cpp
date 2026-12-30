@@ -1,5 +1,5 @@
-// Offline test of the environment capture's decode (src/capture_decode.hlsl) on real game data: the mesh arrays of the
-// rendering groups one Kalm base-pass dispatch references and the triangles Python decodes from them
+// Offline test of the environment capture's decode (src/capture/capture_decode.hlsl) on real game data: the mesh arrays
+// of the rendering groups one Kalm base-pass dispatch references and the triangles Python decodes from them
 // (tools/export_decode_reference.py writes both into one folder).
 // decode_test <folder> [--cull <folder>] [--gbv]: for each group g<g>_*.bin found (with --cull, its meshlets' cull
 // data g<g>_cull_data.bin from that folder, the cut reference's: their culling spheres bound the decode),
@@ -27,7 +27,7 @@
 #include <string>
 #include <vector>
 
-#include "capture.hpp"
+#include "capture/capture.hpp"
 #include "gpu.hpp"
 
 namespace {

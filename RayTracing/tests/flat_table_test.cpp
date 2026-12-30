@@ -1,8 +1,8 @@
-// FlatTable (src/flat_table.hpp) against std::unordered_map: random inserts, increments, erases and clears, with keys
-// that collide in their low bits and keys that differ only in their high bits, and a generation count wrapped.
+// FlatTable (src/gpu/flat_table.hpp) against std::unordered_map: random inserts, increments, erases and clears, with
+// keys that collide in their low bits and keys that differ only in their high bits, and a generation count wrapped.
 // SPDX-License-Identifier: MIT
 
-#include "flat_table.hpp"
+#include "gpu/flat_table.hpp"
 
 #include <cstdio>
 #include <random>

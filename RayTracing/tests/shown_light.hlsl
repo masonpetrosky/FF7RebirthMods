@@ -1,10 +1,10 @@
-// What a surface shows of the bounced light (src/shown_light.hlsli), for tests/shown_light.hpp's cases; and the numbers
-// its rays are drawn by (src/sobol.hlsli) against the loop they stand for.
+// What a surface shows of the bounced light (src/lighting/shown_light.hlsli), for tests/shown_light.hpp's cases; and the numbers
+// its rays are drawn by (src/lighting/sobol.hlsli) against the loop they stand for.
 // SPDX-License-Identifier: MIT
 
-#include "sky_level.hlsli"
-#include "sobol.hlsli"
-#include "view_layout.h"
+#include "atmosphere/sky_level.hlsli"
+#include "lighting/sobol.hlsli"
+#include "gpu/view_layout.h"
 
 struct Case {
   float3 light;
@@ -34,8 +34,8 @@ bool ProbesIrradianceFast(float3 p, float3 n, float3 way, inout uint state, out 
   light = 0;
   return false;
 }
-#include "day_light.hlsli"
-#include "shown_light.hlsli"
+#include "lighting/day_light.hlsli"
+#include "lighting/shown_light.hlsli"
 
 [numthreads(64, 1, 1)] void Main(uint id : SV_DispatchThreadID) {
   const Case c = Cases[id];

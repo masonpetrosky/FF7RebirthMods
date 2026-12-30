@@ -1,4 +1,4 @@
-// Offline test of the whole capture (src/capture_manager.cpp) over simulated frames on fake game tables
+// Offline test of the whole capture (src/capture/capture_manager.cpp) over simulated frames on fake game tables
 // (tests/fake_game.hpp): each frame one command list with one dispatch of each pass kind, as the Kalm chain
 // 2570/2600/2622 and its base pass 11450 left them, and the base pass's scene depth and View for the check.
 // The CPU references: the cut of tools/export_cut_reference.py and the decode of tools/export_chain_reference.py,
@@ -47,11 +47,11 @@
 #include <string>
 #include <vector>
 
-#include "capture_manager.hpp"
+#include "capture/capture_manager.hpp"
 #include "fake_draws.hpp"
 #include "fake_frames.hpp"
 #include "fake_game.hpp"
-#include "gpu_crash.hpp"
+#include "gpu/gpu_crash.hpp"
 #include "group_reference.hpp"
 
 // Every allocation of the test's process, counted for --lists-bench (build 3 (5f)): the fake game's are the same from

@@ -16,15 +16,15 @@
 #include <utility>
 #include <vector>
 
-#include "direct_light.hpp"
-#include "lighting_profile.hpp"
+#include "addon/lighting_profile.hpp"
+#include "direct/direct_light.hpp"
+#include "geometry/scene_fit.hpp"
+#include "indirect/probes.hpp"
 #include "lighting_sanity.hpp"
 #include "own_rays.hpp"
-#include "probes.hpp"
 #include "ray_lift.hpp"
-#include "reflections.hpp"
-#include "scene_fit.hpp"
 #include "sky_buffer.hpp"
+#include "water/reflections.hpp"
 
 namespace ff7rt::test {
 
@@ -771,8 +771,8 @@ inline void CheckPlayerLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_
   own_rays.reset();
 
   // Our copy of the wall a little before the drawn one, as while the game streams its finer meshes in: the drawn wall
-  // is lit as it is with ours in its place, by the lifts the pass finds there (src/ray_lift.hlsl), and by next to
-  // nothing without them. (Hair is left alone: it is never the environment's.)
+  // is lit as it is with ours in its place, by the lifts the pass finds there (src/indirect/ray_lift.hlsl), and by next
+  // to nothing without them. (Hair is left alone: it is never the environment's.)
   {
     ComPtr<ID3D12Resource> lifts;
     lifts.Attach(gpu.Uav(scene_fit::BufferBytes(width, height)));

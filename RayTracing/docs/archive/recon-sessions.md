@@ -10,7 +10,7 @@ Historical session logs (Probe sessions 1–7, Capture sessions 1–6, Sessions 
   and 15,000-27,000 descriptors a frame. NPC Motion pays the same. The ray tracing add-on therefore keeps no mirror.
 - The plain byte search found 85 skinned vertex shaders but no environment, LOD, culling or GPU-scene pipeline: DXIL
   names are LLVM bitcode strings at any bit offset (shifts 1-7 in those shaders, 0 in the skinned ones). The
-  bit-shift search (`src/dxil_names.cpp`, from the Vegetation and Hair Fix) finds all of them in the captured
+  bit-shift search (`src/gpu/dxil_names.cpp`, from the Vegetation and Hair Fix) finds all of them in the captured
   containers, and the reflection returns their registers (`tests/reflect_test.cpp`).
 - The probe split Direct3D 12's one pipeline slot into graphics and compute by the bind event's stages, which for
   `SetPipelineState` are "all": no run was counted. Build 2 keeps one current pipeline.
@@ -1307,9 +1307,9 @@ in the command list of their dispatch. So the capture keeps its own copy of each
    (and, at the culling chain's lists, its MeshInfos, PrimitiveInfos, LOD hierarchy, LOD groups, MeshletGroupIndices,
    CullData and CurrentMeshMipIndices) into them. A fingerprint that changes later means streaming replaced the group:
    its copies and BLASes are dropped and it starts again. Budget: the groups seen so far hold 5-30 MB each.
-3. *Cut, decode and BLAS.* From our copies, the cut (`src/capture_cut.hlsl`) walks each mesh's LOD hierarchy at the
+3. *Cut, decode and BLAS.* From our copies, the cut (`src/capture/capture_cut.hlsl`) walks each mesh's LOD hierarchy at the
    error limit of its streamed mip and lists its meshlets as (mesh, meshlet) entries, each mesh's run contiguous. The
-   decode (`src/capture_decode.hlsl`) first sizes every mesh (triangle counts to a readback); once the CPU has placed
+   decode (`src/capture/capture_decode.hlsl`) first sizes every mesh (triangle counts to a readback); once the CPU has placed
    the meshes it writes their triangles as a triangle soup, three mesh-space float3s per triangle and no index buffer,
    which a BLAS build reads directly. Root descriptors have no bounds checks, so both passes check every index against
    the copies' sizes without overflow and bound every loop (a torn copy must not hang the GPU): bad entries are
@@ -1332,7 +1332,7 @@ Offline results so far (debug layer on, no errors):
 - *TLAS:* for the check, at a base pass close: the instance pass over every captured group's control points (prefab to
   BLAS through a table; prefabs without a BLAS inactive; the offset from the base pass's own $Globals and View), then
   the TLAS build. Every frame once stage 2 needs it.
-- *The check* (`src/depth_check.hlsl`): once per log window at a base pass close. The scene depth is D32S8 and the
+- *The check* (`src/direct/depth_check.hlsl`): once per log window at a base pass close. The scene depth is D32S8 and the
 - *Session 2 (capture build 2) passed* except for streaming (`docs/recon.md`, "Capture session 2").
 - *Capture build 4 in game* (2026-11-08): the add-on records the base pass's skinned and GPU scene draws (four or
   more render targets bound) in the frame a check samples: the vertex streams and offsets from each pipeline's input

@@ -1,5 +1,5 @@
 """Every environment pass shader in a capture with its declarations: the culling chain's compute passes and the mesh
-passes that draw the batches, recognized by the resource names src/game_passes.cpp keys on (RenderDoc's embedded
+passes that draw the batches, recognized by the resource names src/capture/game_passes.cpp keys on (RenderDoc's embedded
 Python). Written for session 31 (2026-11-21): the add-on met LOD pass pipelines with the LOD pass's signature but
 without RearrangedIndirectDispatchInstanceCountSRV, and the groups they process never reached our scene.
 
@@ -24,7 +24,7 @@ CAPTURE = os.environ["RDC_FILE"]
 OUT_DIR = os.environ["RDC_OUT"]
 os.makedirs(OUT_DIR, exist_ok=True)
 
-# A name only that kind declares (src/game_passes.cpp's signatures; the mesh passes by BatchedMeshletsOffset0).
+# A name only that kind declares (src/capture/game_passes.cpp's signatures; the mesh passes by BatchedMeshletsOffset0).
 SIGNATURES = [("culling", "NumCulledControlPointsSRV"), ("LOD", "MeshletLODHierarchyNodesSRVs"),
               ("meshlet", "MeshletGroupIndicesSRVs"), ("mesh pass", "BatchedMeshletsOffset0")]
 # Any environment array: a shader that declares one but no signature is listed as "other".

@@ -1,7 +1,6 @@
 // Split module of probes_test.cpp: --pt-reference <frames> (docs/plan.md, stage 7 item 5): the path-traced mode's
-// indirect light (src/path_indirect.hlsl, recorded as the add-on records it) against the tests' references, and the
-// game's specular factor at the reference's pixels.
-// SPDX-License-Identifier: MIT
+// indirect light (src/indirect/path_indirect.hlsl, recorded as the add-on records it) against the tests' references,
+// and the game's specular factor at the reference's pixels. SPDX-License-Identifier: MIT
 
 #include <algorithm>
 #include <cmath>
@@ -11,12 +10,12 @@
 #include <string>
 #include <vector>
 
-#include "compute.hpp"
+#include "gpu/compute.hpp"
+#include "indirect/probes.hpp"
 #include "kGiFactor.h"
-#include "probes.hpp"
 #include "probes_test.hpp"
-#include "reflections.hpp"
 #include "textures.hpp"
+#include "water/reflections.hpp"
 
 namespace ff7rt::probes_test {
 
@@ -46,8 +45,8 @@ std::vector<float> GameFactor(Context& ctx) {
 
 namespace {
 
-// A pixel's surface as PathIndirectBase sorts it (src/path_indirect.hlsl), from G-buffer B's bytes (B8G8R8A8: the
-// roughness its blue, the metallic its red, the shading model its alpha's low four bits; game_surface.hlsli). The
+// A pixel's surface as PathIndirectBase sorts it (src/indirect/path_indirect.hlsl), from G-buffer B's bytes (B8G8R8A8:
+// the roughness its blue, the metallic its red, the shading model its alpha's low four bits; game_surface.hlsli). The
 // characters' and props' pixels by the camera ray's hit (Facing), where the pass asks DynamicSurfaceKind: the two
 // differ on a few edge pixels.
 struct Surface {

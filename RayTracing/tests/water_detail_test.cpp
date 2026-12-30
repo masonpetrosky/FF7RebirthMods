@@ -19,7 +19,7 @@
 #include "kWaterDetailPS.h"
 #include "kWaterUpdateCS.h"
 #include "textures.hpp"
-#include "water_patch.hpp"
+#include "water/water_patch.hpp"
 
 namespace {
 

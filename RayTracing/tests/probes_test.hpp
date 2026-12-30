@@ -15,11 +15,11 @@
 #include <vector>
 
 #include "ao_trace.hpp"
-#include "gi.hpp"
 #include "gi_scene.hpp"
-#include "lamps.hpp"
+#include "indirect/gi.hpp"
+#include "indirect/probes.hpp"
+#include "lamps/lamps.hpp"
 #include "pfm.hpp"
-#include "probes.hpp"
 
 namespace ff7rt::probes_test {
 

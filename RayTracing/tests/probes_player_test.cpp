@@ -13,14 +13,14 @@
 #include <cstring>
 #include <vector>
 
+#include "geometry/scene_fit.hpp"
 #include "group_reference.hpp"
+#include "indirect/ray_lift.h"
 #include "own_rays.hpp"
 #include "player_measures.hpp"
 #include "probes_test.hpp"
-#include "ray_lift.h"
-#include "reflections.hpp"
-#include "scene_fit.hpp"
 #include "textures.hpp"
+#include "water/reflections.hpp"
 
 namespace ff7rt::probes_test {
 namespace {

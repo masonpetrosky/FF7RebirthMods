@@ -19,8 +19,8 @@
 #include <string>
 #include <vector>
 
+#include "capture/survey.hpp"
 #include "gpu.hpp"
-#include "survey.hpp"
 #include "textures.hpp"
 
 namespace ff7rt::test {

@@ -384,7 +384,7 @@ over 14199-14490 with the state at 14422, 14430, 14433 and 14481 (`captures/ligh
 
 ## The View uniform buffer (2026-11-15)
 
-- The members our code reads, by byte offset (`src/view_layout.h`, included by C++ and HLSL alike):
+- The members our code reads, by byte offset (`src/gpu/view_layout.h`, included by C++ and HLSL alike):
   `View_ClipToTranslatedWorld` 768 (rows 48-51), `View_TranslatedWorldCameraOrigin` 1216, `View_PreViewTranslation`
   1248, `View_ViewRectMin` 2528, `View_ViewSizeAndInvSize` 2544, `View_StateFrameIndex` 2800. In all 66 of the 92
   game shaders dumped from Kalm that declare a View (the environment's culling chains, mesh and pixel shaders, the
@@ -403,7 +403,7 @@ over 14199-14490 with the state at 14422, 14430, 14433 and 14481 (`captures/ligh
   every shown frame: N of them between two frames of the game's, at even times, from Streamline's own thread, in the
   middle of a frame's recording. And the base pass is recorded on some ten threads, perhaps before the frame before it
   is finished. So no present says where a frame begins. What does (2026-12-25):
-  - the game's DLSS evaluation, once a frame. `FrameClock` (`src/frame_clock.hpp`) lets one present a rendered frame
+  - the game's DLSS evaluation, once a frame. `FrameClock` (`src/gpu/frame_clock.hpp`) lets one present a rendered frame
     through, and that is what the add-on counts and its log calls a present (`g_presents`, `kPresentsLately`). After
     twelve shown frames without an evaluation (a menu, a movie, loading) each counts.
   - `View_FrameNumber` (+2792), the same in every View of a frame, a shadow pass's too. What belongs to one frame asks
@@ -494,7 +494,7 @@ RenderDoc). `tools/rdc_shadow_draws.py` over every draw, read with `tools/shadow
 
 ## Our sun shadows against the game's (2026-11-08, offline)
 
-`tests/sun_shadow_test.cpp` on Kalm: one ray per pixel (`src/sun_shadow.hlsl`) from the scene depth's surface, offset
+`tests/sun_shadow_test.cpp` on Kalm: one ray per pixel (`src/direct/sun_shadow.hlsl`) from the scene depth's surface, offset
 2 cm + 0.2% of its distance from the camera along G-buffer A's normal and 1 cm toward the sun, against the game's
 `.x` before the sun's draw. Our scene is groups 12-13 and the characters and props, so the game has shadows we lack
 (442,110 pixels); what counts is where we shadow and the game does not.
@@ -546,7 +546,7 @@ RenderDoc). `tools/rdc_shadow_draws.py` over every draw, read with `tools/shadow
   of the 983 skin pixels facing away the game lights 699 (its shadow map's bias and blur); hair is lit from every
   side (5,873 pixels, 1.6% "facing away" by its normal).
 
-`src/sun_shadow.hlsl` reads G-buffer B: hair (7) starts its ray `HairBias` + 0.002 per cm of distance toward the
+`src/direct/sun_shadow.hlsl` reads G-buffer B: hair (7) starts its ray `HairBias` + 0.002 per cm of distance toward the
 sun with no normal offset or facing test; skin (3), subsurface (2, 5) and eyes (9) are traced when facing away too,
 with their normal offset (just past the terminator it carries the ray clear of the surface, as the game's bias does);
 two-sided foliage (6, none in Kalm) facing away starts on its sun side. Against the game (`tests/sun_shadow_test.cpp`,
@@ -584,7 +584,7 @@ seen from behind). Nothing of ours culled by facing before, so only the probes' 
 
 ## The scene depth's state at the light draws and at SampleGI (2026-11-22, Kalm's capture 8775)
 
-Build 2's judgement of our scene's fit (src/scene_fit.cpp) is a compute pass reading the depth at the first of our
+Build 2's judgement of our scene's fit (src/geometry/scene_fit.cpp) is a compute pass reading the depth at the first of our
 passes in a list. The scene depth (res2289, the base pass's depth target at 11450) is in DEPTH_READ |
 NON_PIXEL_SHADER_RESOURCE | PIXEL_SHADER_RESOURCE (its depth plane; the stencil plane in DEPTH_WRITE) at the first
 local light 14287 and the sun's draw 14481, so compute may read it there; at SampleGI 14538 and the composite 14568
@@ -646,7 +646,7 @@ read the view's light list (`ForwardLightData`); `captures/lights_f<frame>` (`li
 ## The game's light shaders (2026-12-07, captures 9367, 8760 and 8775)
 
 - Transcribed from 9367's DXIL (5101 the lamps, 165072 the lamps with a light texture, 165067 the sun) into
-  `tools/direct_light.py` (numpy) and `src/direct_light.hlsli`; each gives the game's own light draws back. The game's
+  `tools/direct_light.py` (numpy) and `src/direct/direct_light.hlsli`; each gives the game's own light draws back. The game's
   light over ours at the median pixel (default lit): 9367's 127 lamps before the sun 0.9993 (0.9975 and 1.0000 at the
   25th and 75th percentiles), its 5 shadowed lamps through their own attenuation 0.9996, the bar's 255 lamps 0.9991,
   Kalm's 7 0.996 and Kalm's sun 0.9996; skin, hair and cloth within 0.5% wherever they have pixels. The HLSL is the
@@ -1116,7 +1116,7 @@ median against the same run's frames 241-256), the share of tiles more than 10% 
   15.1 and 5.0 with the cache kept; started 2 or 8 frames late, 19.7 and 16.0 (7.6 and 6.4 at the 16th).
 What that asks of our light: right from the first frame a surface is seen, with the same noise all its life.
 
-The bounce cache's cold start (`src/bounce_cache.hlsli`; the pixel rays claim cells at their hits, the update lights
+The bounce cache's cold start (`src/indirect/bounce_cache.hlsli`; the pixel rays claim cells at their hits, the update lights
 each listed cell once a frame):
 - **A new cell's light came two frames late.** Claimed in a frame's pixel pass, listed the next frame, its first
   update written to its next light and taken as its light the frame after: every pixel ray missed in a cut's first two
@@ -1155,7 +1155,7 @@ pixel's part counted at most 4096) in steps four frames apart, the glow lights' 
 (60000) from the eighth frame, and the rest of our light followed through them (12 to 2400 a pixel). The floor, the
 emission taken in and the cache's own loop were as before until then; no fit pixel held our own light.
 
-A glow light's light is its section's learned glow (`src/section_albedo.hlsl`, `Finalize`): a running mean of its
+A glow light's light is its section's learned glow (`src/geometry/section_albedo.hlsl`, `Finalize`): a running mean of its
 pixels' emission, a frame of n samples blended at n / weight with the weight capped at 4096 (the albedo's at 16384).
 A frame with more samples than the cap stepped past its own mean, and with more than twice the cap overshot it by
 more than the gap: the error times n / cap - 1 each frame, its sign turning. The emission grid takes a pixel in 16 a
@@ -1198,9 +1198,9 @@ light) still have the game's lamps one by one.
 at most a fifth of the draw, no ReSTIR, for its hanging samples hurt the denoiser. NVIDIA's RTXPT: lists per tile fed by
 the last frame (NEE-AT); ReSTIR DI and GI "only as a fallback" without Ray Reconstruction. Its settings for Ray
 Reconstruction exist for ReSTIR PT alone. Epic recommends virtual shadow maps beside MegaLights for the simplified far
-scene; we read the game's own level shadow map there (`src/sun_map.hlsli`).
+scene; we read the game's own level shadow map there (`src/direct/sun_map.hlsli`).
 
-**What ours does** (`src/direct_guide.hlsli`): each pixel notes up to four lamps it saw; `DirectLightGuide` makes each
+**What ours does** (`src/direct/direct_guide.hlsli`): each pixel notes up to four lamps it saw; `DirectLightGuide` makes each
 tile's list of 16 from the 16x16 pixels round it, by how recently and by how many they were seen, and an entry stays
 eight frames. In a cell of over 24 lamps a pixel weighs the listed ones and eight by lot, and gives the two strongest a
 ray each; the rest share one, those off the list for at most a quarter of the light. A lamp off the list counts in full,
@@ -1273,7 +1273,7 @@ of small boxes on skin, the game's own lighting as the control). Two causes, one
 went on reading the last shot's samples wherever depth and normal agreed, and gave this shot's lamps the weight of
 newcomers: Cid's cheek 37, 42, 47 at 0, 12 and 40 ms where the game has 192, 196, 216, all of it back after half a
 second. Now 188, 208, 221. The game blurs the light on skin before Ray Reconstruction sees it, so a reservoir's noise
-and lag become patches as wide as the blur. What held then (`src/direct_light.hlsl`, `tests/direct_history.hpp`; since
+and lag become patches as wide as the blur. What held then (`src/direct/direct_light.hlsl`, `tests/direct_history.hpp`; since
 2026-12-28 no pixel keeps any light, "One pass for all lamps" above):
 - Skin, eyes and hair keep no history. Each of their four strongest lamps has a ray of its own every frame, and a
   fifth stands for the rest (+0.2 ms in a close-up).
@@ -1306,7 +1306,7 @@ off the surface (3 cm at 5 m). Walls need that, for our copy of them is not the 
 nearer to the neck than that. The rays began inside the one, where all is black, or past the other, in the light outside.
 
 **Now** they start as a lamp's do, 1 mm and 0.5 mm a metre off it (`CloseLift`: 0.35 cm at 5 m). They may: our scene
-holds a character just as the game draws it, in the same frame's pose (`FromCloseBy`, `src/surface_rays.hlsli`). The rays
+holds a character just as the game draws it, in the same frame's pose (`FromCloseBy`, `src/lighting/surface_rays.hlsli`). The rays
 that a hit on a character sends on start as near (`HitLift`): from 3 cm off the inner side of a collar they began inside
 the neck, and had the light behind it.
 
@@ -1623,7 +1623,7 @@ come. Walls read the bounce cache pixel by pixel, and their grain hides in Ray R
 **Now**
 - **The day's light stays.** A texel of a probe keeps two means, the day's light and the rest, each with its count. A cut
   that changes lamps begins only the rest again. (36 bytes a texel, 28 before: 14 MB more.)
-- **The probes that people in the picture ask are listed** (`Asked` in `src/probes.hlsl`: 150 to 320 of them) and get four
+- **The probes that people in the picture ask are listed** (`Asked` in `src/indirect/probes.hlsl`: 150 to 320 of them) and get four
   updates of 256 rays in the cut's first frame and one in each of the 15 after it (`RecordUpdateAsked`), beside the turn
   that every probe has.
 - **An update of more rays counts for more**, in the mean, in its counts and in the test for a change alike. Where only
@@ -1914,7 +1914,7 @@ scatters by exp2(-12 (D.L)^2). The game samples its ambient light (SampleGI) abo
 the head in the way. Its composite gives hair 0.67 x base colour of that, and of its reflection 0.12 x base colour and
 0.785 x a specular term of F0 0.0465: about half of dark hair's ambient light is the reflection, a fifth of blond hair's.
 So hair's rays for the indirect light and the occlusion leave about A too. Its reflection is off the same light
-(`src/far_light.hlsli`), or it would keep the bake's level in a dark place.
+(`src/lighting/far_light.hlsli`), or it would keep the bake's level in a dark place.
 
 **The light round it** (2026-12-25). In Kalm's inn Cloud's hair had a dark rim: 25 nits where the game has 67, and 53
 for 121 in the middle of the head (path tracing; ray tracing's the same, by our indirect light alone). Hair's ambient
@@ -1931,7 +1931,7 @@ light by what was wrong with it, ours over the game's, on Cloud's head in the sa
 
 - The composite multiplies the ambient light by a shade of the painted occlusion with the light that bounces about in a
   crease put back, by the surface's colour (`max(1, (AO x A + B) x AO + C)`). For our light we had left the second part
-  out: `src/composite_patch.cpp` now repeats the game's own lines on the painted occlusion alone. Skin and cloth gain
+  out: `src/gpu/composite_patch.cpp` now repeats the game's own lines on the painted occlusion alone. Skin and cloth gain
   2 to 4% by it where they are painted dark, hair 20%.
 - At a head's edge A lies along the head, and half of the rays about it ended in the hair behind the strand, nearly
   black. `CharacterRays` takes D for the geometric normal, so those are mirrored out of the head. Rays about D itself were
@@ -1946,7 +1946,7 @@ light is a quarter of the game's all round, from 0.26 to 0.27.
 **Its shade.** The game's hair has dark strands between lit ones, from the shadow maps' cut-out cards. Our shadow rays
 started 8 cm out (`HairBias`) to miss the cards round them, and with them went all of that: Cloud's fringe 11-32% over
 the game's in the first frame, and flat. Rays now start 0.3 cm out, and each cut-out card of a character on the way takes
-a share of the light instead of all of it (`HairLayerLight` is what one lets past, `src/hair_light.hlsli`). A cheap
+a share of the light instead of all of it (`HairLayerLight` is what one lets past, `src/lighting/hair_light.hlsli`). A cheap
 stand-in for light that scatters through a lock: the shade deepens with the hair above. Four boxes on Cloud's hair,
 the cut's first frame (the game 226 307 658 363):
 
@@ -2019,7 +2019,7 @@ the game has 1.5: the hood's edge is frayed, so its section is drawn cut out by 
 character let 60% of a light past. What a section is the game says in its base pass: the shading model its pixel shader
 writes (`DrawLayout::model`, read from the shader's text once: 7 hair and fur, 8 cloth, 1 brows, lashes, stubble and
 some jackets). A character's cut-out section that is not hair has bit 31 set in its mesh record (`kAlphaClothes`,
-`src/alpha.hlsli`).
+`src/lighting/alpha.hlsli`).
 
 That is not cloth yet: fur is model 8 as well. The mask tells them apart. Strands are a few texels wide with nothing
 between them, cloth is there all over. Of what the masks of the cabin's frame keep, whole words (32 texels beside one
@@ -2064,7 +2064,7 @@ light therefore lit them as scenery: one lamp picked a pixel, and a hair card in
 of a brow face one lamp or another by turns. In raw lighting, with a character before one of the cabin's two lamps, every
 pixel that had drawn that lamp was black, and Ray Reconstruction made a blotch of the brow. Our scene gives them away:
 the camera's own ray, from 3 cm before the drawn depth to a millimetre past it, meets a character's cut-out section that
-is no hair to the game, at a place where its mask is torn (`src/body_marks.hlsl`; the toggle `blockers=3` shows the marks).
+is no hair to the game, at a place where its mask is torn (`src/geometry/body_marks.hlsl`; the toggle `blockers=3` shows the marks).
 That finds fur as well, and the skin seen between the strands. (The first rule, skin or an eye among twelve pixels round
 it, could not: fur has neither near.) Marked pixels are lit as hair and skin are (`BodyPixel`). Brows and lashes cast
 nothing in the game, so they are in our scene for this alone, in every mode. Once a view, a bit a pixel, behind the scene
@@ -2089,7 +2089,7 @@ alone.
 **The eye's own shadow.** The game darkens the eyeball under its lids with a short march through the closest depth
 (eight steps over 2 cm toward the light) inside its light shader, and our path traced direct light had left it out:
 Barret's eye glowed white in the dark of the cabin, and Cloud's had a second highlight on the lid's side.
-`EyeContactShadow` (`src/direct_light.hlsl`) is that march. Rays do not replace it: the lids are thinner than the
+`EyeContactShadow` (`src/direct/direct_light.hlsl`) is that march. Rays do not replace it: the lids are thinner than the
 offset a ray needs to leave the eyeball.
 
 ## Light from real sources alone (2026-12-28)
@@ -2107,13 +2107,13 @@ as a bound and as a sign of what is indoors: "Get that out of your damn head." I
 
 **What gives light now**, the same in path tracing and in ray tracing:
 
-1. *A lamp is as strong as the camera makes it look* (`src/lamp_lift.hpp`). It has a second light of its own colour
+1. *A lamp is as strong as the camera makes it look* (`src/lamps/lamp_lift.hpp`). It has a second light of its own colour
    beside the game's. Both together have up to 32 times the game's strength, but no more than 1,600 cd and 12 cd for
    each nit of the picture's white. The second light reaches as far as it would give a white surface 1.5% of white, 8 m
    at the most, and comes from a source of 45 cm, so that the wall right behind the lamp does not burn out. It comes
-   with the bounced light (`src/path_indirect.hlsl`, `AddedHere`: four lamps weighed a pixel, a ray to one). The direct
+   with the bounced light (`src/indirect/path_indirect.hlsl`, `AddedHere`: four lamps weighed a pixel, a ray to one). The direct
    light and the highlights in it stay the game's.
-   *It gleams* (`src/lamps.hlsli`, `AddedSeen`): what of it shines in wet stone, boards and metal comes with the
+   *It gleams* (`src/lamps/lamps.hlsli`, `AddedSeen`): what of it shines in wet stone, boards and metal comes with the
    reflections, by the same ray, from a source as large. Without it the floor of the mine lay matt before its lantern.
    *Which lamps:* point lights from warm to white and no larger than a fixture (25 cm), all of it where their own light
    ends within 3 m, none from 5 m on. In the game's levels the lights that hang on a fixture's mesh reach 2.5 m at the
@@ -2127,7 +2127,7 @@ as a bound and as a sign of what is indoors: "Get that out of your damn head." I
    of that colour and reach. What burns at 2,200 K stays a lamp (181 flames of the Temple of the Ancients), for the
    lamps of the ship's deck are at 2,300. A few oil lamps count as fires. Of the 453 small point lights drawn in the
    saved frames those are three of Kalm's, one of them on the inn's piano, and five of the ship's lower deck.
-   *For people both are weaker* (`src/path_indirect.hlsl`, `kPeopleMost`; `src/lamps.hlsli`, `HeldTo`). A room needs a
+   *For people both are weaker* (`src/indirect/path_indirect.hlsl`, `kPeopleMost`; `src/lamps/lamps.hlsli`, `HeldTo`). A room needs a
    fire as strong as it looks, and that burns out whoever stands beside it. So in the pass that lights people a lamp's
    second light brings a surface that faces it at the most 0.8 of white by its strongest colour: half of that as it
    comes, of the rest ever less. Measured on Cloud's skin in the saved inn, which shows his arms from behind, with a
@@ -2143,8 +2143,8 @@ as a bound and as a sign of what is indoors: "Get that out of your damn head." I
    fire at all the same light, and the arm was a flat orange shape. With 1.0 of white 3% of the skin is over white at
    1 m, with 1.2 18%. People in the four saved scenes have the light they had (their skin within 1%), and it costs
    nothing that shows over three rounds by turns.
-2. *What shines in the picture is a lamp, also where the game has none for it* (`src/lamp_scan.hlsl`,
-   `src/found_lamps.hpp`). The ship's hall has twelve chandeliers, the brightest things in it, and no lamp of the game's
+2. *What shines in the picture is a lamp, also where the game has none for it* (`src/lamps/lamp_scan.hlsl`,
+   `src/lamps/found_lamps.hpp`). The ship's hall has twelve chandeliers, the brightest things in it, and no lamp of the game's
    in them: their light is in the bake alone.
    *Finding them.* After the base pass and before the first lamp the game's picture holds what glows by itself and
    nothing else. So each frame a pass goes over a quarter of its pixels and adds the light of all that is over half of
@@ -2164,7 +2164,7 @@ as a bound and as a sign of what is indoors: "Get that out of your damn head." I
    though nobody has seen it lit. For a piece of the environment those are the scene's instances of one mesh. The
    chandeliers are props, and our scene has a prop only while the game draws it. But the game's own table of its props
    has them all (`View_PrimitiveSceneData`; rows 0 to 3 of an entry's 28 are its place, the xyz of 23 and 24 the box of
-   its mesh). A copy of what is needed of it is taken twice a second (`src/draw_geometry.hlsl`, `ScenePlaces`), and
+   its mesh). A copy of what is needed of it is taken twice a second (`src/geometry/draw_geometry.hlsl`, `ScenePlaces`), and
    props of one box are of one mesh.
    *Wrong ones.* Where our scene lacks the lamp itself, something close behind it was taken for it: in the mine a
    lantern 29 m away gave its name to a piece of the wall, and 18 bricks were lamps for a while. So what a lamp is named
@@ -2173,22 +2173,22 @@ as a bound and as a sign of what is indoors: "Get that out of your damn head." I
    the room with up to 8 times the glow we had learned of them (glow lights, out of the code since). That missed what
    the game does not draw and what our scene lacks. In the game the hall stayed dark with it.
 
-3. *The sky is as bright as one under that sun is* (`src/sky.hpp`). How bright follows from the sun's height (the
+3. *The sky is as bright as one under that sun is* (`src/atmosphere/sky.hpp`). How bright follows from the sun's height (the
    Illuminating Engineering Society's formulas of 1984, a clear sky with a few clouds), and from how strong the game's sun is
    beside a real one of that height. Against the skies that the game draws in eleven chapters it is within a factor of
-   1.5 in the mean. *Without a sun*, by night and in the rain, it is what the picture shows (`src/shown_sky.cpp`): 64 x
+   1.5 in the mean. *Without a sun*, by night and in the rain, it is what the picture shows (`src/atmosphere/shown_sky.cpp`): 64 x
    40 points of the finished picture just before Ray Reconstruction, those with nothing before the sky, the mean of
    their logarithms. *With clouds before the sun* that is the sky too (since 2026-12-29): the sun of Chapter 1's
    outskirts has an eighth to a fifth of its strength and the sky almost all of its own, so ours had less than half its
    light. What tells clouds from a clear evening is where one looks. By the sun a clear sky is up to five times its mean,
-   away from it half of it, so each point is weighed by what the CIE's clear sky has there (`src/sky_shape.h`). By that
+   away from it half of it, so each point is weighed by what the CIE's clear sky has there (`src/atmosphere/sky_shape.h`). By that
    the game's clear skies come to 0.5 to 1.7 times what their sun gives (eight chapters), its clouded ones to 2.4 on
    Chapter 5's ship and 8 in the outskirts, seen away from the sun. Clouds count from 1.74 times on and wholly from 2.4,
    by the most that any view of the place has shown. What the picture showed is forgotten at a load, at a cut to another
    place and under another sun, and as long as none has been seen it is dark. A light from below the ground is no sun. NPC Motion hands us the picture (`ff7r::links::SceneShown`). Its list and that list's device
    are ReShade's own, not the game's: a heap made by the game's device ended the game at its title.
-4. *Daylight indoors is shown as an eye used to the place sees it* (`src/probes.hlsl`, `Eye` and `EyeSettle`;
-   `src/day_light.hlsli`). A room by day has a hundredth of the light outside, and to someone in it it looks lit. A
+4. *Daylight indoors is shown as an eye used to the place sees it* (`src/indirect/probes.hlsl`, `Eye` and `EyeSettle`;
+   `src/lighting/day_light.hlsli`). A room by day has a hundredth of the light outside, and to someone in it it looks lit. A
    picture has one exposure and cannot do that. So the day's light that has come in by the sky or by a wall is shown up
    to 8 times as strong, by one number for the whole view:
    - *What it goes by.* Rays from the camera all round, each with our own light where it ends. So a turn of the camera
@@ -2235,8 +2235,8 @@ as a bound and as a sign of what is indoors: "Get that out of your damn head." I
    take the sun off their cast for a shot ("The sun's dimmers"): in ours it shines on whom it reaches. In ray tracing
    the game draws the sun itself and dims it by a number in its View, so that draw is recorded with a copy of the View
    in which the number is 1 (`DrawWholeSun`), where our scene fits the view.
-7. *Hair's highlight is a strand's* (`HairGleam` in `src/direct_light.hlsli`; the masks of ray tracing:
-   `src/hair_gleam.hlsli`).
+7. *Hair's highlight is a strand's* (`HairGleam` in `src/direct/direct_light.hlsli`; the masks of ray tracing:
+   `src/lighting/hair_gleam.hlsli`).
    **Black hair in the sun** is grey in play and near blond at sunset, once the sun is whole on the cast in cutscenes
    too (Chapters 4 and 7). The game has it so in play: Yuffie's and Tifa's hair is grey in Costa del Sol's sun. Part of
    that is its highlight, a lacquered card's. Beside a physical fibre (Chiang et al. 2016, its energy checked at 0.986),
@@ -2263,7 +2263,7 @@ was 13 of 25 groups, and the day outside came in where a wall was missing: the p
 game's. With the bake no longer there to hold it back, the copy itself had to be whole. The game keeps every group of
 the loaded level in the batches that its culling pass goes through, drawn or not
 (`CullMassiveEnvironmentControlPointsCS`). How many a batch holds is in that pass's `$Globals`, in one of five rows from
-byte 432 on, by the variant of the shader (`ff7rt::kHeldFrom`, `HeldGroups`). So the survey (`src/game_survey.hlsl`) now
+byte 432 on, by the variant of the shader (`ff7rt::kHeldFrom`, `HeldGroups`). So the survey (`src/capture/game_survey.hlsl`) now
 takes all groups of a batch, not those that the culling left. The mine has 44 to 58 nits right after the load.
 
 **In the game** (2026-12-28, 4K, DLSS Performance; mean and median in nits, then the share under 0.25 nits):
@@ -2294,7 +2294,7 @@ then, or fewer, and is not left out.
 
 **What a ray meets of a body is lit as it faces.** A hit on a character or a prop used to count as facing the ray. The
 hall's carpet is a prop, and a ray from the wall lit it as if it stood upright. It has its triangle's facing now
-(`src/gi_light.hlsli`, `HitNormal`), strands of hair excepted, whose cards lie any way. A test measures what it does to
+(`src/indirect/gi_light.hlsli`, `HitNormal`), strands of hair excepted, whose cards lie any way. A test measures what it does to
 people and props that their own first rays meet them too: in Kalm's street their light went from 0.985 to 1.008 of the
 light without, and 4.1% of their pixels are over 1.25 times as bright, 0.8% before. Against rays of each hit's own that
 light is 0.995 to 1.000, so the new facing is right, and the test's limits were set anew
@@ -2336,7 +2336,7 @@ our light then, a third of the game's, is gone ("Light from real sources alone")
 
 ## The sun's dimmers (2026-12-24)
 
-The game's light shader dims its sun twice (`src/sun_scale.hlsli`). Path tracing, which draws the sun in its place,
+The game's light shader dims its sun twice (`src/direct/sun_scale.hlsli`). Path tracing, which draws the sun in its place,
 follows the second:
 
 - **On marked surfaces** (32 in G-buffer B's alpha byte) by `View_LightModifierDirectionalLight` (View +3012): the
@@ -2368,7 +2368,7 @@ mountain was missing was gone in seconds, and the probes still had it.
 
 - **The old rule** (`kAdaptive`, session 41) slowed a texel down by the spread of its updates about a second, quick mean.
   A change of the light is a spread too. So the more the light changed, the longer the texel kept the old one.
-- **The rule now** (`src/probes_common.hlsli`, at `kNoiseTarget`; `Blend` in `src/probes.hlsl`). A texel keeps w, how far
+- **The rule now** (`src/indirect/probes_common.hlsli`, at `kNoiseTarget`; `Blend` in `src/indirect/probes.hlsl`). A texel keeps w, how far
   the mean of its last 33 updates or so is from it, and u, the spread about that mean. The share kept is 1 - 2t^2/u. Once
   w is beyond five times its own noise and a tenth, the light has changed: the texel goes to what the window saw and
   learns again as from 16 updates.
@@ -2407,7 +2407,7 @@ a mean over the half sphere before it. Averaged over the pixel's own rays it is 
 side loses a third of its strength that way and the finer modelling three quarters. What has no reflection rays of its
 own (skin, cloth, hair, rough leather) mirrored that same light, so no window left a highlight.
 
-**Now** (`src/far_light.hlsli`, `src/light_shape.hlsli`) the rays only tell which ways are open. The probes are asked once,
+**Now** (`src/lighting/far_light.hlsli`, `src/lighting/light_shape.hlsli`) the rays only tell which ways are open. The probes are asked once,
 in the middle of those, for two things:
 - the light on a surface that faces as the pixel does. Past a wall or an arm it counts as much of that as the open rays
   stand for, each by the light that comes its way;
@@ -2429,7 +2429,7 @@ the half sphere as before):
 In the mine Red XIII has his fur, dark belly and mane back at the same brightness (60 before and after, x1000), and Tifa's
 skirt, boots and stockings have a sheen, her hair its band of light.
 
-**A normal that leans away from the camera** (`SeenNormal`, `src/view_point.hlsli`). At an outline, and in grass with the
+**A normal that leans away from the camera** (`SeenNormal`, `src/gpu/view_point.hlsli`). At an outline, and in grass with the
 ground's normals, a shading normal can face away: 2.1 to 3.3% of the pixels outdoors, 0.2 to 0.4% indoors, 0.3% of skin
 and cloth, hair never. It used to be turned round, so such a pixel took the light of the other side: thin bright threads
 down Red XIII's dark legs, specks in grass. Now it is bent back until it is square to the view.
@@ -2451,12 +2451,12 @@ tracing traced ours, 3.6 to 6.3 ms a frame in a close-up, for the same picture:
 | Kalm's inn | 65.5 | 65.3 |
 
 The median pixel is within 0.7% everywhere, and what differs on the faces is their breathing. So while both are on and ran
-lately the game's own pass runs and ours does not (`AmbientTraced` and `AoOn`, `src/addon_state.hpp`). With one of them
+lately the game's own pass runs and ours does not (`AmbientTraced` and `AoOn`, `src/addon/addon_state.hpp`). With one of them
 off, and in the shadows and AO profile, ours stays. The settings page greys the row while it has no effect.
 
 **Eyes** still took that texture on our light. They have no painted occlusion, and the game's composite takes the screen's
 squared in its place: 0.56 to 0.72 of the light round them and some 0.61 of a traced reflection were left. Over our light
-it is 1 now (`Otherwise` in `src/composite_patch.cpp`), as our rays have found what stands close.
+it is 1 now (`Otherwise` in `src/gpu/composite_patch.cpp`), as our rays have found what stands close.
 
 ## Rays that the game's shading makes useless (2026-12-25)
 
@@ -2772,7 +2772,7 @@ white mist. The game's fog pass takes it from about 108 to 231 nits, and our ray
   nothing writes the two volumes again in the frame.
 - The volume knows no walls: it is filled behind them and under the floor, and it is smooth. So coarse cells do.
 
-**What we do** (`src/mist.h`, `.hlsl`, `.hlsli`). The volume ends where the view does, and a mirror's ray leaves the view.
+**What we do** (`src/atmosphere/mist.h`, `.hlsl`, `.hlsli`). The volume ends where the view does, and a mirror's ray leaves the view.
 So two grids of the world round the camera, 64x64x32 cells of 2 m and of 8 m, take over what the volume has where the
 camera looks and keep it when it looks away. They lie in the sky's buffer, behind the level's shadow map. A ray of a
 mirror looks into them up to 8 times on its way. A mirror's sky already comes from the game's own picture of the place,
@@ -2852,7 +2852,7 @@ RT Quality was 18.84 / 18.64 against 18.31 / 18.17. PT and RT Performance did no
 and with nothing but our markers in it still some 2%, for the driver keeps it for the game's lists as well. A report from
 a player is worth more, and only one that is always on gives it.
 
-So our steps are marked without DRED now (`GpuCrashReport=1`, the default; `src/gpu_crash.hpp`, `CrumbRing`). A mark is a
+So our steps are marked without DRED now (`GpuCrashReport=1`, the default; `src/gpu/gpu_crash.hpp`, `CrumbRing`). A mark is a
 number that the GPU writes when all before it in its list is done (`WriteBufferImmediate`, `MODE_MARKER_OUT`), into 64 KB
 of the process's own memory (`OpenExistingHeapFromAddress`), which is there after the device is gone. For every list under
 way the log names the last of our steps that was done and the first that was not, or says that the list stopped in the
@@ -2899,7 +2899,7 @@ an instance of our TLAS, in the order of the groups' hashes, in room for 262,144
   `ScreenSizeCullingParameters` ($Globals +128): P.x is 8/9 of the projection's M00, P.y its square, P.z 1, P.w the least
   size, 1.6e-5 in the chains of buildings and 1e-4 in those of small things. (One dispatch of capture 19959 has other
   constants there, so only a plausible least size is taken: `SurveyRecord::least_size`.)
-- **What a scene holds now** (`src/group_instances.hlsl`, `tests/environment_test.cpp`): the points this rule keeps,
+- **What a scene holds now** (`src/capture/group_instances.hlsl`, `tests/environment_test.cpp`): the points this rule keeps,
   whichever way they lie from the camera, chosen on the GPU in the frame that is traced. Where even those have no room the
   smallest on screen go: the least size rises in steps of the square root of two until the rest fits. A shot's first scene
   has room for every point; the next follow what was read back, with a quarter to spare.
@@ -2917,7 +2917,7 @@ these numbers. The toggle `sizes` (percent of the game's least size; 0 every poi
 
 ## What our scene takes of the video memory (2026-12-25)
 
-The pools by the card's memory (`SceneMemoryFor` in `src/capture_manager.hpp`; `SoupMB` and `BlasMB` in the INI, 0: by the
+The pools by the card's memory (`SceneMemoryFor` in `src/capture/capture_manager.hpp`; `SoupMB` and `BlasMB` in the INI, 0: by the
 card), in MiB:
 
 | | 14 GB and more | from 11 GB | less |
@@ -2955,7 +2955,7 @@ at a time while the camera flew in. The rays of those pixels started inside our 
 - **How far.** Of the depth check's samples (480 x 270 a view) 5 to 21% met our scene before the drawn surface in the
   harbour's worst seconds, 2% or less in a room. Of those 44 to 100% (median 72) lay within 2% of the distance from the
   camera, 57 to 100 (82) within 5%.
-- **The lift** (`src/ray_lift.hlsl`, once a view). Nothing can stand between the camera and what the picture shows. So
+- **The lift** (`src/indirect/ray_lift.hlsl`, once a view). Nothing can stand between the camera and what the picture shows. So
   whatever opaque part of our environment the camera's own ray meets just before the surface is an old copy of it, or
   something the game does not draw; every ray of that pixel starts over it. A byte a pixel, read by all our passes
   (`OverOurs`); only the rays' origin moves, shading and history stay with the drawn point (moving the point itself made a
@@ -3003,7 +3003,7 @@ scene. All three are props (GPU scene draws) that the game cuts out by a mask. K
   vertex. The first UV of index value i (without the draw's base vertex) is entry `(i + w) * y + min(0, y - 1)`. That gives
   the game's own `TEXCOORD0` to the last bit in six draws of two frames (`tools/rdc/export_cut_props.sh`).
 - **How they come to us.** The buffer's descriptor is the game's for that frame only, so the UVs are copied at the close of
-  the list that drew the prop (`StageUvs` in `src/draw_geometry.hlsl`): a slot of the staging ring for each section with a
+  the list that drew the prop (`StageUvs` in `src/geometry/draw_geometry.hlsl`): a slot of the staging ring for each section with a
   stamp of its own, three half2 a triangle, less the whole number nearest to the triangle's middle (a half has no
   precision to spare far from 0). Any batch of the next 8 presents takes them with its build. A slot without its stamp (the
   list never ran) leaves the section solid until the next copy.
@@ -3035,7 +3035,7 @@ the game's own light showed for good. Ours lay farther than the picture at 45% o
   its own, whichever a worker thread records first. In eleven captures every section is drawn the same way in the prepass,
   the base pass and the shadow passes: solid in all, cut out in all, or both in all.
 - **The layer is left out where its solid mesh stands**, by comparing their placements on the GPU (`SolidThere` in
-  `src/draw_geometry.hlsl`). It could stop no ray that the solid one lets pass, and a second, non-opaque copy of the ground
+  `src/geometry/draw_geometry.hlsl`). It could stop no ray that the solid one lets pass, and a second, non-opaque copy of the ground
   would cost every ray near it. The same layer placed where no solid one stands stays, with its holes. The log counts them
   ("of a mesh drawn solid too N").
 - **Cut out by something else:** 14 pieces of characters (glass and the like, 18 to 8,640 indices) are thinned by a
@@ -3062,7 +3062,7 @@ in Chapter 4 the big ship's hull had false sun on its pipes, tank rims and edges
 - **Where the game counts on it.** Past its cascades, whose own constants say where they fade out: 36.5 to 50 m deep in play
   (45.5 to 50 at times, 65 to 80 on Chapter 11's airfield), and anything from 9.5 to 10 up to 29 to 35 m in cutscenes. They
   are read from the cascades' draws.
-- **Ours** (`src/sun_map.hlsl`, `sun_map.hlsli`, `tests/sun_map_test.cpp`): copied at that draw round the camera, three
+- **Ours** (`src/direct/sun_map.hlsl`, `sun_map.hlsli`, `tests/sun_map_test.cpp`): copied at that draw round the camera, three
   levels of 1024 x 1024 texels of 0.4, 1.6 and 6.4 m (205 m, 819 m and 3.3 km each way), what has come into reach and a few
   rows more every frame: 0.006 ms with a still camera, 0.061 for the whole. A texel holds the farthest the light comes at
   3 x 3 points, and a place must lie 0.5 to 4 m behind what shades it, asked 0.5 to 3 m out along its normal: shade only
@@ -3074,7 +3074,7 @@ in Chapter 4 the big ship's hull had false sun on its pipes, tank rims and edges
 
 The look's check for the open by day held our picture's mean to 0.75 to 1.35 times the game's, a made-up range against a
 picture with the bake in it. In its place: how much light has open level ground in the shade beside the same ground in the
-sun. The handbook's clear sky (`src/sky.hpp`) gives 0.36 at a sun 15 degrees high, 0.21 at 30, 0.18 at 40.
+sun. The handbook's clear sky (`src/atmosphere/sky.hpp`) gives 0.36 at a sun 15 degrees high, 0.21 at 30, 0.18 at 40.
 
 *What was wrong.* We paired the handbook's whole sun with its part-clouded sky, which belongs to a sun that is behind
 clouds half the time. By that the shade had 0.44, 0.34 and 0.32 of the sun's light. The skies that the game draws, read off
@@ -3184,7 +3184,7 @@ against 85b09e9, our input alone with Ray Reconstruction's history anew every pr
   against 12.5%), the bounce cache's young cells, the floor (off 3.5% of our input at 1 s, held 4.5%, against 5.9%)
   or the textures' variance (offline, each tile its own mean: a cold frame as with the tiles).
 - **A mesh learns its colour where the game shows it.** Until its tile lands, a mesh's record takes the G-buffer's
-  base colour (times 1 - metallic) where the sections' sampling meets it, an eighth a sample (`src/learned_albedo.hlsli`;
+  base colour (times 1 - metallic) where the sections' sampling meets it, an eighth a sample (`src/geometry/learned_albedo.hlsli`;
   the sun shadow and AO pixel passes in the hybrid mode, the path-traced mode's sampler): offline every environment
   pixel took it, 0.022 from the G-buffer at the median pixel (the tiles' means 0.028, the grey 0.28). In game our input
   alone at 1 s 2.8% against 5.2% (six runs an arm), its too-bright tiles 2.1% against 4.2%; the still view's flicker
@@ -3294,7 +3294,7 @@ The first places played past the ship (the tests' save, slot 27, through Chapter
   triangles. `decode_test`'s case 6 (a mesh's total 100,000 more at the Decode) shows it without the guard: 100,062
   triangles written as stale, 540-558 words past the entry's range. Now an entry sized past one meshlet writes
   nothing, counts stale (the decode is dropped, the group cut again) and in its own counter, which the log's "Stale
-  decodes" and "Guard" lines give (`src/decode_core.hlsli`, counter 5).
+  decodes" and "Guard" lines give (`src/capture/decode_core.hlsli`, counter 5).
 - **Not yet known:** which writer leaves a decode sizes not its own. The tickets keep a finished request from running
   again while its status word is its own; a request in a list that runs after its generation was freed and its word
   given to another would run on regions that are someone else's. The guard's counter says whether and where it
@@ -3361,7 +3361,7 @@ The notes are in [the archive](archive/recon-202612.md). What stands:
 
 - **The GPU hang.** The decode of group 356869a438b3cbf8 (request 31 of 32, 16,600 entries, 939,792 triangles) hung the
   GPU once. The hunt found a real fault: with two UV sets the game's UV stream has 8 bytes a vertex, and we read 4. The
-  base pass's mesh shader now says which it is, by its digest (`src/mesh_views.hpp`). A shader not listed there gives no
+  base pass's mesh shader now says which it is, by its digest (`src/geometry/mesh_views.hpp`). A shader not listed there gives no
   UVs, and a new one's loads are looked at before it is added. Whether that fault made the hang was never shown. Seven
   stress runs and every session since ran without one. If it comes back, `GpuCrashReport=1` names the step.
 - **Buffers.** The game writes its UV and position buffers from a copy queue of its own, none of them between our draw
@@ -3472,7 +3472,7 @@ unshadowed. So our rays stopped 25 cm short of every lamp in path tracing, and i
 radius, 25 cm for the unshadowed. In Chapter 14's helicopter the rim light on a hooded man, one the game shadows, has a
 source of 10 cm and hangs 12 to 25 cm behind his hood: both of our modes let it through the cloth onto the lining. A lamp
 the game shadows (`extra` below 0 in `LampsIn`) is now reached to 1.2 times its source's radius in every pass, and the
-clearance is for the unshadowed alone (`LampStop`, `src/light_origin.hlsli`; `tests/direct_history.hpp`, part 4). The
+clearance is for the unshadowed alone (`LampStop`, `src/lighting/light_origin.hlsli`; `tests/direct_history.hpp`, part 4). The
 game's own light draws use no stencil test and no lighting channels (frames 12266, 20426, 22745 and 33127, by
 `tools/rdc/rdc_lights.py`): a lamp that lights nothing but one person does so by its cone and radius.
 

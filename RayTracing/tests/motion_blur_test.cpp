@@ -1,5 +1,5 @@
-// Offline check of the game's motion blur made after DLSS Ray Reconstruction (src/motion_blur.cpp, motion_blur.hlsl).
-// motion_blur_test [--gbv] [--game <folder>] [--out <folder>] | --time
+// Offline check of the game's motion blur made after DLSS Ray Reconstruction (src/reconstruction/motion_blur.cpp,
+// motion_blur.hlsl). motion_blur_test [--gbv] [--game <folder>] [--out <folder>] | --time
 //   - nothing is wanted or given before the first Sharp; from then on the first of a picture's two draws is kept, given
 //     for the input that the last one drew into and no other (a camera cut's), and none once Sharp is no longer called;
 //   - Sharp gives the colour that the game's blur read, exactly;
@@ -21,7 +21,7 @@
 // Exit code 0 when all of it holds and the debug layer reports no errors.
 // SPDX-License-Identifier: MIT
 
-#include "../src/motion_blur.hpp"
+#include "../src/reconstruction/motion_blur.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -34,7 +34,7 @@
 #include <tuple>
 #include <vector>
 
-#include "../src/compute.hpp"
+#include "../src/gpu/compute.hpp"
 #include "gpu.hpp"
 #include "kBlurRectangle.h"
 #include "textures.hpp"
@@ -789,17 +789,17 @@ int main(int argc, char** argv) {
         c[3] = 1;
       });
       check(bench.Play(&m, input, input, nullptr, &picture), "strands: not made (" + bench.why + ")");
-      double dots = 0, rough = 0, count = 0;
+      double dots = 0, rough = 0, strand_pixels = 0;
       for (uint32_t x = 320; x < 960; ++x)
         for (uint32_t y = 200; y < 520; ++y) {
           dots += picture.at(x, y)[1] > 2.5f;
           rough += std::abs(static_cast<double>(picture.at(x, y)[1] - picture.at(x, y + 2)[1]));
-          ++count;
+          ++strand_pixels;
         }
       std::printf(
           "strands of 4 on 1, moving 40 pixels: %.1f%% of their pixels stay sharp, from one row to the next %.3f\n",
-          100 * dots / (count / 20), rough / count);
-      check(dots / (count / 20) < 0.04 && rough / count < 0.03, "a moving strand keeps sharp dots");
+          100 * dots / (strand_pixels / 20), rough / strand_pixels);
+      check(dots / (strand_pixels / 20) < 0.04 && rough / strand_pixels < 0.03, "a moving strand keeps sharp dots");
     }
     input->Release();
     other->Release();

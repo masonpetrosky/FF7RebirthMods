@@ -1,8 +1,8 @@
 // A synthetic inline SSR blend for water_patch, with two inputs and no
 // game shaders. The compute shader uses the actual hit projection.
 // SPDX-License-Identifier: MIT
-#include "water_projection.hlsli"
-#include "water_material.hlsli"
+#include "water/water_projection.hlsli"
+#include "water/water_material.hlsli"
 
 // A shadow ray must still start from the original face. Only the shading
 // normal and diffuse reflectance change, and only for a fresh matching cell.

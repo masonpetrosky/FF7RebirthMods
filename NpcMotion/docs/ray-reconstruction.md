@@ -390,7 +390,7 @@ from 40% to 7%, but fast turns still left streaks on Cloud's collar and sword. S
 `RayReconstructionMotionBlurAfter` (default 1): Ray Reconstruction is given the colour from before the game's motion
 blur, and the blur is made on its output, at the size of the screen. That is the order NVIDIA recommends for post
 processing, and Unreal's own. The ray tracing does both (`FF7RT_BeforeMotionBlur`, `FF7RT_MotionBlur`;
-`RayTracing/src/motion_blur.hpp`), from the game's own velocity textures and length limit, so what is blurred and how
+`RayTracing/src/reconstruction/motion_blur.hpp`), from the game's own velocity textures and length limit, so what is blurred and how
 far stays the game's; its samples lie at even steps, as nothing after it would average the grain of random ones, and each
 pixel has the motion of the nearest surface beside it, or the tips of moving hair keep sharp dots. The
 depth of field stays before Ray Reconstruction, with the guide above: made after it, the sharp edges in front of a

@@ -1,8 +1,8 @@
 // Offline test of the props the game cuts out by a mask (a truss, a railing, a lattice). No vertex stream holds a
 // prop's texture coordinates: its vertex shader fetches them for itself, so the add-on fetches them the same way at the
-// close of the list that drew it (src/draw_geometry.hlsl, StageUvs; src/capture_draws.cpp). On the cut-out draws of a
-// frame of Costa del Sol (tools/rdc/export_cut_props.sh: a prop of 3,700 triangles with a mask of 512 x 512, and one of
-// 2,372 whose mask keeps everything), drawn as the game draws them:
+// close of the list that drew it (src/geometry/draw_geometry.hlsl, StageUvs; src/capture/capture_draws.cpp). On the
+// cut-out draws of a frame of Costa del Sol (tools/rdc/export_cut_props.sh: a prop of 3,700 triangles with a mask of
+// 512 x 512, and one of 2,372 whose mask keeps everything), drawn as the game draws them:
 //   1. The passes alone: every triangle's UVs in the soup are the TEXCOORD0 the game's vertex shader wrote
 //   (RenderDoc's),
 //      less a whole number each way that is one for the triangle's three corners and leaves its middle near 0. A slot
@@ -33,12 +33,12 @@
 #include <string>
 #include <vector>
 
-#include "capture_manager.hpp"
-#include "compute.hpp"
+#include "capture/capture_manager.hpp"
 #include "cut_outs.hpp"
-#include "draws.hpp"
 #include "fake_draws.hpp"
+#include "geometry/draws.hpp"
 #include "gpu.hpp"
+#include "gpu/compute.hpp"
 #include "ray_passes.hpp"
 
 namespace {

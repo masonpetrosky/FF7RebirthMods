@@ -1,9 +1,9 @@
-// Offline test of the native swapchain A/B frame capturer (src/frame_capture.hpp): sequence parser, toggle save and
+// Offline test of the native swapchain A/B frame capturer (src/gpu/frame_capture.hpp): sequence parser, toggle save and
 // restore, D3D12 backbuffer readback with non-256-aligned row pitch for both R10G10B10A2_UNORM (HDR10 PQ) and
 // R16G16B16A16_FLOAT (scRGB), overlay hiding, cancellation, and zero debug-layer / GPU-based validation errors.
 // SPDX-License-Identifier: MIT
 
-#include "frame_capture.hpp"
+#include "gpu/frame_capture.hpp"
 
 #include <algorithm>
 #include <cstdio>

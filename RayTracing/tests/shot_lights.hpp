@@ -15,12 +15,12 @@
 #include <utility>
 #include <vector>
 
-#include "compute.hpp"
 #include "gpu.hpp"
+#include "gpu/compute.hpp"
+#include "indirect/probes.hpp"
 #include "kBounceAsk.h"
-#include "lamps.hpp"
+#include "lamps/lamps.hpp"
 #include "probe_memory.hpp"
-#include "probes.hpp"
 #include "textures.hpp"
 
 namespace ff7rt::test {

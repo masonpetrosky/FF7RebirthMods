@@ -7,9 +7,9 @@
 #include <cstring>
 #include <fstream>
 
-#include "compute.hpp"
+#include "gpu/compute.hpp"
+#include "gpu/view_layout.h"
 #include "probes_test.hpp"
-#include "view_layout.h"
 
 namespace ff7rt::probes_test {
 
@@ -890,9 +890,9 @@ void RunProbesPixelChecks(Context& ctx) {
     ff7rt::probes::SetBounceCache(false, true);  // the later parts without it
   }
   // Stage 6's reflections offline (--reflections <prefix>; docs/plan.md, stage 6, "Our reflections, offline",
-  // "Reflections at budget"), the cascades converged: our R (src/reflections.hlsl) as the composite would show it, R x
-  // the game's specular factor at the reference's pixels (gi_reference.hlsl, Factor), pre-exposed, float32 rgb a
-  // reference pixel in rows of ref_w, <prefix>_<name>.bin, for tools/specular_compare.py against the specular
+  // "Reflections at budget"), the cascades converged: our R (src/water/reflections.hlsl) as the composite would show
+  // it, R x the game's specular factor at the reference's pixels (gi_reference.hlsl, Factor), pre-exposed, float32 rgb
+  // a reference pixel in rows of ref_w, <prefix>_<name>.bin, for tools/specular_compare.py against the specular
 }
 
 }  // namespace ff7rt::probes_test

@@ -1,7 +1,7 @@
 // Offline test of stage 5's way into the game's ambient composite (docs/plan.md, stage 5, "Step 1, our diffuse through
 // the composite"), on Kalm's composite 14568 run from its dumped inputs (tests/dispatch_harness.hpp;
 // tools/export_dispatch_reference.py writes the manifest) and patched as the add-on patches it
-// (src/composite_patch.cpp). composite_test <dxc folder> <manifest> [--gbv]
+// (src/gpu/composite_patch.cpp). composite_test <dxc folder> <manifest> [--gbv]
 //   1. The game's composite on its inputs: two runs alike bit for bit; every slot the dispatch did not read filled with
 //      a view instead of null changes no texel (the dump holds everything the shader reads); and the output is the
 //      capture's (RenderDoc's replay of the dispatch) bit for bit on all but at most 0.01% of the texels. (25 of
@@ -27,7 +27,7 @@
 //      diffuse.
 //   5. Other shaders the composite is not (SampleGI 14538, the base pass 11450) not taken for it and refused by the
 //      patch; the composite's text without its AmbiguousLightB load refused too, with the reason.
-//   6. In game form (src/gi.cpp, as the add-on runs it at SampleGI's dispatch): SampleGI offline (A and B the
+//   6. In game form (src/indirect/gi.cpp, as the add-on runs it at SampleGI's dispatch): SampleGI offline (A and B the
 //      capture's on all but 0.01%), then our marker pass after it in the same list through the descriptor of B the
 //      game's dispatch used: B's colour untouched bit for bit, its alpha the marker wherever SampleGI's was valid, A
 //      untouched; and the patched composite on that B: where the game's AO is below one half, the diffuse brighter
@@ -49,12 +49,12 @@
 #include <vector>
 
 #include "common/dxc.hpp"
-#include "composite_patch.hpp"
 #include "dispatch_harness.hpp"
-#include "gi.hpp"
 #include "gpu.hpp"
+#include "gpu/composite_patch.hpp"
+#include "gpu/view_layout.h"
+#include "indirect/gi.hpp"
 #include "pfm.hpp"
-#include "view_layout.h"
 
 namespace {
 

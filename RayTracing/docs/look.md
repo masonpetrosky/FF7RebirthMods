@@ -28,12 +28,12 @@ Their rulings on how (2026-12-28):
      flame's colour and a light that ends within 60 cm. (Until 2026-12-29 a candle was a lamp: two of them flooded the
      daylit rocks of Cosmo Canyon's inn with orange.)
    - What shines in the picture and has no lamp of the game's is found there and is one too, with its copies elsewhere.
-   - The sky is as bright as a clear one with a few clouds under that sun (`src/sky.hpp`), and a little darker on the
+   - The sky is as bright as a clear one with a few clouds under that sun (`src/atmosphere/sky.hpp`), and a little darker on the
      side away from it. Clouds take most of the sun's light and little of the
      sky's: where the picture shows a sky too bright to be a clear one under that sun, ours is as bright as that
-     (`src/shown_sky.cpp`). Without a sun it is what the picture shows, and as long as that has not been seen, it is dark.
+     (`src/atmosphere/shown_sky.cpp`). Without a sun it is what the picture shows, and as long as that has not been seen, it is dark.
 3. **Bounced light indoors is what our rays bring, as an eye used to the room sees it** (`PROBE_EYE` in
-   `src/probes.hlsl`). One number for the whole view, 1/8 to 8: it closes as well, never in open country. It goes by how
+   `src/indirect/probes.hlsl`). One number for the whole view, 1/8 to 8: it closes as well, never in open country. It goes by how
    bright the view is, by our own rays alone, and it leaves a dim room dimmer than a bright one. It changes within a
    second, and after a cut it is there at once. It raises daylight that has bounced or that falls in from the sky, and
    since 2026-12-29 what lamps, fires and glowing things throw on walls. The sun's own patch on a floor, the sky in the

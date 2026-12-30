@@ -22,8 +22,8 @@
 #include <string>
 #include <vector>
 
-#include "compute.hpp"
 #include "gpu.hpp"
+#include "gpu/compute.hpp"
 #include "textures.hpp"
 
 namespace ff7rt::test {

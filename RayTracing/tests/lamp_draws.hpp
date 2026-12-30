@@ -1,10 +1,10 @@
-// The lamps' light by one drawn at random against the sum over all of them (src/lamps.hlsli, src/lamp_grid.hlsli): what
-// a ray's hit takes, with and without asking for the lamps' marks, and what a pixel takes of the light that some have
-// beside their own (src/lamp_lift.hpp). On a wall with a sheet 1.8 m before a part of it: 48 lamps before the sheet and
-// behind it, every third with such a light, some spots, one gone, their grid as BuildGrid makes it. The mean of
-// thousands of draws is the sum at every point, within the noise, and over all points together within 1%. So it is
-// where such a light is held to so many nits, as on people, and then no lamp brings more than those.
-// SPDX-License-Identifier: MIT
+// The lamps' light by one drawn at random against the sum over all of them (src/lamps/lamps.hlsli,
+// src/lamps/lamp_grid.hlsli): what a ray's hit takes, with and without asking for the lamps' marks, and what a pixel
+// takes of the light that some have beside their own (src/lamps/lamp_lift.hpp). On a wall with a sheet 1.8 m before a
+// part of it: 48 lamps before the sheet and behind it, every third with such a light, some spots, one gone, their grid
+// as BuildGrid makes it. The mean of thousands of draws is the sum at every point, within the noise, and over all
+// points together within 1%. So it is where such a light is held to so many nits, as on people, and then no lamp brings
+// more than those. SPDX-License-Identifier: MIT
 
 #pragma once
 
@@ -18,11 +18,11 @@
 #include <string>
 #include <vector>
 
-#include "compute.hpp"
 #include "gpu.hpp"
+#include "gpu/compute.hpp"
 #include "kLampDraws.h"
-#include "lamp_lift.hpp"
-#include "lamps.hpp"
+#include "lamps/lamp_lift.hpp"
+#include "lamps/lamps.hpp"
 
 namespace ff7rt::test {
 

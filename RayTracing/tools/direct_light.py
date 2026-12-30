@@ -1,7 +1,7 @@
 """The game's direct light, ours (docs/plan.md, stage 7, build 66): each light draw's light computed in numpy as the
 game's deferred light pixel shaders compute it (9367's 5101 the lamps, 165072 the lamps with a light texture, 165067
 the sun; transcribed from their DXIL: docs/recon.md, "The game's light shaders"), against what the game's light draws
-added to scene colour. src/direct_light.hlsli is the same in HLSL.
+added to scene colour. src/direct/direct_light.hlsli is the same in HLSL.
 
 direct_light.py <capture or replay_scene.py lighting.json> [--what lamps|sun] [--no-ao] [--no-contact] [--png <file>] [--save <file.npy>]
                 [--hlsl <prefix>]
@@ -11,7 +11,7 @@ direct_light.py <capture or replay_scene.py lighting.json> [--what lamps|sun] [-
            light attenuation.
   --no-ao  without the micro-shadows the screen-space AO and G-buffer C's AO give
   --no-contact  without the eye's contact shadow (the game's screen-space march; our rays take its place)
-  --hlsl   check 3 of build 66: src/direct_light.hlsli's light as tests/local_shadow_test.cpp --direct wrote it
+  --hlsl   check 3 of build 66: src/direct/direct_light.hlsli's light as tests/local_shadow_test.cpp --direct wrote it
            (<prefix>_lamps.f32 the lamps before the sun, <prefix>_sun.f32 the sun unshadowed) against this one
            without the eye's contact shadow, pixel by pixel, G-buffer C decoded as the GPU decodes it
            (<prefix>_srgb.f32, the test's measure); and with <prefix>_shadowed.f32, <prefix>_tiles.png: the shadowed

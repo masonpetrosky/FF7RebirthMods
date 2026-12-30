@@ -1,6 +1,6 @@
 // The offline test's primary rays for stage 4's checks (tests/albedo_test.cpp): per pixel of the view rect a ray from
 // the camera through the pixel's surface point (the scene depth's), the alpha test as the game's masked materials cut
-// (alpha.hlsli, as the sun's rays). Into Out, 16 bytes a pixel: the albedo at the hit (src/albedo.hlsli, float3) and
+// (alpha.hlsli, as the sun's rays). Into Out, 16 bytes a pixel: the albedo at the hit (src/lighting/albedo.hlsli, float3) and
 // a code:
 //   kNone                   no hit within 10 cm of the surface (the sky, nothing of ours there, ours in front)
 //   kNeutral                an environment hit whose material has no tile (the neutral grey)
@@ -9,7 +9,7 @@
 //   kNoSection              a character's or prop's hit with no section record
 // SPDX-License-Identifier: MIT
 
-#include "view_layout.h"
+#include "gpu/view_layout.h"
 
 Texture2D<float> Depth : register(t0);
 RaytracingAccelerationStructure Scene : register(t3);
@@ -32,9 +32,9 @@ cbuffer Constants : register(b0, space99) {
   uint section_slots;
 };
 
-#include "alpha.hlsli"
-#include "albedo.hlsli"
-#include "scene_rays.hlsli"
+#include "lighting/alpha.hlsli"
+#include "lighting/albedo.hlsli"
+#include "lighting/scene_rays.hlsli"
 
 static const uint kNone = 0, kNeutral = 1, kTile = 2, kSection = 0x40000000u, kNoSection = 0x80000000u;
 

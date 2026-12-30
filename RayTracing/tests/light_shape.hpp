@@ -1,6 +1,6 @@
-// The shape of the light round a probe (src/light_shape.hlsli) against brute force: a bright round spot over an even
-// light, a sky over a ground and the two together, seen through the lobes of rough surfaces and off strands of hair.
-// SPDX-License-Identifier: MIT
+// The shape of the light round a probe (src/lighting/light_shape.hlsli) against brute force: a bright round spot over
+// an even light, a sky over a ground and the two together, seen through the lobes of rough surfaces and off strands of
+// hair. SPDX-License-Identifier: MIT
 
 #pragma once
 
@@ -14,8 +14,8 @@
 #include <string>
 #include <vector>
 
-#include "compute.hpp"
 #include "gpu.hpp"
+#include "gpu/compute.hpp"
 #include "kLightShape.h"
 
 namespace ff7rt::test {
@@ -61,7 +61,7 @@ inline double Lambda(double c, double a) {
 }
 
 // GGX's reflection of `light` at roughness `r` (its F0 0.04) to `v`, over what it reflects of an even one: the visible
-// normals' sampling (src/ggx.hlsli).
+// normals' sampling (src/lighting/ggx.hlsli).
 inline double Through(const Light& light, V n, V v, double r) {
   const double a = r * r, nov = std::max(Dot(n, v), 1e-4);
   const V t = Unit(Cross(std::fabs(n.z) < 0.9 ? V{0, 0, 1} : V{1, 0, 0}, n)), b = Cross(n, t);

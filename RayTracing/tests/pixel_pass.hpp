@@ -1,5 +1,5 @@
-// The offline tests' check of our screen passes in game form (src/screen_pass.cpp) at a stand-in for the game's light
-// draw (tests/fake_sun.hlsl), shared by tests/sun_shadow_test.cpp and tests/albedo_test.cpp.
+// The offline tests' check of our screen passes in game form (src/direct/screen_pass.cpp) at a stand-in for the game's
+// light draw (tests/fake_sun.hlsl), shared by tests/sun_shadow_test.cpp and tests/albedo_test.cpp.
 // SPDX-License-Identifier: MIT
 
 #pragma once
@@ -14,12 +14,12 @@
 #include <string>
 #include <vector>
 
-#include "compute.hpp"
+#include "direct/screen_pass.hpp"
+#include "geometry/scene_fit.hpp"
 #include "gpu.hpp"
+#include "gpu/compute.hpp"
 #include "kFakeSunPS.h"
 #include "kFakeSunVS.h"
-#include "scene_fit.hpp"
-#include "screen_pass.hpp"
 
 namespace ff7rt::test {
 
@@ -27,7 +27,7 @@ namespace ff7rt::test {
 // each with the stand-in for the game's light draw (tests/fake_sun.hlsl) set up as the game sets up its own (its root
 // signature and every root argument, pipeline, topology, render target and depth, viewport and scissor), then its draw:
 //   ours:      the game's texture (the light attenuation texture, B8G8R8A8, or the AO texture, R8) as the game left it
-//              (`texture.start`), our pass (src/screen_pass.cpp), the draw;
+//              (`texture.start`), our pass (src/direct/screen_pass.cpp), the draw;
 //   reference: the texture already holding what our pass left in the first run, the draw.
 // The texture after our pass is compared with the expected one (`texture.expected`) texel by texel, and the two
 // pictures must be equal bit for bit (the game's state put back). `scissor` (when given) is the game's scissor at its

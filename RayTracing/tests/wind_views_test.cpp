@@ -1,7 +1,7 @@
 // CPU mirror guard for the base pass wind streams.
 // SPDX-License-Identifier: MIT
 
-#include "mesh_views.hpp"
+#include "geometry/mesh_views.hpp"
 
 int main() {
   using namespace ff7rt;

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "water_update.hlsli"
+#include "water/water_update.hlsli"
 
 RWByteAddressBuffer Cells : register(u0);
 cbuffer Step : register(b0) { uint step; };

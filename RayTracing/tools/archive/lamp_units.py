@@ -7,7 +7,7 @@ lamp_units.py <target folder> <composite eid folder> <lights folder> [--png <fil
                  captures/composite_f9367/eid_24365
   lights folder: tools/rdc_lights.py's (uniforms_e<eid>.bin, lights.json), e.g. captures/lights_f9367
 For every pixel of a rough, non-metal, default-lit surface: the game's lamps' light (the scene colour the lamp draws
-added, over the View's pre-exposure) against our formula for their diffuse light (src/lamps.hlsli, LampsOverPi, with
+added, over the View's pre-exposure) against our formula for their diffuse light (src/lamps/lamps.hlsli, LampsOverPi, with
 the diffuse colour over pi: Color x window x spot x N.L / max(1, d^2) x base colour (1 - metallic) / pi, unshadowed,
 every lamp of the folder), printed as the ratio's percentiles over the pixels ours lights; the game's specular and its
 shadows make single pixels differ, the median is the units' check.
