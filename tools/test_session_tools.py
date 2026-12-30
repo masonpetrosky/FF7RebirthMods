@@ -1687,6 +1687,22 @@ def test_flight_fps(root):
             raise AssertionError("Started a flight with no monitor")
         play.assert_not_called()
 
+    for command in (
+        ["record", str(folder), "pt", "14"],
+        ["hold", str(folder), "14", "3", "0.1", "--light", "lit:gi=1"],
+    ):
+        for extra in ([], ["--addon", "trial.addon64"]):
+            argv = ["compare_film.py", *command, "--ini", "LampLog=3", *extra]
+            with (
+                patch.object(sys, "argv", argv),
+                patch.object(compare_film.perf, "monitor_on", return_value=True),
+                patch.object(check_place, "replay", return_value=True) as play,
+                patch.object(compare_film, "stills", return_value=["lit"]),
+            ):
+                assert compare_film.main() == 0
+                assert play.call_args.kwargs["addon"] == (Path("trial.addon64") if extra else None)
+                assert play.call_args.args[3]["LampLog"] == "3"
+
     path = folder / "presents.csv"
     header = "TimeInQPC,MsBetweenPresents,SwapChainAddress,PresentMode,MsGPUBusy,MsCPUBusy\n"
     rows = [f"{i + 11000},25,primary,Hardware: Independent Flip,18,16\n" for i in range(0, 10000, 25)]
