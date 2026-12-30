@@ -363,6 +363,29 @@ review the motion separately. This check assumes all three stems remain
 visible, separated and in order, so use different cases for occlusion,
 overlap, collection and screen exits.
 
+#### Side exits at 6× (2026-12-30)
+
+In Corel at 4K HDR, turn left from the three leaves near the Training Gym.
+In local `pickup-1230-a/exit`, picture 53 lost the rightmost leaf and stem
+on the first generated picture. At 58 the whole diamond was still visible,
+centred about 26 pixels from the edge. Detection stopped at a 38-pixel
+margin while the previous Slate input to frame generation had already
+had that leaf removed.
+
+The trial now clips the perimeter reads and translated artwork horizontally.
+It still requires all four inner taps and checks every visible destination
+for unrelated UI. The GPU test pans both ways at both sides through insets
+of 48, 26, 10 and 7 pixels. It checks the stems, centres, active counts,
+Slate removal and preservation of pixels across the scanline boundary.
+
+In a second run (`pickup-1230-b/slow3`, different starting pose and speed)
+all three stayed active through picture 70, including a partly clipped leaf
+about ten pixels from the edge. **The final handoff still flashes.**
+Picture 71 lost the remaining sliver before it faded back in. The clipped
+tip also ends early on generated pictures using a cropped source. On a
+wider turn the detector counted five candidates and later three with none
+active. Check that route and entry separately before enabling this trial.
+
 ### Dynamic Frame Generation (2026-12-29)
 
 [Frame Limit](../../FrameLimit/README.md#dynamic-dlss-frame-generation) supplies a Reflex limit in displayed FPS.

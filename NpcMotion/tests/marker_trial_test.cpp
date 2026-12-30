@@ -90,7 +90,7 @@ int main(int argc, char** argv) {
       int r = scale(22);
       for (int y = -r; y <= r; y++)
         for (int x = -r; x <= r; x++)
-          if (abs(x) + abs(y) <= r) src[index(cx + x, center + y)] = 0xffffff;
+          if (cx + x >= 0 && cx + x < w && abs(x) + abs(y) <= r) src[index(cx + x, center + y)] = 0xffffff;
       for (int y = scale(28); y <= scale(190); y++)
         for (int x = -scale(2); x <= scale(2); x++)
           if (y <= scale(28) + scale(4) || !x) src[index(cx + x, center + y)] = 0xffffff;
@@ -176,6 +176,36 @@ int main(int argc, char** argv) {
       batch(2, 448, 3, 1, false, true, false);
       batch(2, 450, 3, 1, false, true, false);
       batch(2, 454, 3, 2, false, false, false);
+      // A 6x pan used to lose a complete diamond 26 pixels from the right edge.
+      // Exercise both directions, including clipped tips and a lost inner tap.
+      trial.Observe(4, 6, 2, false);
+      int previous = 0;
+      for (int inset : {48, 48, 48, 26, 10, 26, 10, 7}) {
+        std::vector<uint32_t> edge(w * h, 0xff000000);
+        put(edge, inset, cy);
+        put(edge, w - 1 - inset, cy * 2);
+        auto expected = edge;
+        bool active = inset != 48 && inset != 7;
+        if (active) std::fill(expected.begin(), expected.end(), 0xff000000);
+        // Adjacent rows across the screen boundary must remain untouched.
+        for (int x : {0, w - 1}) {
+          int y = x ? cy - 1 : cy * 2 + 1;
+          edge[index(x, y)] = expected[index(x, y)] = 0x00112233;
+        }
+        auto clean = submit(edge);
+        if (inset != 48) check(clean == expected, "side clipping and neighboring scanlines");
+        for (int k = 1; k <= 6; k++) {
+          auto got = show();
+          if (inset == 48) continue;
+          check((got[3] & 1023) == (active ? 2u : 0u), "side marker count");
+          int pos = inset + int(std::nearbyint(float(previous - inset) * (6 - k) / 6));
+          for (int y : {cy, cy + 75}) {
+            check((got[index(pos, y)] != bg[0]) == active, "left edge pan");
+            check((got[index(w - 1 - pos, cy + y)] != bg[0]) == active, "right edge pan");
+          }
+        }
+        previous = inset;
+      }
 
       std::vector<uint32_t> src(w * h, 0xff000000);
       put(src, 700, cy);

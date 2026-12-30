@@ -14,7 +14,11 @@ static const uint kInput=1024;
 uint Pixel(int2 p) { return (p.y*width+p.x)*4; }
 uint Output(int2 p) { return kInput+width*height*4+Pixel(p); }
 uint Slate(int2 p) { return g_data.Load(kInput+Pixel(p)); }
-uint Alpha(int2 p) { return 255-(Slate(p)>>24); }
+// The perimeter may leave the image. Never sample the adjacent scanline.
+uint Alpha(int2 p) {
+  if (uint(p.x)>=width || uint(p.y)>=height) return 0;
+  return 255-(Slate(p)>>24);
+}
 uint Slot(uint i) { return kCurrent+i*16; }
 int2 Anchor(uint i) { return int2(g_data.Load2(Slot(i))); }
 int Scale(int n) { return (n*int(height)+1080)/2160; }
@@ -24,7 +28,8 @@ bool Inside(int2 d) {
 }
 
 void Detect(int2 p) {
-  if (any(p<int2(Scale(38),Scale(60))) || any(p+int2(Scale(38),Scale(56))>=int2(width,height))) return;
+  // Require the inner diamond taps below even when the outer tip is clipped.
+  if (p.y<Scale(60) || p.y+Scale(56)>=int(height)) return;
   if (Alpha(p)<128 || Alpha(p-int2(1,0))>=128 || Alpha(p-int2(0,1))>=128) return;
   for (int x=1;x<=Scale(3);x++) if (Alpha(p+int2(x,-1))>=128) return;
   if (Alpha(p+2*Scale(2))<128 || Alpha(p+int2(Scale(7),0))>40) return;
@@ -171,7 +176,7 @@ void Pickup(uint3 id:SV_DispatchThreadID) {
     int2 local=p-int2(32,32);
     if (!Inside(local) || local.y>=int(g_data.Load(kEnds+4*i))) return;
     int2 source=Anchor(i)+local;
-    if (source.y>=int(height)) return;
+    if (uint(source.x)>=width || uint(source.y)>=height) return;
     // One writer per pixel in the shared part of the pair.
     uint peer=g_data.Load(kPeers+4*i);
     int2 other=peer==kMax?int2(-1000,-1000):Anchor(peer);
@@ -183,10 +188,11 @@ void Pickup(uint3 id:SV_DispatchThreadID) {
       if (all(shift==64)) return;
       for(uint k=1;k<cadence;k++) {
         int2 dst=source+int2(round((shift-64)*(float(k)/cadence)));
-        if (any(dst<0) || any(dst>=int2(width,height))) {
+        if (uint(dst.y)>=height) {
           g_data.InterlockedOr(kRejected,mask);
           return;
         }
+        if (uint(dst.x)>=width) continue;
         // The perimeter check tolerates faint anti-aliasing. A one-pixel
         // movement across the same fringe must not turn extraction off.
         if (Alpha(dst)<=12) continue;
