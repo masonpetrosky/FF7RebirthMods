@@ -279,6 +279,54 @@ need performance testing. UI white is approximated at 203 nits. The experiment
 assumes a single swap chain. UI scaling, camera cuts, rapidly changing cadence,
 and unrelated artwork inside a pickup footprint need further testing.
 
+#### Pickup transitions and cost (2026-12-29)
+
+The development trial observes accepted Streamline options and the existing
+DLSS history-reset counter. A camera reset, missed option changes or a resize
+discards motion history. When the observed rate agreed with the accepted one,
+a single announced multiplier change keeps tracking and uses the new spacing
+immediately. Unannounced driver overrides still need two equal groups to lock.
+Returning the current Slate draw to the game abruptly can lose the first
+generated pictures because the previous input had no markers. In the original
+switch test all three pickups vanished for three presents going from 2× to 4×
+and one going back. Count diagnostics alone miss this. Inspect the artwork.
+
+The shader checks every proposed intermediate position against unrelated
+Slate pixels before extraction. A collision rejects both members of a pair.
+A transparent gap below the stem limits extraction so detached UI stays put.
+These shape tests cannot distinguish all UI painted directly on top of a marker.
+
+With the game closed, `marker_trial_test` measures 32 groups after four warmups
+per rate using D3D12 timestamps. The 4K input contains three synthetic markers
+including an overlapping pair. Upload, readback and the game's work are excluded.
+On a 5070 Ti median GPU work across runs was about 1.1 ms at 2×, 0.9–1.5 ms at
+4× and 1.2 ms at 6× per rendered frame, including all redraws. Empty timestamp
+intervals were under 0.002 ms. GPU clocks were not locked.
+
+Before the continuous switch fix, a stationary Corel view at uncapped 4K HDR,
+path tracing and 2× gave 71.7 presents/s bypassed and 71.3 active. A temporary
+test switch bypassed both extraction and presentation in the same process.
+PresentMon blocks were off/off/on/on/off/on/on/off, six seconds each, using
+seconds 1.0–5.7 of each. The first control pair gave 70.1 and 70.0. Later
+controls reached 73.4, so the smaller on/off difference is inconclusive.
+Local data in `captures/marker-six` includes `pm.csv`, `blocks.csv`, map and
+fast travel captures and the first rate switches. Test-only controls are absent
+from the committed code.
+
+A follow-up switch capture caught intermittent one-icon losses. The movement
+guard rejected even faint antialiasing that the perimeter check accepted. Both
+now use the same opacity threshold (12/255). In the final 4K test, three
+82-present captures (2× to 4×, back to 2×, and up again during a pan) kept
+three active markers throughout. In the two stationary clips each of the
+492 icon crops matched its initial template above 0.85 normalized correlation.
+In the pan the strongest three line responses moved at most three pixels per
+present. See local `captures/marker-eight/switch.png` and `validate.py`.
+The gold/silver variants differed between runs. The earlier map transition
+stopped redraw as the map opened, and fast travel logged two history resets.
+True occlusion or losing a match can still hand a marker back abruptly.
+Adaptive oscillation, false positives across other HUDs, and performance
+outside this stationary view remain release risks.
+
 ### Dynamic Frame Generation (2026-12-29)
 
 [Frame Limit](../../FrameLimit/README.md#dynamic-dlss-frame-generation) supplies a Reflex limit in displayed FPS.

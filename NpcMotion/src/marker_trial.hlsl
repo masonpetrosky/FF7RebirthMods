@@ -2,13 +2,14 @@
 // SPDX-License-Identifier: MIT
 RWByteAddressBuffer g_data : register(u0);
 cbuffer Options : register(b0) {
-  uint op, width, height, reset;
+  uint op, width, height, reset, requested;
 };
 
 // Header words are count, previous count, presents, last cadence and stable cadence.
 // Each candidate holds an anchor and (after resolution) its biased displacement.
 static const uint kMax=16;
 static const uint kCurrent=64, kPrevious=512, kMatches=768;
+static const uint kPeers=320, kEnds=384, kRejected=464;
 static const uint kInput=1024;
 uint Pixel(int2 p) { return (p.y*width+p.x)*4; }
 uint Output(int2 p) { return kInput+width*height*4+Pixel(p); }
@@ -68,12 +69,20 @@ void Match(uint i) {
   if (blocked && blocked!=(other.x<c.x?1u:2u)) return;
   // Check the boundary of the union. A second pickup may cross the first outline.
   int end=min(Scale(447),int(height)-1-c.y);
+  int last=Scale(40);
   for (int y=-Scale(29);y<=end;y++) {
+    // Stop at the first long transparent gap. Leave detached HUD pixels below the stem alone.
+    if (y>Scale(40)) {
+      if (Alpha(c+int2(0,y))>0) last=y;
+      if (y-last>Scale(10)) { end=y; break; }
+    }
     int edge=Edge(y);
     int2 a=c+int2(-edge,y), b=c+int2(edge,y);
     if ((Alpha(a)>12 && !Inside(a-other)) || (Alpha(b)>12 && !Inside(b-other))) return;
   }
   for (int x=-Scale(6);x<=Scale(6);x++) if (Alpha(c+int2(x,end))>12) return;
+
+  g_data.Store(kEnds+4*i,end);
 
   // Reciprocal nearest neighbours keep both caps attached to the same stem.
   int best=Scale(28)*Scale(28)+1;
@@ -103,7 +112,7 @@ void Resolve(uint i) {
     m.xy=(m.xy+other.xy+1)/2;
   }
   g_data.Store2(Slot(i)+8,m.xy);
-  g_data.Store(kCurrent+16*kMax+4*i,m.z);
+  g_data.Store(kPeers+4*i,m.z);
 }
 
 float3 Light(float3 pq) {
@@ -131,20 +140,28 @@ void Pickup(uint3 id:SV_DispatchThreadID) {
     // completed batches before extracting anything.
     uint last=reset?0:g_data.Load(8);
     uint cadence=last>=2 && last<=6 && last==g_data.Load(12)?last:0;
-    g_data.Store2(12,uint2(last,cadence));
+    // If actual groups tracked the accepted setting, keep extraction
+    // continuous. Handing it back for one group loses the first generated
+    // pictures because the previous Slate input had no markers.
+    uint old=g_data.Load(20);
+    if (!reset && old>=2 && last==old && g_data.Load(16)==old && requested>=2 && requested<=6)
+      cadence=requested;
+    g_data.Store3(12,uint3(last,cadence,requested));
     uint count=g_data.Load(0);
     uint n=(!cadence || count>kMax)?0:count;
     for (uint i=0;i<n;i++) g_data.Store2(kPrevious+8*i,asuint(Anchor(i)));
     g_data.Store3(0,uint3(0,n,0));
+    g_data.Store(kRejected,0);
   } else if (op==1) {
     if (p.y>=int(height)) return;
-    Detect(p);
-    g_data.Store(Output(p),Slate(p));
+    uint ui=Slate(p);
+    if ((ui>>24)<128) Detect(p);
+    g_data.Store(Output(p),ui);
   } else if (op==2) {
     if (!p.y) Match(p.x);
   } else if (op==6) {
     if (!p.y) Resolve(p.x);
-  } else if (op==3 || op==4) {
+  } else if (op==3 || op==4 || op==7) {
     uint cadence=g_data.Load(16), phase=g_data.Load(8);
     if (!cadence || phase>=cadence) return;
     uint i=id.z;
@@ -152,14 +169,35 @@ void Pickup(uint3 id:SV_DispatchThreadID) {
     int2 shift=int2(g_data.Load2(Slot(i)+8));
     if (shift.x==0) return;
     int2 local=p-int2(32,32);
-    if (!Inside(local)) return;
+    if (!Inside(local) || local.y>=int(g_data.Load(kEnds+4*i))) return;
     int2 source=Anchor(i)+local;
     if (source.y>=int(height)) return;
     // One writer per pixel in the shared part of the pair.
-    uint peer=g_data.Load(kCurrent+16*kMax+4*i);
-    if (peer<i && Inside(source-Anchor(peer))) return;
+    uint peer=g_data.Load(kPeers+4*i);
+    int2 other=peer==kMax?int2(-1000,-1000):Anchor(peer);
+    if (peer<i && Inside(source-other) && source.y-other.y<int(g_data.Load(kEnds+4*peer))) return;
     uint ui=Slate(source);
     if (ui==0xff000000) return;
+    uint mask=(1u<<i)|(1u<<peer);
+    if (op==7) {
+      if (all(shift==64)) return;
+      for(uint k=1;k<cadence;k++) {
+        int2 dst=source+int2(round((shift-64)*(float(k)/cadence)));
+        if (any(dst<0) || any(dst>=int2(width,height))) {
+          g_data.InterlockedOr(kRejected,mask);
+          return;
+        }
+        // The perimeter check tolerates faint anti-aliasing. A one-pixel
+        // movement across the same fringe must not turn extraction off.
+        if (Alpha(dst)<=12) continue;
+        if (Inside(dst-Anchor(i)) && dst.y-Anchor(i).y<int(g_data.Load(kEnds+4*i))) continue;
+        if (Inside(dst-other) && dst.y-other.y<int(g_data.Load(kEnds+4*peer))) continue;
+        g_data.InterlockedOr(kRejected,mask);
+        return;
+      }
+      return;
+    }
+    if (g_data.Load(kRejected)&(1u<<i)) return;
     if (op==3) {
       g_data.Store(Output(source),0xff000000);
     } else {
@@ -173,7 +211,7 @@ void Pickup(uint3 id:SV_DispatchThreadID) {
     // Development capture metadata in the first four HDR10 pixels.
     if (phase>=g_data.Load(16)) return;
     uint active=0;
-    for (uint i=0;i<min(kMax,g_data.Load(0));i++) active+=(g_data.Load(Slot(i)+8)!=0);
+    for (uint i=0;i<min(kMax,g_data.Load(0));i++) active+=(g_data.Load(Slot(i)+8)!=0 && !(g_data.Load(kRejected)&(1u<<i)));
     g_data.Store4(Output(int2(0,0)),0xc0000000|uint4(phase,g_data.Load(16),g_data.Load(0),active));
   }
 }

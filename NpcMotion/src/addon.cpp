@@ -1360,7 +1360,10 @@ void OnBarrier([[maybe_unused]] command_list* commands, uint32_t count, const re
     const uint32_t next = D3D12State(new_states[i]);
     npcmotion::dlss_fg::OnBarrier(res, prev, next);
 #ifdef FF7_MARKER_TRIAL
-    if (prev == D3D12_RESOURCE_STATE_RENDER_TARGET && next == 0xc0 && npcmotion::dlss_fg::TrialSlate(res)) {
+    uint64_t options = 0;
+    uint32_t rate = 0;
+    if (prev == D3D12_RESOURCE_STATE_RENDER_TARGET && next == 0xc0 &&
+        npcmotion::dlss_fg::TrialSlate(res, options, rate)) {
       auto* texture = reinterpret_cast<ID3D12Resource*>(resources[i].handle);
       auto desc = texture->GetDesc();
       auto* data = DataOf(commands);
@@ -1370,6 +1373,7 @@ void OnBarrier([[maybe_unused]] command_list* commands, uint32_t count, const re
         if (marker_trial::backWidth == desc.Width && marker_trial::backHeight == desc.Height &&
             marker_trial::trial.Init(data->native_list)) {
           t_in_uialpha = true;
+          marker_trial::trial.Observe(options, rate, FF7NM_CameraCuts(), FF7NM_InCameraCut());
           marker_trial::trial.Run(data->native_list, texture, D3D12_RESOURCE_STATES(next), true);
           EndUiAlphaDispatch(data->native_list, data->native_list);
         }

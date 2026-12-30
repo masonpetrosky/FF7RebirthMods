@@ -233,6 +233,9 @@ size_t g_last_opt_ver = 0;
 std::atomic<bool> g_last_uir_sent{false};
 bool g_last_uir_rejected = false;
 bool g_seen_options = false;
+#ifdef FF7_MARKER_TRIAL
+uint64_t g_trial_epoch = 0;
+#endif
 bool g_ui_alpha_injected = false;
 uint64_t g_ui_alpha_dispatches = 0;
 uint64_t g_tag_log_budget = 40;
@@ -718,6 +721,9 @@ sl::Result DLSSGSetOptionsHook(const sl::ViewportHandle& vp, const sl::DLSSGOpti
     const bool changed = !g_seen_options || g_last_mode != static_cast<uint32_t>(opt.mode) ||
                          g_last_num_gen != opt.numFramesToGenerate || g_last_opt_ver != in_opt.structVersion ||
                          g_last_uir_sent != uir_enabled || g_last_uir_rejected != rejected;
+#ifdef FF7_MARKER_TRIAL
+    if (changed) ++g_trial_epoch;
+#endif
     g_seen_options = true;
     g_last_mode = static_cast<uint32_t>(opt.mode);
     g_last_num_gen = opt.numFramesToGenerate;
@@ -834,9 +840,11 @@ void Shutdown() {
 }
 
 #ifdef FF7_MARKER_TRIAL
-bool TrialSlate(const void* res) {
+bool TrialSlate(const void* res, uint64_t& epoch, uint32_t& rate) {
   if (!res || res != g_ui_sdr_res.load() || !g_last_uir_sent || !g_preset_b || !g_hdr_ui_alpha) return false;
   std::lock_guard lock(g_state_mutex);
+  epoch = g_trial_epoch;
+  rate = 1 + g_last_num_gen;
   return g_last_mode == 1 && g_last_num_gen >= 1 && g_last_num_gen <= 5 && g_ui_alpha_injected;
 }
 #endif

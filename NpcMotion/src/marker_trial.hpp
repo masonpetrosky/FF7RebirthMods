@@ -22,6 +22,17 @@ struct Trial {
   UINT width = 0, height = 0;
   bool failed = false, first = true;
 
+  // Only a single accepted rate change can carry history across options.
+  UINT requested = 0;
+  UINT64 lastOptions = 0, lastCut = 0;
+  void Observe(UINT64 options, UINT rate, UINT64 cut, bool inCut) {
+    bool switching = options == lastOptions + 1 && requested && requested != rate;
+    if ((options != lastOptions && !switching) || cut != lastCut || inCut) first = true;
+    requested = rate;
+    lastOptions = options;
+    lastCut = cut;
+  }
+
   bool Init(ID3D12GraphicsCommandList* list) {
     if (failed) return false;
     if (pipeline) return true;
@@ -31,7 +42,7 @@ struct Trial {
     D3D12_ROOT_PARAMETER params[2]{};
     params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
     params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-    params[1].Constants = {0, 0, 4};
+    params[1].Constants = {0, 0, 5};
     D3D12_ROOT_SIGNATURE_DESC desc{2, params};
     ComPtr<ID3DBlob> blob;
     if (FAILED(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, nullptr)) ||
@@ -90,8 +101,8 @@ struct Trial {
     list->SetPipelineState(pipeline.Get());
     list->SetComputeRootUnorderedAccessView(0, data->GetGPUVirtualAddress());
     auto step = [&](UINT op, UINT nx = 1, UINT ny = 1, UINT nz = 1) {
-      const UINT constants[] = {op, width, height, first ? 1u : 0u};
-      list->SetComputeRoot32BitConstants(1, 4, constants, 0);
+      const UINT constants[] = {op, width, height, first ? 1u : 0u, requested};
+      list->SetComputeRoot32BitConstants(1, 5, constants, 0);
       list->Dispatch(nx, ny, nz);
       D3D12_RESOURCE_BARRIER b{};
       b.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
@@ -102,7 +113,8 @@ struct Trial {
       step(0);
       step(1, width / 16, (height + 15) / 16);
       step(2);
-      step(6);  // Resolve overlapping pairs after all matches are visible.
+      step(6);             // Resolve overlapping pairs after all matches are visible.
+      step(7, 4, 30, 16);  // Reject unrelated HUD under the interpolated marker.
       step(3, 4, 30, 16);
       first = false;
     } else {

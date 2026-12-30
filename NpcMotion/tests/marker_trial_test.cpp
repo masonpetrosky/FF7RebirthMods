@@ -5,6 +5,55 @@
 #include <fstream>
 
 #include "rr_harness.hpp"
+
+// Timestamp an entire group, excluding upload, readback and restoration of the input.
+// Interleave two empty controls with the active path to expose timestamp noise.
+bool Benchmark(rrtest::Gpu& gpu, ID3D12Resource* ui, ID3D12Resource* frame, const std::vector<uint32_t>& src) {
+  using marker_trial::ComPtr;
+  constexpr auto common = D3D12_RESOURCE_STATE_COMMON;
+  constexpr auto stamp = D3D12_QUERY_TYPE_TIMESTAMP;
+  D3D12_QUERY_HEAP_DESC desc{D3D12_QUERY_HEAP_TYPE_TIMESTAMP, 6, 0};
+  ComPtr<ID3D12QueryHeap> clock;
+  UINT64 ticks = 0;
+  if (FAILED(gpu.device->CreateQueryHeap(&desc, IID_PPV_ARGS(&clock))) ||
+      FAILED(gpu.queue->GetTimestampFrequency(&ticks)) || !ticks)
+    return false;
+  const auto times = rrtest::Buffer(gpu.device.Get(), 48, D3D12_HEAP_TYPE_READBACK);
+  auto* list = gpu.list.Get();
+  for (unsigned rate : {2u, 4u, 6u}) {
+    std::vector<double> samples[5];
+    for (int i = 0; i < 36; i++) {
+      rrtest::Upload(gpu, ui, src.data(), 4, common, common);
+      auto mark = [&](UINT n) { list->EndQuery(clock.Get(), stamp, n); };
+      mark(0);
+      mark(1);
+      mark(2);
+      marker_trial::trial.Run(list, ui, common, true);
+      mark(3);
+      for (unsigned k = 0; k < rate; k++) marker_trial::trial.Run(list, frame, common, false);
+      mark(4);
+      mark(5);
+      list->ResolveQueryData(clock.Get(), stamp, 0, 6, times.Get(), 0);
+      gpu.Submit();
+      UINT64* t = nullptr;
+      if (FAILED(times->Map(0, nullptr, reinterpret_cast<void**>(&t)))) return false;
+      if (i >= 4) {
+        auto ms = [&](int a, int b) { return double(t[b] - t[a]) * 1000.0 / double(ticks); };
+        samples[0].push_back(ms(0, 1));
+        samples[1].push_back(ms(4, 5));
+        samples[2].push_back(ms(2, 3));
+        samples[3].push_back(ms(3, 4) / rate);
+        samples[4].push_back(ms(2, 4));
+      }
+      times->Unmap(0, nullptr);
+    }
+    for (auto& v : samples) std::sort(v.begin(), v.end());
+    printf("4K %ux GPU ms controls %.4f %.4f Slate %.3f present %.3f group %.3f p95 %.3f\n", rate, samples[0][16],
+           samples[1][16], samples[2][16], samples[3][16], samples[4][16], samples[4][30]);
+  }
+  return true;
+}
+
 int main(int argc, char** argv) {
   rrtest::Gpu gpu;
   if (!gpu.Create() || !marker_trial::trial.Init(gpu.list.Get())) return 2;
@@ -87,6 +136,52 @@ int main(int argc, char** argv) {
       auto gone = show();
       check(gone[3] == bg[0] && gone[index(w - 100, h - scale(205))] == bg[0], "no stale marker");
       // Short batch before the next rate invalidates the previous motion.
+    }
+    if (h == 2160) {
+      auto& trial = marker_trial::trial;
+      auto batch = [&](int rate, int cx, UINT64 opts, UINT64 cut, bool inCut, bool active, bool obstruct) {
+        trial.Observe(opts, rate, cut, inCut);
+        std::vector<uint32_t> src(w * h, 0xff000000);
+        put(src, cx, cy);
+        // A detached dot under the stem, plus a HUD rule away from the diamond.
+        src[index(cx, cy + 250)] = 0x00ff00ff;
+        for (int x = 70; x < 500; x++) src[index(x, cy - 100)] = 0x00112233;
+        if (obstruct) src[index(cx - 8, cy + 85)] = 0x00ffffff;
+        else src[index(cx - 8, cy + 85)] = 0xf9000000;
+        auto clean = submit(src);
+        if (active) {
+          check(clean[index(cx, cy)] == 0xff000000, "tracking resumed");
+          check(clean[index(cx, cy + 250)] == 0x00ff00ff && clean[index(260, cy - 100)] == 0x00112233,
+                "detached HUD preserved");
+        } else check(clean == src, "unchanged UI during cut, rate switch or collision");
+        for (int k = 0; k < rate; k++) {
+          auto got = show();
+          check((got[3] & 1023) == (active ? 1u : 0u), "active count after reset");
+          check(got[index(cx, cy + 250)] == bg[0], "no detached HUD duplication");
+          if (!active) check(std::equal(got.begin() + 4, got.end(), bg.begin() + 4), "no stale markers after reset");
+        }
+      };
+      batch(2, 400, 1, 0, false, false, false);
+      batch(2, 400, 1, 0, false, false, false);
+      batch(2, 400, 1, 0, false, true, false);
+      batch(4, 416, 2, 0, false, true, false);
+      batch(4, 408, 2, 0, false, true, false);
+      batch(4, 412, 2, 0, false, true, false);
+      batch(4, 428, 2, 0, false, false, true);
+      batch(4, 432, 2, 1, true, false, false);
+      batch(4, 434, 2, 1, true, false, false);
+      batch(4, 438, 2, 1, false, false, false);
+      batch(4, 440, 2, 1, false, true, false);
+      batch(2, 446, 3, 1, false, true, false);
+      batch(2, 448, 3, 1, false, true, false);
+      batch(2, 450, 3, 1, false, true, false);
+      batch(2, 454, 3, 2, false, false, false);
+
+      std::vector<uint32_t> src(w * h, 0xff000000);
+      put(src, 700, cy);
+      put(src, 736, cy);
+      put(src, 2800, cy);
+      check(Benchmark(gpu, ui.Get(), frame.Get(), src), "GPU timestamps");
     }
     if (argc == 2 && h == 2160) {
       std::vector<uint32_t> src(w * h, 0xff000000);
