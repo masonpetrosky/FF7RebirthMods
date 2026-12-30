@@ -49,7 +49,16 @@ def stems(frame):
     return sorted(peaks)
 
 
-def measure(frames, metadata, times, heights):
+def check_leaf(packed, x, y, gold, picture, marker):
+    """Check the field behind each leaf in the Training Gym view."""
+    crop = packed[y - 10 : y + 11, x - 10 : x + 11]
+    red_minus_blue = (crop & 1023).astype(np.int32) - ((crop >> 20) & 1023).astype(np.int32)
+    contrast = np.median(red_minus_blue)
+    if (gold and contrast < 80) or (not gold and abs(contrast) > 30):
+        raise ValueError(f"picture {picture}, pickup {marker}: unexpected leaf colour (R-B {contrast:g})")
+
+
+def measure(frames, metadata, times, heights, gold_right=False):
     if (
         frames.ndim != 3
         or frames.shape[1] != 400
@@ -80,12 +89,14 @@ def measure(frames, metadata, times, heights):
         if xs[0] < 18 or xs[-1] + 18 >= frame.shape[1]:
             raise ValueError(f"picture {i}: incomplete icon search area")
         positions.append(xs)
-        scores.append(
-            [
-                cv2.matchTemplate(frame[y - 30 : y + 31, x - 18 : x + 19], icon, cv2.TM_CCOEFF_NORMED).max()
-                for x, y, icon in zip(xs, heights, icons, strict=True)
-            ]
-        )
+        row = []
+        for marker, (x, y, icon) in enumerate(zip(xs, heights, icons, strict=True), 1):
+            matches = cv2.matchTemplate(frame[y - 30 : y + 31, x - 18 : x + 19], icon, cv2.TM_CCOEFF_NORMED)
+            _, score, _, (dx, dy) = cv2.minMaxLoc(matches)
+            row.append(score)
+            if gold_right:
+                check_leaf(packed, x + dx - 4, y + dy - 16, marker == 3, i, marker)
+        scores.append(row)
     positions = np.array(positions)
     scores = np.array(scores)
     errors = []
@@ -95,16 +106,18 @@ def measure(frames, metadata, times, heights):
     return positions, scores, np.array(errors)
 
 
-def report(path, heights):
+def report(path, heights, gold_right=False):
     with np.load(path, allow_pickle=False) as data:
         metadata = data["metadata"]
-        positions, scores, errors = measure(data["frames"], metadata, data["t"], heights)
+        positions, scores, errors = measure(data["frames"], metadata, data["t"], heights, gold_right)
     rates = metadata[:, 1] & 1023
     changes = np.flatnonzero(rates[1:] != rates[:-1]) + 1
     print(f"{path}: {len(rates)} pictures, rates {rates[np.r_[0, changes]].tolist()}, switches {changes.tolist()}")
     i, marker = np.unravel_index(scores.argmin(), scores.shape)
     print(f"  minimum icon correlation {scores.min():.3f} at picture {i}, pickup {marker + 1} from left")
     print(f"  largest step {abs(np.diff(positions, axis=0)).max()} px")
+    if gold_right:
+        print("  two neutral leaves followed by one gold leaf in every picture")
     print(f"  {errors.size} generated stem positions, mean error {errors.mean():.3f} px, worst {errors.max():.3f} px")
 
 
@@ -112,7 +125,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("clips", nargs="+", type=Path)
     parser.add_argument("--rows", type=int, nargs=3, default=[96, 113, 133], help="initial icon centres from left")
+    parser.add_argument(
+        "--gold-right", action="store_true", help="require two neutral leaves and a gold one on the right"
+    )
     args = parser.parse_args()
     cv2.setNumThreads(1)
     for clip in args.clips:
-        report(clip, args.rows)
+        report(clip, args.rows, args.gold_right)

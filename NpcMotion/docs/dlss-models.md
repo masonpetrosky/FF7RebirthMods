@@ -432,6 +432,13 @@ rapidly switching pans. Local folder `pickup-1230-d` contains the repeats.
 | mix | 6 → 4 → 2 → 5 | 95 103 126 | 165 | 0.265 / 1.50 | 0.850 |
 | mix2 | 3 → 5 → 2 → 6 | 86 91 110 | 165 | 0.254 / 1.40 | 0.829 |
 
+For these two tables add `--gold-right` to check that the distinctive
+leaf stays on the right. At each matched centre take the median red
+minus blue HDR10 code over 21 × 21 pixels. Require at least 80 on the
+right and an absolute difference of at most 30 on the other two.
+All 820 pictures passed. The check catches an artificial one-picture
+swap, but cannot distinguish the two neutral leaves from each other.
+
 This covers separated pickups. A true three-way overlap still falls
 back to normal generation. Keep the trial off for players.
 

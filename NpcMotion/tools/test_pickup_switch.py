@@ -46,6 +46,21 @@ class SwitchTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "picture 3"):
             measure(pictures, rows, times, heights)
 
+    def test_gold_leaf_swap_between_native_pictures(self):
+        rows = metadata(3, 3)
+        pictures = np.zeros((len(rows), 400, 360), dtype="<u4")
+        times = np.arange(len(rows)) / 90
+        for x in (50, 165, 280):
+            pictures[:, 166:235, x] = 0xFFFFFFFF
+            pictures[:, 90:111, x - 10 : x + 11] = 500 | (400 << 10) | ((300 if x == 280 else 500) << 20)
+        measure(pictures, rows, times, (100,) * 3, gold_right=True)
+        pictures[3, :150, 40:61], pictures[3, :150, 270:291] = (
+            pictures[3, :150, 270:291].copy(),
+            pictures[3, :150, 40:61].copy(),
+        )
+        with self.assertRaisesRegex(ValueError, "picture 3, pickup 1"):
+            measure(pictures, rows, times, (100,) * 3, gold_right=True)
+
 
 if __name__ == "__main__":
     unittest.main()
