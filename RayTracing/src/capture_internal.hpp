@@ -1129,6 +1129,13 @@ struct Manager::Impl {
   // gathered (scene_gather.hlsl) from the draw ring by a table at kBlockTableAt in the scene's table region that
   // FillScene writes at that submission; the slots it does not fill hold inactive instances.
   static constexpr uint32_t kSceneRegions = 2, kSceneTableRegions = 6;
+  struct PalmRegion {
+    Range soup, records, blas, scratch;
+  };
+  PalmRegion palm_[kSceneRegions]{};
+  ID3D12RootSignature* pose_root_ = nullptr;
+  ID3D12PipelineState* pose_pso_ = nullptr;
+  uint64_t pose_report_ = 0;
   static_assert(kSceneDrawSlots <= kMaxDrawInstances, "a scene region holds the environment and kMaxDrawInstances");
   static constexpr uint32_t kBlockTableBytes = static_cast<uint32_t>(16 + 16 * kMaxDrawBlocks);  // header, entries
   static constexpr uint32_t kBlockTableAt = (1u << 20) - ((kBlockTableBytes + 255) & ~255u);     // in kTableHalf

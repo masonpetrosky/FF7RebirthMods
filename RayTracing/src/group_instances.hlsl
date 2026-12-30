@@ -46,6 +46,11 @@ cbuffer Constants : register(b2) {
   uint records_count;   // Records' size in records
   uint results_at;
   uint blocks_at;
+#ifdef WIND_PLACE
+  uint wind_group;
+  uint2 wind_blas;
+  uint wind_record;
+#endif
 };
 
 static const uint kForceOpaque = 0x4;  // D3D12_RAYTRACING_INSTANCE_FLAG_FORCE_OPAQUE
@@ -227,6 +232,13 @@ bool Opaque(uint first_record, uint meshes) {
   const uint before = countbits(g_kept[i >> 5] & ((1u << (i & 31)) - 1)) + (i >= 32 ? countbits(g_kept[0]) : 0);
   Placement p;
   if (first + before >= room || !PlacementOf(g, (block - g.first_block) * FF7RT_BLOCK_POINTS + i, p)) return;
+#ifdef WIND_PLACE
+  // A separate BLAS and mesh records for one placement. Keep the static
+  // prefab for the other 51 copies and the common visibility decision.
+  if (g.index == wind_group && block == g.first_block && i == 18 && any(wind_blas)) {
+    p.prefab = uint4(wind_blas, wind_record, 2);
+  }
+#endif
   const uint desc = (first_instance + first + before) * 64;
   const float4 q = p.q;
   const float xx = q.x * q.x, yy = q.y * q.y, zz = q.z * q.z;

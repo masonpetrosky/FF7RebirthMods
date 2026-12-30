@@ -27,6 +27,19 @@ class OffsetTest(unittest.TestCase):
             "Wind clip retained at present 51."
         )
         check_map(log)
+        first = log + "\nWind pose recorded at present 65 generation 8 region 0."
+        repeated = first + "\nWind pose recorded at present 185 generation 10 region 1."
+        check_map(repeated, pose=True)
+        for wrong in (
+            log,
+            first,
+            repeated.replace("65 ", "45 "),
+            repeated.replace("185 ", "65 "),
+            repeated.replace("region 1", "region 2"),
+            repeated + "\nWind pose recorded at present ?",
+        ):
+            with self.assertRaises(ValueError):
+                check_map(wrong, pose=True)
         for wrong in (
             log.replace("59935", "59934"),
             log.replace("adf275f1", "adf275f2"),

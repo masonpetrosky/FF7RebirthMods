@@ -300,6 +300,9 @@ def run(args, tmp):
     if args.cut and args.costa_wall:
         xyz, cached_ids = cache_data(read, uints)
         verify_wall_cache(parts, full_ids, xyz, cached_ids)
+        if args.pose_test:
+            compact = np.concatenate((parts[0] - 93731, parts[1] - 177560 + 49102))
+            np.concatenate((xyz, cached_ids, compact)).astype("<u4").tofile(tmp / "arena.bin")
         if args.map_test:
             # Vary triangle order without changing winding or the mesh record boundaries.
             for reverse in (False, True):
@@ -318,6 +321,20 @@ def run(args, tmp):
     print(f"{len(animated)}/{len(ids)} animated corners, {len(np.unique(animated))}/{stride} unique offsets")
     rest.view("<u4")[:, 3] = ids
     rest.tofile(tmp / "rest.bin")
+    if args.pose_test and args.costa_wall and args.cut:
+        np.concatenate((points[18], info)).tofile(tmp / "copies.bin")
+        np.array([*origin, 0, *groups[256 + element, :3], 0], "<f4").tofile(tmp / "globals.bin")
+        view[300:303] = [219140, -113680, 1267]
+        view[114:126:4] = forward
+        moving = ids != 0xFFFFFFFF
+        for seconds in (clock, 0.0, 3.6, 78.9):
+            view[693] = seconds
+            view.tofile(tmp / "view.bin")
+            phase = view[693] * np.float32(59.9401) * params[31] + np.float32(prefab)
+            expected = rest[:, :3].copy()
+            expected[moving] += offsets(wind, 0, frames, stride, ids[moving], phase) * weights[0]
+            expected.tofile(tmp / "expected.bin")
+            subprocess.run([args.pose_test.resolve()], cwd=tmp, check=True, timeout=60)
     if args.costa_wall:
         rays = sunlight(rest[:, :3], instances[active, 4:][0], np.array([-0.038, 0.865, 0.500]))
     else:
@@ -344,8 +361,9 @@ if __name__ == "__main__":
         "--time", action="store_true", help="time updates and ray queries separately without validation"
     )
     parser.add_argument("--map-test", type=Path, help="also verify the GPU wind map on the wall cut")
+    parser.add_argument("--pose-test", type=Path, help="compare the live pose shader to the wall cut")
     options = parser.parse_args()
-    if options.map_test and not (options.costa_wall and options.cut):
-        parser.error("--map-test requires --costa-wall and --cut")
+    if (options.map_test or options.pose_test) and not (options.costa_wall and options.cut):
+        parser.error("--map-test and --pose-test require --costa-wall and --cut")
     with tempfile.TemporaryDirectory(dir=options.folder) as work:
         run(options, Path(work))

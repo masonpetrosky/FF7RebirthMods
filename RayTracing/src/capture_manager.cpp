@@ -26,12 +26,14 @@
 #include "kEnvironmentDecide.h"
 #include "kEnvironmentPlace.h"
 #include "kEnvironmentRest.h"
+#include "kEnvironmentWindPlace.h"
 #include "kMeshRecords.h"
 #include "kSceneGather.h"
 #include "kSectionFinalize.h"
 #include "kSectionReset.h"
 #include "lamp_pattern.h"
 #include "scene_places.h"
+#include "wind_pose.hpp"
 #include "wind_probe.hpp"
 
 namespace ff7rt::capture {
@@ -328,17 +330,17 @@ bool Manager::Impl::Initialize(ID3D12Device* device, const Settings& settings, s
   // A scene's environment (group_instances.hlsl) and the check (depth_check.hlsl).
   const auto srv_static = D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE;
   const auto volatile_data = D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE;
-  environment_root_ = compute::MakeRootSignature(
-      device,
-      {compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 0, 0, volatile_data),
-       compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 1, 0, srv_static),
-       compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 2, 0, volatile_data),
-       compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 0, 0, volatile_data),
-       compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 1, 0, volatile_data),
-       compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 2, 0, volatile_data),
-       compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 0, 0, volatile_data),
-       compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 1, 0, volatile_data), compute::RootConstants(2, 0, 7)},
-      "environment", error);
+  environment_root_ = compute::MakeRootSignature(device,
+                                                 {compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 0, 0, volatile_data),
+                                                  compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 1, 0, srv_static),
+                                                  compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 2, 0, volatile_data),
+                                                  compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 0, 0, volatile_data),
+                                                  compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 1, 0, volatile_data),
+                                                  compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 2, 0, volatile_data),
+                                                  compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 0, 0, volatile_data),
+                                                  compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 1, 0, volatile_data),
+                                                  compute::RootConstants(2, 0, settings.wind_pose ? 11 : 7)},
+                                                 "environment", error);
   records_root_ =
       compute::MakeRootSignature(device,
                                  {compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 0, 0, volatile_data),
@@ -395,8 +397,9 @@ bool Manager::Impl::Initialize(ID3D12Device* device, const Settings& settings, s
                                              "environment count", error);
   environment_decide_ = compute::MakePipeline(device, environment_root_, kEnvironmentDecide, sizeof(kEnvironmentDecide),
                                               "environment decide", error);
-  environment_place_ = compute::MakePipeline(device, environment_root_, kEnvironmentPlace, sizeof(kEnvironmentPlace),
-                                             "environment place", error);
+  environment_place_ = compute::MakePipeline(
+      device, environment_root_, settings.wind_pose ? kEnvironmentWindPlace : kEnvironmentPlace,
+      settings.wind_pose ? sizeof(kEnvironmentWindPlace) : sizeof(kEnvironmentPlace), "environment place", error);
   environment_rest_ = compute::MakePipeline(device, environment_root_, kEnvironmentRest, sizeof(kEnvironmentRest),
                                             "environment rest", error);
   records_pso_ = records_root_ == nullptr ? nullptr
@@ -434,6 +437,23 @@ bool Manager::Impl::Initialize(ID3D12Device* device, const Settings& settings, s
   blas_alloc_.Reset(0, static_cast<uint32_t>(blas_bytes_));
   const uint32_t batches = accel::ScratchTurns::Room(scratch_bytes_);  // the pool's front: the batches' (RecordDraws)
   scratch_alloc_.Reset(batches, static_cast<uint32_t>(scratch_bytes_ - batches));
+  if (settings.wind_pose) {
+    if (!wind_pose::Initialize(device, &pose_root_, &pose_pso_, error)) return false;
+    std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> parts;
+    const auto inputs = wind_pose::Inputs(soup_->GetGPUVirtualAddress(), &parts);
+    D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info{};
+    device5_->GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &info);
+    for (auto& p : palm_) {
+      if (!info.ResultDataMaxSizeInBytes || !info.ScratchDataSizeInBytes ||
+          info.ResultDataMaxSizeInBytes > blas_bytes_ || info.ScratchDataSizeInBytes > scratch_bytes_ ||
+          !soup_alloc_.Allocate(wind_pose::kTriangles, &p.soup) || !records_alloc_.Allocate(16, &p.records) ||
+          !blas_alloc_.Allocate(static_cast<uint32_t>(info.ResultDataMaxSizeInBytes), &p.blas) ||
+          !scratch_alloc_.Allocate(static_cast<uint32_t>(info.ScratchDataSizeInBytes), &p.scratch)) {
+        *error = "no room for the diagnostic palm geometry";
+        return false;
+      }
+    }
+  }
   bulk_alloc_.Reset(0, kBulkBytes);
   copy_words_.Reset(kStatusBytes / 4);
   work_words_.Reset(kStatusBytes / 4);
@@ -452,6 +472,11 @@ void Manager::Impl::Shutdown() {
   wind_publish_ = nullptr;
   wind_cache_ = {};
   wind_cached_ = false;
+  compute::Release(pose_pso_);
+  compute::Release(pose_root_);
+  pose_pso_ = nullptr;
+  pose_root_ = nullptr;
+  pose_report_ = 0;
   compute::Release(wind_root_);
   wind_pso_ = nullptr;
   wind_root_ = nullptr;

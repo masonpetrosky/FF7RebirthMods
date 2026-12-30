@@ -180,6 +180,8 @@ shader(kSectionEmissiveUav section_albedo.hlsl cs_6_5 SampleEmissiveUavCS EMISSI
 shader(kEnvironmentCount group_instances.hlsl cs_6_0 Count COUNT=1)
 shader(kEnvironmentDecide group_instances.hlsl cs_6_0 Decide DECIDE=1)
 shader(kEnvironmentPlace group_instances.hlsl cs_6_0 Place PLACE=1)
+shader(kEnvironmentWindPlace group_instances.hlsl cs_6_0 Place PLACE=1 WIND_PLACE=1)
+shader(kWindPose wind_pose.hlsl cs_6_0 Pose)
 shader(kEnvironmentRest group_instances.hlsl cs_6_0 Rest REST=1)
 shader(kSceneGather scene_gather.hlsl cs_6_0 Gather)
 shader(kMeshRecords mesh_records.hlsl cs_6_0 Main)
@@ -440,6 +442,7 @@ gpu_test(foliage_test tests/foliage_test.cpp src/compute.cpp)
 gpu_test(foliage_refit tests/foliage_refit.cpp tests/ray_passes.cpp src/compute.cpp src/accel.cpp)
 gpu_test(wind_probe_test tests/wind_probe_test.cpp src/compute.cpp)
 gpu_test(wind_map_test tests/wind_map_test.cpp src/compute.cpp)
+gpu_test(wind_pose_test tests/wind_pose_test.cpp src/compute.cpp src/accel.cpp)
 
 # Stage 5's way into the game's ambient composite (tests/composite_test.cpp): Kalm's composite 14568 run offline from
 # its dumped inputs (tests/dispatch_harness.hpp, tools/export_dispatch_reference.py).

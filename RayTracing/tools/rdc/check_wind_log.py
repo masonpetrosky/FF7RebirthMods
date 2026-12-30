@@ -21,6 +21,7 @@ MAP = re.compile(
     r"([0-9a-f]+) ([0-9a-f]+) ([0-9a-f]+) ([0-9a-f]+) (verified|rejected)"
 )
 WALL_CHECKS = (0x73100871, 0xADF275F1, 0x7E2C7C80, 0x87CF80CA)
+POSE = re.compile(r"Wind pose recorded at present (\d+) generation (\d+) region (\d+)\.")
 
 
 def mix(x):
@@ -42,7 +43,7 @@ def corner_sums(parts):
     return tuple(result)
 
 
-def check_map(log):
+def check_map(log, *, pose=False):
     reports = MAP.findall(log)
     if not reports or len(reports) != log.count("Wind map at present "):
         raise ValueError("missing or malformed wind map reports")
@@ -54,6 +55,20 @@ def check_map(log):
     retained = re.findall(r"Wind clip retained at present (\d+)", log)
     if len(retained) != 1 or not any(frame == retained[0] and state == "2" for frame, state, *_ in CACHE.findall(log)):
         raise ValueError("expected one confirmed publication of the wind clip")
+    if pose:
+        rows = [tuple(map(int, row)) for row in POSE.findall(log)]
+        if len(rows) < 2 or len(rows) != log.count("Wind pose recorded at present "):
+            raise ValueError("expected repeated pose recordings")
+        ready = max(int(retained[0]), min(int(report[0]) for report in reports))
+        previous = -1
+        for frame, _, region in rows:
+            if frame < ready or frame <= previous or region >= 2:
+                raise ValueError(f"inconsistent wind pose at present {frame}")
+            previous = frame
+        print(
+            f"{len(rows)} pose reports from present {rows[0][0]} to {previous}, "
+            f"{len({row[1] for row in rows})} reported generations"
+        )
 
 
 def cache_data(read, uints):
@@ -169,12 +184,13 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--cache", action="store_true", help="check mode 7 staging instead of mode 5 samples")
     mode.add_argument("--map", action="store_true", help="check mode 8 clip retention and decoded indices")
+    mode.add_argument("--pose", action="store_true", help="also require repeated mode 9 build recordings")
     args = parser.parse_args()
     text = args.log.read_text(encoding="utf-8-sig", errors="replace")
-    if args.cache or args.map:
+    if args.cache or args.map or args.pose:
         check_cache(text, cache_sums(args.folder))
-        if args.map:
-            check_map(text)
+        if args.map or args.pose:
+            check_map(text, pose=args.pose)
     else:
         check(text, peak_limit(args.folder))
         if args.holds:

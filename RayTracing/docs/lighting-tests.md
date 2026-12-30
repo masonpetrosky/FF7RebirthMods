@@ -1600,3 +1600,75 @@ verified at 2,362 and 3,914. The GPU published identical clips at
 2,367 and 2,368. Recording stops when the CPU sees the first successful
 readback, so another copy can already be in flight. The settled camera
 was at 219137 −113687 1267, heading 156.9, pitch −10.0.
+
+### Posing the wall palm
+
+`InspectMeshViews=9` takes the verified clip and triangle map from mode 8.
+It changes only point 18 of group `a5196a80fd778f3e`. The other 51 copies
+of prefab 1 still share their original geometry. Until the clip, decoded
+map, UVs and mesh records are available, this placement also uses the
+original. The standalone depth check lacks the game's animation clock
+and stays static.
+
+For each lighting scene the compute shader reads the game view, placement
+and primitive parameters, evaluates the fade and interpolates the twelve
+animation frames. It writes 59,935 triangles in two meshes, copies their
+UVs and redirects the mask and albedo records. Each scene region has its
+own output, scratch space and BLAS. This diagnostic builds from scratch
+and uses the original visibility decision. It does extra work even when
+the placement gets culled.
+
+Build `wind_pose_test` and run from the repository root with local data.
+
+```
+python RayTracing/tools/rdc/foliage_refit.py captures/veg-verify/post/eid_3848 captures/guided-rt/street-masks --prefab 1 --costa-wall --cut captures/veg-verify/cut --pose-test RayTracing/build/wind_pose_test.exe
+```
+
+With GPU validation, all four phases matched the CPU reference within
+0.000122 cm per component. The test places the two source meshes in
+reverse order with a gap. It checks every destination UV, both pairs of
+records and preservation of source positions and clip data.
+
+Repeat the mode 8 route with mode 9 and run the same log check with
+`--pose` in place of `--map`. This also requires repeated build recordings
+after the inputs were available. The reports are sampled every 120 presents
+at most. They cannot prove the instance survived culling or the shadow
+moved. Compare stationary wall recordings with the original lighting and
+static traced controls for that.
+
+The wall report also fits a mean, sine and cosine at the recorded
+timestamps for each blurred pixel. The largest nonconstant component
+of the captured XYZ offsets is the second harmonic. Prefab 1 sways
+twice in 12 frames at 59.9401 × 0.05 frames per second, giving a
+2.002 s period. In the static PT, game and repeat PT controls above,
+the 95th percentile amplitude on the shadow was 0.067, 3.241 and
+0.095 codes. The sunlit patch measured 0.039, 0.071 and 0.050.
+
+With a step named `game`, the report compares the complex amplitude
+maps on the shadow. The absolute normalized inner product allows a
+single phase shift across the entire patch. It ranges from zero to
+one, where one means identical patterns up to that shift and a
+gain. Reversing time conjugates one map. Similar forward and reversed
+scores cannot resolve direction, especially if the whole shadow sways
+in phase. Disregard scores near the noise floor and check camera
+alignment before comparing. The original PT controls scored 0.082 and
+0.128 forward, 0.010 and 0.052 reversed.
+
+On December 30, mode 9 at heading 156.9 and pitch −10.0 recorded 24
+pose reports across two geometry generations. The same 80-frame sequence
+gave the following results.
+
+| Measure | PT first | Game | PT repeat |
+|---|---:|---:|---:|
+| Pixels spanning over five codes on the shadow | 2,360 | 9,341 | 2,093 |
+| Shadow p95 span | 3.253 | 8.678 | 3.101 |
+| Shadow p95 amplitude at 2.002 s | 1.043 | 3.240 | 1.052 |
+| Sunlit p95 amplitude at 2.002 s | 0.040 | 0.023 | 0.048 |
+| Similarity to game, forward | 0.610 | — | 0.608 |
+| Similarity to game, reversed | 0.497 | — | 0.499 |
+
+The traced shadow now varies at the expected frequency on both takes.
+Its amplitude remains lower. Check the raw shadow before reconstruction,
+the amount of penumbra and the deformation at the shadow pass before
+changing the fade. The phase fit allows latency and does not establish
+synchronization with the visible tree. Keep this diagnostic opt-in.

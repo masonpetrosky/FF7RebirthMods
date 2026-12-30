@@ -17,6 +17,8 @@
 #include "compute.hpp"
 #include "gpu_crash.hpp"
 #include "survey.hpp"
+#include "wind_pose.hpp"
+#include "wind_probe.hpp"
 
 namespace ff7rt::capture {
 using namespace internal;
@@ -69,6 +71,8 @@ uint32_t Manager::Impl::RecordEnvironment(ID3D12GraphicsCommandList* list, ListW
   Slot& s = slots_[slot];
   uint8_t* table = scene_tables_bytes_ + size_t{s.table_region} * kTableHalf;
   uint32_t blocks = 0, prefabs = 0, points = 0;
+  const Group* palm = nullptr;
+  uint32_t palm_group = kNoWord;
   for (const Group* group : groups) {
     const Group& g = *group;
     const Generation& a = g.active;
@@ -107,6 +111,17 @@ uint32_t Manager::Impl::RecordEnvironment(ID3D12GraphicsCommandList* list, ListW
       }
       memcpy(at, &e, sizeof(e));
     }
+    // The check's own View has only 160 rows. Only the game's lighting view has the clock.
+    if (pose_pso_ && wind_cached_ && view && (!check_frame_ || view != check_frame_->GetGPUVirtualAddress()) &&
+        g.fingerprint == 0xa5196a80fd778f3eull && own == 97 && own_prefabs == 6 && a.wind_mapped &&
+        a.wind_indices.bytes >= wind_pose::kTriangles * 12 && a.bases.size() == 12 &&
+        a.triangles[2] == wind_pose::kFirst && a.triangles[3] == wind_pose::kSecond &&
+        g.copies[kC][0].bytes >= 97 * 32 && g.copies[kC][1].bytes >= 6 * 144 && a.blas_addresses[1] && with_records &&
+        a.records.bytes >= 12 * 8 && !a.uv_less && g.prefabs.size() == 6 && g.prefabs[1].first == 2 &&
+        g.prefabs[1].second == 3) {
+      palm = &g;
+      palm_group = static_cast<uint32_t>(s.scene_groups.size());
+    }
     s.scene_groups.push_back(g.fingerprint);
     blocks += own_blocks;
     prefabs += own_prefabs;
@@ -129,6 +144,46 @@ uint32_t Manager::Impl::RecordEnvironment(ID3D12GraphicsCommandList* list, ListW
   draws::RecordClearCounters(list, work_->GetGPUVirtualAddress(), results, result_bytes / 4);
   compute::UavBarrier(list);
   Use(list, copies_, &work->copies, ListWork::State::kRead);
+  uint32_t override_pose[4] = {kNoWord, 0, 0, 0};
+  ID3D12GraphicsCommandList4* rt = nullptr;
+  if (palm && SUCCEEDED(list->QueryInterface(IID_PPV_ARGS(&rt)))) {
+    const auto& a = palm->active;
+    const auto& target = palm_[region];
+    const wind_pose::Params params = {wind_cache_.offset + wind_probe::kCacheBytes / 2,
+                                      a.wind_indices.offset,
+                                      palm->copies[kC][0].offset + 18 * 32,
+                                      palm->copies[kC][1].offset + 144,
+                                      a.decode.soup.At(a.bases[2]),
+                                      a.decode.soup.At(a.bases[3]),
+                                      target.soup.offset,
+                                      a.records.offset / 8 + 2,
+                                      {palm->origin[0], palm->origin[1], palm->origin[2]},
+                                      target.records.offset / 8};
+    Use(list, soup_, &work->soup, ListWork::State::kUav);
+    Use(list, soup_uv_, &work->soup_uv, ListWork::State::kUav);
+    Use(list, records_, &work->records_state, ListWork::State::kUav);
+    Use(list, albedo_records_, &work->albedo_records, ListWork::State::kUav);
+    wind_pose::Record(list, pose_root_, pose_pso_, params, copies_, work_, soup_, soup_uv_, records_, albedo_records_,
+                      globals, view);
+    Use(list, soup_, &work->soup, ListWork::State::kRead);
+    std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> parts;
+    D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC build{};
+    build.Inputs = wind_pose::Inputs(soup_->GetGPUVirtualAddress() + uint64_t{target.soup.offset} * 36, &parts);
+    build.DestAccelerationStructureData = blas_->GetGPUVirtualAddress() + target.blas.offset;
+    build.ScratchAccelerationStructureData = scratch_->GetGPUVirtualAddress() + target.scratch.offset;
+    rt->BuildRaytracingAccelerationStructure(&build, 0, nullptr);
+    rt->Release();
+    compute::UavBarrier(list);
+    override_pose[0] = palm_group;
+    override_pose[1] = static_cast<uint32_t>(build.DestAccelerationStructureData);
+    override_pose[2] = static_cast<uint32_t>(build.DestAccelerationStructureData >> 32);
+    override_pose[3] = params.records_out;
+    if (!pose_report_ || frame_ >= pose_report_ + 120) {
+      pose_report_ = frame_;
+      decode_notes_.push_back("Wind pose recorded at present " + std::to_string(frame_) + " generation " +
+                              std::to_string(a.serial) + " region " + std::to_string(region) + ".");
+    }
+  }
   Use(list, scene_instances_, &work->scene_instances, ListWork::State::kUav);
   Use(list, records_, &work->records_state, ListWork::State::kRead);
   list->SetComputeRootSignature(environment_root_);
@@ -148,6 +203,7 @@ uint32_t Manager::Impl::RecordEnvironment(ID3D12GraphicsCommandList* list, ListW
                                  results,
                                  region * kSceneBlockBytes};
   list->SetComputeRoot32BitConstants(8, 7, constants, 0);
+  if (pose_pso_) list->SetComputeRoot32BitConstants(8, 4, override_pose, 7);
   const auto run = [&](ID3D12PipelineState* pass, uint32_t thread_groups) {
     list->SetPipelineState(pass);
     list->Dispatch(thread_groups, 1, 1);
