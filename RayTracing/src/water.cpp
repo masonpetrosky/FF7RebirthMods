@@ -174,7 +174,7 @@ bool EnsureSize(ID3D12Device* device, uint32_t width, uint32_t height, Target* o
   const uint32_t alloc_h = std::max(height, g_target.height);
   ID3D12Resource* gbuf = MakeTexture2D(device, alloc_w, alloc_h, DXGI_FORMAT_R16G16B16A16_FLOAT, L"FF7RT water Gbuf");
   ID3D12Resource* depth = MakeTexture2D(device, alloc_w, alloc_h, DXGI_FORMAT_R32_FLOAT, L"FF7RT water Depth");
-  const uint64_t bytes = 16ull + uint64_t{alloc_w} * alloc_h * 12ull;
+  const uint64_t bytes = 16ull + uint64_t{alloc_w} * alloc_h * 16ull;
   ID3D12Resource* reflect = compute::MakeBuffer(
       device, D3D12_HEAP_TYPE_DEFAULT, bytes, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
   if (gbuf == nullptr || depth == nullptr || reflect == nullptr) {

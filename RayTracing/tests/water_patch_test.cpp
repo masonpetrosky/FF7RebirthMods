@@ -46,6 +46,21 @@ int main(int argc, char** argv) {
     return 1;
   }
   std::printf("PatchGbuf: PASS (%zu -> %zu bytes)\n", code.size(), gbuf_patched.size());
+  std::string original, direction;
+  if (!dxc.Disassemble(code.data(), code.size(), &original, &why) ||
+      !dxc.Disassemble(gbuf_patched.data(), gbuf_patched.size(), &direction, &why))
+    return 1;
+  if (original.find("be5a6f09d4d8abae8e91817af59fd6d9") != std::string::npos ||
+      original.find("a96ecf9656f5b46dca6cecfd6e6ebf91") != std::string::npos) {
+    for (int c = 0; c < 3; ++c) {
+      const auto name = "%ff7rt_mirror" + std::to_string(c);
+      if (direction.find(name + " = fadd fast float") == std::string::npos ||
+          direction.find("i8 " + std::to_string(c) + ", float " + name + ")") == std::string::npos) {
+        std::fprintf(stderr, "FAIL: missing physical reflection output %d\n", c);
+        return 1;
+      }
+    }
+  }
 
   std::vector<uint8_t> refl_patched;
   if (!ff7rt::water_patch::PatchReflect(dxc, code.data(), code.size(), &refl_patched, &why)) {
@@ -72,8 +87,12 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "FAIL: t0,space99 binding not found in patched reflect shader\n");
     return 1;
   }
-  // Check the assembled shader, including the original confidence on misses. Selecting only
-  // the RGB would still force cubemap lighting at every gap in the ray-traced geometry.
+  // Invalid input keeps the game, an escaped ray has zero SSR confidence.
+  if (refl_disasm.find("%ff7rt_wr_fallback = select i1 %ff7rt_wr_escape, float 0.000000e+00") == std::string::npos ||
+      refl_disasm.find("%ff7rt_wr_t3_weight") == std::string::npos) {
+    std::fprintf(stderr, "FAIL: missing miss selection or filtered footprint\n");
+    return 1;
+  }
   for (const char* hit : {"%ff7rt_wr_r", "%ff7rt_wr_g", "%ff7rt_wr_b", "1.000000e+00"}) {
     const std::string choice = std::string("select i1 %ff7rt_wr_hit, float ") + hit + ", float %";
     if (refl_disasm.find(choice) == std::string::npos) {

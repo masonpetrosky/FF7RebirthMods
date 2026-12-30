@@ -9,11 +9,12 @@ The package also includes NPC Motion, DLSS adjustments, Reflex, a display
 frame limiter, 16x anisotropic filtering, Streaming Fix, and Vegetation
 and Hair Fix.
 
-Private water preview
-With path tracing or ray-traced reflections active, water uses the
-light at ray hits and environment captures on misses. The game takes
-over where tracing is unavailable. Reflected rocks can look smoother
-and their brightness can change more during camera turns.
+Water reflection preview
+With path tracing or ray-traced reflections on, the two tested water
+materials trace the mirror direction of the waves. A hit can pick up
+fine detail from the picture where the depth agrees. Hidden parts
+can look smoother. Misses use the environment capture. The game
+keeps its water transparency and takes over if tracing is unavailable.
 
 What's new in lighting 0.1.3
 Path tracing starts on Performance for new installs. In ray tracing

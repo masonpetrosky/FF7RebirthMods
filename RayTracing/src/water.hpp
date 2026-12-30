@@ -1,8 +1,7 @@
 // GPU resources for ray-traced water reflections (water_patch.hpp + water_reflect.hlsl):
 //   WaterGbuf    (R16G16B16A16_FLOAT): world-space reflection vector R written by WaterGbufPS
 //   WaterDepth   (R32_FLOAT):          water SV_Position.z written by WaterGbufPS
-//   WaterReflect (ByteAddressBuffer):  half4(radiance, alpha) written by WaterReflectCS and read by WaterPatchPS at t0,
-//   space99
+//   WaterReflect (ByteAddressBuffer):  16-byte header, then half4(light, status), packed hit and half2 fraction.
 // SPDX-License-Identifier: MIT
 
 #pragma once

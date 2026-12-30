@@ -42,7 +42,10 @@ bool Run(Gpu& gpu, const std::vector<uint8_t>& shader, std::string& error) {
   for (UINT y = 0; y < kRows; ++y) {
     for (UINT x = 0; x < kColumns; ++x) {
       const UINT index = 16 * (y * kColumns + x);
-      const float rgb[] = {Source(x, y, 0), Source(x, y, 1), Source(x, y, 2), 0.5f}, depth = 1.0f / 1024;
+      // Two bright samples in a fractional footprint, one in front and one behind the hit.
+      const bool foreign = y == 59 && (x == 100 || x == 101);
+      const float rgb[] = {foreign ? 1000.f : Source(x, y, 0), Source(x, y, 1), Source(x, y, 2), 0.5f};
+      const float depth = (foreign ? (x == 100 ? 2.f : .5f) : 1.f) / 1024;
       std::memcpy(lit.data() + index, rgb, sizeof(rgb));
       std::memcpy(z.data() + index, &depth, 4);
     }
@@ -53,7 +56,7 @@ bool Run(Gpu& gpu, const std::vector<uint8_t>& shader, std::string& error) {
   depth.Attach(UploadTextureArray(gpu, kFormat, kColumns, kRows, 1, 1, {z}, none, read));
   result.Attach(UploadTextureArray(gpu, kFormat, kWidth, kHeight, 1, 1, {std::vector<uint8_t>(kWidth * kHeight * 16)},
                                    D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, target));
-  hits.Attach(gpu.Uav(16 + kPitch * kHeight * 12));
+  hits.Attach(gpu.Uav(16 + kPitch * kHeight * 16));
   if (!colour || !depth || !result || !hits) return false;
 
   ComPtr<ID3D12DescriptorHeap> rtvs, srvs;
@@ -131,10 +134,23 @@ bool Run(Gpu& gpu, const std::vector<uint8_t>& shader, std::string& error) {
       const float t = std::clamp(edge / .045f, 0.f, 1.f);
       const float strength = sample == 7 && x < 128 ? 0.f : sample == 6 ? 52.f : 63.f;
       const float w = std::round(strength * t * t * (3 - 2 * t)) / 64;
-      const float weight = sample == 5 ? w * (2 - 256 * (6.0f / 1030)) : sample >= 6 ? w : 0;
+      float weight = sample == 5 ? w * (2 - 256 * (6.0f / 1030)) : sample >= 6 ? w : 0;
       constexpr float ray[] = {0.25f, 0.5f, 1.5f};
       for (int c = 0; c < 3; ++c) {
-        const float value = 4 * Source(260 - x, 66 - y, c);
+        float value = 4 * Source(260 - x, 66 - y, c);
+        if (sample == 7 && x >= 128) {
+          const float u = (kWidth - x - 0.25f) / kWidth;
+          const float v = (kHeight - y) / float(kHeight);
+          const float e = std::min({u, 1 - u, v, 1 - v});
+          const float f = std::clamp(e / .045f, 0.f, 1.f);
+          weight = std::round(strength * f * f * (3 - 2 * f)) / 64;
+          const auto tap = [&](UINT sx, UINT sy) {
+            if (sy == 59 && (sx == 100 || sx == 101)) return ray[c];
+            return 4 * Source(sx, sy, c);
+          };
+          value = .375f * tap(260 - x, 66 - y) + .125f * tap(261 - x, 66 - y) + .375f * tap(260 - x, 67 - y) +
+                  .125f * tap(261 - x, 67 - y);
+        }
         const float expected = sample    ? ray[c] + (value - ray[c]) * weight
                                : x < 128 ? std::sqrt((2 + c) * Source(x, y, c) / 1024)
                                          : (2 + c) / 1024.f;
@@ -147,7 +163,7 @@ bool Run(Gpu& gpu, const std::vector<uint8_t>& shader, std::string& error) {
       }
     }
   }
-  std::printf("Water reflection: %u pixels, 10 cases, worst error %.7f, %u failed components\n", kWidth * kHeight,
+  std::printf("Water reflection: %u pixels, 13 cases, worst error %.7f, %u failed components\n", kWidth * kHeight,
               worst, wrong);
   return wrong == 0;
 }

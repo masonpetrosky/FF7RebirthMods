@@ -1,12 +1,11 @@
 // Ray-traced water reflections (TranslucentBasePass pixel shaders with inline HZB SSR):
 // FF7 Rebirth renders water after the deferred composite, in TranslucentBasePass, with its own inline HZB SSR blended
 // in log space over the reflection capture cubemaps. We clone each matched water pipeline twice:
-//   1. PatchGbuf: replaces SV_Target0 with the water's world-space reflection vector R (from its first
-//   ReflectionCubemaps
-//      SampleLevel) and SV_Target1.x with SV_Position.z (reversed-Z depth), keeping all wave normal maps and discard().
-//   2. PatchReflect: adds a ByteAddressBuffer SRV at t0, space99 (WaterReflect). Geometry hits supply
-//      the traced reflection. Escaped rays use the environment capture. Only an unavailable trace keeps SSR.
-//      Diagnostic captures can restore the old depth-checked screen colour and SSR fallback independently.
+//   1. PatchGbuf: write the wave normal's mirror direction and reversed depth. For an unexamined variant
+//      keep its cubemap lookup direction. Preserve the original discard and coverage.
+//   2. PatchReflect: add t0, space99. A traced hit can recover detail at its verified position using four
+//      independently depth-tested samples. Escaped rays use the environment capture. An unavailable trace
+//      keeps SSR. Refraction, absorption and the material's reflection response stay in the original shader.
 // SPDX-License-Identifier: MIT
 
 #pragma once

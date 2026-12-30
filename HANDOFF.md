@@ -3,11 +3,25 @@
 Start with `CLAUDE.md`, `RayTracing/CLAUDE.md` and [the look's rules](RayTracing/docs/look.md). The rest of
 this page is mostly from 2026-12-26 unless dated later.
 
-## Private traced water preview (2026-12-29)
+## Water optics preview (2026-12-29)
 
-The working tree after 0.1.3 drops both inline SSR on water misses and projected
+Private ZIP `dist/FF7RebirthModsLighting-v0.1.3-water-optics-local.zip`
+(2b0c447d893cfbd9), tested add-on aca6f5bb14504c73. The two water materials
+use mirror rays instead of the stretched cubemap direction. No inline SSR
+contribution when tracing works. For detail, each hit checks four neighbours
+against depth. Underwater colour and refraction stay with the game.
+
+See [river measurements](RayTracing/docs/lighting-tests.md#mirror-rays-on-water-2026-12-29),
+captures/water-optics/comparison.mp4 and captures/water-coast/transmission.png.
+The left cliff and the outcrop flicker less. The screen edge and the smoother
+light on hidden facets remain sensitive. Check the ship and frame cost before
+a release. Leave 0.1.2 installed for play.
+
+## Private traced water preview (2026-12-29, superseded)
+
+Commit 50990ee drops both inline SSR on water misses and projected
 screen colour on ray hits while tracing works. The old paths remain for captures.
-The [river replay](RayTracing/docs/lighting-tests.md#water-without-screen-reflections-2026-12-29)
+The [river replay](RayTracing/docs/lighting-tests.md#water-without-screen-reflections-2026-12-29-historical-preview-50990ee)
 found a loss of detail and larger brightness changes when removing projected
 colour. For release, try keeping only depth-checked hit detail (capture_test 8192)
 against a foreground occluder before choosing. Keep the preview private.

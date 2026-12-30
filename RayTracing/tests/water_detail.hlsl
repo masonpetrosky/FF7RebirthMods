@@ -20,7 +20,7 @@ float4 Shade(float4 pos : SV_Position) : SV_Target0 {
 [numthreads(8, 8, 1)]
 void Cast(uint3 id : SV_DispatchThreadID) {
   if (all(id.xy == 0)) Reflected.Store3(0, uint3(263, asuint(4.0), 0));
-  const uint off = 16 + (id.y * 263 + id.x) * 12;
+  const uint off = 16 + (id.y * 263 + id.x) * 16;
   const uint test = id.y % 8;
   const float2 uv = (float2(255 - id.x, 63 - id.y) + .5) / float2(256, 64);
   float4 clip = float4(uv * float2(2, -2) + float2(-1, 1), 1.0 / 1024.0, 1);
@@ -30,11 +30,12 @@ void Cast(uint3 id : SV_DispatchThreadID) {
   if (test == 4) clip.z *= 2;
   if (test == 5) clip.z *= 1 + 6.0 / 1024;
   float z;
-  // A valid projected point with varying scene colour must still yield the ray alone in normal play.
+  // Case 7 checks the ray-only control and a subpixel footprint spanning two depth discontinuities.
   const float strength = test == 7 && id.x < 128 ? 0 : test == 6 ? 52 : 63;
-  const uint at = WaterProjection(clip * 32, uint2(5, 3), uint2(256, 64), strength, z);
+  if (test == 7 && id.x >= 128) clip.xy += float2(0.5 / 256, -1.0 / 64);
+  const uint2 at = WaterProjection(clip * 32, uint2(5, 3), uint2(256, 64), strength, true, z);
   const uint lo = f32tof16(0.25) | (f32tof16(0.5) << 16);
   const uint hi = f32tof16(1.5) | (f32tof16(z) << 16);
   const uint status = id.x < 128 ? 0 : f32tof16(-1.0) << 16;
-  Reflected.Store3(off, test == 0 ? uint3(0,status,0) : uint3(lo,hi,at));
+  Reflected.Store4(off, test == 0 ? uint4(0, status, 0, 0) : uint4(lo, hi, at));
 }

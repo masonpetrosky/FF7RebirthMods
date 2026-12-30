@@ -2,8 +2,8 @@
 // Reads WaterDepth (t0, R32_FLOAT reversed-Z from WaterGbufPS) and WaterGbuf (t1, R16G16B16A16_FLOAT world-space
 // reflection vector R from WaterGbufPS), traces 1 coherent ray per water pixel against our TLAS (environment +
 // characters/props) lit by sun, lamps, cascades and emissives, and writes radiance and a projected hit into Out.
-// Header: pitch, inverse exposure, debug intensity. At byte 16, 12 bytes per pixel:
-// half4(radiance, scaled depth or signed status) and WaterProjection's packed word.
+// Header: pitch, inverse exposure, debug intensity. At byte 16, 16 bytes per pixel:
+// half4(radiance, scaled depth or signed status) and WaterProjection's packed address, weight and subpixel position.
 // Positive depth selects our hit, negative selects the environment capture, zero leaves the game in control.
 // SPDX-License-Identifier: MIT
 
@@ -17,7 +17,7 @@
   const uint test = rays_and_frame & 7u;
   if (id.x == 0 && id.y == 0) {
     const float inverse = 1.0 / max(pre_exposure, 1.0e-10);
-    Out.Store3(0, uint3(out_pitch, asuint(inverse), asuint((test & 2u) != 0 ? min(65000.0, inverse * 3) : 0.0)));
+    Out.Store3(0, uint3(out_pitch, asuint(inverse), asuint(test == 2u ? min(65000.0, inverse * 3) : 0.0)));
   }
   const uint2 rect = uint2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy);
   if (any(id.xy >= rect)) return;
@@ -27,32 +27,33 @@
   uint2 extent;
   Depth.GetDimensions(extent.x, extent.y);
   if (any(pixel >= extent)) return;
-  const uint off = 16u + (pixel.y * out_pitch + pixel.x) * 12u;
+  const uint off = 16u + (pixel.y * out_pitch + pixel.x) * 16u;
 
   if (!ProbesWork()) {
-    Out.Store3(off, 0);
+    Out.Store4(off, 0);
     return;
   }
 
   const float water_z = Depth.Load(int3(pixel, 0));
   if (!(water_z > 0.0)) {
-    Out.Store3(off, 0);
+    Out.Store4(off, 0);
     return;
   }
 
   const float4 g = GBufferA.Load(int3(pixel, 0));
   const float r_len = length(g.xyz);
   if (!(r_len > 1e-4)) {
-    Out.Store3(off, 0);
+    Out.Store4(off, 0);
     return;
   }
-  const float3 R = g.xyz / r_len;
+  const uint comparison = SquareTest(rays_and_frame, pixel) & 7u;
 
   const float3 surf = SurfaceAt(pixel, water_z);
   const float3 cam = ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz;
   const float3 to_cam = cam - surf;
   const float dist = length(to_cam);
   const float3 v = dist > 1e-4 ? to_cam / dist : float3(0, 0, 1);
+  const float3 R = comparison == 7u ? reflect(-v, float3(0, 0, 1)) : g.xyz / r_len;
   const float bias = max(2.0, normal_bias + normal_scale * dist);
   const float3 origin = surf + v * bias;
 
@@ -64,12 +65,16 @@
   g_mirror = 1;
   const float3 light = GatherRayAt(origin, 0.0, R, 1u, sky, state, first_t, first_normal, 0xFFu, false, 0.0, 0u, false,
                                    emissive_cap, false, true);
-  // Capture comparisons only. Bit 2 restores inline SSR on misses. Bits 0 and 1
-  // restore the old depth-checked projection and its diagnostic display.
-  const uint comparison = SquareTest(rays_and_frame, pixel);
+  // Capture controls: isolate the remaining material, or mark geometry coverage.
+  if (comparison == 3u || comparison == 6u) {
+    const bool mark = comparison == 6u && first_t >= 0;
+    const uint value = f32tof16(mark ? min(65000.0, 1.0 / max(pre_exposure, 1e-10)) : 0);
+    Out.Store4(off, uint4(value | (value << 16), value | (f32tof16(1.0) << 16), 0, 0));
+    return;
+  }
   if (first_t < 0.0) {
-    const uint status = (comparison & 4u) != 0 ? 0 : f32tof16(-1.0) << 16;
-    Out.Store3(off, uint3(0, status, 0));
+    const uint status = comparison == 5u ? 0 : f32tof16(-1.0) << 16;
+    Out.Store4(off, uint4(0, status, 0, 0));
     return;
   }
   const float3 rad = ThroughMist(origin, R, first_t, light, state);
@@ -79,10 +84,11 @@
                       hit_point.z * ViewRows[FF7RT_ROW_TRANSLATED_WORLD_TO_CLIP + 2] +
                       ViewRows[FF7RT_ROW_TRANSLATED_WORLD_TO_CLIP + 3];
   float z;
-  const float strength = (comparison & 3u) != 0 ? 52 : 0;
-  const uint address = WaterProjection(clip, uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy), rect, strength, z);
+  const float strength = comparison == 4u || comparison == 7u ? 0 : 52;
+  const bool filter = comparison != 1u && comparison != 5u;
+  const uint2 address = WaterProjection(clip, uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy), rect, strength, filter, z);
   const float3 c = clamp(rad, 0.0, 65000.0);
   const uint lo = f32tof16(c.r) | (f32tof16(c.g) << 16);
   const uint hi = f32tof16(c.b) | (f32tof16(z) << 16);
-  Out.Store3(off, uint3(lo, hi, address));
+  Out.Store4(off, uint4(lo, hi, address));
 }

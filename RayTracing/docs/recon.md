@@ -3194,7 +3194,25 @@ and target 2381, matching on all but one pixel. Both shaders
 passed the two patch checks with DXIL validation. The copy
 already holds exposed values. Undo the pre-exposure once.
 
-The extra four bytes per pixel in `water_reflect.hlsl` hold
+Update on 2026-12-29. In both dumped shaders the direction at the cubemap
+lookup favours the tangent. Let V point from the surface to the eye and N
+be the normalized material normal. The game forms T = -V + N dot(N,V)
+and normalizes 2T + N abs(dot(N,V)) before the roughness correction. That
+stretch puts the mirrored rock too far below the bank. In the direction
+clone only, use T + N dot(N,V). Match the two inspected shader digests and
+the tangent, refraction and dot operations. Keep the old direction for an
+unknown variant. No change to the transmitted scene-colour sample, its
+depth-dependent attenuation, material normals, reflection response or alpha.
+
+The current 16-byte record contains half RGB, signed scaled Z, the packed
+address and share below, and two half fractions from the 2x2 footprint.
+Test depth per tap and substitute traced light for any rejected weight.
+Escaped rays get the environment capture, unavailable traces keep game
+behaviour. The shader may still execute inline SSR. Its confidence is zero
+on escapes and the colour is replaced on hits. At 1920x1080 the additional
+four bytes cost 7.91 MiB. No world-space history or second water ray.
+
+Before the update, the extra four bytes per pixel in `water_reflect.hlsl` hold
 13 bits per projected coordinate and six for a weight. Limit
 the weight to 52/64. Store the projected reversed Z scaled by
 1,024 in the existing fourth half. The inserted loads use the

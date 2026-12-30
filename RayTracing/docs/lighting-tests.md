@@ -143,9 +143,60 @@ camera depth. On clear paths the median losses were 0.049 and 0.033
 stop. This supports keeping the occlusion. A single camera depth
 cannot prove every hit or rule out geometry behind it.
 
-## Water without screen reflections (2026-12-29)
+## Mirror rays on water (2026-12-29)
 
-Run `tools/water_motion.py FOLDER --preview --replay` with the analysis Python.
+Use `tools/water_motion.py FOLDER --optics --replay` with the analysis Python.
+Omit --replay for existing films. For the previous build use --preview on
+captures/trace-preview. Compare the same tracked outcrop and a patch on
+the cliff reflection to its left. The latter spans 178 by 86 output pixels
+and moves with the rock. These are camera turns with different waves and
+slightly different frame counts, not matched instants.
+
+Largest absolute steps of mean log brightness (stops), 4K HDR, local
+captures/water-optics, add-on aca6f5bb14504c73. The edge column only
+has 18–20 frames per new take.
+
+| Reflection | Rock interior | Rock edge | Left cliff |
+| --- | ---: | ---: | ---: |
+| PT previous preview | .117 | .086 | .125 |
+| PT mirror direction, no projection | .057 | .067 | .079 |
+| PT mirror direction, nearest detail | .030 / .027 | .026 / .037 | .021 / .024 |
+| PT filtered | .029 / .029 | .058 / .039 | .026 / .022 |
+| RT filtered | .041 / .034 | .033 / .025 | .033 / .032 |
+
+The corrected angle shortens the stretched image. A flat normal alone
+still showed broad moving facets. The coverage and reflection-off passes
+in captures/water-mirror measured .014 and .021 on the interior. The dark
+water still showed the submerged rock. The lighting on the ray hits
+contributed the larger swings. Use only the controls from that trial,
+its detail selector compared the full frame word against the test index.
+The final shader masks out the unrelated bits.
+
+Depth-checked detail made the largest difference. The four-tap filter
+allows continuous subpixel movement without mixing across an occluder.
+It did not beat nearest sampling on every measure. The edge remains
+sensitive to the transition to coarser traced shading. See grid675.png
+and comparison.mp4. The synthetic water test includes a hot foreground
+and background in one footprint. For Costa see captures/water-coast,
+transmission.png, with filter, 24576 and 16384 on costa_promenade after
+the same turn as the Costa trial below. The still camera captures the
+shallow shore, refracted cliffs and deep water. Do not use the three
+takes named pan, accept and pan2 there to judge camera motion. The turn
+completed in the settling period.
+
+Use captures/water-palm for camera motion. From the same Costa view
+record 146 presents per take at (2100,425)–(3520,1040) after a separate
+two-frame hold step with 285 presents to settle. Wait for the next take
+(settle 2), then 0.1 s, turn(2,86). Reverse during each subsequent hold.
+PT, then 16384, then PT. For the fourth take hold D for 0.74 s in place
+of the turn. The foreground trunk clears the islet, and the side step
+takes another trunk across the water. See panels.png and comparison.mp4.
+There was no obvious streak from the trunk in the checked frames. This
+does not exclude loss of detail on hidden surfaces or thin occluders.
+
+## Water without screen reflections (2026-12-29, historical preview 50990ee)
+
+At 50990ee run `tools/water_motion.py FOLDER --preview --replay` with the analysis Python.
 Omit --replay to remeasure. The 4K river crop follows the same outcrop as
 below. Each turn starts after 340 presents and records 244 frames, dynamic
 frame generation off, frame limit off. In captures/trace-preview with add-on

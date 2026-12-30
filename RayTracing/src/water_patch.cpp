@@ -463,10 +463,10 @@ bool AddWaterReflectSrvMetadata(std::vector<std::string>& lines, std::string* wh
   return true;
 }
 
-// Both textures already belong to the translucent base pass. Do the two
+// Both textures already belong to the translucent base pass. Do the paired
 // reads in its pixel shader, where they have the right descriptor heap
 // and state. No copy of scene colour or retained reference to a game RTV.
-void LoadWaterTexture(std::vector<std::string>& ir, const std::string& name, uint32_t reg, uint32_t space) {
+void BindWaterTexture(std::vector<std::string>& ir, const std::string& name, uint32_t reg, uint32_t space) {
   const std::string r = std::to_string(reg);
   const std::string bind =
       reg || space ? "{ i32 " + r + ", i32 " + r + ", i32 " + std::to_string(space) + ", i8 0 }" : "zeroinitializer";
@@ -474,8 +474,6 @@ void LoadWaterTexture(std::vector<std::string>& ir, const std::string& name, uin
                bind + ", i32 " + r + ", i1 false)");
   ir.push_back("  " + name + "1 = call %dx.types.Handle @dx.op.annotateHandle(i32 216, %dx.types.Handle " + name +
                "0, %dx.types.ResourceProperties { i32 2, i32 1033 })");
-  ir.push_back("  " + name + " = call %dx.types.ResRet.f32 @dx.op.textureLoad.f32(i32 66, %dx.types.Handle " + name +
-               "1, i32 0, i32 %ff7rt_wr_x, i32 %ff7rt_wr_y, i32 undef, i32 undef, i32 undef, i32 undef)");
 }
 
 // Decode WaterProjection. Weight = edge * saturate(2 - 256 * abs(1 - scene_z / hit_z)).
@@ -495,35 +493,67 @@ bool WaterDetail(const Ir& ir, std::vector<std::string>& code) {
   add("share0 = lshr i32 %ff7rt_wr_info, 26");
   add("share1 = uitofp i32 %ff7rt_wr_share0 to float");
   add("share = fmul float %ff7rt_wr_share1, 1.562500e-02");
-  LoadWaterTexture(code, "%ff7rt_wr_depth", depth, depth_space);
-  LoadWaterTexture(code, "%ff7rt_wr_colour", colour, colour_space);
-  add("z = extractvalue %dx.types.ResRet.f32 %ff7rt_wr_depth, 0");
-  add("scaled = fmul float %ff7rt_wr_z, 1.024000e+03");
+  BindWaterTexture(code, "%ff7rt_wr_depth", depth, depth_space);
+  BindWaterTexture(code, "%ff7rt_wr_colour", colour, colour_space);
+  add("x1 = add i32 %ff7rt_wr_x, 1");
+  add("y1 = add i32 %ff7rt_wr_y, 1");
+  add("uv = extractvalue %dx.types.ResRet.i32 %ff7rt_wr_v, 3");
+  add("vbits = lshr i32 %ff7rt_wr_uv, 16");
+  add("u = call float @dx.op.legacyF16ToF32(i32 131, i32 %ff7rt_wr_uv)");
+  add("v1 = call float @dx.op.legacyF16ToF32(i32 131, i32 %ff7rt_wr_vbits)");
+  add("u0 = fsub float 1.000000e+00, %ff7rt_wr_u");
+  add("v0 = fsub float 1.000000e+00, %ff7rt_wr_v1");
   add("safe = select i1 %ff7rt_wr_hit, float %ff7rt_wr_a, float 1.000000e+00");
-  add("ratio = fdiv float %ff7rt_wr_scaled, %ff7rt_wr_safe");
-  add("delta = fsub float 1.000000e+00, %ff7rt_wr_ratio");
-  add("error = call float @dx.op.unary.f32(i32 6, float %ff7rt_wr_delta)");
-  add("loss = fmul float %ff7rt_wr_error, 2.560000e+02");
-  add("falloff = fsub float 2.000000e+00, %ff7rt_wr_loss");
-  add("match = call float @dx.op.unary.f32(i32 7, float %ff7rt_wr_falloff)");
-  add("weight = fmul float %ff7rt_wr_match, %ff7rt_wr_share");
+  add("scale = fdiv float 1.024000e+03, %ff7rt_wr_safe");
   add("inv0 = extractvalue %dx.types.ResRet.i32 %ff7rt_wr_p0, 1");
   add("inv = bitcast i32 %ff7rt_wr_inv0 to float");
   add("test0 = extractvalue %dx.types.ResRet.i32 %ff7rt_wr_p0, 2");
   add("test = bitcast i32 %ff7rt_wr_test0 to float");
   add("debug = fcmp ogt float %ff7rt_wr_test, 0.000000e+00");
-  add("show = fmul float %ff7rt_wr_test, %ff7rt_wr_weight");
-  add("other = fsub float 1.000000e+00, %ff7rt_wr_weight");
+
+  // Test each texel before interpolation. An occluded tap gives its share to the
+  // traced light, never to a different surface or a renormalized neighbour.
+  std::string total = "0.000000e+00";
+  std::string sums[3] = {total, total, total};
+  for (int i = 0; i < 4; ++i) {
+    const std::string tap = "t" + std::to_string(i) + "_";
+    const std::string v = "%ff7rt_wr_" + tap;
+    const std::string x = (i & 1) ? "x1" : "x";
+    const std::string y = (i & 2) ? "y1" : "y";
+    for (std::string tex : {"depth", "colour"})
+      add(tap + tex + " = call %dx.types.ResRet.f32 @dx.op.textureLoad.f32(i32 66, %dx.types.Handle %ff7rt_wr_" + tex +
+          "1, i32 0, i32 %ff7rt_wr_" + x + ", i32 %ff7rt_wr_" + y + ", i32 undef, i32 undef, i32 undef, i32 undef)");
+    add(tap + "z = extractvalue %dx.types.ResRet.f32 " + v + "depth, 0");
+    add(tap + "ratio = fmul float " + v + "z, %ff7rt_wr_scale");
+    add(tap + "delta = fsub float 1.000000e+00, " + v + "ratio");
+    add(tap + "error = call float @dx.op.unary.f32(i32 6, float " + v + "delta)");
+    add(tap + "loss = fmul float " + v + "error, 2.560000e+02");
+    add(tap + "falloff = fsub float 2.000000e+00, " + v + "loss");
+    add(tap + "match = call float @dx.op.unary.f32(i32 7, float " + v + "falloff)");
+    add(tap + "area = fmul float %ff7rt_wr_" + ((i & 1) ? "u" : "u0") + ", %ff7rt_wr_" + ((i & 2) ? "v1" : "v0"));
+    add(tap + "valid = fmul float " + v + "match, " + v + "area");
+    add(tap + "weight = fmul float " + v + "valid, %ff7rt_wr_share");
+    add(tap + "sum = fadd float " + v + "weight, " + total);
+    total = v + "sum";
+    for (int c = 0; c < 3; ++c) {
+      const std::string channel = tap + "rgb"[c];
+      const std::string p = v + "rgb"[c];
+      add(channel + "_lit = extractvalue %dx.types.ResRet.f32 " + v + "colour, " + std::to_string(c));
+      add(channel + "_scene = fmul float " + p + "_lit, %ff7rt_wr_inv");
+      add(channel + "_max = call float @dx.op.binary.f32(i32 36, float " + p + "_scene, float 6.500000e+04)");
+      add(channel + "_min = call float @dx.op.binary.f32(i32 35, float " + p + "_max, float 0.000000e+00)");
+      add(channel + "_part = fmul float " + p + "_min, " + v + "weight");
+      add(channel + "_sum = fadd float " + p + "_part, " + sums[c]);
+      sums[c] = p + "_sum";
+    }
+  }
+  add("show = fmul float %ff7rt_wr_test, " + total);
+  add("other = fsub float 1.000000e+00, " + total);
   for (int i = 0; i < 3; ++i) {
     std::string c(1, "rgb"[i]);
     const std::string p = "%ff7rt_wr_" + c;
-    add(c + "_lit = extractvalue %dx.types.ResRet.f32 %ff7rt_wr_colour, " + std::to_string(i));
-    add(c + "_scene = fmul float " + p + "_lit, %ff7rt_wr_inv");
-    add(c + "_max = call float @dx.op.binary.f32(i32 36, float " + p + "_scene, float 6.500000e+04)");
-    add(c + "_min = call float @dx.op.binary.f32(i32 35, float " + p + "_max, float 0.000000e+00)");
-    add(c + "_source = fmul float " + p + "_min, %ff7rt_wr_weight");
     add(c + "_ray = fmul float " + p + "_base, %ff7rt_wr_other");
-    add(c + "_blend = fadd float " + p + "_ray, " + p + "_source");
+    add(c + "_blend = fadd float " + p + "_ray, " + sums[i]);
     add(c + " = select i1 %ff7rt_wr_debug, float %ff7rt_wr_show, float " + p + "_blend");
   }
   return true;
@@ -538,6 +568,47 @@ bool IsWaterReflectionPS(const void* code, size_t size) {
 }
 
 namespace {
+
+// The two examined materials aim their cubemap at normalize(2*T + abs(N.V)*N)
+// before roughness adjustment. A ray must follow T + (N.V)*N instead.
+// Recover T = -V + (N.V)*N from the same dot used by the refraction path.
+// Restrict to the inspected shaders and check the data flow, not SSA numbers.
+void MirrorRay(const Ir& ir, std::vector<std::string>& lines, std::string ray[3]) {
+  bool known = false;
+  for (const auto& line : ir.lines)
+    if (line == "; shader hash: be5a6f09d4d8abae8e91817af59fd6d9" ||
+        line == "; shader hash: a96ecf9656f5b46dca6cecfd6e6ebf91")
+      known = true;
+  if (!known) return;
+  for (const auto& line : ir.lines) {
+    if (line.find("@dx.op.dot3.f32(i32 55, float ") == std::string::npos) continue;
+    const auto names = Names(line);
+    if (names.size() != 7) continue;
+    const auto products = BinaryUses(ir, names[0], "fmul", 0);
+    if (products.size() < 3) continue;
+    std::string extra;
+    size_t last = 0;
+    for (int c = 0; c < 3; ++c) {
+      if (products[c].other != names[c + 1]) break;
+      const auto view = ir.def.find(names[c + 4]);
+      std::string zero, incident;
+      if (view == ir.def.end() || !Binary(ir.lines[view->second], "fsub", &zero, &incident) || zero != "-0.000000e+00")
+        break;
+      const auto tangent = BinaryUses(ir, products[c].defined, "fadd", 0);
+      if (tangent.size() != 1 || tangent[0].other != incident) break;
+      const auto scaled = BinaryUses(ir, tangent[0].defined, "fmul", 0);
+      if (scaled.size() < 2 || scaled[0].other != "2.000000e+00" || scaled[1].other != "0x3FE8018960000000") break;
+      last = std::max(last, tangent[0].line);
+      extra += "\n  %ff7rt_mirror" + std::to_string(c) + " = fadd fast float " + tangent[0].defined + ", " +
+               products[c].defined;
+      if (c == 2) {
+        lines[last] += extra;
+        for (int i = 0; i < 3; ++i) ray[i] = "%ff7rt_mirror" + std::to_string(i);
+        return;
+      }
+    }
+  }
+}
 
 bool PatchGbufText(const Ir& ir, std::string& text, std::string* why) {
   int sv_pos_id = -1;
@@ -558,6 +629,7 @@ bool PatchGbufText(const Ir& ir, std::string& text, std::string* why) {
   // Verify the shader writes both SV_Target0 and SV_Target1 and replace their stored values.
   std::vector<std::string> lines = ir.lines;
   int replaced_t0 = 0, replaced_t1 = 0;
+  MirrorRay(ir, lines, refl);
   for (size_t i = 0; i < lines.size(); ++i) {
     if (lines[i].find("call void @dx.op.storeOutput.f32(i32 5, i32 ") == std::string::npos) continue;
     const size_t sig_pos = lines[i].find("(i32 5, i32 ") + 12;
@@ -652,10 +724,10 @@ bool PatchReflectText(const Ir& ir, std::string& text, std::string* why) {
       "  %ff7rt_wr_py = fptoui float " + sv_pos_y + " to i32",
       "  %ff7rt_wr_row = mul i32 %ff7rt_wr_pitch, %ff7rt_wr_py",
       "  %ff7rt_wr_idx = add i32 %ff7rt_wr_row, %ff7rt_wr_px",
-      "  %ff7rt_wr_off0 = mul i32 %ff7rt_wr_idx, 12",
+      "  %ff7rt_wr_off0 = mul i32 %ff7rt_wr_idx, 16",
       "  %ff7rt_wr_off = add i32 %ff7rt_wr_off0, 16",
       "  %ff7rt_wr_v = call %dx.types.ResRet.i32 @dx.op.rawBufferLoad.i32(i32 139, %dx.types.Handle %ff7rt_wr_h, "
-      "i32 %ff7rt_wr_off, i32 undef, i8 7, i32 4)",
+      "i32 %ff7rt_wr_off, i32 undef, i8 15, i32 4)",
       "  %ff7rt_wr_lo = extractvalue %dx.types.ResRet.i32 %ff7rt_wr_v, 0",
       "  %ff7rt_wr_hi = extractvalue %dx.types.ResRet.i32 %ff7rt_wr_v, 1",
       "  %ff7rt_wr_r_base = call float @dx.op.legacyF16ToF32(i32 131, i32 %ff7rt_wr_lo)",

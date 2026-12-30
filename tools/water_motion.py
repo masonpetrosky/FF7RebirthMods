@@ -35,6 +35,16 @@ PREVIEW = {
     "again": "path_traced=1,capture_test=0",
     "debug": "path_traced=1,capture_test=16384",
 }
+OPTICS = {
+    "rt": "path_traced=0,capture_test=0",
+    "point": "path_traced=1,capture_test=8192",
+    "filter": "path_traced=1,capture_test=0",
+    "debug": "path_traced=1,capture_test=16384",
+    "raw": "path_traced=1,capture_test=32768",
+    "again": "path_traced=1,capture_test=0",
+    "repeat": "path_traced=1,capture_test=8192",
+    "rtnew": "path_traced=0,capture_test=0",
+}
 TAKES = {
     "game_a": "enabled=0",
     "old": "capture_test=40960",
@@ -57,8 +67,10 @@ REPEAT = {
 }
 
 
-def counts(name, preview=False):
-    if preview:
+def counts(name, takes):
+    if takes is OPTICS:
+        return 186, 1
+    if takes is PREVIEW:
         return 244, 1
     if name.startswith("game"):
         return 163, 2
@@ -69,9 +81,9 @@ def sequence(takes):
     box = ",".join(f"{name}={x}" for name, x in zip(("x0", "y0", "x1", "y1"), CROP, strict=True))
     steps = []
     for name, settings in takes.items():
-        count, interval = counts(name, takes is PREVIEW)
+        count, interval = counts(name, takes)
         # Turn back in the next settling interval. Allow 2.5 s even in the game controls.
-        settle = 340 if takes is PREVIEW else 440 if interval == 2 else 258
+        settle = 340 if takes in (PREVIEW, OPTICS) else 440 if interval == 2 else 258
         steps += [f"hold_{name}:2:{settle}:{box},{settings}", f"{name}:{count}:2:every={interval},{box},{settings}"]
     return ";".join(steps)
 
@@ -90,7 +102,7 @@ def replay(folder, takes):
     if not save.is_file():
         raise ValueError(f"Missing {save}")
     settings = cabin_sweep.lighting_settings("rt")
-    if takes is PREVIEW:
+    if takes in (PREVIEW, OPTICS):
         settings.update({"FrameLimit/DynamicFG": "0", "FrameLimit/Limit": "0"})
     settings.update(CaptureKey="220", CaptureSequence=sequence(takes), DumpFolder=str(folder.resolve()))
 
@@ -134,9 +146,9 @@ def replay(folder, takes):
     return check_place.replay(folder, save, record, settings)
 
 
-def images(folder, name, preview=False):
+def images(folder, name, takes=TAKES):
     meta, raw, size, times = film.load(folder, name)
-    count, every = counts(name, preview)
+    count, every = counts(name, takes)
     width, height = CROP[2] - CROP[0], CROP[3] - CROP[1]
     if (
         meta["crop"] != list(CROP)
@@ -172,6 +184,13 @@ def track(before, after, points):
     return None
 
 
+def brightness(box):
+    height, width = box.shape
+    rgb = frame_capture.decode_frame_to_scrgb(np.ascontiguousarray(box), width, height, 24, "hdr10_pq")
+    light = rgb @ np.array([17.008, 57.216, 5.776], np.float32)
+    return np.log2(0.05 + np.maximum(0, light))
+
+
 def measure(reference, frames):
     mask = np.zeros_like(reference)
     mask[42:107, 63:184] = 255
@@ -195,12 +214,22 @@ def measure(reference, frames):
         width = round(77 * motion[0, 0])
         if width < 45 or x + width >= frame.shape[1] or x < width or y < 53 or y + 53 >= frame.shape[0]:
             break
-        box = np.ascontiguousarray(frame[y - 53 : y + 53, x - width : x + width])
-        rgb = frame_capture.decode_frame_to_scrgb(box, 2 * width, 106, 24, "hdr10_pq")
-        light = rgb @ np.array([17.008, 57.216, 5.776], np.float32)
-        stops = np.log2(0.05 + np.maximum(0, light))
+        stops = brightness(frame[y - 53 : y + 53, x - width : x + width])
         rows.append([i, int(x), int(y), float(stops.mean()), float(stops.std())])
     return rows
+
+
+def report_cliff(rows, frames):
+    # Follow the second patch that flashed to the left of the rock in the first preview.
+    vals = []
+    for i, x, y, *_ in rows:
+        if 625 < x < 1170 and y >= 82:
+            vals.append((i, brightness(frames[i, y - 82 : y + 4, x - 572 : x - 394]).mean()))
+    samples = np.asarray(vals)
+    if len(vals) < 6 or np.any(np.diff(samples[:, 0]) != 1):
+        raise ValueError("Missing frames in cliff patch")
+    jumps = np.abs(np.diff(samples[:, 1]))
+    print(f"    cliff {len(vals)} frames, p95 {np.percentile(jumps, 95):.4f} stop, largest {jumps.max():.4f}")
 
 
 def report(rows):
@@ -225,18 +254,22 @@ def main():
     parser.add_argument("--replay", action="store_true", help="start a new Steam session and capture the route")
     order = parser.add_mutually_exclusive_group()
     order.add_argument("--repeat", action="store_true", help="use the interleaved comparison with PT control")
-    order.add_argument("--preview", action="store_true", help="compare traced water with 0.1.3 and isolate hit detail")
+    order.add_argument("--preview", action="store_true", help="compare the old SSR blend and point detail")
+    order.add_argument("--optics", action="store_true", help="compare filtered, nearest and unassisted mirror rays")
     args = parser.parse_args()
-    takes = PREVIEW if args.preview else REPEAT if args.repeat else TAKES
+    takes = OPTICS if args.optics else PREVIEW if args.preview else REPEAT if args.repeat else TAKES
     if args.replay and not replay(args.folder, takes):
         return 1
     cv2.setNumThreads(1)
-    reference = features(images(args.folder, "rt", args.preview)[5])
+    reference = features(images(args.folder, "rt", takes)[5])
     results = {}
     for name in takes:
         print(name)
-        results[name] = measure(reference, images(args.folder, name, args.preview))
+        frames = images(args.folder, name, takes)
+        results[name] = measure(reference, frames)
         report(results[name])
+        if args.optics or args.preview:
+            report_cliff(results[name], frames)
     (args.folder / "reflection-motion.json").write_text(json.dumps(results), encoding="utf-8")
     return 0
 
