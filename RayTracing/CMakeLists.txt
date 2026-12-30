@@ -118,6 +118,7 @@ shader(kCaptureSize capture_decode.hlsl cs_6_0 Size)
 shader(kCaptureDecode capture_decode.hlsl cs_6_0 Decode)
 # The offline tests' own instance and ray passes (tests/ray_passes.cpp).
 test_shader(kAccelInstances ../tests/accel_instances.hlsl cs_6_0 Main)
+test_shader(kFoliageTest ../tests/foliage_test.hlsl cs_6_0 Main)
 test_shader(kRayTest ../tests/ray_test.hlsl cs_6_5 Main)
 test_shader(kRayTestCutOut ../tests/ray_test.hlsl cs_6_5 Main CUT_OUT=1)
 # tests/albedo_test.cpp's primary rays (stage 4).
@@ -426,6 +427,9 @@ endfunction()
 
 # Feed projected hits from the compute shader through a patched translucent pixel shader.
 gpu_test(water_detail_test tests/water_detail_test.cpp src/water_patch.cpp src/dxil_names.cpp src/compute.cpp)
+
+# Wind in the environment mesh pass, compared with its emitted vertices by tools/rdc/verify_foliage.py.
+gpu_test(foliage_test tests/foliage_test.cpp src/compute.cpp)
 
 # Stage 5's way into the game's ambient composite (tests/composite_test.cpp): Kalm's composite 14568 run offline from
 # its dumped inputs (tests/dispatch_harness.hpp, tools/export_dispatch_reference.py).

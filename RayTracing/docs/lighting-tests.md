@@ -1151,8 +1151,8 @@ material 6 references 6,708 distinct vertices. Of these, 1,436 have direct
 animation indices. Its 12 frames advance at 2.997 per second. Over one second
 from the captured time the median offset change among indexed vertices was
 2.59 cm, the 95th percentile 24.16 cm and the maximum 59.17 cm, before the
-distance fade. These are estimates from the stored offsets. Validate with
-post-transform vertices before applying them to the renderer. The script
+distance fade. These are estimates from the stored offsets. See the check against
+post-transform vertices below. The script
 reports missing buffer views and skips the separate type 0 animation path.
 Do not assume the live view has the same mesh record number as the saved draw.
 
@@ -1187,3 +1187,54 @@ lasted 7.15 and 7.27 s, the game 4.46 s. These are different wind phases.
 Use this test alongside the silhouette checks and a direction-of-motion
 comparison. Noise alone could also increase the range. Confirm the actual
 caster in a diagnostic build before attributing it to a particular mesh.
+
+### Replaying the palm deformation
+
+For the two Costa del Sol frames, dump the indicated masked prepass with
+`tools/rdc.sh RayTracing/tools/rdc/rdc_meshdispatch.py`. Set `RDC_FILE` to the
+capture, `RDC_OUT` to a private output folder, `RDC_EIDS` to the event,
+`RDC_SAVEBUF=67108864` and `RDC_MSOUT=1` together. Replaying a frame twice
+can give different meshlet orders even with identical camera constants.
+Use a single dump for both inputs and post-transform data.
+
+Build with `./RayTracing/build.ps1 -Target foliage_test` and close the game.
+From the repository root run the following with the analysis Python for
+each dump, pointing to its event folder.
+
+```text
+python RayTracing/tools/rdc/verify_foliage.py <event-folder> --poses --gpu RayTracing/build/foliage_test.exe
+```
+
+The Python reference checks the emitted triangle indices against the packed
+meshlets and every type 1 vertex against the prepass. The GPU
+test runs each prefab with measurable wind, including its unindexed vertices.
+It runs a second time with zero accessible animation bytes to check that
+the rest pose survives. Both use the captured environment clock, instance
+rotation, primitive sphere and camera-dependent fade. Fail if any component
+of the clip position differs by 0.1 or more or the reference never moves.
+Counts include repeated vertices at meshlet boundaries.
+
+| Frame and event | CPU entries | GPU entries | Indexed with positive fade | Max clip error at rest | Max after correction, CPU and GPU |
+|---|---:|---:|---:|---:|---:|
+| Street 19959 / 3848 | 585,011 | 275,802 | 21,814 | 47.669 | 0.00684 |
+| Beach 17881 / 3679 | 16,541 | 16,541 | 3,140 | 6.488 | 0.00134 |
+
+Street element 2 prefab 3 had eight distinct nonzero weights among ten
+instances. Prefab 4 had one among four. A single animated pose shared by
+every instance would bend distant trees that the game leaves still.
+At 1920 by 1080 internal resolution, the worst in-viewport displacements
+from the game for these two prefabs were 1.50 and 1.80 pixels at rest.
+Rounding the weights to quarters reduced those to 0.29 and 0.41 pixels.
+Exact weights kept both below 0.001 pixels. These samples include occluded
+vertices. Simulating every stored key at these fixed cameras raises the
+worst rest error to 6.02 pixels on the street and 9.09 at the beach.
+Quarter steps leave up to 1.00 and 0.98 pixels respectively. Sixteenths
+leave up to 0.24 and 0.28. The prepass union for street prefabs 3 and 4
+has 22,880 and 61,280 triangles respectively, across all their drawn detail
+levels. The renderer may choose a different cut. This gives no bound on popping
+as the camera moves. Keep the original geometry available for zero weight
+and test pose selection in motion before considering a shared approximation.
+
+This verifies an offline shader. The live renderer still builds the static
+environment. Type 0 deformation, off-camera casters, BLAS update cost,
+lighting and motion in the game remain open.

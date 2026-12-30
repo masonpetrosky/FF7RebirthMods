@@ -30,7 +30,7 @@ def offsets(blob, start, frames, stride, indices, phase):
     return a + t * (b - a)
 
 
-def survey(folder):
+def dispatch(folder):
     bindings = json.loads((folder / "bindings.json").read_text())
     views = {(r["name"], r["element"]): r for r in bindings if r["stage"] == "Mesh" and r["kind"] == "SRV"}
 
@@ -55,6 +55,11 @@ def survey(folder):
     if first + count > len(table):
         raise ValueError("truncated meshlet batch")
     x, y = table[first : first + count].T
+    return views, read, uints, base, clock, first, x, y
+
+
+def survey(folder):
+    views, read, uints, base, clock, _, x, y = dispatch(folder)
     elements = (x >> 24).astype(np.int64) - base
     for element in np.unique(elements).tolist():
         select = elements == element

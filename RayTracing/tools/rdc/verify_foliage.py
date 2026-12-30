@@ -1,0 +1,245 @@
+"""Verify type 1 wind against the mesh positions actually emitted by the masked prepass.
+
+Pass one event dumped with RDC_SAVEBUF and RDC_MSOUT=1 in the same replay.
+GPU batch order can change between replays of a single frame.
+"""
+
+import argparse
+import hashlib
+import json
+import subprocess
+import tempfile
+from pathlib import Path
+
+import numpy as np
+from foliage_offsets import dispatch, offsets
+
+
+def rotate(q, p):
+    twice = 2 * np.cross(q[:, :3], p)
+    return p + q[:, 3:] * twice + np.cross(q[:, :3], twice)
+
+
+def fade(relative, forward, near, radius, rate):
+    """Distance factor at the near side of a sphere, including the off-axis projection."""
+    z = relative @ forward
+    d2 = np.sum(relative * relative, axis=1)
+    lateral = np.sqrt(np.maximum(0, d2 - z * z))
+    tangent = np.sqrt(np.maximum(0, d2 - radius * radius))
+    cosine = (z * tangent - radius * lateral) / np.maximum(d2, 1e-20)
+    clipped = (d2 < radius * radius) | (near > tangent * cosine)
+    edge = lateral + np.sqrt(np.maximum(0, radius * radius - (near - z) ** 2))
+    # This near-plane expression follows the captured shader, including near squared.
+    cosine = np.where(clipped, near / np.abs(near * near + edge), cosine)
+    distance = np.where(z + radius > near, cosine * np.maximum(near, z - radius), 0)
+    return np.clip(1 - rate * distance, 0, 1)
+
+
+def output(post, first, count):
+    digest = hashlib.sha256((post / "shader_Mesh.bin").read_bytes()).hexdigest()
+    if digest != "f0a765531666431cfc5bc1b6f8d09329d1207237b662fc5e9be1a195942937ea":
+        raise ValueError("unsupported mesh shader")
+    meta = json.loads((post / "msout.json").read_text())
+    indices, sizes = np.array(meta["meshletSizes"][:count], dtype=np.int64).T
+    if len(sizes) < count or np.any(sizes <= 0) or meta["vertexByteStride"] != 32:
+        raise ValueError("unexpected meshlet count or output layout")
+    if meta["indexByteStride"] != 4 or np.any(indices % 3) or np.any(indices < 0):
+        raise ValueError("unexpected post-transform triangle layout")
+    starts = np.cumsum(sizes) - sizes
+    vertices = np.fromfile(post / "msout_vertices.bin", "<f4", count=int(sizes.sum()) * 8).reshape(-1, 8)
+    if not np.array_equal(vertices.view("<u4")[:, 7], np.repeat(np.arange(first, first + count), sizes)):
+        raise ValueError("unexpected batch order in post-transform vertices")
+    triangles = np.fromfile(post / "msout_indices.bin", "<u4", count=int(indices.sum())).reshape(-1, 3)
+    return vertices[:, :4], starts, sizes, triangles, indices // 3
+
+
+def expand(counts):
+    """The meshlet and local index of each emitted entry."""
+    owner = np.repeat(np.arange(len(counts)), counts)
+    local = np.arange(len(owner)) - np.repeat(np.cumsum(counts) - counts, counts)
+    return owner, local
+
+
+def project(view, world, q, positions):
+    translated = rotate(q, positions) + (world + view[312:315])
+    matrix = view[:16].reshape(4, 4)
+    return translated @ matrix[:3] + matrix[3]
+
+
+def gpu_check(exe, folder, view, record, blob, world, q, positions, ids, ref):
+    """Pass raw records and meshlet-expanded inputs to the offline shader."""
+    rows = np.zeros((len(ids), 12), dtype="<f4")
+    rows[:, :3] = positions
+    rows.view("<u4")[:, 3] = ids
+    rows[:, 4:7] = world
+    rows[:, 8:] = q
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        path = Path(tmp)
+        (path / "input.bin").write_bytes(view[:704].tobytes() + record.tobytes() + rows.tobytes())
+        (path / "wind.bin").write_bytes(blob)
+        subprocess.run([exe.resolve()], cwd=path, check=True)
+        actual = np.fromfile(path / "clip.bin", "<f4").reshape(ref.shape)
+        fallback = np.fromfile(path / "rest.bin", "<f4").reshape(ref.shape)
+        rest = project(view, world, q, positions)
+        if not np.max(np.abs(fallback - rest)) < 0.1:
+            raise ValueError("missing animation buffer did not preserve rest pose")
+        return np.max(np.abs(actual - ref))
+
+
+def compare_poses(view, ref, rest, bent, full, amount):
+    """Measure the screen-space cost of sharing poses between instances of this prefab."""
+    inside = (ref[:, 3] > view[688]) & np.all(np.abs(ref[:, :2]) <= ref[:, 3:], axis=1)
+    if not inside.any():
+        return
+    size = view[636:638] / 2
+    pixels = ref[inside, :2] / ref[inside, 3:] * size
+    print(f"  {len(pixels)} indexed entries in viewport, displacement in internal pixels")
+    for steps in (0, 1, 2, 4, 8, 16, None):
+        if steps is None:
+            clip = bent
+            weight = amount
+        else:
+            weight = np.rint(amount * steps) / max(steps, 1)
+            clip = rest + (full - rest) * weight[:, None]
+        poses = np.unique(weight[weight > 0])
+        visible = clip[inside]
+        if np.any(visible[:, 3] <= 0):
+            print(f"  steps={steps} crosses eye plane")
+            continue
+        delta = np.linalg.norm(visible[:, :2] / visible[:, 3:] * size - pixels, axis=1)
+        print(
+            f"  steps={steps} poses={len(poses)} p95={np.percentile(delta, 95):.4f} "
+            f"max={delta.max():.4f} over 1px={np.count_nonzero(delta > 1)}"
+        )
+
+
+def cycle(view, rest, q, amount, blob, record, ids):
+    """Estimate the effect of sharing poses at each stored key with the same camera and meshlets."""
+    steps = (0, 1, 2, 4, 8, 16)
+    maxima = np.zeros(len(steps))
+    frames = int(record[12])
+    for frame in range(frames):
+        delta = offsets(blob, int(record[4]), frames, int(record[13]), ids, frame + 0.5)
+        shift = rotate(q, delta) @ view[:16].reshape(4, 4)[:3]
+        exact = rest + shift * amount[:, None]
+        inside = (exact[:, 3] > view[688]) & np.all(np.abs(exact[:, :2]) <= exact[:, 3:], axis=1)
+        if not inside.any():
+            continue
+        ndc = exact[inside, :2] / exact[inside, 3:]
+        for i, n in enumerate(steps):
+            weight = np.rint(amount[inside] * n) / max(n, 1)
+            trial = rest[inside] + shift[inside] * weight[:, None]
+            if np.any(trial[:, 3] <= 0):
+                maxima[i] = np.inf
+                continue
+            error = (trial[:, :2] / trial[:, 3:] - ndc) * (view[636:638] / 2)
+            maxima[i] = max(maxima[i], np.linalg.norm(error, axis=1).max())
+    print(f"  {frames} keys, max pixels for {steps} steps: {maxima.round(4)}")
+
+
+def verify(folder, gpu=None, poses=False):
+    _, read, uints, base, clock, first, x, y = dispatch(folder)
+    elements = (x >> 24).astype(np.int64) - base
+    reference, starts, sizes, triangles, counts = output(folder, first, len(x))
+    triangle_starts = np.cumsum(counts) - counts
+    view = np.fromfile(folder / "cb_Mesh_View.bin", "<f4")
+    groups = np.fromfile(folder / "cb_Mesh_MassiveEnvironmentCullingGroups.bin", "<f4").reshape(-1, 4)
+    origin = np.fromfile(folder / "cb_Mesh_Globals.bin", "<f4", count=3)
+    camera = view[300:303]
+    forward = view[112:128].reshape(4, 4)[:3, 2]
+    near = view[688]
+    errors = []
+    moved = 0
+    for element in np.unique(elements).tolist():
+        indices = np.flatnonzero(elements == element)
+        point = y[indices] & 0xFFFFF
+        points = uints("ControlPointsSRVs", element, 8)[point]
+        prefab = points[:, 0] & 0x3FFFFFFF
+        info = uints("PrimitiveInfosSRVs", element, 36)
+        meshes = uints("MeshletsSRVs", element, 4)[x[indices] & 0xFFFFFF]
+        if not np.array_equal(meshes[:, 0], sizes[indices]) or not np.array_equal(meshes[:, 2], counts[indices]):
+            raise ValueError("wrong meshlet layout")
+        primitive = uints("PrimitiveIndicesSRVs", element, 1).ravel()
+        owner, local = expand(counts[indices])
+        packed = primitive[meshes[owner, 3] + local]
+        corners = (packed[:, None] >> np.array([0, 10, 20])) & 1023
+        batch = indices[owner]
+        if np.any(corners >= sizes[batch, None]) or not np.array_equal(
+            corners + starts[batch, None], triangles[triangle_starts[batch] + local]
+        ):
+            raise ValueError("meshlet topology differs from the prepass")
+        vertices = uints("UniqueVertexIndicesSRVs", element, 1).ravel()
+        deform = uints("DeformContextIndicesSRVs", element, 1).ravel()
+        positions = np.frombuffer(read("PositionsSRVs", element), "<f4")
+        positions = positions[: positions.size // 3 * 3].reshape(-1, 3)  # discard allocation padding
+        for p in np.unique(prefab).tolist():
+            record = info[p]
+            if ((int(record[3]) >> 2) & 3) != 1:
+                continue
+
+            params = record.view("<f4")
+            use = np.flatnonzero(prefab == p)
+            batch = indices[use]
+            instances = points[use].view("<f4")
+            world = instances[:, 1:4] + groups[256 + element, :3] + origin
+            q = instances[:, 4:]
+            centre = world + rotate(q, params[24:27])
+            amount = fade(centre - camera, forward, near, params[27], params[35])
+            owner, local = expand(sizes[batch])
+            vertex = vertices[meshes[use, 1][owner] + local]
+            ref = reference[starts[batch][owner] + local]
+            ids = deform[vertex]
+            active = ids != 0xFFFFFFFF
+            delta = np.zeros_like(positions[vertex])
+            phase = np.float32(clock) * np.float32(59.9401) * params[31] + np.float32(p)
+            wind = active & (amount[owner] > 0)
+            blob = read("DeformContextASRVs", element) if np.any(wind) else None
+            if blob is not None:
+                delta[active] = offsets(blob, int(record[4]), int(record[12]), int(record[13]), ids[active], phase)
+                if gpu:
+                    header = record.copy()
+                    header[0] = p  # prefab index for the phase, in place of the unused mesh index
+                    maximum = gpu_check(
+                        gpu, folder, view, header, blob, world[owner], q[owner], positions[vertex], ids, ref
+                    )
+                    print(f"GPU max={maximum:.5f}")
+                    if not maximum < 0.1:
+                        raise ValueError("GPU clip position discrepancy")
+
+            rest = project(view, world[owner], q[owner], positions[vertex])
+            bent = project(view, world[owner], q[owner], positions[vertex] + delta * amount[owner, None])
+            baseline = np.max(np.abs(rest - ref), axis=1)
+            fitted = np.max(np.abs(bent - ref), axis=1)
+            moved += int(np.count_nonzero(baseline > 0.1))
+            points_moving = np.unique(point[use][owner[wind]])
+            print(
+                f"moving points={len(points_moving)}/{len(np.unique(point[use]))} "
+                f"distinct fades={len(np.unique(amount[owner[wind]]))} moving entries={wind.sum()}"
+            )
+            print(
+                f"element {element} prefab {p} n={len(vertex)} indexed={active.sum()} "
+                f"fade={amount.min():.3f}..{amount.max():.3f} rest max={baseline.max():.5f} "
+                f"corrected max={fitted.max():.5f}, p99={np.percentile(fitted, 99):.5f}"
+            )
+            if poses and blob is not None:
+                unique = np.unique(x[batch] & 0xFFFFFF, return_index=True)[1]
+                print(f"  {len(unique)} unique meshlets, {counts[batch[unique]].sum()} triangles in union")
+                full = project(view, world[owner], q[owner], positions[vertex] + delta)
+                compare_poses(view, ref[active], rest[active], bent[active], full[active], amount[owner[active]])
+                cycle(view, rest[wind], q[owner[wind]], amount[owner[wind]], blob, record, ids[wind])
+            errors.append(fitted)
+    if not moved:
+        raise ValueError("no measurable deformation in direct animation records")
+    return np.concatenate(errors)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("folder", type=Path)
+    parser.add_argument("--gpu", type=Path, help="path to foliage_test.exe for GPU validation")
+    parser.add_argument("--poses", action="store_true", help="compare quantized wind weights in internal pixels")
+    args = parser.parse_args()
+    values = verify(args.folder, args.gpu, args.poses)
+    print(f"Checked {len(values)} output vertices")
+    if not np.all(values < 0.1):
+        raise SystemExit("clip position discrepancy")

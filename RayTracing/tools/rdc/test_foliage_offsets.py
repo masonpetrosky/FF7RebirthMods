@@ -4,6 +4,7 @@ import unittest
 
 import numpy as np
 from foliage_offsets import offsets
+from verify_foliage import fade, rotate
 
 
 class OffsetTest(unittest.TestCase):
@@ -23,6 +24,20 @@ class OffsetTest(unittest.TestCase):
                 offsets(self.blob, 16, 3, 2, np.array([index]), 0)
         with self.assertRaises(ValueError):
             offsets(self.blob[:-1], 16, 3, 2, np.array([0]), 1)
+
+    def test_rotation(self):
+        q = np.array([[0, 0, 0, 1], [0, 0, 1, 0]], dtype=np.float32)
+        np.testing.assert_array_equal(rotate(q, [2, 3, 4]), [[2, 3, 4], [-2, -3, 4]])
+
+    def test_fade(self):
+        # A point on axis at 5, one off axis, a distant one and one behind the eye.
+        centres = np.array([[0, 0, 5], [3, 0, 4], [0, 0, 20], [0, 0, -1]], dtype=np.float32)
+        forward = np.array([0, 0, 1], dtype=np.float32)
+        np.testing.assert_allclose(fade(centres, forward, 1, 0, 0.1), [0.5, 0.68, 0, 1])
+
+    def test_near_clip(self):
+        centres = np.array([[3, 0, 2]], dtype=np.float32)
+        np.testing.assert_allclose(fade(centres, np.array([0, 0, 1]), 2, 3, 0.25), [0.9])
 
 
 if __name__ == "__main__":
