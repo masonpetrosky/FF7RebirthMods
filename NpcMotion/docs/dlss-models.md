@@ -327,6 +327,42 @@ True occlusion or losing a match can still hand a marker back abruptly.
 Adaptive oscillation, false positives across other HUDs, and performance
 outside this stationary view remain release risks.
 
+#### Rechecking the separated Corel pickups (2026-12-30)
+
+Run from the repository root with the analysis Python.
+
+```text
+python NpcMotion/tools/pickup_switch.py captures/marker-eight/up.npz captures/marker-eight/down.npz captures/marker-eight/move.npz
+```
+
+Save the 400-row crop of each shown HDR10 picture as packed uint32
+`frames`, its presentation time in seconds as `t` and the original
+first four pixels as `metadata` in each NPZ. The checker reads the low
+ten bits, verifies the phase sequence and requires three active pickups.
+The last phase is the rendered endpoint. The reported errors use only
+generated pictures bracketed by two rendered endpoints. A rate change
+starts at phase zero. Synthetic sequences cover 2× through 6×. These
+three game clips cover 2× and 4× only.
+
+For this framing, horizontal contrast across rows 166–234 locates the
+stems. Match 29 × 29 patches inside the diamonds against the first
+rendered picture, from left to right. The default centre rows are
+96, 113 and 133. Use `--rows` for a different starting height. The
+smaller template reduces the effect of the hillside moving behind the
+icon during the pan. It cannot distinguish two identical leaves.
+
+| Clip | Generated stem positions | Mean absolute error (px) | Worst (px) | Minimum leaf correlation over all pictures |
+|---|---:|---:|---:|---:|
+| Up | 171 | 0.050 | 0.50 | 0.927 |
+| Down | 132 | 0.019 | 0.75 | 0.925 |
+| Pan up | 159 | 0.245 | 0.75 | 0.863 |
+
+The same check rejects the older `marker-seven/up.npz` on 21 pictures
+with only two active pickups. Inspect the reported worst pictures and
+review the motion separately. This check assumes all three stems remain
+visible, separated and in order, so use different cases for occlusion,
+overlap, collection and screen exits.
+
 ### Dynamic Frame Generation (2026-12-29)
 
 [Frame Limit](../../FrameLimit/README.md#dynamic-dlss-frame-generation) supplies a Reflex limit in displayed FPS.
