@@ -64,13 +64,22 @@ jobs:
             if ($LASTEXITCODE) { throw "$exe failed" }
           }
 
-      - name: Build and package every add-on
+      - name: Test add-on loading and package the tested binaries
         shell: pwsh
-        run: foreach ($mod in 'Anisotropic', 'FrameLimit', 'NpcMotion', 'StreamingFix', 'VegetationAndHairFix', 'Combined') { ./package.ps1 -Mod $mod }
-
-      - name: Build and validate the private lighting ZIP
-        shell: pwsh
-        run: ./package.ps1 Combined -Lighting -Version 0.0.0-ci
+        run: |
+          $hashes = @{}
+          $mods = 'Anisotropic', 'FrameLimit', 'NpcMotion', 'StreamingFix', 'VegetationAndHairFix', 'Combined'
+          foreach ($mod in $mods) {
+            $name = if ($mod -eq 'Combined') { 'FF7RebirthMods' } else { "FF7Rebirth$mod" }
+            $hashes[$mod] = (Get-FileHash -LiteralPath "build/$mod/$name.addon64").Hash
+          }
+          $lighting = (Get-FileHash -LiteralPath build/CombinedLighting/FF7RebirthMods.addon64).Hash
+          python tools/test_load_trace.py --build-dir build
+          if ($LASTEXITCODE) { throw 'load_trace contract tests failed' }
+          foreach ($mod in $mods) {
+            ./package.ps1 -Mod $mod -TestedAddonSha256 $hashes[$mod]
+          }
+          ./package.ps1 Combined -Lighting -Version 0.0.0-ci -TestedAddonSha256 $lighting
 
       - name: Static DXIL shader checks
         shell: pwsh
@@ -81,12 +90,6 @@ jobs:
           if ($LASTEXITCODE) { throw 'NpcMotion check_shaders failed' }
           python RayTracing/tools/check_shaders.py --all --shader-dir build/VegetationAndHairFix/shaders --fail-on-f64
           if ($LASTEXITCODE) { throw 'VegetationAndHairFix check_shaders failed' }
-
-      - name: Add-on load/unload contract tests
-        shell: pwsh
-        run: |
-          python tools/test_load_trace.py --build-dir build
-          if ($LASTEXITCODE) { throw 'load_trace contract tests failed' }
 
       # No artifact upload: this repository is public, and main can hold builds that are not released.
 
