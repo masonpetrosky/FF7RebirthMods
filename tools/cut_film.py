@@ -1,9 +1,10 @@
 """Every shot of the Chapter 12 cabin from its camera cut on, at full size (shared analysis Python).
 
-tools/cut_film.py record FOLDER game|default|rt|pt [--quality] [--frames 32] [--shots 14-26] [--box X0,Y0,X1,Y1]
+tools/cut_film.py record FOLDER game|default|rt|pt [--quality] [--addon FILE] [--frames 32] [--shots 14-26] [--box X0,Y0,X1,Y1]
                          [--set TOGGLE=VALUE ...] [--ini KEY=VALUE ...]
 tools/cut_film.py sheet OUT.png FOLDER[,FOLDER...] SHOT FRAME[,FRAME...] [--box X0,Y0,X1,Y1] [--gain 1] [--ms]
 tools/cut_film.py noise GAME[,FOLDER...] [--shots 15,17,...] [--skin 1.25]
+tools/cut_film.py hair FOLDER[,FOLDER...]
 tools/cut_film.py list FOLDER
 
 record  one flight of the Chapter 12 opening in that lighting (cabin_sweep.lighting_settings), the first --frames
@@ -21,12 +22,16 @@ noise   on the skin of each shot's faces (SKIN), how much the picture changes fr
         cut_noise.py's grain and blotch, in PQ x 1000 (10 a just visible step). What a bruise is made of. The game's
         row is what its own motion gives. No patches (a dash) where the first film has no frame within SAME_POSE ms:
         it runs faster, so its --frames end sooner.
+hair    native 4K patch contrast after camera cuts, in PQ thousandths. Includes real strand detail.
+        Compare the early burst to later frames and to skin and upholstery in the same run.
+        Use the crop 1160,190,3360,1140 or a wider one. Each film needs a separate flight.
 list    the shots a film holds, their frames and clock.
 
 Shots are numbered as cabin_sweep.py numbers them (14 the first seat, 24 the close-up).
 """
 
 import argparse
+import shutil
 import sys
 from pathlib import Path
 
@@ -60,6 +65,25 @@ FACES = "1560,290,3640,1610"
 FIRST = min(cabin.BOXES)
 
 
+def check_capacity(folder: Path, box: str, total: int, scale: int = 1):
+    """Budget for the 4K RGB10 swap chain and the recorder's 16 GiB reserve."""
+    x, y, right, bottom = (0, 0, 3840, 2160) if box == "whole" else map(int, box.split(","))
+    if total <= 0 or not (0 <= x < right <= 3840 and 0 <= y < bottom <= 2160):
+        raise ValueError("Expected positive frame count and a crop inside 3840x2160")
+    if scale < 1:
+        raise ValueError("Expected a positive capture scale")
+    needed = max(1, (right - x) // scale) * max(1, (bottom - y) // scale) * total * 4
+    volume = folder.resolve()
+    if not volume.exists():
+        volume = next((path for path in volume.parents if path.exists()), volume)
+    free = shutil.disk_usage(volume).free
+    if free < needed + (16 << 30):
+        raise ValueError(
+            f"Film needs {needed / 2**30:.2f} GiB plus 16 GiB reserve, {free / 2**30:.2f} GiB free. "
+            "Reduce --frames or --box."
+        )
+
+
 def record(args):
     first, _, last = args.shots.partition("-")
     first, last = int(first), int(last or first)
@@ -70,6 +94,10 @@ def record(args):
     if args.box != "whole":
         own += [f"{k}={v}" for k, v in zip(("x0", "y0", "x1", "y1"), args.box.split(","), strict=True)]
     total = args.frames * (last - first + 1)
+    if not 1 <= args.frames <= 1000 or total > 100000:
+        raise ValueError("Expected 1-1000 presents per cut and at most 100000 in total")
+    toggles = dict(pair.split("=", 1) for pair in args.set)
+    check_capacity(args.folder, args.box, total, int(toggles.get("scale", "1")))
     settings.update(
         CaptureKey="220",
         DumpFolder=str(args.folder.resolve()),
@@ -105,7 +133,7 @@ def record(args):
         return done in log and (args.mode == "game" or check_place.healthy(log, len(initial)))
 
     save = cabin.ROOT / "build/test_saves/ch12_bronco_start.sav"
-    if not check_place.replay(args.folder, save, run, settings):
+    if not check_place.replay(args.folder, save, run, settings, addon=args.addon):
         return False
     listing(args.folder)
     return True
@@ -275,6 +303,48 @@ def noise(args):
             print(table_row(Path(folder).name, middle))
 
 
+# Shot, label, rectangle in the original 3840 x 2160 image. Valid near the cut only.
+HAIR_PATCHES = (
+    (14, "rear hair", (2390, 735, 2472, 885)),
+    (14, "seat", (2070, 665, 2265, 805)),
+    (15, "Cid", (1272, 210, 1434, 315)),
+    (17, "Cloud", (1400, 630, 1514, 828)),
+    (17, "skin", (1760, 803, 1911, 938)),
+    (25, "Aerith left", (1555, 684, 1665, 914)),
+    (25, "Aerith right", (2580, 424, 2730, 621)),
+    (25, "skin", (1957, 809, 2107, 962)),
+    (26, "Aerith wide", (3237, 592, 3315, 749)),
+)
+
+
+def hair(args):
+    import cut_noise
+    import cv2
+
+    print("Shot and region       median fine contrast in PQ x 1000, 0-95 / 95-190 / 190-320 ms (samples)")
+    for folder in args.folders.split(","):
+        held, loaded = shots(folder)
+        meta, raw, size, _ = loaded
+        if meta["scale"] != 1:
+            raise ValueError("Hair patches require full-resolution captures")
+        left, top = meta["crop"][:2]
+        print(folder)
+        for shot, label, (x, y, right, bottom) in HAIR_PATCHES:
+            if shot not in held:
+                continue
+            box = x - left, y - top, right - left, bottom - top
+            samples: list[list[float]] = [[], [], []]
+            for i, ms in zip(held[shot], since_cut(loaded, held[shot]), strict=True):
+                if ms >= 320:
+                    break
+                rgb = film.frame(meta, raw, size, i, box)
+                pq = frame_capture.pq_encode(cut_noise.linear_luminance(rgb) * 80.0).astype(np.float32)
+                fine = pq - cv2.blur(pq, (5, 5))
+                samples[int(ms >= 95) + int(ms >= 190)].append(1000 * cut_noise.trimmed_rms(fine))
+            values = [f"{np.median(group):5.2f} ({len(group):2d})" if group else "    -     " for group in samples]
+            print(f"{shot} {label:16s} " + "  ".join(values))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -282,6 +352,7 @@ def main():
     one.add_argument("folder", type=Path)
     one.add_argument("mode", choices=("game", "default", "rt", "pt"))
     one.add_argument("--quality", action="store_true")
+    one.add_argument("--addon", type=Path, help="temporarily use this build and restore the installed one after replay")
     one.add_argument("--frames", type=int, default=32)
     one.add_argument("--shots", default="14-26")
     one.add_argument("--box", default=FACES, help="or whole")
@@ -299,6 +370,7 @@ def main():
     four.add_argument("folders")
     four.add_argument("--shots", default="")
     four.add_argument("--skin", type=float, default=1.25, help="skin's least red over green in this light")
+    commands.add_parser("hair").add_argument("folders")
     three = commands.add_parser("list")
     three.add_argument("folder", type=Path)
     args = parser.parse_args()
@@ -306,6 +378,8 @@ def main():
         return 0 if record(args) else 1
     if args.command == "sheet":
         sheet(args)
+    elif args.command == "hair":
+        hair(args)
     elif args.command == "noise":
         noise(args)
     else:

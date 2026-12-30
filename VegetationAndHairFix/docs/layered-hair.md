@@ -290,3 +290,37 @@ still blends over time (1.937 on a uniform change from 2 to 1).
 - The kept depths need 32 bits. Rounded to 16 they lost a fifth of the kept light.
 - Compare flicker by turns, each version twice: something behind the hair can start to flash between two runs.
 - A few faint flecks of the ribbon's colour are left in Aerith's hair.
+
+## Chapter 12 cabin, PT Performance (2026-12-30)
+
+The first 24 presents of shots 14–26 show a burst of mottling after camera cuts.
+Cloud's hair still looks grainy after 200 ms. To reproduce, run the following from
+the root with the analysis Python and the lighting build. Each recording replays
+the flight from the save in a fresh session.
+
+```powershell
+$film = @('--addon', 'build/CombinedLighting/FF7RebirthMods.addon64', '--frames', '24', '--box', '1160,190,3360,1140', '--ini', 'CheckImage=0')
+python tools/cut_film.py record captures/base pt @film
+python tools/cut_film.py record captures/wider pt @film VegetationAndHairFix/SoftEdgesTune=1.6,0.005,6,0.78,24
+python tools/cut_film.py hair captures/base,captures/wider
+```
+
+Median fine contrast (PQ × 1000) in the first 95 ms and available frames from 190–320 ms.
+The original baseline used a larger crop containing the same native pixels.
+
+| Patch | Base early | Wider early | Base later | Wider later |
+| --- | ---: | ---: | ---: | ---: |
+| 14 rear hair | 2.94 | 2.48 | 1.77 | 1.26 |
+| 14 seat | 7.13 | 7.16 | 6.92 | 6.97 |
+| 15 Cid | 14.86 | 9.19 | 2.95 | 2.79 |
+| 17 Cloud | 10.62 | 3.23 | 8.25 | 3.86 |
+| 25 Aerith left | 22.17 | 9.11 | 4.84 | 3.66 |
+| 25 skin | 0.64 | 0.59 | 0.29 | 0.32 |
+| 26 Aerith wide | 5.37 | 5.25 | 4.85 | 4.83 |
+
+Wider irradiance weights reduce speckling but soften Cloud's strands. Keep the defaults.
+These are spatial measurements from one flight per setting. Generated frames can repeat.
+The eight-ray diagnostic still showed speckles and stalled across several time bins.
+The partial soft-edges-off run also changed the threshold, so it cannot isolate the cause.
+Next compare the same coverage with a wider filter only while lighting history is short.
+Check moving hair and silhouettes once history fills, including a repeat baseline.
