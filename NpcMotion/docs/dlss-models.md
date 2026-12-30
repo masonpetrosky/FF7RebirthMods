@@ -170,6 +170,24 @@ preserve the UI path and propagate the warning. Adaptive and dynamic repeats mus
 match the applied multiplier and ceiling. A first warning cannot establish acceptance.
 A real error still takes the fallback. See `dynamic_fg_test`.
 
+#### Can we supply marker motion?
+
+[Streamline sections 5 and 6.6](https://github.com/NVIDIA-RTX/Streamline/blob/v2.14.16/docs/ProgrammingGuideDLSS_G.md)
+describe a dense scene motion field with matching depth. Recomposition interpolates
+the UI separately. Neither the [resource tags](https://github.com/NVIDIA-RTX/Streamline/blob/v2.14.16/include/sl_core_types.h)
+nor the [NGX DLSS-G inputs](https://github.com/NVIDIA/DLSS/blob/main/include/nvsdk_ngx_defs_dlssg.h)
+expose UI velocities. Rebirth tagged 1920×1080 depth and motion, with HUD-free
+colour and UI at 3840×2160 here. Keep the scene motion intact under markers.
+A stem crosses surfaces at several depths. Its motion belongs to its anchor.
+
+In the Corel adaptive run (`captures/fg-anchor`), frames 30–34 form a four-present
+interval plus its starting frame. The pickup patch shifted about four pixels left
+by phase correlation. The halfway picture still split the stems. Use the present
+times for each interval because the capture itself can change the multiplier.
+A separate compositor would need clean scene pictures, the marker layer removed
+before generation, and a way to draw it at each intermediate position. First test
+tracking on UI-only frames offline, including overlapping markers and disappearances.
+
 ### Dynamic Frame Generation (2026-12-29)
 
 [Frame Limit](../../FrameLimit/README.md#dynamic-dlss-frame-generation) supplies a Reflex limit in displayed FPS.
