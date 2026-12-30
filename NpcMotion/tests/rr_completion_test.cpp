@@ -11,7 +11,9 @@ int main() {
     const uint32_t start = progress.completed;
     for (uint32_t i = 0; i < Completion::kSlots; ++i)
       if (progress.Begin() != start + i + 1) return 1;
-    if (progress.Begin() || !progress.Full()) return 2;
+    if (progress.blocked != 0) return 6;
+    for (uint32_t attempt = 1; attempt <= 120; ++attempt)
+      if (progress.Begin() || !progress.Full() || progress.blocked != attempt) return 2;
     // Reverse completion with a hole at the oldest slot. Stale words from the prior lap must not count.
     for (uint32_t i = Completion::kSlots - 1; i > 0; --i) {
       words[i] = start + i + 1;

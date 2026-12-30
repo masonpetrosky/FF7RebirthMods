@@ -1,10 +1,13 @@
 """Switch only temporary packs. Never query or move an installed game."""
 
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from TextureUpscaler.tools import mod_switch as mod
 
 
@@ -68,6 +71,20 @@ class SwitchTest(unittest.TestCase):
                 if count != 3:
                     mod.switch("on" if action == "off" else "off", "Test")
 
+    def test_concurrent_reverse_retry(self):
+        rename = Path.rename
+
+        def compete(source, dest):
+            if source.suffix == ".utoc":
+                with subprocess.Popen([sys.executable, __file__, str(self.on)]) as child:
+                    self.assertEqual(child.wait(timeout=15), 0)
+                self.assertTrue((self.off / ".Test.switch.json").is_file())
+            rename(source, dest)
+
+        with patch.object(Path, "rename", compete):
+            mod.switch("off", "Test")
+        self.assert_pack(self.off)
+
     def test_reverse_interrupted_disable(self):
         files = mod.pack(self.on, "Test")
         mod.begin_switch(self.off / ".Test.switch.json", files)
@@ -105,3 +122,13 @@ class SwitchTest(unittest.TestCase):
             mod.switch(action, "Test")
             mod.switch(action, "Test")
             self.assert_pack(dst)
+
+
+if __name__ == "__main__" and len(sys.argv) == 2:
+    mod.ENABLED = Path(sys.argv[1])
+    mod.DISABLED = mod.ENABLED.parent / "off"
+    with (
+        patch.object(mod.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "no tasks")),
+        unittest.TestCase().assertRaisesRegex(RuntimeError, "another texture switch"),
+    ):
+        mod.switch("on", "Test")

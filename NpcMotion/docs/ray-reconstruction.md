@@ -6,7 +6,8 @@ Each RR recording ends with a D3D12 WriteBufferImmediate MARKER_OUT to its own r
 The eight descriptor sets use the same ticket ring. The CPU advances only through contiguous
 completed tickets, including frames with a failed feature creation or a debug view. Old features
 and guide textures remain held until that point. If a list is never submitted, the ring eventually
-fills and subsequent frames use the game's DLSS. The same fallback applies if the command list
+fills and subsequent frames use the game's DLSS. The log identifies the oldest ticket on the
+first and 120th consecutive blocked attempts. A later completion frees its slot automatically. The same fallback applies if the command list
 cannot emit markers. Device shutdown still assumes the host has drained GPU work.
 
 `rr_completion_test` exercises out-of-order progress and ring wrap on CPU. `rr_test` holds

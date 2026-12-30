@@ -238,6 +238,29 @@ def test_save_recovery(root):
         assert slot_name is not None
         test_slot = first.with_name(slot_name)
 
+        def identical_arrival(src, dest):
+            if Path(src) == test_slot:
+                duplicate = root / "duplicate"
+                duplicate.write_bytes(test_slot.read_bytes())
+                os.replace(duplicate, test_slot)
+            rename(src, dest)
+
+        with patch.object(game.os, "rename", identical_arrival), raises(RuntimeError):
+            game.settle_saves()
+        assert game.settle_saves() and test_slot.read_bytes() == source.read_bytes()
+        test_slot.unlink()
+        args.load_row = None
+        with (
+            patch.object(game, "row_of", return_value=None),
+            patch.object(game.os, "rename", identical_arrival),
+            raises(RuntimeError),
+        ):
+            game.prepare_replay(args, game.read_marker())
+        assert game.settle_saves() and test_slot.read_bytes() == source.read_bytes()
+        test_slot.unlink()
+        game.write_marker({"saves": game.keep_saves()})
+        assert game.bring_save(source) == test_slot.name
+
         def replace_test_slot(src, dest):
             if Path(src) == test_slot:
                 test_slot.write_bytes(b"cloud before removal")

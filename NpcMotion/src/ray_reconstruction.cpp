@@ -942,7 +942,14 @@ bool Evaluate(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* game, float 
     return Fallback("invalid scene exposure or frame time");
   if (!SizeStays(key)) return Fallback("the render size is changing");
   MarkRecording recording;
-  if (!recording.Begin(g_markers, list)) return Fallback("GPU completion marker unavailable or ring full");
+  if (!recording.Begin(g_markers, list)) {
+    const auto& progress = g_markers.progress;
+    if (!progress.Full()) return Fallback("GPU completion markers unavailable");
+    if (progress.blocked == 1 || progress.blocked == 120)
+      Log(1, "RR waiting for GPU ticket " + std::to_string(uint64_t{progress.completed} + 1) + " after " +
+                 std::to_string(progress.blocked) + " blocked recordings");
+    return Fallback("GPU completion ring full");
+  }
   if (g_markers.progress.issued % 600 == 0)
     Log(0, "RR completion peak " + std::to_string(g_markers.progress.peak) + " outstanding, issued " +
                std::to_string(g_markers.progress.issued) + ", completed " +

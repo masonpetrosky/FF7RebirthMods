@@ -8,7 +8,7 @@ and off.
 ## Interrupted switches
 
 Keep the game closed and rerun `python tools/mod_switch.py on` or `off` from TextureUpscaler with
-the same pack name. Either direction works. The hidden `.switch.json` receipt in `~mods_disabled`
+the same pack name. Either direction works. Concurrent retries on this pack are blocked until the active switch exits. The hidden `.switch.json` receipt in `~mods_disabled`
 records each original file's identity, size and modification time before the first rename. A retry
 requires exactly one matching copy of each file across the two directories. A changed file or a
 collision stops recovery. Preserve both directories and inspect the receipt before resolving it.

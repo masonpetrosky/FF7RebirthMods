@@ -5,12 +5,14 @@ Usage: mod_switch.py on|off|status [mod name]
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
 import subprocess
 import sys
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 
 PAKS = Path(r"C:\Program Files (x86)\Steam\steamapps\common\FINAL FANTASY VII REBIRTH\End\Content\Paks")
@@ -42,11 +44,40 @@ def begin_switch(journal, files):
         os.unlink(pending.name)
 
 
+@contextmanager
+def pack_lock(name):
+    # One OS lock across both directions, including interrupted retries. Closing the
+    # descriptor (also on process death) releases the lock. Windows removes the file.
+    key = str((ENABLED / name).resolve()).casefold()
+    path = Path(tempfile.gettempdir()) / ("ff7-pack-" + hashlib.sha256(key.encode()).hexdigest() + ".lock")
+    descriptor = os.open(path, os.O_CREAT | os.O_RDWR | getattr(os, "O_TEMPORARY", 0), 0o600)
+    try:
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                msvcrt.locking(descriptor, msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as error:
+            raise RuntimeError("another texture switch owns this pack") from error
+        yield
+    finally:
+        os.close(descriptor)
+
+
 def switch(action, name):
     if action not in ("on", "off", "status") or not re.fullmatch(r"[\w-][\w .-]*[\w-]|[\w-]", name):
         raise ValueError("expected on, off or status and a literal pack name")
     if action == "status":
         return
+    with pack_lock(name):
+        switch_locked(action, name)
+
+
+def switch_locked(action, name):
     running = subprocess.run(["tasklist", "/FI", "IMAGENAME eq ff7rebirth_.exe", "/NH"], capture_output=True, text=True)
     if running.returncode or not running.stdout.strip():
         raise RuntimeError("could not verify game status")

@@ -444,7 +444,7 @@ def row_of(slot):
     return newer + 1 if newer <= older else -older - 1
 
 
-def exchange_save(path, expected, replacement=None):
+def exchange_save(path, expected, replacement=None, *, identity=None):
     """Windows os.rename never replaces a competing arrival. Only discard a verified displaced file."""
     held = path + ".ff7restore"
     if os.path.lexists(held):
@@ -452,7 +452,10 @@ def exchange_save(path, expected, replacement=None):
     if expected is not None:
         os.rename(path, held)
     try:
-        if expected is not None and digest(held) != expected:
+        if expected is not None and (
+            (identity is not None and os.stat(held, follow_symlinks=False).st_ino != identity)
+            or digest(held) != expected
+        ):
             raise RuntimeError("Save changed during recovery. Preserving the current file and session marker.")
         if replacement is not None:
             os.rename(replacement, path)
@@ -530,7 +533,7 @@ def put_back_saves(kept, staged_slot=None):
                     os.remove(staged.name)
             print(f"{now()} {name}: written in the session, put back as it was (the session's in {SAVES_KEPT})")
         else:
-            exchange_save(path, written)
+            exchange_save(path, written, identity=staged_slot.get("identity"))
             print(f"{now()} {name}: made in the session, moved to {SAVES_KEPT}")
 
 
@@ -732,7 +735,7 @@ def prepare_replay(args, previous):
                 # No game was launched. Leave any concurrent profile changes alone.
                 staged = read_marker()["staged_slot"]
                 if os.path.exists(staged["path"]) and digest(staged["path"]) == staged["digest"]:
-                    exchange_save(staged["path"], staged["digest"])
+                    exchange_save(staged["path"], staged["digest"], identity=staged["identity"])
                 write_marker(previous)
                 print(f"{slot}: missing or ambiguous save timestamp. Nothing started.")
                 return None
