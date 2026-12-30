@@ -4,6 +4,7 @@
 #include "addon/addon_counters.hpp"
 #include "addon/addon_passes_internal.hpp"
 #include "addon/shadow_casters.hpp"
+#include "common/links.hpp"
 
 namespace ff7rt::addon {
 
@@ -238,6 +239,9 @@ void RecordDraw(command_list* cmd_list, CommandListData& data, uint32_t index_co
     }
     r.mask = descriptor(&bind->mask, &bind->has_mask, shader_stage::pixel, l.mask);
     r.masked = uvs && r.mask.ptr != 0;
+    if (r.skinned && r.masked) {
+      if (const auto lookup = ff7r::links::MeshViews().fn) lookup(dev, r.mask.ptr, 1, &r.mask_view);
+    }
     if (r.masked && l.strands_at != DrawLayout::kNoStrands)
       r.strands = {descriptor(&bind->strands, &bind->has_strands, shader_stage::pixel, l.strands),
                    descriptor(&bind->strands_where, &bind->has_strands_where, shader_stage::pixel, l.strands_where),

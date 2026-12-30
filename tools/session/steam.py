@@ -84,11 +84,15 @@ def ownership_launches(text, asked):
     ]
 
 
+def matches_request(launch, request):
+    return ASKED_FROM <= launch["asked"] - request <= ASKED_TO
+
+
 def requested_launches(text, asked, since):
     return [
         launch
         for launch in steam_launches(text)
-        if any(ASKED_FROM <= launch["asked"] - request <= ASKED_TO for request in asked)
+        if any(matches_request(launch, request) for request in asked)
         # An unfinished launch older than the running Steam (or with none running) is one Steam no longer holds.
         and (launch["task"] == "Completed" or (since is not None and launch["moved"] >= since - 1.0))
     ]

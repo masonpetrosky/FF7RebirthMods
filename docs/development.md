@@ -255,7 +255,7 @@ The filtered build passed all 25 required cases under GPU validation. Ranking st
 instead of at the next update changed the player and shot reports relative to `e79cab8`. Two plain
 reruns of those cases matched the filtered build's GPU validation reports byte for byte.
 
-#### Baseline review on 2026-12-30
+#### Delayed submission comparison on 2026-12-30
 
 On the RTX 5070 Ti, two plain runs and two GPU validation runs passed all 25 required cases.
 The 25 normalized reports matched within each mode. The first validation run also matched

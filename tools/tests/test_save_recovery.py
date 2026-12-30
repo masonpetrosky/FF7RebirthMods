@@ -187,8 +187,19 @@ def test_save_recovery(root):
                 assert game.close(SimpleNamespace(put_back=True)) == 1
                 windows.assert_not_called()
             assert game.settle_saves()
-        with patch.object(game, "launches_asked", return_value=[]):
-            assert game.launch_pending({"dispatching": game.time.time()})
+        now = game.time.time()
+        new_action = {"asked": now, "moved": now, "task": "Starting"}
+        marker = {"dispatching": now}
+        with patch.object(game, "launches_asked", side_effect=[[], [new_action]]) as snapshots:
+            assert game.launch_pending(marker)
+            assert snapshots.call_count == 1
+            assert game.launch_pending(marker)
+        with patch.object(game, "steam_log", side_effect=OSError):
+            assert game.launch_pending({"asked": [now - 300]})
+        previous = {"asked": now - 300, "moved": now - 200, "task": "Completed"}
+        with patch.object(game, "launches_asked", return_value=[previous]):
+            assert game.launch_pending({"asked": [now - 300, now]})
+            assert not game.launch_pending({"asked": [now - 300]})
 
         args.launch_timeout = 1
         with (
@@ -203,7 +214,7 @@ def test_save_recovery(root):
             close = SimpleNamespace(put_back=True)
             with patch.object(game, "launches_asked", return_value=[]):
                 assert game.close(close) == 1  # Steam has not written its first line yet.
-            with patch.object(game, "coming", return_value=True):
+            with patch.object(game, "launches_asked", return_value=[new_action]):
                 assert game.close(close) == 1  # Still pending or within the grace period.
             assert game.read_marker() == pending
             first.write_bytes(b"delayed game")

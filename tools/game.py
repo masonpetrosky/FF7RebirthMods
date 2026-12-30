@@ -171,7 +171,7 @@ def steam_log():
     return os.path.normpath(os.path.join(root, "logs", "console_log.txt"))
 
 
-def launches_asked(marker, *, ownership=False):
+def launches_asked(marker, *, ownership=False, strict=False):
     """Steam's launches of the game that this script asked for (the marker's requests), oldest first."""
     try:
         with open(steam_log(), "rb") as log:
@@ -179,6 +179,8 @@ def launches_asked(marker, *, ownership=False):
             log.seek(max(0, log.tell() - 1_000_000))
             text = log.read().decode("utf-8", errors="replace")
     except OSError:
+        if strict:
+            raise
         return []
     if ownership:
         return steam.ownership_launches(text, marker.get("asked", []))
@@ -205,7 +207,10 @@ def coming(marker, when=None):
     """True while the game's process may yet come from a launch this script asked for: Steam has not finished the
     launch, or finished it less than LAUNCH_GRACE ago."""
     when = time.time() if when is None else when
-    launches = launches_asked(marker)
+    return still_coming(launches_asked(marker), when)
+
+
+def still_coming(launches, when):
     return any(launch["task"] != "Completed" for launch in launches) or (
         bool(launches) and when - launches[-1]["moved"] < LAUNCH_GRACE
     )
@@ -489,9 +494,20 @@ def launch_pending(marker):
     asked = marker.get("asked", [])
     if not asked:
         return False
-    if coming(marker):
+    # A new action between two log reads must never be mistaken for a finished launch.
+    try:
+        launches = launches_asked(marker, strict=True)
+    except OSError:
+        print("Cannot read Steam's launch log. Keeping the recovery marker until the log is available.")
         return True
-    return not marker.get("games") and time.time() - asked[-1] <= ASKED_TO and not launches_asked({"asked": asked[-1:]})
+    now = time.time()
+    if still_coming(launches, now):
+        return True
+    return (
+        not marker.get("games")
+        and now - asked[-1] <= ASKED_TO
+        and not any(steam.matches_request(launch, asked[-1]) for launch in launches)
+    )
 
 
 @session_lock()

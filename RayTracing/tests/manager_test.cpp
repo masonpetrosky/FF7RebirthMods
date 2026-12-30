@@ -140,13 +140,17 @@ int main(int argc, char** argv) {
   ff7rt::capture::DrawRecord mask_a{};
   mask_a.section = 17;
   mask_a.primitive = 256;
+  mask_a.mask_view = 42;
   auto mask_b = mask_a;
   mask_b.primitive = 512;
+  mask_b.mask_view = 63;
   if (mask_a.MaskKey() != mask_b.MaskKey()) return 1;
   mask_a.skinned = mask_b.skinned = true;
   if (mask_a.MaskKey() == mask_b.MaskKey()) return 1;
-  mask_b.primitive = mask_a.primitive;
-  mask_b.view = 768;
+  mask_b.mask_view = mask_a.mask_view;
+  mask_b.mask.ptr = 768;  // same source view in another descriptor table and frame
+  if (mask_a.MaskKey() != mask_b.MaskKey()) return 1;
+  mask_a.mask_view = mask_b.mask_view = 0;
   if (mask_a.MaskKey() != mask_b.MaskKey()) return 1;
 
   if (argc < 6) {

@@ -55,7 +55,7 @@ instructions](TextureUpscaler/docs/batch.md) for older caches.
 
 The GPU suite requires 25 cases, including 20 that run without captures with `--synthetic`. Compare the results with the saved
 baseline before updating it. Both local baselines include the generated cut and lighting changes.
-See the [comparison record](docs/development.md#baseline-review-on-2026-12-30).
+See the [baseline review](docs/development.md#baseline-review-on-2026-12-30) and [delayed submission comparison](docs/development.md#delayed-submission-comparison-on-2026-12-30).
 See [fixture recreation](docs/development.md#recreate-the-five-required-scene-cases) and the
 [player and shot repeat check](docs/development.md#player-and-shot-lighting) for the cache changes and limits.
 

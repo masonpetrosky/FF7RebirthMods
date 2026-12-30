@@ -123,9 +123,11 @@ struct DrawRecord {
   uint64_t section = 0;
   // The base and shadow passes draw the same character with the same Primitive buffer (docs/recon.md).
   uint64_t CharacterKey() const { return (primitive * 0x9E3779B97F4A7C15ull) ^ section; }
-  // A skinned mesh can be drawn on several characters with different cutouts.
-  // Props deliberately share the mask of their section across draws without UVs.
-  uint64_t MaskKey() const { return skinned ? CharacterKey() : section; }
+  // Shader-visible tables and Primitive buffers rotate. Only the source view identifies
+  // a skinned section's mask across frames. Without a descriptor mirror keep section
+  // sharing, as for props whose other draws may have no texture or UV binding.
+  uint64_t mask_view = 0;
+  uint64_t MaskKey() const { return skinned ? (mask_view * 0x9E3779B97F4A7C15ull) ^ section : section; }
   // A cut-out prop's: the section of the same mesh drawn solid. The game draws some props twice, solid and then a layer
   // that a mask cuts out (sand over rock): where a solid draw stands, the layer is left out (draw_geometry.hlsl).
   uint64_t over = 0;

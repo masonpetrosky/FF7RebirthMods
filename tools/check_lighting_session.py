@@ -222,6 +222,9 @@ def check_session(
     _, marker, text = log.partition(START)
     if not marker:
         raise ValueError("no soft-edge guide reached RR")
+    exhausted = sum(map(int, re.findall(r"left opaque for want of room (\d+)", text)))
+    if exhausted:
+        raise ValueError(f"mask pool exhausted: {exhausted} draws left opaque")
     for warning in (
         "no colour before transparency (",
         "this frame uses the game's DLSS",
@@ -303,7 +306,9 @@ def main() -> None:
     )
     parser.add_argument("--quality", action="store_true", help="expect Quality AO for RT")
     parser.add_argument(
-        "--check-shown", action="store_true", help="check per-window frame generation counts (before the fix they accumulated)"
+        "--check-shown",
+        action="store_true",
+        help="check per-window frame generation counts (before the fix they accumulated)",
     )
     args = parser.parse_args()
     try:

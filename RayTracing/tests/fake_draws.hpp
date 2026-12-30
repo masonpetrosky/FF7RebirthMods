@@ -409,6 +409,7 @@ class FakeDraws {
     if (f.masked()) {
       r.masked = true;
       r.mask = f.mask_srv;
+      r.mask_view = reinterpret_cast<uint64_t>(f.mask_tex);  // unchanged when copied to another heap
       if (f.uv_buf != nullptr) {
         r.geometry.uvs = f.uv_buf->GetGPUVirtualAddress();
         r.geometry.uv_stride = f.uv_stride;

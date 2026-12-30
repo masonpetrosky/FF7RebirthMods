@@ -1098,8 +1098,17 @@ log folders and `--detail-sun` or `--detail-lamp 18825` respectively. For the of
 control add `--offset-scale 2` to each. Keep GPU validation on.
 
 Several characters in the street export share a mesh section and have different mask
-textures. Keying skinned masks by Primitive buffer and section took the cell mismatch
+textures. Keying skinned masks by source texture view and section took the cell mismatch
 count to zero out of 12,828,592. Geometry remains shared. Neither shadow total changed.
+The Primitive buffer identifies a character within a frame, but rotates across frames.
+Using it in the persistent mask cache exhausted the pool in the Chapter 12 flight.
+The live session check rejects draws left opaque for lack of mask space. Without
+the descriptor mirror, the cache falls back to section sharing.
+
+In two whole Chapter 12 PT flight sessions (28 log windows each), the Primitive
+key left 169,563 draws opaque for lack of room. The source view key left zero
+and reduced mask copies from 8,874 to 621. The latter run supplied all 3,600
+sampled reconstruction guides. These are runtime counts, not an image comparison.
 
 | Game-lit pixels among ray-traced shadows | Default | Double non-hair offset |
 |---|---:|---:|
