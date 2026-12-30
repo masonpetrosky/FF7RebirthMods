@@ -1063,3 +1063,22 @@ with reflections and 0.106/0.101 with the trial. No pixel rose half a stop
 above both adjacent frames in either reflections pair there. Each take
 lasts only about half a second with frame generation. This measures detail,
 not overall quality. See comparison.png and motion.mp4 in costa-cross.
+
+## Environment mask coverage (2026-12-29)
+
+Run the analysis Python on `RayTracing/tools/rdc/mask_coverage.py captures/guided-rt/street-masks`
+and repeat for `ship-masks`. The companion `test_mask_coverage.py` checks mip selection, sampling
+and threshold boundaries. The tool uses the CPU BC4 decoder and compares the full mask at 0.50
+with the one-bit ray mask at each original texel centre. Lost and added are fractions of all
+sample locations, so a shifted shape counts even if its total area is unchanged. Near50 flags
+the six-step uncertainty band used in the GPU mask test.
+
+Of 22 street textures, six used smaller mips and all six gained net area. On tex319532
+(2048 square down to 512), coverage went from 44.12% to 47.11%. It lost 0.12 percentage points
+and gained 3.11 elsewhere. The 11 ship textures all fit without reduction. Changing the ray
+cutoff from 0.50 to the scenery setting of 0.40 would add another 5.13 points on ship tex146625.
+
+Leave the cutoff unchanged pending evidence from actual plant draws. These results measure
+texture space across masked materials. They do not identify plants, model the game's filtering
+or wind, or tell us how many grass blades are absent from the traced scene. Check visible
+geometry, material identity, shadow and ray hits together before attributing a discrepancy.

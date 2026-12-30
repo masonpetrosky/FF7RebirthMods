@@ -1,12 +1,11 @@
 # Rebirth lighting status
 
-[Lighting roadmap for 0.1 and 1.0](roadmap.md) · Vegetation is a release priority for 0.1.
+[Roadmap](roadmap.md) · 0.1 prioritizes vegetation.
 
 ## Lighting development build · 2026-12-29
 
-The [helicopter window](../../HANDOFF.md#chapter-14-helicopter-window-2026-12-29) passes both 4K motion checks
-with vehicle lamp tracking and area sampling for bounced light. The change costs about 2 ms a frame
-at the window in both modes. The performance target remains open.
+[Helicopter window](../../HANDOFF.md#chapter-14-helicopter-window-2026-12-29) passes both 4K motion checks
+with moving lamps and area sampling. Both modes cost about 2 ms extra there against a 0.5 ms goal.
 
 [Lighting 0.1.3](../../HANDOFF.md#path-tracing-by-default-2026-12-29) keeps 0.1.2's sword and hair fixes.
 In RT, Reflections controls water too. Adaptive FG remains opt-in at 25%.
