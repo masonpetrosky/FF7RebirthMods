@@ -155,16 +155,28 @@ def process_created(pid):
 
 def read_marker():
     try:
-        marker = json.load(open(MARKER, encoding="utf-8"))
-    except (OSError, ValueError):
+        with open(MARKER, encoding="utf-8") as source:
+            marker = json.load(source)
+    except FileNotFoundError:
         return {}
-    return marker if isinstance(marker, dict) else {}
+    if not isinstance(marker, dict) or ("saves" in marker and not isinstance(marker["saves"], dict)):
+        raise ValueError("Invalid game session marker. Preserve the saved files for recovery.")
+    return marker
 
 
 def write_marker(marker):
-    os.makedirs(os.path.dirname(MARKER), exist_ok=True)
-    with open(MARKER, "w", encoding="utf-8") as out:
-        json.dump(marker, out)
+    directory = os.path.dirname(MARKER)
+    os.makedirs(directory, exist_ok=True)
+    staged = tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=directory, delete=False)
+    try:
+        with staged:
+            json.dump(marker, staged)
+            staged.flush()
+            os.fsync(staged.fileno())
+        os.replace(staged.name, MARKER)
+    finally:
+        if os.path.exists(staged.name):
+            os.remove(staged.name)
 
 
 def steam_log():
@@ -269,6 +281,17 @@ def coming(marker, when=None):
     )
 
 
+def require_one_profile(paths):
+    folders = {os.path.dirname(path) for path in paths if path.lower().endswith(".sav")}
+    if len(folders) > 1:
+        raise RuntimeError("Multiple Steam save profiles. Cannot safely select a profile for automated replay.")
+
+
+def digest(path):
+    with open(path, "rb") as source:
+        return hashlib.sha256(source.read()).hexdigest()
+
+
 def save_files():
     """The save files, {path: their bytes' SHA-256}: every slot and the system files, and last the window's settings."""
     for root in SAVE_FOLDERS:
@@ -276,7 +299,8 @@ def save_files():
         window = os.path.join(os.path.dirname(root), WINDOW_SETTINGS)
         if paths and os.path.exists(window):
             paths.append(window)
-        found = {path: hashlib.sha256(open(path, "rb").read()).hexdigest() for path in paths}
+        require_one_profile(paths)
+        found = {path: digest(path) for path in paths}
         if found:
             return found
     return {}
@@ -284,11 +308,16 @@ def save_files():
 
 def keep_saves():
     """start: a copy of the save files in SAVES_KEPT; their digests, for the marker."""
+    saves = save_files()
+    if read_marker().get("saves"):
+        raise RuntimeError("Previous session still needs its backup")
     shutil.rmtree(SAVES_KEPT, ignore_errors=True)
     os.makedirs(SAVES_KEPT)
-    saves = save_files()
-    for path in saves:
-        shutil.copy2(path, os.path.join(SAVES_KEPT, os.path.basename(path)))
+    for path, expected in saves.items():
+        backup = os.path.join(SAVES_KEPT, os.path.basename(path))
+        shutil.copy2(path, backup)
+        if digest(backup) != expected:
+            raise RuntimeError("Save changed during backup. Nothing staged.")
     return saves
 
 
@@ -335,15 +364,35 @@ def row_of(slot):
 
 def put_back_saves(kept):
     """close, the game closed: the save files as they were at start (what the session wrote kept aside)."""
-    for path in sorted(set(kept) | set(save_files())):
+    if not kept:
+        return  # Never remove a new player's first saves without a pre-launch profile.
+    paths = set(kept) | set(save_files())
+    require_one_profile(paths)
+    for path, expected in kept.items():
+        if digest(os.path.join(SAVES_KEPT, os.path.basename(path))) != expected:
+            raise RuntimeError("Backup mismatch. Preserving the session marker and current saves.")
+    for path in sorted(paths):
         name = os.path.basename(path)
-        written = hashlib.sha256(open(path, "rb").read()).hexdigest() if os.path.exists(path) else None
+        written = digest(path) if os.path.exists(path) else None
         if written == kept.get(path):
             continue
         if written is not None:
-            shutil.copy2(path, os.path.join(SAVES_KEPT, "session-" + name))
+            aside = os.path.join(SAVES_KEPT, "session-" + name)
+            shutil.copy2(path, aside)
+            if digest(aside) != written:
+                raise RuntimeError("Save changed during recovery. Preserving the session marker.")
         if path in kept:
-            shutil.copy2(os.path.join(SAVES_KEPT, name), path)
+            backup = os.path.join(SAVES_KEPT, name)
+            staged = tempfile.NamedTemporaryFile(dir=os.path.dirname(path), delete=False)
+            try:
+                staged.close()
+                shutil.copy2(backup, staged.name)
+                if digest(staged.name) != kept[path]:
+                    raise RuntimeError("Staged restore differs from the original. Preserving the recovery marker.")
+                os.replace(staged.name, path)
+            finally:
+                if os.path.exists(staged.name):
+                    os.remove(staged.name)
             print(f"{now()} {name}: written in the session, put back as it was (the session's in {SAVES_KEPT})")
         else:
             os.remove(path)
@@ -535,7 +584,8 @@ def start(args):
             "nothing started"
         )
         return 1
-    held = under_way(read_marker())
+    previous = read_marker()
+    held = under_way(previous)
     if held_for_answer(held):
         print(f"{held_note(held)}: nothing started")
         return 1
@@ -544,9 +594,14 @@ def start(args):
         print(f"previous session's saves pending in {SAVES_KEPT}: nothing started")
         return 1
     saves = keep_saves()
+    # A failed slot copy must be recoverable without attributing a launch to Steam.
+    if saves:
+        write_marker({**previous, "saves": saves})
     if args.save:
         slot = bring_save(args.save)
         if slot is None:
+            if saves:
+                write_marker(previous)
             print(f"{args.save}: no save folder or no free slot: nothing started")
             return 1
         if args.load_row is None and not args.title:
@@ -634,6 +689,8 @@ def settle_saves():
     kept = marker.pop("saves", None)
     if kept is not None:
         put_back_saves(kept)
+        if kept and save_files() != kept:
+            raise RuntimeError("Save verification failed. Preserving the recovery marker.")
         write_marker(marker)
 
 

@@ -100,6 +100,7 @@ try {
     }
   }
 
+  Invoke-Step 'save recovery tests' { & python tools\test_save_recovery.py }
   Invoke-Step 'installer rollback tests' { & ./tools/test_install.ps1 }
   Invoke-Step 'load_trace add-on contract tests' { & python tools\test_load_trace.py --build-dir build }
   # The session tools' own decisions (whose game game.py may close, route_ab.py's swap of the installed add-on): no

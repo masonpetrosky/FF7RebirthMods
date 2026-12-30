@@ -111,7 +111,7 @@ def check_include_boundaries() -> list[str]:
     mod_names = {name for name, _, _ in MODS}
     for mod, src_rel, _ in MODS:
         src_dir = ROOT / src_rel
-        for path in sorted(src_dir.iterdir()):
+        for path in sorted(src_dir.rglob("*")):
             if path.suffix not in (".cpp", ".hpp", ".h"):
                 continue
             text = path.read_text(encoding="utf-8", errors="ignore")
@@ -141,7 +141,7 @@ def check_ini_and_keys() -> list[str]:
         src_dir = ROOT / src_rel
         src_corpus = "\n".join(
             p.read_text(encoding="utf-8", errors="ignore")
-            for p in sorted(src_dir.iterdir())
+            for p in sorted(src_dir.rglob("*"))
             if p.suffix in (".cpp", ".hpp", ".h")
         )
 
@@ -257,7 +257,7 @@ def check_ini_defaults() -> list[str]:
             continue
         corpus = "\n".join(
             p.read_text(encoding="utf-8", errors="ignore")
-            for p in sorted((ROOT / src_rel).iterdir())
+            for p in sorted((ROOT / src_rel).rglob("*"))
             if p.suffix in (".cpp", ".hpp", ".h")
         )
         reads: dict[str, set[str | None]] = {}
@@ -294,7 +294,7 @@ def check_shipping_shaders() -> list[str]:
 
     src_dir = ROOT / "RayTracing" / "src"
     included: set[str] = set()
-    for p in src_dir.iterdir():
+    for p in src_dir.rglob("*"):
         if p.suffix in (".cpp", ".hpp", ".h"):
             included.update(SHADER_INC_RE.findall(p.read_text(encoding="utf-8", errors="ignore")))
 
@@ -314,7 +314,7 @@ def check_links() -> list[str]:
     all_cpp = "\n".join(
         p.read_text(encoding="utf-8", errors="ignore")
         for _, src_rel, _ in MODS
-        for p in (ROOT / src_rel).iterdir()
+        for p in (ROOT / src_rel).rglob("*")
         if p.suffix in (".cpp", ".hpp")
     )
     for fn_type in link_types:
@@ -355,7 +355,7 @@ def check_disk_writes() -> list[str]:
         errors.append("common/part.hpp: persist settings inside Background().Save")
     folders = [src_rel for _, src_rel, _ in MODS] + ["Combined/src", "common"]
     for folder in folders:
-        for path in sorted((ROOT / folder).iterdir()):
+        for path in sorted((ROOT / folder).rglob("*")):
             if path.suffix not in (".cpp", ".hpp", ".h") or path.relative_to(ROOT).as_posix() == "common/part.hpp":
                 continue
             lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()

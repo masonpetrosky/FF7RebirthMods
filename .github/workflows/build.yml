@@ -50,6 +50,8 @@ jobs:
       - name: Run the offline tests that need no GPU
         shell: pwsh
         run: |
+          python tools/test_save_recovery.py
+          if ($LASTEXITCODE) { throw 'Save recovery tests failed' }
           ./tools/test_install.ps1
           $tests = & ./tools/cpu_tests.ps1
           $targets = @($tests | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) })
