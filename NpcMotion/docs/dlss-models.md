@@ -150,6 +150,26 @@ Keep separate runs for each HUD preset, checked by `UIR=` in the log. The option
 Counting calls on 2026-12-29 showed that the game repeats its FG options while FG is on. Reflex settings
 arrive separately on mode changes and can precede FG by many frames.
 
+### World pickup markers (2026-12-29)
+
+At the Chocobo Stop by Training Gym in Corel, look south down the road toward three plants.
+In 4K HDR the pickup diamonds **and their stems** appear in Slate's CompositeSDRTexture
+and the HDR UI image. They already follow the game's UI path. No screen mask or additional
+draw is needed. For a motion check use `fg_hud.py record` during a slow turn at fixed 2×
+and inspect a generated frame between adjacent game frames with `picture`. The stationary
+HUD metric excludes these moving markers. Even with recomposition accepted, a thin stem
+and even the diamond outline can split during the turn. The patched path tracing run
+kept UIR enabled through 38 generated frames of a pan. That run did not repeat the
+warning, so the warning branch was verified with the stub runtime.
+
+In a path tracing run, Streamline accepted Preset B and then repeatedly returned
+[`eWarnOutOfVRAM` (39)](https://github.com/NVIDIA-RTX/Streamline/blob/v2.14.16/include/sl_result.h)
+while still generating frames. Retrying v3 on each warning withdrew our UI request and
+stopped sending the corrected opacity. For a repeated accepted mode and frame count,
+preserve the UI path and propagate the warning. Adaptive and dynamic repeats must also
+match the applied multiplier and ceiling. A first warning cannot establish acceptance.
+A real error still takes the fallback. See `dynamic_fg_test`.
+
 ### Dynamic Frame Generation (2026-12-29)
 
 [Frame Limit](../../FrameLimit/README.md#dynamic-dlss-frame-generation) supplies a Reflex limit in displayed FPS.

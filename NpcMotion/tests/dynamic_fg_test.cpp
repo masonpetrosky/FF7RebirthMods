@@ -7,6 +7,7 @@ namespace {
 sl::DLSSGOptions received;
 sl::ReflexOptions pacing;
 bool supported = true, vsync = false, reject_fg = false, reject_limit = false;
+sl::Result option_result = sl::Result::eOk;
 uint32_t max_generated = 5;
 int failures = 0, probes = 0, requests = 0, updates = 0;
 constexpr auto error = static_cast<sl::Result>(1);
@@ -40,7 +41,7 @@ sl::Result Options(const sl::ViewportHandle&, const sl::DLSSGOptions& opt) {
   }
   if (reject_fg && opt.structVersion == 5) return error;
   received = opt;
-  return sl::Result::eOk;
+  return option_result;
 }
 
 sl::Result Pace(const sl::ReflexOptions& opt) {
@@ -80,6 +81,17 @@ int TestDynamicFg() {
   game.mode = eOn;
   Check(tick(144) < 0 && received.structVersion == 3 && !probes, "stock runtime retains game options");
   g_dynamic_runtime = g_uir_supported = true;
+  tick(0);
+  option_result = sl::Result::eWarnOutOfVRAM;
+  Check(DLSSGSetOptionsHook({}, game) == option_result && received.structVersion == 4 && g_last_uir_sent,
+        "repeat warning preserves Preset B and the warning");
+  option_result = error;
+  Check(DLSSGSetOptionsHook({}, game) == error && received.structVersion == 3 && !g_last_uir_sent,
+        "an error still retries game options");
+  option_result = sl::Result::eWarnOutOfVRAM;
+  Check(DLSSGSetOptionsHook({}, game) == option_result && received.structVersion == 3 && !g_last_uir_sent,
+        "warning alone cannot enable UI recomposition");
+  option_result = sl::Result::eOk;
   Check(tick(144) == 144 && !sync && received.mode == eDynamic && received.structVersion == 5 &&
             received.dynamicTargetFrameRate == 100 && received.enableUserInterfaceRecomposition == sl::eTrue &&
             received.flags == 18,
@@ -121,6 +133,12 @@ int TestDynamicFg() {
   Check(adapt(1) == 226 && maximum == 6 && applied == 1 && received.mode == eOff && received.flags == (18 | 8) &&
             pacing.frameLimitUs == 4425,
         "1x retains FG resources and maintains the independent Reflex ceiling");
+  adapt(2);
+  option_result = sl::Result::eWarnOutOfVRAM;
+  Check(DLSSGSetOptionsHook({}, game) == option_result && received.structVersion == 5 && g_last_uir_sent &&
+            g_applied == 2 && g_dynamic == 226,
+        "repeat warning preserves adaptive ratio with Preset B");
+  option_result = sl::Result::eOk;
   const int cap_changes = updates;
   for (int i = 2; i <= 6; ++i) {
     Check(adapt(i) == 226 && received.mode == eOn && applied == i &&

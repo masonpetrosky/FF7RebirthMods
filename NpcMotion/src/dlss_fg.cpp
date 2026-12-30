@@ -47,7 +47,7 @@ constexpr StructType kResourceGuid = {0x3a9d70cf, 0x2418, 0x4b72, {0x83, 0x91, 0
 constexpr StructType kResourceTagGuid = {0x4c6a5aad, 0xb445, 0x496c, {0x87, 0xff, 0x1a, 0xf3, 0x84, 0x5b, 0xe6, 0x53}};
 
 enum Boolean : char { eFalse = 0, eTrue = 1, eInvalid = 2 };
-enum class Result : uint32_t { eOk = 0 };
+enum class Result : uint32_t { eOk = 0, eWarnOutOfVRAM = 39 };  // Streamline 2.14.16 sl_result.h
 
 using Feature = uint32_t;
 constexpr Feature kFeatureDLSS_G = 1000;
@@ -641,6 +641,16 @@ sl::Result DLSSGSetOptionsHook(const sl::ViewportHandle& vp, const sl::DLSSGOpti
   const int ceiling = wanted.ceiling;
   const int previous = g_dynamic.load();
   int dynamic = 0, applied = 0;
+  // Streamline can warn on every repeat while still generating frames. Resubmitting
+  // the game's v3 options drops Preset B. Only retain a previously accepted mode,
+  // never infer support for a new request from a warning.
+  auto keep_ui = [&](sl::Result result, const sl::DLSSGOptions& request) {
+    if (!modify || result != sl::Result::eWarnOutOfVRAM) return false;
+    std::lock_guard lock(g_state_mutex);
+    return g_last_uir_sent && g_last_mode == static_cast<uint32_t>(request.mode) &&
+           g_last_num_gen == request.numFramesToGenerate;
+  };
+  sl::Result dynamic_result = sl::Result::eOk;
   // The game repeats its FG options each frame while enabled. Probe once on entry and
   // latch failures until the player switches FG or the dynamic request off.
   if (!ceiling) {
@@ -667,7 +677,9 @@ sl::Result DLSSGSetOptionsHook(const sl::ViewportHandle& vp, const sl::DLSSGOpti
       request.mode = sl::DLSSGMode::eOn;
       request.numFramesToGenerate = static_cast<uint32_t>(multiplier - 1);
     }
-    if (g_orig_dlssg_set_options(vp, request) == sl::Result::eOk) {
+    dynamic_result = g_orig_dlssg_set_options(vp, request);
+    if (dynamic_result == sl::Result::eOk ||
+        (previous == ceiling && g_applied == multiplier && keep_ui(dynamic_result, request))) {
       dynamic = ceiling;
       applied = multiplier;
       opt = request;
@@ -685,16 +697,21 @@ sl::Result DLSSGSetOptionsHook(const sl::ViewportHandle& vp, const sl::DLSSGOpti
                  std::to_string(dynamic) + " fps");
     else if (dynamic < 0) Log(1, "Dynamic FG unavailable, retaining game FG options.");
   }
-  sl::Result result = dynamic > 0 ? sl::Result::eOk : g_orig_dlssg_set_options(vp, modify ? opt : in_opt);
-  const bool rejected = modify && result != sl::Result::eOk;
+  sl::Result result = dynamic > 0 ? dynamic_result : g_orig_dlssg_set_options(vp, modify ? opt : in_opt);
+  const bool retained = dynamic > 0 ? result == sl::Result::eWarnOutOfVRAM : previous <= 0 && keep_ui(result, opt);
+  const bool rejected = modify && result != sl::Result::eOk && !retained;
   if (rejected) {
     // Preserve the game's FG mode if this driver declines the extra options.
     result = g_orig_dlssg_set_options(vp, in_opt);
   }
-  const bool uir_enabled = result == sl::Result::eOk && !rejected && opt.mode != sl::DLSSGMode::eOff &&
+  const bool uir_enabled = (result == sl::Result::eOk || retained) && !rejected && opt.mode != sl::DLSSGMode::eOff &&
                            opt.structVersion >= sl::kStructVersion4 &&
                            opt.enableUserInterfaceRecomposition == sl::Boolean::eTrue;
 
+  if (retained) {
+    static std::atomic<bool> warned{false};
+    if (!warned.exchange(true)) Log(1, "Streamline warned of low VRAM while repeating accepted Preset B options.");
+  }
   bool should_log = false;
   {
     std::lock_guard lock(g_state_mutex);
