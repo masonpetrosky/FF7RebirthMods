@@ -2281,6 +2281,15 @@ Both runs passed the four-second target. Warm reactivation reached the renderer 
 0.01 s and confirmed fit in 0.17 s in each. These are new game processes on the same
 PC with existing driver caches. First use after a driver update still needs a check.
 
+Repeat the same four presses starting disabled with PT Performance and the
+default shadows and AO on combined build `eb0b8bbd10eb7f7a`. Both passed, including
+the settled windows with lighting off. Each row is one independent launch.
+
+| Mode | Worker | First availability | First fit | Warm availability | Warm fit |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| PT Performance | 2477 ms | 2.55 s | 3.65 s | 0.01 s | 0.15 s |
+| Shadows and AO | 2472 ms | 2.55 s | 3.68 s | 0.01 s | 0.27 s |
+
 One GPU validation run with just the probe change missed the crowded direct-light
 test on the eye band as an occluder moved away. It got 0.936 of reference light
 on the first frame (limit 0.94), then 0.991 seven frames later. The same binary
