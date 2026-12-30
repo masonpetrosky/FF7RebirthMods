@@ -29,7 +29,7 @@ start   refuses when the game already runs or another session's save backup is p
         12 s after the third Enter (with the add-on it came 4 s after it on 2026-12-09). With Capture=0 the
         device still has its line, but the world's lamps do not. Only the world uses the clock then.
 close   asks the game's window to close (no key is sent) and waits for the process to end; --force ends it after 60 s.
-        Then puts back any save file the session wrote or made (start keeps a copy: SAVE_FOLDERS below). When the game
+        Then restores the original saves and removes the staged slot if unchanged. When the game
         has already ended it puts them back only with --put-back (the session's own game crashed; without it the
         user may have played since).
         Refuses a game this script did not start. Reports a fatal error from Unreal (Saved/Crashes) even if Windows
@@ -115,9 +115,8 @@ MOUSEEVENTF_MOVE = 0x0001
 # Treat all installed saves as the player's, including slot 27. Use --save to stage the cleared game
 # for Chapter Selection in a free slot. A session writes saves (the game autosaves into
 # slot 000), and the title's Continue loads the newest save of any slot, so start keeps a copy of every save file in
-# SAVES_KEPT and close, once it has closed the game, puts back any the session changed or made (the session's own
-# beside the copy, "session-<name>"): the user's Continue is never a session's. With no game left to close it only
-# says so: the user may have played since.
+# SAVES_KEPT. After closing the game, restore originals and remove only the unchanged staged slot.
+# New or replaced slots may have arrived from cloud sync. Leave them in the profile.
 SAVE_FOLDERS = [
     os.path.join(os.path.expanduser("~"), docs, "My Games", "FINAL FANTASY VII REBIRTH", "Steam")
     for docs in (os.path.join("OneDrive", "Documents"), "Documents")
@@ -324,10 +323,12 @@ def keep_saves():
 def bring_save(path):
     """start --save: a test place's save (build/test_saves) into the first free slot from 28, after keep_saves, so close
     takes it out again."""
-    saves = save_files()
+    marker = read_marker()
+    saves = marker.get("saves")
     if not saves:
         return None
-    folder = os.path.dirname(next(iter(saves)))
+    folder = os.path.dirname(next(name for name in saves if name.lower().endswith(".sav")))
+    expected = digest(path)
     for slot in range(28, 100):
         target = os.path.join(folder, f"ff7rebirth{slot:03d}.sav")
         # Reserve the slot exclusively, even if cloud sync writes it between enumeration and copy.
@@ -338,6 +339,10 @@ def bring_save(path):
                 continue
             with dest:
                 shutil.copyfileobj(src, dest)
+        if digest(target) != expected:
+            raise RuntimeError("Staged slot changed during copy. Preserving it for inspection.")
+        marker["staged_slot"] = {"path": target, "digest": expected}
+        write_marker(marker)
         return os.path.basename(target)
     return None
 
@@ -351,22 +356,28 @@ def save_time(path):
 
 
 def row_of(slot):
-    """Where the save `slot` stands in the game's Load Game list (title_inputs' row), None without a time in it.
+    """Where the save `slot` stands in the game's Load Game list (title_inputs' row), None without a unique time.
     2026-12-26: two test saves newer than the player's own were opened as the oldest row, -1, and it was a save of
     the player's that opened, for a whole night's films."""
-    times = {os.path.basename(path): save_time(path) for path in save_files()}
-    if not times.get(slot):
+    times = {
+        os.path.basename(path): save_time(path)
+        for path in save_files()
+        if re.fullmatch(r"ff7rebirth[0-9]{3}\.sav", os.path.basename(path), re.IGNORECASE)
+    }
+    if not times.get(slot) or list(times.values()).count(times[slot]) != 1:
         return None
     newer = sum(1 for when in times.values() if when > times[slot])
     older = sum(1 for when in times.values() if 0 < when < times[slot])
     return newer + 1 if newer <= older else -older - 1
 
 
-def put_back_saves(kept):
+def put_back_saves(kept, staged_slot=None):
     """close, the game closed: the save files as they were at start (what the session wrote kept aside)."""
     if not kept:
         return  # Never remove a new player's first saves without a pre-launch profile.
-    paths = set(kept) | set(save_files())
+    current = save_files()
+    paths = set(kept) | set(current)
+    staged_slot = staged_slot or {}
     require_one_profile(paths)
     for path, expected in kept.items():
         if digest(os.path.join(SAVES_KEPT, os.path.basename(path))) != expected:
@@ -375,6 +386,10 @@ def put_back_saves(kept):
         name = os.path.basename(path)
         written = digest(path) if os.path.exists(path) else None
         if written == kept.get(path):
+            continue
+        # Exclusive creation can skip a new cloud slot. Its presence alone never proves ownership.
+        if path not in kept and (path != staged_slot.get("path") or written != staged_slot.get("digest")):
+            print(f"{now()} {name}: unexpected or changed slot preserved in the profile")
             continue
         if written is not None:
             aside = os.path.join(SAVES_KEPT, "session-" + name)
@@ -395,6 +410,8 @@ def put_back_saves(kept):
                     os.remove(staged.name)
             print(f"{now()} {name}: written in the session, put back as it was (the session's in {SAVES_KEPT})")
         else:
+            if digest(path) != written:
+                raise RuntimeError("Staged slot changed during recovery. Preserving the current file.")
             os.remove(path)
             print(f"{now()} {name}: made in the session, moved to {SAVES_KEPT}")
 
@@ -577,6 +594,33 @@ def stage_device_profile(profile):
     print(f"{now()} temporary graphics profile {hashlib.sha256(data).hexdigest()[:16]}", flush=True)
 
 
+def prepare_replay(args, previous):
+    """Back up the profile and resolve a requested slot before any launch request."""
+    saves = keep_saves()
+    # A failed slot copy must be recoverable without attributing a launch to Steam.
+    if saves:
+        write_marker({**previous, "saves": saves})
+    if args.save:
+        slot = bring_save(args.save)
+        if slot is None:
+            if saves:
+                write_marker(previous)
+            print(f"{args.save}: no save folder or no free slot: nothing started")
+            return None
+        if args.load_row is None and not args.title:
+            args.load_row = row_of(slot)
+            if args.load_row is None:
+                # No game was launched. Leave any concurrent profile changes alone.
+                staged = read_marker()["staged_slot"]
+                if os.path.exists(staged["path"]) and digest(staged["path"]) == staged["digest"]:
+                    os.remove(staged["path"])
+                write_marker(previous)
+                print(f"{slot}: missing or ambiguous save timestamp. Nothing started.")
+                return None
+        print(f"{now()} {os.path.basename(args.save)} in as {slot} for the session, row {args.load_row}", flush=True)
+    return saves
+
+
 def start(args):
     if game_running():
         print(
@@ -593,25 +637,17 @@ def start(args):
     if read_marker().get("saves"):
         print(f"previous session's saves pending in {SAVES_KEPT}: nothing started")
         return 1
-    saves = keep_saves()
-    # A failed slot copy must be recoverable without attributing a launch to Steam.
-    if saves:
-        write_marker({**previous, "saves": saves})
-    if args.save:
-        slot = bring_save(args.save)
-        if slot is None:
-            if saves:
-                write_marker(previous)
-            print(f"{args.save}: no save folder or no free slot: nothing started")
-            return 1
-        if args.load_row is None and not args.title:
-            args.load_row = row_of(slot)
-        print(f"{now()} {os.path.basename(args.save)} in as {slot} for the session, row {args.load_row}", flush=True)
+    saves = prepare_replay(args, previous)
+    if saves is None:
+        return 1
     # The request goes into the marker before Steam has it: whatever Steam makes of it, and whenever, is this
     # script's (a day's requests are kept: Steam's log ties a late game to the one it came from).
     wake_screen()
     asked = [t for t in read_marker().get("asked", []) if started - t < 86400.0] + [started]
-    write_marker({"asked": asked, "saves": saves})
+    launch = {"asked": asked, "saves": saves}
+    if args.save:
+        launch["staged_slot"] = read_marker()["staged_slot"]
+    write_marker(launch)
     if getattr(args, "device_profile", None):
         stage_device_profile(args.device_profile)
     os.startfile(STEAM_URL)
@@ -688,8 +724,10 @@ def settle_saves():
     marker = read_marker()
     kept = marker.pop("saves", None)
     if kept is not None:
-        put_back_saves(kept)
-        if kept and save_files() != kept:
+        staged_slot = marker.pop("staged_slot", None)
+        put_back_saves(kept, staged_slot)
+        restored = save_files()
+        if any(restored.get(path) != expected for path, expected in kept.items()):
             raise RuntimeError("Save verification failed. Preserving the recovery marker.")
         write_marker(marker)
 

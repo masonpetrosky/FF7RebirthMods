@@ -64,6 +64,47 @@ def test_save_recovery(root):
         game.settle_saves()
         assert first.read_bytes() == b"A" and "saves" not in game.read_marker()
 
+        source = root / "replay.sav"
+        ticks = b"x" * game.SAVE_TIME + (42).to_bytes(8, "little")
+        first.write_bytes(ticks)
+        args = SimpleNamespace(save=source, load_row=None, title=False)
+        with patch.object(game.os, "startfile", create=True) as launch, patch.object(game, "wake_screen") as wake:
+            for data in (b"short", bytes(game.SAVE_TIME + 8), ticks):
+                source.write_bytes(data)
+                assert game.start(args) == 1
+                assert game.save_files() == {str(first): game.digest(first)}
+                assert "saves" not in game.read_marker() and "staged_slot" not in game.read_marker()
+            launch.assert_not_called()
+            wake.assert_not_called()
+
+        source.write_bytes(b"x" * game.SAVE_TIME + (43).to_bytes(8, "little"))
+        args.launch_timeout = 1
+        with (
+            patch.object(game.os, "startfile", create=True) as launch,
+            patch.object(game, "wake_screen"),
+            patch.object(game, "wait_for_process", return_value=False),
+        ):
+            assert game.start(args) == 1  # A launch request that times out still needs full recovery.
+            launch.assert_called_once_with(game.STEAM_URL)
+            assert args.load_row == 1 and game.read_marker()["staged_slot"]["digest"] == game.digest(source)
+            game.settle_saves()
+            assert game.save_files() == {str(first): game.digest(first)}
+
+        game.write_marker({"saves": game.keep_saves()})
+        cloud = first.with_name("ff7rebirth028.sav")
+        cloud.write_bytes(b"cloud slot")
+        staged = game.bring_save(source)
+        assert staged == "ff7rebirth029.sav"
+        game.settle_saves()
+        assert not first.with_name(staged).exists() and cloud.read_bytes() == b"cloud slot"
+        game.write_marker({"saves": game.keep_saves()})
+        name = game.bring_save(source)
+        assert name is not None
+        staged = first.with_name(name)
+        staged.write_bytes(b"replaced by cloud")
+        game.settle_saves()
+        assert staged.read_bytes() == b"replaced by cloud" and cloud.read_bytes() == b"cloud slot"
+
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="save_recovery_") as directory:

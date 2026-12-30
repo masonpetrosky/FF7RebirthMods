@@ -106,15 +106,10 @@ try {
   # The session tools' own decisions (whose game game.py may close, route_ab.py's swap of the installed add-on): no
   # game and no Steam needed, but the packages the session tools import (numpy, Pillow, scipy, OpenCV): the shared analysis
   # Python in the Tools folder beside the Projects folder that holds this repository, as launch_rdc.ps1 finds it
-  # (FF7REBIRTH_PYTHON overrides it). Not in CI, and skipped where that Python is not there.
+  # (FF7REBIRTH_PYTHON overrides it). Windows CI runs the same inventory in an isolated environment.
   $sessionPython = $env:FF7REBIRTH_PYTHON ?? (Join-Path $root '..\..\Tools\Python\analysis\Scripts\python.exe')
   if (Test-Path $sessionPython) {
-    Invoke-Step 'session tool tests' { & $sessionPython tools\test_session_tools.py }
-    Invoke-Step 'wind, caster and mask analysis tests' { & $sessionPython -u -m unittest discover -s RayTracing\tools\rdc }
-    Invoke-Step 'vegetation capture tests' { & $sessionPython tools\test_vegetation.py }
-    Invoke-Step 'river contact tests' { & $sessionPython tools\test_shoreline.py }
-    Invoke-Step 'marker motion tests' { & $sessionPython NpcMotion\tools\test_marker_motion.py }
-    Invoke-Step 'pickup switch capture tests' { & $sessionPython NpcMotion\tools\test_pickup_switch.py }
+    Invoke-Step 'session and image analysis tests' { & $sessionPython tools\test_analysis.py }
   } else {
     Write-Host '[skip] Session and image analysis tests require FF7REBIRTH_PYTHON or the shared analysis environment.'
   }

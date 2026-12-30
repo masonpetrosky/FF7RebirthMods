@@ -40,7 +40,7 @@ jobs:
 
       - uses: astral-sh/setup-uv@v5
       - name: Windows session safety and analysis tests
-        run: uv run --no-project --with numpy --with scipy --with opencv-python-headless --with pillow python tools/test_session_tools.py
+        run: uv run --no-project --with numpy --with scipy --with opencv-python-headless --with pillow python tools/test_analysis.py
 
       - name: Fetch NVIDIA's DLSS SDK headers (NPC Motion's Ray Reconstruction)
         shell: pwsh

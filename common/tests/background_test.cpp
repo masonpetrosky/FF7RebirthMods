@@ -83,6 +83,8 @@ int main() {
       std::this_thread::yield();
     }
     check(inline_job, "last Stop switched to synchronous posting");
+    auto flush = std::async(std::launch::async, [&] { q.Flush(); });
+    check(flush.wait_for(milliseconds(100)) == std::future_status::timeout, "Flush waits during the final drain");
     auto restart = std::async(std::launch::async, [&] {
       starting.set_value();
       q.Start();
@@ -90,7 +92,8 @@ int main() {
     starting.get_future().wait();
     const bool waited = restart.wait_for(milliseconds(100)) == std::future_status::timeout;
     resume.set_value();
-    if (stop.wait_for(milliseconds(3000)) != std::future_status::ready ||
+    if (flush.wait_for(milliseconds(3000)) != std::future_status::ready ||
+        stop.wait_for(milliseconds(3000)) != std::future_status::ready ||
         restart.wait_for(milliseconds(3000)) != std::future_status::ready) {
       fprintf(stderr, "FAIL  overlapping Stop and Start hung\n");
       std::_Exit(1);

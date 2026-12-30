@@ -1058,7 +1058,7 @@ def test_report_by_log(root):
 
 def test_saves(root):
     """game.py's start keeps the save files and close puts back what a session wrote: the autosave slot 000 and the
-    player's slot 27 restored (the title's Continue loads the newest of any slot), a slot the session made moved aside."""
+    player's slot 27 restored (the title's Continue loads the newest of any slot), an unexpected slot preserved."""
     folder = os.path.join(root, "Steam", "76500000000000000")
     os.makedirs(folder)
     game.SAVE_FOLDERS = [os.path.join(root, "Steam")]
@@ -1087,11 +1087,11 @@ def test_saves(root):
         out.write(b"a test place")
     os.utime(place, (1000000000, 1000000000))
     os.utime(os.path.join(folder, "ff7rebirth001.sav"), (1500000000, 1500000000))
+    game.write_marker({"asked": [1.0], "saves": saves})
     assert game.bring_save(place) == "ff7rebirth028.sav"  # start --save, after keep_saves
     assert game.row_of("ff7rebirth028.sav") is None  # (no time in it)
     assert os.path.getmtime(os.path.join(folder, "ff7rebirth028.sav")) > 1500000000
     assert os.path.getmtime(place) == 1000000000
-    game.write_marker({"asked": [1.0], "saves": saves})
     write("ff7rebirth000.sav", b"the session's autosave")
     write("ff7rebirth002.sav", b"a slot the session made")
     write("ff7rebirth027.sav", b"a session save")
@@ -1101,10 +1101,10 @@ def test_saves(root):
     assert read("ff7rebirth000.sav") == b"user's ff7rebirth000.sav", printed.getvalue()
     assert read("ff7rebirth001.sav") == b"user's ff7rebirth001.sav"
     assert read("ff7rebirth027.sav") == b"a player save"
-    assert not os.path.exists(os.path.join(folder, "ff7rebirth002.sav")), printed.getvalue()
+    assert read("ff7rebirth002.sav") == b"a slot the session made", printed.getvalue()
     assert not os.path.exists(os.path.join(folder, "ff7rebirth028.sav")), printed.getvalue()
     aside = sorted(os.listdir(game.SAVES_KEPT))
-    for name in ("000", "002", "027"):
+    for name in ("000", "028", "027"):
         assert f"session-ff7rebirth{name}.sav" in aside, aside
     assert "saves" not in game.read_marker() and game.read_marker()["asked"] == [1.0]
     with contextlib.redirect_stdout(io.StringIO()):

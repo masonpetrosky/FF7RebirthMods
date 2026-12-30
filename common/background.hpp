@@ -120,21 +120,21 @@ class BackgroundQueue {
     {
       std::lock_guard lock(mutex_);
       if (devices_ == 0 || --devices_ != 0) return;
-      running_.store(false, std::memory_order_release);
-      stopping_ = true;
+      stopping_ = true;  // New posts now run inline. Flush still sees the outgoing worker.
       alarm_ = nullptr;
       thread = std::move(thread_);
     }
     wake_.notify_all();
     if (thread.joinable()) thread.join();
+    running_.store(false, std::memory_order_release);
   }
 
-  // Every job posted before the call is done when it returns (a crash report's lines, before the process may die).
+  // Every queued job has finished when it returns (a crash report's lines, before the process may die).
   // Not from a job.
   void Flush() {
     if (!running_.load(std::memory_order_acquire)) return;
     std::unique_lock lock(mutex_);
-    idle_.wait(lock, [&] { return (jobs_.empty() && !busy_) || stopping_; });
+    idle_.wait(lock, [&] { return jobs_.empty() && !busy_; });
   }
 
   // At the process's end: Windows has ended the thread already, wherever it was, and nothing ran Stop (the game
@@ -190,7 +190,7 @@ class BackgroundQueue {
   Job alarm_;
   Clock::time_point alarm_at_{};
   std::thread thread_;
-  std::atomic<bool> running_{false};  // jobs are queued: from Start until Stop or Abandon
+  std::atomic<bool> running_{false};  // worker exists, including its final drain
   bool stopping_ = false, busy_ = false;
   int devices_ = 0;
   uint64_t dropped_ = 0;
