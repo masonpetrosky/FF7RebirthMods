@@ -337,6 +337,63 @@ camera within each sequence the wave boundary stays in place.
   refraction and rejecting foreground objects. No shoreline shader change
   in this check.
 
+## Replacing a water reflection surface (2026-12-30)
+
+The material table previously renewed a record even when the incoming
+surface had zero blend weight. A new face ten centimetres behind the old
+one in the same 16 cm cell could never replace it. Every new observation
+kept the old stamp fresh, while the reflected ray rejected the old plane.
+The same happened with opposed normals.
+
+On zero contribution, release the atomic claim with its previous stamp
+and leave the payload intact. A compatible sample can still refresh it.
+If none arrives, the normal 480-tick lifetime allows replacement. This
+does not evict a compatible face simply because a second face shares
+the cell. The 16-tick collision policy for different keys is unchanged.
+
+`water_detail_test` now runs the actual update and material lookup in
+separate GPU dispatches for 512 successive ticks crossing stamp wrap.
+Check age, trust and shaded red/blue diffuse values each tick. Cover a
+stable face, a displaced plane, an opposite normal, alternating faces,
+a different key at the same address, the legacy blend, a genuine refresh
+at tick 16 and 64 writers competing for the replacement. The old policy
+failed 2,299 of 4,096 checks, including intermediate ages. The new
+surface takes over at tick 480, or 496 after the genuine refresh.
+This reproduces a cache error independently of the frequency of mesh
+changes on a particular route.
+
+For a short motion check use the analysis Python and a fresh directory:
+
+```
+python tools/water_motion.py FOLDER --stability compact --replay --addon BUILD
+```
+
+Omit both replay options to analyse an existing folder. Capture the
+river turn in RT, PT with live learning, PT after suspending learning
+and the material support view. The frozen take learns while settling.
+Each turn records 96 samples at two-present intervals. Compare within
+that cadence only. The support picture is diagnostic.
+
+The GPU test passed all 4,096 checks after the change. In the river
+replay the tracked cliff spanned 34–35 samples before and 32 after.
+For the compact test also interpolate mean log brightness at rock
+positions 640–1160 in 20-pixel increments. Reject gaps over 20 pixels.
+The following are the largest absolute cliff changes in stops.
+
+| Take | Per sample before / after | Per 20 pixels before / after |
+|---|---:|---:|
+| RT | .049 / .050 | .040 / .044 |
+| PT live | .033 / .037 | .037 / .036 |
+| PT frozen | .046 / .083 | .042 / .057 |
+| Support | .049 / .036 | .048 / .029 |
+
+Local runs `river-before-expiry` (8772fcdcba0a2486) and `river-expiry`
+(ea68399d7d5c0fb0). The live PT cliff remained close. The frozen
+diagnostic had a larger jump after sample 52 in the second run.
+Inspect that separately with repeated turns, as the wave phase and
+camera speed differ. The live films do not establish a visual improvement
+or show how often a conflicting surface replaces an old one.
+
 ## Water reflection stability (2026-12-29)
 
 Private add-on aa745b9fbbf49dea. The old coverage film (water-finish/support,

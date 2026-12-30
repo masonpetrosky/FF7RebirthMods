@@ -194,6 +194,7 @@ test_shader(kLampDraws ../tests/lamp_draws.hlsl cs_6_5 Main)
 test_shader(kRoomView ../tests/room_view.hlsl cs_6_5 Main PATH_INDIRECT_BASE=1 NO_REACH=1)
 test_shader(kWaterDetailPS ../tests/water_detail.hlsl ps_6_6 Shade)
 test_shader(kWaterDetailCS ../tests/water_detail.hlsl cs_6_0 Cast)
+test_shader(kWaterUpdateCS ../tests/water_update.hlsl cs_6_0 Exercise)
 test_shader(kSunVisibilityDetail sun_shadow.hlsl cs_6_5 Visibility DETAIL=1)  # the test's diagnosis
 shader(kSunVS sun_shadow.hlsl vs_6_5 SunVS PIXEL=1)  # the game's form: into the light attenuation texture
 shader(kSunPS sun_shadow.hlsl ps_6_5 SunPS PIXEL=1)

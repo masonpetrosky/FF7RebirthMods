@@ -76,8 +76,9 @@ STABILITY_A = {n: STABILITY[n] for n in ("rt", "old", "live", "frozen", "oldcove
 STABILITY_B = {n: STABILITY[n] for n in ("rt", "support", "old2", "again", "frozen2", "projection", "rtagain")}
 # Keep the coverage diagnostic short enough to repeat on a busy drive.
 COVERAGE = {"rt": STABILITY["rt"], "oldcoverage0": STABILITY["oldcoverage"], "support0": STABILITY["support"]}
+COMPACT = {name: STABILITY[name] for name in ("rt", "live", "frozen", "support")}
 MATERIAL_RUNS = (MATERIALS, STABILITY, STABILITY_A, STABILITY_B)
-LONG_TURNS = (OPTICS, *MATERIAL_RUNS)
+LONG_TURNS = (OPTICS, *MATERIAL_RUNS, COMPACT)
 TAKES = {
     "game_a": "enabled=0",
     "old": "capture_test=40960",
@@ -101,7 +102,7 @@ REPEAT = {
 
 
 def counts(name, takes):
-    if takes is COVERAGE:
+    if takes is COVERAGE or takes is COMPACT:
         return 96, 2
     if takes in LONG_TURNS:
         return 186, 1
@@ -119,7 +120,7 @@ def sequence(takes):
         count, interval = counts(name, takes)
         # Turn back in the next settling interval. Allow 2.5 s even in the game controls.
         settle = 340 if takes in (PREVIEW, COVERAGE, *LONG_TURNS) else 440 if interval == 2 else 258
-        warm = MATERIALS["cache"] if takes in MATERIAL_RUNS and name.startswith("frozen") else settings
+        warm = MATERIALS["cache"] if name.startswith("frozen") else settings
         steps += [f"hold_{name}:2:{settle}:{box},{warm}", f"{name}:{count}:2:every={interval},{box},{settings}"]
     return ";".join(steps)
 
@@ -133,7 +134,7 @@ def turn(dx, steps):
         time.sleep(max(0, start + (i + 1) * 0.01 - time.perf_counter()))
 
 
-def replay(folder, takes):
+def replay(folder, takes, addon=None):
     save = Path(__file__).resolve().parents[1] / "build/test_saves/ch12_bronco_river.sav"
     if not save.is_file():
         raise ValueError(f"Missing {save}")
@@ -179,7 +180,7 @@ def replay(folder, takes):
             turn(-3, 165)
         return expect("Capture done:", 25) and check_place.CRASH not in game.log_since(started)
 
-    return check_place.replay(folder, save, record, settings)
+    return check_place.replay(folder, save, record, settings, addon=addon)
 
 
 def images(folder, name, takes=TAKES):
@@ -255,12 +256,33 @@ def measure(reference, frames):
     return rows
 
 
-def report_cliff(rows, frames):
+def matched_steps(positions, levels):
+    """Resample the compact cliff turn at fixed screen distances. Never bridge a lost track."""
+    grid = np.arange(640, 1161, 20)
+    if (
+        len(positions) < 2
+        or len(positions) != len(levels)
+        or not np.isfinite([positions, levels]).all()
+        or positions[0] > grid[0]
+        or positions[-1] < grid[-1]
+        or np.any(np.diff(positions) <= 0)
+        or np.any(np.diff(positions) > 20)
+    ):
+        raise ValueError("incomplete or undersampled cliff turn")
+    return np.abs(np.diff(np.interp(grid, positions, levels)))
+
+
+def report_cliff(rows, frames, compact=False):
     # Follow the second patch that flashed to the left of the rock in the first preview.
     vals = []
+    positions, levels = [], []
     for i, x, y, *_ in rows:
-        if 625 < x < 1170 and y >= 82:
-            vals.append((i, brightness(frames[i, y - 82 : y + 4, x - 572 : x - 394]).mean()))
+        if 590 < x < 1200 and y >= 82:
+            value = brightness(frames[i, y - 82 : y + 4, x - 572 : x - 394]).mean()
+            positions.append(x)
+            levels.append(value)
+            if 625 < x < 1170:
+                vals.append((i, value))
     samples = np.asarray(vals)
     if len(vals) < 6 or np.any(np.diff(samples[:, 0]) != 1):
         raise ValueError("Missing frames in cliff patch")
@@ -269,6 +291,9 @@ def report_cliff(rows, frames):
         f"    cliff {len(vals)} frames, p95 {np.percentile(jumps, 95):.4f} stop, "
         f"largest {jumps.max():.4f} after frame {int(samples[jumps.argmax(), 0])}"
     )
+    if compact:
+        steps = matched_steps(positions, levels)
+        print(f"    cliff per 20 pixels, p95 {np.percentile(steps, 95):.4f} stop, largest {steps.max():.4f}")
 
 
 def report(rows):
@@ -291,6 +316,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path)
     parser.add_argument("--replay", action="store_true", help="start a new Steam session and capture the route")
+    parser.add_argument("--addon", type=Path, help="temporarily install this build for --replay")
     order = parser.add_mutually_exclusive_group()
     order.add_argument("--repeat", action="store_true", help="use the interleaved comparison with PT control")
     order.add_argument(
@@ -303,14 +329,18 @@ def main():
     order.add_argument(
         "--stability",
         nargs="?",
-        choices=("all", "a", "b", "coverage"),
+        choices=("all", "a", "b", "coverage", "compact"),
         const="all",
-        help="repeat previous, protected and frozen turns in one session, two batches or a short coverage check",
+        help="repeat previous, protected and frozen turns, or sample every second present with compact or coverage",
     )
     args = parser.parse_args()
+    if args.addon and not args.replay:
+        parser.error("--addon requires --replay")
     takes = TAKES
     if args.stability:
-        takes = {"all": STABILITY, "a": STABILITY_A, "b": STABILITY_B, "coverage": COVERAGE}[args.stability]
+        takes = {"all": STABILITY, "a": STABILITY_A, "b": STABILITY_B, "coverage": COVERAGE, "compact": COMPACT}[
+            args.stability
+        ]
     elif args.materials:
         takes = MATERIALS
     elif args.optics:
@@ -319,7 +349,7 @@ def main():
         takes = PREVIEW
     elif args.repeat:
         takes = REPEAT
-    if args.replay and not replay(args.folder, takes):
+    if args.replay and not replay(args.folder, takes, args.addon):
         return 1
     cv2.setNumThreads(1)
     reference = features(images(args.folder, "rt", takes)[5])
@@ -330,7 +360,7 @@ def main():
         results[name] = measure(reference, frames)
         report(results[name])
         if takes in (PREVIEW, COVERAGE, *LONG_TURNS):
-            report_cliff(results[name], frames)
+            report_cliff(results[name], frames, takes is COMPACT)
     (args.folder / "reflection-motion.json").write_text(json.dumps(results), encoding="utf-8")
     return 0
 

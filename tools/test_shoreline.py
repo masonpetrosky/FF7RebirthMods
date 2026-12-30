@@ -9,9 +9,29 @@ import cv2
 import numpy as np
 import shoreline
 import water_cost
+import water_motion
 
 
 class ShorelineTest(unittest.TestCase):
+    def test_cliff_travel(self):
+        x = np.arange(630, 1180, 16)
+        np.testing.assert_allclose(water_motion.matched_steps(x, x * 0.001), np.full(26, 0.02))
+        for bad in (x[1:], x[::-1], np.delete(x, 9)):
+            with self.assertRaises(ValueError):
+                water_motion.matched_steps(bad, bad * 0.001)
+
+    def test_compact_turns(self):
+        seq = water_motion.sequence(water_motion.COMPACT)
+        self.assertLess(len(seq), 2048)
+        steps = seq.split(";")
+        self.assertEqual(len(steps), 8)
+        for index, (name, setting) in enumerate(water_motion.COMPACT.items()):
+            hold, turn = steps[2 * index : 2 * index + 2]
+            self.assertTrue(hold.startswith(f"hold_{name}:2:340:"))
+            self.assertTrue(hold.endswith(water_motion.STABILITY["live"] if name == "frozen" else setting))
+            self.assertTrue(turn.startswith(f"{name}:96:2:every=2,"))
+            self.assertTrue(turn.endswith(setting))
+
     def test_factorial_cost(self):
         order = water_cost.ORDER
         expected = set("abcd")

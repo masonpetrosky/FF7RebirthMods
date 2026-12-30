@@ -17,6 +17,7 @@
 #include "kSunVS.h"
 #include "kWaterDetailCS.h"
 #include "kWaterDetailPS.h"
+#include "kWaterUpdateCS.h"
 #include "textures.hpp"
 #include "water_patch.hpp"
 
@@ -29,6 +30,60 @@ using Microsoft::WRL::ComPtr;
 constexpr UINT kWidth = 256, kHeight = 64, kPitch = 263;
 constexpr UINT kColumns = kWidth + 5, kRows = kHeight + 3;
 constexpr DXGI_FORMAT kFormat = DXGI_FORMAT_R32G32B32A32_FLOAT;
+
+bool CheckUpdates(Gpu& gpu, std::string& error) {
+  constexpr UINT frames = 512, cases = 8;
+  struct Result {
+    UINT age;
+    float trust, red, blue;
+  };
+  ComPtr<ID3D12RootSignature> root;
+  root.Attach(compute::MakeRoot(gpu.device, 0, 1, 1, "water update", &error));
+  ComPtr<ID3D12PipelineState> pipeline;
+  pipeline.Attach(
+      compute::MakePipeline(gpu.device, root.Get(), kWaterUpdateCS, sizeof(kWaterUpdateCS), "water update", &error));
+  ComPtr<ID3D12Resource> cells;
+  cells.Attach(gpu.Uav(128 + frames * cases * sizeof(Result)));
+  if (!pipeline || !cells) return false;
+  gpu.Run([&](ID3D12GraphicsCommandList* list) {
+    list->SetComputeRootSignature(root.Get());
+    list->SetComputeRootUnorderedAccessView(0, cells->GetGPUVirtualAddress());
+    list->SetPipelineState(pipeline.Get());
+    for (UINT step = 0; step < 2 * frames; ++step) {
+      list->SetComputeRoot32BitConstant(1, step, 0);
+      list->Dispatch(1, 8, 1);
+      compute::UavBarrier(list);
+    }
+  });
+  auto bytes = gpu.Read(cells.Get(), frames * cases * sizeof(Result), 128);
+  if (bytes.size() != frames * cases * sizeof(Result)) return false;
+  UINT errors = 0;
+  for (UINT i = 0; i < cases; ++i) {
+    UINT failed = 0;
+    for (UINT f = 0; f < frames; ++f) {
+      Result r;
+      std::memcpy(&r, bytes.data() + (f * cases + i) * sizeof(r), sizeof(r));
+      // Stable, shifted plane, reversed normal, two faces alternating, slot
+      // collision, legacy blend, one genuine refresh, contended replacement.
+      const UINT since = i == 6 && f >= 16 ? f - 16 : f;
+      UINT age = since < (i == 4 ? 16u : 480u) ? since : 0;
+      if (i == 0 || i == 5) age = 0;
+      if (i == 3) age = f % 2;
+      const bool original = !since || i == 0 || i == 3;
+      const float trust = original || !age ? 1.f : 0.f;
+      // Legacy blends the square roots by 1/8 and quantizes to ten bits each frame.
+      const float red = i == 5 ? std::pow(.875f, static_cast<float>(f)) : original ? trust : 0.f;
+      const float blue = trust - red;
+      const float tolerance = i == 5 ? .009f : .002f;
+      const bool colour = std::abs(r.red - red * red) < tolerance && std::abs(r.blue - blue * blue) < tolerance;
+      if (r.age != age || r.trust != trust || !colour) ++failed;
+    }
+    if (failed) std::printf("water update case %u: %u wrong frames\n", i, failed);
+    errors += failed;
+  }
+  std::printf("Water updates: %u frames x %u cases, %u failures\n", frames, cases, errors);
+  return errors == 0;
+}
 
 float Source(UINT x, UINT y, int c) {
   return c == 0 ? (x + 4) / 512.0f : c == 1 ? (y + 3) / 128.0f : c == 2 ? (x + y + 1) / 256.0f : 0.5f;
@@ -183,7 +238,7 @@ int main(int argc, char** argv) {
   }
   ff7rt::test::Gpu gpu;
   if (!gpu.Init(argc == 3)) return 2;
-  const bool ok = Run(gpu, shader, error);
+  const bool ok = Run(gpu, shader, error) && CheckUpdates(gpu, error);
   const auto errors = gpu.DebugErrors();
   if (!ok || errors) {
     std::printf("FAIL: %s\n", error.c_str());
