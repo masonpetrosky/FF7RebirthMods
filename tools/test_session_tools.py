@@ -266,7 +266,10 @@ def test_moving_grain():
     ]
     assert [r["frame"] for r in grain.panel(rows)] == list(range(1260, 1296))
     assert [r["frame"] for r in grain.panel(rows, wall=True)] == list(range(1293, 1314))
+    delayed = [dict(r, frame=r["frame"] + 120, seconds=r["seconds"] + 2) for r in rows]
+    assert [r["frame"] for r in grain.panel(delayed, near=26)] == list(range(1380, 1416))
     for missing in (
+        delayed,  # outside the default cut search
         rows[:200],  # no cut
         rows[72:],  # missed the beginning of the ceiling
         rows[:75] + rows[83:],  # froze in the middle
@@ -926,6 +929,42 @@ def test_saves(root):
     with contextlib.redirect_stdout(io.StringIO()):
         game.settle_saves()  # a second close: nothing kept, nothing done
     assert read("ff7rebirth000.sav") == b"user's ff7rebirth000.sav"
+
+    device = "ff7rebirthdevice.sav"
+    write(device, b"old")
+    profile = Path(root) / device
+    profile.write_bytes(b"new")
+    saves = game.keep_saves()
+    game.write_marker({"saves": saves})
+    with (
+        patch.object(game, "game_running", return_value=False),
+        patch.object(game, "under_way", return_value=None),
+        patch.object(game, "keep_saves") as replace_backup,
+        contextlib.redirect_stdout(io.StringIO()),
+    ):
+        assert game.start(None) == 1
+        replace_backup.assert_not_called()
+        profile.write_bytes(b"truncated profile")
+        try:
+            game.stage_device_profile(profile)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Staged a device profile of the wrong size")
+        profile.write_bytes(b"new")
+    with patch.object(game, "game_running", return_value=True):
+        try:
+            game.stage_device_profile(profile)
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("Staged settings during a game")
+    assert read(device) == b"old"
+    with patch.object(game, "game_running", return_value=False), contextlib.redirect_stdout(io.StringIO()):
+        game.stage_device_profile(profile)
+        assert read(device) == b"new"
+        game.settle_saves()
+        assert read(device) == b"old" and game.save_files() == saves
 
 
 def test_save_rows(root):

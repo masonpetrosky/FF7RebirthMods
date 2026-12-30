@@ -148,16 +148,16 @@ def frames(folder, start, end):
                 decoder.kill()
 
 
-def rufus_cut(rows):
-    cuts = [r["frame"] for r in rows if 23 <= r["seconds"] <= 25 and r["step"] > 15]
+def rufus_cut(rows, near=24):
+    cuts = [r["frame"] for r in rows if abs(r["seconds"] - near) <= 1 and r["step"] > 15]
     if len(cuts) != 1:
-        raise ValueError("Expected the cut from the helicopter window to the close-up near 24 seconds")
+        raise ValueError(f"Expected one cut from the helicopter window to the close-up near {near:g} seconds")
     return cuts[0]
 
 
-def closeup(rows):
+def closeup(rows, near=24):
     """Separate broad brightness drift from changing detail. The cut has no same-shot predecessor."""
-    cut = rufus_cut(rows)
+    cut = rufus_cut(rows, near)
     view = [r for r in rows if cut <= r["frame"] < cut + 60]
     ticks = [r["frame"] - cut for r in view]
     intervals = np.diff([*ticks, 60])
@@ -173,9 +173,9 @@ def closeup_metrics(ticks, view):
         yield label, np.interp([0, 10, 20, 40, 55], ticks, levels), max(abs(np.diff(levels))), np.percentile(grain, 95)
 
 
-def panel(rows, wall=False):
+def panel(rows, wall=False, near=24):
     """Anchor the moving shot to the cut to Rufus. A fixed second can put the roof beam in the box."""
-    cut = rufus_cut(rows)
+    cut = rufus_cut(rows, near)
     # Above the overhead lamp, then to its left over the rear window. Keep clear of the window trim.
     start, end, key = (147, 126, "wall_luma") if wall else (180, 144, "luma")
     first, stop = cut - start, cut - end
@@ -202,6 +202,9 @@ def main():
     area.add_argument("--box", type=lambda s: tuple(map(int, s.split(","))))
     area.add_argument("--helicopter", action="store_true")
     area.add_argument("--rufus", action="store_true", help="Report first-second wall brightness and grain separately")
+    parser.add_argument(
+        "--cut-near", type=float, default=24, help="Centre of the two-second Rufus cut search (seconds)"
+    )
     parser.add_argument("--csv", type=Path)
     parser.add_argument("--map", type=Path, help="Save every tile and frame index in an .npz file")
     args = parser.parse_args()
@@ -229,7 +232,7 @@ def main():
     print(f"{args.folder}  {len(rows)} pairs")
     if args.rufus:
         print("Mean video luma at ticks 0, 10, 20, 40, 55 after cut, largest adjacent step, p95 detail change")
-        ticks, view = closeup(rows)
+        ticks, view = closeup(rows, args.cut_near)
         for label, levels, step, p95 in closeup_metrics(ticks, view):
             print(f"{label:10} " + " ".join(f"{v:.2f}" for v in levels) + f"   {step:.2f}   {p95:.2f}")
         seam = np.array([r["seam"] for r in view])
@@ -246,7 +249,7 @@ def main():
     for name, box, key in [("ceiling", args.box, "change"), ("wall", WALL, "wall_change")]:
         if not box or (name == "wall" and not args.helicopter):
             continue
-        region = panel(rows, name == "wall") if args.helicopter else rows
+        region = panel(rows, name == "wall", args.cut_near) if args.helicopter else rows
         changes = [r[key] for r in region]
         p95 = np.percentile(changes, 95)
         label = name if args.helicopter else "box"

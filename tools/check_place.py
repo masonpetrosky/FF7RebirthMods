@@ -434,7 +434,18 @@ def trial_build(folder, addon):
         print("Restored installed add-on", flush=True)
 
 
-def replay(folder, save, run, settings=None, *, record_load=False, load_row=None, own_window=None, addon=None):
+def replay(
+    folder,
+    save,
+    run,
+    settings=None,
+    *,
+    record_load=False,
+    load_row=None,
+    own_window=None,
+    addon=None,
+    device_profile=None,
+):
     """One fresh folder and one session. Stage any temporary settings only while closed: the ray tracing's keys, or
     another part's as "SECTION/KEY". `load_row`: another row of the game's list than the save's own.
     `own_window()`: whether the session opened ReShade's window itself, whose pages write what is clicked into the ini:
@@ -443,16 +454,17 @@ def replay(folder, save, run, settings=None, *, record_load=False, load_row=None
         sys.exit("Game running or saves from a previous session still pending")
     folder.mkdir(parents=True)
     with trial_build(folder, addon):
-        return _replay(folder, save, run, settings, record_load, load_row, own_window)
+        return _replay(folder, save, run, settings, record_load, load_row, own_window, device_profile)
 
 
-def _replay(folder, save, run, settings, record_load, load_row, own_window):
+def _replay(folder, save, run, settings, record_load, load_row, own_window, device_profile):
     saves = game.save_files()
     ini = Path(installed_ini.INI)
     original = staged = ini.read_bytes()
     started = time.time()
     launch = argparse.Namespace(
         save=str(save),
+        device_profile=device_profile,
         load_row=load_row,
         title=False,
         plain=True,

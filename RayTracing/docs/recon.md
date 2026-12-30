@@ -1395,6 +1395,39 @@ radius is at least one metre and a tenth of its reach, and it would give at leas
 distance before falloff. These thresholds control work only. The renderer still uses the game's focus
 and DLSS Ray Reconstruction. The shader has no chapter, vehicle or camera coordinates.
 
+## Helicopter with frame generation (2026-12-30)
+
+Four separate 38-second Chapter 14 PT Performance recordings on
+ea68399d7d5c0fb0, 4K, gain 3. Use the analysis Python with
+`tools/compare_film.py record FOLDER pt 14 --seconds 38 --gain 3 --addon BUILD --ini LampLog=3`.
+For the controls set FrameLimit/DynamicFG=0 and FrameLimit/Limit=0
+or 62. For FG off add `--device-profile FILE` with a backed-up
+`ff7rebirthdevice.sav` for the same display settings. Check mode=0 in
+slDLSSGSetOptions. The session saves and restores the current file.
+
+Loading time varied. Identify the close-up cut in the film, then run
+`tools/moving_grain.py FOLDER --helicopter --start 20 --end 27.5 --cut-near SECOND`
+and repeat with --rufus and --end 28. The anchor still requires one cut
+within a second, with the same panel positions, sample counts and gap limits.
+The last column follows the rail for 55 screen ticks after the cut.
+
+| Local take in heli-1230 | FG during approach | Cut (s) | Ceiling p95 | Wall p95 | Rail luma |
+| --- | --- | ---: | ---: | ---: | ---: |
+| pt-base | Adaptive 6× | 25.77 | 3.21 | 2.08 | 42.23 → 27.68 |
+| pt-fixed | 2× | 24.23 | .53 | .55 | 42.36 → 27.08 |
+| pt-native | Off | 24.03 | .52 | .54 | 42.22 → 26.66 |
+| pt-62 | 2× capped at 62 shown | 25.45 | .60 | .62 | 42.34 → 28.55 |
+
+**Adaptive failed** the 1.0 limit on both panels. Ripples change shape
+across successive pictures on the ceiling and over the window. The driver
+accepted five generated frames and Frame Limit counted six shown per render
+before the panel entered the box. The capped 2× control still passed at
+about the same render rate (31 FPS). A slower render rate alone does not
+explain the difference. The screen film samples only 60 times a second.
+Inspect consecutive rendered and generated pictures before changing the
+lamp sampler or frame generation policy. The later rail dimming persists
+even with frame generation off.
+
 ## Rufus close-up (2026-12-30)
 
 On the same separate 4K, gain 3 films in `captures/rooms/real/heli_video`,

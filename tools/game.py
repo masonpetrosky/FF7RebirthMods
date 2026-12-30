@@ -3,7 +3,7 @@
                                                    game.py close [--force] [--put-back]
                                                    game.py status
 
-start   refuses when the game already runs (it may be the user's own play: left alone). Starts it through Steam,
+start   refuses when the game already runs or another session's save backup is pending. Starts it through Steam,
         waits for the ray tracing's device line in ReShade.log, then from the title screen loads the newest save
         (Enter three times, four seconds apart: the title's prompt, Continue, its confirmation) and waits for the
         world. With --save it opens that save through Load Game, whose list is sorted by the time inside each save (its
@@ -54,6 +54,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import winreg
 import xml.etree.ElementTree as ET
@@ -501,6 +502,32 @@ def wake_screen():
         time.sleep(0.05)
 
 
+def stage_device_profile(profile):
+    """Use a backed-up graphics profile for this session only, under normal save recovery."""
+    kept = read_marker().get("saves", {})
+    name = "ff7rebirthdevice.sav"
+    targets = [path for path in kept if os.path.basename(path).lower() == name]
+    if len(targets) != 1 or os.path.basename(profile).lower() != name:
+        raise ValueError("Need one saved device file and a matching graphics profile")
+    target = targets[0]
+    backup = os.path.join(SAVES_KEPT, os.path.basename(target))
+    with open(backup, "rb") as original, open(profile, "rb") as trial:
+        before, data = original.read(), trial.read()
+    if not data or len(data) != len(before) or hashlib.sha256(before).hexdigest() != kept[target]:
+        raise ValueError("Graphics profile size or session backup mismatch")
+    staged = tempfile.NamedTemporaryFile(dir=os.path.dirname(target), delete=False)
+    try:
+        with staged as out:
+            out.write(data)
+        if game_running() or save_files().get(target) != kept[target]:
+            raise RuntimeError("Game started or device settings changed before staging")
+        os.replace(staged.name, target)
+    finally:
+        if os.path.exists(staged.name):
+            os.remove(staged.name)
+    print(f"{now()} temporary graphics profile {hashlib.sha256(data).hexdigest()[:16]}", flush=True)
+
+
 def start(args):
     if game_running():
         print(
@@ -514,7 +541,8 @@ def start(args):
         return 1
     started = time.time()
     if read_marker().get("saves"):
-        print(f"the last session's game was not closed by this script: its copy of the saves was left in {SAVES_KEPT}")
+        print(f"previous session's saves pending in {SAVES_KEPT}: nothing started")
+        return 1
     saves = keep_saves()
     if args.save:
         slot = bring_save(args.save)
@@ -529,6 +557,8 @@ def start(args):
     wake_screen()
     asked = [t for t in read_marker().get("asked", []) if started - t < 86400.0] + [started]
     write_marker({"asked": asked, "saves": saves})
+    if getattr(args, "device_profile", None):
+        stage_device_profile(args.device_profile)
     os.startfile(STEAM_URL)
     print(f"{now()} started through Steam", flush=True)
     if not wait_for_process(started, args.launch_timeout):

@@ -2,7 +2,7 @@
 (shared analysis Python).
 
 tools/compare_film.py record FOLDER MODE flight|CHAPTER [--seconds S] [--gain 1] [--unfilmed] [--ini KEY=VALUE ...]
-                             [--addon BUILD]
+                             [--addon BUILD] [--device-profile FILE]
 tools/compare_film.py hold FOLDER flight|CHAPTER SHOT AFTER [--also SHOT AFTER ...] --light NAME[@SETTLE]:TOGGLES ...
                            [--seconds S] [--settle 1200] [--addon BUILD]
 tools/compare_film.py stills FOLDER
@@ -150,7 +150,7 @@ def record(args):
     began = time.time()
     settings = settings_of(args.mode) | {"DumpFolder": str(args.folder)} if args.ini else settings_of(args.mode)
     settings.update(pair.split("=", 1) for pair in args.ini)
-    done = check_place.replay(args.folder, save, run, settings, addon=args.addon)
+    done = check_place.replay(args.folder, save, run, settings, addon=args.addon, device_profile=args.device_profile)
     print(f"{args.folder.name}: {'done' if done else 'FAILED'} in {time.time() - began:.0f} s")
     return done
 
@@ -304,6 +304,7 @@ def main():
     trial = argparse.ArgumentParser(add_help=False)
     trial.add_argument("--addon", type=Path, help="Temporarily use this build with replay backup and restoration")
     one = commands.add_parser("record", parents=[trial])
+    one.add_argument("--device-profile", type=Path, help="Use a backup ff7rebirthdevice.sav for this recording only")
     one.add_argument("folder", type=lambda p: Path(p).resolve())
     one.add_argument("mode")
     one.add_argument("scene")
