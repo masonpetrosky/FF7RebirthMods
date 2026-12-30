@@ -274,6 +274,7 @@ NVSDK_NGX_Parameter* g_params = nullptr;
 // character to read a camera from, the camera read last was compared with itself: the title's 3,080 frames of history
 // came back for the new scene's first picture.)
 struct View {
+  uint32_t first_ticket = 0;
   NVSDK_NGX_Handle* feature = nullptr;
   std::string request;   // what this view asked for, even if the overlay has since changed
   bool reset = true;     // its next evaluation starts its history anew (made, or last another view's)
@@ -319,12 +320,12 @@ uint64_t g_fallbacks = 0;
 std::string g_status = "off";
 std::string g_last_fallback;
 
-// Retire only after every earlier command list has written its completion marker.
+// Retain each feature across its entire range of possible recording tickets.
 Markers g_markers;
 constexpr uint64_t kFailedWait = 3600;  // from a creation that failed to the next try, at another size
 struct RetiredFeature {
   NVSDK_NGX_Handle* handle;
-  uint64_t at;
+  uint32_t first, last;
 };
 std::vector<RetiredFeature> g_retired_features;
 
@@ -344,9 +345,9 @@ bool Fallback(const std::string& why) {
 }
 
 void ReleaseRetired(bool all) {
-  guides::ReleaseRetired(g_markers.progress.completed, all);
+  guides::ReleaseRetired(g_markers.progress, all);
   for (size_t i = 0; i < g_retired_features.size();)
-    if (all || g_retired_features[i].at <= g_markers.progress.completed) {
+    if (all || g_markers.progress.Retired(g_retired_features[i].first, g_retired_features[i].last)) {
       if (g_ngx.release != nullptr) g_ngx.release(g_retired_features[i].handle);
       g_retired_features.erase(g_retired_features.begin() + static_cast<ptrdiff_t>(i));
     } else {
@@ -424,7 +425,7 @@ ID3D12Resource* GetR(const NVSDK_NGX_Parameter* p, const char* name) {
 // switched off).
 void DropViews() {
   for (View& v : g_views) {
-    if (v.feature != nullptr) g_retired_features.push_back({v.feature, g_markers.progress.issued});
+    if (v.feature != nullptr) g_retired_features.push_back({v.feature, v.first_ticket, g_markers.progress.issued});
     v = View();
   }
   g_view = 0;
@@ -582,7 +583,7 @@ bool EnsureFeature(ID3D12GraphicsCommandList* list, const FeatureKey& key) {
     library = LoadedRayReconstruction();
     const uint32_t fits = PresetForLibrary(g_preset, library.version, &lacks);
     if (fits != g_preset) {  // loaded at this creation, without the model asked for: made again with one it has
-      g_retired_features.push_back({feature, g_markers.progress.issued});
+      g_retired_features.push_back({feature, g_markers.progress.issued, g_markers.progress.issued});
       feature = nullptr;
       g_preset = fits;
       SetPresetHints(g_preset);
@@ -619,6 +620,7 @@ bool EnsureFeature(ID3D12GraphicsCommandList* list, const FeatureKey& key) {
   g_does_not_run = false;
   g_key = key;
   View& made_view = g_views[g_view];
+  made_view.first_ticket = g_markers.progress.issued;
   made_view.request = FeatureRequest(library.version, g_preset);
   made_view.reset = true;
   made_view.kept = false;

@@ -32,6 +32,14 @@ class ShaderPaths(unittest.TestCase):
             variants.copy_with([("probes_common.hlsli", "kAfreshUpdates = 4", "kAfreshUpdates = 8")], folder)
             self.assertIn("kAfreshUpdates = 8", (folder / "indirect/probe_diagnostics.hlsli").read_text("utf-8"))
 
+    def test_legacy_kernel_edit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "src"
+            variants.copy_with(
+                [("probes.hlsl", "groupshared float4 g_rays", "/* edit */ groupshared float4 g_rays")], folder
+            )
+            self.assertIn("/* edit */", (folder / "indirect/probes_blend.hlsli").read_text("utf-8"))
+
     def test_dxc_reconfiguration(self):
         cmake = shutil.which("cmake")
         cache = variants.ROOT.parent / "build/CMakeCache.txt"

@@ -20,7 +20,7 @@ constexpr D3D12_RESOURCE_STATES kReadable =
 uint64_t g_used_generation = 0;
 struct RetiredResource {
   ComPtr<ID3D12Resource> resource;
-  uint64_t at;
+  uint32_t first, last;
 };
 std::vector<RetiredResource> g_retired_resources;
 
@@ -36,6 +36,7 @@ struct GuideConstants {
 static_assert(sizeof(GuideConstants) == 20 * 4);
 constexpr uint32_t kSetSize = 12;  // t0-t5, u0-u3, t6-t7 (rr_guides.hlsl)
 struct Pass {
+  uint32_t first_ticket = 0;
   ComPtr<ID3D12Device> device;
   ComPtr<ID3D12RootSignature> root;
   ComPtr<ID3D12PipelineState> guides, show;
@@ -98,10 +99,11 @@ bool CreatePass(ID3D12Device* device, std::string* why) {
   return true;
 }
 
-bool EnsureTextures(uint32_t width, uint32_t height, uint64_t retire_at, std::string* why) {
+bool EnsureTextures(uint32_t width, uint32_t height, uint32_t retire_at, std::string* why) {
   if (g_pass.textures[0] != nullptr && g_pass.width == width && g_pass.height == height) return true;
   for (ComPtr<ID3D12Resource>& texture : g_pass.textures)
-    if (texture != nullptr) g_retired_resources.push_back({std::move(texture), retire_at});
+    if (texture != nullptr) g_retired_resources.push_back({std::move(texture), g_pass.first_ticket, retire_at});
+  g_pass.first_ticket = retire_at;
   const D3D12_HEAP_PROPERTIES heap = {D3D12_HEAP_TYPE_DEFAULT};
   D3D12_RESOURCE_DESC desc = {};
   desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
@@ -147,9 +149,9 @@ DXGI_FORMAT TypedFormat(DXGI_FORMAT format) {
 
 }  // namespace
 
-void ReleaseRetired(uint64_t completed, bool all) {
+void ReleaseRetired(const Completion& progress, bool all) {
   for (size_t i = 0; i < g_retired_resources.size();)
-    if (all || g_retired_resources[i].at <= completed)
+    if (all || progress.Retired(g_retired_resources[i].first, g_retired_resources[i].last))
       g_retired_resources.erase(g_retired_resources.begin() + static_cast<ptrdiff_t>(i));
     else ++i;
 }

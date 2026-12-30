@@ -3,16 +3,19 @@
 ## Command list completion (2026-12-30)
 
 Each RR recording ends with a D3D12 WriteBufferImmediate MARKER_OUT to its own readback word.
-The eight descriptor sets use the same ticket ring. The CPU advances only through contiguous
-completed tickets, including frames with a failed feature creation or a debug view. Old features
-and guide textures remain held until that point. If a list is never submitted, the ring eventually
-fills and subsequent frames use the game's DLSS. The log identifies the oldest ticket on the
-first and 120th consecutive blocked attempts. A later completion frees its slot automatically. The same fallback applies if the command list
-cannot emit markers. Device shutdown still assumes the host has drained GPU work.
+Each of eight descriptor sets stays reserved until its own marker arrives. A delayed or
+unsubmitted list pins its slot. Later recordings skip it and keep using the remaining sets.
+Retired features and guide textures wait for all pending tickets in their lifetime, from
+creation through retirement. A missing older ticket cannot retain newer generations.
+Neither elapsed time nor a later submission proves that a missing list was discarded.
 
-`rr_completion_test` exercises out-of-order progress and ring wrap on CPU. `rr_test` holds
-the first D3D12 list unsubmitted until all seven later markers are visible. It checks that the
-first set stays reserved and that a reused word cannot falsely report completion.
+If all eight slots are pending, markers are unavailable or the 32-bit sequence is exhausted,
+the game uses its own DLSS. Only a matching write releases a slot during operation. Device
+shutdown still assumes the host has drained GPU work.
+
+`rr_completion_test` covers reversed completions, 10,000 recordings with a hole and counter
+exhaustion. `rr_test` holds the first D3D12 list across five laps of the other seven sets,
+then submits it and verifies that the reused word cannot falsely signal completion.
 The Chapter 12 measurement on this PC peaked at two outstanding recordings.
 
 ## Goal

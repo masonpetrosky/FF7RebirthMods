@@ -100,6 +100,7 @@ try {
     }
   }
 
+  Invoke-Step 'ZIP validation' { & ./tools/tests/test_package.ps1 }
   Invoke-Step 'save recovery tests' { & python tools\tests\test_save_recovery.py }
   Invoke-Step 'installer rollback tests' { & ./tools/tests/test_install.ps1 }
   Invoke-Step 'load_trace add-on contract tests' { & python tools\tests\test_load_trace.py --build-dir build }

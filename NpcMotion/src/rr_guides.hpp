@@ -6,6 +6,7 @@
 #include <wrl/client.h>
 
 #include "ray_reconstruction.hpp"
+#include "rr_completion.hpp"
 
 namespace npcmotion::rr::guides {
 
@@ -14,7 +15,7 @@ struct Inputs {
   Microsoft::WRL::ComPtr<ID3D12Resource> gbuffer[3];
   DXGI_FORMAT formats[3];
   uint64_t generation;
-  uint64_t retire_at;
+  uint32_t retire_at;
   bool first_frame;
   void (*log)(int, const std::string&);
 };
@@ -25,7 +26,7 @@ bool RunGuides(ID3D12GraphicsCommandList* list, ID3D12Resource* output, uint32_t
 void ShowGuide(ID3D12GraphicsCommandList* list, ID3D12Resource* output, uint32_t set, uint32_t width, uint32_t height,
                int guide, ID3D12Resource* color, ID3D12Resource* before, ID3D12Resource* change);
 ID3D12Resource* Texture(unsigned index);
-void ReleaseRetired(uint64_t completed, bool all);
+void ReleaseRetired(const Completion& progress, bool all);
 void Shutdown();
 
 }  // namespace npcmotion::rr::guides

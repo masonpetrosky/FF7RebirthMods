@@ -111,6 +111,8 @@ try {
   if ($combined) {
     $guideHash = (Get-FileHash -LiteralPath $guide -Algorithm SHA256).Hash
     & "$PSScriptRoot\tools\check_combined_package.ps1" -Archive $pending -AddonSha256 $TestedAddonSha256 -GuideSha256 $guideHash -Lighting:$Lighting
+  } else {
+    & "$PSScriptRoot/tools/check_standalone_package.ps1" -Archive $pending -Mod $Mod -AddonSha256 $TestedAddonSha256
   }
   [IO.File]::Move($pending, $zip, $true)
   Get-Item -LiteralPath $zip

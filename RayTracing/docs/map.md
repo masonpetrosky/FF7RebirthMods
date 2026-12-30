@@ -3,6 +3,8 @@
 ## Probe shader and device settings
 
 [Scene memory](../src/capture/scene_memory.hpp) resolves automatic budgets from each new adapter and the original INI settings.
+The [probe shader](../src/indirect/probes.hlsl) selects kernels by pass. Larger implementations live in [blend](../src/indirect/probes_blend.hlsli), [eye](../src/indirect/probes_eye.hlsli), [pixel](../src/indirect/probes_pixel.hlsli), [extra](../src/indirect/probes_extra.hlsli), [moving](../src/indirect/probes_moving.hlsli), [bounce](../src/indirect/probes_bounce.hlsli).
+
 [Probe bindings](../src/indirect/probes_common.hlsli) include the following sections in dependency order.
 
 | Section | Responsibility |

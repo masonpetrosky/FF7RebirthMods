@@ -79,8 +79,8 @@ def copy_with(edits, folder):
         path = edit_path(folder, name)
         text = path.read_text("utf-8").replace("\r\n", "\n")
         # Older experiments named the umbrella before its implementation was split.
-        if path.name == "probes_common.hlsli" and old not in text:
-            sections = re.findall(r'^#include "(indirect/probe_\w+\.hlsli)"', text, re.M)
+        if path.name in {"probes_common.hlsli", "probes.hlsl"} and old not in text:
+            sections = re.findall(r'^#include "(indirect/probes?_\w+\.hlsli)"', text, re.M)
             candidates = [edit_path(folder, section) for section in sections]
             matches = [p for p in candidates if old in p.read_text("utf-8")]
             if len(matches) != 1:

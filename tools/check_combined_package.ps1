@@ -41,24 +41,12 @@ if ($Lighting) {
 
 $zip = [IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $Archive).Path)
 try {
-  $entries = @($zip.Entries)
-  if ((Compare-Object $files $entries.FullName -CaseSensitive) -or ($entries | Where-Object Length -eq 0)) {
-    throw 'Unexpected, missing or empty file in Combined ZIP.'
-  }
-  $hashes = @{
-    # DXC v1.10.2611, x64
-    'FF7RebirthMods/dxcompiler.dll' = '518CCA724267F5D89E1AB5610B70CDCB29311ED65BB9F20CE956F451E7245238'
-  }
-  if ($AddonSha256) { $hashes['FF7RebirthMods.addon64'] = $AddonSha256 }
-  if ($GuideSha256) { $hashes['FF7RebirthMods/INSTALL.txt'] = $GuideSha256 }
-  foreach ($file in $hashes.Keys) {
-    $stream = $zip.GetEntry($file).Open()
-    try {
-      if ((Get-FileHash -InputStream $stream -Algorithm SHA256).Hash -ne $hashes[$file]) {
-        throw "Unexpected SHA-256 for $file in Combined ZIP."
-      }
-    } finally { $stream.Dispose() }
-  }
+  $hashes = @{}
+  foreach ($file in $files) { $hashes[$file] = $null }
+  $hashes['FF7RebirthMods/dxcompiler.dll'] = '518CCA724267F5D89E1AB5610B70CDCB29311ED65BB9F20CE956F451E7245238'
+  $hashes['FF7RebirthMods.addon64'] = $AddonSha256
+  $hashes['FF7RebirthMods/INSTALL.txt'] = $GuideSha256
+  & "$PSScriptRoot/check_package_files.ps1" -Zip $zip -Hashes $hashes
 
   # The part's title in the overlay: only a build with the part holds it.
   $stream = $zip.GetEntry('FF7RebirthMods.addon64').Open()

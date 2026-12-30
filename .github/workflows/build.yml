@@ -59,6 +59,7 @@ jobs:
           python tools/tests/test_save_recovery.py
           if ($LASTEXITCODE) { throw 'Save recovery tests failed' }
           ./tools/tests/test_install.ps1
+          ./tools/tests/test_package.ps1
           $tests = & ./tools/cpu_tests.ps1
           $targets = @($tests | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) })
           $targets += @(python tools/tests/test_load_trace.py --targets)

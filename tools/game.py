@@ -64,6 +64,8 @@ from ctypes import wintypes
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from cpu_tools import crash_offset, hang_dump
 from perf_session import GAME, GAME_DIR, bring_game_to_front, game_in_front, game_running, game_windows, tap
+from session.steam import ASKED_FROM, ASKED_TO, LAUNCH_GRACE, held_for_answer, held_note, requested_launches, steam_note
+from session.steam import steam_launches as steam_launches
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -90,28 +92,6 @@ WORLD_LINE = re.compile(
     r"Lamps \((?:at the probes' hits|logged only)\): local light draws [1-9]|(?:Ray|Path) tracing waits for Ray Reconstruction"
     r"|(?:Sun shadows ours: sun draws \d+|AO ours \([^\n]+?readers after them \d+), our passes [1-9]"
 )
-# Steam's console log: a launch is the lines of one ActionID, from its first task to "Completed"; the processes it
-# made are named after them (the launcher's, then the game's own a second or two later).
-STEAM_TASK = re.compile(
-    r"^\[([\d-]+ [\d:]+)\] GameAction \[AppID 2909400, ActionID (\d+)\] : LaunchApp changed task to (\w+)"
-)
-STEAM_PROCESS = re.compile(r"^\[([\d-]+ [\d:]+)\] Game process (?:added|updated) : AppID 2909400 .*ProcID (\d+)")
-# A launch that waits for a person: its task and Steam's reason (SynchronizingCloud "syncfailed").
-STEAM_WAITING = re.compile(
-    r"^\[([\d-]+ [\d:]+)\] GameAction \[AppID 2909400, ActionID (\d+)\] : LaunchApp waiting for user response to "
-    r'(\w+) "([^"]*)"'
-)
-# Steam's first line of a launch against this script's request for it, seconds: the same second as a rule (the log's
-# times are whole seconds), a minute and more when Steam itself has to start first.
-ASKED_FROM, ASKED_TO = -1.5, 90.0
-# The game's own process begins a second after Steam's last line of the launch, and Steam's log names it a second
-# after that. For this long after that line a start still waits for the process, and a game that began by then is
-# the launch's without its name (2026-12-09: a start gave up in that second, close took the game for the user's
-# own, and it stayed open with a batch's build in place).
-LAUNCH_GRACE = 30.0
-# A launch that goes on passes Steam's "waiting for user response" within its second (CreatingProcess "" on
-# 2026-12-09); one that has stood this long waits for a person.
-HELD_AFTER = 10.0
 WM_CLOSE = 0x0010
 ES_CONTINUOUS, ES_SYSTEM_REQUIRED, ES_DISPLAY_REQUIRED = 0x80000000, 0x1, 0x2
 MOUSEEVENTF_MOVE = 0x0001
@@ -239,37 +219,6 @@ def steam_log():
     return os.path.normpath(os.path.join(root, "logs", "console_log.txt"))
 
 
-def steam_launches(text):
-    """The game's launches in Steam's console log, oldest first: when each began and last moved, its task now, the
-    processes Steam named for it (a process line counts for the launch before it only within two minutes of that
-    launch's last line: a game started without Steam's launch is none of its)."""
-    launches = []
-    for line in text.splitlines():
-        task = STEAM_TASK.match(line)
-        if task:
-            when = time.mktime(time.strptime(task.group(1), "%Y-%m-%d %H:%M:%S"))
-            last = launches[-1] if launches else None
-            if last is None or last["action"] != task.group(2) or last["task"] == "Completed":
-                launches.append(
-                    {"action": task.group(2), "asked": when, "moved": when, "task": task.group(3), "pids": []}
-                )
-            else:
-                last["task"], last["moved"] = task.group(3), when
-                last.pop("waiting", None)
-            continue
-        waiting = STEAM_WAITING.match(line)
-        if waiting and launches and launches[-1]["action"] == waiting.group(2):
-            when = time.mktime(time.strptime(waiting.group(1), "%Y-%m-%d %H:%M:%S"))
-            launches[-1]["waiting"], launches[-1]["moved"] = f'{waiting.group(3)} "{waiting.group(4)}"', when
-            continue
-        process = STEAM_PROCESS.match(line)
-        if process and launches:
-            when = time.mktime(time.strptime(process.group(1), "%Y-%m-%d %H:%M:%S"))
-            if when - launches[-1]["moved"] <= 120.0:
-                launches[-1]["pids"].append(int(process.group(2)))
-    return launches
-
-
 def launches_asked(marker):
     """Steam's launches of the game that this script asked for (the marker's requests), oldest first."""
     try:
@@ -279,15 +228,7 @@ def launches_asked(marker):
             text = log.read().decode("utf-8", errors="replace")
     except OSError:
         return []
-    asked = marker.get("asked", [])
-    since = steam_started()
-    return [
-        launch
-        for launch in steam_launches(text)
-        if any(ASKED_FROM <= launch["asked"] - request <= ASKED_TO for request in asked)
-        # An unfinished launch older than the running Steam (or with none running) is one Steam no longer holds.
-        and (launch["task"] == "Completed" or (since is not None and launch["moved"] >= since - 1.0))
-    ]
+    return requested_launches(text, marker.get("asked", []), steam_started())
 
 
 def steam_started():
@@ -298,21 +239,6 @@ def steam_started():
     if pids and not times:
         raise RuntimeError("Could not verify Steam's start time. Retry after checking Steam.")
     return min(times) if times else None
-
-
-def held_for_answer(launch, when=None):
-    """True when Steam has held this launch for a person's answer for HELD_AFTER or longer."""
-    when = time.time() if when is None else when
-    return bool(launch and launch.get("waiting")) and when - launch["moved"] >= HELD_AFTER
-
-
-def held_note(launch):
-    return (
-        f"Steam holds the launch this script asked for at {time.strftime('%H:%M:%S', time.localtime(launch['asked']))} "
-        f"for a person's answer to {launch['waiting']} (since {time.strftime('%H:%M:%S', time.localtime(launch['moved']))}"
-        "): nothing comes of it, and Steam takes no other launch, until someone answers in Steam or Steam restarts "
-        "(steam.exe -shutdown, then steam.exe -silent outside the shell)"
-    )
 
 
 def under_way(marker):
@@ -583,13 +509,6 @@ def log_since(started):
         return open(LOG, encoding="utf-8", errors="replace").read()
     except OSError:
         return ""
-
-
-def steam_note(launch):
-    return (
-        f"; Steam is still at {launch['task']} with a launch this script asked for at "
-        f"{time.strftime('%H:%M:%S', time.localtime(launch['asked']))}: the game may yet come (game.py close closes it)"
-    )
 
 
 def engine_crash(process):

@@ -177,23 +177,35 @@ bool DelayedCompletion(Gpu& g) {
   }
   g.Submit();
   markers.Poll();
-  if (markers.progress.completed || !markers.progress.Full()) return false;
+  if (markers.progress.completed || markers.progress.Full()) return false;
   for (uint32_t i = 1; i < Completion::kSlots; ++i)
     if (markers.words[i] != i + 1) return false;
+  // Keep the oldest list unsubmitted for several laps of the remaining slots.
+  for (unsigned lap = 0; lap < 4; ++lap) {
+    for (uint32_t i = 1; i < Completion::kSlots; ++i) {
+      MarkRecording record;
+      if (!record.Begin(markers, g.list.Get()) || (record.stamp.Value - 1) % Completion::kSlots != i) return false;
+    }
+    if (!markers.progress.Full()) return false;
+    g.Submit();
+    markers.Poll();
+    if (markers.progress.Retired(1, 1) || !markers.progress.Retired(2, markers.progress.issued)) return false;
+  }
+  const auto last = markers.progress.issued;
   ID3D12CommandList* lists[] = {first.Get()};
   g.queue->ExecuteCommandLists(1, lists);
   g.Submit();
   markers.Poll();
-  if (markers.progress.completed != Completion::kSlots) return false;
+  if (markers.progress.completed != last) return false;
   {
     MarkRecording wrapped;
     if (!wrapped.Begin(markers, g.list.Get())) return false;
   }
   markers.Poll();
-  if (markers.progress.completed != Completion::kSlots) return false;
+  if (markers.progress.completed != last) return false;
   g.Submit();
   markers.Poll();
-  return markers.progress.completed == Completion::kSlots + 1 && !g.errors;
+  return markers.progress.completed == last + 1 && !g.errors;
 }
 
 }  // namespace

@@ -11,19 +11,51 @@ struct Completion {
   static constexpr uint32_t kSlots = 8;
   uint32_t issued = 0, completed = 0, peak = 0, blocked = 0;
 
+  uint32_t pending[kSlots]{};
+  uint32_t outstanding = 0;
+
   void Poll(const volatile uint32_t* words) {
-    while (completed < issued && words[completed % kSlots] == completed + 1) ++completed;
+    completed = issued;
+    for (uint32_t slot = 0; slot < kSlots; ++slot) {
+      auto& ticket = pending[slot];
+      if (!ticket) continue;
+      if (words[slot] == ticket) {
+        ticket = 0;
+        --outstanding;
+      } else if (ticket <= completed) {
+        completed = ticket - 1;
+      }
+    }
   }
-  bool Full() const { return issued - completed >= kSlots || issued == UINT32_MAX; }
+
+  // A resource cannot have been referenced by a recording before it was created.
+  bool Retired(uint32_t first, uint32_t last) const {
+    for (auto ticket : pending)
+      if (ticket && first <= ticket && ticket <= last) return false;
+    return true;
+  }
+
+  // Skip occupied descriptor sets. Never wrap a marker onto an old readback value.
+  uint32_t Next() const {
+    uint32_t candidate = issued;
+    for (uint32_t i = 0; i < kSlots && candidate != UINT32_MAX; ++i) {
+      ++candidate;
+      if (!pending[(candidate - 1) % kSlots]) return candidate;
+    }
+    return 0;
+  }
+  bool Full() const { return !Next(); }
   uint32_t Begin() {
-    if (Full()) {
+    const auto ticket = Next();
+    if (!ticket) {
       ++blocked;
       return 0;
     }
     blocked = 0;
-    ++issued;
-    if (issued - completed > peak) peak = issued - completed;
-    return issued;
+    issued = ticket;
+    pending[(ticket - 1) % kSlots] = ticket;
+    if (++outstanding > peak) peak = outstanding;
+    return ticket;
   }
 };
 

@@ -67,6 +67,18 @@ CutCase GeneratedCut() {
   c.expected = {6, 2, 0, 1, 3, 0, 1, 2, 0, 3, 7, 8, 9, 0, 0};
   return c;
 }
+// One flat run ends exactly at the end of the input. Only the output capacity changes.
+// A failed reservation must reject the entire run while reporting the requested count.
+CutCase FlatBoundary(bool overflow) {
+  CutCase c;
+  c.mesh_infos.resize(112);
+  c.primitive_infos.resize(144);
+  c.cull_data.resize(4 * 68);
+  const uint32_t run[] = {1, 3};
+  memcpy(c.mesh_infos.data() + 4, run, sizeof(run));
+  c.expected = overflow ? std::vector<uint32_t>{1, 0} : std::vector<uint32_t>{1, 3, 1, 2, 3};
+  return c;
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -87,14 +99,14 @@ int main(int argc, char** argv) {
 
   int groups = 0, meshes_checked = 0, meshes_wrong = 0;
   uint64_t meshlets_total = 0;
-  for (int g = 0; g < (generated ? 1 : 256); ++g) {
+  for (int g = 0; g < (generated ? 3 : 256); ++g) {
     const auto file = [&](const char* name) { return folder / ("g" + std::to_string(g) + "_" + name + ".bin"); };
     if (!generated && !std::filesystem::exists(file("expected"))) continue;
     ++groups;
     CutCase fixture;
     auto& [mesh_infos, current_mips, nodes, lod_groups, group_indices, cull_data, primitive_infos, expected] = fixture;
     if (generated) {
-      fixture = GeneratedCut();
+      fixture = g == 0 ? GeneratedCut() : FlatBoundary(g == 2);
     } else {
       mesh_infos = ff7rt::test::ReadFile(file("mesh_infos"));
       current_mips = ff7rt::test::ReadFile(file("current_mips"));
@@ -136,16 +148,17 @@ int main(int argc, char** argv) {
     in.meshlet_count = static_cast<uint32_t>(cull_data.size() / 68);
 
     ff7rt::capture::CutOutputs out;
-    out.capacity = std::max<uint32_t>(in.meshlet_count, 1);
+    out.capacity = generated && g ? (g == 1 ? 3u : 2u) : std::max<uint32_t>(in.meshlet_count, 1);
     ID3D12Resource* o_meshes = gpu.Uav(size_t{in.mesh_count} * 16);
     ID3D12Resource* o_meshlets = gpu.Uav(size_t{out.capacity} * 8);
-    ID3D12Resource* o_counters = gpu.Uav(16);
+    ID3D12Resource* o_counters = gpu.Uav(20);
+    out.marker = 0xACED0000u + g;
     out.meshes = o_meshes->GetGPUVirtualAddress();
     out.meshlets = o_meshlets->GetGPUVirtualAddress();
     out.counters = o_counters->GetGPUVirtualAddress();
     gpu.Run([&](ID3D12GraphicsCommandList* list) { ff7rt::capture::RecordCut(list, in, out); });
 
-    const std::vector<uint32_t> counters = gpu.ReadArray<uint32_t>(o_counters, 4);
+    const std::vector<uint32_t> counters = gpu.ReadArray<uint32_t>(o_counters, 5);
     const std::vector<uint32_t> meshes = gpu.ReadArray<uint32_t>(o_meshes, size_t{in.mesh_count} * 4);
     const std::vector<uint32_t> entries = gpu.ReadArray<uint32_t>(o_meshlets, size_t{out.capacity} * 2);
     size_t at = 1;
@@ -180,7 +193,11 @@ int main(int argc, char** argv) {
       flat += meshes[m * 4 + 2] == 0xFFFFFFFFu;
     }
     if (at != expected.size()) return 2;
-    if (generated && (flat != 2 || counters[0] != 8 || counters[1] != 0 || counters[2] != 2 || counters[3] != 1)) {
+    if (counters[4] != out.marker ||
+        (generated && g == 0 &&
+         (flat != 2 || counters[0] != 8 || counters[1] != 0 || counters[2] != 2 || counters[3] != 1)) ||
+        (generated && g != 0 &&
+         (flat != 1 || counters[0] != 3 || counters[1] != unsigned(g == 2) || counters[2] || counters[3]))) {
       std::fprintf(stderr, "unexpected traversal counters\n");
       ++wrong;
     }
