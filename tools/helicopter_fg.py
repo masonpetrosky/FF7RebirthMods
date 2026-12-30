@@ -69,9 +69,49 @@ def measure(frame, box):
     return np.abs(patch - cv2.blur(patch, (11, 11)))[5:-5, 5:-5].mean()
 
 
+def source_matches(source, shown):
+    """Require 99.99% identical RGB pixels and at most one code on the remainder."""
+    if source.shape[1:] != shown.shape[1:] or source.dtype != np.uint32 or shown.dtype != np.uint32:
+        raise ValueError("Need matching packed HDR10 crops")
+
+    def same(a, b):
+        changed = ((a ^ b) & 0x3FFFFFFF) != 0
+        if np.count_nonzero(changed) > limit:
+            return False
+        left, right = a[changed].astype(int), b[changed].astype(int)
+        return all(np.all(np.abs(((left >> k) & 1023) - ((right >> k) & 1023)) <= 1) for k in (0, 10, 20))
+
+    limit = source.shape[1] * source.shape[2] // 10000
+    samples = source[:, ::16, ::16]
+    matches = np.full(len(shown), -1)
+    for i, frame in enumerate(shown):
+        changes = np.count_nonzero((samples ^ frame[::16, ::16]) & 0x3FFFFFFF, axis=(1, 2))
+        valid = [j for j in np.flatnonzero(changes <= limit) if same(frame, source[j])]
+        if len(valid) == 1:
+            matches[i] = valid[0]
+    return matches
+
+
+def source_positions(matches, groups):
+    indices = matches[np.array(groups)]
+    found = indices >= 0
+    if np.any(found.sum(axis=1) != 1) or np.any(np.diff(indices[found]) != 1):
+        raise ValueError("Expected one distinct consecutive source per burst")
+    return found.argmax(axis=1)
+
+
 def report(folder):
     cut = cut_time((folder / "ReShade.log").read_text(encoding="utf-8", errors="replace"))
     frames = shoreline.load_frames(folder, "window", CROP, 1, 520)
+    matches = None
+    path = folder / "source.bin"
+    if path.exists():
+        # Private readback has a completion flag, count and 120 QPC timestamps.
+        # Each 430-pixel row occupies 448 pixels at D3D12 copy alignment.
+        if path.stat().st_size != 968 + 120 * 280 * 1792 or list(np.fromfile(path, "<i4", count=2)) != [2, 120]:
+            raise ValueError("Incomplete HUDLessColor readback")
+        source = np.memmap(path, dtype="<u4", mode="r", offset=968, shape=(120, 280, 448))
+        matches = source_matches(source[:, :, :430], frames)
     meta, _, _, clocks = shoreline.water.film.load(folder, "window")
     qpc_ms = np.array([q for q, _ in clocks]) * (1000 / meta["qpc_frequency"])
     times = np.array([-((cut - milliseconds(clock)) % 86400000) for _, clock in clocks])
@@ -81,6 +121,10 @@ def report(folder):
             print(f"{label} {len(groups)} bursts of {rate}, median absolute detail by position in stops")
             print(" ".join(f"{d:.4f}" for d in np.median(detail, axis=0)))
             print("peak counts", np.bincount(detail.argmax(axis=1), minlength=rate))
+            if matches is not None:
+                positions = source_positions(matches, groups)
+                print("matched RGB source counts", np.bincount(positions, minlength=rate))
+                print("median source detail", f"{np.median(detail[np.arange(len(groups)), positions]):.4f}")
 
 
 if __name__ == "__main__":

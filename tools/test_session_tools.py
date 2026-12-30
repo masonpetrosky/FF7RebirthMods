@@ -253,6 +253,26 @@ def test_moving_grain():
         "00:00:03:740 A new shot: 2 lamps drawn, 2 kept\n"
     )
     assert fg.cut_time(log) == 3740
+    originals = np.arange(3 * 8 * 8, dtype=np.uint32).reshape(3, 8, 8)
+    displayed = np.repeat(originals, 2, axis=0) | np.uint32(0xC0000000)
+    displayed[::2, 4, 5] ^= 1  # outside the sparse candidate key
+    hits = fg.source_matches(originals, displayed)
+    np.testing.assert_array_equal(hits, [-1, 0, -1, 1, -1, 2])
+    pairs = np.arange(6).reshape(3, 2)
+    np.testing.assert_array_equal(fg.source_positions(hits, pairs), [1, 1, 1])
+    assert np.all(fg.source_matches(np.repeat(originals, 2, axis=0), displayed) == -1)
+    flat = np.full((1, 100, 100), 20, np.uint32)
+    rounded = np.repeat(flat, 3, axis=0)
+    rounded[0, 0, 0] += 1 << 20
+    rounded[1, 0, 0] += 2
+    rounded[2, 0, :2] -= 1
+    np.testing.assert_array_equal(fg.source_matches(flat, rounded), [0, -1, -1])
+    for invalid in ([0, 0, -1, 1, -1, 2], [-1, 0, -1, 2, -1, 1], [-1, -1, -1, 1, -1, 2]):
+        try:
+            fg.source_positions(np.array(invalid), pairs)
+        except ValueError:
+            continue
+        raise AssertionError("Accepted ambiguous source frames")
     clock = np.concatenate([30 * i + np.arange(rate) * 2 for i, rate in enumerate([4, 4, 4, 6, 6, 6, 6])])
     groups = fg.bursts(clock, clock, 0, 200)
     assert len(groups[4]) == 2 and len(groups[6]) == 3

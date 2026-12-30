@@ -1397,8 +1397,8 @@ and DLSS Ray Reconstruction. The shader has no chapter, vehicle or camera coordi
 
 ## Helicopter with frame generation (2026-12-30)
 
-Four separate 38-second Chapter 14 PT Performance recordings on
-ea68399d7d5c0fb0, 4K, gain 3. Use the analysis Python with
+Six separate 38-second Chapter 14 recordings, 4K, gain 3. The first
+four used PT Performance on ea68399d7d5c0fb0. Use the analysis Python with
 `tools/compare_film.py record FOLDER pt 14 --seconds 38 --gain 3 --addon BUILD --ini LampLog=3`.
 For the controls set FrameLimit/DynamicFG=0 and FrameLimit/Limit=0
 or 62. For FG off add `--device-profile FILE` with a backed-up
@@ -1417,6 +1417,8 @@ The last column follows the rail for 55 screen ticks after the cut.
 | pt-fixed | 2× | 24.23 | .53 | .55 | 42.36 → 27.08 |
 | pt-native | Off | 24.03 | .52 | .54 | 42.22 → 26.66 |
 | pt-62 | 2× capped at 62 shown | 25.45 | .60 | .62 | 42.34 → 28.55 |
+| pt-repeat | Adaptive 6× | 25.77 | 2.80 | 1.18 | 42.22 → 28.09 |
+| rt-repeat (RT Performance) | Adaptive 6× | 25.83 | 3.03 | 2.25 | 41.84 → 27.19 |
 
 **Adaptive failed** the 1.0 limit on both panels. Ripples change shape
 across successive pictures on the ceiling and over the window. The driver
@@ -1463,6 +1465,35 @@ the normal driver call. They include the development pickup trial.
 These are different builds and workloads from the screen films. Check
 the render input and actual presented images before attributing the
 change to any one lighting pass or picking a multiplier limit.
+
+### Where the ripples enter the picture
+
+The second PT film and a separate RT run reproduced the failure on
+f4fd33f5b1c2ed34. In two further PT runs a private diagnostic build
+(57a6e20fe6228c0c) copied the same crop from Streamline's HUDLessColor
+input before frame generation. This build held the requested multiplier
+constant without the pickup trial. Capture 120 consecutive input frames
+at the same trigger as the 520 presents. Restore the original texture
+state after the copy and wait for the readback fence before exporting.
+
+With `source.bin` beside the capture, `tools/helicopter_fg.py` matches
+the entire 430×280 RGB crop, ignoring the two alpha bits. The six-picture
+case matched exactly. At four, a handful of pixels differed by a single
+HDR10 code. Require at least 99.99% identical pixels, no larger error in
+any channel and one unambiguous consecutive input per burst. The private
+readback layout is two little-endian 32-bit words (complete=2, count=120),
+120 64-bit QPC timestamps, then packed HDR10 rows padded to 1792 bytes.
+
+| Input | Source position in burst | Ceiling detail | Wall detail |
+| --- | --- | ---: | ---: |
+| pt-source4 | First of four, all 25 bursts | .0152 | .0354 |
+| pt-source6 | Third of six, all 22 bursts | .0972 | .0294 |
+
+At 6× the ceiling ripple is already visible **before interpolation**.
+The source has the strongest detail in all 14 ceiling bursts. Generated
+pictures soften it to varying degrees. A fix confined to generated pictures
+would leave the original noisy. Inspect render timing, motion and input to
+Ray Reconstruction. The wall has a different response, so check it separately.
 
 ## Rufus close-up (2026-12-30)
 
