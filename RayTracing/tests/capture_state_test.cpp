@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "capture_allocation.hpp"
+#include "capture_history.hpp"
 #include "pipeline_registry.hpp"
 #include "shadow_casters.hpp"
 
@@ -17,6 +18,34 @@ int main() {
       std::fprintf(stderr, "FAIL: %s\n", message);
     }
   };
+
+  using ff7rt::capture::SceneHistory;
+  using Result = SceneHistory::Result;
+  SceneHistory history;
+  check(!history.Find(0), "zero is not a scene");
+  const auto serial = history.Begin(10);
+  auto* layout = history.Find(serial);
+  layout->groups_at = {{0, 7}, {3, 8}, {3, 9}};
+  uint32_t first = 0;
+  check(layout->GroupAt(5, &first) == 9 && first == 3 && !layout->GroupAt(10, &first),
+        "empty groups and instance limit");
+  for (uint32_t i = 0; i < SceneHistory::kLayouts; ++i) history.Begin(2);
+  check(!history.Find(serial) && history.Find(serial + SceneHistory::kLayouts)->groups_at.empty(),
+        "late read cannot update a reused layout");
+  history.Survey(96);
+  history.Survey(107);
+  check(history.FittingSurvey(100) == 96 && !history.FittingSurvey(172), "delayed readback window");
+  check(history.Observe(1, 1, 100) == Result::Drop && history.Observe(1, 0, 102) == Result::Duplicate,
+        "duplicate read cannot change the verdict");
+  check(!history.FittingSurvey(107), "ignore surveys near a mismatch");
+  history.Watch(101);
+  history.Watch(121);
+  check(history.CanCheckAbsence(125) && !history.Watching(186), "watch extends without restarting");
+  uint64_t since = 0;
+  check(history.Cut(150, since) && !since, "unfit shot");
+  history = {};
+  check(!history.Cut(1, since) && !since && !history.Surveyed(96) && !history.Watching(1),
+        "device reset clears cut, verdict, surveys and watch");
 
   ff7rt::addon::ShadowCasters casters;
   check(casters.Casts(123), "before shadow draws all sections cast");

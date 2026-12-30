@@ -52,12 +52,13 @@ if("$ENV{FF7_MARKER_TRIAL}" STREQUAL "1")
   target_include_directories(marker_trial_test PRIVATE src ${SHADER_DIR})
   target_include_directories(marker_trial_test SYSTEM PRIVATE ${DLSS_SDK_DIR}/include)
   target_link_libraries(marker_trial_test PRIVATE d3d12 dxgi dxguid)
-  set_source_files_properties(src/addon.cpp src/dlss_fg.cpp PROPERTIES COMPILE_DEFINITIONS FF7_MARKER_TRIAL)
+  set_source_files_properties(src/addon.cpp src/motion.cpp src/dlss_fg.cpp PROPERTIES COMPILE_DEFINITIONS FF7_MARKER_TRIAL)
 endif()
 
 # The add-on's code as a part (docs/one-addon.md, step 3b): an object library, every object kept, for this add-on and
 # the combined one; what links it gets the shared headers.
-add_library(NpcMotionPart OBJECT src/addon.cpp src/descriptor_mirror.cpp src/dlss_fg.cpp src/dlss_probe.cpp
+add_library(NpcMotionPart OBJECT src/addon.cpp src/game_patches.cpp src/motion.cpp src/skin_shaders.cpp
+  src/descriptor_mirror.cpp src/dlss_fg.cpp src/dlss_probe.cpp
   src/ray_reconstruction.cpp ${SHADER_HEADERS})
 target_include_directories(NpcMotionPart PRIVATE src PUBLIC .. PRIVATE ${SHADER_DIR}
   PUBLIC ../third_party/reshade ../third_party/imgui)
@@ -105,6 +106,10 @@ add_executable(fg_ui_alpha_test tests/fg_ui_alpha_test.cpp ${SHADER_DIR}/kFgExtr
 target_include_directories(fg_ui_alpha_test PRIVATE src ${SHADER_DIR})
 target_include_directories(fg_ui_alpha_test SYSTEM PRIVATE ${DLSS_SDK_DIR}/include)
 target_link_libraries(fg_ui_alpha_test PRIVATE d3d12 dxgi dxguid)
+
+# Pose reuse across game frames and generated presents.
+add_executable(bone_history_test tests/bone_history_test.cpp)
+target_include_directories(bone_history_test PRIVATE src)
 
 # Offline check of what the descriptor heaps' slots show (src/heap_views.hpp); --time: what following the copies takes.
 add_executable(heap_views_test tests/heap_views_test.cpp)

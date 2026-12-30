@@ -382,7 +382,7 @@ void Manager::Impl::UpdateWants() {
   wants_[kM] = due(2) || chains[kM];
   // Build 61: while a group never drawn where ours fit is named nearer than the game's depth (NoteFit's watch), the
   // base pass every frame, so that a group it draws is known within frames and one it does not leaves.
-  base_surveys_ = found_now || decodes || frame_ <= watch_until_;
+  base_surveys_ = found_now || decodes || history_.Watching(frame_);
   // Masks and albedo: rounds due for a group a survey of their pass found lately (planned at the close), or the
   // survey of every dispatch (which finds the groups).
   bool masks_due = false, albedo_due = false;

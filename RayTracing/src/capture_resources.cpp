@@ -398,16 +398,11 @@ void Manager::Impl::Shutdown() {
   batch_serials_ = {};
   batch_groups_ = {};
   scene_items_ = {};
-  for (Layout& l : layouts_) l = Layout{};
+  history_ = {};
   for (EnvironmentRead& r : environment_reads_) r = EnvironmentRead{};
   environment_read_ = environment_step_ = 0;
   shot_ = 1;
   shot_frame_ = kNoWord;
-  scene_serial_ = 0;
-  last_unfit_ = watch_from_ = watch_until_ = 0;
-  last_fit_record_ = ~0ull;
-  for (uint64_t& f : surveyed_) f = 0;
-  surveyed_next_ = 0;
   newest_view_frame_ = 0;
   view_frame_known_ = false;
   draw_ring_next_ = 0;

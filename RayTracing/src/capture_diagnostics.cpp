@@ -330,7 +330,7 @@ std::vector<std::string> Manager::Impl::Report() {
              absent, d(n.groups_absent, o.groups_absent), d(n.groups_cut, o.groups_cut),
              d(n.camera_cuts, o.camera_cuts), d(n.groups_back, o.groups_back),
              d(n.scene_groups_absent, o.scene_groups_absent), fit_drawn, groups_.size(), d(n.fit_read, o.fit_read),
-             d(n.fit_names, o.fit_names), frame_ <= watch_until_ ? "now" : "not now");
+             d(n.fit_names, o.fit_names), history_.Watching(frame_) ? "now" : "not now");
     lines.push_back(line);
   }
   // Generations in one stage longer than stuck_frames, by what they wait for (session 30: 7 groups building for

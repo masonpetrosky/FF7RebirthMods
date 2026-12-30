@@ -6,6 +6,7 @@
   'build\NpcMotion\rr_preset_test.exe',
   'build\NpcMotion\dynamic_fg_test.exe',
   'build\NpcMotion\bias_routine_test.exe',
+  'build\NpcMotion\bone_history_test.exe',
   'build\NpcMotion\heap_views_test.exe',
   'build\RayTracing\flat_table_test.exe',
   'build\RayTracing\lighting_profile_test.exe',

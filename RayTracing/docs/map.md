@@ -12,6 +12,8 @@ in `src/capture_submission.cpp`, and timings, DRED and reporting in `src/capture
 | Worker startup, join and device teardown | `src/device_startup.hpp`, exercised by `tests/device_startup_test.cpp` |
 | Pipeline registration, water compilation and handle reuse | [Registry](../src/pipeline_registry.hpp) owned by [pipeline callbacks](../src/addon_pipelines.cpp). [Command lists](../src/addon_lists.cpp) keep copies until the registry generation changes. |
 | Caster membership | [ShadowCasters](../src/shadow_casters.hpp) lives in the draw pass. Device shutdown clears its address cache. |
+| Capture records | [Environment groups](../src/capture_groups.hpp) track geometry generations. [Submission slots](../src/capture_slots.hpp) own the work and readbacks for each queue submission. |
+| Delayed scene judgements | [Scene history](../src/capture_history.hpp) matches GPU results by serial and tracks base surveys, watches and camera cuts. Device shutdown resets the entire history. [Capture state tests](../tests/capture_state_test.cpp) exercise delayed reads, layout reuse and resets. |
 | Deferred buffer reuse | [Allocator](../src/capture_allocation.hpp) receives the current frame and sorted pending frames. Group eviction stays in the manager. |
 | Recording counters | [Counter views](../src/addon_counters.hpp) expose read-only totals. Each producer holds its own writable instance and skip reasons. |
 | Lighting diagnostics | The light pass owns sun and shadow snapshots (`ReadSunLight`, `ReadShadowReport`). The GI pass drains probe health once per log window through `TakeHealthWindow`. |

@@ -1136,8 +1136,7 @@ void Manager::Impl::ProcessSurvey(Slot& s, const survey::SurveyRecord& record) {
     return;
   }
   // Build 61: a frame whose base pass was surveyed (NoteFit asks whether a group was drawn in the frame it judged).
-  if (s.kind == PassKind::kBase && surveyed_[(surveyed_next_ + kSurveyedFrames - 1) % kSurveyedFrames] != s.frame)
-    surveyed_[surveyed_next_++ % kSurveyedFrames] = s.frame;
+  if (s.kind == PassKind::kBase) history_.Survey(s.frame);
   for (uint32_t e = 0; e < survey::kElements; ++e) {
     const survey::ElementInfo& info = record.elements[e];
     if (!info.held || info.fingerprint == 0) continue;
@@ -1625,26 +1624,14 @@ uint32_t Manager::Impl::absent_groups() {
 
 void Manager::Impl::NoteFit(const FitJudgement& j) {
   std::lock_guard lock(mutex_);
-  if (j.record == last_fit_record_) return;  // read already (no judgement since)
-  last_fit_record_ = j.record;
-  last_verdict_ = j.verdict;
-  ++stats_.fit_read;
-  // Its frame in ours: it was judged a few frames ago, and kept its frame's low 32 bits.
+  // Recover the 64-bit frame from the delayed GPU record.
   const uint64_t judged = frame_ - static_cast<uint32_t>(static_cast<uint32_t>(frame_) - j.frame);
-  const bool dropped = j.verdict != 0 && judged > last_unfit_ + kDropQuiet;  // noted below, with what it names
-  if (j.verdict != 0) {
-    last_unfit_ = std::max(last_unfit_, judged);
-  } else {
-    // (a) Drawn where ours fit: drawn in the frame judged, as the base pass's surveys recorded in it found (or, when
-    // none was, in the last frame before it whose were, up to kDrawnWindow before), with every judgement read from
-    // kDrawnMargin frames before that frame on fitting. By the frames recorded, not those a find was read in: while a
-    // watch runs the base pass finds a group drawn every frame, each read later than the judgement of its frame, and
-    // the pause menu's stage, first drawn in the menu's first frame, is found while the judgements before the menu are
-    // still being read.
-    uint64_t at = 0;
-    for (const uint64_t f : surveyed_)
-      if (f != 0 && f <= judged && f + kDrawnWindow >= judged) at = std::max(at, f);
-    if (at != 0 && last_unfit_ + kDrawnMargin < at)
+  const auto result = history_.Observe(j.record, j.verdict, judged);
+  if (result == SceneHistory::Result::Duplicate) return;
+  const bool dropped = result == SceneHistory::Result::Drop;
+  ++stats_.fit_read;
+  if (!j.verdict) {
+    if (const auto at = history_.FittingSurvey(judged))
       for (auto& [fp, g] : groups_)
         if (!g.fit_drawn && std::find(std::begin(g.drawn_at), std::end(g.drawn_at), at) != std::end(g.drawn_at))
           g.fit_drawn = true;
@@ -1653,8 +1640,8 @@ void Manager::Impl::NoteFit(const FitJudgement& j) {
   // surveyed every frame from the next) or makes it go on. If our scene does not fit the view (verdict != 0) and a
   // previously fit_drawn group is named on >= 4 fit-grid rows (e.g. a sub-zone culled when entering an interior),
   // allow it to be watched too so it can leave if the game truly stopped drawing it.
-  const Layout& l = layouts_[j.serial % kLayouts];
-  if (j.serial != 0 && l.serial == j.serial && j.names != nullptr) {
+  if (const auto* layout = history_.Find(j.serial); layout && j.names) {
+    const auto& l = *layout;
     std::unordered_map<uint64_t, uint32_t> row_hits;
     uint32_t fit_drawn_active = 0;
     uint32_t active_row_hits = 0;
@@ -1752,11 +1739,10 @@ void Manager::Impl::NoteFit(const FitJudgement& j) {
       uint64_t drawn = 0;
       for (const uint64_t f : g.drawn_at) drawn = std::max(drawn, f);
       if (drawn >= judged) continue;
-      if (frame_ > watch_until_) watch_from_ = frame_;
-      watch_until_ = frame_ + kWatchFrames;
+      history_.Watch(frame_);
       // It counts only where the base pass's surveys of the frame judged were read and did not find it (a frame not
       // surveyed, as before a watch, may be the last the game drew it in).
-      if (std::find(std::begin(surveyed_), std::end(surveyed_), judged) == std::end(surveyed_)) continue;
+      if (!history_.Surveyed(judged)) continue;
       if (g.fit_drawn && heavy_unfit) g.fit_drawn = false;
       g.named_frame = frame_;
       g.named_judged = judged;
@@ -1766,15 +1752,15 @@ void Manager::Impl::NoteFit(const FitJudgement& j) {
   // (c) Once the watch has run kAbsentFrames (a group the game draws has been found within frames since), each group
   // named during it that the base pass has not found for as long leaves our scene: named once is enough (where every
   // point is nearer, one a row of them is named: a group few rays meet is named seldom).
-  if (frame_ > watch_until_ || frame_ - watch_from_ < kAbsentFrames) return;
+  if (!history_.CanCheckAbsence(frame_)) return;
   for (auto& [fp, g] : groups_) {
-    if (g.fit_drawn || g.absent || g.named_frame == 0 || g.named_frame < watch_from_) continue;
+    if (g.fit_drawn || g.absent || !history_.NamedDuringWatch(g.named_frame)) continue;
     // Drawn again since its naming, the naming says nothing more (then gone out of view, it stays: build 50).
     uint64_t drawn = 0;
     for (const uint64_t f : g.drawn_at) drawn = std::max(drawn, f);
     if (g.named_judged <= drawn) continue;
     const uint64_t b = g.drawn_frame;
-    if (b != 0 && frame_ - b <= kAbsentFrames) continue;
+    if (b != 0 && frame_ - b <= SceneHistory::kAbsentFrames) continue;
     g.absent = true;
     g.absent_from = 0;
     ++stats_.groups_absent;
@@ -1784,15 +1770,6 @@ void Manager::Impl::NoteFit(const FitJudgement& j) {
          std::to_string(frame_ - g.named_judged) + " frames ago, instance " + std::to_string(g.named_instance) +
          "); never drawn in a view ours fit.");
   }
-}
-
-// The group an environment instance is of (0: none, or its scene is not read back yet), and that group's first.
-uint64_t Manager::Impl::Layout::GroupAt(uint32_t instance, uint32_t* first) const {
-  const auto at = std::upper_bound(groups_at.begin(), groups_at.end(), instance,
-                                   [](uint32_t v, const std::pair<uint32_t, uint64_t>& e) { return v < e.first; });
-  if (instance >= environment || at == groups_at.begin()) return 0;
-  *first = std::prev(at)->first;
-  return std::prev(at)->second;
 }
 
 void Manager::Impl::NoteShot(uint32_t view_frame) {
@@ -1805,9 +1782,8 @@ void Manager::Impl::NoteShot(uint32_t view_frame) {
 uint32_t Manager::Impl::NoteCut() {
   std::lock_guard lock(mutex_);
   ++stats_.camera_cuts;
-  const uint64_t since = last_cut_;  // the view the cut ends began with the cut before (its first frame's, recorded)
-  last_cut_ = frame_;
-  if (last_fit_record_ == ~0ull || last_verdict_ == 0) return 0;  // no judgement read yet, or the view before fit
+  uint64_t since;
+  if (!history_.Cut(frame_, since)) return 0;
   uint32_t left = 0;
   for (auto& [fp, g] : groups_) {
     if (g.fit_drawn || g.absent || g.active.stage != Stage::kComplete) continue;

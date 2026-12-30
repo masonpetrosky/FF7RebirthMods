@@ -8,6 +8,8 @@ Start with `CLAUDE.md`, `RayTracing/CLAUDE.md` and [the look's rules](RayTracing
 
 [Development guide](docs/development.md) · [Renderer ownership](RayTracing/docs/map.md#runtime-ownership)
 
+NPC Motion keeps memory patches, shader reflection and draw callbacks in separate files. Its CPU test covers repeated poses across generated presents. Capture history rejects expired scene serials and resets its watch, verdict and cut state with the device.
+
 The startup worker belongs to the device. Capture toggles, diagnostics and settings have separate files.
 The draw pass owns shadow caster membership and resets it on device teardown. Pipeline registration
 owns cache invalidation. Recording passes expose read-only counter views. The capture allocator and

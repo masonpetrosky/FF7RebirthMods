@@ -247,12 +247,11 @@ void Manager::Impl::ReadEnvironment(const Slot& s, const Bulk& b) {
                                            head[1],        head[2],        static_cast<uint32_t>(s.scene_groups.size()),
                                            s.scene_serial, s.scene_room};
   environment_step_ = std::max(environment_step_, head[0]);
-  Layout& l = layouts_[s.scene_serial % kLayouts];
-  const bool kept = l.serial == s.scene_serial;
+  auto* layout = history_.Find(s.scene_serial);
   for (size_t k = 0; k < s.scene_groups.size(); ++k) {
     uint32_t group[2];  // its first instance, its points placed nowhere
     memcpy(group, bytes + FF7RT_ENVIRONMENT_HEADER + k * FF7RT_ENVIRONMENT_GROUP, sizeof(group));
-    if (kept) l.groups_at.push_back({group[0], s.scene_groups[k]});
+    if (layout) layout->groups_at.push_back({group[0], s.scene_groups[k]});
     if (group[1] == 0) continue;
     stats_.guarded_control_points += group[1];
     if (guard_notes_ >= kGuardNotesPerWindow) continue;
@@ -269,7 +268,7 @@ Manager::EnvironmentView Manager::Impl::EnvironmentOf(uint32_t serial) {
   for (const EnvironmentRead& e : environment_reads_) {
     if (e.serial != serial || serial == 0) continue;
     EnvironmentView view = {e.serial, e.points, e.wanted, e.placed, e.step, e.room, {}};
-    if (const Layout& l = layouts_[serial % kLayouts]; l.serial == serial) view.groups_at = l.groups_at;
+    if (const auto* l = history_.Find(serial)) view.groups_at = l->groups_at;
     return view;
   }
   return {};
@@ -377,14 +376,7 @@ uint32_t Manager::Impl::RecordScene(ID3D12GraphicsCommandList* list, ListWork* w
   sc = {view_key, environment, 0,  environment, static_cast<uint32_t>(s.scene_groups.size()), slot, s.use,
         frame_,   0,           tr, false};
   // Build 61: its layout kept by serial, for its fit judgements read later (NoteFit).
-  if (++scene_serial_ == 0) scene_serial_ = 1;  // 0: no layout
-  sc.serial = scene_serial_;
-  Layout& layout = layouts_[sc.serial % kLayouts];
-  layout.serial = sc.serial;
-  layout.draws = 0;
-  layout.waiting = layout.no_room = 0;
-  layout.environment = environment;
-  layout.groups_at.clear();  // (ReadEnvironment)
+  sc.serial = history_.Begin(environment);
   s.scene_serial = sc.serial;
   s.scene_room = environment;
   s.scene_shot = shot_;
@@ -469,8 +461,7 @@ void Manager::Impl::FillScene(uint32_t region) {
   memcpy(table, head, 16);
   stats_.scene_draws_over += over;
   sc.draws = instances;
-  Layout& layout = layouts_[sc.serial % kLayouts];
-  if (layout.serial == sc.serial) layout.draws = instances;
+  if (auto* layout = history_.Find(sc.serial)) layout->draws = instances;
   sc.total = sc.environment + instances;
   sc.filled = true;
 }
@@ -543,9 +534,10 @@ bool Manager::Impl::AtLightDraw(ID3D12GraphicsCommandList* list, ListWork* work,
     region = RecordScene(list, work, view, drawn && !env_origin_read_ ? env_globals_ : 0,
                          drawn && env_origin_read_ ? env_origin_ : nullptr, view_key, kScene, why);
     if (region == kSceneRegions) return false;
-    Layout& layout = layouts_[scenes_[region].serial % kLayouts];
-    layout.waiting = stats_.sections_waiting - waiting;
-    layout.no_room = stats_.draws_no_room - no_room;
+    if (auto* layout = history_.Find(scenes_[region].serial)) {
+      layout->waiting = stats_.sections_waiting - waiting;
+      layout->no_room = stats_.draws_no_room - no_room;
+    }
   }
   Use(list, records_, &work->records_state, ListWork::State::kReadPixel);
   Use(list, soup_uv_, &work->soup_uv, ListWork::State::kReadPixel);
@@ -961,9 +953,9 @@ void Manager::Impl::ProcessCheck(uint32_t slot, Slot& s, const uint8_t* bytes) {
       const uint32_t index = counts[k].second;
       std::string what;
       if (index < s.check_instances) {  // the environment's: its group by the groups' first instances
-        const Layout& l = layouts_[s.check_serial % kLayouts];
+        const auto* l = history_.Find(s.check_serial);
         uint32_t first = 0;
-        const uint64_t fingerprint = l.serial == s.check_serial ? l.GroupAt(index, &first) : 0;
+        const uint64_t fingerprint = l ? l->GroupAt(index, &first) : 0;
         what = "the environment's group " + Hex(fingerprint) + ", its instance " + std::to_string(index - first);
       } else if (index - s.check_instances < s.check_ring.size()) {
         what = DescribeRing(s.check_ring[index - s.check_instances]);
