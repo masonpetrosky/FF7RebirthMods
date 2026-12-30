@@ -22,7 +22,62 @@ int main() {
 
   using ff7rt::capture::SceneHistory;
   using Result = SceneHistory::Result;
+  using ff7rt::capture::CharacterOrder;
+  using ff7rt::capture::DrawBudget;
+  using ff7rt::capture::DrawWork;
   using ff7rt::capture::RebuildOrder;
+  check(CharacterOrder(true, 10, 3) < CharacterOrder(false, 100, 0) &&
+            CharacterOrder(true, 100, 4) < CharacterOrder(true, 10, 3),
+        "largest changed character first");
+  check(CharacterOrder(true, 50, 0) < CharacterOrder(true, 50, 1) &&
+            CharacterOrder(false, 1, 0) < CharacterOrder(false, 50, 1),
+        "stable ties and maintenance");
+  const DrawBudget initial{0, 2, 0, 100}, partial{1, 2, 80, 100}, full{2, 2, 90, 100};
+  using ff7rt::capture::DrawKey;
+  using ff7rt::capture::ShapeKind;
+  ff7rt::capture::FirstBuild reservation;
+  const DrawBudget after_early_list{1, 2, 10, 100};
+  const DrawKey early{1, ShapeKind::kCharacter}, character{5, ShapeKind::kCharacter}, prop{5, ShapeKind::kSection},
+      large{9, ShapeKind::kCharacter};
+  for (auto owner : {character, prop, large, character}) {
+    check(initial.Schedule(reservation, early, 10, false, true, false, true) == DrawWork::kBuild,
+          "ordinary work has a turn between reservations");
+    for (auto key : {large, prop, character}) {
+      check(after_early_list.Schedule(reservation, key, key == large ? 101 : 95, false, true, false, key != prop) ==
+                DrawWork::kWait,
+            "later list waits for the first build");
+    }
+    reservation.Advance();
+    check(reservation.Reserved(0) &&
+              initial.Schedule(reservation, early, 10, false, true, false, true) == DrawWork::kWait,
+          "earlier lists and environment leave the first build available");
+    check(initial.Schedule(reservation, {2, ShapeKind::kSection}, 10, false, false, true, false) == DrawWork::kKeep,
+          "reserved build defers prop maintenance");
+    for (auto key : {large, prop, character})
+      check(reservation.Reserved(0, key) == (key != owner), "rotate across shapes with independent identities");
+    check(initial.Schedule(reservation, owner, owner == large ? 101 : 95, false, true, false, owner != prop) ==
+                  DrawWork::kBuild &&
+              !reservation.Reserved(1),
+          "waiting shapes progress across lists");
+    reservation.Advance();
+  }
+  check(full.Schedule(reservation, prop, 1, false, true, false, false) == DrawWork::kWait, "count limit blocks prop");
+  reservation.Advance();
+  check(reservation.Reserved(0) && !reservation.Reserved(0, prop), "count limit also reserves a turn");
+  reservation.Advance();
+  check(!reservation.Reserved(0), "missing shape loses its reservation after one frame");
+  check(initial.Choose(101, false, true, false, true) == DrawWork::kBuild &&
+            partial.Choose(21, false, true, false, true) == DrawWork::kWait,
+        "only first new shape may exceed limit");
+  check(partial.Choose(20, false, false, true, false) == DrawWork::kBuild &&
+            full.Choose(1, false, true, false, false) == DrawWork::kWait,
+        "exact triangle and count limits");
+  check(full.Choose(1, false, false, true, true) == DrawWork::kRefit &&
+            full.Choose(1, false, false, true, false) == DrawWork::kKeep,
+        "defer optional maintenance");
+  check(initial.Choose(1, true, true, true, true) == DrawWork::kRefit &&
+            initial.Choose(1, true, true, true, false) == DrawWork::kKeep,
+        "pending build keeps its ownership");
   check(!SceneHistory::InEndingShot(0, 0) && !SceneHistory::InEndingShot(8, 10) && SceneHistory::InEndingShot(9, 10) &&
             SceneHistory::InEndingShot(11, 10),
         "camera cut survey boundary");

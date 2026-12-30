@@ -24,6 +24,7 @@
 #include "capture/capture_slots.hpp"
 #include "capture/decode_batches.hpp"
 #include "capture/group_instances.h"
+#include "capture/rebuild_order.hpp"
 #include "capture/survey.hpp"
 #include "geometry/meshlet_layout.h"
 #include "gpu/flat_table.hpp"
@@ -717,6 +718,13 @@ struct Manager::Impl {
     uint64_t prebuild_signature = 0;
   };
   std::unordered_map<uint64_t, Character> characters_;
+  FirstBuild first_build_;
+  template <class Shape>
+  bool PendingBuild(Shape& shape, uint32_t slot);
+  template <class Shape>
+  void AccountBuild(Shape& shape, uint32_t slot, uint64_t key, uint32_t triangles, uint64_t period);
+  template <class Shape>
+  bool RestoreBlas(Shape& shape, bool fresh);
   void UndoCharacterBuild(Character& c, bool fresh);
   // Presents whose frame's draws were wanted: sections age in these, so they are kept while ours is off (draws are
   // then processed in a check's frame alone) and are all there when it is switched back on. Sections the game does not
@@ -740,11 +748,14 @@ struct Manager::Impl {
     FlatTable counts;
     FlatTable taken;  // keys only
   };
+  void GroupDraws(const std::vector<DrawRecord>& records, const std::vector<uint64_t>& serials, Occurrences& occ);
+  void PlanCharacters(Occurrences& occ, uint32_t slot);
+  void ScheduleCharacters(uint32_t slot, D3D12_GPU_VIRTUAL_ADDRESS soup_va);
+  void ScheduleSections(Occurrences& occ, uint32_t slot, D3D12_GPU_VIRTUAL_ADDRESS soup_va);
   static constexpr size_t kOccurrenceViews = 4;
   std::vector<Occurrences> occurrence_views_;
   // Build 3 (5f): the batches' working vectors, kept between calls (under mutex_, one batch at a time), so that a
   // steady frame allocates nothing for them (session 21: allocations were about 1% of the RHI thread's samples).
-  enum class DrawWork : uint8_t { kKeep, kBuild, kRefit };
   struct DrawItem {  // RecordDraws: a record taken (or a character's first), with its section and what its BLAS gets
     const DrawRecord* d = nullptr;
     Section* s = nullptr;

@@ -28,6 +28,7 @@ Lines that differ from run to run of one build (a difference within these is not
 """
 
 import difflib
+import hashlib
 import pathlib
 import re
 import shutil
@@ -110,7 +111,7 @@ def run_of(folder):
     return fields["mode"], int(fields["failed"])
 
 
-def validate_inventory(folder):
+def validate_inventory(folder, *, require_hashes=False, executables=None):
     cases = [line.split() for line in INVENTORY.read_text().splitlines() if line.strip()]
     required = {row[0] for row in cases if row[1] == "required"}
     names = (folder / "executed.list").read_text().splitlines()
@@ -121,6 +122,26 @@ def validate_inventory(folder):
     if ran != actual:
         raise ValueError(f"outputs disagree with executed.list: {sorted(ran ^ actual)}")
 
+    # Older baselines predate fingerprints. Every new full run records both
+    # the executable used and the exact bytes produced for each case.
+    lines = (folder / "run.txt").read_text().splitlines()
+    receipts = [line.split() for line in lines if line.startswith("case.")]
+    sealed = "reports sha256" in lines
+    if require_hashes or sealed or receipts or any(line.startswith("reports ") for line in lines):
+        if not sealed or len(receipts) != len(ran) or {r[0][5:] for r in receipts} != ran:
+            raise ValueError("incomplete GPU report fingerprints")
+        for row in receipts:
+            if len(row) != 3 or not all(re.fullmatch("[0-9a-f]{64}", value) for value in row[1:]):
+                raise ValueError(f"invalid fingerprint for {row[0]}")
+    hashes = {row[0][5:]: row[2] for row in receipts}
+    if executables is not None:
+        executables.update({row[0][5:]: row[1] for row in receipts})
+    for name in sorted(ran):
+        data = (folder / f"{name}.txt").read_bytes()
+        if not data.strip():
+            raise ValueError(f"empty GPU report: {name}")
+        if sealed and hashlib.sha256(data).hexdigest() != hashes[name]:
+            raise ValueError(f"GPU report changed after execution: {name}")
     return ran
 
 
@@ -129,7 +150,7 @@ def coverage(ran):
 
 
 def save_baseline(baseline, outputs):
-    report = coverage(validate_inventory(OUTPUT))
+    report = coverage(validate_inventory(OUTPUT, require_hashes=True))
     previous = baseline.with_suffix(".previous")
     BASELINES.mkdir(parents=True, exist_ok=True)
     if previous.exists():
@@ -142,7 +163,7 @@ def save_baseline(baseline, outputs):
         files = [OUTPUT / "run.txt", OUTPUT / "executed.list", *outputs]
         for source in files:
             shutil.copyfile(source, staged / source.name)
-        validate_inventory(staged)
+        validate_inventory(staged, require_hashes=True)
         if run_of(staged) != (baseline.name, 0) or any(
             source.read_bytes() != (staged / source.name).read_bytes() for source in reversed(files)
         ):
@@ -171,14 +192,24 @@ def repeat_report(folders):
         raise ValueError("supply at least two distinct finished run directories")
     run = run_of(folders[0])
     names = None
+    reference = {}
     for folder in folders:
         if run is None or run[1] or run_of(folder) != run:
             raise ValueError(f"need successful runs of the same mode: {folder}")
-        cases = validate_inventory(folder)
+        binaries = {}
+        cases = validate_inventory(folder, executables=binaries)
         if names is None:
             print(coverage(cases))
+            reference = binaries
+            if not reference:
+                print("Legacy runs: executable identity cannot be verified.")
         if names is not None and cases != names:
             raise ValueError(f"case lists differ: {sorted(cases ^ names)}")
+        if bool(reference) != bool(binaries):
+            raise ValueError("cannot mix legacy and fingerprinted repeats")
+        if binaries != reference:
+            changed = sorted(name for name in cases if binaries[name] != reference[name])
+            raise ValueError(f"executable changed between repeats: {changed}")
         names = cases
     assert names is not None
     different = 0

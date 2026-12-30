@@ -22,6 +22,15 @@ SDK downloads, game assets and private releases outside Git.
 
 ## Verification
 
+| Goal | Command from repository root | Requirements |
+|---|---|---|
+| Static checks | `./lint.ps1` | PowerShell 7, Python, Ruff, Pyrefly, clang-format |
+| Windows build and offline tests | `./tools/check_fast.ps1 -Build` | Build dependencies below. Check the output for skipped local suites |
+| Portable native tests | `bash tools/tests/test_portable.sh` | Linux, C++20 and pthreads |
+| Texture publication and switch recovery | `python -m unittest discover -s TextureUpscaler/tests` | Python, temporary files only |
+| Baseline validation and replacement | `python RayTracing/tools/test_baseline_status.py` | Python and Git Bash, temporary files only |
+| [GPU cases](#offline-lighting) | `bash RayTracing/tools/run_tests.sh --list` | Add `--synthetic` to list cases that need no captures |
+
 Run from the repository root in PowerShell 7 with the Visual Studio C++ toolchain, Python, Ruff,
 Pyrefly and clang-format available. See [Windows CI](../.github/workflows/build.yml) for the SDK acquisition steps.
 
@@ -42,7 +51,7 @@ the harness, both Combined variants and all six standalone add-ons. Missing outp
 Ninja inputs fail the load checks. Rebuild with `./tools/check_fast.ps1 -Build`. Windows also
 runs installer rollback tests in a temporary directory. CI runs synthetic marker tests on Linux. Windows CI runs [the analysis suites](../tools/tests/test_analysis.py) in an isolated Python environment.
 Release tags must pass both CI jobs before publication. The separate tag runner repeats the
-load tests on its own builds, keeps the selected binary's pre-test SHA-256 through packaging
+native CPU, static DXIL and load tests on its own builds, keeps the selected binary's pre-test SHA-256 through packaging
 and publishes only the named tag ZIP. The `-ReleaseTag` check compares the numeric tag
 version with the CMake project and the staged add-on's file and product versions.
 A prerelease suffix stays on the ZIP. Local `-Version` overrides remain available.
@@ -139,10 +148,26 @@ each existing file before replacing either. `tools/tests/test_install.ps1` exerc
 in a temporary directory. Successful installations record a backup directory or `none` in
 `install-log.txt` under `../../Backups/FF7Rebirth` relative to this repository.
 
-Each rename is atomic. An exception triggers rollback, but a killed process can leave a mixed
-pair before logging. In that case keep the game closed and inspect the timestamped backup
-directory. Restore `FF7RebirthMods.addon64` into the game's Win64 folder and `dxcompiler.dll`
-into its `FF7RebirthMods` subfolder if backed up. Remove only files confirmed newly installed.
+Each target has an exclusive `.install.lock` during installation. A second installer stops
+if any target is busy. Windows preserves the file displaced at replacement as a temporary
+`.prior` file. If it differs from the backup, rollback restores that newer version.
+If another writer changes the installed file during rollback, preserve both versions.
+Inspect the paths in the warning, including any `.withdrawn` file, before retrying.
+
+Before publishing the first file the installer flushes `FF7RebirthMods.addon64.install.json`
+beside the add-on. A forced stop can leave a mixed pair. Keep the game closed. Retry with the
+same build and target set, including `-WithDxc` if used originally. Omit `-Build` to avoid
+relinking. The installer checks every target, backup and surviving temporary file before
+resuming. It skips already installed files, completes the remaining replacements and verifies
+the whole set before clearing the journal. A different build or changed file stops recovery.
+
+For a conflict or missing original build, preserve the journal and files.
+Compare each destination with `Hash` (selected) and `OriginalHash` (before installation)
+using `Get-FileHash`. A null original means the file was absent. If all targets match the
+selected hashes, the install finished. Otherwise restore only verified backups of replaced
+files and set aside newly installed files whose hashes match. Preserve unexpected versions,
+including any `Displaced` or withdrawn files, for manual review. After verifying the complete
+set, move the journal to the backup directory before retrying.
 
 ## Offline lighting
 
@@ -160,8 +185,17 @@ subsurface lighting with known answers. This mode skips optional scene compariso
 and motion blur. Logs go to `build/synthetic_output`, leaving the full baseline comparison intact.
 The full gate also requires mist, both prop mask scenes, strands and draw pipeline inputs.
 
+The suite acquires `build/gpu-suite.lock` before touching results. After a forced stop,
+verify that no runner or test process remains before removing the empty lock directory.
+Each full-run worker hashes its report when the test exits. The runner checks that hash
+again before publishing the summary.
+
 Every entry in the [case inventory](../RayTracing/tools/gpu_cases.txt) is required.
-The full run records names in `build/test_output/executed.list`.
+The full run records names in `build/test_output/executed.list`. A successful full run writes
+one `case.<name> <executable SHA-256> <report SHA-256>` line per case in `run.txt`.
+Comparison and repeat checks accept earlier baselines. Saving requires a fresh fingerprinted
+run. Empty reports and changes to fingerprinted reports fail validation. These hashes identify
+the executable and report only. Keep the adapter, driver and capture set with experiment notes.
 To update a reviewed run, use `python tools/test_baseline.py save`. It checks required cases and
 the exact output list, then verifies a staged copy before swapping directories. If interrupted with
 only `<mode>.previous` present, rename it back to `<mode>` before comparing. If both exist, review
@@ -173,7 +207,7 @@ Preserve these current fixture families when cleaning local capture storage.
 | Repository-relative location | Tests or evidence |
 |---|---|
 | `captures/guided-rt` | Costa prop masks, cabin fur, pipeline classification and [scene replay](../RayTracing/docs/lighting-tests.md#replaying-the-december-23-captures) |
-| `captures/sun-map` | Street and beach shadow projections |
+| `captures/sun-map` | Optional street and beach shadow projections, supplied together |
 | `captures/gate-shine/mist` | Mist at the mine gate |
 | `captures/motion_blur/game` | Optional comparison with original blur shaders |
 | `RayTracing/captures` | Lamp inputs and remaining historical extraction data |
@@ -200,6 +234,10 @@ separately on a machine with the private exports. The replay report preserves th
 
 From `RayTracing/` in Git Bash, build once and keep the game closed. Use an empty directory for each experiment.
 Run the suite twice with the same adapter, driver, fixtures, build and validation mode. Allow about six minutes on the development PC.
+
+Full runs check each executable before and after execution against its first fingerprint
+in the run. `repeat` rejects changed binaries and mixed legacy and fingerprinted inputs.
+Two legacy runs can still be compared with a warning. Use `diff` for cross-build comparisons.
 
 ```bash
 pair=$(mktemp -d build/repeats.XXXXXX) || exit 1
@@ -292,6 +330,17 @@ tolerances or normalization rules changed.
 | `direct_history_crowd` | Stable lamp ordering changed the eye samples by up to 0.10. The fresh-history comparison and the checks against the reference both passed. |
 | `seen_player` | Isolating scenes and resolving complete hits changed blocked-light and bounced-light controls. The path-traced hull's window and crack bounce ratios were both 1.000. The visibility and occlusion assertions passed. |
 | `shot_lights` | The cache draw changed closed-room measurements by up to 0.01 nit. The cut, unchanged-lamp, distant-lamp and daylight checks passed. |
+
+### Optional sun map comparisons
+
+`sun_map` always runs its generated level. A full run also uses both `captures/sun-map/street`
+and `captures/sun-map/beach` when present. A partial pair or empty export fails the run.
+If both are absent, only the generated level runs. A baseline with captured projections
+will still report their absence as a difference. To recreate the pair, run the
+[static shadow exporter](../RayTracing/tools/rdc/rdc_static_shadow.py) in RenderDoc once per
+scene with `RDC_FILE` set to the recording and `RDC_OUT` to the corresponding directory.
+Check both scene names in the result of `bash tools/run_tests.sh --only sun_map --gbv`
+from RayTracing.
 
 ### Recreate the five required scene cases
 

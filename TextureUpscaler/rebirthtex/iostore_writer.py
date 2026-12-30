@@ -13,7 +13,7 @@ from pathlib import Path
 
 from .iostore import CONTAINER_HEADER, TOC_MAGIC, IoStoreReader, chunk_id
 from .pack_lock import identity as file_identity
-from .pack_lock import pack_lock
+from .pack_lock import pack_lock, require_idle_switch
 
 BLOCK_SIZE = 65536
 FLAG_INDEXED = 8
@@ -218,6 +218,7 @@ def write_container(
                 raise ValueError("Empty staged pak")
             files.append(pak)
         with pack_lock(target.parent, target.stem):
+            require_idle_switch(target.parent, target.stem)
             _publish([*files, toc], target.parent, originals)
 
 

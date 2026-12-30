@@ -2,9 +2,10 @@
 
 [Roadmap](roadmap.md) · 0.1 prioritizes vegetation.
 
-See the [December 30 handoff](../../HANDOFF.md#lighting-preview-handoff-2026-12-30)
-for the latest fixes, validation limits and next vegetation routes. The December 29
-build notes below predate those changes.
+Start with [open work](../../HANDOFF.md#open), [engineering changes](../../HANDOFF.md#engineering-changes)
+and [verification and recovery](../../HANDOFF.md#verification-and-recovery).
+The [December 30 preview](../../HANDOFF.md#lighting-preview-handoff-2026-12-30)
+records the original vegetation routes and test limits. The build notes below are historical.
 
 ## Lighting development build · 2026-12-29
 

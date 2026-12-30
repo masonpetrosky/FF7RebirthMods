@@ -440,6 +440,10 @@ void Manager::Impl::RecordCut(ID3D12GraphicsCommandList* list, Group& g, ListWor
 // The wanted prefabs' BLASes, first generations before rebuilds (each the longest waiting first), within the frame's
 // budget. Each build has its own scratch range, given back once the slot is read.
 void Manager::Impl::RecordBlas(ID3D12GraphicsCommandList* list, ListWork* work) {
+  if (first_build_.Reserved(builds_this_frame_)) {
+    if (environment_first_ == frame_) environment_first_ = frame_ + 1;
+    return;
+  }
   const auto over_budget = [&](uint64_t triangles) {
     return builds_this_frame_ != 0 && (builds_this_frame_ >= settings_.blas_builds_per_frame ||
                                        triangles_this_frame_ + triangles > settings_.blas_triangles_per_frame);

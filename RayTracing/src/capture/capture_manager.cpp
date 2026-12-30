@@ -481,6 +481,7 @@ void Manager::Impl::AtPresent(const float* to_sun) {
   if (draws_wanted_) ++draw_frames_;
   ++frame_;
   most_builds_ = std::max(most_builds_, builds_this_frame_);
+  first_build_.Advance();
   builds_this_frame_ = 0;
   uv_bytes_this_frame_ = 0;
   triangles_this_frame_ = 0;

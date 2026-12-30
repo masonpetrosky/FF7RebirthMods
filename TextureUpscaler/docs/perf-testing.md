@@ -14,6 +14,9 @@ requires exactly one matching copy of each file across the two directories. A ch
 collision stops recovery. Preserve both directories and inspect the receipt before resolving it.
 Enabling moves the TOC last. Disabling hides it first.
 
+Publication into either managed folder checks for the receipt under the pack lock.
+Finish the switch before rebuilding there. Use a separate output directory for normal builds.
+
 ## Tools
 
 Setup and capture verify the SHA-256 of PresentMon 2.6.1 x64. They look in

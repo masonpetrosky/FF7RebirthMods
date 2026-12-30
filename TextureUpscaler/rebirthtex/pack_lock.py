@@ -7,6 +7,15 @@ from contextlib import contextmanager
 from pathlib import Path
 
 
+def require_idle_switch(folder: Path, name: str) -> None:
+    """Check under the destination lock. A dead switch still owns its split pack."""
+    folder = folder.resolve()
+    if folder.name.casefold() in ("~mods", "~mods_disabled"):
+        receipt = folder.parent / "~mods_disabled" / f".{name}.switch.json"
+        if os.path.lexists(receipt):
+            raise RuntimeError(f"Finish the interrupted texture switch before publishing: {receipt}")
+
+
 @contextmanager
 def pack_lock(folder: Path, name: str):
     # One OS lock across both directions, including interrupted retries. Closing the

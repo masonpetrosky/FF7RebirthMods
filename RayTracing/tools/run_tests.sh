@@ -105,6 +105,13 @@ if [ ! -f build/CMakeCache.txt ]; then
 fi
 D=$(dirname "$(grep '^DXC_EXE:FILEPATH=' build/CMakeCache.txt | cut -d= -f2)")
 
+lock=build/gpu-suite.lock
+if ! mkdir "$lock" 2>/dev/null; then
+  echo "GPU suite locked. Check for active tests before removing a stale $lock." >&2
+  exit 2
+fi
+trap 'wait; rmdir "$lock"' EXIT
+trap 'exit 2' HUP INT TERM
 mkdir -p "$O" || exit 2
 : > "$O/executed.list" || exit 2
 rm -f "$O"/.rc_* "$O"/.sec_*
@@ -132,6 +139,7 @@ suite_start=$(date +%s)
 failed=0
 ran=0
 active=""
+programs=""
 
 reap_one() {
   entry=$1
@@ -162,6 +170,28 @@ prune_active() {
   active=$still
 }
 
+run_case() {
+  # Check on the worker, after the wait for a free slot. A relink during
+  # execution must also invalidate the report, even if the test passed.
+  if [ -n "$expected_binary" ]; then
+    before=$(sha256sum "$1") || return 2
+    if [ "${before%% *}" != "$expected_binary" ]; then
+      echo "$1 changed before execution"
+      return 2
+    fi
+  fi
+  "$@" > "$O/$name.txt" 2>&1 || return $?
+  if [ -n "$expected_binary" ]; then
+    digest=$(sha256sum "$O/$name.txt") || return 2
+    after=$(sha256sum "$1") || return 2
+    if [ "$after" != "$before" ]; then
+      echo "$1 changed during execution"
+      return 2
+    fi
+    printf '%s %s\n' "$expected_binary" "${digest%% *}" > "$O/.receipt_$name" || return 2
+  fi
+}
+
 r() {
   name=$1
   shift
@@ -176,10 +206,23 @@ r() {
     esac
   done
   echo "$name" >> "$O/executed.list" || exit 2
+  expected_binary=""
+  if [ -z "$only" ] && [ "$synthetic" -eq 0 ]; then
+    # All cases sharing a test program must use its first observed build.
+    key="${1##*/}"
+    case " $programs " in
+      *" $key "*) expected_binary=$(cat "$O/.program_$key") || exit 2 ;;
+      *)
+        binary=$(sha256sum "$1") || exit 2
+        expected_binary=${binary%% *}
+        printf '%s\n' "$expected_binary" > "$O/.program_$key" || exit 2
+        programs="$programs $key" ;;
+    esac
+  fi
   ran=$((ran + 1))
   if [ "$jobs" -le 1 ]; then
     start=$(date +%s)
-    "$@" > "$O/$name.txt" 2>&1
+    run_case "$@"
     code=$?
     [ $code -ne 0 ] && failed=$((failed + 1))
     echo "$name (exit $code, $(( $(date +%s) - start )) s): $(tail -1 "$O/$name.txt")"
@@ -192,7 +235,7 @@ r() {
   done
   (
     start=$(date +%s)
-    "$@" > "$O/$name.txt" 2>&1
+    run_case "$@"
     code=$?
     printf '%s\n' "$code" > "$O/.rc_$name"
     printf '%s\n' "$(( $(date +%s) - start ))" > "$O/.sec_$name"
@@ -216,9 +259,15 @@ r seen_player $S --part player "$@"
 r direct_history $S --part direct_history "$@"
 r direct_history_crowd $S --part direct_history_crowd "$@"
 # The game's shadow map of the whole level: on a level made there, and on two frames' (tools/rdc/rdc_static_shadow.py).
-if [ "$synthetic" -eq 1 ]; then
+if [ "$synthetic" -eq 1 ] || { [ ! -e ../captures/sun-map/street ] && [ ! -e ../captures/sun-map/beach ]; }; then
+  if [ "$synthetic" -eq 0 ] && want sun_map; then echo "sun_map: optional street and beach captures absent"; fi
   r sun_map ./build/sun_map_test.exe "$D" "$@"
 else
+  if want sun_map; then
+    for scene in street beach; do
+      [ -s "../captures/sun-map/$scene/globals.bin" ] || { echo "Incomplete sun_map fixture: $scene" >&2; exit 2; }
+    done
+  fi
   r sun_map ./build/sun_map_test.exe "$D" ../captures/sun-map/street ../captures/sun-map/beach "$@"
 fi
 # The game's mist as our rays find it, on its fog pass's volumes at the Mythril Mine's gate.
@@ -256,6 +305,7 @@ while [ -n "$active" ]; do
   prune_active
   [ -n "$active" ] && sleep 0.2
 done
+for key in $programs; do rm -f "$O/.program_$key"; done
 elapsed=$(( $(date +%s) - suite_start ))
 # A lost current fixture or a removed invocation must never silently reduce coverage.
 for test_name in $required; do
@@ -270,7 +320,21 @@ if [ "$ran" -eq 0 ]; then
 fi
 if [ $failed -eq 0 ]; then verdict="all $ran passed"; else verdict="$failed of $ran failed"; fi
 if [ -z "$only" ]; then
-  printf 'mode %s\nfailed %s\n' $mode $failed > "$O/run.txt"
+  summary="$O/.run.pending"
+  printf 'mode %s\nfailed %s\n' "$mode" "$failed" > "$summary" || exit 2
+  if [ "$synthetic" -eq 0 ] && [ "$failed" -eq 0 ]; then
+    printf 'reports sha256\n' >> "$summary" || exit 2
+    for case_name in $required; do
+      report="$O/$case_name.txt"
+      grep -q '[^[:space:]]' "$report" || { echo "Empty report: $case_name" >&2; exit 2; }
+      digest=$(sha256sum "$report") || exit 2
+      read -r binary original < "$O/.receipt_$case_name" || exit 2
+      [ "$original" = "${digest%% *}" ] || { echo "Report changed after execution: $case_name" >&2; exit 2; }
+      printf 'case.%s %s %s\n' "$case_name" "$binary" "$original" >> "$summary" || exit 2
+      rm -f "$O/.receipt_$case_name"
+    done
+  fi
+  mv -f "$summary" "$O/run.txt" || exit 2
   echo "$verdict (${elapsed} s, -j ${jobs})"
 else
   echo "$verdict (${elapsed} s, filtered; run.txt not written)"

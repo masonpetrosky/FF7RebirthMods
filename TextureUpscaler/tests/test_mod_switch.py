@@ -8,6 +8,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from rebirthtex.iostore_writer import write_container
+
 from TextureUpscaler.tools import mod_switch as mod
 
 
@@ -15,7 +18,7 @@ class SwitchTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.on, self.off = Path(tmp.name) / "on", Path(tmp.name) / "off"
+        self.on, self.off = Path(tmp.name) / "~mods", Path(tmp.name) / "~mods_disabled"
         self.on.mkdir()
         self.off.mkdir()
         for file in mod.pack(self.on, "Test"):
@@ -56,6 +59,17 @@ class SwitchTest(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             mod.switch("off", "Test")
         self.assertFalse(list(self.off.iterdir()))
+
+    def test_publication_cannot_replace_split_pack(self):
+        files = mod.pack(self.on, "Test")
+        mod.begin_switch(self.off / ".Test.switch.json", files)
+        files[-1].rename(self.off / files[-1].name)
+        for folder in (self.on, self.off):
+            with self.assertRaisesRegex(RuntimeError, "interrupted texture switch"):
+                write_container(folder / "Test.utoc", 1, [(bytes(12), b"replacement", None)])
+        self.assertFalse((self.on / "Test.utoc").exists())
+        mod.switch("on", "Test")
+        self.assert_pack(self.on)
 
     def test_resume_after_interruption(self):
         for action, src, dst in (("off", self.on, self.off), ("on", self.off, self.on)):

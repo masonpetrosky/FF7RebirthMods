@@ -31,6 +31,7 @@ directly in this folder. Session recovery uses `tools/session_files.py` for stag
 ## Build, Verification & Deployment
 - `tools/tests/test_portable.sh` runs the Linux CPU tests for renderer state, NPC motion and vegetation patching without a game installation or GPU.
 - `tools/cpu_tests.ps1` supplies local and CI test paths. `tools/native/command_list_test.cpp` checks callback state sent to Streamline and D3D12.
+- `tools/tests/test_build.ps1` runs CPU, DXIL and add-on loading checks on each Windows CI build, including the isolated release build.
 - `tools/check_fast.ps1` — ~10 s CPU-only pre-flight (lint, contracts, `TextureUpscaler` tests, CPU C++ tests, `load_trace`, static DXIL checks); its last line is the last finished CI run on main (a warning when that failed).
 - `tools/check_contracts.py` — Static invariants: include boundaries, INI/key registry, shipping shader hygiene, `common/links.hpp` `static_assert`s, DRED markers, and doc/map hygiene.
 - `tools/install.ps1` — Game-closed install of `Combined` (`FF7RebirthMods.addon64`; `-Lighting`: the build with the Ray Tracing part) with timestamped backup and `install-log.txt`.

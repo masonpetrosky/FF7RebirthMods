@@ -386,6 +386,9 @@ void Manager::Impl::Shutdown() {
   env_origin_read_ = false;
   env_base_frame_ = kNoFrame;
   light_batch_frame_ = environment_first_ = environment_built_ = kNoFrame;
+  first_build_ = {};
+  builds_this_frame_ = 0;
+  triangles_this_frame_ = 0;
   env_drawn_ = true;
   draw_blocks_.clear();
   kept_.clear();

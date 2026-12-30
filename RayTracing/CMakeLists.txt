@@ -109,7 +109,8 @@ endfunction()
 set(CAPTURE_MANAGER_SOURCES src/capture/capture_allocation.cpp src/capture/capture_resources.cpp src/capture/capture_diagnostics.cpp
                             src/capture/capture_submission.cpp src/capture/capture_manager.cpp src/capture/capture_generations.cpp
                             src/capture/capture_rebuilds.cpp src/capture/capture_environment.cpp src/capture/capture_readback.cpp
-                            src/capture/capture_fit.cpp src/capture/capture_draws.cpp src/capture/capture_meshlets.cpp
+                            src/capture/capture_fit.cpp src/capture/capture_draws.cpp src/capture/capture_draw_planning.cpp
+                            src/capture/capture_meshlets.cpp
                             src/capture/capture_scene.cpp)
 shader(kCaptureClearCounters capture/capture_cut.hlsl cs_6_0 ClearCounters)
 shader(kWindProbe geometry/wind_probe.hlsl cs_6_0 Main)

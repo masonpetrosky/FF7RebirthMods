@@ -29,6 +29,41 @@ bool TestBufferResize() {
   return old.expired();
 }
 
+// A discarded list never writes a marker. Keep its reference until device
+// teardown, even if every other slot has completed and been reused.
+bool TestAbandonedRecordings() {
+  using ff7r::gpu::Completion;
+  std::weak_ptr<int> abandoned;
+  {
+    Completion progress;
+    ff7r::gpu::RecordingPins<std::shared_ptr<int>> pins;
+    uint32_t words[Completion::kSlots]{};
+    auto resource = std::make_shared<int>(1);
+    abandoned = resource;
+    for (uint32_t i = 0; i < Completion::kSlots; ++i) {
+      const auto ticket = progress.Begin();
+      if (!ticket) return false;
+      pins.Pin(ticket, resource);
+    }
+    resource.reset();
+    for (int i = 0; i < 10000; ++i) {
+      progress.Poll(words);
+      pins.Collect(progress);
+      if (progress.Begin() || abandoned.use_count() != Completion::kSlots) return false;
+    }
+    words[1] = 2;
+    progress.Poll(words);
+    pins.Collect(progress);
+    const auto next = progress.Begin();
+    if (next != Completion::kSlots + 2 || progress.blocked != 0) return false;
+    pins.Pin(next, std::make_shared<int>(2));
+    progress.Poll(words);
+    pins.Collect(progress);
+    if (!progress.Full() || abandoned.use_count() != Completion::kSlots - 1 || !pins.slots[1]) return false;
+  }
+  return abandoned.expired();
+}
+
 int main() {
   using ff7r::gpu::Completion;
   Completion progress;
@@ -64,5 +99,6 @@ int main() {
   exhausted.issued = UINT32_MAX - 1;
   if (exhausted.Begin() != UINT32_MAX || exhausted.Begin()) return 10;
   if (!TestBufferResize()) return 11;
+  if (!TestAbandonedRecordings()) return 12;
   std::puts("RR completion checks passed");
 }

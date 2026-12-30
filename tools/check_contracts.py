@@ -534,6 +534,15 @@ def check_inventories() -> list[str]:
         else:
             cases.add(match[1])
     entries = inventory.read_text(encoding="utf-8").splitlines()
+    table = source_map.split("## Pass & Subsystem Map", 1)[-1].split("\n## ", 1)[0]
+    mapped = set()
+    for row in table.splitlines():
+        if row.startswith("| ") and "Active cases" not in row:
+            cells = row.split("|")
+            if len(cells) == 9:
+                mapped.update(re.findall(r"`([\w.-]+)`", cells[5]))
+    for name in sorted(mapped ^ cases):
+        errors.append(f"{name}: active renderer map and GPU inventory disagree")
     required = sum(" required" in line for line in entries)
     standalone = sum(line.endswith(" synthetic") for line in entries)
     for doc, phrase in (
