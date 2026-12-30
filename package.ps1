@@ -111,7 +111,8 @@ try {
   $zip = Join-Path $dist "$target-v$Version.zip"
   [IO.Compression.ZipFile]::CreateFromDirectory($stage, $pending)
   if ($combined) {
-    & "$PSScriptRoot\tools\check_combined_package.ps1" -Archive $pending -AddonSha256 $TestedAddonSha256 -Lighting:$Lighting
+    $guideHash = (Get-FileHash -LiteralPath $guide -Algorithm SHA256).Hash
+    & "$PSScriptRoot\tools\check_combined_package.ps1" -Archive $pending -AddonSha256 $TestedAddonSha256 -GuideSha256 $guideHash -Lighting:$Lighting
   }
   [IO.File]::Move($pending, $zip, $true)
   Get-Item -LiteralPath $zip

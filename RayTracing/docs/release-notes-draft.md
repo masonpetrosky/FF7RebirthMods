@@ -39,7 +39,7 @@ Other places are heavier. We measured these four openings on an earlier build wh
 - **Ray tracing**: shadows, ambient occlusion, reflections and global illumination, each with its own switch and its own Performance and Quality setting. A fresh profile has shadows and ambient occlusion ready when you switch to ray tracing. Global illumination and reflections together shade creases by themselves, without the ambient occlusion setting.
 - **Path tracing** (default, Performance): the sun, the lamps, bounced light and reflections traced together.
 
-With path tracing, reflections or global illumination on, bounced light comes from the rays, and lamps and fires light what is near them as strongly as they look. A room without lamps or windows of its own keeps part of the light the game's artists gave it. Light and shade are more distinct than in the game and some rooms are darker. **Bounced light** in the settings brightens them. In open daylight the difference can be small; rooms, vehicles, caves, faces and water change the most.
+With path tracing, reflections or global illumination on, bounced light comes from the rays, and lamps and fires light what is near them as strongly as they look. Where no light reaches, surfaces stay dark. **Bounced light** adjusts the strength of indirect light without changing the sun or lamps. To keep the original room lighting, select ray tracing with only shadows and ambient occlusion enabled.
 
 **F2** switches the chosen mode off and on while you play. The settings are in ReShade's window: Add-ons, FF7 Rebirth Mods, Ray Tracing and Path Tracing.
 

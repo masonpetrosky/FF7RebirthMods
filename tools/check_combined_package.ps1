@@ -3,6 +3,7 @@
 param(
   [Parameter(Mandatory)][string]$Archive,
   [ValidatePattern('\A[0-9a-fA-F]{64}\z')][string]$AddonSha256,
+  [ValidatePattern('\A[0-9a-fA-F]{64}\z')][string]$GuideSha256,
   [switch]$Lighting
 )
 $ErrorActionPreference = 'Stop'
@@ -23,14 +24,18 @@ $expected = @{
     DlssPreExposure = 1; JitterPhases = 32; DlssProbe = 0; DlssFgPresetB = 1; DlssFgHdrUiAlpha = 1
   }
   StreamingFix = @{ Load = 1; CachedLog = 1; QueueListFix = 1; UploadPagesKept = 64 }
-  VegetationAndHairFix = @{ Load = 1; Enabled = 1; ImportedOldSettings = 1; DumpShaders = 0 }
+  VegetationAndHairFix = @{
+    Load = 1; Enabled = 1; ImportedOldSettings = 1; DumpShaders = 0
+    SceneryThreshold = '0.40'; SceneryDitherStrength = '0.00'; SoftEdges = 1
+  }
 }
 if ($Lighting) {
   $expected.FrameLimit += @{ DynamicFG = 0; GeneratedFrameWeight = 25; DynamicVSync = 0 }
   $expected.FF7RebirthRayTracing = @{
     Load = 1; Enabled = 1; LightingMode = 2; ToggleKey = 113; RequireRayReconstruction = 1
     RtGi = 0; RtReflections = 0; SunShadows = 1; LocalShadows = 1; RtAo = 1
-    ShadowQuality = 0; AoQuality = 0; PathQuality = 0
+    GiQuality = 0; ReflectionQuality = 0; ShadowQuality = 0; AoQuality = 0; PathQuality = 0
+    Capture = 1; BouncedLight = '1.00'; AoRadius = 90; AoStrength = '0.80'
   }
 }
 
@@ -45,6 +50,7 @@ try {
     'FF7RebirthMods/dxcompiler.dll' = '518CCA724267F5D89E1AB5610B70CDCB29311ED65BB9F20CE956F451E7245238'
   }
   if ($AddonSha256) { $hashes['FF7RebirthMods.addon64'] = $AddonSha256 }
+  if ($GuideSha256) { $hashes['FF7RebirthMods/INSTALL.txt'] = $GuideSha256 }
   foreach ($file in $hashes.Keys) {
     $stream = $zip.GetEntry($file).Open()
     try {
