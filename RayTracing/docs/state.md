@@ -8,10 +8,10 @@ build notes below predate those changes.
 
 ## Lighting development build · 2026-12-29
 
-[Helicopter window](../../HANDOFF.md#chapter-14-helicopter-window-2026-12-29) passes both 4K motion checks
+[Helicopter window](../../docs/handoff-20261229.md#chapter-14-helicopter-window-2026-12-29) passes both 4K motion checks
 with moving lamps and area sampling. Both modes cost about 2 ms extra there against a 0.5 ms goal.
 
-[Lighting 0.1.3](../../HANDOFF.md#path-tracing-by-default-2026-12-29) keeps 0.1.2's sword and hair fixes.
+[Lighting 0.1.3](../../docs/handoff-20261229.md#path-tracing-by-default-2026-12-29) keeps 0.1.2's sword and hair fixes.
 In RT, Reflections controls water too. Adaptive FG remains opt-in at 25%.
 Nexus 2627 still has 0.1.0-exp1. [Setup](setup.txt), [settings](settings.md),
 [0.2.0 shadows and AO](archive/state-20261220.md).
@@ -61,22 +61,7 @@ does not fit the picture, the game lights itself. Leave `ExperimentalLighting=0`
 Lighting left the release on 2026-12-27 over cost. [Open work](../../HANDOFF.md#open).
 RTX 5070 Ti 16 GB, 4K HDR, DLSS Performance, RR 310.9.16 unless said otherwise.
 
-- [Mirrors have the game's mist](recon.md#the-games-mist-2026-12-27).
-- [Water shaders compile during the fade](recon.md#water-at-the-first-flight-transition-2026-12-26).
-- **Command lists (2026-12-26)** Fixed lifetime checks for frame generation and cancelled water draws.
-  GPU markers cover the last step of each recording, tested on NVIDIA and WARP.
-- **Live on `5efad7b`** Chapter 12 river RT Quality, 978/978 settled frames fit. Ship PT, 2x and 4x frame
-  generation. Streamline 2.8 skips the 8-bit UI pass, tested separately on D3D12.
-- **In the game, 2026-12-26:** F2 gives the game its own DLSS back and runs nothing of ours (`tools/check_lighting_key.py`);
-  the river and Kalm with the game's hidden passes left out (`SkipGamePasses`) look as with them drawn.
-- **Settings** (2026-12-25): all 81 RT combinations and both PT presets run exactly their passes
-  (`tools/check_lighting_modes.py`).
-- **Chapters 2 to 14** (2026-12-25): the opening of each, in the game's lighting, PT and RT by turns, some five minutes a
-  chapter (`tools/chapter_tour.py`). No crash in play. Our scene fits in 98.7 to 99.6% of the presents, the rest are loads
-  and fades. At most 13.3 GB of video memory. What our
-  scene lacks in the open (up to 2% of the picture) is single blades of grass.
-- **Also run:** frame generation, 1440p, every render size from Ultra Performance to DLAA, another upscaler (the game
-  keeps its light), RR 310.3.0 (preset D), no RenoDX.
+[December 25–27 validation](archive/state-history.md#december-2527-validation) covers the chapter tour, frame generation, settings and command lists.
 
 Chapter 12, 3 to 146 s, FG off, RenoDX on. Two runs on `2727c41` in opposite orders.
 `python tools/flight_table.py captures/compare/fixed_2727c41 --check-rr --check-docs`. Builds of 12-26 looked 2 fps

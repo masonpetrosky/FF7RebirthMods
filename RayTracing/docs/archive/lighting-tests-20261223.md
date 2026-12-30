@@ -6,7 +6,7 @@ light's, and some test names and switches are gone.
 
 All scene measurements here are local to a Steam build, one RTX 5070 Ti
 and one 4K HDR display. Keep the recordings and game data private.
-These are engineering trials during development. See [state](state.md)
+These are engineering trials during development. See [state](../state.md)
 for the delivery build and remaining limits.
 
 ## Comparing lighting
@@ -23,7 +23,7 @@ well as agreeing within 0.06 stop across the three controls. Inspect motion sepa
 Look at the images for subtitle changes, water, moving people and
 cutscene shadows before drawing conclusions from those counts.
 
-Use the capture controls in [settings](settings.md) to isolate the
+Use the capture controls in [settings](../settings.md) to isolate the
 bake, local reflections and direct lights. A game-only control keeps
 all three. The composite replay tests on real pixels that the game's own
 irradiance goes through unchanged and that ours, with the add-on's marker,
@@ -253,7 +253,7 @@ and `Albedo this window` in ReShade.log.
 
 Keep the save, add-ons, view and camera sequence fixed. The game
 control retains RR. Run `tools/cabin_sweep.py` from the project root
-as in [the capture instructions](../../tools/README.md). On compact
+as in [the capture instructions](../../../tools/README.md). On compact
 recordings, use `--compare GAME_FOLDER --match` to match each of 38 non-distant patches by normalized
 correlation over log2 luminance with a 0.35 nit offset. Search within
 0.14 s and 16 pixels of the control patch at 960×540. Keep correlation

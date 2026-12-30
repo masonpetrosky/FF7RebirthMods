@@ -37,6 +37,8 @@ inline void OnInitDevice(reshade::api::device*) {
   Background().Start();
 }
 inline void OnDestroyDevice(reshade::api::device*) {
+  if (const auto lost = Background().dropped())
+    Part("Common").Log(reshade::log::level::warning, "Background jobs dropped since load: " + std::to_string(lost));
   Background().Stop();
 }
 // After ReShade's register_addon, before any part loads: the thread starts before a part's init_device runs.

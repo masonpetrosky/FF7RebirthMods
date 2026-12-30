@@ -15,7 +15,7 @@ Checks structural invariants that are cheap to verify statically before building
      bytes, and every path
      listed in RayTracing/docs/map.md and tools/README.md exists on disk.
   8. Disk writes off the game's threads: no add-on source calls reshade::log::message or WritePrivateProfileString*
-     itself. They go through Part::Log, Part::WriteIniString and Part::SaveIniString (common/part.hpp), so the
+     itself. They go through Part::Log, Part::WriteIniString (common/part.hpp), so the
      add-on's background queue (common/background.hpp) can take a render callback's writes: a log line written in
      one cost 5-15 ms of a frame while the game streamed (2026-12-09).
 
@@ -348,6 +348,11 @@ DIRECT_WRITE_RE = re.compile(r"\b(reshade::log::message|WritePrivateProfileStrin
 
 def check_disk_writes() -> list[str]:
     errors: list[str] = []
+    part = (ROOT / "common/part.hpp").read_text(encoding="utf-8")
+    if part.count("WritePrivateProfileStringW(") != 1 or not re.search(
+        r"Background\(\)\.Save\([^;]*?WritePrivateProfileStringW\(", part, re.S
+    ):
+        errors.append("common/part.hpp: persist settings inside Background().Save")
     folders = [src_rel for _, src_rel, _ in MODS] + ["Combined/src", "common"]
     for folder in folders:
         for path in sorted((ROOT / folder).iterdir()):
@@ -359,7 +364,7 @@ def check_disk_writes() -> list[str]:
                 if found:
                     errors.append(
                         f"{path.relative_to(ROOT).as_posix()}:{number}: calls {found.group(1)} itself; use Part::Log, "
-                        "Part::WriteIniString or Part::SaveIniString (common/part.hpp)"
+                        "Part::WriteIniString (common/part.hpp)"
                     )
     return errors
 
@@ -427,6 +432,34 @@ def check_doc_and_map_hygiene() -> list[str]:
     return errors
 
 
+def check_inventories() -> list[str]:
+    """Keep active tool names discoverable and offline case names paired with their commands."""
+    errors = []
+    for folder, index in (("tools", "tools/README.md"), ("RayTracing/tools", "RayTracing/docs/map.md")):
+        text = (ROOT / index).read_text(encoding="utf-8")
+        for path in sorted((ROOT / folder).iterdir()):
+            if path.suffix in {".cpp", ".py", ".sh", ".ps1"} and path.name not in text:
+                errors.append(f"{folder}/{path.name}: document in {index}")
+    toggles = (ROOT / "RayTracing/src/capture_toggles.cpp").read_text(encoding="utf-8")
+    getter, separator, setter = toggles.partition("bool CaptureSetToggle(")
+    reads, writes = [set(re.findall(r'name == "(\w+)"', block)) for block in (getter, setter)]
+    if not separator or not reads or reads != writes:
+        errors.append(f"Capture toggles must support both reading and restoration: {sorted(reads ^ writes)}")
+    inventory = ROOT / "RayTracing/tools/gpu_cases.txt"
+    cases: set[str] = set()
+    for line in inventory.read_text(encoding="utf-8").splitlines():
+        match = re.fullmatch(r"(\w+) (required|archived)", line)
+        if not match or match[1] in cases:
+            errors.append(f"Bad or duplicate GPU inventory entry: {line}")
+        else:
+            cases.add(match[1])
+    commands = (inventory.parent / "run_tests.sh").read_text(encoding="utf-8")
+    invoked = set(re.findall(r"^\s*r(?:_on\s+\S+)?\s+(\w+)\s", commands, re.M))
+    for name in sorted(cases ^ invoked):
+        errors.append(f"{name}: GPU inventory and run_tests.sh disagree")
+    return errors
+
+
 def main() -> int:
     checks = [
         ("include boundaries", check_include_boundaries),
@@ -437,6 +470,7 @@ def main() -> int:
         ("DRED crash markers", check_dred_markers),
         ("disk writes off the game's threads", check_disk_writes),
         ("log lines the tools read", check_log_readers),
+        ("tool and GPU inventories", check_inventories),
         ("context & map hygiene", check_doc_and_map_hygiene),
     ]
     total_errors = 0

@@ -1,6 +1,19 @@
 # Repo-Wide Tools Index (`tools/`)
 
+[Developer guide](../docs/development.md) · [Renderer tools](../RayTracing/docs/map.md) · [Session safety](../CLAUDE.md#working-on-the-game)
+
+## Find a measurement
+
+| Task | Tools |
+|---|---|
+| Check continuous lighting and reconstruction | `tools/check_lighting_session.py` checks counters, guide coverage and fallback intervals. |
+| Inspect the Chapter 11 forest | `tools/forest_log.py` summarizes unfilmed runs. |
+| Check Chapter 14 generated frames | `tools/helicopter_fg.py` compares detail within presentation bursts. |
+| Check water | `tools/shoreline.py` measures contact, `tools/water_cost.py` reports pass cost and `tools/test_shoreline.py` checks the analysis. |
+| Check foliage | `tools/vegetation_depth.py` compares visible and traced depths, `tools/vegetation_motion.py` tracks motion and `tools/test_vegetation.py` tests the measurements. |
+
 ## Build, Verification & Deployment
+- `tools/cpu_tests.ps1` supplies local and CI test paths. `tools/command_list_test.cpp` checks callback state sent to Streamline and D3D12.
 - `tools/check_fast.ps1` — ~10 s CPU-only pre-flight (lint, contracts, `TextureUpscaler` tests, CPU C++ tests, `load_trace`, static DXIL checks); its last line is the last finished CI run on main (a warning when that failed).
 - `tools/check_contracts.py` — Static invariants: include boundaries, INI/key registry, shipping shader hygiene, `common/links.hpp` `static_assert`s, DRED markers, and doc/map hygiene.
 - `tools/install.ps1` — Game-closed install of `Combined` (`FF7RebirthMods.addon64`; `-Lighting`: the build with the Ray Tracing part) with timestamped backup and `install-log.txt`.

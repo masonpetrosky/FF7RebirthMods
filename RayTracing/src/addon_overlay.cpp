@@ -197,7 +197,7 @@ void DrawSettings(effect_runtime*) {
         std::min(column, ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize(label).x - ImGui::GetFrameHeight())));
     if (ImGui::SliderFloat(label, &v, low, high, format, ImGuiSliderFlags_AlwaysClamp))
       value.store(v, std::memory_order_relaxed);
-    if (ImGui::IsItemDeactivatedAfterEdit()) g_part.SaveIniString(key, std::to_wstring(v).c_str());
+    if (ImGui::IsItemDeactivatedAfterEdit()) g_part.WriteIniString(key, std::to_wstring(v).c_str());
     ImGui::SetItemTooltip("%s", tip);
   };
 
@@ -238,8 +238,8 @@ void DrawSettings(effect_runtime*) {
       g_ao_strength = kDefaultAoStrength;
       g_ao_radius = kDefaultAoRadius;
       p.SetQuality(kAo, false);
-      g_part.SaveIniString(L"AoStrength", std::to_wstring(kDefaultAoStrength).c_str());
-      g_part.SaveIniString(L"AoRadius", std::to_wstring(kDefaultAoRadius).c_str());
+      g_part.WriteIniString(L"AoStrength", std::to_wstring(kDefaultAoStrength).c_str());
+      g_part.WriteIniString(L"AoRadius", std::to_wstring(kDefaultAoRadius).c_str());
     }
     ImGui::TreePop();
   }
@@ -247,7 +247,7 @@ void DrawSettings(effect_runtime*) {
   ImGui::EndDisabled();
   if (before != p && g_requested.compare_exchange_strong(before, p)) {
     SaveChanges(before, p,
-                [](const wchar_t* key, int value) { g_part.SaveIniString(key, std::to_wstring(value).c_str()); });
+                [](const wchar_t* key, int value) { g_part.WriteIniString(key, std::to_wstring(value).c_str()); });
   }
   if (g_session_off || (LightingWanted() && g_rr_missing)) {
     auto why = RrMissingWhy();
@@ -267,7 +267,7 @@ void DrawSettings(effect_runtime*) {
   bool show_state = g_show_state.load(std::memory_order_relaxed);
   if (ImGui::Checkbox("Show lighting status", &show_state)) {
     g_show_state.store(show_state, std::memory_order_relaxed);
-    g_part.SaveIniString(L"ShowState", show_state ? L"1" : L"0");
+    g_part.WriteIniString(L"ShowState", show_state ? L"1" : L"0");
   }
   ImGui::SetItemTooltip("Show the current mode and any fallback in the top-left corner.");
 }

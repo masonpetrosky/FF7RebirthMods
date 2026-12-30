@@ -11,11 +11,10 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   lint:
-    if: github.ref_type != 'tag'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -30,7 +29,6 @@ jobs:
         run: python3 -m unittest discover -s TextureUpscaler/tests -v
 
   build:
-    if: github.ref_type != 'tag'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -49,24 +47,10 @@ jobs:
       - name: Run the offline tests that need no GPU
         shell: pwsh
         run: |
-          ./build.ps1 command_list_test rr_preset_test dynamic_fg_test bias_routine_test heap_views_test flat_table_test lighting_profile_test pass_times_test wind_views_test background_test pipeline_recipe_test recent_test method_hook_test shader_memory_test log_file_test load_trace
-          foreach ($exe in @(
-            './build/command_list_test.exe',
-            './build/NpcMotion/rr_preset_test.exe',
-            './build/NpcMotion/dynamic_fg_test.exe',
-            './build/NpcMotion/bias_routine_test.exe',
-            './build/NpcMotion/heap_views_test.exe',
-            './build/RayTracing/flat_table_test.exe',
-            './build/RayTracing/lighting_profile_test.exe',
-            './build/RayTracing/pass_times_test.exe',
-            './build/RayTracing/wind_views_test.exe',
-            './build/common/background_test.exe',
-            './build/common/pipeline_recipe_test.exe',
-            './build/common/recent_test.exe',
-            './build/common/method_hook_test.exe',
-            './build/common/shader_memory_test.exe',
-            './build/StreamingFix/log_file_test.exe'
-          )) {
+          $tests = & ./tools/cpu_tests.ps1
+          $targets = @($tests | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) })
+          ./build.ps1 @targets load_trace
+          foreach ($exe in $tests) {
             Write-Host "=== $exe ==="
             & $exe
             if ($LASTEXITCODE) { throw "$exe failed" }
@@ -99,6 +83,9 @@ jobs:
       # No artifact upload: this repository is public, and main can hold builds that are not released.
 
   release:
+    needs: [lint, build]
+    permissions:
+      contents: write
     if: github.ref_type == 'tag'
     runs-on: windows-latest
     steps:

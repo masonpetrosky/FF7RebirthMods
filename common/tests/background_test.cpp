@@ -9,6 +9,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <future>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -25,6 +26,32 @@ int main() {
     return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
   };
   const std::thread::id here = std::this_thread::get_id();
+
+  {
+    ff7r::BackgroundQueue q;
+    std::promise<void> entered, resume;
+    auto gate = resume.get_future();
+    int writes = 0, value = 0;
+    q.Start();
+    q.Post([&] {
+      entered.set_value();
+      gate.wait();
+    });
+    entered.get_future().wait();
+    for (int i = 0; i < 65537; ++i) q.Post([] {});
+    q.Save(L"option", [&] { value = 1; });
+    q.Save(L"option", [&] {
+      value = 2;
+      ++writes;
+    });
+    q.Save(L"other", [&] { ++writes; });
+    resume.set_value();
+    q.Flush();
+    check(q.dropped() == 1 && value == 2 && writes == 2, "settings coalesce and survive a full log queue");
+    q.Save(L"option", [&] { value = 3; });
+    q.Stop();
+    check(value == 3, "a later batch can save the same setting");
+  }
 
   {
     ff7r::BackgroundQueue q;

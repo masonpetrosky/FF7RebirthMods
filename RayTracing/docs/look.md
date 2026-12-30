@@ -72,7 +72,7 @@ White is what the camera shows as white, 1 / pre-exposure. A lamp's strength is 
 
 ## Open
 
-- **Chapter 14's helicopter window** passed the [motion checks](../../HANDOFF.md#chapter-14-helicopter-window-2026-12-29)
+- **Chapter 14's helicopter window** passed the [motion checks](../../docs/handoff-20261229.md#chapter-14-helicopter-window-2026-12-29)
   in RT and PT on 2026-12-29. [Bounced light from a partially visible lamp](recon.md#grain-through-the-helicopter-window-2026-12-29)
   caused the grain. The complete fix costs about 2 ms at the window, above the 0.5 ms
   goal. Two left grain on the wall. Try narrowing the area that gets four. Check the brief change on the

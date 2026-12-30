@@ -301,3 +301,23 @@ GitHub release, with this part off (`Load=0`), is a draft.
 Taken off the status page on 2026-12-29: since `72f7b0f`,
 [Kalm](../recon.md#weighing-the-first-lamp-samples-after-a-cut-2026-12-26) flickers less; the hair flash of Chapter 2 had
 no explanation then (the hair's sparks were cured on 2026-12-29).
+
+
+## December 25–27 validation
+
+- [Mirrors have the game's mist](../recon.md#the-games-mist-2026-12-27).
+- [Water shaders compile during the fade](../recon.md#water-at-the-first-flight-transition-2026-12-26).
+- **Command lists (2026-12-26)** Fixed lifetime checks for frame generation and cancelled water draws.
+  GPU markers cover the last step of each recording, tested on NVIDIA and WARP.
+- **Live on `5efad7b`** Chapter 12 river RT Quality, 978/978 settled frames fit. Ship PT, 2x and 4x frame
+  generation. Streamline 2.8 skips the 8-bit UI pass, tested separately on D3D12.
+- **In the game, 2026-12-26:** F2 gives the game its own DLSS back and runs nothing of ours (`tools/check_lighting_key.py`);
+  the river and Kalm with the game's hidden passes left out (`SkipGamePasses`) look as with them drawn.
+- **Settings** (2026-12-25): all 81 RT combinations and both PT presets run exactly their passes
+  (`tools/check_lighting_modes.py`).
+- **Chapters 2 to 14** (2026-12-25): the opening of each, in the game's lighting, PT and RT by turns, some five minutes a
+  chapter (`tools/chapter_tour.py`). No crash in play. Our scene fits in 98.7 to 99.6% of the presents, the rest are loads
+  and fades. At most 13.3 GB of video memory. What our
+  scene lacks in the open (up to 2% of the picture) is single blades of grass.
+- **Also run:** frame generation, 1440p, every render size from Ultra Performance to DLAA, another upscaler (the game
+  keeps its light), RR 310.3.0 (preset D), no RenoDX.

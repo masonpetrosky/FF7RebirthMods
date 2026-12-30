@@ -41,7 +41,7 @@ def format_of(source: str, start: str) -> re.Pattern[str]:
 
 
 SOURCES = Path(__file__).resolve().parents[1] / "src"
-WINDOW = format_of("addon.cpp", "Health: %u frames; ")
+WINDOW = format_of("addon_diagnostics.cpp", "Health: %u frames; ")
 RUN = format_of("addon_passes_gi.cpp", "Health: our light at the ")
 FRAME = format_of("addon_passes_gi.cpp", "Health, %s: frame ")
 STAMP = re.compile(r"^(\d\d:\d\d:\d\d:\d\d\d)")

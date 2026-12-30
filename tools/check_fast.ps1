@@ -48,10 +48,11 @@ function Invoke-Step([string]$Label, [scriptblock]$Body) {
 $root = Split-Path -Parent $PSScriptRoot
 Push-Location $root
 try {
+  $cpuTests = & "$root\tools\cpu_tests.ps1"
   if ($Build) {
-    $targets = @('command_list_test', 'rr_preset_test', 'bias_routine_test', 'heap_views_test', 'flat_table_test', 'lighting_profile_test', 'pass_times_test', 'background_test', 'closing_fault_test', 'pipeline_recipe_test', 'recent_test', 'method_hook_test',
-                 'shader_memory_test', 'log_file_test', 'frame_limit_test', 'streaming_fix_test', 'resolution_menu_test', 'load_trace', 'FF7RebirthMods', 'FF7RebirthModsLighting',
-                 'FF7RebirthAnisotropic', 'dynamic_fg_test')
+    $targets = @($cpuTests | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) })
+    $targets += @('frame_limit_test', 'streaming_fix_test', 'resolution_menu_test', 'load_trace',
+                  'FF7RebirthMods', 'FF7RebirthModsLighting', 'FF7RebirthAnisotropic')
     if ($ShowOutput) {
       Invoke-Step 'build CPU test & Combined targets' { & "$root\build.ps1" @targets }
     } else {
@@ -66,33 +67,8 @@ try {
   if ($ShowOutput) { $utArgs += '-v' }
   Invoke-Step 'TextureUpscaler format tests' { & python @utArgs }
 
-  $cpuTests = @(
-    'build\command_list_test.exe',
-    'build\NpcMotion\rr_preset_test.exe',
-    'build\NpcMotion\dynamic_fg_test.exe',
-    'build\NpcMotion\bias_routine_test.exe',
-    'build\NpcMotion\heap_views_test.exe',
-    'build\RayTracing\flat_table_test.exe',
-    'build\RayTracing\lighting_profile_test.exe',
-    'build\RayTracing\pass_times_test.exe',
-    'build\common\background_test.exe',
-    'build\common\closing_fault_test.exe',
-    'build\common\pipeline_recipe_test.exe',
-    'build\common\recent_test.exe',
-    'build\common\method_hook_test.exe',
-    'build\StreamingFix\log_file_test.exe'
-  )
-  foreach ($exe in $cpuTests) {
-    if (-not (Test-Path $exe)) {
-      throw "Missing $exe (re-run with -Build)"
-    }
-    Invoke-Step (Split-Path -Leaf $exe) { & $exe }
-  }
-
   # What a shader container answered, remembered (common/dxc.hpp): the name search always; the reflection's questions
   # too where dxcompiler and captured shader containers are (git-ignored, so not in CI).
-  $memoryTest = 'build\common\shader_memory_test.exe'
-  if (-not (Test-Path $memoryTest)) { throw "Missing $memoryTest (re-run with -Build)" }
   $memoryArgs = @()
   $dxcLine = Select-String -Path 'build\CMakeCache.txt' -Pattern '^DXC_EXE:FILEPATH=(.+)$' -ErrorAction SilentlyContinue
   if ($dxcLine) {
@@ -104,7 +80,12 @@ try {
       Write-Host '[skip] shader reflection on game captures (no shader dumps). Running the synthetic tests.'
     }
   }
-  Invoke-Step 'shader_memory_test.exe' { & $memoryTest @memoryArgs }
+  foreach ($exe in $cpuTests) {
+    if (-not (Test-Path $exe)) { throw "Missing $exe (re-run with -Build)" }
+    $testArgs = @()
+    if ((Split-Path -Leaf $exe) -eq 'shader_memory_test.exe') { $testArgs = $memoryArgs }
+    Invoke-Step (Split-Path -Leaf $exe) { & $exe @testArgs }
+  }
 
   # The searches in the game's executable (FrameLimit's and StreamingFix's game_code.hpp), where the game is installed
   # (so not in CI): after a patch of the game they say at once which add-on no longer finds its place. The executable
@@ -130,6 +111,8 @@ try {
     Invoke-Step 'vegetation capture tests' { & $sessionPython tools\test_vegetation.py }
     Invoke-Step 'river contact tests' { & $sessionPython tools\test_shoreline.py }
     Invoke-Step 'pickup switch capture tests' { & $sessionPython NpcMotion\tools\test_pickup_switch.py }
+  } else {
+    Write-Host '[skip] Session and image analysis tests require FF7REBIRTH_PYTHON or the shared analysis environment.'
   }
 
   $shaderDirs = @(
@@ -138,6 +121,7 @@ try {
     @{ Dir = 'build\VegetationAndHairFix\shaders'; Extra = @('--all') }
   )
   foreach ($s in $shaderDirs) {
+    if ($Build -and -not (Test-Path $s.Dir)) { throw "Missing shader output: $($s.Dir)" }
     if (Test-Path $s.Dir) {
       $shaderArgs = @('RayTracing\tools\check_shaders.py', '--shader-dir', $s.Dir, '--fail-on-f64') + $s.Extra
       if (-not $ShowOutput) { $shaderArgs += '--quiet' }

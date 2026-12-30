@@ -247,8 +247,8 @@ does not see. `closing_fault_test` holds the five cases; `game.py close` reads t
      the game streams. A part's lines written from a render callback were the frame spikes of a run's first seconds
      (Ray Tracing's "A lamp (N)" lines, up to 256 a session: 21 ms for two of them in one SampleGI callback; the
      ten-second window's forty lines 2.5-5.3 ms of a present; the `LastSky` settings write 6 ms). `Part::Log` and
-     `Part::SaveIniString` now post their write to the add-on's one `BackgroundQueue`, whose thread writes them in the
-     order posted. The thread lives while a device does: `PartsMain` and `CombinedMain` register `init_device`
+     `Part::WriteIniString` now post their write to the add-on's one `BackgroundQueue`, which preserves log order and
+     coalesces pending settings by file, section and key. Settings survive log overflow. The thread lives while a device does: `PartsMain` and `CombinedMain` register `init_device`
      (`Start`, counted) and `destroy_device` (`Stop`: drains and joins) before any part registers its own, so the
      thread is gone, and the C runtime's hold of the DLL with it, before ReShade unloads the add-on after its last
      device; with no thread (before the first device, after the last, a failed start) a job runs in the caller, as

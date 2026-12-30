@@ -302,11 +302,7 @@ int ReadIniInt(const char* key, int fallback) {
 }
 
 float ReadIniFloat(const char* key, float fallback) {
-  try {
-    return std::stof(ReadIniString(key, std::to_wstring(fallback).c_str()));
-  } catch (...) {
-    return fallback;
-  }
+  return g_part.ReadIniFloat(Widen(key).c_str(), fallback);
 }
 
 void WriteIni(const char* key, const std::wstring& value) {
@@ -1898,18 +1894,6 @@ void OnPresent(command_queue*, swapchain*, const rect*, const rect*, uint32_t, c
   }
 }
 
-void OnSettingsChanged() {
-  for (int group = 0; group < kGroupCount; ++group) {
-    auto& options = g_config.groups[group];
-    options.threshold = Round2(options.threshold);
-    options.dither_strength = Round2(options.dither_strength);
-    WriteIniFloat(kThresholdKeys[group], options.threshold);
-    WriteIniFloat(kDitherKeys[group], options.dither_strength);
-  }
-  WriteIni("SoftEdges", g_config.soft_edges ? L"1" : L"0");
-  g_options_apply_at_ms = NowMs() + 300;
-}
-
 void OnOverlay(effect_runtime*) {
   if (g_old_version_loaded != nullptr)
     ImGui::TextColored(ImVec4(1, 0.4f, 0.4f, 1), "Delete %s (this add-on's former name) and restart.",
@@ -1933,6 +1917,7 @@ void OnOverlay(effect_runtime*) {
     if (group == kCharacters) {
       if (ImGui::Checkbox("Soft edges", &g_config.soft_edges)) {
         g_soft_active = g_config.soft_edges;
+        WriteIni("SoftEdges", g_config.soft_edges ? L"1" : L"0");
         changed = true;
       }
       ImGui::SetItemTooltip(
@@ -1941,15 +1926,19 @@ void OnOverlay(effect_runtime*) {
     }
     if (!soft) {
       changed |= ImGui::SliderFloat("Opacity threshold", &options.threshold, 0.05f, 0.95f, "%.2f");
+      if (ImGui::IsItemDeactivatedAfterEdit()) WriteIniFloat(kThresholdKeys[group], options.threshold);
       ImGui::SetItemTooltip(
           "Pixels more opaque than this are drawn.\nLower = fuller hair and leaves, higher = thinner. Default %.2f.",
           kDefaults[group].threshold);
       changed |= ImGui::SliderFloat("Dither strength", &options.dither_strength, 0.0f, 1.0f, "%.2f");
+      if (ImGui::IsItemDeactivatedAfterEdit()) WriteIniFloat(kDitherKeys[group], options.dither_strength);
       ImGui::SetItemTooltip("0 = no dithering (clean alpha test). 1 = the game's original dithering. Default %.2f.",
                             kDefaults[group].dither_strength);
       ImGui::BeginDisabled(options.original());
       if (ImGui::Button("Game's dithering")) {
         options = {0.5f, 1.0f};
+        WriteIniFloat(kThresholdKeys[group], options.threshold);
+        WriteIniFloat(kDitherKeys[group], options.dither_strength);
         changed = true;
       }
       ImGui::EndDisabled();
@@ -1971,11 +1960,23 @@ void OnOverlay(effect_runtime*) {
   }
   ImGui::Spacing();
   if (ImGui::Button("Reset to defaults")) {
-    for (int group = 0; group < kGroupCount; ++group) g_config.groups[group] = kDefaults[group];
+    for (int group = 0; group < kGroupCount; ++group) {
+      g_config.groups[group] = kDefaults[group];
+      WriteIniFloat(kThresholdKeys[group], kDefaults[group].threshold);
+      WriteIniFloat(kDitherKeys[group], kDefaults[group].dither_strength);
+    }
+    g_soft_active = true;
+    WriteIni("SoftEdges", L"1");
     g_config.soft_edges = true;
     changed = true;
   }
-  if (changed) OnSettingsChanged();
+  if (changed) {
+    for (auto& options : g_config.groups) {
+      options.threshold = Round2(options.threshold);
+      options.dither_strength = Round2(options.dither_strength);
+    }
+    g_options_apply_at_ms = NowMs() + 300;
+  }
 
   ImGui::Spacing();
   if (g_patcher_failed) ImGui::TextColored(ImVec4(1, 0.4f, 0.4f, 1), "Patching disabled: %s", g_patcher_error.c_str());

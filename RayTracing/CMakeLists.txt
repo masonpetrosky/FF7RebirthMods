@@ -359,7 +359,7 @@ endif()
 
 # The add-on's code as a part (FF7RebirthMods' docs/one-addon.md, step 3b): an object library, every object kept, for
 # this add-on and the combined one; what links it gets the shared headers.
-add_library(RayTracingPart OBJECT src/addon.cpp src/addon_pipelines.cpp src/addon_lists.cpp
+add_library(RayTracingPart OBJECT src/addon.cpp src/addon_diagnostics.cpp src/addon_settings.cpp src/capture_toggles.cpp src/addon_pipelines.cpp src/addon_lists.cpp
             src/addon_passes_env.cpp src/addon_passes_gi.cpp src/addon_passes_draws.cpp src/addon_passes_lights.cpp
             src/addon_overlay.cpp src/frame_capture.cpp
             src/draw_pipelines.cpp src/dxil_names.cpp src/composite_patch.cpp src/gi.cpp src/mist.cpp src/sun_map.cpp src/probes.cpp
@@ -402,6 +402,8 @@ target_include_directories(lighting_profile_test PRIVATE src ..)
 # The sun's pass's times and spikes on given times (tests/pass_times_test.cpp).
 add_executable(pass_times_test tests/pass_times_test.cpp)
 target_include_directories(pass_times_test PRIVATE src)
+add_executable(device_startup_test tests/device_startup_test.cpp)
+target_include_directories(device_startup_test PRIVATE src)
 add_executable(wind_views_test tests/wind_views_test.cpp)
 target_include_directories(wind_views_test PRIVATE src ..)
 

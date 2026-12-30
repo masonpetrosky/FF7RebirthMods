@@ -2,7 +2,7 @@
 # Runs offline tests (docs/plan.md says what each one checks) on the capture dumps in captures/, after build.ps1.
 # Each test's whole output goes to build/test_output/<name>.txt and its last line is printed here with its exit code.
 # Extra arguments go to the GPU tests (--gbv: GPU-based validation, required before committing RayTracing/src/ changes).
-# A test whose captured inputs are gone is skipped, by name, and is no failure (tools/inputs_gone.sh: what stands in).
+# Archived tests may skip lost captures. Missing required cases fail the run (tools/gpu_cases.txt).
 # Options:
 #   -j N | -jN            parallel worker slots (or JOBS=N; default 4, 1 for serial)
 #   --only a,b            run only the named test(s) (repeatable; skips run.txt so baselines stay whole)
@@ -10,7 +10,10 @@
 #   -h | --help           show usage and exit
 # A full run writes run.txt (mode and failure count) at the end, which tools/test_baseline.py save|diff reads.
 
-ALL_TESTS="probes probes_rr pt_reference pt_lamps composite manager sun local_shadow direct_light local_shadow_f7739 ao albedo shadow_group masked_scene masked_scene_lists keep flat_group rt draws survey masks cut cut_flat decode flat_table pass_times frame_capture fit_seen probe_memory shot_lights seen_light seen_player direct_history direct_history_crowd sun_map mist water_detail meshlet_props prop_masks prop_masks_f19959 strands lighting_profile sss_guide blur_guide motion_blur view_layout lamps draw_pipelines pass direct_light_hlsl"
+inventory="$(dirname "$0")/gpu_cases.txt"
+ALL_TESTS=$(awk '{printf "%s%s", (NR > 1 ? " " : ""), $1}' "$inventory") || exit 2
+required=$(awk '$2 == "required" {print $1}' "$inventory") || exit 2
+[ -n "$required" ] || exit 2
 
 jobs=${JOBS:-4}
 only=""
@@ -107,7 +110,8 @@ resolve_python() {
 }
 PY=$(resolve_python)
 
-mkdir -p "$O"
+mkdir -p "$O" || exit 2
+: > "$O/executed.list" || exit 2
 rm -f "$O"/.rc_* "$O"/.sec_*
 if [ -z "$only" ]; then
   rm -f "$O"/*.txt
@@ -192,6 +196,7 @@ r() {
     echo "$name (skipped: no data in $gone)"
     return 0
   fi
+  echo "$name" >> "$O/executed.list" || exit 2
   ran=$((ran + 1))
   if [ "$jobs" -le 1 ]; then
     start=$(date +%s)
@@ -396,6 +401,13 @@ elapsed=$(( $(date +%s) - suite_start ))
 if [ "$skipped" -gt 0 ]; then
   echo "$skipped skipped, their inputs gone: tools/rdc/replay_capture_set.py runs these tests on the fresh captures"
 fi
+# A lost current fixture or a removed invocation must never silently reduce coverage.
+for test_name in $required; do
+  if want "$test_name" && ! grep -Fxq "$test_name" "$O/executed.list"; then
+    echo "Required test did not run: $test_name" >&2
+    failed=$((failed + 1))
+  fi
+done
 if [ $failed -eq 0 ]; then verdict="all $ran passed"; else verdict="$failed of $ran failed"; fi
 if [ -z "$only" ]; then
   printf 'mode %s\nfailed %s\nskipped %s\n' $mode $failed $skipped > "$O/run.txt"

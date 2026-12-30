@@ -86,9 +86,9 @@ try {
       $cppFiles = @(if ($Paths.Count -gt 0) {
         $Paths | Where-Object { $_ -match '\.(cpp|hpp|h)$' -and (Test-Path $_) }
       } else {
-        Get-ChildItem -Recurse -File -Include *.cpp,*.hpp,*.h |
-          Where-Object { $_.FullName -notmatch '\\(build|third_party|captures|gamedata|dist|\.venv)\\' } |
-          ForEach-Object { $_.FullName.Replace($PSScriptRoot + '\', '') }
+        git ls-files --cached --others --exclude-standard -- '*.cpp' '*.hpp' '*.h' ':!third_party' |
+          Where-Object { Test-Path -LiteralPath $_ }
+        if ($LASTEXITCODE) { throw 'Cannot enumerate C++ sources' }
       })
       if ($cppFiles.Count -gt 0) {
         Write-Host ("=== clang-format ({0} files) ===" -f $cppFiles.Count) -ForegroundColor Cyan

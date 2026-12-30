@@ -20,7 +20,9 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <map>
 #include <mutex>
+#include <string>
 #include <system_error>
 #include <thread>
 #include <utility>
@@ -52,6 +54,27 @@ class BackgroundQueue {
       if (!stopping_) {
         if (jobs_.size() < kMost) jobs_.push_back(std::move(job));
         else ++dropped_;
+        lock.unlock();
+        wake_.notify_one();
+        return;
+      }
+    }
+    job();
+  }
+
+  // Settings have a finite set of keys and must survive diagnostic overflow.
+  // deque push_back preserves references. Forget them when a batch leaves the lock.
+  void Save(std::wstring key, Job job) {
+    if (running_.load(std::memory_order_acquire)) {
+      std::unique_lock lock(mutex_);
+      if (!stopping_) {
+        auto& slot = pending_[std::move(key)];
+        if (slot) {
+          *slot = std::move(job);
+        } else {
+          jobs_.push_back(std::move(job));
+          slot = &jobs_.back();
+        }
         lock.unlock();
         wake_.notify_one();
         return;
@@ -146,6 +169,7 @@ class BackgroundQueue {
           }
         }
         if (jobs_.empty()) return;  // stopping, and everything done
+        pending_.clear();
         batch.swap(jobs_);
         busy_ = true;
       }
@@ -157,6 +181,7 @@ class BackgroundQueue {
   std::mutex mutex_;
   std::condition_variable wake_, idle_;
   std::deque<Job> jobs_;
+  std::map<std::wstring, Job*> pending_;
   Job alarm_;
   Clock::time_point alarm_at_{};
   std::thread thread_;

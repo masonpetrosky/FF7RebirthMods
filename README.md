@@ -55,8 +55,12 @@ Visual Studio 2022 or newer with the C++ x64 tools (CMake and Ninja come with it
 ```
 
 For offline lighting tests use `RayTracing\build.ps1` and see `RayTracing\tests`. The
-Texture Upscaler is Python; see its README. A tag `<Mod>-v<version>`, such as `NpcMotion-v0.2.0`, builds that mod
-on GitHub and publishes its zip as a release.
+Texture Upscaler is Python; see its README. A tag `<Mod>-v<version>`, such as `NpcMotion-v0.2.0`, runs verification on that commit before building and publishing the requested release.
+
+## Development
+
+Use the [developer guide](docs/development.md) to build, choose tests and locate the relevant code.
+The [tools index](tools/README.md) covers shared utilities and the [lighting map](RayTracing/docs/map.md) covers renderer passes.
 
 ## Layout
 

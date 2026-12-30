@@ -1,4 +1,13 @@
-# Lighting tests for Combined 0.3.0
+# Lighting development tests
+
+[Current status](state.md) · [Offline regression cases](../../docs/development.md#offline-lighting)
+
+| Question | Evidence |
+|---|---|
+| What changes when the camera moves? | [Faces and cuts](#faces-hair-and-camera-cuts), [dense rooms](#dense-rooms-and-moving-cameras), [flight](#chapter-12-flight) |
+| How do water contacts behave? | [River](#chapter-12-river-contacts-2026-12-30), [shoreline](#shoreline-fade-2026-12-29), [material reuse](#water-material-reuse-2026-12-29) |
+| Which foliage casts shadows? | [Mask coverage](#environment-mask-coverage-2026-12-29), [palm motion](#costa-palms-in-wind-2026-12-29), [wind](#wind-and-the-traced-silhouette-2026-12-29) |
+| How can I reproduce a result? | [Replay](#replaying-the-december-23-captures), [mode checks](#final-mode-checks), [RR recovery](#recovery-when-ray-reconstruction-stops) |
 
 All scene measurements here are local to a Steam build, one RTX 5070 Ti
 and one 4K HDR display. Keep the recordings and game data private.

@@ -61,17 +61,15 @@ struct Part {
     return text;
   }
 
-  // False when the file could not be written.
-  bool WriteIniString(const wchar_t* key, const wchar_t* value) const {
-    return WritePrivateProfileStringW(section.c_str(), key, value, ini.c_str()) != FALSE;
-  }
-
-  // The same for a value the part saves by itself while the game runs (no key press, no overlay): written by the
-  // background thread, as the file's rewrite takes milliseconds of the caller.
-  void SaveIniString(const wchar_t* key, const wchar_t* value) const {
-    Background().Post([section = section, ini = ini.wstring(), key = std::wstring(key), value = std::wstring(value)] {
-      WritePrivateProfileStringW(section.c_str(), key.c_str(), value.c_str(), ini.c_str());
-    });
+  // Before device startup (including migration) Save runs synchronously. During play
+  // only the newest pending value for a given file, section and key needs writing.
+  void WriteIniString(const wchar_t* key, const wchar_t* value) const {
+    auto id = ini.wstring() + L"\n" + section + L"\n" + key;
+    Background().Save(std::move(id),
+                      [section = section, ini = ini.wstring(), key = std::wstring(key), value = std::wstring(value)] {
+                        if (!WritePrivateProfileStringW(section.c_str(), key.c_str(), value.c_str(), ini.c_str()))
+                          reshade::log::message(reshade::log::level::warning, "Could not save add-on settings");
+                      });
   }
 
   // `fallback` when the key is missing or not a finite number.
