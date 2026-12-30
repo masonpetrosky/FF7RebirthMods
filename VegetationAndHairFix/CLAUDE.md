@@ -19,5 +19,5 @@ On overflow the current pipeline stays in use. Settings rebuilds retain one dirt
 
 ## Build, Test & Invariants
 - Build: `..\build.ps1 FF7RebirthVegetationAndHairFix dxilpatch softedges_test patch_worker_test` (or `FF7RebirthMods` for Combined).
-- Verify: `..\tools\check_fast.ps1` (contracts, `load_trace`, and `check_shaders.py --all --shader-dir build\VegetationAndHairFix\shaders --fail-on-f64`); run `build\VegetationAndHairFix\softedges_test.exe` after editing `soft_edges.*`.
+- From the module directory, run `..\tools\check_fast.ps1 -Build` (contracts, `load_trace`, and `check_shaders.py --all --shader-dir build\VegetationAndHairFix\shaders --fail-on-f64`); run `build\VegetationAndHairFix\softedges_test.exe` after editing `soft_edges.*`.
 - Contracts: shaders compile with pinned `third_party/dxc/release` (SDK fallback); `..\package.ps1 VegetationAndHairFix` bundles `dxcompiler.dll`; check `..\docs\keys.md` before changing default hotkeys.

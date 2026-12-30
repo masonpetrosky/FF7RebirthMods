@@ -153,6 +153,31 @@ def test_save_recovery(root):
             wake.assert_not_called()
 
         source.write_bytes(b"x" * game.SAVE_TIME + (43).to_bytes(8, "little"))
+        # Neither rejected staging nor a failed ShellExecute owns a game
+        # that the player starts independently in the attribution window.
+        for invalid_profile in (True, False):
+            request = SimpleNamespace(save=None, device_profile="invalid" if invalid_profile else None)
+            with (
+                patch.object(game.os, "startfile", side_effect=OSError, create=True) as launch,
+                patch.object(game, "wake_screen"),
+                raises(ValueError if invalid_profile else OSError),
+            ):
+                game.start(request)
+            assert launch.call_count == int(not invalid_profile)
+            failed = game.read_marker()
+            assert failed["saves"] and not failed.get("asked") and not game.launch_pending(failed)
+            with (
+                patch.object(game, "game_running", return_value=True),
+                patch.object(game, "game_pids", return_value=[123]),
+                patch.object(game, "process_created", return_value=game.time.time()),
+                patch.object(game, "game_windows") as windows,
+            ):
+                assert game.close(SimpleNamespace(put_back=True)) == 1
+                windows.assert_not_called()
+            assert game.settle_saves()
+        with patch.object(game, "launches_asked", return_value=[]):
+            assert game.launch_pending({"dispatching": game.time.time()})
+
         args.launch_timeout = 1
         with (
             patch.object(game.os, "startfile", create=True) as launch,

@@ -134,10 +134,8 @@ else
       case ",$only," in
         *,direct_light,*) ;;
         *)
-          if [ ! -f "$O/direct_f9367_srgb.f32" ]; then
-            echo "note: including direct_light (prerequisite for direct_light_hlsl)"
-            only="$only,direct_light"
-          fi
+          echo "note: including direct_light (prerequisite for direct_light_hlsl)"
+          only="$only,direct_light"
           ;;
       esac
       ;;
@@ -163,6 +161,7 @@ failed=0
 ran=0
 skipped=0
 active=""
+direct_status=skipped
 
 reap_one() {
   entry=$1
@@ -171,6 +170,7 @@ reap_one() {
   wait "$r_pid" 2>/dev/null
   code=$(cat "$O/.rc_$r_name" 2>/dev/null)
   [ -z "$code" ] && code=1
+  if [ "$r_name" = direct_light ]; then direct_status=$code; fi
   sec=$(cat "$O/.sec_$r_name" 2>/dev/null)
   [ -z "$sec" ] && sec=0
   rm -f "$O/.rc_$r_name" "$O/.sec_$r_name"
@@ -211,12 +211,18 @@ r() {
     echo "$name (skipped: no data in $gone)"
     return 0
   fi
+  if [ "$name" = direct_light ]; then
+    # The numpy consumer may only see planes produced by this invocation.
+    rm -f "$O/direct_f9367_srgb.f32" "$O/direct_f9367_lamps.f32" "$O/direct_f9367_sun.f32" \
+      "$O/direct_f9367_shadowed.f32" || exit 2
+  fi
   echo "$name" >> "$O/executed.list" || exit 2
   ran=$((ran + 1))
   if [ "$jobs" -le 1 ]; then
     start=$(date +%s)
     "$@" > "$O/$name.txt" 2>&1
     code=$?
+    if [ "$name" = direct_light ]; then direct_status=$code; fi
     [ $code -ne 0 ] && failed=$((failed + 1))
     echo "$name (exit $code, $(( $(date +%s) - start )) s): $(tail -1 "$O/$name.txt")"
     return
@@ -411,7 +417,12 @@ elif want direct_light_hlsl; then
       *) break ;;
     esac
   done
-  if [ -z "$PY" ]; then
+  if [ "$direct_status" = skipped ]; then
+    skipped=$((skipped + 1))
+    echo "direct_light_hlsl (skipped: missing direct_light inputs)"
+  elif [ "$direct_status" != 0 ]; then
+    echo "direct_light_hlsl blocked by direct_light failure" >&2
+  elif [ -z "$PY" ]; then
     echo "direct_light_hlsl (exit 2, 0 s): python not found (set PYTHON or install Tools/Python/analysis)"
     failed=$((failed + 1))
     ran=$((ran + 1))

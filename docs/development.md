@@ -81,6 +81,8 @@ and `build/saves_kept` together until restoration is verified. If a marker is mi
 backups and resolve that loss first. Older checkouts have no shared reservation, so finish pending
 sessions there before switching. The updated runner adopts an older local marker on first locked use.
 
+Graphics profile validation happens before dispatch. A pending `dispatching` timestamp delays recovery
+but grants no permission to close a process. Only a successful Steam dispatch publishes a new request.
 If Steam is still starting or a launch has just completed, recovery keeps the marker and backup.
 Let the launch resolve, then retry `python tools/game.py close --put-back` only if the session is yours
 and nobody has played since. An unlogged request can keep recovery pending for 90 seconds.
@@ -115,6 +117,8 @@ into its `FF7RebirthMods` subfolder if backed up. Remove only files confirmed ne
 With the game closed, build in `RayTracing` using `./build.ps1`. From that folder in Git Bash run
 `bash tools/run_tests.sh --gbv && python tools/test_baseline.py diff`. Review differences
 against the prior build before replacing any baseline. Use `--only name` for iteration.
+The archived `--only direct_light_hlsl` comparison also runs its producer, `direct_light`. It consumes
+only newly generated planes after the producer succeeds.
 A pass establishes the assertions in those cases. Renderer startup, frame pacing, image quality
 and exit still need live checks.
 

@@ -510,6 +510,30 @@ def prepare_replay(args, previous):
     return saves
 
 
+def dispatch_replay(args, saves, previous):
+    """Only a successful Steam dispatch can confer ownership of a later process."""
+    launch = {"saves": saves}
+    if args.save:
+        launch["staged_slot"] = read_marker()["staged_slot"]
+    if getattr(args, "device_profile", None):
+        stage_device_profile(args.device_profile)
+    wake_screen()
+    if game_running():
+        raise RuntimeError("Game started during staging. Left it alone and retained recovery data.")
+    started = time.time()
+    # A crash during ShellExecute must delay recovery, but cannot authorize
+    # close. The owner record remains until the profile has been restored.
+    write_marker({**launch, "dispatching": started})
+    try:
+        os.startfile(STEAM_URL)
+    except OSError:
+        write_marker(launch)
+        raise
+    launch["asked"] = [t for t in previous.get("asked", []) if started - t < 86400.0] + [started]
+    write_marker(launch)
+    return started
+
+
 @session_lock()
 def start(args):
     if game_running():
@@ -526,24 +550,13 @@ def start(args):
     if launch_pending(previous):
         print("Steam can still start the previous session. Nothing started.")
         return 1
-    started = time.time()
     if "saves" in previous:
         print(f"previous session's saves pending in {SAVES_KEPT}: nothing started")
         return 1
     saves = prepare_replay(args, previous)
     if saves is None:
         return 1
-    # The request goes into the marker before Steam has it: whatever Steam makes of it, and whenever, is this
-    # script's (a day's requests are kept: Steam's log ties a late game to the one it came from).
-    wake_screen()
-    asked = [t for t in read_marker().get("asked", []) if started - t < 86400.0] + [started]
-    launch = {"asked": asked, "saves": saves}
-    if args.save:
-        launch["staged_slot"] = read_marker()["staged_slot"]
-    write_marker(launch)
-    if getattr(args, "device_profile", None):
-        stage_device_profile(args.device_profile)
-    os.startfile(STEAM_URL)
+    started = dispatch_replay(args, saves, previous)
     print(f"{now()} started through Steam", flush=True)
     if not wait_for_process(started, args.launch_timeout):
         return 1
@@ -613,6 +626,8 @@ def exit_crash(asked):
 
 
 def launch_pending(marker):
+    if "dispatching" in marker:
+        marker = {"asked": [marker["dispatching"]]}
     # Steam may still be starting up before the first line appears in its log.
     asked = marker.get("asked", [])
     if not asked:
@@ -631,6 +646,7 @@ def settle_saves():
         return False
     kept = marker.pop("saves", None)
     if kept is not None:
+        marker.pop("dispatching", None)
         pending = marker.pop("pending_copy", None)
         if pending and kept:
             folder = os.path.dirname(next(name for name in kept if name.lower().endswith(".sav")))

@@ -12,7 +12,7 @@ ReShade add-on fixing NPC motion vectors, DLSS parameters (pre-exposure, jitter 
 ## Build, Test & Invariants
 - Prerequisite: `..\tools\fetch_dlss_sdk.ps1` (populates git-ignored `third_party/dlss/`).
 - Build: `..\build.ps1 FF7RebirthNpcMotion bone_history_test rr_preset_test bias_routine_test heap_views_test` (or `FF7RebirthMods` for Combined).
-- Verify: `..\tools\check_fast.ps1` (runs `command_list_test`, `bone_history_test`, `rr_preset_test`, `bias_routine_test`, `heap_views_test`, contracts, `load_trace`, and `check_shaders.py --all --shader-dir build\NpcMotion\shaders --fail-on-f64`).
+- From the module directory, run `..\tools\check_fast.ps1 -Build` (runs `command_list_test`, `bone_history_test`, `rr_preset_test`, `bias_routine_test`, `heap_views_test`, contracts, `load_trace`, and `check_shaders.py --all --shader-dir build\NpcMotion\shaders --fail-on-f64`).
 - HDR frame generation, with the game closed and no other GPU tests running, from the repository root
   run `.\build.ps1 fg_ui_alpha_test` and `.\build\NpcMotion\fg_ui_alpha_test.exe`. This exercises the opacity pass
   even with the game's original Streamline 2.8. See [DLSS models](docs/dlss-models.md).
