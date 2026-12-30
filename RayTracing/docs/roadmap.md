@@ -65,7 +65,7 @@ The [existing scenery patch](../../VegetationAndHairFix/README.md) removes dithe
 
 - [ ] Test pickup interpolation at 2× through 6× and rapid Adaptive transitions. Inspect actual generated pictures for split stems, missing icons, identity swaps, overlap, true occlusion, collection and screen edges.
 - [ ] Cover cuts, maps, fast travel, battle, menus, unrelated HUD artwork, resize, UI scales, SDR and HDR at 1080p, 1440p and 4K. Measure total cost and the prototype's 63 MiB scratch allocation.
-- [ ] Enable pickup redraw only if reliable and affordable. Otherwise keep the development flag off and document standard generation artifacts.
+- [x] Keep pickup redraw off for 0.1. [Collection and screen exits](../../NpcMotion/docs/dlss-models.md#collection-and-preview-decision-2026-12-30) still lose visible artwork. The [setup guide](setup.txt) describes standard generation artifacts.
 - [ ] Verify accepted HUD settings survive repeated VRAM warnings. Check real error fallback, unsupported runtimes and restoration when automatic generation is disabled.
 - [ ] Exercise the overlay, saved choices and generated-frame-value slider. Keep Game setting as default and Adaptive opt-in at 25%. Test CPU-limited towns, GPU-limited forests, menus, cuts and combat for pacing, tearing and multiplier oscillation.
 

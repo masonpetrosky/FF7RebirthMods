@@ -442,6 +442,26 @@ swap, but cannot distinguish the two neutral leaves from each other.
 This covers separated pickups. A true three-way overlap still falls
 back to normal generation. Keep the trial off for players.
 
+#### Collection and preview decision (2026-12-30)
+
+From the three-leaf view, face 130° and move forward for about 1.65 s,
+until the Grab prompt appears. Stand still, collect the middle leaf,
+then record the next two grabs separately. In local `pickup-1230-e`,
+the 950 × 400 crops start at (1350, 835) in the 4K picture.
+
+* `grab2` at 2× starts with two detections and one active redraw.
+  On picture 7 the right leaf is collected. Its outline lingers faintly,
+  and **the surviving left leaf vanishes for one generated picture**.
+  Its centre near (289, 139) in the crop is visible on pictures 6 and 8.
+  The detector still sees it on 7, but the active count drops to zero.
+* `grab3` at 4× starts with one detection and no redraw. Detections
+  drop to zero at picture 15. Inspect pictures 13–18 as a control for
+  the normal fade. This does not demonstrate successful custom redraw.
+
+Leave `FF7_MARKER_TRIAL` unset for the preview. The current handoff
+can interrupt a surviving marker when the selected pickup changes,
+as well as during side exits. Test both cases before reconsidering it.
+
 ### Dynamic Frame Generation (2026-12-29)
 
 [Frame Limit](../../FrameLimit/README.md#dynamic-dlss-frame-generation) supplies a Reflex limit in displayed FPS.
