@@ -1144,6 +1144,18 @@ void Manager::Impl::ProcessSurvey(Slot& s, const survey::SurveyRecord& record) {
       g.first_frame = frame_;
       ++stats_.groups_new;
     }
+    if (settings_.wind_views && s.kind == PassKind::kBase && info.referenced && s.views && s.views->wind) {
+      const auto& wind = *s.views->wind;
+      const uint32_t stable = wind.Stable(e);
+      if (!g.wind_report || s.frame >= g.wind_report + 120 || stable != g.wind_stable) {
+        g.wind_report = s.frame;
+        g.wind_stable = stable;
+        if (decode_notes_.size() < 1024)
+          decode_notes_.push_back("Wind views " + Hex(g.fingerprint) + " at present " + std::to_string(s.frame) +
+                                  " element " + std::to_string(e) + " " + wind.Describe(e));
+        else ++decode_notes_dropped_;
+      }
+    }
     g.last_frame = frame_;
     g.replaced_frame = 0;
     const uint32_t arrays = survey::ArrayCount(s.kind);

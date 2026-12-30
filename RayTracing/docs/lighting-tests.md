@@ -1326,3 +1326,45 @@ wind displacement over 8.34 ms for 5,532 in-view entries reached 0.016
 internal pixels at the 95th percentile and 0.092 at maximum. This confirms
 that motion reaches the vertex outputs. The final pixel velocities, RR
 history, and the live ray geometry still need separate checks.
+
+### Wind descriptors in live play
+
+With the diagnostic lighting build, use `tools/drive.py open` on the Costa
+promenade save in PT with `--addon build/CombinedLighting/FF7RebirthMods.addon64`
+and `--ini FrameLimit/DynamicFG=0 InspectMeshViews=4 LogSeconds=1`. Use these
+steps in order in one gameplay session.
+
+```text
+fronds wait=12 face=-32 tilt=10 wait=6
+wall face=157 tilt=-9 wait=8
+return face=-32 tilt=10 wait=7
+```
+
+Mode 4 leaves normal UV decode active. For base pass container digest
+`02fee41a3fe1dd139a7688e274a1609b`, it looks up the CPU mirror of the
+three descriptor tables when the game draws and again before replay.
+At submission it checks the replay views against the registered view
+records and resource generations. It never reads wind data on the GPU.
+`wind_views_test` checks changed bindings, lifetime reuse, missing views
+and the pass and shader filters without a game or GPU.
+
+On the December 29 route all 76 sampled reports across five referenced
+groups had all three bits set. Palm group `a5196a80fd778f3e` had 31
+reports from presents 2315 through 6065, all at element 2 with identical
+records. The three views started at zero. All were sparse resources.
+
+| Register space | Reported view | Capacity in bytes |
+|---|---|---:|
+| 2 | Structured, 6 entries of 144 bytes | 864 |
+| 9 | R32 typeless, 2,211,840 words | 8,847,360 |
+| 12 | Structured, 372,433 entries of 4 bytes | 1,489,732 |
+
+These match the RenderDoc input sizes. For the two structured views the
+logged size packs stride in the high 32 bits and count in the low 32 bits.
+For space 9 it is a word count. Recheck units for any other view layout.
+In particular the prepass capture did not report a read of animation A
+for element 1 even though the live base pass has a registered view there.
+Registration alone cannot tell which pages have valid data. Check the
+game's actual references and residency before staging samples. This run
+verified descriptors only. The installed lighting build still casts
+static palm shadows.

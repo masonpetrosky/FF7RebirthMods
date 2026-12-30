@@ -114,6 +114,9 @@ void AtAlbedoDispatch(command_list* cmd_list, CommandListData& data) {
 
 // Compare the same heap slots when the mesh dispatch is seen and just before our replay.
 static void SnapshotViews(device* dev, CommandListData& data, capture::ListWork::Base& base, bool replay) {
+  if (g_wind_views && !replay &&
+      !mesh_views::WindLayout(base.game.kind, mesh_views::ShaderId(data.current.mesh_digest)))
+    return;
   if (!replay) {
     base.views = std::make_shared<mesh_views::Trace>();
     // Replay can run under a different pipeline. The layout belongs to the original draw.
@@ -122,6 +125,28 @@ static void SnapshotViews(device* dev, CommandListData& data, capture::ListWork:
   }
   const auto lookup = ff7r::links::MeshViews().fn;
   if (!lookup || !base.views) return;
+  if (g_wind_views) {
+    using Wind = mesh_views::Wind;
+    if (!replay) {
+      const auto* layouts = ff7r::Layouts::Of(dev);
+      if (!layouts) return;
+      base.views->wind = std::make_shared<Wind>();
+      for (uint32_t s = 0; s < Wind::streams; ++s) {
+        D3D12_GPU_DESCRIPTOR_HANDLE table{};
+        if (BoundEntry(dev, *layouts, data.graphics, shader_stage::mesh, {0, Wind::spaces[s]}, false, &table) &&
+            HeapOf(dev, table.ptr) == base.heap)
+          base.views->wind->tables[s] = table.ptr;
+      }
+    }
+    // Replay may have another pipeline bound. Consult the CPU mirror of the draw's tables only.
+    if (!base.views->wind) return;
+    Wind& wind = *base.views->wind;
+    Wind::Slots slots{};
+    for (uint32_t s = 0; s < Wind::streams; ++s)
+      if (wind.tables[s]) lookup(dev, wind.tables[s], mesh_views::kCount, slots.data() + s * mesh_views::kCount);
+    g_mesh_registry.ReadWind(slots, replay ? wind.replay : wind.draw);
+    return;
+  }
   size_t count = 0;
   PassResources(base.game.kind, &count);
   if (count < 2) return;

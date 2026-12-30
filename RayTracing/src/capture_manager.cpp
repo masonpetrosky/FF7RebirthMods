@@ -1022,7 +1022,7 @@ bool Manager::Impl::RecordKept(ID3D12GraphicsCommandList* list, ListWork* work, 
     s.owned_uv = out.owned_uv = settings_.owned_uv && !early && s.texcoords;
     out.inspect_views = settings_.inspect_views != nullptr || settings_.owned_uv;
     out.split_decode = gpu_crash::DredOn() || out.inspect_views;
-    if (out.inspect_views) s.views = base.views;
+    if (out.inspect_views || settings_.wind_views) s.views = base.views;
     out.checkpoint_source = survey_;
     out.checkpoint_target = readback_;
     out.residency_offset = kSlots * survey::kRecordStride;
@@ -1379,6 +1379,7 @@ void Manager::Impl::AtExecute(ID3D12CommandQueue* queue, ListWork* work) {
     } else {
       for (const uint32_t slot : work->records) {
         if (slots_[slot].views && settings_.inspect_views) settings_.inspect_views->Submit(*slots_[slot].views);
+        if (slots_[slot].views && settings_.wind_views) settings_.wind_views->Submit(*slots_[slot].views);
         slots_[slot].state = SlotState::kSubmitted;
         slots_[slot].queue = queue;
         slots_[slot].submit_order = next_submit_order_++;

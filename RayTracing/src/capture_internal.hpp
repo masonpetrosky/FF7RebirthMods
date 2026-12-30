@@ -363,6 +363,8 @@ struct Manager::Impl {
     bool uv_less = false;
   };
   struct Group {
+    uint64_t wind_report = 0;  // last diagnostic sample for a drawn placement group
+    uint32_t wind_stable = 0;
     uint64_t fingerprint = 0;
     uint64_t first_frame = 0, last_frame = 0, replaced_frame = 0;
     uint32_t global = 0xFFFFFFFFu;

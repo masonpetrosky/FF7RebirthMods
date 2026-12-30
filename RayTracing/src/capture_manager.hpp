@@ -38,6 +38,7 @@ static_assert(SceneMemoryFor(15922).blas_mb == 768 && SceneMemoryFor(11994).blas
 struct Settings {
   bool owned_uv = false;                          // InspectMeshViews=2, close-time typed control
   mesh_views::Registry* inspect_views = nullptr;  // session-only, outlives this manager's use of the device
+  mesh_views::Registry* wind_views = nullptr;     // InspectMeshViews=4, CPU metadata only, normal decode
   uint32_t copies_mb = 256, work_mb = 256, soup_mb = 512, blas_mb = 768, scratch_mb = 256;
   // Frames between surveys of every dispatch: they find the groups that come into view (to build, with their masks
   // and albedo) and those the shadow passes alone draw (off screen, casting into it). Every 60 frames until session

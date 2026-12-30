@@ -5,6 +5,7 @@
 #include <array>
 #include <cstdint>
 #include <cstdio>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -88,12 +89,55 @@ constexpr uint32_t UvSets(PassKind pass, std::string_view shader) {
   return 0;
 }
 
+// Only the base pass verified against current and previous positions in lighting-tests.md.
+constexpr bool WindLayout(PassKind pass, std::string_view shader) {
+  return pass == PassKind::kBase && shader == "02fee41a3fe1dd139a7688e274a1609b";
+}
+
+struct Wind {
+  static constexpr uint32_t spaces[] = {2, 9, 12};  // primitive info, animation A, vertex indices
+  static constexpr uint32_t streams = 3;
+  using Views = std::array<View, kCount * streams>;
+  using Slots = std::array<uint64_t, kCount * streams>;
+  std::array<uint64_t, streams> tables{};
+  Views draw{}, replay{};
+  std::array<bool, kCount * streams> bound_at_submit{};
+
+  // A matching CPU descriptor and generation do not establish residency or authorize a GPU load.
+  uint32_t Stable(uint32_t element) const {
+    if (element >= kCount) return 0;
+    uint32_t mask = 0;
+    for (uint32_t s = 0; s < streams; ++s) {
+      const uint32_t i = s * kCount + element;
+      if (draw[i].generation && draw[i] == replay[i] && bound_at_submit[i]) mask |= 1u << s;
+    }
+    return mask;
+  }
+
+  std::string Describe(uint32_t element) const {
+    if (element >= kCount) return "invalid element";
+    std::string text = "stable " + std::to_string(Stable(element));
+    for (uint32_t s = 0; s < streams; ++s) {
+      const uint32_t i = s * kCount + element;
+      text += " space " + std::to_string(spaces[s]) + " ";
+      if (!tables[s]) text += "unbound";
+      else {
+        text += replay[i].Describe();
+        if (draw[i] != replay[i]) text += " changed from " + draw[i].Describe();
+        text += " bound " + std::to_string(bound_at_submit[i]);
+      }
+    }
+    return text;
+  }
+};
+
 struct Trace {
   std::array<uint64_t, 2> mesh_digest{};
   uint32_t uv_sets = 0;
   uint64_t recording = 0, draw_stamp = 0, replay_stamp = 0;
   Snapshot draw{}, replay{};
   std::array<bool, 2 * kCount> live_at_submit{};
+  std::shared_ptr<Wind> wind;
 };
 
 class Registry {
@@ -168,8 +212,23 @@ class Registry {
       out[i] = it == views_.end() ? View{handles[i]} : it->second;
     }
   }
+  void ReadWind(const Wind::Slots& handles, Wind::Views& out) const {
+    std::lock_guard lock(mutex_);
+    for (size_t i = 0; i < handles.size(); ++i) {
+      const auto it = views_.find(handles[i]);
+      out[i] = it == views_.end() ? View{handles[i]} : it->second;
+    }
+  }
   void Submit(Trace& t) const {
     std::lock_guard lock(mutex_);
+    if (t.wind) {
+      for (size_t i = 0; i < t.wind->replay.size(); ++i) {
+        const View& v = t.wind->replay[i];
+        const auto it = views_.find(v.handle);
+        t.wind->bound_at_submit[i] = v.generation && it != views_.end() && it->second == v && Live(v);
+      }
+      return;
+    }
     for (size_t i = 0; i < t.replay.size(); ++i) t.live_at_submit[i] = Live(t.replay[i]);
   }
   std::string Describe(const Trace& t, uint32_t element, const survey::VertexRange& v, uint32_t floats) const {

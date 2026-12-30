@@ -2187,7 +2187,9 @@ void Initialize() {
   g_settings.pause_when_off = !g_diagnostics && !g_inspect_views;
   g_settings.owned_uv = inspect_mode == 2;
   g_trace_transfers = inspect_mode == 3;
-  g_settings.inspect_views = g_inspect_views ? &g_mesh_registry : nullptr;
+  g_wind_views = inspect_mode == 4;
+  g_settings.wind_views = g_wind_views ? &g_mesh_registry : nullptr;
+  g_settings.inspect_views = g_inspect_views && !g_settings.wind_views ? &g_mesh_registry : nullptr;
   // Legacy test keys are opt-in. F2 toggles the selected renderer for this session.
   g_sun_key = std::clamp(g_part.ReadIniInt(L"SunShadowsKey", 0), 0, 255);
   g_ao_key = std::clamp(g_part.ReadIniInt(L"RtAoKey", 0), 0, 255);
@@ -2499,8 +2501,9 @@ void Load(HMODULE) {
   }
   if (g_inspect_views) {
     g_part.Log(reshade::log::level::warning,
-               g_settings.owned_uv ? "InspectMeshViews active. Owned UV control at close. Game UV reads disabled."
-                                   : "InspectMeshViews active. Environment UVs disabled for diagnostics.");
+               g_settings.wind_views ? "InspectMeshViews active. Wind descriptor inspection with normal UVs."
+               : g_settings.owned_uv ? "InspectMeshViews active. Owned UV control at close. Game UV reads disabled."
+                                     : "InspectMeshViews active. Environment UVs disabled for diagnostics.");
     reshade::register_event<reshade::addon_event::init_resource>(MeshBufferCreated);
     reshade::register_event<reshade::addon_event::destroy_resource>(MeshBufferDestroyed);
     reshade::register_event<reshade::addon_event::init_resource_view>(MeshViewCreated);

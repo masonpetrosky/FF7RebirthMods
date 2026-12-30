@@ -395,6 +395,8 @@ target_include_directories(lighting_profile_test PRIVATE src ..)
 # The sun's pass's times and spikes on given times (tests/pass_times_test.cpp).
 add_executable(pass_times_test tests/pass_times_test.cpp)
 target_include_directories(pass_times_test PRIVATE src)
+add_executable(wind_views_test tests/wind_views_test.cpp)
+target_include_directories(wind_views_test PRIVATE src ..)
 
 # The capture/GPU offline tests (tools/run_tests.sh runs them from this folder's build\): only when the ray tracing is
 # built alone. In FF7RebirthMods' root build, which takes the add-on and its part for the combined add-on, NPC Motion's

@@ -88,6 +88,15 @@ reference](archive/settings-20261220.md) for historical names.
   always draws them.
 * `LogSeconds` sets the reporting interval in seconds, at least 1. The default
   is 10.
+* `InspectMeshViews` defaults to 0 (off). Modes 1 through 3
+  disable the normal environment UV reads. Mode 4 keeps them and logs
+  the CPU descriptor metadata for wind on the verified base pass shader.
+  For each referenced group, `Wind views` reports a stability mask at its
+  first observation, on changes and after 120 more presents. Bits 1, 2
+  and 4 correspond to primitive information, animation data and deformation
+  indices. A set bit means the draw and replay snapshots match and the
+  view and buffer generation remain registered at submission. It gives no
+  guarantee that sparse pages are resident. Leave this off for timing.
 * `GpuCrashReport` (1) has the log say where the graphics card stopped when the game loses it.
   1 names the step of ours it was in, or that it was in none, and costs nothing that can be
   measured. 2 names the very draw or dispatch, the game's own too, and costs about 0.35 ms a

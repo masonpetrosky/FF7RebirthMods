@@ -66,6 +66,7 @@ inline UINT g_srv_increment = 0;
 
 inline ff7rt::mesh_views::Registry g_mesh_registry;
 inline bool g_inspect_views = false;
+inline bool g_wind_views = false;
 inline bool g_trace_transfers = false;
 inline ff7rt::capture::Manager g_manager;
 
