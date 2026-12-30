@@ -14,6 +14,20 @@ import vegetation_motion as motion
 
 
 class VegetationTest(unittest.TestCase):
+    def test_cycle_direction(self):
+        seconds = np.linspace(0, 1, 80) ** 1.2 * 6
+        phase = seconds * (2 * np.pi / motion.WALL_PERIOD)
+        images = np.column_stack((np.cos(phase), np.sin(phase)))
+        wave = motion.cycle(seconds, 50 + images)
+        np.testing.assert_allclose(wave, [1, 1j], atol=1e-12)
+        np.testing.assert_allclose(motion.agreement(wave, 2j * wave), [1, 0], atol=1e-12)
+        np.testing.assert_allclose(motion.agreement(wave, wave.conjugate()), [0, 1], atol=1e-12)
+        self.assertEqual(motion.agreement(wave, wave * 0), (0, 0))
+        with self.assertRaises(ValueError):
+            motion.cycle(seconds / 4, images)
+        with self.assertRaises(ValueError):
+            motion.cycle(np.arange(80) * motion.WALL_PERIOD, images)
+
     def test_depth_classes(self):
         data = np.array(
             [

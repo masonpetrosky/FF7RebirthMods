@@ -55,6 +55,31 @@ def frames(folder, step):
         yield i, (ticks[i] - ticks[0]) / meta["qpc_frequency"], pq_luma(picture)
 
 
+# Prefab 1 sways twice per 12-frame clip. Speed is primitive info word 31.
+WALL_PERIOD = 6 / (59.9401 * 0.05)
+
+
+def cycle(seconds, images):
+    """Fit a mean and the clip's second harmonic to each pixel at the recorded times."""
+    angle = seconds * (2 * np.pi / WALL_PERIOD)
+    if seconds[-1] - seconds[0] < WALL_PERIOD:
+        raise ValueError("need a full palm cycle")
+    design = np.column_stack((np.ones_like(angle), np.cos(angle), np.sin(angle)))
+    if np.linalg.cond(design) > 10:
+        raise ValueError("too few distinct palm phases")
+    weights = np.linalg.pinv(design)
+    values = images.reshape(len(seconds), -1)
+    return (weights[1] + 1j * weights[2]) @ values
+
+
+def agreement(reference, sample):
+    """Spatial similarity after allowing a common phase shift, also with time reversed."""
+    scale = np.linalg.norm(reference) * np.linalg.norm(sample)
+    if not scale:
+        return 0.0, 0.0
+    return abs(np.vdot(reference, sample)) / scale, abs(np.dot(reference, sample)) / scale
+
+
 def wall_report(folder, step):
     """How much the shadow on the Costa wall moves compared with nearby sunlit plaster."""
     meta, raw, size, times = film.load(folder, step)
@@ -74,6 +99,8 @@ def wall_report(folder, step):
     duration = (times[-1][0] - times[0][0]) / meta["qpc_frequency"]
     print(f"{folder}/{step}  {duration:.3f} s")
     data = np.memmap(raw, mode="r", dtype="<u4", shape=(80, 740, 1300))
+    seconds = np.array([t - times[0][0] for t, _ in times]) / meta["qpc_frequency"]
+    shadow = None
     for name, x, y, right, bottom in (("shadow", 220, 145, 570, 365), ("control", 980, 140, 1190, 325)):
         # Read the kernel radius outside each box so the blur sees the real surroundings.
         region = data[:, y - 5 : bottom + 5, x - 5 : right + 5]
@@ -81,6 +108,12 @@ def wall_report(folder, step):
         low, high = np.percentile(images, [5, 95], axis=0)
         span = high - low
         print(f"  {name} p95 span {np.percentile(span, 95):.3f}, over 5 codes {np.count_nonzero(span > 5)}/{span.size}")
+        if duration >= WALL_PERIOD:
+            wave = cycle(seconds, images)
+            print(f"    {WALL_PERIOD:.3f} s amplitude p95 {np.percentile(abs(wave), 95):.3f}")
+            if name == "shadow":
+                shadow = wave
+    return shadow
 
 
 def main():
@@ -91,11 +124,17 @@ def main():
     args = parser.parse_args()
     cv2.setNumThreads(2)
     for folder in args.folders:
+        waves = {}
         for step in args.steps:
             if args.wall:
-                wall_report(folder, step)
+                waves[step] = wall_report(folder, step)
             else:
                 report(folder, step)
+        if waves.get("game") is not None:
+            for step, wave in waves.items():
+                if step != "game" and wave is not None:
+                    same, reverse = agreement(waves["game"], wave)
+                    print(f"  game vs {step} cycle similarity {same:.3f}, reversed {reverse:.3f}")
 
 
 def report(folder, step):
