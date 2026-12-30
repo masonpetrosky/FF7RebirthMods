@@ -7,7 +7,9 @@ tools/check_lighting_key.py FOLDER [--mode default|rt|pt] [--start-off] [--read]
 One session in Kalm, F2 pressed four times, STAY seconds apart, a picture before each press. After each press the log's
 windows of a second must say, once SETTLE seconds have gone by: off, that no DLSS evaluation went to Ray Reconstruction
 and none of our passes ran; on, that all of them did and ours ran. Nothing may report Ray Reconstruction as missing.
-Prints what a frame took in every state. --start-off: the lighting unchecked before the start (its first press is the
+Report renderer readiness and the first confirmed scene fit separately. A ready renderer can still be showing
+the game's lighting while it rebuilds geometry. Prints what a frame took in every state.
+--start-off: the lighting unchecked before the start (its first press is the
 first time it runs in that session, and until then Ray Reconstruction must not have run at all). --read: only reads the
 log of a session made before.
 """
@@ -31,13 +33,15 @@ import drive
 SAVE = check_cabin.ROOT / "build/test_saves/kalm_ch2_start.sav"
 PRESSES = 4
 STAY = 14.0
-SETTLE = 4.0  # after a press (a start of the lighting in play takes about two)
+SETTLE = 4.0  # from the RR switch to both availability and the first confirmed fit
 CLOCK = r"^(\d\d):(\d\d):(\d\d):(\d{3}).*?"
 WINDOW = re.compile(CLOCK + r"DLSS this window: (\d+) evaluations, (\d+) by Ray Reconstruction", re.M)
 FRAME = re.compile(CLOCK + r"The frame: ([\d.]+) ms a present", re.M)
 OURS = re.compile(CLOCK + r"GPU time of our work: ([\d.]+) ms a present", re.M)
 PRESSED = re.compile(CLOCK + r"Ray Reconstruction (on\.|off: the game's DLSS)", re.M)
 RUNS = re.compile(CLOCK + r"Ray Reconstruction runs: ray tracing available", re.M)
+FIT = re.compile(CLOCK + r"Our scene started fitting the view:", re.M)
+FIT_REPORT = re.compile(CLOCK + r"Our scene fits the view: judged to fit [1-9]\d* times this window", re.M)
 FIRST = re.compile(CLOCK + r"Ray Reconstruction: first evaluation", re.M)
 MISSING = re.compile(r"Ray tracing (?:waits for|off until) Ray Reconstruction.*")
 
@@ -95,12 +99,22 @@ def judge(text, start_off, mode=None):
         if not worked or any((ms > 0.5) != on for ms in worked):
             wrong.append(f"{name}: our work took {worked} ms")
         states.append((name, median(took), median(worked) if worked else 0.0))
-    for at, on in presses:
-        back = [when(m) - at for m in RUNS.finditer(text) if when(m) >= at] if on else []
-        if on and back:
-            states.append((f"the light back {back[0]:.2f} s after the press", 0.0, 0.0))
-        if on and (not back or back[0] > SETTLE):
-            wrong.append(f"no light {SETTLE:.0f} s after it was switched on")
+    for index, ((at, on), end) in enumerate(zip(presses, ends, strict=True), 1):
+        if not on:
+            continue
+        ready = next((when(m) for m in RUNS.finditer(text) if at <= when(m) < end), None)
+        if ready is None:
+            wrong.append(f"press {index}: renderer never became available")
+            continue
+        states.append((f"press {index}: renderer available after {ready - at:.2f} s", 0.0, 0.0))
+        fit = next((when(m) for m in FIT.finditer(text) if ready <= when(m) < end), None)
+        report = next((when(m) for m in FIT_REPORT.finditer(text) if ready <= when(m) < end), None)
+        if report is not None and (fit is None or report < fit):
+            fit = report
+        if fit is not None:
+            states.append((f"press {index}: scene fit confirmed after {fit - at:.2f} s", 0.0, 0.0))
+        if fit is None or fit - at > SETTLE:
+            wrong.append(f"press {index}: no confirmed fit within {SETTLE:.0f} s")
     return wrong, states
 
 

@@ -2181,6 +2181,7 @@ def test_lighting_key():
                 event(at, "Ray Reconstruction on." if on else "Ray Reconstruction off: the game's DLSS")
                 if on:
                     event(at + 1, "Ray Reconstruction runs: ray tracing available")
+                    event(at + 2, "Our scene started fitting the view:")
                 if start_off and state == 1:
                     event(at + 5, "DLSS this window: 9800 evaluations, 600 by Ray Reconstruction")
             if not start_off or state:
@@ -2193,16 +2194,25 @@ def test_lighting_key():
     for off in (False, True):
         log = make_log(off)
         assert not key.judge(log, off)[0]
+        assert not key.judge(
+            log.replace("started fitting the view:", "fits the view: judged to fit 1 times this window"), off
+        )[0]
         for bad in (
             log.replace(" 0.0 ms a present", " 5.0 ms a present", 1),
             log.replace(" 0 by Ray Reconstruction", " 1 by Ray Reconstruction", 1),
             log.replace(" 50 by Ray Reconstruction", " 51 by Ray Reconstruction", 1),
             log.replace(" 50 evaluations", " 0 evaluations", 1),
             log.replace("Ray Reconstruction runs:", "missing", 1),
+            log.replace("Our scene started fitting the view:", "missing", 1),
             log.replace("GPU time of our work:", "missing"),
         ):
             assert key.judge(bad, off)[0]
     assert key.judge("23:59:59:000 Ray Reconstruction: first evaluation\n" + make_log(True), True)[0]
+    # A ready renderer still shows game lighting while the newly captured geometry is incomplete.
+    delayed = make_log(True).replace("00:00:06:000 Our scene", "00:00:09:000 Our scene", 1)
+    failures, states = key.judge(delayed, True)
+    assert failures == ["press 1: no confirmed fit within 4 s"]
+    assert any("fit confirmed after 5.00 s" in name for name, *_ in states)
 
 
 def test_lighting_session():

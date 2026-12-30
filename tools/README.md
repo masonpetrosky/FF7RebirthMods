@@ -52,9 +52,13 @@ shadow passes when GI is off. Under automatic RR the game and all-off controls
 stop asking for the skin guide. The last request may cover up to nine more
 draws at a switch. The checker also reads older logs from before shared direct lighting.
 
-`tools/check_lighting_key.py FOLDER [--mode default|rt|pt] [--start-off]` checks F2 in one
-session of two minutes: off, that the game has its own DLSS back and nothing of ours runs; on,
-that Ray Reconstruction and our passes do. It prints what a frame took in each state.
+`tools/check_lighting_key.py FOLDER [--mode default|rt|pt] [--start-off]` checks F2 four times
+in Kalm. It accepts the same temporary add-on and device profile as the mode sweeps.
+With lighting off the game should have its own DLSS back. With it on, Ray Reconstruction
+and the selected lighting passes must return. Time from the RR switch to renderer availability
+and then to the first reported scene fit. The four-second gate includes both. A fit report
+is a delayed GPU readback, so this measures confirmation time, not the first lit pixel.
+Use `--read` with the original mode and initial state to check a saved log.
 
 For a fixed camera use `RayTracing/tools/lighting_compare.py FOLDER rt pt`.
 Record three controls named `game_a`, `game_b`, `game_end` around the listed
