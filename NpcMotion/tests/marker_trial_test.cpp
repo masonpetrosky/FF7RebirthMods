@@ -207,6 +207,29 @@ int main(int argc, char** argv) {
         previous = inset;
       }
 
+      // Corel at heading 118: separated leaves, but the middle one used to
+      // see two possible neighbours and hand all three back to FG.
+      auto spread = [&](int a, int b, int c, int motion, bool active) {
+        std::vector<uint32_t> markers(w * h, 0xff000000);
+        for (int x : {a, b, c}) put(markers, x, cy);
+        auto cleaned = submit(markers);
+        if (active)
+          check(std::all_of(cleaned.begin(), cleaned.end(), [](auto pixel) { return pixel == 0xff000000; }),
+                "three separate leaves removed");
+        else check(cleaned == markers, "unsafe convergence or new markers passed through");
+        for (int k = 1; k <= 6; k++) {
+          auto got = show();
+          check((got[3] & 1023) == (active ? 3u : 0u), "three-leaf active count");
+          if (!active) continue;
+          int offset = int(std::nearbyint(float(motion) * (6 - k) / 6));
+          for (int x : {a, b, c}) check(got[index(x + offset, cy + 75)] != bg[0], "three-leaf stem motion");
+        }
+      };
+      spread(800, 908, 1022, 0, false);
+      spread(800, 908, 1022, 0, true);
+      spread(816, 924, 1038, -16, true);
+      spread(1500, 1540, 1580, 0, false);
+      spread(1480, 1540, 1600, 0, false);
       std::vector<uint32_t> src(w * h, 0xff000000);
       put(src, 700, cy);
       put(src, 736, cy);

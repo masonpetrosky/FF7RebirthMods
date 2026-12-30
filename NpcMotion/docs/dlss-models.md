@@ -386,6 +386,55 @@ tip also ends early on generated pictures using a cropped source. On a
 wider turn the detector counted five candidates and later three with none
 active. Check that route and entry separately before enabling this trial.
 
+#### Rapid switches and separated neighbours (2026-12-30)
+
+In a private instrumented build, override Adaptive's multiplier after
+sampling every quarter second. Use the normal driver request and observe
+the resulting phases on screen. This stresses changes independently of
+the automatic voting policy. Cycle 3, 5, 2, 6, 4, 2, 5, 3, 6, 2 while
+panning both ways. The recorder stalls rendering, so exclude these clips
+from performance measurements.
+
+Each row covers 82 actual 4K HDR pictures near the Training Gym, checked
+with `pickup_switch.py`. Local crops are in `pickup-1230-c/<clip>/crop.npz`.
+
+| Clip | Rates in order | Initial rows | Generated stem positions | Mean / worst error (px) | Minimum leaf correlation |
+|---|---|---|---:|---:|---:|
+| two | 2 | 94 103 125 | 120 | 0.342 / 1.50 | 0.847 |
+| three | 3 | 135 143 165 | 156 | 0.378 / 1.33 | 0.835 |
+| clean4 | 4 | 93 101 122 | 171 | 0.304 / 1.25 | 0.867 |
+| five | 5 | 85 91 111 | 180 | 0.253 / 0.80 | 0.851 |
+| mix | 6 → 4 → 2 → 5 | 93 102 123 | 168 | 0.354 / 1.25 | 0.851 |
+| mix2 | 3 → 6 → 2 → 3 → 5 | 85 91 110 | 171 | 0.358 / 1.50 | 0.851 |
+
+Turning back from about 118° exposed a separate failure. At rest
+(`clump`), the three stems were 108 and 114 pixels apart. All were
+detected but none redrawn. In `four`, `break` and `repro`, the first
+seven pictures had zero active pickups. In `four` the left and middle
+leaves faded almost completely as the pan began. The middle marker
+had two neighbours within the old 116-pixel worst-case motion allowance.
+
+The trial now assigns a shared motion only to intersecting source
+footprints. After resolving the pairs, check each generated position
+for collisions with separately moving groups and reject both groups
+on conflict. The GPU test covers the observed spacing, a common 16-pixel
+pan and three converging paths where redraw must stay off.
+
+The repeated 4× hold reproduced the same 108 and 114 pixel spacings.
+All three stayed active throughout the hold and return pan, including
+the previously failing first seven pictures. The same held on two
+rapidly switching pans. Local folder `pickup-1230-d` contains the repeats.
+
+| Clip | Rates in order | Initial rows | Generated stem positions | Mean / worst error (px) | Minimum leaf correlation |
+|---|---|---|---:|---:|---:|
+| clump | 4 | 86 92 110 | 171 | 0 / 0 | 0.999 |
+| four | 4 | 86 92 111 | 171 | 0.368 / 1.00 | 0.846 |
+| mix | 6 → 4 → 2 → 5 | 95 103 126 | 165 | 0.265 / 1.50 | 0.850 |
+| mix2 | 3 → 5 → 2 → 6 | 86 91 110 | 165 | 0.254 / 1.40 | 0.829 |
+
+This covers separated pickups. A true three-way overlap still falls
+back to normal generation. Keep the trial off for players.
+
 ### Dynamic Frame Generation (2026-12-29)
 
 [Frame Limit](../../FrameLimit/README.md#dynamic-dlss-frame-generation) supplies a Reflex limit in displayed FPS.

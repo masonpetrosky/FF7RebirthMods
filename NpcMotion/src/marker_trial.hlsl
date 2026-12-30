@@ -62,8 +62,8 @@ void Match(uint i) {
   uint peer=kMax;
   for (uint j=0;j<count;j++) {
     int2 gap=abs(c-Anchor(j));
-    // Include both possible motions in the exclusion zone.
-    if (j!=i && gap.x<Scale(116) && gap.y<Scale(536)) {
+    // Only overlapping source footprints need a common motion and writer.
+    if (j!=i && gap.x<2*Scale(29) && gap.y<Scale(536)) {
       if (peer!=kMax || gap.x<Scale(14)) return;
       peer=j;
     }
@@ -120,6 +120,28 @@ void Resolve(uint i) {
   g_data.Store(kPeers+4*i,m.z);
 }
 
+// A pair of disjoint sources can still translate onto the same output.
+// Test the resolved (including shared) motions at every generated phase.
+// Run once per anchor. Each side rejects its own group on a conflict.
+void CheckPaths(uint i, int2 shift, uint cadence) {
+  uint peer=g_data.Load(kPeers+4*i);
+  for (uint j=0;j<min(kMax,g_data.Load(0));j++) {
+    if (j==i || j==peer) continue;
+    int2 other=int2(g_data.Load2(Slot(j)+8));
+    if (!other.x) continue;
+    int2 gap=Anchor(i)-Anchor(j);
+    if (abs(gap.y)>=Scale(536)) continue;
+    for (uint k=1;k<cadence;k++) {
+      float t=float(k)/cadence;
+      int dx=gap.x+int(round((shift.x-64)*t))-int(round((other.x-64)*t));
+      if (abs(dx)<2*Scale(29)) {
+        g_data.InterlockedOr(kRejected,(1u<<i)|(1u<<peer));
+        return;
+      }
+    }
+  }
+}
+
 float3 Light(float3 pq) {
   float3 v=pow(pq,1.0/78.84375);
   return pow(max(v-0.8359375,0)/(18.8515625-18.6875*v),1.0/0.1593017578125);
@@ -173,6 +195,7 @@ void Pickup(uint3 id:SV_DispatchThreadID) {
     if (i>=min(kMax,g_data.Load(0))) return;
     int2 shift=int2(g_data.Load2(Slot(i)+8));
     if (shift.x==0) return;
+    if (op==7 && !any(p)) CheckPaths(i,shift,cadence);
     int2 local=p-int2(32,32);
     if (!Inside(local) || local.y>=int(g_data.Load(kEnds+4*i))) return;
     int2 source=Anchor(i)+local;
