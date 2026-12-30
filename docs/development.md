@@ -53,6 +53,16 @@ See the [runtime ownership table](../RayTracing/docs/map.md#runtime-ownership) b
 shared state. Keep writable counters in the pass that records them. A reporting function
 reads each counter independently, so a set of readings can span concurrent draw calls.
 
+## Session recovery
+
+The Windows runner keeps original saves and session copies separately. A conflicting write or interrupted
+swap can leave a `.ff7restore` file beside a save. Keep the game closed and copy both versions and the
+session backup somewhere safe before resolving the conflict. Check the session marker and compare hashes
+before moving the displaced file out of the profile and retrying recovery.
+
+Combined startup retries standalone settings migration on a failed read or write. It sets
+`ImportedOldInis` only after all parts finish. Leave the standalone files in place for a retry.
+
 ## Installer recovery
 
 Use PowerShell 7 with the game closed. `tools/install.ps1 -WithDxc -WhatIf` previews the two
@@ -83,6 +93,12 @@ The full gate also requires mist, both prop mask scenes, strands and draw pipeli
 The [case inventory](../RayTracing/tools/gpu_cases.txt) distinguishes required checks from
 historical captures. The runner fails if a required check disappears. Archived cases run
 when their inputs exist. The full run records names in `build/test_output/executed.list`.
+To update a reviewed run, use `python tools/test_baseline.py save`. It checks required cases and
+the exact output list, then verifies a staged copy before swapping directories. If interrupted with
+only `<mode>.previous` present, rename it back to `<mode>` before comparing. If both exist, review
+both before moving the previous copy aside. The regression tests run in temporary folders with
+`python tools/test_baseline_status.py`.
+
 Preserve these current fixture families when cleaning local capture storage.
 
 | Repository-relative location | Tests or evidence |

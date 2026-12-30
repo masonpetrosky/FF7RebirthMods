@@ -190,14 +190,19 @@ inline void DrawOverlay(reshade::api::effect_runtime* runtime) {
   }
 }
 
-// Writes every key of the part's section in the ini `old` into the part's own ini, over what is there (its comments
-// stay); the count of keys, or -1 when there is no such file.
+// Missing standalone files are normal. A failed read or write must leave the
+// completion key unset so that the next load can retry the import.
+constexpr int kImportFailed = -2;
 inline int TakeOver(const Part& part, const std::filesystem::path& old) {
   std::error_code ec;
-  if (!std::filesystem::exists(old, ec)) return -1;
+  if (!std::filesystem::exists(old, ec)) return ec ? kImportFailed : -1;
+  if (!std::filesystem::is_regular_file(old, ec)) return kImportFailed;
   std::wstring names(32767, L'\0');
-  names.resize(GetPrivateProfileStringW(part.section.c_str(), nullptr, L"", names.data(),
-                                        static_cast<DWORD>(names.size()), old.c_str()));
+  SetLastError(ERROR_SUCCESS);
+  const DWORD length = GetPrivateProfileStringW(part.section.c_str(), nullptr, L"", names.data(),
+                                                static_cast<DWORD>(names.size()), old.c_str());
+  if (length >= names.size() - 2 || (!length && GetLastError() != ERROR_SUCCESS)) return kImportFailed;
+  names.resize(length);
   int count = 0;
   for (size_t at = 0; at < names.size();) {
     size_t end = names.find(L'\0', at);
@@ -206,8 +211,11 @@ inline int TakeOver(const Part& part, const std::filesystem::path& old) {
     at = end + 1;
     if (name.empty()) continue;
     std::wstring value(2048, L'\0');
-    value.resize(GetPrivateProfileStringW(part.section.c_str(), name.c_str(), L"", value.data(), 2048, old.c_str()));
-    part.WriteIniString(name.c_str(), value.c_str());
+    SetLastError(ERROR_SUCCESS);
+    const DWORD size = GetPrivateProfileStringW(part.section.c_str(), name.c_str(), L"", value.data(),
+                                                static_cast<DWORD>(value.size()), old.c_str());
+    if (size >= value.size() - 1 || (!size && GetLastError() != ERROR_SUCCESS)) return kImportFailed;
+    if (!part.WriteMigrationKey(name.c_str(), value.c_str())) return kImportFailed;
     ++count;
   }
   return count;
@@ -231,6 +239,7 @@ inline BOOL CombinedMain(HMODULE module, DWORD reason, LPVOID reserved, Part& ow
       own.Locate(module);
       const bool take_over = own.ReadIniString(L"ImportedOldInis", L"").empty();
       int taken = 0;
+      bool import_failed = false;
       slots.clear();
       for (const PartEntry* entry : parts) {
         Part& part = *entry->part;
@@ -240,7 +249,10 @@ inline BOOL CombinedMain(HMODULE module, DWORD reason, LPVOID reserved, Part& ow
         part.Locate(module);
         if (take_over) {
           const int keys = combined::TakeOver(part, part.folder / old_ini);
-          if (keys >= 0) {
+          if (keys == combined::kImportFailed) {
+            import_failed = true;
+            own.Log(reshade::log::level::warning, "Could not fully import " + old_ini.string());
+          } else if (keys >= 0) {
             own.Log(reshade::log::level::info, std::string(entry->title) + ": " + std::to_string(keys) +
                                                    (keys == 1 ? " setting" : " settings") + " taken over from " +
                                                    old_ini.string() + ".");
@@ -262,8 +274,9 @@ inline BOOL CombinedMain(HMODULE module, DWORD reason, LPVOID reserved, Part& ow
         slots.push_back(slot);
       }
       if (take_over) {
-        own.WriteIniInt(L"ImportedOldInis", 1);
-        if (taken == 0) own.Log(reshade::log::level::info, "No settings of the separate add-ons to take over.");
+        if (import_failed || !own.WriteMigrationKey(L"ImportedOldInis", L"1")) {
+          own.Log(reshade::log::level::warning, "Settings migration incomplete. Will retry on next load.");
+        } else if (taken == 0) own.Log(reshade::log::level::info, "No settings of the separate add-ons to take over.");
       }
       for (const combined::Slot& slot : slots)
         if (slot.left_out.empty() && slot.entry->link != nullptr) slot.entry->link();

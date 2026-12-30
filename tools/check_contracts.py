@@ -350,7 +350,7 @@ def check_disk_writes() -> list[str]:
     errors: list[str] = []
     part = (ROOT / "common/part.hpp").read_text(encoding="utf-8")
     if part.count("WritePrivateProfileStringW(") != 1 or not re.search(
-        r"Background\(\)\.Save\([^;]*?WritePrivateProfileStringW\(", part, re.S
+        r"Background\(\)\.Save\([^;]*?Persist\(", part, re.S
     ):
         errors.append("common/part.hpp: persist settings inside Background().Save")
     folders = [src_rel for _, src_rel, _ in MODS] + ["Combined/src", "common"]
@@ -360,6 +360,10 @@ def check_disk_writes() -> list[str]:
                 continue
             lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()
             for number, line in enumerate(lines, 1):
+                if "WriteMigrationKey(" in line and path != ROOT / "common/addon.hpp":
+                    errors.append(
+                        f"{path.relative_to(ROOT)}:{number}: synchronous writes are for startup migration only"
+                    )
                 found = DIRECT_WRITE_RE.search(line.split("//", 1)[0])
                 if found:
                     errors.append(

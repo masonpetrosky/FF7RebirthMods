@@ -30,7 +30,9 @@ import pathlib
 import re
 import shutil
 import sys
+import tempfile
 
+INVENTORY = pathlib.Path(__file__).with_name("gpu_cases.txt")
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 OUTPUT = ROOT / "build" / "test_output"
 BASELINES = ROOT / "build" / "test_baseline"
@@ -94,10 +96,59 @@ def run_of(folder):
     path = folder / "run.txt"
     if not path.exists():
         return None
-    fields = dict(line.split(" ", 1) for line in path.read_text().splitlines() if " " in line)
-    if "mode" not in fields or "failed" not in fields:
+    fields = {}
+    for line in path.read_text().splitlines():
+        key, _, value = line.partition(" ")
+        if key in fields:
+            return None
+        fields[key] = value
+    if fields.get("mode") not in ("plain", "gbv") or not fields.get("failed", "").isdecimal():
         return None
     return fields["mode"], int(fields["failed"])
+
+
+def validate_inventory(folder):
+    cases = [line.split() for line in INVENTORY.read_text().splitlines() if line.strip()]
+    required = {row[0] for row in cases if row[1] == "required"}
+    names = (folder / "executed.list").read_text().splitlines()
+    ran = set(names)
+    if not ran or len(names) != len(ran) or not required <= ran <= {row[0] for row in cases}:
+        raise ValueError(f"invalid executed.list (missing required tests: {sorted(required - ran)})")
+    actual = {p.stem for p in folder.glob("*.txt") if kept(p)}
+    if ran != actual:
+        raise ValueError(f"outputs disagree with executed.list: {sorted(ran ^ actual)}")
+
+
+def save_baseline(baseline, outputs):
+    validate_inventory(OUTPUT)
+    previous = baseline.with_suffix(".previous")
+    BASELINES.mkdir(parents=True, exist_ok=True)
+    if previous.exists():
+        if baseline.exists():
+            raise ValueError(f"review the previous baseline in {previous} before saving again")
+        previous.rename(baseline)
+    with tempfile.TemporaryDirectory(dir=BASELINES) as tmp:
+        staged = pathlib.Path(tmp) / "new"
+        staged.mkdir()
+        files = [OUTPUT / "run.txt", OUTPUT / "executed.list", *outputs]
+        for source in files:
+            shutil.copyfile(source, staged / source.name)
+        validate_inventory(staged)
+        if run_of(staged) != (baseline.name, 0) or any(
+            source.read_bytes() != (staged / source.name).read_bytes() for source in reversed(files)
+        ):
+            raise ValueError("test results changed during save")
+        had_baseline = baseline.exists()
+        if had_baseline:
+            baseline.rename(previous)
+        try:
+            staged.rename(baseline)
+        except BaseException:
+            if had_baseline and not baseline.exists():
+                previous.rename(baseline)
+            raise
+        if had_baseline:
+            shutil.rmtree(previous)
 
 
 def main():
@@ -115,11 +166,11 @@ def main():
         if failed != 0:
             print(f"the run has {failed} failed tests: not kept as a baseline")
             return 1
-        if baseline.exists():
-            shutil.rmtree(baseline)
-        baseline.mkdir(parents=True)
-        for p in [*outputs, OUTPUT / "run.txt"]:
-            shutil.copyfile(p, baseline / p.name)
+        try:
+            save_baseline(baseline, outputs)
+        except (OSError, ValueError) as error:
+            print(f"baseline save failed: {error}")
+            return 1
         print(f"kept {len(outputs)} tests' outputs as the {mode} baseline")
         return 0
     if run_of(baseline) is None:

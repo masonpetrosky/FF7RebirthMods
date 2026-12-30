@@ -370,20 +370,64 @@ def row_of(slot):
     return newer + 1 if newer <= older else -older - 1
 
 
+def exchange_save(path, expected, replacement=None):
+    """Windows os.rename never replaces a competing arrival. Only discard a verified displaced file."""
+    held = path + ".ff7restore"
+    if os.path.lexists(held):
+        raise RuntimeError(f"Interrupted save recovery. Inspect {held} before retrying.")
+    if expected is not None:
+        os.rename(path, held)
+    try:
+        if expected is not None and digest(held) != expected:
+            raise RuntimeError("Save changed during recovery. Preserving the current file and session marker.")
+        if replacement is not None:
+            os.rename(replacement, path)
+    except BaseException:
+        if expected is not None:
+            try:
+                os.rename(held, path)
+            except FileExistsError as conflict:
+                raise RuntimeError(f"Concurrent save at {path}. Both files retained. Inspect {held}.") from conflict
+        raise
+    if expected is not None:
+        os.remove(held)
+
+
+def keep_session_copy(path, written):
+    aside = os.path.join(SAVES_KEPT, "session-" + os.path.basename(path))
+    if not os.path.exists(aside):
+        with tempfile.NamedTemporaryFile(dir=SAVES_KEPT, delete=False) as tmp:
+            staged = tmp.name
+        try:
+            shutil.copy2(path, staged)
+            if digest(staged) != written:
+                raise RuntimeError("Save changed while copying. Preserving the session marker.")
+            os.rename(staged, aside)
+        finally:
+            if os.path.exists(staged):
+                os.remove(staged)
+    if digest(aside) != written:
+        raise RuntimeError(f"Save changed since the previous restore attempt. Inspect {aside} and {path}.")
+
+
 def put_back_saves(kept, staged_slot=None):
     """close, the game closed: the save files as they were at start (what the session wrote kept aside)."""
     if not kept:
         return  # Never remove a new player's first saves without a pre-launch profile.
     current = save_files()
-    paths = set(kept) | set(current)
     staged_slot = staged_slot or {}
+    paths = set(kept) | set(current)
+    if staged_slot.get("path"):
+        paths.add(staged_slot["path"])
     require_one_profile(paths)
     for path, expected in kept.items():
         if digest(os.path.join(SAVES_KEPT, os.path.basename(path))) != expected:
             raise RuntimeError("Backup mismatch. Preserving the session marker and current saves.")
     for path in sorted(paths):
         name = os.path.basename(path)
-        written = digest(path) if os.path.exists(path) else None
+        if os.path.lexists(path + ".ff7restore"):
+            raise RuntimeError(f"Interrupted recovery. Inspect {path}.ff7restore before retrying.")
+        written = current.get(path)
         if written == kept.get(path):
             continue
         # Exclusive creation can skip a new cloud slot. Its presence alone never proves ownership.
@@ -391,10 +435,7 @@ def put_back_saves(kept, staged_slot=None):
             print(f"{now()} {name}: unexpected or changed slot preserved in the profile")
             continue
         if written is not None:
-            aside = os.path.join(SAVES_KEPT, "session-" + name)
-            shutil.copy2(path, aside)
-            if digest(aside) != written:
-                raise RuntimeError("Save changed during recovery. Preserving the session marker.")
+            keep_session_copy(path, written)
         if path in kept:
             backup = os.path.join(SAVES_KEPT, name)
             staged = tempfile.NamedTemporaryFile(dir=os.path.dirname(path), delete=False)
@@ -403,15 +444,13 @@ def put_back_saves(kept, staged_slot=None):
                 shutil.copy2(backup, staged.name)
                 if digest(staged.name) != kept[path]:
                     raise RuntimeError("Staged restore differs from the original. Preserving the recovery marker.")
-                os.replace(staged.name, path)
+                exchange_save(path, written, staged.name)
             finally:
                 if os.path.exists(staged.name):
                     os.remove(staged.name)
             print(f"{now()} {name}: written in the session, put back as it was (the session's in {SAVES_KEPT})")
         else:
-            if digest(path) != written:
-                raise RuntimeError("Staged slot changed during recovery. Preserving the current file.")
-            os.remove(path)
+            exchange_save(path, written)
             print(f"{now()} {name}: made in the session, moved to {SAVES_KEPT}")
 
 
@@ -586,7 +625,7 @@ def stage_device_profile(profile):
             out.write(data)
         if game_running() or save_files().get(target) != kept[target]:
             raise RuntimeError("Game started or device settings changed before staging")
-        os.replace(staged.name, target)
+        exchange_save(target, kept[target], staged.name)
     finally:
         if os.path.exists(staged.name):
             os.remove(staged.name)
@@ -612,7 +651,7 @@ def prepare_replay(args, previous):
                 # No game was launched. Leave any concurrent profile changes alone.
                 staged = read_marker()["staged_slot"]
                 if os.path.exists(staged["path"]) and digest(staged["path"]) == staged["digest"]:
-                    os.remove(staged["path"])
+                    exchange_save(staged["path"], staged["digest"])
                 write_marker(previous)
                 print(f"{slot}: missing or ambiguous save timestamp. Nothing started.")
                 return None

@@ -61,13 +61,19 @@ struct Part {
     return text;
   }
 
-  // Before device startup (including migration) Save runs synchronously. During play
+  // Migration runs synchronously during process attach. The completion marker
+  // must depend on the result of each write, never on queue acceptance.
+  bool WriteMigrationKey(const wchar_t* key, const wchar_t* value) const {
+    return Persist(section.c_str(), key, value, ini.c_str());
+  }
+
+  // Before device startup Save runs synchronously. During play
   // only the newest pending value for a given file, section and key needs writing.
   void WriteIniString(const wchar_t* key, const wchar_t* value) const {
     auto id = ini.wstring() + L"\n" + section + L"\n" + key;
     Background().Save(std::move(id),
                       [section = section, ini = ini.wstring(), key = std::wstring(key), value = std::wstring(value)] {
-                        if (!WritePrivateProfileStringW(section.c_str(), key.c_str(), value.c_str(), ini.c_str()))
+                        if (!Persist(section.c_str(), key.c_str(), value.c_str(), ini.c_str()))
                           reshade::log::message(reshade::log::level::warning, "Could not save add-on settings");
                       });
   }
@@ -89,6 +95,10 @@ struct Part {
   }
 
  private:
+  static bool Persist(const wchar_t* section, const wchar_t* key, const wchar_t* value, const wchar_t* ini) {
+    return WritePrivateProfileStringW(section, key, value, ini) != FALSE;
+  }
+
   static std::wstring Wide(const char* text) { return std::wstring(text, text + strlen(text)); }
 };
 

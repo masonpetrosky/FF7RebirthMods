@@ -15,11 +15,13 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import os
 import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -180,6 +182,20 @@ def test_combined_ini_migration(load_trace: Path, combined_src: Path) -> None:
         (tmp / "FF7RebirthAnisotropic.ini").write_text("[Anisotropic]\r\nMaxAnisotropy=8\r\n", encoding="ascii")
         (tmp / "FF7RebirthFrameLimit.ini").write_text("[FrameLimit]\r\nLimit=90\r\n", encoding="ascii")
 
+        old = tmp / "FF7RebirthFrameLimit.ini"
+        settings = old.read_bytes()
+        for key in ("Limit", "ImportedOldInis"):
+            with patch.dict(os.environ, {"FF7R_TRACE_FAIL_KEY": key}):
+                failed = run_trace(load_trace, tmp / f"{key}.txt", [addon])
+            assert_contains(failed, "Settings migration incomplete", key)
+            if key == "Limit":
+                assert_not_contains(failed, "ini write [FF7RebirthMods] ImportedOldInis", key)
+            assert b"ImportedOldInis" not in (tmp / "FF7RebirthMods.ini").read_bytes()
+        old.write_bytes(b"[FrameLimit]\r\nLimit=" + b"9" * 3000 + b"\r\n")
+        truncated = run_trace(load_trace, tmp / "truncated.txt", [addon])
+        assert_not_contains(truncated, "ini write [FrameLimit] Limit", "truncated")
+        assert_not_contains(truncated, "ini write [FF7RebirthMods] ImportedOldInis", "truncated")
+        old.write_bytes(settings)
         first = run_trace(load_trace, tmp / "trace1.txt", [addon])
         assert_contains(first, 'ini write [Anisotropic] MaxAnisotropy = "8"', "migration_first")
         assert_contains(first, 'ini write [FrameLimit] Limit = "90"', "migration_first")

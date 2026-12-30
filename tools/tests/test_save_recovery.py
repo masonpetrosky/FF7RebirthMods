@@ -1,5 +1,7 @@
 """Windows filesystem tests for game.py recovery, without Steam or the analysis packages."""
 
+import os
+import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -91,6 +93,65 @@ def test_save_recovery(root):
             assert args.load_row == 1 and game.read_marker()["staged_slot"]["digest"] == game.digest(source)
             game.settle_saves()
             assert game.save_files() == {str(first): game.digest(first)}
+
+        first.write_bytes(b"A")
+        # A write during staging must survive recovery and a second attempt.
+        game.write_marker({"saves": game.keep_saves()})
+        first.write_bytes(b"session")
+
+        def cloud_during_copy(src, dest):
+            result = shutil_copy(src, dest)
+            if Path(src) == backup:
+                first.write_bytes(b"cloud update")
+            return result
+
+        shutil_copy = shutil.copy2
+        with patch.object(game.shutil, "copy2", side_effect=cloud_during_copy), raises(RuntimeError):
+            game.settle_saves()
+        with raises(RuntimeError):
+            game.settle_saves()
+        assert first.read_bytes() == b"cloud update" and backup.read_bytes() == b"A"
+        assert (backups / ("session-" + first.name)).read_bytes() == b"session"
+        assert game.read_marker()["saves"] == kept
+        first.write_bytes(b"A")  # simulated manual resolution
+        game.settle_saves()
+
+        game.write_marker({"saves": game.keep_saves()})
+        first.write_bytes(b"session")
+        rename = os.rename
+
+        def cloud_after_rename(src, dest):
+            rename(src, dest)
+            if Path(src) == first:
+                first.write_bytes(b"new arrival")
+
+        with patch.object(game.os, "rename", side_effect=cloud_after_rename), raises(RuntimeError):
+            game.settle_saves()
+        held = Path(str(first) + ".ff7restore")
+        assert first.read_bytes() == b"new arrival" and held.read_bytes() == b"session"
+        with raises(RuntimeError):
+            game.settle_saves()
+        assert game.read_marker()["saves"] == kept
+        held.unlink()
+        first.write_bytes(b"A")
+        game.settle_saves()
+
+        game.write_marker({"saves": game.keep_saves()})
+        slot_name = game.bring_save(source)
+        assert slot_name is not None
+        test_slot = first.with_name(slot_name)
+
+        def replace_test_slot(src, dest):
+            if Path(src) == test_slot:
+                test_slot.write_bytes(b"cloud before removal")
+            rename(src, dest)
+
+        with patch.object(game.os, "rename", side_effect=replace_test_slot), raises(RuntimeError):
+            game.settle_saves()
+        assert test_slot.read_bytes() == b"cloud before removal"
+        game.settle_saves()
+        assert test_slot.read_bytes() == b"cloud before removal"
+        test_slot.unlink()
 
         game.write_marker({"saves": game.keep_saves()})
         cloud = first.with_name("ff7rebirth028.sav")

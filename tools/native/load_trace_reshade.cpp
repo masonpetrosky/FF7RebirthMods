@@ -78,6 +78,12 @@ DWORD WINAPI TraceGetPrivateProfileStringW(LPCWSTR section, LPCWSTR key, LPCWSTR
 
 BOOL WINAPI TraceWritePrivateProfileStringW(LPCWSTR section, LPCWSTR key, LPCWSTR value, LPCWSTR file) {
   Record("ini write [" + Utf8(section) + "] " + Utf8(key) + " = " + Quoted(value) + " in " + Utf8(file));
+  wchar_t failed_key[128] = {};
+  const DWORD length = GetEnvironmentVariableW(L"FF7R_TRACE_FAIL_KEY", failed_key, 128);
+  if (length && length < 128 && key && lstrcmpW(key, failed_key) == 0) {
+    SetLastError(ERROR_WRITE_FAULT);
+    return FALSE;
+  }
   return WritePrivateProfileStringW(section, key, value, file);
 }
 
