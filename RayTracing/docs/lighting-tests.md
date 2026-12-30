@@ -2247,3 +2247,13 @@ mode change. AtLightingDraw retains the game's lights until arm_next_view has
 validated the new view. The counts match that one-frame handover. We left the
 strict test in place and repeated all 31 steps successfully. Keep checking the
 actual switch frame for a visible change.
+
+### F2 cold start (2026-12-30)
+
+Same Kalm settings as the mode sweeps. Four F2 presses in PT Performance, starting enabled,
+returned the chosen lighting twice in about 0.01 s. With all four RT effects at Performance
+and lighting disabled at launch, the first activation took 5.71 and 5.64 seconds. Both
+failed the four-second target. The startup worker reported 5640 and 5568 ms respectively.
+Subsequent toggles returned in about 0.01 s. The first DLSS report includes evaluations
+before the first key press. Exclude that mixed report from coverage and keep timing from
+the switch. The settled reports passed in both attempts.

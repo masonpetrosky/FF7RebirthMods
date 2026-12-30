@@ -2164,6 +2164,47 @@ def test_flight_table(root):
     check_row("  Path tracing, Quality       47.0    23.9")
 
 
+def test_lighting_key():
+    import check_lighting_key as key
+
+    def make_log(start_off):
+        lines = []
+
+        def event(offset, message):
+            stamp = time.strftime("%H:%M:%S", time.gmtime(86390 + offset))
+            lines.append(f"{stamp}:000 {message}\n")
+
+        for state in range(5):
+            on = (state % 2 == 1) == start_off
+            at = 14 * state
+            if state:
+                event(at, "Ray Reconstruction on." if on else "Ray Reconstruction off: the game's DLSS")
+                if on:
+                    event(at + 1, "Ray Reconstruction runs: ray tracing available")
+                if start_off and state == 1:
+                    event(at + 5, "DLSS this window: 9800 evaluations, 600 by Ray Reconstruction")
+            if not start_off or state:
+                for i in range(6, 10):
+                    event(at + i, f"DLSS this window: 50 evaluations, {50 if on else 0} by Ray Reconstruction")
+                    event(at + i, "The frame: 20.0 ms a present")
+                    event(at + i, f"GPU time of our work: {5.0 if on else 0.0} ms a present")
+        return "".join(lines)
+
+    for off in (False, True):
+        log = make_log(off)
+        assert not key.judge(log, off)[0]
+        for bad in (
+            log.replace(" 0.0 ms a present", " 5.0 ms a present", 1),
+            log.replace(" 0 by Ray Reconstruction", " 1 by Ray Reconstruction", 1),
+            log.replace(" 50 by Ray Reconstruction", " 51 by Ray Reconstruction", 1),
+            log.replace(" 50 evaluations", " 0 evaluations", 1),
+            log.replace("Ray Reconstruction runs:", "missing", 1),
+            log.replace("GPU time of our work:", "missing"),
+        ):
+            assert key.judge(bad, off)[0]
+    assert key.judge("23:59:59:000 Ray Reconstruction: first evaluation\n" + make_log(True), True)[0]
+
+
 def test_lighting_session():
     import numpy as np
 
@@ -2443,6 +2484,7 @@ def main():
         test_dots()
         test_opening(root)
         test_cabin_cut()
+        test_lighting_key()
         test_lighting_session()
         test_lighting_timing(root)
         test_flight_fps(root)
