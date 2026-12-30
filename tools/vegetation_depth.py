@@ -1,0 +1,114 @@
+"""Compare traced geometry and the game's depth in a fixed region of check dumps.
+
+Use sample-grid coordinates (480 by 270 at 1920 by 1080 with step 4).
+These are camera rays, including back faces. A masked hit need not be
+foliage. A matching caster distance says nothing about shadow direction.
+Only compare the same framing and settled scene. See depth_check.hlsl.
+"""
+
+import argparse
+import struct
+from pathlib import Path
+
+import shared_python  # noqa: F401
+
+# isort: split
+import numpy as np
+
+
+def read_check(path):
+    raw = path.read_bytes()
+    if len(raw) < 8:
+        raise ValueError(f"{path}: missing check header")
+    width, height = struct.unpack_from("<II", raw)
+    if not width or not height or len(raw) != 8 + width * height * 16:
+        raise ValueError(f"{path}: expected a complete four-channel depth check")
+    values = np.frombuffer(raw, dtype="<f4", offset=8).reshape(height, width, 4)
+    if not np.all(np.isfinite(values)):
+        raise ValueError(f"{path}: non-finite check data")
+    return values
+
+
+def counts(data):
+    ours, game, caster, met = np.moveaxis(data, -1, 0)
+    drawn = game > 0
+    hit = ours > 0
+    both = drawn & hit
+    delta = ours - game
+    near = both & (delta < -0.01 * game)
+    far = both & (delta > 0.01 * game)
+    match = both & ~near & ~far
+    masked = hit & ((met.astype(np.int64) & 7) == 6)
+    casts = (caster > 0) & (np.abs(caster - ours) <= 0.01 * ours)
+    return {
+        "samples": game.size,
+        "both_sky": np.count_nonzero(~drawn & ~hit),
+        "ray_only": np.count_nonzero(~drawn & hit),
+        "game_only": np.count_nonzero(drawn & ~hit),
+        "near": np.count_nonzero(near),
+        "far": np.count_nonzero(far),
+        "match": np.count_nonzero(match),
+        "masked": np.count_nonzero(masked),
+        "masked_match": np.count_nonzero(masked & match),
+        "masked_cast": np.count_nonzero(masked & casts),
+    }
+
+
+def transitions(previous, current):
+    """Count depth-to-sky flips across consecutive checks, including reverse flips."""
+    old, new = previous[..., :2] > 0, current[..., :2] > 0
+    changed = old != new
+    same = new[..., 0] == new[..., 1]
+    both = changed[..., 0] & changed[..., 1]
+    return {
+        "pairs": same.size,
+        "ray_flip": np.count_nonzero(changed[..., 0]),
+        "game_flip": np.count_nonzero(changed[..., 1]),
+        "together": np.count_nonzero(both & same),
+        "opposite": np.count_nonzero(both & ~same),
+    }
+
+
+def summarize(folder, first, last, box):
+    if first < 1 or last < first:
+        raise ValueError("expected an inclusive range of positive check numbers")
+    shape = None
+    rows = []
+    previous = None
+    for index in range(first, last + 1):
+        data = read_check(folder / f"check_{index}.bin")
+        if shape is not None and shape != data.shape:
+            raise ValueError("check size changed during sequence")
+        shape = data.shape
+        h, w, _ = shape
+        left, top, right, bottom = box or (0, 0, w, h)
+        if not (0 <= left < right <= w and 0 <= top < bottom <= h):
+            raise ValueError(f"invalid sample box {box} for {w} by {h}")
+        current = data[top:bottom, left:right]
+        row = counts(current)
+        if previous is not None:
+            row.update(transitions(previous, current))
+        previous = current
+        rows.append(row)
+    return {key: sum(row.get(key, 0) for row in rows) for key in rows[-1]}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("folder", type=Path)
+    parser.add_argument("first", type=int)
+    parser.add_argument("last", type=int)
+    parser.add_argument("--box", type=int, nargs=4, metavar=("LEFT", "TOP", "RIGHT", "BOTTOM"))
+    args = parser.parse_args()
+    totals = summarize(args.folder, args.first, args.last, args.box)
+    for key, value in totals.items():
+        base = "masked" if key in ("masked_match", "masked_cast") else "samples"
+        if key in ("pairs", "ray_flip", "game_flip", "together", "opposite"):
+            base = "pairs"
+        n = totals[base]
+        share = f"{100 * value / n:.2f}% of {base}" if n else "no masked hits"
+        print(f"{key:15} {value:9d}  {share}")
+
+
+if __name__ == "__main__":
+    main()

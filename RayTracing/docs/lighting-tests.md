@@ -1112,3 +1112,56 @@ following motion in 8-bit PQ luma codes. Detail measures contrast against a loca
 Both regions changed less with the current scenery patch and retained slightly more
 contrast. Wind phases differ and the score includes real movement. This single crop
 does not establish silhouette accuracy, shadow alignment or stability while travelling.
+
+## Wind and the traced silhouette (2026-12-29)
+
+The Costa palm moves in the game's depth while the ray silhouette barely changes.
+This is separate from [how the edges are drawn](#costa-palms-in-wind-2026-12-29).
+At native size the strongest stock motion patches in both films show ragged
+edges moving against the sky. The clean3 patch in the same area shows distinct,
+smoother fronds. Only the peaks and adjacent frames were inspected this way.
+
+**Depth check.** Installed lighting 0.1.2, same PT and 2x FG profile as above,
+same route to the fronds. Hold the camera still (heading -32.0, pitch 10.5).
+Wait 14 s, freeze the simulation for 16 s, run for 17 s, freeze for 16 s and
+resume. Jitter and rendering continue throughout. For the frond box run
+`python tools/vegetation_depth.py captures/veg-depth 65 75 --box 129 9 198 63`.
+Use the ranges below from the log. Each covers eleven depth checks roughly a
+second apart. Each percentage counts grid positions changing between sky and
+a surface over ten consecutive pairs (37,260 comparisons per row).
+
+| Check numbers | Simulation | Game depth | Ray depth |
+|---|---|---:|---:|
+| 65–75 | Live | 12.43% | 2.31% |
+| 85–95 | Held | 2.47% | 2.13% |
+| 108–118 | Live | 8.74% | 1.86% |
+| 130–140 | Held | 1.31% | 1.32% |
+
+Every masked ray hit in these boxes had a caster within 1% along the camera ray.
+This checks presence, not where its sun shadow fell. The raw ray can also see
+back faces. Compare the two held poses before treating a residual as noise.
+
+**Source of the motion.** The environment path in game_survey.hlsl and
+group_instances.hlsl decodes the rest mesh and places it rigidly. The game's
+deforming mesh shader also reads EnvironmentTime, primitive records, deformation
+indices and animation data. For the [earlier Costa palm](#leaf-shadows-after-loading),
+run the analysis Python on `RayTracing/tools/rdc/foliage_offsets.py
+captures/guided-rt/street-groups/eid_3848`. Group a5196a80fd778f3e, prefab 3,
+material 6 references 6,708 distinct vertices. Of these, 1,436 have direct
+animation indices. Its 12 frames advance at 2.997 per second. Over one second
+from the captured time the median offset change among indexed vertices was
+2.59 cm, the 95th percentile 24.16 cm and the maximum 59.17 cm, before the
+distance fade. These are estimates from the stored offsets. Validate with
+post-transform vertices before applying them to the renderer. The script
+reports missing buffer views and skips the separate type 0 animation path.
+Do not assume the live view has the same mesh record number as the saved draw.
+
+**Corel control.** In ch7_pickup_route, wait 12 s, face -66, tilt -14,
+wait 6 s, face -110, wait 6 s, face -66 and wait 6 s. Local veg-corel,
+PT, heading -66.1 then -65.9, pitch -13.8. In the dry tuft above the fence
+(`--box 145 74 178 108`), checks 57–61 and 81–85 each tested 5,610 samples.
+Masked hits numbered 4,454 and 4,529. All had a caster at the same depth
+within 1%, but only 3,450 and 3,570 matched the visible surface that closely.
+The adjacent rock box (179 68 208 101) agreed on 4,739 and 4,752 of 4,785
+total samples. The tuft discrepancy survives a turn away and back. It cannot
+be explained simply by the whole plant being absent.

@@ -1,0 +1,64 @@
+"""Synthetic checks for the foliage depth survey and encoded HDR luma."""
+
+import struct
+import tempfile
+import unittest
+from pathlib import Path
+
+import shared_python  # noqa: F401
+
+# isort: split
+import numpy as np
+import vegetation_depth as depth
+import vegetation_motion as motion
+
+
+class VegetationTest(unittest.TestCase):
+    def test_depth_classes(self):
+        data = np.array(
+            [
+                [-1, -1, -1, 0],
+                [12, -1, 15, 14],
+                [-1, 12, -1, 0],
+                [98, 100, 98, 22],
+                [102, 100, -1, 2],
+                [101, 100, 100, 6],
+            ],
+            dtype=np.float32,
+        )
+        row = depth.counts(data)
+        for key in ("both_sky", "ray_only", "game_only", "near", "far", "match"):
+            self.assertEqual(row[key], 1)
+        self.assertEqual(row["masked"], 3)
+        self.assertEqual(row["masked_match"], 1)
+        self.assertEqual(row["masked_cast"], 2)
+
+    def test_sky_crossings(self):
+        old = np.array([[10, -1], [-1, -1], [10, 12], [10, 12]])
+        new = np.array([[-1, 10], [10, 12], [-1, 12], [10, 15]])
+        self.assertEqual(depth.transitions(old, new), dict(pairs=4, ray_flip=3, game_flip=2, together=1, opposite=1))
+
+    def test_aggregate(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for index in (1, 2, 3):
+                data = struct.pack("<II8f", 2, 1, 5, 5, 5, 2, 12, -1 if index == 2 else 12, 12, 14)
+                (root / f"check_{index}.bin").write_bytes(data)
+            stats = depth.summarize(root, 1, 3, (1, 0, 2, 1))
+            self.assertEqual(stats["samples"], 3)
+            self.assertEqual(stats["pairs"], 2)
+            self.assertEqual(stats["game_flip"], 2)
+            self.assertEqual(stats["ray_flip"], 0)
+            with self.assertRaises(ValueError):
+                depth.summarize(root, 1, 1, (1, 0, 3, 1))
+            (root / "check_2.bin").write_bytes(data[:-1])
+            with self.assertRaises(ValueError):
+                depth.summarize(root, 1, 3, None)
+
+    def test_10bit_channels_and_alpha(self):
+        pixels = np.array([0, 1023, 1023 << 10, 1023 << 20, (1 << 30) - 1, 3 << 30], dtype="<u4")
+        np.testing.assert_array_equal(motion.pq_luma(pixels), [0, 67, 173, 15, 255, 0])
+
+
+if __name__ == "__main__":
+    unittest.main()
