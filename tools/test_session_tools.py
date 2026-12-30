@@ -497,6 +497,14 @@ def test_opening(root):
     whole = tour.film.frame(meta, raw, 64 * 32 * 4, 2)
     crop = tour.film.frame(meta, raw, 64 * 32 * 4, 2, (14, 3, 45, 28))
     np.testing.assert_array_equal(crop, whole[3:28, 14:45])
+    # HDR10 neutral code 520 is about 100 nits, independent of the game's paper white.
+    packed = np.array([520 | (520 << 10) | (520 << 20)], dtype=np.uint32)
+    neutral = tour.film.decode_frame_to_scrgb(packed, 1, 1, 24, "hdr10_pq")
+    np.testing.assert_allclose(tour.luminance_nits(neutral), 100, atol=1)
+    dots = np.zeros((32, 32, 3), dtype=np.float32)
+    dots[8, 8] = 1.5 / 80
+    dots[20, 20] = 2.5 / 80
+    np.testing.assert_array_equal(tour.dots_of(dots), [[20, 20]])
     times = folder / "cuts.times.txt"
     valid = "0 100 a 1\n1 101 b 1\n2 102 c 2\n3 103 d 2\n"
     times.write_text(valid, encoding="utf-8")

@@ -36,7 +36,7 @@ dots    lone bright dots, as a ray's rare find leaves them: a pixel or two over 
         the thickest places of the worst pictures at twice their size; --game shows the game's own among them.
 faces   every face over 150 pixels high (OpenCV's YuNet, Documents/Tools/Python/models): how light its skin is, how much
         of it is past twice the picture's white, one side against the other. Writes them brightest first, all lit alike.
-sheet   the rounds down, the modes across, in colour, with each picture's mean luminance (x 1000, 1 = 203 nits).
+sheet   the rounds down, the modes across, in colour, with mean scRGB luminance x 1000 (1000 = 80 nits).
 cuts    the frames of a cut's film: the cut's own frame, then the one after it.
 
 It shows faces, hair and rooms that no fixed route covers, and the places where a mode goes wrong; what it shows wrong
@@ -75,6 +75,12 @@ SAVE = cabin.ROOT / "build/test_saves/cleared_ship.sav"
 CHAPTERS = 14
 AT_ONCE = 11  # rounds in one sequence: the add-on reads 2,047 characters of a setting
 LUMINANCE = np.array([0.2126, 0.7152, 0.0722], np.float32)
+SCRGB_NITS = 80.0
+
+
+def luminance_nits(rgb):
+    """film.frame decodes HDR into linear scRGB. The game's paper white is a separate setting."""
+    return (rgb[..., :3].astype(np.float32, copy=False) @ LUMINANCE) * SCRGB_NITS
 
 
 def to_chapter(chapter):
@@ -318,7 +324,7 @@ def runs(picture, over, first=0.0):
 
 def grain_of(rgb):
     """The share of a picture's textured squares whose finest detail runs across its shapes, and where most of them are."""
-    light = np.log2(rgb[..., :3].astype(np.float32) @ LUMINANCE * 203 + 0.05)
+    light = np.log2(luminance_nits(rgb) + 0.05)
     fine, clear = runs(light, 16)
     shape, _ = runs(light, 32, 8)
     apart = np.abs((fine - shape + np.pi / 2) % np.pi - np.pi / 2)
@@ -366,7 +372,7 @@ def grain(args):
 
 def dots_of(rgb):
     """The lone bright dots of a picture (over 2 nits and twice all that lies three to five pixels off): (x, y) of each."""
-    nits = rgb[..., :3].astype(np.float32) @ LUMINANCE * 203
+    nits = luminance_nits(rgb)
     ring = np.ones((11, 11), np.uint8)
     ring[3:8, 3:8] = 0
     apart = (nits > 2) & (nits > 2 * cv2.dilate(nits, ring)) & (nits >= cv2.dilate(nits, np.ones((5, 5), np.uint8)))
@@ -441,7 +447,7 @@ def faces_in(place):
         y0, y1 = int(max(y + 0.2 * h, 0.0)), int(min(y + 0.85 * h, height))
         if x1 - x0 < 40 or y1 - y0 < 40:
             continue
-        nits = rgb[y0:y1, x0:x1] @ LUMINANCE * 203
+        nits = luminance_nits(rgb[y0:y1, x0:x1])
         sides = np.sort([float(np.median(half)) for half in np.array_split(nits, 2, axis=1)])
         reach = int(0.85 * h)
         cx = min(max(int(x + w / 2), reach), max(width - reach, reach))
@@ -483,8 +489,11 @@ def faces(args):
         )
     for *_, words, name, _ in found[: args.worst]:
         print(f"  {name}; {words}")
-    # All lit alike, white at BRIGHT: what is white here has lost its drawing on the screen as well
-    cells = [cell(one[5], (0, 0, 480, 480), 480, 0.5, one[4]) for one in found[args.first : args.first + args.count]]
+    # Show every face at the same exposure, with a neutral patch at BRIGHT mapped to white.
+    cells = [
+        cell(one[5], (0, 0, 480, 480), 480, SCRGB_NITS / BRIGHT, one[4])
+        for one in found[args.first : args.first + args.count]
+    ]
     cells += [np.zeros_like(cells[0])] * (-len(cells) % 4)
     if not cv2.imwrite(str(args.out), np.vstack([np.hstack(cells[i : i + 4]) for i in range(0, len(cells), 4)])):
         raise OSError(f"Could not write {args.out}")
