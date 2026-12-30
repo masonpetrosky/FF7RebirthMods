@@ -14,6 +14,24 @@ import vegetation_motion as motion
 
 
 class VegetationTest(unittest.TestCase):
+    def test_wall_alignment(self):
+        image = np.random.default_rng(52).normal(size=(740, 1300)).astype(np.float32)
+        moved = np.roll(image, (8, -42), axis=(0, 1))
+        self.assertEqual(motion.match_wall(image, moved)[:2], (-42, 8))
+        with self.assertRaises(ValueError):
+            motion.match_wall(image, np.roll(image, 100, axis=1))
+
+    def test_wall_strips(self):
+        seconds = np.arange(80) * 0.1
+        sway = 3 * np.sin(seconds * (2 * np.pi / motion.WALL_PERIOD))
+        y, x = np.indices((220, 350))
+        offset = x - 23 - y + sway[:, None, None]
+        for width in (1, 16):
+            patch = 80 + 40 * np.clip(0.5 + offset / width, 0, 1)
+            np.testing.assert_allclose(motion.edge_sway(seconds, patch), 3, atol=1e-5)
+        with self.assertRaises(ValueError):
+            motion.edge_sway(seconds, -patch)
+
     def test_cycle_direction(self):
         seconds = np.linspace(0, 1, 80) ** 1.2 * 6
         phase = seconds * (2 * np.pi / motion.WALL_PERIOD)

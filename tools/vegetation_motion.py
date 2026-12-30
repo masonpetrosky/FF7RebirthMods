@@ -80,7 +80,32 @@ def agreement(reference, sample):
     return abs(np.vdot(reference, sample)) / scale, abs(np.dot(reference, sample)) / scale
 
 
-def wall_report(folder, step):
+def edge_sway(seconds, patch):
+    """Vertical equivalent motion of the diagonal boundary in the registered wall patch."""
+    x = np.arange(65, 155)
+    strips = patch[:, x - 23 + np.arange(-40, 41)[:, None], x]
+    contrast = strips[:, :7].mean((0, 1)) - strips[:, -7:].mean((0, 1))
+    if not np.all(contrast > 10):
+        raise ValueError("expected a lit to shaded transition across each wall strip, check registration")
+    # Integrate rather than threshold. For an isolated edge inside the strip,
+    # translating by one pixel adds one contrast unit even if the edge is soft.
+    area = strips.sum(1) / contrast
+    amplitude = abs(cycle(seconds, area))
+    return np.median(amplitude.reshape(6, 15), axis=1)
+
+
+def match_wall(reference, target):
+    """Find a translation on the game control only. Do not fit away the traced shadow's motion."""
+    template = reference[115:395, 190:600]
+    search = target[35:475, 110:680]
+    scores = cv2.matchTemplate(search, template, cv2.TM_CCOEFF_NORMED)
+    _, score, _, (x, y) = cv2.minMaxLoc(scores)
+    if score < 0.95 or min(x, y) <= 0 or max(x, y) >= 160:
+        raise ValueError(f"wall registration failed at {x - 80},{y - 80} (score {score:.3f})")
+    return x - 80, y - 80, score
+
+
+def wall_data(folder, step):
     """How much the shadow on the Costa wall moves compared with nearby sunlit plaster."""
     meta, raw, size, times = film.load(folder, step)
     if (
@@ -97,11 +122,24 @@ def wall_report(folder, step):
     ):
         raise ValueError(f"{folder}: expected the complete 80-frame Costa HDR wall crop with no cuts")
     duration = (times[-1][0] - times[0][0]) / meta["qpc_frequency"]
-    print(f"{folder}/{step}  {duration:.3f} s")
     data = np.memmap(raw, mode="r", dtype="<u4", shape=(80, 740, 1300))
     seconds = np.array([t - times[0][0] for t, _ in times]) / meta["qpc_frequency"]
+    return data, seconds, duration
+
+
+def wall_mean(folder):
+    data, _, _ = wall_data(folder, "game")
+    return np.mean([pq_luma(p) for p in data[::8]], axis=0, dtype=np.float32)
+
+
+def wall_report(folder, step, shift=None):
+    data, seconds, duration = wall_data(folder, step)
+    print(f"{folder}/{step}  {duration:.3f} s")
     shadow = None
     for name, x, y, right, bottom in (("shadow", 220, 145, 570, 365), ("control", 980, 140, 1190, 325)):
+        if shift:
+            dx, dy = shift
+            x, y, right, bottom = x + dx, y + dy, right + dx, bottom + dy
         # Read the kernel radius outside each box so the blur sees the real surroundings.
         region = data[:, y - 5 : bottom + 5, x - 5 : right + 5]
         images = np.stack([cv2.GaussianBlur(pq_luma(p).astype(np.float32), (11, 11), 2)[5:-5, 5:-5] for p in region])
@@ -113,6 +151,8 @@ def wall_report(folder, step):
             print(f"    {WALL_PERIOD:.3f} s amplitude p95 {np.percentile(abs(wave), 95):.3f}")
             if name == "shadow":
                 shadow = wave
+                if shift:
+                    print("    edge amplitude in pixels", np.round(edge_sway(seconds, images), 2))
     return shadow
 
 
@@ -121,13 +161,22 @@ def main():
     parser.add_argument("folders", nargs="+", type=Path)
     parser.add_argument("--steps", nargs="+", default=["wind"])
     parser.add_argument("--wall", action="store_true", help="Use the wall route and its shadow metric")
+    parser.add_argument("--align-wall", type=Path, help="Register to the original Costa game control folder for --wall")
     args = parser.parse_args()
+    if args.align_wall and not args.wall:
+        parser.error("--align-wall requires --wall")
     cv2.setNumThreads(2)
+    reference = wall_mean(args.align_wall) if args.align_wall else None
     for folder in args.folders:
         waves = {}
+        shift = None
+        if reference is not None:
+            dx, dy, score = match_wall(reference, wall_mean(folder))
+            shift = (dx, dy)
+            print(f"{folder} wall shift {dx},{dy} (score {score:.3f})")
         for step in args.steps:
             if args.wall:
-                waves[step] = wall_report(folder, step)
+                waves[step] = wall_report(folder, step, shift)
             else:
                 report(folder, step)
         if waves.get("game") is not None:

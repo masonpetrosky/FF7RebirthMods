@@ -1672,3 +1672,51 @@ Its amplitude remains lower. Check the raw shadow before reconstruction,
 the amount of penumbra and the deformation at the shadow pass before
 changing the fade. The phase fit allows latency and does not establish
 synchronization with the visible tree. Keep this diagnostic opt-in.
+
+### Measuring motion across the edge
+
+Repeat the wall sequence in RT, naming the two traced steps `rt1`
+and `rt2`. Keep the same reconstruction, field of view, resolution,
+crop and settling times. Run modes 8 and 9 separately.
+
+```text
+python tools/vegetation_motion.py captures/veg-rest-rt captures/veg-pose-rt --wall --align-wall captures/veg-wall --steps rt1 game rt2
+python tools/vegetation_motion.py captures/veg-wall captures/veg-pose --wall --align-wall captures/veg-wall --steps pt1 game pt2
+```
+
+Register each run by translation using only its game control. Check
+the stills for drift and perspective changes. Reject a match on the
+search boundary or below 0.95 correlation. The RT controls at headings
+157.9 and 158.2 shifted −31 and −42 pixels horizontally. Correlations
+were 0.989 and 0.987. The mode 9 PT run shifted +3 pixels (0.998).
+
+| RT sequence | First | Game | Repeat |
+|---|---:|---:|---:|
+| Mode 8 shadow p95 span | 0.700 | 8.671 | 0.885 |
+| Mode 9 shadow p95 span | 3.084 | 8.833 | 3.815 |
+| Mode 8 shadow p95 amplitude at 2.002 s | 0.088 | 3.018 | 0.086 |
+| Mode 9 shadow p95 amplitude at 2.002 s | 1.071 | 3.280 | 1.322 |
+
+To reduce sensitivity to a softer edge, integrate each vertical strip
+from y = x − 63 through x + 17 in the registered shadow patch for
+x = 65 through 154. Divide by the mean contrast between the first
+and last seven rows. Fit the same 2.002 s component. For one moving
+edge with fixed plateaus the result is the equivalent vertical travel
+in pixels from centre to peak. Multiple overlapping leaves, changing
+brightness and an edge leaving the strip can bias it. The synthetic
+test recovers three pixels for both a sharp edge and a 16-pixel ramp.
+
+The six columns below give the median amplitude for successive groups
+of 15 strips on the first take.
+
+| Run | 65–79 | 80–94 | 95–109 | 110–124 | 125–139 | 140–154 |
+|---|---:|---:|---:|---:|---:|---:|
+| RT mode 8 | 0.03 | 0.03 | 0.03 | 0.02 | 0.05 | 0.09 |
+| RT mode 9 | 0.32 | 0.31 | 0.37 | 0.57 | 0.76 | 1.16 |
+| Game in RT mode 9 run | 3.23 | 2.01 | 0.81 | 1.20 | 3.20 | 3.68 |
+| PT mode 9 | 0.30 | 0.26 | 0.16 | 0.35 | 0.53 | 0.86 |
+| Game in PT mode 9 run | 3.08 | 2.71 | 0.82 | 1.01 | 3.15 | 4.01 |
+
+The shortfall survives contrast normalization in both renderers.
+It varies across the edge. A single gain on the animation would
+overshoot some parts before bringing others into agreement.
