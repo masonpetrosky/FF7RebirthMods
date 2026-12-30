@@ -15,6 +15,8 @@
 #include <cstdint>
 #include <string>
 
+#include "common/gpu_markers.hpp"
+
 namespace ff7rt::sss_guide {
 
 // What the pass reads: the recombine draw's own descriptors (in the heap bound on the list) and its render target.
@@ -39,6 +41,6 @@ bool Record(ID3D12GraphicsCommandList* list, const Inputs& in, std::string* why)
 // The guide's texture (R16_FLOAT, the size of the scene colour, at rest in NON_PIXEL_SHADER_RESOURCE as DLSS reads
 // its inputs) and the count of the passes recorded into it; null before the first. A texture replaced by one of
 // another size stays alive for the frames that may still read it.
-ID3D12Resource* Texture(uint64_t* stamp);
+ID3D12Resource* Texture(uint64_t* stamp, ff7r::gpu::TextureAccess access = ff7r::gpu::TextureAccess::kTest);
 
 }  // namespace ff7rt::sss_guide

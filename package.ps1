@@ -6,8 +6,7 @@
 # For a measured build supply -TestedAddonSha256 with the digest recorded before the tests. This packages
 # the same binary even when documentation changed since the tests. Normal builds still compile from source.
 param(
-  [Parameter(Mandatory)][ValidateSet('Anisotropic', 'FrameLimit', 'NpcMotion', 'StreamingFix', 'VegetationAndHairFix', 'Combined')]
-  [string]$Mod,
+  [Parameter(Mandatory)][string]$Mod,
   [string]$Version = '',
   [ValidatePattern('\A[0-9a-fA-F]{64}\z')][string]$TestedAddonSha256,
   [switch]$Lighting)
@@ -18,6 +17,8 @@ $combined = $Mod -eq 'Combined'
 if ($Lighting -and (-not $combined -or -not $Version)) {
   throw 'Use Combined -Lighting with a separate lighting version, e.g. -Version 0.1.0-local.'
 }
+$parts = @(& "$PSScriptRoot/tools/package_parts.ps1" -Mod $Mod -Lighting:$Lighting)
+$Mod = if ($combined) { 'Combined' } else { $parts[0].Name }
 $name = if ($combined) { 'FF7RebirthMods' } else { "FF7Rebirth$Mod" }
 $target = if ($Lighting) { 'FF7RebirthModsLighting' } else { $name }
 $buildDir = if ($Lighting) { 'CombinedLighting' } else { $Mod }
@@ -27,7 +28,8 @@ if (-not $Version) {
 if ($Version -notmatch '^[0-9]+(?:\.[0-9]+){1,3}(?:-[a-z0-9.-]+)?$') { throw 'Invalid release version.' }
 # Add-ons that read shader reflection or compile shaders at run time ship dxcompiler.dll; the ones built with
 # common/dxc.cpp also carry DxilHash from the DirectX Shader Compiler's sources.
-$shipsDxc = $Mod -in 'NpcMotion', 'VegetationAndHairFix', 'Combined'
+$shipsDxc = $parts.Dxc -contains '1'
+$shipsDlss = $parts.Dlss -contains '1'
 
 $binary = "build\$buildDir\$name.addon64"
 if (-not $TestedAddonSha256) {
@@ -68,18 +70,12 @@ try {
       '[FF7RebirthMods]'
       'ImportedOldInis=1'
       '')
-    $parts = [ordered]@{}
-    foreach ($entry in (Import-Csv -LiteralPath Combined/parts.csv)) {
-      if ($entry.Profile -eq 'release' -or ($Lighting -and $entry.Profile -eq 'lighting')) {
-        $parts.Add($entry.Name, $entry.Ini)
-      }
-    }
-    foreach ($part in $parts.Keys) {
-      $lines = [IO.File]::ReadAllLines((Join-Path $PSScriptRoot $parts[$part]))
-      if ($lines[0] -notmatch '^\[.+\]$') { throw "$($parts[$part]) does not start with its section." }
+    foreach ($part in $parts) {
+      $lines = [IO.File]::ReadAllLines((Join-Path $PSScriptRoot $part.Ini))
+      if ($lines[0] -notmatch '^\[.+\]$') { throw "$($part.Ini) does not start with its section." }
       $text += $lines[0]
       $text += 'Load=1'
-      if ($part -eq 'VegetationAndHairFix') { $text += 'ImportedOldSettings=1' }
+      if ($part.Name -eq 'VegetationAndHairFix') { $text += 'ImportedOldSettings=1' }
       $text += $lines[1..($lines.Count - 1)]
       $text += ''
     }
@@ -87,7 +83,7 @@ try {
     Copy-Item -LiteralPath $guide -Destination "$stage\$name\INSTALL.txt"
     [IO.File]::WriteAllText("$stage\$name.ini", ($text -join "`r`n"), [Text.Encoding]::ASCII)
   } else {
-    Copy-Item "$Mod\config\$name.ini" $stage
+    Copy-Item -LiteralPath $parts[0].Ini -Destination $stage
   }
   if ($shipsDxc) {
     Copy-Item "$dxcDir\bin\x64\dxcompiler.dll" "$stage\$name\"
@@ -99,7 +95,7 @@ try {
   Copy-Item "$Mod\THIRD_PARTY_NOTICES.md" $licenses
   Copy-Item third_party\reshade\LICENSE.md "$licenses\reshade-LICENSE.md"
   Copy-Item third_party\imgui\LICENSE.txt "$licenses\imgui-LICENSE.txt"
-  if ($Mod -in 'NpcMotion', 'Combined') {
+  if ($shipsDlss) {
     # NPC Motion's Ray Reconstruction is built with NVIDIA's DLSS SDK headers (tools\fetch_dlss_sdk.ps1): the portions
     # compiled in stay under NVIDIA's license, which goes with them.
     if (-not (Test-Path third_party\dlss\LICENSE.txt)) { throw 'third_party\dlss\LICENSE.txt is missing: run tools\fetch_dlss_sdk.ps1' }

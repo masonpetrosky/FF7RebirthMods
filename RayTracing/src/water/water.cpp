@@ -168,15 +168,13 @@ bool EnsureSize(ff7r::gpu::MarkRecording& recording, ID3D12GraphicsCommandList* 
     g_target.materials->SetName(L"FF7RT water surface materials");
   }
   g_target.stamp = static_cast<uint32_t>(g_tick);
-  g_draws.Collect();
   if (g_target.gbuf != nullptr && g_target.depth != nullptr && g_target.reflect != nullptr && width <= g_target.width &&
       height <= g_target.height) {
     *out = g_target;
     return g_draws.Pin(recording, list, out->gbuf, out->depth, out->reflect, g_desc_slot);
   }
 
-  uint32_t slot = 0;
-  while (slot < kDescSlots && g_draws.DescriptorBusy(slot)) ++slot;
+  const uint32_t slot = g_draws.FreeDescriptor(kDescSlots);
   if (slot == kDescSlots) return false;
   const uint32_t alloc_w = std::max(width, g_target.width);
   const uint32_t alloc_h = std::max(height, g_target.height);

@@ -738,7 +738,7 @@ static_assert(std::is_same_v<decltype(&FF7RT_LightingWanted), ff7r::links::Light
 // runs at the game's subsurface recombine draws that follow a call. 1 with the texture and the count of passes that
 // wrote it (the caller takes it only when that count has moved on: a frame without subsurface pixels has no recombine
 // draw and no guide), 0 before the first pass and while the guide is switched off.
-extern "C" __declspec(dllexport) int FF7RT_SubsurfaceGuide(void** texture, unsigned long long* stamp) {
+static int ExportSubsurfaceGuide(void** texture, unsigned long long* stamp, ff7r::gpu::TextureAccess access) {
   if (texture == nullptr || stamp == nullptr) return 0;
   *texture = nullptr;
   *stamp = 0;
@@ -746,40 +746,61 @@ extern "C" __declspec(dllexport) int FF7RT_SubsurfaceGuide(void** texture, unsig
   // (Before ours start, sss_guide is not made, or is being made on their thread: BeginStart.)
   if (!g_sss_guide.load(std::memory_order_relaxed) || !g_ours_live.load(std::memory_order_acquire)) return 0;
   uint64_t s = 0;
-  ID3D12Resource* guide = ff7rt::sss_guide::Texture(&s);
+  ID3D12Resource* guide = ff7rt::sss_guide::Texture(&s, access);
   if (guide == nullptr) return 0;
   *texture = guide;
   *stamp = s;
   return 1;
 }
+extern "C" __declspec(dllexport) int FF7RT_SubsurfaceGuide(void** texture, unsigned long long* stamp) {
+  return ExportSubsurfaceGuide(texture, stamp, ff7r::gpu::TextureAccess::kLegacy);
+}
+extern "C" __declspec(dllexport) int FF7RT_AcquireSubsurfaceGuide(void** texture, unsigned long long* stamp) {
+  return ExportSubsurfaceGuide(texture, stamp, ff7r::gpu::TextureAccess::kAcquire);
+}
+static_assert(std::is_same_v<decltype(&FF7RT_AcquireSubsurfaceGuide), ff7r::links::AcquireSubsurfaceGuideFn>);
 static_assert(std::is_same_v<decltype(&FF7RT_SubsurfaceGuide), ff7r::links::SubsurfaceGuideFn>);
 
 // For NPC Motion's Ray Reconstruction, at each evaluation: its guide for what the game blurred before it
 // (blur_guide.hpp), made on `list` from `color`, the upscaler's input. Null for a frame without a blur.
-extern "C" __declspec(dllexport) void* FF7RT_BlurGuide(void* list, void* color) {
+static void* ExportBlurGuide(void* list, void* color, ff7r::gpu::TextureAccess access) {
   if (!g_blur_ready.load(std::memory_order_acquire) || !g_blur_guide.load(std::memory_order_relaxed) ||
       !g_ours_live.load(std::memory_order_acquire))
     return nullptr;
   std::string why;
   ID3D12Resource* const guide =
       ff7rt::blur_guide::Make(static_cast<ID3D12GraphicsCommandList*>(list), static_cast<ID3D12Resource*>(color),
-                              g_presents.load(std::memory_order_relaxed), &why);
+                              g_presents.load(std::memory_order_relaxed), &why, access);
   if (guide != nullptr) ++g_blur_guides;
   return guide;
 }
+extern "C" __declspec(dllexport) void* FF7RT_BlurGuide(void* list, void* color) {
+  return ExportBlurGuide(list, color, ff7r::gpu::TextureAccess::kLegacy);
+}
+extern "C" __declspec(dllexport) void* FF7RT_AcquireBlurGuide(void* list, void* color) {
+  return ExportBlurGuide(list, color, ff7r::gpu::TextureAccess::kAcquire);
+}
+static_assert(std::is_same_v<decltype(&FF7RT_AcquireBlurGuide), ff7r::links::AcquireBlurGuideFn>);
 static_assert(std::is_same_v<decltype(&FF7RT_BlurGuide), ff7r::links::BlurGuideFn>);
 
 // For NPC Motion's Ray Reconstruction, at each evaluation: the colour before the game's motion blur in place of
 // `color`, the upscaler's input (motion_blur.hpp), and after it that blur, made of its output. Null, false: a frame
 // without one.
-extern "C" __declspec(dllexport) void* FF7RT_BeforeMotionBlur(void* list, void* color) {
+static void* ExportBeforeMotionBlur(void* list, void* color, ff7r::gpu::TextureAccess access) {
   if (!g_motion_blur_ready.load(std::memory_order_acquire) || !g_blur_after.load(std::memory_order_relaxed) ||
       !g_ours_live.load(std::memory_order_acquire))
     return nullptr;
   std::string why;
   return ff7rt::motion_blur::Sharp(static_cast<ID3D12GraphicsCommandList*>(list), static_cast<ID3D12Resource*>(color),
-                                   g_presents.load(std::memory_order_relaxed), &why);
+                                   g_presents.load(std::memory_order_relaxed), &why, access);
 }
+extern "C" __declspec(dllexport) void* FF7RT_BeforeMotionBlur(void* list, void* color) {
+  return ExportBeforeMotionBlur(list, color, ff7r::gpu::TextureAccess::kLegacy);
+}
+extern "C" __declspec(dllexport) void* FF7RT_AcquireBeforeMotionBlur(void* list, void* color) {
+  return ExportBeforeMotionBlur(list, color, ff7r::gpu::TextureAccess::kAcquire);
+}
+static_assert(std::is_same_v<decltype(&FF7RT_AcquireBeforeMotionBlur), ff7r::links::AcquireBeforeMotionBlurFn>);
 static_assert(std::is_same_v<decltype(&FF7RT_BeforeMotionBlur), ff7r::links::BeforeMotionBlurFn>);
 
 extern "C" __declspec(dllexport) bool FF7RT_MotionBlur(void* list, void* picture, unsigned width, unsigned height) {
@@ -1005,9 +1026,12 @@ void Link() {
   ff7r::links::AcquireHitDistance().fn = &FF7RT_AcquireHitDistance;
   ff7r::links::SpecularHitDistance().fn = &FF7RT_SpecularHitDistance;
   ff7r::links::SubsurfaceGuide().fn = &FF7RT_SubsurfaceGuide;
+  ff7r::links::AcquireSubsurfaceGuide().fn = &FF7RT_AcquireSubsurfaceGuide;
   ff7r::links::SceneShown().fn = &FF7RT_SceneShown;
   ff7r::links::BlurGuide().fn = &FF7RT_BlurGuide;
+  ff7r::links::AcquireBlurGuide().fn = &FF7RT_AcquireBlurGuide;
   ff7r::links::BeforeMotionBlur().fn = &FF7RT_BeforeMotionBlur;
+  ff7r::links::AcquireBeforeMotionBlur().fn = &FF7RT_AcquireBeforeMotionBlur;
   ff7r::links::MotionBlur().fn = &FF7RT_MotionBlur;
 }
 

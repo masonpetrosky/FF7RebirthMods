@@ -193,6 +193,7 @@ through reconstruction. Confirm a promising change on uninterrupted full frames 
 
 ## In-Game Performance, Noise & Visual Sessions
 - `tools/tests/test_save_recovery.py` checks ambiguous profiles, interrupted staging, corrupted backups and marker recovery on Windows with synthetic files. Automated replay requires one Steam save profile. If verification fails, preserve `build/game_session.json` and `build/saves_kept/` together for recovery. Never clear a marker before checking the original hashes.
+- `tools/session/lifecycle.py` drives startup, title input, world readiness and exit checks under the caller’s profile lock.
 - `tools/session/journal.py` owns the Windows profile mutex and atomic recovery marker. `tools/session/profile.py` discovers the save set and verifies file identity during restore.
 - `tools/session/save_history.py` retains displaced files across replays. Before the next backup, each `session-*` copy moves to `build/save_history/<SHA-256>/<original filename>`. Identical revisions share a copy. History stays local until manually removed.
 - `tools/session/steam.py` parses the Steam log and matches launches to session requests.
@@ -223,6 +224,7 @@ through reconstruction. Confirm a promising change on uninterrupted full frames 
 - `tools/frame_spikes.py` — The one reader of the ray tracing's "Frame spikes" log line (a ten-second window's presents, the late ones, the slowest), for `route_session.py`, `route_ab.py` and `RayTracing/tools/spike_lines.py`; `check_contracts.py` holds it to the add-on's wording.
 - `tools/tests/test_analysis.py` lists and runs the offline session and image analysis suites for local preflight and Windows CI.
 - Session test modules cover ownership and saves in `tools/tests/session_launch.py`, route restoration in `tools/tests/session_routes.py`, footage in `tools/tests/session_recordings.py`, light comparisons in `tools/tests/session_lighting.py` and performance calculations in `tools/tests/session_timing.py`.
+- `tools/package_parts.ps1` selects settings and required dependency notices from the build manifest.
 - `tools/check_standalone_package.ps1` compares every standalone ZIP member with the selected build, pinned DXC and original inputs. Both package types use `tools/check_package_files.ps1` for exact inventory and digest checks. Run `tools/tests/test_package.ps1` for malformed ZIP cases.
 - `tools/tests/test_session_tools.py` — Tests of the session tools' own decisions with no game and no Steam (whose game `game.py` may close, by a recorded Steam log; `route_ab.py`'s add-on swap and its report by the log); run by `check_fast.ps1`.
 - `tools/cpu_tools/crash_offset.py` — Lists the game's Application Error events and names an offset inside our add-on from the build's PDB.

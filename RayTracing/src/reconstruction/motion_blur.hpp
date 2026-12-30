@@ -16,6 +16,8 @@
 #include <cstdint>
 #include <string>
 
+#include "common/gpu_markers.hpp"
+
 namespace ff7rt::motion_blur {
 
 // Made on the game's device: what Keep records with. (The rest comes with the first list it is given: that one is
@@ -53,7 +55,8 @@ void DrawnInto(ID3D12Resource* target);
 // R16G16B16A16_FLOAT, of its size, in NON_PIXEL_SHADER_RESOURCE. Null where that input is not the kept blur's (no
 // motion blur this frame, as at a camera cut); *why then says so. The list's heap and compute state are others after
 // it. Asking is what keeps the next picture's.
-ID3D12Resource* Sharp(ID3D12GraphicsCommandList* list, ID3D12Resource* blurred, uint64_t present, std::string* why);
+ID3D12Resource* Sharp(ID3D12GraphicsCommandList* list, ID3D12Resource* blurred, uint64_t present, std::string* why,
+                      ff7r::gpu::TextureAccess access = ff7r::gpu::TextureAccess::kTest);
 
 // After Ray Reconstruction, where Sharp gave this picture's colour: the blur of `picture`, in place (the whole of a
 // texture of width x height, in UNORDERED_ACCESS before and after). False, with why, where nothing was recorded. The

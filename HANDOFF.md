@@ -10,13 +10,13 @@ Test saves publish only after verification and recording the pending file identi
 can [resume in either direction](TextureUpscaler/docs/perf-testing.md#interrupted-switches).
 Ray Reconstruction [tracks command list completion](NpcMotion/docs/ray-reconstruction.md#command-list-completion-2026-12-30).
 [Probe lists, direct light, water and reflections](RayTracing/docs/map.md#runtime-ownership) pin resources
-until their GPU markers complete. Ray Reconstruction holds an independent ticket for the hit texture.
+until their GPU markers complete. Ray Reconstruction holds independent references to hit distance, subsurface, blur and pre-blur color until its own list finishes.
 The vegetation patch queue now limits pending jobs and retained payload.
 
 Session tools now [reserve profiles across checkouts and defer recovery during Steam launches](docs/development.md#session-recovery).
 The [engineering review rubric](docs/review-rubric.md) fixes the criteria and weights for future assessments.
 
-The [part inventory](Combined/parts.csv) drives CMake, Combined settings assembly and CI packaging.
+The [part inventory](Combined/parts.csv) drives CMake, settings assembly, standalone eligibility and package dependency notices.
 See [the renderer map](RayTracing/docs/map.md#probe-shader-and-device-settings) for the probe shader split
 and per-device memory settings. Texture pack switches require a complete pack and a closed game.
 

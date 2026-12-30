@@ -1,7 +1,7 @@
-Name,Profile,Ini
-Anisotropic,release,Anisotropic/config/FF7RebirthAnisotropic.ini
-FrameLimit,release,FrameLimit/config/FF7RebirthFrameLimit.ini
-NpcMotion,release,NpcMotion/config/FF7RebirthNpcMotion.ini
-RayTracing,lighting,RayTracing/FF7RebirthRayTracing.ini
-StreamingFix,release,StreamingFix/config/FF7RebirthStreamingFix.ini
-VegetationAndHairFix,release,VegetationAndHairFix/config/FF7RebirthVegetationAndHairFix.ini
+Name,Profile,Ini,Dxc,Dlss
+Anisotropic,release,Anisotropic/config/FF7RebirthAnisotropic.ini,0,0
+FrameLimit,release,FrameLimit/config/FF7RebirthFrameLimit.ini,0,0
+NpcMotion,release,NpcMotion/config/FF7RebirthNpcMotion.ini,1,1
+RayTracing,lighting,RayTracing/FF7RebirthRayTracing.ini,1,0
+StreamingFix,release,StreamingFix/config/FF7RebirthStreamingFix.ini,0,0
+VegetationAndHairFix,release,VegetationAndHairFix/config/FF7RebirthVegetationAndHairFix.ini,1,0

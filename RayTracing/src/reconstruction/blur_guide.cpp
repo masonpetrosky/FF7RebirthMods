@@ -13,7 +13,6 @@ namespace {
 
 constexpr D3D12_DESCRIPTOR_RANGE_FLAGS kVolatile =
     D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE;
-constexpr uint64_t kRetirePictures = 48;  // what another size replaced is let go this many pictures later
 constexpr uint64_t kOnePicture = 5;  // presents between a picture's first blur and its upscaler, frame generation's too
 constexpr uint64_t kAskedLately = 8;  // presents since the last Make: none for longer, and nothing is kept
 constexpr uint32_t kSlots = 8;        // pairs of views: more than the frames in flight
@@ -32,8 +31,8 @@ uint32_t g_kept_width = 0, g_kept_height = 0;
 uint64_t g_asked_at = 0;  // presents at the last Make
 bool g_have = false;      // a colour is kept, and no Make since
 uint64_t g_have_at = 0;   // presents then
-uint64_t g_pictures = 0;  // Makes
-compute::Retired g_retired;
+ff7r::gpu::ResourcePool<2> g_uses;
+ff7r::gpu::TextureExport g_export;
 
 template <typename T>
 void Let(T** p) {
@@ -85,7 +84,8 @@ bool Initialize(ID3D12Device* device, std::string* error) {
 
 void Shutdown() {
   std::lock_guard lock(g_mutex);
-  g_retired.Clear();
+  g_uses = {};
+  g_export = {};
   Let(&g_keep);
   Let(&g_keep_root);
   Let(&g_make);
@@ -95,7 +95,6 @@ void Shutdown() {
   Let(&g_guide);
   g_make_failed = g_have = false;
   g_width = g_height = g_kept_width = g_kept_height = 0;
-  g_pictures = 0;
 }
 
 bool ready() {
@@ -121,7 +120,7 @@ bool Keep(ID3D12GraphicsCommandList* list, D3D12_GPU_DESCRIPTOR_HANDLE sharp, ui
       *why = "no device";
       return false;
     }
-    g_retired.Take(&g_kept, g_pictures);
+    Let(&g_kept);
     g_kept = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{g_width} * g_height * 4,
                                  D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
     device->Release();
@@ -132,6 +131,11 @@ bool Keep(ID3D12GraphicsCommandList* list, D3D12_GPU_DESCRIPTOR_HANDLE sharp, ui
     g_kept->SetName(L"FF7RT colour before the blurs");
     g_kept_width = g_width;
     g_kept_height = g_height;
+  }
+  ff7r::gpu::MarkRecording recording;
+  if (!g_uses.Pin(recording, list, g_kept)) {
+    *why = "blur input completion slot unavailable";
+    return false;
   }
   compute::Transition(list, g_kept, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
   list->SetComputeRootSignature(g_keep_root);
@@ -147,14 +151,13 @@ bool Keep(ID3D12GraphicsCommandList* list, D3D12_GPU_DESCRIPTOR_HANDLE sharp, ui
   return true;
 }
 
-ID3D12Resource* Make(ID3D12GraphicsCommandList* list, ID3D12Resource* blurred, uint64_t present, std::string* why) {
+ID3D12Resource* Make(ID3D12GraphicsCommandList* list, ID3D12Resource* blurred, uint64_t present, std::string* why,
+                     ff7r::gpu::TextureAccess access) {
   std::lock_guard lock(g_mutex);
   if (g_keep == nullptr || blurred == nullptr) {
     *why = "the pass was not made";
     return nullptr;
   }
-  ++g_pictures;
-  g_retired.Release(g_pictures, kRetirePictures);
   const D3D12_RESOURCE_DESC desc = blurred->GetDesc();
   const uint32_t width = static_cast<uint32_t>(desc.Width), height = desc.Height;
   const bool have = g_have && present - g_have_at <= kOnePicture;
@@ -183,7 +186,7 @@ ID3D12Resource* Make(ID3D12GraphicsCommandList* list, ID3D12Resource* blurred, u
   }
   if (g_guide != nullptr) {
     const D3D12_RESOURCE_DESC made = g_guide->GetDesc();
-    if (made.Width != width || made.Height != height) g_retired.Take(&g_guide, g_pictures);
+    if (made.Width != width || made.Height != height) Let(&g_guide);
   }
   if (g_guide == nullptr)
     g_guide = compute::MakeTexture(device, width, height, DXGI_FORMAT_R16_FLOAT,
@@ -194,7 +197,13 @@ ID3D12Resource* Make(ID3D12GraphicsCommandList* list, ID3D12Resource* blurred, u
     return nullptr;
   }
   const UINT step = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-  const uint32_t slot = static_cast<uint32_t>(g_pictures % kSlots);
+  const uint32_t slot = g_uses.FreeDescriptor(kSlots);
+  ff7r::gpu::MarkRecording recording;
+  if (slot == kSlots || !g_uses.Pin(recording, list, g_guide, g_kept, blurred, slot)) {
+    device->Release();
+    *why = "blur guide completion slot unavailable";
+    return nullptr;
+  }
   D3D12_CPU_DESCRIPTOR_HANDLE cpu = g_heap->GetCPUDescriptorHandleForHeapStart();
   D3D12_GPU_DESCRIPTOR_HANDLE gpu = g_heap->GetGPUDescriptorHandleForHeapStart();
   cpu.ptr += SIZE_T{slot} * 2 * step;
@@ -225,7 +234,7 @@ ID3D12Resource* Make(ID3D12GraphicsCommandList* list, ID3D12Resource* blurred, u
   compute::Transition(list, g_guide, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
                       D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
   compute::Transition(list, g_kept, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
-  return g_guide;
+  return g_export.Get(g_guide, access);
 }
 
 }  // namespace ff7rt::blur_guide

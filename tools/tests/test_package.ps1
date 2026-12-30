@@ -30,4 +30,18 @@ Test-ZipInventory @('file','file') 'Unexpected or duplicate'
 Test-ZipInventory @('file','extra') 'Unexpected or duplicate'
 Test-ZipInventory @('file','empty') 'Empty'
 Test-ZipInventory @('file') 'Unexpected SHA'
-Write-Host 'ZIP validation tests passed'
+
+$resolve = "$PSScriptRoot/../package_parts.ps1"
+foreach ($invalid in 'RayTracing','../NpcMotion','Combined','*') {
+  try { & $resolve -Mod $invalid -Standalone } catch {
+    if ($_.Exception.Message -like 'Unknown or unavailable package*') { continue }
+    throw
+  }
+  throw "Unexpected standalone package $invalid"
+}
+$regular = @(& $resolve -Mod Combined)
+$lighting = @(& $resolve -Mod Combined -Lighting)
+if ($regular.Name -contains 'RayTracing' -or $lighting.Name -notcontains 'RayTracing' -or
+    ($regular | Where-Object Dxc -eq '1').Name -join ',' -ne 'NpcMotion,VegetationAndHairFix' -or
+    ($regular | Where-Object Dlss -eq '1').Name -join ',' -ne 'NpcMotion') { throw 'Unexpected package inputs.' }
+Write-Host 'ZIP validation and package selection tests passed'

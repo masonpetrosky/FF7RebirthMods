@@ -53,10 +53,15 @@ def check_parts() -> list[str]:
     for code, expected in ((source, names), (release, shipping)):
         if re.findall(r"&ff7r::parts::k(\w+)", code) != expected:
             errors.append(f"Combined registration disagrees with parts.csv, expected {expected}")
-    package = (ROOT / "package.ps1").read_text(encoding="utf-8")
-    allowed = re.search(r"ValidateSet\(([^)]+)\)", package)
-    if not allowed or re.findall(r"'(\w+)'", allowed[1]) != [*shipping, "Combined"]:
-        errors.append("package.ps1 release allowlist disagrees with parts.csv")
+    for part in PARTS:
+        name = part["Name"]
+        if (
+            not re.fullmatch(r"[A-Za-z0-9]+", name)
+            or name.lower() == "combined"
+            or part["Ini"] not in {f"{name}/config/FF7Rebirth{name}.ini", f"{name}/FF7Rebirth{name}.ini"}
+            or any(part.get(flag) not in {"0", "1"} for flag in ("Dxc", "Dlss"))
+        ):
+            errors.append(f"Combined/parts.csv: invalid metadata for {name}")
     tests = (ROOT / "tools/tests/test_load_trace.py").read_text(encoding="utf-8")
     expected_files = [(name, f"FF7Rebirth{name}.addon64") for name in names]
     if re.findall(r'^\s*\("(\w+)", "(FF7Rebirth\w+\.addon64)"\),', tests, re.M) != expected_files:

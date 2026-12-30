@@ -14,24 +14,18 @@ namespace {
 
 constexpr D3D12_DESCRIPTOR_RANGE_FLAGS kVolatile =
     D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE;
-// A buffer or texture replaced by one of another size is released this many passes later: the lists recorded with it
-// have run by then, and Ray Reconstruction has read the texture.
-constexpr uint64_t kRetirePasses = 48;
 constexpr uint32_t kMaxSide = 16384;
 
 ID3D12RootSignature* g_root = nullptr;
 ID3D12PipelineState* g_pipeline = nullptr;
 
-struct Retired {
-  ID3D12Resource* resource;
-  uint64_t pass;
-};
+ff7r::gpu::ResourcePool<4> g_uses;
+ff7r::gpu::TextureExport g_export;
+bool g_published = false;
 std::mutex g_mutex;                // what follows
 ID3D12Resource* g_rows = nullptr;  // the draw's output's texels, then the guide's rows (sss_guide.hlsl)
 uint64_t g_rows_bytes = 0;
 ID3D12Resource* g_texture = nullptr;  // the guide
-std::vector<Retired> g_retired;
-uint64_t g_passes = 0;
 std::atomic<uint64_t> g_stamp{0};
 
 uint32_t RowPitch(uint32_t bytes) {
@@ -77,8 +71,9 @@ bool Initialize(ID3D12Device* device, std::string* error) {
 
 void Shutdown() {
   std::lock_guard lock(g_mutex);
-  for (const Retired& r : g_retired) compute::Release(r.resource);
-  g_retired.clear();
+  g_uses = {};
+  g_export = {};
+  g_published = false;
   for (IUnknown* p : {static_cast<IUnknown*>(g_pipeline), static_cast<IUnknown*>(g_root),
                       static_cast<IUnknown*>(g_rows), static_cast<IUnknown*>(g_texture)})
     compute::Release(p);
@@ -86,7 +81,6 @@ void Shutdown() {
   g_root = nullptr;
   g_rows = g_texture = nullptr;
   g_rows_bytes = 0;
-  g_passes = 0;
   g_stamp = 0;
 }
 
@@ -124,22 +118,16 @@ bool Record(ID3D12GraphicsCommandList* list, const Inputs& in, std::string* why)
   }
   ID3D12Resource* rows = nullptr;
   ID3D12Resource* texture = nullptr;
+  std::lock_guard lock(g_mutex);
+  ff7r::gpu::MarkRecording recording;
   {
-    std::lock_guard lock(g_mutex);
-    const uint64_t now = ++g_passes;
-    size_t keep = 0;
-    for (const Retired& r : g_retired) {
-      if (now - r.pass >= kRetirePasses) compute::Release(r.resource);
-      else g_retired[keep++] = r;
-    }
-    g_retired.resize(keep);
     if (g_rows == nullptr || g_rows_bytes < bytes) {
       ID3D12Resource* made =
           compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, bytes, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
                               D3D12_RESOURCE_STATE_COMMON);
       if (made != nullptr) {
         made->SetName(L"FF7RT subsurface guide rows");
-        if (g_rows != nullptr) g_retired.push_back({g_rows, now});
+        compute::Release(g_rows);
         g_rows = made;
         g_rows_bytes = bytes;
       }
@@ -161,7 +149,8 @@ bool Record(ID3D12GraphicsCommandList* list, const Inputs& in, std::string* why)
                                                     D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, nullptr,
                                                     IID_PPV_ARGS(&made)))) {
         made->SetName(L"FF7RT subsurface guide");
-        if (g_texture != nullptr) g_retired.push_back({g_texture, now});
+        compute::Release(g_texture);
+        g_published = false;
         g_texture = made;
       }
     }
@@ -177,6 +166,10 @@ bool Record(ID3D12GraphicsCommandList* list, const Inputs& in, std::string* why)
     return false;
   }
 
+  if (!g_uses.Pin(recording, list, rows, texture)) {
+    *why = "subsurface completion slot unavailable";
+    return false;
+  }
   D3D12_TEXTURE_COPY_LOCATION after = {};
   after.pResource = in.after;
   after.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
@@ -213,14 +206,15 @@ bool Record(ID3D12GraphicsCommandList* list, const Inputs& in, std::string* why)
   list->CopyTextureRegion(&guide, 0, 0, 0, &guide_rows, nullptr);
   Transitions(list, rows, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON, texture,
               D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+  g_published = true;
   ++g_stamp;
   return true;
 }
 
-ID3D12Resource* Texture(uint64_t* stamp) {
+ID3D12Resource* Texture(uint64_t* stamp, ff7r::gpu::TextureAccess access) {
   std::lock_guard lock(g_mutex);
   if (stamp != nullptr) *stamp = g_stamp.load();
-  return g_texture;
+  return g_published ? g_export.Get(g_texture, access) : nullptr;
 }
 
 }  // namespace ff7rt::sss_guide

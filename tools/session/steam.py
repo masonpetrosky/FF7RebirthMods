@@ -88,3 +88,23 @@ def steam_note(launch):
         f"; Steam is still at {launch['task']} with a launch this script asked for at "
         f"{time.strftime('%H:%M:%S', time.localtime(launch['asked']))}: the game may yet come (game.py close closes it)"
     )
+
+
+def match_process(marker, pids, created_at, launches):
+    """Refuse ambiguous processes and recycled IDs before consulting the Steam log."""
+    if len(pids) != 1:
+        return None
+    pid = pids[0]
+    created = created_at(pid)
+    if created is None:
+        return None
+    for known, when in marker.get("games", []):
+        if known == pid:
+            # A reused PID must not fall through to the older Steam launch record.
+            return (pid, created) if abs(when - created) < 2.0 else None
+    for launch in launches(marker):
+        if created < launch["asked"] + ASKED_FROM:
+            continue
+        if pid in launch["pids"] or created <= launch["moved"] + LAUNCH_GRACE:
+            return pid, created
+    return None

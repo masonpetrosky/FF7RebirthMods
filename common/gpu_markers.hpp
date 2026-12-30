@@ -70,12 +70,30 @@ struct MarkRecording {
   }
 };
 
+// Call under the producer lock. An acquire transfers one COM reference.
+// Older DLLs cannot signal consumption. Keep one generation for them and
+// decline subsequent sizes until device shutdown. Tests borrow synchronously.
+enum class TextureAccess { kAcquire, kLegacy, kTest };
+struct TextureExport {
+  Microsoft::WRL::ComPtr<ID3D12Resource> legacy;
+
+  ID3D12Resource* Get(ID3D12Resource* resource, TextureAccess access) {
+    if (!resource) return nullptr;
+    if (access == TextureAccess::kAcquire) resource->AddRef();
+    if (access == TextureAccess::kLegacy) {
+      if (!legacy) legacy = resource;
+      if (legacy.Get() != resource) return nullptr;
+    }
+    return resource;
+  }
+};
+
 // The pass mutex protects each pool. Allocate readback banks lazily. A
 // completed ticket drops only its own references, even after a resize.
 template <uint32_t Banks = 1>
 class ResourcePool {
   struct Use {
-    Microsoft::WRL::ComPtr<ID3D12Resource> first, second, third;
+    Microsoft::WRL::ComPtr<ID3D12Resource> first, second, third, fourth;
     uint32_t descriptor = UINT32_MAX;
   };
   struct Bank {
@@ -92,13 +110,14 @@ class ResourcePool {
 
  public:
   bool Pin(MarkRecording& recording, ID3D12GraphicsCommandList* list, ID3D12Resource* first,
-           ID3D12Resource* second = nullptr, ID3D12Resource* third = nullptr, uint32_t descriptor = UINT32_MAX) {
+           ID3D12Resource* second = nullptr, ID3D12Resource* third = nullptr, uint32_t descriptor = UINT32_MAX,
+           ID3D12Resource* fourth = nullptr) {
     if (!list || !first) return false;
     for (auto& bank : banks) {
       bank.Collect();
       if (bank.markers.progress.Full()) continue;
       if (!recording.Begin(bank.markers, list)) return false;
-      bank.pins.Pin(recording.stamp.Value, {first, second, third, descriptor});
+      bank.pins.Pin(recording.stamp.Value, {first, second, third, fourth, descriptor});
       return true;
     }
     return false;
@@ -106,6 +125,13 @@ class ResourcePool {
 
   void Collect() {
     for (auto& bank : banks) bank.Collect();
+  }
+
+  uint32_t FreeDescriptor(uint32_t count) {
+    Collect();
+    uint32_t slot = 0;
+    while (slot < count && DescriptorBusy(slot)) ++slot;
+    return slot;
   }
 
   bool DescriptorBusy(uint32_t index) const {

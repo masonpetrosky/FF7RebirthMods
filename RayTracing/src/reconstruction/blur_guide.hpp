@@ -16,6 +16,8 @@
 #include <cstdint>
 #include <string>
 
+#include "common/gpu_markers.hpp"
+
 namespace ff7rt::blur_guide {
 
 // Made on the game's device: what Keep records with. (Make's own come with the first list it is given: that one is
@@ -37,6 +39,7 @@ bool Keep(ID3D12GraphicsCommandList* list, D3D12_GPU_DESCRIPTOR_HANDLE sharp, ui
 // picture: an R16_FLOAT texture of its size, in NON_PIXEL_SHADER_RESOURCE as DLSS reads its inputs. Null where none
 // was kept (no blur this frame) or it was of another size; *why then says so. The list's heap and compute state are
 // others after it. Asking is what keeps the next picture's colour.
-ID3D12Resource* Make(ID3D12GraphicsCommandList* list, ID3D12Resource* blurred, uint64_t present, std::string* why);
+ID3D12Resource* Make(ID3D12GraphicsCommandList* list, ID3D12Resource* blurred, uint64_t present, std::string* why,
+                     ff7r::gpu::TextureAccess access = ff7r::gpu::TextureAccess::kTest);
 
 }  // namespace ff7rt::blur_guide

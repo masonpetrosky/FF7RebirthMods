@@ -81,7 +81,7 @@ uint64_t g_hit_stamp = 0;
 bool g_hit_ready = false;
 // Legacy callers borrow a raw texture without a completion ticket. Keep
 // that generation until teardown and decline further resizes for them.
-Microsoft::WRL::ComPtr<ID3D12Resource> g_legacy_hit;
+ff7r::gpu::TextureExport g_hit_export;
 
 bool FitsBuffer(const gi::LightInputs& in, ID3D12Resource* buf, uint64_t max_pixels) {
   return buf != nullptr && in.width != 0 && in.height != 0 && in.width <= kMaxDimW && in.height <= kMaxDimH &&
@@ -252,7 +252,7 @@ void Shutdown() {
   g_output = nullptr;
   g_output_bytes = 0;
   g_output_uses = {};
-  g_legacy_hit.Reset();
+  g_hit_export = {};
   compute::Release(g_hit);
   g_hit = nullptr;
   g_hit_ready = false;
@@ -374,14 +374,8 @@ ID3D12Resource* HitDistance(uint64_t* stamp) {
 ID3D12Resource* ExportHit(uint64_t* stamp, bool acquire) {
   std::lock_guard lock(g_output_mutex);
   if (!g_hit_ready) return nullptr;
-  if (acquire) {
-    g_hit->AddRef();
-  } else {
-    if (!g_legacy_hit) g_legacy_hit = g_hit;
-    if (g_legacy_hit.Get() != g_hit) return nullptr;
-  }
   *stamp = g_hit_stamp;
-  return g_hit;
+  return g_hit_export.Get(g_hit, acquire ? ff7r::gpu::TextureAccess::kAcquire : ff7r::gpu::TextureAccess::kLegacy);
 }
 
 // The frame's motion counts (the characters' pass's or the hold's) into the ring: from UNORDERED_ACCESS, where the

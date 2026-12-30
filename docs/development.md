@@ -64,7 +64,7 @@ Use the [engineering review rubric](review-rubric.md) for a consistent, clean-co
 
 ## Add-on inventory
 
-[Combined/parts.csv](../Combined/parts.csv) lists standalone parts in registration order and their INI paths.
+[Combined/parts.csv](../Combined/parts.csv) lists standalone parts in registration order with INI paths, build profiles and DXC and DLSS packaging flags.
 Both CMake entry points, packaging and CI use it. The `release` parts ship individually and in Combined.
 The `lighting` parts join only the development variant of Combined and build standalone for testing.
 When adding a part, update its registration, package allowlist and independent load expectations.

@@ -16,12 +16,11 @@ constexpr D3D12_DESCRIPTOR_RANGE_FLAGS kVolatile =
     D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE;
 constexpr D3D12_RESOURCE_STATES kRead = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 constexpr D3D12_RESOURCE_STATES kWrite = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
-constexpr uint64_t kRetirePictures = 48;  // what another size replaced is let go this many pictures later
-constexpr uint64_t kOnePicture = 5;       // presents between a picture's blur and its upscaler, frame generation's too
-constexpr uint64_t kAskedLately = 8;      // presents since the last Sharp: none for longer, and nothing is kept
-constexpr uint32_t kSlots = 8;            // sets of views: more than the frames in flight
-constexpr uint32_t kViews = 11;           // a set: Unpack's three written, then each pass's three read and one written
-constexpr uint32_t kTile = 16;            // motion_blur.hlsl
+constexpr uint64_t kOnePicture = 5;   // presents between a picture's blur and its upscaler, frame generation's too
+constexpr uint64_t kAskedLately = 8;  // presents since the last Sharp: none for longer, and nothing is kept
+constexpr uint32_t kSlots = 8;        // sets of views: more than the frames in flight
+constexpr uint32_t kViews = 11;       // a set: Unpack's three written, then each pass's three read and one written
+constexpr uint32_t kTile = 16;        // motion_blur.hlsl
 
 std::mutex g_mutex;
 ID3D12RootSignature* g_keep_root = nullptr;
@@ -45,8 +44,9 @@ uint64_t g_asked_at = 0;             // presents at the last Sharp
 bool g_have = false;                 // a blur is kept, and no Sharp since
 uint64_t g_have_at = 0;              // presents then
 bool g_unpacked = false;             // Sharp gave this picture's colour, and no Blur since
-uint64_t g_pictures = 0;             // Sharps
-compute::Retired g_retired;
+ff7r::gpu::ResourcePool<2> g_uses;
+ff7r::gpu::TextureExport g_export;
+uint32_t g_slot = 0;
 
 template <typename T>
 void Let(T** p) {
@@ -105,7 +105,7 @@ bool Fit(ID3D12Device* device, ID3D12Resource** texture, uint32_t width, uint32_
          const wchar_t* name) {
   if (*texture != nullptr) {
     const D3D12_RESOURCE_DESC made = (*texture)->GetDesc();
-    if (made.Width != width || made.Height != height || made.Format != format) g_retired.Take(texture, g_pictures);
+    if (made.Width != width || made.Height != height || made.Format != format) Let(texture);
   }
   if (*texture == nullptr) *texture = compute::MakeTexture(device, width, height, format, kRead, name);
   return *texture != nullptr;
@@ -117,13 +117,13 @@ DXGI_FORMAT Typed(DXGI_FORMAT format) {
 
 D3D12_CPU_DESCRIPTOR_HANDLE CpuView(uint32_t view) {
   D3D12_CPU_DESCRIPTOR_HANDLE at = g_heap->GetCPUDescriptorHandleForHeapStart();
-  at.ptr += SIZE_T{(g_pictures % kSlots) * kViews + view} * g_step;
+  at.ptr += SIZE_T{g_slot * kViews + view} * g_step;
   return at;
 }
 
 D3D12_GPU_DESCRIPTOR_HANDLE GpuView(uint32_t view) {
   D3D12_GPU_DESCRIPTOR_HANDLE at = g_heap->GetGPUDescriptorHandleForHeapStart();
-  at.ptr += UINT64{(g_pictures % kSlots) * kViews + view} * g_step;
+  at.ptr += UINT64{g_slot * kViews + view} * g_step;
   return at;
 }
 
@@ -168,7 +168,8 @@ bool Initialize(ID3D12Device* device, std::string* error) {
 
 void Shutdown() {
   std::lock_guard lock(g_mutex);
-  g_retired.Clear();
+  g_uses = {};
+  g_export = {};
   Let(&g_keep);
   Let(&g_keep_root);
   Let(&g_unpack);
@@ -180,7 +181,6 @@ void Shutdown() {
   g_failed = g_have = g_unpacked = false;
   g_width = g_height = g_kept_width = g_kept_height = 0;
   g_target = nullptr;
-  g_pictures = 0;
 }
 
 bool Asked(uint64_t present) {
@@ -207,7 +207,7 @@ bool Keep(ID3D12GraphicsCommandList* list, const Inputs& in, uint64_t present, s
       *why = "no device";
       return false;
     }
-    g_retired.Take(&g_kept, g_pictures);
+    Let(&g_kept);
     g_kept = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, KeptBytes(g_width, g_height),
                                  D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
     device->Release();
@@ -218,6 +218,11 @@ bool Keep(ID3D12GraphicsCommandList* list, const Inputs& in, uint64_t present, s
     g_kept->SetName(L"FF7RT motion blur kept");
     g_kept_width = g_width;
     g_kept_height = g_height;
+  }
+  ff7r::gpu::MarkRecording recording;
+  if (!g_uses.Pin(recording, list, g_kept)) {
+    *why = "blur input completion slot unavailable";
+    return false;
   }
   compute::Transition(list, g_kept, D3D12_RESOURCE_STATE_COMMON, kWrite);
   list->SetComputeRootSignature(g_keep_root);
@@ -241,15 +246,14 @@ void DrawnInto(ID3D12Resource* target) {
   g_target = target;
 }
 
-ID3D12Resource* Sharp(ID3D12GraphicsCommandList* list, ID3D12Resource* blurred, uint64_t present, std::string* why) {
+ID3D12Resource* Sharp(ID3D12GraphicsCommandList* list, ID3D12Resource* blurred, uint64_t present, std::string* why,
+                      ff7r::gpu::TextureAccess access) {
   std::lock_guard lock(g_mutex);
   g_unpacked = false;
   if (g_keep == nullptr || g_failed || blurred == nullptr) {
     *why = "the passes were not made";
     return nullptr;
   }
-  ++g_pictures;
-  g_retired.Release(g_pictures, kRetirePictures);
   const D3D12_RESOURCE_DESC desc = blurred->GetDesc();
   const uint32_t width = static_cast<uint32_t>(desc.Width), height = desc.Height;
   const bool have = g_have && present - g_have_at <= kOnePicture && g_target == blurred;
@@ -280,6 +284,13 @@ ID3D12Resource* Sharp(ID3D12GraphicsCommandList* list, ID3D12Resource* blurred, 
     *why = "its textures were not made";
     return nullptr;
   }
+  g_slot = g_uses.FreeDescriptor(kSlots);
+  ff7r::gpu::MarkRecording recording;
+  if (g_slot == kSlots || !g_uses.Pin(recording, list, g_sharp, g_motion, g_longest, g_slot, g_kept)) {
+    device->Release();
+    *why = "motion unpack completion slot unavailable";
+    return nullptr;
+  }
   WriteView(device, g_sharp, 0);
   WriteView(device, g_motion, 1);
   WriteView(device, g_longest, 2);
@@ -298,7 +309,7 @@ ID3D12Resource* Sharp(ID3D12GraphicsCommandList* list, ID3D12Resource* blurred, 
   for (ID3D12Resource* t : {g_sharp, g_motion, g_longest}) Turn(list, t, kRead);
   compute::Transition(list, g_kept, kRead, D3D12_RESOURCE_STATE_COMMON);
   g_unpacked = true;
-  return g_sharp;
+  return g_export.Get(g_sharp, access);
 }
 
 bool Blur(ID3D12GraphicsCommandList* list, ID3D12Resource* picture, uint32_t width, uint32_t height, std::string* why) {
@@ -321,6 +332,12 @@ bool Blur(ID3D12GraphicsCommandList* list, ID3D12Resource* picture, uint32_t wid
   if (!Fit(device, &g_between, width, height, Typed(desc.Format), L"FF7RT picture between the motion blur's passes")) {
     device->Release();
     *why = "the texture between the passes was not made";
+    return false;
+  }
+  ff7r::gpu::MarkRecording recording;
+  if (!g_uses.Pin(recording, list, g_between, g_motion, g_longest, g_slot, picture)) {
+    device->Release();
+    *why = "motion blur completion slot unavailable";
     return false;
   }
   for (uint32_t pass = 0; pass < 2; ++pass) {

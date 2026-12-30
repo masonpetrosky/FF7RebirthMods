@@ -122,12 +122,12 @@ struct WrittenTexture {
   int unchanged = 0;
 
   template <typename Link>
-  ID3D12Resource* Take(Link& link, int stale, ComPtr<ID3D12Resource>* owned = nullptr) {
+  ID3D12Resource* Take(Link& link, int stale, ComPtr<ID3D12Resource>& owned) {
     if (link.Find() != ff7r::links::Found::kYes) return nullptr;
     void* texture = nullptr;
     unsigned long long stamp = 0;
     if (link.fn(&texture, &stamp) == 0 || texture == nullptr) return nullptr;
-    if (owned) owned->Attach(static_cast<ID3D12Resource*>(texture));
+    owned.Attach(static_cast<ID3D12Resource*>(texture));
     if (stamp == last) {
       if (++unchanged > stale) return nullptr;
     } else {
@@ -143,22 +143,34 @@ struct WrittenTexture {
 // an R32_FLOAT texture of world cm from the primary surface to the reflection's first hit, 65504 at the sky, in
 // NON_PIXEL_SHADER_RESOURCE as DLSS reads its inputs. Given while that add-on's RR form of its reflections runs and its
 // count of writes moves on (a stale texture, after two evaluations with no new write, is not given).
-ff7r::gpu::RecordingPins<ComPtr<ID3D12Resource>> g_hit_uses;
+using TexturePins = ff7r::gpu::RecordingPins<ComPtr<ID3D12Resource>>;
+TexturePins g_hit_uses, g_sss_uses, g_blur_uses, g_sharp_uses;
+
+ID3D12Resource* PinAcquired(TexturePins& pins, uint32_t ticket, void* texture) {
+  ComPtr<ID3D12Resource> owned;
+  owned.Attach(static_cast<ID3D12Resource*>(texture));
+  if (owned) pins.Pin(ticket, owned);
+  return owned.Get();
+}
+
 ID3D12Resource* RayTracingHitDistance(uint32_t ticket) {
   static WrittenTexture written;
   ComPtr<ID3D12Resource> owned;
-  auto* hit = written.Take(ff7r::links::AcquireHitDistance(), 2, &owned);
+  auto* hit = written.Take(ff7r::links::AcquireHitDistance(), 2, owned);
   if (hit) g_hit_uses.Pin(ticket, owned);
   return hit;
 }
 
-// The screen-space subsurface scattering guide (FF7RebirthRayTracing's export FF7RT_SubsurfaceGuide, its
+// The screen-space subsurface scattering guide (FF7RebirthRayTracing's export FF7RT_AcquireSubsurfaceGuide, its
 // src/sss_guide.hpp; NVIDIA's guide, 3.4.12): an R16_FLOAT texture of luminance(colour after the game's subsurface pass
 // - colour before it), 0 off subsurface materials, written at that pass's last draw. Only this frame's is given: a
 // frame with no subsurface pixel on screen has no such pass, and the last frame's guide would be of another picture.
-ID3D12Resource* RayTracingSubsurfaceGuide() {
+ID3D12Resource* RayTracingSubsurfaceGuide(uint32_t ticket) {
   static WrittenTexture written;
-  return written.Take(ff7r::links::SubsurfaceGuide(), 0);
+  ComPtr<ID3D12Resource> owned;
+  auto* guide = written.Take(ff7r::links::AcquireSubsurfaceGuide(), 0, owned);
+  if (guide) g_sss_uses.Pin(ticket, owned);
+  return guide;
 }
 
 // SetTestHitDistance's texture, while it is used.
@@ -1004,10 +1016,10 @@ bool Evaluation::PrepareGuides() {
 void Evaluation::SelectColor() {
   // The colour before the game's motion blur, where there was one: that blur is made of the picture below instead. It
   // draws our ray tracing's noise out into streaks, which Ray Reconstruction would keep as picture.
-  if (auto& link = ff7r::links::BeforeMotionBlur();
+  if (auto& link = ff7r::links::AcquireBeforeMotionBlur();
       g_motion_blur_after.load() && color_desc.Width == width && color_desc.Height == height &&
       eval.InOutputSubrectBase.X == 0 && eval.InOutputSubrectBase.Y == 0 && link.Find() == ff7r::links::Found::kYes) {
-    auto* const sharp = static_cast<ID3D12Resource*>(link.fn(list, color));
+    auto* const sharp = PinAcquired(g_sharp_uses, recording.stamp.Value, link.fn(list, color));
     blur_after = sharp != nullptr;
     if (blur_after) color = sharp;
   }
@@ -1094,7 +1106,7 @@ void Evaluation::BindSubsurface() {
   // which turns the one-sample noise of our ray tracing there into soft blotches that Ray Reconstruction would keep as
   // picture (worst right after a camera cut, with no history to average them). A line when it starts or stops being
   // given (the first 20: it stops whenever no skin is on screen).
-  subsurface = g_subsurface_guide.load() ? RayTracingSubsurfaceGuide() : nullptr;
+  subsurface = g_subsurface_guide.load() ? RayTracingSubsurfaceGuide(recording.stamp.Value) : nullptr;
   if (subsurface != nullptr) {
     const D3D12_RESOURCE_DESC guide_desc = subsurface->GetDesc();
     if (guide_desc.Width != color_desc.Width || guide_desc.Height != color_desc.Height) {
@@ -1127,8 +1139,8 @@ void Evaluation::BindBlur() {
   // depth of field and the motion blur (where it is not made after it, above) come before this evaluation and spread
   // our ray tracing's noise in shapes that Ray Reconstruction would keep as picture (docs/ray-reconstruction.md, "The
   // blur guide").
-  if (auto& link = ff7r::links::BlurGuide(); g_blur_guide.load() && link.Find() == ff7r::links::Found::kYes)
-    blur = static_cast<ID3D12Resource*>(link.fn(list, color));
+  if (auto& link = ff7r::links::AcquireBlurGuide(); g_blur_guide.load() && link.Find() == ff7r::links::Found::kYes)
+    blur = PinAcquired(g_blur_uses, recording.stamp.Value, link.fn(list, color));
   eval.pInDepthOfFieldGuide = blur;
   {
     static int lines = 0;
@@ -1210,7 +1222,7 @@ bool Evaluate(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* game, float 
     TraceLine(what);
   }
   g_markers.Poll();
-  g_hit_uses.Collect(g_markers.progress);
+  for (auto* pins : {&g_hit_uses, &g_sss_uses, &g_blur_uses, &g_sharp_uses}) pins->Collect(g_markers.progress);
   ReleaseRetired(false);
   if (g_unavailable) return false;
   if (!g_initialized && !InitializeNgx()) {
@@ -1269,7 +1281,7 @@ void Shutdown() {
   if (g_params != nullptr && g_ngx.destroy != nullptr) g_ngx.destroy(g_params);
   g_params = nullptr;
   guides::Shutdown();
-  g_hit_uses = {};
+  for (auto* pins : {&g_hit_uses, &g_sss_uses, &g_blur_uses, &g_sharp_uses}) *pins = {};
   g_markers = {};
   std::lock_guard gbuffer_lock(g_gbuffer_mutex);
   for (int i = 0; i < 3; ++i) {

@@ -8,9 +8,11 @@ guide inputs and completion marker. ReadInputs checks subrects and feature dimen
 reserves a ticket before creating features. The binding steps run in draw order. Only successful
 submission advances the view history and evaluation counters in NoteSuccess.
 
-The combined renderer uses `FF7RT_AcquireHitDistance`. The reflection producer and the NGX consumer
+The combined renderer acquires hit distance, subsurface, blur and pre-blur color through the
+`FF7RT_Acquire*` exports. Each export takes a COM reference under the producer lock.
+The producer and the NGX consumer
 each keep a reference until their own GPU work finishes. An older standalone producer without the
-acquire export supplies no hit-distance guide to this evaluator. An older consumer using the borrowing
+corresponding acquire export supplies no such guide to this evaluator. An older consumer using the borrowing
 export receives the original texture until a resize, then no guide. Use matching builds for both parts.
 
 With the full DLSS SDK, `tools/check_fast.ps1 -Build` compiles both NGX harnesses. CI also compiles

@@ -48,25 +48,6 @@ ID3D12Resource* MakeTexture(ID3D12Device* device, uint32_t width, uint32_t heigh
   return r;
 }
 
-void Retired::Take(ID3D12Resource** resource, uint64_t now) {
-  if (*resource != nullptr) all_.push_back({*resource, now});
-  *resource = nullptr;
-}
-
-void Retired::Release(uint64_t now, uint64_t after) {
-  size_t still = 0;
-  for (const One& one : all_) {
-    if (now - one.at >= after) one.resource->Release();
-    else all_[still++] = one;
-  }
-  all_.resize(still);
-}
-
-void Retired::Clear() {
-  for (const One& one : all_) one.resource->Release();
-  all_.clear();
-}
-
 D3D12_ROOT_PARAMETER1 RootView(D3D12_ROOT_PARAMETER_TYPE type, UINT reg, UINT space, D3D12_ROOT_DESCRIPTOR_FLAGS flags,
                                D3D12_SHADER_VISIBILITY visibility) {
   D3D12_ROOT_PARAMETER1 p = {};

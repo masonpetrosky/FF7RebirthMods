@@ -86,6 +86,22 @@ std::vector<uint8_t> MakePattern(uint32_t w, uint32_t h, uint32_t bpp, uint32_t 
   return out;
 }
 
+// Legacy borrowers must keep seeing a valid original resource. New consumers
+// can acquire the replacement even after the producer drops its reference.
+bool CheckTextureExport(ff7rt::test::Gpu& gpu) {
+  using ff7r::gpu::TextureAccess;
+  Microsoft::WRL::ComPtr<ID3D12Resource> producer, consumer;
+  ff7r::gpu::TextureExport source;
+  producer.Attach(gpu.Buffer(D3D12_HEAP_TYPE_UPLOAD, 4096, D3D12_RESOURCE_FLAG_NONE));
+  auto* original = source.Get(producer.Get(), TextureAccess::kLegacy);
+  if (!original || source.legacy.Get() != original) return false;
+  producer.Attach(gpu.Buffer(D3D12_HEAP_TYPE_UPLOAD, 8192, D3D12_RESOURCE_FLAG_NONE));
+  if (!producer || source.Get(producer.Get(), TextureAccess::kLegacy)) return false;
+  consumer.Attach(source.Get(producer.Get(), TextureAccess::kAcquire));
+  producer.Reset();
+  return consumer && original->GetDesc().Width == 4096 && consumer->GetDesc().Width == 8192;
+}
+
 // Delay the original command list across a resize and two banks of newer
 // work. Only the pool keeps the original upload alive for the eventual copy.
 bool CheckDelayedSubmission(ff7rt::test::Gpu& gpu) {
@@ -101,7 +117,7 @@ bool CheckDelayedSubmission(ff7rt::test::Gpu& gpu) {
   if (!delayed || !current || !readback) return false;
   {
     ff7r::gpu::MarkRecording recording;
-    if (!pool.Pin(recording, delayed.Get(), current.Get(), nullptr, nullptr, 3)) return false;
+    if (!pool.Pin(recording, delayed.Get(), current.Get(), nullptr, nullptr, 0)) return false;
     delayed->CopyBufferRegion(readback.Get(), 0, current.Get(), 0, sizeof(value));
   }
   if (FAILED(delayed->Close())) return false;
@@ -115,7 +131,7 @@ bool CheckDelayedSubmission(ff7rt::test::Gpu& gpu) {
     }
   });
   pool.Collect();
-  if (!ok || !pool.DescriptorBusy(3) || pool.DescriptorBusy(4)) return false;
+  if (!ok || pool.FreeDescriptor(2) != 1 || pool.DescriptorBusy(4)) return false;
   ID3D12CommandList* lists[] = {delayed.Get()};
   gpu.queue()->ExecuteCommandLists(1, lists);
   gpu.WaitIdle();
@@ -124,7 +140,7 @@ bool CheckDelayedSubmission(ff7rt::test::Gpu& gpu) {
   if (FAILED(readback->Map(0, nullptr, &bytes))) return false;
   const bool copied = std::memcmp(bytes, &value, sizeof(value)) == 0;
   readback->Unmap(0, nullptr);
-  return copied && !pool.DescriptorBusy(3);
+  return copied && pool.FreeDescriptor(2) == 0;
 }
 }  // namespace
 
@@ -182,6 +198,7 @@ int main(int argc, char** argv) {
     return 1;
   }
 
+  check(CheckTextureExport(gpu), "owned and borrowed resources across replacement");
   check(CheckDelayedSubmission(gpu), "delayed GPU submission across resize");
   const fs::path tmp = fs::temp_directory_path() / "ff7rt_frame_capture_test";
   std::error_code ec;

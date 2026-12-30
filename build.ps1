@@ -12,10 +12,18 @@ $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.e
 $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
 if (-not $vs) { throw 'Visual Studio with the C++ x64 toolset was not found.' }
 
-$env:PATH = "$(Split-Path $vswhere);$env:PATH"
-$devShell = Join-Path $vs 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll'
-Import-Module $devShell
-Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64' | Out-Null
+# A package batch invokes this script repeatedly in one PowerShell process.
+# Re-entering VsDevShell appends tool directories until cmd.exe rejects PATH.
+if ($env:VSINSTALLDIR -and $env:VSINSTALLDIR.TrimEnd('\') -eq $vs.TrimEnd('\') -and
+    $env:VSCMD_ARG_TGT_ARCH -eq 'x64' -and $env:VSCMD_ARG_HOST_ARCH -eq 'x64' -and
+    (Get-Command cl.exe -ErrorAction SilentlyContinue)) {
+  Write-Verbose 'Reusing the active x64 developer shell.'
+} else {
+  $env:PATH = "$(Split-Path $vswhere);$env:PATH"
+  $devShell = Join-Path $vs 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll'
+  Import-Module $devShell
+  Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64' | Out-Null
+}
 
 Push-Location $PSScriptRoot
 try {
