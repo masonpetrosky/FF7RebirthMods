@@ -53,6 +53,10 @@ See the [runtime ownership table](../RayTracing/docs/map.md#runtime-ownership) b
 shared state. Keep writable counters in the pass that records them. A reporting function
 reads each counter independently, so a set of readings can span concurrent draw calls.
 
+## Independent assessment
+
+Use the [engineering review rubric](review-rubric.md) for a consistent, clean-context assessment of a commit.
+
 ## Add-on inventory
 
 [Combined/parts.csv](../Combined/parts.csv) lists standalone parts in registration order and their INI paths.
@@ -62,6 +66,12 @@ When adding a part, update its registration, package allowlist and independent l
 Run `python tools/check_contracts.py` to check these against the inventory.
 
 ## Session recovery
+
+Start, close and recovery share a Windows mutex keyed by the profile roots. A competing runner stops
+before staging. The replay and RenderDoc wrappers hold the mutex throughout their session.
+If Steam is still starting or a launch has just completed, recovery keeps the marker and backup.
+Let the launch resolve, then retry `python tools/game.py close --put-back` only if the session is yours
+and nobody has played since. An unlogged request can keep recovery pending for 90 seconds.
 
 The Windows runner keeps original saves and session copies separately. A conflicting write or interrupted
 swap can leave a `.ff7restore` file beside a save. Keep the game closed and copy both versions and the

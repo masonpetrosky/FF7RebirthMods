@@ -27,8 +27,10 @@ from __future__ import annotations
 
 import csv
 import re
+import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import unquote
 
 import frame_spikes
 
@@ -411,6 +413,43 @@ def check_log_readers() -> list[str]:
     return errors
 
 
+def markdown_anchors(text: str) -> set[str]:
+    """Local ATX headings and explicit anchors used in the repository's guides."""
+    anchors = set(re.findall(r'<a\s+(?:id|name)="([^"]+)"', text))
+    for title in re.findall(r"^#{1,6}\s+(.+)$", text, re.M):
+        title = re.sub(r"\[([^]]+)\]\([^)]+\)", r"\1", title)
+        slug = re.sub(r"[^\w -]", "", title.strip().lower()).replace(" ", "-")
+        anchor = slug
+        index = 0
+        while anchor in anchors:
+            index += 1
+            anchor = f"{slug}-{index}"
+        anchors.add(anchor)
+    return anchors
+
+
+def check_doc_links() -> list[str]:
+    errors = []
+    paths = subprocess.check_output(["git", "ls-files", "-z", "--", "*.md", ":!third_party/**"], cwd=ROOT)
+    anchors = {}
+    for name in paths.decode("utf-8").split("\0"):
+        if not name or not (ROOT / name).is_file():
+            continue
+        doc = ROOT / name
+        text = doc.read_text(encoding="utf-8")
+        for link in re.findall(r"\]\(([^)\s:]+)\)", text):
+            path, _, fragment = unquote(link).partition("#")
+            target = (doc.parent / path if path else doc).resolve()
+            if not target.is_relative_to(ROOT) or not target.exists():
+                errors.append(f"{name}: missing path {link}")
+            elif fragment and target.suffix.lower() == ".md":
+                if target not in anchors:
+                    anchors[target] = markdown_anchors(target.read_text(encoding="utf-8"))
+                if fragment not in anchors[target]:
+                    errors.append(f"{name}: missing heading {link}")
+    return errors
+
+
 def check_doc_and_map_hygiene() -> list[str]:
     errors: list[str] = []
     claude_files = [ROOT / "CLAUDE.md", *sorted(ROOT.glob("*/CLAUDE.md"))]
@@ -517,6 +556,7 @@ def main() -> int:
         ("disk writes off the game's threads", check_disk_writes),
         ("log lines the tools read", check_log_readers),
         ("tool and GPU inventories", check_inventories),
+        ("Markdown paths and headings", check_doc_links),
         ("context & map hygiene", check_doc_and_map_hygiene),
     ]
     total_errors = 0

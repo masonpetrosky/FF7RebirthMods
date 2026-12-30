@@ -6,6 +6,9 @@ Start with `CLAUDE.md`, `RayTracing/CLAUDE.md` and [the look's rules](RayTracing
 
 ## Engineering changes
 
+Session tools now [serialize save changes and defer recovery during Steam launches](docs/development.md#session-recovery).
+The [engineering review rubric](docs/review-rubric.md) fixes the criteria and weights for future assessments.
+
 The [part inventory](Combined/parts.csv) drives CMake, Combined settings assembly and CI packaging.
 See [the renderer map](RayTracing/docs/map.md#probe-shader-and-device-settings) for the probe shader split
 and per-device memory settings. Texture pack switches require a complete pack and a closed game.
@@ -38,6 +41,8 @@ instructions](TextureUpscaler/docs/batch.md) for older caches.
 
 The GPU suite requires 25 cases, including 20 that run without captures with `--synthetic`. Its other 28 cases use historical captures. Compare the results with the saved
 baseline before updating it. The latest water, blur and lighting tests extend what that baseline measured.
+
+<a id="lighting-preview-handoff-2026-12-30"></a>
 
 ## Historical lighting preview through `69e8059` (2026-12-30)
 
