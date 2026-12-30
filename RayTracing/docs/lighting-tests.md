@@ -1082,3 +1082,33 @@ Leave the cutoff unchanged pending evidence from actual plant draws. These resul
 texture space across masked materials. They do not identify plants, model the game's filtering
 or wind, or tell us how many grass blades are absent from the traced scene. Check visible
 geometry, material identity, shadow and ray hits together before attributing a discrepancy.
+
+## Costa palms in wind (2026-12-29)
+
+Stationary gameplay, installed lighting 0.1.2, PT Performance, 4K HDR, DLSS Performance,
+game FG at 2x. Leave character settings alone. Use tools/drive.py with costa_promenade,
+FrameLimit/DynamicFG=0 and a temporary VegetationAndHairFix/ReloadKey=127 (F16).
+Start with `wait=12 face=-32 tilt=10 wait=4 big`. The fixed test held heading -31.0
+and pitch 10.1 across all five steps. Separate launches varied by up to 2.6 degrees
+in pitch and were excluded. Use the following step with each name in the table.
+
+    film=clean1:96:120:every=3,scale=1,x0=240,y0=0,x1=1680,y1=720
+
+Before stock1, set SceneryThreshold and SceneryDitherStrength in VegetationAndHairFix
+with the drive tool's ini steps to 0.50 and 1.00, then press F16 and wait five seconds.
+Before clean3 repeat with 0.40 and 0.00. Check both reloads in the log. Score with
+`python tools/vegetation_motion.py captures/veg-fixed --steps clean1 clean2 stock1 stock2 clean3`.
+
+| Step | Frond change p95 | Frond detail median | Crown change p95 | Crown detail median |
+|---|---:|---:|---:|---:|
+| clean1 | 1.117 | 5.469 | 1.363 | 9.000 |
+| clean2 | 1.120 | 5.478 | 1.369 | 8.981 |
+| stock1 | 1.484 | 5.323 | 1.699 | 8.881 |
+| stock2 | 1.491 | 5.327 | 1.669 | 8.866 |
+| clean3 | 1.087 | 5.518 | 1.217 | 9.031 |
+
+Each step covers 2.72 to 2.86 seconds. Change measures fine detail differences after
+following motion in 8-bit PQ luma codes. Detail measures contrast against a local mean.
+Both regions changed less with the current scenery patch and retained slightly more
+contrast. Wind phases differ and the score includes real movement. This single crop
+does not establish silhouette accuracy, shadow alignment or stability while travelling.
