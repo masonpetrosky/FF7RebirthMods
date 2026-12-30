@@ -226,7 +226,7 @@ with the game closed. It checks GPU extraction, nearby UI, midpoint redraw,
 disappearance and stale presents. An optional raw 1920×896 BGRA8 Slate crop
 starting at (1536,640) exercises extraction on captured input.
 
-The trial separates isolated diamond-and-stem shapes from Slate before composition.
+The original 2× trial (48fe044) separated isolated diamond-and-stem shapes from Slate before composition.
 It tracks the caps on the GPU, then redraws the current artwork over the first
 present at half displacement and the second at the current position. It does
 not change scene motion vectors. Small diagnostic ticks at (1536,640) record phase
@@ -240,12 +240,44 @@ screen motion, not world accuracy. In a separate pass with extraction rejected
 by the earlier length guard, the generated frame showed doubled lines and diamonds.
 Local comparison in `captures/marker-four/compare.png`, measurements in `midpoints.csv`.
 
-Keep this development-only. The search covers a fixed 1920×1152 region at
-(1536,640), assumes a single HDR10 swap chain and approximates UI white at 203 nits.
-The detector can miss overlaps or include unrelated pixels. Camera cuts, skipped
-presents, UI scaling, transitions and other multipliers still need handling.
-After the live capture we widened the separation guard and limited redraw to
-two presents per Slate update. Those changes have only had offline testing.
+#### Full-frame pickup trial (Corel, 2026-12-29)
+
+Same build flag and test command. A matching HDR10 back buffer must have been
+seen before extraction. The shader scales its geometry at 1920×1080, 2560×1440
+and 3840×2160. A reciprocal nearest match is required before removing a marker.
+Two neighbouring markers can move together when their displacements agree
+within two pixels per axis. Their shared pixels have one writer. Ambiguous
+matches, larger clusters, a touched perimeter or an incomplete stem can leave
+the UI with the game. Candidate overflow skips the batch.
+
+The GPU counts presents between Slate updates. Two consecutive groups of the
+same length (2–6) enable interpolation at 1/N through N/N. A resize resets
+history. An unexpected change can still affect the first changed group before
+we see the new count. NVIDIA Dynamic mode is excluded. In the trial the first
+four HDR10 pixels carry the zero-based phase, cadence, detections and active
+count in their low ten bits during a stable group.
+
+For the live test only, requested three generated frames through Streamline
+and capped output at 144. The game counter confirmed four presents per render.
+Three 82-present 4K HDR10 pans with path tracing and preset B showed all three
+pickups active in every capture. All 57 gaps over 15 ms followed phase 3.
+Using the strongest vertical line responses on generated frames relative to
+linear interpolation of the adjacent game frames gave these horizontal errors.
+
+| Pan | Measurements | Mean absolute error | Worst |
+| --- | ---: | ---: | ---: |
+| Separate markers on right | 171 | 0.33 px | 1 px |
+| Overlapping gold and silver pair on left | 114 | 0.42 px | 1.5 px |
+
+Local crops, measurements and labelled examples are in `captures/marker-five`.
+The GPU test covers all 15 resolution/rate combinations with synthetic inputs.
+Lower resolutions, other rates in this revision, and the final short-stem
+bottom-edge and occluded-side guards have only been tested offline.
+
+Keep this development-only. Full-frame copies and a 63 MiB scratch buffer
+need performance testing. UI white is approximated at 203 nits. The experiment
+assumes a single swap chain. UI scaling, camera cuts, rapidly changing cadence,
+and unrelated artwork inside a pickup footprint need further testing.
 
 ### Dynamic Frame Generation (2026-12-29)
 

@@ -837,7 +837,7 @@ void Shutdown() {
 bool TrialSlate(const void* res) {
   if (!res || res != g_ui_sdr_res.load() || !g_last_uir_sent || !g_preset_b || !g_hdr_ui_alpha) return false;
   std::lock_guard lock(g_state_mutex);
-  return g_last_mode == 1 && g_last_num_gen == 1 && g_ui_alpha_injected;
+  return g_last_mode == 1 && g_last_num_gen >= 1 && g_last_num_gen <= 5 && g_ui_alpha_injected;
 }
 #endif
 void OnClearRtv(void* d3d12_resource, const float color[4]) {

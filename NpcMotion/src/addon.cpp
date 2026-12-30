@@ -1364,10 +1364,11 @@ void OnBarrier([[maybe_unused]] command_list* commands, uint32_t count, const re
       auto* texture = reinterpret_cast<ID3D12Resource*>(resources[i].handle);
       auto desc = texture->GetDesc();
       auto* data = DataOf(commands);
-      if (desc.Width == 3840 && desc.Height == 2160 && desc.Format == DXGI_FORMAT_B8G8R8A8_TYPELESS && data &&
+      if (marker_trial::Supported(desc.Width, desc.Height) && desc.Format == DXGI_FORMAT_B8G8R8A8_TYPELESS && data &&
           data->native_list) {
         std::lock_guard guard(marker_trial::lock);
-        if (marker_trial::trial.Init(data->native_list)) {
+        if (marker_trial::backWidth == desc.Width && marker_trial::backHeight == desc.Height &&
+            marker_trial::trial.Init(data->native_list)) {
           t_in_uialpha = true;
           marker_trial::trial.Run(data->native_list, texture, D3D12_RESOURCE_STATES(next), true);
           EndUiAlphaDispatch(data->native_list, data->native_list);
@@ -1413,8 +1414,11 @@ void OnPresent([[maybe_unused]] command_queue* queue, [[maybe_unused]] swapchain
     std::lock_guard guard(marker_trial::lock);
     auto* back = reinterpret_cast<ID3D12Resource*>(chain->get_current_back_buffer().handle);
     const auto d = back->GetDesc();
-    if (!marker_trial::trial.first && d.Width == 3840 && d.Height == 2160 &&
-        d.Format == DXGI_FORMAT_R10G10B10A2_UNORM) {
+    const bool hdr = d.Format == DXGI_FORMAT_R10G10B10A2_UNORM && marker_trial::Supported(d.Width, d.Height);
+    marker_trial::backWidth = hdr ? static_cast<UINT>(d.Width) : 0;
+    marker_trial::backHeight = hdr ? d.Height : 0;
+    if (!hdr) marker_trial::trial.first = true;
+    if (!marker_trial::trial.first && hdr) {
       auto* list = reinterpret_cast<ID3D12GraphicsCommandList*>(queue->get_immediate_command_list()->get_native());
       marker_trial::trial.Run(list, back, D3D12_RESOURCE_STATE_PRESENT, false);
       queue->flush_immediate_command_list();
