@@ -189,8 +189,5 @@ def write_mod(out_dir: Path, mod_name: str, items) -> Path:
 
     out_dir.mkdir(parents=True, exist_ok=True)
     utoc = out_dir / f"{mod_name}.utoc"
-    iostore_writer.write_container(utoc, container_id, chunks())
-    with tempfile.TemporaryDirectory() as empty:
-        subprocess.run([str(REPAK), "pack", "--version", "V11", "--mount-point", "/", empty,
-                        str(out_dir / f"{mod_name}.pak")], check=True, capture_output=True)
+    iostore_writer.write_container(utoc, container_id, chunks(), repak=REPAK)
     return utoc

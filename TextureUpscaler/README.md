@@ -74,3 +74,16 @@ afterwards. `docs/perf-testing.md` covers measuring the performance cost.
 
 FINAL FANTASY VII REBIRTH is a trademark of Square Enix; this project is not affiliated with or
 endorsed by Square Enix.
+
+## Rebuilding an existing package
+
+Build into a separate output directory with room for a second copy of the package.
+The writer stages the data, index and pak on the destination volume. It checks the
+index and data length before replacing files, installs the index last and restores
+the previous set on a failed rename. Readers should stay closed during replacement.
+
+Each rename is atomic. The three-file change can still be interrupted by power loss
+or a forced exit. A remaining `.NAME.rollback` folder blocks another replacement.
+Keep copies of both sets before recovery. Restore any old files from that folder to
+their original names, restoring the index last. Verify the set with [verify_mod.py](tools/verify_mod.py)
+before removing the recovery folder or installing anything.

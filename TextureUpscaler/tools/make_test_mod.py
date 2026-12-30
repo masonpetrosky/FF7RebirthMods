@@ -7,9 +7,7 @@ Every BC1 texture whose package path contains the substring is included."""
 from __future__ import annotations
 
 import csv
-import subprocess
 import sys
-import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -73,11 +71,8 @@ def main(paks_dir: str, out_dir: str, inventory_csv: str, substring: str) -> Non
                 chunks.append((bulk_cid, bulk, relative + ".ubulk"))
     chunks[0] = (w.container_header_chunk_id(container_id), w.build_container_header(container_id, entries), None)
     out = Path(out_dir)
-    w.write_container(out / f"{MOD_NAME}.utoc", container_id, chunks)
     repak = Path(__file__).resolve().parents[1] / "bin" / "repak.exe"
-    with tempfile.TemporaryDirectory() as empty:
-        subprocess.run([str(repak), "pack", "--version", "V11", "--mount-point", "/", empty, str(out / f"{MOD_NAME}.pak")],
-                       check=True, capture_output=True)
+    w.write_container(out / f"{MOD_NAME}.utoc", container_id, chunks, repak=repak)
     print(f"wrote {len(entries)} textures to {out / MOD_NAME}.utoc/.ucas/.pak")
 
 

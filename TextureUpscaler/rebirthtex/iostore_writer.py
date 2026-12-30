@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import hashlib
 import struct
+import subprocess
+import tempfile
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .iostore import CONTAINER_HEADER, TOC_MAGIC, chunk_id
+from .iostore import CONTAINER_HEADER, TOC_MAGIC, IoStoreReader, chunk_id
 
 BLOCK_SIZE = 65536
 FLAG_INDEXED = 8
@@ -110,8 +112,64 @@ def _directory_index(mount_point: str, files: list[tuple[str, int]]) -> bytes:
     return bytes(out)
 
 
+def _publish(staged: list[Path], destination: Path) -> None:
+    """Replace the TOC last. Keep rollback data outside temporary storage if recovery fails."""
+    backup = destination / f".{staged[-1].stem}.rollback"
+    backup.mkdir()  # concurrent commit or interrupted previous replacement: fail closed
+    installed: list[Path] = []
+    try:
+        for source in reversed(staged):
+            target = destination / source.name
+            if target.exists():
+                if not target.is_file():
+                    raise IsADirectoryError(target)
+                target.replace(backup / target.name)
+        for source in staged:
+            target = destination / source.name
+            installed.append(target)
+            source.replace(target)
+    except BaseException:
+        for target in reversed(installed):
+            target.unlink(missing_ok=True)
+        for source in staged:
+            old = backup / source.name
+            if old.exists():
+                old.replace(destination / source.name)
+        backup.rmdir()
+        raise
+    for source in staged:
+        (backup / source.name).unlink(missing_ok=True)
+    backup.rmdir()
+
+
 def write_container(utoc_path: Path, container_id: int, chunks: Iterable[tuple[bytes, bytes, str | None]],
-                    mount_point: str = "../../../") -> None:
+                    mount_point: str = "../../../", *, repak: Path | None = None) -> None:
+    """Stage the full set beside the destination so each rename stays on one volume."""
+    target = Path(utoc_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=target.parent, prefix=".iostore-") as tmp:
+        toc = Path(tmp) / target.name
+        _stream_container(toc, container_id, chunks, mount_point)
+        reader = IoStoreReader(toc)
+        data = toc.with_suffix(".ucas")
+        expected = sum((size + 15) // 16 * 16 for _, size, _, _ in reader.blocks)
+        if reader.header.container_id != container_id or data.stat().st_size != expected:
+            raise ValueError("Incomplete staged IoStore container")
+        files = [data]
+        if repak is not None:
+            pak = toc.with_suffix(".pak")
+            empty = Path(tmp) / "empty"
+            empty.mkdir()
+            subprocess.run([str(repak), "pack", "--version", "V11", "--mount-point", "/", str(empty),
+                            str(pak)], check=True, capture_output=True)
+            if not pak.stat().st_size:
+                raise ValueError("Empty staged pak")
+            files.append(pak)
+        _publish([*files, toc], target.parent)
+
+
+def _stream_container(utoc_path: Path, container_id: int, chunks: Iterable[tuple[bytes, bytes, str | None]],
+                      mount_point: str) -> None:
     """chunks: iterable of (chunk id, data, path relative to the mount point or None).
 
     Chunk data is streamed straight to the .ucas, so arbitrarily large containers can be written."""
