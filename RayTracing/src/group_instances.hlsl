@@ -48,8 +48,7 @@ cbuffer Constants : register(b2) {
   uint blocks_at;
 #ifdef WIND_PLACE
   uint wind_group;
-  uint2 wind_blas;
-  uint wind_record;
+  uint wind_placements;
 #endif
 };
 
@@ -233,10 +232,12 @@ bool Opaque(uint first_record, uint meshes) {
   Placement p;
   if (first + before >= room || !PlacementOf(g, (block - g.first_block) * FF7RT_BLOCK_POINTS + i, p)) return;
 #ifdef WIND_PLACE
-  // A separate BLAS and mesh records for one placement. Keep the static
-  // prefab for the other 51 copies and the common visibility decision.
-  if (g.index == wind_group && block == g.first_block && i == 18 && any(wind_blas)) {
-    p.prefab = uint4(wind_blas, wind_record, 2);
+  // The pose pass wrote a replacement or zero for every point. Keep the
+  // original visibility decision, instance order and static fallback.
+  if (g.index == wind_group) {
+    uint index = (block - g.first_block) * FF7RT_BLOCK_POINTS + i;
+    uint4 replacement = Results.Load4(wind_placements + index * 16);
+    if (any(replacement.xy)) p.prefab = replacement;
   }
 #endif
   const uint desc = (first_instance + first + before) * 64;

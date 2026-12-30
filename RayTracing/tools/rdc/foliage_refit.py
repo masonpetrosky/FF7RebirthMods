@@ -203,6 +203,25 @@ def verify_wall_cache(parts, ids, xyz, cached_ids):
         raise ValueError("incomplete animation coverage")
 
 
+def compare_poses(tmp, exe, rest, moving, delta, placements, strengths):
+    for shared in (False, True):
+        levels = np.zeros(97, "<u4")
+        if shared:
+            levels[placements] = np.rint(strengths * 4).astype("<u4")
+            amounts = np.arange(1, 5, dtype="<f4") / 4
+        else:
+            amounts = strengths[placements == 18].astype("<f4")
+            levels[18] = int(amounts[0] > 0)
+        levels.tofile(tmp / "levels.bin")
+        expected = np.tile(rest[:, :3], (len(amounts), 1, 1))
+        expected[:, moving] += delta * amounts[:, None, None]
+        expected.tofile(tmp / "expected.bin")
+        command = [str(exe.resolve())]
+        if shared:
+            command.append("--shared")
+        subprocess.run(command, cwd=tmp, check=True, timeout=60)
+
+
 def run(args, tmp):
     folder, element, prefab = args.folder, args.element, args.prefab
     _, read, uints, base, clock, _, x, y = dispatch(folder)
@@ -322,19 +341,21 @@ def run(args, tmp):
     rest.view("<u4")[:, 3] = ids
     rest.tofile(tmp / "rest.bin")
     if args.pose_test and args.costa_wall and args.cut:
-        np.concatenate((points[18], info)).tofile(tmp / "copies.bin")
+        if len(points) != 97:
+            raise ValueError("unexpected Costa placement count")
+        np.concatenate((points.ravel(), info)).tofile(tmp / "copies.bin")
         np.array([*origin, 0, *groups[256 + element, :3], 0], "<f4").tofile(tmp / "globals.bin")
         view[300:303] = [219140, -113680, 1267]
-        view[114:126:4] = forward
         moving = ids != 0xFFFFFFFF
-        for seconds in (clock, 0.0, 3.6, 78.9):
+        for seconds, heading in ((clock, 157.5), (0.0, 157.5), (3.6, 157.5), (78.9, 157.5), (clock, 90), (clock, 270)):
+            yaw, pitch = np.deg2rad([heading, -10])
+            view[114:126:4] = [np.cos(pitch) * np.cos(yaw), np.cos(pitch) * np.sin(yaw), np.sin(pitch)]
+            strengths = fade(away, view[114:126:4], view[688], params[27], params[35])
             view[693] = seconds
             view.tofile(tmp / "view.bin")
             phase = view[693] * np.float32(59.9401) * params[31] + np.float32(prefab)
-            expected = rest[:, :3].copy()
-            expected[moving] += offsets(wind, 0, frames, stride, ids[moving], phase) * weights[0]
-            expected.tofile(tmp / "expected.bin")
-            subprocess.run([args.pose_test.resolve()], cwd=tmp, check=True, timeout=60)
+            delta = offsets(wind, 0, frames, stride, ids[moving], phase)
+            compare_poses(tmp, args.pose_test, rest, moving, delta, placements, strengths)
     if args.costa_wall:
         rays = sunlight(rest[:, :3], instances[active, 4:][0], np.array([-0.038, 0.865, 0.500]))
     else:

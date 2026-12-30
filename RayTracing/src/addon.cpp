@@ -2206,7 +2206,8 @@ void Initialize() {
   g_settings.owned_uv = inspect_mode == 2;
   g_trace_transfers = inspect_mode == 3;
   g_settings.wind_probe = inspect_mode == 5;
-  g_settings.wind_pose = inspect_mode == 9 || inspect_mode == 10;
+  g_settings.wind_shared = inspect_mode == 11;
+  g_settings.wind_pose = inspect_mode == 9 || inspect_mode == 10 || g_settings.wind_shared;
   g_settings.wind_map = inspect_mode == 8 || g_settings.wind_pose;
   g_settings.wind_cache = inspect_mode == 7 || g_settings.wind_map;
   g_wind_views = inspect_mode == 4 || g_settings.wind_probe || g_settings.wind_cache;

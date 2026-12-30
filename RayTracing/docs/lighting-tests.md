@@ -1770,3 +1770,71 @@ history recovers some motion in the final image but increases variation
 on the sunlit surface. Keep normal history for play. Check the inputs
 to reconstruction and the game's own shadow deformation separately
 before attributing the remaining difference.
+
+### Sharing palm poses
+
+`InspectMeshViews=11` tests four shared strengths for the Costa palm
+clip. The phase is common to prefab 1. Rotation and fade remain specific
+to each placement. Round the fade times four to the nearest integer,
+breaking ties to even. Zero keeps the static BLAS. The others select
+25%, 50%, 75% or 100% of the interpolated offsets. The pose dispatch
+writes all 97 placement entries, leaving zero for the other prefabs.
+Place reads the entries only for points retained by the original cull.
+Modes 9 and 10 use the same table but write only point 18's exact pose.
+
+This bounds the number of extra builds at four per lighting scene for
+this group. Each has 59,935 triangles. The builds reuse scratch space
+in sequence. On the test GPU each scene region reserves four times
+3,618,048 bytes of BLAS, 2,157,660 bytes of positions and 719,220 bytes
+of UVs, plus one 2,412,800-byte scratch range and small tables. These
+come out of the existing pools in both regions. A fixed set of four
+costs the same to build even when only one strength is selected.
+
+Run `python RayTracing/tools/rdc/wind_sharing.py captures/veg-verify/post/eid_3848`.
+The sweep rotates the wall camera by half a degree at a time through
+one turn at pitch −10. It includes every placement, even those behind
+the camera. At heading 157.5, the 52 placements split into 7 static
+and 4, 2, 9 and 30 at the increasing strengths. Count all changes in
+selected pose with the wind clock held still. Multiply the largest
+absolute fade error and the largest change in that error by the peak
+offset in the clip (21.3844 cm). These are local geometry bounds.
+
+| Animated poses | Poses selected per view | Switches in one turn | Max error (cm) | Max step error (cm) |
+|---:|---:|---:|---:|---:|
+| 1 | 1 | 102 | 10.692 | 21.276 |
+| 2 | 1–2 | 200 | 5.346 | 10.654 |
+| 4 | 1–4 | 402 | 2.673 | 5.314 |
+| 8 | 2–8 | 796 | 1.336 | 2.621 |
+| 16 | 2–14 | 1,594 | 0.668 | 1.297 |
+
+More levels shrink the jumps but increase their frequency. The figures
+do not establish that the steps are visible. Check turns and moving
+shadows before considering any of these approximations for play.
+
+The `--pose-test` command above now runs the exact and shared shaders
+at the four wall clocks, then again facing 90 and 270 degrees. The GPU
+test checks all 97 table entries and runs the production placement
+shader on two synthetic visibility blocks. Point 9 is deliberately
+culled. The other 96 descriptors must retain their order, mask, flags,
+record offsets and BLAS addresses, including a carry across 4 GiB.
+All twelve cases passed with GPU validation. Maximum position component
+error against the selected pose was 0.000122 cm. This tests the shader
+against its intended weights, separate from the approximation above.
+
+On December 30 in PT the clip verified twice and the map verified
+across two generations. The route logged 43 pose reports, including
+the return from the street view. At heading 157.9 and pitch −10 the
+registered wall shift was −30,0 (0.990). Shadow p95 amplitude was
+0.568, 3.223 and 0.651 codes for PT, game and PT. The p95 spans were
+2.008, 8.855 and 2.328. The traced motion is weaker than with the
+exact placement on the earlier route. The camera and phase differed.
+
+For a first cost check, hold the wall for 16 seconds before filming,
+turn to heading −32 and pitch 10 afterwards, hold for 10 seconds and
+return to the wall for 13 seconds. With one-second logs, discard the
+first two and last window of each stationary hold. Median GPU time
+for scenes at the light draws was 2.518 ms before filming, 2.460 ms
+on the street and 2.508 ms on return. The earlier single-pose wall
+hold measured 1.071 ms in five retained windows. These figures include
+other scene work and diagnostic overhead. Rebuilding four BLASes every
+scene is expensive even for one prefab. Test refits before expanding.

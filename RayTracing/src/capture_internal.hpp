@@ -1130,7 +1130,8 @@ struct Manager::Impl {
   // FillScene writes at that submission; the slots it does not fill hold inactive instances.
   static constexpr uint32_t kSceneRegions = 2, kSceneTableRegions = 6;
   struct PalmRegion {
-    Range soup, records, blas, scratch;
+    Range soup, records, blas, scratch, placements;
+    uint32_t stride = 0;
   };
   PalmRegion palm_[kSceneRegions]{};
   ID3D12RootSignature* pose_root_ = nullptr;

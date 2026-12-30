@@ -9,9 +9,22 @@ from check_wind_log import check_map, corner_sums
 from foliage_offsets import offsets
 from foliage_refit import corners, cut_selection, orthographic, sunlight
 from verify_foliage import fade, rotate
+from wind_sharing import errors
 
 
 class OffsetTest(unittest.TestCase):
+    def test_shared_pose_thresholds(self):
+        weights = np.array([[0, 0.124, 0.375, 0.625], [1, 0.126, 0.375, 0.625]])
+        stats = errors(weights, 4, 10)
+        self.assertEqual(stats["switches"], 2)
+        self.assertEqual(stats["min_used"], 1)  # ties round to even, as in the shader
+        self.assertEqual(stats["max_used"], 3)
+        self.assertAlmostEqual(stats["error_cm"], 1.25)
+        self.assertAlmostEqual(stats["step_error_cm"], 2.48)
+        for invalid in (weights[:1], weights + 0.1, weights * np.nan):
+            with self.assertRaises(ValueError):
+                errors(invalid, 4, 10)
+
     def test_corner_order(self):
         part = np.array([[7, 15, 8], [41, 3, 14]], dtype="<u4")
         checks = corner_sums([part])

@@ -339,7 +339,7 @@ bool Manager::Impl::Initialize(ID3D12Device* device, const Settings& settings, s
                                                   compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 2, 0, volatile_data),
                                                   compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 0, 0, volatile_data),
                                                   compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 1, 0, volatile_data),
-                                                  compute::RootConstants(2, 0, settings.wind_pose ? 11 : 7)},
+                                                  compute::RootConstants(2, 0, settings.wind_pose ? 9 : 7)},
                                                  "environment", error);
   records_root_ =
       compute::MakeRootSignature(device,
@@ -443,15 +443,20 @@ bool Manager::Impl::Initialize(ID3D12Device* device, const Settings& settings, s
     const auto inputs = wind_pose::Inputs(soup_->GetGPUVirtualAddress(), &parts);
     D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info{};
     device5_->GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &info);
+    const UINT count = settings.wind_shared ? wind_pose::kShared : 1;
+    const UINT64 stride = (info.ResultDataMaxSizeInBytes + 255) & ~UINT64{255};
     for (auto& p : palm_) {
-      if (!info.ResultDataMaxSizeInBytes || !info.ScratchDataSizeInBytes ||
-          info.ResultDataMaxSizeInBytes > blas_bytes_ || info.ScratchDataSizeInBytes > scratch_bytes_ ||
-          !soup_alloc_.Allocate(wind_pose::kTriangles, &p.soup) || !records_alloc_.Allocate(16, &p.records) ||
-          !blas_alloc_.Allocate(static_cast<uint32_t>(info.ResultDataMaxSizeInBytes), &p.blas) ||
+      if (!info.ResultDataMaxSizeInBytes || !info.ScratchDataSizeInBytes || !stride || stride > blas_bytes_ / count ||
+          info.ScratchDataSizeInBytes > scratch_bytes_ ||
+          !work_alloc_.Allocate(16 * wind_pose::kPoints, &p.placements) ||
+          !soup_alloc_.Allocate(count * wind_pose::kTriangles, &p.soup) ||
+          !records_alloc_.Allocate(count * 16, &p.records) ||
+          !blas_alloc_.Allocate(static_cast<uint32_t>(stride * count), &p.blas) ||
           !scratch_alloc_.Allocate(static_cast<uint32_t>(info.ScratchDataSizeInBytes), &p.scratch)) {
         *error = "no room for the diagnostic palm geometry";
         return false;
       }
+      p.stride = settings.wind_shared ? static_cast<uint32_t>(stride) : 0;
     }
   }
   bulk_alloc_.Reset(0, kBulkBytes);

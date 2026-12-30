@@ -118,6 +118,10 @@ reference](archive/settings-20261220.md) for historical names.
   fallback scenes. During a film with `LogSeconds=1`, a dump folder and
   `CheckStep` at least 4, it requests additional samples every 12
   rendered frames. Each 480 × 270 picture takes about 2 MiB.
+  Mode 11 tests [four shared poses](lighting-tests.md#sharing-palm-poses)
+  across the 52 placements of the same Costa prefab. It preserves the
+  visibility decision and rounds each wind strength to the nearest
+  quarter. Watch for steps in the silhouette as the camera turns.
   Leave inspection off for timing.
 * `GpuCrashReport` (1) has the log say where the graphics card stopped when the game loses it.
   1 names the step of ours it was in, or that it was in none, and costs nothing that can be

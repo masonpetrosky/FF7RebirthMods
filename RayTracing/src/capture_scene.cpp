@@ -144,21 +144,26 @@ uint32_t Manager::Impl::RecordEnvironment(ID3D12GraphicsCommandList* list, ListW
   draws::RecordClearCounters(list, work_->GetGPUVirtualAddress(), results, result_bytes / 4);
   compute::UavBarrier(list);
   Use(list, copies_, &work->copies, ListWork::State::kRead);
-  uint32_t override_pose[4] = {kNoWord, 0, 0, 0};
+  uint32_t override_pose[2] = {kNoWord, 0};
   ID3D12GraphicsCommandList4* rt = nullptr;
   if (palm && SUCCEEDED(list->QueryInterface(IID_PPV_ARGS(&rt)))) {
     const auto& a = palm->active;
     const auto& target = palm_[region];
+    const auto address = blas_->GetGPUVirtualAddress() + target.blas.offset;
     const wind_pose::Params params = {wind_cache_.offset + wind_probe::kCacheBytes / 2,
                                       a.wind_indices.offset,
-                                      palm->copies[kC][0].offset + 18 * 32,
+                                      palm->copies[kC][0].offset,
                                       palm->copies[kC][1].offset + 144,
                                       a.decode.soup.At(a.bases[2]),
                                       a.decode.soup.At(a.bases[3]),
                                       target.soup.offset,
                                       a.records.offset / 8 + 2,
                                       {palm->origin[0], palm->origin[1], palm->origin[2]},
-                                      target.records.offset / 8};
+                                      target.records.offset / 8,
+                                      target.placements.offset,
+                                      static_cast<UINT>(address),
+                                      static_cast<UINT>(address >> 32),
+                                      target.stride};
     Use(list, soup_, &work->soup, ListWork::State::kUav);
     Use(list, soup_uv_, &work->soup_uv, ListWork::State::kUav);
     Use(list, records_, &work->records_state, ListWork::State::kUav);
@@ -168,16 +173,17 @@ uint32_t Manager::Impl::RecordEnvironment(ID3D12GraphicsCommandList* list, ListW
     Use(list, soup_, &work->soup, ListWork::State::kRead);
     std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> parts;
     D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC build{};
-    build.Inputs = wind_pose::Inputs(soup_->GetGPUVirtualAddress() + uint64_t{target.soup.offset} * 36, &parts);
-    build.DestAccelerationStructureData = blas_->GetGPUVirtualAddress() + target.blas.offset;
     build.ScratchAccelerationStructureData = scratch_->GetGPUVirtualAddress() + target.scratch.offset;
-    rt->BuildRaytracingAccelerationStructure(&build, 0, nullptr);
+    for (UINT i = 0; i < (target.stride ? wind_pose::kShared : 1); ++i) {
+      const UINT64 triangle = target.soup.offset + i * wind_pose::kTriangles;
+      build.Inputs = wind_pose::Inputs(soup_->GetGPUVirtualAddress() + triangle * 36, &parts);
+      build.DestAccelerationStructureData = address + i * target.stride;
+      rt->BuildRaytracingAccelerationStructure(&build, 0, nullptr);
+      compute::UavBarrier(list);  // scratch is shared, then the scene reads all finished BLASes
+    }
     rt->Release();
-    compute::UavBarrier(list);
     override_pose[0] = palm_group;
-    override_pose[1] = static_cast<uint32_t>(build.DestAccelerationStructureData);
-    override_pose[2] = static_cast<uint32_t>(build.DestAccelerationStructureData >> 32);
-    override_pose[3] = params.records_out;
+    override_pose[1] = params.placements_out;
     if (!pose_report_ || frame_ >= pose_report_ + 120) {
       pose_report_ = frame_;
       decode_notes_.push_back("Wind pose recorded at present " + std::to_string(frame_) + " generation " +
@@ -203,7 +209,7 @@ uint32_t Manager::Impl::RecordEnvironment(ID3D12GraphicsCommandList* list, ListW
                                  results,
                                  region * kSceneBlockBytes};
   list->SetComputeRoot32BitConstants(8, 7, constants, 0);
-  if (pose_pso_) list->SetComputeRoot32BitConstants(8, 4, override_pose, 7);
+  if (pose_pso_) list->SetComputeRoot32BitConstants(8, 2, override_pose, 7);
   const auto run = [&](ID3D12PipelineState* pass, uint32_t thread_groups) {
     list->SetPipelineState(pass);
     list->Dispatch(thread_groups, 1, 1);
