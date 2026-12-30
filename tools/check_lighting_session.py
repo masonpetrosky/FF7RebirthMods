@@ -38,6 +38,25 @@ FIELDS = {
 
 # Who makes the AO while global illumination and reflections are both ours (addon_state.hpp, AmbientTraced).
 AO_BESIDE = "the game's beside our bounced light and reflections"
+DIRECT = "Direct light in one pass "
+
+
+def direct_counts(block: str, mode: str, frames: int) -> tuple[int, int, int, int]:
+    """Current builds replace the sun and lamps together for PT and for RT with GI and shadows."""
+    label = {"pt": "on", "rt": "on for ray tracing's lamps and sun", "default": "off"}[mode]
+    matches = re.findall(
+        rf"{DIRECT}{label}: our passes (\d+), skipped (\d+); "
+        r"game draws skipped: local lights (\d+), local projections (\d+), sun (\d+); "
+        r"our scene judged after them (\d+) times",
+        block,
+    )
+    if len(matches) != 1 or block.count(DIRECT) != 1:
+        raise ValueError(f"expected one direct lighting report for {mode}")
+    passes, skipped, lamps, projections, sun, late = map(int, matches[0])
+    expected = 0 if mode == "default" else frames
+    if skipped or late or passes != expected or sun != expected or (not expected and (lamps or projections)):
+        raise ValueError(f"wrong direct light counts for {mode} in {frames} frames: {matches[0]}")
+    return passes, lamps, projections, sun
 
 
 def check_block(lines: str, totals: Counter[str], *, mode: str = "default", quality: bool = False) -> None:
@@ -88,7 +107,7 @@ def check_inputs(text: str, totals: Counter[str]) -> None:
 
 
 def check_renderer(block: str, totals: Counter[str], frames: int, path: bool) -> None:
-    """Both modes use the probes and resolve. Only PT replaces direct light."""
+    """Both modes use the probes and resolve. Earlier builds replaced direct light only in PT."""
 
     def counts(pattern: str) -> tuple[int, ...]:
         matches = re.findall(pattern, block)
@@ -134,7 +153,10 @@ def check_renderer(block: str, totals: Counter[str], frames: int, path: bool) ->
     if water[0] != water[1] or water[2]:
         raise ValueError(f"missed water draw: {water}")
     totals["water"] += water[1]
-    if path:
+    if DIRECT in block:
+        passes, lamps, _, _ = direct_counts(block, "pt" if path else "rt", frames)
+        totals.update(direct=passes, lamps=lamps)
+    elif path:
         direct = counts(
             r"PathTraced direct light \(stage 7\) on: our passes (\d+), skipped (\d+); "
             r"game draws skipped: local lights (\d+), local projections (\d+), sun (\d+)"
@@ -142,6 +164,7 @@ def check_renderer(block: str, totals: Counter[str], frames: int, path: bool) ->
         if direct[:2] != (frames, 0) or direct[4] != frames:
             raise ValueError(f"direct light pass or replacement missing in {frames} frames: {direct}")
         totals.update(direct=direct[0], lamps=direct[2])
+    if path:
         for label in ("Sun shadows", "Local shadows", "AO"):
             if f"{label} the game's" not in block:
                 raise ValueError(f"{label} RT switch still enabled during path tracing")
@@ -199,11 +222,16 @@ def check_session(log: str, *, flight: bool = False, mode: str = "default", qual
     totals: Counter[str] = Counter()
     check_inputs(text, totals)
     blocks = list(BLOCK.finditer(text))
+    modern = DIRECT in text
     for i, header in enumerate(blocks):
         if not i:  # straddles scene start
             continue
         end = blocks[i + 1].start() if i + 1 < len(blocks) else len(text)
         block = text[header.end() : end]
+        if modern and DIRECT not in block:
+            raise ValueError("missing direct lighting report")
+        if modern and mode == "default":
+            direct_counts(block, mode, int(header[1]))
         check_meshlets(block, totals)
         check_block(block, totals, mode=mode, quality=quality)
         if mode in ("rt", "pt"):
@@ -211,9 +239,14 @@ def check_session(log: str, *, flight: bool = False, mode: str = "default", qual
         totals.update(windows=1, frames=int(header[1]))
     if not totals["frames"] or (mode != "pt" and not totals["ao"]):
         raise ValueError("no full lighting interval")
-    if flight and mode != "pt" and (totals["sun"] != totals["frames"] or totals["ao"] != totals["frames"]):
+    uses_direct = mode == "pt" or (modern and mode == "rt")
+    if (
+        flight
+        and mode != "pt"
+        and (totals["direct" if uses_direct else "sun"] != totals["frames"] or totals["ao"] != totals["frames"])
+    ):
         raise ValueError("expected one sun pass and one AO resolve every flight frame")
-    light = ("direct", "lamps") if mode == "pt" else ("sun", "local")
+    light = ("direct", "lamps") if uses_direct else ("sun", "local")
     if flight and not all(totals[name] for name in (*light, "skin", "packed", "wide")):
         raise ValueError("incomplete flight coverage: need direct lights, skin and both RR formats")
     if flight and mode != "default" and (not totals["water"] or not totals["fit"]):
@@ -277,7 +310,7 @@ def main() -> None:
         print(f"Calibration in {totals['room_windows']} indoor and {totals['sky_windows']} sky windows.")
         print(
             f"GI {totals['gi']}, reflections {totals['reflections']}, water {totals['water']}, "
-            f"PT direct {totals['direct']}, geometry accepted {totals['fit']}, game fallback {totals['unfit']}."
+            f"direct {totals['direct']}, geometry accepted {totals['fit']}, game fallback {totals['unfit']}."
         )
         if totals["water_known"]:
             print(f"Water pipeline pairs ready {totals['water_cloned']}/{totals['water_known']}.")

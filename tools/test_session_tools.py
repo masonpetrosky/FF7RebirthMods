@@ -2165,6 +2165,8 @@ def test_flight_table(root):
 
 
 def test_lighting_session():
+    import numpy as np
+
     # One partial logging block spanning the load and one full block after it.
     scene = """Ray Reconstruction: the colour before the Vegetation and Hair Fix's soft edges
 Ray Tracing: 800 frames in 10.0 s. Per frame:
@@ -2230,11 +2232,65 @@ Our scene fits the view: judged to fit 748 times this window, not to 2
     assert len(set(combinations)) == len(combinations) == 3**4
     for part in (1, 2, 3):
         assert len(modes.sequence(part)) <= 2047
+    with (
+        patch.object(
+            sys,
+            "argv",
+            [
+                "check_lighting_modes.py",
+                "trial",
+                "2",
+                "--replay",
+                "--addon",
+                "build.addon64",
+                "--device-profile",
+                "device.sav",
+            ],
+        ),
+        patch.object(Path, "is_file", return_value=True),
+        patch.object(check_place, "replay", return_value=False) as trial,
+    ):
+        try:
+            modes.main()
+        except RuntimeError as error:
+            assert "Incomplete run" in str(error)
+        else:
+            raise AssertionError("An incomplete mode sweep passed")
+        assert trial.call_args.kwargs == dict(addon=Path("build.addon64"), device_profile=Path("device.sav"))
+        settings = trial.call_args.args[3]
+        assert settings["CaptureSequence"] == modes.sequence(2)
+        assert settings["FrameLimit/DynamicFG"] == settings["FrameLimit/Limit"] == "0"
     assert modes.controls("rt_pqqx") == "quality_mask=23,ao=0"
     assert modes.description("rt_pqqx") == "Ray tracing, GI Performance, reflections Quality, shadows Quality, AO off"
     kalm = current.replace("draws 80, Tier 1 passes 80", "draws 750, Tier 1 passes 750").replace("710", "750")
     kalm = kalm.replace("Tier 2 passes 0", f"Tier 2 passes {750 * modes.UNSHADOWED_LAMPS}")
     modes.verify_counters("rt_pppp", 750, kalm)
+    direct = (
+        "Direct light in one pass on for ray tracing's lamps and sun: our passes 750, skipped 0; "
+        "game draws skipped: local lights 29250, local projections 750, sun 750; "
+        "our scene judged after them 0 times, before them 750 in all."
+    )
+    shared = (
+        kalm.replace("sun draws 750, our passes 750", "sun draws 0, our passes 0").replace(
+            "shadowed draws 750, Tier 1 passes 750, Tier 2 passes 15000",
+            "shadowed draws 0, Tier 1 passes 0, Tier 2 passes 0",
+        )
+        + direct
+    )
+    modes.verify_counters("rt_pppp", 750, shared)
+    totals = check_lighting_session.check_session(shared, flight=True, mode="rt")
+    assert totals["direct"] == 750 and totals["lamps"] == 29250 and totals["sun"] == 0
+    for bad in (
+        shared.replace("sun 750;", "sun 749;"),
+        shared.replace("lights 29250", "lights 29249"),
+        shared.replace("projections 750", "projections 749"),
+        shared.replace("after them 0", "after them 1"),
+        shared.replace("sun draws 0", "sun draws 750"),
+        shared.replace("on for ray tracing's lamps and sun", "on"),
+        shared + direct,
+    ):
+        with np.testing.assert_raises(ValueError):
+            modes.verify_counters("rt_pppp", 750, bad)
     modes.verify_counters("rt_pqqx", 750, kalm)  # (with the AO switched off the same)
     for bad in (
         kalm.replace(check_lighting_session.AO_BESIDE, "ours"),
@@ -2293,6 +2349,12 @@ Our scene fits the view: judged to fit 748 times this window, not to 2
     pt += " RT GI and reflections sampled together 0 times.\n"
     totals = check_lighting_session.check_session(pt, flight=True, mode="pt")
     assert (totals["direct"], totals["lamps"], totals["reflections"]) == (750, 1484, 750)
+    new_pt = pt.replace("PathTraced direct light (stage 7)", "Direct light in one pass").replace(
+        "sun 750.", "sun 750; our scene judged after them 0 times."
+    )
+    assert check_lighting_session.check_session(new_pt, flight=True, mode="pt")["direct"] == 750
+    with np.testing.assert_raises(ValueError):
+        check_lighting_session.check_session(new_pt.replace("after them 0", "after them 1"), flight=True, mode="pt")
     for old, new in (
         ("(by the sun)", "(unknown)"),
         ("0 skipped", "1 skipped"),

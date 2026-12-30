@@ -19,6 +19,8 @@ PRESETS = {"x": "off", "p": "Performance", "q": "Quality"}
 BITS = (8, 16, 3, 4)
 # The lamps of the save's view that the game shadows by nothing: with bounced light or reflections of ours they cast.
 UNSHADOWED_LAMPS = 20
+LOCAL_DRAWS = 39  # All light draws in this fixed view, including ones without their own projection.
+GUIDE_TAIL = 9  # AtSubsurfaceDrawImpl still answers the last request at draw offsets 0 through kSssAskedDraws.
 STEP = re.compile(r"Frame capture step (\d+)/(\d+): (\w+) \(1 frames?, settle \d+\)")
 
 
@@ -65,7 +67,7 @@ def description(name: str) -> str:
     return "Ray tracing, " + ", ".join(f"{key} {PRESETS[p]}" for key, p in zip(NAMES, name[3:], strict=True))
 
 
-def verify_counters(name: str, frames: int, block: str) -> None:
+def verify_counters(name: str, frames: int, block: str, *, first_window: bool = False) -> None:
     def require(pattern: str, *counts: int) -> None:
         matches = [tuple(map(int, m.groups())) for m in re.finditer(pattern, block)]
         if matches != [counts]:
@@ -76,13 +78,15 @@ def verify_counters(name: str, frames: int, block: str) -> None:
     pt = name.startswith("pt_")
     gi, reflections, shadows, ao = name[3:] if name.startswith("rt_") else "xxxx"
     # This save has one eligible sun and one shadowed local draw each frame.
-    draws = 0 if pt else frames
-    shadow_frames = frames if shadows != "x" else 0
+    modern = audit.DIRECT in block
+    combined = modern and gi != "x" and shadows != "x"
+    draws = 0 if pt or combined else frames
+    shadow_frames = draws if shadows != "x" else 0
     require(
-        audit.FIELDS["sun"].pattern.replace("ours", "ours" if shadow_frames else "the game's"), draws, shadow_frames, 0
+        audit.FIELDS["sun"].pattern.replace("ours", "ours" if shadows != "x" else "the game's"), draws, shadow_frames, 0
     )
     require(
-        audit.FIELDS["local"].pattern.replace("ours", "ours" if shadow_frames else "the game's"),
+        audit.FIELDS["local"].pattern.replace("ours", "ours" if shadows != "x" else "the game's"),
         draws,
         shadow_frames,
         UNSHADOWED_LAMPS * shadow_frames if gi != "x" or reflections != "x" else 0,
@@ -93,7 +97,14 @@ def verify_counters(name: str, frames: int, block: str) -> None:
     pattern = audit.FIELDS["ao"].pattern.replace("ours", owner)
     passes = frames if owner == "ours" else 0
     require(pattern.replace("1 rays", "2 rays" if ao == "q" else "1 rays"), frames, frames, passes, 0)
-    require(audit.FIELDS["skin"].pattern, frames, frames, 0)
+    # With automatic RR there are no guide requests in the game or all-off controls.
+    guides = 0 if modern and (name.startswith("game") or name == "rt_xxxx") else frames
+    if guides == 0 and first_window and name.startswith("game"):
+        # If the switch came just before a report, the last request can extend into the next one.
+        match = audit.FIELDS["skin"].search(block)
+        if match and int(match[2]) <= min(frames, GUIDE_TAIL):
+            guides = int(match[2])
+    require(audit.FIELDS["skin"].pattern, frames, guides, 0)
     require(audit.FIELDS["stale"].pattern, 0)
 
     diffuse = pt or gi != "x"
@@ -127,7 +138,12 @@ def verify_counters(name: str, frames: int, block: str) -> None:
         0,
     )
     require(r"RT GI and reflections sampled together (\d+) times", frames if not pt and diffuse and glossy else 0)
-    if pt:
+    if modern:
+        mode = "pt" if pt else "rt" if combined else "default"
+        passes, lamps, projections, _ = audit.direct_counts(block, mode, frames)
+        if (lamps, projections) != (LOCAL_DRAWS * passes, passes):
+            raise ValueError(f"{name} wrong lamp draws or projections: {lamps}, {projections} for {passes} passes")
+    elif pt:
         require(
             r"PathTraced direct light \(stage 7\) on: our passes (\d+), skipped (\d+); "
             r"game draws skipped: local lights \d+, local projections \d+, sun (\d+)",
@@ -147,9 +163,13 @@ def check(text: str, part: int) -> Counter:
         raise ValueError("Unexpected capture order or incomplete run")
     totals = Counter()
     text = text[markers[0].start() :]
-    if re.search(r"\| ERROR |Frame capture cancelled|GPU crash report written|non-finite light", text):
+    if re.search(
+        r"\|\s*ERROR\s*\||Frame capture cancelled|GPU crash report written|non-finite light|Health: .*?not finite [1-9]",
+        text,
+    ):
         raise ValueError("Renderer or capture error during the run")
     audit.check_inputs(text, totals)
+    modern = audit.DIRECT in text
     starts = list(STEP.finditer(text))
     for i, m in enumerate(starts):
         name = m[3]
@@ -169,7 +189,15 @@ def check(text: str, part: int) -> Counter:
         for j, window in enumerate(windows[1:], 2):
             block = step[window.end() : windows[j].start() if j < len(windows) else len(step)]
             frames = int(window[1])
-            verify_counters(name, frames, block)
+            if modern and audit.DIRECT not in block:
+                raise ValueError(f"{name} missing direct lighting report")
+            verify_counters(name, frames, block, first_window=j == 2)
+            if modern:
+                # Only count complete reports. Scene checks arrive asynchronously and may straddle switches.
+                fits = re.findall(r"judged to fit (\d+) times this window, not to (\d+)", block)
+                if len(fits) != 1:
+                    raise ValueError(f"{name} missing or duplicate scene fit report")
+                totals.update(fit=int(fits[0][0]), unfit=int(fits[0][1]))
             totals.update(windows=1, frames=frames)
         if f"Frame capture step written: {name} (" not in text:
             raise ValueError(f"Missing saved frame for {name}")
@@ -177,7 +205,7 @@ def check(text: str, part: int) -> Counter:
     return totals
 
 
-def replay(folder: Path, part: int) -> None:
+def replay(folder: Path, part: int, *, addon: Path | None = None, device_profile: Path | None = None) -> None:
     import cabin_sweep
     import check_place
     import game
@@ -186,6 +214,7 @@ def replay(folder: Path, part: int) -> None:
     if not save.is_file():
         raise ValueError(f"Missing {save}")
     settings = cabin_sweep.lighting_settings("rt")
+    settings.update({"FrameLimit/DynamicFG": "0", "FrameLimit/Limit": "0"})
     settings.update(CaptureKey="220", CaptureSequence=sequence(part), DumpFolder=str(folder))
 
     def capture(started):
@@ -202,7 +231,7 @@ def replay(folder: Path, part: int) -> None:
             return False
         return done in game.log_since(started) and game.game_in_front()
 
-    if not check_place.replay(folder, save, capture, settings):
+    if not check_place.replay(folder, save, capture, settings, addon=addon, device_profile=device_profile):
         raise RuntimeError("Incomplete run. Check ReShade.log and save restoration")
 
 
@@ -211,9 +240,13 @@ def main():
     parser.add_argument("folder", type=Path)
     parser.add_argument("part", type=int, choices=(1, 2, 3))
     parser.add_argument("--replay", action="store_true")
+    parser.add_argument("--addon", type=Path, help="Temporarily install this build for the replay")
+    parser.add_argument("--device-profile", type=Path, help="Temporarily use this saved graphics profile")
     args = parser.parse_args()
+    if not args.replay and (args.addon or args.device_profile):
+        parser.error("--addon and --device-profile require --replay")
     if args.replay:
-        replay(args.folder.resolve(), args.part)
+        replay(args.folder.resolve(), args.part, addon=args.addon, device_profile=args.device_profile)
     counts = check((args.folder / "ReShade.log").read_text(encoding="utf-8"), args.part)
     print(f"Part {args.part} passed, {dict(counts)}")
 

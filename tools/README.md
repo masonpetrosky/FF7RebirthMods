@@ -34,6 +34,9 @@ See [the lighting controls](../RayTracing/docs/settings.md).
 For an in-game pass check, run `tools/check_lighting_modes.py FOLDER 1 --replay`
 then repeat for parts 2 and 3 in their own folders. This requires the Kalm
 inn test save and the same graphics settings, with Frame Generation off.
+Use `--addon BUILD --device-profile FILE` with `--replay` to try a local build and
+a saved graphics profile under the normal restore guards. The sweep disables
+dynamic generation and the add-on limiter. Check the log for the actual FG mode.
 Each session covers 27 RT combinations, both PT presets and game lighting
 at the beginning and end. The three sessions cover all 81 ways to select
 off, Performance or Quality on the four effects. Read the saved log again
@@ -41,6 +44,13 @@ with the same command without `--replay`. A switch can fall partway through
 a report. Discard that report and check every complete window before the
 next switch. These counters measure which passes ran. Use the native GPU
 replays for differences in sampling and the overlay for UI persistence.
+
+With GI and shadows together, current RT builds handle lamps and sun in
+one pass. PT does so at either preset. In this fixed view expect 39 local
+draws, one local projection and one sun replaced per pass. Check the separate
+shadow passes when GI is off. Under automatic RR the game and all-off controls
+stop asking for the skin guide. The last request may cover up to nine more
+draws at a switch. The checker also reads older logs from before shared direct lighting.
 
 `tools/check_lighting_key.py FOLDER [--mode default|rt|pt] [--start-off]` checks F2 in one
 session of two minutes: off, that the game has its own DLSS back and nothing of ours runs; on,
