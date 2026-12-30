@@ -69,6 +69,28 @@ def transitions(previous, current):
     }
 
 
+def depth_steps(previous, current):
+    """On a common set of four hits, compare steps >1% of the nearer distance.
+
+    The rock behind a moving blade can replace it without exposing sky. Count
+    steps either way and distinguish simultaneous steps in opposite directions.
+    This includes sampling jitter. Measure a frozen control at the same camera.
+    """
+    old, new = previous[..., :2], current[..., :2]
+    valid = ((old > 0) & (new > 0)).all(axis=-1)
+    delta = new - old
+    changed = np.abs(delta) > 0.01 * np.minimum(old, new)
+    ray, game = valid & changed[..., 0], valid & changed[..., 1]
+    same = (delta[..., 0] > 0) == (delta[..., 1] > 0)
+    return {
+        "surface_pairs": np.count_nonzero(valid),
+        "ray_step": np.count_nonzero(ray),
+        "game_step": np.count_nonzero(game),
+        "step_together": np.count_nonzero(ray & game & same),
+        "step_opposite": np.count_nonzero(ray & game & ~same),
+    }
+
+
 def summarize(folder, first, last, box):
     if first < 1 or last < first:
         raise ValueError("expected an inclusive range of positive check numbers")
@@ -88,6 +110,7 @@ def summarize(folder, first, last, box):
         row = counts(current)
         if previous is not None:
             row.update(transitions(previous, current))
+            row.update(depth_steps(previous, current))
         previous = current
         rows.append(row)
     return {key: sum(row.get(key, 0) for row in rows) for key in rows[-1]}
@@ -105,8 +128,10 @@ def main():
         base = "masked" if key in ("masked_match", "masked_cast") else "samples"
         if key in ("pairs", "ray_flip", "game_flip", "together", "opposite"):
             base = "pairs"
+        if key in ("surface_pairs", "ray_step", "game_step", "step_together", "step_opposite"):
+            base = "surface_pairs"
         n = totals[base]
-        share = f"{100 * value / n:.2f}% of {base}" if n else "no masked hits"
+        share = f"{100 * value / n:.2f}% of {base}" if n else f"no {base}"
         print(f"{key:15} {value:9d}  {share}")
 
 

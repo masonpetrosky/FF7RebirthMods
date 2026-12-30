@@ -1426,6 +1426,35 @@ The adjacent rock box (179 68 208 101) agreed on 4,739 and 4,752 of 4,785
 total samples. The tuft discrepancy survives a turn away and back. It cannot
 be explained simply by the whole plant being absent.
 
+#### Corel tuft against rock (2026-12-30)
+
+Sky crossings miss most of the motion here. For a pair of consecutive checks
+keep only sites where both distances are positive in both checks. Count a step
+when a distance changes by more than 1% of the smaller distance. The two tests
+use the same sites. Projection jitter continues with the game clock stopped.
+
+Repeat the Corel control in PT with combined build `eb0b8bbd10eb7f7a`, fixed
+2× FG and one-second logs. After the tilt wait five seconds, then alternate
+14 s live, 16 s frozen, 17 s live and 16 s frozen, saving a still at each end.
+Camera (205438, −105694, 2524), heading −66.1 and pitch −13.8 throughout.
+Use `python tools/vegetation_depth.py captures/veg-tuft 67 75 --box 145 74 178 108`
+and the other ranges below. Each range ends about three seconds before the
+still and covers 8,976 surface pairs. Repeat on the rock box above.
+
+| Clock | Checks | Traced steps | Game steps | Both, same direction | Near / far disagreements |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Live | 67–75 | 18.47% | 19.53% | 639 | 619 / 1679 |
+| Frozen | 88–96 | 17.79% | 19.91% | 629 | 607 / 1678 |
+| Live | 110–118 | 22.73% | 24.93% | 913 | 586 / 1668 |
+| Frozen | 132–140 | 29.56% | 33.10% | 1375 | 604 / 1631 |
+
+The rock stayed below 2.2% for either measurement. At the tuft, stopping
+the clock did not remove the depth changes. In each set of 10,098 samples
+the rays met something behind the game surface much more often than in front.
+Of 9,072 disagreements, 7,000 hit masked record 23904, prefab 0 of group
+`d39abe8c77625129` in this session. Check mask coverage before attributing
+this to wind.
+
 ### Stationary palm shadow on the promenade wall
 
 Same save and installed build. Force RR on, fixed game FG 2x. In PT use

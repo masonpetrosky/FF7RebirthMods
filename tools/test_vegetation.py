@@ -70,6 +70,14 @@ class VegetationTest(unittest.TestCase):
         new = np.array([[-1, 10], [10, 12], [-1, 12], [10, 15]])
         self.assertEqual(depth.transitions(old, new), dict(pairs=4, ray_flip=3, game_flip=2, together=1, opposite=1))
 
+    def test_depth_steps(self):
+        old = np.array([[100, 100]] * 5 + [[-1, 100], [100, 0]], dtype=np.float32)
+        new = np.array([[101, 101], [102, 102], [100, 98], [98, 102], [98, 100], [110, 110], [110, 110]])
+        expected = dict(surface_pairs=5, ray_step=3, game_step=3, step_together=1, step_opposite=1)
+        self.assertEqual(depth.depth_steps(old, new), expected)
+        self.assertEqual(depth.depth_steps(new, old), expected)
+        self.assertEqual(depth.depth_steps(old[-2:], new[-2:])["surface_pairs"], 0)
+
     def test_aggregate(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -81,6 +89,7 @@ class VegetationTest(unittest.TestCase):
             self.assertEqual(stats["pairs"], 2)
             self.assertEqual(stats["game_flip"], 2)
             self.assertEqual(stats["ray_flip"], 0)
+            self.assertEqual(stats["surface_pairs"], 0)
             with self.assertRaises(ValueError):
                 depth.summarize(root, 1, 1, (1, 0, 3, 1))
             (root / "check_2.bin").write_bytes(data[:-1])
