@@ -1500,6 +1500,50 @@ pictures soften it to varying degrees. A fix confined to generated pictures
 would leave the original noisy. Inspect render timing, motion and input to
 Ray Reconstruction. The wall has a different response, so check it separately.
 
+### Soft edge history at 6×
+
+The [soft edge blend](../../VegetationAndHairFix/docs/layered-hair.md#keeping-light-with-frame-generation-2026-12-30)
+used to forget the previous render after four presents. At 6× it lost
+almost every frame of history. Repeat the separate whole films at gain 3
+with the same Adaptive settings on 5fd46233904addee. For the negative
+control only, set `VegetationAndHairFix/SoftEdgesTune=1,0.001,32,0.78,0`
+to disable history. This also skips history allocation, whereas a rejected
+frame still writes the next history.
+
+| Take | Mode | Cut (s) | Ceiling p95 | Wall p95 | Tracked rail |
+| --- | --- | ---: | ---: | ---: | ---: |
+| pt-hist | PT | 25.95 | .65 | .82 | 43.18 → 27.30 |
+| rt-hist | RT Performance | 25.80 | .58 | .67 | 43.01 → 26.32 |
+| pt-zero | PT without history | 25.92 | 2.61 | 1.41 | 42.25 → 29.73 |
+| pt-nosoft | PT with SoftEdges=0 | 25.77 | .53 | .48 | 42.04 → 30.55 |
+
+Why does a hair change affect a ceiling? In `pt-alpha`, a separate PT
+film with `VegetationAndHairFix/SoftEdgesView=1`, the opacity view shows
+the **whole cabin interior** through the windows in the soft edge layers.
+That includes both measured panels. The passengers' faces and suits cut
+black silhouettes out of the bright region. The background behind Rufus
+also goes through this pass. The view shows coverage after scaling and
+clamping. It cannot tell us whether the raw opacity was exactly one.
+
+At full size, nine crops 50 ms apart starting 2.90 s before the close-up
+show the ceiling settle with history restored, but grain still moves on
+the narrow beam above the lamp. Without soft edges the beam is cleaner.
+The rail still darkens even then. Keep that as a separate investigation.
+
+Run `tools/moving_grain.py FOLDER --beam --start 20 --end 27 --cut-near SECOND`
+for the extra check. It follows the same cut, using a 100×46 box at
+(1650,760) from 178 to 154 ticks before it. Use the same 1.0 limit and
+keep the original ceiling and wall checks unchanged.
+
+| Beam p95 | PT | RT Performance |
+| --- | ---: | ---: |
+| Adaptive before (pt-repeat) | 4.48 | |
+| Adaptive with history (pt-hist, rt-hist) | 1.56 | 1.61 |
+| Adaptive without history (pt-zero) | 3.89 | |
+| Adaptive without soft edges (pt-nosoft) | .64 | |
+| Earlier fixed 2× (pt-fixed) | .98 | |
+| Earlier FG off (pt-native) | 1.24 | |
+
 ## Rufus close-up (2026-12-30)
 
 On the same separate 4K, gain 3 films in `captures/rooms/real/heli_video`,

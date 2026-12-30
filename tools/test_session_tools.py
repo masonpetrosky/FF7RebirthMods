@@ -303,6 +303,13 @@ def test_moving_grain():
     ]
     assert [r["frame"] for r in grain.panel(rows)] == list(range(1260, 1296))
     assert [r["frame"] for r in grain.panel(rows, wall=True)] == list(range(1293, 1314))
+    assert [r["frame"] for r in grain.panel(rows, beam=True)] == list(range(1262, 1287))
+    try:
+        grain.panel(rows[:66] + rows[71:], beam=True)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Scored an interrupted beam crossing")
     delayed = [dict(r, frame=r["frame"] + 120, seconds=r["seconds"] + 2) for r in rows]
     assert [r["frame"] for r in grain.panel(delayed, near=26)] == list(range(1380, 1416))
     for missing in (

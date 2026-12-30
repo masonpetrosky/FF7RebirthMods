@@ -2,6 +2,7 @@
 
     python tools/moving_grain.py FOLDER [--start S --end S] [--box X,Y,W,H] [--csv FILE] [--map FILE.npz]
     python tools/moving_grain.py FOLDER --helicopter [--start 20 --end 26]
+    python tools/moving_grain.py FOLDER --beam --start 22 --end 27 --cut-near 25.8
     python tools/moving_grain.py FOLDER --rufus --start 23 --end 26
 
 Each score is a mean absolute change in 8-bit video luma codes after motion compensation
@@ -9,6 +10,7 @@ and removal of the local mean. The peak is the worst 3 by 3 neighbourhood of 48-
 tiles, by its median tile. Inspect the reported places at full size. Disocclusion, subtitles,
 fine moving textures and independently moving layers can change detail too. The CSV and map include
 camera cuts. --helicopter checks Chapter 14's ceiling and rear wall in a 4K compare_film.py recording with --gain 3.
+--beam separately measures the strip above the lamp that crosses the ceiling sample's lower edge.
 """
 
 import argparse
@@ -26,6 +28,7 @@ TILE = 48
 SCALE = 8
 CEILING = (1710, 680, 145, 60)
 WALL = (1560, 800, 150, 42)
+BEAM = (1650, 760, 100, 46)
 # Behind the right shoulder in the close-up. The window moves into the edge later.
 RAIL = (3140, 835, 360, 100)
 EDGE = (3750, 820, 80, 600)
@@ -173,11 +176,13 @@ def closeup_metrics(ticks, view):
         yield label, np.interp([0, 10, 20, 40, 55], ticks, levels), max(abs(np.diff(levels))), np.percentile(grain, 95)
 
 
-def panel(rows, wall=False, near=24):
+def panel(rows, wall=False, near=24, *, beam=False):
     """Anchor the moving shot to the cut to Rufus. A fixed second can put the roof beam in the box."""
     cut = rufus_cut(rows, near)
     # Above the overhead lamp, then to its left over the rear window. Keep clear of the window trim.
     start, end, key = (147, 126, "wall_luma") if wall else (180, 144, "luma")
+    if beam:
+        start, end, key = 178, 153, "luma"
     first, stop = cut - start, cut - end
     region = [r for r in rows if first <= r["frame"] < stop]
     # Require samples across the panel's whole passage. A stalled film or half a panel can still
@@ -201,6 +206,7 @@ def main():
     area = parser.add_mutually_exclusive_group()
     area.add_argument("--box", type=lambda s: tuple(map(int, s.split(","))))
     area.add_argument("--helicopter", action="store_true")
+    area.add_argument("--beam", action="store_true")
     area.add_argument("--rufus", action="store_true", help="Report first-second wall brightness and grain separately")
     parser.add_argument(
         "--cut-near", type=float, default=24, help="Centre of the two-second Rufus cut search (seconds)"
@@ -210,6 +216,8 @@ def main():
     args = parser.parse_args()
     if args.helicopter:
         args.box = CEILING
+    if args.beam:
+        args.box = BEAM
     if args.rufus:
         args.box = RAIL
     if args.box:
@@ -249,14 +257,15 @@ def main():
     for name, box, key in [("ceiling", args.box, "change"), ("wall", WALL, "wall_change")]:
         if not box or (name == "wall" and not args.helicopter):
             continue
-        region = panel(rows, name == "wall", args.cut_near) if args.helicopter else rows
+        cabin = args.helicopter or args.beam
+        region = panel(rows, name == "wall", args.cut_near, beam=args.beam) if cabin else rows
         changes = [r[key] for r in region]
         p95 = np.percentile(changes, 95)
-        label = name if args.helicopter else "box"
+        label = name if args.helicopter else "beam" if args.beam else "box"
         print(f"{label} {box}, {len(region)} pairs from {region[0]['seconds']:.3f} s")
         print(f"Change median {np.median(changes):.2f}, p95 {p95:.2f}, peak {max(changes):.2f}")
-        if args.helicopter and p95 > CABIN_LIMIT:
-            failed.append(name)
+        if cabin and p95 > CABIN_LIMIT:
+            failed.append(label)
     if failed:
         raise SystemExit(
             f"Moving grain on the helicopter {' and '.join(failed)} (95th percentile over {CABIN_LIMIT:g})"
