@@ -104,7 +104,10 @@ reference](archive/settings-20261220.md) for historical names.
   writes `caster_N.bin` in place of the usual `check_N.bin` depth image.
   It traces toward the sun to locate the instance blocking each sample
   ([format and limits](lighting-tests.md#identifying-the-sunlight-blocker)).
-  Modes 4 to 6 leave shadow geometry unchanged. Leave inspection off for timing.
+  Mode 7 checks whether the animation for the Costa wall caster can be
+  retained when the camera turns away. It requires tiled resources tier 2,
+  uses about 2.3 MiB of the work buffer and logs `Wind cache` entries.
+  Modes 4 to 7 leave shadow geometry unchanged. Leave inspection off for timing.
 * `GpuCrashReport` (1) has the log say where the graphics card stopped when the game loses it.
   1 names the step of ours it was in, or that it was in none, and costs nothing that can be
   measured. 2 names the very draw or dispatch, the game's own too, and costs about 0.35 ms a

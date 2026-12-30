@@ -1482,3 +1482,80 @@ measures coverage of the complete caster or the cost of animating the
 scene. In particular, 45 of the group's 52 prefab 1 placements had
 positive fade at the wall. Updating all of them would include many
 that never shadow this view.
+
+### Testing the complete street palm mesh
+
+Use the culling chain from the same capture as the street prepass.
+The meshlet cut is what the renderer selects at the streamed level of
+detail, including geometry the camera did not see. With the game closed,
+build `cut_test`, `wind_probe_test` and `foliage_refit` in RayTracing.
+From the repository root, using the analysis Python in PowerShell, run
+
+```powershell
+$env:CHAIN = '2954,2996,3018'
+python RayTracing/tools/rdc/export_cut_reference.py captures/guided-rt/street-groups captures/veg-verify/cut.json
+Remove-Item Env:CHAIN
+RayTracing/build/cut_test.exe captures/veg-verify/cut --gbv
+python RayTracing/tools/rdc/foliage_refit.py captures/veg-verify/post/eid_3848 captures/guided-rt/street-masks --prefab 1 --costa-wall --cut captures/veg-verify/cut
+python RayTracing/tools/rdc/test_wind_probe.py captures/veg-verify/base/eid_12588
+```
+
+On December 29 the GPU matched the independent cut on all 8,528
+meshlets in 30 meshes across four groups. Group 2 contained 4,255.
+Its prefab 1 used two meshes at mip 0. The test keeps their separate
+material records and checks the vertices against the meshlet bounds.
+
+| Mesh | Meshlets | Triangles | Vertex indices inclusive | Animated corners |
+|---|---:|---:|---|---:|
+| 2 | 1,128 | 50,344 | 93,731–142,832 | 48,769 |
+| 3 | 254 | 9,591 | 177,560–182,941 | 1,320 |
+
+The meshlets together referenced every vertex in these ranges and
+all 10,257 animation offsets. Of 179,805 corners, 50,089 moved. In the
+same isolated sunlight test, the complete mesh blocked 19,105 rays at
+rest versus 19,509 with masks disabled. Between 619 and 705 rays changed
+hit state with the wind. All five refits agreed with fresh builds on
+hits, depth and IDs. The largest vertex component error compared to the
+CPU was 0.000122 cm. These rays fit the whole tree, not the wall crop.
+In a separate `--time` run the two median refits took 0.142 and 0.145 ms
+versus 0.459 and 0.456 ms to rebuild. The update-capable BLAS used
+3,618,048 bytes, its positions 2,157,660 bytes and scratch 2,412,800
+bytes. These costs exclude building the scene and drawing the frame.
+
+### Staging the clip for an off-screen caster
+
+`InspectMeshViews=7` tests the two index ranges above and the twelve
+frames beginning at byte 1,578,624 of animation A. The CPU requires the
+known descriptor layout and a complete group with the matching triangle
+counts. The GPU also checks the group fingerprint and prefab metadata.
+Only position deltas are needed. Three half components padded to eight
+bytes and the two index runs occupy 1,202,608 bytes in total. A second
+dispatch copies these bytes to the retained half of the allocation only
+when three checksums match. The test reads both halves back and compares
+every word with the CPU reference. Flipping one bit of either input in
+separate runs left the destination untouched.
+
+Run `python RayTracing/tools/rdc/check_wind_log.py captures/veg-verify/base/eid_12588 path/to/ReShade.log --cache`.
+State 0 means skipped, 1 means the data failed verification and 2 means
+the GPU copied a matching clip. The checksums test the contents observed
+at that draw, without making any claim about future residency. No
+descriptor needs to survive the draw's command list. This mode does
+not yet connect the retained data to a live acceleration structure.
+
+The December 30 PT run used the promenade save, fixed 2x game frame
+generation, one-second log windows and these camera steps.
+
+```text
+fronds wait=12 face=-32 tilt=10 wait=7
+wall face=157 tilt=-10 wait=8
+```
+
+Of the first 39 reports, 25 had no active geometry and 14 had the
+coarse pair of meshes (3,568 and 72 triangles). All skipped staging.
+The next 544 reports, from presents 2,430 through 4,818, had the full
+pair (50,344 and 9,591 triangles). All matched the three reference
+checksums. All 20 sampled descriptor reports had stability mask 7.
+The last report preceded the settled wall view, so a renderer must
+keep the verified clip and advance it with the current view's clock.
+Repeating the copy for every observation was intentional in this
+diagnostic. A runtime implementation can stop after validation.

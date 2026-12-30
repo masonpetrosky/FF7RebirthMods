@@ -7,6 +7,7 @@ import tempfile
 from pathlib import Path
 
 import numpy as np
+from check_wind_log import cache_data
 from export_masks_reference import fingerprint
 from foliage_offsets import dispatch, offsets
 from verify_foliage import expand, fade, rotate
@@ -26,6 +27,7 @@ def prepare(folder, work):
     )
     for i, name in enumerate(inputs):
         (work / f"input{i}.bin").write_bytes(read(name, 0 if i < 2 else 2))
+    np.concatenate(cache_data(read, uints)).tofile(work / "cache.bin")
     view = np.fromfile(folder / "cb_Mesh_View.bin", "<f4")
     globals_cb = np.fromfile(folder / "cb_Mesh_Globals.bin", "<u4")
     groups = np.fromfile(folder / "cb_Mesh_MassiveEnvironmentRenderingGroups.bin", "<f4").reshape(-1, 4)
@@ -75,3 +77,10 @@ if __name__ == "__main__":
         indexed, sampled, failed, maximum = map(int, match.groups())
         if not indexed == sampled == count or failed or abs(maximum / 1000 - peak) > 0.002:
             raise ValueError("GPU probe did not match")
+        subprocess.run([args.exe.resolve(), "--stage"], cwd=tmp, check=True, timeout=60)
+        for stream, start in ((6, 1578624), (7, 93731 * 4)):
+            path = Path(tmp) / f"input{stream}.bin"
+            data = path.read_bytes()
+            path.write_bytes(data[:start] + bytes([data[start] ^ 1]) + data[start + 1 :])
+            subprocess.run([args.exe.resolve(), "--reject"], cwd=tmp, check=True, timeout=60)
+            path.write_bytes(data)

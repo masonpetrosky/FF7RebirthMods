@@ -13,6 +13,7 @@ import tempfile
 from pathlib import Path
 
 import numpy as np
+from check_wind_log import cache_data
 from export_masks_reference import fingerprint, mask_mip, pack
 from foliage_offsets import dispatch, offsets
 from verify_foliage import expand, fade, rotate
@@ -138,6 +139,68 @@ def base_selection(folder, other, base, element, read, x, y):
     return bx, by
 
 
+def cut_selection(folder, element, primitive_infos, prefab, meshes, vertices, packed, positions):
+    """Reconstruct the actual BLAS mesh runs from the cut_test input, independent of visibility."""
+
+    def blob(name):
+        return (folder / f"g{element}_{name}.bin").read_bytes()
+
+    if blob("primitive_infos") != primitive_infos:
+        raise ValueError("cut and dispatch prefab tables differ")
+    info = np.frombuffer(primitive_infos, "<u4").reshape(-1, 36)[prefab]
+    first, last = map(int, info[:2])
+    materials = np.frombuffer(blob("mesh_infos"), "<u4").reshape(-1, 28)[:, 0]
+    bounds = np.frombuffer(blob("cull_data"), "<f4").reshape(-1, 17)[:, :4]
+    words = np.frombuffer(blob("expected"), "<u4")
+    if not len(words) or words[0] != len(materials) or not 0 <= first <= last < len(materials):
+        raise ValueError("wrong mesh count or prefab range")
+    runs = []
+    at = 1
+    for mesh, material in enumerate(materials):
+        if at >= len(words) or int(words[at]) > len(words) - at - 1:
+            raise ValueError("truncated meshlet run")
+        count = int(words[at])
+        ids = words[at + 1 : at + 1 + count]
+        at += 1 + count
+        if not first <= mesh <= last:
+            continue
+        if not count or len(np.unique(ids)) != count or ids.max() >= min(len(meshes), len(bounds)):
+            raise ValueError("invalid meshlet selection")
+        chosen = meshes[ids].astype(np.int64)
+        nv, v, nt, t = chosen.T
+        if np.any((nv > 128) | (nt > 128) | (v + nv > len(vertices)) | (t + nt > len(packed))):
+            raise ValueError("meshlet outside captured arrays")
+        part = corners(chosen, packed, vertices)
+        if not len(part) or part.max() >= len(positions):
+            raise ValueError("inactive triangles in cut")
+        sphere = np.repeat(bounds[ids], 3 * nt, axis=0)
+        xyz = positions[part]
+        delta = xyz - sphere[:, :3]
+        if not np.isfinite(xyz).all() or np.any(np.linalg.norm(delta, axis=1) > 2 * sphere[:, 3] + 20):
+            raise ValueError("position outside meshlet bounds")
+        print(f"mesh {mesh}, material {material}, {count} meshlets, {len(part) // 3} triangles")
+        runs.append((int(material), part))
+    if at != len(words):
+        raise ValueError("unexpected data after meshlet runs")
+    return runs
+
+
+def verify_wall_cache(parts, ids, xyz, cached_ids):
+    """Check every decoded corner against the mode 7 compact index layout before tracing."""
+    if len(parts) != 2 or len(xyz) != 12 * 10257 * 2 or len(cached_ids) != 54484:
+        raise ValueError("unexpected wall clip sizes")
+    offset = 0
+    for part, start, end in zip(parts, (93731, 177560), (142833, 182942), strict=True):
+        if not np.array_equal(np.unique(part), np.arange(start, end)):
+            raise ValueError("cut does not cover the expected wall vertex run")
+        selected = cached_ids[part - start + offset]
+        if not np.array_equal(selected, ids[part]):
+            raise ValueError("compact deformation indices disagree with corner indices")
+        offset += end - start
+    if not np.array_equal(np.unique(cached_ids[cached_ids != 0xFFFFFFFF]), np.arange(10257)):
+        raise ValueError("incomplete animation coverage")
+
+
 def run(args, tmp):
     folder, element, prefab = args.folder, args.element, args.prefab
     _, read, uints, base, clock, _, x, y = dispatch(folder)
@@ -172,7 +235,7 @@ def run(args, tmp):
     active = positive & np.isin(placements, drawn)
     if args.costa_wall:
         active = positive & (placements == 18)
-        print("point 18, replaying the meshlet union from other copies at the wall view's fade")
+        print("point 18, replaying at the wall view's fade")
     behind = np.count_nonzero(positive & (away @ forward <= 0))
     print(f"group placements {len(placements)}, positive fade {positive.sum()} including {behind} behind camera")
     if args.base:
@@ -205,9 +268,18 @@ def run(args, tmp):
     packed = uints("PrimitiveIndicesSRVs", element, 1).ravel()
     parts, records, masks = [], [], []
     total = 0
-    for material in np.unique(y[use] >> 20).tolist():
-        ids = np.unique(x[use & ((y >> 20) == material)] & 0xFFFFFF)
-        part = corners(meshes[ids], packed, vertices)
+    positions = np.frombuffer(read("PositionsSRVs", element), "<f4")
+    positions = positions[: positions.size // 3 * 3].reshape(-1, 3)
+    if args.cut:
+        runs = cut_selection(
+            args.cut, element, read("PrimitiveInfosSRVs", element), prefab, meshes, vertices, packed, positions
+        )
+    else:
+        runs = []
+        for material in np.unique(y[use] >> 20).tolist():
+            ids = np.unique(x[use & ((y >> 20) == material)] & 0xFFFFFF)
+            runs.append((material, corners(meshes[ids], packed, vertices)))
+    for material, part in runs:
         slot = min(first + material, max(limit, 1) - 1)
         alpha, _ = mask_mip(args.textures, table[slot])
         h, w = alpha.shape
@@ -221,9 +293,20 @@ def run(args, tmp):
     indices = np.concatenate(parts)
     uints("TexcoordsSRVs", element, 1).ravel()[indices].tofile(tmp / "uv.bin")
     rest = np.zeros((len(indices), 4), dtype="<f4")
-    positions = np.frombuffer(read("PositionsSRVs", element), "<f4")
-    rest[:, :3] = positions[: positions.size // 3 * 3].reshape(-1, 3)[indices]
-    rest.view("<u4")[:, 3] = uints("DeformContextIndicesSRVs", element, 1).ravel()[indices]
+    rest[:, :3] = positions[indices]
+    full_ids = uints("DeformContextIndicesSRVs", element, 1).ravel()
+    if args.cut and args.costa_wall:
+        xyz, cached_ids = cache_data(read, uints)
+        verify_wall_cache(parts, full_ids, xyz, cached_ids)
+        raw = np.frombuffer(wind, "<u2").reshape(-1, 8)[:, :3]
+        if not np.array_equal(raw, xyz.view("<u2").reshape(-1, 4)[:, :3]):
+            raise ValueError("compact clip disagrees with the original XYZ deltas")
+    ids = full_ids[indices]
+    animated = ids[ids != 0xFFFFFFFF]
+    if not len(animated) or animated.max() >= stride:
+        raise ValueError("missing or invalid deformation indices")
+    print(f"{len(animated)}/{len(ids)} animated corners, {len(np.unique(animated))}/{stride} unique offsets")
+    rest.view("<u4")[:, 3] = ids
     rest.tofile(tmp / "rest.bin")
     if args.costa_wall:
         rays = sunlight(rest[:, :3], instances[active, 4:][0], np.array([-0.038, 0.865, 0.500]))
@@ -244,7 +327,9 @@ if __name__ == "__main__":
     parser.add_argument("--element", type=int, default=2)
     parser.add_argument("--prefab", type=int, default=3)
     parser.add_argument("--costa-wall", action="store_true", help="trace the point 18 shadow proxy with --prefab 1")
-    parser.add_argument("--base", type=Path, help="use the base pass meshlet union after verifying identical streams")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--base", type=Path, help="use the base pass meshlet union after verifying identical streams")
+    source.add_argument("--cut", type=Path, help="use the complete cut from the cut_test input folder")
     parser.add_argument(
         "--time", action="store_true", help="time updates and ray queries separately without validation"
     )

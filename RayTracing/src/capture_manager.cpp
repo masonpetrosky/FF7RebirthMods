@@ -211,7 +211,9 @@ bool Manager::Impl::Initialize(ID3D12Device* device, const Settings& settings, s
   if (!survey::Initialize(device, error, settings.owned_uv) || !capture::Initialize(device, error) ||
       !draws::Initialize(device, error))
     return false;
-  if (settings.wind_probe && !wind_probe::Initialize(device, &wind_root_, &wind_pso_, error)) return false;
+  if ((settings.wind_probe || settings.wind_cache) &&
+      !wind_probe::Initialize(device, &wind_root_, &wind_pso_, error, settings.wind_cache ? &wind_publish_ : nullptr))
+    return false;
   const auto mb = [](uint32_t m) { return static_cast<uint32_t>(std::min<uint64_t>(uint64_t{m} << 20, 4095u << 20)); };
   copies_bytes_ = mb(settings.copies_mb);
   work_bytes_ = mb(settings.work_mb);
@@ -415,6 +417,10 @@ bool Manager::Impl::Initialize(ID3D12Device* device, const Settings& settings, s
   batch_own_.list->SetName(L"FF7RT batch list");
   copies_alloc_.Reset(kStatusBytes, copies_bytes_ - kStatusBytes);
   work_alloc_.Reset(kWorkStart, work_bytes_ - kWorkStart);
+  if (settings.wind_cache && !work_alloc_.Allocate(wind_probe::kCacheBytes, &wind_cache_)) {
+    *error = "no workspace for the palm animation";
+    return false;
+  }
   ResetMeshlets();
   soup_alloc_.Reset(0, soup_triangles_);
   if (settings.break_soup != 0) {
@@ -442,6 +448,9 @@ bool Manager::Impl::Initialize(ID3D12Device* device, const Settings& settings, s
 void Manager::Impl::Shutdown() {
   std::lock_guard lock(mutex_);
   compute::Release(wind_pso_);
+  compute::Release(wind_publish_);
+  wind_publish_ = nullptr;
+  wind_cache_ = {};
   compute::Release(wind_root_);
   wind_pso_ = nullptr;
   wind_root_ = nullptr;
@@ -1095,13 +1104,22 @@ bool Manager::Impl::RecordKept(ID3D12GraphicsCommandList* list, ListWork* work, 
       const UINT increment = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
       for (UINT e = 0; e < survey::kElements; ++e) {
         if (!settings_.wind_views->PalmAtReplay(wind, e)) continue;
+        if (wind_publish_) {
+          // Only the measured mip-zero runs use these two complete ranges of deformation indices.
+          const auto group = groups_.find(0xa5196a80fd778f3eull);
+          if (group == groups_.end()) break;
+          const auto& active = group->second.active;
+          if (active.stage != Stage::kComplete || active.triangles.size() != 12 || active.triangles[2] != 50344 ||
+              active.triangles[3] != 9591)
+            break;
+        }
         // kBase table order in game_passes.cpp. Start each array at the selected descriptor.
         const auto& game = base.game;
         D3D12_GPU_DESCRIPTOR_HANDLE tables[8] = {game.tables[0], game.tables[1],   game.tables[3],   game.tables[4],
                                                  game.tables[5], {wind.tables[0]}, {wind.tables[1]}, {wind.tables[2]}};
         for (UINT i = 2; i < 8; ++i) tables[i].ptr += UINT64{e} * increment;
         wind_probe::Record(list, wind_root_, wind_pso_, tables, out.survey + out.survey_offset, game.globals, wind.view,
-                           e);
+                           e, wind_publish_, out.arena + wind_cache_.offset);
         break;
       }
     }

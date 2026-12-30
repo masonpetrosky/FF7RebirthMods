@@ -1,14 +1,48 @@
 """Check the direct animation layout independently of the local capture files."""
 
+import tempfile
 import unittest
+from pathlib import Path
 
 import numpy as np
 from foliage_offsets import offsets
-from foliage_refit import corners, orthographic, sunlight
+from foliage_refit import corners, cut_selection, orthographic, sunlight
 from verify_foliage import fade, rotate
 
 
 class OffsetTest(unittest.TestCase):
+    def test_complete_cut(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            primitive = np.zeros(36, "<u4")
+            primitive[:2] = [1, 1]
+            primitive.tofile(folder / "g2_primitive_infos.bin")
+            info = np.zeros((2, 28), "<u4")
+            info[1, 0] = 17
+            info.tofile(folder / "g2_mesh_infos.bin")
+            np.zeros((2, 17), "<f4").tofile(folder / "g2_cull_data.bin")
+            path = folder / "g2_expected.bin"
+            np.array([2, 1, 0, 1, 1], "<u4").tofile(path)
+            meshes = np.array([[3, 0, 1, 0], [3, 3, 1, 1]], "<u4")
+            vertices = np.array([0, 1, 2, 2, 0, 1], "<u4")
+            packed = np.array([0, 1 << 10 | 2 << 20], "<u4")
+            pos = np.zeros((3, 3), "<f4")
+
+            def runs():
+                return cut_selection(folder, 2, primitive.tobytes(), 0, meshes, vertices, packed, pos)
+
+            ((material, indices),) = runs()
+            self.assertEqual(material, 17)
+            np.testing.assert_array_equal(indices, [2, 0, 1])
+            pos[2, 1] = 21
+            with self.assertRaisesRegex(ValueError, "bounds"):
+                runs()
+            pos[2, 1] = 0
+            for invalid in ([2, 1, 0, 1], [2, 1, 0, 2, 1, 1], [2, 1, 0, 1, 2], [2, 1, 0, 1, 1, 0]):
+                np.array(invalid, "<u4").tofile(path)
+                with self.assertRaises(ValueError):
+                    runs()
+
     def test_shadow_rays_from_receiver(self):
         points = np.array([[-8, -3, -10], [1, 2, 4]], dtype=float)
         q = np.array([0, 0, 1, 1], dtype=float) / np.sqrt(2)

@@ -113,6 +113,8 @@ set(CAPTURE_MANAGER_SOURCES src/capture_manager.cpp src/capture_environment.cpp 
     src/capture_scene.cpp)
 shader(kCaptureClearCounters capture_cut.hlsl cs_6_0 ClearCounters)
 shader(kWindProbe wind_probe.hlsl cs_6_0 Main)
+shader(kWindStage wind_probe.hlsl cs_6_0 Stage)
+shader(kWindPublish wind_probe.hlsl cs_6_0 Publish)
 shader(kCaptureCut capture_cut.hlsl cs_6_0 Cut)
 shader(kCaptureDecodeClear capture_decode.hlsl cs_6_0 ClearCounters)
 shader(kCaptureSize capture_decode.hlsl cs_6_0 Size)

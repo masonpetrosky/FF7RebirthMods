@@ -1147,6 +1147,13 @@ void Manager::Impl::ProcessSurvey(Slot& s, const survey::SurveyRecord& record) {
     if (settings_.wind_views && s.kind == PassKind::kBase && info.referenced && s.views && s.views->wind) {
       const auto& wind = *s.views->wind;
       const uint32_t stable = wind.Stable(e);
+      if (settings_.wind_cache && info.fingerprint == 0xa5196a80fd778f3eull && decode_notes_.size() < 1024) {
+        const auto& t = g.active.triangles;
+        decode_notes_.push_back("Wind cache at present " + std::to_string(s.frame) + " state " +
+                                std::to_string(record.wind[3]) + " sums " + Hex(record.wind[0]) + " " +
+                                Hex(record.wind[1]) + " " + Hex(record.wind[2]) + " triangles " +
+                                (t.size() == 12 ? std::to_string(t[2]) + " " + std::to_string(t[3]) : "pending"));
+      }
       if (settings_.wind_probe && info.fingerprint == 0xa5196a80fd778f3eull && decode_notes_.size() < 1024) {
         decode_notes_.push_back("Wind probe at present " + std::to_string(s.frame) + " indexed " +
                                 std::to_string(record.wind[0]) + " sampled " + std::to_string(record.wind[1]) +

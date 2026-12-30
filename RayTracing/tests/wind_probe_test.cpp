@@ -6,15 +6,17 @@
 
 #include "gpu.hpp"
 
-int main() {
+int main(int argc, char** argv) {
   using namespace ff7rt;
   using Microsoft::WRL::ComPtr;
   test::Gpu gpu;
   if (!gpu.Init(true)) return 2;
   ID3D12RootSignature* root = nullptr;
   ID3D12PipelineState* pso = nullptr;
+  ID3D12PipelineState* publish = nullptr;
+  const bool stage = argc == 2;
   std::string error;
-  if (!wind_probe::Initialize(gpu.device, &root, &pso, &error)) {
+  if (!wind_probe::Initialize(gpu.device, &root, &pso, &error, stage ? &publish : nullptr)) {
     gpu.DebugErrors();
     std::fprintf(stderr, "%s\n", error.c_str());
     return 2;
@@ -50,13 +52,17 @@ int main() {
   ComPtr<ID3D12Resource> g, v;
   g.Attach(gpu.Upload(globals));
   v.Attach(gpu.Upload(view));
+  ComPtr<ID3D12Resource> cache;
+  std::vector<UINT> seed(wind_probe::kCacheBytes / 4, 0xfeedface);
+  if (stage)
+    cache.Attach(gpu.Default(seed.data(), wind_probe::kCacheBytes, 0, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS));
   const auto run = [&]() {
     ComPtr<ID3D12Resource> output;
     output.Attach(gpu.Default(header.data(), 8192, 0, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS));
     gpu.Run([&](auto* list) {
       list->SetDescriptorHeaps(1, &arena.heap);
       wind_probe::Record(list, root, pso, handles, output->GetGPUVirtualAddress(), g->GetGPUVirtualAddress(),
-                         v->GetGPUVirtualAddress(), 2);
+                         v->GetGPUVirtualAddress(), 2, publish, stage ? cache->GetGPUVirtualAddress() : 0);
     });
     return gpu.ReadArray<UINT>(output.Get(), header.size());
   };
@@ -70,8 +76,20 @@ int main() {
   header[10] = 0;  // not referenced
   if (run() != header) return 1;
   header[10] = 4;
-  header[7] = UINT32_MAX;  // invalid batch
-  if (run()[14] != 1) return 1;
+  if (stage) {
+    const bool expect = std::string(argv[1]) == "--stage";
+    if (result[15] != (expect ? 2u : 1u)) return 1;
+    const auto data = gpu.ReadArray<UINT>(cache.Get(), seed.size());
+    const auto reference = test::ReadArray<UINT>("cache.bin");
+    if (reference.size() * 2 != data.size()) return 1;
+    if (expect && !std::equal(reference.begin(), reference.end(), data.begin())) return 1;
+    const auto& wanted = expect ? reference : seed;
+    if (!std::equal(data.begin() + reference.size(), data.end(), wanted.begin())) return 1;
+    publish->Release();
+  } else {
+    header[7] = UINT32_MAX;  // invalid batch
+    if (run()[14] != 1) return 1;
+  }
   pso->Release();
   root->Release();
   arena.heap->Release();

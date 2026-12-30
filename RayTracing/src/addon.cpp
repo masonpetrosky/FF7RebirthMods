@@ -2199,7 +2199,8 @@ void Initialize() {
   g_settings.owned_uv = inspect_mode == 2;
   g_trace_transfers = inspect_mode == 3;
   g_settings.wind_probe = inspect_mode == 5;
-  g_wind_views = inspect_mode == 4 || g_settings.wind_probe;
+  g_settings.wind_cache = inspect_mode == 7;
+  g_wind_views = inspect_mode == 4 || g_settings.wind_probe || g_settings.wind_cache;
   g_settings.wind_views = g_wind_views ? &g_mesh_registry : nullptr;
   g_settings.inspect_views = g_inspect_views && !g_settings.wind_views ? &g_mesh_registry : nullptr;
   // Legacy test keys are opt-in. F2 toggles the selected renderer for this session.

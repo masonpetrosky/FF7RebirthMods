@@ -27,6 +27,69 @@ cbuffer Globals : register(b0) { float4 Origin; };
 cbuffer View : register(b1) { float4 Rows[174]; };
 cbuffer Params : register(b2) { uint element; };
 
+// Mode 7. The full resident cut at mip 0 uses every index in these two runs
+// and all 10,257 offsets. Keep XYZ only. A page may return zeros while
+// streaming. Publish only an exact match to the reference checksums.
+RWByteAddressBuffer Cache : register(u1);
+static const uint kSamples = 12 * 10257;
+static const uint kIndices = 49102 + 5382;
+static const uint kWords = kSamples * 2 + kIndices;
+
+uint Mix(uint x) {
+  x ^= x >> 16;
+  x *= 0x7feb352d;
+  x ^= x >> 15;
+  x *= 0x846ca68b;
+  return x ^ (x >> 16);
+}
+
+[numthreads(64, 1, 1)]
+void Stage(uint3 thread : SV_DispatchThreadID) {
+  if (!(Survey.Load(40 + 4 * (element / 32)) & (1u << (element % 32)))) return;
+  if (any(Survey.Load2(64 + element * 64) != uint2(0xfd778f3e, 0xa5196a80))) return;
+  uint prefabs, stride, bytes, ids;
+  Info.GetDimensions(prefabs, stride);
+  Animation.GetDimensions(bytes);
+  Indices.GetDimensions(ids, stride);
+  if (prefabs != 6 || ids != 372433 || bytes != 8847360) return;
+  Primitive p = Info[1];
+  if (any(p.head.xy != uint2(2, 3)) || ((p.head.w >> 2) & 3) != 1 ||
+      any(p.frames.xy != uint2(12, 10257)) || any(p.data.xy != uint2(1578624, 1969344))) return;
+  uint a = 0, b = 0, check = 0;
+  for (uint i = thread.x; i < kSamples; i += 4096) {
+    uint2 pair = Animation.Load2(1578624 + i * 16);
+    pair.y &= 65535;
+    Cache.Store2(i * 8, pair);
+    uint u = Mix(pair.x ^ Mix(2 * i)), v = Mix(pair.y ^ Mix(2 * i + 1));
+    a += u + v;
+    check ^= u ^ v;
+  }
+  for (uint j = thread.x; j < kIndices; j += 4096) {
+    uint id = Indices[j < 49102 ? 93731 + j : 177560 + (j - 49102)];
+    Cache.Store(kSamples * 8 + 4 * j, id);
+    uint h = Mix(id ^ Mix(j));
+    b += h;
+    check ^= h;
+  }
+  a = WaveActiveSum(a);
+  b = WaveActiveSum(b);
+  check = WaveActiveBitXor(check);
+  if (WaveIsFirstLane()) {
+    Survey.InterlockedAdd(48, a);
+    Survey.InterlockedAdd(52, b);
+    Survey.InterlockedXor(56, check);
+  }
+  if (!thread.x) Survey.Store(60, 1);
+}
+
+[numthreads(64, 1, 1)]
+void Publish(uint3 thread : SV_DispatchThreadID) {
+  if (any(Survey.Load3(48) != uint3(0x6851c445, 0x80fac276, 0x8b7e2135))) return;
+  for (uint i = thread.x; i < kWords / 4; i += 4096)
+    Cache.Store4(4 * kWords + i * 16, Cache.Load4(i * 16));
+  if (!thread.x) Survey.Store(60, 2);
+}
+
 void Failed() { Survey.InterlockedAdd(56, 1); }
 
 float3 Delta(uint2 pair) { return f16tof32(uint3(pair.x & 65535, pair.x >> 16, pair.y & 65535)); }

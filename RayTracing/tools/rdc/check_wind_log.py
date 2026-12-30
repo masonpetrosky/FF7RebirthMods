@@ -3,7 +3,7 @@
 import argparse
 import math
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from itertools import groupby
 from pathlib import Path
 
@@ -13,6 +13,61 @@ from foliage_offsets import dispatch
 VIEWS = re.compile(r"Wind views a5196a80fd778f3e at present (\d+) element (\d+) stable (\d+)")
 PROBE = re.compile(r"Wind probe at present (\d+) indexed (\d+) sampled (\d+) invalid (\d+) max milli-cm (\d+)")
 CAMERA = re.compile(r"Camera at (-?\d+ -?\d+ -?\d+, heading -?[\d.]+, pitch -?\d+\.\d+)")
+CACHE = re.compile(
+    r"Wind cache at present (\d+) state (\d+) sums ([0-9a-f]+) ([0-9a-f]+) ([0-9a-f]+) triangles (pending|\d+ \d+)"
+)
+
+
+def cache_data(read, uints):
+    """The six bytes of XYZ per sample padded to eight, then the two index runs."""
+    a = np.frombuffer(read("DeformContextASRVs", 2), "<u4", count=12 * 10257 * 4, offset=1578624)
+    xyz = a.reshape(-1, 4)[:, :2].copy()
+    xyz[:, 1] &= 65535
+    ids = uints("DeformContextIndicesSRVs", 2, 1).ravel()
+    return xyz.ravel(), np.concatenate((ids[93731:142833], ids[177560:182942]))
+
+
+def cache_sums(folder):
+    """Match the checksums of the two compacted arrays in wind_probe.hlsl."""
+    _, read, uints, *_ = dispatch(folder)
+
+    def mix(x):
+        x = x.copy()
+        x ^= x >> 16
+        x *= np.uint32(0x7FEB352D)
+        x ^= x >> 15
+        x *= np.uint32(0x846CA68B)
+        return x ^ (x >> 16)
+
+    xyz, both = cache_data(read, uints)
+    r = mix(xyz ^ mix(np.arange(xyz.size, dtype=np.uint32)))
+    s = mix(both ^ mix(np.arange(both.size, dtype=np.uint32)))
+    return (
+        int(r.sum(dtype=np.uint32)),
+        int(s.sum(dtype=np.uint32)),
+        int(np.bitwise_xor.reduce(r) ^ np.bitwise_xor.reduce(s)),
+    )
+
+
+def check_cache(log, expected):
+    states = Counter()
+    verified = []
+    rejected = Counter()
+    for frame, state, a, b, c, triangles in CACHE.findall(log):
+        states[state] += 1
+        sums = tuple(int(value, 16) for value in (a, b, c))
+        if state == "2" and sums == expected:
+            verified.append(int(frame))
+        elif state == "1" and sums != expected:
+            rejected[sums] += 1
+        elif state != "0" or any(sums):
+            raise ValueError(f"unexpected cache status at present {frame}, triangles {triangles}")
+    print(f"Skipped {states['0']}, rejected {states['1']}, verified {states['2']}")
+    for sums, count in rejected.most_common(3):
+        print(f"{count} rejections with sums", *(f"{s:08x}" for s in sums))
+    if not verified:
+        raise ValueError("no complete wall palm cache observed")
+    print(f"Verified from present {min(verified)} to {max(verified)}")
 
 
 def holds(log):
@@ -81,8 +136,12 @@ if __name__ == "__main__":
     parser.add_argument("folder", type=Path, help="base pass event 12588")
     parser.add_argument("log", type=Path, help="ReShade.log for one mode 5 run")
     parser.add_argument("--holds", action="store_true", help="summarize repeated logged camera positions")
+    parser.add_argument("--cache", action="store_true", help="check mode 7 staging instead of mode 5 samples")
     args = parser.parse_args()
     text = args.log.read_text(encoding="utf-8-sig", errors="replace")
-    check(text, peak_limit(args.folder))
-    if args.holds:
-        holds(text)
+    if args.cache:
+        check_cache(text, cache_sums(args.folder))
+    else:
+        check(text, peak_limit(args.folder))
+        if args.holds:
+            holds(text)
