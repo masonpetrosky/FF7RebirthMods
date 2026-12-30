@@ -334,11 +334,7 @@ void OnDestroyDevice(device* dev) {
     }
     g_water_ready = false;
     ff7rt::water::Shutdown();
-    {
-      std::lock_guard lock(g_water_mutex);
-      g_water_last_in = {};
-      g_water_present = 0;
-    }
+    ResetIndirectHistory();
     g_manager_ready = false;
     g_screen_ready = false;
     {
@@ -353,6 +349,7 @@ void OnDestroyDevice(device* dev) {
     g_level_shadow_ready = false;
     g_activity.Reset();
     ResetLightPasses();
+    ResetPassIssues();
     ff7rt::gi::Shutdown();
     ff7rt::shown_sky::Shutdown();
     ff7rt::sun_map::Shutdown();
@@ -368,10 +365,6 @@ void OnDestroyDevice(device* dev) {
     ff7rt::probes::Shutdown();
     g_scan_ready = false;
     ff7rt::lamp_scan::Shutdown();
-    {
-      std::lock_guard lock(g_lamps_mutex);
-      g_found_lamps.Clear();
-    }
     g_fit_ready = false;
     ff7rt::scene_fit::Shutdown();
     g_sss_ready = false;
@@ -734,7 +727,7 @@ extern "C" __declspec(dllexport) int FF7RT_SubsurfaceGuide(void** texture, unsig
   if (texture == nullptr || stamp == nullptr) return 0;
   *texture = nullptr;
   *stamp = 0;
-  g_sss_asked_at = g_sss_draws.load(std::memory_order_relaxed);
+  RequestSubsurface();
   // (Before ours start, sss_guide is not made, or is being made on their thread: BeginStart.)
   if (!g_sss_guide.load(std::memory_order_relaxed) || !g_ours_live.load(std::memory_order_acquire)) return 0;
   uint64_t s = 0;
@@ -779,8 +772,7 @@ extern "C" __declspec(dllexport) bool FF7RT_MotionBlur(void* list, void* picture
   if (!ff7rt::motion_blur::Blur(static_cast<ID3D12GraphicsCommandList*>(list), static_cast<ID3D12Resource*>(picture),
                                 width, height, &why)) {
     ++g_blur_skipped;
-    std::lock_guard lock(g_sss_mutex);
-    g_blur_skip_why = std::move(why);
+    NoteIssue(PassIssue::Blur, std::move(why));
     return false;
   }
   ++g_motion_blurs;

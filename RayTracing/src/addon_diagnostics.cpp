@@ -9,6 +9,34 @@
 
 namespace ff7rt::addon {
 
+namespace {
+struct Issue {
+  std::mutex mutex;
+  std::string text;
+};
+Issue issues[static_cast<size_t>(PassIssue::Count)];
+
+std::string LastIssue(PassIssue issue) {
+  auto& entry = issues[static_cast<size_t>(issue)];
+  std::lock_guard lock(entry.mutex);
+  if (issue == PassIssue::Mist && entry.text.empty()) return "its pass has not been seen";
+  return entry.text;
+}
+}  // namespace
+
+void NoteIssue(PassIssue issue, std::string reason) {
+  auto& entry = issues[static_cast<size_t>(issue)];
+  std::lock_guard lock(entry.mutex);
+  entry.text = std::move(reason);
+}
+
+void ResetPassIssues() {
+  for (auto& entry : issues) {
+    std::lock_guard lock(entry.mutex);
+    entry.text.clear();
+  }
+}
+
 double Frequency() {
   LARGE_INTEGER value;
   QueryPerformanceFrequency(&value);
@@ -189,7 +217,7 @@ void TrackScene(const RuntimeSettings& settings, double frequency, uint32_t& fit
         static int said = 0;
         if (said < 24) {
           ++said;
-          const uint32_t since = g_since_cut.load(std::memory_order_relaxed);
+          const uint32_t since = CutAge();
           g_part.Log(reshade::log::level::info,
                      "A camera cut by NPC Motion's count (" + std::to_string(cuts) +
                          ", the game's reset of its DLSS); by our own (the View's flag, the camera's jump) a cut's " +
@@ -566,12 +594,8 @@ void ReportGuides() {
   }
   if (pipelineStats.known_subsurface.load() > 0) {
     static uint64_t last_sdraws = 0, last_spasses = 0, last_sskip = 0, last_cuts[4] = {};
-    std::string s_why;
-    {
-      std::lock_guard lock(g_sss_mutex);
-      s_why = g_sss_skip_why;
-    }
-    const uint64_t sd = g_sss_draws.load(), sp = lightingStats.sss_passes.load(), ss = lightingStats.sss_skipped.load();
+    const auto s_why = LastIssue(PassIssue::Subsurface);
+    const uint64_t sd = SubsurfaceDraws(), sp = lightingStats.sss_passes.load(), ss = lightingStats.sss_skipped.load();
     const uint64_t cuts[4] = {indirectStats.view_cut_frames.load(), indirectStats.jump_cut_frames.load(),
                               indirectStats.late_cut_frames.load(), indirectStats.updates_at_once.load()};
     const bool said = ss != last_sskip && !s_why.empty();
@@ -593,11 +617,7 @@ void ReportGuides() {
   }
   if (pipelineStats.known_blurs[0].load() + pipelineStats.known_blurs[1].load() > 0) {
     static uint64_t last_blurs[5] = {};
-    std::string b_why;
-    {
-      std::lock_guard lock(g_sss_mutex);
-      b_why = g_blur_skip_why;
-    }
+    const auto b_why = LastIssue(PassIssue::Blur);
     const uint64_t blurs[5] = {lightingStats.blurs_kept[0].load(), lightingStats.blurs_kept[1].load(),
                                g_blur_guides.load(), g_blur_skipped.load(), g_motion_blurs.load()};
     snprintf(line, sizeof(line),
@@ -620,12 +640,8 @@ void ReportWater() {
   char line[2048];
   if (pipelineStats.known_water.load() > 0) {
     static uint64_t last_wdraws = 0, last_wpasses = 0, last_wskip = 0;
-    std::string w_why, w_skip_why;
-    {
-      std::lock_guard lock(g_water_mutex);
-      w_why = g_water_why;
-      w_skip_why = g_water_skip_why;
-    }
+    auto w_why = LastIssue(PassIssue::WaterPipeline);
+    auto w_skip_why = LastIssue(PassIssue::WaterDraw);
     const uint64_t wd = environmentStats.water_draws.load(), wp = environmentStats.water_passes.load(),
                    ws = environmentStats.water_skipped.load();
     if (ws == last_wskip) w_skip_why.clear();
@@ -672,12 +688,8 @@ void ReportIndirectLight() {
   const auto& pipelineStats = ReadPipelineCounters();
   char line[2048];
   static uint64_t last_dispatches = 0, last_passes = 0, last_skipped = 0, last_binds = 0;
-  std::string gi_why, refused_why;
-  {
-    std::lock_guard lock(g_gi_mutex);
-    gi_why = g_gi_skip_why;
-    refused_why = g_composite_why;
-  }
+  auto gi_why = LastIssue(PassIssue::Indirect);
+  auto refused_why = LastIssue(PassIssue::Composite);
   const uint64_t dispatches = g_sample_gi_dispatches.load(), passes = indirectStats.gi_passes.load(),
                  skipped = indirectStats.gi_skipped.load(), binds = ReadCommandListCounters().clone_binds.load();
   if (skipped == last_skipped) gi_why.clear();
@@ -710,18 +722,17 @@ void ReportIndirectLight() {
              g_sky_shown[0].load(std::memory_order_relaxed), g_sky_shown[1].load(std::memory_order_relaxed),
              g_view_exposure.load(std::memory_order_relaxed));
     gi_line += line;
-    float eye[6];
-    for (int i = 0; i < 6; ++i) eye[i] = g_view_camera[i].load(std::memory_order_relaxed);
+    const auto camera = LatestCamera();
     constexpr float kDegrees = 57.29578f;
-    snprintf(line, sizeof(line), " Camera at %.0f %.0f %.0f, heading %.1f, pitch %.1f.", eye[0], eye[1], eye[2],
-             std::atan2(eye[4], eye[3]) * kDegrees, std::atan2(eye[5], std::hypot(eye[3], eye[4])) * kDegrees);
+    snprintf(line, sizeof(line), " Camera at %.0f %.0f %.0f, heading %.1f, pitch %.1f.", camera.position[0],
+             camera.position[1], camera.position[2], std::atan2(camera.forward[1], camera.forward[0]) * kDegrees,
+             std::atan2(camera.forward[2], std::hypot(camera.forward[0], camera.forward[1])) * kDegrees);
     gi_line += line;
     if (const uint32_t misty = g_mist_fills.exchange(0, std::memory_order_relaxed); misty > 0) {
       snprintf(line, sizeof(line), " The game's mist in our mirrors (%u frames).", misty);
       gi_line += line;
     } else {
-      std::lock_guard lock(g_gi_mutex);
-      gi_line += " No mist in our mirrors: " + g_mist_why + ".";
+      gi_line += " No mist in our mirrors: " + LastIssue(PassIssue::Mist) + ".";
     }
   }
   // The sun it shines, as read at the sun's light draw (DeferredLightUniforms' Color and Direction).
@@ -757,9 +768,8 @@ void ReportDirectLight() {
     const uint64_t late = lightingStats.direct_judged_late.load();
     std::string dir_why, late_why;
     {
-      std::lock_guard lock(g_direct_mutex);
-      dir_why = g_direct_skip_why;
-      if (late != last_late) late_why = " (last: " + g_direct_judge_why + ")";
+      dir_why = LastIssue(PassIssue::Direct);
+      if (late != last_late) late_why = " (last: " + LastIssue(PassIssue::Judgement) + ")";
     }
     if (ds == last_dir_s) dir_why.clear();
     snprintf(line, sizeof(line),
@@ -791,12 +801,8 @@ void ReportReflections() {
   char line[2048];
   // Stage 6's reflections: the game's SSR draws, our rays at SampleGI and the rest at the composite, those skipped.
   static uint64_t last_ssr = 0, last_rays = 0, last_joint = 0, last_resolves = 0, last_skipped = 0, last_emissive = 0;
-  std::string reflect_why, specular_why;
-  {
-    std::lock_guard lock(g_reflections_mutex);
-    reflect_why = g_reflections_skip_why;
-    specular_why = g_specular_why;
-  }
+  auto reflect_why = LastIssue(PassIssue::Reflections);
+  auto specular_why = LastIssue(PassIssue::Specular);
   const uint64_t joint = indirectStats.joint_passes.load();
   const uint64_t ssr = ReadLightingCounters().ssr_draws.load(), rays = indirectStats.reflection_rays.load(),
                  resolves = indirectStats.reflection_resolves.load(),
@@ -867,14 +873,8 @@ void ReportLamps() {
   char line[2048];
   // Stage 5's lamps: the window's most drawn and kept, the drops, the draws and reads.
   static uint64_t last_lamp_draws = 0, last_failed = 0;
-  LampWindow w;
   size_t logged = 0;
-  {
-    std::lock_guard lock(g_lamps_mutex);
-    w = g_lamp_window;
-    g_lamp_window = LampWindow{};
-    logged = g_lamps_logged.size();
-  }
+  const auto w = TakeLampWindow(logged);
   const uint64_t patterns = g_patterns_saved.exchange(0), missed = g_patterns_failed.exchange(0);
   if (patterns || missed) {
     snprintf(line, sizeof(line), "Lamp patterns this window: %llu captured, %llu left with the game.",
@@ -960,11 +960,7 @@ void WriteDiagnostics(const RuntimeSettings& settings, FileWriter& files, bool s
   }
   if (g_lamp_log > 2 && !settings.dump_folder.empty()) {
     static int lamps_number = 0;
-    std::vector<uint8_t> bytes;
-    {
-      std::lock_guard lock(g_lamps_mutex);
-      bytes.swap(g_lamps_recorded);
-    }
+    auto bytes = TakeRecordedLamps();
     if (!bytes.empty()) {
       snprintf(line, sizeof(line), "%05d.lamps", ++lamps_number);
       files.Write(settings.dump_folder / line, std::move(bytes));

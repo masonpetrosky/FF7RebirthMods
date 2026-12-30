@@ -8,6 +8,7 @@
 #include "common/links.hpp"
 #include "compute.hpp"
 #include "gpu_crash.hpp"
+#include "pass_history.hpp"
 #include "scene_fit.hpp"
 #include "shown_sky.hpp"
 #include "whereabouts.hpp"
@@ -15,6 +16,26 @@
 namespace ff7rt::addon {
 
 namespace {
+SceneInputs<ff7rt::gi::LightInputs> water_inputs;
+std::atomic<uint32_t> g_since_cut{255};
+std::atomic<bool> g_new_shot{false};
+std::mutex camera_mutex;
+CameraSample camera_sample;
+std::mutex arrival_mutex;
+ff7rt::Whereabouts whereabouts;
+
+// Device history shared by recording threads. Reset after callbacks drain.
+std::atomic<int64_t> last_block{0};
+std::mutex sky_mutex;
+ff7rt::Sky sky;
+std::atomic<bool> cache_stale{false};
+std::atomic<uint32_t> changes_before{0};
+std::atomic<uint32_t> last_update{0xFFFFFFFFu}, probe_updates{0};
+std::atomic<uint32_t> last_frame{0xFFFFFFFFu};
+std::atomic<bool> last_path{false};
+std::atomic<uint32_t> last_direct_frame{0xFFFFFFFFu};
+std::atomic<uint32_t> last_lamp_count{0};
+
 uint32_t g_reflections_size[2] = {};  // the view rect they were made for
 uint32_t g_direct_size[2] = {};
 std::atomic<uint32_t> g_cut_frame{0xFFFFFFFFu};
@@ -138,8 +159,7 @@ void NoteHealth() {
 
 void NoteGiSkip(const std::string& why) {
   ++g_indirect_counters.gi_skipped;
-  std::lock_guard lock(g_gi_mutex);
-  g_gi_skip_why = why;
+  NoteIssue(PassIssue::Indirect, why);
 }
 
 bool ComputeEntry(device* dev, const ff7r::Layouts& layouts, const CommandListData& data, const ff7r::Binding& b,
@@ -182,22 +202,14 @@ bool MistAt(device* dev, CommandListData& data, D3D12_GPU_DESCRIPTOR_HANDLE dept
   return true;
 }
 
-// The water, drawn after our light, takes its scene from it (AtWaterDraw): in a frame without ours, none.
-void ForgetWaterInputs() {
-  std::lock_guard lock(g_water_mutex);
-  g_water_last_in = {};
-}
-
 // What this frame of ours has come to since the last one, `pause` seconds ago (whereabouts.hpp). A load leads to
 // another place after a pause. (In a menu the camera stays.) The title's scene stands at its level's origin, lit by
 // 1,000 lux: until 2026-12-24 its sky and its cells' light went over into the game that was loaded.
 ff7rt::Arrival Arrived(const float camera[3], double pause, const float sun_color[3]) {
   using Way = ff7rt::Arrival::Way;
-  static std::mutex mutex;
-  static ff7rt::Whereabouts whereabouts;
   ff7rt::Arrival arrival;
   {
-    std::lock_guard lock(mutex);
+    std::lock_guard lock(arrival_mutex);
     arrival = whereabouts.Step(camera, pause, sun_color[0] * 0.2126f + sun_color[1] * 0.7152f + sun_color[2] * 0.0722f);
   }
   char line[160];
@@ -217,29 +229,19 @@ ff7rt::Arrival Arrived(const float camera[3], double pause, const float sun_colo
 // the game's own flag does not tell of every one (session 109: none at the load into the world). A fast flick of the
 // mouse can pass for one, at no harm (a frame or two of more rays on skin). Called once a view frame.
 bool CameraJumped(const CommandListData& data) {
-  struct Camera {
-    bool known = false;
-    float position[3] = {}, forward[3] = {};
-    float scale = 0;  // the projection's, across
-  };
-  static Camera last;
-  static std::mutex mutex;
   if (!data.view_clip_valid) return false;
   const float* m = data.view_clip;  // row vectors: clip = world * m, so .w's column is the camera's forward
-  Camera now;
+  CameraSample now;
   now.known = true;
   for (int a = 0; a < 3; ++a) {
     now.position[a] = data.view_camera[a];
     now.forward[a] = m[a * 4 + 3];
-    g_view_camera[a].store(now.position[a], std::memory_order_relaxed);
-    g_view_camera[a + 3].store(now.forward[a], std::memory_order_relaxed);
   }
   now.scale = std::sqrt(m[0] * m[0] + m[4] * m[4] + m[8] * m[8]);
-  Camera before;
+  CameraSample before;
   {
-    std::lock_guard lock(mutex);
-    before = last;
-    last = now;
+    std::lock_guard lock(camera_mutex);
+    before = std::exchange(camera_sample, now);
   }
   if (!before.known) return true;
   float d2 = 0, dot = 0, n2 = 0, b2 = 0;
@@ -258,7 +260,48 @@ bool CameraJumped(const CommandListData& data) {
 
 }  // namespace
 
-// The frames since the last camera cut, 0 in a cut's first frame (g_since_cut, addon_state.hpp): counted once a view
+CameraSample LatestCamera() {
+  std::lock_guard lock(camera_mutex);
+  return camera_sample;
+}
+uint32_t CutAge() {
+  return g_since_cut.load(std::memory_order_relaxed);
+}
+bool NewShot() {
+  return g_new_shot.load(std::memory_order_relaxed);
+}
+ff7rt::gi::LightInputs RecentWaterInputs() {
+  return water_inputs.Read(g_presents.load(std::memory_order_relaxed), lighting::kPresentsLately);
+}
+void ResetIndirectHistory() {
+  last_block = 0;
+  cache_stale = false;
+  changes_before = 0;
+  last_update = 0xFFFFFFFFu;
+  probe_updates = 0;
+  last_frame = 0xFFFFFFFFu;
+  last_path = false;
+  last_direct_frame = 0xFFFFFFFFu;
+  last_lamp_count = 0;
+  g_sky_known = false;
+  {
+    std::lock_guard lock(sky_mutex);
+    sky = ff7rt::Sky{};
+  }
+  water_inputs.Reset();
+  g_since_cut = 255;
+  g_cut_frame = 0xFFFFFFFFu;
+  g_new_shot = false;
+  g_view_exposure = 0;
+  g_mist_fills = 0;
+  std::scoped_lock lock(camera_mutex, arrival_mutex, g_health_mutex, g_mist_mutex);
+  camera_sample = {};
+  whereabouts = {};
+  g_health_window = {};
+  g_mist_seen = {};
+}
+
+// The frames since the last camera cut, 0 in a cut's first frame: counted once a view
 // frame, by the first that asks: a light pass of ours (PrepareLightPass) or SampleGI's dispatch. A cut's first frame is
 // one the View's View_CameraCut calls so (where the pipeline's reflection has it: view_cut), one whose camera jumped
 // (CameraJumped), or one on demand (tests). The game's reset of its DLSS, which is Ray Reconstruction's, is known only
@@ -435,14 +478,12 @@ uint32_t DetailBits(bool characters) {
 
 void NoteReflectionSkip(const std::string& why) {
   ++g_indirect_counters.reflections_skipped;
-  std::lock_guard lock(g_reflections_mutex);
-  g_reflections_skip_why = why;
+  NoteIssue(PassIssue::Reflections, why);
 }
 
 void NoteDirectSkip(const std::string& why) {
   ++g_indirect_counters.direct_skipped;
-  std::lock_guard lock(g_direct_mutex);
-  g_direct_skip_why = why;
+  NoteIssue(PassIssue::Direct, why);
 }
 
 }  // namespace
@@ -531,7 +572,7 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
   }
   if (!why.empty()) {
     g_direct_view.store({});
-    ForgetWaterInputs();
+    water_inputs.Reset();
     NoteGiSkip(why);
     return false;
   }
@@ -593,7 +634,6 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
     in.width = width;
     in.height = height;
     // The seconds since the last block (the sky's blend), at most a quarter (a pause or a load is not an hour).
-    static std::atomic<int64_t> last_block{0};
     LARGE_INTEGER now = {}, frequency = {};
     QueryPerformanceCounter(&now);
     QueryPerformanceFrequency(&frequency);
@@ -606,8 +646,6 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
     Mark(list, Marker::kAmbientPass);
     ff7rt::gi::LevelSettings level;
     // The sky under this sun, or without one as the picture shows it.
-    static std::mutex sky_mutex;
-    static ff7rt::Sky sky;
     {
       std::lock_guard lock(sky_mutex);
       const float none[3] = {};
@@ -630,10 +668,8 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
       if (since_cut == 0) mist.flags |= ff7rt::mist::kMistAtOnce;
       if (loaded || arrival.other_sun) mist.flags |= ff7rt::mist::kMistAtOnce | ff7rt::mist::kMistAfresh;
     } else {
-      std::lock_guard lock(g_gi_mutex);
-      g_mist_why = no_mist;
+      NoteIssue(PassIssue::Mist, no_mist);
     }
-    static std::atomic<bool> cache_stale{false};
     if (loaded) {
       ff7rt::probes::LightChanged();
       cache_stale.store(true, std::memory_order_relaxed);
@@ -642,7 +678,6 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
     // cells would take seconds to lose the light of the last. (At another place they are others, and those left behind
     // are right still when a flashback is over.)
     if (arrival.other_sun) cache_stale.store(true, std::memory_order_relaxed);
-    static std::atomic<uint32_t> changes_before{0};
     if (changes_before.exchange(scene.changes, std::memory_order_relaxed) != scene.changes) ff7rt::probes::SceneGrew();
     ff7rt::gi::RecordSky(list, in, level, level.mist ? &mist : nullptr);
     g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kGiRays);
@@ -679,7 +714,6 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
     // SHaRC carries distant bounces. Keep the close probes moving quickly
     // during camera changes and after re-enabling. On settled views spread
     // the same updates over twice as many frames (PT and RT Performance).
-    static std::atomic<uint32_t> last_update{0xFFFFFFFFu}, probe_updates{0};
     const uint32_t prev = last_update.exchange(data.view_frame, std::memory_order_relaxed);
     if (data.view_frame - prev > 1u || since_cut == 0) probe_updates.store(0, std::memory_order_relaxed);
     const uint32_t pu = probe_updates.fetch_add(1, std::memory_order_relaxed);
@@ -776,8 +810,6 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
     // Stage 6: our reflections' inputs kept for the composite's dispatch (AtComposite), where their passes run after
     // the game's SSR draw, whose bindings give the game's motion vectors.
     if (reflections_ready) {
-      static std::atomic<uint32_t> last_frame{0xFFFFFFFFu};
-      static std::atomic<bool> last_path{false};
       ff7rt::reflections::Settings reflect;
       reflect.shared_depth = shared_depth;
       // Afresh too where path tracing took over the samples or gave them back: it keeps its characters' glossy samples
@@ -791,11 +823,7 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
       data.reflections_pending = true;
       data.reflections_in = in;
       data.reflections_settings = reflect;
-      {
-        std::lock_guard lock(g_water_mutex);
-        g_water_last_in = in;
-        g_water_present = g_presents.load(std::memory_order_relaxed);
-      }
+      water_inputs.Publish(in, g_presents.load(std::memory_order_relaxed));
     }
     // Stage 7 (PathTraced): initialize direct_light at SampleGI's view size; if we skipped the game's light draws in
     // this list, schedule DirectLightPT for AtComposite (after SSR provides motion vectors).
@@ -819,7 +847,7 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
   if (ours) ++g_indirect_counters.gi_passes;
   else {
     g_direct_view.store({});
-    ForgetWaterInputs();
+    water_inputs.Reset();
     NoteGiSkip(why);  // the game's dispatch issued, ours not
   }
   return true;
@@ -915,10 +943,8 @@ void AtCompositeDirect(command_list* cmd_list, CommandListData& data) {
   static constexpr uint32_t kBlockerBits[] = {0, 64, 32, 96};
   const uint32_t tests = g_pt_debug.load(std::memory_order_relaxed);
   din.test_bits = (tests & 128u) | (((tests >> 24) & 15u) > 1 ? 1u : 0u) | kBlockerBits[std::min(blockers, 3u)];
-  static std::atomic<uint32_t> last_direct_frame{0xFFFFFFFFu};
   din.fresh = trace_direct && last_direct_frame.exchange(data.direct_frame) + 1 != data.direct_frame;
   // (The remap is of the lamps the lists are of: this pass's own last frame's, where it counts as many.)
-  static std::atomic<uint32_t> last_lamp_count{0};
   if (trace_direct && last_lamp_count.exchange(din.lamp_count, std::memory_order_relaxed) != din.prev_lamp_count)
     din.fresh = true;
   const auto arm_next_view = [&] {

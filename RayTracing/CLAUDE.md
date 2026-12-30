@@ -16,8 +16,7 @@ For status read `docs/state.md` and `git log -n 10 --oneline`. Update the snapsh
   - `python tools/rdc/replay_capture_set.py ../captures/guided-rt --log <new folder> [--player-profile]` (~14 min): those tests on the frames of 2026-12-23, or the modes' times on them.
   - `python tools/time_variants.py SPEC.py NAME [SCENE...] [--light FRAMES]`: ideas for the bounced light's shaders as lists of edits, timed or judged against the build in one process (under a minute for the four scenes). First find what a part costs by leaving it out, then write its replacement.
   - `bash tools/run_perf_tests.sh`: static DXIL check (`check_shaders.py --fail-on-f64`).
-  - `bash tools/run_tests.sh --only <name[,name...]> [--gbv]` (Git Bash): run just the relevant test(s); `--list` prints all names.
-  - `python tools/verify_pt_offline.py --dir <folder>` (see `docs/rr-offline.md`; `sh tools/rr_offline.sh <folder> <scene>` writes the folder): offline Path Tracing + DLSS-RR quality gates (`build/rr_verify.exe` across `8760`, `8760_move`, `9367`, `8775`, `7739`).
+  - Git Bash: `bash tools/run_tests.sh --only <name[,name...]> [--gbv]`. Use `--list` for names, `--synthetic` without captures.
 - **Final gate (~3 min)** Before committing renderer or shader changes run `bash tools/run_tests.sh --gbv` then `python tools/test_baseline.py diff`. [Required cases and fixtures](../docs/development.md#offline-lighting).
 - **GPU tests and timings** Close the game first (`tools/no_game.sh`) and run one job at a time across all agents. GPU contention invalidates timings.
 

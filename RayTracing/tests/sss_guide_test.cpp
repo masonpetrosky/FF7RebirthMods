@@ -2,7 +2,7 @@
 // subsurface recombine draw 36259 (captures/subsurface_f8760, from tools/rdc_inspect.py with RDC_SAVE=1: tex3099 the
 // scene colour before the pass, tex8848 the draw's output, tex3045 and tex3042 G-buffers B and C, B8G8R8A8, C read
 // through an sRGB view; tex8841 the pass's blurred half resolution texture).
-// sss_guide_test <folder> [--gbv]
+// sss_guide_test <folder|--generated> [--gbv]
 //   - the recombine as the pass's notes state it, worked out here from the capture's textures (the blurred texture
 //     bilinear at the pixel centres), is the draw's own output on the subsurface pixels: the colour before the pass is
 //     then that formula without the blur;
@@ -110,31 +110,77 @@ struct Scene {
   }
 };
 
+// Analytic recombine. White incoming light splits evenly into diffuse and specular.
+// A constant half-resolution blur eliminates sampling ambiguity, including at the border.
+// The three channels exercise darkening, no change and brightening. All 16 model IDs
+// occur with both metallic and non-metallic base colours and with high stencil bits.
+void MakeScene(Scene& scene, std::vector<uint8_t>& blurred) {
+  const size_t pixels = size_t{scene.width} * scene.height;
+  scene.before.resize(pixels * 8);
+  scene.after.resize(pixels * 8);
+  scene.gbuffer_b.resize(pixels * 4);
+  scene.gbuffer_c.resize(pixels * 4);
+  blurred.resize(pixels * 2);
+  const auto store = [](std::vector<uint8_t>& dst, size_t index, float value) {
+    const auto half = ff7rt::test::FloatToHalf(value);
+    memcpy(dst.data() + 2 * index, &half, sizeof(half));
+  };
+  constexpr float blur[] = {0.125f, 0.5f, 1.5f, 1.0f};
+  for (size_t i = 0; i < pixels; ++i) {
+    const size_t at = 4 * i;
+    const unsigned model = (i % scene.width) % 16;
+    const auto metal = static_cast<uint8_t>(((i / scene.width) % 3) * 85);
+    scene.gbuffer_b[at + 2] = metal;
+    scene.gbuffer_b[at + 3] = static_cast<uint8_t>(model | ((i / scene.width) & 0xf0));
+    for (unsigned c = 0; c < 4; ++c) {
+      if (i < pixels / 4) store(blurred, at + c, blur[c]);
+      float light = c == 3 ? 0.5f : 1.0f;
+      store(scene.before, at + c, light);
+      if (c < 3) {
+        const auto colour = static_cast<uint8_t>((i / 16 + c * 37) % 256);
+        scene.gbuffer_c[at + 2 - c] = colour;
+        if (model == 3 || model == 5 || model == 9) {
+          const float base = SrgbToLinear(colour) * (model == 9 ? 1.0f : (255 - metal) / 255.0f);
+          const float square = (1 - base) * (1 - base);
+          light = 0.5f + base * (blur[c] + square * square * (0.5f - blur[c]));
+        }
+      }
+      store(scene.after, at + c, light);
+    }
+  }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
-  bool gbv = false;
+  bool gbv = false, generated = false;
   std::filesystem::path folder;
   for (int i = 1; i < argc; ++i) {
     if (std::strcmp(argv[i], "--gbv") == 0) gbv = true;
+    else if (std::strcmp(argv[i], "--generated") == 0) generated = true;
     else folder = argv[i];
   }
-  if (folder.empty()) {
-    std::fprintf(stderr, "usage: sss_guide_test <folder> [--gbv]\n");
+  if (folder.empty() != generated) {
+    std::fprintf(stderr, "usage: sss_guide_test <folder|--generated> [--gbv]\n");
     return 2;
   }
   ff7rt::test::Checks check;
   Scene scene;
   scene.width = kWidth;
   scene.height = kHeight;
-  // Use a consistent set from either rdc_meshdispatch.py's subsurface export
-  // or the original 8760 capture. Never mix inputs from separate replays.
-  const bool named = std::filesystem::exists(folder / "before.bin");
-  scene.before = ff7rt::test::ReadFile(folder / (named ? "before.bin" : "tex3099.bin"));
-  scene.after = ff7rt::test::ReadFile(folder / (named ? "after.bin" : "tex8848.bin"));
-  scene.gbuffer_b = ff7rt::test::ReadFile(folder / (named ? "gbuffer_b.bin" : "tex3045.bin"));
-  scene.gbuffer_c = ff7rt::test::ReadFile(folder / (named ? "gbuffer_c.bin" : "tex3042.bin"));
-  const auto blurred = ff7rt::test::ReadFile(folder / (named ? "blurred.bin" : "tex8841.bin"));
+  std::vector<uint8_t> blurred;
+  if (generated) {
+    MakeScene(scene, blurred);
+  } else {
+    // Use a consistent set from either rdc_meshdispatch.py's subsurface export
+    // or the original 8760 capture. Never mix inputs from separate replays.
+    const bool named = std::filesystem::exists(folder / "before.bin");
+    scene.before = ff7rt::test::ReadFile(folder / (named ? "before.bin" : "tex3099.bin"));
+    scene.after = ff7rt::test::ReadFile(folder / (named ? "after.bin" : "tex8848.bin"));
+    scene.gbuffer_b = ff7rt::test::ReadFile(folder / (named ? "gbuffer_b.bin" : "tex3045.bin"));
+    scene.gbuffer_c = ff7rt::test::ReadFile(folder / (named ? "gbuffer_c.bin" : "tex3042.bin"));
+    blurred = ff7rt::test::ReadFile(folder / (named ? "blurred.bin" : "tex8841.bin"));
+  }
   const size_t pixels = size_t{kWidth} * kHeight;
   if (scene.before.size() != pixels * 8 || scene.after.size() != pixels * 8 || scene.gbuffer_b.size() != pixels * 4 ||
       scene.gbuffer_c.size() != pixels * 4 || blurred.size() != pixels * 2) {
@@ -320,10 +366,10 @@ int main(int argc, char** argv) {
     for (ID3D12Resource* r : {before, gbuffer_b, gbuffer_c, after}) r->Release();
   };
 
-  run(scene, "the capture's view", 1);
+  run(scene, generated ? "generated view" : "the capture's view", 1);
   // Another size, odd across: the woman's face at the bar and the patrons behind her.
   run(scene.Crop(600, 300, 801, 599), "a view of another size", 2);
-  run(scene, "the capture's view again", 3);
+  run(scene, generated ? "generated view again" : "the capture's view again", 3);
 
   // A render target the pass does not take.
   {

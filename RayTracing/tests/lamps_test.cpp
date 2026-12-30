@@ -275,6 +275,7 @@ int main(int argc, char** argv) {
       if (entry.path().filename().string().rfind("uniforms_e", 0) == 0) return true;
     return false;
   };
+  if (captures == "--generated") frames.clear();
   if (!replay) {
     const auto lost = std::remove_if(frames.begin(), frames.end(), [&](const Frame& f) { return !dumped(f); });
     for (auto it = lost; it != frames.end(); ++it)

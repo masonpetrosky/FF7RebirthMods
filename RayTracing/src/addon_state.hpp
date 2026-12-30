@@ -54,6 +54,24 @@
 
 namespace ff7rt::addon {
 
+// Report failures without taking a GPU resource or pipeline lock.
+enum class PassIssue {
+  Subsurface,
+  Blur,
+  WaterPipeline,
+  WaterDraw,
+  Indirect,
+  Composite,
+  Mist,
+  Direct,
+  Judgement,
+  Reflections,
+  Specular,
+  Count
+};
+void NoteIssue(PassIssue issue, std::string reason);
+void ResetPassIssues();
+
 using namespace reshade::api;
 
 namespace fs = std::filesystem;
@@ -260,8 +278,6 @@ inline std::atomic<bool> g_reflections_ready{false}, g_reflections_failed{false}
 // composite clones made with the specular path and those it was refused for (the last reason).
 inline std::atomic<uint32_t> g_specular_clones{0};
 inline std::atomic<uint64_t> g_ssr_unmoved{0};
-inline std::mutex g_reflections_mutex;
-inline std::string g_reflections_skip_why, g_specular_why;
 
 // "Every effect as NVIDIA intends" (docs/plan.md, stage 6; NVIDIA's Ray Reconstruction guide, docs/recon.md): the RR
 // form of the effects RrFormEffects names (a mask: 1 the sun shadows, 2 the AO, 4 the ambient light, 8 the
@@ -349,8 +365,6 @@ inline int g_path_traced_key = 0;
 inline std::atomic<bool> g_direct_ready{false}, g_direct_failed{false};
 inline std::atomic<lighting::DirectView> g_direct_view{};
 
-inline std::mutex g_direct_mutex;
-inline std::string g_direct_skip_why, g_direct_judge_why;
 // Our lighting is noise without Ray Reconstruction (docs/plan.md, stage 8, item 1): off until NPC Motion's runs and
 // while it does not (FollowRayReconstruction, addon.cpp), the player's chosen lighting mode left as it is.
 // RequireRayReconstruction=0 in the ini (development: a capture tool where it cannot run) runs ours regardless.
@@ -531,12 +545,9 @@ inline std::atomic<bool> g_rr_fresh{false};
 // The frames since the last camera cut, 0 in a cut's first frame, 255 and more as 255 (addon_passes_gi.cpp's
 // FramesSinceCut, once a view frame at our first light pass or SampleGI's dispatch). Ray Reconstruction has no history
 // of the picture in that frame, so what only history cleans takes more rays then (probes.cpp, SubsurfaceRaysShift).
-// g_cut_frame: the view frame last counted. A cut's first frames by what told of them: the View's View_CameraCut, the
-// camera's jump from the frame before, and, a frame late, the game's reset of its DLSS (NPC Motion's
-// FF7NM_InCameraCut). g_new_shot: that frame is the first one known to be of another shot (a cut's first, or its second
-// where the first went unseen): what a pass kept of the last shot goes then, once.
-inline std::atomic<uint32_t> g_since_cut{255};
-inline std::atomic<bool> g_new_shot{false};
+// NewShot marks the first known frame of a shot, including a late DLSS reset reported by NPC Motion.
+uint32_t CutAge();
+bool NewShot();
 inline std::atomic<int> g_test_cut_in{0};  // presents until it
 // Hair pixels (G-buffer B's shading model) where our scene's camera ray finds no character taken as a character's
 // (tests, CaptureSequence toggle hair_kind=1; RecordPixelLight's details bit 7).
@@ -722,8 +733,6 @@ bool IsSampleGiPipeline(uint64_t handle);
 // them (the ini's ProbesLamps).
 inline std::atomic<uint64_t> g_patterns_saved{0}, g_patterns_failed{0};
 inline ff7rt::lamps::PatternSlots g_lamp_patterns;  // under g_screen_mutex
-inline std::mutex g_lamps_mutex;
-inline ff7rt::lamp_scan::FoundLamps g_found_lamps;  // what glows in the picture and has no lamp of the game's
 inline std::atomic<bool> g_scan_ready{false};
 struct LampWindow {
   uint32_t updates = 0, most_drawn = 0, most_kept = 0, dropped_in_view = 0, dropped_far = 0, dropped_old = 0, over = 0,
@@ -749,7 +758,8 @@ struct LampWindow {
   // any.
   uint32_t asked = 0, environments = 0, props = 0, with_copies = 0;
 };
-inline LampWindow g_lamp_window;
+LampWindow TakeLampWindow(size_t& logged);
+std::vector<uint8_t> TakeRecordedLamps();
 // The bounce cache's health (probes::Health; 2026-12-11, a hall run whose environment whitened): the window's frames
 // the GPU finished, summed for the log's line (NoteHealth, addon_passes_gi.cpp).
 struct HealthWindow {
@@ -761,26 +771,25 @@ struct HealthWindow {
   float pixel_most = 0, cell_most = 0, direct_most = 0, bounced_most = 0, emission_most = 0, lamps_most = 0;
 };
 HealthWindow TakeHealthWindow();
-inline std::vector<ff7rt::lamps::Lamp> g_lamps_logged;
 // LampLog: 1, a line for each lamp of g_lamps_logged as it comes (session 112: 210-220 at a route's first turn, read
 // by no tool; for test sessions); 2, also every lamp given at each new shot, whether the game draws it there; 3, also
 // what every update was given, as lamps::Recorded, a file a window of the log's (with a DumpFolder).
 inline int g_lamp_log = 0;
-inline std::vector<uint8_t> g_lamps_recorded;  // (under g_lamps_mutex)
 constexpr size_t kLampsLogged = 256;
 constexpr size_t kLampsRecordedMost = 64u << 20;  // bytes waiting for the log's thread
 inline bool g_probes_lamps = false;
 inline int g_lamps_memory = 0;  // the ini's LampsMemory (build 65): 0 the device decides, 1 copied, 2 system
 
-inline std::mutex g_gi_mutex;
-
-inline std::string g_composite_why, g_gi_skip_why;
 inline std::atomic<uint32_t> g_mist_fills{0};  // the frames whose mist our mirrors had, and why others had none
-inline std::string g_mist_why = "its pass has not been seen";
 // The last view's exposure, for the log.
 inline std::atomic<float> g_view_exposure{0};
 // Where the last view's camera stood (world, cm) and looked, for the log: tools/drive.py turns it by that.
-inline std::atomic<float> g_view_camera[6];
+struct CameraSample {
+  bool known = false;
+  float position[3] = {}, forward[3] = {};
+  float scale = 0;
+};
+CameraSample LatestCamera();
 
 // Whether rays start over our own copy of a surface where that stands before the drawn one (ray_lift.hlsl). The capture
 // toggle ray_lift.
@@ -812,20 +821,15 @@ inline ID3D12Resource* LevelShadowMap() {
 
 // Ray-traced water reflections (water.hpp, water_patch.hpp).
 inline std::atomic<bool> g_water_ready{false};
-inline std::mutex g_water_mutex;
-inline std::string g_water_why, g_water_skip_why;
-inline ff7rt::gi::LightInputs g_water_last_in;
-inline uint64_t g_water_present = 0;
+ff7rt::gi::LightInputs RecentWaterInputs();
+void ResetIndirectHistory();
 
 // DLSS Ray Reconstruction's subsurface guide (sss_guide.hpp), made right after the game's subsurface recombine draw
-// while NPC Motion's Ray Reconstruction asks for it (FF7RT_SubsurfaceGuide, addon.cpp: g_sss_asked_at is the count
-// of recombine draws at its last call; the pass runs for the kSssAskedDraws draws after one, so nothing is made
-// for a frame nobody reads). The capture toggle sss_guide (tests) switches it: off, none is given.
+// while NPC Motion asks for it. Each request covers the next eight recombine draws.
+void RequestSubsurface();
+uint64_t SubsurfaceDraws();
 inline std::atomic<bool> g_sss_ready{false};
 inline std::atomic<bool> g_sss_guide{true};
-inline std::atomic<uint64_t> g_sss_draws{0};
-inline std::atomic<uint64_t> g_sss_asked_at{~uint64_t{0}};
-constexpr uint64_t kSssAskedDraws = 8;
 // Ray Reconstruction's guide for the game's blurs before it (blur_guide.hpp): what they start from is kept while NPC
 // Motion asks for the guide at each evaluation (FF7RT_BlurGuide). The capture toggle blur_guide (tests) switches it.
 inline std::atomic<bool> g_blur_ready{false};
@@ -837,8 +841,6 @@ inline std::atomic<uint64_t> g_blur_guides{0}, g_blur_skipped{0};
 inline std::atomic<bool> g_motion_blur_ready{false};
 inline std::atomic<bool> g_blur_after{true};
 inline std::atomic<uint64_t> g_motion_blurs{0};
-inline std::mutex g_sss_mutex;
-inline std::string g_sss_skip_why, g_blur_skip_why;
 
 // In addon_pipelines.cpp.
 void OnInitPipelineLayout(device* dev, uint32_t count, const pipeline_layout_param* params, pipeline_layout layout);

@@ -274,7 +274,7 @@ struct __declspec(uuid("3f8c2b6e-91d4-4a7e-b5c0-6e2d8a4f1c97")) CommandListData 
   D3D12_GPU_VIRTUAL_ADDRESS direct_remap = 0;
   uint32_t direct_prev_lamps = 0;
   uint32_t direct_frame = 0;
-  bool direct_cut = false;  // g_new_shot at that frame's SampleGI
+  bool direct_cut = false;  // NewShot() at that frame's SampleGI
 };
 inline thread_local WaterIndirect<command_list> t_water_indirect;
 

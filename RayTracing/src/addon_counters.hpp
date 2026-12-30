@@ -85,7 +85,7 @@ struct LightingCounters {
   std::atomic<uint64_t> skipped_local_projections{0};
   std::atomic<uint64_t> skipped_sun_lights{0};
   // Path tracing's views judged before the first light it takes from the game, and those judged only after (the reason
-  // in g_direct_judge_why, under g_direct_mutex).
+  // recorded with PassIssue::Judgement).
   std::atomic<uint64_t> direct_judged_first{0};
   std::atomic<uint64_t> direct_judged_late{0};
   std::atomic<uint64_t> whole_suns{0};  // the game's sun draws without the artists' dimmer (DrawWholeSun)

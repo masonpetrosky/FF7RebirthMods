@@ -282,8 +282,7 @@ void FinishWater(device* dev, uint64_t handle, PipelineInfo info, pipeline_layou
     dev->destroy_pipeline(pipeline{info.water_reflect_pso});
   } else {
     ++g_pipeline_counters.water_refused;
-    std::lock_guard lock(g_water_mutex);
-    g_water_why = why;
+    NoteIssue(PassIssue::WaterPipeline, why);
   }
 }
 
@@ -318,8 +317,7 @@ uint64_t MakeCompositeClone(device* dev, pipeline_layout layout, const shader_de
       *reflects = true;
     } else {
       ++g_pipeline_counters.specular_refused;
-      std::lock_guard lock(g_reflections_mutex);
-      g_specular_why = specular_why;
+      NoteIssue(PassIssue::Specular, specular_why);
     }
   }
   if (*reflects || ff7rt::composite::Patch(g_reflection, cs.code, cs.code_size, mode, &patched, &why)) {
@@ -340,8 +338,7 @@ uint64_t MakeCompositeClone(device* dev, pipeline_layout layout, const shader_de
     *reflects = false;
   }
   ++g_pipeline_counters.composite_refused;
-  std::lock_guard lock(g_gi_mutex);
-  g_composite_why = why;
+  NoteIssue(PassIssue::Composite, why);
   return 0;
 }
 
@@ -380,8 +377,7 @@ void ClassifyAmbient(device* dev, pipeline_layout layout, const shader_desc& cs,
                                           &why);
     if (!info->mist) {
       NoteLayout("The game's mist, for our mirrors", why);
-      std::lock_guard lock(g_gi_mutex);
-      g_mist_why = why;
+      NoteIssue(PassIssue::Mist, why);
     }
   }
   if (ff7rt::ContainsName(cs.code, cs.code_size, "RWEnvironmentIrradianceBTexture") &&

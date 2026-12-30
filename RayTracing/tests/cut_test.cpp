@@ -16,12 +16,66 @@
 #include "capture.hpp"
 #include "gpu.hpp"
 
+namespace {
+struct CutCase {
+  std::vector<uint8_t> mesh_infos, current_mips, nodes, lod_groups, group_indices, cull_data, primitive_infos;
+  std::vector<uint32_t> expected;
+};
+
+// Six meshes exercise the production traversal without exported game data. Each expected
+// list is specified directly, independent of the GPU tree walk. The last two runs are invalid.
+CutCase GeneratedCut() {
+  CutCase c;
+  c.mesh_infos.resize(6 * 112);
+  c.current_mips.resize(6 * 4);
+  c.nodes.resize(2 * 416);
+  c.lod_groups.resize(64);
+  c.group_indices.resize(4 * 4);
+  c.cull_data.resize(12 * 68);
+  c.primitive_infos.resize(2 * 144);
+  const auto put = [](auto& buffer, size_t at, auto value) {
+    static_assert(sizeof(value) == 4);
+    memcpy(buffer.data() + at, &value, 4);
+  };
+  // Root -> child -> group of four. A child at exactly the error limit is excluded.
+  put(c.nodes, 384, 1u);
+  put(c.nodes, 268, 3.0f);
+  put(c.nodes, 416 + 384, 0x80000000u);
+  put(c.nodes, 416 + 268, 3.0f);
+  put(c.lod_groups, 4, 4u);
+  for (unsigned i = 0; i < 4; ++i) {
+    put(c.group_indices, i * 4, i);
+    put(c.cull_data, i * 68 + 32, static_cast<float>(i));
+  }
+  // Limit 1 includes meshlets 0 and 1, an oversized mip clamps to limit 2,
+  // and limit 3 rejects the root. Mesh 3 is a nonzero flat interval.
+  put(c.mesh_infos, 48, 1.0f);
+  put(c.mesh_infos, 112 + 20, 2u);
+  put(c.mesh_infos, 112 + 52, 2.0f);
+  put(c.current_mips, 4, 99u);
+  put(c.mesh_infos, 224 + 48, 3.0f);
+  put(c.primitive_infos, 0, 3u);
+  put(c.primitive_infos, 4, 4u);
+  put(c.primitive_infos, 144, 5u);
+  put(c.primitive_infos, 148, 5u);
+  put(c.primitive_infos, 156, 2u);
+  put(c.mesh_infos, 3 * 112 + 4, 7u);
+  put(c.mesh_infos, 3 * 112 + 8, 3u);
+  put(c.mesh_infos, 4 * 112 + 4, 11u);
+  put(c.mesh_infos, 4 * 112 + 8, 2u);
+  put(c.mesh_infos, 5 * 112 + 12, 3u << 16);
+  c.expected = {6, 2, 0, 1, 3, 0, 1, 2, 0, 3, 7, 8, 9, 0, 0};
+  return c;
+}
+}  // namespace
+
 int main(int argc, char** argv) {
   if (argc < 2) {
-    std::printf("usage: cut_test <folder written by export_cut_reference.py> [--gbv]\n");
+    std::printf("usage: cut_test <folder written by export_cut_reference.py|--generated> [--gbv]\n");
     return 2;
   }
   const std::filesystem::path folder = argv[1];
+  const bool generated = folder == "--generated";
   ff7rt::test::Gpu gpu;
   const bool gbv = argc > 2 && std::string(argv[2]) == "--gbv";
   if (!gpu.Init(gbv)) return 2;
@@ -33,20 +87,30 @@ int main(int argc, char** argv) {
 
   int groups = 0, meshes_checked = 0, meshes_wrong = 0;
   uint64_t meshlets_total = 0;
-  for (int g = 0; g < 256; ++g) {
+  for (int g = 0; g < (generated ? 1 : 256); ++g) {
     const auto file = [&](const char* name) { return folder / ("g" + std::to_string(g) + "_" + name + ".bin"); };
-    if (!std::filesystem::exists(file("expected"))) continue;
+    if (!generated && !std::filesystem::exists(file("expected"))) continue;
     ++groups;
-    const std::vector<uint8_t> mesh_infos = ff7rt::test::ReadFile(file("mesh_infos")),
-                               current_mips = ff7rt::test::ReadFile(file("current_mips")),
-                               nodes = ff7rt::test::ReadFile(file("nodes")),
-                               lod_groups = ff7rt::test::ReadFile(file("lod_groups")),
-                               group_indices = ff7rt::test::ReadFile(file("group_indices")),
-                               cull_data = ff7rt::test::ReadFile(file("cull_data")),
-                               primitive_infos = std::filesystem::exists(file("primitive_infos"))
-                                                     ? ff7rt::test::ReadFile(file("primitive_infos"))
-                                                     : std::vector<uint8_t>{};
-    const std::vector<uint32_t> expected = ff7rt::test::ReadArray<uint32_t>(file("expected"));
+    CutCase fixture;
+    auto& [mesh_infos, current_mips, nodes, lod_groups, group_indices, cull_data, primitive_infos, expected] = fixture;
+    if (generated) {
+      fixture = GeneratedCut();
+    } else {
+      mesh_infos = ff7rt::test::ReadFile(file("mesh_infos"));
+      current_mips = ff7rt::test::ReadFile(file("current_mips"));
+      nodes = ff7rt::test::ReadFile(file("nodes"));
+      lod_groups = ff7rt::test::ReadFile(file("lod_groups"));
+      group_indices = ff7rt::test::ReadFile(file("group_indices"));
+      cull_data = ff7rt::test::ReadFile(file("cull_data"));
+      if (std::filesystem::exists(file("primitive_infos")))
+        primitive_infos = ff7rt::test::ReadFile(file("primitive_infos"));
+      expected = ff7rt::test::ReadArray<uint32_t>(file("expected"));
+    }
+    if (mesh_infos.empty() || mesh_infos.size() % 112 || expected.empty() ||
+        expected.front() != mesh_infos.size() / 112) {
+      std::fprintf(stderr, "group %d: missing or inconsistent mesh count\n", g);
+      return 2;
+    }
 
     ff7rt::capture::CutInputs in;
     // (An empty array is uploaded as 4 zero bytes: a buffer needs a size; its count stays 0.)
@@ -87,6 +151,7 @@ int main(int argc, char** argv) {
     size_t at = 1;
     int wrong = 0, flat = 0;  // flat: runs stored with root kFlatRoot (capture_cut.hlsl)
     for (uint32_t m = 0; m < in.mesh_count && m < expected[0]; ++m) {
+      if (at >= expected.size() || expected[at] > expected.size() - at - 1) return 2;
       const uint32_t n = expected[at];
       std::vector<uint32_t> want(expected.begin() + at + 1, expected.begin() + at + 1 + n);
       at += 1 + n;
@@ -113,6 +178,11 @@ int main(int argc, char** argv) {
                       meshes[m * 4 + 2], limit);
       }
       flat += meshes[m * 4 + 2] == 0xFFFFFFFFu;
+    }
+    if (at != expected.size()) return 2;
+    if (generated && (flat != 2 || counters[0] != 8 || counters[1] != 0 || counters[2] != 2 || counters[3] != 1)) {
+      std::fprintf(stderr, "unexpected traversal counters\n");
+      ++wrong;
     }
     meshes_wrong += wrong;
     meshlets_total += counters[0];

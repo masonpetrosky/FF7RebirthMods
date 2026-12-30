@@ -6,6 +6,7 @@
 # Options:
 #   -j N | -jN            parallel worker slots (or JOBS=N; default 4, 1 for serial)
 #   --only a,b            run only the named test(s) (repeatable; skips run.txt so baselines stay whole)
+#   --synthetic         only self-contained tests, with a separate output tree
 #   --list                print all test names and exit
 #   -h | --help           show usage and exit
 # A full run writes run.txt (mode and failure count) at the end, which tools/test_baseline.py save|diff reads.
@@ -18,6 +19,7 @@ required=$(awk '$2 == "required" {print $1}' "$inventory") || exit 2
 jobs=${JOBS:-4}
 only=""
 list_only=0
+synthetic=0
 args_count=$#
 i=0
 while [ $i -lt $args_count ]; do
@@ -26,9 +28,10 @@ while [ $i -lt $args_count ]; do
   shift
   case "$a" in
     -h|--help)
-      echo "Usage: bash tools/run_tests.sh [-j N] [--only name[,name...]] [--list] [--gbv ...]"
+      echo "Usage: bash tools/run_tests.sh [-j N] [--only name[,name...]] [--synthetic] [--list] [--gbv ...]"
       exit 0
       ;;
+    --synthetic) synthetic=1 ;;
     --list)
       list_only=1
       ;;
@@ -61,6 +64,14 @@ while [ $i -lt $args_count ]; do
   esac
 done
 
+if [ "$synthetic" -eq 1 ]; then
+  ALL_TESTS=$(awk '$2 == "required" && $3 == "synthetic" {print $1}' "$inventory") || exit 2
+  [ -n "$ALL_TESTS" ] || exit 2
+  # Flatten newlines so --only membership checks use whole names.
+  ALL_TESTS=$(printf '%s' "$ALL_TESTS" | tr '\n' ' ')
+  required=$ALL_TESTS
+fi
+
 if [ "$list_only" -eq 1 ]; then
   for t in $ALL_TESTS; do echo "$t"; done
   exit 0
@@ -88,6 +99,7 @@ cd "$(dirname "$0")/.." || exit 2
 C=captures
 G=../captures/guided-rt
 O=build/test_output
+if [ "$synthetic" -eq 1 ]; then O=build/synthetic_output; fi
 if [ ! -f build/CMakeCache.txt ]; then
   echo "build/CMakeCache.txt not found: run .\\build.ps1 in RayTracing\\ first" >&2
   exit 2
@@ -133,6 +145,9 @@ else
 fi
 
 want() {
+  if [ "$synthetic" -eq 1 ]; then
+    case " $ALL_TESTS " in *" $1 "*) ;; *) return 1 ;; esac
+  fi
   [ -z "$only" ] && return 0
   case ",$only," in
     *,"$1",*) return 0 ;;
@@ -300,6 +315,8 @@ r masks ./build/masks_test.exe $C/masks_reference_f8775 "$@"
 r cut ./build/cut_test.exe $C/cut_reference_f8775 "$@"
 r cut_flat ./build/cut_test.exe $C/cut_reference_f7739_flat "$@"
 r decode ./build/decode_test.exe $C/decode_reference_f8775 --cull $C/cut_reference_chain12 "$@"
+r cut_generated ./build/cut_test.exe --generated "$@"
+r sss_generated ./build/sss_guide_test.exe --generated "$@"
 r flat_table ./build/flat_table_test.exe
 r pass_times ./build/pass_times_test.exe
 r frame_capture ./build/frame_capture_test.exe "$@"
@@ -313,7 +330,11 @@ r seen_player $S --part player "$@"
 r direct_history $S --part direct_history "$@"
 r direct_history_crowd $S --part direct_history_crowd "$@"
 # The game's shadow map of the whole level: on a level made there, and on two frames' (tools/rdc/rdc_static_shadow.py).
-r sun_map ./build/sun_map_test.exe "$D" ../captures/sun-map/street ../captures/sun-map/beach "$@"
+if [ "$synthetic" -eq 1 ]; then
+  r sun_map ./build/sun_map_test.exe "$D" "$@"
+else
+  r sun_map ./build/sun_map_test.exe "$D" ../captures/sun-map/street ../captures/sun-map/beach "$@"
+fi
 # The game's mist as our rays find it, on its fog pass's volumes at the Mythril Mine's gate.
 r mist ./build/mist_test.exe "$D" ../captures/gate-shine/mist "$@"
 r water_detail ./build/water_detail_test.exe "$D" "$@"
@@ -327,7 +348,7 @@ r lighting_profile ./build/lighting_profile_test.exe
 r sss_guide ./build/sss_guide_test.exe $C/subsurface_f8760 "$@"
 r blur_guide ./build/blur_guide_test.exe "$@"
 # With the game's own two blur shaders, where they are on this PC (docs/recon.md, "What the game blurs").
-if [ -s ../captures/motion_blur/game/long_ps.bin ]; then
+if [ "$synthetic" -eq 0 ] && [ -s ../captures/motion_blur/game/long_ps.bin ]; then
   r motion_blur ./build/motion_blur_test.exe --game ../captures/motion_blur/game "$@"
 else
   r motion_blur ./build/motion_blur_test.exe "$@"
@@ -337,7 +358,11 @@ r_on $C/meshdispatch_f8775_11450 view_layout ./build/view_layout_test.exe "$D" $
 # as RenderDoc reads them, the kept list's rules. (The probes' lamp checks, probes_test --lamps captures/lights_f8775,
 # are not here: their light failed checks 2 and 3 as set, docs/plan.md "Lamps"; the lamps stay off until a build
 # meets them.)
-r lamps ./build/lamps_test.exe "$D" $C
+if [ "$synthetic" -eq 1 ]; then
+  r lamps ./build/lamps_test.exe "$D" --generated
+else
+  r lamps ./build/lamps_test.exe "$D" $C
+fi
 # Run build/gpu_crash_test.exe reached separately, with the game closed, after a change to src/gpu_crash.cpp.
 # Its markers and dred modes deliberately remove the device.
 # Every character and prop pipeline of two frames of Costa del Sol, recognized as the add-on does in game
@@ -408,6 +433,10 @@ for test_name in $required; do
     failed=$((failed + 1))
   fi
 done
+if [ "$ran" -eq 0 ]; then
+  echo "No selected tests ran." >&2
+  exit 2
+fi
 if [ $failed -eq 0 ]; then verdict="all $ran passed"; else verdict="$failed of $ran failed"; fi
 if [ -z "$only" ]; then
   printf 'mode %s\nfailed %s\nskipped %s\n' $mode $failed $skipped > "$O/run.txt"

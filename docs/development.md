@@ -74,6 +74,12 @@ against the prior build before replacing any baseline. Use `--only name` for ite
 A pass establishes the assertions in those cases. Renderer startup, frame pacing, image quality
 and exit still need live checks.
 
+For a checkout without game data, build as above and run `bash tools/run_tests.sh --synthetic --gbv`.
+Use `--synthetic --list` to see the 19 self-contained cases. They include generated mesh selection and
+subsurface lighting with known answers. This mode skips optional scene comparisons for lamps, sun maps
+and motion blur. Logs go to `build/synthetic_output`, leaving the full baseline comparison intact.
+The full gate also requires mist, both prop mask scenes, strands and draw pipeline inputs.
+
 The [case inventory](../RayTracing/tools/gpu_cases.txt) distinguishes required checks from
 historical captures. The runner fails if a required check disappears. Archived cases run
 when their inputs exist. The full run records names in `build/test_output/executed.list`.

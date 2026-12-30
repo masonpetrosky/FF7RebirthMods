@@ -493,8 +493,7 @@ bool AtWaterDrawImpl(command_list* cmd_list, CommandListData& data, void (*issue
     return false;
   auto skip = [&](std::string why) {
     ++g_environment_counters.water_skipped;
-    std::lock_guard lock(g_water_mutex);
-    g_water_skip_why = std::move(why);
+    NoteIssue(PassIssue::WaterDraw, std::move(why));
     return false;
   };
   if (!data.usable || data.in_render_pass || data.rtv_count == 0 || data.dsv == 0)
@@ -507,11 +506,7 @@ bool AtWaterDrawImpl(command_list* cmd_list, CommandListData& data, void (*issue
 
   ff7rt::gi::LightInputs water_in = data.reflections_in;
   if (water_in.tlas == 0 || water_in.fit == 0 || water_in.width == 0 || water_in.height == 0) {
-    std::lock_guard lock(g_water_mutex);
-    // (Cleared where a frame has none. With frame generation the present that counts a frame comes while the game
-    // records the next one, so the count alone does not say whose they are.)
-    if (g_presents.load(std::memory_order_relaxed) - g_water_present <= lighting::kPresentsLately)
-      water_in = g_water_last_in;
+    water_in = RecentWaterInputs();
   }
   if (water_in.tlas == 0 || water_in.fit == 0 || water_in.width == 0 || water_in.height == 0)
     return skip("no frame scene / reflections inputs yet");

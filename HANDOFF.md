@@ -15,7 +15,9 @@ The draw pass owns shadow caster membership and resets it on device teardown. Pi
 owns cache invalidation. Recording passes expose read-only counter views. The capture allocator and
 device startup have CPU-only tests on Windows and Linux.
 The shared queue preserves pending settings under log pressure. Local and CI CPU checks use the same inventory.
-The GPU suite requires 22 cases. Its other 28 cases use historical captures. Compare the results with the saved
+The light and indirect passes own their histories. Device shutdown clears pending guide requests, lamp lists,
+camera history, sky estimates and water inputs. Diagnostics read copies of pass data.
+The GPU suite requires 24 cases, including 19 that run without captures with `--synthetic`. Its other 28 cases use historical captures. Compare the results with the saved
 baseline before updating it. The latest water, blur and lighting tests extend what that baseline measured.
 
 ## Lighting preview handoff (2026-12-30)

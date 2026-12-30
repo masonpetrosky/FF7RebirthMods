@@ -22,29 +22,31 @@ masks archived
 cut archived
 cut_flat archived
 decode archived
-flat_table required
-pass_times required
-frame_capture required
-fit_seen required
-probe_memory required
-shot_lights required
-seen_light required
-seen_player required
-direct_history required
-direct_history_crowd required
-sun_map required
+cut_generated required synthetic
+sss_generated required synthetic
+flat_table required synthetic
+pass_times required synthetic
+frame_capture required synthetic
+fit_seen required synthetic
+probe_memory required synthetic
+shot_lights required synthetic
+seen_light required synthetic
+seen_player required synthetic
+direct_history required synthetic
+direct_history_crowd required synthetic
+sun_map required synthetic
 mist required
-water_detail required
-meshlet_props required
+water_detail required synthetic
+meshlet_props required synthetic
 prop_masks required
 prop_masks_f19959 required
 strands required
-lighting_profile required
+lighting_profile required synthetic
 sss_guide archived
-blur_guide required
-motion_blur required
+blur_guide required synthetic
+motion_blur required synthetic
 view_layout archived
-lamps required
+lamps required synthetic
 draw_pipelines required
 pass archived
 direct_light_hlsl archived

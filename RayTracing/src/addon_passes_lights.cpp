@@ -10,6 +10,7 @@
 #include "compute.hpp"
 #include "gpu_crash.hpp"
 #include "motion_blur.hpp"
+#include "pass_history.hpp"
 #include "scene_fit.hpp"
 #include "sss_guide.hpp"
 #include "sun_map.hpp"
@@ -17,6 +18,13 @@
 namespace ff7rt::addon {
 
 namespace {
+GuideDemand subsurface;
+std::mutex g_lamps_mutex;
+ff7rt::lamp_scan::FoundLamps g_found_lamps;  // what glows in the picture and has no lamp of the game's
+LampWindow g_lamp_window;
+std::vector<ff7rt::lamps::Lamp> g_lamps_logged;
+std::vector<uint8_t> g_lamps_recorded;  // (under g_lamps_mutex)
+
 std::mutex g_local_pick_mutex;
 ff7rt::lamps::NearestPick g_local_pick;
 std::mutex g_sun_copy_mutex;
@@ -27,8 +35,28 @@ std::mutex g_level_shadow_mutex;
 std::string g_level_shadow_why;
 float g_level_shadow_along[3] = {};  // the way its light goes
 }  // namespace
+void RequestSubsurface() {
+  subsurface.Request();
+}
+uint64_t SubsurfaceDraws() {
+  return subsurface.Draws();
+}
+
+LampWindow TakeLampWindow(size_t& logged) {
+  std::lock_guard lock(g_lamps_mutex);
+  logged = g_lamps_logged.size();
+  return std::exchange(g_lamp_window, LampWindow{});
+}
+
+std::vector<uint8_t> TakeRecordedLamps() {
+  std::lock_guard lock(g_lamps_mutex);
+  std::vector<uint8_t> result;
+  result.swap(g_lamps_recorded);
+  return result;
+}
 
 void ResetLightPasses() {
+  subsurface.Reset();
   {
     std::lock_guard lock(g_sun_copy_mutex);
     g_sun_copy.Reset();
@@ -48,6 +76,7 @@ void ResetLightPasses() {
   {
     std::lock_guard lock(g_lamps_mutex);
     g_kept_lamps.Clear();
+    g_found_lamps.Clear();
     g_lamp_window = {};
     g_lamps_logged.clear();
     g_lamps_recorded.clear();
@@ -921,15 +950,12 @@ void ScanForLamps(ID3D12GraphicsCommandList* list, const CommandListData& data, 
 }
 
 bool AtSubsurfaceDrawImpl(command_list* cmd_list, CommandListData& data, void (*issue_draw)(void*), void* ctx) {
-  const uint64_t draw = g_sss_draws.fetch_add(1, std::memory_order_relaxed);
-  const uint64_t asked = g_sss_asked_at.load(std::memory_order_relaxed);
-  if (!g_sss_ready.load(std::memory_order_relaxed) || !g_sss_guide.load(std::memory_order_relaxed) ||
-      asked == ~uint64_t{0} || draw - asked > kSssAskedDraws)
+  if (!subsurface.NextDraw() || !g_sss_ready.load(std::memory_order_relaxed) ||
+      !g_sss_guide.load(std::memory_order_relaxed))
     return false;
   const auto skip = [&](std::string why) {
     ++g_lighting_counters.sss_skipped;
-    std::lock_guard lock(g_sss_mutex);
-    g_sss_skip_why = std::move(why);
+    NoteIssue(PassIssue::Subsurface, std::move(why));
     return false;
   };
   if (!data.usable || data.in_render_pass || data.rtv_count == 0)
@@ -981,8 +1007,7 @@ void AtBlur(command_list* cmd_list, CommandListData& data) {
   }
   const auto skip = [&](std::string why) {
     ++g_blur_skipped;
-    std::lock_guard lock(g_sss_mutex);
-    g_blur_skip_why = std::move(why);
+    NoteIssue(PassIssue::Blur, std::move(why));
   };
   if (!data.usable || data.in_render_pass) return skip("its list's state is not known");
   device* dev = cmd_list->get_device();
@@ -1142,7 +1167,7 @@ bool UpdateLamps(CommandListData& data, const buffer_range& view, D3D12_GPU_VIRT
       // (Without LampLog counted for the window's "lamps seen" alone.)
       if (g_lamp_log != 0) log_lamp("A lamp (" + std::to_string(g_lamps_logged.size()) + ")", l);
     }
-    if (g_lamp_log > 1 && g_new_shot.load(std::memory_order_relaxed)) {
+    if (g_lamp_log > 1 && NewShot()) {
       lines.push_back("A new shot: " + std::to_string(s.drawn) + " lamps drawn, " + std::to_string(s.kept) + " kept, " +
                       std::to_string(s.dropped_in_view + s.dropped_shot) + " of the last shot's let go. View frame " +
                       std::to_string(data.view_frame) + ", " + std::to_string(s.cut) + " lamps changed.");
@@ -1258,8 +1283,7 @@ void JudgeForLights(command_list* cmd_list, CommandListData& data) {
     return;
   }
   ++g_lighting_counters.direct_judged_late;
-  std::lock_guard lock(g_direct_mutex);
-  g_direct_judge_why = why;
+  NoteIssue(PassIssue::Judgement, why);
 }
 
 // The view's base colour where a light's draw binds it, for the marks made at SampleGI (MarkPixels).
