@@ -46,6 +46,15 @@ shader(kRrGuides rr_guides.hlsl cs_6_0 Guides)
 shader(kRrShowGuide rr_guides.hlsl cs_6_0 ShowGuide)
 shader(kFgExtractUIAlpha fg_ui_alpha.hlsl cs_6_0 ExtractUIAlpha)
 
+if("$ENV{FF7_MARKER_TRIAL}" STREQUAL "1")
+  shader(kMarkerTrial marker_trial.hlsl cs_6_0 Pickup)
+  add_executable(marker_trial_test tests/marker_trial_test.cpp ${SHADER_DIR}/kMarkerTrial.h)
+  target_include_directories(marker_trial_test PRIVATE src ${SHADER_DIR})
+  target_include_directories(marker_trial_test SYSTEM PRIVATE ${DLSS_SDK_DIR}/include)
+  target_link_libraries(marker_trial_test PRIVATE d3d12 dxgi dxguid)
+  set_source_files_properties(src/addon.cpp src/dlss_fg.cpp PROPERTIES COMPILE_DEFINITIONS FF7_MARKER_TRIAL)
+endif()
+
 # The add-on's code as a part (docs/one-addon.md, step 3b): an object library, every object kept, for this add-on and
 # the combined one; what links it gets the shared headers.
 add_library(NpcMotionPart OBJECT src/addon.cpp src/descriptor_mirror.cpp src/dlss_fg.cpp src/dlss_probe.cpp

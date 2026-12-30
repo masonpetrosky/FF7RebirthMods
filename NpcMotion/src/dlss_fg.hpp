@@ -24,6 +24,9 @@ void Shutdown();
 void OnPresent(uint64_t frame);
 int DynamicFg(int target, bool* vsync);
 int AdaptiveFg(int ceiling, int multiplier, int* maximum, int* applied, bool* vsync);
+#ifdef FF7_MARKER_TRIAL
+bool TrialSlate(const void* res);
+#endif
 void OnClearRtv(void* d3d12_resource, const float color[4]);
 void OnBarrier(const void* d3d12_resource, uint32_t old_d3d12_state, uint32_t new_d3d12_state);
 

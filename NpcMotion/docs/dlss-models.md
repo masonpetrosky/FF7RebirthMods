@@ -215,9 +215,37 @@ Three markers over 78 middle frames give 234 possible positions. Merged stems
 cost coverage in the traced pan. Errors are conditional on matching. The same
 detector provides the reference, so these figures cannot rule out identity swaps.
 The missing-marker check is synthetic (`NpcMotion/tools/test_marker_motion.py`).
-No test here removes markers from the game, draws on generated frames or changes
-Streamline. Before trying live composition, verify that we can isolate the correct
-draws and obtain clean generated backgrounds and the subframe index at presentation.
+The offline tests do not exercise frame generation.
+
+#### Live pickup trial (Corel, 2026-12-29)
+
+Set `FF7_MARKER_TRIAL=1` in the build environment and run
+`./build.ps1 FF7RebirthModsLighting marker_trial_test`. Clear the variable and
+rerun the build for normal binaries. Run `build/NpcMotion/marker_trial_test.exe`
+with the game closed. It checks GPU extraction, nearby UI, midpoint redraw,
+disappearance and stale presents. An optional raw 1920×896 BGRA8 Slate crop
+starting at (1536,640) exercises extraction on captured input.
+
+The trial separates isolated diamond-and-stem shapes from Slate before composition.
+It tracks the caps on the GPU, then redraws the current artwork over the first
+present at half displacement and the second at the current position. It does
+not change scene motion vectors. Small diagnostic ticks at (1536,640) record phase
+and counts. The first-present assumption agreed with pair timing on all 38
+interior generated frames of one 82-present 4K HDR10 pan near the Training Gym
+(path tracing, preset B, fixed 2×, displayed limit 72). All three markers were
+active throughout. The strongest vertical line responses over rows 873–963
+were within 0.5 px of the neighbouring game frames' horizontal midpoint in
+109 of 114 cases (mean absolute error 0.43 px, worst 1.5 px). This measures
+screen motion, not world accuracy. In a separate pass with extraction rejected
+by the earlier length guard, the generated frame showed doubled lines and diamonds.
+Local comparison in `captures/marker-four/compare.png`, measurements in `midpoints.csv`.
+
+Keep this development-only. The search covers a fixed 1920×1152 region at
+(1536,640), assumes a single HDR10 swap chain and approximates UI white at 203 nits.
+The detector can miss overlaps or include unrelated pixels. Camera cuts, skipped
+presents, UI scaling, transitions and other multipliers still need handling.
+After the live capture we widened the separation guard and limited redraw to
+two presents per Slate update. Those changes have only had offline testing.
 
 ### Dynamic Frame Generation (2026-12-29)
 

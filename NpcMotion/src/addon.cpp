@@ -54,6 +54,9 @@
 #include "rr_preset.hpp"
 #include "texture_bias_code.hpp"
 
+#ifdef FF7_MARKER_TRIAL
+#include "marker_trial.hpp"
+#endif
 using namespace reshade::api;
 
 extern "C" __declspec(dllexport) int FF7NM_DynamicFg(int target, bool* vsync) {
@@ -1347,8 +1350,8 @@ void OnBindRenderTargets(command_list* cmd_list, uint32_t count, const resource_
                            static_cast<uint32_t>(formats[3]));
 }
 
-void OnBarrier(command_list*, uint32_t count, const resource* resources, const resource_usage* old_states,
-               const resource_usage* new_states) {
+void OnBarrier([[maybe_unused]] command_list* commands, uint32_t count, const resource* resources,
+               const resource_usage* old_states, const resource_usage* new_states) {
   if (t_in_uialpha) return;
   const bool rr_on = npcmotion::rr::wanted();
   for (uint32_t i = 0; i < count; ++i) {
@@ -1356,6 +1359,22 @@ void OnBarrier(command_list*, uint32_t count, const resource* resources, const r
     const uint32_t prev = D3D12State(old_states[i]);
     const uint32_t next = D3D12State(new_states[i]);
     npcmotion::dlss_fg::OnBarrier(res, prev, next);
+#ifdef FF7_MARKER_TRIAL
+    if (prev == D3D12_RESOURCE_STATE_RENDER_TARGET && next == 0xc0 && npcmotion::dlss_fg::TrialSlate(res)) {
+      auto* texture = reinterpret_cast<ID3D12Resource*>(resources[i].handle);
+      auto desc = texture->GetDesc();
+      auto* data = DataOf(commands);
+      if (desc.Width == 3840 && desc.Height == 2160 && desc.Format == DXGI_FORMAT_B8G8R8A8_TYPELESS && data &&
+          data->native_list) {
+        std::lock_guard guard(marker_trial::lock);
+        if (marker_trial::trial.Init(data->native_list)) {
+          t_in_uialpha = true;
+          marker_trial::trial.Run(data->native_list, texture, D3D12_RESOURCE_STATES(next), true);
+          EndUiAlphaDispatch(data->native_list, data->native_list);
+        }
+      }
+    }
+#endif
     if (rr_on) npcmotion::rr::OnBarrier(res, prev, next);
   }
 }
@@ -1387,7 +1406,21 @@ void SetPassPreExposure(bool pass) {
                                              : "Pre-exposure: left as the game passes it (1).");
 }
 
-void OnPresent(command_queue*, swapchain*, const rect*, const rect*, uint32_t, const rect*) {
+void OnPresent([[maybe_unused]] command_queue* queue, [[maybe_unused]] swapchain* chain, const rect*, const rect*,
+               uint32_t, const rect*) {
+#ifdef FF7_MARKER_TRIAL
+  {
+    std::lock_guard guard(marker_trial::lock);
+    auto* back = reinterpret_cast<ID3D12Resource*>(chain->get_current_back_buffer().handle);
+    const auto d = back->GetDesc();
+    if (!marker_trial::trial.first && d.Width == 3840 && d.Height == 2160 &&
+        d.Format == DXGI_FORMAT_R10G10B10A2_UNORM) {
+      auto* list = reinterpret_cast<ID3D12GraphicsCommandList*>(queue->get_immediate_command_list()->get_native());
+      marker_trial::trial.Run(list, back, D3D12_RESOURCE_STATE_PRESENT, false);
+      queue->flush_immediate_command_list();
+    }
+  }
+#endif
   npcmotion::dlss_probe::OnPresent(++g_presents);
   npcmotion::dlss_fg::OnPresent(g_presents);
   npcmotion::rr::TraceMarker("present");
