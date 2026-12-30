@@ -202,7 +202,20 @@ def check_meshlets(block: str, totals: Counter[str]) -> None:
         totals.update(meshlet_sections=int(found[1]), meshlet_lists=int(found[2]), meshlet_triangles=int(found[4]))
 
 
-def check_session(log: str, *, flight: bool = False, mode: str = "default", quality: bool = False) -> Counter[str]:
+def shown_in_window(block: str, rendered: int) -> int:
+    """FrameClock accepts a new frame after skipping at most twelve generated presents."""
+    header = block.split("\n", 1)[0]
+    if "Shown:" not in header:
+        return rendered
+    match = re.search(r"Shown: (\d+) frames \(frame generation\)", header)
+    if not match or not rendered < int(match[1]) <= 13 * rendered:
+        raise ValueError(f"invalid shown-frame count for {rendered} rendered frames")
+    return int(match[1])
+
+
+def check_session(
+    log: str, *, flight: bool = False, mode: str = "default", quality: bool = False, check_shown: bool = False
+) -> Counter[str]:
     """Count eligible draws in complete lighting windows and accepted guides between RR samples."""
     if re.search(r"\|\s*ERROR\s*\|", log):
         raise ValueError("ReShade logged an error")
@@ -232,6 +245,8 @@ def check_session(log: str, *, flight: bool = False, mode: str = "default", qual
             raise ValueError("missing direct lighting report")
         if modern and mode == "default":
             direct_counts(block, mode, int(header[1]))
+        if check_shown:
+            totals["shown"] += shown_in_window(block, int(header[1]))
         check_meshlets(block, totals)
         check_block(block, totals, mode=mode, quality=quality)
         if mode in ("rt", "pt"):
@@ -287,6 +302,9 @@ def main() -> None:
         help="shadows and AO, all four RT effects, or path tracing",
     )
     parser.add_argument("--quality", action="store_true", help="expect Quality AO for RT")
+    parser.add_argument(
+        "--check-shown", action="store_true", help="check per-window frame generation counts (before the fix they accumulated)"
+    )
     args = parser.parse_args()
     try:
         totals = check_session(
@@ -294,6 +312,7 @@ def main() -> None:
             flight=args.flight,
             mode=args.mode,
             quality=args.quality,
+            check_shown=args.check_shown,
         )
     except ValueError as error:
         parser.error(str(error))
@@ -301,6 +320,8 @@ def main() -> None:
         f"Lighting: {totals['frames']} frames in {totals['windows']} windows, "
         f"sun {totals['sun']}, local {totals['local']}, AO {totals['ao']}, skin {totals['skin']}, no skips."
     )
+    if args.check_shown:
+        print(f"Shown frames across those windows: {totals['shown']}")
     if totals["meshlet_sections"]:
         print(
             f"LocalVF {totals['meshlet_sections']} sections, {totals['meshlet_lists']} lists, "

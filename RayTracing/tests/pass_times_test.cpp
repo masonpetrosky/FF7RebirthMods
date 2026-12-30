@@ -9,6 +9,7 @@
 #include <random>
 #include <string>
 
+#include "frame_clock.hpp"
 #include "frame_spikes.hpp"
 
 int main() {
@@ -19,6 +20,19 @@ int main() {
       std::printf("  FAIL: %s\n", what.c_str());
     }
   };
+  ff7rt::FrameWindow interval;
+  interval.Add(100);
+  interval.Add(103);
+  const auto first = interval.Take();
+  check(first.rendered == 2 && first.shown == 4, "exclude presents before the first interval");
+  interval.Add(106);
+  interval.Add(109);
+  const auto second = interval.Take();
+  check(second.rendered == 2 && second.shown == 6, "count only new presents across log boundaries");
+  interval.Add(110);
+  const auto plain = interval.Take();
+  check(plain.rendered == 1 && plain.shown == 1, "frame generation off after a generated interval");
+
   std::mt19937 random(20261115);
   std::uniform_real_distribution<double> jitter(0.8, 1.2);
 

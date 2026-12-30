@@ -10,6 +10,34 @@
 
 namespace ff7rt {
 
+// A log interval counts both rendered frames and the presents that included
+// generated frames. The first sample excludes all activity before activation.
+class FrameWindow {
+ public:
+  struct Counts {
+    uint64_t rendered;
+    uint64_t shown;
+  };
+  void Add(uint64_t shown) {
+    if (!started_) {
+      before_ = shown - 1;
+      started_ = true;
+    }
+    ++rendered_;
+    latest_ = shown;
+  }
+  Counts Take() {
+    const Counts result{rendered_, latest_ - before_};
+    before_ = latest_;
+    rendered_ = 0;
+    return result;
+  }
+
+ private:
+  uint64_t rendered_ = 0, before_ = 0, latest_ = 0;
+  bool started_ = false;
+};
+
 class FrameClock {
  public:
   // At each present, with the game's count of its frames so far: true at the first one since that count moved, false

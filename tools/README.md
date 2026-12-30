@@ -6,7 +6,7 @@
 
 | Task | Tools |
 |---|---|
-| Check continuous lighting and reconstruction | `tools/check_lighting_session.py` checks counters, guide coverage and fallback intervals. |
+| Check continuous lighting and reconstruction | `tools/check_lighting_session.py` checks counters, guide coverage and fallback intervals. Add `--check-shown` for per-window frame generation counts on current builds. `tools/test_lighting_checks.py` exercises the parser and mode sweep settings. |
 | Inspect the Chapter 11 forest | `tools/forest_log.py` summarizes unfilmed runs. |
 | Check Chapter 14 generated frames | `tools/helicopter_fg.py` compares detail within presentation bursts. |
 | Check water | `tools/shoreline.py` measures contact, `tools/water_cost.py` reports pass cost and `tools/test_shoreline.py` checks the analysis. |
