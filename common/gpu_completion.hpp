@@ -3,7 +3,7 @@
 
 #include <cstdint>
 
-namespace npcmotion::rr {
+namespace ff7r::gpu {
 
 // Each recording writes its own completion word. A later list finishing first
 // must never release resources still referenced by a missing earlier list.
@@ -59,4 +59,18 @@ struct Completion {
   }
 };
 
-}  // namespace npcmotion::rr
+// One strong reference per outstanding recording. Multiple tickets may pin
+// the same resource, including across a resize and out-of-order submissions.
+template <typename Ref>
+struct RecordingPins {
+  Ref slots[Completion::kSlots]{};
+
+  void Pin(uint32_t ticket, const Ref& resource) { slots[(ticket - 1) % Completion::kSlots] = resource; }
+
+  void Collect(const Completion& progress) {
+    for (uint32_t i = 0; i < Completion::kSlots; ++i)
+      if (!progress.pending[i]) slots[i] = Ref{};
+  }
+};
+
+}  // namespace ff7r::gpu

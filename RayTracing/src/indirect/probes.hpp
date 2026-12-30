@@ -280,7 +280,7 @@ void SetSubsurfaceRays(int shift);
 int SubsurfaceRaysSet();
 // The pixel passes' lists (pixel_lists.hlsli), or null.
 ID3D12Resource* ListBuffer();
-void Tick();  // advances the deferred releases' clock (the lists' buffer grows with the view)
+void Tick();  // collect completed list-buffer recordings at present
 
 // Tests only: each pixel's one ray (PixelLight's, two traced hits) with what its light was, float4 a pixel written into
 // `out`: the light's luminance, the largest term's kind (0 sun, 1 lamps, 2 sky, 3 the cascades) + 4 x its hit, that

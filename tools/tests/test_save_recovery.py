@@ -17,13 +17,23 @@ import game
 def competing_runner(root):
     # A different process and the same temporary profile, between backup and publication.
     game.SAVE_FOLDERS = [str(root / "Steam")]
-    game.SAVES_KEPT = str(root / "kept")
+    game.SAVES_KEPT = str(root / "rival-kept")
     game.MARKER = str(root / "rival.json")
     with patch.object(game, "game_running", return_value=False), patch.object(game.os, "startfile", create=True):
         args = SimpleNamespace(save=None, put_back=True)
         for operation in (lambda: game.start(args), lambda: game.close(args), game.settle_saves):
             with TestCase().assertRaises(game.SessionBusy):
                 operation()
+
+
+def interrupted_runner(root):
+    game.SAVE_FOLDERS = [str(root / "Steam")]
+    game.SAVES_KEPT = str(root / "kept")
+    game.MARKER = str(root / "session.json")
+    with game.session_lock():
+        game.write_marker({"saves": game.keep_saves()})
+        (root / "Steam" / "one" / "ff7rebirth000.sav").write_bytes(b"interrupted autosave")
+        os._exit(17)  # no Python cleanup and no explicit mutex release
 
 
 def test_save_recovery(root):
@@ -78,6 +88,11 @@ def test_save_recovery(root):
             game.start(SimpleNamespace(save="test"))
         kept = game.read_marker()["saves"]
         assert kept == game.save_files()
+        # The first checkout has released its mutex but still owns recovery.
+        owner = Path(game.journal.owner_path(game.SAVE_FOLDERS))
+        assert owner.is_file()
+        subprocess.run([sys.executable, __file__, str(root)], timeout=20, check=True)
+        assert game.read_marker()["saves"] == kept and not (root / "rival.json").exists()
         first.write_bytes(b"session")
         second.write_bytes(b"B")
         with raises(RuntimeError):
@@ -94,6 +109,35 @@ def test_save_recovery(root):
         assert game.read_marker()["saves"] == kept
         game.settle_saves()
         assert first.read_bytes() == b"A" and "saves" not in game.read_marker()
+        assert not owner.exists() and not (root / "rival-kept").exists()
+
+        # Interrupt both sides of publication. Only the original checkout
+        # can clean an idle reservation, and a missing journal fails closed.
+        game.journal.write_marker(str(owner), {"marker": str(marker)})
+        with patch.object(game, "MARKER", str(root / "rival.json")), raises(game.SessionBusy), game.session_lock():
+            raise AssertionError("foreign reservation ignored")
+        with game.session_lock():
+            assert not owner.exists()
+        game.journal.write_marker(str(owner), {"marker": str(marker)})
+        moved = marker.with_suffix(".interrupted")
+        marker.rename(moved)
+        with raises(game.SessionBusy), game.session_lock():
+            raise AssertionError("missing journal ignored")
+        moved.rename(marker)
+        with game.session_lock():
+            assert not owner.exists()
+        game.write_marker({"saves": {}})
+        assert owner.exists()
+        assert game.close(SimpleNamespace(put_back=True)) == 0
+        assert not owner.exists()
+        with patch.object(game, "MARKER", str(root / "rival.json")), game.session_lock():
+            assert not game.read_marker()
+
+        crash = subprocess.run([sys.executable, __file__, str(root), "--interrupt"], timeout=20, check=False)
+        assert crash.returncode == 17 and owner.exists()
+        subprocess.run([sys.executable, __file__, str(root)], timeout=20, check=True)
+        assert first.read_bytes() == b"interrupted autosave" and backup.read_bytes() == b"A"
+        assert game.settle_saves() and first.read_bytes() == b"A" and not owner.exists()
 
         source = root / "replay.sav"
         ticks = b"x" * game.SAVE_TIME + (42).to_bytes(8, "little")
@@ -305,9 +349,14 @@ def test_save_recovery(root):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[2] == "--interrupt":
+        interrupted_runner(Path(sys.argv[1]))
     if len(sys.argv) == 2:
         competing_runner(Path(sys.argv[1]))
         sys.exit(0)
-    with tempfile.TemporaryDirectory(prefix="save_recovery_") as directory:
+    with (
+        tempfile.TemporaryDirectory(prefix="save_recovery_") as directory,
+        patch.dict(os.environ, LOCALAPPDATA=directory),
+    ):
         test_save_recovery(directory)
     print("Save recovery tests passed")

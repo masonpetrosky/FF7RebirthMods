@@ -74,6 +74,13 @@ Run `python tools/check_contracts.py` to check these against the inventory.
 
 Start, close and recovery share a Windows mutex keyed by the profile roots. A competing runner stops
 before staging. The replay and RenderDoc wrappers hold the mutex throughout their session.
+A checkout reserves the profile in `%LOCALAPPDATA%/FF7RebirthMods/sessions/<profile-id>.json` before
+staging or launching. The record identifies its local `build/game_session.json`. Other checkouts
+stop even after the owner's process exits. Use the indicated checkout for recovery. Keep its marker
+and `build/saves_kept` together until restoration is verified. If a marker is missing, preserve the
+backups and resolve that loss first. Older checkouts have no shared reservation, so finish pending
+sessions there before switching. The updated runner adopts an older local marker on first locked use.
+
 If Steam is still starting or a launch has just completed, recovery keeps the marker and backup.
 Let the launch resolve, then retry `python tools/game.py close --put-back` only if the session is yours
 and nobody has played since. An unlogged request can keep recovery pending for 90 seconds.

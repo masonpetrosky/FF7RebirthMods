@@ -97,7 +97,7 @@ set_target_properties(FF7RebirthNpcMotion PROPERTIES SUFFIX ".addon64")
 
 # Offline checks for SR adapter selection, scoped game hints and RR library compatibility.
 add_executable(rr_completion_test tests/rr_completion_test.cpp)
-target_include_directories(rr_completion_test PRIVATE src)
+target_include_directories(rr_completion_test PRIVATE ..)
 add_executable(rr_camera_test tests/rr_camera_test.cpp)
 target_include_directories(rr_camera_test PRIVATE src)
 add_executable(rr_preset_test tests/rr_preset_test.cpp)

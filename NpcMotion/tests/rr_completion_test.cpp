@@ -1,10 +1,36 @@
 // SPDX-License-Identifier: MIT
-#include "rr_completion.hpp"
-
 #include <cstdio>
+#include <memory>
+
+#include "common/gpu_completion.hpp"
+
+// Two delayed lists share the pre-resize allocation. Finishing newer work
+// cannot free it, even when the CPU has polled well beyond 32 frames.
+bool TestBufferResize() {
+  ff7r::gpu::Completion progress;
+  ff7r::gpu::RecordingPins<std::shared_ptr<int>> pins;
+  uint32_t words[ff7r::gpu::Completion::kSlots]{};
+  auto current = std::make_shared<int>(1);
+  std::weak_ptr<int> old = current;
+  pins.Pin(progress.Begin(), current);
+  pins.Pin(progress.Begin(), current);
+  current = std::make_shared<int>(2);
+  pins.Pin(progress.Begin(), current);
+  words[2] = 3;
+  words[1] = 2;
+  for (int i = 0; i < 1000; ++i) {
+    progress.Poll(words);
+    pins.Collect(progress);
+  }
+  if (old.expired() || current.use_count() != 1) return false;
+  words[0] = 1;
+  progress.Poll(words);
+  pins.Collect(progress);
+  return old.expired();
+}
 
 int main() {
-  using npcmotion::rr::Completion;
+  using ff7r::gpu::Completion;
   Completion progress;
   uint32_t words[Completion::kSlots]{};
   for (uint32_t round = 0; round < 3; ++round) {
@@ -37,5 +63,6 @@ int main() {
   Completion exhausted;
   exhausted.issued = UINT32_MAX - 1;
   if (exhausted.Begin() != UINT32_MAX || exhausted.Begin()) return 10;
+  if (!TestBufferResize()) return 11;
   std::puts("RR completion checks passed");
 }

@@ -5,8 +5,8 @@
 #include <d3d12.h>
 #include <wrl/client.h>
 
+#include "common/gpu_completion.hpp"
 #include "ray_reconstruction.hpp"
-#include "rr_completion.hpp"
 
 namespace npcmotion::rr::guides {
 
@@ -26,7 +26,7 @@ bool RunGuides(ID3D12GraphicsCommandList* list, ID3D12Resource* output, uint32_t
 void ShowGuide(ID3D12GraphicsCommandList* list, ID3D12Resource* output, uint32_t set, uint32_t width, uint32_t height,
                int guide, ID3D12Resource* color, ID3D12Resource* before, ID3D12Resource* change);
 ID3D12Resource* Texture(unsigned index);
-void ReleaseRetired(const Completion& progress, bool all);
+void ReleaseRetired(const ff7r::gpu::Completion& progress, bool all);
 void Shutdown();
 
 }  // namespace npcmotion::rr::guides

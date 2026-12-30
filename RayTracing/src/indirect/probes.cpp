@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "common/gpu_markers.hpp"
 #include "gpu/compute.hpp"
 #include "kBounceBegin.h"
 #include "kBounceClear.h"
@@ -125,25 +126,18 @@ ID3D12PipelineState* g_path_added = nullptr;  // pass 3: the lamps' light beside
 ID3D12PipelineState* g_pixel_tag = nullptr;   // tests only (RecordPixelTag)
 // The pixel passes' lists (pixel_lists.hlsli): their counts (16 bytes), then room for g_lists_pixels words.
 std::mutex g_lists_mutex;
-ID3D12Resource* g_lists = nullptr;
-struct RetiredLists {
-  ID3D12Resource* res;
-  uint64_t tick;
-};
-std::vector<RetiredLists> g_lists_old;
-uint64_t g_lists_tick = 0;
-constexpr uint64_t kListsRetireTicks = 32;
+using ListRef = Microsoft::WRL::ComPtr<ID3D12Resource>;
+ListRef g_lists;
+ff7r::gpu::Markers g_list_markers;
+ff7r::gpu::RecordingPins<ListRef> g_list_pins;
 uint64_t g_lists_pixels = 0;
 constexpr uint64_t kPixelListOffset = 16;
 
-void DrainRetiredListsLocked() {
-  size_t keep = 0;
-  for (size_t i = 0; i < g_lists_old.size(); ++i) {
-    if (g_lists_tick - g_lists_old[i].tick >= kListsRetireTicks) compute::Release(g_lists_old[i].res);
-    else g_lists_old[keep++] = g_lists_old[i];
-  }
-  g_lists_old.resize(keep);
+void CollectListsLocked() {
+  g_list_markers.Poll();
+  g_list_pins.Collect(g_list_markers.progress);
 }
+
 ID3D12PipelineState* g_sample_accumulate = nullptr;
 ID3D12Resource* g_rays = nullptr;
 ID3D12Resource* g_irradiance = nullptr;
@@ -464,12 +458,10 @@ void Shutdown() {
   g_health_mapped = nullptr;
   {
     std::lock_guard lock(g_lists_mutex);
-    compute::Release(g_lists);
-    g_lists = nullptr;
-    for (const RetiredLists& r : g_lists_old) compute::Release(r.res);
-    g_lists_old.clear();
+    g_lists.Reset();
+    g_list_pins = {};
+    g_list_markers = {};
     g_lists_pixels = 0;
-    g_lists_tick = 0;
   }
   g_root = nullptr;
   g_rays = g_irradiance = g_distance = g_state = g_constants = g_lamps = g_lamps_video = nullptr;
@@ -976,11 +968,8 @@ void RecordPixelTag(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, 
 
 // The lists, with room for so many words. HLSL addresses a raw UAV in bytes through uint. A failed grow must leave the
 // previous view usable without dispatching the larger view against its smaller buffer.
-bool MakeLists(ID3D12GraphicsCommandList* list, uint64_t pixels) {
+bool GrowListsLocked(ID3D12GraphicsCommandList* list, uint64_t pixels) {
   if (pixels > (UINT32_MAX - kPixelListOffset) / 4) return false;
-  std::lock_guard lock(g_lists_mutex);
-  ++g_lists_tick;
-  if (!g_lists_old.empty()) DrainRetiredListsLocked();
   if (g_lists != nullptr && pixels <= g_lists_pixels) return true;
   ID3D12Device* device = nullptr;
   if (FAILED(list->GetDevice(IID_PPV_ARGS(&device)))) return false;
@@ -989,10 +978,20 @@ bool MakeLists(ID3D12GraphicsCommandList* list, uint64_t pixels) {
   device->Release();
   if (made == nullptr) return false;
   made->SetName(L"FF7RT pixel lists");
-  if (g_lists != nullptr) g_lists_old.push_back({g_lists, g_lists_tick});
-  g_lists = made;
+  g_lists.Attach(made);
   g_lists_pixels = pixels;
   return true;
+}
+
+// Capture the address while the same generation is pinned. A concurrent
+// grow cannot redirect this recording or free its backing store.
+D3D12_GPU_VIRTUAL_ADDRESS PinLists(ID3D12GraphicsCommandList* list, uint64_t pixels,
+                                   ff7r::gpu::MarkRecording& recording) {
+  std::lock_guard lock(g_lists_mutex);
+  CollectListsLocked();
+  if (!GrowListsLocked(list, pixels) || !recording.Begin(g_list_markers, list)) return 0;
+  g_list_pins.Pin(recording.stamp.Value, g_lists);
+  return g_lists->GetGPUVirtualAddress();
 }
 
 bool RecordPixelLight(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, uint32_t rays, uint32_t hits,
@@ -1003,7 +1002,9 @@ bool RecordPixelLight(ID3D12GraphicsCommandList* list, const gi::LightInputs& in
   if (!ready() || in.fit == 0 || g_constants_last == 0 || in.width == 0 || in.height == 0) return false;
   const bool split = out == 0 && (character_rays > 1 || character_reach > 0) && (details & 2u) == 0;
   const uint64_t pixels = uint64_t{in.width} * in.height;
-  if (split && !MakeLists(list, pixels)) return false;
+  ff7r::gpu::MarkRecording recording;
+  const auto lists = split ? PinLists(list, pixels, recording) : 0;
+  if (split && !lists) return false;
   gi::LightInputs p = in;
   p.rays = std::max(1u, std::min(rays, 127u)) | (characters_only ? 0x80u : 0u) | (std::min(character_rays, 15u) << 8) |
            (std::min(character_reach, 7u) << 12);
@@ -1021,7 +1022,7 @@ bool RecordPixelLight(ID3D12GraphicsCommandList* list, const gi::LightInputs& in
     p.out_pitch = (reflection_buffer != 0 ? kSharedDepth : 0) | (cached ? kSplitSkin : 0) |
                   (cached && since_cut < 2 ? kWarmCharacters : 0);
   const auto target = out ? out : reflection_buffer ? reflection_buffer : g_rays->GetGPUVirtualAddress();
-  Bind(list, p, g_constants_last, target, split ? g_lists->GetGPUVirtualAddress() : 0);
+  Bind(list, p, g_constants_last, target, lists);
   if (split) {
     list->SetPipelineState(g_pixel_begin);
     list->Dispatch(1, 1, 1);
@@ -1091,7 +1092,10 @@ bool RecordPathIndirect(ID3D12GraphicsCommandList* list, const gi::LightInputs& 
   // Two non-overlapping worklists in g_lists: [0..pixels) = all glossy/metal specular (env + char);
   // [pixels..2*pixels) = character diffuse (100% disjoint writes, zero collision even at 100% overlap); then where the
   // third pass's rays start (2 words a pixel: pixel_lists.hlsli's AddedStartAt).
-  if (pixels > UINT32_MAX / 16 || !MakeLists(list, pixels * 4)) return false;
+  if (pixels > UINT32_MAX / 16) return false;
+  ff7r::gpu::MarkRecording recording;
+  const auto lists = PinLists(list, pixels * 4, recording);
+  if (!lists) return false;
   gi::LightInputs p = in;
   const uint32_t ek = emissive_k >= 63u ? 31u : std::min(emissive_k, 30u);
   // Bits 1-3 are the scenery's ray count less one. RT and PT have different diffuse budgets.
@@ -1110,7 +1114,7 @@ bool RecordPathIndirect(ID3D12GraphicsCommandList* list, const gi::LightInputs& 
   p.samples_pitch = (contact ? 0x4000000u : 0u) | (warming ? 0x8000000u : 0u) |
                     (SubsurfaceRaysShift(since_cut, quality, test_bits) << 16) | (test_bits & 0xFFFFu) |
                     (((test_bits >> 16) & 0xFFu) << 18) | (((test_bits >> 24) & 15u) << 28);
-  Bind(list, p, g_constants_last, reflect_buffer, g_lists->GetGPUVirtualAddress());
+  Bind(list, p, g_constants_last, reflect_buffer, lists);
   list->SetPipelineState(g_pixel_begin);
   list->Dispatch(1, 1, 1);
   compute::UavBarrier(list);
@@ -1170,13 +1174,12 @@ void UseLamps(ID3D12GraphicsCommandList* list, D3D12_GPU_VIRTUAL_ADDRESS lamps) 
 
 ID3D12Resource* ListBuffer() {
   std::lock_guard lock(g_lists_mutex);
-  return g_lists;
+  return g_lists.Get();
 }
 
 void Tick() {
   std::lock_guard lock(g_lists_mutex);
-  ++g_lists_tick;
-  if (!g_lists_old.empty()) DrainRetiredListsLocked();
+  CollectListsLocked();
 }
 
 ID3D12RootSignature* RootSignature() {

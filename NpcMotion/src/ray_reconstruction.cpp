@@ -19,11 +19,11 @@
 #include <vector>
 
 #include "common/adapter.hpp"
+#include "common/gpu_markers.hpp"
 #include "common/links.hpp"
 #include "library_version.hpp"
 #include "rr_camera.hpp"
 #include "rr_guides.hpp"
-#include "rr_markers.hpp"
 #include "rr_preset.hpp"
 
 namespace npcmotion::rr {
@@ -321,7 +321,7 @@ std::string g_status = "off";
 std::string g_last_fallback;
 
 // Retain each feature across its entire range of possible recording tickets.
-Markers g_markers;
+ff7r::gpu::Markers g_markers;
 constexpr uint64_t kFailedWait = 3600;  // from a creation that failed to the next try, at another size
 struct RetiredFeature {
   NVSDK_NGX_Handle* handle;
@@ -943,7 +943,7 @@ bool Evaluate(ID3D12GraphicsCommandList* list, NVSDK_NGX_Parameter* game, float 
       eval.InFrameTimeDeltaInMsec < 0.0f)
     return Fallback("invalid scene exposure or frame time");
   if (!SizeStays(key)) return Fallback("the render size is changing");
-  MarkRecording recording;
+  ff7r::gpu::MarkRecording recording;
   if (!recording.Begin(g_markers, list)) {
     const auto& progress = g_markers.progress;
     if (!progress.Full()) return Fallback("GPU completion markers unavailable");

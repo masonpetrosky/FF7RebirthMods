@@ -155,7 +155,7 @@ def handle_created(handle):
 
 def session_lock():
     # Decorators are created at import time. Resolve profile roots on entry.
-    return journal.profile_lock(lambda: SAVE_FOLDERS)
+    return journal.profile_lock(lambda: SAVE_FOLDERS, lambda: MARKER)
 
 
 def read_marker():
@@ -163,7 +163,7 @@ def read_marker():
 
 
 def write_marker(marker):
-    journal.write_marker(MARKER, marker)
+    journal.publish_session(SAVE_FOLDERS, MARKER, marker)
 
 
 def steam_log():
@@ -220,7 +220,7 @@ def save_files():
 def keep_saves():
     """start: a copy of the save files in SAVES_KEPT; their digests, for the marker."""
     saves = save_files()
-    if read_marker().get("saves"):
+    if "saves" in read_marker():
         raise RuntimeError("Previous session still needs its backup")
     archive_session_copies(SAVES_KEPT)
     shutil.rmtree(SAVES_KEPT, ignore_errors=True)
@@ -527,7 +527,7 @@ def start(args):
         print("Steam can still start the previous session. Nothing started.")
         return 1
     started = time.time()
-    if previous.get("saves"):
+    if "saves" in previous:
         print(f"previous session's saves pending in {SAVES_KEPT}: nothing started")
         return 1
     saves = prepare_replay(args, previous)
@@ -691,7 +691,7 @@ def close(args):
     if not game_running():
         launch = under_way(read_marker())
         print("the game is not running" + (steam_note(launch) if launch else ""))
-        if read_marker().get("saves"):
+        if "saves" in read_marker():
             if args.put_back:  # the session's game ended by itself (a crash) and no one played since
                 if launch or not settle_saves():
                     return 1

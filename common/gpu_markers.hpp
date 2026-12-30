@@ -4,9 +4,9 @@
 #include <d3d12.h>
 #include <wrl/client.h>
 
-#include "rr_completion.hpp"
+#include "gpu_completion.hpp"
 
-namespace npcmotion::rr {
+namespace ff7r::gpu {
 
 struct Markers {
   Completion progress;
@@ -45,8 +45,12 @@ struct Markers {
   }
 };
 
-// This scope includes feature creation and debug views, even on an early return.
+// Keep the recording alive through the last GPU use, including early returns.
+// The caller serializes Begin and Poll. Each command list is submitted once.
 struct MarkRecording {
+  MarkRecording() = default;
+  MarkRecording(const MarkRecording&) = delete;
+  MarkRecording& operator=(const MarkRecording&) = delete;
   Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList2> list;
   D3D12_WRITEBUFFERIMMEDIATE_PARAMETER stamp{};
 
@@ -66,4 +70,4 @@ struct MarkRecording {
   }
 };
 
-}  // namespace npcmotion::rr
+}  // namespace ff7r::gpu

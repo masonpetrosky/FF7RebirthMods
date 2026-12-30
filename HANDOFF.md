@@ -9,9 +9,10 @@ Start with `CLAUDE.md`, `RayTracing/CLAUDE.md` and [the look's rules](RayTracing
 Test saves publish only after verification and recording the pending file identity. Texture switches
 can [resume in either direction](TextureUpscaler/docs/perf-testing.md#interrupted-switches).
 Ray Reconstruction [tracks command list completion](NpcMotion/docs/ray-reconstruction.md#command-list-completion-2026-12-30).
+Probe pixel lists and Ray Reconstruction use independent completion rings in `common/gpu_markers.hpp`.
 The vegetation patch queue now limits pending jobs and retained payload.
 
-Session tools now [serialize save changes and defer recovery during Steam launches](docs/development.md#session-recovery).
+Session tools now [reserve profiles across checkouts and defer recovery during Steam launches](docs/development.md#session-recovery).
 The [engineering review rubric](docs/review-rubric.md) fixes the criteria and weights for future assessments.
 
 The [part inventory](Combined/parts.csv) drives CMake, Combined settings assembly and CI packaging.

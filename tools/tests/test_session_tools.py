@@ -14,6 +14,7 @@ import shutil
 import sys
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import game
@@ -27,6 +28,11 @@ import test_lighting_checks
 
 
 def main():
+    with tempfile.TemporaryDirectory(prefix="session_owners_") as owners, patch.dict(os.environ, LOCALAPPDATA=owners):
+        run_checks()
+
+
+def run_checks():
     root = tempfile.mkdtemp(prefix="session_tools_")
     kept = (game.steam_log, game.MARKER, game.game_pids, game.process_created, route_ab.GAME_ROOT)
     kept_saves = (game.SAVE_FOLDERS, game.SAVES_KEPT)
