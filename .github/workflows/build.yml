@@ -28,6 +28,8 @@ jobs:
       - name: TextureUpscaler format tests
         run: python3 -m unittest discover -s TextureUpscaler/tests -v
 
+      - name: Portable renderer state tests
+        run: bash RayTracing/tools/test_state.sh
       - name: Synthetic marker motion tests
         run: uv run --no-project --with numpy --with opencv-python-headless --with pillow python NpcMotion/tools/test_marker_motion.py
 

@@ -3,6 +3,7 @@
 
 #include <bit>
 
+#include "addon_counters.hpp"
 #include "addon_passes_internal.hpp"
 #include "common/links.hpp"
 #include "compute.hpp"
@@ -12,6 +13,14 @@
 #include "whereabouts.hpp"
 
 namespace ff7rt::addon {
+
+namespace {
+IndirectCounters g_indirect_counters;
+}  // namespace
+
+const IndirectCounters& ReadIndirectCounters() {
+  return g_indirect_counters;
+}
 
 using ff7rt::gpu_crash::Mark;
 using ff7rt::gpu_crash::Marker;
@@ -113,7 +122,7 @@ void NoteHealth() {
 }
 
 void NoteGiSkip(const std::string& why) {
-  ++g_gi_skipped;
+  ++g_indirect_counters.gi_skipped;
   std::lock_guard lock(g_gi_mutex);
   g_gi_skip_why = why;
 }
@@ -255,12 +264,12 @@ uint32_t FramesSinceCut(CommandListData& data, const buffer_range& view) {
     if (ReadUploaded(data, view, sizeof(bytes), bytes)) memcpy(&flag, bytes + FF7RT_VIEW_CAMERA_CUT, 4);
     if (flag != 0.0f) {
       cut = true;
-      ++g_view_cut_frames;
+      ++g_indirect_counters.view_cut_frames;
     }
   }
   if (CameraJumped(data) && !cut) {  // (called every frame: it keeps the last camera)
     cut = true;
-    ++g_jump_cut_frames;
+    ++g_indirect_counters.jump_cut_frames;
   }
   uint32_t since = cut ? 0u : std::min(g_since_cut.load(std::memory_order_relaxed) + 1u, 255u);
   if (since > 1) {
@@ -268,7 +277,7 @@ uint32_t FramesSinceCut(CommandListData& data, const buffer_range& view) {
     if (reset.Find() == ff7r::links::Found::kYes && reset.fn()) {
       since = 1;
       cut = true;
-      ++g_late_cut_frames;
+      ++g_indirect_counters.late_cut_frames;
     }
   }
   g_since_cut.store(since, std::memory_order_relaxed);
@@ -410,13 +419,13 @@ uint32_t DetailBits(bool characters) {
 }
 
 void NoteReflectionSkip(const std::string& why) {
-  ++g_reflections_skipped;
+  ++g_indirect_counters.reflections_skipped;
   std::lock_guard lock(g_reflections_mutex);
   g_reflections_skip_why = why;
 }
 
 void NoteDirectSkip(const std::string& why) {
-  ++g_direct_skipped;
+  ++g_indirect_counters.direct_skipped;
   std::lock_guard lock(g_direct_mutex);
   g_direct_skip_why = why;
 }
@@ -669,7 +678,7 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
     const bool at_once = (other_lamps || (new_shot && ff7rt::probes::Elsewhere(data.view_camera))) &&
                          (g_bounce_test.load(std::memory_order_relaxed) & (kKeepLastShot | kNoUpdateAtOnce)) == 0;
     if (at_once) {
-      ++g_updates_at_once;
+      ++g_indirect_counters.updates_at_once;
       ff7rt::probes::RecordUpdateAtOnce(list, in, data.view_camera, data.view_frame, settings, lamps, lamp_count);
     } else {
       ff7rt::probes::RecordTrace(list, in, data.view_camera, data.view_frame, settings, lamps, lamp_count);
@@ -719,8 +728,8 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
           joint ? (gi_quality ? kQualityHigh : kQualityMedium) : quality, g_pt_debug.load(std::memory_order_relaxed),
           since_cut, mode, before_extra, &between);
       if (recorded && joint) {
-        ++g_joint_passes;
-        ++g_reflection_rays;
+        ++g_indirect_counters.joint_passes;
+        ++g_indirect_counters.reflection_rays;
       }
       data.reflections_skip_rays = diffuse = recorded;
     }
@@ -792,7 +801,7 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
   list->SetPipelineState(reinterpret_cast<ID3D12PipelineState*>(data.current_pipeline));
   Mark(list, Marker::kBackToGame);
   steps.Done(kGiRest);
-  if (ours) ++g_gi_passes;
+  if (ours) ++g_indirect_counters.gi_passes;
   else {
     g_direct_view.store({});
     ForgetWaterInputs();
@@ -1038,7 +1047,7 @@ void AtCompositeDirect(command_list* cmd_list, CommandListData& data) {
   Mark(list, Marker::kBackToGame);
   if (done) {
     arm_next_view();
-    ++g_direct_passes;
+    ++g_indirect_counters.direct_passes;
     g_direct_ran_at = g_presents.load(std::memory_order_relaxed);
   } else {
     g_direct_view.store({});
@@ -1114,7 +1123,7 @@ void AtComposite(command_list* cmd_list, CommandListData& data) {
   ff7rt::probes::RecordBegin(list);
   if (!skip_rays) {
     ff7rt::reflections::RecordRays(list, in, settings);
-    ++g_reflection_rays;
+    ++g_indirect_counters.reflection_rays;
     g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kReflectResolve);
   }
   const bool done = ff7rt::reflections::RecordResolve(list, in, settings, data.ssr_texture, data.ssr_state, &why);
@@ -1124,7 +1133,7 @@ void AtComposite(command_list* cmd_list, CommandListData& data) {
   list->SetPipelineState(reinterpret_cast<ID3D12PipelineState*>(data.current_pipeline));
   Mark(list, Marker::kBackToGame);
   if (done) {
-    ++g_reflection_resolves;
+    ++g_indirect_counters.reflection_resolves;
     g_reflections_ran_at = g_presents.load(std::memory_order_relaxed);
   } else {
     NoteReflectionSkip(why);

@@ -4,10 +4,19 @@
 // index buffers, render passes and barriers, and the descriptor heap a table lives in.
 // SPDX-License-Identifier: MIT
 
+#include "addon_counters.hpp"
 #include "addon_state.hpp"
 #include "gpu_crash.hpp"
 
 namespace ff7rt::addon {
+
+namespace {
+CommandListCounters g_commandlist_counters;
+}  // namespace
+
+const CommandListCounters& ReadCommandListCounters() {
+  return g_commandlist_counters;
+}
 
 // ReShade API 21 takes GPU addresses for the instance array and the destination acceleration
 // structure view. Scratch remains a resource plus offset. Match accel::TlasInputs in replay.
@@ -257,30 +266,16 @@ void OnBindPipeline(command_list* cmd_list, pipeline_stage stages, pipeline pipe
   }
   auto* data = DataOf(cmd_list);
   if (data == nullptr) return;
-  // The worker can finish both water clones between two binds of the very same pipeline.
-  if (pipeline.handle == data->current_pipeline && data->current.clone == 0 && !data->current.water_pending) return;
+  // A finished clone or a recycled handle invalidates even consecutive binds of the same address.
+  const auto& registry = Pipelines();
+  if (pipeline.handle == data->current_pipeline && data->current.clone == 0 && !data->current.water_pending &&
+      registry.Current(data->pipeline_cache))
+    return;
   data->current_pipeline = pipeline.handle;
-  const uint64_t gen = g_pipelines_generation.load(std::memory_order_acquire);
-  if (data->pipeline_cache_gen != gen) {
-    for (auto& e : data->pipeline_cache) e.handle = 0;
-    data->pipeline_cache_gen = gen;
-  }
-  const size_t slot = ((pipeline.handle >> 6) ^ (pipeline.handle >> 13)) & CommandListData::kPipelineCacheMask;
-  CommandListData::PipelineCacheEntry& entry = data->pipeline_cache[slot];
-  if (entry.handle != pipeline.handle || pipeline.handle == 0) {
-    std::shared_lock lock(g_pipelines_mutex);
-    const auto it = g_pipelines.find(pipeline.handle);
-    entry.handle = pipeline.handle;
-    if (it != g_pipelines.end()) {
-      entry.known = true;
-      entry.info = it->second;
-    } else {
-      entry.known = false;
-    }
-  }
+  const auto& entry = registry.Lookup(data->pipeline_cache, pipeline.handle);
   if (entry.known) {
     data->current = entry.info;
-    if (entry.info.water_pending) ++g_water_early_binds;
+    if (entry.info.water_pending) ++g_commandlist_counters.water_early_binds;
     data->current_known = true;
   } else if (data->current_known) {
     data->current = {};
@@ -293,7 +288,7 @@ void OnBindPipeline(command_list* cmd_list, pipeline_stage stages, pipeline pipe
         data->current.clone_ours != 0 && CompositeUsesOursClone() ? data->current.clone_ours : data->current.clone;
     cmd_list->bind_pipeline(stages, reshade::api::pipeline{clone});
     data->current_pipeline = clone;
-    ++g_clone_binds;
+    ++g_commandlist_counters.clone_binds;
   }
 }
 

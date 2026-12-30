@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+#include "addon_counters.hpp"
 #include "addon_runtime.hpp"
 #include "build_info.h"
 #include "common/links.hpp"
@@ -82,7 +83,7 @@ void RecordFrameSpikes(FrameSpikes& frame_spikes) {
       static uint64_t last_made = 0;
       static ff7r::Dxc::Stats last_parse;
       static ff7r::NameStats last_names;
-      const uint64_t made = g_pipelines_made.load(std::memory_order_relaxed);
+      const uint64_t made = ReadPipelineCounters().pipelines_made.load(std::memory_order_relaxed);
       const ff7r::Dxc::Stats parse = ff7r::Dxc::stats();
       const ff7r::NameStats names = ff7r::ContainsNameStats();
       v[kSpikePipelines] = static_cast<double>(made - last_made);
@@ -218,6 +219,7 @@ void TrackScene(const RuntimeSettings& settings, double frequency, uint32_t& fit
 }
 
 void ReportTiming(FrameWindow::Counts count, double seconds, double frequency, IDXGIAdapter3* adapter) {
+  const auto& pipelineStats = ReadPipelineCounters();
   static uint64_t last_callback_ticks = 0;
   static uint64_t last_runs[ff7rt::kPassKinds] = {}, last_draws[3] = {};
   static uint64_t last_kind_ticks[kCbKinds] = {};
@@ -227,16 +229,17 @@ void ReportTiming(FrameWindow::Counts count, double seconds, double frequency, I
   snprintf(line, sizeof(line), "%.0f frames in %.1f s. Per frame:", n, seconds);
   text = line;
   for (int k = 1; k < ff7rt::kPassKinds; ++k) {
-    const uint64_t runs = g_runs[k].load();
+    const uint64_t runs = ReadEnvironmentCounters().runs[k].load();
     snprintf(line, sizeof(line), " %s %.1f (%u)", ff7rt::PassName(static_cast<ff7rt::PassKind>(k)),
-             (runs - last_runs[k]) / n, g_known_passes[k].load());
+             (runs - last_runs[k]) / n, pipelineStats.known_passes[k].load());
     text += line;
     last_runs[k] = runs;
   }
   const char* draw_names[] = {"", "skinned", "GPU scene"};
   for (int d = 1; d < 3; ++d) {
-    const uint64_t draws = g_draws[d].load();
-    snprintf(line, sizeof(line), " %s %.1f (%u)", draw_names[d], (draws - last_draws[d]) / n, g_known_draws[d].load());
+    const uint64_t draws = ReadDrawCounters().draws[d].load();
+    snprintf(line, sizeof(line), " %s %.1f (%u)", draw_names[d], (draws - last_draws[d]) / n,
+             pipelineStats.known_draws[d].load());
     text += line;
     last_draws[d] = draws;
   }
@@ -317,25 +320,24 @@ void ReportSpikes(FrameSpikes& frame_spikes, double clock) {
 }
 
 void ReportSurveys() {
+  const auto& environmentStats = ReadEnvironmentCounters();
+  const auto& pipelineStats = ReadPipelineCounters();
   char line[2048];
   std::string text;
   static uint64_t last_restores = 0, last_skip_restore = 0, last_skip_bindings = 0;
-  std::string skip_why;
-  {
-    std::lock_guard lock(g_skip_mutex);
-    skip_why = g_skip_why;
-  }
+  const std::string skip_why = environmentStats.skip_reason.Read();
   snprintf(line, sizeof(line),
            "Chain surveys with the game's state put back: %llu; skipped, state not restorable: %llu, bindings not "
            "found: %llu%s%s. Pipelines with an environment pass's names but other declarations: %u",
-           static_cast<unsigned long long>(g_restores.load() - last_restores),
-           static_cast<unsigned long long>(g_skipped_restore.load() - last_skip_restore),
-           static_cast<unsigned long long>(g_skipped_bindings.load() - last_skip_bindings),
-           skip_why.empty() ? "" : " (last: ", skip_why.empty() ? "" : (skip_why + ")").c_str(), g_unmatched.load());
+           static_cast<unsigned long long>(environmentStats.restores.load() - last_restores),
+           static_cast<unsigned long long>(environmentStats.skipped_restore.load() - last_skip_restore),
+           static_cast<unsigned long long>(environmentStats.skipped_bindings.load() - last_skip_bindings),
+           skip_why.empty() ? "" : " (last: ", skip_why.empty() ? "" : (skip_why + ")").c_str(),
+           pipelineStats.unmatched.load());
   text = line;
   {
-    std::lock_guard lock(g_unmatched_mutex);
-    if (!g_unmatched_why.empty()) text += " (last: " + g_unmatched_why + ")";
+    const auto reason = pipelineStats.unmatched_reason.Read();
+    if (!reason.empty()) text += " (last: " + reason + ")";
   }
   g_part.Log(reshade::log::level::info, text + ".");
   {
@@ -343,7 +345,7 @@ void ReportSurveys() {
     // (ReplayKept), only in windows that had any.
     static uint64_t last_replays = 0, last_early = 0, last_dropped = 0;
     const ff7rt::capture::Manager::Stats st = g_manager.stats();
-    const uint64_t replays = g_replays.load();
+    const uint64_t replays = environmentStats.replays.load();
     if (replays != last_replays || st.replays_early != last_early || st.replays_dropped != last_dropped) {
       snprintf(line, sizeof(line),
                "Mesh pass surveys and captures run before a compute dispatch of the game's: %llu, in %llu replays "
@@ -360,40 +362,36 @@ void ReportSurveys() {
   }
   {
     static uint64_t last_held = 0, last_drawn = 0;
-    const uint64_t held = g_batches_held.load(), drawn = g_batches_drawn.load();
+    const uint64_t held = environmentStats.batches_held.load(), drawn = environmentStats.batches_drawn.load();
     snprintf(line, sizeof(line),
              "The level at once: batches surveyed with all the groups they hold, drawn or not: %llu; whose count was "
              "not read, with the drawn ones alone: %llu (the last: pass %u, step %u, number %u).",
              static_cast<unsigned long long>(held - last_held), static_cast<unsigned long long>(drawn - last_drawn),
-             static_cast<uint32_t>(g_batch_unread.load() >> 8 & 0xFF),
-             static_cast<uint32_t>(g_batch_unread.load() & 0xFF), static_cast<uint32_t>(g_batch_unread.load() >> 32));
+             static_cast<uint32_t>(environmentStats.batch_unread.load() >> 8 & 0xFF),
+             static_cast<uint32_t>(environmentStats.batch_unread.load() & 0xFF),
+             static_cast<uint32_t>(environmentStats.batch_unread.load() >> 32));
     if (held != last_held || drawn != last_drawn) g_part.Log(reshade::log::level::info, line);
     last_held = held;
     last_drawn = drawn;
   }
-  last_restores = g_restores.load();
-  last_skip_restore = g_skipped_restore.load();
-  last_skip_bindings = g_skipped_bindings.load();
+  last_restores = environmentStats.restores.load();
+  last_skip_restore = environmentStats.skipped_restore.load();
+  last_skip_bindings = environmentStats.skipped_bindings.load();
 }
 
 void ReportGeometry() {
+  const auto& drawStats = ReadDrawCounters();
+  const auto& pipelineStats = ReadPipelineCounters();
   char line[2048];
   static uint64_t last_recorded = 0, last_skipped = 0, last_not_casting = 0, last_caster_draws = 0, last_masked = 0,
                   last_shadow = 0, last_left_out = 0, last_shadow_other = 0;
-  std::string draw_why;
-  {
-    std::lock_guard lock(g_draw_skip_mutex);
-    draw_why = g_draw_skip_why;
-  }
-  const uint64_t recorded = g_draws_recorded.load(), skipped = g_draws_skipped.load(),
-                 not_casting = g_draws_not_casting.load(), caster_draws = g_caster_draws.load(),
-                 masked = g_draws_masked.load(), shadow = g_draws_shadow.load(),
-                 left_out = g_draws_noncasting_left_out.load(), shadow_other = g_shadow_draws_other.load();
-  size_t casters = 0;
-  {
-    std::lock_guard lock(g_casters_mutex);
-    casters = g_casters.size();
-  }
+  const std::string draw_why = drawStats.draw_skip_reason.Read();
+  const uint64_t recorded = drawStats.draws_recorded.load(), skipped = drawStats.draws_skipped.load(),
+                 not_casting = drawStats.draws_not_casting.load(), caster_draws = drawStats.caster_draws.load(),
+                 masked = drawStats.draws_masked.load(), shadow = drawStats.draws_shadow.load(),
+                 left_out = drawStats.draws_noncasting_left_out.load(),
+                 shadow_other = drawStats.shadow_draws_other.load();
+  const size_t casters = CasterCount();
   snprintf(
       line, sizeof(line),
       "Character and prop draws recorded: %llu (of the shadow passes %llu; casting no shadow in the game, "
@@ -405,8 +403,9 @@ void ReportGeometry() {
       static_cast<unsigned long long>(left_out - last_left_out), static_cast<unsigned long long>(masked - last_masked),
       static_cast<unsigned long long>(skipped - last_skipped),
       draw_why.empty() ? "" : " (last: ", draw_why.empty() ? "" : (draw_why + ")").c_str(),
-      g_draw_layouts_unknown.load(), static_cast<unsigned long long>(caster_draws - last_caster_draws),
-      static_cast<unsigned long long>(shadow_other - last_shadow_other), g_known_shadow_depth.load(), casters);
+      pipelineStats.draw_layouts_unknown.load(), static_cast<unsigned long long>(caster_draws - last_caster_draws),
+      static_cast<unsigned long long>(shadow_other - last_shadow_other), pipelineStats.known_shadow_depth.load(),
+      casters);
   g_part.Log(reshade::log::level::info, line);
   last_shadow_other = shadow_other;
   last_recorded = recorded;
@@ -419,15 +418,13 @@ void ReportGeometry() {
 }
 
 void ReportSun() {
+  const auto& lightingStats = ReadLightingCounters();
+  const auto& pipelineStats = ReadPipelineCounters();
   char line[2048];
   static uint64_t last_projections = 0, last_sun_draws = 0, last_passes = 0, last_skipped = 0;
-  std::string sun_why;
-  {
-    std::lock_guard lock(g_sun_skip_mutex);
-    sun_why = g_sun_skip_why;
-  }
-  const uint64_t projections = g_sun_projection_draws.load(), sun_draws = g_sun_draws.load(),
-                 passes = g_sun_passes.load(), skipped = g_sun_skipped.load();
+  const std::string sun_why = lightingStats.sun_skip_reason.Read();
+  const uint64_t projections = lightingStats.sun_projection_draws.load(), sun_draws = lightingStats.sun_draws.load(),
+                 passes = lightingStats.sun_passes.load(), skipped = lightingStats.sun_skipped.load();
   snprintf(line, sizeof(line),
            "Sun shadows %s: sun draws %llu, our passes %llu, skipped %llu%s%s; shadow projection draws %llu. "
            "Pipelines: sun light %u, sun projections %u, sun light layouts not understood %u. Views whose frame "
@@ -439,17 +436,17 @@ void ReportSun() {
            static_cast<unsigned long long>(passes - last_passes),
            static_cast<unsigned long long>(skipped - last_skipped),
            sun_why.empty() ? "" : " (last: ", sun_why.empty() ? "" : (sun_why + ")").c_str(),
-           static_cast<unsigned long long>(projections - last_projections), g_known_sun_lights.load(),
-           g_known_sun_projections.load(), g_sun_layouts_unknown.load(),
-           static_cast<unsigned long long>(g_view_frames_unread.load()));
+           static_cast<unsigned long long>(projections - last_projections), pipelineStats.known_sun_lights.load(),
+           pipelineStats.known_sun_projections.load(), pipelineStats.sun_layouts_unknown.load(),
+           static_cast<unsigned long long>(ReadEnvironmentCounters().view_frames_unread.load()));
   std::string sun_line = line;
   static uint64_t last_whole_suns = 0;
-  if (const uint64_t suns = g_whole_suns.load(); suns != last_whole_suns)
+  if (const uint64_t suns = lightingStats.whole_suns.load(); suns != last_whole_suns)
     sun_line += " Drawn whole on the cast that the artists take it off: " +
                 std::to_string(suns - std::exchange(last_whole_suns, suns)) + ".";
   static uint64_t last_copies = 0, last_whole = 0, last_uncopied = 0;
-  const uint64_t copies = g_level_shadow_copies.load(), whole = g_level_shadow_whole.load(),
-                 uncopied = g_level_shadow_skipped.load();
+  const uint64_t copies = lightingStats.level_shadow_copies.load(), whole = lightingStats.level_shadow_whole.load(),
+                 uncopied = lightingStats.level_shadow_skipped.load();
   if (copies != last_copies || uncopied != last_uncopied) {
     const float from = g_level_shadow_from.load() * 0.01f;
     snprintf(line, sizeof(line),
@@ -492,17 +489,14 @@ void ReportSun() {
 }
 
 void ReportLocalShadows() {
+  const auto& lightingStats = ReadLightingCounters();
   char line[2048];
   static uint64_t last_local_proj = 0, last_local_shad = 0, last_local_passes = 0, last_local_unsh = 0,
                   last_local_skip = 0;
-  std::string local_why;
-  {
-    std::lock_guard lock(g_local_skip_mutex);
-    local_why = g_local_skip_why;
-  }
-  const uint64_t lproj = g_local_projection_draws.load(), lshad = g_local_shadowed_draws.load(),
-                 lpass = g_local_passes.load(), lunsh = g_local_unshadowed_passes.load(),
-                 lskip = g_local_skipped.load();
+  const std::string local_why = lightingStats.local_skip_reason.Read();
+  const uint64_t lproj = lightingStats.local_projection_draws.load(), lshad = lightingStats.local_shadowed_draws.load(),
+                 lpass = lightingStats.local_passes.load(), lunsh = lightingStats.local_unshadowed_passes.load(),
+                 lskip = lightingStats.local_skipped.load();
   snprintf(line, sizeof(line),
            "Local shadows %s (unshadowed %s): shadowed draws %llu, Tier 1 passes %llu, Tier 2 passes %llu, "
            "skipped %llu%s%s; local projection draws %llu. Pipelines: local projections %u.",
@@ -514,7 +508,8 @@ void ReportLocalShadows() {
            static_cast<unsigned long long>(lunsh - last_local_unsh),
            static_cast<unsigned long long>(lskip - last_local_skip),
            local_why.empty() ? "" : " (last: ", local_why.empty() ? "" : (local_why + ")").c_str(),
-           static_cast<unsigned long long>(lproj - last_local_proj), g_known_local_projections.load());
+           static_cast<unsigned long long>(lproj - last_local_proj),
+           ReadPipelineCounters().known_local_projections.load());
   g_part.Log(reshade::log::level::info, line);
   last_local_proj = lproj;
   last_local_shad = lshad;
@@ -524,20 +519,18 @@ void ReportLocalShadows() {
 }
 
 void ReportAmbientOcclusion() {
+  const auto& lightingStats = ReadLightingCounters();
+  const auto& pipelineStats = ReadPipelineCounters();
   char line[2048];
   static uint64_t last_resolves = 0, last_readers = 0, last_passes = 0, last_skipped = 0;
-  std::string ao_why;
-  {
-    std::lock_guard lock(g_ao_skip_mutex);
-    ao_why = g_ao_skip_why;
-  }
+  const std::string ao_why = lightingStats.ao_skip_reason.Read();
   char spacing_text[48];
   snprintf(spacing_text, sizeof(spacing_text), "%.2f x the probes' spacing", g_probes_ao_spacing);
   const std::string ao_radius_now =
       ProbesLight() ? std::string(spacing_text)
                     : std::to_string(static_cast<int>(g_ao_radius.load(std::memory_order_relaxed))) + " cm";
-  const uint64_t resolves = g_ao_resolves.load(), readers = g_ao_first_readers.load(), passes = g_ao_passes.load(),
-                 skipped = g_ao_skipped.load();
+  const uint64_t resolves = lightingStats.ao_resolves.load(), readers = lightingStats.ao_first_readers.load(),
+                 passes = lightingStats.ao_passes.load(), skipped = lightingStats.ao_skipped.load();
   snprintf(line, sizeof(line),
            "AO %s (%u rays a pixel, radius now %s, strength %.2f, power %.2f): the game's resolves %llu, "
            "first readers after them %llu, our passes %llu, skipped %llu%s%s. Pipelines: AO resolves %u, AO "
@@ -553,8 +546,9 @@ void ReportAmbientOcclusion() {
            static_cast<unsigned long long>(readers - last_readers),
            static_cast<unsigned long long>(passes - last_passes),
            static_cast<unsigned long long>(skipped - last_skipped),
-           ao_why.empty() ? "" : " (last: ", ao_why.empty() ? "" : (ao_why + ")").c_str(), g_known_ao_resolves.load(),
-           g_known_ao_readers.load(), g_ao_layouts_unknown.load());
+           ao_why.empty() ? "" : " (last: ", ao_why.empty() ? "" : (ao_why + ")").c_str(),
+           pipelineStats.known_ao_resolves.load(), pipelineStats.known_ao_readers.load(),
+           pipelineStats.ao_layouts_unknown.load());
   g_part.Log(reshade::log::level::info, line);
   last_resolves = resolves;
   last_readers = readers;
@@ -563,6 +557,9 @@ void ReportAmbientOcclusion() {
 }
 
 void ReportGuides() {
+  const auto& lightingStats = ReadLightingCounters();
+  const auto& indirectStats = ReadIndirectCounters();
+  const auto& pipelineStats = ReadPipelineCounters();
   char line[2048];
   if (auto& runs = ff7r::links::RayReconstructionRuns(); runs.fn != nullptr) {
     static unsigned long long last_dlss = 0, last_rr = 0;
@@ -575,16 +572,16 @@ void ReportGuides() {
     last_dlss = dlss;
     last_rr = rr;
   }
-  if (g_known_subsurface.load() > 0) {
+  if (pipelineStats.known_subsurface.load() > 0) {
     static uint64_t last_sdraws = 0, last_spasses = 0, last_sskip = 0, last_cuts[4] = {};
     std::string s_why;
     {
       std::lock_guard lock(g_sss_mutex);
       s_why = g_sss_skip_why;
     }
-    const uint64_t sd = g_sss_draws.load(), sp = g_sss_passes.load(), ss = g_sss_skipped.load();
-    const uint64_t cuts[4] = {g_view_cut_frames.load(), g_jump_cut_frames.load(), g_late_cut_frames.load(),
-                              g_updates_at_once.load()};
+    const uint64_t sd = g_sss_draws.load(), sp = lightingStats.sss_passes.load(), ss = lightingStats.sss_skipped.load();
+    const uint64_t cuts[4] = {indirectStats.view_cut_frames.load(), indirectStats.jump_cut_frames.load(),
+                              indirectStats.late_cut_frames.load(), indirectStats.updates_at_once.load()};
     const bool said = ss != last_sskip && !s_why.empty();
     snprintf(line, sizeof(line),
              "Subsurface guide for Ray Reconstruction: the game's recombine draws %llu, guides made %llu, skipped "
@@ -602,15 +599,15 @@ void ReportGuides() {
     last_sskip = ss;
     for (int k = 0; k < 4; ++k) last_cuts[k] = cuts[k];
   }
-  if (g_known_blurs[0].load() + g_known_blurs[1].load() > 0) {
+  if (pipelineStats.known_blurs[0].load() + pipelineStats.known_blurs[1].load() > 0) {
     static uint64_t last_blurs[5] = {};
     std::string b_why;
     {
       std::lock_guard lock(g_sss_mutex);
       b_why = g_blur_skip_why;
     }
-    const uint64_t blurs[5] = {g_blurs_kept[0].load(), g_blurs_kept[1].load(), g_blur_guides.load(),
-                               g_blur_skipped.load(), g_motion_blurs.load()};
+    const uint64_t blurs[5] = {lightingStats.blurs_kept[0].load(), lightingStats.blurs_kept[1].load(),
+                               g_blur_guides.load(), g_blur_skipped.load(), g_motion_blurs.load()};
     snprintf(line, sizeof(line),
              "Blur guide for Ray Reconstruction: made %llu; the motion blur after it: %llu; the colour kept before "
              "the depth of field %llu, before the motion blur %llu, skipped %llu",
@@ -626,8 +623,10 @@ void ReportGuides() {
 }
 
 void ReportWater() {
+  const auto& environmentStats = ReadEnvironmentCounters();
+  const auto& pipelineStats = ReadPipelineCounters();
   char line[2048];
-  if (g_known_water.load() > 0) {
+  if (pipelineStats.known_water.load() > 0) {
     static uint64_t last_wdraws = 0, last_wpasses = 0, last_wskip = 0;
     std::string w_why, w_skip_why;
     {
@@ -635,7 +634,8 @@ void ReportWater() {
       w_why = g_water_why;
       w_skip_why = g_water_skip_why;
     }
-    const uint64_t wd = g_water_draws.load(), wp = g_water_passes.load(), ws = g_water_skipped.load();
+    const uint64_t wd = environmentStats.water_draws.load(), wp = environmentStats.water_passes.load(),
+                   ws = environmentStats.water_skipped.load();
     if (ws == last_wskip) w_skip_why.clear();
     snprintf(line, sizeof(line),
              "Water reflections: draws %llu, passes %llu, skipped %llu%s%s. Pipelines: known %u, clones %u, "
@@ -643,9 +643,9 @@ void ReportWater() {
              static_cast<unsigned long long>(wd - last_wdraws), static_cast<unsigned long long>(wp - last_wpasses),
              static_cast<unsigned long long>(ws - last_wskip),
              w_skip_why.empty() ? "" : " (last: ", w_skip_why.empty() ? "" : (w_skip_why + ")").c_str(),
-             g_known_water.load(), g_water_clones.load(), g_water_refused.load(),
+             pipelineStats.known_water.load(), pipelineStats.water_clones.load(), pipelineStats.water_refused.load(),
              w_why.empty() ? "" : " (last: ", w_why.empty() ? "" : (w_why + ")").c_str(),
-             static_cast<unsigned long long>(g_water_early_binds.load()));
+             static_cast<unsigned long long>(ReadCommandListCounters().water_early_binds.load()));
     g_part.Log(reshade::log::level::info, line);
     last_wdraws = wd;
     last_wpasses = wp;
@@ -676,6 +676,8 @@ void ReportSceneFit() {
 }
 
 void ReportIndirectLight() {
+  const auto& indirectStats = ReadIndirectCounters();
+  const auto& pipelineStats = ReadPipelineCounters();
   char line[2048];
   static uint64_t last_dispatches = 0, last_passes = 0, last_skipped = 0, last_binds = 0;
   std::string gi_why, refused_why;
@@ -684,8 +686,8 @@ void ReportIndirectLight() {
     gi_why = g_gi_skip_why;
     refused_why = g_composite_why;
   }
-  const uint64_t dispatches = g_sample_gi_dispatches.load(), passes = g_gi_passes.load(), skipped = g_gi_skipped.load(),
-                 binds = g_clone_binds.load();
+  const uint64_t dispatches = g_sample_gi_dispatches.load(), passes = indirectStats.gi_passes.load(),
+                 skipped = indirectStats.gi_skipped.load(), binds = ReadCommandListCounters().clone_binds.load();
   if (skipped == last_skipped) gi_why.clear();
   snprintf(line, sizeof(line),
            "Ambient light %s (%s): SampleGI's dispatches %llu, our passes %llu, skipped %llu%s%s; "
@@ -698,8 +700,9 @@ void ReportIndirectLight() {
            static_cast<unsigned long long>(passes - last_passes),
            static_cast<unsigned long long>(skipped - last_skipped),
            gi_why.empty() ? "" : " (last: ", gi_why.empty() ? "" : (gi_why + ")").c_str(),
-           static_cast<unsigned long long>(binds - last_binds), g_known_composites.load(), g_composite_clones.load(),
-           g_composite_refused.load(), refused_why.empty() ? "" : ": ", refused_why.c_str(), g_known_sample_gi.load());
+           static_cast<unsigned long long>(binds - last_binds), pipelineStats.known_composites.load(),
+           g_composite_clones.load(), pipelineStats.composite_refused.load(), refused_why.empty() ? "" : ": ",
+           refused_why.c_str(), pipelineStats.known_sample_gi.load());
   std::string gi_line = line;
   // The sky our rays find (sky.hpp), and the view.
   if (g_gi_ready && g_sky_known.load(std::memory_order_relaxed)) {
@@ -752,14 +755,18 @@ void ReportIndirectLight() {
 }
 
 void ReportDirectLight() {
+  const auto& lightingStats = ReadLightingCounters();
+  const auto& environmentStats = ReadEnvironmentCounters();
+  const auto& indirectStats = ReadIndirectCounters();
   char line[2048];
-  if (Profile().Path() || g_direct_passes.load(std::memory_order_relaxed) > 0 ||
-      g_direct_skipped.load(std::memory_order_relaxed) > 0) {
+  if (Profile().Path() || indirectStats.direct_passes.load(std::memory_order_relaxed) > 0 ||
+      indirectStats.direct_skipped.load(std::memory_order_relaxed) > 0) {
     static uint64_t last_dir_p = 0, last_dir_s = 0, last_sk_ll = 0, last_sk_lp = 0, last_sk_sl = 0;
-    const uint64_t dp = g_direct_passes.load(), ds = g_direct_skipped.load(), sll = g_skipped_local_lights.load(),
-                   slp = g_skipped_local_projections.load(), ssl = g_skipped_sun_lights.load();
+    const uint64_t dp = indirectStats.direct_passes.load(), ds = indirectStats.direct_skipped.load(),
+                   sll = lightingStats.skipped_local_lights.load(),
+                   slp = lightingStats.skipped_local_projections.load(), ssl = lightingStats.skipped_sun_lights.load();
     static uint64_t last_late = 0;
-    const uint64_t late = g_direct_judged_late.load();
+    const uint64_t late = lightingStats.direct_judged_late.load();
     std::string dir_why, late_why;
     {
       std::lock_guard lock(g_direct_mutex);
@@ -777,8 +784,9 @@ void ReportDirectLight() {
              : DirectLightsWanted() == 1u ? "on for ray tracing's lamps"
                                           : "on for ray tracing's lamps and sun",
              dp - last_dir_p, ds - last_dir_s, dir_why.empty() ? "" : " — ", dir_why.c_str(), sll - last_sk_ll,
-             slp - last_sk_lp, ssl - last_sk_sl, late - last_late, late_why.c_str(), g_direct_judged_first.load(),
-             g_marks_coloured.load(), g_marks.load());
+             slp - last_sk_lp, ssl - last_sk_sl, late - last_late, late_why.c_str(),
+             lightingStats.direct_judged_first.load(), environmentStats.marks_coloured.load(),
+             environmentStats.marks.load());
     g_part.Log(reshade::log::level::info, line);
     last_late = late;
     last_dir_p = dp;
@@ -790,6 +798,8 @@ void ReportDirectLight() {
 }
 
 void ReportReflections() {
+  const auto& indirectStats = ReadIndirectCounters();
+  const auto& pipelineStats = ReadPipelineCounters();
   char line[2048];
   // Stage 6's reflections: the game's SSR draws, our rays at SampleGI and the rest at the composite, those skipped.
   static uint64_t last_ssr = 0, last_rays = 0, last_joint = 0, last_resolves = 0, last_skipped = 0, last_emissive = 0;
@@ -799,9 +809,10 @@ void ReportReflections() {
     reflect_why = g_reflections_skip_why;
     specular_why = g_specular_why;
   }
-  const uint64_t joint = g_joint_passes.load();
-  const uint64_t ssr = g_ssr_draws.load(), rays = g_reflection_rays.load(), resolves = g_reflection_resolves.load(),
-                 skipped = g_reflections_skipped.load(), emissive_p = g_emissive_passes.load();
+  const uint64_t joint = indirectStats.joint_passes.load();
+  const uint64_t ssr = ReadLightingCounters().ssr_draws.load(), rays = indirectStats.reflection_rays.load(),
+                 resolves = indirectStats.reflection_resolves.load(),
+                 skipped = indirectStats.reflections_skipped.load(), emissive_p = g_emissive_passes.load();
   if (skipped == last_skipped) reflect_why.clear();
   snprintf(
       line, sizeof(line),
@@ -816,9 +827,10 @@ void ReportReflections() {
       static_cast<unsigned long long>(emissive_p - last_emissive), static_cast<unsigned long long>(ssr - last_ssr),
       static_cast<unsigned long long>(rays - last_rays), static_cast<unsigned long long>(resolves - last_resolves),
       static_cast<unsigned long long>(skipped - last_skipped),
-      reflect_why.empty() ? "" : " (last: ", reflect_why.empty() ? "" : (reflect_why + ")").c_str(), g_known_ssr.load(),
-      g_specular_clones.load(), g_specular_refused.load(), specular_why.empty() ? "" : ": ", specular_why.c_str(),
-      static_cast<unsigned long long>(joint - last_joint), static_cast<unsigned long long>(g_ssr_unmoved.exchange(0)));
+      reflect_why.empty() ? "" : " (last: ", reflect_why.empty() ? "" : (reflect_why + ")").c_str(),
+      pipelineStats.known_ssr.load(), g_specular_clones.load(), pipelineStats.specular_refused.load(),
+      specular_why.empty() ? "" : ": ", specular_why.c_str(), static_cast<unsigned long long>(joint - last_joint),
+      static_cast<unsigned long long>(g_ssr_unmoved.exchange(0)));
   g_part.Log(reshade::log::level::info, line);
   last_ssr = ssr;
   last_joint = joint;
@@ -829,13 +841,17 @@ void ReportReflections() {
 }
 
 void ReportReplacedPasses() {
+  const auto& lightingStats = ReadLightingCounters();
   char line[2048];
   // The game's passes ours replace (docs/plan.md, "The game's passes ours replace" and "..., as the default"): the
   // draws recorded under our scene's fit predicate (skipped where it fits), and the shadow maps' test.
   static uint64_t last[6] = {};
-  const uint64_t skips[6] = {g_skipped_ssr.load(),          g_skipped_ao_draws.load(),
-                             g_skipped_ao_resolves.load(),  g_skipped_sun_projections.load(),
-                             g_skipped_shadow_draws.load(), g_skipped_shadow_dispatches.load()};
+  const uint64_t skips[6] = {lightingStats.skipped_ssr.load(),
+                             lightingStats.skipped_ao_draws.load(),
+                             lightingStats.skipped_ao_resolves.load(),
+                             lightingStats.skipped_sun_projections.load(),
+                             ReadDrawCounters().skipped_shadow_draws.load(),
+                             ReadEnvironmentCounters().skipped_shadow_dispatches.load()};
   bool moved = false;
   for (int i = 0; i < 6; ++i) moved = moved || skips[i] != last[i];
   const uint32_t shadows = g_skip_shadows.load(std::memory_order_relaxed);
@@ -851,13 +867,15 @@ void ReportReplacedPasses() {
              static_cast<unsigned long long>(skips[0] - last[0]), static_cast<unsigned long long>(skips[1] - last[1]),
              static_cast<unsigned long long>(skips[2] - last[2]), static_cast<unsigned long long>(skips[3] - last[3]),
              shadow_maps[std::min(shadows, 3u)], static_cast<unsigned long long>(skips[4] - last[4]),
-             static_cast<unsigned long long>(skips[5] - last[5]), g_known_ao_mains.load());
+             static_cast<unsigned long long>(skips[5] - last[5]), ReadPipelineCounters().known_ao_mains.load());
     g_part.Log(reshade::log::level::info, line);
   }
   for (int i = 0; i < 6; ++i) last[i] = skips[i];
 }
 
 void ReportLamps() {
+  const auto& lightingStats = ReadLightingCounters();
+  const auto& pipelineStats = ReadPipelineCounters();
   char line[2048];
   // Stage 5's lamps: the window's most drawn and kept, the drops, the draws and reads.
   static uint64_t last_lamp_draws = 0, last_failed = 0;
@@ -875,7 +893,7 @@ void ReportLamps() {
              static_cast<unsigned long long>(patterns), static_cast<unsigned long long>(missed));
     g_part.Log(reshade::log::level::info, line);
   }
-  const uint64_t draws = g_lamp_draws.load(), failed = g_lamp_reads_failed.load();
+  const uint64_t draws = lightingStats.lamp_draws.load(), failed = lightingStats.lamp_reads_failed.load();
   if (draws != last_lamp_draws || w.updates != 0) {
     snprintf(
         line, sizeof(line),
@@ -900,8 +918,8 @@ void ReportLamps() {
         ff7rt::lamps::Settings{}.keep_seconds, w.dropped_old, w.over, w.no_frustum, logged, w.most_lifted, w.strongest,
         w.white, w.most_found, w.most_copies, w.scans, w.most_cells, w.asked, w.environments, w.props, w.with_copies,
         w.grid_entries, w.grid_most, w.grid_most_own, w.grid_most_lifted, w.grid_cell, w.grid_near, w.grid_near_lifted,
-        static_cast<int>(w.grid_near_side), w.grid_coarsened, w.grid_none, g_known_local_lights.load(),
-        g_local_light_layouts_unknown.load());
+        static_cast<int>(w.grid_near_side), w.grid_coarsened, w.grid_none, pipelineStats.known_local_lights.load(),
+        pipelineStats.local_light_layouts_unknown.load());
     g_part.Log(reshade::log::level::info, line);
   }
   last_lamp_draws = draws;

@@ -1,9 +1,19 @@
 // Character and prop draw capture, caster tracking, and OnDraw / OnDrawIndexed entry points.
 // SPDX-License-Identifier: MIT
 
+#include "addon_counters.hpp"
 #include "addon_passes_internal.hpp"
+#include "shadow_casters.hpp"
 
 namespace ff7rt::addon {
+
+namespace {
+DrawCounters g_draw_counters;
+}  // namespace
+
+const DrawCounters& ReadDrawCounters() {
+  return g_draw_counters;
+}
 
 namespace {
 
@@ -19,51 +29,19 @@ uint64_t SectionKey(uint64_t index_buffer, uint64_t first_byte, uint32_t index_c
   return h;
 }
 
-// Lock-free: whether g_caster_table holds the section; unknown where it may have had no room for it.
-enum class Listed : uint8_t { kNo, kYes, kUnknown };
-Listed InCasterTable(uint64_t key) {
-  const uint64_t k = key != 0 ? key : 1;
-  size_t idx = static_cast<size_t>(k ^ (k >> 30)) & kCasterTableMask;
-  for (size_t probe = 0; probe < 64; ++probe) {
-    const uint64_t held = g_caster_table[idx].load(std::memory_order_acquire);
-    if (held == k) return Listed::kYes;
-    if (held == 0) return g_caster_table_overflow.load(std::memory_order_acquire) ? Listed::kUnknown : Listed::kNo;
-    idx = (idx + 1) & kCasterTableMask;
-  }
-  return Listed::kUnknown;
-}
+ShadowCasters casters;
 
 void NoteCaster(const CommandListData& data, uint32_t first_index, uint32_t index_count) {
   const CommandListData::VertexBuffer& ib = data.index_buffer;
   if (ib.buffer == 0) return;
   const uint64_t key = SectionKey(ib.buffer, ib.offset + uint64_t{first_index} * ib.stride, index_count);
-  ++g_caster_draws;
-  if (InCasterTable(key) == Listed::kYes) return;
-  std::lock_guard lock(g_casters_mutex);
-  if (!g_casters.insert(key).second) return;
-  const uint64_t k = key != 0 ? key : 1;
-  size_t idx = static_cast<size_t>(k ^ (k >> 30)) & kCasterTableMask;
-  size_t probe = 0;
-  for (; probe < 64 && g_caster_table[idx].load(std::memory_order_relaxed) != 0; ++probe)
-    idx = (idx + 1) & kCasterTableMask;
-  if (probe < 64) g_caster_table[idx].store(k, std::memory_order_release);
-  else g_caster_table_overflow.store(true, std::memory_order_release);
-  g_casters_nonempty.store(true, std::memory_order_release);
-}
-
-// Whether a shadow pass has drawn the section; before the first shadow pass everything casts.
-bool Casts(uint64_t key) {
-  if (!g_casters_nonempty.load(std::memory_order_acquire)) return true;
-  const Listed listed = InCasterTable(key);
-  if (listed != Listed::kUnknown) return listed == Listed::kYes;
-  std::lock_guard lock(g_casters_mutex);
-  return g_casters.count(key) != 0;
+  ++g_draw_counters.caster_draws;
+  casters.Record(key);
 }
 
 void SkipDraw(const char* why) {
-  ++g_draws_skipped;
-  std::lock_guard lock(g_draw_skip_mutex);
-  g_draw_skip_why = why;
+  ++g_draw_counters.draws_skipped;
+  g_draw_counters.draw_skip_reason.Set(why);
 }
 
 void ResolveBuffer(CommandListData::VertexBuffer& vb) {
@@ -122,9 +100,9 @@ void RecordDraw(command_list* cmd_list, CommandListData& data, uint32_t index_co
   r.body = l.of_body();
   r.one_sided = l.one_sided;
   r.material = data.current.material;
-  r.casts = shadow || Casts(mesh);
+  r.casts = shadow || casters.Casts(mesh);
   if (!g_manager.TakesDraw(r.casts, r.skinned)) {
-    ++g_draws_noncasting_left_out;
+    ++g_draw_counters.draws_noncasting_left_out;
     return;
   }
   g.indices = ib.gpu_va + (first & ~uint64_t{3});
@@ -266,10 +244,10 @@ void RecordDraw(command_list* cmd_list, CommandListData& data, uint32_t index_co
                    l.strands_at};
   }
   g_manager.AtDraw(&data.work, r);
-  ++g_draws_recorded;
-  if (shadow) ++g_draws_shadow;
-  if (!r.casts) ++g_draws_not_casting;
-  if (r.masked) ++g_draws_masked;
+  ++g_draw_counters.draws_recorded;
+  if (shadow) ++g_draw_counters.draws_shadow;
+  if (!r.casts) ++g_draw_counters.draws_not_casting;
+  if (r.masked) ++g_draw_counters.draws_masked;
 }
 
 }  // namespace
@@ -325,12 +303,12 @@ bool OnDrawIndexed(command_list* cmd_list, uint32_t index_count, uint32_t instan
   bool skip = false;
   if (shadow) {
     NoteCaster(*data, first_index, index_count);
-    if (data->current.draw == Draw::none) ++g_shadow_draws_other;
+    if (data->current.draw == Draw::none) ++g_draw_counters.shadow_draws_other;
     skip = SkipShadow(cmd_list, *data);
-    if (skip) ++g_skipped_shadow_draws;
+    if (skip) ++g_draw_counters.skipped_shadow_draws;
   }
   if (data->current.draw == Draw::none) return skip;
-  ++g_draws[static_cast<int>(data->current.draw)];
+  ++g_draw_counters.draws[static_cast<int>(data->current.draw)];
   // The base pass draws into the G-buffer (seven targets); the shadow passes (ShadowDepthPass) draw every caster near
   // enough to shadow the picture, in view and out of it, with the base pass's View frame and translation
   // (docs/recon.md, "The sun's shadow passes' draws"); prepass and velocity draws bind at most one target and no
@@ -338,6 +316,14 @@ bool OnDrawIndexed(command_list* cmd_list, uint32_t index_count, uint32_t instan
   if (g_manager_ready && data->usable && (data->render_targets >= 4 || shadow) && g_manager.WantsDraws())
     RecordDraw(cmd_list, *data, index_count, instance_count, first_index, vertex_offset, first_instance, shadow);
   return skip;
+}
+
+size_t CasterCount() {
+  return casters.Count();
+}
+
+void ResetDrawCasters() {
+  casters.Reset();
 }
 
 }  // namespace ff7rt::addon

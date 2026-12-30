@@ -40,6 +40,7 @@
 #include "lamps.hpp"
 #include "lighting_profile.hpp"
 #include "mist.hpp"
+#include "pipeline_registry.hpp"
 #include "probes.hpp"
 #include "reflections.hpp"
 #include "screen_pass.hpp"
@@ -187,7 +188,7 @@ inline float g_ao_normal_bias = ff7rt::screen::kDefaultAoBias, g_ao_normal_scale
 inline std::atomic<bool> g_gi_ready{false};
 
 // Stage 5: the composite's pipelines (patched into a clone, or refused: the last reason) and SampleGI's pipelines.
-inline std::atomic<uint32_t> g_known_composites{0}, g_composite_clones{0}, g_composite_refused{0}, g_known_sample_gi{0};
+inline std::atomic<uint32_t> g_composite_clones{0};
 
 // DDGI probe cascades (probes.hpp): far-field bounce cache for PathIndirect/HybridRr, and direct ambient source on
 // Low quality or RrForm=0. ProbesAoSpacing scales AO radius while probes light the picture directly.
@@ -259,10 +260,8 @@ inline uint32_t g_reflections_size[2] = {};  // the view rect they were made for
 // The game's SSR pipelines known, their draws, those of them whose shader reads no motion vectors (ours then have
 // none), our reflections' rays at SampleGI and their resolves at the composite, those skipped (the last reason), the
 // composite clones made with the specular path and those it was refused for (the last reason).
-inline std::atomic<uint32_t> g_known_ssr{0}, g_specular_clones{0}, g_specular_refused{0};
-inline std::atomic<uint64_t> g_joint_passes{0};
-inline std::atomic<uint64_t> g_ssr_draws{0}, g_ssr_unmoved{0}, g_reflection_rays{0}, g_reflection_resolves{0},
-    g_reflections_skipped{0};
+inline std::atomic<uint32_t> g_specular_clones{0};
+inline std::atomic<uint64_t> g_ssr_unmoved{0};
 inline std::mutex g_reflections_mutex;
 inline std::string g_reflections_skip_why, g_specular_why;
 
@@ -338,8 +337,6 @@ inline const char* GlossyFormName(int form) {
 // first). The counts: the game's draws recorded under the predicate, the shadow draws and dispatches skipped.
 inline std::atomic<bool> g_skip_ssr{true}, g_skip_ao{true}, g_skip_sun_projection{true};
 inline std::atomic<uint32_t> g_skip_shadows{0};
-inline std::atomic<uint64_t> g_skipped_ssr{0}, g_skipped_ao_draws{0}, g_skipped_ao_resolves{0},
-    g_skipped_sun_projections{0}, g_skipped_shadow_draws{0}, g_skipped_shadow_dispatches{0};
 // The presents so far (from 1; those that show a new frame of the game's, frame_clock.hpp) and the present at which
 // each of ours last ran (0: never). Ours ran lately when that was this present or one of the last kPresentsLately
 // (lighting_profile.hpp): a pass of ours that stops running gives the game's back after so many (switched off by its
@@ -353,12 +350,7 @@ inline int g_path_traced_key = 0;
 inline std::atomic<bool> g_direct_ready{false}, g_direct_failed{false};
 inline std::atomic<lighting::DirectView> g_direct_view{};
 inline uint32_t g_direct_size[2] = {};
-inline std::atomic<uint64_t> g_direct_passes{0}, g_direct_skipped{0}, g_skipped_local_lights{0},
-    g_skipped_local_projections{0}, g_skipped_sun_lights{0};
-// Path tracing's views judged before the first light it takes from the game, and those judged only after (the reason in
-// g_direct_judge_why, under g_direct_mutex).
-inline std::atomic<uint64_t> g_direct_judged_first{0}, g_direct_judged_late{0};
-inline std::atomic<uint64_t> g_marks{0}, g_marks_coloured{0};  // views marked, and those with their base colour
+
 inline std::mutex g_direct_mutex;
 inline std::string g_direct_skip_why, g_direct_judge_why;
 // Our lighting is noise without Ray Reconstruction (docs/plan.md, stage 8, item 1): off until NPC Motion's runs and
@@ -554,9 +546,7 @@ inline std::atomic<bool> g_rr_fresh{false};
 inline std::atomic<uint32_t> g_since_cut{255};
 inline std::atomic<bool> g_new_shot{false};
 inline std::atomic<uint32_t> g_cut_frame{0xFFFFFFFFu};
-inline std::atomic<uint64_t> g_view_cut_frames{0}, g_jump_cut_frames{0}, g_late_cut_frames{0};
-inline std::atomic<uint64_t> g_updates_at_once{0};  // the cuts' frames that updated the probes at once
-inline std::atomic<int> g_test_cut_in{0};           // presents until it
+inline std::atomic<int> g_test_cut_in{0};  // presents until it
 // Hair pixels (G-buffer B's shading model) where our scene's camera ray finds no character taken as a character's
 // (tests, CaptureSequence toggle hair_kind=1; RecordPixelLight's details bit 7).
 inline std::atomic<bool> g_rr_hair_kind{false};
@@ -656,7 +646,6 @@ inline std::string SunScaleLine(const ff7rt::SunScale& s) {
 
 // Our sun goes by the game's fog regions (sun_scale.hlsli); 0, the toggle sun_scaled: as if there were none.
 inline std::atomic<bool> g_sun_scaled{true};
-inline std::atomic<uint64_t> g_whole_suns{0};  // the game's sun draws without the artists' dimmer (DrawWholeSun)
 
 inline uint64_t Now() {
   LARGE_INTEGER value;
@@ -720,7 +709,6 @@ enum SpikeValue : int {
   kSpikeSearchMs,
   kSpikeValues
 };
-inline std::atomic<uint64_t> g_pipelines_made{0};
 
 struct Timer {
   explicit Timer(CallbackKind k, int light_part = -1) : kind(k), part(light_part), start(Now()) {}
@@ -850,29 +838,7 @@ struct PipelineInfo {
   ff7r::Binding blur_reads{0xFF, 0}, blur_flat{0xFF, 0}, blur_tile{0xFF, 0}, blur_globals{0xFF, 0};
 };
 
-inline std::shared_mutex g_pipelines_mutex;
-
-inline std::unordered_map<uint64_t, PipelineInfo> g_pipelines;
-inline std::atomic<uint64_t> g_pipelines_generation{1};  // bumped on insert/erase to invalidate per-list caches
-
-inline std::atomic<uint32_t> g_known_passes[ff7rt::kPassKinds];
-
-inline std::atomic<uint32_t> g_known_draws[3];
-
-inline std::atomic<uint32_t> g_known_shadow_depth{0};
-
-inline std::atomic<uint32_t> g_known_sun_projections{0}, g_known_sun_lights{0}, g_sun_layouts_unknown{0};
-
-inline std::atomic<uint32_t> g_known_ao_resolves{0}, g_known_ao_readers{0}, g_ao_layouts_unknown{0};
-inline std::atomic<uint32_t> g_known_ao_mains{0};  // the game's AO main draw's pipelines (skip_ao)
-
-inline std::atomic<uint32_t> g_unmatched{0};  // shaders with an environment pass's names whose declarations differ
-
-inline std::mutex g_unmatched_mutex;
-
-inline std::string g_unmatched_why;
-
-inline std::atomic<uint32_t> g_draw_layouts_unknown{0};
+const PipelineRegistry<PipelineInfo>& Pipelines();
 
 struct RootBuffer {
   descriptor_type type = descriptor_type::sampler;  // sampler = not set
@@ -910,15 +876,7 @@ struct __declspec(uuid("3f8c2b6e-91d4-4a7e-b5c0-6e2d8a4f1c97")) CommandListData 
   PipelineInfo current;
   bool current_known = false;
   uint64_t current_pipeline = 0;
-  // Direct-mapped per-list pipeline lookup cache (invalidated when g_pipelines_generation changes).
-  uint64_t pipeline_cache_gen = 0;
-  struct PipelineCacheEntry {
-    uint64_t handle = 0;
-    bool known = false;
-    PipelineInfo info;
-  };
-  static constexpr size_t kPipelineCacheMask = 15;
-  PipelineCacheEntry pipeline_cache[kPipelineCacheMask + 1];
+  PipelineRegistry<PipelineInfo>::Cache pipeline_cache;
   // Per-list descriptor heap GPU-handle range cache (avoids ReShade's locked get_descriptor_heap_offset per draw).
   struct HeapRange {
     ID3D12DescriptorHeap* heap = nullptr;
@@ -1051,104 +1009,19 @@ inline CommandListData* DataOf(command_list* cmd_list) {
   return ff7r::OwnData<CommandListData>::Of(cmd_list);
 }
 
-inline std::atomic<uint64_t> g_runs[ff7rt::kPassKinds];
-
-inline std::atomic<uint64_t> g_draws[3];
-
-inline std::atomic<uint64_t> g_restores{0};
-
-// Replays of kept mesh pass surveys before a compute dispatch of the game's (ReplayKept, addon_passes_env.cpp) that
-// recorded work and put the game's compute state back.
-inline std::atomic<uint64_t> g_replays{0};
-// Surveyed batches whose count of groups was read (all of them are taken), and those it was not (the drawn ones alone).
-inline std::atomic<uint64_t> g_batches_held{0}, g_batches_drawn{0};
-// The last batch whose count was not read (HeldGroups): the pass and the step that failed, its number.
-inline std::atomic<uint64_t> g_batch_unread{0};
-
-inline std::atomic<uint64_t> g_skipped_restore{0};
-
-inline std::atomic<uint64_t> g_skipped_bindings{0};
-
-inline std::mutex g_skip_mutex;
-
-inline std::string g_skip_why;
-
-inline std::atomic<uint64_t> g_view_frames_unread{0};  // Views not CPU-readable (ViewIdentityOf, addon_passes.cpp)
-
-inline std::atomic<uint64_t> g_draws_recorded{0};
-
-inline std::atomic<uint64_t> g_draws_skipped{0};
-
-inline std::atomic<uint64_t> g_draws_not_casting{0};  // recorded draws whose section no shadow pass draws
-
-inline std::atomic<uint64_t> g_draws_shadow{0};  // recorded draws of the shadow passes (casters, in view or not)
-
-inline std::atomic<uint64_t> g_draws_noncasting_left_out{0};  // base pass draws of non-casters with no check wanted
-
-// What casts the game's shadows (docs/recon.md, "What casts the game's shadows"): the sections (index buffer, first
-// index, index count) its shadow depth passes draw. A base pass section none of them drew stays out of our sun's
-// rays, as the game leaves it out of its shadow maps (faces, eyes, lashes, its lamp posts). Kept for the session:
-// a frame's shadow passes may be recorded after its base pass, on other threads.
-inline std::mutex g_casters_mutex;
-
-inline std::unordered_set<uint64_t> g_casters;
-
-// Lock-free open-addressed read cache in front of g_casters (keys are never erased): 0 = empty (section key 0 is put
-// in as 1).
-inline constexpr size_t kCasterTableMask = 16383;
-inline std::atomic<uint64_t> g_caster_table[kCasterTableMask + 1];
-inline std::atomic<bool> g_caster_table_overflow{false};
-inline std::atomic<bool> g_casters_nonempty{false};
-
-inline std::atomic<uint64_t> g_caster_draws{0};
-
-// Shadow depth draws whose pipeline is no character's or prop's (draw_pipelines.hpp), so not taken: in the log, to show
-// a kind of caster we do not take (session 16: every character's, until their shaders were known by BoneMatrices).
-inline std::atomic<uint64_t> g_shadow_draws_other{0};
-
-inline std::atomic<uint64_t> g_draws_masked{0};  // recorded draws given their mask
-
-inline std::mutex g_draw_skip_mutex;
-
-inline std::string g_draw_skip_why;
-
-inline std::atomic<uint64_t> g_sun_projection_draws{0}, g_sun_draws{0}, g_sun_passes{0}, g_sun_skipped{0};
-
-inline std::mutex g_sun_skip_mutex;
-
-inline std::string g_sun_skip_why;
-
-inline std::atomic<uint32_t> g_known_local_projections{0};
-inline std::atomic<uint64_t> g_local_projection_draws{0}, g_local_shadowed_draws{0}, g_local_passes{0},
-    g_local_unshadowed_passes{0}, g_local_skipped{0};
-inline std::mutex g_local_skip_mutex;
-inline std::string g_local_skip_why;
-
-// Stage 3: the game's AO resolves, the first readers after them (our passes run there), our passes, and those skipped.
-inline std::atomic<uint64_t> g_ao_resolves{0}, g_ao_first_readers{0}, g_ao_passes{0}, g_ao_skipped{0};
-
-inline std::mutex g_ao_skip_mutex;
-
-inline std::string g_ao_skip_why;
+size_t CasterCount();
+void ResetDrawCasters();
 
 // Stage 5: SampleGI's dispatches, our passes there, those skipped (the last reason) and the clone's binds.
-inline std::atomic<uint64_t> g_sample_gi_dispatches{0}, g_gi_passes{0}, g_gi_skipped{0}, g_clone_binds{0};
+inline std::atomic<uint64_t> g_sample_gi_dispatches{0};
 // The latest SampleGI pipelines (OnInitPipeline), whose binds count the world's frames before ours start
 // (OnBindPipeline; FollowRayReconstruction reads the count).
-inline std::atomic<uint64_t> g_sample_gi_pipelines[4] = {};
-inline bool IsSampleGiPipeline(uint64_t handle) {
-  if (handle == 0) return false;
-  for (const auto& p : g_sample_gi_pipelines)
-    if (p.load(std::memory_order_relaxed) == handle) return true;
-  return false;
-}
+bool IsSampleGiPipeline(uint64_t handle);
 
 // Stage 5's lamps (docs/plan.md, "Lamps"): the local light pipelines known and refused, their draws and the reads of
 // their uniforms that failed; the kept list (updated at SampleGI's dispatch while the probes light) and the window's
 // most lamps drawn and kept, its drops; the lamps logged once each (at most kLampsLogged); whether the probes light by
 // them (the ini's ProbesLamps).
-inline std::atomic<uint32_t> g_known_local_lights{0}, g_local_light_layouts_unknown{0};
-inline std::atomic<uint64_t> g_lamp_draws{0}, g_lamp_reads_failed{0};
 inline std::atomic<uint64_t> g_patterns_saved{0}, g_patterns_failed{0};
 inline ff7rt::lamps::PatternSlots g_lamp_patterns;  // under g_screen_mutex
 inline std::mutex g_lamps_mutex;
@@ -1228,8 +1101,7 @@ inline std::atomic<int> g_least_size{100};
 inline std::atomic<bool> g_level_shadow_ready{false};
 inline std::atomic<int> g_level_shadow{1};
 inline std::atomic<bool> g_show_level_shadow{false};  // a test (sun_map 3): the sun's pass shows that map's shade alone
-inline std::atomic<uint64_t> g_level_shadow_ran_at{0}, g_level_shadow_copies{0}, g_level_shadow_whole{0},
-    g_level_shadow_skipped{0};
+inline std::atomic<uint64_t> g_level_shadow_ran_at{0};
 inline std::atomic<float> g_level_shadow_from{0}, g_level_shadow_over{0};
 inline std::mutex g_level_shadow_mutex;
 inline std::string g_level_shadow_why;
@@ -1244,8 +1116,6 @@ inline ID3D12Resource* LevelShadowMap() {
 
 // Ray-traced water reflections (water.hpp, water_patch.hpp).
 inline std::atomic<bool> g_water_ready{false};
-inline std::atomic<uint32_t> g_known_water{0}, g_water_clones{0}, g_water_refused{0};
-inline std::atomic<uint64_t> g_water_early_binds{0}, g_water_draws{0}, g_water_passes{0}, g_water_skipped{0};
 inline std::mutex g_water_mutex;
 inline std::string g_water_why, g_water_skip_why;
 inline ff7rt::gi::LightInputs g_water_last_in;
@@ -1257,16 +1127,14 @@ inline uint64_t g_water_present = 0;
 // for a frame nobody reads). The capture toggle sss_guide (tests) switches it: off, none is given.
 inline std::atomic<bool> g_sss_ready{false};
 inline std::atomic<bool> g_sss_guide{true};
-inline std::atomic<uint32_t> g_known_subsurface{0};
-inline std::atomic<uint64_t> g_sss_draws{0}, g_sss_passes{0}, g_sss_skipped{0};
+inline std::atomic<uint64_t> g_sss_draws{0};
 inline std::atomic<uint64_t> g_sss_asked_at{~uint64_t{0}};
 constexpr uint64_t kSssAskedDraws = 8;
 // Ray Reconstruction's guide for the game's blurs before it (blur_guide.hpp): what they start from is kept while NPC
 // Motion asks for the guide at each evaluation (FF7RT_BlurGuide). The capture toggle blur_guide (tests) switches it.
 inline std::atomic<bool> g_blur_ready{false};
 inline std::atomic<bool> g_blur_guide{true};
-inline std::atomic<uint32_t> g_known_blurs[2];  // the depth of field's and the motion blur's pipelines
-inline std::atomic<uint64_t> g_blurs_kept[2], g_blur_guides{0}, g_blur_skipped{0};
+inline std::atomic<uint64_t> g_blur_guides{0}, g_blur_skipped{0};
 // The game's motion blur after Ray Reconstruction instead of before it (motion_blur.hpp): kept at the game's draw, made
 // again where NPC Motion asks (FF7RT_BeforeMotionBlur, FF7RT_MotionBlur). The capture toggle blur_after (tests)
 // switches it.

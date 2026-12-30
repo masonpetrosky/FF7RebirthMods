@@ -37,6 +37,17 @@ the harness, both Combined variants and all six standalone add-ons. Missing outp
 Ninja inputs fail the load checks. Rebuild with `./tools/check_fast.ps1 -Build`. Windows also
 runs installer rollback tests in a temporary directory. CI runs synthetic marker tests on Linux. Release tags must pass both CI jobs before publication.
 
+### Renderer checks without the game
+
+On Windows, `./tools/check_fast.ps1 -Build` includes the native capture and device startup tests.
+On Linux, run `bash RayTracing/tools/test_state.sh` from the repository root with a C++20
+compiler and pthreads. Set `CXX` to select another compiler. These tests use synthetic keys,
+pipeline handles and frame numbers. They need no SDK downloads or capture files.
+
+See the [runtime ownership table](../RayTracing/docs/map.md#runtime-ownership) before adding
+shared state. Keep writable counters in the pass that records them. A reporting function
+reads each counter independently, so a set of readings can span concurrent draw calls.
+
 ## Installer recovery
 
 Use PowerShell 7 with the game closed. `tools/install.ps1 -WithDxc -WhatIf` previews the two

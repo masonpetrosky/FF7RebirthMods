@@ -9,6 +9,7 @@
   'build\RayTracing\flat_table_test.exe',
   'build\RayTracing\lighting_profile_test.exe',
   'build\RayTracing\pass_times_test.exe',
+  'build\RayTracing\capture_state_test.exe',
   'build\RayTracing\device_startup_test.exe',
   'build\RayTracing\wind_views_test.exe',
   'build\common\background_test.exe',

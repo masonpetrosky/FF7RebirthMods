@@ -336,6 +336,7 @@ void OnDestroyDevice(device* dev) {
       g_lamp_patterns = {};
     }
     g_manager.Shutdown();
+    ResetDrawCasters();
     ff7rt::survey::Shutdown();
     g_gi_ready = false;
     g_level_shadow_ready = false;

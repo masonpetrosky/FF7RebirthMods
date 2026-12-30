@@ -10,6 +10,11 @@ in `src/capture_submission.cpp`, and timings, DRED and reporting in `src/capture
 |---|---|
 | Device selection, frame dispatch and callback registration | `src/addon.cpp` |
 | Worker startup, join and device teardown | `src/device_startup.hpp`, exercised by `tests/device_startup_test.cpp` |
+| Pipeline registration, water compilation and handle reuse | [Registry](../src/pipeline_registry.hpp) owned by [pipeline callbacks](../src/addon_pipelines.cpp). [Command lists](../src/addon_lists.cpp) keep copies until the registry generation changes. |
+| Caster membership | [ShadowCasters](../src/shadow_casters.hpp) lives in the draw pass. Device shutdown clears its address cache. |
+| Deferred buffer reuse | [Allocator](../src/capture_allocation.hpp) receives the current frame and sorted pending frames. Group eviction stays in the manager. |
+| Recording counters | [Counter views](../src/addon_counters.hpp) expose read-only totals. Each producer holds its own writable instance and skip reasons. |
+| CPU-only renderer checks | [Capture state tests](../tests/capture_state_test.cpp) and [device startup tests](../tests/device_startup_test.cpp). Linux runs `tools/test_state.sh`. |
 | Runtime configuration and initialization | `src/addon_runtime.hpp`, `src/addon_settings.cpp` |
 | Capture sequence overrides | `src/capture_toggles.cpp` |
 | Per-frame measurements, reporting and diagnostic file queue | `src/addon_diagnostics.cpp`, `src/file_writer.hpp` |

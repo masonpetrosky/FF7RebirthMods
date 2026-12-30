@@ -277,6 +277,50 @@ void Manager::Impl::ProcessBulk(Slot& s, const survey::SurveyRecord* record) {
 // ---------------------------------------------------------------------------------------------------------------
 // The present and the log
 
+bool Manager::Impl::MemoryShort() const {
+  if (short_of_room_) return true;
+  for (const Allocator* a :
+       {&copies_alloc_, &work_alloc_, &soup_alloc_, &blas_alloc_, &records_alloc_, &mask_alloc_, &albedo_alloc_})
+    if (a->total() != 0 && a->free_bytes() * 100 < a->total() * settings_.keep_free_percent) return true;
+  return false;
+}
+
+void Manager::Impl::DropReplaced() {
+  uint64_t oldest = 0;  // the kept group unseen the longest
+  uint64_t oldest_frame = ~uint64_t{0};
+  kept_groups_ = 0;
+  for (auto it = groups_.begin(); it != groups_.end();) {
+    Group& g = it->second;
+    if (g.replaced_frame == 0 || frame_ - g.last_frame < kReplacedFrames ||
+        frame_ - g.replaced_frame < kReplacedFrames) {
+      ++it;
+      continue;
+    }
+    if (g.active.stage == Stage::kComplete) {
+      if (frame_ - g.last_frame < settings_.keep_unseen_frames) {
+        ++kept_groups_;
+        if (g.last_frame < oldest_frame) {
+          oldest_frame = g.last_frame;
+          oldest = it->first;
+        }
+        ++it;
+        continue;
+      }
+      stats_.kept_dropped_age += settings_.keep_unseen_frames != 0;
+    }
+    Drop(g);
+    it = groups_.erase(it);
+  }
+  if (kept_groups_ != 0 && MemoryShort()) {
+    const auto it = groups_.find(oldest);
+    Drop(it->second);
+    groups_.erase(it);
+    --kept_groups_;
+    ++stats_.kept_dropped_room;
+  }
+  short_of_room_ = false;
+}
+
 // Requests waiting less than stuck_frames get every dispatch of their kind; older ones (their group out of view) only
 // the surveys of every dispatch.
 void Manager::Impl::UpdateWants() {

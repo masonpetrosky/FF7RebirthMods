@@ -4,6 +4,7 @@
 
 #include <wrl/client.h>
 
+#include "addon_counters.hpp"
 #include "addon_passes_internal.hpp"
 #include "blur_guide.hpp"
 #include "compute.hpp"
@@ -15,27 +16,32 @@
 
 namespace ff7rt::addon {
 
+namespace {
+LightingCounters g_lighting_counters;
+}  // namespace
+
+const LightingCounters& ReadLightingCounters() {
+  return g_lighting_counters;
+}
+
 using ff7rt::gpu_crash::Mark;
 using ff7rt::gpu_crash::Marker;
 
 namespace {
 
 void SkipSun(const std::string& why) {
-  ++g_sun_skipped;
-  std::lock_guard lock(g_sun_skip_mutex);
-  g_sun_skip_why = why;
+  ++g_lighting_counters.sun_skipped;
+  g_lighting_counters.sun_skip_reason.Set(why);
 }
 
 void SkipAo(const std::string& why) {
-  ++g_ao_skipped;
-  std::lock_guard lock(g_ao_skip_mutex);
-  g_ao_skip_why = why;
+  ++g_lighting_counters.ao_skipped;
+  g_lighting_counters.ao_skip_reason.Set(why);
 }
 
 void SkipLocal(const std::string& why) {
-  ++g_local_skipped;
-  std::lock_guard lock(g_local_skip_mutex);
-  g_local_skip_why = why;
+  ++g_lighting_counters.local_skipped;
+  g_lighting_counters.local_skip_reason.Set(why);
 }
 
 // A plain 2D texture (one sample, one layer) behind a render target view, or null.
@@ -55,7 +61,7 @@ ID3D12Resource* PlainTarget(device* dev, uint64_t rtv) {
 // 2D format is taken, in case another add-on such as RenoDX upgraded it: the pass makes a pipeline per format), in
 // RENDER_TARGET now.
 void NoteAttenuation(command_list* cmd_list, CommandListData& data) {
-  ++g_sun_projection_draws;
+  ++g_lighting_counters.sun_projection_draws;
   if (data.rtv_count == 0) return;
   ID3D12Resource* texture = PlainTarget(cmd_list->get_device(), data.rtvs[0]);
   if (texture == nullptr) return;
@@ -67,7 +73,7 @@ void NoteAttenuation(command_list* cmd_list, CommandListData& data) {
 // A local-light shadow projection draw (mask 0xC writing .z/.w of LightAttenuationTexture right before a shadowed
 // local-light draw): captures the attenuation texture and marks the very next local-light draw as shadowed (Tier 1).
 void NoteLocalProjection(command_list* cmd_list, CommandListData& data) {
-  ++g_local_projection_draws;
+  ++g_lighting_counters.local_projection_draws;
   if (data.rtv_count == 0) return;
   ID3D12Resource* texture = PlainTarget(cmd_list->get_device(), data.rtvs[0]);
   if (texture == nullptr) return;
@@ -79,7 +85,7 @@ void NoteLocalProjection(command_list* cmd_list, CommandListData& data) {
 // The game's AO resolve (stage 3): its render target 0 is the AO texture (R8 in Kalm; any single-sample 2D format is
 // taken), in RENDER_TARGET now, written over the resolve's viewport. Our AO pass is due at the next reader.
 void NoteAoResolve(command_list* cmd_list, CommandListData& data) {
-  ++g_ao_resolves;
+  ++g_lighting_counters.ao_resolves;
   if (data.rtv_count == 0 || data.viewport_count == 0) return;
   ID3D12Resource* texture = PlainTarget(cmd_list->get_device(), data.rtvs[0]);
   if (texture == nullptr) return;
@@ -134,7 +140,7 @@ void CopyLevelShadow(command_list* cmd_list, CommandListData& data) {
   const int mode = g_level_shadow.load(std::memory_order_relaxed);
   if (!g_level_shadow_ready.load(std::memory_order_relaxed) || mode == 0 || (!SunOn() && !NeedsProbes())) return;
   const auto skip = [](std::string why) {
-    ++g_level_shadow_skipped;
+    ++g_lighting_counters.level_shadow_skipped;
     std::lock_guard lock(g_level_shadow_mutex);
     g_level_shadow_why = std::move(why);
   };
@@ -186,12 +192,12 @@ void CopyLevelShadow(command_list* cmd_list, CommandListData& data) {
   g_level_shadow_ran_at.store(g_presents.load(std::memory_order_relaxed), std::memory_order_relaxed);
   g_level_shadow_from.store(fade.from, std::memory_order_relaxed);
   g_level_shadow_over.store(1 / fade.by, std::memory_order_relaxed);
-  ++g_level_shadow_copies;
+  ++g_lighting_counters.level_shadow_copies;
   {
     std::lock_guard whose(g_level_shadow_mutex);
     for (int i = 0; i < 3; ++i) g_level_shadow_along[i] = static_cast<float>(light.to_map[2][i]);
   }
-  if (follower.begun() != begun) ++g_level_shadow_whole;
+  if (follower.begun() != begun) ++g_lighting_counters.level_shadow_whole;
 }
 
 void SaveLightGraphics(const CommandListData& data, ff7rt::screen::GameState* out_game) {
@@ -515,7 +521,7 @@ bool CaptureLampPattern(command_list* cmd_list, CommandListData& data, const ff7
 // game's upload ring, its lamp kept for this list's SampleGI (and returned for AtLocalLight without a second read).
 bool NoteLamp(command_list* cmd_list, CommandListData& data, ff7rt::lamps::GameUniforms* out_uniforms,
               ff7rt::lamps::Lamp* out_lamp) {
-  ++g_lamp_draws;
+  ++g_lighting_counters.lamp_draws;
   const ff7r::Binding& u = data.current.light_uniforms;
   uint32_t param = data.lamp_bind_param;
   if (data.lamp_bind_pipeline != data.current_pipeline || data.lamp_bind_layout != data.graphics.layout.handle) {
@@ -531,7 +537,7 @@ bool NoteLamp(command_list* cmd_list, CommandListData& data, ff7rt::lamps::GameU
   ff7rt::lamps::Lamp lamp;
   if (param >= data.graphics.buffers.size() || data.graphics.buffers[param].type != descriptor_type::constant_buffer ||
       !ReadUploaded(data, data.graphics.buffers[param].range, sizeof(uniforms), &uniforms)) {
-    ++g_lamp_reads_failed;
+    ++g_lighting_counters.lamp_reads_failed;
     return false;
   }
   if (!ff7rt::lamps::FromUniforms(uniforms, &lamp)) return false;
@@ -553,7 +559,7 @@ bool NoteLamp(command_list* cmd_list, CommandListData& data, ff7rt::lamps::GameU
 // TranslatedWorldToClip and PreViewTranslation read on the CPU); new lamps logged once each. With ProbesLamps on, the
 // state back for its draw.
 void AtSunDraw(command_list* cmd_list, CommandListData& data) {
-  ++g_sun_draws;
+  ++g_lighting_counters.sun_draws;
   data.sun_drawn_in_list = true;
   data.local_attenuation_pending = false;
   if (!SunOn() || !g_screen_ready || !g_manager_ready || !data.usable) return;
@@ -577,7 +583,7 @@ void AtSunDraw(command_list* cmd_list, CommandListData& data) {
   in.level_alone = g_show_level_shadow.load(std::memory_order_relaxed);
   std::string why;
   if (PassAtLightDraw(cmd_list, data, in, ff7rt::capture::Manager::kSunPass, Marker::kSunPass, &why)) {
-    ++g_sun_passes;
+    ++g_lighting_counters.sun_passes;
     g_sun_ran_at = g_presents.load(std::memory_order_relaxed);
   } else {
     SkipSun(why);
@@ -639,7 +645,7 @@ bool AtLocalLight(command_list* cmd_list, CommandListData& data, bool have_lamp,
   const bool is_shadowed = data.local_attenuation_pending;
   data.local_attenuation_pending = false;
   if (is_shadowed) {
-    ++g_local_shadowed_draws;
+    ++g_lighting_counters.local_shadowed_draws;
     if (!LocalOn() || !g_screen_ready || !g_manager_ready || !data.usable || !have_lamp) return false;
     if ((uniforms.context_bits & 0x20000) == 0) return false;
     const Timer timer(kCbLight, kLightLocal);
@@ -674,7 +680,7 @@ bool AtLocalLight(command_list* cmd_list, CommandListData& data, bool have_lamp,
     in.scissor = scissor;
     std::string why;
     if (PassAtLightDraw(cmd_list, data, in, ff7rt::capture::Manager::kLocalPass, Marker::kLocalPass, &why)) {
-      ++g_local_passes;
+      ++g_lighting_counters.local_passes;
       g_local_ran_at = g_presents.load(std::memory_order_relaxed);
     } else SkipLocal(why);
     return false;
@@ -741,7 +747,7 @@ bool AtLocalLight(command_list* cmd_list, CommandListData& data, bool have_lamp,
     SkipLocal(why);
     return false;
   }
-  ++g_local_unshadowed_passes;
+  ++g_lighting_counters.local_unshadowed_passes;
   g_local_ran_at = g_presents.load(std::memory_order_relaxed);
   return true;
 }
@@ -749,7 +755,7 @@ bool AtLocalLight(command_list* cmd_list, CommandListData& data, bool have_lamp,
 // Stage 6: the game's SSR draw: its render target 0 is the SSR texture the composite reads (R16G16B16A16 in Kalm), in
 // RENDER_TARGET now.
 void NoteSsr(command_list* cmd_list, CommandListData& data) {
-  ++g_ssr_draws;
+  ++g_lighting_counters.ssr_draws;
   if (data.rtv_count == 0) return;
   device* dev = cmd_list->get_device();
   ID3D12Resource* texture = PlainTarget(dev, data.rtvs[0]);
@@ -856,7 +862,7 @@ bool DrawWholeSun(command_list* cmd_list, const CommandListData& data, const ff7
   ff7rt::scene_fit::EndPredicate(list);
   list->SetGraphicsRootConstantBufferView(param, from->GetGPUVirtualAddress() + view->offset);
   turn(D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER, D3D12_RESOURCE_STATE_COMMON);
-  ++g_whole_suns;
+  ++g_lighting_counters.whole_suns;
   return true;
 }
 
@@ -880,7 +886,7 @@ bool AtSubsurfaceDrawImpl(command_list* cmd_list, CommandListData& data, void (*
       asked == ~uint64_t{0} || draw - asked > kSssAskedDraws)
     return false;
   const auto skip = [&](std::string why) {
-    ++g_sss_skipped;
+    ++g_lighting_counters.sss_skipped;
     std::lock_guard lock(g_sss_mutex);
     g_sss_skip_why = std::move(why);
     return false;
@@ -909,7 +915,7 @@ bool AtSubsurfaceDrawImpl(command_list* cmd_list, CommandListData& data, void (*
   if (ff7rt::sss_guide::Record(list, in, &why)) {
     if (compute_set) RestoreCompute(list, data.compute);
     list->SetPipelineState(reinterpret_cast<ID3D12PipelineState*>(data.current_pipeline));
-    ++g_sss_passes;
+    ++g_lighting_counters.sss_passes;
   } else {
     skip(why);  // (nothing of ours was recorded)
   }
@@ -965,7 +971,7 @@ void AtBlur(command_list* cmd_list, CommandListData& data) {
   if (after ? ff7rt::motion_blur::Keep(list, in, present, &why) : ff7rt::blur_guide::Keep(list, sharp, present, &why)) {
     if (compute_set) RestoreCompute(list, data.compute);
     list->SetPipelineState(reinterpret_cast<ID3D12PipelineState*>(data.current_pipeline));
-    ++g_blurs_kept[draw ? 1 : 0];
+    ++g_lighting_counters.blurs_kept[draw ? 1 : 0];
   } else {
     skip(why);  // (nothing of ours was recorded)
   }
@@ -1144,7 +1150,7 @@ bool UpdateLamps(CommandListData& data, const buffer_range& view, D3D12_GPU_VIRT
 // dispatch (the composite) cannot take our pass: the game's AO stays when it reads first.
 void AtAoReader(command_list* cmd_list, CommandListData& data, bool dispatch) {
   data.ao_pending = false;
-  ++g_ao_first_readers;
+  ++g_lighting_counters.ao_first_readers;
   const bool ao = AoOn();
   // Capture emission before the first light even for reflections alone. PT samples the unlit
   // colour later, at its direct-light pass. Never replace the game's AO just to get at materials.
@@ -1183,7 +1189,7 @@ void AtAoReader(command_list* cmd_list, CommandListData& data, bool dispatch) {
     return;
   }
   if (PassAtLightDraw(cmd_list, data, in, ff7rt::capture::Manager::kAoPass, Marker::kAoPass, &why)) {
-    ++g_ao_passes;
+    ++g_lighting_counters.ao_passes;
     g_ao_ran_at = g_presents.load(std::memory_order_relaxed);
   } else {
     SkipAo(why);
@@ -1207,10 +1213,10 @@ void JudgeForLights(command_list* cmd_list, CommandListData& data) {
     ff7rt::screen::RestoreGame(list, game, false, false);
     Mark(list, Marker::kBackToGame);
     data.direct_judged = true;
-    ++g_direct_judged_first;
+    ++g_lighting_counters.direct_judged_first;
     return;
   }
-  ++g_direct_judged_late;
+  ++g_lighting_counters.direct_judged_late;
   std::lock_guard lock(g_direct_mutex);
   g_direct_judge_why = why;
 }
@@ -1266,7 +1272,7 @@ bool AtLightingDraw(command_list* cmd_list, CommandListData& data, const ff7rt::
     if (((g_skip_sun_projection.load(std::memory_order_relaxed) && SunOn() && OursRanLately(g_sun_ran_at)) ||
          skip_sun) &&
         ReplaceWhereFits(cmd_list, data, draw, -1.0f)) {
-      ++g_skipped_sun_projections;
+      ++g_lighting_counters.skipped_sun_projections;
       suppress = true;
     }
     return true;
@@ -1274,7 +1280,7 @@ bool AtLightingDraw(command_list* cmd_list, CommandListData& data, const ff7rt::
   if (data.current.local_projection) {
     NoteLocalProjection(cmd_list, data);
     if (skip_lamps && ReplaceWhereFits(cmd_list, data, draw, -1.0f)) {
-      ++g_skipped_local_projections;
+      ++g_lighting_counters.skipped_local_projections;
       suppress = true;
     }
     return true;
@@ -1284,7 +1290,7 @@ bool AtLightingDraw(command_list* cmd_list, CommandListData& data, const ff7rt::
     // Where ours replace it: no reflection of the game's (alpha 0, the composite takes its captures), ours over it.
     if (g_skip_ssr.load(std::memory_order_relaxed) && ReflectionsOn() && OursRanLately(g_reflections_ran_at) &&
         ReplaceWhereFits(cmd_list, data, draw, 0.0f)) {
-      ++g_skipped_ssr;
+      ++g_lighting_counters.skipped_ssr;
       suppress = true;
       return true;
     }
@@ -1296,13 +1302,13 @@ bool AtLightingDraw(command_list* cmd_list, CommandListData& data, const ff7rt::
   if (data.current.ao_main && g_skip_ao.load(std::memory_order_relaxed) && AoOn() && OursRanLately(g_ao_ran_at) &&
       ReplaceWhereFits(cmd_list, data, draw, -1.0f)) {
     data.ao_chain_skipped = true;
-    ++g_skipped_ao_draws;
+    ++g_lighting_counters.skipped_ao_draws;
     suppress = true;
     return true;
   }
   if (data.ao_chain_skipped && data.current.ao_blur && !data.current.ao_resolve &&
       ReplaceWhereFits(cmd_list, data, draw, -1.0f)) {
-    ++g_skipped_ao_draws;
+    ++g_lighting_counters.skipped_ao_draws;
     suppress = true;
     return true;
   }
@@ -1311,7 +1317,7 @@ bool AtLightingDraw(command_list* cmd_list, CommandListData& data, const ff7rt::
     if (data.ao_chain_skipped) {
       data.ao_chain_skipped = false;
       if (ReplaceWhereFits(cmd_list, data, draw, 1.0f)) {
-        ++g_skipped_ao_resolves;
+        ++g_lighting_counters.skipped_ao_resolves;
         suppress = true;
         return true;
       }
@@ -1332,7 +1338,7 @@ bool AtLightingDraw(command_list* cmd_list, CommandListData& data, const ff7rt::
     if (skip_lamps && have_lamp && ReplaceWhereFits(cmd_list, data, draw, -1.0f)) {
       data.direct_skipped_lights = true;
       data.local_attenuation_pending = false;
-      ++g_skipped_local_lights;
+      ++g_lighting_counters.skipped_local_lights;
       suppress = true;
       return true;
     }
@@ -1352,7 +1358,7 @@ bool AtLightingDraw(command_list* cmd_list, CommandListData& data, const ff7rt::
       data.sun_drawn_in_list = true;
       data.local_attenuation_pending = false;
       data.direct_skipped_lights = true;
-      ++g_skipped_sun_lights;
+      ++g_lighting_counters.skipped_sun_lights;
       suppress = true;
       return true;
     }

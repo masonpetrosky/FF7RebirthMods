@@ -9,6 +9,9 @@ Start with `CLAUDE.md`, `RayTracing/CLAUDE.md` and [the look's rules](RayTracing
 [Development guide](docs/development.md) · [Renderer ownership](RayTracing/docs/map.md#runtime-ownership)
 
 The startup worker belongs to the device. Capture toggles, diagnostics and settings have separate files.
+The draw pass owns shadow caster membership and resets it on device teardown. Pipeline registration
+owns cache invalidation. Recording passes expose read-only counter views. The capture allocator and
+device startup have CPU-only tests on Windows and Linux.
 The shared queue preserves pending settings under log pressure. Local and CI CPU checks use the same inventory.
 The GPU suite requires 22 cases. Its other 28 cases use historical captures. Compare the results with the saved
 baseline before updating it. The latest water, blur and lighting tests extend what that baseline measured.

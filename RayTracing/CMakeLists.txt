@@ -403,6 +403,9 @@ target_include_directories(lighting_profile_test PRIVATE src ..)
 # The sun's pass's times and spikes on given times (tests/pass_times_test.cpp).
 add_executable(pass_times_test tests/pass_times_test.cpp)
 target_include_directories(pass_times_test PRIVATE src)
+add_executable(capture_state_test tests/capture_state_test.cpp src/capture_allocation.cpp)
+target_include_directories(capture_state_test PRIVATE src)
+
 add_executable(device_startup_test tests/device_startup_test.cpp)
 target_include_directories(device_startup_test PRIVATE src)
 add_executable(wind_views_test tests/wind_views_test.cpp)

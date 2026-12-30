@@ -3,6 +3,7 @@
 
 #include <cmath>
 
+#include "addon_counters.hpp"
 #include "addon_passes_internal.hpp"
 #include "common/links.hpp"
 #include "common/method_hook.hpp"
@@ -12,6 +13,14 @@
 
 namespace ff7rt::addon {
 
+namespace {
+EnvironmentCounters g_environment_counters;
+}  // namespace
+
+const EnvironmentCounters& ReadEnvironmentCounters() {
+  return g_environment_counters;
+}
+
 using ff7rt::gpu_crash::Mark;
 using ff7rt::gpu_crash::Marker;
 
@@ -19,8 +28,7 @@ namespace {
 
 void NoteSkip(std::atomic<uint64_t>& counter, const std::string& why) {
   ++counter;
-  std::lock_guard lock(g_skip_mutex);
-  g_skip_why = why;
+  g_environment_counters.skip_reason.Set(why);
 }
 
 // A few words at `offset` of the $Globals (b0) a dispatch reads at `stage`: false when they cannot be read here.
@@ -41,7 +49,8 @@ bool ReadGlobals(const ff7r::Layouts& layouts, CommandListData& data, const Boun
 uint32_t HeldGroups(const ff7r::Layouts& layouts, CommandListData& data, ff7rt::PassKind kind) {
   uint32_t index = 0;
   const auto unread = [&](uint32_t step, uint32_t value) {
-    g_batch_unread.store(uint64_t{value} << 32 | static_cast<uint32_t>(kind) << 8 | step, std::memory_order_relaxed);
+    g_environment_counters.batch_unread.store(uint64_t{value} << 32 | static_cast<uint32_t>(kind) << 8 | step,
+                                              std::memory_order_relaxed);
     return 0u;
   };
   const uint32_t at = kind == ff7rt::PassKind::kMeshlet ? ff7rt::kMeshletBatchAt : ff7rt::kChainBatchAt;
@@ -63,7 +72,7 @@ uint32_t HeldGroups(const ff7r::Layouts& layouts, CommandListData& data, ff7rt::
 // Just before a culling-chain dispatch: our survey, then the game's compute state back for its dispatch.
 void AtChainDispatch(command_list* cmd_list, CommandListData& data) {
   const ff7rt::PassKind kind = data.current.pass;
-  ++g_runs[static_cast<int>(kind)];
+  ++g_environment_counters.runs[static_cast<int>(kind)];
   if (!g_manager_ready || !data.usable) return;
   uint32_t held = 0;
   if (const auto* known = ff7r::Layouts::Of(cmd_list->get_device()); known != nullptr)
@@ -74,30 +83,30 @@ void AtChainDispatch(command_list* cmd_list, CommandListData& data) {
   if (layouts == nullptr) return;
   std::string why;
   if (!CanRestore(*layouts, data.compute, &why)) {
-    NoteSkip(g_skipped_restore, why);
+    NoteSkip(g_environment_counters.skipped_restore, why);
     return;
   }
   ff7rt::survey::GameBindings game;
   ID3D12DescriptorHeap* heap = nullptr;
   if (!MakeBindings(dev, *layouts, data.compute, kind, shader_stage::compute, &game, &heap, &why)) {
-    NoteSkip(g_skipped_bindings, why);
+    NoteSkip(g_environment_counters.skipped_bindings, why);
     return;
   }
   game.held = held;
-  ++(held != 0 ? g_batches_held : g_batches_drawn);
+  ++(held != 0 ? g_environment_counters.batches_held : g_environment_counters.batches_drawn);
   auto* list = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());
   Mark(list, Marker::kSurvey);
   if (!g_manager.AtChainDispatch(list, &data.work, game)) return Mark(list, Marker::kBackToGame);
   RestoreCompute(list, data.compute);
   list->SetPipelineState(reinterpret_cast<ID3D12PipelineState*>(data.current_pipeline));
   Mark(list, Marker::kBackToGame);
-  ++g_restores;
+  ++g_environment_counters.restores;
 }
 
 // A base pass dispatch whose pixel shader binds the materials (stage 4): its bindings for the albedo capture at the
 // list's close (the materials its batch draws, game_survey.hlsl "Albedo").
 void AtAlbedoDispatch(command_list* cmd_list, CommandListData& data) {
-  ++g_runs[static_cast<int>(ff7rt::PassKind::kAlbedo)];
+  ++g_environment_counters.runs[static_cast<int>(ff7rt::PassKind::kAlbedo)];
   if (!g_manager_ready || !data.usable || !g_manager.Wants(ff7rt::PassKind::kAlbedo)) return;
   device* dev = cmd_list->get_device();
   const auto* layouts = ff7r::Layouts::Of(dev);
@@ -106,7 +115,7 @@ void AtAlbedoDispatch(command_list* cmd_list, CommandListData& data) {
   ID3D12DescriptorHeap* heap = nullptr;
   std::string why;
   if (!MakeBindings(dev, *layouts, data.graphics, ff7rt::PassKind::kAlbedo, shader_stage::mesh, &game, &heap, &why)) {
-    NoteSkip(g_skipped_bindings, why);
+    NoteSkip(g_environment_counters.skipped_bindings, why);
     return;
   }
   g_manager.AtAlbedoDispatch(&data.work, game, heap);
@@ -173,7 +182,7 @@ static void KeepMesh(device* dev, CommandListData& data, const survey::GameBindi
 
 // A base pass dispatch: its bindings, for the survey at the list's close.
 void AtBaseDispatch(command_list* cmd_list, CommandListData& data) {
-  ++g_runs[static_cast<int>(ff7rt::PassKind::kBase)];
+  ++g_environment_counters.runs[static_cast<int>(ff7rt::PassKind::kBase)];
   if (data.current.albedo) AtAlbedoDispatch(cmd_list, data);
   if (!g_manager_ready || !data.usable || !g_manager.Wants(ff7rt::PassKind::kBase)) return;
   device* dev = cmd_list->get_device();
@@ -183,7 +192,7 @@ void AtBaseDispatch(command_list* cmd_list, CommandListData& data) {
   ID3D12DescriptorHeap* heap = nullptr;
   std::string why;
   if (!MakeBindings(dev, *layouts, data.graphics, ff7rt::PassKind::kBase, shader_stage::mesh, &game, &heap, &why)) {
-    NoteSkip(g_skipped_bindings, why);
+    NoteSkip(g_environment_counters.skipped_bindings, why);
     return;
   }
   // The groups the batch holds, drawn or not, by the pixel shader's clamp on them.
@@ -192,7 +201,7 @@ void AtBaseDispatch(command_list* cmd_list, CommandListData& data) {
       ReadGlobals(*layouts, data, data.graphics, shader_stage::pixel, ff7rt::kBaseLastGroupAt, sizeof(last), &last) &&
       last < ff7rt::survey::kBatchGroups)
     game.held = last + 1;
-  ++(game.held != 0 ? g_batches_held : g_batches_drawn);
+  ++(game.held != 0 ? g_environment_counters.batches_held : g_environment_counters.batches_drawn);
   // The scene depth and the View for the check: the depth plane is read through an SRV of the view's format.
   ff7rt::capture::DepthInfo depth;
   if (data.dsv != 0) {
@@ -234,7 +243,7 @@ void AtBaseDispatch(command_list* cmd_list, CommandListData& data) {
 // An environment shadow depth mesh pass's dispatch: its bindings, for the survey at the list's close with the base
 // pass's (a group that no base pass draws is decoded here; docs/plan.md, "The environment's casters out of view").
 void AtShadowMeshDispatch(command_list* cmd_list, CommandListData& data) {
-  ++g_runs[static_cast<int>(ff7rt::PassKind::kShadowMesh)];
+  ++g_environment_counters.runs[static_cast<int>(ff7rt::PassKind::kShadowMesh)];
   if (!g_manager_ready || !data.usable || !g_manager.Wants(ff7rt::PassKind::kShadowMesh)) return;
   device* dev = cmd_list->get_device();
   const auto* layouts = ff7r::Layouts::Of(dev);
@@ -245,7 +254,7 @@ void AtShadowMeshDispatch(command_list* cmd_list, CommandListData& data) {
   game.uv_sets = data.current.texcoords ? data.current.uv_sets : 0;
   if (!MakeBindings(dev, *layouts, data.graphics, ff7rt::PassKind::kShadowMesh, shader_stage::mesh, &game, &heap, &why,
                     data.current.groups_register)) {
-    NoteSkip(g_skipped_bindings, why);
+    NoteSkip(g_environment_counters.skipped_bindings, why);
     return;
   }
   KeepMesh(dev, data, game, heap, ff7rt::capture::DepthInfo{});
@@ -253,7 +262,7 @@ void AtShadowMeshDispatch(command_list* cmd_list, CommandListData& data) {
 
 // A masked prepass dispatch: its bindings, for the masks at the list's close.
 void AtMaskedDispatch(command_list* cmd_list, CommandListData& data) {
-  ++g_runs[static_cast<int>(ff7rt::PassKind::kMasked)];
+  ++g_environment_counters.runs[static_cast<int>(ff7rt::PassKind::kMasked)];
   if (!g_manager_ready || !data.usable || !g_manager.Wants(ff7rt::PassKind::kMasked)) return;
   device* dev = cmd_list->get_device();
   const auto* layouts = ff7r::Layouts::Of(dev);
@@ -262,7 +271,7 @@ void AtMaskedDispatch(command_list* cmd_list, CommandListData& data) {
   ID3D12DescriptorHeap* heap = nullptr;
   std::string why;
   if (!MakeBindings(dev, *layouts, data.graphics, ff7rt::PassKind::kMasked, shader_stage::mesh, &game, &heap, &why)) {
-    NoteSkip(g_skipped_bindings, why);
+    NoteSkip(g_environment_counters.skipped_bindings, why);
     return;
   }
   g_manager.AtMaskedDispatch(&data.work, game, heap);
@@ -284,7 +293,7 @@ void ReplayKept(command_list* cmd_list, CommandListData& data) {
   std::string why;
   if (!CanRestoreSet(data.compute, &why)) {
     g_manager.DropKept(&work);
-    NoteSkip(g_skipped_restore, why);
+    NoteSkip(g_environment_counters.skipped_restore, why);
     return;
   }
   // The heaps the game has bound: those its compute tables lie in (its dispatch reads through them).
@@ -304,7 +313,7 @@ void ReplayKept(command_list* cmd_list, CommandListData& data) {
   if (g_manager.ReplayKept(list, &work, heaps, count)) {
     RestoreCompute(list, data.compute);
     list->SetPipelineState(reinterpret_cast<ID3D12PipelineState*>(data.current_pipeline));
-    ++g_replays;
+    ++g_environment_counters.replays;
   }
   Mark(list, Marker::kBackToGame);
 }
@@ -365,8 +374,8 @@ void MarkPixels(ID3D12GraphicsCommandList* list, CommandListData& data, D3D12_GP
   if (g_ray_lifts.load(std::memory_order_relaxed)) in.gbuffer_a = gbuffer_a;
   in.gbuffer_c = gbuffer_c;
   in.frame = data.view_frame;
-  ++g_marks;
-  if (gbuffer_c.ptr != 0) ++g_marks_coloured;
+  ++g_environment_counters.marks;
+  if (gbuffer_c.ptr != 0) ++g_environment_counters.marks_coloured;
   g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kMarksPass);
   ff7rt::scene_fit::RecordMarks(list, in);
   g_manager.NextPassTiming(list, &data.work, then);
@@ -438,7 +447,7 @@ void ViewIdentityOf(CommandListData& data, const buffer_range& range) {
                 "the View's rows read must lie before its frame index's end");
   uint8_t view[FF7RT_VIEW_STATE_FRAME_INDEX + 4];
   if (!ReadUploaded(data, range, sizeof(view), view)) {
-    ++g_view_frames_unread;
+    ++g_environment_counters.view_frames_unread;
     return;
   }
   uint32_t frame = 0;
@@ -477,13 +486,13 @@ bool BoundEntry(device* dev, const ff7r::Layouts& layouts, const Bound& bound, s
 
 bool AtWaterDrawImpl(command_list* cmd_list, CommandListData& data, void (*issue_draw)(void*), void* ctx) {
   if (t_in_water_draw) return false;
-  ++g_water_draws;
+  ++g_environment_counters.water_draws;
   if (!g_water_ready.load(std::memory_order_relaxed) || !ReflectionsWanted() || ActiveQuality() == kQualityLow)
     return false;
   if (data.current.water_gbuf_pso == 0 || data.current.water_reflect_pso == 0 || data.current.water_reflect_layout == 0)
     return false;
   auto skip = [&](std::string why) {
-    ++g_water_skipped;
+    ++g_environment_counters.water_skipped;
     std::lock_guard lock(g_water_mutex);
     g_water_skip_why = std::move(why);
     return false;
@@ -574,7 +583,7 @@ bool AtWaterDrawImpl(command_list* cmd_list, CommandListData& data, void (*issue
   Mark(list, Marker::kBackToGame);
 
   t_in_water_draw = false;
-  ++g_water_passes;
+  ++g_environment_counters.water_passes;
   return true;
 }
 
@@ -650,7 +659,7 @@ bool OnDispatchMesh(command_list* cmd_list, uint32_t x, uint32_t y, uint32_t z) 
     const Timer timer(kCbEnvironment);
     AtShadowMeshDispatch(cmd_list, *data);
     if (SkipShadow(cmd_list, *data)) {
-      ++g_skipped_shadow_dispatches;
+      ++g_environment_counters.skipped_shadow_dispatches;
       return true;
     }
   }
@@ -744,7 +753,7 @@ bool OnDrawOrDispatchIndirect(command_list* cmd_list, indirect_command type, res
            (type == indirect_command::dispatch_mesh || type == indirect_command::unknown)) {
     AtShadowMeshDispatch(cmd_list, *data);
     if (SkipShadow(cmd_list, *data)) {
-      ++g_skipped_shadow_dispatches;
+      ++g_environment_counters.skipped_shadow_dispatches;
       return true;
     }
   }
