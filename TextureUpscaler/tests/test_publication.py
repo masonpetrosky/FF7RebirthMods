@@ -3,6 +3,7 @@
 import sys
 import tempfile
 import unittest
+from argparse import Namespace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -26,6 +27,27 @@ class PublicationTests(unittest.TestCase):
 
     def snapshot(self):
         return {p.name: p.read_bytes() for p in self.root.iterdir()}
+
+    def test_invalid_output_name(self):
+        from rebirthtex.__main__ import cmd_build
+        from rebirthtex.pack_name import validate_pack_name
+
+        for name in (
+            "../example",
+            r"..\example",
+            str(self.toc.with_suffix("")),
+            r"C:\file",
+            "A:",
+            "bad.",
+            "NUL",
+            "com1.zip",
+            "",
+        ):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                cmd_build(Namespace(mod_name=name, out=self.root / "child"))
+            self.assertEqual(self.snapshot(), self.before)
+        for name in ("X", "V2.4 - 4K_P", "FF7RebirthTextureUpscaler_P"):
+            self.assertEqual(validate_pack_name(name), name)
 
     def test_build_publication_gate(self):
         # Stand in for the GPU pipeline so this also runs without NumPy on CI.
@@ -77,13 +99,18 @@ class PublicationTests(unittest.TestCase):
     def test_failed_replace(self):
         original = Path.replace
         for suffix in (".ucas", ".pak", ".utoc"):
+
             def fail(source, target, ext=suffix):
                 if source.parent.name.startswith(".iostore-") and source.suffix == ext:
                     raise PermissionError("locked")
                 return original(source, target)
 
-            with self.subTest(suffix=suffix), patch("subprocess.run", self.pack), patch.object(Path, "replace", fail), \
-                    self.assertRaises(PermissionError):
+            with (
+                self.subTest(suffix=suffix),
+                patch("subprocess.run", self.pack),
+                patch.object(Path, "replace", fail),
+                self.assertRaises(PermissionError),
+            ):
                 write_container(self.toc, 2, self.chunks, repak=Path("repak"))
             self.assertEqual(self.before, self.snapshot())
 

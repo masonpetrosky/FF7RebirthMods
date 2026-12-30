@@ -8,12 +8,14 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import re
 import subprocess
 import sys
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from rebirthtex.pack_name import validate_pack_name
 
 PAKS = Path(r"C:\Program Files (x86)\Steam\steamapps\common\FINAL FANTASY VII REBIRTH\End\Content\Paks")
 ENABLED = PAKS / "~mods"
@@ -69,8 +71,9 @@ def pack_lock(name):
 
 
 def switch(action, name):
-    if action not in ("on", "off", "status") or not re.fullmatch(r"[\w-][\w .-]*[\w-]|[\w-]", name):
-        raise ValueError("expected on, off or status and a literal pack name")
+    validate_pack_name(name)
+    if action not in ("on", "off", "status"):
+        raise ValueError("expected on, off or status")
     if action == "status":
         return
     with pack_lock(name):

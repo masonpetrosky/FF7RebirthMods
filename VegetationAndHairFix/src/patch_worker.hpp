@@ -57,7 +57,9 @@ class PatchWorker {
 
   // A job reads current options when processed. A second request for the same
   // pipeline incarnation therefore needs no second queued copy.
-  bool Push(Job job) {
+  // For settings rebuilds, remember one refill callback for the whole source map.
+  // Rejected jobs retain no payload here. Never retry a job that cannot fit alone.
+  bool Push(Job job, void (*refill)() = nullptr) {
     std::lock_guard lock(mutex_);
     if (stopping_ || job.dev == retiring_) return true;
     if (job.serial && std::any_of(jobs_.begin(), jobs_.end(), [&](const Job& pending) {
@@ -67,6 +69,7 @@ class PatchWorker {
       return true;
     }
     if (jobs_.size() >= kMaxJobs || job.bytes > kMaxBytes - stats_.bytes) {
+      if (refill && job.bytes <= kMaxBytes) refill_ = refill;
       ++stats_.rejected;
       return false;
     }
@@ -85,6 +88,7 @@ class PatchWorker {
       stats_.bytes -= it->bytes;
       jobs_.erase(it);
       ++stats_.cancelled;
+      changed_.notify_all();
       break;
     }
   }
@@ -102,6 +106,7 @@ class PatchWorker {
     std::erase_if(jobs_, belongs);
     stats_.bytes = 0;
     for (const auto& job : jobs_) stats_.bytes += job.bytes;
+    changed_.notify_all();
     changed_.wait(lock, [&] { return current_ != dev; });
     retiring_ = nullptr;
   }
@@ -111,6 +116,7 @@ class PatchWorker {
       std::lock_guard lock(mutex_);
       stopping_ = true;
       jobs_.clear();
+      refill_ = nullptr;
       stats_.bytes = 0;
     }
     changed_.notify_all();
@@ -123,8 +129,16 @@ class PatchWorker {
     changed_.wait(lock, [&] { return stopping_ || ready_ != Clock::time_point::max(); });
     if (stopping_ || changed_.wait_until(lock, ready_, [&] { return stopping_; })) return;
     for (;;) {
-      changed_.wait(lock, [&] { return stopping_ || !jobs_.empty(); });
+      changed_.wait(lock, [&] { return stopping_ || !jobs_.empty() || refill_; });
       if (stopping_) return;
+      if (jobs_.empty()) {
+        // The callback takes the pipeline lock and may call Push again.
+        const auto refill = std::exchange(refill_, nullptr);
+        lock.unlock();
+        refill();
+        lock.lock();
+        continue;
+      }
       {
         Job job = std::move(jobs_.front());
         jobs_.pop_front();
@@ -141,6 +155,7 @@ class PatchWorker {
 
   Stats stats_;
   Process process_;
+  void (*refill_)() = nullptr;
   const Clock::duration delay_;
   mutable std::mutex mutex_;
   std::condition_variable changed_;

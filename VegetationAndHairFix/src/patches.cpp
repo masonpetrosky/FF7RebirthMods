@@ -39,6 +39,7 @@ struct Source {
   std::shared_ptr<ff7r::PipelineRecipe> recipe;
   const void* original_code;  // the game's pixel shader, owned by the recipe
   size_t original_size;
+  bool dirty = false;
 };
 std::shared_mutex g_pipeline_mutex;
 std::unordered_map<uint64_t, PipelineInfo> g_pipelines;  // every graphics pipeline with a pixel shader
@@ -343,6 +344,23 @@ void Enqueue(Job job) {
     g_part.Log(reshade::log::level::warning, "Patch queue limit reached. Keeping existing pipelines for skipped jobs.");
 }
 
+// Called with the pipeline lock. Only sources that already passed the queue
+// budget are eligible. A full queue keeps the source dirty until the next drain.
+void RetryRebuilds();
+
+bool QueueRebuild(uint64_t handle, Source& source) {
+  source.dirty = !Worker().Push(
+      {source.dev, handle, source.serial, source.ps_hash, source.recipe, source.original_code, source.original_size},
+      RetryRebuilds);
+  return !source.dirty;
+}
+
+void RetryRebuilds() {
+  std::unique_lock lock(g_pipeline_mutex);
+  for (auto& [handle, source] : g_sources)
+    if (source.dirty && !QueueRebuild(handle, source)) break;
+}
+
 void ProcessJob(Job& job) {
   uint32_t rt_count = 0;
   {
@@ -419,7 +437,11 @@ void ProcessJob(Job& job) {
 
   // A settings change while this job ran may have queued its rebuilds before this pipeline was a source.
 
-  if (generation != CurrentOptions(group).generation) Enqueue(job);
+  if (generation != CurrentOptions(group).generation) {
+    std::unique_lock lock(g_pipeline_mutex);
+    auto it = g_sources.find(job.pipeline);
+    if (it != g_sources.end() && it->second.serial == job.serial) QueueRebuild(job.pipeline, it->second);
+  }
 }
 
 bool PendingFog(const Job& job) {
@@ -640,18 +662,17 @@ void RegisterPipelines(bool dump) {
 // Switches a group to new patch options and rebuilds its dithered pipelines with them.
 void ApplyOptions(Group group, const vegfix::PatchOptions& options) {
   if (!ChangeOptions(group, options)) return;
-  std::vector<Job> jobs;
+  size_t count = 0;
   {
-    std::shared_lock lock(g_pipeline_mutex);
-    for (const auto& [handle, source] : g_sources) {
+    std::unique_lock lock(g_pipeline_mutex);
+    for (auto& [handle, source] : g_sources) {
       if (source.group != group) continue;
-      jobs.push_back({source.dev, handle, source.serial, source.ps_hash, source.recipe, source.original_code,
-                      source.original_size});
+      ++count;
+      QueueRebuild(handle, source);
     }
   }
-  for (auto& job : jobs) Enqueue(std::move(job));
   g_part.Log(reshade::log::level::info,
-             "Rebuilding " + std::to_string(jobs.size()) + " " + kGroupNames[group] + " pipelines with new settings.");
+             "Rebuilding " + std::to_string(count) + " " + kGroupNames[group] + " pipelines with new settings.");
 }
 
 Bound LookupPipeline(command_list* cmd_list, uint64_t handle, pipeline_stage stages) {

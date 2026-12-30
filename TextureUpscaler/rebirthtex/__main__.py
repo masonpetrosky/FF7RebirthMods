@@ -21,8 +21,12 @@ def select(inventory_csv: str, pattern: str, min_size: int, max_size: int, suffi
             continue
         name = r["path"].rsplit("/", 1)[1]
         size = max(int(r["width"]), int(r["height"]))
-        if (regex.search(r["path"]) and min_size <= size <= max_size and name.endswith(suffix + ".uasset")
-                and r["format"] in ("PF_DXT1", "PF_BC7")):
+        if (
+            regex.search(r["path"])
+            and min_size <= size <= max_size
+            and name.endswith(suffix + ".uasset")
+            and r["format"] in ("PF_DXT1", "PF_BC7")
+        ):
             out.append((size, package_path_from_file(r["path"])))
     # Smallest first: those gain the most from upscaling, so an interrupted run still covers the best cases.
     return [path for _size, path in sorted(set(out))]
@@ -30,14 +34,20 @@ def select(inventory_csv: str, pattern: str, min_size: int, max_size: int, suffi
 
 def select_list(list_csv: str, inventory_csv: str) -> tuple[list[str], dict[str, int]]:
     """A per-texture selection: CSV with columns texture (package path) and factor (2 or 4)."""
-    sizes = {package_path_from_file(r["path"]): max(int(r["width"]), int(r["height"]))
-             for r in csv.DictReader(open(inventory_csv, encoding="utf-8")) if not r["error"]}
+    sizes = {
+        package_path_from_file(r["path"]): max(int(r["width"]), int(r["height"]))
+        for r in csv.DictReader(open(inventory_csv, encoding="utf-8"))
+        if not r["error"]
+    }
     factors = {r["texture"]: int(r["factor"]) for r in csv.DictReader(open(list_csv, encoding="utf-8"))}
     # Smallest first, as in select().
     return sorted(factors, key=lambda p: (sizes.get(p, 0), p)), factors
 
 
 def cmd_build(args: argparse.Namespace) -> None:
+    from .pack_name import validate_pack_name
+
+    validate_pack_name(args.mod_name)
     from .game import Game
     from .pipeline import Pipeline, write_mod
 
@@ -53,8 +63,15 @@ def cmd_build(args: argparse.Namespace) -> None:
         print(f"{len(excluded)} textures excluded by {args.exclude}", flush=True)
     print(f"{len(packages)} textures selected", flush=True)
     game = Game(args.paks)
-    pipe = Pipeline(game, args.model, Path(args.work), cached_only=args.cached_only, color_fix=not args.no_color_fix,
-                    fallback_cache=args.fallback_cache, probe=args.probe)
+    pipe = Pipeline(
+        game,
+        args.model,
+        Path(args.work),
+        cached_only=args.cached_only,
+        color_fix=not args.no_color_fix,
+        fallback_cache=args.fallback_cache,
+        probe=args.probe,
+    )
     done, counts, start = [], {}, time.time()
     # ETA comes from recent upscale times: cached items replay instantly after a resume, and textures
     # are processed smallest first, so an overall average would badly underestimate what is left.
@@ -81,7 +98,9 @@ def cmd_build(args: argparse.Namespace) -> None:
         raise SystemExit("No textures to pack. Existing output left unchanged.")
     print(f"processed in {(time.time() - start) / 60:.1f} min: {counts}; writing container...", flush=True)
     # Results are re-created from the on-disk cache so they never all sit in memory at once.
-    utoc = write_mod(Path(args.out), args.mod_name, ((path, pipe.process(path, factors.get(path, 2))[1]) for path in done))
+    utoc = write_mod(
+        Path(args.out), args.mod_name, ((path, pipe.process(path, factors.get(path, 2))[1]) for path in done)
+    )
     print(f"wrote {len(done)} textures to {utoc}")
 
 
@@ -105,19 +124,30 @@ def main(argv: list[str]) -> None:
     build.add_argument("--mod-name", default="FF7RebirthTextureUpscaler_P")
     build.add_argument("--cached-only", action="store_true", help="only pack textures that are already upscaled")
     build.add_argument("--exclude", help="file of package paths (one per line, # comments) to keep at original size")
-    build.add_argument("--no-color-fix", action="store_true",
-                       help="keep the model's colours (default: match each texture's local colours to the original)")
+    build.add_argument(
+        "--no-color-fix",
+        action="store_true",
+        help="keep the model's colours (default: match each texture's local colours to the original)",
+    )
     build.add_argument("--fallback-cache", help="cache folder whose results to reuse when these settings have none")
-    build.add_argument("--list", help="CSV (texture, factor) of package paths to upscale by 2x or 4x; replaces "
-                       "--match/--suffix/--min-size/--max-size (see tools/texel_density.py)")
-    build.add_argument("--probe", action="store_true",
-                       help="replace every added top mip with a black/white checkerboard, to check in game that it is displayed")
+    build.add_argument(
+        "--list",
+        help="CSV (texture, factor) of package paths to upscale by 2x or 4x; replaces "
+        "--match/--suffix/--min-size/--max-size (see tools/texel_density.py)",
+    )
+    build.add_argument(
+        "--probe",
+        action="store_true",
+        help="replace every added top mip with a black/white checkerboard, to check in game that it is displayed",
+    )
     args = parser.parse_args(argv)
     if args.command == "setup":
         from .setup_deps import main as setup_main
+
         setup_main()
     elif args.command == "inventory":
         from .inventory import main as inventory_main
+
         inventory_main(args.paks, args.csv)
     else:
         cmd_build(args)

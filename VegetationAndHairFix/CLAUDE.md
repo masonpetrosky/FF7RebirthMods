@@ -15,7 +15,7 @@ ReShade add-on removing foliage dithering (clean alpha-test DXIL patch) and blen
 The queue accepts at most 512 pending recipes and 16 MiB of estimated payload. Chapter 12 startup
 measured 52 jobs and 1,660,287 bytes before limiting. Shared shader blobs count per queued reference,
 excluding allocator overhead. Duplicates share one job. Pipeline destruction cancels pending work.
-On overflow the current pipeline stays in use. Check the queue log for rejected jobs and peak usage.
+On overflow the current pipeline stays in use. Settings rebuilds retain one dirty flag per live source and retry on the worker after the queue drains. A first-time discovery that cannot fit still uses the game pipeline. Check the queue log for rejected jobs and peak usage.
 
 ## Build, Test & Invariants
 - Build: `..\build.ps1 FF7RebirthVegetationAndHairFix dxilpatch softedges_test patch_worker_test` (or `FF7RebirthMods` for Combined).

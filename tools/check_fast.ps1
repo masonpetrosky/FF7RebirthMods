@@ -7,9 +7,14 @@
 #   .\tools\check_fast.ps1 -ShowOutput # stream full per-step output even on pass
 param(
   [switch]$Build,
+  [string]$GameExe = $env:FF7REBIRTH_EXE,
   [switch]$ShowOutput
 )
 $ErrorActionPreference = 'Stop'
+if ($GameExe) {
+  if (-not (Test-Path -LiteralPath $GameExe -PathType Leaf)) { throw "Configured game executable missing: $GameExe" }
+  $GameExe = (Resolve-Path -LiteralPath $GameExe).Path
+}
 
 function Invoke-Step([string]$Label, [scriptblock]$Body) {
   if ($ShowOutput) {
@@ -91,13 +96,15 @@ try {
   # The searches in the game's executable (FrameLimit's and StreamingFix's game_code.hpp), where the game is installed
   # (so not in CI): after a patch of the game they say at once which add-on no longer finds its place. The executable
   # is only mapped and read.
-  $gameExe = 'C:\Program Files (x86)\Steam\steamapps\common\FINAL FANTASY VII REBIRTH\End\Binaries\Win64\ff7rebirth_.exe'
-  if (Test-Path $gameExe) {
+  if (-not $GameExe) { $GameExe = 'C:\Program Files (x86)\Steam\steamapps\common\FINAL FANTASY VII REBIRTH\End\Binaries\Win64\ff7rebirth_.exe' }
+  if (Test-Path -LiteralPath $GameExe -PathType Leaf) {
     foreach ($exe in 'build\FrameLimit\frame_limit_test.exe', 'build\StreamingFix\streaming_fix_test.exe',
                       'build\NpcMotion\resolution_menu_test.exe') {
       if (-not (Test-Path $exe)) { throw "Missing $exe (re-run with -Build)" }
-      Invoke-Step (Split-Path -Leaf $exe) { & $exe $gameExe }
+      Invoke-Step (Split-Path -Leaf $exe) { & $exe $GameExe }
     }
+  } else {
+    Write-Host '[skip] Game executable missing. Skipped FrameLimit, StreamingFix and resolution menu checks. Supply -GameExe or FF7REBIRTH_EXE.' -ForegroundColor Yellow
   }
 
   Invoke-Step 'ZIP validation' { & ./tools/tests/test_package.ps1 }

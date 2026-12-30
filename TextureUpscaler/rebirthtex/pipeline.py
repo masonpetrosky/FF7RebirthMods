@@ -15,6 +15,7 @@ from . import dds, iostore_writer, mip_cache
 from .cityhash import ue_hash
 from .game import Game, TexturePackage, file_path_from_package
 from .iostore import BULK_DATA, EXPORT_BUNDLE_DATA, chunk_id
+from .pack_name import validate_pack_name
 from .resize import ResizedTexture, add_top_mips
 from .texture import mip_size as texture_mip_size
 
@@ -63,12 +64,16 @@ def probe_payload(pixel_format: str, width: int, height: int, square: int = 64) 
         black = np.zeros((4, 4, 4), dtype=np.uint8)
         black[..., 3] = 255
         with tempfile.TemporaryDirectory() as tmp_name:
-            _probe_blocks[pixel_format] = (encode_mip(white, pixel_format, Path(tmp_name)),
-                                           encode_mip(black, pixel_format, Path(tmp_name)))
+            _probe_blocks[pixel_format] = (
+                encode_mip(white, pixel_format, Path(tmp_name)),
+                encode_mip(black, pixel_format, Path(tmp_name)),
+            )
     white_block, black_block = _probe_blocks[pixel_format]
     blocks_x, blocks_y, per_square = (width + 3) // 4, (height + 3) // 4, square // 4
-    rows = [b"".join(white_block if (bx // per_square + parity) % 2 == 0 else black_block for bx in range(blocks_x))
-            for parity in (0, 1)]
+    rows = [
+        b"".join(white_block if (bx // per_square + parity) % 2 == 0 else black_block for bx in range(blocks_x))
+        for parity in (0, 1)
+    ]
     return b"".join(rows[(by // per_square) % 2] for by in range(blocks_y))
 
 
@@ -80,8 +85,17 @@ class Result:
 
 
 class Pipeline:
-    def __init__(self, game: Game, model_path: str, work_dir: Path, srgb: bool = True, cached_only: bool = False,
-                 color_fix: bool = True, fallback_cache: Path | None = None, probe: bool = False):
+    def __init__(
+        self,
+        game: Game,
+        model_path: str,
+        work_dir: Path,
+        srgb: bool = True,
+        cached_only: bool = False,
+        color_fix: bool = True,
+        fallback_cache: Path | None = None,
+        probe: bool = False,
+    ):
         self.game = game
         self.cached_only = cached_only
         self.probe = probe
@@ -98,6 +112,7 @@ class Pipeline:
     def upscaler(self):
         if self._upscaler is None:
             from .upscale import Upscaler  # imports torch lazily
+
             self._upscaler = Upscaler(self.model_path, bf16=True)
         return self._upscaler
 
@@ -133,7 +148,7 @@ class Pipeline:
             mips, pos = [], 0
             for w, h in sizes:
                 n = texture_mip_size(tex.pixel_format, w, h)
-                data = probe_payload(tex.pixel_format, w, h) if self.probe else blob[pos:pos + n]
+                data = probe_payload(tex.pixel_format, w, h) if self.probe else blob[pos : pos + n]
                 mips.append((data, w, h))
                 pos += n
             return Result(package_path, "cached", time.time() - start), add_top_mips(tp, mips)
@@ -159,14 +174,16 @@ class Pipeline:
                 rgb = rgba[..., :3].astype(np.float32) / 255.0
                 # Transparent texels hold no real colour (BC1 stores them black), so they don't steer the colour fix.
                 weight = rgba[..., 3].astype(np.float32) / 255.0 if rgba[..., 3].min() < 255 else None
-                levels = self.upscaler.upscale_levels(rgb, factors, wrap=True, srgb=self.srgb, match=self.color_fix,
-                                                      mask=weight)
+                levels = self.upscaler.upscale_levels(
+                    rgb, factors, wrap=True, srgb=self.srgb, match=self.color_fix, mask=weight
+                )
                 images = []
                 for level, (w, h) in zip(levels, sizes):
                     out = np.empty((h, w, 4), dtype=np.uint8)
                     out[..., :3] = np.clip(level * 255.0 + 0.5, 0, 255).astype(np.uint8)
                     if rgba[..., 3].min() < 255:
                         from PIL import Image
+
                         out[..., 3] = np.asarray(Image.fromarray(rgba[..., 3]).resize((w, h), Image.Resampling.LANCZOS))
                     else:
                         out[..., 3] = 255
@@ -181,6 +198,7 @@ class Pipeline:
 
 def write_mod(out_dir: Path, mod_name: str, items) -> Path:
     """items: iterable of (package path, ResizedTexture); consumed lazily so memory stays flat."""
+    validate_pack_name(mod_name)
     container_id = ue_hash(mod_name)
     entries = {}
 
@@ -191,8 +209,11 @@ def write_mod(out_dir: Path, mod_name: str, items) -> Path:
             relative = file_path_from_package(package_path)
             yield chunk_id(package_id, EXPORT_BUNDLE_DATA), r.package, relative + ".uasset"
             yield chunk_id(package_id, BULK_DATA), r.bulk, relative + ".ubulk"
-        yield (iostore_writer.container_header_chunk_id(container_id),
-               iostore_writer.build_container_header(container_id, entries), None)
+        yield (
+            iostore_writer.container_header_chunk_id(container_id),
+            iostore_writer.build_container_header(container_id, entries),
+            None,
+        )
 
     out_dir.mkdir(parents=True, exist_ok=True)
     utoc = out_dir / f"{mod_name}.utoc"

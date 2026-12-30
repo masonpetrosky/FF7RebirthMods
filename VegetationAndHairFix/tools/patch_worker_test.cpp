@@ -74,6 +74,48 @@ int main() {
   bounded.Forget(&game);
   check(bounded.Snapshot().bytes == 0 && bounded.Pending() == 0, "drain releases budget");
   bounded.Stop();
+  // Fill the byte budget, then request more rebuilds than fit in one refill.
+  // Neither a repeated request nor a destroyed source should retain an extra job.
+  Worker retry(process, 0ms);
+  static Worker* queue = &retry;
+  static int applied = 0, settings = 1, remaining = 3, drains = 0;
+  static std::promise<void> converged;
+  static void (*refill)() = [] {
+    ++drains;
+    while (remaining) {
+      if (!queue->Push({&applied,
+                        [] {
+                          applied += settings;
+                          if (applied == 6) converged.set_value();
+                        },
+                        Worker::kMaxBytes, static_cast<uint64_t>(remaining)},
+                       refill)) {
+        return;
+      }
+      --remaining;
+    }
+  };
+  retry.Start();
+  retry.Push({&game, [] {}, Worker::kMaxBytes});
+  refill();
+  settings = 2;
+  check(!retry.Push({&applied, [] {}, 1, 42}, refill), "repeated request while full");
+  retry.Forget(&game);
+  retry.FirstPresent();
+  check(converged.get_future().wait_for(3s) == std::future_status::ready, "latest settings applied after saturation");
+  retry.Stop();
+  check(applied == 6 && drains == 4 && !remaining && !retry.Pending(), "bounded refill across multiple drains");
+  retry.Start();
+  retry.Push({&game, [] {}, Worker::kMaxBytes});
+  check(!retry.Push({&applied, [] {}, 1, 42}, refill), "deferred at teardown");
+  retry.Stop();
+  retry.Start();
+  retry.FirstPresent();
+  std::promise<void> restarted;
+  retry.Push({&game, [&] { restarted.set_value(); }});
+  check(restarted.get_future().wait_for(3s) == std::future_status::ready, "restart after pending refill");
+  retry.Stop();
+  check(drains == 4, "shutdown drops deferred refill");
   Worker delayed(process, 1h);
   delayed.Start();
   delayed.FirstPresent();

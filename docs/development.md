@@ -44,6 +44,8 @@ and publishes only the named tag ZIP.
 
 ### Renderer checks without the game
 
+For alternate Steam libraries pass `-GameExe "D:/path/to/ff7rebirth_.exe"` to `tools/check_fast.ps1` or set `FF7REBIRTH_EXE`. An invalid explicit path fails preflight. A missing default executable produces a skip notice for FrameLimit, StreamingFix and the resolution menu.
+
 On Windows, `./tools/check_fast.ps1 -Build` includes the native capture and device startup tests.
 On Linux, run `bash tools/tests/test_portable.sh` for renderer, NPC bone history and patch worker tests from the repository root with a C++20
 compiler and pthreads. Set `CXX` to select another compiler. These tests use synthetic keys,

@@ -48,7 +48,6 @@ import argparse
 import ctypes
 import glob
 import hashlib
-import json
 import os
 import re
 import shutil
@@ -58,13 +57,15 @@ import tempfile
 import time
 import winreg
 import xml.etree.ElementTree as ET
-from contextlib import contextmanager
 from ctypes import wintypes
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from cpu_tools import crash_offset, hang_dump
 from perf_session import GAME, GAME_DIR, bring_game_to_front, game_in_front, game_running, game_windows, tap
-from session.save_history import archive_session_copies, digest, keep_session_copy
+from session import journal, profile
+from session.journal import SessionBusy
+from session.profile import exchange_save
+from session.save_history import archive_session_copies, digest
 from session.steam import ASKED_FROM, ASKED_TO, LAUNCH_GRACE, held_for_answer, held_note, requested_launches, steam_note
 from session.steam import steam_launches as steam_launches
 
@@ -152,63 +153,17 @@ def handle_created(handle):
     return ((times[0].dwHighDateTime << 32) | times[0].dwLowDateTime) / 1e7 - 11644473600.0
 
 
-class SessionBusy(RuntimeError):
-    """A different automation session owns the save profile."""
-
-
-@contextmanager
 def session_lock():
-    """Windows mutexes are reentrant on the owning thread and released after a crash."""
-    api = ctypes.WinDLL("kernel32", use_last_error=True)
-    api.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
-    api.CreateMutexW.restype = wintypes.HANDLE
-    api.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
-    api.WaitForSingleObject.restype = wintypes.DWORD
-    api.ReleaseMutex.argtypes = api.CloseHandle.argtypes = [wintypes.HANDLE]
-    # Independent checkouts can manage the same profile. Use the profile roots, not the checkout.
-    identity = os.pathsep.join(os.path.normcase(os.path.abspath(p)) for p in SAVE_FOLDERS)
-    name = "Local\\FF7RebirthMods-" + hashlib.sha256(identity.encode()).hexdigest()
-    handle = api.CreateMutexW(None, False, name)
-    if not handle:
-        raise ctypes.WinError(ctypes.get_last_error())
-    try:
-        result = api.WaitForSingleObject(handle, 0)
-        if result == 258:
-            raise SessionBusy("Another game session is changing the profile. No action taken.")
-        if result not in (0, 0x80):  # WAIT_OBJECT_0 or WAIT_ABANDONED
-            raise ctypes.WinError(ctypes.get_last_error())
-        try:
-            yield
-        finally:
-            api.ReleaseMutex(handle)
-    finally:
-        api.CloseHandle(handle)
+    # Decorators are created at import time. Resolve profile roots on entry.
+    return journal.profile_lock(lambda: SAVE_FOLDERS)
 
 
 def read_marker():
-    try:
-        with open(MARKER, encoding="utf-8") as source:
-            marker = json.load(source)
-    except FileNotFoundError:
-        return {}
-    if not isinstance(marker, dict) or ("saves" in marker and not isinstance(marker["saves"], dict)):
-        raise ValueError("Invalid game session marker. Preserve the saved files for recovery.")
-    return marker
+    return journal.read_marker(MARKER)
 
 
 def write_marker(marker):
-    directory = os.path.dirname(MARKER)
-    os.makedirs(directory, exist_ok=True)
-    staged = tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=directory, delete=False)
-    try:
-        with staged:
-            json.dump(marker, staged)
-            staged.flush()
-            os.fsync(staged.fileno())
-        os.replace(staged.name, MARKER)
-    finally:
-        if os.path.exists(staged.name):
-            os.remove(staged.name)
+    journal.write_marker(MARKER, marker)
 
 
 def steam_log():
@@ -258,24 +213,8 @@ def coming(marker, when=None):
     )
 
 
-def require_one_profile(paths):
-    folders = {os.path.dirname(path) for path in paths if path.lower().endswith(".sav")}
-    if len(folders) > 1:
-        raise RuntimeError("Multiple Steam save profiles. Cannot safely select a profile for automated replay.")
-
-
 def save_files():
-    """The save files, {path: their bytes' SHA-256}: every slot and the system files, and last the window's settings."""
-    for root in SAVE_FOLDERS:
-        paths = glob.glob(os.path.join(root, "*", "ff7rebirth*.sav"))
-        window = os.path.join(os.path.dirname(root), WINDOW_SETTINGS)
-        if paths and os.path.exists(window):
-            paths.append(window)
-        require_one_profile(paths)
-        found = {path: digest(path) for path in paths}
-        if found:
-            return found
-    return {}
+    return profile.save_files(SAVE_FOLDERS, WINDOW_SETTINGS)
 
 
 def keep_saves():
@@ -367,80 +306,9 @@ def row_of(slot):
     return newer + 1 if newer <= older else -older - 1
 
 
-def exchange_save(path, expected, replacement=None, *, identity=None):
-    """Windows os.rename never replaces a competing arrival. Only discard a verified displaced file."""
-    held = path + ".ff7restore"
-    if os.path.lexists(held):
-        raise RuntimeError(f"Interrupted save recovery. Inspect {held} before retrying.")
-    if expected is not None:
-        os.rename(path, held)
-    try:
-        if expected is not None and (
-            (identity is not None and os.stat(held, follow_symlinks=False).st_ino != identity)
-            or digest(held) != expected
-        ):
-            raise RuntimeError("Save changed during recovery. Preserving the current file and session marker.")
-        if replacement is not None:
-            os.rename(replacement, path)
-    except BaseException:
-        if expected is not None:
-            try:
-                os.rename(held, path)
-            except FileExistsError as conflict:
-                raise RuntimeError(f"Concurrent save at {path}. Both files retained. Inspect {held}.") from conflict
-        raise
-    if expected is not None:
-        os.remove(held)
-
-
 def put_back_saves(kept, staged_slot=None):
-    """close, the game closed: the save files as they were at start (what the session wrote kept aside)."""
-    if not kept:
-        return  # Never remove a new player's first saves without a pre-launch profile.
-    current = save_files()
-    staged_slot = staged_slot or {}
-    paths = set(kept) | set(current)
-    if staged_slot.get("path"):
-        paths.add(staged_slot["path"])
-    require_one_profile(paths)
-    for path, expected in kept.items():
-        if digest(os.path.join(SAVES_KEPT, os.path.basename(path))) != expected:
-            raise RuntimeError("Backup mismatch. Preserving the session marker and current saves.")
-    if game_running():
-        raise RuntimeError("Game started during backup verification. Recovery still pending.")
-    for path in sorted(paths):
-        name = os.path.basename(path)
-        if os.path.lexists(path + ".ff7restore"):
-            raise RuntimeError(f"Interrupted recovery. Inspect {path}.ff7restore before retrying.")
-        written = current.get(path)
-        if written == kept.get(path):
-            continue
-        # Exclusive creation can skip a new cloud slot. Its presence alone never proves ownership.
-        if path not in kept and (
-            path != staged_slot.get("path")
-            or written != staged_slot.get("digest")
-            or ("identity" in staged_slot and os.stat(path, follow_symlinks=False).st_ino != staged_slot["identity"])
-        ):
-            print(f"{now()} {name}: unexpected or changed slot preserved in the profile")
-            continue
-        if written is not None:
-            keep_session_copy(SAVES_KEPT, path, written)
-        if path in kept:
-            backup = os.path.join(SAVES_KEPT, name)
-            staged = tempfile.NamedTemporaryFile(dir=os.path.dirname(path), delete=False)
-            try:
-                staged.close()
-                shutil.copy2(backup, staged.name)
-                if digest(staged.name) != kept[path]:
-                    raise RuntimeError("Staged restore differs from the original. Preserving the recovery marker.")
-                exchange_save(path, written, staged.name)
-            finally:
-                if os.path.exists(staged.name):
-                    os.remove(staged.name)
-            print(f"{now()} {name}: written in the session, put back as it was (the session's in {SAVES_KEPT})")
-        else:
-            exchange_save(path, written, identity=staged_slot.get("identity"))
-            print(f"{now()} {name}: made in the session, moved to {SAVES_KEPT}")
+    if kept:
+        profile.restore(kept, staged_slot, folder=SAVES_KEPT, current=save_files(), game_running=game_running, now=now)
 
 
 def session_process():
