@@ -9,6 +9,7 @@
 
 #define BOUNCE_EMISSIVE_READ 1
 #define NO_SCENE_PIXELS 1
+#define WATER_MATERIAL 1
 #include "probes_common.hlsli"
 #include "water_projection.hlsli"
 #include "capture_tests.hlsli"
@@ -53,7 +54,8 @@
   const float3 to_cam = cam - surf;
   const float dist = length(to_cam);
   const float3 v = dist > 1e-4 ? to_cam / dist : float3(0, 0, 1);
-  const float3 R = comparison == 7u ? reflect(-v, float3(0, 0, 1)) : g.xyz / r_len;
+  const float3 R = g.xyz / r_len;
+  g_water_material = comparison != 4u && comparison != 5u;
   const float bias = max(2.0, normal_bias + normal_scale * dist);
   const float3 origin = surf + v * bias;
 
@@ -67,13 +69,13 @@
                                    emissive_cap, false, true);
   // Capture controls: isolate the remaining material, or mark geometry coverage.
   if (comparison == 3u || comparison == 6u) {
-    const bool mark = comparison == 6u && first_t >= 0;
+    const bool mark = comparison == 6u && g_water_support > 0.5;
     const uint value = f32tof16(mark ? min(65000.0, 1.0 / max(pre_exposure, 1e-10)) : 0);
     Out.Store4(off, uint4(value | (value << 16), value | (f32tof16(1.0) << 16), 0, 0));
     return;
   }
   if (first_t < 0.0) {
-    const uint status = comparison == 5u ? 0 : f32tof16(-1.0) << 16;
+    const uint status = f32tof16(-1.0) << 16;
     Out.Store4(off, uint4(0, status, 0, 0));
     return;
   }
@@ -84,8 +86,9 @@
                       hit_point.z * ViewRows[FF7RT_ROW_TRANSLATED_WORLD_TO_CLIP + 2] +
                       ViewRows[FF7RT_ROW_TRANSLATED_WORLD_TO_CLIP + 3];
   float z;
-  const float strength = comparison == 4u || comparison == 7u ? 0 : 52;
-  const bool filter = comparison != 1u && comparison != 5u;
+  // Projection is diagnostic only. The normal and frozen-cache paths never borrow scene colour.
+  const float strength = comparison == 1u || comparison == 2u || comparison == 5u ? 52 : 0;
+  const bool filter = true;
   const uint2 address = WaterProjection(clip, uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy), rect, strength, filter, z);
   const float3 c = clamp(rad, 0.0, 65000.0);
   const uint lo = f32tof16(c.r) | (f32tof16(c.g) << 16);

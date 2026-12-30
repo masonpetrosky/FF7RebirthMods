@@ -19,6 +19,8 @@ struct Target {
   ID3D12Resource* gbuf = nullptr;
   ID3D12Resource* depth = nullptr;
   ID3D12Resource* reflect = nullptr;
+  ID3D12Resource* materials = nullptr;
+  uint32_t stamp = 0;
   D3D12_CPU_DESCRIPTOR_HANDLE rtv_start = {};
   D3D12_GPU_DESCRIPTOR_HANDLE srv_start = {};
   uint32_t width = 0;
@@ -26,6 +28,7 @@ struct Target {
 };
 
 bool Initialize(ID3D12Device* device, std::string* error);
+void Learn(ID3D12GraphicsCommandList* list, const gi::LightInputs& in);
 void Tick();  // advances deferred-release clock for resized water targets
 void Shutdown();
 bool ready();

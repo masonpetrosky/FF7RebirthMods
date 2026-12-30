@@ -3,8 +3,8 @@
 // in log space over the reflection capture cubemaps. We clone each matched water pipeline twice:
 //   1. PatchGbuf: write the wave normal's mirror direction and reversed depth. For an unexamined variant
 //      keep its cubemap lookup direction. Preserve the original discard and coverage.
-//   2. PatchReflect: add t0, space99. A traced hit can recover detail at its verified position using four
-//      independently depth-tested samples. Escaped rays use the environment capture. An unavailable trace
+//   2. PatchReflect: add t0, space99. A traced hit uses relit material detail. Capture comparisons
+//      can add four depth-checked samples. Escaped rays use the environment capture. An unavailable trace
 //      keeps SSR. Refraction, absorption and the material's reflection response stay in the original shader.
 // SPDX-License-Identifier: MIT
 

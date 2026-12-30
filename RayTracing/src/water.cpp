@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "compute.hpp"
+#include "kWaterLearn.h"
 #include "kWaterReflect.h"
 #include "probes.hpp"
 
@@ -19,6 +20,8 @@ constexpr uint32_t kMaxDimW = 7680, kMaxDimH = 4320;
 
 std::mutex g_mutex;
 ID3D12PipelineState* g_pso = nullptr;
+ID3D12PipelineState* g_learn = nullptr;
+uint64_t g_last_water = 0;
 ID3D12DescriptorHeap* g_rtv_heap = nullptr;
 ID3D12DescriptorHeap* g_srv_heap = nullptr;
 UINT g_rtv_inc = 0;
@@ -115,7 +118,9 @@ bool Initialize(ID3D12Device* device, std::string* error) {
     return false;
   }
   g_pso = compute::MakePipeline(device, root, kWaterReflect, sizeof(kWaterReflect), "water reflections", error);
-  if (g_pso == nullptr) {
+  if (g_pso != nullptr)
+    g_learn = compute::MakePipeline(device, root, kWaterLearn, sizeof(kWaterLearn), "water materials", error);
+  if (g_learn == nullptr) {
     Shutdown();
     return false;
   }
@@ -134,6 +139,10 @@ void Shutdown() {
     g_pso->Release();
     g_pso = nullptr;
   }
+  if (g_learn != nullptr) g_learn->Release();
+  g_learn = nullptr;
+  g_last_water = 0;
+  if (g_target.materials != nullptr) g_target.materials->Release();
   if (g_target.gbuf != nullptr) g_target.gbuf->Release();
   if (g_target.depth != nullptr) g_target.depth->Release();
   if (g_target.reflect != nullptr) g_target.reflect->Release();
@@ -163,6 +172,15 @@ bool EnsureSize(ID3D12Device* device, uint32_t width, uint32_t height, Target* o
       height == 0 || width > kMaxDimW || height > kMaxDimH || out == nullptr)
     return false;
   ++g_tick;
+  g_last_water = g_tick;
+  if (!g_target.materials) {
+    g_target.materials =
+        compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, (1ull << 21) * 16,
+                            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    if (!g_target.materials) return false;
+    g_target.materials->SetName(L"FF7RT water surface materials");
+  }
+  g_target.stamp = static_cast<uint32_t>(g_tick);
   if (!g_retired.empty()) DrainRetiredLocked();
   if (g_target.gbuf != nullptr && g_target.depth != nullptr && g_target.reflect != nullptr && width <= g_target.width &&
       height <= g_target.height) {
@@ -216,9 +234,26 @@ bool EnsureSize(ID3D12Device* device, uint32_t width, uint32_t height, Target* o
   D3D12_GPU_DESCRIPTOR_HANDLE srv_start = g_srv_heap->GetGPUDescriptorHandleForHeapStart();
   srv_start.ptr += UINT64{pair_index} * g_srv_inc;
 
-  g_target = {gbuf, depth, reflect, rtv_start, srv_start, alloc_w, alloc_h};
+  g_target = {gbuf, depth, reflect, g_target.materials, g_target.stamp, rtv_start, srv_start, alloc_w, alloc_h};
   *out = g_target;
   return true;
+}
+
+// Only after a recent water draw. The composite still owns all four G-buffer descriptors here.
+void Learn(ID3D12GraphicsCommandList* list, const gi::LightInputs& in) {
+  std::lock_guard lock(g_mutex);
+  if (!g_learn || !g_target.materials || g_tick - g_last_water > 8 || !in.velocity.ptr) return;
+  gi::LightInputs k = in;
+  k.samples_pitch = static_cast<uint32_t>(g_tick);
+  probes::RecordBegin(list);
+  D3D12_RESOURCE_BARRIER order = {};
+  order.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+  order.UAV.pResource = g_target.materials;
+  list->ResourceBarrier(1, &order);
+  probes::RecordWithProbes(list, k, g_learn, 0, g_target.materials->GetGPUVirtualAddress(), (k.width + 31) / 32,
+                           (k.height + 31) / 32);
+  list->ResourceBarrier(1, &order);
+  probes::RecordEnd(list);
 }
 
 void BeginGbuf(ID3D12GraphicsCommandList* list, const Target& target) {
@@ -272,11 +307,12 @@ void RecordTrace(ID3D12GraphicsCommandList* list, const Target& target, const gi
   in.b = {0};
   in.velocity = {0};
   in.out_pitch = target.width;
+  in.samples_pitch = target.stamp;
   in.rays = (in.rays & ~0xFFFFu) | (emissive ? 0x80u : 0u) | (detail_test & 55u);
 
   probes::RecordBegin(list);
-  probes::RecordWithProbes(list, in, g_pso, target.reflect->GetGPUVirtualAddress(), 0, (in.width + 7) / 8,
-                           (in.height + 7) / 8);
+  probes::RecordWithProbes(list, in, g_pso, target.reflect->GetGPUVirtualAddress(),
+                           target.materials->GetGPUVirtualAddress(), (in.width + 7) / 8, (in.height + 7) / 8);
   probes::RecordEnd(list);
 
   D3D12_RESOURCE_BARRIER b_out[3] = {};

@@ -178,12 +178,14 @@ reference](archive/settings-20261220.md) for historical names.
   compacted reflection work, 1024 to retrace the primary hit for a reflection,
   2048 for the full probe update rate in Performance, or 4096 to run the
   separate GI and reflection passes when both RT effects are enabled.
-  Water traces the reflection and checks the depth of each of four nearby scene
-  samples at the hit. An escaped ray uses the environment capture. Water capture
-  modes are alternatives. Use 8192 for nearest detail, 16384 for the detail
-  acceptance display, 24576 to remove reflected light, 32768 for traced hit
-  lighting alone, 40960 for nearest detail and inline SSR on misses, 49152 for
-  hit coverage, or 57344 for flat-normal rays without detail. The coverage
-  and acceptance displays still pass through the water material.
-  Use 16 or 32 to restrict comparisons to alternate squares.
+  Water normally shades ray hits with local material samples held in world
+  space. Misses use the environment capture. For diagnostics choose one
+  water mode. Use 8192 to also recover filtered detail at projected hits,
+  16384 to show accepted projections, 24576 to remove reflected light,
+  32768 for the basic ray shading without local samples, 40960 for the
+  previous depth-checked detail without local samples, 49152 to mark hits
+  using local material, or 57344 to suspend learning while using recent
+  samples. The debug displays still pass through the material. Use 16
+  or 32 to restrict a comparison to alternate squares. Learning continues
+  for the default squares, so use 57344 on its own to freeze.
   Return to zero after the test.

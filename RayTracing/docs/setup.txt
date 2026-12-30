@@ -11,10 +11,12 @@ and Hair Fix.
 
 Water reflection preview
 With path tracing or ray-traced reflections on, the two tested water
-materials trace the mirror direction of the waves. A hit can pick up
-fine detail from the picture where the depth agrees. Hidden parts
-can look smoother. Misses use the environment capture. The game
-keeps its water transparency and takes over if tracing is unavailable.
+materials trace the mirror direction of the waves. The mod remembers
+the colour and surface orientation of stationary scenery and lights
+it again in the reflection, even after it leaves the picture. Unseen
+surfaces can look smoother. Misses use the environment capture.
+Water retains its original transparency, refraction and wave motion.
+The material cache uses 32 MiB after the first traced water draw.
 
 What's new in lighting 0.1.3
 Path tracing starts on Performance for new installs. In ray tracing

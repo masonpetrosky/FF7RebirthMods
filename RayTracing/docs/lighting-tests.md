@@ -143,6 +143,54 @@ camera depth. On clear paths the median losses were 0.049 and 0.033
 stop. This supports keeping the occlusion. A single camera depth
 cannot prove every hit or rule out geometry behind it.
 
+## Water material reuse (2026-12-29)
+
+Local add-on 5613f030926770c7. Run `tools/water_motion.py FOLDER --materials --replay`
+with the analysis Python. Omit --replay to score captures/water-finish.
+The order is RT, plain PT, PT with materials, frozen after warmup, coverage,
+the previous depth-filtered projection, PT with materials, plain PT, RT.
+Capture overrides have changed since the earlier films. Use the corresponding
+commit for historical experiments.
+
+Largest absolute steps of tracked mean log brightness (stops), same 4K HDR
+route and patches as below. Wave phase varies between turns.
+
+| Reflection | Rock interior | Rock edge | Left cliff |
+| --- | ---: | ---: | ---: |
+| PT plain hits | .080 / .063 | .072 / .052 | .081 / .051 |
+| PT live materials | .053 / .032 | .033 / .025 | .064 / .067 |
+| PT frozen | .028 | .022 | .023 |
+| PT previous projection | .026 | .024 | .031 |
+| RT live materials | .034 / .033 | .023 / .028 | .049 / .027 |
+
+The texture survives freezing. Both live passes beat plain hits on the rock,
+but neither matches the projected control on the cliff. Freeze and projection
+each have only one take. Repeat both, log slot replacement and coverage at
+the tracked patches, then isolate update churn from newly visible faces.
+Avoid turning up temporal filtering on the whole reflection.
+
+Timing in captures/water-cost uses the same river save, turn(-10,70), uncapped
+with fixed 2x frame generation. Alternate previous projection (40960) and live
+materials (0) in AABABB order for RT then PT. Allow 590 presents per step.
+Use step_costs.py with ReShade.log, --presentmon presentmon.csv and --settle 1.6.
+Mean present intervals over three runs each went from 8.669 to 8.729 ms RT
+and 8.637 to 8.666 ms PT. Differences are close to repeat variation.
+Both paths allocate the 32 MiB table. This measures whole-frame pacing.
+
+Costa del Sol, captures/water-final-coast, PT, costa_promenade. Start at
+turn(-12,100), record 146 frames after 285 presents each. Turn(2,86)
+three times, returning between takes. Use live, coverage (49152), live.
+Return again and strafe right for 740 ms past the palm. At rest compare
+black reflection (24576) with live, crop (2100,425)-(3520,1040).
+Submerged ledges are visible with the reflection removed and the near
+one still shows through with it restored. The material pass changes no
+transmission or refraction parameters. See transmission.png and panels.png.
+
+Open sea from the deck (local ship-path and ship-swell, earlier prototype)
+mostly reflected sky. A twelve-wave trial added fine ripples, with no clear
+stability gain across phases. Both water shaders also occur away from the
+ship. Keep that experiment out until there is a reliable ocean discriminator.
+
 ## Mirror rays on water (2026-12-29)
 
 Use `tools/water_motion.py FOLDER --optics --replay` with the analysis Python.

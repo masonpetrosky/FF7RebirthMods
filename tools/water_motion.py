@@ -45,6 +45,18 @@ OPTICS = {
     "repeat": "path_traced=1,capture_test=8192",
     "rtnew": "path_traced=0,capture_test=0",
 }
+# Freeze only after accumulating in a stationary view. Camera motion must not teach new cells.
+MATERIALS = {
+    "rt": "path_traced=0,capture_test=0",
+    "plain": "path_traced=1,capture_test=32768",
+    "cache": "path_traced=1,capture_test=0",
+    "frozen": "path_traced=1,capture_test=57344",
+    "support": "path_traced=1,capture_test=49152",
+    "prior": "path_traced=1,capture_test=40960",
+    "again": "path_traced=1,capture_test=0",
+    "repeat": "path_traced=1,capture_test=32768",
+    "rtagain": "path_traced=0,capture_test=0",
+}
 TAKES = {
     "game_a": "enabled=0",
     "old": "capture_test=40960",
@@ -68,7 +80,7 @@ REPEAT = {
 
 
 def counts(name, takes):
-    if takes is OPTICS:
+    if takes is OPTICS or takes is MATERIALS:
         return 186, 1
     if takes is PREVIEW:
         return 244, 1
@@ -83,8 +95,9 @@ def sequence(takes):
     for name, settings in takes.items():
         count, interval = counts(name, takes)
         # Turn back in the next settling interval. Allow 2.5 s even in the game controls.
-        settle = 340 if takes in (PREVIEW, OPTICS) else 440 if interval == 2 else 258
-        steps += [f"hold_{name}:2:{settle}:{box},{settings}", f"{name}:{count}:2:every={interval},{box},{settings}"]
+        settle = 340 if takes in (PREVIEW, OPTICS, MATERIALS) else 440 if interval == 2 else 258
+        warm = MATERIALS["cache"] if takes is MATERIALS and name == "frozen" else settings
+        steps += [f"hold_{name}:2:{settle}:{box},{warm}", f"{name}:{count}:2:every={interval},{box},{settings}"]
     return ";".join(steps)
 
 
@@ -102,7 +115,7 @@ def replay(folder, takes):
     if not save.is_file():
         raise ValueError(f"Missing {save}")
     settings = cabin_sweep.lighting_settings("rt")
-    if takes in (PREVIEW, OPTICS):
+    if takes in (PREVIEW, OPTICS, MATERIALS):
         settings.update({"FrameLimit/DynamicFG": "0", "FrameLimit/Limit": "0"})
     settings.update(CaptureKey="220", CaptureSequence=sequence(takes), DumpFolder=str(folder.resolve()))
 
@@ -254,10 +267,25 @@ def main():
     parser.add_argument("--replay", action="store_true", help="start a new Steam session and capture the route")
     order = parser.add_mutually_exclusive_group()
     order.add_argument("--repeat", action="store_true", help="use the interleaved comparison with PT control")
-    order.add_argument("--preview", action="store_true", help="compare the old SSR blend and point detail")
-    order.add_argument("--optics", action="store_true", help="compare filtered, nearest and unassisted mirror rays")
+    order.add_argument(
+        "--preview", action="store_true", help="replay the early water preview order (historical labels)"
+    )
+    order.add_argument("--optics", action="store_true", help="replay the optics preview order (historical labels)")
+    order.add_argument(
+        "--materials", action="store_true", help="compare ray hits with local materials, frozen and live"
+    )
     args = parser.parse_args()
-    takes = OPTICS if args.optics else PREVIEW if args.preview else REPEAT if args.repeat else TAKES
+    takes = (
+        MATERIALS
+        if args.materials
+        else OPTICS
+        if args.optics
+        else PREVIEW
+        if args.preview
+        else REPEAT
+        if args.repeat
+        else TAKES
+    )
     if args.replay and not replay(args.folder, takes):
         return 1
     cv2.setNumThreads(1)
@@ -268,7 +296,7 @@ def main():
         frames = images(args.folder, name, takes)
         results[name] = measure(reference, frames)
         report(results[name])
-        if args.optics or args.preview:
+        if args.optics or args.preview or args.materials:
             report_cliff(results[name], frames)
     (args.folder / "reflection-motion.json").write_text(json.dumps(results), encoding="utf-8")
     return 0

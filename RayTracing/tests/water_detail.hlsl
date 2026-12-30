@@ -2,6 +2,24 @@
 // game shaders. The compute shader uses the actual hit projection.
 // SPDX-License-Identifier: MIT
 #include "water_projection.hlsli"
+#include "water_material.hlsli"
+
+// A shadow ray must still start from the original face. Only the shading
+// normal and diffuse reflectance change, and only for a fresh matching cell.
+bool CheckMaterial(uint i) {
+  const float3 face = float3(0, 0, 1);
+  const float3 slope = float3(0.6, 0, 0.8);
+  const float3 base = float3(.16, .25, .64);
+  const uint age = i == 1 ? 480 : i == 2 ? 360 : 1;
+  const uint tag = i == 3 ? 0x12340005 : 5;
+  const uint4 record = uint4(i == 4 ? 0 : 500 - age, tag, PackWaterRGB(sqrt(base)),
+                             PackWaterRGB((i == 5 ? -slope : slope) * .5 + .5));
+  float3 n = face, albedo = 0;
+  const float w = ApplyWaterMaterial(record, 5, 500, face, albedo, n);
+  const float expected = i == 2 ? .5 : i == 0 ? 1 : 0;
+  return abs(w - expected) < .001 && all(abs(albedo - base * expected) < .002) &&
+         all(abs(n - normalize(lerp(face, slope, expected))) < .003);
+}
 
 Texture2D<float4> TranslucentBasePass_SceneColorCopyTexture : register(t0);
 Texture2D<float4> TranslucentBasePass_SceneTextures_SceneDepthTexture : register(t1);
@@ -21,6 +39,10 @@ float4 Shade(float4 pos : SV_Position) : SV_Target0 {
 void Cast(uint3 id : SV_DispatchThreadID) {
   if (all(id.xy == 0)) Reflected.Store3(0, uint3(263, asuint(4.0), 0));
   const uint off = 16 + (id.y * 263 + id.x) * 16;
+  if (!CheckMaterial(id.x % 6)) {
+    Reflected.Store4(off, uint4(0, f32tof16(1.0) << 16, 0, 0));
+    return;
+  }
   const uint test = id.y % 8;
   const float2 uv = (float2(255 - id.x, 63 - id.y) + .5) / float2(256, 64);
   float4 clip = float4(uv * float2(2, -2) + float2(-1, 1), 1.0 / 1024.0, 1);

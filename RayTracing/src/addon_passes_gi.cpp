@@ -971,6 +971,21 @@ void AtCompositeDirect(command_list* cmd_list, CommandListData& data) {
       if (sampled && ein.sample_emissive) ++g_emissive_passes;
     }
   }
+  // Whole-frame controls 4/5 have no cache, 7 freezes its contents. Keep learning
+  // for checkerboard comparisons since half the view still uses the normal path.
+  const uint32_t capture_water = g_capture_test.load(std::memory_order_relaxed);
+  const uint32_t variant = (capture_water >> 13) & 7u;
+  const bool learn_water = (capture_water & 48u) || (variant != 4 && variant != 5 && variant != 7);
+  if (learn_water && g_water_ready.load(std::memory_order_relaxed) && ReflectionsWanted() &&
+      ActiveQuality() != kQualityLow) {
+    auto material = data.direct_in;
+    material.depth = din.depth;
+    material.gbuffer_a = din.gbuffer_a;
+    material.gbuffer_b = din.gbuffer_b;
+    material.velocity = din.gbuffer_c;  // spare SRV t13
+    material.b = {};
+    ff7rt::water::Learn(list, material);
+  }
   if (!trace_direct) {
     arm_next_view();
     RestoreCompute(list, data.compute);

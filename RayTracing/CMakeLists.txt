@@ -312,6 +312,7 @@ test_shader(kReflectTrace reflections.hlsl cs_6_5 Trace REFLECT_TRACE=1 REFLECT_
 test_shader(kReflectTrace2 reflections.hlsl cs_6_5 Trace REFLECT_TRACE=1 REFLECT_HITS=2 ACCUMULATE=1)
 test_shader(kReflectAlong reflections.hlsl cs_6_5 Along REFLECT_ALONG=1 ACCUMULATE=1)
 # Water reflections (src/water_reflect.hlsl): 1 coherent ray per water pixel on probes' root signature.
+shader(kWaterLearn water_learn.hlsl cs_6_5 LearnWater ACCUMULATE=1 NO_REACH=1)
 shader(kWaterReflect water_reflect.hlsl cs_6_5 WaterReflect ACCUMULATE=1 NO_REACH=1)
 # The game's (src/reflections.cpp): each pixel's rays at a rate by roughness, their sums over frames.
 shader(kReflectBegin reflections.hlsl cs_6_5 Begin REFLECT_BEGIN=1)  # the list emptied, the frame's verdict kept

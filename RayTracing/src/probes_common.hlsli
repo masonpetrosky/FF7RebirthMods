@@ -1019,6 +1019,11 @@ static bool g_far_elsewhere = false;
 // contact) ends there, the light round the hit from the cascades (as at a path's last hit) in place of a second hop:
 // the second hop's random direction from a body was the worst of the contact's noise on skin.
 static bool g_dynamic_ends = false;
+#if WATER_MATERIAL
+#include "water_material.hlsli"
+static float g_water_support = 0;
+static bool g_water_material = false;
+#endif
 // Set by the gathers: their first hop met a character or prop.
 static bool g_first_dynamic = false;
 // PathIndirectChar takes a learned section's reflectance, or an unseen one's incident
@@ -1644,7 +1649,17 @@ float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, floa
     albedo = HitMaterialFast(query.CommittedInstanceID(), query.CommittedGeometryIndex(),
                              query.CommittedPrimitiveIndex(), query.CommittedTriangleBarycentrics(), hit_base,
                              hit_metal);
-    float3 sun = (diag_skip & 1u) == 0 ? SunToward(normal) : 0;
+    float3 shading = normal;
+#if WATER_MATERIAL
+    if (h == 0 && env_hit && g_water_material && (query.CommittedInstanceID() & kAlphaNoRecord) == 0) {
+      const uint mesh = query.CommittedInstanceID() + query.CommittedGeometryIndex();
+      if (mesh < alpha_records && mesh >= query.CommittedInstanceID()) {
+        const uint2 address = WaterKey(hit - pre, mesh);
+        g_water_support = ApplyWaterMaterial(WorkBuf.Load4(address.x), address.y, samples_pitch, normal, albedo, shading);
+      }
+    }
+#endif
+    float3 sun = (diag_skip & 1u) == 0 ? SunToward(shading) : 0;
     if (any(sun > 0) && !SunSeen(hit, normal, bias, kStatic)) sun = 0;
     if (shadow_mask != kStatic && any(sun > 0) && !SunSeenWithin(hit, normal, bias, shadow_mask & ~kStatic, kNearShadow))
       sun = 0;

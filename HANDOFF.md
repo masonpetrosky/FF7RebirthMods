@@ -3,7 +3,22 @@
 Start with `CLAUDE.md`, `RayTracing/CLAUDE.md` and [the look's rules](RayTracing/docs/look.md). The rest of
 this page is mostly from 2026-12-26 unless dated later.
 
-## Water optics preview (2026-12-29)
+## Water material preview (2026-12-29)
+
+Private ZIP `dist/FF7RebirthModsLighting-v0.1.3-water-material-local.zip`,
+ZIP hash prefix 1bb4c1b511a1af60, tested add-on 5613f030926770c7.
+Mirror rays reuse recent diffuse colour
+and normals from static surfaces in 16 cm world cells. No projected
+scene colour on the normal path. Unseen geometry keeps the existing
+hit shader. The game still handles transmission and refraction.
+
+See [motion and cost](RayTracing/docs/lighting-tests.md#water-material-reuse-2026-12-29)
+and captures/water-finish/previous-vs-cache.mp4. The frozen-cache turn retained
+rock texture. Live updates are still less steady than the previous preview
+on the cliff. Repeat frozen controls and track replacements before release.
+The ship experiment stays separate. Leave 0.1.2 installed for play.
+
+## Water optics preview (2026-12-29, superseded)
 
 Private ZIP `dist/FF7RebirthModsLighting-v0.1.3-water-optics-local.zip`
 (2b0c447d893cfbd9), tested add-on aca6f5bb14504c73. The two water materials
