@@ -44,14 +44,14 @@ void OnReshadeOverlay(effect_runtime*) {
       if (!Profile().enabled) line += " off";
       else if (!LightingOn()) line += " waiting for Ray Reconstruction";
       else if (!Profile().Path() && !Profile().AnyEffect()) line += " off (no effects selected)";
-      else if (Profile().Path() && (!PathTracedActive() || !OursRanLately(g_direct_ran_at)))
+      else if (Profile().Path() && (!PathTracedActive() || !OursRanLately(LightingPass::Direct)))
         line += " waiting for direct light";
       else if (!g_manager_ready || !g_screen_ready || !g_fit_ready || !ff7rt::scene_fit::Read(&fit) ||
                fit.verdict != 0 || !fit.points)
         line += " waiting for matching geometry";
-      else if (GiOn() && !OursRanLately(g_gi_ran_at)) line += " (game global illumination)";
-      else if (AoOn() && !OursRanLately(g_ao_ran_at)) line += " (game AO)";
-      else if (ReflectionsOn() && !OursRanLately(g_reflections_ran_at)) line += " (game reflections)";
+      else if (GiOn() && !OursRanLately(LightingPass::Gi)) line += " (game global illumination)";
+      else if (AoOn() && !OursRanLately(LightingPass::Ao)) line += " (game AO)";
+      else if (ReflectionsOn() && !OursRanLately(LightingPass::Reflections)) line += " (game reflections)";
       else if (Profile().Path())
         line += Profile().Quality(lighting::kPathTracing) ? " on (Quality)" : " on (Performance)";
       else line += " on";

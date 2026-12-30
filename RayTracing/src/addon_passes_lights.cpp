@@ -19,17 +19,39 @@ namespace ff7rt::addon {
 namespace {
 std::mutex g_local_pick_mutex;
 ff7rt::lamps::NearestPick g_local_pick;
-std::mutex g_sun_light_mutex;
-SunLight g_sun_light;
+std::mutex g_sun_copy_mutex;
+Microsoft::WRL::ComPtr<ID3D12Resource> g_sun_copy;
+Microsoft::WRL::ComPtr<ID3D12Device> g_sun_device;
 ff7rt::lamps::KeptList g_kept_lamps;
 std::mutex g_level_shadow_mutex;
 std::string g_level_shadow_why;
 float g_level_shadow_along[3] = {};  // the way its light goes
 }  // namespace
 
-SunLight ReadSunLight() {
-  std::lock_guard lock(g_sun_light_mutex);
-  return g_sun_light;
+void ResetLightPasses() {
+  {
+    std::lock_guard lock(g_sun_copy_mutex);
+    g_sun_copy.Reset();
+    g_sun_device.Reset();
+  }
+  {
+    std::lock_guard lock(g_local_pick_mutex);
+    g_local_pick = {};
+  }
+  {
+    std::lock_guard lock(g_level_shadow_mutex);
+    g_level_shadow_why.clear();
+    std::fill_n(g_level_shadow_along, 3, 0.0f);
+    g_level_shadow_from = 0;
+    g_level_shadow_over = 0;
+  }
+  {
+    std::lock_guard lock(g_lamps_mutex);
+    g_kept_lamps.Clear();
+    g_lamp_window = {};
+    g_lamps_logged.clear();
+    g_lamps_recorded.clear();
+  }
 }
 
 ShadowReport ReadShadowReport() {
@@ -198,7 +220,7 @@ void CopyLevelShadow(command_list* cmd_list, CommandListData& data) {
   static std::mutex mutex;
   static map::Follower follower;
   std::lock_guard lock(mutex);
-  if (!OursRanLately(g_level_shadow_ran_at)) follower.Forget();
+  if (!OursRanLately(LightingPass::LevelShadow)) follower.Forget();
   const uint64_t begun = follower.begun();
   const std::vector<map::Part>& parts = follower.Move(light, camera);
   if (parts.empty()) return skip("the camera is at no place in it");
@@ -210,7 +232,7 @@ void CopyLevelShadow(command_list* cmd_list, CommandListData& data) {
   if (compute_set) RestoreCompute(list, data.compute);
   list->SetPipelineState(reinterpret_cast<ID3D12PipelineState*>(data.current_pipeline));
   Mark(list, Marker::kBackToGame);
-  g_level_shadow_ran_at.store(g_presents.load(std::memory_order_relaxed), std::memory_order_relaxed);
+  g_activity.Mark(LightingPass::LevelShadow, g_presents.load(std::memory_order_relaxed));
   g_level_shadow_from.store(fade.from, std::memory_order_relaxed);
   g_level_shadow_over.store(1 / fade.by, std::memory_order_relaxed);
   ++g_lighting_counters.level_shadow_copies;
@@ -505,8 +527,7 @@ bool NoteSunLight(command_list* cmd_list, CommandListData& data) {
   sun.seen = true;
   data.list_sun = sun;
   data.sun_noted_in_list = true;
-  std::lock_guard lock(g_sun_light_mutex);
-  g_sun_light = sun;
+  g_activity.RecordSun(sun);
   return true;
 }
 
@@ -605,7 +626,7 @@ void AtSunDraw(command_list* cmd_list, CommandListData& data) {
   std::string why;
   if (PassAtLightDraw(cmd_list, data, in, ff7rt::capture::Manager::kSunPass, Marker::kSunPass, &why)) {
     ++g_lighting_counters.sun_passes;
-    g_sun_ran_at = g_presents.load(std::memory_order_relaxed);
+    g_activity.Mark(LightingPass::Sun, g_presents.load(std::memory_order_relaxed));
   } else {
     SkipSun(why);
   }
@@ -702,7 +723,7 @@ bool AtLocalLight(command_list* cmd_list, CommandListData& data, bool have_lamp,
     std::string why;
     if (PassAtLightDraw(cmd_list, data, in, ff7rt::capture::Manager::kLocalPass, Marker::kLocalPass, &why)) {
       ++g_lighting_counters.local_passes;
-      g_local_ran_at = g_presents.load(std::memory_order_relaxed);
+      g_activity.Mark(LightingPass::Local, g_presents.load(std::memory_order_relaxed));
     } else SkipLocal(why);
     return false;
   }
@@ -769,7 +790,7 @@ bool AtLocalLight(command_list* cmd_list, CommandListData& data, bool have_lamp,
     return false;
   }
   ++g_lighting_counters.local_unshadowed_passes;
-  g_local_ran_at = g_presents.load(std::memory_order_relaxed);
+  g_activity.Mark(LightingPass::Local, g_presents.load(std::memory_order_relaxed));
   return true;
 }
 
@@ -843,19 +864,18 @@ bool DrawWholeSun(command_list* cmd_list, const CommandListData& data, const ff7
   auto* list = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());
   Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList2> list2;
   if (FAILED(list->QueryInterface(IID_PPV_ARGS(&list2)))) return false;
-  // One buffer for good, in COMMON between its uses: lists take their turns with it on the game's one queue.
-  static std::mutex mutex;
-  static Microsoft::WRL::ComPtr<ID3D12Resource> copy;
-  static Microsoft::WRL::ComPtr<ID3D12Device> of;
+  // Retain a local reference while recording. Device teardown releases the cached reference.
+  Microsoft::WRL::ComPtr<ID3D12Resource> copy;
   {
     Microsoft::WRL::ComPtr<ID3D12Device> now;
     if (FAILED(from->GetDevice(IID_PPV_ARGS(&now)))) return false;
-    std::lock_guard lock(mutex);
-    if (of != now) {
-      copy.Attach(ff7rt::compute::MakeBuffer(now.Get(), D3D12_HEAP_TYPE_DEFAULT, kBytes, D3D12_RESOURCE_FLAG_NONE,
-                                             D3D12_RESOURCE_STATE_COMMON));
-      of = copy ? now : nullptr;
+    std::lock_guard lock(g_sun_copy_mutex);
+    if (g_sun_device != now) {
+      g_sun_copy.Attach(ff7rt::compute::MakeBuffer(now.Get(), D3D12_HEAP_TYPE_DEFAULT, kBytes, D3D12_RESOURCE_FLAG_NONE,
+                                                   D3D12_RESOURCE_STATE_COMMON));
+      g_sun_device = g_sun_copy ? now : nullptr;
     }
+    copy = g_sun_copy;
     if (!copy) return false;
   }
   const auto turn = [&](D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after) {
@@ -1211,7 +1231,7 @@ void AtAoReader(command_list* cmd_list, CommandListData& data, bool dispatch) {
   }
   if (PassAtLightDraw(cmd_list, data, in, ff7rt::capture::Manager::kAoPass, Marker::kAoPass, &why)) {
     ++g_lighting_counters.ao_passes;
-    g_ao_ran_at = g_presents.load(std::memory_order_relaxed);
+    g_activity.Mark(LightingPass::Ao, g_presents.load(std::memory_order_relaxed));
   } else {
     SkipAo(why);
   }
@@ -1290,7 +1310,7 @@ bool AtLightingDraw(command_list* cmd_list, CommandListData& data, const ff7rt::
     else if (data.current.cascade_globals.reg != 0xFF)
       NoteCascade(data, PixelConstants(data, ff7r::Layouts::Of(cmd_list->get_device()), data.current.cascade_globals));
     // Where ours replace it, the texture starts the frame at 1 (docs/recon.md) until ours write it.
-    if (((g_skip_sun_projection.load(std::memory_order_relaxed) && SunOn() && OursRanLately(g_sun_ran_at)) ||
+    if (((g_skip_sun_projection.load(std::memory_order_relaxed) && SunOn() && OursRanLately(LightingPass::Sun)) ||
          skip_sun) &&
         ReplaceWhereFits(cmd_list, data, draw, -1.0f)) {
       ++g_lighting_counters.skipped_sun_projections;
@@ -1309,7 +1329,7 @@ bool AtLightingDraw(command_list* cmd_list, CommandListData& data, const ff7rt::
   if (data.current.ssr) {
     NoteSsr(cmd_list, data);
     // Where ours replace it: no reflection of the game's (alpha 0, the composite takes its captures), ours over it.
-    if (g_skip_ssr.load(std::memory_order_relaxed) && ReflectionsOn() && OursRanLately(g_reflections_ran_at) &&
+    if (g_skip_ssr.load(std::memory_order_relaxed) && ReflectionsOn() && OursRanLately(LightingPass::Reflections) &&
         ReplaceWhereFits(cmd_list, data, draw, 0.0f)) {
       ++g_lighting_counters.skipped_ssr;
       suppress = true;
@@ -1320,7 +1340,7 @@ bool AtLightingDraw(command_list* cmd_list, CommandListData& data, const ff7rt::
   // at the first light pass, after the chain), its blurs with it; its resolve's place, where the scene fits, the AO
   // texture unoccluded (1), ours over it at the first reader. The resolve's second target, the history the next frame's
   // main draw reads, keeps what it had there.
-  if (data.current.ao_main && g_skip_ao.load(std::memory_order_relaxed) && AoOn() && OursRanLately(g_ao_ran_at) &&
+  if (data.current.ao_main && g_skip_ao.load(std::memory_order_relaxed) && AoOn() && OursRanLately(LightingPass::Ao) &&
       ReplaceWhereFits(cmd_list, data, draw, -1.0f)) {
     data.ao_chain_skipped = true;
     ++g_lighting_counters.skipped_ao_draws;

@@ -519,7 +519,7 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
         sun = data.list_sun;
       } else {
         // Drawn in another list, or lately; but never the one from before a cut (into a night, or a room without it).
-        const auto latest_sun = ReadSunLight();
+        const auto latest_sun = g_activity.Sun();
         const uint64_t now_present = g_presents.load(std::memory_order_relaxed);
         const bool before_cut = since_cut < 255 && latest_sun.view_frame != 0xFFFFFFFFu &&
                                 data.view_frame - latest_sun.view_frame > since_cut;
@@ -766,7 +766,7 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
       ff7rt::probes::RecordSample(list, in);
       diffuse = true;
     }
-    if (diffuse) g_gi_ran_at = g_presents.load(std::memory_order_relaxed);
+    if (diffuse) g_activity.Mark(LightingPass::Gi, g_presents.load(std::memory_order_relaxed));
     else if (GiOn()) NoteGiSkip("insufficient resources for this view, keeping the game's diffuse light");
     // Learn albedo with either RT effect alone. In PT the first composite checks
     // the bindings with the game still drawing its lamps.
@@ -1063,7 +1063,7 @@ void AtCompositeDirect(command_list* cmd_list, CommandListData& data) {
   if (done) {
     arm_next_view();
     ++g_indirect_counters.direct_passes;
-    g_direct_ran_at = g_presents.load(std::memory_order_relaxed);
+    g_activity.Mark(LightingPass::Direct, g_presents.load(std::memory_order_relaxed));
   } else {
     g_direct_view.store({});
     NoteDirectSkip(why);
@@ -1149,7 +1149,7 @@ void AtComposite(command_list* cmd_list, CommandListData& data) {
   Mark(list, Marker::kBackToGame);
   if (done) {
     ++g_indirect_counters.reflection_resolves;
-    g_reflections_ran_at = g_presents.load(std::memory_order_relaxed);
+    g_activity.Mark(LightingPass::Reflections, g_presents.load(std::memory_order_relaxed));
   } else {
     NoteReflectionSkip(why);
   }

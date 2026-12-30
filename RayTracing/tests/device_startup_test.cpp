@@ -5,9 +5,32 @@
 #include <cstdlib>
 #include <future>
 
+#include "lighting_activity.hpp"
+
 int main() {
   ff7rt::addon::DeviceStartup<int> startup;
   int device = 0, other = 0;
+  using namespace ff7rt::addon;
+  LightingActivity activity;
+  const auto illuminate = [&](int*) {
+    SunLight sun;
+    sun.seen = true;
+    activity.RecordSun(sun);
+    for (unsigned i = 0; i < static_cast<unsigned>(LightingPass::Count); ++i)
+      activity.Mark(static_cast<LightingPass>(i), 50);
+  };
+  if (!startup.Attach(&device) || !startup.Begin(illuminate, false)) return 8;
+  if (!activity.Sun().seen || !activity.Rendered(50) || !activity.Recent(LightingPass::Ao, 58) ||
+      activity.Recent(LightingPass::Ao, 59))
+    return 9;
+  startup.Stop(&device, [&](bool) { activity.Reset(); });
+  if (!startup.Attach(&other) || !startup.Begin([](int*) {}, false)) return 10;
+  if (activity.Rendered(50) || activity.Sun().seen) return 11;
+  for (unsigned i = 0; i < static_cast<unsigned>(LightingPass::Count); ++i)
+    if (activity.Recent(static_cast<LightingPass>(i), 51)) return 12;
+  activity.Mark(LightingPass::LevelShadow, 51);
+  if (activity.Rendered(51)) return 13;
+  startup.Stop(&other, [&](bool) { activity.Reset(); });
   auto stop = [&](int* d) {
     bool started = false;
     startup.Stop(d, [&](bool ran) {

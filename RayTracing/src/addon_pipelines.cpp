@@ -1,4 +1,4 @@
-// Which of the game's pipelines are which (addon_state.hpp): the environment passes by reflection (game_passes.hpp),
+// Which of the game's pipelines are which (addon_bindings.hpp): the environment passes by reflection (game_passes.hpp),
 // the skinned and GPU scene draws with the layout our passes read (draw_pipelines.hpp), the shadow depth draws, the
 // sun's shadow projections and its light draw, the game's AO resolve and the AO texture's readers; a View whose members
 // are not at view_layout.h's offsets leaves the pipeline alone. SPDX-License-Identifier: MIT
@@ -7,8 +7,8 @@
 
 #include <deque>
 
+#include "addon_bindings.hpp"
 #include "addon_counters.hpp"
-#include "addon_state.hpp"
 #include "common/background.hpp"
 #include "common/pipeline_recipe.hpp"
 #include "motion_blur.hpp"

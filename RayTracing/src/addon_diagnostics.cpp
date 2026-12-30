@@ -456,7 +456,7 @@ void ReportSun() {
              from, from + g_level_shadow_over.load() * 0.01f);
     sun_line += line;
     // Whose map it is: one of another light than the sun is asked by nothing (sun_map.hlsli).
-    const auto sun = ReadSunLight();
+    const auto sun = g_activity.Sun();
     const auto shadow = ReadShadowReport();
     if (sun.seen) {
       const auto& to_sun = sun.to_sun;
@@ -725,7 +725,7 @@ void ReportIndirectLight() {
     }
   }
   // The sun it shines, as read at the sun's light draw (DeferredLightUniforms' Color and Direction).
-  const auto sun = ReadSunLight();
+  const auto sun = g_activity.Sun();
   const uint64_t now_present = g_presents.load(std::memory_order_relaxed);
   if (NeedsProbes() && sun.seen && now_present - sun.last_present <= lighting::kPresentsLately) {
     snprintf(line, sizeof(line), " The sun %.0f %.0f %.0f lux, toward %.3f %.3f %.3f.", sun.color[0], sun.color[1],

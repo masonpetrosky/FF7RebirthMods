@@ -67,7 +67,7 @@ The [tools index](tools/README.md) covers shared utilities and the [lighting map
 
 ## Layout
 
-- One folder per mod, with its source, `config\` (the shipped ini), `docs\` and its own tools.
+- Each add-on has its own folder for source, docs and tools. Shipped INI files live in `config\` within each add-on except [the lighting INI](RayTracing/FF7RebirthRayTracing.ini), which lives directly in `RayTracing\`.
 - `third_party\`: the ReShade and Dear ImGui headers and the DXIL hash from the DirectX Shader Compiler, shared by the
   add-ons, each with its license.
 - `tools\`: scripts for investigating the game itself: starting it under RenderDoc, reading frame captures, finding

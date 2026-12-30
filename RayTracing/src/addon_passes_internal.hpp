@@ -6,7 +6,7 @@
 
 #include <type_traits>
 
-#include "addon_state.hpp"
+#include "addon_bindings.hpp"
 
 namespace ff7rt::addon {
 

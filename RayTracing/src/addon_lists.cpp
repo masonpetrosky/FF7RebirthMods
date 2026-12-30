@@ -1,11 +1,11 @@
-// Each command list's bindings as the game sets them (addon_state.hpp). Direct3D 12 has one pipeline slot but separate
-// graphics and compute root arguments, followed here per root parameter, so that the compute ones can be put back after
-// our work at a culling-chain dispatch and the graphics ones after our sun pass; also the render targets, vertex and
-// index buffers, render passes and barriers, and the descriptor heap a table lives in.
+// Each command list's bindings as the game sets them (addon_bindings.hpp). Direct3D 12 has one pipeline slot but
+// separate graphics and compute root arguments, followed here per root parameter, so that the compute ones can be put
+// back after our work at a culling-chain dispatch and the graphics ones after our sun pass; also the render targets,
+// vertex and index buffers, render passes and barriers, and the descriptor heap a table lives in.
 // SPDX-License-Identifier: MIT
 
+#include "addon_bindings.hpp"
 #include "addon_counters.hpp"
-#include "addon_state.hpp"
 #include "gpu_crash.hpp"
 
 namespace ff7rt::addon {

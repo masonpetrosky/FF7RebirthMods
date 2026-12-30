@@ -13,6 +13,7 @@
 #define ImTextureID ImU64
 #include <imgui.h>
 
+#include "addon_bindings.hpp"
 #include "addon_runtime.hpp"
 #include "blur_guide.hpp"
 #include "build_info.h"
@@ -350,7 +351,8 @@ void OnDestroyDevice(device* dev) {
     ff7rt::survey::Shutdown();
     g_gi_ready = false;
     g_level_shadow_ready = false;
-    g_level_shadow_ran_at = 0;
+    g_activity.Reset();
+    ResetLightPasses();
     ff7rt::gi::Shutdown();
     ff7rt::shown_sky::Shutdown();
     ff7rt::sun_map::Shutdown();
@@ -481,12 +483,7 @@ void FollowRayReconstruction(uint64_t frame) {
     without = 0;
     return;
   }
-  const bool ours_ran =
-      g_direct_ran_at.load(std::memory_order_relaxed) == frame ||
-      g_gi_ran_at.load(std::memory_order_relaxed) == frame || g_local_ran_at.load(std::memory_order_relaxed) == frame ||
-      g_sun_ran_at.load(std::memory_order_relaxed) == frame || g_ao_ran_at.load(std::memory_order_relaxed) == frame ||
-      g_reflections_ran_at.load(std::memory_order_relaxed) == frame;
-  if (!ours_ran) return;
+  if (!g_activity.Rendered(frame)) return;
   if (++without == 1) dlss_seen = dlss;
   if (wanted && without < kOffAfter) return;
   g_rr_missing = true;
@@ -675,7 +672,7 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
     if (g_manager_ready) {
       float direction[3] = {};
       if (g_runtime.capture.caster_image) {
-        const auto latest_sun = ReadSunLight();
+        const auto latest_sun = g_activity.Sun();
         if (latest_sun.seen &&
             g_presents.load(std::memory_order_relaxed) - latest_sun.last_present <= lighting::kPresentsLately)
           memcpy(direction, latest_sun.to_sun, sizeof(direction));

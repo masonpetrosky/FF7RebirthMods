@@ -10,20 +10,21 @@ in `src/capture_submission.cpp`, and timings, DRED and reporting in `src/capture
 |---|---|
 | Device selection, frame dispatch and callback registration | `src/addon.cpp` |
 | Worker startup, join and device teardown | `src/device_startup.hpp`, exercised by `tests/device_startup_test.cpp` |
+| Command-list state | [Bindings](../src/addon_bindings.hpp) defines pipeline classification, root arguments and draw data. Recording callbacks use it through [pass helpers](../src/addon_passes_internal.hpp). |
 | Pipeline registration, water compilation and handle reuse | [Registry](../src/pipeline_registry.hpp) owned by [pipeline callbacks](../src/addon_pipelines.cpp). [Command lists](../src/addon_lists.cpp) keep copies until the registry generation changes. |
 | Caster membership | [ShadowCasters](../src/shadow_casters.hpp) lives in the draw pass. Device shutdown clears its address cache. |
 | Capture records | [Environment groups](../src/capture_groups.hpp) track geometry generations. [Submission slots](../src/capture_slots.hpp) own the work and readbacks for each queue submission. |
 | Delayed scene judgements | [Scene history](../src/capture_history.hpp) matches GPU results by serial and tracks base surveys, watches and camera cuts. Device shutdown resets the entire history. [Capture state tests](../tests/capture_state_test.cpp) exercise delayed reads, layout reuse and resets. |
 | Deferred buffer reuse | [Allocator](../src/capture_allocation.hpp) receives the current frame and sorted pending frames. Group eviction stays in the manager. |
 | Recording counters | [Counter views](../src/addon_counters.hpp) expose read-only totals. Each producer holds its own writable instance and skip reasons. |
-| Lighting diagnostics | The light pass owns sun and shadow snapshots (`ReadSunLight`, `ReadShadowReport`). The GI pass drains probe health once per log window through `TakeHealthWindow`. |
+| Lighting diagnostics | [Lighting activity](../src/lighting_activity.hpp) holds the current device’s sun and pass timestamps. `ResetLightPasses` releases the cached sun buffer and clears lamp and shadow state on teardown. The GI pass drains probe health once per log window through `TakeHealthWindow`. |
 | CPU-only renderer checks | [Capture state tests](../tests/capture_state_test.cpp) and [device startup tests](../tests/device_startup_test.cpp). Linux runs `tools/test_state.sh`. |
 | Runtime configuration and initialization | `src/addon_runtime.hpp`, `src/addon_settings.cpp` |
 | Capture sequence overrides | `src/capture_toggles.cpp` |
 | Per-frame measurements, reporting and diagnostic file queue | `src/addon_diagnostics.cpp`, `src/file_writer.hpp` |
 | Offline regression inventory | `tools/gpu_cases.txt` and [fixture policy](../../docs/development.md#offline-lighting) |
 | Probe sampling and cuts | `tools/cut_angles.py` selects ray rotations, `tools/cut_light.py` finds light changes in cut recordings. |
-| Historical water experiments | `tools/ocean_trial.py` emits trial source for the corresponding original revision. |
+| Historical water experiments | `tools/archive/ocean_trial.py` emits the trial source from revision `aada8bb`. |
 
 
 Quick lookup for `RayTracing/src/` and active `RayTracing/tools/` scripts. Paths are validated by `../tools/check_contracts.py`.

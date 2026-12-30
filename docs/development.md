@@ -37,7 +37,7 @@ analysis tests set `FF7REBIRTH_PYTHON` to an interpreter with NumPy, SciPy, Pill
 Windows CI uses the same native inventory. `python tools/test_load_trace.py --targets` lists
 the harness, both Combined variants and all six standalone add-ons. Missing outputs or stale
 Ninja inputs fail the load checks. Rebuild with `./tools/check_fast.ps1 -Build`. Windows also
-runs installer rollback tests in a temporary directory. CI runs synthetic marker tests on Linux. Windows CI also runs the session suite with an isolated Python environment.
+runs installer rollback tests in a temporary directory. CI runs synthetic marker tests on Linux. Windows CI runs [all six analysis suites](../tools/test_analysis.py) in an isolated Python environment.
 Release tags must pass both CI jobs before publication. The separate tag runner repeats the
 load tests on its own builds, keeps the selected binary's pre-test SHA-256 through packaging
 and publishes only the named tag ZIP.
@@ -45,9 +45,9 @@ and publishes only the named tag ZIP.
 ### Renderer checks without the game
 
 On Windows, `./tools/check_fast.ps1 -Build` includes the native capture and device startup tests.
-On Linux, run `bash RayTracing/tools/test_state.sh` from the repository root with a C++20
+On Linux, run `bash tools/test_portable.sh` for renderer, NPC bone history and patch worker tests from the repository root with a C++20
 compiler and pthreads. Set `CXX` to select another compiler. These tests use synthetic keys,
-pipeline handles and frame numbers. They need no SDK downloads or capture files.
+pipeline handles and frame numbers. The renderer test switches devices one present apart and checks that the second inherits no light source or pass timestamps. They need no SDK downloads or capture files.
 
 See the [runtime ownership table](../RayTracing/docs/map.md#runtime-ownership) before adding
 shared state. Keep writable counters in the pass that records them. A reporting function

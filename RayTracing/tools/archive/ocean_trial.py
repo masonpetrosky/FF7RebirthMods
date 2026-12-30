@@ -1,6 +1,6 @@
 """Print a trial water_patch.cpp for the shared Costa and river material.
 
-Run against the unmodified source. Use the result only in a test build.
+Historical experiment from aada8bb. Run against the unmodified source. Use the result only in a test build.
 DXC SSA numbers below belong to one shader digest. The view buffer is %32,
 GameTime is byte 2760, %115 and %116 are absolute XY, and the dot at %531
 measures the squared length of the world normal before normalization.
@@ -70,7 +70,8 @@ def trial(source):
   return ParseOriginal(text);
 """
     original = "Ir Parse(const std::string& text) {"
-    assert source.count(original) == 1
+    if source.count(original) != 1:
+        raise ValueError("Expected the water patch from aada8bb with one matching shader block")
     return source.replace(
         original,
         "Ir ParseOriginal(const std::string& text);\n"
@@ -81,5 +82,5 @@ def trial(source):
 
 
 if __name__ == "__main__":
-    root = Path(__file__).resolve().parents[2]
+    root = Path(__file__).resolve().parents[3]
     print(trial((root / "RayTracing/src/water_patch.cpp").read_text()), end="")

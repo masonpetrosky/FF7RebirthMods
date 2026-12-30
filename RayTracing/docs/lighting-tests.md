@@ -1311,7 +1311,7 @@ Do not infer the material from the location. The second shader also serves
 the river. The ship deck, moving cameras, nearby water and frame cost remain
 untested with this change. Keep 0.1.2 installed.
 
-For a disposable checkout, redirect the output of RayTracing/tools/ocean_trial.py
+For a disposable checkout, redirect the output of RayTracing/tools/archive/ocean_trial.py
 to a temporary file, then substitute it for RayTracing/src/water_patch.cpp
 in that checkout only. Build water_patch_test and FF7RebirthModsLighting.
 The generator targets one shader hash and the local DXC numbering, unsuitable

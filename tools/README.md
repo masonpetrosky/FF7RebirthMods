@@ -13,6 +13,7 @@
 | Check foliage | `tools/vegetation_depth.py` compares visible and traced depths, `tools/vegetation_motion.py` tracks motion and `tools/test_vegetation.py` tests the measurements. |
 
 ## Build, Verification & Deployment
+- `tools/test_portable.sh` runs the Linux CPU tests for renderer state, NPC motion and vegetation patching without a game installation or GPU.
 - `tools/cpu_tests.ps1` supplies local and CI test paths. `tools/command_list_test.cpp` checks callback state sent to Streamline and D3D12.
 - `tools/check_fast.ps1` — ~10 s CPU-only pre-flight (lint, contracts, `TextureUpscaler` tests, CPU C++ tests, `load_trace`, static DXIL checks); its last line is the last finished CI run on main (a warning when that failed).
 - `tools/check_contracts.py` — Static invariants: include boundaries, INI/key registry, shipping shader hygiene, `common/links.hpp` `static_assert`s, DRED markers, and doc/map hygiene.
