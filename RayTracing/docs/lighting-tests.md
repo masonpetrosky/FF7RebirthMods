@@ -1399,3 +1399,24 @@ displacement across all twelve captured frames (70.326 cm including
 rounding tolerance). It also requires distinct peaks at a repeated
 reference count. Equal counts can come from different meshlets, so
 repeat this with a still camera before attributing changes to wind.
+
+On December 29 the mode 5 run with the same three camera steps gave
+26 stable descriptor reports, 877 probe reports and 805 active presents.
+All 6,046,579 indexed references passed the sample checks. Use `--holds`
+to group consecutive windows with the same logged camera. It drops the
+first window after each change and requires at least two more. Positions
+and angles are rounded in the log. The two frond views had different
+angles, so use each as its own motion check.
+
+| Heading and pitch | Settled windows | Samples per report | Peak displacement per report |
+|---|---:|---:|---:|
+| 24.4, −10.0 | 30 | 542 | 0 cm |
+| −31.9, 10.4 | 9 | 18,652–19,178 | 1.551–67.805 cm |
+| 156.5, −9.0 | 10 | No reports | Unknown |
+| −32.6, 8.5 | 9 | 18,231–18,758 | 0.656–67.592 cm |
+
+All 95 peaks in the first frond hold differed, as did all 92 in the
+return hold. The wall view lost the base pass reports entirely. A cache
+refreshed only when this group appears in the base pass would have no
+new poses there. A nonzero reference count alone also cannot establish
+motion, as the first view shows.

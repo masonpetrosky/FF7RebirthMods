@@ -4,6 +4,7 @@ import argparse
 import math
 import re
 from collections import defaultdict
+from itertools import groupby
 from pathlib import Path
 
 import numpy as np
@@ -11,6 +12,30 @@ from foliage_offsets import dispatch
 
 VIEWS = re.compile(r"Wind views a5196a80fd778f3e at present (\d+) element (\d+) stable (\d+)")
 PROBE = re.compile(r"Wind probe at present (\d+) indexed (\d+) sampled (\d+) invalid (\d+) max milli-cm (\d+)")
+CAMERA = re.compile(r"Camera at (-?\d+ -?\d+ -?\d+, heading -?[\d.]+, pitch -?\d+\.\d+)")
+
+
+def holds(log):
+    """Log windows carry the last rounded camera, so discard the first window after a change."""
+    windows = []
+    for line in log.splitlines():
+        if match := CAMERA.search(line):
+            windows.append((match[1], []))
+        if windows and (match := PROBE.search(line)):
+            windows[-1][1].append((int(match[3]), int(match[5])))
+    for camera, run in groupby(windows, key=lambda pair: pair[0]):
+        settled = list(run)[1:]
+        if len(settled) < 2:
+            continue
+        samples = [row for _, rows in settled for row in rows]
+        if not samples:
+            print(f"{camera}, {len(settled)} windows without probe reports")
+            continue
+        counts, peaks = zip(*samples, strict=True)
+        print(
+            f"{camera}, {len(settled)} windows, {len(samples)} rows, {min(counts)} to {max(counts)} sampled, "
+            f"{len(set(peaks))} peaks from {min(peaks) / 1000:.3f} to {max(peaks) / 1000:.3f} cm"
+        )
 
 
 def peak_limit(folder):
@@ -55,5 +80,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path, help="base pass event 12588")
     parser.add_argument("log", type=Path, help="ReShade.log for one mode 5 run")
+    parser.add_argument("--holds", action="store_true", help="summarize repeated logged camera positions")
     args = parser.parse_args()
-    check(args.log.read_text(encoding="utf-8-sig", errors="replace"), peak_limit(args.folder))
+    text = args.log.read_text(encoding="utf-8-sig", errors="replace")
+    check(text, peak_limit(args.folder))
+    if args.holds:
+        holds(text)
