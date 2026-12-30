@@ -1469,7 +1469,7 @@ change to any one lighting pass or picking a multiplier limit.
 ### Where the ripples enter the picture
 
 The second PT film and a separate RT run reproduced the failure on
-f4fd33f5b1c2ed34. In two further PT runs a private diagnostic build
+f4fd33f5b1c2ed34. In three further PT runs a private diagnostic build
 (57a6e20fe6228c0c) copied the same crop from Streamline's HUDLessColor
 input before frame generation. This build held the requested multiplier
 constant without the pickup trial. Capture 120 consecutive input frames
@@ -1487,7 +1487,12 @@ readback layout is two little-endian 32-bit words (complete=2, count=120),
 | Input | Source position in burst | Ceiling detail | Wall detail |
 | --- | --- | ---: | ---: |
 | pt-source4 | First of four, all 25 bursts | .0152 | .0354 |
+| pt-src124 (4×, cap 124) | First of four, all 20 bursts | .0197 | .0366 |
 | pt-source6 | Third of six, all 22 bursts | .0972 | .0294 |
+
+With the 124 cap the median interval between input copies was 32.27 ms,
+slightly longer than the 30.79 ms at 6×. Slower rendering alone did
+not reproduce the high ceiling detail.
 
 At 6× the ceiling ripple is already visible **before interpolation**.
 The source has the strongest detail in all 14 ceiling bursts. Generated
