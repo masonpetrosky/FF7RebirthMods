@@ -55,11 +55,13 @@ if("$ENV{FF7_MARKER_TRIAL}" STREQUAL "1")
   set_source_files_properties(src/addon.cpp src/motion.cpp src/dlss_fg.cpp PROPERTIES COMPILE_DEFINITIONS FF7_MARKER_TRIAL)
 endif()
 
+set(RR_SOURCES src/ray_reconstruction.cpp src/rr_guides.cpp ${SHADER_HEADERS})
+
 # The add-on's code as a part (docs/one-addon.md, step 3b): an object library, every object kept, for this add-on and
 # the combined one; what links it gets the shared headers.
 add_library(NpcMotionPart OBJECT src/addon.cpp src/game_patches.cpp src/motion.cpp src/skin_shaders.cpp
   src/descriptor_mirror.cpp src/dlss_fg.cpp src/dlss_probe.cpp
-  src/ray_reconstruction.cpp ${SHADER_HEADERS})
+  ${RR_SOURCES})
 target_include_directories(NpcMotionPart PRIVATE src PUBLIC .. PRIVATE ${SHADER_DIR}
   PUBLIC ../third_party/reshade ../third_party/imgui)
 target_include_directories(NpcMotionPart SYSTEM PRIVATE ${DLSS_SDK_DIR}/include)
@@ -73,7 +75,7 @@ target_link_libraries(FF7RebirthNpcMotion PRIVATE NpcMotionPart)
 # Offline check of Ray Reconstruction's path on this PC (D3D12 debug layer, NGX initialised like the game's, the game's
 # own nvngx_dlssd.dll): rr_test.exe <the game's Win64 folder> <scratch folder>.
 if(EXISTS ${DLSS_SDK_DIR}/lib/nvsdk_ngx_s.lib)
-  add_executable(rr_test tests/rr_test.cpp src/ray_reconstruction.cpp ${SHADER_HEADERS})
+  add_executable(rr_test tests/rr_test.cpp ${RR_SOURCES})
   target_compile_definitions(rr_test PRIVATE NPCMOTION_RR_WITH_NGX_LIBRARY)
   target_include_directories(rr_test PRIVATE src .. ${SHADER_DIR})
   target_include_directories(rr_test SYSTEM PRIVATE ${DLSS_SDK_DIR}/include)
@@ -85,7 +87,7 @@ if(EXISTS ${DLSS_SDK_DIR}/lib/nvsdk_ngx_s.lib)
   target_link_libraries(dlss_preset_check PRIVATE ${DLSS_SDK_DIR}/lib/nvsdk_ngx_s.lib d3d12 dxgi dxguid version)
   # Ray Reconstruction offline on a capture's frame, the colour a frame given (RayTracing/docs/plan.md,
   # "Ray Reconstruction offline"): rr_frames.exe <the game's Win64 folder> <scratch folder> --view ... (its header).
-  add_executable(rr_frames tests/rr_frames.cpp src/ray_reconstruction.cpp ${SHADER_HEADERS})
+  add_executable(rr_frames tests/rr_frames.cpp ${RR_SOURCES})
   target_compile_definitions(rr_frames PRIVATE NPCMOTION_RR_WITH_NGX_LIBRARY)
   target_include_directories(rr_frames PRIVATE src .. ${SHADER_DIR})
   target_include_directories(rr_frames SYSTEM PRIVATE ${DLSS_SDK_DIR}/include)
@@ -94,6 +96,8 @@ endif()
 set_target_properties(FF7RebirthNpcMotion PROPERTIES SUFFIX ".addon64")
 
 # Offline checks for SR adapter selection, scoped game hints and RR library compatibility.
+add_executable(rr_camera_test tests/rr_camera_test.cpp)
+target_include_directories(rr_camera_test PRIVATE src)
 add_executable(rr_preset_test tests/rr_preset_test.cpp)
 target_include_directories(rr_preset_test PRIVATE src ..)
 

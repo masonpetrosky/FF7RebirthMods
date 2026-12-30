@@ -6,6 +6,10 @@ Start with `CLAUDE.md`, `RayTracing/CLAUDE.md` and [the look's rules](RayTracing
 
 ## Engineering changes
 
+The [developer guide](docs/development.md#session-recovery) covers interrupted save swaps and GPU baseline replacement.
+NpcMotion's RR guide pass now owns its GPU resources in `rr_guides.cpp`. The camera history thresholds
+in `rr_camera.hpp` have CPU coverage in local checks and CI.
+
 [Development guide](docs/development.md) · [Renderer ownership](RayTracing/docs/map.md#runtime-ownership)
 
 The [renderer source map](RayTracing/docs/map.md#source-directories) covers the subsystem directories.
