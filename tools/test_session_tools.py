@@ -242,6 +242,52 @@ def test_grain():
     assert at < 384, at
 
 
+def test_forest_log(root):
+    import forest_log
+
+    folder = Path(root) / "forest"
+    folder.mkdir()
+    clock = folder / "film.csv"
+    clock.write_text("# unfilmed, counter 10000000 a second\n")
+
+    def block(i):
+        camera = f"{35700 + 80 * i} -19000 540" if 1 <= i <= 12 else "-103800 -204000 3700"
+        return (
+            f"23:59:{i:02d}:050 ADDON: 30 frames in 1.0 s. Per frame: culling 3.0. video memory: budget 14000 MB, in use 12000 MB.\n"
+            f"Camera at {camera}, heading 4.0\n"
+            "judged to fit 30 times this window, not to 0\n"
+            "held 70000 of the 70000 control points\n"
+            "Frame spikes: 0 of 30 presents came later than 50 ms (their time over those medians 0 ms in all; the slowest present 40.1 ms, the mean 33.31)\n"
+            "SampleGIs at most 15 drawn and 18 kept\n"
+            "GPU time of our work: 20.000 ms a present (scenes at the light draws 0.400, our ambient light's 13.500: other passes, direct light 5.100)\n"
+        )
+
+    text = "slDLSSGSetOptions frame=1 mode=0 result=0\n" + "".join(block(i) for i in range(14))
+    log = folder / "ReShade.log"
+    log.write_text(text)
+    rows, airfield = forest_log.forest(text)
+    assert len(rows) == 12 and airfield.camera[0] == -103800
+    with contextlib.redirect_stdout(io.StringIO()) as output:
+        forest_log.report(folder)
+    assert "interior: 9 windows" in output.getvalue() and "direct 5.100" in output.getvalue()
+    for bad in (
+        text.replace("mode=0", "mode=1"),
+        text.replace(block(6), ""),
+        text.replace(block(0), ""),
+        text.replace("held 70000", "held 69999"),
+        text.replace("not to 0", "not to 1"),
+        text.replace("direct light", "other light"),
+        text.replace("Camera at 36180", "Camera at 0"),
+    ):
+        log.write_text(bad)
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                forest_log.report(folder)
+        except ValueError:
+            continue
+        raise AssertionError("Accepted compromised forest timing")
+
+
 def test_moving_grain():
     import cv2
     import helicopter_fg as fg
@@ -2254,6 +2300,7 @@ def main():
         test_rig_exit(root)
         test_grain()
         test_moving_grain()
+        test_forest_log(root)
         test_dots()
         test_opening(root)
         test_cabin_cut()

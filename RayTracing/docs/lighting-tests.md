@@ -2179,3 +2179,43 @@ in the retained windows took 55.2 ms. In the second entry window four
 of 31 scene checks failed and the slowest present took 59.8 ms. Inspect
 the transition before treating the interior figures as representative
 of the whole sequence.
+
+Run `python tools/forest_log.py captures/veg-forest-pt1 captures/veg-forest-pt2 captures/veg-forest-rt1 captures/veg-forest-rt2`
+with the shared analysis Python. The four unfilmed runs each retained
+nine interior windows. Times below are medians of one-second means in
+ms, except for the slowest present. GPU covers the add-on's timed
+passes. Scene, ambient and direct are components of that time.
+
+| Take | Present | Slowest | GPU | Scene | Ambient | Direct | Peak usage (MB) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| PT 1 | 33.24 | 55.2 | 21.069 | .486 | 14.213 | 4.767 | 12881 |
+| PT 2 | 32.68 | 64.1 | 20.601 | .486 | 14.046 | 4.428 | 12941 |
+| RT 1 | 32.31 | 52.1 | 19.980 | .487 | 13.458 | 4.742 | 12967 |
+| RT 2 | 32.29 | 53.8 | 19.693 | .478 | 12.792 | 4.738 | 13017 |
+
+All 1,113 interior scene judgements passed. The ambient pass took the
+most time. Direct light peaked at 8.408 to 10.296 ms across runs.
+Every peak had 16 lamps drawn and 18 kept.
+
+**Entry.** Across the first two windows the four runs failed 4/73,
+6/75, 5/76 and 5/75 checks. Each first failed judgement had 2,172
+points within 100 m. Of these, 1,240 matched depth, 75 were nearer,
+857 farther and none missed. The logged scene had 262,144 environment
+instances and 145 character and prop instances. No section was waiting
+for a build. The verdict recovered after 150 to 177 ms of log time.
+These are delayed GPU readbacks. They do not give exact screen times.
+Keep the fallback while investigating the geometry change at this cut.
+
+**Return.** The first window back at the airfield had 0 failed checks
+in all four runs, but its slowest present took 62.6 to 73.1 ms. In PT 1
+the size threshold rose up to fourfold to fit the instance budget. The
+last readback placed 238,618 of 347,271 eligible points. The other
+three placed 246,468/361,653, 261,168/320,026 and 183,172/183,172.
+Check which plants are lost before changing that budget.
+
+**Separate film.** In `veg-forest-ptfilm` the forest starts at screen
+tick 1458, during a radial blur and flying sparks. Inspect this effect
+before treating a brightness change as a lighting error. The recorder
+finished all 2,880 ticks. The run failed during shutdown at the known
+rig exit address `exe+0xb58879` after runtime destruction. Keep the
+film for diagnosis and exclude the run from timing and clean exits.
