@@ -143,6 +143,56 @@ camera depth. On clear paths the median losses were 0.049 and 0.033
 stop. This supports keeping the occlusion. A single camera depth
 cannot prove every hit or rule out geometry behind it.
 
+## Water reflection stability (2026-12-29)
+
+Private add-on aa745b9fbbf49dea. The old coverage film (water-finish/support,
+frames 110–112) lost much of the reflected cliff together. A 480-tick lock
+on competing cells still lost 1.104 stops in the coverage display and
+made the worst PT rock step .127 stops (water-stable). Do not ship that trial.
+
+The mesh number comes from the active geometry allocation (capture_scene.cpp).
+Use the same 16 cm world cell through geometry rebuilds, with a local plane
+offset in the four unused bits and the existing normal test. Fade the sample
+from 3 to 7 cm off that plane. Retain the static scene and record validity
+checks. Protect against most slot collisions for just 16 ticks using an
+8-bit fingerprint in the timestamp. Always check the full spatial tag when
+reading. Blend compatible samples at up to 1/16 per update. Thin, similarly
+oriented surfaces close together within a cell can still share detail.
+
+Run the analysis Python with `tools/water_motion.py FOLDER --stability a --replay`,
+then b in another folder. Omit --replay to score water-plane (a) and
+water-plane-b (b). The first longer recording stopped on a slow disk after
+the complete a takes. Discard the interrupted step. Each batch tracks its
+own starting frame. The rock interior spans 100–102 and 82–84 frames
+respectively. Compare within a batch as the turn timing and waves change.
+
+Largest absolute step of tracked mean log brightness in stops, 4K HDR.
+The mesh control uses the earlier keying and blend policy in the new build.
+
+| Reflection | Rock interior A/B | Rock edge A/B | Left cliff A/B |
+| --- | ---: | ---: | ---: |
+| PT mesh | .044 / .034 | .025 / .038 | .044 / .027 |
+| PT surface | .038 / .033 | .028 / .030 | .032 / .031 |
+| PT surface frozen | .027 / .029 | .024 / .031 | .031 / .035 |
+| RT surface | .051 / .030 | .028 / .027 | .030 / .024 |
+| PT projection | — / .034 | — / .045 | — / .030 |
+
+The last RT take in B measured .036 / .028 / .021. The live PT cliff
+95th percentile was .022 in both batches, against .036 and .022 for mesh.
+The frozen advantage was smaller than in the first preview. The individual
+edge and cliff comparisons do not all favour the new method.
+
+Use --stability coverage for a short diagnostic pair. Only completed turns
+from water-coverage qualified. The drive stalled on further repeats.
+At every second present, oldcoverage0 cliff brightness fell from 125 to
+84 nits between samples 48 and 50. At the matched camera positions on
+support0 (47 and 49) it went from 114 to 113. The biggest single sample
+steps were .295 and .054 stops. The visualisation marks accepted material
+through the water shader. This is neither a coverage percentage nor a
+measure of the normally lit picture. The full-rate diagnostic passes
+in A and B saw no comparable drop in either method. Mesh changes remain
+a plausible explanation, not an observed record ID trace.
+
 ## Water material reuse (2026-12-29)
 
 Local add-on 5613f030926770c7. Run `tools/water_motion.py FOLDER --materials --replay`

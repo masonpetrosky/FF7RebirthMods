@@ -1021,6 +1021,7 @@ static bool g_far_elsewhere = false;
 static bool g_dynamic_ends = false;
 #if WATER_MATERIAL
 #include "water_material.hlsli"
+static bool g_water_legacy = false;
 static float g_water_support = 0;
 static bool g_water_material = false;
 #endif
@@ -1654,8 +1655,10 @@ float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, floa
     if (h == 0 && env_hit && g_water_material && (query.CommittedInstanceID() & kAlphaNoRecord) == 0) {
       const uint mesh = query.CommittedInstanceID() + query.CommittedGeometryIndex();
       if (mesh < alpha_records && mesh >= query.CommittedInstanceID()) {
-        const uint2 address = WaterKey(hit - pre, mesh);
-        g_water_support = ApplyWaterMaterial(WorkBuf.Load4(address.x), address.y, samples_pitch, normal, albedo, shading);
+        const uint2 address = WaterKey(hit - pre, g_water_legacy ? mesh + 1u : 0u);
+        const uint4 record = WorkBuf.Load4(address.x);
+        g_water_support = ApplyWaterMaterial(record, address.y, samples_pitch, WaterLocal(hit - pre),
+                                             g_water_legacy, normal, albedo, shading);
       }
     }
 #endif

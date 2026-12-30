@@ -180,12 +180,13 @@ reference](archive/settings-20261220.md) for historical names.
   separate GI and reflection passes when both RT effects are enabled.
   Water normally shades ray hits with local material samples held in world
   space. Misses use the environment capture. For diagnostics choose one
-  water mode. Use 8192 to also recover filtered detail at projected hits,
-  16384 to show accepted projections, 24576 to remove reflected light,
+  water mode. Use 8192 for the earlier mesh-indexed cache, 16384 for its
+  coverage, 24576 to remove reflected light,
   32768 for the basic ray shading without local samples, 40960 for the
   previous depth-checked detail without local samples, 49152 to mark hits
   using local material, or 57344 to suspend learning while using recent
   samples. The debug displays still pass through the material. Use 16
   or 32 to restrict a comparison to alternate squares. Learning continues
-  for the default squares, so use 57344 on its own to freeze.
+  for the default squares, so use 57344 on its own to freeze. Cache choice
+  affects learning across the whole view. Use 8192 and 16384 on their own.
   Return to zero after the test.

@@ -7,7 +7,19 @@
 // A shadow ray must still start from the original face. Only the shading
 // normal and diffuse reflectance change, and only for a fresh matching cell.
 bool CheckMaterial(uint i) {
+  const uint occupied = WaterStamp(0xfffffe, 0x11223344);
+  const uint other = WaterStamp(1, 0x88223344);
+  if (WaterAge(other, occupied) != 3 || WaterCanClaim(occupied, other, false) ||
+      !WaterCanClaim(occupied, other, true) || WaterCanClaim(occupied, occupied, false) ||
+      WaterCanClaim(occupied, other + 12, false) || !WaterCanClaim(occupied, other + 13, false) ||
+      !WaterCanClaim(occupied, WaterStamp(1, 0x11223344), false))
+    return false;
   const float3 face = float3(0, 0, 1);
+  const float3 samplePos = WaterLocal(float3(-1, 4, -3));
+  const uint plane = WaterPlane(samplePos, face);
+  if (plane != WaterPlaneBits(uint2(plane << 30, (plane >> 2) << 30)) ||
+      WaterPlaneTrust(samplePos, face, plane) != 1 || WaterPlaneTrust(samplePos - face * 10, face, plane) != 0)
+    return false;
   const float3 slope = float3(0.6, 0, 0.8);
   const float3 base = float3(.16, .25, .64);
   const uint age = i == 1 ? 480 : i == 2 ? 360 : 1;
@@ -15,7 +27,11 @@ bool CheckMaterial(uint i) {
   const uint4 record = uint4(i == 4 ? 0 : 500 - age, tag, PackWaterRGB(sqrt(base)),
                              PackWaterRGB((i == 5 ? -slope : slope) * .5 + .5));
   float3 n = face, albedo = 0;
-  const float w = ApplyWaterMaterial(record, 5, 500, face, albedo, n);
+  uint4 localRecord = record;
+  localRecord.z |= 3u << 30;
+  localRecord.w |= 1u << 30;
+  if (ApplyWaterMaterial(localRecord, 5, 500, float3(6, 0, 6), false, face, albedo, n) != 0) return false;
+  const float w = ApplyWaterMaterial(localRecord, 5, 500, 0, false, face, albedo, n);
   const float expected = i == 2 ? .5 : i == 0 ? 1 : 0;
   return abs(w - expected) < .001 && all(abs(albedo - base * expected) < .002) &&
          all(abs(n - normalize(lerp(face, slope, expected))) < .003);

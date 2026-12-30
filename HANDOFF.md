@@ -3,7 +3,19 @@
 Start with `CLAUDE.md`, `RayTracing/CLAUDE.md` and [the look's rules](RayTracing/docs/look.md). The rest of
 this page is mostly from 2026-12-26 unless dated later.
 
-## Water material preview (2026-12-29)
+## Water stability preview (2026-12-29)
+
+Private `dist/FF7RebirthModsLighting-v0.1.3-water-stability-local.zip`
+(11cfe6c9f048a105), tested add-on aa745b9fbbf49dea. Leave 0.1.2 installed.
+Static hits match a local plane in a world cell so a new mesh record can
+reuse recent samples. No screen colour or inline SSR required while tracing.
+See [the turns](RayTracing/docs/lighting-tests.md#water-reflection-stability-2026-12-29),
+captures/water-plane/comparison.mp4 and captures/water-coverage/coverage.png.
+Improved the worst cliff jump across two PT runs. The difference varies
+with the turn. Check thin shore geometry and longer crossings before release.
+The drive stalled on long recordings. Use the short coverage sequence.
+
+## Water material preview (2026-12-29, superseded)
 
 Private ZIP `dist/FF7RebirthModsLighting-v0.1.3-water-material-local.zip`,
 ZIP hash prefix 1bb4c1b511a1af60, tested add-on 5613f030926770c7.

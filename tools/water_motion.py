@@ -57,6 +57,27 @@ MATERIALS = {
     "repeat": "path_traced=1,capture_test=32768",
     "rtagain": "path_traced=0,capture_test=0",
 }
+STABILITY = {
+    "rt": "path_traced=0,capture_test=0",
+    "old": "path_traced=1,capture_test=8192",
+    "live": "path_traced=1,capture_test=0",
+    "frozen": "path_traced=1,capture_test=57344",
+    "oldcoverage": "path_traced=1,capture_test=16384",
+    "support": "path_traced=1,capture_test=49152",
+    "projection": "path_traced=1,capture_test=40960",
+    "again": "path_traced=1,capture_test=0",
+    "old2": "path_traced=1,capture_test=8192",
+    "frozen2": "path_traced=1,capture_test=57344",
+    "rtagain": "path_traced=0,capture_test=0",
+}
+# A full sequence writes about 9 GB. Keep a reference in each shorter session
+# so camera tracking starts from that session's own view.
+STABILITY_A = {n: STABILITY[n] for n in ("rt", "old", "live", "frozen", "oldcoverage")}
+STABILITY_B = {n: STABILITY[n] for n in ("rt", "support", "old2", "again", "frozen2", "projection", "rtagain")}
+# Keep the coverage diagnostic short enough to repeat on a busy drive.
+COVERAGE = {"rt": STABILITY["rt"], "oldcoverage0": STABILITY["oldcoverage"], "support0": STABILITY["support"]}
+MATERIAL_RUNS = (MATERIALS, STABILITY, STABILITY_A, STABILITY_B)
+LONG_TURNS = (OPTICS, *MATERIAL_RUNS)
 TAKES = {
     "game_a": "enabled=0",
     "old": "capture_test=40960",
@@ -80,7 +101,9 @@ REPEAT = {
 
 
 def counts(name, takes):
-    if takes is OPTICS or takes is MATERIALS:
+    if takes is COVERAGE:
+        return 96, 2
+    if takes in LONG_TURNS:
         return 186, 1
     if takes is PREVIEW:
         return 244, 1
@@ -95,8 +118,8 @@ def sequence(takes):
     for name, settings in takes.items():
         count, interval = counts(name, takes)
         # Turn back in the next settling interval. Allow 2.5 s even in the game controls.
-        settle = 340 if takes in (PREVIEW, OPTICS, MATERIALS) else 440 if interval == 2 else 258
-        warm = MATERIALS["cache"] if takes is MATERIALS and name == "frozen" else settings
+        settle = 340 if takes in (PREVIEW, COVERAGE, *LONG_TURNS) else 440 if interval == 2 else 258
+        warm = MATERIALS["cache"] if takes in MATERIAL_RUNS and name.startswith("frozen") else settings
         steps += [f"hold_{name}:2:{settle}:{box},{warm}", f"{name}:{count}:2:every={interval},{box},{settings}"]
     return ";".join(steps)
 
@@ -115,7 +138,7 @@ def replay(folder, takes):
     if not save.is_file():
         raise ValueError(f"Missing {save}")
     settings = cabin_sweep.lighting_settings("rt")
-    if takes in (PREVIEW, OPTICS, MATERIALS):
+    if takes in (PREVIEW, COVERAGE, *LONG_TURNS):
         settings.update({"FrameLimit/DynamicFG": "0", "FrameLimit/Limit": "0"})
     settings.update(CaptureKey="220", CaptureSequence=sequence(takes), DumpFolder=str(folder.resolve()))
 
@@ -242,7 +265,10 @@ def report_cliff(rows, frames):
     if len(vals) < 6 or np.any(np.diff(samples[:, 0]) != 1):
         raise ValueError("Missing frames in cliff patch")
     jumps = np.abs(np.diff(samples[:, 1]))
-    print(f"    cliff {len(vals)} frames, p95 {np.percentile(jumps, 95):.4f} stop, largest {jumps.max():.4f}")
+    print(
+        f"    cliff {len(vals)} frames, p95 {np.percentile(jumps, 95):.4f} stop, "
+        f"largest {jumps.max():.4f} after frame {int(samples[jumps.argmax(), 0])}"
+    )
 
 
 def report(rows):
@@ -274,18 +300,25 @@ def main():
     order.add_argument(
         "--materials", action="store_true", help="compare ray hits with local materials, frozen and live"
     )
-    args = parser.parse_args()
-    takes = (
-        MATERIALS
-        if args.materials
-        else OPTICS
-        if args.optics
-        else PREVIEW
-        if args.preview
-        else REPEAT
-        if args.repeat
-        else TAKES
+    order.add_argument(
+        "--stability",
+        nargs="?",
+        choices=("all", "a", "b", "coverage"),
+        const="all",
+        help="repeat previous, protected and frozen turns in one session, two batches or a short coverage check",
     )
+    args = parser.parse_args()
+    takes = TAKES
+    if args.stability:
+        takes = {"all": STABILITY, "a": STABILITY_A, "b": STABILITY_B, "coverage": COVERAGE}[args.stability]
+    elif args.materials:
+        takes = MATERIALS
+    elif args.optics:
+        takes = OPTICS
+    elif args.preview:
+        takes = PREVIEW
+    elif args.repeat:
+        takes = REPEAT
     if args.replay and not replay(args.folder, takes):
         return 1
     cv2.setNumThreads(1)
@@ -296,7 +329,7 @@ def main():
         frames = images(args.folder, name, takes)
         results[name] = measure(reference, frames)
         report(results[name])
-        if args.optics or args.preview or args.materials:
+        if takes in (PREVIEW, COVERAGE, *LONG_TURNS):
             report_cliff(results[name], frames)
     (args.folder / "reflection-motion.json").write_text(json.dumps(results), encoding="utf-8")
     return 0

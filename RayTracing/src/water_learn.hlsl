@@ -29,20 +29,32 @@ Texture2D<float4> WaterBase : register(t13);
   const float3 base = saturate(WaterBase.Load(int3(pixel, 0)).rgb);
   const float3 diffuse = base * (1 - saturate(GBufferB.Load(int3(pixel, 0)).r));
   const float3 world = surface - ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
-  const uint2 address = WaterKey(world, mesh);
+  const bool legacy = (rays_and_frame & 1u) != 0;
+  const uint2 address = WaterKey(world, legacy ? mesh + 1u : 0u);
   const uint cell = address.x, key = address.y;
-  // Exactly one writer per slot per frame. No concurrent reads from the water pass.
-  uint prev;
-  WorkBuf.InterlockedExchange(cell, samples_pitch, prev);
-  if (prev == samples_pitch) return;
+  const uint next = WaterStamp(samples_pitch, key);
+  uint prev, winner;
+  WorkBuf.InterlockedOr(cell, 0, prev);
+  if (!WaterCanClaim(prev, next, legacy) || next == 0) return;
+  WorkBuf.InterlockedCompareExchange(cell, prev, next, winner);
+  if (winner != prev) return;
   const uint3 old = WorkBuf.Load3(cell + 4);
   float3 colour = sqrt(diffuse), normal = normalize(n);
-  if (prev && samples_pitch - prev < kWaterLifetime && old.x == key) {
+  const bool active = prev && WaterAge(next, prev) < kWaterLifetime;
+  const float3 offset = WaterLocal(world);
+  uint plane = WaterPlane(offset, normal);
+  if (active && old.x == key) {
     const float3 previous = UnpackWaterRGB(old.z) * 2 - 1;
-    if (dot(previous, normal) > 0.4) {
-      normal = normalize(lerp(previous, normal, 0.125));
-      colour = lerp(UnpackWaterRGB(old.y), colour, 0.125);
+    const float agreement = dot(previous, normal);
+    if (!legacy || agreement > 0.4) {
+      const uint old_plane = WaterPlaneBits(old.yz);
+      const float trust = WaterPlaneTrust(offset, previous, old_plane);
+      const float weight = legacy ? 0.125 : 0.0625 * smoothstep(0.25, 0.75, agreement) * trust;
+      plane = old_plane;
+      normal = normalize(lerp(previous, normal, weight));
+      colour = lerp(UnpackWaterRGB(old.y), colour, weight);
     }
   }
-  WorkBuf.Store3(cell + 4, uint3(key, PackWaterRGB(colour), PackWaterRGB(normal * 0.5 + 0.5)));
+  WorkBuf.Store3(cell + 4, uint3(key, PackWaterRGB(colour) | (plane << 30),
+                                PackWaterRGB(normal * 0.5 + 0.5) | ((plane >> 2) << 30)));
 }

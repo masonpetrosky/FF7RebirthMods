@@ -15,10 +15,9 @@
 #include "capture_tests.hlsli"
 
 [numthreads(8, 8, 1)] void WaterReflect(uint3 id : SV_DispatchThreadID) {
-  const uint test = rays_and_frame & 7u;
   if (id.x == 0 && id.y == 0) {
     const float inverse = 1.0 / max(pre_exposure, 1.0e-10);
-    Out.Store3(0, uint3(out_pitch, asuint(inverse), asuint(test == 2u ? min(65000.0, inverse * 3) : 0.0)));
+    Out.Store3(0, uint3(out_pitch, asuint(inverse), 0u));
   }
   const uint2 rect = uint2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy);
   if (any(id.xy >= rect)) return;
@@ -55,6 +54,7 @@
   const float dist = length(to_cam);
   const float3 v = dist > 1e-4 ? to_cam / dist : float3(0, 0, 1);
   const float3 R = g.xyz / r_len;
+  g_water_legacy = ((rays_and_frame & 7u) == 1u || (rays_and_frame & 7u) == 2u);
   g_water_material = comparison != 4u && comparison != 5u;
   const float bias = max(2.0, normal_bias + normal_scale * dist);
   const float3 origin = surf + v * bias;
@@ -68,8 +68,8 @@
   const float3 light = GatherRayAt(origin, 0.0, R, 1u, sky, state, first_t, first_normal, 0xFFu, false, 0.0, 0u, false,
                                    emissive_cap, false, true);
   // Capture controls: isolate the remaining material, or mark geometry coverage.
-  if (comparison == 3u || comparison == 6u) {
-    const bool mark = comparison == 6u && g_water_support > 0.5;
+  if (comparison == 2u || comparison == 3u || comparison == 6u) {
+    const bool mark = g_water_support > 0.5 && (comparison == 6u || comparison == 2u);
     const uint value = f32tof16(mark ? min(65000.0, 1.0 / max(pre_exposure, 1e-10)) : 0);
     Out.Store4(off, uint4(value | (value << 16), value | (f32tof16(1.0) << 16), 0, 0));
     return;
@@ -87,7 +87,7 @@
                       ViewRows[FF7RT_ROW_TRANSLATED_WORLD_TO_CLIP + 3];
   float z;
   // Projection is diagnostic only. The normal and frozen-cache paths never borrow scene colour.
-  const float strength = comparison == 1u || comparison == 2u || comparison == 5u ? 52 : 0;
+  const float strength = comparison == 5u ? 52 : 0;
   const bool filter = true;
   const uint2 address = WaterProjection(clip, uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy), rect, strength, filter, z);
   const float3 c = clamp(rad, 0.0, 65000.0);

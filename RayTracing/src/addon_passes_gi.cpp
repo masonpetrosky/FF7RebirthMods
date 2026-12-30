@@ -984,6 +984,7 @@ void AtCompositeDirect(command_list* cmd_list, CommandListData& data) {
     material.gbuffer_b = din.gbuffer_b;
     material.velocity = din.gbuffer_c;  // spare SRV t13
     material.b = {};
+    material.rays = (variant == 1 || variant == 2) ? 1u : 0u;
     ff7rt::water::Learn(list, material);
   }
   if (!trace_direct) {
