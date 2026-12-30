@@ -37,6 +37,15 @@ class SwitchTest(unittest.TestCase):
             self.assertEqual(file.read_text(), file.name)
         self.assertFalse(list((self.off if folder == self.on else self.on).iterdir()))
 
+    def test_interrupted_publication_blocks_switch(self):
+        for folder in (self.on, self.off):
+            backup = folder / ".Test.rollback"
+            backup.mkdir()
+            with self.assertRaisesRegex(RuntimeError, "publication"):
+                mod.switch("off", "Test")
+            backup.rmdir()
+            self.assert_pack(self.on)
+
     def test_preflight(self):
         for name in ("*", "../Test", "Test?", "Test[1]"):
             with self.assertRaises(ValueError):

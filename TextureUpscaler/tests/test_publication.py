@@ -1,5 +1,6 @@
 """Failures must preserve the previously built mod, including the sidecar pak."""
 
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -184,6 +185,84 @@ class PublicationTests(unittest.TestCase):
         with iostore_writer.pack_lock(self.root, "example"), self.assertRaises((OSError, RuntimeError)):
             write_container(self.toc, 2, self.chunks)
         self.assertEqual(self.snapshot(), self.before)
+
+    def crash_after_move(self, count):
+        # Kill the writer without finally blocks or TemporaryDirectory cleanup.
+        program = """
+import os, sys
+from pathlib import Path
+from rebirthtex import iostore_writer as writer
+
+move = writer._move_new
+left = int(sys.argv[2])
+def crash(source, target):
+    global left
+    move(source, target)
+    left -= 1
+    if left == 0:
+        os._exit(37)
+
+writer._move_new = crash
+writer.subprocess.run = lambda args, **kw: Path(args[-1]).write_bytes(b"new pak")
+writer.write_container(Path(sys.argv[1]), 2, [(bytes(12), b"new", None)], repak=Path("repak"))
+"""
+        result = subprocess.run(
+            [sys.executable, "-c", program, str(self.toc), str(count)], cwd=Path(__file__).resolve().parents[1]
+        )
+        self.assertEqual(result.returncode, 37)
+
+    def test_retry_after_process_death(self):
+        for count in range(1, 7):
+            with self.subTest(move=count):
+                self.crash_after_move(count)
+                # Stop the retry after recovery, before it can publish a replacement.
+                with (
+                    patch.object(iostore_writer, "_stream_container", side_effect=KeyboardInterrupt),
+                    self.assertRaises(KeyboardInterrupt),
+                ):
+                    write_container(self.toc, 3, self.chunks)
+                self.assertFalse((self.root / ".example.rollback").exists())
+                if count < 6:
+                    for name, content in self.before.items():
+                        self.assertEqual((self.root / name).read_bytes(), content)
+                else:
+                    self.assertEqual(iostore_writer.IoStoreReader(self.toc).header.container_id, 2)
+                    self.assertEqual(self.toc.with_suffix(".pak").read_bytes(), b"new pak")
+                    self.assertEqual(self.toc.with_suffix(".ucas").read_bytes()[:3], b"new")
+
+    def test_retry_after_interrupted_recovery(self):
+        self.crash_after_move(5)
+        self.crash_after_move(1)  # Withdraw the new pak and stop mid-recovery.
+        self.crash_after_move(2)  # Withdraw data and restore the original data.
+        with (
+            patch.object(iostore_writer, "_stream_container", side_effect=KeyboardInterrupt),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            write_container(self.toc, 3, self.chunks)
+        for name, content in self.before.items():
+            self.assertEqual((self.root / name).read_bytes(), content)
+        self.assertFalse((self.root / ".example.rollback").exists())
+
+    def test_invalid_publication_receipt(self):
+        self.crash_after_move(3)
+        backup = self.root / ".example.rollback"
+        receipt = backup / "publication.json"
+        for contents in ('{"../unknown": []}', '{" .ucas": [], ".utoc": []}', '{".ucas": [null, 1], ".utoc": []}'):
+            receipt.write_text(contents)
+            with self.assertRaises(ValueError):
+                write_container(self.toc, 3, self.chunks)
+            for name, content in self.before.items():
+                self.assertEqual((backup / name).read_bytes(), content)
+
+    def test_recovery_preserves_competitor(self):
+        self.crash_after_move(4)
+        data = self.toc.with_suffix(".ucas")
+        data.write_bytes(b"unrelated replacement")
+        with self.assertRaisesRegex(RuntimeError, "Competing"):
+            write_container(self.toc, 3, self.chunks)
+        self.assertEqual(data.read_bytes(), b"unrelated replacement")
+        for name, content in self.before.items():
+            self.assertEqual((self.root / ".example.rollback" / name).read_bytes(), content)
 
     def test_interrupted_previous_commit(self):
         backup = self.root / ".example.rollback"

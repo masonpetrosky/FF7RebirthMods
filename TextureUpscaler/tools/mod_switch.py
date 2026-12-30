@@ -56,6 +56,9 @@ def switch_locked(action, name):
         raise RuntimeError("close the game first")
 
     src, dst = (DISABLED, ENABLED) if action == "on" else (ENABLED, DISABLED)
+    for folder in (src, dst):
+        if os.path.lexists(folder / f".{name}.rollback"):
+            raise RuntimeError(f"Finish interrupted publication in {folder} before switching")
     files, targets = pack(src, name), pack(dst, name)
     journal = DISABLED / f".{name}.switch.json"
     if not journal.exists():

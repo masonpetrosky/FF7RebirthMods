@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import struct
 import subprocess
@@ -140,47 +141,146 @@ def _move_new(source: Path, target: Path) -> None:
         source.unlink()
 
 
+def _rollback_dir(toc: Path) -> Path:
+    return toc.parent / f".{toc.stem}.rollback"
+
+
+@dataclass(frozen=True)
+class _PackMember:
+    target: Path
+    saved: Path
+    withdrawn: Path
+    original: list[int] | None
+    new: list[int]
+
+    def check_ownership(self, complete: bool) -> None:
+        live, saved, held = _identity(self.target), _identity(self.saved), _identity(self.withdrawn)
+        if (
+            live not in (None, self.original, self.new)
+            or saved not in (None, self.original)
+            or held not in (None, self.new)
+        ):
+            raise RuntimeError(f"Competing pack file preserved. Inspect {self.saved.parent}")
+        if not complete and self.original is not None and self.original not in (saved, live):
+            raise RuntimeError(f"Missing original pack file. Inspect {self.saved.parent}")
+
+    def clean_up(self) -> None:
+        for path, expected in ((self.saved, self.original), (self.withdrawn, self.new)):
+            if os.path.lexists(path):
+                if _identity(path) != expected:
+                    raise RuntimeError(f"Recovery file changed. Inspect {path}")
+                path.unlink()
+
+
+def _read_receipt(toc: Path, receipt: Path) -> list[_PackMember]:
+    backup = receipt.parent
+    file_identity(receipt)
+    records = json.loads(receipt.read_text(encoding="utf-8"))
+    if not isinstance(records, dict) or set(records) not in ({".ucas", ".utoc"}, {".ucas", ".pak", ".utoc"}):
+        raise ValueError(f"Invalid pack receipt: {receipt}")
+
+    def valid(value):
+        return isinstance(value, list) and len(value) == 4 and all(type(n) is int for n in value) and value[1] > 0
+
+    # Derive every path locally. A receipt may only describe this pack's fixed suffixes.
+    members = []
+    known = {receipt}
+    for ext in (".ucas", ".pak", ".utoc"):
+        if ext not in records:
+            continue
+        pair = records[ext]
+        if (
+            not isinstance(pair, list)
+            or len(pair) != 2
+            or pair[0] == pair[1]
+            or not valid(pair[1])
+            or not (pair[0] is None or valid(pair[0]))
+        ):
+            raise ValueError(f"Invalid pack identities: {receipt}")
+        target = toc.with_suffix(ext)
+        member = _PackMember(target, backup / target.name, backup / ("withdrawn-" + target.name), pair[0], pair[1])
+        members.append(member)
+        known.update((member.saved, member.withdrawn))
+    if set(backup.iterdir()) - known:
+        raise RuntimeError(f"Unrecognized recovery files. Inspect {backup}")
+    return members
+
+
+def _restore(members: list[_PackMember]) -> None:
+    # Withdraw in reverse publication order, then put the old data back before its TOC.
+    for member in reversed(members):
+        if _identity(member.target) == member.new:
+            _move_new(member.target, member.withdrawn)
+            if _identity(member.withdrawn) != member.new:
+                _move_new(member.withdrawn, member.target)
+                raise RuntimeError(f"Competing pack file preserved. Inspect {member.target}")
+    for member in members:
+        if member.original is not None and _identity(member.target) != member.original:
+            if _identity(member.saved) != member.original:
+                raise RuntimeError(f"Original changed. Inspect {member.saved}")
+            _move_new(member.saved, member.target)
+
+
+def _recover(toc: Path) -> None:
+    """Under the pack lock, finish a complete install or restore the original set, TOC last."""
+    backup = _rollback_dir(toc)
+    if not os.path.lexists(backup):
+        return
+    if backup.is_symlink() or backup.resolve() != backup.parent.resolve() / backup.name:
+        raise ValueError(f"Invalid rollback directory: {backup}")
+    receipt = backup / "publication.json"
+    if not os.path.lexists(receipt):
+        if not any(backup.iterdir()):  # Interrupted before the first move or after journal removal.
+            backup.rmdir()
+            return
+        raise FileExistsError(f"Unrecognized rollback files: {backup}")
+    members = _read_receipt(toc, receipt)
+    complete = all(_identity(m.target) == m.new for m in members)
+    for member in members:
+        member.check_ownership(complete)
+    if not complete:
+        _restore(members)
+    for member in members:
+        if _identity(member.target) != (member.new if complete else member.original):
+            raise RuntimeError(f"Pack changed during recovery. Inspect {backup}")
+    for member in members:
+        member.clean_up()
+    receipt.unlink()
+    backup.rmdir()
+
+
 def _publish(staged: list[Path], destination: Path, expected: dict) -> None:
-    """Publish the TOC last. Retain rollback files on any ownership conflict."""
-    backup = destination / f".{staged[-1].stem}.rollback"
+    """Publish the TOC last. Flush the rollback receipt before moving any live file."""
+    toc = destination / staged[-1].name
+    backup = _rollback_dir(toc)
+    if any(_identity(path) != identity for path, identity in expected.items()):
+        raise RuntimeError(f"Pack changed during staging: {toc}")
+    records = {source.suffix: [expected[destination / source.name], file_identity(source)] for source in staged}
+    pending = staged[-1].parent / "publication.json"
+    with pending.open("x", encoding="utf-8") as file:
+        json.dump(records, file)
+        file.flush()
+        os.fsync(file.fileno())
     backup.mkdir()
-    installed = {}
     try:
-        for source in reversed(staged):
-            target = destination / source.name
-            if _identity(target) != expected[target]:
-                raise RuntimeError(f"Pack changed during staging: {target}")
+        pending.rename(backup / pending.name)
+        for target in reversed(expected):
             if expected[target] is not None:
                 old = backup / target.name
                 _move_new(target, old)
                 if _identity(old) != expected[target]:
                     raise RuntimeError(f"Pack changed during backup: {target}")
         for source in staged:
-            target = destination / source.name
-            identity = _identity(source)
-            _move_new(source, target)
-            installed[target] = identity
-        if any(_identity(path) != identity for path, identity in installed.items()):
+            _move_new(source, destination / source.name)
+        if any(_identity(destination / source.name) != records[source.suffix][1] for source in staged):
             raise RuntimeError("Published pack changed during installation")
-    except BaseException as error:
-        for target, identity in reversed(installed.items()):
-            if _identity(target) is None:
-                continue
-            held = backup / ("withdrawn-" + target.name)
-            _move_new(target, held)
-            if _identity(held) != identity:
-                _move_new(held, target)
-                raise RuntimeError(f"Competing pack file preserved. Inspect {backup}") from error
-            held.unlink()
-        for source in staged:
-            old = backup / source.name
-            if old.exists():
-                _move_new(old, destination / source.name)
-        backup.rmdir()
+    except FileExistsError:
+        # A no-replace move encountered another owner. Leave both sets for inspection.
         raise
-    for source in staged:
-        (backup / source.name).unlink(missing_ok=True)
-    backup.rmdir()
+    except BaseException:
+        _recover(toc)
+        raise
+    _recover(toc)
 
 
 def write_container(
@@ -195,7 +295,10 @@ def write_container(
     target = Path(utoc_path)
     target.parent.mkdir(parents=True, exist_ok=True)
     suffixes = (".ucas", ".pak", ".utoc") if repak is not None else (".ucas", ".utoc")
-    originals = {target.with_suffix(ext): _identity(target.with_suffix(ext)) for ext in suffixes}
+    with pack_lock(target.parent, target.stem):
+        require_idle_switch(target.parent, target.stem)
+        _recover(target)
+        originals = {target.with_suffix(ext): _identity(target.with_suffix(ext)) for ext in suffixes}
     with tempfile.TemporaryDirectory(dir=target.parent, prefix=".iostore-") as tmp:
         toc = Path(tmp) / target.name
         _stream_container(toc, container_id, chunks, mount_point)

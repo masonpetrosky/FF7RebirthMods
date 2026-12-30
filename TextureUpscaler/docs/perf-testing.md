@@ -17,6 +17,17 @@ Enabling moves the TOC last. Disabling hides it first.
 Publication into either managed folder checks for the receipt under the pack lock.
 Finish the switch before rebuilding there. Use a separate output directory for normal builds.
 
+## Interrupted publication
+
+With the game closed, repeat the build with the same output directory and pack name.
+Before writing a new container, the writer checks the file identities in
+`.<pack>.rollback/publication.json` under the pack lock. It keeps a complete new set
+or restores the previous set with the TOC last. Switching waits for recovery.
+If the receipt is missing or invalid, or another writer changed a member, preserve
+the live files and rollback directory for inspection. An abandoned `.iostore-*` staging
+directory can still occupy disk space. Check its contents after recovery and make
+sure no other build is using it before removing it.
+
 ## Tools
 
 Setup and capture verify the SHA-256 of PresentMon 2.6.1 x64. They look in
