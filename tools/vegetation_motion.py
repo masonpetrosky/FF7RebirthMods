@@ -55,15 +55,47 @@ def frames(folder, step):
         yield i, (ticks[i] - ticks[0]) / meta["qpc_frequency"], pq_luma(picture)
 
 
+def wall_report(folder, step):
+    """How much the shadow on the Costa wall moves compared with nearby sunlit plaster."""
+    meta, raw, size, times = film.load(folder, step)
+    if (
+        meta["crop"] != [720, 90, 2020, 830]
+        or (meta["width"], meta["height"], meta["frames"], meta["scale"], meta["every"]) != (1300, 740, 80, 1, 8)
+        or meta["dxgi_format"] != 24
+        or meta["color_space"] != "hdr10_pq"
+        or len(times) != 80
+        or size != 1300 * 740 * 4
+        or Path(raw).stat().st_size != 80 * size
+        or any(film.cuts_of(folder, step))
+        or meta["qpc_frequency"] <= 0
+        or np.any(np.diff([t for t, _ in times]) <= 0)
+    ):
+        raise ValueError(f"{folder}: expected the complete 80-frame Costa HDR wall crop with no cuts")
+    duration = (times[-1][0] - times[0][0]) / meta["qpc_frequency"]
+    print(f"{folder}/{step}  {duration:.3f} s")
+    data = np.memmap(raw, mode="r", dtype="<u4", shape=(80, 740, 1300))
+    for name, x, y, right, bottom in (("shadow", 220, 145, 570, 365), ("control", 980, 140, 1190, 325)):
+        # Read the kernel radius outside each box so the blur sees the real surroundings.
+        region = data[:, y - 5 : bottom + 5, x - 5 : right + 5]
+        images = np.stack([cv2.GaussianBlur(pq_luma(p).astype(np.float32), (11, 11), 2)[5:-5, 5:-5] for p in region])
+        low, high = np.percentile(images, [5, 95], axis=0)
+        span = high - low
+        print(f"  {name} p95 span {np.percentile(span, 95):.3f}, over 5 codes {np.count_nonzero(span > 5)}/{span.size}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folders", nargs="+", type=Path)
     parser.add_argument("--steps", nargs="+", default=["wind"])
+    parser.add_argument("--wall", action="store_true", help="Use the wall route and its shadow metric")
     args = parser.parse_args()
     cv2.setNumThreads(2)
     for folder in args.folders:
         for step in args.steps:
-            report(folder, step)
+            if args.wall:
+                wall_report(folder, step)
+            else:
+                report(folder, step)
 
 
 def report(folder, step):

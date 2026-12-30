@@ -1165,3 +1165,25 @@ within 1%, but only 3,450 and 3,570 matched the visible surface that closely.
 The adjacent rock box (179 68 208 101) agreed on 4,739 and 4,752 of 4,785
 total samples. The tuft discrepancy survives a turn away and back. It cannot
 be explained simply by the whole plant being absent.
+
+### Stationary palm shadow on the promenade wall
+
+Same save and installed build. Force RR on, fixed game FG 2x. In PT use
+`wait=12 face=157 tilt=-9 wait=4 big`. At heading 157.0 and pitch -10.0
+look for the pointed shadow crossing the plaster above the lamp between
+two windows. Check the framing each time. In ordinary gameplay record
+pt1, game (enabled=0) and pt2 in one sequence. Use 80 frames per step,
+240 settling presents, every=8, scale=1, x0=720, y0=90, x1=2020, y1=830.
+The camera held at 219137 -113686 1267. SampleGI confirmed the game control.
+
+Run `python tools/vegetation_motion.py captures/veg-wall --wall --steps pt1 game pt2`.
+After a Gaussian blur (sigma 2 pixels), measure each pixel's 95th minus 5th
+percentile over time in 8-bit PQ luma codes. On the 350 by 220 shadow patch,
+8,710 pixels varied by more than five codes with game lighting, zero in either
+PT take. The 95th percentile across the patch was 0.604, 8.218 and 1.130.
+The adjacent sunlit wall stayed under 0.62 on all three takes. The game's
+shadow edge moves while the PT one stays nearly fixed. The PT recordings
+lasted 7.15 and 7.27 s, the game 4.46 s. These are different wind phases.
+Use this test alongside the silhouette checks and a direction-of-motion
+comparison. Noise alone could also increase the range. Confirm the actual
+caster in a diagnostic build before attributing it to a particular mesh.
