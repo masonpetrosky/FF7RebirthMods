@@ -51,8 +51,9 @@ try {
   $cpuTests = & "$root\tools\cpu_tests.ps1"
   if ($Build) {
     $targets = @($cpuTests | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) })
-    $targets += @('frame_limit_test', 'streaming_fix_test', 'resolution_menu_test', 'load_trace',
-                  'FF7RebirthMods', 'FF7RebirthModsLighting', 'FF7RebirthAnisotropic')
+    $targets += @('frame_limit_test', 'streaming_fix_test', 'resolution_menu_test')
+    $targets += @(python tools/test_load_trace.py --targets)
+    if ($LASTEXITCODE) { throw 'Cannot read load test targets' }
     if ($ShowOutput) {
       Invoke-Step 'build CPU test & Combined targets' { & "$root\build.ps1" @targets }
     } else {
@@ -99,6 +100,7 @@ try {
     }
   }
 
+  Invoke-Step 'installer rollback tests' { & ./tools/test_install.ps1 }
   Invoke-Step 'load_trace add-on contract tests' { & python tools\test_load_trace.py --build-dir build }
   # The session tools' own decisions (whose game game.py may close, route_ab.py's swap of the installed add-on): no
   # game and no Steam needed, but the packages the session tools import (numpy, Pillow, scipy, OpenCV): the shared analysis
@@ -110,6 +112,7 @@ try {
     Invoke-Step 'wind, caster and mask analysis tests' { & $sessionPython -u -m unittest discover -s RayTracing\tools\rdc }
     Invoke-Step 'vegetation capture tests' { & $sessionPython tools\test_vegetation.py }
     Invoke-Step 'river contact tests' { & $sessionPython tools\test_shoreline.py }
+    Invoke-Step 'marker motion tests' { & $sessionPython NpcMotion\tools\test_marker_motion.py }
     Invoke-Step 'pickup switch capture tests' { & $sessionPython NpcMotion\tools\test_pickup_switch.py }
   } else {
     Write-Host '[skip] Session and image analysis tests require FF7REBIRTH_PYTHON or the shared analysis environment.'

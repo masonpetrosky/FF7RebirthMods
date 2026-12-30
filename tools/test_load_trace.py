@@ -33,9 +33,34 @@ STANDALONES: list[tuple[str, str]] = [
 ]
 
 
+TARGETS = ["load_trace", "FF7RebirthMods", "FF7RebirthModsLighting", *(Path(f).stem for _, f in STANDALONES)]
+
+
+def require_current(build_dir: Path) -> None:
+    """Ask the same Ninja that built the add-ons about dirty transitive dependencies."""
+    cache = (build_dir / "CMakeCache.txt").read_text(encoding="utf-8")
+    ninja = next((line.partition("=")[2] for line in cache.splitlines() if line.startswith("CMAKE_MAKE_PROGRAM:")), "")
+    if Path(ninja).stem.lower() != "ninja":
+        raise RuntimeError("Expected a Ninja build. Run tools/check_fast.ps1 -Build.")
+    plan = subprocess.run(
+        [ninja, "-n", "-d", "explain", *TARGETS], cwd=build_dir, capture_output=True, text=True, check=True
+    )
+    # The always-run commit stamp makes Ninja predict relinks even when build_info.h
+    # won't change. Ignore that propagation only. A stale input has its own reason.
+    stamp = {
+        "output RayTracing/CMakeFiles/build_info doesn't exist",
+        "RayTracing/build_info.h is dirty",
+        *(f"RayTracing/CMakeFiles/RayTracingPart.dir/src/{unit}.cpp.obj is dirty"
+          for unit in ("addon", "addon_diagnostics", "addon_settings")),
+    }
+    reasons = {line.removeprefix("ninja explain: ").replace("\\", "/") for line in plan.stderr.splitlines()}
+    if reasons - stamp or (not reasons and plan.stdout.strip() != "ninja: no work to do."):
+        raise RuntimeError(f"Rebuild stale targets with tools/check_fast.ps1 -Build.\n{plan.stderr}{plan.stdout}")
+
+
 def run_trace(load_trace: Path, trace_file: Path, addons: list[Path]) -> list[str]:
     cmd = [str(load_trace), str(trace_file), *[str(a) for a in addons]]
-    res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    res = subprocess.run(cmd, capture_output=True, text=True, timeout=60, check=False)
     if res.returncode != 0:
         raise AssertionError(f"load_trace failed (rc={res.returncode})\nstdout:\n{res.stdout}\nstderr:\n{res.stderr}")
     if not trace_file.exists():
@@ -194,8 +219,6 @@ def test_standalones(load_trace: Path, build_dir: Path) -> int:
     checked = 0
     for mod, filename in STANDALONES:
         src = build_dir / mod / filename
-        if not src.exists():
-            continue
         with tempfile.TemporaryDirectory(prefix=f"ff7r_lt_{mod.lower()}_") as td:
             tmp = Path(td)
             addon = tmp / filename
@@ -213,18 +236,25 @@ def test_standalones(load_trace: Path, build_dir: Path) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Automated load_trace contract tests")
     parser.add_argument("--build-dir", type=Path, default=ROOT / "build", help="Root CMake build directory")
+    parser.add_argument("--targets", action="store_true", help="print required CMake targets and exit")
     args = parser.parse_args()
+    if args.targets:
+        print(*TARGETS, sep="\n")
+        return 0
 
     build_dir = args.build_dir
     load_trace = build_dir / "load_trace.exe"
     combined = build_dir / "Combined" / "FF7RebirthMods.addon64"
     with_lighting = build_dir / "CombinedLighting" / "FF7RebirthMods.addon64"
-    if not load_trace.exists() or not combined.exists() or not with_lighting.exists():
-        print(
-            f"Missing {load_trace}, {combined} or {with_lighting}; run "
-            ".\\build.ps1 load_trace FF7RebirthMods FF7RebirthModsLighting first.",
-            file=sys.stderr,
-        )
+    required = [load_trace, combined, with_lighting, *(build_dir / mod / name for mod, name in STANDALONES)]
+    missing = [str(p) for p in required if not p.is_file()]
+    if missing:
+        print(f"Missing {', '.join(missing)}. Run tools/check_fast.ps1 -Build.", file=sys.stderr)
+        return 2
+    try:
+        require_current(build_dir)
+    except (OSError, RuntimeError, subprocess.CalledProcessError) as error:
+        print(error, file=sys.stderr)
         return 2
 
     cases = [
@@ -234,17 +264,15 @@ def main() -> int:
         ("lighting_load_zero", lambda: test_combined_load_zero(load_trace, with_lighting, True)),
         ("combined_ini_migration", lambda: test_combined_ini_migration(load_trace, combined)),
     ]
-    aniso = build_dir / "Anisotropic" / "FF7RebirthAnisotropic.addon64"
-    if aniso.exists():
-        cases.append(("standalone_coexistence", lambda: test_standalone_coexistence(load_trace, combined, aniso)))
+    aniso = build_dir / "Anisotropic" / dict(STANDALONES)["Anisotropic"]
+    cases.append(("standalone_coexistence", lambda: test_standalone_coexistence(load_trace, combined, aniso)))
 
     for name, fn in cases:
         fn()
         print(f"[ok]   {name}")
 
     n_standalone = test_standalones(load_trace, build_dir)
-    if n_standalone:
-        print(f"[ok]   standalones ({n_standalone} add-ons)")
+    print(f"[ok]   standalones ({n_standalone} add-ons)")
 
     print("load_trace contract tests passed")
     return 0

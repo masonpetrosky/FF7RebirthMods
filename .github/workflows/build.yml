@@ -28,6 +28,9 @@ jobs:
       - name: TextureUpscaler format tests
         run: python3 -m unittest discover -s TextureUpscaler/tests -v
 
+      - name: Synthetic marker motion tests
+        run: uv run --no-project --with numpy --with opencv-python-headless --with pillow python NpcMotion/tools/test_marker_motion.py
+
   build:
     runs-on: windows-latest
     steps:
@@ -47,9 +50,12 @@ jobs:
       - name: Run the offline tests that need no GPU
         shell: pwsh
         run: |
+          ./tools/test_install.ps1
           $tests = & ./tools/cpu_tests.ps1
           $targets = @($tests | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) })
-          ./build.ps1 @targets load_trace
+          $targets += @(python tools/test_load_trace.py --targets)
+          if ($LASTEXITCODE) { throw 'Cannot read load test targets' }
+          ./build.ps1 @targets
           foreach ($exe in $tests) {
             Write-Host "=== $exe ==="
             & $exe

@@ -100,6 +100,7 @@ class BackgroundQueue {
 
   // A device lives: the thread runs from the first one's Start to the last one's Stop.
   void Start() {
+    std::lock_guard lifecycle(lifecycle_);
     std::lock_guard lock(mutex_);
     if (devices_++ != 0) return;
     stopping_ = false;
@@ -114,6 +115,7 @@ class BackgroundQueue {
   // The last device's: every job posted is done and the thread has ended when it returns. Not under the loader's
   // lock (a thread cannot end while another holds it).
   void Stop() {
+    std::lock_guard lifecycle(lifecycle_);
     std::thread thread;
     {
       std::lock_guard lock(mutex_);
@@ -178,6 +180,9 @@ class BackgroundQueue {
     }
   }
 
+  // Only device transitions take this lock, including the join. The outgoing worker
+  // must still be able to take mutex_ and observe stopping_ before Start resets it.
+  std::mutex lifecycle_;
   std::mutex mutex_;
   std::condition_variable wake_, idle_;
   std::deque<Job> jobs_;

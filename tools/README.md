@@ -17,6 +17,7 @@
 - `tools/check_fast.ps1` — ~10 s CPU-only pre-flight (lint, contracts, `TextureUpscaler` tests, CPU C++ tests, `load_trace`, static DXIL checks); its last line is the last finished CI run on main (a warning when that failed).
 - `tools/check_contracts.py` — Static invariants: include boundaries, INI/key registry, shipping shader hygiene, `common/links.hpp` `static_assert`s, DRED markers, and doc/map hygiene.
 - `tools/install.ps1` — Game-closed install of `Combined` (`FF7RebirthMods.addon64`; `-Lighting`: the build with the Ray Tracing part) with timestamped backup and `install-log.txt`.
+- `tools/install_files.ps1` stages and verifies each file, backs up existing targets and rolls back failed replacements. `tools/test_install.ps1` checks partial installs and locked destinations in a temporary folder.
 - For a measured Combined build, record `(Get-FileHash build/Combined/FF7RebirthMods.addon64).Hash` before testing.
   Pass that original value to both `./tools/install.ps1 -TestedAddonSha256 HASH` and
   `./package.ps1 Combined -Version 0.3.0-local -TestedAddonSha256 HASH`. This verifies the same DLL through install

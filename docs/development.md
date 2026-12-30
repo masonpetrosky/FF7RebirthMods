@@ -32,7 +32,23 @@ builds the shared [CPU inventory](../tools/cpu_tests.ps1), checks the add-ons ag
 stand-in ReShade and examines compiled shaders. It does not launch the game.
 The installed executable adds three read-only compatibility checks. For the session and
 analysis tests set `FF7REBIRTH_PYTHON` to an interpreter with NumPy, SciPy, Pillow and OpenCV.
-Windows CI uses the same native inventory. Release tags must pass both CI jobs before publication.
+Windows CI uses the same native inventory. `python tools/test_load_trace.py --targets` lists
+the harness, both Combined variants and all six standalone add-ons. Missing outputs or stale
+Ninja inputs fail the load checks. Rebuild with `./tools/check_fast.ps1 -Build`. Windows also
+runs installer rollback tests in a temporary directory. CI runs synthetic marker tests on Linux. Release tags must pass both CI jobs before publication.
+
+## Installer recovery
+
+Use PowerShell 7 with the game closed. `tools/install.ps1 -WithDxc -WhatIf` previews the two
+targets. The real install stages each file beside its destination, verifies SHA-256 and saves
+each existing file before replacing either. `tools/test_install.ps1` exercises the same routine
+in a temporary directory. Successful installations record a backup directory or `none` in
+`install-log.txt` under `../../Backups/FF7Rebirth` relative to this repository.
+
+Each rename is atomic. An exception triggers rollback, but a killed process can leave a mixed
+pair before logging. In that case keep the game closed and inspect the timestamped backup
+directory. Restore `FF7RebirthMods.addon64` into the game's Win64 folder and `dxcompiler.dll`
+into its `FF7RebirthMods` subfolder if backed up. Remove only files confirmed newly installed.
 
 ## Offline lighting
 

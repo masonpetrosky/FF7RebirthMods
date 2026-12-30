@@ -49,6 +49,9 @@ Injector. Each folder's README has the details, settings and default keys.
 Visual Studio 2022 or newer with the C++ x64 tools (CMake and Ninja come with it) and the Windows SDK.
 
 ```powershell
+# From a fresh checkout in PowerShell 7, download the SDK and pinned shader compiler.
+.\tools\fetch_dlss_sdk.ps1 -BuildOnly
+.\tools\fetch_dxc.ps1
 .\build.ps1                 # every add-on: build\<Mod>\FF7Rebirth<Mod>.addon64 and each mod's test tools
 .\package.ps1 Combined     # the five fixes in one add-on
 .\package.ps1 NpcMotion     # one mod's release zip: dist\FF7RebirthNpcMotion-v<version>.zip

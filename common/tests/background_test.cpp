@@ -9,6 +9,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <future>
 #include <mutex>
 #include <thread>
@@ -26,6 +27,46 @@ int main() {
     return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
   };
   const std::thread::id here = std::this_thread::get_id();
+
+  {
+    // Hold the last device's worker inside a job until the next device attempts to start.
+    ff7r::BackgroundQueue q;
+    std::promise<void> entered, resume, starting;
+    auto gate = resume.get_future();
+    q.Start();
+    q.Post([&] {
+      entered.set_value();
+      gate.wait();
+    });
+    entered.get_future().wait();
+    auto stop = std::async(std::launch::async, [&] { q.Stop(); });
+    const auto deadline = Clock::now() + milliseconds(3000);
+    std::atomic<bool> inline_job{false};
+    while (!inline_job && Clock::now() < deadline) {
+      q.Post([&] { inline_job = std::this_thread::get_id() == here; });
+      std::this_thread::yield();
+    }
+    check(inline_job, "last Stop switched to synchronous posting");
+    auto restart = std::async(std::launch::async, [&] {
+      starting.set_value();
+      q.Start();
+    });
+    starting.get_future().wait();
+    const bool waited = restart.wait_for(milliseconds(100)) == std::future_status::timeout;
+    resume.set_value();
+    if (stop.wait_for(milliseconds(3000)) != std::future_status::ready ||
+        restart.wait_for(milliseconds(3000)) != std::future_status::ready) {
+      fprintf(stderr, "FAIL  overlapping Stop and Start hung\n");
+      std::_Exit(1);
+    }
+    stop.get();
+    restart.get();
+    check(waited, "new worker waits for the old worker to exit");
+    std::thread::id ran;
+    q.Post([&] { ran = std::this_thread::get_id(); });
+    q.Stop();
+    check(ran != here && ran != std::thread::id{}, "restarted worker handles jobs");
+  }
 
   {
     ff7r::BackgroundQueue q;

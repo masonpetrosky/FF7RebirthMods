@@ -47,6 +47,7 @@ try {
   if (-not (Test-Path $GameDir)) {
     throw "Game Win64 directory not found: $GameDir"
   }
+  $GameDir = (Resolve-Path -LiteralPath $GameDir).ProviderPath
   $loader = Join-Path $GameDir 'dxgi.dll'
   $runtime = (Get-Item -LiteralPath $loader -ErrorAction SilentlyContinue).VersionInfo
   if ($runtime.ProductName -ne 'ReShade' -or $runtime.FileVersionRaw -lt [version]'6.9.1.0') {
@@ -58,15 +59,14 @@ try {
     if (-not $StopGame) {
       throw 'ff7rebirth_.exe is running (game locks loaded add-ons). Close it first or pass -StopGame.'
     }
-    if ($PSCmdlet.ShouldProcess('ff7rebirth_.exe', 'Stop game process')) {
-      $gameProcs | Stop-Process -Force
-      $deadline = (Get-Date).AddSeconds(15)
-      while ((Get-Process -Name 'ff7rebirth_' -ErrorAction SilentlyContinue) -and (Get-Date) -lt $deadline) {
-        Start-Sleep -Milliseconds 250
-      }
-      if (Get-Process -Name 'ff7rebirth_' -ErrorAction SilentlyContinue) {
-        throw 'ff7rebirth_.exe did not exit within 15 seconds.'
-      }
+    if (-not $PSCmdlet.ShouldProcess('ff7rebirth_.exe', 'Stop game process')) { return }
+    $gameProcs | Stop-Process -Force
+    $deadline = (Get-Date).AddSeconds(15)
+    while ((Get-Process -Name 'ff7rebirth_' -ErrorAction SilentlyContinue) -and (Get-Date) -lt $deadline) {
+      Start-Sleep -Milliseconds 250
+    }
+    if (Get-Process -Name 'ff7rebirth_' -ErrorAction SilentlyContinue) {
+      throw 'ff7rebirth_.exe did not exit within 15 seconds.'
     }
   }
 
@@ -86,32 +86,20 @@ try {
     throw "DXC not found: $srcDxc (run .\tools\fetch_dxc.ps1 first)"
   }
 
-  if (Test-Path $dstDll) {
-    if ($PSCmdlet.ShouldProcess($backupDir, "Back up existing FF7RebirthMods.addon64")) {
-      New-Item -ItemType Directory -Force -Path $backupDir | Out-Null
-      Copy-Item $dstDll (Join-Path $backupDir 'FF7RebirthMods.addon64')
-      if ($WithDxc -and (Test-Path $dstDxc)) {
-        Copy-Item $dstDxc (Join-Path $backupDir 'dxcompiler.dll')
-      }
-    }
+  . "$PSScriptRoot\install_files.ps1"
+  $files = @([pscustomobject]@{ Source = $srcDll; Destination = $dstDll; Hash = $sourceHash })
+  if ($WithDxc) {
+    $files += [pscustomobject]@{ Source = $srcDxc; Destination = $dstDxc; Hash = (Get-FileHash -LiteralPath $srcDxc).Hash }
   }
-
-  if ($PSCmdlet.ShouldProcess($dstDll, "Install FF7RebirthMods.addon64 ($sourceHash)")) {
-    Copy-Item $srcDll $dstDll -Force
-    if ((Get-FileHash -LiteralPath $dstDll -Algorithm SHA256).Hash -ne $sourceHash) {
-      throw 'Installed FF7RebirthMods.addon64 differs from the selected build. Check the backup before starting the game.'
-    }
-    if ($WithDxc) {
-      New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dstDxc) | Out-Null
-      Copy-Item $srcDxc $dstDxc -Force
-    }
-    New-Item -ItemType Directory -Force -Path $backupRoot | Out-Null
+  $backup = Install-AddonFiles -Files $files -BackupDir $backupDir
+  if ($backup) {
+    New-Item -ItemType Directory -Force -Path $backupRoot -Confirm:$false | Out-Null
     $size = (Get-Item $dstDll).Length
     # The checkout may have moved since the build, for example when committing measurements.
-    $logLine = "{0}`t{1}{2}`t{3} bytes`tsha256={4}`tbackup={5}`t{6}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $gitSha, $dirty, $size, $sourceHash, $backupDir, $target
-    Add-Content -Path (Join-Path $backupRoot 'install-log.txt') -Value $logLine -Encoding UTF8
+    $logLine = "{0}`t{1}{2}`t{3} bytes`tsha256={4}`tbackup={5}`t{6}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $gitSha, $dirty, $size, $sourceHash, $backup, $target
+    Add-Content -Path (Join-Path $backupRoot 'install-log.txt') -Value $logLine -Encoding UTF8 -Confirm:$false
     Write-Host "Installed $target as $dstDll ($size bytes, SHA-256 $sourceHash, checkout $gitSha$dirty)" -ForegroundColor Green
-    Write-Host "Backup: $backupDir"
+    Write-Host "Backup: $backup"
   }
 } finally {
   Pop-Location
