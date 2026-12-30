@@ -279,6 +279,36 @@ def test_moving_grain():
             continue
         raise AssertionError("Scored a film without a visible panel and one unique cut")
 
+    # Include the first new picture's brightness but never score cross-shot detail.
+    view = [
+        dict(
+            frame=cut + i,
+            seconds=(cut + i) / 60,
+            step=20 if i == 0 else 1,
+            luma=80 - i,
+            wall_luma=16,
+            change=70 if i == 0 else 0.5,
+            wall_change=0,
+        )
+        for i in range(0, 60, 2)
+    ]
+    rail, edge = grain.closeup_metrics(*grain.closeup(view))
+    np.testing.assert_allclose(rail[1], [80, 70, 60, 40, 25])
+    assert rail[2:] == (2, 0.5) and edge[2:] == (0, 0)
+    for broken in (view[:-1], view[1:], view[:10] + view[12:], [*view, view[-1]]):
+        try:
+            grain.closeup(broken)
+        except ValueError:
+            continue
+        raise AssertionError("Scored a partial or repeated close-up")
+
+    image = np.full((940, 3840), 16, dtype=np.uint8)
+    assert np.isnan(grain.track_rail(image)).all()
+    for x in (3660, 3760):
+        image[:, :x] = 38
+        seam, level = grain.track_rail(image)
+        assert abs(seam - x) <= 10 and level == 38
+
 
 def test_dots():
     import chapter_tour as tour

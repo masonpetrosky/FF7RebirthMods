@@ -40,7 +40,8 @@ The [existing scenery patch](../../VegetationAndHairFix/README.md) removes dithe
 ### Lighting and cuts
 
 - [ ] Close the Tiny Bronco roof leak along the rear pipe and check Barret's collar. Keep daylight through the portholes.
-- [ ] Inspect the dark wall after the Chapter 14 cut to Rufus. Preserve the helicopter approach fix in RT and PT. Both wall and ceiling must stay at or below one luma level on the existing 95th-percentile moving-grain test.
+- [x] Inspect the dark wall after the Chapter 14 cut to Rufus. [Five film comparison](recon.md#rufus-close-up-2026-12-30) separates moving grain from the dimming behind his shoulder.
+- [ ] Isolate the cause of the rail dimming after the cut to Rufus. Preserve the helicopter approach fix in RT and PT. Both wall and ceiling must stay at or below one luma level on the existing 95th-percentile moving-grain test.
 - [ ] Replay Chapter 2 inn cuts five and six. Check floor specks, the occasional hair flash and door brightness jump. Keep normal and failing frames and isolate probes, reflections and Ray Reconstruction (RR).
 - [ ] Match Corel road turns with scene capture verified. Trace the sun mask and colour before RR. The original pulse predates reconstruction and was recorded without an active tracing scene. Establish attribution before changing the renderer.
 - [ ] Film the Cosmo Canyon evening campfire and Cave of the Gi torches. Distinguish the seven point-like fires from ordinary lamps and check oil lamps in Kalm, the inn and ship. Recheck candles and the inn hearth's falloff.

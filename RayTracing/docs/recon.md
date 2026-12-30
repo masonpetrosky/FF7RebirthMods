@@ -1395,6 +1395,42 @@ radius is at least one metre and a tenth of its reach, and it would give at leas
 distance before falloff. These thresholds control work only. The renderer still uses the game's focus
 and DLSS Ray Reconstruction. The shader has no chapter, vehicle or camera coordinates.
 
+## Rufus close-up (2026-12-30)
+
+On the same separate 4K, gain 3 films in `captures/rooms/real/heli_video`,
+run the analysis Python with `tools/moving_grain.py FOLDER --rufus --start 23 --end 26`.
+This measures the first second of the close-up. Keep the cut picture for
+brightness and exclude its cross-shot difference from the detail score.
+The original `--helicopter --start 20 --end 25` test still passes for
+`pt_final` and `rt_final` at .51 on the ceiling and .52 and .55 on the
+wall respectively (p95 video luma change). Those measurements precede the cut.
+
+The dark vertical seam behind the shoulder moves about 85 pixels right
+in a third of a second. It moves through the right edge box, where mean
+luma falls from 27 to 17. Follow the rail horizontally, 140 to 460 pixels
+left of that seam at y=835–934, to check whether the rail itself darkens.
+Times are ticks at 60 Hz after the cut, interpolated between distinct presents.
+The last two columns measure detail change in the fixed boxes.
+
+| Film | 0 | 10 | 20 | 40 | 55 | Rail p95 | Right edge p95 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| pt | 57.12 | 55.03 | 49.95 | 43.31 | 40.31 | .26 | .24 |
+| rt | 58.25 | 55.19 | 48.53 | 42.38 | 40.53 | .26 | .23 |
+| pt_final | 42.28 | 37.97 | 32.56 | 26.61 | 26.08 | .22 | .15 |
+| rt_final | 42.89 | 36.08 | 31.89 | 27.24 | 25.79 | .25 | .15 |
+
+The game control has almost no signal here (fixed rail 16.79 to 16.13,
+black at 16). It cannot supply a seam track. In both traced modes the
+rail visibly dims even after allowing for horizontal movement. This also
+occurred before the grain fix. The two shadowed spots retain their RGB
+values through the first second in both final lamp recordings, while
+the camera travels about 20 metres. Their positions relative to the camera
+change by only a few centimetres. This rules out a fade in the supplied
+spot colours. It leaves visibility, other light contributions, exposure
+and temporal reconstruction open. Compare direct, bounce and reflection
+output before reconstruction on the same rail. The shot moves and changes
+focus, so these video levels alone cannot establish a settling error.
+
 ## People's light after a cut (2026-12-26)
 
 With the last shot's light gone, one panel of a door in Chapter 2's opening turned bright some seven pictures after the

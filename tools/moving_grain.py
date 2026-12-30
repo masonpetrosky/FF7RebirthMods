@@ -2,6 +2,7 @@
 
     python tools/moving_grain.py FOLDER [--start S --end S] [--box X,Y,W,H] [--csv FILE] [--map FILE.npz]
     python tools/moving_grain.py FOLDER --helicopter [--start 20 --end 26]
+    python tools/moving_grain.py FOLDER --rufus --start 23 --end 26
 
 Each score is a mean absolute change in 8-bit video luma codes after motion compensation
 and removal of the local mean. The peak is the worst 3 by 3 neighbourhood of 48-pixel
@@ -25,6 +26,9 @@ TILE = 48
 SCALE = 8
 CEILING = (1710, 680, 145, 60)
 WALL = (1560, 800, 150, 42)
+# Behind the right shoulder in the close-up. The window moves into the edge later.
+RAIL = (3140, 835, 360, 100)
+EDGE = (3750, 820, 80, 600)
 # Four rays gave 0.51 to 0.55 in both panels. Two left a visible moving patch over the window at 1.48.
 CABIN_LIMIT = 1.0
 
@@ -63,7 +67,19 @@ def prepare(picture):
     return small, detail(picture)
 
 
-def measure(pictures, box=None, fields=None, wall=None):
+def track_rail(picture):
+    """Follow the dark vertical seam at the end of the rail while it slides right."""
+    line = picture[835:935, 3050:].mean(axis=0)
+    means = np.convolve(line, np.full(20, 0.05), mode="valid")
+    drops = means[480:-20] - means[500:]
+    k = int(drops.argmax()) + 500
+    # In the game's own lighting this feature can be completely black.
+    if drops.max() < 3 or line[k + 10 : k + 30].mean() > 21:
+        return np.nan, np.nan
+    return 3050 + k, line[k - 460 : k - 140].mean()
+
+
+def measure(pictures, box=None, fields=None, wall=None, track=False):
     last = None
     motion = None
     for frame, second, picture in pictures:
@@ -84,6 +100,8 @@ def measure(pictures, box=None, fields=None, wall=None):
         _, peak, _, (col, row) = cv2.minMaxLoc(patch)
         x, y = (col + 1) * TILE + TILE // 2, (row + 1) * TILE + TILE // 2
         result = dict(frame=frame, seconds=second, step=jump, peak=peak, x=x, y=y)
+        if track:
+            result["seam"], result["tracked"] = track_rail(picture)
         for prefix, region in (("", box), ("wall_", wall)):
             if not region:
                 continue
@@ -130,14 +148,37 @@ def frames(folder, start, end):
                 decoder.kill()
 
 
-def panel(rows, wall=False):
-    """Anchor the moving shot to the cut to Rufus. A fixed second can put the roof beam in the box."""
+def rufus_cut(rows):
     cuts = [r["frame"] for r in rows if 23 <= r["seconds"] <= 25 and r["step"] > 15]
     if len(cuts) != 1:
         raise ValueError("Expected the cut from the helicopter window to the close-up near 24 seconds")
+    return cuts[0]
+
+
+def closeup(rows):
+    """Separate broad brightness drift from changing detail. The cut has no same-shot predecessor."""
+    cut = rufus_cut(rows)
+    view = [r for r in rows if cut <= r["frame"] < cut + 60]
+    ticks = [r["frame"] - cut for r in view]
+    intervals = np.diff([*ticks, 60])
+    if len(view) < 30 or min(intervals) <= 0 or max(intervals) > 4 or any(r["step"] > 15 for r in view[1:]):
+        raise ValueError("Need continuous coverage of the first second after the cut")
+    return ticks, view
+
+
+def closeup_metrics(ticks, view):
+    for label, prefix in (("rail", ""), ("right edge", "wall_")):
+        levels = [r[prefix + "luma"] for r in view]
+        grain = [r[prefix + "change"] for r in view[1:]]
+        yield label, np.interp([0, 10, 20, 40, 55], ticks, levels), max(abs(np.diff(levels))), np.percentile(grain, 95)
+
+
+def panel(rows, wall=False):
+    """Anchor the moving shot to the cut to Rufus. A fixed second can put the roof beam in the box."""
+    cut = rufus_cut(rows)
     # Above the overhead lamp, then to its left over the rear window. Keep clear of the window trim.
     start, end, key = (147, 126, "wall_luma") if wall else (180, 144, "luma")
-    first, stop = cuts[0] - start, cuts[0] - end
+    first, stop = cut - start, cut - end
     region = [r for r in rows if first <= r["frame"] < stop]
     # Require samples across the panel's whole passage. A stalled film or half a panel can still
     # supply enough pairs for a percentile, while missing the part with the grain.
@@ -160,18 +201,22 @@ def main():
     area = parser.add_mutually_exclusive_group()
     area.add_argument("--box", type=lambda s: tuple(map(int, s.split(","))))
     area.add_argument("--helicopter", action="store_true")
+    area.add_argument("--rufus", action="store_true", help="Report first-second wall brightness and grain separately")
     parser.add_argument("--csv", type=Path)
     parser.add_argument("--map", type=Path, help="Save every tile and frame index in an .npz file")
     args = parser.parse_args()
     if args.helicopter:
         args.box = CEILING
+    if args.rufus:
+        args.box = RAIL
     if args.box:
         x, y, w, h = args.box
         if not (0 <= x < x + w <= 3840 and 0 <= y < y + h <= 2160):
             parser.error("Invalid box")
     cv2.setNumThreads(8)
     fields = [] if args.map else None
-    rows = list(measure(frames(args.folder, args.start, args.end), args.box, fields, WALL if args.helicopter else None))
+    wall = EDGE if args.rufus else WALL if args.helicopter else None
+    rows = list(measure(frames(args.folder, args.start, args.end), args.box, fields, wall, args.rufus))
     if not rows:
         raise ValueError("Need at least two distinct screen pictures")
     if args.map:
@@ -182,6 +227,19 @@ def main():
             writer.writeheader()
             writer.writerows(rows)
     print(f"{args.folder}  {len(rows)} pairs")
+    if args.rufus:
+        print("Mean video luma at ticks 0, 10, 20, 40, 55 after cut, largest adjacent step, p95 detail change")
+        ticks, view = closeup(rows)
+        for label, levels, step, p95 in closeup_metrics(ticks, view):
+            print(f"{label:10} " + " ".join(f"{v:.2f}" for v in levels) + f"   {step:.2f}   {p95:.2f}")
+        seam = np.array([r["seam"] for r in view])
+        if np.isfinite(seam).all() and max(abs(np.diff(seam))) <= 24:
+            for key in ("seam", "tracked"):
+                values = np.interp([0, 10, 20, 40, 55], ticks, [r[key] for r in view])
+                print(f"{key:10} " + " ".join(f"{v:.2f}" for v in values))
+        else:
+            print("No continuous seam track. Fixed boxes can include camera motion.")
+        return
     for r in sorted((r for r in rows if r["step"] <= 15), key=lambda r: -r["peak"])[:10]:
         print(f"{r['seconds']:.3f} s   {r['peak']:.2f} near {r['x']},{r['y']}   frame step {r['step']:.2f}")
     failed = []
@@ -197,7 +255,9 @@ def main():
         if args.helicopter and p95 > CABIN_LIMIT:
             failed.append(name)
     if failed:
-        raise SystemExit(f"Moving grain on the helicopter {' and '.join(failed)} (95th percentile over {CABIN_LIMIT:g})")
+        raise SystemExit(
+            f"Moving grain on the helicopter {' and '.join(failed)} (95th percentile over {CABIN_LIMIT:g})"
+        )
 
 
 if __name__ == "__main__":
