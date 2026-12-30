@@ -69,6 +69,9 @@ kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
 kernel32.OpenProcess.restype = wintypes.HANDLE
 kernel32.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+kernel32.WaitForSingleObject.restype = wintypes.DWORD
 kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
 LOG = os.path.join(GAME_DIR, "ReShade.log")
 MARKER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "build", "game_session.json")
@@ -143,9 +146,15 @@ def process_created(pid):
     handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
     if not handle:
         return None
+    try:
+        return handle_created(handle)
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def handle_created(handle):
     times = [wintypes.FILETIME() for _ in range(4)]
     done = kernel32.GetProcessTimes(handle, *[ctypes.byref(t) for t in times])
-    kernel32.CloseHandle(handle)
     if not done:
         return None
     return ((times[0].dwHighDateTime << 32) | times[0].dwLowDateTime) / 1e7 - 11644473600.0
@@ -469,8 +478,9 @@ def session_process():
     if created is None:
         return None
     for known, when in marker.get("games", []):
-        if known == pid and abs(when - created) < 2.0:
-            return pid, created
+        if known == pid:
+            # A reused PID must not fall through to the older Steam launch record.
+            return (pid, created) if abs(when - created) < 2.0 else None
     for launch in launches_asked(marker):
         if created < launch["asked"] + ASKED_FROM:
             continue
@@ -783,11 +793,28 @@ def force_close(process):
     if process is None or session_process() != process:
         print(f"{now()} the test process changed during close. Left the game and saves alone.")
         return 1
-    print(f"{now()} its threads (tools/cpu_tools/hang_dump.py read): {write_dump(process[0])}")
-    subprocess.run(["taskkill", "/F", "/PID", str(process[0])], capture_output=True)
-    time.sleep(3.0)
+    # Keep the same kernel object through dump collection, even if Windows reuses the PID.
+    access = 0x1000 | 0x0001 | 0x100000  # QUERY_LIMITED_INFORMATION, TERMINATE, SYNCHRONIZE
+    handle = kernel32.OpenProcess(access, False, process[0])
+    if not handle:
+        print(f"{now()} cannot open the test process for shutdown")
+        return 1
+    try:
+        if handle_created(handle) != process[1]:
+            print(f"{now()} process changed before shutdown")
+            return 1
+        print(f"{now()} its threads (tools/cpu_tools/hang_dump.py read): {write_dump(process[0])}")
+        if kernel32.WaitForSingleObject(handle, 0) == 258:  # WAIT_TIMEOUT, still running
+            kernel32.TerminateProcess(handle, 1)
+        if kernel32.WaitForSingleObject(handle, 3000) != 0:
+            print(f"{now()} cannot confirm the test process exited")
+            return 1
+    finally:
+        kernel32.CloseHandle(handle)
     running = game_running()
-    print(f"{now()} the game did not close in 60 s. Forced exit requested for PID {process[0]}. Running now {running}")
+    print(
+        f"{now()} the game did not close in 60 s. Finished timeout recovery for PID {process[0]}. Running now {running}"
+    )
     if running:
         return 1
     settle_saves()

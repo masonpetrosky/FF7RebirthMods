@@ -320,23 +320,38 @@ def test_whose_game(root):
     assert process == (27740, at("18:32:24"))
     with (
         contextlib.redirect_stdout(io.StringIO()),
-        patch.object(game.subprocess, "run") as kill,
+        patch.object(game, "kernel32") as kernel,
+        patch.object(game, "handle_created", return_value=process[1]) as created,
         patch.object(game, "write_dump") as dump,
         patch.object(game.time, "sleep"),
         patch.object(game, "game_running", return_value=False),
         patch.object(game, "settle_saves") as restore,
     ):
+        kernel.OpenProcess.return_value = 900
+        kernel.WaitForSingleObject.side_effect = [258, 0]
         assert game.force_close(process) == 4
-        kill.assert_called_once_with(["taskkill", "/F", "/PID", "27740"], capture_output=True)
+        kernel.TerminateProcess.assert_called_once_with(900, 1)
+        kernel.CloseHandle.assert_called_once_with(900)
         restore.assert_called_once_with()
+        created.return_value += 50
+        assert game.force_close(process) == 1
+        dump.assert_called_once_with(27740)
+        created.return_value = process[1]
+        # The original exited during dump collection. Another game now has its PID.
+        dump.side_effect = lambda pid: state(QUICK, marker, {pid: process[1] + 50})
+        kernel.WaitForSingleObject.side_effect = [0, 0]
+        with patch.object(game, "game_running", return_value=True):
+            assert game.force_close(process) == 1
+        assert not game.ours()
+        assert kernel.CloseHandle.call_count == 3
         # Multiple games or a new instance reusing the same PID. Never touch either.
         state(QUICK, marker, {27740: process[1], 11010: process[1] + 12})
         assert not game.ours()
         assert game.force_close(process) == 1
         state(QUICK, marker, {27740: process[1] + 50})
         assert game.force_close(process) == 1
-        assert kill.call_count == restore.call_count == 1
-        dump.assert_called_once_with(27740)
+        assert kernel.TerminateProcess.call_count == restore.call_count == 1
+        assert dump.call_count == 2
     # A marker of the form before 2026-12-09 ({"pids": [...]}) names no game any more: nothing is closed by it.
     state(QUICK, {"pids": [27740], "started": "2026-12-09 18:32:29"}, {27740: at("20:15:00")})
     assert not game.ours()
