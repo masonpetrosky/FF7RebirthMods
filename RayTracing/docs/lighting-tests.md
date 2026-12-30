@@ -2257,3 +2257,32 @@ failed the four-second target. The startup worker reported 5640 and 5568 ms resp
 Subsequent toggles returned in about 0.01 s. The first DLSS report includes evaluations
 before the first key press. Exclude that mixed report from coverage and keep timing from
 the switch. The settled reports passed in both attempts.
+
+The first evaluation can precede a usable scene. Check the first successful scene fit
+after each enable as well. The two runs above reached it in 6.59 and 6.85 s. This is
+a log-based upper bound on readiness. It does not measure individual displayed pixels.
+
+A timing build spent 3457 ms of its 5601 ms startup creating the probe subsystem and
+1391 ms on direct light and reflections together. Build independent compute pipelines
+on the startup thread and up to three helpers per group. Join before exposing the
+group and release the entire batch on failure. This changes neither shader selection
+nor command submission. The probe group alone brought the worker to 3224 ms but
+still missed the fit target.
+
+| RT Performance, starting disabled | Startup worker | Renderer available | First fit |
+| --- | ---: | ---: | ---: |
+| Serial, first run | 5640 ms | 5.71 s | 6.59 s |
+| Serial, repeat | 5568 ms | 5.64 s | 6.85 s |
+| Probe group only | 3224 ms | 3.30 s | 4.51 s |
+| All three groups | 2466 ms | 2.55 s | 3.40 s |
+| All three groups, repeat | 2444 ms | 2.51 s | 3.73 s |
+
+Both runs passed the four-second target. Warm reactivation reached the renderer in
+0.01 s and confirmed fit in 0.17 s in each. These are new game processes on the same
+PC with existing driver caches. First use after a driver update still needs a check.
+
+One GPU validation run with just the probe change missed the crowded direct-light
+test on the eye band as an occluder moved away. It got 0.936 of reference light
+on the first frame (limit 0.94), then 0.991 seven frames later. The same binary
+gave 0.947 on repeat. The complete change gave 0.948 and passed all 22 available
+tests. Keep the threshold and investigate the run-to-run variation.

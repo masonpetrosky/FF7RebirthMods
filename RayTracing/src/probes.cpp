@@ -312,74 +312,40 @@ bool Initialize(ID3D12Device* device, uint32_t max_updated, uint32_t max_rays, s
   params.push_back(compute::RootTable(&velocity_range));
   g_root = compute::MakeRootSignature(device, params, "the probes'", error);
   if (g_root == nullptr) return false;
-  g_trace = compute::MakePipeline(device, g_root, kProbeTrace, sizeof(kProbeTrace), "the probes' rays", error);
-  if (g_trace == nullptr) return false;
-  g_blend = compute::MakePipeline(device, g_root, kProbeBlend, sizeof(kProbeBlend), "the probes' blend", error);
-  if (g_blend == nullptr) return false;
-  g_eye = compute::MakePipeline(device, g_root, kProbeEye, sizeof(kProbeEye), "the eye's rays", error);
-  if (g_eye == nullptr) return false;
-  g_eye_settle =
-      compute::MakePipeline(device, g_root, kProbeEyeSettle, sizeof(kProbeEyeSettle), "the eye's adjustment", error);
-  if (g_eye_settle == nullptr) return false;
-  g_asked =
-      compute::MakePipeline(device, g_root, kProbeAsked, sizeof(kProbeAsked), "the probes the picture asks", error);
-  if (g_asked == nullptr) return false;
-  g_sample = compute::MakePipeline(device, g_root, kProbeSample, sizeof(kProbeSample), "the probes' light", error);
-  if (g_sample == nullptr) return false;
-  g_pixel = compute::MakePipeline(device, g_root, kProbePixel, sizeof(kProbePixel), "each pixel's own light", error);
-  g_pixel1 = compute::MakePipeline(device, g_root, kProbePixel1, sizeof(kProbePixel1),
-                                   "each pixel's own light, one hit", error);
-  g_pixel_begin = compute::MakePipeline(device, g_root, kProbePixelBegin, sizeof(kProbePixelBegin),
-                                        "each pixel's own light's list start", error);
-  g_pixel_extra = compute::MakePipeline(device, g_root, kProbePixelExtra, sizeof(kProbePixelExtra),
-                                        "each pixel's own light, compacted extras", error);
-  g_pixel_cached = compute::MakePipeline(device, g_root, kProbePixelCached, sizeof(kProbePixelCached),
-                                         "the characters' own light", error);
-  g_pixel_extra1 = compute::MakePipeline(device, g_root, kProbePixelExtra1, sizeof(kProbePixelExtra1),
-                                         "each pixel's own light, compacted extras one hit", error);
+  const compute::Pipeline pipelines[] = {
+      {g_trace, kProbeTrace, "the probes' rays"},
+      {g_blend, kProbeBlend, "the probes' blend"},
+      {g_eye, kProbeEye, "the eye's rays"},
+      {g_eye_settle, kProbeEyeSettle, "the eye's adjustment"},
+      {g_asked, kProbeAsked, "the probes the picture asks"},
+      {g_sample, kProbeSample, "the probes' light"},
+      {g_pixel, kProbePixel, "each pixel's own light"},
+      {g_pixel1, kProbePixel1, "each pixel's own light, one hit"},
+      {g_pixel_begin, kProbePixelBegin, "each pixel's own light's list start"},
+      {g_pixel_extra, kProbePixelExtra, "each pixel's own light, compacted extras"},
+      {g_pixel_cached, kProbePixelCached, "the characters' own light"},
+      {g_pixel_extra1, kProbePixelExtra1, "each pixel's own light, compacted extras one hit"},
+      {g_bounce_clear, kBounceClear, "the bounce cache's clear"},
+      {g_bounce_begin, kBounceBegin, "the bounce cache's start"},
+      {g_bounce_list, kBounceList, "the bounce cache's list"},
+      {g_bounce_update, kBounceUpdate, "the bounce cache's rays"},
+      {g_bounce_emissive, kBounceEmissive, "the bounce cache's emissive injection"},
+      {g_moving_update, kMovingUpdate, "the light on what moves"},
+      {g_path_base, kPathIndirectBase, "path-traced indirect base (full-res SHaRC + SER compact)"},
+      {g_path_pairs, kPathIndirectPairs, "path-traced indirect base, a ray for two pixels"},
+      {g_path_spec, kPathIndirectSpec, "path-traced indirect direct-lit glossy/mirror specular"},
+      {g_path_char, kPathIndirectChar, "path-traced indirect characters"},
+      {g_path_added, kPathAdded, "path-traced light of the lamps beside their own"},
 #ifdef FF7RT_TEST_SHADERS
-  g_pixel_accumulate = compute::MakePipeline(device, g_root, kProbePixelAccumulate, sizeof(kProbePixelAccumulate),
-                                             "each pixel's own light (tests' form)", error);
-  g_pixel1_accumulate = compute::MakePipeline(device, g_root, kProbePixel1Accumulate, sizeof(kProbePixel1Accumulate),
-                                              "each pixel's own light, one hit (tests' form)", error);
-  if (g_pixel_accumulate == nullptr || g_pixel1_accumulate == nullptr) return false;
+      {g_pixel_accumulate, kProbePixelAccumulate, "each pixel's own light (tests' form)"},
+      {g_pixel1_accumulate, kProbePixel1Accumulate, "each pixel's own light, one hit (tests' form)"},
+      {g_sample_accumulate, kProbeSampleAccumulate, "the probes' light (tests' form)"},
 #endif
-  if (g_pixel == nullptr || g_pixel1 == nullptr || g_pixel_begin == nullptr || g_pixel_extra == nullptr ||
-      g_pixel_extra1 == nullptr || g_pixel_cached == nullptr)
+  };
+  if (!compute::MakePipelines(device, g_root, pipelines, error)) {
+    Shutdown();
     return false;
-#ifdef FF7RT_TEST_SHADERS
-  g_sample_accumulate = compute::MakePipeline(device, g_root, kProbeSampleAccumulate, sizeof(kProbeSampleAccumulate),
-                                              "the probes' light (tests' form)", error);
-  if (g_sample_accumulate == nullptr) return false;
-#endif
-  g_bounce_clear =
-      compute::MakePipeline(device, g_root, kBounceClear, sizeof(kBounceClear), "the bounce cache's clear", error);
-  g_bounce_begin =
-      compute::MakePipeline(device, g_root, kBounceBegin, sizeof(kBounceBegin), "the bounce cache's start", error);
-  g_bounce_list =
-      compute::MakePipeline(device, g_root, kBounceList, sizeof(kBounceList), "the bounce cache's list", error);
-  g_bounce_update =
-      compute::MakePipeline(device, g_root, kBounceUpdate, sizeof(kBounceUpdate), "the bounce cache's rays", error);
-  g_bounce_emissive = compute::MakePipeline(device, g_root, kBounceEmissive, sizeof(kBounceEmissive),
-                                            "the bounce cache's emissive injection", error);
-  g_moving_update =
-      compute::MakePipeline(device, g_root, kMovingUpdate, sizeof(kMovingUpdate), "the light on what moves", error);
-  if (g_bounce_clear == nullptr || g_bounce_begin == nullptr || g_bounce_list == nullptr ||
-      g_bounce_update == nullptr || g_bounce_emissive == nullptr || g_moving_update == nullptr)
-    return false;
-  g_path_base = compute::MakePipeline(device, g_root, kPathIndirectBase, sizeof(kPathIndirectBase),
-                                      "path-traced indirect base (full-res SHaRC + SER compact)", error);
-  g_path_pairs = compute::MakePipeline(device, g_root, kPathIndirectPairs, sizeof(kPathIndirectPairs),
-                                       "path-traced indirect base, a ray for two pixels", error);
-  g_path_spec = compute::MakePipeline(device, g_root, kPathIndirectSpec, sizeof(kPathIndirectSpec),
-                                      "path-traced indirect direct-lit glossy/mirror specular", error);
-  g_path_char = compute::MakePipeline(device, g_root, kPathIndirectChar, sizeof(kPathIndirectChar),
-                                      "path-traced indirect characters", error);
-  g_path_added = compute::MakePipeline(device, g_root, kPathAdded, sizeof(kPathAdded),
-                                       "path-traced light of the lamps beside their own", error);
-  if (g_path_base == nullptr || g_path_pairs == nullptr || g_path_spec == nullptr || g_path_char == nullptr ||
-      g_path_added == nullptr)
-    return false;
+  }
   g_max_updated = max_updated;
   g_max_rays = std::min(max_rays, kMaxRays);
   const D3D12_RESOURCE_FLAGS uav = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;

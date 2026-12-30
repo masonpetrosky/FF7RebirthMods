@@ -138,19 +138,6 @@ ID3D12RootSignature* MakeRootSignature(ID3D12Device* device, std::string* error)
   return root;
 }
 
-ID3D12PipelineState* MakePso(ID3D12Device* device, const unsigned char* code, size_t size, const char* name,
-                             std::string* error) {
-  D3D12_COMPUTE_PIPELINE_STATE_DESC desc = {};
-  desc.pRootSignature = g_root;
-  desc.CS = {code, size};
-  ID3D12PipelineState* pso = nullptr;
-  if (FAILED(device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&pso)))) {
-    if (error != nullptr) *error = std::string("CreateComputePipelineState failed for ") + name;
-    return nullptr;
-  }
-  return pso;
-}
-
 void Transition(ID3D12GraphicsCommandList* list, ID3D12Resource* res, D3D12_RESOURCE_STATES before,
                 D3D12_RESOURCE_STATES after) {
   if (before == after) return;
@@ -184,17 +171,15 @@ bool Initialize(ID3D12Device* device, uint32_t max_width, uint32_t max_height, s
   }
   g_root = MakeRootSignature(device, error);
   if (g_root == nullptr) return false;
-  g_pt_pso = MakePso(device, kDirectLightPT, sizeof(kDirectLightPT), "DirectLightPT", error);
+  const compute::Pipeline pipelines[] = {
+      {g_pt_pso, kDirectLightPT, "DirectLightPT"},
 #ifdef FF7RT_TEST_SHADERS
-  g_test_pso = MakePso(device, kDirectLightTest, sizeof(kDirectLightTest), "DirectLightTest", error);
+      {g_test_pso, kDirectLightTest, "DirectLightTest"},
 #endif
-  g_finish_pso = MakePso(device, kDirectLightFinish, sizeof(kDirectLightFinish), "DirectLightFinish", error);
-  g_guide_pso = MakePso(device, kDirectLightGuide, sizeof(kDirectLightGuide), "DirectLightGuide", error);
-  if (g_pt_pso == nullptr || g_finish_pso == nullptr || g_guide_pso == nullptr
-#ifdef FF7RT_TEST_SHADERS
-      || g_test_pso == nullptr
-#endif
-  ) {
+      {g_finish_pso, kDirectLightFinish, "DirectLightFinish"},
+      {g_guide_pso, kDirectLightGuide, "DirectLightGuide"},
+  };
+  if (!compute::MakePipelines(device, g_root, pipelines, error)) {
     Shutdown();
     return false;
   }

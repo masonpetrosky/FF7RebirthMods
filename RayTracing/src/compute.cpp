@@ -2,6 +2,11 @@
 
 #include "compute.hpp"
 
+#include <algorithm>
+#include <atomic>
+#include <system_error>
+#include <thread>
+
 namespace ff7rt::compute {
 
 ID3D12Resource* MakeBuffer(ID3D12Device* device, D3D12_HEAP_TYPE type, uint64_t bytes, D3D12_RESOURCE_FLAGS flags,
@@ -139,6 +144,47 @@ ID3D12PipelineState* MakePipeline(ID3D12Device* device, ID3D12RootSignature* roo
   if (FAILED(device->CreateComputePipelineState(&pso, IID_PPV_ARGS(&pipeline))))
     *error = std::string("the ") + name + " pipeline failed";
   return pipeline;
+}
+
+// Creation only depends on the root signature and embedded bytecode. Use the startup thread
+// and at most three helpers. No command lists or GPU submissions.
+bool MakePipelines(ID3D12Device* device, ID3D12RootSignature* root, std::span<const Pipeline> jobs,
+                   std::string* error) {
+  struct Result {
+    ID3D12PipelineState* pipeline = nullptr;
+    std::string why;
+  };
+  std::vector<Result> results(jobs.size());
+  std::atomic<size_t> next{0};
+  const auto work = [&] {
+    for (;;) {
+      const size_t i = next.fetch_add(1, std::memory_order_relaxed);
+      if (i >= jobs.size()) break;
+      const auto& j = jobs[i];
+      results[i].pipeline = MakePipeline(device, root, j.code.data(), j.code.size_bytes(), j.name, &results[i].why);
+    }
+  };
+  {
+    std::jthread helpers[3];
+    const unsigned lanes = std::min(4u, std::thread::hardware_concurrency() / 2);
+    for (unsigned i = 1; i < lanes && i < jobs.size(); ++i) {
+      try {
+        helpers[i - 1] = std::jthread(work);
+      } catch (const std::system_error&) {
+        break;  // The caller can finish the queue alone.
+      }
+    }
+    work();
+  }  // Join before reading results or releasing the root signature.
+  for (const auto& result : results) {
+    if (!result.pipeline) {
+      for (const auto& made : results) Release(made.pipeline);
+      if (error) *error = result.why;
+      return false;
+    }
+  }
+  for (size_t i = 0; i < jobs.size(); ++i) jobs[i].target = results[i].pipeline;
+  return true;
 }
 
 void UavBarrier(ID3D12GraphicsCommandList* list) {

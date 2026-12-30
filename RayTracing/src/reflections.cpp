@@ -176,37 +176,28 @@ bool Initialize(ID3D12Device* device, uint32_t max_width, uint32_t max_height, s
     return false;
   }
   g_max_pixels = uint64_t{max_width} * max_height;
-  struct Made {
-    ID3D12PipelineState** pso;
-    const void* code;
-    size_t size;
-    const char* name;
-  };
-  const Made made[] = {
-      {&g_begin, kReflectBegin, sizeof(kReflectBegin), "our reflections' start"},
-      {&g_classify, kReflectClassify, sizeof(kReflectClassify), "our reflections' history and list"},
-      {&g_rays, kReflectRays, sizeof(kReflectRays), "our reflections' rays"},
-      {&g_accumulate, kReflectAccumulate, sizeof(kReflectAccumulate), "our reflections' sums"},
-      {&g_filter, kReflectFilter, sizeof(kReflectFilter), "our reflections' filter"},
+  const compute::Pipeline pipelines[] = {
+      {g_begin, kReflectBegin, "our reflections' start"},
+      {g_classify, kReflectClassify, "our reflections' history and list"},
+      {g_rays, kReflectRays, "our reflections' rays"},
+      {g_accumulate, kReflectAccumulate, "our reflections' sums"},
+      {g_filter, kReflectFilter, "our reflections' filter"},
 #ifdef FF7RT_TEST_SHADERS
-      {&g_filter_tests, kReflectFilterTests, sizeof(kReflectFilterTests), "our reflections' filter (tests' form)"},
-      {&g_rr_out_tests, kReflectRrOutTests, sizeof(kReflectRrOutTests), "our RR reflections' output (tests' form)"},
+      {g_filter_tests, kReflectFilterTests, "our reflections' filter (tests' form)"},
+      {g_rr_out_tests, kReflectRrOutTests, "our RR reflections' output (tests' form)"},
 #endif
-      {&g_remember, kReflectRemember, sizeof(kReflectRemember), "our reflections' view kept"},
-      {&g_rr, kReflectRr, sizeof(kReflectRr), "our RR reflections"},
-      {&g_list, kReflectList, sizeof(kReflectList), "glossy reflection pixels"},
-      {&g_shared, kReflectShared, sizeof(kReflectShared), "environment reflections by path tracing's sample"},
-      {&g_shared_char, kReflectSharedChar, sizeof(kReflectSharedChar), "moving surfaces in character reflections"},
-      {&g_rr_char, kReflectRrChar, sizeof(kReflectRrChar), "our RR reflections on characters"},
-      {&g_hold, kReflectHold, sizeof(kReflectHold), "our reflections' hold on moving glossy parts"},
-      {&g_rr_out, kReflectRrOut, sizeof(kReflectRrOut), "our RR reflections' output"},
+      {g_remember, kReflectRemember, "our reflections' view kept"},
+      {g_rr, kReflectRr, "our RR reflections"},
+      {g_list, kReflectList, "glossy reflection pixels"},
+      {g_shared, kReflectShared, "environment reflections by path tracing's sample"},
+      {g_shared_char, kReflectSharedChar, "moving surfaces in character reflections"},
+      {g_rr_char, kReflectRrChar, "our RR reflections on characters"},
+      {g_hold, kReflectHold, "our reflections' hold on moving glossy parts"},
+      {g_rr_out, kReflectRrOut, "our RR reflections' output"},
   };
-  for (const Made& m : made) {
-    *m.pso = compute::MakePipeline(device, root, m.code, m.size, m.name, error);
-    if (*m.pso == nullptr) {
-      Shutdown();
-      return false;
-    }
+  if (!compute::MakePipelines(device, root, pipelines, error)) {
+    Shutdown();
+    return false;
   }
   g_buffer = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, kListAt + g_max_pixels * kBytesPerPixel,
                                  D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);

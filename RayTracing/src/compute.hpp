@@ -7,6 +7,7 @@
 #include <d3d12.h>
 
 #include <cstdint>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -59,6 +60,14 @@ ID3D12RootSignature* MakeRoot(ID3D12Device* device, UINT srvs, UINT uavs, UINT c
 
 ID3D12PipelineState* MakePipeline(ID3D12Device* device, ID3D12RootSignature* root, const void* code, size_t size,
                                   const char* name, std::string* error);
+
+// Each target starts empty. Publish all pipelines together after the helpers join or release the entire batch.
+struct Pipeline {
+  ID3D12PipelineState*& target;
+  std::span<const unsigned char> code;
+  const char* name;
+};
+bool MakePipelines(ID3D12Device* device, ID3D12RootSignature* root, std::span<const Pipeline> jobs, std::string* error);
 
 // A barrier on all unordered accesses.
 void UavBarrier(ID3D12GraphicsCommandList* list);
