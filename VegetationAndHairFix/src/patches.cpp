@@ -79,7 +79,9 @@ struct Job {
   std::shared_ptr<ff7r::PipelineRecipe> recipe;
   const void* original_code;
   size_t original_size;
+  size_t bytes = recipe->PayloadBytes();
 };
+std::atomic<size_t> stale_jobs{0};
 ff7r::BlobPool g_blob_pool;
 // Shader dumping (developer).
 std::mutex g_dump_mutex;
@@ -336,12 +338,20 @@ LayerPipelines CreateLayerPipelines(const Job& job) {
   return pipelines;
 }
 
+void Enqueue(Job job) {
+  if (!Worker().Push(std::move(job)) && Worker().Snapshot().rejected == 1)
+    g_part.Log(reshade::log::level::warning, "Patch queue limit reached. Keeping existing pipelines for skipped jobs.");
+}
+
 void ProcessJob(Job& job) {
   uint32_t rt_count = 0;
   {
     std::shared_lock lock(g_pipeline_mutex);
     auto it = g_pipelines.find(job.pipeline);
-    if (it == g_pipelines.end() || it->second.serial != job.serial) return;
+    if (it == g_pipelines.end() || it->second.serial != job.serial) {
+      ++stale_jobs;
+      return;
+    }
     rt_count = it->second.rt_count;
   }
 
@@ -409,7 +419,7 @@ void ProcessJob(Job& job) {
 
   // A settings change while this job ran may have queued its rebuilds before this pipeline was a source.
 
-  if (generation != CurrentOptions(group).generation) Worker().Push(job);
+  if (generation != CurrentOptions(group).generation) Enqueue(job);
 }
 
 bool PendingFog(const Job& job) {
@@ -443,6 +453,12 @@ void Patch(Job& job) {
   ++processed;
   if (!Worker().Pending() && NowMs() - reported_ms >= 30000) {
     reported_ms = NowMs();
+    const auto peak = Worker().Snapshot();
+    g_part.Log(reshade::log::level::info,
+               "Patch queue peak " + std::to_string(peak.peak_jobs) + " jobs, " + std::to_string(peak.peak_bytes) +
+                   " payload bytes, " + std::to_string(stale_jobs.load()) + " stale, " +
+                   std::to_string(peak.cancelled) + " cancelled, " + std::to_string(peak.coalesced) + " coalesced, " +
+                   std::to_string(peak.rejected) + " rejected.");
     g_part.Log(reshade::log::level::info,
                std::to_string(processed) +
                    " pipelines processed: " + std::to_string(g_source_count[kCharacters].load()) + " character and " +
@@ -507,7 +523,7 @@ void OnInitPipeline(device* device, pipeline_layout layout, uint32_t subobject_c
   auto recipe = std::make_shared<ff7r::PipelineRecipe>();
   if (!recipe->CopyFrom(layout, subobject_count, subobjects, g_blob_pool)) return;
   const shader_desc* copied_ps = recipe->pixel_shader();
-  Worker().Push({device, pipeline.handle, info.serial, info.ps_hash, recipe, copied_ps->code, copied_ps->code_size});
+  Enqueue({device, pipeline.handle, info.serial, info.ps_hash, recipe, copied_ps->code, copied_ps->code_size});
 }
 
 void OnDestroyPipeline(device* device, pipeline pipeline) {
@@ -516,7 +532,10 @@ void OnDestroyPipeline(device* device, pipeline pipeline) {
   {
     std::unique_lock lock(g_pipeline_mutex);
     const size_t before = g_fog_pipelines.size() + g_clones.size() + g_layer_pipelines.size();
-    g_pipelines.erase(pipeline.handle);
+    if (auto it = g_pipelines.find(pipeline.handle); it != g_pipelines.end()) {
+      Worker().Cancel(device, it->second.serial);
+      g_pipelines.erase(it);
+    }
     if (g_fog_pipelines.erase(pipeline.handle) != 0) g_fog_count = g_fog_pipelines.size();
     if (auto it = g_sources.find(pipeline.handle); it != g_sources.end()) {
       --g_source_count[it->second.group];
@@ -608,6 +627,7 @@ void StopPatching(device* device, bool last) {
 }
 
 void StartPatching() {
+  stale_jobs = 0;
   Worker().Start();
 }
 
@@ -629,7 +649,7 @@ void ApplyOptions(Group group, const vegfix::PatchOptions& options) {
                       source.original_size});
     }
   }
-  for (auto& job : jobs) Worker().Push(std::move(job));
+  for (auto& job : jobs) Enqueue(std::move(job));
   g_part.Log(reshade::log::level::info,
              "Rebuilding " + std::to_string(jobs.size()) + " " + kGroupNames[group] + " pipelines with new settings.");
 }

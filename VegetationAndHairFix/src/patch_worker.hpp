@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
 #include <deque>
 #include <mutex>
 #include <thread>
@@ -19,6 +20,17 @@ class PatchWorker {
   using Device = decltype(Job::dev);
   using Process = void (*)(Job&);
 
+  // Chapter 12 startup measured 52 jobs and 1.6 MiB, counting shared blobs per recipe.
+  static constexpr size_t kMaxJobs = 512, kMaxBytes = 16 * 1024 * 1024;
+  struct Stats {
+    size_t bytes = 0, peak_bytes = 0, peak_jobs = 0, coalesced = 0, rejected = 0, cancelled = 0;
+  };
+
+  Stats Snapshot() const {
+    std::lock_guard lock(mutex_);
+    return stats_;
+  }
+
   explicit PatchWorker(Process process, Clock::duration delay = std::chrono::seconds(5))
       : process_(process), delay_(delay) {}
   ~PatchWorker() { Stop(); }
@@ -31,6 +43,7 @@ class PatchWorker {
     std::lock_guard lock(mutex_);
     if (thread_.joinable()) return;
     stopping_ = false;
+    stats_ = {};
     ready_ = Clock::time_point::max();
     thread_ = std::thread([this] { Run(); });
   }
@@ -42,11 +55,38 @@ class PatchWorker {
     changed_.notify_all();
   }
 
-  void Push(Job job) {
+  // A job reads current options when processed. A second request for the same
+  // pipeline incarnation therefore needs no second queued copy.
+  bool Push(Job job) {
     std::lock_guard lock(mutex_);
-    if (stopping_ || job.dev == retiring_) return;
+    if (stopping_ || job.dev == retiring_) return true;
+    if (job.serial && std::any_of(jobs_.begin(), jobs_.end(), [&](const Job& pending) {
+          return pending.serial == job.serial && pending.dev == job.dev;
+        })) {
+      ++stats_.coalesced;
+      return true;
+    }
+    if (jobs_.size() >= kMaxJobs || job.bytes > kMaxBytes - stats_.bytes) {
+      ++stats_.rejected;
+      return false;
+    }
     jobs_.push_back(std::move(job));
+    stats_.bytes += jobs_.back().bytes;
+    stats_.peak_jobs = std::max(stats_.peak_jobs, jobs_.size());
+    stats_.peak_bytes = std::max(stats_.peak_bytes, stats_.bytes);
     changed_.notify_all();
+    return true;
+  }
+
+  void Cancel(Device dev, uint64_t serial) {
+    std::lock_guard lock(mutex_);
+    for (auto it = jobs_.begin(); it != jobs_.end(); ++it) {
+      if (it->serial != serial || it->dev != dev) continue;
+      stats_.bytes -= it->bytes;
+      jobs_.erase(it);
+      ++stats_.cancelled;
+      break;
+    }
   }
 
   size_t Pending() const {
@@ -60,6 +100,8 @@ class PatchWorker {
     retiring_ = dev;
     const auto belongs = [dev](const Job& job) { return job.dev == dev; };
     std::erase_if(jobs_, belongs);
+    stats_.bytes = 0;
+    for (const auto& job : jobs_) stats_.bytes += job.bytes;
     changed_.wait(lock, [&] { return current_ != dev; });
     retiring_ = nullptr;
   }
@@ -69,6 +111,7 @@ class PatchWorker {
       std::lock_guard lock(mutex_);
       stopping_ = true;
       jobs_.clear();
+      stats_.bytes = 0;
     }
     changed_.notify_all();
     if (thread_.joinable()) thread_.join();
@@ -85,6 +128,7 @@ class PatchWorker {
       {
         Job job = std::move(jobs_.front());
         jobs_.pop_front();
+        stats_.bytes -= job.bytes;
         current_ = job.dev;
         lock.unlock();
         process_(job);
@@ -95,6 +139,7 @@ class PatchWorker {
     }
   }
 
+  Stats stats_;
   Process process_;
   const Clock::duration delay_;
   mutable std::mutex mutex_;

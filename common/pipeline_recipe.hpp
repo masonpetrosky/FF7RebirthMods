@@ -38,6 +38,16 @@ class PipelineRecipe {
                 const reshade::api::pipeline_subobject* subobjects, BlobPool& pool);
 
   reshade::api::pipeline_layout layout() const { return layout_; }
+  // Payload estimate for queue accounting. Shared shader blobs count once per queued reference.
+  size_t PayloadBytes() const {
+    size_t bytes = sizeof(*this) + subobjects_.size() * sizeof(reshade::api::pipeline_subobject) +
+                   shaders_.size() * sizeof(reshade::api::shader_desc);
+    for (const auto& data : pods_) bytes += data.size();
+    for (const auto& text : strings_) bytes += text.size();
+    for (const auto& blob : blobs_)
+      if (blob) bytes += blob->size();
+    return bytes;
+  }
   uint32_t count() const { return static_cast<uint32_t>(subobjects_.size()); }
   const reshade::api::pipeline_subobject* data() const { return subobjects_.data(); }
   reshade::api::shader_desc* pixel_shader() { return pixel_shader_; }

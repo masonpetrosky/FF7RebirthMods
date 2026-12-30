@@ -11,6 +11,8 @@
 struct Job {
   int* dev;
   std::function<void()> work;
+  size_t bytes = 1;
+  uint64_t serial = 0;
 };
 
 int main() {
@@ -58,6 +60,20 @@ int main() {
   worker.Push({&game, [&] { ++game; }});
   worker.Stop();
   check(game == 1 && secondary == 0 && !worker.Pending(), "stop before first present discards pending work");
+  Worker bounded(process);
+  bounded.Start();
+  check(bounded.Push({&game, [] {}, Worker::kMaxBytes, 1}), "exact byte budget");
+  check(bounded.Push({&game, [] {}, 1, 1}) && bounded.Snapshot().coalesced == 1, "same pipeline queued once");
+  check(!bounded.Push({&game, [] {}, 1, 2}), "byte limit");
+  bounded.Cancel(&secondary, 1);
+  check(bounded.Pending() == 1, "wrong device cannot cancel");
+  bounded.Cancel(&game, 1);
+  check(bounded.Snapshot().bytes == 0 && bounded.Snapshot().cancelled == 1, "cancel releases payload");
+  for (size_t i = 0; i < Worker::kMaxJobs; ++i) check(bounded.Push({&game, [] {}}), "queue up to limit");
+  check(!bounded.Push({&game, [] {}}) && bounded.Snapshot().rejected == 2, "job count limit");
+  bounded.Forget(&game);
+  check(bounded.Snapshot().bytes == 0 && bounded.Pending() == 0, "drain releases budget");
+  bounded.Stop();
   Worker delayed(process, 1h);
   delayed.Start();
   delayed.FirstPresent();

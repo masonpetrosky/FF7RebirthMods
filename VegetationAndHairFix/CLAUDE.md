@@ -12,6 +12,11 @@ ReShade add-on removing foliage dithering (clean alpha-test DXIL patch) and blen
 - Dev ini keys: `ReloadKey` (a virtual-key code: rereads the options in the game), `SoftEdgesView` (1-3, the debug views), `SoftEdgesJitter=0` (the kept light ignores the camera's jitter), `SoftEdgesTune` (spread, depth tolerance, normal power, the opacity that counts as solid, how much light is kept from the frames before: 0 = none), `SoftEdgesLater` (0: no `Finish`), `SoftEdgesShader` (a compiled `Resolve` to try).
 - `docs/`: `layered-hair.md` (how the hair is judged and what it scored), `release-notes.md`, comparison PNGs.
 
+The queue accepts at most 512 pending recipes and 16 MiB of estimated payload. Chapter 12 startup
+measured 52 jobs and 1,660,287 bytes before limiting. Shared shader blobs count per queued reference,
+excluding allocator overhead. Duplicates share one job. Pipeline destruction cancels pending work.
+On overflow the current pipeline stays in use. Check the queue log for rejected jobs and peak usage.
+
 ## Build, Test & Invariants
 - Build: `..\build.ps1 FF7RebirthVegetationAndHairFix dxilpatch softedges_test patch_worker_test` (or `FF7RebirthMods` for Combined).
 - Verify: `..\tools\check_fast.ps1` (contracts, `load_trace`, and `check_shaders.py --all --shader-dir build\VegetationAndHairFix\shaders --fail-on-f64`); run `build\VegetationAndHairFix\softedges_test.exe` after editing `soft_edges.*`.
