@@ -6,7 +6,9 @@ No route or timing claims: the save can open into a scene, play or a prompt. Ins
 """
 
 import argparse
+import contextlib
 import re
+import shutil
 import sys
 import tempfile
 import time
@@ -403,7 +405,36 @@ def main():
     return 0 if ok else 1
 
 
-def replay(folder, save, run, settings=None, *, record_load=False, load_row=None, own_window=None):
+@contextlib.contextmanager
+def trial_build(folder, addon):
+    """Use the route runner's recoverable swap around a replay, with an independent undo copy."""
+    if addon is None:
+        yield
+        return
+    import route_ab
+
+    installed = Path(route_ab.GAME_ROOT) / route_ab.ADDON
+    if not addon.is_file() or installed.samefile(addon):
+        raise ValueError("Specify a separate trial build")
+    backup = BACKUPS / time.strftime("%Y-%m-%d-%H%M%S-before-trial") / installed.name
+    backup.parent.mkdir(parents=True)
+    shutil.copy2(installed, backup)
+    change = route_ab.Changes([("swap", route_ab.ADDON, str(addon))], str(folder))
+    if game.game_running() or game.read_marker().get("saves"):
+        raise RuntimeError("Game started during backup. No swap made.")
+    try:
+        change.apply()
+        yield
+    finally:
+        if game.game_running():
+            raise RuntimeError(f"Game still running. After close use route_ab.py {folder.parent} --restore")
+        notes = change.undo()
+        if notes or installed.read_bytes() != backup.read_bytes():
+            raise RuntimeError(f"Check add-on restoration against {backup} ({notes})")
+        print("Restored installed add-on", flush=True)
+
+
+def replay(folder, save, run, settings=None, *, record_load=False, load_row=None, own_window=None, addon=None):
     """One fresh folder and one session. Stage any temporary settings only while closed: the ray tracing's keys, or
     another part's as "SECTION/KEY". `load_row`: another row of the game's list than the save's own.
     `own_window()`: whether the session opened ReShade's window itself, whose pages write what is clicked into the ini:
@@ -411,6 +442,11 @@ def replay(folder, save, run, settings=None, *, record_load=False, load_row=None
     if game.game_running() or game.read_marker().get("saves"):
         sys.exit("Game running or saves from a previous session still pending")
     folder.mkdir(parents=True)
+    with trial_build(folder, addon):
+        return _replay(folder, save, run, settings, record_load, load_row, own_window)
+
+
+def _replay(folder, save, run, settings, record_load, load_row, own_window):
     saves = game.save_files()
     ini = Path(installed_ini.INI)
     original = staged = ini.read_bytes()

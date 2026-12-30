@@ -1,6 +1,6 @@
 """The game driven step by step in one session, by hand or from a list of steps (shared analysis Python).
 
-tools/drive.py open FOLDER game|default|rt|pt [--quality] --save FILE [--minutes 8] [--steps FILE]
+tools/drive.py open FOLDER game|default|rt|pt [--quality] --save FILE [--minutes 8] [--steps FILE] [--addon FILE]
                     [--ini KEY=VALUE or SECTION/KEY=VALUE ...]
 tools/drive.py send FOLDER NAME [STEP ...]
 
@@ -346,7 +346,7 @@ def open_session(args):
         still(args.folder, "start")
         return follow(started, args.folder, args.minutes, planned, windows)
 
-    return check_place.replay(args.folder, args.save, run, settings, own_window=lambda: bool(windows))
+    return check_place.replay(args.folder, args.save, run, settings, own_window=lambda: bool(windows), addon=args.addon)
 
 
 def send(args):
@@ -379,6 +379,7 @@ def main():
     opening.add_argument("--save", type=Path, required=True)
     opening.add_argument("--minutes", type=float, default=8.0)
     opening.add_argument("--steps", type=Path)
+    opening.add_argument("--addon", type=Path, help="temporarily swap the combined add-on for this session")
     opening.add_argument("--ini", nargs="*", default=[])
     sending = commands.add_parser("send")
     sending.add_argument("folder", type=Path)

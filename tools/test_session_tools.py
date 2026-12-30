@@ -1208,18 +1208,26 @@ def test_replay_settings(root):
     original = b"[FF7RebirthRayTracing]\r\nLogSeconds=10\nLastSky=1 2 3\r\n"
     ini.write_bytes(original)
     backups = Path(root) / "replay_backups"
+    install = Path(root) / "test_install"
+    addon = install / route_ab.ADDON
+    addon.parent.mkdir(parents=True)
+    addon.write_bytes(b"original")
+    trial = Path(root) / "trial.addon64"
+    trial.write_bytes(b"temporary")
 
     def interrupted(_started):
+        assert addon.read_bytes() == b"temporary"
         assert b"LogSeconds=1\r\n" in ini.read_bytes() and b"CaptureSequence=test" in ini.read_bytes()
         ini.write_bytes(ini.read_bytes().replace(b"1 2 3", b"4 5 6"))
         raise TimeoutError("capture")
 
     with (
         patch.object(check_place, "BACKUPS", backups),
+        patch.object(route_ab, "GAME_ROOT", str(install)),
         patch.object(check_place.installed_ini, "INI", str(ini)),
         patch.object(game, "game_running", return_value=False),
         patch.object(game, "save_files", return_value={"slot": "before"}),
-        patch.object(game, "read_marker", side_effect=[{}, {"saves": {"slot": "before"}}]),
+        patch.object(game, "read_marker", side_effect=[{}, {}, {"saves": {"slot": "before"}}]),
         patch.object(game, "start", return_value=0) as start,
         patch.object(game, "game_in_front", return_value=True),
         patch.object(game, "log_since", return_value=""),
@@ -1228,7 +1236,11 @@ def test_replay_settings(root):
     ):
         try:
             check_place.replay(
-                Path(root) / "replay", __file__, interrupted, {"LogSeconds": "1", "CaptureSequence": "test"}
+                Path(root) / "replay",
+                __file__,
+                interrupted,
+                {"LogSeconds": "1", "CaptureSequence": "test"},
+                addon=trial,
             )
         except TimeoutError:
             pass
@@ -1237,7 +1249,38 @@ def test_replay_settings(root):
         close.assert_called_once()
         assert start.call_args.args[0].load_row is None and start.call_args.args[0].plain
         assert next(backups.glob("*-before-replay/replay.ini")).read_bytes() == original
+        assert next(backups.glob("*-before-trial/*.addon64")).read_bytes() == b"original"
+        assert addon.read_bytes() == b"original"
         assert ini.read_bytes() == original
+
+    with patch.object(game, "game_running", return_value=True):
+        try:
+            check_place.replay(Path(root) / "busy", __file__, interrupted, addon=trial)
+        except SystemExit as error:
+            assert "Game running" in str(error)
+        else:
+            raise AssertionError("tried to replace a running build")
+        assert not (Path(root) / "busy").exists()
+
+    # If shutdown did not finish, leave the replacement and its recovery record alone.
+    pending = Path(root) / "pending_swap"
+    pending.mkdir()
+    with (
+        patch.object(check_place, "BACKUPS", Path(root) / "pending_backups"),
+        patch.object(route_ab, "GAME_ROOT", str(install)),
+        patch.object(game, "game_running", side_effect=[False, True]),
+        patch.object(game, "read_marker", return_value={}),
+    ):
+        try:
+            with check_place.trial_build(pending, trial):
+                assert addon.read_bytes() == b"temporary"
+        except RuntimeError as error:
+            assert "--restore" in str(error)
+        else:
+            raise AssertionError("restored over a running game")
+        assert addon.read_bytes() == b"temporary"
+    assert route_ab.Changes([], str(pending)).undo() == []
+    assert addon.read_bytes() == b"original"
 
 
 def test_prune_backups(root):
@@ -1939,7 +1982,9 @@ Our scene fits the view: judged to fit 748 times this window, not to 2
     assert check_lighting_session.check_session(room, mode="rt")["room_windows"] == 1
     clouds = rt.replace("(by the sun)", "(by the clouds before the sun), the picture's 4.9e+03")
     assert check_lighting_session.check_session(clouds, mode="rt")["sky_windows"] == 1
-    earlier = rt.replace("nits (by the sun)", "nits, updated 34 times (over the window 4100-4101, 4600-4601, 6400-6401)")
+    earlier = rt.replace(
+        "nits (by the sun)", "nits, updated 34 times (over the window 4100-4101, 4600-4601, 6400-6401)"
+    )
     assert check_lighting_session.check_session(earlier, mode="rt")["sky_windows"] == 1
     for invalid in (earlier.replace("updated 34", "updated 0"), rt.replace("(by the sun)", "(unknown)")):
         try:
