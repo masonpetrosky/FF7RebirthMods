@@ -114,6 +114,10 @@ reference](archive/settings-20261220.md) for historical names.
   geometry unchanged. Mode 9 adds an experimental animated shadow caster
   for [one Costa palm](lighting-tests.md#posing-the-wall-palm). It makes
   separate geometry for point 18 and rebuilds it for lighting scenes.
+  Mode 10 combines mode 9 with the mode 6 caster image and skips
+  fallback scenes. During a film with `LogSeconds=1`, a dump folder and
+  `CheckStep` at least 4, it requests additional samples every 12
+  rendered frames. Each 480 × 270 picture takes about 2 MiB.
   Leave inspection off for timing.
 * `GpuCrashReport` (1) has the log say where the graphics card stopped when the game loses it.
   1 names the step of ours it was in, or that it was in none, and costs nothing that can be

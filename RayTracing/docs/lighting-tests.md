@@ -1720,3 +1720,53 @@ of 15 strips on the first take.
 The shortfall survives contrast normalization in both renderers.
 It varies across the edge. A single gain on the animation would
 overshoot some parts before bringing others into agreement.
+
+### Sampling the moving caster
+
+Use `InspectMeshViews=10`, `CheckStep=4`, `LogSeconds=1` and a dump
+folder. Record the wall sequence as above. Mode 10 requests additional
+checks during the recording, including its settling time. It skips a
+check if it would have to build a separate scene without the game's
+clock. Confirm the clip, map and repeated pose recordings with
+`check_wind_log.py --pose`. Inspect the camera log and select consecutive
+caster pictures during one steady traced step. Use the logged capture
+frame numbers because disk writes occur in batches.
+
+Invoke `caster_placements.py` as for mode 6, with the images in numerical
+order, the registered 4K box and `--wall`. The check rejects missing
+samples, unexpected blockers and images outside the sequence. It counts
+grid sites that switch between clear and blocked, including a separate
+count for sites blocked in 10% to 90% of pictures. Each sample is a
+single ray toward the centre of the sun from the raster surface. It
+excludes the sun disc, lighting accumulation and reconstruction. It
+still includes projection jitter and depends on the sampling grid.
+
+In the static mode 6 reference above, 17 of 1,232 sites switched at
+least once and 12 were in the 10% to 90% range across 13 pictures.
+There were 6.17 changes per adjacent pair on average. Compare similar
+sample counts and account for the sampling interval and framing.
+
+On December 30 the mode 10 PT route held at 219140 −113679 1267,
+heading 157.6 and pitch −10. The registered shift was −20,0 (0.992).
+The box was 920 235 1270 455. Add a step named `fresh` with
+`rr_fresh=1` after the first PT step. This resets the reconstruction
+history every present. Use the same crop, 80 frames, stride and settling
+time in all four steps. The game control follows `fresh`.
+
+| Measure | First PT | Fresh history | Game | Repeat PT |
+|---|---:|---:|---:|---:|
+| Caster pictures | 56–68 | 94–106 | — | 136–148 |
+| Hard-shadow sites that switched | 77 | 76 | — | 74 |
+| Sites blocked in 10% to 90% of pictures | 66 | 64 | — | 63 |
+| Shadow p95 span | 3.126 | 6.563 | 8.765 | 3.530 |
+| Sunlit p95 span | 0.318 | 1.120 | 0.419 | 0.510 |
+| Shadow p95 amplitude at 2.002 s | 1.023 | 1.696 | 3.192 | 1.201 |
+| Rightmost strip group amplitude (pixels) | 1.10 | 2.48 | 3.97 | 1.50 |
+| Cycle similarity to game | 0.654 | 0.746 | — | 0.674 |
+
+Every blocked sample in these windows matched point 18. Its hard shadow
+changes on the wall with or without reconstruction history. Resetting
+history recovers some motion in the final image but increases variation
+on the sunlit surface. Keep normal history for play. Check the inputs
+to reconstruction and the game's own shadow deformation separately
+before attributing the remaining difference.

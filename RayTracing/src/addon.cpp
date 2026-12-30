@@ -1249,6 +1249,11 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
           memcpy(direction, g_sun_light.to_sun, sizeof(direction));
       }
       g_manager.AtPresent(direction);
+      // One log window per second can alias the palm's two-second sway.
+      // Request extra samples only while filming at the normal grid or coarser.
+      if (g_settings.caster_image && g_settings.wind_pose && g_settings.check_image && g_settings.check_step >= 4 &&
+          g_log_seconds == 1 && g_frame_capture.Active() && frame % 12 == 0)
+        g_manager.RequestCheck();
     }
   }
   static uint64_t window_start = Now();
@@ -2193,13 +2198,15 @@ void Initialize() {
       static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"CharacterRebuildFrames", 64), 1, 100000));
   g_gpu_crash_report = std::clamp(g_part.ReadIniInt(L"GpuCrashReport", 1), 0, 2);
   const auto inspect_mode = g_part.ReadIniInt(L"InspectMeshViews", 0);
-  g_settings.caster_image = inspect_mode == 6;
-  g_inspect_views = inspect_mode != 0 && !g_settings.caster_image;
+  // Mode 10 traces the caster image against the animated lighting scene.
+  // Like mode 9 it also needs the wind descriptor snapshots.
+  g_settings.caster_image = inspect_mode == 6 || inspect_mode == 10;
+  g_inspect_views = inspect_mode != 0 && inspect_mode != 6;
   g_settings.pause_when_off = !g_diagnostics && !g_inspect_views;
   g_settings.owned_uv = inspect_mode == 2;
   g_trace_transfers = inspect_mode == 3;
   g_settings.wind_probe = inspect_mode == 5;
-  g_settings.wind_pose = inspect_mode == 9;
+  g_settings.wind_pose = inspect_mode == 9 || inspect_mode == 10;
   g_settings.wind_map = inspect_mode == 8 || g_settings.wind_pose;
   g_settings.wind_cache = inspect_mode == 7 || g_settings.wind_map;
   g_wind_views = inspect_mode == 4 || g_settings.wind_probe || g_settings.wind_cache;

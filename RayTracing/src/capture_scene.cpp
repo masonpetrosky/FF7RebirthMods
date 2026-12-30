@@ -681,6 +681,12 @@ void Manager::Impl::RecordCheckList(ID3D12CommandQueue* queue, uint32_t region, 
   pending_check_ = PendingCheck{};
   check_recorded_ = false;  // unless recorded below
   if (check_frame_ == nullptr || queue == nullptr) return;
+  // A separate check scene has no animation clock. Never mix its static
+  // fallback into a sequence measuring the lighting scene's moving caster.
+  if (settings_.wind_pose && settings_.caster_image && region >= kSceneRegions) {
+    ++stats_.checks_no_scene;
+    return;
+  }
   ID3D12GraphicsCommandList* list = OpenOwnList(&check_own_, queue);  // once the GPU is done with its last list
   if (list == nullptr) return;
   Range image;
