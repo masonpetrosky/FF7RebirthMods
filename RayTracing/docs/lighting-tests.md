@@ -1238,3 +1238,91 @@ and test pose selection in motion before considering a shared approximation.
 This verifies an offline shader. The live renderer still builds the static
 environment. Type 0 deformation, off-camera casters, BLAS update cost,
 lighting and motion in the game remain open.
+
+### Refit test for masked wind
+
+Use the street event from the previous test with the matching mask textures
+from `rdc_textures.py`. Build `foliage_refit` with the RayTracing build script.
+From the project root run this for prefabs 3 and 4 separately. Repeat
+with `--time` for timings. Close the game and run one test at a time.
+
+```text
+python RayTracing/tools/rdc/foliage_refit.py captures/veg-verify/post/eid_3848 captures/guided-rt/street-masks --prefab 3
+```
+
+The test groups the union of emitted meshlets by material. Each placement
+with a positive wind weight gets an independent BLAS with that geometry.
+The renderer's alpha test uses the captured half UVs and BC4 masks. One
+384 by 384 orthographic grid per placement looks down the local Z axis.
+The grids isolate the crowns and exclude surrounding objects. This tests
+the geometry that would cast a shadow. It does not simulate sunlight on
+the promenade wall.
+
+Start at rest, then update in place to the captured phase and through
+240 more updates over a cycle. Check at the start and at each quarter.
+Compare positions with Python, and the nearest masked hits with a fresh
+build of the same deformed vertices. Require motion, holes through the
+masks, matching hit IDs, less than 0.01 cm difference in hit distance
+and identical results when the phase repeats.
+
+| Street prepass | Prefab 3 | Prefab 4 |
+|---|---:|---:|
+| Independent poses | 8 | 1 |
+| Triangles per pose | 22,880 | 61,280 |
+| Rays per checkpoint | 1,179,648 | 147,456 |
+| Rest hits with all cards opaque | 574,944 | 62,755 |
+| Rest hits with masks | 472,405 | 60,978 |
+| Hit or miss changes from rest | 13,360–34,599 | 475–698 |
+| BLAS / positions / scratch, MiB | 10.58 / 6.28 / 7.03 | 3.53 / 2.10 / 2.35 |
+| Deform and refit, ms | 0.163–0.171 | 0.135–0.144 |
+| Deform and rebuild, ms | 0.621–0.643 | 0.467–0.480 |
+
+Across both prefabs, maximum vertex error was 0.000244 cm. All five checks
+agreed exactly on hit distance and IDs and the return to the same pose.
+The timing ranges are four medians of 51 GPU measurements per method,
+alternating refit, rebuild, rebuild, refit twice on an RTX 5070 Ti with
+validation off. Both use the same update-capable fast-trace flags.
+Separate ray queries on the two variants took 0.250–0.290 ms for prefab 3
+and 0.028–0.029 ms for prefab 4. These isolated measurements exclude
+capture, pose selection, top-level builds, lighting and the game's other
+work. They cannot predict frame cost in dense vegetation.
+
+Add `--base captures/guided-rt/street-groups/eid_12588` to change only
+the meshlet selection to the base pass. Check the camera, group position,
+control points and all eight geometry and animation streams for equality
+first. Both passes use the same palm data. The masked prepass indexes the
+offset buffer at four words per batch, the base pass at one.
+
+Street element 2 had 7,131 unique meshlet instances in the prepass and
+3,873 in this base pass. They shared 3,870. Two moving placements of
+prefab 3 (65 and 68) and the only moving placement of prefab 4 (84)
+were absent from this base draw. Looking at the fade alone would go too
+far in the other direction. Of the 21 placements of prefab 4 in the group,
+18 had positive weights. Seventeen of those had centres behind the camera.
+Use the base pass as a possible source for the streams. Check caster
+selection separately in the actual scene, including off-screen shadows.
+
+With the same prepass placements, the base pass union reduced prefab 3
+to 21,369 triangles and prefab 4 to 43,529. Both still matched their fresh
+builds at all five checkpoints. The rest silhouette of prefab 4 covered
+58,123 samples instead of 60,978. A cheaper build can change coverage
+even with exactly the same control points, masks and wind weights.
+
+### Base pass motion inputs
+
+Dump event 12588 of frame 19959 with the same settings as the prepass.
+Run `verify_foliage.py` on its own event directory. This shader emits
+100 bytes per vertex. Its last two float4 values give current and previous
+clip coordinates for the moving vertices. Both are zero on the rigid ones.
+The previous pose uses the previous environment clock at View +2776,
+the previous pre-view translation at +2064 and matrix at +1584. The two
+poses use the same fade.
+
+Of 240,493 type 1 entries, 7,292 had motion inputs. The largest absolute
+clip errors were 0.00391 current and 0.00342 previous. Substituting the
+current time for the previous one raised the latter to 0.764 and failed
+the check. With the camera held at its previous transform, the estimated
+wind displacement over 8.34 ms for 5,532 in-view entries reached 0.016
+internal pixels at the 95th percentile and 0.092 at maximum. This confirms
+that motion reaches the vertex outputs. The final pixel velocities, RR
+history, and the live ray geometry still need separate checks.

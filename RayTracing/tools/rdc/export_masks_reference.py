@@ -72,6 +72,19 @@ def pack(bits):
     return (flat.reshape(-1, 32) << np.arange(32, dtype=np.uint32)).sum(axis=1, dtype=np.uint64).astype(np.uint32)
 
 
+def mask_mip(masks_dir, rid):
+    with open(os.path.join(masks_dir, "tex%d.json" % rid)) as src:
+        info = json.load(src)
+    w, h, mips = info["width"], info["height"], info["mips"]
+    mip = 0
+    while mip + 1 < mips and max(w >> mip, h >> mip) > MASK_SIDE:
+        mip += 1
+    mw, mh = min(max(w >> mip, 1), MASK_SIDE), min(max(h >> mip, 1), MASK_SIDE)
+    with open(os.path.join(masks_dir, "tex%d_mip%d.bin" % (rid, mip)), "rb") as src:
+        data = src.read()
+    return bc4.decode(data, max(w >> mip, 1), max(h >> mip, 1))[:mh, :mw], mip
+
+
 def main():
     ids_only = sys.argv[2:] == ["--ids"]
     folder = sys.argv[1]
@@ -155,14 +168,8 @@ def main():
         slot = slot_for(e, m)
         lines.append(f"claim {e} {m} {slot}")
         rid = textures[slot]
-        info = json.load(open(os.path.join(masks_dir, "tex%d.json" % rid)))
-        w, h, mips = info["width"], info["height"], info["mips"]
-        mip = 0
-        while mip + 1 < mips and max(w >> mip, h >> mip) > MASK_SIDE:
-            mip += 1
-        mw, mh = min(max(w >> mip, 1), MASK_SIDE), min(max(h >> mip, 1), MASK_SIDE)
-        data = open(os.path.join(masks_dir, "tex%d_mip%d.bin" % (rid, mip)), "rb").read()
-        texels = bc4.decode(data, max(w >> mip, 1), max(h >> mip, 1))[:mh, :mw]
+        texels, mip = mask_mip(masks_dir, rid)
+        mh, mw = texels.shape
         pack(texels >= 128).tofile(os.path.join(out, "mask_%d.bin" % slot))
         pack(np.abs(texels.astype(np.int32) - 127.5) <= 6).tofile(os.path.join(out, "near_%d.bin" % slot))
         lines.append(f"mask {slot} {mw} {mh} {mip}")

@@ -3,7 +3,7 @@
 Run with the analysis Python on captures/guided-rt/street-groups/eid_3848.
 The direct (type 1) animation stores half-precision XYZ offsets every 16 bytes.
 Report unique vertex indices per prefab and material, before the view fade.
-Only the masked prepass layout is supported. No game data is written.
+Supports the masked prepass and base pass layouts. No game data is written.
 """
 
 import argparse
@@ -49,7 +49,12 @@ def dispatch(folder):
     globals_cb = (folder / "cb_Mesh_Globals.bin").read_bytes()
     base, batch = struct.unpack_from("<II", globals_cb, 400)
     clock = struct.unpack_from("<f", (folder / "cb_Mesh_View.bin").read_bytes(), 2772)[0]
-    first = struct.unpack_from("<I", read("BatchedMeshletsOffset0"), 16 * batch)[0]
+    # A uint4 per batch at the masked prepass and a uint at the base pass.
+    rendering = (folder / "cb_Mesh_MassiveEnvironmentRenderingGroups.bin").is_file()
+    culling = (folder / "cb_Mesh_MassiveEnvironmentCullingGroups.bin").is_file()
+    if rendering == culling:
+        raise ValueError("expected exactly one group constant buffer")
+    first = struct.unpack_from("<I", read("BatchedMeshletsOffset0"), (4 if rendering else 16) * batch)[0]
     count = struct.unpack_from("<I", read("RearrangedIndirectDispatchMeshInstanceCountSRV"), 4 * batch)[0]
     table = uints("BatchedMeshletsSRV", 0, 2)
     if first + count > len(table):

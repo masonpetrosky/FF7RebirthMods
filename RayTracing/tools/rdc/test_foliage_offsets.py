@@ -4,6 +4,7 @@ import unittest
 
 import numpy as np
 from foliage_offsets import offsets
+from foliage_refit import corners, orthographic
 from verify_foliage import fade, rotate
 
 
@@ -38,6 +39,24 @@ class OffsetTest(unittest.TestCase):
     def test_near_clip(self):
         centres = np.array([[3, 0, 2]], dtype=np.float32)
         np.testing.assert_allclose(fade(centres, np.array([0, 0, 1]), 2, 3, 0.25), [0.9])
+
+    def test_reordered_meshlets(self):
+        meshes = np.array([[3, 3, 1, 1], [3, 0, 1, 0]], dtype="<u4")
+        triangles = np.array([2 + (1 << 10), (1 << 10) + (2 << 20)], dtype="<u4")
+        vertices = np.arange(10, 16)
+        np.testing.assert_array_equal(corners(meshes, triangles, vertices), [13, 14, 15, 12, 11, 10])
+        triangles[0] = 3
+        with self.assertRaisesRegex(ValueError, "outside meshlet"):
+            corners(meshes, triangles, vertices)
+
+    def test_independent_strips(self):
+        positions = np.array([[-4, -2, 0], [4, 2, 8]], dtype="<f4")
+        rays = orthographic(positions, 2, 16)
+        np.testing.assert_array_equal(rays[1, :, :, 0] - rays[0, :, :, 0], np.full((16, 16), 8192))
+        np.testing.assert_array_equal(rays[0, :, :, 1:], rays[1, :, :, 1:])
+        positions[1, 0] = 8000
+        with self.assertRaisesRegex(ValueError, "too large"):
+            orthographic(positions, 2, 16)
 
 
 if __name__ == "__main__":

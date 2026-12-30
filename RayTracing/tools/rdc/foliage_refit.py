@@ -1,0 +1,223 @@
+"""Trace orthographic rays through animated foliage with the renderer's alpha test.
+
+Run after verify_foliage.py on a masked dispatch with matching texture dumps.
+The union of the prefab's emitted meshlets supplies a reproducible workload.
+Each active placement gets its actual wind weight, but a separate local-space
+strip so its silhouette is visible from above without other scenery.
+"""
+
+import argparse
+import json
+import subprocess
+import tempfile
+from pathlib import Path
+
+import numpy as np
+from export_masks_reference import mask_mip, pack
+from foliage_offsets import dispatch, offsets
+from verify_foliage import expand, fade, rotate
+
+
+def corners(meshes, packed, vertices):
+    owner, local = expand(meshes[:, 2].astype(np.int64))
+    tri = packed[meshes[owner, 3] + local]
+    indices = (tri[:, None] >> np.array([0, 10, 20])) & 1023
+    if np.any(indices >= meshes[owner, :1]):
+        raise ValueError("triangle outside meshlet")
+    return vertices[meshes[owner, 1:2] + indices].ravel()
+
+
+def orthographic(positions, copies, side=384):
+    lo = positions.min(axis=0)
+    hi = positions.max(axis=0)
+    size = (hi[:2] - lo[:2]).max() + 256
+    if size >= 8192:
+        raise ValueError("prefab too large for independent strips")
+    axis = (np.arange(side) + 0.5) / side - 0.5
+    rays = np.zeros((copies, side, side, 8), dtype="<f4")
+    rays[:, :, :, 0] = axis * size + (hi[0] + lo[0]) / 2 + np.arange(copies)[:, None, None] * 8192
+    rays[:, :, :, 1] = axis[:, None] * size + (hi[1] + lo[1]) / 2
+    rays[:, :, :, 2] = hi[2] + 256
+    rays[:, :, :, 6] = -1
+    rays[:, :, :, 7] = hi[2] - lo[2] + 512
+    return rays
+
+
+def check(tmp, rest, wind, frames, stride, weights, phases, ray_count):
+    ids = rest.view("<u4")[:, 3]
+    active = ids != 0xFFFFFFFF
+    changes = []
+    baseline = np.fromfile(tmp / "static.bin", "<f4").reshape(ray_count, 4)[:, 0] >= 0
+    opaque = np.fromfile(tmp / "opaque.bin", "<f4").reshape(ray_count, 4)[:, 0] >= 0
+    print(f"rest coverage {baseline.sum()}/{ray_count}, force opaque {opaque.sum()}")
+    if not 0 < baseline.sum() < opaque.sum() or np.any(baseline & ~opaque):
+        raise ValueError("no measurable cutout silhouette")
+    first = None
+    for i, phase in enumerate(phases):
+        delta = np.zeros_like(rest[:, :3])
+        delta[active] = offsets(wind, 0, frames, stride, ids[active], phase)
+        expected = rest[None, :, :3] + delta * weights[:, None, None]
+        soup = np.fromfile(tmp / f"soup{i}.bin", "<f4").reshape(expected.shape)
+        error = np.max(np.abs(soup - expected))
+        if not error < 0.001:
+            raise ValueError(f"wrong deformed positions, max error {error} cm")
+        update = np.fromfile(tmp / f"update{i}.bin", "<u4").reshape(ray_count, 4)
+        fresh = np.fromfile(tmp / f"fresh{i}.bin", "<u4").reshape(ray_count, 4)
+        distance = update[:, 0].view("<f4")
+        reference = fresh[:, 0].view("<f4")
+        visible = distance >= 0
+        changed = np.count_nonzero(visible != baseline)
+        changes.append(changed)
+        diff = np.count_nonzero(visible != (reference >= 0))
+        gap = np.max(np.abs(distance - reference))
+        ids_changed = np.count_nonzero(np.any(update[:, 1:] != fresh[:, 1:], axis=1))
+        print(
+            f"phase {phase:.3f} vertex error {error:.6f} cm, flips vs rest {changed}, "
+            f"vs rebuild {diff}, depth error {gap:.6f} cm, differing IDs {ids_changed}"
+        )
+        if diff or ids_changed or not gap < 0.01:
+            raise ValueError("refit disagrees with fresh masked ray hits")
+        if i == 0:
+            first = update
+        elif i == len(phases) - 1 and not np.array_equal(update, first):
+            raise ValueError("hits failed to repeat after one full cycle")
+    if not max(changes):
+        raise ValueError("no motion in masked silhouette")
+
+
+def base_selection(folder, other, base, element, read, x, y):
+    """Require identical source data before substituting the base pass's meshlet selection."""
+    if not (other / "cb_Mesh_MassiveEnvironmentRenderingGroups.bin").is_file():
+        raise ValueError("not a base pass")
+    _, other_read, _, other_base, _, _, bx, by = dispatch(other)
+    target = base + element - other_base
+    if target < 0 or not np.any((bx >> 24) == base + element):
+        raise ValueError("base pass does not reference this group")
+    for name in (
+        "ControlPoints",
+        "PrimitiveInfos",
+        "Meshlets",
+        "UniqueVertexIndices",
+        "PrimitiveIndices",
+        "Positions",
+        "Texcoords",
+        "DeformContextA",
+        "DeformContextIndices",
+    ):
+        if read(name + "SRVs", element) != other_read(name + "SRVs", target):
+            raise ValueError(f"{name} changed between passes")
+    for name, size in (("View", None), ("Globals", 12)):
+        cb = f"cb_Mesh_{name}.bin"
+        if (folder / cb).read_bytes()[:size] != (other / cb).read_bytes()[:size]:
+            raise ValueError(f"{name} changed between passes")
+    before = np.fromfile(folder / "cb_Mesh_MassiveEnvironmentCullingGroups.bin", "<f4").reshape(-1, 4)
+    after = np.fromfile(other / "cb_Mesh_MassiveEnvironmentRenderingGroups.bin", "<f4").reshape(-1, 4)
+    if not np.array_equal(before[256 + element, :3], after[target, :3]):
+        raise ValueError("group moved between passes")
+    keep = (bx >> 24) == base + element
+    bx, by = bx[keep], by[keep]
+    prepass = set(zip(x.tolist(), y.tolist(), strict=True))
+    drawn = set(zip(bx.tolist(), by.tolist(), strict=True))
+    print(f"meshlet instances prepass {len(prepass)}, base {len(drawn)}, shared {len(prepass & drawn)}")
+    return bx, by
+
+
+def run(args, tmp):
+    folder, element, prefab = args.folder, args.element, args.prefab
+    _, read, uints, base, clock, _, x, y = dispatch(folder)
+    selected = (x >> 24) == base + element
+    x, y = x[selected], y[selected]
+    points = uints("ControlPointsSRVs", element, 8)
+    use = (points[y & 0xFFFFF, 0] & 0x3FFFFFFF) == prefab
+    if not use.any():
+        raise ValueError("prefab absent")
+    drawn = np.unique(y[use] & 0xFFFFF)
+    placements = np.flatnonzero((points[:, 0] & 0x3FFFFFFF) == prefab)
+    instances = points[placements].view("<f4")
+    info = uints("PrimitiveInfosSRVs", element, 36)[prefab]
+    if (int(info[3]) >> 2) & 3 != 1:
+        raise ValueError("expected direct deformation")
+    params = info.view("<f4")
+    view = np.fromfile(folder / "cb_Mesh_View.bin", "<f4")
+    groups = np.fromfile(folder / "cb_Mesh_MassiveEnvironmentCullingGroups.bin", "<f4").reshape(-1, 4)
+    origin = np.fromfile(folder / "cb_Mesh_Globals.bin", "<f4", count=3)
+    centre = instances[:, 1:4] + groups[256 + element, :3] + origin + rotate(instances[:, 4:], params[24:27])
+    away = centre - view[300:303]
+    forward = view[114:126:4]
+    weights = fade(away, forward, view[688], params[27], params[35])
+    positive = weights > 0
+    active = positive & np.isin(placements, drawn)
+    behind = np.count_nonzero(positive & (away @ forward <= 0))
+    print(f"group placements {len(placements)}, positive fade {positive.sum()} including {behind} behind camera")
+    if args.base:
+        # Change only the meshlet union. Otherwise base pass culling changes the pose count too.
+        x, y = base_selection(folder, args.base, base, element, read, x, y)
+        use = (points[y & 0xFFFFF, 0] & 0x3FFFFFFF) == prefab
+        if not use.any():
+            raise ValueError("prefab absent from base pass")
+        missing = np.setdiff1d(placements[active], y[use] & 0xFFFFF)
+        print(f"moving prepass placements absent from base pass {missing.tolist()}")
+    weights = weights[active].astype("<f4")
+    if not 1 <= len(weights) <= 16:
+        raise ValueError("need 1 to 16 moving placements")
+    print(f"element {element} prefab {prefab}, weights {weights.round(4)}", flush=True)
+    weights.tofile(tmp / "weights.bin")
+    start, frames, stride = (int(info[i]) for i in (4, 12, 13))
+    wind = read("DeformContextASRVs", element)[start : start + frames * stride * 16]
+    if not frames or not stride or len(wind) != frames * stride * 16:
+        raise ValueError("incomplete animation")
+    (tmp / "wind.bin").write_bytes(wind)
+    np.array([frames, stride], "<u4").tofile(tmp / "settings.bin")
+    now = np.float32(clock) * np.float32(59.9401) * params[31] + np.float32(prefab)
+    phases = np.array([now + frames * i / 4 for i in (0, 1, 2, 3, 0)], "<f4")
+    phases.tofile(tmp / "phases.bin")
+    table = json.loads((folder / "mask_table.json").read_text())
+    limit = int(np.fromfile(folder / "cb_Pixel_Globals.bin", "<u4")[4])
+    first = int(groups.view("<u4")[element, 2])
+    meshes = uints("MeshletsSRVs", element, 4)
+    vertices = uints("UniqueVertexIndicesSRVs", element, 1).ravel()
+    packed = uints("PrimitiveIndicesSRVs", element, 1).ravel()
+    parts, records, masks = [], [], []
+    total = 0
+    for material in np.unique(y[use] >> 20).tolist():
+        ids = np.unique(x[use & ((y >> 20) == material)] & 0xFFFFFF)
+        part = corners(meshes[ids], packed, vertices)
+        slot = min(first + material, max(limit, 1) - 1)
+        alpha, _ = mask_mip(args.textures, table[slot])
+        h, w = alpha.shape
+        records.append([total, 0xC0000000 | ((h - 1) << 21) | ((w - 1) << 12) | len(parts)])
+        masks.append(pack(alpha >= 128).tobytes().ljust(32768, b"\x00"))
+        parts.append(part)
+        total += len(part) // 3
+    np.array(records, "<u4").tofile(tmp / "records.bin")
+    (tmp / "masks.bin").write_bytes(b"".join(masks))
+    np.array([len(part) // 3 for part in parts], "<u4").tofile(tmp / "counts.bin")
+    indices = np.concatenate(parts)
+    uints("TexcoordsSRVs", element, 1).ravel()[indices].tofile(tmp / "uv.bin")
+    rest = np.zeros((len(indices), 4), dtype="<f4")
+    positions = np.frombuffer(read("PositionsSRVs", element), "<f4")
+    rest[:, :3] = positions[: positions.size // 3 * 3].reshape(-1, 3)[indices]
+    rest.view("<u4")[:, 3] = uints("DeformContextIndicesSRVs", element, 1).ravel()[indices]
+    rest.tofile(tmp / "rest.bin")
+    rays = orthographic(rest[:, :3], len(weights))
+    rays.tofile(tmp / "rays.bin")
+    exe = args.exe.resolve()
+    subprocess.run([exe, "--time"] if args.time else [exe], cwd=tmp, check=True, timeout=120)
+    if not args.time:
+        check(tmp, rest, wind, frames, stride, weights, phases, rays.size // 8)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("folder", type=Path)
+    parser.add_argument("textures", type=Path)
+    parser.add_argument("--exe", type=Path, default=Path("RayTracing/build/foliage_refit.exe"))
+    parser.add_argument("--element", type=int, default=2)
+    parser.add_argument("--prefab", type=int, default=3)
+    parser.add_argument("--base", type=Path, help="use the base pass meshlet union after verifying identical streams")
+    parser.add_argument(
+        "--time", action="store_true", help="time updates and ray queries separately without validation"
+    )
+    options = parser.parse_args()
+    with tempfile.TemporaryDirectory(dir=options.folder) as work:
+        run(options, Path(work))

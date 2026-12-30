@@ -1,4 +1,4 @@
-"""Verify type 1 wind against the mesh positions actually emitted by the masked prepass.
+"""Verify type 1 wind against the positions emitted by the masked prepass or base pass.
 
 Pass one event dumped with RDC_SAVEBUF and RDC_MSOUT=1 in the same replay.
 GPU batch order can change between replays of a single frame.
@@ -37,20 +37,24 @@ def fade(relative, forward, near, radius, rate):
 
 def output(post, first, count):
     digest = hashlib.sha256((post / "shader_Mesh.bin").read_bytes()).hexdigest()
-    if digest != "f0a765531666431cfc5bc1b6f8d09329d1207237b662fc5e9be1a195942937ea":
+    rendering = digest == "a1cbfa228a9a5b6b24092befcd165f64274ab096f2a0f196297a94dd4b5e8ef0"
+    if not rendering and digest != "f0a765531666431cfc5bc1b6f8d09329d1207237b662fc5e9be1a195942937ea":
         raise ValueError("unsupported mesh shader")
+    width = 25 if rendering else 8
     meta = json.loads((post / "msout.json").read_text())
     indices, sizes = np.array(meta["meshletSizes"][:count], dtype=np.int64).T
-    if len(sizes) < count or np.any(sizes <= 0) or meta["vertexByteStride"] != 32:
+    if len(sizes) < count or np.any(sizes <= 0) or meta["vertexByteStride"] != width * 4:
         raise ValueError("unexpected meshlet count or output layout")
     if meta["indexByteStride"] != 4 or np.any(indices % 3) or np.any(indices < 0):
         raise ValueError("unexpected post-transform triangle layout")
     starts = np.cumsum(sizes) - sizes
-    vertices = np.fromfile(post / "msout_vertices.bin", "<f4", count=int(sizes.sum()) * 8).reshape(-1, 8)
-    if not np.array_equal(vertices.view("<u4")[:, 7], np.repeat(np.arange(first, first + count), sizes)):
+    vertices = np.fromfile(post / "msout_vertices.bin", "<f4", count=int(sizes.sum()) * width).reshape(-1, width)
+    if not rendering and not np.array_equal(
+        vertices.view("<u4")[:, 7], np.repeat(np.arange(first, first + count), sizes)
+    ):
         raise ValueError("unexpected batch order in post-transform vertices")
     triangles = np.fromfile(post / "msout_indices.bin", "<u4", count=int(indices.sum())).reshape(-1, 3)
-    return vertices[:, :4], starts, sizes, triangles, indices // 3
+    return vertices, starts, sizes, triangles, indices // 3
 
 
 def expand(counts):
@@ -137,13 +141,47 @@ def cycle(view, rest, q, amount, blob, record, ids):
     print(f"  {frames} keys, max pixels for {steps} steps: {maxima.round(4)}")
 
 
+def check_motion(view, emitted, wind, amount, q, world, pos, ids, blob, record, prefab):
+    """Check the two interpolants for motion in the base pass, including the zero sentinel."""
+    now, previous = emitted[:, -8:-4], emitted[:, -4:]
+    if not np.array_equal(now[wind], emitted[wind, :4]) or np.any(emitted[~wind, -8:] != 0):
+        raise ValueError("unexpected motion outputs on animated or rigid vertices")
+    if not np.any(wind):
+        return
+    phase = view[694] * np.float32(59.9401) * record.view("<f4")[31] + np.float32(prefab)
+    delta = offsets(blob, int(record[4]), int(record[12]), int(record[13]), ids[wind], phase)
+    translated = rotate(q[wind], pos[wind] + delta * amount[wind, None]) + (world[wind] + view[516:519])
+    matrix = view[396:412].reshape(4, 4)
+    expected = translated @ matrix[:3] + matrix[3]
+    error = np.max(np.abs(expected - previous[wind]))
+    print(f"  previous clip max error {error:.5f}, {wind.sum()} motion entries")
+    if not error < 0.1:
+        raise ValueError("previous clip position discrepancy")
+    # Use the previous camera for both samples to remove camera motion and jitter.
+    current_phase = view[693] * np.float32(59.9401) * record.view("<f4")[31] + np.float32(prefab)
+    current_delta = offsets(blob, int(record[4]), int(record[12]), int(record[13]), ids[wind], current_phase)
+    fixed = expected + rotate(q[wind], (current_delta - delta) * amount[wind, None]) @ matrix[:3]
+    inside = wind & (now[:, 3] > view[688]) & np.all(np.abs(now[:, :2]) <= now[:, 3:], axis=1)
+    valid = inside[wind] & (previous[wind, 3] > view[688]) & (fixed[:, 3] > view[688])
+    if valid.any():
+        old = previous[wind][valid]
+        shift = fixed[valid, :2] / fixed[valid, 3:] - old[:, :2] / old[:, 3:]
+        pixels = np.linalg.norm(shift * (view[636:638] / 2), axis=1)
+        print(
+            f"  {len(pixels)} in view, wind displacement p95={np.percentile(pixels, 95):.5f} "
+            f"max={pixels.max():.5f} internal pixels"
+        )
+
+
 def verify(folder, gpu=None, poses=False):
     _, read, uints, base, clock, first, x, y = dispatch(folder)
     elements = (x >> 24).astype(np.int64) - base
     reference, starts, sizes, triangles, counts = output(folder, first, len(x))
     triangle_starts = np.cumsum(counts) - counts
     view = np.fromfile(folder / "cb_Mesh_View.bin", "<f4")
-    groups = np.fromfile(folder / "cb_Mesh_MassiveEnvironmentCullingGroups.bin", "<f4").reshape(-1, 4)
+    rendering = reference.shape[1] != 8
+    group_kind = "Rendering" if rendering else "Culling"
+    groups = np.fromfile(folder / f"cb_Mesh_MassiveEnvironment{group_kind}Groups.bin", "<f4").reshape(-1, 4)
     origin = np.fromfile(folder / "cb_Mesh_Globals.bin", "<f4", count=3)
     camera = view[300:303]
     forward = view[112:128].reshape(4, 4)[:3, 2]
@@ -181,13 +219,14 @@ def verify(folder, gpu=None, poses=False):
             use = np.flatnonzero(prefab == p)
             batch = indices[use]
             instances = points[use].view("<f4")
-            world = instances[:, 1:4] + groups[256 + element, :3] + origin
+            world = instances[:, 1:4] + groups[element if rendering else 256 + element, :3] + origin
             q = instances[:, 4:]
             centre = world + rotate(q, params[24:27])
             amount = fade(centre - camera, forward, near, params[27], params[35])
             owner, local = expand(sizes[batch])
             vertex = vertices[meshes[use, 1][owner] + local]
-            ref = reference[starts[batch][owner] + local]
+            emitted = reference[starts[batch][owner] + local]
+            ref = emitted[:, :4]
             ids = deform[vertex]
             active = ids != 0xFFFFFFFF
             delta = np.zeros_like(positions[vertex])
@@ -207,6 +246,10 @@ def verify(folder, gpu=None, poses=False):
                         raise ValueError("GPU clip position discrepancy")
 
             rest = project(view, world[owner], q[owner], positions[vertex])
+            if rendering:
+                check_motion(
+                    view, emitted, wind, amount[owner], q[owner], world[owner], positions[vertex], ids, blob, record, p
+                )
             bent = project(view, world[owner], q[owner], positions[vertex] + delta * amount[owner, None])
             baseline = np.max(np.abs(rest - ref), axis=1)
             fitted = np.max(np.abs(bent - ref), axis=1)
