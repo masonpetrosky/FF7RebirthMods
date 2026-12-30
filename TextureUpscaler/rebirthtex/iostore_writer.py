@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import struct
 import subprocess
 import tempfile
@@ -11,6 +12,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .iostore import CONTAINER_HEADER, TOC_MAGIC, IoStoreReader, chunk_id
+from .pack_lock import identity as file_identity
+from .pack_lock import pack_lock
 
 BLOCK_SIZE = 65536
 FLAG_INDEXED = 8
@@ -21,6 +24,7 @@ NAME_HASH_VERSION = 0xC1640000
 @dataclass
 class StoreEntry:
     """FPackageStoreEntry (32 bytes) plus the imported package ids it points to."""
+
     export_bundles_size: int
     export_count: int
     export_bundle_count: int
@@ -52,9 +56,9 @@ def parse_container_header(data: bytes) -> tuple[int, dict[int, StoreEntry]]:
 def build_container_header(container_id: int, entries: dict[int, StoreEntry]) -> bytes:
     ids = list(entries)
     out = bytearray(struct.pack("<QIi", container_id, len(ids), 0))
-    out += struct.pack("<i", 0)                               # Names
-    out += struct.pack("<iQ", 8, NAME_HASH_VERSION)           # NameHashes (version only)
-    out += struct.pack(f"<i{len(ids)}Q", len(ids), *ids)      # PackageIds
+    out += struct.pack("<i", 0)  # Names
+    out += struct.pack("<iQ", 8, NAME_HASH_VERSION)  # NameHashes (version only)
+    out += struct.pack(f"<i{len(ids)}Q", len(ids), *ids)  # PackageIds
     table = bytearray()
     imports_blob = bytearray()
     imports_base = 32 * len(ids)
@@ -62,8 +66,16 @@ def build_container_header(container_id: int, entries: dict[int, StoreEntry]) ->
         e = entries[package_id]
         field_pos = 32 * i + 24
         rel = imports_base + len(imports_blob) - field_pos if e.imported_packages else 0
-        table += struct.pack("<QiiIIiI", e.export_bundles_size, e.export_count, e.export_bundle_count,
-                             e.load_order, e.pad, len(e.imported_packages), rel)
+        table += struct.pack(
+            "<QiiIIiI",
+            e.export_bundles_size,
+            e.export_count,
+            e.export_bundle_count,
+            e.load_order,
+            e.pad,
+            len(e.imported_packages),
+            rel,
+        )
         imports_blob += struct.pack(f"<{len(e.imported_packages)}Q", *e.imported_packages)
     store = table + imports_blob
     out += struct.pack("<i", len(store)) + store
@@ -112,29 +124,58 @@ def _directory_index(mount_point: str, files: list[tuple[str, int]]) -> bytes:
     return bytes(out)
 
 
-def _publish(staged: list[Path], destination: Path) -> None:
-    """Replace the TOC last. Keep rollback data outside temporary storage if recovery fails."""
+def _identity(path: Path):
+    try:
+        return file_identity(path)
+    except FileNotFoundError:
+        return None
+
+
+def _move_new(source: Path, target: Path) -> None:
+    """Move on the same volume without overwriting an unexpected arrival."""
+    if os.name == "nt":
+        source.rename(target)
+    else:
+        os.link(source, target)
+        source.unlink()
+
+
+def _publish(staged: list[Path], destination: Path, expected: dict) -> None:
+    """Publish the TOC last. Retain rollback files on any ownership conflict."""
     backup = destination / f".{staged[-1].stem}.rollback"
-    backup.mkdir()  # concurrent commit or interrupted previous replacement: fail closed
-    installed: list[Path] = []
+    backup.mkdir()
+    installed = {}
     try:
         for source in reversed(staged):
             target = destination / source.name
-            if target.exists():
-                if not target.is_file():
-                    raise IsADirectoryError(target)
-                target.replace(backup / target.name)
+            if _identity(target) != expected[target]:
+                raise RuntimeError(f"Pack changed during staging: {target}")
+            if expected[target] is not None:
+                old = backup / target.name
+                _move_new(target, old)
+                if _identity(old) != expected[target]:
+                    raise RuntimeError(f"Pack changed during backup: {target}")
         for source in staged:
             target = destination / source.name
-            installed.append(target)
-            source.replace(target)
-    except BaseException:
-        for target in reversed(installed):
-            target.unlink(missing_ok=True)
+            identity = _identity(source)
+            _move_new(source, target)
+            installed[target] = identity
+        if any(_identity(path) != identity for path, identity in installed.items()):
+            raise RuntimeError("Published pack changed during installation")
+    except BaseException as error:
+        for target, identity in reversed(installed.items()):
+            if _identity(target) is None:
+                continue
+            held = backup / ("withdrawn-" + target.name)
+            _move_new(target, held)
+            if _identity(held) != identity:
+                _move_new(held, target)
+                raise RuntimeError(f"Competing pack file preserved. Inspect {backup}") from error
+            held.unlink()
         for source in staged:
             old = backup / source.name
             if old.exists():
-                old.replace(destination / source.name)
+                _move_new(old, destination / source.name)
         backup.rmdir()
         raise
     for source in staged:
@@ -142,11 +183,19 @@ def _publish(staged: list[Path], destination: Path) -> None:
     backup.rmdir()
 
 
-def write_container(utoc_path: Path, container_id: int, chunks: Iterable[tuple[bytes, bytes, str | None]],
-                    mount_point: str = "../../../", *, repak: Path | None = None) -> None:
+def write_container(
+    utoc_path: Path,
+    container_id: int,
+    chunks: Iterable[tuple[bytes, bytes, str | None]],
+    mount_point: str = "../../../",
+    *,
+    repak: Path | None = None,
+) -> None:
     """Stage the full set beside the destination so each rename stays on one volume."""
     target = Path(utoc_path)
     target.parent.mkdir(parents=True, exist_ok=True)
+    suffixes = (".ucas", ".pak", ".utoc") if repak is not None else (".ucas", ".utoc")
+    originals = {target.with_suffix(ext): _identity(target.with_suffix(ext)) for ext in suffixes}
     with tempfile.TemporaryDirectory(dir=target.parent, prefix=".iostore-") as tmp:
         toc = Path(tmp) / target.name
         _stream_container(toc, container_id, chunks, mount_point)
@@ -160,16 +209,21 @@ def write_container(utoc_path: Path, container_id: int, chunks: Iterable[tuple[b
             pak = toc.with_suffix(".pak")
             empty = Path(tmp) / "empty"
             empty.mkdir()
-            subprocess.run([str(repak), "pack", "--version", "V11", "--mount-point", "/", str(empty),
-                            str(pak)], check=True, capture_output=True)
+            subprocess.run(
+                [str(repak), "pack", "--version", "V11", "--mount-point", "/", str(empty), str(pak)],
+                check=True,
+                capture_output=True,
+            )
             if not pak.stat().st_size:
                 raise ValueError("Empty staged pak")
             files.append(pak)
-        _publish([*files, toc], target.parent)
+        with pack_lock(target.parent, target.stem):
+            _publish([*files, toc], target.parent, originals)
 
 
-def _stream_container(utoc_path: Path, container_id: int, chunks: Iterable[tuple[bytes, bytes, str | None]],
-                      mount_point: str) -> None:
+def _stream_container(
+    utoc_path: Path, container_id: int, chunks: Iterable[tuple[bytes, bytes, str | None]], mount_point: str
+) -> None:
     """chunks: iterable of (chunk id, data, path relative to the mount point or None).
 
     Chunk data is streamed straight to the .ucas, so arbitrarily large containers can be written."""
@@ -188,7 +242,7 @@ def _stream_container(utoc_path: Path, container_id: int, chunks: Iterable[tuple
             paths.append(path)
             offsets.append((virtual, len(data)))
             for start in range(0, len(data), BLOCK_SIZE):
-                piece = data[start:start + BLOCK_SIZE]
+                piece = data[start : start + BLOCK_SIZE]
                 blocks.append((written, len(piece), len(piece)))
                 padding = -len(piece) % 16
                 ucas.write(piece + b"\0" * padding)
@@ -201,8 +255,22 @@ def _stream_container(utoc_path: Path, container_id: int, chunks: Iterable[tuple
 
     header = bytearray(144)
     header[0:16] = TOC_MAGIC
-    struct.pack_into("<B3xIIIIIIIIIQ", header, 16, TOC_VERSION_DIRECTORY_INDEX, 144, len(ids), len(blocks), 12,
-                     0, 32, BLOCK_SIZE, len(directory), 0, container_id)
+    struct.pack_into(
+        "<B3xIIIIIIIIIQ",
+        header,
+        16,
+        TOC_VERSION_DIRECTORY_INDEX,
+        144,
+        len(ids),
+        len(blocks),
+        12,
+        0,
+        32,
+        BLOCK_SIZE,
+        len(directory),
+        0,
+        container_id,
+    )
     header[80] = FLAG_INDEXED if files else 0
 
     toc = bytearray(header)

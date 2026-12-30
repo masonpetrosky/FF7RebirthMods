@@ -9,6 +9,9 @@ SDK downloads, game assets and private releases outside Git.
 | If you are changing | Start here | Check |
 |---|---|---|
 | One add-on | Its `src`, `config` and `CMakeLists.txt` | Standalone and Combined builds, load and unload |
+| Anisotropic | [Sampler changes](../Anisotropic/src/addon.cpp) | Standalone and Combined load checks, sampler overlay |
+| FrameLimit | [Engine matching](../FrameLimit/src/game_code.hpp) | `frame_limit_test` with the game executable |
+| StreamingFix | [Streaming controls](../StreamingFix/src/addon.cpp) | `streaming_fix_test` with the game executable |
 | Shared settings or lifecycle | [Part](../common/part.hpp), [queue](../common/background.hpp), [registration](../common/addon.hpp) | Background queue, migration and lifecycle tests |
 | Lighting | [Pass map](../RayTracing/docs/map.md), [appearance rules](../RayTracing/docs/look.md), [current status](../RayTracing/docs/state.md) | Offline lighting, then the affected scene |
 | NPC Motion | [Source map](../NpcMotion/CLAUDE.md), [bone history](../NpcMotion/src/bone_history.hpp) | `bone_history_test` for pose reuse across game frames and generated presents, `fg_ui_alpha_test` for HDR UI |

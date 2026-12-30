@@ -10,6 +10,7 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from rebirthtex import iostore_writer
 from rebirthtex.__main__ import main
 from rebirthtex.iostore_writer import write_container
 
@@ -97,7 +98,7 @@ class PublicationTests(unittest.TestCase):
         Path(args[-1]).write_bytes(b"new pak")
 
     def test_failed_replace(self):
-        original = Path.replace
+        original = iostore_writer._move_new
         for suffix in (".ucas", ".pak", ".utoc"):
 
             def fail(source, target, ext=suffix):
@@ -108,11 +109,53 @@ class PublicationTests(unittest.TestCase):
             with (
                 self.subTest(suffix=suffix),
                 patch("subprocess.run", self.pack),
-                patch.object(Path, "replace", fail),
+                patch.object(iostore_writer, "_move_new", fail),
                 self.assertRaises(PermissionError),
             ):
                 write_container(self.toc, 2, self.chunks, repak=Path("repak"))
             self.assertEqual(self.before, self.snapshot())
+
+    def test_changed_during_staging(self):
+        def chunks():
+            self.toc.write_bytes(b"new arrival")
+            yield from self.chunks
+
+        with self.assertRaisesRegex(RuntimeError, "changed during staging"):
+            write_container(self.toc, 2, chunks())
+        self.assertEqual(self.snapshot(), {**self.before, self.toc.name: b"new arrival"})
+
+    def test_arrival_during_install(self):
+        original = iostore_writer._move_new
+
+        def compete(source, target):
+            if source.parent.name.startswith(".iostore-") and target == self.toc:
+                target.write_bytes(b"other writer")
+            original(source, target)
+
+        with patch.object(iostore_writer, "_move_new", compete), self.assertRaises(FileExistsError):
+            write_container(self.toc, 2, self.chunks)
+        self.assertEqual(self.toc.read_bytes(), b"other writer")
+        self.assertEqual((self.root / ".example.rollback/example.utoc").read_bytes(), self.before[self.toc.name])
+
+    def test_replaced_member_during_rollback(self):
+        original = iostore_writer._move_new
+        data = self.toc.with_suffix(".ucas")
+
+        def compete(source, target):
+            if source.parent.name.startswith(".iostore-") and target == self.toc:
+                data.write_bytes(b"competitor")
+                raise PermissionError("locked")
+            original(source, target)
+
+        with patch.object(iostore_writer, "_move_new", compete), self.assertRaisesRegex(RuntimeError, "Competing"):
+            write_container(self.toc, 2, self.chunks)
+        self.assertEqual(data.read_bytes(), b"competitor")
+        self.assertEqual((self.root / ".example.rollback/example.ucas").read_bytes(), self.before[data.name])
+
+    def test_switch_lock_blocks_publish(self):
+        with iostore_writer.pack_lock(self.root, "example"), self.assertRaises((OSError, RuntimeError)):
+            write_container(self.toc, 2, self.chunks)
+        self.assertEqual(self.snapshot(), self.before)
 
     def test_interrupted_previous_commit(self):
         backup = self.root / ".example.rollback"

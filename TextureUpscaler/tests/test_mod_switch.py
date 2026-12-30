@@ -129,6 +129,6 @@ if __name__ == "__main__" and len(sys.argv) == 2:
     mod.DISABLED = mod.ENABLED.parent / "off"
     with (
         patch.object(mod.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "no tasks")),
-        unittest.TestCase().assertRaisesRegex(RuntimeError, "another texture switch"),
+        unittest.TestCase().assertRaisesRegex(RuntimeError, "another texture operation"),
     ):
         mod.switch("on", "Test")

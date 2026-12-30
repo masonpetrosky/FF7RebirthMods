@@ -56,6 +56,10 @@ py -3.15 -m venv .venv
     --model models\4x-PBRify-UpscalerV4.safetensors --match "_NIBL" --out out
 ```
 
+Keep the build output separate from the installed packs. Publication and switching share a per-pack lock.
+If another writer changes the destination during a build, inspect the output and any `.<pack>.rollback`
+directory before retrying. It can contain the previous files when automatic restoration would overwrite a newer file.
+
 Copy the three files from `out\` (`.utoc`, `.ucas`, `.pak`) into
 `<game>\End\Content\Paks\~mods\`.
 
