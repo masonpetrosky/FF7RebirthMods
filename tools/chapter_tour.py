@@ -5,7 +5,7 @@ tools/chapter_tour.py record FOLDER CHAPTER [--rounds 20] [--frames 1] [--settle
 tools/chapter_tour.py opening FOLDER CHAPTER game|default|rt|pt [--cuts 6] [--frames 4] [--quality] [--set TOGGLE=VALUE]
                              [--addon BUILD] [--device-profile FILE]
 tools/chapter_tour.py specks FOLDER... --cut N [--step cuts] [--box X0,Y0,X1,Y1] [--squares SIZE]
-tools/chapter_tour.py inn FOLDER...
+tools/chapter_tour.py inn FOLDER... [--bevel]
 tools/chapter_tour.py grain FOLDER... --out OUT.png [--worst 6]
 tools/chapter_tour.py dots FOLDER... --out OUT.png [--worst 6] [--game]
 tools/chapter_tour.py faces FOLDER... --out OUT.png [--worst 10] [--first 0] [--count 16]
@@ -26,6 +26,8 @@ opening  one lighting from the load, including the first frame of each shot. Abo
 inn      Chapter 2 at 4K HDR. Follow the door groove in shot 5 and sample the hair in shot 6. Check framing
          with cuts first. For 32 presents per shot, opening --frames 32 --set x0=2304 --set y0=630 --set y1=1200
          saves just the area around both. Only compare the first four hair samples before the head leaves the box.
+         With game lighting use --bevel to follow the bright lip next to the shallow groove. Compare the door at
+         matching elapsed times. At the game's higher frame rate use --frames 64 to cover the same camera move.
 specks   bright spots on one present missing from the next, by film.py's rule (over 0.05 PQ). --squares in output
          pixels also counts the two sets of squares away from their rims. The pixel count includes large flashes.
          Brightness and peak difference are in PQ x 1000. Check the same view in cuts first.
@@ -289,16 +291,27 @@ def inn_patch(meta, box):
     return a - x, b - y, c - x, d - y
 
 
-def door_panel(light, previous):
+def door_panel(light, previous, bevel=False):
     """Find the dark vertical groove again and sample the panel to its right, away from the title."""
     cols = np.median(light, axis=0)
     if previous < 12 or previous + 12 >= len(cols):
         raise ValueError("Door search outside strip")
-    groove = int(np.argmin(cols[previous - 12 : previous + 13])) + previous - 12
-    if abs(groove - previous) == 12 or groove < 36 or groove + 32 > len(cols):
+    peak = None
+    if bevel:
+        # Game lighting leaves both sides of the groove almost equally bright. The lip to its left
+        # is distinct. Locate it first so the search cannot jump to the other side of that lip.
+        if previous < 24:
+            raise ValueError("Bevel search outside strip")
+        peak = int(np.argmax(cols[previous - 24 : previous + 1])) + previous - 24
+        groove = peak + 8 + int(np.argmin(cols[peak + 8 : peak + 17]))
+    else:
+        groove = int(np.argmin(cols[previous - 12 : previous + 13])) + previous - 12
+    if abs(groove - previous) >= 12 or groove < 36 or groove + 32 > len(cols):
         raise ValueError("Lost the door groove at the edge of the search")
     panel = float(np.median(light[:, groove + 18 : groove + 32]))
-    if not 0 <= cols[groove] < 0.7 * panel:
+    if peak is not None and (peak in (previous - 24, previous) or not cols[peak] > 1.3 * panel):
+        raise ValueError("No distinct bevel beside the panel")
+    if not 0 <= cols[groove] < (0.95 if bevel else 0.7) * panel:
         raise ValueError("No distinct groove beside the panel")
     left = float(np.median(light[:, groove - 36 : groove - 22]))
     return groove, panel, left
@@ -313,20 +326,21 @@ def hair_sample(rgb):
 
 def inn(args):
     for folder in args.folders:
-        m, raw, size, _, frames = burst(folder, "cuts", 5)
+        m, raw, size, times, frames = burst(folder, "cuts", 5)
         strip = inn_patch(m, (3570, 680, 3840, 760))
         groove = 3760 - 3570
         door = []
         for i in frames:
             light = luminance_nits(film.frame(m, raw, size, i, strip))
-            groove, panel, left = door_panel(light, groove)
-            door.append((groove + 3570, panel, left))
+            groove, panel, left = door_panel(light, groove, args.bevel)
+            elapsed = (times[i][0] - times[frames[0]][0]) * 1000 / m["qpc_frequency"]
+            door.append((elapsed, groove + 3570, panel, left))
         m, raw, size, _, frames = burst(folder, "cuts", 6)
         patch = inn_patch(m, (2400, 943, 2770, 1144))
         print(f"{folder}  shot 5 door            shot 6 fixed hair box")
-        print("frame   groove x   right nits   left nits    median nits   green share")
-        for n, ((x, nits, left), i) in enumerate(zip(door, frames, strict=True)):
-            line = f"{n:5} {x:10} {nits:12.3f} {left:11.3f}"
+        print("frame  door ms   groove x   right nits   left nits    median nits   green share")
+        for n, ((ms, x, nits, left), i) in enumerate(zip(door, frames, strict=True)):
+            line = f"{n:5} {ms:8.1f} {x:10} {nits:12.3f} {left:11.3f}"
             if n < 4:
                 med, green = hair_sample(film.frame(m, raw, size, i, patch))
                 line += f" {med:14.2f} {green:12.2f}%"
@@ -614,6 +628,7 @@ def main():
     one.add_argument("--ini", action="append", default=[], metavar="KEY=VALUE")
     one = commands.add_parser("inn")
     one.add_argument("folders", type=Path, nargs="+")
+    one.add_argument("--bevel", action="store_true")
     one = commands.add_parser("specks")
     one.add_argument("folders", type=Path, nargs="+")
     one.add_argument("--step", default="cuts")

@@ -515,12 +515,20 @@ def test_opening(root):
     panel[:, 193] = 2.0
     panel[:, 194] = 0.1
     assert tour.door_panel(panel, 193) == (194, 3.0, 2.0)
+    # The game lights the recess. The darker patch on the opposite side of the bevel is a false match.
+    shallow = np.ones_like(panel)
+    shallow[:, 180] = 0.81
+    shallow[:, 184] = 1.8
+    shallow[:, 196] = 0.85
+    assert tour.door_panel(shallow, 190, bevel=True) == (196, 1.0, 1.0)
     # Median channel shares, not mean brightness or a ratio taken before the median.
     hair = np.array([[[1.0, 2.0, 1.0], [1.0, 2.0, 1.0], [1.0, 30.0, 1.0]]])
     np.testing.assert_allclose(tour.hair_sample(hair), (80 * 1.7152, 50))
     for fn, values in (
         (tour.door_panel, (np.ones_like(panel), 193)),
         (tour.door_panel, (panel, 182)),
+        (tour.door_panel, (shallow, 190)),
+        (tour.door_panel, (np.ones_like(panel), 190, True)),
         (tour.hair_sample, (np.zeros_like(hair),)),
         (tour.inn_patch, (dict(region, color_space="srgb"), hair_box)),
         (tour.inn_patch, (region, (100, 943, 2770, 1144))),
