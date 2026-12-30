@@ -3549,3 +3549,24 @@ G − B > 6). Replaying the same `repeat_pt` inputs through the kept list with t
 white gave a direct light from the blade in 1,752 of 1,752 updates containing it before the fix and
 zero after. The game light stayed on in every one. The other control, `start_pt`, caught the wrist.
 Verify the startup log precedes capture. A cold shader cache can take longer than the menu load.
+
+### First-frame scenery samples in Kalm (2026-12-30)
+
+Chapter 2 opening, PT Performance, 1920 × 1080 to 4K HDR, RR Auto requesting F, frame generation
+and limiter off. Five presents each for six cuts. Same floor and right boxes as in “The first frame
+in the inn”. Count pixels brighter than the next frame's neighbourhood by 0.05 / 0.10 PQ.
+The interval is between the second and third capture timestamps of cut five, including recording
+overhead. It is a warning about stalls, not an isolated GPU measurement.
+
+| Scenery rays | Floor | Right | Floor peak ΔPQ | Interval |
+|---|---:|---:|---:|---:|
+| One, before | 11624 / 1501 | 1533 / 531 | .283 | 33 ms |
+| Four throughout | 562 / 0 | 777 / 56 | .091 | 80 ms |
+| Four on the cut only | 622 / 74 | 973 / 202 | .169 | 79 ms |
+| One, repeat | 8028 / 508 | 1882 / 721 | .206 | 33 ms |
+
+In RecordPathIndirect the private trial raised one to four only for PT with since_cut zero
+and no test override. It reduced bright dots but left a broader change on the next frame
+(1044 floor pixels over 0.05 PQ against 16 and 47). Mean floor light fell from 4.40 to
+3.75 nits in five frames. Keep the normal budget pending cheaper tests. Hair in cut six
+stayed warm across all four starts. Five frames cannot rule out the later door jump.
