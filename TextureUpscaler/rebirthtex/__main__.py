@@ -10,37 +10,61 @@ import time
 from collections import deque
 from pathlib import Path
 
+from .cityhash import ue_hash
 from .game import package_path_from_file
+
+
+def inventory_rows(filename: str):
+    with open(filename, encoding="utf-8", newline="") as source:
+        for row in csv.DictReader(source):
+            if not row["error"] and row["path"].endswith(".uasset"):
+                yield row
+
+
+def selected_sizes(rows, wanted: set[int] | None = None) -> dict[str, int]:
+    # Matches the package identity used by the game and the IoStore writer.
+    seen = {}
+    sizes = {}
+    for row in rows:
+        path = package_path_from_file(row["path"])
+        key = ue_hash(path)
+        if wanted is not None and key not in wanted:
+            continue
+        width, height = int(row["width"]), int(row["height"])
+        metadata = (path, width, height, row.get("format"), row.get("export"))
+        if seen.setdefault(key, metadata) != metadata:
+            raise ValueError(f"Conflicting inventory rows for {path} and {seen[key][0]}")
+        sizes[path] = max(width, height)
+    return sizes
 
 
 def select(inventory_csv: str, pattern: str, min_size: int, max_size: int, suffix: str) -> list[str]:
     regex = re.compile(pattern)
-    out = []
-    for r in csv.DictReader(open(inventory_csv, encoding="utf-8")):
-        if r["error"] or not r["path"].endswith(".uasset"):
-            continue
-        name = r["path"].rsplit("/", 1)[1]
-        size = max(int(r["width"]), int(r["height"]))
-        if (
-            regex.search(r["path"])
-            and min_size <= size <= max_size
-            and name.endswith(suffix + ".uasset")
-            and r["format"] in ("PF_DXT1", "PF_BC7")
-        ):
-            out.append((size, package_path_from_file(r["path"])))
-    # Smallest first: those gain the most from upscaling, so an interrupted run still covers the best cases.
-    return [path for _size, path in sorted(set(out))]
+    sizes = selected_sizes(
+        r
+        for r in inventory_rows(inventory_csv)
+        if regex.search(r["path"])
+        and min_size <= max(int(r["width"]), int(r["height"])) <= max_size
+        and r["path"].endswith(suffix + ".uasset")
+        and r["format"] in ("PF_DXT1", "PF_BC7")
+    )
+    # Smallest first so an interrupted run covers the textures that gain most.
+    return sorted(sizes, key=lambda path: (sizes[path], path))
 
 
 def select_list(list_csv: str, inventory_csv: str) -> tuple[list[str], dict[str, int]]:
     """A per-texture selection: CSV with columns texture (package path) and factor (2 or 4)."""
-    sizes = {
-        package_path_from_file(r["path"]): max(int(r["width"]), int(r["height"]))
-        for r in csv.DictReader(open(inventory_csv, encoding="utf-8"))
-        if not r["error"]
-    }
-    factors = {r["texture"]: int(r["factor"]) for r in csv.DictReader(open(list_csv, encoding="utf-8"))}
-    # Smallest first, as in select().
+    selected = {}
+    with open(list_csv, encoding="utf-8", newline="") as source:
+        for row in csv.DictReader(source):
+            path, factor = row["texture"], row["factor"]
+            if factor is None or factor.strip() not in ("2", "4"):
+                raise ValueError(f"Expected factor 2 or 4 for {path}, got {factor!r}")
+            entry = (path, int(factor))
+            if selected.setdefault(ue_hash(path), entry) != entry:
+                raise ValueError(f"Conflicting texture list entries for {path}")
+    factors = dict(selected.values())
+    sizes = selected_sizes(inventory_rows(inventory_csv), set(selected))
     return sorted(factors, key=lambda p: (sizes.get(p, 0), p)), factors
 
 
@@ -49,7 +73,6 @@ def cmd_build(args: argparse.Namespace) -> None:
 
     validate_pack_name(args.mod_name)
     from .game import Game
-    from .pipeline import Pipeline, write_mod
 
     if args.list:
         packages, factors = select_list(args.list, args.inventory)
@@ -62,6 +85,8 @@ def cmd_build(args: argparse.Namespace) -> None:
         packages = [path for path in packages if path not in excluded]
         print(f"{len(excluded)} textures excluded by {args.exclude}", flush=True)
     print(f"{len(packages)} textures selected", flush=True)
+    from .pipeline import Pipeline, write_mod
+
     game = Game(args.paks)
     pipe = Pipeline(
         game,

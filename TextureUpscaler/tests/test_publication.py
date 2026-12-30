@@ -11,7 +11,7 @@ from unittest.mock import Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from rebirthtex import iostore_writer
-from rebirthtex.__main__ import main
+from rebirthtex.__main__ import main, select, select_list
 from rebirthtex.iostore_writer import write_container
 
 
@@ -28,6 +28,34 @@ class PublicationTests(unittest.TestCase):
 
     def snapshot(self):
         return {p.name: p.read_bytes() for p in self.root.iterdir()}
+
+    def test_chunk_identity_before_publication(self):
+        for extra in (bytes(12), bytes(11), bytes(13)):
+            with self.subTest(extra=extra), self.assertRaisesRegex(ValueError, "chunk ID"):
+                write_container(self.toc, 2, [*self.chunks, (extra, b"other", None)])
+            self.assertEqual(self.snapshot(), self.before)
+
+    def test_package_identity_and_factors(self):
+        inventory = self.root / "inventory.csv"
+        choices = self.root / "choices.csv"
+        header = "path,width,height,format,error\n"
+        row = "End/Content/Test_C.uasset,256,256,PF_BC7,\n"
+        inventory.write_text(header + row * 2)
+        self.assertEqual(select(str(inventory), ".", 1, 1024, "_C"), ["/Game/Test_C"])
+        for factor in (2, 4):
+            choices.write_text("texture,factor\n" + f"/Game/Test_C,{factor}\n" * 2)
+            self.assertEqual(select_list(str(choices), str(inventory)), (["/Game/Test_C"], {"/Game/Test_C": factor}))
+        for extra in ("/Game/Test_C,3", "/Game/Test_C,8", "/Game/Test_C,4", "/Game/test_C,2"):
+            choices.write_text(f"texture,factor\n/Game/Test_C,2\n{extra}\n")
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                select_list(str(choices), str(inventory))
+        choices.write_text("texture,factor\n/Game/Test_C,2\n")
+        for conflict in (row.replace("256", "512"), row.replace("Test", "test"), row.replace("BC7", "DXT1")):
+            inventory.write_text(header + row + conflict)
+            with self.assertRaisesRegex(ValueError, "Conflicting inventory"):
+                select(str(inventory), ".", 1, 1024, "_C")
+            with self.assertRaisesRegex(ValueError, "Conflicting inventory"):
+                select_list(str(choices), str(inventory))
 
     def test_invalid_output_name(self):
         from rebirthtex.__main__ import cmd_build

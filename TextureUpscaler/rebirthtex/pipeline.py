@@ -126,7 +126,9 @@ class Pipeline:
         return self.work_dir / "cache" / variant / f"{tex.pixel_format}-{tex.width}x{tex.height}-{name}"
 
     def process(self, package_path: str, factor: int = 2) -> tuple[Result, ResizedTexture | None]:
-        """Adds log2(factor) new top mips (factor 2: one mip at 2x; factor 4: mips at 4x and 2x)."""
+        """Add one top mip at 2x, or two at 4x and 2x."""
+        if factor not in (2, 4):
+            raise ValueError(f"Expected factor 2 or 4 for {package_path}, got {factor!r}")
         start = time.time()
         tp = self.game.load_texture(package_path)
         tex = tp.texture
@@ -205,6 +207,8 @@ def write_mod(out_dir: Path, mod_name: str, items) -> Path:
     def chunks():
         for package_path, r in items:
             package_id = ue_hash(package_path)
+            if package_id in entries:
+                raise ValueError(f"Duplicate package ID for {package_path}")
             entries[package_id] = r.store_entry
             relative = file_path_from_package(package_path)
             yield chunk_id(package_id, EXPORT_BUNDLE_DATA), r.package, relative + ".uasset"

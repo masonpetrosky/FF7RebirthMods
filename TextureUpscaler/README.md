@@ -56,6 +56,11 @@ py -3.15 -m venv .venv
     --model models\4x-PBRify-UpscalerV4.safetensors --match "_NIBL" --out out
 ```
 
+For per-texture scales use `--list` with a CSV containing `texture,factor`, for example
+`/Game/Example_C,4`. Supported factors are 2 and 4. Identical selections are processed once.
+Conflicting sizes, formats, exports, case variants or scale choices for one package stop the
+build before upscaling. The writer also checks chunk IDs before replacing any output.
+
 Keep the build output separate from the installed packs. Publication and switching share a per-pack lock.
 If another writer changes the destination during a build, inspect the output and any `.<pack>.rollback`
 directory before retrying. It can contain the previous files when automatic restoration would overwrite a newer file.

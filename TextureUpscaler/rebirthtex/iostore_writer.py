@@ -231,6 +231,7 @@ def _stream_container(
     utoc_path = Path(utoc_path)
     utoc_path.parent.mkdir(parents=True, exist_ok=True)
     ids: list[bytes] = []
+    seen_ids: set[bytes] = set()
     paths: list[str | None] = []
     blocks: list[tuple[int, int, int]] = []
     offsets: list[tuple[int, int]] = []
@@ -239,6 +240,9 @@ def _stream_container(
     written = 0
     with open(utoc_path.with_suffix(".ucas"), "wb") as ucas:
         for cid, data, path in chunks:
+            if len(cid) != 12 or cid in seen_ids:
+                raise ValueError(f"Invalid or duplicate chunk ID: {cid.hex()}")
+            seen_ids.add(cid)
             ids.append(cid)
             paths.append(path)
             offsets.append((virtual, len(data)))
