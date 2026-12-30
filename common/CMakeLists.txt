@@ -19,6 +19,10 @@ add_executable(background_test tests/background_test.cpp background.hpp)
 target_include_directories(background_test PRIVATE ..)
 target_compile_options(background_test PRIVATE /W4 /permissive- /utf-8)
 
+add_executable(ini_float_test tests/ini_float_test.cpp)
+target_include_directories(ini_float_test PRIVATE ..)
+target_compile_options(ini_float_test PRIVATE /W4 /permissive- /utf-8)
+
 # A game that crashes while it closes ends by itself (closing_fault.hpp).
 add_executable(closing_fault_test tests/closing_fault_test.cpp closing_fault.hpp)
 target_include_directories(closing_fault_test PRIVATE ..)

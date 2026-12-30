@@ -15,6 +15,7 @@
   'build\RayTracing\capture_state_test.exe',
   'build\RayTracing\device_startup_test.exe',
   'build\RayTracing\wind_views_test.exe',
+  'build\common\ini_float_test.exe',
   'build\common\background_test.exe',
   'build\common\closing_fault_test.exe',
   'build\common\pipeline_recipe_test.exe',

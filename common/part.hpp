@@ -12,6 +12,7 @@
 #include <string>
 
 #include "common/background.hpp"
+#include "common/ini_float.hpp"
 
 namespace ff7r {
 
@@ -78,13 +79,11 @@ struct Part {
                       });
   }
 
-  // `fallback` when the key is missing or not a finite number.
+  // Accept one finite number surrounded by optional whitespace. Comments belong on their own lines.
   float ReadIniFloat(const wchar_t* key, float fallback) const {
-    wchar_t text[32] = {};
-    GetPrivateProfileStringW(section.c_str(), key, L"", text, 32, ini.c_str());
-    wchar_t* end = nullptr;
-    const float value = wcstof(text, &end);
-    return end != text && std::isfinite(value) ? value : fallback;
+    wchar_t text[128] = {};
+    const auto length = GetPrivateProfileStringW(section.c_str(), key, L"", text, 128, ini.c_str());
+    return ParseIniFloat(text, length, fallback);
   }
 
   // With two decimals.

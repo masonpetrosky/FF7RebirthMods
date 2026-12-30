@@ -24,6 +24,11 @@ int main() {
   ff7rt::addon::DeviceStartup<int> startup;
   int device = 0, other = 0;
   using namespace ff7rt::addon;
+  ProbeHealthHistory<uint32_t, 2> health{{42, 43}, 2, 1, 20, 8, 75, 32, 3.5, 4.5};
+  health.Reset();
+  if (health.before[0] || health.before[1] || health.before_count || health.before_next || health.after ||
+      health.runs || health.lines || health.learnt || health.usual != 0 || health.usual_ours != 0)
+    return 43;
   CascadeHistory cascades;
   const auto initial = cascades.Take();
   cascades.Observe({5000, 0.5f});

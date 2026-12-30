@@ -67,7 +67,7 @@ namespace {
 // display's peak): each frame the GPU finished into the log's window, and a line a frame from kHealthBefore frames
 // before one whose light at the sampled pixels is past 2.5x the frames' before, by itself and over the picture's
 // white, to kHealthAfter frames after the last such, so the lines show which term rose first: at most kHealthRuns
-// runs a game start, each at most kHealthLines lines (posted: Part::Log). After a cut kHealthLearns frames say what is
+// runs per device, each at most kHealthLines lines (posted: Part::Log). After a cut kHealthLearns frames say what is
 // usual there: another place has another light.
 constexpr uint32_t kHealthBefore = 60, kHealthAfter = 120, kHealthRuns = 8, kHealthLines = 900, kHealthLearns = 32;
 
@@ -85,11 +85,11 @@ std::string HealthLine(const ff7rt::probes::Health& h, const char* when) {
   return line;
 }
 
+ProbeHealthHistory<ff7rt::probes::Health, kHealthBefore> health_history;
+
 void NoteHealth() {
-  static ff7rt::probes::Health before[kHealthBefore];
-  static uint32_t before_count = 0, before_next = 0, after = 0, runs = 0, lines = 0, learnt = 0;
-  // The frames' light a pixel over the picture's white, and in nits, blended over ~32 frames outside a run.
-  static double usual = 0, usual_ours = 0;
+  std::lock_guard lock(g_health_mutex);
+  auto& [before, before_count, before_next, after, runs, lines, learnt, usual, usual_ours] = health_history;
   if (g_since_cut.load(std::memory_order_relaxed) < kHealthLearns) learnt = 0;
   ff7rt::probes::Health h;
   while (ff7rt::probes::ReadHealth(&h)) {
@@ -99,7 +99,6 @@ void NoteHealth() {
         h.pixels >= 256 && learnt >= kHealthLearns && ratio > 0.5 && ratio > 2.5 * usual && ours > 2.5 * usual_ours;
     const bool begins = jumped && after == 0 && runs < kHealthRuns;
     {
-      std::lock_guard lock(g_health_mutex);
       HealthWindow& w = g_health_window;
       ++w.frames;
       w.runs += begins ? 1 : 0;
@@ -298,6 +297,7 @@ void ResetIndirectHistory() {
   camera_sample = {};
   whereabouts = {};
   g_health_window = {};
+  health_history.Reset();
   g_mist_seen = {};
 }
 

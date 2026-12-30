@@ -7,6 +7,16 @@
 #include <mutex>
 
 namespace ff7rt::addon {
+// The diagnostic ring, learned brightness and remaining reporting budget all belong to one device.
+template <class Sample, uint32_t Capacity>
+struct ProbeHealthHistory {
+  Sample before[Capacity]{};
+  uint32_t before_count = 0, before_next = 0, after = 0, runs = 0, lines = 0, learnt = 0;
+  double usual = 0, usual_ours = 0;
+
+  void Reset() { *this = {}; }
+};
+
 // The level shadow pass precedes the cascades. Use the farthest valid fade
 // from the last frame that supplied one, falling back to the observed default.
 class CascadeHistory {

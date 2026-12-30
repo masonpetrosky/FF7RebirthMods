@@ -408,7 +408,7 @@ void ConfigurePatches() {
   g_interpolated_characters = g_part.ReadIniInt(L"InterpolatedCharacters", 64);
   g_jitter_phases = g_part.ReadIniInt(L"JitterPhases", 32);
   g_jitter_key = g_part.ReadIniInt(L"JitterKey", VK_F5);
-  g_extra_mip_bias = g_part.ReadIniFloat(L"ExtraMipBias", 0.0f);  // 0: the game's bias
+  g_extra_mip_bias = std::clamp(g_part.ReadIniFloat(L"ExtraMipBias", 0.0f), -2.0f, 0.0f);  // 0: the game's bias
   g_mip_bias_key = g_part.ReadIniInt(L"MipBiasKey", VK_END);
   g_balanced_step = g_part.ReadIniInt(L"BalancedStep", 1) != 0;
 }
@@ -464,7 +464,7 @@ void PatchControls() {
         "Performance mode. NVIDIA's DLSS guide asks for one level more (-1 here).");
     static float pending = NAN;
     if (std::isnan(pending)) pending = g_extra_mip_bias;
-    ImGui::SliderFloat("Extra mip bias", &pending, -2.0f, 0.0f, "%.2f");
+    ImGui::SliderFloat("Extra mip bias", &pending, -2.0f, 0.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
     const bool edited = ImGui::IsItemDeactivatedAfterEdit();
     ImGui::SetItemTooltip(
         "Saved as ExtraMipBias in the ini. At 0 the add-on leaves the game's code alone from the\n"
