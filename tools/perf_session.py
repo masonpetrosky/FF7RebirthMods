@@ -181,8 +181,12 @@ def bring_game_to_front():
 
 
 def game_running():
-    out = subprocess.run(["tasklist", "/FI", f"IMAGENAME eq {GAME}", "/NH"], capture_output=True, text=True).stdout
-    return GAME in out.lower()
+    result = subprocess.run(
+        ["tasklist", "/FI", f"IMAGENAME eq {GAME}", "/NH"], capture_output=True, text=True, check=True
+    )
+    if not result.stdout.strip():
+        raise RuntimeError("Could not verify game status")
+    return GAME in result.stdout.lower()
 
 
 def modifiers_held():

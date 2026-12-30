@@ -58,6 +58,7 @@ import tempfile
 import time
 import winreg
 import xml.etree.ElementTree as ET
+from contextlib import contextmanager
 from ctypes import wintypes
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -134,11 +135,19 @@ def now():
     return time.strftime("%H:%M:%S")
 
 
+def process_ids(image):
+    result = subprocess.run(
+        ["tasklist", "/FI", f"IMAGENAME eq {image}", "/NH", "/FO", "CSV"], capture_output=True, text=True, check=True
+    )
+    if not result.stdout.strip():
+        raise RuntimeError(f"Could not verify process list for {image}")
+    return sorted(
+        int(line.split('","')[1]) for line in result.stdout.splitlines() if line.lower().startswith(f'"{image.lower()}"')
+    )
+
+
 def game_pids():
-    out = subprocess.run(
-        ["tasklist", "/FI", f"IMAGENAME eq {GAME}", "/NH", "/FO", "CSV"], capture_output=True, text=True
-    ).stdout
-    return sorted(int(line.split('","')[1]) for line in out.splitlines() if line.lower().startswith(f'"{GAME}"'))
+    return process_ids(GAME)
 
 
 def process_created(pid):
@@ -158,6 +167,39 @@ def handle_created(handle):
     if not done:
         return None
     return ((times[0].dwHighDateTime << 32) | times[0].dwLowDateTime) / 1e7 - 11644473600.0
+
+
+class SessionBusy(RuntimeError):
+    """A different automation session owns the save profile."""
+
+
+@contextmanager
+def session_lock():
+    """Windows mutexes are reentrant on the owning thread and released after a crash."""
+    api = ctypes.WinDLL("kernel32", use_last_error=True)
+    api.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
+    api.CreateMutexW.restype = wintypes.HANDLE
+    api.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    api.WaitForSingleObject.restype = wintypes.DWORD
+    api.ReleaseMutex.argtypes = api.CloseHandle.argtypes = [wintypes.HANDLE]
+    # Independent checkouts can manage the same profile. Use the profile roots, not the checkout.
+    identity = os.pathsep.join(os.path.normcase(os.path.abspath(p)) for p in SAVE_FOLDERS)
+    name = "Local\\FF7RebirthMods-" + hashlib.sha256(identity.encode()).hexdigest()
+    handle = api.CreateMutexW(None, False, name)
+    if not handle:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        result = api.WaitForSingleObject(handle, 0)
+        if result == 258:
+            raise SessionBusy("Another game session is changing the profile. No action taken.")
+        if result not in (0, 0x80):  # WAIT_OBJECT_0 or WAIT_ABANDONED
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            yield
+        finally:
+            api.ReleaseMutex(handle)
+    finally:
+        api.CloseHandle(handle)
 
 
 def read_marker():
@@ -249,11 +291,10 @@ def launches_asked(marker):
 def steam_started():
     """When the running Steam began, seconds since 1970 (None when it does not run; the log's times are whole
     seconds, hence the second's grace where it is asked)."""
-    out = subprocess.run(
-        ["tasklist", "/FI", "IMAGENAME eq steam.exe", "/NH", "/FO", "CSV"], capture_output=True, text=True
-    ).stdout
-    pids = [int(line.split('","')[1]) for line in out.splitlines() if line.lower().startswith('"steam.exe"')]
+    pids = process_ids("steam.exe")
     times = [created for pid in pids if (created := process_created(pid)) is not None]
+    if pids and not times:
+        raise RuntimeError("Could not verify Steam's start time. Retry after checking Steam.")
     return min(times) if times else None
 
 
@@ -432,6 +473,8 @@ def put_back_saves(kept, staged_slot=None):
     for path, expected in kept.items():
         if digest(os.path.join(SAVES_KEPT, os.path.basename(path))) != expected:
             raise RuntimeError("Backup mismatch. Preserving the session marker and current saves.")
+    if game_running():
+        raise RuntimeError("Game started during backup verification. Recovery still pending.")
     for path in sorted(paths):
         name = os.path.basename(path)
         if os.path.lexists(path + ".ff7restore"):
@@ -669,6 +712,7 @@ def prepare_replay(args, previous):
     return saves
 
 
+@session_lock()
 def start(args):
     if game_running():
         print(
@@ -681,8 +725,11 @@ def start(args):
     if held_for_answer(held):
         print(f"{held_note(held)}: nothing started")
         return 1
+    if launch_pending(previous):
+        print("Steam can still start the previous session. Nothing started.")
+        return 1
     started = time.time()
-    if read_marker().get("saves"):
+    if previous.get("saves"):
         print(f"previous session's saves pending in {SAVES_KEPT}: nothing started")
         return 1
     saves = prepare_replay(args, previous)
@@ -767,9 +814,23 @@ def exit_crash(asked):
     return 0
 
 
+def launch_pending(marker):
+    # Steam may still be starting up before the first line appears in its log.
+    asked = marker.get("asked", [])
+    if not asked:
+        return False
+    if coming(marker):
+        return True
+    return not marker.get("games") and time.time() - asked[-1] <= ASKED_TO and not launches_asked({"asked": asked[-1:]})
+
+
+@session_lock()
 def settle_saves():
     """The save files put back once this script has closed its game; the marker then forgets them."""
     marker = read_marker()
+    if launch_pending(marker) or game_running():
+        print("Game running or Steam launch pending. Preserved the recovery marker and backup. Retry close later.")
+        return False
     kept = marker.pop("saves", None)
     if kept is not None:
         staged_slot = marker.pop("staged_slot", None)
@@ -778,6 +839,7 @@ def settle_saves():
         if any(restored.get(path) != expected for path, expected in kept.items()):
             raise RuntimeError("Save verification failed. Preserving the recovery marker.")
         write_marker(marker)
+    return True
 
 
 def write_dump(pid):
@@ -817,17 +879,20 @@ def force_close(process):
     )
     if running:
         return 1
-    settle_saves()
+    if not settle_saves():
+        return 1
     return 4  # the run failed even when recovery succeeded
 
 
+@session_lock()
 def close(args):
     if not game_running():
         launch = under_way(read_marker())
         print("the game is not running" + (steam_note(launch) if launch else ""))
         if read_marker().get("saves"):
             if args.put_back:  # the session's game ended by itself (a crash) and no one played since
-                settle_saves()
+                if launch or not settle_saves():
+                    return 1
                 if session_crashed():
                     return 3
             else:
@@ -852,7 +917,8 @@ def close(args):
     while time.time() < end:
         if not game_running():
             print(f"{now()} the game closed")
-            settle_saves()
+            if not settle_saves():
+                return 1
             log = log_since(asked)
             fault = CLOSING_FAULT.search(log)
             if fault:
@@ -903,7 +969,10 @@ def main():
     args = parser.parse_args()
     if args.command == "start" and args.load_row is not None and (args.title or not 1 <= abs(args.load_row) <= 100):
         parser.error("--load-row needs a nonzero row in -100..100 and cannot be combined with --title")
-    sys.exit({"start": start, "close": close, "status": status}[args.command](args))
+    try:
+        sys.exit({"start": start, "close": close, "status": status}[args.command](args))
+    except SessionBusy as error:
+        sys.exit(str(error))
 
 
 if __name__ == "__main__":

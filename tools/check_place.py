@@ -435,6 +435,7 @@ def trial_build(folder, addon):
         print("Restored installed add-on", flush=True)
 
 
+@game.session_lock()
 def replay(
     folder,
     save,
@@ -451,8 +452,9 @@ def replay(
     another part's as "SECTION/KEY". `load_row`: another row of the game's list than the save's own.
     `own_window()`: whether the session opened ReShade's window itself, whose pages write what is clicked into the ini:
     the whole file goes back then."""
-    if game.game_running() or game.read_marker().get("saves"):
-        sys.exit("Game running or saves from a previous session still pending")
+    marker = game.read_marker()
+    if game.game_running() or marker.get("saves") or game.launch_pending(marker):
+        sys.exit("Game running or previous launch or save recovery pending")
     folder.mkdir(parents=True)
     with trial_build(folder, addon):
         return _replay(folder, save, run, settings, record_load, load_row, own_window, device_profile)

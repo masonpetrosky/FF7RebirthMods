@@ -2,6 +2,7 @@
 
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -11,6 +12,18 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import game
+
+
+def competing_runner(root):
+    # A different process and the same temporary profile, between backup and publication.
+    game.SAVE_FOLDERS = [str(root / "Steam")]
+    game.SAVES_KEPT = str(root / "kept")
+    game.MARKER = str(root / "rival.json")
+    with patch.object(game, "game_running", return_value=False), patch.object(game.os, "startfile", create=True):
+        args = SimpleNamespace(save=None, put_back=True)
+        for operation in (lambda: game.start(args), lambda: game.close(args), game.settle_saves):
+            with TestCase().assertRaises(game.SessionBusy):
+                operation()
 
 
 def test_save_recovery(root):
@@ -47,7 +60,21 @@ def test_save_recovery(root):
         with patch.object(game.os, "replace", side_effect=PermissionError), raises(PermissionError):
             game.write_marker({"asked": [1]})
         assert game.read_marker() == {"asked": []}
-        with patch.object(game, "bring_save", side_effect=OSError), raises(OSError):
+        original_keep = game.keep_saves
+
+        def compete_after_backup():
+            originals = original_keep()
+            first.write_bytes(b"later write")
+            subprocess.run([sys.executable, __file__, str(root)], timeout=20, check=True)
+            assert backup.read_bytes() == b"A"
+            first.write_bytes(b"A")
+            return originals
+
+        with (
+            patch.object(game, "keep_saves", side_effect=compete_after_backup),
+            patch.object(game, "bring_save", side_effect=OSError),
+            raises(OSError),
+        ):
             game.start(SimpleNamespace(save="test"))
         kept = game.read_marker()["saves"]
         assert kept == game.save_files()
@@ -91,7 +118,32 @@ def test_save_recovery(root):
             assert game.start(args) == 1  # A launch request that times out still needs full recovery.
             launch.assert_called_once_with(game.STEAM_URL)
             assert args.load_row == 1 and game.read_marker()["staged_slot"]["digest"] == game.digest(source)
-            game.settle_saves()
+            pending = game.read_marker()
+            close = SimpleNamespace(put_back=True)
+            with patch.object(game, "launches_asked", return_value=[]):
+                assert game.close(close) == 1  # Steam has not written its first line yet.
+            with patch.object(game, "coming", return_value=True):
+                assert game.close(close) == 1  # Still pending or within the grace period.
+            assert game.read_marker() == pending
+            first.write_bytes(b"delayed game")
+            with (
+                patch.object(game, "launch_pending", return_value=False),
+                patch.object(game, "game_running", side_effect=[False, True]),
+            ):
+                assert game.close(close) == 1
+            with (
+                patch.object(game, "launch_pending", return_value=False),
+                patch.object(game, "game_running", side_effect=[False, False, True]),
+                raises(RuntimeError),
+            ):
+                game.close(close)
+            assert first.read_bytes() == b"delayed game" and game.read_marker() == pending
+            with (
+                patch.object(game, "launch_pending", return_value=False),
+                patch.object(game, "session_crashed", return_value=False),
+            ):
+                assert game.close(close) == 0
+            assert first.read_bytes() == ticks and "saves" not in game.read_marker()
             assert game.save_files() == {str(first): game.digest(first)}
 
         first.write_bytes(b"A")
@@ -170,6 +222,9 @@ def test_save_recovery(root):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 2:
+        competing_runner(Path(sys.argv[1]))
+        sys.exit(0)
     with tempfile.TemporaryDirectory(prefix="save_recovery_") as directory:
         test_save_recovery(directory)
     print("Save recovery tests passed")

@@ -66,8 +66,10 @@ def restore(launcher):
     return not left
 
 
+@game.session_lock()
 def run(args):
-    if game.game_running() or game.read_marker().get("saves") or hooks_off():
+    marker = game.read_marker()
+    if game.game_running() or marker.get("saves") or game.launch_pending(marker) or hooks_off():
         sys.exit("Game running, or a session before this one has not been cleaned up")
     args.folder.mkdir(parents=True)
     planned = drive.planned_steps(args.steps)
