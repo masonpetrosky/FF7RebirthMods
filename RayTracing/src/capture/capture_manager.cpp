@@ -480,11 +480,8 @@ void Manager::Impl::AtPresent(const float* to_sun) {
   std::erase_if(kept_lists_, [&](const auto& kl) { return frame_ - kl.second.kept >= 2 * kDrawBlockPresents; });
   if (draws_wanted_) ++draw_frames_;
   ++frame_;
-  most_builds_ = std::max(most_builds_, builds_this_frame_);
-  first_build_.Advance();
-  builds_this_frame_ = 0;
+  builds_.Advance();
   uv_bytes_this_frame_ = 0;
-  triangles_this_frame_ = 0;
   for (auto& [submitted_to, q] : queues_) {
     if (q.submitted.empty()) continue;
     ++q.value;

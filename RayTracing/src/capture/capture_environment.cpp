@@ -440,30 +440,11 @@ void Manager::Impl::RecordCut(ID3D12GraphicsCommandList* list, Group& g, ListWor
 // The wanted prefabs' BLASes, first generations before rebuilds (each the longest waiting first), within the frame's
 // budget. Each build has its own scratch range, given back once the slot is read.
 void Manager::Impl::RecordBlas(ID3D12GraphicsCommandList* list, ListWork* work) {
-  if (first_build_.Reserved(builds_this_frame_)) {
-    if (environment_first_ == frame_) environment_first_ = frame_ + 1;
-    return;
-  }
-  const auto over_budget = [&](uint64_t triangles) {
-    return builds_this_frame_ != 0 && (builds_this_frame_ >= settings_.blas_builds_per_frame ||
-                                       triangles_this_frame_ + triangles > settings_.blas_triangles_per_frame);
-  };
-  // While the game lights a view every frame, reserve the first build for the light's draw
-  // batch. Its own close can spend the rest. A missed light costs at most one present.
-  if (light_batch_frame_ != kNoFrame && light_batch_frame_ + 1 == frame_ && environment_first_ != frame_ &&
-      settings_.frame_scene && scene_on_)
-    return;
-  if (over_budget(0) &&
-      (light_batch_frame_ != frame_ || environment_built_ == frame_ || environment_first_ == frame_ + 1))
-    return;
+  if (!builds_.CheckEnvironment(settings_.frame_scene && scene_on_)) return;
   std::vector<Group*> due;
   for (auto& [fp, g] : groups_)
     if (g.next.stage == Stage::kBuild && g.next.planned && g.next.unrecorded != 0) due.push_back(&g);
-  if (due.empty()) return;
-  if (over_budget(0)) {
-    environment_first_ = frame_ + 1;
-    return;
-  }
+  if (due.empty() || !builds_.CanBuildEnvironment(0)) return;
   std::sort(due.begin(), due.end(), [](const Group* x, const Group* y) {
     const bool x_rebuild = x->active.stage == Stage::kComplete, y_rebuild = y->active.stage == Stage::kComplete;
     return x_rebuild != y_rebuild ? !x_rebuild : x->next.started < y->next.started;
@@ -491,9 +472,7 @@ void Manager::Impl::RecordBlas(ID3D12GraphicsCommandList* list, ListWork* work) 
         geometries.push_back({soup + uint64_t{n.decode.soup.At(n.bases[m])} * 36, n.triangles[m]});
         triangles += n.triangles[m];
       }
-      if (over_budget(triangles)) {
-        // A large prefab must still get the first-build exception even under continuous draw work.
-        if (light_batch_frame_ == frame_ && environment_built_ != frame_) environment_first_ = frame_ + 1;
+      if (!builds_.CanBuildEnvironment(triangles)) {
         stop = true;
         break;
       }
@@ -551,9 +530,7 @@ void Manager::Impl::RecordBlas(ID3D12GraphicsCommandList* list, ListWork* work) 
       --n.unrecorded;
       slots_[slot].builds.push_back({g.fingerprint, n.serial, p});
       slots_[slot].scratch.push_back(scratch);
-      ++builds_this_frame_;
-      triangles_this_frame_ += triangles;
-      environment_built_ = frame_;
+      builds_.RecordEnvironment(triangles);
       stats_.blas_triangles += triangles;
       ++recorded;
     }

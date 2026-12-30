@@ -61,15 +61,17 @@
     }
     State.Store2(kMovingSnapshotAt + id * 8, State.Load2(kMovingLightAt + id * 8));
   }
+  bool complete = true;
   if (id < kBounceSlots) {
-    ResolvePoint(id, kBouncePointsAt + id * 16);
+    uint unused;
+    complete = ResolvePoint(id, kBouncePointsAt + id * 16, unused);
     State.Store(kPointRanksAt + id * 4, 0);
   }
   bool live = false;
   const bool work = ProbesWork() || (bounce_flags & kBounceAgeByFrame) != 0;
-  if (work && id < kBounceSlots && State.Load(kBounceKeysAt + id * 4) != 0) {
+  if ((work || !complete) && id < kBounceSlots && State.Load(kBounceKeysAt + id * 4) != 0) {
     const uint idle = (BounceClock() - State.Load(kBounceAskedAt + id * 4)) & 0xFFFFu;
-    if (idle > ((bounce_flags & kBounceForgetSoon) != 0 ? kBounceKeepFrames : kBounceForgetFrames)) {
+    if (!complete || idle > ((bounce_flags & kBounceForgetSoon) != 0 ? kBounceKeepFrames : kBounceForgetFrames)) {
       State.Store(kBounceKeysAt + id * 4, 0);
       State.Store2(kBounceLightAt + id * 8, uint2(0, 0));
       State.Store2(kBounceNextAt + id * 8, uint2(0, 0));

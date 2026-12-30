@@ -514,7 +514,7 @@ bool Manager::Impl::AtLightDraw(ID3D12GraphicsCommandList* list, ListWork* work,
     {
       const CpuTimer part(&stats_.cpu_ns[kCpuLightBatch]);
       RecordKeptDraws(list, work, view_key, false, &stats_.batches_sun);
-      light_batch_frame_ = frame_;
+      builds_.NoteLighting();
     }
     gpu_crash::Mark(list, gpu_crash::Marker::kLightScene);
     const CpuTimer scene_part(&stats_.cpu_ns[kCpuLightScene]);

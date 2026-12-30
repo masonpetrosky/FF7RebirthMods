@@ -1,6 +1,7 @@
 // Draw grouping, BLAS scheduling and rollback. Command emission lives in capture_draws.cpp.
 // SPDX-License-Identifier: MIT
 #include <algorithm>
+#include <type_traits>
 
 #include "capture/capture.hpp"
 #include "capture/capture_internal.hpp"
@@ -171,8 +172,7 @@ bool Manager::Impl::PendingBuild(Shape& shape, uint32_t slot) {
 
 template <class Shape>
 void Manager::Impl::AccountBuild(Shape& shape, uint32_t slot, uint64_t key, uint32_t triangles, uint64_t period) {
-  ++builds_this_frame_;
-  triangles_this_frame_ += triangles;
+  builds_.RecordDraw(triangles);
   // Spread maintenance for shapes that first appeared together.
   shape.rebuild_after = static_cast<uint32_t>(period + (shape.built == 0 ? (key >> 17) % period : 0));
   shape.uses = 0;
@@ -250,6 +250,52 @@ void Manager::Impl::PlanCharacters(Occurrences& occ, uint32_t slot) {
   }
 }
 
+// A replacement must leave the previous BLAS intact for earlier lists.
+// Only a never-used allocation can be built in place. On allocation failure
+// defer maintenance, but never draw changed geometry with an incompatible BLAS.
+template <class Shape>
+bool Manager::Impl::PrepareBuild(Shape& shape, DrawItem& item, bool changed, bool skinned) {
+  const auto& info = shape.prebuild;
+  const bool stands = shape.built != 0 && shape.blas.bytes != 0;
+  if (item.work == DrawWork::kBuild && (stands || shape.blas.bytes < info.ResultDataMaxSizeInBytes)) {
+    Range room;
+    if (RoomForBlas(info.ResultDataMaxSizeInBytes, &room)) {
+      if (stands) {
+        if (shape.prior.bytes != 0) blas_alloc_.Free(shape.prior, frame_);
+        shape.prior = shape.blas;
+        if constexpr (std::is_same_v<Shape, Character>) {
+          shape.prior_signature = shape.signature;
+        } else {
+          shape.prior_opaque = shape.opaque;
+          shape.prior_triangles = shape.triangles;
+        }
+      } else if (shape.blas.bytes != 0) {
+        blas_alloc_.Free(shape.blas, frame_);
+      }
+      shape.blas = room;
+      item.fresh = true;
+    } else if (changed) {
+      if (shape.blas.bytes != 0) blas_alloc_.Free(shape.blas, frame_);
+      shape.blas = Range{};
+      UndoBuild(shape, false);
+      return false;
+    } else {
+      shape.uses = 0;
+      item.work = skinned ? DrawWork::kRefit : DrawWork::kKeep;
+      if (!skinned) return true;
+    }
+  }
+  const bool build = item.work == DrawWork::kBuild;
+  const uint64_t scratch = build ? info.ScratchDataSizeInBytes : info.UpdateScratchDataSizeInBytes;
+  if (scratch > accel::ScratchTurns::Room(scratch_bytes_)) {
+    ++stats_.draws_no_room;
+    if (build) UndoBuild(shape, item.fresh);
+    return false;
+  }
+  item.scratch.bytes = static_cast<uint32_t>((std::max<uint64_t>(scratch, 256) + 255) & ~uint64_t{255});
+  return true;
+}
+
 void Manager::Impl::ScheduleCharacters(uint32_t slot, D3D12_GPU_VIRTUAL_ADDRESS soup_va) {
   using Work = DrawWork;
   using Item = DrawItem;  // its `taken`: d.CharacterKey()
@@ -271,9 +317,7 @@ void Manager::Impl::ScheduleCharacters(uint32_t slot, D3D12_GPU_VIRTUAL_ADDRESS 
     const uint32_t triangles = it.triangles;
     const bool masked = !it.opaque;
     const bool due = c.uses >= c.rebuild_after;
-    const DrawBudget budget{builds_this_frame_, settings_.blas_builds_per_frame, triangles_this_frame_,
-                            settings_.blas_triangles_per_frame};
-    it.work = budget.Schedule(first_build_, {it.key, ShapeKind::kCharacter}, triangles, it.prior, changed, due, true);
+    it.work = builds_.Plan({it.key, ShapeKind::kCharacter}, triangles, it.prior, changed, due, true);
     if (it.work == Work::kWait) {
       stats_.sections_waiting += it.member_count;
       it.skip = true;
@@ -290,7 +334,7 @@ void Manager::Impl::ScheduleCharacters(uint32_t slot, D3D12_GPU_VIRTUAL_ADDRESS 
         room = RoomForSection(slots, &s.soup);
       }
       if (!room) {
-        UndoCharacterBuild(c, false);
+        UndoBuild(c, false);
         it.skip = true;
         continue;
       }
@@ -317,40 +361,10 @@ void Manager::Impl::ScheduleCharacters(uint32_t slot, D3D12_GPU_VIRTUAL_ADDRESS 
       device5_->GetRaytracingAccelerationStructurePrebuildInfo(&it.inputs, &c.prebuild);
       c.prebuild_signature = signature;
     }
-    const D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO& info = c.prebuild;
-    if (it.work == Work::kBuild) {  // as a section's (below)
-      const bool stands = c.built != 0 && c.blas.bytes != 0;
-      Range room;
-      if (!stands && c.blas.bytes >= info.ResultDataMaxSizeInBytes) {
-      } else if (RoomForBlas(info.ResultDataMaxSizeInBytes, &room)) {
-        if (stands) {
-          if (c.prior.bytes != 0) blas_alloc_.Free(c.prior, frame_);
-          c.prior = c.blas;
-          c.prior_signature = c.signature;
-        } else if (c.blas.bytes != 0) {
-          blas_alloc_.Free(c.blas, frame_);
-        }
-        c.blas = room;
-        it.fresh = true;
-      } else if (changed) {
-        if (c.blas.bytes != 0) blas_alloc_.Free(c.blas, frame_);
-        c.blas = Range{};
-        UndoCharacterBuild(c, false);
-        it.skip = true;
-        continue;
-      } else {
-        c.uses = 0;
-        it.work = Work::kRefit;
-      }
-    }
-    const uint64_t scratch = it.work == Work::kBuild ? info.ScratchDataSizeInBytes : info.UpdateScratchDataSizeInBytes;
-    if (scratch > accel::ScratchTurns::Room(scratch_bytes_)) {
-      ++stats_.draws_no_room;
-      if (it.work == Work::kBuild) UndoCharacterBuild(c, it.fresh);
+    if (!PrepareBuild(c, it, changed, true)) {
       it.skip = true;
       continue;
     }
-    it.scratch.bytes = static_cast<uint32_t>((std::max<uint64_t>(scratch, 256) + 255) & ~uint64_t{255});
     if (it.work == Work::kBuild) {
       AccountBuild(c, slot, it.key, triangles, std::max<uint32_t>(settings_.character_rebuild_frames, 1));
       c.signature = signature;
@@ -431,9 +445,7 @@ void Manager::Impl::ScheduleSections(Occurrences& occ, uint32_t slot, D3D12_GPU_
       continue;
     }
     it.prior = pending;
-    const DrawBudget budget{builds_this_frame_, settings_.blas_builds_per_frame, triangles_this_frame_,
-                            settings_.blas_triangles_per_frame};
-    it.work = budget.Schedule(first_build_, {key, ShapeKind::kSection}, triangles, it.prior, changed, due, d.skinned);
+    it.work = builds_.Plan({key, ShapeKind::kSection}, triangles, it.prior, changed, due, d.skinned);
     if (it.work == Work::kWait) {
       ++stats_.sections_waiting;
       continue;
@@ -469,48 +481,9 @@ void Manager::Impl::ScheduleSections(Occurrences& occ, uint32_t slot, D3D12_GPU_
         s.prebuild_key = prebuild_key;
         s.prebuild = known->second;
       }
-      const D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO& info = s.prebuild;
-      // Built again: into a range of its own, the BLAS before kept as the prior for the lists that close before this
-      // one is submitted (instances written before also keep a BLAS of their own opacity, as their IDs say). Built
-      // first (or after a failed build): into its range when that is big enough (no list takes it meanwhile). Without
-      // room one that is only due keeps the BLAS it has until its turn comes again. (Until 2026-12-25 it was given up
-      // for the room first, and what was drawn stood without it for a while in every period.)
-      if (it.work == Work::kBuild) {
-        const bool stands = s.built != 0 && s.blas.bytes != 0;
-        Range room;
-        if (!stands && s.blas.bytes >= info.ResultDataMaxSizeInBytes) {
-        } else if (RoomForBlas(info.ResultDataMaxSizeInBytes, &room)) {
-          if (stands) {
-            if (s.prior.bytes != 0) blas_alloc_.Free(s.prior, frame_);
-            s.prior = s.blas;
-            s.prior_opaque = s.opaque;
-            s.prior_triangles = s.triangles;
-          } else if (s.blas.bytes != 0) {
-            blas_alloc_.Free(s.blas, frame_);
-          }
-          s.blas = room;
-          it.fresh = true;
-        } else if (changed) {
-          if (s.blas.bytes != 0) blas_alloc_.Free(s.blas, frame_);
-          s.blas = Range{};
-          UndoBuild(s, false);
-          continue;
-        } else {
-          s.uses = 0;
-          it.work = d.skinned ? Work::kRefit : Work::kKeep;
-        }
-      }
+      if (!PrepareBuild(s, it, changed, d.skinned)) continue;
     }
     if (it.work != Work::kKeep) {
-      const D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO& info = s.prebuild;
-      const uint64_t scratch =
-          it.work == Work::kBuild ? info.ScratchDataSizeInBytes : info.UpdateScratchDataSizeInBytes;
-      if (scratch > accel::ScratchTurns::Room(scratch_bytes_)) {
-        ++stats_.draws_no_room;
-        if (it.work == Work::kBuild) UndoBuild(s, it.fresh);  // built when there is room
-        continue;
-      }
-      it.scratch.bytes = static_cast<uint32_t>((std::max<uint64_t>(scratch, 256) + 255) & ~uint64_t{255});
       if (it.work == Work::kBuild) {
         const uint64_t period =
             d.skinned ? std::max<uint32_t>(settings_.character_rebuild_frames, 1) : kPropRefreshFrames;
@@ -560,7 +533,7 @@ bool Manager::Impl::RestoreBlas(Shape& shape, bool fresh) {
   return true;
 }
 
-void Manager::Impl::UndoCharacterBuild(Character& c, bool fresh) {
+void Manager::Impl::UndoBuild(Character& c, bool fresh) {
   if (RestoreBlas(c, fresh)) {
     c.signature = c.prior_signature;
     c.prebuild_signature = 0;  // asked again for the shape it has

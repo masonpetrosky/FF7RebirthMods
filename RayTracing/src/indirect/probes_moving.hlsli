@@ -53,7 +53,8 @@ float3 MovingOnward(float3 origin, float3 direction, float3 pre, inout uint stat
   if (!ProbesWork() || id >= count) return;
   const uint slot = State.Load(kMovingListAt + id * 4);
   const uint key = State.Load(kMovingKeysAt + slot * 4);
-  const uint wide = ResolvePoint(kBounceSlots + slot, kMovingPointsAt + slot * 16);
+  uint wide;
+  if (!ResolvePoint(kBounceSlots + slot, kMovingPointsAt + slot * 16, wide)) return;
   float before_free;
   float4 before = BounceUnpack(State.Load2(kMovingSnapshotAt + slot * 8), before_free);
   // Only the selected ray seeds a new cell. Pixels always read the prior frame.

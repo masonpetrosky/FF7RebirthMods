@@ -718,14 +718,14 @@ struct Manager::Impl {
     uint64_t prebuild_signature = 0;
   };
   std::unordered_map<uint64_t, Character> characters_;
-  FirstBuild first_build_;
+  FrameBuildSchedule builds_;
   template <class Shape>
   bool PendingBuild(Shape& shape, uint32_t slot);
   template <class Shape>
   void AccountBuild(Shape& shape, uint32_t slot, uint64_t key, uint32_t triangles, uint64_t period);
   template <class Shape>
   bool RestoreBlas(Shape& shape, bool fresh);
-  void UndoCharacterBuild(Character& c, bool fresh);
+  void UndoBuild(Character& c, bool fresh);
   // Presents whose frame's draws were wanted: sections age in these, so they are kept while ours is off (draws are
   // then processed in a check's frame alone) and are all there when it is switched back on. Sections the game does not
   // cast with age in checks instead (check_serial_: a check's period of wanted non-casters, counted at its start):
@@ -780,6 +780,8 @@ struct Manager::Impl {
     D3D12_RAYTRACING_GEOMETRY_DESC desc = {};  // its one geometry (`inputs` points at it once the items stay put)
     D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs = {};
   };
+  template <class Shape>
+  bool PrepareBuild(Shape& shape, DrawItem& item, bool changed, bool skinned);
   std::vector<DrawItem> draw_items_;
   struct CharacterPlan {
     uint32_t item;
@@ -1007,9 +1009,6 @@ struct Manager::Impl {
   static constexpr uint32_t kCompactCopies = 128, kCompactBytes = 32u << 20;
   uint64_t CompactReserve() const { return settings_.compact ? std::min<uint64_t>(blas_bytes_ / 32, 32u << 20) : 0; }
   uint64_t compacted_frame_ = kNoFrame;
-  uint32_t builds_this_frame_ = 0, most_builds_ = 0;  // most_builds_: in a frame of this log window
-  uint64_t triangles_this_frame_ = 0;
-  uint64_t light_batch_frame_ = kNoFrame, environment_first_ = kNoFrame, environment_built_ = kNoFrame;
   DecodeBatches decode_batches_;
   survey::ResidencyWatch watches_[internal::kMaxWatches] = {};
   uint32_t watch_count_ = 0;

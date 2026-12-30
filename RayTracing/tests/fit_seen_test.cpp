@@ -53,6 +53,7 @@
 #include "gpu.hpp"
 #include "gpu/accel.hpp"
 #include "gpu/view_layout.h"
+#include "kPointProposals.h"
 #include "lamp_draws.hpp"
 #include "lamp_scan_checks.hpp"
 #include "light_shape.hpp"
@@ -132,6 +133,32 @@ struct Blas {
   ID3D12Resource* buffer = nullptr;
 };
 
+bool CheckPointProposals(ff7rt::test::Gpu& gpu, std::string& error) {
+  using namespace ff7rt;
+  Microsoft::WRL::ComPtr<ID3D12RootSignature> root;
+  root.Attach(compute::MakeRoot(gpu.device, 0, 1, 1, "point proposals", &error));
+  if (!root) return false;
+  Microsoft::WRL::ComPtr<ID3D12PipelineState> pipeline;
+  pipeline.Attach(compute::MakePipeline(gpu.device, root.Get(), kPointProposals, sizeof(kPointProposals),
+                                        "point proposals", &error));
+  Microsoft::WRL::ComPtr<ID3D12Resource> cells;
+  cells.Attach(gpu.Uav(128 + 2050 * 24));
+  if (!pipeline || !cells) return false;
+  gpu.Run([&](ID3D12GraphicsCommandList* list) {
+    list->SetComputeRootSignature(root.Get());
+    list->SetComputeRootUnorderedAccessView(0, cells->GetGPUVirtualAddress());
+    list->SetPipelineState(pipeline.Get());
+    for (UINT step = 0; step < 4; ++step) {
+      list->SetComputeRoot32BitConstant(1, step, 0);
+      list->Dispatch(step == 1 ? 33 : 1, 1, 1);
+      compute::UavBarrier(list);
+    }
+  });
+  // Counts, cleared heads, success flags, padding, then four output points.
+  const UINT expected[28] = {2051, 2, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 1024, 1024, 1024, 1024};
+  const auto bytes = gpu.Read(cells.Get(), sizeof(expected));
+  return bytes.size() == sizeof(expected) && std::memcmp(bytes.data(), expected, sizeof(expected)) == 0;
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -168,6 +195,11 @@ int main(int argc, char** argv) {
   if (!gpu.Init(gbv)) {
     std::fprintf(stderr, "no Direct3D 12 device\n");
     return 2;
+  }
+  std::string proposal_error;
+  if (!CheckPointProposals(gpu, proposal_error)) {
+    std::fprintf(stderr, "bounce point capacity checks failed %s\n", proposal_error.c_str());
+    return 1;
   }
   ID3D12Device5* device5 = nullptr;
   if (FAILED(gpu.device->QueryInterface(IID_PPV_ARGS(&device5)))) {

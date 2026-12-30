@@ -530,7 +530,7 @@ bool Manager::Impl::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work,
     if (counters.bytes != 0) work_alloc_.FreeNow(counters);
     for (Item& it : items) {
       if (it.work == Work::kBuild) {  // its BLAS was not built: built again next time
-        if (it.c != nullptr) UndoCharacterBuild(*it.c, it.fresh);
+        if (it.c != nullptr) UndoBuild(*it.c, it.fresh);
         else UndoBuild(*it.s, it.fresh);
       }
       if (it.taken != 0) occurrences(*it.d).taken.Erase(it.taken);  // another list's draw of it may stand in

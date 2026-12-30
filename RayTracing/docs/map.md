@@ -1,12 +1,17 @@
 # RayTracing Code & Tool Map
 
+## Bounce points
+
+`src/indirect/point_proposals.hlsli` ranks complete hits for static and moving cells.
+The synthetic cases in `tests/point_proposals.hlsl` run in `fit_seen_test`.
+
 ## Draw planning
 
 In [capture_draw_planning.cpp](../src/capture/capture_draw_planning.cpp), `GroupDraws` assigns records to
 items and `PlanCharacters` identifies character shapes and pending builds. `ScheduleCharacters`
 and `ScheduleSections` spend the same frame budget, in that order. [RecordDraws](../src/capture/capture_draws.cpp) compacts
 accepted items before binding geometry pointers and recording commands. The [priority and budget
-rules](../src/capture/rebuild_order.hpp) have [CPU tests](../tests/capture_state_test.cpp).
+rules](../src/capture/rebuild_order.hpp) live in `FrameBuildSchedule`, which also tracks lighting and prefab reservations across lists. The rules have [CPU tests](../tests/capture_state_test.cpp).
 
 Sorting only orders one list. Changed characters and sections that exhaust either the triangle
 or build-count budget request the next frame’s first build. Equal numeric keys in the two tables remain distinct. Waiting keys rotate,

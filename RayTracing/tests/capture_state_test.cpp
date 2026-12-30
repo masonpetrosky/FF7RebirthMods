@@ -78,6 +78,31 @@ int main() {
   check(initial.Choose(1, true, true, true, true) == DrawWork::kRefit &&
             initial.Choose(1, true, true, true, false) == DrawWork::kKeep,
         "pending build keeps its ownership");
+  // Exercise the same frame owner as the renderer, including environment work.
+  ff7rt::capture::FrameBuildSchedule schedule(2, 100);
+  schedule.NoteLighting();
+  schedule.RecordDraw(10);
+  check(schedule.Plan(prop, 95, false, true, false, false) == DrawWork::kWait && !schedule.CanBuildEnvironment(101),
+        "late prop and environment both request a turn");
+  schedule.Advance();
+  check(schedule.Peak() == 1 && !schedule.CheckEnvironment(true), "draw reservation carries environment request");
+  check(schedule.Plan(prop, 95, false, true, false, false) == DrawWork::kBuild, "prop wins next frame");
+  schedule.RecordDraw(95);
+  schedule.NoteLighting();
+  schedule.Advance();
+  check(schedule.CheckEnvironment(true) && schedule.CanBuildEnvironment(101), "environment turn survives deferral");
+  schedule.RecordEnvironment(101);
+  check(schedule.Plan(character, 1, false, true, false, true) == DrawWork::kWait, "environment shares draw limits");
+  schedule.Advance();
+  schedule.ResetPeak();
+  check(schedule.Peak() == 0 && !schedule.CheckEnvironment(false), "diagnostics cannot clear a reservation");
+  schedule = ff7rt::capture::FrameBuildSchedule(2, 100);
+  check(schedule.CheckEnvironment(true) && schedule.CanBuildEnvironment(100), "new device inherits no reservations");
+  schedule.NoteLighting();
+  schedule.Advance();
+  check(!schedule.CheckEnvironment(true), "leave first build for next lighting batch");
+  schedule.Advance();
+  check(schedule.CheckEnvironment(true), "missed light costs only one frame");
   check(!SceneHistory::InEndingShot(0, 0) && !SceneHistory::InEndingShot(8, 10) && SceneHistory::InEndingShot(9, 10) &&
             SceneHistory::InEndingShot(11, 10),
         "camera cut survey boundary");

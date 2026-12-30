@@ -41,6 +41,7 @@ using namespace internal;
 bool Manager::Impl::Initialize(ID3D12Device* device, const Settings& settings, std::string* error) {
   device_ = device;
   settings_ = settings;
+  builds_ = FrameBuildSchedule(settings.blas_builds_per_frame, settings.blas_triangles_per_frame);
   settings_.max_rebuilding = std::max<uint32_t>(settings_.max_rebuilding, 1);
   if (FAILED(device->QueryInterface(IID_PPV_ARGS(&device5_)))) {
     *error = "no ID3D12Device5 (ray tracing)";
@@ -385,10 +386,7 @@ void Manager::Impl::Shutdown() {
   env_globals_ = 0;
   env_origin_read_ = false;
   env_base_frame_ = kNoFrame;
-  light_batch_frame_ = environment_first_ = environment_built_ = kNoFrame;
-  first_build_ = {};
-  builds_this_frame_ = 0;
-  triangles_this_frame_ = 0;
+  builds_ = FrameBuildSchedule();
   env_drawn_ = true;
   draw_blocks_.clear();
   kept_.clear();

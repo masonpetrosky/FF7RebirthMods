@@ -680,7 +680,7 @@ void Manager::Impl::ResetLocked(ListWork* work) {
       for (const uint64_t key : s.characters) {  // build 3 (5d): as the sections'
         const auto it = characters_.find(key);
         if (it == characters_.end() || it->second.build_slot != slot || it->second.build_use != s.use) continue;
-        UndoCharacterBuild(it->second, it->second.prior.bytes != 0);
+        UndoBuild(it->second, it->second.prior.bytes != 0);
       }
     } else if (s.purpose == Purpose::kScene) {
       if (s.table_region != kNoWord) free_table_regions_.push_back(s.table_region);  // the GPU never read it

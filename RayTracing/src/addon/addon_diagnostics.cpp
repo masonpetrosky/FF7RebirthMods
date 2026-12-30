@@ -920,7 +920,7 @@ void ReportProbeHealth() {
   // The bounce cache's health (probes::Health): the window's frames the GPU finished.
   const auto hw = TakeHealthWindow();
   if (hw.frames != 0) {
-    snprintf(line, sizeof(line), "Bounce point proposals peak %u of %u, truncated chains %u.", hw.peak_points,
+    snprintf(line, sizeof(line), "Bounce point proposals peak %u of %u, incomplete chains %u.", hw.peak_points,
              ff7rt::probes::kPointCapacity, hw.point_limit);
     g_part.Log(reshade::log::level::info, line);
     static uint32_t all_told = 0;

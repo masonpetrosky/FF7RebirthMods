@@ -310,7 +310,7 @@ std::vector<std::string> Manager::Impl::Report() {
            d(n.out_of_range, o.out_of_range), d(n.no_room, o.no_room), refused, d(n.no_status, o.no_status),
            d(n.arrays_changed, o.arrays_changed), d(n.cuts_done, o.cuts_done), d(n.cuts_recorded, o.cuts_recorded),
            d(n.sizes_done, o.sizes_done), d(n.decodes_done, o.decodes_done), d(n.blas_built, o.blas_built),
-           (n.blas_triangles - o.blas_triangles) / 1e6, most_builds_, d(n.blas_compacted, o.blas_compacted),
+           (n.blas_triangles - o.blas_triangles) / 1e6, builds_.Peak(), d(n.blas_compacted, o.blas_compacted),
            (n.compacted_from - o.compacted_from) / 1048576.0, (n.compacted_to - o.compacted_to) / 1048576.0,
            d(n.soup_shared_out, o.soup_shared_out), d(n.checks, o.checks),
            d(n.check_skipped_touched, o.check_skipped_touched), d(n.processed, o.processed), d(n.stale, o.stale),
@@ -633,7 +633,7 @@ std::vector<std::string> Manager::Impl::Report() {
   notes_.clear();
   if (notes_dropped_ != 0) lines.push_back("(" + std::to_string(notes_dropped_) + " more group notes this window.)");
   notes_dropped_ = 0;
-  most_builds_ = 0;
+  builds_.ResetPeak();
   late_notes_ = 0;
   guard_notes_ = 0;
   spike_notes_ = 0;
