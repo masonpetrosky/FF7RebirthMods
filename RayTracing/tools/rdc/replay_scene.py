@@ -21,6 +21,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -70,7 +71,8 @@ def check_sun_reference(attenuation):
 class Scene:
     """Bound resources for one captured view, shared by its offline checks."""
 
-    def __init__(self, args):
+    def __init__(self, args, plane_dir=None):
+        self.direct_prefix = (plane_dir or args.log) / "direct"
         self.args = args
         prefix = args.prefix.resolve()
 
@@ -166,7 +168,7 @@ class Scene:
         file = args.log / "lighting.json"
         file.write_text(json.dumps(spec, indent=2), encoding="utf-8")
         params = [
-            args.log / "direct",
+            self.direct_prefix,
             light_draws / f"eid_{radial[0]['eid']}",
             light_draws / f"eid_{args.textured}",
             units,
@@ -270,8 +272,11 @@ class Scene:
             params += self.chain
         if test == "player":
             params += self.player_arguments()
-        elif test == "probes" and args.long_warmup:
-            params.append("--long-warmup")
+        elif test == "probes":
+            if args.long_warmup:
+                params.append("--long-warmup")
+            if args.fixed_fp32:
+                params.append("--fixed-fp32")
         elif test == "probes_rr":
             params += [
                 "--rr-only",
@@ -314,7 +319,7 @@ class Scene:
                 ROOT / "tools/direct_light.py",
                 args.log / "lighting.json",
                 "--hlsl",
-                args.log / "direct",
+                self.direct_prefix,
             ]
         exe = "probes" if test in {"pt_reference", "probes_rr", "pt_lamps", "player"} else test
         kept = os.environ.get("PROBES_TEST") if exe == "probes" else None  # (another build's, to compare)
@@ -377,6 +382,7 @@ def main():
     parser.add_argument("--shadow-draws", type=Path)
     parser.add_argument("--draws", type=Path, help="override the base pass, for example with export_meshlet_draws")
     parser.add_argument("--environment", type=Path, help="the prefix of the frame that lends its environment")
+    parser.add_argument("--fixed-fp32", action="store_true", help="diagnose fixed probe history precision")
     parser.add_argument("--long-warmup", action="store_true", help="1024 full updates for the probes hysteresis check")
     parser.add_argument("--compare-only", action="store_true")
     parser.add_argument("--detail-sun", action="store_true", help="save the directional shadow hit records")
@@ -428,7 +434,12 @@ def main():
     )
     parser.add_argument("--bounce-test", type=int, help="probes_test cache diagnostic bit mask on player replays")
     parser.add_argument("--pt-test-bits", type=int, default=0, help="path_indirect.hlsl's test bits on player replays")
+    parser.add_argument("--temporary-planes", action="store_true", help="discard intermediate direct light planes")
     args = parser.parse_args()
+    if args.temporary_planes and ("direct_light" not in args.tests or args.tests[0] != "direct_light"):
+        parser.error("--temporary-planes requires direct_light first")
+    if args.fixed_fp32 and "probes" not in args.tests:
+        parser.error("--fixed-fp32 requires probes")
     if args.long_warmup and "probes" not in args.tests:
         parser.error("--long-warmup requires probes")
     if args.player_profile and (args.gbv or os.environ.get("FF7RT_REQUIRE_GBV") == "1"):
@@ -443,6 +454,14 @@ def main():
     args.log.mkdir(exist_ok=True, parents=True)
     if args.preset and (args.shadows_only or "direct_light" not in args.tests):
         parser.error("--preset needs the direct_light test including the sampling trials")
+    return run_scene(args)
+
+
+def run_scene(args):
+    if args.temporary_planes:
+        # Keep the producer and CPU comparison in one private directory, even on a failed replay.
+        with tempfile.TemporaryDirectory(dir=args.log, prefix="planes-") as folder:
+            return run_tests(args.log, args.tests, args.prefix, Scene(args, Path(folder)).arguments)
     return run_tests(args.log, args.tests, args.prefix, Scene(args).arguments)
 
 

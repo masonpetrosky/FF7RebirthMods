@@ -28,6 +28,7 @@
 #include "kReflectRrOutTests.h"
 #endif
 #include "indirect/probes.hpp"
+#include "water/reflection_shared.h"
 
 namespace ff7rt::reflections {
 namespace {
@@ -35,12 +36,11 @@ namespace {
 // reflections.hlsl's layout: the list's count and the frame's verdict (16 bytes), the last view (128), the glossy
 // parts' motion counts (MotionCounts, build 59), then a word (the list), 8 bytes (the frame's samples), two histories
 // of 16 bytes, the hit distance and two glossy holds (build 58) a pixel of the view rect.
-constexpr uint64_t kMotionAt = 16 + 128, kMotionBytes = sizeof(MotionCounts), kListAt = kMotionAt + kMotionBytes,
-                   kBytesPerPixel = 4 + 8 + 2 * 16 + 4 + 2 * 4;
-static_assert(kListAt == probes::kSpecListOffset && kBytesPerPixel - 12 == probes::kSpecHitOffset);
-// ListRays's groups (64 threads a listed pixel each) in rows of kRayGroupsWide (a dispatch takes at most 65535 a side;
-// 4K's pixels are 129,600 groups).
-constexpr uint32_t kRayGroupsWide = 1024;
+constexpr uint64_t kMotionBytes = sizeof(MotionCounts), kListAt = kMotionAt + kMotionBytes;
+constexpr uint64_t kBytesPerPixel = kListStride + kReflectionSampleStride + 2 * kReflectionHistoryStride +
+                                    kReflectionHitStride + 2 * kReflectionHoldStride;
+static_assert(kListAt == probes::kSpecListOffset);
+static_assert(kListStride + kReflectionSampleStride + 2 * kReflectionHistoryStride == probes::kSpecHitOffset);
 constexpr uint32_t kMaxDimW = 7680, kMaxDimH = 4320;
 ff7r::gpu::ResourcePool<4> g_buffer_uses;
 ff7r::gpu::ResourcePool<2> g_output_uses;
@@ -134,9 +134,10 @@ void Barriers(ID3D12GraphicsCommandList* list, ID3D12Resource* a, D3D12_RESOURCE
 uint32_t Pack(const Settings& s) {
   return (s.smooth_rate & 3u) | ((s.rough_rate & 3u) << 2) | ((s.rougher_rate & 3u) << 24) |
          (s.smooth_one_hit ? 0x10u : 0u) | (s.rough_one_hit ? 0x20u : 0u) | (s.rougher_one_hit ? 0x40u : 0u) |
-         (std::min(s.smooth_frames, 255u) << 8) | (std::min(s.rough_frames, 255u) << 16) | (s.fresh ? 1u << 26 : 0u) |
-         (s.characters ? 0x80u : 0u) | (s.sky_to_composite ? 1u << 27 : 0u) |
-         (std::min(s.filter_target / 4, 7u) << 28) | (s.velocity ? 1u << 31 : 0u);
+         (std::min(s.smooth_frames, 255u) << 8) | (std::min(s.rough_frames, 255u) << 16) |
+         (s.fresh ? kReflectFresh : 0u) | (s.characters ? kReflectCharacters : 0u) |
+         (s.sky_to_composite ? kReflectSky : 0u) | (std::min(s.filter_target / 4, 7u) << kFilterTargetShift) |
+         (s.velocity ? kReflectVelocity : 0u);
 }
 
 bool Initialize(ID3D12Device* device, uint32_t max_width, uint32_t max_height, std::string* error) {

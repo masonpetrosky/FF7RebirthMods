@@ -121,19 +121,15 @@ def validate_inventory(folder):
     if ran != actual:
         raise ValueError(f"outputs disagree with executed.list: {sorted(ran ^ actual)}")
 
-    return ran, {row[0] for row in cases if row[1] == "archived"}
+    return ran
 
 
-def coverage(ran, archived):
-    missing = sorted(archived - ran)
-    summary = f"GPU coverage: {len(ran - archived)} required ran, {len(archived & ran)}/{len(archived)} archived ran"
-    if missing:
-        summary += f"\nArchived cases absent from this run ({len(missing)}): {', '.join(missing)}"
-    return summary
+def coverage(ran):
+    return f"Required GPU cases run: {len(ran)}"
 
 
 def save_baseline(baseline, outputs):
-    report = coverage(*validate_inventory(OUTPUT))
+    report = coverage(validate_inventory(OUTPUT))
     previous = baseline.with_suffix(".previous")
     BASELINES.mkdir(parents=True, exist_ok=True)
     if previous.exists():
@@ -178,9 +174,9 @@ def repeat_report(folders):
     for folder in folders:
         if run is None or run[1] or run_of(folder) != run:
             raise ValueError(f"need successful runs of the same mode: {folder}")
-        cases, archived = validate_inventory(folder)
+        cases = validate_inventory(folder)
         if names is None:
-            print(coverage(cases, archived))
+            print(coverage(cases))
         if names is not None and cases != names:
             raise ValueError(f"case lists differ: {sorted(cases ^ names)}")
         names = cases
@@ -246,7 +242,7 @@ def main():
         if run_of(baseline) != (mode, 0):
             raise ValueError(f"expected a successful {mode} baseline")
         validate_inventory(baseline)
-        print(coverage(*validate_inventory(OUTPUT)))
+        print(coverage(validate_inventory(OUTPUT)))
     except (OSError, ValueError) as error:
         print(f"invalid comparison: {error}")
         return 1

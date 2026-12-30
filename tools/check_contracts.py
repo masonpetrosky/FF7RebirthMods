@@ -528,7 +528,7 @@ def check_inventories() -> list[str]:
     inventory = ROOT / "RayTracing/tools/gpu_cases.txt"
     cases: set[str] = set()
     for line in inventory.read_text(encoding="utf-8").splitlines():
-        match = re.fullmatch(r"(\w+) (required(?: synthetic)?|archived)", line)
+        match = re.fullmatch(r"(\w+) (required(?: synthetic)?)", line)
         if not match or match[1] in cases:
             errors.append(f"Bad or duplicate GPU inventory entry: {line}")
         else:

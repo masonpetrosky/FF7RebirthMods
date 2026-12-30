@@ -209,8 +209,8 @@ struct Manager::Impl {
     *view = {s.opaque, s.uv_triangles == s.triangles, s.triangles, s.soup.offset, s.record.offset / 8};
     return true;
   }
-  uint32_t DrawMaskSlot(uint64_t section) const {
-    const auto it = draw_masks_.find(section);
+  uint32_t DrawMaskSlot(uint64_t mask_key) const {
+    const auto it = draw_masks_.find(mask_key);
     return it != draw_masks_.end() && it->second.copied != 0 ? it->second.slot : ~0u;
   }
   uint32_t RecordsOf(uint64_t fingerprint);
@@ -573,7 +573,7 @@ struct Manager::Impl {
   uint32_t check_region_ = 0xFFFFFFFFu;  // the scene region the last check traced
   uint32_t last_check_instances_ = 0;    // its instances (for the log)
   std::unordered_map<uint64_t, D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO> draw_prebuilds_;  // by triangles
-  // Masked sections' masks in the pool: per section its slot, the frame it was last copied (copied again every
+  // Masks in the pool: per MaskKey its slot, the frame it was last copied (copied again every
   // kDrawMaskRefresh frames: the game streams finer mips in by replacing the texture) and the draw frame it was last
   // drawn in. Once more than kKeptDrawMasks are held, those longest undrawn are given back (DropMasks), none drawn in
   // the last kMaskUnseenFrames draw frames: by then no section kept (kSectionUnseenFrames) can name its slot.

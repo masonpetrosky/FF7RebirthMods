@@ -39,7 +39,6 @@ void Manager::Impl::StageDrawsPrep(ListWork* work) {
   if (++stage_stamp_ == 0) ++stage_stamp_;
   const uint32_t stamp = stage_stamp_;
   const uint64_t list_view_key = work->draws.front().view_key;
-  const auto character_key = [](const DrawRecord& d) { return (d.primitive * 0x9E3779B97F4A7C15ull) ^ d.section; };
   const KeptDraws* kept_view = nullptr;
   for (const KeptDraws& k : kept_)
     if (k.view_key == list_view_key) {
@@ -85,11 +84,11 @@ void Manager::Impl::StageDrawsPrep(ListWork* work) {
       const bool hair = d.skinned && d.cut == DrawRecord::Cut::kHair && !d.strands.there();
       const uint32_t slots = d.strands.there() ? draws::kStrandsSlots : hair ? draws::kHairMaskSlots : 1;
       Range pool;
-      auto m = draw_masks_.find(d.section);
+      auto m = draw_masks_.find(d.MaskKey());
       if (m == draw_masks_.end()) {
         if (draw_masks_.size() < kMaxDrawMasks &&
             (mask_alloc_.Allocate(256 * slots, &pool) || (hair && mask_alloc_.Allocate(256, &pool))))
-          m = draw_masks_.emplace(d.section, DrawMask{pool.offset / 256, pool.bytes / 256, 0, draw_frames_}).first;
+          m = draw_masks_.emplace(d.MaskKey(), DrawMask{pool.offset / 256, pool.bytes / 256, 0, draw_frames_}).first;
       } else if (m->second.slots == 1 && slots > 1 && copies < kDrawMaskCopiesPerList &&
                  mask_alloc_.Allocate(256 * slots, &pool)) {  // the first draw that names its strands or hair
         mask_alloc_.Free({m->second.slot * 256, 256 * m->second.slots}, frame_);
@@ -125,7 +124,7 @@ void Manager::Impl::StageDrawsPrep(ListWork* work) {
     // Skip duplicate character draws already staged earlier in this list, in an already-submitted list of this view,
     // or already taken by an earlier batch of this view (avoids redundant StageBones dispatches and staging VRAM).
     if (d.skinned && d.primitive != 0) {
-      const uint64_t ck = character_key(d);
+      const uint64_t ck = d.CharacterKey();
       if (stage_seen_.Contains(ck) || (kept_view != nullptr && kept_view->submitted_characters.Contains(ck)) ||
           (occ_view != nullptr && occ_view->taken.Contains(ck))) {
         ++stats_.draws_repeated;
@@ -170,7 +169,7 @@ void Manager::Impl::StageDrawsPrep(ListWork* work) {
         last_rows = rows;
       }
     }
-    if (d.skinned && d.primitive != 0) stage_seen_.Insert(character_key(d));
+    if (d.skinned && d.primitive != 0) stage_seen_.Insert(d.CharacterKey());
     if (!d.skinned && places_wanted_.load(std::memory_order_relaxed) && places_wanted_.exchange(false)) {
       work->places_from = {d.heap, d.scene};
       places_frame_ = frame_;
@@ -456,9 +455,6 @@ bool Manager::Impl::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work,
     occurrence_views_.back().view_key = view;
     return occurrence_views_.back();
   };
-  // A character's identity in its frame: its Primitive buffer and section (the shadow passes and the base pass draw it
-  // up to three times a frame with the same Primitive buffer, docs/recon.md "The sun's shadow passes' draws").
-  const auto character = [](const DrawRecord& d) { return (d.primitive * 0x9E3779B97F4A7C15ull) ^ d.section; };
   const auto serial_of = [&](const DrawRecord& d) {
     return serials.empty() ? uint64_t{0} : serials[static_cast<size_t>(&d - records.data())];
   };
@@ -484,7 +480,7 @@ bool Manager::Impl::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work,
   const uint64_t list_view_key = records.front().view_key;
   Occurrences& occ = occurrences(records.front());
   using Work = DrawWork;
-  using Item = DrawItem;  // its `taken`: character()
+  using Item = DrawItem;  // its `taken`: d.CharacterKey()
   using Member = DrawMember;
   std::vector<Item>& items = draw_items_;  // build 3 (5f): their storage kept between calls
   std::vector<Member>& members = draw_members_;
@@ -520,7 +516,7 @@ bool Manager::Impl::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work,
     if (d.stage == DrawRecord::kNoStage) continue;  // nothing staged for it at its list's close (counted there)
     // A character already taken in this frame (another list's draw of it, in a shadow pass or the base pass): the first
     // stands for the others (its instance, its BLAS refit once).
-    if (d.skinned && d.primitive != 0 && occ.taken.Contains(character(d))) {
+    if (d.skinned && d.primitive != 0 && occ.taken.Contains(d.CharacterKey())) {
       ++stats_.draws_repeated;
       continue;
     }
@@ -530,7 +526,7 @@ bool Manager::Impl::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work,
     CutOutSection cut;
     const StagedUvs* uvs = nullptr;
     if (d.masked || !d.skinned) {
-      const auto m = draw_masks_.find(d.section);
+      const auto m = draw_masks_.find(d.MaskKey());
       bool there = m != draw_masks_.end() && m->second.copied != 0;
       if (there && !(d.masked && d.geometry.uvs != 0)) {
         uvs = StagedUvsOf(d.section, triangles, kDrawBlockPresents);
@@ -583,7 +579,7 @@ bool Manager::Impl::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work,
         m.triangles = triangles;
         m.cut = cut;
         m.opaque = cut.mask_record == 0;
-        m.taken = character(d);
+        m.taken = d.CharacterKey();
         occ.taken.Insert(m.taken);
         members.push_back(m);
         continue;
@@ -602,7 +598,7 @@ bool Manager::Impl::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work,
     it.serial = serial_of(d);
     list_instances += instances;
     if (d.skinned && d.primitive != 0) {
-      it.taken = character(d);
+      it.taken = d.CharacterKey();
       occ.taken.Insert(it.taken);
     }
     items.push_back(std::move(it));
@@ -1104,7 +1100,7 @@ bool Manager::Impl::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work,
         const DrawRecord& d = m != nullptr ? *m->d : *it.d;
         slots_[slot].bone_sections.push_back(d.skinned ? d.section : 0);
         slots_[slot].geometry_keys.push_back(m != nullptr ? m->key : it.key);
-        slots_[slot].judged.push_back((m != nullptr ? m->cut : it.cut).judge);
+        slots_[slot].judged.push_back({d.MaskKey(), (m != nullptr ? m->cut : it.cut).judge});
       }
     }
   }

@@ -222,7 +222,7 @@ class KalmScene {
   // Whether every masked draw of `d` has its mask copied.
   bool MasksIn(const FakeDraws& d) {
     for (const FakeDraw& f : d.draws)
-      if (f.masked() && manager.DrawMaskSlot(FakeDraws::Section(f)) == ~0u) return false;
+      if (f.masked() && manager.DrawMaskSlot(d.Record(f).MaskKey()) == ~0u) return false;
     return true;
   }
 

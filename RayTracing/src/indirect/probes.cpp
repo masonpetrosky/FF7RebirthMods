@@ -273,7 +273,8 @@ void Bind(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, D3D12_GPU_
 
 }  // namespace
 
-bool Initialize(ID3D12Device* device, uint32_t max_updated, uint32_t max_rays, std::string* error) {
+bool Initialize(ID3D12Device* device, uint32_t max_updated, uint32_t max_rays, std::string* error,
+                std::span<const unsigned char> blend) {
   Shutdown();
   // A frame's probes are one dispatch's groups (Trace: a row of groups a probe; Blend: a group a probe), so at most
   // 65535 of them (probes build 9: deeper cascades, every probe updated a frame as the tests converge them, left every
@@ -308,7 +309,7 @@ bool Initialize(ID3D12Device* device, uint32_t max_updated, uint32_t max_rays, s
   if (g_root == nullptr) return false;
   const compute::Pipeline pipelines[] = {
       {g_trace, kProbeTrace, "the probes' rays"},
-      {g_blend, kProbeBlend, "the probes' blend"},
+      {g_blend, blend.empty() ? std::span<const unsigned char>(kProbeBlend) : blend, "the probes' blend"},
       {g_eye, kProbeEye, "the eye's rays"},
       {g_eye_settle, kProbeEyeSettle, "the eye's adjustment"},
       {g_asked, kProbeAsked, "the probes the picture asks"},

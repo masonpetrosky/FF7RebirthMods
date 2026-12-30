@@ -131,8 +131,8 @@ into its `FF7RebirthMods` subfolder if backed up. Remove only files confirmed ne
 With the game closed, build in `RayTracing` using `./build.ps1`. From that folder in Git Bash run
 `bash tools/run_tests.sh --gbv && python tools/test_baseline.py diff`. Review differences
 against the prior build before replacing any baseline. Use `--only name` for iteration.
-The archived `--only direct_light_hlsl` comparison also runs its producer, `direct_light`. It consumes
-only newly generated planes after the producer succeeds.
+For the direct lighting comparison use `--only ship.direct_hlsl` in the
+[scene replays](../RayTracing/docs/lighting-tests.md#archived-regression-counterparts).
 A pass establishes the assertions in those cases. Renderer startup, frame pacing, image quality
 and exit still need live checks.
 
@@ -142,9 +142,8 @@ subsurface lighting with known answers. This mode skips optional scene compariso
 and motion blur. Logs go to `build/synthetic_output`, leaving the full baseline comparison intact.
 The full gate also requires mist, both prop mask scenes, strands and draw pipeline inputs.
 
-The [case inventory](../RayTracing/tools/gpu_cases.txt) distinguishes required checks from
-historical captures. The runner fails if a required check disappears. Archived cases run
-when their inputs exist. The full run records names in `build/test_output/executed.list`.
+Every entry in the [case inventory](../RayTracing/tools/gpu_cases.txt) is required.
+The full run records names in `build/test_output/executed.list`.
 To update a reviewed run, use `python tools/test_baseline.py save`. It checks required cases and
 the exact output list, then verifies a staged copy before swapping directories. If interrupted with
 only `<mode>.previous` present, rename it back to `<mode>` before comparing. If both exist, review

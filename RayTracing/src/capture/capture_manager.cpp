@@ -145,12 +145,12 @@ void Manager::Impl::Process(uint32_t slot) {
           }
           // How many of its cut-out clothes' triangles have no hole, if every one was looked at (not where its bones
           // were not there yet) and by the mask it still has.
-          if (item < s.judged.size() && s.judged[item] != 0 && c[8] != 0) {
-            const auto mask = draw_masks_.find(s.bone_sections[item]);
+          if (item < s.judged.size() && s.judged[item].copied != 0 && c[8] != 0) {
+            const auto mask = draw_masks_.find(s.judged[item].key);
             const auto section = sections_.find(s.geometry_keys[item]);
-            if (mask != draw_masks_.end() && mask->second.copied == s.judged[item] && section != sections_.end() &&
-                section->second.triangles == c[8]) {
-              mask->second.judged = s.judged[item];
+            if (mask != draw_masks_.end() && mask->second.copied == s.judged[item].copied &&
+                section != sections_.end() && section->second.triangles == c[8]) {
+              mask->second.judged = s.judged[item].copied;
               mask->second.whole = c[7];
               mask->second.of = c[8];
             }
@@ -835,8 +835,8 @@ Manager::ListBlock Manager::KeptBlock(uint64_t serial) {
 bool Manager::PropOf(uint64_t section, PropView* view) const {
   return impl_->PropOf(section, view);
 }
-uint32_t Manager::DrawMaskSlot(uint64_t section) const {
-  return impl_->DrawMaskSlot(section);
+uint32_t Manager::DrawMaskSlot(uint64_t mask_key) const {
+  return impl_->DrawMaskSlot(mask_key);
 }
 uint32_t Manager::RecordsOf(uint64_t fingerprint) {
   return impl_->RecordsOf(fingerprint);

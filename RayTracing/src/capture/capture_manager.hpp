@@ -121,6 +121,11 @@ struct DrawRecord {
   // constants (draw_pipelines.hpp).
   draws::UvFetch uv_fetch;
   uint64_t section = 0;
+  // The base and shadow passes draw the same character with the same Primitive buffer (docs/recon.md).
+  uint64_t CharacterKey() const { return (primitive * 0x9E3779B97F4A7C15ull) ^ section; }
+  // A skinned mesh can be drawn on several characters with different cutouts.
+  // Props deliberately share the mask of their section across draws without UVs.
+  uint64_t MaskKey() const { return skinned ? CharacterKey() : section; }
   // A cut-out prop's: the section of the same mesh drawn solid. The game draws some props twice, solid and then a layer
   // that a mask cuts out (sand over rock): where a solid draw stands, the layer is left out (draw_geometry.hlsl).
   uint64_t over = 0;
@@ -523,7 +528,7 @@ class Manager {
     uint32_t first = 0, count = 0;
   };
   ListBlock KeptBlock(uint64_t serial);
-  uint32_t DrawMaskSlot(uint64_t section) const;
+  uint32_t DrawMaskSlot(uint64_t mask_key) const;
   // For the tests: a prop's section as it is kept now (`uvs`: its soup holds its fetched UVs), its first triangle in
   // the soup and its mesh record. False when there is none.
   struct PropView {

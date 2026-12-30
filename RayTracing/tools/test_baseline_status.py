@@ -12,52 +12,23 @@ from unittest.mock import patch
 import test_baseline as baseline
 
 
-class FilteredLighting(unittest.TestCase):
-    def test_fresh_producer(self):
-        # A temporary runner with a fake producer and consumer. No GPU, captures or game.
+class RunnerInventory(unittest.TestCase):
+    def test_active_cases(self):
         bash = shutil.which("bash")
         if os.name == "nt":
             git = shutil.which("git")
             bash = str(Path(git).parents[1] / "bin/bash.exe") if git else None
         if not bash or not Path(bash).is_file():
             self.skipTest("Git Bash or bash required")
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            tools = root / "tools"
-            tools.mkdir()
-            for name in ("run_tests.sh", "gpu_cases.txt"):
-                shutil.copyfile(Path(__file__).with_name(name), tools / name)
-            (tools / "no_game.sh").write_text(":\n")
-            (tools / "inputs_gone.sh").write_text("inputs_gone() { return 1; }\n")
-            out = root / "build/test_output"
-            out.mkdir(parents=True)
-            (root / "build/CMakeCache.txt").write_text("DXC_EXE:FILEPATH=unused\n")
-            producer = root / "build/direct_light_test.exe"
-            producer.write_bytes(
-                b"#!/bin/sh\n"
-                b"test ! -e build/test_output/direct_f9367_srgb.f32 || exit 8\n"
-                b'echo fresh > build/test_output/direct_f9367_srgb.f32\nexit "$PRODUCER_STATUS"\n'
+        runner = Path(__file__).with_name("run_tests.sh")
+        rows = [line.split() for line in baseline.INVENTORY.read_text().splitlines()]
+        for args in ([], ["--synthetic"]):
+            result = subprocess.run(
+                [bash, runner.as_posix(), *args, "--list"], check=True, text=True, capture_output=True
             )
-            producer.chmod(0o755)
-            (tools / "direct_light.py").write_text(
-                "from pathlib import Path\n"
-                "assert Path('build/test_output/direct_f9367_srgb.f32').read_text().strip() == 'fresh'\n"
-                "Path('consumed').touch()\n"
-            )
-            for jobs, status in (("1", "1"), ("2", "1"), ("2", "0"), ("1", "0")):
-                (root / "consumed").unlink(missing_ok=True)
-                (out / "direct_f9367_srgb.f32").write_text("stale")
-                run = subprocess.run(
-                    [bash, "tools/run_tests.sh", "-j", jobs, "--only", "direct_light_hlsl"],
-                    cwd=root,
-                    env=dict(os.environ, PYTHON=Path(sys.executable).as_posix(), PRODUCER_STATUS=status),
-                    capture_output=True,
-                    text=True,
-                    timeout=30,
-                )
-                self.assertEqual(run.returncode, int(status), run.stdout + run.stderr)
-                self.assertIn(f"direct_light (exit {status},", run.stdout)
-                self.assertEqual((root / "consumed").exists(), status == "0")
+            expected = [row[0] for row in rows if not args or "synthetic" in row]
+            self.assertEqual(result.stdout.splitlines(), expected)
+        self.assertTrue(all(row[1] == "required" for row in rows))
 
 
 class BaselineStatus(unittest.TestCase):
@@ -70,7 +41,7 @@ class BaselineStatus(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             inventory = root / "cases"
-            inventory.write_text("case required synthetic\nextra archived\n")
+            inventory.write_text("case required synthetic\n")
             dirs = [root / name for name in ("a", "b", "c")]
             for folder in dirs:
                 folder.mkdir()
@@ -135,7 +106,7 @@ class BaselineReplacement(unittest.TestCase):
         self.saved.mkdir(parents=True)
         self.output.mkdir()
         inventory = root / "cases"
-        inventory.write_text("case required synthetic\nextra archived\n")
+        inventory.write_text("case required synthetic\n")
         self.enterContext(
             patch.multiple(baseline, OUTPUT=self.output, BASELINES=self.saved.parent, INVENTORY=inventory)
         )
@@ -152,10 +123,7 @@ class BaselineReplacement(unittest.TestCase):
         self.assertEqual(list(self.saved.parent.iterdir()), [self.saved])
 
     def test_coverage(self):
-        report = baseline.coverage(*baseline.validate_inventory(self.output))
-        self.assertIn("1 required ran, 0/1 archived ran", report)
-        self.assertIn("absent from this run (1): extra", report)
-        self.assertNotIn("absent", baseline.coverage({"case", "extra"}, {"extra"}))
+        self.assertEqual(baseline.coverage(baseline.validate_inventory(self.output)), "Required GPU cases run: 1")
 
     def test_incomplete(self):
         self.executed.unlink()

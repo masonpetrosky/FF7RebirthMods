@@ -42,6 +42,7 @@
 //   [--hysteresis <a texel's share of its previous value: probes::Settings's, 0.97; with each texel's own, the least>]
 //   [--fixed-hysteresis: build 6's, every texel at --hysteresis (probes build 7's own is the default)]
 //   [--long-warmup: use 1024 instead of 256 full probe updates for the hysteresis comparison]
+//   [--fixed-fp32: keep the fixed comparison history at full precision]
 //   [--one-bounce-diagnosis: probes build 7's checks below with one bounce (a diagnosis, not a check)]
 //   [--more-chains <survey reference>[,<survey reference>...]: the frame's other environment chains
 //   (tools/export_chains_f8775.sh; tests/gi_scene.hpp's more_surveys), so that the tests' scene holds the whole view;
@@ -161,6 +162,7 @@
 #include "kGiPathsLong.h"
 #include "kGiPathsOne.h"
 #include "kGiSpecular.h"
+#include "kProbeBlendFp32.h"
 #include "kProbeGather.h"
 #include "kProbeGather2.h"
 #include "kReflectAlong.h"
@@ -238,6 +240,7 @@ int main(int argc, char** argv) {
   uint32_t gone_lamps = 0;
   bool gone_live = false;
   bool adaptive = ff7rt::probes::Settings{}.adaptive_hysteresis;  // --fixed-hysteresis: build 6's
+  bool fixed_fp32 = false;
   bool long_warmup = false;
   bool one_bounce_diagnosis = false;  // --one-bounce-diagnosis: probes build 7's checks with one bounce (a diagnosis)
   bool gather = false;                // --gather: step 1, reported beside the probes' own light
@@ -375,6 +378,7 @@ int main(int argc, char** argv) {
       gone_lamps = static_cast<uint32_t>(std::max(0, std::atoi(argv[++i])));
     if (std::string(argv[i]) == "--gone-live") gone_live = true;
     if (std::string(argv[i]) == "--fixed-hysteresis") adaptive = false;
+    if (std::string(argv[i]) == "--fixed-fp32") fixed_fp32 = true;
     if (std::string(argv[i]) == "--long-warmup") long_warmup = true;
     if (std::string(argv[i]) == "--one-bounce-diagnosis") one_bounce_diagnosis = true;
     if (std::string(argv[i]) == "--gather") gather = true;
@@ -2466,9 +2470,13 @@ int main(int argc, char** argv) {
       std::printf("(probes build 7's checks below with one bounce: a diagnosis)\n");
     }
     if (long_warmup) std::printf("Hysteresis check: 1024 full updates before the 64 scheduled frames\n");
+    if (fixed_fp32) std::printf("Diagnostic only: build 6 comparisons below use FP32 fixed history\n");
     const auto converged = [&](const ff7rt::probes::Settings& e, const ff7rt::probes::Settings& g) {
       ff7rt::probes::Shutdown();
-      if (!ff7rt::probes::Initialize(gpu.device, ff7rt::probes::kProbes, ff7rt::probes::kMaxRays, &error)) return false;
+      std::span<const unsigned char> blend;
+      if (fixed_fp32 && !e.adaptive_hysteresis) blend = kProbeBlendFp32;
+      if (!ff7rt::probes::Initialize(gpu.device, ff7rt::probes::kProbes, ff7rt::probes::kMaxRays, &error, blend))
+        return false;
       give_day_lamps();
       update(e, long_warmup ? 1024 : 256, camera);
       update(g, 64, camera);

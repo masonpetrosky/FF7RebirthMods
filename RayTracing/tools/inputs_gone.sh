@@ -1,7 +1,4 @@
-# Sourced by tools/run_tests.sh and tools/run_perf_tests.sh: whether a test's captured inputs are still on this PC. The
-# dumps of captures 7739 to 10115 were deleted for their size on 2026-12-14 (their notes and shader listings stayed), so
-# a test on them says nothing until they are taken again. tools/rdc/replay_capture_set.py runs the same tests on the
-# frames captured on 2026-12-23.
+# Legacy performance captures used by tools/run_perf_tests.sh.
 # inputs_gone ARGUMENT...: the first path under captures/ that holds no data any more (none: exit code 1). A path is a
 # dump, a folder of dumps, or a manifest beside them; several can stand in one argument, separated by commas.
 inputs_gone() {

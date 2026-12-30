@@ -84,7 +84,11 @@ struct Slot {
   // guard's notes name it). The batch's kind (DrawPath) for those notes.
   std::vector<uint64_t> bone_sections;
   std::vector<uint64_t> geometry_keys;
-  std::vector<uint64_t> judged;  // ... and the copy of its mask its triangles are judged by (CutOutSection; 0: none)
+  // CutOutSection readback belongs to one actor's mask and copy, even on a shared mesh.
+  struct MaskJudgment {
+    uint64_t key, copied;  // copied == 0 when no judgment was requested
+  };
+  std::vector<MaskJudgment> judged;
   uint8_t draw_path = 0;
   // Scene slots: its environment's groups in the order of its table (their fingerprints), their control points,
   // the scene's serial and the shot it was built in (ReadEnvironment).

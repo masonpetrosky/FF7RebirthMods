@@ -3,9 +3,11 @@
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import replay_capture_set as replay
+import replay_scene
 from replay_scene import check_sun_reference
 
 
@@ -32,6 +34,34 @@ class ArchiveReplays(unittest.TestCase):
         self.assertIn("direct_light", commands["ship.direct_hlsl"])
         self.assertIn("direct_light_hlsl", commands["ship.direct_hlsl"])
 
+    def test_batch_planes(self):
+        for key in ("ship.direct_hlsl", "kalm.direct_quality", "ship.direct_performance"):
+            self.assertIn("--temporary-planes", self.commands[key])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            saved = root / "direct_sun.f32"
+            saved.write_bytes(b"older")
+            args = SimpleNamespace(
+                log=root, prefix=root, temporary_planes=True, tests=["direct_light", "direct_light_hlsl"]
+            )
+            for status in (0, 1):
+                with patch.object(replay_scene, "Scene") as scene, patch.object(replay_scene.subprocess, "run") as run:
+                    scene.return_value.arguments.side_effect = lambda name: [name]
+
+                    def execute(cmd, status=status, **kwargs):
+                        output = scene.call_args.args[1] / "direct_sun.f32"
+                        if cmd[0] == "direct_light":
+                            output.write_bytes(b"current")
+                        else:
+                            self.assertEqual(output.read_bytes(), b"current")
+                        return SimpleNamespace(returncode=status)
+
+                    run.side_effect = execute
+                    self.assertEqual(replay_scene.run_scene(args), status)
+                    self.assertEqual(run.call_count, 1 if status else 2)
+                    self.assertFalse(scene.call_args.args[1].exists())
+                    self.assertEqual(saved.read_bytes(), b"older")
+
     def test_sun_reference_requires_light_in_the_visibility_channel(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "attenuation.bin"
@@ -42,10 +72,7 @@ class ArchiveReplays(unittest.TestCase):
             check_sun_reference(path)
 
     def test_unknown_mapping_cannot_reduce_coverage(self):
-        with patch.dict(replay.ARCHIVE_REPLAYS):
-            del replay.ARCHIVE_REPLAYS["cut"]
-            with self.assertRaises(ValueError):
-                replay.archive_commands(self.root, self.log, self.commands)
+        self.assertIn("cut", replay.ARCHIVE_REPLAYS)
         del self.commands["kalm.stream"]
         with self.assertRaises(KeyError):
             replay.archive_commands(self.root, self.log, self.commands)

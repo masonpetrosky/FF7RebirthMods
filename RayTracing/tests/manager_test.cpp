@@ -136,6 +136,19 @@ uint32_t FirstArray(PassKind kind) {
 }  // namespace
 
 int main(int argc, char** argv) {
+  // Two actors can wear the same mesh with distinct cutouts. Prop instances share one mask.
+  ff7rt::capture::DrawRecord mask_a{};
+  mask_a.section = 17;
+  mask_a.primitive = 256;
+  auto mask_b = mask_a;
+  mask_b.primitive = 512;
+  if (mask_a.MaskKey() != mask_b.MaskKey()) return 1;
+  mask_a.skinned = mask_b.skinned = true;
+  if (mask_a.MaskKey() == mask_b.MaskKey()) return 1;
+  mask_b.primitive = mask_a.primitive;
+  mask_b.view = 768;
+  if (mask_a.MaskKey() != mask_b.MaskKey()) return 1;
+
   if (argc < 6) {
     std::printf(
         "usage: manager_test <survey reference> <cut reference> <chain reference> <depth folder> "
@@ -420,7 +433,7 @@ int main(int argc, char** argv) {
   for (int round = 0; round < 8 && !draws_path.empty(); ++round) {
     bool all_in = true;
     for (const ff7rt::test::FakeDraw& f : fake_draws.draws)
-      if (f.masked() && manager.DrawMaskSlot(ff7rt::test::FakeDraws::Section(f)) == ~0u) all_in = false;
+      if (f.masked() && manager.DrawMaskSlot(fake_draws.Record(f).MaskKey()) == ~0u) all_in = false;
     if (all_in) break;
     run_check("masks");
   }

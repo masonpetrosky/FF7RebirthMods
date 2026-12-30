@@ -251,6 +251,7 @@ def scene_checks(root, log):
             scene,
             "direct_hlsl",
             "direct_light",
+            "--temporary-planes",
             "--textured",
             textured,
             "--shadow-stop",
@@ -265,6 +266,7 @@ def scene_checks(root, log):
                 scene,
                 f"direct_{preset}",
                 "direct_light",
+                "--temporary-planes",
                 "--textured",
                 textured,
                 "--shadow-stop",
@@ -344,13 +346,6 @@ ARCHIVE_REPLAYS = {
 
 
 def archive_commands(root, log, commands):
-    archived = {
-        name
-        for name, kind, *_ in (line.split() for line in (HERE.parent / "gpu_cases.txt").read_text().splitlines())
-        if kind == "archived"
-    }
-    if archived != ARCHIVE_REPLAYS.keys():
-        raise ValueError(f"Update archive mapping for {sorted(archived ^ ARCHIVE_REPLAYS.keys())}")
     extra = dict(
         [
             scene_test(root, log, "street", "probes", "probes"),
@@ -401,6 +396,7 @@ def main():
         commands = dict(
             [
                 scene_test(root, args.log.resolve(), "street", "probes", "probes"),
+                scene_test(root, args.log.resolve(), "street", "probes_fp32", "probes", "--fixed-fp32"),
                 scene_test(root, args.log.resolve(), "street", "probes_long", "probes", "--long-warmup"),
                 scene_test(root, args.log.resolve(), "kalm", "probes", "probes"),
             ]

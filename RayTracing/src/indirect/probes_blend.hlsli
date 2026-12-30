@@ -208,7 +208,13 @@ void TakeIn(inout TexelMean m, float3 day, float3 rest, bool begins, bool sun_mo
       StoreMean(at, m);
       result = float4(m.day + m.rest, Luminance(m.rest));
     } else if (!fresh) {
-      const float4 old = IrradianceTexel(p, t + 1), delta = result - old;
+#if FIXED_FP32
+      // The offline fixed-hysteresis control can reuse the adaptive mean's otherwise idle storage.
+      const float4 old = asfloat(Irradiance.Load4(kTexelMoments + p * kMomentsBytes + i * kTexelMeanBytes));
+#else
+      const float4 old = IrradianceTexel(p, t + 1);
+#endif
+      const float4 delta = result - old;
       if (Luminance(delta.rgb) > 4 * max(Luminance(old.rgb), 1e-3)) result = old + delta * 0.25;  // a sudden jump damped
       // The hysteresis as it is, whatever the change: lowered for a change of more than a quarter (DDGI's way to follow a
       // change of light at once), an interior's updates, whose few rays to its windows make each a quarter off, lowered
@@ -217,6 +223,11 @@ void TakeIn(inout TexelMean m, float3 day, float3 rest, bool begins, bool sun_mo
       result = lerp(result, old, h);
     }
     g_irradiance[i] = min(result, kMaxIrradiance);
+#if FIXED_FP32
+    // Seed on fresh updates too. Pixels and subsequent bounces still read the normal packed map.
+    if ((probe_flags & kAdaptive) == 0)
+      Irradiance.Store4(kTexelMoments + p * kMomentsBytes + i * kTexelMeanBytes, asuint(g_irradiance[i]));
+#endif
   }
   GroupMemoryBarrierWithGroupSync();
   // The irradiance map's own texels, for the pixels to read.

@@ -158,7 +158,7 @@ int main(int argc, char** argv) {
     for (const ff7rt::test::FakeDraw& f : draws.draws) {
       if (!f.masked()) continue;
       ++masked_draws;
-      const uint32_t slot = manager.DrawMaskSlot(ff7rt::test::FakeDraws::Section(f));
+      const uint32_t slot = manager.DrawMaskSlot(draws.Record(f).MaskKey());
       if (slot == ~0u) continue;
       ++copied;
       const uint32_t w = f.mask_width, h = f.mask_height;

@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <span>
 #include <string>
 
 #include "indirect/gi.hpp"
@@ -99,7 +100,9 @@ struct Settings {
 };
 
 // The buffers for `max_updated` probes a frame of up to `max_rays` rays (the rays' buffer), the pipelines.
-bool Initialize(ID3D12Device* device, uint32_t max_updated, uint32_t max_rays, std::string* error);
+// Offline comparisons may substitute a blend shader with the same root signature.
+bool Initialize(ID3D12Device* device, uint32_t max_updated, uint32_t max_rays, std::string* error,
+                std::span<const unsigned char> blend = {});
 void Shutdown();
 // Where the rays read the lamps' ring (UploadLamps). Build 46: in video memory the CPU writes, a GPU upload heap
 // (Resizable BAR), where the device has one. Build 65: else each slot copied into a ring in video memory by the trace

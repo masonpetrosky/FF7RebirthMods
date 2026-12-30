@@ -6,6 +6,10 @@ Start with `CLAUDE.md`, `RayTracing/CLAUDE.md` and [the look's rules](RayTracing
 
 ## Engineering changes
 
+[Street and ship diagnostics](RayTracing/docs/lighting-tests.md#street-and-ship-follow-up)
+cover the shared character mask fix and outstanding shadow comparisons. Water reflection
+passes now have [separate shader includes](RayTracing/docs/map.md) with common CPU/GPU constants.
+
 Test saves publish only after verification and recording the pending file identity. Texture switches
 can [resume in either direction](TextureUpscaler/docs/perf-testing.md#interrupted-switches).
 Ray Reconstruction [tracks command list completion](NpcMotion/docs/ray-reconstruction.md#command-list-completion-2026-12-30).
@@ -49,7 +53,7 @@ camera history, sky estimates and water inputs. Diagnostics read copies of pass 
 Texture builds retain cached progress on failure and leave existing packs intact. See the [cache migration
 instructions](TextureUpscaler/docs/batch.md) for older caches.
 
-The GPU suite requires 25 cases, including 20 that run without captures with `--synthetic`. Its other 28 cases use historical captures. Compare the results with the saved
+The GPU suite requires 25 cases, including 20 that run without captures with `--synthetic`. Compare the results with the saved
 baseline before updating it. Both local baselines include the generated cut and lighting changes.
 See the [comparison record](docs/development.md#baseline-review-on-2026-12-30).
 See [fixture recreation](docs/development.md#recreate-the-five-required-scene-cases) and the

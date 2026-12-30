@@ -1033,8 +1033,9 @@ from the repository root with the same prerequisites and an empty output folder.
 python RayTracing/tools/rdc/replay_capture_set.py captures/guided-rt --archive-replays --log RayTracing/build/archive-check
 ```
 
-Use `--list` to inspect the selection without running it. The runner checks its mapping
-against every archived entry in [the inventory](../tools/gpu_cases.txt). The 23 replay commands
+Use `--list` to inspect the selection without running it. The historical mapping lives only
+in the replay tool. The [regular suite](../tools/gpu_cases.txt) contains current tests only.
+The 23 replay commands
 exercise 26 paths because Kalm streaming checks cut, decode and ray tracing together, and the
 ship lamp comparison runs both the shader and independent CPU reference. Each command
 must succeed. `results.json` reports execution and timing. `archive.json` maps each older case
@@ -1046,6 +1047,10 @@ reports. The newer scenes have different pixels and cannot replace the original 
 | `pt_lamps` | A lamp-lit deck capture with measured sky and independently calibrated diffuse thresholds |
 | `keep` | A capture with matching survey, depth, view and actor draws for the keep test |
 
+Batch direct-light checks use `--temporary-planes`. The shader and CPU comparison share
+a temporary folder under the log directory. Completion or failure removes the planes.
+Run `replay_scene.py` without that flag to retain them for inspection.
+
 Only a complete selection writes `archive.json`. Use `--only` for diagnosis. The street sun
 case runs the shadow comparison with off-screen casters. It does not exercise the original
 Kalm frame scheduling sequence. The Kalm inn export has no fully lit pixels in the sun
@@ -1054,6 +1059,10 @@ reference, so the runner rejects it before launching the sun comparison.
 For the experimental probe checks run `--probe-diagnostics` in place of `--archive-replays`
 with a new log folder. This compares Kalm and the street with the original 256-update
 warm-up and repeats the street check with 1,024 full updates for the hysteresis experiment.
+An additional control (`--only street.probes_fp32` under `--probe-diagnostics`) keeps
+the fixed reference's running mean in 32-bit floats in the otherwise unused adaptive
+storage. Only this test loads the alternate blend shader. Shading and indirect bounces
+still use the packed map. Compare to `--only street.probes` with the same warm-up.
 All thresholds stay fixed. Scene-dependent failures here require investigation before they
 can be attributed to a code change.
 
@@ -1074,6 +1083,39 @@ on those inputs but cannot establish when a difference was introduced.
 
 The three cases still return failure. The regular required suite and its saved baselines
 are independent of this comparison.
+
+#### Street and ship follow-up
+
+At 256 updates the median difference over 483 street tiles was +1.30% with the
+historical fixed reference and −0.03% with full-precision fixed history. Repeated
+packing of the fixed history explains most of the discrepancy on this export.
+Disabling the bright-jump clamp alone left +1.30%. This control does not resolve
+the separate Kalm results or change the default test.
+
+Use the archive commands above with `--only street.sun_shadow ship.local_shadow`.
+To inspect individual hits, repeat the logged `replay_scene.py` commands with fresh
+log folders and `--detail-sun` or `--detail-lamp 18825` respectively. For the offset
+control add `--offset-scale 2` to each. Keep GPU validation on.
+
+Several characters in the street export share a mesh section and have different mask
+textures. Keying skinned masks by Primitive buffer and section took the cell mismatch
+count to zero out of 12,828,592. Geometry remains shared. Neither shadow total changed.
+
+| Game-lit pixels among ray-traced shadows | Default | Double non-hair offset |
+|---|---:|---:|
+| Street sun | 34,507 / 644,870 | 30,795 / 630,416 |
+| Street, newly shadowed by shadow-pass casters | 473 / 500 | 336 / 364 |
+| Ship, all ten lamps | 1,229 / 6,831 | 1,166 / 6,650 |
+| Ship, 18825 | 523 / 997 | 477 / 958 |
+| Ship, 19030 | 364 / 676 | 372 / 660 |
+
+For the first ray only, compare hit instance IDs to the environment count in the
+detail header where the game's attenuation byte is at least 128 (sun channel 2,
+lamp channel 0). Environment instances account for 27,440 of 34,131 street hits
+and 493 of 513 hits under lamp 18825. Of the latter, 387 hit instances 46 and
+157. These IDs apply only to this replay. Trace those instances back to the game's
+caster list before changing offsets. First hits precede the final visibility decision,
+so their counts differ from the table.
 
 ### Full capture set
 

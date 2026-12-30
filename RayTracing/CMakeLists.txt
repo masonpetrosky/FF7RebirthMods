@@ -277,6 +277,7 @@ test_shader(kSunMapLook ../tests/sun_map.hlsl cs_6_0 Look)
 # Stage 5's probes (src/indirect/probes.cpp): their rays, their blend, each pixel's light from them (and its tests' form).
 shader(kProbeTrace indirect/probes.hlsl cs_6_5 Trace PROBE_TRACE=1)
 shader(kProbeBlend indirect/probes.hlsl cs_6_5 Blend PROBE_BLEND=1)
+test_shader(kProbeBlendFp32 indirect/probes.hlsl cs_6_5 Blend PROBE_BLEND=1 FIXED_FP32=1)
 shader(kProbeEye indirect/probes.hlsl cs_6_5 Eye PROBE_EYE=1)
 shader(kProbeEyeSettle indirect/probes.hlsl cs_6_5 EyeSettle PROBE_EYE=1 EYE_SETTLE=1)
 shader(kProbeAsked indirect/probes.hlsl cs_6_5 Asked PROBE_ASKED=1)
