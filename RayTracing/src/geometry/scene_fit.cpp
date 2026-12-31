@@ -17,7 +17,7 @@ namespace ff7rt::scene_fit {
 namespace {
 
 constexpr uint32_t kBytes = kWords * 4;
-constexpr uint32_t kReadbackSlots = 8;  // the log reads the oldest: done on the GPU by then
+constexpr uint32_t kReadbackSlots = 8;  // read the oldest only after its GPU marker
 constexpr D3D12_DESCRIPTOR_RANGE_FLAGS kVolatile =
     D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE;
 

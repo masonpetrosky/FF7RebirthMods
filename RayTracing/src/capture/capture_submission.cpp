@@ -497,6 +497,8 @@ void Manager::Impl::ReturnToCommon(ID3D12GraphicsCommandList* list, ListWork* wo
 void Manager::Impl::AtExecute(ID3D12CommandQueue* queue, ListWork* work, Submission* pending) {
   std::lock_guard lock(mutex_);
   const CpuTimer cpu(&stats_.cpu_ns[kCpuSubmit]);
+  pending->preparing = true;
+  ++preparing_;
   // Stage 2, frames and views by the View's contents: the scenes recorded in this list take their characters and props
   // now (build 3 (2)), before the GPU runs it: those of the lists of their view submitted so far, which run before it
   // on the queue, whenever they were recorded (Unreal may record the lighting before it submits a frame's character
@@ -559,6 +561,7 @@ void Manager::Impl::AtExecute(ID3D12CommandQueue* queue, ListWork* work, Submiss
     env_base_frame_ = frame_;
   }
   for (const auto slot : work->records) SubmitMeshletList(slot);
+  pending->staged = std::move(work->staged);
   pending->records.swap(work->records);
   pending->check_sampled = work->check_sampled;
   work->Clear();
@@ -566,11 +569,19 @@ void Manager::Impl::AtExecute(ID3D12CommandQueue* queue, ListWork* work, Submiss
 
 void Manager::Impl::FinishExecute(ID3D12CommandQueue* queue, Submission* pending) {
   std::lock_guard lock(mutex_);
+  pending->preparing = false;
+  --preparing_;
   if (pending->check_sampled && pending_check_.sampled) {
     pending_check_.queue = queue;
     pending_check_.submitted_frame = frame_;
   }
   pending->check_sampled = false;
+  for (const auto& [key, copy] : pending->staged.masks) {
+    const auto it = draw_masks_.find(key);
+    if (it != draw_masks_.end() && it->second.slot == copy.slot) it->second.copied = copy.frame;
+  }
+  for (const auto& [key, uv] : pending->staged.uvs) staged_uvs_[key] = uv;
+  pending->staged = {};
   if (pending->records.empty()) return;
   Queue& q = queues_[queue];
   if (q.frequency == 0 && FAILED(queue->GetTimestampFrequency(&q.frequency))) q.frequency = 0;
@@ -634,6 +645,7 @@ void Manager::Impl::AtReset(ListWork* work) {
 // The work of a list that will not run (reset or destroyed without being submitted, or our own list
 // that failed): its records freed, and what it would have done planned again.
 void Manager::Impl::ResetLocked(ListWork* work) {
+  section_resets_.insert(section_resets_.begin(), work->resets.begin(), work->resets.end());
   if (work->check_sampled && pending_check_.sampled) {  // its sample never runs
     pending_check_ = PendingCheck{};
     check_recorded_ = false;

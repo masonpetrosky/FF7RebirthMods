@@ -318,11 +318,11 @@ bool UpdateLamps(CommandListData& data, const buffer_range& view, D3D12_GPU_VIRT
         w.grid_coarsened += grid.coarsened != 0;
         w.grid_none += grid.dims[0] == 0;
         w.grid_cell = std::max(w.grid_cell, grid.cell);
-        if (remap_address != nullptr && prev_count != nullptr && !g_kept_lamps.remap().empty()) {
+        if (data.direct_ticket && remap_address != nullptr && prev_count != nullptr && !g_kept_lamps.remap().empty()) {
           const uint32_t prev_n = static_cast<uint32_t>(g_kept_lamps.remap().size());
           *remap_address =
               ff7rt::direct_light::UploadRemap(g_kept_lamps.remap().data(), prev_n, g_kept_lamps.before().data(),
-                                               static_cast<uint32_t>(g_kept_lamps.before().size()));
+                                               static_cast<uint32_t>(g_kept_lamps.before().size()), data.direct_ticket);
           *prev_count = *remap_address != 0 ? prev_n : 0u;
         }
       }

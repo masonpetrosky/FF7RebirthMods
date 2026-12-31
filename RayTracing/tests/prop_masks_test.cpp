@@ -255,9 +255,9 @@ void Capture(test::Gpu& gpu, test::Checks& check, FakeDraws& fake) {
     upload->Release();
   }
   const uint64_t staged = manager.stats().prop_uvs_staged;
-  const int due = until([&] { return manager.stats().prop_uvs_missed != 0; }, 1300, true);
-  check(manager.stats().prop_uvs_missed != 0 && manager.stats().prop_uvs_staged > staged,
-        "no prop's UVs were copied anew for its next build within " + std::to_string(due) + " frames");
+  const int due = until([&] { return manager.stats().prop_uvs_staged > staged; }, 1300, true);
+  check(manager.stats().prop_uvs_staged >= staged + 2 && manager.stats().prop_uvs_missed == 0,
+        "the submitted list must restage discarded UVs without reading an unwritten slot");
   const int again = until(all_cut_out, 60, false);
   check(all_cut_out() && again <= 20, "cut out again after " + std::to_string(again) + " frames");
   // Every prop's own refresh passed (they are spread over a period).
@@ -279,7 +279,7 @@ void Capture(test::Gpu& gpu, test::Checks& check, FakeDraws& fake) {
   }
   check(std::count(taken.begin(), taken.end(), 0) == 0, "a prop kept its old UVs past its refresh");
   std::printf(
-      "other UVs in the game's buffer: copied by a list that never ran after %d frames, cut out again %d later, "
+      "other UVs in the game's buffer: restaged after a discarded list at %d frames, cut out again %d later, "
       "every prop's taken within %d more; %llu slots missed\n",
       due, again, refresh, static_cast<unsigned long long>(manager.stats().prop_uvs_missed));
   rays.clear();

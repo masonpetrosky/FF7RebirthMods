@@ -45,14 +45,27 @@ ID3D12PipelineState* g_guide_pso = nullptr;
 ID3D12Resource* g_state = nullptr;
 ID3D12Resource* g_constants = nullptr;
 uint8_t* g_constants_mapped = nullptr;
-std::atomic<uint32_t> g_constants_next{0};
+
 ID3D12Resource* g_remap = nullptr;
 uint8_t* g_remap_mapped = nullptr;
 std::atomic<uint32_t> g_remap_next{0};
 std::mutex g_state_mutex;
 uint64_t g_max_pixels = 0;
 uint32_t g_plane_bytes = 0;
-ff7r::gpu::ResourcePool<2> g_uses;
+constexpr uint32_t kViews = 16;
+static_assert(kViews < kRemapSlots && kViews <= kConstantSlots);
+struct ViewSlot {
+  ff7r::gpu::Markers markers;
+  Microsoft::WRL::ComPtr<ID3D12Resource> state;
+  bool reserved = false;
+};
+ViewSlot g_views[kViews];
+void Collect() {
+  for (auto& view : g_views) {
+    view.markers.Poll();
+    if (!view.reserved && !view.markers.progress.outstanding) view.state.Reset();
+  }
+}
 
 ID3D12RootSignature* MakeRootSignature(ID3D12Device* device, std::string* error) {
   D3D12_DESCRIPTOR_RANGE ranges[10] = {};
@@ -214,13 +227,13 @@ bool EnsureSize(ID3D12Device* device, uint32_t width, uint32_t height, std::stri
   g_state = made;
   g_max_pixels = pixels;
   g_plane_bytes = PlaneBytes(pixels);
-  g_uses.Collect();
+  Collect();
   return true;
 }
 
 void Tick() {
   std::lock_guard lock(g_state_mutex);
-  g_uses.Collect();
+  Collect();
 }
 
 void Shutdown() {
@@ -234,7 +247,7 @@ void Shutdown() {
     g_remap->Release();
   }
   if (g_state != nullptr) g_state->Release();
-  g_uses = {};
+  for (auto& view : g_views) view = {};
   if (g_pt_pso != nullptr) g_pt_pso->Release();
   if (g_test_pso != nullptr) g_test_pso->Release();
   if (g_finish_pso != nullptr) g_finish_pso->Release();
@@ -244,7 +257,7 @@ void Shutdown() {
   g_constants_mapped = g_remap_mapped = nullptr;
   g_pt_pso = g_test_pso = g_finish_pso = g_guide_pso = nullptr;
   g_root = nullptr;
-  g_constants_next.store(0, std::memory_order_relaxed);
+
   g_remap_next.store(0, std::memory_order_relaxed);
   g_max_pixels = 0;
   g_plane_bytes = 0;
@@ -255,32 +268,67 @@ bool ready() {
   return g_state != nullptr && g_pt_pso != nullptr && g_finish_pso != nullptr;
 }
 
-D3D12_GPU_VIRTUAL_ADDRESS UploadRemap(const uint32_t* remap, uint32_t count, const uint32_t* before,
-                                      uint32_t now_count) {
+struct Reservation {
+  uint32_t slot = 0, plane_bytes = 0;
+  uint64_t max_pixels = 0;
+  ID3D12Resource* state = nullptr;
+  ~Reservation() {
+    std::lock_guard lock(g_state_mutex);
+    auto& view = g_views[slot];
+    if (view.state.Get() == state) view.reserved = false;
+  }
+};
+
+Ticket Reserve(ID3D12GraphicsCommandList* list) {
+  if (!list) return {};
+  std::lock_guard lock(g_state_mutex);
+  if (!g_state || !g_pt_pso || !g_finish_pso) return {};
+  Collect();
+  for (uint32_t i = 0; i < kViews; ++i) {
+    auto& view = g_views[i];
+    if (view.reserved || view.markers.progress.outstanding || view.markers.progress.Full()) continue;
+    Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList2> commands;
+    if (FAILED(list->QueryInterface(IID_PPV_ARGS(&commands))) || !view.markers.Initialize(list)) return {};
+    auto ticket = std::make_shared<Reservation>();
+    ticket->slot = i;
+    ticket->plane_bytes = g_plane_bytes;
+    ticket->max_pixels = g_max_pixels;
+    ticket->state = g_state;
+    view.reserved = true;
+    view.state = g_state;
+    return ticket;
+  }
+  return {};
+}
+
+D3D12_GPU_VIRTUAL_ADDRESS UploadRemap(const uint32_t* remap, uint32_t count, const uint32_t* before, uint32_t now_count,
+                                      const Ticket& ticket) {
   if (g_remap == nullptr || g_remap_mapped == nullptr || remap == nullptr || before == nullptr || count == 0 ||
       count > lamps::kMaxGiven || now_count > lamps::kMaxGiven)
     return 0;
-  const uint32_t slot = g_remap_next.fetch_add(1, std::memory_order_relaxed) % kRemapSlots;
+  const uint32_t slot =
+      ticket ? ticket->slot : kViews + g_remap_next.fetch_add(1, std::memory_order_relaxed) % (kRemapSlots - kViews);
   const uint64_t offset = uint64_t{slot} * kRemapWords * sizeof(uint32_t);
   memcpy(g_remap_mapped + offset, remap, size_t{count} * sizeof(uint32_t));
   memcpy(g_remap_mapped + offset + size_t{count} * sizeof(uint32_t), before, size_t{now_count} * sizeof(uint32_t));
   return g_remap->GetGPUVirtualAddress() + offset;
 }
 
-bool Record(ID3D12GraphicsCommandList* list, const Inputs& in, std::string* why) {
+bool Record(ID3D12GraphicsCommandList* list, const Inputs& in, std::string* why, Ticket ticket) {
+  if (!ticket) ticket = Reserve(list);
+  if (!ticket) {
+    if (why) *why = "direct light state or GPU completion slot unavailable";
+    return false;
+  }
+  const auto slot = ticket->slot;
+  const auto plane_bytes = ticket->plane_bytes;
+  const auto max_pixels = ticket->max_pixels;
+  auto* state = ticket->state;
   ff7r::gpu::MarkRecording recording;
-  ID3D12Resource* state = nullptr;
-  uint64_t max_pixels = 0;
-  uint32_t plane_bytes = 0;
   {
     std::lock_guard lock(g_state_mutex);
-    if (!g_uses.Pin(recording, list, g_state)) {
-      if (why) *why = "direct light state or GPU completion slot unavailable";
-      return false;
-    }
-    state = g_state;
-    max_pixels = g_max_pixels;
-    plane_bytes = g_plane_bytes;
+    auto& markers = g_views[slot].markers;
+    if (!recording.Begin(markers, list)) return false;
   }
   if (state == nullptr || g_pt_pso == nullptr || g_finish_pso == nullptr || list == nullptr) {
     if (why != nullptr) *why = "direct_light not initialized";
@@ -329,7 +377,6 @@ bool Record(ID3D12GraphicsCommandList* list, const Inputs& in, std::string* why)
   c.first_mover = in.first_mover;
   if (in.has_sun) memcpy(c.sun_rows, in.sun_rows, sizeof(c.sun_rows));
 
-  const uint32_t slot = g_constants_next.fetch_add(1, std::memory_order_relaxed) % kConstantSlots;
   memcpy(g_constants_mapped + uint64_t{slot} * 256u, &c, sizeof(c));
   const D3D12_GPU_VIRTUAL_ADDRESS cbv_va = g_constants->GetGPUVirtualAddress() + uint64_t{slot} * 256u;
   const D3D12_GPU_VIRTUAL_ADDRESS state_va = state->GetGPUVirtualAddress();

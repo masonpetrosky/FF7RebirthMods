@@ -7,6 +7,7 @@
 #include <d3d12.h>
 
 #include <cstdint>
+#include <memory>
 #include <string>
 
 #include "lighting/hair_light.hpp"
@@ -81,13 +82,18 @@ void Tick();  // collect completed recordings
 void Shutdown();
 bool ready();
 
+// A view that replaces game draws must own its output and upload slots before suppression.
+struct Reservation;
+using Ticket = std::shared_ptr<Reservation>;
+Ticket Reserve(ID3D12GraphicsCommandList* list);
+
 // Uploads a frame's lamp index tables into a ring buffer: `count` of the last frame's lamps, each one's index now
 // (`remap`), and `now_count` of this frame's, each one's index then (`before`). Returns 0 if empty or unready.
-D3D12_GPU_VIRTUAL_ADDRESS UploadRemap(const uint32_t* remap, uint32_t count, const uint32_t* before,
-                                      uint32_t now_count);
+D3D12_GPU_VIRTUAL_ADDRESS UploadRemap(const uint32_t* remap, uint32_t count, const uint32_t* before, uint32_t now_count,
+                                      const Ticket& ticket = {});
 
 // Records DirectLightPT, DirectLightGuide and DirectLightFinish (with UAV barriers). Assumes State is in COMMON before
 // and leaves it in COMMON after. Returns false if unready or inputs do not fit.
-bool Record(ID3D12GraphicsCommandList* list, const Inputs& in, std::string* why = nullptr);
+bool Record(ID3D12GraphicsCommandList* list, const Inputs& in, std::string* why = nullptr, Ticket ticket = {});
 
 }  // namespace ff7rt::direct_light

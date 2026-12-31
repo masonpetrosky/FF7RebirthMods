@@ -5,13 +5,13 @@
 // SPDX-License-Identifier: MIT
 
 #pragma once
-
 #include <d3d12.h>
 
 #include <cstdint>
 #include <cstring>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -137,13 +137,30 @@ struct DrawRecord {
 };
 
 // List uploads must be prepared before ExecuteCommandLists, retirement must wait for its return.
+struct StagedUvs {
+  uint32_t offset = 0, stamp = 0, triangles = 0;
+  uint64_t frame = 0;
+};
+struct Copies {
+  struct Mask {
+    uint32_t slot;
+    uint64_t frame;
+  };
+  std::unordered_map<uint64_t, Mask> masks;
+  std::unordered_map<uint64_t, StagedUvs> uvs;
+  bool Empty() const { return masks.empty() && uvs.empty(); }
+};
 struct Submission {
+  bool preparing = false;
+  Copies staged;
   std::vector<uint32_t> records;
   bool check_sampled = false;
 };
 
 // Per-command-list capture bookkeeping (stored in ReShade private data or test harness).
 struct ListWork {
+  Copies staged;
+  std::vector<uint32_t> resets;
   // The live add-on records the scene TLAS through ReShade. The standalone replay tools have
   // only a native D3D12 list. This binding follows the list across resets, never its frame data.
   struct SceneBuilder {
@@ -225,8 +242,8 @@ struct ListWork {
     *this = std::move(fresh);
   }
   bool HasWork() const {
-    return !records.empty() || draw_count != 0 || kept_serial != 0 || light_serial != 0 || depth.globals != 0 ||
-           check_sampled || !mesh_records.empty();
+    return !staged.Empty() || !resets.empty() || !records.empty() || draw_count != 0 || kept_serial != 0 ||
+           light_serial != 0 || depth.globals != 0 || check_sampled || !mesh_records.empty();
   }
 };
 
@@ -301,6 +318,7 @@ class Manager {
   bool base_surveys_wanted() const;
   bool AtChainDispatch(ID3D12GraphicsCommandList* list, ListWork* work, const survey::GameBindings& game);
 
+  uint32_t ReserveUpload(ListWork* work, uint32_t banks);
   bool WantsDraws() const;
   bool WantsNonCasters() const;
   void SetWantNonCasterProps(bool want);
@@ -332,6 +350,8 @@ class Manager {
   // Records pending surveys/cuts/BLASes/readbacks at list close; ends by returning our buffers to COMMON.
   void AtClose(ID3D12GraphicsCommandList* list, ListWork* work);
   void ReturnToCommon(ID3D12GraphicsCommandList* list, ListWork* work);
+  // ReShade calls AtExecute before native execution. Pass the same Submission to
+  // FinishExecute afterwards. Only serialized offline replays may omit it.
   void AtExecute(ID3D12CommandQueue* queue, ListWork* work, Submission* pending = nullptr);
   void FinishExecute(ID3D12CommandQueue* queue, Submission* pending);
   void AtReset(ListWork* work);

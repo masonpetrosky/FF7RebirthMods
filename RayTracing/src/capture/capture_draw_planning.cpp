@@ -17,8 +17,8 @@ constexpr D3D12_RAYTRACING_GEOMETRY_FLAGS kMaskedCharacter =
     D3D12_RAYTRACING_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION;
 }  // namespace
 
-void Manager::Impl::GroupDraws(const std::vector<DrawRecord>& records, const std::vector<uint64_t>& serials,
-                               Occurrences& occ) {
+void Manager::Impl::GroupDraws(const Copies& copies, const std::vector<DrawRecord>& records,
+                               const std::vector<uint64_t>& serials, Occurrences& occ) {
   const auto serial_of = [&](const DrawRecord& d) {
     return serials.empty() ? uint64_t{0} : serials[static_cast<size_t>(&d - records.data())];
   };
@@ -80,9 +80,14 @@ void Manager::Impl::GroupDraws(const std::vector<DrawRecord>& records, const std
     const StagedUvs* uvs = nullptr;
     if (d.masked || !d.skinned) {
       const auto m = draw_masks_.find(d.MaskKey());
-      bool there = m != draw_masks_.end() && m->second.copied != 0;
+      const auto local = copies.masks.find(d.MaskKey());
+      bool there = m != draw_masks_.end() &&
+                   (m->second.copied != 0 || (local != copies.masks.end() && local->second.slot == m->second.slot));
       if (there && !(d.masked && d.geometry.uvs != 0)) {
-        uvs = StagedUvsOf(d.section, triangles, kDrawBlockPresents);
+        const auto own = copies.uvs.find(d.section);
+        uvs = own != copies.uvs.end() && own->second.triangles == triangles
+                  ? &own->second
+                  : StagedUvsOf(d.section, triangles, kDrawBlockPresents);
         const auto s = sections_.find(d.section);
         there = uvs != nullptr || (s != sections_.end() && s->second.built != 0 && s->second.uv_triangles == triangles);
       }

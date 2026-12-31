@@ -179,6 +179,8 @@ uint32_t g_max_updated = 0, g_max_rays = 0;
 ID3D12PipelineState* g_asked = nullptr;
 uint32_t g_asked_left = 0, g_asked_frame = 0;
 ProbeConstants g_constants_kept = {};
+thread_local UploadScope* t_upload = nullptr;
+thread_local const ViewBindings* t_view = nullptr;
 // Probes build 7: the sun as last given, and the frames left during which every texel takes the base hysteresis after
 // a change of it (its colour by more than 2%, its direction by more than half a degree). The first frame after
 // Initialize only notes the sun (fresh probes learn at the running mean's pace anyway).
@@ -265,13 +267,29 @@ void Bind(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, D3D12_GPU_
   list->SetComputeRootConstantBufferView(kProbeConstants, constants);
   list->SetComputeRootUnorderedAccessView(kFit, in.fit);
   // The lamps (only Trace reads them, lamp_count of them): a valid view even with none.
-  const D3D12_GPU_VIRTUAL_ADDRESS lamps = g_lamps_last != 0 ? g_lamps_last : g_irradiance->GetGPUVirtualAddress();
+  const auto address = t_view ? t_view->lamps : g_lamps_last;
+  const auto lamps = address ? address : g_irradiance->GetGPUVirtualAddress();
   list->SetComputeRootShaderResourceView(kLamps, lamps);
   // The screen probes' buffer (only their passes read it): a valid view without them.
   list->SetComputeRootUnorderedAccessView(kScreen, screen != 0 ? screen : g_irradiance->GetGPUVirtualAddress());
 }
 
 }  // namespace
+UploadScope::UploadScope(uint32_t index) : bank(index), previous(t_upload) {
+  t_upload = this;
+}
+UploadScope::~UploadScope() {
+  t_upload = previous;
+}
+ViewBindings CurrentBindings() {
+  return {g_constants_last, g_lamps_last, g_lamps_last ? g_lamps_count_last : 0u};
+}
+ViewScope::ViewScope(const ViewBindings& bindings) : previous(t_view) {
+  t_view = &bindings;
+}
+ViewScope::~ViewScope() {
+  t_view = previous;
+}
 
 bool Initialize(ID3D12Device* device, uint32_t max_updated, uint32_t max_rays, std::string* error,
                 std::span<const unsigned char> blend) {
@@ -501,7 +519,8 @@ D3D12_GPU_VIRTUAL_ADDRESS UploadLamps(const lamps::Lamp* lamps, uint32_t count, 
   if (stats != nullptr) *stats = lamps::GridStats{};
   if (g_lamps_mapped == nullptr || lamps == nullptr || count == 0) return 0;
   lamps::GridStats made;
-  const uint32_t slot = g_lamps_next;
+  static_assert(kUploadViews <= kLampSlots);
+  const uint32_t slot = t_upload ? t_upload->bank : g_lamps_next;
   g_lamps_next = (g_lamps_next + 1) % kLampSlots;
   count = std::min(count, lamps::kMaxGiven);
   uint8_t* at = g_lamps_mapped + slot * kLampSlotBytes;
@@ -618,7 +637,9 @@ static void PartOf(const int origin[3], float spacing, uint32_t* first, uint32_t
 
 // A pass's constants, in the ring's next slot.
 static D3D12_GPU_VIRTUAL_ADDRESS PutConstants(const ProbeConstants& k) {
-  const uint64_t slot = g_constants_next;
+  constexpr auto per_view = kConstantSlots / kUploadViews;
+  static_assert(per_view >= 8 + 2 + kAskedAtOnce);
+  const uint64_t slot = t_upload ? t_upload->bank * per_view + t_upload->next++ : g_constants_next;
   g_constants_next = (g_constants_next + 1) % kConstantSlots;
   memcpy(g_constants_mapped + slot * 256, &k, sizeof(k));
   return g_constants->GetGPUVirtualAddress() + slot * 256;
@@ -1190,20 +1211,22 @@ ID3D12RootSignature* RootSignature() {
 void RecordWithProbes(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, ID3D12PipelineState* pso,
                       D3D12_GPU_VIRTUAL_ADDRESS out, D3D12_GPU_VIRTUAL_ADDRESS screen, uint32_t groups_x,
                       uint32_t groups_y) {
-  if (!ready() || in.fit == 0 || g_constants_last == 0 || pso == nullptr || groups_x == 0 || groups_y == 0) return;
-  Bind(list, in, g_constants_last, out, screen);
+  if (!ready() || in.fit == 0 || (t_view ? t_view->constants : g_constants_last) == 0 || pso == nullptr ||
+      groups_x == 0 || groups_y == 0)
+    return;
+  Bind(list, in, (t_view ? t_view->constants : g_constants_last), out, screen);
   list->SetPipelineState(pso);
   list->Dispatch(groups_x, groups_y, 1);
 }
 
 void RecordGather(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, ID3D12PipelineState* gather,
                   D3D12_GPU_VIRTUAL_ADDRESS out, uint32_t step) {
-  if (!ready() || in.fit == 0 || g_constants_last == 0 || in.width == 0 || in.height == 0 || gather == nullptr ||
-      out == 0 || step == 0)
+  if (!ready() || in.fit == 0 || (t_view ? t_view->constants : g_constants_last) == 0 || in.width == 0 ||
+      in.height == 0 || gather == nullptr || out == 0 || step == 0)
     return;
   gi::LightInputs g = in;
   g.samples_pitch = step;  // Gather's step (a light constant Gather has no other use for)
-  Bind(list, g, g_constants_last, out);
+  Bind(list, g, (t_view ? t_view->constants : g_constants_last), out);
   list->SetPipelineState(gather);
   const uint32_t w = (in.width + step / 2 - 1) / step, h = (in.height + step / 2 - 1) / step;  // its pixels
   list->Dispatch((w + 7) / 8, (h + 7) / 8, 1);

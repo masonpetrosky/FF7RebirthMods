@@ -493,6 +493,7 @@ bool AtLightingDraw(command_list* cmd_list, CommandListData& data, const ff7rt::
   bool& suppress = suppress_draw != nullptr ? *suppress_draw : scratch;
   const bool lights = data.current.sun_projection || data.current.local_projection || data.current.local_light ||
                       data.current.sun_light;
+  if (lights && data.direct_pending) data.ClearDirectView();
   if (lights && !data.direct_view_asked) {
     data.direct_view_asked = true;
     data.direct_view = g_direct_view.load();
@@ -501,12 +502,20 @@ bool AtLightingDraw(command_list* cmd_list, CommandListData& data, const ff7rt::
         (g_capture_test.load(std::memory_order_relaxed) & 128u) ||
         !data.direct_view.Lately(g_presents.load(std::memory_order_relaxed)))
       data.direct_view = {};
+    if (data.direct_lights && data.direct_view.Lately(g_presents.load(std::memory_order_relaxed))) {
+      data.direct_ticket =
+          ff7rt::direct_light::Reserve(reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native()));
+      if (!data.direct_ticket || !data.ReserveProbes()) {
+        data.direct_ticket.reset();
+        data.direct_view = {};
+      }
+    }
   }
   // Which of the game's lights our one pass gives in place of its draws, in this view.
-  const uint32_t skip =
-      lights && data.viewport_count && data.direct_view.Covers(data.viewports[0].Width, data.viewports[0].Height)
-          ? data.direct_lights
-          : 0u;
+  const uint32_t skip = lights && data.direct_ticket && data.viewport_count &&
+                                data.direct_view.Covers(data.viewports[0].Width, data.viewports[0].Height)
+                            ? data.direct_lights
+                            : 0u;
   const bool skip_lamps = (skip & kDirectLamps) != 0, skip_sun = (skip & kDirectSun) != 0;
   if (skip != 0 && !data.direct_judge_asked && !data.in_render_pass) JudgeForLights(cmd_list, data);
   if ((data.current.local_light || data.current.sun_light) && PathTracedActive()) NoteColour(cmd_list, data);

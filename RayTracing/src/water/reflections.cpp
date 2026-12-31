@@ -389,11 +389,13 @@ void CopyMotion(ID3D12GraphicsCommandList* list, ID3D12Resource* buf) {
   compute::Transition(list, buf, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 }
 
-bool RecordRays(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const Settings& settings) {
+bool RecordRays(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const Settings& settings,
+                Microsoft::WRL::ComPtr<ID3D12Resource>* traced) {
   uint64_t max_pixels = 0;
   ff7r::gpu::MarkRecording recording;
   ID3D12Resource* buf = PinBuffer(recording, list, &max_pixels);
   if (!FitsBuffer(in, buf, max_pixels)) return false;
+  if (traced) *traced = buf;
   gi::LightInputs k = in;
   k.samples_pitch = Pack(settings);
   k.out_pitch = settings.shared_sample && settings.shared_depth ? probes::kSharedDepth : 0;
@@ -453,10 +455,14 @@ void RecordResolveTests(ID3D12GraphicsCommandList* list, const gi::LightInputs& 
 }
 
 bool RecordResolve(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const Settings& settings,
-                   ID3D12Resource* ssr, D3D12_RESOURCE_STATES ssr_state, std::string* why) {
+                   ID3D12Resource* ssr, D3D12_RESOURCE_STATES ssr_state, std::string* why, ID3D12Resource* traced) {
   uint64_t max_pixels = 0;
   ff7r::gpu::MarkRecording recording;
   ID3D12Resource* buf = PinBuffer(recording, list, &max_pixels);
+  if (traced && traced != buf) {
+    *why = "reflection buffer changed after tracing";
+    return false;
+  }
   if (!FitsBuffer(in, buf, max_pixels)) {
     *why = buf == nullptr ? "not made" : "the view is larger than they were made for";
     return false;

@@ -24,6 +24,19 @@ class RunnerInventory(unittest.TestCase):
         self.bash = bash
         self.runner = Path(__file__).with_name("run_tests.sh")
 
+    def test_game_guard(self):
+        guard = self.runner.with_name("no_game.sh")
+        for query, override, expected in (
+            ("return 1", "0", 3),
+            ("return 0", "0", 3),
+            ("echo ff7rebirth_.exe", "0", 3),
+            ("echo idle", "0", 0),
+            ("return 1", "1", 0),
+        ):
+            script = "tasklist() { " + query + '; }; ALLOW_GAME=$1; . "$2"'
+            result = subprocess.run([self.bash, "-c", script, "guard", override, guard.as_posix()], capture_output=True)
+            self.assertEqual(result.returncode, expected, (query, override, result.stderr))
+
     def test_active_cases(self):
         rows = [line.split() for line in baseline.INVENTORY.read_text().splitlines()]
         for args in ([], ["--synthetic"]):

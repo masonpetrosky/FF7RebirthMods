@@ -5,6 +5,7 @@
 #include <d3d12.h>
 
 #include <array>
+#include <bitset>
 #include <cstdint>
 #include <memory>
 #include <utility>
@@ -100,7 +101,16 @@ struct Slot {
   // serial (its layout in layouts_), then per character and prop slot what the draw ring held.
   uint32_t check_serial = 0;
   std::vector<RingInfo> check_ring;
-  uint64_t use = 0;                     // which allocation of the slot (a slot index alone outlives its use)
+  uint64_t use = 0;  // which allocation of the slot (a slot index alone outlives its use)
+  // Staging pages read or written by this recording. Release on reset or retirement.
+  static constexpr uint32_t kPage = 1u << 20, kPages = 96;
+  std::bitset<kPages> stage_pages;
+  void PinStage(uint32_t offset, uint32_t bytes) {
+    if (!bytes || offset >= kPage * kPages) return;
+    for (auto page = offset / kPage; page <= (offset + bytes - 1) / kPage; ++page) stage_pages.set(page);
+  }
+  uint32_t upload_bank = UINT32_MAX;
+  uint32_t batch_offset = 0, batch_bytes = 0, draw_first = 0, draw_count = 0;
   uint32_t table_region = 0xFFFFFFFFu;  // scene slots: the table region its scene's instance pass reads
   uint32_t check_groups = 0, check_instances = 0, check_draw_instances = 0, samples_x = 0, samples_y = 0;
   std::vector<uint8_t> timing_kinds;  // the list's timestamp pairs resolved into this record (its first)

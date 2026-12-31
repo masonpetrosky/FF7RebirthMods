@@ -407,6 +407,8 @@ void Manager::Impl::Shutdown() {
   newest_view_frame_ = 0;
   view_frame_known_ = false;
   draw_ring_next_ = 0;
+  stage_checked_ = 0;
+  stage_written_ = {};
   stage_next_ = 0;
   stage_lap_ = 0;
   batch_upload_next_ = 0;
@@ -444,6 +446,7 @@ void Manager::Impl::Shutdown() {
   batch_upload_bytes_ = nullptr;
   section_root_ = nullptr;
   section_reset_pso_ = section_finalize_pso_ = nullptr;
+  preparing_ = 0;
   check_recorded_ = false;
   check_frame_bytes_ = 0;
   draw_prebuilds_.clear();

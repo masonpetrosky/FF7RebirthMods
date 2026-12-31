@@ -302,11 +302,13 @@ uint32_t Manager::Impl::RecordScene(ID3D12GraphicsCommandList* list, ListWork* w
   uint32_t region = scene_next_;
   for (uint32_t attempt = 0;; ++attempt) {
     if (attempt == kSceneRegions) {
-      *why = "all scene regions await submission";
+      *why = "all scene regions await retirement";
       return kSceneRegions;
     }
     const auto& old = scenes_[region];
-    if (old.record >= slots_.size() || Submitted(old.record, old.record_use)) break;
+    if (old.record >= slots_.size() || slots_[old.record].use != old.record_use ||
+        slots_[old.record].state == SlotState::kFree)
+      break;
     region = (region + 1) % kSceneRegions;
   }
   ID3D12GraphicsCommandList4* list4 = nullptr;
@@ -425,6 +427,7 @@ void Manager::Impl::RecordSectionAlbedo(ID3D12GraphicsCommandList* list, ListWor
   const uint64_t resets_at = uint64_t{table_region} * kTableHalf + kResetTableAt;
   if (resets != 0) {
     memcpy(scene_tables_bytes_ + resets_at, section_resets_.data(), size_t{resets} * 4);
+    work->resets.insert(work->resets.end(), section_resets_.begin(), section_resets_.begin() + resets);
     section_resets_.erase(section_resets_.begin(), section_resets_.begin() + resets);
     stats_.section_resets += resets;
   }

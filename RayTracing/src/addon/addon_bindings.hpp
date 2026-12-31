@@ -253,6 +253,19 @@ struct __declspec(uuid("3f8c2b6e-91d4-4a7e-b5c0-6e2d8a4f1c97")) CommandListData 
   ff7rt::reflections::Settings reflections_settings;
   // Stage 7 item 3 (PathTraced): whether we skipped light draws under ReplaceWhereFits, and pending direct_light pass
   // inputs for AtComposite (reads G-buffer/AO/ThinFilm/OutTextureColor directly from Composite's own bound heap).
+  uint32_t probe_bank = UINT32_MAX;
+  bool ReserveProbes() {
+    if (probe_bank == UINT32_MAX) probe_bank = g_manager.ReserveUpload(&work, ff7rt::probes::kUploadViews);
+    return probe_bank != UINT32_MAX;
+  }
+  ff7rt::probes::ViewBindings probe_bindings;
+  ff7rt::direct_light::Ticket direct_ticket;
+  void ClearDirectView() {
+    direct_ticket.reset();
+    direct_skipped_lights = direct_has_sun = direct_pending = direct_view_asked = direct_judge_asked = direct_judged =
+        false;
+  }
+  Microsoft::WRL::ComPtr<ID3D12Resource> reflection_source;
   bool direct_skipped_lights = false;
   // Whether they are ours in this view (its size, or none), asked at the first of them and kept for the rest: a present
   // between two of them moves the clock.

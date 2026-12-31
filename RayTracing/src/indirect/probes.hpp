@@ -21,6 +21,31 @@
 #include "lighting/hair_light.hpp"
 
 namespace ff7rt::probes {
+constexpr uint32_t kUploadViews = 16;
+// The capture slot that owns this bank survives through submission and GPU retirement.
+struct UploadScope {
+  explicit UploadScope(uint32_t bank);
+  ~UploadScope();
+  UploadScope(const UploadScope&) = delete;
+  UploadScope& operator=(const UploadScope&) = delete;
+  uint32_t bank, next = 0;
+  UploadScope* previous;
+};
+struct ViewBindings {
+  D3D12_GPU_VIRTUAL_ADDRESS constants = 0, lamps = 0;
+  uint32_t count = 0;
+};
+ViewBindings CurrentBindings();
+// Scope the deferred composite's probe bindings to the view that produced them.
+struct ViewScope {
+  explicit ViewScope(const ViewBindings& bindings);
+  ~ViewScope();
+  ViewScope(const ViewScope&) = delete;
+  ViewScope& operator=(const ViewScope&) = delete;
+
+ private:
+  const ViewBindings* previous;
+};
 
 constexpr int kDims[3] = {32, 32, 16};  // probes across, across, up (probes.hlsl's kDims, the same)
 constexpr uint32_t kProbesPerCascade = static_cast<uint32_t>(kDims[0] * kDims[1] * kDims[2]);

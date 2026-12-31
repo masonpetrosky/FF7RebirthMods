@@ -92,7 +92,8 @@ uint32_t Pack(const Settings& settings);
 // At SampleGI's dispatch in the game, after the probes' update (and the screen probes), between probes::RecordBegin and
 // RecordEnd, with in.fit the scene's fit: the list emptied, each pixel's history moved to this view, the pixels due
 // this frame listed and their rays traced.
-bool RecordRays(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const Settings& settings);
+bool RecordRays(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const Settings& settings,
+                Microsoft::WRL::ComPtr<ID3D12Resource>* traced = nullptr);
 
 // Later in the frame (the game: at the composite's dispatch), the same inputs: each pixel's sample into its history, R
 // written (filtered where the history holds few rays), this frame's view kept for the next.
@@ -101,7 +102,8 @@ bool RecordRays(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, cons
 // probes do not work in), and the output copied back; the texture left in `ssr_state`. False, with why, when it cannot
 // (nothing recorded then).
 bool RecordResolve(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const Settings& settings,
-                   ID3D12Resource* ssr, D3D12_RESOURCE_STATES ssr_state, std::string* why);
+                   ID3D12Resource* ssr, D3D12_RESOURCE_STATES ssr_state, std::string* why,
+                   ID3D12Resource* traced = nullptr);
 // The tests' form: float4(R w, w) added into `out` instead (in.out_pitch pixels a row).
 void RecordResolveTests(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, const Settings& settings,
                         D3D12_GPU_VIRTUAL_ADDRESS out);

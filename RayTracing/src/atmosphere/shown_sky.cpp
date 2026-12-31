@@ -18,7 +18,7 @@ namespace {
 
 constexpr D3D12_DESCRIPTOR_RANGE_FLAGS kVolatile =
     D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE;
-constexpr uint32_t kSlots = 8;                // looks on their way back: more than the frames in flight
+constexpr uint32_t kSlots = 8;                // each readback has its own GPU completion marker
 constexpr uint32_t kLeastPixels = 4;          // of 2,560: a van's window
 constexpr float kLowest = -20, kSteps = 256;  // shown_sky.hlsl's
 constexpr uint64_t kSums = 20 * kSkyParts;    // shown_sky.hlsl's

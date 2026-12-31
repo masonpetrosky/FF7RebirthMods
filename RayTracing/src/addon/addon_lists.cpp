@@ -104,6 +104,9 @@ void OnResetCommandList(command_list* cmd_list) {
   data->reflections_pending = false;
   data->reflections_skip_rays = false;
   data->direct_skipped_lights = data->direct_view_asked = data->direct_judge_asked = data->direct_judged = false;
+  data->probe_bank = UINT32_MAX;
+  data->direct_ticket.reset();
+  data->reflection_source.Reset();
   data->direct_pending = false;
   data->direct_sized = false;
   data->material_pending = false;

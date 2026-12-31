@@ -7,6 +7,25 @@
 the active lighting snapshot until present. Mask and albedo capture share request validation,
 claim rollback and completion in `src/capture/game_survey.hlsl`.
 
+## Recording and retirement
+
+The [list callbacks](../src/addon/addon_passes_env.cpp) bracket native queue submission.
+[AtExecute](../src/capture/capture_submission.cpp) fills scene tables before execution.
+`FinishExecute` publishes the staged mask and UV copies and queues the recording for a fence.
+[AtPresent](../src/capture/capture_manager.cpp) defers dependent work during that interval.
+A failed signal leaves the records queued. Only reset of unsubmitted work or confirmed
+completion releases [the slot](../src/capture/capture_slots.hpp) and its staging pages.
+
+| Resource | Where to follow ownership | Offline check |
+|---|---|---|
+| Scene tables and prop UVs | [Planning and reset](../src/capture/capture_submission.cpp) | [Discarded draw lists](../tests/prop_masks_test.cpp) |
+| Probe constants and lamps | [View bindings](../src/indirect/probes.hpp) and [composite](../src/addon/addon_passes_gi.cpp) | [Direct history](../tests/direct_history.hpp) |
+| Sky, lamp and fit readbacks | [Completion markers](../../common/gpu_markers.hpp) | [Visible sky](../tests/shown_sky_checks.hpp) |
+| Capture frames and metadata | [Recorder and writer](../src/gpu/frame_capture.cpp) | [Capture sequence tests](../tests/frame_capture_test.cpp) |
+
+A marker written by a discarded command list never completes. Its slot stays occupied until
+teardown. For new work that must recover capacity on reset, use the submission records above.
+
 ## Bounce points
 
 `src/indirect/point_proposals.hlsli` ranks complete hits for static and moving cells.
@@ -80,7 +99,7 @@ in `src/capture/capture_submission.cpp`, and timings, DRED and reporting in `src
 | Delayed scene judgements | [Scene history](../src/capture/capture_history.hpp) matches GPU results by serial and tracks base surveys, watches and camera cuts. Device shutdown resets the entire history. [Capture state tests](../tests/capture_state_test.cpp) exercise delayed reads, layout reuse and resets. |
 | Reconstruction guides | Subsurface, blur and pre-blur color use independent producer and consumer completion markers. Descriptor allocation skips slots still referenced by outstanding lists. Older borrowing clients retain the first texture until shutdown and lose the guide after a resize. |
 | Probe pixel lists | [Probe passes](../src/indirect/probes.cpp) pin the current buffer per recording. [GPU completion markers](../../common/gpu_markers.hpp) retire each use independently. A resize only changes future bindings. Unsubmitted lists retain their slots until device teardown. If all eight slots are occupied or the marker is unavailable, recording returns false. |
-| Direct light, water and reflection resizes | [ResourcePool](../../common/gpu_markers.hpp) holds the exact resources bound to each recording. Direct lighting has 16 tickets. Water has 64 and checks all outstanding tickets before reusing any of its 16 descriptor pairs. Reflection buffers have 32 tickets and the output rows and hit texture have 16. Exhaustion skips the affected work. |
+| Direct light, water and reflection resizes | [Direct lighting](../src/direct/direct_light.cpp) reserves one of 16 slots before suppressing draws. A slot holds the output generation and its constant and remap offsets. Water and reflections use [ResourcePool](../../common/gpu_markers.hpp). Water has 64 tickets and checks all outstanding tickets before reusing any of its 16 descriptor pairs. Reflection buffers have 32 tickets and the output rows and hit texture have 16. Exhaustion skips the affected work. |
 | Reflection handoff | [Reflection resolve](../src/water/reflections.cpp) publishes the hit texture under the output lock. [Ray Reconstruction](../../NpcMotion/src/ray_reconstruction.cpp) acquires its own COM reference and releases it on the consumer's marker. The older borrowing export serves one texture generation until shutdown. |
 | Deferred buffer reuse | [Allocator](../src/capture/capture_allocation.hpp) receives the current frame and sorted pending frames. Group eviction stays in the manager. |
 | Recording counters | [Counter views](../src/addon/addon_counters.hpp) expose read-only totals. Each producer holds its own writable instance and skip reasons. |

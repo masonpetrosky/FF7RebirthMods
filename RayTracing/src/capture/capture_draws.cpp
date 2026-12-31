@@ -97,9 +97,10 @@ void Manager::Impl::StageDrawsPrep(ListWork* work) {
         mask.last = draw_frames_;
         if (d.cut != DrawRecord::Cut::kUnsaid) mask.clothes = d.cut == DrawRecord::Cut::kOther;
         // (Copied from a draw that names all of its textures.)
-        if ((mask.copied == 0 || frame_ - mask.copied >= kDrawMaskRefresh) &&
+        if (!work->staged.masks.contains(d.MaskKey()) &&
+            (mask.copied == 0 || frame_ - mask.copied >= kDrawMaskRefresh) &&
             (mask.slots == 1 || mask.slots == slots) && copies < kDrawMaskCopiesPerList) {
-          mask.copied = frame_;
+          work->staged.masks[d.MaskKey()] = {mask.slot, frame_};
           const bool coverage = mask.slots == draws::kHairMaskSlots;
           const uint32_t textures = coverage ? 1 : mask.slots;  // one dispatch reads the texture once for both forms
           copies += textures;
@@ -111,7 +112,8 @@ void Manager::Impl::StageDrawsPrep(ListWork* work) {
           }
           stats_.draw_masks_copied += textures;
         }
-        if (d.uv_fetch.buffer.ptr != 0 && mask.copied != 0) StagePropUvs(work, d, stamp);
+        if (d.uv_fetch.buffer.ptr != 0 && (mask.copied != 0 || work->staged.masks.contains(d.MaskKey())))
+          StagePropUvs(work, d, stamp);
       }
     }
     // Skip duplicate character draws already staged earlier in this list, in an already-submitted list of this view,
@@ -145,7 +147,7 @@ void Manager::Impl::StageDrawsPrep(ListWork* work) {
       d.stage_reused = true;
     } else {
       uint32_t offset = 0;
-      if (!AllocateStage(bytes, &offset)) {
+      if (!AllocateStage(work, bytes, &offset)) {
         ++stats_.draws_unstaged;
         continue;
       }
@@ -180,14 +182,15 @@ void Manager::Impl::StagePropUvs(ListWork* work, const DrawRecord& d, uint32_t s
   const auto s = sections_.find(d.section);
   const bool have = s != sections_.end() && s->second.built != 0 && s->second.uv_triangles == triangles;
   if (have && s->second.uses < s->second.rebuild_after) return;
+  if (work->staged.uvs.contains(d.section)) return;
   if (StagedUvsOf(d.section, triangles, kDrawBlockPresents / 2) != nullptr) return;
   const uint32_t bytes = draws::UvSlotBytes(triangles);
   uint32_t offset = 0;
   if ((uv_bytes_this_frame_ != 0 && uv_bytes_this_frame_ + bytes > kUvBytesPerPresent) ||
-      !AllocateStage(bytes, &offset))
+      !AllocateStage(work, bytes, &offset))
     return;  // tried again at its next draw
   uv_bytes_this_frame_ += bytes;
-  staged_uvs_[d.section] = {offset, stamp, triangles, frame_};
+  work->staged.uvs[d.section] = {offset, stamp, triangles, frame_};
   work->stage_uvs.push_back({d.heap, d.uv_fetch, d.geometry, offset, stamp});
   ++stats_.prop_uvs_staged;
   stats_.stage_bytes += bytes;
@@ -254,14 +257,33 @@ void Manager::Impl::StageDrawsRecord(ID3D12GraphicsCommandList* list, ListWork* 
 
 // A slot of `bytes` (16-byte aligned) in the staging ring. The ring wraps no sooner than kStageLapPresents after it
 // last did, so a slot is not written again before the batches that read it have run.
-bool Manager::Impl::AllocateStage(uint32_t bytes, uint32_t* offset) {
+bool Manager::Impl::AllocateStage(ListWork* work, uint32_t bytes, uint32_t* offset) {
   bytes = (bytes + 15) & ~15u;
   if (bytes > kStageBytes) return false;
   if (stage_next_ + bytes > kStageBytes) {
     if (frame_ - stage_lap_ < kStageLapPresents) return false;
+    stage_checked_ = 0;
     stage_next_ = 0;
     stage_lap_ = frame_;
   }
+  // Check each page once per lap, before its first overwrite. Draws retained for
+  // a future batch still need their staging bytes after their writer retires.
+  if (!bytes) return false;
+  const auto last = (stage_next_ + bytes - 1) / Slot::kPage;
+  while (stage_checked_ <= last) {
+    const auto written = stage_written_[stage_checked_];
+    if (written && frame_ - written <= kDrawBlockPresents) return false;
+    for (const auto& owner : slots_)
+      if (owner.state != SlotState::kFree && owner.stage_pages.test(stage_checked_)) return false;
+    ++stage_checked_;
+  }
+  if (work->records.empty()) {
+    const auto owner = AllocateSlot(Purpose::kScene);
+    if (owner == kSlots) return false;
+    work->records.push_back(owner);
+  }
+  slots_[work->records.front()].PinStage(stage_next_, bytes);
+  for (auto page = stage_next_ / Slot::kPage; page <= last; ++page) stage_written_[page] = frame_;
   *offset = stage_next_;
   stage_next_ += bytes;
   return true;
@@ -275,6 +297,11 @@ bool Manager::Impl::AllocateBatchUpload(uint32_t bytes, uint32_t* offset) {
     if (frame_ - batch_upload_lap_ < kStageLapPresents) return false;
     batch_upload_next_ = 0;
     batch_upload_lap_ = frame_;
+  }
+  for (const auto& slot : slots_) {
+    if (slot.state != SlotState::kFree && slot.batch_bytes &&
+        batch_upload_next_ < slot.batch_offset + slot.batch_bytes && slot.batch_offset < batch_upload_next_ + bytes)
+      return false;
   }
   *offset = batch_upload_next_;
   batch_upload_next_ += bytes;
@@ -466,7 +493,8 @@ bool Manager::Impl::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work,
   std::vector<D3D12_RAYTRACING_GEOMETRY_DESC>& geometries = draw_geometries_;
   const D3D12_GPU_VIRTUAL_ADDRESS soup_va = soup_->GetGPUVirtualAddress(), blas_va = blas_->GetGPUVirtualAddress();
   // Plan in reusable storage. Compact once before binding geometry pointers for recording.
-  GroupDraws(records, serials, occ);
+  GroupDraws(work->staged, records, serials, occ);
+  const auto before_batch = builds_;
   PlanCharacters(occ, slot);
   ScheduleCharacters(slot, soup_va);
   ScheduleSections(occ, slot, soup_va);
@@ -499,6 +527,10 @@ bool Manager::Impl::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work,
       }
     }
     block = draw_ring_next_;
+    for (const auto& live : slots_)
+      if (live.state != SlotState::kFree && live.draw_count && block < live.draw_first + live.draw_count &&
+          live.draw_first < block + list_instances)
+        ring_full = true;
   }
   // The geometry passes this list runs: a section each, a character's sections each (in its BLAS's geometry order).
   const auto geometry_of = [&](const Item& it, uint32_t j) -> const Member* {
@@ -526,6 +558,7 @@ bool Manager::Impl::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work,
   uint32_t upload = 0;
   if (items.empty() || ring_full || !work_alloc_.Allocate(counter_bytes, &counters) ||
       !AllocateBatchUpload(upload_bytes, &upload)) {
+    builds_ = before_batch;
     stats_.batches_refused += !items.empty();
     if (counters.bytes != 0) work_alloc_.FreeNow(counters);
     for (Item& it : items) {
@@ -542,6 +575,18 @@ bool Manager::Impl::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work,
     list4->Release();
     return false;
   }
+  auto& owner = slots_[slot];
+  for (const auto& draw : records) {
+    if (draw.stage != DrawRecord::kNoStage)
+      owner.PinStage(draw.stage, draw.skinned ? draws::CharacterSlotBytes(draw.stage_rows)
+                                              : draws::PropSlotBytes(draw.instance_count));
+  }
+  for (const auto& item : items)
+    if (item.uvs.stamp) owner.PinStage(item.uvs.offset, draws::UvSlotBytes(item.uvs.triangles));
+  slots_[slot].batch_offset = upload;
+  slots_[slot].batch_bytes = upload_bytes;
+  slots_[slot].draw_first = block;
+  slots_[slot].draw_count = list_instances;
   accel::ScratchTurns turns{accel::ScratchTurns::Room(scratch_bytes_)};
   for (Item& it : items) {  // each BLAS its share of the batches' scratch, the pool's front
     if (it.work == Work::kKeep) continue;
@@ -779,12 +824,16 @@ bool Manager::Impl::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work,
 
 // The masks longest undrawn given back, once more are held than kKeptDrawMasks.
 void Manager::Impl::DropMasks() {
-  if (draw_masks_.size() <= kKeptDrawMasks) return;
+  uint32_t used = 0;
+  for (const auto& [key, m] : draw_masks_) used += m.slots;
+  const auto capacity = std::min(mask_slots_, 4096u);
+  const bool pressure = used + std::max(draws::kHairMaskSlots, draws::kStrandsSlots) > capacity;
+  if (!pressure && draw_masks_.size() <= kKeptDrawMasks) return;
   std::vector<std::pair<uint64_t, uint64_t>> old;  // the draw frame last drawn in, the section
   for (const auto& [section, m] : draw_masks_)
     if (draw_frames_ - m.last > kMaskUnseenFrames) old.push_back({m.last, section});
   std::sort(old.begin(), old.end());
-  old.resize(std::min(old.size(), draw_masks_.size() - kKeptDrawMasks));
+  if (!pressure) old.resize(std::min(old.size(), draw_masks_.size() - kKeptDrawMasks));
   for (const auto& [last, section] : old) {
     const auto m = draw_masks_.find(section);
     mask_alloc_.Free({m->second.slot * 256, 256 * m->second.slots}, frame_);

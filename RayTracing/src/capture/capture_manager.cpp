@@ -438,6 +438,8 @@ void Manager::Impl::AtPresent(const float* to_sun) {
   std::lock_guard lock(mutex_);
   const CpuTimer cpu(&stats_.cpu_ns[kCpuPresent]);
   if (readback_bytes_ == nullptr) return;
+  // The native submission may be between callbacks. Do not build dependent lists or signal this batch yet.
+  if (preparing_) return;
   // The check sampled lately (RecordSample), once the list it was sampled in is submitted: traced against the scene of
   // its view that a sun's draw built, once that draw's list is submitted to the same queue; when none comes (the scene
   // is off, its View could not be read, a list of a later frame is submitted, so its frame's sun's draw is past, or
@@ -596,6 +598,22 @@ bool Manager::Initialize(ID3D12Device* device, const Settings& settings, std::st
 void Manager::Shutdown() {
   impl_->Shutdown();
 }
+uint32_t Manager::ReserveUpload(ListWork* work, uint32_t banks) {
+  std::lock_guard lock(impl_->mutex_);
+  if (!impl_->readback_bytes_ || banks > 64) return UINT32_MAX;
+  uint64_t used = 0;
+  for (const auto& owner : impl_->slots_)
+    if (owner.state != SlotState::kFree && owner.upload_bank < banks) used |= 1ull << owner.upload_bank;
+  for (uint32_t bank = 0; bank < banks; ++bank) {
+    if (used & (1ull << bank)) continue;
+    const auto index = impl_->AllocateSlot(Purpose::kScene);
+    if (index == Impl::kSlots) break;
+    impl_->slots_[index].upload_bank = bank;
+    work->records.push_back(index);
+    return bank;
+  }
+  return UINT32_MAX;
+}
 bool Manager::Wants(PassKind kind) const {
   return impl_->wants_[static_cast<int>(kind)].load(std::memory_order_relaxed);
 }
@@ -662,7 +680,7 @@ void Manager::AtExecute(ID3D12CommandQueue* queue, ListWork* work, Submission* p
   if (!pending) FinishExecute(queue, &immediate);
 }
 void Manager::FinishExecute(ID3D12CommandQueue* queue, Submission* pending) {
-  if (pending->check_sampled || !pending->records.empty()) impl_->FinishExecute(queue, pending);
+  if (pending->preparing) impl_->FinishExecute(queue, pending);
 }
 void Manager::AtReset(ListWork* work) {
   impl_->AtReset(work);

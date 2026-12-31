@@ -514,7 +514,24 @@ void NoteMist(command_list* cmd_list, CommandListData& data) {
 
 bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint32_t y, uint32_t z) {
   ++g_sample_gi_dispatches;
+  // A skipped composite must not carry a suppressed sun into a new view.
+  if (data.direct_pending) data.ClearDirectView();
+  data.reflections_pending = data.reflections_skip_rays = false;
+  data.reflection_source.Reset();
+  struct AbortView {
+    CommandListData& data;
+    ~AbortView() {
+      data.probe_bank = UINT32_MAX;
+      if (!data.direct_pending) data.ClearDirectView();
+    }
+  } cleanup{data};
   if (ActiveAmbientEngine() == AmbientEngine::kOff || !data.usable) return false;
+  if (!data.ReserveProbes()) {
+    g_direct_view.store({});
+    NoteGiSkip("all probe upload slots are in flight");
+    return false;
+  }
+  ff7rt::probes::UploadScope upload(data.probe_bank);
   const Timer timer(kCbLight, kLightSampleGi);
   GiStepClock steps;
   device* dev = cmd_list->get_device();
@@ -672,6 +689,9 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
     } else {
       NoteIssue(PassIssue::Mist, no_mist);
     }
+    // Serialize mutation of shared probe update scratch, including cut notifications.
+    static std::mutex probe_updates_mutex;
+    std::lock_guard update_lock(probe_updates_mutex);
     if (loaded) {
       ff7rt::probes::LightChanged();
       cache_stale.store(true, std::memory_order_relaxed);
@@ -784,6 +804,7 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
         ++g_indirect_counters.joint_passes;
         ++g_indirect_counters.reflection_rays;
       }
+      if (recorded) data.reflection_source = reflection;
       data.reflections_skip_rays = diffuse = recorded;
     }
     if (!diffuse && (engine == AmbientEngine::kPathIndirect || engine == AmbientEngine::kHybridRr)) {
@@ -839,6 +860,7 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
       data.direct_frame = data.view_frame;
       data.direct_cut = g_new_shot.load(std::memory_order_relaxed);
     }
+    data.probe_bindings = ff7rt::probes::CurrentBindings();
     ff7rt::probes::RecordEnd(list);
     ff7rt::gi::RecordEnd(list);
     g_manager.AtPassDone(list, &data.work);
@@ -860,7 +882,11 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
 // Stage 7 item 3 (PathTraced): runs DirectLightPT + DirectLightFinish at the composite's dispatch, writing our
 // lamps + soft-disc sun additively into OutTextureColor UAV (where Fit == 0) before the composite runs.
 void AtCompositeDirect(command_list* cmd_list, CommandListData& data) {
+  const ff7rt::probes::ViewScope view_bindings(data.probe_bindings);
   const bool trace_direct = data.direct_pending, judged_first = data.direct_judged;
+  auto ticket = std::move(data.direct_ticket);
+  const bool has_sun = data.direct_has_sun;
+  data.direct_has_sun = data.direct_skipped_lights = false;
   // What glows is still alone in the picture: path tracing's. (Ray tracing looks before the first light: AtAoReader.)
   const bool unlit = trace_direct && Profile().Path();
   data.direct_pending = data.material_pending = false;
@@ -915,10 +941,11 @@ void AtCompositeDirect(command_list* cmd_list, CommandListData& data) {
   memcpy(din.alpha_limits, data.direct_in.alpha_limits, sizeof(din.alpha_limits));
   din.fit = data.direct_in.fit;
   din.first_mover = data.direct_in.environment_instances;
-  din.lamps = ff7rt::probes::LastLamps(&din.lamp_count);
+  din.lamps = data.probe_bindings.lamps;
+  din.lamp_count = data.probe_bindings.count;
   din.lamp_remap = data.direct_remap;
   din.prev_lamp_count = data.direct_prev_lamps;
-  din.has_sun = data.direct_has_sun;
+  din.has_sun = has_sun;
   if (din.has_sun) memcpy(din.sun_rows, data.direct_sun_rows, sizeof(din.sun_rows));
   din.sun_scaled = data.direct_sun_scaled && g_sun_scaled.load(std::memory_order_relaxed);
   // (rr_diag: the light without its sun or its lamps, as the bounced light's passes leave them out.)
@@ -1039,7 +1066,9 @@ void AtCompositeDirect(command_list* cmd_list, CommandListData& data) {
     ff7rt::water::Learn(list, material);
   }
   if (!trace_direct) {
-    arm_next_view();
+    if (!ticket) ticket = ff7rt::direct_light::Reserve(list);
+    if (ticket) arm_next_view();
+    else g_direct_view.store({});
     RestoreCompute(list, data.compute);
     list->SetPipelineState(reinterpret_cast<ID3D12PipelineState*>(data.current_pipeline));
     Mark(list, Marker::kBackToGame);
@@ -1081,7 +1110,7 @@ void AtCompositeDirect(command_list* cmd_list, CommandListData& data) {
     scan.places = data.direct_in.places;
     ScanForLamps(list, data, scan);
   }
-  const bool done = ff7rt::direct_light::Record(list, din, &why);
+  const bool done = ff7rt::direct_light::Record(list, din, &why, std::move(ticket));
   ff7rt::probes::RecordEnd(list);
   g_manager.AtPassDone(list, &data.work);
   RestoreCompute(list, data.compute);
@@ -1104,7 +1133,9 @@ void AtCompositeDirect(command_list* cmd_list, CommandListData& data) {
 // output, ours over it where we have a surface, copied back), then the game's compute state back for the composite's
 // own dispatch.
 void AtComposite(command_list* cmd_list, CommandListData& data) {
+  const ff7rt::probes::ViewScope view_bindings(data.probe_bindings);
   data.reflections_pending = false;
+  auto traced = std::move(data.reflection_source);
   const Timer timer(kCbLight, kLightComposite);
   const auto* layouts = ff7r::Layouts::Of(cmd_list->get_device());
   std::string why;
@@ -1165,13 +1196,14 @@ void AtComposite(command_list* cmd_list, CommandListData& data) {
   ff7rt::probes::RecordBegin(list);
   bool rays_ready = skip_rays;
   if (!skip_rays) {
-    rays_ready = ff7rt::reflections::RecordRays(list, in, settings);
+    rays_ready = ff7rt::reflections::RecordRays(list, in, settings, &traced);
     if (rays_ready) ++g_indirect_counters.reflection_rays;
     else why = "reflection ray buffer or completion slot unavailable";
     g_manager.NextPassTiming(list, &data.work, ff7rt::capture::Manager::kReflectResolve);
   }
   const bool done =
-      rays_ready && ff7rt::reflections::RecordResolve(list, in, settings, data.ssr_texture, data.ssr_state, &why);
+      rays_ready && traced &&
+      ff7rt::reflections::RecordResolve(list, in, settings, data.ssr_texture, data.ssr_state, &why, traced.Get());
   ff7rt::probes::RecordEnd(list);
   g_manager.AtPassDone(list, &data.work);
   RestoreCompute(list, data.compute);

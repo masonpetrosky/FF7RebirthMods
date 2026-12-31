@@ -365,8 +365,9 @@ struct Manager::Impl {
   static void StageDrawsRecord(ID3D12GraphicsCommandList* list, ListWork* work, ID3D12Resource* stage_res,
                                ID3D12Resource* masks_res, ID3D12Resource* places_res,
                                ID3D12DescriptorHeap* bound = nullptr);
-  bool AllocateStage(uint32_t bytes, uint32_t* offset);  // in the staging ring; false when it went round too soon
-  void DropSections();  // sections not drawn in the last kSectionUnseenFrames draw frames
+  bool AllocateStage(ListWork* work, uint32_t bytes,
+                     uint32_t* offset);  // in the staging ring; false when it went round too soon
+  void DropSections();                   // sections not drawn in the last kSectionUnseenFrames draw frames
   // The captures of the groups' materials (Group::Capture): masks at the masked prepass, albedo at the base pass.
   enum class CaptureKind : uint8_t { kMasks, kAlbedo };
   bool RecordCaptures(ID3D12GraphicsCommandList* list, ListWork* work, CaptureKind kind,
@@ -542,12 +543,12 @@ struct Manager::Impl {
   std::unordered_map<uint64_t, KeptList> kept_lists_;
   uint64_t list_serial_ = 0;
   OwnList batch_own_;  // the present's batches
-  // Build 3 (5b) after session 18: what the closes staged for the batches, in a ring: a slot is written once in
-  // kStageLapPresents presents at most (a batch takes kept draws within kDrawBlockPresents, and the GPU runs it a few
-  // frames later at most). A character's slot holds its section's bone rows as learned (kMaxBoneRows, 16 KB, until
-  // then: the batch's counters bring them back a few frames later). Room for a load-in's first frames, when about 800
-  // draws a frame are new (some 12 MB each), and for 16 presents of the deck's (about 2 MB each).
-  static constexpr uint32_t kStageBytes = 96u << 20;
+  // The staging ring holds bone rows, prop instances and UVs. Age keeps the
+  // draws available for later batches. Slot::stage_pages protects each writer
+  // and reader independently until reset or fence retirement.
+  static constexpr uint32_t kStageBytes = Slot::kPage * Slot::kPages;
+  uint32_t stage_checked_ = 0;
+  std::array<uint64_t, Slot::kPages> stage_written_{};
   static constexpr uint64_t kStageLapPresents = 2 * kDrawBlockPresents;
   ID3D12Resource* stage_ = nullptr;
   // The game's table of its props (scene_places.h): whether a new copy is wanted, and the present the last is of. One
@@ -644,10 +645,6 @@ struct Manager::Impl {
   // batch that builds its section next: by section, where in the staging ring and under which stamp. A batch takes
   // them for kDrawBlockPresents, as it takes the draws (the ring keeps a slot longer); a section still without its UVs
   // has them copied again after half of that. At most kUvBytesPerPresent a present, and one section's always.
-  struct StagedUvs {
-    uint32_t offset = 0, stamp = 0, triangles = 0;
-    uint64_t frame = 0;
-  };
   std::unordered_map<uint64_t, StagedUvs> staged_uvs_;
   static constexpr uint32_t kUvBytesPerPresent = 8u << 20;
   uint32_t uv_bytes_this_frame_ = 0;
@@ -749,7 +746,8 @@ struct Manager::Impl {
     FlatTable counts;
     FlatTable taken;  // keys only
   };
-  void GroupDraws(const std::vector<DrawRecord>& records, const std::vector<uint64_t>& serials, Occurrences& occ);
+  void GroupDraws(const Copies& copies, const std::vector<DrawRecord>& records, const std::vector<uint64_t>& serials,
+                  Occurrences& occ);
   void PlanCharacters(Occurrences& occ, uint32_t slot);
   void ScheduleCharacters(uint32_t slot, D3D12_GPU_VIRTUAL_ADDRESS soup_va);
   void ScheduleSections(Occurrences& occ, uint32_t slot, D3D12_GPU_VIRTUAL_ADDRESS soup_va);
@@ -913,6 +911,7 @@ struct Manager::Impl {
   bool env_origin_read_ = false;
   uint64_t env_base_frame_ = kNoFrame;
   bool env_drawn_ = true;  // whether the last scene at a light's draw held it (a note when that changes)
+  uint32_t preparing_ = 0;
   uint64_t slot_uses_ = 0;
   // Whether a scene slot's list has been submitted: its use has moved past kRecorded (or the slot was reused).
   bool Submitted(uint32_t slot, uint64_t use) const {
