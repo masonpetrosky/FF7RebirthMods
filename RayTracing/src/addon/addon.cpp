@@ -528,6 +528,7 @@ void CaptureKeyAtPresent() {
       const fs::path folder = !folder_text.empty() ? fs::path(folder_text) : g_runtime.dump_folder;
       const std::string seq = ReadIniUtf8(L"CaptureSequence");
       ff7rt::frame_capture::Callbacks cb;
+      cb.snapshot = CaptureSnapshot;
       cb.get_toggle = CaptureGetToggle;
       cb.set_toggle = CaptureSetToggle;
       cb.camera_cuts = CaptureCuts();

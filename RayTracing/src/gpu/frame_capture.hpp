@@ -48,6 +48,7 @@ struct Step {
 
 struct Callbacks {
   // Read/write one of the add-on's toggles by name; returns false if the name is unknown.
+  std::function<std::function<bool()>(const std::string&)> snapshot;
   std::function<bool(const std::string& name, int* out_value)> get_toggle;
   std::function<bool(const std::string& name, int value)> set_toggle;
   std::function<void(bool is_error, const std::string& message)> log;
@@ -184,7 +185,7 @@ class Recorder {
   bool DrainSlots(bool wait_all);
   bool WaitForSlot(GpuSlot& slot);
   void CopySlotToWriter(GpuSlot& slot);
-  void EnterStep(size_t index);
+  bool EnterStep(size_t index);
   void RestoreToggles();
   void FinishSequence(bool cancelled, const std::string& note);
   void SetStatus(std::string text, double ttl_seconds = 0.0);
@@ -206,7 +207,7 @@ class Recorder {
   std::string commit_;
   Callbacks callbacks_;
   std::vector<Step> steps_;
-  std::vector<Toggle> saved_toggles_;
+  std::vector<std::function<bool()>> saved_toggles_;
   size_t step_index_ = 0;
   uint32_t settle_left_ = 0;
   uint32_t recorded_in_step_ = 0;
@@ -251,6 +252,7 @@ class Recorder {
   std::condition_variable writer_cv_;
   std::deque<WriteJob> writer_queue_;
   size_t queued_bytes_ = 0;
+  bool writer_busy_ = false, signal_pending_ = false, quarantined_ = false;
   bool writer_stopping_ = false;
   std::atomic<uint64_t> writer_errors_{0};
 };

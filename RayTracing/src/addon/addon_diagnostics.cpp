@@ -162,6 +162,7 @@ void TrackScene(const RuntimeSettings& settings, double frequency, uint32_t& fit
         char step[32];
         snprintf(step, sizeof(step), "unfit%03d", ++unfit_taken);
         ff7rt::frame_capture::Callbacks cb;
+        cb.snapshot = CaptureSnapshot;
         cb.get_toggle = CaptureGetToggle;
         cb.set_toggle = CaptureSetToggle;
         cb.log = [](bool is_error, const std::string& msg) {

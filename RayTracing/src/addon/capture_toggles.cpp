@@ -4,6 +4,21 @@
 
 namespace ff7rt::addon {
 
+// The sequence language uses integer percentages. Preserve the actual floats across edits.
+std::function<bool()> CaptureSnapshot(const std::string& name) {
+  auto save = [](auto& setting) {
+    return [&setting, original = setting.load()] {
+      setting = original;
+      return true;
+    };
+  };
+  if (name == "hair_lets") return save(g_hair_lets);
+  if (name == "hair_start") return save(g_hair_bias);
+  if (name == "ao_cm") return save(g_ao_radius);
+  if (name == "ao_percent") return save(g_ao_strength);
+  if (name == "bounced") return save(g_bounced_light);
+  return {};
+}
 bool CaptureGetToggle(const std::string& name, int* out) {
   const auto p = g_profiles.Requested();
   if (name == "lighting" || name == "enabled") {

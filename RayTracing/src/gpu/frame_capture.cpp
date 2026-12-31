@@ -65,11 +65,15 @@ uint64_t QpcFreq() {
 }
 
 bool WriteTextFile(const std::filesystem::path& path, const std::string& text) {
+  auto staging = path;
+  staging += L".tmp";
   FILE* f = nullptr;
-  if (_wfopen_s(&f, path.c_str(), L"wb") != 0 || f == nullptr) return false;
+  if (_wfopen_s(&f, staging.c_str(), L"wb") != 0 || f == nullptr) return false;
   const size_t n = std::fwrite(text.data(), 1, text.size(), f);
-  std::fclose(f);
-  return n == text.size();
+  if (std::fclose(f) == 0 && n == text.size() && MoveFileExW(staging.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING))
+    return true;
+  DeleteFileW(staging.c_str());
+  return false;
 }
 
 }  // namespace
@@ -114,7 +118,15 @@ bool ParseSequence(const std::string& spec, std::vector<Step>* out, std::string*
       if (error) *error = "invalid step name '" + step.name + "' (use A-Z, a-z, 0-9, _, -)";
       return false;
     }
-    if (!seen_names.insert(step.name).second) {
+    auto key = step.name;
+    for (auto& ch : key) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    const bool device =
+        key.size() == 4 && (key.starts_with("com") || key.starts_with("lpt")) && key[3] >= '0' && key[3] <= '9';
+    if (device || key == "con" || key == "aux" || key == "prn" || key == "nul" || key == "capture_manifest") {
+      if (error) *error = "reserved step name '" + step.name + "'";
+      return false;
+    }
+    if (!seen_names.insert(key).second) {
       if (error) *error = "duplicate step name '" + step.name + "'";
       return false;
     }
@@ -218,6 +230,13 @@ std::string Recorder::StatusText() const {
 
 bool Recorder::Start(const std::filesystem::path& folder, const std::string& sequence_spec, const std::string& commit,
                      Callbacks callbacks, std::string* error) {
+  {
+    std::lock_guard lock(writer_mutex_);
+    if (writer_busy_ || !writer_queue_.empty() || quarantined_) {
+      if (error) *error = "previous capture still pending";
+      return false;
+    }
+  }
   if (phase_ != Phase::kIdle) {
     if (error) *error = "capture already in progress";
     return false;
@@ -236,7 +255,7 @@ bool Recorder::Start(const std::filesystem::path& folder, const std::string& seq
   }
 
   // Validate and save every unique toggle referenced across all steps before touching anything.
-  std::vector<Toggle> saved;
+  std::vector<std::function<bool()>> saved;
   std::unordered_set<std::string> seen_toggles;
   uint32_t total_frames = 0;
   for (const Step& step : parsed) {
@@ -250,13 +269,15 @@ bool Recorder::Start(const std::filesystem::path& folder, const std::string& seq
     for (const Toggle& t : step.toggles) {
       if (!seen_toggles.insert(t.name).second) continue;
       int orig = 0;
-      if (!callbacks.get_toggle || !callbacks.get_toggle(t.name, &orig)) {
+      if (!callbacks.set_toggle || !callbacks.get_toggle || !callbacks.get_toggle(t.name, &orig)) {
         const std::string msg = "unknown toggle '" + t.name + "' in step '" + step.name + "'";
         if (error) *error = msg;
         if (callbacks.log) callbacks.log(true, "Frame capture rejected: " + msg);
         return false;
       }
-      saved.push_back({t.name, orig});
+      auto restore = callbacks.snapshot ? callbacks.snapshot(t.name) : std::function<bool()>{};
+      if (!restore) restore = [set = callbacks.set_toggle, name = t.name, orig] { return set(name, orig); };
+      saved.push_back(std::move(restore));
     }
   }
 
@@ -298,20 +319,25 @@ bool Recorder::Start(const std::filesystem::path& folder, const std::string& seq
   active_.store(true, std::memory_order_relaxed);
   Log(false, "Frame capture started: " + std::to_string(steps_.size()) + " step(s), " +
                  std::to_string(total_expected_) + " frame(s) -> " + folder_.string());
-  EnterStep(0);
+  if (!EnterStep(0)) {
+    RestoreToggles();
+    active_ = false;
+    phase_ = Phase::kIdle;
+    if (error) *error = "capture toggle rejected";
+    return false;
+  }
   return true;
 }
 
-void Recorder::EnterStep(size_t index) {
+bool Recorder::EnterStep(size_t index) {
   step_index_ = index;
   const Step& step = steps_[step_index_];
   // Restore baseline toggles first so each step only deviates by what it names explicitly.
-  for (const Toggle& t : saved_toggles_) {
-    if (callbacks_.set_toggle) callbacks_.set_toggle(t.name, t.value);
-  }
-  for (const Toggle& t : step.toggles) {
-    if (callbacks_.set_toggle) callbacks_.set_toggle(t.name, t.value);
-  }
+  if (index)
+    for (auto& restore : saved_toggles_)
+      if (!restore()) return false;
+  for (const auto& t : step.toggles)
+    if (!callbacks_.set_toggle(t.name, t.value)) return false;
   recorded_in_step_ = 0;
   presents_in_step_ = 0;
   cut_frames_left_ = 0;
@@ -323,11 +349,15 @@ void Recorder::EnterStep(size_t index) {
   Log(false, "Frame capture step " + std::to_string(step_index_ + 1) + "/" + std::to_string(steps_.size()) + ": " +
                  step.name + " (" + std::to_string(step.frames) + " frames, settle " + std::to_string(settle_left_) +
                  ")");
+  return true;
 }
 
 void Recorder::RestoreToggles() {
   for (auto it = saved_toggles_.rbegin(); it != saved_toggles_.rend(); ++it) {
-    if (callbacks_.set_toggle) callbacks_.set_toggle(it->name, it->value);
+    if (!(*it)()) {
+      ++writer_errors_;
+      Log(true, "Frame capture could not restore a setting");
+    }
   }
   saved_toggles_.clear();
 }
@@ -385,6 +415,7 @@ bool Recorder::InitGpu(ID3D12Device* device, ID3D12CommandQueue* queue, const D3
   color_space_ = color_space_name != nullptr ? color_space_name : "unknown";
   device_ = device;
   queue_ = queue;
+  queue_->AddRef();
   next_fence_ = 0;
   next_slot_ = 0;
 
@@ -427,12 +458,14 @@ bool Recorder::InitGpu(ID3D12Device* device, ID3D12CommandQueue* queue, const D3
 }
 
 bool Recorder::WaitForSlot(GpuSlot& slot) {
-  if (!slot.in_flight || fence_ == nullptr) return true;
+  if (!slot.in_flight) return true;
+  if (!fence_) return false;
   if (fence_->GetCompletedValue() < slot.fence_value) {
     if (FAILED(fence_->SetEventOnCompletion(slot.fence_value, fence_event_))) return false;
     if (WaitForSingleObject(fence_event_, 5000) != WAIT_OBJECT_0) return false;
   }
-  return true;
+  const auto completed = fence_->GetCompletedValue();
+  return completed != UINT64_MAX && completed >= slot.fence_value;
 }
 
 void Recorder::CopySlotToWriter(GpuSlot& slot) {
@@ -492,6 +525,8 @@ void Recorder::CopySlotToWriter(GpuSlot& slot) {
     slot.readback->Unmap(0, &write_range);
     if (!EnqueueWrite(std::move(job))) stalled_ = true;
   } else {
+    ++writer_errors_;
+    FinishSequence(true, "readback failed");
     Log(true, "Frame capture readback Map failed on step " + slot.step_name);
   }
   slot.in_flight = false;
@@ -500,6 +535,14 @@ void Recorder::CopySlotToWriter(GpuSlot& slot) {
 
 bool Recorder::DrainSlots(bool wait_all) {
   if (fence_ == nullptr) return true;
+  if (fence_->GetCompletedValue() == UINT64_MAX) {
+    if (!cancelled_) FinishSequence(true, "device removed");
+    return true;
+  }
+  if (signal_pending_) {
+    if (FAILED(queue_->Signal(fence_, next_fence_))) return false;
+    signal_pending_ = false;
+  }
   // Drain in chronological fence order so frames always reach the writer strictly in order.
   uint32_t order[kSlots];
   uint32_t count = 0;
@@ -519,8 +562,7 @@ bool Recorder::DrainSlots(bool wait_all) {
       }
       if (!WaitForSlot(s)) {
         Log(true, "Frame capture timed out waiting for GPU fence");
-        s.in_flight = false;
-        continue;
+        return false;
       }
     }
     CopySlotToWriter(s);
@@ -529,13 +571,14 @@ bool Recorder::DrainSlots(bool wait_all) {
 }
 
 void Recorder::ReleaseGpu(bool wait_for_gpu) {
-  if (wait_for_gpu && fence_ != nullptr && next_fence_ > 0) {
-    if (fence_->GetCompletedValue() < next_fence_ && fence_event_ != nullptr) {
-      if (SUCCEEDED(fence_->SetEventOnCompletion(next_fence_, fence_event_))) {
-        WaitForSingleObject(fence_event_, 2000);
-      }
-    }
+  if (wait_for_gpu && !DrainSlots(true)) {
+    // The host can still execute these lists. Keep the references and reject reuse.
+    quarantined_ = true;
+    Log(true, "Frame capture retained GPU resources pending completion");
+    return;
   }
+  quarantined_ = false;
+  signal_pending_ = false;
   for (GpuSlot& s : slots_) {
     if (s.list != nullptr) {
       s.list->Release();
@@ -562,6 +605,7 @@ void Recorder::ReleaseGpu(bool wait_for_gpu) {
     fence_event_ = nullptr;
   }
   device_ = nullptr;
+  if (queue_) queue_->Release();
   queue_ = nullptr;
   width_ = height_ = bpp_ = 0;
   format_ = DXGI_FORMAT_UNKNOWN;
@@ -602,6 +646,7 @@ void Recorder::AtPresent(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12
   }
 
   DrainSlots(false);
+  if (cancelled_) return;
   if (stalled_) {
     FinishSequence(true, StalledNote());
     return;
@@ -637,6 +682,7 @@ void Recorder::AtPresent(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12
       return;
     }
     DrainSlots(false);
+    if (cancelled_) return;
   }
 
   if (FAILED(slot.alloc->Reset()) || FAILED(slot.list->Reset(slot.alloc, nullptr))) {
@@ -684,14 +730,15 @@ void Recorder::AtPresent(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12
   ID3D12CommandList* cmd = slot.list;
   queue_->ExecuteCommandLists(1, &cmd);
   ++next_fence_;
+  slot.in_flight = true;
+  slot.fence_value = next_fence_;
   if (FAILED(queue_->Signal(fence_, next_fence_))) {
+    signal_pending_ = true;
     FinishSequence(true, "queue Signal failed");
     return;
   }
 
   const Step& step = steps_[step_index_];
-  slot.in_flight = true;
-  slot.fence_value = next_fence_;
   slot.step_name = step.name;
   slot.frame_index = recorded_in_step_;
   slot.total_frames = step.frames;
@@ -716,7 +763,7 @@ void Recorder::AtPresent(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12
 
   if (recorded_in_step_ >= step.frames) {
     if (step_index_ + 1 < steps_.size()) {
-      EnterStep(step_index_ + 1);
+      if (!EnterStep(step_index_ + 1)) FinishSequence(true, "capture toggle rejected");
     } else {
       slot.sequence_last = true;
       FinishSequence(false, "");
@@ -766,7 +813,7 @@ void Recorder::WriterLoop() {
   auto write_meta = [&](const WriteJob& job, uint32_t frames) {
     std::filesystem::path times_path = job.meta_path;
     times_path.replace_extension(".times.txt");
-    WriteTextFile(times_path, times);
+    if (!WriteTextFile(times_path, times)) return false;
     char buf[640];
     std::snprintf(buf, sizeof(buf),
                   "{\n"
@@ -792,7 +839,11 @@ void Recorder::WriterLoop() {
 
   auto close_current = [&]() {
     if (open_file != nullptr) {
-      std::fclose(open_file);
+      if (std::fclose(open_file) != 0) {
+        step_ok = false;
+        ++writer_errors_;
+        Log(true, "Frame capture close failed");
+      }
       open_file = nullptr;
       open_path.clear();
     }
@@ -802,8 +853,10 @@ void Recorder::WriterLoop() {
     WriteJob job;
     {
       std::unique_lock lock(writer_mutex_);
+      writer_busy_ = false;
       writer_cv_.wait(lock, [&] { return writer_stopping_ || !writer_queue_.empty(); });
       if (writer_queue_.empty()) break;
+      writer_busy_ = true;
       job = std::move(writer_queue_.front());
       writer_queue_.pop_front();
       queued_bytes_ -= job.pixels.size();
@@ -815,7 +868,11 @@ void Recorder::WriterLoop() {
       // stay readable: a film is ended by cancelling it (its json says how many it has).
       const bool partial = open_file != nullptr && open_frames != 0 && step_ok;
       close_current();
-      if (partial && write_meta(open_step, open_frames))
+      if (partial && step_ok && !write_meta(open_step, open_frames)) {
+        ++writer_errors_;
+        step_ok = false;
+      }
+      if (partial && step_ok)
         Log(false, "Frame capture step written (cancelled): " + open_step.step_name + " (" +
                        std::to_string(open_frames) + " of " + std::to_string(open_step.total_frames) + " frames, " +
                        std::to_string(open_step.width) + "x" + std::to_string(open_step.height) + ")");
@@ -824,6 +881,16 @@ void Recorder::WriterLoop() {
       continue;
     }
 
+    // Invalidate the old success record before overwriting any data it describes.
+    if (job.frame_index == 0 && manifest.empty()) {
+      auto previous = job.manifest_path;
+      previous += L".previous";
+      if (!MoveFileExW(job.manifest_path.c_str(), previous.c_str(), MOVEFILE_REPLACE_EXISTING) &&
+          GetLastError() != ERROR_FILE_NOT_FOUND) {
+        ++writer_errors_;
+        Log(true, "Frame capture cannot retire the previous manifest");
+      }
+    }
     if (job.frame_index == 0 || open_path != job.raw_path) {
       close_current();
       step_ok = true;
@@ -831,7 +898,7 @@ void Recorder::WriterLoop() {
       open_frames = 0;
       std::error_code ec;
       std::filesystem::create_directories(job.raw_path.parent_path(), ec);
-      if (_wfopen_s(&open_file, job.raw_path.c_str(), L"wb") != 0 || open_file == nullptr) {
+      if (writer_errors_.load() || _wfopen_s(&open_file, job.raw_path.c_str(), L"wb") != 0 || open_file == nullptr) {
         step_ok = false;
         writer_errors_.fetch_add(1, std::memory_order_relaxed);
         Log(true, "Frame capture could not open " + job.raw_path.string());
@@ -840,7 +907,12 @@ void Recorder::WriterLoop() {
       }
     }
 
-    if (open_file != nullptr && !job.pixels.empty()) {
+    if (job.frame_index != open_frames || job.pixels.size() != uint64_t{job.width} * job.height * job.bpp) {
+      step_ok = false;
+      ++writer_errors_;
+      Log(true, "Frame capture frame index or byte count mismatch");
+    }
+    if (step_ok && open_file != nullptr && !job.pixels.empty()) {
       const size_t written = std::fwrite(job.pixels.data(), 1, job.pixels.size(), open_file);
       if (written != job.pixels.size()) {
         step_ok = false;
@@ -892,9 +964,10 @@ void Recorder::WriterLoop() {
         json += entry;
       }
       json += "  ]\n}\n";
-      WriteTextFile(job.manifest_path, json);
+      if (total != total_expected_ || manifest.size() != steps_.size()) ++writer_errors_;
+      if (!writer_errors_.load() && !WriteTextFile(job.manifest_path, json)) ++writer_errors_;
       const uint64_t errs = writer_errors_.load(std::memory_order_relaxed);
-      const std::string done = "Capture done: " + std::to_string(total) + " frames (" +
+      const std::string done = (errs ? "Capture failed: " : "Capture done: ") + std::to_string(total) + " frames (" +
                                std::to_string(manifest.size()) + " steps) -> " +
                                job.manifest_path.parent_path().filename().string() +
                                (errs ? " [" + std::to_string(errs) + " error(s)]" : "");
@@ -910,13 +983,12 @@ void Recorder::WriterLoop() {
 void Recorder::Shutdown() {
   if (phase_ != Phase::kIdle) {
     RestoreToggles();
-    DrainSlots(true);
     ReleaseGpu(true);
     phase_ = Phase::kIdle;
     active_.store(false, std::memory_order_relaxed);
     hide_overlay_.store(false, std::memory_order_relaxed);
   } else {
-    ReleaseGpu(false);
+    ReleaseGpu(quarantined_);
   }
   StopWriter();
 }

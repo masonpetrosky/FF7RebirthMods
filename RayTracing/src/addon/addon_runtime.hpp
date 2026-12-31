@@ -1,6 +1,7 @@
 // Interfaces used by the device, frame and capture callbacks.
 // SPDX-License-Identifier: MIT
 #pragma once
+#include <functional>
 
 #include "addon/addon_state.hpp"
 #include "gpu/frame_spikes.hpp"
@@ -19,6 +20,7 @@ struct RuntimeSettings {
 class FileWriter;
 std::string LightingDescription(lighting::Profile profile);
 std::string ReadIniUtf8(const wchar_t* key);
+std::function<bool()> CaptureSnapshot(const std::string& name);
 bool CaptureGetToggle(const std::string& name, int* out);
 bool CaptureSetToggle(const std::string& name, int value);
 double Frequency();

@@ -166,6 +166,8 @@ int main(int argc, char** argv) {
               steps[1].name == "detail_view" && steps[1].frames == 2 && steps[2].name == "detail_off" &&
               steps[2].settle == 0,
           "multi-step spec parses cleanly");
+    for (auto bad : {"A:1;a:1", "capture_manifest:1", "CoM1:1", "NUL:1"})
+      check(!ff7rt::frame_capture::ParseSequence(bad, &steps, &err), "reject Windows output collisions");
     check(!ff7rt::frame_capture::ParseSequence("../evil:4:0", &steps, &err), "rejects path traversal step name");
     check(!ff7rt::frame_capture::ParseSequence("dup:2:0; dup:2:0", &steps, &err), "rejects duplicate step names");
     check(!ff7rt::frame_capture::ParseSequence("bad:0:0", &steps, &err), "rejects zero frame count");
@@ -231,6 +233,25 @@ int main(int argc, char** argv) {
     std::string err;
     check(!rec.Start(tmp, "a:2:2:nonexistent=1", "test", cb, &err), "unknown toggle rejected before starting");
 
+    auto rejected = cb;
+    float radius = 90.5f;
+    rejected.snapshot = [&](const std::string& name) -> std::function<bool()> {
+      if (name != "detail") return {};
+      return [&, saved = radius] {
+        radius = saved;
+        return true;
+      };
+    };
+    rejected.set_toggle = [&](const std::string& name, int value) {
+      if (name == "detail") {
+        radius = static_cast<float>(value);
+        return true;
+      }
+      return value == 0;
+    };
+    check(!rec.Start(tmp, "reject:1:1:detail=40,detail_view=1", "test", rejected, &err) && radius == 90.5f &&
+              !rec.Active(),
+          "rejected edit restores exact baseline");
     const std::string spec = "step_a:4:3:detail=1,detail_view=0; step_b:2:2:detail=0,detail_view=1";
     check(rec.Start(tmp / "hdr10", spec, "testcommit", cb, &err), "start R10G10B10A2 capture: " + err);
     check(!rec.HideOverlay(), "overlay visible at start of 3-frame settle");
