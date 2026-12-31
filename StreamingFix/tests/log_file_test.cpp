@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace log_file = streamingfix::log_file;
@@ -18,6 +19,17 @@ namespace log_file = streamingfix::log_file;
 namespace {
 
 int g_failures = 0;
+
+HANDLE entered = nullptr;
+log_file::WriteFileCall forward_write = nullptr;
+
+// Hold the writer inside the real forwarding path until WrittenTo restores the import.
+BOOL WINAPI DelayedWrite(HANDLE file, LPCVOID data, DWORD bytes, LPDWORD written, LPOVERLAPPED overlapped) {
+  SetEvent(entered);
+  const auto deadline = GetTickCount64() + 5000;
+  while (log_file::g_spy.watching.load() && GetTickCount64() < deadline) Sleep(1);
+  return forward_write(file, data, bytes, written, overlapped);
+}
 
 void Expect(bool ok, const char* what) {
   std::printf("%s: %s\n", ok ? "ok  " : "FAIL", what);
@@ -153,6 +165,28 @@ int main() {
              !log_file::SetWriteThrough(GetCurrentProcess(), false),
          "nor has a process");
   Expect(log_file::PathOf(event).empty(), "nor a path");
+
+  entered = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+  forward_write = reinterpret_cast<log_file::WriteFileCall>(real);
+  std::thread writer;
+  bool delivered = false;
+  const auto before = Size(other);
+  log_file::WrittenTo(self, [&] {
+    auto delayed = reinterpret_cast<log_file::WriteFileCall>(*slot);
+    log_file::g_spy.real = DelayedWrite;
+    writer = std::thread([&, delayed] {
+      DWORD bytes = 0;
+      delivered =
+          delayed(other, plain.data(), static_cast<DWORD>(plain.size()), &bytes, nullptr) && bytes == plain.size();
+    });
+    Expect(WaitForSingleObject(entered, 5000) == WAIT_OBJECT_0 && log_file::g_spy.inside.load() == 1,
+           "writer held in callback");
+  });
+  Expect(*slot == real && !log_file::g_spy.inside.load() && !log_file::g_spy.retired,
+         "restoration waited for callback exit");
+  writer.join();
+  CloseHandle(entered);
+  Expect(delivered && Size(other) == before + static_cast<LONGLONG>(plain.size()), "delayed write forwarded once");
 
   // A later importer can keep the forwarding address even after our call returns.
   log_file::WriteFileCall retained = nullptr;
