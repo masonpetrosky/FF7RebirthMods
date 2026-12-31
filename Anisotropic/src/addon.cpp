@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
+#include <mutex>
 #include <reshade.hpp>
 #include <string>
 
@@ -161,11 +162,14 @@ void Initialize() {
                                             : "MaxAnisotropy=0: leaving the game's samplers alone.");
 }
 
+std::mutex g_devices;
 void OnInitDevice(device*) {
+  std::lock_guard lock(g_devices);
   g_samplers.Attach();
 }
 
 void OnDestroyDevice(device*) {
+  std::lock_guard lock(g_devices);
   if (g_samplers.Detach()) {
     g_changed = 0;
     g_other = 0;

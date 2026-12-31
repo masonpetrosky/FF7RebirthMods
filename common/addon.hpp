@@ -98,8 +98,9 @@ inline void OnDestroyRuntime(reshade::api::effect_runtime*) {
     g_speaker->Log(reshade::log::level::warning,
                    "The game crashed while closing and left its process behind. Ending it.");
     // The log job can stall. Check the window and the same runtime lifetime again after it.
-    Background().Post(
-        [ticket] { g_watch.Finish(ticket, HasWindow, [] { TerminateProcess(GetCurrentProcess(), 0); }); });
+    Background().Save(L"closing-followup", [ticket] {
+      g_watch.Finish(ticket, HasWindow, [] { TerminateProcess(GetCurrentProcess(), 0); });
+    });
   });
 }
 inline void Register(const Part& speaker) {
@@ -248,7 +249,11 @@ inline BOOL CombinedMain(HMODULE module, DWORD reason, LPVOID reserved, Part& ow
         part.file = own.file;
         part.Locate(module);
         if (take_over) {
-          const int keys = combined::TakeOver(part, part.folder / old_ini);
+          const auto marker = L"Imported_" + part.section;
+          const bool done = own.ReadIniInt(marker.c_str(), 0) == 1;
+          int keys = done ? -1 : combined::TakeOver(part, part.folder / old_ini);
+          if (!done && keys != combined::kImportFailed && !own.WriteMigrationKey(marker.c_str(), L"1"))
+            keys = combined::kImportFailed;
           if (keys == combined::kImportFailed) {
             import_failed = true;
             own.Log(reshade::log::level::warning, "Could not fully import " + old_ini.string());

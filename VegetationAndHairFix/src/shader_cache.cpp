@@ -51,8 +51,31 @@ ShaderCode ReadFile(const fs::path& path) {
   if (!file) return nullptr;
   auto code =
       std::make_shared<std::vector<uint8_t>>((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-  if (code->empty()) return nullptr;
+  if (code->size() < 32 || memcmp(code->data(), "DXBC", 4) != 0) return nullptr;
+  const auto word = [&](size_t offset) {
+    uint32_t n;
+    memcpy(&n, code->data() + offset, 4);
+    return n;
+  };
+  const auto parts = word(28);
+  if (word(24) != code->size() || !parts || parts > (code->size() - 32) / 4) return nullptr;
+  bool program = false;
+  for (size_t i = 0; i < parts; ++i) {
+    const size_t at = word(32 + i * 4);
+    if (at < 32 + 4ull * parts || at > code->size() - 8 || word(at + 4) > code->size() - at - 8) return nullptr;
+    if (!memcmp(code->data() + at, "DXIL", 4) && word(at + 4) >= 24) program = true;
+  }
+  if (!program) return nullptr;
   return code;
+}
+
+void StoreShader(const fs::path& path, const ShaderCode& code) {
+  auto temp = path;
+  temp += L"." + std::to_wstring(GetCurrentProcessId()) + L".tmp";
+  std::ofstream out(temp, std::ios::binary | std::ios::trunc);
+  out.write(reinterpret_cast<const char*>(code->data()), static_cast<std::streamsize>(code->size()));
+  out.close();
+  if (!out || !MoveFileExW(temp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) DeleteFileW(temp.c_str());
 }
 
 void LoadOverrides() {
@@ -152,7 +175,7 @@ ShaderCode GetPatchedShader(uint32_t hash, const void* code, size_t size, Group 
   if (patched != nullptr && !from_cache) {
     std::error_code ec;
     fs::create_directories(cache_dir, ec);
-    std::ofstream(cache_file, std::ios::binary).write(reinterpret_cast<const char*>(patched->data()), patched->size());
+    StoreShader(cache_file, patched);
   }
 
   std::lock_guard lock(g_patch_mutex);
@@ -193,8 +216,7 @@ ShaderCode GetLayerShader(uint32_t hash, const void* code, size_t size) {
     shader = std::make_shared<std::vector<uint8_t>>(std::move(out));
     std::error_code ec;
     fs::create_directories(cache_file.parent_path(), ec);
-    std::ofstream(cache_file, std::ios::binary)
-        .write(reinterpret_cast<const char*>(shader->data()), static_cast<std::streamsize>(shader->size()));
+    StoreShader(cache_file, shader);
   }
   g_layer_shaders.emplace(hash, shader);
   return shader;

@@ -94,14 +94,19 @@ void ImportOldSettings(const fs::path& dir) {
   if (HasIniKey("ImportedOldSettings")) return;
   const fs::path vegetation_ini = dir / "FF7RebirthVegetationFix.ini";
   const fs::path hair_ini = dir / "FF7RebirthHairFix.ini";
-  const bool from_vegetation = fs::exists(vegetation_ini);
-  if (!from_vegetation && !fs::exists(hair_ini)) return;
+  std::error_code ec;
+  const bool from_vegetation = fs::exists(vegetation_ini, ec);
+  if (ec || (!from_vegetation && !fs::exists(hair_ini, ec))) return;
   const fs::path& old_ini = from_vegetation ? vegetation_ini : hair_ini;
   const wchar_t* old_section = from_vegetation ? L"VegetationFix" : L"HairFix";
+  wchar_t section[32768];
+  const auto length = GetPrivateProfileSectionW(old_section, section, 32768, old_ini.c_str());
+  if (!length || length >= 32766) return;
   const auto read_old = [&](const char* key) {
-    wchar_t value[64];
-    GetPrivateProfileStringW(old_section, Widen(key).c_str(), L"", value, 64, old_ini.c_str());
-    return std::wstring(value);
+    const auto prefix = Widen(key) + L"=";
+    for (auto* line = section; *line; line += wcslen(line) + 1)
+      if (!_wcsnicmp(line, prefix.c_str(), prefix.size())) return std::wstring(line + prefix.size());
+    return std::wstring{};
   };
   // Hair Fix 0.1.0 had no scenery settings; its one setting applied to everything.
   const bool split = !read_old("SceneryThreshold").empty();
@@ -118,9 +123,12 @@ void ImportOldSettings(const fs::path& dir) {
       {"ToggleKey", "ToggleKey"},
       {"TraceKey", "TraceKey"},
       {"DumpShaders", "DumpShaders"}};
-  for (const auto& [key, old_key] : keys)
-    if (const std::wstring value = read_old(old_key); !value.empty()) WriteIni(key, value);
-  WriteIni("ImportedOldSettings", L"1");
+  for (const auto& [key, old_key] : keys) {
+    const auto value = read_old(old_key);
+    if (value.empty() || HasIniKey(key)) continue;
+    if (!g_part.WriteMigrationKey(Widen(key).c_str(), value.c_str())) return;
+  }
+  if (!g_part.WriteMigrationKey(L"ImportedOldSettings", L"1")) return;
   g_part.Log(reshade::log::level::info,
              "Took over the settings in " + old_ini.filename().string() + " (this add-on's former name).");
 }
@@ -170,6 +178,7 @@ void LoadConfig() {
   g_config.soft_key = ReadIniInt("SoftEdgesKey", 0);
   g_soft_active = g_config.soft_edges;
   g_config.dump_shaders = ReadIniInt("DumpShaders", 0) != 0;
+  SetDumpShaders(g_config.dump_shaders);
   g_config.toggle_key = ReadIniInt("ToggleKey", 0);
   g_config.trace_key = ReadIniInt("TraceKey", 0);
   g_active = g_config.enabled;
@@ -332,6 +341,7 @@ void OnOverlay(effect_runtime*) {
     bool dump = g_config.dump_shaders;
     if (ImGui::Checkbox("Dump pixel shaders (applies to new pipelines)", &dump)) {
       g_config.dump_shaders = dump;
+      SetDumpShaders(dump);
       WriteIni("DumpShaders", dump ? L"1" : L"0");
     }
     ImGui::Text("Shaders dumped this session: %zu", patches.dumped);

@@ -18,6 +18,7 @@
 #include <utility>
 #include <vector>
 
+#include "common/background.hpp"
 #include "common/links.hpp"
 #include "dlss_models.hpp"
 #include "library_version.hpp"
@@ -106,12 +107,15 @@ std::atomic<uint64_t> g_sr_library{0};  // the library's version at that creatio
 
 void Write(const char* text) {
   if (!g_logging) return;
-  std::lock_guard lock(g_log_mutex);
-  if (g_log == nullptr) g_log = _wfsopen(g_log_path.c_str(), L"a", _SH_DENYNO);  // readable while the game runs
-  if (g_log == nullptr) return;
-  fputs(text, g_log);
-  fputc('\n', g_log);
-  fflush(g_log);
+  ff7r::Background().Post([line = std::string(text)] {
+    std::lock_guard lock(g_log_mutex);
+    if (!g_logging) return;
+    if (g_log == nullptr) g_log = _wfsopen(g_log_path.c_str(), L"a", _SH_DENYNO);  // readable while the game runs
+    if (g_log == nullptr) return;
+    fputs(line.c_str(), g_log);
+    fputc('\n', g_log);
+    fflush(g_log);
+  });
 }
 
 float GetF(const NgxParameter* p, const char* name, float fallback = NAN) {
@@ -355,6 +359,7 @@ void Shutdown() {
   if (g_evaluate != nullptr)
     SwapPointers(reinterpret_cast<void*>(&EvaluateFeatureHook), reinterpret_cast<void*>(g_evaluate));
   std::lock_guard lock(g_log_mutex);
+  g_logging = false;
   if (g_log != nullptr) fclose(g_log);
   g_log = nullptr;
 }

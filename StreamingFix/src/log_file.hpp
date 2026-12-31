@@ -129,6 +129,7 @@ inline constexpr int kLongestWriteMs = 2000;  // how long the add-on waits for a
 using WriteFileCall = BOOL(WINAPI*)(HANDLE file, LPCVOID data, DWORD bytes, LPDWORD written, LPOVERLAPPED overlapped);
 
 struct Spy {
+  std::atomic<bool> retired{false};
   std::atomic<WriteFileCall> real{nullptr};  // what the import held: every write goes on to it
   std::atomic<bool> watching{false};
   std::atomic<HANDLE> file{nullptr};  // where a line with kMarker went
@@ -162,6 +163,7 @@ inline bool WaitForWrites() {
 // import of WriteFile. One call at a time (the add-on's load, or a click in its overlay).
 template <typename Write>
 HANDLE WrittenTo(HMODULE module, Write&& write) {
+  if (g_spy.retired.load()) return nullptr;
   void** const slot = FindImport(module, "WriteFile");
   DWORD protection = 0;
   if (slot == nullptr || !VirtualProtect(slot, sizeof(*slot), PAGE_READWRITE, &protection)) return nullptr;
@@ -170,20 +172,30 @@ HANDLE WrittenTo(HMODULE module, Write&& write) {
   g_spy.real.store(reinterpret_cast<WriteFileCall>(real));
   g_spy.file.store(nullptr);
   g_spy.watching.store(true);
-  InterlockedExchangePointer(slot, spy);
+  // Keep code callable if another hook retains our address or a writer stalls.
+  HMODULE owner = nullptr;
+  if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, reinterpret_cast<LPCWSTR>(spy), &owner) ||
+      InterlockedCompareExchangePointer(slot, spy, real) != real) {
+    g_spy.watching = false;
+    VirtualProtect(slot, sizeof(*slot), protection, &protection);
+    if (owner) FreeLibrary(owner);
+    return nullptr;
+  }
   struct PutBack {  // also when `write` throws
     void** slot;
     void* real;
     void* spy;
     DWORD protection;
+    HMODULE owner;
     ~PutBack() {
       // (Unless something else has taken the slot since: then that calls the spy, which goes on passing writes on.)
-      InterlockedCompareExchangePointer(slot, real, spy);
+      const bool restored = InterlockedCompareExchangePointer(slot, real, spy) == spy;
       g_spy.watching.store(false);
       VirtualProtect(slot, sizeof(*slot), protection, &protection);
-      WaitForWrites();
+      if (restored && WaitForWrites()) FreeLibrary(owner);
+      else g_spy.retired = true;  // keep the module reference and original forwarding target for process lifetime
     }
-  } put_back{slot, real, spy, protection};
+  } put_back{slot, real, spy, protection, owner};
   write();
   return g_spy.file.load();
 }

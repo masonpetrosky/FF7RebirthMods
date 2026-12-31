@@ -194,6 +194,8 @@ void Measure(int64_t now, swapchain* chain) {
   const double seconds = static_cast<double>(now - g_window_start) / static_cast<double>(g_qpf);
   const uint64_t dp = presents - g_window_presents, df = frames - g_window_frames;
   const bool first = g_window_start == 0;
+  // At low rendered rates a single window may never contain four frames.
+  if (!first && seconds <= 2.0 && df > 0 && df < 4) return;
   g_window_start = now;
   g_window_presents = presents;
   g_window_frames = frames;

@@ -245,7 +245,7 @@ void Remember(Memory& memory, const Question& question, Answer answer) {
       memory.write_posted = true;
     }
   }
-  if (post) Background().Post(WriteAnswers);
+  if (post) Background().Save(L"dxc-answers", WriteAnswers);
 }
 
 // The thread's container parsed last under a Dxc::Scope, for the scope's next question about it.

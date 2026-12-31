@@ -16,7 +16,7 @@
 namespace vegfix::runtime {
 
 namespace {
-bool dump_shaders = false;
+std::atomic<bool> dump_shaders{false};
 std::atomic<size_t> layer_build_failures{0};
 struct PipelineInfo {
   uint64_t serial = 0;  // distinguishes a pipeline from a later one that reuses the same handle
@@ -176,20 +176,30 @@ std::string DescribePipeline(const PipelineInfo& info) {
 }
 
 void DumpShader(uint32_t hash, const shader_desc& desc, const PipelineInfo& info) {
-  std::lock_guard lock(g_dump_mutex);
-  if (!g_dumped.insert(hash).second) return;
-
-  std::error_code ec;
-  const fs::path dir = g_part.files / "dump";
-  fs::create_directories(dir, ec);
-  const fs::path file = dir / (HashName(hash) + ".ps.cso");
-  if (!fs::exists(file, ec)) {
-    std::ofstream out(file, std::ios::binary);
-    out.write(static_cast<const char*>(desc.code), static_cast<std::streamsize>(desc.code_size));
+  static std::atomic<size_t> pending{0};
+  constexpr size_t budget = 16 * 1024 * 1024;
+  if (desc.code_size > budget) return;
+  {
+    std::lock_guard lock(g_dump_mutex);
+    if (pending.load() > budget - desc.code_size || !g_dumped.insert(hash).second) return;
+    pending += desc.code_size;
   }
-  std::ofstream csv(dir / "pipelines.csv", std::ios::app);
-  csv << HashName(hash) << "," << DescribePipeline(info) << "\n";
-  ++g_dump_count;
+  // Release the byte budget even when a full diagnostic queue drops the job.
+  std::shared_ptr<void> reservation(nullptr, [size = desc.code_size](void*) { pending -= size; });
+  ff7r::Background().Post([hash, description = DescribePipeline(info), reservation,
+                           bytes = std::string(static_cast<const char*>(desc.code), desc.code_size)] {
+    std::error_code ec;
+    const fs::path dir = g_part.files / "dump";
+    fs::create_directories(dir, ec);
+    const fs::path file = dir / (HashName(hash) + ".ps.cso");
+    if (!fs::exists(file, ec)) {
+      std::ofstream out(file, std::ios::binary);
+      out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    }
+    std::ofstream csv(dir / "pipelines.csv", std::ios::app);
+    csv << HashName(hash) << "," << description << "\n";
+    ++g_dump_count;
+  });
 }
 
 }  // namespace
@@ -229,25 +239,32 @@ void WriteTrace() {
     g_trace_current.clear();
     g_trace_seq = 0;
   }
-  std::sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return a.seq < b.seq; });
+  ff7r::Background().Post([rows = std::move(rows)]() mutable {
+    std::sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return a.seq < b.seq; });
 
-  std::error_code ec;
-  const fs::path dir = g_part.files / "traces";
-  fs::create_directories(dir, ec);
-  SYSTEMTIME t;
-  GetLocalTime(&t);
-  char name[64];
-  snprintf(name, sizeof(name), "trace_%04d%02d%02d_%02d%02d%02d.csv", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute,
-           t.wSecond);
-  std::ofstream out(dir / name);
-  out << "order,ps_hash,draws,rts,ds_format,depth_test,depth_write,blend0,patched,group\n";
-  for (const auto& row : rows) {
-    out << row.seq << "," << (row.known ? HashName(row.info.ps_hash) : std::string("none")) << "," << row.draws << ","
-        << (row.known ? DescribePipeline(row.info) : std::string("?,?,?,?,?")) << "," << (row.cloned ? 1 : 0) << ","
-        << row.group << "\n";
-  }
-  g_last_trace_file = name;
-  g_part.Log(reshade::log::level::info, "Wrote draw trace " + (dir / name).string());
+    std::error_code ec;
+    const fs::path dir = g_part.files / "traces";
+    fs::create_directories(dir, ec);
+    SYSTEMTIME t;
+    GetLocalTime(&t);
+    char name[64];
+    snprintf(name, sizeof(name), "trace_%04d%02d%02d_%02d%02d%02d.csv", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute,
+             t.wSecond);
+    std::ofstream out(dir / name);
+    out << "order,ps_hash,draws,rts,ds_format,depth_test,depth_write,blend0,patched,group\n";
+    for (const auto& row : rows) {
+      out << row.seq << "," << (row.known ? HashName(row.info.ps_hash) : std::string("none")) << "," << row.draws << ","
+          << (row.known ? DescribePipeline(row.info) : std::string("?,?,?,?,?")) << "," << (row.cloned ? 1 : 0) << ","
+          << row.group << "\n";
+    }
+    out.close();
+    if (!out) return;
+    {
+      std::lock_guard lock(g_trace_mutex);
+      g_last_trace_file = name;
+    }
+    g_part.Log(reshade::log::level::info, "Wrote draw trace " + (dir / name).string());
+  });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -620,6 +637,9 @@ void StartPatching() {
   Worker().Start();
 }
 
+void SetDumpShaders(bool dump) {
+  dump_shaders = dump;
+}
 void RegisterPipelines(bool dump) {
   dump_shaders = dump;
   reshade::register_event<reshade::addon_event::init_pipeline>(OnInitPipeline);
@@ -701,6 +721,7 @@ void PresentPatches(bool request_trace) {
 }
 
 PatchStatus ReadPatchStatus() {
+  std::lock_guard lock(g_trace_mutex);
   return {{g_source_count[kCharacters].load(), g_source_count[kScenery].load()},
           g_clone_count.load(),
           g_layer_count.load(),

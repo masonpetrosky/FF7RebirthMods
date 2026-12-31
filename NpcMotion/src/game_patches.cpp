@@ -98,11 +98,17 @@ bool SetIntVariable(const wchar_t* name, int32_t lo, int32_t hi, int32_t value, 
 // parameters when it is set up, so both are changed before any world exists.
 void ApplyInterpolation() {
   if (g_interpolated_characters < 0) return;
-  int32_t before = 0, before60 = 0;
-  const bool a = SetIntVariable(L"a.Budget.MaxInterpolatedComponents", 0, 100000, g_interpolated_characters, &before);
-  const bool b =
-      SetIntVariable(L"a.BudgetFor60FPS.MaxInterpolatedComponents", 0, 100000, g_interpolated_characters, &before60);
-  if (a && b) {
+  const auto find = [](const wchar_t* name) -> int32_t* {
+    auto* value = static_cast<int32_t*>(code::FindVariableRef(code::GameImage(), name));
+    return value && *value >= 0 && *value <= 100000 ? value : nullptr;
+  };
+  auto* normal = find(L"a.Budget.MaxInterpolatedComponents");
+  auto* fast = find(L"a.BudgetFor60FPS.MaxInterpolatedComponents");
+  if (normal && fast) {
+    const auto before = *normal, before60 = *fast;
+    Remember(normal);
+    Remember(fast);
+    *normal = *fast = g_interpolated_characters;
     g_budget_status = "on, interpolating up to " + std::to_string(g_interpolated_characters) + " characters";
     g_part.Log(reshade::log::level::info, "Animation budget interpolates up to " +
                                               std::to_string(g_interpolated_characters) +

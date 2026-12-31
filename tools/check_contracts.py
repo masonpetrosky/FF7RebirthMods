@@ -382,8 +382,13 @@ def check_disk_writes() -> list[str]:
             if path.suffix not in (".cpp", ".hpp", ".h") or path.relative_to(ROOT).as_posix() == "common/part.hpp":
                 continue
             lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()
+            legacy_import = False
             for number, line in enumerate(lines, 1):
-                if "WriteMigrationKey(" in line and path != ROOT / "common/addon.hpp":
+                if path == ROOT / "VegetationAndHairFix/src/addon.cpp" and line.startswith("void ImportOldSettings("):
+                    legacy_import = True
+                if line.startswith("}"):
+                    legacy_import = False
+                if "WriteMigrationKey(" in line and path != ROOT / "common/addon.hpp" and not legacy_import:
                     errors.append(
                         f"{path.relative_to(ROOT)}:{number}: synchronous writes are for startup migration only"
                     )

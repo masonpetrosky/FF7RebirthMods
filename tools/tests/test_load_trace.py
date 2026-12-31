@@ -184,17 +184,28 @@ def test_combined_ini_migration(load_trace: Path, combined_src: Path) -> None:
 
         old = tmp / "FF7RebirthFrameLimit.ini"
         settings = old.read_bytes()
+        destination = tmp / "FF7RebirthMods.ini"
+        original = destination.read_bytes()
         for key in ("Limit", "ImportedOldInis"):
+            destination.write_bytes(original)
             with patch.dict(os.environ, {"FF7R_TRACE_FAIL_KEY": key}):
                 failed = run_trace(load_trace, tmp / f"{key}.txt", [addon])
             assert_contains(failed, "Settings migration incomplete", key)
             if key == "Limit":
                 assert_not_contains(failed, "ini write [FF7RebirthMods] ImportedOldInis", key)
             assert b"ImportedOldInis" not in (tmp / "FF7RebirthMods.ini").read_bytes()
+            edited = destination.read_bytes().replace(b"MaxAnisotropy=8", b"MaxAnisotropy=4")
+            assert b"MaxAnisotropy=4" in edited
+            destination.write_bytes(edited)
+            retry = run_trace(load_trace, tmp / f"retry-{key}.txt", [addon])
+            assert_not_contains(retry, "ini write [Anisotropic] MaxAnisotropy", key)
+            assert_contains(retry, "ini int [Anisotropic] MaxAnisotropy (fallback 16) = 4", key)
+        destination.write_bytes(original)
         old.write_bytes(b"[FrameLimit]\r\nLimit=" + b"9" * 3000 + b"\r\n")
         truncated = run_trace(load_trace, tmp / "truncated.txt", [addon])
         assert_not_contains(truncated, "ini write [FrameLimit] Limit", "truncated")
         assert_not_contains(truncated, "ini write [FF7RebirthMods] ImportedOldInis", "truncated")
+        destination.write_bytes(original)
         old.write_bytes(settings)
         first = run_trace(load_trace, tmp / "trace1.txt", [addon])
         assert_contains(first, 'ini write [Anisotropic] MaxAnisotropy = "8"', "migration_first")

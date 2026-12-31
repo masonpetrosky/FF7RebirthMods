@@ -325,7 +325,7 @@ void Unload() {
   reshade::unregister_event<reshade::addon_event::present>(OnPresent);
   reshade::unregister_event<reshade::addon_event::destroy_resource>(OnDestroyResource);
   reshade::unregister_event<reshade::addon_event::init_resource>(OnInitResource);
-  log_file::WaitForWrites();  // (none since the log was found; the add-on's code is about to go)
+  // A stalled or chained writer retains its own module reference in WrittenTo.
 }
 
 // Puts back what the add-on changed, so that a later load finds both as the game and ReShade have them (PartsMain).

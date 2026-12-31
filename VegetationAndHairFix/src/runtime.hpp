@@ -72,6 +72,7 @@ std::wstring ReadIniString(const char* key, const wchar_t* fallback);
 ShaderCode ReadFile(const fs::path& path);
 void InitializeShaders(const PatchOptions (&options)[kGroupCount], bool soft);
 ShaderStatus ReadShaderStatus();
+void SetDumpShaders(bool dump);
 void RegisterPipelines(bool dump);
 void StartPatching();
 void StopPatching(device* dev, bool last);
