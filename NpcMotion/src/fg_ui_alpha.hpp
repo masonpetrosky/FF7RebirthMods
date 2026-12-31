@@ -27,6 +27,21 @@ struct UiAlphaSource {
   D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_COMMON;
 };
 
+// A wrapped command list and an unwrapped texture may expose different
+// ID3D12Device pointers. Their native device must share the same private data.
+// Use a short-lived token only on that slow path, under the pass mutex.
+inline bool SameUiDevice(ID3D12Device* device, ID3D12Device* owner) {
+  if (!device || !owner) return false;
+  if (device == owner) return true;
+  static constexpr GUID key{0xae79ef09, 0xd348, 0x4b41, {0xa2, 0xe7, 0xba, 0x46, 0x72, 0xcc, 0xd5, 0x06}};
+  UINT size = sizeof(device);
+  if (FAILED(device->SetPrivateData(key, size, &device))) return false;
+  ID3D12Device* token = nullptr;
+  const auto result = owner->GetPrivateData(key, &size, &token);
+  device->SetPrivateData(key, 0, nullptr);
+  return SUCCEEDED(result) && size == sizeof(token) && token == device;
+}
+
 struct UiAlphaPass {
   BeginDispatchFn begin_dispatch = nullptr;
   EndDispatchFn end_dispatch = nullptr;
@@ -184,7 +199,8 @@ struct UiAlphaPass {
     if (FAILED(cmd->GetDevice(IID_PPV_ARGS(&dev))) || !dev) return nullptr;
     for (auto* source : {ui_sdr, ui.texture, scene.texture}) {
       ComPtr<ID3D12Device> owner;
-      if (source && (FAILED(source->GetDevice(IID_PPV_ARGS(&owner))) || owner.Get() != dev.Get())) return nullptr;
+      if (source && (FAILED(source->GetDevice(IID_PPV_ARGS(&owner))) || !SameUiDevice(dev.Get(), owner.Get())))
+        return nullptr;
     }
     markers.Poll();
     if (device && device != dev.Get()) {

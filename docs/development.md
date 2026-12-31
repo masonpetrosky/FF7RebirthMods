@@ -70,6 +70,10 @@ Run each command separately and check for exit code zero.
 The hair test checks the composite against a CPU reference and delays a blend through
 resize and reverse submission. Look for `passed` and check that the D3D12 debug layer
 was available. The HDR UI test requires zero failures and zero D3D12 errors.
+When a separate WARP device is available, the HDR test also checks that the pass refuses
+its textures. In a live HDR session with frame generation and UI recomposition enabled,
+look for `HDR 8-bit UIAlpha(69) tag accepted` in ReShade.log. `UIR=1` alone only confirms
+that the runtime accepted the option. The clear and tag can come from different command lists.
 See [recording lifetime](../VegetationAndHairFix/CLAUDE.md#recording-lifetime) for the live check.
 
 ### Renderer checks without the game

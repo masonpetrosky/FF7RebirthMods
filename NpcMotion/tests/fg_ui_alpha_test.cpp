@@ -226,6 +226,18 @@ void Time(Gpu& g, UiAlphaPass& pass) {
 int main() {
   Gpu g;
   if (!g.Create()) return 2;
+  using npcmotion::dlss_fg::SameUiDevice;
+  Check(SameUiDevice(g.device.Get(), g.device.Get()) && !SameUiDevice(g.device.Get(), nullptr), "UI device identity");
+  ComPtr<IDXGIFactory4> factory;
+  ComPtr<IDXGIAdapter> warp;
+  ComPtr<ID3D12Device> other;
+  if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) &&
+      SUCCEEDED(factory->EnumWarpAdapter(IID_PPV_ARGS(&warp))) &&
+      SUCCEEDED(D3D12CreateDevice(warp.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&other))) &&
+      other.Get() != g.device.Get()) {
+    Check(!SameUiDevice(g.device.Get(), other.Get()), "unrelated WARP texture device accepted");
+    std::puts("Checked HDR device ownership against WARP");
+  }
   UiAlphaPass pass;
   pass.begin_dispatch = Begin;
   pass.end_dispatch = End;

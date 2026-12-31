@@ -236,7 +236,12 @@ void OnInitCommandList(command_list* cmd_list) {
   data->key = g_cmd_map.Add(cmd_list, data->native_list, data);
 }
 
+void OnFinishExecute(command_queue*, command_list* cmd_list) {
+  if (auto* data = DataOf(cmd_list)) npcmotion::dlss_fg::EndRecording(data->key.serial, true);
+}
+
 void OnDestroyCommandList(command_list* cmd_list) {
+  if (auto* data = DataOf(cmd_list)) npcmotion::dlss_fg::EndRecording(data->key.serial, false);
   g_cmd_map.Remove(cmd_list, reinterpret_cast<void*>(cmd_list->get_native()));
   ff7r::OwnData<CommandListData>::Destroy(cmd_list);
 }
@@ -249,6 +254,7 @@ void OnResetCommandList(command_list* cmd_list) {
   OnCloseCommandList(cmd_list);
   auto* data = DataOf(cmd_list);
   if (data == nullptr) return;
+  npcmotion::dlss_fg::EndRecording(data->key.serial, false);
   data->skinned = false;
   data->layout = {0};
   data->tables.clear();
@@ -676,7 +682,7 @@ void OnBarrier([[maybe_unused]] command_list* commands, uint32_t count, const re
     const void* res = reinterpret_cast<const void*>(resources[i].handle);
     const uint32_t prev = D3D12State(old_states[i]);
     const uint32_t next = D3D12State(new_states[i]);
-    npcmotion::dlss_fg::OnBarrier(res, prev, next);
+    npcmotion::dlss_fg::OnBarrier(reinterpret_cast<void*>(commands->get_native()), res, prev, next);
 #ifdef FF7_MARKER_TRIAL
     uint64_t options = 0;
     uint32_t rate = 0;
@@ -704,9 +710,11 @@ void OnBarrier([[maybe_unused]] command_list* commands, uint32_t count, const re
 
 bool OnClearRenderTargetView(command_list* cmd_list, resource_view rtv, const float color[4], uint32_t, const rect*) {
   if (cmd_list && rtv.handle != 0) {
-    if (auto* data = DataOf(cmd_list)) t_last_cmd = data->key;
+    auto* data = DataOf(cmd_list);
+    if (!data) return false;
+    t_last_cmd = data->key;
     const resource res = cmd_list->get_device()->get_resource_from_view(rtv);
-    if (res.handle != 0) npcmotion::dlss_fg::OnClearRtv(reinterpret_cast<void*>(res.handle), color);
+    if (res.handle != 0) npcmotion::dlss_fg::OnClearRtv(data->key.serial, reinterpret_cast<void*>(res.handle), color);
   }
   return false;
 }
@@ -721,6 +729,7 @@ void RegisterMotion() {
   reshade::register_event<reshade::addon_event::init_command_list>(OnInitCommandList);
   reshade::register_event<reshade::addon_event::destroy_command_list>(OnDestroyCommandList);
   reshade::register_event<reshade::addon_event::close_command_list>(OnCloseCommandList);
+  reshade::register_event<reshade::addon_event::finish_execute_command_list>(OnFinishExecute);
   reshade::register_event<reshade::addon_event::reset_command_list>(OnResetCommandList);
   reshade::register_event<reshade::addon_event::bind_pipeline>(OnBindPipeline);
   reshade::register_event<reshade::addon_event::bind_descriptor_tables>(OnBindDescriptorTables);

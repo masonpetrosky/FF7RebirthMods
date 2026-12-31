@@ -178,6 +178,21 @@ int TestDynamicFg() {
   game.structVersion = 6;
   game.mode = eOn;
   Check(tick(144) < 0 && received.structVersion == 6 && received.mode == eOn, "pass future options through");
+  g_sdr.width = 1920;
+  g_pending_sdr = g_sdr.pending = 41;
+  Check(g_sdr.Available(41) && !g_sdr.Available(42), "unsubmitted SDR recording escaped");
+  EndRecording(40, false);
+  Check(g_sdr.width == 1920, "old reset cleared replacement SDR");
+  EndRecording(41, false);
+  Check(!g_sdr.width, "discarded SDR retained");
+  g_sdr.width = 1920;
+  g_pending_sdr = g_sdr.pending = 42;
+  EndRecording(42, true);
+  EndRecording(42, false);
+  Check(g_sdr.width && g_sdr.Available(43), "submitted SDR lost on list reuse");
+  SetHdrUiAlpha(false);
+  SetHdrUiAlpha(true);
+  Check(!g_sdr.width, "same-size SDR survived disable");
   if (!failures) std::puts("Dynamic FG and Reflex checks passed");
   return failures != 0;
 }

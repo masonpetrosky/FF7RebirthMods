@@ -255,7 +255,11 @@ struct Sdr {
   DXGI_FORMAT format = {};
   D3D12_RESOURCE_STATES state = {};
   uint64_t frame = 0;
+  uint64_t pending = 0;
+  bool Available(uint64_t serial) const { return serial && (!pending || serial == pending); }
 } g_sdr;
+// Avoid taking the tag lock on unrelated command list callbacks.
+std::atomic<uint64_t> g_pending_sdr{0};
 std::atomic<uint32_t> g_output_width{0};
 std::atomic<uint32_t> g_output_height{0};
 
@@ -268,6 +272,14 @@ struct SceneTag {
   void* cmd = nullptr;
   uint64_t serial = 0, frame = 0;
 } g_scene;
+
+void ClearTags() {
+  std::lock_guard lock(g_tag_mutex);
+  g_scene = {};
+  g_sdr = {};
+  g_pending_sdr = 0;
+  g_ui_sdr_res = nullptr;
+}
 
 void Log(int level, const std::string& msg) {
   if (g_logger) g_logger(level, ("[DLSS-FG] " + msg).c_str());
@@ -458,12 +470,7 @@ void MaybeInject8BitUIAlpha(const sl::ViewportHandle& vp, const sl::ResourceTag*
   const bool want_alpha =
       g_preset_b.load() && g_hdr_ui_alpha.load() && g_uir_supported.load() && g_last_uir_sent.load();
   if (!want_alpha) {
-    {
-      std::lock_guard lock(g_tag_mutex);
-      g_scene = {};
-      g_sdr = {};
-      g_ui_sdr_res = nullptr;
-    }
+    ClearTags();
     ClearUIAlphaTagIfActive(vp, cmd_buf);
     return;
   }
@@ -481,7 +488,7 @@ void MaybeInject8BitUIAlpha(const sl::ViewportHandle& vp, const sl::ResourceTag*
     SceneTag tag;
     {
       std::lock_guard lock(g_tag_mutex);
-      sdr = g_sdr;
+      if (g_sdr.Available(serial)) sdr = g_sdr;
       if (serial && g_scene.cmd == cmd_buf && g_scene.serial == serial) {
         tag = std::move(g_scene);
         g_scene = {};
@@ -490,12 +497,14 @@ void MaybeInject8BitUIAlpha(const sl::ViewportHandle& vp, const sl::ResourceTag*
     const auto tagged_scene = tag.source;
     // If the game clears UIColorAndAlpha (menus, pause, loading), clear our UIAlpha tag too!
     if (!t.resource || !t.resource->native || t.resource->type != sl::ResourceType::eTex2d || !cmd_buf) {
+      ClearTags();
       ClearUIAlphaTagIfActive(vp, cmd_buf);
       continue;
     }
     auto* ui_tex = static_cast<ID3D12Resource*>(t.resource->native);
     const D3D12_RESOURCE_DESC ui_desc = ui_tex->GetDesc();
     if (ui_desc.Format != DXGI_FORMAT_R10G10B10A2_UNORM) {
+      ClearTags();
       ClearUIAlphaTagIfActive(vp, cmd_buf);
       continue;
     }
@@ -645,6 +654,7 @@ sl::Result DLSSGSetOptionsHook(const sl::ViewportHandle& vp, const sl::DLSSGOpti
       g_accepted = false;
     }
     g_last_uir_sent = false;
+    ClearTags();
     g_applied = 0;
     g_dynamic = ff7r::links::kFgUnavailable;
     return g_orig_dlssg_set_options(vp, in_opt);
@@ -758,6 +768,7 @@ sl::Result DLSSGSetOptionsHook(const sl::ViewportHandle& vp, const sl::DLSSGOpti
     g_last_num_gen = opt.numFramesToGenerate;
     g_last_opt_ver = in_opt.structVersion;
     g_last_uir_sent = uir_enabled;
+    if (!uir_enabled) ClearTags();
     g_last_uir_rejected = rejected;
     if (changed || (g_log_tags.load() && g_opt_log_budget > 0)) {
       should_log = true;
@@ -866,12 +877,7 @@ void Shutdown() {
     std::lock_guard lock(g_ui_alpha_pass.mutex);
     g_ui_alpha_pass.Shutdown();
   }
-  {
-    std::lock_guard lock(g_tag_mutex);
-    g_ui_sdr_res = nullptr;
-    g_sdr = {};
-    g_scene = {};
-  }
+  ClearTags();
   g_installed = false;
 }
 
@@ -884,7 +890,19 @@ bool TrialSlate(const void* res, uint64_t& epoch, uint32_t& rate) {
   return g_last_mode == 1 && g_last_num_gen >= 1 && g_last_num_gen <= 5 && g_ui_alpha_injected;
 }
 #endif
-void OnClearRtv(void* d3d12_resource, const float color[4]) {
+void EndRecording(uint64_t serial, bool submitted) {
+  if (!serial || g_pending_sdr.load() != serial) return;
+  std::lock_guard lock(g_tag_mutex);
+  if (g_sdr.pending != serial) return;
+  if (submitted) g_sdr.pending = 0;
+  else {
+    g_sdr = {};
+    g_ui_sdr_res = nullptr;
+  }
+  g_pending_sdr = 0;
+}
+
+void OnClearRtv(uint64_t serial, void* d3d12_resource, const float color[4]) {
   if (!d3d12_resource || !color) return;
   // Slate's CompositeSDRTexture stores transmittance (1 - opacity) at full output resolution in 8-bit BGRA/RGBA and is
   // cleared to (0, 0, 0, 1) before Slate draws into it (verified from PS 15533 DXIL: final = ui + scene * ui.a * ...).
@@ -922,16 +940,27 @@ void OnClearRtv(void* d3d12_resource, const float color[4]) {
   if (color[3] < 0.99f || !g_preset_b || !g_hdr_ui_alpha || !g_last_uir_sent) return;
 
   std::lock_guard lock(g_tag_mutex);
+  if (!serial || !g_preset_b || !g_hdr_ui_alpha || !g_last_uir_sent) return;
   g_sdr = {res,         static_cast<uint32_t>(desc.Width),  desc.Height,
-           desc.Format, D3D12_RESOURCE_STATE_RENDER_TARGET, g_frame.load()};
+           desc.Format, D3D12_RESOURCE_STATE_RENDER_TARGET, g_frame.load(),
+           serial};
+  g_pending_sdr = serial;
   g_ui_sdr_res = d3d12_resource;
 }
 
-void OnBarrier(const void* d3d12_resource, uint32_t old_d3d12_state, uint32_t new_d3d12_state) {
+void OnBarrier(void* commands, const void* d3d12_resource, uint32_t old_d3d12_state, uint32_t new_d3d12_state) {
   if (d3d12_resource && d3d12_resource == g_ui_sdr_res.load()) {
+    const auto serial = g_serial ? g_serial(commands) : 0;
     {
       std::lock_guard lock(g_tag_mutex);
       if (g_sdr.texture.Get() != d3d12_resource) return;
+      if (!g_sdr.Available(serial)) {
+        g_sdr = {};
+        g_ui_sdr_res = nullptr;
+        g_pending_sdr = 0;
+        return;
+      }
+      g_pending_sdr = g_sdr.pending = serial;
       g_sdr.state = static_cast<D3D12_RESOURCE_STATES>(new_d3d12_state);
     }
     if (g_log_tags.load()) {
@@ -961,6 +990,7 @@ void OnPresent(uint64_t frame) {
     std::lock_guard lock(g_tag_mutex);
     if (frame - g_scene.frame > 6) g_scene = {};
     if (frame - g_sdr.frame > 6) {
+      g_pending_sdr = 0;
       g_sdr = {};
       g_ui_sdr_res = nullptr;
     }
@@ -1037,6 +1067,7 @@ void OnPresent(uint64_t frame) {
 
 void SetPresetB(bool enable) {
   g_preset_b = enable;
+  if (!enable) ClearTags();
 }
 bool preset_b() {
   return g_preset_b.load();
@@ -1046,6 +1077,7 @@ bool can_request_ui() {
 }
 void SetHdrUiAlpha(bool enable) {
   g_hdr_ui_alpha = enable;
+  if (!enable) ClearTags();
 }
 bool hdr_ui_alpha() {
   return g_hdr_ui_alpha.load();
