@@ -326,7 +326,7 @@ uint32_t Manager::Impl::RecordScene(ID3D12GraphicsCommandList* list, ListWork* w
   const uint32_t tr = free_table_regions_.back();
   free_table_regions_.pop_back();
   slots_[slot].table_region = tr;
-  work->records.push_back(slot);
+  Track(work, slot);
   scene_next_ = (region + 1) % kSceneRegions;
   const uint32_t timing = BeginTiming(list);
   const uint32_t first = region * scene_capacity_;
@@ -584,7 +584,7 @@ bool Manager::Impl::AtLightDraw(ID3D12GraphicsCommandList* list, ListWork* work,
   // The pass's timing (ended in AtPassDone), in a record of this list.
   if (work->records.empty()) {
     const uint32_t slot = AllocateSlot(Purpose::kScene);
-    if (slot != kSlots) work->records.push_back(slot);
+    if (slot != kSlots) Track(work, slot);
   }
   work->pass_timing = work->records.empty() ? kNoWord : BeginTiming(list);
   work->pass_kind = pass;
@@ -719,7 +719,7 @@ void Manager::Impl::RecordCheckList(ID3D12CommandQueue* queue, uint32_t region, 
     return;
   }
   ListWork work;
-  work.records.push_back(slot);  // first: the list's timings go into its record
+  Track(&work, slot);  // first: the list's timings go into its record
   const D3D12_GPU_VIRTUAL_ADDRESS frame = check_frame_->GetGPUVirtualAddress();
   const bool own = region >= kSceneRegions;
   if (own) {

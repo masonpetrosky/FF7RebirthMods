@@ -483,10 +483,12 @@ void Manager::Impl::AtPresent(const float* to_sun) {
   builds_.Advance();
   uv_bytes_this_frame_ = 0;
   for (auto& [submitted_to, q] : queues_) {
-    if (q.submitted.empty()) continue;
+    if (q.submitted.empty() && !q.own_pending) continue;
     // Leave every slot reserved on failure. Retry the entire batch at the next present.
-    if (!q.fence && FAILED(device_->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&q.fence)))) continue;
-    if (FAILED(submitted_to->Signal(q.fence, q.value + 1))) continue;
+    if (!EnsureFence(submitted_to, q) || Fail(Fault::Signal, submitted_to) ||
+        FAILED(submitted_to->Signal(q.fence, q.value + 1)))
+      continue;
+    q.own_pending = false;
     ++q.value;
     for (const uint32_t slot : q.submitted) {
       slots_[slot].state = SlotState::kInFlight;
@@ -498,7 +500,7 @@ void Manager::Impl::AtPresent(const float* to_sun) {
   // a present before the slot with the actual decode counters, even when both have the same fence value.
   for (auto& [queue, q] : queues_)
     if (q.fence != nullptr) {
-      const auto value = q.fence->GetCompletedValue();
+      const auto value = Completed(queue, q);
       if (value != UINT64_MAX) q.completed = value;
     }
   Retirement retirement{frame_, {}};
@@ -529,6 +531,7 @@ void Manager::Impl::AtPresent(const float* to_sun) {
   std::sort(ready_slots_.begin(), ready_slots_.end(), [&](uint32_t a, uint32_t b) { return order(a) < order(b); });
   for (const uint32_t i : ready_slots_) {
     Process(i);
+    slots_[i].views.reset();
     slots_[i].state = SlotState::kFree;
   }
   for (Allocator* a : {&copies_alloc_, &work_alloc_, &soup_alloc_, &blas_alloc_, &scratch_alloc_, &bulk_alloc_,
@@ -600,7 +603,7 @@ void Manager::Shutdown() {
 }
 Manager::Upload Manager::ReserveUpload(ListWork* work, uint32_t banks) {
   std::lock_guard lock(impl_->mutex_);
-  if (!impl_->readback_bytes_ || banks > impl_->published_uploads_.size()) return {};
+  if (!impl_->readback_bytes_ || impl_->Stale(*work) || banks > impl_->published_uploads_.size()) return {};
   uint64_t used = 0;
   for (const auto& owner : impl_->slots_)
     if (owner.state != SlotState::kFree && owner.upload_bank < banks) used |= 1ull << owner.upload_bank;
@@ -609,7 +612,7 @@ Manager::Upload Manager::ReserveUpload(ListWork* work, uint32_t banks) {
     const auto index = impl_->AllocateSlot(Purpose::kScene);
     if (index == Impl::kSlots) break;
     impl_->slots_[index].upload_bank = bank;
-    work->records.push_back(index);
+    impl_->Track(work, index);
     impl_->published_uploads_[bank] = 0;
     return {bank, impl_->slots_[index].use};
   }
@@ -618,7 +621,7 @@ Manager::Upload Manager::ReserveUpload(ListWork* work, uint32_t banks) {
 
 bool Manager::RetainUpload(ListWork* work, Upload upload) {
   std::lock_guard lock(impl_->mutex_);
-  if (!upload.generation || upload.bank >= impl_->published_uploads_.size() ||
+  if (impl_->Stale(*work) || !upload.generation || upload.bank >= impl_->published_uploads_.size() ||
       impl_->published_uploads_[upload.bank] != upload.generation)
     return false;
   for (auto index : work->records)
@@ -626,7 +629,7 @@ bool Manager::RetainUpload(ListWork* work, Upload upload) {
   const auto index = impl_->AllocateSlot(Purpose::kScene);
   if (index == Impl::kSlots) return false;
   impl_->slots_[index].upload_bank = upload.bank;
-  work->records.push_back(index);
+  impl_->Track(work, index);
   return true;
 }
 bool Manager::Wants(PassKind kind) const {
@@ -695,7 +698,7 @@ void Manager::AtExecute(ID3D12CommandQueue* queue, ListWork* work, Submission* p
   if (!pending) FinishExecute(queue, &immediate);
 }
 void Manager::FinishExecute(ID3D12CommandQueue* queue, Submission* pending) {
-  if (pending->preparing) impl_->FinishExecute(queue, pending);
+  if (pending) impl_->FinishExecute(queue, pending);
 }
 void Manager::AtReset(ListWork* work) {
   impl_->AtReset(work);

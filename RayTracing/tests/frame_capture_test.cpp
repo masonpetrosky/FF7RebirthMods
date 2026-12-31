@@ -144,6 +144,10 @@ bool CheckDelayedSubmission(ff7rt::test::Gpu& gpu) {
 }
 }  // namespace
 
+void CheckRecorderFailures(ff7rt::test::Gpu& gpu, ff7rt::test::Checks& check, const fs::path& root,
+                           ID3D12Resource* tex);
+void CheckSubmissionFailures(ff7rt::test::Gpu& gpu, ff7rt::test::Checks& check);
+
 int main(int argc, char** argv) {
   bool gbv = false;
   for (int i = 1; i < argc; ++i) {
@@ -200,6 +204,7 @@ int main(int argc, char** argv) {
     return 1;
   }
 
+  CheckSubmissionFailures(gpu, check);
   check(CheckTextureExport(gpu), "owned and borrowed resources across replacement");
   check(CheckDelayedSubmission(gpu), "delayed GPU submission across resize");
   const fs::path tmp = fs::temp_directory_path() / "ff7rt_frame_capture_test";
@@ -211,6 +216,10 @@ int main(int argc, char** argv) {
     constexpr uint32_t kW = 137, kH = 53, kBpp = 4;
     ID3D12Resource* tex = MakeTexture2D(gpu.device, kW, kH, DXGI_FORMAT_R10G10B10A2_UNORM);
     check(tex != nullptr, "create R10G10B10A2_UNORM texture");
+    if (!tex) return 1;
+    const auto initial = MakePattern(kW, kH, kBpp, 42);
+    UploadTexture2D(gpu, tex, initial.data(), kW, kH);
+    CheckRecorderFailures(gpu, check, tmp / "failures", tex);
 
     std::map<std::string, int> toggles = {{"detail", 1}, {"detail_view", 0}};
     ff7rt::frame_capture::Callbacks cb;

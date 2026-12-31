@@ -419,12 +419,12 @@ bool Recorder::InitGpu(ID3D12Device* device, ID3D12CommandQueue* queue, const D3
   next_fence_ = 0;
   next_slot_ = 0;
 
-  if (FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence_)))) {
+  if (Fail(Fault::Fence) || FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence_)))) {
     if (error) *error = "CreateFence failed";
     ReleaseGpu(false);
     return false;
   }
-  fence_event_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+  fence_event_ = Fail(Fault::Event) ? nullptr : CreateEventW(nullptr, FALSE, FALSE, nullptr);
   if (fence_event_ == nullptr) {
     if (error) *error = "CreateEventW failed";
     ReleaseGpu(false);
@@ -446,7 +446,7 @@ bool Recorder::InitGpu(ID3D12Device* device, ID3D12CommandQueue* queue, const D3
     GpuSlot& s = slots_[i];
     if (FAILED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&s.alloc))) ||
         FAILED(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, s.alloc, nullptr, IID_PPV_ARGS(&s.list))) ||
-        FAILED(s.list->Close()) ||
+        FAILED(s.list->Close()) || (i == 1 && Fail(Fault::Readback)) ||
         FAILED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &rb_desc, D3D12_RESOURCE_STATE_COPY_DEST,
                                                nullptr, IID_PPV_ARGS(&s.readback)))) {
       if (error) *error = "failed to create D3D12 readback resources";
@@ -461,6 +461,7 @@ bool Recorder::WaitForSlot(GpuSlot& slot) {
   if (!slot.in_flight) return true;
   if (!fence_) return false;
   if (fence_->GetCompletedValue() < slot.fence_value) {
+    if (Fail(Fault::Wait)) return false;
     if (FAILED(fence_->SetEventOnCompletion(slot.fence_value, fence_event_))) return false;
     if (WaitForSingleObject(fence_event_, 5000) != WAIT_OBJECT_0) return false;
   }
@@ -477,7 +478,7 @@ void Recorder::CopySlotToWriter(GpuSlot& slot) {
   void* mapped = nullptr;
   const D3D12_RANGE read_range = {0, static_cast<SIZE_T>(total_bytes_)};
   const D3D12_RANGE write_range = {0, 0};
-  if (SUCCEEDED(slot.readback->Map(0, &read_range, &mapped)) && mapped != nullptr) {
+  if (!Fail(Fault::Map) && SUCCEEDED(slot.readback->Map(0, &read_range, &mapped)) && mapped != nullptr) {
     WriteJob job;
     job.raw_path = folder_ / (slot.step_name + ".raw");
     job.meta_path = folder_ / (slot.step_name + ".json");
@@ -535,12 +536,15 @@ void Recorder::CopySlotToWriter(GpuSlot& slot) {
 
 bool Recorder::DrainSlots(bool wait_all) {
   if (fence_ == nullptr) return true;
-  if (fence_->GetCompletedValue() == UINT64_MAX) {
+  // A single snapshot prevents a device-removal sentinel observed halfway
+  // through draining from being mistaken for a completed copy.
+  const auto completed = Fail(Fault::Removed) ? UINT64_MAX : fence_->GetCompletedValue();
+  if (completed == UINT64_MAX) {
     if (!cancelled_) FinishSequence(true, "device removed");
     return true;
   }
   if (signal_pending_) {
-    if (FAILED(queue_->Signal(fence_, next_fence_))) return false;
+    if (Fail(Fault::Signal) || FAILED(queue_->Signal(fence_, next_fence_))) return false;
     signal_pending_ = false;
   }
   // Drain in chronological fence order so frames always reach the writer strictly in order.
@@ -554,7 +558,6 @@ bool Recorder::DrainSlots(bool wait_all) {
   bool all_done = true;
   for (uint32_t k = 0; k < count; ++k) {
     GpuSlot& s = slots_[order[k]];
-    const uint64_t completed = fence_->GetCompletedValue();
     if (completed < s.fence_value) {
       if (!wait_all) {
         all_done = false;
@@ -573,6 +576,9 @@ bool Recorder::DrainSlots(bool wait_all) {
 void Recorder::ReleaseGpu(bool wait_for_gpu) {
   if (wait_for_gpu && !DrainSlots(true)) {
     // The host can still execute these lists. Keep the references and reject reuse.
+    // A later shutdown retries only retirement. It must never enqueue pixels
+    // after StopWriter has joined the last writer.
+    if (!cancelled_) FinishSequence(true, "GPU work still pending at shutdown");
     quarantined_ = true;
     Log(true, "Frame capture retained GPU resources pending completion");
     return;
@@ -685,7 +691,7 @@ void Recorder::AtPresent(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12
     if (cancelled_) return;
   }
 
-  if (FAILED(slot.alloc->Reset()) || FAILED(slot.list->Reset(slot.alloc, nullptr))) {
+  if (Fail(Fault::Reset) || FAILED(slot.alloc->Reset()) || FAILED(slot.list->Reset(slot.alloc, nullptr))) {
     FinishSequence(true, "command list reset failed");
     return;
   }
@@ -722,7 +728,7 @@ void Recorder::AtPresent(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12
     slot.list->ResourceBarrier(1, &to_present);
   }
 
-  if (FAILED(slot.list->Close())) {
+  if (FAILED(slot.list->Close()) || Fail(Fault::Close)) {
     FinishSequence(true, "command list close failed");
     return;
   }
@@ -732,7 +738,7 @@ void Recorder::AtPresent(ID3D12Device* device, ID3D12CommandQueue* queue, ID3D12
   ++next_fence_;
   slot.in_flight = true;
   slot.fence_value = next_fence_;
-  if (FAILED(queue_->Signal(fence_, next_fence_))) {
+  if (Fail(Fault::Signal) || FAILED(queue_->Signal(fence_, next_fence_))) {
     signal_pending_ = true;
     FinishSequence(true, "queue Signal failed");
     return;
@@ -778,7 +784,9 @@ bool Recorder::EnqueueWrite(WriteJob job) {
     return writer_stopping_ || writer_queue_.size() < kBaseQueuedFrames ||
            (writer_queue_.size() < kMaxQueuedFrames && queued_bytes_ + job.pixels.size() <= kQueuedBytes);
   };
-  if (!sentinel && !writer_cv_.wait_for(lock, std::chrono::milliseconds(kWriterWaitMs), has_room)) return false;
+  if (!sentinel &&
+      (Fail(Fault::WriterFull) || !writer_cv_.wait_for(lock, std::chrono::milliseconds(kWriterWaitMs), has_room)))
+    return false;
   if (writer_stopping_) return true;
   writer_queue_.push_back(std::move(job));
   queued_bytes_ += writer_queue_.back().pixels.size();
@@ -885,8 +893,10 @@ void Recorder::WriterLoop() {
     if (job.frame_index == 0 && manifest.empty()) {
       auto previous = job.manifest_path;
       previous += L".previous";
-      if (!MoveFileExW(job.manifest_path.c_str(), previous.c_str(), MOVEFILE_REPLACE_EXISTING) &&
-          GetLastError() != ERROR_FILE_NOT_FOUND) {
+      const auto attributes = GetFileAttributesW(job.manifest_path.c_str());
+      const bool directory = attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY);
+      if (directory || (!MoveFileExW(job.manifest_path.c_str(), previous.c_str(), MOVEFILE_REPLACE_EXISTING) &&
+                        GetLastError() != ERROR_FILE_NOT_FOUND)) {
         ++writer_errors_;
         Log(true, "Frame capture cannot retire the previous manifest");
       }

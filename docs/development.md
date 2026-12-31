@@ -76,6 +76,33 @@ look for `HDR 8-bit UIAlpha(69) tag accepted` in ReShade.log. `UIR=1` alone only
 that the runtime accepted the option. The clear and tag can come from different command lists.
 See [recording lifetime](../VegetationAndHairFix/CLAUDE.md#recording-lifetime) for the live check.
 
+### Failure injection and unload
+
+With the game closed, run these checks from the repository root. The renderer fixture uses a
+D3D12 device with ray tracing and the debug layer. The log test uses only its own process and files.
+
+```powershell
+./build.ps1 log_file_test
+./build/StreamingFix/log_file_test.exe
+./RayTracing/build.ps1 -Target frame_capture_test,manager_test
+./RayTracing/build/frame_capture_test.exe --gbv
+./RayTracing/build/manager_test.exe --upload-lifetime
+```
+
+- [Log discovery](../StreamingFix/tests/log_file_test.cpp) tests conflicting writers, stale markers,
+  unavailable or malformed handle information, exceptions and restoration. It unloads a disposable DLL
+  between fetching the write function and invoking it. In game, check the Streaming Fix startup line for
+  Windows file caching. No fault injection runs in the game.
+- [Queue recovery](../RayTracing/tests/submission_failures.cpp) builds a scene, holds the GPU behind a
+  fence across the retirement window and drains a second queue first. It checks submission pairing,
+  reset, close, signal and timing failures, delayed readback, allocator reuse and device generations.
+- [Recorder recovery](../RayTracing/tests/recorder_failures.cpp) checks partial allocation, command
+  recording, repeated signal failure, shutdown with a pending copy, mapping, writer backpressure and
+  blocked output files. Each failure is followed by a successful capture on the same recorder.
+- Both renderer fixtures run inside the required `frame_capture` case. The offline build simulates the
+  device-removal sentinel without removing the actual device. The upload test separately checks
+  water consumers and stale view generations without the legacy scene files.
+
 ### Renderer checks without the game
 
 For alternate Steam libraries pass `-GameExe "D:/path/to/ff7rebirth_.exe"` to `tools/check_fast.ps1` or set `FF7REBIRTH_EXE`. An invalid explicit path fails preflight. A missing default executable produces a skip notice for FrameLimit, StreamingFix and the resolution menu.

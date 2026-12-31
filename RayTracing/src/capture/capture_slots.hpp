@@ -144,6 +144,7 @@ struct Slot {
   }
 };
 struct Queue {
+  bool own_pending = false;  // an allocator needs a fence even when the list has no readbacks
   ID3D12Fence* fence = nullptr;
   uint64_t completed = 0;             // one snapshot per present for all slots of this queue
   uint64_t value = 0, frequency = 0;  // frequency: of its timestamps

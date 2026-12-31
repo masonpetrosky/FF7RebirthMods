@@ -600,7 +600,7 @@ gpu_test(probes_test tests/probes_test.cpp tests/probes_lamps_test.cpp tests/pro
          src/direct/direct_light.cpp)
 
 # Offline GPU check of the native swapchain A/B frame capturer (tests/frame_capture_test.cpp).
-gpu_test(frame_capture_test tests/frame_capture_test.cpp src/gpu/frame_capture.cpp)
+gpu_test(frame_capture_test tests/frame_capture_test.cpp tests/recorder_failures.cpp tests/submission_failures.cpp src/gpu/frame_capture.cpp ${MANAGER_TEST_OBJECTS})
 
 # Offline GPU check of the fit judgement seeing as the game's rasterizer sees, on a scene made in the test
 # (tests/fit_seen_test.cpp: the camera inside a mesh's shell).

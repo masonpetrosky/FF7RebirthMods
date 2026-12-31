@@ -796,8 +796,8 @@ void OnExecuteCommandList(command_queue* queue, command_list* cmd_list) {
   g_manager.AtExecute(reinterpret_cast<ID3D12CommandQueue*>(queue->get_native()), &data->work, &data->pending);
 }
 void OnFinishExecuteCommandList(command_queue* queue, command_list* cmd_list) {
-  if (!OursLive()) return;
-  if (auto* data = DataOf(cmd_list); data && data->live)
+  // A profile toggle between the callbacks must not strand a prepared batch.
+  if (auto* data = DataOf(cmd_list); data && data->pending.queue)
     g_manager.FinishExecute(reinterpret_cast<ID3D12CommandQueue*>(queue->get_native()), &data->pending);
 }
 

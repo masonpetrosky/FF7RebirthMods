@@ -19,6 +19,8 @@ completion releases [the slot](../src/capture/capture_slots.hpp) and its staging
 | Resource | Where to follow ownership | Offline check |
 |---|---|---|
 | Scene tables and prop UVs | [Planning and reset](../src/capture/capture_submission.cpp) | [Discarded draw lists](../tests/prop_masks_test.cpp) |
+| Submission failures | [Queue and list recovery](../src/capture/capture_submission.cpp) and [present](../src/capture/capture_manager.cpp) | [Two queues, scene build and device reset](../tests/submission_failures.cpp) in `frame_capture_test` |
+| Capture failures | [Recorder](../src/gpu/frame_capture.cpp) | [Recorder recovery](../tests/recorder_failures.cpp) in `frame_capture_test` |
 | Scene feedback and direct draws | [Fit predicates and readback](../src/geometry/scene_fit.cpp) | `fit_seen_test.exe --part fit --gbv` tests late submission, reset, wrap and a missing composite |
 | Water read after scene submission | [Upload generations](../src/capture/capture_manager.cpp) | `manager_test.exe --upload-lifetime` exercises two device-state cycles without the Kalm captures |
 | Probe constants and lamps | [View bindings](../src/indirect/probes.hpp) and [composite](../src/addon/addon_passes_gi.cpp) | [Direct history](../tests/direct_history.hpp) |

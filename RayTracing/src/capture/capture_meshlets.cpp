@@ -104,7 +104,7 @@ bool Manager::Impl::RecordMeshletProps(ID3D12GraphicsCommandList* list, ListWork
     slots_[slot].Reset();
     return false;
   }
-  work->records.push_back(slot);
+  Track(work, slot);
   const uint32_t timing = BeginTiming(list);
   gpu_crash::Mark(list, gpu_crash::Marker::kCloseStage);
   Use(list, work_, &work->work, ListWork::State::kUav);
@@ -251,7 +251,7 @@ void Manager::Impl::RecordMeshletBuilds(ID3D12GraphicsCommandList* list, ListWor
     v.requests.clear();
     if (!s.mesh_builds.empty()) compute::UavBarrier(list);
     EndTiming(list, work, timing, kDraws);
-    work->records.push_back(slot);
+    Track(work, slot);
   }
 }
 

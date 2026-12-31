@@ -151,7 +151,11 @@ struct Copies {
   bool Empty() const { return masks.empty() && uvs.empty(); }
 };
 struct Submission {
-  bool preparing = false;
+  Submission() = default;
+  Submission(const Submission&) = delete;
+  Submission& operator=(const Submission&) = delete;
+  ID3D12CommandQueue* queue = nullptr;
+  uint64_t epoch = 0;
   Copies staged;
   std::vector<uint32_t> records;
   bool check_sampled = false;
@@ -159,6 +163,7 @@ struct Submission {
 
 // Per-command-list capture bookkeeping (stored in ReShade private data or test harness).
 struct ListWork {
+  uint64_t epoch = 0;
   Copies staged;
   std::vector<uint32_t> resets;
   // The live add-on records the scene TLAS through ReShade. The standalone replay tools have
@@ -587,6 +592,9 @@ class Manager {
   std::string DecodeCheckpoints() const;
 
  private:
+#ifdef FF7RT_TEST_SHADERS
+  friend struct SubmissionTest;
+#endif
   struct Impl;
   std::unique_ptr<Impl> impl_;
 };

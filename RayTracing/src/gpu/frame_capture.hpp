@@ -112,6 +112,18 @@ class Recorder {
   std::string StatusText() const;
 
  private:
+  enum class Fault { None, Fence, Event, Readback, Reset, Close, Signal, Wait, Removed, Map, WriterFull };
+#ifdef FF7RT_TEST_SHADERS
+  friend struct RecorderFailures;
+  Fault fault_ = Fault::None;
+  bool Fail(Fault operation) {
+    if (operation != fault_) return false;
+    fault_ = Fault::None;
+    return true;
+  }
+#else
+  static constexpr bool Fail(Fault) { return false; }
+#endif
   static constexpr uint32_t kSlots = 3;
   // What waits for the writer, at most: steps write in bursts (cuts=N 40 frames of 4K, 1.3 GB in three quarters of a
   // second; a tour a few a picture) with seconds between them, and the game streams from the same drive. Room for six

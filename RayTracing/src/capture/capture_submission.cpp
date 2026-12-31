@@ -19,6 +19,20 @@ using namespace internal;
 // ---------------------------------------------------------------------------------------------------------------
 // Our own command lists at a present, and a list's readbacks
 
+bool Manager::Impl::EnsureFence(ID3D12CommandQueue* queue, Queue& q) {
+  return q.fence || (!Fail(Fault::CreateFence, queue) &&
+                     SUCCEEDED(device_->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&q.fence))));
+}
+
+uint64_t Manager::Impl::Completed(ID3D12CommandQueue* queue, Queue& q) {
+  return Fail(Fault::Removed, queue) ? UINT64_MAX : q.fence->GetCompletedValue();
+}
+
+void Manager::Impl::ReadFrequency(ID3D12CommandQueue* queue, Queue& q) {
+  if (!q.frequency && (Fail(Fault::Frequency, queue) || FAILED(queue->GetTimestampFrequency(&q.frequency))))
+    q.frequency = 0;
+}
+
 bool Manager::Impl::CreateOwnList(OwnList* own, std::string* error) {
   for (ID3D12CommandAllocator*& allocator : own->allocators)
     if (FAILED(device_->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator)))) {
@@ -34,7 +48,10 @@ bool Manager::Impl::CreateOwnList(OwnList* own, std::string* error) {
     return false;
   }
   list->Release();
-  own->list->Close();
+  if (FAILED(own->list->Close()) || Fail(Fault::InitialClose)) {
+    *error = "our command list could not be closed";
+    return false;
+  }
   return true;
 }
 
@@ -45,19 +62,29 @@ void Manager::Impl::ReleaseOwnList(OwnList* own) {
 }
 
 ID3D12GraphicsCommandList4* Manager::Impl::OpenOwnList(OwnList* own, ID3D12CommandQueue* queue) {
-  if (own->list == nullptr || queue == nullptr) return nullptr;
+  if (!queue) return nullptr;
   const uint32_t a = own->next;
   if (own->queues[a] != nullptr) {  // its last list still on the GPU
     const auto q = queues_.find(own->queues[a]);
     if (q == queues_.end() || !q->second.fence) return nullptr;
-    const auto value = q->second.fence->GetCompletedValue();
+    const auto value = Completed(own->queues[a], q->second);
     if (value == UINT64_MAX || value < own->values[a]) return nullptr;
   }
   Queue& q = queues_[queue];
-  if (q.frequency == 0 && FAILED(queue->GetTimestampFrequency(&q.frequency))) q.frequency = 0;
-  if (q.fence == nullptr && FAILED(device_->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&q.fence))))
+  ReadFrequency(queue, q);
+  if (!EnsureFence(queue, q) || Fail(Fault::AllocatorReset, queue) || FAILED(own->allocators[a]->Reset()))
     return nullptr;
-  if (FAILED(own->allocators[a]->Reset()) || FAILED(own->list->Reset(own->allocators[a], nullptr))) return nullptr;
+  if (!own->list) {
+    // A failed Close permanently invalidates the list. Keep its allocators and
+    // their outstanding fence values while replacing just the failed object.
+    if (FAILED(device_->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, own->allocators[a], nullptr,
+                                          IID_PPV_ARGS(&own->list))))
+      return nullptr;
+  } else if (Fail(Fault::ListReset, queue) || FAILED(own->list->Reset(own->allocators[a], nullptr))) {
+    compute::Release(own->list);
+    own->list = nullptr;
+    return nullptr;
+  }
   gpu_crash::TheCrumbs(own->list).Begin(own->list);
   return own->list;
 }
@@ -66,7 +93,9 @@ bool Manager::Impl::SubmitOwnList(OwnList* own, ID3D12CommandQueue* queue, ListW
   gpu_crash::Mark(own->list, gpu_crash::Marker::kCloseReadbacks);
   RecordReadbacks(own->list, work);
   ReturnToCommon(own->list, work);
-  if (!gpu_crash::CloseForSubmit(own->list)) {
+  if (!gpu_crash::CloseForSubmit(own->list) || Fail(Fault::Close, queue)) {
+    compute::Release(own->list);
+    own->list = nullptr;
     ResetLocked(work);  // the slots, their readbacks, a scene's table region
     return false;
   }
@@ -80,6 +109,7 @@ bool Manager::Impl::SubmitOwnList(OwnList* own, ID3D12CommandQueue* queue, ListW
     q.submitted.push_back(r);
   }
   const uint32_t a = own->next;
+  q.own_pending = true;
   own->queues[a] = queue;
   own->values[a] = q.value + 1;  // signalled at this present
   own->next = (a + 1) % kOwnAllocators;
@@ -277,7 +307,7 @@ bool Manager::Impl::RecordKept(ID3D12GraphicsCommandList* list, ListWork* work, 
       }
     }
     if (out.owned_uv) bound = nullptr;  // the next survey must rebind its heap
-    work->records.push_back(slot);
+    Track(work, slot);
     ++stats_.surveys[Index(base.game.kind)];
     if (gpu_crash::DredOn()) {
       char item[240];
@@ -316,7 +346,8 @@ bool Manager::Impl::RecordKept(ID3D12GraphicsCommandList* list, ListWork* work, 
 
 void Manager::Impl::AtClose(ID3D12GraphicsCommandList* list, ListWork* work) {
   std::unique_lock lock(mutex_);
-  if (readback_bytes_ == nullptr) return;
+  if (readback_bytes_ == nullptr || Stale(*work)) return;
+  work->epoch = epoch_;
   ID3D12Resource* stage_res = stage_;
   ID3D12Resource* masks_res = masks_;
   ID3D12Resource* places_res = places_;
@@ -346,7 +377,7 @@ void Manager::Impl::AtClose(ID3D12GraphicsCommandList* list, ListWork* work) {
       if (read_slot == kSlots) {
         read_slot = AllocateSlot(Purpose::kSurvey);  // a record with no survey: kind none
         if (read_slot == kSlots) continue;
-        work->records.push_back(read_slot);
+        Track(work, read_slot);
       }
       if (AddBulk(read_slot, Bulk::What::kPrefabs, fp, 0, {g.copies[kC][1].offset, g.counts[kC][1] * 144}))
         g.prefabs_requested = true;
@@ -497,7 +528,14 @@ void Manager::Impl::ReturnToCommon(ID3D12GraphicsCommandList* list, ListWork* wo
 void Manager::Impl::AtExecute(ID3D12CommandQueue* queue, ListWork* work, Submission* pending) {
   std::lock_guard lock(mutex_);
   const CpuTimer cpu(&stats_.cpu_ns[kCpuSubmit]);
-  pending->preparing = true;
+  if (!queue || !readback_bytes_ || Stale(*work)) return;
+  if (pending->queue) {
+    if (pending->epoch == epoch_) return;
+    pending->records.clear();
+    pending->staged = {};
+  }
+  pending->queue = queue;
+  pending->epoch = epoch_;
   ++preparing_;
   // Stage 2, frames and views by the View's contents: the scenes recorded in this list take their characters and props
   // now (build 3 (2)), before the GPU runs it: those of the lists of their view submitted so far, which run before it
@@ -569,7 +607,14 @@ void Manager::Impl::AtExecute(ID3D12CommandQueue* queue, ListWork* work, Submiss
 
 void Manager::Impl::FinishExecute(ID3D12CommandQueue* queue, Submission* pending) {
   std::lock_guard lock(mutex_);
-  pending->preparing = false;
+  if (!pending->queue || pending->queue != queue) return;
+  pending->queue = nullptr;
+  if (pending->epoch != epoch_) {
+    pending->records.clear();
+    pending->staged = {};
+    pending->check_sampled = false;
+    return;
+  }
   --preparing_;
   if (pending->check_sampled && pending_check_.sampled) {
     pending_check_.queue = queue;
@@ -584,7 +629,7 @@ void Manager::Impl::FinishExecute(ID3D12CommandQueue* queue, Submission* pending
   pending->staged = {};
   if (pending->records.empty()) return;
   Queue& q = queues_[queue];
-  if (q.frequency == 0 && FAILED(queue->GetTimestampFrequency(&q.frequency))) q.frequency = 0;
+  ReadFrequency(queue, q);
   for (const auto slot : pending->records) {
     auto& record = slots_[slot];
     if (record.views && settings_.inspect_views) settings_.inspect_views->Submit(*record.views);
@@ -641,7 +686,8 @@ void Manager::Impl::DropKept(uint64_t serial) {
 
 void Manager::Impl::AtReset(ListWork* work) {
   std::lock_guard lock(mutex_);
-  ResetLocked(work);
+  if (Stale(*work)) work->Clear();
+  else ResetLocked(work);
 }
 
 // The work of a list that will not run (reset or destroyed without being submitted, or our own list

@@ -280,7 +280,7 @@ bool Manager::Impl::AllocateStage(ListWork* work, uint32_t bytes, uint32_t* offs
   if (work->records.empty()) {
     const auto owner = AllocateSlot(Purpose::kScene);
     if (owner == kSlots) return false;
-    work->records.push_back(owner);
+    Track(work, owner);
   }
   slots_[work->records.front()].PinStage(stage_next_, bytes);
   for (auto page = stage_next_ / Slot::kPage; page <= last; ++page) stage_written_[page] = frame_;
@@ -815,7 +815,7 @@ bool Manager::Impl::RecordDraws(ID3D12GraphicsCommandList* list, ListWork* work,
     if (it.work != Work::kBuild) continue;
     (it.c != nullptr ? slots_[slot].characters : slots_[slot].sections).push_back(it.key);
   }
-  work->records.push_back(slot);
+  Track(work, slot);
   stats_.draws += sections_taken;
   stats_.draw_geometry += geometry_items;
   stats_.draw_triangles += triangles;

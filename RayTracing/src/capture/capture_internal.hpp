@@ -422,6 +422,23 @@ struct Manager::Impl {
     uint32_t next = 0;
     ID3D12GraphicsCommandList4* list = nullptr;
   };
+  // The offline fixture can refuse a single native operation on a selected queue.
+  enum class Fault { None, CreateFence, Signal, Removed, Frequency, AllocatorReset, ListReset, Close, InitialClose };
+#ifdef FF7RT_TEST_SHADERS
+  Fault fault = Fault::None;
+  ID3D12CommandQueue* fault_queue = nullptr;
+  bool Fail(Fault operation, ID3D12CommandQueue* queue = nullptr) {
+    if (fault != operation || (fault_queue && queue != fault_queue)) return false;
+    fault = Fault::None;
+    fault_queue = nullptr;
+    return true;
+  }
+#else
+  static constexpr bool Fail(Fault, ID3D12CommandQueue* = nullptr) { return false; }
+#endif
+  bool EnsureFence(ID3D12CommandQueue* queue, Queue& q);
+  uint64_t Completed(ID3D12CommandQueue* queue, Queue& q);
+  void ReadFrequency(ID3D12CommandQueue* queue, Queue& q);
   bool CreateOwnList(OwnList* own, std::string* error);
   void ReleaseOwnList(OwnList* own);
   // The list open on its next allocator for `queue`; null when that allocator's last list is still on the GPU (or on
@@ -914,6 +931,13 @@ struct Manager::Impl {
   bool env_drawn_ = true;  // whether the last scene at a light's draw held it (a note when that changes)
   // Publish a bank for other lists only after its writer submits.
   std::array<uint64_t, 64> published_uploads_{};
+  // The same list object may receive reset or post-submit after device teardown.
+  uint64_t epoch_ = 1;
+  void Track(ListWork* work, uint32_t slot) {
+    work->epoch = epoch_;
+    work->records.push_back(slot);
+  }
+  bool Stale(const ListWork& work) const { return work.epoch && work.epoch != epoch_; }
   uint32_t preparing_ = 0;
   uint64_t slot_uses_ = 0;
   // Whether a scene slot's list has been submitted: its use has moved past kRecorded (or the slot was reused).

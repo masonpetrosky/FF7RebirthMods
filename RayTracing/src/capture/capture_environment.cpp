@@ -52,7 +52,7 @@ bool Manager::Impl::AtChainDispatch(ID3D12GraphicsCommandList* list, ListWork* w
   }
   survey::Record(list, game, out);
   EndTiming(list, work, timing, kChainSurveys);
-  work->records.push_back(slot);
+  Track(work, slot);
   ++stats_.surveys[k];
   stats_.requests_sent += s.requests.size();
   return true;
@@ -227,7 +227,7 @@ bool Manager::Impl::RecordCaptures(ID3D12GraphicsCommandList* list, ListWork* wo
     out.request_count = static_cast<uint32_t>(s.requests.size());
     if (!rounds.empty()) (masks ? out.masks : out.albedo) = pool->GetGPUVirtualAddress();
     survey::Record(list, m.game, out);
-    work->records.push_back(slot);
+    Track(work, slot);
     ++stats_.surveys[Index(pass)];
     last = slot;
   }
@@ -432,7 +432,7 @@ void Manager::Impl::RecordCut(ID3D12GraphicsCommandList* list, Group& g, ListWor
   capture::RecordCut(list, in, out);
   slots_[slot].fingerprint = g.fingerprint;
   slots_[slot].serial = n.serial;
-  work->records.push_back(slot);
+  Track(work, slot);
   Enter(n, Stage::kCut);
   ++stats_.cuts_recorded;
 }
@@ -541,7 +541,7 @@ void Manager::Impl::RecordBlas(ID3D12GraphicsCommandList* list, ListWork* work) 
   list4->Release();
   compute::UavBarrier(list);  // the BLASes, before anything in this list reads them
   EndTiming(list, work, timing, kBlasBuilds);
-  work->records.push_back(slot);
+  Track(work, slot);
   stats_.blas_built += recorded;
 }
 
@@ -596,7 +596,7 @@ void Manager::Impl::RecordCompaction(ID3D12GraphicsCommandList* list, ListWork* 
   list4->Release();
   compute::UavBarrier(list);
   EndTiming(list, work, timing, kBlasBuilds);
-  work->records.push_back(slot);
+  Track(work, slot);
   compacted_frame_ = frame_;
 }
 

@@ -447,6 +447,8 @@ void Manager::Impl::Shutdown() {
   section_root_ = nullptr;
   section_reset_pso_ = section_finalize_pso_ = nullptr;
   published_uploads_ = {};
+  for (auto& slot : slots_) slot.views.reset();
+  ++epoch_;
   preparing_ = 0;
   check_recorded_ = false;
   check_frame_bytes_ = 0;
