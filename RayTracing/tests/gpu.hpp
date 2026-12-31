@@ -221,8 +221,10 @@ class Gpu {
 
   // A fresh direct command list and its allocator, the list open for recording.
   void NewList(ID3D12CommandAllocator** allocator, ID3D12GraphicsCommandList** list) const {
-    device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(allocator));
-    device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, *allocator, nullptr, IID_PPV_ARGS(list));
+    if (FAILED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(allocator))))
+      FailQueue("allocator");
+    if (FAILED(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, *allocator, nullptr, IID_PPV_ARGS(list))))
+      FailQueue("command list");
   }
 
   // Records with `record` into a fresh command list, runs it and waits for it.
@@ -231,7 +233,7 @@ class Gpu {
     ID3D12GraphicsCommandList* list = nullptr;
     NewList(&allocator, &list);
     record(list);
-    list->Close();
+    if (FAILED(list->Close())) FailQueue("Close");
     ID3D12CommandList* lists[] = {list};
     queue_->ExecuteCommandLists(1, lists);
     WaitIdle();
@@ -242,11 +244,16 @@ class Gpu {
   // Waits for everything submitted to the queue so far. A device lost in it ends the test here, with the operation the
   // GPU stopped at: whatever came after would fail, or crash, somewhere else (2026-12-25).
   void WaitIdle() {
-    queue_->Signal(fence_, ++fence_value_);
-    fence_->SetEventOnCompletion(fence_value_, event_);
-    WaitForSingleObject(event_, 60000);
-    if (SUCCEEDED(device->GetDeviceRemovedReason())) return;
-    std::printf("%s\nFAIL: the GPU's device was lost\n", gpu_crash::Report(device, describe).c_str());
+    if (FAILED(queue_->Signal(fence_, ++fence_value_))) FailQueue("Signal");
+    if (FAILED(fence_->SetEventOnCompletion(fence_value_, event_))) FailQueue("SetEventOnCompletion");
+    if (WaitForSingleObject(event_, 60000) != WAIT_OBJECT_0) FailQueue("fence wait");
+    const auto completed = fence_->GetCompletedValue();
+    if (completed == UINT64_MAX || completed < fence_value_ || FAILED(device->GetDeviceRemovedReason()))
+      FailQueue("completion");
+  }
+  [[noreturn]] void FailQueue(const char* operation) const {
+    std::printf("FAIL: GPU queue %s failed or timed out\n", operation);
+    if (FAILED(device->GetDeviceRemovedReason())) std::printf("%s\n", gpu_crash::Report(device, describe).c_str());
     std::fflush(stdout);
     std::_Exit(3);
   }

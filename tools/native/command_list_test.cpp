@@ -7,6 +7,7 @@
 #include "NpcMotion/src/command_lists.hpp"
 #include "RayTracing/src/water/water_indirect.hpp"
 #include "common/recent.hpp"
+#include "common/root_buffer.hpp"
 
 namespace {
 
@@ -82,6 +83,18 @@ void Water() {
 }  // namespace
 
 int main() {
+  using namespace reshade::api;
+  const auto resolve = [](const buffer_range& r) { return r.buffer.handle + r.offset; };
+  const uint64_t address = 0x1122334455667788ull;
+  for (auto type : {descriptor_type::buffer_shader_resource_view, descriptor_type::buffer_unordered_access_view,
+                    descriptor_type::acceleration_structure}) {
+    auto root = ff7r::RootBuffer::Decode({{}, 0, 0, 1, type, &address}, resolve);
+    Check(root.address == address && root.range.buffer.handle == 0 && !root.opaque, "raw root GPU address");
+  }
+  const buffer_range range{{256}, 512, 1024};
+  Check(ff7r::RootBuffer::Decode({{}, 0, 0, 1, descriptor_type::constant_buffer, &range}, resolve).address == 768,
+        "CBV range offset");
+  Check(ff7r::RootBuffer::Decode({}, resolve).opaque, "reject absent descriptor");
   UiAlpha();
   Water();
   std::puts(errors ? "FAIL" : "PASS");

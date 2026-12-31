@@ -319,17 +319,7 @@ void OnPushDescriptors(command_list* cmd_list, shader_stage stages, pipeline_lay
   Bound& bound = BoundFor(*data, stages);
   bound.Use(layout);
   if (bound.buffers.size() <= param) bound.buffers.resize(param + 1);
-  switch (update.type) {
-    case descriptor_type::constant_buffer:
-    case descriptor_type::buffer_shader_resource_view:
-    case descriptor_type::buffer_unordered_access_view:
-      bound.buffers[param] = {update.type, static_cast<const buffer_range*>(update.descriptors)[0]};
-      break;
-    default:
-      bound.buffers[param] = {};  // not a root buffer we can put back
-      bound.buffers[param].opaque = true;
-      break;
-  }
+  bound.buffers[param] = RootBuffer::Decode(update, Address);
 }
 
 void OnPushConstants(command_list* cmd_list, shader_stage stages, pipeline_layout layout, uint32_t param,
@@ -377,7 +367,7 @@ bool CanRestore(const ff7r::Layouts& layouts, const Bound& bound, std::string* w
     if (!IsTable(types[i]) && layouts.IsSamplerParam(bound.layout, i)) continue;  // static samplers
     if (IsTable(types[i]) || types[i] == pipeline_layout_param_type::push_constants) continue;
     if (i >= bound.buffers.size() || bound.buffers[i].type == descriptor_type::sampler ||
-        bound.buffers[i].range.buffer.handle == 0) {
+        bound.buffers[i].address == 0) {
       *why = std::string(stage) + " root buffer " + std::to_string(i) + " not seen (" + layouts.Describe(bound.layout) +
              ")";
       return false;
@@ -397,7 +387,7 @@ bool CanRestoreSet(const Bound& bound, std::string* why) {
   }
   for (size_t i = 0; i < bound.buffers.size(); ++i) {
     const RootBuffer& b = bound.buffers[i];
-    if (b.opaque || (b.type != descriptor_type::sampler && b.range.buffer.handle == 0)) {
+    if (b.opaque || (b.type != descriptor_type::sampler && b.address == 0)) {
       *why = "compute root parameter " + std::to_string(i) + " set to what we cannot put back";
       return false;
     }
@@ -412,7 +402,7 @@ void RestoreCompute(ID3D12GraphicsCommandList* list, const Bound& bound) {
       list->SetComputeRootDescriptorTable(i, D3D12_GPU_DESCRIPTOR_HANDLE{bound.tables[i].handle});
   for (UINT i = 0; i < bound.buffers.size(); ++i) {
     const RootBuffer& b = bound.buffers[i];
-    const D3D12_GPU_VIRTUAL_ADDRESS address = Address(b.range);
+    const D3D12_GPU_VIRTUAL_ADDRESS address = b.address;
     if (address == 0) continue;
     if (b.type == descriptor_type::constant_buffer) list->SetComputeRootConstantBufferView(i, address);
     if (b.type == descriptor_type::buffer_shader_resource_view) list->SetComputeRootShaderResourceView(i, address);
@@ -431,7 +421,7 @@ void RestoreGraphics(ID3D12GraphicsCommandList* list, const Bound& bound, ID3D12
       list->SetGraphicsRootDescriptorTable(i, D3D12_GPU_DESCRIPTOR_HANDLE{bound.tables[i].handle});
   for (UINT i = 0; i < bound.buffers.size(); ++i) {
     const RootBuffer& b = bound.buffers[i];
-    const D3D12_GPU_VIRTUAL_ADDRESS address = Address(b.range);
+    const D3D12_GPU_VIRTUAL_ADDRESS address = b.address;
     if (address == 0) continue;
     if (b.type == descriptor_type::constant_buffer) list->SetGraphicsRootConstantBufferView(i, address);
     if (b.type == descriptor_type::buffer_shader_resource_view) list->SetGraphicsRootShaderResourceView(i, address);

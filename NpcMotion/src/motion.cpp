@@ -30,6 +30,7 @@
 #include "command_lists.hpp"
 #include "common/layouts.hpp"
 #include "common/recent.hpp"
+#include "common/root_buffer.hpp"
 #include "descriptor_mirror.hpp"
 #include "dlss_fg.hpp"
 #include "dlss_probe.hpp"
@@ -57,10 +58,7 @@ namespace {
 // Per command list: the bound graphics pipeline (if it skins with previous bones), root signature and tables, plus
 // full D3D12 descriptor-heap / root-argument / PSO state so DLSS-FG's 8-bit UIAlpha compute pass can restore Unreal's
 // command list bit-for-bit without clobbering subsequent draws (e.g. the final HDR UI composite).
-struct RootBuffer {
-  descriptor_type type = descriptor_type::constant_buffer;
-  buffer_range range = {};
-};
+using RootBuffer = ff7r::RootBuffer;
 struct BoundStage {
   pipeline_layout layout = {0};
   std::vector<descriptor_table> tables;
@@ -200,7 +198,7 @@ void EndUiAlphaDispatch(void* cmd_buf, void* unwrapped_cmd) {
       if (table_in_heaps(data->gfx.tables[i].handle))
         list->SetGraphicsRootDescriptorTable(i, D3D12_GPU_DESCRIPTOR_HANDLE{data->gfx.tables[i].handle});
     for (UINT i = 0; i < data->gfx.buffers.size(); ++i) {
-      const D3D12_GPU_VIRTUAL_ADDRESS va = BufferGpuVa(data->gfx.buffers[i].range);
+      const D3D12_GPU_VIRTUAL_ADDRESS va = data->gfx.buffers[i].address;
       if (va == 0) continue;
       if (data->gfx.buffers[i].type == descriptor_type::constant_buffer) list->SetGraphicsRootConstantBufferView(i, va);
       else if (data->gfx.buffers[i].type == descriptor_type::buffer_shader_resource_view)
@@ -219,7 +217,7 @@ void EndUiAlphaDispatch(void* cmd_buf, void* unwrapped_cmd) {
       if (table_in_heaps(data->cmp.tables[i].handle))
         list->SetComputeRootDescriptorTable(i, D3D12_GPU_DESCRIPTOR_HANDLE{data->cmp.tables[i].handle});
     for (UINT i = 0; i < data->cmp.buffers.size(); ++i) {
-      const D3D12_GPU_VIRTUAL_ADDRESS va = BufferGpuVa(data->cmp.buffers[i].range);
+      const D3D12_GPU_VIRTUAL_ADDRESS va = data->cmp.buffers[i].address;
       if (va == 0) continue;
       if (data->cmp.buffers[i].type == descriptor_type::constant_buffer) list->SetComputeRootConstantBufferView(i, va);
       else if (data->cmp.buffers[i].type == descriptor_type::buffer_shader_resource_view)
@@ -320,19 +318,20 @@ void OnPushDescriptors(command_list* cmd_list, shader_stage stages, pipeline_lay
                        const descriptor_table_update& update) {
   if (t_in_uialpha) return;
   auto* data = DataOf(cmd_list);
-  if (data == nullptr || update.count == 0) return;
-  const bool is_buf = update.type == descriptor_type::constant_buffer ||
+  if (data == nullptr || update.count != 1 || !update.descriptors) return;
+  const bool is_buf = update.type == descriptor_type::acceleration_structure ||
+                      update.type == descriptor_type::constant_buffer ||
                       update.type == descriptor_type::buffer_shader_resource_view ||
                       update.type == descriptor_type::buffer_unordered_access_view;
   if (is_buf) {
-    const buffer_range range = static_cast<const buffer_range*>(update.descriptors)[0];
+    const auto root = RootBuffer::Decode(update, BufferGpuVa);
     if ((stages & shader_stage::all_graphics) != 0) {
       if (data->gfx.layout != layout) {
         data->gfx.Clear();
         data->gfx.layout = layout;
       }
       if (data->gfx.buffers.size() <= param) data->gfx.buffers.resize(param + 1);
-      data->gfx.buffers[param] = {update.type, range};
+      data->gfx.buffers[param] = root;
     }
     if ((stages & shader_stage::compute) != 0) {
       if (data->cmp.layout != layout) {
@@ -340,7 +339,7 @@ void OnPushDescriptors(command_list* cmd_list, shader_stage stages, pipeline_lay
         data->cmp.layout = layout;
       }
       if (data->cmp.buffers.size() <= param) data->cmp.buffers.resize(param + 1);
-      data->cmp.buffers[param] = {update.type, range};
+      data->cmp.buffers[param] = root;
     }
   }
   if ((stages & shader_stage::vertex) == 0 || update.type != descriptor_type::constant_buffer) return;

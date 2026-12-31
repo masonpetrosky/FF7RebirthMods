@@ -47,13 +47,13 @@ void SaveLightGraphics(const CommandListData& data, ff7rt::screen::GameState* ou
     if (i < data.graphics.tables.size() && data.graphics.tables[i].handle != 0) {
       a.kind = RootArg::Kind::kTable;
       a.value = data.graphics.tables[i].handle;
-    } else if (i < data.graphics.buffers.size() && Address(data.graphics.buffers[i].range) != 0) {
+    } else if (i < data.graphics.buffers.size() && data.graphics.buffers[i].address != 0) {
       const descriptor_type type = data.graphics.buffers[i].type;
       a.kind = type == descriptor_type::constant_buffer                ? RootArg::Kind::kCbv
                : type == descriptor_type::buffer_shader_resource_view  ? RootArg::Kind::kSrv
                : type == descriptor_type::buffer_unordered_access_view ? RootArg::Kind::kUav
                                                                        : RootArg::Kind::kNone;
-      a.value = Address(data.graphics.buffers[i].range);
+      a.value = data.graphics.buffers[i].address;
     } else if (i < data.graphics.constants.size() && !data.graphics.constants[i].empty()) {
       a.kind = RootArg::Kind::kConstants;
       a.constants = data.graphics.constants[i];

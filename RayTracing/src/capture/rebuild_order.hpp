@@ -87,7 +87,7 @@ class FrameBuildSchedule {
       if (environment_first_) next_environment_ = true;
       return false;
     }
-    if (lit_last_ && !environment_first_ && scene) return false;
+    if (lit_last_ && !lighting_ && !environment_first_ && scene) return false;
     // If a light batch spent the budget, look for any waiting prefab before
     // asking for a turn. Empty lists must never steal a turn.
     return Fits(0) || (lighting_ && !environment_built_ && !next_environment_);

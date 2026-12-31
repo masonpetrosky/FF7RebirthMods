@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include "addon/addon_state.hpp"
+#include "common/root_buffer.hpp"
 
 namespace ff7rt::addon {
 
@@ -113,12 +114,7 @@ struct PipelineInfo {
 
 const PipelineRegistry<PipelineInfo>& Pipelines();
 
-struct RootBuffer {
-  descriptor_type type = descriptor_type::sampler;  // sampler = not set
-  buffer_range range = {};
-  bool opaque = false;  // set by the game to a descriptor we cannot put back
-};
-
+using RootBuffer = ff7r::RootBuffer;
 struct Bound {
   pipeline_layout layout = {0};
   std::vector<descriptor_table> tables;

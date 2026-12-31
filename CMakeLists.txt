@@ -15,7 +15,7 @@ add_subdirectory(Combined)
 
 # State passed from ReShade to the frame generation and indirect water hooks.
 add_executable(command_list_test tools/native/command_list_test.cpp)
-target_include_directories(command_list_test PRIVATE .)
+target_include_directories(command_list_test PRIVATE . third_party/reshade)
 set_target_properties(command_list_test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
 target_compile_options(command_list_test PRIVATE /W4 /permissive- /utf-8)
 

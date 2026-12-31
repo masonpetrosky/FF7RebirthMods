@@ -118,6 +118,18 @@ int main() {
   check(!schedule.CheckEnvironment(true), "leave first build for next lighting batch");
   schedule.Advance();
   check(schedule.CheckEnvironment(true), "missed light costs only one frame");
+  for (int frame = 0; frame < 100; ++frame) {
+    schedule.NoteLighting();
+    check(schedule.CheckEnvironment(true) && schedule.CanBuildEnvironment(10),
+          "lighting releases the remaining budget");
+    schedule.Advance();
+    check(!schedule.CheckEnvironment(true), "next light keeps the first turn");
+  }
+  schedule.NoteLighting();
+  schedule.RecordDraw(100);
+  check(schedule.CheckEnvironment(true) && !schedule.CanBuildEnvironment(10), "oversubscribed prefab requests a turn");
+  schedule.Advance();
+  check(schedule.CheckEnvironment(true), "continuous lighting honors prefab reservation");
   check(!SceneHistory::InEndingShot(0, 0) && !SceneHistory::InEndingShot(8, 10) && SceneHistory::InEndingShot(9, 10) &&
             SceneHistory::InEndingShot(11, 10),
         "camera cut survey boundary");
