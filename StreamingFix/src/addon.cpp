@@ -87,8 +87,8 @@ std::string g_queue_status = "not loaded";
 
 // ReShade's log file (the add-on's load and unload, and a click in its overlay: never two at a time).
 std::atomic<bool> g_cached_log{true};  // CachedLog
-HANDLE g_log_file = nullptr;           // ReShade's handle to it, once found; null: not looked for, or not found
-bool g_log_changed = false;            // its writes go through the file cache, by the add-on's doing
+log_file::File g_log_file;
+bool g_log_changed = false;  // its writes go through the file cache, by the add-on's doing
 std::string g_log_status = "not loaded";
 
 std::string Format(const char* format, ...) {
@@ -140,39 +140,40 @@ std::string NameOf(HANDLE file) {
 void ApplyLog() {
   reshade::log::level level = reshade::log::level::info;
   if (!g_cached_log.load()) {
-    if (g_log_changed && log_file::SetWriteThrough(g_log_file, true)) g_log_changed = false;
+    if (g_log_changed && log_file::SetWriteThrough(g_log_file.get(), true)) g_log_changed = false;
     g_log_status = g_log_changed ? "CachedLog=0, but Windows did not let the mode of ReShade's log be put back: its "
                                    "lines go through the file cache until the game closes."
                                  : "CachedLog=0: every line of ReShade's log is on the disk before the game goes on, "
                                    "as ReShade opens it.";
     if (g_log_changed) level = reshade::log::level::warning;
+    else g_log_file.reset();
   } else if (!g_log_changed) {
     if (g_log_file == nullptr)
-      g_log_file = log_file::WrittenTo(reshade::internal::get_reshade_module_handle(), [] {
+      g_log_file = log_file::WrittenTo((g_part.folder / L"ReShade.log").wstring(), [] {
         g_part.Log(reshade::log::level::info,
                    std::string(log_file::kMarker) + " (how the add-on finds it, for CachedLog=1).");
         ff7r::Background().Flush();  // written, when it went to the add-on's own thread
       });
-    const std::optional<bool> through = g_log_file != nullptr ? log_file::WriteThrough(g_log_file) : std::nullopt;
+    const std::optional<bool> through = g_log_file != nullptr ? log_file::WriteThrough(g_log_file.get()) : std::nullopt;
     if (g_log_file == nullptr) {
       g_log_status =
-          "ReShade's log file was not found (this ReShade does not write its lines through WriteFile, or "
-          "has no log file): its lines wait for the disk as before.";
+          "Could not verify a unique writer for ReShade.log. "
+          "Its lines wait for the disk as before.";
       level = reshade::log::level::warning;
     } else if (through == false) {
       g_log_status = Format("ReShade's log (%s) does not wait for the disk as it is: nothing to change.",
-                            NameOf(g_log_file).c_str());
-    } else if (through == true && log_file::SetWriteThrough(g_log_file, false)) {
+                            NameOf(g_log_file.get()).c_str());
+    } else if (through == true && log_file::SetWriteThrough(g_log_file.get(), false)) {
       g_log_changed = true;
       g_log_status = Format(
           "ReShade's log (%s) goes through Windows' file cache while this add-on is loaded: a log "
           "line no longer waits for the disk.",
-          NameOf(g_log_file).c_str());
+          NameOf(g_log_file.get()).c_str());
     } else {
       g_log_status = Format(
           "Windows did not let the mode of ReShade's log (%s) be changed: its lines wait for the "
           "disk as before.",
-          NameOf(g_log_file).c_str());
+          NameOf(g_log_file.get()).c_str());
       level = reshade::log::level::warning;
     }
   }
@@ -325,13 +326,12 @@ void Unload() {
   reshade::unregister_event<reshade::addon_event::present>(OnPresent);
   reshade::unregister_event<reshade::addon_event::destroy_resource>(OnDestroyResource);
   reshade::unregister_event<reshade::addon_event::init_resource>(OnInitResource);
-  // A stalled or chained writer retains its own module reference in WrittenTo.
 }
 
 // Puts back what the add-on changed, so that a later load finds both as the game and ReShade have them (PartsMain).
 void Unloaded(bool process_ending) {
   if (process_ending) return;
-  if (g_log_changed) log_file::SetWriteThrough(g_log_file, true);
+  if (g_log_changed) log_file::SetWriteThrough(g_log_file.get(), true);
   g_log_changed = false;
   g_log_file = nullptr;
   if (g_queue_room != nullptr && *g_queue_room == code::kSafeQueueRoom)

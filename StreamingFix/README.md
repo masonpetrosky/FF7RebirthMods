@@ -37,8 +37,8 @@ add-on too.
   burst needed for the next. That is at most 256 MB of system memory, and only as much as the game has once needed at
   the same time (51 pages, 204 MB, after loading a save in our test).
 - **`CachedLog`** (1): while the add-on is loaded, `ReShade.log` is written through Windows' file cache. Windows lets
-  the mode of an open file be changed; the add-on finds ReShade's log file by watching where one line of its own is
-  written, and clears the file's write-through mode. A line then costs microseconds and is on the disk about a
+  the mode of an open file be changed. The add-on verifies its marker in the log and changes the mode through
+  a duplicate of the unique writer's handle. Ambiguous or inaccessible logs keep their original mode. A line then costs microseconds and is on the disk about a
   second later. A crash of the game still loses no line, because the cache is Windows'; only a crash of Windows
   itself or a power cut could lose that last second. ReShade's own files are not touched, and the mode is put back
   when the add-on unloads.
@@ -101,7 +101,8 @@ Visual Studio 2022 or newer with the C++ x64 tools. In the repository root, `.\b
 is `build\StreamingFix\FF7RebirthStreamingFix.addon64`), and `.\package.ps1 StreamingFix` also assembles a zip in
 `dist\`. `build\StreamingFix\streaming_fix_test.exe` runs the add-on's search on the installed game's executable,
 mapped as an image (none of its code runs); `build\StreamingFix\log_file_test.exe` tests finding a log file by a line
-written to it and changing an open file's mode, and needs no game.
+written to it, changing its mode and unloading the disposable `log_probe.dll` while another thread waits to write.
+Keep the test DLL beside the test executable. Neither file is part of the add-on.
 
 ## License
 

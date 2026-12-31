@@ -24,5 +24,8 @@ add_executable(streaming_fix_test tests/game_code_test.cpp)
 target_include_directories(streaming_fix_test PRIVATE src ..)
 
 # Runs the add-on's change to ReShade's log file (src/log_file.hpp) on files of its own: needs no game.
+add_library(log_probe SHARED tests/log_probe.cpp)
+target_include_directories(log_probe PRIVATE src)
 add_executable(log_file_test tests/log_file_test.cpp)
+add_dependencies(log_file_test log_probe)
 target_include_directories(log_file_test PRIVATE src)

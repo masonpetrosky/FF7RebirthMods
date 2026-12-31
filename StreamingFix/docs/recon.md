@@ -113,11 +113,12 @@ cache (`src/log_file.hpp`).
   The I/O manager keeps the mode in the file object and NTFS reads it at each write. Measured on a file opened as
   ReShade opens its log (`log_file_test`): a line 45 us written through, 1.5 us with the flag cleared, 45 us with it
   set again.
-- Nothing gives out ReShade's handle to its log. The add-on asks ReShade for a line and looks at which file it goes
-  to: for the length of that one call ReShade's import of `WriteFile` points at a function of the add-on's that
-  notes the file a line with the add-on's sentence in it is written to and passes every write on unchanged
-  (ReShade 6.8's `log::message` calls `WriteFile` through its import table: `call [rip+...]` at dxgi.dll+0x4449a).
-  Where no such line is seen (another ReShade, no log file) nothing is changed.
+- The add-on opens a reader for ReShade.log beside the add-on. A snapshot of this process's handles
+  identifies writable files. The add-on duplicates the one writer with the same volume and file ID and
+  checks that its marker appeared in the bytes appended to the log. An inaccessible log, multiple writers
+  or a missing marker leave caching disabled. The duplicate shares the original file mode. It remains valid
+  if ReShade closes its handle before restoration. The add-on leaves every writer's function pointer alone,
+  including when a writer pauses across unload.
 - What it costs: a line reaches the disk about a second after it was written, not before the game goes on. The
   cache is Windows', so a crash of the game loses no line; a crash of Windows itself or a power cut could lose that
   last second. The mode is put back when the add-on unloads.

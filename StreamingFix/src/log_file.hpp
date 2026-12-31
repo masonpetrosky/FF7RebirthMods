@@ -11,23 +11,23 @@
 // the file cache, 2 us, and Windows writes it within about a second. The cache is Windows', so a crash of the game
 // still loses no line; a crash of Windows itself or a power cut could lose that last second.
 //
-// The handle is ReShade's own and nothing gives it out. So the add-on asks ReShade for a line with kMarker in it and
-// looks at which file ReShade writes it to: for the length of that one call ReShade's import of WriteFile points at
-// SpyWriteFile, which passes every write on unchanged. Nothing of ReShade stays changed but the file's mode, which the
-// add-on puts back when it unloads.
+// Retain a duplicate of the unique writer to ReShade.log. No writer ever calls into this add-on.
+// The duplicate shares the file mode and stays valid if the original handle is closed or reused.
 // SPDX-License-Identifier: MIT
 #pragma once
 
 #include <windows.h>
 
-#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <iterator>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 namespace streamingfix::log_file {
 
@@ -85,119 +85,103 @@ inline std::wstring PathOf(HANDLE file) {
   return length != 0 && length < std::size(path) ? std::wstring(path, length) : std::wstring();
 }
 
-// ---- which file a module writes a line to --------------------------------------------------------------------------
-
-// The slot of `module`'s import table that holds the address of `function`, imported by name from any DLL; null when
-// the module imports none of that name (or its table does not read as one).
-inline void** FindImport(HMODULE module, const char* function) {
-  const auto* const base = reinterpret_cast<const uint8_t*>(module);
-  if (base == nullptr) return nullptr;
-  const auto* const dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
-  if (dos->e_magic != IMAGE_DOS_SIGNATURE) return nullptr;
-  const auto* const nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
-  if (nt->Signature != IMAGE_NT_SIGNATURE || nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC) return nullptr;
-  const size_t size = nt->OptionalHeader.SizeOfImage;
-  const size_t length = strlen(function) + 1;
-  const auto inside = [size](size_t rva, size_t bytes) { return rva != 0 && rva < size && bytes <= size - rva; };
-  const IMAGE_DATA_DIRECTORY& imports = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
-  for (size_t at = imports.VirtualAddress; inside(at, sizeof(IMAGE_IMPORT_DESCRIPTOR));
-       at += sizeof(IMAGE_IMPORT_DESCRIPTOR)) {
-    const auto* const dll = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(base + at);
-    if (dll->Name == 0 && dll->FirstThunk == 0) break;  // the table's end
-    // (Without its lookup table a DLL's names are gone once Windows has filled the slots in.)
-    if (dll->OriginalFirstThunk == 0 || dll->FirstThunk == 0) continue;
-    for (size_t index = 0;; ++index) {
-      const size_t name_at = dll->OriginalFirstThunk + index * sizeof(IMAGE_THUNK_DATA64);
-      const size_t slot_at = dll->FirstThunk + index * sizeof(IMAGE_THUNK_DATA64);
-      if (!inside(name_at, sizeof(IMAGE_THUNK_DATA64)) || !inside(slot_at, sizeof(IMAGE_THUNK_DATA64))) break;
-      const ULONGLONG name = reinterpret_cast<const IMAGE_THUNK_DATA64*>(base + name_at)->u1.AddressOfData;
-      if (name == 0) break;
-      if (IMAGE_SNAP_BY_ORDINAL64(name)) continue;
-      const size_t text_at = static_cast<size_t>(name) + offsetof(IMAGE_IMPORT_BY_NAME, Name);
-      if (!inside(text_at, length) || memcmp(base + text_at, function, length) != 0) continue;
-      return reinterpret_cast<void**>(const_cast<uint8_t*>(base) + slot_at);
-    }
-  }
-  return nullptr;
-}
-
-// What the add-on's line says of itself, and what SpyWriteFile knows it by. No '%': ReShade formats its lines.
 inline constexpr std::string_view kMarker = "ReShade's log file is the one this line is written to";
-inline constexpr DWORD kLongestLine = 4096;   // bytes: a write longer than this is no log line, and is not read
-inline constexpr int kLongestWriteMs = 2000;  // how long the add-on waits for a write that was under way to end
 
-using WriteFileCall = BOOL(WINAPI*)(HANDLE file, LPCVOID data, DWORD bytes, LPDWORD written, LPOVERLAPPED overlapped);
-
-struct Spy {
-  std::atomic<bool> retired{false};
-  std::atomic<WriteFileCall> real{nullptr};  // what the import held: every write goes on to it
-  std::atomic<bool> watching{false};
-  std::atomic<HANDLE> file{nullptr};  // where a line with kMarker went
-  std::atomic<int> inside{0};         // threads in SpyWriteFile now
+struct Close {
+  void operator()(HANDLE h) const { CloseHandle(h); }
 };
-inline Spy g_spy;
+using File = std::unique_ptr<void, Close>;
 
-// In place of the module's WriteFile while WrittenTo runs: notes the file a line with kMarker goes to, changes nothing.
-inline BOOL WINAPI SpyWriteFile(HANDLE file, LPCVOID data, DWORD bytes, LPDWORD written, LPOVERLAPPED overlapped) {
-  g_spy.inside.fetch_add(1);
-  if (g_spy.watching.load() && data != nullptr && bytes >= kMarker.size() && bytes <= kLongestLine &&
-      std::string_view(static_cast<const char*>(data), bytes).find(kMarker) != std::string_view::npos)
-    g_spy.file.store(file);
-  const BOOL ok = g_spy.real.load()(file, data, bytes, written, overlapped);
-  g_spy.inside.fetch_sub(1);  // (leaves the thread's last error as the write set it)
-  return ok;
-}
+// ProcessHandleInformation, scoped to this process. Use the open log as the
+// reference for the object type, so pipes and non-file handles need no name query.
+struct Entry {
+  HANDLE handle;
+  ULONG_PTR handles, pointers;
+  ULONG access, type, attributes, reserved;
+};
+struct Snapshot {
+  ULONG_PTR count, reserved;
+};
+using Query = LONG(NTAPI*)(HANDLE, ULONG, void*, ULONG, ULONG*);
 
-// Returns once no thread is in SpyWriteFile, or after kLongestWriteMs (a disk that has stopped answering). Its code
-// must not be unloaded before: the add-on calls this as it unloads too, long after the import was put back.
-inline bool WaitForWrites() {
-  for (int ms = 0; g_spy.inside.load() != 0; ++ms) {
-    if (ms >= kLongestWriteMs) return false;
-    Sleep(1);
-  }
-  return true;
-}
-
-// The file `module` writes a line with kMarker in it to while `write` runs: ReShade's log, when `module` is ReShade
-// and `write` logs such a line and returns once it is written. Null when the module wrote no such line through its
-// import of WriteFile. One call at a time (the add-on's load, or a click in its overlay).
-template <typename Write>
-HANDLE WrittenTo(HMODULE module, Write&& write) {
-  if (g_spy.retired.load()) return nullptr;
-  void** const slot = FindImport(module, "WriteFile");
-  DWORD protection = 0;
-  if (slot == nullptr || !VirtualProtect(slot, sizeof(*slot), PAGE_READWRITE, &protection)) return nullptr;
-  void* const spy = reinterpret_cast<void*>(&SpyWriteFile);
-  void* const real = *slot;
-  g_spy.real.store(reinterpret_cast<WriteFileCall>(real));
-  g_spy.file.store(nullptr);
-  g_spy.watching.store(true);
-  // Keep code callable if another hook retains our address or a writer stalls.
-  HMODULE owner = nullptr;
-  if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, reinterpret_cast<LPCWSTR>(spy), &owner) ||
-      InterlockedCompareExchangePointer(slot, spy, real) != real) {
-    g_spy.watching = false;
-    VirtualProtect(slot, sizeof(*slot), protection, &protection);
-    if (owner) FreeLibrary(owner);
-    return nullptr;
-  }
-  struct PutBack {  // also when `write` throws
-    void** slot;
-    void* real;
-    void* spy;
-    DWORD protection;
-    HMODULE owner;
-    ~PutBack() {
-      // (Unless something else has taken the slot since: then that calls the spy, which goes on passing writes on.)
-      const bool restored = InterlockedCompareExchangePointer(slot, real, spy) == spy;
-      g_spy.watching.store(false);
-      VirtualProtect(slot, sizeof(*slot), protection, &protection);
-      if (restored && WaitForWrites()) FreeLibrary(owner);
-      else g_spy.retired = true;  // keep the module reference and original forwarding target for process lifetime
+inline File Writer(HANDLE reference, Query query) {
+  BY_HANDLE_FILE_INFORMATION expected{};
+  if (!query || !GetFileInformationByHandle(reference, &expected)) return {};
+  const auto process = GetCurrentProcess();
+  constexpr ULONG process_handles = 51;
+  constexpr LONG length_mismatch = static_cast<LONG>(0xc0000004);
+  std::vector<Entry> storage(1024);
+  ULONG bytes = 0;
+  for (;;) {
+    const ULONG room = static_cast<ULONG>(storage.size() * sizeof(Entry));
+    const LONG result = query(process, process_handles, storage.data(), room, &bytes);
+    if (result == length_mismatch) {
+      if (storage.size() >= (1u << 20)) return {};
+      storage.resize(storage.size() * 2);
+      continue;
     }
-  } put_back{slot, real, spy, protection, owner};
+    if (result < 0 || bytes < sizeof(Snapshot) || bytes > room) return {};
+    break;
+  }
+  Snapshot header{};
+  memcpy(&header, storage.data(), sizeof(header));
+  if (header.count > (bytes - sizeof(header)) / sizeof(Entry)) return {};
+  const auto* base = reinterpret_cast<const unsigned char*>(storage.data()) + sizeof(header);
+  const auto entry = [&](size_t i) {
+    Entry item{};
+    memcpy(&item, base + i * sizeof(item), sizeof(item));
+    return item;
+  };
+  ULONG type = 0;
+  for (size_t i = 0; i < header.count; ++i) {
+    const auto item = entry(i);
+    if (item.handle == reference) {
+      type = item.type;
+      break;
+    }
+  }
+  if (!type) return {};
+  File writer;
+  for (size_t i = 0; i < header.count; ++i) {
+    const auto item = entry(i);
+    if (item.type != type || !(item.access & (FILE_WRITE_DATA | FILE_APPEND_DATA))) continue;
+    HANDLE copy = nullptr;
+    if (!DuplicateHandle(process, item.handle, process, &copy, 0, FALSE, DUPLICATE_SAME_ACCESS)) continue;
+    File held(copy);
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (GetFileType(copy) != FILE_TYPE_DISK || !GetFileInformationByHandle(copy, &info) ||
+        info.dwVolumeSerialNumber != expected.dwVolumeSerialNumber || info.nFileIndexHigh != expected.nFileIndexHigh ||
+        info.nFileIndexLow != expected.nFileIndexLow)
+      continue;
+    if (writer) return {};  // ambiguous, including another copy of the same writer
+    writer = std::move(held);
+  }
+  return writer;
+}
+
+// Verify the new marker through a separate reader. Its seek never moves the writer.
+// A rotated, inaccessible or ambiguous log leaves caching disabled.
+template <typename Write>
+File WrittenTo(const std::wstring& path, Write&& write) {
+  HANDLE raw = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (raw == INVALID_HANDLE_VALUE) return {};
+  File reader(raw);
+  static const auto query =
+      reinterpret_cast<Query>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationProcess"));
+  auto writer = Writer(raw, query);
+  LARGE_INTEGER before{}, after{};
+  if (!writer || !GetFileSizeEx(raw, &before) || !SetFilePointerEx(raw, before, nullptr, FILE_BEGIN)) return {};
   write();
-  return g_spy.file.load();
+  if (!GetFileSizeEx(raw, &after) || after.QuadPart <= before.QuadPart) return {};
+  const auto added = after.QuadPart - before.QuadPart;
+  if (added > 65536) return {};
+  std::string lines(static_cast<size_t>(added), 0);
+  DWORD read = 0;
+  if (!ReadFile(raw, lines.data(), static_cast<DWORD>(added), &read, nullptr) || read != added ||
+      lines.find(kMarker) == std::string::npos)
+    return {};
+  return writer;
 }
 
 }  // namespace streamingfix::log_file
