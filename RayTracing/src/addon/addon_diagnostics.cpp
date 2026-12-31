@@ -184,7 +184,7 @@ void TrackScene(const RuntimeSettings& settings, double frequency, uint32_t& fit
   // game shows only where ours do not fit leaves our scene once the game stops drawing it (Manager::NoteFit).
   if (g_fit_ready && g_manager_ready) {
     ff7rt::scene_fit::Named named;
-    if (ff7rt::scene_fit::ReadNamed(&named))
+    while (ff7rt::scene_fit::TakeNamed(&named))
       g_manager.NoteFit(
           {named.record, named.verdict, named.serial, named.frame, named.names, ff7rt::scene_fit::kGridY, named.met});
   }

@@ -6,6 +6,7 @@
 
 #include "addon/addon_bindings.hpp"
 #include "addon/addon_counters.hpp"
+#include "geometry/scene_fit.hpp"
 #include "gpu/gpu_crash.hpp"
 
 namespace ff7rt::addon {
@@ -50,7 +51,10 @@ void OnInitCommandList(command_list* cmd_list) {
 
 void OnDestroyCommandList(command_list* cmd_list) {
   t_water_indirect.Cancel(cmd_list);
-  if (auto* data = DataOf(cmd_list); data != nullptr && data->live) g_manager.AtReset(&data->work);
+  if (auto* data = DataOf(cmd_list)) {
+    if (data->fit_recorded) ff7rt::scene_fit::EndRecording(data, false);
+    if (data->live) g_manager.AtReset(&data->work);
+  }
   ff7r::OwnData<CommandListData>::Destroy(cmd_list);
 }
 
@@ -58,6 +62,8 @@ void OnResetCommandList(command_list* cmd_list) {
   t_water_indirect.Cancel(cmd_list);
   auto* data = DataOf(cmd_list);
   if (data == nullptr) return;
+  if (data->fit_recorded) ff7rt::scene_fit::EndRecording(data, false);
+  data->fit_recorded = false;
   data->transfers = {};
   const bool followed = data->live;
   if (followed) g_manager.AtReset(&data->work);  // (the capture's state, which lives with ours)
@@ -106,6 +112,7 @@ void OnResetCommandList(command_list* cmd_list) {
   data->direct_skipped_lights = data->direct_view_asked = data->direct_judge_asked = data->direct_judged = false;
   data->probe_bank = {};
   data->direct_ticket.reset();
+  data->direct_bank = UINT32_MAX;
   data->reflection_source.Reset();
   data->direct_pending = false;
   data->direct_sized = false;

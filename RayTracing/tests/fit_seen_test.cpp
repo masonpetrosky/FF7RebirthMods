@@ -40,9 +40,11 @@
 // SPDX-License-Identifier: MIT
 
 #include <algorithm>
+#include <barrier>
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "body_marks.hpp"
@@ -53,6 +55,7 @@
 #include "gpu.hpp"
 #include "gpu/accel.hpp"
 #include "gpu/view_layout.h"
+#include "indirect/probes.hpp"
 #include "kPointProposals.h"
 #include "lamp_draws.hpp"
 #include "lamp_scan_checks.hpp"
@@ -691,5 +694,108 @@ int main(int argc, char** argv) {
         "a cut-out surface behind an opaque front: fitting, or counted as passed");
   j = judge(alone, kWallDepth, 1);
   check(j.counts.verdict == 0 && all(j, &C::within), "the wall alone does not fit at the end");
+  // Deferred composite and water consumers may record different views in parallel.
+  {
+    using namespace ff7rt::probes;
+    ViewBindings a{256, 512, 3, true, true}, b{768, 1024, 7, false, false};
+    std::barrier rendezvous(2);
+    auto matches = [](const ViewBindings& expected) {
+      uint32_t count = 0;
+      return CurrentBindings().constants == expected.constants && LastLamps(&count) == expected.lamps &&
+             count == expected.count && BounceCacheOn() == expected.bounce;
+    };
+    const ViewScope outer(a);
+    bool other = false;
+    std::thread worker([&] {
+      const ViewScope scope(b);
+      rendezvous.arrive_and_wait();
+      other = matches(b);
+      rendezvous.arrive_and_wait();
+    });
+    rendezvous.arrive_and_wait();
+    check(matches(a), "parallel composite changed the first view");
+    rendezvous.arrive_and_wait();
+    worker.join();
+    check(other, "second view lost its lamps");
+    {
+      const ViewScope nested(b);
+      check(matches(b), "water did not select the captured view");
+    }
+    check(matches(a), "water did not restore the composite view");
+  }
+
+  // Two lights in one list. The first view loses its composite. The second
+  // commits only after recording its original draw. A mismatch always draws.
+  auto check_direct = [&](bool fits) {
+    using namespace ff7rt::scene_fit;
+    auto* values = gpu.Upload(std::vector<uint32_t>{0, 1});
+    auto* draws = gpu.Buffer(D3D12_HEAP_TYPE_DEFAULT, 8, D3D12_RESOURCE_FLAG_NONE);
+    gpu.Run([&](ID3D12GraphicsCommandList* list) {
+      check(!PrepareDirect(list, kDirectViews), "out-of-range direct bank");
+      for (uint32_t i = 0; i < 2; ++i) {
+        list->CopyBufferRegion(draws, i * 4, values, 0, 4);
+        check(PrepareDirect(list, i), "direct fallback unavailable");
+        BeginDirectDraw(list);
+        list->CopyBufferRegion(draws, i * 4, values, 4, 4);
+        EndDirectDraw(list);
+      }
+      CommitDirect(1);
+    });
+    const auto ran = gpu.ReadArray<uint32_t>(draws, 2);
+    check(ran[0] == 1 && ran[1] == (fits ? 0u : 1u), "direct draw fallback disagrees with composite or fit");
+    draws->Release();
+    values->Release();
+  };
+  check_direct(true);
+  judge(alone, kFarDepth, 1);
+  check_direct(false);
+
+  // Hold the first list across a wrap. Neither its bytes nor a later completed
+  // result can be reused before the manager has drained them in recording order.
+  namespace fit_pass = ff7rt::scene_fit;
+  fit_pass::Inputs live;
+  live.depth = heap->GetGPUDescriptorHandleForHeapStart();
+  live.depth.ptr += UINT64{static_cast<UINT>(kWallDepth)} * increment;
+  live.view = view_buffer->GetGPUVirtualAddress();
+  live.tlas = alone;
+  live.records = live.uv_soup = live.masks = nothing->GetGPUVirtualAddress();
+  live.environment_instances = 1;
+  live.scene_serial = 17;
+  auto record = [&](ID3D12GraphicsCommandList* list, uint32_t id) {
+    list->SetDescriptorHeaps(1, &heap);
+    live.frame = id;
+    return fit_pass::Record(list, live, list);
+  };
+  fit_pass::Named result;
+  for (unsigned cycle = 0; cycle < 2; ++cycle) {
+    ID3D12CommandAllocator* allocator = nullptr;
+    ID3D12GraphicsCommandList* delayed = nullptr;
+    gpu.NewList(&allocator, &delayed);
+    check(record(delayed, 1), "no first feedback slot");
+    check(SUCCEEDED(delayed->Close()), "closing delayed feedback list");
+    for (uint32_t id = 2; id <= 9; ++id)
+      gpu.Run([&](ID3D12GraphicsCommandList* list) {
+        check(record(list, id) == (id <= 8), "unexpected feedback capacity");
+        fit_pass::EndRecording(list, true);
+      });
+    check(!fit_pass::TakeNamed(&result), "feedback passed a missing predecessor");
+    fit_pass::EndRecording(delayed, cycle != 0);
+    if (cycle) {
+      check(!fit_pass::TakeNamed(&result), "feedback consumed before GPU completion");
+      ID3D12CommandList* lists[] = {delayed};
+      gpu.queue()->ExecuteCommandLists(1, lists);
+      gpu.WaitIdle();
+    }
+    delayed->Release();
+    allocator->Release();
+    gpu.Run([&](ID3D12GraphicsCommandList* list) {
+      check(record(list, 10) == (cycle == 0), "completed unread feedback overwritten or abandoned slot blocked");
+      fit_pass::EndRecording(list, true);
+    });
+    for (uint32_t id = cycle ? 1 : 2; id <= 8; ++id)
+      check(fit_pass::TakeNamed(&result) && result.serial == 17 && result.frame == id, "lost or reordered feedback");
+    if (!cycle) check(fit_pass::TakeNamed(&result) && result.frame == 10, "discarded slot never recovered");
+    check(!fit_pass::TakeNamed(&result), "duplicate live feedback");
+  }
   return finish();
 }

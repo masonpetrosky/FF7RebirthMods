@@ -34,6 +34,7 @@ struct UploadScope {
 struct ViewBindings {
   D3D12_GPU_VIRTUAL_ADDRESS constants = 0, lamps = 0;
   uint32_t count = 0;
+  bool bounce = false, cleared = false;
 };
 ViewBindings CurrentBindings();
 // Scope the deferred composite's probe bindings to the view that produced them.
@@ -44,6 +45,7 @@ struct ViewScope {
   ViewScope& operator=(const ViewScope&) = delete;
 
  private:
+  const ViewBindings snapshot;
   const ViewBindings* previous;
 };
 

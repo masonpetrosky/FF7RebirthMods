@@ -30,10 +30,20 @@ ID3D12PipelineState* g_lift_pipeline = nullptr;    // each pixel's own
 ID3D12PipelineState* g_spread_pipeline = nullptr;  // and by those round it
 ID3D12Resource* g_buffer = nullptr;
 ID3D12Resource* g_readback = nullptr;
+ID3D12Resource* g_direct_predicate = nullptr;
+ID3D12Resource* g_direct_flags = nullptr;
+uint32_t* g_direct_mapped = nullptr;
 ID3D12Resource* g_predicate = nullptr;  // the verdict's copy (its first word; the second stays 0), at rest in COMMON
 ID3D12Resource* g_prev_predicate = nullptr;  // verdict prior to latest Record() (what AtLightingDraw predicated on)
 const uint8_t* g_mapped = nullptr;
 uint64_t g_records = 0;
+struct Feedback {
+  const void* owner = nullptr;
+  uint64_t record = 0;
+  bool unread = false;
+  bool discarded = false;
+};
+Feedback g_feedback[kReadbackSlots];
 std::mutex g_read_mutex;
 ff7r::gpu::ReadbackRing<kReadbackSlots> g_ring;
 
@@ -89,6 +99,17 @@ bool Initialize(ID3D12Device* device, std::string* error) {
                                  D3D12_RESOURCE_STATE_COMMON);
   g_readback = compute::MakeBuffer(device, D3D12_HEAP_TYPE_READBACK, uint64_t{kBytes} * kReadbackSlots,
                                    D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
+  g_direct_predicate =
+      compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, 8, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON);
+  g_direct_flags = compute::MakeBuffer(device, D3D12_HEAP_TYPE_UPLOAD, sizeof(uint32_t) * kDirectViews,
+                                       D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
+  D3D12_RANGE none{0, 0};
+  void* flags = nullptr;
+  if (!g_direct_predicate || !g_direct_flags || FAILED(g_direct_flags->Map(0, &none, &flags)) || !flags) {
+    *error = "could not allocate the direct draw fallback";
+    return false;
+  }
+  g_direct_mapped = static_cast<uint32_t*>(flags);
   g_predicate = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, 8, D3D12_RESOURCE_FLAG_NONE,
                                     D3D12_RESOURCE_STATE_COMMON);  // zeroed when made: fits until judged
   g_prev_predicate =
@@ -111,12 +132,18 @@ bool Initialize(ID3D12Device* device, std::string* error) {
 void Shutdown() {
   std::lock_guard lock(g_read_mutex);
   g_ring = {};
+  for (auto& entry : g_feedback) entry = {};
   g_records = 0;
   if (g_readback != nullptr && g_mapped != nullptr) {
     const D3D12_RANGE none = {0, 0};
     g_readback->Unmap(0, &none);
   }
   g_mapped = nullptr;
+  if (g_direct_mapped) g_direct_flags->Unmap(0, nullptr);
+  g_direct_mapped = nullptr;
+  compute::Release(g_direct_flags);
+  compute::Release(g_direct_predicate);
+  g_direct_flags = g_direct_predicate = nullptr;
   for (IUnknown* p :
        {static_cast<IUnknown*>(g_pipeline), static_cast<IUnknown*>(g_root), static_cast<IUnknown*>(g_marks_pipeline),
         static_cast<IUnknown*>(g_marks_root), static_cast<IUnknown*>(g_lift_pipeline),
@@ -140,8 +167,9 @@ ID3D12Resource* Buffer() {
   return g_buffer;
 }
 
-void Record(ID3D12GraphicsCommandList* list, const Inputs& in) {
-  if (!ready() || in.depth.ptr == 0 || in.view == 0 || in.tlas == 0) return;
+bool Record(ID3D12GraphicsCommandList* list, const Inputs& in, const void* owner) {
+  if (!ready() || in.depth.ptr == 0 || in.view == 0 || in.tlas == 0) return false;
+  bool recorded = false;
   list->SetComputeRootSignature(g_root);
   list->SetComputeRootDescriptorTable(0, in.depth);
   const D3D12_GPU_VIRTUAL_ADDRESS views[4] = {in.tlas, in.records, in.uv_soup, in.masks};
@@ -163,7 +191,10 @@ void Record(ID3D12GraphicsCommandList* list, const Inputs& in) {
   {
     std::lock_guard lock(g_read_mutex);
     ff7r::gpu::MarkRecording end;
-    if (g_ring.Begin(g_records, list, end)) {
+    auto& entry = g_feedback[g_records % kReadbackSlots];
+    if (!entry.unread && g_ring.Begin(g_records, list, end)) {
+      entry = {owner, g_records, owner != nullptr, false};
+      recorded = true;
       list->CopyBufferRegion(g_readback, (g_records % kReadbackSlots) * kBytes, g_buffer, 0, kBytes);
       ++g_records;
     }
@@ -175,6 +206,20 @@ void Record(ID3D12GraphicsCommandList* list, const Inputs& in) {
   compute::Transition(list, g_predicate, D3D12_RESOURCE_STATE_PREDICATION, D3D12_RESOURCE_STATE_COMMON);
   compute::Transition(list, g_prev_predicate, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PREDICATION);
   compute::Transition(list, g_prev_predicate, D3D12_RESOURCE_STATE_PREDICATION, D3D12_RESOURCE_STATE_COMMON);
+  return recorded;
+}
+
+void EndRecording(const void* owner, bool submitted) {
+  if (!owner) return;
+  std::lock_guard lock(g_read_mutex);
+  for (auto& entry : g_feedback) {
+    if (entry.owner != owner) continue;
+    entry.owner = nullptr;
+    if (submitted) continue;
+    g_ring.markers.progress.Cancel(g_ring.tickets[entry.record % kReadbackSlots]);
+    entry.unread = false;
+    entry.discarded = true;
+  }
 }
 
 void RecordMarks(ID3D12GraphicsCommandList* list, const MarkInputs& in) {
@@ -218,6 +263,35 @@ void RecordMarks(ID3D12GraphicsCommandList* list, const MarkInputs& in) {
   compute::UavBarrier(list);
 }
 
+// The low word is the fit at the first light. The high word is read by the GPU
+// only after the list is closed, so even a missing composite leaves the original
+// draw enabled. Each view records this copy before its first predicated draw.
+bool PrepareDirect(ID3D12GraphicsCommandList* list, uint32_t bank) {
+  if (!ready() || bank >= kDirectViews || !g_direct_mapped) return false;
+  g_direct_mapped[bank] = 1;
+  compute::Transition(list, g_predicate, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE);
+  compute::Transition(list, g_direct_predicate, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
+  list->CopyBufferRegion(g_direct_predicate, 0, g_predicate, 0, 4);
+  list->CopyBufferRegion(g_direct_predicate, 4, g_direct_flags, bank * 4, 4);
+  compute::Transition(list, g_predicate, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
+  compute::Transition(list, g_direct_predicate, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
+  return true;
+}
+
+void CommitDirect(uint32_t bank) {
+  if (g_direct_mapped && bank < kDirectViews) g_direct_mapped[bank] = 0;
+}
+
+void BeginDirectDraw(ID3D12GraphicsCommandList* list) {
+  compute::Transition(list, g_direct_predicate, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_PREDICATION);
+  list->SetPredication(g_direct_predicate, 0, D3D12_PREDICATION_OP_EQUAL_ZERO);
+}
+
+void EndDirectDraw(ID3D12GraphicsCommandList* list) {
+  list->SetPredication(nullptr, 0, D3D12_PREDICATION_OP_EQUAL_ZERO);
+  compute::Transition(list, g_direct_predicate, D3D12_RESOURCE_STATE_PREDICATION, D3D12_RESOURCE_STATE_COMMON);
+}
+
 // D3D12 skips the commands under a predicate where its value matches the operation: EQUAL_ZERO skips them where the
 // verdict is 0 (fits), so they run only where it does not fit.
 void BeginPredicate(ID3D12GraphicsCommandList* list, Run run) {
@@ -251,25 +325,40 @@ void EndPrevPredicate(ID3D12GraphicsCommandList* list) {
 bool Read(Counts* out) {
   std::lock_guard lock(g_read_mutex);
   const auto records = g_records;
-  if (g_mapped == nullptr || records < kReadbackSlots || !g_ring.Ready(records)) return false;
+  if (g_mapped == nullptr || records < kReadbackSlots || g_feedback[records % kReadbackSlots].discarded ||
+      !g_ring.Ready(records))
+    return false;
   uint32_t w[kWords];
   memcpy(w, g_mapped + (records % kReadbackSlots) * kBytes, kBytes);  // the oldest slot
   *out = {w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[kThroughAt], w[kInsideAt], w[FF7RT_RAY_LIFTS_SEEN]};
   return true;
 }
 
-bool ReadNamed(Named* out) {
-  std::lock_guard lock(g_read_mutex);
-  const auto records = g_records;
-  if (g_mapped == nullptr || records < kReadbackSlots || !g_ring.Ready(records)) return false;
+static bool DecodeNamed(uint64_t record, Named* out) {
+  if (!g_mapped || g_feedback[record % kReadbackSlots].discarded || !g_ring.Ready(record)) return false;
   uint32_t w[kWords];
-  memcpy(w, g_mapped + (records % kReadbackSlots) * kBytes, kBytes);  // the oldest slot: record - kReadbackSlots
-  out->record = records - kReadbackSlots;
+  memcpy(w, g_mapped + (record % kReadbackSlots) * kBytes, kBytes);
+  out->record = record;
   out->verdict = w[0];
   out->serial = w[kSerialAt];
   out->frame = w[kFrameAt];
   memcpy(out->names, w + kNamesAt, sizeof(out->names));
   memcpy(out->met, w + kMetAt, sizeof(out->met));
+  return true;
+}
+
+bool ReadNamed(Named* out) {
+  std::lock_guard lock(g_read_mutex);
+  return g_records >= kReadbackSlots && DecodeNamed(g_records - kReadbackSlots, out);
+}
+
+bool TakeNamed(Named* out) {
+  std::lock_guard lock(g_read_mutex);
+  Feedback* first = nullptr;
+  for (auto& entry : g_feedback)
+    if (entry.unread && (!first || entry.record < first->record)) first = &entry;
+  if (!first || first->owner || !DecodeNamed(first->record, out)) return false;
+  first->unread = false;
   return true;
 }
 

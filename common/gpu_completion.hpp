@@ -28,6 +28,16 @@ struct Completion {
     }
   }
 
+  // Only the owner of a discarded, never submitted recording may cancel it.
+  void Cancel(uint32_t ticket) {
+    if (!ticket) return;
+    auto& current = pending[(ticket - 1) % kSlots];
+    if (current == ticket) {
+      current = 0;
+      --outstanding;
+    }
+  }
+
   // A resource cannot have been referenced by a recording before it was created.
   bool Retired(uint32_t first, uint32_t last) const {
     for (auto ticket : pending)

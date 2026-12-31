@@ -69,7 +69,10 @@ ID3D12Resource* Buffer();
 // Judges the view into the buffer: the pass, a barrier, a copy of its counts into the log's readback ring and of its
 // verdict into the predicate (below). The buffer starts the list in COMMON (buffers decay to it) and is left in
 // UNORDERED_ACCESS, where our passes read it.
-void Record(ID3D12GraphicsCommandList* list, const Inputs& in);
+// Live recordings supply their list state until submission or discard. Offline
+// callers without an owner sample the rolling diagnostic window directly.
+bool Record(ID3D12GraphicsCommandList* list, const Inputs& in, const void* owner = nullptr);
+void EndRecording(const void* owner, bool submitted);
 
 // What the passes that light the view after it ask of its pixels, into the same buffer: which of them are a character's
 // strands though the game does not shade them as hair (body_marks.hlsl), and how far over their surface their rays
@@ -95,6 +98,14 @@ void RecordMarks(ID3D12GraphicsCommandList* list, const MarkInputs& in);
 // what stands in for that pass); Predicate switches between the two. The buffer rests in COMMON outside them, so a list
 // may use it whatever ran before it.
 enum class Run { kWhereNotFits, kWhereFits };
+// One upload word per reserved view, owned through submission by the capture manager.
+// The game draws by default. Only a recorded replacement may commit before submission.
+constexpr uint32_t kDirectViews = 16;
+bool PrepareDirect(ID3D12GraphicsCommandList* list, uint32_t bank);
+void CommitDirect(uint32_t bank);
+void BeginDirectDraw(ID3D12GraphicsCommandList* list);
+void EndDirectDraw(ID3D12GraphicsCommandList* list);
+
 void BeginPredicate(ID3D12GraphicsCommandList* list, Run run);
 void Predicate(ID3D12GraphicsCommandList* list, Run run);
 void EndPredicate(ID3D12GraphicsCommandList* list);
@@ -122,5 +133,7 @@ struct Named {
   float met[2 * kGridY] = {};
 };
 bool ReadNamed(Named* out);
+// Drain live feedback once, in recording order, without blocking the GPU.
+bool TakeNamed(Named* out);
 
 }  // namespace ff7rt::scene_fit

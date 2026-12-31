@@ -220,6 +220,7 @@ struct __declspec(uuid("3f8c2b6e-91d4-4a7e-b5c0-6e2d8a4f1c97")) CommandListData 
   bool view_clip_valid = false;
   // The view and frame whose scene's fit this list judged last (scene_fit.hpp): once per view and frame in a list,
   // before the first of our passes that lights it.
+  bool fit_recorded = false;
   uint64_t fit_view_key = 0;
   uint32_t fit_frame = 0xFFFFFFFFu;
   // The same of its body marks (scene_fit.hpp, RecordMarks).
@@ -260,7 +261,9 @@ struct __declspec(uuid("3f8c2b6e-91d4-4a7e-b5c0-6e2d8a4f1c97")) CommandListData 
   }
   ff7rt::probes::ViewBindings probe_bindings;
   ff7rt::direct_light::Ticket direct_ticket;
+  uint32_t direct_bank = UINT32_MAX;
   void ClearDirectView() {
+    direct_bank = UINT32_MAX;
     direct_ticket.reset();
     direct_skipped_lights = direct_has_sun = direct_pending = direct_view_asked = direct_judge_asked = direct_judged =
         false;

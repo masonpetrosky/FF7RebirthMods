@@ -827,7 +827,8 @@ struct Manager::Impl {
   // list is (build 3 (2): Unreal may record the lighting before it submits a frame's character lists, session 15):
   // gathered (scene_gather.hlsl) from the draw ring by a table at kBlockTableAt in the scene's table region that
   // FillScene writes at that submission; the slots it does not fill hold inactive instances.
-  static constexpr uint32_t kSceneRegions = 2, kSceneTableRegions = 6;
+  // One view can record while the previous two await their present fences.
+  static constexpr uint32_t kSceneRegions = 3, kSceneTableRegions = 6;
   struct PalmRegion {
     Range soup, records, blas, scratch, placements;
     uint32_t stride = 0;
@@ -875,7 +876,7 @@ struct Manager::Impl {
   ID3D12Resource* scene_tlas_[kSceneRegions] = {};
   ID3D12Resource* scene_tlas_scratch_ = nullptr;
   uint32_t scene_capacity_ = 0;  // instances per scene region
-  // The scene each region holds (a region is built again two scenes later), keyed by its view; the scene slot of the
+  // The scene each region holds (reuse only after retirement), keyed by its view; the scene slot of the
   // list it was built in tells whether that list is submitted (its TLAS can be traced by a list of ours) and when the
   // GPU is done with its table region (given back then).
   struct Scene {

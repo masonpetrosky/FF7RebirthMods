@@ -886,6 +886,8 @@ void AtCompositeDirect(command_list* cmd_list, CommandListData& data) {
   const ff7rt::probes::ViewScope view_bindings(data.probe_bindings);
   const bool trace_direct = data.direct_pending, judged_first = data.direct_judged;
   auto ticket = std::move(data.direct_ticket);
+  const auto direct_bank = data.direct_bank;
+  data.direct_bank = UINT32_MAX;
   const bool has_sun = data.direct_has_sun;
   data.direct_has_sun = data.direct_skipped_lights = false;
   // What glows is still alone in the picture: path tracing's. (Ray tracing looks before the first light: AtAoReader.)
@@ -1118,6 +1120,7 @@ void AtCompositeDirect(command_list* cmd_list, CommandListData& data) {
   list->SetPipelineState(reinterpret_cast<ID3D12PipelineState*>(data.current_pipeline));
   Mark(list, Marker::kBackToGame);
   if (done) {
+    ff7rt::scene_fit::CommitDirect(direct_bank);
     arm_next_view();
     ++g_indirect_counters.direct_passes;
     g_activity.Mark(LightingPass::Direct, g_presents.load(std::memory_order_relaxed));

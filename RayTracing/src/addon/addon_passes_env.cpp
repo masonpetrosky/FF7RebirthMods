@@ -353,7 +353,7 @@ void JudgeFit(ID3D12GraphicsCommandList* list, CommandListData& data, D3D12_GPU_
   in.scene_serial = scene.serial;
   in.frame = scene.frame;
   Mark(list, Marker::kSceneFit);
-  ff7rt::scene_fit::Record(list, in);
+  data.fit_recorded |= ff7rt::scene_fit::Record(list, in, &data);
   data.fit_view_key = data.view_key;
   data.fit_frame = data.view_frame;
 }
@@ -782,8 +782,12 @@ void OnCloseCommandList(command_list* cmd_list) {
 
 void OnExecuteCommandList(command_queue* queue, command_list* cmd_list) {
   const bool live = OursLive();
-  if (!live && !g_trace_transfers) return;
   auto* data = DataOf(cmd_list);
+  if (data && data->fit_recorded) {
+    ff7rt::scene_fit::EndRecording(data, true);
+    data->fit_recorded = false;
+  }
+  if (!live && !g_trace_transfers) return;
   // Copy-only lists can populate a sparse buffer without any capture work of ours.
   if (g_trace_transfers && data && data->transfers.id)
     g_mesh_registry.Execute(data->transfers, queue->get_native(), static_cast<uint32_t>(queue->get_type()));

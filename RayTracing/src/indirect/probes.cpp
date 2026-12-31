@@ -267,7 +267,7 @@ void Bind(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, D3D12_GPU_
   list->SetComputeRootConstantBufferView(kProbeConstants, constants);
   list->SetComputeRootUnorderedAccessView(kFit, in.fit);
   // The lamps (only Trace reads them, lamp_count of them): a valid view even with none.
-  const auto address = t_view ? t_view->lamps : g_lamps_last;
+  const auto address = LastLamps();
   const auto lamps = address ? address : g_irradiance->GetGPUVirtualAddress();
   list->SetComputeRootShaderResourceView(kLamps, lamps);
   // The screen probes' buffer (only their passes read it): a valid view without them.
@@ -282,10 +282,12 @@ UploadScope::~UploadScope() {
   t_upload = previous;
 }
 ViewBindings CurrentBindings() {
-  return {g_constants_last, g_lamps_last, g_lamps_last ? g_lamps_count_last : 0u};
+  if (t_view) return *t_view;
+  return {g_constants_last, g_lamps_last, g_lamps_last ? g_lamps_count_last : 0u, (g_bounce_flags & 1u) != 0,
+          g_bounce_cleared};
 }
-ViewScope::ViewScope(const ViewBindings& bindings) : previous(t_view) {
-  t_view = &bindings;
+ViewScope::ViewScope(const ViewBindings& bindings) : snapshot(bindings), previous(t_view) {
+  t_view = &snapshot;
 }
 ViewScope::~ViewScope() {
   t_view = previous;
@@ -741,7 +743,7 @@ void SetBounceCache(bool on, bool now, bool age_by_frame) {
 }
 
 bool BounceCacheOn() {
-  return (g_bounce_flags & 1u) != 0;
+  return t_view ? t_view->bounce : (g_bounce_flags & 1u) != 0;
 }
 
 void SetBounceTest(uint32_t bits) {
@@ -812,12 +814,13 @@ bool ReadHealth(Health* out) {
 }
 
 void RecordBounceEmissive(ID3D12GraphicsCommandList* list, const gi::LightInputs& in) {
-  if (!ready() || g_bounce_emissive == nullptr || in.fit == 0 || g_constants_last == 0 || g_bounce_flags == 0 ||
-      !g_bounce_cleared || in.width == 0 || in.height == 0 || in.b.ptr == 0 || !(in.pre_exposure > 0.0f))
+  const auto view = CurrentBindings();
+  if (!ready() || g_bounce_emissive == nullptr || in.fit == 0 || !view.constants || !view.bounce || !view.cleared ||
+      in.width == 0 || in.height == 0 || in.b.ptr == 0 || !(in.pre_exposure > 0.0f))
     return;
   gi::LightInputs p = in;
   p.rays = in.velocity.ptr != 0 ? 1u : 0u;
-  Bind(list, p, g_constants_last, 0);
+  Bind(list, p, view.constants, 0);
   list->SetPipelineState(g_bounce_emissive);
   const uint32_t qw = (in.width + 3u) / 4u;
   const uint32_t qh = (in.height + 3u) / 4u;
@@ -1211,30 +1214,30 @@ ID3D12RootSignature* RootSignature() {
 void RecordWithProbes(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, ID3D12PipelineState* pso,
                       D3D12_GPU_VIRTUAL_ADDRESS out, D3D12_GPU_VIRTUAL_ADDRESS screen, uint32_t groups_x,
                       uint32_t groups_y) {
-  if (!ready() || in.fit == 0 || (t_view ? t_view->constants : g_constants_last) == 0 || pso == nullptr ||
-      groups_x == 0 || groups_y == 0)
+  if (!ready() || in.fit == 0 || CurrentBindings().constants == 0 || pso == nullptr || groups_x == 0 || groups_y == 0)
     return;
-  Bind(list, in, (t_view ? t_view->constants : g_constants_last), out, screen);
+  Bind(list, in, CurrentBindings().constants, out, screen);
   list->SetPipelineState(pso);
   list->Dispatch(groups_x, groups_y, 1);
 }
 
 void RecordGather(ID3D12GraphicsCommandList* list, const gi::LightInputs& in, ID3D12PipelineState* gather,
                   D3D12_GPU_VIRTUAL_ADDRESS out, uint32_t step) {
-  if (!ready() || in.fit == 0 || (t_view ? t_view->constants : g_constants_last) == 0 || in.width == 0 ||
-      in.height == 0 || gather == nullptr || out == 0 || step == 0)
+  if (!ready() || in.fit == 0 || CurrentBindings().constants == 0 || in.width == 0 || in.height == 0 ||
+      gather == nullptr || out == 0 || step == 0)
     return;
   gi::LightInputs g = in;
   g.samples_pitch = step;  // Gather's step (a light constant Gather has no other use for)
-  Bind(list, g, (t_view ? t_view->constants : g_constants_last), out);
+  Bind(list, g, CurrentBindings().constants, out);
   list->SetPipelineState(gather);
   const uint32_t w = (in.width + step / 2 - 1) / step, h = (in.height + step / 2 - 1) / step;  // its pixels
   list->Dispatch((w + 7) / 8, (h + 7) / 8, 1);
 }
 
 D3D12_GPU_VIRTUAL_ADDRESS LastLamps(uint32_t* count) {
-  if (count != nullptr) *count = g_lamps_last != 0 ? g_lamps_count_last : 0;
-  return g_lamps_last;
+  const auto view = CurrentBindings();
+  if (count) *count = view.count;
+  return view.lamps;
 }
 
 }  // namespace ff7rt::probes

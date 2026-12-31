@@ -308,11 +308,12 @@ void NoteSsr(command_list* cmd_list, CommandListData& data) {
 // `clear` 0 or more, its render target 0 cleared to that in its place where the scene fits; the original then
 // suppressed. False, nothing recorded, in a render pass (the predicate's barriers) or without the scene's fit.
 bool ReplaceWhereFits(command_list* cmd_list, const CommandListData& data, const ff7rt::screen::DrawCall& draw,
-                      float clear) {
+                      float clear, bool direct = false) {
   if (data.in_render_pass || !g_fit_ready.load(std::memory_order_relaxed) || (clear >= 0 && data.rtv_count == 0))
     return false;
   auto* list = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());
-  ff7rt::scene_fit::BeginPredicate(list, ff7rt::scene_fit::Run::kWhereNotFits);
+  if (direct) ff7rt::scene_fit::BeginDirectDraw(list);
+  else ff7rt::scene_fit::BeginPredicate(list, ff7rt::scene_fit::Run::kWhereNotFits);
   if (draw.indexed)
     list->DrawIndexedInstanced(draw.index_count, draw.instance_count, draw.first_index, draw.vertex_offset,
                                draw.first_instance);
@@ -322,7 +323,8 @@ bool ReplaceWhereFits(command_list* cmd_list, const CommandListData& data, const
     const float color[4] = {clear, clear, clear, clear};
     list->ClearRenderTargetView(D3D12_CPU_DESCRIPTOR_HANDLE{static_cast<SIZE_T>(data.rtvs[0])}, color, 0, nullptr);
   }
-  ff7rt::scene_fit::EndPredicate(list);
+  if (direct) ff7rt::scene_fit::EndDirectDraw(list);
+  else ff7rt::scene_fit::EndPredicate(list);
   return true;
 }
 
@@ -516,8 +518,14 @@ bool AtLightingDraw(command_list* cmd_list, CommandListData& data, const ff7rt::
                                 data.direct_view.Covers(data.viewports[0].Width, data.viewports[0].Height)
                             ? data.direct_lights
                             : 0u;
-  const bool skip_lamps = (skip & kDirectLamps) != 0, skip_sun = (skip & kDirectSun) != 0;
   if (skip != 0 && !data.direct_judge_asked && !data.in_render_pass) JudgeForLights(cmd_list, data);
+  static_assert(ff7rt::probes::kUploadViews <= ff7rt::scene_fit::kDirectViews);
+  if (skip && !data.in_render_pass && data.direct_bank == UINT32_MAX &&
+      ff7rt::scene_fit::PrepareDirect(reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native()),
+                                      data.probe_bank.bank))
+    data.direct_bank = data.probe_bank.bank;
+  const bool armed = data.direct_bank != UINT32_MAX;
+  const bool skip_lamps = armed && (skip & kDirectLamps), skip_sun = armed && (skip & kDirectSun);
   if ((data.current.local_light || data.current.sun_light) && PathTracedActive()) NoteColour(cmd_list, data);
   if (data.current.sun_projection) {
     NoteAttenuation(cmd_list, data);
@@ -527,7 +535,7 @@ bool AtLightingDraw(command_list* cmd_list, CommandListData& data, const ff7rt::
     // Where ours replace it, the texture starts the frame at 1 (docs/recon.md) until ours write it.
     if (((g_skip_sun_projection.load(std::memory_order_relaxed) && SunOn() && OursRanLately(LightingPass::Sun)) ||
          skip_sun) &&
-        ReplaceWhereFits(cmd_list, data, draw, -1.0f)) {
+        ReplaceWhereFits(cmd_list, data, draw, -1.0f, skip_sun)) {
       ++counters.skipped_sun_projections;
       suppress = true;
     }
@@ -535,7 +543,7 @@ bool AtLightingDraw(command_list* cmd_list, CommandListData& data, const ff7rt::
   }
   if (data.current.local_projection) {
     NoteLocalProjection(cmd_list, data);
-    if (skip_lamps && ReplaceWhereFits(cmd_list, data, draw, -1.0f)) {
+    if (skip_lamps && ReplaceWhereFits(cmd_list, data, draw, -1.0f, true)) {
       ++counters.skipped_local_projections;
       suppress = true;
     }
@@ -591,7 +599,7 @@ bool AtLightingDraw(command_list* cmd_list, CommandListData& data, const ff7rt::
       return true;
     }
     // An unreadable light is absent from our sampling list. Keep the game draw.
-    if (skip_lamps && have_lamp && ReplaceWhereFits(cmd_list, data, draw, -1.0f)) {
+    if (skip_lamps && have_lamp && ReplaceWhereFits(cmd_list, data, draw, -1.0f, true)) {
       data.direct_skipped_lights = true;
       data.local_attenuation_pending = false;
       ++counters.skipped_local_lights;
@@ -605,7 +613,7 @@ bool AtLightingDraw(command_list* cmd_list, CommandListData& data, const ff7rt::
   }
   if (data.current.sun_light) {
     const bool have_sun = NeedsProbes() && NoteSunLight(cmd_list, data);
-    if (skip_sun && have_sun && ReplaceWhereFits(cmd_list, data, draw, -1.0f)) {
+    if (skip_sun && have_sun && ReplaceWhereFits(cmd_list, data, draw, -1.0f, true)) {
       // A recent sun from another list may light probes, but may never
       // replace a direct draw we did not actually suppress.
       data.direct_has_sun = true;
