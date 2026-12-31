@@ -91,6 +91,14 @@ void CheckImage(Gpu& g, UiAlphaPass& pass, UINT width, UINT height, DXGI_FORMAT 
     Check(References(native) == refs, "the temporary native list reference was released");
   }
   Check(restored == before + static_cast<int>(frames), "every successful dispatch requested restoration");
+  // Keep a whole lap unsubmitted, including an output resize. No descriptor can be rewritten.
+  for (uint32_t i = 0; i < npcmotion::dlss_fg::kUiAlphaRingSize; ++i)
+    Check(pass.Dispatch(native, input.Get(), format, previous, width - (i % 2), height, 1) != nullptr,
+          "reserve pending UI alpha slot");
+  Check(!pass.Dispatch(native, input.Get(), format, previous, width, height, 1),
+        "full UI alpha ring declines dispatch");
+  g.Submit();
+  pass.Presented();
   const int skipped_before = skipped;
   auto* held = lists.Acquire(&wrapper, last_bind);
   std::thread([&] { lists.Remove(&proxy, native); }).join();

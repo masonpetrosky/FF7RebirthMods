@@ -186,7 +186,7 @@ def test_combined_ini_migration(load_trace: Path, combined_src: Path) -> None:
         settings = old.read_bytes()
         destination = tmp / "FF7RebirthMods.ini"
         original = destination.read_bytes()
-        for key in ("Limit", "ImportedOldInis"):
+        for key in ("Limit", "Imported_Anisotropic", "ImportedOldInis"):
             destination.write_bytes(original)
             with patch.dict(os.environ, {"FF7R_TRACE_FAIL_KEY": key}):
                 failed = run_trace(load_trace, tmp / f"{key}.txt", [addon])

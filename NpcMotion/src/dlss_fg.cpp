@@ -458,6 +458,12 @@ void MaybeInject8BitUIAlpha(const sl::ViewportHandle& vp, const sl::ResourceTag*
   const bool want_alpha =
       g_preset_b.load() && g_hdr_ui_alpha.load() && g_uir_supported.load() && g_last_uir_sent.load();
   if (!want_alpha) {
+    {
+      std::lock_guard lock(g_tag_mutex);
+      g_scene = {};
+      g_sdr = {};
+      g_ui_sdr_res = nullptr;
+    }
     ClearUIAlphaTagIfActive(vp, cmd_buf);
     return;
   }
@@ -913,7 +919,7 @@ void OnClearRtv(void* d3d12_resource, const float color[4]) {
 
   // Require alpha == 1.0 (transmittance clear) so unrelated (0,0,0,0) 8-bit render targets never overwrite
   // CompositeSDRTexture.
-  if (color[3] < 0.99f) return;
+  if (color[3] < 0.99f || !g_preset_b || !g_hdr_ui_alpha || !g_last_uir_sent) return;
 
   std::lock_guard lock(g_tag_mutex);
   g_sdr = {res,         static_cast<uint32_t>(desc.Width),  desc.Height,

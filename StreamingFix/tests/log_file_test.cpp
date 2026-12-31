@@ -154,6 +154,18 @@ int main() {
          "nor has a process");
   Expect(log_file::PathOf(event).empty(), "nor a path");
 
+  // A later importer can keep the forwarding address even after our call returns.
+  log_file::WriteFileCall retained = nullptr;
+  log_file::WrittenTo(self, [&] {
+    retained = reinterpret_cast<log_file::WriteFileCall>(*slot);
+    InterlockedExchangePointer(slot, real);
+  });
+  Expect(log_file::g_spy.retired && *slot == real, "competing replacement retained");
+  DWORD forwarded = 0;
+  Expect(retained && retained(other, plain.data(), static_cast<DWORD>(plain.size()), &forwarded, nullptr) &&
+             forwarded == plain.size(),
+         "retained spy still forwards");
+  Expect(log_file::WrittenTo(self, [] {}) == nullptr, "no recursive reinstall after replacement");
   CloseHandle(event);
   CloseHandle(overlapped);
   CloseHandle(other);

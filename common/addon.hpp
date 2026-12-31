@@ -194,7 +194,7 @@ inline void DrawOverlay(reshade::api::effect_runtime* runtime) {
 // Missing standalone files are normal. A failed read or write must leave the
 // completion key unset so that the next load can retry the import.
 constexpr int kImportFailed = -2;
-inline int TakeOver(const Part& part, const std::filesystem::path& old) {
+inline int TakeOver(const Part& own, const Part& part, const std::filesystem::path& old) {
   std::error_code ec;
   if (!std::filesystem::exists(old, ec)) return ec ? kImportFailed : -1;
   if (!std::filesystem::is_regular_file(old, ec)) return kImportFailed;
@@ -204,6 +204,11 @@ inline int TakeOver(const Part& part, const std::filesystem::path& old) {
                                                 static_cast<DWORD>(names.size()), old.c_str());
   if (length >= names.size() - 2 || (!length && GetLastError() != ERROR_SUCCESS)) return kImportFailed;
   names.resize(length);
+  // Journal the original destination before each write. On retry leave earlier keys
+  // alone, including edits made after a partial import or failed completion marker.
+  const auto progress = L"Importing_" + part.section;
+  const auto resume = own.ReadIniString(progress.c_str(), L"");
+  bool seeking = !resume.empty();
   int count = 0;
   for (size_t at = 0; at < names.size();) {
     size_t end = names.find(L'\0', at);
@@ -211,15 +216,24 @@ inline int TakeOver(const Part& part, const std::filesystem::path& old) {
     const std::wstring name = names.substr(at, end - at);
     at = end + 1;
     if (name.empty()) continue;
+    const auto prefix = name + L"=";
+    if (seeking && !resume.starts_with(prefix)) continue;
+    const auto original = prefix + part.ReadIniString(name.c_str(), L"");
+    if (original.size() >= 2047) return kImportFailed;
+    if (seeking) {
+      seeking = false;
+      if (resume != original) continue;
+    }
     std::wstring value(2048, L'\0');
     SetLastError(ERROR_SUCCESS);
     const DWORD size = GetPrivateProfileStringW(part.section.c_str(), name.c_str(), L"", value.data(),
                                                 static_cast<DWORD>(value.size()), old.c_str());
     if (size >= value.size() - 1 || (!size && GetLastError() != ERROR_SUCCESS)) return kImportFailed;
+    if (!own.WriteMigrationKey(progress.c_str(), original.c_str())) return kImportFailed;
     if (!part.WriteMigrationKey(name.c_str(), value.c_str())) return kImportFailed;
     ++count;
   }
-  return count;
+  return seeking ? kImportFailed : count;
 }
 
 }  // namespace combined
@@ -251,7 +265,7 @@ inline BOOL CombinedMain(HMODULE module, DWORD reason, LPVOID reserved, Part& ow
         if (take_over) {
           const auto marker = L"Imported_" + part.section;
           const bool done = own.ReadIniInt(marker.c_str(), 0) == 1;
-          int keys = done ? -1 : combined::TakeOver(part, part.folder / old_ini);
+          int keys = done ? -1 : combined::TakeOver(own, part, part.folder / old_ini);
           if (!done && keys != combined::kImportFailed && !own.WriteMigrationKey(marker.c_str(), L"1"))
             keys = combined::kImportFailed;
           if (keys == combined::kImportFailed) {

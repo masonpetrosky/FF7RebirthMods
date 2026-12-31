@@ -8,6 +8,8 @@
 #include <functional>
 #include <future>
 
+#include "recordings.hpp"
+
 struct Job {
   int* dev;
   std::function<void()> work;
@@ -24,6 +26,28 @@ int main() {
       std::_Exit(1);
     }
   };
+  // Compare the actual COM traffic of repeated binds with the original per-bind vector.
+  struct Object final : IUnknown {
+    ULONG refs = 1, adds = 0;
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void**) override { return E_NOINTERFACE; }
+    ULONG STDMETHODCALLTYPE AddRef() override {
+      ++adds;
+      return ++refs;
+    }
+    ULONG STDMETHODCALLTYPE Release() override { return --refs; }
+  } object;
+  {
+    std::vector<Microsoft::WRL::ComPtr<IUnknown>> original;
+    for (unsigned i = 0; i < 10000; ++i) original.emplace_back(&object);
+    check(object.adds == 10000, "one reference per bind before deduplication");
+  }
+  object.adds = 0;
+  {
+    vegfix::Recording use;
+    for (unsigned i = 0; i < 10000; ++i) use.Keep(&object);
+    check(object.adds == 1 && use.objects.size() == 1, "one reference for ten thousand repeated binds");
+  }
+  check(object.refs == 1, "recording releases exactly its own references");
   auto process = [](Job& job) { job.work(); };
   int game = 0, secondary = 0;
   Worker worker(process, 50ms);
