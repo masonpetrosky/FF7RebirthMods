@@ -91,8 +91,7 @@ The writer stages the data, index and pak on the destination volume. It checks t
 index and data length before replacing files, installs the index last and restores
 the previous set on a failed rename. Readers should stay closed during replacement.
 
-Each rename is atomic. The three-file change can still be interrupted by power loss
-or a forced exit. A remaining `.NAME.rollback` folder blocks another replacement.
-Keep copies of both sets before recovery. Restore any old files from that folder to
-their original names, restoring the index last. Verify the set with [verify_mod.py](tools/verify_mod.py)
-before removing the recovery folder or installing anything.
+After an interruption, keep the rollback folder and its receipt intact. With the game closed,
+retry the same output and pack name as described in [publication recovery](docs/perf-testing.md#interrupted-publication).
+The writer preserves a complete replacement or restores its predecessor. Stop for inspection
+if it reports a conflict or invalid receipt. Check the resulting set with [verify_mod.py](tools/verify_mod.py).

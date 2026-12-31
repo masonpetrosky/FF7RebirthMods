@@ -54,9 +54,9 @@ $root = Split-Path -Parent $PSScriptRoot
 Push-Location $root
 try {
   $cpuTests = & "$root\tools\cpu_tests.ps1"
+  $targets = @($cpuTests | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) })
+  $targets += @('frame_limit_test', 'streaming_fix_test', 'resolution_menu_test')
   if ($Build) {
-    $targets = @($cpuTests | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) })
-    $targets += @('frame_limit_test', 'streaming_fix_test', 'resolution_menu_test')
     if (Test-Path -LiteralPath 'third_party/dlss/lib/nvsdk_ngx_s.lib') {
       $targets += @('rr_test', 'rr_frames')
     }
@@ -66,6 +66,13 @@ try {
       Invoke-Step 'build CPU test & Combined targets' { & "$root\build.ps1" @targets }
     } else {
       Invoke-Step 'build CPU test & Combined targets' { & "$root\build.ps1" @targets -Log build\check_fast_build.log }
+    }
+  } else {
+    $ninja = (Select-String -Path build/CMakeCache.txt -Pattern '^CMAKE_MAKE_PROGRAM:[^=]+=(.+)$').Matches.Groups[1].Value
+    if (-not $ninja) { throw 'Missing Ninja configuration. Run check_fast.ps1 -Build.' }
+    $plan = & $ninja -C build -n @targets
+    if ($LASTEXITCODE -or $plan[-1] -ne 'ninja: no work to do.') {
+      throw 'CPU test inputs changed. Run check_fast.ps1 -Build.'
     }
   }
 

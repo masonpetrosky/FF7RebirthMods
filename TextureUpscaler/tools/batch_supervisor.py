@@ -20,9 +20,29 @@ POLL_SECONDS = 30
 GAME = "ff7rebirth_.exe"
 
 
-def game_running() -> bool:
-    out = subprocess.run(["tasklist", "/FI", f"IMAGENAME eq {GAME}", "/NH"], capture_output=True, text=True).stdout
-    return GAME in out.lower()
+def game_running() -> bool | None:
+    try:
+        result = subprocess.run(
+            ["tasklist", "/FI", f"IMAGENAME eq {GAME}", "/NH"], capture_output=True, text=True, timeout=10
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode or not result.stdout.strip():
+        return None
+    return GAME in result.stdout.lower()
+
+
+def stop_batch(batch: subprocess.Popen) -> bool:
+    if batch.poll() is not None:
+        return True
+    try:
+        result = subprocess.run(["taskkill", "/T", "/F", "/PID", str(batch.pid)], capture_output=True, timeout=10)
+        if result.returncode:
+            return batch.poll() is not None
+        batch.wait(timeout=10)
+        return True
+    except (OSError, subprocess.TimeoutExpired):
+        return False
 
 
 def log(path: Path, message: str) -> None:
@@ -32,29 +52,42 @@ def log(path: Path, message: str) -> None:
 
 def main() -> None:
     log_path = Path(sys.argv[1])
-    command = sys.argv[sys.argv.index("--") + 1:]
+    command = sys.argv[sys.argv.index("--") + 1 :]
     batch: subprocess.Popen | None = None
-    last_game_seen = time.time() if game_running() else 0.0
+    # The log-specific stop request belongs to this supervisor, never a process-name search.
+    stop = log_path.with_name(log_path.name + ".stop")
+    last_game_seen = float("-inf")
     log(log_path, f"started; batch runs {IDLE_MINUTES} min after the game closes")
     while True:
-        if game_running():
-            last_game_seen = time.time()
-            if batch and batch.poll() is None:
-                subprocess.run(["taskkill", "/T", "/F", "/PID", str(batch.pid)], capture_output=True)
-                batch.wait()
-                log(log_path, "game started: batch paused")
-            batch = None
-        elif batch is None and time.time() - last_game_seen >= IDLE_MINUTES * 60:
-            log(log_path, "game closed: batch resumed")
-            batch = subprocess.Popen(command, stdout=open(log_path, "a", encoding="utf-8"), stderr=subprocess.STDOUT,
-                                     creationflags=subprocess.CREATE_NO_WINDOW)
+        running = game_running()
         if batch is not None and batch.poll() is not None:
             if batch.returncode == 0:
                 log(log_path, "batch finished")
                 return
             log(log_path, f"batch exited with code {batch.returncode}; retrying after the idle delay")
             batch = None
-            last_game_seen = time.time()
+            last_game_seen = time.monotonic()
+        stopping = stop.exists()
+        if stopping or running is not False:
+            last_game_seen = time.monotonic()
+            if running is None:
+                log(log_path, "game status unavailable, deferring work")
+            if batch is not None and not stop_batch(batch):
+                log(log_path, "could not stop batch, retaining process handle for retry")
+            elif stopping:
+                stop.unlink(missing_ok=True)
+                log(log_path, "stop requested, supervisor exiting")
+                return
+            else:
+                if batch is not None:
+                    log(log_path, "batch paused")
+                batch = None
+        elif batch is None and time.monotonic() - last_game_seen >= IDLE_MINUTES * 60:
+            log(log_path, "game closed: batch resumed")
+            with log_path.open("a", encoding="utf-8") as output:
+                batch = subprocess.Popen(
+                    command, stdout=output, stderr=subprocess.STDOUT, creationflags=subprocess.CREATE_NO_WINDOW
+                )
         time.sleep(POLL_SECONDS)
 
 

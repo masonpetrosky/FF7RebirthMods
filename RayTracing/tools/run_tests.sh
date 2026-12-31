@@ -32,6 +32,10 @@ while [ $i -lt $args_count ]; do
       exit 0
       ;;
     --synthetic) synthetic=1 ;;
+    --part|--part=*)
+      echo "Use --only to select cases. The runner owns --part." >&2
+      exit 2
+      ;;
     --list)
       list_only=1
       ;;

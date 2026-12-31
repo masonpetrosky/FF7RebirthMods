@@ -50,20 +50,23 @@ def box_blur(x: np.ndarray, radius: int) -> np.ndarray:
     """Wrapping box blur over the first two axes, from running sums."""
     for _ in range(2):
         n = len(x)
-        sums = np.cumsum(np.concatenate([x[n - radius - 1:], x, x[:radius]]), axis=0, dtype=np.float64)
-        x = ((sums[2 * radius + 1:] - sums[:n]) / (2 * radius + 1)).astype(np.float32).swapaxes(0, 1)
+        sums = np.cumsum(np.concatenate([x[n - radius - 1 :], x, x[:radius]]), axis=0, dtype=np.float64)
+        x = ((sums[2 * radius + 1 :] - sums[:n]) / (2 * radius + 1)).astype(np.float32).swapaxes(0, 1)
     return x
 
 
 def metrics(old: np.ndarray, new: np.ndarray) -> dict[str, float]:
-    """old: HxWx4 original, new: 2Hx2Wx4 upscale (uint8). Opaque texels only when the original has alpha."""
+    """old: HxWx4 original, new: 2x or 4x upscale (uint8). Opaque texels only when the original has alpha."""
     h, w = old.shape[:2]
     mask = (old[..., 3] >= 128).astype(np.float32)
     if mask.sum() < 16:
         mask[:] = 1
     m3 = mask[..., None]
     o = LINEAR[old[..., :3]]
-    n = LINEAR[new[..., :3]].reshape(h, 2, w, 2, 3).mean(axis=(1, 3))
+    scale = new.shape[0] // h
+    if scale not in (2, 4) or new.shape[:2] != (h * scale, w * scale):
+        raise ValueError("Expected a 2x or 4x texture")
+    n = LINEAR[new[..., :3]].reshape(h, scale, w, scale, 3).mean(axis=(1, 3))
     cover = box_blur(m3, 3) + 1e-6
     err = box_blur((n - o) * m3, 3) / cover
     ref = box_blur(o * m3, 3) / cover
@@ -78,7 +81,7 @@ def metrics(old: np.ndarray, new: np.ndarray) -> dict[str, float]:
 
     go, gn = gradients(o_srgb), gradients(n_srgb)
     grain = (gn.mean() + 0.5) / (go.mean() + 0.5)
-    sharp = ((gn ** 2).mean() + 1) / (gn.mean() + 1) / (((go ** 2).mean() + 1) / (go.mean() + 1))
+    sharp = ((gn**2).mean() + 1) / (gn.mean() + 1) / (((go**2).mean() + 1) / (go.mean() + 1))
     return {"lf": lf, "mad": mad, "grain": float(grain), "sharp": float(sharp)}
 
 
@@ -89,6 +92,7 @@ def suspicion(r: dict) -> float:
 
 def sheet(game: Game, mod: IoStoreReader, rows: list[dict], out: Path, crop: int = 256) -> None:
     from PIL import Image, ImageDraw
+
     tiles = []
     with tempfile.TemporaryDirectory() as t:
         tmp = Path(t)
@@ -96,13 +100,19 @@ def sheet(game: Game, mod: IoStoreReader, rows: list[dict], out: Path, crop: int
             orig = game.load_texture(r["path"])
             o = orig.texture
             zen = ZenPackage(mod.read(chunk_id(orig.package_id, EXPORT_BUNDLE_DATA)))
-            tex = texture.parse(zen.export_data(next(e for e in zen.exports if e.class_index == texture.TEXTURE2D_CLASS)))
+            tex = texture.parse(
+                zen.export_data(next(e for e in zen.exports if e.class_index == texture.TEXTURE2D_CLASS))
+            )
             top = tex.mips[0]
             bulk = mod.read(chunk_id(orig.package_id, BULK_DATA))
-            new = decode(tex.pixel_format, top.width, top.height, bulk[top.offset:top.offset + top.size], tmp)
+            new = decode(tex.pixel_format, top.width, top.height, bulk[top.offset : top.offset + top.size], tmp)
             old = decode(o.pixel_format, o.width, o.height, orig.mip_data(0), tmp)
+
             def gray(a):
-                return Image.fromarray((a[..., :3] * (a[..., 3:] / 255) + 128 * (1 - a[..., 3:] / 255)).astype(np.uint8))
+                return Image.fromarray(
+                    (a[..., :3] * (a[..., 3:] / 255) + 128 * (1 - a[..., 3:] / 255)).astype(np.uint8)
+                )
+
             a = gray(np.asarray(Image.fromarray(old).resize((top.width, top.height), Image.Resampling.BICUBIC)))
             b = gray(new)
             diff = np.abs(np.asarray(a.convert("L"), np.float32) - np.asarray(b.convert("L"), np.float32))
@@ -110,7 +120,7 @@ def sheet(game: Game, mod: IoStoreReader, rows: list[dict], out: Path, crop: int
             best, by, bx = -1.0, 0, 0
             for y in range(0, top.height - c + 1, max(1, c // 2)):
                 for x in range(0, top.width - c + 1, max(1, c // 2)):
-                    v = float(diff[y:y + c, x:x + c].mean())
+                    v = float(diff[y : y + c, x : x + c].mean())
                     if v > best:
                         best, by, bx = v, y, x
             box = (bx, by, bx + c, by + c)
@@ -120,8 +130,11 @@ def sheet(game: Game, mod: IoStoreReader, rows: list[dict], out: Path, crop: int
     draw = ImageDraw.Draw(canvas)
     for i, (r, a, b) in enumerate(tiles):
         x0, y0 = (i % cols) * (2 * crop + 30), (i // cols) * (crop + 22)
-        draw.text((x0 + 2, y0 + 2), f"{i + 1}. {r['path'].rsplit('/', 1)[1]}  lf {r['lf']:.1f}% grain {r['grain']:.2f} "
-                  f"sharp {r['sharp']:.2f}", fill="black")
+        draw.text(
+            (x0 + 2, y0 + 2),
+            f"{i + 1}. {r['path'].rsplit('/', 1)[1]}  lf {r['lf']:.1f}% grain {r['grain']:.2f} sharp {r['sharp']:.2f}",
+            fill="black",
+        )
         canvas.paste(a, (x0, y0 + 18))
         canvas.paste(b, (x0 + crop + 4, y0 + 18))
     canvas.save(out)
@@ -144,8 +157,11 @@ def _pairs(game: Game, mod: IoStoreReader, packages: list[str]):
         tex = texture.parse(zen.export_data(next(e for e in zen.exports if e.class_index == texture.TEXTURE2D_CLASS)))
         top, o = tex.mips[0], orig.texture
         bulk = mod.read(chunk_id(orig.package_id, BULK_DATA))
-        yield (path, (o.pixel_format, o.width, o.height, orig.mip_data(0)),
-               (tex.pixel_format, top.width, top.height, bulk[top.offset:top.offset + top.size]))
+        yield (
+            path,
+            (o.pixel_format, o.width, o.height, orig.mip_data(0)),
+            (tex.pixel_format, top.width, top.height, bulk[top.offset : top.offset + top.size]),
+        )
 
 
 def main(paks: str, utoc: str, out_csv: str, *rest: str) -> None:
@@ -172,12 +188,16 @@ def main(paks: str, utoc: str, out_csv: str, *rest: str) -> None:
         writer.writerows({k: (f"{v:.3f}" if isinstance(v, float) else v) for k, v in r.items()} for r in rows)
     for key in ("lf", "mad", "grain", "sharp"):
         values = np.array([r[key] for r in rows])
-        print(f"{key:6s} median {np.median(values):6.2f}  p95 {np.percentile(values, 95):6.2f}  "
-              f"p99 {np.percentile(values, 99):6.2f}  max {values.max():6.2f}")
+        print(
+            f"{key:6s} median {np.median(values):6.2f}  p95 {np.percentile(values, 95):6.2f}  "
+            f"p99 {np.percentile(values, 99):6.2f}  max {values.max():6.2f}"
+        )
     print(f"{sum(r['suspicion'] > 1 for r in rows)} of {len(rows)} beyond the typical range; most suspicious:")
     for r in rows[:15]:
-        print(f"  {r['suspicion']:5.2f}  lf {r['lf']:5.1f}%  mad {r['mad']:5.1f}  grain {r['grain']:4.2f}  "
-              f"sharp {r['sharp']:4.2f}  {r['path']}")
+        print(
+            f"  {r['suspicion']:5.2f}  lf {r['lf']:5.1f}%  mad {r['mad']:5.1f}  grain {r['grain']:4.2f}  "
+            f"sharp {r['sharp']:4.2f}  {r['path']}"
+        )
     if rest and rest[0] == "--sheet":
         count = int(rest[2]) if len(rest) > 2 else 24
         sheet(game, mod, rows[:count], Path(rest[1]))

@@ -108,6 +108,32 @@ class PublicationTests(unittest.TestCase):
                     self.assertEqual(list(pipeline.write_mod.call_args.args[2]), [("b", cached[1])])
                 self.assertEqual(self.before, self.snapshot())
 
+    def test_exclusions_use_package_identity(self):
+        inventory = self.root / "inventory.csv"
+        excluded = self.root / "excluded"
+        inventory.write_text("path,width,height,format,error\nEnd/Content/Tree_C.uasset,256,256,PF_BC7,\n")
+        excluded.write_text("/Game/tree_C\n")
+        pipeline = Mock()
+        with (
+            patch.dict(sys.modules, {"rebirthtex.pipeline": pipeline}),
+            patch("rebirthtex.game.Game"),
+            self.assertRaisesRegex(SystemExit, "No textures"),
+        ):
+            main(
+                [
+                    "build",
+                    "--paks",
+                    "unused",
+                    "--model",
+                    "test",
+                    "--inventory",
+                    str(inventory),
+                    "--exclude",
+                    str(excluded),
+                ]
+            )
+        pipeline.Pipeline.return_value.process.assert_not_called()
+
     def test_interrupted_stream(self):
         def broken():
             yield from self.chunks

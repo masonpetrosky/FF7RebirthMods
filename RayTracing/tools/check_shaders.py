@@ -25,15 +25,11 @@ HOT_SHADERS = (
     "kLocalShadowPS",
     "kLocalCompositePS",
     "kDirectLightPT",
-    "kLocalDirect",
-    "kLocalDiInitial",
-    "kLocalDiShade",
     "kMeshletClear",
     "kMeshletDecode",
     "kMeshletStart",
     "kMeshletPlace",
     "kMeshletGather",
-    "kGiCalibrate",
     "kGiLevel",
     "kProbeTrace",
     "kProbeBlend",
@@ -48,6 +44,8 @@ HOT_SHADERS = (
     "kPathAdded",
     "kProbePixelExtra",
     "kProbePixelExtra1",
+    "kBounceList",
+    "kMovingUpdate",
     "kBounceUpdate",
     "kBounceEmissive",
     "kReflectRr",
@@ -85,7 +83,16 @@ def analyze_header(header: Path) -> dict[str, Any]:
     ir = text[:endif] if endif != -1 else ""
     body = text[endif:] if endif != -1 else text
     brace = body.find("{")
-    byte_count = len(BYTE_RE.findall(body[brace:])) if brace != -1 else 0
+    payload = bytes(int(token, 16) for token in BYTE_RE.findall(body[brace:])) if brace != -1 else b""
+    byte_count = len(payload)
+    if (
+        not re.search(r"^define void @", ir, re.MULTILINE)
+        or not payload.startswith(b"DXBC")
+        or byte_count < 32
+        or int.from_bytes(payload[24:28], "little") != byte_count
+        or "};" not in body
+    ):
+        raise ValueError(f"{header.name}: missing disassembly or malformed shader container")
 
     allocas: list[tuple[int, str]] = []
     for n_str, ty in ALLOCA_RE.findall(ir):
@@ -167,20 +174,33 @@ def main() -> int:
         print(f"No compiled shaders in {shader_dir}; run build.ps1 or RayTracing/build.ps1 first.", file=sys.stderr)
         return 2
 
+    required = {
+        "NpcMotion": ("kFgExtractUIAlpha", "kRrGuides", "kRrShowGuide"),
+        "VegetationAndHairFix": ("kSoftLight", "kSoftDownsample", "kSoftResolve", "kSoftFinish"),
+    }.get(shader_dir.parent.name, HOT_SHADERS)
+    if not args.patterns:
+        missing = [name for name in required if not (shader_dir / f"{name}.h").is_file()]
+        if missing:
+            print(f"Missing required shaders: {', '.join(missing)}", file=sys.stderr)
+            return 2
     if args.all or args.patterns:
         headers = sorted(shader_dir.glob("k*.h"))
         if args.patterns:
             headers = [h for h in headers if any(p.lower() in h.stem.lower() for p in args.patterns)]
     else:
-        headers = [shader_dir / f"{name}.h" for name in HOT_SHADERS if (shader_dir / f"{name}.h").exists()]
+        headers = [shader_dir / f"{name}.h" for name in required]
 
     if not headers:
         print("No matching shader headers found.", file=sys.stderr)
         return 2
 
-    if not args.patterns and (shader_dir / "kSurveyBaseDecode.h").is_file() and not check_decode_steps(shader_dir):
+    if not args.patterns and required is HOT_SHADERS and not check_decode_steps(shader_dir):
         return 1
-    results = [analyze_header(h) for h in headers]
+    try:
+        results = [analyze_header(h) for h in headers]
+    except ValueError as error:
+        print(error, file=sys.stderr)
+        return 1
     results.sort(key=lambda r: (-r["alloca_bytes"], -r["f64"], -r["insts"]))
     rows: list[tuple[dict[str, Any], list[str], bool]] = []
     failed = False

@@ -80,10 +80,12 @@ def cmd_build(args: argparse.Namespace) -> None:
         packages = select(args.inventory, args.match, args.min_size, args.max_size, args.suffix)
         factors = {}
     if args.exclude:
-        lines = (line.split("#", 1)[0].strip() for line in open(args.exclude, encoding="utf-8"))
-        excluded = {line for line in lines if line}
-        packages = [path for path in packages if path not in excluded]
-        print(f"{len(excluded)} textures excluded by {args.exclude}", flush=True)
+        with open(args.exclude, encoding="utf-8") as source:
+            lines = (line.split("#", 1)[0].strip() for line in source)
+            excluded = {ue_hash(line) for line in lines if line}
+        count = len(packages)
+        packages = [path for path in packages if ue_hash(path) not in excluded]
+        print(f"{count - len(packages)} textures excluded by {args.exclude}", flush=True)
     print(f"{len(packages)} textures selected", flush=True)
     from .pipeline import Pipeline, write_mod
 

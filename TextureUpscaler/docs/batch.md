@@ -26,11 +26,12 @@ $verify = "`"$proj\.venv\Scripts\python.exe`" tools\verify_mod.py `"$paks`" work
 Start-Process python -ArgumentList @('tools\batch_supervisor.py', 'work\full.log', '--', 'cmd', '/c', "$build && $verify") -WorkingDirectory $proj -WindowStyle Hidden
 ```
 
-Progress and the supervisor's pause/resume events go to `work\full.log`. To stop everything:
+Give each supervisor its own log path. To stop the example batch, create its stop file
+from the project folder. The supervisor checks it on each poll and stops its own child tree.
+Wait for the exit entry in the log before starting a new supervisor with that log path.
 
 ```powershell
-Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'batch_supervisor|rebirthtex build|verify_mod' } |
-    ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+New-Item -ItemType File -Path work\full.log.stop
 ```
 
 On an RTX 5070 Ti a 1024 px texture takes about 6.4 s with the PBRify DAT model.
