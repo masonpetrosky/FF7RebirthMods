@@ -589,6 +589,8 @@ void Manager::Impl::FinishExecute(ID3D12CommandQueue* queue, Submission* pending
     auto& record = slots_[slot];
     if (record.views && settings_.inspect_views) settings_.inspect_views->Submit(*record.views);
     if (record.views && settings_.wind_views) settings_.wind_views->Submit(*record.views);
+    if (record.upload_bank < published_uploads_.size() && !published_uploads_[record.upload_bank])
+      published_uploads_[record.upload_bank] = record.use;
     record.state = SlotState::kSubmitted;
     record.queue = queue;
     record.submit_order = next_submit_order_++;

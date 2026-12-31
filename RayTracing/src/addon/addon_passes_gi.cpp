@@ -16,7 +16,7 @@
 namespace ff7rt::addon {
 
 namespace {
-SceneInputs<ff7rt::gi::LightInputs> water_inputs;
+SceneInputs<WaterInputs> water_inputs;
 std::atomic<uint32_t> g_since_cut{255};
 std::atomic<bool> g_new_shot{false};
 std::mutex camera_mutex;
@@ -271,7 +271,7 @@ uint32_t CutAge() {
 bool NewShot() {
   return g_new_shot.load(std::memory_order_relaxed);
 }
-ff7rt::gi::LightInputs RecentWaterInputs() {
+WaterInputs RecentWaterInputs() {
   return water_inputs.Read(g_presents.load(std::memory_order_relaxed), lighting::kPresentsLately);
 }
 void ResetIndirectHistory() {
@@ -518,10 +518,11 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
   if (data.direct_pending) data.ClearDirectView();
   data.reflections_pending = data.reflections_skip_rays = false;
   data.reflection_source.Reset();
+  data.reflections_in = {};
   struct AbortView {
     CommandListData& data;
     ~AbortView() {
-      data.probe_bank = UINT32_MAX;
+      data.probe_bank = {};
       if (!data.direct_pending) data.ClearDirectView();
     }
   } cleanup{data};
@@ -531,7 +532,7 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
     NoteGiSkip("all probe upload slots are in flight");
     return false;
   }
-  ff7rt::probes::UploadScope upload(data.probe_bank);
+  ff7rt::probes::UploadScope upload(data.probe_bank.bank);
   const Timer timer(kCbLight, kLightSampleGi);
   GiStepClock steps;
   device* dev = cmd_list->get_device();
@@ -834,6 +835,7 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
     steps.Done(kGiPixels);
     // Stage 6: our reflections' inputs kept for the composite's dispatch (AtComposite), where their passes run after
     // the game's SSR draw, whose bindings give the game's motion vectors.
+    data.probe_bindings = ff7rt::probes::CurrentBindings();
     if (reflections_ready) {
       ff7rt::reflections::Settings reflect;
       reflect.shared_depth = shared_depth;
@@ -848,7 +850,7 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
       data.reflections_pending = true;
       data.reflections_in = in;
       data.reflections_settings = reflect;
-      water_inputs.Publish(in, g_presents.load(std::memory_order_relaxed));
+      water_inputs.Publish({in, data.probe_bindings, data.probe_bank}, g_presents.load(std::memory_order_relaxed));
     }
     // Stage 7 (PathTraced): initialize direct_light at SampleGI's view size; if we skipped the game's light draws in
     // this list, schedule DirectLightPT for AtComposite (after SSR provides motion vectors).
@@ -860,7 +862,6 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
       data.direct_frame = data.view_frame;
       data.direct_cut = g_new_shot.load(std::memory_order_relaxed);
     }
-    data.probe_bindings = ff7rt::probes::CurrentBindings();
     ff7rt::probes::RecordEnd(list);
     ff7rt::gi::RecordEnd(list);
     g_manager.AtPassDone(list, &data.work);

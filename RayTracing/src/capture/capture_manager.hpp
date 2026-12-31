@@ -318,7 +318,12 @@ class Manager {
   bool base_surveys_wanted() const;
   bool AtChainDispatch(ID3D12GraphicsCommandList* list, ListWork* work, const survey::GameBindings& game);
 
-  uint32_t ReserveUpload(ListWork* work, uint32_t banks);
+  struct Upload {
+    uint32_t bank = UINT32_MAX;
+    uint64_t generation = 0;
+  };
+  Upload ReserveUpload(ListWork* work, uint32_t banks);
+  bool RetainUpload(ListWork* work, Upload upload);
   bool WantsDraws() const;
   bool WantsNonCasters() const;
   void SetWantNonCasterProps(bool want);

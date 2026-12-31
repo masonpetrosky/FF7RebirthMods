@@ -504,9 +504,13 @@ bool AtWaterDrawImpl(command_list* cmd_list, CommandListData& data, void (*issue
   std::string why;
   if (!CanRestore(*layouts, data.graphics, &why, "graphics")) return skip(why);
 
+  auto bindings = data.probe_bindings;
   ff7rt::gi::LightInputs water_in = data.reflections_in;
   if (water_in.tlas == 0 || water_in.fit == 0 || water_in.width == 0 || water_in.height == 0) {
-    water_in = RecentWaterInputs();
+    const auto recent = RecentWaterInputs();
+    if (!g_manager.RetainUpload(&data.work, recent.upload)) return skip("probe upload unavailable for water");
+    water_in = recent.light;
+    bindings = recent.bindings;
   }
   if (water_in.tlas == 0 || water_in.fit == 0 || water_in.width == 0 || water_in.height == 0)
     return skip("no frame scene / reflections inputs yet");
@@ -550,6 +554,7 @@ bool AtWaterDrawImpl(command_list* cmd_list, CommandListData& data, void (*issue
   // Pass 2: WaterReflectCS -> trace 1 coherent ray per water pixel against our TLAS + sun/lamps/cascades/emissives.
   const uint32_t capture_test = g_capture_test.load(std::memory_order_relaxed);
   const uint32_t water_test = ((capture_test >> 13) & 7u) | (capture_test & 48u) | ((capture_test & 1u) << 3);
+  const ff7rt::probes::ViewScope view_bindings(bindings);
   ff7rt::water::RecordTrace(list, water_target, water_in, g_emissive_reflections.load(std::memory_order_relaxed),
                             water_test);
 

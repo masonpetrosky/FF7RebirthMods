@@ -135,7 +135,54 @@ uint32_t FirstArray(PassKind kind) {
 
 }  // namespace
 
+// Exercise the production queue lifecycle without the captured Kalm scene files.
+static int UploadLifetime() {
+  ff7rt::test::Gpu gpu;
+  if (!gpu.Init(true, true)) return 2;
+  ff7rt::test::Checks check;
+  ff7rt::capture::Manager manager;
+  for (int cycle = 0; cycle < 2; ++cycle) {
+    std::string error;
+    if (!manager.Initialize(gpu.device, ff7rt::test::FakeSettings(), &error)) {
+      std::printf("manager: %s\n", error.c_str());
+      return 1;
+    }
+    {
+      ff7rt::capture::ListWork producer, consumer, other;
+      const auto first = manager.ReserveUpload(&producer, 1);
+      check(first.generation && !manager.RetainUpload(&consumer, first), "unsubmitted probe upload exposed");
+      manager.AtReset(&producer);
+      const auto next = manager.ReserveUpload(&other, 1);
+      check(next.generation && next.generation != first.generation && !manager.RetainUpload(&consumer, first),
+            "stale probe generation accepted");
+      ff7rt::capture::Submission pending;
+      manager.AtExecute(gpu.queue(), &other, &pending);
+      manager.AtPresent();
+      check(!manager.RetainUpload(&consumer, next), "probe published before native submission");
+      gpu.Run([](ID3D12GraphicsCommandList*) {});
+      manager.FinishExecute(gpu.queue(), &pending);
+      check(manager.RetainUpload(&consumer, next), "submitted probe bank inaccessible");
+      manager.AtPresent();
+      gpu.WaitIdle();
+      manager.AtPresent();
+      check(!manager.ReserveUpload(&producer, 1).generation, "water consumer lost its bank on producer retirement");
+      manager.AtReset(&consumer);
+      check(manager.ReserveUpload(&producer, 1).generation && !manager.RetainUpload(&consumer, next),
+            "bank reuse did not invalidate the old view");
+      manager.AtReset(&producer);
+    }
+
+    manager.Shutdown();
+    manager.Shutdown();
+  }
+  const auto errors = gpu.DebugErrors();
+  std::printf("upload lifetime, two device-state cycles: %d failures, %llu GPU errors\n", check.wrong,
+              static_cast<unsigned long long>(errors));
+  return check.wrong || errors ? 1 : 0;
+}
+
 int main(int argc, char** argv) {
+  if (argc == 2 && std::string(argv[1]) == "--upload-lifetime") return UploadLifetime();
   // Two actors can wear the same mesh with distinct cutouts. Prop instances share one mask.
   ff7rt::capture::DrawRecord mask_a{};
   mask_a.section = 17;

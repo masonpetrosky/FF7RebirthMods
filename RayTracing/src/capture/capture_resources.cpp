@@ -446,6 +446,7 @@ void Manager::Impl::Shutdown() {
   batch_upload_bytes_ = nullptr;
   section_root_ = nullptr;
   section_reset_pso_ = section_finalize_pso_ = nullptr;
+  published_uploads_ = {};
   preparing_ = 0;
   check_recorded_ = false;
   check_frame_bytes_ = 0;

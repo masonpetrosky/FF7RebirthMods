@@ -23,6 +23,10 @@ completion releases [the slot](../src/capture/capture_slots.hpp) and its staging
 | Sky, lamp and fit readbacks | [Completion markers](../../common/gpu_markers.hpp) | [Visible sky](../tests/shown_sky_checks.hpp) |
 | Capture frames and metadata | [Recorder and writer](../src/gpu/frame_capture.cpp) | [Capture sequence tests](../tests/frame_capture_test.cpp) |
 
+With the game closed, run `./build/manager_test.exe --upload-lifetime` from the RayTracing
+directory for a capture-free check of upload generations, submission, a water consumer
+that outlives its producer and repeated initialization and shutdown.
+
 A marker written by a discarded command list never completes. Its slot stays occupied until
 teardown. For new work that must recover capacity on reset, use the submission records above.
 

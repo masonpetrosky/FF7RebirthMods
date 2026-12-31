@@ -813,7 +813,12 @@ inline ID3D12Resource* LevelShadowMap() {
 
 // Ray-traced water reflections (water.hpp, water_patch.hpp).
 inline std::atomic<bool> g_water_ready{false};
-ff7rt::gi::LightInputs RecentWaterInputs();
+struct WaterInputs {
+  ff7rt::gi::LightInputs light;
+  ff7rt::probes::ViewBindings bindings;
+  ff7rt::capture::Manager::Upload upload;
+};
+WaterInputs RecentWaterInputs();
 void ResetIndirectHistory();
 
 // DLSS Ray Reconstruction's subsurface guide (sss_guide.hpp), made right after the game's subsurface recombine draw

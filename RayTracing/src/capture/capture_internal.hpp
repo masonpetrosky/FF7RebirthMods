@@ -911,6 +911,8 @@ struct Manager::Impl {
   bool env_origin_read_ = false;
   uint64_t env_base_frame_ = kNoFrame;
   bool env_drawn_ = true;  // whether the last scene at a light's draw held it (a note when that changes)
+  // Publish a bank for other lists only after its writer submits.
+  std::array<uint64_t, 64> published_uploads_{};
   uint32_t preparing_ = 0;
   uint64_t slot_uses_ = 0;
   // Whether a scene slot's list has been submitted: its use has moved past kRecorded (or the slot was reused).

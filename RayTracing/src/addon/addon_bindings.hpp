@@ -253,10 +253,10 @@ struct __declspec(uuid("3f8c2b6e-91d4-4a7e-b5c0-6e2d8a4f1c97")) CommandListData 
   ff7rt::reflections::Settings reflections_settings;
   // Stage 7 item 3 (PathTraced): whether we skipped light draws under ReplaceWhereFits, and pending direct_light pass
   // inputs for AtComposite (reads G-buffer/AO/ThinFilm/OutTextureColor directly from Composite's own bound heap).
-  uint32_t probe_bank = UINT32_MAX;
+  ff7rt::capture::Manager::Upload probe_bank;
   bool ReserveProbes() {
-    if (probe_bank == UINT32_MAX) probe_bank = g_manager.ReserveUpload(&work, ff7rt::probes::kUploadViews);
-    return probe_bank != UINT32_MAX;
+    if (!probe_bank.generation) probe_bank = g_manager.ReserveUpload(&work, ff7rt::probes::kUploadViews);
+    return probe_bank.generation != 0;
   }
   ff7rt::probes::ViewBindings probe_bindings;
   ff7rt::direct_light::Ticket direct_ticket;

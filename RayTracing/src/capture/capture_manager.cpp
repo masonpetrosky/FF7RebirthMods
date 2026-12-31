@@ -598,9 +598,9 @@ bool Manager::Initialize(ID3D12Device* device, const Settings& settings, std::st
 void Manager::Shutdown() {
   impl_->Shutdown();
 }
-uint32_t Manager::ReserveUpload(ListWork* work, uint32_t banks) {
+Manager::Upload Manager::ReserveUpload(ListWork* work, uint32_t banks) {
   std::lock_guard lock(impl_->mutex_);
-  if (!impl_->readback_bytes_ || banks > 64) return UINT32_MAX;
+  if (!impl_->readback_bytes_ || banks > impl_->published_uploads_.size()) return {};
   uint64_t used = 0;
   for (const auto& owner : impl_->slots_)
     if (owner.state != SlotState::kFree && owner.upload_bank < banks) used |= 1ull << owner.upload_bank;
@@ -610,9 +610,24 @@ uint32_t Manager::ReserveUpload(ListWork* work, uint32_t banks) {
     if (index == Impl::kSlots) break;
     impl_->slots_[index].upload_bank = bank;
     work->records.push_back(index);
-    return bank;
+    impl_->published_uploads_[bank] = 0;
+    return {bank, impl_->slots_[index].use};
   }
-  return UINT32_MAX;
+  return {};
+}
+
+bool Manager::RetainUpload(ListWork* work, Upload upload) {
+  std::lock_guard lock(impl_->mutex_);
+  if (!upload.generation || upload.bank >= impl_->published_uploads_.size() ||
+      impl_->published_uploads_[upload.bank] != upload.generation)
+    return false;
+  for (auto index : work->records)
+    if (impl_->slots_[index].upload_bank == upload.bank) return true;
+  const auto index = impl_->AllocateSlot(Purpose::kScene);
+  if (index == Impl::kSlots) return false;
+  impl_->slots_[index].upload_bank = upload.bank;
+  work->records.push_back(index);
+  return true;
 }
 bool Manager::Wants(PassKind kind) const {
   return impl_->wants_[static_cast<int>(kind)].load(std::memory_order_relaxed);
