@@ -299,6 +299,16 @@ uint32_t Manager::Impl::RecordScene(ID3D12GraphicsCommandList* list, ListWork* w
     *why = "no free table region (the GPU is far behind)";
     return kSceneRegions;
   }
+  uint32_t region = scene_next_;
+  for (uint32_t attempt = 0;; ++attempt) {
+    if (attempt == kSceneRegions) {
+      *why = "all scene regions await submission";
+      return kSceneRegions;
+    }
+    const auto& old = scenes_[region];
+    if (old.record >= slots_.size() || Submitted(old.record, old.record_use)) break;
+    region = (region + 1) % kSceneRegions;
+  }
   ID3D12GraphicsCommandList4* list4 = nullptr;
   const auto builder = work->scene_builder;
   if (builder.build == nullptr && FAILED(list->QueryInterface(IID_PPV_ARGS(&list4)))) {
@@ -315,8 +325,7 @@ uint32_t Manager::Impl::RecordScene(ID3D12GraphicsCommandList* list, ListWork* w
   free_table_regions_.pop_back();
   slots_[slot].table_region = tr;
   work->records.push_back(slot);
-  const uint32_t region = scene_next_;
-  scene_next_ = (scene_next_ + 1) % kSceneRegions;
+  scene_next_ = (region + 1) % kSceneRegions;
   const uint32_t timing = BeginTiming(list);
   const uint32_t first = region * scene_capacity_;
   const uint32_t environment = RecordEnvironment(list, work, view, globals, origin, region, slot);

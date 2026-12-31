@@ -136,6 +136,12 @@ struct DrawRecord {
   bool stage_reused = false;
 };
 
+// List uploads must be prepared before ExecuteCommandLists, retirement must wait for its return.
+struct Submission {
+  std::vector<uint32_t> records;
+  bool check_sampled = false;
+};
+
 // Per-command-list capture bookkeeping (stored in ReShade private data or test harness).
 struct ListWork {
   // The live add-on records the scene TLAS through ReShade. The standalone replay tools have
@@ -326,7 +332,8 @@ class Manager {
   // Records pending surveys/cuts/BLASes/readbacks at list close; ends by returning our buffers to COMMON.
   void AtClose(ID3D12GraphicsCommandList* list, ListWork* work);
   void ReturnToCommon(ID3D12GraphicsCommandList* list, ListWork* work);
-  void AtExecute(ID3D12CommandQueue* queue, ListWork* work);
+  void AtExecute(ID3D12CommandQueue* queue, ListWork* work, Submission* pending = nullptr);
+  void FinishExecute(ID3D12CommandQueue* queue, Submission* pending);
   void AtReset(ListWork* work);
   void AtPresent(const float* to_sun = nullptr);
   void RequestCheck();

@@ -9,6 +9,7 @@
 
 #include <mutex>
 
+#include "common/gpu_markers.hpp"
 #include "dlss_fg.hpp"
 #include "kFgExtractUIAlpha.h"
 
@@ -16,9 +17,7 @@ namespace npcmotion::dlss_fg {
 
 using Microsoft::WRL::ComPtr;
 
-// GPU resources for extracting 8-bit R8_UNORM UIAlpha from CompositeSDRTexture (4-deep ring for 2x-4x FG frames in
-// flight).
-constexpr uint32_t kUiAlphaRingSize = 4;
+constexpr uint32_t kUiAlphaRingSize = ff7r::gpu::Completion::kSlots;
 constexpr uint32_t kUiAlphaSources = 3;                        // CompositeSDRTexture, the UI, the scene
 constexpr uint32_t kUiAlphaDescriptors = kUiAlphaSources + 1;  // and the UAV
 
@@ -41,7 +40,29 @@ struct UiAlphaPass {
   D3D12_RESOURCE_STATES ring_state[kUiAlphaRingSize] = {};
   uint32_t width = 0;
   uint32_t height = 0;
-  uint32_t slot = 0;
+  ff7r::gpu::Markers markers;
+  struct Use {
+    ComPtr<ID3D12Resource> output, sdr, ui, scene;
+    ComPtr<ID3D12RootSignature> root;
+    ComPtr<ID3D12PipelineState> pipeline;
+    ComPtr<ID3D12DescriptorHeap> descriptors;
+    bool until_present = false;
+  } uses[kUiAlphaRingSize];
+
+  void Presented() {
+    std::lock_guard lock(mutex);
+    markers.Poll();
+    for (uint32_t i = 0; i < kUiAlphaRingSize; ++i) {
+      uses[i].until_present = false;
+      if (!markers.progress.pending[i]) uses[i] = {};
+    }
+  }
+
+  void Shutdown() {
+    Reset();
+    markers = {};
+    for (auto& use : uses) use = {};
+  }
   bool failed = false;
 
   void Reset() {
@@ -144,7 +165,7 @@ struct UiAlphaPass {
   // With the HDR10 UI and the scene without it (both or neither) the opacity is the one for mixing in their codes.
   ID3D12Resource* Dispatch(void* cmd_in, ID3D12Resource* ui_sdr, DXGI_FORMAT sdr_fmt, D3D12_RESOURCE_STATES sdr_state,
                            uint32_t w, uint32_t h, uint32_t invert_alpha, UiAlphaSource ui = {},
-                           UiAlphaSource scene = {}) {
+                           UiAlphaSource scene = {}, bool until_present = false) {
     std::lock_guard lock(mutex);
     ComPtr<ID3D12GraphicsCommandList> held;
     if (begin_dispatch) held.Attach(static_cast<ID3D12GraphicsCommandList*>(begin_dispatch(cmd_in)));
@@ -161,11 +182,25 @@ struct UiAlphaPass {
     if (!cmd) return nullptr;
     ComPtr<ID3D12Device> dev;
     if (FAILED(cmd->GetDevice(IID_PPV_ARGS(&dev))) || !dev) return nullptr;
-    if (!Ensure(dev.Get(), w, h)) return nullptr;
-
-    const uint32_t idx = slot;
-    slot = (slot + 1) % kUiAlphaRingSize;
+    for (auto* source : {ui_sdr, ui.texture, scene.texture}) {
+      ComPtr<ID3D12Device> owner;
+      if (source && (FAILED(source->GetDevice(IID_PPV_ARGS(&owner))) || owner.Get() != dev.Get())) return nullptr;
+    }
+    markers.Poll();
+    if (device && device != dev.Get()) {
+      if (markers.progress.outstanding) return nullptr;
+      for (const auto& use : uses)
+        if (use.until_present) return nullptr;
+      Shutdown();
+    }
+    const auto next = markers.progress.Next();
+    if (!next) return nullptr;
+    const uint32_t idx = (next - 1) % kUiAlphaRingSize;
+    if (uses[idx].until_present || !Ensure(dev.Get(), w, h)) return nullptr;
+    ff7r::gpu::MarkRecording recording;
+    if (!recording.Begin(markers, cmd)) return nullptr;
     ID3D12Resource* dst = ring[idx].Get();
+    uses[idx] = {dst, ui_sdr, ui.texture, scene.texture, root_sig, pso, heap, until_present};
 
     // This slot's SRVs: CompositeSDRTexture and, for the HDR10 mix, the UI and the scene (else null views).
     const bool hdr_mix = ui.texture && scene.texture;

@@ -650,6 +650,9 @@ bool SoftEdges::Finish(ID3D12GraphicsCommandList* cmd, ID3D12Resource* scene, D3
     next_table_ = finish_table_;
     use->Keep(mixed_);
     use->Keep(drawn_);
+    use->Keep(levels_[0]);
+    use->Keep(id_levels_[0]);
+    if (history_valid_) use->Keep(history_[history_written_][kHistoryTextures - 1]);
   }
   unfinished_ = nullptr;
   constexpr auto kRead = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;

@@ -109,7 +109,7 @@ target_link_libraries(dynamic_fg_test PRIVATE d3d12 dxgi dxguid)
 
 # The HDR UI pass with real command lists and synthetic textures, independent of the game's Streamline version.
 add_executable(fg_ui_alpha_test tests/fg_ui_alpha_test.cpp ${SHADER_DIR}/kFgExtractUIAlpha.h)
-target_include_directories(fg_ui_alpha_test PRIVATE src ${SHADER_DIR})
+target_include_directories(fg_ui_alpha_test PRIVATE src .. ${SHADER_DIR})
 target_include_directories(fg_ui_alpha_test SYSTEM PRIVATE ${DLSS_SDK_DIR}/include)
 target_link_libraries(fg_ui_alpha_test PRIVATE d3d12 dxgi dxguid)
 

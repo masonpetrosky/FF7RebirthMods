@@ -49,7 +49,9 @@ ID3D12GraphicsCommandList4* Manager::Impl::OpenOwnList(OwnList* own, ID3D12Comma
   const uint32_t a = own->next;
   if (own->queues[a] != nullptr) {  // its last list still on the GPU
     const auto q = queues_.find(own->queues[a]);
-    if (q != queues_.end() && q->second.fence->GetCompletedValue() < own->values[a]) return nullptr;
+    if (q == queues_.end() || !q->second.fence) return nullptr;
+    const auto value = q->second.fence->GetCompletedValue();
+    if (value == UINT64_MAX || value < own->values[a]) return nullptr;
   }
   Queue& q = queues_[queue];
   if (q.frequency == 0 && FAILED(queue->GetTimestampFrequency(&q.frequency))) q.frequency = 0;
@@ -492,7 +494,7 @@ void Manager::Impl::ReturnToCommon(ID3D12GraphicsCommandList* list, ListWork* wo
   if (count != 0) list->ResourceBarrier(count, barriers);
 }
 
-void Manager::Impl::AtExecute(ID3D12CommandQueue* queue, ListWork* work) {
+void Manager::Impl::AtExecute(ID3D12CommandQueue* queue, ListWork* work, Submission* pending) {
   std::lock_guard lock(mutex_);
   const CpuTimer cpu(&stats_.cpu_ns[kCpuSubmit]);
   // Stage 2, frames and views by the View's contents: the scenes recorded in this list take their characters and props
@@ -556,28 +558,32 @@ void Manager::Impl::AtExecute(ID3D12CommandQueue* queue, ListWork* work) {
     memcpy(env_origin_, work->depth.origin, sizeof(env_origin_));
     env_base_frame_ = frame_;
   }
-  if (work->check_sampled && pending_check_.sampled) {
+  for (const auto slot : work->records) SubmitMeshletList(slot);
+  pending->records.swap(work->records);
+  pending->check_sampled = work->check_sampled;
+  work->Clear();
+}
+
+void Manager::Impl::FinishExecute(ID3D12CommandQueue* queue, Submission* pending) {
+  std::lock_guard lock(mutex_);
+  if (pending->check_sampled && pending_check_.sampled) {
     pending_check_.queue = queue;
     pending_check_.submitted_frame = frame_;
   }
-  if (!work->records.empty()) {
-    for (const uint32_t slot : work->records) SubmitMeshletList(slot);
-    Queue& q = queues_[queue];
-    if (q.frequency == 0 && FAILED(queue->GetTimestampFrequency(&q.frequency))) q.frequency = 0;
-    if (q.fence == nullptr && FAILED(device_->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&q.fence)))) {
-      for (const uint32_t slot : work->records) slots_[slot].state = SlotState::kFree;
-    } else {
-      for (const uint32_t slot : work->records) {
-        if (slots_[slot].views && settings_.inspect_views) settings_.inspect_views->Submit(*slots_[slot].views);
-        if (slots_[slot].views && settings_.wind_views) settings_.wind_views->Submit(*slots_[slot].views);
-        slots_[slot].state = SlotState::kSubmitted;
-        slots_[slot].queue = queue;
-        slots_[slot].submit_order = next_submit_order_++;
-        q.submitted.push_back(slot);
-      }
-    }
+  pending->check_sampled = false;
+  if (pending->records.empty()) return;
+  Queue& q = queues_[queue];
+  if (q.frequency == 0 && FAILED(queue->GetTimestampFrequency(&q.frequency))) q.frequency = 0;
+  for (const auto slot : pending->records) {
+    auto& record = slots_[slot];
+    if (record.views && settings_.inspect_views) settings_.inspect_views->Submit(*record.views);
+    if (record.views && settings_.wind_views) settings_.wind_views->Submit(*record.views);
+    record.state = SlotState::kSubmitted;
+    record.queue = queue;
+    record.submit_order = next_submit_order_++;
+    q.submitted.push_back(slot);
   }
-  work->Clear();
+  pending->records.clear();
 }
 
 void Manager::Impl::SubmitKept(uint64_t serial, uint64_t view_key, ID3D12CommandQueue* queue) {

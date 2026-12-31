@@ -442,7 +442,13 @@ void Manager::Impl::Shutdown() {
   places_frame_ = kNoFrame;
   batch_upload_ = nullptr;
   batch_upload_bytes_ = nullptr;
+  section_root_ = nullptr;
+  section_reset_pso_ = section_finalize_pso_ = nullptr;
+  check_recorded_ = false;
+  check_frame_bytes_ = 0;
+  draw_prebuilds_.clear();
   draws::Shutdown();
+  capture::Shutdown();
   ReleaseOwnList(&check_own_);
   ReleaseOwnList(&batch_own_);
   device5_ = nullptr;

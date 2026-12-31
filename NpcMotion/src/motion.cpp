@@ -19,6 +19,7 @@
 
 #include <windows.h>
 #include <d3d12.h>
+#include <wrl/client.h>
 
 #include <algorithm>
 #include <cmath>
@@ -87,9 +88,9 @@ struct __declspec(uuid("9b5d3c21-7e64-4f0a-8c1d-2a6e9f4b7d38")) CommandListData 
   // Full state for RestoreCmdListState:
   ID3D12GraphicsCommandList* native_list = nullptr;
   ID3D12PipelineState* last_pso = nullptr;
-  ID3D12DescriptorHeap* srv_heap = nullptr;
+  Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> srv_heap;
   uint64_t srv_start = 0, srv_end = 0;
-  ID3D12DescriptorHeap* smp_heap = nullptr;
+  Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> smp_heap;
   uint64_t smp_start = 0, smp_end = 0;
   BoundStage gfx, cmp;
 };
@@ -98,10 +99,6 @@ CommandListData* DataOf(command_list* cmd_list) {
 }
 
 CommandLists g_cmd_map;
-std::atomic<ID3D12DescriptorHeap*> g_global_srv_heap{nullptr};
-std::atomic<ID3D12DescriptorHeap*> g_global_smp_heap{nullptr};
-std::atomic<uint32_t> g_srv_desc_inc{0};
-std::atomic<uint32_t> g_smp_desc_inc{0};
 thread_local CommandLists::Key t_last_cmd;
 thread_local bool t_in_uialpha = false;
 
@@ -122,37 +119,34 @@ void TrackHeapOfTable(device* dev, CommandListData* data, descriptor_table table
   const D3D12_DESCRIPTOR_HEAP_DESC d = h->GetDesc();
   const uint64_t start = h->GetGPUDescriptorHandleForHeapStart().ptr;
   if (d.Type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV) {
-    uint32_t inc = g_srv_desc_inc.load(std::memory_order_relaxed);
-    if (inc == 0) {
-      auto* d3d = reinterpret_cast<ID3D12Device*>(dev->get_native());
-      if (d3d) {
-        inc = d3d->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-        g_srv_desc_inc.store(inc, std::memory_order_relaxed);
-      }
-    }
+    auto* d3d = reinterpret_cast<ID3D12Device*>(dev->get_native());
+    if (!d3d) return;
+    const auto inc = d3d->GetDescriptorHandleIncrementSize(d.Type);
     data->srv_heap = h;
     data->srv_start = start;
     data->srv_end = start + uint64_t{d.NumDescriptors} * inc;
-    g_global_srv_heap.store(h, std::memory_order_relaxed);
   } else if (d.Type == D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER) {
-    uint32_t inc = g_smp_desc_inc.load(std::memory_order_relaxed);
-    if (inc == 0) {
-      auto* d3d = reinterpret_cast<ID3D12Device*>(dev->get_native());
-      if (d3d) {
-        inc = d3d->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
-        g_smp_desc_inc.store(inc, std::memory_order_relaxed);
-      }
-    }
+    auto* d3d = reinterpret_cast<ID3D12Device*>(dev->get_native());
+    if (!d3d) return;
+    const auto inc = d3d->GetDescriptorHandleIncrementSize(d.Type);
     data->smp_heap = h;
     data->smp_start = start;
     data->smp_end = start + uint64_t{d.NumDescriptors} * inc;
-    g_global_smp_heap.store(h, std::memory_order_relaxed);
   }
+}
+
+uint64_t RecordingSerial(void* cmd_buf) {
+  const auto read = g_cmd_map.Find(cmd_buf, t_last_cmd);
+  return read.data ? read.data->key.serial : 0;
 }
 
 void* BeginUiAlphaDispatch(void* cmd_buf) {
   t_in_uialpha = true;
-  return g_cmd_map.Acquire(cmd_buf, t_last_cmd);
+  const auto read = g_cmd_map.Find(cmd_buf, t_last_cmd);
+  auto* data = read.data;
+  if (!data || !data->srv_heap || !data->smp_heap || !data->native_list) return nullptr;
+  data->native_list->AddRef();
+  return data->native_list;
 }
 
 void EndUiAlphaDispatch(void* cmd_buf, void* unwrapped_cmd) {
@@ -167,8 +161,8 @@ void EndUiAlphaDispatch(void* cmd_buf, void* unwrapped_cmd) {
 
   ID3D12DescriptorHeap* heaps[2] = {};
   UINT n_heaps = 0;
-  ID3D12DescriptorHeap* srv_h = data->srv_heap ? data->srv_heap : g_global_srv_heap.load(std::memory_order_relaxed);
-  ID3D12DescriptorHeap* smp_h = data->smp_heap ? data->smp_heap : g_global_smp_heap.load(std::memory_order_relaxed);
+  ID3D12DescriptorHeap* srv_h = data->srv_heap.Get();
+  ID3D12DescriptorHeap* smp_h = data->smp_heap.Get();
   if (srv_h) heaps[n_heaps++] = srv_h;
   if (smp_h) heaps[n_heaps++] = smp_h;
   if (n_heaps > 0) list->SetDescriptorHeaps(n_heaps, heaps);
@@ -247,8 +241,12 @@ void OnDestroyCommandList(command_list* cmd_list) {
   ff7r::OwnData<CommandListData>::Destroy(cmd_list);
 }
 
-void OnResetCommandList(command_list* cmd_list) {
+void OnCloseCommandList(command_list* cmd_list) {
   if (t_last_cmd.list == cmd_list) t_last_cmd = {};
+  g_cmd_map.Remove(cmd_list, reinterpret_cast<void*>(cmd_list->get_native()));
+}
+void OnResetCommandList(command_list* cmd_list) {
+  OnCloseCommandList(cmd_list);
   auto* data = DataOf(cmd_list);
   if (data == nullptr) return;
   data->skinned = false;
@@ -265,6 +263,7 @@ void OnResetCommandList(command_list* cmd_list) {
   data->smp_start = data->smp_end = 0;
   data->gfx.Clear();
   data->cmp.Clear();
+  data->key = g_cmd_map.Add(cmd_list, data->native_list, data);
 }
 
 void OnBindPipeline(command_list* cmd_list, pipeline_stage stages, pipeline pipeline) {
@@ -715,12 +714,13 @@ bool OnClearRenderTargetView(command_list* cmd_list, resource_view rtv, const fl
 }  // namespace
 
 void SetMotionDispatchHooks() {
-  npcmotion::dlss_fg::SetDispatchHooks(BeginUiAlphaDispatch, EndUiAlphaDispatch);
+  npcmotion::dlss_fg::SetDispatchHooks(BeginUiAlphaDispatch, EndUiAlphaDispatch, RecordingSerial);
 }
 
 void RegisterMotion() {
   reshade::register_event<reshade::addon_event::init_command_list>(OnInitCommandList);
   reshade::register_event<reshade::addon_event::destroy_command_list>(OnDestroyCommandList);
+  reshade::register_event<reshade::addon_event::close_command_list>(OnCloseCommandList);
   reshade::register_event<reshade::addon_event::reset_command_list>(OnResetCommandList);
   reshade::register_event<reshade::addon_event::bind_pipeline>(OnBindPipeline);
   reshade::register_event<reshade::addon_event::bind_descriptor_tables>(OnBindDescriptorTables);

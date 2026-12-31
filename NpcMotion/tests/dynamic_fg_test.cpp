@@ -133,6 +133,10 @@ int TestDynamicFg() {
   Check(adapt(1) == 226 && maximum == 6 && applied == 1 && received.mode == eOff && received.flags == (18 | 8) &&
             pacing.frameLimitUs == 4425,
         "1x retains FG resources and maintains the independent Reflex ceiling");
+  option_result = sl::Result::eWarnOutOfVRAM;
+  Check(DLSSGSetOptionsHook({}, game) == option_result && g_applied == 1 && g_dynamic == 226 && !g_last_uir_sent,
+        "accepted 1x survives repeated warnings without UI recomposition");
+  option_result = sl::Result::eOk;
   adapt(2);
   option_result = sl::Result::eWarnOutOfVRAM;
   Check(DLSSGSetOptionsHook({}, game) == option_result && received.structVersion == 5 && g_last_uir_sent &&

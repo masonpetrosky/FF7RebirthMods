@@ -2,10 +2,11 @@
 
 #include "geometry/scene_fit.hpp"
 
-#include <atomic>
 #include <cstring>
+#include <mutex>
 #include <vector>
 
+#include "common/gpu_markers.hpp"
 #include "gpu/compute.hpp"
 #include "kBodyMarks.h"
 #include "kRayLift.h"
@@ -32,7 +33,9 @@ ID3D12Resource* g_readback = nullptr;
 ID3D12Resource* g_predicate = nullptr;  // the verdict's copy (its first word; the second stays 0), at rest in COMMON
 ID3D12Resource* g_prev_predicate = nullptr;  // verdict prior to latest Record() (what AtLightingDraw predicated on)
 const uint8_t* g_mapped = nullptr;
-std::atomic<uint64_t> g_records{0};
+uint64_t g_records = 0;
+std::mutex g_read_mutex;
+ff7r::gpu::ReadbackRing<kReadbackSlots> g_ring;
 
 }  // namespace
 
@@ -106,6 +109,9 @@ bool Initialize(ID3D12Device* device, std::string* error) {
 }
 
 void Shutdown() {
+  std::lock_guard lock(g_read_mutex);
+  g_ring = {};
+  g_records = 0;
   if (g_readback != nullptr && g_mapped != nullptr) {
     const D3D12_RANGE none = {0, 0};
     g_readback->Unmap(0, &none);
@@ -154,8 +160,14 @@ void Record(ID3D12GraphicsCommandList* list, const Inputs& in) {
   compute::Transition(list, g_buffer, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
   compute::Transition(list, g_predicate, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
   compute::Transition(list, g_prev_predicate, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
-  const uint64_t record = g_records.fetch_add(1);
-  list->CopyBufferRegion(g_readback, (record % kReadbackSlots) * kBytes, g_buffer, 0, kBytes);
+  {
+    std::lock_guard lock(g_read_mutex);
+    ff7r::gpu::MarkRecording end;
+    if (g_ring.Begin(g_records, list, end)) {
+      list->CopyBufferRegion(g_readback, (g_records % kReadbackSlots) * kBytes, g_buffer, 0, kBytes);
+      ++g_records;
+    }
+  }
   list->CopyBufferRegion(g_predicate, 0, g_buffer, 0, 4);
   list->CopyBufferRegion(g_prev_predicate, 0, g_buffer, kPrevVerdictAt * 4, 4);
   compute::Transition(list, g_buffer, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -237,8 +249,9 @@ void EndPrevPredicate(ID3D12GraphicsCommandList* list) {
 }
 
 bool Read(Counts* out) {
-  const uint64_t records = g_records.load();
-  if (g_mapped == nullptr || records < kReadbackSlots) return false;
+  std::lock_guard lock(g_read_mutex);
+  const auto records = g_records;
+  if (g_mapped == nullptr || records < kReadbackSlots || !g_ring.Ready(records)) return false;
   uint32_t w[kWords];
   memcpy(w, g_mapped + (records % kReadbackSlots) * kBytes, kBytes);  // the oldest slot
   *out = {w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[kThroughAt], w[kInsideAt], w[FF7RT_RAY_LIFTS_SEEN]};
@@ -246,8 +259,9 @@ bool Read(Counts* out) {
 }
 
 bool ReadNamed(Named* out) {
-  const uint64_t records = g_records.load();
-  if (g_mapped == nullptr || records < kReadbackSlots) return false;
+  std::lock_guard lock(g_read_mutex);
+  const auto records = g_records;
+  if (g_mapped == nullptr || records < kReadbackSlots || !g_ring.Ready(records)) return false;
   uint32_t w[kWords];
   memcpy(w, g_mapped + (records % kReadbackSlots) * kBytes, kBytes);  // the oldest slot: record - kReadbackSlots
   out->record = records - kReadbackSlots;

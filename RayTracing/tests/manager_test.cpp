@@ -1492,9 +1492,15 @@ int main(int argc, char** argv) {
     const auto read_work = [&]() { return gpu.Read(manager.work_buffer(), manager.work_buffer()->GetDesc().Width); };
     const auto before = read_work();
     const auto processed = manager.stats().processed;
-    manager.AtExecute(gpu.queue(), &work);
+    ff7rt::capture::Submission pending;
+    manager.AtExecute(gpu.queue(), &work, &pending);
+    manager.AtPresent();
+    gpu.Read(manager.work_buffer(), 4);
+    manager.AtPresent();
+    check(manager.stats().processed == processed, "pre-submit present retired work");
     ID3D12CommandList* lists[] = {list};
     gpu.queue()->ExecuteCommandLists(1, lists);
+    manager.FinishExecute(gpu.queue(), &pending);
     const auto after = read_work();
     size_t changed = 0;
     for (size_t i = 0; i < before.size(); ++i) changed += before[i] != after[i];

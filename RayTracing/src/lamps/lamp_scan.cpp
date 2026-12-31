@@ -9,6 +9,7 @@
 #include <mutex>
 #include <utility>
 
+#include "common/gpu_markers.hpp"
 #include "geometry/scene_fit.hpp"
 #include "geometry/scene_places.h"
 #include "gpu/compute.hpp"
@@ -26,10 +27,8 @@
 namespace ff7rt::lamp_scan {
 namespace {
 
-// A slot a frame of the readback and of the places to look at: read once the GPU has written its mark, or after so many
-// frames (long done then).
 constexpr uint32_t kSlots = 4;
-constexpr uint32_t kMarkAt = 12;
+ff7r::gpu::ReadbackRing<kSlots> g_ring;
 constexpr uint32_t kLookBytes = FF7RT_SCAN_ASK_AT + FF7RT_SCAN_ASK_BYTES;
 constexpr float kFarthest = 10000;  // cm
 // What is darker than this (nits), or than this share of the picture's white, is no lamp to the eye. What is so many
@@ -151,6 +150,7 @@ void Shutdown() {
     compute::Release(*r);
     *r = nullptr;
   }
+  g_ring = {};
   g_recorded = g_read = 0;
   g_places.clear();
   g_ids.clear();
@@ -178,6 +178,8 @@ bool Record(ID3D12GraphicsCommandList* list, const Inputs& in) {
       in.tlas == 0 || in.fit == 0 || in.width == 0 || in.height == 0 || in.width > 0xFFFF || in.height > 0xFFFF ||
       !(in.pre_exposure > 0) || !std::isfinite(in.pre_exposure))
     return false;
+  ff7r::gpu::MarkRecording end;
+  if (!g_ring.Begin(g_recorded, list, end)) return false;
   const Form& form = uav ? g_uav : g_rows;
   const uint32_t slot = static_cast<uint32_t>(g_recorded % kSlots);
   const uint64_t looks_at = uint64_t{slot} * kLookBytes, out_at = uint64_t{slot} * FF7RT_SCAN_BYTES;
@@ -252,20 +254,11 @@ bool Record(ID3D12GraphicsCommandList* list, const Inputs& in) {
   compute::Transition(list, g_work, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
   list->CopyBufferRegion(g_readback, out_at, g_work, 0, FF7RT_SCAN_BYTES);
   compute::Transition(list, g_work, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
-  // (The copy left a 0 there.)
-  ID3D12GraphicsCommandList2* writes = nullptr;
-  if (SUCCEEDED(list->QueryInterface(IID_PPV_ARGS(&writes)))) {
-    const D3D12_WRITEBUFFERIMMEDIATE_PARAMETER mark = {g_readback->GetGPUVirtualAddress() + out_at + kMarkAt,
-                                                       in.frame + 1};
-    const D3D12_WRITEBUFFERIMMEDIATE_MODE after = D3D12_WRITEBUFFERIMMEDIATE_MODE_MARKER_OUT;
-    writes->WriteBufferImmediate(1, &mark, &after);
-    writes->Release();
-  }
   ++g_recorded;
   return true;
 }
 
-bool Read(uint32_t frame, Scan* out) {
+bool Read(uint32_t, Scan* out) {
   std::lock_guard lock(g_mutex);
   if (g_mapped == nullptr) return false;
   for (;;) {
@@ -273,13 +266,11 @@ bool Read(uint32_t frame, Scan* out) {
     if (g_read == g_recorded) return false;
     const Slot& s = g_slots[g_read % kSlots];
     const uint8_t* bytes = g_mapped + (g_read % kSlots) * FF7RT_SCAN_BYTES;
-    const bool done = *reinterpret_cast<const volatile uint32_t*>(bytes + kMarkAt) == s.frame + 1;
-    std::atomic_thread_fence(std::memory_order_acquire);
-    if (!done && frame - s.frame < kSlots) return false;
+    if (!g_ring.Ready(g_read)) return false;
     ++g_read;
     uint32_t header[3];
     memcpy(header, bytes, sizeof(header));
-    if (!done || header[1] != s.frame || header[0] > FF7RT_SCAN_MOST_CELLS) continue;
+    if (header[1] != s.frame || header[0] > FF7RT_SCAN_MOST_CELLS) continue;
     *out = {};
     out->frame = s.frame;
     memcpy(out->camera, s.camera, sizeof(out->camera));

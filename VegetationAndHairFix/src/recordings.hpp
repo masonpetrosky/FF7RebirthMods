@@ -5,6 +5,7 @@
 #include <atomic>
 #include <memory>
 #include <mutex>
+#include <unordered_set>
 #include <vector>
 
 #include "common/gpu_markers.hpp"
@@ -16,8 +17,9 @@ struct Recording {
   std::vector<std::shared_ptr<void>> tables;
   D3D12_WRITEBUFFERIMMEDIATE_PARAMETER stamp{};
 
+  std::unordered_set<IUnknown*> retained;
   void Keep(IUnknown* object) {
-    if (object) objects.emplace_back(object);
+    if (object && retained.insert(object).second) objects.emplace_back(object);
   }
 
   // Called just before Close, after the last injected draw and state restoration.

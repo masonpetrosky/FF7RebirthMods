@@ -232,6 +232,8 @@ uint32_t g_last_num_gen = 0;
 size_t g_last_opt_ver = 0;
 std::atomic<bool> g_last_uir_sent{false};
 bool g_last_uir_rejected = false;
+bool g_accepted = false;
+sl::DLSSGOptions g_accepted_options{};
 bool g_seen_options = false;
 #ifdef FF7_MARKER_TRIAL
 uint64_t g_trial_epoch = 0;
@@ -246,21 +248,26 @@ std::string g_hook_summary = "waiting for Streamline";
 // Latest Slate UI SDR render target (CompositeSDRTexture: full-res B8G8R8A8_TYPELESS with 8-bit alpha)
 // tracked per-frame from ClearRenderTargetView + Barrier callbacks.
 std::atomic<void*> g_ui_sdr_res{nullptr};
-std::atomic<uint32_t> g_ui_sdr_width{0};
-std::atomic<uint32_t> g_ui_sdr_height{0};
-std::atomic<uint32_t> g_ui_sdr_fmt{0};
-std::atomic<uint32_t> g_ui_sdr_state{D3D12_RESOURCE_STATE_RENDER_TARGET};
-std::atomic<uint32_t> g_ui_sdr_invert_alpha{0};
-std::atomic<uint64_t> g_ui_sdr_frame{0};
+std::mutex g_tag_mutex;
+struct Sdr {
+  ComPtr<ID3D12Resource> texture;
+  uint32_t width = 0, height = 0;
+  DXGI_FORMAT format = {};
+  D3D12_RESOURCE_STATES state = {};
+  uint64_t frame = 0;
+} g_sdr;
 std::atomic<uint32_t> g_output_width{0};
 std::atomic<uint32_t> g_output_height{0};
 
 UiAlphaPass g_ui_alpha_pass;
 
-// The scene without the UI as the tag just before the UI's gave it (the game tags the two in turn on one list), and
-// that list. Only the thread that records the tags reads it, and only until the UI's tag.
-thread_local UiAlphaSource t_scene;
-thread_local void* t_scene_cmd = nullptr;
+uint64_t (*g_serial)(void*) = nullptr;
+struct SceneTag {
+  UiAlphaSource source;
+  ComPtr<ID3D12Resource> owner;
+  void* cmd = nullptr;
+  uint64_t serial = 0, frame = 0;
+} g_scene;
 
 void Log(int level, const std::string& msg) {
   if (g_logger) g_logger(level, ("[DLSS-FG] " + msg).c_str());
@@ -457,13 +464,24 @@ void MaybeInject8BitUIAlpha(const sl::ViewportHandle& vp, const sl::ResourceTag*
   for (uint32_t i = 0; i < num_tags; ++i) {
     const sl::ResourceTag& t = tags[i];
     if (t.type == sl::kBufferTypeHUDLessColor) {
-      t_scene = Hdr10Source(t, 0, 0);
-      t_scene_cmd = cmd_buf;
+      auto source = Hdr10Source(t, 0, 0);
+      const auto serial = g_serial ? g_serial(cmd_buf) : 0;
+      std::lock_guard lock(g_tag_mutex);
+      g_scene = {source, source.texture, cmd_buf, serial, g_frame.load()};
     }
     if (t.type != sl::kBufferTypeUIColorAndAlpha) continue;
-    const UiAlphaSource tagged_scene = t_scene_cmd == cmd_buf ? t_scene : UiAlphaSource{};
-    t_scene = {};
-    t_scene_cmd = nullptr;
+    const auto serial = g_serial ? g_serial(cmd_buf) : 0;
+    Sdr sdr;
+    SceneTag tag;
+    {
+      std::lock_guard lock(g_tag_mutex);
+      sdr = g_sdr;
+      if (serial && g_scene.cmd == cmd_buf && g_scene.serial == serial) {
+        tag = std::move(g_scene);
+        g_scene = {};
+      }
+    }
+    const auto tagged_scene = tag.source;
     // If the game clears UIColorAndAlpha (menus, pause, loading), clear our UIAlpha tag too!
     if (!t.resource || !t.resource->native || t.resource->type != sl::ResourceType::eTex2d || !cmd_buf) {
       ClearUIAlphaTagIfActive(vp, cmd_buf);
@@ -478,19 +496,15 @@ void MaybeInject8BitUIAlpha(const sl::ViewportHandle& vp, const sl::ResourceTag*
 
     // Require CompositeSDRTexture seen lately with matching full-res dimensions: in this frame, whose recording up to
     // six presents may interrupt (as many as frame generation shows for a frame at the most).
-    auto* ui_sdr = static_cast<ID3D12Resource*>(g_ui_sdr_res.load());
-    const uint32_t sw = g_ui_sdr_width.load();
-    const uint32_t sh = g_ui_sdr_height.load();
-    const uint64_t sdr_frame = g_ui_sdr_frame.load();
+    auto* ui_sdr = sdr.texture.Get();
+    const auto sw = sdr.width, sh = sdr.height;
+    const auto sdr_frame = sdr.frame;
     const uint64_t cur_frame = g_frame.load();
     if (!ui_sdr || sw != static_cast<uint32_t>(ui_desc.Width) || sh != ui_desc.Height || cur_frame > sdr_frame + 6) {
       ClearUIAlphaTagIfActive(vp, cmd_buf);
       continue;
     }
 
-    const auto sdr_fmt = static_cast<DXGI_FORMAT>(g_ui_sdr_fmt.load());
-    const auto sdr_state = static_cast<D3D12_RESOURCE_STATES>(g_ui_sdr_state.load());
-    const uint32_t invert = g_ui_sdr_invert_alpha.load();
     // For DLSS-G's mix in HDR10 codes the pass needs both pictures; without the scene it is the game's plain opacity.
     UiAlphaSource scene;
     if (tagged_scene.texture) {
@@ -499,7 +513,7 @@ void MaybeInject8BitUIAlpha(const sl::ViewportHandle& vp, const sl::ResourceTag*
     }
     const UiAlphaSource ui = scene.texture ? Hdr10Source(t, sw, sh) : UiAlphaSource{};
     ID3D12Resource* alpha_tex =
-        g_ui_alpha_pass.Dispatch(cmd_buf, ui_sdr, sdr_fmt, sdr_state, sw, sh, invert, ui, scene);
+        g_ui_alpha_pass.Dispatch(cmd_buf, ui_sdr, sdr.format, sdr.state, sw, sh, 1, ui, scene, true);
     if (!alpha_tex) {
       ClearUIAlphaTagIfActive(vp, cmd_buf);
       continue;
@@ -545,7 +559,7 @@ void MaybeInject8BitUIAlpha(const sl::ViewportHandle& vp, const sl::ResourceTag*
       snprintf(msg, sizeof(msg),
                "HDR 8-bit UIAlpha(69) tag accepted: extracting %ux%u R8_UNORM from CompositeSDRTexture (fmt=%u "
                "state=0x%x invert=%u, %s)",
-               sw, sh, static_cast<uint32_t>(sdr_fmt), static_cast<uint32_t>(sdr_state), invert,
+               sw, sh, static_cast<uint32_t>(sdr.format), static_cast<uint32_t>(sdr.state), 1u,
                ui.texture ? "for the mix in HDR10 codes" : "the game's own: no scene tag before it");
       Log(0, msg);
     }
@@ -620,6 +634,10 @@ sl::Result DLSSGSetOptionsHook(const sl::ViewportHandle& vp, const sl::DLSSGOpti
   const bool want_preset_b = g_preset_b.load();
   // Never truncate a future options structure or alter a version we cannot interpret.
   if (in_opt.structVersion < sl::kStructVersion1 || in_opt.structVersion > sl::kStructVersion5) {
+    {
+      std::lock_guard lock(g_state_mutex);
+      g_accepted = false;
+    }
     g_last_uir_sent = false;
     g_applied = 0;
     g_dynamic = ff7r::links::kFgUnavailable;
@@ -647,11 +665,14 @@ sl::Result DLSSGSetOptionsHook(const sl::ViewportHandle& vp, const sl::DLSSGOpti
   // Streamline can warn on every repeat while still generating frames. Resubmitting
   // the game's v3 options drops Preset B. Only retain a previously accepted mode,
   // never infer support for a new request from a warning.
-  auto keep_ui = [&](sl::Result result, const sl::DLSSGOptions& request) {
-    if (!modify || result != sl::Result::eWarnOutOfVRAM) return false;
+  auto repeated = [&](sl::Result result, const sl::DLSSGOptions& request) {
+    if (result != sl::Result::eWarnOutOfVRAM) return false;
     std::lock_guard lock(g_state_mutex);
-    return g_last_uir_sent && g_last_mode == static_cast<uint32_t>(request.mode) &&
-           g_last_num_gen == request.numFramesToGenerate;
+    const auto& last = g_accepted_options;
+    return g_accepted && last.mode == request.mode && last.flags == request.flags &&
+           last.structVersion == request.structVersion && last.numFramesToGenerate == request.numFramesToGenerate &&
+           last.dynamicTargetFrameRate == request.dynamicTargetFrameRate &&
+           last.enableUserInterfaceRecomposition == request.enableUserInterfaceRecomposition;
   };
   sl::Result dynamic_result = sl::Result::eOk;
   // The game repeats its FG options each frame while enabled. Probe once on entry and
@@ -682,7 +703,7 @@ sl::Result DLSSGSetOptionsHook(const sl::ViewportHandle& vp, const sl::DLSSGOpti
     }
     dynamic_result = g_orig_dlssg_set_options(vp, request);
     if (dynamic_result == sl::Result::eOk ||
-        (previous == ceiling && g_applied == multiplier && keep_ui(dynamic_result, request))) {
+        (previous == ceiling && g_applied == multiplier && repeated(dynamic_result, request))) {
       dynamic = ceiling;
       applied = multiplier;
       opt = request;
@@ -701,7 +722,7 @@ sl::Result DLSSGSetOptionsHook(const sl::ViewportHandle& vp, const sl::DLSSGOpti
     else if (dynamic < 0) Log(1, "Dynamic FG unavailable, retaining game FG options.");
   }
   sl::Result result = dynamic > 0 ? dynamic_result : g_orig_dlssg_set_options(vp, modify ? opt : in_opt);
-  const bool retained = dynamic > 0 ? result == sl::Result::eWarnOutOfVRAM : previous <= 0 && keep_ui(result, opt);
+  const bool retained = dynamic > 0 ? result == sl::Result::eWarnOutOfVRAM : previous <= 0 && repeated(result, opt);
   const bool rejected = modify && result != sl::Result::eOk && !retained;
   if (rejected) {
     // Preserve the game's FG mode if this driver declines the extra options.
@@ -713,7 +734,7 @@ sl::Result DLSSGSetOptionsHook(const sl::ViewportHandle& vp, const sl::DLSSGOpti
 
   if (retained) {
     static std::atomic<bool> warned{false};
-    if (!warned.exchange(true)) Log(1, "Streamline warned of low VRAM while repeating accepted Preset B options.");
+    if (!warned.exchange(true)) Log(1, "Streamline warned of low VRAM while repeating accepted FG options.");
   }
   bool should_log = false;
   {
@@ -725,6 +746,8 @@ sl::Result DLSSGSetOptionsHook(const sl::ViewportHandle& vp, const sl::DLSSGOpti
     if (changed) ++g_trial_epoch;
 #endif
     g_seen_options = true;
+    g_accepted = !rejected && (retained || result == sl::Result::eOk);
+    if (g_accepted) g_accepted_options = opt;
     g_last_mode = static_cast<uint32_t>(opt.mode);
     g_last_num_gen = opt.numFramesToGenerate;
     g_last_opt_ver = in_opt.structVersion;
@@ -795,7 +818,8 @@ int SwapPointers(void* target, void* replacement) {
 void SetLogger(LogFn logger) {
   g_logger = logger;
 }
-void SetDispatchHooks(BeginDispatchFn begin_fn, EndDispatchFn end_fn) {
+void SetDispatchHooks(BeginDispatchFn begin_fn, EndDispatchFn end_fn, uint64_t (*serial)(void*)) {
+  g_serial = serial;
   g_ui_alpha_pass.begin_dispatch = begin_fn;
   g_ui_alpha_pass.end_dispatch = end_fn;
 }
@@ -834,7 +858,13 @@ void Shutdown() {
     SwapPointers(reinterpret_cast<void*>(&DLSSGSetOptionsHook), reinterpret_cast<void*>(g_orig_dlssg_set_options));
   {
     std::lock_guard lock(g_ui_alpha_pass.mutex);
-    g_ui_alpha_pass.Reset();
+    g_ui_alpha_pass.Shutdown();
+  }
+  {
+    std::lock_guard lock(g_tag_mutex);
+    g_ui_sdr_res = nullptr;
+    g_sdr = {};
+    g_scene = {};
   }
   g_installed = false;
 }
@@ -885,18 +915,19 @@ void OnClearRtv(void* d3d12_resource, const float color[4]) {
   // CompositeSDRTexture.
   if (color[3] < 0.99f) return;
 
+  std::lock_guard lock(g_tag_mutex);
+  g_sdr = {res,         static_cast<uint32_t>(desc.Width),  desc.Height,
+           desc.Format, D3D12_RESOURCE_STATE_RENDER_TARGET, g_frame.load()};
   g_ui_sdr_res = d3d12_resource;
-  g_ui_sdr_width = static_cast<uint32_t>(desc.Width);
-  g_ui_sdr_height = desc.Height;
-  g_ui_sdr_fmt = static_cast<uint32_t>(desc.Format);
-  g_ui_sdr_state = D3D12_RESOURCE_STATE_RENDER_TARGET;
-  g_ui_sdr_invert_alpha = 1u;
-  g_ui_sdr_frame = g_frame.load();
 }
 
 void OnBarrier(const void* d3d12_resource, uint32_t old_d3d12_state, uint32_t new_d3d12_state) {
   if (d3d12_resource && d3d12_resource == g_ui_sdr_res.load()) {
-    g_ui_sdr_state = new_d3d12_state;
+    {
+      std::lock_guard lock(g_tag_mutex);
+      if (g_sdr.texture.Get() != d3d12_resource) return;
+      g_sdr.state = static_cast<D3D12_RESOURCE_STATES>(new_d3d12_state);
+    }
     if (g_log_tags.load()) {
       bool do_log = false;
       {
@@ -919,6 +950,15 @@ void OnBarrier(const void* d3d12_resource, uint32_t old_d3d12_state, uint32_t ne
 
 void OnPresent(uint64_t frame) {
   g_frame = frame;
+  g_ui_alpha_pass.Presented();
+  {
+    std::lock_guard lock(g_tag_mutex);
+    if (frame - g_scene.frame > 6) g_scene = {};
+    if (frame - g_sdr.frame > 6) {
+      g_sdr = {};
+      g_ui_sdr_res = nullptr;
+    }
+  }
   if (g_installed) {
     if (g_missing_versions.load() && frame % 60 == 0) RefreshVersions();
     return;

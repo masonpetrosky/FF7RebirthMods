@@ -238,6 +238,7 @@ struct __declspec(uuid("3f8c2b6e-91d4-4a7e-b5c0-6e2d8a4f1c97")) CommandListData 
   VertexBuffer vertex_buffers[16];
   VertexBuffer index_buffer;  // stride: the index size
   ff7rt::capture::ListWork work;
+  ff7rt::capture::Submission pending;
   // The lamps this list's local light draws drew (their uniforms read at the draws), taken at its SampleGI.
   std::vector<ff7rt::lamps::Lamp> drawn_lamps;
   // Stage 6: the SSR texture (RT0 of the game's SSR draw in this list, its state followed through the list's barriers

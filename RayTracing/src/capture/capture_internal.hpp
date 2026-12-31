@@ -141,7 +141,8 @@ struct Manager::Impl {
   bool RecordKept(ID3D12GraphicsCommandList* list, ListWork* work, ID3D12DescriptorHeap* const* heaps, size_t count);
   void AtClose(ID3D12GraphicsCommandList* list, ListWork* work);
   void ReturnToCommon(ID3D12GraphicsCommandList* list, ListWork* work);
-  void AtExecute(ID3D12CommandQueue* queue, ListWork* work);
+  void AtExecute(ID3D12CommandQueue* queue, ListWork* work, Submission* pending);
+  void FinishExecute(ID3D12CommandQueue* queue, Submission* pending);
   void AtReset(ListWork* work);
   void AtPresent(const float* to_sun);
   void AlphaLimits(uint32_t limits[3]) const {
@@ -925,9 +926,9 @@ struct Manager::Impl {
     if (s.use != scene.record_use || s.state == SlotState::kFree) return true;
     return s.state != SlotState::kRecorded && s.queue == queue;
   }
-  // The check's sample (at a base pass close), traced at a present once its list is submitted (AtPresent); dropped
-  // when that does not happen within kCheckWaitFrames. With no sun's scene of its view within kCheckOwnScenePresents
-  // of its submission, it builds its own (its blocks live kDrawBlockPresents).
+  // The check's sample (at a base pass close), traced at a present once its list is submitted (AtPresent); report
+  // delays beyond kCheckWaitFrames. With no sun's scene of its view within kCheckOwnScenePresents of its submission, it
+  // builds its own (its blocks live kDrawBlockPresents).
   struct PendingCheck {
     bool sampled = false;
     uint64_t view_key = 0, sampled_frame = 0;  // the sample's view (its ViewKey), and our frame then

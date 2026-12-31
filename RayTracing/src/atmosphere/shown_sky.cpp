@@ -9,6 +9,7 @@
 #include <mutex>
 
 #include "atmosphere/sky_shape.h"
+#include "common/gpu_markers.hpp"
 #include "gpu/compute.hpp"
 #include "kShownSky.h"
 
@@ -31,6 +32,8 @@ ID3D12Resource* g_sums = nullptr;
 ID3D12Resource* g_readback = nullptr;
 const uint8_t* g_mapped = nullptr;
 UINT g_step = 0;
+ff7r::gpu::ReadbackRing<kSlots> g_ring;
+ShownSky g_last;
 uint64_t g_looks = 0;  // recorded so far
 float g_view[kViewConstants] = {};
 
@@ -68,6 +71,8 @@ void Release() {
   g_root = nullptr;
   g_heap = nullptr;
   g_sums = g_readback = nullptr;
+  g_ring = {};
+  g_last = {};
   g_looks = 0;
 }
 
@@ -146,6 +151,11 @@ void Record(ID3D12GraphicsCommandList* list, ID3D12Resource* color, ID3D12Resour
     return;
   ID3D12Device* device = nullptr;
   if (FAILED(list->GetDevice(IID_PPV_ARGS(&device)))) return;
+  ff7r::gpu::MarkRecording end;
+  if (!g_ring.Begin(g_looks, list, end)) {
+    device->Release();
+    return;
+  }
   const uint32_t slot = static_cast<uint32_t>(g_looks % kSlots);
   D3D12_CPU_DESCRIPTOR_HANDLE cpu = g_heap->GetCPUDescriptorHandleForHeapStart();
   D3D12_GPU_DESCRIPTOR_HANDLE gpu = g_heap->GetGPUDescriptorHandleForHeapStart();
@@ -185,8 +195,8 @@ void Record(ID3D12GraphicsCommandList* list, ID3D12Resource* color, ID3D12Resour
 
 ShownSky Read() {
   std::lock_guard lock(g_mutex);
-  static ShownSky last;
-  if (g_mapped == nullptr || g_looks < kSlots) return last;
+  auto& last = g_last;
+  if (g_mapped == nullptr || g_looks < kSlots || !g_ring.Ready(g_looks)) return last;
   uint32_t sums[kSkyParts][5], all[5] = {};
   std::memcpy(sums, g_mapped + (g_looks % kSlots) * kSums, sizeof(sums));  // (the oldest)
   for (const auto& part : sums)

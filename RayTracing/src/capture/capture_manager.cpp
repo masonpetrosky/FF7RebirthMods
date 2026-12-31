@@ -441,7 +441,7 @@ void Manager::Impl::AtPresent(const float* to_sun) {
   // The check sampled lately (RecordSample), once the list it was sampled in is submitted: traced against the scene of
   // its view that a sun's draw built, once that draw's list is submitted to the same queue; when none comes (the scene
   // is off, its View could not be read, a list of a later frame is submitted, so its frame's sun's draw is past, or
-  // kCheckOwnScenePresents went by), against a scene of its own. Dropped when its list is not submitted within
+  // kCheckOwnScenePresents went by), against a scene of its own. Report a delay without recycling its storage after
   // kCheckWaitFrames.
   if (pending_check_.sampled) {
     const PendingCheck pc = pending_check_;
@@ -459,10 +459,8 @@ void Manager::Impl::AtPresent(const float* to_sun) {
                       (pc.queue != nullptr && frame_ - pc.submitted_frame >= kCheckOwnScenePresents);
     if (pc.queue != nullptr && (region != kSceneRegions || (past && !coming))) {
       RecordCheckList(pc.queue, region, to_sun);
-    } else if (frame_ - pc.sampled_frame > kCheckWaitFrames) {
+    } else if (frame_ - pc.sampled_frame == kCheckWaitFrames) {
       ++stats_.checks_no_scene;
-      pending_check_ = PendingCheck{};
-      check_recorded_ = false;
     }
   }
   // Build 3 (5b): the kept draws of views no scene took (no sun's draw came for them), in a batch of ours; and what is
@@ -484,8 +482,10 @@ void Manager::Impl::AtPresent(const float* to_sun) {
   uv_bytes_this_frame_ = 0;
   for (auto& [submitted_to, q] : queues_) {
     if (q.submitted.empty()) continue;
+    // Leave every slot reserved on failure. Retry the entire batch at the next present.
+    if (!q.fence && FAILED(device_->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&q.fence)))) continue;
+    if (FAILED(submitted_to->Signal(q.fence, q.value + 1))) continue;
     ++q.value;
-    submitted_to->Signal(q.fence, q.value);
     for (const uint32_t slot : q.submitted) {
       slots_[slot].state = SlotState::kInFlight;
       slots_[slot].fence_value = q.value;
@@ -495,7 +495,10 @@ void Manager::Impl::AtPresent(const float* to_sun) {
   // If a fence advances halfway through the scan, a later slot could otherwise report "already done"
   // a present before the slot with the actual decode counters, even when both have the same fence value.
   for (auto& [queue, q] : queues_)
-    if (q.fence != nullptr) q.completed = q.fence->GetCompletedValue();
+    if (q.fence != nullptr) {
+      const auto value = q.fence->GetCompletedValue();
+      if (value != UINT64_MAX) q.completed = value;
+    }
   Retirement retirement{frame_, {}};
   ready_slots_.clear();
   for (uint32_t i = 0; i < kSlots; ++i) {
@@ -586,7 +589,9 @@ Manager::Manager() : impl_(std::make_unique<Impl>()) {}
 Manager::~Manager() = default;
 
 bool Manager::Initialize(ID3D12Device* device, const Settings& settings, std::string* error) {
-  return impl_->Initialize(device, settings, error);
+  if (impl_->Initialize(device, settings, error)) return true;
+  Shutdown();
+  return false;
 }
 void Manager::Shutdown() {
   impl_->Shutdown();
@@ -651,8 +656,13 @@ void Manager::AtClose(ID3D12GraphicsCommandList* list, ListWork* work) {
 void Manager::ReturnToCommon(ID3D12GraphicsCommandList* list, ListWork* work) {
   impl_->ReturnToCommon(list, work);
 }
-void Manager::AtExecute(ID3D12CommandQueue* queue, ListWork* work) {
-  impl_->AtExecute(queue, work);
+void Manager::AtExecute(ID3D12CommandQueue* queue, ListWork* work, Submission* pending) {
+  Submission immediate;
+  impl_->AtExecute(queue, work, pending ? pending : &immediate);
+  if (!pending) FinishExecute(queue, &immediate);
+}
+void Manager::FinishExecute(ID3D12CommandQueue* queue, Submission* pending) {
+  if (pending->check_sampled || !pending->records.empty()) impl_->FinishExecute(queue, pending);
 }
 void Manager::AtReset(ListWork* work) {
   impl_->AtReset(work);

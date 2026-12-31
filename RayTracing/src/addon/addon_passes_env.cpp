@@ -784,7 +784,12 @@ void OnExecuteCommandList(command_queue* queue, command_list* cmd_list) {
     g_mesh_registry.Execute(data->transfers, queue->get_native(), static_cast<uint32_t>(queue->get_type()));
   if (!live || data == nullptr || !data->live || !data->work.HasWork()) return;
   const Timer timer(kCbSubmit);
-  g_manager.AtExecute(reinterpret_cast<ID3D12CommandQueue*>(queue->get_native()), &data->work);
+  g_manager.AtExecute(reinterpret_cast<ID3D12CommandQueue*>(queue->get_native()), &data->work, &data->pending);
+}
+void OnFinishExecuteCommandList(command_queue* queue, command_list* cmd_list) {
+  if (!OursLive()) return;
+  if (auto* data = DataOf(cmd_list); data && data->live)
+    g_manager.FinishExecute(reinterpret_cast<ID3D12CommandQueue*>(queue->get_native()), &data->pending);
 }
 
 }  // namespace ff7rt::addon

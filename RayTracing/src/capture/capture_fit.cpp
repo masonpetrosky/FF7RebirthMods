@@ -20,6 +20,7 @@ using namespace internal;
 
 void Manager::Impl::NoteFit(const FitJudgement& j) {
   std::lock_guard lock(mutex_);
+  if (!history_.Find(j.serial)) return;
   // Recover the 64-bit frame from the delayed GPU record.
   const uint64_t judged = frame_ - static_cast<uint32_t>(static_cast<uint32_t>(frame_) - j.frame);
   const auto result = history_.Observe(j.record, j.verdict, judged);

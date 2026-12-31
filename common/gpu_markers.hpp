@@ -70,6 +70,24 @@ struct MarkRecording {
   }
 };
 
+// A circular readback advances in recording order. Neither the reader nor the next
+// writer may touch the bytes while the previous copy is outstanding. Caller holds the pass lock.
+template <uint32_t Slots>
+struct ReadbackRing {
+  Markers markers;
+  uint32_t tickets[Slots]{};
+  bool Ready(uint64_t record) {
+    markers.Poll();
+    const auto ticket = tickets[record % Slots];
+    return markers.progress.Retired(ticket, ticket);
+  }
+  bool Begin(uint64_t record, ID3D12GraphicsCommandList* list, MarkRecording& end) {
+    if (!Ready(record) || !end.Begin(markers, list)) return false;
+    tickets[record % Slots] = end.stamp.Value;
+    return true;
+  }
+};
+
 // Call under the producer lock. An acquire transfers one COM reference.
 // Older DLLs cannot signal consumption. Keep one generation for them and
 // decline subsequent sizes until device shutdown. Tests borrow synchronously.

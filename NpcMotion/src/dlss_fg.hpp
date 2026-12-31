@@ -18,7 +18,7 @@ using BeginDispatchFn = void* (*)(void* cmd_buf);
 using EndDispatchFn = void (*)(void* cmd_buf, void* unwrapped_cmd);
 
 void SetLogger(LogFn logger);
-void SetDispatchHooks(BeginDispatchFn begin_fn, EndDispatchFn end_fn);
+void SetDispatchHooks(BeginDispatchFn begin_fn, EndDispatchFn end_fn, uint64_t (*serial)(void*));
 void Initialize(bool enable_preset_b, bool enable_hdr_ui_alpha, bool log_tags);
 void Shutdown();
 void OnPresent(uint64_t frame);

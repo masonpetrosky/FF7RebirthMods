@@ -877,6 +877,7 @@ bool OnDraw(command_list* cmd_list, uint32_t, uint32_t, uint32_t, uint32_t);
 bool OnDrawIndexed(command_list* cmd_list, uint32_t index_count, uint32_t instance_count, uint32_t first_index,
                    int32_t vertex_offset, uint32_t first_instance);
 void OnCloseCommandList(command_list* cmd_list);
+void OnFinishExecuteCommandList(command_queue* queue, command_list* cmd_list);
 void OnExecuteCommandList(command_queue* queue, command_list* cmd_list);
 
 }  // namespace ff7rt::addon

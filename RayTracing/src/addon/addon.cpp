@@ -952,6 +952,7 @@ void Load(HMODULE) {
   reshade::register_event<reshade::addon_event::reset_command_list>(OnResetCommandList);
   reshade::register_event<reshade::addon_event::close_command_list>(OnCloseCommandList);
   reshade::register_event<reshade::addon_event::execute_command_list>(OnExecuteCommandList);
+  reshade::register_event<reshade::addon_event::finish_execute_command_list>(OnFinishExecuteCommandList);
   reshade::register_event<reshade::addon_event::bind_pipeline>(OnBindPipeline);
   reshade::register_event<reshade::addon_event::bind_descriptor_tables>(OnBindDescriptorTables);
   reshade::register_event<reshade::addon_event::push_descriptors>(OnPushDescriptors);
