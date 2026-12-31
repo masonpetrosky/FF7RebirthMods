@@ -12,6 +12,7 @@ from __future__ import annotations
 import subprocess
 import sys
 import time
+import uuid
 from datetime import datetime
 from pathlib import Path
 
@@ -54,14 +55,16 @@ def main() -> None:
     log_path = Path(sys.argv[1])
     command = sys.argv[sys.argv.index("--") + 1 :]
     batch: subprocess.Popen | None = None
-    # The log-specific stop request belongs to this supervisor, never a process-name search.
-    stop = log_path.with_name(log_path.name + ".stop")
+    # Never consume a stop request from another invocation, even on a shared log.
+    stop = log_path.with_name(f"{log_path.name}.{uuid.uuid4().hex}.stop")
+    log(log_path, f"stop file: {stop.name}")
     last_game_seen = float("-inf")
     log(log_path, f"started; batch runs {IDLE_MINUTES} min after the game closes")
     while True:
         running = game_running()
         if batch is not None and batch.poll() is not None:
             if batch.returncode == 0:
+                stop.unlink(missing_ok=True)
                 log(log_path, "batch finished")
                 return
             log(log_path, f"batch exited with code {batch.returncode}; retrying after the idle delay")
@@ -74,6 +77,10 @@ def main() -> None:
                 log(log_path, "game status unavailable, deferring work")
             if batch is not None and not stop_batch(batch):
                 log(log_path, "could not stop batch, retaining process handle for retry")
+            elif batch is not None and batch.returncode == 0:
+                stop.unlink(missing_ok=True)
+                log(log_path, "batch finished")
+                return
             elif stopping:
                 stop.unlink(missing_ok=True)
                 log(log_path, "stop requested, supervisor exiting")

@@ -7,10 +7,24 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import check_shaders
 import shader_variants as variants
 
 
 class ShaderPaths(unittest.TestCase):
+    def test_incomplete_shader(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            header = Path(tmp) / "kIncomplete.h"
+            for count in (0, 1, 0xFFFFFFFF):
+                shell = b"DXBC" + bytes(20) + (36).to_bytes(4, "little") + count.to_bytes(4, "little") + bytes(4)
+                data = ",".join(f"0x{x:02x}" for x in shell)
+                header.write_text(
+                    "#if 0\ndefine void @main() {}\n#endif\nconst unsigned char kIncomplete[] = {" + data + "};",
+                    encoding="ascii",
+                )
+                with self.assertRaisesRegex(ValueError, "invalid DXIL"):
+                    check_shaders.analyze_header(header)
+
     def test_edit_copy(self):
         original = variants.ROOT / "src/indirect/path_indirect.hlsl"
         before = original.read_bytes()

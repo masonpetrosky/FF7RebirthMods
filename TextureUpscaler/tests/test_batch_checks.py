@@ -17,6 +17,31 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class BatchChecks(unittest.TestCase):
+    def test_finished_during_stop(self):
+        class Finished:
+            returncode: int | None = None
+
+            def poll(self):
+                if self.returncode is None:
+                    self.returncode = 0
+                    return None
+                return self.returncode
+
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / "batch.log"
+            other = Path(folder) / "batch.log.previous.stop"
+            other.touch()
+            with (
+                patch.object(sys, "argv", ["supervisor", str(log), "--", "build"]),
+                patch.object(supervisor, "game_running", side_effect=[False, True]),
+                patch.object(subprocess, "Popen", return_value=Finished()),
+                patch.object(subprocess, "CREATE_NO_WINDOW", 0, create=True),
+                patch.object(supervisor.time, "sleep"),
+            ):
+                supervisor.main()
+            self.assertTrue(other.exists())
+            self.assertIn("batch finished", log.read_text())
+
     def test_status(self):
         for code, output, expected in ((1, "", None), (0, "", None), (0, supervisor.GAME, True), (0, "idle", False)):
             with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], code, output)):

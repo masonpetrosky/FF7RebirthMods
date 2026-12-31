@@ -226,6 +226,7 @@ through reconstruction. Confirm a promising change on uninterrupted full frames 
 - `tools/frame_spikes.py` — The one reader of the ray tracing's "Frame spikes" log line (a ten-second window's presents, the late ones, the slowest), for `route_session.py`, `route_ab.py` and `RayTracing/tools/spike_lines.py`; `check_contracts.py` holds it to the add-on's wording.
 - `tools/tests/test_analysis.py` lists and runs the offline session and image analysis suites for local preflight and Windows CI.
 - Session test modules cover ownership and saves in `tools/tests/session_launch.py`, route restoration in `tools/tests/session_routes.py`, footage in `tools/tests/session_recordings.py`, light comparisons in `tools/tests/session_lighting.py` and performance calculations in `tools/tests/session_timing.py`.
+- `tools/package_notice_hashes.ps1` computes expected notice digests from the original files for both package variants.
 - `tools/package_parts.ps1` selects settings and required dependency notices from the build manifest.
 - `tools/check_standalone_package.ps1` compares every standalone ZIP member with the selected build, pinned DXC and original inputs. Both package types use `tools/check_package_files.ps1` for exact inventory and digest checks. Run `tools/tests/test_package.ps1` for malformed ZIP cases.
 - `tools/tests/test_session_tools.py` — Tests of the session tools' own decisions with no game and no Steam (whose game `game.py` may close, by a recorded Steam log; `route_ab.py`'s add-on swap and its report by the log); run by `check_fast.ps1`.

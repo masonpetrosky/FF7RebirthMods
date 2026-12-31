@@ -26,12 +26,13 @@ $verify = "`"$proj\.venv\Scripts\python.exe`" tools\verify_mod.py `"$paks`" work
 Start-Process python -ArgumentList @('tools\batch_supervisor.py', 'work\full.log', '--', 'cmd', '/c', "$build && $verify") -WorkingDirectory $proj -WindowStyle Hidden
 ```
 
-Give each supervisor its own log path. To stop the example batch, create its stop file
-from the project folder. The supervisor checks it on each poll and stops its own child tree.
-Wait for the exit entry in the log before starting a new supervisor with that log path.
+Each supervisor logs a unique stop filename on startup. Create that file beside its log
+to stop only that invocation and its child tree. For example, if the log names
+`full.log.0123456789abcdef0123456789abcdef.stop`, use the following command from the project folder,
+substituting the name from your run. Wait for the exit entry before resuming.
 
 ```powershell
-New-Item -ItemType File -Path work\full.log.stop
+New-Item -ItemType File -Path work\full.log.0123456789abcdef0123456789abcdef.stop
 ```
 
 On an RTX 5070 Ti a 1024 px texture takes about 6.4 s with the PBRify DAT model.

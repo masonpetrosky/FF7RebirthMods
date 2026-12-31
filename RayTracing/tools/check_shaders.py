@@ -94,6 +94,39 @@ def analyze_header(header: Path) -> dict[str, Any]:
     ):
         raise ValueError(f"{header.name}: missing disassembly or malformed shader container")
 
+    def word(offset: int) -> int:
+        return int.from_bytes(payload[offset : offset + 4], "little")
+
+    parts = word(28)
+    invalid = ValueError(f"{header.name}: invalid DXIL chunk table or program")
+    if not 0 < parts <= (byte_count - 32) // 4:
+        raise invalid
+    program = False
+    end = 32 + 4 * parts
+    for index in range(parts):
+        start = word(32 + 4 * index)
+        if start < end or start + 8 > byte_count:
+            raise invalid
+        size = word(start + 4)
+        end = start + 8 + size
+        if end > byte_count:
+            raise invalid
+        if payload[start : start + 4] == b"DXIL":
+            bitcode = start + 16 + word(start + 24)
+            if (
+                size < 24
+                or word(start + 12) * 4 != size
+                or payload[start + 16 : start + 20] != b"DXIL"
+                or bitcode < start + 32
+                or bitcode + word(start + 28) > end
+                or word(start + 28) < 4
+                or payload[bitcode : bitcode + 4] != b"BC\xc0\xde"
+            ):
+                raise invalid
+            program = True
+    if not program:
+        raise invalid
+
     allocas: list[tuple[int, str]] = []
     for n_str, ty in ALLOCA_RE.findall(ir):
         allocas.append((int(n_str) * elem_bytes(ty), f"[{n_str} x {ty.strip()}]"))

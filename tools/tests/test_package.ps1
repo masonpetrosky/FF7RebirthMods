@@ -33,6 +33,30 @@ Test-ZipInventory @('file','empty') 'Empty'
 Test-ZipInventory @('file') 'Unexpected SHA'
 Test-ZipInventory @('file','mod/dxcompiler.dll') 'Unexpected SHA'
 
+# A correct filename with the other dependency's nonempty notice must fail.
+$notices = & "$PSScriptRoot/../package_notice_hashes.ps1" -Name Combined -Mod Combined -Dlss -Dxc
+if ($notices.Count -ne 8) { throw 'Missing Combined notice digests' }
+$buffer = [IO.MemoryStream]::new()
+try {
+  $zip = [IO.Compression.ZipArchive]::new($buffer, 'Create', $true)
+  try {
+    foreach ($pair in @(@('reshade-LICENSE.md','imgui/LICENSE.txt'), @('imgui-LICENSE.txt','reshade/LICENSE.md'))) {
+      $entry = $zip.CreateEntry("Combined/licenses/$($pair[0])").Open()
+      try {
+        $bytes = [IO.File]::ReadAllBytes("$PSScriptRoot/../../third_party/$($pair[1])")
+        $entry.Write($bytes, 0, $bytes.Length)
+      } finally { $entry.Dispose() }
+    }
+  } finally { $zip.Dispose() }
+  $zip = [IO.Compression.ZipArchive]::new($buffer, 'Read')
+  try {
+    & "$PSScriptRoot/../check_package_files.ps1" -Zip $zip -Hashes $notices
+    throw 'Accepted swapped notices'
+  } catch {
+    if ($_.Exception.Message -notlike 'Unexpected SHA-256 for ZIP entry Combined/licenses/*') { throw }
+  } finally { $zip.Dispose() }
+} finally { $buffer.Dispose() }
+
 $resolve = "$PSScriptRoot/../package_parts.ps1"
 foreach ($invalid in 'RayTracing','../NpcMotion','Combined','*') {
   try { & $resolve -Mod $invalid -Standalone } catch {

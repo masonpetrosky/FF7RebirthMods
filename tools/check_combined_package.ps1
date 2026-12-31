@@ -12,9 +12,6 @@ $files = @(
   'FF7RebirthMods.addon64', 'FF7RebirthMods.ini', 'FF7RebirthMods/INSTALL.txt',
   'FF7RebirthMods/dxcompiler.dll'
 )
-$files += @('LICENSE.txt', 'THIRD_PARTY_NOTICES.md', 'reshade-LICENSE.md', 'imgui-LICENSE.txt',
-  'dlss-sdk-LICENSE.txt', 'dxc-LICENSE.txt', 'dxcompiler-LICENSE-LLVM.txt', 'dxcompiler-LICENSE-MIT.txt'
-).ForEach({ "FF7RebirthMods/licenses/$_" })
 $expected = @{
   FF7RebirthMods = @{ ImportedOldInis = 1 }
   Anisotropic = @{ Load = 1; MaxAnisotropy = 16 }
@@ -43,19 +40,7 @@ $zip = [IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $Archive).P
 try {
   $hashes = @{}
   foreach ($file in $files) { $hashes[$file] = $null }
-  $sources = @{
-    'LICENSE.txt' = 'LICENSE'
-    'THIRD_PARTY_NOTICES.md' = 'Combined/THIRD_PARTY_NOTICES.md'
-    'reshade-LICENSE.md' = 'third_party/reshade/LICENSE.md'
-    'imgui-LICENSE.txt' = 'third_party/imgui/LICENSE.txt'
-    'dlss-sdk-LICENSE.txt' = 'third_party/dlss/LICENSE.txt'
-    'dxc-LICENSE.txt' = 'third_party/dxc/LICENSE.TXT'
-    'dxcompiler-LICENSE-LLVM.txt' = 'third_party/dxc/release/LICENSE-LLVM.txt'
-    'dxcompiler-LICENSE-MIT.txt' = 'third_party/dxc/release/LICENCE-MIT.txt'
-  }
-  foreach ($entry in $sources.Keys) {
-    $hashes["FF7RebirthMods/licenses/$entry"] = (Get-FileHash -LiteralPath "$PSScriptRoot/../$($sources[$entry])").Hash
-  }
+  $hashes += & "$PSScriptRoot/package_notice_hashes.ps1" -Name FF7RebirthMods -Mod Combined -Dlss -Dxc
   $hashes['FF7RebirthMods.addon64'] = $AddonSha256
   $hashes['FF7RebirthMods/INSTALL.txt'] = $GuideSha256
   & "$PSScriptRoot/check_package_files.ps1" -Zip $zip -Hashes $hashes

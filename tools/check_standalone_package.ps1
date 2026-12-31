@@ -8,25 +8,10 @@ $ErrorActionPreference = 'Stop'
 $part = & "$PSScriptRoot/package_parts.ps1" -Mod $Mod -Standalone
 $Mod = $part.Name
 $name = "FF7Rebirth$Mod"
-$licenses = "$name/licenses"
-$files = @{
-  "$name.ini" = $part.Ini
-  "$licenses/LICENSE.txt" = 'LICENSE'
-  "$licenses/THIRD_PARTY_NOTICES.md" = "$Mod/THIRD_PARTY_NOTICES.md"
-  "$licenses/reshade-LICENSE.md" = 'third_party/reshade/LICENSE.md'
-  "$licenses/imgui-LICENSE.txt" = 'third_party/imgui/LICENSE.txt'
-}
-$hashes = @{ "$name.addon64" = $AddonSha256 }
-if ($part.Dlss -eq '1') { $files["$licenses/dlss-sdk-LICENSE.txt"] = 'third_party/dlss/LICENSE.txt' }
-if ($part.Dxc -eq '1') {
-  $hashes["$name/dxcompiler.dll"] = $null  # Digest pinned in check_package_files.ps1
-  $files["$licenses/dxc-LICENSE.txt"] = 'third_party/dxc/LICENSE.TXT'
-  $files["$licenses/dxcompiler-LICENSE-LLVM.txt"] = 'third_party/dxc/release/LICENSE-LLVM.txt'
-  $files["$licenses/dxcompiler-LICENSE-MIT.txt"] = 'third_party/dxc/release/LICENCE-MIT.txt'
-}
-foreach ($file in $files.Keys) {
-  $hashes[$file] = (Get-FileHash -LiteralPath "$PSScriptRoot/../$($files[$file])" -Algorithm SHA256).Hash
-}
+$hashes = & "$PSScriptRoot/package_notice_hashes.ps1" -Name $name -Mod $Mod -Dlss:($part.Dlss -eq '1') -Dxc:($part.Dxc -eq '1')
+$hashes["$name.ini"] = (Get-FileHash -LiteralPath "$PSScriptRoot/../$($part.Ini)" -Algorithm SHA256).Hash
+$hashes["$name.addon64"] = $AddonSha256
+if ($part.Dxc -eq '1') { $hashes["$name/dxcompiler.dll"] = $null }
 $zip = [IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $Archive).Path)
 try { & "$PSScriptRoot/check_package_files.ps1" -Zip $zip -Hashes $hashes }
 finally { $zip.Dispose() }
