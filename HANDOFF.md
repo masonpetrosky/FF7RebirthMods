@@ -2,7 +2,7 @@
 
 [Lighting roadmap for 0.1 and 1.0](RayTracing/docs/roadmap.md) · Vegetation is a release priority for 0.1.
 
-Start with `CLAUDE.md`, `RayTracing/CLAUDE.md` and [the look's rules](RayTracing/docs/look.md). See the [developer guide](docs/development.md) for verification and source ownership.
+Start with the [repository instructions](AGENTS.md), [lighting instructions](RayTracing/AGENTS.md) and [the look's rules](RayTracing/docs/look.md). See the [developer guide](docs/development.md) for verification and source ownership.
 
 ## Working tree after rc.9
 
@@ -765,11 +765,11 @@ across more plants remain open.
 ## Only on this PC
 
 Read the [local inventory](docs/handoff-20261229.md#only-on-this-pc) before changing a build or staging a save.
-Follow the current [game session rules](CLAUDE.md#working-on-the-game). Older procedures in the archive are historical.
+Follow the current [game session rules](AGENTS.md#working-on-the-game). Older procedures in the archive are historical.
 
 ## Engineering changes
 
-[Vegetation and hair recordings](VegetationAndHairFix/CLAUDE.md#recording-lifetime)
+[Vegetation and hair recordings](VegetationAndHairFix/AGENTS.md#recording-lifetime)
 hold replacement pipelines, blend resources and descriptor tables until their own GPU
 work completes. [Offline checks](docs/development.md#hair-and-frame-generation-checks)
 cover a resize with an older list submitted last.

@@ -17,7 +17,7 @@ takes a ReShade screenshot (M6, Page Down) of the measured view.
 
 Keys only ever go to the game: each one waits until the game is in front. A mod that was switched off is always
 switched back on, waiting up to 10 minutes for the game to come back to the front (and saying so if it cannot).
-The keys must match the installed ini files (see CLAUDE.md "Keys already taken").
+The keys must match the installed ini files (see docs/keys.md).
 
 Writes OUT_DIR/presentmon.csv, gpu.csv, timeline.json and cpu_*.tsv (and gpu_timer.csv: this run's lines of the GPU
 timer add-on's log, if it is installed; see tools/native/gpu_timer.cpp), then prints tools/cpu_tools/perf_report.py's table.

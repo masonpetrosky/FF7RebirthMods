@@ -14,9 +14,9 @@ SDK downloads, game assets and private releases outside Git.
 | StreamingFix | [Streaming controls](../StreamingFix/src/addon.cpp) | `streaming_fix_test` with the game executable |
 | Shared settings or lifecycle | [Part](../common/part.hpp), [queue](../common/background.hpp), [registration](../common/addon.hpp) | Background queue, migration and lifecycle tests |
 | Lighting | [Pass map](../RayTracing/docs/map.md), [appearance rules](../RayTracing/docs/look.md), [current status](../RayTracing/docs/state.md) | Offline lighting, then the affected scene |
-| NPC Motion | [Source map](../NpcMotion/CLAUDE.md), [bone history](../NpcMotion/src/bone_history.hpp) | `bone_history_test` for pose reuse across game frames and generated presents, `fg_ui_alpha_test` for HDR UI |
-| Vegetation and hair | [Source map](../VegetationAndHairFix/CLAUDE.md), [patch queue](../VegetationAndHairFix/src/patch_worker.hpp) | `patch_worker_test` for startup and retirement, `softedges_test` for GPU compositing |
-| Game sessions | [Shared tools](../tools/README.md), [session rules](../CLAUDE.md#working-on-the-game) | Session tool tests and restoration hashes |
+| NPC Motion | [Source map](../NpcMotion/AGENTS.md), [bone history](../NpcMotion/src/bone_history.hpp) | `bone_history_test` for pose reuse across game frames and generated presents, `fg_ui_alpha_test` for HDR UI |
+| Vegetation and hair | [Source map](../VegetationAndHairFix/AGENTS.md), [patch queue](../VegetationAndHairFix/src/patch_worker.hpp) | `patch_worker_test` for startup and retirement, `softedges_test` for GPU compositing |
+| Game sessions | [Shared tools](../tools/README.md), [session rules](../AGENTS.md#working-on-the-game) | Session tool tests and restoration hashes |
 | Texture output | [Texture pipeline](../TextureUpscaler/README.md) | Format and rollback tests |
 | Packaging | [Combined release procedure](one-addon.md), [install guide](../Combined/INSTALL.txt) | Validate both ZIP variants |
 
@@ -76,7 +76,7 @@ When a separate WARP device is available, the HDR test also checks that the pass
 its textures. In a live HDR session with frame generation and UI recomposition enabled,
 look for `HDR 8-bit UIAlpha(69) tag accepted` in ReShade.log. `UIR=1` alone only confirms
 that the runtime accepted the option. The clear and tag can come from different command lists.
-See [recording lifetime](../VegetationAndHairFix/CLAUDE.md#recording-lifetime) for the live check.
+See [recording lifetime](../VegetationAndHairFix/AGENTS.md#recording-lifetime) for the live check.
 
 ### Failure injection and unload
 

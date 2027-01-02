@@ -262,7 +262,7 @@ game's super resolution feature) runs `npcmotion::rr::Evaluate` over colour fram
 capture, as the game calls it: the capture's depth, G-buffer A, B and C, its View's matrices, jitter and pre-exposure,
 motion vectors 0, the colour packed to R11G11B10 as the game's upscaler input, and the specular hit distance through
 `npcmotion::rr::SetTestHitDistance` (a test hook beside `RayTracingHitDistance()`; `--no-hit-distance` gives none).
-FF7RebirthRayTracing's `probes_test --rr-frames` writes the frames (its CLAUDE.md has the run lines; the results are in
+FF7RebirthRayTracing's `probes_test --rr-frames` writes the frames (see the [offline commands](../../RayTracing/docs/rr-offline.md) and results in
 its docs/plan.md, "Ray Reconstruction offline"). The camera is still: what RR does in motion is not tested here.
 
 ## The view before a camera cut kept (2026-12-06)

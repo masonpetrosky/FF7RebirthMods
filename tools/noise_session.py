@@ -21,7 +21,7 @@ and for each switch, <n>-<switch>-share.png: the flicker that goes away with it 
 the lower of the two neighbouring all-on states minus the off state), and <n>-<switch>-removes.png the reverse. The
 A/A floor (how much two all-on states differ) is printed with it: a share near the floor is no share. The raw frames
 stay in OUT_DIR (about 1 GB a state) for full-size crops; delete them afterwards. Keys must match the installed inis
-(CLAUDE.md "Keys already taken").
+(see docs/keys.md).
 --toggle NAME=VK compares something a key switches ON instead (states 'base' and 'NAME-on'), e.g. --toggle rr=0x7C
 --rounds 2 for NPC Motion's DLSS Ray Reconstruction against the game's DLSS (RayReconstructionKey=124, F13).
 The ray tracing's flicker A/B (its docs/plan.md, stage 2): --only raytracing --rounds 2 (all on, the game's shadows,

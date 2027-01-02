@@ -2325,7 +2325,7 @@ modifier key to be let go): something else on the PC had the foreground (the gam
 afterwards, so not the game's own background limit). In those takes (`run_debug`'s second base and debug takes) the
 same sway moved two to four times as far a frame and the hold stayed on 3 s after the stop: the thresholds are pixels
 a frame, as RR's history meets them. `perf_session.tap` and `orbit_session` now print when they wait for the game, and
-how long. No A/B for the user: in game the recordings and the log judge (the user, 2026-12-06; CLAUDE.md).
+how long. No A/B for the user: in game the recordings and the log judge (the user, 2026-12-06, project instructions).
 
 *The game's passes ours replace, as the default (brief, 2026-12-06, after session 92).* Session 88's check 4: its SSR
 draw, its AO chain and the sun's shadow projections skipped by default where ours replace them, about 0.34 ms of GPU
@@ -2862,7 +2862,7 @@ above, before stage 3):
   clear names its constants instead of their numbers.
 - (13) In FF7RebirthMods: Shader Injector Sync, retired with Shader Injector on 2026-11-08 and never released, out of
   the build and CI (its source stays in git's history). Done 2026-11-21: its folder, CMake entry, CI and packaging
-  entries and README row gone (its source in the history up to 8b4c6dd, as FF7RebirthMods' CLAUDE.md says); the
+  entries and README row gone (its source in the history up to 8b4c6dd, as the project instructions recorded); the
   other add-ons build as before.
 - (14) This plan's superseded drafts to `docs/recon.md`, as (7) did: stage 4's first "decide between (a), (b) and (c)".
   Done 2026-11-21 (verbatim, at the end of "The plan's first designs, as they were").

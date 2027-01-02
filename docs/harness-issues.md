@@ -1,6 +1,6 @@
 # Harness Issues
 
-Short notes on tool paths, lint papercuts, or environment friction encountered during sessions (per root `CLAUDE.md`).
+Short notes on tool paths, lint papercuts, or environment friction encountered during sessions (per root `AGENTS.md`).
 
 An entry, once fixed or guarded by a tool, moves to `docs/archive/harness-issues-closed.md`.
 

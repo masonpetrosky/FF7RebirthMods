@@ -1,6 +1,6 @@
 # Repo-Wide Tools Index (`tools/`)
 
-[Developer guide](../docs/development.md) · [Renderer tools](../RayTracing/docs/map.md) · [Session safety](../CLAUDE.md#working-on-the-game)
+[Developer guide](../docs/development.md) · [Renderer tools](../RayTracing/docs/map.md) · [Session safety](../AGENTS.md#working-on-the-game)
 
 ## Directory guide
 

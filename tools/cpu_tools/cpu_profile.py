@@ -68,7 +68,7 @@ def category(path, system):
         if name == "dsound.dll":
             return "Shader Injector"
         if name == "d3d12.dll":
-            return "SCSKiller recorder"  # its D3D12 proxy (CLAUDE.md "Working on the game")
+            return "SCSKiller recorder"  # its D3D12 proxy (AGENTS.md "Working on the Game")
         if name == "dxcompiler.dll":
             return "dxcompiler"
         return "game: " + name

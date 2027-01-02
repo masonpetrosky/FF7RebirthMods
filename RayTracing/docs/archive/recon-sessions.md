@@ -1439,7 +1439,7 @@ Offline results so far (debug layer on, no errors):
   instances move, their geometry does not); both dropped when not drawn for a while. Replaces the check's per-frame
   fresh builds (1-4 ms).
 - *Key:* M4 (Delete) switches between ours and the game's shadows (free since Shader Injector went; the key list in
-  FF7RebirthMods' CLAUDE.md gets it).
+  the project instructions get it).
 - *Checks offline first* (Kalm: the sun pass's inputs dumped, `captures/lighting_f8775`): our visibility against the
   game's `.x` where the game's cascades are sharp: lit and shadowed agree on at least 95% of those pixels, no acne
   (lit, flat, facing the sun: at least 99.5% lit), leaf-shaped shadows under the palms of a capture with foliage; the

@@ -573,7 +573,7 @@ copied, 3.05 GPU upload heap, 3.07 system memory; 520 lamps 4.01, 4.01, 4.11. Sy
 7.0 ms from system memory against 3.9 from video memory. A bisection puts the drop at build 53 (7.0 at 8ac72ed, 4.1
 at b86b368). Build 53's bounce cache is off in these runs, and the light and the reads are the same. Only the pixel
 shader's code changed, and it now hides the PCIe latency on this card. How much it hides depends on the compiler and
-the GPU, so the copy stays. (3) The suite under GBV is as its baseline but for the one line CLAUDE.md lists as varying
+the GPU, so the copy stays. (3) The suite under GBV is as its baseline but for the one line the test notes listed as varying
 (the bounce cache's tiles, 0.88% against 0.91%); Kalm has no lamps there. probes_test on 9367 with the lamps copied,
 under GBV, gives no validation message: the default run (the trace and the pixel light), `--gather --screen-probes 16`
 and `--reflections`. (4) Session 104 at The Hold's bar (`captures/session104/`): with `LampsMemory=1` the Device line

@@ -1075,7 +1075,7 @@ struct Manager::Impl {
   Stats stats_, reported_;
   uint64_t reported_frame_ = 0;
   // The window's wall clock at its last report: the frame's own time a present (the whole frame, the game's work and
-  // ours, as PresentMon's frame time; CLAUDE.md, "judge a cost by the whole frame").
+  // ours, as PresentMon's frame time; RayTracing/AGENTS.md, "Whole-frame performance").
   std::chrono::steady_clock::time_point reported_time_{};
   std::vector<std::string> notes_;
   // With crash reports on, keep the completed large and full-batch decodes apart from ordinary group notes.

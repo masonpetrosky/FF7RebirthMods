@@ -367,7 +367,7 @@ including one queued behind logging. The final callback checks its lifetime and 
      cuts them (its `video` command has not run on a whole script yet). They need no filming again (the user,
      2026-12-25), but PT and RT there are the build before the light after a camera cut was fixed: take no shot
      whose first second glows.
-   - The gate and the saved frames' replays (`../RayTracing/CLAUDE.md`), `../package.ps1 Combined`, the zip as a
+   - The gate and the saved frames' replays (`../RayTracing/AGENTS.md`), `../package.ps1 Combined`, the zip as a
      player installs it (`../tools/check_combined_package.ps1`), then the tag `Combined-v0.3.0`: CI builds the zip
      and publishes it with the release notes. Then the same zip on Nexus.
 
