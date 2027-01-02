@@ -8,7 +8,9 @@
 #include <functional>
 #include <future>
 
+#ifdef _WIN32
 #include "recordings.hpp"
+#endif
 
 struct Job {
   int* dev;
@@ -26,7 +28,8 @@ int main() {
       std::_Exit(1);
     }
   };
-  // Compare the actual COM traffic of repeated binds with the original per-bind vector.
+#ifdef _WIN32
+  // Recording uses D3D12 and COM. The worker queue below is portable.
   struct Object final : IUnknown {
     ULONG refs = 1, adds = 0;
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void**) override { return E_NOINTERFACE; }
@@ -48,6 +51,8 @@ int main() {
     check(object.adds == 1 && use.objects.size() == 1, "one reference for ten thousand repeated binds");
   }
   check(object.refs == 1, "recording releases exactly its own references");
+#endif
+
   auto process = [](Job& job) { job.work(); };
   int game = 0, secondary = 0;
   Worker worker(process, 50ms);
