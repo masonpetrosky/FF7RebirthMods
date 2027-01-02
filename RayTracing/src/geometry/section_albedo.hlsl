@@ -30,7 +30,7 @@ RWByteAddressBuffer AlbedoRecords : register(u5);  // the sampling forms learn a
 #define LEARN_ENVIRONMENT_ALBEDO 1
 #endif
 ByteAddressBuffer Resets : register(t9);
-RWByteAddressBuffer SectionAlbedo : register(u2);
+RWByteAddressBuffer SectionAlbedo : register(u2);  // At a cut only, uint4 sums per mesh in separate scratch.
 RWByteAddressBuffer Fit : register(u3);  // scene_fit.hlsl's verdict (0 when our scene fits the view)
 
 cbuffer View : register(b1) {
@@ -38,7 +38,7 @@ cbuffer View : register(b1) {
 };
 cbuffer Constants : register(b0, space99) {
   uint alpha_records, alpha_uv_slots, alpha_mask_slots;
-  uint sample_cell;
+  uint sample_cell;  // At a cut the grid spacing, or zero to clear the sums.
   uint section_slots;
   uint reset_count;
 #if EMISSIVE || EMISSIVE_UAV
@@ -163,6 +163,58 @@ static const float kEmissiveMaxSample = 2000;   // survey.hpp kEmissiveMaxSample
 #endif
 
 #if EMISSIVE_UAV
+// Even a 16384 x 16384 view can put every 8 x 8 sample on one white mesh without overflowing a uint.
+static const uint kArrivalScale = 1023;
+
+// The nearest surface around the raster depth. A tile or a section always keeps its own record.
+void LearnVisibleEnvironment(uint2 pixel, float3 surface, bool sum) {
+  RayQuery<RAY_FLAG_NONE> seen;
+  if (!TraceCameraToNear(seen, surface)) return;
+  const uint base = seen.CommittedInstanceID();
+  const uint index = base + seen.CommittedGeometryIndex();
+  if ((base & kAlphaNoRecord) != 0 || index >= alpha_records || index < base) return;
+  const uint record = AlbedoRecords.Load(index * 4);
+  if ((record >> 30) >= kSectionRecordKind) return;
+  if (!sum) {
+    LearnEnvironmentAlbedo(index, record, pixel);
+    return;
+  }
+  const uint3 q = uint3(EnvironmentColour(pixel) * kArrivalScale + 0.5);
+  const uint at = index * 16;
+  SectionAlbedo.InterlockedAdd(at, q.x);
+  SectionAlbedo.InterlockedAdd(at + 4, q.y);
+  SectionAlbedo.InterlockedAdd(at + 8, q.z);
+  SectionAlbedo.InterlockedAdd(at + 12, 1);
+}
+
+// One thread per record. Before tracing, clear this cut's sums. After tracing, give each visible mesh
+// one mean in linear light. A competing sample can no longer discard the others in its wave, nor
+// can the order of waves on a patterned material decide the colour that lights the first frame.
+[numthreads(256, 1, 1)] void ArrivalMeansCS(uint id : SV_DispatchThreadID) {
+  if (id >= alpha_records) return;
+  if (sample_cell == 0) {
+    SectionAlbedo.Store4(id * 16, 0);
+    return;
+  }
+  const uint4 sum = SectionAlbedo.Load4(id * 16);
+  if (sum.w == 0) return;
+  const uint record = AlbedoRecords.Load(id * 4);
+  if ((record >> 30) >= kSectionRecordKind) return;
+  const float3 colour = float3(sum.xyz) / (float(sum.w) * kArrivalScale);
+  AlbedoRecords.Store(id * 4, LearnedRecord(record, colour));
+}
+
+// Before the first bounce of a shot, while the meshes it sees may still be waiting for their tiles. One depth ray
+// per 8 x 8 pixels. SampleGI has no SceneColor UAV, and only the environment needs a colour here.
+[numthreads(8, 8, 1)] void ArrivalCS(uint3 id : SV_DispatchThreadID) {
+  if (Fit.Load(0) != 0) return;
+  const uint2 within = id.xy * sample_cell + sample_cell / 2;
+  if (any(within >= uint2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy))) return;
+  const uint2 pixel = uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + within;
+  const float device_z = Depth.Load(int3(pixel, 0));
+  if (device_z > 0) LearnVisibleEnvironment(pixel, SurfaceAt(int2(pixel), device_z), true);
+}
+
 RWTexture2D<float4> SceneColorUav : register(u4);  // game's OutTextureColor UAV (pre-lamp base-pass emissive)
 
 // PathTraced zero-copy variant run at AtCompositeDirect right before DirectLightPT: reads OutTextureColor UAV
@@ -184,16 +236,7 @@ RWTexture2D<float4> SceneColorUav : register(u4);  // game's OutTextureColor UAV
   // The albedo's sub-grid (a 16th of the 4 x 4 grid's pixels, a different one each frame).
   const bool albedo_cell = (scene_pitch & 2u) != 0 && ((within.x >> 2) & 3u) == (reset_count & 3u) &&
                            ((within.y >> 2) & 3u) == ((reset_count >> 8) & 3u);
-  if (albedo_cell) {
-    // The nearest surface where the depth's is: an environment mesh's without a tile learns its colour there.
-    RayQuery<RAY_FLAG_NONE> seen;
-    const uint seen_id = TraceCameraToNear(seen, surface) ? seen.CommittedInstanceID() : kAlphaNoRecord;
-    const uint seen_index = seen_id + seen.CommittedGeometryIndex();
-    if ((seen_id & kAlphaNoRecord) == 0 && seen_index < alpha_records && seen_index >= seen_id) {
-      const uint seen_record = AlbedoRecords.Load(seen_index * 4);
-      if ((seen_record >> 30) < kSectionRecordKind) LearnEnvironmentAlbedo(seen_index, seen_record, pixel);
-    }
-  }
+  if (albedo_cell) LearnVisibleEnvironment(pixel, surface, false);
   const float3 camera = ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz;
   const float distance = length(surface - camera);
   RayDesc ray;

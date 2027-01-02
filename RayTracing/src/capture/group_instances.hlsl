@@ -49,6 +49,8 @@ cbuffer Constants : register(b2) {
 #ifdef WIND_PLACE
   uint wind_group;
   uint wind_placements;
+  uint tree_group;
+  uint tree_placements;
 #endif
 };
 
@@ -205,6 +207,33 @@ uint KeptAt(uint4 counts, uint step) {
 #elif PLACE
 groupshared uint g_kept[2];  // the block's points that are kept, a bit each
 
+// Gongaga, dispatches 3642/3675/3697. The projected error depends on the near side of the rotated
+// mesh bound and the most oblique tangent, not simply on distance to the control point. Use the same
+// per-view scale and per-mesh error limits. Leave the regular BLAS and its UV record paired on any miss.
+void GrassDetail(Group g, inout Placement p) {
+  const uint info = p.prefab.w & 0x7FFFFFFFu;
+  p.prefab.w = 1;
+  const float4 sphere = asfloat(Copies.Load4(info + 32));
+  const float4 limits = asfloat(Copies.Load4(info + 48));
+  if (!(sphere.w > 0 && limits.x == 0 && all(limits.yzw > limits.xyz))) return;
+  const float3 rotated = sphere.xyz + 2 * cross(p.q.xyz, cross(p.q.xyz, sphere.xyz) + p.q.w * sphere.xyz);
+  const float3 delta = p.t + rotated - ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz;
+  const float3 forward = float3(ViewRows[FF7RT_ROW_TRANSLATED_WORLD_TO_CLIP].w,
+                                ViewRows[FF7RT_ROW_TRANSLATED_WORLD_TO_CLIP + 1].w,
+                                ViewRows[FF7RT_ROW_TRANSLATED_WORLD_TO_CLIP + 2].w);
+  const float z = abs(dot(delta, forward)), r = sphere.w, d2 = dot(delta, delta);
+  if (!(z > r && d2 > r * r)) return;
+  const float tangent = z * sqrt(d2 - r * r) - r * sqrt(max(d2 - z * z, 0));
+  const float bound = (z - r) * tangent / d2;
+  const uint choices = FF7RT_PREFABS_AT + (g.first_prefab + g.prefabs) * FF7RT_PREFAB_BYTES;
+  const float scale = asfloat(Table.Load(choices + 16));
+  const float3 thresholds = limits.yzw * scale;
+  const uint level = bound >= thresholds.z ? 3 : bound >= thresholds.y ? 2 : bound >= thresholds.x ? 1 : 0;
+  if (level == 0) return;
+  const uint4 choice = Table.Load4(choices + (level - 1) * FF7RT_PREFAB_BYTES);
+  if (any(choice.xy) && choice.w == 1) p.prefab = choice;
+}
+
 // Whether no mesh of a prefab has a mask that can drop a texel (masked or transparent); records past the buffer: opaque.
 bool Opaque(uint first_record, uint meshes) {
   if (meshes > kMostMeshes) return false;
@@ -231,13 +260,25 @@ bool Opaque(uint first_record, uint meshes) {
   const uint before = countbits(g_kept[i >> 5] & ((1u << (i & 31)) - 1)) + (i >= 32 ? countbits(g_kept[0]) : 0);
   Placement p;
   if (first + before >= room || !PlacementOf(g, (block - g.first_block) * FF7RT_BLOCK_POINTS + i, p)) return;
+  if (p.prefab.w & 0x80000000u) GrassDetail(g, p);
 #ifdef WIND_PLACE
   // The pose pass wrote a replacement or zero for every point. Keep the
   // original visibility decision, instance order and static fallback.
   if (g.index == wind_group) {
     uint index = (block - g.first_block) * FF7RT_BLOCK_POINTS + i;
-    uint4 replacement = Results.Load4(wind_placements + index * 16);
+    uint4 replacement = 0;
+    if (!(wind_placements & 0x80000000u))
+      replacement = Results.Load4(wind_placements + index * 16);
+    else if ((index >= 90943 && index < 100217) || (index >= 103298 && index < 106129))
+      replacement = Results.Load4((wind_placements & 0x7fffffffu) + (index - 90943) * 16);
     if (any(replacement.xy)) p.prefab = replacement;
+  }
+  if (g.index == tree_group) {
+    uint index = (block - g.first_block) * FF7RT_BLOCK_POINTS + i;
+    if (index >= 507 && index <= 524) {
+      uint4 tree = Results.Load4(tree_placements + (index - 507) * 16);
+      if (any(tree.xy)) p.prefab = tree;
+    }
   }
 #endif
   const uint desc = (first_instance + first + before) * 64;

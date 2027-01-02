@@ -10,6 +10,7 @@
 #include "indirect/probes.hpp"
 #include "kWaterLearn.h"
 #include "kWaterReflect.h"
+#include "water/water_clock.hpp"
 
 namespace ff7rt::water {
 namespace {
@@ -20,7 +21,7 @@ constexpr uint32_t kMaxDimW = 7680, kMaxDimH = 4320;
 std::mutex g_mutex;
 ID3D12PipelineState* g_pso = nullptr;
 ID3D12PipelineState* g_learn = nullptr;
-uint64_t g_last_water = 0;
+MaterialClock g_clock;
 ID3D12DescriptorHeap* g_rtv_heap = nullptr;
 ID3D12DescriptorHeap* g_srv_heap = nullptr;
 UINT g_rtv_inc = 0;
@@ -28,7 +29,6 @@ UINT g_srv_inc = 0;
 uint32_t g_desc_slot = kDescSlots - 1;
 
 Target g_target;
-uint64_t g_tick = 0;
 
 // One marker per water draw. The descriptor pair stays in use through shading.
 ff7r::gpu::ResourcePool<8> g_draws;
@@ -116,7 +116,7 @@ bool Initialize(ID3D12Device* device, std::string* error) {
 
 void Tick() {
   std::lock_guard lock(g_mutex);
-  ++g_tick;
+  g_clock.Tick();
   g_draws.Collect();
 }
 
@@ -128,7 +128,7 @@ void Shutdown() {
   }
   if (g_learn != nullptr) g_learn->Release();
   g_learn = nullptr;
-  g_last_water = 0;
+  g_clock = {};
   if (g_target.materials != nullptr) g_target.materials->Release();
   if (g_target.gbuf != nullptr) g_target.gbuf->Release();
   if (g_target.depth != nullptr) g_target.depth->Release();
@@ -144,7 +144,6 @@ void Shutdown() {
     g_srv_heap = nullptr;
   }
   g_desc_slot = kDescSlots - 1;
-  g_tick = 0;
 }
 
 bool ready() {
@@ -158,8 +157,6 @@ bool EnsureSize(ff7r::gpu::MarkRecording& recording, ID3D12GraphicsCommandList* 
   if (g_pso == nullptr || g_rtv_heap == nullptr || g_srv_heap == nullptr || device == nullptr || width == 0 ||
       height == 0 || width > kMaxDimW || height > kMaxDimH || out == nullptr)
     return false;
-  ++g_tick;
-  g_last_water = g_tick;
   if (!g_target.materials) {
     g_target.materials =
         compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, (1ull << 21) * 16,
@@ -167,7 +164,7 @@ bool EnsureSize(ff7r::gpu::MarkRecording& recording, ID3D12GraphicsCommandList* 
     if (!g_target.materials) return false;
     g_target.materials->SetName(L"FF7RT water surface materials");
   }
-  g_target.stamp = static_cast<uint32_t>(g_tick);
+  g_target.stamp = g_clock.Draw();
   if (g_target.gbuf != nullptr && g_target.depth != nullptr && g_target.reflect != nullptr && width <= g_target.width &&
       height <= g_target.height) {
     *out = g_target;
@@ -229,9 +226,9 @@ bool EnsureSize(ff7r::gpu::MarkRecording& recording, ID3D12GraphicsCommandList* 
 // Only after a recent water draw. The composite still owns all four G-buffer descriptors here.
 void Learn(ID3D12GraphicsCommandList* list, const gi::LightInputs& in) {
   std::lock_guard lock(g_mutex);
-  if (!g_learn || !g_target.materials || g_tick - g_last_water > 8 || !in.velocity.ptr) return;
+  if (!g_learn || !g_target.materials || !g_clock.Recent() || !in.velocity.ptr) return;
   gi::LightInputs k = in;
-  k.samples_pitch = static_cast<uint32_t>(g_tick);
+  k.samples_pitch = g_clock.Stamp();
   probes::RecordBegin(list);
   D3D12_RESOURCE_BARRIER order = {};
   order.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;

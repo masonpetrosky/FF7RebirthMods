@@ -470,7 +470,7 @@ void JudgeForLights(command_list* cmd_list, CommandListData& data) {
   NoteIssue(PassIssue::Judgement, why);
 }
 
-// The view's base colour where a light's draw binds it, for the marks made at SampleGI (MarkPixels).
+// The view's base colour where a light's draw binds it, for the body marks and the first bounce at a cut.
 void NoteColour(command_list* cmd_list, CommandListData& data) {
   const LightLayout& l = data.current.lighting;
   if (l.gbuffer_c.reg == 0xFF || l.view.reg == 0xFF || !data.usable) return;
@@ -526,7 +526,8 @@ bool AtLightingDraw(command_list* cmd_list, CommandListData& data, const ff7rt::
     data.direct_bank = data.probe_bank.bank;
   const bool armed = data.direct_bank != UINT32_MAX;
   const bool skip_lamps = armed && (skip & kDirectLamps), skip_sun = armed && (skip & kDirectSun);
-  if ((data.current.local_light || data.current.sun_light) && PathTracedActive()) NoteColour(cmd_list, data);
+  if ((data.current.local_light || data.current.sun_light) && (PathTracedActive() || NeedsProbes()))
+    NoteColour(cmd_list, data);
   if (data.current.sun_projection) {
     NoteAttenuation(cmd_list, data);
     if (data.current.level_shadow.known) CopyLevelShadow(cmd_list, data);

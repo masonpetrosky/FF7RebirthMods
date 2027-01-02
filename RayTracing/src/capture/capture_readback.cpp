@@ -32,6 +32,11 @@ void Manager::Impl::ProcessSurvey(Slot& s, const survey::SurveyRecord& record) {
   }
   // Build 61: a frame whose base pass was surveyed (NoteFit asks whether a group was drawn in the frame it judged).
   if (s.kind == PassKind::kBase) history_.Survey(s.frame);
+  if (s.staged_foliage && s.kind == PassKind::kBase && (record.wind[3] & 15 & ~foliage_ready_)) {
+    foliage_ready_ |= record.wind[3] & 15;
+    decode_notes_.push_back("Gongaga wind clips verified " + std::to_string(foliage_ready_) + " at present " +
+                            std::to_string(s.frame) + ".");
+  }
   for (uint32_t e = 0; e < survey::kElements; ++e) {
     const survey::ElementInfo& info = record.elements[e];
     if (!info.held || info.fingerprint == 0) continue;
@@ -147,6 +152,8 @@ void Manager::Impl::ProcessSurvey(Slot& s, const survey::SurveyRecord& record) {
       g.global = global;
     }
     if (s.kind == PassKind::kCulling) {
+      if (record.lod_scale > 0 && record.least_size > 0 && (g.least_size == 0 || record.least_size <= g.least_size))
+        g.lod_scale = record.lod_scale;
       if (record.least_size > 0 && (g.least_size == 0 || record.least_size < g.least_size))
         g.least_size = record.least_size;
       if (g.mips_hash != info.mips_hash) g.table_changed = frame_;
@@ -216,7 +223,25 @@ void Manager::Impl::ProcessSurvey(Slot& s, const survey::SurveyRecord& record) {
     if (status == 1) {
       n.uv_less = !s.texcoords;
       memcpy(n.decode_counters, record.request_counters[i], sizeof(n.decode_counters));
-      if (n.decode.wind_map) {
+      if (n.decode.wind_map && g.fingerprint == 0x4f0fe1a4038b8541ull) {
+        const auto& v = record.vertices[i];
+        if (!n.decode_counters[4] && !n.decode_counters[5]) {
+          const uint32_t matches = (v.inverted_first == 0x49cac48a ? 1u : 0u) | (v.first_end == 0x3e4fcab6 ? 2u : 0u) |
+                                   (v.end == 0x35c5f1a2 ? 4u : 0u);
+          n.foliage_mapped = matches & ~v.first_hash;
+        }
+        decode_notes_.push_back("Gongaga wind mesh mask " + std::to_string(n.foliage_mapped) + " at present " +
+                                std::to_string(s.frame) + " checks " + Hex(v.inverted_first) + " " + Hex(v.first_end) +
+                                " " + Hex(v.end) + ".");
+      } else if (n.decode.wind_map && g.fingerprint == 0x8d592a035471e927ull) {
+        const auto& v = record.vertices[i];
+        if (v.inverted_first == 39522 && v.first_end == 0xe1df8a24 && v.end == 0x43ba97aa &&
+            v.first_hash == 0x7e21fbda && v.verified_uvs == 0x687629c8 && !n.decode_counters[4] &&
+            !n.decode_counters[5])
+          n.foliage_mapped = 8;
+        decode_notes_.push_back("Gongaga tree wind map " + std::to_string(v.inverted_first) +
+                                (n.foliage_mapped ? " verified." : " rejected."));
+      } else if (n.decode.wind_map) {
         const auto& v = record.vertices[i];
         n.wind_mapped = v.WallMapMatches() && !n.decode_counters[4] && !n.decode_counters[5];
         decode_notes_.push_back("Wind map at present " + std::to_string(s.frame) + " via " + PassName(s.kind) +
@@ -307,7 +332,7 @@ void Manager::Impl::ProcessCut(uint32_t slot, Slot& s, const uint8_t* bytes) {
   const Bulk* runs = nullptr;
   for (const Bulk& b : s.bulk)
     if (b.what == Bulk::What::kRuns) runs = &b;
-  const uint32_t meshes = g.counts[kC][2];
+  const uint32_t meshes = g.counts[kC][2] + (n.grass_lods ? kGrassExtra : 0);
   if (counters[4] != (0xC0700000u | slot) || runs == nullptr || runs->source_offset != n.runs.offset ||
       runs->readback.bytes < uint64_t{16} * meshes) {
     ++stats_.stale;

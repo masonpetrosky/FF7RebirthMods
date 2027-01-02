@@ -7,10 +7,11 @@
 // go on, as it does of a light (hair_light.hlsli): the light round the head reaches into its hair and the skin under it.
 // `leave_far`: nothing is added for a ray that gets to its reach (g_first_open: far_light.hlsli).
 // `own_hair`: the cards nearer than this many cm let it on whole (a hair's own: far_light.hlsli's kOwnHair).
+// `visibility_only`: with leave_far, report g_first_open and skip shading a blocked ray.
 float3 GatherRaySharcFast(float3 origin, float3 direction, float3 sky, inout uint state, out float first_t,
                           uint first_mask, bool first_sky, float emissive_cap, bool allow_metal_bounce,
                           float first_reach = 0.0, float dynamic_reach = 0.0, bool through_hair = false,
-                          bool leave_far = false, float own_hair = 0.0) {
+                          bool leave_far = false, float own_hair = 0.0, bool visibility_only = false) {
   const float hair_lets = through_hair ? float((probe_flags >> kHairLetsShift) & 0xFFu) * (1.0 / 255.0) : 0.0;
   const float3 camera = ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz;
   const float3 pre = ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
@@ -23,7 +24,7 @@ float3 GatherRaySharcFast(float3 origin, float3 direction, float3 sky, inout uin
 #endif
   float reach = first_reach;
   uint max_hops = 1;
-  bool by_rays = false;         // a hit lit by rays of its own (below): once a path
+  bool by_rays = false;         // a previous hit launched a ray of its own (below)
   uint later_mask = kStatic;    // what the rays after the first meet
   float3 grey = 0, before = 0;  // that hit's colour where none is learned yet, and the light found up to it
   const float on = g_day_shown;  // how strong the day's part is shown
@@ -84,8 +85,9 @@ float3 GatherRaySharcFast(float3 origin, float3 direction, float3 sky, inout uin
       continue;
     }
 #endif
+    if (visibility_only) break;
     if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) {
-      if (sky_on != 0 && (h > 0 || first_sky)) radiance += weight * SkyShare(direction) * sky * DayKeeps(1, on);
+      if (sky_on != 0 && (h > 0 || first_sky)) radiance += weight * SkyShare(ray) * sky * DayKeeps(1, on);
       break;
     }
     const float t = query.CommittedRayT();
@@ -98,6 +100,12 @@ float3 GatherRaySharcFast(float3 origin, float3 direction, float3 sky, inout uin
     if (!query.CommittedTriangleFrontFace() && t != masked_t && env_hit) break;
     const float3 hit = ray.Origin + ray.Direction * t;
     const float3 normal = HitNormal(query, ray.Direction);
+#if PRIME_PIXELS
+    // Ask only for what moves. No updates to the static cache or extra bounces in this pass.
+    float3 unused;
+    if (!env_hit) MovingLight(query, hit, normal, t == strand_t, length(hit - camera), state, unused);
+    break;
+#else
     float3 hit_base;
     float hit_metal;
     bool learned;
@@ -111,9 +119,18 @@ float3 GatherRaySharcFast(float3 origin, float3 direction, float3 sky, inout uin
     float3 irr = 0, em = 0;
     const bool bounces = (probe_flags & kOneBounce) == 0;
     bool lit = false, own_rays = false;  // irr is the light at the hit; or the hit takes rays of its own to find it
+    uint slot = ~0u;
     if (env_hit) {
-      lit = BounceCacheOn() && BounceLight(hit, normal, state, irr, em, !by_rays);
-      own_rays = !lit && !by_rays && bounces && BounceCacheOn() && (bounce_flags & kBounceMissCascades) == 0 &&
+      if (BounceCacheOn()) lit = BounceLookup(hit, normal, state, irr, em, !by_rays, slot);
+      // On a cold start there were no cells for BounceUpdate. At the second static hit the cascades
+      // alone miss the light through the inn windows. Evaluate the direct light there and follow one
+      // more cosine ray. This read-only hit never claims a cell or contributes to its sun estimate.
+      bool cold_second = false;
+#if PATH_INDIRECT_BASE && !PAIRS
+      cold_second = h == 1 && !g_first_dynamic && State.Load(kBounceCountAt) == 0;
+#endif
+      own_rays = !lit && (!by_rays || cold_second) && bounces && BounceCacheOn() &&
+                 (bounce_flags & kBounceMissCascades) == 0 &&
                  !(allow_metal_bounce && h == 0 && hit_metal > 0.20);
     } else if (h == 0) {
 #if MOVING_CELLS
@@ -130,10 +147,10 @@ float3 GatherRaySharcFast(float3 origin, float3 direction, float3 sky, inout uin
     }
     const float cells_day = g_day;  // (what the cell's light has of the day)
     if (own_rays) {
-      // Two kinds of hit are lit as the cache's update lights a cell (probes.hlsl, BounceUpdate): the sun and the lamps
+      // Light a miss as the cache's update lights a cell (probes.hlsl, BounceUpdate): the sun and the lamps
       // at it now, its bounce by one more hop of this loop, a cosine ray.
-      // One with no cell's light (one claimed this frame: a place first seen; one ray in 10,000 once the cache has the
-      // view). The next hit gives its cell's light, read and never claimed (the cascades' where it has none). The
+      // A place first seen claims a cell (one ray in 10,000 once the cache has the view). Subsequent hits read
+      // cells without claiming them. After the last miss the cascades supply the remaining bounce. The
       // cascades in its place were no cell's light: a dark cell's twice and more, a lit one's a third (they leave its
       // direct light out), and Ray Reconstruction kept the frame a view first took them in its history (docs/plan.md,
       // "Fresh history"). In this loop, not a gather of its own: GatherRayAt's call doubled the pass's code.
@@ -147,6 +164,14 @@ float3 GatherRaySharcFast(float3 origin, float3 direction, float3 sky, inout uin
       float3 direct = SunToward(normal);
       if (any(direct > 0) && !SunSeen(at, normal, 0.0, mask)) direct = 0;
       const float3 of_day = direct;
+      if (env_hit && slot != ~0u) {
+        // This hit already traced the sun. Give its cell the cosine from every such ray, including zero
+        // in shadow. Only a newly claimed, unlit cell has no watch yet.
+        const uint at_sum = kBounceWatchAt + slot * 12;
+        const float cosine = any(direct > 0) ? saturate(dot(normal, to_sun)) : 0;
+        State.InterlockedAdd(at_sum, uint(round(cosine * kFacingScale)));
+        State.InterlockedAdd(at_sum + 4, 1u);
+      }
       // (At the hit, their shadow rays from the lifted origin, as the update's: probes.hlsl, BounceUpdate.)
       direct += LampsOverPiStochastic(hit, normal, dot(at - hit, normal), mask, pre, state);
       if (emissive_cap > 0.0 && any(em > 0.0)) radiance += weight * ClampEmissive(em, emissive_cap);
@@ -189,6 +214,7 @@ float3 GatherRaySharcFast(float3 origin, float3 direction, float3 sky, inout uin
     // Preserve warm/colored bounce energy off metallic surfaces on diffuse & 2nd-hop hits instead of crushing to black.
     radiance += weight * (albedo + hit_base * (hit_metal * 0.65)) * irr;
     break;
+#endif
   }
   if (any(grey > 0)) g_first_material = max(0, radiance - before) / grey;
   return all(isfinite(radiance)) ? radiance : 0;

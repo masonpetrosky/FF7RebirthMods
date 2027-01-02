@@ -3,7 +3,7 @@
 # and static DXIL shader checks. Compact by default (1 line per passing stage; full output on failure).
 # Examples:
 #   .\tools\check_fast.ps1            # run checks against existing build\ binaries
-#   .\tools\check_fast.ps1 -Build     # build required CPU test/add-on targets first
+#   .\tools\check_fast.ps1 -Build     # build test and add-on targets first, including the offline hair test
 #   .\tools\check_fast.ps1 -ShowOutput # stream full per-step output even on pass
 param(
   [switch]$Build,
@@ -57,6 +57,9 @@ try {
   $targets = @($cpuTests | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) })
   $targets += @('frame_limit_test', 'streaming_fix_test', 'resolution_menu_test')
   if ($Build) {
+    # The combined add-on and softedges_test embed separate copies of the same shaders.
+    # Keep both up to date. Running the GPU test still needs a separate, idle session.
+    $targets += 'softedges_test'
     if (Test-Path -LiteralPath 'third_party/dlss/lib/nvsdk_ngx_s.lib') {
       $targets += @('rr_test', 'rr_frames')
     }

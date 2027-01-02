@@ -21,7 +21,7 @@ wait=SECONDS; freeze, step=FPS, run (the game's clock: tools/game_clock.py);
 ini=SECTION/KEY=VALUE (in the installed ini, for an add-on key that reads it again);
 film=SEQUENCE (the frame capturer's, "name:frames:settle:toggles;...", waited for: RayTracing/src/gpu/frame_capture.hpp has
 its rules; every step of it starts from the session's own settings, so each names its whole lighting and its own crop);
-big (this step's picture at full size as well). Esc is not among them: the Claude app takes it as its Stop.
+big (this step's picture at full size as well). Use esc for the main menu and r there for the save list.
 
 The cleared game's save (build/test_saves/cleared_ship.sav) opens in the main menu: Cloud's close-up in the scene's own
 light, and with "up enter", "down*2 enter", "enter", "down*(N-1) enter", "enter", "up enter" the start of Chapter N.
@@ -50,6 +50,7 @@ import perf_session
 from PIL import Image
 
 KEYS = {
+    "esc": 0x1B,
     "enter": 0x0D, "space": 0x20, "back": 0x08, "tab": 0x09, "shift": 0x10, "up": 0x26, "down": 0x28, "left": 0x25,
     "right": 0x27, "home": 0x24, "f2": 0x71, "f3": 0x72, "f6": 0x75, "f8": 0x77, "f9": 0x78,
     # Test keys, for what the session's --ini gives them (docs/keys.md): no keyboard here has them.

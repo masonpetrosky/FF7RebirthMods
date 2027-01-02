@@ -21,7 +21,7 @@ static bool Place(ff7rt::test::Gpu& gpu, ID3D12Resource* copies, ID3D12Resource*
   for (UINT i = 0; i < 3; ++i) params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, i));
   for (UINT i = 0; i < 3; ++i) params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, i));
   for (UINT i = 0; i < 2; ++i) params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, i));
-  params.push_back(compute::RootConstants(2, 0, 9));
+  params.push_back(compute::RootConstants(2, 0, 11));
   ComPtr<ID3D12RootSignature> root;
   ComPtr<ID3D12PipelineState> pso;
   std::string error;
@@ -50,7 +50,7 @@ static bool Place(ff7rt::test::Gpu& gpu, ID3D12Resource* copies, ID3D12Resource*
   groups.Attach(gpu.Upload(scene));
   kept.Attach(gpu.Default(blocks.data(), blocks.size() * 4, 0, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS));
   descs.Attach(gpu.Default(blank.data(), blank.size() * 4, 0, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS));
-  const UINT constants[] = {1, 2, 0, points, 10, (table - 8) * 4, 0, 0, table * 4};
+  const UINT constants[] = {1, 2, 0, points, 10, (table - 8) * 4, 0, 0, table * 4, ~0u, 0};
   gpu.Run([&](auto* list) {
     list->SetComputeRootSignature(root.Get());
     list->SetPipelineState(pso.Get());
@@ -62,7 +62,7 @@ static bool Place(ff7rt::test::Gpu& gpu, ID3D12Resource* copies, ID3D12Resource*
     list->SetComputeRootUnorderedAccessView(5, kept->GetGPUVirtualAddress());
     list->SetComputeRootConstantBufferView(6, globals->GetGPUVirtualAddress());
     list->SetComputeRootConstantBufferView(7, view->GetGPUVirtualAddress());
-    list->SetComputeRoot32BitConstants(8, 9, constants, 0);
+    list->SetComputeRoot32BitConstants(8, 11, constants, 0);
     list->Dispatch(2, 1, 1);
   });
   const auto out = gpu.ReadArray<UINT>(descs.Get(), blank.size());

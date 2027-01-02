@@ -57,6 +57,7 @@
 #include "gpu/view_layout.h"
 #include "indirect/probes.hpp"
 #include "kPointProposals.h"
+#include "kScenerySamples.h"
 #include "lamp_draws.hpp"
 #include "lamp_scan_checks.hpp"
 #include "light_shape.hpp"
@@ -136,6 +137,162 @@ struct Blas {
   ID3D12Resource* buffer = nullptr;
 };
 
+bool CheckSceneryPairs(ff7rt::test::Gpu& gpu, std::string& error) {
+  using namespace ff7rt;
+  constexpr UINT step = probes::kPairEvery, side = 4 * step, frames = 256;
+  constexpr UINT pairs = side * side / 2;
+  struct Pair {
+    UINT x, y, u, v, sun, cells;
+    float weight, moment;
+    float hair, hair_cosine, hair_half;
+    float light, light_cosine, light_half, rejected;
+  };
+  static_assert(sizeof(Pair) == 60);
+  double light = 0, light_cosine = 0, light_half = 0, rejected = 0;
+  double hair = 0, hair_cosine = 0, hair_half = 0;
+  double integral = 0, moment = 0;
+  Microsoft::WRL::ComPtr<ID3D12RootSignature> root;
+  root.Attach(compute::MakeRootSignature(
+      gpu.device,
+      {compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 1), compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 7)},
+      "scenery pairs", &error));
+  if (!root) return false;
+  Microsoft::WRL::ComPtr<ID3D12PipelineState> pipeline;
+  pipeline.Attach(
+      compute::MakePipeline(gpu.device, root.Get(), kScenerySamples, sizeof(kScenerySamples), "scenery pairs", &error));
+  Microsoft::WRL::ComPtr<ID3D12Resource> data;
+  constexpr UINT size = sizeof(Pair) * pairs * frames;
+  data.Attach(gpu.Uav(size));
+  Microsoft::WRL::ComPtr<ID3D12Resource> maps;
+  maps.Attach(gpu.Uav(probes::kHairLightNext * pairs * frames));
+  if (!pipeline || !data || !maps) return false;
+  gpu.Run([&](ID3D12GraphicsCommandList* list) {
+    list->SetComputeRootSignature(root.Get());
+    list->SetComputeRootUnorderedAccessView(0, data->GetGPUVirtualAddress());
+    list->SetComputeRootUnorderedAccessView(1, maps->GetGPUVirtualAddress());
+    list->SetPipelineState(pipeline.Get());
+    list->Dispatch((side / 2 + 7) / 8, (side + 7) / 8, frames);
+    compute::UavBarrier(list);
+  });
+  const auto bytes = gpu.Read(data.Get(), size);
+  if (bytes.size() != size) return false;
+
+  // Every pixel must occur exactly once. All offsets inside a 3x3 tile used
+  // to choose the same partner tile, lending whole patches of shade at once.
+  UINT first[side][side] = {}, uniform = 0;
+  static_assert(probes::kDefaultSceneryPairs == 0);
+  UINT coverage[pairs] = {};
+  UINT same[3] = {}, counts[9] = {};
+  for (UINT f = 0; f < frames; ++f) {
+    bool seen[side][side] = {};
+    UINT partners[4][4] = {}, strata[4][4] = {};
+    for (UINT i = 0; i < pairs; ++i) {
+      Pair p;
+      std::memcpy(&p, bytes.data() + (f * pairs + i) * sizeof(p), sizeof(p));
+      if (!(p.weight > 0 && p.moment > 0 && p.moment <= p.weight)) {
+        error = "invalid daylight direction, fallback or overlapping density";
+        return false;
+      }
+      if (!(p.hair > 0 && p.hair_cosine >= 0 && p.hair_half >= 0)) {
+        error = "invalid hair visibility sample";
+        return false;
+      }
+      if (!(p.light > 0 && p.light_cosine >= 0 && p.light_half >= 0 && p.rejected >= 0)) {
+        error = "invalid guided hair light sample";
+        return false;
+      }
+      light += p.light;
+      light_cosine += p.light_cosine;
+      light_half += p.light_half;
+      rejected += p.rejected;
+      hair += p.hair;
+      hair_cosine += p.hair_cosine;
+      hair_half += p.hair_half;
+      integral += p.weight;
+      moment += p.moment;
+      // Each of nine strata should occur independently. A shared 3x3
+      // pattern suppresses adjacent matches even when every stratum occurs.
+      const UINT cell = p.cells & 255;
+      if (cell >= 9) return false;
+      ++counts[cell];
+      for (UINT j = 0; j < 3; ++j) {
+        const UINT other = (p.cells >> (8 * (j + 1))) & 255;
+        if (other >= 9) return false;
+        same[j] += cell == other;
+      }
+      // Bit 4 * sector + ring. The three masks select a column, a row and a 2 by 2 quadrant.
+      coverage[i] |= p.sun;
+      for (UINT j = 0; j < 4; ++j) {
+        if (!(p.sun & (0x1111u << j)) || !(p.sun & (0xFu << (4 * j))) ||
+            !(p.sun & (0x33u << (2 * (j % 2) + 8 * (j / 2))))) {
+          error = "four sun rays missed a ring, sector or quadrant";
+          return false;
+        }
+      }
+      const UINT a = (p.x >> 16) + 3 * (p.y >> 16), b = (p.u >> 16) + 3 * (p.v >> 16);
+      if (a >= 9 || a != b) return false;
+      p.x &= 65535u;
+      p.y &= 65535u;
+      p.u &= 65535u;
+      p.v &= 65535u;
+      if (p.x >= side || p.y >= side || p.u >= side || p.v >= side || seen[p.y][p.x] || seen[p.v][p.u]) return false;
+      if (p.x % step != p.u % step || p.y % step != p.v % step) return false;
+      const UINT dx = (p.x / step) ^ (p.u / step), dy = (p.y / step) ^ (p.v / step);
+      if (std::max(dx, dy) != 2u) return false;
+      seen[p.y][p.x] = seen[p.v][p.u] = true;
+      strata[p.y / step][p.x / step] |= 1u << a;
+      strata[p.v / step][p.u / step] |= 1u << b;
+      ++first[p.y][p.x];
+      partners[p.y / step][p.x / step] |= 1u << (dy * 4 + dx);
+      partners[p.v / step][p.u / step] |= 1u << (dy * 4 + dx);
+    }
+    for (const auto& row : strata)
+      for (UINT mask : row)
+        if (mask != 511u) return false;
+    for (const auto& row : partners)
+      for (UINT mask : row) uniform += (mask & (mask - 1)) == 0;
+  }
+  // Under cosine-weighted sampling the mean cosine is 2/3. The proposal mixture
+  // must preserve both that and the total incident light even with overlapping caps.
+  constexpr double samples = pairs * frames;
+  if (std::abs(integral / samples - 1.0) > 0.035 || std::abs(moment / samples - 2.0 / 3) > 0.025) {
+    error = "daylight sampling changed diffuse energy or mean cosine";
+    return false;
+  }
+  if (std::abs(hair / samples - 1.0) > 0.01 || std::abs(hair_cosine / samples - 2.0 / 3) > 0.01 ||
+      std::abs(hair_half / samples - 0.5) > 0.01) {
+    error = "guided visibility changed folded diffuse energy, mean cosine or half-plane lighting";
+    return false;
+  }
+  if (std::abs(light / samples - 1.0) > 0.01 || std::abs(light_cosine / samples - 2.0 / 3) > 0.01 ||
+      std::abs(light_half / samples - 0.5) > 0.01 || std::abs(rejected / samples - 0.25) > 0.015) {
+    error = "guided hair light changed diffuse energy, mean cosine, half-plane lighting or rejection frequency";
+    return false;
+  }
+  // Expected 2,048 matches each. Allow more than five standard deviations.
+  const auto expected = [](UINT n) { return n >= 1800 && n <= 2300; };
+  for (UINT n : counts)
+    if (!expected(n)) {
+      error = "independent scenery strata have uneven coverage";
+      return false;
+    }
+  for (UINT n : same)
+    if (!expected(n)) {
+      error = "scenery sampling pattern repeats or avoids nearby samples";
+      return false;
+    }
+  for (UINT bins : coverage) {
+    if (bins != 0xFFFFu) {
+      error = "some parts of the sun were never sampled";
+      return false;
+    }
+  }
+  for (const auto& row : first)
+    for (UINT n : row)
+      if (n < frames / 3 || n > 2 * frames / 3) return false;
+  return uniform < frames;
+}
+
 bool CheckPointProposals(ff7rt::test::Gpu& gpu, std::string& error) {
   using namespace ff7rt;
   Microsoft::WRL::ComPtr<ID3D12RootSignature> root;
@@ -181,6 +338,28 @@ int main(int argc, char** argv) {
   };
   ff7rt::test::Checks check;
   {
+    // The same section in the base pass and shadow passes needs one view. Nearby
+    // frames with compensating low bits in camera X must never share that view.
+    using ff7rt::capture::ViewKey;
+    // Gongaga, frames 5598 and 5599. X changed from 0xc63d433d to 0xc63d433c.
+    const uint32_t bits[] = {0xc63d433cu, 0xc873cc53u, 0xc567d003u};
+    float position[3];
+    std::memcpy(position, bits, sizeof(position));
+    for (uint32_t frame : {0u, 5599u, 0xFFFFFFFFu}) {
+      const uint64_t key = ViewKey(frame, position);
+      check(key != 0 && key == ViewKey(frame, position), "identical views need one nonzero key");
+      for (uint32_t age = 1; age < 8; ++age) {
+        const uint32_t other = frame - age;
+        const uint32_t moved = bits[0] ^ ((frame ^ other) & 255u);
+        float prior[3] = {0, position[1], position[2]};
+        std::memcpy(prior, &moved, sizeof(moved));
+        check(key != ViewKey(other, prior), "old pose selected by subpixel camera motion");
+        check(key != ViewKey(frame, prior), "different views in one frame shared a key");
+        check(key != ViewKey(other, position), "stationary views kept an earlier pose");
+      }
+    }
+  }
+  {
     // A ReShade list can be reset between capture and replay. Clear its per-frame work,
     // retain its TLAS recorder, and never share it with a different command list.
     ff7rt::capture::ListWork work;
@@ -202,6 +381,10 @@ int main(int argc, char** argv) {
   std::string proposal_error;
   if (!CheckPointProposals(gpu, proposal_error)) {
     std::fprintf(stderr, "bounce point capacity checks failed %s\n", proposal_error.c_str());
+    return 1;
+  }
+  if (!CheckSceneryPairs(gpu, proposal_error)) {
+    std::fprintf(stderr, "scenery sampling checks failed %s\n", proposal_error.c_str());
     return 1;
   }
   ID3D12Device5* device5 = nullptr;
@@ -265,6 +448,13 @@ int main(int argc, char** argv) {
   Square(&wall, wall_at, 0, -1, 4000);
   Square(&sheet, sheet_at, 0, +1, 4000);
   Square(&floor, sheet_at, 2, +1, 20000);
+  // At the centre of the wall sunlight escapes through a seam between a higher and a lower piece of lining.
+  // The last two squares can be one section or unrelated edges on opposite sides of a window.
+  Soup cabin;
+  const float skin[3] = {kWall - 90, 0, 0}, left[3] = {kWall - 18, -18, 0}, right[3] = {kWall + 18, 18, 0};
+  Square(&cabin, skin, 0, -1, 4000);
+  Square(&cabin, left, 0, +1, 12);
+  Square(&cabin, right, 0, +1, 12);
   // The last two are the wall and the sheet again as cut-out surfaces (their geometry not opaque: each candidate
   // goes through the alpha test, alpha.hlsli, which keeps it where its mesh has no record).
   const Soup soups[] = {wall,
@@ -279,6 +469,8 @@ int main(int argc, char** argv) {
                         Room(kRoom + 2, true, -kRoom - 2, kRoom + 2),
                         floor,
                         Strip(200, 4000),
+                        cabin,
+                        cabin,
                         wall,
                         sheet};
   enum Mesh {
@@ -294,6 +486,8 @@ int main(int argc, char** argv) {
     kOpenOutside,
     kFloor,
     kStrip,
+    kLining,
+    kSeparateEdges,
     kCutWall,
     kCutSheet,
     kMeshes
@@ -302,11 +496,20 @@ int main(int argc, char** argv) {
   Blas blases[kMeshes];
   for (int m = 0; m < kMeshes; ++m) {
     blases[m].soup = gpu.Upload(soups[m]);
-    D3D12_RAYTRACING_GEOMETRY_DESC desc = {};
-    const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs = ff7rt::accel::BlasInput(
-        {blases[m].soup->GetGPUVirtualAddress(), static_cast<uint32_t>(soups[m].size() / 9)}, &desc,
+    D3D12_RAYTRACING_GEOMETRY_DESC desc[3] = {};
+    auto inputs = ff7rt::accel::BlasInput(
+        {blases[m].soup->GetGPUVirtualAddress(), static_cast<uint32_t>(soups[m].size() / 9)}, desc,
         D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE,
         m >= kCutWall ? D3D12_RAYTRACING_GEOMETRY_FLAG_NONE : D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE);
+    if (m == kLining || m == kSeparateEdges) {
+      inputs.NumDescs = m == kLining ? 2 : 3;
+      desc[0].Triangles.VertexCount = 6;
+      for (UINT section = 1; section < inputs.NumDescs; ++section) {
+        desc[section] = desc[0];
+        desc[section].Triangles.VertexBuffer.StartAddress += section * 18 * sizeof(float);
+      }
+      if (m == kLining) desc[1].Triangles.VertexCount = 12;
+    }
     D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info = {};
     device5->GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &info);
     blases[m].buffer = gpu.Accel(info.ResultDataMaxSizeInBytes);
@@ -479,7 +682,12 @@ int main(int argc, char** argv) {
       scene({{kWallMesh}, lining(100, 1), lining(100, -1)}),
       scene({{kWallMesh}, lining(100, 1), lining(100, -1), hull}),
       scene({{kWallMesh}, lining(7, 1), lining(7, -1)}),
-      scene({{kWallMesh}, lining(7, 1), lining(7, -1), hull})};
+      scene({{kWallMesh}, lining(7, 1), lining(7, -1), hull}),
+      scene({{kWallMesh}, {kLining, 0, true, 0, false, 0, true}}),
+      scene({{kWallMesh}, {kSeparateEdges, 0, true, 0, false, 0, true}}),
+      scene({{kWallMesh}, {kFloor, 0, false, 0, false, 600}}),
+      scene({{kWallMesh}, {kFloor, kWall + 20000, false, 0, false, 600}}),
+      scene({{kWallMesh}, {kSheet, kWall - 3000, false, 0, false, 4000}, {kFloor}})};
   if (wanted("shown_sky")) ff7rt::test::CheckShownSky(gpu, check);
   if (wanted("shown_light")) ff7rt::test::CheckShownLight(gpu, check);
   if (wanted("light_shape")) ff7rt::test::CheckLightShape(gpu, check);

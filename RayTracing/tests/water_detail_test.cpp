@@ -14,11 +14,13 @@
 
 #include "common/dxc.hpp"
 #include "gpu.hpp"
+#include "gpu/frame_clock.hpp"
 #include "kSunVS.h"
 #include "kWaterDetailCS.h"
 #include "kWaterDetailPS.h"
 #include "kWaterUpdateCS.h"
 #include "textures.hpp"
+#include "water/water_clock.hpp"
 #include "water/water_patch.hpp"
 
 namespace {
@@ -32,37 +34,64 @@ constexpr UINT kColumns = kWidth + 5, kRows = kHeight + 3;
 constexpr DXGI_FORMAT kFormat = DXGI_FORMAT_R32G32B32A32_FLOAT;
 
 bool CheckUpdates(Gpu& gpu, std::string& error) {
-  constexpr UINT frames = 512, cases = 8;
+  constexpr UINT frames = 512, cases = 10, header = cases * 16;
   struct Result {
     UINT age;
     float trust, red, blue;
   };
   ComPtr<ID3D12RootSignature> root;
-  root.Attach(compute::MakeRoot(gpu.device, 0, 1, 1, "water update", &error));
+  root.Attach(compute::MakeRoot(gpu.device, 0, 1, 2, "water update", &error));
   ComPtr<ID3D12PipelineState> pipeline;
   pipeline.Attach(
       compute::MakePipeline(gpu.device, root.Get(), kWaterUpdateCS, sizeof(kWaterUpdateCS), "water update", &error));
   ComPtr<ID3D12Resource> cells;
-  cells.Attach(gpu.Uav(128 + frames * cases * sizeof(Result)));
+  cells.Attach(gpu.Uav(header + frames * cases * sizeof(Result)));
   if (!pipeline || !cells) return false;
+  water::MaterialClock clock;
+  FrameClock presents;
+  UINT errors = clock.Recent() ? 1 : 0;
   gpu.Run([&](ID3D12GraphicsCommandList* list) {
     list->SetComputeRootSignature(root.Get());
     list->SetComputeRootUnorderedAccessView(0, cells->GetGPUVirtualAddress());
     list->SetPipelineState(pipeline.Get());
-    for (UINT step = 0; step < 2 * frames; ++step) {
-      list->SetComputeRoot32BitConstant(1, step, 0);
-      list->Dispatch(1, 8, 1);
-      compute::UavBarrier(list);
+    for (UINT f = 0; f < frames; ++f) {
+      // Learn once, then shade with the last of one to three water draws.
+      // Offset both stamps to cross the 24-bit wrap during the fade.
+      for (UINT pass = 0; pass < 2; ++pass) {
+        UINT stamp = clock.Stamp();
+        if (pass) {
+          for (UINT draw = 0; draw <= f % 3; ++draw) stamp = clock.Draw();
+        }
+        const UINT constants[] = {2 * f + pass, 0xfffeffu + stamp};
+        list->SetComputeRoot32BitConstants(1, 2, constants, 0);
+        list->Dispatch(1, 8, 1);
+        compute::UavBarrier(list);
+      }
+      for (UINT shown = 0; shown <= f % 6; ++shown) {
+        if (presents.AtPresent(f + 1)) clock.Tick();
+      }
+      if (clock.Stamp() != f + 2 || !clock.Recent()) ++errors;
     }
   });
-  auto bytes = gpu.Read(cells.Get(), frames * cases * sizeof(Result), 128);
+  for (UINT gap = 2; gap <= 9; ++gap) {
+    clock.Tick();
+    if (clock.Recent() != (gap <= 8)) ++errors;
+  }
+  auto bytes = gpu.Read(cells.Get(), frames * cases * sizeof(Result), header);
   if (bytes.size() != frames * cases * sizeof(Result)) return false;
-  UINT errors = 0;
   for (UINT i = 0; i < cases; ++i) {
     UINT failed = 0;
     for (UINT f = 0; f < frames; ++f) {
       Result r;
       std::memcpy(&r, bytes.data() + (f * cases + i) * sizeof(r), sizeof(r));
+      if (i >= 8) {
+        const UINT age = i == 9 && f >= 360 ? f - 360 : f;
+        const float t = std::clamp((static_cast<float>(age) - 240.f) / 240.f, 0.f, 1.f);
+        const float trust = 1.f - t * t * (3.f - 2.f * t);
+        if (r.age != age || !(std::abs(r.trust - trust) < .0001f && std::abs(r.red - trust) < .0001f && r.blue == 0))
+          ++failed;
+        continue;
+      }
       // Stable, shifted plane, reversed normal, two faces alternating, slot
       // collision, legacy blend, one genuine refresh, contended replacement.
       const UINT since = i == 6 && f >= 16 ? f - 16 : f;

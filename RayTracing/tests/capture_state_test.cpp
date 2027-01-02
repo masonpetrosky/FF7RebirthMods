@@ -93,6 +93,23 @@ int main() {
   check(initial.Choose(1, true, true, true, true) == DrawWork::kRefit &&
             initial.Choose(1, true, true, true, false) == DrawWork::kKeep,
         "pending build keeps its ownership");
+  ff7rt::capture::FrameBuildSchedule cut(1, 100);
+  cut.RecordDraw(60);
+  cut.NoteShot(2);
+  check(cut.Plan(prop, 1, false, false, true, false) == DrawWork::kKeep &&
+            cut.Plan(character, 1, false, false, true, true) == DrawWork::kRefit && !cut.CanBuildEnvironment(1),
+        "only new shapes can use extra builds on a cut");
+  check(cut.Plan(prop, 41, false, true, false, false) == DrawWork::kWait &&
+            cut.Plan(prop, 39, false, true, false, false) == DrawWork::kBuild,
+        "new shot keeps the triangle limit");
+  cut.RecordDraw(39);
+  check(cut.Plan(character, 1, false, true, false, true) == DrawWork::kWait, "count includes pre-cut work");
+  cut.Advance();
+  check(cut.Peak() == 2 && cut.Plan(prop, 1, false, true, false, false) == DrawWork::kWait &&
+            cut.Plan(character, 1, false, true, false, true) == DrawWork::kBuild,
+        "new shot keeps reservations and records the peak");
+  cut.RecordDraw(1);
+  check(cut.Plan(prop, 1, false, true, false, false) == DrawWork::kWait, "ordinary limit on the next present");
   // Exercise the same frame owner as the renderer, including environment work.
   ff7rt::capture::FrameBuildSchedule schedule(2, 100);
   schedule.NoteLighting();

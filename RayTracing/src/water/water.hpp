@@ -30,7 +30,7 @@ struct Target {
 
 bool Initialize(ID3D12Device* device, std::string* error);
 void Learn(ID3D12GraphicsCommandList* list, const gi::LightInputs& in);
-void Tick();  // collect completed recordings
+void Tick();  // age materials once per game frame and collect completed recordings
 void Shutdown();
 bool ready();
 

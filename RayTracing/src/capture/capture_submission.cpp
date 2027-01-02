@@ -9,6 +9,7 @@
 #include "capture/capture.hpp"
 #include "capture/capture_internal.hpp"
 #include "capture/capture_manager.hpp"
+#include "geometry/foliage_pose.hpp"
 #include "geometry/wind_probe.hpp"
 #include "gpu/compute.hpp"
 #include "gpu/gpu_crash.hpp"
@@ -281,6 +282,14 @@ bool Manager::Impl::RecordKept(ID3D12GraphicsCommandList* list, ListWork* work, 
       out.copies_bytes = copies_bytes_;
     }
     survey::Record(list, base.game, out);
+    if (foliage_stage_ && foliage_ready_ != 15 && !shadow && !out.owned_uv && base.foliage[0].ptr &&
+        base.foliage[1].ptr && base.foliage[2].ptr && base.foliage[3].ptr &&
+        (((foliage_ready_ & 7) != 7 && groups_.find(0x4f0fe1a4038b8541ull) != groups_.end()) ||
+         (!(foliage_ready_ & 8) && groups_.find(0x8d592a035471e927ull) != groups_.end()))) {
+      foliage::Stage(list, foliage_stage_root_, foliage_stage_, foliage_publish_, base.foliage,
+                     out.survey + out.survey_offset, out.arena + foliage_cache_.offset, foliage_ready_);
+      s.staged_foliage = true;
+    }
     if (wind_pso_ && !wind_cached_ && settings_.wind_views && !shadow && !out.owned_uv && base.views &&
         base.views->wind) {
       const auto& wind = *base.views->wind;

@@ -2,7 +2,8 @@ name: Build
 
 # Pushes and pull requests build and package every add-on, the combined one (Combined/, FF7RebirthMods) included. A tag
 # <Mod>-v<version> (e.g. NpcMotion-v0.2.0, Combined-v0.1.0) builds that one mod and publishes its zip as a GitHub
-# release, with <Mod>/docs/release-notes.md as the notes.
+# release, with <Mod>/docs/release-notes.md as the notes. CombinedLighting tags only verify the
+# six-part archive and its included guide. They cannot enter the publishing job.
 on:
   push:
     branches: [main]
@@ -82,7 +83,12 @@ jobs:
           foreach ($mod in $mods) {
             ./package.ps1 -Mod $mod -TestedAddonSha256 $hashes[$mod]
           }
-          ./package.ps1 Combined -Lighting -Version 0.0.0-ci -TestedAddonSha256 $lighting
+          $version = (Get-Content -LiteralPath Combined/lighting-version.txt -Raw).Trim()
+          $tag = "CombinedLighting-v$version-rc.1"
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -like 'CombinedLighting-v*') {
+            $tag = $env:GITHUB_REF_NAME
+          }
+          ./tools/lighting_release.ps1 -Tag $tag -TestedAddonSha256 $lighting
 
       # No artifact upload: this repository is public, and main can hold builds that are not released.
 
@@ -90,7 +96,7 @@ jobs:
     needs: [lint, build]
     permissions:
       contents: write
-    if: github.ref_type == 'tag'
+    if: github.ref_type == 'tag' && !startsWith(github.ref_name, 'CombinedLighting-v')
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4

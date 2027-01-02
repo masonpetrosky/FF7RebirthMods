@@ -9,6 +9,7 @@
 
 #include "capture/capture.hpp"
 #include "capture/capture_internal.hpp"
+#include "capture/native_leaf.hpp"
 #include "gpu/compute.hpp"
 #include "gpu/gpu_crash.hpp"
 #include "lamps/lamp_pattern.h"
@@ -79,9 +80,12 @@ void Manager::Impl::Process(uint32_t slot) {
       ProcessCheck(slot, s, bytes);
       break;
     case Purpose::kScene:
+      // Only a completed scene list can make new levels visible.
+      if (s.leaf_levels) leaf::cache.available.fetch_or(s.leaf_levels);
       if (s.table_region != kNoWord) free_table_regions_.push_back(s.table_region);
       // Only a completed build can make a region eligible for in-place updates.
       // A discarded recording never reaches this path. Keep the newest submission.
+      if (s.foliage_region < kSceneRegions) foliage_[s.foliage_region].built |= s.foliage_built;
       if (s.pose_region < kSceneRegions) {
         auto& p = palm_[s.pose_region];
         if (s.submit_order >= p.completed_order) {

@@ -2635,6 +2635,9 @@ the same (`fit_seen`), 0.33 to 0.49 ms are 0.20 to 0.31.
 
 ## Two pixels, one ray (2026-12-26)
 
+**Historical test.** The [Kalm comparison](lighting-tests.md#sampling-noise-in-kalm) retired
+ray sharing and the INI switch. The paired shader remains available for capture comparisons.
+
 With the light on what moves in cells, scenery is the dearest part of ray tracing's bounced light: a ray a pixel, 1.4 ms in
 Kalm, 3.0 on the street. In Performance two pixels on one surface now share theirs (`path_indirect.hlsl`, `PAIRS`; the
 INI's `SceneryPairs`). They stand some pixels apart, in a way that every block draws anew in every frame, and the
@@ -3654,3 +3657,55 @@ the original frame before the bounce cache. For pixel light alone set pixel_in.f
 7776 plus frames since cut. Each override applied at every cut in its own build.
 None forced the flash. This cannot exclude a particular earlier history, lamp list,
 ray hit or interaction between passes. Retain the unmodified sampling in the build.
+
+## First light in the moving cabin (2026-12-31)
+
+The walls of the Chapter 12 cabin move with the plane. At a cut the moving
+surfaces have new keys. In the captured cabin the first frame made 4.08 million
+lookups and missed every one. Each hit could trace four bounces to reach the
+windows. Only 0.04% missed on frame two, but the first update of that cache had
+only the probes for the next wall. The people went dark for a frame.
+
+On a new shot, if at least half the pixels queue for diffuse lighting of
+moving surfaces, take one of each pair of queued pixels and trace its first
+direction. Use the same opacity tests, strand transmission and cell jitter as
+the full pass. Light the cells they ask for with eight paths each. A path
+continues along moving walls up to the same bounce limit as a pixel on a miss.
+Then trace all pixels as before. The ordinary update picks up where the
+prepared part of the list ends. Both passes use the existing buffers.
+This applies to PT and joint RT, with contact and the moving cache enabled.
+It does not affect the separate shadows and AO preset.
+
+With the usual short update before the pixels the first frame took about
+14 ms for indirect light, down from 37 ms, but reached only 81% of the
+settled light. The longer paths corrected that loss. Four paths left
+more variation across 32-pixel tiles. At eight paths in a 20-cut comparison
+the mean absolute tile error on frame one was 12.4% against 12.9% before.
+On frame two it was 12.5% against 37.5%. Preparing a small queue in Kalm
+cost about 0.9 ms with little change in the picture. The coverage check
+keeps that view on the ordinary update.
+
+### The cabin replay
+
+The [moving-set test](lighting-tests.md#moving-cabin-cuts) marks strands
+and bright surfaces as in play. Twelve cuts with seed 3714, PT Performance.
+Ratios are the mean incident diffuse light over all pixels in each group
+relative to the same group in the uncut view, before Ray Reconstruction.
+
+| Subject | First frame before | First frame now | Second frame before | Second frame now |
+| --- | ---: | ---: | ---: | ---: |
+| Whole view | 0.990 | 0.996 | 0.804 | 0.988 |
+| Skin | 0.954 | 0.982 | 0.588 | 0.967 |
+| Hair | 0.915 | 0.987 | 0.553 | 0.982 |
+| Bright surfaces | 0.953 | 0.984 | 0.659 | 0.982 |
+
+### Timings in play
+
+One pair of unfilmed, instrumented flights. At 4K DLSS Performance with
+frame generation off and PT Performance, seconds 3–146 included 20 full
+updates in each run. The new passes prepared cells at 19 of those cuts.
+Mean GPU busy time on the 20 frames fell from 58.1 to 39.9 ms. The
+compacted lighting passes including the cache update fell from 30.4 to
+11.6 ms. Frames over 50 ms of GPU work fell from 16 to 4 across the two
+runs. Some long presents remained. These are diagnostic timings for
+individual frames. Compare average rates separately on regular builds.

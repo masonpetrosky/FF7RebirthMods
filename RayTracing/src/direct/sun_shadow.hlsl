@@ -84,11 +84,14 @@ cbuffer Constants : register(b0, space99) {
 #if PIXEL
   uint sample_cell;    // section_albedo.hlsli
   uint section_slots;
+  uint leaf_limit;
 #endif
 };
 
 #include "lighting/alpha.hlsli"
 #include "lighting/scene_rays.hlsli"
+ByteAddressBuffer LeafVertices : register(t11);
+#include "lighting/leaf_keep.hlsli"
 #if PIXEL || MARKS
 #define FF7RT_PIXEL_MARKS Fit
 #endif
@@ -208,9 +211,15 @@ float SunLight(uint2 pixel, out uint code, out uint4 detail0, out uint4 detail1)
       continue;
     }
     RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
+#if PIXEL
+    uint leafUsed;
+    float3 leafNormal=normalize(GBufferA.Load(int3(pixel,0)).xyz*2-1);
+    LeafTrace(query,ray,kCasters,pixel,Depth.Load(int3(pixel,0)),leafNormal,true,leaf_limit,leafUsed);
+#else
     TraceScene(query, ray, kCasters);
+#endif
     if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) {
-      open += ThroughCrack(ray, kCasters) ? 0 : 1;
+      open += ThroughCrack(ray, kCasters, 1e30, true) ? 0 : 1;
 #if DETAIL
     } else if (i == 0) {
       const float t = query.CommittedRayT();

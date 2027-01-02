@@ -135,6 +135,13 @@ void Manager::Impl::Swap(Group& g) {
              built, n.prefabs.size(), bytes / 1048576.0);
     Note(line);
   }
+  if (n.grass_lods && n.triangles.size() == kGrassRuns) {
+    char line[192];
+    snprintf(line, sizeof(line), "Gongaga grass: %u resident triangles, %u/%u/%u alternate, LOD scale %.2f.",
+             n.triangles[kGrassMesh], n.triangles[kGrassCount], n.triangles[kGrassCount + 1],
+             n.triangles[kGrassCount + 2], g.lod_scale);
+    Note(line);
+  }
   FreeGeneration(a);  // the BLASes kept moved above
   a = std::move(n);
   Enter(a, Stage::kComplete);
@@ -183,7 +190,7 @@ void Manager::Impl::Drop(Group& g) {
 void Manager::Impl::Advance(Group& g) {
   Generation& n = g.next;
   if (n.stage == Stage::kSize && n.size.mode == 0) {
-    const uint32_t meshes = g.counts[kC][2], entries = std::max<uint32_t>(n.cut_counters[0], 1);
+    const uint32_t meshes = static_cast<uint32_t>(n.cut.size()), entries = std::max<uint32_t>(n.cut_counters[0], 1);
     if (meshes == 0) {
       n.triangles.clear();
       Enter(n, Stage::kDecode);
@@ -260,7 +267,7 @@ void Manager::Impl::Advance(Group& g) {
       // Keep the UV tile private to this request until its readback, including delayed submissions.
       const auto tile = std::min(static_cast<uint32_t>(total), survey::kUvTile);
       if (!work_alloc_.Allocate(4 * meshes, &base) ||
-          ((gpu_crash::DredOn() || settings_.inspect_views || settings_.wind_map) &&
+          ((gpu_crash::DredOn() || settings_.inspect_views || settings_.wind_map || settings_.foliage_wind) &&
            !work_alloc_.Allocate(12 * tile, &stage))) {
         if (base.bytes != 0) work_alloc_.FreeNow(base);
         give_back();
@@ -289,6 +296,15 @@ void Manager::Impl::Advance(Group& g) {
         if (work_alloc_.Allocate(59935 * 12, &n.wind_indices)) n.decode.wind_map = n.wind_indices.offset;
         else Note("Wind map skipped: no workspace for the decoded indices.");
       }
+      if (settings_.foliage_wind && g.fingerprint == 0x4f0fe1a4038b8541ull && g.counts[kC][0] == 115357 &&
+          g.counts[kC][1] == 27 && (meshes == 27 || meshes == 30) &&
+          (n.triangles[7] == 3007 || n.triangles[12] == 8280 || n.triangles[13] == 1466) &&
+          work_alloc_.Allocate(12753 * 12, &n.wind_indices))
+        n.decode.wind_map = n.wind_indices.offset;
+      if (settings_.foliage_wind && g.fingerprint == 0x8d592a035471e927ull && g.counts[kC][0] == 735 &&
+          g.counts[kC][1] == 19 && meshes == 38 && n.triangles[30] == 22458 && n.triangles[31] == 17064 &&
+          work_alloc_.Allocate(39522 * 12, &n.wind_indices))
+        n.decode.wind_map = n.wind_indices.offset;
       n.decode.soup = map;
       n.decode.soup_triangles = static_cast<uint32_t>(total);
     }
@@ -332,7 +348,8 @@ void Manager::Impl::PlanPrefabs(Group& g) {
     n.bases[m] = total;
     total += n.triangles[m];
   }
-  const size_t count = g.prefabs.size();
+  const size_t count =
+      n.grass_lods && g.prefabs.size() == kGrassCount && meshes == kGrassRuns ? kGrassRuns : g.prefabs.size();
   n.prefabs.assign(count, PrefabState::kEmpty);
   n.blas.assign(count, Range{});
   n.blas_addresses.assign(count, 0);
@@ -340,7 +357,7 @@ void Manager::Impl::PlanPrefabs(Group& g) {
   n.to_compact = 0;
   n.unbuilt = n.unrecorded = n.cursor = 0;
   for (size_t p = 0; p < count; ++p) {
-    const auto [first, last] = g.prefabs[p];
+    const auto [first, last] = g.MeshRange(static_cast<uint32_t>(p));
     uint64_t triangles = 0;
     bool changed = !rebuild;
     for (uint64_t m = first; m <= last && m < meshes; ++m) {

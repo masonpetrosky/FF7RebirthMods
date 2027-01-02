@@ -85,6 +85,18 @@ def test_moving_grain():
         "00:00:03:740 A new shot: 2 lamps drawn, 2 kept\n"
     )
     assert fg.cut_time(log) == 3740
+    camera_times = ("23:59:44:420", "23:59:48:050", "23:59:51:320", "23:59:54:000", "00:00:03:742")
+    camera = "".join(f"{clock} Ray Reconstruction: a camera cut; test\n" for clock in camera_times)
+    assert list(fg.approaches(fg.rr_cuts(camera)[:-1])) == [3]
+    assert fg.window_cut(camera) == fg.window_cut(camera + log) == 3742
+    with np.testing.assert_raises_regex(ValueError, "single helicopter"):
+        fg.window_cut(camera + camera)
+    with np.testing.assert_raises_regex(ValueError, "single helicopter"):
+        fg.window_cut(camera.replace("48:050", "48:350"))
+    with np.testing.assert_raises_regex(ValueError, "duration"):
+        fg.window_cut(camera.replace("03:742", "04:010"))
+    with np.testing.assert_raises_regex(ValueError, "disagree"):
+        fg.window_cut(camera.replace("03:742", "03:802") + log)
     originals = np.arange(3 * 8 * 8, dtype=np.uint32).reshape(3, 8, 8)
     displayed = np.repeat(originals, 2, axis=0) | np.uint32(0xC0000000)
     displayed[::2, 4, 5] ^= 1  # outside the sparse candidate key
@@ -357,10 +369,42 @@ def test_opening(root):
     now = np.zeros_like(last)
     last[8, 8] = last[8, 40] = last[8, 64] = last[8, 112] = last[40:49, 40:49] = 0.125
     now[8, 124] = 0.125
-    assert tour.count_spots(last, now, (0, 0), 32) == ([3, 1, 1], 84, 0.125)
-    assert tour.count_spots(last, last, (0, 0), 32) == ([0, 0, 0], 0, 0.0)
+    delta = tour.disappearing(last, now)
+    assert tour.largest_patch(delta, (32, 96)) == (81, (72, 136))
+    assert tour.largest_patch(tour.disappearing(last, last), (0, 0)) == (0, None)
+    assert tour.largest_patch(np.eye(3), (8, 6)) == (3, (8, 6))
+    assert tour.largest_patch(np.ones((4, 5)), (0, 0)) == (20, (0, 0))
+    assert tour.count_spots(last, now, (0, 0)) == ([3], [84], [0.125], [84])
+    assert tour.count_spots(last, now, (0, 0), 32) == ([3, 1, 1], [84, 82, 1], [0.125] * 3, [84, 82, 1])
+    assert tour.count_spots(last, last, (0, 0), 32) == ([0, 0, 0], [0] * 3, [0.0] * 3, [0] * 3)
     last[8, 40] = 0
     assert tour.count_spots(last, now, (32, 0), 32)[0] == [2, 0, 1]
+    last[8, 8] = 0.09
+    _, area, peak, severe = tour.count_spots(last, now, (32, 0), 32)
+    assert area == [83, 0, 82] and severe == [82, 0, 81]
+    assert peak == [0.125, 0, 0.125]
+    _, area, peak, _ = tour.count_spots(last[:32, :32], now[:32, :32], (32, 0), 32)
+    assert area == [1, 0, 1] and np.isnan(peak[1]) and abs(peak[2] - 0.09) < 1e-6
+    # Bright rims must not push either mean up. Swap square parity with the capture origin.
+    levels = np.full((32, 64), 400.0)
+    levels[6:26, 6:26] = 2
+    levels[6:26, 38:58] = 5
+    levels[6:16, 6:26] = 4
+    pq = tour.film.pq_encode(levels)
+    np.testing.assert_allclose(tour.square_means(pq, (32, 0), 32), [5, 3])
+    assert np.isnan(tour.square_means(pq[:, :32], (0, 0), 32)[1])
+    samples = [last, last.copy(), now, now, last]
+    assert [i for i, _ in tour.distinct_frames(enumerate(samples))] == [0, 2, 4]
+    with np.testing.assert_raises(ValueError):
+        list(tour.distinct_frames(enumerate(samples[:2])))
+
+    # The endpoints agree, but the third distinct frame goes dark. Keep its actual present index.
+    means = [(0, 4), (1, 4.5), (3, 2), (4, 4), (6, 4), (7, 10)]
+    assert tour.cut_drift(means) == (0, 3, -50)
+    assert tour.cut_drift([(0, 5), *means[1:]]) == (25, 3, -50)
+    assert tour.cut_drift(means[:4]) is None
+    assert tour.cut_drift([*means[:4], (5, 0)]) is None
+    assert tour.cut_drift([(0, np.nan), *means[1:]]) is None
 
 
 def test_cabin_cut():

@@ -261,6 +261,7 @@ bool OnDraw(command_list* cmd_list, uint32_t vertex_count, uint32_t instance_cou
   if (!OursLive()) return false;
   auto* data = DataOf(cmd_list);
   if (data == nullptr || !data->live) return false;
+  if (data->current.glare_globals.reg != 0xFF && AtGlare(cmd_list, *data)) return true;
   if (data->current.water) {
     auto* list = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());
     if (AtWaterDraw(cmd_list, *data,
@@ -285,6 +286,7 @@ bool OnDrawIndexed(command_list* cmd_list, uint32_t index_count, uint32_t instan
   if (!OursLive()) return false;
   auto* data = DataOf(cmd_list);
   if (data == nullptr || !data->live) return false;
+  if (data->current.glare_globals.reg != 0xFF && AtGlare(cmd_list, *data)) return true;
   if (data->current.water) {
     auto* list = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());
     if (AtWaterDraw(cmd_list, *data, [&] {

@@ -174,6 +174,7 @@ void Manager::Impl::NoteShot(uint32_t view_frame) {
   if (view_frame == shot_frame_) return;  // (each of the frame's lists tells it)
   shot_frame_ = view_frame;
   ++shot_;
+  builds_.NoteShot(settings_.blas_builds_on_cut);
 }
 
 uint32_t Manager::Impl::NoteCut() {

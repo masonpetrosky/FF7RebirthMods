@@ -3,6 +3,7 @@
 Run with ..\\tools\\rdc.sh tools/rdc_batches.py and:
   RDC_FILE  path to the .rdc capture
   RDC_OUT   output JSON file
+  RDC_SHADERS optional directory for shader containers, disassembly and extra PS sampling data in the JSON
 For every mesh dispatch whose mesh shader reads `ControlPointsSRVs` (the environment's passes), at its event:
 - its mesh and pixel shaders, and whether the pixel shader can discard (its disassembly has `Discard(`);
 - its batch: `$Globals.MassiveEnvironmentCounts` (x: the first group's number, y: the batch), the batch's first entry
@@ -16,14 +17,17 @@ For every mesh dispatch whose mesh shader reads `ControlPointsSRVs` (the environ
 - the first 4096 bytes of its b2 constant buffer (`MassiveEnvironmentCullingGroups` or `RenderingGroups`), and
   the first 64 of its pixel shader's `$Globals`.
 """
+
 import json
 import os
+import struct
 import traceback
 
 import renderdoc as rd
 
 CAPTURE = os.environ["RDC_FILE"]
 OUT = os.environ["RDC_OUT"]
+SHADERS = os.environ.get("RDC_SHADERS")
 
 
 def actions_of(actions, found):
@@ -39,7 +43,7 @@ def ok(result):
 
 
 def u32(raw, at):
-    return int.from_bytes(bytes(raw[at:at + 4]), "little")
+    return int.from_bytes(bytes(raw[at : at + 4]), "little")
 
 
 def bound(pipe, stage, refl):
@@ -53,6 +57,48 @@ def bound(pipe, stage, refl):
     return out
 
 
+def sampling(controller, pipe, prefl, ps, textures):
+    stage = rd.ShaderStage.Pixel
+    views = {}
+    for index, d in ps.get("MaterialTextures", {}).items():
+        tex = textures.get(int(d.resource))
+        if tex:
+            views[index] = dict(
+                resource=int(d.resource),
+                width=tex.width,
+                height=tex.height,
+                mips=tex.mips,
+                first=int(d.firstMip),
+                count=int(d.numMips),
+                format=d.format.Name(),
+            )
+    samplers = []
+    for used in pipe.GetSamplers(stage, True):
+        s = used.sampler
+        samplers.append(
+            dict(
+                index=used.access.index,
+                u=str(s.addressU),
+                v=str(s.addressV),
+                minify=str(s.filter.minify),
+                magnify=str(s.filter.magnify),
+                mip=str(s.filter.mip),
+                bias=s.mipBias,
+                anisotropy=s.maxAnisotropy,
+                low=s.minLOD,
+                high=s.maxLOD,
+            )
+        )
+    result: dict = dict(views=views, samplers=samplers)
+    for slot, block in enumerate(prefl.constantBlocks):
+        for var in block.variables:
+            if var.name == "View_TemporalSamplerBias":
+                desc = pipe.GetConstantBlock(stage, slot, 0).descriptor
+                raw = controller.GetBufferData(desc.resource, desc.byteOffset + var.byteOffset, 16)
+                result["view_bias"] = struct.unpack("<4f", bytes(raw))
+    return result
+
+
 def main():
     cap = rd.OpenCaptureFile()
     if not ok(cap.OpenFile(CAPTURE, "", None)):
@@ -61,6 +107,11 @@ def main():
     if not ok(status):
         raise RuntimeError("OpenCapture failed: %s" % status)
     targets = controller.GetDisassemblyTargets(True)
+    textures = {}
+    dumped = set()
+    if SHADERS:
+        os.makedirs(SHADERS, exist_ok=True)
+        textures = {int(t.resourceId): t for t in controller.GetTextures()}
     discards = {}
     records, material_infos = [], {}
     for action in actions_of(controller.GetRootActions(), []):
@@ -70,8 +121,11 @@ def main():
         if refl is None or "ControlPointsSRVs" not in [r.name for r in refl.readOnlyResources]:
             continue
         ms = bound(pipe, rd.ShaderStage.Mesh, refl)
-        rec = {"eid": action.eventId, "ms": int(pipe.GetShader(rd.ShaderStage.Mesh)),
-               "ms_entry": pipe.GetShaderEntryPoint(rd.ShaderStage.Mesh)}
+        rec = {
+            "eid": action.eventId,
+            "ms": int(pipe.GetShader(rd.ShaderStage.Mesh)),
+            "ms_entry": pipe.GetShaderEntryPoint(rd.ShaderStage.Mesh),
+        }
         prefl = pipe.GetShaderReflection(rd.ShaderStage.Pixel)
         ps = bound(pipe, rd.ShaderStage.Pixel, prefl) if prefl is not None else {}
         rec["ps"] = int(pipe.GetShader(rd.ShaderStage.Pixel)) if prefl is not None else 0
@@ -79,6 +133,19 @@ def main():
             text = controller.DisassembleShader(pipe.GetGraphicsPipelineObject(), prefl, targets[0])
             discards[rec["ps"]] = "Discard(" in text
         rec["ps_discards"] = discards.get(rec["ps"], False)
+        if SHADERS:
+            for label, shader in (("ms", refl), ("ps", prefl)):
+                key = (label, rec[label])
+                if shader is None or key in dumped:
+                    continue
+                path = os.path.join(SHADERS, "%s_%d" % key)
+                with open(path + ".bin", "wb") as f:
+                    f.write(bytes(shader.rawBytes))
+                with open(path + ".txt", "w", encoding="utf-8") as f:
+                    f.write(controller.DisassembleShader(pipe.GetGraphicsPipelineObject(), shader, targets[0]))
+                dumped.add(key)
+            if prefl is not None:
+                rec.update(sampling(controller, pipe, prefl, ps, textures))
         # $Globals: MassiveEnvironmentCounts at 400.
         counts = [0, 0, 0, 0]
         for slot, block in enumerate(refl.constantBlocks):
@@ -105,7 +172,12 @@ def main():
             first = u32(controller.GetBufferData(off_d.resource, off_d.byteOffset + stride * batch, 4), 0)
             count = u32(controller.GetBufferData(cnt_d.resource, cnt_d.byteOffset + 4 * batch, 4), 0)
             rec["first"], rec["count"] = first, count
-            raw = bytes(controller.GetBufferData(bm_d.resource, bm_d.byteOffset + 8 * first, 8 * min(count, 1 << 20)))
+            # RenderDoc interprets a zero length as the entire remaining buffer.
+            raw = b""
+            if count:
+                raw = bytes(
+                    controller.GetBufferData(bm_d.resource, bm_d.byteOffset + 8 * first, 8 * min(count, 1 << 20))
+                )
             for i in range(0, len(raw) - 7, 8):
                 x, y = u32(raw, i), u32(raw, i + 4)
                 key = ((x >> 24) - counts[0], y >> 20)
@@ -114,8 +186,9 @@ def main():
             rec["batch_error"] = "not bound: %s" % e
         rec["pairs"] = [[e, m, n] for (e, m), n in sorted(pairs.items())]
         rec["control_points"] = {e: int(d.resource) for e, d in ms.get("ControlPointsSRVs", {}).items()}
-        rec["texcoords"] = {e: [int(d.resource), int(d.byteOffset), int(d.byteSize)]
-                            for e, d in ms.get("TexcoordsSRVs", {}).items()}
+        rec["texcoords"] = {
+            e: [int(d.resource), int(d.byteOffset), int(d.byteSize)] for e, d in ms.get("TexcoordsSRVs", {}).items()
+        }
         infos = {}
         for e, d in ps.get("MaterialInfosSRVs", {}).items():
             rid = int(d.resource)

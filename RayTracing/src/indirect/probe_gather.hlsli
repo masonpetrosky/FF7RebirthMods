@@ -103,7 +103,7 @@ float3 GatherRayDirectSpec(float3 origin, float3 direction, float3 sky, inout ui
                      query.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? query.CommittedRayT() : 1e30))
       break;
     if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) {
-      if (sky_on != 0 && (h > 0 || first_sky)) radiance += weight * SkyShare(direction) * sky * DayKeeps(1, on);
+      if (sky_on != 0 && (h > 0 || first_sky)) radiance += weight * SkyShare(ray) * sky * DayKeeps(1, on);
       break;
     }
     const float t = query.CommittedRayT();
@@ -256,9 +256,9 @@ float3 GatherRayAt(float3 origin, float start, float3 direction, uint hits, floa
 #endif
     if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) {
       if (sky_on != 0 && (diag_skip & 4u) == 0 && (h > 0 || first_sky))
-        radiance += weight * SkyShare(direction) * sky * DayKeeps(1, on);
+        radiance += weight * SkyShare(ray) * sky * DayKeeps(1, on);
 #if GATHER_TAG
-      if (sky_on != 0 && (diag_skip & 4u) == 0 && (h > 0 || first_sky)) TagTerm(2, h, weight * SkyShare(direction) * sky, 0);
+      if (sky_on != 0 && (diag_skip & 4u) == 0 && (h > 0 || first_sky)) TagTerm(2, h, weight * SkyShare(ray) * sky, 0);
 #endif
       break;
     }

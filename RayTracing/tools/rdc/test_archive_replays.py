@@ -62,6 +62,33 @@ class ArchiveReplays(unittest.TestCase):
                     self.assertFalse(scene.call_args.args[1].exists())
                     self.assertEqual(saved.read_bytes(), b"older")
 
+    def test_lamp_manifest_follows_plane_prefix(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            patterns = root / "source_textures"
+            patterns.mkdir()
+            lamp = patterns / "2_401.exr"
+            lamp.touch()
+            lamp.with_suffix(".txt").write_text("64 64 BC6_UFLOAT")
+            scene = replay_scene.Scene.__new__(replay_scene.Scene)
+            scene.args = SimpleNamespace(log=root, textured=2)
+            scene.suns, scene.lamps = [3], [4]
+            scene.lights = scene.units = scene.light_draws = root
+            scene.radial = [{"eid": 1, "ps": "plain"}, {"eid": 2, "ps": "pattern", "source_texture": 401}]
+            planes = root / "planes"
+            planes.mkdir()
+            for directory in (planes, root):
+                scene.direct_prefix = directory / "direct"
+                prefix = scene.lamp_dumps()[0]
+                manifest = Path(prefix + "_sources.txt")
+                self.assertEqual(manifest.read_text(encoding="utf-8"), f"2 {lamp.with_suffix('.bin')}\n")
+                self.assertTrue((root / "lighting.json").is_file())
+                # A later legacy input at the same prefix has only one pattern.
+                del scene.radial[1]["source_texture"]
+                scene.lamp_dumps()
+                self.assertFalse(manifest.exists())
+                scene.radial[1]["source_texture"] = 401
+
     def test_sun_reference_requires_light_in_the_visibility_channel(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "attenuation.bin"

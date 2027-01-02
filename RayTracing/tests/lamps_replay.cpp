@@ -4,15 +4,18 @@
 // not only those with a lamp kept. lamps_replay.exe --cuts FOLDER: what each cut changed, in its first frame and its
 // second. --tells FOLDER: which lamps tell the bounce cache of a change (FF7RT_LAMP_TELLS), and how long.
 // --motion FOLDER: the most undrawn lamps still giving light in each shot, and the brightest of them.
+// --found FOLDER WHITE: follow the detected lights through the fixture test at fixed white in nits.
 // SPDX-License-Identifier: MIT
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -99,6 +102,41 @@ void Print(const char* what, const Recorded& view, const Lamp& l, const char* af
 // The light a lamp gives a metre away, in nits off a white wall: how much its coming or going can matter.
 float Bright(const Lamp& l) {
   return (0.2126f * l.color[0] + 0.7152f * l.color[1] + 0.0722f * l.color[2]) / 1e4f;
+}
+
+// LampLog=3 records the scan before the fixture test. Compare each detection with the light
+// actually given to the probes, including frames after it leaves view. The recording has no exposure.
+int FoundLight(const std::vector<Update>& all, float white) {
+  if (all.empty()) return printf("no recorded lamp updates\n"), 1;
+  struct Counts {
+    size_t input = 0, given = 0, lit = 0;
+    float first[3] = {};
+  };
+  std::map<uint32_t, Counts> sources;
+  Settings settings;
+  settings.white = white;
+  KeptList list;
+  for (const auto& update : all) {
+    const auto& v = update.head;
+    if (v.cut) list.NewView();
+    list.Update(update.drawn, v.clip, v.pre, v.camera, v.seconds, settings);
+    for (const Lamp& l : update.drawn) {
+      if (!l.FoundKey()) continue;
+      auto& count = sources[l.FoundKey()];
+      if (count.input++ == 0) std::copy_n(l.position, 3, count.first);
+    }
+    for (const Lamp& l : list.given()) {
+      if (!l.FoundKey()) continue;
+      auto& count = sources[l.FoundKey()];
+      ++count.given;
+      if (Bright(l) > 0) ++count.lit;
+    }
+  }
+  printf("%zu updates at %.1f nit white, %zu scan keys\n", all.size(), white, sources.size());
+  for (const auto& [key, n] : sources)
+    printf("key %u first at %.0f %.0f %.0f cm, %zu detections, %zu given, %zu with light\n", key, n.first[0],
+           n.first[1], n.first[2], n.input, n.given, n.lit);
+  return 0;
 }
 
 // Each cut's changes: the lamps that came, went, or have another colour, the brightest first.
@@ -222,7 +260,18 @@ int Motion(const std::vector<Update>& all) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc < 2) return printf("usage: lamps_replay.exe FOLDER [--every], or --cuts|--tells|--motion FOLDER\n"), 2;
+  const bool found = argc > 1 && std::strcmp(argv[1], "--found") == 0;
+  if (argc < 2 || (found && argc != 4)) {
+    printf("usage: lamps_replay.exe FOLDER [--every], --cuts|--tells|--motion FOLDER, or --found FOLDER WHITE\n");
+    return 2;
+  }
+  if (found) {
+    char* end = nullptr;
+    const float white = std::strtof(argv[3], &end);
+    if (!(white > 0) || !std::isfinite(white) || *end) return printf("WHITE must be positive and finite in nits\n"), 2;
+    if (!fs::is_directory(argv[2])) return printf("no folder %s\n", argv[2]), 1;
+    return FoundLight(Read(argv[2]), white);
+  }
   if (argc > 2 && std::strcmp(argv[1], "--motion") == 0) return Motion(Read(argv[2]));
   if (argc > 2 && std::strcmp(argv[1], "--tells") == 0) return Tells(Read(argv[2]));
   if (argc > 2 && std::strcmp(argv[1], "--cuts") == 0) return Cuts(Read(argv[2]));

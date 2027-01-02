@@ -113,9 +113,11 @@ int main() {
     gate.wait();
     ++*d;
   });
+  const bool starting = startup.Starting() && !startup.Ready();
   auto stopped = std::async(std::launch::async, [&] { return stop(&other); });
   const auto status = stopped.wait_for(std::chrono::milliseconds(20));
   release.set_value();
   if (!stopped.get() || status != std::future_status::timeout || other != 1) return 7;
+  if (!starting || startup.Starting() || startup.Ready()) return 44;
   puts("Device startup lifetime checks passed");
 }

@@ -6,13 +6,16 @@
 #include <cstring>
 #include <vector>
 
+#include "capture/native_leaf.hpp"
 #include "gpu/compute.hpp"
 #include "kAoPS.h"
 #include "kLampPatternPS.h"
 #include "kLocalCompositePS.h"
 #include "kLocalShadowPS.h"
+#include "kSectionArrival.h"
 #include "kSectionEmissive.h"
 #include "kSectionEmissiveUav.h"
+#include "kSectionMeans.h"
 #include "kSunPS.h"
 #include "kSunVS.h"
 #include "lamps/lamp_pattern.h"
@@ -118,6 +121,7 @@ void PackConstants(const Inputs& in, uint32_t constants[kConstants]) {
     constants[8] = (in.sun_disc ? (in.shadow_pair ? 5u : 1u) : 0u) | (in.sun_scaled ? 2u : 0u) |
                    (in.level_map != nullptr ? (in.level_alone ? 24u : 8u) : 0u) | HairBits(in) | BodyBits(in);
     constants[9] = in.sun_frame;
+    constants[12] = in.leaf_positions ? in.leaf_limit : 0;
     constants[10] = in.sample_cell;
     constants[11] = in.section_slots;
   } else if (in.kind == Kind::kLocal || in.kind == Kind::kLocalComposite) {
@@ -188,10 +192,14 @@ bool Pass::Initialize(ID3D12Device* device, std::string* error) {
   params.push_back(
       compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 9, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE, pixel));
   params.push_back(compute::RootTable(&ranges[4], pixel));
+  params.push_back(
+      compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 11, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE, pixel));
+  leaf::Append(params);
   root_ = compute::MakeRootSignature(device, params, "screen pass", error,
                                      D3D12_ROOT_SIGNATURE_FLAG_DENY_HULL_SHADER_ROOT_ACCESS |
                                          D3D12_ROOT_SIGNATURE_FLAG_DENY_DOMAIN_SHADER_ROOT_ACCESS |
-                                         D3D12_ROOT_SIGNATURE_FLAG_DENY_GEOMETRY_SHADER_ROOT_ACCESS);
+                                         D3D12_ROOT_SIGNATURE_FLAG_DENY_GEOMETRY_SHADER_ROOT_ACCESS,
+                                     &leaf::sampler);
   if (root_ == nullptr) return false;
   pattern_root_ = compute::MakeRootSignature(
       device,
@@ -280,6 +288,12 @@ bool Pass::Initialize(ID3D12Device* device, std::string* error) {
   emissive_uav_pso_ = compute::MakePipeline(device, emissive_uav_root_, kSectionEmissiveUav,
                                             sizeof(kSectionEmissiveUav), "section emissive UAV", error);
   if (emissive_uav_pso_ == nullptr) return false;
+  arrival_pso_ = compute::MakePipeline(device, emissive_uav_root_, kSectionArrival, sizeof(kSectionArrival),
+                                       "section arrival", error);
+  if (arrival_pso_ == nullptr) return false;
+  arrival_means_ = compute::MakePipeline(device, emissive_uav_root_, kSectionMeans, sizeof(kSectionMeans),
+                                         "environment colour means", error);
+  if (arrival_means_ == nullptr) return false;
   // The pipelines of the game's own formats now, so the first frame does not wait for them.
   return PipelineFor(Kind::kSun, DXGI_FORMAT_B8G8R8A8_UNORM, error) != nullptr &&
          PipelineFor(Kind::kAo, DXGI_FORMAT_R8_UNORM, error) != nullptr &&
@@ -294,6 +308,10 @@ void Pass::Shutdown() {
   compute::Release(pattern_root_);
   compute::Release(emissive_pso_);
   compute::Release(emissive_root_);
+  compute::Release(arrival_means_);
+  arrival_means_ = nullptr;
+  compute::Release(arrival_pso_);
+  arrival_pso_ = nullptr;
   compute::Release(emissive_uav_pso_);
   compute::Release(emissive_uav_root_);
   compute::Release(emissive_rows_);
@@ -324,10 +342,10 @@ void Pass::Shutdown() {
 
 ID3D12Resource* Pass::EmissiveRowsFor(uint64_t bytes) {
   if (emissive_rows_ != nullptr && bytes <= emissive_rows_bytes_) return emissive_rows_;
-  ID3D12Resource* made = compute::MakeBuffer(device_, D3D12_HEAP_TYPE_DEFAULT, bytes, D3D12_RESOURCE_FLAG_NONE,
-                                             D3D12_RESOURCE_STATE_COMMON);
+  ID3D12Resource* made = compute::MakeBuffer(device_, D3D12_HEAP_TYPE_DEFAULT, bytes,
+                                             D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
   if (made == nullptr) return nullptr;
-  made->SetName(L"FF7RT emissive scene color rows");
+  made->SetName(L"FF7RT scene color rows and environment sums");
   if (emissive_rows_ != nullptr) old_emissive_rows_.push_back(emissive_rows_);
   emissive_rows_ = made;
   emissive_rows_bytes_ = bytes;
@@ -392,7 +410,8 @@ bool Pass::RecordEmissive(ID3D12GraphicsCommandList* list, const Inputs& in, ID3
   const uint32_t width = static_cast<uint32_t>(desc.Width), height = desc.Height;
   const uint32_t pitch =
       (width * 8 + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1) & ~(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1);
-  ID3D12Resource* rows = EmissiveRowsFor(uint64_t{pitch} * height);
+  // Allow a cut in the same view without allocating a second buffer just for the environment sums.
+  ID3D12Resource* rows = EmissiveRowsFor(std::max(uint64_t{pitch} * height, uint64_t{in.alpha_limits[0]} * 16));
   if (rows == nullptr) return false;
   auto barrier2 = [&](D3D12_RESOURCE_STATES s0, D3D12_RESOURCE_STATES s1, D3D12_RESOURCE_STATES r0,
                       D3D12_RESOURCE_STATES r1) {
@@ -455,32 +474,53 @@ bool Pass::RecordEmissive(ID3D12GraphicsCommandList* list, const Inputs& in, ID3
   return true;
 }
 
+bool Pass::RecordEnvironmentAtCut(ID3D12GraphicsCommandList* list, const EmissiveUavInputs& in) {
+  return RecordMaterials(list, in, true);
+}
+
 bool Pass::RecordEmissiveUav(ID3D12GraphicsCommandList* list, const EmissiveUavInputs& in) {
-  if (emissive_uav_root_ == nullptr || emissive_uav_pso_ == nullptr || in.depth.ptr == 0 || in.gbuffer_b.ptr == 0 ||
-      in.gbuffer_c.ptr == 0 || in.scene_color.ptr == 0 || in.tlas == 0 || in.records == 0 || in.uv_soup == 0 ||
-      in.masks == 0 || in.albedo_records == 0 || in.sections == 0 || in.fit == 0 || in.view == 0 ||
-      in.section_slots == 0 || in.width == 0 || in.height == 0 || !(in.inv_pre_exposure > 0.0f) ||
-      in.emissive_cell == 0xFFFFFFFFu || (!in.sample_emissive && !in.sample_albedo))
+  return RecordMaterials(list, in, false);
+}
+
+bool Pass::RecordMaterials(ID3D12GraphicsCommandList* list, const EmissiveUavInputs& in, bool at_cut) {
+  ID3D12PipelineState* pso = at_cut ? arrival_pso_ : emissive_uav_pso_;
+  if (emissive_uav_root_ == nullptr || pso == nullptr || in.depth.ptr == 0 || in.gbuffer_b.ptr == 0 ||
+      in.gbuffer_c.ptr == 0 || in.tlas == 0 || in.records == 0 || in.uv_soup == 0 || in.masks == 0 ||
+      in.albedo_records == 0 || in.fit == 0 || in.view == 0 || in.width == 0 || in.height == 0)
     return false;
+  if (!at_cut &&
+      (in.scene_color.ptr == 0 || in.sections == 0 || in.section_slots == 0 || !(in.inv_pre_exposure > 0.0f) ||
+       in.emissive_cell == 0xFFFFFFFFu || (!in.sample_emissive && !in.sample_albedo)))
+    return false;
+  // At a cut u2 holds sums for the environment. RecordEmissive finishes reading the rows before returning
+  // them to COMMON. Reuse that scratch buffer between passes without touching the character sections.
+  const uint32_t records = in.alpha_limits[0];
+  ID3D12Resource* sums = nullptr;
+  if (at_cut) {
+    if (records == 0 || records > 256u * D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION) return false;
+    sums = EmissiveRowsFor(uint64_t{records} * 16);
+    if (sums == nullptr) return false;
+    compute::Transition(list, sums, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+  }
   list->SetComputeRootSignature(emissive_uav_root_);
-  list->SetPipelineState(emissive_uav_pso_);
   list->SetComputeRootDescriptorTable(0, in.depth);
   list->SetComputeRootDescriptorTable(1, in.gbuffer_b);
   list->SetComputeRootDescriptorTable(2, in.gbuffer_c);
-  list->SetComputeRootDescriptorTable(3, in.scene_color);
+  if (!at_cut) list->SetComputeRootDescriptorTable(3, in.scene_color);
   list->SetComputeRootShaderResourceView(4, in.tlas);
   list->SetComputeRootShaderResourceView(5, in.records);
   list->SetComputeRootShaderResourceView(6, in.uv_soup);
   list->SetComputeRootShaderResourceView(7, in.masks);
   list->SetComputeRootUnorderedAccessView(8, in.albedo_records);
-  list->SetComputeRootUnorderedAccessView(9, in.sections);
+  list->SetComputeRootUnorderedAccessView(9, at_cut ? sums->GetGPUVirtualAddress() : in.sections);
   list->SetComputeRootUnorderedAccessView(10, in.fit);
   list->SetComputeRootConstantBufferView(11, in.view);
+  const uint32_t grid = at_cut ? 8u : 4u;
   const uint32_t flags = (in.sample_emissive ? 1u : 0u) | (in.sample_albedo ? 2u : 0u);
   uint32_t constants[9] = {in.alpha_limits[0],
                            in.alpha_limits[1],
                            in.alpha_limits[2],
-                           in.emissive_cell,
+                           at_cut ? grid : in.emissive_cell,
                            in.section_slots,
                            in.albedo_subcell,
                            flags,
@@ -488,9 +528,24 @@ bool Pass::RecordEmissiveUav(ID3D12GraphicsCommandList* list, const EmissiveUavI
                            0};
   memcpy(constants + 8, &in.inv_pre_exposure, 4);
   list->SetComputeRoot32BitConstants(12, 9, constants, 0);
-  const uint32_t gw = (in.width + 3u) / 4u, gh = (in.height + 3u) / 4u;
+  const uint32_t groups = (records + 255u) / 256u;
+  if (at_cut) {
+    list->SetPipelineState(arrival_means_);
+    list->SetComputeRoot32BitConstant(12, 0, 3);
+    list->Dispatch(groups, 1u, 1u);
+    compute::UavBarrier(list);
+    list->SetComputeRoot32BitConstant(12, grid, 3);
+  }
+  list->SetPipelineState(pso);
+  const uint32_t gw = (in.width + grid - 1) / grid, gh = (in.height + grid - 1) / grid;
   list->Dispatch((gw + 7u) / 8u, (gh + 7u) / 8u, 1u);
   compute::UavBarrier(list);
+  if (at_cut) {
+    list->SetPipelineState(arrival_means_);
+    list->Dispatch(groups, 1u, 1u);
+    compute::UavBarrier(list);
+    compute::Transition(list, sums, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+  }
   return true;
 }
 
@@ -623,9 +678,15 @@ bool Pass::Record(ID3D12GraphicsCommandList* list, const Inputs& in, const GameS
     compute::Transition(list, level_map, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
   list->OMSetRenderTargets(1, &target, FALSE, nullptr);
   list->SetGraphicsRootSignature(root_);
-  list->SetGraphicsRootDescriptorTable(0, in.depth);
-  list->SetGraphicsRootDescriptorTable(1, in.gbuffer_a);
-  list->SetGraphicsRootDescriptorTable(2, in.gbuffer_b);
+  leaf::Pass native(list);
+  if (in.kind == Kind::kSun)
+    native.Bind(2,
+                {in.depth, in.gbuffer_a, in.gbuffer_b, in.gbuffer_c.ptr != 0 ? in.gbuffer_c : in.gbuffer_b,
+                 in.gbuffer_d.ptr != 0 ? in.gbuffer_d : in.gbuffer_b},
+                18, in.leaf_positions != 0);
+  list->SetGraphicsRootDescriptorTable(0, native.Use(0, in.depth));
+  list->SetGraphicsRootDescriptorTable(1, native.Use(1, in.gbuffer_a));
+  list->SetGraphicsRootDescriptorTable(2, native.Use(2, in.gbuffer_b));
   list->SetGraphicsRootShaderResourceView(3, in.tlas);
   list->SetGraphicsRootShaderResourceView(4, in.records);
   list->SetGraphicsRootShaderResourceView(5, in.uv_soup);
@@ -639,17 +700,19 @@ bool Pass::Record(ID3D12GraphicsCommandList* list, const Inputs& in, const GameS
   const bool sampling = section_pass && in.gbuffer_c.ptr != 0 && in.albedo_records != 0 && in.sections != 0;
   if (section_pass && !sampling) constants[10] = 0xFFFFFFFFu;
   list->SetGraphicsRoot32BitConstants(9, kConstants, constants, 0);
-  list->SetGraphicsRootDescriptorTable(10, in.gbuffer_c.ptr != 0 ? in.gbuffer_c : in.gbuffer_b);
+  list->SetGraphicsRootDescriptorTable(10, native.Use(3, in.gbuffer_c.ptr != 0 ? in.gbuffer_c : in.gbuffer_b));
   list->SetGraphicsRootShaderResourceView(11, in.records);  // the composite's rows: none read here
   list->SetGraphicsRootUnorderedAccessView(12, sampling ? in.sections : in.fit);
   list->SetGraphicsRootUnorderedAccessView(13, in.fit);
   list->SetGraphicsRootUnorderedAccessView(14, sampling ? in.albedo_records : in.fit);
   // (Without the map any buffer: nothing reads it then.)
   list->SetGraphicsRootShaderResourceView(15, level_map != nullptr ? level_map->GetGPUVirtualAddress() : in.records);
-  list->SetGraphicsRootDescriptorTable(16, in.gbuffer_d.ptr != 0 ? in.gbuffer_d : in.gbuffer_b);
+  list->SetGraphicsRootShaderResourceView(17, in.leaf_positions ? in.leaf_positions : in.records);
+  list->SetGraphicsRootDescriptorTable(16, native.Use(4, in.gbuffer_d.ptr != 0 ? in.gbuffer_d : in.gbuffer_b));
   list->SetPipelineState(pipeline);
   list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
   list->DrawInstanced(3, 1, 0, 0);
+  native.Finish();
   if (level_map != nullptr)
     compute::Transition(list, level_map, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
   if (in.target_state != D3D12_RESOURCE_STATE_RENDER_TARGET)

@@ -406,8 +406,21 @@ def prepare_replay(args, previous):
     # A failed slot copy must be recoverable without attributing a launch to Steam.
     transaction = replay_journal()
     transaction.reserve(saves)
+    args.reused_slot = None
     if args.save:
-        slot = bring_save(args.save)
+        # Staging a byte-for-byte copy of a manual save creates a tie in Load Game.
+        # Keep the original in the backup set and never mark it as a temporary slot.
+        slot = None
+        if saves and args.load_row is None and not args.title:
+            wanted = digest(args.save)
+            for path, fingerprint in saves.items():
+                name = os.path.basename(path)
+                if fingerprint == wanted and re.fullmatch(r"ff7rebirth(?!000)[0-9]{3}\.sav", name, re.I):
+                    slot = name
+                    args.reused_slot = path
+                    break
+        if slot is None:
+            slot = bring_save(args.save)
         if slot is None:
             if saves:
                 transaction.cancel(previous)
@@ -420,7 +433,8 @@ def prepare_replay(args, previous):
                 transaction.cancel(previous)
                 print(f"{slot}: missing or ambiguous save timestamp. Nothing started.")
                 return None
-        print(f"{now()} {os.path.basename(args.save)} in as {slot} for the session, row {args.load_row}", flush=True)
+        action = "using existing" if args.reused_slot else "staged as"
+        print(f"{now()} {os.path.basename(args.save)} {action} {slot}, row {args.load_row}", flush=True)
     return saves
 
 
@@ -431,7 +445,12 @@ def dispatch_replay(args, saves):
     wake_screen()
     if game_running():
         raise RuntimeError("Game started during staging. Left it alone and retained recovery data.")
-    return replay_journal().dispatch(saves, bool(args.save), lambda: os.startfile(STEAM_URL))
+    if args.reused_slot:
+        path = args.reused_slot
+        if digest(path) != saves[path] or row_of(os.path.basename(path)) != args.load_row:
+            raise RuntimeError("Manual save or load order changed before launch. Recovery data retained.")
+    staged = bool(args.save) and not args.reused_slot
+    return replay_journal().dispatch(saves, staged, lambda: os.startfile(STEAM_URL))
 
 
 @session_lock()
@@ -617,7 +636,7 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     start_parser = commands.add_parser("start")
     start_parser.add_argument("--title", action="store_true", help="stop at the title screen")
-    start_parser.add_argument("--save", help="a test save, in a free slot for the session")
+    start_parser.add_argument("--save", help="load a matching manual save or stage a test save in a free slot")
     start_parser.add_argument("--load-row", type=int, help="Load Game list position (1 newest, -1 oldest), not slot ID")
     start_parser.add_argument("--plain", action="store_true", help="the game without our add-on: no line of ours")
     start_parser.add_argument("--world-timeout", type=float, default=240.0)

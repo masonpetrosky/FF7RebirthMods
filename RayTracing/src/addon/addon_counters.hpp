@@ -79,6 +79,7 @@ struct GuideCounters {
   std::atomic<uint64_t> sss_passes{0};
   std::atomic<uint64_t> sss_skipped{0};
   std::atomic<uint64_t> blurs_kept[2];
+  std::atomic<uint64_t> glare_draws{0}, glare_replaced{0};
 };
 const GuideCounters& ReadGuideCounters();
 

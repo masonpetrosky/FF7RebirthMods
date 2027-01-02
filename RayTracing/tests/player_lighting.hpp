@@ -120,6 +120,57 @@ inline void CheckPlayerLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_
   };
 
   std::string why;
+  // The first wall of a cut may still have no tile. Run the actual pass before any frame can have learned its
+  // colour. Give it a white wall, first diffuse, then metal. An unrelated view, a tile and a section stay untouched.
+  {
+    screen::Pass pass;
+    if (!pass.Initialize(gpu.device, &why)) {
+      check(false, "environment sampling at cuts: " + why);
+      return;
+    }
+    const auto sample = [&](uint32_t initial_record, bool fits, bool metal, uint32_t colour = 3) {
+      ComPtr<ID3D12Resource> records;
+      records.Attach(gpu.Default(&initial_record, sizeof(initial_record), 0, uav));
+      screen::EmissiveUavInputs inputs;
+      inputs.width = width;
+      inputs.height = height;
+      inputs.depth = handle(0);
+      inputs.gbuffer_b = handle(metal ? 3 : 4);
+      inputs.gbuffer_c = handle(colour);
+      inputs.tlas = environment.clear;
+      inputs.view = view->GetGPUVirtualAddress();
+      inputs.alpha_limits[0] = 1;
+      inputs.records = inputs.uv_soup = inputs.masks = dummy->GetGPUVirtualAddress();
+      inputs.albedo_records = records->GetGPUVirtualAddress();
+      inputs.fit = (fits ? fit : wrong)->GetGPUVirtualAddress();
+      gpu.Run([&](ID3D12GraphicsCommandList* list) {
+        list->SetDescriptorHeaps(1, heap.GetAddressOf());
+        check(pass.RecordEnvironmentAtCut(list, inputs), "environment sampling did not run");
+      });
+      return gpu.ReadArray<uint32_t>(records.Get(), 1)[0];
+    };
+    check(sample(0, false, false) == 0, "wrong view taught the wall its colour");
+    check(sample(0, true, false) == 0x27FFFFFFu, "diffuse wall missed its first colour");
+    check(sample(0x40000000u, true, true) == 0x60000000u, "metal wall reflected diffuse light");
+    // Use B's striped roughness as the blue channel of a single mesh. Count the same grid in linear
+    // space. Another colour at the next cut must replace that mean, with no sums from the last view.
+    uint32_t sum = 0, count = 0;
+    for (uint32_t x = 4; x < width; x += 8) {
+      sum += b[4 * x + 2];
+      ++count;
+    }
+    const float mean = static_cast<float>(sum) / (255.0f * count);
+    const auto striped = sample(0x27FFFFFFu, true, false, 2);
+    const float blue = static_cast<float>((striped >> 18) & 511u) / 511;
+    check(std::abs(blue * blue - mean) < 0.003f, "striped wall did not use the mean of all its samples");
+    check(sample(striped, true, true) == 0x20000000u, "environment samples survived into the next cut");
+    check(sample(striped, false, false) == striped, "wrong view changed the previous mean");
+    check(sample(0, true, false, 2) == striped, "striped wall colour depends on the previous record");
+    for (const uint32_t record : {0x80000001u, 0xC0000002u})
+      check(sample(record, true, false) == record, "a cut changed a section or tile");
+    pass.Shutdown();
+  }
+
   probes::Settings settings;
   settings.periods[0] = settings.periods[1] = settings.periods[2] = 64;
   settings.rays = 8;
@@ -354,7 +405,25 @@ inline void CheckPlayerLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_
             uint32_t queue[3];
             std::memcpy(queue, counts.data(), sizeof(queue));
             check(queue[0] <= n && queue[1] + queue[2] <= n, "lighting work lists overlap");
-            check(queue[2] == (3 * width / 4 - 5 * width / 8 - 1) * height, "wrong subsurface queue size");
+            const size_t skin = (3 * width / 4 - 5 * width / 8 - 1) * height;
+            const size_t hair = (width - 7 * width / 8) * height;
+            check(queue[2] == skin + hair, "wrong size for the extra skin, eye and hair queue");
+            if (queue[2] == skin + hair) {
+              const auto extra = gpu.Read(probes::ListBuffer(), 4 * queue[2], 16 + 4 * (2 * n - queue[2]));
+              std::vector<bool> seen(n);
+              size_t correct = 0;
+              for (size_t j = 0; j < queue[2] && extra.size() == 4 * queue[2]; ++j) {
+                uint32_t entry;
+                std::memcpy(&entry, extra.data() + j * 4, 4);
+                const uint32_t x = entry & 32767u, y = (entry >> 15) & 32767u;
+                if (x >= width || y >= height) continue;
+                const size_t p = size_t{y} * width + x;
+                const auto model = b[4 * p + 3];
+                if (!seen[p] && (model == 3 || model == 5 || model == 7 || model == 9)) ++correct;
+                seen[p] = true;
+              }
+              check(correct == skin + hair, "misrouted or duplicate extra character pixel");
+            }
           }
           if (!path && !joint && gi_on && cached && valid && (k == 0 || k == 5)) {
             const auto counts = gpu.Read(probes::ListBuffer(), 8);
@@ -490,12 +559,13 @@ inline void CheckPlayerLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_
   in.to_sun[2] = 0.9999875f;
   for (float& lux : in.sun_color) lux = 70000;
   in.sky_level = sky->GetGPUVirtualAddress();
-  const auto update = [&](uint32_t frames) {  // (the settings go to all passes with it)
+  const auto update = [&](uint32_t frames, bool blend = true) {  // the settings go to all passes with it
     for (uint32_t i = 0; i < frames; ++i)
       gpu.Run([&](ID3D12GraphicsCommandList* list) {
         list->SetDescriptorHeaps(1, heap.GetAddressOf());
         probes::RecordBegin(list);
-        probes::RecordUpdate(list, in, camera, in.frame = 4999 - i, settings);
+        probes::RecordTrace(list, in, camera, in.frame = 4999 - i, settings);
+        if (blend) probes::RecordBlend(list, in);
         if (frames > 1) probes::RecordBounceCache(list, in, i == 0);
         probes::RecordEnd(list);
       });
@@ -504,10 +574,11 @@ inline void CheckPlayerLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_
   struct Picture {
     std::vector<uint8_t> diffuse, reflection;
   };
-  const auto picture = [&](bool path, ID3D12Resource* level, bool marked, uint32_t k, bool cloth = false) {
+  const auto picture = [&](bool path, ID3D12Resource* level, bool marked, uint32_t k, bool cloth = false,
+                           uint32_t frame_offset = 0) {
     in.sky_level = level->GetGPUVirtualAddress();
     in.gbuffer_b = handle(cloth ? 9 : marked ? 7 : 2);
-    in.frame = 5000 + k;
+    in.frame = 5000 + k + frame_offset;
     gpu.Run([&](ID3D12GraphicsCommandList* list) {
       reset(list, diffuse.Get(), initial.Get(), write);
       reset(list, reflection.Get(), game.Get(), read);
@@ -645,6 +716,7 @@ inline void CheckPlayerLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_
             "fur is not lit as hair is");
       check(wall[kBrow][0] > 0.5 && wall[kBrow][0] < 0.9 && wall[kBrow][2] < 0.15, "a brow is not lit as skin is");
       check(wall[kUnmarked][0] < 0.15, "fur that is no test: its card shades nothing without a mark");
+      check(wall[kUnmarked][2] < 0.15, "a separate piece of cut-out cloth casts no shadow");
     }
     for (float& lux : in.sun_color) lux = lux_before;
     in.tlas = environment.body;
@@ -687,6 +759,72 @@ inline void CheckPlayerLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_
     check(indirect_changes == 0, "reusing diffuse rays changed the diffuse light");
     check(sums[0] > 0 && std::abs(sums[1] / sums[0] - 1) < 0.05, "rough reflections changed the sky's mean");
     check(variance(0) > 0 && variance(1) < 0.45 * variance(0), "rough reflections still use one ray of four");
+  }
+
+  // Compare the same primary rays with and without exchanging directions on the first frame.
+  // The wall faces open sky. Keep one diffuse ray in both cases to isolate reflections.
+  {
+    in.tlas = environment.clear;
+    settings.capture_tests = 1;
+    update(1);
+    const Picture alone = picture(true, sky.Get(), false, 0);
+    settings.capture_tests = 8;
+    update(1);
+    const Picture shared = picture(true, sky.Get(), false, 0);
+    settings.capture_tests = 0;
+    in.tlas = environment.body;
+    update(1);
+    size_t count = 0, changed = 0;
+    double sum[2] = {}, square[2] = {};
+    for (size_t i = 0; i < n; ++i) {
+      if (i % width < width / 2 || skin_or_hair(i % width)) continue;
+      ++count;
+      changed += std::memcmp(&alone.diffuse[8 * i], &shared.diffuse[8 * i], 8) != 0;
+      for (int j = 0; j < 2; ++j) {
+        const double y = half_at((j == 0 ? alone : shared).reflection, i, 1);
+        sum[j] += y;
+        square[j] += y * y;
+      }
+    }
+    const auto variance = [&](int j) { return square[j] / count - std::pow(sum[j] / count, 2); };
+    std::printf("First frame, %zu rough pixels, sky %.4f -> %.4f, variance %.4f -> %.4f, %zu diffuse changes\n", count,
+                sum[0] / count, sum[1] / count, variance(0), variance(1), changed);
+    check(changed == 0, "first-frame reflections changed the diffuse light");
+    check(sum[0] > 0 && std::abs(sum[1] / sum[0] - 1) < 0.02, "first-frame reflection lost or gained energy");
+    check(variance(0) > 0 && variance(1) < 0.55 * variance(0), "noisy first-frame reflection");
+  }
+
+  // Keep the upper sky identical and vary only the radiance assigned to a miss below the horizon.
+  // The wall faces open country, a shaft with solid rock overhead, or the outer edge of that roof.
+  {
+    auto words = SkyWords(4);
+    words[6] = 0;
+    ComPtr<ID3D12Resource> no_ground;
+    no_ground.Attach(UploadSky(gpu, words));
+    check(no_ground != nullptr, "sky without distant ground");
+    if (no_ground) {
+      const auto ground = [&](D3D12_GPU_VIRTUAL_ADDRESS scene, uint32_t instances) {
+        in.tlas = scene;
+        in.environment_instances = instances;
+        in.sky_level = sky->GetGPUVirtualAddress();
+        update(1);
+        const Picture day = picture(true, sky.Get(), false, 0);
+        const Picture bare = picture(true, no_ground.Get(), false, 0);
+        double sum = 0;
+        for (size_t i = 0; i < n; ++i) {
+          if (skin_or_hair(i % width)) continue;
+          sum += half_at(day.diffuse, i, 1) - half_at(bare.diffuse, i, 1);
+        }
+        return sum;
+      };
+      const double clear = ground(environment.clear, 1), covered = ground(environment.roof, 2),
+                   outside = ground(environment.roof_edge, 2);
+      std::printf("Distant ground, open %.3f, roof %.3f, outer edge %.3f\n", clear, covered, outside);
+      check(clear > 0 && std::abs(outside - clear) < 0.03 * clear, "lost distant ground outside the roof");
+      check(clear > 0 && std::abs(covered) < 0.01 * clear, "daylight from below a covered shaft");
+      in.environment_instances = 1;
+      in.sky_level = sky->GetGPUVirtualAddress();
+    }
   }
 
   // The eye (probes.hlsl, Eye; shown_light.hlsli): under a sky that lies at a hundredth of the picture's white it
@@ -878,6 +1016,169 @@ inline void CheckPlayerLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_
       }
       std::printf("\n");
     }
+  }
+
+  // Diffuse light on the first frame. A sunlit sheet 30 m away above the horizon,
+  // with a black sky and a divider that keeps the lower half of the wall dark.
+  {
+    // These extra probe updates would advance the state used by the single-sided wall test.
+    // Run this pair last and use independent samples at every hit as above.
+    own_rays.emplace();
+    in.fit = fit->GetGPUVirtualAddress();
+    settings.eye_fixed = 8;  // measured in the inn at this cut
+    in.tlas = environment.beyond;
+    in.environment_instances = 3;
+    in.to_sun[0] = 0.5f;
+    in.to_sun[2] = 0.8660254f;
+    // Give one strip the wall's measured roughness. Keep the other, less rough strip as a control.
+    auto wall = b;
+    for (size_t i = 0; i < n; ++i)
+      if (wall[4 * i + 2] == 140) wall[4 * i + 2] = 184;
+    ComPtr<ID3D12Resource> no_sky, matte;
+    no_sky.Attach(UploadSky(gpu, SkyWords(0)));
+    matte.Attach(PixelTexture(gpu, wall, width, height, bytes));
+    if (!no_sky || !matte) {
+      check(false, "wall and dark sky behind the divider");
+      return;
+    }
+    auto slot = heap->GetCPUDescriptorHandleForHeapStart();
+    slot.ptr += 2 * stride;
+    gpu.device->CreateShaderResourceView(matte.Get(), nullptr, slot);
+    in.sky_level = no_sky->GetGPUVirtualAddress();
+    // A single frame has only 2,376 eligible pixels here. With a dark sky and a
+    // bright sheet the standard error on a single-ray mean is about 4%. Compare
+    // energy over independent frame seeds, keeping the same first-frame state
+    // and matched primary ray in each pair. Include the original seed (5000).
+    constexpr uint32_t trials = 16;
+    size_t count = 0, changed = 0, below = 0, outside = 0, lit = 0, nearby = 0;
+    double sum[2] = {}, square[2] = {};
+    for (uint32_t trial = 0; trial < trials; ++trial) {
+      settings.capture_tests = 8;
+      update(1, trial == 0);
+      const Picture alone = picture(true, no_sky.Get(), false, 0, false, trial);
+      settings.capture_tests = 0;
+      update(1, false);  // change the flags without advancing the probes or exposure between pictures
+      const Picture extra = picture(true, no_sky.Get(), false, 0, false, trial);
+      for (size_t i = 0; i < n; ++i) {
+        const bool differs = std::memcmp(&alone.diffuse[8 * i], &extra.diffuse[8 * i], 8) != 0;
+        if (wall[4 * i + 2] < 184 || skin_or_hair(i % width)) {
+          outside += differs;
+          continue;
+        }
+        if (i / width >= height / 2) {
+          below += differs;
+          continue;
+        }
+        ++count;
+        changed += differs;
+        for (int j = 0; j < 2; ++j) {
+          const double y = half_at((j == 0 ? alone : extra).diffuse, i, 1);
+          sum[j] += y;
+          square[j] += y * y;
+        }
+      }
+    }
+
+    // Move the sheet to 30 cm and let the sun graze it past the wall. Only near-tangent
+    // directions can travel over 12 m before they hit it (cosine below 0.025).
+    in.to_sun[0] = 0.005f;
+    in.to_sun[2] = 0.9999875f;
+    in.tlas = environment.blocked;
+    in.environment_instances = 2;
+    settings.capture_tests = 8;
+    update(1);
+    const Picture close = picture(true, no_sky.Get(), false, 0);
+    settings.capture_tests = 0;
+    update(1, false);
+    const Picture close_extra = picture(true, no_sky.Get(), false, 0);
+    gpu.device->CreateShaderResourceView(material.Get(), nullptr, slot);
+    size_t close_count = 0;
+    for (size_t i = 0; i < n; ++i) {
+      if (wall[4 * i + 2] < 184 || skin_or_hair(i % width)) continue;
+      ++close_count;
+      lit += half_at(close.diffuse, i, 1) > 0;
+      nearby += std::memcmp(&close.diffuse[8 * i], &close_extra.diffuse[8 * i], 8) != 0;
+    }
+    const auto variance = [&](int j) { return square[j] / count - std::pow(sum[j] / count, 2); };
+    std::printf(
+        "Distant light, %zu of %zu changed above the divider, %zu below, mean %.4f -> %.4f, "
+        "variance %.4f -> %.4f\n",
+        changed, count, below, sum[0] / count, sum[1] / count, variance(0), variance(1));
+    std::printf("Nearby light, %zu lit, %zu changed out of %zu\n", lit, nearby, close_count);
+    check(close_count * trials == 2 * count, "unexpected number of first-frame samples");
+    check(lit > close_count / 2 && nearby < 0.01 * close_count, "extra directions disturbed the nearby light");
+    check(changed > count / 2, "extra directions missed the light above the divider");
+    check(below == 0, "distant light crossed the divider");
+    check(outside == 0, "extra diffuse rays changed smoother or character pixels");
+    check(sum[0] > 0 && std::abs(sum[1] / sum[0] - 1) < 0.02, "first-frame diffuse lost or gained energy");
+    check(variance(0) > 0 && variance(1) < 0.9 * variance(0), "noisy first-frame diffuse");
+  }
+  // Give the first update a known mix of illuminated and occluded hits at an opening. The
+  // representative faces straight up into unobstructed sun. One bounce excludes all indirect light.
+  {
+    in.tlas = environment.clear;
+    in.sky_level = sky->GetGPUVirtualAddress();
+    in.fit = fit->GetGPUVirtualAddress();
+    in.to_sun[0] = in.to_sun[1] = 0;
+    in.to_sun[2] = 1;
+    for (float& lux : in.sun_color) lux = 314.15927f;
+    settings.one_bounce = true;
+    const auto advance = [&](bool first) {
+      ++in.frame;
+      gpu.Run([&](ID3D12GraphicsCommandList* list) {
+        list->SetDescriptorHeaps(1, heap.GetAddressOf());
+        probes::RecordBegin(list);
+        probes::RecordTrace(list, in, camera, in.frame, settings);
+        probes::RecordBounceCache(list, in, first);
+        probes::RecordEnd(list);
+      });
+    };
+    advance(true);
+    // First six slots in bounce_cache.hlsli. The first two cells have received half and no
+    // sunlight. A sample from an old frame and a single hit both leave the ordinary ray in place.
+    // The final two counts cannot represent valid sums of cosines.
+    constexpr uint64_t slots = probes::kBounceSlots;
+    const uint64_t head = probes::BounceCountOffset();
+    const uint64_t start = head - 44 * slots;
+    ID3D12Resource* state = probes::StateBuffer();
+    // BounceBegin must also recognize a cold cache on shot zero, before NewShot has ever run.
+    const auto check_shot = [&](uint32_t clock, uint32_t anew) {
+      const auto bytes = gpu.Read(state, 12, head + 4);
+      uint32_t words[3] = {};
+      std::memcpy(words, bytes.data(), sizeof(words));
+      check(words[0] == clock && words[1] == 0 && words[2] == anew, "wrong first-frame flag for shot zero");
+    };
+    check_shot(1, 1);
+    const uint32_t key[] = {1, 3, 5, 7, 9, 11}, clock[] = {1, 1, 0, 1, 1, 1};
+    constexpr uint32_t up = 0x7FFF7FFFu;
+    uint32_t points[6 * 4] = {};
+    for (uint32_t i = 0; i < 6; ++i) points[i * 4 + 3] = up;
+    const uint32_t counts[] = {8192, 4, 0, 0, 4, 0, 0, 4, 0, 0, 1, 0, 8193, 2, 0, 0, 1048576, 0};
+    const auto put = [&](uint64_t at, const auto& v) {
+      ComPtr<ID3D12Resource> src;
+      src.Attach(gpu.Upload(v, sizeof(v)));
+      if (!src) {
+        check(false, "new cell test upload");
+        return;
+      }
+      gpu.Run([&](ID3D12GraphicsCommandList* list) { list->CopyBufferRegion(state, at, src.Get(), 0, sizeof(v)); });
+    };
+    put(start, key);
+    put(start + 4 * slots, clock);
+    put(start + 8 * slots, points);
+    put(head + 16 + 8 * slots, counts);
+    advance(false);
+    check_shot(2, 0);
+    const auto first = gpu.Read(state, 48, start + 32 * slots);
+    const auto close = [&](const auto& data, uint32_t slot, float expected) {
+      return std::abs(half_at(data, slot, 0) - expected) < 0.1f;  // dithered half precision
+    };
+    check(close(first, 0, 50) && close(first, 1, 0), "first sunlight lost the shadowed hits");
+    check(close(first, 2, 100) && close(first, 3, 100), "old or single hit suppressed the shadow ray");
+    check(close(first, 4, 100) && close(first, 5, 100), "invalid sun sum suppressed the shadow ray");
+    advance(false);
+    const auto second = gpu.Read(state, 32, start + 32 * slots);
+    check(close(second, 0, 75) && close(second, 1, 50), "new cell did not resume its own updates");
   }
 }
 

@@ -17,7 +17,8 @@
 //      takes the AO texture's squared, within the debug output's rounding (2^-10).
 //   2b. The ambient light of the game's that B has no part in (AmbiguousLightB: one black texel in most frames, a
 //      picture in the Mythril Mine and in Chapter 12's cabin) stays under ours as it is under the game's: with B zero,
-//      marked or not, the output's alpha is the same. The checks after this one do without it.
+//      marked or not, the output's alpha is the same. Removing A and B of this light also takes the same
+//      RGB contribution away in both shaders. The remaining checks leave its B at zero.
 //   3. B the game's own diffuse irradiance product (the debug mode's output) with our marker: where the material's AO
 //      is 1, the output the game's within B's rounding to half floats (every channel within 2^-9 of the larger,
 //      relatively, or 2^-20 absolutely); elsewhere check 6's per-channel rule says it. The same of the clone with
@@ -381,9 +382,33 @@ int main(int argc, char** argv) {
     }
     std::printf("the game's other ambient light: on %zu texels, unlike under ours on %zu\n", there, unlike);
     check(there > 0 && unlike == 0, "the game's other ambient light is not the same under ours");
-    if (!composite.SetTexture(other_id, std::vector<uint8_t>(other.size(), 0), &error) ||
-        !composite.SetTexture(b_id, sample_gi, &error))
+    // Red XIII's flame has its own pair of textures. A change in alpha alone cannot tell us
+    // whether any of that light reaches the picture. Isolate its RGB contribution in both shaders.
+    const uint32_t a_id = composite.TextureAt(0, 11);
+    const std::vector<uint8_t> a_light = composite.TextureTexels(a_id);
+    const std::vector<uint8_t> off(game.size(), 0);
+    if (a_light.size() != off.size() || !composite.SetTexture(a_id, off, &error) ||
+        !composite.SetTexture(other_id, off, &error))
       return 1;
+    const auto without_ours = run(ours, "ours without the second light");
+    if (!composite.SetTexture(b_id, black, &error)) return 1;
+    const auto without_game = run(code, "the game's composite without the second light");
+    size_t brighter = 0, lost = 0;
+    for (size_t t = 0; t < game_texels; ++t) {
+      bool lit = false, different = false;
+      for (int c = 0; c < 3; ++c) {
+        const double a = Channel(under_game, t, c), b = Channel(without_game, t, c);
+        const double x = Channel(under_ours, t, c), y = Channel(without_ours, t, c);
+        const double rounding = std::max({std::abs(a), std::abs(b), std::abs(x), std::abs(y)}) / 512;
+        lit |= a > b && x > y;
+        different |= std::fabs((a - b) - (x - y)) > rounding;
+      }
+      brighter += lit;
+      lost += different;
+    }
+    std::printf("second light in RGB: %zu texels brighter in both, %zu with different contributions\n", brighter, lost);
+    check(brighter > 0 && lost == 0, "second ambient light lost or changed in RGB");
+    if (!composite.SetTexture(a_id, a_light, &error) || !composite.SetTexture(b_id, sample_gi, &error)) return 1;
     game = run(code, "the game's composite without its other light");
   }
   // The two live clones with reflections. Compare a mixture of marked and original

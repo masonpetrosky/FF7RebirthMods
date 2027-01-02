@@ -32,6 +32,7 @@ struct Inputs {
   D3D12_GPU_VIRTUAL_ADDRESS tlas = 0;
   D3D12_GPU_VIRTUAL_ADDRESS records = 0;
   D3D12_GPU_VIRTUAL_ADDRESS uv_soup = 0;
+  D3D12_GPU_VIRTUAL_ADDRESS leaf_positions = 0;
   D3D12_GPU_VIRTUAL_ADDRESS masks = 0;
   uint32_t alpha_limits[3] = {};
   D3D12_GPU_VIRTUAL_ADDRESS fit = 0;

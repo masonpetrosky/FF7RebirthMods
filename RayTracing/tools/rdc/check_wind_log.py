@@ -26,9 +26,11 @@ COMPLETED = re.compile(r"Wind completed region (\d+) generation (\d+) builds (\d
 TIMES = re.compile(r"GPU time of our work: ([\d.]+) ms a present .*?scenes at the light draws ([\d.]+),")
 PRESENT = re.compile(r"the slowest present ([\d.]+) ms, the mean ([\d.]+)\)")
 PLACED = re.compile(r"The environment in the scenes: the last read back held (\d+) of the (\d+) control points")
+# Keep in sync with kSceneRegions in capture_internal.hpp. Older captures used two.
+SCENE_REGIONS = 3
 
 
-def check_refits(log):
+def check_refits(log, *, regions=SCENE_REGIONS):
     """Check completed batches, independent of command lists that were merely recorded."""
     rows = COMPLETED.findall(log)
     if not rows or len(rows) != log.count("Wind completed region "):
@@ -38,7 +40,7 @@ def check_refits(log):
     for row in rows:
         region, generation, builds, refits = map(int, row)
         old_generation, old_builds, old_refits = previous.get(region, (0, 0, 0))
-        if region >= 2 or not generation or not builds or not 0 <= refits - old_refits <= 60:
+        if region >= regions or not generation or not builds or not 0 <= refits - old_refits <= 60:
             raise ValueError(f"inconsistent completion {row}")
         if builds == old_builds:
             if generation != old_generation or refits == old_refits or (refits != 1 and refits % 60):
@@ -47,8 +49,8 @@ def check_refits(log):
         elif builds != old_builds + 1 or (not old_builds and refits):
             raise ValueError(f"missing full build {row}")
         previous[region] = generation, builds, refits
-    if seen != {0, 1}:
-        raise ValueError("expected completed updates of both scene regions")
+    if seen != set(range(regions)):
+        raise ValueError(f"expected completed updates of all {regions} scene regions, got {sorted(seen)}")
     for region, (_, builds, refits) in sorted(previous.items()):
         print(f"Region {region}, {builds} full builds, at least {refits} refits of four poses")
 
@@ -106,7 +108,7 @@ def corner_sums(parts):
     return tuple(result)
 
 
-def check_map(log, *, pose=False):
+def check_map(log, *, pose=False, regions=SCENE_REGIONS):
     reports = MAP.findall(log)
     if not reports or len(reports) != log.count("Wind map at present "):
         raise ValueError("missing or malformed wind map reports")
@@ -125,7 +127,7 @@ def check_map(log, *, pose=False):
         ready = max(int(retained[0]), min(int(report[0]) for report in reports))
         previous = -1
         for frame, _, region in rows:
-            if frame < ready or frame <= previous or region >= 2:
+            if frame < ready or frame <= previous or region >= regions:
                 raise ValueError(f"inconsistent wind pose at present {frame}")
             previous = frame
         print(
@@ -244,6 +246,9 @@ if __name__ == "__main__":
     parser.add_argument("folder", type=Path, help="base pass event 12588")
     parser.add_argument("log", type=Path, help="ReShade.log from one wind diagnostic session")
     parser.add_argument("--holds", action="store_true", help="summarize repeated logged camera positions")
+    parser.add_argument(
+        "--regions", type=int, choices=(2, 3), default=SCENE_REGIONS, help="expected scene regions (2 for older logs)"
+    )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--cache", action="store_true", help="check mode 7 staging instead of mode 5 samples")
     mode.add_argument("--map", action="store_true", help="check mode 8 clip retention and decoded indices")
@@ -254,9 +259,9 @@ if __name__ == "__main__":
     if args.cache or args.map or args.pose or args.refit:
         check_cache(text, cache_sums(args.folder))
         if not args.cache:
-            check_map(text, pose=args.pose or args.refit)
+            check_map(text, pose=args.pose or args.refit, regions=args.regions)
         if args.refit:
-            check_refits(text)
+            check_refits(text, regions=args.regions)
         if args.holds:
             scene_times(text)
     else:

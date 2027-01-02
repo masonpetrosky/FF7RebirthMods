@@ -1,11 +1,15 @@
 // Subsurface and motion-blur inputs for Ray Reconstruction.
 // SPDX-License-Identifier: MIT
 
+#include <bit>
+#include <cmath>
+
 #include "addon/addon_counters.hpp"
 #include "addon/light_pass_internal.hpp"
 #include "addon/pass_history.hpp"
 #include "gpu/compute.hpp"
 #include "reconstruction/blur_guide.hpp"
+#include "reconstruction/glare.hpp"
 #include "reconstruction/motion_blur.hpp"
 #include "reconstruction/sss_guide.hpp"
 
@@ -29,6 +33,41 @@ void RequestSubsurface() {
 }
 uint64_t SubsurfaceDraws() {
   return subsurface.Draws();
+}
+
+bool AtGlare(command_list* cmd_list, CommandListData& data) {
+  if (!GiOn() || !g_gi_ready || !data.usable || data.in_render_pass || data.rtv_count != 1 ||
+      data.viewport_count != 1 || data.scissor_count != 1)
+    return false;
+  ++counters.glare_draws;
+  device* dev = cmd_list->get_device();
+  auto* target = PlainTarget(dev, data.rtvs[0]);
+  if (!target) return false;
+  const auto d = target->GetDesc();
+  const auto& v = data.viewports[0];
+  const auto& s = data.scissors[0];
+  if (v.TopLeftX || v.TopLeftY || v.Width != d.Width || v.Height != d.Height || s.left || s.top ||
+      s.right != static_cast<LONG>(d.Width) || s.bottom != static_cast<LONG>(d.Height))
+    return false;
+
+  // The shader uses the destination's inverse size. The unused forward size can contain unrelated data.
+  const auto* globals = PixelConstants(data, ff7r::Layouts::Of(dev), data.current.glare_globals);
+  float cb[glare::kScale / 4 + 1] = {};
+  if (!globals || (globals->size && globals->size < sizeof(cb)) || !ReadUploaded(data, *globals, sizeof(cb), cb))
+    return false;
+  for (unsigned axis = 0; axis < 2; ++axis) {
+    const float size = axis ? v.Height : v.Width;
+    if (std::bit_cast<uint32_t>(cb[glare::kSourceMin / 4 + axis]) != 0 ||
+        std::bit_cast<uint32_t>(cb[glare::kDestinationMin / 4 + axis]) != 0 ||
+        !(std::abs(cb[glare::kDestinationInverse / 4 + axis] * size - 1) < 1e-5f))
+      return false;
+  }
+  auto* list = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());
+  const glare::SourceSize source{cb[glare::kSourceSize / 4], cb[glare::kSourceSize / 4 + 1]};
+  if (!glare::Expand(list, target, source, cb[glare::kScale / 4], g_presents.load(std::memory_order_relaxed)))
+    return false;
+  ++counters.glare_replaced;
+  return true;
 }
 
 void ResetReconstructionGuides() {

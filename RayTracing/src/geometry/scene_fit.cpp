@@ -6,6 +6,7 @@
 #include <mutex>
 #include <vector>
 
+#include "capture/native_leaf.hpp"
 #include "common/gpu_markers.hpp"
 #include "gpu/compute.hpp"
 #include "kBodyMarks.h"
@@ -59,7 +60,10 @@ bool Initialize(ID3D12Device* device, std::string* error) {
   params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 1));
   params.push_back(compute::RootConstants(0, 99, 6));
   params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 0));
-  g_root = compute::MakeRootSignature(device, params, "the scene's fit", error);
+  params.push_back(compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 5));
+  leaf::Append(params);
+  g_root = compute::MakeRootSignature(device, params, "the scene's fit", error, D3D12_ROOT_SIGNATURE_FLAG_NONE,
+                                      &leaf::sampler);
   if (g_root == nullptr) return false;
   g_pipeline = compute::MakePipeline(device, g_root, kSceneFit, sizeof(kSceneFit), "the scene's fit", error);
   if (g_pipeline == nullptr) return false;
@@ -171,7 +175,10 @@ bool Record(ID3D12GraphicsCommandList* list, const Inputs& in, const void* owner
   if (!ready() || in.depth.ptr == 0 || in.view == 0 || in.tlas == 0) return false;
   bool recorded = false;
   list->SetComputeRootSignature(g_root);
-  list->SetComputeRootDescriptorTable(0, in.depth);
+  list->SetComputeRootShaderResourceView(8, in.leaf_positions ? in.leaf_positions : in.uv_soup);
+  leaf::Pass native(list);
+  native.Bind(0, {in.depth}, 9, in.leaf_positions != 0);
+  list->SetComputeRootDescriptorTable(0, native.Use(0, in.depth));
   const D3D12_GPU_VIRTUAL_ADDRESS views[4] = {in.tlas, in.records, in.uv_soup, in.masks};
   for (UINT i = 0; i < 4; ++i) list->SetComputeRootShaderResourceView(1 + i, views[i]);
   list->SetComputeRootConstantBufferView(5, in.view);

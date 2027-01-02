@@ -53,6 +53,21 @@ Our scene fits the view: judged to fit 748 times this window, not to 2
     )
     totals = check_lighting_session.check_session(rt, flight=True, mode="rt")
     assert (totals["gi"], totals["reflections"], totals["water"], totals["unfit"]) == (750, 750, 751, 2)
+    # No water pipeline until the camera turns to the inn windows. Do not forgive a later gap.
+    block = rt[rt.index("Ray Tracing: 750 frames") :]
+    dry_block = "".join(line for line in block.splitlines(keepends=True) if not line.startswith("Water reflections:"))
+    dry = "".join(line for line in dry_block.splitlines(keepends=True) if "transparency inputs" not in line)
+    inside = rt.replace(block, dry + block)
+    mixed = check_lighting_session.check_session(inside, mode="rt", dry_start=True)
+    assert (mixed["before_water"], mixed["gi"], mixed["water"]) == (1, 1500, 751)
+    with np.testing.assert_raises_regex(ValueError, "Water reflections"):
+        check_lighting_session.check_session(inside, mode="rt")
+    with np.testing.assert_raises_regex(ValueError, "Water reflections"):
+        check_lighting_session.check_session(inside + dry, mode="rt", dry_start=True)
+    with np.testing.assert_raises_regex(ValueError, "later water report"):
+        check_lighting_session.check_session(rt.replace(block, dry_block), mode="rt", dry_start=True)
+    with np.testing.assert_raises_regex(ValueError, "non-flight"):
+        check_lighting_session.check_session(inside, mode="rt", flight=True, dry_start=True)
     # The game's light in every seventh frame, or a batch of people left out: the flicker of 2026-12-26.
     for bad, reason in (
         (

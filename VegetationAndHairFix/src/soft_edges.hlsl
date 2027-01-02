@@ -121,6 +121,12 @@ void Light(uint2 p : SV_DispatchThreadID) {
 // Device depth (reversed Z) is proportional to 1 / view depth, so a ratio of two is the ratio of the view depths.
 float Apart(float a, float b) { return abs(a - b) / max(max(a, b), 1e-9); }
 
+// At eight metres, kRoundDepth borrows light from strands 32 mm apart. That fills in the shadows between
+// sunlit locks. With the game's 10 cm near plane, reverse Z times 24 keeps the portrait filter out to 2.4 m,
+// then holds the depth ranges near 2.4 mm here and 9.6 mm round the pixel. Keep at least a quarter of the
+// range for small heads where the camera jitter moves between strands every frame.
+float HistoryScale(float depth) { return clamp(depth * 24.0, 0.25, 1.0); }
+
 // The next level, for hair none of whose light is near: of four texels the nearest hair's, averaged with its draw's.
 [numthreads(8, 8, 1)]
 void Downsample(uint2 p : SV_DispatchThreadID) {
@@ -166,6 +172,14 @@ float4 FarLight(uint2 p, float id, float depth) {
   return sum;
 }
 
+// A quadratic B-spline centred on the projected strand. The tap leaving the three-pixel window
+// reaches zero just as the next one enters it. The three weights on each axis always sum to one.
+float StrandWeight(float offset) {
+  const float d = abs(offset);
+  const float edge = max(1.5 - d, 0.0);
+  return d < 0.5 ? 0.75 - d * d : 0.5 * edge * edge;
+}
+
 // Where the hair at a pixel was in the frame before, in pixels.
 float2 Before(int2 q, float2 center) {
   const float2 stored = g_velocity[q];
@@ -203,25 +217,63 @@ bool OpaquePatch(int2 p, float visible) {
   return true;
 }
 
-[numthreads(8, 8, 1)]
-void Resolve(uint2 p : SV_DispatchThreadID) {
-  if (any(p >= g_size)) return;
-  const float4 scene = g_out[p];
+// Each 8x8 group reads the same 5x5 neighbourhoods several times. Share the 12x12 source rectangle
+// including the border. Keep the original depth here. The half float in g_light would merge fine layers.
+static const int kBlock = 8;
+static const int kTile = kBlock + 2 * kReach;
+groupshared float4 tile_light[kTile * kTile];   // colour or illumination, depth
+groupshared float4 tile_normal[kTile * kTile];  // unit normal, draw ID
+groupshared float3 tile_base[kTile * kTile];
+groupshared uint needs_tile;
+
+// Every in-bounds pixel still writes its snapshot and clears its history, even on an empty tile.
+// Those that need no more work still have to reach the group barriers and help fill the border.
+bool PrepareHair(uint2 p, out float4 scene, out float own_id) {
+  scene = 0;
+  own_id = 0;
+  if (any(p >= g_size)) return false;
+  scene = g_out[p];
   if (g_snapshot_mask & 1) g_before_packed[p] = scene;
   if (g_snapshot_mask & 2) g_before_wide[p] = scene;
-  const float own_id = g_id[0][p];
+  own_id = g_id[0][p];
   if (g_debug == 3) {
     g_out[p] = float4((own_id > 0.0 ? 1.0 : 0.0).xxx, scene.a);
-    return;
+    return false;
   }
   g_keep_depth[p] = 0.0;
   if (g_later != 0) g_out_mixed[p] = own_id > 0.0 ? float4(scene.rgb, 0.0) : float4(0.0.xxx, 1.0);
   if (g_albedo.Load(p, 0).a <= 0.0) {  // no hair at all
     if (g_debug != 0) g_out[p] = float4(0.0.xxx, scene.a);
-    return;
+    return false;
   }
 
-  if (g_noise != 0 && g_debug == 0 && OpaquePatch(p, own_id)) return;
+  if (g_noise != 0 && g_debug == 0 && OpaquePatch(p, own_id)) return false;
+  return true;
+}
+
+[numthreads(kBlock, kBlock, 1)]
+void Resolve(uint2 p : SV_DispatchThreadID, uint lane : SV_GroupIndex) {
+  float4 scene;
+  float own_id;
+  const bool active = PrepareHair(p, scene, own_id);
+  if (lane == 0) needs_tile = 0;
+  GroupMemoryBarrierWithGroupSync();
+  if (active) InterlockedOr(needs_tile, 1u);
+  GroupMemoryBarrierWithGroupSync();
+  if (!needs_tile) return;
+
+  const int2 local = int2(p % kBlock) + kReach;
+  const int2 corner_pixel = int2(p) - local;
+  for (uint i = lane; i < kTile * kTile; i += kBlock * kBlock) {
+    const int2 q = clamp(corner_pixel + int2(i % kTile, i / kTile), 0, int2(g_size) - 1);
+    const float3 n = normalize(g_visible_normal[q].xyz * 2.0 - 1.0 + 1e-5);
+    tile_light[i] = float4(g_light[0][q].rgb, g_depth[q]);
+    tile_normal[i] = float4(n, g_id[0][q]);
+    tile_base[i] = Divisor(g_visible_albedo[q].rgb);
+  }
+  GroupMemoryBarrierWithGroupSync();
+  if (!active) return;
+  const int central = local.y * kTile + local.x;
 
   float4 albedo[kLayers];
   float3 normal[kLayers];
@@ -254,23 +306,26 @@ void Resolve(uint2 p : SV_DispatchThreadID) {
   [loop] for (y = -kReach; y <= kReach; ++y) {
     [loop] for (x = -kReach; x <= kReach; ++x) {
       const int2 q = int2(p) + int2(x, y);
+      const int ti = central + y * kTile + x;
       if (any(q < 0) || any(q >= int2(g_size))) continue;
-      const float3 there = g_light[0][q].rgb;
-      const float there_depth = g_depth[q], there_id = g_id[0][q];
+      const float3 there = tile_light[ti].rgb;
+      const float there_depth = tile_light[ti].w, there_id = tile_normal[ti].w;
       const float near = exp(falloff * dot(float2(x, y), float2(x, y)));
       const float close = exp(-0.7 * dot(float2(x, y), float2(x, y)));
+      // Count for all four layers together. Only distinct surfaces consume their counts below.
+      const bool hide = there_id <= 0.0 && there_depth < own_depth;
       [unroll] for (k = 0; k < kLayers; ++k) {
-        if (!own_surface[k]) continue;
-        if (there_depth <= depth[k] * 1.0001) open[k] += close;
-        else if (there_id <= 0.0 && there_depth < own_depth) hidden[k] += close;
+        const bool showing = there_depth <= depth[k] * 1.0001;
+        open[k] += showing ? close : 0.0;
+        hidden[k] += hide && !showing ? close : 0.0;
       }
       if (there_id <= 0.0) continue;
       if (dot(float2(x, y), float2(x, y)) < nearest_far) {
         nearest_far = dot(float2(x, y), float2(x, y));
         nearest = q;
       }
-      const float3 lie = normalize(g_visible_normal[q].xyz * 2.0 - 1.0 + 1e-5);
-      const float3 painted = Divisor(g_visible_albedo[q].rgb);
+      const float3 lie = tile_normal[ti].xyz;
+      const float3 painted = tile_base[ti];
       [unroll] for (k = 0; k < kLayers; ++k) {
         if (!own_surface[k] || id[k] != there_id) continue;
         const float apart = Apart(there_depth, depth[k]);
@@ -288,7 +343,7 @@ void Resolve(uint2 p : SV_DispatchThreadID) {
   float4 kept_back = 0.0;
   float kept_back_near = 0.0;
   const float2 unmoved = Before(nearest, float2(p) + 0.5) - 0.5;
-  const float same_depth = min(kKeptDepth + kKeptDepthMoved * length(unmoved - float2(p)), kKeptDepthMost);
+  const float motion_depth = kKeptDepthMoved * length(unmoved - float2(p));
   const float2 before = unmoved + g_jitter_back;
   const bool keeping = g_history > 0.0 && nearest_far < 1e9;
   [unroll] for (uint i = 0; i < 4; ++i) {
@@ -316,13 +371,16 @@ void Resolve(uint2 p : SV_DispatchThreadID) {
         const int2 q = was + int2(x, y);
         if (any(q < 0) || any(q >= int2(g_size))) continue;
         const float2 depths = g_kept_depth[q];
-        const float near = exp(-0.5 * dot(float2(x, y), float2(x, y)));
+        // Preserve the total weight of the old 3x3 Gaussian, (1 + 2 * exp(-0.5)) squared.
+        const float2 offset = float2(q) - before;
+        const float near = 4.89764 * StrandWeight(offset.x) * StrandWeight(offset.y);
         [unroll] for (uint j = 0; j < kKept; ++j) {
           if (depths[j] <= 0.0) continue;
           const float4 there = g_kept_light[j][q];
           const float counts = near * min(there.a / kRoundKnown, 1.0);
           [unroll] for (k = 0; k < kLayers; ++k) {
-            round_light[k] += float4(there.rgb, 1.0) * (counts * exp(-Apart(depths[j], depth[k]) / kRoundDepth));
+            const float weight = exp(-Apart(depths[j], depth[k]) / (kRoundDepth * HistoryScale(depth[k])));
+            round_light[k] += float4(there.rgb, 1.0) * (counts * weight);
           }
         }
       }
@@ -345,6 +403,8 @@ void Resolve(uint2 p : SV_DispatchThreadID) {
     covered += share;
     last = min(last, depth[k]);
     // This frame's light by how much of it there is, and the kept one by how much went into it.
+    const float scale = HistoryScale(depth[k]);
+    const float same_depth = min(kKeptDepth * scale + motion_depth, kKeptDepthMost);
     float3 past = 0.0;
     float past_near = 1e-6, past_known = 0.0;
     [unroll] for (uint j = 0; j < 4 * kKept; ++j) {
@@ -359,10 +419,11 @@ void Resolve(uint2 p : SV_DispatchThreadID) {
     const float3 l = sum > 1e-3 ? ((now > 0.0 ? lit[k] / base[k] : 0.0) * now + past / past_near * past_known) / sum
                                 : 0.0;
     const uint slot = keep_depth.x > 0.0 ? 1 : 0;
-    keep[slot] = float4(l, min(sum, g_history));
+    // At a distance rely less on old light and on nearby strands, while keeping their help for thin edges.
+    keep[slot] = float4(l, min(sum, g_history * scale));
     if (slot == 0) keep_depth.x = depth[k];
     else keep_depth.y = depth[k];
-    const float own = kRoundOwn * saturate(sum / kKnownWell);
+    const float own = kRoundOwn / scale * saturate(sum / kKnownWell);
     const float3 shown_light = (l * own + round_light[k].rgb) / max(own + round_light[k].a, 1e-6);
     const float trust = saturate((sum + round_light[k].a) / kKnownWell);
     color += share * trust * Divisor(albedo[k].rgb) * shown_light;
@@ -402,11 +463,12 @@ void Resolve(uint2 p : SV_DispatchThreadID) {
       [loop] for (y = -kReach; y <= kReach; ++y) {
         [loop] for (x = -kReach; x <= kReach; ++x) {
           const int2 q = int2(p) + int2(x, y);
+          const int ti = central + y * kTile + x;
           if (any(q < 0) || any(q >= int2(g_size))) continue;
           const float w = exp(-0.7 * dot(float2(x, y), float2(x, y)));
           all_round += w;
-          if (g_depth[q] >= farther || g_id[0][q] > 0.0) continue;
-          const float3 there = g_light[0][q].rgb;
+          if (tile_light[ti].w >= farther || tile_normal[ti].w > 0.0) continue;
+          const float3 there = tile_light[ti].rgb;
           there_all += w;
           roots += w * sqrt(max(Luminance(there), 0.0));
           // One of them, each as likely as it counts.
@@ -429,12 +491,13 @@ void Resolve(uint2 p : SV_DispatchThreadID) {
     [loop] for (y = -kReach; y <= kReach; ++y) {
       [loop] for (x = -kReach; x <= kReach; ++x) {
         const int2 q = int2(p) + int2(x, y);
+        const int ti = central + y * kTile + x;
         if (any(q < 0) || any(q >= int2(g_size))) continue;
         const float w = exp(-0.7 * dot(float2(x, y), float2(x, y)));
         all_round += w;
         // (Hair round it is none of what lies behind: any at this pixel is in its layers.)
-        if (g_depth[q] >= farther || g_id[0][q] > 0.0) continue;
-        const float3 there = g_light[0][q].rgb;
+        if (tile_light[ti].w >= farther || tile_normal[ti].w > 0.0) continue;
+        const float3 there = tile_light[ti].rgb;
         back += float4(there * Within(there, most), 1.0) * w;
       }
     }

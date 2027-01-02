@@ -1,5 +1,11 @@
 # Harness issues, closed
 
+- **2026-12-30** Unattended `ngfx-capture` can accept its prompt to close Steam and Epic. The offline DXR script requires `--no-block-on-interfering-application` and sends a negative answer on stdin. A hidden HWND swap chain and capture index 1 delimit the work between presents on 2026.4.1. PIX needs the quotes after `--command-line=` and Developer Mode for playback.
+
+- **2026-12-30** In `masks_test`, `--dump` used to hide a following `--gbv`. Both orders work. The test now qualifies the BC4 model independently before comparing mask bits. See the [Gongaga control](../../RayTracing/docs/lighting-tests.md#chapter-13-renderdoc-captures).
+
+- **2026-12-30** Replaying a copy of a manual save used to create a timestamp tie. Automatic selection now reuses an identical manual slot after backup and verifies its hash and row before launch. The menu step `esc` uses the existing foreground and overlay checks.
+
 - **2026-12-26** An unknown mode of `gpu_crash_test` used to run its fault test. It now rejects bad arguments before making a device. No arguments selects `reached` on a new build. Keep spelling out `reached` in case the binary is older.
 
 - **2026-12-26** `time_arms.sh` created the output folder for its log before `check_place.replay` could make it, so the fresh-folder check stopped the session. The log now goes alongside the folder. Recording checks the monitor before each launch. Checked FPS shares the PresentMon checks in `bench_lighting.py` and the batch stops on a bad session or sample. All 36 saved unfilmed flights reproduced their previous figures.

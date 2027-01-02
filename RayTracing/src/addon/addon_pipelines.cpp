@@ -11,6 +11,7 @@
 #include "addon/addon_counters.hpp"
 #include "common/background.hpp"
 #include "common/pipeline_recipe.hpp"
+#include "reconstruction/glare.hpp"
 #include "reconstruction/motion_blur.hpp"
 
 namespace ff7rt::addon {
@@ -608,6 +609,17 @@ void OnInitPipeline(device* dev, pipeline_layout layout, uint32_t count, const p
         ++g_pipeline_counters.known_ao_mains;
       }
       if (rectangle && ps_has("SourceTexture")) info.ao_blur = true;
+      if (ps_has("SourceTexture") && ff7r::ContainsFunction(ps->code, ps->code_size, "GlareExpansionPS") &&
+          (mask & 7) == 7 && (!blend || !blend->blend_enable[0])) {
+        const char* names[] = {"Source_ViewportMin", "Source_ViewportSize", "Destination_ViewportMin",
+                               "Destination_ViewportSizeInverse", "PrecisionModulator"};
+        uint32_t at[5] = {};
+        ff7r::Binding globals{0xFF, 0};
+        if (g_reflection.FindConstants(ps->code, ps->code_size, "$Globals", names, 5, &globals, at) &&
+            at[0] == glare::kSourceMin && at[1] == glare::kSourceSize && at[2] == glare::kDestinationMin &&
+            at[3] == glare::kDestinationInverse && at[4] == glare::kScale)
+          info.glare_globals = globals;
+      }
       if (rectangle && ps_has("NakedTexture") && ps_has("BlurredTexture")) {
         info.ao_resolve = true;
         ++g_pipeline_counters.known_ao_resolves;
@@ -708,7 +720,7 @@ void OnInitPipeline(device* dev, pipeline_layout layout, uint32_t count, const p
   if (info.pass == ff7rt::PassKind::kNone && info.draw == Draw::none && !info.meshlet_prop && !info.shadow_depth &&
       !info.sun_projection && !info.local_projection && !info.sun_light && !info.ao_resolve && !info.ao_reader &&
       !info.composite && !info.sample_gi && !info.mist && !info.local_light && !info.ssr && !info.ao_main &&
-      !info.ao_blur && !water_shader && !info.subsurface && info.blur == Blur::none)
+      !info.ao_blur && !water_shader && !info.subsurface && info.glare_globals.reg == 0xFF && info.blur == Blur::none)
     return;
   if (info.shadow_depth) ++g_pipeline_counters.known_shadow_depth;
   if (info.draw != Draw::none) {

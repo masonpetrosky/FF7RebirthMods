@@ -62,6 +62,8 @@ cbuffer Globals : register(b0, space0) {
   float4 ScreenSizeCullingParameters;  // +128: w the least size on screen the pass keeps, where z is 1
   uint4 GlobalsPadding2[16];
   uint4 BatchableCountsParameters;  // +400
+  uint4 LodPadding[3];
+  float4 LODParameters;  // +464: projection scale in pixels for the meshlet error comparison
 };
 #define ARRAYS 3  // after the control points: PrimitiveInfos, MeshInfos, CurrentMeshMipIndices
 #elif KIND == KIND_LOD
@@ -195,7 +197,8 @@ static const uint kNotFound = 0xFFFFFFFFu;
 //   header  +0 kind, +4 work count as the game reads it, +8 entries scanned, +12 entries past element 63,
 //           +16 marked mask (two words), +24 the dispatch's group base (base pass: Counts.x; meshlet pass:
 //           BatchableCountsParameters.y; global group = base + element; culling, LOD: 0), +28 Counts.y (base pass)
-//           or BatchableCountsParameters' count index (chains), +40 the mask of those the work list references alone
+//           or BatchableCountsParameters' count index (chains), +32 least size and +36 LOD scale (culling),
+//           +40 the mask of those the work list references alone
 //   element e at +64 + 64 e: fingerprint (two words), control point count and stride, then per array its element
 //           count and stride (structured; typed buffers: stride 0); culling pass: +40 a hash of the resident mips;
 //           culling, base and shadow mesh passes: +48 the group's origin (three floats; the CPU takes the culling
@@ -315,8 +318,9 @@ uint EntryElement(uint i) {
 #elif KIND == KIND_MESHLET
     Survey.Store2(survey_offset + 24, uint2(BatchableCountsParameters.y, index));  // added to the local group
 #elif KIND == KIND_CULLING
-    Survey.Store3(survey_offset + 24,
-                  uint3(0, index, ScreenSizeCullingParameters.z == 1 ? asuint(ScreenSizeCullingParameters.w) : 0));
+    const bool primary = ScreenSizeCullingParameters.z == 1;
+    Survey.Store4(survey_offset + 24, uint4(0, index, primary ? asuint(ScreenSizeCullingParameters.w) : 0,
+                                          primary ? asuint(LODParameters.x) : 0));
 #else
     Survey.Store2(survey_offset + 24, uint2(0, index));
 #endif
@@ -792,12 +796,54 @@ uint SetUpRequest(uint r, uint mode, out DecodeSizes s, bool placed = false) {
 
 // Mode 8. Positions validated the vertex triples in UvSoup. Capture them in the
 // exact primitive order of this generation before the UV pass replaces them.
-// Only these two meshes of the verified mip-zero cut have the cached ID runs.
+// Keep deformation indices only for verified full-detail cuts in the matched generation.
 [numthreads(64, 1, 1)] void WindMap(uint3 thread : SV_DispatchThreadID) {
   const uint i = thread.x, r = decode_request;
   if (i >= 59935 || r >= request_count || r >= kRequestSlots) return;
   const uint at = r * kRequestRecord;
   const uint status = RequestStatusAt(r);
+  // Gongaga tree, prefab 15. Verify both material sections in the order used by this BLAS.
+  if (all(Requests.Load2(at) == uint2(0x5471e927, 0x8d592a03))) {
+    if (i >= 39522 || Survey.Load(status + 4) != 1 || Survey.Load(status + 24) != 0 ||
+        Requests.Load(at + 8) != 2) return;
+    const uint bases = Requests.Load(at + 32), dst = Requests.Load(at + 36), total = Requests.Load(at + 40);
+    if (Requests.Load(at + 44) != 38 || !Fits(bases, 38, 4) || !dst || !Fits(dst, 39522, 12) ||
+        !LoadSoupMap(r, total)) return;
+    const uint3 run = Arena.Load3(bases + 30 * 4);
+    if (run.x > total || total - run.x < 39522 || run.y != run.x + 22458 || run.z != run.x + 39522) return;
+    const uint3 v = LoadTriangleIndices(run.x + i);
+    const bool leaves = i >= 22458;
+    const uint start = leaves ? 1271391 : 1244059;
+    if (any(v < start) || any(v >= (leaves ? 1289967 : 1257527))) return;
+    Arena.Store3(dst + i * 12, v - start + (leaves ? 13468 : 0));
+    const uint h = Hash(Hash(Hash(v.x) ^ v.y) ^ v.z);
+    const uint report = survey_offset + kRangesAt + r * 20;
+    Survey.InterlockedAdd(report, 1);
+    Survey.InterlockedAdd(report + (leaves ? 12 : 4), h);
+    Survey.InterlockedXor(report + (leaves ? 16 : 8), h);
+    return;
+  }
+  if (all(Requests.Load2(at) == uint2(0x038b8541, 0x4f0fe1a4))) {
+    if (i >= 12753 || Survey.Load(status + 4) != 1 || Survey.Load(status + 24) != 0 ||
+        Requests.Load(at + 8) != 2) return;
+    const uint bases = Requests.Load(at + 32), dst = Requests.Load(at + 36), total = Requests.Load(at + 40);
+    const uint meshes = Requests.Load(at + 44);
+    if ((meshes != 27 && meshes != 30) || !Fits(bases, 27, 4) || !dst || !Fits(dst, 12753, 12) ||
+        !LoadSoupMap(r, total)) return;
+    const uint part = i < 3007 ? 0 : i < 11287 ? 1 : 2;
+    const uint2 run = Arena.Load2(bases + 4 * uint3(7, 12, 13)[part]);
+    if (run.x >= run.y || run.y > total || run.y - run.x != uint3(3007, 8280, 1466)[part]) return;
+    const uint3 v = LoadTriangleIndices(run.x + i - uint3(0, 3007, 11287)[part]);
+    const uint first = uint3(60724, 100083, 122585)[part];
+    const uint report = survey_offset + kRangesAt + r * 20;
+    if (any(v < first) || any(v >= first + uint3(1995, 11264, 1620)[part])) {
+      Survey.InterlockedOr(report + 12, 1u << part);
+      return;
+    }
+    Arena.Store3(dst + i * 12, v - first);
+    Survey.InterlockedAdd(report + 4 * part, Hash(Hash(Hash(v.x) ^ v.y) ^ v.z));
+    return;
+  }
   if (Survey.Load(status + 4) != 1 || Survey.Load(status + 24) != 0 ||
       any(Requests.Load2(at) != uint2(0xfd778f3e, 0xa5196a80)) || Requests.Load(at + 8) != 2) return;
   const uint bases = Requests.Load(at + 32), dst = Requests.Load(at + 36), total = Requests.Load(at + 40);
@@ -990,6 +1036,7 @@ void FinishMaterials(uint r) {
 
 groupshared uint g_all;  // AND of the mask's bits
 groupshared uint g_any;  // OR
+#include "capture/leaf_copy.hlsli"
 
 [numthreads(256, 1, 1)] void CopyMasks(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
   const uint r = group.y, i = group.x;
@@ -1000,6 +1047,11 @@ groupshared uint g_any;  // OR
   Texture2D<float4> mask = MaterialTextures[NonUniformResourceIndex(index)];
   const uint3 level = MaskLevel(mask);
   const uint w = level.x, h = level.y, mip = level.z;
+  if (Requests.Load(r * kRequestRecord + 36) != 0) {
+    LeafCopy(mask, slot, Requests.Load(r * kRequestRecord + 28), level, thread.x);
+    if (thread.x == 0 && g_leafWrites)
+      Arena.InterlockedOr(list + 12, g_leafWrites << ((g_leafTag & 0x200u) != 0 ? 16u : 0u));
+  }
   if (thread.x == 0) {
     g_all = 0xFFFFFFFFu;
     g_any = 0;

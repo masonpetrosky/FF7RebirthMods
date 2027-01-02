@@ -19,7 +19,7 @@ and [the default profile](../FF7RebirthRayTracing.ini).
 | `PathQuality` | 0 | Same two presets for the whole path tracer |
 | `BouncedLight` | 1.00 | Multiplies the bounced light in PT and in RT with GI or reflections, 0.5 to 4. **Bounced light** in the overlay. |
 | `AoRadius`, `AoStrength` | 90, 0.80 | AO radius in centimetres and its strength. Available under **AO settings**. |
-| `ShowState` | 0 | Show lighting status during play |
+| `ShowState` | 0 | Show the active lighting mode, preset and fallback in the top left during play. Full RT includes shadows, GI and reflections. Mixed means the active effects use different presets. |
 | `ToggleKey` | 113 | F2. Set 0 to disable. |
 
 PT stores the RT switches and presets without using them. It traces the game's
@@ -81,6 +81,34 @@ play. Turning both on enables raw developer paths with different lighting.
 See the [key registry](../../docs/keys.md) and the [0.2.0 developer
 reference](archive/settings-20261220.md) for historical names.
 
+* `NativeVegetation` (1) uses filtered opacity for the Corel tuft and the blade
+  mask seen in the Grasslands and Gongaga. It affects the camera test and
+  direct sun rays. Other masks and indirect rays keep the packed test. If
+  the visible scenery uses dithering, the camera keeps the packed test too.
+  Set this to 0 and restart to disable the extra textures and descriptor tracking.
+* `GrassLod` (1) follows the game's mesh detail for a verified Gongaga grass
+  group when `NativeVegetation` is enabled. The ray scene uses the selected
+  geometry for all rays. Set this to 0 and restart to isolate the geometry
+  change while keeping the native opacity test. Unavailable levels use the
+  usual resident mesh.
+* `FoliageWind` (1) uses the game's wind animation in the traced lighting
+  for three nearby Gongaga plant types and the nearest eligible tree of one
+  species. This keeps the [low branch by the path](lighting-tests.md#the-low-branch-beside-the-climb)
+  from passing through its own stationary shadow caster. Camera, sun and
+  indirect rays share the updated geometry. Set to 0 and restart to disable
+  it. The mod uses ordinary geometry if animation data, full mesh detail,
+  a suitable view or GPU resources are unavailable. Mesh inspection also
+  disables it. Grass blades use `GrassLod` independently.
+* `CheckVegetation=1` with a nonempty `DumpFolder` writes paired `leaf_N.bin`
+  checks instead of the usual depth image. Caster inspection takes priority.
+  Use `python tools/measurements/vegetation_depth.py FOLDER FIRST LAST --native`
+  from the repository root. The per-check counts include camera hits on
+  animated foliage (`wind_hits`), the subset within 1% of game depth
+  (`wind_match`) and sun probes blocked by an animated plant
+  (`wind_sun_hits`). These counters cover the six slots for the three
+  weighted plant types. For the tree use the [separate branch check](lighting-tests.md#the-low-branch-beside-the-climb).
+  These checks add GPU work and disk traffic.
+  Clear `DumpFolder` before timing.
 * Keep `Capture=1` to build the ray tracing scene. This does not record a film.
   Both player modes require RR and keep the game's fallback passes available.
 * `SkipGamePasses` (1) leaves out the game's own occlusion and sun shadow passes where ours
@@ -154,9 +182,10 @@ reference](archive/settings-20261220.md) for historical names.
 * `LocalShadowsSureLight` (0.05) is the light of a lamp that is worth a shadow ray in every
   frame, as a part of the picture's white. Where a lamp brings less its rays go out less often,
   one frame in eight at the least. 0 sends one from every pixel in every lamp's reach.
-* `SceneryPairs` (1): in ray tracing's Performance two pixels on one surface of the scenery share
-  a ray of bounced light in every frame. 0 gives each its own, as in the first two frames after a
-  camera cut and in every other preset. 2 shares on the even squares of the picture alone.
+* Each scenery pixel traces its own samples. Older `SceneryPairs` entries in the INI have
+  no effect. The [Kalm stability check](lighting-tests.md#sampling-noise-in-kalm) uses the
+  capture override `pairs=1` to compare the earlier RT Performance shader with the current
+  `pairs=0`. The diagnostic `pairs=2` places them on alternating squares.
 * The memory budgets in the [shipped profile](../FF7RebirthRayTracing.ini)
   use MiB. They cover the main geometry buffers only. `SoupMB` (triangles) and
   `BlasMB` (acceleration structures) at 0 go by the card: 512 and 768 from 14 GB on,

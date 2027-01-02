@@ -2,15 +2,16 @@
 // prepass dispatch 4564 (tools/export_masks_reference.py from tools/rdc_meshdispatch.py's dump and
 // tools/rdc_textures.py's masks): its views laid out as the game's tables, MaterialTextures holding only the slots the
 // frame read (the others left uninitialized: GPU-based validation reports a read of any of them), its constant buffers
-// as root constant buffers. masks_test <reference folder> [--gbv]
+// as root constant buffers. masks_test <reference folder> [--gbv] [--dump folder]
 //   Round 1 (a request for the dispatch's group): the claims must be exactly the (element, material) pairs its batch
-//   draws; each claim's mask, at the first mip no larger than 512 and one bit a texel at least 0.5, equal to the BC4
-//   data decoded in Python (texels within six steps of 0.5 may differ: the hardware's BC4 decoding differs from the
-//   exact interpolation by up to 5/255, and 0.1% of Kalm's texels lie there; the game samples the same hardware); each
+//   draws; each claim's mask, at the first mip no larger than 512 and one bit a texel at least 0.5, compared to the
+//   Python reference and to a CPU decoder qualified by a separate GPU probe (see docs/lighting-tests.md); each
 //   record masked, opaque or transparent as the bits say, in the list and in the group's table.
 //   Round 2: nothing left to claim. A request for a group the dispatch does not reference: not found, no claim.
 // Exit code 0 when all of it holds and the debug layer reports no errors.
 // SPDX-License-Identifier: MIT
+
+#include <wrl/client.h>
 
 #include <cstdio>
 #include <map>
@@ -19,14 +20,77 @@
 #include <string>
 #include <vector>
 
+#include "capture/native_leaf.hpp"
 #include "capture/survey.hpp"
 #include "gpu.hpp"
+#include "kBc4Probe.h"
 #include "textures.hpp"
 
 namespace {
 
 using ff7rt::PassKind;
+using ff7rt::test::Bc4Decoder;
+using ff7rt::test::Bc4Texel;
 using ff7rt::test::Gpu;
+
+// Qualify a single CPU model before looking at any captured masks. The vendor ID alone is insufficient.
+bool ProbeBc4(Gpu& gpu, bool& matches_nvidia, bool& matches_spec) {
+  using namespace ff7rt::compute;
+  using Microsoft::WRL::ComPtr;
+  constexpr uint32_t kPairs = 256 * 256;
+  std::vector<uint8_t> blocks(kPairs * 8);
+  for (uint32_t pair = 0; pair < kPairs; ++pair) {
+    blocks[pair * 8] = static_cast<uint8_t>(pair);
+    blocks[pair * 8 + 1] = static_cast<uint8_t>(pair >> 8);
+    for (uint32_t code = 0; code < 8; ++code) {
+      const uint32_t bits = code << (3 * code);
+      for (uint32_t i = 0; i < 3; ++i) blocks[pair * 8 + 2 + i] |= static_cast<uint8_t>(bits >> (8 * i));
+    }
+  }
+  ComPtr<ID3D12Resource> texture, output;
+  texture.Attach(ff7rt::test::Bc4Texture(gpu, blocks, 1024, 1024));
+  output.Attach(gpu.Uav(kPairs * 8 * sizeof(float), 0xff));  // NaNs expose any unwritten probe results.
+  ComPtr<ID3D12DescriptorHeap> heap;
+  D3D12_DESCRIPTOR_HEAP_DESC desc = {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 1,
+                                     D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
+  if (!texture || !output || FAILED(gpu.device->CreateDescriptorHeap(&desc, IID_PPV_ARGS(&heap)))) return false;
+  gpu.device->CreateShaderResourceView(texture.Get(), nullptr, heap->GetCPUDescriptorHandleForHeapStart());
+  D3D12_DESCRIPTOR_RANGE1 range = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1};
+  ComPtr<ID3D12RootSignature> root;
+  ComPtr<ID3D12PipelineState> pso;
+  std::string error;
+  root.Attach(MakeRootSignature(gpu.device, {RootTable(&range), RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 0)},
+                                "BC4 probe", &error));
+  if (root) pso.Attach(MakePipeline(gpu.device, root.Get(), kBc4Probe, sizeof(kBc4Probe), "BC4 probe", &error));
+  if (!pso) {
+    std::printf("BC4 probe: %s\n", error.c_str());
+    return false;
+  }
+  gpu.Run([&](ID3D12GraphicsCommandList* list) {
+    list->SetDescriptorHeaps(1, heap.GetAddressOf());
+    list->SetComputeRootSignature(root.Get());
+    list->SetPipelineState(pso.Get());
+    list->SetComputeRootDescriptorTable(0, heap->GetGPUDescriptorHandleForHeapStart());
+    list->SetComputeRootUnorderedAccessView(1, output->GetGPUVirtualAddress());
+    list->Dispatch(32, 32, 8);
+  });
+  const auto red = gpu.ReadArray<float>(output.Get(), kPairs * 8);
+  uint32_t spec = 0, nvidia = 0;
+  for (uint32_t i = 0; i < kPairs * 8; ++i) {
+    const uint32_t x = 4 * ((i / 8) % 256) + i % 4, y = 4 * (i / 2048) + (i / 4) % 2;
+    if (!(red[i] >= 0 && red[i] <= 1)) return false;
+    const bool keep = red[i] >= 0.5f;
+    const bool expected = Bc4Texel(blocks, 1024, x, y) >= 0.5f;
+    if (i % 8 < 2 && keep != expected) return false;  // Selectors 0 and 1 read the endpoints directly.
+    spec += keep != expected;
+    nvidia += keep != (Bc4Texel(blocks, 1024, x, y, Bc4Decoder::kNvidia) >= 0.5f);
+  }
+  std::printf("BC4 probe: %u decisions at 0.5, differences from specification %u, NVIDIA model %u\n", kPairs * 8, spec,
+              nvidia);
+  matches_nvidia = nvidia == 0;
+  matches_spec = spec == 0;
+  return true;
+}
 
 struct View {
   uint32_t resource = 0, element = 0, first = 0, count = 0;
@@ -42,13 +106,18 @@ uint32_t ElementSize(const std::string& type) {
 }  // namespace
 
 int main(int argc, char** argv) {
+  bool gbv = false;
+  const char* dump = nullptr;
+  for (int i = 2; i < argc; ++i) {
+    if (std::string(argv[i]) == "--gbv") gbv = true;
+    else if (std::string(argv[i]) == "--dump" && i + 1 < argc) dump = argv[++i];
+    else return 2;
+  }
   if (argc < 2) {
-    std::printf("usage: masks_test <reference folder> [--gbv]\n");
+    std::printf("usage: masks_test <reference folder> [--gbv] [--dump folder]\n");
     return 2;
   }
   const std::filesystem::path root = argv[1];
-  const bool gbv = argc > 2 && std::string(argv[2]) == "--gbv";
-  const char* dump = argc > 3 && std::string(argv[2]) == "--dump" ? argv[3] : nullptr;  // got_<slot>.bin there
   Gpu gpu;
   if (!gpu.Init(gbv)) {
     std::printf("no device\n");
@@ -60,6 +129,11 @@ int main(int argc, char** argv) {
     return 2;
   }
   ff7rt::test::Checks check;
+  bool nvidia = false, spec = false;
+  if (!ProbeBc4(gpu, nvidia, spec)) {
+    std::printf("BC4 device probe failed\n");
+    return 2;
+  }
 
   // The reference.
   std::vector<View> views;
@@ -89,7 +163,7 @@ int main(int argc, char** argv) {
   };
   std::map<uint32_t, Group> groups;
   struct Mask {
-    uint32_t width = 0, height = 0;
+    uint32_t width = 0, height = 0, mip = 0;
   };
   std::map<uint32_t, Mask> masks;  // by slot
   {
@@ -110,7 +184,7 @@ int main(int argc, char** argv) {
       } else if (word == "mask") {
         uint32_t slot;
         Mask k;
-        in >> slot >> k.width >> k.height;
+        in >> slot >> k.width >> k.height >> k.mip;
         masks[slot] = k;
       }
     }
@@ -173,7 +247,7 @@ int main(int argc, char** argv) {
   for (const auto& [slot, rid] : textures) {
     ID3D12Resource* t = ff7rt::test::GameTexture(gpu, masks_dir, rid);
     check(t != nullptr, "mask texture " + std::to_string(rid) + " not made");
-    if (t == nullptr) continue;
+    if (t == nullptr) return 2;
     keep.push_back(t);
     sources.emplace(slot, t);
     D3D12_CPU_DESCRIPTOR_HANDLE cpu = heap->GetCPUDescriptorHandleForHeapStart();
@@ -225,7 +299,11 @@ int main(int argc, char** argv) {
     std::printf("element %u, fingerprint %016llx\n", wanted, static_cast<unsigned long long>(fingerprint));
     ID3D12Resource* survey = gpu.Uav(ff7rt::survey::kRecordStride);
     ID3D12Resource* arena = gpu.Uav(kArenaBytes);
-    ID3D12Resource* pool = gpu.Uav(size_t{kPoolSlots} * ff7rt::survey::kMaskSlotBytes, 0xA5);
+    const size_t leaf_start = size_t{kPoolSlots} * ff7rt::survey::kMaskSlotBytes + ff7rt::leaf::kPatterns;
+    // Only the new tag and claim area needs clearing. Keep poison in the old masks and past the end.
+    std::vector<uint8_t> initial(leaf_start + ff7rt::leaf::kExtra + 16, 0xa5);
+    std::fill_n(initial.begin() + leaf_start, ff7rt::leaf::kHead, uint8_t{0});
+    ID3D12Resource* pool = gpu.Default(initial.data(), initial.size(), 0, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
     const auto round = [&](uint64_t fp, uint32_t ticket, uint32_t list, uint32_t first_slot,
                            uint32_t capacity = ff7rt::survey::kMaskClaims) {
       ff7rt::survey::MaskRequest q;
@@ -236,6 +314,7 @@ int main(int argc, char** argv) {
       q.list = list;
       q.first_slot = first_slot;
       q.slots = kPoolSlots;
+      q.foliage = true;
       q.capacity = capacity;
       std::vector<uint8_t> bytes(ff7rt::survey::kRequestBytes);
       ff7rt::survey::WriteMaskRequest(bytes.data(), q);
@@ -275,7 +354,7 @@ int main(int argc, char** argv) {
     std::set<std::pair<uint32_t, uint32_t>> got_claims;
     const std::vector<uint8_t> pool_bytes = gpu.Read(pool, size_t{kPoolSlots} * ff7rt::survey::kMaskSlotBytes);
     uint32_t masked = 0, opaque = 0, transparent = 0;
-    uint64_t texels = 0, differ = 0, differ_far = 0;
+    uint64_t texels = 0, differ = 0, differ_far = 0, differ_model = 0;
     for (uint32_t i = 0; i < count; ++i) {
       const uint32_t element = word(kLists + 16 + 8 * i), material = word(kLists + 20 + 8 * i);
       const uint32_t record = word(kLists + 16 + 8 * ff7rt::survey::kMaskClaims + 4 * i);
@@ -290,22 +369,78 @@ int main(int argc, char** argv) {
       const std::vector<uint32_t> close_to =
           ff7rt::test::ReadArray<uint32_t>(root / ("near_" + std::to_string(slot) + ".bin"));
       const uint32_t n = mk->second.width * mk->second.height;
+      const auto desc = sources.at(slot)->GetDesc();
+      const auto mip = mk->second.mip;
+      if (desc.Format != DXGI_FORMAT_BC4_UNORM || mip >= desc.MipLevels) return 2;
+      const uint32_t pitch = std::max(1u, static_cast<uint32_t>(desc.Width) >> mip);
+      const uint32_t height = std::max(1u, desc.Height >> mip);
+      const auto blocks = ff7rt::test::ReadFile(
+          masks_dir / ("tex" + std::to_string(textures.at(slot)) + "_mip" + std::to_string(mip) + ".bin"));
+      if (!n || mk->second.width != std::min(512u, pitch) || mk->second.height != std::min(512u, height) ||
+          blocks.size() != size_t{(pitch + 3) / 4} * ((height + 3) / 4) * 8 || want.size() != (n + 31) / 32 ||
+          close_to.size() != want.size()) {
+        std::printf("bad reference for mask slot %u\n", slot);
+        return 2;
+      }
+      uint32_t wrong_ref = 0;
       bool all = true, any = false;
       const uint8_t* bits = pool_bytes.data() + size_t{i} * ff7rt::survey::kMaskSlotBytes;  // first slot 0
-      if (dump != nullptr)
-        std::ofstream(std::filesystem::path(dump) / ("got_" + std::to_string(slot) + ".bin"), std::ios::binary)
-            .write(reinterpret_cast<const char*>(bits), (size_t{mk->second.width} * mk->second.height + 7) / 8);
-      for (uint32_t t = 0; t < n && t / 32 < want.size(); ++t) {
+      if (nvidia && pitch == 512 &&
+          (textures.at(slot) == 381852 || textures.at(slot) == 938704 || textures.at(slot) == 173898 ||
+           textures.at(slot) == 693236)) {
+        const size_t head = size_t{kPoolSlots} * ff7rt::survey::kMaskSlotBytes + ff7rt::leaf::kPatterns;
+        const auto mark = gpu.Read(pool, 4, head + i * 4);
+        uint32_t tag = 0;
+        std::memcpy(&tag, mark.data(), 4);
+        check(tag == (FF7RT_BLADE_TAG | 9u), "wrong live mask tag");
+        ff7rt::leaf::Storage owned;
+        check(owned.Open(gpu.device), "native cache initialization");
+        gpu.Run([&](ID3D12GraphicsCommandList* list) {
+          ff7rt::compute::Transition(list, pool, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE);
+          owned.Publish(list, pool, head, 0x03ff0000u);
+        });
+        uint32_t wrong = 0, checked = 0;
+        for (uint32_t level = 0; level < 10; ++level) {
+          const auto src = ff7rt::test::ReadFile(
+              masks_dir / ("tex" + std::to_string(textures.at(slot)) + "_mip" + std::to_string(level) + ".bin"));
+          const auto copied = ff7rt::test::ReadTexture(gpu, owned.texture[1].Get(), ff7rt::leaf::kRead, 1, level);
+          const uint32_t width = 512u >> level;
+          const uint32_t across = (width + 3u) / 4u;
+          if (src.size() != size_t{across} * across * 8 || copied.size() != size_t{width} * width) return 2;
+          for (uint32_t y = 0; y < width; ++y)
+            for (uint32_t x = 0; x < width; ++x) {
+              const float red = Bc4Texel(src, width, x, y, Bc4Decoder::kNvidia);
+              wrong += copied[y * width + x] != uint8_t(red * 255.f + .5f);
+            }
+          checked += width * width;
+        }
+        std::printf("Native R8 slot %u all 10 mips, %u of %u texels differ\n", slot, wrong, checked);
+        check(wrong == 0, "R8 copy mismatch");
+        const auto guard = gpu.Read(pool, 16, head + ff7rt::leaf::kExtra);
+        check(std::all_of(guard.begin(), guard.end(), [](uint8_t b) { return b == 0xa5; }),
+              "past end of leaf extension");
+      }
+      if (dump != nullptr) {
+        std::ofstream out(std::filesystem::path(dump) / ("got_" + std::to_string(slot) + ".bin"), std::ios::binary);
+        out.write(reinterpret_cast<const char*>(bits), (n + 7) / 8);
+        out.close();
+        check(out.good(), "cannot dump slot " + std::to_string(slot));
+      }
+      for (uint32_t t = 0; t < n; ++t) {
         uint32_t w;
         memcpy(&w, bits + (t / 32) * 4, 4);
         const bool g = (w >> (t % 32) & 1) != 0, e = (want[t / 32] >> (t % 32) & 1) != 0;
-        const bool close = t / 32 < close_to.size() && (close_to[t / 32] >> (t % 32) & 1) != 0;
+        const bool close = (close_to[t / 32] >> (t % 32) & 1) != 0;
+        const uint32_t x = t % mk->second.width, y = t / mk->second.width;
+        wrong_ref += e != (Bc4Texel(blocks, pitch, x, y) >= 0.5f);
+        if (nvidia) differ_model += g != (Bc4Texel(blocks, pitch, x, y, Bc4Decoder::kNvidia) >= 0.5f);
         all = all && g;
         any = any || g;
         ++texels;
         differ += g != e;
         differ_far += g != e && !close;
       }
+      check(!wrong_ref, "Python reference disagrees with BC4 source at slot " + std::to_string(slot));
       const uint32_t expect =
           all    ? ff7rt::survey::kMaskOpaque
           : !any ? ff7rt::survey::kMaskTransparent
@@ -319,12 +454,20 @@ int main(int argc, char** argv) {
     check(got_claims == want_claims, "round 1 claimed " + std::to_string(got_claims.size()) + " materials, not the " +
                                          std::to_string(want_claims.size()) + " the batch draws");
     check(differ_far == 0, std::to_string(differ_far) + " mask texels differ away from the threshold");
-    check(differ * 200 <= texels, std::to_string(differ) + " of " + std::to_string(texels) + " mask texels differ");
+    if (nvidia || spec) {
+      const uint64_t wrong = nvidia ? differ_model : differ;
+      std::printf("device model: %llu of %llu bits differ\n", static_cast<unsigned long long>(wrong),
+                  static_cast<unsigned long long>(texels));
+      check(!wrong, "mask differs from qualified CPU decode");
+    } else {
+      std::printf("unknown BC4 interpolation, checking 0.5%% bound\n");
+      check(differ * 200 <= texels, std::to_string(differ) + " of " + std::to_string(texels) + " mask texels differ");
+    }
     std::printf(
         "round 1: %u claims (the batch draws %zu materials), %u masked, %u opaque, %u transparent; %llu of %llu "
-        "texels differ from the Python decode, all within six steps of 0.5\n",
+        "texels differ from the Python decode, %llu outside six steps of 0.5\n",
         count, want_claims.size(), masked, opaque, transparent, static_cast<unsigned long long>(differ),
-        static_cast<unsigned long long>(texels));
+        static_cast<unsigned long long>(texels), static_cast<unsigned long long>(differ_far));
 
     // Round 2: nothing left; a group the dispatch does not reference: not found.
     constexpr uint32_t kList2 = kLists + ff7rt::survey::kMaskListBytes + 256,

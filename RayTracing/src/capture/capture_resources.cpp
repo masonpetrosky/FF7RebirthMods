@@ -12,6 +12,8 @@
 #include "capture/capture_internal.hpp"
 #include "capture/capture_manager.hpp"
 #include "capture/group_instances.h"
+#include "capture/native_leaf.hpp"
+#include "geometry/foliage_pose.hpp"
 #include "geometry/scene_places.h"
 #include "geometry/wind_pose.hpp"
 #include "geometry/wind_probe.hpp"
@@ -47,8 +49,15 @@ bool Manager::Impl::Initialize(ID3D12Device* device, const Settings& settings, s
     *error = "no ID3D12Device5 (ray tracing)";
     return false;
   }
-  if (!survey::Initialize(device, error, settings.owned_uv, settings.wind_map) || !capture::Initialize(device, error) ||
-      !draws::Initialize(device, error))
+  if (settings_.foliage_wind) {
+    D3D12_FEATURE_DATA_D3D12_OPTIONS options{};
+    if (FAILED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &options, sizeof(options))) ||
+        options.TiledResourcesTier < D3D12_TILED_RESOURCES_TIER_2 || settings.wind_pose)
+      settings_.foliage_wind = false;
+  }
+  const bool wind = settings.wind_pose || settings_.foliage_wind;
+  if (!survey::Initialize(device, error, settings.owned_uv, settings.wind_map || settings_.foliage_wind) ||
+      !capture::Initialize(device, error) || !draws::Initialize(device, error))
     return false;
   if ((settings.wind_probe || settings.wind_cache) &&
       !wind_probe::Initialize(device, &wind_root_, &wind_pso_, error, settings.wind_cache ? &wind_publish_ : nullptr))
@@ -66,10 +75,20 @@ bool Manager::Impl::Initialize(ID3D12Device* device, const Settings& settings, s
   soup_ = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, soup_bytes, uav, D3D12_RESOURCE_STATE_COMMON);
   soup_uv_ = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{soup_triangles_} * 12, uav,
                                  D3D12_RESOURCE_STATE_COMMON);
-  masks_ = compute::MakeBuffer(
-      device, D3D12_HEAP_TYPE_DEFAULT,
-      uint64_t{settings.mask_slots} * survey::kMaskSlotBytes + uint64_t{FF7RT_PATTERN_SLOTS} * FF7RT_PATTERN_BYTES, uav,
-      D3D12_RESOURCE_STATE_COMMON);
+  // Preserve the packed mask allocation under pressure or when disabled.
+  const uint64_t pool_bytes = uint64_t{settings.mask_slots} * survey::kMaskSlotBytes + leaf::kPatterns;
+  if (settings.native_vegetation && settings.mask_slots <= 4096 && leaf::cache.Open(device)) {
+    masks_ = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, pool_bytes + leaf::kExtra, uav,
+                                 D3D12_RESOURCE_STATE_COMMON);
+  }
+  if (!masks_) {
+    leaf::cache.Release();
+    if (!leaf::cache.Open(device, false)) {
+      *error = "depth check view heap unavailable";
+      return false;
+    }
+    masks_ = compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, pool_bytes, uav, D3D12_RESOURCE_STATE_COMMON);
+  }
   records_ =
       compute::MakeBuffer(device, D3D12_HEAP_TYPE_DEFAULT, uint64_t{kRecords} * 8, uav, D3D12_RESOURCE_STATE_COMMON);
   records_alloc_.Reset(0, kRecords * 8);
@@ -167,17 +186,17 @@ bool Manager::Impl::Initialize(ID3D12Device* device, const Settings& settings, s
   // A scene's environment (group_instances.hlsl) and the check (depth_check.hlsl).
   const auto srv_static = D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE;
   const auto volatile_data = D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE;
-  environment_root_ = compute::MakeRootSignature(device,
-                                                 {compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 0, 0, volatile_data),
-                                                  compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 1, 0, srv_static),
-                                                  compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 2, 0, volatile_data),
-                                                  compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 0, 0, volatile_data),
-                                                  compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 1, 0, volatile_data),
-                                                  compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 2, 0, volatile_data),
-                                                  compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 0, 0, volatile_data),
-                                                  compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 1, 0, volatile_data),
-                                                  compute::RootConstants(2, 0, settings.wind_pose ? 9 : 7)},
-                                                 "environment", error);
+  environment_root_ = compute::MakeRootSignature(
+      device,
+      {compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 0, 0, volatile_data),
+       compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 1, 0, srv_static),
+       compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 2, 0, volatile_data),
+       compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 0, 0, volatile_data),
+       compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 1, 0, volatile_data),
+       compute::RootView(D3D12_ROOT_PARAMETER_TYPE_UAV, 2, 0, volatile_data),
+       compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 0, 0, volatile_data),
+       compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 1, 0, volatile_data), compute::RootConstants(2, 0, 11)},
+      "environment", error);
   records_root_ =
       compute::MakeRootSignature(device,
                                  {compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 0, 0, volatile_data),
@@ -205,8 +224,10 @@ bool Manager::Impl::Initialize(ID3D12Device* device, const Settings& settings, s
        compute::RootView(D3D12_ROOT_PARAMETER_TYPE_CBV, 0, 0, volatile_data),
        compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 3, 0, volatile_data),
        compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 4, 0, volatile_data),
-       compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 5, 0, volatile_data)},
-      "check", error);
+       compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 5, 0, volatile_data),
+       compute::RootView(D3D12_ROOT_PARAMETER_TYPE_SRV, 6, 0, volatile_data), compute::RootTable(&leaf::views[0]),
+       compute::RootTable(&leaf::views[1]), compute::RootConstants(0, 97, 2)},
+      "check", error, D3D12_ROOT_SIGNATURE_FLAG_NONE, &leaf::sampler);
   // The scene's characters and props (scene_gather.hlsl): its block table (written at its list's submission), the
   // draw ring, the scenes' instances; the first slot, the slots and the copies' counter (build 51) in the work buffer.
   gather_root_ = compute::MakeRootSignature(
@@ -235,8 +256,8 @@ bool Manager::Impl::Initialize(ID3D12Device* device, const Settings& settings, s
   environment_decide_ = compute::MakePipeline(device, environment_root_, kEnvironmentDecide, sizeof(kEnvironmentDecide),
                                               "environment decide", error);
   environment_place_ = compute::MakePipeline(
-      device, environment_root_, settings.wind_pose ? kEnvironmentWindPlace : kEnvironmentPlace,
-      settings.wind_pose ? sizeof(kEnvironmentWindPlace) : sizeof(kEnvironmentPlace), "environment place", error);
+      device, environment_root_, wind ? kEnvironmentWindPlace : kEnvironmentPlace,
+      wind ? sizeof(kEnvironmentWindPlace) : sizeof(kEnvironmentPlace), "environment place", error);
   environment_rest_ = compute::MakePipeline(device, environment_root_, kEnvironmentRest, sizeof(kEnvironmentRest),
                                             "environment rest", error);
   records_pso_ = records_root_ == nullptr ? nullptr
@@ -296,6 +317,15 @@ bool Manager::Impl::Initialize(ID3D12Device* device, const Settings& settings, s
       p.stride = settings.wind_shared ? static_cast<uint32_t>(stride) : 0;
     }
   }
+  if (settings_.foliage_wind) {
+    std::string reason;
+    if (!InitializeFoliage(device, &reason)) {
+      // No list has seen the optional ranges yet. Keep the ordinary instance table and static BLASes.
+      ReleaseFoliage();
+      settings_.foliage_wind = false;
+      decode_notes_.push_back("Foliage wind disabled, using static geometry. " + reason);
+    }
+  }
   bulk_alloc_.Reset(0, kBulkBytes);
   copy_words_.Reset(kStatusBytes / 4);
   work_words_.Reset(kStatusBytes / 4);
@@ -307,8 +337,76 @@ bool Manager::Impl::Initialize(ID3D12Device* device, const Settings& settings, s
   return true;
 }
 
+bool Manager::Impl::InitializeFoliage(ID3D12Device* device, std::string* error) {
+  if (!foliage::Initialize(device, &foliage_stage_root_, &foliage_stage_, &foliage_publish_, &foliage_root_,
+                           &foliage_select_, &foliage_pose_, error))
+    return false;
+  UINT64 bytes = 0, scratch = 0;
+  std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> parts;
+  for (UINT j = 0; j < 4; ++j) {
+    const auto inputs = foliage::Inputs(soup_->GetGPUVirtualAddress(), j, &parts);
+    D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info{};
+    device5_->GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &info);
+    const UINT64 stride = (info.ResultDataMaxSizeInBytes + 255) & ~UINT64{255};
+    if (!stride || stride > blas_bytes_ || !info.ScratchDataSizeInBytes) {
+      *error = "invalid foliage pose geometry size";
+      return false;
+    }
+    foliage_strides_[j] = static_cast<UINT>(stride);
+    bytes += stride * foliage::kSlots[j];
+    const UINT64 workspace = std::max(info.ScratchDataSizeInBytes, info.UpdateScratchDataSizeInBytes);
+    if (workspace > scratch_bytes_) {
+      *error = "invalid foliage scratch size";
+      return false;
+    }
+    foliage_scratch_[j] = static_cast<UINT>((workspace + 255) & ~UINT64{255});
+    scratch += uint64_t{foliage_scratch_[j]} * foliage::kSlots[j];
+  }
+  if (!work_alloc_.Allocate(foliage::kCacheBytes, &foliage_cache_)) {
+    *error = "no room for the foliage wind clips";
+    return false;
+  }
+  for (auto& p : foliage_) {
+    if (bytes > blas_bytes_ || scratch > scratch_bytes_ ||
+        !work_alloc_.Allocate(foliage::kTreePlacements + 19 * 16, &p.placements) ||
+        p.placements.offset >= 0x80000000u ||
+        !soup_alloc_.Allocate(foliage::kPoseTriangles + foliage::kTreeTriangles, &p.soup) ||
+        !records_alloc_.Allocate((foliage::kPoses + 2) * 8, &p.records) ||
+        !blas_alloc_.Allocate(static_cast<UINT>(bytes), &p.blas) ||
+        !scratch_alloc_.Allocate(static_cast<UINT>(scratch), &p.scratch)) {
+      *error = "no room for the foliage wind poses";
+      return false;
+    }
+  }
+  return true;
+}
+
+void Manager::Impl::ReleaseFoliage() {
+  work_alloc_.FreeNow(foliage_cache_);
+  for (const auto& p : foliage_) {
+    work_alloc_.FreeNow(p.placements);
+    soup_alloc_.FreeNow(p.soup);
+    records_alloc_.FreeNow(p.records);
+    blas_alloc_.FreeNow(p.blas);
+    scratch_alloc_.FreeNow(p.scratch);
+  }
+  for (auto** p : {&foliage_stage_, &foliage_publish_, &foliage_select_, &foliage_pose_}) {
+    compute::Release(*p);
+    *p = nullptr;
+  }
+  compute::Release(foliage_root_);
+  compute::Release(foliage_stage_root_);
+  foliage_root_ = foliage_stage_root_ = nullptr;
+  foliage_cache_ = {};
+  foliage_ready_ = 0;
+  foliage_report_ = 0;
+  for (auto& p : foliage_) p = FoliageRegion{};
+}
+
 void Manager::Impl::Shutdown() {
   std::lock_guard lock(mutex_);
+  leaf::cache.Release();
+  ReleaseFoliage();
   compute::Release(wind_pso_);
   compute::Release(wind_publish_);
   wind_publish_ = nullptr;

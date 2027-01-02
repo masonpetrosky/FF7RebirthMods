@@ -480,13 +480,14 @@ int main(int argc, char** argv) {
     }
     if ((std::string(argv[i]) == "--player-cuts" || std::string(argv[i]) == "--place-cuts" ||
          std::string(argv[i]) == "--lamp-cuts" || std::string(argv[i]) == "--night-cuts" ||
-         std::string(argv[i]) == "--switch-cuts") &&
+         std::string(argv[i]) == "--switch-cuts" || std::string(argv[i]) == "--moving-cuts") &&
         i + 1 < argc) {
       const std::string option = argv[i];
       if (option == "--place-cuts") cut_case = CutCase::kPlace;
       else if (option == "--lamp-cuts") cut_case = CutCase::kLamps;
       else if (option == "--night-cuts") cut_case = CutCase::kNight;
       else if (option == "--switch-cuts") cut_case = CutCase::kSwitch;
+      else if (option == "--moving-cuts") cut_case = CutCase::kMoving;
       else cut_case = CutCase::kAll;
       player_cuts = static_cast<uint32_t>(std::max(0, std::atoi(argv[++i])));
       player_lighting = rr_only = true;

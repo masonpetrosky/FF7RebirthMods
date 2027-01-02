@@ -177,6 +177,18 @@ static void KeepMesh(device* dev, CommandListData& data, const survey::GameBindi
   auto& work = data.work;
   const size_t before = work.bases.size();
   g_manager.AtBaseDispatch(&work, game, heap, depth);
+  if (g_foliage_wind && work.bases.size() > before &&
+      mesh_views::WindLayout(game.kind, mesh_views::ShaderId(data.current.mesh_digest))) {
+    auto& base = work.bases.back();
+    if (const auto* layouts = ff7r::Layouts::Of(dev)) {
+      for (uint32_t s = 0; s < 4; ++s) {
+        D3D12_GPU_DESCRIPTOR_HANDLE table{};
+        if (BoundEntry(dev, *layouts, data.graphics, shader_stage::mesh, {0, 9u + s}, false, &table) &&
+            HeapOf(dev, table.ptr) == base.heap)
+          base.foliage[s] = table;
+      }
+    }
+  }
   if (g_inspect_views && work.bases.size() > before) SnapshotViews(dev, data, work.bases.back(), false);
 }
 
@@ -347,6 +359,7 @@ void JudgeFit(ID3D12GraphicsCommandList* list, CommandListData& data, D3D12_GPU_
   in.tlas = scene.tlas;
   in.records = scene.records;
   in.uv_soup = scene.uv_soup;
+  in.leaf_positions = scene.soup;
   in.masks = scene.masks;
   memcpy(in.alpha_limits, scene.alpha_limits, sizeof(in.alpha_limits));
   in.environment_instances = scene.environment_instances;  // build 61: what it names, read back (NoteFit)

@@ -97,6 +97,20 @@ FF7RT_PR_CONST kEyeRays = 1024u;
 FF7RT_PR_CONST kPointCapacity = 1u << 19;
 FF7RT_PR_CONST kPointStride = 24u;
 FF7RT_PR_CONST kPointBytes = kBounceSlots * 8u + kMovingSlots * 12u + kPointCapacity * kPointStride;
+// Four directions per 32 x 32 render pixels, read and write banks. Up to 8192 pixels per axis.
+FF7RT_PR_CONST kDaylightSide = 256u;
+FF7RT_PR_CONST kDaylightCells = kDaylightSide * kDaylightSide;
+FF7RT_PR_CONST kDaylightStride = 32u;
+FF7RT_PR_CONST kDaylightBytes = kDaylightCells * kDaylightStride;
+// Per 64 x 64 pixels, a four-word CDF and two 512-bit sets of open directions.
+FF7RT_PR_CONST kHairGuideSide = 64u;
+FF7RT_PR_CONST kHairGuideCells = kHairGuideSide * kHairGuideSide;
+FF7RT_PR_CONST kHairGuideStride = 144u;
+// Two banks of 512 weights, plus eight sums and 64 subtotals for the published bank.
+FF7RT_PR_CONST kHairLightBins = (8u + 64u) * 4u;
+FF7RT_PR_CONST kHairLightNext = kHairLightBins + 512u * 4u;
+FF7RT_PR_CONST kHairLightStride = kHairLightNext + 512u * 4u;
+FF7RT_PR_CONST kHairGuideBytes = kHairGuideCells * (kHairGuideStride + kHairLightStride);
 
 // Thread groups a row of a dispatch over the pixels' lists (pixel_lists.hlsli, probes.cpp).
 FF7RT_PR_CONST kPixelExtraGroupsWide = 1024u;

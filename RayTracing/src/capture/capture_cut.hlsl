@@ -44,6 +44,7 @@ cbuffer Constants : register(b0) {
   uint capacity;        // entries in MeshletOut
   uint marker;
   uint prefab_count;    // entries in PrimitiveInfos
+  uint detail_mesh;     // source for three optional grass runs, or ~0
 };
 
 static const uint kStack = 64;
@@ -119,10 +120,12 @@ uint Walk(uint mesh, uint root, float limit, bool write, uint base, inout bool b
 
 [numthreads(64, 1, 1)] void Cut(uint3 thread : SV_DispatchThreadID) {
   const uint mesh = thread.x;
-  if (mesh >= mesh_count) return;
-  const uint record = mesh * 112;
+  const bool extra = mesh >= mesh_count;
+  if (extra && (detail_mesh >= mesh_count || mesh - mesh_count >= 3)) return;
+  const uint source = extra ? detail_mesh : mesh;
+  const uint record = source * 112;
   uint unused_value;
-  if (Flat(mesh)) {
+  if (!extra && Flat(source)) {
     const uint first = MeshInfos.Load(record + 4), count = MeshInfos.Load(record + 8);
     uint n = count, base = 0;
     if (first > meshlet_count || count > meshlet_count - first) {
@@ -140,12 +143,19 @@ uint Walk(uint mesh, uint root, float limit, bool write, uint base, inout bool b
   }
   const uint root = MeshInfos.Load(record + 12) >> 16;
   const int mips = asint(MeshInfos.Load(record + 20));
-  const uint current = mesh < mip_count ? CurrentMips.Load(mesh * 4) : 0;
-  const uint mip = min(current, uint(max(mips - 1, 0)));
+  const uint current = source < mip_count ? CurrentMips.Load(source * 4) : 0;
+  const uint mip = extra ? mesh - mesh_count + 1 : min(current, uint(max(mips - 1, 0)));
   const float limit = asfloat(MeshInfos.Load(record + 48 + 4 * min(mip, 15u)));
+  if (extra) {
+    // Event 4260, Gongaga. An empty extra run falls back to the regular cut. Never walk above residency.
+    MeshOut.Store4(mesh * 16, uint4(0, 0, root, asuint(limit)));
+    if (source >= mip_count || current >= mip || mips != 4 || MeshInfos.Load(record) != 5 ||
+        MeshInfos.Load(record + 8) != 40 || !(limit > 0) || Flat(source)) return;
+  }
   bool bad = false;
   uint deepest = 0;
   uint n = Walk(mesh, root, limit, false, 0, bad, deepest);
+  if (extra && (bad || n != (mip == 1 ? 12u : mip == 2 ? 6u : 5u))) return;
   uint base = 0;
   Counters.InterlockedAdd(0, n, base);
   if (base > capacity || n > capacity - base) {

@@ -20,6 +20,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -93,6 +94,62 @@ def assert_not_contains(lines: list[str], needle: str, label: str) -> None:
     hits = [line for line in lines if needle in line]
     if hits:
         raise AssertionError(f"[{label}] unexpected substring {needle!r} found:\n" + "\n".join(hits[:10]))
+
+
+def test_lighting_archive(load_trace: Path, archive: Path, tested: Path) -> None:
+    """Exercise the default, upgrade and rollback profiles with the actual six-part ZIP."""
+    with tempfile.TemporaryDirectory(prefix="ff7r_lt_zip_") as td, zipfile.ZipFile(archive) as package:
+        tmp = Path(td)
+        addon = tmp / "FF7RebirthMods.addon64"
+        ini = tmp / "FF7RebirthMods.ini"
+        for file in (addon.name, ini.name, "FF7RebirthMods/dxcompiler.dll"):
+            if package.namelist().count(file) != 1:
+                raise AssertionError(f"missing or duplicate package member {file}")
+            package.extract(file, tmp)
+        if addon.read_bytes() != tested.read_bytes():
+            raise AssertionError("archived lighting add-on differs from the tested build")
+        supplied = ini.read_bytes()
+        old = {
+            "FF7RebirthFrameLimit.ini": b"[FrameLimit]\r\nLimit=90\r\nDynamicFG=1\r\n",
+            "FF7RebirthRayTracing.ini": b"[FF7RebirthRayTracing]\r\nLoad=0\r\nLightingMode=1\r\n",
+        }
+
+        def launch(label: str, mode: int, quality: int, auto: int, weight: int) -> None:
+            before = ini.read_bytes()
+            for n in (1, 2):
+                lines = run_trace(load_trace, tmp / f"{label}-{n}.txt", [addon])
+                assert_contains(lines, "unregister_addon FF7RebirthMods.addon64", label)
+                assert_not_contains(lines, "ini write ", label)
+                for section, key, fallback, expected in (
+                    ("FrameLimit", "DynamicFG", 0, auto),
+                    ("FrameLimit", "GeneratedFrameWeight", 25, weight),
+                    ("FF7RebirthRayTracing", "LightingMode", 2, mode),
+                    ("FF7RebirthRayTracing", "PathQuality", 0, quality),
+                    ("FF7RebirthRayTracing", "SunShadows", 1, 1),
+                    ("FF7RebirthRayTracing", "LocalShadows", 1, 1),
+                    ("FF7RebirthRayTracing", "RtAo", 1, 1),
+                    ("FF7RebirthRayTracing", "RtGi", 0, 0),
+                    ("FF7RebirthRayTracing", "RtReflections", 0, 0),
+                ):
+                    assert_contains(lines, f"ini int [{section}] {key} (fallback {fallback}) = {expected} in ", label)
+                if ini.read_bytes() != before:
+                    raise AssertionError(f"{label} changed the player's profile on load")
+
+        launch("clean", 2, 0, 0, 25)
+        for name, data in old.items():
+            (tmp / name).write_bytes(data)
+        launch("standalone-leftovers", 2, 0, 0, 25)
+        ini.write_bytes(
+            b"[FF7RebirthMods]\r\nImportedOldInis=1\r\n"
+            b"[FrameLimit]\r\nDynamicFG=2\r\nGeneratedFrameWeight=40\r\n"
+            b"[FF7RebirthRayTracing]\r\nLightingMode=1\r\nPathQuality=1\r\n"
+        )
+        launch("private-preview", 1, 1, 2, 40)
+        ini.write_bytes(supplied)
+        launch("reset", 2, 0, 0, 25)
+        for name, data in old.items():
+            if (tmp / name).read_bytes() != data:
+                raise AssertionError(f"modified old settings in {name}")
 
 
 def test_combined_all_enabled(load_trace: Path, combined_src: Path, lighting: bool) -> None:
@@ -265,6 +322,7 @@ def test_standalones(load_trace: Path, build_dir: Path) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Automated load_trace contract tests")
     parser.add_argument("--build-dir", type=Path, default=ROOT / "build", help="Root CMake build directory")
+    parser.add_argument("--lighting-archive", type=Path, help="verify and load the packaged lighting ZIP")
     parser.add_argument("--targets", action="store_true", help="print required CMake targets and exit")
     args = parser.parse_args()
     if args.targets:
@@ -275,6 +333,10 @@ def main() -> int:
     load_trace = build_dir / "load_trace.exe"
     combined = build_dir / "Combined" / "FF7RebirthMods.addon64"
     with_lighting = build_dir / "CombinedLighting" / "FF7RebirthMods.addon64"
+    if args.lighting_archive:
+        test_lighting_archive(load_trace, args.lighting_archive, with_lighting)
+        print("[ok]   lighting_archive")
+        return 0
     required = [load_trace, combined, with_lighting, *(build_dir / mod / name for mod, name in STANDALONES)]
     missing = [str(p) for p in required if not p.is_file()]
     if missing:

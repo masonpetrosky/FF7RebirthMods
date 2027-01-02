@@ -95,7 +95,7 @@ float PathEmissiveCap(bool emissive_on, uint model, uint emissive_code, float al
 
 #if PATH_INDIRECT_BASE
 #ifndef PAIRS
-#define PAIRS 0  // 1: one ray for two pixels of scenery (ray tracing's Performance; docs/recon.md)
+#define PAIRS 0  // 1 replays the old RT Performance pairing for comparison captures.
 #endif
 
 // The diffuse colour RoughRay takes a surface to have (the passes do not read the base colour), and the least and
@@ -136,18 +136,42 @@ float RoughDensity(RoughLobes r, float3 v, float3 l, out float cosine, out float
   return r.share * lobe + (1 - r.share) * cosine;
 }
 
+// Hash each pixel, frame and sample separately. RR expects low spatial and temporal
+// correlation in noisy input (DLSS-RR Integration Guide, section 3.5).
+uint ScenerySeedAt(uint2 pixel, uint frame, uint i) {
+  return Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash(frame * 0xCB1AB31Fu ^ Hash(0xA0E1u + i))));
+}
+
+uint ScenerySeed(uint2 id, uint frame, uint i) {
+  return ScenerySeedAt(uint2(ViewRows[FF7RT_ROW_RECT_MIN].xy) + id, frame, i);
+}
+
+float2 ScenerySample(uint2 id, uint frame, uint h0, uint h1, bool paired = PAIRS != 0) {
+  const float2 u = UnitPoint(uint2(h0, h1));
+  if (!paired) return u;
+  // Historical capture control only. Both endpoints share one stratum of the 3x3 pattern.
+  const uint2 tile = id / kPairBlock;
+  const uint seed = Hash((tile.x | (tile.y << 16)) ^ Hash(frame ^ 0x12711CEFu));
+  const uint2 shift = uint2(seed >> 16, seed & 65535u);
+  const uint2 cell = (id.xx + uint2(1u, 2u) * id.yy + shift) % 3u;
+  return min((float2(cell) + u) * (1.0 / 3.0), asfloat(0x3F7FFFFFu));
+}
+
+#include "indirect/daylight_sampling.hlsli"
+
 // Each ray on a rough dielectric samples both its diffuse and its specular light. Choose from the GGX lobe's
 // visible normals for a share of the rays (a reflection below the shading plane mirrored above it), otherwise
 // sample the cosine distribution. The share estimates how much of the outgoing light is specular, using the
 // composite's factor and a diffuse albedo of ROUGH_ALBEDO. This makes the combined weight nearly independent
 // of direction. Each weight is its lobe's density over the mixture density, with spec_weight also divided by
 // the mean weight of the specular lobe (GgxMeanWeight).
-float3 RoughRay(SurfaceRays s, uint2 pixel, uint frame, float roughness, float f0, out float diff_weight,
-                out float spec_weight, uint i = 0) {
-  const uint h0 =
-      Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash(frame * 0xCB1AB31Fu ^ Hash(0xA0E1u + i))));
+float3 RoughRay(SurfaceRays s, uint2 id, uint frame, float roughness, float f0, uint4 hints,
+                out float diff_weight, out float spec_weight, uint i = 0) {
+  const uint h0 = ScenerySeed(id, frame, i);
   const uint h1 = Hash(h0), h2 = Hash(h1);
-  const float2 u = float2(h0 >> 8, h1 >> 8) * (1.0 / 16777216.0);
+  const bool single = ((rays_and_frame >> 1) & 7u) == 0;
+  const float2 u = single ? ScenerySample(id, frame, h0, h1)
+                          : float2(h0 >> 8, h1 >> 8) * (1.0 / 16777216.0);
   const float3 to_camera = normalize(ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz - s.surface);
   const float nov = max(1e-5, abs(dot(s.normal, to_camera)));
   const float3 v = float3(dot(to_camera, s.tangent), dot(to_camera, s.bitangent), nov);
@@ -164,7 +188,9 @@ float3 RoughRay(SurfaceRays s, uint2 pixel, uint frame, float roughness, float f
   l.z = max(l.z, 1e-4);
   l = normalize(l);
   float cosine, gleam;
-  const float density = RoughDensity(lobes, v, l, cosine, gleam);
+  float2 mixture = float2(1, 0);
+  if (any(hints)) mixture = SampleDaylight(s, hints, h2, l);
+  const float density = mixture.x * RoughDensity(lobes, v, l, cosine, gleam) + mixture.y;
   diff_weight = cosine / density;
   spec_weight = gleam / density;
   float3 direction = normalize(l.x * s.tangent + l.y * s.bitangent + l.z * s.normal);
@@ -179,15 +205,11 @@ float3 RoughRay(SurfaceRays s, uint2 pixel, uint frame, float roughness, float f
   return direction;
 }
 
-// Cosine sampling for two and four rays a pixel. Visit the same half (two rays)
-// or quadrant of the azimuth/radius-squared square (four rays) at a time
-// in a block. Each pixel still covers every cell and each marginal stratum
-// once. Sharing an individual sample or a radial permutation across the
-// block would leave grain that reinforces across pixels under reconstruction.
+// Stratify the two or four rays within each pixel independently. Keep all
+// halves or quadrants covered without a shared screen-space rotation.
 float3 SectorRay(SurfaceRays s, uint2 pixel, uint frame, uint i, uint n) {
   if (n != 4 && n != 2) return RayDirectionStratified(s, pixel, frame, i, n);
-  const uint block = Hash((pixel.x >> 3) | ((pixel.y >> 2) << 16));
-  const uint rot = Hash(block ^ Hash(frame ^ 0x726C7355u));
+  const uint rot = Hash((pixel.x | (pixel.y << 16)) ^ Hash(frame ^ 0x726C7355u));
   const uint pixel_seed = Hash((pixel.x | (pixel.y << 16)) ^ Hash(frame ^ 0xf150d21fu));
   const uint h = Hash(pixel_seed ^ Hash(i ^ 0xc3db5349u));
   const uint cell = (rot + i) & (n - 1u);
@@ -267,7 +289,7 @@ SceneryPixel SceneryPixelAt(uint2 id, uint2 rect_size) {
     const float metallic = GameMetallic(gb.r, model);
     at.roughness = max(0.04, GameRoughness(gb.b, model));
     const bool is_skin = GameSkin(model) || model == 2u;
-    more_rays = FineDiffuse(model) || BrightPixel(int2(pixel));
+    more_rays = FineDiffuse(model) || model == kGameHair || BrightPixel(int2(pixel));
     at.kind = (FineDiffuse(model) || model == kGameHair) ? 2u : DynamicSurfaceKind(at.surface);
     if (at.kind == 2u && !BodyPixel(int2(pixel), model)) {
       LampLists cell;
@@ -284,8 +306,8 @@ SceneryPixel SceneryPixelAt(uint2 id, uint2 rect_size) {
   }
 
   // Glossy work owns [0, n_pixels). Character diffuse owns the other half.
-  // Skin, eyes and white cloth take extra rays. Pack those pixels from the far end so hair and
-  // clothes can finish independently. Each diffuse pixel belongs to at
+  // Skin, eyes, hair and white cloth take extra rays. Pack those pixels from the far end
+  // so the remaining clothes can finish independently. Each diffuse pixel belongs to at
   // most one list, even on frames entirely covered by characters.
   const bool is_char = at.kind == 2u;
   const bool defer_spec = valid && at.need_spec;
@@ -354,7 +376,11 @@ void PairAt(uint2 pair, uint frame, out uint2 first, out uint2 second) {
   pair /= kPairEvery;
   static const uint2 kApart[5] = {uint2(2, 0), uint2(2, 1), uint2(2, 2), uint2(0, 2), uint2(1, 2)};
   const uint2 block = uint2(pair.x >> 1, pair.y >> 2);
-  const uint drawn = Hash((block.x | (block.y << 16)) ^ Hash(frame ^ 0x2C7E9D41u));
+  // Each offset in the 3x3 tile has its own permutation. A single draw for
+  // all nine offsets lent the shade under a plant to a whole patch of path.
+  // Both endpoints keep this offset, so the pairs still cover the block once.
+  const uint salt = within.x * 0x8DA6B343u ^ within.y * 0xD8163841u;
+  const uint drawn = Hash((block.x | (block.y << 16)) ^ Hash(frame ^ salt ^ 0x2C7E9D41u));
   const uint2 apart = kApart[(drawn >> 16) % 5u];
   // The first half of the block by the axis they are two apart on, then the pixel across.
   const uint2 at = apart.x == 2u ? uint2(pair.x & 1u, pair.y & 3u) : uint2((pair.x & 1u) | (pair.y & 2u), pair.y & 1u);
@@ -417,6 +443,80 @@ void LightBeside(Beside b, SurfaceRays s, float3 origin, float3 diffuse, float f
 }
 #endif
 
+#if CUT_SCENERY
+// One rough ray per pixel before RR has a history. Give a set of four lanes four different
+// 16 x 16 quadrants of a 32 x 32 tile. Pick a different offset in the corresponding
+// 8 x 8 block of each quadrant. An odd multiplier permutes all 64 offsets.
+// Keep partial tiles in their original order. Their lanes are too close to exchange rays.
+uint2 CutPixel(uint2 id, uint2 rect_size, uint frame) {
+  const uint2 cell = id % 32u, tile = id - cell;
+  if (any(tile + 32u > rect_size)) return id;
+  const uint quarter = cell.x % 4u;
+  const uint rank = cell.x / 4u + 8u * cell.y;
+  const uint seed = Hash(tile.x ^ (tile.y << 16) ^ Hash(frame * 17u + quarter + 4u * (rank / 64u)));
+  const uint pick = (rank * (seed | 1u) + (seed >> 16)) % 64u;
+  const uint2 block = uint2((rank >> 6) & 1u, rank >> 7) * 8u;
+  return tile + uint2(quarter % 2u, quarter / 2u) * 16u + block + uint2(pick % 8u, pick / 8u);
+}
+
+// Exchange directions only where they see the same distant light to a first approximation.
+// For two proposal densities p and q, let a quarter of min(p,q) come from the other pixel.
+// Retain the rest of each proposal here. A ray sampled by p therefore contributes to q's
+// integral with weight 1/(4*max(p,q)) times q's BRDF and cosine. Evaluate the BRDF at the
+// receiving pixel. An unmatched lane keeps all its weight. The diffuse estimate never changes.
+void CutReflection(SceneryPixel own, SurfaceRays s, float3 direction, float diff_weight, float spec_weight,
+                   float3 mirrored, inout float3 reflected, inout float first_t) {
+  const uint lane = WaveGetLaneIndex();
+  const uint4 ballot = WaveActiveBallot(true);
+  const uint2 half_wave = lane < 64u ? ballot.xy : ballot.zw;
+  const uint live = (lane & 32u) == 0 ? half_wave.x : half_wave.y;
+  const float3 eye = normalize(ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz - s.surface);
+  const float3 v = float3(dot(eye, s.tangent), dot(eye, s.bitangent), max(1e-5, abs(dot(eye, s.normal))));
+  const RoughLobes lobes = RoughLobesOf(own.roughness, own.f0, v.z);
+  const float own_pdf = max(1e-7, dot(s.normal, direction) / (kPi * diff_weight));
+  float retained = 1, distance_sum = 0, hit_weight = 0;
+  float3 shine = 0;
+  [loop] for (uint i = 1; i < 4u; ++i) {
+    // A read from an inactive lane is undefined, even at an edge or in a sparse wave.
+    const bool present = (live & (1u << ((lane ^ i) & 31u))) != 0;
+    const uint other = present ? (lane ^ i) : lane;
+    const float3 separation = WaveReadLaneAt(s.surface, other) - s.surface;
+    const float3 dir = WaveReadLaneAt(direction, other);
+    const float t = WaveReadLaneAt(first_t, other);
+    const float3 normal = WaveReadLaneAt(s.normal, other);
+    const float roughness = WaveReadLaneAt(own.roughness, other);
+    const uint2 offset = uint2(abs(int2(own.id) - int2(WaveReadLaneAt(own.id, other))));
+    const float raise = WaveReadLaneAt(own.raise, other);
+    const bool matches = present && any(offset >= 9u) && all(offset <= 23u) && dot(s.normal, normal) > 0.95 &&
+                         abs(dot(s.geometric, separation)) < 0.0015 * s.distance + 0.1 &&
+                         abs(own.roughness - roughness) < 0.12 && max(own.raise, raise) <= 2 * min(own.raise, raise);
+    const bool plane = WaveReadLaneAt(matches ? 1u : 0u, other) != 0;
+    const float spec = WaveReadLaneAt(spec_weight, other);
+    const float p = WaveReadLaneAt(own_pdf, other);
+    const float3 l = float3(dot(dir, s.tangent), dot(dir, s.bitangent), dot(dir, s.normal));
+    float cosine, gleam = 0, q = 0;
+    // Each pixel must lie on the other's plane. A hit must be distant enough that shifting
+    // the ray origin changes the direction to the hit by less than ten degrees.
+    if (matches && plane && spec > 0 && l.z > 1e-4 && dot(s.geometric, dir) > 0 &&
+        (t < 0 || t > 6 * length(separation)))
+      q = RoughDensity(lobes, v, l, cosine, gleam);
+    const float inv = 0.25 / max(p, q);
+    retained -= WaveReadLaneAt(inv * q, other);
+    shine += WaveReadLaneAt(mirrored, other) * (gleam * inv);
+    if (t >= 0) {
+      hit_weight += gleam * inv;
+      distance_sum += gleam * inv * t;
+    }
+  }
+  reflected = reflected * retained + shine;
+  if (first_t >= 0) {
+    hit_weight += retained * spec_weight;
+    distance_sum += retained * spec_weight * first_t;
+  }
+  if (hit_weight > 0) first_t = distance_sum / hit_weight;
+}
+#endif
+
 // The diffuse light of the scenery's pixel `own`, whose rays start at `s`, and the reflection of a rough surface by the
 // same ray; with them those of the pixel beside it, where that shares it.
 void LightScenery(SceneryPixel own, SurfaceRays s, Beside beside, uint2 rect_size, uint frame) {
@@ -437,13 +537,32 @@ void LightScenery(SceneryPixel own, SurfaceRays s, Beside beside, uint2 rect_siz
   // Rays a pixel (RecordPathIndirect's bits 1-3, by the quality: docs/plan.md, "Steady noise"): Ray Reconstruction
   // settles a cut's light as fast as its input's noise lets it, so the diffuse light is a mean of that many rays,
   // this the first of them. Rough dielectrics use a mixture for the two lobes (RoughRay).
+#if CUT_SCENERY
+  const uint rays = 1u;  // Only the single-ray preset uses this shader. Keep the multi-ray loop out.
+#else
   const uint rays = PAIRS ? 1u : 1u + ((rays_and_frame >> 1) & 7u);
+#endif
   const bool rough = own.reuse_rough_spec && (samples_pitch & 2048u) == 0;
+  // When the sky is over three stops above white, a few distant hits can carry
+  // most of the light. Only use the distribution on broad, jointly sampled lobes.
+  // Keep diagnostic pairs, cut-frame weights and test pictures on their own PDFs.
+  uint daylight_at = 0;
+  uint4 hints = 0;
+#if !PAIRS && !CUT_SCENERY
+  if (rough && own.roughness >= 0.45 && BounceCacheOn() && Picture() == 0 &&
+      Luminance(sky) * pre_exposure > 8 && all(id < kDaylightSide * 32u)) {
+    const uint2 cell = id >> 5;
+    daylight_at = kDaylightAt + (cell.x + cell.y * kDaylightSide) * kDaylightStride;
+    hints = State.Load4(daylight_at);
+  }
+#endif
   float3 direction;
   if (rough) {
-    direction = RoughRay(s, pixel, frame, own.roughness, own.f0, diff_weight, spec_weight);
+    direction = RoughRay(s, id, frame, own.roughness, own.f0, hints, diff_weight, spec_weight);
   } else {
-    direction = rays > 1u ? SectorRay(s, pixel, frame, 0u, rays) : RayDirectionWhite(s, pixel, frame, 0u);
+    const uint h = ScenerySeed(id, frame, 0u);
+    direction = rays > 1u ? SectorRay(s, pixel, frame, 0u, rays)
+                          : RayDirectionOf(s, ScenerySample(id, frame, h, Hash(h)));
     spec_weight = 1.0;  // (tests' bit 2048: the cosine ray's light unweighted, as until stage 7 item 5)
   }
 #if PAIRS
@@ -473,6 +592,7 @@ void LightScenery(SceneryPixel own, SurfaceRays s, Beside beside, uint2 rect_siz
       break;
     ray_origin = open_origin;
   }
+  if (daylight_at) RecordDaylight(daylight_at, direction, diff_first_t, ray_rad);
   float3 diff_rad = ray_rad * diff_weight;
   float3 ends = RayEnd(diff_first_t);
   if (picture == 4u && !(ends.x + ends.y > 0)) diff_rad = 0;
@@ -489,10 +609,31 @@ void LightScenery(SceneryPixel own, SurfaceRays s, Beside beside, uint2 rect_siz
   float sky_w = to_sky ? spec_weight : 0;
   float hit_w = diff_first_t >= 0 ? spec_weight : 0;
   float hit_sum = hit_w * diff_first_t;
+#if CUT_SCENERY
+  // CutReflection may change the reflected hit distance. Classify the original diffuse ray first.
+  const bool distant = diff_first_t < 0 || diff_first_t > kFarEnd;
+  if (rough && !first_dynamic && (SquareTest(probe_flags >> kCaptureTestsShift, pixel) & 1u) == 0 &&
+      WaveGetLaneCount() >= 4u)
+    CutReflection(own, s, direction, diff_weight, spec_weight, mirrored, reflected, diff_first_t);
+  if (rough && BroadLobe(own.roughness) >= 1 && EyeAdjusted() > 1 &&
+      (SquareTest(probe_flags >> kCaptureTestsShift, pixel) & 9u) == 0) {
+    // Estimate nearby light with the original ray at full weight, distant light with all three.
+    // A blocked extra direction contributes zero to the latter mean. It needs no surface lighting.
+    float3 far_light = distant ? diff_rad : 0;
+    [loop] for (uint j = 0; j < 2u; ++j) {
+      const float3 d = SectorRay(s, pixel, frame, j, 2u);
+      if (!FirstHopOpen(ray_origin, d, kFarEnd, trace_mask)) continue;
+      float t;
+      far_light += GatherRaySharcFast(ray_origin, d, sky, state, t, trace_mask, true, diff_em_cap, false);
+    }
+    diff_rad = (distant ? 0 : diff_rad) + far_light * (1.0 / 3.0);
+  }
+#endif
   if (rays > 1u) {  // the further rays, their diffuse light averaged with the first's
     [loop] for (uint r = 1u; r < rays; ++r) {
       float w = 1.0, sw = 0;
-      float3 d = rough ? RoughRay(s, pixel, frame, own.roughness, own.f0, w, sw, r) : SectorRay(s, pixel, frame, r, rays);
+      float3 d = rough ? RoughRay(s, id, frame, own.roughness, own.f0, hints, w, sw, r)
+                       : SectorRay(s, pixel, frame, r, rays);
       if (picture == 3u || picture == 9u) d = direction;
       float t;
       const float3 l = GatherRaySharcFast(ray_origin, d, sky, state, t, trace_mask, true, diff_em_cap, false);
@@ -590,6 +731,9 @@ void LightScenery(SceneryPixel own, SurfaceRays s, Beside beside, uint2 rect_siz
     own = other;
   }
 #else
+#if CUT_SCENERY
+  tid.xy = CutPixel(tid.xy, rect_size, frame);
+#endif
   const SceneryPixel own = SceneryPixelAt(tid.xy, rect_size);
   if (!own.ray) return;
   const uint2 pixel = PixelOf(own.id);
@@ -681,13 +825,49 @@ void LightScenery(SceneryPixel own, SurfaceRays s, Beside beside, uint2 rect_siz
 #endif
 static const uint kBrightBoost = BRIGHT_BOOST;  // a power of two: white cloth's rays, in Quality too
 #include "lighting/far_light.hlsli"
+#include "indirect/hair_visibility.hlsli"
+#if PRIME_PIXELS
+#include "indirect/prime_moving.hlsli"
+#endif
+
+// Find a definite blocker beyond the hair before walking all the masked
+// triangles near the head. A static surface beyond the probe radius but
+// in front of the blocker would take the far lookup. Keep the full test
+// whenever such a surface might intervene, including masked geometry.
+bool ClosedBeyondHair(float3 origin, float3 direction) {
+  RayDesc ray;
+  ray.Origin = origin;
+  ray.Direction = direction;
+  ray.TMin = kOwnHair;
+  ray.TMax = min(kMovingReach, max_distance);
+  if (ray.TMax <= kCharReach) return false;
+  RayQuery<RAY_FLAG_CULL_NON_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> wall;
+  wall.TraceRayInline(Scene, kAsDrawn, kDynamic, ray);
+  wall.Proceed();
+  if (wall.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return false;
+  const float t = wall.CommittedRayT();
+  if (t <= kCharReach) return true;
+  ray.TMin = kCharReach;
+  ray.TMax = t;
+  RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> level;
+  level.TraceRayInline(Scene, kAsDrawn, kStatic, ray);
+  level.Proceed();
+  return level.CommittedStatus() != COMMITTED_TRIANGLE_HIT;
+}
 
 // Character diffuse with a 100 cm static lookup and an 8 m moving-wall test.
 // Glossy and metallic materials have a separate specular sample in PathIndirectSpec.
 [numthreads(64, 1, 1)] void PathIndirectChar(uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
   const uint2 rect_size = uint2(ViewRows[FF7RT_ROW_SIZE_AND_INV_SIZE].xy);
   const uint n_pixels = rect_size.x * rect_size.y;
-  const uint idx = (group.y * kPixelExtraGroupsWide + group.x) * 64u + lane;
+  const uint index = (group.y * kPixelExtraGroupsWide + group.x) * 64u + lane;
+#if PRIME_PIXELS
+  if (!PrimeMoving()) return;
+  // One of each pair in the compacted list. Use the very same first direction, mask and cell jitter as below.
+  const uint idx = index * 2u + (Hash(index ^ Hash(rays_and_frame >> 16)) & 1u);
+#else
+  const uint idx = index;
+#endif
   const uint2 counts = WorkBuf.Load2(kPixelListCountAt + 4u);
   if (idx >= min(counts.x + counts.y, n_pixels)) return;
   const uint slot = idx < counts.x ? idx : n_pixels - 1u - (idx - counts.x);
@@ -730,10 +910,14 @@ static const uint kBrightBoost = BRIGHT_BOOST;  // a power of two: white cloth's
   const uint normal = quality >= 2u ? 2u : 1u;
   // On the cabin wall a few directions see most of the light. While the lamp moves, use at least
   // four directions from the same net as white cloth. The samples still carry the full light.
-  const uint least = (packed & 0x80000000u) != 0 ? 4u : 1u;
+  // Performance hair used one open/blocked test. Average four such tests against
+  // the same distant lobe. Moving the probe towards the open subset instead made
+  // hair brighter as the sample count increased (lighting-tests.md, Kalm).
+  const bool strands = model == kGameHair && own_hair > 0 && quality < 2u;
+  const uint least = strands || (packed & 0x80000000u) != 0 ? 4u : 1u;
   const uint d_rays = max(least,
       (test_bits & 16u) != 0 ? 8u << boost : normal << max(more, min(1u, more) + (warming ? 1u : 0u)));
-  const bool net = (test_bits & 256u) == 0;
+  const bool net = !strands && (test_bits & 256u) == 0;
   float3 diff_rad = 0;
   float diff_first_t = -1.0;
   const float diff_em_cap = emissive_on ? 5.0 : 0.0;
@@ -743,6 +927,12 @@ static const uint kBrightBoost = BRIGHT_BOOST;  // a power of two: white cloth's
   const uint short_reach = (test_bits & 1u) | ((test_bits >> 2) & 2u);
   const bool old = (short_reach & (1u << TestSquare(id, rect_size))) != 0;
   const float dynamic_reach = !old && (trace_mask & kDynamic) != 0 ? kMovingReach : 0.0;
+#if PRIME_PIXELS
+  const float3 direction = net ? RayDirectionNet(s, pixel, frame, 0u, firstbithigh(d_rays))
+                               : RayDirectionStratified(s, pixel, frame, 0u, d_rays);
+  GatherRaySharcFast(ray_origin, direction, sky, state, diff_first_t, trace_mask, true, diff_em_cap,
+                     false, kCharReach, dynamic_reach, body, true, own_hair);
+#else
   const bool omit_moving = (samples_pitch & 0x2000000u) != 0 && TestSquare(id, rect_size) == 0;
   float4 known = 0;
   float3 unlearned = 0;
@@ -755,24 +945,84 @@ static const uint kBrightBoost = BRIGHT_BOOST;  // a power of two: white cloth's
   OpenWays ways = NoWays(d_rays);
   FarLight far_light = (FarLight)0;
   const uint start = state;
+
+  // In a moving interior, most rays can hit a wall in front of a bright
+  // static probe. Keep eight ordinary extra tests until a guide is available.
+  const bool enclosed = strands && at_once && d_rays == 4u && dynamic_reach > 0 && EyeEnclosed() < 0.25;
+  const uint2 cell = id >> 6;
+  const uint tile_index = cell.x + cell.y * kHairGuideSide;
+  const uint guide_at = kHairGuideAt + tile_index * kHairGuideStride;
+  const bool guide = enclosed && BounceCacheOn() && all(cell < kHairGuideSide);
+  uint4 prefix = 0;
+  if (guide) prefix = State.Load4(guide_at);
+  const uint guided = prefix.w ? 4u : 0u;
+  // Keep the first two full rays on the original distribution. Only
+  // those rays train the next frame's maps when both guides are ready.
+  const uint light_at = kHairLightAt + tile_index * kHairLightStride;
+  uint light_total = 0;
+  if (guided) light_total = HairLightTotal(light_at);
+  const uint aimed = light_total ? 2u : 0u;
+  // Each occupied cell spans 4 pi / 512 steradians. N * pi * q for multiple
+  // importance sampling with four weighted full rays and N guided tests.
+  const float scaled_density = guided * 128.0 / max(1u, prefix.w);
+  float visibility = 0;
   [loop] for (uint look = 0u; look < 2u; ++look) {
     [loop] for (uint r = 0u; r < d_rays; ++r) {
       float first_t = -1.0;
-      const float3 direction = net ? RayDirectionNet(s, pixel, frame, r, firstbithigh(d_rays))
-                                   : RayDirectionStratified(s, pixel, frame, r, d_rays);
+      const bool aim = at_once && r >= d_rays - aimed;
+      uint bin = 0;
+      float3 direction;
+      [branch] if (aim) {
+        direction = HairLightRay(light_at, light_total, start, r - (d_rays - aimed), aimed, bin);
+        if (dot(direction, s.geometric) <= 0 || HairCosine(s, direction) <= 0) continue;
+      } else {
+        direction = net ? RayDirectionNet(s, pixel, frame, r, firstbithigh(d_rays))
+                        : RayDirectionStratified(s, pixel, frame, r, d_rays);
+      }
       const float3 rad = GatherRaySharcFast(ray_origin, direction, sky, state, first_t, trace_mask, true, diff_em_cap,
                                             false, kCharReach, dynamic_reach, body, at_once, own_hair);
+      float weight = 1;
+      if (guide && at_once) {
+        if (!aim) {
+          bin = HairBin(direction);
+          RecordHairLight(light_at, bin, rad);
+        }
+        if (aimed) weight = HairLightWeight(light_at, light_total, aimed, bin, HairCosine(s, direction));
+      }
       AddWay(ways, r, direction);
-      if (!omit_moving || !g_first_dynamic) diff_rad += rad;
+      if (guide && at_once && g_first_open)
+        visibility += weight * HairOpening(guide_at, s, direction, scaled_density, !aim);
+      if (!omit_moving || !g_first_dynamic) diff_rad += weight * rad;
       if (!omit_moving && g_first_dynamic) {
         if (g_first_learned)
-          known += float4(g_first_material, 1);
+          known += weight * float4(g_first_material, 1);
         else
-          unlearned += g_first_material;
+          unlearned += weight * g_first_material;
       }
       if (r == 0u) diff_first_t = first_t;
     }
-    if (!at_once || ways.open == 0u || FarLightAt(s, ray_origin, kCharReach, ways, far_light)) break;
+    // After weighting, the full rays still represent four cosine samples
+    // for the far probe. Its extra checks use the separate map of openings.
+    if (enclosed && at_once) {
+      const uint extra = guided ? guided : 8u;
+      [loop] for (uint v = 0u; v < extra; ++v) {
+        float3 d;
+        [branch] if (guided) d = HairGuideRay(guide_at, prefix, start, v, extra);
+        else d = RayDirectionStratified(s, pixel, frame ^ 0x5d283f97u, v, extra);
+        const float p = HairCosine(s, d);
+        if (guided && (dot(d, s.geometric) <= 0 || p <= 0)) continue;
+        if (ClosedBeyondHair(ray_origin, d)) continue;
+        uint visibility_state = Hash(start ^ Hash(v + 0x83ab129du));
+        float unused_t;
+        GatherRaySharcFast(ray_origin, d, sky, visibility_state, unused_t, trace_mask, true, 0,
+                           false, kCharReach, dynamic_reach, body, true, own_hair, true);
+        AddWay(ways, d_rays + v, d);
+        if (guided && g_first_open) visibility += p / (4 * p + scaled_density);
+      }
+      ways.rays += extra;
+    }
+    if (!guided) visibility = float(countbits(ways.open)) / ways.rays;
+    if (!at_once || ways.open == 0u || FarLightAt(s, ray_origin, kCharReach, ways, far_light, strands)) break;
     // No probe there knows it yet: the rays once more, each on to what it meets.
     at_once = false;
     state = start;
@@ -816,7 +1066,7 @@ static const uint kBrightBoost = BRIGHT_BOOST;  // a power of two: white cloth's
   }
   if (at_once && ways.open != 0u) {
     float3 far, far_mirrored;
-    FarLightOn(s, pixel, frame, net, far_light, ways, mirrors, model, far, far_mirrored);
+    FarLightOn(s, pixel, frame, net, far_light, ways, mirrors, model, far, far_mirrored, strands ? visibility : -1.0);
     diff_rad += far;
     mirrored += far_mirrored;
   }
@@ -833,6 +1083,7 @@ static const uint kBrightBoost = BRIGHT_BOOST;  // a power of two: white cloth's
       Out.Store(hit_at, asuint(65504.0));
     }
   }
+#endif
 }
 
 #elif PATH_ADDED

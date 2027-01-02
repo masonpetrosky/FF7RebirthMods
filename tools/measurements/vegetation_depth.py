@@ -34,6 +34,10 @@ def read_check(path):
 
 def counts(data, records=None):
     ours, game, caster, met = np.moveaxis(data, -1, 0)
+    # Alternate ray and opacity trials reuse these channels. Their negative
+    # distances are not caster misses and their packed values are not mesh IDs.
+    if np.any((caster <= 0) & (caster != -1)) or np.any(met < 0):
+        raise ValueError("expected standard caster distances and mesh records, got diagnostic channels")
     drawn = game > 0
     hit = ours > 0
     both = drawn & hit
@@ -101,14 +105,97 @@ def depth_steps(previous, current):
     }
 
 
-def summarize(folder, first, last, box, records=None):
+def classify_distance(hit, game):
+    return np.where((hit > 0) & (hit < game * 0.99), -1, np.where((hit <= 0) | (hit > game * 1.01), 1, 0))
+
+
+def native_counts(data):
+    """CheckVegetation=1. The two traces use identical rays, including rejected candidates."""
+    packed, game, filtered, last = np.moveaxis(data, -1, 0)
+    flags = last.view("<u4")
+    if np.any(flags & ~np.uint32(0x07F39F9F)):
+        raise ValueError("unexpected vegetation flags, expected a paired vegetation dump")
+    if any(np.any((v <= 0) & (v != -1)) for v in (packed, game, filtered)):
+        raise ValueError("invalid distance in paired vegetation dump")
+    active = game > 1
+    tested = (flags & 31) != 0
+    probe = (flags & (1 << 20)) != 0
+    sun = (flags & (31 << 8)) != 0
+    before = (flags & (1 << 16)) != 0
+    after = (flags & (1 << 17)) != 0
+    # Nonzero values name one of six private poses in this scene, not a test of the opacity filter.
+    wind = (flags >> 21) & 7
+    wind_sun = (flags >> 24) & 7
+    if np.any((wind == 7) | (wind_sun == 7) | ((wind != 0) & (filtered <= 0)) | ((wind_sun != 0) & ~after)):
+        raise ValueError("invalid animated foliage hit")
+    if np.any((flags != 0) & ~active) or np.any((flags & 0x39F00 != 0) & ~probe):
+        raise ValueError("vegetation flags without a valid camera or sun probe")
+    if np.any((before != after) & ~sun):
+        raise ValueError("sun visibility changed outside the tested vegetation")
+
+    old, new = classify_distance(packed, game), classify_distance(filtered, game)
+    if np.any((old != new) & active & ~tested):
+        raise ValueError("camera hit changed outside the tested vegetation")
+    return {
+        "checks": 1,
+        "active": np.count_nonzero(active),
+        "tested": np.count_nonzero(tested),
+        "guarded": np.count_nonzero(flags & 128),
+        "packed_match": np.count_nonzero(tested & (old == 0)),
+        "native_match": np.count_nonzero(tested & (new == 0)),
+        "packed_near": np.count_nonzero(tested & (old < 0)),
+        "native_near": np.count_nonzero(tested & (new < 0)),
+        "packed_far_or_miss": np.count_nonzero(tested & (old > 0)),
+        "native_far_or_miss": np.count_nonzero(tested & (new > 0)),
+        "gained": np.count_nonzero(tested & (old != 0) & (new == 0)),
+        "lost": np.count_nonzero(tested & (old == 0) & (new != 0)),
+        "sun_probes": np.count_nonzero(probe),
+        "sun_tested": np.count_nonzero(sun),
+        "sun_guarded": np.count_nonzero(flags & 32768),
+        "sun_new_blocker": np.count_nonzero(after & ~before),
+        "sun_now_clear": np.count_nonzero(before & ~after),
+        "wind_hits": np.count_nonzero(wind),
+        "wind_match": np.count_nonzero((wind != 0) & (new == 0)),
+        "wind_sun_hits": np.count_nonzero(wind_sun),
+    }
+
+
+def paired_counts(before, after):
+    """Same fixed camera across two runs. A grass candidate may disappear when a different mesh is used."""
+    if before.shape != after.shape:
+        raise ValueError("paired check sizes differ")
+    native_counts(before)
+    native_counts(after)
+    a, b = before[..., 1], after[..., 1]
+    stable = (a > 1) & (b > 1) & (abs(a - b) <= 0.001 * a)
+    either = ((before[..., 3].view("<u4") | after[..., 3].view("<u4")) & 31) != 0
+    use = stable & either
+    left = classify_distance(before[..., 2][use], a[use])
+    right = classify_distance(after[..., 2][use], b[use])
+    return {
+        "checks": 1,
+        "stable": np.count_nonzero(stable),
+        "tested": len(left),
+        "before_match": np.count_nonzero(left == 0),
+        "after_match": np.count_nonzero(right == 0),
+        "before_near": np.count_nonzero(left < 0),
+        "after_near": np.count_nonzero(right < 0),
+        "gained": np.count_nonzero((left != 0) & (right == 0)),
+        "lost": np.count_nonzero((left == 0) & (right != 0)),
+    }
+
+
+def summarize(folder, first, last, box, records=None, *, native=False, against=None):
     if first < 1 or last < first:
         raise ValueError("expected an inclusive range of positive check numbers")
+    if against is not None and against[1] < 1:
+        raise ValueError("expected a positive paired check number")
     shape = None
     rows = []
     previous = None
     for index in range(first, last + 1):
-        data = read_check(folder / f"check_{index}.bin")
+        prefix = "leaf" if native or against is not None else "check"
+        data = read_check(folder / f"{prefix}_{index}.bin")
         if shape is not None and shape != data.shape:
             raise ValueError("check size changed during sequence")
         shape = data.shape
@@ -117,6 +204,16 @@ def summarize(folder, first, last, box, records=None):
         if not (0 <= left < right <= w and 0 <= top < bottom <= h):
             raise ValueError(f"invalid sample box {box} for {w} by {h}")
         current = data[top:bottom, left:right]
+        if against is not None:
+            other, start = against
+            paired = read_check(other / f"leaf_{start + index - first}.bin")
+            if paired.shape != shape:
+                raise ValueError("paired check sizes differ")
+            rows.append(paired_counts(current, paired[top:bottom, left:right]))
+            continue
+        if native:
+            rows.append(native_counts(current))
+            continue
         row = counts(current, records)
         if previous is not None:
             row.update(transitions(previous, current))
@@ -132,10 +229,41 @@ def main():
     parser.add_argument("first", type=int)
     parser.add_argument("last", type=int)
     parser.add_argument("--box", type=int, nargs=4, metavar=("LEFT", "TOP", "RIGHT", "BOTTOM"))
-    parser.add_argument("--records", action="store_true", help="group hits by scene record, largest disagreement first")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--records", action="store_true", help="group hits by scene record, largest disagreement first")
+    mode.add_argument("--native", action="store_true", help="compare paired leaf dumps made with CheckVegetation=1")
+    mode.add_argument(
+        "--against",
+        nargs=2,
+        metavar=("FOLDER", "FIRST"),
+        help="compare native distances with the same fixed camera in another CheckVegetation run",
+    )
     args = parser.parse_args()
+    against = (Path(args.against[0]), int(args.against[1])) if args.against else None
     records: dict[int, Counter[str]] = {}
-    totals = summarize(args.folder, args.first, args.last, args.box, records if args.records else None)
+    totals = summarize(
+        args.folder,
+        args.first,
+        args.last,
+        args.box,
+        records if args.records else None,
+        native=args.native,
+        against=against,
+    )
+    if args.native or against is not None:
+        for key, value in totals.items():
+            print(f"{key:22} {value:10d}")
+        n = totals["tested"]
+        if n and against is not None:
+            for name in ("match", "near"):
+                print(f"{name:22} {totals['before_' + name] / n:.2%} -> {totals['after_' + name] / n:.2%}")
+        elif n:
+            print(
+                f"Depth within 1%   packed {totals['packed_match'] / n:.2%}   native {totals['native_match'] / n:.2%}"
+            )
+        else:
+            print("No native camera samples in the selected checks.")
+        return
     for key, value in totals.items():
         base = "masked" if key in ("masked_match", "masked_cast") else "samples"
         if key in ("pairs", "ray_flip", "game_flip", "together", "opposite"):

@@ -24,7 +24,7 @@ def test_cut_light(root):
 
     parser = replay_scene.argparse.ArgumentParser()
     replay_scene.add_cut_options(parser, parser.add_mutually_exclusive_group())
-    for opt in ("--lamp-cuts", "--night-cuts", "--place-cuts", "--switch-cuts"):
+    for opt in ("--lamp-cuts", "--night-cuts", "--place-cuts", "--switch-cuts", "--moving-cuts"):
         args = parser.parse_args([opt, "8", "--cut-seed", "123"])
         replay_scene.check_cut_options(parser, args)
         assert (args.cut_option, args.cut_count, args.cut_seed) == (opt, 8, 123)
@@ -32,6 +32,7 @@ def test_cut_light(root):
         "--lamp-cuts 0",
         "--cut-seed 1",
         "--place-cuts 3 --lamp-cuts 3",
+        "--moving-cuts 6 --switch-cuts 2",
         "--lamp-cuts 3 --cut-seed -1",
     ):
         with contextlib.redirect_stderr(io.StringIO()):
@@ -56,7 +57,21 @@ def test_cut_light(root):
         return cut_light.load(path)
 
     base = read("base.bin", header + data.tobytes())
+    moving = read("moving.bin", b"CUT2 moving 32 2 2 60 2 3 17\n" + np.repeat(data[..., None], 4, axis=-1).tobytes())
+    assert moving.kind == "moving" and moving.seed == 17
+    np.testing.assert_array_equal(moving.shots, base.shots)
     assert base.steady.tolist() == [[True, True], [False, False]]
+    # Include the flickering tile (mean 1.5) but ignore the one black in the control.
+    data[2, 4:12, 1, 0] = 500
+    whole, thirds = cut_light.whole_light(read("whole.bin", header + data.tobytes()))
+    data[2, 4:12, 1, 0] = 0
+    assert whole.shape == (3, 5) and thirds.shape == (3, 5, 3)
+    np.testing.assert_allclose(whole[:, 2], [1, 1, 1 - 0.6 / 3.5])
+    np.testing.assert_allclose(thirds[0, -1], [0, 0.75 / 3.5, 0])
+    np.testing.assert_allclose(whole, 1 + thirds.sum(axis=2))
+    with contextlib.redirect_stdout(io.StringIO()) as output:
+        cut_light.whole_report(base)
+    assert "0.94286" in output.getvalue()
     data[:2, ::2, 0, 1] = 3
     trial = read("trial.bin", header + data.tobytes())
     assert not trial.steady[0, 1]

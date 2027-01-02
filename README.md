@@ -9,11 +9,15 @@ while the game loads new areas. The game's own lighting stays as it is.
 Use **ReShade 6.9.1 with full add-on support**. The [setup guide](Combined/INSTALL.txt) covers settings and removal.
 0.3.0 is a private candidate.
 
-## A note on the path tracing build
+## Lighting preview in development
 
-**Ray tracing and path tracing are not in the release.** They work, but side by side they do not look better enough
-for the frame rate they cost. The source stays here, in [RayTracing](RayTracing), with its
-[setup](RayTracing/docs/setup.txt) and [test results](RayTracing/docs/state.md). The
+The separate six-part build adds ray tracing and path tracing. It requires NVIDIA RTX hardware,
+DLSS Ray Reconstruction and NPC Motion for traced lighting. For a lighter setup, choose **Use shadows and AO only**
+in the lighting panel. The five-part Combined candidate above keeps the game's lighting.
+
+The [0.1 roadmap](RayTracing/docs/roadmap.md) tracks vegetation, scene transitions, performance
+and playthrough testing. See the [setup guide](RayTracing/docs/setup.txt) for hardware limits and
+earlier benchmarks, and the [test notes](RayTracing/docs/lighting-tests.md) for individual scenes. The
 [older experiment on Nexus](https://www.nexusmods.com/finalfantasy7rebirth/mods/2627)
 is for reproducing issues. Avoid that build for playthroughs.
 

@@ -10,6 +10,10 @@
 // behind, and light passes there too: a cabin's portholes are holes in its lining, with the hull's one-sided skin whole
 // behind them. Instances say which (draw_geometry.hlsl, kBothSides): sets and props, never the level or people.
 static const uint kAsDrawn = RAY_FLAG_CULL_BACK_FACING_TRIANGLES;
+#ifdef FF7RT_FOLIAGE_FIT
+#include "lighting/leaf_keep.hlsli"
+#endif
+
 
 // Traces `ray` in the scene's instances that `mask` selects with `query` (its flags say what it keeps: the nearest hit,
 // or the first for a shadow ray); a candidate on a masked surface is committed where its mask keeps it. The query's
@@ -34,7 +38,8 @@ void TraceScene(inout Query query, RayDesc ray, uint mask, uint faces = kAsDrawn
 static const uint kOneSided = 0x80;  // InstanceMask bit of what is met from its front alone (draws.hpp)
 static const float kOpening = 18, kLiningWithin = 60, kHullWithin = 600;  // cm
 
-bool ShutBeside(float3 at, float3 back, float reach) {
+// 0 open, 1 shut, 2 a back beyond the receiver which needs the opposite side to confirm it.
+uint ShutBeside(float3 at, float3 back, float reach, bool check_lining) {
   RayDesc r;
   r.Origin = at;
   r.Direction = back;
@@ -44,22 +49,60 @@ bool ShutBeside(float3 at, float3 back, float reach) {
   RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> lining;
   lining.TraceRayInline(Scene, RAY_FLAG_CULL_FRONT_FACING_TRIANGLES, 0x04u, r);  // kDynamic
   lining.Proceed();
-  if (lining.CommittedStatus() == COMMITTED_TRIANGLE_HIT) return true;
-  r.TMax = reach;
+  if (lining.CommittedStatus() == COMMITTED_TRIANGLE_HIT) return 1;
+  r.TMax = check_lining ? reach + (2 * kOpening - 4) : reach;
   // (Where the hull curves the ray may start outside it, and meets its front first.)
   [loop] for (uint i = 0; i < 2; ++i) {
     RayQuery<RAY_FLAG_CULL_NON_OPAQUE> q;
     q.TraceRayInline(Scene, RAY_FLAG_NONE, kOneSided, r);
     q.Proceed();
-    if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return false;
-    if (!q.CommittedTriangleFrontFace()) return true;
-    if (q.CommittedRayT() > 2 * kOpening) return false;
+    if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return 0;
+    if (!q.CommittedTriangleFrontFace()) return q.CommittedRayT() <= reach ? 1 : 2;
+    if (q.CommittedRayT() > 2 * kOpening) return 0;
     r.TMin = q.CommittedRayT() + 0.01;
   }
-  return false;
+  return 0;
 }
 
-bool ThroughCrack(RayDesc ray, uint mask, float met = 1e30) {
+// A seam may run right along the receiver. Look for one continuous lining on the two sides of the ray,
+// near the receiver itself. A distant window edge can close the same two long rays.
+bool LiningAcross(RayDesc r, float3 offset, float reach, uint2 hull) {
+  r.Origin += offset;
+  RayQuery<RAY_FLAG_CULL_NON_OPAQUE | RAY_FLAG_CULL_FRONT_FACING_TRIANGLES> side;
+  side.TraceRayInline(Scene, RAY_FLAG_NONE, kOneSided, r);
+  side.Proceed();
+  if (side.CommittedStatus() != COMMITTED_TRIANGLE_HIT || side.CommittedInstanceIndex() != hull.x ||
+      side.CommittedGeometryIndex() == hull.y) return false;
+  const uint lining = side.CommittedGeometryIndex();
+  const float a = side.CommittedRayT() - reach;
+  r.Origin -= 2 * offset;
+  side.TraceRayInline(Scene, RAY_FLAG_NONE, kOneSided, r);
+  side.Proceed();
+  if (side.CommittedStatus() != COMMITTED_TRIANGLE_HIT || side.CommittedInstanceIndex() != hull.x ||
+      side.CommittedGeometryIndex() != lining) return false;
+  const float b = side.CommittedRayT() - reach;
+  // The two sides straddle the receiver. Their midpoint is within half the lateral offset of it.
+  return a * b <= 0 && abs(a + b) <= kOpening;
+}
+
+bool ShutAcross(RayDesc ray, float t, float3 at, float3 offset, uint2 hull, bool check_lining) {
+  const uint left = ShutBeside(at + offset, -ray.Direction, t + 4, check_lining);
+  if (left == 0) return false;
+  const uint right = ShutBeside(at - offset, -ray.Direction, t + 4, check_lining);
+  if (right == 0) return false;
+  if (!check_lining || (left == 1 && right == 1)) return true;
+
+  const float reach = min(t - 0.5, 2 * kOpening);
+  if (reach <= 0) return false;
+  RayDesc r;
+  r.Origin = ray.Origin + reach * ray.Direction;
+  r.Direction = -ray.Direction;
+  r.TMin = 0;
+  r.TMax = reach + 2 * kOpening;
+  return LiningAcross(r, offset, reach, hull);
+}
+
+bool ThroughCrack(RayDesc ray, uint mask, float met = 1e30, bool check_lining = false) {
   ray.TMax = min(min(ray.TMax, met - 0.01), kHullWithin);
   if (mask == 0x02u || !(ray.TMax > ray.TMin)) return false;  // (kStatic: the level is met from both sides)
   RayQuery<RAY_FLAG_CULL_NON_OPAQUE> q;
@@ -69,9 +112,8 @@ bool ThroughCrack(RayDesc ray, uint mask, float met = 1e30) {
   const float t = q.CommittedRayT();
   const float3 d = ray.Direction, at = ray.Origin + d * (t - 0.5);
   const float3 a = normalize(cross(d, abs(d.z) < 0.7 ? float3(0, 0, 1) : float3(1, 0, 0))) * kOpening, b = cross(d, a);
-  const float reach = t + 4;  // a little past the start: a floor's underside just over it
-  return (ShutBeside(at + a, -d, reach) && ShutBeside(at - a, -d, reach)) ||
-         (ShutBeside(at + b, -d, reach) && ShutBeside(at - b, -d, reach));
+  const uint2 hull = uint2(q.CommittedInstanceIndex(), q.CommittedGeometryIndex());
+  return ShutAcross(ray, t, at, a, hull, check_lining) || ShutAcross(ray, t, at, b, hull, check_lining);
 }
 
 // The nearest opaque face of the level that `ray` meets from its front; false where there is none. (Its instances are met
@@ -124,7 +166,11 @@ float NearPlaneAlong(float3 direction) {
 }
 
 template <typename Query>
-uint TraceSceneAsSeen(inout Query query, RayDesc ray, float seen, out uint first_passed, out float first_passed_t) {
+uint TraceSceneAsSeen(inout Query query, RayDesc ray, float seen, out uint first_passed, out float first_passed_t,
+                      uint2 pixel=0, float device_z=0) {
+#ifdef FF7RT_FOLIAGE_FIT
+  uint foliage=0;
+#endif
   uint passed = 0;
   first_passed = 0xFFFFFFFFu;
   first_passed_t = 0;
@@ -138,8 +184,12 @@ uint TraceSceneAsSeen(inout Query query, RayDesc ray, float seen, out uint first
     query.TraceRayInline(Scene, RAY_FLAG_NONE, 0x02u, nearer);  // kStatic
     while (query.Proceed()) {  // a cut-out surface's candidate is never committed: the ray goes on past it
       if (query.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE && query.CandidateTriangleRayT() < cut_t &&
+#ifdef FF7RT_FOLIAGE_FIT
+          LeafKeep(query,pixel,device_z,0,false,environment_instances,foliage)) {
+#else
           EnvironmentKeeps(query.CandidateInstanceID(), query.CandidateGeometryIndex(), query.CandidatePrimitiveIndex(),
                            query.CandidateTriangleBarycentrics())) {
+#endif
         cut_t = query.CandidateTriangleRayT();
         cut_instance = query.CandidateInstanceIndex();
       }
@@ -164,7 +214,11 @@ uint TraceSceneAsSeen(inout Query query, RayDesc ray, float seen, out uint first
   }
   if (in_the_way) return passed;
   ray.TMin = max(ray.TMin, nearer.TMax);
+#ifdef FF7RT_FOLIAGE_FIT
+  LeafTrace(query,ray,0xff,pixel,device_z,0,false,environment_instances,foliage);
+#else
   TraceScene(query, ray, 0xFF);
+#endif
   return passed;
 }
 

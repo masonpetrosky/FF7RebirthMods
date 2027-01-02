@@ -54,6 +54,8 @@ static const uint kBouncePointFixed = 256;  // bounce_flags (tests, bounce_test 
 // The share of the rays asking for a cell that make their hit its point (BounceLight).
 static const float kBouncePointShare = 1.0 / 32;
 static const float kBounceMaxSamples = 1024;
+// Before a cell has light, its first two watch words hold the sum and count of first hits' sun cosines.
+static const uint kFacingScale = 4096;
 static const uint kBounceAnewSamples = 4;  // rays a cell where a cut has it begin again (2 save 0.4 ms, 8 cost 1.3)
 static const uint kBounceKeepFrames = 64;
 static const uint kBounceForgetFrames = 4096;  // (under the 16-bit clock's turn)
@@ -174,6 +176,7 @@ uint BounceSlot(uint bucket, uint key, float3 world, float3 normal, out bool fou
   // none either, as it would once the slot is given.
   State.Store2(kBounceLightAt + (first + stalest) * 8, uint2(0, 0));
   State.Store2(kBounceNextAt + (first + stalest) * 8, uint2(0, 0));
+  State.Store2(kBounceWatchAt + (first + stalest) * 12, 0);
   State.Store2(kBounceEmissiveAt + (first + stalest) * 8, uint2(0, 0));
   DeviceMemoryBarrier();
   uint held;
@@ -219,8 +222,9 @@ float3 BounceEmissiveReadOnly(float3 hit, float3 normal, inout uint state) {
 // (the cell claimed for the update). `emissive` always receives any injected outgoing emissive radiance on a found cell.
 // g_day: the day's share of the light.
 // Without `claim` (the update's own rays always) the cell is only read: none claimed, none marked asked.
-bool BounceLight(float3 hit, float3 normal, inout uint state, out float3 light, out float3 emissive,
-                 bool claim = true) {
+bool BounceLookup(float3 hit, float3 normal, inout uint state, out float3 light, out float3 emissive,
+                  bool claim, out uint claimed) {
+  claimed = ~0u;
   light = 0;
   emissive = 0;
   const float3 camera = ViewRows[FF7RT_ROW_TRANSLATED_WORLD_CAMERA_ORIGIN].xyz;
@@ -235,6 +239,7 @@ bool BounceLight(float3 hit, float3 normal, inout uint state, out float3 light, 
     // Advance the ray's stream independently of who won the first claim.
     const bool refresh = (bounce_flags & kBouncePointFixed) == 0 && Random(state) < kBouncePointShare;
     slot = BounceSlot(bucket, key, world, normal, found);
+    claimed = slot;
     if (slot == ~0u) return false;
     if ((bounce_flags & kBouncePointFixed) == 0 && (refresh || (State.Load(kBounceLightAt + slot * 8 + 4) & 0x3F0000u) == 0)) {
       // Discard contenders already beaten at the time of the offer. On a
@@ -273,5 +278,11 @@ bool BounceLight(float3 hit, float3 normal, inout uint state, out float3 light, 
   light = v.rgb;
   g_day = 1 - free;
   return true;
+}
+
+bool BounceLight(float3 hit, float3 normal, inout uint state, out float3 light, out float3 emissive,
+                 bool claim = true) {
+  uint unused;
+  return BounceLookup(hit, normal, state, light, emissive, claim, unused);
 }
 

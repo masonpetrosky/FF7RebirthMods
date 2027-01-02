@@ -234,6 +234,7 @@ std::atomic<bool> g_last_uir_sent{false};
 bool g_last_uir_rejected = false;
 bool g_accepted = false;
 sl::DLSSGOptions g_accepted_options{};
+uint32_t g_accepted_view{};
 bool g_seen_options = false;
 #ifdef FF7_MARKER_TRIAL
 uint64_t g_trial_epoch = 0;
@@ -685,10 +686,19 @@ sl::Result DLSSGSetOptionsHook(const sl::ViewportHandle& vp, const sl::DLSSGOpti
     if (result != sl::Result::eWarnOutOfVRAM) return false;
     std::lock_guard lock(g_state_mutex);
     const auto& last = g_accepted_options;
-    return g_accepted && last.mode == request.mode && last.flags == request.flags &&
+    // An old acceptance cannot establish that the new viewport or new input formats work.
+    // Compare fields, since caller-owned options can contain uninitialised padding.
+    return g_accepted && g_accepted_view == vp.value && last.mode == request.mode && last.flags == request.flags &&
            last.structVersion == request.structVersion && last.numFramesToGenerate == request.numFramesToGenerate &&
            last.dynamicTargetFrameRate == request.dynamicTargetFrameRate &&
-           last.enableUserInterfaceRecomposition == request.enableUserInterfaceRecomposition;
+           last.enableUserInterfaceRecomposition == request.enableUserInterfaceRecomposition &&
+           last.dynamicResWidth == request.dynamicResWidth && last.dynamicResHeight == request.dynamicResHeight &&
+           last.numBackBuffers == request.numBackBuffers && last.mvecDepthWidth == request.mvecDepthWidth &&
+           last.mvecDepthHeight == request.mvecDepthHeight && last.colorWidth == request.colorWidth &&
+           last.colorHeight == request.colorHeight && last.colorBufferFormat == request.colorBufferFormat &&
+           last.mvecBufferFormat == request.mvecBufferFormat && last.depthBufferFormat == request.depthBufferFormat &&
+           last.hudLessBufferFormat == request.hudLessBufferFormat && last.uiBufferFormat == request.uiBufferFormat &&
+           last.queueParallelismMode == request.queueParallelismMode;
   };
   sl::Result dynamic_result = sl::Result::eOk;
   // The game repeats its FG options each frame while enabled. Probe once on entry and
@@ -763,7 +773,10 @@ sl::Result DLSSGSetOptionsHook(const sl::ViewportHandle& vp, const sl::DLSSGOpti
 #endif
     g_seen_options = true;
     g_accepted = !rejected && (retained || result == sl::Result::eOk);
-    if (g_accepted) g_accepted_options = opt;
+    if (g_accepted) {
+      g_accepted_view = vp.value;
+      g_accepted_options = opt;
+    }
     g_last_mode = static_cast<uint32_t>(opt.mode);
     g_last_num_gen = opt.numFramesToGenerate;
     g_last_opt_ver = in_opt.structVersion;

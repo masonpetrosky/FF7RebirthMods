@@ -128,6 +128,8 @@ struct Manager::Impl {
 
   bool Initialize(ID3D12Device* device, const Settings& settings, std::string* error);
   void Shutdown();
+  bool InitializeFoliage(ID3D12Device* device, std::string* error);
+  void ReleaseFoliage();
   bool AtChainDispatch(ID3D12GraphicsCommandList* list, ListWork* work, const survey::GameBindings& game);
   void AtBaseDispatch(ListWork* work, const survey::GameBindings& game, ID3D12DescriptorHeap* heap,
                       const DepthInfo& depth);
@@ -853,6 +855,21 @@ struct Manager::Impl {
     uint64_t completed_order = 0, builds = 0, refits = 0;
   };
   PalmRegion palm_[kSceneRegions]{};
+  struct FoliageRegion {
+    Range soup, records, blas, scratch, placements;
+    uint32_t built = 0;  // only refit topology already completed in this scene region
+  };
+  FoliageRegion foliage_[kSceneRegions]{};
+  ID3D12RootSignature* foliage_stage_root_ = nullptr;
+  ID3D12RootSignature* foliage_root_ = nullptr;
+  ID3D12PipelineState* foliage_stage_ = nullptr;
+  ID3D12PipelineState* foliage_publish_ = nullptr;
+  ID3D12PipelineState* foliage_select_ = nullptr;
+  ID3D12PipelineState* foliage_pose_ = nullptr;
+  Range foliage_cache_{};
+  uint32_t foliage_ready_ = 0, foliage_strides_[4] = {};
+  uint32_t foliage_scratch_[4] = {};
+  uint64_t foliage_report_ = 0;
   ID3D12RootSignature* pose_root_ = nullptr;
   ID3D12PipelineState* pose_pso_ = nullptr;
   uint64_t pose_report_ = 0;

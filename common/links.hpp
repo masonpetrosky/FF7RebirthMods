@@ -79,6 +79,8 @@ using BeforeMotionBlurFn = void* (*)(void* list, void* color);
 // The acquire form transfers one COM reference on success.
 using AcquireBeforeMotionBlurFn = void* (*)(void* list, void* color);
 using MotionBlurFn = bool (*)(void* list, void* picture, unsigned width, unsigned height);
+// After successful reconstruction and any blur, with the whole picture still in UNORDERED_ACCESS.
+using ReconstructedGlareFn = void (*)(void* list, void* picture, unsigned width, unsigned height);
 // Ray Tracing: a look at the finished scene colour, its light times `pre_exposure`, and the scene's depth (both
 // readable by a compute shader, width x height from their corner), for the light of a sky that no sun tells of. NPC
 // Motion calls it on the command list just before each evaluation of Ray Reconstruction. The list's compute state is
@@ -200,12 +202,25 @@ inline Link<AcquireBeforeMotionBlurFn>& AcquireBeforeMotionBlur() {
   return link;
 }
 
+inline Link<ReconstructedGlareFn>& ReconstructedGlare() {
+  static Link<ReconstructedGlareFn> link{L"FF7RebirthRayTracing.addon64", "FF7RT_ReconstructedGlare"};
+  return link;
+}
+
 inline Link<MotionBlurFn>& MotionBlur() {
   static Link<MotionBlurFn> link{L"FF7RebirthRayTracing.addon64", "FF7RT_MotionBlur"};
   return link;
 }
 
 // The caller owns one reference to the returned texture, never to the scene.
+// A zero cutoff means the visible shader still dithers. Only the combined
+// renderer uses the live value, so an absent link retains the ordinary mask.
+using SceneryCutoffFn = float (*)();
+inline Link<SceneryCutoffFn>& SceneryCutoff() {
+  static Link<SceneryCutoffFn> link{L"FF7RebirthVegetationAndHairFix.addon64", "FF7VH_SceneryCutoff"};
+  return link;
+}
+
 inline Link<ColorBeforeSoftEdgesFn>& AcquireColorBeforeSoftEdges() {
   static Link<ColorBeforeSoftEdgesFn> link{L"FF7RebirthVegetationAndHairFix.addon64",
                                            "FF7VH_AcquireColorBeforeSoftEdges"};

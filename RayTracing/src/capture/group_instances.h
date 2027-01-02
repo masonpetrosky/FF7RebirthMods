@@ -8,6 +8,9 @@
 // their byte offset in our copies, its first prefab entry, its prefabs, its origin (three floats). Behind the room for
 // all of them the prefab entries, 32 bytes each: its BLAS (two words, 0: none), its first mesh record, its meshes, its
 // bounding sphere's centre (three floats, the prefab's space) and the square of its reach (FF7RT_REACH_FOREVER).
+// For the verified Gongaga blade only, bit 31 of the mesh count tags a single mesh and the low bits give
+// its MeshInfo byte offset in Copies. Three alternatives follow the group's last real prefab. The first
+// alternative's unused centre.x carries the culling scale. Only Place can select these private entries.
 #define FF7RT_GROUPS 1024
 #define FF7RT_GROUP_BYTES 32
 #define FF7RT_PREFABS_AT (FF7RT_GROUPS * FF7RT_GROUP_BYTES)

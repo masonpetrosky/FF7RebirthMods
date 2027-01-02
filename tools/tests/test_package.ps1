@@ -70,6 +70,40 @@ $lighting = @(& $resolve -Mod Combined -Lighting)
 if ($regular.Name -contains 'RayTracing' -or $lighting.Name -notcontains 'RayTracing' -or
     ($regular | Where-Object Dxc -eq '1').Name -join ',' -ne 'NpcMotion,VegetationAndHairFix' -or
     ($regular | Where-Object Dlss -eq '1').Name -join ',' -ne 'NpcMotion') { throw 'Unexpected package inputs.' }
+
+# A profile with the right hotkeys and mode can still contain settings left behind by a test session.
+$check = "$PSScriptRoot/../check_combined_defaults.ps1"
+$settings = @{ FF7RebirthMods = @{ ImportedOldInis = '1' } }
+foreach ($part in $lighting) {
+  $header, $body = Get-Content -LiteralPath "$PSScriptRoot/../../$($part.Ini)"
+  $values = ConvertFrom-StringData (($body | Where-Object { $_ -match '^\s*\w+\s*=' }) -join [Environment]::NewLine)
+  $values.Add('Load', '1')
+  if ($part.Name -eq 'VegetationAndHairFix') { $values.Add('ImportedOldSettings', '1') }
+  $settings.Add($header.Trim('[]'), $values)
+}
+& $check -Settings $settings -Lighting
+function Test-ChangedProfile([string]$Section, [string]$Key, [string]$Value, [switch]$Missing) {
+  $values = $settings[$Section]
+  $had = $values.ContainsKey($Key)
+  $old = $values[$Key]
+  if ($Missing) { $values.Remove($Key) } else { $values[$Key] = $Value }
+  try {
+    & $check -Settings $settings -Lighting
+    throw "Accepted a contaminated profile at $Section/$Key."
+  } catch {
+    if ($_.Exception.Message -notlike "Unexpected *$Section/$Key.") { throw }
+  } finally {
+    if ($had) { $values[$Key] = $old } else { $values.Remove($Key) }
+  }
+}
+Test-ChangedProfile FF7RebirthRayTracing DumpFolder captures
+Test-ChangedProfile VegetationAndHairFix SoftEdgesShader test.dxil
+Test-ChangedProfile FF7RebirthRayTracing LogSeconds 1
+Test-ChangedProfile FF7RebirthRayTracing SkipGamePasses -Missing
+Test-ChangedProfile VegetationAndHairFix Threshold 0.50
+$settings.Remove('FF7RebirthRayTracing')
+& $check -Settings $settings
+
 # Invalid tags must fail before starting a build or changing dist.
 foreach ($tag in '9999.1.0', '9999.1.0-rc1') {
   Push-Location
@@ -79,5 +113,24 @@ foreach ($tag in '9999.1.0', '9999.1.0-rc1') {
   } catch {
     if ($_.Exception.Message -notlike 'Release tag version * disagrees with Combined project version *') { throw }
   } finally { Pop-Location }
+}
+# The lighting series shares a file name with Combined. Only its tag selects the lighting ZIP.
+$prepare = "$PSScriptRoot/../lighting_release.ps1"
+$series = (Get-Content -LiteralPath "$PSScriptRoot/../../Combined/lighting-version.txt" -Raw).Trim()
+foreach ($version in $series, "$series-rc.12") {
+  $plan = & $prepare -Plan -Tag "CombinedLighting-v$version"
+  if ($plan.Version -cne $version -or $plan.Binary -cne 'build/CombinedLighting/FF7RebirthMods.addon64' -or
+      $plan.Guide -cne 'RayTracing/docs/setup.txt' -or $plan.Archive -cne "dist/FF7RebirthModsLighting-v$version.zip" -or
+      $plan.Notes -cne "dist/FF7RebirthModsLighting-v$version.md") { throw 'Wrong lighting release inputs.' }
+}
+foreach ($tag in "Combined-v$series", "RayTracing-v$series", 'CombinedLighting-v9999.0.0',
+    "CombinedLighting-v$series-exp1", "CombinedLighting-v$series-rc.0", "CombinedLighting-v$series/extra",
+    "combinedlighting-v$series", ("CombinedLighting-v$series" + [char]10)) {
+  try {
+    & $prepare -Tag $tag -Plan
+    throw 'Unexpected lighting tag accepted.'
+  } catch {
+    if ($_.Exception.Message -notlike 'Expected CombinedLighting-v*') { throw }
+  }
 }
 Write-Host 'ZIP validation and package selection tests passed'

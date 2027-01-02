@@ -408,10 +408,11 @@ def main():
         commands = archive_commands(root, args.log.resolve(), commands)
         print("No counterpart:", *(k for k, v in ARCHIVE_REPLAYS.items() if v is None))
     if args.cut_option:
+        moving = args.cut_option == "--moving-cuts"
         key, cmd = scene_test(
             root,
             args.log.resolve(),
-            "kalm",
+            "face" if moving else "kalm",
             "cuts",
             "player",
             args.cut_option,
@@ -419,6 +420,9 @@ def main():
             "--cut-seed",
             str(args.cut_seed),
         )
+        if moving:
+            cmd.extend(["--environment", root / "kalm"])
+            gpu[key] = cmd
         commands = {key: cmd}
     if args.player_profile or args.player_noise:
         # Keep exactly the geometry and materials of the corresponding validation run.

@@ -16,8 +16,10 @@
 #include "addon/addon_bindings.hpp"
 #include "addon/addon_runtime.hpp"
 #include "addon/device_startup.hpp"
+#include "addon/leaf_events.hpp"
 #include "atmosphere/shown_sky.hpp"
 #include "build_info.h"
+#include "capture/native_leaf.hpp"
 #include "common/adapter.hpp"
 #include "common/addon.hpp"
 #include "common/links.hpp"
@@ -27,6 +29,7 @@
 #include "gpu/frame_spikes.hpp"
 #include "gpu/gpu_crash.hpp"
 #include "reconstruction/blur_guide.hpp"
+#include "reconstruction/glare.hpp"
 #include "reconstruction/motion_blur.hpp"
 #include "reconstruction/sss_guide.hpp"
 
@@ -374,6 +377,7 @@ void OnDestroyDevice(device* dev) {
     ff7rt::blur_guide::Shutdown();
     g_motion_blur_ready = false;
     ff7rt::motion_blur::Shutdown();
+    ff7rt::glare::Shutdown();
     g_file_writer.Stop();
   });
 }
@@ -658,13 +662,17 @@ void OnPresent(command_queue* queue, swapchain* sc, const rect*, const rect*, ui
   ff7rt::direct_light::Tick();
   ff7rt::reflections::Tick();
   ff7rt::water::Tick();
+  if (g_runtime.capture.native_vegetation) {
+    auto read = ff7r::links::SceneryCutoff().fn;
+    leaf::cutoff.store(read ? read() : 0.0f);
+  }
   ff7rt::probes::Tick();
   ApplyKeys();
   {
     const Timer timer(kCbPresent);
     if (g_manager_ready) {
       float direction[3] = {};
-      if (g_runtime.capture.caster_image) {
+      if (g_runtime.capture.caster_image || g_runtime.capture.vegetation_image) {
         const auto latest_sun = g_activity.Sun();
         if (latest_sun.seen &&
             g_presents.load(std::memory_order_relaxed) - latest_sun.last_present <= lighting::kPresentsLately)
@@ -688,6 +696,9 @@ void SceneOnForOurs() {
   SceneOnForOursImpl();
 }
 
+bool LightingStarting() {
+  return g_startup.Starting();
+}
 }  // namespace ff7rt::addon
 
 using namespace ff7rt::addon;
@@ -807,6 +818,16 @@ extern "C" __declspec(dllexport) bool FF7RT_MotionBlur(void* list, void* picture
   return true;
 }
 static_assert(std::is_same_v<decltype(&FF7RT_MotionBlur), ff7r::links::MotionBlurFn>);
+
+extern "C" __declspec(dllexport) void FF7RT_ReconstructedGlare(void* list, void* picture, unsigned width,
+                                                               unsigned height) {
+  if (!GiOn() || !g_gi_ready) return;
+  std::string error;
+  ff7rt::glare::Prepare(static_cast<ID3D12GraphicsCommandList*>(list), static_cast<ID3D12Resource*>(picture), width,
+                        height, g_presents.load(std::memory_order_relaxed), &error);
+  if (!error.empty()) g_part.Log(reshade::log::level::warning, "Using the game's original glare input. " + error);
+}
+static_assert(std::is_same_v<decltype(&FF7RT_ReconstructedGlare), ff7r::links::ReconstructedGlareFn>);
 
 // The finished colour and the scene's depth, for the light of a sky without a sun (shown_sky.hpp).
 extern "C" __declspec(dllexport) void FF7RT_SceneShown(void* list, void* color, void* depth, unsigned width,
@@ -943,6 +964,12 @@ void Load(HMODULE) {
   ff7r::Layouts::RegisterEvents();
   reshade::register_event<reshade::addon_event::create_device>(OnCreateDevice);
   reshade::register_event<reshade::addon_event::init_device>(OnInitDevice);
+  if (g_runtime.capture.native_vegetation) {
+    reshade::register_event<reshade::addon_event::init_device>(ff7rt::leaf::Mirror::Attach);
+    reshade::register_event<reshade::addon_event::destroy_device>(ff7rt::leaf::Mirror::Detach);
+    reshade::register_event<reshade::addon_event::update_descriptor_tables>(ff7rt::leaf::Mirror::Writes);
+    reshade::register_event<reshade::addon_event::copy_descriptor_tables>(ff7rt::leaf::Mirror::Copies);
+  }
   reshade::register_event<reshade::addon_event::destroy_device>(OnDestroyDevice);
   reshade::register_event<reshade::addon_event::init_pipeline_layout>(OnInitPipelineLayout);
   reshade::register_event<reshade::addon_event::destroy_pipeline_layout>(OnDestroyPipelineLayout);
@@ -981,6 +1008,12 @@ void Unload() {
   if (g_session_off) return;  // (its one event goes with the add-on)
   reshade::unregister_event<reshade::addon_event::create_device>(OnCreateDevice);
   reshade::unregister_event<reshade::addon_event::init_device>(OnInitDevice);
+  if (g_runtime.capture.native_vegetation) {
+    reshade::unregister_event<reshade::addon_event::init_device>(ff7rt::leaf::Mirror::Attach);
+    reshade::unregister_event<reshade::addon_event::destroy_device>(ff7rt::leaf::Mirror::Detach);
+    reshade::unregister_event<reshade::addon_event::update_descriptor_tables>(ff7rt::leaf::Mirror::Writes);
+    reshade::unregister_event<reshade::addon_event::copy_descriptor_tables>(ff7rt::leaf::Mirror::Copies);
+  }
   reshade::unregister_event<reshade::addon_event::destroy_device>(OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::init_pipeline_layout>(OnInitPipelineLayout);
   reshade::unregister_event<reshade::addon_event::destroy_pipeline_layout>(OnDestroyPipelineLayout);
@@ -1026,6 +1059,7 @@ void Link() {
   ff7r::links::BeforeMotionBlur().fn = &FF7RT_BeforeMotionBlur;
   ff7r::links::AcquireBeforeMotionBlur().fn = &FF7RT_AcquireBeforeMotionBlur;
   ff7r::links::MotionBlur().fn = &FF7RT_MotionBlur;
+  ff7r::links::ReconstructedGlare().fn = &FF7RT_ReconstructedGlare;
 }
 
 }  // namespace

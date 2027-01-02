@@ -60,6 +60,7 @@ def run_checks():
         session_lighting.test_lighting_timing(root)
         session_timing.test_flight_fps(root)
         session_timing.test_flight_table(root)
+        session_timing.test_frame_delivery()
         session_timing.test_flight_hitches(root)
         session_timing.test_cpu_hitches(root)
         session_recordings.test_sdr_picture()

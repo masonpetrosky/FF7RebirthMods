@@ -21,6 +21,7 @@
 
 #include "gpu/compute.hpp"
 #include "lamps/lamp_marks.h"
+#include "player_measures.hpp"
 #include "probes_test.hpp"
 #include "textures.hpp"
 #include "water/reflections.hpp"
@@ -218,6 +219,11 @@ struct Series {
 }  // namespace
 
 void RunPlayerCuts(Context& ctx, uint32_t cuts, CutCase which) {
+  const bool moving = which == CutCase::kMoving;
+  if (moving && !ctx.moving_set) {
+    ctx.check(false, "the moving cut test needs a captured moving set");
+    return;
+  }
   const bool switching = which == CutCase::kSwitch;
   if ((which == CutCase::kLamps || which == CutCase::kNight || switching) && ctx.day_lamps.empty()) {
     ctx.check(false, "the cut to other lamps needs a capture with lamps");
@@ -234,6 +240,13 @@ void RunPlayerCuts(Context& ctx, uint32_t cuts, CutCase which) {
     return;
   }
   const uint32_t across = ctx.width / kTile, down = ctx.height / kTile;
+  // In the cabin even the walls are moving geometry. Few tiles meet the still-room noise criterion.
+  // Measure the whole picture and the same marked materials in each frame instead.
+  using Levels = std::array<double, kKinds>;
+  const auto kinds = moving ? MarkCutView(ctx) : std::vector<uint8_t>();
+  if (moving && kinds.empty()) return;
+  Levels totals[3]{};  // first frame, second frame, uncut
+  uint32_t observed[3]{};
   uint32_t clock = 71000 + ctx.pt_seed;
   ctx.frame += ctx.pt_seed;
   // CUT2 is a row-major grid of (Y, R, G, B) doubles per frame. Keep CUT1's per-pixel luminance calculation
@@ -317,10 +330,19 @@ void RunPlayerCuts(Context& ctx, uint32_t cuts, CutCase which) {
       std::memcpy(&count, ctx.gpu.Read(probes::StateBuffer(), 16, probes::kAskedAt).data(), sizeof(count));
       (since == 0 ? asked_probes : asked_later).push_back(count);
     }
+    if (moving && since < 2) {
+      uint32_t cells[2]{};
+      const auto header = ctx.gpu.Read(probes::StateBuffer(), 16, probes::kMovingAt);
+      if (header.size() < sizeof(cells)) return tiles;
+      std::memcpy(cells, header.data(), sizeof(cells));
+      ctx.check(cells[0] > 0 && cells[1] <= cells[0] && (cells[1] != 0) == (since == 0),
+                "cell preparation must cover the first frame only");
+    }
     const std::vector<uint8_t> output = sample.UavTexels(slot);
     if (output.size() < size_t{sample.width()} * ctx.height * 8) return tiles;
     tiles.assign(size_t{across} * down, 0.0);
     std::vector<double> color(save && recording.is_open() ? tiles.size() * 4 : 0);
+    std::vector<Levels> per_tile(moving && save && (since < 2 || since >= kFrames) ? tiles.size() : 0);
     std::vector<uint32_t> each(tiles.size());
     std::iota(each.begin(), each.end(), 0u);
     std::for_each(std::execution::par, each.begin(), each.end(), [&](uint32_t t) {
@@ -331,7 +353,9 @@ void RunPlayerCuts(Context& ctx, uint32_t cuts, CutCase which) {
           uint16_t half[4];
           std::memcpy(half, output.data() + (y * sample.width() + x) * 8, sizeof(half));
           const float r = test::HalfToFloat(half[0]), g = test::HalfToFloat(half[1]), b = test::HalfToFloat(half[2]);
-          sum += Luminance(r, g, b);
+          const double luma = Luminance(r, g, b);
+          sum += luma;
+          if (!per_tile.empty()) per_tile[t][kinds[y * ctx.width + x]] += luma;
           red += r;
           green += g;
           blue += b;
@@ -349,6 +373,12 @@ void RunPlayerCuts(Context& ctx, uint32_t cuts, CutCase which) {
       ctx.error = "nonfinite light in the cut replay";
       return Tiles{};
     }
+    if (!per_tile.empty()) {
+      const uint32_t at = std::min(since, 2u);
+      for (const auto& group : per_tile)
+        for (uint32_t k = 0; k < kKinds; ++k) totals[at][k] += group[k];
+      ++observed[at];
+    }
     if (!color.empty())
       recording.write(reinterpret_cast<const char*>(color.data()),
                       static_cast<std::streamsize>(color.size() * sizeof(double)));
@@ -357,7 +387,7 @@ void RunPlayerCuts(Context& ctx, uint32_t cuts, CutCase which) {
   probes::SetBounceCache(true, true);
   for (const Arm& arm : kArms) {
     if (which != CutCase::kAll) {
-      if (arm.mode != probes::IndirectMode::kPath || arm.elsewhere != (which == CutCase::kPlace)) continue;
+      if (arm.mode != probes::IndirectMode::kPath || arm.elsewhere != (which == CutCase::kPlace || moving)) continue;
       if ((arm.day_part == 2) != (which == CutCase::kNight || switching)) continue;
     }
     ctx.game_schedule.day_part = arm.day_part;
@@ -374,6 +404,7 @@ void RunPlayerCuts(Context& ctx, uint32_t cuts, CutCase which) {
       }
       if (which != CutCase::kAll && !ctx.images.empty()) {
         const std::string kind = switching                  ? (i == 0 ? "warm" : "blue")
+                                 : moving                   ? "moving"
                                  : which == CutCase::kPlace ? "place"
                                  : which == CutCase::kNight ? "night"
                                                             : "lamps";
@@ -420,7 +451,28 @@ void RunPlayerCuts(Context& ctx, uint32_t cuts, CutCase which) {
         s.recording.close();
         ctx.check(static_cast<bool>(s.recording), "could not finish writing the cut recording");
       }
-      s.Report(ctx, arm);
+      if (!moving) {
+        s.Report(ctx, arm);
+        continue;
+      }
+      Print("Moving set, after a cut", s.after);
+      if (!observed[2] || observed[0] != cuts || observed[1] != cuts) {
+        ctx.check(false, "missing moving-set frames");
+        break;
+      }
+      for (uint32_t f = 0; f < 3; ++f)
+        for (double& value : totals[f]) value /= observed[f];
+      const auto mean = [&](uint32_t f) { return std::accumulate(totals[f].begin(), totals[f].end(), 0.0); };
+      for (uint32_t f = 0; f < 2; ++f) {
+        const auto ratio = [&](Kind k) { return totals[f][k] / std::max(1e-9, totals[2][k]); };
+        const double level = mean(f) / std::max(1e-9, mean(2));
+        std::printf("Moving set frame %u of settled light: all %.4f, skin %.4f, hair %.4f, bright surfaces %.4f\n",
+                    f + 1, level, ratio(kSkin), ratio(kHair), ratio(kBright));
+        ctx.check(std::abs(level - 1) < 0.05, "moving-set light outside 5 percent of the settled picture");
+        ctx.check(std::abs(ratio(kSkin) - 1) < 0.10 && std::abs(ratio(kHair) - 1) < 0.10 &&
+                      std::abs(ratio(kBright) - 1) < 0.10,
+                  "moving-set skin, hair or bright surfaces outside 10 percent of settled light");
+      }
     }
   }
   std::printf(

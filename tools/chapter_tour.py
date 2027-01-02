@@ -4,7 +4,7 @@ tools/chapter_tour.py record FOLDER CHAPTER [--rounds 20] [--frames 1] [--settle
                              [--modes game,pt] [--also NAME:TOGGLES ...] [--ini KEY=VALUE ...]
 tools/chapter_tour.py opening FOLDER CHAPTER game|default|rt|pt [--cuts 6] [--frames 4] [--quality] [--set TOGGLE=VALUE]
                              [--addon BUILD] [--device-profile FILE]
-tools/chapter_tour.py specks FOLDER... --cut N [--step cuts] [--box X0,Y0,X1,Y1] [--squares SIZE]
+tools/chapter_tour.py specks FOLDER... --cut N [--step cuts] [--box X0,Y0,X1,Y1] [--squares SIZE] [--distinct] [--patches]
 tools/chapter_tour.py inn FOLDER... [--bevel] [--check-edge]
 tools/chapter_tour.py grain FOLDER... --out OUT.png [--worst 6]
 tools/chapter_tour.py dots FOLDER... --out OUT.png [--worst 6] [--game]
@@ -32,8 +32,14 @@ inn      Chapter 2 at 4K HDR. Follow the door groove in shot 5 and sample the ha
          --check-edge requires at least 32 presents and fails for any adjacent edge rise over 25%.
          This catches the delayed flash. Review gradual dimming and the hair separately.
 specks   bright spots on one present missing from the next, by film.py's rule (over 0.05 PQ). --squares in output
-         pixels also counts the two sets of squares away from their rims. The pixel count includes large flashes.
-         Brightness and peak difference are in PQ x 1000. Check the same view in cuts first.
+         pixels also reports spots, area, peak rise and mean nits away from the rims of each set of squares.
+         The means catch a shift across the floor even when the spot count improves. Pixel counts include large flashes.
+         --distinct groups consecutive identical PQ crops under the first present of each run. The two indices
+         show which presents were compared. An entirely repeated crop cannot tell us how the shot changed.
+         --patches adds mean nits in the box on both frames and the largest fading patch over 0.05 PQ. Include
+         diagonal neighbours. Report the top-left pixel of its bounding box in output coordinates and its area in
+         pixels. With five frames, compare the first and the largest signed departure with frame five in linear
+         light. Motion counts too. Peak difference is in PQ x 1000. Check the same view in cuts first.
 grain   what a small sheet hides: noise in hair and cloth, which the game's motion blur draws out into streaks across the
         strands (Cloud and Aerith turning in Chapter 10's plane, 2026-12-29: 28 and 23%, where clean pictures have 4 to
         16). In every 64-pixel square, the way its finest detail runs against that of the shapes round it; a picture's
@@ -237,26 +243,93 @@ def opening(args):
     return len(times) == total and film.cuts_of(args.folder, "cuts") == [i // args.frames + 1 for i in range(total)]
 
 
-def count_spots(pq, other, origin, squares=0):
-    """Count bright spots that disappear by the next present. On squares leave a small rim out of both samples."""
+def square_sides(x, y, squares):
+    """Label the two sets of test squares in output coordinates. Leave both 6-pixel rims out."""
+    if squares < 13:
+        raise ValueError("Squares must be wider than the two 6-pixel rims")
+    inside = (x % squares >= 6) & (x % squares < squares - 6) & (y % squares >= 6) & (y % squares < squares - 6)
+    return np.where(inside, (x // squares + y // squares) % 2, -1)
+
+
+def square_means(pq, origin, squares):
+    """Mean linear luminance on the same pixels as the split spot counts."""
+    from frame_capture import pq_decode_nits
+
+    y, x = np.ogrid[: pq.shape[0], : pq.shape[1]]
+    side = square_sides(x + origin[0], y + origin[1], squares)
+    light = pq_decode_nits(pq)
+    return [float(light[side == bit].mean()) if np.any(side == bit) else float("nan") for bit in (0, 1)]
+
+
+def disappearing(pq, other):
     from scipy import ndimage
 
-    x, y = origin
-    delta = pq - ndimage.maximum_filter(other, size=2 * film.SPECK_REACH + 1)
-    rows, cols = film.speck_tops(delta, 0.05)
-    result = [len(rows)]
+    return pq - ndimage.maximum_filter(other, size=2 * film.SPECK_REACH + 1)
+
+
+def largest_patch(delta, origin):
+    """Area and box origin of the largest connected change, including patches too large to count as dots."""
+    from scipy import ndimage
+
+    labels, count = ndimage.label(delta > 0.05, structure=np.ones((3, 3), dtype=bool))
+    if not count:
+        return 0, None
+    sizes = np.bincount(labels.ravel())[1:]
+    i = int(sizes.argmax())
+    rows, cols = ndimage.find_objects(labels == i + 1, max_label=1)[0]
+    return int(sizes[i]), (origin[0] + cols.start, origin[1] + rows.start)
+
+
+def count_spots(pq, other, origin, squares=0):
+    """Count bright spots that disappear by the next present. On squares leave a small rim out of both samples."""
+    return spot_counts(disappearing(pq, other), origin, squares)
+
+
+def spot_counts(delta, origin, squares):
+    # Locate connected spots before splitting. A square's rim must not cut a large patch into "spots".
+    tops = film.speck_tops(delta, 0.05)
+    spots = [len(tops[0])]
+    samples = [delta]
     if squares:
-        if squares < 13:
-            raise ValueError("Squares must be wider than the two 6-pixel rims")
-        yy, xx = y + rows, x + cols
-        inside = (xx % squares >= 6) & (xx % squares < squares - 6) & (yy % squares >= 6) & (yy % squares < squares - 6)
-        parity = (xx // squares + yy // squares) % 2
-        result.extend(int(np.sum(inside & (parity == bit))) for bit in (0, 1))
+        y, x = np.ogrid[: delta.shape[0], : delta.shape[1]]
+        side = square_sides(x + origin[0], y + origin[1], squares)
+        for bit in (0, 1):
+            spots.append(int(np.count_nonzero(side[tops] == bit)))
+            samples.append(delta[side == bit])
     # A blur can turn small dots into much brighter patches too large to qualify as spots.
-    return result, int(np.count_nonzero(delta > 0.05)), float(np.max(delta))
+    pixels = [int(np.count_nonzero(v > 0.05)) for v in samples]
+    peak = [float(np.max(v)) if v.size else float("nan") for v in samples]
+    bright = [int(np.count_nonzero(v > 0.10)) for v in samples]
+    return spots, pixels, peak, bright
+
+
+def distinct_frames(samples):
+    """Keep the first present of each run. Do not discard a genuine return to an earlier image."""
+    last = None
+    changed = False
+    for index, pq in samples:
+        if last is not None:
+            if np.array_equal(pq, last):
+                continue
+            changed = True
+        last = pq
+        yield index, pq
+    if not changed:
+        raise ValueError("No change of luminance in the selected crop")
+
+
+def cut_drift(levels):
+    """First and worst changes from frame five in percent. Keep the original present index and the sign."""
+    if len(levels) < 5 or levels[4][1] <= 0 or any(not np.isfinite(v) for _, v in levels[:5]):
+        return None
+    changes = [(i, 100 * (value / levels[4][1] - 1)) for i, value in levels[:4]]
+    index, worst = max(changes, key=lambda pair: abs(pair[1]))
+    return changes[0][1], index, worst
 
 
 def specks(args):
+    from frame_capture import pq_decode_nits
+
     reference = None
     for folder in args.folders:
         meta, raw, size, times, frames = burst(folder, args.step, args.cut)
@@ -269,18 +342,42 @@ def specks(args):
         x0, y0 = (meta.get("crop") or (0, 0))[:2]
         first = frames[0]
         print(f"{folder} cut {args.cut} at {times[first][1]}, box {box}")
-        print("  frame   PQ x1000   pixels >50   peak rise   spots" + ("    even     odd" if args.squares else ""))
-        last = None
-        for i in frames:
-            rgb = film.frame(meta, raw, size, i, box)
-            current = film.luminance_pq(rgb)
-            if last is not None:
-                scores, pixels, peak = count_spots(last, current, (x0 + x, y0 + y), args.squares)
-                print(
-                    f"  {i - first - 1:5}   {last.mean() * 1000:8.1f}   {pixels:10}   {peak * 1000:9.1f}"
-                    + "".join(f"{n:8}" for n in scores)
-                )
-            last = current
+        parity = "    even     odd" if args.squares else ""
+        nits = "    nits even      odd   next even      odd" if args.squares else ""
+        areas = "   px>50 even     odd  peak even     odd" if args.squares else ""
+        if args.patches:
+            areas += "  box nits     next    largest    x,y"
+        print(f"  frame   next   PQ x1000   pixels >50   peak rise   spots{parity}  px>100{parity}{nits}{areas}")
+        samples = ((i - first, film.luminance_pq(film.frame(meta, raw, size, i, box))) for i in frames)
+        means = []
+        for (prev, last), (index, current) in itertools.pairwise(distinct_frames(samples) if args.distinct else samples):
+            origin = (x0 + x, y0 + y)
+            delta = disappearing(last, current)
+            scores, pixels, peak, bright = spot_counts(delta, origin, args.squares)
+            levels = ""
+            if args.squares:
+                for pq in (last, current):
+                    even, odd = square_means(pq, origin, args.squares)
+                    levels += f"  {even:10.3f} {odd:8.3f}"
+                levels += f"  {pixels[1]:11}{pixels[2]:8}  {peak[1] * 1000:9.1f}{peak[2] * 1000:8.1f}"
+            if args.patches:
+                count, corner = largest_patch(delta, origin)
+                xy = f"{corner[0]},{corner[1]}" if corner else "-"
+                if not means:
+                    means.append((prev, float(pq_decode_nits(last).mean())))
+                means.append((index, float(pq_decode_nits(current).mean())))
+                levels += f"  {means[-2][1]:8.3f} {means[-1][1]:8.3f} {count:10}    {xy}"
+            print(
+                f"  {prev:5} {index:6}   {last.mean() * 1000:8.1f}   {pixels[0]:10}   {peak[0] * 1000:9.1f}"
+                + "".join(f"{n:8}" for n in scores + bright)
+                + levels
+            )
+        if (drift := cut_drift(means)) is not None:
+            start, where, worst = drift
+            print(
+                f"  Box brightness relative to frame five (present {means[4][0]}), first {start:+.2f}%,"
+                f" worst {worst:+.2f}% at present {where}"
+            )
     return True
 
 
@@ -663,6 +760,8 @@ def main():
     one.add_argument("--cut", type=int, required=True)
     one.add_argument("--box", default="")
     one.add_argument("--squares", type=int, default=0)
+    one.add_argument("--distinct", action="store_true")
+    one.add_argument("--patches", action="store_true")
     for name in ("sheet", "cuts"):
         one = commands.add_parser(name)
         one.add_argument("folder", type=Path)

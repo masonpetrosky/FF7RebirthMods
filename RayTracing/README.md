@@ -1,13 +1,16 @@
 # FF7 Rebirth ray tracing and path tracing
 
-Our lighting traces the scene the game streams in. It is not in [the release](../Combined)
-(2026-12-27: it did not look better enough for what it costs) and is being made into
-[a look of its own](docs/look.md), as if the game had been designed for path tracing.
-Every light has a source that is really there: the sun, the sky, lamps, fires and things that
-glow, also those just outside the camera's view. Lamps and fires light what is near them as
-strongly as they look, and daylight in a room is as bright as it is to eyes used to the room.
-Where no light reaches, it is dark. Nothing of the light that the game's artists baked in is
-used.
+The six-part Lighting preview traces the scene the game streams in.
+The [five-part Combined package](../Combined) keeps the game's lighting.
+They share the same installed file names. Choose one package.
+
+Path tracing and ray-traced global illumination replace the game's diffuse
+probe light where tracing succeeds. The game still controls exposure and
+supplies some local lights and material shading. [The lighting tests](docs/lighting-tests.md#where-the-original-lighting-remains)
+explain the inputs. Shadows and AO alone keep the original indirect light. Water
+rays that miss the traced scene still use the game's environment capture.
+When the scene or upscaler is unavailable the game supplies its own lighting.
+See [lighting rules and tests](docs/look.md).
 
 Open **ReShade → Add-ons → FF7 Rebirth Mods → Ray Tracing and Path Tracing**.
 Enable **Ray tracing** to switch global illumination, reflections, shadows and ambient

@@ -28,6 +28,8 @@
 //    per-pixel spread reported;
 //  - primary rays on the characters' and props' pixels: their sections' averages against the G-buffer's, nearer than
 //    the neutral grey (median and 90th percentile);
+//  - after withholding every tile for a cut, the first bounce can already use the wall's own colour on at least
+//    95% of the environment pixels, and the median error improves on neutral grey;
 //  - the AO pass in game form at its stand-in draw (tests/pixel_pass.hpp) samples exactly what the compute form does;
 //  - sections dropped give their slots back, and slots taken again start cleared.
 // albedo_test <survey reference> <depth folder> <View cbuffer> <draws reference> <G-buffer A raw> <G-buffer B raw>
@@ -866,6 +868,71 @@ int main(int argc, char** argv) {
       });
       staging->Release();
     };
+    const auto measure = [&](const std::vector<uint32_t>& image_words, std::vector<float>& errors,
+                             std::vector<float>& grey_errors) {
+      size_t grey_pixels = 0;
+      for (uint32_t y = 0; y < rh; ++y)
+        for (uint32_t x = 0; x < rw; ++x) {
+          const uint32_t* p = image_words.data() + (size_t{y} * width + x) * 4;
+          if (p[3] != kProbeNeutral) continue;
+          float game_albedo[3], ours[3];
+          const float grey[3] = {0.35f, 0.35f, 0.35f};
+          game_albedo_at(x, y, game_albedo);
+          memcpy(ours, p, 12);
+          if (ours[0] == grey[0] && ours[1] == grey[1] && ours[2] == grey[2]) {
+            ++grey_pixels;
+            continue;
+          }
+          errors.push_back(difference(ours, game_albedo));
+          grey_errors.push_back(difference(grey, game_albedo));
+        }
+      return grey_pixels;
+    };
+
+    // A whole cut in one dispatch. Hide the tiles and any colours previously learned in their absence. Read the
+    // same camera rays as below before the next frame has a chance to update the records.
+    ff7rt::screen::Pass pass;
+    if (!pass.Initialize(gpu.device, &error)) {
+      std::printf("%s\n", error.c_str());
+      return 2;
+    }
+    auto* fit = gpu.Uav(4);
+    ff7rt::screen::EmissiveUavInputs in;
+    in.depth = game.arena.Gpu(sample_table);
+    in.gbuffer_b = game.arena.Gpu(sample_table + 2);
+    in.gbuffer_c = game.arena.Gpu(sample_table + 3);
+    in.view = frames.view->GetGPUVirtualAddress();
+    in.fit = fit->GetGPUVirtualAddress();
+    in.width = width;
+    in.height = height;
+    auto cold = untiled;
+    for (auto& r : cold)
+      if ((r >> 30) < 2) r &= 0xC0000000u;
+    write_records(cold);
+    frames.at_sun_draw = [&](ID3D12GraphicsCommandList* list, const ff7rt::capture::Manager::SceneView& scene) {
+      in.tlas = scene.tlas;
+      in.records = scene.records;
+      in.uv_soup = scene.uv_soup;
+      in.masks = scene.masks;
+      in.albedo_records = scene.albedo_records;
+      memcpy(in.alpha_limits, scene.alpha_limits, sizeof(in.alpha_limits));
+      check(pass.RecordEnvironmentAtCut(list, in), "the environment pass at a cut did not run");
+      probe_at_sun_draw(list, scene.tlas, scene.environment_instances);
+    };
+    frames.sun_scene = true;
+    frames.Run();
+    frames.at_sun_draw = nullptr;
+    frames.sun_scene = false;
+    fit->Release();
+    pass.Shutdown();
+    std::vector<float> first, grey;
+    const size_t missing = measure(gpu.ReadArray<uint32_t>(out, size_t{width} * height * 4), first, grey);
+    const size_t visible = missing + first.size();
+    std::printf("First frame without tiles learned %zu of %zu environment pixels. Median error %.4f vs grey %.4f\n",
+                first.size(), visible, Quantile(first, 0.5f), Quantile(grey, 0.5f));
+    check(visible >= 1000 && first.size() * 100 >= visible * 95, "low coverage of untiled surfaces at a cut");
+    check(!first.empty() && Quantile(first, 0.5f) < Quantile(grey, 0.5f), "no improvement over grey at a cut");
+
     write_records(untiled);
     frames.at_sun_draw = [&](ID3D12GraphicsCommandList* list, const ff7rt::capture::Manager::SceneView& scene) {
       if (scene.sample_cell != ff7rt::survey::kNoSampleCell) record_sampling(list, scene.tlas, scene.sample_cell);
@@ -887,22 +954,7 @@ int main(int argc, char** argv) {
       tiled_again += (learned[i] >> 30) == 3;
     }
     std::vector<float> per_learned, learned_grey;
-    size_t grey_pixels = 0;
-    for (uint32_t y = 0; y < rh; ++y)
-      for (uint32_t x = 0; x < rw; ++x) {
-        const uint32_t* p = probe_learned.data() + (size_t{y} * width + x) * 4;
-        if (p[3] != kProbeNeutral) continue;
-        float game_albedo[3], ours[3];
-        const float grey[3] = {0.35f, 0.35f, 0.35f};
-        game_albedo_at(x, y, game_albedo);
-        memcpy(ours, p, 12);
-        if (ours[0] == grey[0] && ours[1] == grey[1] && ours[2] == grey[2]) {
-          ++grey_pixels;
-          continue;
-        }
-        per_learned.push_back(difference(ours, game_albedo));
-        learned_grey.push_back(difference(grey, game_albedo));
-      }
+    const size_t grey_pixels = measure(probe_learned, per_learned, learned_grey);
     const size_t env_pixels = per_learned.size() + grey_pixels;
     std::printf(
         "environment meshes without their tile: %zu records' tiles taken, %zu of them learned a colour over 256 "

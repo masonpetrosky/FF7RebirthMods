@@ -35,6 +35,7 @@
 #include <vector>
 
 #include "../src/gpu/compute.hpp"
+#include "../src/reconstruction/glare.hpp"
 #include "gpu.hpp"
 #include "kBlurRectangle.h"
 #include "textures.hpp"
@@ -609,9 +610,156 @@ void Time(ff7rt::test::Gpu& gpu) {
     for (auto& v : ms) std::nth_element(v.begin(), v.begin() + 7, v.end());
     std::printf("%s: kept %.3f ms, unpacked %.3f ms, blurred %.3f ms\n", name, ms[0][7], ms[1][7], ms[2][7]);
   }
+  auto* picture = ff7rt::test::UploadTextureArray(
+      gpu, DXGI_FORMAT_R11G11B10_FLOAT, 2 * w, 2 * h, 1, 1, {std::vector<uint8_t>(16 * w * h, 0x38)},
+      D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+  auto* target =
+      ff7rt::test::UploadTextureArray(gpu, DXGI_FORMAT_R11G11B10_FLOAT, w, h, 1, 1, {std::vector<uint8_t>(4 * w * h)},
+                                      D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_STATE_RENDER_TARGET);
+  for (const auto& [ratio, source] : {std::pair{"2:1", ff7rt::glare::SourceSize{w / 2, h / 2}},
+                                      std::pair{"3:2", ff7rt::glare::SourceSize{w / 3 * 2, h / 3 * 2}}}) {
+    std::vector<double> glare_ms;
+    for (unsigned i = 1; i <= 18; ++i) {
+      bool used = false;
+      std::string error;
+      gpu.Run([&](ID3D12GraphicsCommandList* list) {
+        list->EndQuery(bench.times, D3D12_QUERY_TYPE_TIMESTAMP, 0);
+        ff7rt::glare::Prepare(list, picture, 2 * w, 2 * h, i, &error);
+        used = ff7rt::glare::Expand(list, target, source, 0.072f, i);
+        list->EndQuery(bench.times, D3D12_QUERY_TYPE_TIMESTAMP, 1);
+        list->ResolveQueryData(bench.times, D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, bench.times_back, 0);
+      });
+      if (i <= 3 || !used) continue;
+      uint64_t* ticks = nullptr;
+      bench.times_back->Map(0, nullptr, reinterpret_cast<void**>(&ticks));
+      glare_ms.push_back(1000.0 * static_cast<double>(ticks[1] - ticks[0]) / static_cast<double>(frequency));
+      bench.times_back->Unmap(0, nullptr);
+    }
+    std::sort(glare_ms.begin(), glare_ms.end());
+    if (!glare_ms.empty())
+      std::printf("glare %s at 3840x2160 including the copy: %.3f ms (%zu runs)\n", ratio,
+                  glare_ms[glare_ms.size() / 2], glare_ms.size());
+    ff7rt::glare::Shutdown();
+  }
+  picture->Release();
+  target->Release();
   input->Release();
   bench.times->Release();
   bench.times_back->Release();
+}
+
+// A bright subpixel source, a constant field and a corner in a partial thread group. The game's half-size
+// target gets four copies of each area average. No previous picture may survive a skipped or changed draw.
+void CheckGlare(ff7rt::test::Gpu& gpu, ff7rt::test::Checks& check) {
+  namespace glare = ff7rt::glare;
+  constexpr uint32_t w = 44, h = 36;
+  constexpr glare::SourceSize source{w / 4, h / 4};
+  constexpr auto format = DXGI_FORMAT_R11G11B10_FLOAT;
+  constexpr auto write = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+  constexpr auto rt = D3D12_RESOURCE_STATE_RENDER_TARGET;
+  std::vector<uint8_t> pixels(w * h * 4);
+  const auto rgb = [](unsigned r, unsigned g, unsigned b) {
+    return ((r + 15) << 6) | ((g + 15) << 17) | ((b + 15) << 27);
+  };
+  for (unsigned i = 0; i < w * h; ++i) {
+    const uint32_t packed = rgb(0, 1, 2) + ((i == 0 || i == w * h - 1) ? (4u << 6) : 0);
+    memcpy(pixels.data() + i * 4, &packed, 4);
+  }
+  auto* picture = ff7rt::test::UploadTextureArray(gpu, format, w, h, 1, 1, {pixels},
+                                                  D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, write);
+  auto* target = ff7rt::test::UploadTextureArray(gpu, format, w / 2, h / 2, 1, 1, {std::vector<uint8_t>(w * h)},
+                                                 D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, rt);
+  std::string error;
+  gpu.Run([&](ID3D12GraphicsCommandList* list) {
+    check(!glare::Expand(list, target, source, 0.5f, 1), "glare before reconstruction");
+    glare::Prepare(list, picture, w, h, 2, &error);
+    check(!glare::Expand(list, target, source, 0.5f, 3), "glare reused from an older picture");
+    glare::Prepare(list, picture, w, h, 4, &error);
+    check(!glare::Expand(list, target, source, 0.25f, 4), "glare at the wrong strength");
+    glare::Prepare(list, picture, w - 4, h, 5, &error);
+    check(!glare::Expand(list, target, source, 0.25f, 5), "glare for a subrect");
+    glare::Prepare(list, picture, w, h, 6, &error);
+  });
+  gpu.Run([&](ID3D12GraphicsCommandList* list) {
+    check(glare::Expand(list, target, source, 0.25f, 6), "no glare for the matching picture " + error);
+    check(!glare::Expand(list, target, source, 0.25f, 6), "same glare applied twice");
+  });
+  check(ff7rt::test::ReadTexture(gpu, picture, write, 4) == pixels, "glare changed the reconstructed picture");
+  const auto out = ff7rt::test::ReadTexture(gpu, target, rt, 4);
+  check(out.size() == w * h, "glare readback size");
+  if (out.size() == w * h) {
+    for (unsigned y = 0; y < h / 2; ++y) {
+      for (unsigned x = 0; x < w / 2; ++x) {
+        uint32_t pixel;
+        memcpy(&pixel, out.data() + (y * w / 2 + x) * 4, 4);
+        const bool corner = (x < 2 && y < 2) || (x >= w / 2 - 2 && y >= h / 2 - 2);
+        // Red is (15 * 1 + 16) / 16 in the corner, 1 elsewhere. Green and blue are 2 and 4 throughout.
+        const uint32_t expected = (13u << 6) + (corner ? 60u : 0u) + (14u << 17) + (15u << 27);
+        check(pixel == expected, "glare footprint, colour or intensity");
+      }
+    }
+  }
+  glare::Shutdown();
+  picture->Release();
+  target->Release();
+}
+
+// The same half-display target can stay bound when the source grid changes. Exercise both directions.
+void CheckGlareQuality(ff7rt::test::Gpu& gpu, ff7rt::test::Checks& check) {
+  namespace glare = ff7rt::glare;
+  constexpr uint32_t w = 60, h = 36;
+  constexpr glare::SourceSize perf{w / 4, h / 4}, quality{w / 3, h / 3};
+  constexpr auto format = DXGI_FORMAT_R11G11B10_FLOAT;
+  constexpr auto write = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+  constexpr auto rt = D3D12_RESOURCE_STATE_RENDER_TARGET;
+  constexpr uint32_t white = (15u << 6) | (15u << 17) | (15u << 27);
+  std::vector<uint8_t> pixels(w * h * 4);
+  for (unsigned i = 0; i < w * h; ++i) {
+    // One red value of ten among eight ones gives exactly two. Place it at opposite ends of the last and
+    // first footprints to catch an omitted edge, and off-centre in the interior to test the block stride.
+    const bool hot = i == 0 || i == w * h - 1 || i == 10 * w + 16;
+    const uint32_t packed = white + (hot ? (3u << 6) + 16u : 0);
+    memcpy(pixels.data() + i * 4, &packed, 4);
+  }
+  auto* picture = ff7rt::test::UploadTextureArray(gpu, format, w, h, 1, 1, {pixels},
+                                                  D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, write);
+  auto* target = ff7rt::test::UploadTextureArray(gpu, format, w / 2, h / 2, 1, 1, {std::vector<uint8_t>(w * h)},
+                                                 D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, rt);
+  std::string error;
+  gpu.Run([&](ID3D12GraphicsCommandList* list) {
+    check(!glare::Expand(list, target, perf, 1, 1), "used glare before seeing its grid");
+    glare::Prepare(list, picture, w, h, 2, &error);
+    check(!glare::Expand(list, target, quality, 1, 2), "2:1 glare leaked into 3:2");
+    glare::Prepare(list, picture, w, h, 3, &error);
+    check(!glare::Expand(list, target, {quality.width, perf.height}, 1, 3), "mixed glare axes");
+    check(!glare::Expand(list, target, {quality.width + 0.1f, quality.height}, 1, 3), "fractional source");
+    check(glare::Expand(list, target, quality, 1, 3), "no 3:2 glare " + error);
+  });
+  check(ff7rt::test::ReadTexture(gpu, picture, write, 4) == pixels, "3:2 glare changed the input");
+  const auto out = ff7rt::test::ReadTexture(gpu, target, rt, 4);
+  check(out.size() == w * h, "3:2 glare readback size");
+  if (out.size() == w * h) {
+    for (unsigned y = 0; y < h / 2; ++y) {
+      for (unsigned x = 0; x < w / 2; ++x) {
+        uint32_t pixel;
+        memcpy(&pixel, out.data() + (y * w / 2 + x) * 4, 4);
+        // Fractional coverage of the three bright source texels, in half-destination pixels.
+        const auto overlap = [](unsigned at, unsigned src) { return (at * 2 / 3 == src) + ((at * 2 + 1) / 3 == src); };
+        const auto weight = overlap(x, 0) * overlap(y, 0) + overlap(x, 5) * overlap(y, 3) +
+                            overlap(x, w / 3 - 1) * overlap(y, h / 3 - 1);
+        check(pixel == white + weight * 16u, "3:2 glare footprint or intensity");
+      }
+    }
+  }
+  gpu.Run([&](ID3D12GraphicsCommandList* list) {
+    glare::Prepare(list, picture, w, h, 4, &error);
+    check(!glare::Expand(list, target, perf, 1, 4), "3:2 glare leaked into 2:1");
+    glare::Prepare(list, picture, w, h, 5, &error);
+    check(glare::Expand(list, target, perf, 1, 5), "2:1 glare did not resume");
+  });
+  glare::Shutdown();
+  picture->Release();
+  target->Release();
 }
 
 }  // namespace
@@ -641,6 +789,8 @@ int main(int argc, char** argv) {
     blur::Shutdown();
     return 0;
   }
+  CheckGlare(gpu, check);
+  CheckGlareQuality(gpu, check);
   {
     Bench bench(&gpu);
     constexpr uint32_t kW = 640, kH = 360;

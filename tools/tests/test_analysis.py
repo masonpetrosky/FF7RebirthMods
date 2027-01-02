@@ -10,6 +10,7 @@ SUITES = (
     ("tools/tests/test_session_tools.py",),
     ("RayTracing/tools/test_baseline_status.py",),
     ("RayTracing/tools/test_shader_paths.py",),
+    ("RayTracing/tools/test_kalm_stability.py",),
     ("-m", "unittest", "discover", "-s", "RayTracing/tools/rdc"),
     ("tools/tests/test_vegetation.py",),
     ("tools/tests/test_shoreline.py",),

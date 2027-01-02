@@ -151,7 +151,9 @@ bool FarFieldAt(float3 origin, float3 direction, float reach, out float3 far) {
   if (!ok) far = 0;
   return ok;
 }
+#endif
 
+#if !NO_REACH || PATH_INDIRECT_SPEC || SHARED_GLOSSY || CUT_SCENERY
 // Whether GatherRayAt's first hop from `origin` along `direction` meets nothing within `reach` (the same mask, alpha
 // test and end: the same answer), traced to its first hit only (PixelLightExtra's open directions, build 41).
 bool FirstHopOpen(float3 origin, float3 direction, float reach, uint mask) {

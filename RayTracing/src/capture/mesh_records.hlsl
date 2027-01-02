@@ -25,6 +25,7 @@ cbuffer Constants : register(b0) {
   uint mesh_infos_count;  // meshes in our copy
   uint albedo_offset;     // in Arena: the albedo table, 4096 records; ~0 none
   uint fresh;             // 1: the generation's records written for the first time
+  uint detail_mesh;       // source material for the extra grass cuts, or ~0
   uint4 soup_pieces[kSoupPieces / 2];  // the generation's soup map, two pieces a row
 };
 
@@ -42,7 +43,8 @@ uint TableRecord(uint table, uint material) {
     s_soup_map[i] = (i & 1) == 0 ? soup_pieces[i >> 1].xy : soup_pieces[i >> 1].zw;
   const bool base_ok = mesh_base_offset <= arena_bytes && m < (arena_bytes - mesh_base_offset) / 4;
   const uint base = base_ok ? Arena.Load(mesh_base_offset + m * 4) : 0;
-  const uint material = m < mesh_infos_count ? MeshInfos.Load(m * 112) : 0xFFFFFFFFu;
+  const uint source = m < mesh_infos_count ? m : detail_mesh;
+  const uint material = source < mesh_infos_count ? MeshInfos.Load(source * 112) : 0xFFFFFFFFu;
   Records.Store2((records_first + m) * 8, uint2(SoupSlot(base), TableRecord(table_offset, material)));
   const uint albedo = TableRecord(albedo_offset, material), before = AlbedoRecords.Load((records_first + m) * 4);
   const bool keep = fresh == 0 && (albedo >> 30) < 2 && (before >> 30) < 2 && (before & 0x20000000u) != 0;

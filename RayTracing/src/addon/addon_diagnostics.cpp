@@ -2,6 +2,7 @@
 #include "addon/addon_counters.hpp"
 #include "addon/addon_runtime.hpp"
 #include "build_info.h"
+#include "capture/native_leaf.hpp"
 #include "common/links.hpp"
 #include "geometry/scene_fit.hpp"
 #include "gpu/file_writer.hpp"
@@ -634,6 +635,16 @@ void ReportGuides() {
     g_part.Log(reshade::log::level::info,
                line + (blurs[3] != last_blurs[3] && !b_why.empty() ? " (last: " + b_why + ")." : std::string(".")));
     std::copy(blurs, blurs + 5, last_blurs);
+    static uint64_t last_glare = 0, last_replaced = 0;
+    const uint64_t draws = ReadGuideCounters().glare_draws.load();
+    const uint64_t replaced = ReadGuideCounters().glare_replaced.load();
+    if (draws != last_glare) {
+      g_part.Log(reshade::log::level::info,
+                 "Glare from Ray Reconstruction: " + std::to_string(replaced - last_replaced) + " of " +
+                     std::to_string(draws - last_glare) + " expansion draws.");
+      last_glare = draws;
+      last_replaced = replaced;
+    }
   }
 }
 
@@ -951,6 +962,19 @@ void ReportProbeHealth() {
 
 void WriteDiagnostics(const RuntimeSettings& settings, FileWriter& files, bool scene_needed) {
   char line[2048];
+  {
+    auto& c = leaf::cache;
+    if (settings.capture.native_vegetation) {
+      char summary[384]{};
+      snprintf(summary, sizeof(summary),
+               "Native vegetation: fit %u/%u, direct %u/%u, sun %u/%u (bound/fallback). Levels %08x, uploads %u, "
+               "immutable views %u, pending %u, rejected %u, full %u, stale graphics tables dropped %u.",
+               c.used[0].load(), c.missed[0].load(), c.used[1].load(), c.missed[1].load(), c.used[2].load(),
+               c.missed[2].load(), c.available.load(), c.transfers.load(), c.visible.used.load(), c.pending.load(),
+               c.failed.load(), c.full.load(), c.dropped_graphics.load());
+      g_part.Log(reshade::log::level::info, summary);
+    }
+  }
   for (const std::string& report : g_manager.Report()) g_part.Log(reshade::log::level::info, report);
   if (g_trace_transfers && !settings.dump_folder.empty()) {
     std::vector<mesh_views::Event> events;
@@ -981,7 +1005,9 @@ void WriteDiagnostics(const RuntimeSettings& settings, FileWriter& files, bool s
     std::vector<uint8_t> bytes(sizeof(header) + 4 * c.image.size());
     memcpy(bytes.data(), header, sizeof(header));
     memcpy(bytes.data() + sizeof(header), c.image.data(), 4 * c.image.size());
-    const std::string prefix = settings.capture.caster_image ? "caster_" : "check_";
+    const std::string prefix = settings.capture.caster_image       ? "caster_"
+                               : settings.capture.vegetation_image ? "leaf_"
+                                                                   : "check_";
     files.Write(settings.dump_folder / (prefix + std::to_string(++dump_number) + ".bin"), std::move(bytes));
     g_part.Log(reshade::log::level::info, "Check picture " + prefix + std::to_string(dump_number) +
                                               ".bin: the check of capture frame " + std::to_string(c.frame) + " (" +

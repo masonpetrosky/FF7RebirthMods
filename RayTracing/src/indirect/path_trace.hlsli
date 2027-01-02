@@ -49,7 +49,7 @@ void AddPathLight(float3 origin, float start, float3 direction, float3 weight, u
     RayQuery<RAY_FLAG_NONE> query;
     bool front;
     if (!TracePath(ray, query, front)) {
-      if (sky_on != 0) sum += weight * SkyShare(direction) * sky_color;
+      if (sky_on != 0) sum += weight * SkyShare(ray) * sky_color;
       break;
     }
     if (!front) break;  // inside geometry: no light

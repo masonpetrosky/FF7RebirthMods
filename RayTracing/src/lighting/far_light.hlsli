@@ -62,9 +62,10 @@ struct FarLight {
 
 // Asked for in the middle of those rays; where all are open, of all the ways they could have gone, so that the answer
 // does not move with them. False where no probe knows it.
-bool FarLightAt(SurfaceRays s, float3 origin, float reach, OpenWays ways, out FarLight far_light) {
+bool FarLightAt(SurfaceRays s, float3 origin, float reach, OpenWays ways, out FarLight far_light,
+                bool whole_lobe = false) {
   const uint open = countbits(ways.open);
-  const float3 way = open == ways.rays ? s.normal * (2.0 / 3.0) : ways.way / max(open, 1u);
+  const float3 way = whole_lobe || open == ways.rays ? s.normal * (2.0 / 3.0) : ways.way / max(open, 1u);
   return ShapeAt(origin + way * reach - ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz, -normalize(way), s.normal,
                  far_light.shape, far_light.falls);
 }
@@ -114,7 +115,7 @@ float3 WithDay(float4 light, float on) {
 
 // The light from afar on the pixel, and what the surface mirrors of it if it is asked for.
 void FarLightOn(SurfaceRays s, uint2 pixel, uint frame, bool net, FarLight far_light, OpenWays ways,
-                bool mirrors, uint model, out float3 falls, out float3 mirrored) {
+                bool mirrors, uint model, out float3 falls, out float3 mirrored, float visibility = -1.0) {
   SeenWays sees;
   sees.middle = s.normal;
   sees.cosine = 0;
@@ -138,7 +139,13 @@ void FarLightOn(SurfaceRays s, uint2 pixel, uint frame, bool net, FarLight far_l
   }
 #endif
   float4 share, share_seen;
-  OpenShares(far_light.shape, s, pixel, frame, net, ways, sees, share, share_seen);
+  // Hair estimates one visibility fraction for both lobes. Other surfaces
+  // weight their open directions by the shape of the probe light.
+  if (visibility >= 0) {
+    share = share_seen = visibility;
+  } else {
+    OpenShares(far_light.shape, s, pixel, frame, net, ways, sees, share, share_seen);
+  }
   falls = WithDay(far_light.falls * share, g_day_shown);
   mirrored = WithDay(seen * share_seen, g_day_shown);
   if (!all(isfinite(falls))) falls = 0;

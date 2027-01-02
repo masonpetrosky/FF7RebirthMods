@@ -31,6 +31,47 @@ int main() {
     if (!ok && errors++ < 10) std::printf("failed at check %d\n", checks);
     ++checks;
   };
+  for (int bits = 0; bits < 32; ++bits) {
+    Ini settings;
+    const Profile before{Mode::kPath, false, static_cast<uint8_t>(bits), 63};
+    auto save = [&](const wchar_t* key, int value) { settings.keys[key] = value; };
+    SaveChanges(Profile{}, before, save);
+    auto quick = before;
+    quick.ShadowsAndAo();
+    check(quick.Selected(Mode::kRay) && quick.effects == (kShadows | kAo));
+    check(quick.quality == (kGi | kReflections | kPathTracing));
+    SaveChanges(before, quick, save);
+    check(ReadProfile(settings) == quick);
+    settings.keys[L"Enabled"] = 0;
+    SaveChanges(quick, quick, save);
+    check(!ReadProfile(settings).enabled);
+    SaveChanges(quick, quick, save, true);
+    check(ReadProfile(settings) == quick);
+  }
+  {
+    Profile p;
+    check(ProfileLabel(p, false) == "Path tracing | Performance");
+    p.SetQuality(kPathTracing, true);
+    check(ProfileLabel(p, false) == "Path tracing | Quality");
+    p.enabled = false;
+    check(ProfileLabel(p, false) == "Game lighting");
+    p.ShadowsAndAo();
+    check(ProfileLabel(p, true) == "RT shadows + AO | Performance");
+    p.SetQuality(kAo, true);
+    check(ProfileLabel(p, true) == "RT shadows + AO | Mixed");
+    p.Check(kGi, true);
+    p.Check(kReflections, true);
+    check(ProfileLabel(p, false) == "Full RT | Performance");
+    p.SetQuality(kAo, false);
+    p.quality = kShadows | kGi | kReflections;
+    check(ProfileLabel(p, false) == "Full RT | Quality");
+    p.Check(kLocal, false);
+    check(ProfileLabel(p, false) == "RT sun shadows + GI + reflections | Quality");
+    p.effects = kLocal;
+    check(ProfileLabel(p, false) == "RT local shadows | Quality");
+    p.effects = 0;
+    check(ProfileLabel(p, false) == "Game lighting");
+  }
   // The labels in the lighting and DLSS panels follow remapped bindings too.
   check(ff7r::KeyName(0) == "unbound");
   check(ff7r::KeyName(113) == "F2");

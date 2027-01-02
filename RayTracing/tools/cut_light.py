@@ -1,4 +1,4 @@
-"""Locate changes in probe light in --place-cuts, --lamp-cuts, --night-cuts and --switch-cuts recordings.
+"""Locate changes in probe light in place, lamp, night, switching and moving-set cut recordings.
 
 Use the shared analysis Python. Each file contains the uncut baseline followed by the cuts.
 The first file selects the steady tiles for every run. A comparison uses the same seed and
@@ -6,6 +6,7 @@ frame counts, so a tile can't leave the test just because a change made it noisi
 All coordinates are zero-based tile indices. --csv writes the steady tiles for each cut.
 For paired comparisons across seeds use --pairs A0 B0 A1 B1, with one file per run.
 Use --rgb to show changes in channel balance beside the brightness measurements (CUT2 only).
+Use --whole to check the replay's total light and localize changes by screen third.
 Use --switches WARM BLUE [WARM BLUE ...] with the same seed to test real changes of light.
 """
 
@@ -43,7 +44,7 @@ def load(path):
         header.endswith(b"\n")
         and len(fields) == 9
         and fields[0] == b"CUT2"
-        and fields[1] in (b"place", b"lamps", b"night", b"warm", b"blue")
+        and fields[1] in (b"place", b"lamps", b"night", b"warm", b"blue", b"moving")
     ):
         kind, channels = fields[1].decode("ascii"), 4
     else:
@@ -70,6 +71,36 @@ def load(path):
     if not steady.any():
         raise ValueError(f"{path}: no steady tiles")
     return Cuts(path, tile, seed, data[:looks], data[looks:], settled, steady, kind, rgb)
+
+
+def whole_light(run):
+    """Use the replay's lit tiles, including the noisy ones. Each row is a shot, each column a window."""
+    mask = run.settled > 0.02 * run.settled.mean()
+    total = run.settled[mask].sum()
+    if not total > 0:
+        raise ValueError(f"{run.path}: no lit tiles")
+    # Sum before taking ratios. Each third contributes to the change over the same whole-view reference.
+    bands = np.array_split(np.arange(mask.shape[1]), 3)
+    changes = []
+    for a, b in WINDOWS:
+        delta = (run.shots[:, a:b].mean(axis=1) - run.settled) * mask
+        changes.append(np.stack([delta[:, :, cols].sum(axis=(1, 2)) / total for cols in bands], axis=-1))
+    thirds = np.stack(changes, axis=1)
+    return 1 + thirds.sum(axis=2), thirds
+
+
+def whole_report(run):
+    light, thirds = whole_light(run)
+    print(f"{run.path}, seed {run.seed}, {len(light)} cuts, uncut mean {run.settled.mean():.4f} nits")
+    print("Whole-view ratio to uncut light and contributions to its change by screen third (percentage points)")
+    print("  frames     mean      min      max      left   middle    right")
+    for index, (a, b) in enumerate(WINDOWS):
+        levels = light[:, index]
+        left, middle, right = 100 * thirds[:, index].mean(axis=0)
+        print(
+            f"{a:3d}-{b - 1:2d}   {levels.mean():.5f}  {levels.min():.5f}  {levels.max():.5f}"
+            f"  {left:+7.3f}  {middle:+7.3f}  {right:+7.3f}"
+        )
 
 
 def check_pair(run, reference):
@@ -349,6 +380,7 @@ def main():
     parser.add_argument("files", type=Path, nargs="+")
     parser.add_argument("--rgb", action="store_true", help="also report channel share shifts (CUT2)")
     output = parser.add_mutually_exclusive_group()
+    output.add_argument("--whole", action="store_true", help="measure all lit tiles as in the replay")
     output.add_argument("--csv", type=Path, help="new file with one row per cut and steady tile")
     output.add_argument("--pairs", action="store_true", help="pool A/B pairs, one control and trial per seed")
     output.add_argument(
@@ -368,6 +400,12 @@ def main():
         parser.error("--pairs needs a control and a trial per seed")
     if args.box and not args.pairs:
         parser.error("--box needs --pairs")
+    if args.whole:
+        if args.rgb:
+            parser.error("--whole measures luminance only")
+        for path in args.files:
+            whole_report(load(path))
+        return
     runs = [load(path) for path in args.files]
     if args.switches:
         switch_report(list(zip(runs[::2], runs[1::2], strict=True)))

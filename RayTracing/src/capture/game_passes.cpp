@@ -310,6 +310,7 @@ bool ViewLayoutMatches(const ff7r::Dxc& reflection, const void* code, size_t siz
       {kViewRectMin, "View_ViewRectMin", FF7RT_VIEW_RECT_MIN},
       {kViewSizeAndInvSize, "View_ViewSizeAndInvSize", FF7RT_VIEW_SIZE_AND_INV_SIZE},
       {kViewStateFrameIndex, "View_StateFrameIndex", FF7RT_VIEW_STATE_FRAME_INDEX},
+      {kViewTemporalSamplerBias, "View_TemporalSamplerBias", FF7RT_VIEW_TEMPORAL_SAMPLER_BIAS},
       {kViewTemporalAAJitter, "View_TemporalAAJitter", FF7RT_VIEW_TEMPORAL_AA_JITTER},
       {kViewPreExposure, "View_PreExposure", FF7RT_VIEW_PRE_EXPOSURE},
       {kViewTranslatedWorldToClip, "View_TranslatedWorldToClip", FF7RT_VIEW_TRANSLATED_WORLD_TO_CLIP},

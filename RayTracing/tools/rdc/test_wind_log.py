@@ -1,8 +1,9 @@
 """Synthetic per-region build histories and stationary windows."""
 
 import unittest
+from pathlib import Path
 
-from check_wind_log import check_refits, stationary
+from check_wind_log import SCENE_REGIONS, check_refits, stationary
 
 
 def completion(region, generation, builds, refits):
@@ -10,11 +11,24 @@ def completion(region, generation, builds, refits):
 
 
 class WindLogTest(unittest.TestCase):
+    def test_default_matches_renderer(self):
+        header = Path(__file__).resolve().parents[2] / "src/capture/capture_internal.hpp"
+        self.assertRegex(header.read_text(encoding="utf-8"), rf"\bkSceneRegions\s*=\s*{SCENE_REGIONS}\b")
+
+    def test_current_build_requires_all_three_regions(self):
+        pair = "".join(completion(region, 5, 1, refits) for refits in (0, 1) for region in (0, 1))
+        first = pair + completion(2, 5, 1, 0)
+        complete = first + completion(2, 5, 1, 1)
+        check_refits(complete)
+        for bad in (pair, first, complete + completion(3, 5, 1, 0), complete + completion(2, 6, 1, 60)):
+            with self.assertRaises(ValueError):
+                check_refits(bad)
+
     def test_two_regions_and_new_generation(self):
         first = completion(0, 5, 1, 0) + completion(1, 5, 1, 0)
         updates = completion(0, 5, 1, 1) + completion(1, 5, 1, 1)
         sequence = first + updates + completion(1, 5, 1, 60) + completion(1, 7, 2, 83)
-        check_refits(sequence + completion(1, 7, 2, 120))
+        check_refits(sequence + completion(1, 7, 2, 120), regions=2)
         for bad in (
             "",
             updates,
@@ -27,7 +41,7 @@ class WindLogTest(unittest.TestCase):
             sequence + "Wind completed region ?",
         ):
             with self.assertRaises(ValueError):
-                check_refits(bad)
+                check_refits(bad, regions=2)
 
     def test_holds_exclude_capture_and_settling(self):
         window = (

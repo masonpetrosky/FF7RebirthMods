@@ -21,8 +21,9 @@
 //   7. A mesh drawn solid and once more cut out at the same place, as Chapter 10's sand is over its rock (frame 37644):
 //      solid from the first frame on whichever of the two comes first, and the layer's instance left out of the scene.
 //      The same layer at another place, with no solid one there, stays, with its holes.
-// prop_masks_test <draws reference folder> [--gbv]
-// Exit code 0 when all of it holds and the debug layer reports no errors.
+// prop_masks_test <draws reference folder> [--gbv | --capture-frame]
+// --capture-frame runs only parts 1 and 2, with the debug layer off. Capture part 2.
+// For validation run the complete test with --gbv.
 // SPDX-License-Identifier: MIT
 
 #include <algorithm>
@@ -34,6 +35,7 @@
 #include <vector>
 
 #include "capture/capture_manager.hpp"
+#include "capture_frame.hpp"
 #include "cut_outs.hpp"
 #include "fake_draws.hpp"
 #include "geometry/draws.hpp"
@@ -171,7 +173,7 @@ test::CrossingRays Across(const FakeDraws& fake, const FakeDraw& d, const std::a
 // By how much Capture moves the UVs in the game's buffer, which stay so after it. Exact in the halves.
 constexpr std::array<float, 2> kMoved = {0.25f, 0.5f};
 
-void Capture(test::Gpu& gpu, test::Checks& check, FakeDraws& fake) {
+void Capture(test::Gpu& gpu, test::Checks& check, FakeDraws& fake, bool capture_frame) {
   capture::Manager manager;
   capture::Settings settings;
   settings.copies_mb = settings.work_mb = settings.scratch_mb = 32;
@@ -221,6 +223,8 @@ void Capture(test::Gpu& gpu, test::Checks& check, FakeDraws& fake) {
   // 2. Solid at first, then cut out.
   std::vector<test::CrossingRays> rays;
   for (const FakeDraw* d : props) rays.push_back(Across(fake, *d, {}));
+  test::CaptureFrame frame;
+  if (capture_frame) check(frame.Begin(gpu), "frame capture start");
   const int warm = until(all_cut_out, 60, false);
   check(all_cut_out() && warm <= 20, "the props are cut out after " + std::to_string(warm) + " frames");
   for (size_t i = 0; i < props.size(); ++i) {
@@ -231,6 +235,12 @@ void Capture(test::Gpu& gpu, test::Checks& check, FakeDraws& fake) {
     check(seen.Right(), "prop " + std::to_string(props[i]->eid) + ": " + seen.Text());
   }
   check(manager.stats().prop_uvs_missed == 0, "slots of UVs missed with every list submitted");
+  if (capture_frame) {
+    check(frame.End(), "frame capture end");
+    gpu.describe = {};
+    manager.Shutdown();
+    return;
+  }
 
   // 3. Other UVs in the game's buffer: the prop's are taken anew when its section is due, although the list that copied
   // them never ran.
@@ -519,14 +529,15 @@ void Layers(test::Gpu& gpu, test::Checks& check, FakeDraws& fake) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc < 2) {
-    std::printf("usage: prop_masks_test <draws reference folder> [--gbv]\n");
+  const bool capture_frame = argc == 3 && std::string(argv[2]) == "--capture-frame";
+  const bool gbv = argc == 3 && std::string(argv[2]) == "--gbv";
+  if (argc != 2 && !gbv && !capture_frame) {
+    std::printf("usage: prop_masks_test <draws reference folder> [--gbv | --capture-frame]\n");
     return 2;
   }
   setvbuf(stdout, nullptr, _IONBF, 0);
-  const bool gbv = argc > 2 && std::string(argv[2]) == "--gbv";
   test::Gpu gpu;
-  if (!gpu.Init(gbv)) return 2;
+  if (!gpu.Init(gbv, !capture_frame)) return 2;
   std::string error;
   if (!draws::Initialize(gpu.device, &error) || !test::InitializeRayPasses(gpu.device, &error)) {
     std::printf("initialize: %s\n", error.c_str());
@@ -548,14 +559,19 @@ int main(int argc, char** argv) {
       }
     Passes(gpu, check, fake);
     draws::Shutdown();  // the manager has its own
-    Capture(gpu, check, fake);
-    FullPool(gpu, check, fake);
-    Layers(gpu, check, fake);
+    Capture(gpu, check, fake, capture_frame);
+    if (!capture_frame) {
+      FullPool(gpu, check, fake);
+      Layers(gpu, check, fake);
+    }
     errors = gpu.DebugErrors();
   }
   test::ShutdownRayPasses();
   const bool pass = check.wrong == 0 && errors == 0;
-  std::printf("debug layer errors: %llu%s\n%s\n", static_cast<unsigned long long>(errors),
-              gbv ? " (GPU-based validation on)" : "", pass ? "PASS" : "FAIL");
+  if (capture_frame)
+    std::printf("capture workload only (parts 1 and 2, debug layer off): %s\n", pass ? "PASS" : "FAIL");
+  else
+    std::printf("debug layer errors: %llu%s\n%s\n", static_cast<unsigned long long>(errors),
+                gbv ? " (GPU-based validation on)" : "", pass ? "PASS" : "FAIL");
   return pass ? 0 : 1;
 }

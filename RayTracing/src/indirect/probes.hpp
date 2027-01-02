@@ -88,6 +88,10 @@ static_assert(kMovingAt % 16 == 0);
 // And how far the eye has adjusted to the place (probes.hlsl, Eye).
 constexpr uint64_t kEyeAt = kMovingAt + kMovingBytes;
 static_assert(kEyeAt % 16 == 0);
+constexpr uint64_t kDaylightAt = kEyeAt + kEyeBytes + kPointBytes;
+static_assert(kDaylightAt % 16 == 0 && kDaylightCells <= kBounceSlots);
+static_assert(kHairGuideCells * 64u <= kBounceSlots);
+static_assert(kDaylightAt + kDaylightBytes + kHairGuideBytes <= UINT32_MAX);
 
 // The defaults are tests/probes_test.cpp's on Kalm (docs/plan.md, stage 5, "The probes offline"): 64 rays pass every
 // check at 0.81 ms (128: 1.31 ms, the same light, less noise that nothing needed); the lift mostly along the normal
@@ -175,7 +179,7 @@ void RecordUpdateAtOnce(ID3D12GraphicsCommandList* list, const gi::LightInputs& 
 
 // After either, in every frame and with the pixels' bindings in `in`: where all the probes just began again
 // (RecordUpdateAtOnce, LightChanged, the start), those that the people in the picture take their light from, and those
-// that tell a room's surfaces by what the day is raised there, have kAskedAtOnce updates of kMaxRays rays more, and one
+// used to adjust daylight on surfaces within 6 m in bright-sky interiors, get kAskedAtOnce extra updates and one
 // in each of the kAskedFrames frames after (probes.hlsl, Asked). Nothing otherwise. A probe's 64 rays alone left a leg
 // half or twice as bright as it should be, and another in every eighth frame. The people's cost about 0.15 ms each in a
 // room, 0.3 out of doors, a room's as much again.
@@ -198,9 +202,9 @@ void SetBounceTest(uint32_t bits);
 // The environment's rays a pixel in RecordPathIndirect, 1 to 8 (tests: the capture toggle path_rays, probes_test's
 // --path-rays); 0, as at the start, by the quality (one at low and medium, four at high, eight at ultra).
 void SetPathRays(uint32_t rays);
-// Whether two pixels of one surface of the scenery, two apart, share a ray in RecordPathIndirect, where that is ray
-// tracing's Performance (path_indirect.hlsl, PAIRS): 1, as at the start, they do (not in the first two frames after a
-// camera cut); 0 each has its own; 2, for a film, they do on the picture's even squares alone.
+// Keep the historical shared-ray shader for explicit capture and replay comparisons only.
+// 0 gives each pixel its own ray, 1 shares after the first two frames, 2 shares on even test squares.
+inline constexpr uint32_t kDefaultSceneryPairs = 0;
 void SetSceneryPairs(uint32_t pairs);
 bool BounceCacheOn();
 // Its frame, after RecordTrace and before the RR form's rays: its cells nobody asked for lately freed, the others' last

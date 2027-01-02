@@ -5,8 +5,8 @@
 // meets such a thing, in some 130,000 cells.
 //   Cells: in the thing's own space (the ray's in it: a character's or a cabin's component, whatever way it goes), 2^k of
 //   its units, k by 1/32 of the distance from the camera as the bounce cache's and kMovingLeast cm at the least; where the
-//   ray was shorter than that by its length, down to a quarter: a crease has its own light, not that of the skin round
-//   it. Apart by 24 directions of the side they are seen from (HitNormal's, a moving thing's normal here), jittered as
+//   ray was shorter than that by its length, down to a quarter. Close hits on people can go two levels finer still.
+//   Apart by 24 directions of the side they are seen from (HitNormal's, a moving thing's normal here), jittered as
 //   the bounce cache's are. (By six the light was twice as far from the hits' own rays'; by cells of 8 cm in place of 32 no
 //   nearer.) A thing is known by its mesh record, its own for as long as our scene has it; the props of one record, which
 //   may be several, by the metre they stand in as well. Another shot or another light (`responsive`) are other cells.
@@ -19,12 +19,16 @@
 //   from wall to wall of a cabin. A cell that has none yet, or that nobody asked for in kMovingKeep frames, begins with the
 //   wide one's. Only where that has none either, on a thing first seen, the ray pays as before. (While some did in every
 //   frame, one of a wave's 32 was enough to keep it waiting: a tenth of the pass in the cabin.)
+//   At a cut to a moving set, the first direction of half the queued pixels asks for cells before the full pass.
+//   Those entries are a prefix of the same list. They get eight paths each with the longer continuation of a cold
+//   hit, readable by this frame and the next. The ordinary update lights only entries appended after that prefix.
 // Included by probes_common.hlsli where MOVING_CELLS is set; in State, after the asked probes (probes.hpp, kMovingAt).
 // SPDX-License-Identifier: MIT
 
 static const uint kMovingWays = 8;  // kMovingSlots is in probes_shared.h
 static const uint kMovingAt = kAskedListAt + kAskedMost * 4;
 static const uint kMovingCountAt = kMovingAt;                            // uint: the cells listed this frame
+static const uint kMovingPrimedAt = kMovingAt + 4;  // the first entries in this list that have light already
 static const uint kMovingKeysAt = kMovingAt + 16;                        // uint a slot: its key, 0 free
 static const uint kMovingAskedAt = kMovingKeysAt + kMovingSlots * 4;     // uint: the clock it was last asked for, a lot
 static const uint kMovingPointsAt = kMovingAskedAt + kMovingSlots * 4;   // float3 this frame's hit, uint MovingSide's
@@ -84,10 +88,14 @@ MovingPlace MovingPlaceOf(inout Query query, float3 normal, float distance) {
   const float3x4 m = query.CommittedObjectToWorld3x4();
   p.n = normalize(mul(normal, (float3x3)m));
   Basis(p.n, p.tangent, p.bitangent);
-  p.level = clamp(floor(log2(max(t, 1e-3) * units)), full - kMovingFiner, full);
+  // At a collar, rays only 1-2 cm long shared an 8 cm cell with the shadow under the chin. Let
+  // the shortest rays reach 2 cm cells on people. Keep the distance limit, props and wide cells.
+  const bool person = (query.CommittedInstanceContributionToHitGroupIndex() & 1u) != 0;
+  const float close = person ? ceil(log2(max(distance * (1.0 / 32), kMovingLeast * 0.25) * units)) : full;
+  p.level = clamp(floor(log2(max(t, 1e-3) * units)), close - kMovingFiner, full);
   p.wide = full + kMovingWider;
   p.of = query.CommittedInstanceID() + query.CommittedGeometryIndex();
-  if ((query.CommittedInstanceContributionToHitGroupIndex() & 1u) == 0) {  // a prop's
+  if (!person) {  // a prop's
     const int3 metre = int3(floor((float3(m[0].w, m[1].w, m[2].w) - ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz) * 0.01));
     p.of ^= Hash(asuint(metre.x) ^ Hash(asuint(metre.y) ^ Hash(asuint(metre.z))));
   }

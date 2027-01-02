@@ -32,7 +32,7 @@ if ($Lighting) {
     Load = 1; Enabled = 1; LightingMode = 2; ToggleKey = 113; RequireRayReconstruction = 1
     RtGi = 0; RtReflections = 0; SunShadows = 1; LocalShadows = 1; RtAo = 1
     GiQuality = 0; ReflectionQuality = 0; ShadowQuality = 0; AoQuality = 0; PathQuality = 0
-    Capture = 1; BouncedLight = '1.00'; AoRadius = 90; AoStrength = '0.80'
+    Capture = 1; FoliageWind = 1; BouncedLight = '1.00'; AoRadius = 90; AoStrength = '0.80'
   }
 }
 
@@ -83,6 +83,8 @@ try {
       } else { throw "Invalid INI line in Combined ZIP." }
     }
   } finally { $reader.Dispose() }
+  & "$PSScriptRoot/check_combined_defaults.ps1" -Settings $settings -Lighting:$Lighting
+  # Also pin the intended defaults independently of the source INIs.
   foreach ($section in $expected.Keys) {
     foreach ($key in $expected[$section].Keys) {
       if (-not $settings.ContainsKey($section) -or $settings[$section][$key] -ne [string]$expected[$section][$key]) {

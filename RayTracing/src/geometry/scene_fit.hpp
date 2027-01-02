@@ -52,6 +52,7 @@ struct Inputs {
   D3D12_GPU_DESCRIPTOR_HANDLE depth = {};  // the scene depth's depth plane: a descriptor in the bound heap
   D3D12_GPU_VIRTUAL_ADDRESS view = 0;      // the game's View of the frame
   D3D12_GPU_VIRTUAL_ADDRESS tlas = 0, records = 0, uv_soup = 0, masks = 0;  // the view's scene (alpha.hlsli)
+  D3D12_GPU_VIRTUAL_ADDRESS leaf_positions = 0;
   uint32_t alpha_limits[3] = {};
   // Build 61: the scene's environment instances (they come first in its TLAS), its serial and the capture manager's
   // frame (Manager::SceneView's), written back with the instances named.

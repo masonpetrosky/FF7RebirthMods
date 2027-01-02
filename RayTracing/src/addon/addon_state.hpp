@@ -87,6 +87,7 @@ inline UINT g_srv_increment = 0;
 inline ff7rt::mesh_views::Registry g_mesh_registry;
 inline bool g_inspect_views = false;
 inline bool g_wind_views = false;
+inline bool g_foliage_wind = false;
 inline bool g_trace_transfers = false;
 inline ff7rt::capture::Manager g_manager;
 
@@ -128,9 +129,6 @@ inline bool g_diagnostics = false;
 // 256 isolates sun bounce. 512 through 4096 select reference paths for profiling.
 // 8192 through 32768 compare visible water reflection hits. See docs/settings.md.
 inline std::atomic<uint32_t> g_capture_test{0};
-inline const char* LightingName() {
-  return Profile().Path() ? "Path tracing" : "Ray tracing";
-}
 inline int g_toggle_key = VK_F2;
 
 // The keys that switch individual passes (virtual-key codes, from the ini).
@@ -295,9 +293,8 @@ inline constexpr uint32_t kKeepLastShot = 128, kNoUpdateAtOnce = 256, kNoUpdateA
 // The environment's rays a pixel in the path-traced mode (probes::SetPathRays: 0 by the quality; tests,
 // CaptureSequence toggle path_rays=0..8).
 inline std::atomic<uint32_t> g_path_rays{0};
-// Two pixels of scenery with one ray in ray tracing's Performance (probes::SetSceneryPairs; the INI's
-// SceneryPairs, CaptureSequence toggle pairs).
-inline std::atomic<uint32_t> g_scenery_pairs{1};
+// CaptureSequence's "pairs" toggle can replay the old RT Performance sampling.
+inline std::atomic<uint32_t> g_scenery_pairs{probes::kDefaultSceneryPairs};
 // The bounce cache (BounceCache; bounce_cache.hlsli, docs/plan.md "The indoor cost"): the RR form's rays end at an
 // environment hit where it holds light, that light for the rest; its update each frame after the probes' blend.
 inline std::atomic<bool> g_bounce_cache{true};
@@ -385,6 +382,7 @@ inline bool LightingOn() {
          g_ours_live.load(std::memory_order_acquire);
 }
 std::string RrMissingWhy();
+bool LightingStarting();
 inline bool SunOn() {
   return LightingOn() && Profile().Uses(lighting::kSun);
 }

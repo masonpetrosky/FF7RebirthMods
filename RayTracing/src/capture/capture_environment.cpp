@@ -11,6 +11,7 @@
 #include "capture/capture.hpp"
 #include "capture/capture_internal.hpp"
 #include "capture/capture_manager.hpp"
+#include "capture/native_leaf.hpp"
 #include "gpu/accel.hpp"
 #include "gpu/compute.hpp"
 #include "gpu/gpu_crash.hpp"
@@ -194,6 +195,7 @@ bool Manager::Impl::RecordCaptures(ID3D12GraphicsCommandList* list, ListWork* wo
         q.list = c.round.list.offset;
         q.first_slot = c.round.first_slot;
         q.slots = pool_slots;
+        q.foliage = leaf::cache.Enabled();
         q.capacity = c.round.capacity;
         survey::WriteMaskRequest(at, q);
       } else {
@@ -278,7 +280,8 @@ void Manager::Impl::RecordRecords(ID3D12GraphicsCommandList* list, ListWork* wor
                                                  work_bytes_,
                                                  g.counts[kC][2],
                                                  g.albedo.table.bytes != 0 ? g.albedo.table.offset : kNoWord,
-                                                 fresh ? 1u : 0u};
+                                                 fresh ? 1u : 0u,
+                                                 a.grass_lods ? kGrassMesh : kNoWord};
     list->SetComputeRoot32BitConstants(4, kRecordsSoupMap, constants, 0);
     list->SetComputeRoot32BitConstants(4, sizeof(survey::SoupMap) / 4, &a.decode.soup, kRecordsSoupMap);
     list->Dispatch((meshes + 63) / 64, 1, 1);
@@ -308,6 +311,11 @@ void Manager::Impl::EndRound(Group& g, CaptureKind kind, const uint8_t* list) {
   if (list != nullptr) memcpy(&count, list, 4);
   // The list offsets are fixed, even if the round got a shorter span.
   count = std::min(count, r.capacity);
+  if (masks && count && leaf::cache.Enabled()) {
+    uint32_t levels;
+    memcpy(&levels, list + 12, 4);
+    leaf::cache.requested |= levels & FF7RT_LEAF_LEVELS;
+  }
   for (uint32_t i = 0; i < r.capacity; ++i) {
     uint32_t record = 0;
     if (i < count) memcpy(&record, list + 16 + claims * 8 + 4 * i, 4);
@@ -388,12 +396,16 @@ void Manager::Impl::RecordCut(ID3D12GraphicsCommandList* list, Group& g, ListWor
     }
     return;
   }
-  const uint32_t capacity = std::max<uint32_t>(in.meshlet_count, 1);
+  n.grass_lods = settings_.native_vegetation && settings_.grass_lod && g.fingerprint == 0x4f0fe1a4038b8541ull &&
+                 g.counts[kC][0] == 115357 && g.counts[kC][1] == kGrassCount && in.mesh_count == kGrassCount &&
+                 in.mip_count >= in.mesh_count;
+  if (n.grass_lods) in.detail_mesh = kGrassMesh;
+  const uint32_t capacity = std::max<uint32_t>(in.meshlet_count, 1) + (n.grass_lods ? 23u : 0u);
   if (n.runs.bytes == 0) {
     Range runs, entries;
-    if (uint64_t{16} * in.mesh_count > work_bytes_ || uint64_t{8} * capacity > work_bytes_ ||
-        !work_alloc_.Allocate(16 * in.mesh_count, &runs)) {
-      NoRoom("work", std::max(uint64_t{16} * in.mesh_count, uint64_t{8} * capacity), work_bytes_);
+    if (uint64_t{16} * in.Runs() > work_bytes_ || uint64_t{8} * capacity > work_bytes_ ||
+        !work_alloc_.Allocate(16 * in.Runs(), &runs)) {
+      NoRoom("work", std::max(uint64_t{16} * in.Runs(), uint64_t{8} * capacity), work_bytes_);
       return;
     }
     if (!work_alloc_.Allocate(8 * capacity, &entries)) {
@@ -407,7 +419,7 @@ void Manager::Impl::RecordCut(ID3D12GraphicsCommandList* list, Group& g, ListWor
   const uint32_t slot = AllocateSlot(Purpose::kCut);
   if (slot == kSlots) return;
   // The runs come back with the counters: a rebuild compares them with the generation in use.
-  if (!AddBulk(slot, Bulk::What::kRuns, g.fingerprint, n.serial, {n.runs.offset, 16 * in.mesh_count})) {
+  if (!AddBulk(slot, Bulk::What::kRuns, g.fingerprint, n.serial, {n.runs.offset, 16 * in.Runs()})) {
     slots_[slot].state = SlotState::kFree;
     return;
   }
@@ -464,7 +476,7 @@ void Manager::Impl::RecordBlas(ID3D12GraphicsCommandList* list, ListWork* work) 
     for (; p < n.prefabs.size(); ++p) {
       if (n.prefabs[p] != PrefabState::kWanted) continue;
       // Per prefab its meshes [first, last] (inclusive, as the culling pass walks them) with triangles.
-      const auto [first, last] = g.prefabs[p];
+      const auto [first, last] = g.MeshRange(p);
       geometries.clear();
       uint64_t triangles = 0;
       for (uint64_t m = first; m <= last && m < n.triangles.size(); ++m) {

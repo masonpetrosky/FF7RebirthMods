@@ -168,7 +168,9 @@ while still generating frames. Retrying v3 on each warning withdrew our UI reque
 stopped sending the corrected opacity. For a repeated accepted mode and frame count,
 preserve the UI path and propagate the warning. Adaptive and dynamic repeats must also
 match the applied multiplier and ceiling. A first warning cannot establish acceptance.
-A real error still takes the fallback. See `dynamic_fg_test`.
+The accepted viewport, render and display sizes, buffer count, formats and queue mode must also match.
+A change requires a fresh success, as does a return from an unknown options version. A real error
+still takes the fallback. `dynamic_fg_test` simulates these transitions and a burst of 100 identical warnings.
 
 #### Can we supply marker motion?
 

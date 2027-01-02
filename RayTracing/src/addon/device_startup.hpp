@@ -20,7 +20,8 @@ class DeviceStartup {
     return true;
   }
 
-  bool Ready() const { return ready_.load(std::memory_order_acquire); }
+  bool Ready() const { return state_.load(std::memory_order_acquire) == State::Ready; }
+  bool Starting() const { return state_.load(std::memory_order_acquire) == State::Starting; }
 
   template <class Start>
   bool Begin(Start start, bool asynchronous = true) {
@@ -28,12 +29,14 @@ class DeviceStartup {
     if (!device_ || worker_.joinable() || Ready()) return false;
     auto run = [this, device = device_, start = std::move(start)] {
       start(device);
-      ready_.store(true, std::memory_order_release);
+      state_.store(State::Ready, std::memory_order_release);
     };
+    state_ = State::Starting;
     if (asynchronous) {
       try {
         worker_ = std::thread(run);
       } catch (const std::system_error&) {
+        state_ = State::Idle;
         return false;  // retry on the next evaluation
       }
     } else {
@@ -52,7 +55,7 @@ class DeviceStartup {
       closing_ = true;
     }
     if (worker_.joinable()) worker_.join();
-    const bool started = ready_.exchange(false);
+    const bool started = state_.exchange(State::Idle) == State::Ready;
     cleanup(started);
     std::lock_guard lock(mutex_);
     closing_ = false;
@@ -69,7 +72,8 @@ class DeviceStartup {
   Device* device_ = nullptr;
   bool closing_ = false;
   std::thread worker_;
-  std::atomic<bool> ready_{false};
+  enum class State { Idle, Starting, Ready };
+  std::atomic<State> state_{State::Idle};
 };
 
 }  // namespace ff7rt::addon

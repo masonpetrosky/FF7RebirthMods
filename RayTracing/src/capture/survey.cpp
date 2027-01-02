@@ -578,7 +578,7 @@ void WriteMaskRequest(void* destination, const MaskRequest& r) {
                               r.first_slot,
                               r.slots,
                               r.capacity,
-                              0,
+                              r.foliage ? 1u : 0u,
                               0,
                               0,
                               0,
@@ -632,8 +632,10 @@ bool Parse(const void* bytes, uint32_t request_count, SurveyRecord* record) {
   record->count_index = w[7];
   if (record->kind == PassKind::kBase) memcpy(record->wind, w + 12, sizeof(record->wind));
   if (record->kind == PassKind::kCulling) {
-    float least;
+    float least, scale;
     memcpy(&least, w + 8, 4);
+    memcpy(&scale, w + 9, 4);
+    if (scale > 0 && scale < 1e6f) record->lod_scale = scale;
     if (least > 1e-9f && least < 1e-1f) record->least_size = least;  // (else other constants stand there)
   }
   const uint64_t mask = uint64_t{w[4]} | uint64_t{w[5]} << 32, drawn = uint64_t{w[10]} | uint64_t{w[11]} << 32;

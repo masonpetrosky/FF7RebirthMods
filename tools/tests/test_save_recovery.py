@@ -97,7 +97,7 @@ def test_save_recovery(root):
             patch.object(game, "bring_save", side_effect=OSError),
             raises(OSError),
         ):
-            game.start(SimpleNamespace(save="test"))
+            game.start(SimpleNamespace(save=first, load_row=None, title=False))
         kept = game.read_marker()["saves"]
         assert kept == game.save_files()
         # The first checkout has released its mutex but still owns recovery.
@@ -165,6 +165,30 @@ def test_save_recovery(root):
             wake.assert_not_called()
 
         source.write_bytes(b"x" * game.SAVE_TIME + (43).to_bytes(8, "little"))
+        manual = first.with_name("ff7rebirth002.sav")
+        manual.write_bytes(source.read_bytes())
+        duplicate = first.with_name("ff7rebirth003.sav")
+        duplicate.write_bytes(manual.read_bytes())
+        with patch.object(game, "bring_save") as stage:
+            request = SimpleNamespace(save=source, load_row=None, title=False)
+            assert game.prepare_replay(request, game.read_marker()) is None
+            duplicate.unlink()
+            saves = game.prepare_replay(request, game.read_marker())
+            assert saves and request.load_row == 1 and request.reused_slot
+            stage.assert_not_called()
+            with patch.object(game, "wake_screen"), patch.object(game.os, "startfile", create=True) as launch:
+                duplicate.write_bytes(manual.read_bytes())
+                with raises(RuntimeError):
+                    game.dispatch_replay(request, saves)
+                duplicate.unlink()
+                launch.assert_not_called()
+                game.dispatch_replay(request, saves)
+                launch.assert_called_once_with(game.STEAM_URL)
+            assert "staged_slot" not in game.read_marker()
+            with patch.object(game, "launch_pending", return_value=False):
+                assert game.settle_saves()
+            assert manual.read_bytes() == source.read_bytes()
+        manual.unlink()
         # Neither rejected staging nor a failed ShellExecute owns a game
         # that the player starts independently in the attribution window.
         for invalid_profile in (True, False):

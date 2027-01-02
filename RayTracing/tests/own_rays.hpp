@@ -11,7 +11,7 @@
 namespace ff7rt::test {
 
 constexpr uint32_t kOwnRays = 1024;  // probes::SetBounceTest's bit: every hit on what moves pays for itself
-constexpr uint32_t kPairs = 1;       // probes::SetSceneryPairs' way in play
+constexpr uint32_t kPairs = probes::kDefaultSceneryPairs;
 
 // As long as this lives.
 class OwnRays {

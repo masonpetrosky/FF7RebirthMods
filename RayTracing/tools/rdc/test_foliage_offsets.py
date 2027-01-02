@@ -43,12 +43,16 @@ class OffsetTest(unittest.TestCase):
         first = log + "\nWind pose recorded at present 65 generation 8 region 0."
         repeated = first + "\nWind pose recorded at present 185 generation 10 region 1."
         check_map(repeated, pose=True)
+        third = repeated.replace("region 1", "region 2")
+        check_map(third, pose=True)
+        with self.assertRaises(ValueError):
+            check_map(third, pose=True, regions=2)
         for wrong in (
             log,
             first,
             repeated.replace("65 ", "45 "),
             repeated.replace("185 ", "65 "),
-            repeated.replace("region 1", "region 2"),
+            repeated.replace("region 1", "region 3"),
             repeated + "\nWind pose recorded at present ?",
         ):
             with self.assertRaises(ValueError):

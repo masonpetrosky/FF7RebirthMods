@@ -80,27 +80,28 @@ inline ID3D12Resource* UploadTexture(Gpu& gpu, DXGI_FORMAT format, uint32_t widt
   return UploadTextureArray(gpu, format, width, height, 1, static_cast<uint32_t>(mips.size()), mips);
 }
 
-// Mip 0 of slice 0 of a 2D texture of `texel_bytes` texels, in `state` before and after, as tightly packed rows.
+// One mip of slice 0 of a 2D texture of `texel_bytes` texels, in `state` before and after, as tightly packed rows.
 inline std::vector<uint8_t> ReadTexture(Gpu& gpu, ID3D12Resource* texture, D3D12_RESOURCE_STATES state,
-                                        uint32_t texel_bytes) {
+                                        uint32_t texel_bytes, uint32_t mip = 0) {
   const D3D12_RESOURCE_DESC desc = texture->GetDesc();
   D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint = {};
   UINT64 total = 0;
-  gpu.device->GetCopyableFootprints(&desc, 0, 1, 0, &footprint, nullptr, nullptr, &total);
+  gpu.device->GetCopyableFootprints(&desc, mip, 1, 0, &footprint, nullptr, nullptr, &total);
   ID3D12Resource* back = gpu.Buffer(D3D12_HEAP_TYPE_READBACK, static_cast<size_t>(total), D3D12_RESOURCE_FLAG_NONE);
   gpu.Run([&](ID3D12GraphicsCommandList* list) {
     compute::Transition(list, texture, state, D3D12_RESOURCE_STATE_COPY_SOURCE);
     D3D12_TEXTURE_COPY_LOCATION from = {texture, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, {}};
     D3D12_TEXTURE_COPY_LOCATION to = {back, D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, {}};
+    from.SubresourceIndex = mip;
     to.PlacedFootprint = footprint;
     list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
     compute::Transition(list, texture, D3D12_RESOURCE_STATE_COPY_SOURCE, state);
   });
-  const size_t row = static_cast<size_t>(desc.Width) * texel_bytes;
-  std::vector<uint8_t> pixels(row * desc.Height, 0);
+  const size_t row = static_cast<size_t>(footprint.Footprint.Width) * texel_bytes;
+  std::vector<uint8_t> pixels(row * footprint.Footprint.Height, 0);
   uint8_t* mapped = nullptr;
   if (SUCCEEDED(back->Map(0, nullptr, reinterpret_cast<void**>(&mapped)))) {
-    for (uint32_t y = 0; y < desc.Height; ++y)
+    for (uint32_t y = 0; y < footprint.Footprint.Height; ++y)
       memcpy(pixels.data() + y * row, mapped + size_t{y} * footprint.Footprint.RowPitch, row);
     back->Unmap(0, nullptr);
   }

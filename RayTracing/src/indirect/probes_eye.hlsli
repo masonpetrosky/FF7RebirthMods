@@ -89,7 +89,7 @@ EyeSees EyeLook(float3 origin, float3 direction, uint mask, float3 pre, inout ui
   sees.any = true;
   if (ThroughCrack(ray, mask, q.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? q.CommittedRayT() : 1e30)) return sees;
   if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT) {
-    sees.day = sky_on != 0 ? SkyShare(direction) * Luminance(BounceSky()) * pre_exposure : 0;
+    sees.day = sky_on != 0 ? SkyShare(ray) * Luminance(BounceSky()) * pre_exposure : 0;
     return sees;
   }
   sees.moving = q.CommittedInstanceIndex() >= environment_instances;

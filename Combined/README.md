@@ -40,8 +40,14 @@ files, DXC hash, hotkeys and defaults, and that the lighting is not in it. The g
 
 ## The build with the lighting
 
-[Ray tracing and path tracing](../RayTracing) are not in the release: side by side they do not look better enough for
-the frame rate they cost (2026-12-27). Work on them uses a second build of the same parts with that one added,
-`./build.ps1 FF7RebirthModsLighting` (`build/CombinedLighting/`), installed with `./tools/install.ps1 -Lighting`.
-Its guide is [RayTracing/docs/setup.txt](../RayTracing/docs/setup.txt), its settings are in
-[the reference](../RayTracing/docs/settings.md).
+The six-part Lighting preview adds [ray tracing and path tracing](../RayTracing) to the five fixes in Combined.
+Both builds install under the same filename and share the Windows version from this directory's CMake project.
+Install only one at a time. Choose five-part Combined to leave lighting entirely to the game.
+
+The Lighting ZIP has its own [release version](lighting-version.txt). The older `0.1.0-exp1` experiment has different
+settings. See the [upgrade and rollback guide](../RayTracing/docs/setup.txt) and [settings](../RayTracing/docs/settings.md).
+
+Build locally with `./build.ps1 FF7RebirthModsLighting load_trace`. The lighting build goes in
+`build/CombinedLighting/`. For in-game development use `./tools/install.ps1 -Lighting`. The offline
+[release check](../tools/lighting_release.ps1) verifies the add-on hash and tests the extracted profile across restarts.
+Lighting tags run verification only.

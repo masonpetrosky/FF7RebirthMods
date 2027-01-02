@@ -28,6 +28,9 @@ struct CutInputs {
   D3D12_GPU_VIRTUAL_ADDRESS primitive_infos = 0;
   uint32_t mesh_count = 0, mip_count = 0, node_count = 0, lod_group_count = 0, index_count = 0, meshlet_count = 0;
   uint32_t prefab_count = 0;
+  // Optional Gongaga grass source mesh. Reserve three more output runs for the coarser resident cuts.
+  uint32_t detail_mesh = 0xFFFFFFFFu;
+  uint32_t Runs() const { return mesh_count + (detail_mesh < mesh_count ? 3u : 0u); }
 };
 
 // Where the cut goes: per mesh 16 bytes (its run: entry count, first entry; then root, limit), the entries (uint2 mesh,

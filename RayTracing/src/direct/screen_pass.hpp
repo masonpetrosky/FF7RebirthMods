@@ -78,6 +78,8 @@ struct Inputs {
   D3D12_GPU_VIRTUAL_ADDRESS view = 0, light = 0;
   D3D12_GPU_VIRTUAL_ADDRESS tlas = 0, records = 0, uv_soup = 0, masks = 0;  // ours (alpha.hlsli), readable
   uint32_t alpha_limits[3] = {};  // their sizes (capture::Manager::AlphaLimits; build 3 (8))
+  D3D12_GPU_VIRTUAL_ADDRESS leaf_positions = 0;
+  uint32_t leaf_limit = 0;
   // kSun/kLocal/kLocalComposite: ray origin biases (cm).
   float normal_bias = 2.0f, normal_scale = 0.002f, light_bias = 1.0f;
   // Every kind: hair_light.hpp's HairWord, where a hair pixel's rays start and what hair lets past (kAo: that alone).
@@ -147,6 +149,8 @@ struct Inputs {
     tlas = s.tlas;
     records = s.records;
     uv_soup = s.uv_soup;
+    leaf_positions = s.soup;
+    leaf_limit = s.environment_instances;
     masks = s.masks;
     for (int i = 0; i < 3; ++i) alpha_limits[i] = s.alpha_limits[i];
     albedo_records = s.albedo_records;
@@ -167,8 +171,8 @@ void PackConstants(const Inputs& in, uint32_t constants[kConstants]);
 void RestoreGame(ID3D12GraphicsCommandList* list, const GameState& game, bool restore_viewports = false,
                  bool restore_scissors = false);
 
-// Inputs for the PathTraced zero-copy emissive + section-albedo pass at AtCompositeDirect (reads OutTextureColor UAV
-// and GBufferB/C directly from Composite's already-bound descriptor heap).
+// Materials sampled from the bound heap. AtCompositeDirect reads OutTextureColor and GBufferB/C. At SampleGI
+// a new shot needs only depth, GBufferB/C, the scene, the fit verdict and the environment records.
 struct EmissiveUavInputs {
   D3D12_GPU_DESCRIPTOR_HANDLE depth = {}, gbuffer_b = {}, gbuffer_c = {}, scene_color = {};
   D3D12_GPU_VIRTUAL_ADDRESS view = 0, tlas = 0, records = 0, uv_soup = 0, masks = 0;
@@ -199,6 +203,9 @@ class Pass {
   bool RecordEmissive(ID3D12GraphicsCommandList* list, const Inputs& in, ID3D12Resource* scene_color,
                       D3D12_RESOURCE_STATES scene_color_state, float inv_pre_exposure, uint32_t emissive_cell,
                       const ReadsRows& also = {});
+  // At a cut, sample only visible environment colours before GI reads their records. The caller gives the records
+  // in UNORDERED_ACCESS and transitions them back for reading. No SceneColor or section buffers are needed.
+  bool RecordEnvironmentAtCut(ID3D12GraphicsCommandList* list, const EmissiveUavInputs& in);
   // Zero-copy PathTraced variant run at AtCompositeDirect right before DirectLightPT: reads OutTextureColor UAV and
   // GBufferB/C directly from the bound heap (no CopyTextureRegion, no SceneColor barriers). Caller transitions
   // SectionAlbedo into/out of UNORDERED_ACCESS and restores compute state after.
@@ -216,6 +223,7 @@ class Pass {
                              std::string* why);
 
  private:
+  bool RecordMaterials(ID3D12GraphicsCommandList* list, const EmissiveUavInputs& in, bool at_cut);
   ID3D12PipelineState* PipelineFor(Kind kind, DXGI_FORMAT format, std::string* why);
   D3D12_CPU_DESCRIPTOR_HANDLE TargetFor(ID3D12Resource* texture, DXGI_FORMAT format);
   ID3D12Resource* EmissiveRowsFor(uint64_t bytes);
@@ -230,6 +238,8 @@ class Pass {
   ID3D12PipelineState* emissive_pso_ = nullptr;
   ID3D12RootSignature* emissive_uav_root_ = nullptr;
   ID3D12PipelineState* emissive_uav_pso_ = nullptr;
+  ID3D12PipelineState* arrival_pso_ = nullptr;
+  ID3D12PipelineState* arrival_means_ = nullptr;
   ID3D12Resource* emissive_rows_ = nullptr;
   uint64_t emissive_rows_bytes_ = 0;
   std::vector<ID3D12Resource*> old_emissive_rows_;

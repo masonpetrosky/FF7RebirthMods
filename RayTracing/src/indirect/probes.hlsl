@@ -114,7 +114,7 @@
       found.cut = (marks & FF7RT_LAMP_CUT) != 0;
     }
   } else if (sky_on != 0 && !fixed) {
-    found.day = SkyShare(ray.Direction) * BounceSky() * DayKeeps(1, 1);
+    found.day = SkyShare(ray) * BounceSky() * DayKeeps(1, 1);
   }
   // (A degenerate hit: a NaN would stay.)
   if (!all(isfinite(found.day + found.rest))) found.day = found.rest = 0;
@@ -167,7 +167,21 @@ void AskFor(Cascade c, int3 base) {
   if (!(device_z > 0)) return;
   const SurfaceRays s = SurfaceRaysAt(pixel, device_z, normal_bias, normal_scale);
   const float3 pre = ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
-  if (!IsBody(uint(round(GBufferB.Load(int3(pixel, 0)).a * 255.0)) & 15u) && DynamicSurfaceKind(s.surface) != 2u) return;
+  const bool body = IsBody(uint(round(GBufferB.Load(int3(pixel, 0)).a * 255.0)) & 15u) ||
+                    DynamicSurfaceKind(s.surface) == 2u;
+  if (!body) {
+    // In a daylit room EyeRaise depends on a few probes next to each visible surface.
+    // Update the nearest six metres after a cut. Match ProbesIrradianceFast's lookup
+    // with the surface normal as both n and v. Keep the other cascades on their schedule.
+    const float3 world = s.surface - pre;
+    const Cascade c = cascades[0];
+    if (Luminance(BounceSky()) * pre_exposure <= 8 || length(world - centre) > 6 * c.spacing ||
+        CascadeEdge(c, world) < 0.5)
+      return;
+    const float3 p = world + s.normal * ((normal_lift + view_lift) * c.spacing);
+    AskFor(c, int3(floor(p / c.spacing)) - c.origin);
+    return;
+  }
   const float3 way = (h & 64u) != 0 ? s.normal * (2.0 / 3.0) : RayDirectionWhite(s, pixel, frame, 0u);
   const float3 world = s.surface + way * kCharReach - pre;
   uint ci = 0;

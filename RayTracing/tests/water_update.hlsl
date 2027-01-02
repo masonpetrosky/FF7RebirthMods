@@ -2,14 +2,13 @@
 #include "water/water_update.hlsli"
 
 RWByteAddressBuffer Cells : register(u0);
-cbuffer Step : register(b0) { uint step; };
+cbuffer Step : register(b0) { uint step, tick; };
 
 // Start just before stamp wrap. Dispatch writers, then shade a ray against
 // the expected surface in a separate dispatch after a UAV barrier.
-[numthreads(8, 8, 1)]
+[numthreads(10, 8, 1)]
 void Exercise(uint3 id : SV_DispatchThreadID) {
   const uint i = id.x, frame = step >> 1;
-  const uint tick = 0xffff00u + frame;
   const uint cell = i * 16;
   const bool legacy = i == 5;
   const bool replaced = frame && (i == 1 || i == 2 || i == 4 || i == 5 || i == 7 ||
@@ -20,7 +19,9 @@ void Exercise(uint3 id : SV_DispatchThreadID) {
   const float3 offset = (replaced ? -5 : 5) * face;
   const float3 red = float3(1, 0, 0), blue = float3(0, 0, 1);
   if (!(step & 1)) {
-    // In the last cell 64 writers contend for the same surface.
+    // Two cells go out of view. One returns partway through the fade.
+    if (i >= 8 && frame != 0 && !(i == 9 && frame == 360)) return;
+    // In cell seven 64 writers contend for the same surface.
     if (i == 7 || !id.y)
       UpdateWaterCell(Cells, uint2(cell, key), tick, offset, n, replaced ? blue : red, legacy);
     return;
@@ -29,5 +30,5 @@ void Exercise(uint3 id : SV_DispatchThreadID) {
   const uint4 record = Cells.Load4(cell);
   float3 albedo = 0, normal = n;
   const float trust = ApplyWaterMaterial(record, key, tick, i == 3 ? 5 * face : offset, legacy, n, albedo, normal);
-  Cells.Store4(128 + (frame * 8 + i) * 16, uint4(WaterAge(tick, record.x), asuint(float3(trust, albedo.rb))));
+  Cells.Store4(160 + (frame * 10 + i) * 16, uint4(WaterAge(tick, record.x), asuint(float3(trust, albedo.rb))));
 }

@@ -2,8 +2,10 @@
 
 import contextlib
 import io
+import json
 import os
 import sys
+import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -184,6 +186,41 @@ def test_flight_hitches(root):
             (folder / "film.csv").write_text("# 3840 x 2160, 60.000 fps, counter 1000 a second\n")
 
 
+def test_frame_delivery():
+    from measurements import frame_delivery as fd
+
+    # One second of counters per report. The window crosses midnight.
+    log = "".join(f"00:00:{t:02}:000 | INFO | Ray Tracing: 50 frames in 1.0 s. Per frame: example\n"
+                  for t in range(12))
+    log = "23:59:59:000 | INFO | Ray Tracing: 500 frames in 1.0 s. Per frame: earlier\n" + log
+    log += "00:00:01:000 | INFO | Shown 100.0 fps, rendered 50.0 fps, 2 per rendered frame (counted)\n"
+    trace = [dict(ProcessID="1", SwapChainAddress="a", TimeInQPC=str(t), PresentMode="Independent Flip",
+                  AllowsTearing="0", MsBetweenDisplayChange="10", MsUntilDisplayed="2")
+             for t in range(0, 16000, 10)]
+
+    def rates(text, rows):
+        return fd.measure(text, rows, tick=0, freq=1000, wall=86396, seconds=16)
+
+    summary = rates(log, trace)
+    assert summary["rendered_fps"] == 50 and summary["displayed_fps"] == 100
+    assert summary["rendered"] == 500 and summary["changes_per_render"] == 2
+    assert summary["sampled_ratios"] == [2]
+    skipped = [dict(row, MsBetweenDisplayChange="20" if i % 2 else "NA") for i, row in enumerate(trace)]
+    summary = rates(log, skipped)
+    assert summary["presents_fps"] == 100 and summary["displayed_fps"] == 50
+    # A trace hole can appear as one very long display event. Total
+    # duration still matches even though two seconds of presents are gone.
+    bridged = [*trace[:500], dict(trace[700], MsBetweenDisplayChange="2010"), *trace[701:]]
+    for text, rows in [(log.replace("00:00:03:000", "missing"), trace), (log, trace[:300]), (log, bridged),
+                       (log, trace[:500] + trace[700:]), (log, trace + trace[-1:]),
+                       (log, [dict(trace[0], ProcessID="2"), *trace[1:]])]:
+        try:
+            rates(text, rows)
+        except ValueError:
+            continue
+        raise AssertionError("Accepted incomplete frame delivery data")
+
+
 def test_flight_table(root):
     from measurements import flight_table as ft
 
@@ -203,7 +240,7 @@ def test_flight_table(root):
     )
     assert ft.check_profile(game_log, "game") == "abc1234"
     with patch.object(check_lighting_session, "check_session") as check:
-        for mode in ("default", "pt", "rt", "ptq", "rtq"):
+        for mode in ("default", "defaultq", "pt", "rt", "ptq", "rtq"):
             text = lighting(mode)
             assert ft.check_profile(text, mode) == "abc1234"
             check.assert_called_with(text, flight=True, mode=mode.removesuffix("q"), quality=mode.endswith("q"))
@@ -216,11 +253,89 @@ def test_flight_table(root):
         else:
             raise AssertionError(f"expected rejection for {reason}")
 
+    # A local build must remain visibly separate from the public table.
+    working = game_log.replace("abc1234;", "abc1234+;")
+    rejects(lambda: ft.check_profile(working, "game"), "clean build")
+    assert ft.check_profile(working, "game", working_copy=True) == "abc1234+"
+    rejects(lambda: ft.table(Path(root), working_copy=True), "requires an archive")
+    folder = Path(root) / "archived"
+    folder.mkdir()
+    archive = folder / "test.zip"
+    with zipfile.ZipFile(archive, "w") as package:
+        package.writestr("FF7RebirthMods.addon64", "stub")
+        package.writestr("FF7RebirthMods/INSTALL.txt", "test")
+    rejects(lambda: ft.table(folder, True, archive=archive, working_copy=True), "cannot verify release docs")
+    candidate = ft.Candidate.from_zip(archive)
+    repacked = folder / "repacked.zip"
+    source = folder / "guide.txt"
+    source.write_text("Shadows and AO   76.5   39.5\n", encoding="utf-8")
+    rates = {"default": (76.5, 39.5)}
+    rejects(lambda: ft.table(folder, packaged_guide=repacked), "requires an archive")
+
+    def pack(binary):
+        with zipfile.ZipFile(repacked, "w") as package:
+            package.writestr("FF7RebirthMods.addon64", binary)
+            package.writestr("FF7RebirthMods/INSTALL.txt", source.read_bytes())
+
+    pack("stub")
+    digest = ft.Candidate.from_zip(repacked).package
+    note = repacked.with_suffix(".md")
+    note.write_text("stale", encoding="utf-8")
+    rejects(lambda: ft.packaged_rates(archive, repacked, rates, source), "companion notes")
+    note.write_text(f"{digest}\n{candidate.binary}\n~~~text\n{source.read_text().rstrip()}\n~~~\n", encoding="utf-8")
+    assert ft.packaged_rates(archive, repacked, rates, source) == digest
+    rejects(lambda: ft.packaged_rates(archive, repacked, {"default": (76.6, 39.5)}, source), "expected one row")
+    pack("changed")
+    rejects(lambda: ft.packaged_rates(archive, repacked, rates, source), "outside INSTALL.txt")
+    pack("stub")
+    source.write_text("stale", encoding="utf-8")
+    rejects(lambda: ft.packaged_rates(archive, repacked, rates, source), "differs from the source")
+    graphics = "b" * 64
+    console = f"temporary graphics profile {graphics[:16]}\nRestored installed add-on"
+    trial = dict(
+        package=candidate.package, binary=candidate.binary, mode="game", profile=graphics, restored=True, code=0
+    )
+    ini = "".join(
+        f"[{part}]\nLoad=1\n"
+        + ({"FrameLimit": "Limit=237\nDynamicFG=0\n", "NpcMotion": "SuperResolutionPreset=0\n"}.get(part, ""))
+        for part in compare_film.PARTS
+    )
+    (folder / "trial.json").write_text(json.dumps(trial))
+    (folder / "session.ini").write_text(ini)
+    candidate.verify(folder, "same", console)
+    rejects(lambda: ft.Candidate.from_zip(archive).verify(folder, "game", console), "wrong Super Resolution")
+    for change, reason in (
+        (dict(binary="0" * 64), "digest"),
+        (dict(restored=False), "restoration"),
+        (dict(mode="pt"), "mode mismatch"),
+        (dict(profile="c" * 64), "graphics profile"),
+    ):
+        (folder / "trial.json").write_text(json.dumps(trial | change))
+        rejects(lambda: candidate.verify(folder, "same", console), reason)
+    (folder / "trial.json").write_text(json.dumps(trial))
+    (folder / "session.ini").write_text(ini.replace("Limit=237", "Limit=60"))
+    rejects(lambda: candidate.verify(folder, "same", console), "settings changed")
+    rejects(lambda: ft.Candidate.from_zip(archive).verify(folder, "same", console), "237 FPS")
+    schedule = [("abc1234", tick, (60, 30, 12)) for i in range(9) for tick in (i, 17 - i, 18 + (i + 1) % 9)]
+    with patch.object(ft, "read_run", side_effect=schedule) as read:
+        checked = ft.table(folder, archive=archive)
+        assert read.call_count == 27 and "same |" in checked and candidate.binary in checked
+        assert all(c.kwargs["verify_rr"] for c in read.call_args_list)
+
     session = "ch12_bronco_start.sav in as a test slot\n10:00:00 rt-quality flight\nrtq_2: done in 215 s\n"
     ft.check_session_log(session, "rtq", "rtq_2")
+    for action in ("staged as", "using existing"):
+        current = session.replace("in as a test slot", f"{action} ff7rebirth028.sav, row -1")
+        ft.check_session_log(current, "rtq", "rtq_2")
+        quality = current.replace("rt-quality", "default-quality").replace("rtq_2", "defaultq_3")
+        ft.check_session_log(quality, "defaultq", "defaultq_3")
+        rejects(lambda log=quality: ft.check_session_log(log, "default", "defaultq_3"), "wrong save")
+    rejects(lambda: ft.check_session_log("old_" + session, "rtq", "rtq_2"), "wrong save")
+    rejects(lambda: ft.check_session_log(session.replace("in as", "missing"), "rtq", "rtq_2"), "wrong save")
     rejects(lambda: ft.check_session_log(session, "ptq", "rtq_2"), "wrong save")
     rejects(lambda: ft.check_session_log(session.replace("done", "failed"), "rtq", "rtq_2"), "restore")
     rejects(lambda: ft.check_profile(base.replace("NPC Motion", "Wrong"), "base"), "only Frame Limit")
+    rejects(lambda: ft.check_profile(lighting("pt") + "Check image written: check_125.bin", "pt"), "DumpFolder")
     rejects(lambda: ft.check_profile(lighting("ptq"), "pt"), "Path tracing, Performance")
     rejects(lambda: ft.check_profile(lighting("rt").replace("mode=0", "mode=1"), "rt"), "frame generation")
     rejects(lambda: ft.check_profile(game_log + "Ray Reconstruction on.", "game"), "Super Resolution")
@@ -265,6 +380,32 @@ def test_flight_table(root):
     with patch.object(ft, "read_run", side_effect=[*runs[:-1], (runs[-1][0], -1, runs[-1][2])]):
         rejects(lambda: ft.table(Path(root)), "complete first pass")
 
+    # The third tour can start at a different scene in the cycle. Keep the original order checks.
+    rejects(lambda: ft.table(Path(root), passes=1), "at least")
+    three = [
+        (None if mode == "base" else "abc1234", tick, (60 + j, 30 + j, 12))
+        for i, mode in enumerate(ft.PROFILES)
+        for j, tick in enumerate((i, 15 - i, 16 + (i + 4) % 8))
+    ]
+    with patch.object(ft, "read_run", side_effect=three) as read:
+        text = ft.table(Path(root), passes=3, shadows_quality=True)
+        assert read.call_count == 24 and "defaultq | 60.0 / 61.0 / 62.0 | 61.0 | 30.0 / 31.0 / 32.0 | 31.0" in text
+        assert {c.args[0].name for c in read.call_args_list if c.args[1] == "pt"} == {"pt", "pt_2", "pt_3"}
+    early = three.copy()
+    early[2] = None, -1, three[2][2]
+    with patch.object(ft, "read_run", side_effect=early):
+        rejects(lambda: ft.table(Path(root), passes=3, shadows_quality=True), "pass 3")
+    earlier = [(build, tick - 30, stats) for build, tick, stats in three]
+    with patch.object(ft, "read_run", side_effect=three + earlier):
+        text = ft.table(Path(root), passes=3, shadows_quality=True, against=Path(root) / "older")
+        assert "defaultq | +0.00 / +0.00 / +0.00 |" in text
+    earlier[2], earlier[5] = earlier[5], earlier[2]
+    with patch.object(ft, "read_run", side_effect=three + earlier):
+        rejects(
+            lambda: ft.table(Path(root), passes=3, shadows_quality=True, against=Path(root) / "older"),
+            "different flight order",
+        )
+
     # Compare passes separately, preserving opposite changes even if their mean is zero.
     older = [
         ("def1234" if build else None, tick + 20, (fps + (1 if i % 2 else -1), low - 2, busy + 0.5))
@@ -291,3 +432,8 @@ def test_flight_table(root):
 
     check_row("| Path tracing, Quality | 47.0 | 23.9 |")
     check_row("  Path tracing, Quality       47.0    23.9")
+    ft.check_rates(
+        "test",
+        "| Shadows and AO | 76.5 | 39.5 |\n| Path tracing, Performance (default) | 53.8 | 28.8 |",
+        {"default": (76.5, 39.5), "pt": (53.8, 28.8)},
+    )

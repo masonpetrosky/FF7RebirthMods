@@ -208,6 +208,7 @@ class KindNoise {
 
 // The view's marks with the game's base colour, from the composite's bindings (the marks of MarkView have none).
 void MarkBright(Context& ctx);
+std::vector<uint8_t> MarkCutView(Context& ctx);
 
 // Path tracing's direct light on the frame, as the add-on records it at the game's composite (`kinds`: Kind a pixel):
 // its time, how far it strays (with --images its mean as a picture), or that it is light and as bright in a cut's first

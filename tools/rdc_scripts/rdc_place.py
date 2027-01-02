@@ -3,7 +3,7 @@
 tools/rdc_scripts/rdc_place.py FOLDER --save FILE [--minutes 15] [--steps FILE]
 
 Starts the game under RenderDoc (launch_rdc.ps1: ReShade and with it our add-on off for the session, so the frame is
-the game's own) with that save in a free slot, waits for its window and carries out the steps of tools/drive.py: sent
+the game's own) with that save available, waits for its window and carries out the steps of tools/drive.py: sent
 with "drive.py send FOLDER NAME STEP ...", or a file's. One more step here: frame=N captures the next N frames as
 captures/ff7r_frame<number>.rdc (2 to 5 GB each) and waits until they are written; their paths are in
 FOLDER/trigger.log. After "done" or --minutes it closes the game, puts the saves back and waits until the launcher
@@ -93,8 +93,9 @@ def run(args):
     args.folder.mkdir(parents=True)
     planned = drive.planned_steps(args.steps)
     saves = game.save_files()
-    game.write_marker({"asked": [], "saves": game.keep_saves()})
-    print(game.now(), args.save.name, "in as", game.bring_save(args.save), flush=True)
+    request = argparse.Namespace(save=args.save, load_row=None, title=False)
+    if game.prepare_replay(request, marker) is None:
+        return False
     game.wake_screen()
     started = time.time()
     ok = False

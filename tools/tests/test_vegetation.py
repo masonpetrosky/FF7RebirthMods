@@ -16,6 +16,60 @@ from measurements import vegetation_motion as motion
 
 
 class VegetationTest(unittest.TestCase):
+    def test_animated_hits(self):
+        data = np.array([[[10, 10, 10, 0], [20, 10, 20, 0], [-1, 10, -1, 0]]], dtype="<f4")
+        flags = data[..., 3].view("<u4")
+        flags[0] = [1 << 21, 6 << 21, (3 << 24) | 0x130000]
+        result = depth.native_counts(data)
+        self.assertEqual((result["wind_hits"], result["wind_match"], result["wind_sun_hits"]), (2, 1, 1))
+        self.assertEqual(result["tested"], 0)
+        for invalid in [7 << 21, 1 << 21, 1 << 24, (7 << 24) | 0x130000]:
+            flags[0, 2] = invalid
+            with self.assertRaisesRegex(ValueError, "invalid animated foliage hit"):
+                depth.native_counts(data)
+
+    def test_native_grass_dump(self):
+        # Keep misses, rejected candidates, guard fallbacks and untagged controls separate.
+        data = np.array(
+            [[[80, 100, 100, 0], [100, 100, -1, 0], [-1, 100, 100, 0], [100, 100, 100, 0], [30, -1, -1, 0]]],
+            dtype="<f4",
+        )
+        flags = data[..., 3].view("<u4")
+        flags[0, :4] = [0x120201, 0x110802, 4, 128]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            (path / "leaf_4.bin").write_bytes(struct.pack("<II", 5, 1) + data.tobytes())
+            result = depth.summarize(path, 4, 4, None, native=True)
+        self.assertEqual((result["active"], result["tested"], result["guarded"]), (4, 3, 1))
+        self.assertEqual((result["packed_match"], result["native_match"]), (1, 2))
+        self.assertEqual((result["gained"], result["lost"]), (2, 1))
+        self.assertEqual((result["sun_new_blocker"], result["sun_now_clear"]), (1, 1))
+        flags[0, 0] = 0x120200
+        with self.assertRaisesRegex(ValueError, "camera hit changed"):
+            depth.native_counts(data)
+        flags[0, 0] = 0x120001
+        with self.assertRaisesRegex(ValueError, "sun visibility changed"):
+            depth.native_counts(data)
+        flags[0, 0] = 0x20201
+        with self.assertRaisesRegex(ValueError, "without a valid"):
+            depth.native_counts(data)
+        flags[0, 0] = 0x80000000
+        with self.assertRaisesRegex(ValueError, "unexpected vegetation flags"):
+            depth.native_counts(data)
+
+    def test_paired_native_checks(self):
+        # First candidate disappears, second appears. Omit changed visible depth and an untagged control.
+        left = np.array([[[80, 100, 80, 0], [100, 100, 100, 0], [75, 100, 75, 0], [100, 100, 100, 0]]], dtype="<f4")
+        right = np.array([[[100, 100, 100, 0], [-1, 100, -1, 0], [75, 75, 75, 0], [100, 100, 100, 0]]], dtype="<f4")
+        left[..., 3].view("<u4")[0, [0, 2]] = 2
+        right[..., 3].view("<u4")[0, 1] = 4
+        result = depth.paired_counts(left, right)
+        self.assertEqual((result["stable"], result["tested"]), (3, 2))
+        self.assertEqual((result["before_near"], result["after_near"]), (1, 0))
+        self.assertEqual((result["gained"], result["lost"]), (1, 1))
+        with self.assertRaisesRegex(ValueError, "sizes differ"):
+            depth.paired_counts(left, right[:, :1])
+
     def test_wall_alignment(self):
         image = np.random.default_rng(52).normal(size=(740, 1300)).astype(np.float32)
         moved = np.roll(image, (8, -42), axis=(0, 1))
@@ -68,6 +122,11 @@ class VegetationTest(unittest.TestCase):
         self.assertEqual(row["masked_match"], 1)
         self.assertEqual(row["masked_cast"], 2)
         self.assertEqual(records, {14: {"ray_only": 1}, 22: {"near": 1}, 2: {"far": 1}, 6: {"match": 1}})
+
+    def test_reject_alternate_depth_channels(self):
+        for caster, record in ((-100, 6), (0, 6), (-1, -255)):
+            with self.assertRaisesRegex(ValueError, "diagnostic channels"):
+                depth.counts(np.array([[100, 100, caster, record]]))
 
     def test_sky_crossings(self):
         old = np.array([[10, -1], [-1, -1], [10, 12], [10, 12]])

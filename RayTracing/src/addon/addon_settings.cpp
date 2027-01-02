@@ -45,7 +45,8 @@ void RuntimeSettings::Initialize() {
   log_seconds = std::max(1, g_part.ReadIniInt(L"LogSeconds", 10));
   g_lamp_log = g_part.ReadIniInt(L"LampLog", 0);
   g_bounce_test = static_cast<uint32_t>(g_part.ReadIniInt(L"BounceTest", 0)) & kBounceTestBits;
-  g_scenery_pairs = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"SceneryPairs", 1), 0, 2));
+  // Ignore legacy SceneryPairs values in player INIs. A capture can still opt into the old shader.
+  g_scenery_pairs = probes::kDefaultSceneryPairs;
   capture_enabled = g_part.ReadIniInt(L"Capture", 1) != 0;
   capture.copies_mb = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"CopiesMB", 128), 16, 2048));
   capture.work_mb = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"WorkMB", 128), 16, 2048));
@@ -55,6 +56,8 @@ void RuntimeSettings::Initialize() {
   capture.check_step = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"CheckStep", 4), 1, 64));
   dump_folder = g_part.ReadIniString(L"DumpFolder", L"");
   capture.check_image = !dump_folder.empty();
+  capture.grass_lod = g_part.ReadIniInt(L"GrassLod", 1) != 0;
+  capture.native_vegetation = g_part.ReadIniInt(L"NativeVegetation", 1) != 0;
   capture.survey_every = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"SurveyEvery", 5), 1, 600));
   capture.rebuild_frames = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"RebuildFrames", 20), 0, 100000));
   capture.max_rebuilding = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"MaxRebuilding", 8), 1, 64));
@@ -62,6 +65,9 @@ void RuntimeSettings::Initialize() {
   capture.stuck_frames = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"StuckFrames", 300), 10, 100000));
   capture.blas_builds_per_frame =
       static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"BlasBuildsPerFrame", 64), 1, 100000));
+  // An explicit frame limit also applies on camera cuts.
+  capture.blas_builds_on_cut =
+      g_part.ReadIniString(L"BlasBuildsPerFrame", L"").empty() ? 96u : capture.blas_builds_per_frame;
   capture.blas_triangles_per_frame =
       static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"BlasTrianglesPerFrame", 1 << 19), 1024, 1 << 28));
   capture.mask_slots = static_cast<uint32_t>(std::clamp(g_part.ReadIniInt(L"MaskSlots", 2048), 64, 4096));
@@ -114,6 +120,8 @@ void RuntimeSettings::Initialize() {
   // Mode 10 traces the caster image against the animated lighting scene.
   // Like mode 9 it also needs the wind descriptor snapshots.
   capture.caster_image = inspect_mode == 6 || inspect_mode == 10;
+  capture.vegetation_image =
+      capture.check_image && !capture.caster_image && g_part.ReadIniInt(L"CheckVegetation", 0) != 0;
   g_inspect_views = inspect_mode != 0 && inspect_mode != 6;
   capture.pause_when_off = !g_diagnostics && !g_inspect_views;
   capture.owned_uv = inspect_mode == 2;
@@ -124,6 +132,7 @@ void RuntimeSettings::Initialize() {
   capture.wind_pose = inspect_mode == 9 || inspect_mode == 10 || capture.wind_shared;
   capture.wind_map = inspect_mode == 8 || capture.wind_pose;
   capture.wind_cache = inspect_mode == 7 || capture.wind_map;
+  g_foliage_wind = capture.foliage_wind = inspect_mode == 0 && g_part.ReadIniInt(L"FoliageWind", 1) != 0;
   g_wind_views = inspect_mode == 4 || capture.wind_probe || capture.wind_cache;
   capture.wind_views = g_wind_views ? &g_mesh_registry : nullptr;
   capture.inspect_views = g_inspect_views && !capture.wind_views ? &g_mesh_registry : nullptr;
@@ -216,9 +225,9 @@ void RuntimeSettings::Initialize() {
                    " frames, rebuilds at most every " + std::to_string(capture.rebuild_frames) + " frames (" +
                    std::to_string(capture.max_rebuilding) + " at a time, a cut only coarser after " +
                    std::to_string(capture.coarsen_frames) + " frames), BLAS builds at most " +
-                   std::to_string(capture.blas_builds_per_frame) + " and " +
-                   std::to_string(capture.blas_triangles_per_frame) + " triangles a frame; using " +
-                   g_reflection.path().string() + ".");
+                   std::to_string(capture.blas_builds_per_frame) + " (" + std::to_string(capture.blas_builds_on_cut) +
+                   " for new shapes on a camera cut) and " + std::to_string(capture.blas_triangles_per_frame) +
+                   " triangles a frame; using " + g_reflection.path().string() + ".");
   } else {
     capture_enabled = false;  // without reflection no pass is recognized
     g_part.Log(reshade::log::level::error, "No shader reflection, so no capture: " + reflection_error);

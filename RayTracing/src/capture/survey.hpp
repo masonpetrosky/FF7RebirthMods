@@ -168,6 +168,7 @@ struct MaskRequest {
   uint64_t fingerprint = 0;
   uint32_t status_word = 0, ticket = 0;  // as for copy requests
   uint32_t table = 0, list = 0, first_slot = 0, slots = 0, capacity = kMaskClaims;
+  bool foliage = false;  // the pool has space for native grass opacity after the lamp patterns
 };
 void WriteMaskRequest(void* destination, const MaskRequest& request);
 
@@ -248,6 +249,7 @@ struct SurveyRecord {
   VertexRange vertices[kMaxRequests];
   PassKind kind = PassKind::kNone;
   uint32_t work_count = 0, scanned = 0, past_elements = 0, group_base = 0, count_index = 0;
+  float lod_scale = 0;   // main culling pass, LODParameters.x
   float least_size = 0;  // culling pass: the least size on screen it keeps (recon.md; 0: not one this pass gives)
   ElementInfo elements[kElements];
   uint32_t request_element[kMaxRequests] = {}, request_status[kMaxRequests] = {};

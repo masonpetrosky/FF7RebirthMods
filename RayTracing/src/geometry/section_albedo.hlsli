@@ -22,13 +22,17 @@ static const uint kSectionRecordKind = 2;  // AlbedoRecords: a section's record 
 #if LEARN_ENVIRONMENT_ALBEDO
 #include "geometry/learned_albedo.hlsli"
 
+float3 EnvironmentColour(uint2 pixel) {
+  const float metallic = saturate(GBufferB.Load(int3(pixel, 0)).r);
+  return saturate(GBufferC.Load(int3(pixel, 0)).rgb) * (1 - metallic);
+}
+
 // An environment mesh whose material has no tile (its record's kind 0 or 1; `index` its mesh record) seen at `pixel`:
 // the G-buffer's albedo there (base colour x (1 - metallic)) blended into the record's learned colour, an eighth a
 // sample (the first taken whole), by a compare-exchange that gives way to any other write since `record` was read (a
 // capture's tile among them: mesh_records.hlsl writes it over a learned colour).
 void LearnEnvironmentAlbedo(uint index, uint record, uint2 pixel) {
-  const float metallic = saturate(GBufferB.Load(int3(pixel, 0)).r);
-  const float3 albedo = saturate(GBufferC.Load(int3(pixel, 0)).rgb) * (1 - metallic);
+  const float3 albedo = EnvironmentColour(pixel);
   const float3 before = AlbedoLearned(record) ? LearnedAlbedo(record) : albedo;
   uint was;
   AlbedoRecords.InterlockedCompareExchange(index * 4, record, LearnedRecord(record, lerp(before, albedo, 0.125)), was);

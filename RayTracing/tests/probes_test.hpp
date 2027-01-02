@@ -194,7 +194,8 @@ void RunRoomViews(Context& ctx, const std::vector<std::string>& views);  // test
 // (tests/probes_player_cuts_test.cpp).
 // --place-cuts, --lamp-cuts or --night-cuts: one PT case with a tile recording for cut_light.py.
 // --switch-cuts: alternate two disjoint lamp colors in place, with an independent reference for each.
-enum class CutCase { kAll, kPlace, kLamps, kNight, kSwitch };
+// --moving-cuts: cut back to the moving set. Check the first and second frames separately.
+enum class CutCase { kAll, kPlace, kLamps, kNight, kSwitch, kMoving };
 void RunPlayerCuts(Context& ctx, uint32_t cuts, CutCase which);
 void RunProbesPtReference(Context& ctx);
 // The game's specular factor at the reference's pixels (tests/gi_reference.hlsl, Factor: float4 a reference pixel,

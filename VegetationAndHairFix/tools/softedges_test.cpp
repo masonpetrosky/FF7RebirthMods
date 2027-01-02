@@ -609,11 +609,25 @@ int CheckHalfStrand(Gpu& gpu) {
   for (int y = 0; y < kH; ++y)
     for (int x = 0; x < kW; ++x) {
       const auto* row = reinterpret_cast<const uint16_t*>(texels.data() + static_cast<size_t>(y) * frame.Pitch(8));
-      worst = std::max(worst, std::fabs(FromHalf(row[x * 4]) - want));
+      const float error = std::fabs(FromHalf(row[x * 4]) - want);
+      if (!std::isfinite(error)) return 1;
+      worst = std::max(worst, error);
     }
-  const bool ok = worst < 0.002f;
-  std::printf("half see-through strand: %.3f everywhere, largest difference %.4f%s\n", want, worst,
-              ok ? "" : "  <-- FAIL");
+  // The last 8x8 group has just one valid pixel. Only the diagonal neighbour, in a different group, saw
+  // this strand. Lanes outside the picture must still bring in the two-pixel border for the last group.
+  Frame corner(gpu, kW + 1, kH + 1, DXGI_FORMAT_R16G16B16A16_FLOAT);
+  if (!corner.ok) return 1;
+  corner.soft.Clear(gpu.cmd);
+  corner.Paint(Draw({}, 0.01f, wall, 0, 0), {{0, 0, kW + 1, kH + 1}}, true);
+  corner.Paint(Draw({strand}, 0.01f, wall, 0.1f, 2.0f), {{kW - 1, kH - 1, kW, kH}});
+  corner.Paint(Draw({strand}, 0.01f, wall, 0.9f, 2.0f), {{kW, kH, kW + 1, kH + 1}});
+  corner.Composite({});
+  const auto edge = corner.Read(corner.scene, kTarget, 8);
+  const auto* last = reinterpret_cast<const uint16_t*>(edge.data() + kH * corner.Pitch(8));
+  const float corner_error = std::fabs(FromHalf(last[kW * 4]) - want);
+  const bool ok = worst < 0.002f && corner_error < 0.002f;
+  std::printf("half see-through strand: %.3f everywhere, largest difference %.4f, last pixel %.4f%s\n", want, worst,
+              corner_error, ok ? "" : "  <-- FAIL");
   return ok ? 0 : 1;
 }
 
@@ -733,6 +747,19 @@ int CheckKeptLight(Gpu& gpu) {
   settings.present += 100;
   for (int i = 0; i < kFrames; ++i) run(2, 2, kMiddle, 0, 0.05f, 254);
   check("nearly opaque still keeps light", run(1, 1, kMiddle, 0, 0.05f, 254)[kMiddle], change);
+  // At an eight metre view distance a change to another lock 3.2 cm behind it should not bring the
+  // previous lock's sunlight to the new one. At the same depth it must still suppress single-frame noise.
+  constexpr float kDistance = 800, kNear = 10;
+  const auto distant = [&](float distance) {
+    settings.present += 100;
+    for (int i = 0; i < kFrames; ++i) run(2, 2, kMiddle, 0, kNear / kDistance, 254);
+    return run(1, 1, kMiddle, 0, kNear / distance, 254)[kMiddle];
+  };
+  const float steady = distant(kDistance);
+  const float behind = distant(kDistance + 3.2f);
+  const bool separate = steady > 1.5f && steady <= 2.01f && std::fabs(behind - 1) < 0.10f;
+  std::printf("kept light, distant locks: %.3f same, %.3f behind%s\n", steady, behind, separate ? "" : "  <-- FAIL");
+  failures += !separate;
   settings.noise = 0;
   settings.present += 100;
   run(1, 3, 60, 0, 0.05f);
@@ -750,6 +777,18 @@ int CheckKeptLight(Gpu& gpu) {
   const auto jittered = run(1, 3, edge += kStep, 0, 0.05f);
   check("left of an edge moved by the jitter", jittered[static_cast<size_t>(edge - 5)], 1);
   check("right of an edge moved by the jitter", jittered[static_cast<size_t>(edge + 4)], 3);
+  settings.jitter_back[0] = 0;
+  // A stationary light edge falls halfway between two pixels. Straddle the point where the nearest
+  // history texel changes. Both sides should see the same mix of the old light and the new flat light.
+  const auto at_edge = [&](float shift) {
+    settings.present += 100;
+    settings.jitter_back[0] = 0;
+    for (int i = 0; i < kFrames; ++i) run(1, 3, kMiddle, 0, 0.05f);
+    settings.jitter_back[0] = shift;
+    return run(2, 2, kMiddle, 0, 0.05f)[kMiddle - 1];
+  };
+  check("just below half a pixel", at_edge(0.499f), 2);
+  check("just above half a pixel", at_edge(0.501f), 2);
   settings.jitter_back[0] = 0;
   // Hair painted 60% opaque before a bright wall, with one pixel in one frame that shows the wall: no flash round it.
   settings.present += 100;

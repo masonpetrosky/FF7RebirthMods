@@ -26,7 +26,7 @@ ID3D12PipelineState* g_size = nullptr;
 ID3D12PipelineState* g_decode = nullptr;
 
 // Root constants at b0: the cut's eight, the decode's nine.
-constexpr UINT kConstants = 9, kDecodeConstants = 9;
+constexpr UINT kConstants = 10, kDecodeConstants = 9;
 
 // Binds the decode root signature's arguments. Size does not read mesh_base or write the soup; those slots get
 // another valid address of the same call when they are not set yet.
@@ -86,15 +86,15 @@ void RecordCut(ID3D12GraphicsCommandList* list, const CutInputs& in, const CutOu
   list->SetComputeRootUnorderedAccessView(7, out.meshes);
   list->SetComputeRootUnorderedAccessView(8, out.meshlets);
   list->SetComputeRootUnorderedAccessView(9, out.counters);
-  const uint32_t constants[kConstants] = {in.mesh_count,      in.mip_count,   in.node_count,
-                                          in.lod_group_count, in.index_count, in.meshlet_count,
-                                          out.capacity,       out.marker,     prefab_count};
+  const uint32_t constants[kConstants] = {in.mesh_count,  in.mip_count,     in.node_count, in.lod_group_count,
+                                          in.index_count, in.meshlet_count, out.capacity,  out.marker,
+                                          prefab_count,   in.detail_mesh};
   list->SetComputeRoot32BitConstants(10, kConstants, constants, 0);
   list->SetPipelineState(g_clear);
   list->Dispatch(1, 1, 1);
   UavBarrier(list);  // the counters were just cleared
   list->SetPipelineState(g_cut);
-  list->Dispatch((in.mesh_count + 63) / 64, 1, 1);
+  list->Dispatch((in.Runs() + 63) / 64, 1, 1);
 }
 
 void RecordSize(ID3D12GraphicsCommandList* list, const DecodeInputs& in, const DecodeOutputs& out) {

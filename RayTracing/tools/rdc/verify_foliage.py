@@ -1,4 +1,4 @@
-"""Verify type 1 wind against the positions emitted by the masked prepass or base pass.
+"""Verify wind against the masked prepass or base pass. Use --weighted for type 0 prepass records.
 
 Pass one event dumped with RDC_SAVEBUF and RDC_MSOUT=1 in the same replay.
 GPU batch order can change between replays of a single frame.
@@ -33,6 +33,66 @@ def fade(relative, forward, near, radius, rate):
     cosine = np.where(clipped, near / np.abs(near * near + edge), cosine)
     distance = np.where(z + radius > near, cosine * np.maximum(near, z - radius), 0)
     return np.clip(1 - rate * distance, 0, 1)
+
+
+def weighted_pose(read, element, record, phase, ids, pos, amount):
+    """Type 0. A contains four rigid transforms per key, B gives UNORM8 weights and C gives local pivots."""
+    a, b, c = (read(f"DeformContext{k}SRVs", element) for k in "ABC")
+    frames = int(record[12])
+    if frames < 1 or frames * 64 > record[5] or record[9] < 32 or np.any(ids >= record[7] // 4):
+        raise ValueError("animation outside the prefab's records")
+    keys = np.frombuffer(a, "<f2", count=frames * 32, offset=int(record[4])).reshape(frames, 4, 8)
+    weights = np.frombuffer(b, "u1", count=int(record[7]), offset=int(record[6])).reshape(-1, 4)
+    pivots = np.frombuffer(c, "<f2", count=16, offset=int(record[8])).reshape(4, 4)[:, :3].astype(np.float32)
+    time = np.float32(phase + 0.5)
+    frame = int(time)
+    t = np.float32(time - frame)
+    lhs, rhs = keys[[(frame - 1) % frames, frame % frames]].astype(np.float32)
+    shift = lhs[:, :3] + t * (rhs[:, :3] - lhs[:, :3])
+    q0, q1 = lhs[:, 4:], rhs[:, 4:]
+    dot = (q0 * q1).sum(axis=1, keepdims=True)
+    angle = np.arccos(np.clip(abs(dot), 0, 1))
+    flip = np.where(dot < 0, np.float32(-1), np.float32(1))
+    q = np.sin((1 - t) * angle) * q0 + flip * np.sin(t * angle) * q1
+    # The shader tries a linear interpolation, then the nearest endpoint, if the arc collapses.
+    q = np.where((q * q).sum(axis=1, keepdims=True) < 1e-6, q0 + t * (q1 - q0), q)
+    q = np.where((q * q).sum(axis=1, keepdims=True) < 1e-6, q0 if t < 0.5 else q1, q)
+    q /= np.linalg.norm(q, axis=1, keepdims=True)
+    w = amount[:, None] * (weights[ids].astype(np.float32) / 255)
+    result = pos * np.clip(1 - w.sum(axis=1, keepdims=True), 0, 1)
+    for j in range(4):
+        moved = rotate(q[j : j + 1], pos - pivots[j]) + pivots[j] + shift[j]
+        result += w[:, j : j + 1] * moved
+    return result
+
+
+def weighted_cycle(read, element, record, ids, pos, amount, view, world, q):
+    """Compare shared poses at all stored keys, holding the captured camera and meshlet set fixed."""
+    steps = (0, 1, 2, 4, 8, 16)
+    maxima = np.zeros(len(steps))
+    counts = [len(np.unique(v[v > 0])) for v in (np.rint(amount * n) for n in steps)]
+    rest = project(view, world, q, pos)
+    visible = 0
+    for frame in range(int(record[12])):
+        phase = frame + 0.5
+        moved = weighted_pose(read, element, record, phase, ids, pos, amount)
+        ref = project(view, world, q, moved)
+        keep = (ref[:, 3] > view[688]) & np.all(abs(ref[:, :2]) < ref[:, 3:], axis=1)
+        if not keep.any():
+            continue
+        visible += 1
+        ndc = ref[keep, :2] / ref[keep, 3:]
+        for i, n in enumerate(steps):
+            trial = rest
+            if n:
+                shared = weighted_pose(read, element, record, phase, ids, pos, np.rint(amount * n) / n)
+                trial = project(view, world, q, shared)
+            if np.any(trial[keep, 3] <= 0):
+                maxima[i] = np.inf
+                continue
+            shift = trial[keep, :2] / trial[keep, 3:] - ndc
+            maxima[i] = max(maxima[i], np.max(abs(shift * (view[636:638] * 0.5))))
+    print(f"  keys in view {visible}, steps {steps}, nonzero poses {counts}, max pixels per axis {maxima.round(4)}")
 
 
 def output(post, first, count):
@@ -173,13 +233,15 @@ def check_motion(view, emitted, wind, amount, q, world, pos, ids, blob, record, 
         )
 
 
-def verify(folder, gpu=None, poses=False):
+def verify(folder, gpu=None, poses=False, weighted=False):
     _, read, uints, base, clock, first, x, y = dispatch(folder)
     elements = (x >> 24).astype(np.int64) - base
     reference, starts, sizes, triangles, counts = output(folder, first, len(x))
     triangle_starts = np.cumsum(counts) - counts
     view = np.fromfile(folder / "cb_Mesh_View.bin", "<f4")
     rendering = reference.shape[1] != 8
+    if weighted and rendering:
+        raise ValueError("--weighted checks the prepass only")
     group_kind = "Rendering" if rendering else "Culling"
     groups = np.fromfile(folder / f"cb_Mesh_MassiveEnvironment{group_kind}Groups.bin", "<f4").reshape(-1, 4)
     origin = np.fromfile(folder / "cb_Mesh_Globals.bin", "<f4", count=3)
@@ -212,7 +274,7 @@ def verify(folder, gpu=None, poses=False):
         positions = positions[: positions.size // 3 * 3].reshape(-1, 3)  # discard allocation padding
         for p in np.unique(prefab).tolist():
             record = info[p]
-            if ((int(record[3]) >> 2) & 3) != 1:
+            if ((int(record[3]) >> 2) & 3) != (0 if weighted else 1):
                 continue
 
             params = record.view("<f4")
@@ -229,15 +291,29 @@ def verify(folder, gpu=None, poses=False):
             ref = emitted[:, :4]
             ids = deform[vertex]
             active = ids != 0xFFFFFFFF
-            delta = np.zeros_like(positions[vertex])
+            local_pos = positions[vertex].copy()
+            delta = None
             phase = np.float32(clock) * np.float32(59.9401) * params[31] + np.float32(p)
             wind = active & (amount[owner] > 0)
             blob = read("DeformContextASRVs", element) if np.any(wind) else None
             if blob is not None:
-                delta[active] = offsets(blob, int(record[4]), int(record[12]), int(record[13]), ids[active], phase)
+                if weighted:
+                    local_pos[wind] = weighted_pose(
+                        read, element, record, phase, ids[wind], local_pos[wind], amount[owner[wind]]
+                    )
+                else:
+                    delta = np.zeros_like(local_pos)
+                    delta[active] = offsets(blob, int(record[4]), int(record[12]), int(record[13]), ids[active], phase)
+                    local_pos += delta * amount[owner, None]
                 if gpu:
                     header = record.copy()
                     header[0] = p  # prefab index for the phase, in place of the unused mesh index
+                    if weighted:
+                        # Rebase B and C into the single animation SRV used by the test.
+                        header[6] += len(blob)
+                        blob = bytes(blob) + bytes(read("DeformContextBSRVs", element))
+                        header[8] += len(blob)
+                        blob += bytes(read("DeformContextCSRVs", element))
                     maximum = gpu_check(
                         gpu, folder, view, header, blob, world[owner], q[owner], positions[vertex], ids, ref
                     )
@@ -250,7 +326,24 @@ def verify(folder, gpu=None, poses=False):
                 check_motion(
                     view, emitted, wind, amount[owner], q[owner], world[owner], positions[vertex], ids, blob, record, p
                 )
-            bent = project(view, world[owner], q[owner], positions[vertex] + delta * amount[owner, None])
+            bent = project(view, world[owner], q[owner], local_pos)
+            if weighted and wind.any():
+                if poses:
+                    weighted_cycle(
+                        read, element, record, ids[wind], positions[vertex[wind]], amount[owner[wind]],
+                        view, world[owner[wind]], q[owner[wind]],
+                    )
+                inside = wind & (ref[:, 3] > near) & np.all(abs(ref[:, :2]) < ref[:, 3:], axis=1)
+                if inside.any():
+
+                    def pixels(v, take=inside):
+                        return v[take, :2] / v[take, 3:] * (view[636:638] * 0.5)
+
+                    before = np.max(abs(pixels(rest) - pixels(ref)))
+                    after = np.max(abs(pixels(bent) - pixels(ref)))
+                    print(f"  max visible error per axis in pixels {before:.5f} -> {after:.5f}")
+                    if not after < 0.01:
+                        raise ValueError("weighted wind displacement mismatch")
             baseline = np.max(np.abs(rest - ref), axis=1)
             fitted = np.max(np.abs(bent - ref), axis=1)
             moved += int(np.count_nonzero(baseline > 0.1))
@@ -264,7 +357,7 @@ def verify(folder, gpu=None, poses=False):
                 f"fade={amount.min():.3f}..{amount.max():.3f} rest max={baseline.max():.5f} "
                 f"corrected max={fitted.max():.5f}, p99={np.percentile(fitted, 99):.5f}"
             )
-            if poses and blob is not None:
+            if poses and delta is not None and blob is not None:
                 unique = np.unique(x[batch] & 0xFFFFFF, return_index=True)[1]
                 print(f"  {len(unique)} unique meshlets, {counts[batch[unique]].sum()} triangles in union")
                 full = project(view, world[owner], q[owner], positions[vertex] + delta)
@@ -272,7 +365,7 @@ def verify(folder, gpu=None, poses=False):
                 cycle(view, rest[wind], q[owner[wind]], amount[owner[wind]], blob, record, ids[wind])
             errors.append(fitted)
     if not moved:
-        raise ValueError("no measurable deformation in direct animation records")
+        raise ValueError("no measurable deformation in the selected animation records")
     return np.concatenate(errors)
 
 
@@ -281,8 +374,9 @@ if __name__ == "__main__":
     parser.add_argument("folder", type=Path)
     parser.add_argument("--gpu", type=Path, help="path to foliage_test.exe for GPU validation")
     parser.add_argument("--poses", action="store_true", help="compare quantized wind weights in internal pixels")
+    parser.add_argument("--weighted", action="store_true", help="type 0 skinning with four wind transforms")
     args = parser.parse_args()
-    values = verify(args.folder, args.gpu, args.poses)
+    values = verify(args.folder, args.gpu, args.poses, args.weighted)
     print(f"Checked {len(values)} output vertices")
     if not np.all(values < 0.1):
         raise SystemExit("clip position discrepancy")

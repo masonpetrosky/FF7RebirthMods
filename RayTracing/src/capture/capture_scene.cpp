@@ -13,7 +13,9 @@
 #include "capture/capture.hpp"
 #include "capture/capture_internal.hpp"
 #include "capture/capture_manager.hpp"
+#include "capture/native_leaf.hpp"
 #include "capture/survey.hpp"
+#include "geometry/foliage_pose.hpp"
 #include "geometry/wind_pose.hpp"
 #include "geometry/wind_probe.hpp"
 #include "gpu/accel.hpp"
@@ -71,6 +73,10 @@ uint32_t Manager::Impl::RecordEnvironment(ID3D12GraphicsCommandList* list, ListW
   Slot& s = slots_[slot];
   uint8_t* table = scene_tables_bytes_ + size_t{s.table_region} * kTableHalf;
   uint32_t blocks = 0, prefabs = 0, points = 0;
+  const Group* plants = nullptr;
+  uint32_t plant_group = kNoWord, available = 0;
+  const Group* tree = nullptr;
+  uint32_t tree_group = kNoWord, tree_table = 0;
   const Group* palm = nullptr;
   uint32_t palm_group = kNoWord;
   for (const Group* group : groups) {
@@ -83,8 +89,12 @@ uint32_t Manager::Impl::RecordEnvironment(ID3D12GraphicsCommandList* list, ListW
       ++stats_.scene_groups_left_out;  // no room: never silently (the tests' cap once dropped most of a view)
       continue;
     }
-    const GroupEntry entry = {blocks,  own,         g.copies[kC][0].offset,
-                              prefabs, own_prefabs, {g.origin[0], g.origin[1], g.origin[2]}};
+    // Only real prefabs may be named by control points. The extra entries after them are Place's private choices.
+    const bool extended = a.grass_lods && own_prefabs == kGrassRuns && g.prefabs.size() == kGrassCount &&
+                          a.triangles.size() == kGrassRuns;
+    const uint32_t real = extended ? kGrassCount : own_prefabs;
+    const GroupEntry entry = {blocks,  own,  g.copies[kC][0].offset,
+                              prefabs, real, {g.origin[0], g.origin[1], g.origin[2]}};
     memcpy(table + s.scene_groups.size() * sizeof(entry), &entry, sizeof(entry));
     // Per prefab its BLAS, its first mesh record and its mesh count (no records yet: none, so forced opaque), and how
     // far off its sphere is still drawn (group_instances.h). A group no culling pass gave a least size takes one far
@@ -95,7 +105,7 @@ uint32_t Manager::Impl::RecordEnvironment(ID3D12GraphicsCommandList* list, ListW
     uint8_t* at = table + FF7RT_PREFABS_AT + size_t{prefabs} * sizeof(PrefabEntry);
     for (uint32_t p = 0; p < own_prefabs; ++p, at += sizeof(PrefabEntry)) {
       const std::pair<uint32_t, uint32_t> meshes =
-          with_records && p < g.prefabs.size() ? g.prefabs[p] : std::pair<uint32_t, uint32_t>{1, 0};
+          with_records && (p < g.prefabs.size() || extended) ? g.MeshRange(p) : std::pair<uint32_t, uint32_t>{1, 0};
       PrefabEntry e = {a.blas_addresses[p],
                        a.records.offset / 8 + meshes.first,
                        meshes.first <= meshes.second ? meshes.second - meshes.first + 1 : 0,
@@ -109,9 +119,47 @@ uint32_t Manager::Impl::RecordEnvironment(ID3D12GraphicsCommandList* list, ListW
           e.reach = std::min(reach, FF7RT_REACH_FOREVER);
         }
       }
+      if (extended && p >= real) {
+        constexpr uint32_t triangles[kGrassExtra] = {664, 332, 268};
+        if (a.triangles[p] != triangles[p - real]) e.blas = 0;
+        e.centre[0] = g.lod_scale;
+      }
+      if (extended && p == kGrassMesh && with_records && !a.uv_less && g.lod_scale > 0 && meshes.first == p &&
+          meshes.second == p && a.records.bytes >= kGrassRuns * 8 && g.copies[kC][2].bytes >= kGrassCount * 112 &&
+          g.copies[kC][2].offset < 0x80000000u - kGrassCount * 112) {
+        // The tagged count names the live MeshInfo for a single-mesh prefab. Place restores the count before Opaque.
+        e.meshes = 0x80000000u | (g.copies[kC][2].offset + p * 112);
+      }
       memcpy(at, &e, sizeof(e));
     }
     // The check's own View has only 160 rows. Only the game's lighting view has the clock.
+    if (foliage_pose_ && foliage_ready_ && region < kSceneRegions && view &&
+        (!check_frame_ || view != check_frame_->GetGPUVirtualAddress()) && g.fingerprint == 0x4f0fe1a4038b8541ull &&
+        own == 115357 && real == 27 && g.prefabs.size() == 27 && a.wind_indices.bytes >= 12753 * 12 &&
+        a.bases.size() >= 27 && a.triangles.size() >= 27 && g.copies[kC][0].bytes >= 115357 * 32 &&
+        g.copies[kC][1].bytes >= 27 * 144 && with_records && a.records.bytes >= 27 * 8 && !a.uv_less) {
+      available = foliage_ready_ & a.foliage_mapped;
+      for (UINT j = 0; j < 3; ++j) {
+        const UINT m = foliage::kMesh[j];
+        if (!a.blas_addresses[m] || g.prefabs[m].first != m || g.prefabs[m].second != m ||
+            a.triangles[m] != foliage::kTriangles[j])
+          available &= ~(1u << j);
+      }
+      if (available) {
+        plants = &g;
+        plant_group = static_cast<uint32_t>(s.scene_groups.size());
+      }
+    }
+    if (foliage_pose_ && (foliage_ready_ & a.foliage_mapped & foliage::kTreeFlag) && region < kSceneRegions && view &&
+        (!check_frame_ || view != check_frame_->GetGPUVirtualAddress()) && g.fingerprint == 0x8d592a035471e927ull &&
+        own == 735 && real == 19 && g.prefabs.size() == 19 && a.blas_addresses[15] && g.prefabs[15].first == 30 &&
+        g.prefabs[15].second == 31 && a.bases.size() == 38 && a.triangles.size() == 38 &&
+        a.triangles[30] == foliage::kTreeWood && a.triangles[31] == foliage::kTreeLeaves &&
+        a.wind_indices.bytes >= foliage::kTreeTriangles * 12 && g.copies[kC][0].bytes >= 735 * 32 &&
+        g.copies[kC][1].bytes >= 19 * 144 && with_records && a.records.bytes >= 38 * 8 && !a.uv_less) {
+      tree = &g;
+      tree_group = static_cast<uint32_t>(s.scene_groups.size());
+    }
     if (pose_pso_ && wind_cached_ && view && (!check_frame_ || view != check_frame_->GetGPUVirtualAddress()) &&
         g.fingerprint == 0xa5196a80fd778f3eull && own == 97 && own_prefabs == 6 && a.wind_mapped &&
         a.wind_indices.bytes >= wind_pose::kTriangles * 12 && a.bases.size() == 12 &&
@@ -146,6 +194,89 @@ uint32_t Manager::Impl::RecordEnvironment(ID3D12GraphicsCommandList* list, ListW
   Use(list, copies_, &work->copies, ListWork::State::kRead);
   uint32_t override_pose[2] = {kNoWord, 0};
   ID3D12GraphicsCommandList4* rt = nullptr;
+  if ((plants || tree) && SUCCEEDED(list->QueryInterface(IID_PPV_ARGS(&rt)))) {
+    const auto& a = plants ? plants->active : tree->active;
+    const auto& target = foliage_[region];
+    const auto address = blas_->GetGPUVirtualAddress() + target.blas.offset;
+    foliage::Params params = {foliage_cache_.offset + foliage::kHalf,
+                              a.wind_indices.offset,
+                              0,
+                              0,
+                              {},
+                              target.soup.offset,
+                              {},
+                              a.records.offset / 8,
+                              target.placements.offset,
+                              target.records.offset / 8,
+                              results + 12,
+                              available,
+                              static_cast<UINT>(address),
+                              static_cast<UINT>(address >> 32),
+                              {},
+                              {foliage_strides_[0], foliage_strides_[1], foliage_strides_[2]}};
+    Use(list, soup_, &work->soup, ListWork::State::kUav);
+    Use(list, soup_uv_, &work->soup_uv, ListWork::State::kUav);
+    Use(list, records_, &work->records_state, ListWork::State::kUav);
+    Use(list, albedo_records_, &work->albedo_records, ListWork::State::kUav);
+    const auto record = [&](const Group& g) {
+      params.points = g.copies[kC][0].offset;
+      params.primitives = g.copies[kC][1].offset;
+      std::copy_n(g.origin, 3, params.group_origin);
+      foliage::Record(list, foliage_root_, foliage_select_, foliage_pose_, params, copies_, work_, soup_, soup_uv_,
+                      records_, albedo_records_, globals, view);
+    };
+    if (plants) {
+      for (UINT j = 0; j < 3; ++j)
+        if (available & (1u << j)) params.source[j] = a.decode.soup.At(a.bases[foliage::kMesh[j]]);
+      record(*plants);
+      override_pose[0] = plant_group;
+      override_pose[1] = 0x80000000u | target.placements.offset;
+    }
+    if (tree) {
+      const auto& branch = tree->active;
+      UINT64 at = address;
+      for (UINT j = 0; j < 3; ++j) at += UINT64{foliage_strides_[j]} * foliage::kSlots[j];
+      params.low = static_cast<UINT>(at);
+      params.high = static_cast<UINT>(at >> 32);
+      params.cache = foliage_cache_.offset + foliage::kTreeCache;
+      params.indices = branch.wind_indices.offset;
+      params.source[0] = branch.decode.soup.At(branch.bases[30]);
+      params.source[1] = branch.decode.soup.At(branch.bases[31]);
+      params.destination += foliage::kPoseTriangles;
+      params.records_first = branch.records.offset / 8;
+      params.records_out += foliage::kPoses;
+      params.placements += foliage::kTreePlacements;
+      params.available = foliage::kTreeFlag;
+      record(*tree);
+      tree_table = params.placements;
+      available |= foliage::kTreeFlag;
+    }
+    Use(list, soup_, &work->soup, ListWork::State::kRead);
+    std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> parts;
+    UINT64 dst = address;
+    // Each of the six plant poses and the tree has separate scratch. One barrier follows all builds.
+    UINT64 workspace = scratch_->GetGPUVirtualAddress() + target.scratch.offset;
+    for (UINT j = 0; j < 4; ++j) {
+      for (UINT k = 0; k < foliage::kSlots[j]; ++k, dst += foliage_strides_[j], workspace += foliage_scratch_[j]) {
+        if (!(available & (1u << j))) continue;
+        D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC build{};
+        build.ScratchAccelerationStructureData = workspace;
+        const UINT64 tri =
+            target.soup.offset + (j == 3 ? foliage::kPoseTriangles : foliage::kSoup[j] + k * foliage::kTriangles[j]);
+        build.Inputs = foliage::Inputs(soup_->GetGPUVirtualAddress() + tri * 36, j, &parts);
+        build.DestAccelerationStructureData = dst;
+        if (target.built & (1u << j)) {
+          build.Inputs.Flags |= D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PERFORM_UPDATE;
+          build.SourceAccelerationStructureData = dst;
+        }
+        rt->BuildRaytracingAccelerationStructure(&build, 0, nullptr);
+      }
+    }
+    compute::UavBarrier(list);
+    rt->Release();
+    s.foliage_region = region;
+    s.foliage_built = available;
+  }
   if (palm && SUCCEEDED(list->QueryInterface(IID_PPV_ARGS(&rt)))) {
     const auto& a = palm->active;
     const auto& target = palm_[region];
@@ -211,15 +342,19 @@ uint32_t Manager::Impl::RecordEnvironment(ID3D12GraphicsCommandList* list, ListW
   list->SetComputeRootUnorderedAccessView(5, scene_blocks_->GetGPUVirtualAddress());
   list->SetComputeRootConstantBufferView(6, globals);
   list->SetComputeRootConstantBufferView(7, view);
-  const uint32_t constants[7] = {static_cast<uint32_t>(s.scene_groups.size()),
-                                 blocks,
-                                 region * scene_capacity_,
-                                 room,
-                                 kRecords,
-                                 results,
-                                 region * kSceneBlockBytes};
-  list->SetComputeRoot32BitConstants(8, 7, constants, 0);
-  if (pose_pso_) list->SetComputeRoot32BitConstants(8, 2, override_pose, 7);
+  // The wind-capable placement shader can outlive failed pose setup. Always supply its no-override sentinel.
+  const uint32_t constants[11] = {static_cast<uint32_t>(s.scene_groups.size()),
+                                  blocks,
+                                  region * scene_capacity_,
+                                  room,
+                                  kRecords,
+                                  results,
+                                  region * kSceneBlockBytes,
+                                  override_pose[0],
+                                  override_pose[1],
+                                  tree_table ? tree_group : kNoWord,
+                                  tree_table};
+  list->SetComputeRoot32BitConstants(8, 11, constants, 0);
   const auto run = [&](ID3D12PipelineState* pass, uint32_t thread_groups) {
     list->SetPipelineState(pass);
     list->Dispatch(thread_groups, 1, 1);
@@ -240,8 +375,14 @@ uint32_t Manager::Impl::RecordEnvironment(ID3D12GraphicsCommandList* list, ListW
 void Manager::Impl::ReadEnvironment(const Slot& s, const Bulk& b) {
   const uint8_t* bytes = bulk_bytes_ + b.readback.offset;
   if (b.readback.bytes < FF7RT_ENVIRONMENT_HEADER + s.scene_groups.size() * FF7RT_ENVIRONMENT_GROUP) return;
-  uint32_t head[3];
+  uint32_t head[4];
   memcpy(head, bytes, sizeof(head));
+  if (s.foliage_built && (!foliage_report_ || frame_ >= foliage_report_ + 60)) {
+    foliage_report_ = frame_;
+    decode_notes_.push_back("Gongaga wind poses at present " + std::to_string(s.frame) + " region " +
+                            std::to_string(s.foliage_region) + " mask " + std::to_string(s.foliage_built) + " levels " +
+                            Hex(head[3]) + ".");
+  }
   environment_read_ = (environment_read_ + 1) % kEnvironmentReads;
   environment_reads_[environment_read_] = {s.scene_shot,   s.scene_points, head[0],
                                            head[1],        head[2],        static_cast<uint32_t>(s.scene_groups.size()),
@@ -326,6 +467,18 @@ uint32_t Manager::Impl::RecordScene(ID3D12GraphicsCommandList* list, ListWork* w
   const uint32_t tr = free_table_regions_.back();
   free_table_regions_.pop_back();
   slots_[slot].table_region = tr;
+  uint32_t upload = leaf::cache.requested & ~leaf::cache.available.load();
+  // A submitted copy publishes on its fence. A recording can still be discarded.
+  if (upload)
+    for (const auto& other : slots_) {
+      if (other.state == SlotState::kSubmitted || other.state == SlotState::kInFlight) upload &= ~other.leaf_levels;
+    }
+  slots_[slot].leaf_levels = upload;
+  if (upload) {
+    Use(list, masks_, &work->masks, ListWork::State::kCopySource);
+    const uint32_t n = (std::min)(4096u, mask_slots_);
+    leaf::cache.Publish(list, masks_, uint64_t{n} * survey::kMaskSlotBytes + leaf::kPatterns, upload);
+  }
   Track(work, slot);
   scene_next_ = (region + 1) % kSceneRegions;
   const uint32_t timing = BeginTiming(list);
@@ -563,6 +716,8 @@ bool Manager::Impl::AtLightDraw(ID3D12GraphicsCommandList* list, ListWork* work,
   }
   scene->records = records_->GetGPUVirtualAddress();
   scene->uv_soup = soup_uv_->GetGPUVirtualAddress();
+  Use(list, soup_, &work->soup, ListWork::State::kReadPixel);
+  scene->soup = soup_->GetGPUVirtualAddress();
   scene->masks = masks_->GetGPUVirtualAddress();
   AlphaLimits(scene->alpha_limits);
   // Stage 4: the sections' albedo, sampled by the pass that comes with the scene's build (one a view's frame), when it
@@ -743,12 +898,20 @@ void Manager::Impl::RecordCheckList(ID3D12CommandQueue* queue, uint32_t region, 
   Use(list, work_, &work.work, ListWork::State::kUav);
   Use(list, records_, &work.records_state, ListWork::State::kRead);
   Use(list, soup_uv_, &work.soup_uv, ListWork::State::kRead);
+  Use(list, soup_, &work.soup, ListWork::State::kRead);
   Use(list, masks_, &work.masks, ListWork::State::kRead);
   list->SetComputeRootSignature(check_root_);
   list->SetComputeRootShaderResourceView(1, scene_tlas_[region]->GetGPUVirtualAddress());
   list->SetComputeRootShaderResourceView(9, records_->GetGPUVirtualAddress());
   list->SetComputeRootShaderResourceView(10, soup_uv_->GetGPUVirtualAddress());
   list->SetComputeRootShaderResourceView(11, masks_->GetGPUVirtualAddress());
+  list->SetComputeRootShaderResourceView(12, soup_->GetGPUVirtualAddress());
+  ID3D12DescriptorHeap* leaf_heap[] = {leaf::cache.heap.Get()};
+  list->SetDescriptorHeaps(1, leaf_heap);
+  list->SetComputeRootDescriptorTable(13, leaf::cache.Gpu(0));
+  list->SetComputeRootDescriptorTable(14, leaf::cache.Gpu(1));
+  const leaf::Options options{leaf::cache.available.load(), leaf::cutoff.load()};
+  list->SetComputeRoot32BitConstants(15, 2, &options, 0);
   list->SetComputeRootUnorderedAccessView(2, survey_->GetGPUVirtualAddress());
   list->SetComputeRootUnorderedAccessView(3, work_->GetGPUVirtualAddress());
   list->SetComputeRootConstantBufferView(4, frame);
@@ -761,8 +924,11 @@ void Manager::Impl::RecordCheckList(ID3D12CommandQueue* queue, uint32_t region, 
                             0xC4EC0000u | slot,
                             kFrameViewBytes};
   AlphaLimits(constants + 7);
-  constants[10] = settings_.caster_image ? 1 : 0;
-  if (settings_.caster_image && to_sun) memcpy(constants + 12, to_sun, 3 * sizeof(float));
+  constants[10] = settings_.caster_image ? 1 : settings_.vegetation_image ? 2 : 0;
+  // For paired checks, carry the private six-record range in the unused high bits.
+  if (constants[10] == 2 && foliage_pose_) constants[10] |= (1u + foliage_[region].records.offset / 8) << 2;
+  constants[11] = scene.environment;
+  if (constants[10] && to_sun) memcpy(constants + 12, to_sun, 3 * sizeof(float));
   list->SetComputeRoot32BitConstants(5, 15, constants, 0);
   list->SetPipelineState(check_clear_);
   list->Dispatch(2, 1, 1);
@@ -899,7 +1065,7 @@ void Manager::Impl::ProcessCheck(uint32_t slot, Slot& s, const uint8_t* bytes) {
       c.image.resize(b.readback.bytes / 4);
       memcpy(c.image.data(), bulk_bytes_ + b.readback.offset, b.readback.bytes);
     }
-  if (!c.image.empty() && !settings_.caster_image) NameBefore(c);
+  if (!c.image.empty() && !settings_.caster_image && !settings_.vegetation_image) NameBefore(c);
   ++stats_.checks;
   // The median |difference| among the hits, by bins.
   const uint32_t hits = c.within + c.farther + c.nearer;

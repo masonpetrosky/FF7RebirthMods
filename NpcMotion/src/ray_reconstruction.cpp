@@ -1166,7 +1166,12 @@ bool Evaluation::Submit(View& view) {
   const int guide = g_guide_view;
   if (guide != 0)
     guides::ShowGuide(list, output, set, width, height, guide, color, before, guide == 8 ? blur : subsurface);
-  else if (blur_after) ff7r::links::MotionBlur().fn(list, output, key.out_width, key.out_height);
+  else {
+    if (blur_after) ff7r::links::MotionBlur().fn(list, output, key.out_width, key.out_height);
+    if (auto& link = ff7r::links::ReconstructedGlare();
+        eval.InOutputSubrectBase.X == 0 && eval.InOutputSubrectBase.Y == 0 && link.Find() == ff7r::links::Found::kYes)
+      link.fn(list, output, key.out_width, key.out_height);
+  }
   return true;
 }
 

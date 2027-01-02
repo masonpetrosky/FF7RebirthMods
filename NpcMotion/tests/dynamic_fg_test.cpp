@@ -85,6 +85,35 @@ int TestDynamicFg() {
   option_result = sl::Result::eWarnOutOfVRAM;
   Check(DLSSGSetOptionsHook({}, game) == option_result && received.structVersion == 4 && g_last_uir_sent,
         "repeat warning preserves Preset B and the warning");
+  // An accepted HUD request belongs to the viewport and its buffer layout.
+  // A warning after a display change is the first response for the new setup.
+  auto changed = [&](const char* what, auto edit) {
+    option_result = sl::Result::eOk;
+    tick(0);
+    sl::ViewportHandle view{};
+    auto options = game;
+    edit(view, options);
+    option_result = sl::Result::eWarnOutOfVRAM;
+    Check(DLSSGSetOptionsHook(view, options) == option_result && received.structVersion == 3 && !g_last_uir_sent, what);
+    option_result = sl::Result::eOk;
+  };
+  changed("new viewport", [](auto& view, auto&) { view.value = 1; });
+  changed("new HDR format", [](auto&, auto& opt) { opt.colorBufferFormat = 24; });
+  changed("new HUD format", [](auto&, auto& opt) { opt.uiBufferFormat = 28; });
+  changed("new scene size", [](auto&, auto& opt) { opt.mvecDepthWidth = 1920; });
+  changed("new presentation size", [](auto&, auto& opt) { opt.colorHeight = 2160; });
+  changed("new scaling size", [](auto&, auto& opt) { opt.dynamicResHeight = 1080; });
+  changed("new swap chain layout", [](auto&, auto& opt) { opt.numBackBuffers = 3; });
+  changed("new depth format", [](auto&, auto& opt) { opt.depthBufferFormat = 40; });
+  changed("new vector format", [](auto&, auto& opt) { opt.mvecBufferFormat = 34; });
+  changed("new compositing format", [](auto&, auto& opt) { opt.hudLessBufferFormat = 10; });
+  changed("new queue",
+          [](auto&, auto& opt) { opt.queueParallelismMode = sl::DLSSGQueueParallelismMode::eBlockNoClientQueues; });
+  tick(0);
+  option_result = sl::Result::eWarnOutOfVRAM;
+  for (int retry = 0; retry < 100; ++retry)
+    Check(DLSSGSetOptionsHook({}, game) == option_result && received.structVersion == 4 && g_last_uir_sent,
+          "unchanged layout stays accepted throughout a warning burst");
   option_result = error;
   Check(DLSSGSetOptionsHook({}, game) == error && received.structVersion == 3 && !g_last_uir_sent,
         "an error still retries game options");
@@ -178,6 +207,20 @@ int TestDynamicFg() {
   game.structVersion = 6;
   game.mode = eOn;
   Check(tick(144) < 0 && received.structVersion == 6 && received.mode == eOn, "pass future options through");
+  game.structVersion = 3;
+  option_result = sl::Result::eWarnOutOfVRAM;
+  Check(DLSSGSetOptionsHook({}, game) == option_result && !g_last_uir_sent && received.structVersion == 3,
+        "return from an unknown version needs a new acceptance");
+  option_result = sl::Result::eOk;
+  tick(0);
+  Check(adapt(2) == 226 && applied == 2, "resume Adaptive after a known good request");
+  game.colorWidth = 3840;
+  option_result = sl::Result::eWarnOutOfVRAM;
+  Check(DLSSGSetOptionsHook({}, game) == option_result && !g_last_uir_sent && !g_applied && g_dynamic < 0 &&
+            received.structVersion == 3 && received.colorWidth == 3840,
+        "Adaptive fallback preserves new game size on first warning");
+  option_result = sl::Result::eOk;
+  Check(tick(0) == 0 && !pacing.frameLimitUs, "release the Reflex ceiling after the display change");
   g_sdr.width = 1920;
   g_pending_sdr = g_sdr.pending = 41;
   Check(g_sdr.Available(41) && !g_sdr.Available(42), "unsubmitted SDR recording escaped");

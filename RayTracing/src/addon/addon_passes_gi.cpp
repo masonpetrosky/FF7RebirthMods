@@ -5,6 +5,7 @@
 
 #include "addon/addon_counters.hpp"
 #include "addon/addon_passes_internal.hpp"
+#include "addon/native_leaf_scope.hpp"
 #include "addon/pass_history.hpp"
 #include "atmosphere/shown_sky.hpp"
 #include "atmosphere/whereabouts.hpp"
@@ -121,7 +122,7 @@ void NoteHealth() {
       w.bounced_most = std::max(w.bounced_most, h.bounced_most);
       w.lamps_most = std::max(w.lamps_most, h.lamps_most);
       w.emission_most = std::max(w.emission_most, h.emission_most);
-      if (h.eye >= 1) {  // (0: no frame of the eye's in this one)
+      if (h.eye > 0) {  // Zero means no measurement. At a bright opening the eye can close to 1/8.
         w.eye = h.eye, w.eye_open = h.eye_open, w.eye_sees = h.eye_sees;
         w.eye_least = std::min(w.eye_least, h.eye), w.eye_most = std::max(w.eye_most, h.eye);
       }
@@ -609,14 +610,44 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
       g_manager.AtGiPass(list, &data.work, view, data.view_key, &scene, &why, HeapOfCached(dev, data, depth.ptr));
   steps.Done(kGiScene);
   if (ours) {
-    JudgeFit(list, data, depth, view, scene);  // where our scene does not fit the view, the game's light stays
-    // SampleGI binds no base colour. Path tracing, which marks here, takes the one its lights' draws had, where the
-    // heap they had it from is still the one bound.
+    {
+      LeafScope leaf_scope(dev, data);
+      JudgeFit(list, data, depth, view, scene);
+    }  // where our scene does not fit the view, the game's light stays
+    // SampleGI binds no base colour. Use the one from this view's light draws only on the same heap.
     D3D12_GPU_DESCRIPTOR_HANDLE colour = {};
-    if (data.colour.ptr != 0 && data.colour_view_key == data.view_key && data.colour_frame == data.view_frame &&
-        HeapOfCached(dev, data, data.colour.ptr) == HeapOfCached(dev, data, depth.ptr))
-      colour = data.colour;
+    if (data.colour.ptr != 0 && data.colour_view_key == data.view_key && data.colour_frame == data.view_frame) {
+      auto* heap = HeapOfCached(dev, data, data.colour.ptr);
+      if (heap != nullptr && heap == HeapOfCached(dev, data, depth.ptr)) colour = data.colour;
+    }
     MarkPixels(list, data, depth, gbuffer_a, gbuffer_b, colour, view, scene, ff7rt::capture::Manager::kGiSky);
+    // A new view can illuminate a wall with the neutral grey of a mesh waiting for its material. AtCompositeDirect
+    // learns the mesh's colour after the wall has taken that light. Give the first rays the colour too, in either
+    // mode. AtGiPass leaves the records in kReadPixel. Restore it before any pass reads them.
+    const bool new_shot = since_cut <= 1 && g_new_shot.load(std::memory_order_relaxed);
+    if (new_shot && colour.ptr != 0 && g_screen.Ready() &&
+        data.work.albedo_records == ff7rt::capture::ListWork::State::kReadPixel) {
+      if (ID3D12Resource* records = g_manager.albedo_records()) {
+        ff7rt::screen::EmissiveUavInputs ein;
+        ein.depth = depth;
+        ein.gbuffer_b = gbuffer_b;
+        ein.gbuffer_c = colour;
+        ein.view = view;
+        ein.tlas = scene.tlas;
+        ein.records = scene.records;
+        ein.uv_soup = scene.uv_soup;
+        ein.masks = scene.masks;
+        ein.albedo_records = scene.albedo_records;
+        ein.fit = ff7rt::scene_fit::Address();
+        memcpy(ein.alpha_limits, scene.alpha_limits, sizeof(ein.alpha_limits));
+        ein.width = width;
+        ein.height = height;
+        const auto state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+        ff7rt::compute::Transition(list, records, state, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        g_screen.Record([&](screen::Pass& pass) { return pass.RecordEnvironmentAtCut(list, ein); });
+        ff7rt::compute::Transition(list, records, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, state);
+      }
+    }
     steps.Done(kGiFit);
     ff7rt::gi::LightInputs in;
     in.fit = ff7rt::scene_fit::Address();
@@ -746,7 +777,6 @@ bool AtSampleGi(command_list* cmd_list, CommandListData& data, uint32_t x, uint3
     }
     // A camera cut: the probes that hold nothing of the new view, or the light of the last shot's lamps, in its first
     // frame. Ray Reconstruction begins its history with that picture.
-    const bool new_shot = since_cut <= 1 && g_new_shot.load(std::memory_order_relaxed);
     const bool at_once = (other_lamps || (new_shot && ff7rt::probes::Elsewhere(data.view_camera))) &&
                          (g_bounce_test.load(std::memory_order_relaxed) & (kKeepLastShot | kNoUpdateAtOnce)) == 0;
     if (at_once) {
@@ -940,6 +970,7 @@ void AtCompositeDirect(command_list* cmd_list, CommandListData& data) {
   din.tlas = data.direct_in.tlas;
   din.records = data.direct_in.records;
   din.uv_soup = data.direct_in.uv_soup;
+  din.leaf_positions = data.direct_in.soup;
   din.masks = data.direct_in.masks;
   memcpy(din.alpha_limits, data.direct_in.alpha_limits, sizeof(din.alpha_limits));
   din.fit = data.direct_in.fit;
@@ -1113,6 +1144,7 @@ void AtCompositeDirect(command_list* cmd_list, CommandListData& data) {
     scan.places = data.direct_in.places;
     ScanForLamps(list, data, scan);
   }
+  LeafScope leaf_scope(dev, data, true);
   const bool done = ff7rt::direct_light::Record(list, din, &why, std::move(ticket));
   ff7rt::probes::RecordEnd(list);
   g_manager.AtPassDone(list, &data.work);

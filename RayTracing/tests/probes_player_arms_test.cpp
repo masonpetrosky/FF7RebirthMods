@@ -5,9 +5,8 @@
 // The build's own check is of what stands for more rays (docs/recon.md). "The light on what moves": neither the bounce
 // cache nor the probes know a character, a prop or the set of a ride, so a ray's hit on one paid for its own light: a
 // ray to the sun, one to a lamp, one to a glow light and one on. The moving cells (moving_cells.hlsli) keep that light
-// in the thing's own space, and must be as bright as the rays they stand for, and no noisier. "Two pixels, one ray":
-// two pixels on one surface of the scenery share theirs (path_indirect.hlsl, PAIRS), as bright again, hardly noisier,
-// and never two near each other.
+// in the thing's own space, and must be as bright as the rays they stand for, and no noisier. Compare the
+// independent rays in play against explicit runs of the earlier shared-ray shader as well.
 // SPDX-License-Identifier: MIT
 
 #include <wrl/client.h>
@@ -218,7 +217,7 @@ struct Verdict {
   double noisier = 0;  // the kind whose pixels stray the most more: how many times the reference's
   double blocks = 0;   // and that whose blocks of 8 x 8 do
   double apart = 0;    // the tiles, beside the noise
-  double nearby = 0;   // how much further a pixel strays together with those near it
+  double nearby = 0;   // increase in the magnitude of the signed neighbourhood correlation
 };
 
 // A way's light against the reference's, which two runs give: what those are apart is noise.
@@ -279,7 +278,9 @@ Verdict Compare(const Context& ctx, const std::vector<uint8_t>& kinds, const cha
   std::printf("  the brightest pixel %.4g nits for %.4g; the last quarter of the frames %+.4f of the first for %+.4f\n",
               light.most, std::max(reference.most, again.most), light.late / light.early - 1,
               again.late / again.early - 1);
-  verdict.nearby = both - alone;
+  // Both signs mean dependence. Moving from negative correlation toward zero is an improvement.
+  // Keep the signed readings above so a change in sign is visible in the report.
+  verdict.nearby = std::abs(both) - std::abs(alone);
   return verdict;
 }
 
@@ -318,7 +319,7 @@ void CheckOwnRays(Context& ctx, size_t slot, const std::vector<uint8_t>& kinds, 
   if (!Measure(ctx, slot, build, frames, &clock, &light)) return;
   Picture(ctx, "build", light.sum, frames);
 
-  // The build's light against that of a way with more rays of its own, two runs of it.
+  // Compare against two runs of each control to estimate the reference noise.
   struct Against {
     bool ran = false;
     double cells = 0;  // of what moves, in the other way
@@ -343,13 +344,12 @@ void CheckOwnRays(Context& ctx, size_t slot, const std::vector<uint8_t>& kinds, 
             "with the cells of what moves the light strays more from frame to frame");
   ctx.check(hits.verdict.apart <= 0.06, "with the cells of what moves the light falls elsewhere");
 
-  const Against pixels = against(Way("each pixel's own ray", 0, 0), "the rays two pixels share", "own_pixels");
+  const Against pixels = against(Way("shared rays", 0, 1), "independent scenery rays", "shared_pixels");
   if (!pixels.ran) return;
-  ctx.check(std::abs(pixels.verdict.off) <= 0.04, "with a ray for two pixels the light is not as bright as with two");
-  ctx.check(pixels.verdict.noisier <= 1.1, "with a ray for two pixels a pixel strays more from frame to frame");
-  // (Half the rays: a block's mean strays by the root of two more.)
-  ctx.check(pixels.verdict.blocks <= 1.5, "with a ray for two pixels blocks of them stray more than half the rays do");
-  ctx.check(pixels.verdict.nearby <= 0.05, "two pixels near each other share a ray");
+  ctx.check(std::abs(pixels.verdict.off) <= 0.04, "independent scenery rays changed brightness");
+  ctx.check(pixels.verdict.noisier <= 1.1, "independent scenery rays increased pixel noise");
+  ctx.check(pixels.verdict.blocks <= 1.1, "independent scenery rays increased block noise");
+  ctx.check(pixels.verdict.nearby <= 0.05, "independent scenery rays increased the magnitude of nearby correlation");
 }
 
 void CompareVariants(Context& ctx, size_t slot, const std::vector<uint8_t>& kinds, uint32_t frames) {

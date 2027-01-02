@@ -17,7 +17,8 @@ record  one session: the Chapter 12 flight (its save opens on it) or the opening
         frame rates of the film itself). --gain times the light before that mapping, the same for every mode of a
         scene. Half a GB for three minutes: delete them once the videos are made. --unfilmed only times it: the
         film costs the game a little speed, so the figures to quote come from here. --ini: ray tracing settings of
-        the session's own, what they dump in FOLDER (LampLog=3 for lamps_replay).
+        the session's own, what they dump in FOLDER (LampLog=3 for lamps_replay). Include DumpFolder= with
+        timing overrides to suppress diagnostic writes. --unfilmed alone switches off the screen recording.
         party: use --seconds 40 --gain 2. From the cleared ship save's menu visit each portrait in Combat Settings.
 hold    one moment of CHAPTER's opening in several lights: filmed with path tracing as record does (--seconds of it), and
         AFTER seconds into its shot number SHOT (the first is 1) the game's clock is held. There each --light, by the

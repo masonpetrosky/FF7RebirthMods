@@ -7,13 +7,29 @@
 // Every slot free and its light + emissive 0 (the buffer's first use).
 [numthreads(64, 1, 1)] void BounceClear(uint id : SV_DispatchThreadID) {
   if (id >= kBounceSlots) return;
+  if (id < kDaylightCells) {
+    const uint at = kDaylightAt + id * kDaylightStride;
+    State.Store4(at, 0);
+    State.Store4(at + 16, 0);
+  }
+  if (id < kHairGuideCells) {
+    const uint at = kHairGuideAt + id * kHairGuideStride;
+    [unroll] for (uint j = 0; j < kHairGuideStride; j += 16) State.Store4(at + j, 0);
+  }
+  if (id < kHairGuideCells * 64u) {
+    const uint at = kHairLightAt + (id / 64u) * kHairLightStride + kHairLightNext + (id % 64u) * 32;
+    State.Store4(at, 0);
+    State.Store4(at + 16, 0);
+  }
   State.Store(kPointHeadsAt + id * 4, 0);
   State.Store(kBounceKeysAt + id * 4, 0);
   State.Store(kBounceAskedAt + id * 4, 0);
   State.Store2(kBounceLightAt + id * 8, uint2(0, 0));
   State.Store2(kBounceNextAt + id * 8, uint2(0, 0));
+  State.Store2(kBounceWatchAt + id * 12, 0);
   State.Store2(kBounceEmissiveAt + id * 8, uint2(0, 0));
-  if (id == 0) State.Store4(kBounceCountAt, uint4(0, 0, 0, 0));
+  // A cleared cache has seen no shot. Zero is a valid shot both at startup and after the 8-bit counter wraps.
+  if (id == 0) State.Store4(kBounceCountAt, uint4(0, 0, ~0u, 0));
   if (id >= kMovingSlots) return;
   State.Store(kMovingKeysAt + id * 4, 0);
   State.Store(kMovingAskedAt + id * 4, 0);
@@ -27,7 +43,7 @@
 // stamped and cleared (probes_common.hlsli).
 [numthreads(1, 1, 1)] void BounceBegin() {
   State.Store(kBounceCountAt, 0);
-  State.Store(kMovingCountAt, 0);
+  State.Store2(kMovingCountAt, uint2(0, 0));  // listed, lit before the pixel passes
   if (ProbesWork()) {
     const uint shots = responsive >> kShotShift;
     State.Store(kBounceAnewAt, State.Load(kBounceShotAt) != shots ? 1 : 0);
@@ -42,13 +58,63 @@
 
 #include "indirect/bounce_watch.hlsli"
 
+// One group per hair tile. Publish eight bins per lane, then one subtotal
+// per eight lanes. All three levels describe exactly the same frame.
+groupshared uint hair_sums[64];
+
+void PublishHairLight(uint at, uint lane) {
+  const bool cut = State.Load(kBounceAnewAt) != 0;
+  const uint next = at + kHairLightNext + lane * 32;
+  const uint4 a = cut ? 0 : State.Load4(next);
+  const uint4 b = cut ? 0 : State.Load4(next + 16);
+  State.Store4(next, 0);
+  State.Store4(next + 16, 0);
+  State.Store4(at + kHairLightBins + lane * 32, a);
+  State.Store4(at + kHairLightBins + lane * 32 + 16, b);
+  const uint4 c = a + b;
+  const uint sum = c.x + c.y + c.z + c.w;
+  State.Store(at + 32 + lane * 4, sum);
+  hair_sums[lane] = sum;
+  GroupMemoryBarrierWithGroupSync();
+  if (lane < 8) {
+    uint total = 0;
+    [unroll] for (uint j = 0; j < 8; ++j) total += hair_sums[lane * 8 + j];
+    State.Store(at + lane * 4, total);
+  }
+}
+
 // Each slot: its last update taken as its light and the slot listed for this frame's where a ray asked for it in
 // kBounceKeepFrames of the cache's clock; kept as it is, unlisted, until kBounceForgetFrames, and freed (with its
 // light) after. In the first frame of another shot the light goes of every cell that the lamps it changed can reach (by
 // the widest cascade's cells; what glows there stays). Where our scene does not fit the view, nothing (build 62: an
 // update's rays would meet what the game shows there, the pause menu's stage; build 61's rule, the game's frame count,
 // kept for the tests, ran it there too).
-[numthreads(64, 1, 1)] void BounceList(uint id : SV_DispatchThreadID) {
+[numthreads(64, 1, 1)] void BounceList(uint id : SV_DispatchThreadID, uint group : SV_GroupID, uint lane : SV_GroupIndex) {
+  if (group < kHairGuideCells) PublishHairLight(kHairLightAt + group * kHairLightStride, lane);
+  // Last frame's open directions, grouped in four bands of four rows.
+  if (id < kHairGuideCells) {
+    const uint at = kHairGuideAt + id * kHairGuideStride;
+    const bool cut = State.Load(kBounceAnewAt) != 0;
+    uint4 prefix = 0;
+    uint sum = 0;
+    [unroll] for (uint j = 0; j < 4u; ++j) {
+      const uint4 bins = cut ? 0 : State.Load4(at + 80 + j * 16);
+      State.Store4(at + 16 + j * 16, bins);
+      State.Store4(at + 80 + j * 16, 0);
+      const uint4 n = countbits(bins);
+      sum += n.x + n.y + n.z + n.w;
+      prefix[j] = sum;
+    }
+    State.Store4(at, prefix);
+  }
+  // Publish last frame's directions before the pixel passes. Discard them at a cut.
+  if (id < kDaylightCells) {
+    const uint at = kDaylightAt + id * kDaylightStride;
+    uint4 directions = State.Load4(at + 16);
+    if (State.Load(kBounceAnewAt) != 0) directions = 0;
+    State.Store4(at, directions);
+    State.Store4(at + 16, 0);
+  }
   if (id < kMovingSlots) {
     State.Store(kPointHeadsAt + (kBounceSlots + id) * 4, 0);
     // Retire old owners here, before any ray can claim the slot. A newly
@@ -75,6 +141,7 @@
       State.Store(kBounceKeysAt + id * 4, 0);
       State.Store2(kBounceLightAt + id * 8, uint2(0, 0));
       State.Store2(kBounceNextAt + id * 8, uint2(0, 0));
+      State.Store2(kBounceWatchAt + id * 12, 0);
       State.Store2(kBounceEmissiveAt + id * 8, uint2(0, 0));
     } else {
       live = idle <= kBounceKeepFrames;
@@ -84,6 +151,7 @@
           InPart(wide, int3(floor(asfloat(State.Load3(kBouncePointsAt + id * 16)) / wide.spacing)))) {
         State.Store2(kBounceLightAt + id * 8, uint2(0, 0));
         State.Store2(kBounceNextAt + id * 8, uint2(0, 0));
+        State.Store2(kBounceWatchAt + id * 12, 0);
       } else if (live) {
         State.Store2(kBounceLightAt + id * 8, State.Load2(kBounceNextAt + id * 8));
       }
@@ -125,7 +193,14 @@
   const float3 pre = ViewRows[FF7RT_ROW_PRE_VIEW_TRANSLATION].xyz;
   float before_free;
   const float4 before = BounceUnpack(State.Load2(kBounceLightAt + slot * 8), before_free);
-  BounceWatch watch = BounceWatchOf(State.Load3(kBounceWatchAt + slot * 12));
+  const uint3 raw = State.Load3(kBounceWatchAt + slot * 12);
+  BounceWatch watch = BounceWatchOf(raw);
+  // A point beside a window can light every shadowed hit sharing this cell. At the first update
+  // take the mean over the cell's actual hits. A lone hit, stale samples or a possible overflow
+  // leave the update's own shadow ray in place.
+  const bool measured = !(before.w > 0) && raw.y > 1 && raw.y <= ~0u / kFacingScale &&
+                        raw.x <= raw.y * kFacingScale && State.Load(kBounceAnewAt) == 0 &&
+                        ((BounceClock() - State.Load(kBounceAskedAt + slot * 4)) & 0xFFFFu) == 1u;
   if (!(before.w > 0)) watch.n = 0;
   const uint samples = before.w > 0 || State.Load(kBounceAnewAt) == 0 ? 1 : kBounceAnewSamples;
   float3 estimate = 0, direct, lamps, bounced;
@@ -135,8 +210,12 @@
     const float3 direction = normalize(sqrt(u) * cos(v) * t + sqrt(u) * sin(v) * b + sqrt(max(0.0, 1 - u)) * normal);
     // Direct incoming irradiance (sun + lamps, / pi) at this cell's thin-wall-safe surface origin, plus multi-bounce
     // irradiance arriving over the cosine hemisphere (reading SHaRC at its hit -> full infinite-bounce rendering eq.).
-    direct = SunToward(normal);
-    if (any(direct > 0) && !SunSeen(bounce_origin, normal, 0.0, kStatic)) direct = 0;
+    if (measured) {
+      direct = BounceSun() * (float(raw.x) / (kPi * kFacingScale * raw.y));
+    } else {
+      direct = SunToward(normal);
+      if (any(direct > 0) && !SunSeen(bounce_origin, normal, 0.0, kStatic)) direct = 0;
+    }
     // The lamps' light at the cell's point, their shadow rays from the lifted origin (WallSafeOrigin lifts along the
     // normal alone). Taken at the lifted origin, 2 cm and more nearer a lamp over the surface, the deck's light was over
     // the reference by the lamps' falloff (session 114: +5% at the median tile, +18% at the 90th; +3% and +12% taken

@@ -8,6 +8,7 @@
 #include <cstring>
 #include <mutex>
 
+#include "capture/native_leaf.hpp"
 #include "common/gpu_markers.hpp"
 #include "direct/direct_light_shared.h"
 #include "gpu/compute.hpp"
@@ -79,7 +80,7 @@ ID3D12RootSignature* MakeRootSignature(ID3D12Device* device, std::string* error)
   ranges[9].NumDescriptors = 1;
   ranges[9].BaseShaderRegister = 3;
 
-  D3D12_ROOT_PARAMETER params[22] = {};
+  D3D12_ROOT_PARAMETER params[26] = {};
   const auto cbv = [&](int idx, UINT reg, UINT space) {
     params[idx].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
     params[idx].Descriptor = {reg, space};
@@ -108,9 +109,20 @@ ID3D12RootSignature* MakeRootSignature(ID3D12Device* device, std::string* error)
     params[11 + i].DescriptorTable = {1, &ranges[i]};
   }
   srv(21, 16);
+  srv(22, 17);
 
   D3D12_ROOT_SIGNATURE_DESC desc = {};
-  desc.NumParameters = 22;
+  D3D12_DESCRIPTOR_RANGE leaf_ranges[2] = {};
+  for (UINT i = 0; i < 2; i++) {
+    leaf_ranges[i] = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, i, 97, 0};
+    params[23 + i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    params[23 + i].DescriptorTable = {1, leaf_ranges + i};
+  }
+  params[25].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+  params[25].Constants = {0, 97, 2};
+  desc.NumStaticSamplers = 1;
+  desc.pStaticSamplers = &leaf::sampler;
+  desc.NumParameters = 26;
   desc.pParameters = params;
   ID3DBlob* blob = nullptr;
   ID3DBlob* err_blob = nullptr;
@@ -393,22 +405,22 @@ bool Record(ID3D12GraphicsCommandList* list, const Inputs& in, std::string* why,
   list->SetComputeRootShaderResourceView(3, in.records != 0 ? in.records : dummy_srv);
   list->SetComputeRootShaderResourceView(4, in.uv_soup != 0 ? in.uv_soup : dummy_srv);
   list->SetComputeRootShaderResourceView(5, in.masks != 0 ? in.masks : dummy_srv);
+  list->SetComputeRootShaderResourceView(22, in.leaf_positions ? in.leaf_positions : dummy_srv);
   list->SetComputeRootShaderResourceView(6, in.lamps != 0 ? in.lamps : dummy_srv);
   list->SetComputeRootShaderResourceView(7, in.lamp_remap != 0 ? in.lamp_remap : dummy_srv);
   list->SetComputeRootUnorderedAccessView(8, state_va);
   list->SetComputeRootUnorderedAccessView(9, in.fit);
   list->SetComputeRootUnorderedAccessView(10, test_mode ? in.test_out : state_va);
 
-  list->SetComputeRootDescriptorTable(11, in.depth);
-  list->SetComputeRootDescriptorTable(12, in.gbuffer_a);
-  list->SetComputeRootDescriptorTable(13, in.gbuffer_b);
-  list->SetComputeRootDescriptorTable(14, in.gbuffer_c);
-  list->SetComputeRootDescriptorTable(15, in.gbuffer_d);
-  list->SetComputeRootDescriptorTable(16, in.gbuffer_e);
-  list->SetComputeRootDescriptorTable(17, in.ao);
-  list->SetComputeRootDescriptorTable(18, in.thin_film);
-  list->SetComputeRootDescriptorTable(19, in.velocity.ptr != 0 ? in.velocity : in.depth);
-  if (!test_mode) list->SetComputeRootDescriptorTable(20, in.scene_color);
+  leaf::Pass native(list);
+  const D3D12_GPU_DESCRIPTOR_HANDLE tables[] = {
+      in.depth,      in.gbuffer_a, in.gbuffer_b,
+      in.gbuffer_c,  in.gbuffer_d, in.gbuffer_e,
+      in.ao,         in.thin_film, in.velocity.ptr != 0 ? in.velocity : in.depth,
+      in.scene_color};
+  native.Bind(1, tables, 23, !test_mode && in.leaf_positions != 0);
+  for (UINT i = 0; i < std::size(tables) - (test_mode ? 1u : 0u); ++i)
+    list->SetComputeRootDescriptorTable(11 + i, native.Use(i, tables[i]));
   list->SetComputeRootShaderResourceView(21,
                                          in.level_map != nullptr ? in.level_map->GetGPUVirtualAddress() : dummy_srv);
 

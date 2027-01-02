@@ -144,7 +144,9 @@ class Scene:
             "shaders": sorted({a["ps"].split()[-1] for a in radial}),
             "textured": textured[0]["ps"].split()[-1],
         }
-        manifest = args.log / "direct_sources.txt"
+        # The native test opens <prefix>_sources.txt. With temporary planes
+        # the prefix is in a child directory, while lighting.json stays in the log.
+        manifest = self.direct_prefix.with_name(self.direct_prefix.name + "_sources.txt")
         if "source_texture" in textured[0]:
             by_event = {}
             for a in radial:
@@ -355,12 +357,13 @@ def add_cut_options(parser, group):
     )
     group.add_argument("--night-cuts", type=int, help="like --lamp-cuts but without daylight")
     group.add_argument("--switch-cuts", type=int, help="pairs of cuts between warm and blue lamps without daylight")
+    group.add_argument("--moving-cuts", type=int, help="check the first two frames in a captured moving set")
     parser.add_argument("--cut-seed", type=int, help="frame offset for the selected cut recording")
 
 
 def check_cut_options(parser, args):
     args.cut_option = None
-    for name in ("place_cuts", "lamp_cuts", "night_cuts", "switch_cuts"):
+    for name in ("place_cuts", "lamp_cuts", "night_cuts", "switch_cuts", "moving_cuts"):
         count = getattr(args, name)
         if count is not None:
             args.cut_option = "--" + name.replace("_", "-")
@@ -410,7 +413,9 @@ def main():
     player.add_argument(
         "--rr-frames", type=int, help="keep so many frames for Ray Reconstruction (tools/rdc/rr_look.py)"
     )
-    parser.add_argument("--rr-pairs", type=int, default=1, help="those frames with SceneryPairs at this")
+    parser.add_argument(
+        "--rr-pairs", type=int, default=0, choices=(0, 1, 2), help="compare historical scenery ray sharing"
+    )
     parser.add_argument(
         "--rr-form",
         choices=("pt", "ptq", "rt", "rtq"),

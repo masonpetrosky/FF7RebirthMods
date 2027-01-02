@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: MIT
 // Included by probes.hlsl for MOVING_UPDATE.
 
-// The light of the cells that this frame's rays asked for on what moves (moving_cells.hlsli), for the next frame's.
+// Light the cells on moving surfaces for the next frame. In a moving set the first cells at a cut can
+// also serve the current frame, before PathIndirectChar traces the rest of its paths.
 static const float kMovingGlow = 8;  // nits: the most of what glows on the environment that a ray takes from it
 
+#if PRIME_CELLS
+#include "indirect/prime_moving.hlsli"
+#include "indirect/first_onward.hlsli"
+#else
 // What a ray from such a cell brings back: the light that the bounce cache has on the environment and these cells on what
 // moves, else the probes' (on a moving thing HemmedIn() of it), or the sky. `free`: how much of it is not the day's
 // (nits).
@@ -21,7 +26,7 @@ float3 MovingOnward(float3 origin, float3 direction, float3 pre, inout uint stat
     return 0;
   if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT) {
     const float3 sky = BounceSky();
-    return sky_on != 0 ? SkyShare(direction) * sky * DayKeeps(1, 1) : 0;
+    return sky_on != 0 ? SkyShare(ray) * sky * DayKeeps(1, 1) : 0;
   }
   const bool env_hit = q.CommittedInstanceIndex() < environment_instances;
   if (env_hit && !q.CommittedTriangleFrontFace()) return 0;
@@ -47,17 +52,26 @@ float3 MovingOnward(float3 origin, float3 direction, float3 pre, inout uint stat
   free = Luminance(light) * (1 - day) + Luminance(glow);
   return light * DayKeeps(day, 1) + glow;
 }
+#endif
 
 [numthreads(64, 1, 1)] void MovingUpdate(uint id : SV_DispatchThreadID) {
+#if PRIME_CELLS
+  if (!PrimeMoving()) return;
   const uint count = min(State.Load(kMovingCountAt), kMovingSlots);
-  if (!ProbesWork() || id >= count) return;
+  if (id == 0) State.Store(kMovingPrimedAt, count);
+  if (id >= count) return;
+#else
+  const uint2 listed = State.Load2(kMovingCountAt);
+  const uint count = min(listed.x, kMovingSlots);
+  if (!ProbesWork() || id >= count || id < listed.y) return;
+#endif
   const uint slot = State.Load(kMovingListAt + id * 4);
   const uint key = State.Load(kMovingKeysAt + slot * 4);
   uint wide;
   if (!ResolvePoint(kBounceSlots + slot, kMovingPointsAt + slot * 16, wide)) return;
   float before_free;
   float4 before = BounceUnpack(State.Load2(kMovingSnapshotAt + slot * 8), before_free);
-  // Only the selected ray seeds a new cell. Pixels always read the prior frame.
+  // Only the selected ray seeds a new cell. The wide cell is always from the prior frame.
   if (!(before.w > 0) && wide < kMovingSlots) {
     before = BounceUnpack(State.Load2(kMovingSnapshotAt + wide * 8), before_free);
     before.w = min(before.w, kMovingPrior);

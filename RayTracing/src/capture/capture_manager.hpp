@@ -40,9 +40,13 @@ struct Settings {
   // comes back with the view").
   uint32_t survey_every = 5;
   uint32_t max_instances = 1u << 18;
-  uint32_t check_step = 4;    // depth check pixel stride in x and y
-  bool check_image = false;   // read depth-check distances back for an image
-  bool caster_image = false;  // replace the distance dump with sunlight blocker origins
+  uint32_t check_step = 4;  // depth check pixel stride in x and y
+  bool native_vegetation = false;
+  bool grass_lod = true;
+  bool foliage_wind = false;
+  bool vegetation_image = false;  // paired hit distances and hard sun visibility, in place of the normal image
+  bool check_image = false;       // read depth-check distances back for an image
+  bool caster_image = false;      // replace the distance dump with sunlight blocker origins
   // A group whose resident mips changed is rebuilt at most every rebuild_frames, max_rebuilding groups at a time. A
   // cut that is only coarser than the one in use (the game streamed mips out: the group out of view, or its residents
   // wavering at rest) is left until it has stood coarsen_frames, or memory runs short, and the base pass draws the
@@ -52,6 +56,7 @@ struct Settings {
   uint32_t stuck_frames = 300;
   uint32_t keep_unseen_frames = 18000, keep_free_percent = 12;
   uint32_t blas_builds_per_frame = 64, blas_triangles_per_frame = 1u << 19;
+  uint32_t blas_builds_on_cut = 0;  // optional higher count for new shapes only
   bool compact = true;         // the environment's BLASes copied into the room they take once built (RecordCompaction)
   uint32_t mask_slots = 2048;  // 32 KB mask slots (survey::kMaskSlotBytes)
   uint32_t albedo_tiles = 4096;      // 16 KB environment albedo tiles (survey::kAlbedoTileBytes)
@@ -65,7 +70,10 @@ struct Settings {
 
 // Hash identifying a frame's view from View_StateFrameIndex + View_PreViewTranslation (0 = unread).
 inline uint64_t ViewKey(uint32_t frame_index, const float pre_view_translation[3]) {
-  uint64_t h = 0x9E3779B97F4A7C15ull ^ frame_index;
+  // A stationary camera can move a few float steps on X while Y and Z stay fixed.
+  // Keep X and the frame index in separate halves before mixing. Their low bits
+  // used to cancel, gathering several frames of skinned geometry into one TLAS.
+  uint64_t h = 0x9E3779B97F4A7C15ull ^ (uint64_t{frame_index} << 32);
   for (int i = 0; i < 3; ++i) {
     uint32_t bits = 0;
     static_assert(sizeof(float) == 4);
@@ -73,7 +81,10 @@ inline uint64_t ViewKey(uint32_t frame_index, const float pre_view_translation[3
     h = (h ^ bits) * 0x100000001B3ull;
     h ^= h >> 29;
   }
-  return h != 0 ? h : 1;
+  // Keep the frame's low byte independent of all translation bits. Views within
+  // the eight-present draw history must stay distinct, even across index wrap.
+  h = (h & ~uint64_t{255}) | (frame_index & 255u);
+  return h != 0 ? h : 256;
 }
 
 struct DepthInfo {
@@ -176,6 +187,7 @@ struct ListWork {
     survey::GameBindings game;
     ID3D12DescriptorHeap* heap = nullptr;
     std::shared_ptr<mesh_views::Trace> views;
+    D3D12_GPU_DESCRIPTOR_HANDLE foliage[4] = {};
   };
   struct StageMask {
     ID3D12DescriptorHeap* heap = nullptr;

@@ -3,7 +3,7 @@
 # session after another (about four minutes each), then each one's seconds 3 to 148 (compare_film.py fps).
 #   bash tools/time_arms.sh NAME ARM...    NAME: a new folder under captures/compare. ARM_2, ARM_3: an arm's repeats
 # The table: base (the game without us, its own limit of 120 lifted), fixes (our other parts, the lighting not loaded),
-# game (all parts, the lighting off), default (shadows and AO), rt, pt, rtq, ptq (Quality).
+# game (all parts, the lighting off), default (shadows and AO), rt, pt, defaultq, rtq, ptq (Quality).
 # One part alone, each beside the Frame Limit: aniso, veg, vegplain (no soft edges), stream, npc (the game's own DLSS
 # model), npck (model K), npcauto (NVIDIA's model for the mode), npcoff (loaded, its fixes off).
 # SECONDS_ sets another length (150). Leave the PC alone meanwhile: the screen on, nothing else on the graphics card.
@@ -34,6 +34,7 @@ for arm in "$@"; do
     fixesk) mode=fixes own=(NpcMotion/SuperResolutionPreset=11) ;;
     fixesauto) mode=fixes own=(NpcMotion/SuperResolutionPreset=-1) ;;
     fixes | game | default | rt | pt) mode=${arm%%_*} ;;
+    defaultq) mode=default-quality ;;
     rtq) mode=rt-quality ;;
     ptq) mode=pt-quality ;;
     *) echo "no arm $arm"; exit 1 ;;
@@ -41,8 +42,8 @@ for arm in "$@"; do
   folder=captures/compare/$name/$arm
   # replay() must create its own fresh folder. Keep the console log alongside it even on a failed launch.
   [ ! -e "$folder" ] && [ ! -e "$folder.txt" ] || { echo "$folder already used: another NAME or arm number"; exit 1; }
-  more=()
-  [ ${#own[@]} -gt 0 ] && more=(--ini "${own[@]}")
+  # compare_film sets DumpFolder when given any INI override. Keep diagnostic images out of timed runs.
+  more=(--ini "${own[@]}" DumpFolder=)
   echo "Recording $arm ($length s)"
   "$py" tools/compare_film.py record "$folder" "$mode" flight --seconds "$length" --unfilmed "${more[@]}" \
     > "$folder.txt" 2>&1 || { tail -5 "$folder.txt"; exit 1; }

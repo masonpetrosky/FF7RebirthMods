@@ -324,3 +324,187 @@ The eight-ray diagnostic still showed speckles and stalled across several time b
 The partial soft-edges-off run also changed the threshold, so it cannot isolate the cause.
 Next compare the same coverage with a wider filter only while lighting history is short.
 Check moving hair and silhouettes once history fills, including a repeat baseline.
+
+## Sunlight at gameplay distance (2026-12-31)
+
+The light between spikes on the back of Cloud's head in Corel looked almost as bright as the
+sunlit tips. A nearby NPC had the same problem at the crown. Removing just the sun's specular
+lobe took the median brightness from 155 to 152 nits on Cloud and from 114 to 110 on the NPC.
+It took Tifa from 81 to 58. Changing the highlight for everyone would miss most of the problem.
+
+In RenderDoc frame 15965 the two visible patches of Cloud's hair beside the sword have median
+device depth 0.01293 together. With reverse Z and the game's 10 cm near plane this is 7.7 m.
+The old relative depth tolerance of 0.004 gave light from a strand **31 mm away** a weight
+of 1/e in the final 3×3 average. At portrait distance it travelled only a few millimetres.
+Eight fixed opacity cuts in play showed distinct shadows between locks that were missing in the blend.
+
+`HistoryScale` keeps the portrait settings out to 2.4 m. Farther out, the depth tolerances
+for reusing light at this pixel and around it stay near 2.4 and 9.6 mm respectively, until
+9.6 m. Beyond that, a quarter of the original relative tolerance remains for distant heads.
+The same scale reduces the maximum weight of old light and the influence of neighbouring
+strands. The allowance for motion, this frame's 5×5 samples, the coverage, and the lighting
+model stay as they were. In `softedges_test` a second lock at 8 m, 32 mm behind the first,
+received 1.508 for a target of 1. It now receives 1.024. At unchanged depth the same sudden
+change of illumination is still smoothed, from 2 to 1.731 on the first frame.
+
+### Held views
+
+4K HDR10, DLSS Performance, path tracing and Ray Reconstruction. Each line compares the earlier
+shader and the new shader in the same held pose. Error is the mean absolute PQ difference
+from the eight-cut reference, times 10,000, after subtracting the difference blurred with a
+12-pixel Gaussian. Lock contrast is the RMS difference between Gaussian blurs at 1.1 and
+4 pixels, divided by the reference's. The closer to 1 the better. Noise can raise it too.
+
+| View | Error before | Error now | Lock contrast before | Lock contrast now |
+| --- | ---: | ---: | ---: | ---: |
+| Corel, Cloud from behind | 272 | 186 | 0.53 | 0.79 |
+| Corel, Cloud from the front | 143 | 100 | 0.68 | 0.85 |
+| Corel, NPC in white | 183 | 124 | 0.72 | 0.84 |
+| Corel, Tifa | 75 | 67 | 0.96 | 0.97 |
+| Costa del Sol, Cloud from behind | 192 | 150 | 0.74 | 0.90 |
+| Costa del Sol, seated NPC | 113 | 89 | 0.69 | 0.81 |
+
+The Corel repeats after reloading the new shader were within two points of the first new result.
+Ray tracing in the rear view went from 3.81 to 5.65 in lock contrast on the 8-bit PQ scale,
+close to path tracing's 3.77 to 5.64. The table uses the path-traced reference only.
+
+A second visit with the extracted 0.1.6 preview caught Cloud with his arm raised
+and head turned in direct sunlight. Detail error dropped from 183 to 152 over the
+side of his head and from 133 to 107 over the fringe in the next view. The crown
+of the NPC in white went from 184 to 125 and Tifa's hair from 82 to 73. The
+fringe selection excludes another head behind Cloud. The NPC selection ends
+above the shirt. The opacity samples and both shader versions share each pose.
+
+**Tradeoff in motion.** In Costa's low sun, on a 60×46 patch inside Cloud's hair while he
+turned his head at idle, the median change in fine detail after motion compensation rose
+from 0.11–0.12 to 0.17–0.18 in 8-bit PQ codes. Detail increased too. Relative to the detail
+present, the change was about 8–9% before and 10% now. The two head angles came from
+separate stretches of animation. The most aggressive setting reached 0.26 and brought back
+speckles. Check normal play alongside the held scores.
+
+### Repeating the test
+
+The local sessions are `locks-corel-05` and `locks-costa-02` under `captures`. In Corel, use
+the Chapter 7 pickup save, heading −65°, pitch −14°, then 175° and −6° for the front. In Costa,
+use the opening view of the promenade save. Freeze the game clock after the view settles.
+For each hold record full-resolution HDR crops at the same cadence. With soft edges and
+dither strength off, step the character threshold from 0.05 to 0.75 by 0.10. Allow the new
+settings and exposure to settle between clips. Keep the last 12 or more frames per cut.
+Record a repeat with soft edges back on. For Corel, `SoftEdgesView=1` supplied an opacity mask.
+Use white inside the hair and leave a three-pixel margin at its edge. Costa used a diagnostic
+mark on shading model 7. The local `boxes.json` and `lab.json` record regions and steps.
+
+```powershell
+python tools/measurements/hair_detail.py captures/locks-corel-05 stockpt buildpt newpt --box 1840,921,1994,1065 --mask captures/locks-corel-05/Cloud-mask.png
+python tools/tests/test_hair_detail.py
+```
+
+The scorer takes up to 14 final frames per clip and gives each opacity cut equal weight in
+linear light. Check the pose and lighting by eye. A matching clock and no camera cuts cannot
+guarantee matching exposure or a still pose.
+
+## Light between pixels in 0.0.13
+
+The shader used to round a strand's previous position to the nearest
+pixel and center a 3×3 Gaussian there. A small camera jitter could
+replace a whole column of light. In `CheckKeptLight`, put a dark
+half and a bright half on one card, keep their light for 12 frames,
+then draw it under even light. At offsets of 0.499 and 0.501 pixels
+the same pixel read 1.773 and 2.222. The target is 2 on both sides.
+
+`Resolve` now centers the final 3×3 average on the projected strand.
+A quadratic B-spline gives zero weight to each tap as it leaves the
+window. Each axis sums to one before the depth, confidence and screen
+edge checks. Scaling by (1 + 2 exp(−½))² keeps the old total weight
+relative to the strand's own light. This changes the light shown now.
+The history written for the next frame, opacity cuts, depth limits,
+lighting model and handling of opaque patches stay the same.
+
+The new readings were 1.996 and 1.998. The 8 m test still gave 1.024
+on a lock behind the first and 1.731 on the same lock. The D3D12
+validation run passed the glass, resize, frame gap and random tests.
+
+### Gameplay comparisons
+
+At Corel's Seaside Inn, use the same eight opacity cuts and mask as
+in [the sunlight test](#sunlight-at-gameplay-distance-2026-12-31).
+The first comparison used a live shader replacement during one held
+pose. The two old readings bracket the trial.
+
+| Area | Old detail error | New | Old flicker | New |
+| --- | ---: | ---: | ---: | ---: |
+| Cloud | 123.57 / 122.99 | 121.53 | 2.51 / 2.46 | 2.71 |
+| Clerk's crown | 121.26 / 120.62 | 116.64 | 1.02 / 1.31 | 1.23 |
+| Tifa | 49.11 / 47.89 | 48.57 | 1.15 / 1.18 | 1.30 |
+
+The small improvement in Cloud's detail came with a higher change
+between frames in that pose. Check the side view too. At heading
+−144°, pitch −10°, record 60 consecutive frames each in old, new,
+new, old order. The mean absolute high-frequency contrast rose about
+2% on the tips and 1.5% on Aerith's hair. Average consecutive changes
+stayed within 0.002 on a 0–255 PQ scale on both heads. This test
+holds animation still. It measures jitter and reconstruction noise.
+
+The second Costa run used the exact shader from the preview, then
+the old shader from the previous source, in one process. In a fixed
+pose under the palms the old, new, new, old sequence gave mean detail
+errors of 135.92 → 133.89 for Cloud and 90.49 → 88.21 for the reader.
+Flicker averaged 1.92 → 2.05 and 1.05 → 1.06 respectively. This
+version fixes a specific jump at half a pixel. A general reduction
+in shimmer is still unproven. The twelve 101-frame idle films split
+unevenly between turns of Cloud's head into the sun and into shadow.
+
+Six skin and clothing samples in the side view in Corel, on Cloud's
+cheek, arm and collar and Aerith's cheek, sleeve and skirt, changed
+by at most 0.23% in mean luminance. Compare the last 14 frames of each
+take on the same patches. Check the eyes, lashes and teeth separately
+at portrait distance.
+
+### Time on the GPU
+
+Run `softedges_test --time` in old, new, new, old order. These are
+medians in milliseconds on the synthetic 3840×2160 cards with history
+enabled, including the later blend. They exclude the rest of the game.
+
+| Card height | Old | New |
+| --- | ---: | ---: |
+| 3% | 0.436 / 0.439 | 0.433 / 0.434 |
+| 30% | 0.706 / 0.712 | 0.709 / 0.714 |
+| 90% | 2.989 / 2.986 | 2.984 / 2.992 |
+
+## Sharing reads in the hair pass (2026-12-31)
+
+An 8×8 group in `Resolve` now reads one 12×12 rectangle including the two pixels
+around each edge. The same 5×5 searches for light, visible layers and the room
+behind the hair reuse these values. Keep the full depth here. Using the half
+precision depth in the lighting texture can join nearby strands. Groups with no
+work skip the read. At the edge of the picture even the threads outside it must
+help fill the rectangle before they leave.
+
+The GPU test puts a single strand in the last pixel of a 65×49 image. Its only
+source of light lies across both group boundaries. It passed with a maximum
+error of 0.0010. In a separate check, the old and new shaders returned identical
+bytes across 22,869,312 bytes of test images, excluding row padding.
+
+Two instrumented 4K PT flights on the RTX 5070 Ti measured the following mean
+GPU times in milliseconds for `Resolve` alone. Each flight sampled one frame in
+four. We excluded frames that also timed individual draws. Each version ran once.
+
+| Flight seconds | 0.1.6 | 0.1.7 |
+| --- | ---: | ---: |
+| 3–146, entire test | 0.407 | 0.331 |
+| 66–85, cabin | 0.942 | 0.734 |
+| 85–91, close views | 1.077 | 0.840 |
+| 115–145, outside | 0.093 | 0.089 |
+
+The 95th percentile in the close views fell from 1.337 to 1.035 ms. Mean GPU
+busy time across each flight rounded to 19.87 ms in both runs. Use the regular
+unfilmed flights to judge frame rate. The timing queries stay in the local test build.
+
+The ZIP replay in Corel (`locks-corel-07`) used another idle pose. Against that
+pose's eight opacity cuts, detail error fell from 130 to 101 on Cloud from the
+front, 158 to 138 behind the sword, 179 to 122 on the nearby NPC's crown, and
+71 to 65 on Tifa. The comparison starts with the shader from before the
+sunlight fix. Reloading the 0.1.6 shader into the same shot gave 102, 137, 122
+and 65 respectively. This check isolates the cost change from the earlier
+improvement in strand detail. The slight increase in flicker remains.

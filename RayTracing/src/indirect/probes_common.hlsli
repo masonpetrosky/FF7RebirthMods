@@ -113,6 +113,9 @@ static const uint kAskedAt = kHealthAt + kHealthFields * 4, kAskedMarksAt = kAsk
 // is shown, float EyeEnclosed's, float the mean of what it sees over the picture's white (log2), uint 1 once it is known;
 // then the sums of the rays all round.
 static const uint kEyeAt = kAskedListAt + kAskedMost * 4 + kMovingBytes, kEyeSumsAt = kEyeAt + 16;
+static const uint kDaylightAt = kEyeAt + kEyeBytes + kPointBytes;
+static const uint kHairGuideAt = kDaylightAt + kDaylightBytes;
+static const uint kHairLightAt = kHairGuideAt + kHairGuideCells * kHairGuideStride;
 // How many times stronger the day's light is shown than it is, for eyes that have adjusted to the place (1: as it is;
 // less where they have closed).
 float EyeAdjusted() { return State.Load(kEyeAt + 12) != 0 ? max(asfloat(State.Load(kEyeAt)), 1e-3) : 1; }

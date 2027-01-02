@@ -3,8 +3,11 @@
 
 #include <wrl/client.h>
 
+#include <array>
+
 #include "capture/capture_internal.hpp"
 #include "fake_frames.hpp"
+#include "geometry/foliage_pose.hpp"
 
 namespace ff7rt::capture {
 using Microsoft::WRL::ComPtr;
@@ -231,7 +234,56 @@ struct SubmissionTest {
     manager.AtReset(&old);
   }
 
+  void FoliageAllocation() {
+    D3D12_FEATURE_DATA_D3D12_OPTIONS options{};
+    if (FAILED(gpu.device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &options, sizeof(options))) ||
+        options.TiledResourcesTier < D3D12_TILED_RESOURCES_TIER_2)
+      return;
+    auto settings = test::FakeSettings();
+    // Three MiB holds one region's 58,214 triangles, but the second request must fail.
+    settings.soup_mb = 3;
+    auto used = [&] {
+      return std::array<uint64_t, 5>{state.work_alloc_.in_use(), state.soup_alloc_.in_use(),
+                                     state.records_alloc_.in_use(), state.blas_alloc_.in_use(),
+                                     state.scratch_alloc_.in_use()};
+    };
+    const auto start = [&] {
+      std::string error;
+      const bool ok = manager.Initialize(gpu.device, settings, &error);
+      check(ok && error.empty(), "lighting initialization with optional foliage " + error);
+      return ok;
+    };
+    if (!start()) return;
+    const auto baseline = used();
+    manager.Shutdown();
+    settings.foliage_wind = true;
+    if (!start()) return;
+    check(!state.settings_.foliage_wind && !state.foliage_stage_ && !state.foliage_pose_ && !state.foliage_root_,
+          "incomplete foliage setup remained active");
+    check(used() == baseline, "partial foliage allocation leaked space");
+    bool explained = false;
+    for (const auto& line : manager.Report())
+      if (line.find("no room for the foliage wind poses") != std::string::npos) explained = true;
+    check(explained, "missing reason for static foliage fallback");
+    manager.Shutdown();
+    settings.soup_mb = test::FakeSettings().soup_mb;
+    if (!start()) return;
+    check(state.settings_.foliage_wind && state.foliage_pose_ && state.foliage_stage_,
+          "failed foliage setup prevented a later retry");
+    uint64_t span = 0;
+    for (UINT j = 0; j < 4; ++j) {
+      const auto stride = state.foliage_scratch_[j];
+      check(stride && stride % D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT == 0,
+            "invalid wind scratch stride");
+      span += uint64_t{stride} * foliage::kSlots[j];
+    }
+    for (const auto& region : state.foliage_)
+      check(region.scratch.bytes >= span, "wind builds exceed their scratch reservation");
+    manager.Shutdown();
+  }
+
   void Run() {
+    FoliageAllocation();
     Inject(Fault::InitialClose);
     std::string error;
     check(!manager.Initialize(gpu.device, test::FakeSettings(), &error) && !error.empty(),

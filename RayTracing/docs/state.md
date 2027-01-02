@@ -2,10 +2,30 @@
 
 [Roadmap](roadmap.md) · 0.1 prioritizes vegetation.
 
+[Guided hair](lighting-tests.md#guided-visibility-on-hair) / [rc.9](../../HANDOFF.md#private-lighting-candidate-010-rc9)
+
+[0.1.0-rc.8](../../HANDOFF.md#private-lighting-candidate-010-rc8) · [Kalm wall and cuts](lighting-tests.md#validation-in-010-rc8) · [Hair](lighting-tests.md#visibility-on-hair)
+
+0.0.16 · [Flight timings, gameplay and F2](lighting-tests.md#flight-timings-for-0016)
+
+0.0.15 · [Water material lifetime and Costa shallows](lighting-tests.md#water-material-lifetime-in-0015)
+Aging once per frame retained more off-screen detail in river turns.
+
+0.0.14 · [Mine shaft](lighting-tests.md#light-from-the-mine-shaft) · [Kalm cuts](lighting-tests.md#tracking-a-flash-to-a-ray-in-kalm)
+
+[0.0.13](../../HANDOFF.md#private-lighting-preview-0013) improves hair and checks
+[character lighting](lighting-tests.md#character-glow-in-gameplay).
+
+[0.0.12](../../HANDOFF.md#private-lighting-preview-0012)
+enables [nearby wind](lighting-tests.md#the-low-branch-beside-the-climb)
+by default. See [Grasslands tests](lighting-tests.md#grasslands-in-motion).
+
+Gongaga's [stationary blackout](../../HANDOFF.md#private-lighting-preview-0010) is fixed.
+[Brief ground dips](lighting-tests.md#gongaga-after-the-sampling-change) remain.
+
 Start with [open work](../../HANDOFF.md#open), [engineering changes](../../HANDOFF.md#engineering-changes)
 and [verification and recovery](../../HANDOFF.md#verification-and-recovery).
-The [December 30 preview](../../HANDOFF.md#lighting-preview-handoff-2026-12-30)
-records the original vegetation routes and test limits. The build notes below are historical.
+[December 30 vegetation routes and limits](../../HANDOFF.md#lighting-preview-handoff-2026-12-30).
 
 ## Lighting development build · 2026-12-29
 
@@ -37,7 +57,7 @@ does not fit the picture, the game lights itself. Leave `ExperimentalLighting=0`
 - **Light from real sources alone** ([its rules](look.md); recon.md, the section of that name). PT, GI and reflections
   show what the rays bring from the sun, the sky, lamps, fires and what glows, each as strong as it looks. What comes
   off a wall indoors is shown as an eye used to the place sees it. By day the sky is a real one's under that sun,
-  under clouds and by night what the picture has shown of it there. Where no light reaches, it is dark. The game's bake is not read.
+  under clouds and by night what the picture has shown of it there. PT and GI replace diffuse probes on traced pixels. Shadows and AO alone retain them.
 - **What the game blurs.** Its motion blur runs after RR, in our own pass; the depth of field stays before it, with a
   guide for RR (recon.md, "What the game blurs before the upscaler").
 - **Reflections** see the traced scene, off screen too. The rougher a surface, the more of that part it has, as its
@@ -64,19 +84,11 @@ RTX 5070 Ti 16 GB, 4K HDR, DLSS Performance, RR 310.9.16 unless said otherwise.
 
 [December 25–27 validation](archive/state-history.md#december-2527-validation) covers the chapter tour, frame generation, settings and command lists.
 
-Chapter 12, 3 to 146 s, FG off, RenoDX on. Two runs on `2727c41` in opposite orders.
-`python tools/measurements/flight_table.py captures/compare/fixed_2727c41 --check-rr --check-docs`. Builds of 12-26 looked 2 fps
-faster: they [dropped people](recon.md#people-missing-from-every-second-frame-2026-12-26).
-
-| Mode | Average FPS | Slowest 1% |
-| --- | ---: | ---: |
-| Frame Limit alone (237 FPS cap) | 165.4 | 89.7 |
-| Mod on, lighting off (F2) | 161.5 | 95.1 |
-| Shadows and AO | 76.5 | 39.5 |
-| Path tracing, Performance (default) | 53.8 | 28.8 |
-| All four RT effects, Performance | 54.5 | 28.7 |
-| Path tracing, Quality | 45.1 | 23.0 |
-| All four RT effects, Quality | 44.9 | 22.1 |
+[Chapter 12 measurements](lighting-tests.md#flight-timings-for-0016) on local build
+`52f98d50+` used the 0.1.0-rc.3 add-on. The [setup guide](setup.txt) has the nine modes.
+PT Performance averaged 49.8 rendered FPS with FG off. One of three flights
+had a 334 ms hitch. Earlier builds that [dropped people](recon.md#people-missing-from-every-second-frame-2026-12-26)
+are unsuitable as speed controls.
 
 At rest in Kalm, where the processor sets the pace: 150 without us, 143 to 145 with the lighting off.
 

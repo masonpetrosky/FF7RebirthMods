@@ -54,6 +54,8 @@ static const uint kCasters = 0x01;  // InstanceMask bits (draws.hpp)
 
 #include "lighting/alpha.hlsli"
 #include "lighting/scene_rays.hlsli"
+ByteAddressBuffer LeafVertices : register(t17);
+#include "lighting/leaf_keep.hlsli"
 #define FF7RT_PIXEL_MARKS Fit
 #include "lighting/surface_rays.hlsli"
 #include "lighting/hair_light.hlsli"
@@ -422,9 +424,7 @@ float LampVisibility(float4 rows[7], float3 surface, float cam_dist, GameSurface
 }
 
 // Soft sun disc visibility (matching sun_shadow.hlsl's SunVisibility + ToSunDisc).
-// Uses 1 ray on static pixels and 4 stratified sun-disc rays on fast-moving/disoccluded pixels (e.g. characters
-// running through dappled foliage/pergola shadows where DLSS-RR has weak temporal history). A body's pixel shares its
-// 2 or 4 out with its neighbours' (NetPoint).
+// Use four points across the sun on a cut or a newly seen surface. Elsewhere use two on bodies and one on scenery.
 float SunVisibility(uint2 pixel, float3 surface, float cam_dist, GameSurface s, uint sun_rays,
                     bool skip_trace = false) {
   const float3 to_sun_raw = sun_rows[3].xyz;
@@ -465,17 +465,9 @@ float SunVisibility(uint2 pixel, float3 surface, float cam_dist, GameSurface s, 
   [loop] for (uint k = 0; k < n; ++k) {
     float3 dir = to_sun;
     if (soft) {
-      const uint h =
-          Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash(frame * 0xCB1AB31Fu ^ (0x5E7Du + k * 0x9E37u))));
-      const float u = float(h >> 8) * (1.0 / 16777216.0);
-      const float v = float(Hash(h) >> 8) * (1.0 / 16777216.0);
-      float r = sqrt(n > 1u ? (float(k) + u) / float(n) : u) * tan_r;
-      float a = (n > 1u ? (float(k) + v) * (6.2831853 / float(n)) : 6.2831853 * v);
-      if (n > 1u && s.body) {
-        const float2 q = UnitPoint(NetPoint(pixel, frame, kNetSun, k, firstbithigh(n)));
-        r = sqrt(q.x) * tan_r;
-        a = 6.2831853 * q.y;
-      }
+      const float2 q = SunDiscPoint(pixel, frame, k, n);
+      const float r = sqrt(q.x) * tan_r;
+      const float a = 6.2831853 * q.y;
       dir = normalize(to_sun + r * (cos(a) * t + sin(a) * b));
     }
     RayDesc ray;
@@ -488,8 +480,9 @@ float SunVisibility(uint2 pixel, float3 surface, float cam_dist, GameSurface s, 
       continue;
     }
     RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
-    TraceScene(query, ray, kCasters);
-    if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT && !ThroughCrack(ray, kCasters)) vis += 1.0;
+    uint leafUsed;
+    LeafTrace(query,ray,kCasters,pixel,Depth.Load(int3(pixel,0)),s.n,true,first_mover,leafUsed);
+    if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT && !ThroughCrack(ray, kCasters, 1e30, true)) vis += 1.0;
   }
   return level * vis / float(n);
 }

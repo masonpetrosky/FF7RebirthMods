@@ -16,6 +16,11 @@
 
 namespace vegfix::runtime {
 std::atomic<bool> g_active{true};
+static std::atomic<float> scenery_cutoff{0};
+extern "C" __declspec(dllexport) float FF7VH_SceneryCutoff() {
+  return g_active.load() ? scenery_cutoff.load() : 0.0f;
+}
+static_assert(std::is_same_v<decltype(&FF7VH_SceneryCutoff), ff7r::links::SceneryCutoffFn>);
 std::atomic<uint64_t> g_presents{0};
 std::atomic<bool> g_soft_active{true};  // the setting, flipped by the hotkey
 std::atomic<bool> g_soft_later{true};
@@ -152,6 +157,11 @@ vegfix::PatchOptions EffectiveOptions(int group) {
   return options;
 }
 
+void ShareCutoff() {
+  const auto options = EffectiveOptions(kScenery);
+  scenery_cutoff = options.dither_strength == 0.0f ? options.threshold : 0.0f;
+}
+
 // What the overlay sets, and the views of the soft edges: read at the start and again at ReloadKey.
 void LoadOptions() {
   for (int group = 0; group < kGroupCount; ++group) {
@@ -233,6 +243,7 @@ void OnPresent(command_queue* queue, swapchain*, const rect*, const rect*, uint3
   if (apply_at != 0 && NowMs() >= apply_at) {
     g_options_apply_at_ms = 0;
     for (int group = 0; group < kGroupCount; ++group) ApplyOptions(static_cast<Group>(group), EffectiveOptions(group));
+    ShareCutoff();
   }
 
   PresentPatches(KeyPressed(g_config.trace_key, trace_down));
@@ -371,6 +382,7 @@ void Initialize() {
 
   const PatchOptions options[kGroupCount] = {EffectiveOptions(kCharacters), EffectiveOptions(kScenery)};
   InitializeShaders(options, g_config.soft_edges);
+  ShareCutoff();
 }
 
 void Load(HMODULE) {
@@ -390,6 +402,7 @@ void Unload() {
 
 // In the combined add-on, NPC Motion's call for the colour before the soft edges comes here directly.
 void Link() {
+  ff7r::links::SceneryCutoff().fn = &FF7VH_SceneryCutoff;
   ff7r::links::AcquireColorBeforeSoftEdges().fn = &FF7VH_AcquireColorBeforeSoftEdges;
   ff7r::links::ColorBeforeSoftEdges().fn = &FF7VH_ColorBeforeSoftEdges;
 }

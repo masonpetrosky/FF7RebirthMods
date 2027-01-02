@@ -89,22 +89,25 @@ HELD_EDGE = 0.02
 
 
 def load(folder, step):
-    meta = json.load(open(os.path.join(folder, f"{step}.json"), encoding="utf-8"))
+    with open(os.path.join(folder, f"{step}.json"), encoding="utf-8") as stream:
+        meta = json.load(stream)
     raw = os.path.join(folder, f"{step}.raw")
     frame_bytes = meta["width"] * meta["height"] * meta["bytes_per_pixel"]
     meta["count"] = os.path.getsize(raw) // frame_bytes
     times = []
     times_path = os.path.join(folder, f"{step}.times.txt")
     if os.path.exists(times_path):
-        for line in open(times_path):
-            _, qpc, clock = line.split()[:3]
-            times.append((int(qpc), clock))
+        with open(times_path, encoding="utf-8") as stream:
+            for line in stream:
+                _, qpc, clock = line.split()[:3]
+                times.append((int(qpc), clock))
     return meta, raw, frame_bytes, times
 
 
 def cuts_of(folder, step):
     """The camera cuts since the film began, for each of its frames (films from 2026-12-24 on)."""
-    rows = [line.split() for line in open(os.path.join(folder, f"{step}.times.txt"))]
+    with open(os.path.join(folder, f"{step}.times.txt"), encoding="utf-8") as stream:
+        rows = [line.split() for line in stream]
     if any(len(row) < 4 for row in rows):
         raise ValueError(f"{step} in {folder} was filmed before the times gave the cuts")
     return [int(row[3]) for row in rows]

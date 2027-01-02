@@ -44,6 +44,10 @@ struct LightingScenes {
   // A lining 50 cm before the wall with an opening of 1 m, and one of 7 cm: without that hull and with it
   // (scene_rays.hlsli, ThroughCrack).
   D3D12_GPU_VIRTUAL_ADDRESS window, window_hull, crack, crack_hull;
+  D3D12_GPU_VIRTUAL_ADDRESS seam, separate_edges;
+  // Missing ground under a ceiling, and the same ceiling ending at the wall.
+  D3D12_GPU_VIRTUAL_ADDRESS roof, roof_edge;
+  D3D12_GPU_VIRTUAL_ADDRESS beyond;    // sheet 30 m away above a horizontal divider at camera height
   D3D12_GPU_VIRTUAL_ADDRESS no_actor;  // of the moving scenes: without the one that moves
 };
 // What the rays read of a character's cut-out section that the game does not shade as hair (alpha.hlsli,
@@ -301,6 +305,18 @@ inline void CheckLighting(Gpu& gpu, Checks& check, uint32_t width, uint32_t heig
       run(scenes.blocked, "blocked", 0, kind == Kind::kAo ? 0.08 : 0);
       run(scenes.clear, "open again", 1, 0);
       if (kind == Kind::kSun) {
+        std::vector<float> seam, window;
+        run(scenes.seam, "a seam across the receiver", 1, 0.02, &seam);
+        run(scenes.separate_edges, "different sections beside the ray", 1, 0.02, &window);
+        if (seam.size() == pixels && window.size() == pixels) {
+          for (uint32_t y = height / 2 - 1; y <= height / 2; ++y)
+            for (uint32_t x = width / 2 - 1; x <= width / 2; ++x) {
+              const size_t i = y * width + x;
+              check(seam[i] == 0 && window[i] == 1, "sun at a lining seam and through a window");
+            }
+        } else {
+          check(false, "no sunlight image for the lining test");
+        }
         in.sun_scaled = true;
         run(scenes.blocked, "blocked, the game's scales read", 0, 0);
         seen = no_sun;

@@ -36,7 +36,12 @@ struct Run {                                   // a mesh's cut (cut.hlsl's runs,
   uint32_t meshlets = 0, root = 0, limit = 0;  // limit: float bits
   bool operator==(const Run&) const = default;
 };
+// The captured Gongaga blade has four disjoint cuts. Its group has one mesh per prefab at the
+// blade and matching mesh/prefab counts, so the three extra mesh numbers also name their prefabs.
+constexpr uint32_t kGrassMesh = 5, kGrassCount = 27, kGrassExtra = 3;
+constexpr uint32_t kGrassRuns = kGrassCount + kGrassExtra;
 struct Generation {
+  bool grass_lods = false;
   Generation() { size.status_word = decode.status_word = storage::kNoWord; }
   Stage stage = Stage::kNone;
   uint32_t serial = 0;
@@ -52,6 +57,7 @@ struct Generation {
   storage::Range mesh_triangles, entry_offsets, mesh_base, uv_stage;  // in work_
   storage::Range wind_indices;  // three compact vertex indices per triangle, in this generation's BLAS order
   bool wind_mapped = false;
+  uint32_t foliage_mapped = 0;
   std::vector<uint32_t> triangles, bases;  // per mesh (read back) and their prefix sums
   std::vector<storage::Range> soup;  // in soup_, in triangles: the pieces of decode.soup, which says what lies where
   uint32_t decode_counters[6] = {};  // decode_core.hlsli's, of the dispatch that ran the decode
@@ -128,7 +134,10 @@ struct Group {
   std::vector<std::pair<uint32_t, uint32_t>> prefabs;
   std::vector<std::array<float, 4>> spheres;  // their bounding spheres (+96): centre in the prefab's space, radius
   // The least size on screen its culling passes keep, the least of them (survey::SurveyRecord; 0: none read yet).
-  float least_size = 0;
+  float least_size = 0, lod_scale = 0;
+  std::pair<uint32_t, uint32_t> MeshRange(uint32_t p) const {
+    return p < prefabs.size() ? prefabs[p] : std::pair{p, p};
+  }
   Generation active, next;  // in use (kComplete, or kNone before the first is done); being built
   // Captures of its materials through the game's own tables (game_survey.hlsl): its masks at the masked prepass
   // ("Masks"), its base colour and metallic at the base pass ("Albedo", stage 4). Each a table of records in work_

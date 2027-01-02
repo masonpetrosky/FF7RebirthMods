@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <string>
 
 namespace ff7rt::lighting {
 
@@ -50,7 +51,39 @@ struct Profile {
     quality = static_cast<uint8_t>(high ? quality | effect : quality & ~effect);
   }
   constexpr bool operator==(const Profile&) const = default;
+  constexpr void ShadowsAndAo() {
+    Select(Mode::kRay, true);
+    effects = kShadows | kAo;
+    SetQuality(kShadows, false);
+    SetQuality(kAo, false);
+  }
 };
+
+// Name only the effects in use. When GI and reflections supply occlusion, the
+// separate AO setting is remembered but does not affect the displayed preset.
+inline std::string ProfileLabel(Profile p, bool separate_ao) {
+  if (!p.enabled || (!p.Path() && !p.AnyEffect())) return "Game lighting";
+  if (p.Path()) return p.Quality(kPathTracing) ? "Path tracing | Quality" : "Path tracing | Performance";
+
+  if (!separate_ao) p.Check(kAo, false);
+  if (!p.AnyEffect()) return "Game lighting";
+  std::string label = "RT";
+  if (p.effects == (kShadows | kGi | kReflections)) {
+    label = "Full RT";
+  } else {
+    const auto add = [&](const char* effect) {
+      label += label == "RT" ? " " : " + ";
+      label += effect;
+    };
+    if (p.Checked(kShadows)) add(!p.Checked(kSun) ? "local shadows" : !p.Checked(kLocal) ? "sun shadows" : "shadows");
+    if (p.Checked(kAo)) add("AO");
+    if (p.Checked(kGi)) add("GI");
+    if (p.Checked(kReflections)) add("reflections");
+  }
+  const int high = p.quality & p.effects;
+  label += !high ? " | Performance" : high == p.effects ? " | Quality" : " | Mixed";
+  return label;
+}
 
 // UI and capture callbacks edit the requested snapshot. Only the present
 // thread publishes it to rendering callbacks after device initialization.
@@ -121,9 +154,10 @@ Profile ReadProfile(const Ini& ini) {
 }
 
 template <class Save>
-void SaveChanges(Profile before, Profile p, Save save) {
-  if (before.mode != p.mode) save(L"LightingMode", static_cast<int>(p.mode));
-  if (before.enabled != p.enabled || before.mode != p.mode) save(L"Enabled", p.enabled);
+void SaveChanges(Profile before, Profile p, Save save, bool explicit_mode = false) {
+  // A preset explicitly selects a mode even if a session hotkey already activated it.
+  if (explicit_mode || before.mode != p.mode) save(L"LightingMode", static_cast<int>(p.mode));
+  if (explicit_mode || before.enabled != p.enabled || before.mode != p.mode) save(L"Enabled", p.enabled);
   const auto effect = [&](Effect bit, const wchar_t* key) {
     if (before.Checked(bit) != p.Checked(bit)) save(key, p.Checked(bit));
   };

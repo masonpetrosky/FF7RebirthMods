@@ -26,6 +26,35 @@ def milliseconds(clock):
     return ((h * 60 + m) * 60 + s) * 1000 + ms
 
 
+def rr_cuts(log):
+    """Camera cut timestamps in milliseconds, also available with indirect light disabled."""
+    return [milliseconds(line[:12]) for line in log.splitlines() if "Ray Reconstruction: a camera cut;" in line]
+
+
+def approaches(cuts):
+    """Recognize the three shots leading up to the window, before the close-up arrives."""
+    steps = (3630, 3270, 2680)
+    for i in range(3, len(cuts)):
+        gaps = [(cuts[k] - cuts[k - 1]) % 86400000 for k in range(i - 2, i + 1)]
+        if all(abs(gap - expected) < 125 for gap, expected in zip(gaps, steps, strict=True)):
+            yield i
+
+
+def window_cut(log):
+    """Independently verify the actual cut. Keep the two-spot cross-check where it is available."""
+    cuts = rr_cuts(log)
+    starts = list(approaches(cuts))
+    if len(starts) != 1 or starts[0] + 1 >= len(cuts):
+        raise ValueError("Expected a single helicopter approach and the next camera cut")
+    start = starts[0]
+    shot = cuts[start + 1]
+    if not 9600 <= (shot - cuts[start]) % 86400000 <= 9900:
+        raise ValueError("Wrong helicopter approach duration")
+    if "A new shot:" in log and abs((shot - cut_time(log) + 43200000) % 86400000 - 43200000) > 30:
+        raise ValueError("Camera and lamp cuts disagree")
+    return shot
+
+
 def cut_time(log):
     starts = [line for line in log.splitlines() if "A new shot:" in line]
     matches = [
@@ -103,7 +132,8 @@ def source_positions(matches, groups):
 
 
 def report(folder):
-    cut = cut_time((folder / "ReShade.log").read_text(encoding="utf-8", errors="replace"))
+    log = (folder / "ReShade.log").read_text(encoding="utf-8", errors="replace")
+    cut = cut_time(log) if "A new shot:" in log else window_cut(log)
     frames = shoreline.load_frames(folder, "window", CROP, 1, 520)
     matches = None
     path = folder / "source.bin"

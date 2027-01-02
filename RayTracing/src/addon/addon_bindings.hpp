@@ -105,6 +105,8 @@ struct PipelineInfo {
   // the pass (SubsurfaceInput0) and G-buffers B and C, which our pass reads right after the draw.
   bool subsurface = false;
   ff7r::Binding subsurface_before{0xFF, 0}, subsurface_gbuffer_b{0xFF, 0}, subsurface_gbuffer_c{0xFF, 0};
+  // The game's initial expansion of the low resolution glare picture, before its reduction chain.
+  ff7r::Binding glare_globals{0xFF, 0};
   // The first pass of one of the game's blurs before its upscaler (blur_guide.hpp), and the colour it reads: a
   // cutscene's depth of field (20426: the dispatch 8124) or the motion blur (its two draws 8225 and 8232).
   // The motion blur's other textures and its constants: what motion_blur.hpp makes it of again.

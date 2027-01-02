@@ -120,7 +120,7 @@ def judge(text, start_off, mode=None):
 
 def session(args):
     settings = cabin_sweep.lighting_settings(args.mode)
-    settings.update({"ToggleKey": "113", "FrameLimit/DynamicFG": "0", "FrameLimit/Limit": "0"})
+    settings.update({"ToggleKey": "113", "ShowState": "1", "FrameLimit/DynamicFG": "0", "FrameLimit/Limit": "0"})
     if args.start_off:
         settings |= {"Enabled": "0"}
 

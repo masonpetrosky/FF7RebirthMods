@@ -262,6 +262,14 @@ uint2 NetPoint(uint2 pixel, uint frame, uint stream, uint i, uint log2_n) {
 
 float2 UnitPoint(uint2 q) { return float2(q >> 8) * (1.0 / 16777216.0); }
 
+// Squared radius and angle as fractions of the sun disc. Use a two-dimensional net for two or four rays.
+// Giving the same stratum to both coordinates missed three quarters of the disc on newly seen scenery.
+float2 SunDiscPoint(uint2 pixel, uint frame, uint i, uint rays) {
+  if (rays > 1u) return UnitPoint(NetPoint(pixel, frame, kNetSun, i, firstbithigh(rays)));
+  const uint h = Hash(pixel.x * 0x8DA6B343u ^ Hash(pixel.y * 0xD8163841u ^ Hash(frame * 0xCB1AB31Fu ^ 0x5E7Du)));
+  return UnitPoint(uint2(h, Hash(h)));
+}
+
 // Whether a pixel is lit as a body: skin, eyes or hair by the game's shading model (IsBody), or the strands it does not
 // name: brows, lashes, stubble and fur, by the marks of the view (body_marks.hlsl; OverOurs says which shaders have
 // them).

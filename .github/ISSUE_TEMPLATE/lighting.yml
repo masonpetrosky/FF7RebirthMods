@@ -1,0 +1,47 @@
+name: Lighting preview
+description: Report a visual defect, a performance problem or a crash in the six-part package
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For crashes, copy ReShade.log from Win64 before restarting the game.
+        This issue is public. Remove personal paths, account names and identifiers.
+        Keep saves, memory dumps, game files and capture archives private.
+  - type: input
+    id: version
+    attributes:
+      label: Lighting ZIP version
+      description: Use the ZIP filename. The two Combined packages share the version shown by ReShade.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: How to reproduce
+      description: Include the chapter, location, camera direction and actions. Mention how often it happens and whether a restart changes it.
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened and what you expected
+      description: If possible, compare the same view before and after F2. For a crash, say whether it happened during play, loading or exit.
+    validations:
+      required: true
+  - type: textarea
+    id: settings
+    attributes:
+      label: Lighting and display settings
+      description: Include selected and active lighting, effect quality, resolution, HDR, DLSS scale, frame generation, frame cap and any fallback message in the panel.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: System and other mods
+      description: Include GPU, VRAM, driver, ReShade version, other add-ons, RenoDX and any DLSS file changes.
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Optional screenshots or relevant log lines
+      description: Check for personal information before posting.

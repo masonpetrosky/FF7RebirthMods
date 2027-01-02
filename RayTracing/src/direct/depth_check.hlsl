@@ -61,8 +61,8 @@ cbuffer Constants : register(b0, space99) {
   uint alpha_records;   // alpha.hlsli's limits (build 3 (8))
   uint alpha_uv_slots;
   uint alpha_mask_slots;
-  uint caster_image;
-  uint reserved;
+  uint caster_image;  // bits 0..1 mode, then first animated foliage record + 1 or zero
+  uint environment_instances;
   float3 to_sun;
 };
 
@@ -84,6 +84,8 @@ void CountAlpha() {
 #define ALPHA_OUT_OF_RANGE() CountAlpha()
 #include "lighting/alpha.hlsli"  // after its limits (Constants) and its counter
 #include "lighting/scene_rays.hlsli"
+ByteAddressBuffer LeafVertices : register(t6);
+#include "lighting/leaf_keep.hlsli"
 
 uint Hash(uint x) {  // lowbias32
   x ^= x >> 16;
@@ -207,6 +209,46 @@ float MetKind(bool hit, uint instance_id, uint geometry) {
     }
   }
   if (image_offset != 0xFFFFFFFFu) {
+    if ((caster_image & 3u) == 2) {
+      // Compare both methods on identical rays, including rejected candidates.
+      // x,y,z are packed, visible and native distances. w holds bit flags.
+      uint flags=0;
+      float native_t=-1;
+      g_count_alpha=false;
+      if(!sky && t_game>1) {
+        RayQuery<RAY_FLAG_NONE> native;
+        LeafTrace(native,ray,0xff,pixel,device_z,0,false,environment_instances,flags);
+        // Slots one through six identify actual animated hits, independent of native grass test flags.
+        const uint poses = caster_image >> 2;
+        if(native.CommittedStatus()==COMMITTED_TRIANGLE_HIT) {
+          native_t=native.CommittedRayT();
+          uint slot = native.CommittedInstanceID() - (poses - 1u);
+          if (poses && slot < 6 && native.CommittedInstanceIndex() < environment_instances)
+            flags |= (slot + 1u) << 21;
+        }
+        if(dot(to_sun,to_sun)>.99) {
+          ray.Origin=surface;
+          ray.Direction=to_sun;
+          ray.TMin=1;
+          ray.TMax=1.e7;
+          RayQuery<RAY_FLAG_NONE> original, filtered;
+          TraceScene(original,ray,kCasters);
+          uint sun=0;
+          LeafTrace(filtered,ray,kCasters,pixel,device_z,0,true,environment_instances,sun);
+          flags|=(1u<<20)|(sun<<8);
+          if(original.CommittedStatus()==COMMITTED_TRIANGLE_HIT)flags|=1u<<16;
+          if(filtered.CommittedStatus()==COMMITTED_TRIANGLE_HIT) {
+            flags |= 1u << 17;
+            uint slot = filtered.CommittedInstanceID() - (poses - 1u);
+            if (poses && slot < 6 && filtered.CommittedInstanceIndex() < environment_instances)
+              flags |= (slot + 1u) << 24;
+          }
+        }
+      }
+      Image.Store4(image_offset+(id.y*samples_x+id.x)*16,
+                   uint4(asuint(t_ours),asuint(sky?-1.0:t_game),asuint(native_t),flags));
+      return;
+    }
     if (caster_image != 0) {
       // One hard shadow ray from the raster surface. The committed instance's
       // translation identifies its placement independently of mesh record reuse.

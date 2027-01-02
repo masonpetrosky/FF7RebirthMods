@@ -56,6 +56,8 @@ cbuffer Constants : register(b0, space99) {
 
 #include "lighting/alpha.hlsli"
 #include "indirect/ray_lift.h"
+ByteAddressBuffer LeafVertices : register(t5);
+#define FF7RT_FOLIAGE_FIT
 #include "lighting/scene_rays.hlsli"
 
 static const uint kGridX = 64, kGridY = 36;  // scene_fit.hpp's
@@ -95,7 +97,7 @@ groupshared uint g_pick;       // the row's named point: its column's distance f
       RayQuery<RAY_FLAG_NONE> query;
       uint first_passed;
       float first_passed_t;
-      const bool passed = TraceSceneAsSeen(query, ray, 0.99 * t_game, first_passed, first_passed_t) != 0 ||
+      const bool passed = TraceSceneAsSeen(query, ray, 0.99 * t_game, first_passed, first_passed_t, pixel, device_z) != 0 ||
                           HiddenOnRay(ray, 0.99 * t_game);
       uint kind = 4;  // no hit
       if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {

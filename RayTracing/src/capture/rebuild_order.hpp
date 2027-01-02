@@ -78,9 +78,14 @@ class FrameBuildSchedule {
   explicit FrameBuildSchedule(uint32_t builds = 0, uint64_t triangles = 0) : budget_{0, builds, 0, triangles} {}
 
   DrawWork Plan(DrawKey key, uint32_t count, bool prior, bool changed, bool due, bool skinned) {
-    return budget_.Schedule(first_, key, count, prior, changed, due, skinned);
+    auto draw = budget_;
+    if (changed && cut_limit_ > draw.max_builds) draw.max_builds = cut_limit_;
+    return draw.Schedule(first_, key, count, prior, changed, due, skinned);
   }
 
+  // On the first present of a shot, allow more new shapes before the first light.
+  // Maintenance and environment builds still use the ordinary shared budget.
+  void NoteShot(uint32_t limit) { cut_limit_ = limit; }
   void NoteLighting() { lighting_ = true; }
   bool CheckEnvironment(bool scene) {
     if (first_.Reserved(budget_.builds)) {
@@ -106,6 +111,7 @@ class FrameBuildSchedule {
     if (budget_.builds > peak_) peak_ = budget_.builds;
     budget_.builds = 0;
     budget_.triangles = 0;
+    cut_limit_ = 0;
     first_.Advance();
     lit_last_ = lighting_;
     environment_first_ = next_environment_;
@@ -122,7 +128,7 @@ class FrameBuildSchedule {
   }
   DrawBudget budget_;
   FirstBuild first_;
-  uint32_t peak_ = 0;
+  uint32_t peak_ = 0, cut_limit_ = 0;
   bool lighting_ = false, lit_last_ = false, environment_built_ = false, environment_first_ = false,
        next_environment_ = false;
 };

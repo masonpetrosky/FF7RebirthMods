@@ -277,9 +277,8 @@ struct Noise {
                 std::sqrt(t / v));
     // On the three native static views these ratios stay close to one.
     // A faster sampler with shared radial strata reached 1.28 to 1.98.
-    // Ray tracing's Performance preset gives two pixels of the scenery one ray (recon.md, "Two pixels, one ray"): if
-    // all of a block's stand in pairs, that is the square root of two (Kalm's inn and street 1.36 and 1.32).
-    const double most = path || high ? 1.15 : 1.15 * std::sqrt(2.0);
+    // Performance now draws its own rays too. Check the same block limit on all presets.
+    constexpr double most = 1.15;
     return std::max(w, t) <= most * most * v;
   }
 };
@@ -414,11 +413,8 @@ bool CheckPlayer(Context& ctx, size_t slot, const std::vector<uint8_t>& game, co
   if (noise) check(grain.Report(path, high), "invalid player noise, or a block's pixels stray together");
   if (profile) check(timings.Report(ctx, path, high), "invalid player timestamps");
   check(c.invalid == 0, "player lighting gave an invalid light or reflection");
-  // (From an empty cache, which is harder than a cut in play: after one of those, --player-cuts, 99.5% is there from
-  // the first frame. Here Performance came to 0.950 in four runs before bounce_watch.hlsli and 0.949 in five with it,
-  // 0.947 to 0.952 one by one: a limit of 5% was a matter of luck. Since 2026-12-29 the sky is a real one's, in Kalm
-  // two thirds of what it was, and it is 0.938 to 0.941; the same build under the old sky: 0.950. Until the cache has
-  // light the cascades stand in for it, and what they give too much in the open is mostly the sky's.)
+  // Empty cache at frame 58000. Keep the same two frames and limit as before the second static hit
+  // was lit on cold starts. A cut with a populated cache has a separate check (--player-cuts).
   check(profile || noise || std::abs(first.Level() / settled.Level() - 1) < 0.07,
         "a cut's first frames are not as bright as those after");
   check(c.skips == 0, "lost a receiver marked by the native bake");
@@ -596,6 +592,15 @@ static bool TimeUpdates(Context& ctx) {
     });
   ctx.update(ctx.game_schedule, 8, ctx.camera);  // (what glows is back in the constants that the next passes read)
   return timings.Report(ctx, "the probes' update");
+}
+
+std::vector<uint8_t> MarkCutView(Context& ctx) {
+  const auto models = test::ReadFile(ctx.argv6);
+  if (models.size() < 4 * ctx.pixels) {
+    ctx.check(false, "missing shading models in the moving set");
+    return {};
+  }
+  return MarkView(ctx, models, false);
 }
 
 void RunPlayerLighting(Context& ctx, bool profile, bool noise, uint32_t own_rays) {

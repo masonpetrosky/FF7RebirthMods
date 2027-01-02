@@ -129,6 +129,7 @@ test_shader(kRayTestCutOut ../tests/ray_test.hlsl cs_6_5 Main CUT_OUT=1)
 # tests/albedo_test.cpp's primary rays (stage 4).
 test_shader(kAlbedoProbe ../tests/albedo_probe.hlsl cs_6_5 Probe)
 test_shader(kSrgbTable ../tests/srgb_table.hlsl cs_6_0 Main)  # the GPU's sRGB decode, for the same test
+test_shader(kBc4Probe ../tests/bc4_probe.hlsl cs_6_0 Main)
 # tests/gpu_crash_test.cpp's fault on purpose (build 3 (8)).
 test_shader(kGpuCrashFault ../tests/gpu_crash_fault.hlsl cs_6_0 Main)
 # Our passes at the game's culling, LOD, meshlet and base passes and its masked prepass (game_survey.hlsl), one set
@@ -175,6 +176,8 @@ shader(kSectionReset geometry/section_albedo.hlsl cs_6_5 Reset)
 shader(kSectionFinalize geometry/section_albedo.hlsl cs_6_5 Finalize)
 test_shader(kSectionSample geometry/section_albedo.hlsl cs_6_5 SampleCS)
 shader(kSectionEmissive geometry/section_albedo.hlsl cs_6_5 SampleEmissiveCS EMISSIVE=1)
+shader(kSectionArrival geometry/section_albedo.hlsl cs_6_5 ArrivalCS EMISSIVE_UAV=1)
+shader(kSectionMeans geometry/section_albedo.hlsl cs_6_5 ArrivalMeansCS EMISSIVE_UAV=1)
 shader(kSectionEmissiveUav geometry/section_albedo.hlsl cs_6_5 SampleEmissiveUavCS EMISSIVE_UAV=1)
 # A scene's instances of the environment (group_instances.hlsl): what the game would draw of its groups, chosen and
 # placed in the frame itself.
@@ -183,6 +186,10 @@ shader(kEnvironmentDecide capture/group_instances.hlsl cs_6_0 Decide DECIDE=1)
 shader(kEnvironmentPlace capture/group_instances.hlsl cs_6_0 Place PLACE=1)
 shader(kEnvironmentWindPlace capture/group_instances.hlsl cs_6_0 Place PLACE=1 WIND_PLACE=1)
 shader(kWindPose geometry/wind_pose.hlsl cs_6_0 Pose)
+shader(kFoliageStage geometry/foliage_cache.hlsl cs_6_0 Stage)
+shader(kFoliagePublish geometry/foliage_cache.hlsl cs_6_0 Publish)
+shader(kFoliageSelect geometry/foliage_pose.hlsl cs_6_0 Select)
+shader(kFoliagePose geometry/foliage_pose.hlsl cs_6_0 Pose)
 shader(kEnvironmentRest capture/group_instances.hlsl cs_6_0 Rest REST=1)
 shader(kSceneGather geometry/scene_gather.hlsl cs_6_0 Gather)
 shader(kMeshRecords capture/mesh_records.hlsl cs_6_0 Main)
@@ -190,6 +197,7 @@ shader(kMeshRecords capture/mesh_records.hlsl cs_6_0 Main)
 test_shader(kSunVisibility direct/sun_shadow.hlsl cs_6_5 Visibility)
 test_shader(kShownLight ../tests/shown_light.hlsl cs_6_0 Main)
 test_shader(kLightShape ../tests/light_shape.hlsl cs_6_0 Main)
+test_shader(kScenerySamples ../tests/scenery_samples.hlsl cs_6_5 Main)
 test_shader(kPointProposals ../tests/point_proposals.hlsl cs_6_0 Main)
 test_shader(kBounceAsk ../tests/bounce_ask.hlsl cs_6_5 Main BOUNCE_CACHE=1)
 test_shader(kLampDraws ../tests/lamp_draws.hlsl cs_6_5 Main)
@@ -248,6 +256,7 @@ shader(kBlurGuide reconstruction/blur_guide.hlsl cs_6_0 Guide)
 shader(kMotionKeep reconstruction/motion_blur.hlsl cs_6_0 Keep KEEP=1)
 shader(kMotionUnpack reconstruction/motion_blur.hlsl cs_6_0 Unpack UNPACK=1)
 shader(kMotionBlur reconstruction/motion_blur.hlsl cs_6_0 Blur)
+shader(kReconstructedGlare reconstruction/glare.hlsl cs_6_0 Main)
 test_shader(kBlurRectangle ../tests/motion_blur.hlsl vs_6_0 Main)
 # Characters and props: what the game's descriptors hold, staged at a list's close; a section's geometry (skinned or
 # not) and its instances.
@@ -301,11 +310,14 @@ shader(kBounceBegin indirect/probes.hlsl cs_6_5 BounceBegin BOUNCE_BEGIN=1)  # i
 shader(kBounceList indirect/probes.hlsl cs_6_5 BounceList BOUNCE_LIST=1)  # its cells freed, taken, listed
 shader(kBounceUpdate indirect/probes.hlsl cs_6_5 BounceUpdate BOUNCE_UPDATE=1)  # a ray a listed cell
 shader(kBounceEmissive indirect/probes.hlsl cs_6_5 BounceInjectEmissive BOUNCE_EMISSIVE=1)  # screen-to-world emissive splat
+shader(kPrimeCells indirect/probes.hlsl cs_6_5 MovingUpdate MOVING_UPDATE=1 MOVING_RAYS=8 PRIME_CELLS=1)
 shader(kMovingUpdate indirect/probes.hlsl cs_6_5 MovingUpdate MOVING_UPDATE=1)  # the light on what moves
 # Stage 7 item 4: Software-SER 3-pass indirect (src/indirect/path_indirect.hlsl: full-res SHaRC diffuse + compacted specular + compacted chars).
 shader(kPathIndirectBase indirect/path_indirect.hlsl cs_6_5 PathIndirectBase PATH_INDIRECT_BASE=1 NO_REACH=1)
+shader(kPathIndirectCut indirect/path_indirect.hlsl cs_6_5 PathIndirectBase PATH_INDIRECT_BASE=1 NO_REACH=1 CUT_SCENERY=1)
 shader(kPathIndirectPairs indirect/path_indirect.hlsl cs_6_5 PathIndirectBase PATH_INDIRECT_BASE=1 NO_REACH=1 PAIRS=1)  # one ray for two pixels
 shader(kPathIndirectSpec indirect/path_indirect.hlsl cs_6_5 PathIndirectSpec PATH_INDIRECT_SPEC=1 NO_REACH=1)
+shader(kPrimePixels indirect/path_indirect.hlsl cs_6_5 PathIndirectChar PATH_INDIRECT_CHAR=1 GATHER_HITS=1 PRIME_PIXELS=1)
 shader(kPathIndirectChar indirect/path_indirect.hlsl cs_6_5 PathIndirectChar PATH_INDIRECT_CHAR=1 GATHER_HITS=1)
 shader(kPathAdded indirect/path_indirect.hlsl cs_6_5 PathAdded PATH_ADDED=1 NO_REACH=1)  # the lamps' light beside their own
 # What glows in the picture, for the lamps the game has no light for (src/lamps/lamp_scan.hlsl).
@@ -371,7 +383,7 @@ add_library(RayTracingPart OBJECT src/addon/addon.cpp src/addon/addon_diagnostic
             src/geometry/draws.cpp src/direct/screen_pass.cpp src/geometry/scene_fit.cpp src/gpu/gpu_crash.cpp src/lamps/lamps.cpp src/lamps/lamp_lift.cpp
             src/lamps/lamp_scan.cpp src/lamps/found_lamps.cpp
             src/water/reflections.cpp src/direct/direct_light.cpp src/water/water.cpp src/water/water_patch.cpp src/reconstruction/sss_guide.cpp src/atmosphere/shown_sky.cpp
-            src/reconstruction/blur_guide.cpp src/reconstruction/motion_blur.cpp ${SHADER_HEADERS})
+            src/reconstruction/blur_guide.cpp src/reconstruction/motion_blur.cpp src/reconstruction/glare.cpp ${SHADER_HEADERS})
 target_include_directories(RayTracingPart PRIVATE src PUBLIC .. PRIVATE ${SHADER_DIR} ${CMAKE_CURRENT_BINARY_DIR}
                            PUBLIC ../third_party/reshade ../third_party/imgui)
 # build_info.h: the commit the add-on is built from, for its log (cmake/build_info.cmake, run at every build).
@@ -454,6 +466,7 @@ gpu_test(water_detail_test tests/water_detail_test.cpp src/water/water_patch.cpp
 
 # Wind in the environment mesh pass, compared with its emitted vertices by tools/rdc/verify_foliage.py.
 gpu_test(foliage_test tests/foliage_test.cpp src/gpu/compute.cpp)
+gpu_test(foliage_pose_test tests/foliage_pose_test.cpp src/gpu/compute.cpp)
 gpu_test(foliage_refit tests/foliage_refit.cpp tests/ray_passes.cpp src/gpu/compute.cpp src/gpu/accel.cpp)
 gpu_test(wind_probe_test tests/wind_probe_test.cpp src/gpu/compute.cpp)
 gpu_test(wind_map_test tests/wind_map_test.cpp src/gpu/compute.cpp)
@@ -517,6 +530,11 @@ target_link_libraries(draw_pipelines_test PRIVATE ff7r_common)
 # buffers (tests/survey_test.cpp), with GPU-based validation: referenced groups, fingerprints, sizes and copies.
 gpu_test(survey_test tests/survey_test.cpp src/capture/survey.cpp src/capture/game_passes.cpp src/gpu/compute.cpp)
 
+# Re-submit a lighting table after its source heap and CPU descriptors are gone.
+add_executable(leaf_views_test tests/leaf_views_test.cpp)
+target_include_directories(leaf_views_test PRIVATE src)
+target_link_libraries(leaf_views_test PRIVATE d3d12 dxgi d3dcompiler)
+
 # Offline check of the masks on the Kalm capture's masked prepass dispatch 4564 and its masks (tests/masks_test.cpp):
 # the claims its batch makes and every mask's bits against the BC4 data decoded in Python.
 gpu_test(masks_test tests/masks_test.cpp src/capture/survey.cpp src/capture/game_passes.cpp src/gpu/compute.cpp)
@@ -538,6 +556,7 @@ gpu_test(meshlet_props_test tests/meshlet_props_test.cpp ${MANAGER_TEST_OBJECTS}
 # Offline check of the props' cut-outs on two frames of Costa del Sol (tests/prop_masks_test.cpp): the UVs their vertex
 # shaders fetch, and through the capture their holes for our rays.
 gpu_test(prop_masks_test tests/prop_masks_test.cpp tests/ray_passes.cpp ${MANAGER_TEST_OBJECTS})
+target_link_libraries(prop_masks_test PRIVATE dxgi)
 
 # Offline check of the fur that a second texture cuts out (tests/strands_test.cpp): Red XIII's and Cait Sith's, and
 # Vincent's cloak of the same material, through the capture, ray by ray against the game's textures.
@@ -615,7 +634,7 @@ gpu_test(sss_guide_test tests/sss_guide_test.cpp src/reconstruction/sss_guide.cp
 # Offline GPU check of its guide for the game's blurs, on a picture made in the test (tests/blur_guide_test.cpp).
 gpu_test(blur_guide_test tests/blur_guide_test.cpp src/reconstruction/blur_guide.cpp src/gpu/compute.cpp)
 # And of the game's motion blur made after it (tests/motion_blur_test.cpp).
-gpu_test(motion_blur_test tests/motion_blur_test.cpp src/reconstruction/motion_blur.cpp src/gpu/compute.cpp)
+gpu_test(motion_blur_test tests/motion_blur_test.cpp src/reconstruction/motion_blur.cpp src/reconstruction/glare.cpp src/gpu/compute.cpp)
 
 # No test: holds video memory beside the game, so that it runs as on a smaller card (tests/vram_hog.cpp).
 add_executable(vram_hog tests/vram_hog.cpp)

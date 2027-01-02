@@ -106,7 +106,7 @@ def check_inputs(text: str, totals: Counter[str]) -> None:
         totals.update(evaluations=count, packed=packed, wide=wide)
 
 
-def check_renderer(block: str, totals: Counter[str], frames: int, path: bool) -> None:
+def check_renderer(block: str, totals: Counter[str], frames: int, path: bool, *, before_water: bool = False) -> None:
     """Both modes use the probes and resolve. Earlier builds replaced direct light only in PT."""
 
     def counts(pattern: str) -> tuple[int, ...]:
@@ -149,10 +149,13 @@ def check_renderer(block: str, totals: Counter[str], frames: int, path: bool) ->
         if combined != [str(0 if path else frames)]:
             raise ValueError(f"wrong number of joint RT dispatches in {frames} frames: {combined}")
         totals["joint_rt"] += int(combined[0])
-    water = counts(r"Water reflections: draws (\d+), passes (\d+), skipped (\d+)")
-    if water[0] != water[1] or water[2]:
-        raise ValueError(f"missed water draw: {water}")
-    totals["water"] += water[1]
+    if before_water:
+        totals["before_water"] += 1
+    else:
+        water = counts(r"Water reflections: draws (\d+), passes (\d+), skipped (\d+)")
+        if water[0] != water[1] or water[2]:
+            raise ValueError(f"missed water draw: {water}")
+        totals["water"] += water[1]
     if DIRECT in block:
         passes, lamps, _, _ = direct_counts(block, "pt" if path else "rt", frames)
         totals.update(direct=passes, lamps=lamps)
@@ -214,7 +217,13 @@ def shown_in_window(block: str, rendered: int) -> int:
 
 
 def check_session(
-    log: str, *, flight: bool = False, mode: str = "default", quality: bool = False, check_shown: bool = False
+    log: str,
+    *,
+    flight: bool = False,
+    mode: str = "default",
+    quality: bool = False,
+    check_shown: bool = False,
+    dry_start: bool = False,
 ) -> Counter[str]:
     """Count eligible draws in complete lighting windows and accepted guides between RR samples."""
     if re.search(r"\|\s*ERROR\s*\|", log):
@@ -241,6 +250,11 @@ def check_session(
     totals: Counter[str] = Counter()
     check_inputs(text, totals)
     blocks = list(BLOCK.finditer(text))
+    # ReportWater starts when the first water pipeline is discovered. Inside the inn this happens
+    # only on turning to the windows. Require a report later, then one per block without gaps.
+    first_water = text.find("Water reflections:") if dry_start else -1
+    if dry_start and (flight or mode == "default" or first_water < 0):
+        raise ValueError("a dry start requires a later water report in a non-flight RT or PT session")
     modern = DIRECT in text
     for i, header in enumerate(blocks):
         if not i:  # straddles scene start
@@ -256,7 +270,7 @@ def check_session(
         check_meshlets(block, totals)
         check_block(block, totals, mode=mode, quality=quality)
         if mode in ("rt", "pt"):
-            check_renderer(block, totals, int(header[1]), mode == "pt")
+            check_renderer(block, totals, int(header[1]), mode == "pt", before_water=first_water >= end)
         totals.update(windows=1, frames=int(header[1]))
     if not totals["frames"] or (mode != "pt" and not totals["ao"]):
         raise ValueError("no full lighting interval")
@@ -309,6 +323,11 @@ def main() -> None:
     )
     parser.add_argument("--quality", action="store_true", help="expect Quality AO for RT")
     parser.add_argument(
+        "--dry-start",
+        action="store_true",
+        help="interior RT or PT run where the first water pipeline is discovered partway through the session",
+    )
+    parser.add_argument(
         "--check-shown",
         action="store_true",
         help="check per-window frame generation counts (before the fix they accumulated)",
@@ -321,6 +340,7 @@ def main() -> None:
             mode=args.mode,
             quality=args.quality,
             check_shown=args.check_shown,
+            dry_start=args.dry_start,
         )
     except ValueError as error:
         parser.error(str(error))
@@ -341,6 +361,8 @@ def main() -> None:
             f"GI {totals['gi']}, reflections {totals['reflections']}, water {totals['water']}, "
             f"direct {totals['direct']}, geometry accepted {totals['fit']}, game fallback {totals['unfit']}."
         )
+        if totals["before_water"]:
+            print(f"Windows before the first water report (water unmeasured): {totals['before_water']}.")
         if totals["water_known"]:
             print(f"Water pipeline pairs ready {totals['water_cloned']}/{totals['water_known']}.")
         if "water_early_binds" in totals:

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "addon/light_pass_internal.hpp"
+#include "addon/native_leaf_scope.hpp"
 #include "geometry/scene_fit.hpp"
 #include "gpu/compute.hpp"
 
@@ -153,7 +154,10 @@ bool PrepareLightPass(command_list* cmd_list, CommandListData& data, ff7rt::scre
     Mark(list, Marker::kBackToGame);
     return false;
   }
-  JudgeFit(list, data, in.depth, in.view, scene);  // our pass discards where our scene does not fit the view
+  {
+    LeafScope leaf_scope(dev, data);
+    JudgeFit(list, data, in.depth, in.view, scene);
+  }  // our pass discards where our scene does not fit the view
   if (!judge_only) MarkPixels(list, data, in.depth, in.gbuffer_a, in.gbuffer_b, in.gbuffer_c, in.view, scene, timing);
   in.TakeScene(scene);
   in.fit = ff7rt::scene_fit::Address();
@@ -207,7 +211,10 @@ bool PassAtLightDraw(command_list* cmd_list, CommandListData& data, ff7rt::scree
   auto* list = reinterpret_cast<ID3D12GraphicsCommandList*>(cmd_list->get_native());
   bool recorded = false;
   Mark(list, marker);
-  recorded = g_screen.Record([&](screen::Pass& pass) { return pass.Record(list, in, game, why); });
+  {
+    LeafScope leaf_scope(cmd_list->get_device(), data);
+    recorded = g_screen.Record([&](screen::Pass& pass) { return pass.Record(list, in, game, why); });
+  }
   g_manager.AtPassDone(list, &data.work);
   Mark(list, Marker::kBackToGame);
   if (!recorded)

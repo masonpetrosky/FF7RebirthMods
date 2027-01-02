@@ -1,46 +1,52 @@
 FF7 Rebirth Mods with ray tracing and path tracing
-The ZIP version identifies the lighting release. ReShade shows the
-version of the combined add-on shared with the other fixes.
 
-Choose individual ray-traced effects or trace direct and indirect light
-together. Neither mode adds a light that follows the player.
+Choose one package
+The Lighting ZIP contains six parts. It adds ray tracing and path
+tracing to the five fixes in Combined. Both packages use the same
+FF7RebirthMods.addon64, FF7RebirthMods.ini and FF7RebirthMods folder
+names. Install one package at a time. The ZIP version identifies the
+lighting release. ReShade reports the shared Combined version.
+The earlier 0.1.0-exp1 experiment uses different settings.
 
-The package also includes NPC Motion, DLSS adjustments, Reflex, a display
-frame limiter, 16x anisotropic filtering, Streaming Fix, and Vegetation
-and Hair Fix.
+Start with NVIDIA DLSS and Path tracing on Performance. For a faster
+option, use "Use shadows and AO only" in the lighting panel. F2 switches
+between the selected lighting and the game's lighting for this session.
+Frame generation follows the game until you choose an automatic mode.
 
-Water reflection preview
-With path tracing or ray-traced reflections on, the two tested water
-materials trace the mirror direction of the waves. The mod remembers
-the colour and surface orientation of stationary scenery and lights
-it again in the reflection, even after it leaves the picture. Unseen
-surfaces can look smoother. Misses use the environment capture.
-Where traced water meets sand or another visible surface, the water
-colour fades smoothly over the last 16 cm along the camera ray.
-Deeper water retains the original transparency and refraction.
-The material cache uses 32 MiB after the first traced water draw.
+What changes in play
+* Ray-traced global illumination and path tracing replace the game's
+  precomputed diffuse lighting where tracing succeeds. Sunlight, sky,
+  lamps and glowing surfaces can light nearby objects. The game still
+  controls exposure and supplies some local lights and material shading.
+  Rooms can look darker. Shadows and AO alone keep the game's indirect light.
+* Traced water reuses surface colour and normals when geometry leaves
+  the picture. The material fades after 240 rendered frames and expires
+  at 480. A ray that misses uses the game's environment capture. This
+  can make the reflection change brightness near distant scenery.
+  The last 16 cm of water along the camera ray fade into the underlying
+  surface. The material cache takes 32 MiB after the first water draw.
+* Grass in Corel, the Grasslands and Gongaga uses texture opacity for
+  two blade types. In Gongaga, nearby traced shadows follow the wind
+  on three plant types and one tree. Other foliage can move while its
+  shadow stays still. Isolated blades may be missing in the distance.
+* Hair casts sunlight shadows according to strand opacity. Fine strands
+  can shimmer in motion. Characters in shade can look different from
+  their portraits. Bright details on equipment can also light the scene.
 
-What's new in lighting 0.1.3
-Path tracing starts on Performance for new installs. In ray tracing
-mode, Reflections controls water and opaque surfaces together.
-
-Also included from lighting 0.1.2
-Fixed a bright ring with a dark centre that could appear on Cloud's
-clothes in the main menu with path tracing. His sword still glows.
-
-Also included from lighting 0.1.1
-In direct sunlight, hair now casts shadows on skin and eyes according to
-its opacity. Dense locks cast a deeper shadow and gaps let light through.
-This works automatically with ray-traced sun shadows or path tracing.
-
-Upgrading from lighting 0.1.0, 0.1.1 or 0.1.2
-Close the game and back up FF7RebirthMods.addon64 in End\Binaries\Win64.
-Replace that file with the one from this ZIP. Keep your existing
-FF7RebirthMods.ini and FF7RebirthMods folder. Your saved mode stays
-selected. If LightingMode is absent, the game starts in path tracing.
-To keep ray tracing instead, set LightingMode=1 in [FF7RebirthRayTracing].
-The water preview's RtWater setting has no effect.
-To go back, close the game and restore the previous add-on.
+Upgrading
+Close the game. Back up all three items listed in step 3 below as a set
+outside the game folder. Keep the backup until you have tested a load,
+a restart and your preferred mode.
+* From a recent private lighting preview, replace the add-on and its
+  matching folder. Keep the INI to preserve your choices. LightingMode=1
+  selects ray tracing. A missing LightingMode defaults to path tracing.
+  Reflections now controls both water and glossy surfaces in ray tracing.
+* From five-part Combined, standalone mods or the old experiment, start
+  with the new INI. Copy personal settings such as the frame limit from
+  your backup. The supplied INI skips automatic import of old settings.
+  Leave the new lighting section intact.
+* To roll back, close the game, remove the three new items and restore
+  the matching backup. Keep unrelated ReShade files and add-ons.
 
 New installs and upgrades from other versions
 1. Close the game. In Steam, choose Manage > Browse local files and open
@@ -50,9 +56,8 @@ New installs and upgrades from other versions
    for ff7rebirth_.exe and DirectX 10/11/12. Use one dxgi.dll.
 3. Extract FF7RebirthMods.addon64, FF7RebirthMods.ini and the matching
    FF7RebirthMods folder into Win64 next to dxgi.dll. Keep the supplied
-   dxcompiler.dll in that folder. If upgrading, start with the supplied
-   INI and copy over personal settings such as the frame limit. Keep the
-   new lighting section. Older experimental flags cannot select a mode.
+   dxcompiler.dll in that folder. For an upgrade, follow the INI choice
+   above. Older experimental flags cannot select a lighting mode.
 4. For the new lighting, use a supported NVIDIA RTX card and driver.
    Select NVIDIA DLSS as the upscaler in the game's graphics settings.
    Leave NPC Motion loaded. With another upscaler the game keeps its own
@@ -77,10 +82,11 @@ Recommended DLSS setup
   Resolution and nvngx_dlssg.dll Frame Generation. If replacing any,
   close the game first and keep the originals to restore. The build uses
   https://github.com/NVIDIA/DLSS/releases/tag/v310.9.16
-* While Ray Reconstruction runs, it replaces Super Resolution. With our
-  lighting off, keep Super Resolution on Game (E) for speed. For a
-  steadier image select Auto under NPC Motion and restart. Auto requests
-  K on RTX 20 and 30. On newer cards it requests NVIDIA's default for
+* Ray Reconstruction replaces Super Resolution while active. With our
+  lighting off, new installs use Auto for Super Resolution. For a faster
+  comparison, select Game under NPC Motion and restart. This leaves the
+  game's own request in place. Auto asks for K on RTX 20 and 30. On
+  newer cards with current DLSS files it requests NVIDIA's default for
   the mode. At 4K Performance on a 5070 Ti, K added 0.9 ms per frame
   and Auto (M with 310.9.16) added 1.5 ms in our test.
 * Leave both Frame Generation HUD options on. Standard generation works
@@ -115,8 +121,13 @@ Choosing lighting
   and expand Ray Tracing and Path Tracing. The two mode switches work
   together. Enabling one turns the other off. Turn the selected mode
   off to use the game's own lighting. Changes here are saved.
+* For a higher frame rate, click Use shadows and AO only. This switches
+  to ray tracing, sets shadows and ambient occlusion (AO) to Performance
+  and turns off traced global illumination and reflections. It keeps
+  your AO strength and radius, bounced light and path tracing preset.
+  The game supplies indirect light and reflections in this setup.
 * Ray tracing lets you mix global illumination, reflections, shadows
-  and ambient occlusion (AO). Switch to this mode for higher frame rates.
+  and AO. With every effect enabled it can cost as much as path tracing.
   Shadows cover the sun and local lights that cast shadows in the game.
   Add reflections for water and glossy surfaces, or global illumination
   for bounced light. Any mix works. With global illumination and
@@ -125,9 +136,8 @@ Choosing lighting
 * Path tracing has its own preset. It traces light from the game's sun
   and lamps, bounced light, reflections and occlusion together. It keeps
   your ray tracing choices for when you switch back.
-* With path tracing, global illumination or reflections on, bounced
-  light comes from the rays, and lamps and fires light what is near
-  them as strongly as they look. Light and shade are more distinct
+* With path tracing or ray-traced global illumination, the mod traces
+  bounced light from the scene. Light and shade are more distinct
   than in the game and some rooms are darker. If a place is too dark,
   raise Bounced light. This strengthens indirect light without changing
   the sun or lamps. Where no light reaches, surfaces stay dark.
@@ -135,14 +145,20 @@ Choosing lighting
   setting at a time if you have GPU headroom. AO settings also let you
   adjust strength and radius. Reset restores 0.80, 90 cm and Performance.
 * In play, F2 switches the selected mode off and on for this session.
-  Ray Reconstruction (RR) goes off and on with it: without the lighting
-  the game runs Super Resolution, about 2 ms faster at 4K. To unload the
-  entire lighting component, set Load=0 in [FF7RebirthRayTracing] and
+  With the default settings, Ray Reconstruction (RR) switches to Super
+  Resolution when you turn the lighting off. To unload the
+  lighting component, set Load=0 in [FF7RebirthRayTracing] and
   restart. Leave RayReconstruction=-1 in [NpcMotion] for this. 1 keeps
   RR on without the lighting as well.
-* If nothing changes, check Show lighting status and ReShade.log. Both
-  modes need DLSS RR and a usable view of the scene. If the selected
-  upscaler cannot run RR, the game keeps its lighting.
+* Check the status above the mode switches or enable Show lighting status
+  to see the active mode and preset in the top left. Full RT includes
+  shadows, global illumination and reflections. Mixed means the active
+  effects use different presets.
+* On first use, startup can take several seconds. Wait for a playable
+  scene if the renderer needs matching geometry. If it keeps waiting
+  for Ray Reconstruction, check that DLSS is selected and NPC Motion
+  is loaded. See ReShade.log for details.
+  If the selected upscaler cannot run RR, the game keeps its lighting.
 
 Other settings
 * The default frame limit is three FPS below the monitor's refresh rate
@@ -156,34 +172,44 @@ Other settings
   set Film Grain to zero in RenoDX (FXFilmGrain=0).
 
 Performance and known issues
-We tested on one PC. In lighting 0.1.0 with Adaptive at 25% on a 240 Hz
-display, path tracing averaged 34 rendered and 188 displayed FPS in a
-47-second Chapter 12 flight at 4K HDR with DLSS Performance on an
-RTX 5070 Ti.
-The displayed rate includes interpolated frames. We did not measure
-input latency in this flight.
+Grass and leaf shadows can differ from the visible plants, especially
+in wind. Some cuts in Kalm can show a brief flash near a door or hair.
+Window light can take a few frames to settle. A faint grid can remain
+on the wall above the luggage in Kalm. Isolated dark specks can still
+appear on the ground in Gongaga, especially on Performance.
+The glare fix was tested with DLSS Performance at 4K. Other glare
+layouts use the game's pass.
+In the Tiny Bronco cabin, a thin line of sunlight can show by the rear
+pipe. Use F2 to compare with the game's lighting.
 
-The following table is from an earlier build (2727c41), before the
-latest lighting changes. We timed 143 seconds of the flight twice per mode
-on an RTX 5070 Ti at 4K HDR with DLSS Performance and Frame Generation
-off. ReShade and RenoDX ran throughout. These are the mean rates across
-the two runs. The last column uses each run's slowest 1% of frames.
+We timed the Chapter 12 flight at 4K HDR on one RTX 5070 Ti with 16 GB.
+The tested add-on is from the local 0.1.0-rc.3 package. DLSS Performance,
+ReShade and RenoDX were active. Frame Generation was off. Each row averages
+three 143-second runs without recording. The final column averages each
+run's slowest 1% of frames.
 
-  Mode                                 Avg FPS     Slowest 1%
-  Frame Limit alone (237 FPS cap)        165.4         89.7
-  Mod on, lighting off (F2)              161.5         95.1
-  Shadows and AO                          76.5         39.5
-  Path tracing, Performance (default)     53.8         28.8
-  All four RT effects, Performance        54.5         28.7
-  Path tracing, Quality                   45.1         23.0
-  All four RT effects, Quality            44.9         22.1
+  Mode                                  Avg FPS   Slowest 1%
+  Frame Limit alone (237 FPS cap)         163.2       91.8
+  Mod on, lighting off (F2)               118.1       69.6
+  Lighting off, game SR hints             144.5       80.6
+  Shadows and AO                           69.2       35.5
+  Shadows and AO, Quality                  63.9       30.8
+  Path tracing, Performance (default)      49.8       23.2
+  All four RT effects, Performance         49.9       24.7
+  Path tracing, Quality                    41.0       17.8
+  All four RT effects, Quality             42.0       17.8
 
-Other places are heavier. Path tracing ran at 34 to 42 FPS in the first
-minute of four other chapters while recording on an earlier build.
-The lighting also uses video memory:
-1.3 to 2.1 GB by the card's size for the scene, and in 4K about half a
-gigabyte more on a 16 GB card, where Ray Reconstruction keeps the view
-before a camera cut. The game alone takes about 10 GB in 4K.
+F2 leaves the other mods running. The game SR hints row also switches
+Super Resolution from Auto to the game's choice. The difference matters
+when comparing the cost of lighting.
+
+Path tracing on Performance had a 334 ms hitch in one flight. The other
+two peaked at 91 and 79 ms. Both Quality modes with traced indirect light
+spent several seconds below 30 FPS. Try shadows and AO for steadier play.
+These numbers exclude generated frames and do not measure input latency.
+The highest sampled local video memory usage was 12.6 GiB, including
+the game. Other locations, drivers and graphics settings can use more.
+
 Loading, unusual cutscenes and missing geometry may use game lighting.
 Tested in the openings of Chapters 2 to 14 on a 16 GB RTX 5070 Ti in HDR,
 with a shorter check in SDR.
@@ -198,7 +224,9 @@ or RenoDX files used by other mods. No save changes are required.
 Reporting a problem
 Open an issue at
 https://github.com/masonpetrosky/FF7RebirthMods/issues
-Say where you were (chapter and place), which mode and settings, and your
-graphics card, resolution and DLSS setting. A screenshot helps, with a
-second one after F2 for the game's own lighting. For a crash, add
-ReShade.log from the Win64 folder before you start the game again.
+Include the ZIP version, chapter, place, actions that reproduce it,
+selected and active lighting modes, GPU, driver, resolution, DLSS scale,
+frame generation mode and any other add-ons. A matching pair of
+screenshots before and after F2 helps. For a crash, copy ReShade.log
+from Win64 before restarting. Remove personal paths and identifiers
+before sharing it. Keep game saves private.

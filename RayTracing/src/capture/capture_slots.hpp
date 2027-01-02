@@ -97,6 +97,9 @@ struct Slot {
   uint32_t scene_points = 0, scene_room = 0, scene_serial = 0, scene_shot = 0;
   uint32_t pose_region = 0xFFFFFFFFu, pose_generation = 0;
   bool pose_refit = false;
+  bool staged_foliage = false;
+  uint32_t foliage_region = 0xFFFFFFFFu, foliage_built = 0;
+  uint32_t leaf_levels = 0;
   // Check slots (build 3 (7)): what the scene it traced holds, to name the instances behind a failed check: its
   // serial (its layout in layouts_), then per character and prop slot what the draw ring held.
   uint32_t check_serial = 0;

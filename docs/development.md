@@ -67,8 +67,10 @@ Run each command separately and check for exit code zero.
 ./build/NpcMotion/fg_ui_alpha_test.exe
 ```
 
-The hair test checks the composite against a CPU reference and delays a blend through
-resize and reverse submission. Look for `passed` and check that the D3D12 debug layer
+The fast check with `-Build` also rebuilds the hair test without running it.
+The hair test checks the composite against a CPU reference, checks the last pixel
+of a partial group and delays a blend through resize and reverse submission.
+Look for `passed` and check that the D3D12 debug layer
 was available. The HDR UI test requires zero failures and zero D3D12 errors.
 When a separate WARP device is available, the HDR test also checks that the pass refuses
 its textures. In a live HDR session with frame generation and UI recomposition enabled,
@@ -158,6 +160,8 @@ Before input or close, both the PID and its exact creation time must match. Rend
 the live launcher and parent process chain instead. Restoring saves retires active ownership.
 Let the launch resolve, then retry `python tools/game.py close --put-back` only if the session is yours
 and nobody has played since. An unlogged request can keep recovery pending for 90 seconds.
+
+For automatic selection, an exact match in a manual slot stays in place. The launcher checks the file digest and load row again before starting Steam. Only a temporary slot gets a removal record.
 
 A staged test save is copied to a non-slot temporary name, verified and recorded with its file
 identity before Windows publishes it without replacing an existing slot. Recovery removes an
